@@ -1,0 +1,23 @@
+module api
+
+pub record Account {
+  id: Int
+  balance: Int
+  owner: String
+}
+
+pub enum Kind {
+  Checking
+  Savings
+  Joint
+}
+
+pub fn deposit(a: Account, amount: Int) -> Account
+  requires amount > 10
+{
+  Account(id: a.id, balance: a.balance + amount, owner: a.owner)
+}
+
+fn internal() -> Int {
+  0
+}

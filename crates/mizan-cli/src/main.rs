@@ -1,4 +1,6 @@
 //! `mizan run | check | test <file.mz>`.
+mod pkg;
+
 use mizan_eval::{Interp, LawOutcome};
 use mizan_syntax::SourceMap;
 use std::io::{BufWriter, Write};
@@ -18,6 +20,14 @@ const USAGE: &str = "usage:
   mizan new <name>                        create a project: <name>/mizan.toml and <name>/src/main.mz
   mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--cc compiler]
                                           compile to a native executable through C (see docs/native.md)
+  mizan pkg lock [dir]                    resolve dependencies and write mizan.lock
+  mizan pkg add <name> (--path P | --git URL --rev R) [--allow K,..] [dir]
+                                          add a dependency to mizan.toml and relock
+  mizan pkg tree [dir]                    print the dependency tree
+  mizan pkg vendor [dir]                  copy dependencies into vendor/ (builds then use them)
+  mizan pkg diff-api <old-dir> <new-dir>  classify public API changes as breaking or compatible
+  mizan pkg check-version <old-dir> <new-dir>
+                                          fail unless the version bump matches the API change
 
 A project is a directory with `mizan.toml` and `src/`; its entry point is `src/main.mz` (`module main`).
 
@@ -48,6 +58,9 @@ fn real_main() -> u8 {
     }
     if args.len() == 1 && args[0] == "lsp" {
         return u8::from(mizan_lsp::run_stdio() != 0);
+    }
+    if args.first().map(|a| a == "pkg").unwrap_or(false) {
+        return pkg::main(&args[1..]);
     }
     if args.len() == 2 && args[0] == "new" {
         return new_project(&args[1]);
@@ -264,12 +277,16 @@ fn new_project(name: &str) -> u8 {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().replace(['"', '\\'], ""))
             .filter(|s| !s.is_empty())
     };
-    let authors = match (git("user.name"), git("user.email")) {
-        (Some(n), Some(e)) => format!("[\"{n} <{e}>\"]"),
-        (Some(n), None) => format!("[\"{n}\"]"),
-        _ => "[]".into(),
+    // The author is the git identity, or else `$USER`; with neither, `authors` is left out
+    // rather than written empty or with a placeholder.
+    let user = std::env::var("USER").ok().map(|u| u.trim().replace(['"', '\\'], "")).filter(|u| !u.is_empty());
+    let author = match (git("user.name"), git("user.email")) {
+        (Some(n), Some(e)) => Some(format!("{n} <{e}>")),
+        (Some(n), None) => Some(n),
+        _ => user,
     };
-    let manifest = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nauthors = {authors}\nlicense = \"Apache-2.0\"\n");
+    let authors = author.map(|a| format!("authors = [\"{a}\"]\n")).unwrap_or_default();
+    let manifest = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{authors}license = \"Apache-2.0\"\n");
     let main = "module main\n\npub fn main(sys: System) -> Result[Unit, IoError] {\n  sys.out.print_line(\"hello from NAME\")\n}\n".replace("NAME", name);
     let r = std::fs::create_dir_all(dir.join("src"))
         .and_then(|_| std::fs::write(dir.join("mizan.toml"), manifest))

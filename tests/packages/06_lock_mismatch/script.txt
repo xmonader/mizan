@@ -1,0 +1,26 @@
+$ pkg lock app
+$ run app
+out ~ area 12
+# Editing a locked dependency is caught by its content hash.
+append geo/src/shapes.mz \npub fn extra() -> Int {\n  2\n}\n
+$ check app
+exit 1
+err ~ error[M0120]
+err ~ the content of package `geo` does not match `mizan.lock`
+$ run app
+exit 1
+err ~ error[M0120]
+$ pkg lock app
+$ check app
+out ~ ok
+# A new version of the dependency makes the lock stale.
+write geo/mizan.toml [package]\nname = "geo"\nversion = "0.2.0"\n
+$ check app
+exit 1
+err ~ error[M0119]
+$ pkg lock app
+$ check app
+remove app/mizan.lock
+$ check app
+exit 1
+err ~ `mizan.lock` is missing

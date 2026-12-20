@@ -1,0 +1,16 @@
+module shapes
+
+pub record Rect {
+  w: Int
+  h: Int
+}
+
+pub fn area(r: Rect) -> Int
+  requires r.w >= 0 and r.h >= 0
+{
+  r.w * r.h
+}
+
+fn helper() -> Int {
+  1
+}

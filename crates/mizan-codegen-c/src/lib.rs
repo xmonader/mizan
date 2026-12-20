@@ -1088,6 +1088,7 @@ impl<'a> Gen<'a> {
                 self.emit("break;");
                 imm("MZ_UNIT")
             }
+            ExprKind::MacroCall(_) | ExprKind::Quote(_) => self.unsup("M1009", e.span, "an unexpanded macro use"),
             ExprKind::Continue => {
                 self.emit("continue;");
                 imm("MZ_UNIT")

@@ -1,0 +1,17 @@
+$ pkg vendor app
+out ~ vendored 1 package(s)
+file app/vendor/geo/src/shapes.mz ~ pub fn area
+file app/vendor/geo/mizan.toml ~ name = "geo"
+# The original source is no longer needed.
+remove geo
+$ run app
+out ~ area 12
+# The vendored copy is still checked against the lock.
+append app/vendor/geo/src/shapes.mz \npub fn extra() -> Int {\n  2\n}\n
+$ check app
+exit 1
+err ~ error[M0120]
+remove app/vendor/geo
+$ check app
+exit 1
+err ~ error[M0123]

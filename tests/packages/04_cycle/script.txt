@@ -1,0 +1,7 @@
+$ pkg lock app
+exit 1
+err ~ error[M0117]
+err ~ dependency cycle: app -> b -> app
+$ check app
+exit 1
+err ~ error[M0117]

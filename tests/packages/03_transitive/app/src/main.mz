@@ -1,0 +1,7 @@
+module main
+
+import geo.square.{square_area}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("square ${square_area(4)}")
+}

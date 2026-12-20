@@ -1,0 +1,10 @@
+module main
+
+import model.{Point, Color, norm, code}
+import geo.plane.{score, twice}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line(
+    "own ${norm(Point(x: 3, y: 4))} ${code(Green)} dep ${score(3, y: 4)} ${twice(5)}",
+  )
+}

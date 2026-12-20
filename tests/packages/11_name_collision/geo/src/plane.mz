@@ -1,0 +1,31 @@
+module plane
+
+pub record Point {
+  x: Int
+  y: Int
+}
+
+pub enum Color {
+  Red
+  Blue
+}
+
+pub fn norm(p: Point) -> Int {
+  p.x * p.x + p.y * p.y
+}
+
+fn helper(c: Color) -> Int {
+  match c {
+    Red => 1
+    Blue => 2
+  }
+}
+
+pub fn score(x: Int, y: Int) -> Int {
+  helper(Red) + norm(Point(x: x, y: y))
+}
+
+// The parameter shadows the top-level `norm`.
+pub fn twice(norm: Int) -> Int {
+  norm * 2
+}

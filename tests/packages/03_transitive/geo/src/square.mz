@@ -1,0 +1,7 @@
+module square
+
+import util.num.{sq}
+
+pub fn square_area(side: Int) -> Int {
+  sq(side)
+}

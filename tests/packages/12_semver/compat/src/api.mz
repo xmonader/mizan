@@ -1,0 +1,32 @@
+module api
+
+pub record Account {
+  id: Int
+  balance: Int
+}
+
+pub enum Kind {
+  Checking
+  Savings
+}
+
+pub fn deposit(a: Account, amount: Int) -> Account
+  requires amount > 0
+  ensures result.balance == a.balance + amount
+{
+  Account(id: a.id, balance: a.balance + amount)
+}
+
+pub fn fee(k: Kind) -> Int {
+  2
+}
+
+fn internal() -> Int {
+  41
+}
+
+pub fn withdraw(a: Account, amount: Int) -> Account
+  requires amount > 0
+{
+  Account(id: a.id, balance: a.balance - amount)
+}

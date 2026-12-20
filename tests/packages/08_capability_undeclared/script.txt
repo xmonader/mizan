@@ -1,0 +1,16 @@
+# A public function accepting `Fs` (directly, or inside a record) needs `uses = ["Fs"]`.
+$ pkg lock app
+$ check app
+exit 1
+err ~ error[M0121]
+err ~ public function `open` of package `store` accepts the capability `Fs`
+err ~ public function `count` of package `store` accepts the capability `Fs`
+# Declared, but the root has not approved it.
+write store/mizan.toml [package]\nname = "store"\nversion = "0.1.0"\n\n[capabilities]\nuses = ["Fs"]\n
+$ pkg lock app
+$ check app
+exit 1
+err ~ error[M0122]
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nstore = { path = "../store", allow = ["Fs"] }\n
+$ check app
+out ~ ok

@@ -1,0 +1,5 @@
+# `Point`, `Color`, `Red`, `norm` and `helper` exist in both packages; each package sees its own.
+$ pkg lock app
+$ run app
+out ~ own 7 20 dep 26 10
+$ test app
