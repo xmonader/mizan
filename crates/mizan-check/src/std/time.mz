@@ -1,0 +1,248 @@
+// std.time: instants, UTC calendar dates and ISO-8601. The clock itself is the `Clock`
+// capability (`sys.clock`, or `Clock.fake(ms)` in tests).
+module std.time
+
+pub record Instant {
+  unix_millis: Int
+}
+
+pub record DateTime {
+  year: Int
+  month: Int
+  day: Int
+  hour: Int
+  minute: Int
+  second: Int
+  millis: Int
+}
+
+pub record Date {
+  year: Int
+  month: Int
+  day: Int
+}
+
+fn tm_fdiv(a: Int, b: Int) -> Int {
+  let q = a / b
+  if q * b > a { q - 1 } else { q }
+}
+
+fn tm_is_leap(y: Int) -> Bool = (y % 4 == 0 and y % 100 != 0) or y % 400 == 0
+
+fn tm_days_in_month(y: Int, m: Int) -> Int {
+  if m == 2 {
+    return if tm_is_leap(y) { 29 } else { 28 }
+  }
+  if m == 4 or m == 6 or m == 9 or m == 11 { 30 } else { 31 }
+}
+
+// Days since 1970-01-01 of a proleptic Gregorian date (Hinnant's algorithm).
+fn tm_days_from_civil(y0: Int, m: Int, d: Int) -> Int {
+  let y = if m <= 2 { y0 - 1 } else { y0 }
+  let era = tm_fdiv(y, b: 400)
+  let yoe = y - era * 400
+  let mp = if m > 2 { m - 3 } else { m + 9 }
+  let doy = (153 * mp + 2) / 5 + d - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + doe - 719468
+}
+
+fn tm_civil_from_days(z0: Int) -> (Int, Int, Int) {
+  let z = z0 + 719468
+  let era = tm_fdiv(z, b: 146097)
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let y = yoe + era * 400
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let d = doy - (153 * mp + 2) / 5 + 1
+  let m = if mp < 10 { mp + 3 } else { mp - 9 }
+  (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn tm_pad(n: Int, width: Int) -> String {
+  if n < 0 {
+    return "-" + "${0 - n}".pad_left(width, "0")
+  }
+  "${n}".pad_left(width, "0")
+}
+
+record TmCur {
+  cs: List[String]
+  pos: Int
+  text: String
+}
+
+fn tm_bad(text: String, why: String) -> String = "invalid ISO-8601 date `" + text + "`: " + why
+
+fn tm_num(inout c: TmCur, n: Int) -> Result[Int, String] {
+  var v = 0
+  var i = 0
+  while i < n {
+    if c.pos >= c.cs.len() {
+      return Err(tm_bad(c.text, why: "it ends early"))
+    }
+    let ch = c.cs[c.pos]
+    if not "0123456789".contains(ch) {
+      return Err(tm_bad(c.text, why: "expected a digit at character ${c.pos}"))
+    }
+    v = v * 10 + ch.codes()[0] - 48
+    c.pos += 1
+    i += 1
+  }
+  Ok(v)
+}
+
+fn tm_lit(inout c: TmCur, s: String) -> Result[Unit, String] {
+  if c.pos < c.cs.len() and c.cs[c.pos] == s {
+    c.pos += 1
+    return Ok(())
+  }
+  Err(tm_bad(c.text, why: "expected `" + s + "` at character ${c.pos}"))
+}
+
+fn tm_parse(text: String) -> Result[DateTime, String] {
+  var c = TmCur(cs: text.chars(), pos: 0, text: text)
+  let y = tm_num(inout c, n: 4)?
+  tm_lit(inout c, s: "-")?
+  let mo = tm_num(inout c, n: 2)?
+  tm_lit(inout c, s: "-")?
+  let d = tm_num(inout c, n: 2)?
+  if mo < 1 or mo > 12 {
+    return Err(tm_bad(text, why: "month ${mo} is out of range"))
+  }
+  if d < 1 or d > tm_days_in_month(y, m: mo) {
+    return Err(tm_bad(text, why: "day ${d} is out of range"))
+  }
+  var h = 0
+  var mi = 0
+  var s = 0
+  var ms = 0
+  var offset = 0
+  if c.pos < c.cs.len() {
+    let t = c.cs[c.pos]
+    if t != "T" and t != "t" and t != " " {
+      return Err(tm_bad(text, why: "expected `T` at character ${c.pos}"))
+    }
+    c.pos += 1
+    h = tm_num(inout c, n: 2)?
+    tm_lit(inout c, s: ":")?
+    mi = tm_num(inout c, n: 2)?
+    tm_lit(inout c, s: ":")?
+    s = tm_num(inout c, n: 2)?
+    if h > 23 or mi > 59 or s > 59 {
+      return Err(tm_bad(text, why: "the time of day is out of range"))
+    }
+    if c.pos < c.cs.len() and c.cs[c.pos] == "." {
+      c.pos += 1
+      var digits = 0
+      while c.pos < c.cs.len() and "0123456789".contains(c.cs[c.pos]) {
+        if digits < 3 {
+          ms = ms * 10 + c.cs[c.pos].codes()[0] - 48
+        }
+        digits += 1
+        c.pos += 1
+      }
+      if digits == 0 {
+        return Err(tm_bad(text, why: "expected digits after `.`"))
+      }
+      while digits < 3 {
+        ms = ms * 10
+        digits += 1
+      }
+    }
+    if c.pos >= c.cs.len() {
+      return Err(tm_bad(text, why: "missing time zone (`Z` or `+hh:mm`)"))
+    }
+    let z = c.cs[c.pos]
+    c.pos += 1
+    if z == "+" or z == "-" {
+      let oh = tm_num(inout c, n: 2)?
+      tm_lit(inout c, s: ":")?
+      let om = tm_num(inout c, n: 2)?
+      if oh > 23 or om > 59 {
+        return Err(tm_bad(text, why: "the offset is out of range"))
+      }
+      offset = (oh * 60 + om) * 60000
+      if z == "-" {
+        offset = 0 - offset
+      }
+    } else if z != "Z" and z != "z" {
+      return Err(tm_bad(text, why: "expected `Z` or an offset at character ${c.pos - 1}"))
+    }
+  }
+  if c.pos != c.cs.len() {
+    return Err(tm_bad(text, why: "unexpected text at character ${c.pos}"))
+  }
+  let local = DateTime(year: y, month: mo, day: d, hour: h, minute: mi, second: s, millis: ms)
+  Ok(DateTime.from_unix_millis(local.to_unix_millis() - offset))
+}
+
+impl Instant {
+  fn plus(self, d: Duration) -> Instant = Instant(unix_millis: self.unix_millis + d.to_millis())
+
+  fn minus(self, d: Duration) -> Instant = Instant(unix_millis: self.unix_millis - d.to_millis())
+
+  fn since(self, earlier: Instant) -> Duration = (self.unix_millis - earlier.unix_millis).millis
+
+  fn to_datetime(self) -> DateTime = DateTime.from_unix_millis(self.unix_millis)
+
+  fn format_iso(self) -> String = self.to_datetime().format_iso()
+}
+
+impl DateTime {
+  fn from_unix_millis(ms: Int) -> DateTime {
+    let days = tm_fdiv(ms, b: 86400000)
+    let rem = ms - days * 86400000
+    let c = tm_civil_from_days(days)
+    DateTime(year: c.0, month: c.1, day: c.2, hour: rem / 3600000, minute: rem / 60000 % 60, second: rem / 1000 % 60, millis: rem % 1000)
+  }
+
+  fn from_unix_seconds(s: Int) -> DateTime = DateTime.from_unix_millis(s * 1000)
+
+  fn to_unix_millis(self) -> Int = tm_days_from_civil(self.year, m: self.month, d: self.day) * 86400000 + self.hour * 3600000 + self.minute * 60000 + self.second * 1000 + self.millis
+
+  fn to_unix_seconds(self) -> Int = tm_fdiv(self.to_unix_millis(), b: 1000)
+
+  fn to_instant(self) -> Instant = Instant(unix_millis: self.to_unix_millis())
+
+  fn date(self) -> Date = Date(year: self.year, month: self.month, day: self.day)
+
+  fn format_iso(self) -> String {
+    let base = self.date().format_iso() + "T" + tm_pad(self.hour, width: 2) + ":" + tm_pad(self.minute, width: 2) + ":" + tm_pad(self.second, width: 2)
+    if self.millis == 0 { base + "Z" } else { base + "." + tm_pad(self.millis, width: 3) + "Z" }
+  }
+
+  fn parse_iso(text: String) -> Result[DateTime, String] = tm_parse(text)
+}
+
+impl Date {
+  fn from_days(days: Int) -> Date {
+    let c = tm_civil_from_days(days)
+    Date(year: c.0, month: c.1, day: c.2)
+  }
+
+  fn days_since_epoch(self) -> Int = tm_days_from_civil(self.year, m: self.month, d: self.day)
+
+  fn add_days(self, n: Int) -> Date = Date.from_days(self.days_since_epoch() + n)
+
+  // ISO weekday: 1 is Monday, 7 is Sunday.
+  fn weekday(self) -> Int {
+    let d = self.days_since_epoch() + 3
+    d - tm_fdiv(d, b: 7) * 7 + 1
+  }
+
+  fn is_leap_year(self) -> Bool = tm_is_leap(self.year)
+
+  fn days_in_month(self) -> Int = tm_days_in_month(self.year, m: self.month)
+
+  fn format_iso(self) -> String = tm_pad(self.year, width: 4) + "-" + tm_pad(self.month, width: 2) + "-" + tm_pad(self.day, width: 2)
+
+  fn parse_iso(text: String) -> Result[Date, String] {
+    if text.len() != 10 {
+      return Err(tm_bad(text, why: "expected YYYY-MM-DD"))
+    }
+    let dt = tm_parse(text)?
+    Ok(dt.date())
+  }
+}

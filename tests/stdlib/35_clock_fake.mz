@@ -1,0 +1,14 @@
+// expect-output: 2025-12-20T18:40:00Z 2025-12-20T18:41:30.500Z
+// expect-output: 90500 2025-12-20T18:41:00Z 2025-12-20T18:39:59Z 1766256090500 2004
+import std.time.{Clock, Instant, DateTime, Date}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let c = Clock.fake(1766256000000)
+  let t0 = c.now()
+  c.advance(90.seconds)
+  c.sleep(500.millis)
+  let t1 = c.now()
+  sys.out.print_line(t0.format_iso() + " " + t1.format_iso())
+  sys.out.print_line("${t1.since(t0).to_millis()} ${t0.plus(1.minutes).format_iso()} ${t0.minus(1.seconds).format_iso()} ${c.ticks().to_millis()} ${2.seconds.plus(5.millis).minus(1.millis).to_millis()}")
+  Ok(())
+}

@@ -1,0 +1,7 @@
+// expect-panic: `advance` needs a fake clock
+import std.time.{Clock, Instant, DateTime, Date}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.clock.advance(1.seconds)
+  Ok(())
+}

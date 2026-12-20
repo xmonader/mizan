@@ -1,0 +1,19 @@
+// expect-output: Ok(DateTime(year: 2024, month: 2, day: 29, hour: 10, minute: 30, second: 0, millis: 500))
+// expect-output: Ok(1797792000)
+// expect-output: Err("invalid ISO-8601 date `2023-02-29`: day 29 is out of range")
+// expect-output: Err("invalid ISO-8601 date `2026-13-01`: month 13 is out of range")
+// expect-output: Err("invalid ISO-8601 date `2026-01-01T10:00:00`: missing time zone (`Z` or `+hh:mm`)")
+// expect-output: Err("invalid ISO-8601 date `2026-01-01T24:00:00Z`: the time of day is out of range")
+// expect-output: Err("invalid ISO-8601 date `2026-1-01`: expected YYYY-MM-DD")
+import std.time.{Clock, Instant, DateTime, Date}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${DateTime.parse_iso("2024-02-29T12:30:00.5+02:00")}")
+  sys.out.print_line("${DateTime.parse_iso("2026-12-20T18:40:00Z").map(fn(d) => d.to_unix_seconds())}")
+  sys.out.print_line("${DateTime.parse_iso("2023-02-29")}")
+  sys.out.print_line("${DateTime.parse_iso("2026-13-01")}")
+  sys.out.print_line("${DateTime.parse_iso("2026-01-01T10:00:00")}")
+  sys.out.print_line("${DateTime.parse_iso("2026-01-01T24:00:00Z")}")
+  sys.out.print_line("${Date.parse_iso("2026-1-01")}")
+  Ok(())
+}

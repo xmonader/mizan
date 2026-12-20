@@ -1,0 +1,8 @@
+// expect-panic: int_in: the lower bound 3 is above the upper bound 2
+import std.rand.{Rng}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let r = Rng.seeded(1)
+  sys.out.print_line("${r.int_in(3, 2)}")
+  Ok(())
+}
