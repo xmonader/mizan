@@ -80,6 +80,8 @@ pub struct Outcome {
     /// Functions of a verified module that take a capability (`main(sys: System)`): they
     /// perform effects, are not proved, and keep every run-time check.
     pub skipped: Vec<String>,
+    /// Trait-impl methods in verified modules, which are not verified.
+    pub trait_methods: Vec<String>,
 }
 
 impl Outcome {
@@ -355,6 +357,7 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
             keys.push(f.key.clone());
         }
     }
+    out.trait_methods = p.trait_methods.clone();
     out.functions = keys.len();
     structure(&p, &keys, &mut out.diags);
     if !out.diags.is_empty() {
@@ -363,8 +366,13 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
     let mut irs = Vec::new();
     for k in &keys {
         let mut lw = Lw::new(&p);
-        if let Ok(ir) = lw.lower_fn(&p.fns[k]) {
-            irs.push(ir);
+        match lw.lower_fn(&p.fns[k]) {
+            Ok(ir) => irs.push(ir),
+            Err(()) if lw.diags.is_empty() => {
+                let f = p.fns[k].decl;
+                lw.diags.push(Diagnostic::new("M0910", f.name_span, format!("`{}` could not be translated for verification", f.name)));
+            }
+            Err(()) => {}
         }
         out.diags.extend(lw.diags);
     }
@@ -500,11 +508,13 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
         }
     });
     let results: Vec<(Verdict, Option<String>)> = results.into_iter().map(|m| m.into_inner().unwrap().unwrap()).collect();
-    let mut reported: HashSet<usize> = HashSet::new();
+    // Identical queries are solved once but reported for every function and location
+    // that needs them; exact repeats at one location (two checks of one value) count once.
+    let mut reported: HashSet<(usize, &str, Span)> = HashSet::new();
     for (i, j) in jobs.iter().enumerate() {
         let u = slot[i];
         let (v, extra) = &results[u];
-        if !reported.insert(u) {
+        if !reported.insert((u, j.function.as_str(), j.q.ob.span)) {
             continue;
         }
         let cex = match (v, extra) {

@@ -188,6 +188,9 @@ fn prove(mods: &[mizan_syntax::ast::Module], info: &mizan_check::CheckOutput, sm
         for d in &o.diags {
             eprint!("{}", d.render(sm));
         }
+        for m in &o.trait_methods {
+            println!("note: trait method `{m}` is not verified; its contracts are checked at run time and its laws by `mizan test`");
+        }
         for f in &o.skipped {
             println!("note: `{f}` takes a capability, so it is not proved; its contracts are checked at run time");
         }

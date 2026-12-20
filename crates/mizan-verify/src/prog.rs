@@ -30,6 +30,8 @@ pub struct Prog<'a> {
     pub sm: &'a SourceMap,
     /// Functions reachable from each function through calls in its body.
     pub reach: HashMap<String, HashSet<String>>,
+    /// Trait-impl methods of verified user modules: not verified (trait laws are tested).
+    pub trait_methods: Vec<String>,
 }
 
 pub fn te_to_ty(te: &TypeExpr, subst: &[(String, Ty)], self_ty: Option<&Ty>) -> Ty {
@@ -87,6 +89,7 @@ impl<'a> Prog<'a> {
             info,
             sm,
             reach: HashMap::new(),
+            trait_methods: Vec::new(),
         };
         for m in mods {
             for it in &m.items {
@@ -119,6 +122,13 @@ impl<'a> Prog<'a> {
                         for f in &im.methods {
                             let key = format!("{}.{}", type_name(&target), f.name);
                             p.add_fn(f, key, Some(&target), f.level.max(m.level), mi > 0);
+                        }
+                    }
+                    ItemKind::Impl(im) if mi > 0 && m.level.is_some() => {
+                        let target = te_to_ty(&im.target, &[], None);
+                        let tn = im.trait_name.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+                        for f in &im.methods {
+                            p.trait_methods.push(format!("{tn}.{} for {}", f.name, type_name(&target)));
                         }
                     }
                     _ => {}

@@ -1120,7 +1120,12 @@ impl<'p, 'a> Lw<'p, 'a> {
         let callee = fi.decl.name.clone();
         if let Some(cur) = self.cur {
             if self.p.same_group(&cur.key, key) {
-                let (Some(_), Some(kd)) = (&cur.decl.decreases, &fi.decl.decreases) else { return Err(()) };
+                let (Some(_), Some(kd)) = (&cur.decl.decreases, &fi.decl.decreases) else {
+                    if cur.decl.decreases.is_some() {
+                        self.diags.push(Diagnostic::new("M0930", e.span, format!("`{callee}` is mutually recursive with `{}` but has no `decreases` measure", cur.decl.name)));
+                    }
+                    return Err(());
+                };
                 self.push();
                 for (pn, v) in names.iter().zip(&vals) {
                     self.bind(pn, v.clone());

@@ -1,0 +1,10 @@
+// expect-proved: 6
+module parity @proved
+fn even(n: Int) -> Bool
+  requires n >= 0
+  decreases n
+= if n == 0 { true } else { odd(n - 1) }
+fn odd(n: Int) -> Bool
+  requires n >= 0
+  decreases n
+= if n == 0 { false } else { even(n - 1) }
