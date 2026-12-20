@@ -1,0 +1,149 @@
+//! Hover, definition, references, symbols, completion, formatting and rename.
+mod common;
+use common::*;
+
+const CLAMP: &str = "module h
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+  requires lo <= hi
+  ensures lo <= result and result <= hi
+{
+  if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+type Percent = Int range 0..=100
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  let v = clamp(5, lo: 0, hi: 3)
+  let p: Percent = 50
+  sys.out.print_line(\"${v} ${p}\")
+}
+";
+
+#[test]
+fn hover_shows_contracts_types_and_refinements() {
+    let uri = "file:///nonexistent/mizan-lsp/h.mz";
+    let input = init() + &open(uri, CLAMP) + &at(1, "textDocument/hover", uri, 12, 11) + &at(2, "textDocument/hover", uri, 12, 6) + &at(3, "textDocument/hover", uri, 14, 29) + &end();
+    let (_, msgs) = session(&input);
+    assert!(diagnostics(&msgs, uri)[0].is_empty());
+    let h = result(&msgs, 1).at(&["contents", "value"]).unwrap().as_str().unwrap();
+    assert!(h.contains("fn clamp(x: Int, lo: Int, hi: Int) -> Int"), "{h}");
+    assert!(h.contains("requires lo <= hi") && h.contains("ensures lo <= result and result <= hi"), "{h}");
+    let h = result(&msgs, 2).at(&["contents", "value"]).unwrap().as_str().unwrap();
+    assert!(h.contains("let v: Int"), "{h}");
+    let h = result(&msgs, 3).at(&["contents", "value"]).unwrap().as_str().unwrap();
+    assert!(h.contains("let p: Percent") && h.contains("type Percent = Int range 0..=100"), "{h}");
+}
+
+const POINT: &str = "module c
+
+record Point {
+  x: Int
+  y: Int
+}
+
+impl Point {
+  fn norm(self) -> Int = self.x + self.y
+}
+
+enum Shape {
+  Circle(r: Int)
+  Square(side: Int)
+}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  let p = Point(x: 1, y: 2)
+  let q = p.
+  sys.out.print_line(\"${q}\")
+}
+";
+
+#[test]
+fn completion_and_symbols() {
+    let uri = "file:///nonexistent/mizan-lsp/c.mz";
+    let fixed = POINT.replace("p.\n", "p.norm()\n");
+    let input = init()
+        + &open(uri, POINT)
+        + &at(1, "textDocument/completion", uri, 18, 12)
+        + &change(uri, &fixed)
+        + &at(2, "textDocument/completion", uri, 18, 10)
+        + &req(3, "textDocument/documentSymbol", Json::obj([("textDocument", doc(uri))]))
+        + &end();
+    let (_, msgs) = session(&input);
+    let labels = |id| -> Vec<String> { result(&msgs, id).get("items").unwrap().as_arr().unwrap().iter().map(|i| i.get("label").unwrap().as_str().unwrap().to_string()).collect() };
+    let dot = labels(1);
+    assert_eq!(dot, vec!["x", "y", "norm"], "{dot:?}");
+    let all = labels(2);
+    for want in ["p", "sys", "Point", "Shape", "Circle", "main", "abs", "while"] {
+        assert!(all.iter().any(|l| l == want), "{want} missing from {all:?}");
+    }
+    assert!(!all.iter().any(|l| l == "q"), "q is not in scope yet");
+    let syms = result(&msgs, 3).as_arr().unwrap();
+    let names: Vec<&str> = syms.iter().map(|s| s.get("name").unwrap().as_str().unwrap()).collect();
+    assert_eq!(names, vec!["Point", "impl Point", "Shape", "main"]);
+    let point = &syms[0];
+    assert_eq!(num(point, &["kind"]), 23);
+    let kids: Vec<&str> = point.get("children").unwrap().as_arr().unwrap().iter().map(|s| s.get("name").unwrap().as_str().unwrap()).collect();
+    assert_eq!(kids, vec!["x", "y"]);
+    let shape = &syms[2];
+    let circle = &shape.get("children").unwrap().as_arr().unwrap()[0];
+    assert_eq!((circle.get("name").unwrap().as_str(), num(circle, &["kind"])), (Some("Circle"), 22));
+    assert_eq!(num(&syms[1].get("children").unwrap().as_arr().unwrap()[0], &["kind"]), 6);
+}
+
+#[test]
+fn formatting_matches_mizan_fmt() {
+    let uri = "file:///nonexistent/mizan-lsp/f.mz";
+    let src = "module f\nfn  add( a:Int,b : Int )->Int=a+b\n\n\n\npub fn main(sys: System) -> Result[Unit, IoError] { sys.out.print_line(\"${add(1, b: 2)}\") }\n";
+    let broken = "module f\nfn add( {\n";
+    let input = init() + &open(uri, src) + &req(1, "textDocument/formatting", Json::obj([("textDocument", doc(uri)), ("options", Json::obj([("tabSize", 2i64.into()), ("insertSpaces", true.into())]))])) + &change(uri, broken) + &req(2, "textDocument/formatting", Json::obj([("textDocument", doc(uri))])) + &end();
+    let (_, msgs) = session(&input);
+    let edits = result(&msgs, 1).as_arr().unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].get("newText").unwrap().as_str().unwrap(), mizan_syntax::fmt::format(src).unwrap());
+    assert_eq!(num(&edits[0], &["range", "end", "line"]), 6);
+    assert!(result(&msgs, 2).as_arr().unwrap().is_empty());
+}
+
+#[test]
+fn project_definition_references_rename() {
+    let (dir, mu, uu, main, _) = project("refs");
+    let input = init()
+        + &open(&mu, &main)
+        + &at(1, "textDocument/definition", &mu, 6, 11)
+        + &req(2, "textDocument/references", Json::obj([("textDocument", doc(&mu)), ("position", Json::obj([("line", 6i64.into()), ("character", 11i64.into())])), ("context", Json::obj([("includeDeclaration", true.into())]))]))
+        + &req(3, "textDocument/references", Json::obj([("textDocument", doc(&mu)), ("position", Json::obj([("line", 5i64.into()), ("character", 11i64.into())])), ("context", Json::obj([("includeDeclaration", false.into())]))]))
+        + &at(4, "textDocument/prepareRename", &mu, 6, 11)
+        + &req(5, "textDocument/rename", Json::obj([("textDocument", doc(&mu)), ("position", Json::obj([("line", 6i64.into()), ("character", 11i64.into())])), ("newName", "plus".into())]))
+        + &req(6, "textDocument/rename", Json::obj([("textDocument", doc(&mu)), ("position", Json::obj([("line", 7i64.into()), ("character", 10i64.into())])), ("newName", "say".into())]))
+        + &req(7, "textDocument/rename", Json::obj([("textDocument", doc(&mu)), ("position", Json::obj([("line", 5i64.into()), ("character", 6i64.into())])), ("newName", "fn".into())]))
+        + &req(8, "textDocument/rename", Json::obj([("textDocument", doc(&mu)), ("position", Json::obj([("line", 5i64.into()), ("character", 6i64.into())])), ("newName", "pt".into())]))
+        + &at(9, "textDocument/definition", &mu, 6, 16)
+        + &end();
+    let (_, msgs) = session(&input);
+    assert!(diagnostics(&msgs, &mu)[0].is_empty(), "{msgs:?}");
+    assert!(diagnostics(&msgs, &uu)[0].is_empty());
+    let def = result(&msgs, 1);
+    assert_eq!(def.get("uri").unwrap().as_str(), Some(uu.as_str()));
+    assert_eq!((num(def, &["range", "start", "line"]), num(def, &["range", "start", "character"])), (7, 7));
+    // `add`: definition, import, two calls.
+    assert_eq!(result(&msgs, 2).as_arr().unwrap().len(), 4);
+    // `Point` without its declaration: the import and the construction.
+    assert_eq!(result(&msgs, 3).as_arr().unwrap().len(), 2);
+    assert_eq!(result(&msgs, 4).get("placeholder").unwrap().as_str(), Some("add"));
+    let changes = result(&msgs, 5).get("changes").unwrap();
+    let main_edits = changes.get(&mu).unwrap().as_arr().unwrap();
+    let util_edits = changes.get(&uu).unwrap().as_arr().unwrap();
+    assert_eq!((main_edits.len(), util_edits.len()), (3, 1));
+    assert!(main_edits.iter().chain(util_edits).all(|e| e.get("newText").unwrap().as_str() == Some("plus")));
+    assert_eq!(num(&util_edits[0], &["range", "start", "line"]), 7);
+    assert_eq!(num(response(&msgs, 6), &["error", "code"]), -32803, "renaming a std method is refused");
+    assert_eq!(num(response(&msgs, 7), &["error", "code"]), -32803, "a keyword is not a valid name");
+    let local = result(&msgs, 8).get("changes").unwrap().get(&mu).unwrap().as_arr().unwrap();
+    assert_eq!(local.len(), 3, "the binding and two uses of `p`");
+    // The field `x` in `p.x` goes to the record field in the other module.
+    let fdef = result(&msgs, 9);
+    assert_eq!(fdef.get("uri").unwrap().as_str(), Some(uu.as_str()));
+    assert_eq!(num(fdef, &["range", "start", "line"]), 3);
+    let _ = std::fs::remove_dir_all(dir);
+}
