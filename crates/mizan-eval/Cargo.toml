@@ -1,0 +1,12 @@
+[package]
+name = "mizan-eval"
+description = "Reference interpreter for the Mizan language"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mizan-syntax = { path = "../mizan-syntax" }
+mizan-check = { path = "../mizan-check" }

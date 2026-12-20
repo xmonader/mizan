@@ -1,0 +1,286 @@
+//! Run-time values. Aggregates are reference counted and copied on write
+//! (`Rc::make_mut`), so assignment is a logical copy: value semantics without deep copies.
+use mizan_check::{Res, Ty};
+use mizan_syntax::ast::{Expr, Param};
+use mizan_syntax::Span;
+use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+pub type Env<'a> = Vec<(Rc<str>, Value<'a>)>;
+
+#[derive(Clone)]
+pub enum Value<'a> {
+    Unit,
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(Rc<str>),
+    List(Rc<Vec<Value<'a>>>),
+    Map(Rc<BTreeMap<Key<'a>, Value<'a>>>),
+    Tuple(Rc<Vec<Value<'a>>>),
+    Record(Rc<Rec<'a>>),
+    Variant(Rc<Var<'a>>),
+    /// Half-open integer range `lo..<hi`.
+    Range(i64, i64),
+    Func(Rc<Func<'a>>),
+    /// Milliseconds.
+    Duration(i64),
+    Cap(Cap),
+    Args(Rc<Vec<String>>),
+    Scope(Rc<RefCell<ScopeState<'a>>>),
+    Task(Rc<Value<'a>>),
+    Actor(Rc<RefCell<ActorInst<'a>>>),
+    ActorInit(Rc<str>),
+}
+
+#[derive(Clone)]
+pub struct Rec<'a> {
+    pub name: Rc<str>,
+    pub fields: Vec<(Rc<str>, Value<'a>)>,
+}
+
+#[derive(Clone)]
+pub struct Var<'a> {
+    pub enum_name: Rc<str>,
+    pub name: Rc<str>,
+    pub fields: Vec<(Rc<str>, Value<'a>)>,
+}
+
+pub enum Func<'a> {
+    User { name: String, targs: Vec<Ty> },
+    Method { self_ty: Ty, trait_name: Option<String>, name: String, targs: Vec<Ty> },
+    Closure { params: &'a [Param], body: &'a Expr, env: Env<'a>, tyenv: Vec<(String, Ty)> },
+    /// `T.check`, `T.parse`, `T.from` used as function values.
+    Static(Res),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cap {
+    System,
+    Out,
+    Fs,
+    FsRead,
+}
+
+pub struct ScopeState<'a> {
+    pub deadline: Option<Duration>,
+    pub start: Instant,
+    pub closed: bool,
+    pub actors: Vec<Rc<RefCell<ActorInst<'a>>>>,
+}
+
+pub struct Msg<'a> {
+    pub handler: String,
+    pub args: Vec<Value<'a>>,
+    pub span: Span,
+    pub reply: bool,
+}
+
+pub struct ActorInst<'a> {
+    pub name: Rc<str>,
+    pub fields: Vec<(Rc<str>, Value<'a>)>,
+    pub queue: VecDeque<Msg<'a>>,
+    pub running: bool,
+    pub failed: Option<String>,
+    pub observed: bool,
+    pub stopped: bool,
+    pub reply: Option<Value<'a>>,
+}
+
+/// A map key: values ordered by `cmp_values`.
+#[derive(Clone)]
+pub struct Key<'a>(pub Value<'a>);
+
+impl PartialEq for Key<'_> {
+    fn eq(&self, o: &Self) -> bool {
+        cmp_values(&self.0, &o.0) == Ordering::Equal
+    }
+}
+impl Eq for Key<'_> {}
+impl PartialOrd for Key<'_> {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Key<'_> {
+    fn cmp(&self, o: &Self) -> Ordering {
+        cmp_values(&self.0, &o.0)
+    }
+}
+
+fn rank(v: &Value) -> u8 {
+    match v {
+        Value::Unit => 0,
+        Value::Bool(_) => 1,
+        Value::Int(_) => 2,
+        Value::Float(_) => 3,
+        Value::Str(_) => 4,
+        Value::Tuple(_) => 5,
+        Value::List(_) => 6,
+        Value::Map(_) => 7,
+        Value::Record(_) => 8,
+        Value::Variant(_) => 9,
+        Value::Range(..) => 10,
+        Value::Duration(_) => 11,
+        _ => 12,
+    }
+}
+
+fn cmp_seq<'v, 'a: 'v>(a: impl Iterator<Item = &'v Value<'a>>, b: impl Iterator<Item = &'v Value<'a>>) -> Ordering {
+    let (a, b): (Vec<_>, Vec<_>) = (a.collect(), b.collect());
+    for (x, y) in a.iter().zip(b.iter()) {
+        let c = cmp_values(x, y);
+        if c != Ordering::Equal {
+            return c;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// A total order on values (used by sort and map keys).
+pub fn cmp_values<'a>(a: &Value<'a>, b: &Value<'a>) -> Ordering {
+    match (a, b) {
+        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::Float(x), Value::Float(y)) => x.total_cmp(y),
+        (Value::Str(x), Value::Str(y)) => x.cmp(y),
+        (Value::Duration(x), Value::Duration(y)) => x.cmp(y),
+        (Value::Range(a1, b1), Value::Range(a2, b2)) => (a1, b1).cmp(&(a2, b2)),
+        (Value::Tuple(x), Value::Tuple(y)) | (Value::List(x), Value::List(y)) => cmp_seq(x.iter(), y.iter()),
+        (Value::Map(x), Value::Map(y)) => {
+            let xs: Vec<Value> = x.iter().flat_map(|(k, v)| [k.0.clone(), v.clone()]).collect();
+            let ys: Vec<Value> = y.iter().flat_map(|(k, v)| [k.0.clone(), v.clone()]).collect();
+            cmp_values(&Value::List(Rc::new(xs)), &Value::List(Rc::new(ys)))
+        }
+        (Value::Record(x), Value::Record(y)) => {
+            x.name.cmp(&y.name).then_with(|| cmp_seq(x.fields.iter().map(|f| &f.1), y.fields.iter().map(|f| &f.1)))
+        }
+        (Value::Variant(x), Value::Variant(y)) => x
+            .enum_name
+            .cmp(&y.enum_name)
+            .then_with(|| x.name.cmp(&y.name))
+            .then_with(|| cmp_seq(x.fields.iter().map(|f| &f.1), y.fields.iter().map(|f| &f.1))),
+        _ => rank(a).cmp(&rank(b)),
+    }
+}
+
+/// Structural equality (IEEE equality for floats).
+pub fn values_eq<'a>(a: &Value<'a>, b: &Value<'a>) -> bool {
+    match (a, b) {
+        (Value::Float(x), Value::Float(y)) => x == y,
+        (Value::Tuple(x), Value::Tuple(y)) | (Value::List(x), Value::List(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| values_eq(p, q))
+        }
+        (Value::Map(x), Value::Map(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|((k1, v1), (k2, v2))| k1 == k2 && values_eq(v1, v2))
+        }
+        (Value::Record(x), Value::Record(y)) => {
+            x.name == y.name && x.fields.iter().zip(y.fields.iter()).all(|(p, q)| values_eq(&p.1, &q.1))
+        }
+        (Value::Variant(x), Value::Variant(y)) => {
+            x.name == y.name
+                && x.enum_name == y.enum_name
+                && x.fields.iter().zip(y.fields.iter()).all(|(p, q)| values_eq(&p.1, &q.1))
+        }
+        (Value::Func(_), _) | (Value::Scope(_), _) | (Value::Actor(_), _) | (Value::Task(_), _) => false,
+        _ => cmp_values(a, b) == Ordering::Equal && rank(a) == rank(b),
+    }
+}
+
+pub fn fmt_float(f: f64) -> String {
+    if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e15 {
+        format!("{f:.1}")
+    } else {
+        format!("{f}")
+    }
+}
+
+fn quote(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\t' => o.push_str("\\t"),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
+/// Display a value. At the top level strings print raw; inside containers they are quoted.
+pub fn show(v: &Value, top: bool) -> String {
+    let seq = |xs: &mut dyn Iterator<Item = &Value>| xs.map(|x| show(x, false)).collect::<Vec<_>>().join(", ");
+    let fields = |fs: &[(Rc<str>, Value)]| fs.iter().map(|(n, x)| format!("{n}: {}", show(x, false))).collect::<Vec<_>>().join(", ");
+    match v {
+        Value::Unit => "()".into(),
+        Value::Int(n) => n.to_string(),
+        Value::Float(f) => fmt_float(*f),
+        Value::Bool(b) => b.to_string(),
+        Value::Str(s) => {
+            if top {
+                s.to_string()
+            } else {
+                quote(s)
+            }
+        }
+        Value::List(xs) => format!("[{}]", seq(&mut xs.iter())),
+        Value::Tuple(xs) => format!("({})", seq(&mut xs.iter())),
+        Value::Map(m) => {
+            let inner: Vec<String> = m.iter().map(|(k, v)| format!("{}: {}", show(&k.0, false), show(v, false))).collect();
+            format!("{{{}}}", inner.join(", "))
+        }
+        Value::Record(r) => format!("{}({})", r.name, fields(&r.fields)),
+        Value::Variant(x) => {
+            if x.fields.is_empty() {
+                x.name.to_string()
+            } else if matches!(&*x.enum_name, "Option" | "Result") {
+                format!("{}({})", x.name, show(&x.fields[0].1, false))
+            } else {
+                format!("{}({})", x.name, fields(&x.fields))
+            }
+        }
+        Value::Range(a, b) => format!("{a}..<{b}"),
+        Value::Func(_) => "<fn>".into(),
+        Value::Duration(ms) => {
+            if ms % 1000 == 0 {
+                format!("{}s", ms / 1000)
+            } else {
+                format!("{ms}ms")
+            }
+        }
+        Value::Cap(c) => format!("<{c:?}>"),
+        Value::Args(a) => format!("Args({})", a.iter().map(|s| quote(s)).collect::<Vec<_>>().join(", ")),
+        Value::Scope(_) => "<scope>".into(),
+        Value::Task(_) => "<task>".into(),
+        Value::Actor(a) => format!("<actor {}>", a.borrow().name),
+        Value::ActorInit(n) => format!("<new {n}>"),
+    }
+}
+
+pub fn variant<'a>(enum_name: &str, name: &str, fields: Vec<(Rc<str>, Value<'a>)>) -> Value<'a> {
+    Value::Variant(Rc::new(Var { enum_name: enum_name.into(), name: name.into(), fields }))
+}
+pub fn some(v: Value) -> Value {
+    variant("Option", "Some", vec![("value".into(), v)])
+}
+pub fn none<'a>() -> Value<'a> {
+    variant("Option", "None", vec![])
+}
+pub fn ok(v: Value) -> Value {
+    variant("Result", "Ok", vec![("value".into(), v)])
+}
+pub fn err(v: Value) -> Value {
+    variant("Result", "Err", vec![("error".into(), v)])
+}
+pub fn string<'a>(s: impl Into<Rc<str>>) -> Value<'a> {
+    Value::Str(s.into())
+}
+pub fn io_error<'a>(msg: String) -> Value<'a> {
+    Value::Record(Rc::new(Rec { name: "IoError".into(), fields: vec![("message".into(), string(msg))] }))
+}
