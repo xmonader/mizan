@@ -1,0 +1,41 @@
+$ pkg diff-api old compat
+out ~ compatible: added fn `api.withdraw`
+out ~ compatible: fn `api.deposit`: postcondition strengthened (clauses added)
+out !~ breaking
+out !~ internal
+out ~ required bump: minor
+$ pkg check-version old compat
+out ~ ok: 1.2.0 -> 1.3.0 fits a compatible addition
+$ pkg diff-api old breaking
+out ~ breaking: record `api.Account`: field `owner` added
+out ~ breaking: enum `api.Kind`: variant `Joint` added
+out ~ breaking: fn `api.deposit`: precondition changed from ["amount > 0"] to ["amount > 10"]
+out ~ breaking: fn `api.fee` removed
+out ~ required bump: major
+$ pkg check-version old breaking
+exit 1
+err ~ error[M0124]
+err ~ version 1.2.0 -> 1.2.1 is too small for a breaking change
+err ~ semver requires a major bump
+write breaking/mizan.toml [package]\nname = "bank"\nversion = "2.0.0"\n
+$ pkg check-version old breaking
+out ~ ok: 1.2.0 -> 2.0.0 fits a breaking change
+# 0.x: a breaking change needs a minor bump, an addition only a patch bump.
+write old/mizan.toml [package]\nname = "bank"\nversion = "0.4.2"\n
+write breaking/mizan.toml [package]\nname = "bank"\nversion = "0.4.3"\n
+$ pkg check-version old breaking
+exit 1
+err ~ semver requires a minor (a breaking change in 0.x) bump
+write breaking/mizan.toml [package]\nname = "bank"\nversion = "0.5.0"\n
+$ pkg check-version old breaking
+write compat/mizan.toml [package]\nname = "bank"\nversion = "0.4.3"\n
+$ pkg check-version old compat
+write compat/mizan.toml [package]\nname = "bank"\nversion = "0.4.1"\n
+$ pkg check-version old compat
+exit 1
+err ~ version 0.4.1 is lower than the previous 0.4.2
+# Parameter names are argument labels, so renaming one is breaking.
+write compat/src/api.mz module api\n\npub fn f(x: Int) -> Int {\n  x\n}\n
+write old/src/api.mz module api\n\npub fn f(y: Int) -> Int {\n  y\n}\n
+$ pkg diff-api old compat
+out ~ breaking: fn `api.f`: `(y: Int) -> Int` became `(x: Int) -> Int`

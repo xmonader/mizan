@@ -135,6 +135,34 @@ fn vendor(dir: &Path) -> u8 {
     }
 }
 
+fn api(check: bool, old_dir: &Path, new_dir: &Path) -> u8 {
+    use mizan_check::api::{self, Change};
+    let mut sm = SourceMap::default();
+    let (old, new) = match (api::read(&mut sm, old_dir), api::read(&mut sm, new_dir)) {
+        (Ok(o), Ok(n)) => (o, n),
+        (Err(d), _) | (_, Err(d)) => return report(&d, &sm),
+    };
+    let changes = api::diff(&old, &new);
+    if check {
+        return match api::check_version(&mut sm, &old, &new, new_dir, &changes) {
+            Ok(msg) => {
+                println!("{msg}");
+                0
+            }
+            Err(d) => report(&[d], &sm),
+        };
+    }
+    for (c, what) in &changes {
+        println!("{}: {what}", if *c == Change::Breaking { "breaking" } else { "compatible" });
+    }
+    let ov = mizan_check::project::parse_version(&old.manifest.version).unwrap_or_default();
+    match api::level(&changes) {
+        Change::None => println!("no public API changes; required bump: patch"),
+        c => println!("required bump: {}", api::required_bump(ov, c)),
+    }
+    0
+}
+
 pub fn main(args: &[String]) -> u8 {
     let dir_arg = |i: usize| args.get(i).map(|s| s.as_str()).unwrap_or(".");
     match args.first().map(|s| s.as_str()) {
@@ -148,6 +176,7 @@ pub fn main(args: &[String]) -> u8 {
             Err(c) => c,
         },
         Some("vendor") if args.len() <= 2 => vendor(Path::new(dir_arg(1))),
+        Some(c @ ("diff-api" | "check-version")) if args.len() == 3 => api(c == "check-version", Path::new(&args[1]), Path::new(&args[2])),
         _ => {
             eprintln!("usage: mizan pkg lock|add|tree|vendor|diff-api|check-version ... (see `mizan --help`)");
             1
