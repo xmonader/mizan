@@ -1,0 +1,1403 @@
+//! Hand-written recursive-descent parser with error recovery at item boundaries.
+use crate::ast::*;
+use crate::diag::Diagnostic;
+use crate::lexer::{describe, StrPart, Tok, Token};
+use crate::span::Span;
+
+pub struct Parser {
+    toks: Vec<Token>,
+    pos: usize,
+    item_start: usize,
+    pub next_id: u32,
+    pub diags: Vec<Diagnostic>,
+}
+
+type P<T> = Result<T, ()>;
+
+fn is_item_start(t: &Tok) -> bool {
+    matches!(
+        t,
+        Tok::Fn | Tok::Pub | Tok::Record | Tok::Enum | Tok::Type | Tok::Trait | Tok::Impl | Tok::Test | Tok::Actor | Tok::Import
+    )
+}
+
+impl Parser {
+    pub fn new(mut toks: Vec<Token>, next_id: u32) -> Self {
+        if toks.last().map(|t| t.tok != Tok::Eof).unwrap_or(true) {
+            let span = toks.last().map(|t| t.span).unwrap_or_default();
+            toks.push(Token { tok: Tok::Eof, span });
+        }
+        Parser { toks, pos: 0, item_start: 0, next_id, diags: Vec::new() }
+    }
+
+    // ----- token helpers -----
+    fn peek(&self) -> &Tok {
+        &self.toks[self.pos].tok
+    }
+    fn peek_at(&self, k: usize) -> &Tok {
+        &self.toks[(self.pos + k).min(self.toks.len() - 1)].tok
+    }
+    fn span(&self) -> Span {
+        self.toks[self.pos].span
+    }
+    fn prev_span(&self) -> Span {
+        self.toks[self.pos.saturating_sub(1)].span
+    }
+    fn bump(&mut self) -> Token {
+        let t = self.toks[self.pos].clone();
+        if self.pos < self.toks.len() - 1 {
+            self.pos += 1;
+        }
+        t
+    }
+    fn at(&self, t: &Tok) -> bool {
+        self.peek() == t
+    }
+    fn eat(&mut self, t: &Tok) -> bool {
+        if self.at(t) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+    fn error<T>(&mut self, msg: impl Into<String>) -> P<T> {
+        let sp = self.span();
+        self.diags.push(Diagnostic::new("M0010", sp, msg));
+        Err(())
+    }
+    fn expect(&mut self, t: &Tok) -> P<Span> {
+        if self.at(t) {
+            Ok(self.bump().span)
+        } else {
+            let found = describe(self.peek());
+            self.error(format!("expected {}, found {found}", describe(t)))
+        }
+    }
+    fn skip_nl(&mut self) {
+        while self.at(&Tok::Newline) {
+            self.bump();
+        }
+    }
+    fn peek_past_nl(&self) -> &Tok {
+        let mut i = self.pos;
+        while self.toks[i].tok == Tok::Newline && i < self.toks.len() - 1 {
+            i += 1;
+        }
+        &self.toks[i].tok
+    }
+    fn ident(&mut self) -> P<(String, Span)> {
+        match self.peek().clone() {
+            Tok::Ident(s) => {
+                let sp = self.bump().span;
+                Ok((s, sp))
+            }
+            t => self.error(format!("expected a name, found {}", describe(&t))),
+        }
+    }
+    /// A name after `.`: identifiers, keywords (e.g. `.or(...)`) and tuple indices.
+    fn member_name(&mut self) -> P<(String, Span)> {
+        let t = self.peek().clone();
+        let sp = self.span();
+        let name = match t {
+            Tok::Ident(s) => s,
+            Tok::Int(n) => n.to_string(),
+            other => match crate::lexer::KEYWORDS.iter().find(|(_, k)| *k == other) {
+                Some((k, _)) => k.to_string(),
+                None => return self.error(format!("expected a member name after `.`, found {}", describe(&other))),
+            },
+        };
+        self.bump();
+        Ok((name, sp))
+    }
+    fn nid(&mut self) -> NodeId {
+        self.next_id += 1;
+        self.next_id
+    }
+    fn mk(&mut self, kind: ExprKind, span: Span) -> Expr {
+        Expr { id: self.nid(), kind, span }
+    }
+
+    // ----- module & items -----
+    pub fn parse_module(&mut self) -> Module {
+        let mut m = Module { name: None, imports: Vec::new(), items: Vec::new() };
+        self.skip_nl();
+        if self.eat(&Tok::Module) {
+            match self.dotted_path() {
+                Ok(p) => m.name = Some(p),
+                Err(()) => self.sync(),
+            }
+        }
+        loop {
+            self.skip_nl();
+            if self.at(&Tok::Eof) {
+                break;
+            }
+            self.item_start = self.pos;
+            if self.at(&Tok::Import) {
+                match self.import() {
+                    Ok(i) => m.imports.push(i),
+                    Err(()) => self.sync(),
+                }
+                continue;
+            }
+            match self.item() {
+                Ok(it) => {
+                    if !matches!(self.peek(), Tok::Newline | Tok::Eof) {
+                        let found = describe(self.peek());
+                        let _: P<()> = self.error(format!("expected end of line after item, found {found}"));
+                        let from = self.pos;
+                        self.sync_from(from);
+                    }
+                    m.items.push(it)
+                }
+                Err(()) => self.sync(),
+            }
+        }
+        m
+    }
+
+    /// After a failed item: resume at the next token after the item's first token that
+    /// starts an item at column 1.
+    fn sync(&mut self) {
+        let from = self.item_start + 1;
+        self.sync_from(from);
+    }
+
+    fn sync_from(&mut self, from: usize) {
+        let mut i = from;
+        while i < self.toks.len() - 1 {
+            if is_item_start(&self.toks[i].tok) && self.toks[i].span.col == 1 {
+                self.pos = i;
+                return;
+            }
+            i += 1;
+        }
+        self.pos = self.toks.len() - 1;
+    }
+
+    fn dotted_path(&mut self) -> P<Vec<String>> {
+        let mut p = vec![self.ident()?.0];
+        while self.at(&Tok::Dot) && matches!(self.peek_at(1), Tok::Ident(_)) {
+            self.bump();
+            p.push(self.ident()?.0);
+        }
+        Ok(p)
+    }
+
+    fn import(&mut self) -> P<Import> {
+        let start = self.expect(&Tok::Import)?;
+        let mut path = vec![self.ident()?.0];
+        let mut names = Vec::new();
+        loop {
+            if !self.eat(&Tok::Dot) {
+                break;
+            }
+            if self.eat(&Tok::LBrace) {
+                self.skip_nl();
+                while !self.at(&Tok::RBrace) {
+                    names.push(self.ident()?);
+                    self.skip_nl();
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                    self.skip_nl();
+                }
+                self.expect(&Tok::RBrace)?;
+                break;
+            }
+            path.push(self.ident()?.0);
+        }
+        if names.is_empty() {
+            if path.len() < 2 {
+                return self.error("import must name the items it brings in, e.g. `import std.text.{words}`");
+            }
+            let last = path.pop().unwrap();
+            names.push((last, self.prev_span()));
+        }
+        Ok(Import { path, names, span: start.to(self.prev_span()) })
+    }
+
+    fn item(&mut self) -> P<Item> {
+        let start = self.span();
+        let is_pub = self.eat(&Tok::Pub);
+        let kind = match self.peek() {
+            Tok::Fn => ItemKind::Fn(self.fn_decl(is_pub, true)?),
+            Tok::Record => ItemKind::Record(self.record()?),
+            Tok::Enum => ItemKind::Enum(self.enum_decl()?),
+            Tok::Type => ItemKind::Alias(self.alias()?),
+            Tok::Trait => ItemKind::Trait(self.trait_decl()?),
+            Tok::Impl => ItemKind::Impl(self.impl_decl()?),
+            Tok::Test => ItemKind::Test(self.test_decl()?),
+            Tok::Actor => ItemKind::Actor(self.actor()?),
+            t => {
+                let d = describe(t);
+                return self.error(format!("expected an item (fn, record, enum, type, trait, impl, actor, test), found {d}"));
+            }
+        };
+        Ok(Item { kind, is_pub, span: start.to(self.prev_span()) })
+    }
+
+    fn generics(&mut self) -> P<Vec<Generic>> {
+        let mut gs = Vec::new();
+        if !self.eat(&Tok::LBracket) {
+            return Ok(gs);
+        }
+        while !self.at(&Tok::RBracket) {
+            let (name, span) = self.ident()?;
+            let mut bounds = Vec::new();
+            if self.eat(&Tok::Colon) {
+                bounds.push(self.ident()?);
+                while self.eat(&Tok::Plus) {
+                    bounds.push(self.ident()?);
+                }
+            }
+            gs.push(Generic { name, bounds, span });
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(&Tok::RBracket)?;
+        Ok(gs)
+    }
+
+    fn params(&mut self) -> P<Vec<Param>> {
+        self.expect(&Tok::LParen)?;
+        self.skip_nl();
+        let mut ps = Vec::new();
+        while !self.at(&Tok::RParen) {
+            let inout = self.eat(&Tok::Inout);
+            let (name, span) = self.ident()?;
+            let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+            ps.push(Param { name, ty, inout, span });
+            self.skip_nl();
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+            self.skip_nl();
+        }
+        self.skip_nl();
+        self.expect(&Tok::RParen)?;
+        Ok(ps)
+    }
+
+    fn fn_decl(&mut self, is_pub: bool, body_required: bool) -> P<FnDecl> {
+        let start = self.expect(&Tok::Fn)?;
+        let (name, name_span) = self.ident()?;
+        let generics = self.generics()?;
+        let params = self.params()?;
+        self.fn_rest(start, name, name_span, generics, params, is_pub, body_required)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fn_rest(
+        &mut self,
+        start: Span,
+        name: String,
+        name_span: Span,
+        generics: Vec<Generic>,
+        params: Vec<Param>,
+        is_pub: bool,
+        body_required: bool,
+    ) -> P<FnDecl> {
+        let ret = if self.eat(&Tok::Arrow) { Some(self.ty()?) } else { None };
+        let mut requires = Vec::new();
+        let mut ensures = Vec::new();
+        loop {
+            match self.peek_past_nl() {
+                Tok::Requires => {
+                    self.skip_nl();
+                    self.bump();
+                    requires.push(self.expr()?);
+                }
+                Tok::Ensures => {
+                    self.skip_nl();
+                    self.bump();
+                    ensures.push(self.expr()?);
+                }
+                _ => break,
+            }
+        }
+        let mut expr_body = false;
+        let body = if self.eat(&Tok::Eq) {
+            expr_body = true;
+            self.skip_nl();
+            Some(self.expr()?)
+        } else if *self.peek_past_nl() == Tok::LBrace && (body_required || self.at(&Tok::LBrace)) {
+            self.skip_nl();
+            Some(self.block()?)
+        } else if body_required {
+            return self.error(format!("expected a body for function `{name}` (`{{ ... }}` or `= expr`)"));
+        } else {
+            None
+        };
+        Ok(FnDecl { name, name_span, generics, params, ret, requires, ensures, body, expr_body, is_pub, span: start.to(self.prev_span()) })
+    }
+
+    fn fields_list(&mut self, close: &Tok) -> P<Vec<Field>> {
+        let mut fs = Vec::new();
+        loop {
+            self.skip_nl();
+            if self.at(close) {
+                break;
+            }
+            let (name, span) = self.ident()?;
+            self.expect(&Tok::Colon)?;
+            let ty = self.ty()?;
+            fs.push(Field { name, ty, span });
+            self.skip_nl();
+            if !self.eat(&Tok::Comma) && !self.at(close) {
+                let found = describe(self.peek());
+                return self.error(format!("expected `,` or {}, found {found}", describe(close)));
+            }
+        }
+        Ok(fs)
+    }
+
+    fn record(&mut self) -> P<RecordDecl> {
+        let start = self.expect(&Tok::Record)?;
+        let (name, _) = self.ident()?;
+        let generics = self.generics()?;
+        self.expect(&Tok::LBrace)?;
+        let mut fields = Vec::new();
+        let mut invariants = Vec::new();
+        loop {
+            self.skip_nl();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            if self.eat(&Tok::Invariant) {
+                invariants.push(self.expr()?);
+                continue;
+            }
+            let (fname, span) = self.ident()?;
+            self.expect(&Tok::Colon)?;
+            let ty = self.ty()?;
+            fields.push(Field { name: fname, ty, span });
+            self.eat(&Tok::Comma);
+            if !matches!(self.peek(), Tok::Newline | Tok::RBrace) && !matches!(self.toks[self.pos - 1].tok, Tok::Comma) {
+                let found = describe(self.peek());
+                return self.error(format!("expected end of field, found {found}"));
+            }
+        }
+        Ok(RecordDecl { name, generics, fields, invariants, span: start.to(self.prev_span()) })
+    }
+
+    fn enum_decl(&mut self) -> P<EnumDecl> {
+        let start = self.expect(&Tok::Enum)?;
+        let (name, _) = self.ident()?;
+        let generics = self.generics()?;
+        self.expect(&Tok::LBrace)?;
+        let mut variants = Vec::new();
+        loop {
+            self.skip_nl();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            let (vname, span) = self.ident()?;
+            let fields = if self.eat(&Tok::LParen) {
+                let f = self.fields_list(&Tok::RParen)?;
+                self.expect(&Tok::RParen)?;
+                f
+            } else {
+                Vec::new()
+            };
+            variants.push(Variant { name: vname, fields, span });
+            self.eat(&Tok::Comma);
+        }
+        Ok(EnumDecl { name, generics, variants, span: start.to(self.prev_span()) })
+    }
+
+    fn signed_int(&mut self) -> P<i64> {
+        let neg = self.eat(&Tok::Minus);
+        match self.peek().clone() {
+            Tok::Int(n) => {
+                self.bump();
+                Ok(if neg { -n } else { n })
+            }
+            t => self.error(format!("expected an integer bound, found {}", describe(&t))),
+        }
+    }
+
+    fn alias(&mut self) -> P<AliasDecl> {
+        let start = self.expect(&Tok::Type)?;
+        let (name, _) = self.ident()?;
+        let generics = self.generics()?;
+        self.expect(&Tok::Eq)?;
+        let kind = if self.eat(&Tok::Distinct) {
+            AliasKind::Distinct(self.ty()?)
+        } else {
+            let base = self.ty()?;
+            let (mut lo, mut hi, mut pred) = (None, None, None);
+            let mut refined = false;
+            if self.eat(&Tok::Range) {
+                refined = true;
+                lo = Some(self.signed_int()?);
+                if self.eat(&Tok::DotDotEq) {
+                    hi = Some(self.signed_int()?);
+                } else if self.eat(&Tok::DotDotLt) {
+                    hi = Some(self.signed_int()? - 1);
+                } else {
+                    self.expect(&Tok::DotDot)?;
+                }
+            }
+            if self.eat(&Tok::Where) {
+                refined = true;
+                pred = Some(self.expr()?);
+            }
+            if refined {
+                AliasKind::Refined { base, lo, hi, pred }
+            } else {
+                AliasKind::Plain(base)
+            }
+        };
+        Ok(AliasDecl { name, generics, kind, span: start.to(self.prev_span()) })
+    }
+
+    fn trait_decl(&mut self) -> P<TraitDecl> {
+        let start = self.expect(&Tok::Trait)?;
+        let (name, _) = self.ident()?;
+        self.expect(&Tok::LBrace)?;
+        let mut methods = Vec::new();
+        let mut laws = Vec::new();
+        loop {
+            self.skip_nl();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            if self.at(&Tok::Law) {
+                let ls = self.bump().span;
+                let (lname, _) = self.ident()?;
+                let params = self.params()?;
+                let body = self.block()?;
+                laws.push(Law { name: lname, params, body, span: ls.to(self.prev_span()) });
+            } else if self.at(&Tok::Fn) {
+                methods.push(self.fn_decl(false, false)?);
+            } else {
+                let found = describe(self.peek());
+                return self.error(format!("expected `fn` or `law` in trait, found {found}"));
+            }
+        }
+        Ok(TraitDecl { name, methods, laws, span: start.to(self.prev_span()) })
+    }
+
+    fn impl_decl(&mut self) -> P<ImplDecl> {
+        let start = self.expect(&Tok::Impl)?;
+        let first = self.ty()?;
+        let (trait_name, target) = if self.eat(&Tok::For) {
+            let tn = match &first.kind {
+                TypeKind::Named(n, a) if a.is_empty() => (n.clone(), first.span),
+                _ => return self.error("expected a trait name before `for`"),
+            };
+            (Some(tn), self.ty()?)
+        } else {
+            (None, first)
+        };
+        self.expect(&Tok::LBrace)?;
+        let mut methods = Vec::new();
+        loop {
+            self.skip_nl();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            let is_pub = self.eat(&Tok::Pub);
+            methods.push(self.fn_decl(is_pub, true)?);
+        }
+        Ok(ImplDecl { trait_name, target, methods, span: start.to(self.prev_span()) })
+    }
+
+    fn test_decl(&mut self) -> P<TestDecl> {
+        let start = self.expect(&Tok::Test)?;
+        let name = match self.peek().clone() {
+            Tok::Str(parts) => {
+                self.bump();
+                parts.iter().map(|p| if let StrPart::Lit(s) = p { s.as_str() } else { "" }).collect::<String>()
+            }
+            t => return self.error(format!("expected a test name string, found {}", describe(&t))),
+        };
+        let body = self.block()?;
+        Ok(TestDecl { name, body, span: start.to(self.prev_span()) })
+    }
+
+    fn actor(&mut self) -> P<ActorDecl> {
+        let start = self.expect(&Tok::Actor)?;
+        let (name, _) = self.ident()?;
+        self.expect(&Tok::LBrace)?;
+        let (mut fields, mut invariants, mut handlers) = (Vec::new(), Vec::new(), Vec::new());
+        loop {
+            self.skip_nl();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            match self.peek() {
+                Tok::Var => {
+                    let fs = self.bump().span;
+                    let (fname, _) = self.ident()?;
+                    let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+                    self.expect(&Tok::Eq)?;
+                    let init = self.expr()?;
+                    fields.push(ActorField { name: fname, ty, init, span: fs.to(self.prev_span()) });
+                }
+                Tok::Invariant => {
+                    self.bump();
+                    invariants.push(self.expr()?);
+                }
+                Tok::On => {
+                    let hs = self.bump().span;
+                    let (hname, hspan) = self.ident()?;
+                    let params = self.params()?;
+                    handlers.push(self.fn_rest(hs, hname, hspan, Vec::new(), params, false, true)?);
+                }
+                t => {
+                    let d = describe(t);
+                    return self.error(format!("expected `var`, `invariant` or `on` in actor, found {d}"));
+                }
+            }
+        }
+        Ok(ActorDecl { name, fields, invariants, handlers, span: start.to(self.prev_span()) })
+    }
+
+    // ----- types -----
+    fn ty(&mut self) -> P<TypeExpr> {
+        let start = self.span();
+        match self.peek().clone() {
+            Tok::LParen => {
+                self.bump();
+                let mut ts = Vec::new();
+                let mut trailing_comma = false;
+                while !self.at(&Tok::RParen) {
+                    ts.push(self.ty()?);
+                    trailing_comma = self.eat(&Tok::Comma);
+                    if !trailing_comma {
+                        break;
+                    }
+                }
+                self.expect(&Tok::RParen)?;
+                let span = start.to(self.prev_span());
+                if ts.len() == 1 && !trailing_comma {
+                    return Ok(ts.pop().unwrap());
+                }
+                Ok(TypeExpr { kind: TypeKind::Tuple(ts), span })
+            }
+            Tok::Fn => {
+                self.bump();
+                self.expect(&Tok::LParen)?;
+                let mut ps = Vec::new();
+                while !self.at(&Tok::RParen) {
+                    ps.push(self.ty()?);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&Tok::RParen)?;
+                let ret = if self.eat(&Tok::Arrow) {
+                    self.ty()?
+                } else {
+                    TypeExpr { kind: TypeKind::Tuple(Vec::new()), span: self.prev_span() }
+                };
+                Ok(TypeExpr { kind: TypeKind::Fn(ps, Box::new(ret)), span: start.to(self.prev_span()) })
+            }
+            Tok::Ident(name) => {
+                self.bump();
+                let mut args = Vec::new();
+                if self.eat(&Tok::LBracket) {
+                    while !self.at(&Tok::RBracket) {
+                        args.push(self.ty()?);
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(&Tok::RBracket)?;
+                }
+                Ok(TypeExpr { kind: TypeKind::Named(name, args), span: start.to(self.prev_span()) })
+            }
+            t => self.error(format!("expected a type, found {}", describe(&t))),
+        }
+    }
+
+    // ----- statements -----
+    fn block(&mut self) -> P<Expr> {
+        let start = self.expect(&Tok::LBrace)?;
+        let stmts = self.block_body()?;
+        Ok(self.mk(ExprKind::Block(stmts), start.to(self.prev_span())))
+    }
+
+    /// Statements up to and including the closing `}` (the `{` is already consumed).
+    fn block_body(&mut self) -> P<Vec<Stmt>> {
+        let mut stmts = Vec::new();
+        loop {
+            self.skip_nl();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            if self.at(&Tok::Eof) {
+                return self.error("expected `}` before end of file");
+            }
+            stmts.push(self.stmt()?);
+            if !matches!(self.peek(), Tok::Newline | Tok::RBrace) {
+                let found = describe(self.peek());
+                return self.error(format!("expected end of statement, found {found}"));
+            }
+        }
+        Ok(stmts)
+    }
+
+    fn stmt(&mut self) -> P<Stmt> {
+        let start = self.span();
+        let kind = match self.peek() {
+            Tok::Let | Tok::Var => {
+                let mutable = self.bump().tok == Tok::Var;
+                let pat = self.pattern()?;
+                let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
+                let value = if self.eat(&Tok::Eq) {
+                    self.skip_nl();
+                    Some(self.expr()?)
+                } else {
+                    None
+                };
+                StmtKind::Let { pat, ty, value, mutable }
+            }
+            Tok::Assert => {
+                self.bump();
+                StmtKind::Assert(self.expr()?)
+            }
+            _ => {
+                let e = self.expr()?;
+                let op = match self.peek() {
+                    Tok::Eq => Some(None),
+                    Tok::PlusEq => Some(Some(BinOp::Add)),
+                    Tok::MinusEq => Some(Some(BinOp::Sub)),
+                    Tok::StarEq => Some(Some(BinOp::Mul)),
+                    _ => None,
+                };
+                match op {
+                    Some(op) => {
+                        self.bump();
+                        self.skip_nl();
+                        let value = self.expr()?;
+                        StmtKind::Assign { target: e, op, value }
+                    }
+                    None => StmtKind::Expr(e),
+                }
+            }
+        };
+        Ok(Stmt { kind, span: start.to(self.prev_span()) })
+    }
+
+    // ----- patterns -----
+    fn pattern(&mut self) -> P<Pattern> {
+        let start = self.span();
+        let kind = match self.peek().clone() {
+            Tok::Ident(s) if s == "_" => {
+                self.bump();
+                PatKind::Wild
+            }
+            Tok::Ident(s) if s.chars().next().is_some_and(|c| c.is_uppercase()) => {
+                self.bump();
+                let (qual, name) = if self.eat(&Tok::Dot) { (Some(s), self.ident()?.0) } else { (None, s) };
+                let (mut fields, mut positional, mut rest) = (Vec::new(), Vec::new(), false);
+                if self.eat(&Tok::LParen) {
+                    self.skip_nl();
+                    while !self.at(&Tok::RParen) {
+                        if self.eat(&Tok::DotDot) {
+                            rest = true;
+                        } else if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
+                            let (fname, fspan) = self.ident()?;
+                            self.bump();
+                            let pat = self.pattern()?;
+                            fields.push(PatField { name: fname, span: fspan, pat });
+                        } else {
+                            positional.push(self.pattern()?);
+                        }
+                        self.skip_nl();
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                        self.skip_nl();
+                    }
+                    self.expect(&Tok::RParen)?;
+                }
+                PatKind::Variant { qual, name, fields, positional, rest }
+            }
+            Tok::Ident(s) => {
+                self.bump();
+                PatKind::Bind(s)
+            }
+            Tok::Int(_) | Tok::Minus => {
+                let lo = self.signed_int()?;
+                if self.eat(&Tok::DotDotEq) {
+                    PatKind::Range(lo, self.signed_int()?)
+                } else if self.eat(&Tok::DotDotLt) {
+                    PatKind::Range(lo, self.signed_int()? - 1)
+                } else {
+                    PatKind::Int(lo)
+                }
+            }
+            Tok::Str(parts) => {
+                self.bump();
+                let mut s = String::new();
+                for p in parts {
+                    match p {
+                        StrPart::Lit(l) => s.push_str(&l),
+                        StrPart::Expr(_) => return self.error("string patterns cannot contain interpolation"),
+                    }
+                }
+                PatKind::Str(s)
+            }
+            Tok::True => {
+                self.bump();
+                PatKind::Bool(true)
+            }
+            Tok::False => {
+                self.bump();
+                PatKind::Bool(false)
+            }
+            Tok::LParen => {
+                self.bump();
+                let mut ps = Vec::new();
+                while !self.at(&Tok::RParen) {
+                    ps.push(self.pattern()?);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&Tok::RParen)?;
+                if ps.len() == 1 {
+                    return Ok(ps.pop().unwrap());
+                }
+                PatKind::Tuple(ps)
+            }
+            t => return self.error(format!("expected a pattern, found {}", describe(&t))),
+        };
+        Ok(Pattern { id: self.nid(), kind, span: start.to(self.prev_span()) })
+    }
+
+    // ----- expressions -----
+    fn expr(&mut self) -> P<Expr> {
+        let mut lhs = self.or_expr()?;
+        while self.eat(&Tok::Pipe) {
+            self.skip_nl();
+            let rhs = self.unary()?;
+            lhs = self.pipe_insert(rhs, lhs)?;
+        }
+        Ok(lhs)
+    }
+
+    /// Desugar `lhs |> rhs`: insert `lhs` as the first argument of the first call in `rhs`.
+    fn pipe_insert(&mut self, rhs: Expr, lhs: Expr) -> P<Expr> {
+        let Expr { id, kind, span } = rhs;
+        let first = |v: Expr| Arg { name: None, inout: false, value: v };
+        let is_head = |e: &Expr| matches!(e.kind, ExprKind::Ident(_));
+        let kind = match kind {
+            ExprKind::Call { callee, mut args, .. } if is_head(&callee) => {
+                args.insert(0, first(lhs));
+                ExprKind::Call { callee, args, piped: true }
+            }
+            ExprKind::Call { callee, args, piped } => ExprKind::Call { callee: Box::new(self.pipe_insert(*callee, lhs)?), args, piped },
+            ExprKind::MethodCall { recv, name, name_span, mut args } if is_head(&recv) => {
+                args.insert(0, first(lhs));
+                ExprKind::MethodCall { recv, name, name_span, args }
+            }
+            ExprKind::MethodCall { recv, name, name_span, args } => {
+                ExprKind::MethodCall { recv: Box::new(self.pipe_insert(*recv, lhs)?), name, name_span, args }
+            }
+            ExprKind::Field { recv, name, name_span } if is_head(&recv) => {
+                let callee = Expr { id, kind: ExprKind::Field { recv, name, name_span }, span };
+                return Ok(self.mk(ExprKind::Call { callee: Box::new(callee), args: vec![first(lhs)], piped: false }, span));
+            }
+            ExprKind::Field { recv, name, name_span } => ExprKind::Field { recv: Box::new(self.pipe_insert(*recv, lhs)?), name, name_span },
+            ExprKind::Try(inner) => ExprKind::Try(Box::new(self.pipe_insert(*inner, lhs)?)),
+            ExprKind::Index { recv, index } => ExprKind::Index { recv: Box::new(self.pipe_insert(*recv, lhs)?), index },
+            ExprKind::Ident(n) => {
+                let callee = Expr { id, kind: ExprKind::Ident(n), span };
+                return Ok(self.mk(ExprKind::Call { callee: Box::new(callee), args: vec![first(lhs)], piped: true }, span));
+            }
+            _ => {
+                self.diags.push(Diagnostic::new("M0010", span, "the right side of `|>` must be a call such as `f(...)` or `x.m(...)`"));
+                return Err(());
+            }
+        };
+        Ok(Expr { id, kind, span })
+    }
+
+    fn bin(&mut self, op: BinOp, l: Expr, r: Expr) -> Expr {
+        let span = l.span.to(r.span);
+        self.mk(ExprKind::Binary(op, Box::new(l), Box::new(r)), span)
+    }
+
+    fn or_expr(&mut self) -> P<Expr> {
+        let mut l = self.and_expr()?;
+        while self.eat(&Tok::Or) {
+            self.skip_nl();
+            let r = self.and_expr()?;
+            l = self.bin(BinOp::Or, l, r);
+        }
+        Ok(l)
+    }
+
+    fn and_expr(&mut self) -> P<Expr> {
+        let mut l = self.not_expr()?;
+        while self.eat(&Tok::And) {
+            self.skip_nl();
+            let r = self.not_expr()?;
+            l = self.bin(BinOp::And, l, r);
+        }
+        Ok(l)
+    }
+
+    fn not_expr(&mut self) -> P<Expr> {
+        if self.at(&Tok::Not) {
+            let start = self.bump().span;
+            let e = self.not_expr()?;
+            let span = start.to(e.span);
+            return Ok(self.mk(ExprKind::Unary(UnOp::Not, Box::new(e)), span));
+        }
+        self.cmp_expr()
+    }
+
+    fn cmp_op(&self) -> Option<BinOp> {
+        Some(match self.peek() {
+            Tok::EqEq => BinOp::Eq,
+            Tok::NotEq => BinOp::Ne,
+            Tok::Lt => BinOp::Lt,
+            Tok::Le => BinOp::Le,
+            Tok::Gt => BinOp::Gt,
+            Tok::Ge => BinOp::Ge,
+            _ => return None,
+        })
+    }
+
+    fn cmp_expr(&mut self) -> P<Expr> {
+        let l = self.range_expr()?;
+        if let Some(op) = self.cmp_op() {
+            self.bump();
+            self.skip_nl();
+            let r = self.range_expr()?;
+            if self.cmp_op().is_some() {
+                let sp = self.span();
+                self.diags.push(Diagnostic::new("M0011", sp, "comparisons cannot be chained; use `and`, e.g. `a < b and b < c`"));
+                return Err(());
+            }
+            return Ok(self.bin(op, l, r));
+        }
+        Ok(l)
+    }
+
+    fn range_expr(&mut self) -> P<Expr> {
+        let lo = self.add_expr()?;
+        let inclusive = match self.peek() {
+            Tok::DotDotEq => true,
+            Tok::DotDotLt => false,
+            _ => return Ok(lo),
+        };
+        self.bump();
+        let hi = self.add_expr()?;
+        let span = lo.span.to(hi.span);
+        Ok(self.mk(ExprKind::Range { lo: Box::new(lo), hi: Box::new(hi), inclusive }, span))
+    }
+
+    fn add_expr(&mut self) -> P<Expr> {
+        let mut l = self.mul_expr()?;
+        loop {
+            let op = match self.peek() {
+                Tok::Plus => BinOp::Add,
+                Tok::Minus => BinOp::Sub,
+                Tok::PlusWrap => BinOp::AddWrap,
+                Tok::MinusWrap => BinOp::SubWrap,
+                _ => break,
+            };
+            self.bump();
+            self.skip_nl();
+            let r = self.mul_expr()?;
+            l = self.bin(op, l, r);
+        }
+        Ok(l)
+    }
+
+    fn mul_expr(&mut self) -> P<Expr> {
+        let mut l = self.unary()?;
+        loop {
+            let op = match self.peek() {
+                Tok::Star => BinOp::Mul,
+                Tok::Slash => BinOp::Div,
+                Tok::Percent => BinOp::Rem,
+                Tok::StarWrap => BinOp::MulWrap,
+                _ => break,
+            };
+            self.bump();
+            self.skip_nl();
+            let r = self.unary()?;
+            l = self.bin(op, l, r);
+        }
+        Ok(l)
+    }
+
+    fn unary(&mut self) -> P<Expr> {
+        if self.at(&Tok::Minus) {
+            let start = self.bump().span;
+            let e = self.unary()?;
+            let span = start.to(e.span);
+            if let ExprKind::Int(n) = e.kind {
+                return Ok(self.mk(ExprKind::Int(-n), span));
+            }
+            if let ExprKind::Float(f) = e.kind {
+                return Ok(self.mk(ExprKind::Float(-f), span));
+            }
+            return Ok(self.mk(ExprKind::Unary(UnOp::Neg, Box::new(e)), span));
+        }
+        self.postfix()
+    }
+
+    fn args(&mut self) -> P<Vec<Arg>> {
+        self.expect(&Tok::LParen)?;
+        self.skip_nl();
+        let mut args = Vec::new();
+        while !self.at(&Tok::RParen) {
+            let inout = self.eat(&Tok::Inout);
+            let name = if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Colon {
+                let n = self.ident()?;
+                self.bump();
+                self.skip_nl();
+                Some(n)
+            } else {
+                None
+            };
+            let value = self.expr()?;
+            args.push(Arg { name, inout, value });
+            self.skip_nl();
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+            self.skip_nl();
+        }
+        self.expect(&Tok::RParen)?;
+        Ok(args)
+    }
+
+    fn postfix(&mut self) -> P<Expr> {
+        let mut e = self.primary()?;
+        loop {
+            match self.peek() {
+                Tok::LParen => {
+                    let args = self.args()?;
+                    let span = e.span.to(self.prev_span());
+                    e = self.mk(ExprKind::Call { callee: Box::new(e), args, piped: false }, span);
+                }
+                Tok::Dot => {
+                    self.bump();
+                    let (name, name_span) = self.member_name()?;
+                    if self.at(&Tok::LParen) {
+                        let args = self.args()?;
+                        let span = e.span.to(self.prev_span());
+                        e = self.mk(ExprKind::MethodCall { recv: Box::new(e), name, name_span, args }, span);
+                    } else {
+                        let span = e.span.to(name_span);
+                        e = self.mk(ExprKind::Field { recv: Box::new(e), name, name_span }, span);
+                    }
+                }
+                Tok::LBracket => {
+                    self.bump();
+                    self.skip_nl();
+                    let idx = self.expr()?;
+                    self.skip_nl();
+                    self.expect(&Tok::RBracket)?;
+                    let span = e.span.to(self.prev_span());
+                    e = self.mk(ExprKind::Index { recv: Box::new(e), index: Box::new(idx) }, span);
+                }
+                Tok::Question => {
+                    let q = self.bump().span;
+                    let span = e.span.to(q);
+                    e = self.mk(ExprKind::Try(Box::new(e)), span);
+                }
+                Tok::With => {
+                    self.bump();
+                    self.expect(&Tok::LBrace)?;
+                    let mut updates = Vec::new();
+                    loop {
+                        self.skip_nl();
+                        if self.eat(&Tok::RBrace) {
+                            break;
+                        }
+                        if self.eat(&Tok::LBracket) {
+                            let k = self.expr()?;
+                            self.expect(&Tok::RBracket)?;
+                            self.expect(&Tok::Colon)?;
+                            let v = self.expr()?;
+                            updates.push(Update::Key(k, v));
+                        } else {
+                            let (n, sp) = self.ident()?;
+                            self.expect(&Tok::Colon)?;
+                            let v = self.expr()?;
+                            updates.push(Update::Field(n, sp, v));
+                        }
+                        self.skip_nl();
+                        if !self.eat(&Tok::Comma) {
+                            self.skip_nl();
+                            self.expect(&Tok::RBrace)?;
+                            break;
+                        }
+                    }
+                    let span = e.span.to(self.prev_span());
+                    e = self.mk(ExprKind::With { recv: Box::new(e), updates }, span);
+                }
+                _ => break,
+            }
+        }
+        Ok(e)
+    }
+
+    fn at_expr_end(&self) -> bool {
+        matches!(self.peek(), Tok::Newline | Tok::RBrace | Tok::RParen | Tok::Comma | Tok::Eof | Tok::RBracket)
+    }
+
+    fn primary(&mut self) -> P<Expr> {
+        let start = self.span();
+        let t = self.peek().clone();
+        match t {
+            Tok::Int(n) => {
+                self.bump();
+                Ok(self.mk(ExprKind::Int(n), start))
+            }
+            Tok::Float(f) => {
+                self.bump();
+                Ok(self.mk(ExprKind::Float(f), start))
+            }
+            Tok::True | Tok::False => {
+                self.bump();
+                Ok(self.mk(ExprKind::Bool(t == Tok::True), start))
+            }
+            Tok::Str(parts) => {
+                self.bump();
+                let mut segs = Vec::new();
+                for p in parts {
+                    match p {
+                        StrPart::Lit(s) => segs.push(StrSeg::Lit(s)),
+                        StrPart::Expr(toks) => {
+                            let mut sub = Parser::new(toks, self.next_id);
+                            let r = sub.expr();
+                            if r.is_ok() && !sub.at(&Tok::Eof) {
+                                let found = describe(sub.peek());
+                                let _: P<()> = sub.error(format!("expected `}}` to close interpolation, found {found}"));
+                            }
+                            self.next_id = sub.next_id;
+                            let failed = !sub.diags.is_empty();
+                            self.diags.extend(sub.diags);
+                            match r {
+                                Ok(e) if !failed => segs.push(StrSeg::Expr(e)),
+                                _ => return Err(()),
+                            }
+                        }
+                    }
+                }
+                Ok(self.mk(ExprKind::Str(segs), start))
+            }
+            Tok::Ident(n) => {
+                self.bump();
+                Ok(self.mk(ExprKind::Ident(n), start))
+            }
+            Tok::LParen => {
+                self.bump();
+                self.skip_nl();
+                if self.eat(&Tok::RParen) {
+                    return Ok(self.mk(ExprKind::Unit, start.to(self.prev_span())));
+                }
+                let first = self.expr()?;
+                self.skip_nl();
+                if self.eat(&Tok::RParen) {
+                    return Ok(first);
+                }
+                let mut items = vec![first];
+                while self.eat(&Tok::Comma) {
+                    self.skip_nl();
+                    if self.at(&Tok::RParen) {
+                        break;
+                    }
+                    items.push(self.expr()?);
+                    self.skip_nl();
+                }
+                self.expect(&Tok::RParen)?;
+                Ok(self.mk(ExprKind::Tuple(items), start.to(self.prev_span())))
+            }
+            Tok::LBracket => {
+                self.bump();
+                self.skip_nl();
+                let mut items = Vec::new();
+                while !self.at(&Tok::RBracket) {
+                    items.push(self.expr()?);
+                    self.skip_nl();
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                    self.skip_nl();
+                }
+                self.expect(&Tok::RBracket)?;
+                Ok(self.mk(ExprKind::List(items), start.to(self.prev_span())))
+            }
+            Tok::LBrace => self.block(),
+            Tok::If => self.if_expr(),
+            Tok::Match => {
+                self.bump();
+                let scrut = self.expr()?;
+                self.expect(&Tok::LBrace)?;
+                let mut arms = Vec::new();
+                loop {
+                    self.skip_nl();
+                    if self.eat(&Tok::RBrace) {
+                        break;
+                    }
+                    let pat = self.pattern()?;
+                    let guard = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
+                    self.expect(&Tok::FatArrow)?;
+                    self.skip_nl();
+                    let body = self.expr()?;
+                    let span = pat.span.to(body.span);
+                    arms.push(Arm { pat, guard, body, span });
+                    if !self.eat(&Tok::Comma) && !matches!(self.peek(), Tok::Newline | Tok::RBrace) {
+                        let found = describe(self.peek());
+                        return self.error(format!("expected a new line or `,` after match arm, found {found}"));
+                    }
+                }
+                Ok(self.mk(ExprKind::Match { scrut: Box::new(scrut), arms }, start.to(self.prev_span())))
+            }
+            Tok::Fn => {
+                self.bump();
+                let params = self.params()?;
+                let ret = if self.eat(&Tok::Arrow) { Some(self.ty()?) } else { None };
+                let body = if self.eat(&Tok::FatArrow) {
+                    self.skip_nl();
+                    self.expr()?
+                } else if self.at(&Tok::LBrace) {
+                    self.block()?
+                } else {
+                    let found = describe(self.peek());
+                    return self.error(format!("expected `=>` or `{{` after lambda parameters, found {found}"));
+                };
+                Ok(self.mk(ExprKind::Lambda { params, ret, body: Box::new(body) }, start.to(self.prev_span())))
+            }
+            Tok::While => {
+                self.bump();
+                let cond = self.expr()?;
+                let mut invariants = Vec::new();
+                let mut decreases = None;
+                loop {
+                    match self.peek_past_nl() {
+                        Tok::Invariant => {
+                            self.skip_nl();
+                            self.bump();
+                            invariants.push(self.expr()?);
+                        }
+                        Tok::Decreases => {
+                            self.skip_nl();
+                            self.bump();
+                            decreases = Some(Box::new(self.expr()?));
+                        }
+                        _ => break,
+                    }
+                }
+                self.skip_nl();
+                let body = self.block()?;
+                Ok(self.mk(ExprKind::While { cond: Box::new(cond), invariants, decreases, body: Box::new(body) }, start.to(self.prev_span())))
+            }
+            Tok::For => {
+                self.bump();
+                let pat = self.pattern()?;
+                self.expect(&Tok::In)?;
+                let iter = self.expr()?;
+                let body = self.block()?;
+                Ok(self.mk(ExprKind::For { pat, iter: Box::new(iter), body: Box::new(body) }, start.to(self.prev_span())))
+            }
+            Tok::Loop => {
+                self.bump();
+                let body = self.block()?;
+                Ok(self.mk(ExprKind::Loop(Box::new(body)), start.to(self.prev_span())))
+            }
+            Tok::Break | Tok::Return => {
+                self.bump();
+                let v = if self.at_expr_end() { None } else { Some(Box::new(self.expr()?)) };
+                let span = start.to(self.prev_span());
+                Ok(self.mk(if t == Tok::Break { ExprKind::Break(v) } else { ExprKind::Return(v) }, span))
+            }
+            Tok::Continue => {
+                self.bump();
+                Ok(self.mk(ExprKind::Continue, start))
+            }
+            Tok::Scope => {
+                self.bump();
+                self.expect(&Tok::LParen)?;
+                let mut deadline = None;
+                if !self.at(&Tok::RParen) {
+                    let (n, sp) = self.ident()?;
+                    if n != "deadline" {
+                        self.diags.push(Diagnostic::new("M0010", sp, "the only scope argument is `deadline:`"));
+                        return Err(());
+                    }
+                    self.expect(&Tok::Colon)?;
+                    deadline = Some(Box::new(self.expr()?));
+                }
+                self.expect(&Tok::RParen)?;
+                let bstart = self.expect(&Tok::LBrace)?;
+                self.skip_nl();
+                let param = self.ident()?;
+                self.expect(&Tok::FatArrow)?;
+                let stmts = self.block_body()?;
+                let body = self.mk(ExprKind::Block(stmts), bstart.to(self.prev_span()));
+                Ok(self.mk(ExprKind::Scope { deadline, param, body: Box::new(body) }, start.to(self.prev_span())))
+            }
+            Tok::Forall | Tok::Exists => {
+                self.bump();
+                let var = self.ident()?;
+                self.expect(&Tok::In)?;
+                let iter = self.expr()?;
+                let body = self.block()?;
+                Ok(self.mk(ExprKind::Quant { forall: t == Tok::Forall, var, iter: Box::new(iter), body: Box::new(body) }, start.to(self.prev_span())))
+            }
+            other => self.error(format!("expected an expression, found {}", describe(&other))),
+        }
+    }
+
+    fn if_expr(&mut self) -> P<Expr> {
+        let start = self.expect(&Tok::If)?;
+        let cond = self.expr()?;
+        let then = self.block()?;
+        let els = if *self.peek_past_nl() == Tok::Else {
+            self.skip_nl();
+            self.bump();
+            if self.at(&Tok::If) {
+                Some(Box::new(self.if_expr()?))
+            } else {
+                Some(Box::new(self.block()?))
+            }
+        } else {
+            None
+        };
+        Ok(self.mk(ExprKind::If { cond: Box::new(cond), then: Box::new(then), els }, start.to(self.prev_span())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parse_file;
+
+    fn parse_ok(src: &str) -> Module {
+        let mut id = 0;
+        let (m, d) = parse_file(0, src, &mut id);
+        assert!(d.is_empty(), "unexpected diagnostics: {d:?}");
+        m
+    }
+
+    #[test]
+    fn parses_tour_items() {
+        let m = parse_ok(
+            r#"module demo.app
+import std.text.{words, lowercase}
+
+pub fn clamp(x: Int, lo: Int, hi: Int) -> Int
+  requires lo <= hi
+  ensures lo <= result and result <= hi
+{
+  if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+record Point {
+  x: Float64
+  y: Float64
+  invariant x >= 0.0
+}
+
+enum Shape {
+  Circle(center: Point, radius: Float64)
+  Empty
+}
+
+type Percent = Int range 0..=100
+type Even = Int where it % 2 == 0
+type Meters = distinct Float64
+
+trait Monoid {
+  fn empty() -> Self
+  fn combine(self, other: Self) -> Self
+  law identity(a: Self) { Self.empty().combine(a) == a }
+}
+
+actor Counter {
+  var n: Int = 0
+  invariant n >= 0
+  on bump() -> Int { n += 1; n }
+}
+
+test "pipes" {
+  let xs = [3, 1, 2]
+    |> sort()
+    |> take(2)
+  assert xs == [1, 2]
+}
+"#,
+        );
+        assert_eq!(m.name, Some(vec!["demo".into(), "app".into()]));
+        assert_eq!(m.imports[0].names.len(), 2);
+        assert_eq!(m.items.len(), 9);
+        match &m.items[0].kind {
+            ItemKind::Fn(f) => {
+                assert_eq!(f.requires.len(), 1);
+                assert_eq!(f.ensures.len(), 1);
+                assert!(m.items[0].is_pub);
+            }
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn pipeline_desugars_into_first_call() {
+        let m = parse_ok("fn f() -> Int = x |> g(a: 1)?.h()\n");
+        let ItemKind::Fn(f) = &m.items[0].kind else { panic!() };
+        let ExprKind::MethodCall { recv, name, .. } = &f.body.as_ref().unwrap().kind else { panic!() };
+        assert_eq!(name, "h");
+        let ExprKind::Try(inner) = &recv.kind else { panic!() };
+        let ExprKind::Call { args, piped, .. } = &inner.kind else { panic!() };
+        assert!(*piped);
+        assert_eq!(args.len(), 2);
+        assert!(args[0].name.is_none());
+    }
+
+    #[test]
+    fn recovers_at_item_boundaries() {
+        let mut id = 0;
+        let (m, d) = parse_file(0, "fn a() -> Int = 1 +\nfn b() -> Int = 2\nrecord R { x: }\nfn c() = 3\n", &mut id);
+        assert_eq!(d.len(), 2, "{d:?}");
+        assert!(d.iter().all(|d| d.code == "M0010"));
+        let names: Vec<_> = m
+            .items
+            .iter()
+            .filter_map(|i| if let ItemKind::Fn(f) = &i.kind { Some(f.name.clone()) } else { None })
+            .collect();
+        assert_eq!(names, vec!["b", "c"]);
+    }
+
+    #[test]
+    fn chained_comparison_is_an_error() {
+        let mut id = 0;
+        let (_, d) = parse_file(0, "fn f(a: Int) -> Bool = 1 < a < 3\n", &mut id);
+        assert_eq!(d[0].code, "M0011");
+    }
+
+    #[test]
+    fn patterns_and_scope() {
+        parse_ok(
+            r#"fn f(s: Shape) -> Int {
+  let r = scope(deadline: 10.seconds) { s =>
+    let h = s.spawn(fn() => 1)
+    h.join()
+  }
+  match s {
+    Circle(radius: r, ..) => 1
+    Some(x) if x > 0 => 2
+    1..=9 => 3
+    (a, _) => 4
+    _ => r
+  }
+}
+"#,
+        );
+    }
+}

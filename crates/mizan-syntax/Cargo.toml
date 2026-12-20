@@ -1,0 +1,8 @@
+[package]
+name = "mizan-syntax"
+description = "Lexer, parser, AST and diagnostics for the Mizan language"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
