@@ -1,0 +1,8 @@
+// expect-fail: M0932
+module circ @proved
+
+fn f(n: Int) -> Int
+  requires n >= 0
+  ensures result == f(n)
+  decreases n
+= if n == 0 { 0 } else { f(n - 1) }

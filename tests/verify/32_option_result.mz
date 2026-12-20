@@ -1,0 +1,43 @@
+// expect-proved: 6
+module opts @proved
+
+enum Failure {
+  Empty
+  TooBig(len: Int)
+}
+
+fn first(xs: List[Int]) -> Option[Int]
+  ensures match result {
+    Some(v) => xs.len() > 0 and v == xs[0]
+    None => xs.len() == 0
+  }
+= if xs.is_empty() { None } else { Some(xs[0]) }
+
+fn checked_len(xs: List[Int], max: Int) -> Result[Int, Failure]
+  requires max >= 1
+  ensures match result {
+    Ok(n) => 1 <= n and n <= max
+    Err(e) => match e {
+      Empty => xs.len() == 0
+      TooBig(len: n) => n > max
+    }
+  }
+{
+  if xs.len() == 0 {
+    return Err(Empty)
+  }
+  if xs.len() > max {
+    return Err(TooBig(len: xs.len()))
+  }
+  Ok(xs.len())
+}
+
+fn or_zero(o: Option[Int]) -> Int
+  ensures match o {
+    Some(v) => result == v
+    None => result == 0
+  }
+= match o {
+    Some(v) => v
+    None => 0
+  }

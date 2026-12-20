@@ -1,0 +1,15 @@
+// expect-proved: 2
+// expect-run: 8080
+// expect-run: 1
+module ports @proved
+
+type Port = Int range 1..=65535
+
+fn port_or_default(n: Int) -> Port {
+  if n >= 1 and n <= 65535 { n } else { 1 }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${port_or_default(8080)}")
+  sys.out.print_line("${port_or_default(70000)}")
+}

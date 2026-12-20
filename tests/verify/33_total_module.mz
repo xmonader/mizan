@@ -1,0 +1,18 @@
+// expect-proved: 5
+module tot @total
+
+// In a @total module termination and the absence of run-time failures are proved;
+// `ensures` stays a run-time check, so this (wrong) postcondition is not an obligation.
+fn countdown(n: Int) -> Int
+  requires n >= 0 and n <= 1_000_000
+  ensures result == 1
+{
+  var k = n
+  while k > 0
+    invariant k >= 0
+    decreases k
+  {
+    k -= 1
+  }
+  k
+}

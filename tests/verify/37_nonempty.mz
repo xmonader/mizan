@@ -1,0 +1,8 @@
+// expect-proved: 3
+module ne @proved
+
+fn head(xs: NonEmpty[Int]) -> Int
+  ensures result == xs[0]
+= xs[0]
+
+fn head_or(xs: List[Int], d: Int) -> Int = if xs.len() > 0 { head(xs) } else { d }

@@ -1,0 +1,15 @@
+// expect-fail: M0908
+module inv @proved
+
+fn count_up(n: Int) -> Int
+  requires 0 <= n and n <= 1000
+{
+  var i = 0
+  while i < n
+    invariant 0 <= i and i < n
+    decreases n - i
+  {
+    i += 1
+  }
+  i
+}

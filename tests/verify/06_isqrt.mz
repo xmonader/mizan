@@ -1,0 +1,16 @@
+// expect-proved: 9
+module roots @proved
+
+fn isqrt(n: Int) -> Int
+  requires 0 <= n and n <= 1_000_000_000_000
+  ensures result * result <= n and n < (result + 1) * (result + 1)
+{
+  var r = 0
+  while (r + 1) * (r + 1) <= n
+    invariant 0 <= r and r * r <= n and r <= 1_000_000
+    decreases n - r * r
+  {
+    r += 1
+  }
+  r
+}

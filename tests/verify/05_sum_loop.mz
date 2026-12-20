@@ -1,0 +1,20 @@
+// expect-proved: 10
+module sums @proved
+
+fn sum(xs: List[Int]) -> Int
+  requires xs.len() <= 1_000_000
+  requires forall i in xs.indices { -1_000_000 <= xs[i] and xs[i] <= 1_000_000 }
+  ensures -1_000_000_000_000 <= result and result <= 1_000_000_000_000
+{
+  var acc = 0
+  var i = 0
+  while i < xs.len()
+    invariant 0 <= i and i <= xs.len()
+    invariant -1_000_000 * i <= acc and acc <= 1_000_000 * i
+    decreases xs.len() - i
+  {
+    acc += xs[i]
+    i += 1
+  }
+  acc
+}

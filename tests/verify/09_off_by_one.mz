@@ -1,0 +1,20 @@
+// expect-fail: M0903
+// expect-counterexample: i = 
+module offbyone @proved
+
+fn last_sum(xs: List[Int]) -> Int
+  requires xs.len() <= 100
+  requires forall k in xs.indices { 0 <= xs[k] and xs[k] <= 100 }
+{
+  var total = 0
+  var i = 0
+  while i <= xs.len()
+    invariant 0 <= i and i <= xs.len() + 1
+    invariant 0 <= total and total <= 100 * i
+    decreases xs.len() + 1 - i
+  {
+    total += xs[i]
+    i += 1
+  }
+  total
+}

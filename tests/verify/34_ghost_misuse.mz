@@ -1,0 +1,8 @@
+// expect-fail: M0920
+module ghosts @proved
+
+ghost fn double(x: Int) -> Int = 2 * x
+
+fn use_it(x: Int) -> Int
+  requires x >= 0 and x <= 10
+= double(x)

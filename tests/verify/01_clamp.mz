@@ -1,0 +1,14 @@
+// expect-proved: 4
+module clamp @proved
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+  requires lo <= hi
+  ensures lo <= result and result <= hi
+  ensures (x >= lo and x <= hi) == (result == x)
+{
+  if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn clamp_byte(x: Int) -> Int
+  ensures 0 <= result and result <= 255
+= clamp(x, lo: 0, hi: 255)

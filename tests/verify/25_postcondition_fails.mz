@@ -1,0 +1,9 @@
+// expect-fail: M0906
+// expect-counterexample: x = 
+module posts @proved
+
+fn bump(x: Int) -> Int
+  requires x >= 0 and x <= 1000
+  ensures result > x
+  ensures result <= 1000
+= x + 1

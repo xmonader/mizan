@@ -1,0 +1,32 @@
+// expect-proved: 17
+module search @proved
+
+ghost fn sorted(xs: List[Int]) -> Bool =
+  forall i in 0..<xs.len() { forall j in i..<xs.len() { xs[i] <= xs[j] } }
+
+fn binary_search(xs: List[Int], key: Int) -> Option[Int]
+  requires sorted(xs)
+  ensures match result {
+    Some(i) => 0 <= i and i < xs.len() and xs[i] == key
+    None => forall j in xs.indices { xs[j] != key }
+  }
+{
+  var lo = 0
+  var hi = xs.len()
+  while lo < hi
+    invariant 0 <= lo and lo <= hi and hi <= xs.len()
+    invariant forall j in 0..<lo { xs[j] < key }
+    invariant forall j in hi..<xs.len() { xs[j] > key }
+    decreases hi - lo
+  {
+    let mid = lo + (hi - lo) / 2
+    if xs[mid] < key {
+      lo = mid + 1
+    } else if xs[mid] > key {
+      hi = mid
+    } else {
+      return Some(mid)
+    }
+  }
+  None
+}

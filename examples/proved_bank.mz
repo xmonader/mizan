@@ -1,0 +1,128 @@
+// A small bank whose every function is proved: run `mizan prove examples/proved_bank.mz`.
+// Balances are in cents. No operation can overflow, break an account's invariant,
+// create or destroy money in a transfer, or index outside the ledger.
+module bank @proved
+
+type Cents = Int range 0..=1_000_000_000_000
+type Amount = Int range 1..=1_000_000_000
+type Overdraft = Int range 0..=10_000_000
+
+record Account {
+  id: Int
+  balance: Int
+  overdraft: Overdraft
+  invariant balance >= -overdraft
+  invariant balance <= 1_000_000_000_000
+}
+
+enum Refusal {
+  Insufficient(available: Int)
+  WouldExceedCap
+}
+
+fn open(id: Int, overdraft: Overdraft) -> Account
+  ensures result.balance == 0 and result.id == id
+= Account(id: id, balance: 0, overdraft: overdraft)
+
+fn available(a: Account) -> Int
+  ensures result >= 0
+= a.balance + a.overdraft
+
+fn deposit(a: Account, amount: Amount) -> Result[Account, Refusal]
+  ensures match result {
+    Ok(b) => b.balance == a.balance + amount and b.id == a.id
+    Err(r) => a.balance + amount > 1_000_000_000_000
+  }
+{
+  if a.balance + amount > 1_000_000_000_000 {
+    return Err(WouldExceedCap)
+  }
+  Ok(a with { balance: a.balance + amount })
+}
+
+fn withdraw(a: Account, amount: Amount) -> Result[Account, Refusal]
+  ensures match result {
+    Ok(b) => b.balance == a.balance - amount and b.id == a.id
+    Err(r) => amount > available(a)
+  }
+{
+  if amount > available(a) {
+    return Err(Insufficient(available: available(a)))
+  }
+  Ok(a with { balance: a.balance - amount })
+}
+
+// Moves money between two accounts; the sum of the two balances never changes.
+fn transfer(inout from: Account, inout to: Account, amount: Amount) -> Bool
+  ensures from.balance + to.balance == old(from.balance) + old(to.balance)
+  ensures result == (from.balance == old(from.balance) - amount)
+  ensures not result == (from.balance == old(from.balance))
+{
+  if amount > available(from) or to.balance + amount > 1_000_000_000_000 {
+    return false
+  }
+  from = from with { balance: from.balance - amount }
+  to = to with { balance: to.balance + amount }
+  true
+}
+
+// Total of all balances in a ledger of bounded size.
+fn total(ledger: List[Account]) -> Int
+  requires ledger.len() <= 1000
+  ensures -10_000_000_000 <= result and result <= 1_000_000_000_000_000
+{
+  var sum = 0
+  var i = 0
+  while i < ledger.len()
+    invariant 0 <= i and i <= ledger.len()
+    invariant -10_000_000 * i <= sum and sum <= 1_000_000_000_000 * i
+    decreases ledger.len() - i
+  {
+    sum += ledger[i].balance
+    i += 1
+  }
+  sum
+}
+
+fn find(ledger: List[Account], id: Int) -> Option[Int]
+  ensures match result {
+    Some(i) => 0 <= i and i < ledger.len() and ledger[i].id == id
+    None => forall j in ledger.indices { ledger[j].id != id }
+  }
+{
+  var i = 0
+  while i < ledger.len()
+    invariant 0 <= i and i <= ledger.len()
+    invariant forall j in 0..<i { ledger[j].id != id }
+    decreases ledger.len() - i
+  {
+    if ledger[i].id == id {
+      return Some(i)
+    }
+    i += 1
+  }
+  None
+}
+
+fn main(sys: System) -> Unit {
+  var alice = match deposit(open(1, overdraft: 5_000), amount: 10_000) {
+    Ok(a) => a
+    Err(_) => open(1, overdraft: 5_000)
+  }
+  var bob = open(2, overdraft: 0)
+  let moved = transfer(inout alice, to: inout bob, amount: 12_500)
+  sys.out.print_line("moved: ${moved}, alice: ${alice.balance}, bob: ${bob.balance}")
+  let again = transfer(inout alice, to: inout bob, amount: 5_000)
+  sys.out.print_line("moved again: ${again}")
+  match withdraw(bob, amount: 20_000) {
+    Ok(b) => sys.out.print_line("bob now has ${b.balance}")
+    Err(Insufficient(available: n)) => sys.out.print_line("bob can withdraw at most ${n}")
+    Err(WouldExceedCap) => sys.out.print_line("cap")
+  }
+  let ledger = [alice, bob]
+  sys.out.print_line("total: ${total(ledger)}")
+  match find(ledger, id: 2) {
+    Some(i) => sys.out.print_line("account 2 is at index ${i}")
+    None => sys.out.print_line("no account 2")
+  }
+}

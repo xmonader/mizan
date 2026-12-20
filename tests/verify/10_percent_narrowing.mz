@@ -1,0 +1,19 @@
+// expect-proved: 10
+module percent @proved
+
+type Percent = Int range 0..=100
+
+fn to_percent(x: Int) -> Percent {
+  if x >= 0 and x <= 100 {
+    let p: Percent = x
+    p
+  } else if x < 0 {
+    0
+  } else {
+    100
+  }
+}
+
+fn half(p: Percent) -> Percent = p / 2
+
+fn add_capped(a: Percent, b: Percent) -> Percent = if a + b > 100 { 100 } else { a + b }

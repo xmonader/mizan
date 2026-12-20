@@ -1,0 +1,5 @@
+// expect-fail: M0910
+// expect-stderr: String values are not supported
+module names @proved
+
+fn greet(name: String) -> String = "hello ${name}"

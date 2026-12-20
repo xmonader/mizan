@@ -1,0 +1,11 @@
+// expect-proved: 6
+module gcds @proved
+
+fn gcd(a: Int, b: Int) -> Int
+  requires a >= 0 and b >= 0
+  ensures result >= 0
+  ensures a == 0 and b == 0 or result > 0
+  decreases b
+{
+  if b == 0 { a } else { gcd(b, b: a % b) }
+}

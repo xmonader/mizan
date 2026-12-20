@@ -1,0 +1,6 @@
+// expect-fail: M0930
+module fibs @proved
+
+fn fib(n: Int) -> Int
+  requires n >= 0
+= if n < 2 { n } else { fib(n - 1) +% fib(n - 2) }

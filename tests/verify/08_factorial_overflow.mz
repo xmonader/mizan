@@ -1,0 +1,11 @@
+// expect-fail: M0901
+// expect-counterexample: n = 
+module facts @proved
+
+fn fact(n: Int) -> Int
+  requires n >= 0
+  ensures result >= 1
+  decreases n
+{
+  if n == 0 { 1 } else { n * fact(n - 1) }
+}

@@ -1,0 +1,16 @@
+// expect-proved: 3
+// expect-run: 7
+module maxes @proved
+
+fn max(a: Int, b: Int) -> Int
+  ensures result >= a and result >= b
+  ensures result == a or result == b
+= if a >= b { a } else { b }
+
+fn max3(a: Int, b: Int, c: Int) -> Int
+  ensures result >= a and result >= b and result >= c
+= max(max(a, b: b), b: c)
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${max3(3, b: 7, c: 5)}")
+}

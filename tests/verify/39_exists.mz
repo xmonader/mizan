@@ -1,0 +1,21 @@
+// expect-proved: 9
+module ex @proved
+
+fn find_zero(xs: List[Int]) -> Bool
+  requires xs.len() <= 1000
+  ensures result == exists i in xs.indices { xs[i] == 0 }
+{
+  var i = 0
+  var found = false
+  while i < xs.len()
+    invariant 0 <= i and i <= xs.len()
+    invariant found == exists j in 0..<i { xs[j] == 0 }
+    decreases xs.len() - i
+  {
+    if xs[i] == 0 {
+      found = true
+    }
+    i += 1
+  }
+  found
+}

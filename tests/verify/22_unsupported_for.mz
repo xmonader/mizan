@@ -1,0 +1,11 @@
+// expect-fail: M0910
+// expect-stderr: `for` loops are
+module loops @proved
+
+fn total(xs: List[Int]) -> Int {
+  var t = 0
+  for x in xs {
+    t = x
+  }
+  t
+}

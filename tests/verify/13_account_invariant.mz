@@ -1,0 +1,20 @@
+// expect-proved: 7
+module bank @proved
+
+record Account {
+  id: Int
+  balance: Int
+  limit: Int
+  invariant limit >= 0
+  invariant balance >= -limit
+}
+
+fn open(id: Int, limit: Int) -> Account
+  requires limit >= 0 and limit <= 1_000_000
+  ensures result.balance == 0
+= Account(id: id, balance: 0, limit: limit)
+
+fn withdraw(a: Account, amount: Int) -> Account
+  requires amount > 0 and amount <= a.balance + a.limit
+  ensures result.balance == a.balance - amount
+= a with { balance: a.balance - amount }

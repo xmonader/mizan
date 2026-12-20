@@ -1,0 +1,7 @@
+// expect-fail: M0902
+// expect-counterexample: count = 0
+module avg @proved
+
+fn average(total: Int, count: Int) -> Int
+  requires count >= 0
+= total / count

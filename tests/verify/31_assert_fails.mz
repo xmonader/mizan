@@ -1,0 +1,11 @@
+// expect-fail: M0911
+// expect-counterexample: x = 
+module asserts @proved
+
+fn twice(x: Int) -> Int
+  requires -1000 <= x and x <= 1000
+{
+  let y = x * 2
+  assert y >= x
+  y
+}

@@ -1,0 +1,13 @@
+// expect-proved: 6
+module avg @proved
+
+fn average(total: Int, count: Int) -> Int
+  requires count > 0
+  requires total >= 0
+  ensures 0 <= result and result <= total
+= total / count
+
+fn remainder(a: Int, b: Int) -> Int
+  requires a >= 0 and b > 0
+  ensures 0 <= result and result < b
+= a % b

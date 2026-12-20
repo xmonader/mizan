@@ -1,0 +1,22 @@
+// expect-proved: 5
+module lists @proved
+
+fn set_first(xs: List[Int], v: Int) -> List[Int]
+  requires xs.len() > 0
+  ensures result.len() == xs.len()
+  ensures result[0] == v
+{
+  var ys = xs
+  ys[0] = v
+  ys
+}
+
+fn append(xs: List[Int], v: Int) -> List[Int]
+  requires xs.len() < 1000
+  ensures result.len() == xs.len() + 1
+  ensures result[xs.len()] == v
+{
+  var ys = xs
+  ys.push(v)
+  ys
+}

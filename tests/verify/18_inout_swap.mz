@@ -1,0 +1,27 @@
+// expect-proved: 3
+// expect-run: 2 1
+module swaps @proved
+
+fn swap(inout a: Int, inout b: Int)
+  ensures a == old(b) and b == old(a)
+{
+  let t = a
+  a = b
+  b = t
+}
+
+fn sort2(inout x: Int, inout y: Int)
+  ensures x <= y
+  ensures (x == old(x) and y == old(y)) or (x == old(y) and y == old(x))
+{
+  if x > y {
+    swap(inout x, b: inout y)
+  }
+}
+
+fn main(sys: System) -> Unit {
+  var p = 1
+  var q = 2
+  swap(inout p, b: inout q)
+  sys.out.print_line("${p} ${q}")
+}

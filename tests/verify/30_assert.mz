@@ -1,0 +1,12 @@
+// expect-proved: 4
+module asserts @proved
+
+fn triple(x: Int) -> Int
+  requires 0 <= x and x <= 1000
+  ensures result % 3 == 0
+{
+  let y = x * 3
+  assert y >= x
+  assert y % 3 == 0
+  y
+}

@@ -1,0 +1,16 @@
+// expect-fail: M0904
+// expect-counterexample: n = 
+// expect-run: 80
+// expect-run-panic: refinement violated: 70000 is outside the range of Port
+module ports @proved
+
+type Port = Int range 1..=65535
+
+fn bad_port(n: Int) -> Port {
+  if n >= 1 { n } else { 1 }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${bad_port(80)}")
+  sys.out.print_line("${bad_port(70000)}")
+}

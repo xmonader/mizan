@@ -1,0 +1,14 @@
+// expect-fail: M0931
+module inv @total
+
+fn count_up(n: Int) -> Int
+  requires 0 <= n and n <= 1000
+{
+  var i = 0
+  while i < n
+    invariant 0 <= i and i <= n
+  {
+    i += 1
+  }
+  i
+}

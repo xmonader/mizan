@@ -1,0 +1,12 @@
+// expect-fail: M0905
+// expect-stderr: requires `b != 0`
+module pre @proved
+
+fn div(a: Int, b: Int) -> Int
+  requires b != 0
+  requires b > 0
+= a / b
+
+fn caller(x: Int) -> Int
+  requires x >= 0
+= div(10, b: x)

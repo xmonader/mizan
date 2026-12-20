@@ -1,0 +1,8 @@
+// expect-fail: M0912
+// args: --rlimit 1
+module tiny @proved
+
+fn inc(x: Int) -> Int
+  requires x < 100
+  ensures result > x
+= x + 1

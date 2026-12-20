@@ -1,0 +1,14 @@
+// expect-fail: M0907
+// expect-counterexample: amount = 
+module bank @proved
+
+record Account {
+  balance: Int
+  limit: Int
+  invariant balance >= -limit
+}
+
+fn withdraw(a: Account, amount: Int) -> Account
+  requires amount > 0 and amount <= 1_000_000
+  requires a.limit <= 1_000_000
+= a with { balance: a.balance - amount }

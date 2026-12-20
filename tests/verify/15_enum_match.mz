@@ -1,0 +1,18 @@
+// expect-proved: 6
+module shapes @proved
+
+type Small = Int range 0..=1000
+
+enum Shape {
+  Square(side: Small)
+  Rect(w: Small, h: Small)
+  Tri(base: Small, height: Small)
+}
+
+fn area2(s: Shape) -> Int
+  ensures 0 <= result and result <= 2_000_000
+= match s {
+    Square(side: s) => 2 * s * s
+    Rect(w: w, h: h) => 2 * w * h
+    Tri(base: b, height: h) => b * h
+  }

@@ -16,6 +16,7 @@ dependencies = [
  "mizan-check",
  "mizan-eval",
  "mizan-syntax",
+ "mizan-verify",
 ]
 
 [[package]]

@@ -1,0 +1,37 @@
+// expect-proved: 5
+// expect-run: 3 5
+// expect-run: 8
+module erase @proved
+
+ghost fn ordered(a: Int, b: Int) -> Bool = a <= b
+
+lemma ordered_trans(a: Int, b: Int, c: Int)
+  requires ordered(a, b: b) and ordered(b, b: c)
+  ensures ordered(a, b: c)
+{
+}
+
+fn order(inout x: Int, inout y: Int)
+  ensures ordered(x, b: y)
+  ensures x + y == old(x) + old(y)
+{
+  if x > y {
+    let t = x
+    x = y
+    y = t
+  }
+}
+
+fn span(a: Int, b: Int) -> Int
+  requires ordered(a, b: b)
+  requires a >= 0 and b <= 1000
+  ensures result >= 0
+= b - a
+
+fn main(sys: System) -> Unit {
+  var p = 5
+  var q = 3
+  order(inout p, y: inout q)
+  sys.out.print_line("${p} ${q}")
+  sys.out.print_line("${span(2, b: 10)}")
+}

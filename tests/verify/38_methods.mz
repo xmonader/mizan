@@ -1,0 +1,30 @@
+// expect-proved: 9
+// expect-run: 70
+module wallet @proved
+
+record Wallet {
+  cents: Int
+  invariant cents >= 0 and cents <= 1_000_000_000
+}
+
+impl Wallet {
+  fn deposit(self, amount: Int) -> Wallet
+    requires amount >= 0 and amount <= 1_000_000_000 - self.cents
+    ensures result.cents == self.cents + amount
+  = self with { cents: self.cents + amount }
+
+  fn spend(self, amount: Int) -> Wallet
+    requires 0 <= amount and amount <= self.cents
+    ensures result.cents == self.cents - amount
+  = self with { cents: self.cents - amount }
+}
+
+fn round_trip(w: Wallet) -> Wallet
+  requires w.cents <= 1000
+  ensures result.cents == w.cents + 50
+= w.deposit(100).spend(50)
+
+fn main(sys: System) -> Unit {
+  let w = round_trip(Wallet(cents: 20))
+  sys.out.print_line("${w.cents}")
+}

@@ -1,0 +1,15 @@
+// expect-proved: 6
+module absval @proved
+
+fn my_abs(x: Int) -> Int
+  requires x > -9223372036854775807 - 1
+  ensures result >= 0
+  ensures result == x or result == -x
+{
+  if x < 0 { -x } else { x }
+}
+
+fn distance(a: Int, b: Int) -> Int
+  requires a >= 0 and b >= 0
+  ensures result >= 0
+= my_abs(a - b)
