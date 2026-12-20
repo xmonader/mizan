@@ -1,0 +1,21 @@
+// expect-output: WARN disk at 91%
+// expect-output: ERROR disk full
+// expect-output: 2025-12-20T18:40:00Z DEBUG start
+// expect-output: 2025-12-20T18:40:01.500Z INFO tick
+// expect-output: false true
+import std.log.{Logger, LogLevel}
+import std.time.{Clock}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let plain = Logger.new(sys.out, level: LogWarn)
+  plain.info("not shown").map_err(fn(e) => e.message)?
+  plain.warn("disk at 91%").map_err(fn(e) => e.message)?
+  plain.error("disk full").map_err(fn(e) => e.message)?
+  let c = Clock.fake(1766256000000)
+  let lg = Logger.new(sys.out, level: LogDebug).with_clock(c)
+  lg.debug("start").map_err(fn(e) => e.message)?
+  c.advance(1500.millis)
+  lg.info("tick").map_err(fn(e) => e.message)?
+  sys.out.print_line("${plain.enabled(LogInfo)} ${lg.enabled(LogDebug)}")
+  Ok(())
+}

@@ -1,0 +1,5 @@
+// expect-error: M0105
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${sys.nope}")
+  Ok(())
+}

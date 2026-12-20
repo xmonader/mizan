@@ -1,0 +1,62 @@
+// std.log: leveled logging to an `Out`, with UTC timestamps when a `Clock` is given.
+module std.log
+
+import std.time.{Clock, Instant}
+
+pub enum LogLevel {
+  LogDebug
+  LogInfo
+  LogWarn
+  LogError
+}
+
+pub record Logger {
+  out: Out
+  min: Int
+  clock: Option[Clock]
+}
+
+fn lg_rank(l: LogLevel) -> Int {
+  match l {
+    LogDebug => 0
+    LogInfo => 1
+    LogWarn => 2
+    LogError => 3
+  }
+}
+
+fn lg_name(l: LogLevel) -> String {
+  match l {
+    LogDebug => "DEBUG"
+    LogInfo => "INFO"
+    LogWarn => "WARN"
+    LogError => "ERROR"
+  }
+}
+
+impl Logger {
+  fn new(out: Out, level: LogLevel) -> Logger = Logger(out: out, min: lg_rank(level), clock: None)
+
+  fn with_clock(self, clock: Clock) -> Logger = Logger(out: self.out, min: self.min, clock: Some(clock))
+
+  fn enabled(self, level: LogLevel) -> Bool = lg_rank(level) >= self.min
+
+  fn log(self, level: LogLevel, message: String) -> Result[Unit, IoError] {
+    if lg_rank(level) < self.min {
+      return Ok(())
+    }
+    let line = match self.clock {
+      Some(c) => c.now().format_iso() + " " + lg_name(level) + " " + message
+      None => lg_name(level) + " " + message
+    }
+    self.out.print_line(line)
+  }
+
+  fn debug(self, message: String) -> Result[Unit, IoError] = self.log(LogDebug, message: message)
+
+  fn info(self, message: String) -> Result[Unit, IoError] = self.log(LogInfo, message: message)
+
+  fn warn(self, message: String) -> Result[Unit, IoError] = self.log(LogWarn, message: message)
+
+  fn error(self, message: String) -> Result[Unit, IoError] = self.log(LogError, message: message)
+}

@@ -1,0 +1,12 @@
+// expect-error: M0501
+// expect-error: M0501
+import std.time.{Clock}
+
+fn f(x: Int) -> Int
+  requires Clock.fake(0).ticks().to_millis() == 0
+= x
+
+fn main(sys: System) -> Result[Unit, String] {
+  let _p = sys.out.print_line("${f(1)}")
+  Ok(())
+}
