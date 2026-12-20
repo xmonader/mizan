@@ -146,7 +146,7 @@ product is below 10^18 and column sums keep their high and low halves apart, so 
 
 | Function | Description |
 | --- | --- |
-| `Decimal.parse("12.340") -> Result[Decimal, String]`, `Decimal.from_int(x)` | `[+-]digits[.digits]`; more than 38 digits after the point is an error |
+| `Decimal.parse("12.340") -> Result[Decimal, String]`, `Decimal.from_int(x)` | `[+-][digits][.digits][(e|E)[+-]digits]`, at least one digit, e.g. `.5`, `1.2e5`, `1.25E-3`; more than 38 digits after the point, or an exponent above 1000, is an error |
 | `to_string()` | keeps the scale (`"12.340"`) |
 | `add`, `sub`, `neg` | exact, at the larger scale |
 | `mul(o) -> Result[Decimal, String]` | exact; the scales add, and a sum above 38 is an error |

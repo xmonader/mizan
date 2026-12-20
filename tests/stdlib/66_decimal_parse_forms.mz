@@ -1,0 +1,20 @@
+// expect-output: 0.5 -0.25 120000 0.00125 1.5
+// expect-output: invalid decimal `.` invalid decimal `1e` invalid decimal `5.`
+// expect-output: decimal `1e-39` has more than 38 digits after the point
+import std.decimal.{Decimal}
+
+fn show(t: String) -> String {
+  match Decimal.parse(t) {
+    Ok(d) => d.to_string()
+    Err(e) => e
+  }
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(
+    "${show(".5")} ${show("-.25")} ${show("1.2e5")} ${show("1.25E-3")} ${show("15e-1")}",
+  )
+  sys.out.print_line("${show(".")} ${show("1e")} ${show("5.")}")
+  sys.out.print_line(show("1e-39"))
+  Ok(())
+}

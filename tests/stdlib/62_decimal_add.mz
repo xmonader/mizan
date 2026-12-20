@@ -11,10 +11,10 @@ fn main(sys: System) -> Result[Unit, String] {
   let c = Decimal.parse("1.50")?.eq(Decimal.parse("1.5")?)
   sys.out.print_line("${a.to_string()} ${b.to_string()} ${c} ${a.compare(b)}")
   let d = Decimal.parse("12.340")?.to_string()
-  let e = Decimal.parse("-.05").is_ok()
+  let e = Decimal.parse("-.05")?.eq(Decimal.parse("-0.05")?)
   let f = Decimal.parse("-0.05")?.to_string()
   let g = Decimal.parse("-0.00")?.to_string()
   sys.out.print_line("${d} ${f} ${g} ${Decimal.from_int(7).to_string()}")
-  if e { return Err("`.05` must not parse") }
+  if e == false { return Err("`-.05` must equal `-0.05`") }
   Ok(())
 }

@@ -56,20 +56,46 @@ impl Decimal {
     }
     var int_digits = 0
     var frac = -1
+    var in_exp = false
+    var exp_neg = false
+    var exp = 0
+    var exp_digits = 0
     while i < cs.len() {
       let c = cs[i]
       if c >= 48 and c <= 57 {
-        digits.push(c)
-        if frac >= 0 { frac += 1 } else { int_digits += 1 }
-      } else if c == 46 and frac < 0 {
+        if in_exp {
+          exp = exp * 10 + (c - 48)
+          exp_digits += 1
+          if exp > 1000 { return Err("decimal `" + text + "` has an exponent out of range") }
+        } else {
+          digits.push(c)
+          if frac >= 0 { frac += 1 } else { int_digits += 1 }
+        }
+      } else if c == 46 and frac < 0 and in_exp == false {
         frac = 0
+      } else if (c == 101 or c == 69) and in_exp == false {
+        in_exp = true
+        if i + 1 < cs.len() {
+          if cs[i + 1] == 45 or cs[i + 1] == 43 {
+            exp_neg = cs[i + 1] == 45
+            i += 1
+          }
+        }
       } else {
         return Err("invalid decimal `" + text + "`")
       }
       i += 1
     }
-    if int_digits == 0 or frac == 0 { return Err("invalid decimal `" + text + "`") }
-    let s = if frac < 0 { 0 } else { frac }
+    if digits.len() == 0 or frac == 0 or in_exp and exp_digits == 0 {
+      return Err("invalid decimal `" + text + "`")
+    }
+    let base = if frac < 0 { 0 } else { frac }
+    let e = if exp_neg { 0 - exp } else { exp }
+    var s = base - e
+    while s < 0 {
+      digits.push(48)
+      s += 1
+    }
     if s > dc_max_scale() {
       return Err("decimal `" + text + "` has more than 38 digits after the point")
     }
