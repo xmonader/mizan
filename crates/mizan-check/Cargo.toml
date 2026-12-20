@@ -1,0 +1,11 @@
+[package]
+name = "mizan-check"
+description = "Name resolution and static type checking for the Mizan language"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mizan-syntax = { path = "../mizan-syntax" }

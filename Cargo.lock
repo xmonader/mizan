@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "mizan-check"
+version = "0.1.0"
+dependencies = [
+ "mizan-syntax",
+]
+
+[[package]]
 name = "mizan-syntax"
 version = "0.1.0"
