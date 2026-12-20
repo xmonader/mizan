@@ -3,6 +3,10 @@
 //! Execution is deterministic and sequential: tasks spawned in a scope run to completion when
 //! spawned, and actor messages are processed in order, each handler running to completion.
 //! That is one legal schedule of the concurrency model, not real parallelism.
+// Map keys are plain data at run time; the RefCell inside actor/scope values never takes
+// part in key ordering, so `Key` is safe to use in a BTreeMap.
+#![allow(clippy::mutable_key_type)]
+
 pub mod interp;
 pub mod value;
 

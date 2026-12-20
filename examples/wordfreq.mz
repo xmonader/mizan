@@ -1,5 +1,5 @@
 // The word-frequency CLI from docs/DESIGN.md ("A realistic small program").
-// Adapted for v0.1: `Nat.parse` is `Int.parse` and counts are `Map[String, Int]`
+// Adapted for v0.1: counts are `Map[String, Int]` instead of `Map[String, Nat]`
 // (narrowing by flow facts is not implemented yet). Run it with:
 //   mizan run examples/wordfreq.mz --top 3 examples/sample.txt
 module wordfreq
@@ -22,7 +22,7 @@ enum AppError {
 
 fn parse_args(args: Args) -> Result[Options, AppError] {
   let top = args.flag("top").or("10")
-    |> Int.parse()
+    |> Nat.parse()
     |> and_then(TopN.check)
     |> map_err(fn(_) => Usage(message: "--top must be 1..1000"))?
   let files = NonEmpty.check(args.positional().map(Path.from))

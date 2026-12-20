@@ -547,12 +547,12 @@ impl<'a> Interp<'a> {
     }
 
     /// Does `v` satisfy refinement `alias` (and every refinement it is built on)?
-    fn refine_ok(&mut self, alias: &str, targs: &[Ty], v: &Value<'a>, span: Span) -> R<'a, Result<(), String>> {
+    fn refine_ok(&mut self, alias: &str, targs: &[Ty], v: &Value<'a>, _span: Span) -> R<'a, Result<(), String>> {
         let Some(decl) = self.aliases.get(alias).copied() else { return Ok(Ok(())) };
         if let Some(Ty::Named(base, _)) = self.info.refined.get(alias) {
             if self.info.refined.contains_key(base) {
                 let base = base.clone();
-                if let Err(m) = self.refine_ok(&base, &[], v, span)? {
+                if let Err(m) = self.refine_ok(&base, &[], v, _span)? {
                     return Ok(Err(m));
                 }
             }
@@ -1280,7 +1280,7 @@ impl<'a> Interp<'a> {
     fn builtin(&mut self, m: &str, recv: Value<'a>, args: Vec<Value<'a>>, span: Span) -> R<'a, Value<'a>> {
         let a0 = args.first().cloned().unwrap_or(Value::Unit);
         let a1 = args.get(1).cloned().unwrap_or(Value::Unit);
-        let strs = |v: Vec<&str>| Value::List(Rc::new(v.into_iter().map(|s| string(s)).collect()));
+        let strs = |v: Vec<&str>| Value::List(Rc::new(v.into_iter().map(string).collect()));
         let opt = |v: Option<Value<'a>>| match v {
             Some(v) => some(v),
             None => none(),
@@ -1742,7 +1742,7 @@ impl<'a> Interp<'a> {
                 1 => rng.range(-1000, 1000),
                 _ => rng.range(-100, 100),
             }),
-            Ty::Bool => Value::Bool(rng.next() % 2 == 0),
+            Ty::Bool => Value::Bool(rng.next().is_multiple_of(2)),
             Ty::Str => {
                 let chars: Vec<char> = "abcxyz AZ09".chars().collect();
                 let n = rng.next() % 6;
