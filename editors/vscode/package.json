@@ -1,0 +1,38 @@
+{
+  "name": "mizan",
+  "displayName": "Mizan",
+  "description": "Mizan language support: syntax highlighting and the mizan language server",
+  "version": "0.1.0",
+  "publisher": "xmonader",
+  "author": "xmonader <xmonader@gmail.com>",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/xmonader/mizan" },
+  "engines": { "vscode": "^1.82.0" },
+  "categories": ["Programming Languages", "Formatters"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:mizan"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "mizan",
+        "aliases": ["Mizan", "mizan"],
+        "extensions": [".mz"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "mizan", "scopeName": "source.mizan", "path": "./syntaxes/mizan.tmLanguage.json" }
+    ],
+    "configuration": {
+      "title": "Mizan",
+      "properties": {
+        "mizan.server.path": {
+          "type": "string",
+          "default": "mizan",
+          "description": "Path to the mizan binary; the extension runs `<path> lsp`."
+        }
+      }
+    }
+  },
+  "dependencies": { "vscode-languageclient": "^9.0.1" }
+}

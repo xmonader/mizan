@@ -18,7 +18,8 @@ cargo build --release
 ./target/release/mizan prove examples/proved_bank.mz  # prove @total/@proved code (needs z3 or cvc5)
 ./target/release/mizan new hello && ./target/release/mizan run hello   # a multi-file project
 ./target/release/mizan fmt src/ --check             # canonical formatting; lists files that differ
-cargo test                                          # unit tests, conformance, project, formatter and verification suites
+./target/release/mizan lsp                          # language server on stdin/stdout (see editors/)
+cargo test                                          # unit tests, conformance, project, formatter, verification and LSP suites
 ```
 
 Every command that takes a file also takes a project directory.
@@ -419,6 +420,30 @@ which are erased and are established only by `mizan prove`.
 | M0908 | loop invariant may not hold on entry or be preserved | M0931 | verified `while` loop without `decreases` |
 | | | M0932 | contract depends on its own recursion group |
 
+## Language server (`mizan lsp`)
+
+`mizan lsp` speaks LSP 3.17 over stdin/stdout (Content-Length framing, std only). Positions are UTF-16 code
+units, or UTF-8 bytes when the client offers `utf-8` in `general.positionEncodings`. Setups for Neovim, Helix,
+Emacs (eglot) and a minimal VS Code extension are in [editors/](editors/README.md).
+
+| Method | What it does |
+| --- | --- |
+| `initialize`, `initialized`, `shutdown`, `exit` | lifecycle; exit code 0 only after `shutdown` |
+| `textDocument/didOpen`, `didChange` (full or incremental), `didSave`, `didClose` | open buffers override files on disk |
+| `textDocument/publishDiagnostics` | parse and type errors with their `Mxxxx` code and range, notes appended to the message; for a file in a project (`mizan.toml` above it, file under `src/`) the whole project is checked and every module gets its diagnostics. On save, if the file or project has `@total`/`@proved` code and checks cleanly, the verifier runs (with the proof cache in `.mizan-cache/proofs`) and failed obligations appear as M09xx diagnostics with the counterexample |
+| `textDocument/hover` | type of the name or expression under the cursor; for functions, methods and handlers the signature with `requires`/`ensures`/`decreases`; for types their definition (fields, variants, range or `where` refinement, `distinct`) |
+| `textDocument/definition`, `textDocument/references` | functions, methods, handlers, records, enums, variants, fields, aliases, traits, actors, locals and parameters, across the modules of a project (import lists included) |
+| `textDocument/documentSymbol` | outline: items with record fields, enum variants (and their fields), trait and impl methods, actor fields and handlers nested |
+| `textDocument/completion` | locals and parameters in scope, the module's and imported items, prelude items, keywords; after `.` the fields, methods, variants or handlers of the receiver's type |
+| `textDocument/formatting` | the `mizan fmt` result as one edit; no edits when the file does not parse |
+| `textDocument/prepareRename`, `textDocument/rename` | locals, parameters and your own top-level functions and types, across the project; keywords, prelude and built-in names are refused |
+
+Unknown notifications are ignored, unknown requests get MethodNotFound, and malformed JSON or framing gets a
+ParseError response while the server keeps serving. While a buffer does not parse, hover, definition,
+references and rename answer from the last analysis that type-checked. Not yet: semantic tokens, signature help,
+code actions, workspace symbols, incremental re-checking (every change re-checks the file or project),
+`file://` URIs with Windows drive letters, and fields or methods of built-in types in completion.
+
 ## Status
 
 | Area | Done in v0.1 | Not yet |
@@ -430,7 +455,7 @@ which are erased and are established only by `mizan prove`.
 | Verification | Run-time checking of every contract, invariant, refinement, loop invariant and measure; trait laws by property testing; `@total`/`@proved` modules and functions, `ghost fn`, `lemma`, `old()`, `decreases` on functions, `mizan prove` with Z3 (see Verification above), counterexamples, proof cache | Removing run-time checks from proved code, `@proved(laws)`, `assume` and `trusted`, strings/maps/floats/generics/closures/`for` in verified code, quantifiers over unbounded domains, running Z3 and cvc5 in parallel per query (one solver is used), differential testing of the VC generator, shrinking of counterexamples, contract-driven input generation, `mizan fuzz`, `mizan mutate`, `mizan audit` |
 | Concurrency | `scope(deadline:)` with `spawn`/`join`/`map`, actors with `send`/`ask`, invariants and failure reporting; bounded channels with `send`/`try_send`/`recv`/`close`, close on drop, fair `select` with `after` and `closed` arms; tasks as deterministic cooperative threads, deadlock reports naming every blocked task, cancellation of a failed scope's tasks at their next blocking point | Real parallelism (M:N scheduler), preemption (a task that never blocks runs until it finishes), preemptive deadlines, `Supervisor`, bounded actor mailboxes, schedule exploration (`--schedules`), `try_recv`, `select` send arms |
 | Capabilities | `System`, `Out`, `Fs`, `FsRead`, `Args` | `Net`, `Clock`, `Rng`, `Spawn`, `Foreign`, narrowing such as `.under(path)` / `.only(host:)`, test fakes |
-| Tooling | `mizan run`, `check`, `test`, `prove`, `fmt`, `new`; human and JSON diagnostics | Native backend and Mizan Core IR, LSP, package manager, REPL, breaking long binary expressions in `mizan fmt` |
+| Tooling | `mizan run`, `check`, `test`, `prove`, `fmt`, `new`, `lsp` (language server: diagnostics incl. verification on save, hover with contracts, definition, references, symbols, completion, formatting, rename; editor setups in [editors/](editors/README.md)); human and JSON diagnostics | Native backend and Mizan Core IR, LSP semantic tokens/signature help/code actions, package manager, REPL, breaking long binary expressions in `mizan fmt` |
 | FFI | none | `extern` declarations, `trusted` packages |
 | Top-level items | functions, types, traits, impls, actors, tests | top-level constants |
 
@@ -478,7 +503,9 @@ crates/mizan-syntax   lexer, parser, AST, spans, diagnostics, formatter (fmt.rs)
 crates/mizan-check    name resolution, type checker, exhaustiveness, prelude, projects and modules (project.rs)
 crates/mizan-eval     reference interpreter, task scheduler (sched.rs)
 crates/mizan-verify   verifier: program model, IR lowering, VC generation, SMT encoding, solver, cache
+crates/mizan-lsp      language server: JSON, positions, project index, LSP methods (`mizan lsp`)
 crates/mizan-cli      the `mizan` binary, the conformance and verification harnesses
+editors               Neovim, Helix and Emacs setups; a minimal VS Code extension (editors/vscode)
 tests/conformance     91 programs with expected output, error codes or panics
 tests/projects        11 multi-file projects with expected output, errors or proof results
 tests/verify          44 programs with expected obligation counts, failure codes and counterexamples

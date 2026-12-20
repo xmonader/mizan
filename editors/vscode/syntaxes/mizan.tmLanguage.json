@@ -1,0 +1,102 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Mizan",
+  "scopeName": "source.mizan",
+  "fileTypes": ["mz"],
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#string" },
+        { "include": "#attribute" },
+        { "include": "#definition" },
+        { "include": "#keyword" },
+        { "include": "#constant" },
+        { "include": "#number" },
+        { "include": "#type" },
+        { "include": "#call" },
+        { "include": "#operator" },
+        { "include": "#block" }
+      ]
+    },
+    "block": {
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.section.block.begin.mizan" } },
+      "endCaptures": { "0": { "name": "punctuation.section.block.end.mizan" } },
+      "patterns": [{ "include": "#code" }]
+    },
+    "comment": {
+      "match": "//.*$",
+      "name": "comment.line.double-slash.mizan"
+    },
+    "string": {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double.mizan",
+      "patterns": [
+        { "match": "\\\\[nrt0\\\\\"$]", "name": "constant.character.escape.mizan" },
+        {
+          "begin": "\\$\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.mizan" } },
+          "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.mizan" } },
+          "name": "meta.interpolation.mizan",
+          "contentName": "source.mizan",
+          "patterns": [{ "include": "#code" }]
+        }
+      ]
+    },
+    "attribute": {
+      "match": "@(total|proved)\\b",
+      "name": "storage.modifier.attribute.mizan"
+    },
+    "definition": {
+      "patterns": [
+        {
+          "match": "\\b(fn|on|law|lemma)\\s+([a-z_][A-Za-z0-9_]*)",
+          "captures": { "1": { "name": "keyword.declaration.function.mizan" }, "2": { "name": "entity.name.function.mizan" } }
+        },
+        {
+          "match": "\\b(record|enum|type|trait|actor)\\s+([A-Z][A-Za-z0-9_]*)",
+          "captures": { "1": { "name": "keyword.declaration.type.mizan" }, "2": { "name": "entity.name.type.mizan" } }
+        },
+        {
+          "match": "\\b(module|import)\\s+([a-z_][A-Za-z0-9_.]*)",
+          "captures": { "1": { "name": "keyword.other.module.mizan" }, "2": { "name": "entity.name.namespace.mizan" } }
+        }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        { "match": "\\b(if|else|match|while|for|in|loop|break|continue|return|scope|select|after|closed)\\b", "name": "keyword.control.mizan" },
+        { "match": "\\b(requires|ensures|invariant|decreases|assert|forall|exists|ghost)\\b", "name": "keyword.other.contract.mizan" },
+        { "match": "\\b(module|import|pub|fn|let|var|record|enum|type|trait|impl|law|lemma|test|actor|on|with|inout|distinct|range|where|channel)\\b", "name": "keyword.other.mizan" },
+        { "match": "\\b(and|or|not)\\b", "name": "keyword.operator.logical.mizan" }
+      ]
+    },
+    "constant": {
+      "match": "\\b(true|false|self|result)\\b",
+      "name": "constant.language.mizan"
+    },
+    "number": {
+      "patterns": [
+        { "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*([eE][+-]?[0-9]+)?\\b", "name": "constant.numeric.float.mizan" },
+        { "match": "\\b[0-9][0-9_]*\\b", "name": "constant.numeric.integer.mizan" }
+      ]
+    },
+    "type": {
+      "match": "\\b[A-Z][A-Za-z0-9_]*\\b",
+      "name": "entity.name.type.mizan"
+    },
+    "call": {
+      "match": "\\b([a-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+      "captures": { "1": { "name": "entity.name.function.call.mizan" } }
+    },
+    "operator": {
+      "match": "->|=>|\\|>|\\.\\.=?|[+\\-*]%|==|!=|<=|>=|[+\\-*/%<>=?]",
+      "name": "keyword.operator.mizan"
+    }
+  }
+}
