@@ -1,0 +1,11 @@
+// expect-output: Ok(true) Ok(false) Ok(false) Ok(true) Ok(true) Ok(false)
+// expect-output: Ok(true) Ok(false) Ok(true) Ok(true) Ok(false) Ok(true)
+// expect-output: Ok(true) Ok(true) Ok(false) Ok(true) Ok(false) Ok(true)
+import std.regex.{Regex, RegexError, Match}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(["${Regex.compile("abc").map(fn(r) => r.is_match("xabcx"))}", "${Regex.compile("^abc$").map(fn(r) => r.is_match("xabc"))}", "${Regex.compile("a.c").map(fn(r) => r.is_match("a\nc"))}", "${Regex.compile("a.c").map(fn(r) => r.is_match("abc"))}", "${Regex.compile("colou?r").map(fn(r) => r.is_match("color"))}", "${Regex.compile("colou?r").map(fn(r) => r.is_match("colouur"))}"].join(" "))
+  sys.out.print_line(["${Regex.compile("[a-c]+$").map(fn(r) => r.is_match("xxabca"))}", "${Regex.compile("[^0-9]").map(fn(r) => r.is_match("123"))}", "${Regex.compile("\\d{3}-\\d{4}").map(fn(r) => r.is_match("call 555-1234"))}", "${Regex.compile("^\\w+$").map(fn(r) => r.is_match("hello_42"))}", "${Regex.compile("\\s").map(fn(r) => r.is_match("nospace"))}", "${Regex.compile("\\D\\W\\S").map(fn(r) => r.is_match("a!x"))}"].join(" "))
+  sys.out.print_line(["${Regex.compile("cat|dog").map(fn(r) => r.is_match("hotdog"))}", "${Regex.compile("^(cat|dog)s?$").map(fn(r) => r.is_match("cats"))}", "${Regex.compile("a{2,3}").map(fn(r) => r.is_match("a"))}", "${Regex.compile("^a{2,}$").map(fn(r) => r.is_match("aaaa"))}", "${Regex.compile("^a{2}$").map(fn(r) => r.is_match("aaa"))}", "${Regex.compile("é+").map(fn(r) => r.is_match("café"))}"].join(" "))
+  Ok(())
+}

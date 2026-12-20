@@ -1,0 +1,11 @@
+// expect-output: true false false Some(30)
+import std.regex.{Regex, RegexError, Match}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let a30 = "a".repeat(30)
+  let p = Regex.compile("(a?){30}a{30}").or(Regex(pattern: "", prog: [], groups: 0))
+  let q = Regex.compile("(x+x+)+y").or(p)
+  let r = Regex.compile("^(a|aa)*$").or(p)
+  sys.out.print_line("${p.is_match(a30)} ${q.is_match("x".repeat(40))} ${r.is_match("a".repeat(200) + "b")} ${p.find(a30).map(fn(m) => m.end)}")
+  Ok(())
+}

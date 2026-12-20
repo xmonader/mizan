@@ -1,0 +1,20 @@
+// expect-output: Some([Some("bob@ex"), Some("bob"), Some("ex"), None])
+// expect-output: Some(Match(start: 2, end: 9, text: "a@b.com"))
+// expect-output: [Match(start: 0, end: 3, text: "a@b"), Match(start: 4, end: 11, text: "c@d.com")]
+// expect-output: <b:a$> <d:c$>
+// expect-output: Ok(["a", "b", "c", "", "d"])
+// expect-output: Ok(Some(Match(start: 2, end: 6, text: "abab"))) Ok(Some(Match(start: 0, end: 1, text: "a"))) Ok([Match(start: 0, end: 0, text: ""), Match(start: 1, end: 3, text: "aa"), Match(start: 3, end: 3, text: "")]) Ok(Some([Some("b"), None, Some("b")]))
+// expect-output: Ok("[n]ï [x]")
+import std.regex.{Regex, RegexError, Match}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let re = Regex.compile("(\\w+)@(\\w+)(\\.com)?").or(Regex.compile("").or(Regex(pattern: "", prog: [], groups: 0)))
+  sys.out.print_line("${re.captures("mail bob@ex now")}")
+  sys.out.print_line("${re.find("x a@b.com y")}")
+  sys.out.print_line("${re.find_all("a@b c@d.com e")}")
+  sys.out.print_line(re.replace_all("a@b c@d.com", replacement: "<$2:$1$$>"))
+  sys.out.print_line("${Regex.compile("[,;] *").map(fn(r) => r.split("a, b;c,,d"))}")
+  sys.out.print_line("${Regex.compile("(?:ab)+").map(fn(r) => r.find("xxababx"))} ${Regex.compile("a+?").map(fn(r) => r.find("aaa"))} ${Regex.compile("a*").map(fn(r) => r.find_all("baa"))} ${Regex.compile("(a)|(b)").map(fn(r) => r.captures("b"))}")
+  sys.out.print_line("${Regex.compile("ü(.)").map(fn(r) => r.replace_all("ünï üx", replacement: "[$1]"))}")
+  Ok(())
+}

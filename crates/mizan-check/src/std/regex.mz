@@ -1,0 +1,580 @@
+// std.regex: regular expressions matched in linear time by a Pike VM (no backtracking).
+// Positions are character (code point) indices. Leftmost-first semantics, like RE2.
+module std.regex
+
+pub record Regex {
+  pattern: String
+  prog: List[RxInst]
+  groups: Int
+}
+
+pub record RegexError {
+  message: String
+  offset: Int
+}
+
+pub record Match {
+  start: Int
+  end: Int
+  text: String
+}
+
+enum RxInst {
+  RxChar(c: Int)
+  RxAny
+  RxClass(ranges: List[(Int, Int)], negated: Bool)
+  RxSplit(x: Int, y: Int)
+  RxJmp(x: Int)
+  RxSave(slot: Int)
+  RxBol
+  RxEol
+  RxMatch
+}
+
+enum RxNode {
+  RxLit(c: Int)
+  RxDot
+  RxSet(ranges: List[(Int, Int)], negated: Bool)
+  RxStart
+  RxEnd
+  RxGroup(body: List[RxNode], index: Int)
+  RxCat(items: List[RxNode])
+  RxAlt(items: List[RxNode])
+  RxRepeat(body: List[RxNode], lo: Int, hi: Int, greedy: Bool)
+}
+
+record RxP {
+  cs: List[Int]
+  pos: Int
+  groups: Int
+}
+
+record RxThread {
+  pc: Int
+  caps: List[Int]
+}
+
+fn rx_err(p: RxP, message: String) -> RegexError = RegexError(message: message, offset: p.pos)
+
+fn rx_peek(p: RxP) -> Int = if p.pos < p.cs.len() { p.cs[p.pos] } else { -1 }
+
+fn rx_digit() -> List[(Int, Int)] = [(48, 57)]
+
+fn rx_word() -> List[(Int, Int)] = [(48, 57), (65, 90), (95, 95), (97, 122)]
+
+fn rx_space() -> List[(Int, Int)] = [(9, 13), (32, 32)]
+
+fn rx_alt(inout p: RxP, depth: Int) -> Result[RxNode, RegexError] {
+  if depth > 200 {
+    return Err(rx_err(p, message: "pattern is nested too deeply"))
+  }
+  var items: List[RxNode] = []
+  items.push(rx_cat(inout p, depth: depth)?)
+  while rx_peek(p) == 124 {
+    p.pos += 1
+    items.push(rx_cat(inout p, depth: depth)?)
+  }
+  if items.len() == 1 {
+    return Ok(items[0])
+  }
+  Ok(RxAlt(items: items))
+}
+
+fn rx_cat(inout p: RxP, depth: Int) -> Result[RxNode, RegexError] {
+  var items: List[RxNode] = []
+  while p.pos < p.cs.len() and rx_peek(p) != 124 and rx_peek(p) != 41 {
+    items.push(rx_repeat(inout p, depth: depth)?)
+  }
+  Ok(RxCat(items: items))
+}
+
+fn rx_int(inout p: RxP) -> Int {
+  var v = -1
+  while rx_peek(p) >= 48 and rx_peek(p) <= 57 {
+    if v < 0 {
+      v = 0
+    }
+    if v < 100000 {
+      v = v * 10 + rx_peek(p) - 48
+    }
+    p.pos += 1
+  }
+  v
+}
+
+fn rx_repeat(inout p: RxP, depth: Int) -> Result[RxNode, RegexError] {
+  var node = rx_atom(inout p, depth: depth)?
+  while p.pos < p.cs.len() {
+    let c = rx_peek(p)
+    var lo = 0
+    var hi = -1
+    if c == 42 {
+      p.pos += 1
+    } else if c == 43 {
+      lo = 1
+      p.pos += 1
+    } else if c == 63 {
+      hi = 1
+      p.pos += 1
+    } else if c == 123 {
+      p.pos += 1
+      lo = rx_int(inout p)
+      if lo < 0 {
+        return Err(rx_err(p, message: "invalid repetition"))
+      }
+      hi = lo
+      if rx_peek(p) == 44 {
+        p.pos += 1
+        hi = rx_int(inout p)
+      }
+      if rx_peek(p) != 125 {
+        return Err(rx_err(p, message: "missing `}` in repetition"))
+      }
+      p.pos += 1
+      if hi >= 0 and hi < lo {
+        return Err(rx_err(p, message: "invalid repetition: the maximum is below the minimum"))
+      }
+      if lo > 1000 or hi > 1000 {
+        return Err(rx_err(p, message: "repetition count above 1000"))
+      }
+    } else {
+      return Ok(node)
+    }
+    var greedy = true
+    if rx_peek(p) == 63 {
+      greedy = false
+      p.pos += 1
+    }
+    node = RxRepeat(body: [node], lo: lo, hi: hi, greedy: greedy)
+  }
+  Ok(node)
+}
+
+fn rx_atom(inout p: RxP, depth: Int) -> Result[RxNode, RegexError] {
+  let c = rx_peek(p)
+  if c == 40 {
+    p.pos += 1
+    var index = -1
+    if rx_peek(p) == 63 {
+      p.pos += 1
+      if rx_peek(p) != 58 {
+        return Err(rx_err(p, message: "unsupported group syntax"))
+      }
+      p.pos += 1
+    } else {
+      p.groups += 1
+      index = p.groups
+    }
+    let inner = rx_alt(inout p, depth: depth + 1)?
+    if rx_peek(p) != 41 {
+      return Err(rx_err(p, message: "missing `)`"))
+    }
+    p.pos += 1
+    return Ok(RxGroup(body: [inner], index: index))
+  }
+  if c == 42 or c == 43 or c == 63 {
+    return Err(rx_err(p, message: "nothing to repeat"))
+  }
+  if c == 91 {
+    return rx_class(inout p)
+  }
+  p.pos += 1
+  if c == 46 {
+    return Ok(RxDot)
+  }
+  if c == 94 {
+    return Ok(RxStart)
+  }
+  if c == 36 {
+    return Ok(RxEnd)
+  }
+  if c == 92 {
+    return rx_escape(inout p)
+  }
+  Ok(RxLit(c: c))
+}
+
+fn rx_escape(inout p: RxP) -> Result[RxNode, RegexError] {
+  let c = rx_peek(p)
+  if c == -1 {
+    return Err(rx_err(p, message: "pattern ends with `\\`"))
+  }
+  p.pos += 1
+  if c == 100 or c == 68 {
+    return Ok(RxSet(ranges: rx_digit(), negated: c == 68))
+  }
+  if c == 119 or c == 87 {
+    return Ok(RxSet(ranges: rx_word(), negated: c == 87))
+  }
+  if c == 115 or c == 83 {
+    return Ok(RxSet(ranges: rx_space(), negated: c == 83))
+  }
+  if c == 110 {
+    return Ok(RxLit(c: 10))
+  }
+  if c == 116 {
+    return Ok(RxLit(c: 9))
+  }
+  if c == 114 {
+    return Ok(RxLit(c: 13))
+  }
+  if (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) {
+    return Err(RegexError(message: "unsupported escape `\\" + c.to_char() + "`", offset: p.pos - 2))
+  }
+  Ok(RxLit(c: c))
+}
+
+fn rx_class(inout p: RxP) -> Result[RxNode, RegexError] {
+  let open = p.pos
+  p.pos += 1
+  var negated = false
+  if rx_peek(p) == 94 {
+    negated = true
+    p.pos += 1
+  }
+  var ranges: List[(Int, Int)] = []
+  var first = true
+  while p.pos < p.cs.len() {
+    let c = rx_peek(p)
+    if c == 93 and not first {
+      p.pos += 1
+      return Ok(RxSet(ranges: ranges, negated: negated))
+    }
+    first = false
+    p.pos += 1
+    var lo = c
+    var is_set = false
+    if c == 92 {
+      match rx_escape(inout p)? {
+        RxSet(ranges: rs, negated: neg) => {
+          if neg {
+            return Err(rx_err(p, message: "negated classes inside `[...]` are not supported"))
+          }
+          ranges = ranges.concat(rs)
+          is_set = true
+        }
+        RxLit(c: x) => {
+          lo = x
+        }
+        _ => ()
+      }
+    }
+    if not is_set {
+      var hi = lo
+      if rx_peek(p) == 45 and p.pos + 1 < p.cs.len() and p.cs[p.pos + 1] != 93 {
+        p.pos += 1
+        let d = rx_peek(p)
+        p.pos += 1
+        hi = d
+        if d == 92 {
+          match rx_escape(inout p)? {
+            RxLit(c: x) => {
+              hi = x
+            }
+            _ => return Err(rx_err(p, message: "invalid class range"))
+          }
+        }
+        if hi < lo {
+          return Err(rx_err(p, message: "invalid class range"))
+        }
+      }
+      ranges.push((lo, hi))
+    }
+  }
+  Err(RegexError(message: "missing `]`", offset: open))
+}
+
+fn rx_emit(inout prog: List[RxInst], node: RxNode) -> Result[Unit, RegexError] {
+  if prog.len() > 50000 {
+    return Err(RegexError(message: "pattern compiles to too many instructions", offset: 0))
+  }
+  match node {
+    RxLit(c: c) => prog.push(RxChar(c: c))
+    RxDot => prog.push(RxAny)
+    RxSet(ranges: rs, negated: neg) => prog.push(RxClass(ranges: rs, negated: neg))
+    RxStart => prog.push(RxBol)
+    RxEnd => prog.push(RxEol)
+    RxGroup(body: b, index: i) => {
+      if i >= 0 {
+        prog.push(RxSave(slot: 2 * i))
+      }
+      rx_emit(inout prog, node: b[0])?
+      if i >= 0 {
+        prog.push(RxSave(slot: 2 * i + 1))
+      }
+    }
+    RxCat(items: xs) => {
+      for x in xs {
+        rx_emit(inout prog, node: x)?
+      }
+    }
+    RxAlt(items: xs) => {
+      var jumps: List[Int] = []
+      var i = 0
+      while i < xs.len() - 1 {
+        let split = prog.len()
+        prog.push(RxSplit(x: 0, y: 0))
+        rx_emit(inout prog, node: xs[i])?
+        jumps.push(prog.len())
+        prog.push(RxJmp(x: 0))
+        prog[split] = RxSplit(x: split + 1, y: prog.len())
+        i += 1
+      }
+      rx_emit(inout prog, node: xs[xs.len() - 1])?
+      for j in jumps {
+        prog[j] = RxJmp(x: prog.len())
+      }
+    }
+    RxRepeat(body: b, lo: lo, hi: hi, greedy: g) => {
+      var k = 0
+      while k < lo {
+        rx_emit(inout prog, node: b[0])?
+        k += 1
+      }
+      if hi < 0 {
+        let top = prog.len()
+        prog.push(RxSplit(x: 0, y: 0))
+        rx_emit(inout prog, node: b[0])?
+        prog.push(RxJmp(x: top))
+        let out = prog.len()
+        prog[top] = if g { RxSplit(x: top + 1, y: out) } else { RxSplit(x: out, y: top + 1) }
+      } else {
+        var splits: List[Int] = []
+        while k < hi {
+          splits.push(prog.len())
+          prog.push(RxSplit(x: 0, y: 0))
+          rx_emit(inout prog, node: b[0])?
+          k += 1
+        }
+        let out = prog.len()
+        for s in splits {
+          prog[s] = if g { RxSplit(x: s + 1, y: out) } else { RxSplit(x: out, y: s + 1) }
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+fn rx_class_has(ranges: List[(Int, Int)], c: Int) -> Bool {
+  for r in ranges {
+    if c >= r.0 and c <= r.1 {
+      return true
+    }
+  }
+  false
+}
+
+// Add `start` and every thread reachable from it without consuming input, in priority order.
+fn rx_add(prog: List[RxInst], inout list: List[RxThread], inout mark: List[Int], gen: Int, start: RxThread, pos: Int, len: Int) {
+  var stack: List[RxThread] = [start]
+  while not stack.is_empty() {
+    let t = stack.pop().or(start)
+    if mark[t.pc] != gen {
+      mark[t.pc] = gen
+      match prog[t.pc] {
+        RxJmp(x: x) => stack.push(RxThread(pc: x, caps: t.caps))
+        RxSplit(x: x, y: y) => {
+          stack.push(RxThread(pc: y, caps: t.caps))
+          stack.push(RxThread(pc: x, caps: t.caps))
+        }
+        RxSave(slot: s) => {
+          var c = t.caps
+          c[s] = pos
+          stack.push(RxThread(pc: t.pc + 1, caps: c))
+        }
+        RxBol => {
+          if pos == 0 {
+            stack.push(RxThread(pc: t.pc + 1, caps: t.caps))
+          }
+        }
+        RxEol => {
+          if pos == len {
+            stack.push(RxThread(pc: t.pc + 1, caps: t.caps))
+          }
+        }
+        _ => list.push(t)
+      }
+    }
+  }
+}
+
+fn rx_run(re: Regex, cs: List[Int], from: Int) -> Option[List[Int]] {
+  let n = cs.len()
+  var blank: List[Int] = []
+  var i = 0
+  while i < 2 * (re.groups + 1) {
+    blank.push(-1)
+    i += 1
+  }
+  var mark: List[Int] = []
+  for x in re.prog {
+    mark.push(0)
+  }
+  var gen = 1
+  var clist: List[RxThread] = []
+  rx_add(re.prog, list: inout clist, mark: inout mark, gen: gen, start: RxThread(pc: 0, caps: blank), pos: from, len: n)
+  var matched: Option[List[Int]] = None
+  var pos = from
+  while not clist.is_empty() {
+    gen += 1
+    var nlist: List[RxThread] = []
+    var k = 0
+    var stop = false
+    while k < clist.len() and not stop {
+      let t = clist[k]
+      var step = false
+      match re.prog[t.pc] {
+        RxMatch => {
+          matched = Some(t.caps)
+          stop = true
+        }
+        RxChar(c: c) => {
+          step = pos < n and cs[pos] == c
+        }
+        RxAny => {
+          step = pos < n and cs[pos] != 10
+        }
+        RxClass(ranges: rs, negated: neg) => {
+          step = pos < n and rx_class_has(rs, c: cs[pos]) != neg
+        }
+        _ => ()
+      }
+      if step {
+        rx_add(re.prog, list: inout nlist, mark: inout mark, gen: gen, start: RxThread(pc: t.pc + 1, caps: t.caps), pos: pos + 1, len: n)
+      }
+      k += 1
+    }
+    if pos >= n {
+      break
+    }
+    pos += 1
+    if matched.is_none() {
+      rx_add(re.prog, list: inout nlist, mark: inout mark, gen: gen, start: RxThread(pc: 0, caps: blank), pos: pos, len: n)
+    }
+    clist = nlist
+  }
+  matched
+}
+
+fn rx_expand(rep: String, caps: List[Int], text: String) -> String {
+  let rs = rep.chars()
+  var out = ""
+  var i = 0
+  while i < rs.len() {
+    let ch = rs[i]
+    if ch == "$" and i + 1 < rs.len() {
+      let nx = rs[i + 1]
+      if nx == "$" {
+        out = out + "$"
+        i += 2
+      } else if "0123456789".contains(nx) {
+        let g = nx.codes()[0] - 48
+        if 2 * g + 1 < caps.len() and caps[2 * g] >= 0 {
+          out = out + text.slice(caps[2 * g], caps[2 * g + 1])
+        }
+        i += 2
+      } else {
+        out = out + ch
+        i += 1
+      }
+    } else {
+      out = out + ch
+      i += 1
+    }
+  }
+  out
+}
+
+impl Regex {
+  fn compile(pattern: String) -> Result[Regex, RegexError] {
+    var p = RxP(cs: pattern.codes(), pos: 0, groups: 0)
+    let node = rx_alt(inout p, depth: 0)?
+    if p.pos < p.cs.len() {
+      return Err(rx_err(p, message: "unmatched `)`"))
+    }
+    var prog: List[RxInst] = []
+    rx_emit(inout prog, node: RxGroup(body: [node], index: 0))?
+    prog.push(RxMatch)
+    Ok(Regex(pattern: pattern, prog: prog, groups: p.groups))
+  }
+
+  fn is_match(self, text: String) -> Bool = rx_run(self, cs: text.codes(), from: 0).is_some()
+
+  fn find(self, text: String) -> Option[Match] {
+    match rx_run(self, cs: text.codes(), from: 0) {
+      Some(c) => Some(Match(start: c[0], end: c[1], text: text.slice(c[0], c[1])))
+      None => None
+    }
+  }
+
+  fn find_all(self, text: String) -> List[Match] {
+    let cs = text.codes()
+    var out: List[Match] = []
+    var at = 0
+    while at <= cs.len() {
+      match rx_run(self, cs: cs, from: at) {
+        Some(c) => {
+          out.push(Match(start: c[0], end: c[1], text: text.slice(c[0], c[1])))
+          at = if c[1] == c[0] { c[1] + 1 } else { c[1] }
+        }
+        None => {
+          at = cs.len() + 1
+        }
+      }
+    }
+    out
+  }
+
+  // Group 0 is the whole match; a group that did not take part is `None`.
+  fn captures(self, text: String) -> Option[List[Option[String]]] {
+    match rx_run(self, cs: text.codes(), from: 0) {
+      Some(c) => {
+        var out: List[Option[String]] = []
+        var g = 0
+        while g <= self.groups {
+          let a = c[2 * g]
+          let b = c[2 * g + 1]
+          out.push(if a >= 0 and b >= 0 { Some(text.slice(a, b)) } else { None })
+          g += 1
+        }
+        Some(out)
+      }
+      None => None
+    }
+  }
+
+  // `$0`..`$9` in the replacement insert groups, `$$` inserts `$`.
+  fn replace_all(self, text: String, replacement: String) -> String {
+    let cs = text.codes()
+    var out = ""
+    var last = 0
+    var at = 0
+    while at <= cs.len() {
+      match rx_run(self, cs: cs, from: at) {
+        Some(c) => {
+          out = out + text.slice(last, c[0]) + rx_expand(replacement, caps: c, text: text)
+          last = c[1]
+          at = if c[1] == c[0] { c[1] + 1 } else { c[1] }
+        }
+        None => {
+          at = cs.len() + 1
+        }
+      }
+    }
+    out + text.slice(last, cs.len())
+  }
+
+  fn split(self, text: String) -> List[String] {
+    var out: List[String] = []
+    var last = 0
+    for m in self.find_all(text) {
+      if m.end > m.start {
+        out.push(text.slice(last, m.start))
+        last = m.end
+      }
+    }
+    out.push(text.slice(last, text.len()))
+    out
+  }
+}
