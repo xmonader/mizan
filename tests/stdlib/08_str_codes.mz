@@ -1,0 +1,5 @@
+// expect-output: [97, 233, 128512] é hi😀 ["a", "é", "😀"]
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${"aé😀".codes()} ${233.to_char()} ${String.from_codes([104, 105, 128512])} ${"aé😀".chars()}")
+  Ok(())
+}

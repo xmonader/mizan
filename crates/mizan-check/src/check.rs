@@ -41,12 +41,15 @@ struct ImplInfo<'a> {
     methods: BTreeMap<String, (Sig, &'a FnDecl)>,
 }
 
+mod stdm;
+
 const BUILTIN_TYPES: &[&str] = &[
+    "Set", "Clock", "Rng", "Env", "Process",
     "Int", "Float64", "Bool", "String", "Unit", "Duration", "Range", "List", "Map", "Option", "Result", "Task",
     "System", "Out", "Fs", "FsRead", "Args", "Scope", "Sender", "Receiver",
 ];
-const OPAQUE: &[&str] = &["System", "Out", "Fs", "FsRead", "Args", "Scope"];
-const CAPS: &[&str] = &["System", "Out", "Fs", "FsRead", "Scope", "Sender", "Receiver"];
+const OPAQUE: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Args", "Scope"];
+const CAPS: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Scope", "Sender", "Receiver"];
 const RESERVED_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
 struct Local {
@@ -104,6 +107,8 @@ pub(crate) struct Ck<'a> {
     narrow_at: Option<NodeId>,
     mod_level: Option<Level>,
     user_modules: HashSet<String>,
+    /// Names declared by loaded `std.*` modules written in Mizan.
+    std_items: HashMap<String, Vec<String>>,
 }
 
 pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOutput, Vec<Diagnostic>) {
@@ -127,6 +132,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         narrow_at: None,
         mod_level: None,
         user_modules,
+        std_items: stdm::std_item_names(modules),
     };
     for m in modules {
         ck.imports(m);
@@ -445,7 +451,15 @@ impl<'a> Ck<'a> {
                 "std.cli" => &["Args"],
                 "std.io" => &["Out", "IoError", "System"],
                 "std.concurrent" => &["Scope", "Task", "AskError", "Duration"],
+                "std.time" => &["Clock", "Duration"],
+                "std.rand" => &["Rng"],
+                "std.env" => &["Env"],
+                "std.process" => &["Process"],
+                "std.collections" => &["Set", "Map", "List"],
+                "std.math" => &[],
+                "std.test" => &["Fs", "Clock", "Rng", "Env"],
                 _ if self.user_modules.contains(&path) => continue,
+                _ if self.std_items.contains_key(&path) => &[],
                 _ => {
                     let msg = if path.starts_with("std.") {
                         format!("unknown standard module `{path}`")
@@ -457,7 +471,7 @@ impl<'a> Ck<'a> {
                 }
             };
             for (n, sp) in &imp.names {
-                if !table.contains(&n.as_str()) {
+                if !table.contains(&n.as_str()) && !self.std_items.get(&path).is_some_and(|v| v.contains(n)) {
                     self.err("M0103", *sp, format!("module `{path}` has no item `{n}`"));
                 } else if path == "std.text" {
                     self.std_fns.insert(n.clone());
@@ -550,7 +564,7 @@ impl<'a> Ck<'a> {
                     "List" => return one(self, Ty::List),
                     "Option" => return one(self, Ty::Option),
                     "Task" => return one(self, Ty::Task),
-                    "Sender" | "Receiver" => {
+                    "Sender" | "Receiver" | "Set" => {
                         return if want(self, 1) { Ty::Named(n.clone(), vec![a[0].clone()]) } else { Ty::Error };
                     }
                     "Map" => return if want(self, 2) { Ty::Map(Box::new(a[0].clone()), Box::new(a[1].clone())) } else { Ty::Error },
@@ -2474,7 +2488,11 @@ impl<'a> Ck<'a> {
                 return plain(self, vec![], self_ty, res);
             }
             ("Args", "from") => return plain(self, vec![Ty::list(Ty::Str)], Ty::named("Args"), Res::ArgsFrom),
-            _ => {}
+            _ => {
+                if let Some(t) = self.std_static(e, tn, name, args, exp) {
+                    return t;
+                }
+            }
         }
         if let Some((ps, ret, res)) = self.alias_static(tn, &self_ty, name) {
             return plain(self, ps, ret, res);
@@ -2570,8 +2588,17 @@ impl<'a> Ck<'a> {
                     "out" => Ty::named("Out"),
                     "fs" => Ty::named("Fs"),
                     "args" => Ty::named("Args"),
+                    "clock" | "rng" | "env" | "process" => {
+                        self.ann.res.insert(e.id, Res::Builtin(format!("sys_{name}")));
+                        Ty::named(match name {
+                            "clock" => "Clock",
+                            "rng" => "Rng",
+                            "env" => "Env",
+                            _ => "Process",
+                        })
+                    }
                     _ => {
-                        self.err("M0105", e.span, format!("`System` has no field `{name}` (it has `out`, `fs` and `args`)"));
+                        self.err("M0105", e.span, format!("`System` has no field `{name}` (it has `out`, `fs`, `args`, `clock`, `rng`, `env` and `process`)"));
                         return Ty::Error;
                     }
                 };
@@ -2779,7 +2806,14 @@ impl<'a> Ck<'a> {
                     }
                 });
             }
-            _ => return None,
+            _ => match self.std_method(e, rt, name) {
+                Some((p, r, m, rn)) => {
+                    mutating = m;
+                    res_name = rn;
+                    (p, r)
+                }
+                None => return None,
+            },
         };
         if self.cx.in_contract && self.contains_cap(rt) {
             self.err("M0501", e.span, format!("contracts cannot call `.{name}()`: the receiver holds a capability"));

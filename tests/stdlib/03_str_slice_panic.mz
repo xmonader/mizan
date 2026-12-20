@@ -1,0 +1,5 @@
+// expect-panic: slice 2..<9 is out of range for length 3
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("abc".slice(2, 9))
+  Ok(())
+}

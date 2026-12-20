@@ -1,0 +1,5 @@
+// expect-output: nïc||abc
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("ünïcödé".slice(1, 4) + "|" + "abc".slice(0, 0) + "|" + "abc".slice(0, 3))
+  Ok(())
+}

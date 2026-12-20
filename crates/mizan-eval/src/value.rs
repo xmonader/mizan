@@ -65,6 +65,14 @@ pub enum Cap {
     Out,
     Fs,
     FsRead,
+    /// A file system narrowed with `under` or made by `Fs.fake()` (index into the std state).
+    FsAt { write: bool, id: usize },
+    Clock,
+    FakeClock(usize),
+    Rng(usize),
+    /// `usize::MAX` is the real environment.
+    Env(usize),
+    Process,
 }
 
 /// The outcome of a spawned task, filled in when it finishes.

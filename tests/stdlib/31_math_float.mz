@@ -1,0 +1,5 @@
+// expect-output: 2.0 3.0 3.0 4.0 1.0 1024.0 0.25 0.5
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${2.7.floor()} ${2.2.ceil()} ${2.5.round()} ${16.0.sqrt()} ${5.5.clamp(0.0, 1.0)} ${2.0.pow(10.0)} ${(-0.25).abs()} ${1.5.min(0.5)}")
+  Ok(())
+}

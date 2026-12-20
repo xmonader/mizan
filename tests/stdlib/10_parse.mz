@@ -1,0 +1,7 @@
+// expect-output: Ok(-42) Ok(2500.0) Ok(-0.5) Err("`.5` is not a Float64") Err("`1.` is not a Float64") Err("`inf` is not a Float64") Err("`` is not a Float64")
+// expect-output: Ok(true) Ok(false) Err("`True` is not a Bool")
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${Int.parse("-42")} ${Float64.parse("2.5e3")} ${Float64.parse("-0.5")} ${Float64.parse(".5")} ${Float64.parse("1.")} ${Float64.parse("inf")} ${Float64.parse("")}")
+  sys.out.print_line("${Bool.parse("true")} ${Bool.parse("false")} ${Bool.parse("True")}")
+  Ok(())
+}

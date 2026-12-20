@@ -1,0 +1,5 @@
+// expect-output: [[1, 2], [3, 4], [5]] [[1, 2], [2, 3]] [] [[1, 2, 3]]
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${[1, 2, 3, 4, 5].chunks(2)} ${[1, 2, 3].windows(2)} ${[1, 2].windows(3)} ${[1, 2, 3].chunks(5)}")
+  Ok(())
+}

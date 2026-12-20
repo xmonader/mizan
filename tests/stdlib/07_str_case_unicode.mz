@@ -1,0 +1,9 @@
+// expect-output: STRASSE Ǆ HÉLLO
+// expect-output: οδος σα i̇ àé
+// expect-output: mixed MIXED
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("straße ǅ héllo".to_upper())
+  sys.out.print_line("ΟΔΟΣ ΣΑ İ ÀÉ".to_lower())
+  sys.out.print_line("MiXeD".lowercase() + " " + "MiXeD".uppercase())
+  Ok(())
+}

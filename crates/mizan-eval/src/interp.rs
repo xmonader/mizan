@@ -119,7 +119,11 @@ pub struct Interp<'a> {
     shared_out: Option<Rc<RefCell<Box<dyn Write>>>>,
     /// Rotating first arm of each `select`, for fairness.
     select_turn: HashMap<NodeId, usize>,
+    std: stdlib::StdState,
 }
+
+#[path = "stdlib.rs"]
+mod stdlib;
 
 fn type_key(t: &Ty) -> Option<String> {
     Some(match t {
@@ -289,6 +293,7 @@ impl<'a> Interp<'a> {
             me: 0,
             shared_out: None,
             select_turn: HashMap::new(),
+            std: Default::default(),
         };
         for m in modules {
             for item in &m.items {
@@ -1206,6 +1211,13 @@ impl<'a> Interp<'a> {
     fn method_like(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], is_static: bool) -> R<'a, Value<'a>> {
         let res = self.res(e.id);
         match res {
+            Some(Res::StaticBuiltin(m)) => {
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.eval(&a.value)?);
+                }
+                self.std_static(m, vals, e.span)
+            }
             Some(Res::Builtin(m)) => {
                 let r = self.eval(recv)?;
                 let mut vals = Vec::with_capacity(args.len());
@@ -1279,6 +1291,7 @@ impl<'a> Interp<'a> {
             Some(Res::Builtin(b)) => {
                 let v = self.eval(recv)?;
                 return Ok(match (b.as_str(), &v) {
+                    (s, Value::Cap(Cap::System)) if s.starts_with("sys_") => self.sys_field(s),
                     ("indices", Value::List(l)) => Value::Range(0, l.len() as i64),
                     ("seconds", Value::Int(n)) => Value::Duration(n.saturating_mul(1000)),
                     ("minutes", Value::Int(n)) => Value::Duration(n.saturating_mul(60_000)),
@@ -1317,6 +1330,9 @@ impl<'a> Interp<'a> {
 
     // ===== built-in methods =====
     fn builtin_mut(&mut self, m: &str, place: &Place<'a>, args: Vec<Value<'a>>, span: Span) -> R<'a, Value<'a>> {
+        if let Some(r) = self.std_builtin_mut(m, place, &args, span) {
+            return r;
+        }
         let target = match nav_mut(&mut self.env[place.slot].1, &place.path) {
             Ok(t) => t,
             Err(msg) => return self.panic(span, msg),
@@ -1349,6 +1365,9 @@ impl<'a> Interp<'a> {
     }
 
     fn builtin(&mut self, m: &str, recv: Value<'a>, args: Vec<Value<'a>>, span: Span) -> R<'a, Value<'a>> {
+        if let Some(r) = self.std_builtin(m, &recv, &args, span) {
+            return r;
+        }
         let a0 = args.first().cloned().unwrap_or(Value::Unit);
         let a1 = args.get(1).cloned().unwrap_or(Value::Unit);
         let strs = |v: Vec<&str>| Value::List(Rc::new(v.into_iter().map(string).collect()));
@@ -1742,6 +1761,7 @@ impl<'a> Interp<'a> {
             me: id,
             shared_out: Some(shared),
             select_turn: HashMap::new(),
+            std: Default::default(),
         }
     }
 

@@ -1,0 +1,5 @@
+// expect-panic: integer overflow: 10.pow(19)
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${10.pow(19)}")
+  Ok(())
+}

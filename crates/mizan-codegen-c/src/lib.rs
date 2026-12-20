@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = include_str!("runtime.c");
+pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 const BUILTINS: &[&str] = &[
@@ -28,7 +28,15 @@ const BUILTINS: &[&str] = &[
     "contains_key", "entries", "keys", "values", "fold", "is_some", "is_ok", "is_none", "is_err", "or", "ok", "ok_or",
     "and_then", "map_err", "map", "first", "last", "filter", "any", "all", "sort", "sort_by", "reverse", "take", "skip",
     "concat", "indices", "join", "to_list", "print_line", "print", "read_only", "read_text", "flag", "positional",
+    // std (std.c)
+    "chars", "codes", "to_char", "str_find", "replace", "str_slice", "repeat", "pad_left", "pad_right", "format_float",
+    "pow", "checked_pow", "gcd", "isqrt", "clamp", "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",
+    "shift_right", "wrapping_add", "wrapping_sub", "wrapping_mul", "to_millis", "dur_plus", "dur_minus", "binary_search",
+    "dedup", "zip", "enumerate", "flat_map", "list_find", "position", "count", "chunks", "windows", "list_slice",
+    "list_sum", "list_sum_float", "list_min", "list_max", "index_of",
 ];
+/// Static functions of built-in types the runtime implements (`mz_s_<name>`).
+const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes"];
 const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert"];
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.
@@ -1614,6 +1622,21 @@ impl<'a> Gen<'a> {
         let Some(res) = self.res(e.id) else { return self.unsup("M1009", e.span, "this call") };
         let site = self.site(e.span);
         match res {
+            Res::StaticBuiltin(m) => {
+                if !STATIC_BUILTINS.contains(&m.as_str()) {
+                    return self.unsup("M1004", e.span, &format!("the built-in function `{m}`"));
+                }
+                let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
+                let vals = self.eval_list(&xs);
+                let a0 = vals.first().map(|v| v.c.clone()).unwrap_or_else(|| "MZ_UNIT".into());
+                let a1 = vals.get(1).map(|v| v.c.clone()).unwrap_or_else(|| "MZ_UNIT".into());
+                let t = self.tmp();
+                self.emit(&format!("{t} = mz_s_{m}({a0}, {a1}, {site});"));
+                for v in &vals {
+                    self.rel(v);
+                }
+                self.result(e, t)
+            }
             Res::Builtin(m) => {
                 if !BUILTINS.contains(&m.as_str()) {
                     return self.unsup("M1004", e.span, &format!("the built-in method `{m}`"));
@@ -1780,6 +1803,7 @@ impl<'a> Gen<'a> {
         match self.res(e.id) {
             Some(Res::FloatPi) => return imm(format!("mz_fbits(0x{:016x}ULL)", std::f64::consts::PI.to_bits())),
             Some(Res::Unwrap) => return self.expr(recv),
+            Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..])),
             Some(Res::Builtin(b)) => {
                 let v = self.expr(recv);
                 let t = self.tmp();

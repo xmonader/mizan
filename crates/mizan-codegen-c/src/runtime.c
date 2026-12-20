@@ -840,15 +840,9 @@ BI(lines) {
     }
     return mz_obj(T_LIST, o);
 }
-static V mz_case(V r, int up) {
-    V c = mz_str(STR(r)->s, STR(r)->len);
-    char *p = STR(c)->s;
-    for (int64_t i = 0; i < STR(c)->len; i++) {
-        if (up && p[i] >= 'a' && p[i] <= 'z') p[i] = (char)(p[i] - 32);
-        if (!up && p[i] >= 'A' && p[i] <= 'Z') p[i] = (char)(p[i] + 32);
-    }
-    return c;
-}
+static V mz_ucase_str(V r, int up);
+/* Unicode case mapping, the same as Rust's `str::to_uppercase` / `to_lowercase` (std.c). */
+static V mz_case(V r, int up) { return mz_ucase_str(r, up); }
 BI(lowercase) { UNUSED; if (r.t != T_STR) mz_nomethod("lowercase", r, site); return mz_case(r, 0); }
 BI(uppercase) { UNUSED; if (r.t != T_STR) mz_nomethod("uppercase", r, site); return mz_case(r, 1); }
 BI(trim) {

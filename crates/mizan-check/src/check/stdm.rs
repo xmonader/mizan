@@ -1,0 +1,212 @@
+//! Types of the standard library's built-in methods, static functions and capability fields
+//! (docs/stdlib.md). Names that the C backend implements are listed in `mizan-codegen-c`.
+
+use super::*;
+
+fn n(s: &str) -> String {
+    s.to_string()
+}
+
+/// Top-level names declared by each loaded `std.*` module written in Mizan.
+pub(super) fn std_item_names(modules: &[Module]) -> HashMap<String, Vec<String>> {
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    for m in modules {
+        let Some(name) = &m.name else { continue };
+        let p = name.join(".");
+        if !p.starts_with("std.") {
+            continue;
+        }
+        let names = m.items.iter().filter_map(|it| match &it.kind {
+            ItemKind::Record(r) => Some(r.name.clone()),
+            ItemKind::Enum(e) => Some(e.name.clone()),
+            ItemKind::Alias(a) => Some(a.name.clone()),
+            ItemKind::Fn(f) => Some(f.name.clone()),
+            _ => None,
+        });
+        out.entry(p).or_default().extend(names);
+    }
+    out
+}
+
+impl<'a> Ck<'a> {
+    /// `(parameters, result, mutates the receiver, resolution name)` of a std built-in method.
+    pub(super) fn std_method(&mut self, e: &'a Expr, rt: &Ty, name: &str) -> Option<(Vec<Ty>, Ty, bool, String)> {
+        use Ty::*;
+        let f = |ps: Vec<Ty>, r: Ty| Ty::Fn(ps, Box::new(r));
+        let set = |t: Ty| Ty::Named("Set".into(), vec![t]);
+        let path = || Ty::named("Path");
+        let fserr = |t: Ty| Ty::result(t, Ty::named("FsError"));
+        let pure = |ps: Vec<Ty>, r: Ty, res: &str| Some((ps, r, false, n(res)));
+        match (rt, name) {
+            (Str, "find") => pure(vec![Str], Ty::option(Int), "str_find"),
+            (Str, "replace") => pure(vec![Str, Str], Str, "replace"),
+            (Str, "slice") => pure(vec![Int, Int], Str, "str_slice"),
+            (Str, "repeat") => pure(vec![Int], Str, "repeat"),
+            (Str, "pad_left" | "pad_right") => pure(vec![Int, Str], Str, name),
+            (Str, "to_upper") => pure(vec![], Str, "uppercase"),
+            (Str, "to_lower") => pure(vec![], Str, "lowercase"),
+            (Str, "codes") => pure(vec![], Ty::list(Int), "codes"),
+            (Int, "to_char") => pure(vec![], Str, "to_char"),
+            (Int, "pow") => pure(vec![Int], Int, "pow"),
+            (Int, "checked_pow") => pure(vec![Int], Ty::option(Int), "checked_pow"),
+            (Int, "gcd") => pure(vec![Int], Int, "gcd"),
+            (Int, "isqrt") => pure(vec![], Int, "isqrt"),
+            (Int, "clamp") => pure(vec![Int, Int], Int, "clamp"),
+            (Int, "bit_and" | "bit_or" | "bit_xor" | "shift_left" | "shift_right" | "wrapping_add" | "wrapping_sub" | "wrapping_mul") => pure(vec![Int], Int, name),
+            (Float, "clamp") => pure(vec![Float, Float], Float, "clamp"),
+            (Float, "pow") => pure(vec![Float], Float, "powf"),
+            (Float, "format") => pure(vec![Int], Str, "format_float"),
+            (Float, "is_nan") => pure(vec![], Bool, "is_nan"),
+            (Duration, "to_millis") => pure(vec![], Int, "to_millis"),
+            (Duration, "plus") => pure(vec![Duration], Duration, "dur_plus"),
+            (Duration, "minus") => pure(vec![Duration], Duration, "dur_minus"),
+            (List(t), "sort_by_key") => {
+                let k = self.fresh();
+                pure(vec![f(vec![(**t).clone()], k)], List(t.clone()), "sort_by")
+            }
+            (List(t), "binary_search") => pure(vec![(**t).clone()], Ty::result(Int, Int), "binary_search"),
+            (List(t), "dedup") => pure(vec![], List(t.clone()), "dedup"),
+            (List(t), "zip") => {
+                let u = self.fresh();
+                pure(vec![Ty::list(u.clone())], Ty::list(Tuple(vec![(**t).clone(), u])), "zip")
+            }
+            (List(t), "enumerate") => pure(vec![], Ty::list(Tuple(vec![Int, (**t).clone()])), "enumerate"),
+            (List(t), "flat_map") => {
+                let u = self.fresh();
+                pure(vec![f(vec![(**t).clone()], Ty::list(u.clone()))], Ty::list(u), "flat_map")
+            }
+            (List(t), "find") => pure(vec![f(vec![(**t).clone()], Bool)], Ty::Option(t.clone()), "list_find"),
+            (List(t), "position") => pure(vec![f(vec![(**t).clone()], Bool)], Ty::option(Int), "position"),
+            (List(t), "count") => pure(vec![f(vec![(**t).clone()], Bool)], Int, "count"),
+            (List(t), "chunks" | "windows") => pure(vec![Int], Ty::list(List(t.clone())), name),
+            (List(t), "slice") => pure(vec![Int, Int], List(t.clone()), "list_slice"),
+            (List(t), "index_of") => pure(vec![(**t).clone()], Ty::option(Int), "index_of"),
+            (List(t), "min" | "max") => pure(vec![], Ty::Option(t.clone()), if name == "min" { "list_min" } else { "list_max" }),
+            (List(t), "sum") => {
+                let et = self.resolve(t);
+                let res = match et {
+                    Float => "list_sum_float",
+                    Int | Var(_) | Error => "list_sum",
+                    other => {
+                        let z = self.zonk(&other);
+                        self.err("M0305", e.span, format!("`sum` needs a List[Int] or List[Float64], found List[{z}]"));
+                        "list_sum"
+                    }
+                };
+                pure(vec![], Ty::Option(t.clone()), res)
+            }
+            (List(t), "to_set") => pure(vec![], set((**t).clone()), "to_set"),
+            (List(t), "insert") => Some((vec![Int, (**t).clone()], Unit, true, n("list_insert"))),
+            (List(t), "remove") => Some((vec![Int], (**t).clone(), true, n("list_remove"))),
+            (Map(k, v), "get_or") => pure(vec![(**k).clone(), (**v).clone()], (**v).clone(), "map_get_or"),
+            (Map(k, v), "merge") => pure(vec![Map(k.clone(), v.clone())], Map(k.clone(), v.clone()), "map_merge"),
+            (Map(k, v), "update") => Some((vec![(**k).clone(), (**v).clone(), f(vec![(**v).clone()], (**v).clone())], Unit, true, n("map_update"))),
+            (Named(s, a), _) if s == "Set" => {
+                let t = a.first().cloned().unwrap_or(Error);
+                match name {
+                    "insert" | "remove" => Some((vec![t], Bool, true, format!("set_{name}"))),
+                    "contains" => pure(vec![t], Bool, "set_contains"),
+                    "union" | "intersection" | "difference" => pure(vec![set(t.clone())], set(t), &format!("set_{name}")),
+                    "is_subset" => pure(vec![set(t)], Bool, "set_is_subset"),
+                    "len" => pure(vec![], Int, "set_len"),
+                    "is_empty" => pure(vec![], Bool, "set_is_empty"),
+                    "to_list" => pure(vec![], Ty::list(t), "set_to_list"),
+                    _ => None,
+                }
+            }
+            (Named(s, _), _) if s == "Clock" => match name {
+                "now" => pure(vec![], Ty::named("Instant"), "clock_now"),
+                "ticks" => pure(vec![], Duration, "clock_ticks"),
+                "sleep" | "advance" => pure(vec![Duration], Unit, &format!("clock_{name}")),
+                _ => None,
+            },
+            (Named(s, _), _) if s == "Rng" => match name {
+                "int_in" => pure(vec![Int, Int], Int, "rng_int_in"),
+                "float" => pure(vec![], Float, "rng_float"),
+                "next_u32" => pure(vec![], Int, "rng_next"),
+                "shuffle" => {
+                    let u = self.fresh();
+                    pure(vec![Ty::list(u.clone())], Ty::list(u), "rng_shuffle")
+                }
+                "choice" => {
+                    let u = self.fresh();
+                    pure(vec![Ty::list(u.clone())], Ty::option(u), "rng_choice")
+                }
+                _ => None,
+            },
+            (Named(s, _), _) if s == "Env" => match name {
+                "get" => pure(vec![Str], Ty::option(Str), "env_get"),
+                "vars" => pure(vec![], Ty::list(Tuple(vec![Str, Str])), "env_vars"),
+                _ => None,
+            },
+            (Named(s, _), _) if s == "Process" => match name {
+                "run" => pure(vec![Str, Ty::list(Str)], Ty::result(Ty::named("ProcessOutput"), Ty::named("IoError")), "process_run"),
+                "exit" => pure(vec![Int], Unit, "process_exit"),
+                _ => None,
+            },
+            (Named(s, _), _) if s == "Fs" || s == "FsRead" => {
+                let me = Ty::named(s);
+                let write = s == "Fs";
+                match name {
+                    "read_text" => pure(vec![path()], Ty::result(Str, Ty::named("IoError")), "fs_read_text"),
+                    "read_bytes" => pure(vec![path()], fserr(Ty::list(Int)), "fs_read_bytes"),
+                    "exists" => pure(vec![path()], Bool, "fs_exists"),
+                    "list_dir" => pure(vec![path()], fserr(Ty::list(Str)), "fs_list_dir"),
+                    "metadata" => pure(vec![path()], fserr(Ty::named("FileInfo")), "fs_metadata"),
+                    "under" => pure(vec![path()], me, "fs_under"),
+                    "write_text" | "append_text" if write => pure(vec![path(), Str], fserr(Unit), &format!("fs_{name}")),
+                    "create_dir_all" | "remove_file" if write => pure(vec![path()], fserr(Unit), &format!("fs_{name}")),
+                    "rename" if write => pure(vec![path(), path()], fserr(Unit), "fs_rename"),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Static functions of built-in types: `Float64.parse`, `Set.empty`, `Clock.fake`, ...
+    pub(super) fn std_static(&mut self, e: &'a Expr, tn: &str, name: &str, args: &'a [Arg], exp: Option<&Ty>) -> Option<Ty> {
+        if self.types.contains_key(tn) {
+            return None;
+        }
+        let set = |t: Ty| Ty::Named("Set".into(), vec![t]);
+        let pair = |a: Ty, b: Ty| Ty::Tuple(vec![a, b]);
+        let (ps, ret, res): (Vec<Ty>, Ty, &str) = match (tn, name) {
+            ("Float64", "parse") => (vec![Ty::Str], Ty::result(Ty::Float, Ty::Str), "parse_float"),
+            ("Bool", "parse") => (vec![Ty::Str], Ty::result(Ty::Bool, Ty::Str), "parse_bool"),
+            ("String", "from_codes") => (vec![Ty::list(Ty::Int)], Ty::Str, "from_codes"),
+            ("Set", "empty") => {
+                let t = set(self.fresh());
+                if let Some(x) = exp {
+                    let x = self.root(x);
+                    self.trial(|s| s.unify(&t, &x));
+                }
+                (vec![], t, "set_empty")
+            }
+            ("Set", "from") => {
+                let u = self.fresh();
+                (vec![Ty::list(u.clone())], set(u), "set_from")
+            }
+            ("Map", "from") => {
+                let (k, v) = (self.fresh(), self.fresh());
+                (vec![Ty::list(pair(k.clone(), v.clone()))], Ty::Map(Box::new(k), Box::new(v)), "map_from")
+            }
+            ("Clock", "fake") => (vec![Ty::Int], Ty::named("Clock"), "clock_fake"),
+            ("Rng", "seeded") => (vec![Ty::Int], Ty::named("Rng"), "rng_seeded"),
+            ("Fs", "fake") => (vec![], Ty::named("Fs"), "fs_fake"),
+            ("Env", "fake") => (vec![Ty::list(pair(Ty::Str, Ty::Str))], Ty::named("Env"), "env_fake"),
+            _ => return None,
+        };
+        if args.len() != ps.len() || args.iter().any(|a| a.name.is_some() || a.inout) {
+            self.err("M0202", e.span, format!("`{tn}.{name}` takes {} positional argument(s)", ps.len()));
+        }
+        for (a, p) in args.iter().zip(ps.iter()) {
+            self.check(&a.value, Some(p));
+        }
+        if self.cx.in_contract && matches!(tn, "Clock" | "Rng" | "Fs" | "Env") {
+            self.err("M0501", e.span, "contracts cannot use capabilities");
+        }
+        self.ann.res.insert(e.id, Res::StaticBuiltin(n(res)));
+        Some(ret)
+    }
+}

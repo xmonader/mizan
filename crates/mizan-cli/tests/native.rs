@@ -74,7 +74,7 @@ fn native_matches_interpreter() {
     let tmp = std::env::temp_dir().join(format!("mizan-native-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
     let mut files = Vec::new();
-    for d in ["tests/conformance", "examples", "crates/mizan-codegen-c/tests/programs"] {
+    for d in ["tests/conformance", "tests/stdlib", "examples", "crates/mizan-codegen-c/tests/programs"] {
         let mut fs: Vec<PathBuf> = std::fs::read_dir(root().join(d))
             .unwrap()
             .map(|e| e.unwrap().path())

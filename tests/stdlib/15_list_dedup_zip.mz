@@ -1,0 +1,5 @@
+// expect-output: [1, 2, 1] [(1, "a"), (2, "b")] [(0, "x"), (1, "y")] [(1, true)]
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${[1, 1, 2, 2, 2, 1].dedup()} ${[1, 2, 3].zip(["a", "b"])} ${["x", "y"].enumerate()} ${[1, 2].zip([true])}")
+  Ok(())
+}

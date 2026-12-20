@@ -1,0 +1,9 @@
+// expect-output: [0, 1, 3, 4] 2 [0, 1, 3, 4, 9]
+fn main(sys: System) -> Result[Unit, String] {
+  var xs = [1, 2, 3]
+  xs.insert(0, 0)
+  xs.insert(4, 4)
+  let r = xs.remove(2)
+  sys.out.print_line("${xs} ${r} ${xs.concat([9])}")
+  Ok(())
+}

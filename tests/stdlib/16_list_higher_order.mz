@@ -1,0 +1,5 @@
+// expect-output: [1, 10, 2, 20, 3, 30] Some(5) None Some(2) 2 true false
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${[1, 2, 3].flat_map(fn(x) => [x, x * 10])} ${[4, 5, 6].find(fn(x) => x > 4)} ${[4, 5].find(fn(x) => x > 9)} ${[4, 5, 6].position(fn(x) => x == 6)} ${[4, 5, 6].count(fn(x) => x % 2 == 0)} ${[1, 2].any(fn(x) => x > 1)} ${[1, 2].all(fn(x) => x > 1)}")
+  Ok(())
+}

@@ -1,0 +1,6 @@
+// expect-error: M0300
+fn main(sys: System) -> Result[Unit, String] {
+  var s = Set.from([1, 2])
+  s.insert("x")
+  Ok(())
+}

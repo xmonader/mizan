@@ -63,6 +63,8 @@ pub enum Res {
     Send(String),
     Ask(String),
     ActorNew(String),
+    /// Static function of a built-in type (`Float64.parse`, `Set.empty`, `Clock.fake`).
+    StaticBuiltin(String),
 }
 
 #[derive(Default, Debug, Clone)]
@@ -241,7 +243,30 @@ pub fn erase_ghost(modules: &[Module]) -> Vec<Module> {
     out
 }
 
-/// Parse the prelude (file 0) and one user file (file 1).
+/// Standard modules written in Mizan, loaded when a program imports them (docs/stdlib.md).
+pub const STD_SOURCES: &[(&str, &str)] = &[
+];
+
+/// Parse the Mizan-written std modules that `mods` import, directly or through each other.
+pub fn std_modules(sm: &mut SourceMap, mods: &[Module], next_id: &mut u32) -> (Vec<Module>, Vec<Diagnostic>) {
+    let mut want: Vec<String> = mods.iter().flat_map(|m| m.imports.iter().map(|i| i.path.join("."))).collect();
+    let mut done = HashSet::new();
+    let (mut out, mut diags) = (Vec::new(), Vec::new());
+    while let Some(p) = want.pop() {
+        if !done.insert(p.clone()) {
+            continue;
+        }
+        let Some((_, src)) = STD_SOURCES.iter().find(|(n, _)| *n == p) else { continue };
+        let f = sm.add(&format!("<{p}>"), src);
+        let (m, d) = mizan_syntax::parse_file(f, src, next_id);
+        diags.extend(d);
+        want.extend(m.imports.iter().map(|i| i.path.join(".")));
+        out.push(m);
+    }
+    (out, diags)
+}
+
+/// Parse the prelude (file 0) and one user file (file 1); imported std modules follow.
 pub fn parse_program(sm: &mut SourceMap, name: &str, src: &str) -> (Vec<Module>, Vec<Diagnostic>) {
     let mut next_id = 0;
     let p = sm.add("<prelude>", PRELUDE);
@@ -253,7 +278,11 @@ pub fn parse_program(sm: &mut SourceMap, name: &str, src: &str) -> (Vec<Module>,
         d2 = expand(f, src, &mut um, &mut next_id);
     }
     diags.extend(d2);
-    (vec![pm, um], diags)
+    let (extra, d3) = std_modules(sm, std::slice::from_ref(&um), &mut next_id);
+    diags.extend(d3);
+    let mut mods = vec![pm, um];
+    mods.extend(extra);
+    (mods, diags)
 }
 
 /// Parse and check `src`; returns modules, results and all diagnostics.

@@ -1,0 +1,5 @@
+// expect-panic: chunks size must be positive, found 0
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${[1, 2].chunks(0)}")
+  Ok(())
+}

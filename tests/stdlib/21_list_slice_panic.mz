@@ -1,0 +1,5 @@
+// expect-panic: slice 1..<0 is out of range for length 2
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${[1, 2].slice(1, 0)}")
+  Ok(())
+}

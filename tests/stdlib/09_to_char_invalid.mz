@@ -1,0 +1,5 @@
+// expect-panic: 55296 is not a Unicode scalar value
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(55296.to_char())
+  Ok(())
+}

@@ -1,0 +1,12 @@
+// expect-output: [("a", 13), ("c", 4), ("z", 101)] Some(2) -1 4 true [13, 4, 101]
+// expect-output: [(1, "y"), (2, "z")]
+fn main(sys: System) -> Result[Unit, String] {
+  var m = Map.from([("a", 1), ("b", 2), ("a", 3)])
+  m.update("a", 0, fn(v) => v + 10)
+  m.update("z", 100, fn(v) => v + 1)
+  m.insert("c", 4)
+  let gone = m.remove("b")
+  sys.out.print_line("${m.entries()} ${gone} ${m.get_or("q", -1)} ${m.get_or("c", -1)} ${m.contains_key("z")} ${m.values()}")
+  sys.out.print_line("${Map.from([(1, "x")]).merge(Map.from([(1, "y"), (2, "z")])).entries()}")
+  Ok(())
+}

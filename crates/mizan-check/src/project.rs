@@ -570,6 +570,13 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
     project.packages.extend(owner.iter().map(|&o| graph.packages[o].name.clone()));
     project.modules.append(&mut modules);
     project.names.extend(names);
+    let (extra, d) = crate::std_modules(&mut *ld.sm, &project.modules, &mut ld.next_id);
+    diags.extend(d);
+    for m in extra {
+        project.names.push(m.name.as_ref().map(|n| n.join(".")).unwrap_or_default());
+        project.packages.push(String::new());
+        project.modules.push(m);
+    }
     (project, diags)
 }
 

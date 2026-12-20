@@ -1,0 +1,8 @@
+// expect-output: Some(6) Some(0) None Some(3.75)
+// expect-output: Some(1) Some(3) None Some("c")
+fn main(sys: System) -> Result[Unit, String] {
+  let empty: List[Int] = []
+  sys.out.print_line("${[1, 2, 3].sum()} ${empty.sum()} ${[9223372036854775807, 1].sum()} ${[1.5, 2.25].sum()}")
+  sys.out.print_line("${[3, 1, 2].min()} ${[3, 1, 2].max()} ${empty.min()} ${["b", "a", "c"].max()}")
+  Ok(())
+}

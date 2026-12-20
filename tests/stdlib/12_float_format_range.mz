@@ -1,0 +1,5 @@
+// expect-panic: format precision 31 is out of range 0..30
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(1.0.format(31))
+  Ok(())
+}

@@ -1,0 +1,5 @@
+// expect-panic: isqrt of a negative number: -4
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${(-4).isqrt()}")
+  Ok(())
+}

@@ -1,0 +1,5 @@
+// expect-output: a, b, c|x|éü
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(["a", "b", "c"].join(", ") + "|" + ["x"].join("-") + "|" + ["é", "ü"].join(""))
+  Ok(())
+}

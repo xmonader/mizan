@@ -102,6 +102,20 @@ fn conformance_suite() {
     assert!(failures.is_empty(), "{} of {} conformance programs failed:\n{}", failures.len(), files.len(), failures.join("\n"));
 }
 
+/// The standard library suite (tests/stdlib, docs/stdlib.md), in the same format.
+#[test]
+fn stdlib_suite() {
+    let dir = root().join("tests/stdlib");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "mz")).collect();
+    files.sort();
+    assert!(files.len() >= 30, "stdlib suite has only {} programs", files.len());
+    let failures: Vec<String> = files
+        .iter()
+        .filter_map(|f| check_file(f).err().map(|e| format!("== {}\n{e}", f.file_name().unwrap().to_string_lossy())))
+        .collect();
+    assert!(failures.is_empty(), "{} of {} stdlib programs failed:\n{}", failures.len(), files.len(), failures.join("\n"));
+}
+
 #[test]
 fn wordfreq_example() {
     let ex = root().join("examples");
