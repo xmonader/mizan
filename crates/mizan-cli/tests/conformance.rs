@@ -143,3 +143,18 @@ fn diagnostics_formats() {
     let (code, so, _) = mizan(&["check", "01_hello.mz"], &dir);
     assert_eq!((code, so.trim()), (0, "01_hello.mz: ok"));
 }
+
+#[test]
+fn tour_example() {
+    let readme = std::fs::read_to_string(root().join("README.md")).unwrap();
+    let code = readme.split("```mizan\n").nth(1).unwrap().split("```").next().unwrap();
+    let tour = std::fs::read_to_string(root().join("examples/tour.mz")).unwrap();
+    assert!(tour.ends_with(code), "examples/tour.mz is out of sync with the README tour");
+    let ex = root().join("examples");
+    let (code, so, se) = mizan(&["run", "tour.mz"], &ex);
+    assert_eq!(code, 0, "{se}");
+    assert_eq!(so, "42 100 [2, 8] 3.141592653589793 6\n{\"a\": 2, \"b\": 1}\ntotal = 7\n");
+    let (code, so, _) = mizan(&["test", "tour.mz"], &ex);
+    assert_eq!(code, 0);
+    assert!(so.ends_with("2 passed, 0 failed, 0 skipped\n"), "{so}");
+}
