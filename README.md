@@ -16,8 +16,12 @@ cargo build --release
 ./target/release/mizan check file.mz --format json  # diagnostics as JSON lines on stdout
 ./target/release/mizan test file.mz                 # `test` blocks + property tests of trait laws
 ./target/release/mizan prove examples/proved_bank.mz  # prove @total/@proved code (needs z3 or cvc5)
-cargo test                                          # unit tests, conformance and verification suites
+./target/release/mizan new hello && ./target/release/mizan run hello   # a multi-file project
+./target/release/mizan fmt src/ --check             # canonical formatting; lists files that differ
+cargo test                                          # unit tests, conformance, project, formatter and verification suites
 ```
+
+Every command that takes a file also takes a project directory.
 
 Exit code is 0 on success and 1 on any diagnostic, panic, failed test, failed or undecided proof obligation, or `main`
 returning `Err`.
@@ -113,7 +117,7 @@ test "clamp keeps values in range" {
 }
 ```
 
-More programs: [tests/conformance](tests/conformance) (81 programs, each with its expected output or
+More programs: [tests/conformance](tests/conformance) (91 programs, each with its expected output or
 error code), [examples/wordfreq.mz](examples/wordfreq.mz) and [examples/inventory.mz](examples/inventory.mz).
 
 ### Semantics worth knowing
@@ -132,10 +136,14 @@ error code), [examples/wordfreq.mz](examples/wordfreq.mz) and [examples/inventor
 - **Capabilities.** `main(sys: System)` receives `sys.out`, `sys.fs` and `sys.args`; `sys.fs.read_only()`
   gives an `FsRead` with `read_text(path: Path)`. A function is pure iff no parameter holds a capability.
 - **Closures capture by value.** Assigning to a captured variable is a compile error (M0207).
-- **Concurrency is a deterministic sequential schedule.** `s.spawn(f)` runs `f` to completion immediately;
-  `s.map(xs, f)` runs in order (and collects `Result`s, returning the first `Err`); actor messages are
-  queued and each handler runs to completion. This is one legal schedule of the design's model, not
-  parallel execution. A panicking task panics its scope. A panicking handler marks the actor failed:
+- **Concurrency is one deterministic interleaving.** `s.spawn(f)` starts a task and runs it at once until it
+  blocks or finishes; then the spawner continues. Tasks switch only at blocking points (a full or empty
+  channel, `select`, `join`, the end of a scope), always to the next task of a FIFO ready queue, so a program
+  prints the same thing on every run (see Channels below). It is not parallel execution. `s.map(xs, f)` runs
+  in order in the calling task (and collects `Result`s, returning the first `Err`); actor messages are
+  queued and each handler runs to completion. A scope waits for all its tasks before it returns. A panicking
+  task panics its scope: siblings still running are cancelled (their next blocking operation fails) and the
+  first panic is reported. A panicking handler marks the actor failed:
   `ask` returns `Err(Failed(message: ...))`, and a failure nobody observed panics the scope at exit.
   Deadlines are checked at scope operations and at scope exit, not preemptively. Calling `ask` inside a
   handler is a compile error (M0601) and, through helper functions, a run-time panic.
@@ -166,8 +174,120 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 | M0203 | not callable | M0702 | duplicate impl |
 | M0204 | use before initialization | M0704 | impl target not supported in v0.1 |
 | M0205 | assignment or mutation of an immutable binding | M0801 | bad or missing `main` |
+| M0110 | importing or calling an item that is private to another module | M0604 | `select` that could wait forever (no `after`/`closed` arm), or more than one of either |
+| M0111 | import cycle (the cycle is printed) | M0605 | channel capacity below 1 |
+| M0112 | `module` line does not match the file's path under `src/` | M0113 | another module's item used without importing it |
+| M0114 | bad project: `mizan.toml` missing or invalid, no `src/main.mz` | | |
 | M0207 | assignment to a captured variable | M0208 | `inout` misuse or aliasing |
 | M0209 | `?` misuse or error type mismatch | M0210 | `break`/`continue`/`return` out of place |
+
+## Projects and modules
+
+```
+$ mizan new shop
+$ tree shop
+shop/mizan.toml        [package] name = "shop", version = "0.1.0", authors = [...], license = "Apache-2.0"
+shop/src/main.mz       module main
+```
+
+A project is a directory with `mizan.toml` and `src/`. Module `a.b.c` is the file `src/a/b/c.mz`, which must start
+with `module a.b.c` (M0112). The entry point is `src/main.mz` (`module main`, with `main`). `mizan run`, `check`,
+`test` and `prove` load `src/main.mz`, follow its imports, and also load every other `.mz` file under `src/`, so
+every module of a project is checked.
+
+```mizan
+module shop.store
+
+import shop.model.{Item, Order}       // explicit names, no globs; only `pub` items (M0110)
+
+pub record Store {
+  items: List[Item]
+}
+
+impl Store {
+  pub fn qty_of(self, name: String) -> Int { ... }   // methods are private unless `pub`
+}
+```
+
+- Imports name items (`fn`, `record`, `enum`, `type`, `trait`, `actor`); importing an enum makes its variants
+  usable. Using another module's item without importing it is M0113; a private item or method is M0110.
+- Import cycles are rejected with the cycle, e.g. `import cycle: a -> b -> a` (M0111).
+- `mizan.toml` has one `[package]` table with `name`, `version` (`MAJOR.MINOR.PATCH`), `authors` and `license`;
+  any other key or table is an error (M0114), since there are no dependencies yet.
+- Modules are checked, run and proved together: contracts of a function in another module are used modularly by
+  `mizan prove`, as within one file. See [tests/projects](tests/projects) (11 projects with expected results).
+
+## Formatter (`mizan fmt`)
+
+`mizan fmt <file|dir>...` rewrites files in the one canonical style; `--check` changes nothing, lists the files
+that are not formatted and exits 1 if there are any (or if a file does not parse). The style has no options:
+2-space indentation, K&R braces, one blank line between top-level items and none between imports (elsewhere runs
+of blank lines become one), normalised spaces around operators, `,` and `:`, parentheses only where precedence
+needs them, `requires`/`ensures`/`invariant`/`decreases` each on their own line indented 2, single-line lists
+without trailing commas, and calls, lists, tuples, parameter lists and `with` that do not fit in 100 columns
+broken one item per line (a trailing lambda with a block body hugs the call: `s.spawn(fn() {`). Pipelines that
+do not fit put each `|>` stage on its own line. A block with one statement stays on one line as an `if` branch,
+a match or select arm, a lambda, law or quantifier body when it fits; function, loop, scope and test bodies are
+always broken.
+
+Comments are kept: a comment after code on the same line stays there; any other comment goes on its own line
+before the nearest following statement, item, member, arm or contract clause. String literals and integer
+literals are printed as written. `cargo test` checks, over every `.mz` file in `tests/` and `examples/`, that
+formatting is idempotent, leaves the syntax tree unchanged (spans and node ids aside) and keeps every comment, and
+that the repository's own files are formatted.
+
+## Channels and `select`
+
+```mizan
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[Int](capacity: 2)     // bounded; capacity >= 1 (M0605); no unbounded variant
+  let total = scope(deadline: 5.seconds) { s =>
+    let _ = s.spawn(fn() {
+      for i in 1..=5 {
+        tx.send(i)                             // waits while the channel is full
+      }
+      tx.close()                               // dropping the last copy of `tx` also closes
+    })
+    var sum = 0
+    var open = true
+    while open {
+      select {
+        x from rx => { sum += x }              // fires when rx has a value
+        after 1.seconds => { open = false }    // or when nothing arrives in time
+        closed => { open = false }             // or when every channel is closed and drained
+      }
+    }
+    sum
+  }
+  sys.out.print_line("total = ${total}")      // total = 15
+}
+```
+
+- `channel[T](capacity: n)` returns `(Sender[T], Receiver[T])`. `tx.send(v)` waits while the channel is full and
+  panics if it is closed; `tx.try_send(v)` returns `Err(Full(capacity: n))` instead of waiting; `rx.recv()`
+  returns `Some(v)`, or `None` once the channel is closed and drained; `tx.close()` closes it, and so does dropping
+  the last copy of the sender.
+- `select` must have an `after d` arm or a `closed` arm (M0604). It is fair: the arm tried first rotates on every
+  evaluation of the same `select`. Its value is the value of the arm that fired.
+- Tasks run as cooperative threads: each task has its own OS thread (and stack), but only the task holding the
+  scheduler's baton runs, and the baton moves only at blocking points, to the next task of a FIFO queue. A
+  producer and a consumer over a bounded channel therefore interleave, and always in the same order. Values are
+  shared between tasks without copying: they are immutable or copy-on-write, and no two threads ever touch them at
+  once. The design and its soundness argument are in [crates/mizan-eval/src/sched.rs](crates/mizan-eval/src/sched.rs).
+- When every task is blocked and none waits for a timeout, the program panics with a deadlock report:
+
+```
+panic: deadlock: every task is blocked
+  --> 85_deadlock_detected.mz:11:5
+  = main waits to join task #1 (spawned at 85_deadlock_detected.mz:10:13)
+  = task #1 (spawned at 85_deadlock_detected.mz:10:13) waits to receive from channel #1 (created at 85_deadlock_detected.mz:8:18)
+```
+
+- `Sender` and `Receiver` are capabilities: a function that takes one is not pure, so contracts cannot use
+  channels. A scope handle or a task cannot be sent over a channel (M0603). A blocking channel operation inside an
+  actor handler panics (handlers run to completion).
 
 ## Verification (`mizan prove`)
 
@@ -244,7 +364,7 @@ inherent methods and lemmas, including `inout` arguments that are variables; `fo
 Rejected with M0910, naming the construct (never skipped): `String` and `Float64` values, `Map`, tuples and tuple
 patterns, `distinct` types, closures and function values, generic functions and generic records/enums, trait method
 calls, `for` and `loop` (use `while` with `invariant` and `decreases`), `break`/`continue`, `?`, `T.check(...)`
-(narrow with `if` instead), scopes, tasks and actors, destructuring `let`. `@total`/`@proved` loops without
+(narrow with `if` instead), scopes, tasks, actors, channels and `select`, destructuring `let`. `@total`/`@proved` loops without
 `decreases` are M0931; recursion without `decreases` is M0930; a contract that calls back into its own recursion
 group is M0932.
 
@@ -303,14 +423,14 @@ which are erased and are established only by `mizan prove`.
 
 | Area | Done in v0.1 | Not yet |
 | --- | --- | --- |
-| Syntax | Lexer with spans, `${}` interpolation, newline rules; recursive-descent parser for every construct in the tour below, error recovery at item boundaries | Syntax extension (`sql! {}`, `@derive`), formatter |
-| Modules | `module`, explicit `import` of std items (`std.text`, `std.fs`, `std.cli`, `std.io`, `std.concurrent`) | Multi-file programs and user module imports, packages, `mizan.toml` |
+| Syntax | Lexer with spans, `${}` interpolation, newline rules; recursive-descent parser for every construct in the tour, error recovery at item boundaries; `mizan fmt` | Syntax extension (`sql! {}`, `@derive`) |
+| Modules | `module`, explicit `import` of std items (`std.text`, `std.fs`, `std.cli`, `std.io`, `std.concurrent`); projects with `mizan.toml` and `src/`, user modules, `pub` visibility, cycle detection, `mizan new` | Packages and dependencies, a package manager, separate compilation, private names repeated across modules (see deviations), re-exports, qualified references (`util.f()`) |
 | Types | Int, Float64, Bool, String, Unit, List, Map, Option, Result, tuples, functions, records, enums, generics with local inference and trait bounds, `range`/`where` refinements, `distinct` | Int8..UInt64, Float32, Decimal, BigInt, `Array[T, N]`, saturating ops (`+|`), resource/affine types, associated types, `dyn Trait`, explicit type arguments at call sites, generic impls (`impl Show for List[T]`), trait default methods, `From` conversions for `?` |
 | Static checks | Exhaustiveness and reachability (Maranget usefulness), definite initialization, immutability, purity of contracts, named-argument rule, compile-time literal range checks, actor rules; in `@total`/`@proved` code, implicit narrowing from flow facts (`if x >= 0 { let n: Nat = x }`) becomes a proof obligation | Flow narrowing in unverified code (still needs `T.check`), must-use for `Result` values |
 | Verification | Run-time checking of every contract, invariant, refinement, loop invariant and measure; trait laws by property testing; `@total`/`@proved` modules and functions, `ghost fn`, `lemma`, `old()`, `decreases` on functions, `mizan prove` with Z3 (see Verification above), counterexamples, proof cache | Removing run-time checks from proved code, `@proved(laws)`, `assume` and `trusted`, strings/maps/floats/generics/closures/`for` in verified code, quantifiers over unbounded domains, running Z3 and cvc5 in parallel per query (one solver is used), differential testing of the VC generator, shrinking of counterexamples, contract-driven input generation, `mizan fuzz`, `mizan mutate`, `mizan audit` |
-| Concurrency | `scope(deadline:)` with `spawn`/`join`/`map`, actors with `send`/`ask`, invariants and failure reporting, deterministic sequential execution | Real parallelism (M:N scheduler), cooperative cancellation, preemptive deadlines, channels and `select`, `Supervisor`, bounded mailboxes / `try_send`, schedule exploration (`--schedules`) |
+| Concurrency | `scope(deadline:)` with `spawn`/`join`/`map`, actors with `send`/`ask`, invariants and failure reporting; bounded channels with `send`/`try_send`/`recv`/`close`, close on drop, fair `select` with `after` and `closed` arms; tasks as deterministic cooperative threads, deadlock reports naming every blocked task, cancellation of a failed scope's tasks at their next blocking point | Real parallelism (M:N scheduler), preemption (a task that never blocks runs until it finishes), preemptive deadlines, `Supervisor`, bounded actor mailboxes, schedule exploration (`--schedules`), `try_recv`, `select` send arms |
 | Capabilities | `System`, `Out`, `Fs`, `FsRead`, `Args` | `Net`, `Clock`, `Rng`, `Spawn`, `Foreign`, narrowing such as `.under(path)` / `.only(host:)`, test fakes |
-| Tooling | `mizan run`, `check`, `test`, human and JSON diagnostics | Native backend and Mizan Core IR, LSP, package manager, REPL |
+| Tooling | `mizan run`, `check`, `test`, `prove`, `fmt`, `new`; human and JSON diagnostics | Native backend and Mizan Core IR, LSP, package manager, REPL, breaking long binary expressions in `mizan fmt` |
 | FFI | none | `extern` declarations, `trusted` packages |
 | Top-level items | functions, types, traits, impls, actors, tests | top-level constants |
 
@@ -340,18 +460,27 @@ which are erased and are established only by `mizan prove`.
   works). In patterns an uppercase name is a variant and a lowercase name is a binding. A variant field
   cannot carry an inline `where` (use a named refinement alias). `x |> f(a)` calls `f(x, a)` when a
   function `f` is in scope and the method `x.f(a)` otherwise.
+- **Projects.** All modules of a project are checked as one program, so top-level names must be unique across
+  the project's modules, private ones included (M0104), as variant names already are; the design implies
+  per-module namespaces. A module refers to imported items by their bare names; `module.item` paths are not
+  supported. Unused modules under `src/` are still loaded and checked.
+- **Channels.** The design's "closing case" of `select` is a `closed => ...` arm, taken when every channel of the
+  `select` is closed and drained. `select` is a keyword; `channel` followed by `[` always starts a channel
+  expression. `try_send` reports a full channel as `Err(Full(capacity: n))` (`Full` is a prelude record);
+  sending on a closed channel panics. Tasks are not parallel and switch only at blocking points.
 - **Return types.** An omitted return type means `Unit`; public functions must write it (`-> Unit`).
 - **Scope bodies** are closures: `?` and `return` inside them leave the scope body with the scope's value.
 
 ## Layout
 
 ```
-crates/mizan-syntax   lexer, parser, AST, spans, diagnostics
-crates/mizan-check    name resolution, type checker, exhaustiveness, prelude
-crates/mizan-eval     reference interpreter
+crates/mizan-syntax   lexer, parser, AST, spans, diagnostics, formatter (fmt.rs)
+crates/mizan-check    name resolution, type checker, exhaustiveness, prelude, projects and modules (project.rs)
+crates/mizan-eval     reference interpreter, task scheduler (sched.rs)
 crates/mizan-verify   verifier: program model, IR lowering, VC generation, SMT encoding, solver, cache
 crates/mizan-cli      the `mizan` binary, the conformance and verification harnesses
-tests/conformance     81 programs with expected output, error codes or panics
+tests/conformance     91 programs with expected output, error codes or panics
+tests/projects        11 multi-file projects with expected output, errors or proof results
 tests/verify          44 programs with expected obligation counts, failure codes and counterexamples
 examples              wordfreq.mz, inventory.mz, proved_bank.mz (fully proved, and runnable)
 ```
