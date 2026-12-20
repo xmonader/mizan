@@ -1,0 +1,17 @@
+$ pkg lock app
+$ run app
+out ~ status 200
+# A new release of the dependency starts requiring `Net`: the build stops until the root approves it.
+write netlib/mizan.toml [package]\nname = "netlib"\nversion = "0.2.0"\n\n[capabilities]\nuses = ["Net"]\n
+$ pkg lock app
+$ run app
+exit 1
+err ~ error[M0122]
+err ~ package `netlib` uses the capability `Net`, which `app` does not allow for it
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nnetlib = { path = "../netlib", allow = ["Net"] }\n
+$ run app
+out ~ status 200
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nnetlib = { path = "../netlib", allow = ["Network"] }\n
+$ check app
+exit 1
+err ~ error[M0114]

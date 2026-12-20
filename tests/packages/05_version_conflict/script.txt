@@ -1,0 +1,6 @@
+# One version per package name: `x` from ../x and from ../x2 is a conflict naming both.
+$ pkg lock app
+exit 1
+err ~ error[M0118]
+err ~ `path+../x` (by `app`)
+err ~ `path+../x2` (by `y`)

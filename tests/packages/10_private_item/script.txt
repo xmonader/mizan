@@ -1,0 +1,6 @@
+# Only `pub` items cross a package boundary.
+$ pkg lock app
+$ check app
+exit 1
+err ~ error[M0110]
+err ~ `helper` is private to module `geo.shapes`

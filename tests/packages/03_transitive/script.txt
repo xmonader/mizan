@@ -1,0 +1,16 @@
+# app -> geo -> util: transitive dependencies are resolved, locked and checked together.
+$ pkg lock app
+out ~ locked 2 package(s)
+file app/mizan.lock ~ name = "util"
+file app/mizan.lock ~ dependencies = ["util"]
+$ run app
+out ~ square 16
+$ pkg tree app
+out ~ └── geo 0.2.0 (path+../geo)
+out ~     └── util 0.1.0 (path+../util)
+# A transitive dependency is not importable from the root: it is not a direct dependency.
+write app/src/extra.mz module extra\n\nimport util.num.{sq}\n\npub fn f() -> Int {\n  sq(2)\n}\n
+$ check app
+exit 1
+err ~ error[M0115]
+err ~ package `util` is not a dependency of `app`

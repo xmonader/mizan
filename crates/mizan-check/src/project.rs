@@ -1,46 +1,83 @@
-//! Multi-file projects: `mizan.toml`, module loading from `src/`, import validation, cycle
-//! detection and cross-module visibility.
+//! Multi-file projects and packages: `mizan.toml`, module loading from `src/`, dependencies,
+//! import validation, cycle detection and cross-module visibility.
 //!
 //! A project is a directory with a `mizan.toml` manifest and a `src/` directory. Module `a.b.c`
 //! lives in `src/a/b/c.mz` and must start with `module a.b.c`; the entry point is `src/main.mz`
 //! (`module main`). Every `.mz` file under `src/` is loaded and checked, dependencies before
 //! dependents. Imports name `pub` items explicitly (no globs).
 //!
-//! After loading, the modules are checked together as one program, so top-level names are unique
-//! across a project (as variant names already are in a single file). Visibility is enforced on
-//! top of that: a module may use only its own items, the prelude, and items it imports; using
-//! another module's item without importing it is M0113, importing or calling a private item is
-//! M0110.
+//! Dependencies (see [`crate::pkg`]) are packages with the same layout. Inside a package its
+//! modules are imported as before; from a depending package, module `m` of dependency `foo` is
+//! `foo.m`, so `import foo.m.{X}`. Every module of every package is loaded and checked together.
+//!
+//! Within one package top-level names are unique (as variant names are in a single file). Names
+//! defined in more than one package are kept apart by renaming the dependency's item to
+//! `pkg::Name` before checking (see [`crate::rename`]); the root package keeps its names.
+//! Visibility is enforced on top of that: a module may use only its own items, the prelude, and
+//! items it imports; using another module's item without importing it is M0113, importing or
+//! calling a private item is M0110.
+use crate::pkg::{self, Graph, Mode, Package};
 use crate::{check, CheckOutput, Res, PRELUDE};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, SourceMap, Span};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// The `[package]` table of `mizan.toml`.
+/// Capability kinds a package may declare in `[capabilities] uses` and a depending package may
+/// approve in `allow`. `FsRead` counts as `Fs`; kinds without a type yet are accepted so
+/// manifests can state intent ahead of the standard library.
+pub const CAPABILITY_KINDS: &[&str] = &["System", "Out", "Fs", "Args", "Net", "Clock", "Rng", "Spawn", "Foreign"];
+
+/// Where a dependency comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DepSource {
+    /// A directory, relative to the depending package.
+    Path(String),
+    /// A git repository (absolute path or URL) at a commit id.
+    Git { url: String, rev: String },
+}
+
+/// One entry of `[dependencies]`.
+#[derive(Debug, Clone)]
+pub struct Dependency {
+    pub name: String,
+    pub source: DepSource,
+    /// Capability kinds this package approves for the dependency.
+    pub allow: Vec<String>,
+    /// Zero-based line of the entry in `mizan.toml`.
+    pub line: usize,
+}
+
+/// `mizan.toml`: `[package]`, `[dependencies]` and `[capabilities]`.
 #[derive(Debug, Clone, Default)]
 pub struct Manifest {
     pub name: String,
     pub version: String,
     pub authors: Vec<String>,
     pub license: Option<String>,
+    pub dependencies: Vec<Dependency>,
+    /// `[capabilities] uses`: capability kinds the package's public API accepts.
+    pub uses: Vec<String>,
 }
 
 /// A loaded project: the prelude (index 0) followed by user modules, dependencies first.
 pub struct Project {
     pub manifest: Manifest,
     pub modules: Vec<Module>,
-    /// Dotted module path of each entry of `modules` (`prelude` for index 0).
+    /// Dotted module path of each entry of `modules` (`prelude` for index 0). Modules of a
+    /// dependency `foo` are `foo.<module>`.
     pub names: Vec<String>,
+    /// Package of each entry of `modules` (empty for the prelude).
+    pub packages: Vec<String>,
 }
 
-fn line_span(file: u16, text: &str, line: usize) -> Span {
+pub(crate) fn line_span(file: u16, text: &str, line: usize) -> Span {
     let start: usize = text.lines().take(line).map(|l| l.len() + 1).sum();
     let len = text.lines().nth(line).map(|l| l.len()).unwrap_or(0);
     Span { file, start: start as u32, end: (start + len) as u32, line: line as u32 + 1, col: 1 }
 }
 
-fn parse_str(v: &str) -> Option<(String, &str)> {
+pub(crate) fn parse_str(v: &str) -> Option<(String, &str)> {
     let rest = v.strip_prefix('"')?;
     let mut out = String::new();
     let mut chars = rest.char_indices();
@@ -58,17 +95,89 @@ fn parse_str(v: &str) -> Option<(String, &str)> {
     None
 }
 
-fn rest_is_empty(r: &str) -> bool {
+pub(crate) fn rest_is_empty(r: &str) -> bool {
     let r = r.trim();
     r.is_empty() || r.starts_with('#')
 }
 
-/// Parse the subset of TOML a manifest uses: one `[package]` table with string keys `name`,
-/// `version`, `license` and the string array `authors`. Anything else is an error, so a typo
-/// never goes unnoticed.
+/// A TOML value of the subset manifests and lockfiles use.
+#[derive(Debug)]
+pub(crate) enum Val {
+    Str(String),
+    Arr(Vec<String>),
+    Table(Vec<(String, Val)>),
+}
+
+/// Parse a string, an array of strings, or an inline table of those (one line).
+pub(crate) fn parse_val(s: &str, tables: bool) -> Option<(Val, &str)> {
+    let s = s.trim_start();
+    if s.starts_with('"') {
+        let (v, r) = parse_str(s)?;
+        return Some((Val::Str(v), r));
+    }
+    if let Some(mut r) = s.strip_prefix('[') {
+        let mut out = Vec::new();
+        loop {
+            r = r.trim_start();
+            if let Some(after) = r.strip_prefix(']') {
+                return Some((Val::Arr(out), after));
+            }
+            let (v, after) = parse_str(r)?;
+            out.push(v);
+            r = after.trim_start();
+            if let Some(a) = r.strip_prefix(',') {
+                r = a;
+            } else if !r.starts_with(']') {
+                return None;
+            }
+        }
+    }
+    let mut r = s.strip_prefix('{').filter(|_| tables)?;
+    let mut out = Vec::new();
+    loop {
+        r = r.trim_start();
+        if let Some(after) = r.strip_prefix('}') {
+            return Some((Val::Table(out), after));
+        }
+        let end = r.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(r.len());
+        if end == 0 {
+            return None;
+        }
+        let key = r[..end].to_string();
+        r = r[end..].trim_start().strip_prefix('=')?;
+        let (v, after) = parse_val(r, false)?;
+        out.push((key, v));
+        r = after.trim_start();
+        if let Some(a) = r.strip_prefix(',') {
+            r = a;
+        } else if !r.starts_with('}') {
+            return None;
+        }
+    }
+}
+
+/// Is `s` usable as the first segment of a module path (a dependency name)?
+pub(crate) fn is_ident(s: &str) -> bool {
+    s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !mizan_syntax::lexer::KEYWORDS.iter().any(|(k, _)| *k == s)
+}
+
+fn check_kinds(kinds: &[String]) -> Result<(), String> {
+    match kinds.iter().find(|k| !CAPABILITY_KINDS.contains(&k.as_str())) {
+        Some(k) => Err(format!("`{k}` is not a capability kind (expected one of {})", CAPABILITY_KINDS.join(", "))),
+        None => Ok(()),
+    }
+}
+
+/// Parse the subset of TOML a manifest uses: a `[package]` table with string keys `name`,
+/// `version`, `license` and the string array `authors`; an optional `[dependencies]` table of
+/// inline tables (`path`, or `git` with `rev`; optional `allow`); an optional `[capabilities]`
+/// table with `uses`. Anything else is an error, so a typo never goes unnoticed.
 pub fn parse_manifest(file: u16, text: &str) -> Result<Manifest, Diagnostic> {
     let mut m = Manifest::default();
     let mut section: Option<String> = None;
+    let mut seen: HashSet<String> = HashSet::new();
     let (mut has_name, mut has_version) = (false, false);
     let err = |i: usize, msg: String| Diagnostic::new("M0114", line_span(file, text, i), msg);
     for (i, raw) in text.lines().enumerate() {
@@ -81,61 +190,94 @@ pub fn parse_manifest(file: u16, text: &str) -> Result<Manifest, Diagnostic> {
             if !rest_is_empty(r) {
                 return Err(err(i, "unexpected text after table header".into()));
             }
-            if name.trim() != "package" {
-                return Err(err(i, format!("table `[{}]` is not supported: v0.2 projects have no dependencies; only `[package]` is allowed", name.trim())));
+            let name = name.trim();
+            if !matches!(name, "package" | "dependencies" | "capabilities") {
+                return Err(err(i, format!("table `[{name}]` is not supported (expected `[package]`, `[dependencies]` or `[capabilities]`)")));
             }
-            section = Some("package".into());
+            if !seen.insert(name.to_string()) {
+                return Err(err(i, format!("table `[{name}]` appears twice")));
+            }
+            section = Some(name.to_string());
             continue;
         }
-        if section.is_none() {
-            return Err(err(i, "keys must be inside the `[package]` table".into()));
-        }
+        let Some(sec) = section.as_deref() else { return Err(err(i, "keys must be inside the `[package]` table".into())) };
         let Some((k, v)) = line.split_once('=') else { return Err(err(i, "expected `key = value`".into())) };
-        let (k, v) = (k.trim(), v.trim());
-        match k {
-            "name" | "version" | "license" => {
-                let Some((s, r)) = parse_str(v).filter(|(_, r)| rest_is_empty(r)) else {
-                    return Err(err(i, format!("`{k}` must be a string")));
+        let k = k.trim();
+        let Some(val) = parse_val(v, sec == "dependencies").filter(|(_, r)| rest_is_empty(r)).map(|(v, _)| v) else {
+            let what = match sec {
+                "dependencies" => "an inline table such as `{ path = \"../lib\" }`",
+                _ if k == "authors" || k == "uses" => "an array of strings on one line",
+                _ => "a string",
+            };
+            return Err(err(i, format!("`{k}` must be {what}")));
+        };
+        match (sec, k, val) {
+            ("package", "name" | "version" | "license", Val::Str(s)) => match k {
+                "name" => {
+                    let ok = s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                        && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+                    if !ok {
+                        return Err(err(i, format!("package name `{s}` must be lowercase letters, digits, `-` or `_`, starting with a letter")));
+                    }
+                    m.name = s;
+                    has_name = true;
+                }
+                "version" => {
+                    if parse_version(&s).is_none() {
+                        return Err(err(i, format!("version `{s}` must be `MAJOR.MINOR.PATCH`")));
+                    }
+                    m.version = s;
+                    has_version = true;
+                }
+                _ => m.license = Some(s),
+            },
+            ("package", "authors", Val::Arr(a)) => m.authors = a,
+            ("package", "name" | "version" | "license", _) => return Err(err(i, format!("`{k}` must be a string"))),
+            ("package", "authors", _) => return Err(err(i, "`authors` must be an array of strings".into())),
+            ("package", _, _) => return Err(err(i, format!("unknown key `{k}` in `[package]` (expected name, version, authors, license)"))),
+            ("capabilities", "uses", Val::Arr(a)) => {
+                check_kinds(&a).map_err(|e| err(i, e))?;
+                m.uses = a;
+            }
+            ("capabilities", "uses", _) => return Err(err(i, "`uses` must be an array of strings".into())),
+            ("capabilities", _, _) => return Err(err(i, format!("unknown key `{k}` in `[capabilities]` (expected uses)"))),
+            (_, _, val) => {
+                if !is_ident(k) {
+                    return Err(err(i, format!("dependency name `{k}` must be a lowercase identifier (letters, digits, `_`), since it is the first segment of its module paths")));
+                }
+                if m.dependencies.iter().any(|d| d.name == k) {
+                    return Err(err(i, format!("dependency `{k}` is listed twice")));
+                }
+                let Val::Table(fields) = val else { return Err(err(i, format!("dependency `{k}` must be an inline table such as `{{ path = \"../{k}\" }}`"))) };
+                let (mut path, mut git, mut rev, mut allow) = (None, None, None, Vec::new());
+                for (fk, fv) in fields {
+                    match (fk.as_str(), fv) {
+                        ("path", Val::Str(s)) if path.is_none() => path = Some(s),
+                        ("git", Val::Str(s)) if git.is_none() => git = Some(s),
+                        ("rev", Val::Str(s)) if rev.is_none() => rev = Some(s),
+                        ("allow", Val::Arr(a)) => allow = a,
+                        ("path" | "git" | "rev" | "allow", _) => return Err(err(i, format!("dependency `{k}`: `{fk}` is repeated or has the wrong type"))),
+                        _ => return Err(err(i, format!("unknown key `{fk}` in dependency `{k}` (expected path, git, rev, allow)"))),
+                    }
+                }
+                check_kinds(&allow).map_err(|e| err(i, format!("dependency `{k}`: {e}")))?;
+                let source = match (path, git, rev) {
+                    (Some(p), None, None) => DepSource::Path(p),
+                    (None, Some(url), Some(rev)) => {
+                        if !(url.starts_with('/') || url.contains("://")) {
+                            return Err(err(i, format!("dependency `{k}`: `git` must be an absolute path or a URL, not `{url}`")));
+                        }
+                        if !(7..=40).contains(&rev.len()) || !rev.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+                            return Err(err(i, format!("dependency `{k}`: `rev` must be a commit id (7 to 40 lowercase hex digits), not `{rev}`; branches and tags move, so they are not accepted")));
+                        }
+                        DepSource::Git { url, rev }
+                    }
+                    (None, Some(_), None) => return Err(err(i, format!("dependency `{k}`: a `git` dependency needs `rev = \"<commit>\"`"))),
+                    (None, None, _) => return Err(err(i, format!("dependency `{k}` needs `path` or `git`"))),
+                    _ => return Err(err(i, format!("dependency `{k}`: use either `path` or `git` with `rev`, not both"))),
                 };
-                let _ = r;
-                match k {
-                    "name" => {
-                        let ok = s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
-                            && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
-                        if !ok {
-                            return Err(err(i, format!("package name `{s}` must be lowercase letters, digits, `-` or `_`, starting with a letter")));
-                        }
-                        m.name = s;
-                        has_name = true;
-                    }
-                    "version" => {
-                        let parts: Vec<&str> = s.split('.').collect();
-                        if parts.len() != 3 || parts.iter().any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit())) {
-                            return Err(err(i, format!("version `{s}` must be `MAJOR.MINOR.PATCH`")));
-                        }
-                        m.version = s;
-                        has_version = true;
-                    }
-                    _ => m.license = Some(s),
-                }
+                m.dependencies.push(Dependency { name: k.to_string(), source, allow, line: i });
             }
-            "authors" => {
-                let Some(mut r) = v.strip_prefix('[') else { return Err(err(i, "`authors` must be an array of strings".into())) };
-                loop {
-                    r = r.trim_start();
-                    if let Some(after) = r.strip_prefix(']') {
-                        if !rest_is_empty(after) {
-                            return Err(err(i, "unexpected text after `authors`".into()));
-                        }
-                        break;
-                    }
-                    let Some((s, after)) = parse_str(r) else { return Err(err(i, "`authors` must be an array of strings on one line".into())) };
-                    m.authors.push(s);
-                    r = after.trim_start();
-                    r = r.strip_prefix(',').unwrap_or(r);
-                }
-            }
-            _ => return Err(err(i, format!("unknown key `{k}` in `[package]` (expected name, version, authors, license)"))),
         }
     }
     if !has_name || !has_version {
@@ -145,6 +287,15 @@ pub fn parse_manifest(file: u16, text: &str) -> Result<Manifest, Diagnostic> {
     Ok(m)
 }
 
+/// `MAJOR.MINOR.PATCH` as numbers.
+pub fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() != 3 || parts.iter().any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    Some((parts[0].parse().ok()?, parts[1].parse().ok()?, parts[2].parse().ok()?))
+}
+
 fn is_std(imp: &Import) -> bool {
     imp.path.first().map(|s| s == "std").unwrap_or(false)
 }
@@ -152,10 +303,13 @@ fn is_std(imp: &Import) -> bool {
 struct Loader<'s> {
     sm: &'s mut SourceMap,
     overlay: &'s HashMap<PathBuf, String>,
-    root: PathBuf,
+    pkgs: &'s [Package],
+    pkg_index: HashMap<&'s str, usize>,
+    root: usize,
     next_id: u32,
     modules: Vec<Module>,
     names: Vec<String>,
+    owner: Vec<usize>,
     index: HashMap<String, usize>,
     stack: Vec<String>,
     failed: HashSet<String>,
@@ -172,13 +326,45 @@ impl Loader<'_> {
         p
     }
 
-    fn visit(&mut self, path: &str, from: Option<Span>) {
-        if self.index.contains_key(path) || self.failed.contains(path) {
+    fn key(&self, pkg: usize, local: &str) -> String {
+        if pkg == self.root {
+            local.to_string()
+        } else {
+            format!("{}.{local}", self.pkgs[pkg].name)
+        }
+    }
+
+    /// The package and package-local module path an import of package `pkg` refers to.
+    fn target(&mut self, pkg: usize, path: &[String], sp: Span) -> Option<(usize, String)> {
+        let first = path.first()?;
+        if let Some(&q) = self.pkg_index.get(first.as_str()) {
+            if q != pkg {
+                if !self.pkgs[pkg].deps.contains(first) {
+                    let p = &self.pkgs[pkg];
+                    self.diags.push(
+                        Diagnostic::new("M0115", sp, format!("package `{first}` is not a dependency of `{}`", p.name))
+                            .with_note(format!("add it to `[dependencies]` in `{}`", p.dir.join("mizan.toml").display())),
+                    );
+                    return None;
+                }
+                if path.len() < 2 {
+                    self.diags.push(Diagnostic::new("M0103", sp, format!("`{first}` is a package, not a module: import from one of its modules, as in `import {first}.<module>.{{...}}`")));
+                    return None;
+                }
+                return Some((q, path[1..].join(".")));
+            }
+        }
+        Some((pkg, path.join(".")))
+    }
+
+    fn visit(&mut self, pkg: usize, path: &str, from: Option<Span>) {
+        let key = self.key(pkg, path);
+        if self.index.contains_key(&key) || self.failed.contains(&key) {
             return;
         }
-        if let Some(pos) = self.stack.iter().position(|p| p == path) {
+        if let Some(pos) = self.stack.iter().position(|p| *p == key) {
             let mut cycle: Vec<&str> = self.stack[pos..].iter().map(|s| s.as_str()).collect();
-            cycle.push(path);
+            cycle.push(&key);
             let sp = from.unwrap_or_default();
             self.diags.push(
                 Diagnostic::new("M0111", sp, format!("import cycle: {}", cycle.join(" -> ")))
@@ -187,15 +373,16 @@ impl Loader<'_> {
             return;
         }
         let rel = Self::rel(path);
-        let full = self.root.join(&rel);
+        let full = self.pkgs[pkg].dir.join(&rel);
         let Some(text) = self.overlay.get(&full).cloned().or_else(|| std::fs::read_to_string(&full).ok()) else {
-            self.failed.insert(path.to_string());
+            self.failed.insert(key.clone());
             let sp = from.unwrap_or_default();
-            self.diags.push(Diagnostic::new("M0103", sp, format!("module `{path}` not found: expected the file `{}`", rel.display())));
+            let shown = if pkg == self.root { rel.display().to_string() } else { full.display().to_string() };
+            self.diags.push(Diagnostic::new("M0103", sp, format!("module `{key}` not found: expected the file `{shown}`")));
             return;
         };
         let fid = self.sm.add(&full.display().to_string(), &text);
-        let (m, d) = mizan_syntax::parse_file(fid, &text, &mut self.next_id);
+        let (mut m, d) = mizan_syntax::parse_file(fid, &text, &mut self.next_id);
         self.diags.extend(d);
         match &m.name {
             None => {
@@ -211,18 +398,58 @@ impl Loader<'_> {
             }
             _ => {}
         }
-        self.stack.push(path.to_string());
-        for imp in m.imports.iter().filter(|i| !is_std(i)) {
-            self.visit(&imp.path.join("."), Some(imp.span));
+        if pkg == self.root {
+            let first = path.split('.').next().unwrap_or_default();
+            if self.pkg_index.get(first).is_some_and(|&q| q != self.root) {
+                self.diags.push(Diagnostic::new("M0123", m.name_span, format!("module `{path}` starts with `{first}`, the name of a package in the dependency graph; rename the module")));
+            }
+        } else if m.name.is_some() {
+            m.name = Some(key.split('.').map(String::from).collect());
+        }
+        let mut todo = Vec::new();
+        for i in 0..m.imports.len() {
+            if is_std(&m.imports[i]) {
+                continue;
+            }
+            let (p, sp) = (m.imports[i].path.clone(), m.imports[i].span);
+            if let Some((q, local)) = self.target(pkg, &p, sp) {
+                m.imports[i].path = self.key(q, &local).split('.').map(String::from).collect();
+                todo.push((q, local, sp));
+            }
+        }
+        self.stack.push(key.clone());
+        for (q, local, sp) in todo {
+            self.visit(q, &local, Some(sp));
         }
         self.stack.pop();
-        self.index.insert(path.to_string(), self.modules.len());
+        self.index.insert(key.clone(), self.modules.len());
         self.modules.push(m);
-        self.names.push(path.to_string());
+        self.names.push(key);
+        self.owner.push(pkg);
+    }
+
+    fn visit_all(&mut self, pkg: usize) {
+        let src = self.pkgs[pkg].dir.join("src");
+        let mut files = Vec::new();
+        mz_files(&src, &src, &mut files);
+        for f in files {
+            let segs: Vec<String> = f.with_extension("").iter().map(|s| s.to_string_lossy().into_owned()).collect();
+            let valid = segs.iter().all(|s| {
+                s.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+                    && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && !mizan_syntax::lexer::KEYWORDS.iter().any(|(k, _)| k == s)
+            });
+            if !valid {
+                let fid = self.sm.add(&src.join(&f).display().to_string(), "");
+                self.diags.push(Diagnostic::new("M0112", Span { file: fid, line: 1, col: 1, ..Span::default() }, format!("`src/{}` is not a valid module path: each part must be a lowercase identifier", f.display())));
+                continue;
+            }
+            self.visit(pkg, &segs.join("."), None);
+        }
     }
 }
 
-fn mz_files(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn mz_files(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
@@ -235,7 +462,7 @@ fn mz_files(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn item_name(it: &Item) -> Option<&str> {
+pub(crate) fn item_name(it: &Item) -> Option<&str> {
     Some(match &it.kind {
         ItemKind::Fn(f) => &f.name,
         ItemKind::Record(r) => &r.name,
@@ -256,59 +483,61 @@ pub fn load(sm: &mut SourceMap, dir: &Path) -> (Project, Vec<Diagnostic>) {
 /// [`load`], reading a module from `overlay` (keyed by `dir/src/...` paths) instead of the disk
 /// when it is there, as an editor does for unsaved buffers.
 pub fn load_with(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, String>) -> (Project, Vec<Diagnostic>) {
+    load_opts(sm, dir, overlay, true)
+}
+
+/// [`load_with`]; with `verify_lock`, dependencies are checked against `mizan.lock`.
+pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, String>, verify_lock: bool) -> (Project, Vec<Diagnostic>) {
     let mut next_id = 0;
     let p = sm.add("<prelude>", PRELUDE);
     let (pm, mut diags) = mizan_syntax::parse_file(p, PRELUDE, &mut next_id);
-    let mut project = Project { manifest: Manifest::default(), modules: vec![pm], names: vec!["prelude".into()] };
+    let mut project = Project { manifest: Manifest::default(), modules: vec![pm], names: vec!["prelude".into()], packages: vec![String::new()] };
     let mpath = dir.join("mizan.toml");
-    match std::fs::read_to_string(&mpath) {
-        Ok(text) => {
-            let f = sm.add(&mpath.display().to_string(), &text);
-            match parse_manifest(f, &text) {
-                Ok(m) => project.manifest = m,
-                Err(d) => diags.push(d),
-            }
-        }
-        Err(_) => {
-            let f = sm.add(&mpath.display().to_string(), "");
-            diags.push(Diagnostic::new("M0114", Span { file: f, line: 1, col: 1, ..Span::default() }, format!("`{}` is not a project: `mizan.toml` is missing (create one with `mizan new`)", dir.display())));
+    if !mpath.is_file() {
+        let f = sm.add(&mpath.display().to_string(), "");
+        diags.push(Diagnostic::new("M0114", Span { file: f, line: 1, col: 1, ..Span::default() }, format!("`{}` is not a project: `mizan.toml` is missing (create one with `mizan new`)", dir.display())));
+        return (project, diags);
+    }
+    let graph: Graph = match pkg::resolve(sm, dir, Mode::Auto) {
+        Ok(g) => g,
+        Err(d) => {
+            diags.extend(d);
             return (project, diags);
         }
-    }
+    };
+    project.manifest = graph.root().manifest.clone();
     if !dir.join("src").join("main.mz").is_file() {
         let f = sm.add(&dir.join("src").join("main.mz").display().to_string(), "");
         diags.push(Diagnostic::new("M0114", Span { file: f, line: 1, col: 1, ..Span::default() }, "a project needs `src/main.mz` with `module main`"));
         return (project, diags);
     }
+    if verify_lock && (graph.packages.len() > 1 || dir.join("mizan.lock").exists()) {
+        let d = pkg::verify_lock(sm, dir, &graph);
+        if !d.is_empty() {
+            diags.extend(d);
+            return (project, diags);
+        }
+    }
+    let root = graph.packages.len() - 1;
     let mut ld = Loader {
         sm,
         overlay,
-        root: dir.to_path_buf(),
+        pkgs: &graph.packages,
+        pkg_index: graph.packages.iter().enumerate().map(|(i, p)| (p.name.as_str(), i)).collect(),
+        root,
         next_id,
         modules: Vec::new(),
         names: Vec::new(),
+        owner: Vec::new(),
         index: HashMap::new(),
         stack: Vec::new(),
         failed: HashSet::new(),
         diags: Vec::new(),
     };
-    ld.visit("main", None);
-    let src = dir.join("src");
-    let mut files = Vec::new();
-    mz_files(&src, &src, &mut files);
-    for f in files {
-        let segs: Vec<String> = f.with_extension("").iter().map(|s| s.to_string_lossy().into_owned()).collect();
-        let valid = segs.iter().all(|s| {
-            s.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
-                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && !mizan_syntax::lexer::KEYWORDS.iter().any(|(k, _)| k == s)
-        });
-        if !valid {
-            let fid = ld.sm.add(&src.join(&f).display().to_string(), "");
-            ld.diags.push(Diagnostic::new("M0112", Span { file: fid, line: 1, col: 1, ..Span::default() }, format!("`src/{}` is not a valid module path: each part must be a lowercase identifier", f.display())));
-            continue;
-        }
-        ld.visit(&segs.join("."), None);
+    ld.visit(root, "main", None);
+    ld.visit_all(root);
+    for i in 0..root {
+        ld.visit_all(i);
     }
     diags.append(&mut ld.diags);
     // Imports name existing `pub` items.
@@ -328,9 +557,87 @@ pub fn load_with(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
             }
         }
     }
-    project.modules.append(&mut ld.modules);
-    project.names.append(&mut ld.names);
+    let (mut modules, names, owner, index) = (std::mem::take(&mut ld.modules), std::mem::take(&mut ld.names), std::mem::take(&mut ld.owner), std::mem::take(&mut ld.index));
+    if graph.packages.len() > 1 {
+        let prelude: HashSet<&str> = project.modules[0].items.iter().filter_map(item_name).collect();
+        diags.extend(namespace(&mut modules, &owner, &index, &graph.packages, root, &prelude));
+        diags.extend(pkg::check_capabilities(&graph, &modules, &owner));
+    }
+    project.packages.extend(owner.iter().map(|&o| graph.packages[o].name.clone()));
+    project.modules.append(&mut modules);
+    project.names.extend(names);
     (project, diags)
+}
+
+/// Rename top-level names defined in more than one package: the item of dependency `p` becomes
+/// `p::Name` in every module of `p` and in every module that imports it. The root keeps its names.
+fn namespace(mods: &mut [Module], owner: &[usize], index: &HashMap<String, usize>, pkgs: &[Package], root: usize, prelude: &HashSet<&str>) -> Vec<Diagnostic> {
+    let mut defs: HashMap<String, BTreeSet<usize>> = HashMap::new();
+    for (m, &p) in mods.iter().zip(owner) {
+        for it in &m.items {
+            if let Some(n) = item_name(it) {
+                defs.entry(n.to_string()).or_default().insert(p);
+            }
+            if let ItemKind::Enum(e) = &it.kind {
+                for v in &e.variants {
+                    defs.entry(v.name.clone()).or_default().insert(p);
+                }
+            }
+        }
+    }
+    let collide: HashSet<String> = defs.into_iter().filter(|(n, s)| s.len() > 1 && !prelude.contains(n.as_str())).map(|(n, _)| n).collect();
+    let mut diags = Vec::new();
+    if collide.is_empty() {
+        return diags;
+    }
+    let mangle = |p: usize, n: &str| if p == root { n.to_string() } else { format!("{}::{n}", pkgs[p].name) };
+    let pkg_defines = |p: usize, n: &str| {
+        mods.iter().zip(owner).any(|(m, &o)| {
+            o == p && m.items.iter().any(|it| item_name(it) == Some(n) || matches!(&it.kind, ItemKind::Enum(e) if e.variants.iter().any(|v| v.name == n)))
+        })
+    };
+    let mut maps = Vec::new();
+    for (i, m) in mods.iter().enumerate() {
+        let p = owner[i];
+        let mut map: HashMap<String, String> = HashMap::new();
+        if p != root {
+            for n in collide.iter().filter(|n| pkg_defines(p, n)) {
+                map.insert(n.clone(), mangle(p, n));
+            }
+        }
+        let own: HashSet<&str> = m.items.iter().filter_map(item_name).collect();
+        for imp in m.imports.iter().filter(|i| !is_std(i)) {
+            let Some(&t) = index.get(&imp.path.join(".")) else { continue };
+            let q = owner[t];
+            if q == p {
+                continue;
+            }
+            for (n, sp) in &imp.names {
+                if collide.contains(n) {
+                    if own.contains(n.as_str()) {
+                        diags.push(Diagnostic::new("M0123", *sp, format!("`{n}` is imported from `{}` but this module also defines `{n}`", imp.path.join("."))));
+                    }
+                    map.insert(n.clone(), mangle(q, n));
+                }
+                for it in &mods[t].items {
+                    if let ItemKind::Enum(e) = &it.kind {
+                        if e.name == *n {
+                            for v in e.variants.iter().filter(|v| collide.contains(&v.name)) {
+                                map.insert(v.name.clone(), mangle(q, &v.name));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        maps.push(map);
+    }
+    for (m, map) in mods.iter_mut().zip(&maps) {
+        if !map.is_empty() {
+            crate::rename::module(m, map);
+        }
+    }
+    diags
 }
 
 /// Load and check a project. Returns the modules (prelude first), check results and diagnostics.

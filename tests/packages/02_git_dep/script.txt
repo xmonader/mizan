@@ -1,0 +1,22 @@
+# A git dependency pinned to a commit, checked out from a local repository.
+git mathlib
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nmathlib = { git = "$T/mathlib", rev = "$REV" }\n
+$ pkg lock app
+file app/mizan.lock ~ source = "git+$T/mathlib"
+file app/mizan.lock ~ rev = "$REV"
+$ run app
+out ~ twice 42
+# Uncommitted changes in the repository do not leak into the pinned build.
+append mathlib/src/ops.mz \npub fn later() -> Int {\n  1\n}\n
+$ run app
+out ~ twice 42
+$ pkg tree app
+out ~ mathlib 1.0.0 (git+$T/mathlib@$REV)
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nmathlib = { git = "$T/mathlib", rev = "0000000" }\n
+$ check app
+exit 1
+err ~ error[M0116]
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nmathlib = { git = "$T/mathlib", rev = "main" }\n
+$ check app
+exit 1
+err ~ error[M0114]

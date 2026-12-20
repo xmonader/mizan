@@ -1,0 +1,7 @@
+module main
+
+import netlib.http.{status}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("status ${status()}")
+}

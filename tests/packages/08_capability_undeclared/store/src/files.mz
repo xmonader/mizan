@@ -1,0 +1,15 @@
+module files
+
+import std.fs.{Fs}
+
+pub record Store {
+  root: Fs
+}
+
+pub fn open(fs: Fs) -> Int {
+  0
+}
+
+pub fn count(s: Store) -> Int {
+  1
+}

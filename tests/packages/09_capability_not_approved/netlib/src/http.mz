@@ -1,0 +1,5 @@
+module http
+
+pub fn status() -> Int {
+  200
+}

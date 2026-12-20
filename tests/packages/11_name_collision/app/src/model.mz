@@ -1,0 +1,26 @@
+module model
+
+pub record Point {
+  x: Int
+  y: Int
+}
+
+pub enum Color {
+  Red
+  Green
+}
+
+pub fn norm(p: Point) -> Int {
+  p.x + p.y + helper()
+}
+
+fn helper() -> Int {
+  0
+}
+
+pub fn code(c: Color) -> Int {
+  match c {
+    Red => 10
+    Green => 20
+  }
+}

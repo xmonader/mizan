@@ -1,0 +1,14 @@
+# A path dependency: unlocked builds are refused, then lock, run, test, tree.
+$ check app
+exit 1
+err ~ error[M0119]
+$ pkg lock app
+out ~ locked 1 package(s)
+file app/mizan.lock ~ source = "path+../geo"
+file app/mizan.lock ~ hash = "sha256:
+$ run app
+out ~ area 12
+$ test app
+$ pkg tree app
+out ~ app 0.1.0
+out ~ └── geo 0.1.0 (path+../geo)

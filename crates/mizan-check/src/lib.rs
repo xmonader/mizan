@@ -2,7 +2,10 @@
 //! refinement literal checks, purity of contracts, and actor rules. It runs before any code
 //! executes and attaches resolution information (`Annotations`) for the interpreter.
 mod check;
+pub mod pkg;
 pub mod project;
+mod rename;
+pub mod sha256;
 pub mod exhaust;
 pub mod types;
 

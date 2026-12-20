@@ -1,0 +1,7 @@
+module main
+
+import geo.shapes.{Rect, helper}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${helper()}")
+}

@@ -1,0 +1,5 @@
+module b
+
+pub fn w() -> Int {
+  3
+}

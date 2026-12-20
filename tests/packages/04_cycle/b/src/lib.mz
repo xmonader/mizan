@@ -1,0 +1,5 @@
+module lib
+
+pub fn one() -> Int {
+  1
+}

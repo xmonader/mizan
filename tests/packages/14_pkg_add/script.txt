@@ -1,0 +1,15 @@
+$ check app
+exit 1
+err ~ error[M0103]
+$ pkg add geo --path ../geo app
+out ~ added geo 0.1.0 (path+../geo) and locked 1 package(s)
+file app/mizan.toml ~ [dependencies]
+$ run app
+out ~ area 12
+$ pkg add geo --path ../geo app
+exit 1
+err ~ already a dependency
+$ pkg add nothere --path ../nothere app
+exit 1
+err ~ error[M0115]
+file app/mizan.toml ~ geo = { path = "../geo" }
