@@ -851,6 +851,9 @@ impl<'a> Ck<'a> {
             self.mod_level = m.level;
             for it in &m.items {
                 match &it.kind {
+                    ItemKind::Macro(_) | ItemKind::MacroItems(_) | ItemKind::Attr { .. } => {
+                        self.err("M1108", it.span, "macro was not expanded (macro expansion is not available here)");
+                    }
                     ItemKind::Fn(f) => {
                         if let Some((sig, d)) = self.fns.get(&f.name).cloned() {
                             if std::ptr::eq(d, f) {
@@ -1562,6 +1565,10 @@ impl<'a> Ck<'a> {
                     self.err("M0603", elem.span, format!("a scope handle or task cannot be sent over a channel (element type `{t}`)"));
                 }
                 Ty::Tuple(vec![Ty::Named("Sender".into(), vec![t.clone()]), Ty::Named("Receiver".into(), vec![t])])
+            }
+            ExprKind::MacroCall(_) | ExprKind::Quote(_) => {
+                self.err("M1108", e.span, "macro use was not expanded (macro expansion is not available here)");
+                Ty::Error
             }
             ExprKind::Select { arms } => {
                 if self.cx.in_contract {
@@ -2620,6 +2627,8 @@ impl<'a> Ck<'a> {
             (Str, "len") => (vec![], Int),
             (Str, "is_empty") => (vec![], Bool),
             (Str, "split") => (vec![Str], Ty::list(Str)),
+            (Str, "chars") => (vec![], Ty::list(Str)),
+            (Str, "hash") => (vec![], Int),
             (Str, "words") | (Str, "lines") => (vec![], Ty::list(Str)),
             (Str, "lowercase" | "uppercase" | "trim" | "to_string") => (vec![], Str),
             (Str, "contains" | "starts_with" | "ends_with") => (vec![Str], Bool),

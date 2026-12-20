@@ -941,6 +941,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             ExprKind::Break(_) | ExprKind::Continue => self.unsup(e.span, "`break` and `continue` are"),
             ExprKind::Scope { .. } => self.unsup(e.span, "scopes and tasks are"),
             ExprKind::Channel { .. } | ExprKind::Select { .. } => self.unsup(e.span, "channels and `select` are"),
+            ExprKind::MacroCall(_) | ExprKind::Quote(_) => self.unsup(e.span, "macro uses are"),
             ExprKind::Tuple(_) => self.unsup(e.span, "tuples are"),
         }
     }

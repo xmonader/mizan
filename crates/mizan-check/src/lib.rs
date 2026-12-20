@@ -97,7 +97,65 @@ pub struct CheckOutput {
 
 /// Check a program made of the prelude followed by user modules.
 pub fn check(modules: &[Module]) -> (CheckOutput, Vec<Diagnostic>) {
-    check::run(modules, HashSet::new())
+    let (out, mut diags) = check::run(modules, HashSet::new());
+    for d in &mut diags {
+        expansion_note(d);
+    }
+    (out, diags)
+}
+
+/// Expands the macros of one parsed module in place: `(file, source, module, next node id)`.
+/// Installed by the `mizan-macro` crate, which needs the interpreter and so cannot be a
+/// dependency of the checker.
+pub type Expander = fn(u16, &str, &mut Module, &mut u32) -> Vec<Diagnostic>;
+
+static EXPANDER: std::sync::OnceLock<Expander> = std::sync::OnceLock::new();
+
+thread_local! {
+    static EXPANSIONS: std::cell::RefCell<Vec<(mizan_syntax::Span, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Install the macro expander used by [`parse_program`] and project loading.
+pub fn set_expander(f: Expander) {
+    let _ = EXPANDER.set(f);
+}
+
+/// Remember that the code at `span` is the expansion of `what` (`assert_eq!`, `@derive`), so
+/// diagnostics inside it get an `in expansion of` note.
+pub fn record_expansion(span: mizan_syntax::Span, what: &str) {
+    EXPANSIONS.with(|e| e.borrow_mut().push((span, what.to_string())));
+}
+
+pub fn clear_expansions() {
+    EXPANSIONS.with(|e| e.borrow_mut().clear());
+}
+
+fn expansion_note(d: &mut Diagnostic) {
+    let s = d.span;
+    let best = EXPANSIONS.with(|e| {
+        e.borrow()
+            .iter()
+            .filter(|(x, _)| x.file == s.file && x.start <= s.start && s.end <= x.end && x.end > x.start)
+            .min_by_key(|(x, _)| x.end - x.start)
+            .map(|(_, n)| n.clone())
+    });
+    if let Some(n) = best {
+        if !d.notes.iter().any(|x| x.starts_with("in expansion of")) {
+            d.notes.push(format!("in expansion of `{n}`"));
+        }
+    }
+}
+
+/// Expand the macros of `m` if it has any. Without an installed expander a module that uses
+/// macros gets one diagnostic.
+pub fn expand(file: u16, src: &str, m: &mut Module, next_id: &mut u32) -> Vec<Diagnostic> {
+    if !mizan_syntax::ast::has_macros(m) {
+        return Vec::new();
+    }
+    match EXPANDER.get() {
+        Some(f) => f(file, src, m, next_id),
+        None => vec![Diagnostic::new("M1108", m.items.first().map(|i| i.span).unwrap_or_default(), "macro expansion is not available in this tool")],
+    }
 }
 
 /// Remove proof-only code before execution: `ghost fn` and `lemma` items, lemma calls used
@@ -185,7 +243,11 @@ pub fn parse_program(sm: &mut SourceMap, name: &str, src: &str) -> (Vec<Module>,
     let p = sm.add("<prelude>", PRELUDE);
     let (pm, mut diags) = mizan_syntax::parse_file(p, PRELUDE, &mut next_id);
     let f = sm.add(name, src);
-    let (um, d2) = mizan_syntax::parse_file(f, src, &mut next_id);
+    clear_expansions();
+    let (mut um, mut d2) = mizan_syntax::parse_file(f, src, &mut next_id);
+    if d2.is_empty() && diags.is_empty() {
+        d2 = expand(f, src, &mut um, &mut next_id);
+    }
     diags.extend(d2);
     (vec![pm, um], diags)
 }

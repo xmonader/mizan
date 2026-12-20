@@ -10,6 +10,8 @@ pub struct Parser {
     item_start: usize,
     pub next_id: u32,
     pub diags: Vec<Diagnostic>,
+    /// `quote { ... }` is recognised (inside macro bodies and the macro library).
+    pub quote_ok: bool,
 }
 
 type P<T> = Result<T, ()>;
@@ -27,7 +29,7 @@ impl Parser {
             let span = toks.last().map(|t| t.span).unwrap_or_default();
             toks.push(Token { tok: Tok::Eof, span });
         }
-        Parser { toks, pos: 0, item_start: 0, next_id, diags: Vec::new() }
+        Parser { toks, pos: 0, item_start: 0, next_id, diags: Vec::new(), quote_ok: false }
     }
 
     // ----- token helpers -----
@@ -241,14 +243,119 @@ impl Parser {
         }
     }
 
+    /// Tokens between a balanced pair of delimiters; the opening one is the current token.
+    fn balanced(&mut self) -> P<Vec<Token>> {
+        let open = self.peek().clone();
+        let close = match open {
+            Tok::LParen => Tok::RParen,
+            Tok::LBrace => Tok::RBrace,
+            _ => return self.error(format!("expected `(` or `{{` after a macro name, found {}", describe(&open))),
+        };
+        self.bump();
+        let mut depth = 0usize;
+        let mut out = Vec::new();
+        loop {
+            match self.peek().clone() {
+                Tok::Eof => return self.error(format!("unclosed {}", describe(&open))),
+                Tok::LParen | Tok::LBrace | Tok::LBracket => depth += 1,
+                t @ (Tok::RParen | Tok::RBrace | Tok::RBracket) => {
+                    if depth == 0 {
+                        if t != close {
+                            return self.error(format!("expected {}, found {}", describe(&close), describe(&t)));
+                        }
+                        self.bump();
+                        break;
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+            out.push(self.bump());
+        }
+        Ok(out)
+    }
+
+    /// `name!(tokens)` or `name! { tokens }`.
+    fn macro_use(&mut self) -> P<MacroUse> {
+        let (name, name_span) = self.ident()?;
+        self.expect(&Tok::Bang)?;
+        let brace = self.at(&Tok::LBrace);
+        let args = self.balanced()?;
+        Ok(MacroUse { name, name_span, args, brace, span: name_span.to(self.prev_span()) })
+    }
+
+    /// `@name` or `@name(tokens)` before an item.
+    fn attr_use(&mut self) -> P<MacroUse> {
+        let start = self.expect(&Tok::At)?;
+        let (name, name_span) = self.ident()?;
+        let args = if self.at(&Tok::LParen) { self.balanced()? } else { Vec::new() };
+        Ok(MacroUse { name, name_span, args, brace: false, span: start.to(self.prev_span()) })
+    }
+
+    /// One expression and nothing else (used to parse macro expansions).
+    pub fn parse_expr_only(&mut self) -> Option<Expr> {
+        self.skip_nl();
+        let e = self.expr().ok()?;
+        self.end_only()?;
+        Some(e)
+    }
+
+    /// One type and nothing else.
+    pub fn parse_type_only(&mut self) -> Option<TypeExpr> {
+        self.skip_nl();
+        let t = self.ty().ok()?;
+        self.end_only()?;
+        Some(t)
+    }
+
+    /// One pattern and nothing else.
+    pub fn parse_pattern_only(&mut self) -> Option<Pattern> {
+        self.skip_nl();
+        let p = self.pattern().ok()?;
+        self.end_only()?;
+        Some(p)
+    }
+
+    fn end_only(&mut self) -> Option<()> {
+        self.skip_nl();
+        if self.at(&Tok::Eof) {
+            return Some(());
+        }
+        let found = describe(self.peek());
+        let _: P<()> = self.error(format!("expected end of input, found {found}"));
+        None
+    }
+
     fn item(&mut self) -> P<Item> {
         let start = self.span();
+        if self.at(&Tok::At) && matches!(self.peek_at(1), Tok::Ident(n) if n != "total" && n != "proved") {
+            let attr = self.attr_use()?;
+            self.skip_nl();
+            let inner = self.item()?;
+            let span = start.to(inner.span);
+            return Ok(Item { is_pub: inner.is_pub, kind: ItemKind::Attr { attr, item: Box::new(inner) }, span });
+        }
+        if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Bang {
+            let u = self.macro_use()?;
+            return Ok(Item { kind: ItemKind::MacroItems(u), is_pub: false, span: start.to(self.prev_span()) });
+        }
         let mut level = None;
         if self.at(&Tok::At) {
             level = Some(self.level()?);
             self.skip_nl();
         }
         let is_pub = self.eat(&Tok::Pub);
+        if matches!(self.peek(), Tok::Ident(g) if g == "macro") && *self.peek_at(1) == Tok::Fn {
+            if level.is_some() {
+                return self.error("`@total` and `@proved` do not apply to macros");
+            }
+            self.bump();
+            let saved = self.quote_ok;
+            self.quote_ok = true;
+            let f = self.fn_decl(is_pub, true);
+            self.quote_ok = saved;
+            return Ok(Item { kind: ItemKind::Macro(f?), is_pub, span: start.to(self.prev_span()) });
+        }
         let ghost = matches!(self.peek(), Tok::Ident(g) if g == "ghost") && *self.peek_at(1) == Tok::Fn;
         let lemma = matches!(self.peek(), Tok::Ident(g) if g == "lemma") && matches!(self.peek_at(1), Tok::Ident(_));
         if ghost || lemma {
@@ -1219,6 +1326,15 @@ impl Parser {
                     }
                 }
                 Ok(self.mk(ExprKind::Select { arms }, start.to(self.prev_span())))
+            }
+            Tok::Ident(_) if *self.peek_at(1) == Tok::Bang => {
+                let u = self.macro_use()?;
+                Ok(self.mk(ExprKind::MacroCall(u), start.to(self.prev_span())))
+            }
+            Tok::Ident(n) if n == "quote" && self.quote_ok && *self.peek_at(1) == Tok::LBrace => {
+                self.bump();
+                let toks = self.balanced()?;
+                Ok(self.mk(ExprKind::Quote(toks), start.to(self.prev_span())))
             }
             Tok::Ident(n) => {
                 self.bump();

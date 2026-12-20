@@ -71,6 +71,19 @@ pub fn format(src: &str) -> Result<String, Vec<Diagnostic>> {
     Ok(out)
 }
 
+/// Print a module that has no source text of its own (such as the result of macro expansion).
+pub fn format_module(m: &Module) -> String {
+    let mut f = Fmt { src: "", cs: Vec::new(), used: Vec::new(), ind: 0, flat: false };
+    let mut out = f.module(m);
+    while out.ends_with("\n\n") {
+        out.pop();
+    }
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
+}
+
 /// The module's syntax tree with spans and node ids erased: two sources with the same
 /// fingerprint are the same program.
 pub fn fingerprint(m: &Module) -> String {
@@ -206,6 +219,17 @@ impl Fmt<'_> {
     fn snippet(&self, sp: crate::Span) -> &str {
         let (s, e) = (sp.start as usize, sp.end as usize);
         self.src.get(s.min(self.src.len())..e.min(self.src.len())).unwrap_or("")
+    }
+
+    /// Source text of a macro use or quote, kept as written; comments inside it are part of it.
+    fn verbatim(&mut self, sp: crate::Span) -> String {
+        let (s, e) = (sp.start as usize, sp.end as usize);
+        for i in 0..self.cs.len() {
+            if self.cs[i].start >= s && self.cs[i].start < e {
+                self.used[i] = true;
+            }
+        }
+        self.snippet(sp).to_string()
     }
 
     fn take_before(&mut self, pos: usize) -> Vec<usize> {
@@ -495,6 +519,13 @@ impl Fmt<'_> {
         let p = if it.is_pub { "pub " } else { "" };
         match &it.kind {
             ItemKind::Fn(f) => self.fn_decl(f, if it.is_pub { "pub fn " } else { "fn " }),
+            ItemKind::Macro(f) => format!("{p}macro {}", self.fn_decl(f, "fn ")),
+            ItemKind::MacroItems(u) => self.verbatim(u.span),
+            ItemKind::Attr { attr, item } => {
+                let a = self.verbatim(attr.span);
+                let pad = " ".repeat(self.ind);
+                format!("{a}\n{pad}{}", self.item(item))
+            }
             ItemKind::Record(r) => {
                 let mut ms: Vec<(usize, usize, M, Blank)> = Vec::new();
                 for f in &r.fields {
@@ -819,6 +850,51 @@ impl Fmt<'_> {
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) => self.lit(e),
             ExprKind::Bool(b) => b.to_string(),
+            ExprKind::Str(segs) if self.src.is_empty() => {
+                let mut s = String::from("\"");
+                for g in segs {
+                    match g {
+                        crate::ast::StrSeg::Lit(l) => {
+                            for c in l.chars() {
+                                match c {
+                                    '"' => s.push_str("\\\""),
+                                    '\\' => s.push_str("\\\\"),
+                                    '\n' => s.push_str("\\n"),
+                                    '\t' => s.push_str("\\t"),
+                                    '\r' => s.push_str("\\r"),
+                                    c => s.push(c),
+                                }
+                            }
+                        }
+                        crate::ast::StrSeg::Expr(x) => {
+                            // An interpolation is lexed without newlines: put a multi-line
+                            // expression on one line, with `;` between statements.
+                            let inner = self.expr(x, col, 0);
+                            let mut one = String::new();
+                            let mut prev = "";
+                            for line in inner.lines().map(str::trim) {
+                                if !one.is_empty() {
+                                    let cont = prev.ends_with(['(', '[', '{', ',', '+', '-', '*', '/', '%', '=', '>', '<', '|'])
+                                        || prev.ends_with(" and")
+                                        || prev.ends_with(" or")
+                                        || line.starts_with([')', ']', '}', '.']);
+                                    one.push_str(if cont { " " } else { "; " });
+                                }
+                                one.push_str(line);
+                                prev = line;
+                            }
+                            if self.flat {
+                                one = inner;
+                            }
+                            s.push_str("${");
+                            s.push_str(&one);
+                            s.push('}');
+                        }
+                    }
+                }
+                s.push('"');
+                s
+            }
             ExprKind::Str(_) => self.snippet(e.span).to_string(),
             ExprKind::Unit => "()".into(),
             ExprKind::Ident(n) => n.clone(),
@@ -1031,6 +1107,8 @@ impl Fmt<'_> {
                 format!("scope({d}) {{ {} =>{t}\n{inner}{}}}", param.0, self.pad())
             }
             ExprKind::Select { arms } => self.select(e, arms),
+            ExprKind::MacroCall(u) => self.verbatim(u.span),
+            ExprKind::Quote(_) => self.verbatim(e.span),
             ExprKind::Channel { elem, capacity } => {
                 let h = format!("channel[{}](capacity: ", self.ty(elem));
                 let c = self.expr(capacity, col + h.len(), 0);

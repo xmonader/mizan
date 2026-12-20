@@ -18,7 +18,7 @@ pub enum Tok {
     // punctuation
     LParen, RParen, LBracket, RBracket, LBrace, RBrace, Comma, Colon, Dot, DotDot, DotDotEq,
     DotDotLt, Arrow, FatArrow, Eq, EqEq, NotEq, Lt, Le, Gt, Ge, Plus, Minus, Star, Slash, Percent,
-    PlusWrap, MinusWrap, StarWrap, PlusEq, MinusEq, StarEq, Pipe, Question, At, Newline, Eof,
+    PlusWrap, MinusWrap, StarWrap, PlusEq, MinusEq, StarEq, Pipe, Question, At, Bang, Dollar, Newline, Eof,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,14 +70,14 @@ pub fn describe(t: &Tok) -> String {
         Tok::Percent => "%", Tok::PlusWrap => "+%", Tok::MinusWrap => "-%", Tok::StarWrap => "*%",
         Tok::PlusEq => "+=", Tok::MinusEq => "-=", Tok::StarEq => "*=", Tok::Pipe => "|>",
         Tok::Question => "?",
-        Tok::At => "@",
+        Tok::At => "@", Tok::Bang => "!", Tok::Dollar => "$",
         _ => "token",
     };
     format!("`{s}`")
 }
 
 /// Tokens after which a newline does not end the statement.
-fn continues_line(t: &Tok) -> bool {
+pub fn continues_line(t: &Tok) -> bool {
     use Tok::*;
     matches!(
         t,
@@ -235,6 +235,7 @@ impl Lexer {
                         ':' => Tok::Colon,
                         '?' => Tok::Question,
                         '@' => Tok::At,
+                        '$' => Tok::Dollar,
                         ';' => Tok::Newline,
                         '.' if n == '.' => {
                             self.bump();
@@ -261,6 +262,8 @@ impl Lexer {
                         '=' if n == '>' => two(self, Tok::FatArrow),
                         '=' => Tok::Eq,
                         '!' if n == '=' => two(self, Tok::NotEq),
+                        // `name!` (no space): a macro use.
+                        '!' if self.pos >= 2 && (self.chars[self.pos - 2].is_alphanumeric() || self.chars[self.pos - 2] == '_') => Tok::Bang,
                         '<' if n == '=' => two(self, Tok::Le),
                         '<' => Tok::Lt,
                         '>' if n == '=' => two(self, Tok::Ge),
@@ -269,7 +272,7 @@ impl Lexer {
                         _ => {
                             let sp = self.finish(start);
                             let msg = if c == '!' {
-                                "unexpected `!`; use `not` for negation (macros are not supported in v0.1)".to_string()
+                                "unexpected `!`; use `not` for negation".to_string()
                             } else {
                                 format!("unexpected character `{c}`")
                             };
