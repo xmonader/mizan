@@ -1,0 +1,27 @@
+// Exact money with std.decimal and a big factorial with std.bigint.
+import std.decimal.{Decimal, Rounding}
+import std.bigint.{BigInt}
+
+fn fact(n: Int) -> BigInt
+  requires n >= 0
+{
+  var acc = BigInt.from(1)
+  var i = 2
+  while i <= n {
+    acc = acc.mul(BigInt.from(i))
+    i += 1
+  }
+  acc
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let price = Decimal.parse("19.99")?
+  let qty = Decimal.from_int(3)
+  let subtotal = price.mul(qty)?
+  let tax = subtotal.mul(Decimal.parse("0.14")?)?.round(2, mode: HalfEven)
+  sys.out.print_line(
+    "subtotal ${subtotal.to_string()} tax ${tax.to_string()} total ${subtotal.add(tax).to_string()}",
+  )
+  sys.out.print_line("25! = ${fact(25).to_string()}")
+  Ok(())
+}

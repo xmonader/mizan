@@ -1,0 +1,36 @@
+// Enums, records, exhaustive match and a range type.
+type Percent = Int range 0..=100
+
+enum Shape {
+  Circle(r: Float64)
+  Rect(w: Float64, h: Float64)
+}
+
+fn area(s: Shape) -> Float64 {
+  match s {
+    Circle(r: r) => 3.14159 * r * r
+    Rect(w: w, h: h) => w * h
+  }
+}
+
+fn grade(p: Percent) -> String {
+  match p {
+    90..=100 => "A"
+    75..=89 => "B"
+    50..=74 => "C"
+    _ => "F"
+  }
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  for s in [Circle(r: 1.0), Rect(w: 2.0, h: 3.5)] {
+    sys.out.print_line("area = ${area(s)}")?
+  }
+  for n in [95, 80, 60, 10] {
+    match Percent.check(n) {
+      Ok(p) => sys.out.print_line("${n} -> ${grade(p)}")?
+      Err(e) => sys.out.print_line(e)?
+    }
+  }
+  Ok(())
+}
