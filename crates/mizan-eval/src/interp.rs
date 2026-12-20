@@ -82,6 +82,8 @@ pub struct Interp<'a> {
     tyenv: Vec<(String, Ty)>,
     depth: usize,
     handler_depth: usize,
+    /// Evaluating the argument of `old(...)` in a postcondition.
+    in_old: bool,
     out: Box<dyn Write>,
     args: Vec<String>,
 }
@@ -247,6 +249,7 @@ impl<'a> Interp<'a> {
             tyenv: Vec::new(),
             depth: 0,
             handler_depth: 0,
+            in_old: false,
             out,
             args,
         };
@@ -395,6 +398,12 @@ impl<'a> Interp<'a> {
                         p.notes.push(format!("the caller of `{}` must ensure it (declared at {})", d.name, s.sm.location(req.span)));
                     }
                     return Err(c);
+                }
+            }
+            if !d.ensures.is_empty() {
+                for (i, p) in d.params.iter().enumerate().filter(|(_, p)| p.inout) {
+                    let v = s.env[n - d.params.len() + i].1.clone();
+                    s.env.push((Rc::from(format!("old${}", p.name).as_str()), v));
                 }
             }
             let body = d.body.as_ref().expect("function body");
@@ -690,6 +699,16 @@ impl<'a> Interp<'a> {
 
     // ===== expressions =====
     pub fn eval(&mut self, e: &'a Expr) -> R<'a, Value<'a>> {
+        let v = self.eval_kind(e)?;
+        if let Some(Ty::Named(alias, targs)) = self.info.ann.narrow.get(&e.id) {
+            if let Err(m) = self.refine_ok(alias, targs, &v, e.span)? {
+                return self.panic(e.span, format!("refinement violated: {m}"));
+            }
+        }
+        Ok(v)
+    }
+
+    fn eval_kind(&mut self, e: &'a Expr) -> R<'a, Value<'a>> {
         match &e.kind {
             ExprKind::Int(n) => Ok(Value::Int(*n)),
             ExprKind::Float(f) => Ok(Value::Float(*f)),
@@ -709,6 +728,11 @@ impl<'a> Interp<'a> {
                 Ok(string(s))
             }
             ExprKind::Ident(n) => {
+                if self.in_old {
+                    if let Some(i) = self.lookup(&format!("old${n}")) {
+                        return Ok(self.env[i].1.clone());
+                    }
+                }
                 if let Some(i) = self.lookup(n) {
                     return Ok(self.env[i].1.clone());
                 }
@@ -769,6 +793,12 @@ impl<'a> Interp<'a> {
                     b
                 };
                 Ok(Value::Range(a, b.max(a)))
+            }
+            ExprKind::Call { args, .. } if matches!(self.res(e.id), Some(Res::Builtin(b)) if b == "old") => {
+                let prev = std::mem::replace(&mut self.in_old, true);
+                let r = self.eval(&args[0].value);
+                self.in_old = prev;
+                r
             }
             ExprKind::Call { callee, args, .. } => self.call(e, callee, args),
             ExprKind::MethodCall { recv, args, .. } => self.method_call(e, recv, args),

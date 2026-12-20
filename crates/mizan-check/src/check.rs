@@ -78,6 +78,10 @@ struct Cx {
     contract_start: usize,
     in_handler: bool,
     trait_ctx: Option<String>,
+    /// Checking an `@total`/`@proved` function: implicit narrowing becomes a proof obligation.
+    proved: bool,
+    /// Inside a ghost function or lemma body, where ghost functions may be called.
+    ghost_ok: bool,
 }
 
 pub(crate) struct Ck<'a> {
@@ -96,6 +100,9 @@ pub(crate) struct Ck<'a> {
     law_params: HashMap<(String, String), Vec<(String, Ty)>>,
     alias_depth: u32,
     cx: Cx,
+    tys: Vec<(NodeId, Ty)>,
+    narrow_at: Option<NodeId>,
+    mod_level: Option<Level>,
 }
 
 pub(crate) fn run(modules: &[Module]) -> (CheckOutput, Vec<Diagnostic>) {
@@ -115,6 +122,9 @@ pub(crate) fn run(modules: &[Module]) -> (CheckOutput, Vec<Diagnostic>) {
         law_params: HashMap::new(),
         alias_depth: 0,
         cx: Cx::default(),
+        tys: Vec::new(),
+        narrow_at: None,
+        mod_level: None,
     };
     for m in modules {
         ck.imports(m);
@@ -270,6 +280,12 @@ impl<'a> Ck<'a> {
             let hint = if ra == Ty::Int { "`.to_float()`" } else { "`.to_int()`" };
             self.err("M0304", span, format!("no implicit conversion from `{a}` to `{e}`; convert explicitly with {hint}"));
         } else if self.is_refined(&e) && self.trial(|s| s.coerce(&a, &re)) {
+            if self.cx.proved {
+                if let Some(id) = self.narrow_at {
+                    self.ann.narrow.insert(id, e.clone());
+                    return true;
+                }
+            }
             let n = self.head(&e);
             self.err(
                 "M0302",
@@ -826,6 +842,7 @@ impl<'a> Ck<'a> {
 
     fn check_bodies(&mut self, modules: &'a [Module]) {
         for m in modules {
+            self.mod_level = m.level;
             for it in &m.items {
                 match &it.kind {
                     ItemKind::Fn(f) => {
@@ -940,8 +957,13 @@ impl<'a> Ck<'a> {
         for p in &sig.params {
             self.push_local(&p.name, p.ty.clone(), p.inout, true);
         }
+        self.cx.proved = actor_fields.is_none() && (f.level.is_some() || self.mod_level.is_some());
+        self.cx.ghost_ok = f.kind != FnKind::Normal;
         for r in &f.requires {
             self.contract(|s| s.check(r, Some(&Ty::Bool)));
+        }
+        if let Some(d) = &f.decreases {
+            self.contract(|s| s.check(d, Some(&Ty::Int)));
         }
         if let Some(b) = &f.body {
             self.check(b, Some(&sig.ret));
@@ -1002,6 +1024,12 @@ impl<'a> Ck<'a> {
         let z = |s: &Self, t: &Ty| {
             s.zonk(t).walk(&mut |x| if matches!(x, Ty::Var(_)) { Some(Ty::Unit) } else { None })
         };
+        for (id, t) in std::mem::take(&mut self.tys) {
+            ann.types.insert(id, z(self, &t));
+        }
+        for t in ann.narrow.values_mut() {
+            *t = z(self, t);
+        }
         for r in ann.res.values_mut() {
             match r {
                 Res::Fn { targs, .. } | Res::Check { targs, .. } => *targs = targs.iter().map(|t| z(self, t)).collect(),
@@ -1114,7 +1142,10 @@ impl<'a> Ck<'a> {
                 if self.resolve(&t) == Ty::Never {
                     return Ty::Never;
                 }
-                if self.expect(&t, x, e.span) {
+                self.narrow_at = Some(e.id);
+                let ok = self.expect(&t, x, e.span);
+                self.narrow_at = None;
+                if ok {
                     x.clone()
                 } else {
                     Ty::Error
@@ -1146,6 +1177,12 @@ impl<'a> Ck<'a> {
     }
 
     fn infer(&mut self, e: &'a Expr, exp: Option<&Ty>) -> Ty {
+        let t = self.infer_kind(e, exp);
+        self.tys.push((e.id, t.clone()));
+        t
+    }
+
+    fn infer_kind(&mut self, e: &'a Expr, exp: Option<&Ty>) -> Ty {
         match &e.kind {
             ExprKind::Int(n) => {
                 if let Some(x) = exp {
@@ -1775,6 +1812,7 @@ impl<'a> Ck<'a> {
     }
 
     fn bind_irrefutable(&mut self, pat: &'a Pattern, ty: &Ty, mutable: bool) {
+        self.tys.push((pat.id, ty.clone()));
         match &pat.kind {
             PatKind::Bind(n) => self.push_local(n, ty.clone(), mutable, true),
             PatKind::Wild => {}
@@ -2037,7 +2075,25 @@ impl<'a> Ck<'a> {
                 return self.static_call(e, "Self", callee.span, name, args, exp);
             }
         }
-        if let Some((sig, _)) = self.fns.get(name).cloned() {
+        if name == "old" && self.cx.in_contract && !self.fns.contains_key("old") {
+            if args.len() != 1 || args[0].name.is_some() || args[0].inout {
+                self.err("M0202", e.span, "`old` takes one positional argument: `old(x)`");
+                return Ty::Error;
+            }
+            self.ann.res.insert(e.id, Res::Builtin("old".into()));
+            return self.infer(&args[0].value, exp);
+        }
+        if let Some((sig, d)) = self.fns.get(name).cloned() {
+            if d.kind == FnKind::Ghost && !self.cx.ghost_ok {
+                if !self.cx.in_contract {
+                    self.err("M0920", e.span, format!("ghost function `{name}` exists only for proofs; call it from contracts, `assert`, ghost functions or lemmas"));
+                } else if !self.cx.proved {
+                    self.err("M0921", e.span, format!("ghost function `{name}` is erased at run time, so it may appear only in contracts of `@proved` code"));
+                }
+            }
+            if d.kind == FnKind::Lemma && self.cx.in_contract {
+                self.err("M0920", e.span, format!("lemma `{name}` is a proof step; call it as a statement, not inside a contract"));
+            }
             if self.cx.in_contract && !sig.pure_ {
                 self.err("M0501", e.span, format!("contracts may only call pure functions, but `{name}` takes a capability"));
             }
@@ -2716,6 +2772,7 @@ impl<'a> Ck<'a> {
     }
 
     fn check_pat(&mut self, p: &'a Pattern, ty: &Ty) {
+        self.tys.push((p.id, ty.clone()));
         let t = self.resolve(ty);
         let r = self.root(&t);
         let want = |s: &mut Self, w: Ty| {

@@ -17,7 +17,7 @@ type P<T> = Result<T, ()>;
 fn is_item_start(t: &Tok) -> bool {
     matches!(
         t,
-        Tok::Fn | Tok::Pub | Tok::Record | Tok::Enum | Tok::Type | Tok::Trait | Tok::Impl | Tok::Test | Tok::Actor | Tok::Import
+        Tok::Fn | Tok::Pub | Tok::Record | Tok::Enum | Tok::Type | Tok::Trait | Tok::Impl | Tok::Test | Tok::Actor | Tok::Import | Tok::At
     )
 }
 
@@ -120,12 +120,18 @@ impl Parser {
 
     // ----- module & items -----
     pub fn parse_module(&mut self) -> Module {
-        let mut m = Module { name: None, imports: Vec::new(), items: Vec::new() };
+        let mut m = Module { name: None, level: None, imports: Vec::new(), items: Vec::new() };
         self.skip_nl();
         if self.eat(&Tok::Module) {
             match self.dotted_path() {
                 Ok(p) => m.name = Some(p),
                 Err(()) => self.sync(),
+            }
+            if self.at(&Tok::At) {
+                match self.level() {
+                    Ok(l) => m.level = Some(l),
+                    Err(()) => self.sync(),
+                }
             }
         }
         loop {
@@ -218,11 +224,58 @@ impl Parser {
         Ok(Import { path, names, span: start.to(self.prev_span()) })
     }
 
+    /// `@total` or `@proved`.
+    fn level(&mut self) -> P<Level> {
+        self.expect(&Tok::At)?;
+        match self.ident()? {
+            (n, _) if n == "total" => Ok(Level::Total),
+            (n, _) if n == "proved" => Ok(Level::Proved),
+            (n, sp) => {
+                self.diags.push(Diagnostic::new("M0010", sp, format!("unknown annotation `@{n}`; expected `@total` or `@proved`")));
+                Err(())
+            }
+        }
+    }
+
     fn item(&mut self) -> P<Item> {
         let start = self.span();
+        let mut level = None;
+        if self.at(&Tok::At) {
+            level = Some(self.level()?);
+            self.skip_nl();
+        }
         let is_pub = self.eat(&Tok::Pub);
+        let ghost = matches!(self.peek(), Tok::Ident(g) if g == "ghost") && *self.peek_at(1) == Tok::Fn;
+        let lemma = matches!(self.peek(), Tok::Ident(g) if g == "lemma") && matches!(self.peek_at(1), Tok::Ident(_));
+        if ghost || lemma {
+            let kw = self.bump().span;
+            let mut f = if ghost {
+                self.fn_decl(is_pub, true)?
+            } else {
+                let (name, name_span) = self.ident()?;
+                let generics = self.generics()?;
+                let params = self.params()?;
+                if self.at(&Tok::Arrow) {
+                    return self.error("a lemma returns nothing; state what it proves with `ensures`");
+                }
+                self.fn_rest(kw, name, name_span, generics, params, is_pub, true)?
+            };
+            f.kind = if ghost { FnKind::Ghost } else { FnKind::Lemma };
+            if lemma {
+                f.ret = Some(TypeExpr { kind: TypeKind::Tuple(Vec::new()), span: kw });
+            }
+            f.level = level;
+            return Ok(Item { kind: ItemKind::Fn(f), is_pub, span: start.to(self.prev_span()) });
+        }
+        if level.is_some() && !self.at(&Tok::Fn) {
+            return self.error("`@total` and `@proved` apply to modules and functions");
+        }
         let kind = match self.peek() {
-            Tok::Fn => ItemKind::Fn(self.fn_decl(is_pub, true)?),
+            Tok::Fn => {
+                let mut f = self.fn_decl(is_pub, true)?;
+                f.level = level;
+                ItemKind::Fn(f)
+            }
             Tok::Record => ItemKind::Record(self.record()?),
             Tok::Enum => ItemKind::Enum(self.enum_decl()?),
             Tok::Type => ItemKind::Alias(self.alias()?),
@@ -303,8 +356,14 @@ impl Parser {
         let ret = if self.eat(&Tok::Arrow) { Some(self.ty()?) } else { None };
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
+        let mut decreases = None;
         loop {
             match self.peek_past_nl() {
+                Tok::Decreases if decreases.is_none() => {
+                    self.skip_nl();
+                    self.bump();
+                    decreases = Some(self.expr()?);
+                }
                 Tok::Requires => {
                     self.skip_nl();
                     self.bump();
@@ -319,6 +378,10 @@ impl Parser {
             }
         }
         let mut expr_body = false;
+        let contracted = !requires.is_empty() || !ensures.is_empty() || decreases.is_some();
+        if contracted && *self.peek_past_nl() == Tok::Eq {
+            self.skip_nl();
+        }
         let body = if self.eat(&Tok::Eq) {
             expr_body = true;
             self.skip_nl();
@@ -331,7 +394,7 @@ impl Parser {
         } else {
             None
         };
-        Ok(FnDecl { name, name_span, generics, params, ret, requires, ensures, body, expr_body, is_pub, span: start.to(self.prev_span()) })
+        Ok(FnDecl { name, name_span, generics, params, ret, requires, ensures, decreases, level: None, kind: FnKind::Normal, body, expr_body, is_pub, span: start.to(self.prev_span()) })
     }
 
     fn fields_list(&mut self, close: &Tok) -> P<Vec<Field>> {

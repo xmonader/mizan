@@ -18,7 +18,7 @@ pub enum Tok {
     // punctuation
     LParen, RParen, LBracket, RBracket, LBrace, RBrace, Comma, Colon, Dot, DotDot, DotDotEq,
     DotDotLt, Arrow, FatArrow, Eq, EqEq, NotEq, Lt, Le, Gt, Ge, Plus, Minus, Star, Slash, Percent,
-    PlusWrap, MinusWrap, StarWrap, PlusEq, MinusEq, StarEq, Pipe, Question, Newline, Eof,
+    PlusWrap, MinusWrap, StarWrap, PlusEq, MinusEq, StarEq, Pipe, Question, At, Newline, Eof,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +70,7 @@ pub fn describe(t: &Tok) -> String {
         Tok::Percent => "%", Tok::PlusWrap => "+%", Tok::MinusWrap => "-%", Tok::StarWrap => "*%",
         Tok::PlusEq => "+=", Tok::MinusEq => "-=", Tok::StarEq => "*=", Tok::Pipe => "|>",
         Tok::Question => "?",
+        Tok::At => "@",
         _ => "token",
     };
     format!("`{s}`")
@@ -233,6 +234,7 @@ impl Lexer {
                         ',' => Tok::Comma,
                         ':' => Tok::Colon,
                         '?' => Tok::Question,
+                        '@' => Tok::At,
                         ';' => Tok::Newline,
                         '.' if n == '.' => {
                             self.bump();

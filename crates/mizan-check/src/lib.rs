@@ -62,6 +62,11 @@ pub struct Annotations {
     /// Call nodes whose first argument is the receiver of a method (from `|>` or a std
     /// function such as `words(text)`).
     pub piped_method: HashSet<NodeId>,
+    /// Type of every checked expression and binding pattern (after inference).
+    pub types: HashMap<NodeId, Ty>,
+    /// Expressions in `@proved` code narrowed implicitly to a refinement type. The verifier
+    /// proves the refinement; the interpreter still checks it at run time.
+    pub narrow: HashMap<NodeId, Ty>,
 }
 
 /// One trait law to property-test against one impl.
@@ -88,6 +93,85 @@ pub struct CheckOutput {
 /// Check a program made of the prelude followed by user modules.
 pub fn check(modules: &[Module]) -> (CheckOutput, Vec<Diagnostic>) {
     check::run(modules)
+}
+
+/// Remove proof-only code before execution: `ghost fn` and `lemma` items, lemma calls used
+/// as statements, and contract clauses (`requires`, `ensures`, loop `invariant`, `assert`) that
+/// mention a ghost function. The checker allows ghost functions only in `@proved` code, where
+/// those clauses are discharged by `mizan prove`.
+pub fn erase_ghost(modules: &[Module]) -> Vec<Module> {
+    use mizan_syntax::ast::{Expr, ExprKind, FnKind, ItemKind, StmtKind};
+    let mut ghost = HashSet::new();
+    let mut lemmas = HashSet::new();
+    for m in modules {
+        for it in &m.items {
+            if let ItemKind::Fn(f) = &it.kind {
+                match f.kind {
+                    FnKind::Ghost => {
+                        ghost.insert(f.name.clone());
+                    }
+                    FnKind::Lemma => {
+                        lemmas.insert(f.name.clone());
+                    }
+                    FnKind::Normal => {}
+                }
+            }
+        }
+    }
+    if ghost.is_empty() && lemmas.is_empty() {
+        return modules.to_vec();
+    }
+    fn mentions(e: &Expr, g: &HashSet<String>) -> bool {
+        let mut found = false;
+        mizan_syntax::ast::visit(e, &mut |x| {
+            if let ExprKind::Call { callee, .. } = &x.kind {
+                if matches!(&callee.kind, ExprKind::Ident(n) if g.contains(n)) {
+                    found = true;
+                }
+            }
+        });
+        found
+    }
+    fn strip(e: &mut Expr, g: &HashSet<String>, l: &HashSet<String>) {
+        mizan_syntax::ast::visit_mut(e, &mut |x| match &mut x.kind {
+            ExprKind::While { invariants, .. } => invariants.retain(|i| !mentions(i, g)),
+            ExprKind::Block(stmts) => {
+                for s in stmts.iter_mut() {
+                    let erase = match &s.kind {
+                        StmtKind::Assert(a) => mentions(a, g),
+                        StmtKind::Expr(Expr { kind: ExprKind::Call { callee, .. }, .. }) => {
+                            matches!(&callee.kind, ExprKind::Ident(n) if l.contains(n))
+                        }
+                        _ => false,
+                    };
+                    if erase {
+                        let span = s.span;
+                        s.kind = StmtKind::Expr(Expr { id: 0, kind: ExprKind::Unit, span });
+                    }
+                }
+            }
+            _ => {}
+        });
+    }
+    let mut out = modules.to_vec();
+    for m in &mut out {
+        m.items.retain(|it| !matches!(&it.kind, ItemKind::Fn(f) if f.kind != FnKind::Normal));
+        for it in &mut m.items {
+            let fns: Vec<&mut mizan_syntax::ast::FnDecl> = match &mut it.kind {
+                ItemKind::Fn(f) => vec![f],
+                ItemKind::Impl(im) => im.methods.iter_mut().collect(),
+                _ => vec![],
+            };
+            for f in fns {
+                f.requires.retain(|r| !mentions(r, &ghost));
+                f.ensures.retain(|r| !mentions(r, &ghost));
+                if let Some(b) = &mut f.body {
+                    strip(b, &ghost, &lemmas);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Parse the prelude (file 0) and one user file (file 1).

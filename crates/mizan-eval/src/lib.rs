@@ -44,6 +44,7 @@ pub fn run_source(src: &str, args: &[&str]) -> (String, Option<String>) {
         let r: Vec<String> = diags.iter().map(|d| d.render(&sm)).collect();
         return (String::new(), Some(r.join("")));
     }
+    let mods = mizan_check::erase_ghost(&mods);
     let buf = SharedBuf::default();
     let mut it = Interp::new(&mods, &info, &sm, Box::new(buf.clone()), args.iter().map(|s| s.to_string()).collect());
     let r = it.run_main();

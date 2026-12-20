@@ -7,8 +7,25 @@ pub type NodeId = u32;
 #[derive(Debug, Clone)]
 pub struct Module {
     pub name: Option<Vec<String>>,
+    /// `module m @total` / `module m @proved`.
+    pub level: Option<Level>,
     pub imports: Vec<Import>,
     pub items: Vec<Item>,
+}
+
+/// Verification level of a module or function (`@total`, `@proved`). `@proved` implies total.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Total,
+    Proved,
+}
+
+/// Ordinary function, `ghost fn` (proof-only, erased at run time) or `lemma`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FnKind {
+    Normal,
+    Ghost,
+    Lemma,
 }
 
 #[derive(Debug, Clone)]
@@ -26,6 +43,7 @@ pub struct Item {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum ItemKind {
     Fn(FnDecl),
     Record(RecordDecl),
@@ -62,6 +80,11 @@ pub struct FnDecl {
     pub ret: Option<TypeExpr>,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
+    /// Termination measure of a (possibly recursive) function: `decreases e`.
+    pub decreases: Option<Expr>,
+    /// `@total` / `@proved` written on the function itself.
+    pub level: Option<Level>,
+    pub kind: FnKind,
     /// `None` for trait method signatures.
     pub body: Option<Expr>,
     /// The body was written as `= expr`.
@@ -311,4 +334,125 @@ pub enum PatKind {
     Range(i64, i64),
     Tuple(Vec<Pattern>),
     Variant { qual: Option<String>, name: String, fields: Vec<PatField>, positional: Vec<Pattern>, rest: bool },
+}
+
+macro_rules! children {
+    ($e:expr, $f:ident) => {{
+        match $e {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Ident(_) | ExprKind::Continue => {}
+            ExprKind::Str(segs) => {
+                for s in segs {
+                    if let StrSeg::Expr(x) = s {
+                        $f(x);
+                    }
+                }
+            }
+            ExprKind::List(xs) | ExprKind::Tuple(xs) => {
+                for x in xs {
+                    $f(x);
+                }
+            }
+            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Loop(x) | ExprKind::Field { recv: x, .. } => $f(x),
+            ExprKind::Binary(_, a, b) | ExprKind::Range { lo: a, hi: b, .. } | ExprKind::Index { recv: a, index: b } => {
+                $f(a);
+                $f(b);
+            }
+            ExprKind::Call { callee, args, .. } => {
+                $f(callee);
+                for Arg { value, .. } in args {
+                    $f(value);
+                }
+            }
+            ExprKind::MethodCall { recv, args, .. } => {
+                $f(recv);
+                for Arg { value, .. } in args {
+                    $f(value);
+                }
+            }
+            ExprKind::With { recv, updates } => {
+                $f(recv);
+                for u in updates {
+                    match u {
+                        Update::Field(_, _, v) => $f(v),
+                        Update::Key(k, v) => {
+                            $f(k);
+                            $f(v);
+                        }
+                    }
+                }
+            }
+            ExprKind::If { cond, then, els } => {
+                $f(cond);
+                $f(then);
+                if let Some(x) = els {
+                    $f(x);
+                }
+            }
+            ExprKind::Match { scrut, arms } => {
+                $f(scrut);
+                for Arm { guard, body, .. } in arms {
+                    if let Some(g) = guard {
+                        $f(g);
+                    }
+                    $f(body);
+                }
+            }
+            ExprKind::Block(stmts) => {
+                for Stmt { kind, .. } in stmts {
+                    match kind {
+                        StmtKind::Let { value, .. } => {
+                            if let Some(v) = value {
+                                $f(v);
+                            }
+                        }
+                        StmtKind::Assign { target, value, .. } => {
+                            $f(target);
+                            $f(value);
+                        }
+                        StmtKind::Expr(x) | StmtKind::Assert(x) => $f(x),
+                    }
+                }
+            }
+            ExprKind::Lambda { body, .. } => $f(body),
+            ExprKind::While { cond, invariants, decreases, body } => {
+                $f(cond);
+                for x in invariants {
+                    $f(x);
+                }
+                if let Some(d) = decreases {
+                    $f(d);
+                }
+                $f(body);
+            }
+            ExprKind::For { iter, body, .. } | ExprKind::Quant { iter, body, .. } => {
+                $f(iter);
+                $f(body);
+            }
+            ExprKind::Break(x) | ExprKind::Return(x) => {
+                if let Some(x) = x {
+                    $f(x);
+                }
+            }
+            ExprKind::Scope { deadline, body, .. } => {
+                if let Some(d) = deadline {
+                    $f(d);
+                }
+                $f(body);
+            }
+        }
+    }};
+}
+
+/// Visit `e` and every expression inside it, parents first.
+pub fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    f(e);
+    let mut go = |x: &Expr| visit(x, f);
+    children!(&e.kind, go);
+}
+
+/// Like [`visit`], with mutable access; `f` runs on a node before its children.
+pub fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
+    f(e);
+    let mut go = |x: &mut Expr| visit_mut(x, f);
+    children!(&mut e.kind, go);
 }

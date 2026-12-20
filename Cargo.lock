@@ -29,3 +29,11 @@ dependencies = [
 [[package]]
 name = "mizan-syntax"
 version = "0.1.0"
+
+[[package]]
+name = "mizan-verify"
+version = "0.1.0"
+dependencies = [
+ "mizan-check",
+ "mizan-syntax",
+]

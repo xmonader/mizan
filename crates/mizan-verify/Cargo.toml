@@ -1,0 +1,12 @@
+[package]
+name = "mizan-verify"
+description = "Static verifier for @total and @proved Mizan code: VC generation and SMT discharge"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mizan-syntax = { path = "../mizan-syntax" }
+mizan-check = { path = "../mizan-check" }

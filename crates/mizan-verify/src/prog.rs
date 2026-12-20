@@ -1,0 +1,298 @@
+//! The program as the verifier sees it: functions with their effective verification level,
+//! datatypes, refinement aliases, SMT sorts and the call graph used for termination.
+use mizan_check::{CheckOutput, Res, Ty};
+use mizan_syntax::ast::*;
+use mizan_syntax::SourceMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+pub struct FnInfo<'a> {
+    pub decl: &'a FnDecl,
+    /// `gcd` for free functions, `Account.deposit` for inherent methods.
+    pub key: String,
+    /// SMT function symbol.
+    pub sym: String,
+    pub level: Option<Level>,
+    pub params: Vec<(String, Ty, bool)>,
+    pub ret: Ty,
+    /// Declared in the user's file (not the prelude).
+    pub user: bool,
+}
+
+pub struct Prog<'a> {
+    pub fns: BTreeMap<String, FnInfo<'a>>,
+    pub records: HashMap<String, &'a RecordDecl>,
+    pub enums: HashMap<String, &'a EnumDecl>,
+    pub aliases: HashMap<String, &'a AliasDecl>,
+    pub variants: HashMap<String, String>,
+    /// Records and enums that have an SMT datatype (non-generic, every field supported).
+    pub dts: BTreeSet<String>,
+    pub info: &'a CheckOutput,
+    pub sm: &'a SourceMap,
+    /// Functions reachable from each function through calls in its body.
+    pub reach: HashMap<String, HashSet<String>>,
+}
+
+pub fn te_to_ty(te: &TypeExpr, subst: &[(String, Ty)], self_ty: Option<&Ty>) -> Ty {
+    match &te.kind {
+        TypeKind::Tuple(v) if v.is_empty() => Ty::Unit,
+        TypeKind::Tuple(v) => Ty::Tuple(v.iter().map(|t| te_to_ty(t, subst, self_ty)).collect()),
+        TypeKind::Fn(ps, r) => Ty::func(ps.iter().map(|t| te_to_ty(t, subst, self_ty)).collect(), te_to_ty(r, subst, self_ty)),
+        TypeKind::Named(n, args) => {
+            if let Some((_, t)) = subst.iter().find(|(k, _)| k == n) {
+                return t.clone();
+            }
+            let a: Vec<Ty> = args.iter().map(|t| te_to_ty(t, subst, self_ty)).collect();
+            match (n.as_str(), a.len()) {
+                ("Int", 0) => Ty::Int,
+                ("Bool", 0) => Ty::Bool,
+                ("String", 0) => Ty::Str,
+                ("Float64", 0) => Ty::Float,
+                ("Unit", 0) => Ty::Unit,
+                ("Self", 0) => self_ty.cloned().unwrap_or(Ty::Error),
+                ("List", 1) => Ty::list(a[0].clone()),
+                ("Option", 1) => Ty::option(a[0].clone()),
+                ("Result", 2) => Ty::result(a[0].clone(), a[1].clone()),
+                ("Map", 2) => Ty::Map(Box::new(a[0].clone()), Box::new(a[1].clone())),
+                _ => Ty::Named(n.clone(), a),
+            }
+        }
+    }
+}
+
+pub fn type_name(t: &Ty) -> String {
+    match t {
+        Ty::Named(n, _) => n.clone(),
+        Ty::Int => "Int".into(),
+        Ty::Bool => "Bool".into(),
+        Ty::Str => "String".into(),
+        Ty::Float => "Float64".into(),
+        t => t.to_string(),
+    }
+}
+
+/// `|name|`, the quoted SMT symbol for a user-level name.
+pub fn q(s: &str) -> String {
+    format!("|{s}|")
+}
+
+impl<'a> Prog<'a> {
+    pub fn new(mods: &'a [Module], info: &'a CheckOutput, sm: &'a SourceMap) -> Self {
+        let mut p = Prog {
+            fns: BTreeMap::new(),
+            records: HashMap::new(),
+            enums: HashMap::new(),
+            aliases: HashMap::new(),
+            variants: HashMap::new(),
+            dts: BTreeSet::new(),
+            info,
+            sm,
+            reach: HashMap::new(),
+        };
+        for m in mods {
+            for it in &m.items {
+                match &it.kind {
+                    ItemKind::Record(r) => {
+                        p.records.insert(r.name.clone(), r);
+                    }
+                    ItemKind::Enum(e) => {
+                        for v in &e.variants {
+                            p.variants.insert(v.name.clone(), e.name.clone());
+                        }
+                        p.enums.insert(e.name.clone(), e);
+                    }
+                    ItemKind::Alias(a) => {
+                        p.aliases.insert(a.name.clone(), a);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (mi, m) in mods.iter().enumerate() {
+            for it in &m.items {
+                match &it.kind {
+                    ItemKind::Fn(f) => {
+                        let level = if f.kind != FnKind::Normal { Some(Level::Proved) } else { f.level.max(m.level) };
+                        p.add_fn(f, f.name.clone(), None, level, mi > 0);
+                    }
+                    ItemKind::Impl(im) if im.trait_name.is_none() => {
+                        let target = te_to_ty(&im.target, &[], None);
+                        for f in &im.methods {
+                            let key = format!("{}.{}", type_name(&target), f.name);
+                            p.add_fn(f, key, Some(&target), f.level.max(m.level), mi > 0);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        p.compute_dts();
+        p.compute_reach();
+        p
+    }
+
+    fn add_fn(&mut self, f: &'a FnDecl, key: String, self_ty: Option<&Ty>, level: Option<Level>, user: bool) {
+        let params = f
+            .params
+            .iter()
+            .map(|pr| {
+                let t = match &pr.ty {
+                    Some(te) => te_to_ty(te, &[], self_ty),
+                    None => self_ty.cloned().unwrap_or(Ty::Error),
+                };
+                (pr.name.clone(), t, pr.inout)
+            })
+            .collect();
+        let ret = f.ret.as_ref().map(|t| te_to_ty(t, &[], self_ty)).unwrap_or(Ty::Unit);
+        let sym = q(&format!("f.{key}"));
+        self.fns.insert(key.clone(), FnInfo { decl: f, key, sym, level, params, ret, user });
+    }
+
+    fn compute_dts(&mut self) {
+        let mut set: BTreeSet<String> = self.records.iter().filter(|(_, r)| r.generics.is_empty()).map(|(n, _)| n.clone()).collect();
+        set.extend(self.enums.iter().filter(|(_, e)| e.generics.is_empty() && !e.variants.is_empty()).map(|(n, _)| n.clone()));
+        loop {
+            self.dts = set.clone();
+            let bad: Vec<String> = set
+                .iter()
+                .filter(|n| {
+                    let fields: Vec<&Field> = match (self.records.get(*n), self.enums.get(*n)) {
+                        (Some(r), _) => r.fields.iter().collect(),
+                        (_, Some(e)) => e.variants.iter().flat_map(|v| v.fields.iter()).collect(),
+                        _ => vec![],
+                    };
+                    fields.iter().any(|f| self.sort(&te_to_ty(&f.ty, &[], None)).is_err())
+                })
+                .cloned()
+                .collect();
+            if bad.is_empty() {
+                break;
+            }
+            for b in bad {
+                set.remove(&b);
+            }
+        }
+    }
+
+    pub fn callee_key(res: &Res) -> Option<String> {
+        match res {
+            Res::Fn { name, .. } => Some(name.clone()),
+            Res::Method { self_ty, trait_name: None, name, .. } => Some(format!("{}.{}", type_name(self_ty), name)),
+            _ => None,
+        }
+    }
+
+    /// Keys of user functions called anywhere inside `e`.
+    pub fn calls_in(&self, e: &Expr, out: &mut Vec<(String, mizan_syntax::Span)>) {
+        visit(e, &mut |x| {
+            if matches!(x.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+                if let Some(k) = self.info.ann.res.get(&x.id).and_then(Self::callee_key) {
+                    if self.fns.contains_key(&k) {
+                        out.push((k, x.span));
+                    }
+                }
+            }
+        });
+    }
+
+    fn compute_reach(&mut self) {
+        let mut edges: HashMap<String, HashSet<String>> = HashMap::new();
+        for (k, f) in &self.fns {
+            let mut v = Vec::new();
+            if let Some(b) = &f.decl.body {
+                self.calls_in(b, &mut v);
+            }
+            edges.insert(k.clone(), v.into_iter().map(|(c, _)| c).collect());
+        }
+        for k in self.fns.keys() {
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut stack: Vec<String> = edges[k].iter().cloned().collect();
+            while let Some(c) = stack.pop() {
+                if seen.insert(c.clone()) {
+                    stack.extend(edges.get(&c).into_iter().flatten().cloned());
+                }
+            }
+            self.reach.insert(k.clone(), seen);
+        }
+    }
+
+    /// Whether `a` and `b` are in one recursion group (for `a == b`: `a` is recursive).
+    pub fn same_group(&self, a: &str, b: &str) -> bool {
+        let r = |x: &str, y: &str| self.reach.get(x).is_some_and(|s| s.contains(y));
+        if a == b {
+            r(a, a)
+        } else {
+            r(a, b) && r(b, a)
+        }
+    }
+
+    /// Expand plain (non-refining) aliases.
+    pub fn norm(&self, t: &Ty) -> Ty {
+        if let Ty::Named(n, args) = t {
+            if let Some(a) = self.aliases.get(n) {
+                if let AliasKind::Plain(te) = &a.kind {
+                    let subst: Vec<(String, Ty)> = a.generics.iter().map(|g| g.name.clone()).zip(args.iter().cloned()).collect();
+                    return self.norm(&te_to_ty(te, &subst, None));
+                }
+            }
+        }
+        t.clone()
+    }
+
+    /// For a refinement alias: (alias, base type, lo, hi, predicate).
+    #[allow(clippy::type_complexity)]
+    pub fn refinement(&self, t: &Ty) -> Option<(&'a AliasDecl, Ty, Option<i64>, Option<i64>, Option<&'a Expr>)> {
+        let Ty::Named(n, args) = self.norm(t) else { return None };
+        let a = *self.aliases.get(&n)?;
+        let AliasKind::Refined { base, lo, hi, pred } = &a.kind else { return None };
+        let subst: Vec<(String, Ty)> = a.generics.iter().map(|g| g.name.clone()).zip(args.iter().cloned()).collect();
+        Some((a, te_to_ty(base, &subst, None), *lo, *hi, pred.as_ref()))
+    }
+
+    /// The type with every refinement removed.
+    pub fn root(&self, t: &Ty) -> Ty {
+        match self.refinement(t) {
+            Some((_, b, ..)) => self.root(&b),
+            None => self.norm(t),
+        }
+    }
+
+    /// SMT sort of a type, or a description of why values of the type are unsupported.
+    pub fn sort(&self, t: &Ty) -> Result<String, String> {
+        let t = self.root(t);
+        Ok(match &t {
+            Ty::Int => "Int".into(),
+            Ty::Bool => "Bool".into(),
+            Ty::Unit | Ty::Never => "Unit".into(),
+            Ty::List(e) => format!("(Seq {})", self.sort(e)?),
+            Ty::Option(e) => format!("(Option {})", self.sort(e)?),
+            Ty::Result(a, b) => format!("(Result {} {})", self.sort(a)?, self.sort(b)?),
+            Ty::Named(n, args) if args.is_empty() && self.dts.contains(n) => q(n),
+            Ty::Named(n, _) if self.aliases.get(n).is_some_and(|a| matches!(a.kind, AliasKind::Distinct(_))) => {
+                return Err(format!("distinct type `{n}`"))
+            }
+            Ty::Named(n, a) if !a.is_empty() => return Err(format!("generic type `{t}` (`{n}` with type arguments)")),
+            Ty::Named(n, _) if self.records.contains_key(n) || self.enums.contains_key(n) => {
+                return Err(format!("type `{n}` (it has a field of an unsupported type)"))
+            }
+            Ty::Str => return Err("String values".into()),
+            Ty::Float => return Err("Float64 values".into()),
+            Ty::Map(..) => return Err("Map values".into()),
+            Ty::Tuple(_) => return Err("tuples".into()),
+            Ty::Fn(..) => return Err("function values".into()),
+            Ty::Param(p) => return Err(format!("generic type parameter `{p}`")),
+            other => return Err(format!("values of type `{other}`")),
+        })
+    }
+
+    /// Calls to this function can be written as an SMT function application.
+    pub fn appable(&self, f: &FnInfo) -> bool {
+        f.decl.kind != FnKind::Lemma
+            && f.decl.generics.is_empty()
+            && f.params.iter().all(|(_, t, io)| !io && self.sort(t).is_ok())
+            && self.sort(&f.ret).is_ok()
+    }
+
+    pub fn snippet(&self, sp: mizan_syntax::Span) -> String {
+        self.sm.snippet(sp).split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
