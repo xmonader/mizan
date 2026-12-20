@@ -424,6 +424,14 @@ impl<'p> Vis<'p> {
                 }
                 ExprKind::Match { arms, .. } => pats.extend(arms.iter().map(|a| a.pat.clone())),
                 ExprKind::For { pat, .. } => pats.push(pat.clone()),
+                ExprKind::Channel { elem, .. } => tys.push(elem.clone()),
+                ExprKind::Select { arms } => {
+                    for a in arms {
+                        if let SelectKind::Recv { pat, .. } = &a.kind {
+                            pats.push(pat.clone());
+                        }
+                    }
+                }
                 _ => {}
             }
         });

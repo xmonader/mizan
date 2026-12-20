@@ -1,0 +1,17 @@
+// A bounded channel refuses a value when full: `try_send` returns `Err(Full(...))`.
+// expect-output: Ok(())
+// expect-output: full at capacity 1
+// expect-output: Some(1)
+// expect-output: Ok(())
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[Int](capacity: 1)
+  sys.out.print_line("${tx.try_send(1)}")?
+  match tx.try_send(2) {
+    Ok(_) => sys.out.print_line("sent")?
+    Err(f) => sys.out.print_line("full at capacity ${f.capacity}")?
+  }
+  sys.out.print_line("${rx.recv()}")?
+  sys.out.print_line("${tx.try_send(3)}")
+}

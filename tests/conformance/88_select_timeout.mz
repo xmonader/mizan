@@ -1,0 +1,18 @@
+// The `after` arm fires when no channel delivers in time.
+// expect-output: timed out
+// expect-output: 7
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[Int](capacity: 1)
+  let first = select {
+    x from rx => "got ${x}"
+    after 20.millis => "timed out"
+  }
+  sys.out.print_line(first)?
+  tx.send(7)
+  select {
+    x from rx => sys.out.print_line("${x}")
+    after 1.seconds => sys.out.print_line("late")
+  }
+}

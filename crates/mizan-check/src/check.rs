@@ -43,10 +43,10 @@ struct ImplInfo<'a> {
 
 const BUILTIN_TYPES: &[&str] = &[
     "Int", "Float64", "Bool", "String", "Unit", "Duration", "Range", "List", "Map", "Option", "Result", "Task",
-    "System", "Out", "Fs", "FsRead", "Args", "Scope",
+    "System", "Out", "Fs", "FsRead", "Args", "Scope", "Sender", "Receiver",
 ];
 const OPAQUE: &[&str] = &["System", "Out", "Fs", "FsRead", "Args", "Scope"];
-const CAPS: &[&str] = &["System", "Out", "Fs", "FsRead", "Scope"];
+const CAPS: &[&str] = &["System", "Out", "Fs", "FsRead", "Scope", "Sender", "Receiver"];
 const RESERVED_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
 struct Local {
@@ -550,6 +550,9 @@ impl<'a> Ck<'a> {
                     "List" => return one(self, Ty::List),
                     "Option" => return one(self, Ty::Option),
                     "Task" => return one(self, Ty::Task),
+                    "Sender" | "Receiver" => {
+                        return if want(self, 1) { Ty::Named(n.clone(), vec![a[0].clone()]) } else { Ty::Error };
+                    }
                     "Map" => return if want(self, 2) { Ty::Map(Box::new(a[0].clone()), Box::new(a[1].clone())) } else { Ty::Error },
                     "Result" => {
                         return if want(self, 2) { Ty::Result(Box::new(a[0].clone()), Box::new(a[1].clone())) } else { Ty::Error }
@@ -1539,6 +1542,57 @@ impl<'a> Ck<'a> {
                     self.err("M0603", e.span, format!("a scope handle or task cannot escape its scope (the scope returns `{z}`)"));
                 } else if z.any(&|t| matches!(t, Ty::Named(n, _) if self.is_actor(n))) {
                     self.err("M0603", e.span, format!("an actor cannot outlive the scope that started it (the scope returns `{z}`)"));
+                }
+                r
+            }
+            ExprKind::Channel { elem, capacity } => {
+                if self.cx.in_contract {
+                    self.err("M0501", e.span, "contracts cannot create channels");
+                }
+                let gn: Vec<String> = self.cx.generics.iter().map(|(n, _)| n.clone()).collect();
+                let st = self.cx.self_ty.clone();
+                let t = self.resolve_te(elem, &gn, st.as_ref());
+                self.check(capacity, Some(&Ty::Int));
+                if let ExprKind::Int(n) = capacity.kind {
+                    if n < 1 {
+                        self.err("M0605", capacity.span, format!("channel capacity must be at least 1, got {n}: channels are bounded and there is no unbuffered or unbounded variant"));
+                    }
+                }
+                if t.any(&|x| matches!(x, Ty::Task(_)) || matches!(x, Ty::Named(n, _) if n == "Scope")) {
+                    self.err("M0603", elem.span, format!("a scope handle or task cannot be sent over a channel (element type `{t}`)"));
+                }
+                Ty::Tuple(vec![Ty::Named("Sender".into(), vec![t.clone()]), Ty::Named("Receiver".into(), vec![t])])
+            }
+            ExprKind::Select { arms } => {
+                if self.cx.in_contract {
+                    self.err("M0501", e.span, "contracts cannot wait on channels");
+                }
+                let r = match exp {
+                    Some(t) => t.clone(),
+                    None => self.fresh(),
+                };
+                let (mut afters, mut closed) = (0, 0);
+                for a in arms {
+                    let mark = self.cx.locals.len();
+                    match &a.kind {
+                        SelectKind::Recv { pat, chan } => {
+                            let t = self.fresh();
+                            self.check(chan, Some(&Ty::Named("Receiver".into(), vec![t.clone()])));
+                            self.bind_irrefutable(pat, &t, false);
+                        }
+                        SelectKind::After(d) => {
+                            afters += 1;
+                            self.check(d, Some(&Ty::Duration));
+                        }
+                        SelectKind::Closed => closed += 1,
+                    }
+                    self.check(&a.body, Some(&r));
+                    self.cx.locals.truncate(mark);
+                }
+                if afters + closed == 0 {
+                    self.err("M0604", e.span, "this `select` could wait forever: add an `after <duration> => ...` arm or a `closed => ...` arm (taken when every channel is closed and drained)");
+                } else if afters > 1 || closed > 1 {
+                    self.err("M0604", e.span, "a `select` has at most one `after` arm and one `closed` arm");
                 }
                 r
             }
@@ -2666,6 +2720,10 @@ impl<'a> Ck<'a> {
             (Range, "contains") => (vec![Int], Bool),
             (Range, "to_list") => (vec![], Ty::list(Int)),
             (Task(t), "join") => (vec![], (**t).clone()),
+            (Named(n, a), "send") if n == "Sender" => (vec![a.first().cloned().unwrap_or(Ty::Error)], Unit),
+            (Named(n, a), "try_send") if n == "Sender" => (vec![a.first().cloned().unwrap_or(Ty::Error)], Ty::result(Unit, named("Full"))),
+            (Named(n, _), "close") if n == "Sender" => (vec![], Unit),
+            (Named(n, a), "recv") if n == "Receiver" => (vec![], Ty::option(a.first().cloned().unwrap_or(Ty::Error))),
             (Named(n, _), "print_line" | "print") if n == "Out" => (vec![Str], Ty::result(Unit, named("IoError"))),
             (Named(n, _), "read_only") if n == "Fs" => (vec![], named("FsRead")),
             (Named(n, _), "read_text") if n == "FsRead" => (vec![named("Path")], Ty::result(Str, named("IoError"))),

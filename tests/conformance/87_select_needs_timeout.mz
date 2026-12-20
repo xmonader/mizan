@@ -1,0 +1,11 @@
+// A `select` without an `after` or `closed` arm could wait forever.
+// expect-error: M0604
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[Int](capacity: 1)
+  tx.send(1)
+  select {
+    x from rx => sys.out.print_line("${x}")
+  }
+}

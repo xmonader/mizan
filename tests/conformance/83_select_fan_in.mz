@@ -1,0 +1,34 @@
+// Fan-in: one loop receives from two producers with `select` until both channels are closed.
+// expect-output: ["a1", "b1", "a2", "b2", "a3"]
+// expect-output: 5 messages
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (atx, arx) = channel[String](capacity: 1)
+  let (btx, brx) = channel[String](capacity: 1)
+  scope(deadline: 5.seconds) { s =>
+    let _ = s.spawn(fn() {
+      for i in 1..=3 {
+        atx.send("a${i}")
+      }
+      atx.close()
+    })
+    let _ = s.spawn(fn() {
+      for i in 1..=2 {
+        btx.send("b${i}")
+      }
+      btx.close()
+    })
+    var got: List[String] = []
+    var open = true
+    while open {
+      select {
+        x from arx => got.push(x)
+        y from brx => got.push(y)
+        closed => { open = false }
+      }
+    }
+    sys.out.print_line("${got}")?
+    sys.out.print_line("${got.len()} messages")
+  }
+}

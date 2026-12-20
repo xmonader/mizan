@@ -940,6 +940,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             ExprKind::Loop(_) => self.unsup_hint(e.span, "`loop` is", "use `while` with `invariant` and `decreases`"),
             ExprKind::Break(_) | ExprKind::Continue => self.unsup(e.span, "`break` and `continue` are"),
             ExprKind::Scope { .. } => self.unsup(e.span, "scopes and tasks are"),
+            ExprKind::Channel { .. } | ExprKind::Select { .. } => self.unsup(e.span, "channels and `select` are"),
             ExprKind::Tuple(_) => self.unsup(e.span, "tuples are"),
         }
     }

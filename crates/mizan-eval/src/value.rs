@@ -31,7 +31,9 @@ pub enum Value<'a> {
     Cap(Cap),
     Args(Rc<Vec<String>>),
     Scope(Rc<RefCell<ScopeState<'a>>>),
-    Task(Rc<Value<'a>>),
+    Task(Rc<RefCell<TaskSlot<'a>>>),
+    Sender(Rc<SenderTok<'a>>),
+    Receiver(Rc<RefCell<Chan<'a>>>),
     Actor(Rc<RefCell<ActorInst<'a>>>),
     ActorInit(Rc<str>),
 }
@@ -65,11 +67,50 @@ pub enum Cap {
     FsRead,
 }
 
+/// The outcome of a spawned task, filled in when it finishes.
+pub struct TaskSlot<'a> {
+    pub id: usize,
+    pub result: Option<Result<Value<'a>, crate::interp::Panic>>,
+}
+
+/// A bounded channel. Its buffer holds values; `closed` is set by `close()` or when the last
+/// sender is dropped.
+pub struct Chan<'a> {
+    pub id: u64,
+    pub cap: usize,
+    pub buf: VecDeque<Value<'a>>,
+    pub closed: bool,
+    pub origin: String,
+}
+
+/// The sending side. Copies of a `Sender` value share one token; dropping the last copy closes
+/// the channel.
+pub struct SenderTok<'a> {
+    pub chan: Rc<RefCell<Chan<'a>>>,
+    pub sched: std::sync::Arc<crate::sched::Sched>,
+}
+
+impl Drop for SenderTok<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut c) = self.chan.try_borrow_mut() {
+            c.closed = true;
+            let id = c.id;
+            drop(c);
+            self.sched.wake(id);
+        }
+    }
+}
+
+/// A task of a scope: its id, its outcome and its thread.
+pub type TaskEntry<'a> = (usize, Rc<RefCell<TaskSlot<'a>>>, std::thread::JoinHandle<()>);
+
 pub struct ScopeState<'a> {
     pub deadline: Option<Duration>,
     pub start: Instant,
     pub closed: bool,
     pub actors: Vec<Rc<RefCell<ActorInst<'a>>>>,
+    /// Tasks spawned in this scope, in spawn order, with their threads.
+    pub tasks: Vec<TaskEntry<'a>>,
 }
 
 pub struct Msg<'a> {
@@ -185,7 +226,7 @@ pub fn values_eq<'a>(a: &Value<'a>, b: &Value<'a>) -> bool {
                 && x.enum_name == y.enum_name
                 && x.fields.iter().zip(y.fields.iter()).all(|(p, q)| values_eq(&p.1, &q.1))
         }
-        (Value::Func(_), _) | (Value::Scope(_), _) | (Value::Actor(_), _) | (Value::Task(_), _) => false,
+        (Value::Func(_), _) | (Value::Scope(_), _) | (Value::Actor(_), _) | (Value::Task(_), _) | (Value::Sender(_), _) | (Value::Receiver(_), _) => false,
         _ => cmp_values(a, b) == Ordering::Equal && rank(a) == rank(b),
     }
 }
@@ -258,6 +299,8 @@ pub fn show(v: &Value, top: bool) -> String {
         Value::Args(a) => format!("Args({})", a.iter().map(|s| quote(s)).collect::<Vec<_>>().join(", ")),
         Value::Scope(_) => "<scope>".into(),
         Value::Task(_) => "<task>".into(),
+        Value::Sender(t) => format!("<sender of channel #{}>", t.chan.borrow().id),
+        Value::Receiver(c) => format!("<receiver of channel #{}>", c.borrow().id),
         Value::Actor(a) => format!("<actor {}>", a.borrow().name),
         Value::ActorInit(n) => format!("<new {n}>"),
     }

@@ -1,0 +1,15 @@
+// Every task is blocked: the program stops with a deadlock report naming each task.
+// expect-panic: deadlock: every task is blocked
+// expect-stderr: main waits to join task #1
+// expect-stderr: task #1 (spawned at 85_deadlock_detected.mz:10:13) waits to receive from channel #1
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[Int](capacity: 1)
+  let n = scope(deadline: 5.seconds) { s =>
+    let t = s.spawn(fn() => rx.recv())
+    t.join()
+  }
+  tx.close()
+  sys.out.print_line("${n}")
+}

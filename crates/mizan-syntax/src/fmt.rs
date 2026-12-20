@@ -119,6 +119,7 @@ enum M<'a> {
     AField(&'a ActorField),
     Arm(&'a Arm),
     Contract(&'static str, &'a Expr),
+    SelArm(&'a SelectArm),
 }
 
 struct Fmt<'s> {
@@ -170,6 +171,7 @@ fn prec(e: &Expr) -> u8 {
         | ExprKind::Scope { .. }
         | ExprKind::Quant { .. }
         | ExprKind::Block(_)
+        | ExprKind::Select { .. }
         | ExprKind::Return(Some(_))
         | ExprKind::Break(Some(_)) => 0,
         ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Try(_) | ExprKind::With { .. } => 10,
@@ -328,6 +330,23 @@ impl Fmt<'_> {
                     let gs = self.expr(g, col + head.len() + 4, 0);
                     head += &format!(" if {gs}");
                 }
+                head += " => ";
+                let body = match &a.body.kind {
+                    ExprKind::Block(_) => self.block_of(&a.body, col + head.len(), true),
+                    _ => self.expr(&a.body, col + head.len(), 0),
+                };
+                head + &body
+            }
+            M::SelArm(a) => {
+                let mut head = match &a.kind {
+                    SelectKind::Recv { pat, chan } => {
+                        let p = self.pat(pat);
+                        let c = self.expr(chan, col + p.len() + 6, 0);
+                        format!("{p} from {c}")
+                    }
+                    SelectKind::After(d) => format!("after {}", self.expr(d, col + 6, 0)),
+                    SelectKind::Closed => "closed".into(),
+                };
                 head += " => ";
                 let body = match &a.body.kind {
                     ExprKind::Block(_) => self.block_of(&a.body, col + head.len(), true),
@@ -751,6 +770,22 @@ impl Fmt<'_> {
         if self.flat || self.fits(col, &flat) || items.is_empty() {
             return flat;
         }
+        // A trailing lambda with a block body hugs the call: `s.spawn(fn() {` ... `})`.
+        if let Some((lbl, last, _)) = items.last() {
+            let n = items.len() - 1;
+            if matches!(&last.kind, ExprKind::Lambda { body, .. } if matches!(body.kind, ExprKind::Block(_))) && !flat_items[..n].iter().any(|x| x.contains('\n')) {
+                let mut head = format!("{prefix}{open}{}", flat_items[..n].join(", "));
+                if n > 0 {
+                    head += ", ";
+                }
+                head += lbl;
+                let l = self.expr(last, col + head.chars().count(), 0);
+                let hug = format!("{head}{l}{close}");
+                if col + width(hug.split('\n').next().unwrap_or("")) <= WIDTH {
+                    return hug;
+                }
+            }
+        }
         self.ind += 2;
         let mut s = format!("{prefix}{open}\n");
         for (lbl, x, _) in items {
@@ -995,6 +1030,12 @@ impl Fmt<'_> {
                 self.ind -= 2;
                 format!("scope({d}) {{ {} =>{t}\n{inner}{}}}", param.0, self.pad())
             }
+            ExprKind::Select { arms } => self.select(e, arms),
+            ExprKind::Channel { elem, capacity } => {
+                let h = format!("channel[{}](capacity: ", self.ty(elem));
+                let c = self.expr(capacity, col + h.len(), 0);
+                format!("{h}{c})")
+            }
             ExprKind::Quant { forall, var, iter, body } => {
                 let h = format!("{} {} in ", if *forall { "forall" } else { "exists" }, var.0);
                 let it = self.expr(iter, col + h.len(), 0);
@@ -1002,6 +1043,14 @@ impl Fmt<'_> {
                 format!("{h}{it} {b}")
             }
         }
+    }
+
+    fn select(&mut self, e: &Expr, arms: &[SelectArm]) -> String {
+        if self.flat {
+            return "\n".into();
+        }
+        let ms = arms.iter().map(|a| (a.span.start as usize, a.span.end as usize, M::SelArm(a), Blank::Preserve)).collect();
+        self.braced_after("select".into(), ms, e.span.end as usize, Some(e.span.start as usize + 6))
     }
 
     fn update(&mut self, u: &Update, col: usize) -> String {

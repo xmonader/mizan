@@ -1,0 +1,7 @@
+// Channels are bounded: capacity must be at least 1.
+// expect-error: M0605
+module main
+
+fn main() -> Unit {
+  let (tx, rx) = channel[Int](capacity: 0)
+}

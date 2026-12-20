@@ -1,0 +1,42 @@
+// A producer and a consumer over a channel of capacity 2: the producer runs ahead by at most
+// two values, then waits for the consumer (backpressure). The schedule is deterministic.
+// expect-output: sent 1
+// expect-output: sent 2
+// expect-output: got 1
+// expect-output: got 2
+// expect-output: sent 3
+// expect-output: sent 4
+// expect-output: got 3
+// expect-output: got 4
+// expect-output: sent 5
+// expect-output: got 5
+// expect-output: total = 15
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[Int](capacity: 2)
+  scope(deadline: 5.seconds) { s =>
+    let _ = s.spawn(fn() {
+      for i in 1..=5 {
+        tx.send(i)
+        let _ = sys.out.print_line("sent ${i}")
+      }
+      tx.close()
+    })
+    let consumer = s.spawn(fn() {
+      var total = 0
+      var open = true
+      while open {
+        match rx.recv() {
+          Some(v) => {
+            total += v
+            let _ = sys.out.print_line("got ${v}")
+          }
+          None => { open = false }
+        }
+      }
+      total
+    })
+    sys.out.print_line("total = ${consumer.join()}")
+  }
+}

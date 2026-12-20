@@ -1,0 +1,12 @@
+// Dropping the last copy of a sender closes its channel.
+// expect-output: Some(1) None
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let rx = {
+    let (tx, rx) = channel[Int](capacity: 2)
+    tx.send(1)
+    rx
+  }
+  sys.out.print_line("${rx.recv()} ${rx.recv()}")
+}

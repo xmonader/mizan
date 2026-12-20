@@ -49,13 +49,10 @@ pub fn main(sys: System) -> Result[Unit, AppError] {
   let fs = sys.fs.read_only() // hand out only what is needed
 
   let per_file = (scope(deadline: none) { s =>
-    s.map(
-      opts.files,
-      fn(p) {
-        let text = fs.read_text(p).map_err(fn(e) => Read(path: p, cause: e))?
-        Ok(count(text))
-      },
-    )
+    s.map(opts.files, fn(p) {
+      let text = fs.read_text(p).map_err(fn(e) => Read(path: p, cause: e))?
+      Ok(count(text))
+    })
   })?
 
   let totals = per_file.fold(Map.empty(), merge)

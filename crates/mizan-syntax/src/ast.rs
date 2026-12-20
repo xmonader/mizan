@@ -295,6 +295,27 @@ pub enum ExprKind {
     Scope { deadline: Option<Box<Expr>>, param: (String, Span), body: Box<Expr> },
     /// `forall x in iter { pred }` / `exists ...`.
     Quant { forall: bool, var: (String, Span), iter: Box<Expr>, body: Box<Expr> },
+    /// `channel[T](capacity: n)`: a bounded channel, as a `(Sender[T], Receiver[T])` pair.
+    Channel { elem: TypeExpr, capacity: Box<Expr> },
+    /// `select { x from rx => ..., after d => ..., closed => ... }`.
+    Select { arms: Vec<SelectArm> },
+}
+
+#[derive(Debug, Clone)]
+pub struct SelectArm {
+    pub kind: SelectKind,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum SelectKind {
+    /// `pat from rx`: fires when `rx` has a value.
+    Recv { pat: Pattern, chan: Expr },
+    /// `after d`: fires when no other arm could fire for `d`.
+    After(Expr),
+    /// `closed`: fires when every channel of the `select` is closed and drained.
+    Closed,
 }
 
 #[derive(Debug, Clone)]
@@ -440,6 +461,17 @@ macro_rules! children {
                     $f(d);
                 }
                 $f(body);
+            }
+            ExprKind::Channel { capacity, .. } => $f(capacity),
+            ExprKind::Select { arms } => {
+                for SelectArm { kind, body, .. } in arms {
+                    match kind {
+                        SelectKind::Recv { chan, .. } => $f(chan),
+                        SelectKind::After(d) => $f(d),
+                        SelectKind::Closed => {}
+                    }
+                    $f(body);
+                }
             }
         }
     }};

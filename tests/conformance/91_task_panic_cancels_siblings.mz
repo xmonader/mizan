@@ -1,0 +1,18 @@
+// A failing task fails its scope; a sibling blocked on a channel is cancelled, not deadlocked.
+// expect-panic: integer overflow
+// expect-stderr: 91_task_panic_cancels_siblings.mz:12:
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[Int](capacity: 1)
+  (scope(deadline: 5.seconds) { s =>
+    let waiter = s.spawn(fn() => rx.recv())
+    let big = s.spawn(fn() {
+      let x = 9223372036854775807
+      x + 1
+    })
+    sys.out.print_line("${waiter.join()} ${big.join()}")
+  })?
+  tx.close()
+  Ok(())
+}

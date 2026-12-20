@@ -1,0 +1,14 @@
+// A closed channel still delivers what it holds, then `recv` returns None; sending panics.
+// expect-output: Some(1) Some(2) None None
+// expect-panic: send on closed channel #1
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[Int](capacity: 4)
+  tx.send(1)
+  tx.send(2)
+  tx.close()
+  sys.out.print_line("${rx.recv()} ${rx.recv()} ${rx.recv()} ${rx.recv()}")?
+  tx.send(3)
+  Ok(())
+}

@@ -8,6 +8,7 @@
 #![allow(clippy::mutable_key_type)]
 
 pub mod interp;
+pub mod sched;
 pub mod value;
 
 pub use interp::{Interp, LawOutcome, LawReport, Panic, TestReport};

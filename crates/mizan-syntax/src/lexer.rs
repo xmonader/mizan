@@ -14,7 +14,7 @@ pub enum Tok {
     Module, Import, Pub, Fn, Let, Var, If, Else, Match, While, For, In, Loop, Break, Continue,
     Return, Record, Enum, Type, Trait, Impl, Law, Requires, Ensures, Invariant, Decreases, Test,
     Actor, On, Scope, With, And, Or, Not, True, False, Inout, Assert, Forall, Exists, Distinct,
-    Range, Where,
+    Range, Where, Select,
     // punctuation
     LParen, RParen, LBracket, RBracket, LBrace, RBrace, Comma, Colon, Dot, DotDot, DotDotEq,
     DotDotLt, Arrow, FatArrow, Eq, EqEq, NotEq, Lt, Le, Gt, Ge, Plus, Minus, Star, Slash, Percent,
@@ -46,7 +46,7 @@ pub const KEYWORDS: &[(&str, Tok)] = &[
     ("with", Tok::With), ("and", Tok::And), ("or", Tok::Or), ("not", Tok::Not),
     ("true", Tok::True), ("false", Tok::False), ("inout", Tok::Inout), ("assert", Tok::Assert),
     ("forall", Tok::Forall), ("exists", Tok::Exists), ("distinct", Tok::Distinct),
-    ("range", Tok::Range), ("where", Tok::Where),
+    ("range", Tok::Range), ("where", Tok::Where), ("select", Tok::Select),
 ];
 
 /// Printable form of a token for error messages.

@@ -10,6 +10,33 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use crate::sched::{Sched, Wait, CANCELLED, TASK_KEY};
+use std::sync::Arc;
+
+/// Lets values move to the thread of a task. Sound because only the thread holding the
+/// scheduler's baton touches interpreter values (see `sched`).
+struct AssertSend<T>(T);
+// SAFETY: see the type's documentation and the module documentation of `sched`.
+unsafe impl<T> Send for AssertSend<T> {}
+impl<T> AssertSend<T> {
+    fn into_inner(self) -> T {
+        self.0
+    }
+}
+
+/// An output sink shared by the tasks of a program, so their lines interleave in order.
+struct SharedOut(Rc<RefCell<Box<dyn Write>>>);
+
+impl Write for SharedOut {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.borrow_mut().flush()
+    }
+}
+
+const TASK_STACK: usize = 256 << 20;
 
 const MAX_DEPTH: usize = 10_000;
 
@@ -86,6 +113,12 @@ pub struct Interp<'a> {
     in_old: bool,
     out: Box<dyn Write>,
     args: Vec<String>,
+    sched: Arc<Sched>,
+    /// This interpreter's task (0 is `main`).
+    me: usize,
+    shared_out: Option<Rc<RefCell<Box<dyn Write>>>>,
+    /// Rotating first arm of each `select`, for fairness.
+    select_turn: HashMap<NodeId, usize>,
 }
 
 fn type_key(t: &Ty) -> Option<String> {
@@ -252,6 +285,10 @@ impl<'a> Interp<'a> {
             in_old: false,
             out,
             args,
+            sched: Sched::new(),
+            me: 0,
+            shared_out: None,
+            select_turn: HashMap::new(),
         };
         for m in modules {
             for item in &m.items {
@@ -984,6 +1021,8 @@ impl<'a> Interp<'a> {
                 Err(Ctrl::Return(v))
             }
             ExprKind::Scope { deadline, param, body } => self.scope(deadline.as_deref(), &param.0, body, e.span),
+            ExprKind::Channel { capacity, .. } => self.make_channel(capacity, e.span),
+            ExprKind::Select { arms } => self.select(e, arms),
             ExprKind::Quant { forall, var, iter, body } => {
                 let it = self.eval(iter)?;
                 let items: Vec<Value<'a>> = match &it {
@@ -1412,7 +1451,27 @@ impl<'a> Interp<'a> {
             (Value::Range(a, b), "len") => Value::Int(b - a),
             (Value::Range(a, b), "contains") => Value::Bool(*a <= int(&a0) && int(&a0) < *b),
             (Value::Range(a, b), "to_list") => Value::List(Rc::new((*a..*b).map(Value::Int).collect())),
-            (Value::Task(v), "join") => (**v).clone(),
+            (Value::Task(v), "join") => {
+                let v = v.clone();
+                self.join(&v, span)?
+            }
+            (Value::Sender(t), "send" | "try_send") => {
+                let c = t.chan.clone();
+                self.chan_send(&c, a0, m == "try_send", span)?
+            }
+            (Value::Sender(t), "close") => {
+                let id = {
+                    let mut c = t.chan.borrow_mut();
+                    c.closed = true;
+                    c.id
+                };
+                self.sched.wake(id);
+                Value::Unit
+            }
+            (Value::Receiver(c), "recv") => {
+                let c = c.clone();
+                self.chan_recv(&c, span)?
+            }
             (Value::Cap(Cap::Out), "print_line" | "print") => {
                 let s = str_of(&a0);
                 let r = if m == "print_line" { writeln!(self.out, "{s}") } else { write!(self.out, "{s}") };
@@ -1547,7 +1606,7 @@ impl<'a> Interp<'a> {
             Some(x) => Some(Duration::from_millis(int_or_dur(&self.eval(x)?).max(0) as u64)),
             None => None,
         };
-        let st = Rc::new(RefCell::new(ScopeState { deadline: d, start: Instant::now(), closed: false, actors: Vec::new() }));
+        let st = Rc::new(RefCell::new(ScopeState { deadline: d, start: Instant::now(), closed: false, actors: Vec::new(), tasks: Vec::new() }));
         let mark = self.env.len();
         self.env.push((param.into(), Value::Scope(st.clone())));
         let r = match self.eval(body) {
@@ -1555,6 +1614,7 @@ impl<'a> Interp<'a> {
             Err(c) => Err(c),
         };
         self.env.truncate(mark);
+        let r = self.finish_tasks(&st, r, span);
         let expired = {
             let s = st.borrow();
             s.deadline.filter(|d| s.start.elapsed() > *d)
@@ -1582,7 +1642,7 @@ impl<'a> Interp<'a> {
     fn scope_method(&mut self, m: &str, st: Rc<RefCell<ScopeState<'a>>>, a0: Value<'a>, a1: Value<'a>, span: Span) -> R<'a, Value<'a>> {
         self.deadline_check(&st, span)?;
         let r = match m {
-            "spawn" => Value::Task(Rc::new(self.call_value(&a0, vec![], span)?)),
+            "spawn" => self.spawn_task(a0, &st, span)?,
             "map" | "map_result" => {
                 let items = list_of(&a0);
                 let mut out = Vec::with_capacity(items.len());
@@ -1633,6 +1693,282 @@ impl<'a> Interp<'a> {
         };
         self.deadline_check(&st, span)?;
         Ok(r)
+    }
+
+    fn child(&mut self, id: usize) -> Interp<'a> {
+        let shared = match &self.shared_out {
+            Some(s) => s.clone(),
+            None => {
+                let inner = std::mem::replace(&mut self.out, Box::new(std::io::sink()));
+                let s = Rc::new(RefCell::new(inner));
+                self.out = Box::new(SharedOut(s.clone()));
+                self.shared_out = Some(s.clone());
+                s
+            }
+        };
+        Interp {
+            fns: self.fns.clone(),
+            impls: self.impls.clone(),
+            records: self.records.clone(),
+            aliases: self.aliases.clone(),
+            actors: self.actors.clone(),
+            variants: self.variants.clone(),
+            laws: self.laws.clone(),
+            tests: Vec::new(),
+            info: self.info,
+            sm: self.sm,
+            env: Vec::new(),
+            tyenv: self.tyenv.clone(),
+            depth: 0,
+            handler_depth: 0,
+            in_old: false,
+            out: Box::new(SharedOut(shared.clone())),
+            args: self.args.clone(),
+            sched: self.sched.clone(),
+            me: id,
+            shared_out: Some(shared),
+            select_turn: HashMap::new(),
+        }
+    }
+
+    /// A failed blocking operation (deadlock or cancellation) as a panic at `span`.
+    fn block_panic(&self, msg: String, span: Span) -> Ctrl<'a> {
+        let mut lines = msg.lines();
+        let message = lines.next().unwrap_or("").to_string();
+        Ctrl::Panic(Box::new(Panic { message, span, notes: lines.map(|l| l.to_string()).collect() }))
+    }
+
+    fn block_on(&mut self, what: String, keys: Vec<u64>, until: Option<Instant>, span: Span) -> R<'a, ()> {
+        if self.handler_depth > 0 {
+            return self.panic(span, format!("an actor handler cannot block: it would {what}"));
+        }
+        self.sched.block(self.me, Wait { what, keys, until }).map_err(|m| self.block_panic(m, span))
+    }
+
+    /// Start a task for `f` in scope `st` and run it until it blocks or finishes.
+    fn spawn_task(&mut self, f: Value<'a>, st: &Rc<RefCell<ScopeState<'a>>>, span: Span) -> R<'a, Value<'a>> {
+        let loc = self.sm.location(span);
+        let id = self.sched.add(|i| format!("task #{i} (spawned at {loc})"));
+        let slot = Rc::new(RefCell::new(TaskSlot { id, result: None }));
+        let child = self.child(id);
+        let sched = self.sched.clone();
+        let state = AssertSend((child, f, slot.clone()));
+        let job: Box<dyn FnOnce() + Send + 'a> = Box::new(move || {
+            let (mut child, f, slot) = state.into_inner();
+            sched.first_turn(id);
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| child.call_value(&f, Vec::new(), span)));
+            let res = match r {
+                Ok(Ok(v)) | Ok(Err(Ctrl::Return(v))) => Ok(v),
+                Ok(Err(Ctrl::Panic(p))) => Err(*p),
+                Ok(Err(_)) => Ok(Value::Unit),
+                Err(_) => Err(Panic { message: "internal error: the interpreter failed inside a task".into(), span, notes: Vec::new() }),
+            };
+            slot.borrow_mut().result = Some(res);
+            drop(child);
+            drop(f);
+            drop(slot);
+            sched.finish(id);
+        });
+        // SAFETY: the thread only borrows data that lives for `'a` (the program, the check results,
+        // the source map), and it is joined in `finish_tasks` before the scope that spawned it
+        // returns, which is before `'a` ends.
+        let job: Box<dyn FnOnce() + Send + 'static> = unsafe { std::mem::transmute::<Box<dyn FnOnce() + Send + 'a>, Box<dyn FnOnce() + Send + 'static>>(job) };
+        let h = match std::thread::Builder::new().name(format!("mizan-task-{id}")).stack_size(TASK_STACK).spawn(job) {
+            Ok(h) => h,
+            Err(e) => return self.panic(span, format!("cannot start a task: {e}")),
+        };
+        st.borrow_mut().tasks.push((id, slot.clone(), h));
+        self.sched.start(self.me, id).map_err(|m| self.block_panic(m, span))?;
+        let failed = match &slot.borrow().result {
+            Some(Err(p)) => Some(p.clone()),
+            _ => None,
+        };
+        if let Some(p) = failed {
+            return Err(Ctrl::Panic(Box::new(p)));
+        }
+        Ok(Value::Task(slot))
+    }
+
+    fn join(&mut self, slot: &Rc<RefCell<TaskSlot<'a>>>, span: Span) -> R<'a, Value<'a>> {
+        loop {
+            let (id, done) = {
+                let s = slot.borrow();
+                (s.id, s.result.clone())
+            };
+            match done {
+                Some(Ok(v)) => return Ok(v),
+                Some(Err(p)) => return Err(Ctrl::Panic(Box::new(p))),
+                None => {
+                    let what = format!("join {}", self.sched.name(id));
+                    self.block_on(what, vec![TASK_KEY + id as u64], None, span)?;
+                }
+            }
+        }
+    }
+
+    /// Wait for every task of the scope, cancelling them when the scope failed; then report the
+    /// first failure: the scope body's, a deadlock, or the first task panic in spawn order.
+    fn finish_tasks(&mut self, st: &Rc<RefCell<ScopeState<'a>>>, r: R<'a, Value<'a>>, span: Span) -> R<'a, Value<'a>> {
+        let tasks = std::mem::take(&mut st.borrow_mut().tasks);
+        if tasks.is_empty() {
+            return r;
+        }
+        let pending = |ts: &[TaskEntry<'a>]| -> Vec<usize> {
+            ts.iter().filter(|t| t.1.borrow().result.is_none()).map(|t| t.0).collect()
+        };
+        let failed = r.is_err() || tasks.iter().any(|t| matches!(t.1.borrow().result, Some(Err(_))));
+        if failed {
+            self.sched.cancel(&pending(&tasks));
+        }
+        let loc = self.sm.location(span);
+        loop {
+            let left = pending(&tasks);
+            if left.is_empty() {
+                break;
+            }
+            let names: Vec<String> = left.iter().map(|i| format!("#{i}")).collect();
+            let what = format!("leave the scope at {loc} (tasks {} have not finished)", names.join(", "));
+            self.sched.block_always(self.me, Wait { what, keys: left.iter().map(|i| TASK_KEY + *i as u64).collect(), until: None });
+        }
+        let mut first_panic = None;
+        for (_, slot, h) in tasks {
+            let _ = h.join();
+            if let Some(Err(p)) = &slot.borrow().result {
+                if first_panic.is_none() && p.message != CANCELLED {
+                    first_panic = Some(p.clone());
+                }
+            }
+        }
+        let v = r?;
+        if let Err(m) = self.sched.check(self.me) {
+            if m != CANCELLED {
+                return Err(self.block_panic(m, span));
+            }
+        }
+        if let Some(p) = first_panic {
+            return Err(Ctrl::Panic(Box::new(p)));
+        }
+        Ok(v)
+    }
+
+    fn make_channel(&mut self, capacity: &'a Expr, span: Span) -> R<'a, Value<'a>> {
+        let cap = match self.eval(capacity)? {
+            Value::Int(n) => n,
+            _ => return self.panic(span, "internal error: channel capacity is not an Int"),
+        };
+        if cap < 1 {
+            return self.panic(capacity.span, format!("channel capacity must be at least 1, got {cap}"));
+        }
+        let id = self.sched.chan_id();
+        let chan = Rc::new(RefCell::new(Chan { id, cap: cap as usize, buf: VecDeque::new(), closed: false, origin: self.sm.location(span) }));
+        let tx = Value::Sender(Rc::new(SenderTok { chan: chan.clone(), sched: self.sched.clone() }));
+        Ok(Value::Tuple(Rc::new(vec![tx, Value::Receiver(chan)])))
+    }
+
+    fn chan_send(&mut self, c: &Rc<RefCell<Chan<'a>>>, v: Value<'a>, try_send: bool, span: Span) -> R<'a, Value<'a>> {
+        let mut v = Some(v);
+        loop {
+            let (id, cap, origin) = {
+                let mut ch = c.borrow_mut();
+                if ch.closed {
+                    let id = ch.id;
+                    drop(ch);
+                    return self.panic(span, format!("send on closed channel #{id}"));
+                }
+                if ch.buf.len() < ch.cap {
+                    ch.buf.push_back(v.take().unwrap_or(Value::Unit));
+                    let id = ch.id;
+                    drop(ch);
+                    self.sched.wake(id);
+                    return Ok(if try_send { ok(Value::Unit) } else { Value::Unit });
+                }
+                (ch.id, ch.cap, ch.origin.clone())
+            };
+            if try_send {
+                let full = Value::Record(Rc::new(Rec { name: "Full".into(), fields: vec![("capacity".into(), Value::Int(cap as i64))] }));
+                return Ok(err(full));
+            }
+            self.block_on(format!("send to channel #{id} (full, capacity {cap}, created at {origin})"), vec![id], None, span)?;
+        }
+    }
+
+    fn chan_recv(&mut self, c: &Rc<RefCell<Chan<'a>>>, span: Span) -> R<'a, Value<'a>> {
+        loop {
+            let (id, origin) = {
+                let mut ch = c.borrow_mut();
+                if let Some(v) = ch.buf.pop_front() {
+                    let id = ch.id;
+                    drop(ch);
+                    self.sched.wake(id);
+                    return Ok(some(v));
+                }
+                if ch.closed {
+                    return Ok(none());
+                }
+                (ch.id, ch.origin.clone())
+            };
+            self.block_on(format!("receive from channel #{id} (created at {origin})"), vec![id], None, span)?;
+        }
+    }
+
+    fn select(&mut self, e: &'a Expr, arms: &'a [SelectArm]) -> R<'a, Value<'a>> {
+        let mut chans: Vec<Option<Rc<RefCell<Chan<'a>>>>> = Vec::with_capacity(arms.len());
+        let (mut deadline, mut after, mut closed) = (None, None, None);
+        for (i, a) in arms.iter().enumerate() {
+            chans.push(None);
+            match &a.kind {
+                SelectKind::Recv { chan, .. } => match self.eval(chan)? {
+                    Value::Receiver(c) => chans[i] = Some(c),
+                    _ => return self.panic(chan.span, "internal error: select on a non-receiver"),
+                },
+                SelectKind::After(d) => {
+                    let ms = int_or_dur(&self.eval(d)?).max(0) as u64;
+                    deadline = Some(Instant::now() + Duration::from_millis(ms));
+                    after = Some(i);
+                }
+                SelectKind::Closed => closed = Some(i),
+            }
+        }
+        let n = arms.len().max(1);
+        let turn = self.select_turn.entry(e.id).or_insert(0);
+        let start = *turn % n;
+        *turn += 1;
+        loop {
+            for k in 0..arms.len() {
+                let i = (start + k) % n;
+                let Some(c) = &chans[i] else { continue };
+                let got = {
+                    let mut ch = c.borrow_mut();
+                    ch.buf.pop_front().map(|v| (v, ch.id))
+                };
+                if let Some((v, id)) = got {
+                    self.sched.wake(id);
+                    let SelectKind::Recv { pat, .. } = &arms[i].kind else { unreachable!() };
+                    let mark = self.env.len();
+                    self.match_pat(pat, &v);
+                    let r = self.eval(&arms[i].body);
+                    self.env.truncate(mark);
+                    return r;
+                }
+            }
+            let open: Vec<u64> = chans.iter().flatten().filter(|c| !c.borrow().closed).map(|c| c.borrow().id).collect();
+            if open.is_empty() {
+                if let Some(i) = closed {
+                    return self.eval(&arms[i].body);
+                }
+            }
+            if let (Some(d), Some(i)) = (deadline, after) {
+                if Instant::now() >= d {
+                    return self.eval(&arms[i].body);
+                }
+            }
+            if open.is_empty() && deadline.is_none() {
+                return self.panic(e.span, "every channel of this `select` is closed and it has no `closed` arm");
+            }
+            let names: Vec<String> = open.iter().map(|i| format!("#{i}")).collect();
+            let what = if names.is_empty() { "wait for the `after` arm of a select".to_string() } else { format!("select on channel(s) {}", names.join(", ")) };
+            self.block_on(what, open, deadline, e.span)?;
+        }
     }
 
     fn actor_invariant(&mut self, decl: &'a ActorDecl, fields: &Env<'a>, span: Span) -> R<'a, ()> {
@@ -1737,6 +2073,7 @@ impl<'a> Interp<'a> {
         let Some(d) = self.fns.get("main").copied() else {
             return Err(Panic { message: "no `main` function".into(), span: Span::default(), notes: Vec::new() });
         };
+        self.sched = Sched::new();
         let vals = if d.params.is_empty() { Vec::new() } else { vec![Value::Cap(Cap::System)] };
         let r = self.call_decl(d, Vec::new(), Vec::new(), vals, d.name_span);
         self.flush();
@@ -1752,6 +2089,7 @@ impl<'a> Interp<'a> {
         let tests = self.tests.clone();
         let mut out = Vec::new();
         for t in tests {
+            self.sched = Sched::new();
             self.env.clear();
             self.tyenv.clear();
             let r = self.eval(&t.body);

@@ -1159,6 +1159,67 @@ impl Parser {
                 }
                 Ok(self.mk(ExprKind::Str(segs), start))
             }
+            Tok::Ident(n) if n == "channel" && *self.peek_at(1) == Tok::LBracket => {
+                self.bump();
+                self.bump();
+                let elem = self.ty()?;
+                self.expect(&Tok::RBracket)?;
+                self.expect(&Tok::LParen)?;
+                self.skip_nl();
+                match self.ident()? {
+                    (c, _) if c == "capacity" => {}
+                    (c, sp) => {
+                        self.diags.push(Diagnostic::new("M0010", sp, format!("expected `capacity:`, found `{c}`: every channel is bounded, e.g. `channel[Int](capacity: 16)`")));
+                        return Err(());
+                    }
+                }
+                self.expect(&Tok::Colon)?;
+                let capacity = self.expr()?;
+                self.skip_nl();
+                self.expect(&Tok::RParen)?;
+                Ok(self.mk(ExprKind::Channel { elem, capacity: Box::new(capacity) }, start.to(self.prev_span())))
+            }
+            Tok::Select => {
+                self.bump();
+                self.expect(&Tok::LBrace)?;
+                let mut arms = Vec::new();
+                loop {
+                    self.skip_nl();
+                    if self.eat(&Tok::RBrace) {
+                        break;
+                    }
+                    let astart = self.span();
+                    let kind = match self.peek().clone() {
+                        Tok::Ident(n) if n == "after" && !matches!(self.peek_at(1), Tok::Ident(f) if f == "from") => {
+                            self.bump();
+                            SelectKind::After(self.expr()?)
+                        }
+                        Tok::Ident(n) if n == "closed" && *self.peek_at(1) == Tok::FatArrow => {
+                            self.bump();
+                            SelectKind::Closed
+                        }
+                        _ => {
+                            let pat = self.pattern()?;
+                            if !matches!(self.peek(), Tok::Ident(f) if f == "from") {
+                                let found = describe(self.peek());
+                                return self.error(format!("expected `from` in a select arm (`x from rx => ...`), found {found}"));
+                            }
+                            self.bump();
+                            SelectKind::Recv { pat, chan: self.expr()? }
+                        }
+                    };
+                    self.expect(&Tok::FatArrow)?;
+                    self.skip_nl();
+                    let body = self.expr()?;
+                    let span = astart.to(body.span);
+                    arms.push(SelectArm { kind, body, span });
+                    if !self.eat(&Tok::Comma) && !matches!(self.peek(), Tok::Newline | Tok::RBrace) {
+                        let found = describe(self.peek());
+                        return self.error(format!("expected a new line or `,` after select arm, found {found}"));
+                    }
+                }
+                Ok(self.mk(ExprKind::Select { arms }, start.to(self.prev_span())))
+            }
             Tok::Ident(n) => {
                 self.bump();
                 Ok(self.mk(ExprKind::Ident(n), start))
