@@ -1,0 +1,1812 @@
+//! Native compilation for Mizan.
+//!
+//! A type-checked program (after ghost erasure) is translated to one portable C11 file: the
+//! runtime in `runtime.c` followed by one C function per reachable function instance. Generic
+//! functions and methods are monomorphized: every distinct substitution of type parameters gets
+//! its own C function, so trait-static calls such as `T.empty()` resolve at compile time.
+//!
+//! Values use the interpreter's model (a 16-byte tagged word, reference-counted heap objects,
+//! copy on write), and every panic message, contract note and source location is produced by
+//! the same rules as `mizan run`, so a native binary prints what the interpreter prints.
+//! Constructs the backend does not handle yet are rejected with an `M1000`-range diagnostic
+//! instead of being compiled to wrong code.
+use mizan_check::{CheckOutput, Res, Ty};
+use mizan_syntax::ast::*;
+use mizan_syntax::{Diagnostic, SourceMap, Span};
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::Path;
+use std::process::Command;
+
+/// The C runtime prepended to every generated program.
+pub const RUNTIME: &str = include_str!("runtime.c");
+
+/// Built-in methods the runtime implements (`mz_b_<name>`).
+const BUILTINS: &[&str] = &[
+    "len", "is_empty", "split", "words", "lines", "lowercase", "uppercase", "trim", "to_string", "contains",
+    "starts_with", "ends_with", "abs", "min", "max", "to_float", "sqrt", "floor", "ceil", "round", "to_int", "get",
+    "contains_key", "entries", "keys", "values", "fold", "is_some", "is_ok", "is_none", "is_err", "or", "ok", "ok_or",
+    "and_then", "map_err", "map", "first", "last", "filter", "any", "all", "sort", "sort_by", "reverse", "take", "skip",
+    "concat", "indices", "join", "to_list", "print_line", "print", "read_only", "read_text", "flag", "positional",
+];
+const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert"];
+
+/// Compile checked, ghost-erased modules to a C11 translation unit.
+pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<String, Vec<Diagnostic>> {
+    let mut g = Gen::new(mods, info, sm);
+    let Some(main) = g.fns.get("main").copied() else {
+        return Err(vec![Diagnostic::new("M0801", Span::default(), "the program has no `main` function")]);
+    };
+    g.run(main);
+    if !g.diags.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        g.diags.retain(|d| seen.insert((d.code, d.span, d.message.clone())));
+        return Err(g.diags);
+    }
+    Ok(g.finish())
+}
+
+/// Write `c` next to `out` and build it with the C compiler `cc` (`-O2` when `release`).
+pub fn build_executable(c: &str, out: &Path, cc: &str, release: bool) -> Result<(), String> {
+    let c_path = out.with_extension("mz.c");
+    std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
+    let mut cmd = Command::new(cc);
+    cmd.arg("-std=c11").arg(if release { "-O2" } else { "-O1" }).arg("-o").arg(out).arg(&c_path).arg("-lm");
+    if cfg!(unix) {
+        cmd.arg("-lpthread");
+    }
+    let r = cmd.output().map_err(|e| format!("cannot run the C compiler `{cc}`: {e}"));
+    let _ = std::fs::remove_file(&c_path);
+    let o = r?;
+    if !o.status.success() {
+        return Err(format!("the C compiler `{cc}` failed:\n{}", String::from_utf8_lossy(&o.stderr)));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum K {
+    /// The C variable holds a reference this code owns and must consume or drop.
+    Own,
+    /// Borrowed from a variable or object that outlives the use.
+    Bor,
+    /// A scalar: no reference count.
+    Imm,
+}
+
+#[derive(Clone)]
+struct CV {
+    c: String,
+    k: K,
+}
+
+fn imm(c: impl Into<String>) -> CV {
+    CV { c: c.into(), k: K::Imm }
+}
+
+enum PSeg {
+    Field(usize),
+    Tup(usize),
+    Key(CV),
+}
+
+struct Place {
+    root: String,
+    segs: Vec<PSeg>,
+}
+
+enum Slot {
+    Val(CV),
+    Place(Place),
+}
+
+/// A function instance waiting to be compiled: declaration, type arguments, C name.
+type Job<'a> = (&'a FnDecl, Vec<(String, Ty)>, String);
+
+#[derive(Default)]
+struct Fx {
+    body: String,
+    decls: String,
+    env: Vec<(String, String)>,
+    owned: Vec<String>,
+    scope: Vec<String>,
+    loops: Vec<Option<String>>,
+    tyenv: Vec<(String, Ty)>,
+    in_old: bool,
+}
+
+struct Gen<'a> {
+    info: &'a CheckOutput,
+    sm: &'a SourceMap,
+    fns: HashMap<&'a str, &'a FnDecl>,
+    impls: HashMap<(String, String), HashMap<&'a str, &'a FnDecl>>,
+    records: HashMap<&'a str, &'a RecordDecl>,
+    aliases: HashMap<&'a str, &'a AliasDecl>,
+    variants: HashMap<(String, String), Vec<String>>,
+    fids: HashMap<String, usize>,
+    fnames: Vec<String>,
+    vids: HashMap<String, usize>,
+    sites: HashMap<Span, String>,
+    sites_c: String,
+    kstrs: HashMap<String, usize>,
+    kstrs_v: Vec<String>,
+    descs: HashMap<String, String>,
+    descs_c: String,
+    globals: String,
+    protos: String,
+    bodies: String,
+    init: String,
+    insts: HashMap<String, String>,
+    queue: Vec<Job<'a>>,
+    fvs: HashMap<String, String>,
+    refines: HashMap<String, String>,
+    n: usize,
+    fx: Fx,
+    diags: Vec<Diagnostic>,
+}
+
+fn ident(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
+}
+
+/// A C string literal holding exactly the bytes of `s`.
+fn cstr(s: &str) -> String {
+    let mut o = String::from("\"");
+    for b in s.bytes() {
+        match b {
+            b'"' => o.push_str("\\\""),
+            b'\\' => o.push_str("\\\\"),
+            b'\n' => o.push_str("\\n"),
+            b'?' => o.push_str("\\?"),
+            0x20..=0x7e => o.push(b as char),
+            _ => {
+                let _ = write!(o, "\\{:03o}", b);
+            }
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn int_lit(n: i64) -> String {
+    if n == i64::MIN {
+        "INT64_MIN".into()
+    } else {
+        format!("{n}LL")
+    }
+}
+
+fn type_key(t: &Ty) -> Option<String> {
+    Some(match t {
+        Ty::Int => "Int".into(),
+        Ty::Float => "Float64".into(),
+        Ty::Bool => "Bool".into(),
+        Ty::Str => "String".into(),
+        Ty::Unit => "Unit".into(),
+        Ty::Duration => "Duration".into(),
+        Ty::Named(n, _) => n.clone(),
+        _ => return None,
+    })
+}
+
+fn is_scalar(t: &Ty) -> bool {
+    matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Unit | Ty::Duration | Ty::Never)
+}
+
+/// The interpreter's `free_idents`: names whose values a failed contract reports.
+fn free_idents(e: &Expr, out: &mut Vec<String>) {
+    let push = |n: &str, out: &mut Vec<String>| {
+        if !out.iter().any(|x| x == n) {
+            out.push(n.to_string())
+        }
+    };
+    match &e.kind {
+        ExprKind::Ident(n) => push(n, out),
+        ExprKind::Unary(_, x) | ExprKind::Try(x) => free_idents(x, out),
+        ExprKind::Binary(_, a, b) | ExprKind::Range { lo: a, hi: b, .. } | ExprKind::Index { recv: a, index: b } => {
+            free_idents(a, out);
+            free_idents(b, out);
+        }
+        ExprKind::Call { callee, args, .. } => {
+            free_idents(callee, out);
+            args.iter().for_each(|a| free_idents(&a.value, out));
+        }
+        ExprKind::MethodCall { recv, args, .. } => {
+            free_idents(recv, out);
+            args.iter().for_each(|a| free_idents(&a.value, out));
+        }
+        ExprKind::Field { recv, .. } => free_idents(recv, out),
+        ExprKind::List(xs) | ExprKind::Tuple(xs) => xs.iter().for_each(|x| free_idents(x, out)),
+        ExprKind::If { cond, then, els } => {
+            free_idents(cond, out);
+            free_idents(then, out);
+            if let Some(e) = els {
+                free_idents(e, out);
+            }
+        }
+        ExprKind::Quant { iter, .. } => free_idents(iter, out),
+        ExprKind::Block(ss) => {
+            for s in ss {
+                if let StmtKind::Expr(x) = &s.kind {
+                    free_idents(x, out)
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+impl<'a> Gen<'a> {
+    fn new(mods: &'a [Module], info: &'a CheckOutput, sm: &'a SourceMap) -> Self {
+        let mut g = Gen {
+            info,
+            sm,
+            fns: HashMap::new(),
+            impls: HashMap::new(),
+            records: HashMap::new(),
+            aliases: HashMap::new(),
+            variants: HashMap::new(),
+            fids: HashMap::new(),
+            fnames: Vec::new(),
+            vids: HashMap::new(),
+            sites: HashMap::new(),
+            sites_c: String::new(),
+            kstrs: HashMap::new(),
+            kstrs_v: Vec::new(),
+            descs: HashMap::new(),
+            descs_c: String::new(),
+            globals: String::new(),
+            protos: String::new(),
+            bodies: String::new(),
+            init: String::new(),
+            insts: HashMap::new(),
+            queue: Vec::new(),
+            fvs: HashMap::new(),
+            refines: HashMap::new(),
+            n: 0,
+            fx: Fx::default(),
+            diags: Vec::new(),
+        };
+        g.fid("value");
+        g.fid("error");
+        for v in ["Some", "None", "Ok", "Err"] {
+            g.vid(v);
+        }
+        let mut enums = Vec::new();
+        for m in mods {
+            for item in &m.items {
+                match &item.kind {
+                    ItemKind::Fn(f) => {
+                        g.fns.insert(&f.name, f);
+                    }
+                    ItemKind::Record(r) => {
+                        g.records.insert(&r.name, r);
+                    }
+                    ItemKind::Alias(a) => {
+                        g.aliases.insert(&a.name, a);
+                    }
+                    ItemKind::Enum(e) => {
+                        enums.push(e);
+                        for v in &e.variants {
+                            g.variants.insert((e.name.clone(), v.name.clone()), v.fields.iter().map(|f| f.name.clone()).collect());
+                        }
+                    }
+                    ItemKind::Impl(im) => {
+                        let TypeKind::Named(key, _) = &im.target.kind else { continue };
+                        let tn = im.trait_name.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+                        let e = g.impls.entry((tn, key.clone())).or_default();
+                        for f in &im.methods {
+                            e.insert(&f.name, f);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Descriptors for every record and enum variant; record invariants become C functions.
+        let mut recs: Vec<&'a RecordDecl> = g.records.values().copied().collect();
+        recs.sort_by(|a, b| a.name.cmp(&b.name));
+        for r in recs {
+            let var = format!("D_{}_{}", g.next(), ident(&r.name));
+            let inv = if r.invariants.is_empty() { None } else { Some(g.invariant_fn(r)) };
+            let fields: Vec<String> = r.fields.iter().map(|f| f.name.clone()).collect();
+            g.emit_desc(&var, &r.name, None, 0, &fields, inv.as_deref());
+            g.descs.insert(format!("R:{}", r.name), var);
+        }
+        for e in enums {
+            for v in &e.variants {
+                let var = format!("D_{}_{}_{}", g.next(), ident(&e.name), ident(&v.name));
+                let vid = g.vid(&v.name);
+                let fields: Vec<String> = v.fields.iter().map(|f| f.name.clone()).collect();
+                g.emit_desc(&var, &v.name, Some(&e.name), vid, &fields, None);
+                g.descs.insert(format!("V:{}.{}", e.name, v.name), var);
+            }
+        }
+        if let Some(d) = g.descs.get("R:IoError") {
+            g.init += &format!("    mz_ioerror_desc = &{d};\n");
+        }
+        g
+    }
+
+    fn next(&mut self) -> usize {
+        self.n += 1;
+        self.n
+    }
+
+    fn fid(&mut self, name: &str) -> usize {
+        if let Some(i) = self.fids.get(name) {
+            return *i;
+        }
+        self.fnames.push(name.to_string());
+        self.fids.insert(name.to_string(), self.fnames.len() - 1);
+        self.fnames.len() - 1
+    }
+
+    fn vid(&mut self, name: &str) -> usize {
+        let n = self.vids.len();
+        *self.vids.entry(name.to_string()).or_insert(n)
+    }
+
+    fn emit_desc(&mut self, var: &str, name: &str, ename: Option<&str>, vid: usize, fields: &[String], inv: Option<&str>) {
+        let ids: Vec<String> = fields.iter().map(|f| self.fid(f).to_string()).collect();
+        let (f, n) = if fields.is_empty() {
+            ("NULL".to_string(), "NULL".to_string())
+        } else {
+            let names: Vec<String> = fields.iter().map(|f| cstr(f)).collect();
+            let _ = writeln!(self.descs_c, "static const int {var}_f[] = {{{}}};", ids.join(", "));
+            let _ = writeln!(self.descs_c, "static const char *const {var}_n[] = {{{}}};", names.join(", "));
+            (format!("{var}_f"), format!("{var}_n"))
+        };
+        let _ = writeln!(
+            self.descs_c,
+            "static const MzDesc {var} = {{{}, {}, {vid}, {}, {f}, {n}, {}}};",
+            cstr(name),
+            ename.map(cstr).unwrap_or_else(|| "NULL".into()),
+            fields.len(),
+            inv.unwrap_or("NULL")
+        );
+    }
+
+    fn site(&mut self, span: Span) -> String {
+        if let Some(s) = self.sites.get(&span) {
+            return s.clone();
+        }
+        let name = format!("S{}", self.next());
+        let text = mizan_syntax::diag::render_location(self.sm, span);
+        let _ = writeln!(self.sites_c, "static const char {name}[] = {};", cstr(&text));
+        self.sites.insert(span, name.clone());
+        name
+    }
+
+    fn kstr(&mut self, s: &str) -> String {
+        let i = match self.kstrs.get(s) {
+            Some(i) => *i,
+            None => {
+                self.kstrs_v.push(s.to_string());
+                self.kstrs.insert(s.to_string(), self.kstrs_v.len() - 1);
+                self.kstrs_v.len() - 1
+            }
+        };
+        format!("mz_k[{i}]")
+    }
+
+    fn unsup(&mut self, code: &'static str, span: Span, what: &str) -> CV {
+        self.diags.push(
+            Diagnostic::new(code, span, format!("the native backend does not support {what} yet"))
+                .with_note("run this program with `mizan run`; docs/native.md lists what `mizan build` supports"),
+        );
+        imm("MZ_UNIT")
+    }
+
+    // ===== function contexts =====
+    fn emit(&mut self, s: &str) {
+        self.fx.body.push_str(s);
+        self.fx.body.push('\n');
+    }
+
+    fn tmp(&mut self) -> String {
+        let t = format!("t{}", self.next());
+        let _ = writeln!(self.fx.decls, "    V {t} = MZ_UNIT;");
+        t
+    }
+
+    fn ptmp(&mut self) -> String {
+        let t = format!("p{}", self.next());
+        let _ = writeln!(self.fx.decls, "    V *{t} = NULL;");
+        t
+    }
+
+    fn label(&mut self) -> String {
+        format!("L{}", self.next())
+    }
+
+    fn new_local(&mut self, name: &str) -> String {
+        let c = format!("l{}_{}", self.next(), ident(name));
+        let _ = writeln!(self.fx.decls, "    V {c} = MZ_UNIT;");
+        self.fx.env.push((name.to_string(), c.clone()));
+        self.fx.owned.push(c.clone());
+        self.fx.scope.push(c.clone());
+        c
+    }
+
+    fn lookup(&self, n: &str) -> Option<String> {
+        self.fx.env.iter().rev().find(|(k, _)| k == n).map(|(_, c)| c.clone())
+    }
+
+    fn ty_now(&self, t: &Ty) -> Ty {
+        t.subst(&self.fx.tyenv)
+    }
+
+    fn scalar(&self, e: &Expr) -> bool {
+        self.info.ann.types.get(&e.id).map(|t| is_scalar(&self.ty_now(t))).unwrap_or(false)
+    }
+
+    fn res(&self, id: NodeId) -> Option<&'a Res> {
+        self.info.ann.res.get(&id)
+    }
+
+    fn take(&mut self, v: &CV) -> String {
+        match v.k {
+            K::Bor => format!("mz_dup({})", v.c),
+            _ => v.c.clone(),
+        }
+    }
+
+    fn rel(&mut self, v: &CV) {
+        if v.k == K::Own {
+            let s = format!("mz_drop({});", v.c);
+            self.emit(&s);
+        }
+    }
+
+    fn own(&mut self, v: CV) -> CV {
+        if v.k != K::Bor {
+            return v;
+        }
+        let t = self.tmp();
+        self.emit(&format!("{t} = mz_dup({});", v.c));
+        CV { c: t, k: K::Own }
+    }
+
+    /// Like `own`, and also copies a scalar out of its variable, so later code cannot change it.
+    fn pin(&mut self, v: CV) -> CV {
+        match v.k {
+            K::Bor => self.own(v),
+            K::Imm if v.c.starts_with('l') || v.c.starts_with('a') || v.c.starts_with('(') => {
+                let t = self.tmp();
+                self.emit(&format!("{t} = {};", v.c));
+                imm(t)
+            }
+            _ => v,
+        }
+    }
+
+    fn result(&mut self, e: &Expr, t: String) -> CV {
+        CV { c: t, k: if self.scalar(e) { K::Imm } else { K::Own } }
+    }
+
+    /// A child of `parent` read through `access` (a C expression over `parent`'s variable).
+    fn borrow_from(&mut self, e: &Expr, parent: CV, access: String) -> CV {
+        let t = self.tmp();
+        let sc = self.scalar(e);
+        if parent.k == K::Own {
+            self.emit(&format!("{t} = mz_dup({access}); mz_drop({});", parent.c));
+            CV { c: t, k: if sc { K::Imm } else { K::Own } }
+        } else {
+            self.emit(&format!("{t} = {access};"));
+            CV { c: t, k: if sc { K::Imm } else { K::Bor } }
+        }
+    }
+
+    fn has_mut(&self, e: &Expr) -> bool {
+        let mut found = false;
+        let res = &self.info.ann.res;
+        visit(e, &mut |x| match &x.kind {
+            ExprKind::Block(ss) if ss.iter().any(|s| matches!(s.kind, StmtKind::Assign { .. })) => found = true,
+            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. }
+                if matches!(res.get(&x.id), Some(Res::BuiltinMut(_))) || args.iter().any(|a| a.inout) =>
+            {
+                found = true
+            }
+            _ => {}
+        });
+        found
+    }
+
+    /// Evaluate in order; a borrowed value is copied when a later sibling may assign.
+    fn eval_list(&mut self, xs: &[&'a Expr]) -> Vec<CV> {
+        let mut out = Vec::with_capacity(xs.len());
+        for (i, x) in xs.iter().enumerate() {
+            let v = self.expr(x);
+            let later = xs[i + 1..].iter().any(|y| self.has_mut(y));
+            out.push(if later { self.pin(v) } else { v });
+        }
+        out
+    }
+
+    fn contract(&mut self, msg: &str, e: &Expr, site: &str, extra: Option<&str>) {
+        let mut names = Vec::new();
+        free_idents(e, &mut names);
+        let found: Vec<(String, String)> = names.into_iter().filter_map(|n| self.lookup(&n).map(|c| (n, c))).collect();
+        let m = cstr(&format!("{msg} `{}`", self.sm.snippet(e.span)));
+        let extra = extra.map(|s| s.to_string()).unwrap_or_else(|| "NULL".into());
+        if found.is_empty() {
+            self.emit(&format!("mz_contract({site}, {m}, 0, NULL, NULL, {extra});"));
+        } else {
+            let nm: Vec<String> = found.iter().map(|(n, _)| cstr(n)).collect();
+            let vs: Vec<String> = found.iter().map(|(_, c)| c.clone()).collect();
+            self.emit(&format!(
+                "{{ static const char *const nm[] = {{{}}}; V vs[] = {{{}}}; mz_contract({site}, {m}, {}, nm, vs, {extra}); }}",
+                nm.join(", "),
+                vs.join(", "),
+                found.len()
+            ));
+        }
+    }
+
+    fn drops(&self) -> String {
+        let mut s = String::new();
+        for l in &self.fx.owned {
+            let _ = writeln!(s, "    mz_drop({l});");
+        }
+        s
+    }
+
+    // ===== whole program =====
+    fn run(&mut self, main: &'a FnDecl) {
+        let c = self.inst(main, Vec::new());
+        let site = self.site(main.name_span);
+        let arg = if main.params.is_empty() { String::new() } else { "mz_cap(CAP_SYSTEM), ".into() };
+        while let Some((d, tyenv, cname)) = self.queue.pop() {
+            self.compile_fn(d, tyenv, &cname);
+        }
+        let _ = write!(self.bodies, "static void mz_init(void) {{\n{}", self.init);
+        for (i, s) in self.kstrs_v.clone().iter().enumerate() {
+            let _ = writeln!(self.bodies, "    mz_k[{i}] = mz_str_imm({}, {});", cstr(s), s.len());
+        }
+        let _ = writeln!(self.bodies, "}}\nstatic void mz_program(void) {{\n    mz_init();\n    mz_main_result({c}({arg}{site}));\n}}");
+    }
+
+    fn finish(self) -> String {
+        let mut o = String::with_capacity(RUNTIME.len() + self.bodies.len() + 4096);
+        o.push_str(RUNTIME);
+        let names: Vec<String> = self.fnames.iter().map(|f| cstr(f)).collect();
+        let _ = writeln!(o, "const char *const mz_fnames[] = {{{}}};", names.join(", "));
+        o.push_str(&self.protos);
+        o.push_str(&self.descs_c);
+        o.push_str(&self.sites_c);
+        let _ = writeln!(o, "static V mz_k[{}];", self.kstrs_v.len().max(1));
+        o.push_str(&self.globals);
+        o.push_str(&self.bodies);
+        o
+    }
+
+    fn sig(d: &FnDecl, c: &str) -> String {
+        let mut ps: Vec<String> = d.params.iter().enumerate().map(|(i, p)| if p.inout { format!("V *a{i}") } else { format!("V a{i}") }).collect();
+        ps.push("const char *site".into());
+        format!("static V {c}({})", ps.join(", "))
+    }
+
+    fn inst(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>) -> String {
+        let key = format!("{:p}{:?}", d, tyenv);
+        if let Some(c) = self.insts.get(&key) {
+            return c.clone();
+        }
+        let c = format!("f{}_{}", self.next(), ident(&d.name));
+        let _ = writeln!(self.protos, "{};", Self::sig(d, &c));
+        self.insts.insert(key, c.clone());
+        self.queue.push((d, tyenv, c.clone()));
+        c
+    }
+
+    fn generic_env(&self, d: &FnDecl, targs: &[Ty], self_ty: Option<&Ty>) -> Vec<(String, Ty)> {
+        let mut env = Vec::new();
+        if let Some(t) = self_ty {
+            env.push(("Self".to_string(), t.clone()));
+        }
+        for (g, t) in d.generics.iter().zip(targs) {
+            env.push((g.name.clone(), t.clone()));
+        }
+        env
+    }
+
+    fn find_impl(&self, self_ty: &Ty, trait_name: &Option<String>, name: &str) -> Option<&'a FnDecl> {
+        let tn = trait_name.clone().unwrap_or_default();
+        let mut t = self_ty.clone();
+        for _ in 0..32 {
+            let key = type_key(&t)?;
+            if let Some(f) = self.impls.get(&(tn.clone(), key.clone())).and_then(|m| m.get(name)) {
+                return Some(f);
+            }
+            t = self.info.refined.get(&key)?.clone();
+        }
+        None
+    }
+
+    fn compile_fn(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, cname: &str) {
+        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, ..Fx::default() });
+        for (i, p) in d.params.iter().enumerate() {
+            if p.inout {
+                self.fx.env.push((p.name.clone(), format!("(*a{i})")));
+            } else {
+                self.fx.env.push((p.name.clone(), format!("a{i}")));
+                self.fx.owned.push(format!("a{i}"));
+            }
+        }
+        self.emit("    mz_enter(site);");
+        for req in &d.requires {
+            let c = self.expr(req);
+            self.emit(&format!("if (!mz_truth({})) {{", c.c));
+            let note = cstr(&format!("the caller of `{}` must ensure it (declared at {})", d.name, self.sm.location(req.span)));
+            self.contract("precondition failed:", req, "site", Some(&note));
+            self.emit("}");
+            self.rel(&c);
+        }
+        if !d.ensures.is_empty() {
+            for (i, p) in d.params.iter().enumerate().filter(|(_, p)| p.inout) {
+                let l = self.new_local(&format!("old${}", p.name));
+                self.emit(&format!("{l} = mz_dup((*a{i}));"));
+            }
+        }
+        let body = d.body.as_ref().expect("function body");
+        let v = self.expr(body);
+        let t = self.take(&v);
+        self.emit(&format!("ret = {t};\nmz_done: ;"));
+        if !d.ensures.is_empty() {
+            self.fx.env.push(("result".into(), "ret".into()));
+            for en in &d.ensures {
+                let c = self.expr(en);
+                let site = self.site(en.span);
+                self.emit(&format!("if (!mz_truth({})) {{", c.c));
+                let note = cstr(&format!("`{}` broke its own guarantee", d.name));
+                self.contract("postcondition failed:", en, &site, Some(&note));
+                self.emit("}");
+                self.rel(&c);
+            }
+        }
+        self.emit("mz_depth--;");
+        let drops = self.drops();
+        let _ = write!(self.bodies, "{} {{\n    V ret = MZ_UNIT;\n{}{}{drops}    return ret;\n}}\n", Self::sig(d, cname), self.fx.decls, self.fx.body);
+        self.fx = saved;
+    }
+
+    fn invariant_fn(&mut self, r: &'a RecordDecl) -> String {
+        let name = format!("inv{}_{}", self.next(), ident(&r.name));
+        let saved = std::mem::take(&mut self.fx);
+        for (i, f) in r.fields.iter().enumerate() {
+            self.fx.env.push((f.name.clone(), format!("AGG(r)->f[{i}]")));
+        }
+        for inv in &r.invariants {
+            let c = self.expr(inv);
+            self.emit(&format!("if (!mz_truth({})) {{", c.c));
+            self.contract(&format!("invariant of `{}` violated:", r.name), inv, "site", None);
+            self.emit("}");
+            self.rel(&c);
+        }
+        let drops = self.drops();
+        let _ = writeln!(self.protos, "static void {name}(V r, const char *site);");
+        let _ = write!(
+            self.bodies,
+            "static void {name}(V r, const char *site) {{\n    V ret = MZ_UNIT;\n{}{}\nmz_done: ;\n{drops}    (void)ret;\n}}\n",
+            self.fx.decls, self.fx.body
+        );
+        self.fx = saved;
+        name
+    }
+
+    /// `static int rfN(V v, V *msg)`: does `v` satisfy refinement `alias` (and its bases)?
+    fn refine(&mut self, alias: &str, targs: &[Ty]) -> String {
+        let key = format!("{alias}{targs:?}");
+        if let Some(c) = self.refines.get(&key) {
+            return c.clone();
+        }
+        let name = format!("rf{}_{}", self.next(), ident(alias));
+        self.refines.insert(key, name.clone());
+        let _ = writeln!(self.protos, "static int {name}(V v, V *msg);");
+        let mut pre = String::new();
+        if let Some(Ty::Named(base, _)) = self.info.refined.get(alias) {
+            if self.info.refined.contains_key(base) {
+                let b = self.refine(&base.clone(), &[]);
+                let _ = writeln!(pre, "    if (!{b}(v, msg)) return 0;");
+            }
+        }
+        let decl = self.aliases.get(alias).copied();
+        let saved = std::mem::take(&mut self.fx);
+        if let Some(AliasDecl { kind: AliasKind::Refined { lo, hi, pred, .. }, generics, .. }) = decl {
+            let mut conds = Vec::new();
+            if let Some(l) = lo {
+                conds.push(format!("v.u.i < {}", int_lit(*l)));
+            }
+            if let Some(h) = hi {
+                conds.push(format!("v.u.i > {}", int_lit(*h)));
+            }
+            if !conds.is_empty() {
+                let r = format!("{}..{}", lo.map(|l| l.to_string()).unwrap_or_default(), hi.map(|h| format!("={h}")).unwrap_or_default());
+                let _ = writeln!(pre, "    if (v.t == T_INT && ({})) {{ *msg = mz_refine_range(v, {}, {}); return 0; }}", conds.join(" || "), cstr(alias), cstr(&r));
+            }
+            if let Some(p) = pred {
+                self.fx.tyenv = generics.iter().map(|g| g.name.clone()).zip(targs.iter().cloned()).collect();
+                self.fx.env.push(("it".into(), "v".into()));
+                let c = self.expr(p);
+                let text = cstr(self.sm.snippet(p.span));
+                self.emit(&format!("if (!mz_truth({})) {{ *msg = mz_refine_pred(v, {text}, {}); ok = 0; }}", c.c, cstr(alias)));
+                self.rel(&c);
+            }
+        }
+        let drops = self.drops();
+        let _ = write!(
+            self.bodies,
+            "static int {name}(V v, V *msg) {{\n    V ret = MZ_UNIT;\n    int ok = 1;\n{}{pre}{}\nmz_done: ;\n{drops}    (void)ret; (void)msg;\n    return ok;\n}}\n",
+            self.fx.decls, self.fx.body
+        );
+        self.fx = saved;
+        name
+    }
+
+    /// A function value for a compiled function instance.
+    fn fn_value(&mut self, d: &FnDecl, cname: &str) -> CV {
+        if let Some(f) = self.fvs.get(cname) {
+            return CV { c: f.clone(), k: K::Bor };
+        }
+        let tr = format!("tr_{cname}");
+        let fv = format!("fv_{cname}");
+        let mut b = format!("static V {tr}(MzFn *self, V *a, const char *site) {{\n    (void)self;\n");
+        let mut args = Vec::new();
+        for (j, p) in d.params.iter().enumerate() {
+            if p.inout {
+                let _ = writeln!(b, "    V io{j} = a[{j}];");
+                args.push(format!("&io{j}"));
+            } else {
+                args.push(format!("a[{j}]"));
+            }
+        }
+        args.push("site".into());
+        let _ = writeln!(b, "    V r = {cname}({});", args.join(", "));
+        for (j, _) in d.params.iter().enumerate().filter(|(_, p)| p.inout) {
+            let _ = writeln!(b, "    mz_drop(io{j});");
+        }
+        b += "    return r;\n}\n";
+        self.bodies += &b;
+        let _ = writeln!(self.protos, "static V {tr}(MzFn *, V *, const char *);");
+        let _ = writeln!(self.globals, "static V {fv};");
+        let _ = writeln!(self.init, "    {fv} = mz_fn_imm({tr});");
+        self.fvs.insert(cname.to_string(), fv.clone());
+        CV { c: fv, k: K::Bor }
+    }
+
+    /// `T.check`, `T.parse`, `T.from` as function values.
+    fn static_value(&mut self, res: &Res, span: Span) -> CV {
+        let (key, body) = match res {
+            Res::Check { alias, targs } => {
+                let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
+                let rf = self.refine(alias, &targs);
+                (format!("check:{rf}"), format!("    V m; if ({rf}(a[0], &m)) return mz_ok(a[0]);\n    mz_drop(a[0]);\n    return mz_err(m);\n"))
+            }
+            Res::Parse { alias } => {
+                let ok = match alias {
+                    Some(al) => {
+                        let rf = self.refine(al, &[]);
+                        format!("{{ V m; if ({rf}(mz_int(n), &m)) r = mz_ok(mz_int(n)); else r = mz_err(m); }}")
+                    }
+                    None => "r = mz_ok(mz_int(n));".into(),
+                };
+                (format!("parse:{alias:?}"), format!("    int64_t n; V r;\n    if (!mz_parse_i64(a[0], &n)) r = mz_parse_err(a[0]); else {ok}\n    mz_drop(a[0]);\n    return r;\n"))
+            }
+            Res::From => ("from".into(), "    return a[0];\n".into()),
+            _ => return self.unsup("M1009", span, "this function value"),
+        };
+        if let Some(f) = self.fvs.get(&key) {
+            return CV { c: f.clone(), k: K::Bor };
+        }
+        let n = self.next();
+        let (st, fv) = (format!("st{n}"), format!("fv_st{n}"));
+        let _ = write!(self.bodies, "static V {st}(MzFn *self, V *a, const char *site) {{\n    (void)self; (void)site;\n{body}}}\n");
+        let _ = writeln!(self.protos, "static V {st}(MzFn *, V *, const char *);");
+        let _ = writeln!(self.globals, "static V {fv};");
+        let _ = writeln!(self.init, "    {fv} = mz_fn_imm({st});");
+        self.fvs.insert(key, fv.clone());
+        CV { c: fv, k: K::Bor }
+    }
+
+    fn desc(&mut self, enum_name: &str, variant: &str, span: Span) -> Option<String> {
+        match (enum_name, variant) {
+            ("Option", "Some") => Some("&MZ_D_SOME".into()),
+            ("Option", "None") => Some("&MZ_D_NONE".into()),
+            ("Result", "Ok") => Some("&MZ_D_OK".into()),
+            ("Result", "Err") => Some("&MZ_D_ERR".into()),
+            _ => match self.descs.get(&format!("V:{enum_name}.{variant}")) {
+                Some(d) => Some(format!("&{d}")),
+                None => {
+                    self.unsup("M1009", span, &format!("the variant `{variant}`"));
+                    None
+                }
+            },
+        }
+    }
+
+    fn nullary(&mut self, enum_name: &str, variant: &str, span: Span) -> CV {
+        let Some(d) = self.desc(enum_name, variant, span) else { return imm("MZ_UNIT") };
+        let t = self.tmp();
+        self.emit(&format!("{t} = mz_agg(T_VAR, {d}, NULL);"));
+        CV { c: t, k: K::Own }
+    }
+
+    // ===== expressions =====
+    fn expr(&mut self, e: &'a Expr) -> CV {
+        let v = self.expr_kind(e);
+        if let Some(Ty::Named(alias, targs)) = self.info.ann.narrow.get(&e.id) {
+            let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
+            let rf = self.refine(alias, &targs);
+            let site = self.site(e.span);
+            self.emit(&format!("{{ V m; if (!{rf}({}, &m)) mz_panic_refine({site}, m); }}", v.c));
+        }
+        v
+    }
+
+    fn expr_kind(&mut self, e: &'a Expr) -> CV {
+        match &e.kind {
+            ExprKind::Int(n) => imm(format!("mz_int({})", int_lit(*n))),
+            ExprKind::Float(f) => imm(format!("mz_fbits(0x{:016x}ULL)", f.to_bits())),
+            ExprKind::Bool(b) => imm(format!("mz_bool({})", *b as i32)),
+            ExprKind::Unit => imm("MZ_UNIT"),
+            ExprKind::Str(segs) => {
+                let xs: Vec<&'a Expr> = segs.iter().filter_map(|s| if let StrSeg::Expr(x) = s { Some(x) } else { None }).collect();
+                if xs.is_empty() {
+                    let s: String = segs.iter().map(|s| if let StrSeg::Lit(l) = s { l.as_str() } else { "" }).collect();
+                    return CV { c: self.kstr(&s), k: K::Bor };
+                }
+                let vals = self.eval_list(&xs);
+                let t = self.tmp();
+                let mut code = String::from("{ MzSB b; sb_init(&b);");
+                let mut vi = vals.iter();
+                for s in segs {
+                    match s {
+                        StrSeg::Lit(l) => {
+                            let _ = write!(code, " sb_put(&b, {}, {});", cstr(l), l.len());
+                        }
+                        StrSeg::Expr(_) => {
+                            let _ = write!(code, " sb_show(&b, {}, 1);", vi.next().unwrap().c);
+                        }
+                    }
+                }
+                let _ = write!(code, " {t} = sb_done(&b); }}");
+                self.emit(&code);
+                for v in &vals {
+                    self.rel(v);
+                }
+                CV { c: t, k: K::Own }
+            }
+            ExprKind::Ident(n) => self.ident(e, n),
+            ExprKind::List(items) | ExprKind::Tuple(items) => {
+                let tag = if matches!(e.kind, ExprKind::List(_)) { "T_LIST" } else { "T_TUPLE" };
+                let xs: Vec<&'a Expr> = items.iter().collect();
+                let vals = self.eval_list(&xs);
+                let t = self.tmp();
+                if vals.is_empty() {
+                    self.emit(&format!("{t} = mz_vec_from({tag}, NULL, 0);"));
+                } else {
+                    let taken: Vec<String> = vals.iter().map(|v| self.take(v)).collect();
+                    self.emit(&format!("{{ V xs[] = {{{}}}; {t} = mz_vec_from({tag}, xs, {}); }}", taken.join(", "), vals.len()));
+                }
+                CV { c: t, k: K::Own }
+            }
+            ExprKind::Unary(op, x) => {
+                let v = self.expr(x);
+                let t = self.tmp();
+                match op {
+                    UnOp::Not => self.emit(&format!("{t} = mz_bool(!mz_truth({}));", v.c)),
+                    UnOp::Neg => {
+                        let site = self.site(e.span);
+                        self.emit(&format!("{t} = mz_neg({}, {site});", v.c));
+                    }
+                }
+                self.rel(&v);
+                imm(t)
+            }
+            ExprKind::Binary(op @ (BinOp::And | BinOp::Or), l, r) => {
+                let t = self.tmp();
+                let a = self.expr(l);
+                self.emit(&format!("{t} = mz_bool(mz_truth({}));", a.c));
+                self.rel(&a);
+                self.emit(&format!("if ({}mz_truth({t})) {{", if *op == BinOp::And { "" } else { "!" }));
+                let b = self.expr(r);
+                self.emit(&format!("{t} = mz_bool(mz_truth({}));", b.c));
+                self.rel(&b);
+                self.emit("}");
+                imm(t)
+            }
+            ExprKind::Binary(op, l, r) => {
+                let vals = self.eval_list(&[&**l, &**r]);
+                let (a, b) = (&vals[0].c, &vals[1].c);
+                let t = self.tmp();
+                let site = self.site(e.span);
+                let (code, cmp) = match op {
+                    BinOp::Eq => (format!("mz_bool(mz_eq({a}, {b}))"), true),
+                    BinOp::Ne => (format!("mz_bool(!mz_eq({a}, {b}))"), true),
+                    BinOp::Lt => (format!("mz_bool(mz_cmpop(0, {a}, {b}))"), true),
+                    BinOp::Le => (format!("mz_bool(mz_cmpop(1, {a}, {b}))"), true),
+                    BinOp::Gt => (format!("mz_bool(mz_cmpop(2, {a}, {b}))"), true),
+                    BinOp::Ge => (format!("mz_bool(mz_cmpop(3, {a}, {b}))"), true),
+                    _ => (format!("mz_arith({}, {a}, {b}, {site})", Self::opcode(*op)), false),
+                };
+                self.emit(&format!("{t} = {code};"));
+                self.rel(&vals[0]);
+                self.rel(&vals[1]);
+                if cmp {
+                    imm(t)
+                } else {
+                    self.result(e, t)
+                }
+            }
+            ExprKind::Range { lo, hi, inclusive } => {
+                let vals = self.eval_list(&[&**lo, &**hi]);
+                let t = self.tmp();
+                let site = self.site(e.span);
+                self.emit(&format!("{t} = mz_range_new({}, {}, {}, {site});", vals[0].c, vals[1].c, *inclusive as i32));
+                CV { c: t, k: K::Own }
+            }
+            ExprKind::Call { callee, args, .. } => self.call(e, callee, args),
+            ExprKind::MethodCall { recv, args, .. } => {
+                let is_static = matches!(&recv.kind, ExprKind::Ident(n) if self.lookup(n).is_none()) && self.res(recv.id).is_none();
+                self.method_like(e, recv, args, is_static)
+            }
+            ExprKind::Field { recv, name, .. } => self.field(e, recv, name),
+            ExprKind::Index { recv, index } => {
+                let vals = self.eval_list(&[&**recv, &**index]);
+                let site = self.site(e.span);
+                let access = format!("mz_index({}, {}, {site})", vals[0].c, vals[1].c);
+                let v = self.borrow_from(e, vals[0].clone(), access);
+                self.rel(&vals[1]);
+                v
+            }
+            ExprKind::Try(inner) => {
+                let v = self.expr(inner);
+                let v = self.own(v);
+                let t = self.tmp();
+                let site = self.site(e.span);
+                self.emit(&format!(
+                    "if (mz_try_good({0}, {site})) {{ {t} = mz_dup(AGG({0})->f[0]); mz_drop({0}); }} else {{ ret = {0}; goto mz_done; }}",
+                    v.c
+                ));
+                self.result(e, t)
+            }
+            ExprKind::With { recv, updates } => {
+                let v = self.expr(recv);
+                let t = self.tmp();
+                let site = self.site(e.span);
+                self.emit(&format!("{t} = mz_with_copy({}, {site});", v.c));
+                self.rel(&v);
+                for u in updates {
+                    match u {
+                        Update::Field(f, _, x) => {
+                            let x = self.expr(x);
+                            let fid = self.fid(f);
+                            let tx = self.take(&x);
+                            self.emit(&format!("mz_with_field(&{t}, {fid}, {tx});"));
+                        }
+                        Update::Key(k, x) => {
+                            let vals = self.eval_list(&[k, x]);
+                            let (tk, tx) = (self.take(&vals[0]), self.take(&vals[1]));
+                            self.emit(&format!("mz_with_key(&{t}, {tk}, {tx});"));
+                        }
+                    }
+                }
+                self.emit(&format!("mz_recheck({t}, {site});"));
+                CV { c: t, k: K::Own }
+            }
+            ExprKind::If { cond, then, els } => {
+                let c = self.expr(cond);
+                let t = self.tmp();
+                self.emit(&format!("if (mz_truth({})) {{", c.c));
+                let v = self.expr(then);
+                let tv = self.take(&v);
+                self.emit(&format!("{t} = {tv};\n}} else {{"));
+                match els {
+                    Some(x) => {
+                        let v = self.expr(x);
+                        let tv = self.take(&v);
+                        self.emit(&format!("{t} = {tv};"));
+                    }
+                    None => self.emit(&format!("{t} = MZ_UNIT;")),
+                }
+                self.emit("}");
+                self.result(e, t)
+            }
+            ExprKind::Match { scrut, arms } => self.match_expr(e, scrut, arms),
+            ExprKind::Block(stmts) => self.block(stmts),
+            ExprKind::Lambda { params, body, .. } => self.lambda(params, body),
+            ExprKind::While { cond, invariants, decreases, body } => {
+                self.fx.loops.push(None);
+                let (dp, dh) = (format!("dp{}", self.next()), format!("dh{}", self.next()));
+                if decreases.is_some() {
+                    let _ = writeln!(self.fx.decls, "    int64_t {dp} = 0; int {dh} = 0;");
+                }
+                self.emit("for (;;) {");
+                for inv in invariants {
+                    let c = self.expr(inv);
+                    let site = self.site(inv.span);
+                    self.emit(&format!("if (!mz_truth({})) {{", c.c));
+                    self.contract("loop invariant failed:", inv, &site, None);
+                    self.emit("}");
+                    self.rel(&c);
+                }
+                let c = self.expr(cond);
+                self.emit(&format!("if (!mz_truth({})) break;", c.c));
+                self.rel(&c);
+                if let Some(d) = decreases {
+                    let m = self.expr(d);
+                    let site = self.site(d.span);
+                    self.emit(&format!("{{ int64_t mv = mz_toi({}); char nb[160];", m.c));
+                    self.emit("if (mv < 0) { snprintf(nb, sizeof nb, \"`decreases` must stay >= 0, but it is %lld\", (long long)mv);");
+                    self.contract("loop measure is negative:", d, &site, Some("nb"));
+                    self.emit(&format!(
+                        "}}\nif ({dh} && mv >= {dp}) {{ snprintf(nb, sizeof nb, \"it was %lld on the previous iteration and is %lld now\", (long long){dp}, (long long)mv);"
+                    ));
+                    self.contract("loop measure did not decrease:", d, &site, Some("nb"));
+                    self.emit(&format!("}}\n{dp} = mv; {dh} = 1; }}"));
+                    self.rel(&m);
+                }
+                let v = self.expr(body);
+                self.rel(&v);
+                self.emit("}");
+                self.fx.loops.pop();
+                imm("MZ_UNIT")
+            }
+            ExprKind::For { pat, iter, body } => {
+                self.for_loop(iter, &mut |g, x| {
+                    g.bind_pat(pat, x);
+                    let v = g.expr(body);
+                    g.rel(&v);
+                });
+                imm("MZ_UNIT")
+            }
+            ExprKind::Loop(body) => {
+                let t = self.tmp();
+                self.fx.loops.push(Some(t.clone()));
+                self.emit("for (;;) {");
+                let v = self.expr(body);
+                self.rel(&v);
+                self.emit("}");
+                self.fx.loops.pop();
+                self.result(e, t)
+            }
+            ExprKind::Break(v) => {
+                let target = self.fx.loops.last().cloned().flatten();
+                match (v, target) {
+                    (Some(x), Some(t)) => {
+                        let x = self.expr(x);
+                        let tx = self.take(&x);
+                        self.emit(&format!("{t} = {tx};"));
+                    }
+                    (Some(x), None) => {
+                        let x = self.expr(x);
+                        self.rel(&x);
+                    }
+                    (None, Some(t)) => self.emit(&format!("{t} = MZ_UNIT;")),
+                    (None, None) => {}
+                }
+                self.emit("break;");
+                imm("MZ_UNIT")
+            }
+            ExprKind::Continue => {
+                self.emit("continue;");
+                imm("MZ_UNIT")
+            }
+            ExprKind::Return(v) => {
+                let tx = match v {
+                    Some(x) => {
+                        let x = self.expr(x);
+                        self.take(&x)
+                    }
+                    None => "MZ_UNIT".into(),
+                };
+                self.emit(&format!("ret = {tx}; goto mz_done;"));
+                imm("MZ_UNIT")
+            }
+            ExprKind::Quant { forall, var, iter, body } => {
+                let t = self.tmp();
+                let f = *forall as i32;
+                self.emit(&format!("{t} = mz_bool({f});"));
+                let name = var.0.clone();
+                self.for_loop(iter, &mut |g, x| {
+                    let l = g.new_local(&name);
+                    g.emit(&format!("mz_drop({l}); {l} = mz_dup({x});"));
+                    let b = g.expr(body);
+                    g.emit(&format!("if (mz_truth({}) != {f}) {{ {t} = mz_bool({}); break; }}", b.c, 1 - f));
+                    g.rel(&b);
+                });
+                imm(t)
+            }
+            ExprKind::Scope { .. } => self.unsup("M1000", e.span, "`scope` blocks (structured concurrency)"),
+            ExprKind::Channel { .. } => self.unsup("M1001", e.span, "channels"),
+            ExprKind::Select { .. } => self.unsup("M1002", e.span, "`select`"),
+        }
+    }
+
+    fn opcode(op: BinOp) -> &'static str {
+        match op {
+            BinOp::Add => "OP_ADD",
+            BinOp::Sub => "OP_SUB",
+            BinOp::Mul => "OP_MUL",
+            BinOp::Div => "OP_DIV",
+            BinOp::Rem => "OP_REM",
+            BinOp::AddWrap => "OP_ADDW",
+            BinOp::SubWrap => "OP_SUBW",
+            _ => "OP_MULW",
+        }
+    }
+
+    /// Iterate a range, list or map; `each` compiles the body with the element's C expression.
+    fn for_loop(&mut self, iter: &'a Expr, each: &mut dyn FnMut(&mut Self, &str)) {
+        let it = self.expr(iter);
+        let site = self.site(iter.span);
+        let is_range = matches!(self.info.ann.types.get(&iter.id).map(|t| self.ty_now(t)), Some(Ty::Range));
+        let x = self.tmp();
+        let k = format!("k{}", self.next());
+        let held = if is_range {
+            let (lo, hi) = (format!("lo{}", self.next()), format!("hi{}", self.next()));
+            let _ = writeln!(self.fx.decls, "    int64_t {k} = 0, {lo} = 0, {hi} = 0;");
+            self.emit(&format!("if ({0}.t != T_RANGE) mz_panic({site}, \"internal error: not iterable\");\n{lo} = RNG({0})->lo; {hi} = RNG({0})->hi;", it.c));
+            self.rel(&it);
+            self.emit(&format!("for ({k} = {lo}; {k} < {hi}; {k}++) {{\n{x} = mz_int({k});"));
+            None
+        } else {
+            let h = self.tmp();
+            self.fx.owned.push(h.clone());
+            let _ = writeln!(self.fx.decls, "    int64_t {k} = 0;");
+            self.emit(&format!("{h} = mz_iter_list({}, {site});", it.c));
+            self.rel(&it);
+            self.emit(&format!("for ({k} = 0; {k} < VEC({h})->len; {k}++) {{\n{x} = VEC({h})->a[{k}];"));
+            Some(h)
+        };
+        self.fx.loops.push(None);
+        let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+        each(self, &x);
+        self.cleanup(mark, smark);
+        self.fx.loops.pop();
+        self.emit("}");
+        if let Some(h) = held {
+            self.emit(&format!("mz_drop({h}); {h} = MZ_UNIT;"));
+        }
+    }
+
+    fn cleanup(&mut self, mark: usize, smark: usize) {
+        let locals: Vec<String> = self.fx.scope.drain(smark..).collect();
+        for l in locals {
+            self.emit(&format!("mz_drop({l}); {l} = MZ_UNIT;"));
+        }
+        self.fx.env.truncate(mark);
+    }
+
+    fn ident(&mut self, e: &'a Expr, n: &str) -> CV {
+        let k = if self.scalar(e) { K::Imm } else { K::Bor };
+        if self.fx.in_old {
+            if let Some(c) = self.lookup(&format!("old${n}")) {
+                return CV { c, k };
+            }
+        }
+        if let Some(c) = self.lookup(n) {
+            return CV { c, k };
+        }
+        match self.res(e.id) {
+            Some(Res::Fn { name, targs }) => {
+                let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1009", e.span, "this function") };
+                let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
+                let tyenv = self.generic_env(d, &targs, None);
+                let c = self.inst(d, tyenv);
+                self.fn_value(d, &c)
+            }
+            Some(Res::Variant { enum_name, variant }) => self.nullary(enum_name, variant, e.span),
+            _ => self.unsup("M1009", e.span, &format!("the name `{n}` here")),
+        }
+    }
+
+    fn lambda(&mut self, params: &'a [Param], body: &'a Expr) -> CV {
+        let mut names: Vec<String> = Vec::new();
+        visit(body, &mut |x| {
+            if let ExprKind::Ident(n) = &x.kind {
+                if !names.contains(n) {
+                    names.push(n.clone());
+                }
+            }
+        });
+        let captured: Vec<(String, String)> = names.into_iter().filter_map(|n| self.lookup(&n).map(|c| (n, c))).collect();
+        let name = format!("lam{}", self.next());
+        let tyenv = self.fx.tyenv.clone();
+        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, ..Fx::default() });
+        self.emit("    mz_enter(site);");
+        for (i, (n, _)) in captured.iter().enumerate() {
+            let l = self.new_local(n);
+            self.emit(&format!("{l} = mz_dup(self->env[{i}]);"));
+        }
+        for (i, p) in params.iter().enumerate() {
+            let l = self.new_local(&p.name);
+            self.emit(&format!("{l} = a[{i}];"));
+        }
+        let v = self.expr(body);
+        let t = self.take(&v);
+        self.emit(&format!("ret = {t};\nmz_done: ;\nmz_depth--;"));
+        let drops = self.drops();
+        let _ = writeln!(self.protos, "static V {name}(MzFn *self, V *a, const char *site);");
+        let _ = write!(
+            self.bodies,
+            "static V {name}(MzFn *self, V *a, const char *site) {{\n    V ret = MZ_UNIT;\n    (void)self; (void)a;\n{}{}{drops}    return ret;\n}}\n",
+            self.fx.decls, self.fx.body
+        );
+        self.fx = saved;
+        let t = self.tmp();
+        if captured.is_empty() {
+            self.emit(&format!("{t} = mz_closure({name}, 0, NULL);"));
+        } else {
+            let env: Vec<String> = captured.iter().map(|(_, c)| format!("mz_dup({c})")).collect();
+            self.emit(&format!("{{ V env[] = {{{}}}; {t} = mz_closure({name}, {}, env); }}", env.join(", "), captured.len()));
+        }
+        CV { c: t, k: K::Own }
+    }
+
+    fn block(&mut self, stmts: &'a [Stmt]) -> CV {
+        let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+        let mut last = imm("MZ_UNIT");
+        for (i, s) in stmts.iter().enumerate() {
+            match &s.kind {
+                StmtKind::Expr(x) => {
+                    let v = self.expr(x);
+                    if i + 1 == stmts.len() {
+                        last = self.pin(v);
+                    } else {
+                        self.rel(&v);
+                    }
+                }
+                StmtKind::Let { pat, value, .. } => match value {
+                    Some(x) => {
+                        let v = self.expr(x);
+                        if let PatKind::Bind(n) = &pat.kind {
+                            let tv = self.take(&v);
+                            let l = self.new_local(n);
+                            self.emit(&format!("mz_drop({l}); {l} = {tv};"));
+                        } else {
+                            self.bind_pat(pat, &v.c);
+                            self.rel(&v);
+                        }
+                    }
+                    None => {
+                        if let PatKind::Bind(n) = &pat.kind {
+                            let l = self.new_local(n);
+                            self.emit(&format!("mz_drop({l}); {l} = MZ_UNIT;"));
+                        }
+                    }
+                },
+                StmtKind::Assign { target, op, value } => self.assign(s.span, target, *op, value),
+                StmtKind::Assert(x) => {
+                    let c = self.expr(x);
+                    let site = self.site(x.span);
+                    self.emit(&format!("if (!mz_truth({})) {{", c.c));
+                    self.contract("assertion failed:", x, &site, None);
+                    self.emit("}");
+                    self.rel(&c);
+                }
+            }
+        }
+        self.cleanup(mark, smark);
+        last
+    }
+
+    fn bind_pat(&mut self, p: &Pattern, src: &str) {
+        match &p.kind {
+            PatKind::Bind(n) => {
+                let l = self.new_local(n);
+                self.emit(&format!("mz_drop({l}); {l} = mz_dup({src});"));
+            }
+            PatKind::Tuple(ps) => {
+                for (i, sp) in ps.iter().enumerate() {
+                    self.bind_pat(sp, &format!("VEC({src})->a[{i}]"));
+                }
+            }
+            PatKind::Variant { fields, positional, .. } => {
+                for (i, sp) in positional.iter().enumerate() {
+                    self.bind_pat(sp, &format!("AGG({src})->f[{i}]"));
+                }
+                for pf in fields {
+                    let fid = self.fid(&pf.name);
+                    self.bind_pat(&pf.pat, &format!("mz_var_fld({src}, {fid})"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn pat_cond(&mut self, p: &Pattern, src: &str) -> String {
+        match &p.kind {
+            PatKind::Wild | PatKind::Bind(_) => "1".into(),
+            PatKind::Int(n) => format!("({src}.t == T_INT && {src}.u.i == {})", int_lit(*n)),
+            PatKind::Range(a, b) => format!("({src}.t == T_INT && {src}.u.i >= {} && {src}.u.i <= {})", int_lit(*a), int_lit(*b)),
+            PatKind::Str(s) => format!("mz_streq({src}, {})", self.kstr(s)),
+            PatKind::Bool(b) => format!("({src}.t == T_BOOL && {src}.u.i == {})", *b as i32),
+            PatKind::Tuple(ps) => {
+                let mut c = vec![format!("{src}.t == T_TUPLE && VEC({src})->len >= {}", ps.len())];
+                for (i, sp) in ps.iter().enumerate() {
+                    c.push(self.pat_cond(sp, &format!("VEC({src})->a[{i}]")));
+                }
+                format!("({})", c.join(" && "))
+            }
+            PatKind::Variant { name, fields, positional, .. } => {
+                let vid = self.vid(name);
+                let mut c = vec![format!("{src}.t == T_VAR && AGG({src})->d->vid == {vid}")];
+                for (i, sp) in positional.iter().enumerate() {
+                    c.push(format!("mz_var_has_at({src}, {i})"));
+                    c.push(self.pat_cond(sp, &format!("AGG({src})->f[{i}]")));
+                }
+                for pf in fields {
+                    let fid = self.fid(&pf.name);
+                    c.push(format!("mz_var_has({src}, {fid})"));
+                    c.push(self.pat_cond(&pf.pat, &format!("mz_var_fld({src}, {fid})")));
+                }
+                format!("({})", c.join(" && "))
+            }
+        }
+    }
+
+    fn match_expr(&mut self, e: &'a Expr, scrut: &'a Expr, arms: &'a [Arm]) -> CV {
+        let s = self.expr(scrut);
+        if s.k == K::Own {
+            self.fx.owned.push(s.c.clone());
+        }
+        let t = self.tmp();
+        let end = self.label();
+        for arm in arms {
+            let next = self.label();
+            let cond = self.pat_cond(&arm.pat, &s.c);
+            if cond != "1" {
+                self.emit(&format!("if (!{cond}) goto {next};"));
+            }
+            let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+            self.bind_pat(&arm.pat, &s.c);
+            if let Some(g) = &arm.guard {
+                let gv = self.expr(g);
+                self.emit(&format!("if (!mz_truth({})) goto {next};", gv.c));
+            }
+            let v = self.expr(&arm.body);
+            let tv = self.take(&v);
+            self.emit(&format!("{t} = {tv};"));
+            self.cleanup(mark, smark);
+            self.emit(&format!("goto {end};\n{next}: ;"));
+        }
+        let site = self.site(e.span);
+        self.emit(&format!("mz_panic_v({site}, \"no match arm matched \", {});\n{end}: ;", s.c));
+        if s.k == K::Own {
+            self.emit(&format!("mz_drop({0}); {0} = MZ_UNIT;", s.c));
+        }
+        self.result(e, t)
+    }
+
+    // ===== places =====
+    fn place(&mut self, e: &'a Expr, own_keys: bool) -> Option<Place> {
+        match &e.kind {
+            ExprKind::Ident(n) => match self.lookup(n) {
+                Some(root) => Some(Place { root, segs: Vec::new() }),
+                None => {
+                    self.unsup("M1009", e.span, &format!("assignment to `{n}`"));
+                    None
+                }
+            },
+            ExprKind::Field { recv, name, .. } => {
+                let mut p = self.place(recv, own_keys)?;
+                if self.res(e.id) != Some(&Res::Unwrap) {
+                    match name.parse::<usize>() {
+                        Ok(i) => p.segs.push(PSeg::Tup(i)),
+                        Err(_) => {
+                            let fid = self.fid(name);
+                            p.segs.push(PSeg::Field(fid));
+                        }
+                    }
+                }
+                Some(p)
+            }
+            ExprKind::Index { recv, index } => {
+                let mut p = self.place(recv, own_keys)?;
+                let k = self.expr(index);
+                let k = if own_keys { self.own(k) } else { k };
+                p.segs.push(PSeg::Key(k));
+                Some(p)
+            }
+            _ => {
+                self.unsup("M1009", e.span, "this assignment target");
+                None
+            }
+        }
+    }
+
+    /// Pointers to the root and to the first `upto` children of a place, made unique on the way.
+    fn chain(&mut self, pl: &Place, upto: usize, site: &str) -> Vec<String> {
+        let p0 = self.ptmp();
+        self.emit(&format!("{p0} = &{};", pl.root));
+        let mut ps = vec![p0];
+        for seg in &pl.segs[..upto] {
+            let prev = ps.last().unwrap().clone();
+            let p = self.ptmp();
+            let code = match seg {
+                PSeg::Field(fid) => format!("{p} = mz_mut_field({prev}, {fid}, {site});"),
+                PSeg::Tup(i) => format!("{p} = mz_mut_tup({prev}, {i}, {site});"),
+                PSeg::Key(k) => format!("{p} = mz_mut_index({prev}, {}, {site});", k.c),
+            };
+            self.emit(&code);
+            ps.push(p);
+        }
+        ps
+    }
+
+    fn rel_keys(&mut self, pl: &Place) {
+        for s in &pl.segs {
+            if let PSeg::Key(k) = s {
+                self.rel(k);
+            }
+        }
+    }
+
+    fn assign(&mut self, span: Span, target: &'a Expr, op: Option<BinOp>, value: &'a Expr) {
+        let Some(pl) = self.place(target, self.has_mut(value)) else { return };
+        let tsite = self.site(target.span);
+        let nv = match op {
+            None => {
+                let v = self.expr(value);
+                let t = self.tmp();
+                let tv = self.take(&v);
+                self.emit(&format!("{t} = {tv};"));
+                t
+            }
+            Some(op) => {
+                let mut cur = pl.root.clone();
+                for seg in &pl.segs {
+                    let t = self.tmp();
+                    let code = match seg {
+                        PSeg::Field(fid) => format!("{t} = mz_field({cur}, {fid}, {tsite});"),
+                        PSeg::Tup(i) => format!("{t} = mz_tup({cur}, {i}, {tsite});"),
+                        PSeg::Key(k) => format!("{t} = mz_index({cur}, {}, {tsite});", k.c),
+                    };
+                    self.emit(&code);
+                    cur = t;
+                }
+                let rv = self.expr(value);
+                let t = self.tmp();
+                let ssite = self.site(span);
+                self.emit(&format!("{t} = mz_arith({}, {cur}, {}, {ssite});", Self::opcode(op), rv.c));
+                self.rel(&rv);
+                t
+            }
+        };
+        let n = pl.segs.len();
+        if n == 0 {
+            self.emit(&format!("mz_drop({0}); {0} = {nv};", pl.root));
+            return;
+        }
+        let ps = self.chain(&pl, n - 1, &tsite);
+        let last = ps.last().unwrap().clone();
+        let code = match &pl.segs[n - 1] {
+            PSeg::Key(k) => format!("mz_set_index({last}, {}, {nv}, {tsite});", k.c),
+            PSeg::Field(fid) => format!("{{ V *s = mz_mut_field({last}, {fid}, {tsite}); mz_drop(*s); *s = {nv}; }}"),
+            PSeg::Tup(i) => format!("{{ V *s = mz_mut_tup({last}, {i}, {tsite}); mz_drop(*s); *s = {nv}; }}"),
+        };
+        self.emit(&code);
+        for p in ps.iter().rev() {
+            self.emit(&format!("mz_recheck(*{p}, {tsite});"));
+        }
+        self.rel_keys(&pl);
+    }
+
+    // ===== calls =====
+    fn call(&mut self, e: &'a Expr, callee: &'a Expr, args: &'a [Arg]) -> CV {
+        if matches!(self.res(e.id), Some(Res::Builtin(b)) if b == "old") {
+            let prev = std::mem::replace(&mut self.fx.in_old, true);
+            let v = self.expr(&args[0].value);
+            self.fx.in_old = prev;
+            return v;
+        }
+        if self.info.ann.piped_method.contains(&e.id) {
+            return self.method_like(e, &args[0].value, &args[1..], false);
+        }
+        match self.res(e.id) {
+            Some(Res::Fn { name, targs }) => {
+                let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1009", e.span, "this call") };
+                let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
+                let tyenv = self.generic_env(d, &targs, None);
+                let c = self.inst(d, tyenv);
+                self.call_decl(e, d, &c, None, args)
+            }
+            Some(Res::Record(n)) => self.construct_record(e, n, args),
+            Some(Res::Variant { enum_name, variant }) => self.construct_variant(e, enum_name, variant, args),
+            Some(Res::ActorNew(_)) => self.unsup("M1003", e.span, "actors"),
+            Some(Res::Method { .. }) => self.method_like(e, callee, args, true),
+            _ => {
+                let mut xs: Vec<&'a Expr> = vec![callee];
+                xs.extend(args.iter().map(|a| &a.value));
+                let vals = self.eval_list(&xs);
+                let t = self.tmp();
+                let site = self.site(e.span);
+                if vals.len() == 1 {
+                    self.emit(&format!("{t} = mz_call({}, NULL, {site});", vals[0].c));
+                } else {
+                    let taken: Vec<String> = vals[1..].iter().map(|v| self.take(v)).collect();
+                    self.emit(&format!("{{ V av[] = {{{}}}; {t} = mz_call({}, av, {site}); }}", taken.join(", "), vals[0].c));
+                }
+                self.rel(&vals[0]);
+                self.result(e, t)
+            }
+        }
+    }
+
+    /// Call a compiled function instance with the interpreter's argument rules: written order,
+    /// named arguments placed by name, `inout` arguments written back (with invariant rechecks).
+    fn call_decl(&mut self, e: &'a Expr, d: &'a FnDecl, cname: &str, self_val: Option<CV>, args: &'a [Arg]) -> CV {
+        let offset = usize::from(self_val.is_some());
+        let params = &d.params[offset..];
+        let mut slots: Vec<Option<Slot>> = (0..params.len().max(args.len())).map(|_| None).collect();
+        for (i, a) in args.iter().enumerate() {
+            let pi = match &a.name {
+                Some((n, _)) => params.iter().position(|p| p.name == *n).unwrap_or(i),
+                None => i,
+            };
+            let later = args[i + 1..].iter().any(|b| b.inout || self.has_mut(&b.value));
+            if a.inout {
+                match self.place(&a.value, later) {
+                    Some(p) => slots[pi] = Some(Slot::Place(p)),
+                    None => return imm("MZ_UNIT"),
+                }
+            } else {
+                let v = self.expr(&a.value);
+                slots[pi] = Some(Slot::Val(if later { self.pin(v) } else { v }));
+            }
+        }
+        let site = self.site(e.span);
+        let mut argv = Vec::new();
+        let mut after = Vec::new();
+        if let Some(sv) = &self_val {
+            let tv = self.take(sv);
+            if d.params[0].inout {
+                let t = self.tmp();
+                self.emit(&format!("{t} = {tv};"));
+                argv.push(format!("&{t}"));
+                after.push(format!("mz_drop({t}); {t} = MZ_UNIT;"));
+            } else {
+                argv.push(tv);
+            }
+        }
+        let mut places = Vec::new();
+        for (j, p) in params.iter().enumerate() {
+            let slot = slots.get_mut(j).and_then(|s| s.take());
+            match (p.inout, slot) {
+                (true, Some(Slot::Place(pl))) => {
+                    let n = pl.segs.len();
+                    let ps = self.chain(&pl, n, &site);
+                    argv.push(ps.last().unwrap().clone());
+                    places.push((pl, ps));
+                }
+                (true, other) => {
+                    let t = self.tmp();
+                    if let Some(Slot::Val(v)) = other {
+                        let tv = self.take(&v);
+                        self.emit(&format!("{t} = {tv};"));
+                    }
+                    argv.push(format!("&{t}"));
+                    after.push(format!("mz_drop({t}); {t} = MZ_UNIT;"));
+                }
+                (false, Some(Slot::Val(v))) => argv.push(self.take(&v)),
+                (false, _) => argv.push("MZ_UNIT".into()),
+            }
+        }
+        argv.push(site.clone());
+        let t = self.tmp();
+        self.emit(&format!("{t} = {cname}({});", argv.join(", ")));
+        for (pl, ps) in places {
+            let n = pl.segs.len();
+            for p in ps[..n].iter().rev() {
+                self.emit(&format!("mz_recheck(*{p}, {site});"));
+            }
+            self.rel_keys(&pl);
+        }
+        for a in after {
+            self.emit(&a);
+        }
+        self.result(e, t)
+    }
+
+    fn method_like(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], is_static: bool) -> CV {
+        let Some(res) = self.res(e.id) else { return self.unsup("M1009", e.span, "this call") };
+        let site = self.site(e.span);
+        match res {
+            Res::Builtin(m) => {
+                if !BUILTINS.contains(&m.as_str()) {
+                    return self.unsup("M1004", e.span, &format!("the built-in method `{m}`"));
+                }
+                let mut xs: Vec<&'a Expr> = vec![recv];
+                xs.extend(args.iter().map(|a| &a.value));
+                let vals = self.eval_list(&xs);
+                let a0 = vals.get(1).map(|v| v.c.clone()).unwrap_or_else(|| "MZ_UNIT".into());
+                let a1 = vals.get(2).map(|v| v.c.clone()).unwrap_or_else(|| "MZ_UNIT".into());
+                let t = self.tmp();
+                self.emit(&format!("{t} = mz_b_{m}({}, {a0}, {a1}, {site});", vals[0].c));
+                for v in &vals {
+                    self.rel(v);
+                }
+                self.result(e, t)
+            }
+            Res::BuiltinMut(m) => {
+                if !BUILTINS_MUT.contains(&m.as_str()) {
+                    return self.unsup("M1004", e.span, &format!("the built-in method `{m}`"));
+                }
+                let later = args.iter().any(|a| self.has_mut(&a.value));
+                let Some(pl) = self.place(recv, later) else { return imm("MZ_UNIT") };
+                let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
+                let vals = self.eval_list(&xs);
+                let taken: Vec<String> = vals.iter().map(|v| self.take(v)).collect();
+                let a0 = taken.first().cloned().unwrap_or_else(|| "MZ_UNIT".into());
+                let a1 = taken.get(1).cloned().unwrap_or_else(|| "MZ_UNIT".into());
+                let n = pl.segs.len();
+                let ps = self.chain(&pl, n, &site);
+                let t = self.tmp();
+                self.emit(&format!("{t} = mz_bm_{m}({}, {a0}, {a1}, {site});", ps[n]));
+                for p in ps[..n].iter().rev() {
+                    self.emit(&format!("mz_recheck(*{p}, {site});"));
+                }
+                self.rel_keys(&pl);
+                self.result(e, t)
+            }
+            Res::Method { self_ty, trait_name, name, targs } => {
+                let st = self.ty_now(self_ty);
+                let Some(d) = self.find_impl(&st, trait_name, name) else {
+                    return self.unsup("M1009", e.span, &format!("the method `{name}` for `{st}`"));
+                };
+                let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
+                let tyenv = self.generic_env(d, &targs, Some(&st));
+                let c = self.inst(d, tyenv);
+                let has_self = d.params.first().is_some_and(|p| p.name == "self" && p.ty.is_none());
+                if is_static || !has_self {
+                    self.call_decl(e, d, &c, None, args)
+                } else {
+                    let sv = self.expr(recv);
+                    let later = args.iter().any(|a| a.inout || self.has_mut(&a.value));
+                    let sv = if later { self.pin(sv) } else { sv };
+                    self.call_decl(e, d, &c, Some(sv), args)
+                }
+            }
+            Res::Variant { enum_name, variant } => self.construct_variant(e, enum_name, variant, args),
+            Res::Check { alias, targs } => {
+                let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
+                let rf = self.refine(alias, &targs);
+                let x = self.expr(&args[0].value);
+                let xo = self.tmp();
+                let tx = self.take(&x);
+                let t = self.tmp();
+                self.emit(&format!("{xo} = {tx};\n{{ V m; if ({rf}({xo}, &m)) {t} = mz_ok({xo}); else {{ {t} = mz_err(m); mz_drop({xo}); }} {xo} = MZ_UNIT; }}"));
+                CV { c: t, k: K::Own }
+            }
+            Res::Parse { alias } => {
+                let s = self.expr(&args[0].value);
+                let t = self.tmp();
+                let ok = match alias {
+                    Some(al) => {
+                        let rf = self.refine(al, &[]);
+                        format!("{{ V m; if ({rf}(mz_int(n), &m)) {t} = mz_ok(mz_int(n)); else {t} = mz_err(m); }}")
+                    }
+                    None => format!("{t} = mz_ok(mz_int(n));"),
+                };
+                self.emit(&format!("{{ int64_t n; if (!mz_parse_i64({0}, &n)) {t} = mz_parse_err({0}); else {ok} }}", s.c));
+                self.rel(&s);
+                CV { c: t, k: K::Own }
+            }
+            Res::From => {
+                let x = self.expr(&args[0].value);
+                let t = self.tmp();
+                let tx = self.take(&x);
+                self.emit(&format!("{t} = {tx};"));
+                self.result(e, t)
+            }
+            Res::MapEmpty | Res::ListEmpty => {
+                let t = self.tmp();
+                self.emit(&format!("{t} = {};", if *res == Res::MapEmpty { "mz_map_empty()" } else { "mz_list_empty()" }));
+                CV { c: t, k: K::Own }
+            }
+            Res::ArgsFrom => {
+                let l = self.expr(&args[0].value);
+                let t = self.tmp();
+                self.emit(&format!("{t} = mz_args_from({});", l.c));
+                self.rel(&l);
+                CV { c: t, k: K::Own }
+            }
+            Res::Send(_) | Res::Ask(_) | Res::ActorNew(_) => self.unsup("M1003", e.span, "actors"),
+            _ => self.unsup("M1009", e.span, "this call"),
+        }
+    }
+
+    fn construct_record(&mut self, e: &'a Expr, name: &str, args: &'a [Arg]) -> CV {
+        let Some(decl) = self.records.get(name).copied() else { return self.unsup("M1009", e.span, &format!("the record `{name}`")) };
+        let desc = self.descs[&format!("R:{name}")].clone();
+        let vals = self.ordered(args, &decl.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
+        let t = self.tmp();
+        let site = self.site(e.span);
+        if vals.is_empty() {
+            self.emit(&format!("{t} = mz_agg(T_REC, &{desc}, NULL);"));
+        } else {
+            self.emit(&format!("{{ V fs[] = {{{}}}; {t} = mz_agg(T_REC, &{desc}, fs); }}", vals.join(", ")));
+        }
+        self.emit(&format!("mz_recheck({t}, {site});"));
+        CV { c: t, k: K::Own }
+    }
+
+    /// Evaluate arguments in written order and return them (taken) in field order.
+    fn ordered(&mut self, args: &'a [Arg], names: &[String]) -> Vec<String> {
+        let mut slots: Vec<Option<String>> = vec![None; names.len()];
+        let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
+        let vals = self.eval_list(&xs);
+        for (a, v) in args.iter().zip(vals) {
+            let n = a.name.as_ref().map(|n| n.0.as_str()).unwrap_or("");
+            let i = names.iter().position(|f| f == n).unwrap_or(0);
+            let tv = self.take(&v);
+            if let Some(slot) = slots.get_mut(i) {
+                if let Some(old) = slot.replace(tv) {
+                    self.emit(&format!("mz_drop({old});"));
+                }
+            }
+        }
+        slots.into_iter().map(|s| s.unwrap_or_else(|| "MZ_UNIT".into())).collect()
+    }
+
+    fn construct_variant(&mut self, e: &'a Expr, enum_name: &str, variant: &str, args: &'a [Arg]) -> CV {
+        if matches!(enum_name, "Option" | "Result") && !args.is_empty() {
+            let x = self.expr(&args[0].value);
+            let tx = self.take(&x);
+            let t = self.tmp();
+            let f = match variant {
+                "Err" => "mz_err",
+                "Ok" => "mz_ok",
+                _ => "mz_some",
+            };
+            self.emit(&format!("{t} = {f}({tx});"));
+            return CV { c: t, k: K::Own };
+        }
+        let Some(desc) = self.desc(enum_name, variant, e.span) else { return imm("MZ_UNIT") };
+        let names = self.variants.get(&(enum_name.to_string(), variant.to_string())).cloned().unwrap_or_default();
+        let vals = self.ordered(args, &names);
+        let t = self.tmp();
+        if vals.is_empty() {
+            self.emit(&format!("{t} = mz_agg(T_VAR, {desc}, NULL);"));
+        } else {
+            self.emit(&format!("{{ V fs[] = {{{}}}; {t} = mz_agg(T_VAR, {desc}, fs); }}", vals.join(", ")));
+        }
+        CV { c: t, k: K::Own }
+    }
+
+    fn field(&mut self, e: &'a Expr, recv: &'a Expr, name: &str) -> CV {
+        match self.res(e.id) {
+            Some(Res::FloatPi) => return imm(format!("mz_fbits(0x{:016x}ULL)", std::f64::consts::PI.to_bits())),
+            Some(Res::Unwrap) => return self.expr(recv),
+            Some(Res::Builtin(b)) => {
+                let v = self.expr(recv);
+                let t = self.tmp();
+                let site = self.site(e.span);
+                self.emit(&format!("{t} = mz_prop({}, {}, {site});", cstr(b), v.c));
+                self.rel(&v);
+                return self.result(e, t);
+            }
+            Some(Res::Method { self_ty, trait_name, name, targs }) => {
+                let st = self.ty_now(self_ty);
+                let Some(d) = self.find_impl(&st, trait_name, name) else {
+                    return self.unsup("M1009", e.span, &format!("the method `{name}` for `{st}`"));
+                };
+                let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
+                let tyenv = self.generic_env(d, &targs, Some(&st));
+                let c = self.inst(d, tyenv);
+                return self.fn_value(d, &c);
+            }
+            Some(Res::Variant { enum_name, variant }) => return self.nullary(enum_name, variant, e.span),
+            Some(r @ (Res::Check { .. } | Res::Parse { .. } | Res::From)) => return self.static_value(r, e.span),
+            _ => {}
+        }
+        let v = self.expr(recv);
+        let site = self.site(e.span);
+        let access = match name.parse::<usize>() {
+            Ok(i) => format!("mz_tup({}, {i}, {site})", v.c),
+            Err(_) => format!("mz_field({}, {}, {site})", v.c, self.fid(name)),
+        };
+        self.borrow_from(e, v, access)
+    }
+}
