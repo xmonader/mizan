@@ -1,0 +1,8 @@
+// expect-output: Some("/home/me") None [("A", "1"), ("HOME", "/home/me")] true None
+import std.env.{Env}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let e = Env.fake([("HOME", "/home/me"), ("A", "1")])
+  sys.out.print_line("${e.get("HOME")} ${e.get("NOPE")} ${e.vars()} ${sys.env.get("PATH").is_some()} ${sys.env.get("MIZAN_SURELY_UNSET_VARIABLE")}")
+  Ok(())
+}

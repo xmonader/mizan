@@ -1,0 +1,8 @@
+// std.process: the result of `Process.run`.
+module std.process
+
+pub record ProcessOutput {
+  status: Int
+  stdout: String
+  stderr: String
+}

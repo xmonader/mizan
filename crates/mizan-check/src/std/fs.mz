@@ -1,0 +1,15 @@
+// std.fs: error and metadata types of the file-system capability (`Fs`, `FsRead`).
+module std.fs
+
+pub enum FsError {
+  FsNotFound(path: String)
+  FsDenied(path: String)
+  FsExists(path: String)
+  FsEscapes(path: String)
+  FsOther(path: String, message: String)
+}
+
+pub record FileInfo {
+  size: Int
+  is_dir: Bool
+}

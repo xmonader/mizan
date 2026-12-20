@@ -1,0 +1,17 @@
+// expect-output: 0 [hi there] []
+// expect-output: 3 [oops]
+// expect-output: true
+import std.process.{Process, ProcessOutput}
+
+fn main(sys: System) -> Result[Unit, String] {
+  match sys.process.run("echo", ["hi", "there"]) {
+    Ok(o) => sys.out.print_line("${o.status} [${o.stdout.trim()}] [${o.stderr}]")
+    Err(e) => sys.out.print_line("${e}")
+  }
+  match sys.process.run("sh", ["-c", "echo oops >&2; exit 3"]) {
+    Ok(o) => sys.out.print_line("${o.status} [${o.stderr.trim()}]")
+    Err(e) => sys.out.print_line("${e}")
+  }
+  sys.out.print_line("${sys.process.run("/no/such/program", []).is_err()}")
+  Ok(())
+}

@@ -1,0 +1,14 @@
+// expect-output: Ok(()) Ok(()) Ok(()) Err(FsNotFound(path: "nodir/x"))
+// expect-output: Ok("hé!") Ok([104, 195, 169, 33]) true false Ok(["b"]) Ok(["a"])
+// expect-output: Ok(FileInfo(size: 4, is_dir: false)) Ok(FileInfo(size: 0, is_dir: true)) Err(FsNotFound(path: "q"))
+// expect-output: Ok(()) Ok(["b", "g.txt"]) Ok(()) Err(FsNotFound(path: "a/g.txt")) Err(IoError(message: "a/g.txt: not found"))
+import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let fs = Fs.fake()
+  sys.out.print_line("${fs.create_dir_all(Path.from("a/b"))} ${fs.write_text(Path.from("a/b/f.txt"), "hé")} ${fs.append_text(Path.from("a/b/f.txt"), "!")} ${fs.write_text(Path.from("nodir/x"), "x")}")
+  sys.out.print_line("${fs.read_text(Path.from("a/b/f.txt"))} ${fs.read_bytes(Path.from("a/b/f.txt"))} ${fs.exists(Path.from("a/b"))} ${fs.exists(Path.from("zz"))} ${fs.list_dir(Path.from("a"))} ${fs.list_dir(Path.from(""))}")
+  sys.out.print_line("${fs.metadata(Path.from("a/b/f.txt"))} ${fs.metadata(Path.from("a"))} ${fs.metadata(Path.from("q"))}")
+  sys.out.print_line("${fs.rename(Path.from("a/b/f.txt"), Path.from("a/g.txt"))} ${fs.list_dir(Path.from("a"))} ${fs.remove_file(Path.from("a/g.txt"))} ${fs.remove_file(Path.from("a/g.txt"))} ${fs.read_only().read_text(Path.from("a/g.txt"))}")
+  Ok(())
+}

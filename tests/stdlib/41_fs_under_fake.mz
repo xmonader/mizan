@@ -1,0 +1,15 @@
+// expect-output: Ok("ok") Err(IoError(message: "../secret.txt: path escapes the root")) Err(FsEscapes(path: "in/../../secret.txt")) false Ok(["ok.txt"])
+// expect-output: Ok("s")
+import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let fs = Fs.fake()
+  let _a = fs.create_dir_all(Path.from("box/in"))
+  let _b = fs.write_text(Path.from("secret.txt"), "s")
+  let _c = fs.write_text(Path.from("box/in/ok.txt"), "ok")
+  let box = fs.under(Path.from("box"))
+  let ro = box.read_only()
+  sys.out.print_line("${ro.read_text(Path.from("in/ok.txt"))} ${ro.read_text(Path.from("../secret.txt"))} ${box.write_text(Path.from("in/../../secret.txt"), "x")} ${ro.exists(Path.from("../secret.txt"))} ${box.under(Path.from("in")).list_dir(Path.from("."))}")
+  sys.out.print_line("${fs.read_text(Path.from("secret.txt"))}")
+  Ok(())
+}

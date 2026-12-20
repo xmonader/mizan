@@ -246,6 +246,8 @@ pub fn erase_ghost(modules: &[Module]) -> Vec<Module> {
 /// Standard modules written in Mizan, loaded when a program imports them (docs/stdlib.md).
 pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.time", include_str!("std/time.mz")),
+    ("std.fs", include_str!("std/fs.mz")),
+    ("std.process", include_str!("std/process.mz")),
 ];
 
 /// Parse the Mizan-written std modules that `mods` import, directly or through each other.

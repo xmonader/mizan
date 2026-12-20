@@ -1,0 +1,8 @@
+// expect-error: M0105
+import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let r = sys.fs.read_only()
+  let _x = r.write_text(Path.from("x"), "y")
+  Ok(())
+}
