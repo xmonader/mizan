@@ -8,6 +8,7 @@ const USAGE: &str = "usage:
   mizan run <file.mz|project> [program args...]   check, then run `main`
   mizan check <file.mz|project> [--format json]   type-check only
   mizan test <file.mz|project> [--format json]    run `test` blocks and property-check trait laws
+  mizan lsp                               run the language server (LSP over stdin/stdout)
   mizan prove <file.mz|project> [--rlimit N] [--no-cache] [--format json]
                                           prove @total/@proved code with an SMT solver (Z3 or cvc5)
   mizan fmt <file.mz|dir> [--check]       format in the canonical style; --check lists unformatted files
@@ -32,6 +33,9 @@ fn real_main() -> u8 {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|a| a == "fmt").unwrap_or(false) {
         return fmt(&args[1..]);
+    }
+    if args.len() == 1 && args[0] == "lsp" {
+        return u8::from(mizan_lsp::run_stdio() != 0);
     }
     if args.len() == 2 && args[0] == "new" {
         return new_project(&args[1]);

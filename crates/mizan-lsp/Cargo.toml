@@ -1,0 +1,13 @@
+[package]
+name = "mizan-lsp"
+description = "Language server for Mizan (LSP 3.17 over stdio)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mizan-syntax = { path = "../mizan-syntax" }
+mizan-check = { path = "../mizan-check" }
+mizan-verify = { path = "../mizan-verify" }

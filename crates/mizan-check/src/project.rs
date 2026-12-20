@@ -151,6 +151,7 @@ fn is_std(imp: &Import) -> bool {
 
 struct Loader<'s> {
     sm: &'s mut SourceMap,
+    overlay: &'s HashMap<PathBuf, String>,
     root: PathBuf,
     next_id: u32,
     modules: Vec<Module>,
@@ -187,7 +188,7 @@ impl Loader<'_> {
         }
         let rel = Self::rel(path);
         let full = self.root.join(&rel);
-        let Ok(text) = std::fs::read_to_string(&full) else {
+        let Some(text) = self.overlay.get(&full).cloned().or_else(|| std::fs::read_to_string(&full).ok()) else {
             self.failed.insert(path.to_string());
             let sp = from.unwrap_or_default();
             self.diags.push(Diagnostic::new("M0103", sp, format!("module `{path}` not found: expected the file `{}`", rel.display())));
@@ -249,6 +250,12 @@ fn item_name(it: &Item) -> Option<&str> {
 /// Load every module of the project in `dir`. Parse, manifest, path and import errors are
 /// returned as diagnostics; checking is left to [`analyze`].
 pub fn load(sm: &mut SourceMap, dir: &Path) -> (Project, Vec<Diagnostic>) {
+    load_with(sm, dir, &HashMap::new())
+}
+
+/// [`load`], reading a module from `overlay` (keyed by `dir/src/...` paths) instead of the disk
+/// when it is there, as an editor does for unsaved buffers.
+pub fn load_with(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, String>) -> (Project, Vec<Diagnostic>) {
     let mut next_id = 0;
     let p = sm.add("<prelude>", PRELUDE);
     let (pm, mut diags) = mizan_syntax::parse_file(p, PRELUDE, &mut next_id);
@@ -275,6 +282,7 @@ pub fn load(sm: &mut SourceMap, dir: &Path) -> (Project, Vec<Diagnostic>) {
     }
     let mut ld = Loader {
         sm,
+        overlay,
         root: dir.to_path_buf(),
         next_id,
         modules: Vec::new(),
@@ -331,11 +339,17 @@ pub fn analyze(sm: &mut SourceMap, dir: &Path) -> (Project, CheckOutput, Vec<Dia
     if !diags.is_empty() {
         return (project, CheckOutput::default(), diags);
     }
-    let users: HashSet<String> = project.names[1..].iter().cloned().collect();
-    let (out, d) = check::run(&project.modules, users);
+    let (out, d) = check_project(&project);
     diags.extend(d);
-    diags.extend(visibility(&project, &out));
     (project, out, diags)
+}
+
+/// Check a project that [`load`] returned without diagnostics, visibility rules included.
+pub fn check_project(project: &Project) -> (CheckOutput, Vec<Diagnostic>) {
+    let users: HashSet<String> = project.names[1..].iter().cloned().collect();
+    let (out, mut diags) = check::run(&project.modules, users);
+    diags.extend(visibility(project, &out));
+    (out, diags)
 }
 
 struct Vis<'p> {

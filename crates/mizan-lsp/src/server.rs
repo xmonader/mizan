@@ -1,0 +1,742 @@
+//! The JSON-RPC loop and the LSP methods.
+use crate::index::{analyze_file, analyze_project, type_name, Analysis, Kind, Loc};
+use crate::json::Json;
+use crate::pos::LineIndex;
+use mizan_syntax::Diagnostic;
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, Read, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+const PARSE_ERROR: i64 = -32700;
+const INVALID_REQUEST: i64 = -32600;
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+const INTERNAL_ERROR: i64 = -32603;
+const NOT_INITIALIZED: i64 = -32002;
+const REQUEST_FAILED: i64 = -32803;
+/// Messages larger than this are read and dropped.
+const MAX_MESSAGE: usize = 64 << 20;
+
+type RpcResult = Result<Json, (i64, String)>;
+
+/// One analysis unit: a project (keyed by its root) or a lone file (keyed by its name).
+struct Unit {
+    cur: Rc<Analysis>,
+    /// The latest analysis that got through type checking, for features while the buffer
+    /// does not parse.
+    good: Option<Rc<Analysis>>,
+    published: HashSet<String>,
+}
+
+pub struct Server {
+    out: Box<dyn Write>,
+    docs: HashMap<String, String>,
+    units: HashMap<String, Unit>,
+    utf8: bool,
+    initialized: bool,
+    shutdown: bool,
+    exit: bool,
+}
+
+/// Serve LSP over `input`/`output` until `exit` or end of input. Returns the process exit
+/// code: 0 after `shutdown` then `exit`, 1 otherwise (as the specification asks).
+pub fn serve<R: BufRead>(mut input: R, output: Box<dyn Write>) -> i32 {
+    let mut s = Server { out: output, docs: HashMap::new(), units: HashMap::new(), utf8: false, initialized: false, shutdown: false, exit: false };
+    loop {
+        match read_message(&mut input) {
+            Frame::Eof => break,
+            Frame::Bad(why) => s.send(error_msg(Json::Null, PARSE_ERROR, &why)),
+            Frame::Body(body) => match Json::parse(&body) {
+                Err(e) => s.send(error_msg(Json::Null, PARSE_ERROR, &format!("invalid JSON: {e}"))),
+                Ok(msg) => {
+                    let id = msg.get("id").cloned();
+                    let is_request = msg.get("method").is_some() && id.is_some();
+                    if catch_unwind(AssertUnwindSafe(|| s.handle(msg))).is_err() && is_request {
+                        s.send(error_msg(id.unwrap_or(Json::Null), INTERNAL_ERROR, "internal error while handling the request"));
+                    }
+                    if s.exit {
+                        break;
+                    }
+                }
+            },
+        }
+    }
+    i32::from(!s.shutdown)
+}
+
+enum Frame {
+    Eof,
+    Bad(String),
+    Body(String),
+}
+
+fn read_message<R: BufRead>(input: &mut R) -> Frame {
+    let mut len: Option<usize> = None;
+    let mut saw_header = false;
+    loop {
+        let mut line = String::new();
+        match input.read_line(&mut line) {
+            Ok(0) | Err(_) => return Frame::Eof,
+            Ok(_) => {}
+        }
+        let l = line.trim_end_matches(['\r', '\n']);
+        if l.is_empty() {
+            if !saw_header {
+                continue;
+            }
+            break;
+        }
+        saw_header = true;
+        if let Some((k, v)) = l.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                len = v.trim().parse().ok();
+            }
+        }
+    }
+    let Some(n) = len else { return Frame::Bad("missing or invalid Content-Length header".into()) };
+    if n > MAX_MESSAGE {
+        let _ = std::io::copy(&mut input.take(n as u64), &mut std::io::sink());
+        return Frame::Bad("message too large".into());
+    }
+    let mut buf = Vec::with_capacity(n);
+    if input.take(n as u64).read_to_end(&mut buf).is_err() || buf.len() < n {
+        return Frame::Eof;
+    }
+    Frame::Body(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn error_msg(id: Json, code: i64, msg: &str) -> Json {
+    Json::obj([("jsonrpc", "2.0".into()), ("id", id), ("error", Json::obj([("code", code.into()), ("message", msg.into())]))])
+}
+
+fn bad(msg: &str) -> (i64, String) {
+    (INVALID_PARAMS, msg.to_string())
+}
+
+pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let b = rest.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            if let Some(v) = b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    Some(PathBuf::from(String::from_utf8(out).ok()?))
+}
+
+pub fn path_to_uri(p: &str) -> String {
+    let mut s = String::from("file://");
+    for &c in p.as_bytes() {
+        if c.is_ascii_alphanumeric() || b"-._~/".contains(&c) {
+            s.push(c as char);
+        } else {
+            s.push_str(&format!("%{c:02X}"));
+        }
+    }
+    s
+}
+
+/// The source-map name of a document: its path, or the URI itself when it has none.
+fn doc_name(uri: &str) -> String {
+    uri_to_path(uri).map(|p| p.display().to_string()).unwrap_or_else(|| uri.to_string())
+}
+
+fn name_uri(name: &str) -> Option<String> {
+    if name.starts_with('/') {
+        Some(path_to_uri(name))
+    } else if name.contains(':') && !name.starts_with('<') {
+        Some(name.to_string())
+    } else {
+        None
+    }
+}
+
+/// The project root of a file: the nearest ancestor with `mizan.toml` that has the file under `src/`.
+fn find_root(path: &Path) -> Option<PathBuf> {
+    path.ancestors().skip(1).find(|d| d.join("mizan.toml").is_file()).map(Path::to_path_buf).filter(|r| path.starts_with(r.join("src")))
+}
+
+fn is_ident(s: &str) -> bool {
+    let mut cs = s.chars();
+    cs.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && cs.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_keyword(s: &str) -> bool {
+    mizan_syntax::lexer::KEYWORDS.iter().any(|(k, _)| *k == s) || s == "self" || s == "result"
+}
+
+impl Server {
+    fn send(&mut self, msg: Json) {
+        let body = msg.to_string();
+        let _ = write!(self.out, "Content-Length: {}\r\n\r\n{body}", body.len());
+        let _ = self.out.flush();
+    }
+
+    fn handle(&mut self, msg: Json) {
+        let method = msg.get("method").and_then(Json::as_str).map(str::to_string);
+        let id = msg.get("id").cloned();
+        let params = msg.get("params").cloned().unwrap_or(Json::Null);
+        match (method, id) {
+            (Some(m), Some(id)) => {
+                let r = self.request(&m, &params);
+                let reply = match r {
+                    Ok(v) => Json::obj([("jsonrpc", "2.0".into()), ("id", id), ("result", v)]),
+                    Err((c, e)) => error_msg(id, c, &e),
+                };
+                self.send(reply);
+            }
+            (Some(m), None) => self.notify(&m, &params),
+            (None, Some(id)) if msg.get("result").is_none() && msg.get("error").is_none() => {
+                self.send(error_msg(id, INVALID_REQUEST, "a request needs a string `method`"))
+            }
+            (None, None) if !matches!(msg, Json::Obj(_)) => self.send(error_msg(Json::Null, INVALID_REQUEST, "a message must be a JSON object")),
+            _ => {} // a response to a request we never send, or a stray object
+        }
+    }
+
+    fn request(&mut self, method: &str, p: &Json) -> RpcResult {
+        if method == "initialize" {
+            if self.initialized {
+                return Err((INVALID_REQUEST, "initialize was already received".into()));
+            }
+            return Ok(self.initialize(p));
+        }
+        if !self.initialized {
+            return Err((NOT_INITIALIZED, "the server is not initialized".into()));
+        }
+        if self.shutdown {
+            return Err((INVALID_REQUEST, "the server is shutting down".into()));
+        }
+        match method {
+            "shutdown" => {
+                self.shutdown = true;
+                Ok(Json::Null)
+            }
+            "textDocument/hover" => self.hover(p),
+            "textDocument/definition" => self.definition(p),
+            "textDocument/references" => self.references(p),
+            "textDocument/documentSymbol" => self.symbols(p),
+            "textDocument/completion" => self.completion(p),
+            "textDocument/formatting" => self.formatting(p),
+            "textDocument/prepareRename" => self.prepare_rename(p),
+            "textDocument/rename" => self.rename(p),
+            _ => Err((METHOD_NOT_FOUND, format!("method not found: {method}"))),
+        }
+    }
+
+    fn notify(&mut self, method: &str, p: &Json) {
+        if method == "exit" {
+            self.exit = true;
+            return;
+        }
+        if !self.initialized {
+            return;
+        }
+        let Some(uri) = p.at(&["textDocument", "uri"]).and_then(Json::as_str).map(str::to_string) else { return };
+        match method {
+            "textDocument/didOpen" => {
+                let text = p.at(&["textDocument", "text"]).and_then(Json::as_str).unwrap_or("").to_string();
+                self.docs.insert(uri.clone(), text);
+                self.refresh(&uri, false);
+            }
+            "textDocument/didChange" => {
+                let Some(mut text) = self.docs.get(&uri).cloned() else { return };
+                for c in p.get("contentChanges").and_then(Json::as_arr).unwrap_or(&[]) {
+                    let Some(new) = c.get("text").and_then(Json::as_str) else { continue };
+                    match c.get("range") {
+                        Some(r) => {
+                            let ix = LineIndex::new(&text);
+                            let (Some(a), Some(b)) = (self.offset(&ix, &text, r.get("start")), self.offset(&ix, &text, r.get("end"))) else { continue };
+                            let (a, b) = (a.min(b), a.max(b));
+                            text.replace_range(a..b, new);
+                        }
+                        None => text = new.to_string(),
+                    }
+                }
+                self.docs.insert(uri.clone(), text);
+                self.refresh(&uri, false);
+            }
+            "textDocument/didSave" => {
+                if let Some(t) = p.get("text").and_then(Json::as_str) {
+                    self.docs.insert(uri.clone(), t.to_string());
+                }
+                self.refresh(&uri, true);
+            }
+            "textDocument/didClose" => {
+                self.docs.remove(&uri);
+                let (key, root, _) = self.unit_key(&uri);
+                if root.is_some() {
+                    self.refresh(&uri, false);
+                } else if let Some(u) = self.units.remove(&key) {
+                    for d in u.published {
+                        self.publish(&d, Vec::new());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn initialize(&mut self, p: &Json) -> Json {
+        self.initialized = true;
+        let encs = p.at(&["capabilities", "general", "positionEncodings"]).and_then(Json::as_arr).unwrap_or(&[]);
+        self.utf8 = encs.iter().any(|e| e.as_str() == Some("utf-8"));
+        let caps = Json::obj([
+            ("positionEncoding", if self.utf8 { "utf-8" } else { "utf-16" }.into()),
+            (
+                "textDocumentSync",
+                Json::obj([("openClose", true.into()), ("change", 2i64.into()), ("save", Json::obj([("includeText", false.into())]))]),
+            ),
+            ("hoverProvider", true.into()),
+            ("definitionProvider", true.into()),
+            ("referencesProvider", true.into()),
+            ("documentSymbolProvider", true.into()),
+            ("completionProvider", Json::obj([("triggerCharacters", vec![Json::from(".")].into())])),
+            ("documentFormattingProvider", true.into()),
+            ("renameProvider", Json::obj([("prepareProvider", true.into())])),
+        ]);
+        Json::obj([
+            ("capabilities", caps),
+            ("serverInfo", Json::obj([("name", "mizan-lsp".into()), ("version", env!("CARGO_PKG_VERSION").into())])),
+        ])
+    }
+
+    // ---- positions ----
+
+    fn offset(&self, ix: &LineIndex, text: &str, pos: Option<&Json>) -> Option<usize> {
+        let pos = pos?;
+        let l = pos.get("line")?.as_i64()?;
+        let c = pos.get("character")?.as_i64()?;
+        if l < 0 || c < 0 {
+            return None;
+        }
+        Some(ix.offset(text, l.min(u32::MAX as i64) as u32, c.min(u32::MAX as i64) as u32, self.utf8))
+    }
+
+    fn pos_json(&self, ix: &LineIndex, text: &str, off: usize) -> Json {
+        let (l, c) = ix.position(text, off, self.utf8);
+        Json::obj([("line", l.into()), ("character", c.into())])
+    }
+
+    fn range_json(&self, text: &str, a: usize, b: usize) -> Json {
+        let ix = LineIndex::new(text);
+        Json::obj([("start", self.pos_json(&ix, text, a)), ("end", self.pos_json(&ix, text, b.max(a)))])
+    }
+
+    fn loc_range(&self, a: &Analysis, l: Loc) -> Json {
+        self.range_json(a.text(l.file), l.start as usize, l.end as usize)
+    }
+
+    fn location(&self, a: &Analysis, l: Loc) -> Option<Json> {
+        let uri = name_uri(&a.sm.file(l.file).name)?;
+        Some(Json::obj([("uri", uri.into()), ("range", self.loc_range(a, l))]))
+    }
+
+    // ---- analysis and diagnostics ----
+
+    fn unit_key(&self, uri: &str) -> (String, Option<PathBuf>, String) {
+        let name = doc_name(uri);
+        let root = uri_to_path(uri).and_then(|p| find_root(&p));
+        let key = root.as_ref().map(|r| r.display().to_string()).unwrap_or_else(|| name.clone());
+        (key, root, name)
+    }
+
+    fn analyze(&self, uri: &str, replace: Option<&str>) -> Rc<Analysis> {
+        let (_, root, name) = self.unit_key(uri);
+        let text_of = |u: &str| -> Option<String> {
+            if u == uri {
+                if let Some(t) = replace {
+                    return Some(t.to_string());
+                }
+            }
+            self.docs.get(u).cloned()
+        };
+        Rc::new(match root {
+            Some(r) => {
+                let mut overlay: HashMap<PathBuf, String> = HashMap::new();
+                for u in self.docs.keys().map(String::as_str).chain([uri]) {
+                    if let (Some(p), Some(t)) = (uri_to_path(u), text_of(u)) {
+                        if p.starts_with(&r) {
+                            overlay.insert(p, t);
+                        }
+                    }
+                }
+                analyze_project(&r, &overlay)
+            }
+            None => {
+                let text = text_of(uri).or_else(|| uri_to_path(uri).and_then(|p| std::fs::read_to_string(p).ok())).unwrap_or_default();
+                analyze_file(&name, &text)
+            }
+        })
+    }
+
+    fn refresh(&mut self, uri: &str, verify: bool) {
+        let (key, root, _) = self.unit_key(uri);
+        let a = self.analyze(uri, None);
+        let mut diags: Vec<Diagnostic> = a.diags.clone();
+        if verify && a.checked && diags.is_empty() && a.has_verified() {
+            let base = root.clone().or_else(|| uri_to_path(uri).and_then(|p| p.parent().map(Path::to_path_buf)));
+            let cache_dir = base.map(|b| b.join(".mizan-cache").join("proofs"));
+            let o = mizan_verify::prove(&a.mods, &a.out, &a.sm, &mizan_verify::Options { rlimit: mizan_verify::DEFAULT_RLIMIT, cache_dir });
+            diags.extend(o.diags);
+        }
+        let mut by_uri: HashMap<String, Vec<Json>> = HashMap::new();
+        for (i, f) in a.sm.files.iter().enumerate() {
+            if a.module_of(i as u16).is_some() {
+                if let Some(u) = name_uri(&f.name) {
+                    by_uri.entry(u).or_default();
+                }
+            }
+        }
+        by_uri.entry(uri.to_string()).or_default();
+        for d in &diags {
+            let f = a.sm.file(d.span.file);
+            let (u, range) = match name_uri(&f.name) {
+                Some(u) if d.span.line > 0 => (u, self.range_json(&f.text, d.span.start as usize, d.span.end as usize)),
+                Some(u) => (u, self.range_json("", 0, 0)),
+                None => (uri.to_string(), self.range_json("", 0, 0)),
+            };
+            let mut message = d.message.clone();
+            for n in &d.notes {
+                message.push_str("\nnote: ");
+                message.push_str(n);
+            }
+            by_uri.entry(u).or_default().push(Json::obj([
+                ("range", range),
+                ("severity", 1i64.into()),
+                ("code", d.code.into()),
+                ("source", "mizan".into()),
+                ("message", message.into()),
+            ]));
+        }
+        let old = self.units.remove(&key);
+        let mut published: HashSet<String> = by_uri.keys().cloned().collect();
+        if let Some(o) = &old {
+            for u in o.published.difference(&published) {
+                by_uri.entry(u.clone()).or_default();
+            }
+        }
+        let mut uris: Vec<_> = by_uri.into_iter().collect();
+        uris.sort_by(|x, y| x.0.cmp(&y.0));
+        for (u, ds) in uris {
+            self.publish(&u, ds);
+        }
+        published.retain(|u| self.docs.contains_key(u) || root.is_some());
+        let good = if a.checked { Some(a.clone()) } else { old.and_then(|o| o.good) };
+        self.units.insert(key, Unit { cur: a, good, published });
+    }
+
+    fn publish(&mut self, uri: &str, diags: Vec<Json>) {
+        self.send(Json::obj([
+            ("jsonrpc", "2.0".into()),
+            ("method", "textDocument/publishDiagnostics".into()),
+            ("params", Json::obj([("uri", uri.into()), ("diagnostics", diags.into())])),
+        ]));
+    }
+
+    /// The analysis to answer a request about `uri` with, and the document's file id in it.
+    fn analysis_for(&mut self, uri: &str) -> Result<(Rc<Analysis>, u16), (i64, String)> {
+        let (key, _, name) = self.unit_key(uri);
+        if !self.units.contains_key(&key) {
+            self.refresh(uri, false);
+        }
+        let u = &self.units[&key];
+        let a = if u.cur.checked { u.cur.clone() } else { u.good.clone().unwrap_or_else(|| u.cur.clone()) };
+        let f = a.file_id(&name).ok_or_else(|| (REQUEST_FAILED, format!("`{name}` is not part of its analysis")))?;
+        Ok((a, f))
+    }
+
+    fn doc_pos(&mut self, p: &Json) -> Result<(Rc<Analysis>, u16, usize), (i64, String)> {
+        let uri = p.at(&["textDocument", "uri"]).and_then(Json::as_str).ok_or_else(|| bad("missing textDocument.uri"))?.to_string();
+        let (a, f) = self.analysis_for(&uri)?;
+        let text = a.text(f);
+        let ix = LineIndex::new(text);
+        let off = self.offset(&ix, text, p.get("position")).ok_or_else(|| bad("missing or invalid position"))?;
+        Ok((a, f, off))
+    }
+
+    // ---- features ----
+
+    fn hover_text(&self, a: &Analysis, si: usize, at: Loc) -> String {
+        let s = &a.index.syms[si];
+        let mut out = String::new();
+        let ty = match s.kind {
+            Kind::Local | Kind::Param => a.expr_at(at.file, at.start as usize).filter(|(l, _)| *l == at).map(|(_, t)| t.clone()).or_else(|| s.ty.clone()),
+            _ => None,
+        };
+        let code = match s.kind {
+            Kind::Local => format!("let {}: {}", s.name, ty.as_ref().map(|t| t.to_string()).unwrap_or_else(|| "?".into())),
+            Kind::Param => match &ty {
+                Some(t) => format!("{}: {t}", s.name),
+                None => s.detail.clone(),
+            },
+            _ => s.detail.clone(),
+        };
+        out.push_str(&format!("```mizan\n{code}\n```"));
+        if let Some(c) = &s.container {
+            let what = match s.kind {
+                Kind::Method => "method of",
+                Kind::Handler => "handler of actor",
+                Kind::Variant => "variant of",
+                _ => "field of",
+            };
+            out.push_str(&format!("\n\n{what} `{c}`"));
+        }
+        if let Some(tn) = ty.as_ref().and_then(type_name) {
+            let def = a.index.visible.get(s.module).and_then(|v| v.get(tn)).map(|&d| &a.index.syms[d]);
+            if let Some(d) = def.filter(|d| d.kind.is_type()) {
+                out.push_str(&format!("\n\n```mizan\n{}\n```", d.detail));
+            }
+        }
+        out
+    }
+
+    fn hover(&mut self, p: &Json) -> RpcResult {
+        let (a, f, off) = self.doc_pos(p)?;
+        let (range, value) = if let Some((l, si)) = a.ref_at(f, off) {
+            (l, self.hover_text(&a, si, l))
+        } else if let Some((l, t)) = a.expr_at(f, off) {
+            (l, format!("```mizan\n{t}\n```"))
+        } else {
+            return Ok(Json::Null);
+        };
+        Ok(Json::obj([
+            ("contents", Json::obj([("kind", "markdown".into()), ("value", value.into())])),
+            ("range", self.loc_range(&a, range)),
+        ]))
+    }
+
+    fn definition(&mut self, p: &Json) -> RpcResult {
+        let (a, f, off) = self.doc_pos(p)?;
+        let Some((_, si)) = a.ref_at(f, off) else { return Ok(Json::Null) };
+        Ok(self.location(&a, a.index.syms[si].def).unwrap_or(Json::Null))
+    }
+
+    fn refs_of(a: &Analysis, si: usize, with_decl: bool) -> Vec<Loc> {
+        let def = a.index.syms[si].def;
+        let mut v: Vec<Loc> = a.index.refs.iter().filter(|(l, s)| *s == si && (with_decl || *l != def)).map(|(l, _)| *l).collect();
+        v.sort_by_key(|l| (l.file, l.start));
+        v.dedup();
+        v
+    }
+
+    fn references(&mut self, p: &Json) -> RpcResult {
+        let (a, f, off) = self.doc_pos(p)?;
+        let Some((_, si)) = a.ref_at(f, off) else { return Ok(Json::Arr(Vec::new())) };
+        let with_decl = p.at(&["context", "includeDeclaration"]).and_then(Json::as_bool).unwrap_or(true);
+        Ok(Json::Arr(Self::refs_of(&a, si, with_decl).into_iter().filter_map(|l| self.location(&a, l)).collect()))
+    }
+
+    fn symbols(&mut self, p: &Json) -> RpcResult {
+        let uri = p.at(&["textDocument", "uri"]).and_then(Json::as_str).ok_or_else(|| bad("missing textDocument.uri"))?.to_string();
+        let (a, f) = self.analysis_for(&uri)?;
+        let syms = &a.index.syms;
+        let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut roots = Vec::new();
+        for (i, s) in syms.iter().enumerate() {
+            if s.full.file != f || matches!(s.kind, Kind::Local | Kind::Param) {
+                continue;
+            }
+            match s.parent {
+                Some(pi) => children.entry(pi).or_default().push(i),
+                None => roots.push(i),
+            }
+        }
+        fn node(srv: &Server, a: &Analysis, i: usize, ch: &HashMap<usize, Vec<usize>>) -> Json {
+            let s = &a.index.syms[i];
+            let kind: i64 = match s.kind {
+                Kind::Fn => 12,
+                Kind::Method | Kind::Handler => 6,
+                Kind::Record => 23,
+                Kind::Enum => 10,
+                Kind::Variant => 22,
+                Kind::Field => 8,
+                Kind::Alias => 26,
+                Kind::Trait => 11,
+                Kind::Actor => 5,
+                Kind::Impl => 19,
+                Kind::Test => 24,
+                Kind::Local | Kind::Param => 13,
+            };
+            let sel = if s.def.file == s.full.file && s.full.start <= s.def.start && s.def.end <= s.full.end { s.def } else { s.full };
+            let kids: Vec<Json> = ch.get(&i).map(|v| v.iter().map(|&c| node(srv, a, c, ch)).collect()).unwrap_or_default();
+            let detail = s.detail.lines().next().unwrap_or("").to_string();
+            Json::obj([
+                ("name", s.name.clone().into()),
+                ("detail", detail.into()),
+                ("kind", kind.into()),
+                ("range", srv.loc_range(a, s.full)),
+                ("selectionRange", srv.loc_range(a, sel)),
+                ("children", kids.into()),
+            ])
+        }
+        Ok(Json::Arr(roots.iter().map(|&i| node(self, &a, i, &children)).collect()))
+    }
+
+    fn item(name: &str, kind: i64, detail: &str) -> Json {
+        Json::obj([("label", name.into()), ("kind", kind.into()), ("detail", detail.lines().next().unwrap_or("").into())])
+    }
+
+    fn sym_item(a: &Analysis, i: usize) -> Json {
+        let s = &a.index.syms[i];
+        let kind = match s.kind {
+            Kind::Fn => 3,
+            Kind::Method | Kind::Handler => 2,
+            Kind::Field => 5,
+            Kind::Local | Kind::Param => 6,
+            Kind::Record | Kind::Actor => 22,
+            Kind::Enum => 13,
+            Kind::Variant => 20,
+            Kind::Trait => 8,
+            Kind::Alias => 25,
+            Kind::Impl | Kind::Test => 1,
+        };
+        let detail = match (&s.kind, &s.ty) {
+            (Kind::Local, Some(t)) => t.to_string(),
+            _ => s.detail.clone(),
+        };
+        Self::item(&s.name, kind, &detail)
+    }
+
+    fn completion(&mut self, p: &Json) -> RpcResult {
+        let uri = p.at(&["textDocument", "uri"]).and_then(Json::as_str).ok_or_else(|| bad("missing textDocument.uri"))?.to_string();
+        let text = match self.docs.get(&uri) {
+            Some(t) => t.clone(),
+            None => {
+                let (a, f) = self.analysis_for(&uri)?;
+                a.text(f).to_string()
+            }
+        };
+        let ix = LineIndex::new(&text);
+        let off = self.offset(&ix, &text, p.get("position")).ok_or_else(|| bad("missing or invalid position"))?;
+        let b = text.as_bytes();
+        let mut st = off;
+        while st > 0 && (b[st - 1].is_ascii_alphanumeric() || b[st - 1] == b'_') {
+            st -= 1;
+        }
+        let mut items = Vec::new();
+        if st > 0 && b[st - 1] == b'.' {
+            // Analyze the buffer without `.partial`, then look at the receiver's type.
+            let dot = st - 1;
+            let patched = format!("{}{}", &text[..dot], &text[off..]);
+            let a = self.analyze(&uri, Some(&patched));
+            let name = doc_name(&uri);
+            if let Some(f) = a.file_id(&name) {
+                let mut owners: Vec<String> = Vec::new();
+                if let Some((l, si)) = a.ref_at(f, dot).filter(|(l, _)| l.end as usize == dot) {
+                    let s = &a.index.syms[si];
+                    if s.kind.is_type() && l.end as usize == dot {
+                        owners.push(s.name.clone());
+                    }
+                }
+                if let Some((_, id)) = a.expr_ending_at(f, dot) {
+                    if let Some(tn) = a.out.ann.types.get(&id).and_then(type_name) {
+                        owners.push(tn.to_string());
+                    }
+                }
+                let mut seen = HashSet::new();
+                for o in owners {
+                    for m in a.members_of(&o) {
+                        if seen.insert(a.index.syms[m].name.clone()) {
+                            items.push(Self::sym_item(&a, m));
+                        }
+                    }
+                }
+            }
+            return Ok(Json::obj([("isIncomplete", false.into()), ("items", items.into())]));
+        }
+        let (a, f) = self.analysis_for(&uri)?;
+        let aoff = if a.text(f) == text { off } else { off.min(a.text(f).len()) };
+        let mut seen = HashSet::new();
+        let mut locals: Vec<usize> = (0..a.index.syms.len())
+            .filter(|&i| {
+                let s = &a.index.syms[i];
+                matches!(s.kind, Kind::Local | Kind::Param) && s.def.file == f && s.scope.is_some_and(|(x, y)| x as usize <= aoff && aoff <= y as usize)
+            })
+            .collect();
+        locals.sort_by_key(|&i| std::cmp::Reverse(a.index.syms[i].def.start));
+        for i in locals {
+            if seen.insert(a.index.syms[i].name.clone()) {
+                items.push(Self::sym_item(&a, i));
+            }
+        }
+        if let Some(vis) = a.module_of(f).and_then(|m| a.index.visible.get(m)) {
+            let mut names: Vec<(&String, &usize)> = vis.iter().collect();
+            names.sort();
+            for (n, &i) in names {
+                if seen.insert(n.clone()) {
+                    items.push(Self::sym_item(&a, i));
+                }
+            }
+        }
+        for (k, _) in mizan_syntax::lexer::KEYWORDS {
+            if seen.insert(k.to_string()) {
+                items.push(Self::item(k, 14, "keyword"));
+            }
+        }
+        Ok(Json::obj([("isIncomplete", false.into()), ("items", items.into())]))
+    }
+
+    fn formatting(&mut self, p: &Json) -> RpcResult {
+        let uri = p.at(&["textDocument", "uri"]).and_then(Json::as_str).ok_or_else(|| bad("missing textDocument.uri"))?;
+        let text = match self.docs.get(uri) {
+            Some(t) => t.clone(),
+            None => uri_to_path(uri).and_then(|p| std::fs::read_to_string(p).ok()).ok_or((REQUEST_FAILED, "document is not open".to_string()))?,
+        };
+        match mizan_syntax::fmt::format(&text) {
+            Ok(s) if s != text => Ok(Json::Arr(vec![Json::obj([("range", self.range_json(&text, 0, text.len())), ("newText", s.into())])])),
+            _ => Ok(Json::Arr(Vec::new())),
+        }
+    }
+
+    /// The symbol at the position if it may be renamed.
+    fn renameable(&mut self, p: &Json) -> Result<(Rc<Analysis>, Loc, usize), (i64, String)> {
+        let (a, f, off) = self.doc_pos(p)?;
+        let Some((l, si)) = a.ref_at(f, off) else { return Err((REQUEST_FAILED, "no renameable symbol here".into())) };
+        let s = &a.index.syms[si];
+        let user = name_uri(&a.sm.file(s.def.file).name).is_some();
+        let kind_ok = matches!(s.kind, Kind::Local | Kind::Param | Kind::Fn | Kind::Record | Kind::Enum | Kind::Alias | Kind::Trait | Kind::Actor);
+        if !user || !kind_ok || is_keyword(&s.name) || s.def.width() == 0 {
+            return Err((REQUEST_FAILED, format!("`{}` cannot be renamed (only locals, parameters and your own functions and types can)", s.name)));
+        }
+        Ok((a, l, si))
+    }
+
+    fn prepare_rename(&mut self, p: &Json) -> RpcResult {
+        let (a, l, si) = self.renameable(p)?;
+        Ok(Json::obj([("range", self.loc_range(&a, l)), ("placeholder", a.index.syms[si].name.clone().into())]))
+    }
+
+    fn rename(&mut self, p: &Json) -> RpcResult {
+        let new = p.get("newName").and_then(Json::as_str).ok_or_else(|| bad("missing newName"))?.to_string();
+        let (a, _, si) = self.renameable(p)?;
+        if !is_ident(&new) || is_keyword(&new) {
+            return Err((REQUEST_FAILED, format!("`{new}` is not a valid name")));
+        }
+        let old = &a.index.syms[si].name;
+        let mut changes: Vec<(String, Json)> = Vec::new();
+        for l in Self::refs_of(&a, si, true) {
+            if a.text(l.file).get(l.start as usize..l.end as usize) != Some(old.as_str()) {
+                continue;
+            }
+            let Some(uri) = name_uri(&a.sm.file(l.file).name) else { continue };
+            let edit = Json::obj([("range", self.loc_range(&a, l)), ("newText", new.clone().into())]);
+            match changes.iter_mut().find(|(u, _)| *u == uri) {
+                Some((_, Json::Arr(es))) => es.push(edit),
+                _ => changes.push((uri, Json::Arr(vec![edit]))),
+            }
+        }
+        Ok(Json::obj([("changes", Json::Obj(changes))]))
+    }
+}

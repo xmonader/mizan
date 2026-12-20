@@ -16,3 +16,4 @@ mizan-syntax = { path = "../mizan-syntax" }
 mizan-check = { path = "../mizan-check" }
 mizan-eval = { path = "../mizan-eval" }
 mizan-verify = { path = "../mizan-verify" }
+mizan-lsp = { path = "../mizan-lsp" }
