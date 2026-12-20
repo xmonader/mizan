@@ -1,0 +1,1249 @@
+/* Mizan native runtime (embedded into every generated program).
+ *
+ * Values are 16-byte tagged words. Strings, lists, tuples, maps, records, variants, ranges and
+ * closures live on the heap with a reference count; every mutation goes through a
+ * `*_uniq` helper that copies the object first when it is shared (copy on write), so
+ * assignment is a logical copy, exactly like the reference interpreter. Objects with a
+ * negative count are immortal (literals, function values) and are never mutated in place. */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#if defined(__unix__) || defined(__APPLE__)
+#include <pthread.h>
+#define MZ_THREADS 1
+#endif
+
+enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_MAP, T_REC, T_VAR, T_RANGE, T_FUNC, T_ARGS };
+enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD };
+enum { VID_SOME, VID_NONE, VID_OK, VID_ERR };
+enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW };
+
+typedef struct MzObj { int64_t rc; } MzObj;
+typedef struct V { int32_t t; union { int64_t i; double f; MzObj *o; } u; } V;
+typedef struct { MzObj h; int64_t len; char s[]; } MzStr;
+typedef struct { MzObj h; int64_t len, cap; V *a; } MzVec;
+typedef struct { MzObj h; int64_t len, cap; V *k, *v; } MzMap;
+typedef struct MzDesc {
+    const char *name;  /* record or variant name */
+    const char *ename; /* enum name, NULL for records */
+    int vid;           /* interned variant name */
+    int n;
+    const int *fids;
+    const char *const *fnames;
+    void (*inv)(V, const char *);
+} MzDesc;
+typedef struct { MzObj h; const MzDesc *d; V f[]; } MzAgg;
+typedef struct { MzObj h; int64_t lo, hi; } MzRange;
+typedef struct MzFn MzFn;
+typedef V (*MzFnPtr)(MzFn *, V *, const char *);
+struct MzFn { MzObj h; MzFnPtr fn; int n; V env[]; };
+
+extern const char *const mz_fnames[];
+static const MzDesc *mz_ioerror_desc;
+static V mz_args_v;
+static int64_t mz_depth;
+static int mz_exit_code;
+static void mz_program(void);
+
+#define MZ_UNIT ((V){T_UNIT, {.i = 0}})
+#define ISHEAP(v) ((v).t >= T_STR)
+#define STR(v) ((MzStr *)(v).u.o)
+#define VEC(v) ((MzVec *)(v).u.o)
+#define MAP(v) ((MzMap *)(v).u.o)
+#define AGG(v) ((MzAgg *)(v).u.o)
+#define RNG(v) ((MzRange *)(v).u.o)
+
+static inline V mz_int(int64_t i) { V v; v.t = T_INT; v.u.i = i; return v; }
+static inline V mz_dur(int64_t i) { V v; v.t = T_DUR; v.u.i = i; return v; }
+static inline V mz_cap(int64_t i) { V v; v.t = T_CAP; v.u.i = i; return v; }
+static inline V mz_bool(int b) { V v; v.t = T_BOOL; v.u.i = b != 0; return v; }
+static inline V mz_float(double f) { V v; v.t = T_FLOAT; v.u.f = f; return v; }
+static inline V mz_fbits(uint64_t b) { V v; v.t = T_FLOAT; memcpy(&v.u.f, &b, 8); return v; }
+static inline V mz_obj(int t, void *o) { V v; v.t = t; v.u.o = (MzObj *)o; return v; }
+static inline int mz_truth(V v) { return v.t == T_BOOL && v.u.i; }
+static inline int64_t mz_toi(V v) { return v.t == T_INT ? v.u.i : 0; }
+static inline V mz_dup(V v) { if (ISHEAP(v) && v.u.o->rc > 0) v.u.o->rc++; return v; }
+static void mz_free(V v);
+static inline void mz_drop(V v) { if (ISHEAP(v) && v.u.o->rc > 0 && --v.u.o->rc == 0) mz_free(v); }
+
+static void *mz_alloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) { fflush(stdout); fputs("panic: out of memory\n", stderr); exit(1); }
+    return p;
+}
+static void *mz_realloc(void *q, size_t n) {
+    void *p = realloc(q, n ? n : 1);
+    if (!p) { fflush(stdout); fputs("panic: out of memory\n", stderr); exit(1); }
+    return p;
+}
+
+/* ---------- string builder ---------- */
+typedef struct { char *p; size_t n, cap; } MzSB;
+static void sb_init(MzSB *b) { b->cap = 32; b->n = 0; b->p = mz_alloc(32); }
+static void sb_put(MzSB *b, const char *s, size_t n) {
+    if (b->n + n > b->cap) {
+        while (b->n + n > b->cap) b->cap *= 2;
+        b->p = mz_realloc(b->p, b->cap);
+    }
+    if (n) memcpy(b->p + b->n, s, n);
+    b->n += n;
+}
+static void sb_puts(MzSB *b, const char *s) { sb_put(b, s, strlen(s)); }
+static void sb_ch(MzSB *b, char c) { sb_put(b, &c, 1); }
+static void sb_i64(MzSB *b, int64_t i) { char t[32]; int k = snprintf(t, sizeof t, "%lld", (long long)i); sb_put(b, t, (size_t)k); }
+static char *sb_cstr(MzSB *b) { sb_ch(b, 0); b->n--; return b->p; }
+
+static MzStr *mz_str_alloc(int64_t n) {
+    MzStr *s = mz_alloc(sizeof(MzStr) + (size_t)n + 1);
+    s->h.rc = 1; s->len = n; s->s[n] = 0;
+    return s;
+}
+static V mz_str(const char *p, int64_t n) { MzStr *s = mz_str_alloc(n); if (n) memcpy(s->s, p, (size_t)n); return mz_obj(T_STR, s); }
+static V mz_cstr(const char *p) { return mz_str(p, (int64_t)strlen(p)); }
+static V mz_str_imm(const char *p, int64_t n) { V v = mz_str(p, n); v.u.o->rc = -1; return v; }
+static V sb_done(MzSB *b) { V v = mz_str(b->p, (int64_t)b->n); free(b->p); return v; }
+
+/* ---------- containers ---------- */
+static MzVec *mz_vec_new(int64_t cap) {
+    MzVec *v = mz_alloc(sizeof(MzVec));
+    v->h.rc = 1; v->len = 0; v->cap = cap > 0 ? cap : 0;
+    v->a = v->cap ? mz_alloc((size_t)v->cap * sizeof(V)) : NULL;
+    return v;
+}
+static void mz_vec_push(MzVec *v, V x) {
+    if (v->len == v->cap) { v->cap = v->cap ? v->cap * 2 : 4; v->a = mz_realloc(v->a, (size_t)v->cap * sizeof(V)); }
+    v->a[v->len++] = x;
+}
+static V mz_vec_from(int t, V *xs, int64_t n) {
+    MzVec *v = mz_vec_new(n);
+    if (n) memcpy(v->a, xs, (size_t)n * sizeof(V));
+    v->len = n;
+    return mz_obj(t, v);
+}
+static V mz_list_empty(void) { return mz_obj(T_LIST, mz_vec_new(0)); }
+static V mz_tuple2(V a, V b) { V xs[2] = {a, b}; return mz_vec_from(T_TUPLE, xs, 2); }
+static MzVec *mz_vec_uniq(V *p) {
+    MzVec *o = VEC(*p);
+    if (o->h.rc == 1) return o;
+    MzVec *c = mz_vec_new(o->len);
+    for (int64_t i = 0; i < o->len; i++) c->a[i] = mz_dup(o->a[i]);
+    c->len = o->len;
+    mz_drop(*p);
+    p->u.o = &c->h;
+    return c;
+}
+static MzMap *mz_map_new(int64_t cap) {
+    MzMap *m = mz_alloc(sizeof(MzMap));
+    m->h.rc = 1; m->len = 0; m->cap = cap > 0 ? cap : 0;
+    m->k = m->cap ? mz_alloc((size_t)m->cap * sizeof(V)) : NULL;
+    m->v = m->cap ? mz_alloc((size_t)m->cap * sizeof(V)) : NULL;
+    return m;
+}
+static V mz_map_empty(void) { return mz_obj(T_MAP, mz_map_new(0)); }
+static MzMap *mz_map_uniq(V *p) {
+    MzMap *o = MAP(*p);
+    if (o->h.rc == 1) return o;
+    MzMap *c = mz_map_new(o->len);
+    for (int64_t i = 0; i < o->len; i++) { c->k[i] = mz_dup(o->k[i]); c->v[i] = mz_dup(o->v[i]); }
+    c->len = o->len;
+    mz_drop(*p);
+    p->u.o = &c->h;
+    return c;
+}
+static V mz_agg(int t, const MzDesc *d, const V *f) {
+    MzAgg *a = mz_alloc(sizeof(MzAgg) + (size_t)d->n * sizeof(V));
+    a->h.rc = 1; a->d = d;
+    if (d->n) memcpy(a->f, f, (size_t)d->n * sizeof(V));
+    return mz_obj(t, a);
+}
+static MzAgg *mz_agg_uniq(V *p) {
+    MzAgg *o = AGG(*p);
+    if (o->h.rc == 1) return o;
+    V tmp[64];
+    V *f = o->d->n <= 64 ? tmp : mz_alloc((size_t)o->d->n * sizeof(V));
+    for (int i = 0; i < o->d->n; i++) f[i] = mz_dup(o->f[i]);
+    V c = mz_agg(p->t, o->d, f);
+    if (f != tmp) free(f);
+    mz_drop(*p);
+    *p = c;
+    return AGG(c);
+}
+static V mz_range_v(int64_t lo, int64_t hi) {
+    MzRange *r = mz_alloc(sizeof(MzRange));
+    r->h.rc = 1; r->lo = lo; r->hi = hi;
+    return mz_obj(T_RANGE, r);
+}
+static V mz_closure(MzFnPtr fn, int n, const V *env) {
+    MzFn *f = mz_alloc(sizeof(MzFn) + (size_t)n * sizeof(V));
+    f->h.rc = 1; f->fn = fn; f->n = n;
+    if (n) memcpy(f->env, env, (size_t)n * sizeof(V));
+    return mz_obj(T_FUNC, f);
+}
+static V mz_fn_imm(MzFnPtr fn) { V v = mz_closure(fn, 0, NULL); v.u.o->rc = -1; return v; }
+
+static void mz_free(V v) {
+    switch (v.t) {
+    case T_STR: case T_RANGE: free(v.u.o); break;
+    case T_LIST: case T_TUPLE: case T_ARGS: {
+        MzVec *o = VEC(v);
+        for (int64_t i = 0; i < o->len; i++) mz_drop(o->a[i]);
+        free(o->a); free(o); break;
+    }
+    case T_MAP: {
+        MzMap *m = MAP(v);
+        for (int64_t i = 0; i < m->len; i++) { mz_drop(m->k[i]); mz_drop(m->v[i]); }
+        free(m->k); free(m->v); free(m); break;
+    }
+    case T_REC: case T_VAR: {
+        MzAgg *a = AGG(v);
+        for (int i = 0; i < a->d->n; i++) mz_drop(a->f[i]);
+        free(a); break;
+    }
+    case T_FUNC: {
+        MzFn *f = (MzFn *)v.u.o;
+        for (int i = 0; i < f->n; i++) mz_drop(f->env[i]);
+        free(f); break;
+    }
+    default: break;
+    }
+}
+
+/* ---------- Option / Result ---------- */
+static const int mz_fid_value[1] = {0};
+static const int mz_fid_error[1] = {1};
+static const char *const mz_fn_value[1] = {"value"};
+static const char *const mz_fn_error[1] = {"error"};
+static const MzDesc MZ_D_SOME = {"Some", "Option", VID_SOME, 1, mz_fid_value, mz_fn_value, NULL};
+static const MzDesc MZ_D_NONE = {"None", "Option", VID_NONE, 0, NULL, NULL, NULL};
+static const MzDesc MZ_D_OK = {"Ok", "Result", VID_OK, 1, mz_fid_value, mz_fn_value, NULL};
+static const MzDesc MZ_D_ERR = {"Err", "Result", VID_ERR, 1, mz_fid_error, mz_fn_error, NULL};
+static V mz_some(V x) { return mz_agg(T_VAR, &MZ_D_SOME, &x); }
+static V mz_none(void) { return mz_agg(T_VAR, &MZ_D_NONE, NULL); }
+static V mz_ok(V x) { return mz_agg(T_VAR, &MZ_D_OK, &x); }
+static V mz_err(V x) { return mz_agg(T_VAR, &MZ_D_ERR, &x); }
+static int mz_is_optres(V v) { return v.t == T_VAR && (AGG(v)->d->ename && (!strcmp(AGG(v)->d->ename, "Option") || !strcmp(AGG(v)->d->ename, "Result"))); }
+
+/* ---------- formatting ---------- */
+static void sb_float(MzSB *b, double f) {
+    if (isnan(f)) { sb_puts(b, "NaN"); return; }
+    if (isinf(f)) { sb_puts(b, f < 0 ? "-inf" : "inf"); return; }
+    char buf[64];
+    if (f == trunc(f) && fabs(f) < 1e15) { snprintf(buf, sizeof buf, "%.1f", f); sb_puts(b, buf); return; }
+    int p;
+    for (p = 1; p <= 17; p++) {
+        snprintf(buf, sizeof buf, "%.*e", p - 1, f);
+        if (strtod(buf, NULL) == f) break;
+    }
+    /* buf: [-]d[.ddd]e[+-]xx -> plain decimal, as Rust's Display for f64 prints it */
+    const char *s = buf;
+    if (*s == '-') { sb_ch(b, '-'); s++; }
+    char dig[32]; int nd = 0;
+    while (*s && *s != 'e') { if (*s != '.') dig[nd++] = *s; s++; }
+    int ex = atoi(s + 1);
+    while (nd > 1 && dig[nd - 1] == '0') nd--;
+    int pos = ex + 1;
+    if (pos <= 0) {
+        sb_puts(b, "0.");
+        for (int i = 0; i < -pos; i++) sb_ch(b, '0');
+        sb_put(b, dig, (size_t)nd);
+    } else if (pos >= nd) {
+        sb_put(b, dig, (size_t)nd);
+        for (int i = nd; i < pos; i++) sb_ch(b, '0');
+    } else {
+        sb_put(b, dig, (size_t)pos); sb_ch(b, '.'); sb_put(b, dig + pos, (size_t)(nd - pos));
+    }
+}
+static void sb_quote(MzSB *b, const char *s, int64_t n) {
+    sb_ch(b, '"');
+    for (int64_t i = 0; i < n; i++) {
+        char c = s[i];
+        if (c == '"') sb_puts(b, "\\\"");
+        else if (c == '\\') sb_puts(b, "\\\\");
+        else if (c == '\n') sb_puts(b, "\\n");
+        else if (c == '\t') sb_puts(b, "\\t");
+        else sb_ch(b, c);
+    }
+    sb_ch(b, '"');
+}
+static void sb_show(MzSB *b, V v, int top);
+static void sb_fields(MzSB *b, MzAgg *a) {
+    for (int i = 0; i < a->d->n; i++) {
+        if (i) sb_puts(b, ", ");
+        sb_puts(b, a->d->fnames[i]); sb_puts(b, ": "); sb_show(b, a->f[i], 0);
+    }
+}
+static void sb_show(MzSB *b, V v, int top) {
+    switch (v.t) {
+    case T_UNIT: sb_puts(b, "()"); break;
+    case T_INT: sb_i64(b, v.u.i); break;
+    case T_FLOAT: sb_float(b, v.u.f); break;
+    case T_BOOL: sb_puts(b, v.u.i ? "true" : "false"); break;
+    case T_STR: if (top) sb_put(b, STR(v)->s, (size_t)STR(v)->len); else sb_quote(b, STR(v)->s, STR(v)->len); break;
+    case T_LIST: case T_TUPLE: {
+        MzVec *o = VEC(v);
+        sb_ch(b, v.t == T_LIST ? '[' : '(');
+        for (int64_t i = 0; i < o->len; i++) { if (i) sb_puts(b, ", "); sb_show(b, o->a[i], 0); }
+        sb_ch(b, v.t == T_LIST ? ']' : ')');
+        break;
+    }
+    case T_MAP: {
+        MzMap *m = MAP(v);
+        sb_ch(b, '{');
+        for (int64_t i = 0; i < m->len; i++) { if (i) sb_puts(b, ", "); sb_show(b, m->k[i], 0); sb_puts(b, ": "); sb_show(b, m->v[i], 0); }
+        sb_ch(b, '}');
+        break;
+    }
+    case T_REC: sb_puts(b, AGG(v)->d->name); sb_ch(b, '('); sb_fields(b, AGG(v)); sb_ch(b, ')'); break;
+    case T_VAR: {
+        MzAgg *a = AGG(v);
+        if (a->d->n == 0) sb_puts(b, a->d->name);
+        else if (mz_is_optres(v)) { sb_puts(b, a->d->name); sb_ch(b, '('); sb_show(b, a->f[0], 0); sb_ch(b, ')'); }
+        else { sb_puts(b, a->d->name); sb_ch(b, '('); sb_fields(b, a); sb_ch(b, ')'); }
+        break;
+    }
+    case T_RANGE: sb_i64(b, RNG(v)->lo); sb_puts(b, "..<"); sb_i64(b, RNG(v)->hi); break;
+    case T_FUNC: sb_puts(b, "<fn>"); break;
+    case T_DUR: if (v.u.i % 1000 == 0) { sb_i64(b, v.u.i / 1000); sb_ch(b, 's'); } else { sb_i64(b, v.u.i); sb_puts(b, "ms"); } break;
+    case T_CAP: {
+        static const char *const n[] = {"<System>", "<Out>", "<Fs>", "<FsRead>"};
+        sb_puts(b, n[v.u.i]); break;
+    }
+    case T_ARGS: {
+        MzVec *o = VEC(v);
+        sb_puts(b, "Args(");
+        for (int64_t i = 0; i < o->len; i++) { if (i) sb_puts(b, ", "); sb_quote(b, STR(o->a[i])->s, STR(o->a[i])->len); }
+        sb_ch(b, ')');
+        break;
+    }
+    }
+}
+static char *mz_show_c(V v, int top) { MzSB b; sb_init(&b); sb_show(&b, v, top); return sb_cstr(&b); }
+
+/* ---------- panics ---------- */
+#if defined(__GNUC__) || defined(__clang__)
+#define MZ_NORET __attribute__((noreturn))
+#else
+#define MZ_NORET
+#endif
+static MZ_NORET void mz_die(MzSB *b) {
+    fflush(stdout);
+    fwrite(b->p, 1, b->n, stderr);
+    fflush(stderr);
+    exit(1);
+}
+static MZ_NORET void mz_panic(const char *site, const char *msg) {
+    MzSB b; sb_init(&b);
+    sb_puts(&b, "panic: "); sb_puts(&b, msg); sb_ch(&b, '\n'); sb_puts(&b, site);
+    mz_die(&b);
+}
+static MZ_NORET void mz_panicf(const char *site, const char *fmt, ...) {
+    char buf[512];
+    va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
+    mz_panic(site, buf);
+}
+static MZ_NORET void mz_contract(const char *site, const char *msg, int n, const char *const *names, const V *vals, const char *extra) {
+    MzSB b; sb_init(&b);
+    sb_puts(&b, "panic: "); sb_puts(&b, msg); sb_ch(&b, '\n'); sb_puts(&b, site);
+    if (n > 0) {
+        sb_puts(&b, "  = where ");
+        for (int i = 0; i < n; i++) { if (i) sb_puts(&b, ", "); sb_puts(&b, names[i]); sb_puts(&b, " = "); sb_show(&b, vals[i], 0); }
+        sb_ch(&b, '\n');
+    }
+    if (extra) { sb_puts(&b, "  = "); sb_puts(&b, extra); sb_ch(&b, '\n'); }
+    mz_die(&b);
+}
+static MZ_NORET void mz_panic_v(const char *site, const char *pre, V v) {
+    MzSB b; sb_init(&b);
+    sb_puts(&b, "panic: "); sb_puts(&b, pre); sb_show(&b, v, 0); sb_ch(&b, '\n'); sb_puts(&b, site);
+    mz_die(&b);
+}
+static MZ_NORET void mz_panic_refine(const char *site, V msg) {
+    MzSB b; sb_init(&b);
+    sb_puts(&b, "panic: refinement violated: "); sb_put(&b, STR(msg)->s, (size_t)STR(msg)->len); sb_ch(&b, '\n'); sb_puts(&b, site);
+    mz_die(&b);
+}
+static void mz_enter(const char *site) {
+    if (mz_depth >= 10000) mz_panic(site, "call depth limit of 10000 exceeded (unbounded recursion?)");
+    mz_depth++;
+}
+static MZ_NORET void mz_nomethod(const char *m, V r, const char *site) {
+    MzSB b; sb_init(&b);
+    sb_puts(&b, "internal error: no built-in method `"); sb_puts(&b, m); sb_puts(&b, "` for "); sb_show(&b, r, 0);
+    mz_panic(site, sb_cstr(&b));
+}
+
+/* ---------- order and equality (the interpreter's cmp_values / values_eq) ---------- */
+static int mz_rank(V v) {
+    switch (v.t) {
+    case T_UNIT: return 0; case T_BOOL: return 1; case T_INT: return 2; case T_FLOAT: return 3; case T_STR: return 4;
+    case T_TUPLE: return 5; case T_LIST: return 6; case T_MAP: return 7; case T_REC: return 8; case T_VAR: return 9;
+    case T_RANGE: return 10; case T_DUR: return 11; default: return 12;
+    }
+}
+static int mz_c3(int64_t a, int64_t b) { return a < b ? -1 : a > b; }
+static int mz_cmp(V a, V b);
+static int mz_cmp_seq(const V *x, int64_t nx, const V *y, int64_t ny) {
+    int64_t n = nx < ny ? nx : ny;
+    for (int64_t i = 0; i < n; i++) { int c = mz_cmp(x[i], y[i]); if (c) return c; }
+    return mz_c3(nx, ny);
+}
+static int mz_strcmp3(const char *a, const char *b) { int c = strcmp(a, b); return c < 0 ? -1 : c > 0; }
+static int mz_cmp(V a, V b) {
+    if (a.t == b.t) {
+        switch (a.t) {
+        case T_BOOL: case T_INT: case T_DUR: return mz_c3(a.u.i, b.u.i);
+        case T_FLOAT: {
+            int64_t x, y;
+            memcpy(&x, &a.u.f, 8); memcpy(&y, &b.u.f, 8);
+            x ^= (int64_t)(((uint64_t)(x >> 63)) >> 1);
+            y ^= (int64_t)(((uint64_t)(y >> 63)) >> 1);
+            return mz_c3(x, y);
+        }
+        case T_STR: {
+            MzStr *x = STR(a), *y = STR(b);
+            int64_t n = x->len < y->len ? x->len : y->len;
+            int c = n ? memcmp(x->s, y->s, (size_t)n) : 0;
+            if (c) return c < 0 ? -1 : 1;
+            return mz_c3(x->len, y->len);
+        }
+        case T_RANGE: { int c = mz_c3(RNG(a)->lo, RNG(b)->lo); return c ? c : mz_c3(RNG(a)->hi, RNG(b)->hi); }
+        case T_TUPLE: case T_LIST: return mz_cmp_seq(VEC(a)->a, VEC(a)->len, VEC(b)->a, VEC(b)->len);
+        case T_MAP: {
+            MzMap *x = MAP(a), *y = MAP(b);
+            int64_t n = x->len < y->len ? x->len : y->len;
+            for (int64_t i = 0; i < n; i++) {
+                int c = mz_cmp(x->k[i], y->k[i]); if (c) return c;
+                c = mz_cmp(x->v[i], y->v[i]); if (c) return c;
+            }
+            return mz_c3(x->len, y->len);
+        }
+        case T_REC: {
+            int c = mz_strcmp3(AGG(a)->d->name, AGG(b)->d->name);
+            return c ? c : mz_cmp_seq(AGG(a)->f, AGG(a)->d->n, AGG(b)->f, AGG(b)->d->n);
+        }
+        case T_VAR: {
+            int c = mz_strcmp3(AGG(a)->d->ename, AGG(b)->d->ename);
+            if (!c) c = mz_strcmp3(AGG(a)->d->name, AGG(b)->d->name);
+            return c ? c : mz_cmp_seq(AGG(a)->f, AGG(a)->d->n, AGG(b)->f, AGG(b)->d->n);
+        }
+        default: break;
+        }
+    }
+    return mz_c3(mz_rank(a), mz_rank(b));
+}
+static int mz_eq(V a, V b) {
+    if (a.t == T_INT && b.t == T_INT) return a.u.i == b.u.i;
+    if (a.t == T_FLOAT && b.t == T_FLOAT) return a.u.f == b.u.f;
+    if (a.t == T_FUNC) return 0;
+    if (a.t == b.t) {
+        switch (a.t) {
+        case T_TUPLE: case T_LIST: {
+            MzVec *x = VEC(a), *y = VEC(b);
+            if (x->len != y->len) return 0;
+            for (int64_t i = 0; i < x->len; i++) if (!mz_eq(x->a[i], y->a[i])) return 0;
+            return 1;
+        }
+        case T_MAP: {
+            MzMap *x = MAP(a), *y = MAP(b);
+            if (x->len != y->len) return 0;
+            for (int64_t i = 0; i < x->len; i++) if (mz_cmp(x->k[i], y->k[i]) || !mz_eq(x->v[i], y->v[i])) return 0;
+            return 1;
+        }
+        case T_REC: case T_VAR: {
+            MzAgg *x = AGG(a), *y = AGG(b);
+            if (strcmp(x->d->name, y->d->name)) return 0;
+            if (a.t == T_VAR && strcmp(x->d->ename, y->d->ename)) return 0;
+            int n = x->d->n < y->d->n ? x->d->n : y->d->n;
+            for (int i = 0; i < n; i++) if (!mz_eq(x->f[i], y->f[i])) return 0;
+            return 1;
+        }
+        default: break;
+        }
+    }
+    return mz_cmp(a, b) == 0 && mz_rank(a) == mz_rank(b);
+}
+static int mz_cmpop(int op, V a, V b) {
+    if (a.t == T_INT && b.t == T_INT) {
+        switch (op) { case 0: return a.u.i < b.u.i; case 1: return a.u.i <= b.u.i; case 2: return a.u.i > b.u.i; default: return a.u.i >= b.u.i; }
+    }
+    if (a.t == T_FLOAT && b.t == T_FLOAT && (isnan(a.u.f) || isnan(b.u.f))) return 0;
+    int o = mz_cmp(a, b);
+    switch (op) { case 0: return o < 0; case 1: return o <= 0; case 2: return o > 0; default: return o >= 0; }
+}
+
+/* ---------- maps ---------- */
+static int64_t mz_map_find(MzMap *m, V k) {
+    int64_t lo = 0, hi = m->len;
+    while (lo < hi) {
+        int64_t mid = lo + (hi - lo) / 2;
+        int c = mz_cmp(m->k[mid], k);
+        if (c == 0) return mid;
+        if (c < 0) lo = mid + 1; else hi = mid;
+    }
+    return -lo - 1;
+}
+/* m unique; k and v owned */
+static void mz_map_put(MzMap *m, V k, V v) {
+    int64_t i = mz_map_find(m, k);
+    if (i >= 0) { mz_drop(k); mz_drop(m->v[i]); m->v[i] = v; return; }
+    i = -i - 1;
+    if (m->len == m->cap) {
+        m->cap = m->cap ? m->cap * 2 : 4;
+        m->k = mz_realloc(m->k, (size_t)m->cap * sizeof(V));
+        m->v = mz_realloc(m->v, (size_t)m->cap * sizeof(V));
+    }
+    memmove(m->k + i + 1, m->k + i, (size_t)(m->len - i) * sizeof(V));
+    memmove(m->v + i + 1, m->v + i, (size_t)(m->len - i) * sizeof(V));
+    m->k[i] = k; m->v[i] = v; m->len++;
+}
+
+/* ---------- arithmetic ---------- */
+static const char *const mz_opsym[] = {"+", "-", "*", "/", "%", "+%", "-%", "*%"};
+static V mz_concat(V a, V b) {
+    MzStr *x = STR(a), *y = STR(b);
+    MzStr *s = mz_str_alloc(x->len + y->len);
+    memcpy(s->s, x->s, (size_t)x->len); memcpy(s->s + x->len, y->s, (size_t)y->len);
+    return mz_obj(T_STR, s);
+}
+static inline V mz_arith(int op, V a, V b, const char *site) {
+    if (a.t == T_INT && b.t == T_INT) {
+        int64_t x = a.u.i, y = b.u.i, r = 0;
+        int ovf = 0;
+        switch (op) {
+#if defined(__GNUC__) || defined(__clang__)
+        case OP_ADD: ovf = __builtin_add_overflow(x, y, &r); break;
+        case OP_SUB: ovf = __builtin_sub_overflow(x, y, &r); break;
+        case OP_MUL: ovf = __builtin_mul_overflow(x, y, &r); break;
+#else
+        case OP_ADD: ovf = (y > 0 && x > INT64_MAX - y) || (y < 0 && x < INT64_MIN - y); if (!ovf) r = x + y; break;
+        case OP_SUB: ovf = (y < 0 && x > INT64_MAX + y) || (y > 0 && x < INT64_MIN + y); if (!ovf) r = x - y; break;
+        case OP_MUL: if (x && y && ((x == -1 && y == INT64_MIN) || (y == -1 && x == INT64_MIN) || (x != -1 && y != -1 && (x * y) / y != x))) ovf = 1; else r = (int64_t)((uint64_t)x * (uint64_t)y); break;
+#endif
+        case OP_DIV: case OP_REM:
+            if (y == 0) mz_panicf(site, "division by zero: %lld %s 0", (long long)x, mz_opsym[op]);
+            if (x == INT64_MIN && y == -1) ovf = 1;
+            else r = op == OP_DIV ? x / y : x % y;
+            break;
+        case OP_ADDW: r = (int64_t)((uint64_t)x + (uint64_t)y); break;
+        case OP_SUBW: r = (int64_t)((uint64_t)x - (uint64_t)y); break;
+        default: r = (int64_t)((uint64_t)x * (uint64_t)y); break;
+        }
+        if (ovf) mz_panicf(site, "integer overflow: %lld %s %lld", (long long)x, mz_opsym[op], (long long)y);
+        return mz_int(r);
+    }
+    if (a.t == T_FLOAT && b.t == T_FLOAT) {
+        double x = a.u.f, y = b.u.f;
+        switch (op) {
+        case OP_ADD: return mz_float(x + y);
+        case OP_SUB: return mz_float(x - y);
+        case OP_MUL: return mz_float(x * y);
+        case OP_DIV: return mz_float(x / y);
+        case OP_REM: return mz_float(fmod(x, y));
+        default: return mz_float(NAN);
+        }
+    }
+    if (a.t == T_STR && b.t == T_STR) return mz_concat(a, b);
+    mz_panic(site, "internal error: bad operands");
+}
+static V mz_neg(V v, const char *site) {
+    if (v.t == T_INT) {
+        if (v.u.i == INT64_MIN) mz_panicf(site, "integer overflow: -(%lld)", (long long)v.u.i);
+        return mz_int(-v.u.i);
+    }
+    if (v.t == T_FLOAT) return mz_float(-v.u.f);
+    mz_panic(site, "internal error: bad unary operand");
+}
+static V mz_range_new(V lo, V hi, int incl, const char *site) {
+    int64_t a = mz_toi(lo), b = mz_toi(hi);
+    if (incl) {
+        if (b == INT64_MAX) mz_panic(site, "integer overflow in range bound");
+        b++;
+    }
+    return mz_range_v(a, b > a ? b : a);
+}
+
+/* ---------- access and places ---------- */
+static int mz_fidx(const MzDesc *d, int fid) {
+    for (int i = 0; i < d->n; i++) if (d->fids[i] == fid) return i;
+    return -1;
+}
+static V mz_field(V r, int fid, const char *site) {
+    if (r.t == T_REC) {
+        int i = mz_fidx(AGG(r)->d, fid);
+        if (i >= 0) return AGG(r)->f[i];
+    } else if (r.t == T_CAP && r.u.i == CAP_SYSTEM) {
+        const char *n = mz_fnames[fid];
+        if (!strcmp(n, "out")) return mz_cap(CAP_OUT);
+        if (!strcmp(n, "fs")) return mz_cap(CAP_FS);
+        return mz_args_v;
+    }
+    mz_panicf(site, "internal error: no field `%s`", mz_fnames[fid]);
+}
+static V mz_tup(V r, int64_t i, const char *site) {
+    if (r.t == T_TUPLE && i < VEC(r)->len) return VEC(r)->a[i];
+    mz_panicf(site, "internal error: no tuple field `%lld`", (long long)i);
+}
+static V mz_index(V r, V k, const char *site) {
+    if (r.t == T_LIST) {
+        int64_t i = mz_toi(k), n = VEC(r)->len;
+        if (i < 0 || i >= n) mz_panicf(site, "index %lld is out of bounds for a list of length %lld", (long long)i, (long long)n);
+        return VEC(r)->a[i];
+    }
+    if (r.t == T_MAP) {
+        int64_t i = mz_map_find(MAP(r), k);
+        if (i < 0) {
+            MzSB b; sb_init(&b); sb_puts(&b, "key "); sb_show(&b, k, 0); sb_puts(&b, " not found in map");
+            mz_panic(site, sb_cstr(&b));
+        }
+        return MAP(r)->v[i];
+    }
+    mz_panic(site, "invalid place");
+}
+static V *mz_mut_field(V *p, int fid, const char *site) {
+    if (p->t == T_REC) {
+        int i = mz_fidx(AGG(*p)->d, fid);
+        if (i >= 0) return &mz_agg_uniq(p)->f[i];
+        mz_panicf(site, "no field `%s`", mz_fnames[fid]);
+    }
+    mz_panic(site, "invalid place");
+}
+static V *mz_mut_tup(V *p, int64_t i, const char *site) {
+    if (p->t == T_TUPLE && i < VEC(*p)->len) return &mz_vec_uniq(p)->a[i];
+    if (p->t == T_TUPLE) mz_panicf(site, "no tuple field `%lld`", (long long)i);
+    mz_panic(site, "invalid place");
+}
+static V *mz_mut_index(V *p, V k, const char *site) {
+    if (p->t == T_LIST) {
+        int64_t i = mz_toi(k), n = VEC(*p)->len;
+        if (i < 0 || i >= n) mz_panicf(site, "index %lld is out of bounds for a list of length %lld", (long long)i, (long long)n);
+        return &mz_vec_uniq(p)->a[i];
+    }
+    if (p->t == T_MAP) {
+        int64_t i = mz_map_find(MAP(*p), k);
+        if (i < 0) {
+            MzSB b; sb_init(&b); sb_puts(&b, "key "); sb_show(&b, k, 0); sb_puts(&b, " not found in map");
+            mz_panic(site, sb_cstr(&b));
+        }
+        return &mz_map_uniq(p)->v[i];
+    }
+    mz_panic(site, "invalid place");
+}
+/* key borrowed, val owned */
+static void mz_set_index(V *p, V k, V val, const char *site) {
+    if (p->t == T_MAP) { mz_map_put(mz_map_uniq(p), mz_dup(k), val); return; }
+    V *s = mz_mut_index(p, k, site);
+    mz_drop(*s);
+    *s = val;
+}
+static void mz_recheck(V v, const char *site) {
+    if (v.t == T_REC && AGG(v)->d->inv) AGG(v)->d->inv(v, site);
+}
+static V mz_call(V f, V *args, const char *site) {
+    if (f.t != T_FUNC) mz_panic(site, "internal error: not a function");
+    MzFn *p = (MzFn *)f.u.o;
+    return p->fn(p, args, site);
+}
+static int mz_try_good(V v, const char *site) {
+    if (v.t == T_VAR) {
+        int id = AGG(v)->d->vid;
+        if (id == VID_OK || id == VID_SOME) return 1;
+        if (id == VID_ERR || id == VID_NONE) return 0;
+    }
+    mz_panic(site, "internal error: `?` on a non-Result value");
+}
+static int mz_var_has_at(V v, int i) { return v.t == T_VAR && i < AGG(v)->d->n; }
+static int mz_var_has(V v, int fid) { return v.t == T_VAR && mz_fidx(AGG(v)->d, fid) >= 0; }
+static V mz_var_fld(V v, int fid) { return AGG(v)->f[mz_fidx(AGG(v)->d, fid)]; }
+static int mz_streq(V a, V b) { return a.t == T_STR && STR(a)->len == STR(b)->len && !memcmp(STR(a)->s, STR(b)->s, (size_t)STR(a)->len); }
+/* `with`: an owned unique copy of a record or map */
+static V mz_with_copy(V v, const char *site) {
+    V c = mz_dup(v);
+    if (c.t == T_REC) { if (AGG(c)->h.rc != 1) mz_agg_uniq(&c); return c; }
+    if (c.t == T_MAP) { if (MAP(c)->h.rc != 1) mz_map_uniq(&c); return c; }
+    mz_panic(site, "internal error: bad `with` receiver");
+}
+static void mz_with_field(V *r, int fid, V val) {
+    if (r->t == T_REC) {
+        int i = mz_fidx(AGG(*r)->d, fid);
+        if (i >= 0) { MzAgg *a = mz_agg_uniq(r); mz_drop(a->f[i]); a->f[i] = val; return; }
+    }
+    mz_drop(val);
+}
+static void mz_with_key(V *r, V k, V val) {
+    if (r->t == T_MAP) { mz_map_put(mz_map_uniq(r), k, val); return; }
+    mz_drop(k); mz_drop(val);
+}
+/* iteration source as a list: ranges, lists and maps (as (key, value) tuples) */
+static V mz_iter_list(V v, const char *site) {
+    if (v.t == T_LIST) return mz_dup(v);
+    if (v.t == T_RANGE) {
+        MzVec *o = mz_vec_new(RNG(v)->hi - RNG(v)->lo);
+        for (int64_t i = RNG(v)->lo; i < RNG(v)->hi; i++) mz_vec_push(o, mz_int(i));
+        return mz_obj(T_LIST, o);
+    }
+    if (v.t == T_MAP) {
+        MzMap *m = MAP(v);
+        MzVec *o = mz_vec_new(m->len);
+        for (int64_t i = 0; i < m->len; i++) mz_vec_push(o, mz_tuple2(mz_dup(m->k[i]), mz_dup(m->v[i])));
+        return mz_obj(T_LIST, o);
+    }
+    mz_panic(site, "internal error: not iterable");
+}
+
+/* ---------- refinements ---------- */
+static V mz_refine_range(V v, const char *alias, const char *r) {
+    MzSB b; sb_init(&b);
+    sb_i64(&b, v.u.i); sb_puts(&b, " is outside the range of "); sb_puts(&b, alias); sb_puts(&b, " ("); sb_puts(&b, r); sb_ch(&b, ')');
+    return sb_done(&b);
+}
+static V mz_refine_pred(V v, const char *pred, const char *alias) {
+    MzSB b; sb_init(&b);
+    sb_show(&b, v, 0); sb_puts(&b, " does not satisfy `"); sb_puts(&b, pred); sb_puts(&b, "` required by "); sb_puts(&b, alias);
+    return sb_done(&b);
+}
+/* Rust's `str::parse::<i64>` */
+static int mz_parse_i64(V s, int64_t *out) {
+    if (s.t != T_STR) return 0;
+    const char *p = STR(s)->s; int64_t n = STR(s)->len, i = 0;
+    int neg = 0;
+    if (n > 0 && (p[0] == '+' || p[0] == '-')) { neg = p[0] == '-'; i = 1; }
+    if (i >= n) return 0;
+    uint64_t acc = 0, lim = neg ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
+    for (; i < n; i++) {
+        if (p[i] < '0' || p[i] > '9') return 0;
+        uint64_t d = (uint64_t)(p[i] - '0');
+        if (acc > (lim - d) / 10) return 0;
+        acc = acc * 10 + d;
+    }
+    *out = neg ? (int64_t)(0 - acc) : (int64_t)acc;
+    return 1;
+}
+static V mz_parse_err(V s) {
+    MzSB b; sb_init(&b);
+    sb_puts(&b, "invalid integer: \"");
+    if (s.t == T_STR) sb_put(&b, STR(s)->s, (size_t)STR(s)->len);
+    sb_ch(&b, '"');
+    return mz_err(sb_done(&b));
+}
+
+/* ---------- unicode helpers ---------- */
+static int64_t mz_u8len(unsigned char c) { return c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4; }
+static uint32_t mz_u8dec(const unsigned char *s, int64_t n) {
+    if (n == 1) return s[0];
+    if (n == 2) return ((uint32_t)(s[0] & 0x1F) << 6) | (s[1] & 0x3F);
+    if (n == 3) return ((uint32_t)(s[0] & 0x0F) << 12) | ((uint32_t)(s[1] & 0x3F) << 6) | (s[2] & 0x3F);
+    return ((uint32_t)(s[0] & 0x07) << 18) | ((uint32_t)(s[1] & 0x3F) << 12) | ((uint32_t)(s[2] & 0x3F) << 6) | (s[3] & 0x3F);
+}
+static int mz_isws(uint32_t c) {
+    return (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
+           c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+}
+static int mz_utf8_valid(const unsigned char *s, int64_t n) {
+    int64_t i = 0;
+    while (i < n) {
+        unsigned char c = s[i];
+        int64_t k = c < 0x80 ? 1 : (c >= 0xC2 && c < 0xE0) ? 2 : (c >= 0xE0 && c < 0xF0) ? 3 : (c >= 0xF0 && c < 0xF5) ? 4 : 0;
+        if (!k || i + k > n) return 0;
+        for (int64_t j = 1; j < k; j++) if ((s[i + j] & 0xC0) != 0x80) return 0;
+        if (k == 3) {
+            uint32_t cp = mz_u8dec(s + i, 3);
+            if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) return 0;
+        }
+        if (k == 4) {
+            uint32_t cp = mz_u8dec(s + i, 4);
+            if (cp < 0x10000 || cp > 0x10FFFF) return 0;
+        }
+        i += k;
+    }
+    return 1;
+}
+static const char *mz_memmem(const char *h, int64_t hn, const char *n, int64_t nn) {
+    if (nn == 0) return h;
+    for (int64_t i = 0; i + nn <= hn; i++) if (h[i] == n[0] && !memcmp(h + i, n, (size_t)nn)) return h + i;
+    return NULL;
+}
+
+/* ---------- built-in methods: receiver and arguments borrowed, result owned ---------- */
+#define BI(name) static V mz_b_##name(V r, V a0, V a1, const char *site)
+#define UNUSED (void)a0; (void)a1; (void)site
+static V mz_strs_push(MzVec *o, const char *p, int64_t n) { mz_vec_push(o, mz_str(p, n)); return MZ_UNIT; }
+
+BI(len) {
+    UNUSED;
+    switch (r.t) {
+    case T_STR: { int64_t c = 0; for (int64_t i = 0; i < STR(r)->len; i++) if (((unsigned char)STR(r)->s[i] & 0xC0) != 0x80) c++; return mz_int(c); }
+    case T_LIST: case T_ARGS: return mz_int(VEC(r)->len);
+    case T_MAP: return mz_int(MAP(r)->len);
+    case T_RANGE: return mz_int(RNG(r)->hi - RNG(r)->lo);
+    default: mz_nomethod("len", r, site);
+    }
+}
+BI(is_empty) {
+    UNUSED;
+    if (r.t == T_STR) return mz_bool(STR(r)->len == 0);
+    if (r.t == T_LIST) return mz_bool(VEC(r)->len == 0);
+    if (r.t == T_MAP) return mz_bool(MAP(r)->len == 0);
+    mz_nomethod("is_empty", r, site);
+}
+BI(split) {
+    UNUSED;
+    if (r.t != T_STR) mz_nomethod("split", r, site);
+    const char *s = STR(r)->s; int64_t n = STR(r)->len;
+    const char *sep = a0.t == T_STR ? STR(a0)->s : ""; int64_t sn = a0.t == T_STR ? STR(a0)->len : 0;
+    MzVec *o = mz_vec_new(4);
+    if (sn == 0) {
+        mz_strs_push(o, "", 0);
+        for (int64_t i = 0; i < n;) { int64_t k = mz_u8len((unsigned char)s[i]); mz_strs_push(o, s + i, k); i += k; }
+        mz_strs_push(o, "", 0);
+    } else {
+        int64_t start = 0;
+        for (;;) {
+            const char *f = mz_memmem(s + start, n - start, sep, sn);
+            if (!f) { mz_strs_push(o, s + start, n - start); break; }
+            mz_strs_push(o, s + start, f - (s + start));
+            start = (f - s) + sn;
+        }
+    }
+    return mz_obj(T_LIST, o);
+}
+BI(words) {
+    UNUSED;
+    if (r.t != T_STR) mz_nomethod("words", r, site);
+    const unsigned char *s = (const unsigned char *)STR(r)->s; int64_t n = STR(r)->len, i = 0, start = -1;
+    MzVec *o = mz_vec_new(4);
+    while (i < n) {
+        int64_t k = mz_u8len(s[i]);
+        int ws = mz_isws(mz_u8dec(s + i, k));
+        if (ws && start >= 0) { mz_strs_push(o, (const char *)s + start, i - start); start = -1; }
+        else if (!ws && start < 0) start = i;
+        i += k;
+    }
+    if (start >= 0) mz_strs_push(o, (const char *)s + start, n - start);
+    return mz_obj(T_LIST, o);
+}
+BI(lines) {
+    UNUSED;
+    if (r.t != T_STR) mz_nomethod("lines", r, site);
+    const char *s = STR(r)->s; int64_t n = STR(r)->len, start = 0;
+    MzVec *o = mz_vec_new(4);
+    while (start < n) {
+        const char *f = memchr(s + start, '\n', (size_t)(n - start));
+        int64_t end = f ? f - s : n, len = end - start;
+        if (f && len > 0 && s[end - 1] == '\r') len--;
+        mz_strs_push(o, s + start, len);
+        start = f ? end + 1 : n;
+    }
+    return mz_obj(T_LIST, o);
+}
+static V mz_case(V r, int up) {
+    V c = mz_str(STR(r)->s, STR(r)->len);
+    char *p = STR(c)->s;
+    for (int64_t i = 0; i < STR(c)->len; i++) {
+        if (up && p[i] >= 'a' && p[i] <= 'z') p[i] = (char)(p[i] - 32);
+        if (!up && p[i] >= 'A' && p[i] <= 'Z') p[i] = (char)(p[i] + 32);
+    }
+    return c;
+}
+BI(lowercase) { UNUSED; if (r.t != T_STR) mz_nomethod("lowercase", r, site); return mz_case(r, 0); }
+BI(uppercase) { UNUSED; if (r.t != T_STR) mz_nomethod("uppercase", r, site); return mz_case(r, 1); }
+BI(trim) {
+    UNUSED;
+    if (r.t != T_STR) mz_nomethod("trim", r, site);
+    const unsigned char *s = (const unsigned char *)STR(r)->s; int64_t n = STR(r)->len, i = 0, first = -1, last = 0;
+    while (i < n) {
+        int64_t k = mz_u8len(s[i]);
+        if (!mz_isws(mz_u8dec(s + i, k))) { if (first < 0) first = i; last = i + k; }
+        i += k;
+    }
+    if (first < 0) return mz_str("", 0);
+    return mz_str((const char *)s + first, last - first);
+}
+BI(to_string) {
+    UNUSED;
+    if (r.t == T_STR) return mz_dup(r);
+    if (r.t == T_INT || r.t == T_FLOAT || r.t == T_BOOL) { MzSB b; sb_init(&b); sb_show(&b, r, 1); return sb_done(&b); }
+    mz_nomethod("to_string", r, site);
+}
+BI(contains) {
+    UNUSED;
+    if (r.t == T_STR) { int64_t sn = a0.t == T_STR ? STR(a0)->len : 0; return mz_bool(mz_memmem(STR(r)->s, STR(r)->len, sn ? STR(a0)->s : "", sn) != NULL); }
+    if (r.t == T_LIST) { for (int64_t i = 0; i < VEC(r)->len; i++) if (mz_eq(VEC(r)->a[i], a0)) return mz_bool(1); return mz_bool(0); }
+    if (r.t == T_RANGE) { int64_t x = mz_toi(a0); return mz_bool(RNG(r)->lo <= x && x < RNG(r)->hi); }
+    mz_nomethod("contains", r, site);
+}
+BI(starts_with) {
+    UNUSED;
+    if (r.t != T_STR) mz_nomethod("starts_with", r, site);
+    int64_t sn = a0.t == T_STR ? STR(a0)->len : 0;
+    return mz_bool(sn <= STR(r)->len && (!sn || !memcmp(STR(r)->s, STR(a0)->s, (size_t)sn)));
+}
+BI(ends_with) {
+    UNUSED;
+    if (r.t != T_STR) mz_nomethod("ends_with", r, site);
+    int64_t sn = a0.t == T_STR ? STR(a0)->len : 0;
+    return mz_bool(sn <= STR(r)->len && (!sn || !memcmp(STR(r)->s + STR(r)->len - sn, STR(a0)->s, (size_t)sn)));
+}
+BI(abs) {
+    UNUSED;
+    if (r.t == T_INT) { if (r.u.i == INT64_MIN) mz_panicf(site, "integer overflow: abs(%lld)", (long long)r.u.i); return mz_int(r.u.i < 0 ? -r.u.i : r.u.i); }
+    if (r.t == T_FLOAT) return mz_float(fabs(r.u.f));
+    mz_nomethod("abs", r, site);
+}
+BI(min) {
+    UNUSED;
+    if (r.t == T_INT) { int64_t y = mz_toi(a0); return mz_int(r.u.i < y ? r.u.i : y); }
+    if (r.t == T_FLOAT) return mz_float(fmin(r.u.f, a0.t == T_FLOAT ? a0.u.f : 0.0));
+    mz_nomethod("min", r, site);
+}
+BI(max) {
+    UNUSED;
+    if (r.t == T_INT) { int64_t y = mz_toi(a0); return mz_int(r.u.i > y ? r.u.i : y); }
+    if (r.t == T_FLOAT) return mz_float(fmax(r.u.f, a0.t == T_FLOAT ? a0.u.f : 0.0));
+    mz_nomethod("max", r, site);
+}
+BI(to_float) { UNUSED; if (r.t == T_INT) return mz_float((double)r.u.i); mz_nomethod("to_float", r, site); }
+BI(sqrt) { UNUSED; if (r.t == T_FLOAT) return mz_float(sqrt(r.u.f)); mz_nomethod("sqrt", r, site); }
+BI(floor) { UNUSED; if (r.t == T_FLOAT) return mz_float(floor(r.u.f)); mz_nomethod("floor", r, site); }
+BI(ceil) { UNUSED; if (r.t == T_FLOAT) return mz_float(ceil(r.u.f)); mz_nomethod("ceil", r, site); }
+BI(round) { UNUSED; if (r.t == T_FLOAT) return mz_float(round(r.u.f)); mz_nomethod("round", r, site); }
+BI(to_int) {
+    UNUSED;
+    if (r.t != T_FLOAT) mz_nomethod("to_int", r, site);
+    double f = r.u.f;
+    if (!isfinite(f) || f >= 9.223372036854775807e18 || f < -9.223372036854775807e18) {
+        MzSB b; sb_init(&b); sb_float(&b, f); sb_puts(&b, " does not fit in Int");
+        mz_panic(site, sb_cstr(&b));
+    }
+    return mz_int((int64_t)trunc(f));
+}
+BI(get) {
+    UNUSED;
+    if (r.t == T_LIST) { int64_t i = mz_toi(a0); return i < 0 || i >= VEC(r)->len ? mz_none() : mz_some(mz_dup(VEC(r)->a[i])); }
+    if (r.t == T_MAP) { int64_t i = mz_map_find(MAP(r), a0); return i < 0 ? mz_none() : mz_some(mz_dup(MAP(r)->v[i])); }
+    mz_nomethod("get", r, site);
+}
+BI(contains_key) { UNUSED; if (r.t == T_MAP) return mz_bool(mz_map_find(MAP(r), a0) >= 0); mz_nomethod("contains_key", r, site); }
+BI(entries) { UNUSED; if (r.t == T_MAP) return mz_iter_list(r, site); mz_nomethod("entries", r, site); }
+BI(keys) {
+    UNUSED;
+    if (r.t != T_MAP) mz_nomethod("keys", r, site);
+    MzVec *o = mz_vec_new(MAP(r)->len);
+    for (int64_t i = 0; i < MAP(r)->len; i++) mz_vec_push(o, mz_dup(MAP(r)->k[i]));
+    return mz_obj(T_LIST, o);
+}
+BI(values) {
+    UNUSED;
+    if (r.t != T_MAP) mz_nomethod("values", r, site);
+    MzVec *o = mz_vec_new(MAP(r)->len);
+    for (int64_t i = 0; i < MAP(r)->len; i++) mz_vec_push(o, mz_dup(MAP(r)->v[i]));
+    return mz_obj(T_LIST, o);
+}
+BI(fold) {
+    V acc = mz_dup(a0);
+    if (r.t == T_LIST) {
+        for (int64_t i = 0; i < VEC(r)->len; i++) { V args[2] = {acc, mz_dup(VEC(r)->a[i])}; acc = mz_call(a1, args, site); }
+        return acc;
+    }
+    if (r.t == T_MAP) {
+        for (int64_t i = 0; i < MAP(r)->len; i++) { V args[3] = {acc, mz_dup(MAP(r)->k[i]), mz_dup(MAP(r)->v[i])}; acc = mz_call(a1, args, site); }
+        return acc;
+    }
+    mz_nomethod("fold", r, site);
+}
+static int mz_good(V r, const char *m, const char *site) {
+    if (!mz_is_optres(r)) mz_nomethod(m, r, site);
+    return AGG(r)->d->vid == VID_SOME || AGG(r)->d->vid == VID_OK;
+}
+static V mz_inner(V r) { return AGG(r)->d->n ? AGG(r)->f[0] : MZ_UNIT; }
+BI(is_some) { UNUSED; return mz_bool(mz_good(r, "is_some", site)); }
+BI(is_ok) { UNUSED; return mz_bool(mz_good(r, "is_ok", site)); }
+BI(is_none) { UNUSED; return mz_bool(!mz_good(r, "is_none", site)); }
+BI(is_err) { UNUSED; return mz_bool(!mz_good(r, "is_err", site)); }
+BI(or) { UNUSED; return mz_good(r, "or", site) ? mz_dup(mz_inner(r)) : mz_dup(a0); }
+BI(ok) { UNUSED; return mz_good(r, "ok", site) ? mz_some(mz_dup(mz_inner(r))) : mz_none(); }
+BI(ok_or) { UNUSED; return mz_good(r, "ok_or", site) ? mz_ok(mz_dup(mz_inner(r))) : mz_err(mz_dup(a0)); }
+BI(and_then) {
+    UNUSED;
+    if (mz_good(r, "and_then", site)) { V args[1] = {mz_dup(mz_inner(r))}; return mz_call(a0, args, site); }
+    return mz_dup(r);
+}
+BI(map_err) {
+    UNUSED;
+    if (!mz_good(r, "map_err", site)) { V args[1] = {mz_dup(mz_inner(r))}; return mz_err(mz_call(a0, args, site)); }
+    return mz_dup(r);
+}
+BI(map) {
+    UNUSED;
+    if (r.t == T_LIST) {
+        MzVec *o = mz_vec_new(VEC(r)->len);
+        for (int64_t i = 0; i < VEC(r)->len; i++) { V args[1] = {mz_dup(VEC(r)->a[i])}; mz_vec_push(o, mz_call(a0, args, site)); }
+        return mz_obj(T_LIST, o);
+    }
+    if (mz_good(r, "map", site)) { V args[1] = {mz_dup(mz_inner(r))}; V x = mz_call(a0, args, site); return mz_agg(T_VAR, AGG(r)->d, &x); }
+    return mz_dup(r);
+}
+BI(first) { UNUSED; if (r.t == T_LIST) return VEC(r)->len ? mz_some(mz_dup(VEC(r)->a[0])) : mz_none(); mz_nomethod("first", r, site); }
+BI(last) { UNUSED; if (r.t == T_LIST) return VEC(r)->len ? mz_some(mz_dup(VEC(r)->a[VEC(r)->len - 1])) : mz_none(); mz_nomethod("last", r, site); }
+BI(filter) {
+    UNUSED;
+    if (r.t != T_LIST) mz_nomethod("filter", r, site);
+    MzVec *o = mz_vec_new(0);
+    for (int64_t i = 0; i < VEC(r)->len; i++) {
+        V args[1] = {mz_dup(VEC(r)->a[i])};
+        V b = mz_call(a0, args, site);
+        if (mz_truth(b)) mz_vec_push(o, mz_dup(VEC(r)->a[i]));
+        mz_drop(b);
+    }
+    return mz_obj(T_LIST, o);
+}
+static V mz_anyall(V r, V f, int want, const char *site) {
+    for (int64_t i = 0; i < VEC(r)->len; i++) {
+        V args[1] = {mz_dup(VEC(r)->a[i])};
+        V b = mz_call(f, args, site);
+        int hit = b.t == T_BOOL && (b.u.i != 0) == want;
+        mz_drop(b);
+        if (hit) return mz_bool(want);
+    }
+    return mz_bool(!want);
+}
+BI(any) { UNUSED; if (r.t == T_LIST) return mz_anyall(r, a0, 1, site); mz_nomethod("any", r, site); }
+BI(all) {
+    UNUSED;
+    if (r.t == T_LIST) return mz_anyall(r, a0, 0, site);
+    if (r.t == T_ARGS) {
+        MzVec *o = mz_vec_new(VEC(r)->len);
+        for (int64_t i = 0; i < VEC(r)->len; i++) mz_vec_push(o, mz_dup(VEC(r)->a[i]));
+        return mz_obj(T_LIST, o);
+    }
+    mz_nomethod("all", r, site);
+}
+typedef struct { V key, val; } MzKV;
+static void mz_msort(MzKV *a, MzKV *tmp, int64_t n) {
+    if (n < 2) return;
+    int64_t h = n / 2;
+    mz_msort(a, tmp, h); mz_msort(a + h, tmp, n - h);
+    int64_t i = 0, j = h, k = 0;
+    while (i < h && j < n) tmp[k++] = mz_cmp(a[j].key, a[i].key) < 0 ? a[j++] : a[i++];
+    while (i < h) tmp[k++] = a[i++];
+    while (j < n) tmp[k++] = a[j++];
+    memcpy(a, tmp, (size_t)n * sizeof(MzKV));
+}
+static V mz_sorted(V r, V f, int by, const char *site) {
+    int64_t n = VEC(r)->len;
+    MzKV *kv = mz_alloc((size_t)n * sizeof(MzKV)), *tmp = mz_alloc((size_t)n * sizeof(MzKV));
+    for (int64_t i = 0; i < n; i++) {
+        kv[i].val = VEC(r)->a[i];
+        if (by) { V args[1] = {mz_dup(kv[i].val)}; kv[i].key = mz_call(f, args, site); } else kv[i].key = kv[i].val;
+    }
+    mz_msort(kv, tmp, n);
+    MzVec *o = mz_vec_new(n);
+    for (int64_t i = 0; i < n; i++) { mz_vec_push(o, mz_dup(kv[i].val)); if (by) mz_drop(kv[i].key); }
+    free(kv); free(tmp);
+    return mz_obj(T_LIST, o);
+}
+BI(sort) { UNUSED; if (r.t == T_LIST) return mz_sorted(r, MZ_UNIT, 0, site); mz_nomethod("sort", r, site); }
+BI(sort_by) { UNUSED; if (r.t == T_LIST) return mz_sorted(r, a0, 1, site); mz_nomethod("sort_by", r, site); }
+static V mz_slice(V r, int64_t from, int64_t to) {
+    MzVec *o = mz_vec_new(to - from);
+    for (int64_t i = from; i < to; i++) mz_vec_push(o, mz_dup(VEC(r)->a[i]));
+    return mz_obj(T_LIST, o);
+}
+BI(reverse) {
+    UNUSED;
+    if (r.t != T_LIST) mz_nomethod("reverse", r, site);
+    MzVec *o = mz_vec_new(VEC(r)->len);
+    for (int64_t i = VEC(r)->len - 1; i >= 0; i--) mz_vec_push(o, mz_dup(VEC(r)->a[i]));
+    return mz_obj(T_LIST, o);
+}
+BI(take) {
+    UNUSED;
+    if (r.t != T_LIST) mz_nomethod("take", r, site);
+    int64_t k = mz_toi(a0); if (k < 0) k = 0; if (k > VEC(r)->len) k = VEC(r)->len;
+    return mz_slice(r, 0, k);
+}
+BI(skip) {
+    UNUSED;
+    if (r.t != T_LIST) mz_nomethod("skip", r, site);
+    int64_t k = mz_toi(a0); if (k < 0) k = 0; if (k > VEC(r)->len) k = VEC(r)->len;
+    return mz_slice(r, k, VEC(r)->len);
+}
+BI(concat) {
+    UNUSED;
+    if (r.t != T_LIST) mz_nomethod("concat", r, site);
+    MzVec *o = mz_vec_new(VEC(r)->len);
+    for (int64_t i = 0; i < VEC(r)->len; i++) mz_vec_push(o, mz_dup(VEC(r)->a[i]));
+    if (a0.t == T_LIST) for (int64_t i = 0; i < VEC(a0)->len; i++) mz_vec_push(o, mz_dup(VEC(a0)->a[i]));
+    return mz_obj(T_LIST, o);
+}
+BI(indices) { UNUSED; if (r.t == T_LIST) return mz_range_v(0, VEC(r)->len); mz_nomethod("indices", r, site); }
+BI(join) {
+    UNUSED;
+    if (r.t != T_LIST) mz_nomethod("join", r, site);
+    MzSB b; sb_init(&b);
+    for (int64_t i = 0; i < VEC(r)->len; i++) {
+        if (i && a0.t == T_STR) sb_put(&b, STR(a0)->s, (size_t)STR(a0)->len);
+        V x = VEC(r)->a[i];
+        if (x.t == T_STR) sb_put(&b, STR(x)->s, (size_t)STR(x)->len);
+    }
+    return sb_done(&b);
+}
+BI(to_list) { UNUSED; if (r.t == T_RANGE) return mz_iter_list(r, site); mz_nomethod("to_list", r, site); }
+static V mz_print(V r, V a0, int nl, const char *site) {
+    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod(nl ? "print_line" : "print", r, site);
+    if (a0.t == T_STR) fwrite(STR(a0)->s, 1, (size_t)STR(a0)->len, stdout);
+    if (nl) fputc('\n', stdout);
+    return mz_ok(MZ_UNIT);
+}
+BI(print_line) { UNUSED; return mz_print(r, a0, 1, site); }
+BI(print) { UNUSED; return mz_print(r, a0, 0, site); }
+BI(read_only) { UNUSED; if (r.t == T_CAP && r.u.i == CAP_FS) return mz_cap(CAP_FSREAD); mz_nomethod("read_only", r, site); }
+static V mz_io_error(const char *msg) { V m = mz_cstr(msg); return mz_agg(T_REC, mz_ioerror_desc, &m); }
+BI(read_text) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_FSREAD)) mz_nomethod("read_text", r, site);
+    char *path = a0.t == T_STR ? STR(a0)->s : "";
+    char msg[1024];
+    FILE *f = fopen(path, "rb");
+    if (!f) { snprintf(msg, sizeof msg, "%s: %s (os error %d)", path, strerror(errno), errno); return mz_err(mz_io_error(msg)); }
+    MzSB b; sb_init(&b);
+    char buf[65536]; size_t k;
+    while ((k = fread(buf, 1, sizeof buf, f)) > 0) sb_put(&b, buf, k);
+    if (ferror(f)) {
+        int e = errno; fclose(f); free(b.p);
+        snprintf(msg, sizeof msg, "%s: %s (os error %d)", path, strerror(e), e);
+        return mz_err(mz_io_error(msg));
+    }
+    fclose(f);
+    if (!mz_utf8_valid((const unsigned char *)b.p, (int64_t)b.n)) {
+        free(b.p);
+        snprintf(msg, sizeof msg, "%s: stream did not contain valid UTF-8", path);
+        return mz_err(mz_io_error(msg));
+    }
+    return mz_ok(sb_done(&b));
+}
+BI(flag) {
+    UNUSED;
+    if (r.t != T_ARGS) mz_nomethod("flag", r, site);
+    MzSB w; sb_init(&w); sb_puts(&w, "--"); if (a0.t == T_STR) sb_put(&w, STR(a0)->s, (size_t)STR(a0)->len);
+    int64_t wn = (int64_t)w.n;
+    MzVec *a = VEC(r);
+    V res = mz_none();
+    for (int64_t i = 0; i < a->len; i++) {
+        MzStr *s = STR(a->a[i]);
+        if (s->len == wn && !memcmp(s->s, w.p, (size_t)wn)) {
+            if (i + 1 < a->len) { mz_drop(res); res = mz_some(mz_dup(a->a[i + 1])); }
+            break;
+        }
+        if (s->len > wn && !memcmp(s->s, w.p, (size_t)wn) && s->s[wn] == '=') { mz_drop(res); res = mz_some(mz_str(s->s + wn + 1, s->len - wn - 1)); break; }
+    }
+    free(w.p);
+    return res;
+}
+BI(positional) {
+    UNUSED;
+    if (r.t != T_ARGS) mz_nomethod("positional", r, site);
+    MzVec *a = VEC(r), *o = mz_vec_new(0);
+    int64_t i = 0;
+    while (i < a->len) {
+        MzStr *s = STR(a->a[i]);
+        if (s->len >= 2 && s->s[0] == '-' && s->s[1] == '-') { i += memchr(s->s, '=', (size_t)s->len) ? 1 : 2; continue; }
+        mz_vec_push(o, mz_dup(a->a[i]));
+        i++;
+    }
+    return mz_obj(T_LIST, o);
+}
+/* mutating built-ins: arguments owned */
+static V mz_bm_push(V *p, V a0, V a1, const char *site) {
+    mz_drop(a1);
+    if (p->t != T_LIST) mz_panic(site, "internal error: bad mutating method `push`");
+    mz_vec_push(mz_vec_uniq(p), a0);
+    return MZ_UNIT;
+}
+static V mz_bm_pop(V *p, V a0, V a1, const char *site) {
+    mz_drop(a0); mz_drop(a1);
+    if (p->t != T_LIST) mz_panic(site, "internal error: bad mutating method `pop`");
+    if (VEC(*p)->len == 0) return mz_none();
+    MzVec *o = mz_vec_uniq(p);
+    return mz_some(o->a[--o->len]);
+}
+static V mz_bm_remove(V *p, V a0, V a1, const char *site) {
+    mz_drop(a1);
+    if (p->t != T_MAP) mz_panic(site, "internal error: bad mutating method `remove`");
+    int64_t i = mz_map_find(MAP(*p), a0);
+    mz_drop(a0);
+    if (i < 0) return mz_none();
+    MzMap *m = mz_map_uniq(p);
+    V v = m->v[i];
+    mz_drop(m->k[i]);
+    memmove(m->k + i, m->k + i + 1, (size_t)(m->len - i - 1) * sizeof(V));
+    memmove(m->v + i, m->v + i + 1, (size_t)(m->len - i - 1) * sizeof(V));
+    m->len--;
+    return mz_some(v);
+}
+static V mz_bm_insert(V *p, V a0, V a1, const char *site) {
+    if (p->t != T_MAP) mz_panic(site, "internal error: bad mutating method `insert`");
+    mz_map_put(mz_map_uniq(p), a0, a1);
+    return MZ_UNIT;
+}
+/* properties: `xs.indices`, `5.seconds`, ... */
+static V mz_prop(const char *b, V v, const char *site) {
+    if (!strcmp(b, "indices") && v.t == T_LIST) return mz_range_v(0, VEC(v)->len);
+    if (v.t == T_INT) {
+        int64_t n = v.u.i, m = !strcmp(b, "seconds") ? 1000 : !strcmp(b, "minutes") ? 60000 : 1, r;
+        if (m == 1) return mz_dur(n);
+#if defined(__GNUC__) || defined(__clang__)
+        if (__builtin_mul_overflow(n, m, &r)) r = (n < 0) ? INT64_MIN : INT64_MAX;
+#else
+        r = (n > INT64_MAX / m) ? INT64_MAX : (n < INT64_MIN / m) ? INT64_MIN : n * m;
+#endif
+        return mz_dur(r);
+    }
+    mz_panic(site, "internal error: bad property");
+}
+static V mz_args_from(V l) {
+    MzVec *o = mz_vec_new(0);
+    if (l.t == T_LIST)
+        for (int64_t i = 0; i < VEC(l)->len; i++) mz_vec_push(o, VEC(l)->a[i].t == T_STR ? mz_dup(VEC(l)->a[i]) : mz_str("", 0));
+    return mz_obj(T_ARGS, o);
+}
+static void mz_main_result(V r) {
+    if (r.t == T_VAR && AGG(r)->d->vid == VID_ERR) {
+        MzSB b; sb_init(&b);
+        sb_puts(&b, "error: main returned Err("); sb_show(&b, AGG(r)->f[0], 0); sb_puts(&b, ")\n");
+        fflush(stdout);
+        fwrite(b.p, 1, b.n, stderr);
+        free(b.p);
+        mz_exit_code = 1;
+    }
+    mz_drop(r);
+}
+
+#ifdef MZ_THREADS
+static void *mz_thread(void *p) { (void)p; mz_program(); return NULL; }
+#endif
+int main(int argc, char **argv) {
+    static char outbuf[1 << 16];
+    setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
+    MzVec *a = mz_vec_new(argc);
+    for (int i = 1; i < argc; i++) mz_vec_push(a, mz_cstr(argv[i]));
+    a->h.rc = -1;
+    mz_args_v = mz_obj(T_ARGS, a);
+#ifdef MZ_THREADS
+    pthread_attr_t at;
+    pthread_t th;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, (size_t)1 << 30);
+    if (pthread_create(&th, &at, mz_thread, NULL) == 0) pthread_join(th, NULL);
+    else mz_program();
+#else
+    mz_program();
+#endif
+    fflush(stdout);
+    return mz_exit_code;
+}
+/* ---------- generated program follows ---------- */

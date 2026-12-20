@@ -14,10 +14,19 @@ name = "mizan-cli"
 version = "0.1.0"
 dependencies = [
  "mizan-check",
+ "mizan-codegen-c",
  "mizan-eval",
  "mizan-lsp",
  "mizan-syntax",
  "mizan-verify",
+]
+
+[[package]]
+name = "mizan-codegen-c"
+version = "0.1.0"
+dependencies = [
+ "mizan-check",
+ "mizan-syntax",
 ]
 
 [[package]]

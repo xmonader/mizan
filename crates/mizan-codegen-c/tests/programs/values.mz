@@ -1,0 +1,86 @@
+// Value semantics, places, inout, closures, maps, strings and generics in one program.
+record Inner { xs: List[Int] }
+record Outer { name: String, inner: Inner, tags: Map[String, Int] }
+record Account {
+  balance: Int
+  limit: Int
+  invariant balance >= -limit
+}
+enum Tree {
+  Leaf
+  Node(left: Tree, value: Int, right: Tree)
+}
+trait Monoid {
+  fn empty() -> Self
+  fn combine(self, other: Self) -> Self
+}
+impl Monoid for Int {
+  fn empty() -> Int = 0
+  fn combine(self, other: Int) -> Int = self + other
+}
+impl Monoid for String {
+  fn empty() -> String = ""
+  fn combine(self, other: String) -> String = self + other
+}
+fn concat_all[T: Monoid](xs: List[T]) -> T = xs.fold(T.empty(), T.combine)
+fn insert(t: Tree, v: Int) -> Tree = match t {
+  Leaf => Node(left: Leaf, value: v, right: Leaf)
+  Node(left: l, value: x, right: r) => if v < x { Node(left: insert(l, v: v), value: x, right: r) } else { Node(left: l, value: x, right: insert(r, v: v)) }
+}
+fn walk(t: Tree) -> List[Int] = match t {
+  Leaf => []
+  Node(left: l, value: x, right: r) => walk(l).concat([x]).concat(walk(r))
+}
+fn bump(inout a: Account, by: Int) {
+  a.balance += by
+}
+fn swap(inout xs: List[Int], i: Int, j: Int) {
+  let t = xs[i]
+  xs[i] = xs[j]
+  xs[j] = t
+}
+fn parse_all(xs: List[String]) -> Result[List[Int], String] {
+  var out: List[Int] = []
+  for s in xs {
+    out.push(Int.parse(s)?)
+  }
+  Ok(out)
+}
+fn main(sys: System) -> Unit {
+  var o = Outer(name: "o", inner: Inner(xs: [1, 2]), tags: Map.empty())
+  var p = o
+  p.inner.xs.push(3)
+  p.inner.xs[0] = 10
+  p.tags["k"] = 1
+  p.tags["k"] += 4
+  let _ = sys.out.print_line("${o} ${p}")
+  var acc = Account(balance: 5, limit: 10)
+  bump(inout acc, by: -3)
+  var xs = [1, 2, 3]
+  let snapshot = xs
+  swap(inout xs, i: 0, j: 2)
+  let k = 7
+  let add = fn(x) => x + k
+  let fs = [add, fn(x) => x * 2]
+  let _ = sys.out.print_line("${acc.balance} ${xs} ${snapshot} ${fs.map(fn(f) => f(5))}")
+  var t = Leaf
+  for v in [5, 3, 8, 1, 4, 9, 7] {
+    t = insert(t, v: v)
+  }
+  let _ = sys.out.print_line("${walk(t)} ${concat_all([1, 2, 3])} ${concat_all(["a", "b"])}")
+  let words = "the quick  brown fox the lazy dog the end".words()
+  var counts: Map[String, Int] = Map.empty()
+  for w in words {
+    counts[w] = counts.get(w).or(0) + 1
+  }
+  let top = counts.entries().sort_by(fn(e) => -e.1).take(2)
+  let _ = sys.out.print_line("${counts} ${top} ${counts.keys().join("|")}")
+  let _ = sys.out.print_line("${parse_all(["1", "2"])} ${parse_all(["1", "x"])} ${"a,b,,c".split(",")} ${"  pad ".trim()}|")
+  let _ = sys.out.print_line("${[3, 1, 2].sort().reverse()} ${[1, 2, 3, 4].filter(fn(x) => x % 2 == 0)} ${1.5.floor()} ${7 / 2} ${-7 % 3} ${2.0 / 3.0}")
+  var n = 0
+  let r = loop {
+    n += 1
+    if n > 4 { break n * 10 }
+  }
+  let _ = sys.out.print_line("${r} ${forall x in [2, 4] { x % 2 == 0 }} ${exists x in [0, 1, 2] { x == 5 }} ${Some(3).map(fn(x) => x + 1)} ${Err("e").or(1)}")
+}

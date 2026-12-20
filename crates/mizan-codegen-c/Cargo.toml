@@ -1,0 +1,12 @@
+[package]
+name = "mizan-codegen-c"
+description = "Native compilation for Mizan: type-checked programs to portable C11, built with the system C compiler"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mizan-syntax = { path = "../mizan-syntax" }
+mizan-check = { path = "../mizan-check" }
