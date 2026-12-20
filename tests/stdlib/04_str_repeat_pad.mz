@@ -1,5 +1,10 @@
 // expect-output: ababab||007|x··|long
 fn main(sys: System) -> Result[Unit, String] {
-  sys.out.print_line("ab".repeat(3) + "|" + "x".repeat(0) + "|" + "7".pad_left(3, "0") + "|" + "x".pad_right(3, "·") + "|" + "long".pad_left(2, " "))
+  sys.out.print_line(
+    "ab".repeat(3) + "|" + "x".repeat(0) + "|" + "7".pad_left(3, "0") + "|" + "x".pad_right(3, "·") + "|" + "long".pad_left(
+      2,
+      " ",
+    ),
+  )
   Ok(())
 }

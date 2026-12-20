@@ -1,7 +1,11 @@
 // expect-output: -5 3 7 1024 1 -27 None Some(4611686018427387904) 6 0 0 9 3037000499 10 -3
 // expect-output: 8 15 9 4611686018427387904 15 -9223372036854775808 -1 0
 fn main(sys: System) -> Result[Unit, String] {
-  sys.out.print_line("${-5.abs()} ${3.min(7)} ${3.max(7)} ${2.pow(10)} ${2.pow(0)} ${(-3).pow(3)} ${2.checked_pow(63)} ${2.checked_pow(62)} ${12.gcd(-18)} ${0.gcd(0)} ${0.isqrt()} ${99.isqrt()} ${9223372036854775807.isqrt()} ${15.clamp(0, 10)} ${-3.clamp(0, 10)}")
-  sys.out.print_line("${12.bit_and(10)} ${12.bit_or(3)} ${12.bit_xor(5)} ${1.shift_left(62)} ${(-1).shift_right(60)} ${9223372036854775807.wrapping_add(1)} ${0.wrapping_sub(1)} ${4611686018427387904.wrapping_mul(4)}")
+  sys.out.print_line(
+    "${-5.abs()} ${3.min(7)} ${3.max(7)} ${2.pow(10)} ${2.pow(0)} ${(-3).pow(3)} ${2.checked_pow(63)} ${2.checked_pow(62)} ${12.gcd(-18)} ${0.gcd(0)} ${0.isqrt()} ${99.isqrt()} ${9223372036854775807.isqrt()} ${15.clamp(0, 10)} ${-3.clamp(0, 10)}",
+  )
+  sys.out.print_line(
+    "${12.bit_and(10)} ${12.bit_or(3)} ${12.bit_xor(5)} ${1.shift_left(62)} ${(-1).shift_right(60)} ${9223372036854775807.wrapping_add(1)} ${0.wrapping_sub(1)} ${4611686018427387904.wrapping_mul(4)}",
+  )
   Ok(())
 }

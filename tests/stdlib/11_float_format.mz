@@ -1,5 +1,9 @@
 // expect-output: 3.14 2 -1.0 1234.500 0.10000000000000000555
 fn main(sys: System) -> Result[Unit, String] {
-  sys.out.print_line(3.14159.format(2) + " " + 2.5.format(0) + " " + (-1.005).format(1) + " " + 1234.5.format(3) + " " + 0.1.format(20))
+  sys.out.print_line(
+    3.14159.format(2) + " " + 2.5.format(0) + " " + (-1.005).format(1) + " " + 1234.5.format(3) + " " + 0.1.format(
+      20,
+    ),
+  )
   Ok(())
 }

@@ -6,9 +6,17 @@ import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
 
 fn main(sys: System) -> Result[Unit, String] {
   let fs = Fs.fake()
-  sys.out.print_line("${fs.create_dir_all(Path.from("a/b"))} ${fs.write_text(Path.from("a/b/f.txt"), "hé")} ${fs.append_text(Path.from("a/b/f.txt"), "!")} ${fs.write_text(Path.from("nodir/x"), "x")}")
-  sys.out.print_line("${fs.read_text(Path.from("a/b/f.txt"))} ${fs.read_bytes(Path.from("a/b/f.txt"))} ${fs.exists(Path.from("a/b"))} ${fs.exists(Path.from("zz"))} ${fs.list_dir(Path.from("a"))} ${fs.list_dir(Path.from(""))}")
-  sys.out.print_line("${fs.metadata(Path.from("a/b/f.txt"))} ${fs.metadata(Path.from("a"))} ${fs.metadata(Path.from("q"))}")
-  sys.out.print_line("${fs.rename(Path.from("a/b/f.txt"), Path.from("a/g.txt"))} ${fs.list_dir(Path.from("a"))} ${fs.remove_file(Path.from("a/g.txt"))} ${fs.remove_file(Path.from("a/g.txt"))} ${fs.read_only().read_text(Path.from("a/g.txt"))}")
+  sys.out.print_line(
+    "${fs.create_dir_all(Path.from("a/b"))} ${fs.write_text(Path.from("a/b/f.txt"), "hé")} ${fs.append_text(Path.from("a/b/f.txt"), "!")} ${fs.write_text(Path.from("nodir/x"), "x")}",
+  )
+  sys.out.print_line(
+    "${fs.read_text(Path.from("a/b/f.txt"))} ${fs.read_bytes(Path.from("a/b/f.txt"))} ${fs.exists(Path.from("a/b"))} ${fs.exists(Path.from("zz"))} ${fs.list_dir(Path.from("a"))} ${fs.list_dir(Path.from(""))}",
+  )
+  sys.out.print_line(
+    "${fs.metadata(Path.from("a/b/f.txt"))} ${fs.metadata(Path.from("a"))} ${fs.metadata(Path.from("q"))}",
+  )
+  sys.out.print_line(
+    "${fs.rename(Path.from("a/b/f.txt"), Path.from("a/g.txt"))} ${fs.list_dir(Path.from("a"))} ${fs.remove_file(Path.from("a/g.txt"))} ${fs.remove_file(Path.from("a/g.txt"))} ${fs.read_only().read_text(Path.from("a/g.txt"))}",
+  )
   Ok(())
 }

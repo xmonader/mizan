@@ -6,6 +6,8 @@ fn main(sys: System) -> Result[Unit, String] {
   let a = c.ticks()
   c.sleep(5.millis)
   let b = c.ticks()
-  sys.out.print_line("${c.now().unix_millis > 1700000000000} ${b.to_millis() >= a.to_millis() + 5} ${c.now().to_datetime().year >= 2024}")
+  sys.out.print_line(
+    "${c.now().unix_millis > 1700000000000} ${b.to_millis() >= a.to_millis() + 5} ${c.now().to_datetime().year >= 2024}",
+  )
   Ok(())
 }

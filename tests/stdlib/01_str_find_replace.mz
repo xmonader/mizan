@@ -2,6 +2,8 @@
 // expect-output: héLLo bbbbbb abc
 fn main(sys: System) -> Result[Unit, String] {
   sys.out.print_line("${"héllo wörld".find("wö")} ${"abc".find("z")} ${"abc".find("")}")
-  sys.out.print_line("héllo".replace("l", "L") + " " + "aaa".replace("a", "bb") + " " + "abc".replace("", "x"))
+  sys.out.print_line(
+    "héllo".replace("l", "L") + " " + "aaa".replace("a", "bb") + " " + "abc".replace("", "x"),
+  )
   Ok(())
 }

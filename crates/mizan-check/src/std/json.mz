@@ -31,9 +31,7 @@ fn sj_is_digit(c: Int) -> Bool = c >= 48 and c <= 57
 fn sj_ws(inout p: SjCur) {
   while p.pos < p.cs.len() {
     let c = p.cs[p.pos]
-    if c != 32 and c != 9 and c != 10 and c != 13 {
-      break
-    }
+    if c != 32 and c != 9 and c != 10 and c != 13 { break }
     p.pos += 1
   }
 }
@@ -42,12 +40,8 @@ fn sj_word(inout p: SjCur, word: String) -> Bool {
   let w = word.codes()
   var i = 0
   while i < w.len() {
-    if p.pos + i >= p.cs.len() {
-      return false
-    }
-    if p.cs[p.pos + i] != w[i] {
-      return false
-    }
+    if p.pos + i >= p.cs.len() { return false }
+    if p.cs[p.pos + i] != w[i] { return false }
     i += 1
   }
   p.pos += w.len()
@@ -56,35 +50,19 @@ fn sj_word(inout p: SjCur, word: String) -> Bool {
 
 fn sj_value(inout p: SjCur, depth: Int) -> Result[Json, JsonError] {
   sj_ws(inout p)
-  if depth > 500 {
-    return Err(sj_err(p, message: "JSON is nested too deeply"))
-  }
+  if depth > 500 { return Err(sj_err(p, message: "JSON is nested too deeply")) }
   let c = sj_peek(p)
-  if c == -1 {
-    return Err(sj_err(p, message: "unexpected end of JSON input"))
-  }
-  if c == 123 {
-    return sj_object(inout p, depth: depth)
-  }
-  if c == 91 {
-    return sj_array(inout p, depth: depth)
-  }
+  if c == -1 { return Err(sj_err(p, message: "unexpected end of JSON input")) }
+  if c == 123 { return sj_object(inout p, depth: depth) }
+  if c == 91 { return sj_array(inout p, depth: depth) }
   if c == 34 {
     let s = sj_string(inout p)?
     return Ok(JsonStr(s: s))
   }
-  if sj_word(inout p, word: "true") {
-    return Ok(JsonBool(b: true))
-  }
-  if sj_word(inout p, word: "false") {
-    return Ok(JsonBool(b: false))
-  }
-  if sj_word(inout p, word: "null") {
-    return Ok(JsonNull)
-  }
-  if c == 45 or sj_is_digit(c) {
-    return sj_number(inout p)
-  }
+  if sj_word(inout p, word: "true") { return Ok(JsonBool(b: true)) }
+  if sj_word(inout p, word: "false") { return Ok(JsonBool(b: false)) }
+  if sj_word(inout p, word: "null") { return Ok(JsonNull) }
+  if c == 45 or sj_is_digit(c) { return sj_number(inout p) }
   Err(sj_err(p, message: "unexpected character `" + c.to_char() + "`"))
 }
 
@@ -104,15 +82,11 @@ fn sj_number(inout p: SjCur) -> Result[Json, JsonError] {
     p.pos += 1
   }
   let first = sj_peek(p)
-  if not sj_is_digit(first) {
-    return Err(sj_err(p, message: "expected a digit"))
-  }
+  if not sj_is_digit(first) { return Err(sj_err(p, message: "expected a digit")) }
   if first == 48 {
     text.push(48)
     p.pos += 1
-    if sj_is_digit(sj_peek(p)) {
-      return Err(sj_err(p, message: "leading zeros are not allowed"))
-    }
+    if sj_is_digit(sj_peek(p)) { return Err(sj_err(p, message: "leading zeros are not allowed")) }
   } else {
     sj_digits(inout p, text: inout text)
   }
@@ -120,9 +94,7 @@ fn sj_number(inout p: SjCur) -> Result[Json, JsonError] {
     is_float = true
     text.push(46)
     p.pos += 1
-    if not sj_is_digit(sj_peek(p)) {
-      return Err(sj_err(p, message: "expected a digit after `.`"))
-    }
+    if not sj_is_digit(sj_peek(p)) { return Err(sj_err(p, message: "expected a digit after `.`")) }
     sj_digits(inout p, text: inout text)
   }
   let e = sj_peek(p)
@@ -166,9 +138,7 @@ fn sj_hex(inout p: SjCur) -> Result[Int, JsonError] {
     } else if c >= 65 and c <= 70 {
       d = c - 55
     }
-    if d < 0 {
-      return Err(sj_err(p, message: "expected a hex digit"))
-    }
+    if d < 0 { return Err(sj_err(p, message: "expected a hex digit")) }
     v = v * 16 + d
     p.pos += 1
     i += 1
@@ -185,9 +155,7 @@ fn sj_string(inout p: SjCur) -> Result[String, JsonError] {
       p.pos += 1
       return Ok(String.from_codes(out))
     }
-    if c < 32 {
-      return Err(sj_err(p, message: "control character in string"))
-    }
+    if c < 32 { return Err(sj_err(p, message: "control character in string")) }
     if c == 92 {
       let at = p.pos
       p.pos += 1
@@ -248,9 +216,7 @@ fn sj_array(inout p: SjCur, depth: Int) -> Result[Json, JsonError] {
       p.pos += 1
       return Ok(JsonArr(items: items))
     }
-    if c != 44 {
-      return Err(sj_err(p, message: "expected `,` or `]`"))
-    }
+    if c != 44 { return Err(sj_err(p, message: "expected `,` or `]`")) }
     p.pos += 1
   }
   Err(sj_err(p, message: "unterminated array"))
@@ -266,14 +232,10 @@ fn sj_object(inout p: SjCur, depth: Int) -> Result[Json, JsonError] {
   }
   while p.pos <= p.cs.len() {
     sj_ws(inout p)
-    if sj_peek(p) != 34 {
-      return Err(sj_err(p, message: "expected a string key"))
-    }
+    if sj_peek(p) != 34 { return Err(sj_err(p, message: "expected a string key")) }
     let k = sj_string(inout p)?
     sj_ws(inout p)
-    if sj_peek(p) != 58 {
-      return Err(sj_err(p, message: "expected `:`"))
-    }
+    if sj_peek(p) != 58 { return Err(sj_err(p, message: "expected `:`")) }
     p.pos += 1
     let v = sj_value(inout p, depth: depth + 1)?
     fields.push((k, v))
@@ -283,9 +245,7 @@ fn sj_object(inout p: SjCur, depth: Int) -> Result[Json, JsonError] {
       p.pos += 1
       return Ok(JsonObj(fields: fields))
     }
-    if c != 44 {
-      return Err(sj_err(p, message: "expected `,` or `}`"))
-    }
+    if c != 44 { return Err(sj_err(p, message: "expected `,` or `}`")) }
     p.pos += 1
   }
   Err(sj_err(p, message: "unterminated object"))
@@ -330,16 +290,12 @@ fn sj_quote(s: String) -> String {
 }
 
 fn sj_float(x: Float64) -> String {
-  if x.is_nan() or x - x != 0.0 {
-    return "null"
-  }
+  if x.is_nan() or x - x != 0.0 { return "null" }
   "${x}"
 }
 
 fn sj_wrap(parts: List[String], open: String, close: String, indent: Int, level: Int) -> String {
-  if indent < 0 {
-    return open + parts.join(",") + close
-  }
+  if indent < 0 { return open + parts.join(",") + close }
   let inner = " ".repeat(indent * (level + 1))
   let outer = " ".repeat(indent * level)
   open + "\n" + inner + parts.join(",\n" + inner) + "\n" + outer + close
@@ -353,9 +309,7 @@ fn sj_write(v: Json, indent: Int, level: Int) -> String {
     JsonNum(n: x) => sj_float(x)
     JsonStr(s: s) => sj_quote(s)
     JsonArr(items: xs) => {
-      if xs.is_empty() {
-        return "[]"
-      }
+      if xs.is_empty() { return "[]" }
       var parts: List[String] = []
       for x in xs {
         parts.push(sj_write(x, indent: indent, level: level + 1))
@@ -363,9 +317,7 @@ fn sj_write(v: Json, indent: Int, level: Int) -> String {
       sj_wrap(parts, open: "[", close: "]", indent: indent, level: level)
     }
     JsonObj(fields: fs) => {
-      if fs.is_empty() {
-        return "{}"
-      }
+      if fs.is_empty() { return "{}" }
       var parts: List[String] = []
       let sep = if indent >= 0 { ": " } else { ":" }
       for f in fs {
@@ -381,9 +333,7 @@ impl Json {
     var p = SjCur(cs: text.codes(), pos: 0)
     let v = sj_value(inout p, depth: 0)?
     sj_ws(inout p)
-    if p.pos < p.cs.len() {
-      return Err(sj_err(p, message: "unexpected text after the JSON value"))
-    }
+    if p.pos < p.cs.len() { return Err(sj_err(p, message: "unexpected text after the JSON value")) }
     Ok(v)
   }
 
@@ -395,9 +345,7 @@ impl Json {
     match self {
       JsonObj(fields: fs) => {
         for f in fs {
-          if f.0 == key {
-            return Some(f.1)
-          }
+          if f.0 == key { return Some(f.1) }
         }
         None
       }

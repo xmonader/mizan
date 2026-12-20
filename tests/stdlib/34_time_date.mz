@@ -3,6 +3,8 @@ import std.time.{Clock, Instant, DateTime, Date}
 
 fn main(sys: System) -> Result[Unit, String] {
   let d = Date(year: 2026, month: 12, day: 20)
-  sys.out.print_line("${d.weekday()} ${d.add_days(12).format_iso()} ${d.add_days(-365).format_iso()} ${d.days_in_month()} ${Date(year: 2024, month: 2, day: 1).days_in_month()} ${Date(year: 1900, month: 1, day: 1).is_leap_year()} ${Date(year: 2000, month: 1, day: 1).is_leap_year()} ${Date.from_days(0)} ${d.days_since_epoch()}")
+  sys.out.print_line(
+    "${d.weekday()} ${d.add_days(12).format_iso()} ${d.add_days(-365).format_iso()} ${d.days_in_month()} ${Date(year: 2024, month: 2, day: 1).days_in_month()} ${Date(year: 1900, month: 1, day: 1).is_leap_year()} ${Date(year: 2000, month: 1, day: 1).is_leap_year()} ${Date.from_days(0)} ${d.days_since_epoch()}",
+  )
   Ok(())
 }

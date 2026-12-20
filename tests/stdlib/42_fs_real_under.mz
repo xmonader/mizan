@@ -1,7 +1,6 @@
 // expect-output: Ok("hello") Err(IoError(message: "link/secret.txt: path escapes the root")) Err(IoError(message: "../secret.txt: path escapes the root")) Err(IoError(message: "/etc/hostname: path escapes the root"))
 // expect-output: Err(FsEscapes(path: "link/evil.txt")) Ok(()) Ok(["link", "new.txt", "note.txt"]) false
 import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
-
 import std.process.{Process, ProcessOutput}
 
 fn main(sys: System) -> Result[Unit, String] {
@@ -11,8 +10,12 @@ fn main(sys: System) -> Result[Unit, String] {
   let _c = sys.fs.write_text(Path.from(dir + "/box/note.txt"), "hello")
   let _d = sys.process.run("ln", ["-s", dir, dir + "/box/link"])
   let box = sys.fs.under(Path.from(dir + "/box"))
-  sys.out.print_line("${box.read_text(Path.from("note.txt"))} ${box.read_text(Path.from("link/secret.txt"))} ${box.read_text(Path.from("../secret.txt"))} ${box.read_text(Path.from("/etc/hostname"))}")
-  sys.out.print_line("${box.write_text(Path.from("link/evil.txt"), "x")} ${box.write_text(Path.from("new.txt"), "n")} ${box.list_dir(Path.from("."))} ${sys.fs.exists(Path.from(dir + "/evil.txt"))}")
+  sys.out.print_line(
+    "${box.read_text(Path.from("note.txt"))} ${box.read_text(Path.from("link/secret.txt"))} ${box.read_text(Path.from("../secret.txt"))} ${box.read_text(Path.from("/etc/hostname"))}",
+  )
+  sys.out.print_line(
+    "${box.write_text(Path.from("link/evil.txt"), "x")} ${box.write_text(Path.from("new.txt"), "n")} ${box.list_dir(Path.from("."))} ${sys.fs.exists(Path.from(dir + "/evil.txt"))}",
+  )
   let _e = sys.process.run("rm", ["-rf", dir])
   Ok(())
 }

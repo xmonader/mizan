@@ -12,17 +12,19 @@ fn main(sys: System) -> Result[Unit, String] {
   var i = 0
   while i < 1000 {
     let x = r.int_in(1, 6)
-    if x != q.int_in(1, 6) {
-      ok = false
-    }
+    if x != q.int_in(1, 6) { ok = false }
     lo = lo.min(x)
     hi = hi.max(x)
     i += 1
   }
   let f = r.float()
   let empty: List[Int] = []
-  sys.out.print_line("${ok} ${lo} ${hi} ${f >= 0.0 and f < 1.0} ${r.shuffle([1, 2, 3, 4, 5]).sort()} ${r.choice(empty)} ${r.choice([7]).is_some()} ${Rng.seeded(7).next_u32() == Rng.seeded(7).next_u32()} ${r.int_in(-9223372036854775807, 9223372036854775807) != 0 or true}")
-  sys.out.print_line("${Rng.seeded(1).shuffle([1, 2, 3, 4, 5, 6])} ${Rng.seeded(1).int_in(0, 1000000)}")
+  sys.out.print_line(
+    "${ok} ${lo} ${hi} ${f >= 0.0 and f < 1.0} ${r.shuffle([1, 2, 3, 4, 5]).sort()} ${r.choice(empty)} ${r.choice([7]).is_some()} ${Rng.seeded(7).next_u32() == Rng.seeded(7).next_u32()} ${r.int_in(-9223372036854775807, 9223372036854775807) != 0 or true}",
+  )
+  sys.out.print_line(
+    "${Rng.seeded(1).shuffle([1, 2, 3, 4, 5, 6])} ${Rng.seeded(1).int_in(0, 1000000)}",
+  )
   sys.out.print_line("${sys.rng.int_in(5, 5)}")
   Ok(())
 }

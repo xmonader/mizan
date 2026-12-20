@@ -27,12 +27,10 @@ fn tm_fdiv(a: Int, b: Int) -> Int {
   if q * b > a { q - 1 } else { q }
 }
 
-fn tm_is_leap(y: Int) -> Bool = (y % 4 == 0 and y % 100 != 0) or y % 400 == 0
+fn tm_is_leap(y: Int) -> Bool = y % 4 == 0 and y % 100 != 0 or y % 400 == 0
 
 fn tm_days_in_month(y: Int, m: Int) -> Int {
-  if m == 2 {
-    return if tm_is_leap(y) { 29 } else { 28 }
-  }
+  if m == 2 { return if tm_is_leap(y) { 29 } else { 28 } }
   if m == 4 or m == 6 or m == 9 or m == 11 { 30 } else { 31 }
 }
 
@@ -61,9 +59,7 @@ fn tm_civil_from_days(z0: Int) -> (Int, Int, Int) {
 }
 
 fn tm_pad(n: Int, width: Int) -> String {
-  if n < 0 {
-    return "-" + "${0 - n}".pad_left(width, "0")
-  }
+  if n < 0 { return "-" + "${0 - n}".pad_left(width, "0") }
   "${n}".pad_left(width, "0")
 }
 
@@ -79,9 +75,7 @@ fn tm_num(inout c: TmCur, n: Int) -> Result[Int, String] {
   var v = 0
   var i = 0
   while i < n {
-    if c.pos >= c.cs.len() {
-      return Err(tm_bad(c.text, why: "it ends early"))
-    }
+    if c.pos >= c.cs.len() { return Err(tm_bad(c.text, why: "it ends early")) }
     let ch = c.cs[c.pos]
     if not "0123456789".contains(ch) {
       return Err(tm_bad(c.text, why: "expected a digit at character ${c.pos}"))
@@ -108,9 +102,7 @@ fn tm_parse(text: String) -> Result[DateTime, String] {
   let mo = tm_num(inout c, n: 2)?
   tm_lit(inout c, s: "-")?
   let d = tm_num(inout c, n: 2)?
-  if mo < 1 or mo > 12 {
-    return Err(tm_bad(text, why: "month ${mo} is out of range"))
-  }
+  if mo < 1 or mo > 12 { return Err(tm_bad(text, why: "month ${mo} is out of range")) }
   if d < 1 or d > tm_days_in_month(y, m: mo) {
     return Err(tm_bad(text, why: "day ${d} is out of range"))
   }
@@ -137,43 +129,31 @@ fn tm_parse(text: String) -> Result[DateTime, String] {
       c.pos += 1
       var digits = 0
       while c.pos < c.cs.len() and "0123456789".contains(c.cs[c.pos]) {
-        if digits < 3 {
-          ms = ms * 10 + c.cs[c.pos].codes()[0] - 48
-        }
+        if digits < 3 { ms = ms * 10 + c.cs[c.pos].codes()[0] - 48 }
         digits += 1
         c.pos += 1
       }
-      if digits == 0 {
-        return Err(tm_bad(text, why: "expected digits after `.`"))
-      }
+      if digits == 0 { return Err(tm_bad(text, why: "expected digits after `.`")) }
       while digits < 3 {
         ms = ms * 10
         digits += 1
       }
     }
-    if c.pos >= c.cs.len() {
-      return Err(tm_bad(text, why: "missing time zone (`Z` or `+hh:mm`)"))
-    }
+    if c.pos >= c.cs.len() { return Err(tm_bad(text, why: "missing time zone (`Z` or `+hh:mm`)")) }
     let z = c.cs[c.pos]
     c.pos += 1
     if z == "+" or z == "-" {
       let oh = tm_num(inout c, n: 2)?
       tm_lit(inout c, s: ":")?
       let om = tm_num(inout c, n: 2)?
-      if oh > 23 or om > 59 {
-        return Err(tm_bad(text, why: "the offset is out of range"))
-      }
+      if oh > 23 or om > 59 { return Err(tm_bad(text, why: "the offset is out of range")) }
       offset = (oh * 60 + om) * 60000
-      if z == "-" {
-        offset = 0 - offset
-      }
+      if z == "-" { offset = 0 - offset }
     } else if z != "Z" and z != "z" {
       return Err(tm_bad(text, why: "expected `Z` or an offset at character ${c.pos - 1}"))
     }
   }
-  if c.pos != c.cs.len() {
-    return Err(tm_bad(text, why: "unexpected text at character ${c.pos}"))
-  }
+  if c.pos != c.cs.len() { return Err(tm_bad(text, why: "unexpected text at character ${c.pos}")) }
   let local = DateTime(year: y, month: mo, day: d, hour: h, minute: mi, second: s, millis: ms)
   Ok(DateTime.from_unix_millis(local.to_unix_millis() - offset))
 }
@@ -195,7 +175,15 @@ impl DateTime {
     let days = tm_fdiv(ms, b: 86400000)
     let rem = ms - days * 86400000
     let c = tm_civil_from_days(days)
-    DateTime(year: c.0, month: c.1, day: c.2, hour: rem / 3600000, minute: rem / 60000 % 60, second: rem / 1000 % 60, millis: rem % 1000)
+    DateTime(
+      year: c.0,
+      month: c.1,
+      day: c.2,
+      hour: rem / 3600000,
+      minute: rem / 60000 % 60,
+      second: rem / 1000 % 60,
+      millis: rem % 1000,
+    )
   }
 
   fn from_unix_seconds(s: Int) -> DateTime = DateTime.from_unix_millis(s * 1000)
@@ -209,7 +197,10 @@ impl DateTime {
   fn date(self) -> Date = Date(year: self.year, month: self.month, day: self.day)
 
   fn format_iso(self) -> String {
-    let base = self.date().format_iso() + "T" + tm_pad(self.hour, width: 2) + ":" + tm_pad(self.minute, width: 2) + ":" + tm_pad(self.second, width: 2)
+    let base = self.date().format_iso() + "T" + tm_pad(self.hour, width: 2) + ":" + tm_pad(
+      self.minute,
+      width: 2,
+    ) + ":" + tm_pad(self.second, width: 2)
     if self.millis == 0 { base + "Z" } else { base + "." + tm_pad(self.millis, width: 3) + "Z" }
   }
 
@@ -236,12 +227,13 @@ impl Date {
 
   fn days_in_month(self) -> Int = tm_days_in_month(self.year, m: self.month)
 
-  fn format_iso(self) -> String = tm_pad(self.year, width: 4) + "-" + tm_pad(self.month, width: 2) + "-" + tm_pad(self.day, width: 2)
+  fn format_iso(self) -> String = tm_pad(self.year, width: 4) + "-" + tm_pad(self.month, width: 2) + "-" + tm_pad(
+    self.day,
+    width: 2,
+  )
 
   fn parse_iso(text: String) -> Result[Date, String] {
-    if text.len() != 10 {
-      return Err(tm_bad(text, why: "expected YYYY-MM-DD"))
-    }
+    if text.len() != 10 { return Err(tm_bad(text, why: "expected YYYY-MM-DD")) }
     let dt = tm_parse(text)?
     Ok(dt.date())
   }

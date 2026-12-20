@@ -3,8 +3,12 @@
 import std.json.{Json, JsonError}
 
 fn main(sys: System) -> Result[Unit, String] {
-  let v = Json.parse(" {\"a\": [1, -2.5e2, true, null, \"x\\u00e9\\ud83d\\ude00\\n\"], \"b\": {\"c\": 12345678901234567890}, \"\": 0} ")
+  let v = Json.parse(
+    " {\"a\": [1, -2.5e2, true, null, \"x\\u00e9\\ud83d\\ude00\\n\"], \"b\": {\"c\": 12345678901234567890}, \"\": 0} ",
+  )
   sys.out.print_line("${v}")
-  sys.out.print_line("${Json.parse("0")} ${Json.parse("-0.0")} ${Json.parse("1E3")} ${Json.parse("\"\\/\\b\\t\"")}")
+  sys.out.print_line(
+    "${Json.parse("0")} ${Json.parse("-0.0")} ${Json.parse("1E3")} ${Json.parse("\"\\/\\b\\t\"")}",
+  )
   Ok(())
 }

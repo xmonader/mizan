@@ -9,7 +9,9 @@ import std.time.{Clock, Instant, DateTime, Date}
 
 fn main(sys: System) -> Result[Unit, String] {
   sys.out.print_line("${DateTime.parse_iso("2024-02-29T12:30:00.5+02:00")}")
-  sys.out.print_line("${DateTime.parse_iso("2026-12-20T18:40:00Z").map(fn(d) => d.to_unix_seconds())}")
+  sys.out.print_line(
+    "${DateTime.parse_iso("2026-12-20T18:40:00Z").map(fn(d) => d.to_unix_seconds())}",
+  )
   sys.out.print_line("${DateTime.parse_iso("2023-02-29")}")
   sys.out.print_line("${DateTime.parse_iso("2026-13-01")}")
   sys.out.print_line("${DateTime.parse_iso("2026-01-01T10:00:00")}")

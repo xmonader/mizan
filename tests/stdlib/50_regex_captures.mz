@@ -8,13 +8,19 @@
 import std.regex.{Regex, RegexError, Match}
 
 fn main(sys: System) -> Result[Unit, String] {
-  let re = Regex.compile("(\\w+)@(\\w+)(\\.com)?").or(Regex.compile("").or(Regex(pattern: "", prog: [], groups: 0)))
+  let re = Regex.compile("(\\w+)@(\\w+)(\\.com)?").or(
+    Regex.compile("").or(Regex(pattern: "", prog: [], groups: 0)),
+  )
   sys.out.print_line("${re.captures("mail bob@ex now")}")
   sys.out.print_line("${re.find("x a@b.com y")}")
   sys.out.print_line("${re.find_all("a@b c@d.com e")}")
   sys.out.print_line(re.replace_all("a@b c@d.com", replacement: "<$2:$1$$>"))
   sys.out.print_line("${Regex.compile("[,;] *").map(fn(r) => r.split("a, b;c,,d"))}")
-  sys.out.print_line("${Regex.compile("(?:ab)+").map(fn(r) => r.find("xxababx"))} ${Regex.compile("a+?").map(fn(r) => r.find("aaa"))} ${Regex.compile("a*").map(fn(r) => r.find_all("baa"))} ${Regex.compile("(a)|(b)").map(fn(r) => r.captures("b"))}")
-  sys.out.print_line("${Regex.compile("ü(.)").map(fn(r) => r.replace_all("ünï üx", replacement: "[$1]"))}")
+  sys.out.print_line(
+    "${Regex.compile("(?:ab)+").map(fn(r) => r.find("xxababx"))} ${Regex.compile("a+?").map(fn(r) => r.find("aaa"))} ${Regex.compile("a*").map(fn(r) => r.find_all("baa"))} ${Regex.compile("(a)|(b)").map(fn(r) => r.captures("b"))}",
+  )
+  sys.out.print_line(
+    "${Regex.compile("ü(.)").map(fn(r) => r.replace_all("ünï üx", replacement: "[$1]"))}",
+  )
   Ok(())
 }

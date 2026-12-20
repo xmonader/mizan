@@ -10,6 +10,8 @@ fn main(sys: System) -> Result[Unit, String] {
   sys.out.print_line(DateTime.from_unix_seconds(951782400).format_iso())
   sys.out.print_line(DateTime.from_unix_millis(-1).format_iso())
   sys.out.print_line(DateTime.from_unix_millis(1766256000123).format_iso())
-  sys.out.print_line("${DateTime.from_unix_seconds(1766256000).to_unix_seconds()} ${DateTime.from_unix_seconds(-86400).date()}")
+  sys.out.print_line(
+    "${DateTime.from_unix_seconds(1766256000).to_unix_seconds()} ${DateTime.from_unix_seconds(-86400).date()}",
+  )
   Ok(())
 }

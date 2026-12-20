@@ -65,18 +65,14 @@ fn rx_word() -> List[(Int, Int)] = [(48, 57), (65, 90), (95, 95), (97, 122)]
 fn rx_space() -> List[(Int, Int)] = [(9, 13), (32, 32)]
 
 fn rx_alt(inout p: RxP, depth: Int) -> Result[RxNode, RegexError] {
-  if depth > 200 {
-    return Err(rx_err(p, message: "pattern is nested too deeply"))
-  }
+  if depth > 200 { return Err(rx_err(p, message: "pattern is nested too deeply")) }
   var items: List[RxNode] = []
   items.push(rx_cat(inout p, depth: depth)?)
   while rx_peek(p) == 124 {
     p.pos += 1
     items.push(rx_cat(inout p, depth: depth)?)
   }
-  if items.len() == 1 {
-    return Ok(items[0])
-  }
+  if items.len() == 1 { return Ok(items[0]) }
   Ok(RxAlt(items: items))
 }
 
@@ -91,12 +87,8 @@ fn rx_cat(inout p: RxP, depth: Int) -> Result[RxNode, RegexError] {
 fn rx_int(inout p: RxP) -> Int {
   var v = -1
   while rx_peek(p) >= 48 and rx_peek(p) <= 57 {
-    if v < 0 {
-      v = 0
-    }
-    if v < 100000 {
-      v = v * 10 + rx_peek(p) - 48
-    }
+    if v < 0 { v = 0 }
+    if v < 100000 { v = v * 10 + rx_peek(p) - 48 }
     p.pos += 1
   }
   v
@@ -119,24 +111,18 @@ fn rx_repeat(inout p: RxP, depth: Int) -> Result[RxNode, RegexError] {
     } else if c == 123 {
       p.pos += 1
       lo = rx_int(inout p)
-      if lo < 0 {
-        return Err(rx_err(p, message: "invalid repetition"))
-      }
+      if lo < 0 { return Err(rx_err(p, message: "invalid repetition")) }
       hi = lo
       if rx_peek(p) == 44 {
         p.pos += 1
         hi = rx_int(inout p)
       }
-      if rx_peek(p) != 125 {
-        return Err(rx_err(p, message: "missing `}` in repetition"))
-      }
+      if rx_peek(p) != 125 { return Err(rx_err(p, message: "missing `}` in repetition")) }
       p.pos += 1
       if hi >= 0 and hi < lo {
         return Err(rx_err(p, message: "invalid repetition: the maximum is below the minimum"))
       }
-      if lo > 1000 or hi > 1000 {
-        return Err(rx_err(p, message: "repetition count above 1000"))
-      }
+      if lo > 1000 or hi > 1000 { return Err(rx_err(p, message: "repetition count above 1000")) }
     } else {
       return Ok(node)
     }
@@ -157,68 +143,38 @@ fn rx_atom(inout p: RxP, depth: Int) -> Result[RxNode, RegexError] {
     var index = -1
     if rx_peek(p) == 63 {
       p.pos += 1
-      if rx_peek(p) != 58 {
-        return Err(rx_err(p, message: "unsupported group syntax"))
-      }
+      if rx_peek(p) != 58 { return Err(rx_err(p, message: "unsupported group syntax")) }
       p.pos += 1
     } else {
       p.groups += 1
       index = p.groups
     }
     let inner = rx_alt(inout p, depth: depth + 1)?
-    if rx_peek(p) != 41 {
-      return Err(rx_err(p, message: "missing `)`"))
-    }
+    if rx_peek(p) != 41 { return Err(rx_err(p, message: "missing `)`")) }
     p.pos += 1
     return Ok(RxGroup(body: [inner], index: index))
   }
-  if c == 42 or c == 43 or c == 63 {
-    return Err(rx_err(p, message: "nothing to repeat"))
-  }
-  if c == 91 {
-    return rx_class(inout p)
-  }
+  if c == 42 or c == 43 or c == 63 { return Err(rx_err(p, message: "nothing to repeat")) }
+  if c == 91 { return rx_class(inout p) }
   p.pos += 1
-  if c == 46 {
-    return Ok(RxDot)
-  }
-  if c == 94 {
-    return Ok(RxStart)
-  }
-  if c == 36 {
-    return Ok(RxEnd)
-  }
-  if c == 92 {
-    return rx_escape(inout p)
-  }
+  if c == 46 { return Ok(RxDot) }
+  if c == 94 { return Ok(RxStart) }
+  if c == 36 { return Ok(RxEnd) }
+  if c == 92 { return rx_escape(inout p) }
   Ok(RxLit(c: c))
 }
 
 fn rx_escape(inout p: RxP) -> Result[RxNode, RegexError] {
   let c = rx_peek(p)
-  if c == -1 {
-    return Err(rx_err(p, message: "pattern ends with `\\`"))
-  }
+  if c == -1 { return Err(rx_err(p, message: "pattern ends with `\\`")) }
   p.pos += 1
-  if c == 100 or c == 68 {
-    return Ok(RxSet(ranges: rx_digit(), negated: c == 68))
-  }
-  if c == 119 or c == 87 {
-    return Ok(RxSet(ranges: rx_word(), negated: c == 87))
-  }
-  if c == 115 or c == 83 {
-    return Ok(RxSet(ranges: rx_space(), negated: c == 83))
-  }
-  if c == 110 {
-    return Ok(RxLit(c: 10))
-  }
-  if c == 116 {
-    return Ok(RxLit(c: 9))
-  }
-  if c == 114 {
-    return Ok(RxLit(c: 13))
-  }
-  if (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) {
+  if c == 100 or c == 68 { return Ok(RxSet(ranges: rx_digit(), negated: c == 68)) }
+  if c == 119 or c == 87 { return Ok(RxSet(ranges: rx_word(), negated: c == 87)) }
+  if c == 115 or c == 83 { return Ok(RxSet(ranges: rx_space(), negated: c == 83)) }
+  if c == 110 { return Ok(RxLit(c: 10)) }
+  if c == 116 { return Ok(RxLit(c: 9)) }
+  if c == 114 { return Ok(RxLit(c: 13)) }
+  if c >= 48 and c <= 57 or c >= 65 and c <= 90 or c >= 97 and c <= 122 {
     return Err(RegexError(message: "unsupported escape `\\" + c.to_char() + "`", offset: p.pos - 2))
   }
   Ok(RxLit(c: c))
@@ -253,9 +209,7 @@ fn rx_class(inout p: RxP) -> Result[RxNode, RegexError] {
           ranges = ranges.concat(rs)
           is_set = true
         }
-        RxLit(c: x) => {
-          lo = x
-        }
+        RxLit(c: x) => { lo = x }
         _ => ()
       }
     }
@@ -268,15 +222,11 @@ fn rx_class(inout p: RxP) -> Result[RxNode, RegexError] {
         hi = d
         if d == 92 {
           match rx_escape(inout p)? {
-            RxLit(c: x) => {
-              hi = x
-            }
+            RxLit(c: x) => { hi = x }
             _ => return Err(rx_err(p, message: "invalid class range"))
           }
         }
-        if hi < lo {
-          return Err(rx_err(p, message: "invalid class range"))
-        }
+        if hi < lo { return Err(rx_err(p, message: "invalid class range")) }
       }
       ranges.push((lo, hi))
     }
@@ -295,13 +245,9 @@ fn rx_emit(inout prog: List[RxInst], node: RxNode) -> Result[Unit, RegexError] {
     RxStart => prog.push(RxBol)
     RxEnd => prog.push(RxEol)
     RxGroup(body: b, index: i) => {
-      if i >= 0 {
-        prog.push(RxSave(slot: 2 * i))
-      }
+      if i >= 0 { prog.push(RxSave(slot: 2 * i)) }
       rx_emit(inout prog, node: b[0])?
-      if i >= 0 {
-        prog.push(RxSave(slot: 2 * i + 1))
-      }
+      if i >= 0 { prog.push(RxSave(slot: 2 * i + 1)) }
     }
     RxCat(items: xs) => {
       for x in xs {
@@ -358,15 +304,21 @@ fn rx_emit(inout prog: List[RxInst], node: RxNode) -> Result[Unit, RegexError] {
 
 fn rx_class_has(ranges: List[(Int, Int)], c: Int) -> Bool {
   for r in ranges {
-    if c >= r.0 and c <= r.1 {
-      return true
-    }
+    if c >= r.0 and c <= r.1 { return true }
   }
   false
 }
 
 // Add `start` and every thread reachable from it without consuming input, in priority order.
-fn rx_add(prog: List[RxInst], inout list: List[RxThread], inout mark: List[Int], gen: Int, start: RxThread, pos: Int, len: Int) {
+fn rx_add(
+  prog: List[RxInst],
+  inout list: List[RxThread],
+  inout mark: List[Int],
+  gen: Int,
+  start: RxThread,
+  pos: Int,
+  len: Int,
+) {
   var stack: List[RxThread] = [start]
   while not stack.is_empty() {
     let t = stack.pop().or(start)
@@ -383,16 +335,8 @@ fn rx_add(prog: List[RxInst], inout list: List[RxThread], inout mark: List[Int],
           c[s] = pos
           stack.push(RxThread(pc: t.pc + 1, caps: c))
         }
-        RxBol => {
-          if pos == 0 {
-            stack.push(RxThread(pc: t.pc + 1, caps: t.caps))
-          }
-        }
-        RxEol => {
-          if pos == len {
-            stack.push(RxThread(pc: t.pc + 1, caps: t.caps))
-          }
-        }
+        RxBol => { if pos == 0 { stack.push(RxThread(pc: t.pc + 1, caps: t.caps)) } }
+        RxEol => { if pos == len { stack.push(RxThread(pc: t.pc + 1, caps: t.caps)) } }
         _ => list.push(t)
       }
     }
@@ -413,7 +357,15 @@ fn rx_run(re: Regex, cs: List[Int], from: Int) -> Option[List[Int]] {
   }
   var gen = 1
   var clist: List[RxThread] = []
-  rx_add(re.prog, list: inout clist, mark: inout mark, gen: gen, start: RxThread(pc: 0, caps: blank), pos: from, len: n)
+  rx_add(
+    re.prog,
+    list: inout clist,
+    mark: inout mark,
+    gen: gen,
+    start: RxThread(pc: 0, caps: blank),
+    pos: from,
+    len: n,
+  )
   var matched: Option[List[Int]] = None
   var pos = from
   while not clist.is_empty() {
@@ -429,28 +381,38 @@ fn rx_run(re: Regex, cs: List[Int], from: Int) -> Option[List[Int]] {
           matched = Some(t.caps)
           stop = true
         }
-        RxChar(c: c) => {
-          step = pos < n and cs[pos] == c
-        }
-        RxAny => {
-          step = pos < n and cs[pos] != 10
-        }
+        RxChar(c: c) => { step = pos < n and cs[pos] == c }
+        RxAny => { step = pos < n and cs[pos] != 10 }
         RxClass(ranges: rs, negated: neg) => {
           step = pos < n and rx_class_has(rs, c: cs[pos]) != neg
         }
         _ => ()
       }
       if step {
-        rx_add(re.prog, list: inout nlist, mark: inout mark, gen: gen, start: RxThread(pc: t.pc + 1, caps: t.caps), pos: pos + 1, len: n)
+        rx_add(
+          re.prog,
+          list: inout nlist,
+          mark: inout mark,
+          gen: gen,
+          start: RxThread(pc: t.pc + 1, caps: t.caps),
+          pos: pos + 1,
+          len: n,
+        )
       }
       k += 1
     }
-    if pos >= n {
-      break
-    }
+    if pos >= n { break }
     pos += 1
     if matched.is_none() {
-      rx_add(re.prog, list: inout nlist, mark: inout mark, gen: gen, start: RxThread(pc: 0, caps: blank), pos: pos, len: n)
+      rx_add(
+        re.prog,
+        list: inout nlist,
+        mark: inout mark,
+        gen: gen,
+        start: RxThread(pc: 0, caps: blank),
+        pos: pos,
+        len: n,
+      )
     }
     clist = nlist
   }
@@ -490,9 +452,7 @@ impl Regex {
   fn compile(pattern: String) -> Result[Regex, RegexError] {
     var p = RxP(cs: pattern.codes(), pos: 0, groups: 0)
     let node = rx_alt(inout p, depth: 0)?
-    if p.pos < p.cs.len() {
-      return Err(rx_err(p, message: "unmatched `)`"))
-    }
+    if p.pos < p.cs.len() { return Err(rx_err(p, message: "unmatched `)`")) }
     var prog: List[RxInst] = []
     rx_emit(inout prog, node: RxGroup(body: [node], index: 0))?
     prog.push(RxMatch)
@@ -518,9 +478,7 @@ impl Regex {
           out.push(Match(start: c[0], end: c[1], text: text.slice(c[0], c[1])))
           at = if c[1] == c[0] { c[1] + 1 } else { c[1] }
         }
-        None => {
-          at = cs.len() + 1
-        }
+        None => { at = cs.len() + 1 }
       }
     }
     out
@@ -557,9 +515,7 @@ impl Regex {
           last = c[1]
           at = if c[1] == c[0] { c[1] + 1 } else { c[1] }
         }
-        None => {
-          at = cs.len() + 1
-        }
+        None => { at = cs.len() + 1 }
       }
     }
     out + text.slice(last, cs.len())

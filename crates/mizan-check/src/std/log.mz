@@ -37,14 +37,16 @@ fn lg_name(l: LogLevel) -> String {
 impl Logger {
   fn new(out: Out, level: LogLevel) -> Logger = Logger(out: out, min: lg_rank(level), clock: None)
 
-  fn with_clock(self, clock: Clock) -> Logger = Logger(out: self.out, min: self.min, clock: Some(clock))
+  fn with_clock(self, clock: Clock) -> Logger = Logger(
+    out: self.out,
+    min: self.min,
+    clock: Some(clock),
+  )
 
   fn enabled(self, level: LogLevel) -> Bool = lg_rank(level) >= self.min
 
   fn log(self, level: LogLevel, message: String) -> Result[Unit, IoError] {
-    if lg_rank(level) < self.min {
-      return Ok(())
-    }
+    if lg_rank(level) < self.min { return Ok(()) }
     let line = match self.clock {
       Some(c) => c.now().format_iso() + " " + lg_name(level) + " " + message
       None => lg_name(level) + " " + message

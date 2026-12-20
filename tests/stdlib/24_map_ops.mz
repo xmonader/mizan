@@ -6,7 +6,9 @@ fn main(sys: System) -> Result[Unit, String] {
   m.update("z", 100, fn(v) => v + 1)
   m.insert("c", 4)
   let gone = m.remove("b")
-  sys.out.print_line("${m.entries()} ${gone} ${m.get_or("q", -1)} ${m.get_or("c", -1)} ${m.contains_key("z")} ${m.values()}")
+  sys.out.print_line(
+    "${m.entries()} ${gone} ${m.get_or("q", -1)} ${m.get_or("c", -1)} ${m.contains_key("z")} ${m.values()}",
+  )
   sys.out.print_line("${Map.from([(1, "x")]).merge(Map.from([(1, "y"), (2, "z")])).entries()}")
   Ok(())
 }
