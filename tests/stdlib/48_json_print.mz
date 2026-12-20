@@ -1,0 +1,24 @@
+// expect-output: {"name":"Zoë \"Z\"\n","tags":[1,2.5,false,null],"ctl":"\u0001","e":[],"o":{}}
+// expect-output: {
+// expect-output:   "name": "Zoë \"Z\"\n",
+// expect-output:   "tags": [
+// expect-output:     1,
+// expect-output:     2.5,
+// expect-output:     false,
+// expect-output:     null
+// expect-output:   ],
+// expect-output:   "ctl": "\u0001",
+// expect-output:   "e": [],
+// expect-output:   "o": {}
+// expect-output: }
+// expect-output: Ok(true) Some("Zoë \"Z\"\n") Some(2.5) Some(1) None true Some(4) Some(true)
+import std.json.{Json, JsonError}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let v = JsonObj(fields: [("name", JsonStr(s: "Zoë \"Z\"\n")), ("tags", JsonArr(items: [JsonInt(n: 1), JsonNum(n: 2.5), JsonBool(b: false), JsonNull])), ("ctl", JsonStr(s: 1.to_char())), ("e", JsonArr(items: [])), ("o", JsonObj(fields: []))])
+  sys.out.print_line(v.stringify())
+  sys.out.print_line(v.pretty())
+  let back = Json.parse(v.stringify())
+  sys.out.print_line("${back.map(fn(b) => b.stringify() == v.stringify())} ${v.get("name").and_then(fn(n) => n.as_str())} ${v.get("tags").and_then(fn(t) => t.at(1)).and_then(fn(x) => x.as_float())} ${v.get("tags").and_then(fn(t) => t.at(0)).and_then(fn(x) => x.as_int())} ${v.get("nope")} ${JsonNull.is_null()} ${v.get("tags").and_then(fn(t) => t.as_list()).map(fn(l) => l.len())} ${JsonBool(b: true).as_bool()}")
+  Ok(())
+}

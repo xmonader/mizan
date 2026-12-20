@@ -1,0 +1,10 @@
+// expect-output: Ok(JsonObj(fields: [("a", JsonArr(items: [JsonInt(n: 1), JsonNum(n: -250.0), JsonBool(b: true), JsonNull, JsonStr(s: "xé😀\n")])), ("b", JsonObj(fields: [("c", JsonNum(n: 12345678901234567000))])), ("", JsonInt(n: 0))]))
+// expect-output: Ok(JsonInt(n: 0)) Ok(JsonNum(n: -0.0)) Ok(JsonNum(n: 1000.0)) Ok(JsonStr(s: "/\t"))
+import std.json.{Json, JsonError}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let v = Json.parse(" {\"a\": [1, -2.5e2, true, null, \"x\\u00e9\\ud83d\\ude00\\n\"], \"b\": {\"c\": 12345678901234567890}, \"\": 0} ")
+  sys.out.print_line("${v}")
+  sys.out.print_line("${Json.parse("0")} ${Json.parse("-0.0")} ${Json.parse("1E3")} ${Json.parse("\"\\/\\b\\t\"")}")
+  Ok(())
+}
