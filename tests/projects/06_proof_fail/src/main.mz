@@ -1,0 +1,9 @@
+module main @proved
+
+import bounds.{clamp}
+
+fn bad(x: Int) -> Int = clamp(x, lo: 10, hi: 0)
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${bad(1)}")
+}

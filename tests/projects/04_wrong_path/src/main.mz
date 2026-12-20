@@ -1,0 +1,7 @@
+module main
+
+import geo.shapes.{unit}
+
+fn main() -> Unit {
+  let _ = unit()
+}

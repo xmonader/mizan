@@ -1,0 +1,9 @@
+module main
+
+import util.{is_even, sum}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  let n = 5
+  let parity = if is_even(n) { "even" } else { "odd" }
+  sys.out.print_line("${n} is ${parity}; sum = ${sum([1, 2, 3, 4, 5])}")
+}

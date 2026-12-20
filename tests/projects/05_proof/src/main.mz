@@ -1,0 +1,13 @@
+module main @proved
+
+import bounds.{clamp, Percent}
+
+fn to_percent(x: Int) -> Percent
+  ensures result >= 0
+{
+  clamp(x, lo: 0, hi: 100)
+}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${to_percent(250)}")
+}

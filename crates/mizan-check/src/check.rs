@@ -103,9 +103,10 @@ pub(crate) struct Ck<'a> {
     tys: Vec<(NodeId, Ty)>,
     narrow_at: Option<NodeId>,
     mod_level: Option<Level>,
+    user_modules: HashSet<String>,
 }
 
-pub(crate) fn run(modules: &[Module]) -> (CheckOutput, Vec<Diagnostic>) {
+pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOutput, Vec<Diagnostic>) {
     let mut ck = Ck {
         diags: Vec::new(),
         subst: Vec::new(),
@@ -125,6 +126,7 @@ pub(crate) fn run(modules: &[Module]) -> (CheckOutput, Vec<Diagnostic>) {
         tys: Vec::new(),
         narrow_at: None,
         mod_level: None,
+        user_modules,
     };
     for m in modules {
         ck.imports(m);
@@ -443,11 +445,12 @@ impl<'a> Ck<'a> {
                 "std.cli" => &["Args"],
                 "std.io" => &["Out", "IoError", "System"],
                 "std.concurrent" => &["Scope", "Task", "AskError", "Duration"],
+                _ if self.user_modules.contains(&path) => continue,
                 _ => {
                     let msg = if path.starts_with("std.") {
                         format!("unknown standard module `{path}`")
                     } else {
-                        format!("module `{path}` not found: v0.1 compiles single-file programs; only `std` modules can be imported")
+                        format!("module `{path}` not found: a single file can import only `std` modules; use a project (`mizan new`) for multi-file programs")
                     };
                     self.err("M0103", imp.span, msg);
                     continue;

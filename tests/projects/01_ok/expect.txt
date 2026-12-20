@@ -1,0 +1,2 @@
+cmd: run
+expect-output: 5 is odd; sum = 15

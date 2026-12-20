@@ -1,0 +1,7 @@
+module main
+
+import a.{fa}
+
+fn main() -> Unit {
+  let _ = fa()
+}

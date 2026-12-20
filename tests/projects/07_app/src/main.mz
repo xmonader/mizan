@@ -1,0 +1,26 @@
+module main
+
+import shop.model.{Item, Order}
+import shop.store.{Store}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  var s = Store(items: [Item(name: "apple", price: 150, qty: 5), Item(name: "pear", price: 100, qty: 2)])
+  match s.apply(Restock(name: "apple", qty: 2)) {
+    Ok(next) => { s = next }
+    Err(e) => sys.out.print_line("rejected: ${e}")?
+  }
+  sys.out.print_line("stock: apple=${s.qty_of("apple")} pear=${s.qty_of("pear")}")?
+  match s.apply(Sell(name: "pear", qty: 5)) {
+    Ok(next) => { s = next }
+    Err(e) => sys.out.print_line("rejected: ${e}")?
+  }
+  sys.out.print_line("value: ${s.value() - 100}")
+}
+
+test "selling reduces stock" {
+  let s = Store(items: [Item(name: "fig", price: 1, qty: 3)])
+  match s.apply(Sell(name: "fig", qty: 1)) {
+    Ok(next) => { assert next.qty_of("fig") == 2 }
+    Err(_) => { assert false }
+  }
+}

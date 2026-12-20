@@ -1,0 +1,5 @@
+module a
+
+import b.{fb}
+
+pub fn fa() -> Int = fb()

@@ -1,0 +1,4 @@
+cmd: prove
+expect-stderr: error[M0905]
+expect-stdout-contains: 1 failed
+expect-exit: 1

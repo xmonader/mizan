@@ -1,0 +1,8 @@
+module main
+
+import geo.{Pt}
+
+fn main() -> Unit {
+  let p = Pt(x: 1)
+  let _ = p.norm()
+}

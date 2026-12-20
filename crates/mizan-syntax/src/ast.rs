@@ -7,6 +7,8 @@ pub type NodeId = u32;
 #[derive(Debug, Clone)]
 pub struct Module {
     pub name: Option<Vec<String>>,
+    /// Span of the dotted path after `module` (default when there is no `module` line).
+    pub name_span: Span,
     /// `module m @total` / `module m @proved`.
     pub level: Option<Level>,
     pub imports: Vec<Import>,

@@ -1,0 +1,41 @@
+module shop.store
+
+import shop.model.{Item, Order}
+
+pub record Store {
+  items: List[Item]
+}
+
+impl Store {
+  pub fn apply(self, order: Order) -> Result[Store, String] {
+    match order {
+      Restock(name: n, qty: q) => Ok(self.update(n, delta: q))
+      Sell(name: n, qty: q) => {
+        let have = self.qty_of(n)
+        if have < q {
+          Err("not enough ${n} (have ${have}, want ${q})")
+        } else {
+          Ok(self.update(n, delta: -q))
+        }
+      }
+    }
+  }
+
+  pub fn qty_of(self, name: String) -> Int {
+    var q = 0
+    for it in self.items {
+      if it.name == name { q = it.qty }
+    }
+    q
+  }
+
+  pub fn value(self) -> Int = self.items.fold(0, fn(acc, it) => acc + it.price * it.qty)
+
+  fn update(self, name: String, delta: Int) -> Store {
+    var out: List[Item] = []
+    for it in self.items {
+      if it.name == name { out.push(it with { qty: it.qty + delta }) } else { out.push(it) }
+    }
+    Store(items: out)
+  }
+}

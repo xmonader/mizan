@@ -1,0 +1,7 @@
+module util
+
+pub fn is_even(n: Int) -> Bool = n % 2 == 0
+
+pub fn sum(xs: List[Int]) -> Int = xs.fold(0, add)
+
+fn add(a: Int, b: Int) -> Int = a + b

@@ -1,0 +1,3 @@
+module geo.shape
+
+pub fn unit() -> Int = 1

@@ -1,0 +1,9 @@
+module geo
+
+pub record Pt {
+  x: Int
+}
+
+impl Pt {
+  fn norm(self) -> Int = abs(self.x)
+}

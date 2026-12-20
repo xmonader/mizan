@@ -2,6 +2,7 @@
 //! refinement literal checks, purity of contracts, and actor rules. It runs before any code
 //! executes and attaches resolution information (`Annotations`) for the interpreter.
 mod check;
+pub mod project;
 pub mod exhaust;
 pub mod types;
 
@@ -92,7 +93,7 @@ pub struct CheckOutput {
 
 /// Check a program made of the prelude followed by user modules.
 pub fn check(modules: &[Module]) -> (CheckOutput, Vec<Diagnostic>) {
-    check::run(modules)
+    check::run(modules, HashSet::new())
 }
 
 /// Remove proof-only code before execution: `ghost fn` and `lemma` items, lemma calls used

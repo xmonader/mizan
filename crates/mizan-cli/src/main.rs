@@ -5,11 +5,14 @@ use std::io::{BufWriter, Write};
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
-  mizan run <file.mz> [program args...]   check, then run `main`
-  mizan check <file.mz> [--format json]   type-check only
-  mizan test <file.mz> [--format json]    run `test` blocks and property-check trait laws
-  mizan prove <file.mz> [--rlimit N] [--no-cache] [--format json]
+  mizan run <file.mz|project> [program args...]   check, then run `main`
+  mizan check <file.mz|project> [--format json]   type-check only
+  mizan test <file.mz|project> [--format json]    run `test` blocks and property-check trait laws
+  mizan prove <file.mz|project> [--rlimit N] [--no-cache] [--format json]
                                           prove @total/@proved code with an SMT solver (Z3 or cvc5)
+  mizan new <name>                        create a project: <name>/mizan.toml and <name>/src/main.mz
+
+A project is a directory with `mizan.toml` and `src/`; its entry point is `src/main.mz` (`module main`).
 
 Diagnostics go to stderr; with `--format json` they are printed to stdout as JSON lines.";
 
@@ -26,6 +29,9 @@ fn main() -> ExitCode {
 
 fn real_main() -> u8 {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 2 && args[0] == "new" {
+        return new_project(&args[1]);
+    }
     if args.len() < 2 || !matches!(args[0].as_str(), "run" | "check" | "test" | "prove") {
         if args.first().map(|a| a == "--help" || a == "-h").unwrap_or(false) {
             println!("{USAGE}");
@@ -65,15 +71,21 @@ fn real_main() -> u8 {
             return 1;
         }
     }
-    let src = match std::fs::read_to_string(&file) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: cannot read {file}: {e}");
-            return 1;
-        }
-    };
     let mut sm = SourceMap::default();
-    let (mods, info, diags) = mizan_check::analyze(&mut sm, &file, &src);
+    let is_project = std::path::Path::new(&file).is_dir();
+    let (mods, info, diags) = if is_project {
+        let (p, o, d) = mizan_check::project::analyze(&mut sm, std::path::Path::new(&file));
+        (p.modules, o, d)
+    } else {
+        let src = match std::fs::read_to_string(&file) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: cannot read {file}: {e}");
+                return 1;
+            }
+        };
+        mizan_check::analyze(&mut sm, &file, &src)
+    };
     if !diags.is_empty() {
         for d in &diags {
             if json {
@@ -98,8 +110,15 @@ fn real_main() -> u8 {
             0
         }
         "run" => {
-            if !mods.iter().any(|m| m.items.iter().any(|i| matches!(&i.kind, mizan_syntax::ast::ItemKind::Fn(f) if f.name == "main"))) {
-                eprintln!("error[M0801]: `{file}` has no `main` function");
+            let has_main = |m: &mizan_syntax::ast::Module| m.items.iter().any(|i| matches!(&i.kind, mizan_syntax::ast::ItemKind::Fn(f) if f.name == "main"));
+            let entry_ok = if is_project {
+                mods.iter().any(|m| m.name.as_deref() == Some(&["main".to_string()][..]) && has_main(m))
+            } else {
+                mods.iter().any(has_main)
+            };
+            if !entry_ok {
+                let what = if is_project { format!("`{file}/src/main.mz`") } else { format!("`{file}`") };
+                eprintln!("error[M0801]: {what} has no `main` function");
                 return 1;
             }
             let mut it = Interp::new(&mods, &info, &sm, out, args);
@@ -202,4 +221,48 @@ fn prove(mods: &[mizan_syntax::ast::Module], info: &mizan_check::CheckOutput, sm
         }
     }
     u8::from(!o.ok())
+}
+
+fn new_project(name: &str) -> u8 {
+    let ok = name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if !ok {
+        eprintln!("error: project name `{name}` must be lowercase letters, digits or `_`, starting with a letter");
+        return 1;
+    }
+    let dir = std::path::Path::new(name);
+    if dir.exists() {
+        eprintln!("error: `{name}` already exists");
+        return 1;
+    }
+    let git = |k: &str| {
+        std::process::Command::new("git")
+            .args(["config", "--get", k])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().replace(['"', '\\'], ""))
+            .filter(|s| !s.is_empty())
+    };
+    let authors = match (git("user.name"), git("user.email")) {
+        (Some(n), Some(e)) => format!("[\"{n} <{e}>\"]"),
+        (Some(n), None) => format!("[\"{n}\"]"),
+        _ => "[]".into(),
+    };
+    let manifest = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nauthors = {authors}\nlicense = \"Apache-2.0\"\n");
+    let main = "module main\n\npub fn main(sys: System) -> Result[Unit, IoError] {\n  sys.out.print_line(\"hello from NAME\")\n}\n".replace("NAME", name);
+    let r = std::fs::create_dir_all(dir.join("src"))
+        .and_then(|_| std::fs::write(dir.join("mizan.toml"), manifest))
+        .and_then(|_| std::fs::write(dir.join("src").join("main.mz"), main))
+        .and_then(|_| std::fs::write(dir.join(".gitignore"), ".mizan-cache/\n"));
+    match r {
+        Ok(()) => {
+            println!("created project `{name}`: {name}/mizan.toml, {name}/src/main.mz (run it with `mizan run {name}`)");
+            0
+        }
+        Err(e) => {
+            eprintln!("error: cannot create `{name}`: {e}");
+            1
+        }
+    }
 }

@@ -1,0 +1,13 @@
+module shop.model
+
+pub record Item {
+  name: String
+  price: Int
+  qty: Int
+  invariant qty >= 0 and price > 0
+}
+
+pub enum Order {
+  Restock(name: String, qty: Int)
+  Sell(name: String, qty: Int)
+}

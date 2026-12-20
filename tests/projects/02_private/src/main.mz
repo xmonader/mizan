@@ -1,0 +1,7 @@
+module main
+
+import util.{secret}
+
+fn main() -> Unit {
+  let _ = secret()
+}

@@ -120,11 +120,15 @@ impl Parser {
 
     // ----- module & items -----
     pub fn parse_module(&mut self) -> Module {
-        let mut m = Module { name: None, level: None, imports: Vec::new(), items: Vec::new() };
+        let mut m = Module { name: None, name_span: Span::default(), level: None, imports: Vec::new(), items: Vec::new() };
         self.skip_nl();
         if self.eat(&Tok::Module) {
+            let start = self.span();
             match self.dotted_path() {
-                Ok(p) => m.name = Some(p),
+                Ok(p) => {
+                    m.name = Some(p);
+                    m.name_span = start.to(self.prev_span());
+                }
                 Err(()) => self.sync(),
             }
             if self.at(&Tok::At) {

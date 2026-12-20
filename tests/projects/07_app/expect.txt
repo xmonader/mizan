@@ -1,0 +1,4 @@
+cmd: run
+expect-output: stock: apple=7 pear=2
+expect-output: rejected: not enough pear (have 2, want 5)
+expect-output: value: 1150

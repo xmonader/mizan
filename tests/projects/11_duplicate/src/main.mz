@@ -1,0 +1,9 @@
+module main
+
+import util.{one}
+
+fn helper() -> Int = 2
+
+fn main() -> Unit {
+  let _ = one() + helper()
+}

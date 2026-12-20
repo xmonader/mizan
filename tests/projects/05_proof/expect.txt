@@ -1,0 +1,3 @@
+cmd: prove
+expect-stdout-contains: 0 failed, 0 unknown
+expect-exit: 0

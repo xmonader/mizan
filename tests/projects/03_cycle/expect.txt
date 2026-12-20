@@ -1,0 +1,3 @@
+cmd: check
+expect-error: M0111
+expect-stderr: import cycle: a -> b -> a
