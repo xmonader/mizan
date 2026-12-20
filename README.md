@@ -4,7 +4,8 @@ Mizan is a general-purpose language that aims to be easy to read for people and 
 brace syntax with significant newlines, value semantics, Ada-style range and refinement types, contracts,
 capabilities instead of ambient effects, and structured concurrency. The full design is in [docs/DESIGN.md](docs/DESIGN.md).
 
-This repository is **v0.1**: a static checker and a reference interpreter written in Rust (std only, no dependencies).
+This repository holds a static checker, a reference interpreter and a static verifier for `@total` and `@proved`
+code, written in Rust (std only, no crate dependencies). The verifier runs an SMT solver (Z3 or cvc5) as a subprocess.
 
 ## Build and run
 
@@ -14,10 +15,12 @@ cargo build --release
 ./target/release/mizan check file.mz                # types only
 ./target/release/mizan check file.mz --format json  # diagnostics as JSON lines on stdout
 ./target/release/mizan test file.mz                 # `test` blocks + property tests of trait laws
-cargo test                                          # unit tests + the conformance suite
+./target/release/mizan prove examples/proved_bank.mz  # prove @total/@proved code (needs z3 or cvc5)
+cargo test                                          # unit tests, conformance and verification suites
 ```
 
-Exit code is 0 on success and 1 on any diagnostic, panic, failed test, or `main` returning `Err`.
+Exit code is 0 on success and 1 on any diagnostic, panic, failed test, failed or undecided proof obligation, or `main`
+returning `Err`.
 
 ## A tour of what works in v0.1
 
@@ -162,6 +165,136 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 | M0207 | assignment to a captured variable | M0208 | `inout` misuse or aliasing |
 | M0209 | `?` misuse or error type mismatch | M0210 | `break`/`continue`/`return` out of place |
 
+## Verification (`mizan prove`)
+
+A module or a single function opts into static verification with an annotation; the source is otherwise
+unchanged, and `mizan run` executes it as before.
+
+```mizan
+module bank @proved          // every function in the module
+
+@total fn fib(n: Int) -> Int // or one function
+  requires n >= 0
+  decreases n
+= if n < 2 { n } else { fib(n - 1) +% fib(n - 2) }
+```
+
+| Level | What `mizan prove` proves |
+| --- | --- |
+| `@total` | termination (every loop and recursive call has a `decreases` measure that is non-negative and shrinks) and that no run-time check can fail: overflow, division by zero, bounds, refinements, callee preconditions, record and loop invariants, `assert` |
+| `@proved` | everything `@total` proves, plus the function's own `ensures` |
+
+`ghost fn` and `lemma` are always verified at the `@proved` level. Functions that take a capability (`main(sys:
+System)`) in a verified module are reported with a note and not proved; trait-impl methods are reported the same
+way. `mizan prove` prints `N obligations, M proved, K cached, F failed, U unknown` and exits 1 unless every
+obligation is proved. "Unknown" (the solver hit its resource limit) is never counted as proved.
+
+```
+$ mizan prove tests/verify/08_factorial_overflow.mz
+error[M0901]: `n * fact(n - 1)` may overflow Int
+  --> tests/verify/08_factorial_overflow.mz:10:26
+   |
+10 |   if n == 0 { 1 } else { n * fact(n - 1) }
+   |                          ^^^^^^^^^^^^^^^
+   = note: counterexample: n = 4611686018427387904
+   = note: in `fact`
+tests/verify/08_factorial_overflow.mz: 5 obligations, 4 proved, 0 cached, 1 failed, 0 unknown (z3)
+```
+
+Options: `--rlimit N` sets the solver's resource limit per obligation (deterministic solver steps, not time; default
+20,000,000), `--no-cache` ignores and does not write the proof cache, `--format json` prints one JSON line per
+obligation, then diagnostics, then a summary. The solver is `$MIZAN_Z3` when set (a path to `z3` or `cvc5`),
+otherwise `z3`, then `cvc5`, from `PATH`; without one, `mizan prove` fails with M0900. Z3 is what is tested; the
+cvc5 code path exists (`--rlimit-per`, `set-logic ALL`) but has not been run.
+
+### Obligations
+
+| Obligation | Generated at | Code |
+| --- | --- | --- |
+| No i64 overflow | `+ - *`, unary `-`, `/` and `%` (minimum divided by -1), compound assignment | M0901 |
+| No division by zero | `/`, `%` | M0902 |
+| Index in bounds | `xs[i]` reads, `xs[i] = v` writes | M0903 |
+| Refinement holds | every implicit narrowing the checker accepted in verified code (argument, return, `let`, field, assignment, literal) | M0904 |
+| Callee `requires` | every call (modular: the callee's body is not looked at) | M0905 |
+| Own `ensures` | every `return` and the end of the body (`@proved` only); `result` and `old(x)` for `inout` parameters | M0906 |
+| Record invariant | record construction, `with`, field assignment | M0907 |
+| Loop invariant | on entry and preserved by every iteration | M0908 |
+| Termination | loop `decreases`: `>= 0` at each iteration start and strictly smaller at its end; recursive calls (direct or mutual): `0 <= measure` and the callee's measure at the call `<` the caller's measure at entry | M0909 |
+| `assert e` | proved, then assumed for the rest of the path | M0911 |
+
+Assumed without proof at each point: the parameters' types (i64 range, refinements, record invariants, list
+element types), the function's `requires`, the callee's `ensures` and result type after a call, loop invariants
+at the loop head, and a lemma's `ensures` after `lemma_name(args)` is called as a statement.
+
+### What verified code may use
+
+Supported: `Int`, `Bool`, `Unit`; `List[T]` (literals, `len`, `is_empty`, `push`, indexing, `xs[i] = v`);
+`Option[T]` and `Result[T, E]`; non-generic records and enums (construction, field access, field assignment,
+`with`, invariants); refinement aliases (`range`, `where`, also generic ones such as `NonEmpty[T]`) and plain
+aliases; `let`/`var`, assignment and `+= -= *=`; `if`/`else` and `match` (variant, literal, range, wildcard and
+binding patterns, guards) as statements and expressions; `while` with `invariant` and `decreases`; `return`;
+`and`/`or` with short-circuit obligations; wrapping operators `+% -% *%`; `assert`; calls to user functions,
+inherent methods and lemmas, including `inout` arguments that are variables; `forall`/`exists` over `a..<b`,
+`a..=b`, `xs.indices` and a list's elements; `old(e)` in `ensures`.
+
+Rejected with M0910, naming the construct (never skipped): `String` and `Float64` values, `Map`, tuples and tuple
+patterns, `distinct` types, closures and function values, generic functions and generic records/enums, trait method
+calls, `for` and `loop` (use `while` with `invariant` and `decreases`), `break`/`continue`, `?`, `T.check(...)`
+(narrow with `if` instead), scopes, tasks and actors, destructuring `let`. `@total`/`@proved` loops without
+`decreases` are M0931; recursion without `decreases` is M0930; a contract that calls back into its own recursion
+group is M0932.
+
+Contracts and ghost code are read over mathematical integers (no overflow obligations inside them). Ghost functions
+may be called only from contracts, `assert`, other ghost functions and lemmas (M0920), and only in contracts of
+`@proved` code (M0921). `mizan run` and `mizan test` erase ghost functions, lemmas, lemma calls and every contract
+clause that mentions a ghost function; everything else, including deferred narrowings, is still checked at run time.
+
+### Encoding
+
+- Integers are SMT `Int`; i64 bounds are explicit obligations and assumptions. `/` and `%` truncate toward zero
+  as at run time (`tdiv`/`trem` in the preamble).
+- Records and enums are SMT datatypes, `List[T]` is `(Seq T)`, `Option` and `Result` are parametric datatypes;
+  `xs[i] = v` produces a fresh sequence with the same length, `v` at `i` and the old elements elsewhere.
+- Every function with supported types has an SMT function symbol. A non-recursive function whose body is a pure
+  expression is defined with `define-fun`, so contracts can unfold it (ghost functions such as `is_sorted` work
+  this way). A recursive function stays uninterpreted; when it is `@proved`, its contract becomes a quantified
+  axiom triggered by applications of the symbol. A function never sees the axiom of its own recursion group: its
+  recursive calls use the callee contract at the call site, guarded by the termination obligation. Only axioms
+  and definitions that a query mentions are sent with it.
+- Verification conditions come from symbolic execution of the IR in passive SSA form (equivalent to weakest
+  preconditions on the passified program); every obligation is its own query, so every failure has its own
+  location and counterexample. Distinct queries run in parallel.
+- Counterexamples are the solver's model for the parameters (at entry), the locals visible at the failure,
+  `inout` parameters' current values and `result`, printed as Mizan values (`Account(balance: 0, limit: 0)`,
+  `[1, 2]`, `Some(3)`).
+- Proved queries are cached in `.mizan-cache/proofs` (current directory), one file per FNV-1a 64-bit hash of the
+  solver name, resource limit and query text, so an unchanged function is not re-proved.
+
+### Trust base
+
+The verifier is sound only relative to: the SMT solver; this crate's VC generation and encoding (checked by the
+44 programs in `tests/verify`, including programs that must fail, but not mechanically verified); the type checker
+and its exhaustiveness check (a `match` is assumed to cover every value); the reference interpreter for the
+behaviour that the encoding models. Calls from verified code to unverified (checked) functions assume those
+functions' `ensures`, which are checked at run time. Run-time checks are not removed from proved code: the
+interpreter checks every contract whether or not it was proved, except clauses that mention ghost functions,
+which are erased and are established only by `mizan prove`.
+
+### Verification diagnostics
+
+| Code | Meaning | Code | Meaning |
+| --- | --- | --- | --- |
+| M0900 | no SMT solver found | M0909 | measure not bounded or not decreasing (loops, recursion) |
+| M0901 | possible overflow | M0910 | construct not supported in verified code |
+| M0902 | possible division by zero | M0911 | `assert` may fail |
+| M0903 | possible index out of bounds | M0912 | undecided: solver resource limit reached |
+| M0904 | refinement may not hold | M0913 | solver error |
+| M0905 | callee precondition may not hold | M0920 | ghost function or lemma used outside proofs |
+| M0906 | postcondition may not hold | M0921 | ghost function in a contract of unverified code |
+| M0907 | record invariant may not hold | M0930 | recursion without `decreases` |
+| M0908 | loop invariant may not hold on entry or be preserved | M0931 | verified `while` loop without `decreases` |
+| | | M0932 | contract depends on its own recursion group |
+
 ## Status
 
 | Area | Done in v0.1 | Not yet |
@@ -169,8 +302,8 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 | Syntax | Lexer with spans, `${}` interpolation, newline rules; recursive-descent parser for every construct in the tour below, error recovery at item boundaries | Syntax extension (`sql! {}`, `@derive`), formatter |
 | Modules | `module`, explicit `import` of std items (`std.text`, `std.fs`, `std.cli`, `std.io`, `std.concurrent`) | Multi-file programs and user module imports, packages, `mizan.toml` |
 | Types | Int, Float64, Bool, String, Unit, List, Map, Option, Result, tuples, functions, records, enums, generics with local inference and trait bounds, `range`/`where` refinements, `distinct` | Int8..UInt64, Float32, Decimal, BigInt, `Array[T, N]`, saturating ops (`+|`), resource/affine types, associated types, `dyn Trait`, explicit type arguments at call sites, generic impls (`impl Show for List[T]`), trait default methods, `From` conversions for `?` |
-| Static checks | Exhaustiveness and reachability (Maranget usefulness), definite initialization, immutability, purity of contracts, named-argument rule, compile-time literal range checks, actor rules | Narrowing from flow facts (`if x >= 0 { let n: Nat = x }`), must-use for `Result` values |
-| Verification | Run-time checking of every contract, invariant, refinement, loop invariant and measure; trait laws by property testing | `@total`, `@proved`, SMT discharge (Z3/cvc5), `ghost`, `lemma`, `old()`, `assume`, shrinking of counterexamples, contract-driven input generation, `mizan fuzz`, `mizan mutate`, `mizan audit` |
+| Static checks | Exhaustiveness and reachability (Maranget usefulness), definite initialization, immutability, purity of contracts, named-argument rule, compile-time literal range checks, actor rules; in `@total`/`@proved` code, implicit narrowing from flow facts (`if x >= 0 { let n: Nat = x }`) becomes a proof obligation | Flow narrowing in unverified code (still needs `T.check`), must-use for `Result` values |
+| Verification | Run-time checking of every contract, invariant, refinement, loop invariant and measure; trait laws by property testing; `@total`/`@proved` modules and functions, `ghost fn`, `lemma`, `old()`, `decreases` on functions, `mizan prove` with Z3 (see Verification above), counterexamples, proof cache | Removing run-time checks from proved code, `@proved(laws)`, `assume` and `trusted`, strings/maps/floats/generics/closures/`for` in verified code, quantifiers over unbounded domains, running Z3 and cvc5 in parallel per query (one solver is used), differential testing of the VC generator, shrinking of counterexamples, contract-driven input generation, `mizan fuzz`, `mizan mutate`, `mizan audit` |
 | Concurrency | `scope(deadline:)` with `spawn`/`join`/`map`, actors with `send`/`ask`, invariants and failure reporting, deterministic sequential execution | Real parallelism (M:N scheduler), cooperative cancellation, preemptive deadlines, channels and `select`, `Supervisor`, bounded mailboxes / `try_send`, schedule exploration (`--schedules`) |
 | Capabilities | `System`, `Out`, `Fs`, `FsRead`, `Args` | `Net`, `Clock`, `Rng`, `Spawn`, `Foreign`, narrowing such as `.under(path)` / `.only(host:)`, test fakes |
 | Tooling | `mizan run`, `check`, `test`, human and JSON diagnostics | Native backend and Mizan Core IR, LSP, package manager, REPL |
@@ -186,8 +319,14 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
   not say how calls look.
 - **Line continuation** also happens when the next line starts with `|>` or `.` (method chains), which the
   design's pipeline examples need; the design text mentions only trailing operators.
-- **Flow-fact narrowing is not implemented**, so tour examples that need it use `Int`: the `RateLimiter`
-  token count, the word counters (`Map[String, Int]`), and `Inventory` stock.
+- **Flow-fact narrowing exists only in `@total`/`@proved` code**, where the verifier proves it; in checked code
+  tour examples that need it use `Int`: the `RateLimiter` token count, the word counters (`Map[String, Int]`), and
+  `Inventory` stock.
+- **Verification.** Levels are `@total` and `@proved` (no `@proved(laws)` yet). `decreases` is written in a
+  function's contract (`requires ... ensures ... decreases n`). `@total` does not prove a function's own `ensures`,
+  which stays a run-time check. Proved code keeps its run-time checks. Functions taking a capability (such as
+  `main`) and trait-impl methods inside a verified module are reported and not proved. Lemmas are called with the
+  usual argument rule (`sorted_slice(xs, lo: 1, hi: 3)`).
 - **Library surface.** `sys.args` is an `Args` value (`flag`, `positional`, `all`, `len`, `Args.from`) as
   wordfreq needs; `read_text(path: Path) -> Result[String, IoError]`; `print_line` returns
   `Result[Unit, IoError]` as in the hello-world example. `Fs.Read` is spelled `FsRead`; `Array` is `List`.
@@ -206,9 +345,11 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 crates/mizan-syntax   lexer, parser, AST, spans, diagnostics
 crates/mizan-check    name resolution, type checker, exhaustiveness, prelude
 crates/mizan-eval     reference interpreter
-crates/mizan-cli      the `mizan` binary and the conformance harness
+crates/mizan-verify   verifier: program model, IR lowering, VC generation, SMT encoding, solver, cache
+crates/mizan-cli      the `mizan` binary, the conformance and verification harnesses
 tests/conformance     81 programs with expected output, error codes or panics
-examples              wordfreq.mz, inventory.mz
+tests/verify          44 programs with expected obligation counts, failure codes and counterexamples
+examples              wordfreq.mz, inventory.mz, proved_bank.mz (fully proved, and runnable)
 ```
 
 ## License
