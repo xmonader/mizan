@@ -1,0 +1,303 @@
+// Run-time support for `@derive(Json)`, added to a module that derives Json.
+
+enum JsonValue {
+  JNull
+  JBool(b: Bool)
+  JNum(n: Int)
+  JText(s: String)
+  JList(items: List[JsonValue])
+  JObject(fields: List[(String, JsonValue)])
+}
+
+record JsonCursor {
+  cs: List[String]
+  pos: Int
+}
+
+fn json_of_int(n: Int) -> String = "${n}"
+
+fn json_of_bool(b: Bool) -> String = if b { "true" } else { "false" }
+
+fn json_escape(s: String) -> String {
+  var out = "\""
+  for c in s.chars() {
+    if c == "\"" {
+      out = out + "\\\""
+    } else if c == "\\" {
+      out = out + "\\\\"
+    } else if c == "\n" {
+      out = out + "\\n"
+    } else if c == "\t" {
+      out = out + "\\t"
+    } else if c == "\r" {
+      out = out + "\\r"
+    } else {
+      out = out + c
+    }
+  }
+  out + "\""
+}
+
+fn json_parse(s: String) -> Result[JsonValue, String] {
+  var p = JsonCursor(cs: s.chars(), pos: 0)
+  let v = json_value(inout p)?
+  json_ws(inout p)
+  if p.pos < p.cs.len() {
+    return Err("unexpected text after the JSON value at character ${p.pos}")
+  }
+  Ok(v)
+}
+
+fn json_peek(p: JsonCursor) -> String = if p.pos < p.cs.len() { p.cs[p.pos] } else { "" }
+
+fn json_ws(inout p: JsonCursor) {
+  while p.pos < p.cs.len() {
+    if not " \n\t\r".contains(p.cs[p.pos]) {
+      break
+    }
+    p.pos += 1
+  }
+}
+
+fn json_word(inout p: JsonCursor, word: String) -> Bool {
+  let w = word.chars()
+  var i = 0
+  while i < w.len() {
+    if p.pos + i >= p.cs.len() {
+      return false
+    }
+    if p.cs[p.pos + i] != w[i] {
+      return false
+    }
+    i += 1
+  }
+  p.pos += w.len()
+  true
+}
+
+fn json_value(inout p: JsonCursor) -> Result[JsonValue, String] {
+  json_ws(inout p)
+  let c = json_peek(p)
+  if c == "" {
+    return Err("unexpected end of JSON input")
+  }
+  if c == "{" {
+    return json_object(inout p)
+  }
+  if c == "[" {
+    return json_array(inout p)
+  }
+  if c == "\"" {
+    let s = json_string(inout p)?
+    return Ok(JText(s: s))
+  }
+  if json_word(inout p, word: "true") {
+    return Ok(JBool(b: true))
+  }
+  if json_word(inout p, word: "false") {
+    return Ok(JBool(b: false))
+  }
+  if json_word(inout p, word: "null") {
+    return Ok(JNull)
+  }
+  if c == "-" or "0123456789".contains(c) {
+    return json_number(inout p)
+  }
+  Err("unexpected `" + c + "` at character ${p.pos}")
+}
+
+fn json_number(inout p: JsonCursor) -> Result[JsonValue, String] {
+  var digits = ""
+  if json_peek(p) == "-" {
+    digits = "-"
+    p.pos += 1
+  }
+  while p.pos < p.cs.len() {
+    let c = p.cs[p.pos]
+    if not "0123456789".contains(c) {
+      break
+    }
+    digits = digits + c
+    p.pos += 1
+  }
+  if p.pos < p.cs.len() {
+    if ".eE".contains(p.cs[p.pos]) {
+      return Err("only integer numbers are supported (character ${p.pos})")
+    }
+  }
+  match Int.parse(digits) {
+    Ok(n) => Ok(JNum(n: n))
+    Err(_) => Err("invalid number `" + digits + "`")
+  }
+}
+
+fn json_string(inout p: JsonCursor) -> Result[String, String] {
+  p.pos += 1
+  var out = ""
+  while p.pos < p.cs.len() {
+    let c = p.cs[p.pos]
+    p.pos += 1
+    if c == "\"" {
+      return Ok(out)
+    }
+    if c == "\\" {
+      if p.pos >= p.cs.len() {
+        return Err("unterminated string")
+      }
+      let e = p.cs[p.pos]
+      p.pos += 1
+      if e == "n" {
+        out = out + "\n"
+      } else if e == "t" {
+        out = out + "\t"
+      } else if e == "r" {
+        out = out + "\r"
+      } else if e == "\"" or e == "\\" or e == "/" {
+        out = out + e
+      } else {
+        return Err("unsupported escape `\\" + e + "`")
+      }
+    } else {
+      out = out + c
+    }
+  }
+  Err("unterminated string")
+}
+
+fn json_array(inout p: JsonCursor) -> Result[JsonValue, String] {
+  p.pos += 1
+  var items: List[JsonValue] = []
+  json_ws(inout p)
+  if json_peek(p) == "]" {
+    p.pos += 1
+    return Ok(JList(items: items))
+  }
+  while p.pos <= p.cs.len() {
+    let v = json_value(inout p)?
+    items.push(v)
+    json_ws(inout p)
+    let c = json_peek(p)
+    p.pos += 1
+    if c == "]" {
+      return Ok(JList(items: items))
+    }
+    if c != "," {
+      return Err("expected `,` or `]` in a list")
+    }
+  }
+  Err("unterminated list")
+}
+
+fn json_object(inout p: JsonCursor) -> Result[JsonValue, String] {
+  p.pos += 1
+  var fields: List[(String, JsonValue)] = []
+  json_ws(inout p)
+  if json_peek(p) == "}" {
+    p.pos += 1
+    return Ok(JObject(fields: fields))
+  }
+  while p.pos <= p.cs.len() {
+    json_ws(inout p)
+    if json_peek(p) != "\"" {
+      return Err("expected a string key in an object")
+    }
+    let k = json_string(inout p)?
+    json_ws(inout p)
+    if json_peek(p) != ":" {
+      return Err("expected `:` after an object key")
+    }
+    p.pos += 1
+    let v = json_value(inout p)?
+    fields.push((k, v))
+    json_ws(inout p)
+    let c = json_peek(p)
+    p.pos += 1
+    if c == "}" {
+      return Ok(JObject(fields: fields))
+    }
+    if c != "," {
+      return Err("expected `,` or `}` in an object")
+    }
+  }
+  Err("unterminated object")
+}
+
+fn json_get(j: JsonValue, key: String) -> Result[JsonValue, String] {
+  match j {
+    JObject(fields: fs) => {
+      for f in fs {
+        if f.0 == key {
+          return Ok(f.1)
+        }
+      }
+      Err("missing field `" + key + "`")
+    }
+    _ => Err("expected an object with the field `" + key + "`")
+  }
+}
+
+fn json_get_opt(j: JsonValue, key: String) -> Result[JsonValue, String] {
+  match j {
+    JObject(fields: fs) => {
+      for f in fs {
+        if f.0 == key {
+          return Ok(f.1)
+        }
+      }
+      Ok(JNull)
+    }
+    _ => Err("expected an object with the field `" + key + "`")
+  }
+}
+
+fn json_int(j: JsonValue) -> Result[Int, String] = match j {
+  JNum(n: n) => Ok(n)
+  _ => Err("expected an integer")
+}
+
+fn json_bool(j: JsonValue) -> Result[Bool, String] = match j {
+  JBool(b: b) => Ok(b)
+  _ => Err("expected true or false")
+}
+
+fn json_str(j: JsonValue) -> Result[String, String] = match j {
+  JText(s: s) => Ok(s)
+  _ => Err("expected a string")
+}
+
+fn json_is_null(j: JsonValue) -> Bool = match j {
+  JNull => true
+  _ => false
+}
+
+fn json_list_of[T](j: JsonValue, f: fn(JsonValue) -> Result[T, String]) -> Result[List[T], String] {
+  match j {
+    JList(items: xs) => {
+      var out: List[T] = []
+      for x in xs {
+        let v = f(x)?
+        out.push(v)
+      }
+      Ok(out)
+    }
+    _ => Err("expected a list")
+  }
+}
+
+fn json_option_of[T](j: JsonValue, f: fn(JsonValue) -> Result[T, String]) -> Result[Option[T], String] {
+  if json_is_null(j) {
+    return Ok(None)
+  }
+  f(j).map(fn(v) => Some(v))
+}
+
+fn json_tag(j: JsonValue) -> Result[String, String] = match j {
+  JText(s: s) => Ok(s)
+  JObject(fields: fs) => if fs.len() == 1 { Ok(fs[0].0) } else { Err("expected an object with one field naming the variant") }
+  _ => Err("expected a variant name or a one-field object")
+}
+
+fn json_body(j: JsonValue) -> JsonValue = match j {
+  JObject(fields: fs) => if fs.len() == 1 { fs[0].1 } else { JNull }
+  _ => JNull
+}

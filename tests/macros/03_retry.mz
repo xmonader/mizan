@@ -1,0 +1,30 @@
+// expect-output: Ok(7) after 3 attempts
+// expect-output: Err("bad: z") after 2 attempts
+macro fn retry(times: Expr, body: Expr) -> Expr {
+  quote {
+    {
+      var attempt = 1
+      var result = $body
+      while result.is_err() and attempt < $times {
+        attempt += 1
+        result = $body
+      }
+      result
+    }
+  }
+}
+
+fn next_input(inout i: Int, xs: List[String]) -> Result[Int, String] {
+  let s = xs[i]
+  i += 1
+  Int.parse(s).map_err(fn(_) => "bad: " + s)
+}
+
+fn main(sys: System) -> Unit {
+  var i = 0
+  let r = retry!(5, next_input(inout i, xs: ["x", "y", "7", "8"]))
+  sys.out.print_line("${r} after ${i} attempts")
+  var k = 0
+  let e = retry!(2, next_input(inout k, xs: ["q", "z"]))
+  sys.out.print_line("${e} after ${k} attempts")
+}

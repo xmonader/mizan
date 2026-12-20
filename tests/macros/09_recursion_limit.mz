@@ -1,0 +1,8 @@
+// expect-error: M1107
+macro fn forever(e: Expr) -> Expr {
+  quote { forever!($e) }
+}
+
+fn main(sys: System) -> Unit {
+  let x = forever!(1)
+}

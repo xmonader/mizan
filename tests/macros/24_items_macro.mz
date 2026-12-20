@@ -1,0 +1,26 @@
+// An item-level macro: `consts! { name: Type = value }` lines become functions.
+// expect-output: 42 salam
+macro fn consts(body: Tokens) -> Items {
+  var c = cursor(body)
+  var out: List[Code] = []
+  skip_newlines(inout c)
+  while not at_end(c) {
+    let name = take_tok(inout c)
+    if not expect_text(inout c, text: ":") { return fail("expected `:` after a constant name") }
+    let ty = take_tok(inout c)
+    if not expect_text(inout c, text: "=") { return fail("expected `=` after the type") }
+    let v = parse_expr(inout c)
+    out.push(quote { fn $name() -> $ty = $v })
+    skip_newlines(inout c)
+  }
+  on_lines(out)
+}
+
+consts! {
+  answer: Int = 6 * 7
+  greeting: String = "salam"
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${answer()} ${greeting()}")
+}

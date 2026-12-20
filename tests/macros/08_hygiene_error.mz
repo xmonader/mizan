@@ -1,0 +1,15 @@
+// A name bound inside the macro is invisible to the user's argument.
+// expect-error: M0101
+// expect-stderr: in expansion of `with_secret!`
+macro fn with_secret(e: Expr) -> Expr {
+  quote {
+    {
+      let secret = 42
+      $e
+    }
+  }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${with_secret!(secret)}")
+}

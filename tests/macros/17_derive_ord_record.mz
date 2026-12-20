@@ -1,0 +1,17 @@
+// expect-output: -1 1 0 -1
+// expect-output: true false
+@derive(Ord)
+record Version {
+  major: Int
+  minor: Int
+  stable: Bool
+  tag: String
+}
+
+fn main(sys: System) -> Unit {
+  let a = Version(major: 1, minor: 2, stable: true, tag: "a")
+  let b = Version(major: 1, minor: 3, stable: false, tag: "a")
+  let c = Version(major: 1, minor: 2, stable: false, tag: "z")
+  sys.out.print_line("${a.compare(b)} ${a.compare(c)} ${a.compare(a)} ${c.compare(a)}")
+  sys.out.print_line("${a.lt(b)} ${b.lt(a)}")
+}

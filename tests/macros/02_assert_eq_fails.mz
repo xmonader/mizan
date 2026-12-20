@@ -1,0 +1,8 @@
+// expect-panic: assertion failed
+// expect-stderr: left__1 = 3, right__1 = 4
+fn add(a: Int, b: Int) -> Int = a + b
+
+fn main(sys: System) -> Unit {
+  assert_eq!(add(1, b: 2), 4)
+  sys.out.print_line("unreachable")
+}

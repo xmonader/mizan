@@ -1,0 +1,8 @@
+// expect-error: M1102
+macro fn twice(x: Int) -> Expr {
+  quote { $x }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("hi")
+}

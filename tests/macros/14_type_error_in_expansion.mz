@@ -1,0 +1,11 @@
+// expect-error: M0300
+// expect-stderr: 14_type_error_in_expansion.mz:9:18
+// expect-stderr: in expansion of `shout!`
+macro fn shout(e: Expr) -> Expr {
+  quote { $e + "!" }
+}
+
+fn main(sys: System) -> Unit {
+  let n = shout!(41)
+  sys.out.print_line(n)
+}

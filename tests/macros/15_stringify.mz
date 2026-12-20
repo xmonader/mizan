@@ -1,0 +1,8 @@
+// expect-output: 1 + 2 * 3 = 7
+macro fn show(e: Expr) -> Expr {
+  quote { stringify($e) + " = " + ($e).to_string() }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(show!(1 + 2 * 3))
+}

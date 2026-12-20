@@ -1,0 +1,43 @@
+// A block DSL: `routes! { METHOD "path" => handler }` lines become a list of records.
+// expect-output: GET /users -> list_users
+// expect-output: POST /users -> create_user
+// expect-output: GET /users/{id} -> get_user
+// expect-output: 3 routes
+record Route {
+  method: String
+  path: String
+  handler: String
+}
+
+macro fn routes(body: Tokens) -> Expr {
+  var c = cursor(body)
+  var rows: List[Code] = []
+  skip_newlines(inout c)
+  while not at_end(c) {
+    if peek_kind(c) != "ident" {
+      return fail("expected an HTTP method such as GET, found `" + peek_text(c) + "`")
+    }
+    let m = str_lit(peek_text(c))
+    let _ = take_tok(inout c)
+    if peek_kind(c) != "str" { return fail("expected a path string after the method") }
+    let p = take_tok(inout c)
+    if not expect_text(inout c, text: "=>") { return fail("expected `=>` after the path") }
+    let h = stringify(parse_expr(inout c))
+    rows.push(quote { Route(method: $m, path: $p, handler: $h) })
+    skip_newlines(inout c)
+  }
+  let all = sep_by(rows, sep: ",")
+  quote { [$all] }
+}
+
+fn main(sys: System) -> Unit {
+  let table = routes! {
+    GET "/users" => list_users
+    POST "/users" => create_user
+    GET "/users/{id}" => get_user
+  }
+  for r in table {
+    sys.out.print_line(r.method + " " + r.path + " -> " + r.handler)
+  }
+  sys.out.print_line("${table.len()} routes")
+}

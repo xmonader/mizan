@@ -1,0 +1,17 @@
+// expect-output: true false
+// expect-output: Point(x: 1, y: 2)
+// expect-output: true
+@derive(Eq, Show, Hash)
+record Point {
+  x: Int
+  y: Int
+}
+
+fn main(sys: System) -> Unit {
+  let a = Point(x: 1, y: 2)
+  let b = Point(x: 1, y: 2)
+  let c = Point(x: 2, y: 1)
+  sys.out.print_line("${a.eq(b)} ${a.eq(c)}")
+  sys.out.print_line(a.show())
+  sys.out.print_line("${a.hash() == b.hash() and a.hash() != c.hash()}")
+}

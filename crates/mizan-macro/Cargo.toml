@@ -1,0 +1,13 @@
+[package]
+name = "mizan-macro"
+description = "Compile-time macros for the Mizan language: expansion, hygiene, derives"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mizan-syntax = { path = "../mizan-syntax" }
+mizan-check = { path = "../mizan-check" }
+mizan-eval = { path = "../mizan-eval" }
