@@ -1,10 +1,14 @@
 // expect-error: M0601
 actor A {
   var n: Int = 0
-  on get() -> Int { n }
+  on get() -> Int {
+    n
+  }
 }
 
 actor B {
   var n: Int = 0
-  on poke(a: A) -> Int { a.ask(get()).or(0) }
+  on poke(a: A) -> Int {
+    a.ask(get()).or(0)
+  }
 }

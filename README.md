@@ -29,15 +29,17 @@ module tour
 
 import std.text.{words, lowercase}
 
-type Percent = Int range 0..=100        // checked at compile time for literals
-type Even = Int where it % 2 == 0       // checked by Even.check(x), which returns a Result
-type Meters = distinct Float64          // no mixing with Float64: Meters.from(x), m.value
+type Percent = Int range 0..=100 // checked at compile time for literals
+
+type Even = Int where it % 2 == 0 // checked by Even.check(x), which returns a Result
+
+type Meters = distinct Float64 // no mixing with Float64: Meters.from(x), m.value
 
 record Account {
   id: Int
   balance: Int
   limit: Int
-  invariant balance >= -limit           // checked on construction, `with` and field writes
+  invariant balance >= -limit // checked on construction, `with` and field writes
 }
 
 enum Shape {
@@ -45,13 +47,13 @@ enum Shape {
   Rect(w: Float64, h: Float64)
 }
 
-fn area(s: Shape) -> Float64 = match s {  // exhaustive, no unreachable arms
+fn area(s: Shape) -> Float64 = match s { // exhaustive, no unreachable arms
   Circle(radius: r) => Float64.pi * r * r
   Rect(w: w, h: h) => w * h
 }
 
 pub fn clamp(x: Int, lo: Int, hi: Int) -> Int
-  requires lo <= hi                     // a failure blames the caller
+  requires lo <= hi // a failure blames the caller
   ensures lo <= result and result <= hi
 {
   if x < lo { lo } else if x > hi { hi } else { x }
@@ -60,7 +62,7 @@ pub fn clamp(x: Int, lo: Int, hi: Int) -> Int
 trait Monoid {
   fn empty() -> Self
   fn combine(self, other: Self) -> Self
-  law identity(a: Self) { Self.empty().combine(a) == a }   // property-tested by `mizan test`
+  law identity(a: Self) { Self.empty().combine(a) == a } // property-tested by `mizan test`
 }
 
 impl Monoid for Int {
@@ -72,12 +74,16 @@ fn concat_all[T: Monoid](xs: List[T]) -> T = xs.fold(T.empty(), T.combine)
 
 actor Counter {
   var n: Int = 0
-  invariant n >= 0                      // checked after every handler
-  on add(k: Int) { n += k }
-  on get() -> Int { n }
+  invariant n >= 0 // checked after every handler
+  on add(k: Int) {
+    n += k
+  }
+  on get() -> Int {
+    n
+  }
 }
 
-fn count(text: String) -> Map[String, Int] {   // no capability: pure
+fn count(text: String) -> Map[String, Int] { // no capability: pure
   var m: Map[String, Int] = Map.empty()
   for w in words(text) {
     m[lowercase(w)] = m.get(lowercase(w)).or(0) + 1
@@ -87,10 +93,8 @@ fn count(text: String) -> Map[String, Int] {   // no capability: pure
 
 pub fn main(sys: System) -> Result[Unit, AskError] {
   let p: Percent = 42
-  let c = clamp(250, lo: 0, hi: 100)            // arguments after the first are named
-  let evens = [5, 2, 8, 1]
-    |> filter(fn(x) => Even.check(x).is_ok())
-    |> sort()
+  let c = clamp(250, lo: 0, hi: 100) // arguments after the first are named
+  let evens = [5, 2, 8, 1] |> filter(fn(x) => Even.check(x).is_ok()) |> sort()
   sys.out.print_line("${p} ${c} ${evens} ${area(Circle(radius: 1.0))} ${concat_all([1, 2, 3])}")
   sys.out.print_line("${count("a b A")}")
 

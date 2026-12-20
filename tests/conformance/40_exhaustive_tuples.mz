@@ -7,5 +7,7 @@ fn f(a: Bool, b: Bool) -> String = match (a, b) {
 }
 
 fn main(sys: System) -> Unit {
-  sys.out.print_line("${f(true, b: true)} ${f(true, b: false)} ${f(false, b: true)} ${f(false, b: false)}")
+  sys.out.print_line(
+    "${f(true, b: true)} ${f(true, b: false)} ${f(false, b: true)} ${f(false, b: false)}",
+  )
 }

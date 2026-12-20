@@ -4,12 +4,14 @@
 // expect-output: Err("3 does not satisfy `it % 2 == 0` required by Even")
 // expect-output: 2.5
 type Percent = Int range 0..=100
+
 type Even = Int where it % 2 == 0
+
 type Meters = distinct Float64
 
 fn main(sys: System) -> Unit {
-  let p: Percent = 42                  // literal checked at compile time
-  let wide: Int = p + 1                // widening is free
+  let p: Percent = 42 // literal checked at compile time
+  let wide: Int = p + 1 // widening is free
   sys.out.print_line("${wide - 1}")
   sys.out.print_line("${Percent.check(55)}")
   sys.out.print_line("${Percent.check(150)}")

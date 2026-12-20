@@ -6,8 +6,7 @@ ghost fn even(n: Int) -> Bool = n % 2 == 0
 lemma sum_of_evens(a: Int, b: Int)
   requires even(a) and even(b)
   ensures even(a + b)
-{
-}
+{}
 
 fn add_evens(a: Int, b: Int) -> Int
   requires even(a) and even(b)

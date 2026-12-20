@@ -4,7 +4,9 @@ module inventory
 
 type Sku = distinct String
 
-record OutOfStock { sku: Sku }
+record OutOfStock {
+  sku: Sku
+}
 
 actor Inventory {
   var stock: Map[Sku, Int] = Map.empty()
@@ -26,7 +28,7 @@ pub fn main(sys: System) -> Result[Unit, AskError] {
   scope(deadline: 5.seconds) { s =>
     let inv = s.start(Inventory())
     let apple = Sku.from("apple")
-    inv.send(restock(sku: apple, qty: 10))                 // fire and forget
+    inv.send(restock(sku: apple, qty: 10)) // fire and forget
     let first = inv.ask(reserve(sku: apple, qty: 3))?
     let second = inv.ask(reserve(sku: apple, qty: 8))?
     sys.out.print_line("first: ${first}, second: ${second}")

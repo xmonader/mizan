@@ -21,12 +21,12 @@ enum AppError {
 }
 
 fn parse_args(args: Args) -> Result[Options, AppError] {
-  let top = args.flag("top").or("10")
-    |> Nat.parse()
+  let top = (Nat.parse(args.flag("top").or("10"))
     |> and_then(TopN.check)
-    |> map_err(fn(_) => Usage(message: "--top must be 1..1000"))?
-  let files = NonEmpty.check(args.positional().map(Path.from))
-    .map_err(fn(_) => Usage(message: "give at least one file"))?
+    |> map_err(fn(_) => Usage(message: "--top must be 1..1000")))?
+  let files = NonEmpty.check(args.positional().map(Path.from)).map_err(
+    fn(_) => Usage(message: "give at least one file"),
+  )?
   Ok(Options(top: top, files: files))
 }
 
@@ -39,19 +39,24 @@ fn count(text: String) -> Map[String, Int] {
   m
 }
 
-fn merge(a: Map[String, Int], b: Map[String, Int]) -> Map[String, Int] =
-  b.fold(a, fn(acc, k, v) => acc with { [k]: acc.get(k).or(0) + v })
+fn merge(a: Map[String, Int], b: Map[String, Int]) -> Map[String, Int] = b.fold(
+  a,
+  fn(acc, k, v) => acc with { [k]: acc.get(k).or(0) + v },
+)
 
 pub fn main(sys: System) -> Result[Unit, AppError] {
   let opts = parse_args(sys.args)?
-  let fs = sys.fs.read_only()                     // hand out only what is needed
+  let fs = sys.fs.read_only() // hand out only what is needed
 
-  let per_file = scope(deadline: none) { s =>
-    s.map(opts.files, fn(p) {
-      let text = fs.read_text(p).map_err(fn(e) => Read(path: p, cause: e))?
-      Ok(count(text))
-    })
-  }?
+  let per_file = (scope(deadline: none) { s =>
+    s.map(
+      opts.files,
+      fn(p) {
+        let text = fs.read_text(p).map_err(fn(e) => Read(path: p, cause: e))?
+        Ok(count(text))
+      },
+    )
+  })?
 
   let totals = per_file.fold(Map.empty(), merge)
   for (word, n) in totals.entries().sort_by(fn(e) => -e.1).take(opts.top) {

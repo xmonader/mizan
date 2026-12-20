@@ -1,6 +1,8 @@
 // expect-output: 25
 // expect-output: Counter(n: 3)
-record Counter { n: Int }
+record Counter {
+  n: Int
+}
 
 impl Counter {
   fn zero() -> Counter = Counter(n: 0)

@@ -6,6 +6,10 @@
 // expect-output-contains: 1 passed, 1 failed, 0 skipped
 fn add(a: Int, b: Int) -> Int = a + b
 
-test "adds" { assert add(1, b: 2) == 3 }
+test "adds" {
+  assert add(1, b: 2) == 3
+}
 
-test "breaks" { assert add(2, b: 2) == 5 }
+test "breaks" {
+  assert add(2, b: 2) == 5
+}

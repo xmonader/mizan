@@ -4,7 +4,9 @@ import shop.model.{Item, Order}
 import shop.store.{Store}
 
 pub fn main(sys: System) -> Result[Unit, IoError] {
-  var s = Store(items: [Item(name: "apple", price: 150, qty: 5), Item(name: "pear", price: 100, qty: 2)])
+  var s = Store(
+    items: [Item(name: "apple", price: 150, qty: 5), Item(name: "pear", price: 100, qty: 2)],
+  )
   match s.apply(Restock(name: "apple", qty: 2)) {
     Ok(next) => { s = next }
     Err(e) => sys.out.print_line("rejected: ${e}")?

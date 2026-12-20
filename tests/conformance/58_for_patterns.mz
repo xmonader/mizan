@@ -10,6 +10,8 @@ fn main(sys: System) -> Unit {
   }
   sys.out.print_line(parts.join(" "))
   var s = ""
-  for i in 0..<3 { s = s + "${i} " }
+  for i in 0..<3 {
+    s = s + "${i} "
+  }
   sys.out.print_line(s.trim())
 }

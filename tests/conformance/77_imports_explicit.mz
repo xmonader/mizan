@@ -1,4 +1,4 @@
 // expect-error: M0103
 import billing.tax.{rate_for}
 
-fn main() -> Unit { }
+fn main() -> Unit {}

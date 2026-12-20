@@ -6,4 +6,6 @@ fn log(out: Out, msg: String) -> Bool {
 
 fn f(out: Out, x: Int) -> Int
   requires log(out, msg: "checking")
-{ x }
+{
+  x
+}

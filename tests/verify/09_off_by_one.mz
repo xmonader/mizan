@@ -1,5 +1,5 @@
 // expect-fail: M0903
-// expect-counterexample: i = 
+// expect-counterexample: i =
 module offbyone @proved
 
 fn last_sum(xs: List[Int]) -> Int

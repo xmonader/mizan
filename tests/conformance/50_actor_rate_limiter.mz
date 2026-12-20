@@ -6,9 +6,16 @@ actor RateLimiter {
   invariant 0 <= tokens and tokens <= 2
 
   on take() -> Bool {
-    if tokens > 0 { tokens -= 1; true } else { false }
+    if tokens > 0 {
+      tokens -= 1
+      true
+    } else {
+      false
+    }
   }
-  on refill() { tokens = 2 }
+  on refill() {
+    tokens = 2
+  }
 }
 
 fn main(sys: System) -> Result[Unit, AskError] {

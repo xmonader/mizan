@@ -12,11 +12,9 @@ fn swap(inout a: Int, inout b: Int)
 
 fn sort2(inout x: Int, inout y: Int)
   ensures x <= y
-  ensures (x == old(x) and y == old(y)) or (x == old(y) and y == old(x))
+  ensures x == old(x) and y == old(y) or x == old(y) and y == old(x)
 {
-  if x > y {
-    swap(inout x, b: inout y)
-  }
+  if x > y { swap(inout x, b: inout y) }
 }
 
 fn main(sys: System) -> Unit {

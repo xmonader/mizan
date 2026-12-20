@@ -4,7 +4,9 @@
 module bank @proved
 
 type Cents = Int range 0..=1_000_000_000_000
+
 type Amount = Int range 1..=1_000_000_000
+
 type Overdraft = Int range 0..=10_000_000
 
 record Account {
@@ -34,9 +36,7 @@ fn deposit(a: Account, amount: Amount) -> Result[Account, Refusal]
     Err(r) => a.balance + amount > 1_000_000_000_000
   }
 {
-  if a.balance + amount > 1_000_000_000_000 {
-    return Err(WouldExceedCap)
-  }
+  if a.balance + amount > 1_000_000_000_000 { return Err(WouldExceedCap) }
   Ok(a with { balance: a.balance + amount })
 }
 
@@ -46,9 +46,7 @@ fn withdraw(a: Account, amount: Amount) -> Result[Account, Refusal]
     Err(r) => amount > available(a)
   }
 {
-  if amount > available(a) {
-    return Err(Insufficient(available: available(a)))
-  }
+  if amount > available(a) { return Err(Insufficient(available: available(a))) }
   Ok(a with { balance: a.balance - amount })
 }
 
@@ -58,9 +56,7 @@ fn transfer(inout from: Account, inout to: Account, amount: Amount) -> Bool
   ensures result == (from.balance == old(from.balance) - amount)
   ensures not result == (from.balance == old(from.balance))
 {
-  if amount > available(from) or to.balance + amount > 1_000_000_000_000 {
-    return false
-  }
+  if amount > available(from) or to.balance + amount > 1_000_000_000_000 { return false }
   from = from with { balance: from.balance - amount }
   to = to with { balance: to.balance + amount }
   true
@@ -96,9 +92,7 @@ fn find(ledger: List[Account], id: Int) -> Option[Int]
     invariant forall j in 0..<i { ledger[j].id != id }
     decreases ledger.len() - i
   {
-    if ledger[i].id == id {
-      return Some(i)
-    }
+    if ledger[i].id == id { return Some(i) }
     i += 1
   }
   None

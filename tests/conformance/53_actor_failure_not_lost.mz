@@ -1,7 +1,9 @@
 // expect-panic: actor `Boom` failed: division by zero
 actor Boom {
   var n: Int = 0
-  on hit() { n = 1 / n }
+  on hit() {
+    n = 1 / n
+  }
 }
 
 fn main() -> Unit {

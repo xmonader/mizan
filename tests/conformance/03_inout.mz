@@ -1,6 +1,10 @@
 // Syntax tour `normalize`; callers mark inout arguments explicitly.
 // expect-output: Vec3(x: 0.6, y: 0.8, z: 0.0)
-record Vec3 { x: Float64, y: Float64, z: Float64 }
+record Vec3 {
+  x: Float64
+  y: Float64
+  z: Float64
+}
 
 impl Vec3 {
   fn length(self) -> Float64 = (self.x * self.x + self.y * self.y + self.z * self.z).sqrt()

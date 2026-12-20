@@ -1,5 +1,5 @@
 // expect-fail: M0907
-// expect-counterexample: amount = 
+// expect-counterexample: amount =
 module bank @proved
 
 record Account {

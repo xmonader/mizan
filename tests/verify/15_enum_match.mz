@@ -12,7 +12,7 @@ enum Shape {
 fn area2(s: Shape) -> Int
   ensures 0 <= result and result <= 2_000_000
 = match s {
-    Square(side: s) => 2 * s * s
-    Rect(w: w, h: h) => 2 * w * h
-    Tri(base: b, height: h) => b * h
-  }
+  Square(side: s) => 2 * s * s
+  Rect(w: w, h: h) => 2 * w * h
+  Tri(base: b, height: h) => b * h
+}

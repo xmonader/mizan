@@ -8,8 +8,7 @@ ghost fn ordered(a: Int, b: Int) -> Bool = a <= b
 lemma ordered_trans(a: Int, b: Int, c: Int)
   requires ordered(a, b: b) and ordered(b, b: c)
   ensures ordered(a, b: c)
-{
-}
+{}
 
 fn order(inout x: Int, inout y: Int)
   ensures ordered(x, b: y)

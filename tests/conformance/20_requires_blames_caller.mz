@@ -1,9 +1,11 @@
 // expect-panic: precondition failed: `lo <= hi`
 // expect-stderr: where lo = 10, hi = 1
-// expect-stderr: 20_requires_blames_caller.mz:9:11
+// expect-stderr: 20_requires_blames_caller.mz:11:11
 fn clamp(x: Int, lo: Int, hi: Int) -> Int
   requires lo <= hi
-{ if x < lo { lo } else if x > hi { hi } else { x } }
+{
+  if x < lo { lo } else if x > hi { hi } else { x }
+}
 
 fn main() -> Unit {
   let _ = clamp(5, lo: 10, hi: 1)

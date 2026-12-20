@@ -3,8 +3,13 @@
 actor Acct {
   var balance: Int = 10
   invariant balance >= 0
-  on withdraw(n: Int) -> Int { balance -= n; balance }
-  on peek() -> Int { balance }
+  on withdraw(n: Int) -> Int {
+    balance -= n
+    balance
+  }
+  on peek() -> Int {
+    balance
+  }
 }
 
 fn main(sys: System) -> Unit {

@@ -1,2 +1,4 @@
 // expect-error: M0602
-fn f() -> Int = scope() { s => 1 }
+fn f() -> Int = scope() { s =>
+  1
+}

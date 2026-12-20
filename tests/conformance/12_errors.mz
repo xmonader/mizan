@@ -7,7 +7,9 @@ enum ConfigError {
   Invalid(line: Int, reason: String)
 }
 
-record Config { workers: Int }
+record Config {
+  workers: Int
+}
 
 fn parse_config(text: String) -> Result[Config, ConfigError] {
   let n = Int.parse(text.trim()).map_err(fn(e) => Invalid(line: 1, reason: e))?

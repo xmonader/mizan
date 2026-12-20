@@ -9,6 +9,8 @@ fn main(sys: System) -> Unit {
     a.join() + b.join()
   }
   sys.out.print_line("${total}")
-  let ys = scope(deadline: none) { s => s.map([1, 2, 3], double) }
+  let ys = scope(deadline: none) { s =>
+    s.map([1, 2, 3], double)
+  }
   sys.out.print_line("${ys}")
 }

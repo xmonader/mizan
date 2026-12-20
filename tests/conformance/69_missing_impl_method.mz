@@ -1,6 +1,10 @@
 // expect-error: M0701
-trait Show { fn show(self) -> String }
+trait Show {
+  fn show(self) -> String
+}
 
-record P { x: Int }
+record P {
+  x: Int
+}
 
-impl Show for P { }
+impl Show for P {}

@@ -6,4 +6,6 @@ fn bad_abs(x: Int) -> Int
   x
 }
 
-fn main() -> Unit { let _ = bad_abs(-4) }
+fn main() -> Unit {
+  let _ = bad_abs(-4)
+}

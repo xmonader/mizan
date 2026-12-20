@@ -1,5 +1,7 @@
 // expect-error: M0603
 fn f() -> Int {
-  let t = scope(deadline: none) { s => s.spawn(fn() => 1) }
+  let t = scope(deadline: none) { s =>
+    s.spawn(fn() => 1)
+  }
   t.join()
 }

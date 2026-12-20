@@ -1,5 +1,5 @@
 // expect-fail: M0911
-// expect-counterexample: x = 
+// expect-counterexample: x =
 module asserts @proved
 
 fn twice(x: Int) -> Int

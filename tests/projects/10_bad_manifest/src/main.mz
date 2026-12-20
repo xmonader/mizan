@@ -1,4 +1,3 @@
 module main
 
-fn main() -> Unit {
-}
+fn main() -> Unit {}

@@ -3,7 +3,10 @@
 // expect-output: 12.0
 // expect-output: 3.14
 // expect-output: 2.0
-record Point { x: Float64, y: Float64 }
+record Point {
+  x: Float64
+  y: Float64
+}
 
 type Polygon3 = List[Point] where it.len() >= 3
 

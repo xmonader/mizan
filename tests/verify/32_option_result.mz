@@ -23,12 +23,8 @@ fn checked_len(xs: List[Int], max: Int) -> Result[Int, Failure]
     }
   }
 {
-  if xs.len() == 0 {
-    return Err(Empty)
-  }
-  if xs.len() > max {
-    return Err(TooBig(len: xs.len()))
-  }
+  if xs.len() == 0 { return Err(Empty) }
+  if xs.len() > max { return Err(TooBig(len: xs.len())) }
   Ok(xs.len())
 }
 
@@ -38,6 +34,6 @@ fn or_zero(o: Option[Int]) -> Int
     None => result == 0
   }
 = match o {
-    Some(v) => v
-    None => 0
-  }
+  Some(v) => v
+  None => 0
+}

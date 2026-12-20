@@ -8,7 +8,7 @@ record Point {
 
 fn main(sys: System) -> Unit {
   let p = Point(x: 1.0, y: 2.0)
-  let q = p with { y: 5.0 }             // copy with one field changed
+  let q = p with { y: 5.0 } // copy with one field changed
   sys.out.print_line("${p}")
   sys.out.print_line("${q}")
   sys.out.print_line("${p == Point(y: 2.0, x: 1.0)}")

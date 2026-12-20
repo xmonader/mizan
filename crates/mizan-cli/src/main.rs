@@ -10,6 +10,7 @@ const USAGE: &str = "usage:
   mizan test <file.mz|project> [--format json]    run `test` blocks and property-check trait laws
   mizan prove <file.mz|project> [--rlimit N] [--no-cache] [--format json]
                                           prove @total/@proved code with an SMT solver (Z3 or cvc5)
+  mizan fmt <file.mz|dir> [--check]       format in the canonical style; --check lists unformatted files
   mizan new <name>                        create a project: <name>/mizan.toml and <name>/src/main.mz
 
 A project is a directory with `mizan.toml` and `src/`; its entry point is `src/main.mz` (`module main`).
@@ -29,6 +30,9 @@ fn main() -> ExitCode {
 
 fn real_main() -> u8 {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(|a| a == "fmt").unwrap_or(false) {
+        return fmt(&args[1..]);
+    }
     if args.len() == 2 && args[0] == "new" {
         return new_project(&args[1]);
     }
@@ -265,4 +269,87 @@ fn new_project(name: &str) -> u8 {
             1
         }
     }
+}
+
+fn mz_files(p: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    if p.is_file() {
+        out.push(p.to_path_buf());
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(p) else { return };
+    let mut entries: Vec<std::path::PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    entries.sort();
+    for e in entries {
+        let name = e.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if e.is_dir() {
+            if !name.starts_with('.') && name != "target" {
+                mz_files(&e, out);
+            }
+        } else if name.ends_with(".mz") {
+            out.push(e);
+        }
+    }
+}
+
+fn fmt(args: &[String]) -> u8 {
+    let check = args.iter().any(|a| a == "--check");
+    let paths: Vec<&String> = args.iter().filter(|a| *a != "--check").collect();
+    if paths.is_empty() || paths.iter().any(|p| p.starts_with("--")) {
+        eprintln!("{USAGE}");
+        return 1;
+    }
+    let mut files = Vec::new();
+    for p in &paths {
+        let path = std::path::Path::new(p.as_str());
+        if !path.exists() {
+            eprintln!("error: `{p}` does not exist");
+            return 1;
+        }
+        mz_files(path, &mut files);
+    }
+    let (mut bad, mut changed, mut failed) = (Vec::new(), 0, false);
+    for f in &files {
+        let name = f.display().to_string();
+        let src = match std::fs::read_to_string(f) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: cannot read {name}: {e}");
+                failed = true;
+                continue;
+            }
+        };
+        match mizan_syntax::fmt::format(&src) {
+            Ok(out) if out == src => {}
+            Ok(out) => {
+                if check {
+                    bad.push(name);
+                } else if let Err(e) = std::fs::write(f, out) {
+                    eprintln!("error: cannot write {name}: {e}");
+                    failed = true;
+                } else {
+                    changed += 1;
+                }
+            }
+            Err(diags) => {
+                let mut sm = SourceMap::default();
+                sm.add(&name, &src);
+                for d in diags {
+                    eprint!("{}", d.render(&sm));
+                }
+                eprintln!("error: {name} does not parse; not formatted");
+                failed = true;
+            }
+        }
+    }
+    if check {
+        for b in &bad {
+            println!("{b}");
+        }
+        if !bad.is_empty() {
+            eprintln!("{} of {} file(s) are not formatted", bad.len(), files.len());
+        }
+        return u8::from(failed || !bad.is_empty());
+    }
+    println!("{changed} of {} file(s) reformatted", files.len());
+    u8::from(failed)
 }

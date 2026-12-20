@@ -1,5 +1,5 @@
 // expect-fail: M0906
-// expect-counterexample: x = 
+// expect-counterexample: x =
 module posts @proved
 
 fn bump(x: Int) -> Int

@@ -1,3 +1,5 @@
 // expect-exit: 1
 // expect-stderr: error: main returned Err("boom")
-fn main() -> Result[Unit, String] { Err("boom") }
+fn main() -> Result[Unit, String] {
+  Err("boom")
+}
