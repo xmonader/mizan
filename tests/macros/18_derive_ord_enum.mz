@@ -1,0 +1,20 @@
+// expect-output: -1 -1 1 0 1
+// expect-output: 0 2
+@derive(Ord, Eq)
+enum Priority {
+  Low
+  Medium(level: Int)
+  High(level: Int, urgent: Bool)
+}
+
+fn main(sys: System) -> Unit {
+  let lo = Low
+  let m1 = Medium(level: 1)
+  let m2 = Medium(level: 2)
+  let h1 = High(level: 1, urgent: true)
+  let h2 = High(level: 1, urgent: false)
+  sys.out.print_line(
+    "${lo.compare(m1)} ${m1.compare(m2)} ${h1.compare(h2)} ${m2.compare(m2)} ${h2.compare(m2)}",
+  )
+  sys.out.print_line("${lo.variant_index()} ${h1.variant_index()}")
+}

@@ -1,0 +1,16 @@
+// The macro-local `l` and the user's `l` stay distinct inside and after the expansion.
+// expect-output: 30 10
+macro fn double_plus(e: Expr) -> Expr {
+  quote {
+    {
+      let l = $e * 2
+      l + $e
+    }
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let l = 10
+  let r = double_plus!(l)
+  sys.out.print_line("${r} ${l}")
+}

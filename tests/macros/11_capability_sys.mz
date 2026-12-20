@@ -1,0 +1,9 @@
+// expect-error: M1103
+macro fn logged(e: Expr) -> Expr {
+  sys.out.print_line("expanding")
+  e
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${logged!(1)}")
+}

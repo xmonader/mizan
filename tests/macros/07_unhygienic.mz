@@ -1,0 +1,18 @@
+// `unhygienic` opts a name out of renaming: an anaphoric `it`.
+// expect-output: 10 0
+macro fn if_some(opt: Expr, then: Expr) -> Expr {
+  let it = unhygienic(ident("it"))
+  quote {
+    match $opt {
+      Some($it) => $then
+      None => 0
+    }
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let none: Option[Int] = None
+  let a = if_some!(Some(5), it * 2)
+  let b = if_some!(none, it * 2)
+  sys.out.print_line("${a} ${b}")
+}

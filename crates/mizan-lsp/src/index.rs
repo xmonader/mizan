@@ -297,6 +297,7 @@ impl Builder<'_> {
         let text: &str = &self.sm.file(self.ix.mod_files[mi]).text;
         for it in &m.items {
             match &it.kind {
+                ItemKind::Macro(_) | ItemKind::MacroItems(_) | ItemKind::Attr { .. } => {}
                 ItemKind::Fn(f) => {
                     let i = self.add(&f.name, Kind::Fn, Loc::of(f.name_span), it.span, fn_sig(text, f), None, None, mi);
                     self.top(mi, &f.name, i);
@@ -566,7 +567,7 @@ impl Walker<'_> {
     fn expr(&mut self, e: &Expr) {
         self.ix.exprs.push((Loc::of(e.span), e.id));
         match &e.kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Continue => {}
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Continue | ExprKind::MacroCall(_) | ExprKind::Quote(_) => {}
             ExprKind::Ident(n) => {
                 if let Some(s) = self.lookup(n) {
                     let l = find_word(self.text, e.span, n);
@@ -800,6 +801,7 @@ impl Walker<'_> {
     fn module(&mut self, m: &Module) {
         for it in &m.items {
             match &it.kind {
+                ItemKind::Macro(_) | ItemKind::MacroItems(_) | ItemKind::Attr { .. } => {}
                 ItemKind::Fn(f) => self.func(f),
                 ItemKind::Record(r) => {
                     r.fields.iter().for_each(|f| self.ty(&f.ty));

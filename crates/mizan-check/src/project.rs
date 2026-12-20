@@ -195,7 +195,10 @@ impl Loader<'_> {
             return;
         };
         let fid = self.sm.add(&full.display().to_string(), &text);
-        let (m, d) = mizan_syntax::parse_file(fid, &text, &mut self.next_id);
+        let (mut m, mut d) = mizan_syntax::parse_file(fid, &text, &mut self.next_id);
+        if d.is_empty() {
+            d = crate::expand(fid, &text, &mut m, &mut self.next_id);
+        }
         self.diags.extend(d);
         match &m.name {
             None => {
@@ -243,7 +246,7 @@ fn item_name(it: &Item) -> Option<&str> {
         ItemKind::Alias(a) => &a.name,
         ItemKind::Trait(t) => &t.name,
         ItemKind::Actor(a) => &a.name,
-        ItemKind::Impl(_) | ItemKind::Test(_) => return None,
+        ItemKind::Impl(_) | ItemKind::Test(_) | ItemKind::Macro(_) | ItemKind::MacroItems(_) | ItemKind::Attr { .. } => return None,
     })
 }
 
@@ -257,6 +260,7 @@ pub fn load(sm: &mut SourceMap, dir: &Path) -> (Project, Vec<Diagnostic>) {
 /// when it is there, as an editor does for unsaved buffers.
 pub fn load_with(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, String>) -> (Project, Vec<Diagnostic>) {
     let mut next_id = 0;
+    crate::clear_expansions();
     let p = sm.add("<prelude>", PRELUDE);
     let (pm, mut diags) = mizan_syntax::parse_file(p, PRELUDE, &mut next_id);
     let mut project = Project { manifest: Manifest::default(), modules: vec![pm], names: vec!["prelude".into()] };
@@ -527,6 +531,7 @@ pub fn visibility(p: &Project, out: &CheckOutput) -> Vec<Diagnostic> {
         }
         for it in &m.items {
             match &it.kind {
+                ItemKind::Macro(_) | ItemKind::MacroItems(_) | ItemKind::Attr { .. } => {}
                 ItemKind::Fn(f) => v.func(f),
                 ItemKind::Record(r) => {
                     r.fields.iter().for_each(|f| v.ty(&f.ty));

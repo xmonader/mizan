@@ -1,0 +1,15 @@
+// The macro's own `tmp` does not capture the user's `tmp` passed in.
+// expect-output: 101
+macro fn plus_hundred(x: Expr) -> Expr {
+  quote {
+    {
+      let tmp = 100
+      tmp + $x
+    }
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let tmp = 1
+  sys.out.print_line("${plus_hundred!(tmp)}")
+}

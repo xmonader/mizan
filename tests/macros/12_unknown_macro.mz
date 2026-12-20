@@ -1,0 +1,4 @@
+// expect-error: M1101
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${nope!(1)}")
+}

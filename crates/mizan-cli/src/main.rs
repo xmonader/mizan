@@ -9,6 +9,7 @@ mod build;
 const USAGE: &str = "usage:
   mizan run <file.mz|project> [program args...]   check, then run `main`
   mizan check <file.mz|project> [--format json]   type-check only
+  mizan expand <file.mz|project>                  print the program after macro expansion
   mizan test <file.mz|project> [--format json]    run `test` blocks and property-check trait laws
   mizan lsp                               run the language server (LSP over stdin/stdout)
   mizan prove <file.mz|project> [--rlimit N] [--no-cache] [--format json]
@@ -34,7 +35,11 @@ fn main() -> ExitCode {
 }
 
 fn real_main() -> u8 {
+    mizan_macro::install();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 2 && args[0] == "expand" {
+        return expand(&args[1]);
+    }
     if args.first().map(|a| a == "fmt").unwrap_or(false) {
         return fmt(&args[1..]);
     }
@@ -363,4 +368,38 @@ fn fmt(args: &[String]) -> u8 {
     }
     println!("{changed} of {} file(s) reformatted", files.len());
     u8::from(failed)
+}
+
+/// `mizan expand <file|dir>`: print the program after macro expansion, formatted.
+fn expand(path: &str) -> u8 {
+    let mut sm = SourceMap::default();
+    let p = std::path::Path::new(path);
+    let (mods, diags) = if p.is_dir() {
+        let (proj, d) = mizan_check::project::load(&mut sm, p);
+        (proj.modules, d)
+    } else {
+        let src = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: cannot read {path}: {e}");
+                return 1;
+            }
+        };
+        mizan_check::parse_program(&mut sm, path, &src)
+    };
+    if !diags.is_empty() {
+        for d in &diags {
+            eprint!("{}", d.render(&sm));
+        }
+        eprintln!("{} error(s)", diags.len());
+        return 1;
+    }
+    let many = mods.len() > 2;
+    for m in mods.iter().skip(1) {
+        if many {
+            println!("// ---- {}", m.name.as_ref().map(|n| n.join(".")).unwrap_or_default());
+        }
+        print!("{}", mizan_syntax::fmt::format_module(m));
+    }
+    0
 }

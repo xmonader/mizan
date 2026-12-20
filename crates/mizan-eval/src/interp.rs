@@ -316,6 +316,7 @@ impl<'a> Interp<'a> {
                         }
                     }
                     ItemKind::Test(t) => it.tests.push(t),
+                    ItemKind::Macro(_) | ItemKind::MacroItems(_) | ItemKind::Attr { .. } => {}
                     ItemKind::Impl(im) => {
                         let key = match &im.target.kind {
                             TypeKind::Named(n, _) => match n.as_str() {
@@ -1023,6 +1024,7 @@ impl<'a> Interp<'a> {
             ExprKind::Scope { deadline, param, body } => self.scope(deadline.as_deref(), &param.0, body, e.span),
             ExprKind::Channel { capacity, .. } => self.make_channel(capacity, e.span),
             ExprKind::Select { arms } => self.select(e, arms),
+            ExprKind::MacroCall(_) | ExprKind::Quote(_) => self.panic(e.span, "macro use was not expanded"),
             ExprKind::Quant { forall, var, iter, body } => {
                 let it = self.eval(iter)?;
                 let items: Vec<Value<'a>> = match &it {
@@ -1358,6 +1360,18 @@ impl<'a> Interp<'a> {
             (Value::Str(s), "len") => Value::Int(s.chars().count() as i64),
             (Value::Str(s), "is_empty") => Value::Bool(s.is_empty()),
             (Value::Str(s), "split") => strs(s.split(&*str_of(&a0)).collect()),
+            (Value::Str(s), "chars") => {
+                let cs: Vec<String> = s.chars().map(String::from).collect();
+                strs(cs.iter().map(|c| c.as_str()).collect())
+            }
+            (Value::Str(s), "hash") => {
+                // FNV-1a, 64 bit: deterministic across runs and platforms.
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                for b in s.bytes() {
+                    h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+                }
+                Value::Int(h as i64)
+            }
             (Value::Str(s), "words") => strs(s.split_whitespace().collect()),
             (Value::Str(s), "lines") => strs(s.lines().collect()),
             (Value::Str(s), "lowercase") => string(s.to_lowercase()),

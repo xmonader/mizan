@@ -1,0 +1,14 @@
+// expect-output: "Dot" {"Circle":{"r":2}} {"Rect":{"w":3,"h":4}}
+// expect-output: true true true
+@derive(Json, Show)
+enum Shape {
+  Dot
+  Circle(r: Int)
+  Rect(w: Int, h: Int)
+}
+
+fn main(sys: System) -> Unit {
+  let xs = [Dot, Circle(r: 2), Rect(w: 3, h: 4)]
+  sys.out.print_line(xs.map(fn(x) => x.to_json()).join(" "))
+  sys.out.print_line(xs.map(fn(x) => "${Shape.from_json(x.to_json()) == Ok(x)}").join(" "))
+}

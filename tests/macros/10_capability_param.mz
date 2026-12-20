@@ -1,0 +1,8 @@
+// expect-error: M1103
+macro fn noisy(out: Out) -> Expr {
+  quote { 1 }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("hi")
+}

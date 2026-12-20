@@ -18,3 +18,4 @@ mizan-eval = { path = "../mizan-eval" }
 mizan-verify = { path = "../mizan-verify" }
 mizan-lsp = { path = "../mizan-lsp" }
 mizan-codegen-c = { path = "../mizan-codegen-c" }
+mizan-macro = { path = "../mizan-macro" }

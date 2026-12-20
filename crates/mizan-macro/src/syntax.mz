@@ -1,0 +1,489 @@
+// std.syntax: the values macros work with, and the built-in macros.
+// A macro parameter of kind Expr, Type, Pattern, Block or Tokens is a `Code`; one of kind
+// Record, Enum or Item is a `Decl`. A macro returns `Code`.
+
+record Tok {
+  kind: String
+  text: String
+  id: Int
+  quoted: Bool
+}
+
+record Code {
+  toks: List[Tok]
+}
+
+record TypeRef {
+  name: String
+  args: List[TypeRef]
+}
+
+record FieldInfo {
+  name: String
+  ty: Code
+  tref: TypeRef
+}
+
+record VariantInfo {
+  name: String
+  fields: List[FieldInfo]
+}
+
+record Decl {
+  kind: String
+  name: String
+  generic: Bool
+  fields: List[FieldInfo]
+  variants: List[VariantInfo]
+  code: Code
+}
+
+record Cursor {
+  toks: List[Tok]
+  pos: Int
+}
+
+fn __t(kind: String, text: String, id: Int) -> Tok = Tok(kind: kind, text: text, id: id, quoted: true)
+
+fn __concat(parts: List[Code]) -> Code {
+  var out: List[Tok] = []
+  for p in parts {
+    for t in p.toks {
+      out.push(t)
+    }
+  }
+  Code(toks: out)
+}
+
+fn __one(kind: String, text: String) -> Code = Code(toks: [__t(kind, text: text, id: -1)])
+
+fn __strfy(c: Code) -> Code = __concat([__one("strfy<", text: ""), c, __one("strfy>", text: "")])
+
+fn stringify(c: Code) -> Code = __strfy(c)
+
+fn ident(name: String) -> Code = __one("ident", text: name)
+
+fn str_lit(s: String) -> Code = __one("str", text: s)
+
+fn int_lit(n: Int) -> Code = __one("int", text: "${n}")
+
+fn punct(p: String) -> Code = __one("punct", text: p)
+
+fn newline() -> Code = __one("nl", text: "")
+
+fn empty_code() -> Code = Code(toks: [])
+
+fn fail(message: String) -> Code = __one("error", text: message)
+
+fn require_runtime(name: String) -> Code = __one("runtime", text: name)
+
+fn unhygienic(c: Code) -> Code = Code(toks: c.toks.map(fn(t) => t with { quoted: false }))
+
+fn seq(parts: List[Code]) -> Code = __concat(parts)
+
+fn sep_by(parts: List[Code], sep: String) -> Code {
+  var out: List[Code] = []
+  var first = true
+  for p in parts {
+    if not first {
+      out.push(punct(sep))
+    }
+    out.push(p)
+    first = false
+  }
+  __concat(out)
+}
+
+fn on_lines(parts: List[Code]) -> Code {
+  var out: List[Code] = []
+  for p in parts {
+    out.push(p)
+    out.push(newline())
+  }
+  __concat(out)
+}
+
+fn text_of(c: Code) -> String = c.toks.map(fn(t) => t.text).join(" ")
+
+fn code_len(c: Code) -> Int = c.toks.len()
+
+fn cursor(c: Code) -> Cursor = Cursor(toks: c.toks, pos: 0)
+
+fn at_end(c: Cursor) -> Bool = c.pos >= c.toks.len()
+
+fn peek_text(c: Cursor) -> String = match c.toks.get(c.pos) {
+  Some(t) => t.text
+  None => ""
+}
+
+fn peek_kind(c: Cursor) -> String = match c.toks.get(c.pos) {
+  Some(t) => t.kind
+  None => "eof"
+}
+
+fn take_tok(inout c: Cursor) -> Code {
+  let r = match c.toks.get(c.pos) {
+    Some(t) => Code(toks: [t])
+    None => Code(toks: [])
+  }
+  c.pos += 1
+  r
+}
+
+fn skip_newlines(inout c: Cursor) {
+  while c.pos < c.toks.len() {
+    if c.toks[c.pos].kind != "nl" {
+      break
+    }
+    c.pos += 1
+  }
+}
+
+fn expect_text(inout c: Cursor, text: String) -> Bool {
+  if peek_text(c) == text {
+    c.pos += 1
+    return true
+  }
+  false
+}
+
+// The tokens of one expression: up to a top-level `,`, `=>`, end of line or closing bracket.
+fn parse_expr(inout c: Cursor) -> Code {
+  var out: List[Tok] = []
+  var depth = 0
+  while c.pos < c.toks.len() {
+    let t = c.toks[c.pos]
+    let p = t.kind == "punct"
+    if depth == 0 and (t.kind == "nl" or (p and (t.text == "," or t.text == "=>"))) {
+      break
+    }
+    if p and (t.text == "(" or t.text == "[" or t.text == "{") {
+      depth += 1
+    }
+    if p and (t.text == ")" or t.text == "]" or t.text == "}") {
+      if depth == 0 {
+        break
+      }
+      depth -= 1
+    }
+    out.push(t)
+    c.pos += 1
+  }
+  Code(toks: out)
+}
+
+// ----- built-in macros -----
+
+macro fn assert_eq(left: Expr, right: Expr) -> Expr {
+  quote {
+    {
+      let left = $left
+      let right = $right
+      assert left == right
+    }
+  }
+}
+
+macro fn assert_ne(left: Expr, right: Expr) -> Expr {
+  quote {
+    {
+      let left = $left
+      let right = $right
+      assert left != right
+    }
+  }
+}
+
+macro fn derive(d: Item, traits: Tokens) -> Items {
+  if d.kind != "record" and d.kind != "enum" {
+    return fail("`@derive` applies to records and enums")
+  }
+  if d.generic {
+    return fail("`@derive` does not support generic types yet")
+  }
+  var out: List[Code] = []
+  for t in traits.toks {
+    if t.kind == "ident" {
+      if t.text == "Eq" {
+        out.push(__derive_eq(d))
+      } else if t.text == "Show" {
+        out.push(__derive_show(d))
+      } else if t.text == "Hash" {
+        out.push(__derive_hash(d))
+      } else if t.text == "Ord" {
+        out.push(__derive_ord(d))
+      } else if t.text == "Json" {
+        out.push(__derive_json(d))
+      } else {
+        return fail("cannot derive `" + t.text + "`; derivable: Eq, Show, Hash, Ord, Json")
+      }
+    }
+  }
+  on_lines(out)
+}
+
+fn __derive_eq(d: Decl) -> Code {
+  let t = ident(d.name)
+  quote {
+    impl $t {
+      fn eq(self, other: $t) -> Bool = self == other
+      fn ne(self, other: $t) -> Bool = self != other
+    }
+  }
+}
+
+fn __derive_show(d: Decl) -> Code {
+  let t = ident(d.name)
+  quote {
+    impl $t {
+      fn show(self) -> String = "${self}"
+    }
+  }
+}
+
+fn __derive_hash(d: Decl) -> Code {
+  let t = ident(d.name)
+  quote {
+    impl $t {
+      fn hash(self) -> Int = "${self}".hash()
+    }
+  }
+}
+
+fn __cmp_one(x: Code, y: Code, t: TypeRef, rest: Code) -> Code {
+  if t.name == "Int" or t.name == "Float64" or t.name == "String" {
+    return quote { if $x < $y { -1 } else if $x > $y { 1 } else { $rest } }
+  }
+  if t.name == "Bool" {
+    return quote { if $x == $y { $rest } else if $x { 1 } else { -1 } }
+  }
+  quote { { let c = $x.compare($y); if c != 0 { c } else { $rest } } }
+}
+
+fn __derive_ord(d: Decl) -> Code {
+  let t = ident(d.name)
+  if d.kind == "record" {
+    var body = int_lit(0)
+    for f in d.fields.reverse() {
+      let n = unhygienic(ident(f.name))
+      body = __cmp_one(quote { self.$n }, y: quote { other.$n }, t: f.tref, rest: body)
+    }
+    return quote {
+      impl $t {
+        fn compare(self, other: $t) -> Int = $body
+        fn lt(self, other: $t) -> Bool = self.compare(other) < 0
+      }
+    }
+  }
+  var idx: List[Code] = []
+  var pairs: List[Code] = []
+  var i = 0
+  for v in d.variants {
+    let vn = ident(v.name)
+    let k = int_lit(i)
+    if v.fields.len() == 0 {
+      idx.push(quote { $vn => $k })
+    } else {
+      idx.push(quote { $vn(..) => $k })
+      var body = int_lit(0)
+      for f in v.fields.reverse() {
+        body = __cmp_one(ident("a_" + f.name), y: ident("b_" + f.name), t: f.tref, rest: body)
+      }
+      var pa: List[Code] = []
+      var pb: List[Code] = []
+      for f in v.fields {
+        let n = unhygienic(ident(f.name))
+        let an = ident("a_" + f.name)
+        let bn = ident("b_" + f.name)
+        pa.push(quote { $n: $an })
+        pb.push(quote { $n: $bn })
+      }
+      let pas = sep_by(pa, sep: ",")
+      let pbs = sep_by(pb, sep: ",")
+      pairs.push(quote { ($vn($pas), $vn($pbs)) => $body })
+    }
+    i += 1
+  }
+  let ia = on_lines(idx)
+  let ps = on_lines(pairs)
+  quote {
+    impl $t {
+      fn variant_index(self) -> Int = match self {
+        $ia
+      }
+      fn compare(self, other: $t) -> Int {
+        let i = self.variant_index()
+        let j = other.variant_index()
+        if i != j {
+          return if i < j { -1 } else { 1 }
+        }
+        match (self, other) {
+          $ps
+          _ => 0
+        }
+      }
+      fn lt(self, other: $t) -> Bool = self.compare(other) < 0
+    }
+  }
+}
+
+fn __enc(v: Code, t: TypeRef) -> Code {
+  if t.name == "Int" {
+    return quote { json_of_int($v) }
+  }
+  if t.name == "Bool" {
+    return quote { json_of_bool($v) }
+  }
+  if t.name == "String" {
+    return quote { json_escape($v) }
+  }
+  if t.name == "List" and t.args.len() == 1 {
+    let inner = __enc(ident("x"), t: t.args[0])
+    return quote { "[" + ($v).map(fn(x) => $inner).join(",") + "]" }
+  }
+  if t.name == "Option" and t.args.len() == 1 {
+    let inner = __enc(ident("y"), t: t.args[0])
+    return quote { match $v { Some(y) => $inner; None => "null" } }
+  }
+  quote { ($v).to_json() }
+}
+
+fn __dec(j: Code, t: TypeRef) -> Code {
+  if t.name == "Int" {
+    return quote { json_int($j) }
+  }
+  if t.name == "Bool" {
+    return quote { json_bool($j) }
+  }
+  if t.name == "String" {
+    return quote { json_str($j) }
+  }
+  if t.name == "List" and t.args.len() == 1 {
+    let inner = __dec(ident("x"), t: t.args[0])
+    return quote { json_list_of($j, f: fn(x) => $inner) }
+  }
+  if t.name == "Option" and t.args.len() == 1 {
+    let inner = __dec(ident("y"), t: t.args[0])
+    return quote { json_option_of($j, f: fn(y) => $inner) }
+  }
+  let n = ident(t.name)
+  quote { $n.from_json_value($j) }
+}
+
+// `"{\"a\":" + enc(a) + ",\"b\":" + enc(b) + "}"` for the given fields of `base`.
+fn __enc_fields(fs: List[FieldInfo], prefix: String) -> Code {
+  if fs.len() == 0 {
+    return str_lit("{}")
+  }
+  var parts: List[Code] = []
+  var first = true
+  for f in fs {
+    let sep = if first { "{" } else { "," }
+    parts.push(str_lit(sep + "\"" + f.name + "\":"))
+    let v = ident(prefix + f.name)
+    let e = __enc(v, t: f.tref)
+    parts.push(quote { ($e) })
+    first = false
+  }
+  parts.push(str_lit("}"))
+  sep_by(parts, sep: "+")
+}
+
+// `let p_a = json_get(src, key: "a").and_then(...)?` for each field.
+fn __dec_fields(fs: List[FieldInfo], src: Code, prefix: String) -> Code {
+  var lines: List[Code] = []
+  for f in fs {
+    let local = ident(prefix + f.name)
+    let key = str_lit(f.name)
+    let dv = __dec(ident("v"), t: f.tref)
+    if f.tref.name == "Option" {
+      lines.push(quote { let $local = json_get_opt($src, key: $key).and_then(fn(v) => $dv)? })
+    } else {
+      lines.push(quote { let $local = json_get($src, key: $key).and_then(fn(v) => $dv)? })
+    }
+  }
+  on_lines(lines)
+}
+
+fn __ctor_args(fs: List[FieldInfo], prefix: String) -> Code {
+  var args: List[Code] = []
+  for f in fs {
+    let n = unhygienic(ident(f.name))
+    let local = ident(prefix + f.name)
+    args.push(quote { $n: $local })
+  }
+  sep_by(args, sep: ",")
+}
+
+fn __derive_json(d: Decl) -> Code {
+  let t = ident(d.name)
+  let rt = require_runtime("json")
+  let tn = str_lit(d.name)
+  if d.kind == "record" {
+    var gets: List[Code] = []
+    for f in d.fields {
+      let n = unhygienic(ident(f.name))
+      let local = ident("s_" + f.name)
+      gets.push(quote { let $local = self.$n })
+    }
+    let g = on_lines(gets)
+    let enc = __enc_fields(d.fields, prefix: "s_")
+    let lets = __dec_fields(d.fields, src: ident("j"), prefix: "f_")
+    let args = __ctor_args(d.fields, prefix: "f_")
+    return quote {
+      $rt
+      impl $t {
+        fn to_json(self) -> String {
+          $g
+          $enc
+        }
+        fn from_json(s: String) -> Result[$t, String] = json_parse(s).and_then(fn(j) => $t.from_json_value(j))
+        fn from_json_value(j: JsonValue) -> Result[$t, String] {
+          $lets
+          Ok($t($args))
+        }
+      }
+    }
+  }
+  var arms: List[Code] = []
+  var checks: List[Code] = []
+  for v in d.variants {
+    let vn = ident(v.name)
+    let vs = str_lit(v.name)
+    if v.fields.len() == 0 {
+      let lit = str_lit("\"" + v.name + "\"")
+      arms.push(quote { $vn => $lit })
+      checks.push(quote { if tag == $vs { return Ok($vn) } })
+    } else {
+      let pats = __ctor_args(v.fields, prefix: "s_")
+      let inner = __enc_fields(v.fields, prefix: "s_")
+      let open = str_lit("{\"" + v.name + "\":")
+      arms.push(quote { $vn($pats) => $open + ($inner) + "}" })
+      let lets = __dec_fields(v.fields, src: ident("body"), prefix: "f_")
+      let args = __ctor_args(v.fields, prefix: "f_")
+      checks.push(quote {
+        if tag == $vs {
+          $lets
+          return Ok($vn($args))
+        }
+      })
+    }
+  }
+  let a = on_lines(arms)
+  let c = on_lines(checks)
+  quote {
+    $rt
+    impl $t {
+      fn to_json(self) -> String = match self {
+        $a
+      }
+      fn from_json(s: String) -> Result[$t, String] = json_parse(s).and_then(fn(j) => $t.from_json_value(j))
+      fn from_json_value(j: JsonValue) -> Result[$t, String] {
+        let tag = json_tag(j)?
+        let body = json_body(j)
+        $c
+        Err("unknown variant `" + tag + "` of " + $tn)
+      }
+    }
+  }
+}

@@ -55,6 +55,12 @@ pub enum ItemKind {
     Impl(ImplDecl),
     Test(TestDecl),
     Actor(ActorDecl),
+    /// `macro fn name(p: Kind, ...) -> Kind { body }`: runs at compile time.
+    Macro(FnDecl),
+    /// An item-level macro use `name! { ... }` that expands to items.
+    MacroItems(MacroUse),
+    /// An attribute macro use `@name(args)` on the following item.
+    Attr { attr: MacroUse, item: Box<Item> },
 }
 
 #[derive(Debug, Clone)]
@@ -299,6 +305,22 @@ pub enum ExprKind {
     Channel { elem: TypeExpr, capacity: Box<Expr> },
     /// `select { x from rx => ..., after d => ..., closed => ... }`.
     Select { arms: Vec<SelectArm> },
+    /// A macro use `name!(...)` or `name! { ... }`, replaced by its expansion before checking.
+    MacroCall(MacroUse),
+    /// `quote { ... }` inside a macro: raw tokens, with `$x` and `${e}` splices.
+    Quote(Vec<crate::lexer::Token>),
+}
+
+/// A macro use: its name and the raw tokens between the delimiters (delimiters excluded).
+#[derive(Debug, Clone)]
+pub struct MacroUse {
+    pub name: String,
+    pub name_span: Span,
+    pub args: Vec<crate::lexer::Token>,
+    /// Written `name! { ... }` rather than `name!(...)`.
+    pub brace: bool,
+    /// From the name (or `@`) to the closing delimiter.
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -362,7 +384,7 @@ pub enum PatKind {
 macro_rules! children {
     ($e:expr, $f:ident) => {{
         match $e {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Ident(_) | ExprKind::Continue => {}
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Ident(_) | ExprKind::Continue | ExprKind::MacroCall(_) | ExprKind::Quote(_) => {}
             ExprKind::Str(segs) => {
                 for s in segs {
                     if let StrSeg::Expr(x) = s {
@@ -489,4 +511,70 @@ pub fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     f(e);
     let mut go = |x: &mut Expr| visit_mut(x, f);
     children!(&mut e.kind, go);
+}
+
+fn fn_exprs_mut(f: &mut FnDecl, g: &mut dyn FnMut(&mut Expr)) {
+    for e in f.requires.iter_mut().chain(f.ensures.iter_mut()).chain(f.decreases.iter_mut()).chain(f.body.iter_mut()) {
+        g(e);
+    }
+}
+
+/// Call `g` on every top-level expression of an item (bodies, contracts, invariants,
+/// initialisers), recursing into the item under an attribute.
+pub fn item_exprs_mut(it: &mut Item, g: &mut dyn FnMut(&mut Expr)) {
+    match &mut it.kind {
+        ItemKind::Fn(f) | ItemKind::Macro(f) => fn_exprs_mut(f, g),
+        ItemKind::Record(r) => r.invariants.iter_mut().for_each(g),
+        ItemKind::Alias(a) => {
+            if let AliasKind::Refined { pred: Some(p), .. } = &mut a.kind {
+                g(p);
+            }
+        }
+        ItemKind::Trait(t) => {
+            for m in &mut t.methods {
+                fn_exprs_mut(m, g);
+            }
+            for l in &mut t.laws {
+                g(&mut l.body);
+            }
+        }
+        ItemKind::Impl(im) => {
+            for m in &mut im.methods {
+                fn_exprs_mut(m, g);
+            }
+        }
+        ItemKind::Test(t) => g(&mut t.body),
+        ItemKind::Actor(a) => {
+            for f in &mut a.fields {
+                g(&mut f.init);
+            }
+            for e in &mut a.invariants {
+                g(e);
+            }
+            for h in &mut a.handlers {
+                fn_exprs_mut(h, g);
+            }
+        }
+        ItemKind::Enum(_) | ItemKind::MacroItems(_) => {}
+        ItemKind::Attr { item, .. } => item_exprs_mut(item, g),
+    }
+}
+
+/// True when the module uses or declares a macro anywhere.
+pub fn has_macros(m: &Module) -> bool {
+    let mut m = m.clone();
+    let mut found = false;
+    for it in &mut m.items {
+        if matches!(it.kind, ItemKind::Macro(_) | ItemKind::MacroItems(_) | ItemKind::Attr { .. }) {
+            return true;
+        }
+        item_exprs_mut(it, &mut |e| {
+            visit(e, &mut |x| {
+                if matches!(x.kind, ExprKind::MacroCall(_) | ExprKind::Quote(_)) {
+                    found = true;
+                }
+            })
+        });
+    }
+    found
 }

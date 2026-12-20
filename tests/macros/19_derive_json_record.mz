@@ -1,0 +1,37 @@
+// expect-output: {"id":7,"name":"Ada \"A\"","admin":true,"tags":["x","y"],"home":{"city":"Cairo","zip":11511},"nick":null,"scores":[[1,2],[]]}
+// expect-output: true
+// expect-output: Ok(User(id: 1, name: "Bo", admin: false, tags: [], home: Address(city: "Giza", zip: 12), nick: Some("b"), scores: [[3]]))
+@derive(Json, Eq)
+record Address {
+  city: String
+  zip: Int
+}
+
+@derive(Json)
+record User {
+  id: Int
+  name: String
+  admin: Bool
+  tags: List[String]
+  home: Address
+  nick: Option[String]
+  scores: List[List[Int]]
+}
+
+fn main(sys: System) -> Unit {
+  let home = Address(city: "Cairo", zip: 11511)
+  let u = User(
+    id: 7,
+    name: "Ada \"A\"",
+    admin: true,
+    tags: ["x", "y"],
+    home: home,
+    nick: None,
+    scores: [[1, 2], []],
+  )
+  let s = u.to_json()
+  sys.out.print_line(s)
+  sys.out.print_line("${User.from_json(s) == Ok(u)}")
+  let text = "{ \"id\": 1, \"name\": \"Bo\", \"admin\": false, \"tags\": [],\n  \"home\": {\"zip\": 12, \"city\": \"Giza\"}, \"nick\": \"b\", \"scores\": [[3]] }"
+  sys.out.print_line("${User.from_json(text)}")
+}

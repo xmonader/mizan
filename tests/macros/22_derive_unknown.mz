@@ -1,0 +1,9 @@
+// expect-error: M1105
+@derive(Eq, Clone)
+record P {
+  x: Int
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${P(x: 1)}")
+}

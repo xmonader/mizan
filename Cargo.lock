@@ -17,6 +17,7 @@ dependencies = [
  "mizan-codegen-c",
  "mizan-eval",
  "mizan-lsp",
+ "mizan-macro",
  "mizan-syntax",
  "mizan-verify",
 ]
@@ -44,6 +45,15 @@ dependencies = [
  "mizan-check",
  "mizan-syntax",
  "mizan-verify",
+]
+
+[[package]]
+name = "mizan-macro"
+version = "0.1.0"
+dependencies = [
+ "mizan-check",
+ "mizan-eval",
+ "mizan-syntax",
 ]
 
 [[package]]

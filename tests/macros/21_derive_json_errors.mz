@@ -1,0 +1,24 @@
+// expect-output: Err("expected an integer")
+// expect-output: Err("missing field `name`")
+// expect-output: Err("expected a string key in an object")
+// expect-output: Err("unknown variant `Hex` of Shape")
+// expect-output: Err("unexpected text after the JSON value at character 6")
+@derive(Json)
+record Item {
+  id: Int
+  name: String
+}
+
+@derive(Json)
+enum Shape {
+  Dot
+  Circle(r: Int)
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${Item.from_json("{\"id\": \"x\"}")}")
+  sys.out.print_line("${Item.from_json("{\"id\": 1}")}")
+  sys.out.print_line("${Item.from_json("{")}")
+  sys.out.print_line("${Shape.from_json("\"Hex\"")}")
+  sys.out.print_line("${Shape.from_json("\"Dot\" x")}")
+}

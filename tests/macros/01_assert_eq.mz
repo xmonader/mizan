@@ -1,0 +1,8 @@
+// expect-output: ok
+fn add(a: Int, b: Int) -> Int = a + b
+
+fn main(sys: System) -> Unit {
+  assert_eq!(add(1, b: 2), 3)
+  assert_ne!(add(1, b: 2), 4)
+  sys.out.print_line("ok")
+}
