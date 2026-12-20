@@ -1,0 +1,14 @@
+// expect-output: 30
+// expect-output: [2, 4, 6]
+fn double(x: Int) -> Int = x * 2
+
+fn main(sys: System) -> Unit {
+  let total = scope(deadline: 10.seconds) { s =>
+    let a = s.spawn(fn() => double(5))
+    let b = s.spawn(fn() => double(10))
+    a.join() + b.join()
+  }
+  sys.out.print_line("${total}")
+  let ys = scope(deadline: none) { s => s.map([1, 2, 3], double) }
+  sys.out.print_line("${ys}")
+}

@@ -1,0 +1,11 @@
+// expect-error: M0401
+enum Color {
+  Red
+  Green
+  Blue
+}
+
+fn name(c: Color) -> String = match c {
+  Red => "r"
+  Green => "g"
+}

@@ -1,0 +1,4 @@
+// expect-error: M0302
+type Percent = Int range 0..=100
+
+fn f(x: Int) -> Percent = x

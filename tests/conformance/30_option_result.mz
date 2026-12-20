@@ -1,0 +1,14 @@
+// expect-output: Some(4) None 7 true
+// expect-output: Ok(10) Err("bad") 3 false
+// expect-output: Err("invalid integer: \"x\"") Ok(12)
+fn half(x: Int) -> Option[Int] = if x % 2 == 0 { Some(x / 2) } else { None }
+
+fn main(sys: System) -> Unit {
+  let a = Some(8).and_then(half)
+  let b = Some(3).and_then(half)
+  sys.out.print_line("${a} ${b} ${b.or(7)} ${a.is_some()}")
+  let r: Result[Int, String] = Ok(5)
+  let e: Result[Int, String] = Err("bad")
+  sys.out.print_line("${r.map(fn(x) => x * 2)} ${e} ${e.or(3)} ${e.is_ok()}")
+  sys.out.print_line("${Int.parse("x")} ${Int.parse("6").map(fn(x) => x * 2)}")
+}

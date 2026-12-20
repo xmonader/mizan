@@ -1,0 +1,4 @@
+// expect-panic: call depth limit of 10000 exceeded
+fn f(n: Int) -> Int = f(n + 1)
+
+fn main() -> Unit { let _ = f(0) }

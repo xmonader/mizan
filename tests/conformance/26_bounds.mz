@@ -1,0 +1,6 @@
+// expect-panic: index 5 is out of bounds for a list of length 3
+fn main() -> Unit {
+  let xs = [1, 2, 3]
+  let i = 5
+  let _ = xs[i]
+}

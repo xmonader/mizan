@@ -1,0 +1,2 @@
+// expect-error: M0304
+fn f(a: Int, b: Float64) -> Float64 = a + b

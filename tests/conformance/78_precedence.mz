@@ -1,0 +1,8 @@
+// expect-output: 7 true -3 2
+fn main(sys: System) -> Unit {
+  let a = 1 + 2 * 3
+  let b = not false and 1 < 2 or false
+  let c = -(1 + 2)
+  let d = 7 % 5
+  sys.out.print_line("${a} ${b} ${c} ${d}")
+}

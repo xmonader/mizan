@@ -1,0 +1,26 @@
+// Syntax tour RateLimiter; `Nat` adapted to Int with an explicit invariant.
+// expect-output: true true false
+// expect-output: true
+actor RateLimiter {
+  var tokens: Int = 2
+  invariant 0 <= tokens and tokens <= 2
+
+  on take() -> Bool {
+    if tokens > 0 { tokens -= 1; true } else { false }
+  }
+  on refill() { tokens = 2 }
+}
+
+fn main(sys: System) -> Result[Unit, AskError] {
+  scope(deadline: 5.seconds) { s =>
+    let rl = s.start(RateLimiter())
+    let a = rl.ask(take())?
+    let b = rl.ask(take())?
+    let c = rl.ask(take())?
+    sys.out.print_line("${a} ${b} ${c}")
+    rl.send(refill())
+    let d = rl.ask(take())?
+    sys.out.print_line("${d}")
+    Ok(())
+  }
+}

@@ -1,0 +1,9 @@
+// expect-panic: postcondition failed: `result >= 0`
+// expect-stderr: where result = -4
+fn bad_abs(x: Int) -> Int
+  ensures result >= 0
+{
+  x
+}
+
+fn main() -> Unit { let _ = bad_abs(-4) }

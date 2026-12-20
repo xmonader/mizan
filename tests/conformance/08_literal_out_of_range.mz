@@ -1,0 +1,6 @@
+// expect-error: M0301
+type Percent = Int range 0..=100
+
+fn main() -> Unit {
+  let p: Percent = 101
+}

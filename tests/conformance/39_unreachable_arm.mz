@@ -1,0 +1,6 @@
+// expect-error: M0402
+fn f(o: Option[Int]) -> Int = match o {
+  Some(x) => x
+  None => 0
+  Some(1) => 1
+}

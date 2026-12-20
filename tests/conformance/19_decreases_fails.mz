@@ -1,0 +1,9 @@
+// expect-panic: loop measure did not decrease: `10 - i * 0`
+fn main() -> Unit {
+  var i = 0
+  while i < 3
+    decreases 10 - i * 0
+  {
+    i += 1
+  }
+}

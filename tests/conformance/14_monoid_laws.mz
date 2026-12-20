@@ -1,0 +1,35 @@
+// Syntax tour Monoid; `combine` takes `self` so calls follow the named-argument rule.
+// mode: test
+// expect-output: test concat_all folds ... ok
+// expect-output: law Monoid.associative for Int ... ok (200 cases)
+// expect-output: law Monoid.identity for Int ... ok (200 cases)
+// expect-output: law Monoid.associative for Text ... ok (200 cases)
+// expect-output: law Monoid.identity for Text ... ok (200 cases)
+// expect-output: 5 passed, 0 failed, 0 skipped
+trait Monoid {
+  fn empty() -> Self
+  fn combine(self, other: Self) -> Self
+  law associative(a: Self, b: Self, c: Self) {
+    a.combine(b).combine(c) == a.combine(b.combine(c))
+  }
+  law identity(a: Self) { Self.empty().combine(a) == a and a.combine(Self.empty()) == a }
+}
+
+impl Monoid for Int {
+  fn empty() -> Int = 0
+  fn combine(self, other: Int) -> Int = self + other
+}
+
+record Text { s: String }
+
+impl Monoid for Text {
+  fn empty() -> Text = Text(s: "")
+  fn combine(self, other: Text) -> Text = Text(s: self.s + other.s)
+}
+
+fn concat_all[T: Monoid](xs: List[T]) -> T = xs.fold(T.empty(), T.combine)
+
+test "concat_all folds" {
+  assert concat_all([1, 2, 3]) == 6
+  assert concat_all([Text(s: "a"), Text(s: "b")]) == Text(s: "ab")
+}

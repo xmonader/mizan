@@ -1,0 +1,5 @@
+// expect-error: M0303
+type Meters = distinct Float64
+type Feet = distinct Float64
+
+fn f(a: Meters, b: Feet) -> Meters = a + b

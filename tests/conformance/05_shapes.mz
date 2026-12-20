@@ -1,0 +1,42 @@
+// Syntax tour shapes; `Positive` radius adapted to Float64, the inline `where` on a
+// variant field adapted to a named refinement alias.
+// expect-output: 12.0
+// expect-output: 3.14
+// expect-output: 2.0
+record Point { x: Float64, y: Float64 }
+
+type Polygon3 = List[Point] where it.len() >= 3
+
+enum Shape {
+  Circle(center: Point, radius: Float64)
+  Rect(corner: Point, w: Float64, h: Float64)
+  Polygon(points: Polygon3)
+}
+
+fn shoelace(ps: List[Point]) -> Float64 {
+  var acc = 0.0
+  for i in ps.indices {
+    let a = ps[i]
+    let b = ps[(i + 1) % ps.len()]
+    acc += a.x * b.y - b.x * a.y
+  }
+  (acc / 2.0).abs()
+}
+
+fn area(s: Shape) -> Float64 {
+  match s {
+    Circle(radius: r, ..) => Float64.pi * r * r
+    Rect(w: w, h: h, ..) => w * h
+    Polygon(points: ps) => shoelace(ps)
+  }
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let o = Point(x: 0.0, y: 0.0)
+  sys.out.print_line("${area(Rect(corner: o, w: 3.0, h: 4.0))}")
+  let c = area(Circle(center: o, radius: 1.0))
+  sys.out.print_line("${(c * 100.0).floor() / 100.0}")
+  let tri = Polygon3.check([o, Point(x: 2.0, y: 0.0), Point(x: 0.0, y: 2.0)])?
+  sys.out.print_line("${area(Polygon(points: tri))}")
+  Ok(())
+}

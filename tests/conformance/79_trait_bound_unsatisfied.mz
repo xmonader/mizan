@@ -1,0 +1,6 @@
+// expect-error: M0701
+trait Show { fn show(self) -> String }
+
+fn display[T: Show](x: T) -> String = x.show()
+
+fn main() -> Unit { let _ = display(1) }

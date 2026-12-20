@@ -1,0 +1,21 @@
+// expect-output: Ok(7)
+// expect-output: Err("invalid integer: \"q\"")
+// expect-output: Some(3)
+// expect-output: None
+fn add_strs(a: String, b: String) -> Result[Int, String] {
+  let x = Int.parse(a)?
+  let y = Int.parse(b)?
+  Ok(x + y)
+}
+
+fn first_even(xs: List[Int]) -> Option[Int] {
+  let f = xs.filter(fn(x) => x % 2 == 0).first()?
+  Some(f + 1)
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${add_strs("3", b: "4")}")
+  sys.out.print_line("${add_strs("3", b: "q")}")
+  sys.out.print_line("${first_even([1, 2, 3])}")
+  sys.out.print_line("${first_even([1, 3])}")
+}

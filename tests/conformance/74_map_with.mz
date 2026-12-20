@@ -1,0 +1,13 @@
+// expect-output: {"a": 3, "b": 2, "c": 1}
+fn merge(a: Map[String, Int], b: Map[String, Int]) -> Map[String, Int] =
+  b.fold(a, fn(acc, k, v) => acc with { [k]: acc.get(k).or(0) + v })
+
+fn main(sys: System) -> Unit {
+  var x: Map[String, Int] = Map.empty()
+  x["a"] = 1
+  x["b"] = 2
+  var y: Map[String, Int] = Map.empty()
+  y["a"] = 2
+  y["c"] = 1
+  sys.out.print_line("${merge(x, b: y)}")
+}

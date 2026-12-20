@@ -1,0 +1,15 @@
+// expect-output: 25
+// expect-output: Counter(n: 3)
+record Counter { n: Int }
+
+impl Counter {
+  fn zero() -> Counter = Counter(n: 0)
+  fn bump(self, by: Int) -> Counter = self with { n: self.n + by }
+}
+
+fn square(x: Int) -> Int = x * x
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${5 |> square()}")
+  sys.out.print_line("${Counter.zero().bump(1).bump(2)}")
+}

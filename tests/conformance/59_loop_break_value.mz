@@ -1,0 +1,9 @@
+// expect-output: 64
+fn main(sys: System) -> Unit {
+  var x = 1
+  let r = loop {
+    x = x * 2
+    if x > 50 { break x }
+  }
+  sys.out.print_line("${r}")
+}

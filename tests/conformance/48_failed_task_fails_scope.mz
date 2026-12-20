@@ -1,0 +1,7 @@
+// expect-panic: division by zero
+fn main() -> Unit {
+  let r = scope(deadline: 1.seconds) { s =>
+    let t = s.spawn(fn() => 10 / 0)
+    t.join()
+  }
+}

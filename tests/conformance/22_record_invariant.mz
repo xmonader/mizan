@@ -1,0 +1,16 @@
+// expect-output: 50
+// expect-panic: invariant of `Account` violated: `balance >= -limit`
+// expect-stderr: where balance = -150, limit = 100
+record Account {
+  id: Int
+  balance: Int
+  limit: Int
+  invariant balance >= -limit
+}
+
+fn main(sys: System) -> Unit {
+  let a = Account(id: 1, balance: 50, limit: 100)
+  sys.out.print_line("${a.balance}")
+  let b = a with { balance: -150 }
+  sys.out.print_line("${b.balance}")
+}

@@ -1,0 +1,22 @@
+// Syntax tour `sum` (Array adapted to List).
+// expect-output: 15
+fn sum(xs: List[Int]) -> Int
+  requires xs.len() <= 1_000_000
+  requires forall i in xs.indices { abs(xs[i]) <= 1_000_000 }
+{
+  var acc = 0
+  var i = 0
+  while i < xs.len()
+    invariant 0 <= i and i <= xs.len()
+    invariant abs(acc) <= i * 1_000_000
+    decreases xs.len() - i
+  {
+    acc += xs[i]
+    i += 1
+  }
+  acc
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${sum([1, 2, 3, 4, 5])}")
+}

@@ -1,0 +1,5 @@
+// expect-error: M0209
+fn f(s: String) -> Result[Int, Int] {
+  let x = Int.parse(s)?
+  Ok(x)
+}

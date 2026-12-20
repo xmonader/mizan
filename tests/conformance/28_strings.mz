@@ -1,0 +1,12 @@
+// expect-output: 5 hello WORLD true
+// expect-output: ["a", "b", "c"] ["x", "y"] trimmed
+// expect-output: x=3, s="q"
+import std.text.{words, lowercase}
+
+fn main(sys: System) -> Unit {
+  let s = "Hello"
+  sys.out.print_line("${s.len()} ${lowercase(s)} ${"world".uppercase()} ${s.contains("ell")}")
+  sys.out.print_line("${"a,b,c".split(",")} ${words("  x \n y ")} ${"  trimmed ".trim()}")
+  let x = 3
+  sys.out.print_line("x=${x}, s=\"q\"")
+}

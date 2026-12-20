@@ -1,0 +1,5 @@
+// expect-error: M0204
+fn main() -> Unit {
+  var x: Int
+  let y = x + 1
+}

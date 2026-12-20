@@ -1,0 +1,19 @@
+// expect-output: (1.0, 2.0)
+// expect-output: [(1.0, 2.0), (3.0, 4.0)]
+record Point { x: Float64, y: Float64 }
+
+trait Show {
+  fn show(self) -> String
+}
+
+impl Show for Point {
+  fn show(self) -> String = "(${self.x}, ${self.y})"
+}
+
+fn show_all[T: Show](xs: List[T]) -> String = "[" + xs.map(fn(x) => x.show()).join(", ") + "]"
+
+fn main(sys: System) -> Unit {
+  let p = Point(x: 1.0, y: 2.0)
+  sys.out.print_line(p.show())
+  sys.out.print_line(show_all([p, Point(x: 3.0, y: 4.0)]))
+}

@@ -1,0 +1,13 @@
+// expect-output: 2 Some(1) None true
+// expect-output: [("a", 1), ("b", 2)] ["a", "b"] [1, 2]
+// expect-output: 3 {"a": 1} Some(2)
+fn main(sys: System) -> Unit {
+  var m: Map[String, Int] = Map.empty()
+  m["b"] = 2
+  m["a"] = 1
+  sys.out.print_line("${m.len()} ${m.get("a")} ${m.get("z")} ${m.contains_key("b")}")
+  sys.out.print_line("${m.entries()} ${m.keys()} ${m.values()}")
+  let total = m.fold(0, fn(acc, k, v) => acc + v)
+  let removed = m.remove("b")
+  sys.out.print_line("${total} ${m} ${removed}")
+}

@@ -1,0 +1,145 @@
+//! Runs every program in tests/conformance against its header expectations:
+//!   // expect-output: <line>            exact stdout, one directive per line
+//!   // expect-output-contains: <text>   stdout contains text
+//!   // expect-error: M0xxx              `mizan check` reports exactly these codes
+//!   // expect-panic: <text>             run panics with a message containing text
+//!   // expect-stderr: <text>            stderr contains text
+//!   // expect-exit: <n>                 exit code (default 0, or 1 for errors/panics)
+//!   // args: a b c                      program arguments
+//!   // mode: test                       run `mizan test` instead of `mizan run`
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn mizan(args: &[&str], dir: &Path) -> (i32, String, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_mizan")).args(args).current_dir(dir).output().expect("run mizan");
+    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+fn check_file(path: &Path) -> Result<(), String> {
+    let src = std::fs::read_to_string(path).unwrap();
+    let dir = path.parent().unwrap();
+    let file = path.file_name().unwrap().to_str().unwrap();
+    let (mut out, mut contains, mut errors, mut panics, mut stderr) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut exit, mut args, mut test_mode) = (None, Vec::new(), false);
+    for line in src.lines() {
+        let Some(d) = line.strip_prefix("// ") else { continue };
+        if let Some(v) = d.strip_prefix("expect-output-contains:") {
+            contains.push(v.trim_start().to_string());
+        } else if let Some(v) = d.strip_prefix("expect-output:") {
+            out.push(v.strip_prefix(' ').unwrap_or(v).to_string());
+        } else if let Some(v) = d.strip_prefix("expect-error:") {
+            errors.push(v.trim().to_string());
+        } else if let Some(v) = d.strip_prefix("expect-panic:") {
+            panics.push(v.trim().to_string());
+        } else if let Some(v) = d.strip_prefix("expect-stderr:") {
+            stderr.push(v.trim().to_string());
+        } else if let Some(v) = d.strip_prefix("expect-exit:") {
+            exit = Some(v.trim().parse::<i32>().unwrap());
+        } else if let Some(v) = d.strip_prefix("args:") {
+            args = v.split_whitespace().map(String::from).collect();
+        } else if d.trim() == "mode: test" {
+            test_mode = true;
+        }
+    }
+    if !errors.is_empty() {
+        let (code, so, se) = mizan(&["check", file, "--format", "json"], dir);
+        let mut got: Vec<String> = so
+            .lines()
+            .filter_map(|l| l.split("\"code\":\"").nth(1).map(|r| r[..5].to_string()))
+            .collect();
+        got.sort();
+        errors.sort();
+        if code != 1 || got != errors {
+            return Err(format!("expected errors {errors:?}, got {got:?} (exit {code})\n{so}{se}"));
+        }
+        return Ok(());
+    }
+    let mut cmd: Vec<&str> = vec![if test_mode { "test" } else { "run" }, file];
+    cmd.extend(args.iter().map(|s| s.as_str()));
+    let (code, so, se) = mizan(&cmd, dir);
+    let want_exit = exit.unwrap_or(if panics.is_empty() { 0 } else { 1 });
+    if code != want_exit {
+        return Err(format!("exit code {code}, expected {want_exit}\nstdout:\n{so}stderr:\n{se}"));
+    }
+    if !out.is_empty() {
+        let want = out.join("\n") + "\n";
+        if so != want {
+            return Err(format!("stdout mismatch\n--- expected\n{want}--- got\n{so}--- stderr\n{se}"));
+        }
+    }
+    for c in &contains {
+        if !so.contains(c.as_str()) {
+            return Err(format!("stdout does not contain {c:?}\n--- got\n{so}--- stderr\n{se}"));
+        }
+    }
+    for p in &panics {
+        if !se.contains("panic: ") || !se.contains(p.as_str()) {
+            return Err(format!("expected panic containing {p:?}\n--- stderr\n{se}"));
+        }
+    }
+    for s in &stderr {
+        if !se.contains(s.as_str()) {
+            return Err(format!("stderr does not contain {s:?}\n--- stderr\n{se}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn conformance_suite() {
+    let dir = root().join("tests/conformance");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "mz")).collect();
+    files.sort();
+    assert!(files.len() >= 60, "conformance suite has only {} programs", files.len());
+    let failures: Vec<String> = files
+        .iter()
+        .filter_map(|f| check_file(f).err().map(|e| format!("== {}\n{e}", f.file_name().unwrap().to_string_lossy())))
+        .collect();
+    assert!(failures.is_empty(), "{} of {} conformance programs failed:\n{}", failures.len(), files.len(), failures.join("\n"));
+}
+
+#[test]
+fn wordfreq_example() {
+    let ex = root().join("examples");
+    let (code, so, se) = mizan(&["run", "wordfreq.mz", "--top", "3", "sample.txt"], &ex);
+    assert_eq!(code, 0, "{se}");
+    assert_eq!(so, "4\tthe\n2\tdog\n2\tfox\n");
+    let (_, so, _) = mizan(&["run", "wordfreq.mz", "--top", "2", "sample.txt", "sample.txt"], &ex);
+    assert_eq!(so, "8\tthe\n4\tdog\n");
+    let (code, _, se) = mizan(&["run", "wordfreq.mz", "--top", "0", "sample.txt"], &ex);
+    assert_eq!(code, 1);
+    assert!(se.contains("Usage(message: \"--top must be 1..1000\")"), "{se}");
+    let (code, _, se) = mizan(&["run", "wordfreq.mz", "missing.txt"], &ex);
+    assert_eq!(code, 1);
+    assert!(se.contains("Read(path: \"missing.txt\", cause: IoError(message: \"missing.txt:"), "{se}");
+    let (code, _, se) = mizan(&["run", "wordfreq.mz"], &ex);
+    assert_eq!(code, 1);
+    assert!(se.contains("give at least one file"), "{se}");
+}
+
+#[test]
+fn inventory_example() {
+    let (code, so, se) = mizan(&["run", "inventory.mz"], &root().join("examples"));
+    assert_eq!(code, 0, "{se}");
+    assert_eq!(so, "first: Ok(()), second: Err(OutOfStock(sku: \"apple\"))\n");
+}
+
+#[test]
+fn diagnostics_formats() {
+    let dir = root().join("tests/conformance");
+    let (code, so, _) = mizan(&["check", "08_literal_out_of_range.mz", "--format", "json"], &dir);
+    assert_eq!(code, 1);
+    assert_eq!(
+        so.trim(),
+        "{\"code\":\"M0301\",\"severity\":\"error\",\"file\":\"08_literal_out_of_range.mz\",\"line\":5,\"col\":20,\"message\":\"integer literal 101 is outside the range of `Percent` (0..=100)\",\"notes\":[]}"
+    );
+    let (_, _, se) = mizan(&["check", "08_literal_out_of_range.mz"], &dir);
+    assert!(se.contains("error[M0301]"), "{se}");
+    assert!(se.contains("5 |   let p: Percent = 101\n  |                    ^^^"), "{se}");
+    let (code, so, _) = mizan(&["check", "01_hello.mz"], &dir);
+    assert_eq!((code, so.trim()), (0, "01_hello.mz: ok"));
+}

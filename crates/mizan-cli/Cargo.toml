@@ -1,0 +1,17 @@
+[package]
+name = "mizan-cli"
+description = "The `mizan` command: run, check and test Mizan programs"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mizan"
+path = "src/main.rs"
+
+[dependencies]
+mizan-syntax = { path = "../mizan-syntax" }
+mizan-check = { path = "../mizan-check" }
+mizan-eval = { path = "../mizan-eval" }

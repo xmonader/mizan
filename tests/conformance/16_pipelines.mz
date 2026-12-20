@@ -1,0 +1,18 @@
+// Syntax tour pipelines; `Map[String, Nat]` adapted to Int (no flow-fact narrowing yet).
+// expect-output: ["ann", "cy"]
+// expect-output: {"a": 2, "b": 1}
+record Person { name: String, age: Int }
+
+fn main(sys: System) -> Unit {
+  let people = [Person(name: "cy", age: 30), Person(name: "bo", age: 12), Person(name: "ann", age: 18)]
+  let adults = people
+    |> filter(fn(p) => p.age >= 18)
+    |> map(fn(p) => p.name)
+    |> sort()
+  sys.out.print_line("${adults}")
+  var counts: Map[String, Int] = Map.empty()
+  for word in ["a", "b", "a"] {
+    counts[word] = counts.get(word).or(0) + 1   // in place: counts is uniquely owned
+  }
+  sys.out.print_line("${counts}")
+}

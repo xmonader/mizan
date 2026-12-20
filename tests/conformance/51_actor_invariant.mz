@@ -1,0 +1,17 @@
+// expect-output-contains: 10
+// expect-output-contains: Err(Failed(message: "invariant of actor `Acct` violated: `balance >= 0`
+actor Acct {
+  var balance: Int = 10
+  invariant balance >= 0
+  on withdraw(n: Int) -> Int { balance -= n; balance }
+  on peek() -> Int { balance }
+}
+
+fn main(sys: System) -> Unit {
+  let r = scope(deadline: 5.seconds) { s =>
+    let a = s.start(Acct())
+    sys.out.print_line("${a.ask(peek()).or(0)}")
+    a.ask(withdraw(n: 50))
+  }
+  sys.out.print_line("${r}")
+}

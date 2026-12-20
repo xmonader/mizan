@@ -1,0 +1,12 @@
+// expect-output: Ok([1, 2, 3])
+// expect-output: Err("invalid integer: \"x\"")
+fn parse_all(xs: List[String]) -> Result[List[Int], String] {
+  scope(deadline: 5.seconds) { s =>
+    s.map(xs, fn(x) => Int.parse(x))
+  }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${parse_all(["1", "2", "3"])}")
+  sys.out.print_line("${parse_all(["1", "x", "3"])}")
+}

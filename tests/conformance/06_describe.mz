@@ -1,0 +1,13 @@
+// expect-output: zero digit negative large
+fn describe(n: Int) -> String {
+  match n {
+    0 => "zero"
+    1..=9 => "digit"
+    x if x < 0 => "negative"
+    _ => "large"
+  }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${describe(0)} ${describe(7)} ${describe(-3)} ${describe(1000)}")
+}

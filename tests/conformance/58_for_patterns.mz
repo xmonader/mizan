@@ -1,0 +1,15 @@
+// expect-output: a=1 b=2
+// expect-output: 0 1 2
+fn main(sys: System) -> Unit {
+  var m: Map[String, Int] = Map.empty()
+  m["b"] = 2
+  m["a"] = 1
+  var parts: List[String] = []
+  for (k, v) in m {
+    parts.push("${k}=${v}")
+  }
+  sys.out.print_line(parts.join(" "))
+  var s = ""
+  for i in 0..<3 { s = s + "${i} " }
+  sys.out.print_line(s.trim())
+}

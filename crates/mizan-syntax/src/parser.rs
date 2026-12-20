@@ -962,6 +962,7 @@ impl Parser {
             } else {
                 None
             };
+            let inout = inout || self.eat(&Tok::Inout);
             let value = self.expr()?;
             args.push(Arg { name, inout, value });
             self.skip_nl();

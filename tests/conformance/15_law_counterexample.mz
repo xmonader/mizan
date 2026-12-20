@@ -1,0 +1,12 @@
+// mode: test
+// expect-exit: 1
+// expect-output-contains: law Semigroup.assoc for Int ... FAILED: counterexample: a = 
+// expect-output-contains: 0 passed, 1 failed, 0 skipped
+trait Semigroup {
+  fn op(self, other: Self) -> Self
+  law assoc(a: Self, b: Self, c: Self) { a.op(b).op(c) == a.op(b.op(c)) }
+}
+
+impl Semigroup for Int {
+  fn op(self, other: Int) -> Int = self - other
+}

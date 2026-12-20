@@ -1,0 +1,5 @@
+// expect-output: 0.5 2.0 3 -1.5
+fn main(sys: System) -> Unit {
+  let x = 1.0 / 2.0
+  sys.out.print_line("${x} ${4.0.sqrt()} ${3.7.to_int()} ${-1.5}")
+}

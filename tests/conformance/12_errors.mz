@@ -1,0 +1,34 @@
+// Syntax tour `load_config`; `Fs.Read` is spelled `FsRead` in v0.1.
+// expect-output: Missing(path: "nope.cfg")
+// expect-output: 3
+// expect-output: Invalid(line: 1, reason: "invalid integer: \"x\"")
+enum ConfigError {
+  Missing(path: String)
+  Invalid(line: Int, reason: String)
+}
+
+record Config { workers: Int }
+
+fn parse_config(text: String) -> Result[Config, ConfigError] {
+  let n = Int.parse(text.trim()).map_err(fn(e) => Invalid(line: 1, reason: e))?
+  Ok(Config(workers: n))
+}
+
+fn load_config(fs: FsRead, path: Path) -> Result[Config, ConfigError] {
+  let text = fs.read_text(path).map_err(fn(_) => Missing(path: path.value))?
+  parse_config(text)
+}
+
+fn report(out: Out, r: Result[Config, ConfigError]) {
+  match r {
+    Ok(c) => out.print_line("${c.workers}")
+    Err(e) => out.print_line("${e}")
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let fs = sys.fs.read_only()
+  report(sys.out, r: load_config(fs, path: Path.from("nope.cfg")))
+  report(sys.out, r: parse_config(" 3 "))
+  report(sys.out, r: parse_config("x"))
+}

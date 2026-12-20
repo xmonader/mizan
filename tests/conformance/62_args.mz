@@ -1,0 +1,5 @@
+// args: --name Ada one two
+// expect-output: Some("Ada") ["one", "two"] 4
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${sys.args.flag("name")} ${sys.args.positional()} ${sys.args.len()}")
+}

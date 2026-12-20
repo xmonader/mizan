@@ -1,0 +1,22 @@
+// expect-output: 3 b (1, "x")
+record Pair[A, B] { first: A, second: B }
+
+fn swap[A, B](p: Pair[A, B]) -> Pair[B, A] = Pair(first: p.second, second: p.first)
+
+fn last_of[T](xs: List[T], fallback: T) -> T = xs.fold(fallback, fn(_, x) => x)
+
+enum Tree[T] {
+  Leaf(value: T)
+  Node(left: Tree[T], right: Tree[T])
+}
+
+fn size[T](t: Tree[T]) -> Int = match t {
+  Leaf(..) => 1
+  Node(left: l, right: r) => size(l) + size(r)
+}
+
+fn main(sys: System) -> Unit {
+  let t = Node(left: Leaf(value: 1), right: Node(left: Leaf(value: 2), right: Leaf(value: 3)))
+  let p = swap(Pair(first: "x", second: 1))
+  sys.out.print_line("${size(t)} ${last_of(["a", "b"], fallback: "z")} (${p.first}, \"${p.second}\")")
+}

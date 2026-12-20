@@ -1,0 +1,7 @@
+// expect-output: -9223372036854775808
+// expect-output: 0
+fn main(sys: System) -> Unit {
+  let big = 9_223_372_036_854_775_807
+  sys.out.print_line("${big +% 1}")
+  sys.out.print_line("${(-1) +% 1}")
+}

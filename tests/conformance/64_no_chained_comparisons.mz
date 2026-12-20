@@ -1,0 +1,2 @@
+// expect-error: M0011
+fn f(a: Int) -> Bool = 0 < a < 10

@@ -1,0 +1,8 @@
+// expect-output: true false true
+fn main(sys: System) -> Unit {
+  let xs = [2, 4, 6]
+  let all_even = forall x in xs { x % 2 == 0 }
+  let any_big = exists x in xs { x > 10 }
+  let r = forall i in 0..<3 { xs[i] == (i + 1) * 2 }
+  sys.out.print_line("${all_even} ${any_big} ${r}")
+}

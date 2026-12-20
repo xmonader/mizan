@@ -1,0 +1,12 @@
+// expect-output: 1
+// expect-output: Err("[] does not satisfy `it.len() > 0` required by NonEmpty")
+fn head[T](xs: NonEmpty[T]) -> T = xs[0]
+
+fn main(sys: System) -> Unit {
+  match NonEmpty.check([1, 2]) {
+    Ok(xs) => sys.out.print_line("${head(xs)}")
+    Err(e) => sys.out.print_line(e)
+  }
+  let empty: List[Int] = []
+  sys.out.print_line("${NonEmpty.check(empty)}")
+}

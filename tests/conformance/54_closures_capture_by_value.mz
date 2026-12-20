@@ -1,0 +1,7 @@
+// expect-output: 1 1
+fn main(sys: System) -> Unit {
+  var n = 1
+  let get = fn() => n
+  n = 5
+  sys.out.print_line("${get()} ${[0].map(fn(x) => get()).len()}")
+}

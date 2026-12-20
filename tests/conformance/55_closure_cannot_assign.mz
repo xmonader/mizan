@@ -1,0 +1,5 @@
+// expect-error: M0207
+fn main() -> Unit {
+  var n = 0
+  let f = fn() { n += 1 }
+}

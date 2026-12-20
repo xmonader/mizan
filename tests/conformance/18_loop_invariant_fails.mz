@@ -1,0 +1,9 @@
+// expect-panic: loop invariant failed: `i <= 3`
+fn main() -> Unit {
+  var i = 0
+  while i < 5
+    invariant i <= 3
+  {
+    i += 1
+  }
+}

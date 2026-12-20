@@ -1,0 +1,2 @@
+// expect-error: M0106
+pub fn f(x: Int) { }

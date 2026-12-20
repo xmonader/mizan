@@ -1,0 +1,10 @@
+// expect-output: 6765 3628800
+fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+fn fact(n: Int) -> Int
+  requires n >= 0
+{
+  if n == 0 { 1 } else { n * fact(n - 1) }
+}
+
+fn main(sys: System) -> Unit { sys.out.print_line("${fib(20)} ${fact(10)}") }

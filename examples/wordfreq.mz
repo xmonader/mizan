@@ -1,0 +1,61 @@
+// The word-frequency CLI from docs/DESIGN.md ("A realistic small program").
+// Adapted for v0.1: `Nat.parse` is `Int.parse` and counts are `Map[String, Int]`
+// (narrowing by flow facts is not implemented yet). Run it with:
+//   mizan run examples/wordfreq.mz --top 3 examples/sample.txt
+module wordfreq
+
+import std.cli.{Args}
+import std.fs.{Fs, Path}
+import std.text.{words, lowercase}
+
+type TopN = Nat range 1..=1000
+
+record Options {
+  top: TopN
+  files: NonEmpty[Path]
+}
+
+enum AppError {
+  Usage(message: String)
+  Read(path: Path, cause: IoError)
+}
+
+fn parse_args(args: Args) -> Result[Options, AppError] {
+  let top = args.flag("top").or("10")
+    |> Int.parse()
+    |> and_then(TopN.check)
+    |> map_err(fn(_) => Usage(message: "--top must be 1..1000"))?
+  let files = NonEmpty.check(args.positional().map(Path.from))
+    .map_err(fn(_) => Usage(message: "give at least one file"))?
+  Ok(Options(top: top, files: files))
+}
+
+fn count(text: String) -> Map[String, Int] {
+  var m: Map[String, Int] = Map.empty()
+  for w in words(text) {
+    let k = lowercase(w)
+    m[k] = m.get(k).or(0) + 1
+  }
+  m
+}
+
+fn merge(a: Map[String, Int], b: Map[String, Int]) -> Map[String, Int] =
+  b.fold(a, fn(acc, k, v) => acc with { [k]: acc.get(k).or(0) + v })
+
+pub fn main(sys: System) -> Result[Unit, AppError] {
+  let opts = parse_args(sys.args)?
+  let fs = sys.fs.read_only()                     // hand out only what is needed
+
+  let per_file = scope(deadline: none) { s =>
+    s.map(opts.files, fn(p) {
+      let text = fs.read_text(p).map_err(fn(e) => Read(path: p, cause: e))?
+      Ok(count(text))
+    })
+  }?
+
+  let totals = per_file.fold(Map.empty(), merge)
+  for (word, n) in totals.entries().sort_by(fn(e) => -e.1).take(opts.top) {
+    sys.out.print_line("${n}\t${word}")
+  }
+  Ok(())
+}

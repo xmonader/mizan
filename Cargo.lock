@@ -10,6 +10,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mizan-cli"
+version = "0.1.0"
+dependencies = [
+ "mizan-check",
+ "mizan-eval",
+ "mizan-syntax",
+]
+
+[[package]]
 name = "mizan-eval"
 version = "0.1.0"
 dependencies = [

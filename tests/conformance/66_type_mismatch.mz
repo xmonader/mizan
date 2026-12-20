@@ -1,0 +1,2 @@
+// expect-error: M0300
+fn f() -> Int = "text"

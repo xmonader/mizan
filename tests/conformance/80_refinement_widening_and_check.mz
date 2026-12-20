@@ -1,0 +1,10 @@
+// expect-output: Ok(500) Err("0 is outside the range of TopN (1..=1000)")
+// expect-output: Err("-1 is outside the range of Nat (0..)")
+type TopN = Nat range 1..=1000
+
+fn main(sys: System) -> Unit {
+  let ok = TopN.parse("500")
+  let zero = TopN.check(0)
+  sys.out.print_line("${ok} ${zero}")
+  sys.out.print_line("${TopN.check(-1)}")
+}

@@ -1,0 +1,5 @@
+// expect-panic: integer overflow: 9223372036854775807 + 1
+fn main() -> Unit {
+  let big = 9_223_372_036_854_775_807
+  let _ = big + 1
+}

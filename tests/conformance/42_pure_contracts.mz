@@ -1,0 +1,9 @@
+// expect-error: M0501
+fn log(out: Out, msg: String) -> Bool {
+  out.print_line(msg)
+  true
+}
+
+fn f(out: Out, x: Int) -> Int
+  requires log(out, msg: "checking")
+{ x }

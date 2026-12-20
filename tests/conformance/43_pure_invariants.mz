@@ -1,0 +1,10 @@
+// expect-error: M0501
+fn noisy(out: Out) -> Bool {
+  out.print_line("side effect")
+  true
+}
+
+record Logger {
+  out: Out
+  invariant noisy(out)
+}

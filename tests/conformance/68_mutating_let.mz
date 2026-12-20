@@ -1,0 +1,5 @@
+// expect-error: M0205
+fn main() -> Unit {
+  let xs = [1]
+  xs.push(2)
+}

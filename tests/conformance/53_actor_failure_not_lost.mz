@@ -1,0 +1,12 @@
+// expect-panic: actor `Boom` failed: division by zero
+actor Boom {
+  var n: Int = 0
+  on hit() { n = 1 / n }
+}
+
+fn main() -> Unit {
+  scope(deadline: 5.seconds) { s =>
+    let b = s.start(Boom())
+    b.send(hit())
+  }
+}
