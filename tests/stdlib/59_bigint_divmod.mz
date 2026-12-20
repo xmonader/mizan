@@ -1,0 +1,24 @@
+// expect-output: 142857142857142857142857142857 1
+// expect-output: -3 -1 3 -1
+// expect-output: true true
+// expect-output: error: division by zero
+import std.bigint.{BigInt}
+
+fn show(r: Result[(BigInt, BigInt), String]) -> String {
+  match r {
+    Ok(qr) => qr.0.to_string() + " " + qr.1.to_string()
+    Err(e) => "error: " + e
+  }
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(show(BigInt.parse("1000000000000000000000000000000")?.divmod(BigInt.from(7))))
+  let m7 = BigInt.from(-7)
+  sys.out.print_line(show(m7.divmod(BigInt.from(2))) + " " + show(m7.divmod(BigInt.from(-2))))
+  let a = BigInt.from(2).pow(200).add(BigInt.from(12345))
+  let b = BigInt.from(3).pow(50)
+  let (q, r) = a.divmod(b)?
+  sys.out.print_line("${q.mul(b).add(r).eq(a)} ${r.compare(b) < 0}")
+  sys.out.print_line(show(BigInt.from(1).divmod(BigInt.from(0))))
+  Ok(())
+}

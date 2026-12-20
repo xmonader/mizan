@@ -1,0 +1,30 @@
+// expect-output: 0.3333333333 0.6666666667 -0.12 2 2.50
+// expect-output: error: division by zero
+import std.decimal.{Decimal, Rounding}
+
+fn q(a: String, b: String, scale: Int) -> String {
+  let x = match Decimal.parse(a) {
+    Ok(d) => d
+    Err(e) => return e
+  }
+  let y = match Decimal.parse(b) {
+    Ok(d) => d
+    Err(e) => return e
+  }
+  match x.div(y, scale: scale, mode: HalfEven) {
+    Ok(d) => d.to_string()
+    Err(e) => "error: " + e
+  }
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(
+    q("1", b: "3", scale: 10) + " " + q("2", b: "3", scale: 10) + " " + q("-1", b: "8", scale: 2) + " " + q(
+      "10",
+      b: "4",
+      scale: 0,
+    ) + " " + q("1.000", b: "0.4", scale: 2),
+  )
+  sys.out.print_line(q("1", b: "0.00", scale: 2))
+  Ok(())
+}

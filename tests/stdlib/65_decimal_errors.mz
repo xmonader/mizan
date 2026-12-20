@@ -1,0 +1,25 @@
+// expect-output: Err("scale 40 exceeds the maximum of 38")
+// expect-output: ok 0.00000000000000000001
+// expect-output: Err("decimal `0.000000000000000000000000000000000000001` has more than 38 digits after the point")
+// expect-output: Err("invalid decimal `1.`") Err("invalid decimal `abc`") Err("invalid decimal `1.2.3`") Err("invalid decimal ``")
+import std.decimal.{Decimal}
+
+fn show(r: Result[Decimal, String]) -> String {
+  match r {
+    Ok(d) => "ok " + d.to_string()
+    Err(e) => "Err(\"" + e + "\")"
+  }
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let a = Decimal.parse("0.00000000000000000001")?
+  sys.out.print_line(show(a.mul(a)))
+  sys.out.print_line(show(Ok(a)))
+  sys.out.print_line(show(Decimal.parse("0.000000000000000000000000000000000000001")))
+  sys.out.print_line(
+    show(Decimal.parse("1.")) + " " + show(Decimal.parse("abc")) + " " + show(
+      Decimal.parse("1.2.3"),
+    ) + " " + show(Decimal.parse("")),
+  )
+  Ok(())
+}

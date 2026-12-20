@@ -12,7 +12,7 @@ Built-in methods take positional arguments; functions written in Mizan follow th
 (Unicode scalar values). Every failure that is a caller error (bad index, negative count, overflow) is a
 panic with the message shown; every failure that depends on the outside world is a `Result`.
 
-The whole suite is `tests/stdlib/*.mz` (55 programs, run by `cargo test` through the conformance harness
+The whole suite is `tests/stdlib/*.mz` (65 programs, run by `cargo test` through the conformance harness
 and by the native differential test: every program that compiles natively matches the interpreter).
 
 ## Core (no import needed)
@@ -122,3 +122,34 @@ under test takes them unchanged, in `test` blocks or in `main`.
 BigInt, Decimal, `Bytes`, `Net` (TCP, HTTP), `toml`, `csv`, `unicode` normalization, `crypto`, the
 `Spawn` and `Foreign` capabilities, `.only(host:)`, Unicode classes in regexes, word boundaries,
 backreferences (never: they need backtracking). The Mizan-written modules are not yet `@proved`.
+
+## std.bigint and std.decimal (*Mizan*, both backends)
+
+`import std.bigint.{BigInt}` gives arbitrary-precision integers: a sign and little-endian base-10^9
+limbs, always normalized (no zero limb on top; zero has no limbs and is never negative). Every limb
+product is below 10^18 and column sums keep their high and low halves apart, so no step can overflow
+`Int`.
+
+| Function | Description |
+| --- | --- |
+| `BigInt.from(x)`, `BigInt.parse(s) -> Result[BigInt, String]` | from an `Int` (including its minimum); `[+-]digits`, leading zeros allowed |
+| `to_string()`, `to_int() -> Option[Int]` | decimal text; `None` outside `Int`'s range |
+| `add`, `sub`, `mul`, `neg`, `abs` | exact; `mul` is schoolbook |
+| `divmod(d) -> Result[(BigInt, BigInt), String]` | truncated like `Int` (`-7 divmod 2` is `(-3, -1)`); `Err("division by zero")` |
+| `divmod_nonzero(d) -> (BigInt, BigInt)` | the same with `requires` a nonzero divisor |
+| `pow(e)` | `requires e >= 0`; square and multiply |
+| `compare(o) -> Int` (-1/0/1), `eq(o)`, `is_zero()` | |
+
+`import std.decimal.{Decimal, Rounding}` gives exact decimals: a `BigInt` unscaled value and a
+`scale` in `0..=38` (value = unscaled / 10^scale). `Rounding` is `HalfEven`, `HalfUp`, `Down`
+(toward zero) or `Up` (away from zero).
+
+| Function | Description |
+| --- | --- |
+| `Decimal.parse("12.340") -> Result[Decimal, String]`, `Decimal.from_int(x)` | `[+-]digits[.digits]`; more than 38 digits after the point is an error |
+| `to_string()` | keeps the scale (`"12.340"`) |
+| `add`, `sub`, `neg` | exact, at the larger scale |
+| `mul(o) -> Result[Decimal, String]` | exact; the scales add, and a sum above 38 is an error |
+| `div(o, scale:, mode:) -> Result[Decimal, String]` | rounded to `scale` (`requires 0..=38`); `Err` on division by zero |
+| `round(scale, mode:)` | to any scale `0..=38`; growing the scale is exact |
+| `compare(o)`, `eq(o)`, `is_zero()` | by value: `1.5` equals `1.50` |

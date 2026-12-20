@@ -1,0 +1,286 @@
+// std.bigint: arbitrary-precision integers (sign and magnitude in base 10^9 limbs).
+// Division truncates toward zero like Int: the quotient's sign is the product of the signs
+// and the remainder has the dividend's sign (-7 divmod 2 is (-3, -1)).
+module std.bigint
+
+// `limbs` is little-endian in base 10^9 with no zero limb at the top; zero has no limbs and
+// is never negative. Build values with `BigInt.from` or `BigInt.parse` to keep that form.
+pub record BigInt {
+  negative: Bool
+  limbs: List[Int]
+}
+
+fn bi_base() -> Int = 1_000_000_000
+
+fn bi_trim(xs: List[Int]) -> List[Int] {
+  var n = xs.len()
+  while n > 0 {
+    if xs[n - 1] != 0 { break }
+    n -= 1
+  }
+  xs.take(n)
+}
+
+fn bi_make(negative: Bool, limbs: List[Int]) -> BigInt {
+  let t = bi_trim(limbs)
+  BigInt(negative: negative and t.len() > 0, limbs: t)
+}
+
+fn bi_cmp_mag(a: List[Int], b: List[Int]) -> Int {
+  if a.len() != b.len() { return if a.len() < b.len() { -1 } else { 1 } }
+  var i = a.len() - 1
+  while i >= 0 {
+    if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } }
+    i -= 1
+  }
+  0
+}
+
+fn bi_add_mag(a: List[Int], b: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  var carry = 0
+  var i = 0
+  let n = if a.len() > b.len() { a.len() } else { b.len() }
+  while i < n {
+    var s = carry
+    if i < a.len() { s += a[i] }
+    if i < b.len() { s += b[i] }
+    if s >= bi_base() {
+      out.push(s - bi_base())
+      carry = 1
+    } else {
+      out.push(s)
+      carry = 0
+    }
+    i += 1
+  }
+  if carry > 0 { out.push(carry) }
+  out
+}
+
+// |a| - |b| for |a| >= |b|.
+fn bi_sub_mag(a: List[Int], b: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  var borrow = 0
+  var i = 0
+  while i < a.len() {
+    var d = a[i] - borrow
+    if i < b.len() { d -= b[i] }
+    if d < 0 {
+      out.push(d + bi_base())
+      borrow = 1
+    } else {
+      out.push(d)
+      borrow = 0
+    }
+    i += 1
+  }
+  bi_trim(out)
+}
+
+// Schoolbook product by columns. Each limb product is below 10^18; a column keeps its low and
+// high halves apart, so every partial sum stays near (columns * 10^9), far below 2^63.
+fn bi_mul_mag(a: List[Int], b: List[Int]) -> List[Int] {
+  if a.len() == 0 or b.len() == 0 { return [] }
+  let base = bi_base()
+  var out: List[Int] = []
+  var carry = 0
+  var k = 0
+  let last = a.len() + b.len() - 2
+  while k <= last {
+    var lo = carry % base
+    var hi = carry / base
+    var i = if k - b.len() + 1 > 0 { k - b.len() + 1 } else { 0 }
+    let top = if k < a.len() - 1 { k } else { a.len() - 1 }
+    while i <= top {
+      let t = a[i] * b[k - i]
+      lo += t % base
+      hi += t / base
+      i += 1
+    }
+    out.push(lo % base)
+    carry = lo / base + hi
+    k += 1
+  }
+  while carry > 0 {
+    out.push(carry % base)
+    carry = carry / base
+  }
+  bi_trim(out)
+}
+
+// |a| * m for 0 <= m < 10^9; each step is below 10^18 + 10^9.
+fn bi_mul_small(a: List[Int], m: Int) -> List[Int] {
+  var out: List[Int] = []
+  var carry = 0
+  for x in a {
+    let t = x * m + carry
+    out.push(t % bi_base())
+    carry = t / bi_base()
+  }
+  if carry > 0 { out.push(carry) }
+  bi_trim(out)
+}
+
+// Long division of magnitudes (b nonzero): one quotient limb per step, found by binary search.
+fn bi_divmod_mag(a: List[Int], b: List[Int]) -> (List[Int], List[Int]) {
+  var qd: List[Int] = []
+  var rem: List[Int] = []
+  var i = a.len() - 1
+  while i >= 0 {
+    rem = bi_trim([a[i]].concat(rem))
+    var lo = 0
+    if bi_cmp_mag(rem, b: b) >= 0 {
+      var hi = bi_base() - 1
+      while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if bi_cmp_mag(bi_mul_small(b, m: mid), b: rem) <= 0 { lo = mid } else { hi = mid - 1 }
+      }
+      rem = bi_sub_mag(rem, b: bi_mul_small(b, m: lo))
+    }
+    qd.push(lo)
+    i -= 1
+  }
+  var q: List[Int] = []
+  var j = qd.len() - 1
+  while j >= 0 {
+    q.push(qd[j])
+    j -= 1
+  }
+  (bi_trim(q), rem)
+}
+
+impl BigInt {
+  fn from(x: Int) -> BigInt {
+    var limbs: List[Int] = []
+    var v = x
+    while v != 0 {
+      let r = v % bi_base()
+      limbs.push(if r < 0 { -r } else { r })
+      v = v / bi_base()
+    }
+    bi_make(x < 0, limbs: limbs)
+  }
+
+  // `[+-]digits`; leading zeros are allowed.
+  fn parse(text: String) -> Result[BigInt, String] {
+    let cs = text.codes()
+    var start = 0
+    var negative = false
+    if cs.len() > 0 {
+      if cs[0] == 45 or cs[0] == 43 {
+        negative = cs[0] == 45
+        start = 1
+      }
+    }
+    if start >= cs.len() { return Err("invalid integer `" + text + "`: no digits") }
+    var k = start
+    while k < cs.len() {
+      if cs[k] < 48 or cs[k] > 57 {
+        return Err("invalid integer `" + text + "`: unexpected character `" + cs[k].to_char() + "`")
+      }
+      k += 1
+    }
+    var limbs: List[Int] = []
+    var end = cs.len()
+    while end > start {
+      let lo = if end - 9 > start { end - 9 } else { start }
+      var v = 0
+      var j = lo
+      while j < end {
+        v = v * 10 + (cs[j] - 48)
+        j += 1
+      }
+      limbs.push(v)
+      end = lo
+    }
+    Ok(bi_make(negative, limbs: limbs))
+  }
+
+  fn to_string(self) -> String {
+    if self.limbs.len() == 0 { return "0" }
+    var i = self.limbs.len() - 1
+    var s = if self.negative { "-" } else { "" }
+    s = s + "${self.limbs[i]}"
+    i -= 1
+    while i >= 0 {
+      s = s + "${self.limbs[i]}".pad_left(9, "0")
+      i -= 1
+    }
+    s
+  }
+
+  // `None` when the value is outside Int's range.
+  fn to_int(self) -> Option[Int] {
+    let bound = if self.negative { [854775808, 223372036, 9] } else { [854775807, 223372036, 9] }
+    if bi_cmp_mag(self.limbs, b: bound) > 0 { return None }
+    var acc = 0
+    var i = self.limbs.len() - 1
+    while i >= 0 {
+      acc = acc * bi_base() - self.limbs[i]
+      i -= 1
+    }
+    Some(if self.negative { acc } else { -acc })
+  }
+
+  fn is_zero(self) -> Bool = self.limbs.len() == 0
+
+  fn neg(self) -> BigInt = bi_make(not self.negative, limbs: self.limbs)
+
+  fn abs(self) -> BigInt = BigInt(negative: false, limbs: self.limbs)
+
+  // -1, 0 or 1.
+  fn compare(self, other: BigInt) -> Int {
+    if self.negative != other.negative { return if self.negative { -1 } else { 1 } }
+    let c = bi_cmp_mag(self.limbs, b: other.limbs)
+    if self.negative { -c } else { c }
+  }
+
+  fn eq(self, other: BigInt) -> Bool = self.compare(other) == 0
+
+  fn add(self, other: BigInt) -> BigInt {
+    if self.negative == other.negative {
+      return bi_make(self.negative, limbs: bi_add_mag(self.limbs, b: other.limbs))
+    }
+    let c = bi_cmp_mag(self.limbs, b: other.limbs)
+    if c >= 0 {
+      bi_make(self.negative, limbs: bi_sub_mag(self.limbs, b: other.limbs))
+    } else {
+      bi_make(other.negative, limbs: bi_sub_mag(other.limbs, b: self.limbs))
+    }
+  }
+
+  fn sub(self, other: BigInt) -> BigInt = self.add(other.neg())
+
+  fn mul(self, other: BigInt) -> BigInt = bi_make(
+    self.negative != other.negative,
+    limbs: bi_mul_mag(self.limbs, b: other.limbs),
+  )
+
+  // Truncated quotient and remainder for a nonzero divisor.
+  fn divmod_nonzero(self, other: BigInt) -> (BigInt, BigInt)
+    requires other.limbs.len() > 0
+  {
+    let (q, r) = bi_divmod_mag(self.limbs, b: other.limbs)
+    (bi_make(self.negative != other.negative, limbs: q), bi_make(self.negative, limbs: r))
+  }
+
+  fn divmod(self, other: BigInt) -> Result[(BigInt, BigInt), String] {
+    if other.is_zero() { return Err("division by zero") }
+    Ok(self.divmod_nonzero(other))
+  }
+
+  fn pow(self, e: Int) -> BigInt
+    requires e >= 0
+  {
+    var result = BigInt.from(1)
+    var b = self
+    var n = e
+    while n > 0 {
+      if n % 2 == 1 { result = result.mul(b) }
+      n = n / 2
+      if n > 0 { b = b.mul(b) }
+    }
+    result
+  }
+}

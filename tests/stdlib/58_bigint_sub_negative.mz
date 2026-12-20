@@ -1,0 +1,16 @@
+// expect-output: -864197532086419753208641975320
+// expect-output: -1 -1 true
+// expect-output: 0 false
+import std.bigint.{BigInt}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let a = BigInt.parse("123456789012345678901234567890")?
+  let b = BigInt.parse("987654321098765432109876543210")?
+  sys.out.print_line(a.sub(b).to_string())
+  let x = BigInt.parse("1000000000000000000000000000000")?
+  let y = BigInt.parse("1000000000000000000000000000001")?
+  sys.out.print_line("${x.sub(y).to_string()} ${x.compare(y)} ${x.sub(y).add(y).eq(x)}")
+  let z = a.sub(a)
+  sys.out.print_line("${z.to_string()} ${z.neg().negative}")
+  Ok(())
+}

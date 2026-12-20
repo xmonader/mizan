@@ -1,0 +1,12 @@
+// expect-output: 1606938044258990275541962092341162602522202993782792835301376
+// expect-output: -243 1 0
+import std.bigint.{BigInt}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(BigInt.from(2).pow(200).to_string())
+  let a = BigInt.from(-3).pow(5).to_string()
+  let b = BigInt.from(12345).pow(0).to_string()
+  let c = BigInt.from(0).pow(7).to_string()
+  sys.out.print_line("${a} ${b} ${c}")
+  Ok(())
+}

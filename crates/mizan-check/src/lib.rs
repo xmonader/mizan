@@ -251,6 +251,8 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.json", include_str!("std/json.mz")),
     ("std.regex", include_str!("std/regex.mz")),
     ("std.log", include_str!("std/log.mz")),
+    ("std.bigint", include_str!("std/bigint.mz")),
+    ("std.decimal", include_str!("std/decimal.mz")),
 ];
 
 /// Parse the Mizan-written std modules that `mods` import, directly or through each other.

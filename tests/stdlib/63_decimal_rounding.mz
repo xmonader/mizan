@@ -1,0 +1,36 @@
+// expect-output: 2 4 -2 -4
+// expect-output: 3 -3 2 3 -3
+// expect-output: 1.23 1.24 1.50000
+import std.decimal.{Decimal, Rounding}
+
+fn r(text: String, scale: Int, mode: Rounding) -> String {
+  match Decimal.parse(text) {
+    Ok(d) => d.round(scale, mode: mode).to_string()
+    Err(e) => e
+  }
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(
+    r("2.5", scale: 0, mode: HalfEven) + " " + r("3.5", scale: 0, mode: HalfEven) + " " + r(
+      "-2.5",
+      scale: 0,
+      mode: HalfEven,
+    ) + " " + r("-3.5", scale: 0, mode: HalfEven),
+  )
+  sys.out.print_line(
+    r("2.5", scale: 0, mode: HalfUp) + " " + r("-2.5", scale: 0, mode: HalfUp) + " " + r(
+      "2.9",
+      scale: 0,
+      mode: Down,
+    ) + " " + r("2.1", scale: 0, mode: Up) + " " + r("-2.1", scale: 0, mode: Up),
+  )
+  sys.out.print_line(
+    r("1.2345", scale: 2, mode: HalfEven) + " " + r("1.2351", scale: 2, mode: HalfEven) + " " + r(
+      "1.5",
+      scale: 5,
+      mode: Down,
+    ),
+  )
+  Ok(())
+}

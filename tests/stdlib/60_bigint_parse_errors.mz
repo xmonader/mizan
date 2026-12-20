@@ -1,0 +1,24 @@
+// expect-output: error: invalid integer ``: no digits
+// expect-output: error: invalid integer `-`: no digits
+// expect-output: error: invalid integer `12a3`: unexpected character `a`
+// expect-output: error: invalid integer ` 1`: unexpected character ` `
+// expect-output: 42 0 -7
+import std.bigint.{BigInt}
+
+fn show(r: Result[BigInt, String]) -> String {
+  match r {
+    Ok(b) => b.to_string()
+    Err(e) => "error: " + e
+  }
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(show(BigInt.parse("")))
+  sys.out.print_line(show(BigInt.parse("-")))
+  sys.out.print_line(show(BigInt.parse("12a3")))
+  sys.out.print_line(show(BigInt.parse(" 1")))
+  sys.out.print_line(
+    show(BigInt.parse("+42")) + " " + show(BigInt.parse("-000")) + " " + show(BigInt.parse("-0007")),
+  )
+  Ok(())
+}

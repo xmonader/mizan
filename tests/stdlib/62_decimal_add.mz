@@ -1,0 +1,20 @@
+// expect-output: 0.3 true
+// expect-output: 3.305 -1.50 true 1
+// expect-output: 12.340 -0.05 0.00 7
+import std.decimal.{Decimal}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let s = Decimal.parse("0.1")?.add(Decimal.parse("0.2")?)
+  sys.out.print_line("${s.to_string()} ${s.eq(Decimal.parse("0.3")?)}")
+  let a = Decimal.parse("1.10")?.add(Decimal.parse("2.205")?)
+  let b = Decimal.parse("1.00")?.sub(Decimal.parse("2.5")?)
+  let c = Decimal.parse("1.50")?.eq(Decimal.parse("1.5")?)
+  sys.out.print_line("${a.to_string()} ${b.to_string()} ${c} ${a.compare(b)}")
+  let d = Decimal.parse("12.340")?.to_string()
+  let e = Decimal.parse("-.05").is_ok()
+  let f = Decimal.parse("-0.05")?.to_string()
+  let g = Decimal.parse("-0.00")?.to_string()
+  sys.out.print_line("${d} ${f} ${g} ${Decimal.from_int(7).to_string()}")
+  if e { return Err("`.05` must not parse") }
+  Ok(())
+}

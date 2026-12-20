@@ -1,0 +1,20 @@
+// expect-output: -123456789012345678901234567890 1000000000 999999999 1000000000000000000
+// expect-output: Some(9223372036854775807) Some(-9223372036854775808) None None Some(0)
+// expect-output: -9223372036854775808
+import std.bigint.{BigInt}
+
+fn main(sys: System) -> Result[Unit, String] {
+  var parts: List[String] = []
+  for s in ["-123456789012345678901234567890", "1000000000", "999999999", "1000000000000000000"] {
+    parts.push(BigInt.parse(s)?.to_string())
+  }
+  sys.out.print_line(parts.join(" "))
+  let max = BigInt.parse("9223372036854775807")?
+  let min = BigInt.parse("-9223372036854775808")?
+  let one = BigInt.from(1)
+  sys.out.print_line(
+    "${max.to_int()} ${min.to_int()} ${max.add(one).to_int()} ${min.sub(one).to_int()} ${BigInt.from(0).to_int()}",
+  )
+  sys.out.print_line(BigInt.from(-9223372036854775807 - 1).to_string())
+  Ok(())
+}
