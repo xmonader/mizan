@@ -7,12 +7,14 @@ use std::io::{BufWriter, Write};
 use std::process::ExitCode;
 
 mod build;
+mod repl;
 
 const USAGE: &str = "usage:
   mizan run <file.mz|project> [program args...]   check, then run `main`
   mizan check <file.mz|project> [--format json]   type-check only
   mizan expand <file.mz|project>                  print the program after macro expansion
   mizan test <file.mz|project> [--format json]    run `test` blocks and property-check trait laws
+  mizan repl                              interactive session (reads stdin; :help for commands)
   mizan lsp                               run the language server (LSP over stdin/stdout)
   mizan prove <file.mz|project> [--rlimit N] [--no-cache] [--format json]
                                           prove @total/@proved code with an SMT solver (Z3 or cvc5)
@@ -55,6 +57,9 @@ fn real_main() -> u8 {
     }
     if args.first().map(|a| a == "build").unwrap_or(false) {
         return build::build(&args[1..]);
+    }
+    if args.len() == 1 && args[0] == "repl" {
+        return repl::run();
     }
     if args.len() == 1 && args[0] == "lsp" {
         return u8::from(mizan_lsp::run_stdio() != 0);
