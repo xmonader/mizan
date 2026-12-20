@@ -1,0 +1,5 @@
+fn fact(n: Int) -> Int = if n == 0 { 1 } else { n * fact(n - 1) }
+fn main(sys: System) -> Unit {
+  let _ = sys.out.print_line("${fact(20)}")
+  let _ = sys.out.print_line("${fact(21)}")
+}

@@ -4,6 +4,8 @@ use mizan_syntax::SourceMap;
 use std::io::{BufWriter, Write};
 use std::process::ExitCode;
 
+mod build;
+
 const USAGE: &str = "usage:
   mizan run <file.mz|project> [program args...]   check, then run `main`
   mizan check <file.mz|project> [--format json]   type-check only
@@ -13,6 +15,8 @@ const USAGE: &str = "usage:
                                           prove @total/@proved code with an SMT solver (Z3 or cvc5)
   mizan fmt <file.mz|dir> [--check]       format in the canonical style; --check lists unformatted files
   mizan new <name>                        create a project: <name>/mizan.toml and <name>/src/main.mz
+  mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--cc compiler]
+                                          compile to a native executable through C (see docs/native.md)
 
 A project is a directory with `mizan.toml` and `src/`; its entry point is `src/main.mz` (`module main`).
 
@@ -33,6 +37,9 @@ fn real_main() -> u8 {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(|a| a == "fmt").unwrap_or(false) {
         return fmt(&args[1..]);
+    }
+    if args.first().map(|a| a == "build").unwrap_or(false) {
+        return build::build(&args[1..]);
     }
     if args.len() == 1 && args[0] == "lsp" {
         return u8::from(mizan_lsp::run_stdio() != 0);
