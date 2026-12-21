@@ -577,6 +577,9 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
         project.packages.push(String::new());
         project.modules.push(m);
     }
+    if diags.is_empty() {
+        diags.extend(crate::desugar::desugar(&mut project.modules, &mut ld.next_id));
+    }
     (project, diags)
 }
 

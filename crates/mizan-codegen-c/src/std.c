@@ -355,3 +355,137 @@ static V mz_s_from_codes(V a0, V a1, const char *site) {
     }
     return sb_done(&b);
 }
+
+/* ---------- sets (maps whose values are Unit), Map.from/get_or/merge/update, list insert/remove ---------- */
+static V mz_set_of_list(V l) {
+    MzMap *m = mz_map_new(0);
+    V r = mz_obj(T_MAP, m);
+    for (int64_t i = 0; i < VEC(l)->len; i++)
+        if (mz_map_find(m, VEC(l)->a[i]) < 0) mz_map_put(m, mz_dup(VEC(l)->a[i]), MZ_UNIT);
+    return r;
+}
+static V mz_s_set_empty(V a0, V a1, const char *site) { (void)a0; (void)a1; (void)site; return mz_map_empty(); }
+static V mz_s_set_from(V a0, V a1, const char *site) {
+    (void)a1;
+    if (a0.t != T_LIST) mz_panic(site, "internal error: bad `Set.from`");
+    return mz_set_of_list(a0);
+}
+static V mz_s_map_from(V a0, V a1, const char *site) {
+    (void)a1;
+    if (a0.t != T_LIST) mz_panic(site, "internal error: bad `Map.from`");
+    MzMap *m = mz_map_new(0);
+    V r = mz_obj(T_MAP, m);
+    for (int64_t i = 0; i < VEC(a0)->len; i++) {
+        MzVec *t = VEC(VEC(a0)->a[i]);
+        mz_map_put(m, mz_dup(t->a[0]), mz_dup(t->a[1]));
+    }
+    return r;
+}
+static V mz_map_copy(V r) {
+    MzMap *m = mz_map_new(MAP(r)->len);
+    for (int64_t i = 0; i < MAP(r)->len; i++) { m->k[i] = mz_dup(MAP(r)->k[i]); m->v[i] = mz_dup(MAP(r)->v[i]); }
+    m->len = MAP(r)->len;
+    return mz_obj(T_MAP, m);
+}
+BI(to_set) { UNUSED; if (r.t != T_LIST) mz_nomethod("to_set", r, site); return mz_set_of_list(r); }
+BI(map_get_or) {
+    UNUSED;
+    if (r.t != T_MAP) mz_nomethod("get_or", r, site);
+    int64_t i = mz_map_find(MAP(r), a0);
+    return mz_dup(i < 0 ? a1 : MAP(r)->v[i]);
+}
+BI(map_merge) {
+    UNUSED;
+    if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("merge", r, site);
+    V out = mz_map_copy(r);
+    for (int64_t i = 0; i < MAP(a0)->len; i++) mz_map_put(MAP(out), mz_dup(MAP(a0)->k[i]), mz_dup(MAP(a0)->v[i]));
+    return out;
+}
+BI(set_contains) { UNUSED; if (r.t != T_MAP) mz_nomethod("contains", r, site); return mz_bool(mz_map_find(MAP(r), a0) >= 0); }
+BI(set_len) { UNUSED; if (r.t != T_MAP) mz_nomethod("len", r, site); return (V){T_INT, {.i = MAP(r)->len}}; }
+BI(set_is_empty) { UNUSED; if (r.t != T_MAP) mz_nomethod("is_empty", r, site); return mz_bool(MAP(r)->len == 0); }
+BI(set_to_list) {
+    UNUSED;
+    if (r.t != T_MAP) mz_nomethod("to_list", r, site);
+    MzVec *o = mz_vec_new(MAP(r)->len);
+    for (int64_t i = 0; i < MAP(r)->len; i++) mz_vec_push(o, mz_dup(MAP(r)->k[i]));
+    return mz_obj(T_LIST, o);
+}
+/* keep the keys of r that are (keep = 1) or are not (keep = 0) in s */
+static V mz_set_filter(V r, V s, int keep) {
+    MzMap *m = mz_map_new(0);
+    V out = mz_obj(T_MAP, m);
+    for (int64_t i = 0; i < MAP(r)->len; i++)
+        if ((mz_map_find(MAP(s), MAP(r)->k[i]) >= 0) == keep) mz_map_put(m, mz_dup(MAP(r)->k[i]), MZ_UNIT);
+    return out;
+}
+BI(set_union) {
+    UNUSED;
+    if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("union", r, site);
+    V out = mz_map_copy(r);
+    for (int64_t i = 0; i < MAP(a0)->len; i++) mz_map_put(MAP(out), mz_dup(MAP(a0)->k[i]), MZ_UNIT);
+    return out;
+}
+BI(set_intersection) { UNUSED; if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("intersection", r, site); return mz_set_filter(r, a0, 1); }
+BI(set_difference) { UNUSED; if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("difference", r, site); return mz_set_filter(r, a0, 0); }
+BI(set_is_subset) {
+    UNUSED;
+    if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("is_subset", r, site);
+    for (int64_t i = 0; i < MAP(r)->len; i++)
+        if (mz_map_find(MAP(a0), MAP(r)->k[i]) < 0) return mz_bool(0);
+    return mz_bool(1);
+}
+static V mz_bm_set_insert(V *p, V a0, V a1, const char *site) {
+    mz_drop(a1);
+    if (p->t != T_MAP) mz_panic(site, "internal error: bad mutating method `insert`");
+    if (mz_map_find(MAP(*p), a0) >= 0) { mz_drop(a0); return mz_bool(0); }
+    mz_map_put(mz_map_uniq(p), a0, MZ_UNIT);
+    return mz_bool(1);
+}
+static V mz_bm_set_remove(V *p, V a0, V a1, const char *site) {
+    V r = mz_bm_remove(p, a0, a1, site);
+    int had = mz_try_good(r, site);
+    mz_drop(r);
+    return mz_bool(had);
+}
+static V mz_bm_list_insert(V *p, V a0, V a1, const char *site) {
+    if (p->t != T_LIST) mz_panic(site, "internal error: bad mutating method `insert`");
+    int64_t i = a0.u.i, n = VEC(*p)->len;
+    if (i < 0 || i > n) {
+        char buf[128];
+        mz_drop(a1);
+        snprintf(buf, sizeof buf, "insert index %lld is out of range for length %lld", (long long)i, (long long)n);
+        mz_panic(site, buf);
+    }
+    MzVec *o = mz_vec_uniq(p);
+    mz_vec_push(o, a1);
+    memmove(o->a + i + 1, o->a + i, (size_t)(n - i) * sizeof(V));
+    o->a[i] = a1;
+    return MZ_UNIT;
+}
+static V mz_bm_list_remove(V *p, V a0, V a1, const char *site) {
+    mz_drop(a1);
+    if (p->t != T_LIST) mz_panic(site, "internal error: bad mutating method `remove`");
+    int64_t i = a0.u.i, n = VEC(*p)->len;
+    if (i < 0 || i >= n) {
+        char buf[128];
+        snprintf(buf, sizeof buf, "remove index %lld is out of range for length %lld", (long long)i, (long long)n);
+        mz_panic(site, buf);
+    }
+    MzVec *o = mz_vec_uniq(p);
+    V v = o->a[i];
+    memmove(o->a + i, o->a + i + 1, (size_t)(n - i - 1) * sizeof(V));
+    o->len--;
+    return v;
+}
+static V mz_bm_map_update(V *p, V a0, V a1, V a2, const char *site) {
+    if (p->t != T_MAP) mz_panic(site, "internal error: bad mutating method `update`");
+    int64_t i = mz_map_find(MAP(*p), a0);
+    V old = a1;
+    if (i >= 0) { mz_drop(a1); old = mz_dup(MAP(*p)->v[i]); }
+    V args[1] = {old};
+    V nv = mz_call(a2, args, site);
+    mz_drop(a2);
+    mz_map_put(mz_map_uniq(p), a0, nv);
+    return MZ_UNIT;
+}

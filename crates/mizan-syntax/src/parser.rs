@@ -381,6 +381,25 @@ impl Parser {
         if level.is_some() && !self.at(&Tok::Fn) {
             return self.error("`@total` and `@proved` apply to modules and functions");
         }
+        if matches!(self.peek(), Tok::Ident(c) if c == "const") && matches!(self.peek_at(1), Tok::Ident(_)) {
+            if level.is_some() {
+                return self.error("`@total` and `@proved` apply to modules and functions");
+            }
+            let kw = self.bump().span;
+            let (name, name_span) = self.ident()?;
+            let screaming = name.chars().any(|c| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+            if !screaming {
+                return self.error(format!("a constant's name is written in SCREAMING_CASE (`{}`)", name.to_uppercase()));
+            }
+            self.expect(&Tok::Colon)?;
+            let ret = Some(self.ty()?);
+            self.expect(&Tok::Eq)?;
+            self.skip_nl();
+            let body = Some(self.expr()?);
+            let span = kw.to(self.prev_span());
+            let f = FnDecl { name, name_span, generics: Vec::new(), params: Vec::new(), ret, requires: Vec::new(), ensures: Vec::new(), decreases: None, level: None, kind: FnKind::Normal, body, expr_body: true, is_pub, span };
+            return Ok(Item { kind: ItemKind::Fn(f), is_pub, span: start.to(self.prev_span()) });
+        }
         let kind = match self.peek() {
             Tok::Fn => {
                 let mut f = self.fn_decl(is_pub, true)?;

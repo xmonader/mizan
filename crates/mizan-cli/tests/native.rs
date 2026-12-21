@@ -43,6 +43,8 @@ fn check(path: &Path, tmp: &Path) -> Outcome {
     }
     let mizan = env!("CARGO_BIN_EXE_mizan");
     let interp = out(Command::new(mizan).arg("run").arg(file).args(&args).current_dir(dir));
+    // Warnings are reported when the program is checked: by `mizan run` and by `mizan build`, not by the executable.
+    let interp = (interp.0, interp.1, strip_warnings(&interp.2));
     let exe = tmp.join(path.file_stem().unwrap());
     let (code, _, err) = out(Command::new(mizan).arg("build").arg(file).arg("-o").arg(&exe).current_dir(dir));
     if code != 0 {
@@ -110,4 +112,25 @@ fn native_matches_interpreter() {
     }
     assert!(fails.is_empty(), "{} program(s) differ:\n{}", fails.len(), fails.join("\n"));
     assert!(matched >= 40, "only {matched} programs matched");
+}
+
+/// `stderr` without the rendered warnings (`warning[W...]` and its location, snippet and notes).
+fn strip_warnings(stderr: &str) -> String {
+    let mut out = String::new();
+    let mut in_warning = false;
+    for l in stderr.lines() {
+        if l.starts_with("warning[") {
+            in_warning = true;
+            continue;
+        }
+        let t = l.trim_start();
+        let part = t.starts_with("--> ") || t.starts_with('|') || t.starts_with("= ") || t.split_once(" |").is_some_and(|(n, _)| n.chars().all(|c| c.is_ascii_digit()));
+        if in_warning && part {
+            continue;
+        }
+        in_warning = false;
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
 }

@@ -36,10 +36,13 @@ const BUILTINS: &[&str] = &[
     "list_sum", "list_sum_float", "list_min", "list_max", "index_of",
     // concurrency (conc.c)
     "spawn", "map_result", "start", "send", "try_send", "close", "recv", "par_map",
+    // sets (maps with unit values) and more map operations (std.c)
+    "to_set", "map_get_or", "map_merge", "set_contains", "set_len", "set_is_empty", "set_to_list", "set_union",
+    "set_intersection", "set_difference", "set_is_subset",
 ];
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
-const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes"];
-const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert"];
+const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from"];
+const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove"];
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.
 pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<String, Vec<Diagnostic>> {
@@ -1892,12 +1895,14 @@ impl<'a> Gen<'a> {
                 let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
                 let vals = self.eval_list(&xs);
                 let taken: Vec<String> = vals.iter().map(|v| self.take(v)).collect();
-                let a0 = taken.first().cloned().unwrap_or_else(|| "MZ_UNIT".into());
-                let a1 = taken.get(1).cloned().unwrap_or_else(|| "MZ_UNIT".into());
+                let mut cargs = taken.clone();
+                while cargs.len() < 2 {
+                    cargs.push("MZ_UNIT".into());
+                }
                 let n = pl.segs.len();
                 let ps = self.chain(&pl, n, &site);
                 let t = self.tmp();
-                self.emit(&format!("{t} = mz_bm_{m}({}, {a0}, {a1}, {site});", ps[n]));
+                self.emit(&format!("{t} = mz_bm_{m}({}, {}, {site});", ps[n], cargs.join(", ")));
                 for p in ps[..n].iter().rev() {
                     self.emit(&format!("mz_recheck(*{p}, {site});"));
                 }

@@ -1,0 +1,10 @@
+// A Result dropped in statement position is reported (W0101) but the program still runs.
+// expect-output: done
+// expect-stderr: warning[W0101]
+fn parse(s: String) -> Result[Int, String] = Int.parse(s)
+
+fn main(sys: System) -> Unit {
+  parse("12")
+  let _ = parse("x")
+  sys.out.print_line("done")
+}

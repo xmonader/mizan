@@ -22,7 +22,8 @@ impl Diagnostic {
 
     /// Human-readable form with a source snippet and a caret under the span.
     pub fn render(&self, sm: &SourceMap) -> String {
-        let mut s = format!("error[{}]: {}\n", self.code, self.message);
+        let kind = if self.is_warning() { "warning" } else { "error" };
+        let mut s = format!("{kind}[{}]: {}\n", self.code, self.message);
         s += &render_location(sm, self.span);
         let pad = " ".repeat(self.span.line.to_string().len());
         for n in &self.notes {
@@ -31,12 +32,18 @@ impl Diagnostic {
         s
     }
 
+    /// Whether this is a warning (a `W` code) rather than an error.
+    pub fn is_warning(&self) -> bool {
+        self.code.starts_with('W')
+    }
+
     /// One JSON object on one line.
     pub fn to_json(&self, sm: &SourceMap) -> String {
         let notes: Vec<String> = self.notes.iter().map(|n| format!("\"{}\"", json_escape(n))).collect();
         format!(
-            "{{\"code\":\"{}\",\"severity\":\"error\",\"file\":\"{}\",\"line\":{},\"col\":{},\"message\":\"{}\",\"notes\":[{}]}}",
+            "{{\"code\":\"{}\",\"severity\":\"{}\",\"file\":\"{}\",\"line\":{},\"col\":{},\"message\":\"{}\",\"notes\":[{}]}}",
             self.code,
+            if self.is_warning() { "warning" } else { "error" },
             json_escape(&sm.file(self.span.file).name),
             self.span.line,
             self.span.col,
