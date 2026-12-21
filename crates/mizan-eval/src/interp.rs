@@ -2119,6 +2119,41 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// Runs `main`'s body from its statement `skip` on, with `env` holding the bindings that the
+    /// statements before `skip` made in an earlier run (empty on the first run, when `main`'s
+    /// capability parameter is bound here). Returns how the run ended and the bindings after it,
+    /// so an embedder (the REPL) runs each statement once and keeps its state between inputs.
+    pub fn run_main_from(&mut self, skip: usize, env: Env<'a>) -> (Result<Option<String>, Panic>, Env<'a>) {
+        let none = |m: &str| Err(Panic { message: m.into(), span: Span::default(), notes: Vec::new() });
+        let Some(d) = self.fns.get("main").copied() else {
+            return (none("no `main` function"), env);
+        };
+        let Some(Expr { kind: ExprKind::Block(stmts), .. }) = d.body.as_ref() else {
+            return (none("`main` has no block body"), env);
+        };
+        self.sched = Sched::new();
+        self.tyenv.clear();
+        self.env = env;
+        if let Some(p) = d.params.first() {
+            if self.lookup(&p.name).is_none() {
+                self.env.push((Rc::from(p.name.as_str()), Value::Cap(Cap::System)));
+            }
+        }
+        let r = self.block(stmts.get(skip..).unwrap_or(&[]));
+        self.flush();
+        let env = std::mem::take(&mut self.env);
+        let is_err = |v: &Value<'a>| match v {
+            Value::Variant(x) if &*x.name == "Err" => Some(show(&x.fields[0].1, false)),
+            _ => None,
+        };
+        let r = match r {
+            Ok(v) | Err(Ctrl::Return(v)) => Ok(is_err(&v)),
+            Err(Ctrl::Panic(p)) => Err(*p),
+            Err(_) => Ok(None),
+        };
+        (r, env)
+    }
+
     pub fn run_tests(&mut self) -> Vec<TestReport> {
         let tests = self.tests.clone();
         let mut out = Vec::new();
