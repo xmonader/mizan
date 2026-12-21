@@ -36,6 +36,8 @@ pub enum Value<'a> {
     Receiver(Rc<RefCell<Chan<'a>>>),
     Actor(Rc<RefCell<ActorInst<'a>>>),
     ActorInit(Rc<str>),
+    /// The `Net` capability or a socket (`TcpListener`, `TcpStream`, `UdpSocket`).
+    Net(Rc<crate::net::NetObj>),
 }
 
 #[derive(Clone)]
@@ -234,7 +236,7 @@ pub fn values_eq<'a>(a: &Value<'a>, b: &Value<'a>) -> bool {
                 && x.enum_name == y.enum_name
                 && x.fields.iter().zip(y.fields.iter()).all(|(p, q)| values_eq(&p.1, &q.1))
         }
-        (Value::Func(_), _) | (Value::Scope(_), _) | (Value::Actor(_), _) | (Value::Task(_), _) | (Value::Sender(_), _) | (Value::Receiver(_), _) => false,
+        (Value::Func(_), _) | (Value::Scope(_), _) | (Value::Actor(_), _) | (Value::Task(_), _) | (Value::Sender(_), _) | (Value::Receiver(_), _) | (Value::Net(_), _) => false,
         _ => cmp_values(a, b) == Ordering::Equal && rank(a) == rank(b),
     }
 }
@@ -311,6 +313,7 @@ pub fn show(v: &Value, top: bool) -> String {
         Value::Receiver(c) => format!("<receiver of channel #{}>", c.borrow().id),
         Value::Actor(a) => format!("<actor {}>", a.borrow().name),
         Value::ActorInit(n) => format!("<new {n}>"),
+        Value::Net(o) => o.show(),
     }
 }
 

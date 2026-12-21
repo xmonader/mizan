@@ -9,6 +9,7 @@
 
 mod ffi;
 pub mod interp;
+pub mod net;
 pub mod sched;
 pub mod value;
 

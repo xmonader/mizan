@@ -39,6 +39,7 @@ impl<'a> Ck<'a> {
         let pure = |ps: Vec<Ty>, r: Ty, res: &str| Some((ps, r, false, n(res)));
         match (rt, name) {
             (Named(p, _), "is_null") if p == "Ptr" => pure(vec![], Bool, "ptr_is_null"),
+            (Str, "to_utf8") => pure(vec![], Ty::list(Int), "str_to_utf8"),
             (Str, "find") => pure(vec![Str], Ty::option(Int), "str_find"),
             (Str, "replace") => pure(vec![Str, Str], Str, "replace"),
             (Str, "slice") => pure(vec![Int, Int], Str, "str_slice"),
@@ -145,6 +146,37 @@ impl<'a> Ck<'a> {
                 "exit" => pure(vec![Int], Unit, "process_exit"),
                 _ => None,
             },
+            (Named(s, _), _) if matches!(s.as_str(), "Net" | "TcpListener" | "TcpStream" | "UdpSocket") => {
+                let r = |t: Ty| Ty::result(t, Ty::named("NetError"));
+                let bytes = || Ty::list(Int);
+                match (s.as_str(), name) {
+                    ("Net", "only") => pure(vec![Str], Ty::named("Net"), "net_only"),
+                    ("Net", "only_port") => pure(vec![Int], Ty::named("Net"), "net_only_port"),
+                    ("Net", "connect") => pure(vec![Str], r(Ty::named("TcpStream")), "net_connect"),
+                    ("Net", "connect_timeout") => pure(vec![Str, Duration], r(Ty::named("TcpStream")), "net_connect_timeout"),
+                    ("Net", "listen") => pure(vec![Str], r(Ty::named("TcpListener")), "net_listen"),
+                    ("Net", "udp") => pure(vec![Str], r(Ty::named("UdpSocket")), "net_udp"),
+                    ("Net", _) => None,
+                    (_, "set_timeout") => pure(vec![Duration], Unit, "sock_set_timeout"),
+                    (_, "clear_timeout") => pure(vec![], Unit, "sock_clear_timeout"),
+                    (_, "close") => pure(vec![], Unit, "sock_close"),
+                    (_, "local_addr") => pure(vec![], Str, "sock_local_addr"),
+                    ("TcpListener" | "UdpSocket", "port") => pure(vec![], Int, "sock_port"),
+                    ("TcpListener", "accept") => pure(vec![], r(Ty::named("TcpStream")), "tcpl_accept"),
+                    ("TcpStream", "read" | "read_exact") => pure(vec![Int], r(bytes()), &format!("tcp_{name}")),
+                    ("TcpStream", "read_line") => pure(vec![], r(Ty::option(Str)), "tcp_read_line"),
+                    ("TcpStream", "read_line_max") => pure(vec![Int], r(Ty::option(Str)), "tcp_read_line_max"),
+                    ("TcpStream", "read_rest") => pure(vec![Int], r(Str), "tcp_read_rest"),
+                    ("TcpStream", "write") => pure(vec![bytes()], r(Unit), "tcp_write"),
+                    ("TcpStream", "write_text") => pure(vec![Str], r(Unit), "tcp_write_text"),
+                    ("TcpStream", "shutdown") => pure(vec![], Unit, "tcp_shutdown"),
+                    ("TcpStream", "peer_addr") => pure(vec![], Str, "tcp_peer_addr"),
+                    ("UdpSocket", "send_to") => pure(vec![bytes(), Str], r(Int), "udp_send_to"),
+                    ("UdpSocket", "send_text_to") => pure(vec![Str, Str], r(Int), "udp_send_text_to"),
+                    ("UdpSocket", "recv_from") => pure(vec![Int], r(Ty::named("Datagram")), "udp_recv_from"),
+                    _ => None,
+                }
+            }
             (Named(s, _), _) if s == "Fs" || s == "FsRead" => {
                 let me = Ty::named(s);
                 let write = s == "Fs";
@@ -175,6 +207,7 @@ impl<'a> Ck<'a> {
         let (ps, ret, res): (Vec<Ty>, Ty, &str) = match (tn, name) {
             ("Float64", "parse") => (vec![Ty::Str], Ty::result(Ty::Float, Ty::Str), "parse_float"),
             ("Bool", "parse") => (vec![Ty::Str], Ty::result(Ty::Bool, Ty::Str), "parse_bool"),
+            ("String", "from_utf8") => (vec![Ty::list(Ty::Int)], Ty::Str, "str_from_utf8"),
             ("String", "from_codes") => (vec![Ty::list(Ty::Int)], Ty::Str, "from_codes"),
             ("Set", "empty") => {
                 let t = set(self.fresh());

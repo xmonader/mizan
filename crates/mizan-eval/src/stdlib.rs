@@ -166,6 +166,7 @@ impl<'a> Interp<'a> {
                 Value::Cap(Cap::Rng(self.std.rngs.len() - 1))
             }
             "sys_env" => Value::Cap(Cap::Env(usize::MAX)),
+            "sys_net" => Value::Net(Rc::new(crate::net::NetObj::new(crate::net::Obj::Cap(crate::net::Policy::default())))),
             _ => Value::Cap(Cap::Process),
         }
     }
@@ -216,6 +217,17 @@ impl<'a> Interp<'a> {
                 self.std.rngs.push(pcg_seed(int(&a0) as u64, 54));
                 Value::Cap(Cap::Rng(self.std.rngs.len() - 1))
             }
+            "str_from_utf8" => {
+                let mut b = Vec::new();
+                for x in list_of(&a0).iter() {
+                    let n = int(x);
+                    if !(0..=255).contains(&n) {
+                        return self.panic(span, format!("byte {n} is out of range 0..=255"));
+                    }
+                    b.push(n as u8);
+                }
+                string(String::from_utf8_lossy(&b).into_owned())
+            }
             "fs_fake" => {
                 self.std.stores.push(Store::default());
                 self.std.roots.push((Some(self.std.stores.len() - 1), String::new()));
@@ -248,6 +260,7 @@ impl<'a> Interp<'a> {
             Value::List(l) => self.std_list(m, l.clone(), a0, &a1, span),
             Value::Map(mp) => Ok(std_map(m, mp, &a0, &a1)),
             Value::Cap(c) => self.std_cap(m, *c, &a0, &a1, span),
+            Value::Net(o) => self.net_method(m, o, &a0, &a1, span),
             _ => Ok(None),
         };
         match r {
@@ -260,6 +273,7 @@ impl<'a> Interp<'a> {
     fn std_str(&mut self, m: &str, s: &Rc<str>, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> Opt<'a> {
         let n = s.chars().count() as i64;
         Ok(Some(match m {
+            "str_to_utf8" => mk(s.bytes().map(|b| Value::Int(i64::from(b))).collect()),
             "str_find" => match s.find(&*str_of(a0)) {
                 Some(b) => some(Value::Int(s[..b].chars().count() as i64)),
                 None => none(),
