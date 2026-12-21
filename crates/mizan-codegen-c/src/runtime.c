@@ -8,6 +8,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <math.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -18,7 +19,7 @@
 #define MZ_THREADS 1
 #endif
 
-enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_MAP, T_REC, T_VAR, T_RANGE, T_FUNC, T_ARGS };
+enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_MAP, T_REC, T_VAR, T_RANGE, T_FUNC, T_ARGS, T_SCOPE, T_TASK, T_SEND, T_RECV, T_ACTOR };
 enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD };
 enum { VID_SOME, VID_NONE, VID_OK, VID_ERR };
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW };
@@ -47,6 +48,16 @@ extern const char *const mz_fnames[];
 static const MzDesc *mz_ioerror_desc;
 static V mz_args_v;
 static int64_t mz_depth;
+/* A panic catcher (tasks, scope bodies, actor handlers): `mz_die` jumps to the innermost one
+ * with the rendered panic text in `mz_caught` instead of exiting. */
+typedef struct MzCatch { jmp_buf jb; struct MzCatch *prev; int64_t depth; } MzCatch;
+static MzCatch *mz_catch_top;
+static char *mz_caught;
+static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; mz_catch_top = c; }
+static void mz_catch_pop(MzCatch *c) { mz_catch_top = c->prev; }
+static V mz_c_smap(V r, V xs, V f, const char *site, int res);
+static V mz_c_join(V r, const char *site);
+static void mz_conc_free(V v);
 static int mz_exit_code;
 static void mz_program(void);
 
@@ -209,7 +220,7 @@ static void mz_free(V v) {
         for (int i = 0; i < f->n; i++) mz_drop(f->env[i]);
         free(f); break;
     }
-    default: break;
+    default: mz_conc_free(v); break;
     }
 }
 
@@ -271,6 +282,7 @@ static void sb_quote(MzSB *b, const char *s, int64_t n) {
     sb_ch(b, '"');
 }
 static void sb_show(MzSB *b, V v, int top);
+static void mz_conc_show(MzSB *b, V v);
 static void sb_fields(MzSB *b, MzAgg *a) {
     for (int i = 0; i < a->d->n; i++) {
         if (i) sb_puts(b, ", ");
@@ -308,6 +320,7 @@ static void sb_show(MzSB *b, V v, int top) {
     }
     case T_RANGE: sb_i64(b, RNG(v)->lo); sb_puts(b, "..<"); sb_i64(b, RNG(v)->hi); break;
     case T_FUNC: sb_puts(b, "<fn>"); break;
+    case T_SCOPE: case T_TASK: case T_SEND: case T_RECV: case T_ACTOR: mz_conc_show(b, v); break;
     case T_DUR: if (v.u.i % 1000 == 0) { sb_i64(b, v.u.i / 1000); sb_ch(b, 's'); } else { sb_i64(b, v.u.i); sb_puts(b, "ms"); } break;
     case T_CAP: {
         static const char *const n[] = {"<System>", "<Out>", "<Fs>", "<FsRead>"};
@@ -331,6 +344,13 @@ static char *mz_show_c(V v, int top) { MzSB b; sb_init(&b); sb_show(&b, v, top);
 #define MZ_NORET
 #endif
 static MZ_NORET void mz_die(MzSB *b) {
+    if (mz_catch_top) {
+        MzCatch *c = mz_catch_top;
+        mz_catch_top = c->prev;
+        mz_depth = c->depth;
+        mz_caught = sb_cstr(b);
+        longjmp(c->jb, 1);
+    }
     fflush(stdout);
     fwrite(b->p, 1, b->n, stderr);
     fflush(stderr);
@@ -973,6 +993,7 @@ BI(map_err) {
 }
 BI(map) {
     UNUSED;
+    if (r.t == T_SCOPE) return mz_c_smap(r, a0, a1, site, 0);
     if (r.t == T_LIST) {
         MzVec *o = mz_vec_new(VEC(r)->len);
         for (int64_t i = 0; i < VEC(r)->len; i++) { V args[1] = {mz_dup(VEC(r)->a[i])}; mz_vec_push(o, mz_call(a0, args, site)); }
@@ -1077,6 +1098,7 @@ BI(concat) {
 BI(indices) { UNUSED; if (r.t == T_LIST) return mz_range_v(0, VEC(r)->len); mz_nomethod("indices", r, site); }
 BI(join) {
     UNUSED;
+    if (r.t == T_TASK) return mz_c_join(r, site);
     if (r.t != T_LIST) mz_nomethod("join", r, site);
     MzSB b; sb_init(&b);
     for (int64_t i = 0; i < VEC(r)->len; i++) {

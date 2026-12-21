@@ -1,0 +1,59 @@
+// Concurrency on the native backend: tasks, bounded channels, `select` with a `closed` arm,
+// an actor with an invariant, nested scopes and `map`. Output must equal `mizan run`.
+module main
+
+actor Counter {
+  var n: Int = 0
+  invariant n >= 0
+  on add(k: Int) {
+    n += k
+  }
+  on get() -> Int {
+    n
+  }
+}
+
+fn square(x: Int) -> Int = x * x
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[Int](capacity: 2)
+  let (wtx, wrx) = channel[String](capacity: 1)
+  let (log, inner, total) = scope(deadline: 5.seconds) { s =>
+    let c = s.start(Counter())
+    let p1 = s.spawn(fn() {
+      for i in 1..=5 {
+        tx.send(i)
+      }
+      tx.close()
+    })
+    let p2 = s.spawn(fn() {
+      for w in ["a", "b", "c"] {
+        wtx.send(w)
+      }
+      wtx.close()
+    })
+    var log: List[String] = []
+    var open = true
+    while open {
+      select {
+        x from rx => {
+          c.send(add(k: x))
+          log.push("n${x}")
+        }
+        w from wrx => log.push(w)
+        closed => { open = false }
+      }
+    }
+    p1.join()
+    p2.join()
+    let inner = scope(deadline: none) { t =>
+      let a = t.spawn(fn() => square(7))
+      let b = t.spawn(fn() => square(8))
+      (a.join() + b.join(), t.map([1, 2, 3], square))
+    }
+    (log, inner, c.ask(get()))
+  }
+  sys.out.print_line("${log}")?
+  sys.out.print_line("${inner}")?
+  sys.out.print_line("${total}")
+}

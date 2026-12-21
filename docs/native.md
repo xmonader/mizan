@@ -35,6 +35,12 @@ is one translation unit: the runtime (`crates/mizan-codegen-c/src/runtime.c`, em
 - **Same output.** Value display (including floats as Rust prints them), map order (maps are sorted
   vectors under the interpreter's total order), stable sorting, string splitting/trimming with Unicode
   whitespace, argument parsing (`flag`, `positional`) and `read_text` errors follow the interpreter.
+- **Same schedule.** Tasks are coroutines (`ucontext`) on the program's one thread, driven by a C port
+  of the interpreter's scheduler (`mizan-eval/src/sched.rs`): the same baton-passing points, the same
+  FIFO ready queue, the same wake order, per-task `select` rotation, the same cancellation and the same
+  deadlock report, so a concurrent program prints exactly what `mizan run` prints. Panics in tasks,
+  scope bodies and actor handlers are caught with `setjmp`/`longjmp` and re-raised where the interpreter
+  re-raises them. See "Concurrency" below.
 - **Never wrong code.** A construct the backend does not handle is rejected with a coded diagnostic that
   names it, and nothing is built.
 
@@ -52,11 +58,11 @@ is one translation unit: the runtime (`crates/mizan-codegen-c/src/runtime.c`, em
 | built-in methods on strings, numbers, lists, maps, options, results, ranges, `Args` | supported (all the interpreter has) |
 | `System` capabilities: `out.print`/`print_line`, `fs.read_only().read_text`, `args` | supported |
 | projects (`mizan.toml`, modules, imports) | supported |
-| `scope`, `spawn`/`join`, deadlines (structured concurrency) | not yet: `M1000` |
-| channels | not yet: `M1001` |
-| `select` | not yet: `M1002` |
-| actors (`send`, `ask`) | not yet: `M1003` |
-| a built-in method the runtime lacks (only concurrency ones today) | `M1004` |
+| `scope`, `spawn`/`join`, `map`/`map_result`, deadlines, cancellation, deadlock reports | supported (same schedule as `mizan run`) |
+| bounded channels: `send`, `try_send`, `recv`, `close`, close when the last sender is dropped | supported |
+| `select` (fair rotation, `after` and `closed` arms) | supported |
+| actors: `start`, `send`, `ask`, run-to-completion handlers, invariants, failures | supported |
+| a built-in method the runtime lacks (some `std` modules: clock, rng, fs fakes, env, process, log) | `M1004` |
 | anything the checker left unresolved for this backend | `M1009` |
 | `mizan test` blocks and trait-law property tests | not compiled: use `mizan test` |
 | `lowercase` / `uppercase` | ASCII letters only (the interpreter maps all of Unicode) |
@@ -66,6 +72,30 @@ Known differences that cannot change output of a correct program: a temporary th
 not behaviour; reference counts only ever err upward, which can cost an extra copy but never shares a
 mutation). On non-Unix systems the program runs on the main thread's default stack.
 
+## Concurrency
+
+`crates/mizan-codegen-c/src/conc.c` is the native side of structured concurrency.
+
+- **Scheduler.** Task 0 is `main`; each `s.spawn(f)` gets a coroutine with a 64 MiB stack (allocated
+  lazily by the OS) and runs at once, the spawner going to the front of the ready queue. A blocking
+  operation (full `send`, empty `recv`, `select`, `join`, the end of a scope) records what it waits
+  on (channel ids, or `2^40 + task id`) and hands the baton to the first ready task; a send, receive,
+  close or finishing task moves the tasks waiting on it to the back of the queue. `select ... after d`
+  waits with a deadline; when nothing can run and only timed waits remain the runtime sleeps until the
+  earliest one. When nothing can run at all, every waiting task is woken with
+  `deadlock: every task is blocked` and one note per task, as in the interpreter.
+- **Scopes.** The scope body is compiled inline under a panic catcher; `return` and `?` inside it
+  give the scope's value. At the end of the scope the runtime cancels the unfinished tasks if the
+  body or any task failed, waits for every task, then reports, in the interpreter's order, the body's
+  panic, a deadlock, the first task panic in spawn order, an unobserved actor failure, and an exceeded
+  deadline. The call-depth counter, the active catcher and the actor-handler depth are saved and
+  restored per task on every switch.
+- **Channels** are ring buffers with ids numbered from 1 in creation order. Dropping the last copy
+  of a `Sender` closes the channel (reference counting decides, as `Rc` does in the interpreter).
+- **Actors** compile to one C function per handler that takes the fields as places; a message runs
+  on a copy of the fields, which replaces them only when the handler and the invariant succeed. A
+  panic marks the actor failed with `message (in handler `h` at file:line:col)`.
+
 ## Differential test
 
 `crates/mizan-cli/tests/native.rs` builds every program in `tests/conformance/`, `examples/` and
@@ -73,14 +103,17 @@ mutation). On non-Unix systems the program runs on the main thread's default sta
 `mizan run` exactly; a program the backend rejects must be rejected with an `M1000`-range diagnostic.
 It is skipped with a note when no C compiler is found. Current result:
 
-- **48 programs compiled and matched the interpreter**: 44 conformance programs, `examples/proved_bank.mz`,
-  and the three programs in `tests/programs` (`values.mz`: nested value semantics, `inout`, closures,
-  monomorphized trait-generic code, maps, strings, `?`, `loop` values, quantifiers; `invariant_fails.mz`;
-  `overflow.mz`). This includes every contract, refinement, overflow and bounds panic in the suite.
-- **18 rejected as unsupported**, all for concurrency: `examples/inventory.mz`, `examples/tour.mz`,
-  `examples/wordfreq.mz` and conformance 46, 47, 48, 50, 51, 53, 81 (`M1000`/`M1003`), 82, 83, 84, 85, 86,
-  88, 90, 91 (channels/select, `M1001`/`M1002`).
-- 32 conformance programs are not run: they expect a compile error or are `mizan test` programs.
+- **116 programs compiled and matched the interpreter**, including every concurrent program: conformance
+  46, 47, 48, 50, 51, 53, 81-86, 88, 90, 91 (tasks, `map_result`, task panics, actors and their
+  invariants and failures, deadlines, producer/consumer, `select` fan-in and timeouts, `try_send`
+  backpressure, the deadlock report, draining a closed channel, sender drop, cancellation of siblings),
+  `examples/inventory.mz`, `examples/tour.mz`, `examples/wordfreq.mz`, and
+  `tests/programs/concurrency.mz` (channels, `select` with a `closed` arm, an actor, nested scopes).
+  Before this the backend rejected those 18 programs with `M1000`-`M1003`; no program is rejected for
+  concurrency any more.
+- **15 rejected as unsupported**, all `M1004` for `std` modules the C runtime lacks (`tests/stdlib`
+  22-25, 35-42, 44, 45, 53).
+- 36 programs are not run: they expect a compile error or are `mizan test` programs.
 
 ## Benchmarks
 
@@ -97,8 +130,9 @@ million map updates through the sorted-vector map.
 
 ## Not done yet
 
-- Concurrency (`scope`, tasks, channels, `select`, actors). The interpreter runs these on a deterministic
-  scheduler; the native runtime would need the same scheduler to match its behaviour.
+- Tasks on non-Unix systems (no `ucontext`): spawning panics there.
+- A task's stack is 64 MiB (the main program's is 1 GiB): recursion close to the 10 000-call limit
+  inside a task with very large frames could overflow it.
 - Unboxed, per-type layouts: values stay uniformly tagged even where the static type is known (arithmetic
   on known `Int`s skips reference counting but still checks tags).
 - Unicode case mapping in `lowercase`/`uppercase`.
