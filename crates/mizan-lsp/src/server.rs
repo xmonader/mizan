@@ -107,6 +107,9 @@ fn read_message<R: BufRead>(input: &mut R) -> Frame {
     Frame::Body(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// Semantic token types, in legend order.
+const TOKEN_TYPES: &[&str] = &["function", "method", "struct", "enum", "enumMember", "property", "type", "interface", "class", "variable", "parameter"];
+
 fn error_msg(id: Json, code: i64, msg: &str) -> Json {
     Json::obj([("jsonrpc", "2.0".into()), ("id", id), ("error", Json::obj([("code", code.into()), ("message", msg.into())]))])
 }
@@ -228,6 +231,9 @@ impl Server {
             "textDocument/references" => self.references(p),
             "textDocument/documentSymbol" => self.symbols(p),
             "textDocument/completion" => self.completion(p),
+            "textDocument/signatureHelp" => self.signature_help(p),
+            "workspace/symbol" => self.workspace_symbols(p),
+            "textDocument/semanticTokens/full" => self.semantic_tokens(p),
             "textDocument/formatting" => self.formatting(p),
             "textDocument/prepareRename" => self.prepare_rename(p),
             "textDocument/rename" => self.rename(p),
@@ -304,6 +310,21 @@ impl Server {
             ("documentSymbolProvider", true.into()),
             ("completionProvider", Json::obj([("triggerCharacters", vec![Json::from(".")].into())])),
             ("documentFormattingProvider", true.into()),
+            ("signatureHelpProvider", Json::obj([("triggerCharacters", vec![Json::from("("), Json::from(",")].into())])),
+            ("workspaceSymbolProvider", true.into()),
+            (
+                "semanticTokensProvider",
+                Json::obj([
+                    (
+                        "legend",
+                        Json::obj([
+                            ("tokenTypes", TOKEN_TYPES.iter().map(|t| Json::from(*t)).collect::<Vec<_>>().into()),
+                            ("tokenModifiers", vec![Json::from("declaration")].into()),
+                        ]),
+                    ),
+                    ("full", true.into()),
+                ]),
+            ),
             ("renameProvider", Json::obj([("prepareProvider", true.into())])),
         ]);
         Json::obj([
@@ -607,6 +628,167 @@ impl Server {
             _ => s.detail.clone(),
         };
         Self::item(&s.name, kind, &detail)
+    }
+
+    /// The call around the cursor: the callee's signature from its symbol, with the parameter
+    /// being written (commas at depth zero since the open parenthesis) active.
+    fn signature_help(&mut self, p: &Json) -> RpcResult {
+        let uri = p.at(&["textDocument", "uri"]).and_then(Json::as_str).ok_or_else(|| bad("missing textDocument.uri"))?.to_string();
+        let (a, f) = self.analysis_for(&uri)?;
+        let text = self.docs.get(&uri).cloned().unwrap_or_else(|| a.text(f).to_string());
+        let ix = LineIndex::new(&text);
+        let off = self.offset(&ix, &text, p.get("position")).ok_or_else(|| bad("missing or invalid position"))?;
+        let b = text.as_bytes();
+        let (mut depth, mut commas, mut i, mut open) = (0i32, 0i64, off.min(b.len()), None);
+        while i > 0 {
+            i -= 1;
+            match b[i] {
+                b')' | b']' | b'}' => depth += 1,
+                b'(' | b'[' | b'{' if depth > 0 => depth -= 1,
+                b'(' => {
+                    open = Some(i);
+                    break;
+                }
+                b'[' | b'{' | b'\n' if depth == 0 => break,
+                b',' if depth == 0 => commas += 1,
+                _ => {}
+            }
+        }
+        let Some(open) = open else { return Ok(Json::Null) };
+        let mut st = open;
+        while st > 0 && (b[st - 1].is_ascii_alphanumeric() || b[st - 1] == b'_') {
+            st -= 1;
+        }
+        let name = &text[st..open];
+        let fn_like = |k: Kind| matches!(k, Kind::Fn | Kind::Method | Kind::Handler | Kind::Record | Kind::Variant);
+        let Some(s) = a.index.syms.iter().find(|s| s.name == name && fn_like(s.kind)) else { return Ok(Json::Null) };
+        let label = s.detail.lines().next().unwrap_or("").to_string();
+        let mut params = Vec::new();
+        if let (Some(lp), Some(rp)) = (label.find('('), label.rfind(')')) {
+            let (mut d, mut from) = (0i32, lp + 1);
+            for (j, c) in label[lp + 1..rp].char_indices() {
+                match c {
+                    '(' | '[' | '{' => d += 1,
+                    ')' | ']' | '}' => d -= 1,
+                    ',' if d == 0 => {
+                        params.push(label[from..lp + 1 + j].trim().to_string());
+                        from = lp + 2 + j;
+                    }
+                    _ => {}
+                }
+            }
+            let last = label[from..rp].trim();
+            if !last.is_empty() {
+                params.push(last.to_string());
+            }
+        }
+        let n = params.len() as i64;
+        let ps: Vec<Json> = params.into_iter().map(|l| Json::obj([("label", l.into())])).collect();
+        let sig = Json::obj([("label", label.into()), ("parameters", ps.into())]);
+        Ok(Json::obj([
+            ("signatures", vec![sig].into()),
+            ("activeSignature", 0i64.into()),
+            ("activeParameter", commas.min((n - 1).max(0)).into()),
+        ]))
+    }
+
+    /// Top-level symbols and members of every open document whose name contains the query
+    /// (ignoring case).
+    fn workspace_symbols(&mut self, p: &Json) -> RpcResult {
+        let q = p.get("query").and_then(Json::as_str).unwrap_or("").to_lowercase();
+        let mut uris: Vec<String> = self.docs.keys().cloned().collect();
+        uris.sort();
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for uri in uris {
+            let Ok((a, f)) = self.analysis_for(&uri) else { continue };
+            for s in &a.index.syms {
+                if s.def.file != f || matches!(s.kind, Kind::Local | Kind::Param | Kind::Impl) || !s.name.to_lowercase().contains(&q) {
+                    continue;
+                }
+                if !seen.insert((uri.clone(), s.def.start, s.name.clone())) {
+                    continue;
+                }
+                let kind: i64 = match s.kind {
+                    Kind::Fn => 12,
+                    Kind::Method | Kind::Handler => 6,
+                    Kind::Record => 23,
+                    Kind::Enum => 10,
+                    Kind::Variant => 22,
+                    Kind::Field => 8,
+                    Kind::Alias => 26,
+                    Kind::Trait => 11,
+                    Kind::Actor => 5,
+                    Kind::Test => 24,
+                    _ => 13,
+                };
+                let loc = Json::obj([("uri", uri.clone().into()), ("range", self.loc_range(&a, s.def))]);
+                let mut j = Json::obj([("name", s.name.clone().into()), ("kind", kind.into()), ("location", loc)]);
+                if let Some(c) = &s.container {
+                    j.set("containerName", c.clone().into());
+                }
+                out.push(j);
+            }
+        }
+        Ok(out.into())
+    }
+
+    /// Semantic tokens for every name the index resolved in the document (definitions carry
+    /// the `declaration` modifier), encoded relative to the previous token.
+    fn semantic_tokens(&mut self, p: &Json) -> RpcResult {
+        let uri = p.at(&["textDocument", "uri"]).and_then(Json::as_str).ok_or_else(|| bad("missing textDocument.uri"))?.to_string();
+        let (a, f) = self.analysis_for(&uri)?;
+        let text = a.text(f);
+        let ix = LineIndex::new(text);
+        let ty = |k: Kind| -> Option<i64> {
+            Some(match k {
+                Kind::Fn => 0,
+                Kind::Method | Kind::Handler => 1,
+                Kind::Record => 2,
+                Kind::Enum => 3,
+                Kind::Variant => 4,
+                Kind::Field => 5,
+                Kind::Alias => 6,
+                Kind::Trait => 7,
+                Kind::Actor => 8,
+                Kind::Local => 9,
+                Kind::Param => 10,
+                Kind::Impl | Kind::Test => return None,
+            })
+        };
+        let mut toks: Vec<(u32, u32, i64, i64)> = Vec::new();
+        for s in &a.index.syms {
+            if s.def.file == f && s.def.width() > 0 {
+                if let Some(t) = ty(s.kind) {
+                    toks.push((s.def.start, s.def.end, t, 1));
+                }
+            }
+        }
+        for (l, i) in &a.index.refs {
+            if l.file == f && l.width() > 0 {
+                if let Some(t) = ty(a.index.syms[*i].kind) {
+                    toks.push((l.start, l.end, t, 0));
+                }
+            }
+        }
+        // A definition is also listed as a reference to itself: keep the declaration.
+        toks.sort_by_key(|t| (t.0, -t.3));
+        toks.dedup_by_key(|t| t.0);
+        let (mut pl, mut pc, mut data) = (0u32, 0u32, Vec::new());
+        let mut last_end = 0u32;
+        for (st, en, t, m) in toks {
+            if st < last_end || text.get(st as usize..en as usize).is_none_or(|w| w.contains('\n')) {
+                continue;
+            }
+            last_end = en;
+            let (l, c) = ix.position(text, st as usize, self.utf8);
+            let (_, ce) = ix.position(text, en as usize, self.utf8);
+            let dc = if l == pl { c - pc } else { c };
+            data.extend([Json::from((l - pl) as i64), Json::from(dc as i64), Json::from((ce - c) as i64), Json::from(t), Json::from(m)]);
+            pl = l;
+            pc = c;
+        }
+        Ok(Json::obj([("data", data.into())]))
     }
 
     fn completion(&mut self, p: &Json) -> RpcResult {

@@ -147,3 +147,46 @@ fn project_definition_references_rename() {
     assert_eq!(num(fdef, &["range", "start", "line"]), 3);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+const SIG: &str = "fn clamp(x: Int, lo: Int, hi: Int) -> Int = if x < lo { lo } else if x > hi { hi } else { x }
+
+record Point {
+  x: Int
+  y: Int
+}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  let p = Point(x: 1, y: 2)
+  let c = clamp(p.x, lo: 0, hi: 9)
+  sys.out.print_line(\"${c}\")
+}
+";
+
+#[test]
+fn signature_help_workspace_symbols_semantic_tokens() {
+    let uri = "file:///tmp/mz_sig.mz";
+    // Line 9 is `  let c = clamp(p.x, lo: 0, hi: 9)`; column 23 is just after `lo: `.
+    let input = init()
+        + &open(uri, SIG)
+        + &at(2, "textDocument/signatureHelp", uri, 9, 23)
+        + &at(3, "textDocument/signatureHelp", uri, 9, 17)
+        + &req(4, "workspace/symbol", Json::obj([("query", "CLA".into())]))
+        + &req(5, "textDocument/semanticTokens/full", Json::obj([("textDocument", doc(uri))]))
+        + &end();
+    let (_, msgs) = session(&input);
+    let s = result(&msgs, 2);
+    let label = s.at(&["signatures"]).and_then(Json::as_arr).unwrap()[0].get("label").and_then(Json::as_str).unwrap().to_string();
+    assert!(label.contains("clamp(x: Int, lo: Int, hi: Int)"), "{label}");
+    assert_eq!(num(s, &["activeParameter"]), 1);
+    let ps = s.at(&["signatures"]).and_then(Json::as_arr).unwrap()[0].get("parameters").and_then(Json::as_arr).unwrap().len();
+    assert_eq!(ps, 3);
+    assert_eq!(num(result(&msgs, 3), &["activeParameter"]), 0);
+    let ws = result(&msgs, 4).as_arr().unwrap();
+    assert!(ws.iter().any(|j| j.get("name").and_then(Json::as_str) == Some("clamp") && j.at(&["location", "uri"]).and_then(Json::as_str) == Some(uri)), "{ws:?}");
+    assert!(!ws.iter().any(|j| j.get("name").and_then(Json::as_str) == Some("main")));
+    let data = result(&msgs, 5).get("data").and_then(Json::as_arr).unwrap();
+    assert!(!data.is_empty() && data.len().is_multiple_of(5));
+    // The first token is the declaration of `clamp` on line 0, column 3, length 5, a function.
+    let first: Vec<i64> = data[..5].iter().map(|j| j.as_i64().unwrap()).collect();
+    assert_eq!(first, vec![0, 3, 5, 0, 1]);
+}
