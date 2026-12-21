@@ -646,3 +646,136 @@ static void mz_conc_show(MzSB *b, V v) {
     default: break;
     }
 }
+
+/* ---------- `s.par_map(xs, f)`: real parallelism ----------
+ *
+ * The checker admits only a pure `f` over plain data (M0470), so a worker thread needs nothing
+ * shared: before any thread starts, this thread gives each worker its own deep copy of `f` and of
+ * its slice of `xs` (immortal objects, which are never counted or written, stay shared). Each
+ * worker writes its results into its own part of the output; the call depth and the panic
+ * catcher are thread-local. Results come back in input order, and when workers panic the panic
+ * of the lowest element index is raised, which is the one a sequential `map` would raise. */
+#ifdef MZ_THREADS
+#include <unistd.h>
+#endif
+static V mz_deep(V v) {
+    if (!ISHEAP(v) || v.u.o->rc < 0) return v;
+    switch (v.t) {
+    case T_STR: return mz_str(STR(v)->s, STR(v)->len);
+    case T_RANGE: return mz_range_v(RNG(v)->lo, RNG(v)->hi);
+    case T_LIST: case T_TUPLE: case T_ARGS: {
+        MzVec *s = VEC(v), *o = mz_vec_new(s->len);
+        for (int64_t i = 0; i < s->len; i++) mz_vec_push(o, mz_deep(s->a[i]));
+        return mz_obj(v.t, o);
+    }
+    case T_MAP: {
+        MzMap *s = MAP(v), *m = mz_map_new(s->len);
+        for (int64_t i = 0; i < s->len; i++) { m->k[i] = mz_deep(s->k[i]); m->v[i] = mz_deep(s->v[i]); }
+        m->len = s->len;
+        return mz_obj(T_MAP, m);
+    }
+    case T_REC: case T_VAR: {
+        MzAgg *a = AGG(v);
+        V *f = mz_alloc(sizeof(V) * (size_t)(a->d->n ? a->d->n : 1));
+        for (int i = 0; i < a->d->n; i++) f[i] = mz_deep(a->f[i]);
+        V r = mz_agg(v.t, a->d, f);
+        free(f);
+        return r;
+    }
+    case T_FUNC: {
+        MzFn *p = (MzFn *)v.u.o;
+        V *e = mz_alloc(sizeof(V) * (size_t)(p->n ? p->n : 1));
+        for (int i = 0; i < p->n; i++) e[i] = mz_deep(p->env[i]);
+        V r = mz_closure(p->fn, p->n, e);
+        free(e);
+        return r;
+    }
+    default: return mz_dup(v);
+    }
+}
+typedef struct { V f; V *xs; V *out; int64_t n; const char *site; char *panic; } MzPar;
+static void mz_par_run(MzPar *w) {
+    MzCatch c;
+    volatile int64_t i = 0;
+    mz_catch_push(&c);
+    if (!setjmp(c.jb)) {
+        for (; i < w->n; i++) {
+            V a[1] = {w->xs[i]};
+            w->xs[i] = MZ_UNIT;
+            w->out[i] = mz_call(w->f, a, w->site);
+        }
+        mz_catch_pop(&c);
+    } else {
+        w->panic = mz_caught;
+        for (int64_t j = i; j < w->n; j++) w->out[j] = MZ_UNIT;
+    }
+}
+#ifdef MZ_THREADS
+static void *mz_par_thread(void *p) {
+    mz_depth = 0;
+    mz_catch_top = NULL;
+    mz_par_run(p);
+    return NULL;
+}
+#endif
+static int64_t mz_par_threads(void) {
+    const char *e = getenv("MIZAN_THREADS");
+    long n = e ? strtol(e, NULL, 10) : 0;
+#ifdef MZ_THREADS
+    if (n <= 0) n = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+    return n > 0 ? n : 1;
+}
+static V mz_b_par_map(V r, V xs, V f, const char *site) {
+    MzScope *sc = SCOPE(r);
+    mz_scope_check(sc, site);
+    int64_t n = xs.t == T_LIST ? VEC(xs)->len : 0;
+    MzVec *o = mz_vec_new(n);
+    if (n) {
+        int64_t nt = mz_par_threads();
+        if (nt > n) nt = n;
+        int64_t chunk = (n + nt - 1) / nt;
+        nt = (n + chunk - 1) / chunk;
+        MzPar *ws = mz_alloc(sizeof(MzPar) * (size_t)nt);
+        V *out = mz_alloc(sizeof(V) * (size_t)n);
+        for (int64_t k = 0; k < nt; k++) {
+            int64_t lo = k * chunk, m = n - lo < chunk ? n - lo : chunk;
+            ws[k].f = mz_deep(f);
+            ws[k].xs = mz_alloc(sizeof(V) * (size_t)m);
+            for (int64_t i = 0; i < m; i++) ws[k].xs[i] = mz_deep(VEC(xs)->a[lo + i]);
+            ws[k].out = out + lo; ws[k].n = m; ws[k].site = site; ws[k].panic = NULL;
+        }
+        int ran = 0;
+#ifdef MZ_THREADS
+        if (nt > 1) {
+            pthread_t *th = mz_alloc(sizeof(pthread_t) * (size_t)nt);
+            char *ok = mz_alloc((size_t)nt);
+            pthread_attr_t at;
+            pthread_attr_init(&at);
+            pthread_attr_setstacksize(&at, (size_t)256 << 20);
+            for (int64_t k = 0; k < nt; k++) ok[k] = pthread_create(&th[k], &at, mz_par_thread, &ws[k]) == 0;
+            for (int64_t k = 0; k < nt; k++) {
+                if (ok[k]) pthread_join(th[k], NULL);
+                else { int64_t d = mz_depth; mz_depth = 0; mz_par_run(&ws[k]); mz_depth = d; }
+            }
+            pthread_attr_destroy(&at);
+            free(th); free(ok);
+            ran = 1;
+        }
+#endif
+        if (!ran) { int64_t d = mz_depth; mz_depth = 0; mz_par_run(&ws[0]); mz_depth = d; }
+        const char *panic = NULL;
+        for (int64_t k = 0; k < nt && !panic; k++) panic = ws[k].panic;
+        for (int64_t k = 0; k < nt; k++) {
+            mz_drop(ws[k].f);
+            for (int64_t i = 0; i < ws[k].n; i++) mz_drop(ws[k].xs[i]);
+            free(ws[k].xs);
+        }
+        if (panic) mz_rethrow(panic);
+        for (int64_t i = 0; i < n; i++) mz_vec_push(o, out[i]);
+        free(out); free(ws);
+    }
+    V l = mz_obj(T_LIST, o);
+    mz_scope_check(sc, site);
+    return l;
+}

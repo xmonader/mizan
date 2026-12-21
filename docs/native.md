@@ -62,6 +62,7 @@ is one translation unit: the runtime (`crates/mizan-codegen-c/src/runtime.c`, em
 | bounded channels: `send`, `try_send`, `recv`, `close`, close when the last sender is dropped | supported |
 | `select` (fair rotation, `after` and `closed` arms) | supported |
 | actors: `start`, `send`, `ask`, run-to-completion handlers, invariants, failures | supported |
+| `s.par_map(xs, f)` (real parallelism on OS threads, see `docs/parallel.md`) | supported |
 | a built-in method the runtime lacks (some `std` modules: clock, rng, fs fakes, env, process, log) | `M1004` |
 | anything the checker left unresolved for this backend | `M1009` |
 | `mizan test` blocks and trait-law property tests | not compiled: use `mizan test` |
@@ -103,17 +104,18 @@ mutation). On non-Unix systems the program runs on the main thread's default sta
 `mizan run` exactly; a program the backend rejects must be rejected with an `M1000`-range diagnostic.
 It is skipped with a note when no C compiler is found. Current result:
 
-- **116 programs compiled and matched the interpreter**, including every concurrent program: conformance
+- **118 programs compiled and matched the interpreter**, including every concurrent program: conformance
   46, 47, 48, 50, 51, 53, 81-86, 88, 90, 91 (tasks, `map_result`, task panics, actors and their
   invariants and failures, deadlines, producer/consumer, `select` fan-in and timeouts, `try_send`
   backpressure, the deadlock report, draining a closed channel, sender drop, cancellation of siblings),
   `examples/inventory.mz`, `examples/tour.mz`, `examples/wordfreq.mz`, and
   `tests/programs/concurrency.mz` (channels, `select` with a `closed` arm, an actor, nested scopes).
+  Conformance 120 and 123 add `par_map` results and a panic in a worker.
   Before this the backend rejected those 18 programs with `M1000`-`M1003`; no program is rejected for
   concurrency any more.
 - **15 rejected as unsupported**, all `M1004` for `std` modules the C runtime lacks (`tests/stdlib`
   22-25, 35-42, 44, 45, 53).
-- 36 programs are not run: they expect a compile error or are `mizan test` programs.
+- 38 programs are not run: they expect a compile error or are `mizan test` programs.
 
 ## Benchmarks
 

@@ -1,0 +1,23 @@
+// Benchmark for `s.par_map` (docs/parallel.md): a CPU-bound pure function over 1 000 000
+// elements. Compare `MIZAN_THREADS=1` with the default (one thread per core).
+fn mix(x: Int) -> Int {
+  var h = x
+  var i = 0
+  while i < 200 {
+    h = (h * 31 + 7) % 1000003
+    i += 1
+  }
+  h
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let xs = (0..=999999).to_list()
+  let ys = scope(deadline: none) { s =>
+    s.par_map(xs, mix)
+  }
+  var sum = 0
+  for y in ys {
+    sum += y
+  }
+  sys.out.print_line("${ys.len()} ${sum}")
+}

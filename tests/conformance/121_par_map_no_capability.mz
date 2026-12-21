@@ -1,0 +1,10 @@
+// expect-error: M0470
+// A `par_map` function runs on other threads, so it may not capture a capability.
+fn main(sys: System) -> Unit {
+  let r = scope(deadline: none) { s =>
+    s.par_map([1, 2, 3], fn(x) {
+      let _ = sys.out.print_line("${x}")
+      x
+    })
+  }
+}

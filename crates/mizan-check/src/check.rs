@@ -1110,6 +1110,64 @@ impl<'a> Ck<'a> {
     }
 
     // ===== locals and flow =====
+    /// `Err(type)` when values of `t` cannot cross to another thread: only plain data may (no
+    /// capability, channel end, scope, task, actor or function value).
+    fn par_check(&self, t: &Ty) -> Result<(), String> {
+        let t = self.resolve(t);
+        let bad = |t: &Ty| Err(format!("{}", self.zonk(t)));
+        match &t {
+            Ty::Fn(..) | Ty::Task(_) | Ty::ActorInit(_) => bad(&t),
+            Ty::List(a) | Ty::Option(a) => self.par_check(a),
+            Ty::Map(a, b) | Ty::Result(a, b) => {
+                self.par_check(a)?;
+                self.par_check(b)
+            }
+            Ty::Tuple(xs) => xs.iter().try_for_each(|x| self.par_check(x)),
+            Ty::Named(n, targs) => {
+                if CAPS.contains(&n.as_str()) || n == "Args" || matches!(self.types.get(n), Some(TDef::Actor { .. })) {
+                    return bad(&t);
+                }
+                targs.iter().try_for_each(|x| self.par_check(x))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// `s.par_map(xs, f)` runs `f` on other threads, so the checker must see that `f` is pure:
+    /// a `fn` literal whose captured names are plain data, or the name of a function (which can
+    /// reach the world only through its arguments), over plain elements and results.
+    fn par_pure(&mut self, f: &Expr, elem: &Ty, out: &Ty) {
+        const WHY: &str = "`par_map` runs its function on other threads";
+        for (what, t) in [("its elements", elem), ("its results", out)] {
+            if let Err(bad) = self.par_check(t) {
+                self.err("M0470", f.span, format!("{WHY}, so {what} must be plain data, not `{bad}`"));
+                return;
+            }
+        }
+        match &f.kind {
+            ExprKind::Lambda { params, body, .. } => {
+                let mut names: Vec<String> = Vec::new();
+                mizan_syntax::ast::visit(body, &mut |x| {
+                    if let ExprKind::Ident(n) = &x.kind {
+                        if !params.iter().any(|p| &p.name == n) && !names.contains(n) {
+                            names.push(n.clone());
+                        }
+                    }
+                });
+                for n in names {
+                    let Some(i) = self.lookup(&n) else { continue };
+                    let t = self.cx.locals[i].ty.clone();
+                    if let Err(bad) = self.par_check(&t) {
+                        self.err("M0470", f.span, format!("{WHY}, so it must be pure: it captures `{n}` of type `{bad}`"));
+                        return;
+                    }
+                }
+            }
+            ExprKind::Ident(n) if self.lookup(n).is_none() => {}
+            _ => self.err("M0470", f.span, format!("{WHY}: pass a `fn` literal or the name of a function, so the checker can see that it is pure")),
+        }
+    }
+
     fn lookup(&self, name: &str) -> Option<usize> {
         self.cx.locals.iter().rposition(|l| l.name == name)
     }
@@ -2788,6 +2846,19 @@ impl<'a> Ck<'a> {
                 };
                 self.ann.res.insert(e.id, Res::Builtin(res_name));
                 return Some(out);
+            }
+            (Named(n, _), "par_map") if n == "Scope" => {
+                if args.len() != 2 || args.iter().any(|a| a.name.is_some()) {
+                    self.err("M0202", e.span, "`s.par_map` takes a list and a function");
+                    return Some(Ty::Error);
+                }
+                let t = self.fresh();
+                self.check(&args[0].value, Some(&Ty::list(t.clone())));
+                let r = self.fresh();
+                self.check(&args[1].value, Some(&f(vec![t.clone()], r.clone())));
+                self.par_pure(&args[1].value, &t, &r);
+                self.ann.res.insert(e.id, Res::Builtin("par_map".into()));
+                return Some(Ty::list(r));
             }
             (Named(n, _), "start") if n == "Scope" => {
                 if args.len() != 1 {

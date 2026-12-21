@@ -1,0 +1,21 @@
+// expect-output: [1, 4, 9, 16, 25, 36, 49, 64, 81, 100]
+// expect-output: 338350
+// expect-output: [(0, "even"), (1, "odd"), (2, "even")]
+// `s.par_map` runs a pure function on a pool of OS threads; results come back in input order.
+fn square(x: Int) -> Int = x * x
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let k = 2
+  let (a, b, c) = scope(deadline: none) { s =>
+    let a = s.par_map([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], square)
+    var total = 0
+    for y in s.par_map((1..=100).to_list(), fn(x) => x * x) {
+      total += y
+    }
+    let c = s.par_map([0, 1, 2], fn(i) => (i, if i % k == 0 { "even" } else { "odd" }))
+    (a, total, c)
+  }
+  sys.out.print_line("${a}")?
+  sys.out.print_line("${b}")?
+  sys.out.print_line("${c}")
+}

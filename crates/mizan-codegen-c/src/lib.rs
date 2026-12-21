@@ -35,7 +35,7 @@ const BUILTINS: &[&str] = &[
     "dedup", "zip", "enumerate", "flat_map", "list_find", "position", "count", "chunks", "windows", "list_slice",
     "list_sum", "list_sum_float", "list_min", "list_max", "index_of",
     // concurrency (conc.c)
-    "spawn", "map_result", "start", "send", "try_send", "close", "recv",
+    "spawn", "map_result", "start", "send", "try_send", "close", "recv", "par_map",
 ];
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
 const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes"];

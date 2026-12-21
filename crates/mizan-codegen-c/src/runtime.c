@@ -47,12 +47,12 @@ struct MzFn { MzObj h; MzFnPtr fn; int n; V env[]; };
 extern const char *const mz_fnames[];
 static const MzDesc *mz_ioerror_desc;
 static V mz_args_v;
-static int64_t mz_depth;
+static _Thread_local int64_t mz_depth;
 /* A panic catcher (tasks, scope bodies, actor handlers): `mz_die` jumps to the innermost one
  * with the rendered panic text in `mz_caught` instead of exiting. */
 typedef struct MzCatch { jmp_buf jb; struct MzCatch *prev; int64_t depth; } MzCatch;
-static MzCatch *mz_catch_top;
-static char *mz_caught;
+static _Thread_local MzCatch *mz_catch_top;
+static _Thread_local char *mz_caught;
 static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; mz_catch_top = c; }
 static void mz_catch_pop(MzCatch *c) { mz_catch_top = c->prev; }
 static V mz_c_smap(V r, V xs, V f, const char *site, int res);

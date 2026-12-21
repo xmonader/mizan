@@ -187,6 +187,42 @@ fn int<'a>(v: &Value<'a>) -> i64 {
     }
 }
 
+/// Threads for `par_map`: `MIZAN_THREADS`, else the available cores.
+fn par_threads() -> usize {
+    std::env::var("MIZAN_THREADS")
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1))
+}
+
+/// A copy of `v` that shares no `Rc` with anything else (for `par_map` workers). The checker
+/// keeps scopes, tasks, channel ends and actors out of `par_map`, so they never reach here.
+fn deep<'a>(v: &Value<'a>) -> Value<'a> {
+    fn fields<'a>(fs: &[(Rc<str>, Value<'a>)]) -> Vec<(Rc<str>, Value<'a>)> {
+        fs.iter().map(|(n, x)| (Rc::from(&**n), deep(x))).collect()
+    }
+    match v {
+        Value::Str(s) => Value::Str(Rc::from(&**s)),
+        Value::List(l) => Value::List(Rc::new(l.iter().map(deep).collect())),
+        Value::Tuple(l) => Value::Tuple(Rc::new(l.iter().map(deep).collect())),
+        Value::Map(m) => Value::Map(Rc::new(m.iter().map(|(k, x)| (Key(deep(&k.0)), deep(x))).collect())),
+        Value::Record(r) => Value::Record(Rc::new(Rec { name: Rc::from(&*r.name), fields: fields(&r.fields) })),
+        Value::Variant(x) => Value::Variant(Rc::new(Var { enum_name: Rc::from(&*x.enum_name), name: Rc::from(&*x.name), fields: fields(&x.fields) })),
+        Value::Args(a) => Value::Args(Rc::new((**a).clone())),
+        Value::ActorInit(n) => Value::ActorInit(Rc::from(&**n)),
+        Value::Func(f) => Value::Func(Rc::new(match &**f {
+            Func::User { name, targs } => Func::User { name: name.clone(), targs: targs.clone() },
+            Func::Method { self_ty, trait_name, name, targs } => {
+                Func::Method { self_ty: self_ty.clone(), trait_name: trait_name.clone(), name: name.clone(), targs: targs.clone() }
+            }
+            Func::Closure { params, body, env, tyenv } => Func::Closure { params, body, env: fields(env), tyenv: tyenv.clone() },
+            Func::Static(r) => Func::Static(r.clone()),
+        })),
+        other => other.clone(),
+    }
+}
+
 fn list_of<'a>(v: &Value<'a>) -> Rc<Vec<Value<'a>>> {
     match v {
         Value::List(l) => l.clone(),
@@ -1676,6 +1712,7 @@ impl<'a> Interp<'a> {
         self.deadline_check(&st, span)?;
         let r = match m {
             "spawn" => self.spawn_task(a0, &st, span)?,
+            "par_map" => self.par_map(a0, a1, span)?,
             "map" | "map_result" => {
                 let items = list_of(&a0);
                 let mut out = Vec::with_capacity(items.len());
@@ -1726,6 +1763,93 @@ impl<'a> Interp<'a> {
         };
         self.deadline_check(&st, span)?;
         Ok(r)
+    }
+
+    /// `s.par_map(xs, f)`: `f` on every element on a pool of OS threads (`MIZAN_THREADS`, else the
+    /// available cores), results in input order. The checker admits only a pure `f` over plain
+    /// data (M0470), so each worker gets its own interpreter and its own deep copies of `f` and of
+    /// its slice of `xs`, made here before any worker starts: no `Rc` a worker can reach is
+    /// reachable from another thread. The workers' results are taken only after every worker has
+    /// been joined. When workers panic, the panic of the lowest element index is raised, the one a
+    /// sequential `map` would raise.
+    fn par_map(&mut self, xs: Value<'a>, f: Value<'a>, span: Span) -> R<'a, Value<'a>> {
+        let items = list_of(&xs);
+        if items.is_empty() {
+            return Ok(Value::List(Rc::new(Vec::new())));
+        }
+        let threads = par_threads().min(items.len());
+        let chunk = items.len().div_ceil(threads);
+        let jobs: Vec<_> = items.chunks(chunk).map(|c| AssertSend((self.worker(), deep(&f), c.iter().map(deep).collect::<Vec<_>>()))).collect();
+        let outs: Vec<Result<Vec<Value<'a>>, Panic>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = jobs
+                .into_iter()
+                .map(|job| {
+                    std::thread::Builder::new().stack_size(TASK_STACK).spawn_scoped(sc, move || {
+                        let (mut w, f, xs) = job.into_inner();
+                        let mut out = Vec::with_capacity(xs.len());
+                        let mut failed = None;
+                        for x in xs {
+                            match w.call_value(&f, vec![x], span) {
+                                Ok(v) | Err(Ctrl::Return(v)) => out.push(v),
+                                Err(Ctrl::Panic(p)) => {
+                                    failed = Some(*p);
+                                    break;
+                                }
+                                Err(_) => out.push(Value::Unit),
+                            }
+                        }
+                        AssertSend(match failed {
+                            Some(p) => Err(p),
+                            None => Ok(out),
+                        })
+                    })
+                })
+                .collect();
+            hs.into_iter()
+                .map(|h| match h {
+                    Ok(h) => h.join().map(AssertSend::into_inner).unwrap_or_else(|_| {
+                        Err(Panic { message: "internal error: the interpreter failed inside a worker".into(), span, notes: Vec::new() })
+                    }),
+                    Err(e) => Err(Panic { message: format!("cannot start a worker thread: {e}"), span, notes: Vec::new() }),
+                })
+                .collect()
+        });
+        let mut all = Vec::with_capacity(items.len());
+        for o in outs {
+            match o {
+                Ok(v) => all.extend(v),
+                Err(p) => return Err(Ctrl::Panic(Box::new(p))),
+            }
+        }
+        Ok(Value::List(Rc::new(all)))
+    }
+
+    /// A fresh interpreter for a `par_map` worker: no shared output, scheduler or `Rc`.
+    fn worker(&self) -> Interp<'a> {
+        Interp {
+            fns: self.fns.clone(),
+            impls: self.impls.clone(),
+            records: self.records.clone(),
+            aliases: self.aliases.clone(),
+            actors: self.actors.clone(),
+            variants: self.variants.iter().map(|(k, (e, fs))| (*k, (*e, fs.iter().map(|f| Rc::from(&**f)).collect()))).collect(),
+            laws: self.laws.clone(),
+            tests: Vec::new(),
+            info: self.info,
+            sm: self.sm,
+            env: Vec::new(),
+            tyenv: self.tyenv.clone(),
+            depth: 0,
+            handler_depth: 0,
+            in_old: false,
+            out: Box::new(std::io::sink()),
+            args: self.args.clone(),
+            sched: Sched::new(),
+            me: 0,
+            shared_out: None,
+            select_turn: HashMap::new(),
+            std: Default::default(),
+        }
     }
 
     fn child(&mut self, id: usize) -> Interp<'a> {
