@@ -1,0 +1,31 @@
+// expect-proved: 7
+// expect-run: Some(5) None Ok(8) Err(Negative)
+module tries @proved
+
+enum Problem {
+  Negative
+}
+
+fn both(a: Option[Int], b: Option[Int]) -> Option[Int]
+  ensures result.is_none() or a.is_some() and b.is_some()
+{
+  let x = a?
+  let y = b?
+  if x > 0 and y > 0 and x < 1000 and y < 1000 { Some(x + y) } else { None }
+}
+
+fn parse_pos(x: Int) -> Result[Int, Problem] = if x > 0 { Ok(x) } else { Err(Negative) }
+
+fn double_pos(x: Int) -> Result[Int, Problem]
+  requires x < 1000
+  ensures result.is_err() or x > 0
+{
+  let v = parse_pos(x)?
+  Ok(v * 2)
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(
+    "${both(Some(2), b: Some(3))} ${both(None, b: Some(3))} ${double_pos(4)} ${double_pos(-1)}",
+  )
+}

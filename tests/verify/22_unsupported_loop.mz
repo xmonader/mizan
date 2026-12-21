@@ -1,0 +1,11 @@
+// expect-fail: M0910
+// expect-stderr: `loop` is not supported
+module loops @proved
+
+fn spin(n: Int) -> Int {
+  var t = n
+  loop {
+    break
+  }
+  t
+}

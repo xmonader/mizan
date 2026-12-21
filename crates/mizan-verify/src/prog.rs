@@ -141,25 +141,26 @@ impl<'a> Prog<'a> {
     }
 
     fn add_fn(&mut self, f: &'a FnDecl, key: String, self_ty: Option<&Ty>, level: Option<Level>, user: bool) {
+        let gs: Vec<(String, Ty)> = f.generics.iter().map(|g| (g.name.clone(), Ty::Param(g.name.clone()))).collect();
         let params = f
             .params
             .iter()
             .map(|pr| {
                 let t = match &pr.ty {
-                    Some(te) => te_to_ty(te, &[], self_ty),
+                    Some(te) => te_to_ty(te, &gs, self_ty),
                     None => self_ty.cloned().unwrap_or(Ty::Error),
                 };
                 (pr.name.clone(), t, pr.inout)
             })
             .collect();
-        let ret = f.ret.as_ref().map(|t| te_to_ty(t, &[], self_ty)).unwrap_or(Ty::Unit);
+        let ret = f.ret.as_ref().map(|t| te_to_ty(t, &gs, self_ty)).unwrap_or(Ty::Unit);
         let sym = q(&format!("f.{key}"));
         self.fns.insert(key.clone(), FnInfo { decl: f, key, sym, level, params, ret, user });
     }
 
     fn compute_dts(&mut self) {
-        let mut set: BTreeSet<String> = self.records.iter().filter(|(_, r)| r.generics.is_empty()).map(|(n, _)| n.clone()).collect();
-        set.extend(self.enums.iter().filter(|(_, e)| e.generics.is_empty() && !e.variants.is_empty()).map(|(n, _)| n.clone()));
+        let mut set: BTreeSet<String> = self.records.keys().cloned().collect();
+        set.extend(self.enums.iter().filter(|(_, e)| !e.variants.is_empty()).map(|(n, _)| n.clone()));
         loop {
             self.dts = set.clone();
             let bad: Vec<String> = set
@@ -170,7 +171,7 @@ impl<'a> Prog<'a> {
                         (_, Some(e)) => e.variants.iter().flat_map(|v| v.fields.iter()).collect(),
                         _ => vec![],
                     };
-                    fields.iter().any(|f| self.sort(&te_to_ty(&f.ty, &[], None)).is_err())
+                    fields.iter().any(|f| self.sort(&self.field_ty(n, &f.ty, &[])).is_err())
                 })
                 .cloned()
                 .collect();
@@ -181,6 +182,30 @@ impl<'a> Prog<'a> {
                 set.remove(&b);
             }
         }
+    }
+
+    /// Type parameters of a record or enum.
+    pub fn generics_of(&self, owner: &str) -> Vec<String> {
+        match (self.records.get(owner), self.enums.get(owner)) {
+            (Some(r), _) => r.generics.iter().map(|g| g.name.clone()).collect(),
+            (_, Some(e)) => e.generics.iter().map(|g| g.name.clone()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The type of a field of record or enum `owner`, with its type parameters replaced by
+    /// `args` (by type-parameter sorts where `args` is shorter).
+    pub fn field_ty(&self, owner: &str, te: &TypeExpr, args: &[Ty]) -> Ty {
+        let subst: Vec<(String, Ty)> = self
+            .generics_of(owner)
+            .into_iter()
+            .enumerate()
+            .map(|(i, g)| {
+                let t = args.get(i).cloned().unwrap_or_else(|| Ty::Param(g.clone()));
+                (g, t)
+            })
+            .collect();
+        te_to_ty(te, &subst, None)
     }
 
     pub fn callee_key(res: &Res) -> Option<String> {
@@ -277,6 +302,13 @@ impl<'a> Prog<'a> {
             Ty::Option(e) => format!("(Option {})", self.sort(e)?),
             Ty::Result(a, b) => format!("(Result {} {})", self.sort(a)?, self.sort(b)?),
             Ty::Named(n, args) if args.is_empty() && self.dts.contains(n) => q(n),
+            Ty::Named(n, args) if self.dts.contains(n) => {
+                let mut v = Vec::new();
+                for a in args {
+                    v.push(self.sort(a)?);
+                }
+                format!("({} {})", q(n), v.join(" "))
+            }
             Ty::Named(n, _) if self.aliases.get(n).is_some_and(|a| matches!(a.kind, AliasKind::Distinct(_))) => {
                 return Err(format!("distinct type `{n}`"))
             }
@@ -284,12 +316,12 @@ impl<'a> Prog<'a> {
             Ty::Named(n, _) if self.records.contains_key(n) || self.enums.contains_key(n) => {
                 return Err(format!("type `{n}` (it has a field of an unsupported type)"))
             }
-            Ty::Str => return Err("String values".into()),
+            Ty::Str => "String".into(),
             Ty::Float => return Err("Float64 values".into()),
-            Ty::Map(..) => return Err("Map values".into()),
+            Ty::Map(k, v) => format!("(Map {} {})", self.sort(k)?, self.sort(v)?),
             Ty::Tuple(_) => return Err("tuples".into()),
             Ty::Fn(..) => return Err("function values".into()),
-            Ty::Param(p) => return Err(format!("generic type parameter `{p}`")),
+            Ty::Param(p) => q(&format!("tp.{p}")),
             other => return Err(format!("values of type `{other}`")),
         })
     }

@@ -187,3 +187,30 @@ fn check_is_unaffected_by_levels() {
     assert!(err.contains("error[M0302]"), "{err}");
     let _ = std::fs::remove_file(&p);
 }
+
+/// `--trust-proofs` drops the `ensures` checks of functions that `mizan prove` has proved (all
+/// queries in the proof cache of the current directory), and nothing before they are proved.
+#[test]
+fn trust_proofs_uses_the_proof_cache() {
+    let dir = std::env::temp_dir().join(format!("mizan-trust-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(root().join("tests/verify/42_runtime_erasure.mz"), dir.join("e.mz")).unwrap();
+    let (code, out, err) = mizan(&["run", "e.mz", "--trust-proofs"], &dir, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "3 5\n8\n");
+    assert!(err.contains("dropped for 0 proved"), "{err}");
+    let (code, _, err) = mizan(&["prove", "e.mz"], &dir, &[]);
+    if err.contains("M0900") {
+        eprintln!("note: no SMT solver; skipping the rest of trust_proofs_uses_the_proof_cache");
+        return;
+    }
+    assert_eq!(code, 0, "{err}");
+    let (code, out, err) = mizan(&["run", "e.mz", "--trust-proofs"], &dir, &[]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "3 5\n8\n");
+    assert!(err.contains("dropped for 2 proved"), "{err}");
+    let (_, _, err) = mizan(&["run", "e.mz"], &dir, &[]);
+    assert!(!err.contains("--trust-proofs"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

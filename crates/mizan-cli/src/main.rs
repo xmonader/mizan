@@ -70,6 +70,13 @@ fn real_main() -> u8 {
     if args.len() == 2 && args[0] == "new" {
         return new_project(&args[1]);
     }
+    let trust = match args.iter().position(|a| a == "--trust-proofs") {
+        Some(i) if matches!(args.first().map(String::as_str), Some("run" | "test")) => {
+            args.remove(i);
+            true
+        }
+        _ => false,
+    };
     if args.len() < 2 || !matches!(args[0].as_str(), "run" | "check" | "test" | "prove") {
         if args.first().map(|a| a == "--help" || a == "-h").unwrap_or(false) {
             println!("{USAGE}");
@@ -140,7 +147,12 @@ fn real_main() -> u8 {
     if cmd == "prove" {
         return prove(&mods, &info, &sm, &file, rlimit, cache, json);
     }
-    let mods = mizan_check::erase_ghost(&mods);
+    let mut erased = mizan_check::erase_ghost(&mods);
+    if trust {
+        let n = trust_proofs(&mods, &info, &sm, &mut erased);
+        eprintln!("note: --trust-proofs: run-time `ensures` checks dropped for {n} proved function(s)");
+    }
+    let mods = erased;
     let out: Box<dyn Write> = Box::new(BufWriter::new(std::io::stdout()));
     match cmd.as_str() {
         "check" => {
@@ -216,9 +228,44 @@ fn real_main() -> u8 {
     }
 }
 
+/// `--trust-proofs`: drop the run-time `ensures` checks of every function whose obligations are
+/// all in the proof cache (proved by an earlier `mizan prove` in this directory with the default
+/// resource limit). `requires`, overflow, bounds and invariant checks stay. Returns how many
+/// functions lost checks.
+pub(crate) fn trust_proofs(mods: &[mizan_syntax::ast::Module], info: &mizan_check::CheckOutput, sm: &SourceMap, erased: &mut [mizan_syntax::ast::Module]) -> usize {
+    use mizan_syntax::ast::{FnDecl, ItemKind};
+    use std::collections::HashSet;
+    fn relax(f: &mut FnDecl, proved: &HashSet<mizan_syntax::Span>) -> usize {
+        if proved.contains(&f.name_span) && !f.ensures.is_empty() {
+            f.ensures.clear();
+            1
+        } else {
+            0
+        }
+    }
+    let cache_dir = Some(std::path::PathBuf::from(".mizan-cache").join("proofs"));
+    let o = mizan_verify::prove(mods, info, sm, &mizan_verify::Options { rlimit: mizan_verify::DEFAULT_RLIMIT, cache_dir, cache_only: true });
+    let proved: HashSet<mizan_syntax::Span> = o.proved_fns.into_iter().collect();
+    let mut n = 0;
+    for m in erased.iter_mut() {
+        for it in m.items.iter_mut() {
+            match &mut it.kind {
+                ItemKind::Fn(f) => n += relax(f, &proved),
+                ItemKind::Impl(im) => {
+                    for f in im.methods.iter_mut() {
+                        n += relax(f, &proved);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    n
+}
+
 fn prove(mods: &[mizan_syntax::ast::Module], info: &mizan_check::CheckOutput, sm: &SourceMap, file: &str, rlimit: u64, cache: bool, json: bool) -> u8 {
     let cache_dir = cache.then(|| std::path::PathBuf::from(".mizan-cache").join("proofs"));
-    let o = mizan_verify::prove(mods, info, sm, &mizan_verify::Options { rlimit, cache_dir });
+    let o = mizan_verify::prove(mods, info, sm, &mizan_verify::Options { rlimit, cache_dir, cache_only: false });
     if json {
         for r in &o.results {
             let cex = r.counterexample.as_ref().map(|c| format!("\"{}\"", mizan_syntax::diag::json_escape(c))).unwrap_or_else(|| "null".into());

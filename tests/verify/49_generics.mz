@@ -1,0 +1,46 @@
+// expect-proved: 6
+// expect-run: true 7 9
+module generic @proved
+
+record Pair[A, B] {
+  first: A
+  second: B
+}
+
+enum Maybe[T] {
+  Nothing
+  Just(value: T)
+}
+
+fn swap[A, B](p: Pair[A, B]) -> Pair[B, A]
+  ensures result.first == p.second and result.second == p.first
+= Pair(first: p.second, second: p.first)
+
+fn pick[T](c: Bool, a: T, b: T) -> T
+  ensures result == (if c { a } else { b })
+= if c { a } else { b }
+
+fn or_else[T](m: Maybe[T], d: T) -> T
+  ensures result == d or m == Just(value: result)
+= match m {
+  Nothing => d
+  Just(value: v) => v
+}
+
+fn none_or[T](d: T) -> T
+  ensures result == d
+= or_else(Nothing, d: d)
+
+fn use_pick(x: Int) -> Int
+  requires x >= 0 and x < 100
+  ensures result == x
+= pick(true, a: x, b: 0)
+
+fn use_swap(p: Pair[Int, Bool]) -> Pair[Bool, Int]
+  ensures result.second == p.first
+= swap(p)
+
+fn main(sys: System) -> Unit {
+  let s = use_swap(Pair(first: 7, second: true))
+  sys.out.print_line("${s.first} ${s.second} ${or_else(Just(value: 9), d: 0)}")
+}

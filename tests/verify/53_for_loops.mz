@@ -1,0 +1,74 @@
+// expect-proved: 46
+// expect-run: 30 9 2 3 7
+module fors @proved
+
+fn count_up(n: Int) -> Int
+  requires n >= 0 and n <= 1000
+  ensures result == 3 * n
+{
+  var t = 0
+  for i in 0..<n {
+    assert t == 3 * i
+    t += 3
+  }
+  t
+}
+
+fn max_of(xs: List[Int], init: Int) -> Int
+  ensures result >= init
+{
+  var m = init
+  for x in xs {
+    assert m >= init
+    if x > m { m = x }
+  }
+  m
+}
+
+fn find(xs: List[Int], target: Int) -> Int
+  ensures result >= -1 and result < xs.len()
+{
+  var at = -1
+  for i in 0..<xs.len() {
+    assert at >= -1 and at < xs.len()
+    if xs[i] == target {
+      at = i
+      break
+    }
+  }
+  at
+}
+
+fn count_even(n: Int) -> Int
+  requires n >= 0 and n <= 100
+  ensures result >= 0 and result <= n
+{
+  var c = 0
+  for i in 0..<n {
+    assert c >= 0 and c <= i
+    if i % 2 == 1 { continue }
+    c += 1
+  }
+  c
+}
+
+fn reach(n: Int) -> Int
+  requires n >= 0 and n <= 1000
+  ensures result == n
+{
+  var k = 0
+  while true
+    invariant k >= 0 and k <= n
+    decreases n - k
+  {
+    if k == n { break }
+    k += 1
+  }
+  k
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(
+    "${count_up(10)} ${max_of([3, 9, 2], init: 0)} ${find([5, 6, 7], target: 7)} ${count_even(5)} ${reach(7)}",
+  )
+}

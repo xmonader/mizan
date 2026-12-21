@@ -1,0 +1,5 @@
+// expect-fail: M0903
+// expect-stderr: key may be missing
+module lookup @proved
+
+fn price(m: Map[String, Int], item: String) -> Int = m[item]

@@ -1,0 +1,47 @@
+// expect-proved: 11
+// expect-run: 2 true 0 3
+module inventory @proved
+
+fn stock(m: Map[String, Int], item: String) -> Int
+  ensures m.contains_key(item) or result == 0
+= if m.contains_key(item) { m[item] } else { 0 }
+
+fn restock(inout m: Map[String, Int], item: String, n: Int)
+  requires n > 0
+  ensures m.contains_key(item)
+  ensures m[item] == n
+{
+  m.insert(item, n)
+}
+
+fn count_after_remove(m: Map[String, Int], item: String) -> Int
+  requires m.contains_key(item)
+  ensures result == m.len() - 1
+{
+  var c = m
+  let _ = c.remove(item)
+  c.len()
+}
+
+fn bump(inout m: Map[String, Int], item: String)
+  requires m.contains_key(item) and m[item] < 1000
+  ensures m[item] == old(m)[item] + 1
+  ensures m.len() == old(m).len()
+{
+  m[item] = m[item] + 1
+}
+
+fn fresh() -> Map[Int, Bool]
+  ensures result.len() == 0
+  ensures result.contains_key(3) == false
+= Map.empty()
+
+fn main(sys: System) -> Unit {
+  var m: Map[String, Int] = Map.empty()
+  restock(inout m, item: "apples", n: 2)
+  let s = stock(m, item: "apples")
+  let k = m.contains_key("apples")
+  let z = stock(m, item: "pears")
+  bump(inout m, item: "apples")
+  sys.out.print_line("${s} ${k} ${z} ${m["apples"]}")
+}

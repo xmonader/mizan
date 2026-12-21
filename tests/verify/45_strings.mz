@@ -1,0 +1,42 @@
+// expect-proved: 10
+// expect-run: hello, ada (3) <b>
+module strings @proved
+
+fn greet(name: String) -> String
+  ensures result.starts_with("hello, ")
+  ensures result.len() == name.len() + 7
+= "hello, " + name
+
+fn label(n: Int) -> String
+  requires n >= 0 and n < 10
+  ensures result.starts_with("(") and result.ends_with(")")
+= "(${n})"
+
+fn first(s: String) -> String
+  requires s.len() > 0
+  ensures result.len() == 1
+  ensures s.starts_with(result)
+= s.slice(0, 1)
+
+fn is_tag(s: String) -> Bool
+  ensures result == (s.starts_with("<") and s.ends_with(">"))
+= s.starts_with("<") and s.ends_with(">")
+
+fn wrap(s: String) -> String
+  ensures is_tag(result)
+  ensures result.contains(s)
+= "<${s}>"
+
+fn kind(s: String) -> Int
+  ensures s == "a" or result != 1
+= match s {
+  "a" => 1
+  _ => 2
+}
+
+fn main(sys: System) -> Unit {
+  let g = greet("ada")
+  let l = label(3)
+  let w = wrap("b")
+  sys.out.print_line("${g} ${l} ${w}")
+}

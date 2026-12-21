@@ -1,0 +1,14 @@
+// expect-fail: M0908
+// expect-stderr: may not be preserved
+module bad @proved
+
+fn twice(n: Int) -> Int
+  requires n >= 0 and n <= 100
+{
+  var t = 0
+  for i in 0..<n {
+    assert t == i
+    t += 2
+  }
+  t
+}

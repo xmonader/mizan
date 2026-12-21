@@ -11,7 +11,9 @@
 //! - `Int` is SMT `Int` with explicit i64 range obligations on `+ - *`, unary `-`, `/` and `%`;
 //!   contracts are read over mathematical integers. `/` and `%` truncate toward zero.
 //! - Records and enums are SMT datatypes, `List[T]` is `(Seq T)`, `Option`/`Result` are
-//!   parametric datatypes. Strings, floats, maps, tuples, closures and generics are rejected
+//!   parametric datatypes, `String` is the SMT string sort, `Map[K, V]` an array to `Option V`
+//!   with a ghost size, type parameters uninterpreted sorts. Floats, tuples and function values
+//!   other than lambdas passed to list methods are rejected
 //!   with M0910 naming the construct.
 //! - A call uses the callee's contract only: its `requires` becomes an obligation and its
 //!   `ensures` an assumption about the result (an application of the callee's SMT function).
@@ -29,7 +31,7 @@ use lower::{Kind, Lw};
 use mizan_check::CheckOutput;
 use mizan_syntax::ast::{Level, Module};
 use mizan_syntax::{Diagnostic, SourceMap, Span};
-use prog::{q, te_to_ty, Prog};
+use prog::{q, Prog};
 use smt::{parse_sx, Solver, Status, Sx, T};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -40,6 +42,9 @@ pub struct Options {
     pub rlimit: u64,
     /// Directory for proved-query files; `None` disables the cache.
     pub cache_dir: Option<PathBuf>,
+    /// Only read the proof cache: obligations that are not cached are reported unknown and
+    /// the solver is not run (used by `--trust-proofs`).
+    pub cache_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +87,8 @@ pub struct Outcome {
     pub skipped: Vec<String>,
     /// Trait-impl methods in verified modules, which are not verified.
     pub trait_methods: Vec<String>,
+    /// Name spans of the functions whose every obligation was proved (or found in the cache).
+    pub proved_fns: Vec<Span>,
 }
 
 impl Outcome {
@@ -114,12 +121,23 @@ struct Preamble {
 fn preamble(p: &Prog) -> Preamble {
     let mut s = String::new();
     s.push_str("(declare-datatypes ((Unit 0) (Option 1) (Result 2)) (((unit)) (par (T) ((None) (Some (Some.value T)))) (par (T E) ((Ok (Ok.value T)) (Err (Err.error E))))))\n");
+    let mut tps: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for f in p.fns.values() {
+        for g in &f.decl.generics {
+            tps.insert(g.name.clone());
+        }
+    }
+    for t in &tps {
+        s.push_str(&format!("(declare-sort {} 0)\n", q(&format!("tp.{t}"))));
+    }
+    s.push_str("(declare-datatypes ((Map 2)) ((par (K V) ((Map.mk (Map.arr (Array K (Option V))) (Map.size Int))))))\n");
     if !p.dts.is_empty() {
         let mut heads = Vec::new();
         let mut bodies = Vec::new();
         for n in &p.dts {
-            heads.push(format!("({} 0)", q(n)));
-            let field = |pre: &str, f: &mizan_syntax::ast::Field| format!("({} {})", q(&format!("{pre}.{}", f.name)), p.sort(&te_to_ty(&f.ty, &[], None)).unwrap());
+            let gens = p.generics_of(n);
+            heads.push(format!("({} {})", q(n), gens.len()));
+            let field = |pre: &str, f: &mizan_syntax::ast::Field| format!("({} {})", q(&format!("{pre}.{}", f.name)), p.sort(&p.field_ty(n, &f.ty, &[])).unwrap());
             if let Some(r) = p.records.get(n) {
                 let fs: Vec<String> = r.fields.iter().map(|f| field(n, f)).collect();
                 bodies.push(format!("(({} {}))", q(&format!("{n}.new")), fs.join(" ")));
@@ -134,12 +152,22 @@ fn preamble(p: &Prog) -> Preamble {
                     .collect();
                 bodies.push(format!("({})", vs.join(" ")));
             }
+            if !gens.is_empty() {
+                if let Some(mut b) = bodies.pop() {
+                    for g in &gens {
+                        b = b.replace(&q(&format!("tp.{g}")), &q(&format!("pv.{g}")));
+                    }
+                    let ps: Vec<String> = gens.iter().map(|g| q(&format!("pv.{g}"))).collect();
+                    bodies.push(format!("(par ({}) {b})", ps.join(" ")));
+                }
+            }
         }
         s.push_str(&format!("(declare-datatypes ({}) ({}))\n", heads.join(" "), bodies.join(" ")));
     }
     s.push_str("(define-fun tdiv ((a Int) (b Int)) Int (ite (>= a 0) (div a b) (- (div (- a) b))))\n");
     s.push_str("(define-fun trem ((a Int) (b Int)) Int (- a (* b (tdiv a b))))\n");
     s.push_str("(define-fun wrap64 ((x Int)) Int (- (mod (+ x 9223372036854775808) 18446744073709551616) 9223372036854775808))\n");
+    s.push_str("(define-fun istr ((x Int)) String (ite (>= x 0) (str.from_int x) (str.++ \"-\" (str.from_int (- x)))))\n");
     // Function symbols: define-fun for non-recursive expression functions, else declare-fun.
     let mut defs: HashMap<String, String> = HashMap::new();
     let mut declared: Vec<String> = Vec::new();
@@ -276,8 +304,37 @@ fn fmt_items(sx: &Sx, p: &Prog, out: &mut Vec<String>) -> bool {
     }
 }
 
+/// Entries of a model array built from `store`s over a constant `None` (a Map's contents).
+fn map_items(sx: &Sx, p: &Prog, out: &mut Vec<String>) -> bool {
+    match sx {
+        Sx::L(v) if v.len() == 4 && v[0] == Sx::A("store".into()) => {
+            if !map_items(&v[1], p, out) {
+                return false;
+            }
+            let k = fmt_val(&v[2], p);
+            let val = fmt_val(&v[3], p);
+            let pre = format!("{k}: ");
+            out.retain(|e| !e.starts_with(&pre));
+            if let Some(x) = val.strip_prefix("Some(").and_then(|x| x.strip_suffix(')')) {
+                out.push(format!("{k}: {x}"));
+            }
+            true
+        }
+        Sx::L(v) if v.len() == 2 && matches!(&v[0], Sx::L(h) if h.len() == 3 && h[0] == Sx::A("as".into()) && h[1] == Sx::A("const".into())) => true,
+        _ => false,
+    }
+}
+
 /// A model value in Mizan syntax.
 fn fmt_val(sx: &Sx, p: &Prog) -> String {
+    if let Sx::L(v) = sx {
+        if v.len() == 3 && v[0] == Sx::A("Map.mk".into()) {
+            let mut items = Vec::new();
+            if map_items(&v[1], p, &mut items) {
+                return format!("{{{}}}", items.join(", "));
+            }
+        }
+    }
     let ctor = |c: &str, args: &[Sx]| -> String {
         let vals: Vec<String> = args.iter().map(|a| fmt_val(a, p)).collect();
         if let Some(r) = c.strip_suffix(".new").and_then(|r| p.records.get(r)) {
@@ -376,7 +433,7 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
         }
         out.diags.extend(lw.diags);
     }
-    if !out.diags.is_empty() {
+    if !out.diags.is_empty() && !opts.cache_only {
         return out;
     }
     let pre = preamble(&p);
@@ -397,6 +454,7 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
         }
     }
     if jobs.is_empty() {
+        out.proved_fns = irs.iter().map(|ir| p.fns[&ir.key].decl.name_span).collect();
         return out;
     }
     let Some(solver) = Solver::find() else {
@@ -490,6 +548,8 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
                 let cached = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|c| c.trim() == "unsat");
                 let r = if cached {
                     (Verdict::Cached, None)
+                } else if opts.cache_only {
+                    (Verdict::Unknown, None)
                 } else {
                     match solver.run(&texts[uniq[u]], opts.rlimit) {
                         Ok(Status::Unsat) => {
@@ -508,6 +568,13 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
         }
     });
     let results: Vec<(Verdict, Option<String>)> = results.into_iter().map(|m| m.into_inner().unwrap().unwrap()).collect();
+    let mut open: HashSet<&str> = HashSet::new();
+    for (i, j) in jobs.iter().enumerate() {
+        if !matches!(results[slot[i]].0, Verdict::Proved | Verdict::Cached) {
+            open.insert(j.key.as_str());
+        }
+    }
+    out.proved_fns = irs.iter().filter(|ir| !open.contains(ir.key.as_str())).map(|ir| p.fns[&ir.key].decl.name_span).collect();
     // Identical queries are solved once but reported for every function and location
     // that needs them; exact repeats at one location (two checks of one value) count once.
     let mut reported: HashSet<(usize, &str, Span)> = HashSet::new();
