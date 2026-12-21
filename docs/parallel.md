@@ -14,7 +14,7 @@ let ys = scope(deadline: 5.seconds) { s =>
 ```
 
 `s.par_map(xs, f)` has the type of `s.map(xs, f)` for a non-`Result` function: `List[T]` and
-`fn(T) -> U` give `List[U]`. It runs in both backends (`mizan run` and `mizan build`).
+`fn(T) -> U` give `List[U]`. It runs in both backends; only native builds (`mizan build`) run it on several threads.
 
 ## Safe by construction (`M0470`)
 
@@ -54,14 +54,12 @@ scope) run in both backends through the differential test.
 
 ## Design
 
-**Interpreter.** Interpreter values are `Rc`-based and not thread-safe, so values are never shared
-between threads. Before any worker starts, the calling thread builds, for each worker, a fresh
-interpreter (no shared output, its own scheduler, its own copies of the variant-name strings) and a
-deep copy of `f` (including its captured environment) and of that worker's slice of `xs`: every `Rc`
-a worker can reach was allocated for that worker alone. Workers run on scoped OS threads with the
-same 256 MiB stacks as tasks; the caller takes their results only after joining all of them, so the
-results' reference counts are never touched by two threads. This is simpler than converting values
-to an `Arc` representation and costs one copy of the input.
+**Interpreter.** `mizan run` evaluates `par_map` chunk by chunk on the calling thread, with a fresh
+worker interpreter and deep copies per chunk, so results and the reported panic are exactly those of a
+parallel run, but there is no speed-up. An earlier version ran the chunks on OS threads; that raced on
+reference counts shared through the checked program (types are `Rc`-based), found under repeated test
+runs, so it was removed. Real parallelism is native-only (`mizan build`); a ThreadSanitizer build of the
+determinism test program reports no races there.
 
 **Native.** The C runtime does the same: the calling thread deep-copies `f` and each chunk for its
 worker (immortal objects such as literals and function values are never counted or written, so they
@@ -80,7 +78,7 @@ of `h = (h * 31 + 7) % 1000003`, then a sum of the results. Measured on the deve
 | Backend | 1 thread | 2 threads | 4 threads | speed-up (4 threads) |
 |---|---|---|---|---|
 | native | 0.871 / 0.818 / 0.817 s | 0.439 / 0.438 / 0.446 s | 0.251 / 0.258 / 0.251 s | 3.3x |
-| `mizan run` | 48.4 s | | 12.8 s | 3.8x |
+| `mizan run` | sequential by design (see Design) | | | 1x |
 
 The native single-thread time includes building the million-element input list and copying it once
 for the workers. Reproduce with

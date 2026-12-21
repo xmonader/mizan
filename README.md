@@ -446,7 +446,7 @@ code actions, workspace symbols, incremental re-checking (every change re-checks
 
 ## Status
 
-| Area | Done (v0.4) | Not yet |
+| Area | Done (v0.5) | Not yet |
 | --- | --- | --- |
 | Syntax | Lexer with spans, `${}` interpolation, newline rules; recursive-descent parser for every construct in the tour, error recovery at item boundaries; `mizan fmt`; hygienic macros (`name!()`, `name! {}`, `@attr`), `@derive(Eq, Show, Hash, Ord, Json)`, `mizan expand` ([docs/macros.md](docs/macros.md)) | `$(...)*` repetition, macros in type/pattern position, sharing macros across modules (see docs/macros.md) |
 | Modules | `module`, explicit `import` of std items (`std.text`, `std.fs`, `std.cli`, `std.io`, `std.concurrent`, `std.time`, `std.rand`, `std.env`, `std.process`, `std.collections`, `std.json`, `std.regex`, `std.log`, `std.test`); projects with `mizan.toml` and `src/`, user modules, `pub` visibility, cycle detection, `mizan new`; packages with path/git dependencies, `mizan.lock` with SHA-256 hashes, vendoring, capability manifests and approvals, API diff and semver check ([docs/packages.md](docs/packages.md)) | Registry, signing, version ranges, `publish`, separate compilation, private names repeated across modules (see deviations), re-exports, qualified references (`util.f()`) |
@@ -457,8 +457,16 @@ code actions, workspace symbols, incremental re-checking (every change re-checks
 | Capabilities | `System`, `Out`, `Fs`, `FsRead`, `Args`, `Clock`, `Rng`, `Env`, `Process`; `fs.under(path)` narrowing (refuses `..`, absolute paths and escaping symlinks); fakes `Fs.fake()`, `Clock.fake(ms)`, `Rng.seeded(n)`, `Env.fake(pairs)` | `Net`, `Spawn`, `Foreign`, `.only(host:)`; capabilities other than `Out`/`FsRead.read_text` in native builds (M1004) |
 | Stdlib | Strings (find, replace, slice, pad, Unicode case in both backends), lists (search, zip, chunks, sum/min/max, ...), maps, `Set`, math and bit operations, `std.time` (UTC dates, ISO-8601), `std.json` (RFC 8259), `std.regex` (linear-time Pike VM), `std.log`; 55 programs in `tests/stdlib` ([docs/stdlib.md](docs/stdlib.md)) | BigInt, Decimal, Bytes, net/http, toml, csv, crypto; `Set`/`Map.from`/list `insert`/`remove` in native builds |
 | Tooling | `mizan run`, `check`, `test`, `prove`, `fmt`, `new`, `repl`, `lsp` (language server: diagnostics incl. verification on save, hover with contracts, definition, references, symbols, completion, formatting, rename; editor setups in [editors/](editors/README.md)); `mizan build` native executables through C, checked against the interpreter on 48 programs ([docs/native.md](docs/native.md)); `mizan pkg`; human and JSON diagnostics | Mizan Core IR, LSP semantic tokens/signature help/code actions, LLVM backend, breaking long binary expressions in `mizan fmt` |
-| FFI | none | `extern` declarations, `trusted` packages |
-| Top-level items | functions, types, traits, impls, actors, tests | top-level constants |
+| FFI | `@trusted` modules, `foreign "C"` blocks with assumed contracts checked at run time, `Ptr[T]`/`CStr`/C numeric types, `Foreign` capability, `@export("C")` and `mizan build --lib`, `mizan audit` ([docs/ffi.md](docs/ffi.md)) | Out-params, structs, callbacks, variadics, more than 6 integer/8 double args, WebAssembly/WIT, `bindgen` |
+| Top-level items | functions, types, traits (with default methods), impls, actors, tests, `const` | |
+
+Added in v0.5, each with its own doc: networking (`sys.net`, TCP/UDP, HTTP/1.1 client and server, [docs/net.md](docs/net.md));
+native concurrency matching the interpreter's schedule, and `s.par_map` running on real threads in native builds
+([docs/native.md](docs/native.md), [docs/parallel.md](docs/parallel.md)); `mizan prove` over strings, maps, generics,
+list lambdas, `for`/`break`/`continue` and `?`, plus `--trust-proofs` ([docs/verify.md](docs/verify.md)); trait default
+methods, `const`, the must-use warning, LSP signature help/workspace symbols/semantic tokens, and a REPL that runs each
+statement once with history and completion ([docs/types-v05.md](docs/types-v05.md)). Rows above that say otherwise are
+superseded by those docs.
 
 ### Deviations from docs/DESIGN.md
 

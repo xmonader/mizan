@@ -1790,41 +1790,32 @@ impl<'a> Interp<'a> {
         }
         let threads = par_threads().min(items.len());
         let chunk = items.len().div_ceil(threads);
-        let jobs: Vec<_> = items.chunks(chunk).map(|c| AssertSend((self.worker(), deep(&f), c.iter().map(deep).collect::<Vec<_>>()))).collect();
-        let outs: Vec<Result<Vec<Value<'a>>, Panic>> = std::thread::scope(|sc| {
-            let hs: Vec<_> = jobs
-                .into_iter()
-                .map(|job| {
-                    std::thread::Builder::new().stack_size(TASK_STACK).spawn_scoped(sc, move || {
-                        let (mut w, f, xs) = job.into_inner();
-                        let mut out = Vec::with_capacity(xs.len());
-                        let mut failed = None;
-                        for x in xs {
-                            match w.call_value(&f, vec![x], span) {
-                                Ok(v) | Err(Ctrl::Return(v)) => out.push(v),
-                                Err(Ctrl::Panic(p)) => {
-                                    failed = Some(*p);
-                                    break;
-                                }
-                                Err(_) => out.push(Value::Unit),
-                            }
-                        }
-                        AssertSend(match failed {
-                            Some(p) => Err(p),
-                            None => Ok(out),
-                        })
-                    })
-                })
-                .collect();
-            hs.into_iter()
-                .map(|h| match h {
-                    Ok(h) => h.join().map(AssertSend::into_inner).unwrap_or_else(|_| {
-                        Err(Panic { message: "internal error: the interpreter failed inside a worker".into(), span, notes: Vec::new() })
-                    }),
-                    Err(e) => Err(Panic { message: format!("cannot start a worker thread: {e}"), span, notes: Vec::new() }),
-                })
-                .collect()
-        });
+        // The interpreter runs the chunks one after another on this thread. Its values and its
+        // view of the checked program share `Rc`s, so running them on OS threads would race on
+        // reference counts. Results and the reported panic are the same as a parallel run; real
+        // parallelism is in native builds (docs/parallel.md).
+        let _ = threads;
+        let mut outs: Vec<Result<Vec<Value<'a>>, Panic>> = Vec::new();
+        for c in items.chunks(chunk) {
+            let mut w = self.worker();
+            let f = deep(&f);
+            let mut out = Vec::with_capacity(c.len());
+            let mut failed = None;
+            for x in c.iter().map(deep) {
+                match w.call_value(&f, vec![x], span) {
+                    Ok(v) | Err(Ctrl::Return(v)) => out.push(v),
+                    Err(Ctrl::Panic(p)) => {
+                        failed = Some(*p);
+                        break;
+                    }
+                    Err(_) => out.push(Value::Unit),
+                }
+            }
+            outs.push(match failed {
+                Some(p) => Err(p),
+                None => Ok(out),
+            });
+        }
         let mut all = Vec::with_capacity(items.len());
         for o in outs {
             match o {
