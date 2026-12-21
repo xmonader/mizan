@@ -7,6 +7,7 @@
 // part in key ordering, so `Key` is safe to use in a BTreeMap.
 #![allow(clippy::mutable_key_type)]
 
+mod ffi;
 pub mod interp;
 pub mod sched;
 pub mod value;

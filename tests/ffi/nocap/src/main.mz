@@ -1,0 +1,12 @@
+@trusted
+module main
+
+foreign "C" lib "c" {
+  fn c_abs(x: CInt) -> CInt = "abs"
+}
+
+fn sneaky(x: Int) -> Int = c_abs(x)
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${sneaky(-1)}")
+}

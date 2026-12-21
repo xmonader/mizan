@@ -1,0 +1,15 @@
+module main
+
+import clib.cffi.{length, absolute, absolute_long, pid, cosine, root, has_env, no_such_var}
+
+fn main(sys: System) -> Unit {
+  let ffi = sys.foreign
+  sys.out.print_line("strlen(\"hello, ffi\") = ${length(ffi, s: "hello, ffi")}")
+  sys.out.print_line("abs(-42) = ${absolute(ffi, x: -42)}")
+  sys.out.print_line("labs(-5000000000) = ${absolute_long(ffi, x: -5000000000)}")
+  sys.out.print_line("getpid() > 0: ${pid(ffi) > 0}")
+  sys.out.print_line("cos(0.0) = ${cosine(ffi, x: 0.0)}")
+  sys.out.print_line("sqrt(2.25) = ${root(ffi, x: 2.25)}")
+  sys.out.print_line("PATH set: ${has_env(ffi, name: "PATH")}")
+  sys.out.print_line("unset var is null: ${no_such_var(ffi)}")
+}

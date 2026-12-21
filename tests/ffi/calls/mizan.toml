@@ -1,0 +1,6 @@
+[package]
+name = "calls"
+version = "0.1.0"
+
+[dependencies]
+clib = { path = "../clib", allow = ["Foreign"] }

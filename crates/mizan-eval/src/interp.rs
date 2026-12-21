@@ -485,10 +485,18 @@ impl<'a> Interp<'a> {
                     s.env.push((Rc::from(format!("old${}", p.name).as_str()), v));
                 }
             }
-            let body = d.body.as_ref().expect("function body");
-            let v = match s.eval(body) {
-                Ok(v) | Err(Ctrl::Return(v)) => v,
-                Err(e) => return Err(e),
+            let v = if d.foreign.is_some() {
+                let args: Vec<Value<'a>> = s.env[n - d.params.len()..n].iter().map(|(_, v)| v.clone()).collect();
+                match crate::ffi::call(d, &args) {
+                    Ok(v) => v,
+                    Err(m) => return s.panic(call_span, m),
+                }
+            } else {
+                let body = d.body.as_ref().expect("function body");
+                match s.eval(body) {
+                    Ok(v) | Err(Ctrl::Return(v)) => v,
+                    Err(e) => return Err(e),
+                }
             };
             if !d.ensures.is_empty() {
                 s.env.push(("result".into(), v.clone()));

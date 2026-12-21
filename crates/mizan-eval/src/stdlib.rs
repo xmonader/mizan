@@ -158,6 +158,7 @@ impl<'a> Interp<'a> {
     pub(super) fn sys_field(&mut self, b: &str) -> Value<'a> {
         match b {
             "sys_clock" => Value::Cap(Cap::Clock),
+            "sys_foreign" => Value::Unit,
             "sys_rng" => {
                 let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
                 let seed = t ^ (u64::from(std::process::id()) << 32) ^ (self.std.rngs.len() as u64);
@@ -196,6 +197,7 @@ impl<'a> Interp<'a> {
                 string(s)
             }
             "set_empty" => Value::Map(Rc::new(BTreeMap::new())),
+            "ptr_null" => Value::Int(0),
             "set_from" => Value::Map(Rc::new(list_of(&a0).iter().map(|x| (Key(x.clone()), Value::Unit)).collect())),
             "map_from" => {
                 let mut mp = BTreeMap::new();
@@ -233,6 +235,9 @@ impl<'a> Interp<'a> {
 
     /// A std built-in method, or `None` when `m` is one of the core built-ins.
     pub(super) fn std_builtin(&mut self, m: &str, recv: &Value<'a>, args: &[Value<'a>], span: Span) -> Option<R<'a, Value<'a>>> {
+        if m == "ptr_is_null" {
+            return Some(Ok(Value::Bool(matches!(recv, Value::Int(0)))));
+        }
         let a0 = args.first().cloned().unwrap_or(Value::Unit);
         let a1 = args.get(1).cloned().unwrap_or(Value::Unit);
         let r = match recv {

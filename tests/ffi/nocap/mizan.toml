@@ -1,0 +1,4 @@
+[package]
+name = "nocap"
+version = "0.1.0"
+trusted = true

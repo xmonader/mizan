@@ -11,6 +11,8 @@ pub struct Module {
     pub name_span: Span,
     /// `module m @total` / `module m @proved`.
     pub level: Option<Level>,
+    /// `@trusted module m`: may declare `foreign` blocks and use raw C types.
+    pub trusted: bool,
     pub imports: Vec<Import>,
     pub items: Vec<Item>,
 }
@@ -99,6 +101,13 @@ pub struct FnDecl {
     pub expr_body: bool,
     pub is_pub: bool,
     pub span: Span,
+    /// Declared in a `foreign "C" lib "name" { ... }` block: the library name.
+    pub foreign: Option<String>,
+    /// The C symbol of a foreign function when it differs from its Mizan name
+    /// (`fn c_abs(x: CInt) -> CInt = "abs"`).
+    pub symbol: Option<String>,
+    /// `@export("C")`: the ABI the function is exported with.
+    pub export: Option<String>,
 }
 
 #[derive(Debug, Clone)]

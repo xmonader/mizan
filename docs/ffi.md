@@ -1,0 +1,78 @@
+# FFI
+
+Mizan calls C through `foreign` blocks in trusted modules, and C calls Mizan through
+`@export("C")`. The rules follow the FFI section of [DESIGN.md](DESIGN.md).
+
+```mizan
+@trusted
+module cffi
+
+foreign "C" lib "c" {
+  fn strlen(s: CStr) -> CSize
+    ensures result >= 0
+  fn c_abs(x: CInt) -> CInt      // Mizan name `c_abs`, C symbol `abs`
+    ensures result >= 0
+    = "abs"
+  fn getenv(name: CStr) -> Ptr[Unit]
+}
+
+foreign "C" lib "m" {
+  fn sqrt(x: CDouble) -> CDouble
+    requires x >= 0.0
+}
+
+pub fn length(ffi: Foreign, s: String) -> Int = strlen(s)
+pub fn no_such_var(ffi: Foreign) -> Bool = getenv("MIZAN_UNSET").is_null()
+```
+
+`main` gets the capability as `sys.foreign`. Working examples are in `tests/ffi/`.
+
+## Rules and diagnostics
+
+| Rule | Code |
+| --- | --- |
+| A module may be `@trusted` only if its package's `mizan.toml` has `trusted = true` in `[package]`; a single file can never be trusted | M0125 |
+| `foreign` blocks and the raw types `CInt`, `CLong`, `CDouble`, `CSize`, `CStr`, `Ptr[T]` only inside trusted modules | M0126 |
+| Raw types never in the signature of a `pub` function or method | M0127 |
+| A function that calls a foreign function needs a parameter of type `Foreign` | M0128 |
+| Foreign signatures: parameters of C types only, result a C type or `Unit`, at most 6 integer/pointer and 8 `CDouble` parameters, no `inout` | M0129 |
+| A trusted package implicitly `uses = ["Foreign"]`, so each package depending on it must approve it with `allow = ["Foreign"]` | M0122 |
+| `@export("C")` only on `pub`, non-generic functions over `Int`, `Float64`, `Bool` (and `Unit` result) | M1010 |
+
+## Types
+
+| Mizan | C | Conversion |
+| --- | --- | --- |
+| `CInt` | `int` | is `Int` inside Mizan; an argument outside 32 bits panics |
+| `CLong` | `long` | is `Int` |
+| `CSize` | `size_t` | is `Int`; a negative argument or a result above `Int` range panics |
+| `CDouble` | `double` | is `Float64` |
+| `CStr` | `const char *` | is `String`; borrowed for the call, an argument with a NUL byte panics, a null result panics, a result is copied (and must be UTF-8 in the interpreter) |
+| `Ptr[T]` | `void *` | opaque; `Ptr.null()`, `p.is_null()`; no arithmetic or dereference |
+
+## Contracts
+
+`requires`/`ensures` on a foreign function are checked at run time around every call, in both
+backends (a broken `ensures` panics with "`f` broke its own guarantee"). `mizan prove` treats a
+foreign function like any function without a body: its contract is assumed at call sites.
+
+## Supported / not yet
+
+| Feature | Status |
+| --- | --- |
+| `@trusted module`, `foreign "C" lib "name" { ... }`, `= "symbol"` renames | supported |
+| Interpreter calls via `dlopen`/`dlsym` (`lib<name>.so`, `.so.6`, ..., then the running process) | supported on x86-64 and AArch64 Linux |
+| Interpreter signatures: any mix of up to 6 integer/pointer and 8 `double` arguments; result integer-class, `double` or void | supported (one register-only trampoline per result class) |
+| C backend: real prototypes (bound with `__asm__` labels, so system headers never clash) and `-l<name>` at link time | supported |
+| Run-time contract checks around foreign calls | supported, both backends |
+| `@export("C")` + `mizan build --lib` → `lib<name>.a` and `<name>.h` | supported for `Int`, `Float64`, `Bool`, `Unit` |
+| `mizan audit [project]` | supported: trusted packages and modules, foreign functions with contracts, exports, `--unchecked` (none exists yet), capabilities per dependency |
+| `out` parameters (pointer out-arguments) | not yet |
+| Variadic C functions (`printf`), struct arguments or results, callbacks | not yet |
+| More than 6 integer or 8 `double` arguments (stack-passed) | not yet |
+| `float`, `char`, unsigned and fixed-width C types other than `size_t` | not yet |
+| `resource record` with `drop` calling foreign code | not yet |
+| Exporting `String`, records, lists | not yet |
+| `mizan fmt` on files with FFI syntax | refused with an error, the file is left unchanged |
+| Interpreter on other architectures, Windows and macOS `dlopen` naming | not yet |
+| WebAssembly / WIT, `mizan bindgen` | not yet |

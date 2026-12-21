@@ -1,0 +1,12 @@
+@trusted
+module main
+
+foreign "C" lib "c" {
+  fn c_abs(x: CInt) -> CInt = "abs"
+}
+
+pub fn leaky(ffi: Foreign, x: CInt) -> CInt = c_abs(x)
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${leaky(sys.foreign, -1)}")
+}

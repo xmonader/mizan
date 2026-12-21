@@ -3,13 +3,13 @@ use mizan_syntax::ast::{ItemKind, Module};
 use mizan_syntax::SourceMap;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--cc compiler]";
+pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler]";
 
 pub fn build(args: &[String]) -> u8 {
     let trust = args.iter().any(|a| a == "--trust-proofs");
     let kept: Vec<String> = args.iter().filter(|a| *a != "--trust-proofs").cloned().collect();
     let args = &kept[..];
-    let (mut input, mut out, mut emit_c, mut release) = (None, None, false, false);
+    let (mut input, mut out, mut emit_c, mut release, mut lib) = (None, None, false, false, false);
     let mut cc = std::env::var("CC").ok().filter(|s| !s.is_empty());
     let mut i = 0;
     while i < args.len() {
@@ -28,6 +28,7 @@ pub fn build(args: &[String]) -> u8 {
             }
             "--emit-c" => emit_c = true,
             "--release" => release = true,
+            "--lib" => lib = true,
             a if a.starts_with('-') || input.is_some() => {
                 eprintln!("error: unexpected argument `{a}`\n{USAGE}");
                 return 1;
@@ -57,6 +58,9 @@ pub fn build(args: &[String]) -> u8 {
     };
     if report(&diags, &sm) {
         return 1;
+    }
+    if lib {
+        return build_lib(&mods, &info, &sm, path, is_project, out, cc.as_deref().unwrap_or("cc"), release);
     }
     let has_main = |m: &Module| m.items.iter().any(|i| matches!(&i.kind, ItemKind::Fn(f) if f.name == "main"));
     let entry_ok = if is_project { mods.iter().any(|m| m.name.as_deref() == Some(&["main".to_string()][..]) && has_main(m)) } else { mods.iter().any(has_main) };
@@ -90,8 +94,46 @@ pub fn build(args: &[String]) -> u8 {
             }
         };
     }
-    match mizan_codegen_c::build_executable(&c, &out, cc.as_deref().unwrap_or("cc"), release) {
+    let libs = mizan_codegen_c::foreign_libs(&mods);
+    match mizan_codegen_c::build_executable_with(&c, &out, cc.as_deref().unwrap_or("cc"), release, &libs) {
         Ok(()) => 0,
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+/// `mizan build --lib`: a static library `lib<name>.a` plus the header `<name>.h` declaring every
+/// `@export("C")` function. `-o dir/name` picks the directory and base name.
+#[allow(clippy::too_many_arguments)]
+fn build_lib(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, path: &Path, is_project: bool, out: Option<PathBuf>, cc: &str, release: bool) -> u8 {
+    let mods = mizan_check::erase_ghost(mods);
+    let (c, header) = match mizan_codegen_c::compile_lib(&mods, info, sm) {
+        Ok(x) => x,
+        Err(d) => {
+            report(&d, sm);
+            return 1;
+        }
+    };
+    let stem = if is_project { path.canonicalize().ok().and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned())) } else { path.file_stem().map(|s| s.to_string_lossy().into_owned()) };
+    let base = out.unwrap_or_else(|| PathBuf::from(stem.unwrap_or_else(|| "mizan".into())));
+    let name = base.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "mizan".into());
+    let name = name.strip_prefix("lib").unwrap_or(&name).trim_end_matches(".a").to_string();
+    let dir = base.parent().map(Path::to_path_buf).unwrap_or_default();
+    let a = dir.join(format!("lib{name}.a"));
+    let h = dir.join(format!("{name}.h"));
+    if let Err(e) = std::fs::write(&h, header) {
+        eprintln!("error: cannot write {}: {e}", h.display());
+        return 1;
+    }
+    match mizan_codegen_c::build_static_lib(&c, &a, cc, release) {
+        Ok(()) => {
+            let libs = mizan_codegen_c::foreign_libs(&mods);
+            let extra: String = libs.iter().map(|l| format!(" -l{l}")).collect();
+            println!("wrote {} and {} (link with{extra} -lm -lpthread)", a.display(), h.display());
+            0
+        }
         Err(e) => {
             eprintln!("error: {e}");
             1

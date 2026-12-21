@@ -46,10 +46,10 @@ mod stdm;
 const BUILTIN_TYPES: &[&str] = &[
     "Set", "Clock", "Rng", "Env", "Process",
     "Int", "Float64", "Bool", "String", "Unit", "Duration", "Range", "List", "Map", "Option", "Result", "Task",
-    "System", "Out", "Fs", "FsRead", "Args", "Scope", "Sender", "Receiver",
+    "System", "Out", "Fs", "FsRead", "Args", "Scope", "Sender", "Receiver", "Foreign", "Ptr",
 ];
-const OPAQUE: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Args", "Scope"];
-const CAPS: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Scope", "Sender", "Receiver"];
+const OPAQUE: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Args", "Scope", "Foreign"];
+const CAPS: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Scope", "Sender", "Receiver", "Foreign"];
 const RESERVED_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
 struct Local {
@@ -113,6 +113,7 @@ pub(crate) struct Ck<'a> {
 }
 
 pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOutput, Vec<Diagnostic>) {
+    let ffi_diags = crate::ffi::check(modules);
     let mut ck = Ck {
         diags: Vec::new(),
         warnings: Vec::new(),
@@ -139,6 +140,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
     for m in modules {
         ck.imports(m);
     }
+    ck.diags.extend(ffi_diags);
     ck.collect_decls(modules);
     ck.collect_types(modules);
     ck.collect_fns(modules);
@@ -547,8 +549,13 @@ impl<'a> Ck<'a> {
                         }
                     };
                 }
+                if n == "Ptr" {
+                    return if want(self, 1) { Ty::Named("Ptr".into(), a) } else { Ty::Error };
+                }
                 let simple = match n.as_str() {
-                    "Int" => Some(Ty::Int),
+                    "Int" | "CInt" | "CLong" | "CSize" => Some(Ty::Int),
+                    "CDouble" => Some(Ty::Float),
+                    "CStr" => Some(Ty::Str),
                     "Float64" => Some(Ty::Float),
                     "Bool" => Some(Ty::Bool),
                     "String" => Some(Ty::Str),
@@ -2670,6 +2677,10 @@ impl<'a> Ck<'a> {
                     "out" => Ty::named("Out"),
                     "fs" => Ty::named("Fs"),
                     "args" => Ty::named("Args"),
+                    "foreign" => {
+                        self.ann.res.insert(e.id, Res::Builtin("sys_foreign".into()));
+                        Ty::named("Foreign")
+                    }
                     "clock" | "rng" | "env" | "process" => {
                         self.ann.res.insert(e.id, Res::Builtin(format!("sys_{name}")));
                         Ty::named(match name {
