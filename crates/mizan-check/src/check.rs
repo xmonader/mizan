@@ -47,9 +47,10 @@ const BUILTIN_TYPES: &[&str] = &[
     "Set", "Clock", "Rng", "Env", "Process",
     "Int", "Float64", "Bool", "String", "Unit", "Duration", "Range", "List", "Map", "Option", "Result", "Task",
     "System", "Out", "Fs", "FsRead", "Args", "Scope", "Sender", "Receiver",
+    "Net", "TcpListener", "TcpStream", "UdpSocket",
 ];
-const OPAQUE: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Args", "Scope"];
-const CAPS: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Scope", "Sender", "Receiver"];
+const OPAQUE: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Args", "Scope", "Net", "TcpListener", "TcpStream", "UdpSocket"];
+const CAPS: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Scope", "Sender", "Receiver", "Net", "TcpListener", "TcpStream", "UdpSocket"];
 const RESERVED_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
 struct Local {
@@ -455,6 +456,7 @@ impl<'a> Ck<'a> {
                 "std.rand" => &["Rng"],
                 "std.env" => &["Env"],
                 "std.process" => &["Process"],
+                "std.net" => &["Net", "TcpListener", "TcpStream", "UdpSocket"],
                 "std.collections" => &["Set", "Map", "List"],
                 "std.math" => &[],
                 "std.test" => &["Fs", "Clock", "Rng", "Env"],
@@ -2588,17 +2590,18 @@ impl<'a> Ck<'a> {
                     "out" => Ty::named("Out"),
                     "fs" => Ty::named("Fs"),
                     "args" => Ty::named("Args"),
-                    "clock" | "rng" | "env" | "process" => {
+                    "clock" | "rng" | "env" | "process" | "net" => {
                         self.ann.res.insert(e.id, Res::Builtin(format!("sys_{name}")));
                         Ty::named(match name {
                             "clock" => "Clock",
                             "rng" => "Rng",
                             "env" => "Env",
+                            "net" => "Net",
                             _ => "Process",
                         })
                     }
                     _ => {
-                        self.err("M0105", e.span, format!("`System` has no field `{name}` (it has `out`, `fs`, `args`, `clock`, `rng`, `env` and `process`)"));
+                        self.err("M0105", e.span, format!("`System` has no field `{name}` (it has `out`, `fs`, `args`, `clock`, `rng`, `env`, `process` and `net`)"));
                         return Ty::Error;
                     }
                 };

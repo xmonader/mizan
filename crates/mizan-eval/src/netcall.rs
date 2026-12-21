@@ -1,0 +1,476 @@
+//! The interpreter side of `std.net` (docs/net.md): methods of `Net`, `TcpListener`,
+//! `TcpStream` and `UdpSocket`.
+//!
+//! Every socket is non-blocking. An operation that would block parks its task in the
+//! deterministic scheduler with a short wake-up time (`Wait::until`, backing off from 0.2 ms
+//! to about 13 ms) and retries when it runs again, so other tasks run meanwhile. Because such a
+//! wait has a wake-up time, tasks that all wait on I/O are never reported as a deadlock.
+//! `connect` (name resolution plus the TCP handshake) runs on a helper OS thread whose result
+//! the task polls the same way.
+use super::*;
+use crate::net::{split_addr, NetObj, Obj, Policy};
+use std::io::{ErrorKind, Read};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+
+type O<'a> = R<'a, Option<Value<'a>>>;
+
+fn net_err<'a>(kind: &str, field: &str, v: Value<'a>) -> Value<'a> {
+    err(variant("NetError", kind, vec![(Rc::from(field), v)]))
+}
+
+fn denied<'a>(target: &str, p: &Policy) -> Value<'a> {
+    net_err("NetDenied", "target", string(format!("{target} (this Net allows {})", p.describe())))
+}
+
+fn other<'a>(m: impl ToString) -> Value<'a> {
+    net_err("NetOther", "message", string(m.to_string()))
+}
+
+fn timed_out<'a>(op: &str) -> Value<'a> {
+    net_err("NetTimeout", "op", string(op))
+}
+
+fn closed<'a>() -> Value<'a> {
+    err(variant("NetError", "NetClosed", vec![]))
+}
+
+fn bad_addr<'a>(a: &str) -> Value<'a> {
+    net_err("NetBadAddress", "addr", string(a))
+}
+
+fn too_large<'a>(n: usize) -> Value<'a> {
+    net_err("NetTooLarge", "limit", Value::Int(n as i64))
+}
+
+fn io_err<'a>(target: &str, e: &std::io::Error) -> Value<'a> {
+    match e.kind() {
+        ErrorKind::ConnectionRefused => net_err("NetRefused", "target", string(target)),
+        ErrorKind::TimedOut => timed_out(target),
+        _ => other(format!("{target}: {e}")),
+    }
+}
+
+fn dur_ms(v: &Value) -> u64 {
+    match v {
+        Value::Duration(d) | Value::Int(d) => (*d).max(0) as u64,
+        _ => 0,
+    }
+}
+
+fn bytes<'a>(b: &[u8]) -> Value<'a> {
+    Value::List(Rc::new(b.iter().map(|x| Value::Int(i64::from(*x))).collect()))
+}
+
+fn wrap<'a>(obj: Obj) -> Value<'a> {
+    Value::Net(Rc::new(NetObj::new(obj)))
+}
+
+fn stream<'a>(s: TcpStream) -> Value<'a> {
+    let _ = s.set_nonblocking(true);
+    let _ = s.set_nodelay(true);
+    wrap(Obj::Stream(RefCell::new(Some(s)), RefCell::new(Vec::new())))
+}
+
+fn text<'a>(b: &[u8]) -> Value<'a> {
+    string(String::from_utf8_lossy(b).into_owned())
+}
+
+/// Retry state of one blocking operation.
+struct Poll {
+    tries: u32,
+    deadline: Option<Instant>,
+}
+
+impl Poll {
+    fn new(o: &NetObj) -> Poll {
+        Poll { tries: 0, deadline: o.timeout.get().map(|d| Instant::now() + d) }
+    }
+}
+
+/// What an operation that may block produced: a value, or an error value for the program.
+type Step<'a, T> = R<'a, Result<T, Value<'a>>>;
+
+impl<'a> Interp<'a> {
+    /// Park this task briefly. `Ok(false)` when the operation's timeout has passed.
+    fn io_pause(&mut self, what: &str, p: &mut Poll, span: Span) -> R<'a, bool> {
+        let now = Instant::now();
+        if p.deadline.is_some_and(|d| now >= d) {
+            return Ok(false);
+        }
+        let step = Duration::from_micros(200u64 << p.tries.min(6));
+        p.tries += 1;
+        let until = p.deadline.map_or(now + step, |d| d.min(now + step));
+        self.block_on(format!("wait for {what} (I/O)"), Vec::new(), Some(until), span)?;
+        Ok(true)
+    }
+
+    fn bytes_arg(&self, v: &Value<'a>, span: Span) -> R<'a, Vec<u8>> {
+        let mut out = Vec::new();
+        for x in list_of(v).iter() {
+            let n = int(x);
+            if !(0..=255).contains(&n) {
+                return self.panic(span, format!("byte {n} is out of range 0..=255"));
+            }
+            out.push(n as u8);
+        }
+        Ok(out)
+    }
+
+    fn count_arg(&self, v: &Value<'a>, span: Span) -> R<'a, usize> {
+        let n = int(v);
+        if n < 0 {
+            return self.panic(span, format!("byte count {n} is negative"));
+        }
+        Ok(n as usize)
+    }
+
+    pub(super) fn net_method(&mut self, m: &str, o: &Rc<NetObj>, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> O<'a> {
+        let v = match (&o.obj, m) {
+            (Obj::Cap(p), "net_only") => wrap(Obj::Cap(p.only_host(&str_of(a0)))),
+            (Obj::Cap(p), "net_only_port") => {
+                let n = int(a0);
+                if !(1..=65535).contains(&n) {
+                    return self.panic(span, format!("port {n} is out of range 1..=65535"));
+                }
+                wrap(Obj::Cap(p.only_port(n as u16)))
+            }
+            (Obj::Cap(p), "net_connect") => self.connect(p, &str_of(a0), Duration::from_secs(30), span)?,
+            (Obj::Cap(p), "net_connect_timeout") => {
+                let d = Duration::from_millis(dur_ms(a1).max(1));
+                self.connect(p, &str_of(a0), d, span)?
+            }
+            (Obj::Cap(p), "net_listen" | "net_udp") => {
+                let a = str_of(a0);
+                let Some((h, port)) = split_addr(&a) else { return Ok(Some(bad_addr(&a))) };
+                if !p.allows(&h, port) {
+                    return Ok(Some(denied(&a, p)));
+                }
+                if m == "net_listen" {
+                    match TcpListener::bind(&*a) {
+                        Ok(l) => {
+                            let _ = l.set_nonblocking(true);
+                            ok(wrap(Obj::Listener(RefCell::new(Some(l)))))
+                        }
+                        Err(e) => io_err(&a, &e),
+                    }
+                } else {
+                    match UdpSocket::bind(&*a) {
+                        Ok(u) => {
+                            let _ = u.set_nonblocking(true);
+                            ok(wrap(Obj::Udp(RefCell::new(Some(u)), p.clone())))
+                        }
+                        Err(e) => io_err(&a, &e),
+                    }
+                }
+            }
+            (_, "sock_set_timeout") => {
+                o.timeout.set(Some(Duration::from_millis(dur_ms(a0))));
+                Value::Unit
+            }
+            (_, "sock_clear_timeout") => {
+                o.timeout.set(None);
+                Value::Unit
+            }
+            (Obj::Listener(l), "sock_close") => {
+                l.borrow_mut().take();
+                Value::Unit
+            }
+            (Obj::Stream(s, _), "sock_close") => {
+                s.borrow_mut().take();
+                Value::Unit
+            }
+            (Obj::Udp(u, _), "sock_close") => {
+                u.borrow_mut().take();
+                Value::Unit
+            }
+            (_, "sock_local_addr" | "sock_port") => {
+                let a = match &o.obj {
+                    Obj::Listener(l) => l.borrow().as_ref().and_then(|x| x.local_addr().ok()),
+                    Obj::Stream(s, _) => s.borrow().as_ref().and_then(|x| x.local_addr().ok()),
+                    Obj::Udp(u, _) => u.borrow().as_ref().and_then(|x| x.local_addr().ok()),
+                    Obj::Cap(_) => None,
+                };
+                if m == "sock_port" {
+                    Value::Int(a.map_or(0, |x| i64::from(x.port())))
+                } else {
+                    string(a.map(|x| x.to_string()).unwrap_or_default())
+                }
+            }
+            (Obj::Stream(s, _), "tcp_peer_addr") => string(s.borrow().as_ref().and_then(|x| x.peer_addr().ok()).map(|x| x.to_string()).unwrap_or_default()),
+            (Obj::Stream(s, _), "tcp_shutdown") => {
+                if let Some(x) = s.borrow().as_ref() {
+                    let _ = x.shutdown(Shutdown::Write);
+                }
+                Value::Unit
+            }
+            (Obj::Listener(_), "tcpl_accept") => match self.accept(o, span)? {
+                Ok(v) => ok(v),
+                Err(e) => e,
+            },
+            (Obj::Stream(..), "tcp_read") => {
+                let n = self.count_arg(a0, span)?;
+                let mut p = Poll::new(o);
+                if Self::buffered(o) == 0 {
+                    if let Err(e) = self.fill(o, &mut p, span)? {
+                        return Ok(Some(e));
+                    }
+                }
+                ok(bytes(&Self::take(o, n)))
+            }
+            (Obj::Stream(..), "tcp_read_exact") => {
+                let n = self.count_arg(a0, span)?;
+                let mut p = Poll::new(o);
+                while Self::buffered(o) < n {
+                    match self.fill(o, &mut p, span)? {
+                        Ok(0) => return Ok(Some(closed())),
+                        Ok(_) => {}
+                        Err(e) => return Ok(Some(e)),
+                    }
+                }
+                ok(bytes(&Self::take(o, n)))
+            }
+            (Obj::Stream(..), "tcp_read_line" | "tcp_read_line_max") => {
+                let max = if m == "tcp_read_line" { 65536 } else { self.count_arg(a0, span)? };
+                match self.read_line(o, max, span)? {
+                    Ok(Some(l)) => ok(some(text(&l))),
+                    Ok(None) => ok(none()),
+                    Err(e) => e,
+                }
+            }
+            (Obj::Stream(..), "tcp_read_rest") => {
+                let max = self.count_arg(a0, span)?;
+                let mut p = Poll::new(o);
+                loop {
+                    if Self::buffered(o) > max {
+                        return Ok(Some(too_large(max)));
+                    }
+                    match self.fill(o, &mut p, span)? {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(e) => return Ok(Some(e)),
+                    }
+                }
+                ok(text(&Self::take(o, usize::MAX)))
+            }
+            (Obj::Stream(..), "tcp_write" | "tcp_write_text") => {
+                let data = if m == "tcp_write" { self.bytes_arg(a0, span)? } else { str_of(a0).as_bytes().to_vec() };
+                match self.write_all(o, &data, span)? {
+                    Ok(()) => ok(Value::Unit),
+                    Err(e) => e,
+                }
+            }
+            (Obj::Udp(_, p), "udp_send_to" | "udp_send_text_to") => {
+                let data = if m == "udp_send_to" { self.bytes_arg(a0, span)? } else { str_of(a0).as_bytes().to_vec() };
+                let to = str_of(a1);
+                let Some((h, port)) = split_addr(&to) else { return Ok(Some(bad_addr(&to))) };
+                if !p.allows(&h, port) {
+                    return Ok(Some(denied(&to, p)));
+                }
+                self.udp_send(o, &data, &to, span)?
+            }
+            (Obj::Udp(..), "udp_recv_from") => {
+                let n = self.count_arg(a0, span)?.max(1);
+                self.udp_recv(o, n, span)?
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(v))
+    }
+
+    fn connect(&mut self, p: &Policy, addr: &str, limit: Duration, span: Span) -> R<'a, Value<'a>> {
+        let Some((h, port)) = split_addr(addr) else { return Ok(bad_addr(addr)) };
+        if !p.allows(&h, port) {
+            return Ok(denied(addr, p));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let a = addr.to_string();
+        std::thread::spawn(move || {
+            let r = (|| {
+                let mut last = std::io::Error::new(ErrorKind::NotFound, "the name resolved to no address");
+                for sa in a.to_socket_addrs()? {
+                    match TcpStream::connect_timeout(&sa, limit) {
+                        Ok(s) => return Ok(s),
+                        Err(e) => last = e,
+                    }
+                }
+                Err(last)
+            })();
+            let _ = tx.send(r);
+        });
+        let mut poll = Poll { tries: 0, deadline: None };
+        loop {
+            match rx.try_recv() {
+                Ok(Ok(s)) => return Ok(ok(stream(s))),
+                Ok(Err(e)) => return Ok(io_err(addr, &e)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.io_pause(&format!("connect to {addr}"), &mut poll, span)?;
+                }
+                Err(_) => return Ok(other(format!("{addr}: the connecting thread failed"))),
+            }
+        }
+    }
+
+    fn accept(&mut self, o: &NetObj, span: Span) -> Step<'a, Value<'a>> {
+        let Obj::Listener(l) = &o.obj else { return Ok(Err(closed())) };
+        let mut p = Poll::new(o);
+        loop {
+            let r = match l.borrow().as_ref() {
+                None => return Ok(Err(closed())),
+                Some(x) => x.accept(),
+            };
+            match r {
+                Ok((s, _)) => return Ok(Ok(stream(s))),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if !self.io_pause("accept a TCP connection", &mut p, span)? {
+                        return Ok(Err(timed_out("accept")));
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Ok(Err(io_err("accept", &e))),
+            }
+        }
+    }
+
+    fn buffered(o: &NetObj) -> usize {
+        match &o.obj {
+            Obj::Stream(_, b) => b.borrow().len(),
+            _ => 0,
+        }
+    }
+
+    fn take(o: &NetObj, n: usize) -> Vec<u8> {
+        let Obj::Stream(_, b) = &o.obj else { return Vec::new() };
+        let mut b = b.borrow_mut();
+        let n = n.min(b.len());
+        b.drain(..n).collect()
+    }
+
+    /// Read more bytes into the stream's buffer; `Ok(Ok(0))` at the end of the stream.
+    fn fill(&mut self, o: &NetObj, p: &mut Poll, span: Span) -> Step<'a, usize> {
+        let Obj::Stream(s, buf) = &o.obj else { return Ok(Err(closed())) };
+        let mut tmp = [0u8; 8192];
+        loop {
+            let r = match s.borrow_mut().as_mut() {
+                None => return Ok(Err(closed())),
+                Some(x) => x.read(&mut tmp),
+            };
+            match r {
+                Ok(n) => {
+                    buf.borrow_mut().extend_from_slice(&tmp[..n]);
+                    return Ok(Ok(n));
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if !self.io_pause("read from a TCP stream", p, span)? {
+                        return Ok(Err(timed_out("read")));
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Ok(Err(io_err("read", &e))),
+            }
+        }
+    }
+
+    /// One line without its `\n` or `\r\n`; `max` bounds the line's bytes, newline included.
+    fn read_line(&mut self, o: &NetObj, max: usize, span: Span) -> Step<'a, Option<Vec<u8>>> {
+        let Obj::Stream(_, buf) = &o.obj else { return Ok(Err(closed())) };
+        let mut p = Poll::new(o);
+        let mut seen = 0;
+        loop {
+            let pos = buf.borrow()[seen..].iter().position(|b| *b == b'\n').map(|i| i + seen);
+            if let Some(i) = pos {
+                if i + 1 > max {
+                    return Ok(Err(too_large(max)));
+                }
+                let mut line = Self::take(o, i + 1);
+                line.pop();
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                return Ok(Ok(Some(line)));
+            }
+            seen = Self::buffered(o);
+            if seen >= max {
+                return Ok(Err(too_large(max)));
+            }
+            match self.fill(o, &mut p, span)? {
+                Ok(0) => {
+                    let rest = Self::take(o, usize::MAX);
+                    return Ok(Ok(if rest.is_empty() { None } else { Some(rest) }));
+                }
+                Ok(_) => {}
+                Err(e) => return Ok(Err(e)),
+            }
+        }
+    }
+
+    fn write_all(&mut self, o: &NetObj, data: &[u8], span: Span) -> Step<'a, ()> {
+        let Obj::Stream(s, _) = &o.obj else { return Ok(Err(closed())) };
+        let mut p = Poll::new(o);
+        let mut at = 0;
+        while at < data.len() {
+            let r = match s.borrow_mut().as_mut() {
+                None => return Ok(Err(closed())),
+                Some(x) => x.write(&data[at..]),
+            };
+            match r {
+                Ok(0) => return Ok(Err(closed())),
+                Ok(n) => at += n,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if !self.io_pause("write to a TCP stream", &mut p, span)? {
+                        return Ok(Err(timed_out("write")));
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Ok(Err(io_err("write", &e))),
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    fn udp_send(&mut self, o: &NetObj, data: &[u8], to: &str, span: Span) -> R<'a, Value<'a>> {
+        let Obj::Udp(u, _) = &o.obj else { return Ok(closed()) };
+        let mut p = Poll::new(o);
+        loop {
+            let r = match u.borrow().as_ref() {
+                None => return Ok(closed()),
+                Some(x) => x.send_to(data, to),
+            };
+            match r {
+                Ok(n) => return Ok(ok(Value::Int(n as i64))),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if !self.io_pause("send a UDP datagram", &mut p, span)? {
+                        return Ok(timed_out("send_to"));
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Ok(io_err(to, &e)),
+            }
+        }
+    }
+
+    fn udp_recv(&mut self, o: &NetObj, n: usize, span: Span) -> R<'a, Value<'a>> {
+        let Obj::Udp(u, _) = &o.obj else { return Ok(closed()) };
+        let mut p = Poll::new(o);
+        let mut buf = vec![0u8; n];
+        loop {
+            let r = match u.borrow().as_ref() {
+                None => return Ok(closed()),
+                Some(x) => x.recv_from(&mut buf),
+            };
+            match r {
+                Ok((k, from)) => {
+                    let d = &buf[..k];
+                    let fields = vec![(Rc::from("from"), string(from.to_string())), (Rc::from("data"), bytes(d)), (Rc::from("text"), text(d))];
+                    return Ok(ok(Value::Record(Rc::new(Rec { name: "Datagram".into(), fields }))));
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if !self.io_pause("receive a UDP datagram", &mut p, span)? {
+                        return Ok(timed_out("recv_from"));
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Ok(io_err("recv_from", &e)),
+            }
+        }
+    }
+}

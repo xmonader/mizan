@@ -1,0 +1,42 @@
+// std.net: the error and datagram types of the `Net` capability (docs/net.md). `Net`
+// (`sys.net`), `TcpListener`, `TcpStream` and `UdpSocket` are built in.
+module std.net
+
+pub enum NetError {
+  NetDenied(target: String)
+  NetRefused(target: String)
+  NetTimeout(op: String)
+  NetBadAddress(addr: String)
+  NetTooLarge(limit: Int)
+  NetClosed
+  NetOther(message: String)
+}
+
+pub record Datagram {
+  from: String
+  data: List[Int]
+  text: String
+}
+
+impl NetError {
+  // A stable code for each kind of error, e.g. `net.denied`.
+  fn code(self) -> String = match self {
+    NetDenied(..) => "net.denied"
+    NetRefused(..) => "net.refused"
+    NetTimeout(..) => "net.timeout"
+    NetBadAddress(..) => "net.bad_address"
+    NetTooLarge(..) => "net.too_large"
+    NetClosed => "net.closed"
+    NetOther(..) => "net.other"
+  }
+
+  fn message(self) -> String = match self {
+    NetDenied(target: t) => "connection to " + t + " denied by the capability"
+    NetRefused(target: t) => "connection to " + t + " refused"
+    NetTimeout(op: o) => o + " timed out"
+    NetBadAddress(addr: a) => "bad address `" + a + "` (expected host:port)"
+    NetTooLarge(limit: n) => "more than ${n} bytes"
+    NetClosed => "the connection is closed"
+    NetOther(message: m) => m
+  }
+}

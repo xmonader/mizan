@@ -125,6 +125,9 @@ pub struct Interp<'a> {
 #[path = "stdlib.rs"]
 mod stdlib;
 
+#[path = "netcall.rs"]
+mod netcall;
+
 fn type_key(t: &Ty) -> Option<String> {
     Some(match t {
         Ty::Int => "Int".into(),

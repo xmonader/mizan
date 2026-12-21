@@ -90,6 +90,7 @@ and contracts cannot use one (`M0501`).
 | `Rng` (`sys.rng` seeded from the OS, `Rng.seeded(n)` deterministic PCG32) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffle(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter |
 | `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text` (`IoError`), `read_bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `under(path)`; on `Fs` also `write_text`, `append_text`, `create_dir_all`, `remove_file`, `rename`, `read_only()`; errors are `FsError` | interpreter (`read_text` on `FsRead`: both) |
 | `Env` (`sys.env`, `Env.fake(pairs)`) | `get(name) -> Option[String]`, `vars()` (sorted) | interpreter |
+| `Net` (`sys.net`) | `only(host)`, `only_port(p)`, `connect`, `listen`, `udp`; sockets and `std.http` are described in [net.md](net.md) | interpreter |
 | `Process` (`sys.process`) | `run(cmd, args) -> Result[ProcessOutput, IoError]` (status, stdout, stderr), `exit(code)` | interpreter |
 
 `fs.under(path)` returns a capability of the same kind rooted at `path`. Every path given to it is
@@ -119,8 +120,8 @@ under test takes them unchanged, in `test` blocks or in `main`.
 
 ## Not yet
 
-BigInt, Decimal, `Bytes`, `Net` (TCP, HTTP), `toml`, `csv`, `unicode` normalization, `crypto`, the
-`Spawn` and `Foreign` capabilities, `.only(host:)`, Unicode classes in regexes, word boundaries,
+`Bytes`, TLS and HTTPS, `toml`, `csv`, `unicode` normalization, `crypto`, the
+`Spawn` and `Foreign` capabilities, Unicode classes in regexes, word boundaries,
 backreferences (never: they need backtracking). The Mizan-written modules are not yet `@proved`.
 
 ## std.bigint and std.decimal (*Mizan*, both backends)
