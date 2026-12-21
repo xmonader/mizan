@@ -456,6 +456,16 @@ impl Fmt<'_> {
 
     fn fn_decl(&mut self, f: &FnDecl, kw: &str) -> String {
         let col = self.ind;
+        let screaming = f.name.chars().any(|c| c.is_ascii_uppercase()) && f.name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        if let (true, Some(r), Some(body), true, true, true) =
+            (screaming, &f.ret, &f.body, f.params.is_empty() && f.generics.is_empty(), f.expr_body && f.kind == FnKind::Normal, kw == "fn " || kw == "pub fn ")
+        {
+            if f.requires.is_empty() && f.ensures.is_empty() && f.level.is_none() {
+                let head = format!("{}const {}: {} =", if f.is_pub { "pub " } else { "" }, f.name, self.ty(r));
+                let b = self.expr(body, col + width(&head) + 1, 0);
+                return format!("{head} {b}");
+            }
+        }
         let mut head = String::new();
         if let Some(l) = f.level {
             head += &level(l)[1..];

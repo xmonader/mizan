@@ -1,0 +1,42 @@
+// Trait default methods: an impl may leave out a method with a body in the trait.
+// expect-output: <Rex>
+// expect-output: [cat Tom] and [cat Tom]!
+// expect-output: <Rex>, [cat Tom]
+trait Describe {
+  fn name(self) -> String
+
+  fn describe(self) -> String = "<" + self.name() + ">"
+
+  fn twice(self) -> String {
+    let d = self.describe()
+    "${d} and ${d}!"
+  }
+}
+
+record Dog {
+  name: String
+}
+
+record Cat {
+  name: String
+}
+
+impl Describe for Dog {
+  fn name(self) -> String = self.name
+}
+
+impl Describe for Cat {
+  fn name(self) -> String = self.name
+
+  fn describe(self) -> String = "[cat " + self.name + "]"
+}
+
+fn all[T: Describe](xs: List[T]) -> String = xs.map(fn(x) => x.describe()).join(", ")
+
+fn main(sys: System) -> Unit {
+  let d = Dog(name: "Rex")
+  let c = Cat(name: "Tom")
+  sys.out.print_line(d.describe())
+  sys.out.print_line(c.twice())
+  sys.out.print_line(all([d]) + ", " + all([c]))
+}

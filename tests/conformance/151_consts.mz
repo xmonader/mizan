@@ -1,0 +1,21 @@
+// Top-level constants: pure, typed, usable anywhere a value is.
+// expect-output: 10 21 ["north", "south"] limit is 10
+// expect-output: 3.5 true
+const LIMIT: Int = 10
+
+const TOTAL: Int = LIMIT * 2 + 1
+
+pub const DIRECTIONS: List[String] = ["north", "south"]
+
+const BANNER: String = "limit is ${LIMIT}"
+
+const HALF: Float64 = 7.0 / 2.0
+
+const SMALL: Bool = LIMIT < TOTAL
+
+fn under_limit(n: Int) -> Bool = n < LIMIT
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${LIMIT} ${TOTAL} ${DIRECTIONS} ${BANNER}")
+  sys.out.print_line("${HALF} ${SMALL and under_limit(3)}")
+}

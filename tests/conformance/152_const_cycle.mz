@@ -1,0 +1,10 @@
+// A constant may not refer to itself, directly or through other constants.
+// expect-error: M0130
+// expect-error: M0130
+const A: Int = B + 1
+
+const B: Int = A * 2
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${A}")
+}

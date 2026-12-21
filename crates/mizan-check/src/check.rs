@@ -89,6 +89,7 @@ struct Cx {
 
 pub(crate) struct Ck<'a> {
     diags: Vec<Diagnostic>,
+    warnings: Vec<Diagnostic>,
     subst: Vec<Option<Ty>>,
     decls: HashMap<String, &'a Item>,
     trait_names: HashSet<String>,
@@ -114,6 +115,7 @@ pub(crate) struct Ck<'a> {
 pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOutput, Vec<Diagnostic>) {
     let mut ck = Ck {
         diags: Vec::new(),
+        warnings: Vec::new(),
         subst: Vec::new(),
         decls: HashMap::new(),
         trait_names: HashSet::new(),
@@ -1090,6 +1092,7 @@ impl<'a> Ck<'a> {
             }
         }
         out.laws = cases;
+        out.warnings = std::mem::take(&mut self.warnings);
         out
     }
 
@@ -1822,6 +1825,9 @@ impl<'a> Ck<'a> {
             match &s.kind {
                 StmtKind::Expr(x) if last => {
                     let t = if unit_ctx { self.infer(x, None) } else { self.infer(x, exp) };
+                    if unit_ctx {
+                        self.must_use(x, &t);
+                    }
                     ty = if self.resolve(&t) == Ty::Never {
                         Ty::Never
                     } else if unit_ctx {
@@ -1832,6 +1838,7 @@ impl<'a> Ck<'a> {
                 }
                 StmtKind::Expr(x) => {
                     let t = self.infer(x, None);
+                    self.must_use(x, &t);
                     if self.resolve(&t) == Ty::Never {
                         diverged = true;
                     }
@@ -1849,6 +1856,23 @@ impl<'a> Ck<'a> {
         } else {
             ty
         }
+    }
+
+    /// W0101: a `Result` computed in statement position and dropped hides its error. Writing
+    /// through `Out` (`sys.out.print_line(...)`) is exempt, as is `let _ = ...`.
+    fn must_use(&mut self, x: &Expr, t: &Ty) {
+        let t = self.resolve(t);
+        if !matches!(t, Ty::Result(..)) {
+            return;
+        }
+        if let ExprKind::MethodCall { recv, .. } = &x.kind {
+            let rt = self.tys.iter().rev().find(|(id, _)| *id == recv.id).map(|(_, t)| self.resolve(t));
+            if rt.is_some_and(|r| matches!(self.head(&r).as_str(), "Out" | "System")) {
+                return;
+            }
+        }
+        let d = Diagnostic::new("W0101", x.span, format!("this `{}` is dropped; handle it with `?` or `match`, or write `let _ = ...`", self.zonk(&t)));
+        self.warnings.push(d);
     }
 
     fn let_stmt(&mut self, s: &'a Stmt, pat: &'a Pattern, te: Option<&TypeExpr>, value: Option<&'a Expr>, mutable: bool) {

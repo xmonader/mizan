@@ -2,6 +2,7 @@
 //! refinement literal checks, purity of contracts, and actor rules. It runs before any code
 //! executes and attaches resolution information (`Annotations`) for the interpreter.
 mod check;
+pub mod desugar;
 pub mod api;
 pub mod pkg;
 pub mod project;
@@ -99,6 +100,8 @@ pub struct CheckOutput {
     /// Field types of non-generic records, for value generation.
     pub records: HashMap<String, Vec<(String, Ty)>>,
     pub laws: Vec<LawCase>,
+    /// Warnings (`W` codes): reported, but the program still checks.
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// Check a program made of the prelude followed by user modules.
@@ -290,6 +293,9 @@ pub fn parse_program(sm: &mut SourceMap, name: &str, src: &str) -> (Vec<Module>,
     diags.extend(d3);
     let mut mods = vec![pm, um];
     mods.extend(extra);
+    if diags.is_empty() {
+        diags.extend(desugar::desugar(&mut mods, &mut next_id));
+    }
     (mods, diags)
 }
 

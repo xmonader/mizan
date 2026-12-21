@@ -137,6 +137,13 @@ fn real_main() -> u8 {
         }
         return 1;
     }
+    for w in &info.warnings {
+        if json {
+            println!("{}", w.to_json(&sm));
+        } else {
+            eprint!("{}", w.render(&sm));
+        }
+    }
     if cmd == "prove" {
         return prove(&mods, &info, &sm, &file, rlimit, cache, json);
     }
