@@ -1,0 +1,10 @@
+@trusted
+module main
+
+foreign "C" lib "c" {
+  fn c_abs(x: CInt) -> CInt = "abs"
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${c_abs(-1)}")
+}

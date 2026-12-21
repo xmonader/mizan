@@ -122,8 +122,21 @@ impl Parser {
 
     // ----- module & items -----
     pub fn parse_module(&mut self) -> Module {
-        let mut m = Module { name: None, name_span: Span::default(), level: None, imports: Vec::new(), items: Vec::new() };
+        let mut m = Module { name: None, name_span: Span::default(), level: None, trusted: false, imports: Vec::new(), items: Vec::new() };
         self.skip_nl();
+        if self.at(&Tok::At) && matches!(self.peek_at(1), Tok::Ident(n) if n == "trusted") && *self.peek_at(2) == Tok::Module {
+            self.bump();
+            self.bump();
+            m.trusted = true;
+        } else if self.at(&Tok::At) && matches!(self.peek_at(1), Tok::Ident(n) if n == "trusted") {
+            self.bump();
+            self.bump();
+            self.skip_nl();
+            m.trusted = self.at(&Tok::Module);
+            if !m.trusted {
+                let _: P<()> = self.error("`@trusted` must be followed by `module`");
+            }
+        }
         if self.eat(&Tok::Module) {
             let start = self.span();
             match self.dotted_path() {
@@ -149,6 +162,13 @@ impl Parser {
             if self.at(&Tok::Import) {
                 match self.import() {
                     Ok(i) => m.imports.push(i),
+                    Err(()) => self.sync(),
+                }
+                continue;
+            }
+            if matches!(self.peek(), Tok::Ident(n) if n == "foreign") && matches!(self.peek_at(1), Tok::Str(_)) {
+                match self.foreign_block() {
+                    Ok(fs) => m.items.extend(fs),
                     Err(()) => self.sync(),
                 }
                 continue;
@@ -284,6 +304,73 @@ impl Parser {
         Ok(MacroUse { name, name_span, args, brace, span: name_span.to(self.prev_span()) })
     }
 
+    /// A plain string literal (no interpolation).
+    fn str_lit(&mut self) -> P<String> {
+        match self.peek().clone() {
+            Tok::Str(parts) => {
+                self.bump();
+                let mut s = String::new();
+                for p in parts {
+                    match p {
+                        crate::lexer::StrPart::Lit(l) => s.push_str(&l),
+                        crate::lexer::StrPart::Expr(_) => return self.error("expected a plain string literal, without `${...}`"),
+                    }
+                }
+                Ok(s)
+            }
+            t => {
+                let found = describe(&t);
+                self.error(format!("expected a string literal, found {found}"))
+            }
+        }
+    }
+
+    /// `foreign "C" lib "name" { fn sym(params) -> T requires ... ensures ... }`: one item per function.
+    fn foreign_block(&mut self) -> P<Vec<Item>> {
+        let start = self.span();
+        self.bump();
+        let abi_span = self.span();
+        let abi = self.str_lit()?;
+        if abi != "C" {
+            self.diags.push(Diagnostic::new("M0010", abi_span, format!("unsupported foreign ABI `{abi}`; only \"C\" is supported")));
+        }
+        match self.ident()? {
+            (n, _) if n == "lib" => {}
+            (n, sp) => {
+                self.diags.push(Diagnostic::new("M0010", sp, format!("expected `lib \"name\"` after `foreign \"C\"`, found `{n}`")));
+                return Err(());
+            }
+        }
+        let lib = self.str_lit()?;
+        self.expect(&Tok::LBrace)?;
+        let mut items = Vec::new();
+        loop {
+            self.skip_nl();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            let is_pub = self.eat(&Tok::Pub);
+            let mut f = self.fn_decl(is_pub, false)?;
+            match f.body.take() {
+                None => {}
+                Some(Expr { kind: ExprKind::Str(segs), .. }) if f.expr_body && matches!(segs.as_slice(), [StrSeg::Lit(_)]) => {
+                    if let [StrSeg::Lit(s)] = segs.as_slice() {
+                        f.symbol = Some(s.clone());
+                    }
+                }
+                Some(_) => self.diags.push(Diagnostic::new("M0010", f.name_span, format!("foreign function `{}` cannot have a body; `= \"symbol\"` names its C symbol", f.name))),
+            }
+            f.expr_body = false;
+            f.foreign = Some(lib.clone());
+            let span = start.to(f.span);
+            items.push(Item { kind: ItemKind::Fn(f), is_pub, span });
+            if !matches!(self.peek(), Tok::Newline | Tok::RBrace) {
+                return self.error("expected a new line after a foreign function");
+            }
+        }
+        Ok(items)
+    }
+
     /// `@name` or `@name(tokens)` before an item.
     fn attr_use(&mut self) -> P<MacroUse> {
         let start = self.expect(&Tok::At)?;
@@ -331,7 +418,24 @@ impl Parser {
         if self.at(&Tok::At) && matches!(self.peek_at(1), Tok::Ident(n) if n != "total" && n != "proved") {
             let attr = self.attr_use()?;
             self.skip_nl();
-            let inner = self.item()?;
+            let mut inner = self.item()?;
+            if attr.name == "export" {
+                let abi: Vec<String> = attr.args.iter().filter_map(|t| match &t.tok {
+                    Tok::Str(p) => match p.as_slice() {
+                        [crate::lexer::StrPart::Lit(s)] => Some(s.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                }).collect();
+                if abi != ["C"] || attr.args.len() != 1 {
+                    self.diags.push(Diagnostic::new("M0010", attr.span, "`@export` takes one ABI name: `@export(\"C\")`"));
+                }
+                match &mut inner.kind {
+                    ItemKind::Fn(f) => f.export = Some("C".into()),
+                    _ => self.diags.push(Diagnostic::new("M0010", attr.span, "`@export(\"C\")` applies to functions only")),
+                }
+                return Ok(inner);
+            }
             let span = start.to(inner.span);
             return Ok(Item { is_pub: inner.is_pub, kind: ItemKind::Attr { attr, item: Box::new(inner) }, span });
         }
@@ -505,7 +609,7 @@ impl Parser {
         } else {
             None
         };
-        Ok(FnDecl { name, name_span, generics, params, ret, requires, ensures, decreases, level: None, kind: FnKind::Normal, body, expr_body, is_pub, span: start.to(self.prev_span()) })
+        Ok(FnDecl { name, name_span, generics, params, ret, requires, ensures, decreases, level: None, kind: FnKind::Normal, body, expr_body, is_pub, span: start.to(self.prev_span()), foreign: None, symbol: None, export: None })
     }
 
     fn fields_list(&mut self, close: &Tok) -> P<Vec<Field>> {

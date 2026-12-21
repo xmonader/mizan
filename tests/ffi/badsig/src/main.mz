@@ -1,0 +1,11 @@
+@trusted
+module main
+
+foreign "C" lib "c" {
+  fn seven(a: CInt, b: CInt, c: CInt, d: CInt, e: CInt, f: CInt, g: CInt) -> CInt
+  fn listy(xs: List[Int]) -> CInt
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("hi")
+}

@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "clib"
+version = "0.1.0"
+source = "path+../clib"
+hash = "sha256:b397f1380fa97d40cc01360e24bb607d1fb55c2a251e4f6a310f4b70d7158f9a"
+dependencies = []

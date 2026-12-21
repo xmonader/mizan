@@ -49,6 +49,13 @@ static V mz_args_v;
 static int64_t mz_depth;
 static int mz_exit_code;
 static void mz_program(void);
+/* Foreign functions are declared under a private name bound to the real symbol, so their exact
+   prototypes never clash with a system header's declaration of the same function. */
+#ifdef __APPLE__
+#define MZ_SYM(s) "_" s
+#else
+#define MZ_SYM(s) s
+#endif
 
 #define MZ_UNIT ((V){T_UNIT, {.i = 0}})
 #define ISHEAP(v) ((v).t >= T_STR)
@@ -1220,6 +1227,7 @@ static void mz_main_result(V r) {
 #ifdef MZ_THREADS
 static void *mz_thread(void *p) { (void)p; mz_program(); return NULL; }
 #endif
+#ifndef MZ_LIB
 int main(int argc, char **argv) {
     static char outbuf[1 << 16];
     setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
@@ -1240,4 +1248,7 @@ int main(int argc, char **argv) {
     fflush(stdout);
     return mz_exit_code;
 }
+#endif
+static V mz_s_ptr_null(V a0, V a1, const char *site) { (void)a0; (void)a1; (void)site; return mz_int(0); }
+static V mz_b_ptr_is_null(V r, V a0, V a1, const char *site) { (void)a0; (void)a1; (void)site; return mz_bool(r.u.i == 0); }
 /* ---------- generated program follows ---------- */

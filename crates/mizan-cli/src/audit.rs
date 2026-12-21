@@ -1,0 +1,121 @@
+//! `mizan audit [project]`: the trust base of a project. Lists every trusted package and
+//! module, every foreign function with the contract `mizan prove` assumes for it, `--unchecked`
+//! usage, and the capability kinds each dependency uses and is allowed.
+use mizan_syntax::ast::ItemKind;
+use mizan_syntax::SourceMap;
+use std::fmt::Write as _;
+use std::path::Path;
+
+pub fn main(args: &[String]) -> u8 {
+    let dir = match args {
+        [] => ".",
+        [d] if !d.starts_with('-') => d.as_str(),
+        _ => {
+            eprintln!("usage: mizan audit [project]");
+            return 1;
+        }
+    };
+    let mut sm = SourceMap::default();
+    match report(&mut sm, Path::new(dir)) {
+        Ok(s) => {
+            print!("{s}");
+            0
+        }
+        Err(d) => {
+            for x in &d {
+                eprint!("{}", x.render(&sm));
+            }
+            eprintln!("{} error(s)", d.len());
+            1
+        }
+    }
+}
+
+/// The audit report of the project in `dir`.
+pub fn report(sm: &mut SourceMap, dir: &Path) -> Result<String, Vec<mizan_syntax::Diagnostic>> {
+    let graph = mizan_check::pkg::resolve(sm, dir, mizan_check::pkg::Mode::Auto)?;
+    let (project, diags) = mizan_check::project::load(sm, dir);
+    if !diags.is_empty() {
+        return Err(diags);
+    }
+    let root = graph.root();
+    let mut o = String::new();
+    let _ = writeln!(o, "audit: {} {}", root.name, root.version);
+    let pkg_of = |p: &str| if p == root.name { "(root)".to_string() } else { p.to_string() };
+    o.push_str("\ntrusted packages:\n");
+    let mut any = false;
+    for p in graph.packages.iter().filter(|p| p.manifest.trusted) {
+        any = true;
+        let src = if p.name == root.name { "root".to_string() } else { p.source.clone() };
+        let _ = writeln!(o, "  {} {} ({src})", p.name, p.version);
+    }
+    if !any {
+        o.push_str("  none\n");
+    }
+    o.push_str("\ntrusted modules:\n");
+    any = false;
+    for ((m, name), pkg) in project.modules.iter().zip(&project.names).zip(&project.packages) {
+        if m.trusted {
+            any = true;
+            let _ = writeln!(o, "  {name} in {}", pkg_of(pkg));
+        }
+    }
+    if !any {
+        o.push_str("  none\n");
+    }
+    o.push_str("\nforeign functions (contracts assumed by `mizan prove`, checked at run time):\n");
+    any = false;
+    for (m, name) in project.modules.iter().zip(&project.names) {
+        for it in &m.items {
+            let ItemKind::Fn(f) = &it.kind else { continue };
+            let Some(lib) = &f.foreign else { continue };
+            any = true;
+            let ps: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.name, p.ty.as_ref().map(|t| sm.snippet(t.span).to_string()).unwrap_or_default())).collect();
+            let ret = f.ret.as_ref().map(|t| format!(" -> {}", sm.snippet(t.span))).unwrap_or_default();
+            let sym = f.symbol.as_ref().map(|s| format!(", symbol \"{s}\"")).unwrap_or_default();
+            let _ = writeln!(o, "  {name}.{}({}){ret}  [C, lib \"{lib}\"{sym}]", f.name, ps.join(", "));
+            for r in &f.requires {
+                let _ = writeln!(o, "    requires {}", sm.snippet(r.span));
+            }
+            for e in &f.ensures {
+                let _ = writeln!(o, "    ensures {}", sm.snippet(e.span));
+            }
+            if f.requires.is_empty() && f.ensures.is_empty() {
+                o.push_str("    no contract: nothing is assumed or checked\n");
+            }
+        }
+    }
+    if !any {
+        o.push_str("  none\n");
+    }
+    o.push_str("\nexported functions:\n");
+    any = false;
+    for (m, name) in project.modules.iter().zip(&project.names) {
+        for it in &m.items {
+            if let ItemKind::Fn(f) = &it.kind {
+                if let Some(abi) = &f.export {
+                    any = true;
+                    let _ = writeln!(o, "  {name}.{} as \"{abi}\"", f.name);
+                }
+            }
+        }
+    }
+    if !any {
+        o.push_str("  none\n");
+    }
+    o.push_str("\n--unchecked usage:\n  none (no `--unchecked` build mode exists yet; every contract is checked at run time)\n");
+    o.push_str("\ncapabilities per dependency:\n");
+    any = false;
+    for p in &graph.packages {
+        for d in &p.manifest.dependencies {
+            let Some(dp) = graph.get(&d.name) else { continue };
+            any = true;
+            let list = |v: &[String]| if v.is_empty() { "none".to_string() } else { v.join(", ") };
+            let _ = writeln!(o, "  {} -> {}: uses [{}], allowed [{}]{}", pkg_of(&p.name), d.name, list(&dp.manifest.uses), list(&d.allow), if dp.manifest.trusted { ", trusted" } else { "" });
+        }
+    }
+    if !any {
+        o.push_str("  none\n");
+    }
+    Ok(o)
+}

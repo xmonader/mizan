@@ -1,0 +1,14 @@
+@trusted
+module main
+
+foreign "C" lib "c" {
+  fn atoi(s: CStr) -> CInt
+    ensures result < 100
+}
+
+fn parse(ffi: Foreign, s: String) -> Int = atoi(s)
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("atoi(\"42\") = ${parse(sys.foreign, s: "42")}")
+  sys.out.print_line("atoi(\"12345\") = ${parse(sys.foreign, s: "12345")}")
+}

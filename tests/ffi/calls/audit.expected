@@ -1,0 +1,32 @@
+audit: calls 0.1.0
+
+trusted packages:
+  clib 0.1.0 (path+../clib)
+
+trusted modules:
+  clib.cffi in clib
+
+foreign functions (contracts assumed by `mizan prove`, checked at run time):
+  clib.cffi.strlen(s: CStr) -> CSize  [C, lib "c"]
+    ensures result >= 0
+  clib.cffi.c_abs(x: CInt) -> CInt  [C, lib "c", symbol "abs"]
+    ensures result >= 0
+  clib.cffi.labs(x: CLong) -> CLong  [C, lib "c"]
+    no contract: nothing is assumed or checked
+  clib.cffi.getpid() -> CInt  [C, lib "c"]
+    ensures result > 0
+  clib.cffi.getenv(name: CStr) -> Ptr[Unit]  [C, lib "c"]
+    no contract: nothing is assumed or checked
+  clib.cffi.cos(x: CDouble) -> CDouble  [C, lib "m"]
+    ensures -1.0 <= result and result <= 1.0
+  clib.cffi.sqrt(x: CDouble) -> CDouble  [C, lib "m"]
+    requires x >= 0.0
+
+exported functions:
+  none
+
+--unchecked usage:
+  none (no `--unchecked` build mode exists yet; every contract is checked at run time)
+
+capabilities per dependency:
+  (root) -> clib: uses [Foreign], allowed [Foreign], trusted

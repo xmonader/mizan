@@ -1,0 +1,40 @@
+@trusted
+module cffi
+
+foreign "C" lib "c" {
+  fn strlen(s: CStr) -> CSize
+    ensures result >= 0
+  fn c_abs(x: CInt) -> CInt
+    ensures result >= 0
+    = "abs"
+  fn labs(x: CLong) -> CLong
+  fn getpid() -> CInt
+    ensures result > 0
+  fn getenv(name: CStr) -> Ptr[Unit]
+}
+
+foreign "C" lib "m" {
+  fn cos(x: CDouble) -> CDouble
+    ensures -1.0 <= result and result <= 1.0
+  fn sqrt(x: CDouble) -> CDouble
+    requires x >= 0.0
+}
+
+pub fn length(ffi: Foreign, s: String) -> Int = strlen(s)
+
+pub fn absolute(ffi: Foreign, x: Int) -> Int = c_abs(x)
+
+pub fn absolute_long(ffi: Foreign, x: Int) -> Int = labs(x)
+
+pub fn pid(ffi: Foreign) -> Int = getpid()
+
+pub fn cosine(ffi: Foreign, x: Float64) -> Float64 = cos(x)
+
+pub fn root(ffi: Foreign, x: Float64) -> Float64 = sqrt(x)
+
+pub fn has_env(ffi: Foreign, name: String) -> Bool {
+  let p = getenv(name)
+  if p.is_null() { false } else { true }
+}
+
+pub fn no_such_var(ffi: Foreign) -> Bool = getenv("MIZAN_SURELY_UNSET_VAR").is_null()

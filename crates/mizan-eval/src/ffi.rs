@@ -1,0 +1,209 @@
+//! Calling `foreign "C"` functions from the interpreter: the library is opened with `dlopen`,
+//! the symbol found with `dlsym`, and the call goes through one of two fixed trampolines.
+//!
+//! On the SysV x86-64 ABI (and AAPCS64), integer/pointer arguments and `double` arguments are
+//! assigned to two independent register sequences in order (rdi..r9 and xmm0..xmm7), so any
+//! non-variadic signature with at most 6 integer-class and 8 `double` arguments can be called
+//! as `fn(i64 x 6, f64 x 8)`: unused registers are ignored by the callee. The return value is
+//! read from rax (integer class) or xmm0 (`double`). Variadic C functions are not supported.
+use crate::value::Value;
+use mizan_syntax::ast::{FnDecl, TypeExpr, TypeKind};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::rc::Rc;
+
+extern "C" {
+    fn dlopen(file: *const c_char, flags: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, sym: *const c_char) -> *mut c_void;
+}
+
+const RTLD_NOW: c_int = 2;
+/// Integer-class argument registers.
+pub const MAX_INT_ARGS: usize = 6;
+/// `double` argument registers.
+pub const MAX_FLOAT_ARGS: usize = 8;
+
+thread_local! {
+    static SYMS: RefCell<HashMap<(String, String), usize>> = RefCell::new(HashMap::new());
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum CKind {
+    Int,
+    Long,
+    Size,
+    Double,
+    Str,
+    Ptr,
+    Unit,
+}
+
+/// The C kind of a foreign parameter or result type.
+pub fn kind(t: Option<&TypeExpr>) -> Option<CKind> {
+    let Some(t) = t else { return Some(CKind::Unit) };
+    match &t.kind {
+        TypeKind::Tuple(ts) if ts.is_empty() => Some(CKind::Unit),
+        TypeKind::Named(n, _) => match n.as_str() {
+            "CInt" => Some(CKind::Int),
+            "CLong" => Some(CKind::Long),
+            "CSize" => Some(CKind::Size),
+            "CDouble" => Some(CKind::Double),
+            "CStr" => Some(CKind::Str),
+            "Ptr" => Some(CKind::Ptr),
+            "Unit" => Some(CKind::Unit),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn open(lib: &str) -> *mut c_void {
+    let mut names: Vec<String> = Vec::new();
+    if lib.contains('/') || lib.contains(".so") {
+        names.push(lib.to_string());
+    } else {
+        names.push(format!("lib{lib}.so"));
+        for v in ["6", "1", "0", "2", "3"] {
+            names.push(format!("lib{lib}.so.{v}"));
+        }
+    }
+    for n in names {
+        let c = CString::new(n).unwrap_or_default();
+        // SAFETY: dlopen with a valid NUL-terminated name.
+        let h = unsafe { dlopen(c.as_ptr(), RTLD_NOW) };
+        if !h.is_null() {
+            return h;
+        }
+    }
+    std::ptr::null_mut()
+}
+
+fn symbol(lib: &str, name: &str) -> Result<usize, String> {
+    let key = (lib.to_string(), name.to_string());
+    if let Some(a) = SYMS.with(|s| s.borrow().get(&key).copied()) {
+        return Ok(a);
+    }
+    let sym = CString::new(name).map_err(|_| format!("bad symbol name `{name}`"))?;
+    let mut h = open(lib);
+    if h.is_null() {
+        // The library may already be part of the process (libc, libm).
+        // SAFETY: dlopen(NULL) returns the main program handle.
+        h = unsafe { dlopen(std::ptr::null(), RTLD_NOW) };
+        if h.is_null() {
+            return Err(format!("cannot load the C library `{lib}` (tried lib{lib}.so)"));
+        }
+    }
+    // SAFETY: valid handle and symbol name.
+    let a = unsafe { dlsym(h, sym.as_ptr()) } as usize;
+    if a == 0 {
+        return Err(format!("the C library `{lib}` has no symbol `{name}`"));
+    }
+    SYMS.with(|s| s.borrow_mut().insert(key, a));
+    Ok(a)
+}
+
+/// Check that `d`'s signature is one the trampolines support; the error is shown as M0129.
+pub fn check_sig(d: &FnDecl) -> Result<(Vec<CKind>, CKind), String> {
+    let mut ks = Vec::new();
+    for p in &d.params {
+        match kind(p.ty.as_ref()) {
+            Some(CKind::Unit) | None => return Err(format!("parameter `{}` of foreign function `{}` must be CInt, CLong, CSize, CDouble, CStr or Ptr[T]", p.name, d.name)),
+            Some(k) => ks.push(k),
+        }
+        if p.inout {
+            return Err(format!("parameter `{}` of foreign function `{}` cannot be `inout`", p.name, d.name));
+        }
+    }
+    let Some(r) = kind(d.ret.as_ref()) else { return Err(format!("foreign function `{}` must return CInt, CLong, CSize, CDouble, CStr, Ptr[T] or Unit", d.name)) };
+    let ni = ks.iter().filter(|k| **k != CKind::Double).count();
+    let nf = ks.len() - ni;
+    if ni > MAX_INT_ARGS || nf > MAX_FLOAT_ARGS {
+        return Err(format!("foreign function `{}` takes {ni} integer/pointer and {nf} double argument(s); at most {MAX_INT_ARGS} and {MAX_FLOAT_ARGS} are supported", d.name));
+    }
+    Ok((ks, r))
+}
+
+type FnI = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64, f64, f64) -> i64;
+type FnF = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64, f64, f64) -> f64;
+
+/// Call the foreign function `d` with Mizan arguments `args`; errors become panics.
+pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
+    let (ks, rk) = check_sig(d)?;
+    let lib = d.foreign.as_deref().unwrap_or("c");
+    let addr = symbol(lib, d.symbol.as_deref().unwrap_or(&d.name))?;
+    let mut ints = [0i64; MAX_INT_ARGS];
+    let mut flts = [0f64; MAX_FLOAT_ARGS];
+    let (mut ni, mut nf) = (0, 0);
+    let mut keep: Vec<CString> = Vec::new();
+    for ((p, k), v) in d.params.iter().zip(&ks).zip(args) {
+        let bad = || format!("argument `{}` of foreign function `{}` has the wrong value", p.name, d.name);
+        match (k, v) {
+            (CKind::Double, Value::Float(f)) => {
+                flts[nf] = *f;
+                nf += 1;
+                continue;
+            }
+            (CKind::Int, Value::Int(i)) => {
+                if i32::try_from(*i).is_err() {
+                    return Err(format!("argument `{}` of foreign function `{}` is {i}, which does not fit in a CInt (32 bits)", p.name, d.name));
+                }
+                ints[ni] = *i;
+            }
+            (CKind::Size, Value::Int(i)) => {
+                if *i < 0 {
+                    return Err(format!("argument `{}` of foreign function `{}` is {i}, but a CSize cannot be negative", p.name, d.name));
+                }
+                ints[ni] = *i;
+            }
+            (CKind::Long | CKind::Ptr, Value::Int(i)) => ints[ni] = *i,
+            (CKind::Str, Value::Str(s)) => {
+                let c = CString::new(s.as_bytes()).map_err(|_| format!("argument `{}` of foreign function `{}` contains a NUL byte, so it cannot be passed as a CStr", p.name, d.name))?;
+                ints[ni] = c.as_ptr() as i64;
+                keep.push(c);
+            }
+            _ => return Err(bad()),
+        }
+        ni += 1;
+    }
+    let (i, f) = (ints, flts);
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        let _ = (addr, i, f, rk);
+        return Err("foreign calls in the interpreter are only supported on x86-64 and AArch64".into());
+    }
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        // SAFETY: the symbol was declared by a trusted module with this C signature; the
+        // trampoline passes every argument register, which the callee reads by position.
+        let r = unsafe {
+            if rk == CKind::Double {
+                let fp: FnF = std::mem::transmute::<usize, FnF>(addr);
+                return Ok(Value::Float(fp(i[0], i[1], i[2], i[3], i[4], i[5], f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7])));
+            }
+            let fp: FnI = std::mem::transmute::<usize, FnI>(addr);
+            fp(i[0], i[1], i[2], i[3], i[4], i[5], f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7])
+        };
+        drop(keep);
+        Ok(match rk {
+            CKind::Int => Value::Int(r as i32 as i64),
+            CKind::Long | CKind::Ptr => Value::Int(r),
+            CKind::Size => {
+                if r < 0 {
+                    return Err(format!("foreign function `{}` returned a CSize too large for Int", d.name));
+                }
+                Value::Int(r)
+            }
+            CKind::Str => {
+                if r == 0 {
+                    return Err(format!("foreign function `{}` returned a null CStr", d.name));
+                }
+                // SAFETY: a non-null CStr result is a NUL-terminated string owned by C.
+                let s = unsafe { CStr::from_ptr(r as *const c_char) };
+                let s = s.to_str().map_err(|_| format!("foreign function `{}` returned a CStr that is not valid UTF-8", d.name))?;
+                Value::Str(Rc::from(s))
+            }
+            CKind::Unit | CKind::Double => Value::Unit,
+        })
+    }
+}

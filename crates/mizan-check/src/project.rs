@@ -58,6 +58,9 @@ pub struct Manifest {
     pub dependencies: Vec<Dependency>,
     /// `[capabilities] uses`: capability kinds the package's public API accepts.
     pub uses: Vec<String>,
+    /// `trusted = true` in `[package]`: the package may contain `@trusted` modules (FFI).
+    /// A trusted package implicitly uses `Foreign`, so dependents must approve it.
+    pub trusted: bool,
 }
 
 /// A loaded project: the prelude (index 0) followed by user modules, dependencies first.
@@ -203,6 +206,14 @@ pub fn parse_manifest(file: u16, text: &str) -> Result<Manifest, Diagnostic> {
         let Some(sec) = section.as_deref() else { return Err(err(i, "keys must be inside the `[package]` table".into())) };
         let Some((k, v)) = line.split_once('=') else { return Err(err(i, "expected `key = value`".into())) };
         let k = k.trim();
+        if sec == "package" && k == "trusted" {
+            match v.split('#').next().unwrap_or("").trim() {
+                "true" => m.trusted = true,
+                "false" => m.trusted = false,
+                _ => return Err(err(i, "`trusted` must be `true` or `false`".into())),
+            }
+            continue;
+        }
         let Some(val) = parse_val(v, sec == "dependencies").filter(|(_, r)| rest_is_empty(r)).map(|(v, _)| v) else {
             let what = match sec {
                 "dependencies" => "an inline table such as `{ path = \"../lib\" }`",
@@ -234,7 +245,7 @@ pub fn parse_manifest(file: u16, text: &str) -> Result<Manifest, Diagnostic> {
             ("package", "authors", Val::Arr(a)) => m.authors = a,
             ("package", "name" | "version" | "license", _) => return Err(err(i, format!("`{k}` must be a string"))),
             ("package", "authors", _) => return Err(err(i, "`authors` must be an array of strings".into())),
-            ("package", _, _) => return Err(err(i, format!("unknown key `{k}` in `[package]` (expected name, version, authors, license)"))),
+            ("package", _, _) => return Err(err(i, format!("unknown key `{k}` in `[package]` (expected name, version, authors, license, trusted)"))),
             ("capabilities", "uses", Val::Arr(a)) => {
                 check_kinds(&a).map_err(|e| err(i, e))?;
                 m.uses = a;
@@ -279,6 +290,9 @@ pub fn parse_manifest(file: u16, text: &str) -> Result<Manifest, Diagnostic> {
                 m.dependencies.push(Dependency { name: k.to_string(), source, allow, line: i });
             }
         }
+    }
+    if m.trusted && !m.uses.iter().any(|u| u == "Foreign") {
+        m.uses.push("Foreign".into());
     }
     if !has_name || !has_version {
         let missing = if !has_name { "name" } else { "version" };
@@ -544,6 +558,11 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
         ld.visit_all(i);
     }
     diags.append(&mut ld.diags);
+    for (m, &o) in ld.modules.iter().zip(&ld.owner) {
+        if m.trusted && !graph.packages[o].manifest.trusted {
+            diags.push(crate::ffi::untrusted_package(m, &format!("package `{}` does not set `trusted = true` in `[package]` of its mizan.toml", graph.packages[o].name)));
+        }
+    }
     // Imports name existing `pub` items.
     for m in &ld.modules {
         for imp in m.imports.iter().filter(|i| !is_std(i)) {

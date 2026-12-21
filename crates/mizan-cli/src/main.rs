@@ -6,6 +6,7 @@ use mizan_syntax::SourceMap;
 use std::io::{BufWriter, Write};
 use std::process::ExitCode;
 
+mod audit;
 mod build;
 mod repl;
 
@@ -19,6 +20,8 @@ const USAGE: &str = "usage:
   mizan prove <file.mz|project> [--rlimit N] [--no-cache] [--format json]
                                           prove @total/@proved code with an SMT solver (Z3 or cvc5)
   mizan fmt <file.mz|dir> [--check]       format in the canonical style; --check lists unformatted files
+  mizan audit [project]                   list trusted packages and modules, foreign functions with their
+                                          assumed contracts, and capabilities per dependency
   mizan new <name>                        create a project: <name>/mizan.toml and <name>/src/main.mz
   mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--cc compiler]
                                           compile to a native executable through C (see docs/native.md)
@@ -54,6 +57,9 @@ fn real_main() -> u8 {
     }
     if args.first().map(|a| a == "fmt").unwrap_or(false) {
         return fmt(&args[1..]);
+    }
+    if args.first().map(|a| a == "audit").unwrap_or(false) {
+        return audit::main(&args[1..]);
     }
     if args.first().map(|a| a == "build").unwrap_or(false) {
         return build::build(&args[1..]);

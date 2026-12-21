@@ -38,6 +38,7 @@ impl<'a> Ck<'a> {
         let fserr = |t: Ty| Ty::result(t, Ty::named("FsError"));
         let pure = |ps: Vec<Ty>, r: Ty, res: &str| Some((ps, r, false, n(res)));
         match (rt, name) {
+            (Named(p, _), "is_null") if p == "Ptr" => pure(vec![], Bool, "ptr_is_null"),
             (Str, "find") => pure(vec![Str], Ty::option(Int), "str_find"),
             (Str, "replace") => pure(vec![Str, Str], Str, "replace"),
             (Str, "slice") => pure(vec![Int, Int], Str, "str_slice"),
@@ -194,6 +195,15 @@ impl<'a> Ck<'a> {
             ("Clock", "fake") => (vec![Ty::Int], Ty::named("Clock"), "clock_fake"),
             ("Rng", "seeded") => (vec![Ty::Int], Ty::named("Rng"), "rng_seeded"),
             ("Fs", "fake") => (vec![], Ty::named("Fs"), "fs_fake"),
+            ("Ptr", "null") => {
+                let t = self.fresh();
+                let p = Ty::Named("Ptr".into(), vec![t]);
+                if let Some(x) = exp {
+                    let x = self.root(x);
+                    self.trial(|s| s.unify(&p, &x));
+                }
+                (vec![], p, "ptr_null")
+            }
             ("Env", "fake") => (vec![Ty::list(pair(Ty::Str, Ty::Str))], Ty::named("Env"), "env_fake"),
             _ => return None,
         };

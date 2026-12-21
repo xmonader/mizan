@@ -36,6 +36,10 @@ pub fn format(src: &str) -> Result<String, Vec<Diagnostic>> {
     if !diags.is_empty() {
         return Err(diags);
     }
+    let ffi = m.items.iter().any(|it| matches!(&it.kind, crate::ast::ItemKind::Fn(f) if f.foreign.is_some() || f.export.is_some()));
+    if m.trusted || ffi {
+        return Err(vec![Diagnostic::new("M0010", m.name_span, "`mizan fmt` does not format FFI syntax (`@trusted`, `foreign` blocks, `@export`) yet; the file is left as it is")]);
+    }
     let (toks, _) = lexer::lex(0, src);
     let mut comments = Vec::new();
     let mut prev = 0usize;

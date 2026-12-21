@@ -23,6 +23,7 @@ pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unica
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 const BUILTINS: &[&str] = &[
+    "ptr_is_null",
     "len", "is_empty", "split", "words", "lines", "lowercase", "uppercase", "trim", "to_string", "contains",
     "starts_with", "ends_with", "abs", "min", "max", "to_float", "sqrt", "floor", "ceil", "round", "to_int", "get",
     "contains_key", "entries", "keys", "values", "fold", "is_some", "is_ok", "is_none", "is_err", "or", "ok", "ok_or",
@@ -36,7 +37,7 @@ const BUILTINS: &[&str] = &[
     "list_sum", "list_sum_float", "list_min", "list_max", "index_of",
 ];
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
-const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes"];
+const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "ptr_null"];
 const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert"];
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.
@@ -54,12 +55,114 @@ pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<St
     Ok(g.finish())
 }
 
+/// The C type of a foreign parameter or result (`void` for Unit).
+fn ctype(t: Option<&TypeExpr>) -> Option<&'static str> {
+    let Some(t) = t else { return Some("void") };
+    match &t.kind {
+        TypeKind::Tuple(ts) if ts.is_empty() => Some("void"),
+        TypeKind::Named(n, _) => match n.as_str() {
+            "CInt" => Some("int"),
+            "CLong" => Some("long"),
+            "CSize" => Some("size_t"),
+            "CDouble" => Some("double"),
+            "CStr" => Some("const char *"),
+            "Ptr" => Some("void *"),
+            "Unit" => Some("void"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// C type, wrap-into-V function and unwrap expression (of `r`) for an exported signature type.
+fn export_type(t: Option<&TypeExpr>) -> Option<(&'static str, &'static str, &'static str)> {
+    let Some(t) = t else { return Some(("void", "", "")) };
+    match &t.kind {
+        TypeKind::Tuple(ts) if ts.is_empty() => Some(("void", "", "")),
+        TypeKind::Named(n, a) if a.is_empty() => match n.as_str() {
+            "Int" => Some(("int64_t", "mz_int", "r.u.i")),
+            "Float64" => Some(("double", "mz_float", "r.u.f")),
+            "Bool" => Some(("bool", "mz_bool", "r.u.i != 0")),
+            "Unit" => Some(("void", "", "")),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Libraries named by `foreign "C" lib "..."` blocks, in first-use order.
+pub fn foreign_libs(mods: &[Module]) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    for m in mods {
+        for it in &m.items {
+            if let ItemKind::Fn(f) = &it.kind {
+                if let Some(l) = &f.foreign {
+                    if !v.contains(l) {
+                        v.push(l.clone());
+                    }
+                }
+            }
+        }
+    }
+    v
+}
+
+/// Compile a library: every `@export("C")` function becomes a C-ABI symbol. Returns the C
+/// translation unit (to build with `-DMZ_LIB`) and the generated header.
+pub fn compile_lib(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<(String, String), Vec<Diagnostic>> {
+    let mut g = Gen::new(mods, info, sm);
+    let exports: Vec<&FnDecl> = mods.iter().flat_map(|m| &m.items).filter_map(|it| match &it.kind {
+        ItemKind::Fn(f) if f.export.is_some() => Some(f),
+        _ => None,
+    }).collect();
+    if exports.is_empty() {
+        return Err(vec![Diagnostic::new("M1010", Span::default(), "the library exports nothing: mark public functions with `@export(\"C\")`")]);
+    }
+    let header = g.run_lib(&exports);
+    if !g.diags.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        g.diags.retain(|d| seen.insert((d.code, d.span, d.message.clone())));
+        return Err(g.diags);
+    }
+    Ok((format!("#include <stdbool.h>\n#define MZ_LIB 1\n{}", g.finish()), header))
+}
+
+/// Build `c` (from [`compile_lib`]) into the static library `out` (`libname.a`) with `cc` and `ar`.
+pub fn build_static_lib(c: &str, out: &Path, cc: &str, release: bool) -> Result<(), String> {
+    let c_path = out.with_extension("mz.c");
+    let o_path = out.with_extension("mz.o");
+    std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
+    let r = Command::new(cc).arg("-std=c11").arg(if release { "-O2" } else { "-O1" }).arg("-c").arg("-o").arg(&o_path).arg(&c_path).output();
+    let _ = std::fs::remove_file(&c_path);
+    let o = r.map_err(|e| format!("cannot run the C compiler `{cc}`: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("the C compiler `{cc}` failed:\n{}", String::from_utf8_lossy(&o.stderr)));
+    }
+    let _ = std::fs::remove_file(out);
+    let a = Command::new("ar").arg("rcs").arg(out).arg(&o_path).output();
+    let _ = std::fs::remove_file(&o_path);
+    let a = a.map_err(|e| format!("cannot run `ar`: {e}"))?;
+    if !a.status.success() {
+        return Err(format!("`ar` failed:\n{}", String::from_utf8_lossy(&a.stderr)));
+    }
+    Ok(())
+}
+
 /// Write `c` next to `out` and build it with the C compiler `cc` (`-O2` when `release`).
 pub fn build_executable(c: &str, out: &Path, cc: &str, release: bool) -> Result<(), String> {
+    build_executable_with(c, out, cc, release, &[])
+}
+
+/// Like [`build_executable`], also linking `-l<lib>` for each foreign library.
+pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs: &[String]) -> Result<(), String> {
     let c_path = out.with_extension("mz.c");
     std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
     let mut cmd = Command::new(cc);
-    cmd.arg("-std=c11").arg(if release { "-O2" } else { "-O1" }).arg("-o").arg(out).arg(&c_path).arg("-lm");
+    cmd.arg("-std=c11").arg(if release { "-O2" } else { "-O1" }).arg("-o").arg(out).arg(&c_path);
+    for l in libs {
+        cmd.arg(format!("-l{l}"));
+    }
+    cmd.arg("-lm");
     if cfg!(unix) {
         cmd.arg("-lpthread");
     }
@@ -656,9 +759,13 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("{l} = mz_dup((*a{i}));"));
             }
         }
-        let body = d.body.as_ref().expect("function body");
-        let v = self.expr(body);
-        let t = self.take(&v);
+        let t = if d.foreign.is_some() {
+            self.foreign_body(d)
+        } else {
+            let body = d.body.as_ref().expect("function body");
+            let v = self.expr(body);
+            self.take(&v)
+        };
         self.emit(&format!("ret = {t};\nmz_done: ;"));
         if !d.ensures.is_empty() {
             self.fx.env.push(("result".into(), "ret".into()));
@@ -676,6 +783,95 @@ impl<'a> Gen<'a> {
         let drops = self.drops();
         let _ = write!(self.bodies, "{} {{\n    V ret = MZ_UNIT;\n{}{}{drops}    return ret;\n}}\n", Self::sig(d, cname), self.fx.decls, self.fx.body);
         self.fx = saved;
+    }
+
+    /// The body of a `foreign "C"` function: check and convert the arguments, call the C
+    /// symbol (declared with its real prototype), and convert the result.
+    fn foreign_body(&mut self, d: &'a FnDecl) -> String {
+        let t = self.tmp();
+        let mut ps = Vec::new();
+        let mut args = Vec::new();
+        for (i, p) in d.params.iter().enumerate() {
+            let Some(k) = ctype(p.ty.as_ref()).filter(|k| *k != "void") else {
+                self.unsup("M1010", p.span, &format!("the foreign parameter type of `{}`", p.name));
+                return t;
+            };
+            ps.push(k.to_string());
+            let who = format!("argument `{}` of foreign function `{}`", p.name, d.name);
+            match k {
+                "int" => self.emit(&format!("if (a{i}.u.i < INT32_MIN || a{i}.u.i > INT32_MAX) mz_panicf(site, {}, (long long)a{i}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CInt (32 bits)")))),
+                "size_t" => self.emit(&format!("if (a{i}.u.i < 0) mz_panicf(site, {}, (long long)a{i}.u.i);", cstr(&format!("{who} is %lld, but a CSize cannot be negative")))),
+                "const char *" => self.emit(&format!("if (memchr(STR(a{i})->s, 0, (size_t)STR(a{i})->len)) mz_panic(site, {});", cstr(&format!("{who} contains a NUL byte, so it cannot be passed as a CStr")))),
+                _ => {}
+            }
+            args.push(match k {
+                "double" => format!("a{i}.u.f"),
+                "const char *" => format!("(const char *)STR(a{i})->s"),
+                "void *" => format!("(void *)(intptr_t)a{i}.u.i"),
+                _ => format!("({k})a{i}.u.i"),
+            });
+        }
+        let Some(rk) = ctype(d.ret.as_ref()) else {
+            self.unsup("M1010", d.name_span, &format!("the foreign result type of `{}`", d.name));
+            return t;
+        };
+        let sym = d.symbol.as_deref().unwrap_or(&d.name);
+        let alias = format!("mz_ffi_{}", ident(sym));
+        let _ = writeln!(self.protos, "{rk} {alias}({}) __asm__(MZ_SYM({}));", if ps.is_empty() { "void".to_string() } else { ps.join(", ") }, cstr(sym));
+        let call = format!("{alias}({})", args.join(", "));
+        let who = format!("foreign function `{}`", d.name);
+        match rk {
+            "void" => self.emit(&format!("{call}; {t} = MZ_UNIT;")),
+            "double" => self.emit(&format!("{t} = mz_float({call});")),
+            "const char *" => self.emit(&format!("{{ const char *r = {call}; if (!r) mz_panic(site, {}); {t} = mz_str(r, (int64_t)strlen(r)); }}", cstr(&format!("{who} returned a null CStr")))),
+            "void *" => self.emit(&format!("{t} = mz_int((int64_t)(intptr_t){call});")),
+            "size_t" => self.emit(&format!("{{ size_t r = {call}; if (r > (size_t)INT64_MAX) mz_panic(site, {}); {t} = mz_int((int64_t)r); }}", cstr(&format!("{who} returned a CSize too large for Int")))),
+            _ => self.emit(&format!("{t} = mz_int((int64_t){call});")),
+        }
+        t
+    }
+
+    /// Emit `mz_init`, a no-op program and a C-ABI wrapper for each `@export("C")` function.
+    fn run_lib(&mut self, exports: &[&'a FnDecl]) -> String {
+        let mut header = String::from("/* Generated by `mizan build --lib`. */\n#pragma once\n#include <stdbool.h>\n#include <stdint.h>\n\n");
+        let mut wrappers = String::new();
+        for d in exports {
+            if !d.is_pub || !d.generics.is_empty() {
+                self.unsup("M1010", d.name_span, &format!("`@export(\"C\")` on `{}`, which is not a public non-generic function; that", d.name));
+                continue;
+            }
+            let mut ps = Vec::new();
+            let mut args = Vec::new();
+            for (i, p) in d.params.iter().enumerate() {
+                let Some((ct, wrap, _)) = export_type(p.ty.as_ref()).filter(|t| t.0 != "void") else {
+                    self.unsup("M1010", p.span, &format!("the type of exported parameter `{}` (only Int, Float64 and Bool cross the C ABI); that", p.name));
+                    continue;
+                };
+                ps.push(format!("{ct} p{i}"));
+                args.push(format!("{wrap}(p{i})"));
+            }
+            let Some((rt, _, unwrap)) = export_type(d.ret.as_ref()) else {
+                self.unsup("M1010", d.name_span, &format!("the result type of exported function `{}` (only Int, Float64, Bool and Unit cross the C ABI); that", d.name));
+                continue;
+            };
+            let c = self.inst(d, Vec::new());
+            let site = self.site(d.name_span);
+            args.push(site);
+            let proto = format!("{rt} {}({})", d.name, if ps.is_empty() { "void".to_string() } else { ps.join(", ") });
+            let _ = writeln!(header, "{proto};");
+            let ret = if rt == "void" { "mz_drop(r);".to_string() } else { format!("{rt} x = {unwrap}; mz_drop(r); return x;") };
+            let _ = writeln!(wrappers, "{proto} {{\n    mz_lib_init();\n    V r = {c}({});\n    {ret}\n}}", args.join(", "));
+        }
+        while let Some((d, tyenv, cname)) = self.queue.pop() {
+            self.compile_fn(d, tyenv, &cname);
+        }
+        let _ = write!(self.bodies, "static void mz_init(void) {{\n{}", self.init);
+        for (i, s) in self.kstrs_v.clone().iter().enumerate() {
+            let _ = writeln!(self.bodies, "    mz_k[{i}] = mz_str_imm({}, {});", cstr(s), s.len());
+        }
+        let _ = writeln!(self.bodies, "}}\nstatic void mz_lib_init(void) {{\n    static int done = 0;\n    if (!done) {{ done = 1; mz_init(); }}\n}}\nstatic void mz_program(void) {{ mz_lib_init(); }}");
+        self.bodies.push_str(&wrappers);
+        header
     }
 
     fn invariant_fn(&mut self, r: &'a RecordDecl) -> String {
@@ -1803,6 +1999,7 @@ impl<'a> Gen<'a> {
         match self.res(e.id) {
             Some(Res::FloatPi) => return imm(format!("mz_fbits(0x{:016x}ULL)", std::f64::consts::PI.to_bits())),
             Some(Res::Unwrap) => return self.expr(recv),
+            Some(Res::Builtin(b)) if b == "sys_foreign" => return imm("MZ_UNIT"),
             Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..])),
             Some(Res::Builtin(b)) => {
                 let v = self.expr(recv);

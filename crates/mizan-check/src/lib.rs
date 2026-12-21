@@ -3,6 +3,7 @@
 //! executes and attaches resolution information (`Annotations`) for the interpreter.
 mod check;
 pub mod api;
+pub mod ffi;
 pub mod pkg;
 pub mod project;
 mod rename;
@@ -298,6 +299,9 @@ pub fn analyze(sm: &mut SourceMap, name: &str, src: &str) -> (Vec<Module>, Check
     let (mods, mut diags) = parse_program(sm, name, src);
     if !diags.is_empty() {
         return (mods, CheckOutput::default(), diags);
+    }
+    for m in mods.iter().filter(|m| m.trusted) {
+        diags.push(ffi::untrusted_package(m, "a single file has no mizan.toml to mark it trusted"));
     }
     let (out, d) = check(&mods);
     diags.extend(d);
