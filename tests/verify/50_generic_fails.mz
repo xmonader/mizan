@@ -1,0 +1,7 @@
+// expect-fail: M0906
+// expect-stderr: counterexample:
+module gfail @proved
+
+fn first_or[T](xs: List[T], d: T) -> T
+  ensures result == d
+= if xs.len() > 0 { xs[0] } else { d }

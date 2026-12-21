@@ -82,6 +82,13 @@ pub enum S {
     If(T, Vec<S>, Vec<S>),
     While(Box<Loop>),
     Return(T, Span),
+    /// Leave the innermost loop.
+    Break,
+    /// End the innermost loop's iteration (its invariants and measure are checked).
+    Continue,
+    /// Statements whose obligations are checked but whose effects are discarded (a lambda
+    /// body, checked for an arbitrary element).
+    Scoped(Vec<S>),
 }
 
 pub struct Loop {
@@ -123,6 +130,8 @@ pub struct Lw<'p, 'a> {
     in_old: bool,
     /// Ghost functions and lemmas use mathematical integers: no overflow obligations.
     math: bool,
+    /// Depth of the loops being lowered (`break`/`continue` need one).
+    loops: u32,
 }
 
 fn list_elem(t: &Ty) -> Option<Ty> {
@@ -130,6 +139,48 @@ fn list_elem(t: &Ty) -> Option<Ty> {
         Ty::List(e) => Some((**e).clone()),
         _ => None,
     }
+}
+
+fn map_kv(t: &Ty) -> Option<(Ty, Ty)> {
+    match t {
+        Ty::Map(k, v) => Some(((**k).clone(), (**v).clone())),
+        _ => None,
+    }
+}
+
+/// An SMT-LIB string literal.
+pub fn smt_str(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\"\""),
+            ' '..='~' if c != '\\' => o.push(c),
+            _ => o.push_str(&format!("\\u{{{:x}}}", c as u32)),
+        }
+    }
+    o.push('"');
+    o
+}
+
+fn has_return(stmts: &[S]) -> bool {
+    stmts.iter().any(|s| match s {
+        S::Return(..) => true,
+        S::If(_, a, b) => has_return(a) || has_return(b),
+        S::While(l) => has_return(&l.pre) || has_return(&l.body),
+        S::Scoped(b) => has_return(b),
+        _ => false,
+    })
+}
+
+/// Whether `stmts` leave the code they are in (`return`, or `break`/`continue` of an outer loop).
+fn escapes(stmts: &[S]) -> bool {
+    has_return(stmts)
+        || stmts.iter().any(|s| match s {
+            S::Break | S::Continue => true,
+            S::If(_, a, b) => escapes(a) || escapes(b),
+            S::Scoped(b) => escapes(b),
+            _ => false,
+        })
 }
 
 impl<'p, 'a> Lw<'p, 'a> {
@@ -147,6 +198,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             diags: Vec::new(),
             in_old: false,
             math: false,
+            loops: 0,
         }
     }
 
@@ -160,7 +212,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             let hint = if hint.is_empty() { String::new() } else { format!("; {hint}") };
             self.diags.push(
                 Diagnostic::new("M0910", span, format!("{what} not supported in @total/@proved code{hint}"))
-                    .with_note("verified code may use Int, Bool, Unit, List, Option, Result, non-generic records and enums, refinements, while loops with invariants, and calls to such functions"),
+                    .with_note("verified code may use Int, Bool, Unit, String, List, Map, Option, Result, records and enums (generic ones too), refinements, while and for loops, lambdas passed to list methods, and calls to such functions (see docs/verify.md)"),
             );
         }
         Err(())
@@ -264,7 +316,7 @@ impl<'p, 'a> Lw<'p, 'a> {
         let t = self.p.norm(t);
         Ok(match &t {
             Ty::Int => T::in_i64(x),
-            Ty::Named(n, _) if self.p.dts.contains(n) => {
+            Ty::Named(n, targs) if self.p.dts.contains(n) => {
                 if seen.contains(n) {
                     return Ok(T::tru());
                 }
@@ -273,7 +325,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 if let Some(r) = self.p.records.get(n).copied() {
                     let sels: Vec<(String, T)> = r.fields.iter().map(|f| (f.name.clone(), T::app(q(&format!("{n}.{}", f.name)), vec![x.clone()]))).collect();
                     for (f, (_, s)) in r.fields.iter().zip(&sels) {
-                        let ft = crate::prog::te_to_ty(&f.ty, &[], None);
+                        let ft = self.p.field_ty(n, &f.ty, targs);
                         v.push(self.facts_d(&ft, s, seen)?);
                     }
                     self.push();
@@ -297,11 +349,11 @@ impl<'p, 'a> Lw<'p, 'a> {
                     for var in &e.variants {
                         let mut fv = Vec::new();
                         for f in &var.fields {
-                            let ft = crate::prog::te_to_ty(&f.ty, &[], None);
+                            let ft = self.p.field_ty(n, &f.ty, targs);
                             let s = T::app(q(&format!("{}.{}", var.name, f.name)), vec![x.clone()]);
                             fv.push(self.facts_d(&ft, &s, seen)?);
                         }
-                        v.push(T::imp(T::app(format!("(_ is {})", q(&var.name)), vec![x.clone()]), T::and(fv)));
+                        v.push(T::imp(self.is_ctor(&q(&var.name), x.clone(), &t), T::and(fv)));
                     }
                 }
                 seen.pop();
@@ -309,12 +361,12 @@ impl<'p, 'a> Lw<'p, 'a> {
             }
             Ty::Option(a) => {
                 let f = self.facts_d(a, &T::app("Some.value", vec![x.clone()]), seen)?;
-                T::imp(T::app("(_ is Some)", vec![x.clone()]), f)
+                T::imp(self.is_ctor("Some", x.clone(), &t), f)
             }
             Ty::Result(a, b) => {
                 let fa = self.facts_d(a, &T::app("Ok.value", vec![x.clone()]), seen)?;
                 let fb = self.facts_d(b, &T::app("Err.error", vec![x.clone()]), seen)?;
-                T::and(vec![T::imp(T::app("(_ is Ok)", vec![x.clone()]), fa), T::imp(T::app("(_ is Err)", vec![x.clone()]), fb)])
+                T::and(vec![T::imp(self.is_ctor("Ok", x.clone(), &t), fa), T::imp(self.is_ctor("Err", x.clone(), &t), fb)])
             }
             Ty::List(a) => {
                 let k = self.bound();
@@ -328,6 +380,16 @@ impl<'p, 'a> Lw<'p, 'a> {
                     T::and(vec![len_ok, T::Quant(true, vec![k], Box::new(T::imp(guard, f)))])
                 }
             }
+            Ty::Map(k, v) => {
+                let (ks, vs) = (self.p.sort(k).map_err(|_| ())?, self.p.sort(v).map_err(|_| ())?);
+                let size = T::app("Map.size", vec![x.clone()]);
+                let empty = T::Atom(format!("((as const (Array {ks} (Option {vs}))) (as None (Option {vs})))"));
+                T::and(vec![
+                    T::le(T::int(0), size.clone()),
+                    T::le(size.clone(), T::atom(crate::smt::I64_MAX)),
+                    T::imp(T::eq(size, T::int(0)), T::eq(T::app("Map.arr", vec![x.clone()]), empty)),
+                ])
+            }
             _ => T::tru(),
         })
     }
@@ -340,9 +402,42 @@ impl<'p, 'a> Lw<'p, 'a> {
             return Ok(if args.is_empty() { T::Atom(c) } else { T::App(c, args) });
         }
         if !self.p.dts.contains(enum_name) {
-            return self.unsup(e.span, format!("enum `{enum_name}` (generic or with unsupported fields) is"));
+            return self.unsup(e.span, format!("enum `{enum_name}` (with unsupported fields) is"));
+        }
+        if args.is_empty() && self.p.enums.get(enum_name).is_some_and(|d| !d.generics.is_empty()) {
+            let s = self.sort(&self.ty(e), e.span)?;
+            return Ok(T::Atom(format!("(as {} {s})", q(variant))));
         }
         Ok(if args.is_empty() { T::atom(q(variant)) } else { T::app(q(variant), args) })
+    }
+
+    /// Whether `x` (of type `ty`) was built by constructor `ctor` (`Some`, `Ok`, `|Variant|`).
+    /// For parametric datatypes this is an equation with the sort-qualified constructor rather
+    /// than a recognizer: Z3 binds a parametric recognizer to the first instantiation it sees.
+    fn is_ctor(&self, ctor: &str, x: T, ty: &Ty) -> T {
+        let rt = self.p.root(ty);
+        let parametric = matches!(&rt, Ty::Option(_) | Ty::Result(..)) || matches!(&rt, Ty::Named(_, a) if !a.is_empty());
+        let s = match self.p.sort(&rt) {
+            Ok(s) if parametric => s,
+            _ => return T::app(format!("(_ is {ctor})"), vec![x]),
+        };
+        let plain = ctor.trim_matches('|');
+        let sels: Vec<String> = match plain {
+            "None" => Vec::new(),
+            "Some" | "Ok" => vec![format!("{plain}.value")],
+            "Err" => vec!["Err.error".into()],
+            v => {
+                let fields = self.p.variants.get(v).and_then(|en| self.p.enums.get(en)).and_then(|d| d.variants.iter().find(|x| x.name == v));
+                fields.map(|var| var.fields.iter().map(|f| q(&format!("{v}.{}", f.name))).collect()).unwrap_or_default()
+            }
+        };
+        let c = format!("(as {ctor} {s})");
+        if sels.is_empty() {
+            T::eq(x, T::Atom(c))
+        } else {
+            let args = sels.into_iter().map(|f| T::app(f, vec![x.clone()])).collect();
+            T::eq(x, T::app(c, args))
+        }
     }
 
     fn variant_fields(&self, name: &str, scrut: &Ty) -> Option<(String, Vec<(String, Ty)>)> {
@@ -356,7 +451,11 @@ impl<'p, 'a> Lw<'p, 'a> {
                 let en = self.p.variants.get(name)?;
                 let d = self.p.enums.get(en)?;
                 let v = d.variants.iter().find(|v| v.name == name)?;
-                Some((q(name), v.fields.iter().map(|f| (f.name.clone(), crate::prog::te_to_ty(&f.ty, &[], None))).collect()))
+                let targs = match &st {
+                    Ty::Named(_, a) => a.clone(),
+                    _ => Vec::new(),
+                };
+                Some((q(name), v.fields.iter().map(|f| (f.name.clone(), self.p.field_ty(en, &f.ty, &targs))).collect()))
             }
         }
     }
@@ -377,13 +476,13 @@ impl<'p, 'a> Lw<'p, 'a> {
             PatKind::Int(n) => (T::eq(x.clone(), T::int(*n)), vec![]),
             PatKind::Bool(b) => (T::eq(x.clone(), T::atom(b.to_string())), vec![]),
             PatKind::Range(a, b) => (T::and(vec![T::le(T::int(*a), x.clone()), T::le(x.clone(), T::int(*b))]), vec![]),
-            PatKind::Str(_) => return self.unsup(pat.span, "string patterns are"),
+            PatKind::Str(s) => (T::eq(x.clone(), T::Atom(smt_str(s))), vec![]),
             PatKind::Tuple(_) => return self.unsup(pat.span, "tuple patterns are"),
             PatKind::Variant { name, fields, positional, .. } => {
                 let Some((ctor, fts)) = self.variant_fields(name, ty) else {
                     return self.unsup(pat.span, format!("matching `{name}` here is"));
                 };
-                let mut tests = vec![T::app(format!("(_ is {ctor})"), vec![x.clone()])];
+                let mut tests = vec![self.is_ctor(&ctor, x.clone(), ty)];
                 let mut binds = Vec::new();
                 let mut subs: Vec<(usize, &Pattern)> = positional.iter().enumerate().collect();
                 for pf in fields {
@@ -529,6 +628,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             ExprKind::Int(n) => Ok(T::int(*n)),
             ExprKind::Bool(b) => Ok(T::atom(b.to_string())),
             ExprKind::Unit => Ok(T::unit()),
+            ExprKind::Str(segs) => self.string(segs, false),
             ExprKind::Ident(n) => match self.lookup(n) {
                 Some(t) => Ok(t),
                 None => match self.res(e.id) {
@@ -539,7 +639,11 @@ impl<'p, 'a> Lw<'p, 'a> {
             ExprKind::Unary(UnOp::Neg, x) => Ok(T::app("-", vec![self.pure(x)?])),
             ExprKind::Unary(UnOp::Not, x) => Ok(T::negate(self.pure(x)?)),
             ExprKind::Binary(op, a, b) => {
+                let s = matches!(self.p.root(&self.ty(a)), Ty::Str);
                 let (a, b) = (self.pure(a)?, self.pure(b)?);
+                if s {
+                    return self.str_op(*op, a, b, e.span);
+                }
                 self.binop(*op, a, b, false, e.span)
             }
             ExprKind::If { cond, then, els } => {
@@ -621,6 +725,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                     return r;
                 }
                 match self.res(e.id) {
+                    Some(Res::MapEmpty) => self.map_empty(e),
                     Some(Res::Record(_)) | Some(Res::Variant { .. }) => self.construct(e, args, false),
                     Some(r @ (Res::Fn { .. } | Res::Method { trait_name: None, .. })) => {
                         let key = Prog::callee_key(r).unwrap();
@@ -634,14 +739,8 @@ impl<'p, 'a> Lw<'p, 'a> {
                 }
             }
             ExprKind::MethodCall { recv, name, args, .. } => match self.res(e.id) {
-                Some(Res::Builtin(b)) if b == "len" || b == "is_empty" => {
-                    if list_elem(&self.p.root(&self.ty(recv))).is_none() {
-                        return self.unsup(e.span, format!("`.{name}()` on `{}` is", self.ty(recv)));
-                    }
-                    let r = self.pure(recv)?;
-                    let len = T::app("seq.len", vec![r]);
-                    Ok(if b == "len" { len } else { T::eq(len, T::int(0)) })
-                }
+                Some(Res::MapEmpty) => self.map_empty(e),
+                Some(Res::Builtin(b)) => self.builtin(b, name, recv, args, e, false),
                 Some(r @ Res::Method { trait_name: None, .. }) => {
                     let key = Prog::callee_key(r).unwrap();
                     self.app_pure(&key, Some(recv), args, e)
@@ -656,6 +755,10 @@ impl<'p, 'a> Lw<'p, 'a> {
                 Ok(T::app(q(&format!("{rn}.{name}")), vec![x]))
             }
             ExprKind::Index { recv, index } => {
+                if map_kv(&self.p.root(&self.ty(recv))).is_some() {
+                    let (r, k) = (self.pure(recv)?, self.pure(index)?);
+                    return Ok(T::app("Some.value", vec![T::app("select", vec![T::app("Map.arr", vec![r]), k])]));
+                }
                 if list_elem(&self.p.root(&self.ty(recv))).is_none() {
                     return self.unsup(e.span, format!("indexing `{}` is", self.ty(recv)));
                 }
@@ -754,7 +857,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 Ok(t)
             }
             ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Ident(_) => self.pure(e),
-            ExprKind::Str(_) => self.unsup(e.span, "String values are"),
+            ExprKind::Str(segs) => self.string(segs, true),
             ExprKind::Float(_) => self.unsup(e.span, "Float64 values are"),
             ExprKind::List(xs) => {
                 let s = self.sort(&self.ty(e), e.span)?;
@@ -791,10 +894,15 @@ impl<'p, 'a> Lw<'p, 'a> {
                 Ok(T::var(tmp))
             }
             ExprKind::Binary(op, a, b) => {
+                let s = matches!(self.p.root(&self.ty(a)), Ty::Str);
                 let (a, b) = (self.expr(a)?, self.expr(b)?);
+                if s {
+                    return self.str_op(*op, a, b, e.span);
+                }
                 self.binop(*op, a, b, true, e.span)
             }
             ExprKind::Call { callee, args, .. } => match self.res(e.id) {
+                Some(Res::MapEmpty) => self.map_empty(e),
                 Some(Res::Record(_)) | Some(Res::Variant { .. }) => self.construct(e, args, true),
                 Some(r @ (Res::Fn { .. } | Res::Method { trait_name: None, .. })) => {
                     let key = Prog::callee_key(r).unwrap();
@@ -809,6 +917,8 @@ impl<'p, 'a> Lw<'p, 'a> {
                 _ => self.unsup(e.span, format!("calling `{}` is", self.snip(callee.span))),
             },
             ExprKind::MethodCall { recv, name, args, .. } => match self.res(e.id) {
+                Some(Res::MapEmpty) => self.map_empty(e),
+                Some(Res::BuiltinMut(b)) if (b == "insert" || b == "remove") && map_kv(&self.p.root(&self.ty(recv))).is_some() => self.map_mut(b, recv, args, e),
                 Some(Res::BuiltinMut(b)) if b == "push" && list_elem(&self.p.root(&self.ty(recv))).is_some() => {
                     let r = self.expr(recv)?;
                     let v = self.expr(&args[0].value)?;
@@ -816,14 +926,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                     self.assign_place(recv, nv)?;
                     Ok(T::unit())
                 }
-                Some(Res::Builtin(b)) if b == "len" || b == "is_empty" => {
-                    if list_elem(&self.p.root(&self.ty(recv))).is_none() {
-                        return self.unsup(e.span, format!("`.{name}()` on `{}` is", self.ty(recv)));
-                    }
-                    let r = self.expr(recv)?;
-                    let len = T::app("seq.len", vec![r]);
-                    Ok(if b == "len" { len } else { T::eq(len, T::int(0)) })
-                }
+                Some(Res::Builtin(b)) => self.builtin(b, name, recv, args, e, true),
                 Some(r @ Res::Method { trait_name: None, .. }) => {
                     let key = Prog::callee_key(r).unwrap();
                     self.call_user(&key, Some(recv), args, e)
@@ -839,6 +942,17 @@ impl<'p, 'a> Lw<'p, 'a> {
                 Ok(T::app(q(&format!("{rn}.{name}")), vec![x]))
             }
             ExprKind::Index { recv, index } => {
+                if let Some((_, v)) = map_kv(&self.p.root(&self.ty(recv))) {
+                    let (r, k) = (self.expr(recv)?, self.expr(index)?);
+                    let cell = T::app("select", vec![T::app("Map.arr", vec![r]), k]);
+                    let msg = format!("key may be missing in `{}`", self.snip(e.span));
+                    let present = self.is_ctor("Some", cell.clone(), &Ty::option(v.clone()));
+                    self.check(Kind::Index, e.span, msg, present);
+                    let val = T::app("Some.value", vec![cell]);
+                    let f = self.facts(&v, &val, e.span)?;
+                    self.emit(S::Assume(f));
+                    return Ok(val);
+                }
                 if list_elem(&self.p.root(&self.ty(recv))).is_none() {
                     return self.unsup(e.span, format!("indexing `{}` is", self.ty(recv)));
                 }
@@ -906,12 +1020,15 @@ impl<'p, 'a> Lw<'p, 'a> {
                     invs.push((i.span, self.snip(i.span), self.pure(i)?));
                 }
                 let dec = Some((d.span, self.snip(d.span), self.pure(d)?));
-                let (bs, _) = self.block(|s| {
+                self.loops += 1;
+                let bs = self.block(|s| {
                     s.push();
                     let r = s.expr(body);
                     s.pop();
                     r
-                })?;
+                });
+                self.loops -= 1;
+                let (bs, _) = bs?;
                 let mut names = Vec::new();
                 collect_targets(&pre, &mut names);
                 collect_targets(&bs, &mut names);
@@ -934,11 +1051,16 @@ impl<'p, 'a> Lw<'p, 'a> {
             }
             ExprKind::Quant { .. } => self.pure(e),
             ExprKind::Range { .. } => self.unsup(e.span, "ranges outside `forall`/`exists` are"),
-            ExprKind::Try(_) => self.unsup(e.span, "the `?` operator is"),
-            ExprKind::Lambda { .. } => self.unsup(e.span, "closures are"),
-            ExprKind::For { .. } => self.unsup_hint(e.span, "`for` loops are", "use `while` with `invariant` and `decreases`"),
-            ExprKind::Loop(_) => self.unsup_hint(e.span, "`loop` is", "use `while` with `invariant` and `decreases`"),
-            ExprKind::Break(_) | ExprKind::Continue => self.unsup(e.span, "`break` and `continue` are"),
+            ExprKind::Try(inner) => self.try_op(inner, e),
+            ExprKind::Lambda { .. } => self.unsup_hint(e.span, "closures outside the argument of `map`, `filter`, `fold`, `any` or `all` on a list are", "pass the lambda directly to one of those methods"),
+            ExprKind::For { pat, iter, body } => self.for_loop(pat, iter, body, e),
+            ExprKind::Loop(_) => self.unsup_hint(e.span, "`loop` is", "use `while true` with `invariant`, `decreases` and `break`"),
+            ExprKind::Break(Some(_)) => self.unsup(e.span, "`break` with a value is"),
+            ExprKind::Break(None) | ExprKind::Continue if self.loops > 0 => {
+                self.emit(if matches!(e.kind, ExprKind::Continue) { S::Continue } else { S::Break });
+                Ok(T::unit())
+            }
+            ExprKind::Break(None) | ExprKind::Continue => self.unsup(e.span, "`break` or `continue` outside a loop of the same function is"),
             ExprKind::Scope { .. } => self.unsup(e.span, "scopes and tasks are"),
             ExprKind::Channel { .. } | ExprKind::Select { .. } => self.unsup(e.span, "channels and `select` are"),
             ExprKind::MacroCall(_) | ExprKind::Quote(_) => self.unsup(e.span, "macro uses are"),
@@ -1075,6 +1197,18 @@ impl<'p, 'a> Lw<'p, 'a> {
             }
             ExprKind::Index { recv, index } => {
                 let rt = self.ty(recv);
+                if let Some((_, vt)) = map_kv(&self.p.root(&rt)) {
+                    let vs = self.sort(&vt, target.span)?;
+                    let (r, k) = (self.expr(recv)?, self.expr(index)?);
+                    let arr = T::app("Map.arr", vec![r.clone()]);
+                    let size = T::app("Map.size", vec![r]);
+                    let present = self.is_ctor("Some", T::app("select", vec![arr.clone(), k.clone()]), &Ty::option(vt.clone()));
+                    let new = T::app(
+                        "Map.mk",
+                        vec![T::app("store", vec![arr, k, T::app(format!("(as Some (Option {vs}))"), vec![v])]), T::app("ite", vec![present, size.clone(), T::app("+", vec![size, T::int(1)])])],
+                    );
+                    return self.assign_place(recv, new);
+                }
                 if list_elem(&self.p.root(&rt)).is_none() {
                     return self.unsup(target.span, format!("assigning into `{rt}` is"));
                 }
@@ -1100,9 +1234,7 @@ impl<'p, 'a> Lw<'p, 'a> {
 
     fn call_user(&mut self, key: &str, recv: Option<&Expr>, args: &[Arg], e: &Expr) -> R<T> {
         let Some(fi) = self.p.fns.get(key) else { return self.unsup(e.span, format!("calling `{key}` is")) };
-        if !fi.decl.generics.is_empty() {
-            return self.unsup(e.span, "calls to generic functions are");
-        }
+        let generic = !fi.decl.generics.is_empty();
         let names: Vec<String> = fi.params.iter().map(|p| p.0.clone()).collect();
         let off = usize::from(recv.is_some());
         let slots = self.arrange(&names, args, off, e.span)?;
@@ -1164,7 +1296,7 @@ impl<'p, 'a> Lw<'p, 'a> {
         } else if self.p.appable(fi) {
             T::app(fi.sym.clone(), vals.clone())
         } else {
-            let t = self.temp(&fi.ret, e.span)?;
+            let t = self.temp(&if generic { self.ty(e) } else { fi.ret.clone() }, e.span)?;
             self.emit(S::Havoc(t.clone()));
             T::var(t)
         };
@@ -1173,14 +1305,16 @@ impl<'p, 'a> Lw<'p, 'a> {
         for (j, ae) in &places {
             let ExprKind::Ident(n) = &ae.kind else { return self.unsup(ae.span, "inout arguments other than variables are") };
             let Some(T::Var(ir)) = self.lookup(n) else { return self.unsup(ae.span, "this inout argument is") };
-            let nv = self.temp(&fi.params[*j].1, ae.span)?;
+            let pt = if generic { self.ty(ae) } else { fi.params[*j].1.clone() };
+            let nv = self.temp(&pt, ae.span)?;
             self.emit(S::Havoc(nv.clone()));
-            let f = self.facts(&fi.params[*j].1, &T::var(&nv), ae.span)?;
+            let f = self.facts(&pt, &T::var(&nv), ae.span)?;
             self.emit(S::Assume(f));
             new_vals[*j] = T::var(&nv);
             writes.push((ir, T::var(nv)));
         }
-        let rf = self.facts(&fi.ret, &res, e.span)?;
+        let rty = if generic { self.ty(e) } else { fi.ret.clone() };
+        let rf = self.facts(&rty, &res, e.span)?;
         self.emit(S::Assume(rf));
         self.push();
         for (j, pn) in names.iter().enumerate() {
@@ -1210,14 +1344,406 @@ impl<'p, 'a> Lw<'p, 'a> {
         Ok(res)
     }
 
+    // ----- strings, maps, lambdas, `for` loops, `?` -----
+    fn val(&mut self, x: &Expr, code: bool) -> R<T> {
+        if code {
+            self.expr(x)
+        } else {
+            self.pure(x)
+        }
+    }
+
+    /// A string literal with interpolations of `String`, `Int` and `Bool` values.
+    fn string(&mut self, segs: &[StrSeg], code: bool) -> R<T> {
+        let mut parts = Vec::new();
+        for s in segs {
+            match s {
+                StrSeg::Lit(l) => {
+                    if !l.is_empty() {
+                        parts.push(T::Atom(smt_str(l)));
+                    }
+                }
+                StrSeg::Expr(x) => {
+                    let v = self.val(x, code)?;
+                    match self.p.root(&self.ty(x)) {
+                        Ty::Str => parts.push(v),
+                        Ty::Int => parts.push(T::app("istr", vec![v])),
+                        Ty::Bool => parts.push(T::app("ite", vec![v, T::atom("\"true\""), T::atom("\"false\"")])),
+                        t => return self.unsup(x.span, format!("interpolating `{t}` values is")),
+                    }
+                }
+            }
+        }
+        Ok(match parts.len() {
+            0 => T::atom("\"\""),
+            1 => parts.pop().unwrap(),
+            _ => T::app("str.++", parts),
+        })
+    }
+
+    fn str_op(&mut self, op: BinOp, a: T, b: T, span: Span) -> R<T> {
+        use BinOp::*;
+        Ok(match op {
+            Add => T::app("str.++", vec![a, b]),
+            Eq => T::eq(a, b),
+            Ne => T::app("distinct", vec![a, b]),
+            Lt => T::app("str.<", vec![a, b]),
+            Le => T::app("str.<=", vec![a, b]),
+            Gt => T::app("str.<", vec![b, a]),
+            Ge => T::app("str.<=", vec![b, a]),
+            _ => return self.unsup(span, format!("`{}` on String values is", op.symbol())),
+        })
+    }
+
+    /// Built-in methods of List, String, Map, Option and Result.
+    fn builtin(&mut self, b: &str, name: &str, recv: &Expr, args: &[Arg], e: &Expr, code: bool) -> R<T> {
+        let rt = self.p.root(&self.ty(recv));
+        match (&rt, b) {
+            (Ty::List(_) | Ty::Str | Ty::Map(..), "len" | "is_empty") => {
+                let r = self.val(recv, code)?;
+                let len = match &rt {
+                    Ty::List(_) => T::app("seq.len", vec![r]),
+                    Ty::Str => T::app("str.len", vec![r]),
+                    _ => T::app("Map.size", vec![r]),
+                };
+                Ok(if b == "len" { len } else { T::eq(len, T::int(0)) })
+            }
+            (Ty::Option(_), "is_some" | "is_none") | (Ty::Result(..), "is_ok" | "is_err") => {
+                let r = self.val(recv, code)?;
+                let tester = match b {
+                    "is_some" => "Some",
+                    "is_none" => "None",
+                    "is_ok" => "Ok",
+                    _ => "Err",
+                };
+                Ok(self.is_ctor(tester, r, &rt))
+            }
+            (Ty::Str, "contains" | "starts_with" | "ends_with") => {
+                let r = self.val(recv, code)?;
+                let a = self.val(&args[0].value, code)?;
+                Ok(match b {
+                    "contains" => T::app("str.contains", vec![r, a]),
+                    "starts_with" => T::app("str.prefixof", vec![a, r]),
+                    _ => T::app("str.suffixof", vec![a, r]),
+                })
+            }
+            (Ty::Str, "slice" | "str_slice") => {
+                let r = self.val(recv, code)?;
+                let lo = self.val(&args[0].value, code)?;
+                let hi = self.val(&args[1].value, code)?;
+                if code {
+                    let msg = format!("slice may be out of range in `{}`", self.snip(e.span));
+                    let ok = T::and(vec![T::le(T::int(0), lo.clone()), T::le(lo.clone(), hi.clone()), T::le(hi.clone(), T::app("str.len", vec![r.clone()]))]);
+                    self.check(Kind::Index, e.span, msg, ok);
+                }
+                Ok(T::app("str.substr", vec![r, lo.clone(), T::app("-", vec![hi, lo])]))
+            }
+            (Ty::Map(_, v), "get") => {
+                let vt = (**v).clone();
+                let r = self.val(recv, code)?;
+                let k = self.val(&args[0].value, code)?;
+                let cell = T::app("select", vec![T::app("Map.arr", vec![r]), k]);
+                if code {
+                    let f = self.facts(&Ty::option(vt), &cell, e.span)?;
+                    self.emit(S::Assume(f));
+                }
+                Ok(cell)
+            }
+            (Ty::Map(_, v), "contains_key") => {
+                let ot = Ty::option((**v).clone());
+                let r = self.val(recv, code)?;
+                let k = self.val(&args[0].value, code)?;
+                Ok(self.is_ctor("Some", T::app("select", vec![T::app("Map.arr", vec![r]), k]), &ot))
+            }
+            (Ty::List(_), "any" | "all" | "map" | "filter" | "fold") => self.hof(b, recv, args, e, code),
+            _ => self.unsup(e.span, format!("`.{name}()` on `{rt}` is")),
+        }
+    }
+
+    fn map_empty(&mut self, e: &Expr) -> R<T> {
+        let Some((k, v)) = map_kv(&self.p.root(&self.ty(e))) else { return self.unsup(e.span, "this constructor is") };
+        let (ks, vs) = (self.sort(&k, e.span)?, self.sort(&v, e.span)?);
+        Ok(T::Atom(format!("(Map.mk ((as const (Array {ks} (Option {vs}))) (as None (Option {vs}))) 0)")))
+    }
+
+    /// `m.insert(k, v)` and `m.remove(k)`: the array is updated and the ghost size follows.
+    fn map_mut(&mut self, b: &str, recv: &Expr, args: &[Arg], e: &Expr) -> R<T> {
+        let Some((_, v)) = map_kv(&self.p.root(&self.ty(recv))) else { return self.unsup(e.span, "this call is") };
+        let vs = self.sort(&v, e.span)?;
+        let r = self.expr(recv)?;
+        let k = self.expr(&args[0].value)?;
+        let arr = T::app("Map.arr", vec![r.clone()]);
+        let size = T::app("Map.size", vec![r]);
+        let cell = T::app("select", vec![arr.clone(), k.clone()]);
+        let present = self.is_ctor("Some", cell.clone(), &Ty::option(v.clone()));
+        if b == "insert" {
+            let nv = self.expr(&args[1].value)?;
+            let new = T::app(
+                "Map.mk",
+                vec![T::app("store", vec![arr, k, T::app(format!("(as Some (Option {vs}))"), vec![nv])]), T::app("ite", vec![present, size.clone(), T::app("+", vec![size, T::int(1)])])],
+            );
+            self.assign_place(recv, new)?;
+            return Ok(T::unit());
+        }
+        let old = self.temp(&Ty::option(v.clone()), e.span)?;
+        self.emit(S::Assign(old.clone(), cell));
+        let f = self.facts(&Ty::option(v), &T::var(&old), e.span)?;
+        self.emit(S::Assume(f));
+        let new = T::app(
+            "Map.mk",
+            vec![T::app("store", vec![arr, k, T::Atom(format!("(as None (Option {vs}))"))]), T::app("ite", vec![present, T::app("-", vec![size.clone(), T::int(1)]), size])],
+        );
+        self.assign_place(recv, new)?;
+        Ok(T::var(old))
+    }
+
+    /// `xs.map/filter/any/all/fold` with a lambda literal. The lambda body's run-time checks are
+    /// proved for an arbitrary element (and, for `fold`, an arbitrary accumulator of its type);
+    /// the result is described by quantified axioms over the body read as a pure expression
+    /// (`fold`'s result is only known to have its type, and to be the initial value for an
+    /// empty list).
+    fn hof(&mut self, b: &str, recv: &Expr, args: &[Arg], e: &Expr, code: bool) -> R<T> {
+        let Some(elem) = list_elem(&self.p.root(&self.ty(recv))) else { return self.unsup(e.span, "this call is") };
+        let Some(lam) = args.last() else { return self.unsup(e.span, "this call is") };
+        let ExprKind::Lambda { params, body, .. } = &lam.value.kind else {
+            return self.unsup_hint(lam.value.span, "function values other than lambda literals are", "write the function as `fn(x) => ...` at the call");
+        };
+        let fold = b == "fold";
+        if params.len() != if fold { 2 } else { 1 } {
+            return self.unsup(lam.value.span, "this lambda is");
+        }
+        if !code && !matches!(b, "any" | "all") {
+            return self.unsup(e.span, format!("`.{b}()` in a contract is"));
+        }
+        let init = if fold { Some(self.expr(&args[0].value)?) } else { None };
+        let xs = if code {
+            let x0 = self.expr(recv)?;
+            let t = self.temp(&self.ty(recv), recv.span)?;
+            self.emit(S::Assign(t.clone(), x0));
+            T::var(t)
+        } else {
+            self.pure(recv)?
+        };
+        let len = T::app("seq.len", vec![xs.clone()]);
+        let in_range = |k: &T| T::and(vec![T::le(T::int(0), k.clone()), T::lt(k.clone(), len.clone())]);
+        if code {
+            let saved = std::mem::replace(&mut self.loops, 0);
+            let acc_ty = self.ty(e);
+            let r = self.block(|s| {
+                s.push();
+                let r = (|| {
+                    let ki = s.temp(&Ty::Int, e.span)?;
+                    s.emit(S::Havoc(ki.clone()));
+                    let k = T::var(&ki);
+                    s.emit(S::Assume(in_range(&k)));
+                    let x = T::app("seq.nth", vec![xs.clone(), k]);
+                    let fx = s.facts(&elem, &x, e.span)?;
+                    s.emit(S::Assume(fx));
+                    if fold {
+                        let ai = s.temp(&acc_ty, e.span)?;
+                        s.emit(S::Havoc(ai.clone()));
+                        let fa = s.facts(&acc_ty, &T::var(&ai), e.span)?;
+                        s.emit(S::Assume(fa));
+                        s.bind(&params[0].name, T::var(ai));
+                        s.bind(&params[1].name, x);
+                    } else {
+                        s.bind(&params[0].name, x);
+                    }
+                    s.expr(body)
+                })();
+                s.pop();
+                r
+            });
+            self.loops = saved;
+            let (stmts, _) = r?;
+            if escapes(&stmts) {
+                return self.unsup(lam.value.span, "`return`, `break`, `continue` or `?` inside a lambda are");
+            }
+            self.emit(S::Scoped(stmts));
+        }
+        let pv = |s: &mut Self, at: T| -> R<T> {
+            s.push();
+            s.bind(&params[0].name, at);
+            let r = s.pure(body);
+            s.pop();
+            r
+        };
+        match b {
+            "all" | "any" => {
+                let qv = self.bound();
+                let k = T::var(&qv);
+                let v = pv(self, T::app("seq.nth", vec![xs.clone(), k.clone()]))?;
+                Ok(if b == "all" { T::Quant(true, vec![qv], Box::new(T::imp(in_range(&k), v))) } else { T::Quant(false, vec![qv], Box::new(T::and(vec![in_range(&k), v]))) })
+            }
+            "map" => {
+                let qv = self.bound();
+                let k = T::var(&qv);
+                let v = pv(self, T::app("seq.nth", vec![xs.clone(), k.clone()]))?;
+                let ys = self.temp(&self.ty(e), e.span)?;
+                let y = T::var(&ys);
+                self.emit(S::Havoc(ys.clone()));
+                self.emit(S::Assume(T::eq(T::app("seq.len", vec![y.clone()]), len.clone())));
+                self.emit(S::Assume(T::Quant(true, vec![qv], Box::new(T::imp(in_range(&k), T::eq(T::app("seq.nth", vec![y.clone(), k.clone()]), v))))));
+                Ok(y)
+            }
+            "filter" => {
+                let ys = self.temp(&self.ty(e), e.span)?;
+                let y = T::var(&ys);
+                self.emit(S::Havoc(ys.clone()));
+                let ylen = T::app("seq.len", vec![y.clone()]);
+                self.emit(S::Assume(T::le(ylen.clone(), len.clone())));
+                let (qj, qk) = (self.bound(), self.bound());
+                let (j, k) = (T::var(&qj), T::var(&qk));
+                let yj = T::app("seq.nth", vec![y.clone(), j.clone()]);
+                let pj = pv(self, yj.clone())?;
+                let jr = T::and(vec![T::le(T::int(0), j.clone()), T::lt(j, ylen)]);
+                let from = T::Quant(false, vec![qk], Box::new(T::and(vec![in_range(&k), T::eq(yj, T::app("seq.nth", vec![xs.clone(), k.clone()]))])));
+                self.emit(S::Assume(T::Quant(true, vec![qj], Box::new(T::imp(jr, T::and(vec![pj, from]))))));
+                Ok(y)
+            }
+            _ => {
+                let ty = self.ty(e);
+                let r = self.temp(&ty, e.span)?;
+                self.emit(S::Havoc(r.clone()));
+                let f = self.facts(&ty, &T::var(&r), e.span)?;
+                self.emit(S::Assume(f));
+                if let Some(i) = init {
+                    self.emit(S::Assume(T::imp(T::eq(len.clone(), T::int(0)), T::eq(T::var(&r), i))));
+                }
+                Ok(T::var(r))
+            }
+        }
+    }
+
+    /// `e?` on an Option or Result: returns early (through the function's postconditions) on
+    /// `None`/`Err`.
+    fn try_op(&mut self, inner: &Expr, e: &Expr) -> R<T> {
+        let it = self.ty(inner);
+        let v0 = self.expr(inner)?;
+        let t = self.temp(&it, inner.span)?;
+        self.emit(S::Assign(t.clone(), v0));
+        let v = T::var(&t);
+        let ret = self.cur.map(|c| self.p.root(&c.ret)).unwrap_or(Ty::Error);
+        let rs = self.sort(&ret, e.span)?;
+        match (self.p.root(&it), &ret) {
+            (Ty::Option(_), Ty::Option(_)) => {
+                self.emit(S::If(self.is_ctor("None", v.clone(), &it), vec![S::Return(T::Atom(format!("(as None {rs})")), e.span)], vec![]));
+                Ok(T::app("Some.value", vec![v]))
+            }
+            (Ty::Result(_, a), Ty::Result(_, b)) if self.p.sort(&a).ok() == self.p.sort(b).ok() => {
+                let err = T::app(format!("(as Err {rs})"), vec![T::app("Err.error", vec![v.clone()])]);
+                self.emit(S::If(self.is_ctor("Err", v.clone(), &it), vec![S::Return(err, e.span)], vec![]));
+                Ok(T::app("Ok.value", vec![v]))
+            }
+            _ => self.unsup(e.span, "`?` here (it needs the function's own Option, or Result with the same error type) is"),
+        }
+    }
+
+    /// `for x in xs` / `for i in a..<b` / `for i in a..=b`, lowered to a loop over a hidden
+    /// counter with an automatic measure. `assert`s at the start of the body are the loop's
+    /// invariants; in a range loop the loop variable stands for the counter there.
+    fn for_loop(&mut self, pat: &Pattern, iter: &Expr, body: &Expr, e: &Expr) -> R<T> {
+        let name = match &pat.kind {
+            PatKind::Bind(n) => Some(n.clone()),
+            PatKind::Wild => None,
+            _ => return self.unsup(pat.span, "destructuring in a `for` pattern is"),
+        };
+        let lead: Vec<&Expr> = match &body.kind {
+            ExprKind::Block(stmts) => stmts
+                .iter()
+                .map_while(|s| match &s.kind {
+                    StmtKind::Assert(x) => Some(x),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.n += 1;
+        let c = format!("for!{}", self.n);
+        self.sorts.insert(c.clone(), "Int".into());
+        self.tys.insert(c.clone(), Ty::Error);
+        let cv = T::var(&c);
+        let (start, end, elem, seq) = match &iter.kind {
+            ExprKind::Range { lo, hi, inclusive } => {
+                let l = self.expr(lo)?;
+                let h = self.expr(hi)?;
+                let lt = self.temp(&Ty::Int, iter.span)?;
+                self.emit(S::Assign(lt.clone(), l));
+                let ht = self.temp(&Ty::Int, iter.span)?;
+                self.emit(S::Assign(ht.clone(), h));
+                let end = if *inclusive { T::app("+", vec![T::var(&ht), T::int(1)]) } else { T::var(&ht) };
+                (T::var(lt), end, Ty::Int, None)
+            }
+            _ => {
+                let it = self.ty(iter);
+                let Some(el) = list_elem(&self.p.root(&it)) else { return self.unsup(iter.span, format!("iterating over `{it}` is")) };
+                let x0 = self.expr(iter)?;
+                let xt = self.temp(&it, iter.span)?;
+                self.emit(S::Assign(xt.clone(), x0));
+                let xs = T::var(&xt);
+                (T::int(0), T::app("seq.len", vec![xs.clone()]), el, Some(xs))
+            }
+        };
+        self.emit(S::Assign(c.clone(), start.clone()));
+        let user = match &name {
+            Some(n) => {
+                let ir = self.fresh_ir(n, &elem, pat.span)?;
+                self.display.insert(ir.clone(), n.clone());
+                Some(ir)
+            }
+            None => None,
+        };
+        let bounds = T::or(T::eq(cv.clone(), start.clone()), T::and(vec![T::le(start, cv.clone()), T::le(cv.clone(), end.clone())]));
+        let mut invs = vec![(iter.span, format!("{} (loop index bounds)", self.snip(iter.span)), bounds)];
+        for x in &lead {
+            self.push();
+            if let (Some(n), None) = (&name, &seq) {
+                self.bind(n, cv.clone());
+            }
+            let t = self.pure(x);
+            self.pop();
+            invs.push((x.span, self.snip(x.span), t?));
+        }
+        let cond = T::lt(cv.clone(), end.clone());
+        let dec = Some((iter.span, format!("{} (remaining iterations)", self.snip(iter.span)), T::app("-", vec![end, cv.clone()])));
+        self.loops += 1;
+        let bs = self.block(|s| {
+            s.push();
+            let r = {
+                if let (Some(ir), Some(n)) = (&user, &name) {
+                    let v = match &seq {
+                        Some(xs) => T::app("seq.nth", vec![xs.clone(), cv.clone()]),
+                        None => cv.clone(),
+                    };
+                    s.emit(S::Assign(ir.clone(), v));
+                    s.bind(n, T::var(ir));
+                }
+                s.emit(S::Assign(c.clone(), T::app("+", vec![cv.clone(), T::int(1)])));
+                s.expr(body)
+            };
+            s.pop();
+            r
+        });
+        self.loops -= 1;
+        let (bs, _) = bs?;
+        let mut names = Vec::new();
+        collect_targets(&bs, &mut names);
+        let mut modified = Vec::new();
+        for n in names {
+            let t = self.tys.get(&n).cloned().unwrap_or(Ty::Error);
+            let f = self.facts(&t, &T::var(&n), e.span)?;
+            modified.push((n, f));
+        }
+        self.emit(S::While(Box::new(Loop { pre: Vec::new(), cond, invs, dec, body: bs, modified })));
+        Ok(T::unit())
+    }
+
+
     // ----- functions -----
     pub fn lower_fn(&mut self, fi: &'p FnInfo<'a>) -> R<FnIr> {
         self.cur = Some(fi);
         let d = fi.decl;
         self.math = d.kind != FnKind::Normal;
-        if !d.generics.is_empty() {
-            return self.unsup(d.name_span, "generic functions are");
-        }
         let mut params = Vec::new();
         let mut inout = Vec::new();
         for (name, t, io) in &fi.params {

@@ -1,0 +1,5 @@
+// expect-fail: M0903
+// expect-counterexample: s = ""
+module slicing @proved
+
+fn tail(s: String) -> String = s.slice(1, s.len())

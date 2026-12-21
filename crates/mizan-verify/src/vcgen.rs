@@ -7,7 +7,7 @@
 //! point implies the asserted goal. This computes the same verification conditions as weakest
 //! preconditions on the passified program (Flanagan and Saxe), with one solver query per
 //! obligation so that every failure is reported at its own source location.
-use crate::lower::{FnIr, Kind, Ob, S};
+use crate::lower::{FnIr, Kind, Loop, Ob, S};
 use crate::smt::T;
 use mizan_syntax::Span;
 use std::collections::HashMap;
@@ -30,8 +30,16 @@ struct St {
     dead: bool,
 }
 
+/// A loop being executed: its states at `break`s, which join the loop's exit.
+struct Frame<'f> {
+    l: &'f Loop,
+    measure: Option<String>,
+    breaks: Vec<St>,
+}
+
 pub struct Gen<'f> {
     f: &'f FnIr,
+    stack: Vec<Frame<'f>>,
     pub decls: Vec<(String, String)>,
     ver: HashMap<String, u32>,
     pub queries: Vec<Query>,
@@ -48,7 +56,7 @@ fn conj(v: &[String]) -> String {
 
 impl<'f> Gen<'f> {
     pub fn new(f: &'f FnIr) -> Self {
-        Gen { f, decls: Vec::new(), ver: HashMap::new(), queries: Vec::new(), entry: Vec::new() }
+        Gen { f, stack: Vec::new(), decls: Vec::new(), ver: HashMap::new(), queries: Vec::new(), entry: Vec::new() }
     }
 
     fn fresh(&mut self, v: &str) -> String {
@@ -126,7 +134,7 @@ impl<'f> Gen<'f> {
         self.exec(&f.body, &mut st);
     }
 
-    fn exec(&mut self, stmts: &[S], st: &mut St) {
+    fn exec(&mut self, stmts: &'f [S], st: &mut St) {
         for s in stmts {
             if st.dead {
                 return;
@@ -214,21 +222,22 @@ impl<'f> Gen<'f> {
                         self.assign(&mut body, "m!loop", r);
                         measure = Some(body.env["m!loop"].clone());
                     }
+                    let lp: &'f Loop = l;
+                    self.stack.push(Frame { l: lp, measure: measure.clone(), breaks: Vec::new() });
                     self.exec(&l.body, &mut body);
                     if !body.dead {
-                        for (sp, txt, inv) in &l.invs {
-                            let g = Self::render(&body, inv);
-                            let ob = Ob { kind: Kind::LoopPreserve, span: *sp, msg: format!("loop invariant `{txt}` may not be preserved by an iteration") };
-                            self.query(&body, ob, g, None);
-                        }
-                        if let (Some((sp, txt, d)), Some(m)) = (&l.dec, measure) {
-                            let r = Self::render(&body, d);
-                            let ob = Ob { kind: Kind::MeasureDecrease, span: *sp, msg: format!("loop measure `{txt}` may not decrease in an iteration") };
-                            self.query(&body, ob, format!("(< {r} {m})"), None);
-                        }
+                        self.iter_end(lp, &body, &measure);
                     }
-                    head.pc.push(format!("(not {c})"));
-                    *st = head;
+                    let breaks = self.stack.pop().map(|f| f.breaks).unwrap_or_default();
+                    let mut exit = head.clone();
+                    exit.pc.push(format!("(not {c})"));
+                    if breaks.is_empty() {
+                        *st = exit;
+                    } else {
+                        let mut all = vec![exit];
+                        all.extend(breaks);
+                        *st = self.join(&head, all);
+                    }
                 }
                 S::Return(t, sp) => {
                     let r = Self::render(st, t);
@@ -239,7 +248,67 @@ impl<'f> Gen<'f> {
                     }
                     st.dead = true;
                 }
+                S::Break => {
+                    if let Some(fr) = self.stack.last_mut() {
+                        fr.breaks.push(st.clone());
+                    }
+                    st.dead = true;
+                }
+                S::Continue => {
+                    if let Some((l, m)) = self.stack.last().map(|f| (f.l, f.measure.clone())) {
+                        self.iter_end(l, st, &m);
+                    }
+                    st.dead = true;
+                }
+                S::Scoped(b) => {
+                    let mut inner = st.clone();
+                    self.exec(b, &mut inner);
+                }
             }
         }
+    }
+
+    /// The obligations at the end of an iteration (also at `continue`): every invariant is
+    /// preserved and the measure decreased.
+    fn iter_end(&mut self, l: &Loop, body: &St, measure: &Option<String>) {
+        for (sp, txt, inv) in &l.invs {
+            let g = Self::render(body, inv);
+            let ob = Ob { kind: Kind::LoopPreserve, span: *sp, msg: format!("loop invariant `{txt}` may not be preserved by an iteration") };
+            self.query(body, ob, g, None);
+        }
+        if let (Some((sp, txt, d)), Some(m)) = (&l.dec, measure) {
+            let r = Self::render(body, d);
+            let ob = Ob { kind: Kind::MeasureDecrease, span: *sp, msg: format!("loop measure `{txt}` may not decrease in an iteration") };
+            self.query(body, ob, format!("(< {r} {m})"), None);
+        }
+    }
+
+    /// Join states that all extend `base` (a loop's exit and its `break`s).
+    fn join(&mut self, base: &St, states: Vec<St>) -> St {
+        let live: Vec<St> = states.into_iter().filter(|s| !s.dead).collect();
+        if live.len() <= 1 {
+            return live.into_iter().next().unwrap_or_else(|| St { dead: true, ..base.clone() });
+        }
+        let n = base.pc.len();
+        let conds: Vec<String> = live.iter().map(|s| conj(&s.pc[n..])).collect();
+        let mut out = base.clone();
+        out.pc.push(format!("(or {})", conds.join(" ")));
+        let mut keys: Vec<String> = live.iter().flat_map(|s| s.env.keys().cloned()).collect();
+        keys.sort();
+        keys.dedup();
+        for k in keys {
+            let vals: Vec<Option<&String>> = live.iter().map(|s| s.env.get(&k)).collect();
+            let Some(first) = vals.iter().flatten().next().map(|s| s.to_string()) else { continue };
+            if vals.iter().any(|v| v.is_none()) || vals.iter().all(|v| *v == Some(&first)) {
+                out.env.insert(k, first);
+                continue;
+            }
+            let mut acc = vals[vals.len() - 1].unwrap().clone();
+            for (c, v) in conds.iter().zip(&vals).rev().skip(1) {
+                acc = format!("(ite {c} {} {acc})", (*v).unwrap());
+            }
+            self.assign(&mut out, &k, acc);
+        }
+        out
     }
 }

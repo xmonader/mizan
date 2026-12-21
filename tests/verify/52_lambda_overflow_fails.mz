@@ -1,0 +1,5 @@
+// expect-fail: M0901
+// expect-stderr: may overflow Int
+module sq @proved
+
+fn squares(xs: List[Int]) -> List[Int] = xs.map(fn(x) => x * x)

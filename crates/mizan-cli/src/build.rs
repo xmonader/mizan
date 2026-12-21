@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--cc compiler]";
 
 pub fn build(args: &[String]) -> u8 {
+    let trust = args.iter().any(|a| a == "--trust-proofs");
+    let kept: Vec<String> = args.iter().filter(|a| *a != "--trust-proofs").cloned().collect();
+    let args = &kept[..];
     let (mut input, mut out, mut emit_c, mut release) = (None, None, false, false);
     let mut cc = std::env::var("CC").ok().filter(|s| !s.is_empty());
     let mut i = 0;
@@ -62,7 +65,12 @@ pub fn build(args: &[String]) -> u8 {
         eprintln!("error[M0801]: {what} has no `main` function");
         return 1;
     }
-    let mods = mizan_check::erase_ghost(&mods);
+    let mut erased = mizan_check::erase_ghost(&mods);
+    if trust {
+        let n = crate::trust_proofs(&mods, &info, &sm, &mut erased);
+        eprintln!("note: --trust-proofs: run-time `ensures` checks dropped for {n} proved function(s)");
+    }
+    let mods = erased;
     let c = match mizan_codegen_c::compile(&mods, &info, &sm) {
         Ok(c) => c,
         Err(d) => {

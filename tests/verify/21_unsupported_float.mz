@@ -1,0 +1,5 @@
+// expect-fail: M0910
+// expect-stderr: Float64 values are not supported
+module halves @proved
+
+fn half(x: Float64) -> Float64 = x / 2.0
