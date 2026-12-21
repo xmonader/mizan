@@ -1,0 +1,11 @@
+// expect-error: M0470
+// Nor a channel end: values that cross threads must be plain data.
+fn main() -> Unit {
+  let (tx, rx) = channel[Int](capacity: 4)
+  let r = scope(deadline: none) { s =>
+    s.par_map([1, 2, 3], fn(x) {
+      tx.send(x)
+      x
+    })
+  }
+}

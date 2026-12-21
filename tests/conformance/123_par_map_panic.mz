@@ -1,0 +1,10 @@
+// expect-panic: division by zero
+// A panic in one worker fails the scope; it is the panic of the lowest failing element.
+fn inv(x: Int) -> Int = 100 / x
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let r = scope(deadline: 5.seconds) { s =>
+    s.par_map([5, 4, 3, 2, 1, 0, -1, 0], inv)
+  }
+  sys.out.print_line("${r}")
+}

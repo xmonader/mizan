@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"));
+pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 const BUILTINS: &[&str] = &[
@@ -34,6 +34,8 @@ const BUILTINS: &[&str] = &[
     "shift_right", "wrapping_add", "wrapping_sub", "wrapping_mul", "to_millis", "dur_plus", "dur_minus", "binary_search",
     "dedup", "zip", "enumerate", "flat_map", "list_find", "position", "count", "chunks", "windows", "list_slice",
     "list_sum", "list_sum_float", "list_min", "list_max", "index_of",
+    // concurrency (conc.c)
+    "spawn", "map_result", "start", "send", "try_send", "close", "recv", "par_map",
 ];
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
 const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes"];
@@ -121,6 +123,8 @@ struct Fx {
     loops: Vec<Option<String>>,
     tyenv: Vec<(String, Ty)>,
     in_old: bool,
+    /// Where `return` and `?` go inside a `scope` body: (result variable, label).
+    ret: Option<(String, String)>,
 }
 
 struct Gen<'a> {
@@ -138,6 +142,8 @@ struct Gen<'a> {
     sites_c: String,
     kstrs: HashMap<String, usize>,
     kstrs_v: Vec<String>,
+    actors: HashMap<&'a str, &'a ActorDecl>,
+    actor_ids: HashMap<String, usize>,
     descs: HashMap<String, String>,
     descs_c: String,
     globals: String,
@@ -261,6 +267,8 @@ impl<'a> Gen<'a> {
             sites_c: String::new(),
             kstrs: HashMap::new(),
             kstrs_v: Vec::new(),
+            actors: HashMap::new(),
+            actor_ids: HashMap::new(),
             descs: HashMap::new(),
             descs_c: String::new(),
             globals: String::new(),
@@ -307,6 +315,9 @@ impl<'a> Gen<'a> {
                             e.insert(&f.name, f);
                         }
                     }
+                    ItemKind::Actor(a) => {
+                        g.actors.insert(&a.name, a);
+                    }
                     _ => {}
                 }
             }
@@ -332,6 +343,12 @@ impl<'a> Gen<'a> {
         }
         if let Some(d) = g.descs.get("R:IoError") {
             g.init += &format!("    mz_ioerror_desc = &{d};\n");
+        }
+        if let Some(d) = g.descs.get("R:Full") {
+            g.init += &format!("    mz_full_desc = &{d};\n");
+        }
+        if let Some(d) = g.descs.get("V:AskError.Failed") {
+            g.init += &format!("    mz_askfail_desc = &{d};\n");
         }
         g
     }
@@ -972,8 +989,9 @@ impl<'a> Gen<'a> {
                 let v = self.own(v);
                 let t = self.tmp();
                 let site = self.site(e.span);
+                let r = self.ret_to(&v.c);
                 self.emit(&format!(
-                    "if (mz_try_good({0}, {site})) {{ {t} = mz_dup(AGG({0})->f[0]); mz_drop({0}); }} else {{ ret = {0}; goto mz_done; }}",
+                    "if (mz_try_good({0}, {site})) {{ {t} = mz_dup(AGG({0})->f[0]); mz_drop({0}); }} else {{ {r} }}",
                     v.c
                 ));
                 self.result(e, t)
@@ -1109,7 +1127,8 @@ impl<'a> Gen<'a> {
                     }
                     None => "MZ_UNIT".into(),
                 };
-                self.emit(&format!("ret = {tx}; goto mz_done;"));
+                let r = self.ret_to(&tx);
+                self.emit(&r);
                 imm("MZ_UNIT")
             }
             ExprKind::Quant { forall, var, iter, body } => {
@@ -1126,10 +1145,221 @@ impl<'a> Gen<'a> {
                 });
                 imm(t)
             }
-            ExprKind::Scope { .. } => self.unsup("M1000", e.span, "`scope` blocks (structured concurrency)"),
-            ExprKind::Channel { .. } => self.unsup("M1001", e.span, "channels"),
-            ExprKind::Select { .. } => self.unsup("M1002", e.span, "`select`"),
+            ExprKind::Scope { deadline, param, body } => self.scope_expr(e, deadline.as_deref(), &param.0, body),
+            ExprKind::Channel { capacity, .. } => self.channel_expr(e, capacity),
+            ExprKind::Select { arms } => self.select_expr(e, arms),
         }
+    }
+
+    // ===== concurrency =====
+    fn ret_to(&self, v: &str) -> String {
+        match &self.fx.ret {
+            Some((var, lbl)) => format!("{var} = {v}; goto {lbl};"),
+            None => format!("ret = {v}; goto mz_done;"),
+        }
+    }
+
+    /// `scope(deadline: d) { s => body }`. The body runs inline under a panic catcher, so a failing
+    /// body still cancels and waits for its tasks before its panic goes on, as in the interpreter;
+    /// `return` and `?` in the body give the scope's value.
+    fn scope_expr(&mut self, e: &'a Expr, deadline: Option<&'a Expr>, param: &str, body: &'a Expr) -> CV {
+        let site = self.site(e.span);
+        let dl = match deadline {
+            Some(Expr { kind: ExprKind::Ident(n), .. }) if n == "none" && self.lookup(n).is_none() => "-1".to_string(),
+            Some(x) => {
+                let v = self.expr(x);
+                let t = self.tmp();
+                self.emit(&format!("{t} = mz_int(mz_ms({}));", v.c));
+                self.rel(&v);
+                format!("{t}.u.i")
+            }
+            None => "-1".to_string(),
+        };
+        let k = self.next();
+        let t = self.tmp();
+        let lbl = self.label();
+        self.emit(&format!("{{ MzScope *volatile sc{k} = mz_scope_begin({dl});\nMzCatch cc{k};"));
+        let mark = self.fx.env.len();
+        let l = self.new_local(param);
+        self.emit(&format!("mz_drop({l}); sc{k}->h.rc++; {l} = mz_obj(T_SCOPE, sc{k});"));
+        self.emit(&format!("mz_catch_push(&cc{k});\nif (setjmp(cc{k}.jb) == 0) {{"));
+        let saved = self.fx.ret.replace((t.clone(), lbl.clone()));
+        let v = self.expr(body);
+        let tv = self.take(&v);
+        self.fx.ret = saved;
+        self.emit(&format!("{t} = {tv};\n{lbl}: ;\nmz_catch_pop(&cc{k});\n}} else {{\nmz_scope_end(sc{k}, MZ_UNIT, mz_caught, {site});\n}}"));
+        self.emit(&format!("mz_drop({l}); {l} = MZ_UNIT;\n{t} = mz_scope_end(sc{k}, {t}, NULL, {site});\n}}"));
+        self.fx.env.truncate(mark);
+        CV { c: t, k: K::Own }
+    }
+
+    fn channel_expr(&mut self, e: &'a Expr, capacity: &'a Expr) -> CV {
+        let v = self.expr(capacity);
+        let site = self.site(e.span);
+        let csite = self.site(capacity.span);
+        let t = self.tmp();
+        self.emit(&format!("{t} = mz_channel({}, {csite}, {site});", v.c));
+        self.rel(&v);
+        CV { c: t, k: K::Own }
+    }
+
+    fn select_expr(&mut self, e: &'a Expr, arms: &'a [SelectArm]) -> CV {
+        let k = self.next();
+        let n = arms.len();
+        let site = self.site(e.span);
+        self.emit(&format!("{{ V chs{k}[{}]; V selv{k} = MZ_UNIT; int64_t aft{k} = -1; int idx{k};", n.max(1)));
+        let (mut closed, mut after) = (-1i64, -1i64);
+        for (i, a) in arms.iter().enumerate() {
+            match &a.kind {
+                SelectKind::Recv { chan, .. } => {
+                    let v = self.expr(chan);
+                    self.emit(&format!("chs{k}[{i}] = mz_dup({});", v.c));
+                    self.rel(&v);
+                }
+                SelectKind::After(d) => {
+                    let v = self.expr(d);
+                    self.emit(&format!("chs{k}[{i}] = MZ_UNIT; aft{k} = mz_ms({});", v.c));
+                    self.rel(&v);
+                    after = i as i64;
+                }
+                SelectKind::Closed => {
+                    self.emit(&format!("chs{k}[{i}] = MZ_UNIT;"));
+                    closed = i as i64;
+                }
+            }
+        }
+        self.emit(&format!(
+            "idx{k} = mz_select(chs{k}, {n}, mz_turn({k}), aft{k}, {closed}, {after}, &selv{k}, {site});\nfor (int ci = 0; ci < {n}; ci++) mz_drop(chs{k}[ci]);"
+        ));
+        let t = self.tmp();
+        let end = self.label();
+        for (i, a) in arms.iter().enumerate() {
+            self.emit(&format!("if (idx{k} == {i}) {{"));
+            let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+            if let SelectKind::Recv { pat, .. } = &a.kind {
+                self.bind_pat(pat, &format!("selv{k}"));
+            }
+            let v = self.expr(&a.body);
+            let tv = self.take(&v);
+            self.emit(&format!("{t} = {tv};"));
+            self.cleanup(mark, smark);
+            self.emit(&format!("goto {end};\n}}"));
+        }
+        self.emit(&format!("{end}: ;\nmz_drop(selv{k});\n}}"));
+        CV { c: t, k: K::Own }
+    }
+
+    /// `A()`: compiles actor `A` once (field initialisers, invariant check, one C function per
+    /// handler with the fields as places) and evaluates to its index in the runtime's table.
+    fn actor_new(&mut self, n: &str, span: Span) -> CV {
+        if let Some(k) = self.actor_ids.get(n) {
+            return imm(format!("mz_int({k})"));
+        }
+        let Some(a) = self.actors.get(n).copied() else { return self.unsup("M1003", span, "this actor") };
+        let k = self.actor_ids.len();
+        self.actor_ids.insert(n.to_string(), k);
+        let base = format!("act{}_{}", self.next(), ident(&a.name));
+        let saved = std::mem::take(&mut self.fx);
+        for (i, f) in a.fields.iter().enumerate() {
+            let v = self.expr(&f.init);
+            let t = self.take(&v);
+            self.emit(&format!("f[{i}] = {t};"));
+        }
+        self.emit("goto mz_done;\nmz_done: ;");
+        let drops = self.drops();
+        let _ = writeln!(self.protos, "static void {base}_init(V *f);");
+        let _ = write!(self.bodies, "static void {base}_init(V *f) {{\n    V ret = MZ_UNIT;\n    (void)ret;\n{}{}{drops}}}\n", self.fx.decls, self.fx.body);
+        self.fx = Fx::default();
+        let inv = if a.invariants.is_empty() {
+            "NULL".to_string()
+        } else {
+            for (i, f) in a.fields.iter().enumerate() {
+                self.fx.env.push((f.name.clone(), format!("f[{i}]")));
+            }
+            let msg = format!("invariant of actor `{}` violated:", a.name);
+            for inv in &a.invariants {
+                let c = self.expr(inv);
+                self.emit(&format!("if (!mz_truth({})) {{", c.c));
+                self.contract(&msg, inv, "site", None);
+                self.emit("}");
+                self.rel(&c);
+            }
+            let drops = self.drops();
+            let _ = writeln!(self.protos, "static void {base}_inv(V *f, const char *site);");
+            let _ = write!(self.bodies, "static void {base}_inv(V *f, const char *site) {{\n{}{}{drops}}}\n", self.fx.decls, self.fx.body);
+            self.fx = Fx::default();
+            format!("{base}_inv")
+        };
+        let mut hs = Vec::new();
+        for (j, hd) in a.handlers.iter().enumerate() {
+            for (i, f) in a.fields.iter().enumerate() {
+                self.fx.env.push((f.name.clone(), format!("f[{i}]")));
+            }
+            for (i, p) in hd.params.iter().enumerate() {
+                self.fx.env.push((p.name.clone(), format!("a[{i}]")));
+                self.fx.owned.push(format!("a[{i}]"));
+            }
+            self.emit("    mz_enter(site);");
+            let body = hd.body.as_ref().expect("handler body");
+            let v = self.expr(body);
+            let t = self.take(&v);
+            self.emit(&format!("ret = {t};\nmz_done: ;\nmz_depth--;"));
+            let drops = self.drops();
+            let name = format!("{base}_h{j}");
+            let _ = writeln!(self.protos, "static V {name}(V *f, V *a, const char *site);");
+            let _ = write!(
+                self.bodies,
+                "static V {name}(V *f, V *a, const char *site) {{\n    V ret = MZ_UNIT;\n    (void)f; (void)a;\n{}{}{drops}    return ret;\n}}\n",
+                self.fx.decls, self.fx.body
+            );
+            self.fx = Fx::default();
+            hs.push(name);
+        }
+        self.fx = saved;
+        let hn: Vec<String> = a.handlers.iter().map(|h| cstr(&h.name)).collect();
+        let (hs, hn) = if hs.is_empty() { ("NULL".to_string(), "NULL".to_string()) } else { (hs.join(", "), hn.join(", ")) };
+        let _ = writeln!(
+            self.bodies,
+            "static const MzHandler {base}_hs[] = {{{hs}}};\nstatic const char *const {base}_hn[] = {{{hn}}};\nstatic const MzActorDesc {base}_d = {{{}, {}, {base}_init, {inv}, {}, {base}_hs, {base}_hn}};",
+            cstr(&a.name),
+            a.fields.len(),
+            a.handlers.len()
+        );
+        self.init += &format!("    mz_actor_reg({k}, &{base}_d);\n");
+        imm(format!("mz_int({k})"))
+    }
+
+    /// `a.send(h(args))` / `a.ask(h(args))`.
+    fn actor_msg(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], h: &str, ask: bool) -> CV {
+        let Some(ExprKind::Call { args: margs, .. }) = args.first().map(|a| &a.value.kind) else {
+            return self.unsup("M1003", e.span, "this actor message");
+        };
+        let params: Vec<String> = self
+            .actors
+            .values()
+            .flat_map(|a| a.handlers.iter())
+            .find(|x| x.name == h)
+            .map(|x| x.params.iter().map(|p| p.name.clone()).collect())
+            .unwrap_or_default();
+        let rv = self.expr(recv);
+        let rv = self.pin(rv);
+        let xs: Vec<&'a Expr> = margs.iter().map(|a| &a.value).collect();
+        let vals = self.eval_list(&xs);
+        let mut slots = vec!["MZ_UNIT".to_string(); params.len().max(margs.len())];
+        for (i, (a, v)) in margs.iter().zip(vals.iter()).enumerate() {
+            let pi = match &a.name {
+                Some((n, _)) => params.iter().position(|p| p == n).unwrap_or(i),
+                None => i,
+            };
+            slots[pi] = self.take(v);
+        }
+        let site = self.site(e.span);
+        let t = self.tmp();
+        let n = slots.len();
+        let av = if n == 0 { "MZ_UNIT".to_string() } else { slots.join(", ") };
+        self.emit(&format!("{{ V av[] = {{{av}}}; {t} = mz_actor_msg({}, {}, av, {n}, {site}, {}); }}", rv.c, cstr(h), ask as i32));
+        self.rel(&rv);
+        self.result(e, t)
     }
 
     fn opcode(op: BinOp) -> &'static str {
@@ -1523,7 +1753,7 @@ impl<'a> Gen<'a> {
             }
             Some(Res::Record(n)) => self.construct_record(e, n, args),
             Some(Res::Variant { enum_name, variant }) => self.construct_variant(e, enum_name, variant, args),
-            Some(Res::ActorNew(_)) => self.unsup("M1003", e.span, "actors"),
+            Some(Res::ActorNew(n)) => self.actor_new(n, e.span),
             Some(Res::Method { .. }) => self.method_like(e, callee, args, true),
             _ => {
                 let mut xs: Vec<&'a Expr> = vec![callee];
@@ -1736,7 +1966,9 @@ impl<'a> Gen<'a> {
                 self.rel(&l);
                 CV { c: t, k: K::Own }
             }
-            Res::Send(_) | Res::Ask(_) | Res::ActorNew(_) => self.unsup("M1003", e.span, "actors"),
+            Res::Send(h) => self.actor_msg(e, recv, args, h, false),
+            Res::Ask(h) => self.actor_msg(e, recv, args, h, true),
+            Res::ActorNew(n) => self.actor_new(n, e.span),
             _ => self.unsup("M1009", e.span, "this call"),
         }
     }
