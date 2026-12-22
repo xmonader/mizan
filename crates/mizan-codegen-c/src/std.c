@@ -191,26 +191,41 @@ BI(clamp) {
         if (!(lo <= hi)) mz_panicf(site, "clamp: the lower bound is above the upper bound");
         return mz_float(f < lo ? lo : f > hi ? hi : f);
     }
+    if (MZ_ISSIZED(r.t)) {
+        char x[24], y[24];
+        if (mz_cmp(a0, a1) > 0) mz_panicf(site, "clamp: the lower bound %s is above the upper bound %s", mz_sz_text(a0, x), mz_sz_text(a1, y));
+        return mz_cmp(r, a0) < 0 ? a0 : mz_cmp(r, a1) > 0 ? a1 : r;
+    }
     int64_t lo = mz_toi(a0), hi = mz_toi(a1), x = r.u.i;
     if (lo > hi) mz_panicf(site, "clamp: the lower bound %lld is above the upper bound %lld", (long long)lo, (long long)hi);
     return mz_int(x < lo ? lo : x > hi ? hi : x);
 }
 BI(powf) { UNUSED; return mz_float(pow(r.u.f, a0.u.f)); }
 BI(is_nan) { UNUSED; return mz_bool(isnan(r.u.f)); }
-BI(bit_and) { UNUSED; return mz_int(r.u.i & mz_toi(a0)); }
-BI(bit_or) { UNUSED; return mz_int(r.u.i | mz_toi(a0)); }
-BI(bit_xor) { UNUSED; return mz_int(r.u.i ^ mz_toi(a0)); }
+/* On a sized integer the result keeps the receiver's type, reduced to its width. */
+static V mz_bits(V r, uint64_t x) { return MZ_ISSIZED(r.t) ? mz_sized(r.t, mz_sz_wrap(r.t, x)) : mz_int((int64_t)x); }
+BI(bit_and) { UNUSED; return mz_bits(r, (uint64_t)r.u.i & (uint64_t)a0.u.i); }
+BI(bit_or) { UNUSED; return mz_bits(r, (uint64_t)r.u.i | (uint64_t)a0.u.i); }
+BI(bit_xor) { UNUSED; return mz_bits(r, (uint64_t)r.u.i ^ (uint64_t)a0.u.i); }
+BI(bit_not) { UNUSED; return mz_bits(r, ~(uint64_t)r.u.i); }
 static V mz_shift(V r, V a0, const char *site, int left) {
     int64_t k = mz_toi(a0);
+    if (MZ_ISSIZED(r.t)) {
+        int bits = mz_szbits[MZ_SZK(r.t)];
+        if (k < 0 || k >= bits) mz_panicf(site, "shift amount %lld is out of range 0..%d (%s)", (long long)k, bits - 1, mz_szname[MZ_SZK(r.t)]);
+        if (left) return mz_bits(r, (uint64_t)r.u.i << k);
+        /* arithmetic on the signed types (the value is sign-extended), logical on the unsigned ones */
+        return r.t <= T_I64 ? mz_sized(r.t, r.u.i < 0 ? ~(~r.u.i >> k) : r.u.i >> k) : mz_sized(r.t, (int64_t)((uint64_t)r.u.i >> k));
+    }
     if (k < 0 || k > 63) mz_panicf(site, "shift amount %lld is out of range 0..63", (long long)k);
     uint64_t x = (uint64_t)r.u.i;
     return mz_int((int64_t)(left ? x << k : x >> k));
 }
 BI(shift_left) { (void)a1; return mz_shift(r, a0, site, 1); }
 BI(shift_right) { (void)a1; return mz_shift(r, a0, site, 0); }
-BI(wrapping_add) { UNUSED; return mz_int((int64_t)((uint64_t)r.u.i + (uint64_t)mz_toi(a0))); }
-BI(wrapping_sub) { UNUSED; return mz_int((int64_t)((uint64_t)r.u.i - (uint64_t)mz_toi(a0))); }
-BI(wrapping_mul) { UNUSED; return mz_int((int64_t)((uint64_t)r.u.i * (uint64_t)mz_toi(a0))); }
+BI(wrapping_add) { UNUSED; return mz_bits(r, (uint64_t)r.u.i + (uint64_t)a0.u.i); }
+BI(wrapping_sub) { UNUSED; return mz_bits(r, (uint64_t)r.u.i - (uint64_t)a0.u.i); }
+BI(wrapping_mul) { UNUSED; return mz_bits(r, (uint64_t)r.u.i * (uint64_t)a0.u.i); }
 BI(to_millis) { UNUSED; return mz_int(r.u.i); }
 BI(dur_plus) { UNUSED; int64_t v; if (__builtin_add_overflow(r.u.i, a0.u.i, &v)) mz_panicf(site, "duration overflow"); return mz_dur(v); }
 BI(dur_minus) { UNUSED; int64_t v; if (__builtin_sub_overflow(r.u.i, a0.u.i, &v)) mz_panicf(site, "duration overflow"); return mz_dur(v); }

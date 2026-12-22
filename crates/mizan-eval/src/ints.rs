@@ -39,6 +39,7 @@ impl<'a> Interp<'a> {
             Sub | SubWrap | SubSat => x - y,
             Mul | MulWrap | MulSat => x * y,
             Div | Rem if y == 0 => return self.panic(span, format!("division by zero: {x} {sym} 0")),
+            Div | Rem if x == k.min() && y == -1 => return self.panic(span, format!("integer overflow: {x} {sym} {y} ({})", k.name())),
             Div => x / y,
             Rem => x % y,
             _ => return self.panic(span, "internal error: bad operands"),
