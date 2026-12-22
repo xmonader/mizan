@@ -238,6 +238,8 @@ struct Gen<'a> {
     sm: &'a SourceMap,
     fns: HashMap<&'a str, &'a FnDecl>,
     impls: HashMap<(String, String), HashMap<&'a str, &'a FnDecl>>,
+    /// The impl each impl method belongs to (keyed by the method's address), for generic impls.
+    impl_of: HashMap<usize, &'a ImplDecl>,
     records: HashMap<&'a str, &'a RecordDecl>,
     aliases: HashMap<&'a str, &'a AliasDecl>,
     variants: HashMap<(String, String), Vec<String>>,
@@ -304,6 +306,10 @@ fn type_key(t: &Ty) -> Option<String> {
         Ty::Str => "String".into(),
         Ty::Unit => "Unit".into(),
         Ty::Duration => "Duration".into(),
+        Ty::List(_) => "List".into(),
+        Ty::Map(..) => "Map".into(),
+        Ty::Option(_) => "Option".into(),
+        Ty::Result(..) => "Result".into(),
         Ty::Named(n, _) => n.clone(),
         _ => return None,
     })
@@ -363,6 +369,7 @@ impl<'a> Gen<'a> {
             sm,
             fns: HashMap::new(),
             impls: HashMap::new(),
+            impl_of: HashMap::new(),
             records: HashMap::new(),
             aliases: HashMap::new(),
             variants: HashMap::new(),
@@ -415,10 +422,13 @@ impl<'a> Gen<'a> {
                     }
                     ItemKind::Impl(im) => {
                         let TypeKind::Named(key, _) = &im.target.kind else { continue };
-                        let tn = im.trait_name.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+                        let tn = mizan_check::impl_trait_key(im);
                         let e = g.impls.entry((tn, key.clone())).or_default();
                         for f in &im.methods {
                             e.insert(&f.name, f);
+                        }
+                        for f in &im.methods {
+                            g.impl_of.insert(f as *const FnDecl as usize, im);
                         }
                     }
                     ItemKind::Actor(a) => {
@@ -734,6 +744,10 @@ impl<'a> Gen<'a> {
         let mut env = Vec::new();
         if let Some(t) = self_ty {
             env.push(("Self".to_string(), t.clone()));
+            if let Some(im) = self.impl_of.get(&(d as *const FnDecl as usize)).filter(|im| !im.generics.is_empty()) {
+                let gn: Vec<String> = im.generics.iter().map(|g| g.name.clone()).collect();
+                mizan_check::bind_type_expr(&im.target, t, &gn, &mut env);
+            }
         }
         for (g, t) in d.generics.iter().zip(targs) {
             env.push((g.name.clone(), t.clone()));
@@ -1183,14 +1197,32 @@ impl<'a> Gen<'a> {
                 self.rel(&vals[1]);
                 v
             }
+            ExprKind::TypeArgs { callee, .. } => self.expr(callee),
             ExprKind::Try(inner) => {
+                // `impl From[E1] for E2`: the checker resolved a conversion for the error.
+                let conv = match self.info.ann.res.get(&e.id) {
+                    Some(Res::Method { self_ty, trait_name, name, targs }) => {
+                        let st = self.ty_now(self_ty);
+                        let Some(d) = self.find_impl(&st, trait_name, name) else {
+                            return self.unsup("M1009", e.span, &format!("the conversion `{name}` for `{st}`"));
+                        };
+                        let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
+                        let tyenv = self.generic_env(d, &targs, Some(&st));
+                        Some(self.inst(d, tyenv))
+                    }
+                    _ => None,
+                };
                 let v = self.expr(inner);
                 let v = self.own(v);
                 let t = self.tmp();
                 let site = self.site(e.span);
                 let r = self.ret_to(&v.c);
+                let fix = match conv {
+                    Some(c) => format!("{{ V ex = mz_dup(AGG({0})->f[0]); mz_drop({0}); {0} = mz_err({c}(ex, {site})); }} ", v.c),
+                    None => String::new(),
+                };
                 self.emit(&format!(
-                    "if (mz_try_good({0}, {site})) {{ {t} = mz_dup(AGG({0})->f[0]); mz_drop({0}); }} else {{ {r} }}",
+                    "if (mz_try_good({0}, {site})) {{ {t} = mz_dup(AGG({0})->f[0]); mz_drop({0}); }} else {{ {fix}{r} }}",
                     v.c
                 ));
                 self.result(e, t)

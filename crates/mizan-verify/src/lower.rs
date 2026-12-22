@@ -1051,7 +1051,9 @@ impl<'p, 'a> Lw<'p, 'a> {
             }
             ExprKind::Quant { .. } => self.pure(e),
             ExprKind::Range { .. } => self.unsup(e.span, "ranges outside `forall`/`exists` are"),
+            ExprKind::Try(_) if matches!(self.p.info.ann.res.get(&e.id), Some(mizan_check::Res::Method { .. })) => self.unsup(e.span, "`?` with a `From` error conversion"),
             ExprKind::Try(inner) => self.try_op(inner, e),
+            ExprKind::TypeArgs { .. } => self.unsup(e.span, "explicit type arguments outside a call"),
             ExprKind::Lambda { .. } => self.unsup_hint(e.span, "closures outside the argument of `map`, `filter`, `fold`, `any` or `all` on a list are", "pass the lambda directly to one of those methods"),
             ExprKind::For { pat, iter, body } => self.for_loop(pat, iter, body, e),
             ExprKind::Loop(_) => self.unsup_hint(e.span, "`loop` is", "use `while true` with `invariant`, `decreases` and `break`"),

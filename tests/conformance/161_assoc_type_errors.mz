@@ -1,0 +1,34 @@
+// Associated types: a missing binding, an unknown one, and a bound that the impl does not meet.
+// expect-error: M0708
+// expect-error: M0708
+// expect-error: M0710
+trait Source {
+  type Item
+
+  fn items(self) -> List[Self.Item]
+}
+
+record A {
+  n: Int
+}
+
+record B {
+  s: String
+}
+
+impl Source for A {
+  fn items(self) -> List[Int] = [self.n]
+}
+
+impl Source for B {
+  type Item = String
+  type Key = Int
+
+  fn items(self) -> List[String] = [self.s]
+}
+
+fn total[T: Source[Item = Int]](s: T) -> Int = s.items().len()
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${total(B(s: "x"))}")
+}

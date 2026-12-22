@@ -133,6 +133,7 @@ enum M<'a> {
     Method(&'a FnDecl),
     Handler(&'a FnDecl),
     Law(&'a Law),
+    Text(String),
     AField(&'a ActorField),
     Arm(&'a Arm),
     Contract(&'static str, &'a Expr),
@@ -341,6 +342,7 @@ impl Fmt<'_> {
             }
             M::Method(f) => self.fn_decl(f, if f.is_pub { "pub fn " } else { "fn " }),
             M::Handler(f) => self.fn_decl(f, "on "),
+            M::Text(t) => t.clone(),
             M::Law(l) => {
                 let ps = self.params(&l.params, col);
                 let b = self.block_of(&l.body, col + l.name.len() + width(&ps) + 5, true);
@@ -413,7 +415,15 @@ impl Fmt<'_> {
                 if g.bounds.is_empty() {
                     g.name.clone()
                 } else {
-                    format!("{}: {}", g.name, g.bounds.iter().map(|b| b.0.as_str()).collect::<Vec<_>>().join(" + "))
+                    let b: Vec<String> = g
+                        .bounds
+                        .iter()
+                        .map(|b| {
+                            let eqs: Vec<String> = g.assoc_eq.iter().filter(|q| q.0 == b.0).map(|q| format!("{} = {}", q.1, self.ty(&q.2))).collect();
+                            if eqs.is_empty() { b.0.clone() } else { format!("{}[{}]", b.0, eqs.join(", ")) }
+                        })
+                        .collect();
+                    format!("{}: {}", g.name, b.join(" + "))
                 }
             })
             .collect();
@@ -594,14 +604,23 @@ impl Fmt<'_> {
                 for l in &t.laws {
                     ms.push((l.span.start as usize, l.span.end as usize, M::Law(l), Blank::Preserve));
                 }
+                for (n, sp) in &t.assoc {
+                    ms.push((sp.start as usize, sp.end as usize, M::Text(format!("type {n}")), Blank::Preserve));
+                }
                 ms.sort_by_key(|m| m.0);
                 self.braced(format!("{p}trait {}", t.name), ms, t.span.end as usize)
             }
             ItemKind::Impl(im) => {
-                let ms = im.methods.iter().map(|f| (f.span.start as usize, f.span.end as usize, M::Method(f), Blank::Preserve)).collect();
+                let mut ms: Vec<(usize, usize, M, Blank)> = im.methods.iter().map(|f| (f.span.start as usize, f.span.end as usize, M::Method(f), Blank::Preserve)).collect();
+                for (n, t, sp) in &im.assoc {
+                    ms.push((sp.start as usize, sp.end as usize, M::Text(format!("type {n} = {}", self.ty(t))), Blank::Preserve));
+                }
+                ms.sort_by_key(|m| m.0);
+                let g = self.generics(&im.generics);
+                let targs = if im.trait_args.is_empty() { String::new() } else { format!("[{}]", im.trait_args.iter().map(|t| self.ty(t)).collect::<Vec<_>>().join(", ")) };
                 let head = match &im.trait_name {
-                    Some((t, _)) => format!("impl {t} for {}", self.ty(&im.target)),
-                    None => format!("impl {}", self.ty(&im.target)),
+                    Some((t, _)) => format!("impl{g} {t}{targs} for {}", self.ty(&im.target)),
+                    None => format!("impl{g} {}", self.ty(&im.target)),
                 };
                 self.braced(head, ms, im.span.end as usize)
             }
@@ -991,6 +1010,10 @@ impl Fmt<'_> {
             ExprKind::Try(x) => {
                 let r = self.expr(x, col, 10);
                 format!("{r}?")
+            }
+            ExprKind::TypeArgs { callee, targs } => {
+                let r = self.expr(callee, col, 10);
+                format!("{r}[{}]", targs.iter().map(|t| self.ty(t)).collect::<Vec<_>>().join(", "))
             }
             ExprKind::With { recv, updates } => {
                 let r = self.expr(recv, col, 10);

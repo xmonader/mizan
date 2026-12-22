@@ -1,0 +1,14 @@
+// Explicit type arguments: wrong count, on a non-generic function, and a type that does not fit.
+// expect-error: M0108
+// expect-error: M0108
+// expect-error: M0300
+fn id[T](x: T) -> T = x
+
+fn plain(x: Int) -> Int = x
+
+fn main(sys: System) -> Unit {
+  let a = id[Int, String](1)
+  let b = plain[Int](2)
+  let c = id[String](3)
+  sys.out.print_line("${a} ${b} ${c}")
+}

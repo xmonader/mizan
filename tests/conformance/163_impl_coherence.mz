@@ -1,0 +1,30 @@
+// Coherence: overlapping impls, an orphan impl, and a generic impl whose bound fails.
+// expect-error: M0706
+// expect-error: M0707
+// expect-error: M0701
+// expect-error: M0701
+trait Show {
+  fn show(self) -> String
+}
+
+impl[T: Show] Show for List[T] {
+  fn show(self) -> String = "list"
+}
+
+impl Show for List[Int] {
+  fn show(self) -> String = "ints"
+}
+
+impl List[Int] {
+  fn total(self) -> Int = 0
+}
+
+record Opaque {
+  n: Int
+}
+
+fn render[T: Show](x: T) -> String = x.show()
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(render([Opaque(n: 1)]))
+}

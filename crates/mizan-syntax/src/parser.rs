@@ -533,13 +533,29 @@ impl Parser {
         while !self.at(&Tok::RBracket) {
             let (name, span) = self.ident()?;
             let mut bounds = Vec::new();
+            let mut assoc_eq = Vec::new();
             if self.eat(&Tok::Colon) {
-                bounds.push(self.ident()?);
-                while self.eat(&Tok::Plus) {
-                    bounds.push(self.ident()?);
+                loop {
+                    let b = self.ident()?;
+                    if self.eat(&Tok::LBracket) {
+                        while !self.at(&Tok::RBracket) {
+                            let (an, _) = self.ident()?;
+                            self.expect(&Tok::Eq)?;
+                            let t = self.ty()?;
+                            assoc_eq.push((b.0.clone(), an, t));
+                            if !self.eat(&Tok::Comma) {
+                                break;
+                            }
+                        }
+                        self.expect(&Tok::RBracket)?;
+                    }
+                    bounds.push(b);
+                    if !self.eat(&Tok::Plus) {
+                        break;
+                    }
                 }
             }
-            gs.push(Generic { name, bounds, span });
+            gs.push(Generic { name, bounds, assoc_eq, span });
             if !self.eat(&Tok::Comma) {
                 break;
             }
@@ -757,12 +773,16 @@ impl Parser {
         self.expect(&Tok::LBrace)?;
         let mut methods = Vec::new();
         let mut laws = Vec::new();
+        let mut assoc = Vec::new();
         loop {
             self.skip_nl();
             if self.eat(&Tok::RBrace) {
                 break;
             }
-            if self.at(&Tok::Law) {
+            if self.at(&Tok::Type) {
+                self.bump();
+                assoc.push(self.ident()?);
+            } else if self.at(&Tok::Law) {
                 let ls = self.bump().span;
                 let (lname, _) = self.ident()?;
                 let params = self.params()?;
@@ -775,15 +795,20 @@ impl Parser {
                 return self.error(format!("expected `fn` or `law` in trait, found {found}"));
             }
         }
-        Ok(TraitDecl { name, methods, laws, span: start.to(self.prev_span()) })
+        Ok(TraitDecl { name, assoc, methods, laws, span: start.to(self.prev_span()) })
     }
 
     fn impl_decl(&mut self) -> P<ImplDecl> {
         let start = self.expect(&Tok::Impl)?;
+        let generics = self.generics()?;
         let first = self.ty()?;
+        let mut trait_args = Vec::new();
         let (trait_name, target) = if self.eat(&Tok::For) {
             let tn = match &first.kind {
-                TypeKind::Named(n, a) if a.is_empty() => (n.clone(), first.span),
+                TypeKind::Named(n, a) => {
+                    trait_args = a.clone();
+                    (n.clone(), first.span)
+                }
                 _ => return self.error("expected a trait name before `for`"),
             };
             (Some(tn), self.ty()?)
@@ -792,15 +817,24 @@ impl Parser {
         };
         self.expect(&Tok::LBrace)?;
         let mut methods = Vec::new();
+        let mut assoc = Vec::new();
         loop {
             self.skip_nl();
             if self.eat(&Tok::RBrace) {
                 break;
             }
+            if self.at(&Tok::Type) {
+                let ts = self.bump().span;
+                let (an, _) = self.ident()?;
+                self.expect(&Tok::Eq)?;
+                let t = self.ty()?;
+                assoc.push((an, t, ts.to(self.prev_span())));
+                continue;
+            }
             let is_pub = self.eat(&Tok::Pub);
             methods.push(self.fn_decl(is_pub, true)?);
         }
-        Ok(ImplDecl { trait_name, target, methods, span: start.to(self.prev_span()) })
+        Ok(ImplDecl { generics, trait_name, trait_args, assoc, target, methods, span: start.to(self.prev_span()) })
     }
 
     fn test_decl(&mut self) -> P<TestDecl> {
@@ -896,6 +930,16 @@ impl Parser {
             }
             Tok::Ident(name) => {
                 self.bump();
+                let mut name = name;
+                if *self.peek() == Tok::Dot {
+                    if let Tok::Ident(an) = self.peek_at(1).clone() {
+                        if an.starts_with(|c: char| c.is_ascii_uppercase()) {
+                            self.bump();
+                            self.bump();
+                            name = format!("{name}.{an}");
+                        }
+                    }
+                }
                 let mut args = Vec::new();
                 if self.eat(&Tok::LBracket) {
                     while !self.at(&Tok::RBracket) {
@@ -1272,6 +1316,38 @@ impl Parser {
         Ok(args)
     }
 
+    /// `f[Int, List[String]](...)`: explicit type arguments after a function name. Tried only when
+    /// the bracket holds CamelCase type names and is followed by `(`; otherwise it is an index.
+    fn try_type_args(&mut self, callee: &Expr) -> Option<Vec<TypeExpr>> {
+        if !matches!(&callee.kind, ExprKind::Ident(_)) {
+            return None;
+        }
+        match self.peek_at(1) {
+            Tok::Ident(n) if n.starts_with(|c: char| c.is_ascii_uppercase()) && n.chars().any(|c| c.is_ascii_lowercase()) => {}
+            Tok::LParen | Tok::Fn => {}
+            _ => return None,
+        }
+        let (pos, nd, nid) = (self.pos, self.diags.len(), self.next_id);
+        self.bump();
+        let mut ts = Vec::new();
+        let ok = loop {
+            match self.ty() {
+                Ok(t) => ts.push(t),
+                Err(()) => break false,
+            }
+            if !self.eat(&Tok::Comma) {
+                break self.eat(&Tok::RBracket) && *self.peek() == Tok::LParen;
+            }
+        };
+        if ok {
+            return Some(ts);
+        }
+        self.pos = pos;
+        self.diags.truncate(nd);
+        self.next_id = nid;
+        None
+    }
+
     fn postfix(&mut self) -> P<Expr> {
         let mut e = self.primary()?;
         loop {
@@ -1294,6 +1370,11 @@ impl Parser {
                     }
                 }
                 Tok::LBracket => {
+                    if let Some(targs) = self.try_type_args(&e) {
+                        let span = e.span.to(self.prev_span());
+                        e = self.mk(ExprKind::TypeArgs { callee: Box::new(e), targs }, span);
+                        continue;
+                    }
                     self.bump();
                     self.skip_nl();
                     let idx = self.expr()?;

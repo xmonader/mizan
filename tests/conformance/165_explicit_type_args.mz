@@ -1,0 +1,20 @@
+// Explicit type arguments on generic calls: `f[Int](x)`, also with nested types.
+// expect-output: 0
+// expect-output: [] 0
+// expect-output: 3
+fn empty_of[T]() -> List[T] = []
+
+fn first_or[T](xs: List[T], d: T) -> T = match xs.first() {
+  Some(x) => x
+  None => d
+}
+
+fn size[K, V](m: Map[K, V]) -> Int = m.len()
+
+fn main(sys: System) -> Unit {
+  let xs = empty_of[Int]()
+  sys.out.print_line("${first_or[Int](xs, d: 0)}")
+  let ys = empty_of[List[String]]()
+  sys.out.print_line("${ys} ${ys.len()}")
+  sys.out.print_line("${size[String, Int](Map.from([("a", 1), ("b", 2), ("c", 3)]))}")
+}

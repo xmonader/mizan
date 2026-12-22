@@ -147,7 +147,7 @@ impl Ren<'_> {
                 }
             }
             ExprKind::List(xs) | ExprKind::Tuple(xs) => xs.iter_mut().for_each(|x| self.expr(x)),
-            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Loop(x) => self.expr(x),
+            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Loop(x) | ExprKind::TypeArgs { callee: x, .. } => self.expr(x),
             ExprKind::Field { recv, name, .. } => {
                 // `Enum.Variant`: the variant is a top-level name too.
                 if let ExprKind::Ident(r) = &recv.kind {

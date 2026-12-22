@@ -105,6 +105,56 @@ pub struct CheckOutput {
     pub warnings: Vec<Diagnostic>,
 }
 
+/// Written form of a type expression, used in impl keys.
+pub fn type_expr_text(te: &mizan_syntax::ast::TypeExpr) -> String {
+    use mizan_syntax::ast::TypeKind;
+    let list = |ts: &[mizan_syntax::ast::TypeExpr]| ts.iter().map(type_expr_text).collect::<Vec<_>>().join(", ");
+    match &te.kind {
+        TypeKind::Named(n, a) if a.is_empty() => n.clone(),
+        TypeKind::Named(n, a) => format!("{n}[{}]", list(a)),
+        TypeKind::Tuple(ts) => format!("({})", list(ts)),
+        TypeKind::Fn(ps, r) => format!("fn({}) -> {}", list(ps), type_expr_text(r)),
+        #[allow(unreachable_patterns)]
+        _ => "?".into(),
+    }
+}
+
+/// The trait part of an impl's key: the trait name, with its type arguments for `From[E]`.
+pub fn impl_trait_key(im: &mizan_syntax::ast::ImplDecl) -> String {
+    match &im.trait_name {
+        None => String::new(),
+        Some((n, _)) if im.trait_args.is_empty() => n.clone(),
+        Some((n, _)) => format!("{n}[{}]", im.trait_args.iter().map(type_expr_text).collect::<Vec<_>>().join(", ")),
+    }
+}
+
+/// Bind the generic parameters `gn` of an impl's target type expression (`List[T]`) against the
+/// concrete receiver type (`List[Int]`). Used by the backends to instantiate generic impls.
+pub fn bind_type_expr(te: &mizan_syntax::ast::TypeExpr, t: &Ty, gn: &[String], env: &mut Vec<(String, Ty)>) {
+    use mizan_syntax::ast::TypeKind;
+    let TypeKind::Named(n, args) = &te.kind else {
+        if let (TypeKind::Tuple(xs), Ty::Tuple(ys)) = (&te.kind, t) {
+            xs.iter().zip(ys).for_each(|(x, y)| bind_type_expr(x, y, gn, env));
+        }
+        return;
+    };
+    if gn.contains(n) {
+        if !env.iter().any(|(k, _)| k == n) {
+            env.push((n.clone(), t.clone()));
+        }
+        return;
+    }
+    let inner: Vec<&Ty> = match t {
+        Ty::List(a) | Ty::Option(a) | Ty::Task(a) => vec![a],
+        Ty::Map(a, b) | Ty::Result(a, b) => vec![a, b],
+        Ty::Named(_, ys) => ys.iter().collect(),
+        _ => Vec::new(),
+    };
+    for (x, y) in args.iter().zip(inner) {
+        bind_type_expr(x, y, gn, env);
+    }
+}
+
 /// Check a program made of the prelude followed by user modules.
 pub fn check(modules: &[Module]) -> (CheckOutput, Vec<Diagnostic>) {
     let (out, mut diags) = check::run(modules, HashSet::new());

@@ -1,0 +1,53 @@
+// Associated types: a trait declares `type Item`, each impl binds it, and signatures use `Self.Item`.
+// A bound can fix an associated type: `T: Source[Item = Int]`.
+// expect-output: 1 2 3
+// expect-output: 6
+// expect-output: a-b
+trait Source {
+  type Item
+
+  fn items(self) -> List[Self.Item]
+
+  fn first(self) -> Option[Self.Item]
+
+  fn count(self) -> Int = self.items().len()
+}
+
+record Numbers {
+  n: Int
+}
+
+record Words {
+  ws: List[String]
+}
+
+impl Source for Numbers {
+  type Item = Int
+
+  fn items(self) -> List[Int] = (1..=self.n).to_list()
+
+  fn first(self) -> Option[Self.Item] = self.items().first()
+}
+
+impl Source for Words {
+  type Item = String
+
+  fn items(self) -> List[Self.Item] = self.ws
+
+  fn first(self) -> Option[String] = self.ws.first()
+}
+
+fn total[T: Source[Item = Int]](s: T) -> Int {
+  var acc = 0
+  for x in s.items() {
+    acc += x
+  }
+  acc
+}
+
+fn main(sys: System) -> Unit {
+  let ns = Numbers(n: 3)
+  sys.out.print_line(ns.items().map(fn(x) => "${x}").join(" "))
+  sys.out.print_line("${total(ns)}")
+  sys.out.print_line(Words(ws: ["a", "b"]).items().join("-"))
+}

@@ -69,6 +69,8 @@ pub enum ItemKind {
 pub struct Generic {
     pub name: String,
     pub bounds: Vec<(String, Span)>,
+    /// Associated-type equalities in bounds: `T: Iter[Item = Int]` gives `("Iter", "Item", Int)`.
+    pub assoc_eq: Vec<(String, String, TypeExpr)>,
     pub span: Span,
 }
 
@@ -168,6 +170,8 @@ pub struct Law {
 #[derive(Debug, Clone)]
 pub struct TraitDecl {
     pub name: String,
+    /// Associated types declared with `type Item`.
+    pub assoc: Vec<(String, Span)>,
     pub methods: Vec<FnDecl>,
     pub laws: Vec<Law>,
     pub span: Span,
@@ -175,7 +179,13 @@ pub struct TraitDecl {
 
 #[derive(Debug, Clone)]
 pub struct ImplDecl {
+    /// `impl[T: Show] Show for List[T]`.
+    pub generics: Vec<Generic>,
     pub trait_name: Option<(String, Span)>,
+    /// Type arguments of the trait: `impl From[IoError] for AppError`.
+    pub trait_args: Vec<TypeExpr>,
+    /// Associated types bound in the impl: `type Item = Int`.
+    pub assoc: Vec<(String, TypeExpr, Span)>,
     pub target: TypeExpr,
     pub methods: Vec<FnDecl>,
     pub span: Span,
@@ -295,6 +305,8 @@ pub enum ExprKind {
     Field { recv: Box<Expr>, name: String, name_span: Span },
     Index { recv: Box<Expr>, index: Box<Expr> },
     Try(Box<Expr>),
+    /// Explicit type arguments on a called function: `f[Int](x)`. Only appears as a callee.
+    TypeArgs { callee: Box<Expr>, targs: Vec<TypeExpr> },
     With { recv: Box<Expr>, updates: Vec<Update> },
     If { cond: Box<Expr>, then: Box<Expr>, els: Option<Box<Expr>> },
     Match { scrut: Box<Expr>, arms: Vec<Arm> },
@@ -406,7 +418,7 @@ macro_rules! children {
                     $f(x);
                 }
             }
-            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Loop(x) | ExprKind::Field { recv: x, .. } => $f(x),
+            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Loop(x) | ExprKind::Field { recv: x, .. } | ExprKind::TypeArgs { callee: x, .. } => $f(x),
             ExprKind::Binary(_, a, b) | ExprKind::Range { lo: a, hi: b, .. } | ExprKind::Index { recv: a, index: b } => {
                 $f(a);
                 $f(b);

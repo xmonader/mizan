@@ -584,7 +584,7 @@ impl Walker<'_> {
                 }
             }
             ExprKind::List(xs) | ExprKind::Tuple(xs) => xs.iter().for_each(|x| self.expr(x)),
-            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Loop(x) => self.expr(x),
+            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Loop(x) | ExprKind::TypeArgs { callee: x, .. } => self.expr(x),
             ExprKind::Binary(_, a, b) | ExprKind::Range { lo: a, hi: b, .. } | ExprKind::Index { recv: a, index: b } => {
                 self.expr(a);
                 self.expr(b);
