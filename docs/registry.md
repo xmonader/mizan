@@ -4,7 +4,7 @@
 server (Rust standard library only, one request per connection) that stores signed package
 archives by content address and records every change in an append-only transparency log. The
 client side (`registry` dependencies, `mizan pkg publish`, `yank`, `transfer`) is described in
-`docs/packages.md`; this page is the protocol.
+[packages.md](packages.md#registry-dependencies); this page is the protocol.
 
 ## Storage
 
@@ -79,7 +79,7 @@ yet. `yank` and `transfer` must be signed by the current owner.
 
 ## What the client verifies
 
-On an online resolution, for each registry package (see `docs/packages.md` for the codes):
+On an online resolution, for each registry package (see [packages.md](packages.md) for the codes):
 
 1. the index entry's signature, over the record rebuilt from the entry (M0153);
 2. the signer against the owner key pinned in `mizan.lock` (trust on first use; M0154 unless

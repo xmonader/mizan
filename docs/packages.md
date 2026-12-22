@@ -2,8 +2,9 @@
 
 A package is a project directory: `mizan.toml` plus `src/`. A project depends on other packages
 through `[dependencies]` in its manifest; `mizan pkg` manages the graph, the lockfile and vendoring.
-Everything is local: dependencies come from directories or from git repositories reached with the
-system `git`. There is no registry yet.
+Dependencies come from directories, from git repositories reached with the system `git`, or from a
+package registry with signed packages and a transparency log (see [Registry dependencies](#registry-dependencies)
+below and [registry.md](registry.md) for the server and its protocol).
 
 ## Manifest
 
@@ -183,19 +184,19 @@ addition; for `0.x` versions, minor for a breaking change and patch for an addit
 
 | Area | Supported | Not yet |
 | --- | --- | --- |
-| Sources | Path dependencies; git at a pinned commit through the system `git` (tested with local repositories); registry dependencies with version ranges, Ed25519-signed packages, a transparency log and `mizan pkg publish` (see `docs/registry.md`) | HTTPS registries, private mirrors, organisations and namespaces |
+| Sources | Path dependencies; git at a pinned commit through the system `git` (tested with local repositories); registry dependencies with version ranges, Ed25519-signed packages, a transparency log and `mizan pkg publish` (see [registry.md](registry.md)) | HTTPS registries, private mirrors, organisations and namespaces |
 | Graph | Transitive dependencies, cycle detection, one version per name with a coded conflict | Several versions of one package in a build; features or optional dependencies; dev-dependencies |
 | Lockfile | Deterministic `mizan.lock` with sources, commits and SHA-256 tree hashes, verified on every build and by the language server | Hashes of non-`.mz` assets; offline verification of git history |
 | Vendoring | `mizan pkg vendor`; builds from `vendor/` checked against the lock | Partial vendoring |
 | Names | Package-qualified module paths; cross-package `pub` visibility; colliding names across packages | Renaming or aliasing imports; re-exports |
 | Capabilities | `uses` and `allow` per edge, checked on public functions, methods and actor handlers, through records, enums and aliases | Fine-grained narrowing in manifests (`Fs.under(path)`, `Net.only(host)`); checking what private code does with a capability |
 | Semver | `diff-api` and `check-version` on the public API including contracts | Proving that an edited contract is weaker or stronger; detecting behavior changes in bodies |
-| Builds | `run`, `check`, `test`, `prove` | A `mizan build` artifact; reproducible native binaries depend on the native backend |
+| Builds | `run`, `check`, `test`, `prove`, `build` | Checking that native binaries are reproducible |
 
 ## Registry dependencies
 
 A dependency can come from a package registry (`mizan registry serve`, described with its
-protocol in `docs/registry.md`):
+protocol in [registry.md](registry.md)):
 
 ```toml
 [dependencies]
