@@ -67,11 +67,8 @@ refresh the pages. A missing C compiler, LLVM or wasmtime makes the checker skip
 2. On GitHub: **Settings > Pages > Build and deployment > Source: Deploy from a branch**, then pick
    the branch `gh-pages` and the folder `/ (root)`, and save.
 
-3. The site appears at `https://<owner>.github.io/<repository>/` after a minute or two.
-
-GitHub Pages on a private repository needs a paid GitHub plan (Pro, Team or Enterprise), and the
-published site is public even when the repository is private (only GitHub Enterprise Cloud
-organizations can restrict who sees a Pages site).
+3. The site appears at `https://<owner>.github.io/<repository>/` after a minute or two; for this
+   repository that is https://xmonader.github.io/mizan/.
 
 The `samples/` and `tools/` directories are published too. They are small, and they let a reader
 see exactly how each output on the site was produced.
