@@ -80,6 +80,8 @@ pub struct Param {
     /// `None` for `self` in methods and for unannotated lambda parameters.
     pub ty: Option<TypeExpr>,
     pub inout: bool,
+    /// `sink x: T`: the function takes ownership of the argument (it moves a resource in).
+    pub sink: bool,
     pub span: Span,
 }
 
@@ -125,6 +127,10 @@ pub struct RecordDecl {
     pub generics: Vec<Generic>,
     pub fields: Vec<Field>,
     pub invariants: Vec<Expr>,
+    /// `resource record`: values are affine (moved, never copied) and dropped at scope end.
+    pub resource: bool,
+    /// The `drop { ... }` block of a resource record (a block expression).
+    pub drop: Option<Expr>,
     pub span: Span,
 }
 
@@ -545,7 +551,7 @@ fn fn_exprs_mut(f: &mut FnDecl, g: &mut dyn FnMut(&mut Expr)) {
 pub fn item_exprs_mut(it: &mut Item, g: &mut dyn FnMut(&mut Expr)) {
     match &mut it.kind {
         ItemKind::Fn(f) | ItemKind::Macro(f) => fn_exprs_mut(f, g),
-        ItemKind::Record(r) => r.invariants.iter_mut().for_each(g),
+        ItemKind::Record(r) => r.invariants.iter_mut().chain(r.drop.iter_mut()).for_each(g),
         ItemKind::Alias(a) => {
             if let AliasKind::Refined { pred: Some(p), .. } = &mut a.kind {
                 g(p);
