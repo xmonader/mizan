@@ -1,0 +1,18 @@
+// expect-fail: M0906
+// expect-stderr: the impl of `Shape.grow` for `Bad` may not satisfy the trait's `ensures result >= k`
+// expect-counterexample: self = Bad(w:
+module implfail @proved
+
+trait Shape {
+  fn grow(self, k: Int) -> Int
+    requires k >= 0 and k <= 100
+    ensures result >= k
+}
+
+record Bad {
+  w: Int
+}
+
+impl Shape for Bad {
+  fn grow(self, k: Int) -> Int = k - 1
+}

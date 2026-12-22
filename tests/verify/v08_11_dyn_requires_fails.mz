@@ -1,0 +1,11 @@
+// expect-fail: M0905
+// expect-stderr: precondition of `Shape.grow` may not hold
+module dynreq @proved
+
+trait Shape {
+  fn grow(self, k: Int) -> Int
+    requires k >= 0 and k <= 100
+    ensures result >= k
+}
+
+fn grown(a: dyn Shape) -> Int = a.grow(k: 200)

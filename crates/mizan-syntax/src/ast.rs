@@ -11,6 +11,8 @@ pub struct Module {
     pub name_span: Span,
     /// `module m @total` / `module m @proved`.
     pub level: Option<Level>,
+    /// `module m @proved(laws)`: every trait impl in the module proves its trait's laws.
+    pub laws: bool,
     /// `@trusted module m`: may declare `foreign` blocks and use raw C types.
     pub trusted: bool,
     pub imports: Vec<Import>,
@@ -194,6 +196,8 @@ pub struct ImplDecl {
     pub assoc: Vec<(String, TypeExpr, Span)>,
     pub target: TypeExpr,
     pub methods: Vec<FnDecl>,
+    /// `@proved(laws) impl ...`: `mizan prove` proves the trait's laws for this impl.
+    pub laws: bool,
     pub span: Span,
 }
 

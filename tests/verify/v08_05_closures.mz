@@ -39,5 +39,7 @@ fn evens(xs: List[Small]) -> List[Int]
 }
 
 fn main(sys: System) -> Unit {
-  sys.out.print_line("${twice(4)} ${use_apply(5)} ${snapshot()} ${apply(fn(y: Small) => y + 1, x: 5)} ${evens([1, 2])}")
+  sys.out.print_line(
+    "${twice(4)} ${use_apply(5)} ${snapshot()} ${apply(fn(y: Small) => y + 1, x: 5)} ${evens([1, 2])}",
+  )
 }

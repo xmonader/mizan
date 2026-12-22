@@ -1,0 +1,51 @@
+// expect-proved: 14
+// expect-run: 13 9 4
+module shapes @proved
+
+type Side = Int where it >= 0 and it <= 1000
+
+// The contract of a trait method: every impl is proved against it, and calls through
+// `dyn Shape` (or a type parameter bounded by `Shape`) may assume its `ensures`.
+trait Shape {
+  fn area(self) -> Int
+    ensures result >= 0 and result <= 1000000
+  fn grow(self, k: Int) -> Int
+    requires k >= 0 and k <= 100
+    ensures result >= k
+}
+
+record Sq {
+  s: Side
+}
+
+record Rect {
+  w: Side
+  h: Side
+}
+
+impl Shape for Sq {
+  fn area(self) -> Int = self.s * self.s
+  fn grow(self, k: Int) -> Int = self.s + k
+}
+
+impl Shape for Rect {
+  fn area(self) -> Int = self.w * self.h
+  fn grow(self, k: Int) -> Int = self.w + self.h + k
+}
+
+fn total(a: dyn Shape, b: dyn Shape) -> Int
+  ensures result >= 0
+= a.area() + b.area()
+
+fn grown(a: dyn Shape) -> Int
+  ensures result >= 4
+= a.grow(k: 4)
+
+fn sq_area(x: Sq) -> Int
+  ensures result == x.s * x.s
+= x.area()
+
+fn main(sys: System) -> Unit {
+  let s = Sq(s: 3)
+  sys.out.print_line("${total(s, b: Rect(w: 2, h: 2))} ${sq_area(s)} ${grown(Rect(w: 0, h: 0))}")
+}

@@ -22,7 +22,7 @@ fn nan_never_less(x: Float64) -> Bool
 // `==` is IEEE equality, so -0.0 == 0.0 as well.
 fn signed_zero() -> Bool
   ensures result
-= -0.0 < 0.0 and -0.0 == 0.0 and not (0.0 / 0.0 == 0.0 / 0.0)
+= -0.0 < 0.0 and -0.0 == 0.0 and not 0.0 / 0.0 == 0.0 / 0.0
 
 fn mix(t: Unit01) -> Float64
   ensures result >= 0.0 and result <= 1.0
@@ -45,5 +45,7 @@ fn rounded(x: Float64) -> Float64
 
 fn main(sys: System) -> Unit {
   let u: Unit01 = 0.5
-  sys.out.print_line("${half(3.0)} ${trunc(2.5)} ${signed_zero()} ${mix(u)} ${rounded(2.5)} ${nan_never_less(1.0) == false} ${bigger(12.5, b: 3.0)}")
+  sys.out.print_line(
+    "${half(3.0)} ${trunc(2.5)} ${signed_zero()} ${mix(u)} ${rounded(2.5)} ${nan_never_less(1.0) == false} ${bigger(12.5, b: 3.0)}",
+  )
 }

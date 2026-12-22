@@ -1,0 +1,40 @@
+// expect-proved: 7
+// expect-run: 0 ab Max(v: 5)
+module laws
+
+trait Monoid {
+  fn empty() -> Self
+  fn combine(self, other: Self) -> Self
+  law identity(a: Self) { Self.empty().combine(a) == a }
+  law associative(a: Self, b: Self, c: Self) { a.combine(b).combine(c) == a.combine(b.combine(c)) }
+}
+
+// `@proved(laws)`: `mizan prove` proves every law of the trait for this impl (and proves the
+// impl's methods like `@proved` functions); `mizan test` still property-tests them.
+@proved(laws)
+impl Monoid for Int {
+  fn empty() -> Int = 0
+  fn combine(self, other: Int) -> Int = self +% other
+}
+
+@proved(laws)
+impl Monoid for String {
+  fn empty() -> String = ""
+  fn combine(self, other: String) -> String = self + other
+}
+
+type Small = Int range 0..=1000000
+
+record Max {
+  v: Small
+}
+
+@proved(laws)
+impl Monoid for Max {
+  fn empty() -> Max = Max(v: 0)
+  fn combine(self, other: Max) -> Max = if self.v >= other.v { self } else { other }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${Int.empty()} ${"a".combine("b")} ${Max(v: 5).combine(Max(v: 2))}")
+}

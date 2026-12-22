@@ -122,7 +122,7 @@ impl Parser {
 
     // ----- module & items -----
     pub fn parse_module(&mut self) -> Module {
-        let mut m = Module { name: None, name_span: Span::default(), level: None, trusted: false, imports: Vec::new(), items: Vec::new() };
+        let mut m = Module { name: None, name_span: Span::default(), level: None, laws: false, trusted: false, imports: Vec::new(), items: Vec::new() };
         self.skip_nl();
         if self.at(&Tok::At) && matches!(self.peek_at(1), Tok::Ident(n) if n == "trusted") && *self.peek_at(2) == Tok::Module {
             self.bump();
@@ -148,7 +148,10 @@ impl Parser {
             }
             if self.at(&Tok::At) {
                 match self.level() {
-                    Ok(l) => m.level = Some(l),
+                    Ok((l, laws)) => {
+                        m.level = Some(l);
+                        m.laws = laws;
+                    }
                     Err(()) => self.sync(),
                 }
             }
@@ -250,12 +253,20 @@ impl Parser {
         Ok(Import { path, names, span: start.to(self.prev_span()) })
     }
 
-    /// `@total` or `@proved`.
-    fn level(&mut self) -> P<Level> {
+    /// `@total`, `@proved` or `@proved(laws)` (the flag).
+    fn level(&mut self) -> P<(Level, bool)> {
         self.expect(&Tok::At)?;
         match self.ident()? {
-            (n, _) if n == "total" => Ok(Level::Total),
-            (n, _) if n == "proved" => Ok(Level::Proved),
+            (n, _) if n == "total" => Ok((Level::Total, false)),
+            (n, _) if n == "proved" => {
+                if self.at(&Tok::LParen) && matches!(self.peek_at(1), Tok::Ident(l) if l == "laws") && *self.peek_at(2) == Tok::RParen {
+                    self.bump();
+                    self.bump();
+                    self.bump();
+                    return Ok((Level::Proved, true));
+                }
+                Ok((Level::Proved, false))
+            }
             (n, sp) => {
                 self.diags.push(Diagnostic::new("M0010", sp, format!("unknown annotation `@{n}`; expected `@total` or `@proved`")));
                 Err(())
@@ -444,9 +455,23 @@ impl Parser {
             return Ok(Item { kind: ItemKind::MacroItems(u), is_pub: false, span: start.to(self.prev_span()) });
         }
         let mut level = None;
+        let mut laws = false;
         if self.at(&Tok::At) {
-            level = Some(self.level()?);
+            let (l, lw) = self.level()?;
+            level = Some(l);
+            laws = lw;
             self.skip_nl();
+        }
+        if laws {
+            if !self.at(&Tok::Impl) {
+                return self.error("`@proved(laws)` applies to modules and trait impls");
+            }
+            let mut im = self.impl_decl()?;
+            if im.trait_name.is_none() {
+                return self.error("`@proved(laws)` applies to impls of a trait");
+            }
+            im.laws = true;
+            return Ok(Item { kind: ItemKind::Impl(im), is_pub: false, span: start.to(self.prev_span()) });
         }
         let is_pub = self.eat(&Tok::Pub);
         if matches!(self.peek(), Tok::Ident(g) if g == "macro") && *self.peek_at(1) == Tok::Fn {
@@ -854,7 +879,7 @@ impl Parser {
             let is_pub = self.eat(&Tok::Pub);
             methods.push(self.fn_decl(is_pub, true)?);
         }
-        Ok(ImplDecl { generics, trait_name, trait_args, assoc, target, methods, span: start.to(self.prev_span()) })
+        Ok(ImplDecl { generics, trait_name, trait_args, assoc, target, methods, laws: false, span: start.to(self.prev_span()) })
     }
 
     fn test_decl(&mut self) -> P<TestDecl> {

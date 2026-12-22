@@ -507,6 +507,24 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
         }
         out.diags.extend(lw.diags);
     }
+    for (tn, target, _) in &p.law_impls {
+        let Some(t) = p.traits.get(tn) else { continue };
+        for law in &t.laws {
+            out.functions += 1;
+            let mut lw = Lw::new(&p);
+            match lw.lower_law(tn, target, law) {
+                Ok(ir) => irs.push(ir),
+                Err(()) if lw.diags.is_empty() => {
+                    lw.diags.push(Diagnostic::new("M0910", law.span, format!("law `{tn}.{}` could not be translated for verification", law.name)));
+                }
+                Err(()) => {}
+            }
+            out.diags.extend(lw.diags);
+        }
+    }
+    for (sp, what) in &p.law_unsupported {
+        out.diags.push(Diagnostic::new("M0910", *sp, format!("{what} is not supported")).with_note("only impls for a type without type parameters can prove their laws"));
+    }
     if !out.diags.is_empty() && !opts.cache_only {
         return out;
     }
@@ -528,7 +546,7 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
         }
     }
     if jobs.is_empty() {
-        out.proved_fns = irs.iter().map(|ir| p.fns[&ir.key].decl.name_span).collect();
+        out.proved_fns = irs.iter().filter_map(|ir| p.fns.get(&ir.key)).map(|f| f.decl.name_span).collect();
         return out;
     }
     let Some(solver) = Solver::find() else {
@@ -653,7 +671,7 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
             open.insert(j.key.as_str());
         }
     }
-    out.proved_fns = irs.iter().filter(|ir| !open.contains(ir.key.as_str())).map(|ir| p.fns[&ir.key].decl.name_span).collect();
+    out.proved_fns = irs.iter().filter(|ir| !open.contains(ir.key.as_str())).filter_map(|ir| p.fns.get(&ir.key)).map(|f| f.decl.name_span).collect();
     // Identical queries are solved once but reported for every function and location
     // that needs them; exact repeats at one location (two checks of one value) count once.
     let mut reported: HashSet<(usize, &str, Span)> = HashSet::new();

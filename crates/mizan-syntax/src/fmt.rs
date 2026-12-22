@@ -320,6 +320,9 @@ impl Fmt<'_> {
                 let mut s = format!("module {}", md.name.as_ref().map(|n| n.join(".")).unwrap_or_default());
                 if let Some(l) = md.level {
                     s += level(l);
+                    if md.laws {
+                        s += "(laws)";
+                    }
                 }
                 s
             }
@@ -639,6 +642,7 @@ impl Fmt<'_> {
                     Some((t, _)) => format!("impl{g} {t}{targs} for {}", self.ty(&im.target)),
                     None => format!("impl{g} {}", self.ty(&im.target)),
                 };
+                let head = if im.laws { format!("@proved(laws)\n{}impl{}", " ".repeat(self.ind), &head[4..]) } else { head };
                 self.braced(head, ms, im.span.end as usize)
             }
             ItemKind::Test(t) => {
