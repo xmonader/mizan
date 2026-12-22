@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <style>
+    .line { stroke: #1c1e23; }
+    @media (prefers-color-scheme: dark) { .line { stroke: #e8e5dd; } }
+  </style>
+  <g class="line" stroke-width="4">
+    <path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15"/>
+  </g>
+  <circle cx="32" cy="12" r="4.5" fill="#c08a2e"/>
+  <path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" fill="#c08a2e"/>
+</svg>
