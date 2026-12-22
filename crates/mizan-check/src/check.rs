@@ -591,6 +591,10 @@ impl<'a> Ck<'a> {
                 Ty::Fn(ps, Box::new(self.resolve_te(r, gn, self_ty)))
             }
             TypeKind::Dyn(tr) => self.resolve_dyn(tr, te.span),
+            TypeKind::Macro(_) => {
+                self.err("M1108", te.span, "macro use was not expanded (macro expansion is not available here)");
+                Ty::Error
+            }
             TypeKind::Named(n, args) => {
                 let a: Vec<Ty> = args.iter().map(|t| self.resolve_te(t, gn, self_ty)).collect();
                 let want = |s: &mut Self, k: usize| {
@@ -3367,6 +3371,7 @@ impl<'a> Ck<'a> {
         };
         match &p.kind {
             PatKind::Wild => {}
+            PatKind::Macro(_) => self.err("M1108", p.span, "macro use was not expanded (macro expansion is not available here)"),
             PatKind::Bind(n) => self.push_local(n, t.clone(), false, true),
             PatKind::Int(_) | PatKind::Range(..) => want(self, Ty::Int),
             PatKind::Str(_) => want(self, Ty::Str),
@@ -3450,7 +3455,7 @@ impl<'a> Ck<'a> {
 
     fn lower_pat(&self, p: &Pattern) -> SPat {
         match &p.kind {
-            PatKind::Wild | PatKind::Bind(_) => SPat::Wild,
+            PatKind::Wild | PatKind::Bind(_) | PatKind::Macro(_) => SPat::Wild,
             PatKind::Int(n) => SPat::Lit(Lit::Int(*n)),
             PatKind::Range(a, b) => SPat::Lit(Lit::Range(*a, *b)),
             PatKind::Str(s) => SPat::Lit(Lit::Str(s.clone())),

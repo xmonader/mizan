@@ -2254,7 +2254,7 @@ impl<'a> Gen<'a> {
     /// Branch to `fail` unless `src` matches `p` (the C backend's `pat_cond`, in order).
     fn pat_test(&mut self, p: &Pattern, src: &str, fail: &str) {
         match &p.kind {
-            PatKind::Wild | PatKind::Bind(_) => {}
+            PatKind::Wild | PatKind::Bind(_) | PatKind::Macro(_) => {}
             PatKind::Int(n) => {
                 let c = self.ins(&format!("call i32 @mzl_pat_int(ptr {src}, i64 {n})"));
                 self.test(&c, fail);

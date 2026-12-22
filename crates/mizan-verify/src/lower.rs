@@ -478,6 +478,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             PatKind::Range(a, b) => (T::and(vec![T::le(T::int(*a), x.clone()), T::le(x.clone(), T::int(*b))]), vec![]),
             PatKind::Str(s) => (T::eq(x.clone(), T::Atom(smt_str(s))), vec![]),
             PatKind::Tuple(_) => return self.unsup(pat.span, "tuple patterns are"),
+            PatKind::Macro(_) => return self.unsup(pat.span, "unexpanded macro uses are"),
             PatKind::Variant { name, fields, positional, .. } => {
                 let Some((ctor, fts)) = self.variant_fields(name, ty) else {
                     return self.unsup(pat.span, format!("matching `{name}` here is"));

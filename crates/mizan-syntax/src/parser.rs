@@ -948,6 +948,10 @@ impl Parser {
                 };
                 Ok(TypeExpr { kind: TypeKind::Fn(ps, Box::new(ret)), span: start.to(self.prev_span()) })
             }
+            Tok::Ident(_) if *self.peek_at(1) == Tok::Bang => {
+                let u = self.macro_use()?;
+                Ok(TypeExpr { kind: TypeKind::Macro(u), span: start.to(self.prev_span()) })
+            }
             Tok::Ident(name) if name == "dyn" && matches!(self.peek_at(1), Tok::Ident(t) if t.starts_with(|c: char| c.is_ascii_uppercase())) => {
                 self.bump();
                 let (tr, _) = self.ident()?;
@@ -1061,6 +1065,7 @@ impl Parser {
                 self.bump();
                 PatKind::Wild
             }
+            Tok::Ident(_) if *self.peek_at(1) == Tok::Bang => PatKind::Macro(self.macro_use()?),
             Tok::Ident(s) if s.chars().next().is_some_and(|c| c.is_uppercase()) => {
                 self.bump();
                 let (qual, name) = if self.eat(&Tok::Dot) { (Some(s), self.ident()?.0) } else { (None, s) };

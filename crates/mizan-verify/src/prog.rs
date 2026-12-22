@@ -40,6 +40,8 @@ pub fn te_to_ty(te: &TypeExpr, subst: &[(String, Ty)], self_ty: Option<&Ty>) -> 
         TypeKind::Tuple(v) => Ty::Tuple(v.iter().map(|t| te_to_ty(t, subst, self_ty)).collect()),
         TypeKind::Fn(ps, r) => Ty::func(ps.iter().map(|t| te_to_ty(t, subst, self_ty)).collect(), te_to_ty(r, subst, self_ty)),
         TypeKind::Dyn(tr) => Ty::Dyn(tr.clone()),
+        // Macros are expanded before verification.
+        TypeKind::Macro(_) => Ty::Unit,
         TypeKind::Named(n, args) => {
             if let Some((_, t)) = subst.iter().find(|(k, _)| k == n) {
                 return t.clone();

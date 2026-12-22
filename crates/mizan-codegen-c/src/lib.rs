@@ -2046,7 +2046,7 @@ impl<'a> Gen<'a> {
 
     fn pat_cond(&mut self, p: &Pattern, src: &str) -> String {
         match &p.kind {
-            PatKind::Wild | PatKind::Bind(_) => "1".into(),
+            PatKind::Wild | PatKind::Bind(_) | PatKind::Macro(_) => "1".into(),
             PatKind::Int(n) => format!("({src}.t == T_INT && {src}.u.i == {})", int_lit(*n)),
             PatKind::Range(a, b) => format!("({src}.t == T_INT && {src}.u.i >= {} && {src}.u.i <= {})", int_lit(*a), int_lit(*b)),
             PatKind::Str(s) => format!("mz_streq({src}, {})", self.kstr(s)),

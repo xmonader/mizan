@@ -509,6 +509,7 @@ impl Walker<'_> {
                     }
                 }
             }
+            TypeKind::Macro(_) => {}
         }
     }
 
@@ -550,7 +551,7 @@ impl Walker<'_> {
                 }
                 positional.iter().for_each(|x| self.pat(x, scope));
             }
-            PatKind::Wild | PatKind::Int(_) | PatKind::Str(_) | PatKind::Bool(_) | PatKind::Range(..) => {}
+            PatKind::Wild | PatKind::Int(_) | PatKind::Str(_) | PatKind::Bool(_) | PatKind::Range(..) | PatKind::Macro(_) => {}
         }
     }
 

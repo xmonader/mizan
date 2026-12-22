@@ -450,6 +450,7 @@ impl Fmt<'_> {
                 }
             }
             TypeKind::Dyn(tr) => format!("dyn {tr}"),
+            TypeKind::Macro(u) => self.snippet(u.span).to_string(),
         }
     }
 
@@ -785,6 +786,7 @@ impl Fmt<'_> {
     fn pat(&self, p: &Pattern) -> String {
         match &p.kind {
             PatKind::Wild => "_".into(),
+            PatKind::Macro(u) => self.snippet(u.span).to_string(),
             PatKind::Bind(n) => n.clone(),
             PatKind::Int(n) => n.to_string(),
             PatKind::Str(_) => self.snippet(p.span).to_string(),
