@@ -37,6 +37,7 @@ typedef struct MzDesc {
     const int *fids;
     const char *const *fnames;
     void (*inv)(V, const char *);
+    void (*drop)(V, const char *); /* the `drop` block of a resource record */
 } MzDesc;
 typedef struct { MzObj h; const MzDesc *d; V f[]; } MzAgg;
 typedef struct { MzObj h; int64_t lo, hi; } MzRange;
@@ -244,6 +245,20 @@ static V mz_some(V x) { return mz_agg(T_VAR, &MZ_D_SOME, &x); }
 static V mz_none(void) { return mz_agg(T_VAR, &MZ_D_NONE, NULL); }
 static V mz_ok(V x) { return mz_agg(T_VAR, &MZ_D_OK, &x); }
 static V mz_err(V x) { return mz_agg(T_VAR, &MZ_D_ERR, &x); }
+/* Run the `drop` blocks of the resources inside `v` (docs/resources.md): a record's own block,
+ * then its fields last to first; tuple items last to first, list items first to last. A moved
+ * variable holds Unit, which drops nothing. Reference counts are not touched. */
+static void mz_rdrop(V v, const char *site) {
+    if (v.t == T_REC || v.t == T_VAR) {
+        const MzDesc *d = AGG(v)->d;
+        if (d->drop) d->drop(v, site);
+        for (int i = d->n - 1; i >= 0; i--) mz_rdrop(AGG(v)->f[i], site);
+    } else if (v.t == T_TUPLE) {
+        for (int64_t i = VEC(v)->len - 1; i >= 0; i--) mz_rdrop(VEC(v)->a[i], site);
+    } else if (v.t == T_LIST) {
+        for (int64_t i = 0; i < VEC(v)->len; i++) mz_rdrop(VEC(v)->a[i], site);
+    }
+}
 static int mz_is_optres(V v) { return v.t == T_VAR && (AGG(v)->d->ename && (!strcmp(AGG(v)->d->ename, "Option") || !strcmp(AGG(v)->d->ename, "Result"))); }
 
 /* ---------- formatting ---------- */
