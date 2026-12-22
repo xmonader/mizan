@@ -145,6 +145,9 @@ pub struct CheckOutput {
     pub laws: Vec<LawCase>,
     /// Warnings (`W` codes): reported, but the program still checks.
     pub warnings: Vec<Diagnostic>,
+    /// List reads `xs[i]` whose bounds check `mizan prove` discharged and that
+    /// `--elide-proved-checks` asked the native backends to omit. Empty otherwise.
+    pub elided_bounds: HashSet<NodeId>,
 }
 
 /// Written form of a type expression, used in impl keys.

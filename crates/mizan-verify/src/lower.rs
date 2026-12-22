@@ -77,6 +77,26 @@ pub struct Ob {
     pub msg: String,
 }
 
+/// A run-time check that the backends perform and that a proof can make unnecessary
+/// (`--elide-proved-checks`): the place in the source it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Site {
+    /// `+ - *` on `Int` (a `Binary` node, or the target of a compound assignment).
+    Arith(NodeId),
+    /// `xs[i]` read on a list.
+    Index(NodeId),
+    /// An implicit narrowing (an `ann.narrow` node).
+    Narrow(NodeId),
+    /// `assert e` (keyed by `e`).
+    Assert(NodeId),
+    /// A `while` loop's invariants and measure.
+    Loop(NodeId),
+    /// A construction or `with` of a record type (its invariant).
+    Construct(String, NodeId),
+    /// A call of a user function (its `requires`).
+    Call(String, NodeId),
+}
+
 pub enum S {
     Assign(String, T),
     Havoc(String),
@@ -104,6 +124,9 @@ pub struct Loop {
 }
 
 pub struct FnIr {
+    /// Run-time check sites lowered in code mode; every one of them is backed by the
+    /// function's obligations.
+    pub sites: Vec<Site>,
     pub key: String,
     pub name: String,
     pub span: Span,
@@ -151,6 +174,7 @@ pub struct Lw<'p, 'a> {
     /// What `Self` stands for (in a trait contract or law lowered for one impl or call).
     pub self_sub: Option<Ty>,
     relies: Vec<String>,
+    sites: Vec<Site>,
 }
 
 fn list_elem(t: &Ty) -> Option<Ty> {
@@ -254,6 +278,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             known: HashMap::new(),
             self_sub: None,
             relies: Vec::new(),
+            sites: Vec::new(),
         }
     }
 
@@ -627,6 +652,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 }
                 if code {
                     self.record_invariants(name, &vals, e.span)?;
+                    self.sites.push(Site::Construct(name.clone(), e.id));
                 }
                 Ok(T::app(q(&format!("{name}.new")), vals))
             }
@@ -965,6 +991,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             let f = self.facts(target, &t, e.span)?;
             let msg = format!("`{}` may not satisfy refinement `{target}`", self.snip(e.span));
             self.check(Kind::Refinement, e.span, msg, f);
+            self.sites.push(Site::Narrow(e.id));
         }
         if let Some((tr, _)) = self.p.info.ann.dyn_coerce.get(&e.id) {
             let d = self.temp(&Ty::Dyn(tr.clone()), e.span)?;
@@ -972,6 +999,13 @@ impl<'p, 'a> Lw<'p, 'a> {
             return Ok(T::var(d));
         }
         Ok(t)
+    }
+
+    /// Record an `Int` `+ - *` whose overflow check is lowered here.
+    fn arith_site(&mut self, op: BinOp, aty: &Ty, id: NodeId) {
+        if !self.math && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) && matches!(self.p.root(aty), Ty::Int) {
+            self.sites.push(Site::Arith(id));
+        }
     }
 
     fn subst_self(&self, t: &Ty) -> Ty {
@@ -1104,6 +1138,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             ExprKind::Binary(op, a, b) => {
                 let aty = self.ty(a);
                 let (a, b) = (self.expr(a)?, self.expr(b)?);
+                self.arith_site(*op, &aty, e.id);
                 self.bin(*op, &aty, a, b, true, e.span)
             }
             ExprKind::Call { callee, args, .. } => match self.res(e.id) {
@@ -1176,6 +1211,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 let msg = format!("index may be out of bounds in `{}`", self.snip(e.span));
                 let ok = T::and(vec![T::le(T::int(0), i.clone()), T::lt(i.clone(), T::app("seq.len", vec![r.clone()]))]);
                 self.check(Kind::Index, e.span, msg, ok);
+                self.sites.push(Site::Index(e.id));
                 Ok(T::app("seq.nth", vec![r, i]))
             }
             ExprKind::With { recv, updates } => {
@@ -1193,6 +1229,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                     }
                 }
                 self.record_invariants(&r.name, &vals, e.span)?;
+                self.sites.push(Site::Construct(r.name.clone(), e.id));
                 Ok(T::app(q(&format!("{}.new", r.name)), vals))
             }
             ExprKind::If { cond, then, els } => {
@@ -1255,6 +1292,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                     modified.push((n, f));
                 }
                 self.emit(S::While(Box::new(Loop { pre, cond: c, invs, dec, body: bs, modified })));
+                self.sites.push(Site::Loop(e.id));
                 Ok(T::unit())
             }
             ExprKind::Return(v) => {
@@ -1363,9 +1401,13 @@ impl<'p, 'a> Lw<'p, 'a> {
                         let v = match op {
                             None => self.expr(value)?,
                             Some(o) => {
-                                let tty = self.ty(target);
+                                let tty = match self.ty(target) {
+                                    Ty::Error => self.ty(value),
+                                    t => t,
+                                };
                                 let cur = self.expr(target)?;
                                 let rhs = self.expr(value)?;
+                                self.arith_site(*o, &tty, target.id);
                                 self.bin(*o, &tty, cur, rhs, true, s.span)?
                             }
                         };
@@ -1391,6 +1433,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                         let t = self.pure(x)?;
                         let msg = format!("assertion may fail: `{}`", self.snip(x.span));
                         self.check(Kind::Assert, x.span, msg, t);
+                        self.sites.push(Site::Assert(x.id));
                     }
                 }
             }
@@ -1529,6 +1572,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             let msg = format!("precondition of `{callee}` may not hold: requires `{}`", self.snip(sp));
             self.check(Kind::Precondition, e.span, msg, t);
         }
+        self.sites.push(Site::Call(key.to_string(), e.id));
         let res = if fi.decl.kind == FnKind::Lemma || matches!(self.p.root(&fi.ret), Ty::Unit) {
             T::unit()
         } else if self.p.appable(fi) {
@@ -2242,6 +2286,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             body: vec![S::Assert(ob, goal)],
             display: std::mem::take(&mut self.display),
             relies: std::mem::take(&mut self.relies),
+            sites: std::mem::take(&mut self.sites),
         })
     }
 
@@ -2313,6 +2358,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 _ => d.name.clone(),
             },
             relies: std::mem::take(&mut self.relies),
+            sites: std::mem::take(&mut self.sites),
             span: d.name_span,
             sorts: std::mem::take(&mut self.sorts),
             params,

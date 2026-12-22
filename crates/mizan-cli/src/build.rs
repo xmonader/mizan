@@ -3,11 +3,12 @@ use mizan_syntax::ast::{ItemKind, Module};
 use mizan_syntax::SourceMap;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler] [--backend c|llvm] [-O0|-O1|-O2|-O3] [--emit-llvm] [--target native|wasm32-wasi] [--trust-proofs]";
+pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler] [--backend c|llvm] [-O0|-O1|-O2|-O3] [--emit-llvm] [--target native|wasm32-wasi] [--trust-proofs] [--elide-proved-checks]";
 
 pub fn build(args: &[String]) -> u8 {
     let trust = args.iter().any(|a| a == "--trust-proofs");
-    let kept: Vec<String> = args.iter().filter(|a| *a != "--trust-proofs").cloned().collect();
+    let elide = args.iter().any(|a| a == crate::ELIDE_FLAG);
+    let kept: Vec<String> = args.iter().filter(|a| *a != "--trust-proofs" && *a != crate::ELIDE_FLAG).cloned().collect();
     let args = &kept[..];
     let (mut input, mut out, mut emit_c, mut release, mut lib, mut wasm) = (None, None, false, false, false, false);
     let env_cc = std::env::var("CC").ok().filter(|s| !s.is_empty());
@@ -99,6 +100,10 @@ pub fn build(args: &[String]) -> u8 {
         eprintln!("error: `--lib` builds a C static library; it cannot be combined with `--target wasm32-wasi`");
         return 1;
     }
+    if lib && elide {
+        eprintln!("error: `{}` is not supported with `--lib` (exported functions are called from C, which proves nothing)", crate::ELIDE_FLAG);
+        return 1;
+    }
     if lib {
         return build_lib(&mods, &info, &sm, path, is_project, out, cc.as_deref().unwrap_or("cc"), release);
     }
@@ -109,10 +114,14 @@ pub fn build(args: &[String]) -> u8 {
         eprintln!("error[M0801]: {what} has no `main` function");
         return 1;
     }
+    let mut info = info;
     let mut erased = mizan_check::erase_ghost(&mods);
     if trust {
         let n = crate::trust_proofs(&mods, &info, &sm, &mut erased);
         eprintln!("note: --trust-proofs: run-time `ensures` checks dropped for {n} proved function(s)");
+    }
+    if elide {
+        crate::elide_proved(&mods, &mut info, &sm, &mut erased);
     }
     let mods = erased;
     if backend == "llvm" {

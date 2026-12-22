@@ -22,6 +22,8 @@ int mzl_eq(V *a, V *b) { return mz_eq(*a, *b); }
 int mzl_cmpop(int op, V *a, V *b) { return mz_cmpop(op, *a, *b); }
 void mzl_range(V *o, V *lo, V *hi, int incl, const char *s) { *o = mz_range_new(*lo, *hi, incl, s); }
 void mzl_index(V *o, V *r, V *k, const char *s) { *o = mz_index(*r, *k, s); }
+/* A list read whose bounds check was proved (`--elide-proved-checks`). */
+void mzl_index_nc(V *o, V *r, V *k) { *o = VEC(*r)->a[mz_toi(*k)]; }
 void mzl_field(V *o, V *r, int fid, const char *s) { *o = mz_field(*r, fid, s); }
 void mzl_tup(V *o, V *r, int64_t i, const char *s) { *o = mz_tup(*r, i, s); }
 void mzl_prop(V *o, const char *b, V *v, const char *s) { *o = mz_prop(b, *v, s); }

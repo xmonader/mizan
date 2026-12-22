@@ -11,11 +11,11 @@ mod build;
 mod repl;
 
 const USAGE: &str = "usage:
-  mizan run <file.mz|project> [--trust-proofs] [program args...]
+  mizan run <file.mz|project> [--trust-proofs] [--elide-proved-checks] [program args...]
                                           check, then run `main`
   mizan check <file.mz|project> [--format json]   type-check only
   mizan expand <file.mz|project>                  print the program after macro expansion
-  mizan test <file.mz|project> [--format json] [--trust-proofs]
+  mizan test <file.mz|project> [--format json] [--trust-proofs] [--elide-proved-checks]
                                           run `test` blocks and property-check trait laws
   mizan repl                              interactive session (reads stdin; :help for commands)
   mizan lsp                               run the language server (LSP over stdin/stdout)
@@ -25,7 +25,7 @@ const USAGE: &str = "usage:
   mizan audit [project]                   list trusted packages and modules, foreign functions with their
                                           assumed contracts, and capabilities per dependency
   mizan new <name>                        create a project: <name>/mizan.toml and <name>/src/main.mz
-  mizan build <file.mz|project> [-o out] [--release] [--trust-proofs]
+  mizan build <file.mz|project> [-o out] [--release] [--trust-proofs] [--elide-proved-checks]
               [--backend c|llvm] [--target native|wasm32-wasi] [-O0|-O1|-O2|-O3]
               [--emit-c] [--emit-llvm] [--lib] [--cc compiler]
                                           compile to an executable (C backend by default, docs/native.md;
@@ -52,7 +52,9 @@ const USAGE: &str = "usage:
 A project is a directory with `mizan.toml` and `src/`; its entry point is `src/main.mz` (`module main`).
 
 --trust-proofs drops the run-time `ensures` checks of functions that an earlier `mizan prove` proved
-(read from the proof cache; see docs/verify.md).
+(read from the proof cache; see docs/verify.md). --elide-proved-checks omits every run-time check
+that the proof cache shows proved for this exact source: overflow, bounds, refinements, asserts,
+loop invariants and measures, `requires`/`ensures` and record invariants (docs/verify.md).
 
 Diagnostics go to stderr; with `--format json` they are printed to stdout as JSON lines.";
 
@@ -98,6 +100,13 @@ fn real_main() -> u8 {
         return new_project(&args[1]);
     }
     let trust = match args.iter().position(|a| a == "--trust-proofs") {
+        Some(i) if matches!(args.first().map(String::as_str), Some("run" | "test")) => {
+            args.remove(i);
+            true
+        }
+        _ => false,
+    };
+    let elide = match args.iter().position(|a| a == ELIDE_FLAG) {
         Some(i) if matches!(args.first().map(String::as_str), Some("run" | "test")) => {
             args.remove(i);
             true
@@ -181,10 +190,14 @@ fn real_main() -> u8 {
     if cmd == "prove" {
         return prove(&mods, &info, &sm, &file, rlimit, cache, json);
     }
+    let mut info = info;
     let mut erased = mizan_check::erase_ghost(&mods);
     if trust {
         let n = trust_proofs(&mods, &info, &sm, &mut erased);
         eprintln!("note: --trust-proofs: run-time `ensures` checks dropped for {n} proved function(s)");
+    }
+    if elide {
+        elide_proved(&mods, &mut info, &sm, &mut erased);
     }
     let mods = erased;
     let out: Box<dyn Write> = Box::new(BufWriter::new(std::io::stdout()));
@@ -262,6 +275,18 @@ fn real_main() -> u8 {
     }
 }
 
+/// The option that omits the run-time checks of fully proved functions (docs/verify.md).
+pub(crate) const ELIDE_FLAG: &str = "--elide-proved-checks";
+
+/// `--elide-proved-checks`: omit the run-time checks of every function whose obligations (and
+/// everything they rely on) are proved in the proof cache for exactly this source.
+pub(crate) fn elide_proved(mods: &[mizan_syntax::ast::Module], info: &mut mizan_check::CheckOutput, sm: &SourceMap, erased: &mut [mizan_syntax::ast::Module]) {
+    let cache_dir = std::path::PathBuf::from(".mizan-cache").join("proofs");
+    let plan = mizan_verify::elide::plan(mods, info, sm, cache_dir);
+    mizan_verify::elide::apply(&plan, erased, info);
+    eprintln!("note: {ELIDE_FLAG}: {}", plan.summary());
+}
+
 /// `--trust-proofs`: drop the run-time `ensures` checks of every function whose obligations are
 /// all in the proof cache (proved by an earlier `mizan prove` in this directory with the default
 /// resource limit). `requires`, overflow, bounds and invariant checks stay. Returns how many
@@ -278,7 +303,7 @@ pub(crate) fn trust_proofs(mods: &[mizan_syntax::ast::Module], info: &mizan_chec
         }
     }
     let cache_dir = Some(std::path::PathBuf::from(".mizan-cache").join("proofs"));
-    let o = mizan_verify::prove(mods, info, sm, &mizan_verify::Options { rlimit: mizan_verify::DEFAULT_RLIMIT, cache_dir, cache_only: true });
+    let o = mizan_verify::prove(mods, info, sm, &mizan_verify::Options { cache_only: true, ..mizan_verify::Options::new(mizan_verify::DEFAULT_RLIMIT, cache_dir) });
     let proved: HashSet<mizan_syntax::Span> = o.proved_fns.into_iter().collect();
     let mut n = 0;
     for m in erased.iter_mut() {
@@ -299,7 +324,7 @@ pub(crate) fn trust_proofs(mods: &[mizan_syntax::ast::Module], info: &mizan_chec
 
 fn prove(mods: &[mizan_syntax::ast::Module], info: &mizan_check::CheckOutput, sm: &SourceMap, file: &str, rlimit: u64, cache: bool, json: bool) -> u8 {
     let cache_dir = cache.then(|| std::path::PathBuf::from(".mizan-cache").join("proofs"));
-    let o = mizan_verify::prove(mods, info, sm, &mizan_verify::Options { rlimit, cache_dir, cache_only: false });
+    let o = mizan_verify::prove(mods, info, sm, &mizan_verify::Options::new(rlimit, cache_dir));
     if json {
         for r in &o.results {
             let cex = r.counterexample.as_ref().map(|c| format!("\"{}\"", mizan_syntax::diag::json_escape(c))).unwrap_or_else(|| "null".into());

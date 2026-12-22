@@ -1,0 +1,46 @@
+// Used by `elide_proved_checks_*` in crates/mizan-cli/tests/verify.rs (not a tests/verify program:
+// it has no expectation header). `sum_prefix` is proved; `unproved` is not (it may overflow).
+module elide_checks @proved
+
+type Small = Int range 0..=1000
+
+record Acc {
+  n: Int
+  total: Int
+  invariant n >= 0 and total >= 0
+}
+
+fn sum_prefix(xs: List[Int], n: Int) -> Int
+  requires n >= 0 and n <= xs.len() and xs.len() <= 1000
+  requires forall x in xs { x >= 0 and x <= 1000 }
+  ensures result >= 0 and result <= 1000 * n
+{
+  var t = 0
+  var i = 0
+  while i < n
+    invariant 0 <= i and i <= n
+    invariant t >= 0 and t <= 1000 * i
+    decreases n - i
+  {
+    t += xs[i]
+    i = i + 1
+  }
+  assert t <= 1000 * n
+  t
+}
+
+fn small(x: Int) -> Small
+  requires x >= 0 and x <= 500
+= x * 2
+
+fn count(xs: List[Int]) -> Acc
+  requires xs.len() <= 1000 and (forall x in xs { x >= 0 and x <= 1000 })
+  ensures result.n >= 0
+= Acc(n: xs.len(), total: sum_prefix(xs, n: xs.len()))
+
+fn unproved(a: Int, b: Int) -> Int = a + b
+
+fn main(sys: System) -> Unit {
+  let a = count([1, 2, 3])
+  sys.out.print_line("${a.total} ${small(4)} ${unproved(2, b: 3)}")
+}

@@ -361,6 +361,7 @@ declare i32 @mzl_eq(ptr, ptr)
 declare i32 @mzl_cmpop(i32, ptr, ptr)
 declare void @mzl_range(ptr, ptr, ptr, i32, ptr)
 declare void @mzl_index(ptr, ptr, ptr, ptr)
+declare void @mzl_index_nc(ptr, ptr, ptr)
 declare void @mzl_field(ptr, ptr, i32, ptr)
 declare void @mzl_tup(ptr, ptr, i64, ptr)
 declare void @mzl_prop(ptr, ptr, ptr, ptr)
@@ -1603,7 +1604,12 @@ impl<'a> Gen<'a> {
                 let site = self.site(e.span);
                 let (r, k) = (self.bref(&vals[0]), self.bref(&vals[1]));
                 let t = self.tmpv();
-                self.emit(&format!("call void @mzl_index(ptr {t}, ptr {r}, ptr {k}, ptr {site})"));
+                if self.info.elided_bounds.contains(&e.id) {
+                    // `--elide-proved-checks`: the bounds check was proved (docs/verify.md).
+                    self.emit(&format!("call void @mzl_index_nc(ptr {t}, ptr {r}, ptr {k})"));
+                } else {
+                    self.emit(&format!("call void @mzl_index(ptr {t}, ptr {r}, ptr {k}, ptr {site})"));
+                }
                 let v = self.borrow_from(e, &vals[0], t);
                 self.rel(&vals[1]);
                 v

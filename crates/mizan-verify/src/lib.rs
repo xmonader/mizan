@@ -22,6 +22,7 @@
 //!   is `@proved` its contract becomes a quantified axiom (with the call as trigger) for every
 //!   other function. A function never assumes the axiom of its own recursion group: recursive
 //!   calls use the call-site contract, guarded by the termination obligation.
+pub mod elide;
 pub mod lower;
 pub mod prog;
 pub mod smt;
@@ -43,8 +44,26 @@ pub struct Options {
     /// Directory for proved-query files; `None` disables the cache.
     pub cache_dir: Option<PathBuf>,
     /// Only read the proof cache: obligations that are not cached are reported unknown and
-    /// the solver is not run (used by `--trust-proofs`).
+    /// the solver is not run (used by `--trust-proofs` and `--elide-proved-checks`).
     pub cache_only: bool,
+    /// Count a cache entry only if it also records the SHA-256 of the exact query text (written
+    /// by every `mizan prove` since v0.8), not only its FNV-1a file name.
+    pub strict_cache: bool,
+}
+
+impl Options {
+    pub fn new(rlimit: u64, cache_dir: Option<PathBuf>) -> Self {
+        Options { rlimit, cache_dir, cache_only: false, strict_cache: false }
+    }
+}
+
+/// What `mizan prove` established about one function (or law), for `--elide-proved-checks`.
+pub struct FnProof {
+    pub key: String,
+    /// Every obligation proved or found in the cache.
+    pub proved: bool,
+    pub sites: Vec<lower::Site>,
+    pub relies: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +108,8 @@ pub struct Outcome {
     pub trait_methods: Vec<String>,
     /// Name spans of the functions whose every obligation was proved (or found in the cache).
     pub proved_fns: Vec<Span>,
+    /// Every function and law that was lowered, with its check sites.
+    pub fn_proofs: Vec<FnProof>,
 }
 
 impl Outcome {
@@ -547,6 +568,7 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
     }
     if jobs.is_empty() {
         out.proved_fns = irs.iter().filter_map(|ir| p.fns.get(&ir.key)).map(|f| f.decl.name_span).collect();
+        out.fn_proofs = irs.iter().map(|ir| FnProof { key: ir.key.clone(), proved: true, sites: ir.sites.clone(), relies: ir.relies.clone() }).collect();
         return out;
     }
     let Some(solver) = Solver::find() else {
@@ -642,7 +664,11 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
                     break;
                 }
                 let file = opts.cache_dir.as_ref().map(|d| d.join(format!("{:016x}", hashes[u])));
-                let cached = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|c| c.trim() == "unsat");
+                let sha = || mizan_check::sha256::hex(&mizan_check::sha256::digest(format!("{tag}{}", texts[uniq[u]]).as_bytes()));
+                let cached = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|c| {
+                    let mut ls = c.lines();
+                    ls.next().map(str::trim) == Some("unsat") && (!opts.strict_cache || ls.next().map(str::trim) == Some(sha().as_str()))
+                });
                 let r = if cached {
                     (Verdict::Cached, None)
                 } else if opts.cache_only {
@@ -651,7 +677,7 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
                     match solver.run(&texts[uniq[u]], opts.rlimit) {
                         Ok(Status::Unsat) => {
                             if let Some(f) = &file {
-                                let _ = std::fs::write(f, "unsat\n");
+                                let _ = std::fs::write(f, format!("unsat\n{}\n", sha()));
                             }
                             (Verdict::Proved, None)
                         }
@@ -672,6 +698,7 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
         }
     }
     out.proved_fns = irs.iter().filter(|ir| !open.contains(ir.key.as_str())).filter_map(|ir| p.fns.get(&ir.key)).map(|f| f.decl.name_span).collect();
+    out.fn_proofs = irs.iter().map(|ir| FnProof { key: ir.key.clone(), proved: !open.contains(ir.key.as_str()), sites: ir.sites.clone(), relies: ir.relies.clone() }).collect();
     // Identical queries are solved once but reported for every function and location
     // that needs them; exact repeats at one location (two checks of one value) count once.
     let mut reported: HashSet<(usize, &str, Span)> = HashSet::new();
@@ -700,11 +727,14 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
                 });
                 out.diags.push(d.with_note(format!("in `{}`", j.function)));
             }
-            Verdict::Unknown => out.diags.push(
-                Diagnostic::new("M0912", ob.span, format!("could not decide: {}", ob.msg))
-                    .with_note(format!("the solver gave up within the resource limit ({}); raise it with `--rlimit`, or add an `assert`, invariant or lemma", opts.rlimit))
-                    .with_note(format!("in `{}`", j.function)),
-            ),
+            Verdict::Unknown => {
+                let mut d = Diagnostic::new("M0912", ob.span, format!("could not decide: {}", ob.msg))
+                    .with_note(format!("the solver gave up within the resource limit ({}); raise it with `--rlimit`, or add an `assert`, invariant or lemma", opts.rlimit));
+                if mentions_float(&texts[i]) {
+                    d = d.with_note("floating-point obligations are decided bit by bit and can need a much higher limit (try `--rlimit 400000000`)");
+                }
+                out.diags.push(d.with_note(format!("in `{}`", j.function)));
+            }
             Verdict::Error => out.diags.push(
                 Diagnostic::new("M0913", ob.span, format!("solver error on: {}", ob.msg)).with_note(extra.clone().unwrap_or_default()),
             ),
