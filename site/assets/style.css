@@ -18,7 +18,7 @@
   --c-fn: #1e58b0;
   --c-str: #3f6d00;
   --c-num: #9c4500;
-  --c-com: #6a707c;
+  --c-com: #5f6570;
   --c-at: #8a5400;
   --c-con: #a52a5a;
   --c-op: #6a4d14;
@@ -456,12 +456,6 @@ pre:focus-visible {
   font-size: 1.08rem;
 }
 
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
-  gap: 1.25rem;
-}
-
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -481,6 +475,32 @@ pre:focus-visible {
   box-shadow: none;
   margin-top: auto;
   margin-bottom: 1rem;
+}
+
+.features {
+  display: grid;
+  gap: 1.25rem;
+}
+
+@media (min-width: 900px) {
+  .features .card {
+    display: grid;
+    grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.25fr);
+    grid-template-rows: auto 1fr;
+    column-gap: 2rem;
+    padding: 1.5rem 1.5rem 0.5rem;
+  }
+
+  .features .card > h3,
+  .features .card > p {
+    grid-column: 1;
+  }
+
+  .features .card > .sample {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    margin-top: 0;
+  }
 }
 
 .card h3 .num {
