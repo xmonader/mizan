@@ -180,6 +180,7 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 | M0112 | `module` line does not match the file's path under `src/` | M0113 | another module's item used without importing it |
 | M0114 | bad project: `mizan.toml` missing or invalid, no `src/main.mz` | | |
 | M0207 | assignment to a captured variable | M0208 | `inout` misuse or aliasing |
+| M0720-M0723 | trait not usable as `dyn` (object safety, docs/dyn.md) | M0724 | `dyn` value holding a capability |
 | M0209 | `?` misuse or error type mismatch | M0210 | `break`/`continue`/`return` out of place |
 
 ## Projects and modules
@@ -474,6 +475,9 @@ append-only Merkle log and version ranges (`mizan registry serve`, `mizan pkg pu
 associated types, generic impls with coherence checks, `From` in `?`, explicit type arguments, sized integer types and LSP
 code actions ([docs/types-v05.md](docs/types-v05.md)). Still not done: `dyn Trait`, affine resource types, the Lean
 soundness proof of the core calculus, TLS.
+
+Added in v0.7: `dyn Trait` values with object-safety checks (M0720-M0724) and dynamic dispatch in the interpreter and
+the C, wasm and LLVM backends ([docs/dyn.md](docs/dyn.md)).
 
 ### Deviations from docs/DESIGN.md
 

@@ -51,6 +51,7 @@ It needs `clang`, `opt` and `llvm-link` (LLVM 18 is what it is tested with); `MI
 | everything in the C backend's "supported" table (docs/native.md): all value types, records, enums, `with`, refinements, `distinct`, generics (monomorphized), traits, closures, pipelines, `match`, loops, `?`, contracts (`requires`/`ensures`/`old`/invariants/`decreases`/`assert`/`forall`/`exists`), built-in methods, `System` capabilities, projects | supported |
 | structured concurrency: `scope`, `spawn`/`join`, `map_result`, deadlines, cancellation, deadlock report, channels, `select`, actors, `par_map` on OS threads | supported (same scheduler: it is the C runtime's) |
 | `T.check` / `T.parse` / `T.from` as function values | supported |
+| `dyn Trait` values: IR vtables in the runtime's layout, dynamic dispatch, default methods, `inout` arguments (docs/dyn.md) | supported |
 | unboxed `Int`/`Float64`/`Bool` locals, parameters, results and arithmetic | supported |
 | a built-in method the runtime lacks (the same `std` modules the C backend lacks: clock, rng, fs fakes, env, process, log, net) | `M1104` (the C backend's `M1004`) |
 | `foreign "C"` functions (FFI) | `M1103` |
