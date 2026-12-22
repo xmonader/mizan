@@ -9,9 +9,43 @@
 //!   append <path> <text>        append to a file (`\n` is a newline)
 //!   remove <path>               delete a file or directory
 //!   git <dir>                   make <dir> a git repository with one commit; `$REV` is its id
+//!   serve <dir>                 start `mizan registry serve --root <dir>` on a free 127.0.0.1 port
+//!                               (on the same port when restarted); `$REG` is its URL
+//!   stop                        stop the registry
+//!   droplast <path>             remove the last line of a file
+//!   tamper <dir>                append a byte to every file in a directory
 //! `$T` is the copy's absolute path. Lines starting with `#` are comments.
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+
+/// The registry server of a scenario, stopped when dropped.
+struct Server(Option<Child>);
+
+impl Server {
+    fn stop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    fn start(&mut self, t: &Path, dir: &str, port: &str) -> Result<String, String> {
+        self.stop();
+        let addr = format!("127.0.0.1:{}", if port.is_empty() { "0" } else { port });
+        let mut c = Command::new(env!("CARGO_BIN_EXE_mizan")).args(["registry", "serve", "--root", dir, "--addr", &addr]).current_dir(t).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        let mut line = String::new();
+        std::io::BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).map_err(|e| e.to_string())?;
+        self.0 = Some(c);
+        line.trim().strip_prefix("mizan registry listening on ").map(str::to_string).ok_or(format!("registry did not start: `{line}`"))
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
 
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
@@ -60,13 +94,14 @@ fn run_script(name: &str, src: &Path) -> Result<(), String> {
     copy_dir(src, &t);
     let script = std::fs::read_to_string(src.join("script.txt")).map_err(|e| format!("no script.txt: {e}"))?;
     let mut rev = String::new();
+    let (mut server, mut reg) = (Server(None), String::new());
     let mut last: Option<Run> = None;
     for raw in script.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let line = line.replace("$T", t.to_str().unwrap()).replace("$REV", &rev);
+        let line = line.replace("$T", t.to_str().unwrap()).replace("$REV", &rev).replace("$REG", &reg);
         let ctx = |r: &Run| format!("after `{}`\nstdout:\n{}\nstderr:\n{}", r.line, r.out, r.err);
         if let Some(args) = line.strip_prefix("$ ") {
             finish(&mut last)?;
@@ -119,6 +154,25 @@ fn run_script(name: &str, src: &Path) -> Result<(), String> {
                 std::fs::remove_dir_all(&path).unwrap();
             } else {
                 std::fs::remove_file(&path).unwrap();
+            }
+        } else if let Some(d) = line.strip_prefix("serve ") {
+            finish(&mut last)?;
+            let port = reg.rsplit(':').next().filter(|_| !reg.is_empty()).unwrap_or("").to_string();
+            reg = server.start(&t, d, &port)?;
+        } else if line == "stop" {
+            finish(&mut last)?;
+            server.stop();
+        } else if let Some(p) = line.strip_prefix("droplast ") {
+            let text = std::fs::read_to_string(t.join(p)).map_err(|e| format!("cannot read {p}: {e}"))?;
+            let mut lines: Vec<&str> = text.lines().collect();
+            lines.pop();
+            std::fs::write(t.join(p), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        } else if let Some(d) = line.strip_prefix("tamper ") {
+            for e in std::fs::read_dir(t.join(d)).map_err(|e| format!("cannot read {d}: {e}"))? {
+                let p = e.unwrap().path();
+                let mut data = std::fs::read(&p).unwrap();
+                data.push(b'!');
+                std::fs::write(&p, data).unwrap();
             }
         } else if let Some(d) = line.strip_prefix("git ") {
             let dir = t.join(d);

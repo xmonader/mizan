@@ -1,0 +1,5 @@
+module n
+
+pub fn n() -> Int {
+  1
+}

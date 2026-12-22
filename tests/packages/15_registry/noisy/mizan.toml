@@ -1,0 +1,6 @@
+[package]
+name = "noisy"
+version = "0.1.0"
+
+[capabilities]
+uses = ["Out"]

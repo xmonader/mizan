@@ -9,7 +9,15 @@
 //! endings normalized to LF); `run`, `check`, `test` and `prove` refuse to build when a
 //! dependency no longer matches it. With a `vendor/` directory in the root, every dependency is
 //! taken from `vendor/<name>/` instead of its declared source, still checked against the lock.
-use crate::project::{item_name, line_span, mz_files, parse_manifest, parse_val, rest_is_empty, DepSource, Manifest, Val};
+//!
+//! A `registry` dependency names a registry URL and a version requirement; resolution picks the
+//! highest non-yanked version that satisfies every requirement on the package (preferring the
+//! locked one), verifies its owner signature, its inclusion in the registry's transparency log and
+//! its archive checksum, and pins the owner key and the log root in `mizan.lock` (see
+//! `docs/registry.md`).
+use crate::project::{item_name, line_span, mz_files, parse_manifest, parse_val, parse_version, rest_is_empty, DepSource, Manifest, Val};
+use crate::registry::{self, Client, Entry};
+use crate::semver::Req;
 use crate::sha256;
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, SourceMap, Span};
@@ -36,6 +44,10 @@ pub struct Package {
     pub hash: String,
     /// The package that first required this one.
     pub required_by: String,
+    /// `sha256:<hex>` of the registry archive (registry dependencies only).
+    pub checksum: Option<String>,
+    /// `ed25519:<hex>` owner key that signed this version (registry dependencies only).
+    pub key: Option<String>,
     /// What makes two requirements the same package: canonical directory or git url and commit.
     id: String,
 }
@@ -55,7 +67,38 @@ impl Package {
 #[derive(Debug, Clone)]
 pub struct Graph {
     pub packages: Vec<Package>,
+    /// Transparency-log state of each registry used, as verified during resolution.
+    pub registries: Vec<RegState>,
 }
+
+/// The size and root (hex) of a registry's transparency log, as recorded in `mizan.lock`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegState {
+    pub url: String,
+    pub size: usize,
+    pub root: String,
+}
+
+/// Resolution options.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Opts {
+    /// Accept a registry package whose owner key differs from the one pinned in `mizan.lock`.
+    pub accept_new_key: bool,
+    /// Ignore the versions recorded in `mizan.lock` and pick the newest that fit.
+    pub update: bool,
+}
+
+/// State kept across resolution passes.
+#[derive(Default)]
+struct Shared {
+    /// Every requirement seen on a registry package: (requirement, required by).
+    reqs: HashMap<String, Vec<(Req, String)>>,
+    indexes: HashMap<(String, String), Vec<Entry>>,
+    regs: Vec<RegState>,
+    restart: bool,
+}
+
+type Located = (PathBuf, String, Option<String>, String, (Option<String>, Option<String>));
 
 impl Graph {
     pub fn root(&self) -> &Package {
@@ -170,9 +213,165 @@ struct Resolver<'a> {
     pkgs: Vec<Package>,
     stack: Vec<String>,
     diags: Vec<Diagnostic>,
+    sh: &'a mut Shared,
+    opts: Opts,
+    online: bool,
+    lock: &'a [LockEntry],
+    lock_regs: &'a [RegState],
 }
 
 impl Resolver<'_> {
+    fn all_match(&self, name: &str, v: (u64, u64, u64)) -> bool {
+        self.sh.reqs.get(name).is_none_or(|rs| rs.iter().all(|(r, _)| r.matches(v)))
+    }
+
+    fn locked(&self, name: &str, source: &str) -> Option<&LockEntry> {
+        self.lock.iter().find(|l| l.name == name && l.source == source)
+    }
+
+    fn index(&mut self, url: &str, name: &str, sp: Span) -> Option<Vec<Entry>> {
+        let k = (url.to_string(), name.to_string());
+        if let Some(ix) = self.sh.indexes.get(&k) {
+            return Some(ix.clone());
+        }
+        match Client::new(url).index(name) {
+            Ok(ix) => {
+                let v = ix.map(|i| i.versions).unwrap_or_default();
+                self.sh.indexes.insert(k, v.clone());
+                Some(v)
+            }
+            Err(e) => {
+                self.diags.push(Diagnostic::new("M0150", sp, format!("dependency `{name}`: {e}")));
+                None
+            }
+        }
+    }
+
+    /// The version to use: the locked one if it still fits, else the highest non-yanked fit.
+    fn choose(&mut self, name: &str, url: &str, sp: Span) -> Option<Entry> {
+        let idx = self.index(url, name, sp)?;
+        let reqs = self.sh.reqs.get(name).cloned().unwrap_or_default();
+        let ok: Vec<&Entry> = idx.iter().filter(|e| reqs.iter().all(|(r, _)| r.matches(e.v()))).collect();
+        let locked = if self.opts.update { None } else { self.locked(name, &format!("registry+{url}")).map(|l| l.version.clone()) };
+        if let Some(e) = locked.and_then(|lv| ok.iter().find(|e| e.version == lv)) {
+            return Some((*e).clone());
+        }
+        if let Some(e) = ok.iter().filter(|e| !e.yanked).max_by_key(|e| e.v()) {
+            return Some((*e).clone());
+        }
+        let shown = reqs.iter().map(|(r, b)| format!("`{}` (by `{b}`)", r.text)).collect::<Vec<_>>().join(" and ");
+        let mut avail: Vec<&Entry> = idx.iter().filter(|e| !e.yanked).collect();
+        avail.sort_by_key(|e| e.v());
+        let avail = if avail.is_empty() { "none".to_string() } else { avail.iter().map(|e| e.version.as_str()).collect::<Vec<_>>().join(", ") };
+        let msg = if reqs.len() > 1 {
+            format!("package `{name}` has conflicting requirements: {shown}; no published version satisfies all of them")
+        } else {
+            format!("no published version of `{name}` matches {shown}")
+        };
+        let yanked = if ok.is_empty() { "" } else { " (the versions that match are yanked)" };
+        self.diags.push(Diagnostic::new("M0151", sp, msg).with_note(format!("versions of `{name}` at {url}: {avail}{yanked}")));
+        None
+    }
+
+    fn log(&mut self, url: &str, sp: Span) -> Option<(usize, crate::merkle::Hash)> {
+        if let Some(r) = self.sh.regs.iter().find(|r| r.url == url) {
+            return Some((r.size, crate::ed25519::unhex::<32>(&r.root)?));
+        }
+        let stored = self.lock_regs.iter().find(|r| r.url == url).and_then(|r| Some((r.size, crate::ed25519::unhex::<32>(&r.root)?)));
+        match registry::check_log(&Client::new(url), stored) {
+            Ok((size, root)) => {
+                self.sh.regs.push(RegState { url: url.to_string(), size, root: sha256::hex(&root) });
+                Some((size, root))
+            }
+            Err((code, m)) => {
+                let d = Diagnostic::new(code, sp, m);
+                self.diags.push(if code == "M0156" { d.with_note("do not trust this registry until its operator explains the rewrite; the log root in `mizan.lock` is the evidence") } else { d });
+                None
+            }
+        }
+    }
+
+    /// A locked registry package already in the local cache: no network needed.
+    fn offline(&mut self, name: &str, source: &str, url: &str) -> Option<Located> {
+        let l = self.locked(name, source)?.clone();
+        if !self.all_match(name, parse_version(&l.version)?) {
+            return None;
+        }
+        let short = l.checksum.as_deref()?.strip_prefix("sha256:")?.get(..16)?.to_string();
+        let dir = self.root.join(".mizan-cache").join("registry").join(format!("{name}-{}-{short}", l.version));
+        if !dir.join("mizan.toml").is_file() {
+            return None;
+        }
+        if self.sh.regs.iter().all(|r| r.url != url) {
+            if let Some(r) = self.lock_regs.iter().find(|r| r.url == url) {
+                self.sh.regs.push(r.clone());
+            }
+        }
+        Some((dir, source.to_string(), None, format!("{source}#{name}"), (l.checksum, l.key)))
+    }
+
+    fn registry(&mut self, by: &str, name: &str, url: &str, req_text: &str, sp: Span) -> Option<Located> {
+        let req = match Req::parse(req_text) {
+            Ok(r) => r,
+            Err(e) => {
+                self.diags.push(Diagnostic::new("M0114", sp, format!("dependency `{name}`: {e}")));
+                return None;
+            }
+        };
+        let source = format!("registry+{url}");
+        let id = format!("{source}#{name}");
+        let list = self.sh.reqs.entry(name.to_string()).or_default();
+        if !list.iter().any(|(r, b)| r.text == req.text && b == by) {
+            list.push((req, by.to_string()));
+        }
+        if let Some(prev) = self.pkgs.iter().find(|p| p.name == name) {
+            if prev.id != id {
+                let msg = format!("package `{name}` is required from two sources: `{}` (by `{}`) and `{source}` (by `{by}`)", prev.shown_source(), prev.required_by);
+                self.diags.push(Diagnostic::new("M0118", sp, msg).with_note("a build uses one version of each package; point both requirements at the same source"));
+            } else if !self.all_match(name, parse_version(&prev.version).unwrap_or_default()) && self.choose(name, url, sp).is_some() {
+                self.sh.restart = true;
+            }
+            return None;
+        }
+        if !self.online {
+            if let Some(x) = self.offline(name, &source, url) {
+                return Some(x);
+            }
+        }
+        let e = self.choose(name, url, sp)?;
+        let client = Client::new(url);
+        let key = format!("ed25519:{}", e.key);
+        if !e.record(name).verify() {
+            self.diags.push(
+                Diagnostic::new("M0153", sp, format!("the index entry of `{name}` {} at {url} carries a signature that does not verify under its key {key}", e.version))
+                    .with_note("the registry or the network altered the entry; it was not installed"),
+            );
+            return None;
+        }
+        if let Some(pin) = self.locked(name, &source).and_then(|l| l.key.clone()) {
+            if pin != key && !self.opts.accept_new_key {
+                self.diags.push(
+                    Diagnostic::new("M0154", sp, format!("the owner key of `{name}` changed: `mizan.lock` pins {pin}, but {} is signed by {key}", e.version))
+                        .with_note("a new key means a new owner or a stolen account; confirm the change with the publisher, then run `mizan pkg update --accept-new-key`"),
+                );
+                return None;
+            }
+        }
+        let (size, root) = self.log(url, sp)?;
+        if let Err((code, m)) = registry::check_inclusion(&client, name, &e, size, &root) {
+            self.diags.push(Diagnostic::new(code, sp, m));
+            return None;
+        }
+        let cache = self.root.join(".mizan-cache").join("registry");
+        match registry::install(&cache, &client, name, &e) {
+            Ok(dir) => Some((dir, source, None, id, (Some(format!("sha256:{}", e.sha)), Some(key)))),
+            Err((code, m)) => {
+                self.diags.push(Diagnostic::new(code, sp, m));
+                None
+            }
+        }
+    }
+
     fn read(&mut self, dir: &Path, sp: Span, name: &str) -> Option<(Manifest, u16, String)> {
         let mpath = dir.join("mizan.toml");
         let Ok(text) = std::fs::read_to_string(&mpath) else {
@@ -208,14 +407,14 @@ impl Resolver<'_> {
                     self.diags.push(Diagnostic::new("M0123", sp, format!("`vendor/` has no copy of `{}`: expected `{}` (run `mizan pkg vendor` again, or delete `vendor/` to use the declared sources)", dep.name, dir.display())));
                     continue;
                 }
-                (dir, "vendor".to_string(), None, format!("vendor:{}", dep.name))
+                (dir, "vendor".to_string(), None, format!("vendor:{}", dep.name), (None, None))
             } else {
                 match &dep.source {
                     DepSource::Path(p) => match pkg.dir.join(p).canonicalize() {
                         Ok(dir) => {
                             let src = format!("path+{}", relative(&self.root, &dir));
                             let id = dir.display().to_string();
-                            (dir, src, None, id)
+                            (dir, src, None, id, (None, None))
                         }
                         Err(_) => {
                             self.diags.push(Diagnostic::new("M0115", sp, format!("dependency `{}`: `{p}` does not exist (relative to `{}`)", dep.name, pkg.dir.display())));
@@ -225,16 +424,20 @@ impl Resolver<'_> {
                     DepSource::Git { url, rev } => match checkout(&self.root, &dep.name, url, rev) {
                         Ok((dir, full)) => {
                             let id = format!("git+{url}@{full}");
-                            (dir, format!("git+{url}"), Some(full), id)
+                            (dir, format!("git+{url}"), Some(full), id, (None, None))
                         }
                         Err(e) => {
                             self.diags.push(Diagnostic::new("M0116", sp, format!("dependency `{}`: {e}", dep.name)));
                             continue;
                         }
                     },
+                    DepSource::Registry { url, req } => match self.registry(&pkg.name, &dep.name, url, req, sp) {
+                        Some(x) => x,
+                        None => continue,
+                    },
                 }
             };
-            let (dir, source, rev, id) = located;
+            let (dir, source, rev, id, (checksum, key)) = located;
             if let Some(prev) = self.pkgs.iter().find(|p| p.name == dep.name) {
                 if prev.id != id {
                     let now = match &rev {
@@ -273,6 +476,8 @@ impl Resolver<'_> {
                 manifest_text: text,
                 hash,
                 required_by: pkg.name.clone(),
+                checksum,
+                key,
                 id,
             };
             self.visit(child);
@@ -284,6 +489,12 @@ impl Resolver<'_> {
 
 /// Resolve the dependency graph of the project in `dir`.
 pub fn resolve(sm: &mut SourceMap, dir: &Path, mode: Mode) -> Result<Graph, Vec<Diagnostic>> {
+    resolve_opts(sm, dir, mode, Opts::default())
+}
+
+/// [`resolve`] with options. In [`Mode::Declared`] registries are always asked (and the log
+/// checked); in [`Mode::Auto`] a locked registry package already in the cache is used offline.
+pub fn resolve_opts(sm: &mut SourceMap, dir: &Path, mode: Mode, opts: Opts) -> Result<Graph, Vec<Diagnostic>> {
     let mpath = dir.join("mizan.toml");
     let Ok(text) = std::fs::read_to_string(&mpath) else {
         let f = sm.add(&mpath.display().to_string(), "");
@@ -306,14 +517,29 @@ pub fn resolve(sm: &mut SourceMap, dir: &Path, mode: Mode) -> Result<Graph, Vec<
         manifest_text: text,
         hash: String::new(),
         required_by: String::new(),
+        checksum: None,
+        key: None,
         id: root.display().to_string(),
     };
-    let mut r = Resolver { sm, root, vendor, pkgs: Vec::new(), stack: Vec::new(), diags: Vec::new() };
-    r.visit(pkg);
-    if r.diags.is_empty() {
-        Ok(Graph { packages: r.pkgs })
-    } else {
-        Err(r.diags)
+    let (lock, lock_regs) = std::fs::read_to_string(root.join("mizan.lock")).ok().and_then(|t| parse_lock_full(&t).ok()).unwrap_or_default();
+    let mut sh = Shared::default();
+    let mut pass = 0;
+    loop {
+        sh.restart = false;
+        let mut r = Resolver { sm: &mut *sm, root: root.clone(), vendor: vendor.clone(), pkgs: Vec::new(), stack: Vec::new(), diags: Vec::new(), sh: &mut sh, opts, online: mode == Mode::Declared, lock: &lock, lock_regs: &lock_regs };
+        r.visit(pkg.clone());
+        let (pkgs, diags) = (r.pkgs, r.diags);
+        pass += 1;
+        if !diags.is_empty() {
+            return Err(diags);
+        }
+        if sh.restart && pass < 8 {
+            continue;
+        }
+        let used: HashSet<String> = pkgs.iter().filter_map(|p| p.source.strip_prefix("registry+").map(str::to_string)).collect();
+        let mut registries: Vec<RegState> = sh.regs.iter().filter(|r| used.contains(&r.url)).cloned().collect();
+        registries.sort_by(|a, b| a.url.cmp(&b.url));
+        return Ok(Graph { packages: pkgs, registries });
     }
 }
 
@@ -337,7 +563,16 @@ pub fn render_lock(g: &Graph) -> String {
         if let Some(r) = &p.rev {
             out += &format!("rev = {}\n", quote(r));
         }
+        if let Some(c) = &p.checksum {
+            out += &format!("checksum = {}\n", quote(c));
+        }
+        if let Some(k) = &p.key {
+            out += &format!("key = {}\n", quote(k));
+        }
         out += &format!("hash = {}\ndependencies = {}\n", quote(&p.hash), quote_list(&deps));
+    }
+    for r in &g.registries {
+        out += &format!("\n[[registry]]\nurl = {}\nlog_size = {}\nlog_root = {}\n", quote(&r.url), quote(&r.size.to_string()), quote(&r.root));
     }
     out
 }
@@ -351,13 +586,22 @@ pub struct LockEntry {
     pub rev: Option<String>,
     pub hash: String,
     pub dependencies: Vec<String>,
+    pub checksum: Option<String>,
+    pub key: Option<String>,
     /// Zero-based line of `[[package]]`.
     pub line: usize,
 }
 
 /// Parse `mizan.lock`; errors carry the zero-based line.
 pub fn parse_lock(text: &str) -> Result<Vec<LockEntry>, (usize, String)> {
+    parse_lock_full(text).map(|(e, _)| e)
+}
+
+/// Parse `mizan.lock` with its `[[registry]]` tables.
+pub fn parse_lock_full(text: &str) -> Result<(Vec<LockEntry>, Vec<RegState>), (usize, String)> {
     let mut out: Vec<LockEntry> = Vec::new();
+    let mut regs: Vec<RegState> = Vec::new();
+    let mut in_reg = false;
     let mut version_seen = false;
     for (i, raw) in text.lines().enumerate() {
         let line = raw.trim();
@@ -366,11 +610,17 @@ pub fn parse_lock(text: &str) -> Result<Vec<LockEntry>, (usize, String)> {
         }
         if line == "[[package]]" {
             out.push(LockEntry { line: i, ..LockEntry::default() });
+            in_reg = false;
+            continue;
+        }
+        if line == "[[registry]]" {
+            regs.push(RegState::default());
+            in_reg = true;
             continue;
         }
         let Some((k, v)) = line.split_once('=') else { return Err((i, "expected `key = value`".into())) };
         let k = k.trim();
-        if out.is_empty() && k == "version" {
+        if out.is_empty() && regs.is_empty() && k == "version" {
             if !rest_is_empty(v.trim().strip_prefix('1').unwrap_or("x")) {
                 return Err((i, "unsupported lockfile version (expected 1)".into()));
             }
@@ -378,6 +628,16 @@ pub fn parse_lock(text: &str) -> Result<Vec<LockEntry>, (usize, String)> {
             continue;
         }
         let Some((val, _)) = parse_val(v, false).filter(|(_, r)| rest_is_empty(r)) else { return Err((i, format!("bad value for `{k}`"))) };
+        if in_reg {
+            let r = regs.last_mut().expect("in a registry table");
+            match (k, val) {
+                ("url", Val::Str(s)) => r.url = s,
+                ("log_size", Val::Str(s)) => r.size = s.parse().map_err(|_| (i, "`log_size` must be a number".to_string()))?,
+                ("log_root", Val::Str(s)) => r.root = s,
+                _ => return Err((i, format!("unexpected key `{k}` in `[[registry]]`"))),
+            }
+            continue;
+        }
         let Some(e) = out.last_mut() else {
             return Err((i, format!("unexpected key `{k}` before the first `[[package]]`")));
         };
@@ -387,6 +647,8 @@ pub fn parse_lock(text: &str) -> Result<Vec<LockEntry>, (usize, String)> {
             ("source", Val::Str(s)) => e.source = s,
             ("rev", Val::Str(s)) => e.rev = Some(s),
             ("hash", Val::Str(s)) => e.hash = s,
+            ("checksum", Val::Str(s)) => e.checksum = Some(s),
+            ("key", Val::Str(s)) => e.key = Some(s),
             ("dependencies", Val::Arr(a)) => e.dependencies = a,
             _ => return Err((i, format!("unexpected key `{k}` in `[[package]]`"))),
         }
@@ -397,7 +659,10 @@ pub fn parse_lock(text: &str) -> Result<Vec<LockEntry>, (usize, String)> {
     if let Some(e) = out.iter().find(|e| e.name.is_empty() || e.hash.is_empty() || e.source.is_empty()) {
         return Err((e.line, "`[[package]]` needs `name`, `source` and `hash`".into()));
     }
-    Ok(out)
+    if regs.iter().any(|r| r.url.is_empty() || r.root.len() != 64) {
+        return Err((0, "`[[registry]]` needs `url`, `log_size` and a 64-digit `log_root`".into()));
+    }
+    Ok((out, regs))
 }
 
 /// Compare `g` with `<dir>/mizan.lock`.
@@ -508,6 +773,7 @@ pub fn dependency_entry(source: &DepSource, allow: &[String]) -> String {
     let mut parts = match source {
         DepSource::Path(p) => vec![format!("path = {}", quote(p))],
         DepSource::Git { url, rev } => vec![format!("git = {}", quote(url)), format!("rev = {}", quote(rev))],
+        DepSource::Registry { url, req } => vec![format!("registry = {}", quote(url)), format!("version = {}", quote(req))],
     };
     if !allow.is_empty() {
         parts.push(format!("allow = {}", quote_list(allow)));

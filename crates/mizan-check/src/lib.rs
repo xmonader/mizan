@@ -13,6 +13,7 @@ pub mod sha512;
 pub mod ed25519;
 pub mod merkle;
 pub mod semver;
+pub mod registry;
 pub mod exhaust;
 pub mod types;
 
