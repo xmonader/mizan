@@ -140,6 +140,17 @@ Kept on purpose: `requires` (an unverified caller may still violate it), and the
 loop-invariant and record-invariant checks inside the body (they are not individually removable at the AST
 level that the interpreter and the C backend share; they are cheap, and proved not to fail).
 
+## Type safety of the core calculus (Lean 4)
+
+[`proof/`](../proof/README.md) holds a machine-checked Lean 4 proof, with no `sorry` and no custom axioms, that
+well-typed programs of Mizan Core don't get stuck: they finish with a value, trap with a defined runtime error, or
+keep stepping. Core covers `Int`/`Bool`/`Unit`, range types with checked arithmetic and narrowing, first-class
+recursive functions with `requires`/`ensures` checked at run time, records, enums with exhaustive `match`, and `var`
+locals with a store (with a no-aliasing theorem); the semantics is also proved deterministic. It models the Checked
+level, not `mizan prove`, and it is a proof about the calculus, not about the Rust checker or interpreter. Build it
+with `lake build` and check it with `proof/check.sh`; `cargo test -p mizan-cli --test lean_proof` runs the check when
+`lake` is on PATH.
+
 ## Tests
 
 `tests/verify` holds 55 programs (run by `cargo test -p mizan-cli --test verify`). Added for these features:
