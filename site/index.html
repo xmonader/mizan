@@ -539,7 +539,7 @@ total = 15</code></pre><!-- /out -->
         <span class="badge done">Works</span>
         <ul>
           <li>Checker with stable error codes, reference interpreter, formatter, REPL, language server</li>
-          <li>Contracts at run time; <code>mizan prove</code> over integers, lists, strings, maps, generics, list lambdas, <code>for</code> loops and <code>?</code></li>
+          <li>Contracts at run time; <code>mizan prove</code> over integers, <code>Float64</code>, lists, strings, maps, generics, closures, <code>dyn</code> and trait contracts, <code>for</code> loops and <code>?</code>; <code>@proved(laws)</code>; <code>--elide-proved-checks</code> to run proved functions without their checks</li>
           <li>A Lean 4 type-safety proof of the core calculus, with no <code>sorry</code> and no custom axioms</li>
           <li>C, LLVM and wasm32-wasi backends, differentially tested against the interpreter</li>
           <li>Scopes, actors, bounded channels, <code>select</code>; <code>par_map</code> on threads in native builds</li>
@@ -559,7 +559,7 @@ total = 15</code></pre><!-- /out -->
           <li>True machine-width sized integers (today they are ranges of 64-bit <code>Int</code>) and saturating operators</li>
           <li>Tasks, channels and files in wasm (no unwinding or threads there yet)</li>
           <li>Parallel <code>spawn</code>ed tasks: only <code>par_map</code> runs in parallel; the interpreter runs it sequentially</li>
-          <li><code>Float64</code>, closures and <code>dyn</code> in proved code; <code>@proved(laws)</code>; removing run-time checks from proved code</li>
+          <li>Removing division and built-in checks from proved code; trait method contracts checked at run time</li>
           <li>A mechanized link between the Lean model and the Rust implementation</li>
           <li>Macro repetition <code>$(...)*</code>, macros in type and pattern position</li>
           <li>Testing on platforms other than x86-64 Linux</li>

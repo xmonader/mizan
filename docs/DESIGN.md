@@ -500,10 +500,13 @@ Every contract is checked; the module’s level decides whether it is checked at
 Release builds keep run-time checks in Checked modules. Turning them off is a separate, visible flag (`--unchecked`) that `mizan audit` reports.
 
 > **Implementation note.** The current implementation does not remove run-time checks from `@proved` code by default
-> (see "Deviations from docs/DESIGN.md" in the [README](../README.md#deviations-from-docsdesignmd)). The opt-in flag
-> `--trust-proofs` drops only the `ensures` checks of functions whose obligations are all in the proof cache
-> ([verify.md](verify.md#running-proved-code-without-its-checks---trust-proofs)); the same applies to "elided where
-> proved" in the table above. There is no `--unchecked` flag.
+> (see "Deviations from docs/DESIGN.md" in the [README](../README.md#deviations-from-docsdesignmd)). The opt-in option
+> `--elide-proved-checks` (of `run`, `test` and `build`) omits the overflow (`+ - *`), list-read bounds, refinement,
+> `assert`, loop invariant and measure, `requires`/`ensures` and record-invariant checks of functions whose every
+> obligation is proved in the proof cache for exactly that source (checked by SHA-256), and never an unproved one
+> ([verify.md](verify.md#running-proved-code-without-its-checks---elide-proved-checks)); division, negation and the
+> checks inside built-in functions stay. The same applies to "elided where proved" in the table above. The older
+> `--trust-proofs` drops only `ensures` checks. There is no `--unchecked` flag.
 
 **Specification language**
 

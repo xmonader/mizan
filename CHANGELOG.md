@@ -11,6 +11,22 @@ the README.
   inside the current input, instead of `<repl>:L:C`.
 - `mizan --help` lists `--trust-proofs` and the `build` flags `--backend`, `--target`, `-O<n>`,
   `--emit-llvm` and `--lib`.
+- `mizan prove` accepts `Float64`: IEEE binary64 in SMT (`FloatingPoint 11 53`, round to nearest-even), with the
+  run-time comparison order (false with a NaN, else the total order of the bits, so `-0.0 < 0.0`) and IEEE `==`;
+  obligations for `to_int`, `clamp` and `format`. `==` on structures that hold floats, and generic instantiations
+  with them, are rejected (M0910) ([docs/verify.md](docs/verify.md#floats)).
+- Closures in verified code: a lambda that becomes a value is proved safe for every argument of its parameter
+  types; `let`-bound lambdas are read at their calls; calls through other function values are opaque
+  ([docs/verify.md](docs/verify.md#closures-and-function-values)).
+- Trait method signatures may carry `requires`/`ensures`, now type-checked; `mizan prove` proves every impl against
+  them and uses them at static, `dyn` and generic calls. They are not checked at run time.
+- `@proved(laws)` on a trait impl or a module line proves the trait's laws for the impl (M0914 with a
+  counterexample when one fails).
+- `--elide-proved-checks` for `run`, `test` and `build`: omits the overflow (`+ - *`), list-read bounds, refinement,
+  `assert`, loop invariant and measure, `requires`/`ensures` and record-invariant checks of functions whose every
+  obligation (and everything they rely on) is proved in the proof cache for exactly that source. Proof cache
+  entries now also record the SHA-256 of their query, which this option requires. Benchmark:
+  [bench/proved_checks.mz](bench/proved_checks.mz) ([docs/verify.md](docs/verify.md#running-proved-code-without-its-checks---elide-proved-checks)).
 
 ## v0.7
 

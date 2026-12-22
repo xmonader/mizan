@@ -353,10 +353,12 @@ module bank @proved          // every function in the module
 | --- | --- |
 | `@total` | termination (every loop and recursive call has a `decreases` measure that is non-negative and shrinks) and that no run-time check can fail: overflow, division by zero, bounds, refinements, callee preconditions, record and loop invariants, `assert` |
 | `@proved` | everything `@total` proves, plus the function's own `ensures` |
+| `@proved(laws)` | on a trait impl or a module line: `@proved` for the impl's methods, plus every law of the trait for that impl (M0914) |
 
 `ghost fn` and `lemma` are always verified at the `@proved` level. Functions that take a capability (`main(sys:
 System)`) in a verified module are reported with a note and not proved; trait-impl methods are reported the same
-way. `mizan prove` prints `N obligations, M proved, K cached, F failed, U unknown` and exits 1 unless every
+way, unless the trait method has a contract (then every impl of it is proved against that contract) or the impl is
+`@proved(laws)`. `mizan prove` prints `N obligations, M proved, K cached, F failed, U unknown` and exits 1 unless every
 obligation is proved. "Unknown" (the solver hit its resource limit) is never counted as proved.
 
 ```
@@ -391,6 +393,9 @@ cvc5 code path exists (`--rlimit-per`, `set-logic ALL`) but has not been run.
 | Loop invariant | on entry and preserved by every iteration | M0908 |
 | Termination | loop `decreases`: `>= 0` at each iteration start and strictly smaller at its end; recursive calls (direct or mutual): `0 <= measure` and the callee's measure at the call `<` the caller's measure at entry | M0909 |
 | `assert e` | proved, then assumed for the rest of the path | M0911 |
+| Float conversions and bounds | `x.to_int()` (finite and in Int range, M0901), `clamp` and `format` arguments (M0905) | M0901, M0905 |
+| Trait method contract | every impl proved against the trait's `ensures` (M0906); the trait's `requires` at every call (M0905) | M0905, M0906 |
+| Trait law | each law of the trait, for an impl marked `@proved(laws)` | M0914 |
 
 Assumed without proof at each point: the parameters' types (i64 range, refinements, record invariants, list
 element types), the function's `requires`, the callee's `ensures` and result type after a call, loop invariants
@@ -398,17 +403,22 @@ at the loop head, and a lemma's `ensures` after `lemma_name(args)` is called as 
 
 ### What verified code may use
 
-`Int`, `Bool`, `Unit`, `String`, `List[T]`, `Map[K, V]`, `Option[T]`, `Result[T, E]`, records and enums (generic
-ones too), refinement and plain aliases, generic functions, `let`/`var`, assignment, `if`/`else`, `match`, `while`
-with `invariant` and `decreases`, `for` over ranges and lists, `break`/`continue`, `return`, `?`, lambdas passed
-to `map`/`filter`/`fold`/`any`/`all` on a list, wrapping operators, `assert`, calls to user functions, methods and
-lemmas (with `inout` arguments that are variables), `forall`/`exists` over ranges, indices and a list's elements,
-and `old(e)` in `ensures`. The full table, with the SMT encoding of each construct, is in
+`Int`, `Bool`, `Unit`, `String`, `Float64` (IEEE binary64, with the run-time comparison order and NaN rules),
+`List[T]`, `Map[K, V]`, `Option[T]`, `Result[T, E]`, records and enums (generic ones too), refinement and plain
+aliases, generic functions, `let`/`var`, assignment, `if`/`else`, `match`, `while` with `invariant` and `decreases`,
+`for` over ranges and lists, `break`/`continue`, `return`, `?`, lambdas (passed to list methods, stored, passed to
+user functions: an escaping lambda is proved safe for every argument of its parameter types), function-typed
+parameters (calls through them are opaque), `dyn Trait` values and trait method calls (reasoned about through the
+trait method's contract), wrapping operators, `assert`, calls to user functions, methods and lemmas (with `inout`
+arguments that are variables), `forall`/`exists` over ranges, indices and a list's elements, and `old(e)` in
+`ensures`. The full table, with the SMT encoding of each construct, is in
 [docs/verify.md](docs/verify.md).
 
-Rejected with M0910, naming the construct (never skipped): `Float64`, tuples, `distinct` types, other closures and
-function values, trait method calls, `loop` (use `while true` with `decreases` and `break`), `T.check(...)` (narrow
-with `if` instead), scopes, tasks, actors, channels and `select`, destructuring `let`. `@total`/`@proved` loops
+Rejected with M0910, naming the construct (never skipped): `==` on structures that hold floats (IEEE equality is
+not identity) and on function or `dyn` values, generic functions instantiated with float-holding types, closures
+that call their own recursion group, tuples, `distinct` types, `loop` (use `while true` with `decreases` and
+`break`), `T.check(...)` (narrow with `if` instead), scopes, tasks, actors, channels and `select`, destructuring
+`let`. `@total`/`@proved` loops
 without `decreases` are M0931; recursion without `decreases` is M0930; a contract that calls back into its own
 recursion group is M0932.
 
@@ -444,10 +454,14 @@ The verifier is sound only relative to: the SMT solver; this crate's VC generati
 programs in `tests/verify`, including programs that must fail, but not mechanically verified); the type checker
 and its exhaustiveness check (a `match` is assumed to cover every value); the reference interpreter for the
 behaviour that the encoding models. Calls from verified code to unverified (checked) functions assume those
-functions' `ensures`, which are checked at run time. Run-time checks are not removed from proved code: the
-interpreter checks every contract whether or not it was proved, except clauses that mention ghost functions,
-which are erased and are established only by `mizan prove`. The opt-in `--trust-proofs` flag of `run`, `test`
-and `build` drops the `ensures` checks of functions whose obligations are all in the proof cache
+functions' `ensures`, which are checked at run time. Trait method contracts are not checked at run time; calls
+through `dyn` values and type parameters assume them only when every impl is proved against them. By default
+run-time checks are not removed from proved code: the interpreter checks every contract whether or not it was
+proved, except clauses that mention ghost functions, which are erased and are established only by `mizan prove`.
+The opt-in `--elide-proved-checks` option of `run`, `test` and `build` omits the overflow, list-bounds, refinement,
+`assert`, loop, `requires`/`ensures` and record-invariant checks of functions whose obligations are all proved in
+the proof cache for exactly that source (SHA-256 of each query); then the backends' memory safety for those list
+reads rests on the proofs, and so on this trust base. The older `--trust-proofs` drops only `ensures` checks
 ([docs/verify.md](docs/verify.md)).
 
 ### Verification diagnostics
@@ -463,7 +477,7 @@ and `build` drops the `ensures` checks of functions whose obligations are all in
 | M0906 | postcondition may not hold | M0921 | ghost function in a contract of unverified code |
 | M0907 | record invariant may not hold | M0930 | recursion without `decreases` |
 | M0908 | loop invariant may not hold on entry or be preserved | M0931 | verified `while` loop without `decreases` |
-| | | M0932 | contract depends on its own recursion group |
+| M0914 | trait law may not hold for an `@proved(laws)` impl | M0932 | contract depends on its own recursion group |
 
 ## Language server (`mizan lsp`)
 
@@ -501,7 +515,7 @@ change re-checks the file or project),
 | Modules and packages | `module`, explicit `import` of std and user items; projects with `mizan.toml` and `src/`, `pub` visibility, cycle detection, `mizan new`; path, git and registry dependencies with version ranges, `mizan.lock` with SHA-256 hashes, vendoring, capability manifests and approvals, API diff and semver gate ([docs/packages.md](docs/packages.md)); a registry with Ed25519-signed packages and an append-only Merkle log, `mizan pkg publish`/`yank`/`transfer` ([docs/registry.md](docs/registry.md)) | Separate compilation, private names repeated across modules (see deviations), re-exports, qualified references (`util.f()`), several versions of one package in a build, HTTPS registries and mirrors |
 | Types | `Int`, `Float64`, `Bool`, `String`, `Unit`, `List`, `Map`, `Set`, `Option`, `Result`, tuples, functions, records, enums, generics with local inference and trait bounds, explicit type arguments (`f[Int](x)`), `range`/`where` refinements, `distinct`; trait default methods, associated types, generic impls with coherence checks, `From` conversions in `?`, `const`; sized integers `Int8`..`UInt64` as range refinements of `Int`; `dyn Trait` with object-safety checks ([docs/dyn.md](docs/dyn.md)); affine `resource record` types with `sink` parameters and deterministic `drop` ([docs/resources.md](docs/resources.md)) ([docs/types-v05.md](docs/types-v05.md)) | `Float32`, `Bytes`, `Array[T, N]`, saturating operators (`+|`), sized integers as machine types with their own overflow (full `UInt64`), downcasting a `dyn` value, drops on panic or task cancellation, resources in fields or list elements by assignment, generic functions over resources, generic `From` impls, specialization |
 | Static checks | Exhaustiveness and reachability (Maranget usefulness), definite initialization, immutability, purity of contracts, named-argument rule, compile-time literal range checks, actor rules, the ownership pass for resources (M0480-M0488), must-use warning for dropped `Result`s (W0101); in `@total`/`@proved` code, implicit narrowing from flow facts (`if x >= 0 { let n: Nat = x }`) becomes a proof obligation | Flow narrowing in unverified code (it still needs `T.check`) |
-| Verification | Run-time checking of every contract, invariant, refinement, loop invariant and measure; trait laws by property testing; `@total`/`@proved` modules and functions, `ghost fn`, `lemma`, `old()`, `decreases`; `mizan prove` with Z3 over integers, lists, strings, maps, generics, list lambdas, `for`/`break`/`continue` and `?` ([docs/verify.md](docs/verify.md)); counterexamples, proof cache; `--trust-proofs` drops the `ensures` checks of proved functions; a Lean 4 type-safety proof of Mizan Core with no `sorry` ([proof/README.md](proof/README.md)) | Removing the other run-time checks from proved code, `@proved(laws)`, `Float64` in verified code, quantifiers over map keys, function-typed parameters in verified code, a verified checker or interpreter (the Lean proof is about the calculus), testing with cvc5, differential testing of the VC generator, counterexample shrinking, `mizan fuzz`, `mizan mutate` |
+| Verification | Run-time checking of every contract, invariant, refinement, loop invariant and measure; trait laws by property testing; `@total`/`@proved` modules and functions, `ghost fn`, `lemma`, `old()`, `decreases`; `mizan prove` with Z3 over integers, `Float64` (IEEE binary64), lists, strings, maps, generics, lambdas and function values, `dyn Trait` and trait calls through trait method contracts, `for`/`break`/`continue` and `?`, `@proved(laws)` ([docs/verify.md](docs/verify.md)); counterexamples, proof cache with SHA-256-checked entries; `--elide-proved-checks` omits the run-time checks of fully proved functions in the interpreter, C, LLVM and wasm (`--trust-proofs` drops only `ensures`); a Lean 4 type-safety proof of Mizan Core with no `sorry` ([proof/README.md](proof/README.md)) | Omitting division, negation, list-write and built-in checks; trait method contracts checked at run time; contracts on function-typed parameters; laws of generic impls; quantifiers over map keys; a verified checker or interpreter (the Lean proof is about the calculus), testing with cvc5, differential testing of the VC generator, counterexample shrinking, `mizan fuzz`, `mizan mutate` |
 | Concurrency | `scope(deadline:)` with `spawn`/`join`/`map`, actors with `send`/`ask`, invariants and failure reporting; bounded channels with `send`/`try_send`/`recv`/`close`, close on drop, fair `select` with `after` and `closed` arms; one deterministic schedule in the interpreter and in native builds (C and LLVM), deadlock reports naming every blocked task, cancellation of a failed scope's tasks; `s.par_map` on real threads in native builds ([docs/parallel.md](docs/parallel.md)) | Concurrency in wasm (`M1200`-`M1202`), `par_map` in parallel in the interpreter (it runs sequentially), parallel `spawn`ed tasks, preemption and preemptive deadlines, `Supervisor`, bounded actor mailboxes, schedule exploration, `try_recv`, `select` send arms |
 | Capabilities | `System`, `Out`, `Fs`, `FsRead`, `Args`, `Net` (with `only(host)`, `only_port`), `Clock`, `Rng`, `Env`, `Process`, `Foreign`; `fs.under(path)` narrowing (refuses `..`, absolute paths and escaping symlinks); fakes `Fs.fake()`, `Clock.fake(ms)`, `Rng.seeded(n)`, `Env.fake(pairs)` | `Spawn`, `Net.fake()`; `Clock`, `Rng`, `Env`, `Process`, `Net`, fs fakes, `fs.under` and `std.log` in native and wasm builds (`M1004`/`M1304`); files in wasm (`M1204`) |
 | Stdlib | Strings (Unicode case in every backend), lists, maps, `Set`, math and bit operations, `std.time` (UTC dates, ISO-8601), `std.json` (RFC 8259), `std.regex` (linear-time Pike VM), `std.log`, `std.bigint`, `std.decimal`; `std.net` (TCP, UDP) and `std.http` (HTTP/1.1 client and server) in the interpreter ([docs/stdlib.md](docs/stdlib.md), [docs/net.md](docs/net.md)) | `Bytes`, TLS and HTTPS, `toml`, `csv`, `crypto`, Unicode normalization, Unicode classes and word boundaries in regexes; networking in compiled programs |
@@ -534,10 +548,12 @@ change re-checks the file or project),
 - **Flow-fact narrowing exists only in `@total`/`@proved` code**, where the verifier proves it; in checked code
   tour examples that need it use `Int`: the `RateLimiter` token count, the word counters (`Map[String, Int]`), and
   `Inventory` stock.
-- **Verification.** Levels are `@total` and `@proved` (no `@proved(laws)` yet). `decreases` is written in a
-  function's contract (`requires ... ensures ... decreases n`). `@total` does not prove a function's own `ensures`,
-  which stays a run-time check. Proved code keeps its run-time checks. Functions taking a capability (such as
-  `main`) and trait-impl methods inside a verified module are reported and not proved. Lemmas are called with the
+- **Verification.** Levels are `@total`, `@proved` and `@proved(laws)`; `@proved(laws)` is written on a trait impl
+  or a module line. `decreases` is written in a function's contract (`requires ... ensures ... decreases n`).
+  `@total` does not prove a function's own `ensures`, which stays a run-time check. Proved code keeps its run-time
+  checks unless `--elide-proved-checks` is given. Trait method contracts are proved for every impl but not checked
+  at run time. Functions taking a capability (such as `main`) and trait-impl methods inside a verified module
+  (other than impls of methods with a contract and `@proved(laws)` impls) are reported and not proved. Lemmas are called with the
   usual argument rule (`sorted_slice(xs, lo: 1, hi: 3)`).
 - **Library surface.** `sys.args` is an `Args` value (`flag`, `positional`, `all`, `len`, `Args.from`) as
   wordfreq needs; `read_text(path: Path) -> Result[String, IoError]`; `print_line` returns
