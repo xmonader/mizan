@@ -1,25 +1,60 @@
 # Mizan
 
-Mizan is a general-purpose language that aims to be easy to read for people and agents and hard to misuse:
-brace syntax with significant newlines, value semantics, Ada-style range and refinement types, contracts,
-capabilities instead of ambient effects, and structured concurrency. The full design is in [docs/DESIGN.md](docs/DESIGN.md).
+Mizan is a general-purpose programming language meant to be easy to read, for people and for tools,
+and hard to misuse. It has brace syntax with significant newlines, value semantics (no references;
+copies share storage until one side writes), Ada-style range and refinement types, contracts that are
+checked at run time, capabilities instead of ambient effects, and structured concurrency with a
+deterministic schedule. Code marked `@total` or `@proved` is verified statically with an SMT solver,
+and the type safety of a core calculus is proved in Lean 4. This repository holds the whole toolchain,
+written in Rust with no crate dependencies: checker, reference interpreter, verifier, C, LLVM and
+WebAssembly backends, formatter, language server, REPL, macros, and a package manager with a signed
+registry.
 
-This repository holds a static checker, a reference interpreter and a static verifier for `@total` and `@proved`
-code, written in Rust (std only, no crate dependencies). The verifier runs an SMT solver (Z3 or cvc5) as a subprocess.
+- Website: [xmonader.github.io/mizan](https://xmonader.github.io/mizan/) (overview, a tour, getting
+  started, the Lean proof).
+- Design: [docs/DESIGN.md](docs/DESIGN.md). Where the implementation differs from it, see
+  [Deviations](#deviations-from-docsdesignmd).
+- Status: v0.7, an experimental language. [Status](#status) lists what works and what does not yet;
+  [CHANGELOG.md](CHANGELOG.md) lists what each version added.
 
-## Build and run
+## Build
+
+You need a Rust toolchain with `cargo` (edition 2021; tested with Rust 1.97). Other tools are needed
+only for the features that use them:
+
+| Tool | Used by |
+| --- | --- |
+| Z3 (tested) or cvc5, on `PATH` or named by `$MIZAN_Z3` | `mizan prove`, and verification on save in `mizan lsp` |
+| a C compiler (`cc`, or `--cc` / `CC`) | `mizan build` (C backend, [docs/native.md](docs/native.md)) |
+| `clang`, `opt` and `llvm-link` (LLVM 18 tested) | `mizan build --backend llvm` ([docs/llvm.md](docs/llvm.md)) |
+| `clang` with the wasm32 target and `wasm-ld`; `wasmtime` to run the modules | `mizan build --target wasm32-wasi` ([docs/wasm.md](docs/wasm.md)) |
+| Lean 4 with `lake` | checking the proof in [proof/](proof/README.md) |
+| `git` | git dependencies in `mizan.toml` |
 
 ```sh
-cargo build --release
-./target/release/mizan run examples/wordfreq.mz --top 3 examples/sample.txt
-./target/release/mizan check file.mz                # types only
-./target/release/mizan check file.mz --format json  # diagnostics as JSON lines on stdout
-./target/release/mizan test file.mz                 # `test` blocks + property tests of trait laws
-./target/release/mizan prove examples/proved_bank.mz  # prove @total/@proved code (needs z3 or cvc5)
-./target/release/mizan new hello && ./target/release/mizan run hello   # a multi-file project
-./target/release/mizan fmt src/ --check             # canonical formatting; lists files that differ
-./target/release/mizan lsp                          # language server on stdin/stdout (see editors/)
-cargo test                                          # unit tests, conformance, project, formatter, verification and LSP suites
+cargo build --release                 # the `mizan` binary is target/release/mizan
+cargo install --path crates/mizan-cli # or put it on PATH
+cargo test --workspace                # every suite; tests whose tool is missing say so and skip
+```
+
+## Use
+
+```sh
+mizan run examples/wordfreq.mz --top 3 examples/sample.txt
+mizan check file.mz                   # types only
+mizan check file.mz --format json     # diagnostics as JSON lines on stdout
+mizan test file.mz                    # `test` blocks + property tests of trait laws
+mizan prove examples/proved_bank.mz   # prove @total/@proved code (needs z3 or cvc5)
+mizan new hello && mizan run hello    # a multi-file project
+mizan fmt src/ --check                # canonical formatting; lists files that differ
+mizan build prog.mz                   # native executable through C
+mizan build prog.mz --backend llvm    # native executable through LLVM
+mizan build prog.mz --target wasm32-wasi -o prog.wasm
+mizan repl                            # interactive session (docs/repl.md)
+mizan lsp                             # language server on stdin/stdout (see editors/)
+mizan pkg lock                        # resolve dependencies, write mizan.lock (docs/packages.md)
+mizan audit                           # trusted modules, foreign functions, capabilities per dependency
+mizan --help                          # every command and flag
 ```
 
 Every command that takes a file also takes a project directory.
@@ -27,7 +62,7 @@ Every command that takes a file also takes a project directory.
 Exit code is 0 on success and 1 on any diagnostic, panic, failed test, failed or undecided proof obligation, or `main`
 returning `Err`.
 
-## A tour of what works in v0.1
+## A tour
 
 ```mizan
 module tour
@@ -118,8 +153,9 @@ test "clamp keeps values in range" {
 }
 ```
 
-More programs: [tests/conformance](tests/conformance) (91 programs, each with its expected output or
-error code), [examples/wordfreq.mz](examples/wordfreq.mz) and [examples/inventory.mz](examples/inventory.mz).
+This program is [examples/tour.mz](examples/tour.mz). More programs: [tests/conformance](tests/conformance) (each
+with its expected output, error code or panic), [tests/stdlib](tests/stdlib), and the other files in
+[examples/](examples).
 
 ### Semantics worth knowing
 
@@ -134,13 +170,15 @@ error code), [examples/wordfreq.mz](examples/wordfreq.mz) and [examples/inventor
   `invariant`s (checked before every test of the loop condition) and `decreases` (must stay `>= 0` and
   strictly decrease) are checked. A failure prints the contract text and the values of its variables.
   Contracts, invariants, refinement predicates, `assert` and laws may only call pure functions (M0501).
-- **Capabilities.** `main(sys: System)` receives `sys.out`, `sys.fs` and `sys.args`; `sys.fs.read_only()`
-  gives an `FsRead` with `read_text(path: Path)`. A function is pure iff no parameter holds a capability.
+- **Capabilities.** `main(sys: System)` receives `sys.out`, `sys.fs`, `sys.args`, `sys.net`, `sys.clock` and the
+  other capabilities; `sys.fs.read_only()` gives an `FsRead` with `read_text(path: Path)`. A function is pure iff
+  no parameter holds a capability.
 - **Closures capture by value.** Assigning to a captured variable is a compile error (M0207).
 - **Concurrency is one deterministic interleaving.** `s.spawn(f)` starts a task and runs it at once until it
   blocks or finishes; then the spawner continues. Tasks switch only at blocking points (a full or empty
   channel, `select`, `join`, the end of a scope), always to the next task of a FIFO ready queue, so a program
-  prints the same thing on every run (see Channels below). It is not parallel execution. `s.map(xs, f)` runs
+  prints the same thing on every run (see Channels below). It is not parallel execution; only `s.par_map` runs on
+  several threads, in native builds ([docs/parallel.md](docs/parallel.md)). `s.map(xs, f)` runs
   in order in the calling task (and collects `Result`s, returning the first `Err`); actor messages are
   queued and each handler runs to completion. A scope waits for all its tasks before it returns. A panicking
   task panics its scope: siblings still running are cancelled (their next blocking operation fails) and the
@@ -173,7 +211,7 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 | M0201 | positional argument after the first | M0603 | scope handle, task or actor escaping its scope |
 | M0202 | missing, unknown or duplicate argument/field | M0701 | trait not implemented / impl mismatch |
 | M0203 | not callable | M0702 | duplicate impl |
-| M0204 | use before initialization | M0704 | impl target not supported in v0.1 |
+| M0204 | use before initialization | M0704 | methods for a type that cannot have impls |
 | M0205 | assignment or mutation of an immutable binding | M0801 | bad or missing `main` |
 | M0110 | importing or calling an item that is private to another module | M0604 | `select` that could wait forever (no `after`/`closed` arm), or more than one of either |
 | M0111 | import cycle (the cycle is printed) | M0605 | channel capacity below 1 |
@@ -182,6 +220,11 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 | M0207 | assignment to a captured variable | M0208 | `inout` misuse or aliasing |
 | M0720-M0723 | trait not usable as `dyn` (object safety, docs/dyn.md) | M0724 | `dyn` value holding a capability |
 | M0209 | `?` misuse or error type mismatch | M0210 | `break`/`continue`/`return` out of place |
+| M0130 | constant refers to itself | M0131 | constant initializer that loops, spawns or returns |
+| M0470 | `par_map` function that is not plain data (docs/parallel.md) | M0480-M0488 | resource ownership (docs/resources.md) |
+| M0706 | overlapping impls | M0707 | orphan impl |
+| M0708-M0710 | associated type missing, unknown or mismatched | M0711 | malformed `From` impl |
+| W0101 | `Result` dropped in statement position (a warning) | | |
 
 ## Projects and modules
 
@@ -214,10 +257,11 @@ impl Store {
 - Imports name items (`fn`, `record`, `enum`, `type`, `trait`, `actor`); importing an enum makes its variants
   usable. Using another module's item without importing it is M0113; a private item or method is M0110.
 - Import cycles are rejected with the cycle, e.g. `import cycle: a -> b -> a` (M0111).
-- `mizan.toml` has one `[package]` table with `name`, `version` (`MAJOR.MINOR.PATCH`), `authors` and `license`;
-  any other key or table is an error (M0114), since there are no dependencies yet.
+- `mizan.toml` has a `[package]` table with `name`, `version` (`MAJOR.MINOR.PATCH`), `authors` and `license`, and
+  optionally `[dependencies]` and `[capabilities]` ([docs/packages.md](docs/packages.md)); any other key or table
+  is an error (M0114).
 - Modules are checked, run and proved together: contracts of a function in another module are used modularly by
-  `mizan prove`, as within one file. See [tests/projects](tests/projects) (11 projects with expected results).
+  `mizan prove`, as within one file. See [tests/projects](tests/projects) for projects with expected results.
 
 ## Formatter (`mizan fmt`)
 
@@ -273,7 +317,7 @@ fn main(sys: System) -> Result[Unit, IoError] {
   the last copy of the sender.
 - `select` must have an `after d` arm or a `closed` arm (M0604). It is fair: the arm tried first rotates on every
   evaluation of the same `select`. Its value is the value of the arm that fired.
-- Tasks run as cooperative threads: each task has its own OS thread (and stack), but only the task holding the
+- In the interpreter, tasks run as cooperative threads: each task has its own OS thread (and stack), but only the task holding the
   scheduler's baton runs, and the baton moves only at blocking points, to the next task of a FIFO queue. A
   producer and a consumer over a bounded channel therefore interleave, and always in the same order. Values are
   shared between tasks without copying: they are immutable or copy-on-write, and no two threads ever touch them at
@@ -354,21 +398,19 @@ at the loop head, and a lemma's `ensures` after `lemma_name(args)` is called as 
 
 ### What verified code may use
 
-Supported: `Int`, `Bool`, `Unit`; `List[T]` (literals, `len`, `is_empty`, `push`, indexing, `xs[i] = v`);
-`Option[T]` and `Result[T, E]`; non-generic records and enums (construction, field access, field assignment,
-`with`, invariants); refinement aliases (`range`, `where`, also generic ones such as `NonEmpty[T]`) and plain
-aliases; `let`/`var`, assignment and `+= -= *=`; `if`/`else` and `match` (variant, literal, range, wildcard and
-binding patterns, guards) as statements and expressions; `while` with `invariant` and `decreases`; `return`;
-`and`/`or` with short-circuit obligations; wrapping operators `+% -% *%`; `assert`; calls to user functions,
-inherent methods and lemmas, including `inout` arguments that are variables; `forall`/`exists` over `a..<b`,
-`a..=b`, `xs.indices` and a list's elements; `old(e)` in `ensures`.
+`Int`, `Bool`, `Unit`, `String`, `List[T]`, `Map[K, V]`, `Option[T]`, `Result[T, E]`, records and enums (generic
+ones too), refinement and plain aliases, generic functions, `let`/`var`, assignment, `if`/`else`, `match`, `while`
+with `invariant` and `decreases`, `for` over ranges and lists, `break`/`continue`, `return`, `?`, lambdas passed
+to `map`/`filter`/`fold`/`any`/`all` on a list, wrapping operators, `assert`, calls to user functions, methods and
+lemmas (with `inout` arguments that are variables), `forall`/`exists` over ranges, indices and a list's elements,
+and `old(e)` in `ensures`. The full table, with the SMT encoding of each construct, is in
+[docs/verify.md](docs/verify.md).
 
-Rejected with M0910, naming the construct (never skipped): `String` and `Float64` values, `Map`, tuples and tuple
-patterns, `distinct` types, closures and function values, generic functions and generic records/enums, trait method
-calls, `for` and `loop` (use `while` with `invariant` and `decreases`), `break`/`continue`, `?`, `T.check(...)`
-(narrow with `if` instead), scopes, tasks, actors, channels and `select`, destructuring `let`. `@total`/`@proved` loops without
-`decreases` are M0931; recursion without `decreases` is M0930; a contract that calls back into its own recursion
-group is M0932.
+Rejected with M0910, naming the construct (never skipped): `Float64`, tuples, `distinct` types, other closures and
+function values, trait method calls, `loop` (use `while true` with `decreases` and `break`), `T.check(...)` (narrow
+with `if` instead), scopes, tasks, actors, channels and `select`, destructuring `let`. `@total`/`@proved` loops
+without `decreases` are M0931; recursion without `decreases` is M0930; a contract that calls back into its own
+recursion group is M0932.
 
 Contracts and ghost code are read over mathematical integers (no overflow obligations inside them). Ghost functions
 may be called only from contracts, `assert`, other ghost functions and lemmas (M0920), and only in contracts of
@@ -399,12 +441,14 @@ clause that mentions a ghost function; everything else, including deferred narro
 ### Trust base
 
 The verifier is sound only relative to: the SMT solver; this crate's VC generation and encoding (checked by the
-44 programs in `tests/verify`, including programs that must fail, but not mechanically verified); the type checker
+programs in `tests/verify`, including programs that must fail, but not mechanically verified); the type checker
 and its exhaustiveness check (a `match` is assumed to cover every value); the reference interpreter for the
 behaviour that the encoding models. Calls from verified code to unverified (checked) functions assume those
 functions' `ensures`, which are checked at run time. Run-time checks are not removed from proved code: the
 interpreter checks every contract whether or not it was proved, except clauses that mention ghost functions,
-which are erased and are established only by `mizan prove`.
+which are erased and are established only by `mizan prove`. The opt-in `--trust-proofs` flag of `run`, `test`
+and `build` drops the `ensures` checks of functions whose obligations are all in the proof cache
+([docs/verify.md](docs/verify.md)).
 
 ### Verification diagnostics
 
@@ -438,52 +482,45 @@ Emacs (eglot) and a minimal VS Code extension are in [editors/](editors/README.m
 | `textDocument/completion` | locals and parameters in scope, the module's and imported items, prelude items, keywords; after `.` the fields, methods, variants or handlers of the receiver's type |
 | `textDocument/formatting` | the `mizan fmt` result as one edit; no edits when the file does not parse |
 | `textDocument/prepareRename`, `textDocument/rename` | locals, parameters and your own top-level functions and types, across the project; keywords, prelude and built-in names are refused |
+| `textDocument/signatureHelp` | the callee's signature with the active parameter, for functions, methods, handlers and constructors |
+| `textDocument/semanticTokens/full` | functions, methods, records, enums, variants, fields, aliases, traits, actors, locals and parameters |
+| `textDocument/codeAction` | quick fixes: import a missing name, add missing match arms, name an argument, add missing arguments |
+| `workspace/symbol` | substring search over the symbols of open documents |
 
 Unknown notifications are ignored, unknown requests get MethodNotFound, and malformed JSON or framing gets a
 ParseError response while the server keeps serving. While a buffer does not parse, hover, definition,
-references and rename answer from the last analysis that type-checked. Not yet: semantic tokens, signature help,
-code actions, workspace symbols, incremental re-checking (every change re-checks the file or project),
+references and rename answer from the last analysis that type-checked. Not yet: incremental re-checking (every
+change re-checks the file or project),
 `file://` URIs with Windows drive letters, and fields or methods of built-in types in completion.
 
 ## Status
 
-| Area | Done (v0.6) | Not yet |
+| Area | Done (v0.7) | Not yet |
 | --- | --- | --- |
-| Syntax | Lexer with spans, `${}` interpolation, newline rules; recursive-descent parser for every construct in the tour, error recovery at item boundaries; `mizan fmt`; hygienic macros (`name!()`, `name! {}`, `@attr`), `@derive(Eq, Show, Hash, Ord, Json)`, `mizan expand` ([docs/macros.md](docs/macros.md)) | `$(...)*` repetition, macros in type/pattern position, sharing macros across modules (see docs/macros.md) |
-| Modules | `module`, explicit `import` of std items (`std.text`, `std.fs`, `std.cli`, `std.io`, `std.concurrent`, `std.time`, `std.rand`, `std.env`, `std.process`, `std.collections`, `std.json`, `std.regex`, `std.log`, `std.test`); projects with `mizan.toml` and `src/`, user modules, `pub` visibility, cycle detection, `mizan new`; packages with path/git dependencies, `mizan.lock` with SHA-256 hashes, vendoring, capability manifests and approvals, API diff and semver check ([docs/packages.md](docs/packages.md)) | Registry, signing, version ranges, `publish`, separate compilation, private names repeated across modules (see deviations), re-exports, qualified references (`util.f()`) |
-| Types | Int, Float64, Bool, String, Unit, List, Map, Set, Option, Result, tuples, functions, records, enums, generics with local inference and trait bounds, `range`/`where` refinements, `distinct` | Int8..UInt64, Float32, Decimal, BigInt, `Array[T, N]`, saturating ops (`+|`), resource/affine types, associated types, `dyn Trait`, explicit type arguments at call sites, generic impls (`impl Show for List[T]`), trait default methods, `From` conversions for `?` |
-| Static checks | Exhaustiveness and reachability (Maranget usefulness), definite initialization, immutability, purity of contracts, named-argument rule, compile-time literal range checks, actor rules; in `@total`/`@proved` code, implicit narrowing from flow facts (`if x >= 0 { let n: Nat = x }`) becomes a proof obligation | Flow narrowing in unverified code (still needs `T.check`), must-use for `Result` values |
-| Verification | Run-time checking of every contract, invariant, refinement, loop invariant and measure; trait laws by property testing; `@total`/`@proved` modules and functions, `ghost fn`, `lemma`, `old()`, `decreases` on functions, `mizan prove` with Z3 (see Verification above), counterexamples, proof cache | Removing run-time checks from proved code, `@proved(laws)`, `assume` and `trusted`, strings/maps/floats/generics/closures/`for` in verified code, quantifiers over unbounded domains, running Z3 and cvc5 in parallel per query (one solver is used), differential testing of the VC generator, shrinking of counterexamples, contract-driven input generation, `mizan fuzz`, `mizan mutate`, `mizan audit` |
-| Concurrency | `scope(deadline:)` with `spawn`/`join`/`map`, actors with `send`/`ask`, invariants and failure reporting; bounded channels with `send`/`try_send`/`recv`/`close`, close on drop, fair `select` with `after` and `closed` arms; tasks as deterministic cooperative threads, deadlock reports naming every blocked task, cancellation of a failed scope's tasks at their next blocking point | Concurrency in native builds (`mizan build` rejects it with M1000-M1003),  Real parallelism (M:N scheduler), preemption (a task that never blocks runs until it finishes), preemptive deadlines, `Supervisor`, bounded actor mailboxes, schedule exploration (`--schedules`), `try_recv`, `select` send arms |
-| Capabilities | `System`, `Out`, `Fs`, `FsRead`, `Args`, `Clock`, `Rng`, `Env`, `Process`; `fs.under(path)` narrowing (refuses `..`, absolute paths and escaping symlinks); fakes `Fs.fake()`, `Clock.fake(ms)`, `Rng.seeded(n)`, `Env.fake(pairs)` | `Net`, `Spawn`, `Foreign`, `.only(host:)`; capabilities other than `Out`/`FsRead.read_text` in native builds (M1004) |
-| Stdlib | Strings (find, replace, slice, pad, Unicode case in both backends), lists (search, zip, chunks, sum/min/max, ...), maps, `Set`, math and bit operations, `std.time` (UTC dates, ISO-8601), `std.json` (RFC 8259), `std.regex` (linear-time Pike VM), `std.log`; 55 programs in `tests/stdlib` ([docs/stdlib.md](docs/stdlib.md)) | BigInt, Decimal, Bytes, net/http, toml, csv, crypto; `Set`/`Map.from`/list `insert`/`remove` in native builds |
-| Tooling | `mizan run`, `check`, `test`, `prove`, `fmt`, `new`, `repl`, `lsp` (language server: diagnostics incl. verification on save, hover with contracts, definition, references, symbols, completion, formatting, rename; editor setups in [editors/](editors/README.md)); `mizan build` native executables through C, checked against the interpreter on 48 programs ([docs/native.md](docs/native.md)); `mizan pkg`; human and JSON diagnostics | Mizan Core IR, LSP semantic tokens/signature help/code actions, LLVM backend, breaking long binary expressions in `mizan fmt` |
-| FFI | `@trusted` modules, `foreign "C"` blocks with assumed contracts checked at run time, `Ptr[T]`/`CStr`/C numeric types, `Foreign` capability, `@export("C")` and `mizan build --lib`, `mizan audit` ([docs/ffi.md](docs/ffi.md)) | Out-params, structs, callbacks, variadics, more than 6 integer/8 double args, WebAssembly/WIT, `bindgen` |
-| Top-level items | functions, types, traits (with default methods), impls, actors, tests, `const` | |
+| Syntax | Lexer with spans, `${}` interpolation, newline rules; recursive-descent parser with error recovery at item boundaries; `mizan fmt`; hygienic macros (`name!()`, `name! {}`, `@attr`), `@derive(Eq, Show, Hash, Ord, Json)`, `mizan expand` ([docs/macros.md](docs/macros.md)) | `$(...)*` repetition, macros in type and pattern position, exporting macros across modules, derives for generic types ([docs/macros.md](docs/macros.md)) |
+| Modules and packages | `module`, explicit `import` of std and user items; projects with `mizan.toml` and `src/`, `pub` visibility, cycle detection, `mizan new`; path, git and registry dependencies with version ranges, `mizan.lock` with SHA-256 hashes, vendoring, capability manifests and approvals, API diff and semver gate ([docs/packages.md](docs/packages.md)); a registry with Ed25519-signed packages and an append-only Merkle log, `mizan pkg publish`/`yank`/`transfer` ([docs/registry.md](docs/registry.md)) | Separate compilation, private names repeated across modules (see deviations), re-exports, qualified references (`util.f()`), several versions of one package in a build, HTTPS registries and mirrors |
+| Types | `Int`, `Float64`, `Bool`, `String`, `Unit`, `List`, `Map`, `Set`, `Option`, `Result`, tuples, functions, records, enums, generics with local inference and trait bounds, explicit type arguments (`f[Int](x)`), `range`/`where` refinements, `distinct`; trait default methods, associated types, generic impls with coherence checks, `From` conversions in `?`, `const`; sized integers `Int8`..`UInt64` as range refinements of `Int`; `dyn Trait` with object-safety checks ([docs/dyn.md](docs/dyn.md)); affine `resource record` types with `sink` parameters and deterministic `drop` ([docs/resources.md](docs/resources.md)) ([docs/types-v05.md](docs/types-v05.md)) | `Float32`, `Bytes`, `Array[T, N]`, saturating operators (`+|`), sized integers as machine types with their own overflow (full `UInt64`), downcasting a `dyn` value, drops on panic or task cancellation, resources in fields or list elements by assignment, generic functions over resources, generic `From` impls, specialization |
+| Static checks | Exhaustiveness and reachability (Maranget usefulness), definite initialization, immutability, purity of contracts, named-argument rule, compile-time literal range checks, actor rules, the ownership pass for resources (M0480-M0488), must-use warning for dropped `Result`s (W0101); in `@total`/`@proved` code, implicit narrowing from flow facts (`if x >= 0 { let n: Nat = x }`) becomes a proof obligation | Flow narrowing in unverified code (it still needs `T.check`) |
+| Verification | Run-time checking of every contract, invariant, refinement, loop invariant and measure; trait laws by property testing; `@total`/`@proved` modules and functions, `ghost fn`, `lemma`, `old()`, `decreases`; `mizan prove` with Z3 over integers, lists, strings, maps, generics, list lambdas, `for`/`break`/`continue` and `?` ([docs/verify.md](docs/verify.md)); counterexamples, proof cache; `--trust-proofs` drops the `ensures` checks of proved functions; a Lean 4 type-safety proof of Mizan Core with no `sorry` ([proof/README.md](proof/README.md)) | Removing the other run-time checks from proved code, `@proved(laws)`, `Float64` in verified code, quantifiers over map keys, function-typed parameters in verified code, a verified checker or interpreter (the Lean proof is about the calculus), testing with cvc5, differential testing of the VC generator, counterexample shrinking, `mizan fuzz`, `mizan mutate` |
+| Concurrency | `scope(deadline:)` with `spawn`/`join`/`map`, actors with `send`/`ask`, invariants and failure reporting; bounded channels with `send`/`try_send`/`recv`/`close`, close on drop, fair `select` with `after` and `closed` arms; one deterministic schedule in the interpreter and in native builds (C and LLVM), deadlock reports naming every blocked task, cancellation of a failed scope's tasks; `s.par_map` on real threads in native builds ([docs/parallel.md](docs/parallel.md)) | Concurrency in wasm (`M1200`-`M1202`), `par_map` in parallel in the interpreter (it runs sequentially), parallel `spawn`ed tasks, preemption and preemptive deadlines, `Supervisor`, bounded actor mailboxes, schedule exploration, `try_recv`, `select` send arms |
+| Capabilities | `System`, `Out`, `Fs`, `FsRead`, `Args`, `Net` (with `only(host)`, `only_port`), `Clock`, `Rng`, `Env`, `Process`, `Foreign`; `fs.under(path)` narrowing (refuses `..`, absolute paths and escaping symlinks); fakes `Fs.fake()`, `Clock.fake(ms)`, `Rng.seeded(n)`, `Env.fake(pairs)` | `Spawn`, `Net.fake()`; `Clock`, `Rng`, `Env`, `Process`, `Net`, fs fakes, `fs.under` and `std.log` in native and wasm builds (`M1004`/`M1304`); files in wasm (`M1204`) |
+| Stdlib | Strings (Unicode case in every backend), lists, maps, `Set`, math and bit operations, `std.time` (UTC dates, ISO-8601), `std.json` (RFC 8259), `std.regex` (linear-time Pike VM), `std.log`, `std.bigint`, `std.decimal`; `std.net` (TCP, UDP) and `std.http` (HTTP/1.1 client and server) in the interpreter ([docs/stdlib.md](docs/stdlib.md), [docs/net.md](docs/net.md)) | `Bytes`, TLS and HTTPS, `toml`, `csv`, `crypto`, Unicode normalization, Unicode classes and word boundaries in regexes; networking in compiled programs |
+| Backends | `mizan build` through C (default), through LLVM IR (`--backend llvm`, faster on scalar code), and to `wasm32-wasi` (own freestanding libc, no wasi-libc); each checked against the interpreter by a differential test over every conformance, stdlib and example program ([docs/native.md](docs/native.md), [docs/llvm.md](docs/llvm.md), [docs/wasm.md](docs/wasm.md)) | LLVM: FFI, `--lib`, resource types, some generic-impl methods and `From` in `?` (`M1300`-`M1306`); wasm: scopes, tasks, actors, channels, files, FFI; debug info; testing on targets other than x86-64 Linux |
+| FFI | `@trusted` modules, `foreign "C"` blocks with assumed contracts checked at run time, `Ptr[T]`/`CStr`/C numeric types, `Foreign` capability, `@export("C")` and `mizan build --lib`, `mizan audit` ([docs/ffi.md](docs/ffi.md)); C backend only | FFI in the LLVM and wasm backends, out-params, structs, callbacks, variadics, more than 6 integer or 8 double arguments, WIT, `bindgen` |
+| Tooling | `mizan run`, `check`, `test`, `prove`, `fmt`, `new`, `expand`, `build`, `repl` (line editing, history, completion; [docs/repl.md](docs/repl.md)), `lsp` (see [Language server](#language-server-mizan-lsp)), `pkg`, `registry`, `audit`; human and JSON diagnostics | Incremental re-checking in the language server, completion of built-in types' members, breaking long binary expressions in `mizan fmt` |
 
-Added in v0.5, each with its own doc: networking (`sys.net`, TCP/UDP, HTTP/1.1 client and server, [docs/net.md](docs/net.md));
-native concurrency matching the interpreter's schedule, and `s.par_map` running on real threads in native builds
-([docs/native.md](docs/native.md), [docs/parallel.md](docs/parallel.md)); `mizan prove` over strings, maps, generics,
-list lambdas, `for`/`break`/`continue` and `?`, plus `--trust-proofs` ([docs/verify.md](docs/verify.md)); trait default
-methods, `const`, the must-use warning, LSP signature help/workspace symbols/semantic tokens, and a REPL that runs each
-statement once with history and completion ([docs/types-v05.md](docs/types-v05.md)). Rows above that say otherwise are
-superseded by those docs.
+### Diagnostic code ranges
 
-Added in v0.6: an LLVM backend (`mizan build --backend llvm`, same coverage as the C backend, [docs/llvm.md](docs/llvm.md)); a
-WebAssembly target (`mizan build --target wasm32-wasi`, [docs/wasm.md](docs/wasm.md)); a signed package registry with an
-append-only Merkle log and version ranges (`mizan registry serve`, `mizan pkg publish`, [docs/registry.md](docs/registry.md));
-associated types, generic impls with coherence checks, `From` in `?`, explicit type arguments, sized integer types and LSP
-code actions ([docs/types-v05.md](docs/types-v05.md)). Still not done: `dyn Trait`, affine resource types, the Lean
-soundness proof of the core calculus, TLS.
-
-Added in v0.7: `dyn Trait` values with object-safety checks (M0720-M0724) and dynamic dispatch in the interpreter and
-the C, wasm and LLVM backends ([docs/dyn.md](docs/dyn.md)); affine `resource record` types with `sink` parameters and
-deterministic `drop` at every scope exit, checked by an ownership pass (M0480-M0488) and supported in the interpreter,
-C and wasm (the LLVM backend refuses them with M1300, [docs/resources.md](docs/resources.md)); and a machine-checked
-type-safety proof of Mizan Core in Lean 4 with no `sorry` or custom axioms: progress, preservation, range and contract
-checks, determinism and no aliasing of mutable state ([proof/README.md](proof/README.md)). Still not done: TLS,
-networking and FFI in the LLVM and wasm backends, true machine-width sized integers, saturating operators, and resource
-types in the LLVM backend.
+| Codes | Where | Documented in |
+| --- | --- | --- |
+| `M0001`-`M0113`, `M0130`-`M0131`, `M0201`-`M0801`, `W0101` | lexer, parser and checker | [Diagnostics](#diagnostics) below, [docs/types-v05.md](docs/types-v05.md), [docs/dyn.md](docs/dyn.md), [docs/resources.md](docs/resources.md), [docs/parallel.md](docs/parallel.md) |
+| `M0114`-`M0124`, `M0150`-`M0158` | projects, packages, registry | [docs/packages.md](docs/packages.md) |
+| `M0125`-`M0129` | FFI | [docs/ffi.md](docs/ffi.md) |
+| `M0900`-`M0932` | verifier | [Verification diagnostics](#verification-diagnostics) below |
+| `M1000`-`M1010` | C backend (`M1010`: FFI and `--lib`) | [docs/native.md](docs/native.md), [docs/ffi.md](docs/ffi.md) |
+| `M1101`-`M1109` | macros | [docs/macros.md](docs/macros.md) |
+| `M1200`-`M1204` | wasm target | [docs/wasm.md](docs/wasm.md) |
+| `M1300`-`M1306` | LLVM backend | [docs/llvm.md](docs/llvm.md) |
 
 ### Deviations from docs/DESIGN.md
 
@@ -525,17 +562,26 @@ types in the LLVM backend.
 ## Layout
 
 ```
-crates/mizan-syntax   lexer, parser, AST, spans, diagnostics, formatter (fmt.rs)
-crates/mizan-check    name resolution, type checker, exhaustiveness, prelude, projects and modules (project.rs)
-crates/mizan-eval     reference interpreter, task scheduler (sched.rs)
-crates/mizan-verify   verifier: program model, IR lowering, VC generation, SMT encoding, solver, cache
-crates/mizan-lsp      language server: JSON, positions, project index, LSP methods (`mizan lsp`)
-crates/mizan-cli      the `mizan` binary, the conformance and verification harnesses
-editors               Neovim, Helix and Emacs setups; a minimal VS Code extension (editors/vscode)
-tests/conformance     91 programs with expected output, error codes or panics
-tests/projects        11 multi-file projects with expected output, errors or proof results
-tests/verify          44 programs with expected obligation counts, failure codes and counterexamples
-examples              wordfreq.mz, inventory.mz, proved_bank.mz (fully proved, and runnable)
+crates/mizan-syntax        lexer, parser, AST, spans, diagnostics, formatter (fmt.rs)
+crates/mizan-check         name resolution, type checker, exhaustiveness, prelude, projects, packages, desugaring
+crates/mizan-macro         macro expander and `@derive`
+crates/mizan-eval          reference interpreter, task scheduler (sched.rs), networking
+crates/mizan-verify        verifier: program model, IR lowering, VC generation, SMT encoding, solver, cache
+crates/mizan-codegen-c     C backend and its runtime (also the wasm32-wasi target and its libc)
+crates/mizan-codegen-llvm  LLVM IR backend
+crates/mizan-lsp           language server: JSON, positions, project index, LSP methods (`mizan lsp`)
+crates/mizan-cli           the `mizan` binary (run, build, pkg, registry, repl, audit) and the test harnesses
+editors                    Neovim, Helix and Emacs setups; a minimal VS Code extension (editors/vscode)
+proof                      Lean 4 proof of type safety for Mizan Core
+site                       the website (static HTML) and the checks for its code samples
+bench                      benchmark programs for the backends
+tests/conformance          programs with expected output, error codes or panics
+tests/stdlib               standard library programs, run like the conformance programs
+tests/projects             multi-file projects with expected output, errors or proof results
+tests/packages             package, lockfile and registry scenarios
+tests/verify               programs with expected obligation counts, failure codes and counterexamples
+tests/macros, tests/ffi    macro and FFI programs
+examples                   tour.mz, wordfreq.mz, inventory.mz, proved_bank.mz (fully proved), shapes.mz, invoice.mz, http_hello.mz
 ```
 
 ## License
