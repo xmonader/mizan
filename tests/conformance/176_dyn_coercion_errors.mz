@@ -1,0 +1,42 @@
+// Coercion to dyn: the type must implement the trait (M0701) and hold no capability (M0724);
+// dyn values cannot be compared (M0305); a List[T] is not a List[dyn Trait] (M0300); the trait
+// must exist (M0102).
+// expect-error: M0701
+// expect-error: M0724
+// expect-error: M0305
+// expect-error: M0300
+// expect-error: M0102
+trait Named {
+  fn name(self) -> String
+}
+
+record A {
+  n: Int
+}
+
+record B {
+  n: Int
+}
+
+record Logger {
+  out: Out
+}
+
+impl Named for A {
+  fn name(self) -> String = "a"
+}
+
+impl Named for Logger {
+  fn name(self) -> String = "logger"
+}
+
+fn f(x: dyn Nameless) -> Unit = ()
+
+fn main(sys: System) -> Unit {
+  let a: dyn Named = A(n: 1)
+  let b: dyn Named = B(n: 1)
+  let l: dyn Named = Logger(out: sys.out)
+  let same = a == a
+  let xs: List[A] = [A(n: 2)]
+  let ys: List[dyn Named] = xs
+}

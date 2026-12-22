@@ -1,0 +1,55 @@
+// dyn Trait and default methods: a default runs with `self` the value inside the dyn, and calls
+// the impl's own methods; an impl that overrides a default is dispatched to its override.
+// expect-output: <Rex>
+// expect-output: [cat Tom]
+// expect-output: <Rex> and <Rex>!
+// expect-output: [cat Tom] and [cat Tom]!
+// expect-output: 7 says 7
+// expect-output: <Rex>, [cat Tom], 7 says 7
+trait Describe {
+  fn name(self) -> String
+
+  fn describe(self) -> String = "<" + self.name() + ">"
+
+  fn twice(self) -> String {
+    let d = self.describe()
+    "${d} and ${d}!"
+  }
+}
+
+record Dog {
+  name: String
+}
+
+record Cat {
+  name: String
+}
+
+impl Describe for Dog {
+  fn name(self) -> String = self.name
+}
+
+impl Describe for Cat {
+  fn name(self) -> String = self.name
+
+  fn describe(self) -> String = "[cat " + self.name + "]"
+}
+
+impl Describe for Int {
+  fn name(self) -> String = "${self}"
+
+  fn describe(self) -> String = "${self} says ${self}"
+}
+
+// A bound `T: Describe` is met by `dyn Describe`; inside, calls dispatch dynamically.
+fn all[T: Describe](xs: List[T]) -> String = xs.map(fn(x) => x.describe()).join(", ")
+
+fn main(sys: System) -> Unit {
+  let pets: List[dyn Describe] = [Dog(name: "Rex"), Cat(name: "Tom"), 7]
+  sys.out.print_line(pets[0].describe())
+  sys.out.print_line(pets[1].describe())
+  sys.out.print_line(pets[0].twice())
+  sys.out.print_line(pets[1].twice())
+  sys.out.print_line(pets[2].describe())
+  sys.out.print_line(all(pets))
+}

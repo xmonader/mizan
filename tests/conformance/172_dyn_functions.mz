@@ -1,0 +1,67 @@
+// dyn Trait across function boundaries: arguments, results (including early `return` and
+// branches), lambdas, generic code instantiated with a dyn type, and `T.method` as a value.
+// expect-output: 9 vs 12: circle
+// expect-output: circle 3.0
+// expect-output: square 16.0
+// expect-output: [3.0, 3.0, 16.0]
+// expect-output: biggest of three: 16.0
+// expect-output: via T.area: 4.0
+// expect-output: scaled: 2.0 then 8.0
+trait Shape {
+  fn area(self) -> Float64
+  fn name(self) -> String
+  fn scaled(self, k: Float64) -> dyn Shape
+}
+
+record Circle {
+  r: Float64
+}
+
+record Square {
+  side: Float64
+}
+
+impl Shape for Circle {
+  fn area(self) -> Float64 = 3.0 * self.r * self.r
+  fn name(self) -> String = "circle"
+  fn scaled(self, k: Float64) -> dyn Shape = Circle(r: self.r * k)
+}
+
+impl Shape for Square {
+  fn area(self) -> Float64 = self.side * self.side
+  fn name(self) -> String = "square"
+  fn scaled(self, k: Float64) -> dyn Shape = Square(side: self.side * k)
+}
+
+fn bigger(a: dyn Shape, b: dyn Shape) -> dyn Shape = if a.area() >= b.area() { a } else { b }
+
+fn make(n: Int) -> dyn Shape {
+  if n == 0 { return Circle(r: 1.0) }
+  match n {
+    1 => Square(side: 1.0)
+    _ => Square(side: n.to_float())
+  }
+}
+
+fn area_of[T: Shape](x: T) -> Float64 {
+  let f = T.area
+  f(x)
+}
+
+fn main(sys: System) -> Unit {
+  let b = bigger(Circle(r: 2.0), b: Square(side: 3.0))
+  sys.out.print_line("9 vs 12: ${bigger(Square(side: 3.0), b: Circle(r: 2.0)).name()}")
+  sys.out.print_line("${make(0).name()} ${make(0).area()}")
+  sys.out.print_line("${make(4).name()} ${make(4).area()}")
+  let shapes = [0, 1, 2].map(
+    fn(i) => if i == 1 { Circle(r: 1.0) as dyn Shape } else { make(i * 2) },
+  )
+  sys.out.print_line("${shapes.map(fn(s) => s.area())}")
+  let best = shapes.fold(make(1), fn(acc, s) => bigger(acc, b: s))
+  sys.out.print_line("biggest of three: ${best.area()}")
+  sys.out.print_line("via T.area: ${area_of(make(2))}")
+  let s = make(1).scaled(k: 2.0)
+  sys.out.print_line(
+    "scaled: ${s.scaled(k: 0.5).area() * 2.0} then ${b.scaled(k: 2.0).area() / 6.0}",
+  )
+}

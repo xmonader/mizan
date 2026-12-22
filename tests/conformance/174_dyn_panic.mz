@@ -1,0 +1,20 @@
+// A panic inside a method called through a dyn value reports the method's own location.
+// expect-output: 5
+// expect-panic: division by zero: 10 / 0
+trait Ratio {
+  fn per(self, n: Int) -> Int
+}
+
+record Fixed {
+  total: Int
+}
+
+impl Ratio for Fixed {
+  fn per(self, n: Int) -> Int = self.total / n
+}
+
+fn main(sys: System) -> Unit {
+  let r: dyn Ratio = Fixed(total: 10)
+  sys.out.print_line("${r.per(n: 2)}")
+  sys.out.print_line("${r.per(n: 0)}")
+}
