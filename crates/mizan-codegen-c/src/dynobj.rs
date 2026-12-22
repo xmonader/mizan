@@ -1,0 +1,94 @@
+//! `dyn Trait` values in the C backend (docs/dyn.md). A coercion boxes the value with the vtable
+//! of its type's impl (`mz_dyn`); a method call on a `dyn` value goes through a dispatch thunk
+//! with the trait method's C signature, which unboxes the receiver and calls the vtable entry.
+use super::*;
+
+impl<'a> Gen<'a> {
+    /// The vtable of the impl of trait `tr` for the concrete type `t`.
+    fn vtable(&mut self, tr: &str, t: &Ty, span: Span) -> String {
+        let key = format!("{tr}|{t:?}");
+        if let Some(v) = self.vtables.get(&key) {
+            return v.clone();
+        }
+        let Some(td) = self.traits.get(tr).copied() else {
+            self.unsup("M1009", span, &format!("the trait `{tr}` as `dyn`"));
+            return "MZ_NO_VTABLE".into();
+        };
+        let mut entries = Vec::new();
+        for m in &td.methods {
+            let Some(d) = self.find_impl(t, &Some(tr.to_string()), &m.name) else {
+                self.unsup("M1009", span, &format!("the method `{}` for `{t}`", m.name));
+                return "MZ_NO_VTABLE".into();
+            };
+            let env = self.generic_env(d, &[], Some(t));
+            let c = self.inst(d, env);
+            entries.push(format!("(MzAnyFn){c}"));
+        }
+        if entries.is_empty() {
+            entries.push("(MzAnyFn)0".into());
+        }
+        let name = format!("VT{}", self.next());
+        let _ = writeln!(self.globals, "static const MzAnyFn {name}_m[] = {{{}}};", entries.join(", "));
+        let _ = writeln!(self.globals, "static const MzVt {name} = {{{}, {name}_m}};", cstr(&t.to_string()));
+        self.vtables.insert(key, name.clone());
+        name
+    }
+
+    /// Box the value of `e` (its concrete type is in the checker's `dyn_coerce`) as `dyn Trait`.
+    pub(crate) fn to_dyn(&mut self, e: &Expr, v: CV, tr: &str, t: &Ty) -> CV {
+        let t = self.ty_now(t);
+        let vt = self.vtable(tr, &t, e.span);
+        let tv = self.take(&v);
+        let r = self.tmp();
+        self.emit(&format!("{r} = mz_dyn(&{vt}, {tv});"));
+        CV { c: r, k: K::Own }
+    }
+
+    /// The dispatch thunk of method `name` of trait `tr`, with the trait method's declaration
+    /// (whose parameter names the checker placed the arguments by).
+    pub(crate) fn dyn_thunk(&mut self, tr: &str, name: &str) -> Option<(&'a FnDecl, String)> {
+        let td = self.traits.get(tr).copied()?;
+        let (idx, m) = td.methods.iter().enumerate().find(|(_, m)| m.name == name)?;
+        let key = format!("{tr}.{name}");
+        if let Some(c) = self.thunks.get(&key) {
+            return Some((m, c.clone()));
+        }
+        let c = format!("dt{}_{}_{}", self.next(), ident(tr), ident(name));
+        let sig = Self::sig(m, &c);
+        let mut ps: Vec<&str> = m.params.iter().map(|p| if p.inout { "V *" } else { "V" }).collect();
+        ps.push("const char *");
+        let mut args: Vec<String> = (0..m.params.len()).map(|i| if i == 0 { "mz_undyn(a0)".into() } else { format!("a{i}") }).collect();
+        args.push("site".into());
+        let _ = writeln!(self.protos, "{sig};");
+        let _ = writeln!(
+            self.bodies,
+            "{sig} {{\n    MzAnyFn fp = DYN(a0)->vt->m[{idx}];\n    return ((V (*)({}))fp)({});\n}}",
+            ps.join(", "),
+            args.join(", ")
+        );
+        self.thunks.insert(key, c.clone());
+        Some((m, c))
+    }
+
+    /// A call of method `name` on a `dyn tr` receiver (also `T.m(x)` with `T` a `dyn` type).
+    pub(crate) fn dyn_call(&mut self, e: &'a Expr, tr: &str, name: &str, recv: &'a Expr, args: &'a [Arg], is_static: bool) -> CV {
+        let Some((d, c)) = self.dyn_thunk(tr, name) else {
+            return self.unsup("M1009", e.span, &format!("the method `{name}` of `dyn {tr}`"));
+        };
+        if is_static {
+            return self.call_decl(e, d, &c, None, args);
+        }
+        let sv = self.expr(recv);
+        let later = args.iter().any(|a| a.inout || self.has_mut(&a.value));
+        let sv = if later { self.pin(sv) } else { sv };
+        self.call_decl(e, d, &c, Some(sv), args)
+    }
+
+    /// `T.m` as a function value, with `T` a `dyn` type.
+    pub(crate) fn dyn_fn_value(&mut self, e: &Expr, tr: &str, name: &str) -> CV {
+        match self.dyn_thunk(tr, name) {
+            Some((d, c)) => self.fn_value(d, &c),
+            None => self.unsup("M1009", e.span, &format!("the method `{name}` of `dyn {tr}`")),
+        }
+    }
+}
