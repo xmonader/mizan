@@ -520,7 +520,7 @@ total = 15</code></pre><!-- /out -->
         <thead><tr><th scope="col">Backend</th><th scope="col">Matched the interpreter</th><th scope="col">Rejected as unsupported</th><th scope="col">Main gaps</th></tr></thead>
         <tbody>
           <tr><th scope="row">C (default)</th><td>142 programs</td><td>12</td><td>Some <code>std</code> capabilities (clock, rng, fs fakes, env, process, log, net)</td></tr>
-          <tr><th scope="row">LLVM</th><td>134 programs, at <code>-O0</code> and <code>-O2</code></td><td>20</td><td>As C, plus FFI, <code>--lib</code> and resource types</td></tr>
+          <tr><th scope="row">LLVM</th><td>134 programs, at <code>-O0</code> and <code>-O2</code></td><td>20</td><td>As C, plus FFI, <code>--lib</code>, resource types, some generic-impl methods and <code>From</code> in <code>?</code></td></tr>
           <tr><th scope="row">wasm32-wasi</th><td>119 programs, under wasmtime</td><td>35</td><td>Scopes, tasks, actors, channels, files, FFI</td></tr>
         </tbody>
       </table>
