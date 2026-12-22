@@ -1,0 +1,12 @@
+// expect-error: M0300
+// expect-error: M0105
+// expect-error: M0300
+// TLS sockets come only from a `Net`: there is no static constructor, and the server and client
+// configurations are different types.
+import std.tls.{TlsClientConfig, TlsStream}
+
+fn main(sys: System) -> Unit {
+  let a = sys.net.tls_listen("127.0.0.1:0", TlsClientConfig.system())
+  let b = TlsStream.connect("example.com:443")
+  let c = sys.net.tls_connect(443)
+}

@@ -133,6 +133,8 @@ mod stdlib;
 
 #[path = "netcall.rs"]
 mod netcall;
+#[path = "tlscall.rs"]
+mod tlscall;
 
 fn type_key(t: &Ty) -> Option<String> {
     Some(match t {

@@ -1,0 +1,23 @@
+// expect-output: tls.net net.denied
+// expect-output: tls.net net.denied
+// A narrowed `Net` limits TLS connections and listeners like plain ones; the check happens
+// before any connection is made.
+import std.tls.{TlsError, TlsClientConfig, TlsServerConfig}
+import std.net.{Net}
+
+fn show(e: TlsError) -> String = match e {
+  TlsNet(error: n) => e.code() + " " + n.code()
+  _ => e.code()
+}
+
+fn main(sys: System) -> Unit {
+  let net = sys.net.only("127.0.0.1").only_port(1)
+  let _ = match net.tls_connect_with("example.com:443", TlsClientConfig.system()) {
+    Ok(_) => sys.out.print_line("connected")
+    Err(e) => sys.out.print_line(show(e))
+  }
+  let _ = match net.tls_listen("127.0.0.1:2", TlsServerConfig.new("", key_pem: "")) {
+    Ok(_) => sys.out.print_line("listening")
+    Err(e) => sys.out.print_line(show(e))
+  }
+}

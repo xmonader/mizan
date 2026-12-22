@@ -55,10 +55,10 @@ const BUILTIN_TYPES: &[&str] = &[
     "Set", "Clock", "Rng", "Env", "Process",
     "Int", "Float64", "Bool", "String", "Unit", "Duration", "Range", "List", "Map", "Option", "Result", "Task",
     "System", "Out", "Fs", "FsRead", "Args", "Scope", "Sender", "Receiver", "Foreign", "Ptr",
-    "Net", "TcpListener", "TcpStream", "UdpSocket",
+    "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener",
 ];
-const OPAQUE: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Args", "Scope", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket"];
-const CAPS: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Scope", "Sender", "Receiver", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket"];
+const OPAQUE: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Args", "Scope", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener"];
+const CAPS: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Scope", "Sender", "Receiver", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener"];
 const RESERVED_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
 struct Local {
@@ -522,6 +522,7 @@ impl<'a> Ck<'a> {
                 "std.env" => &["Env"],
                 "std.process" => &["Process"],
                 "std.net" => &["Net", "TcpListener", "TcpStream", "UdpSocket"],
+                "std.tls" => &["TlsStream", "TlsListener"],
                 "std.collections" => &["Set", "Map", "List"],
                 "std.math" => &[],
                 "std.test" => &["Fs", "Clock", "Rng", "Env"],

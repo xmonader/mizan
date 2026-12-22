@@ -1,0 +1,126 @@
+// expect-output: TLSv1.3 TLS_AES_128_GCM_SHA256 alpn=Some("http/1.1")
+// expect-output: echo: hello over tls
+// expect-output: 3000 bytes back
+// expect-output: tls.certificate name_mismatch
+// expect-output: tls.certificate unknown_issuer
+// expect-output: tls.config TLS configuration: the private key does not belong to the server certificate
+// expect-output: tls.net net.denied
+// expect-output: server: hello over tls sni=Some("localhost"), then tls.client_failed, tls.client_failed
+// A TLS server and client in one program over loopback (interpreter only; docs/tls.md).
+import std.tls.{TlsError, TlsClientConfig, TlsServerConfig, TlsListener, TlsStream}
+import std.net.{Net, NetError}
+
+// A test CA and a certificate for localhost / 127.0.0.1 (P-256, valid until 2046). The key is
+// for these tests only.
+fn ca_pem() -> String = [
+  "-----BEGIN CERTIFICATE-----",
+  "MIIBrTCCAVOgAwIBAgIUMQo+I/RD4e/zjcg1xO8nPyS33pUwCgYIKoZIzj0EAwIw",
+  "JDEiMCAGA1UEAwwZTWl6YW4gQ29uZm9ybWFuY2UgVGVzdCBDQTAeFw0yNjEyMjIy",
+  "MjI1NDdaFw00NjEyMTcyMjI1NDdaMCQxIjAgBgNVBAMMGU1pemFuIENvbmZvcm1h",
+  "bmNlIFRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATT34Du7RozTWfF",
+  "N36bx3a+2+jDfU4uy5/VO6Mbohe407XG9kvfT+XN+RwJiO8xf0Et+j2ba56CtxKH",
+  "ok20lNRQo2MwYTAdBgNVHQ4EFgQUG/WMe0SG85pOCU8DaIuMqIriclkwHwYDVR0j",
+  "BBgwFoAUG/WMe0SG85pOCU8DaIuMqIriclkwDwYDVR0TAQH/BAUwAwEB/zAOBgNV",
+  "HQ8BAf8EBAMCAgQwCgYIKoZIzj0EAwIDSAAwRQIhAO4SmJpmAcGOWehXnxdPY2gs",
+  "d4cHT8p8RHM/KGdsRo9wAiBqlKYM8Em+Y2cX0mrtDLeq/IlpEMqmnL5mTW9qNvGf",
+  "zA==",
+  "-----END CERTIFICATE-----",
+].join(
+  "\n",
+)
+
+fn cert_pem() -> String = [
+  "-----BEGIN CERTIFICATE-----",
+  "MIIBuDCCAV6gAwIBAgICIAAwCgYIKoZIzj0EAwIwJDEiMCAGA1UEAwwZTWl6YW4g",
+  "Q29uZm9ybWFuY2UgVGVzdCBDQTAeFw0yNjEyMjIyMjI1NDdaFw00NjEyMTcyMjI1",
+  "NDdaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMGByqGSM49AgEGCCqGSM49AwEH",
+  "A0IABPU4roFqCDwiUiiDDzY91Nqk2mKTyLwYMSkDz+mejC+51WOkyq4xoRLn9ybs",
+  "2MHisl8BMYrV7yCZvjJRXr7p6z+jgY8wgYwwGgYDVR0RBBMwEYIJbG9jYWxob3N0",
+  "hwR/AAABMAkGA1UdEwQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsG",
+  "AQUFBwMBMB0GA1UdDgQWBBRGNNhHS77Ua2pMq5TyXcr50lF9NDAfBgNVHSMEGDAW",
+  "gBQb9Yx7RIbzmk4JTwNoi4yoiuJyWTAKBggqhkjOPQQDAgNIADBFAiEA+pKYzUpv",
+  "4JdB007t6zLV5mftSD/OG27yOGa/mnGa0X4CIEkkLf5sEiuTeR5+IVsLM4ymyy9W",
+  "hZtwep5El6Eo+2MC",
+  "-----END CERTIFICATE-----",
+].join(
+  "\n",
+)
+
+fn key_pem() -> String = [
+  "-----BEGIN PRIVATE KEY-----",
+  "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgRzax4VVPJ9mHvMgH",
+  "/eMA5PI+QEXrlcK/tqB3DoAeoiyhRANCAAT1OK6Bagg8IlIogw82PdTapNpik8i8",
+  "GDEpA8/pnowvudVjpMquMaES5/cm7NjB4rJfATGK1e8gmb4yUV6+6es/",
+  "-----END PRIVATE KEY-----",
+].join(
+  "\n",
+)
+
+fn serve(l: TlsListener) -> Result[String, TlsError] {
+  let c = l.accept()?
+  let line = c.read_line().map_err(fn(e) => TlsNet(error: e))?.or("<eof>")
+  c.write_text("echo: " + line + "\n").map_err(fn(e) => TlsNet(error: e))?
+  let big = c.read_exact(3000).map_err(fn(e) => TlsNet(error: e))?
+  c.write(big).map_err(fn(e) => TlsNet(error: e))?
+  c.shutdown()
+  // The next two clients reject our certificate.
+  var codes: List[String] = []
+  for i in 0..<2 {
+    match l.accept() {
+      Ok(_) => codes.push("accepted")
+      Err(e) => codes.push(e.code())
+    }
+  }
+  Ok(line + " sni=${c.server_name()}, then " + codes.join(", "))
+}
+
+fn rejected(r: Result[TlsStream, TlsError]) -> String = match r {
+  Ok(_) => "connected"
+  Err(e) => match e {
+    TlsCertificate(kind: k, detail: _) => e.code() + " " + k
+    TlsNet(error: n) => e.code() + " " + n.code()
+    _ => e.code() + " " + e.message()
+  }
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let net = sys.net.only("127.0.0.1")
+  let server = TlsServerConfig.new(cert_pem(), key_pem: key_pem()).with_alpn(["http/1.1"])
+  let l = net.tls_listen("127.0.0.1:0", server).map_err(fn(e) => e.message())?
+  let addr = "127.0.0.1:${l.port()}"
+  scope(deadline: 30.seconds) { s =>
+    let t = s.spawn(fn() => serve(l))
+    let trust = TlsClientConfig.trusting(ca_pem())
+    let c = net.tls_connect_with(addr, trust.with_server_name("localhost").with_alpn(["http/1.1"])).map_err(
+      fn(e) => e.message(),
+    )?
+    sys.out.print_line(c.version() + " " + c.cipher_suite() + " alpn=${c.alpn()}")
+    c.write_text("hello over tls\n").map_err(fn(e) => e.message())?
+    sys.out.print_line(c.read_line().map_err(fn(e) => e.message())?.or("<eof>"))
+    var big: List[Int] = []
+    for i in 0..<3000 {
+      big.push(i % 256)
+    }
+    c.write(big).map_err(fn(e) => e.message())?
+    let back = c.read_exact(3000).map_err(fn(e) => e.message())?
+    sys.out.print_line("${back.len()} bytes back")
+    c.close()
+    sys.out.print_line(rejected(net.tls_connect_with(addr, trust.with_server_name("example.com"))))
+    sys.out.print_line(rejected(net.tls_connect(addr)))
+    // The P-256 private key 1, whose public key is the generator: not the certificate's key.
+    let bad_key = match net.tls_listen(
+      "127.0.0.1:0",
+      TlsServerConfig.new(
+        cert_pem(),
+        key_pem: "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGhRANCAARrF9Hy4SxCR/i85uVjpEDydwN9gS3rM6D0oTlF2JjClk/jQuL+Gn+bjufrSnwPnhYrzjNXazFezsu2QGg3v1H1\n-----END PRIVATE KEY-----\n",
+      ),
+    ) {
+      Ok(_) => "listening"
+      Err(e) => e.code() + " " + e.message()
+    }
+    sys.out.print_line(bad_key)
+    sys.out.print_line(rejected(net.tls_connect("localhost:443")))
+    sys.out.print_line("server: " + t.join().map_err(fn(e) => e.message())?)
+    Ok(())
+  }
+}

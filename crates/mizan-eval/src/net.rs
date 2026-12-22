@@ -63,12 +63,44 @@ pub fn split_addr(a: &str) -> Option<(String, u16)> {
     Some((h.to_string(), port))
 }
 
+/// An established TLS session and its socket. Dropping it sends close_notify if the socket
+/// takes it at once.
+pub struct TlsConn {
+    pub tcp: TcpStream,
+    pub sess: mizan_tls::Session,
+}
+
+/// Writes without waiting: for the close_notify sent when a stream is dropped.
+struct NoWait<'s>(&'s TcpStream);
+
+impl mizan_tls::Io for NoWait<'_> {
+    type Error = ();
+    fn read(&mut self, _: &mut [u8]) -> Result<usize, ()> {
+        Err(())
+    }
+    fn write_all(&mut self, data: &[u8]) -> Result<(), ()> {
+        use std::io::Write;
+        let mut s = self.0;
+        s.write_all(data).map_err(|_| ())
+    }
+}
+
+impl Drop for TlsConn {
+    fn drop(&mut self) {
+        let _ = self.sess.close(&mut NoWait(&self.tcp));
+    }
+}
+
 pub enum Obj {
     Cap(Policy),
     Listener(RefCell<Option<TcpListener>>),
     /// The stream and the bytes read but not yet consumed (`read_line` reads ahead).
     Stream(RefCell<Option<TcpStream>>, RefCell<Vec<u8>>),
     Udp(RefCell<Option<UdpSocket>>, Policy),
+    /// A TCP listener whose connections are TLS servers with this configuration.
+    TlsListener(RefCell<Option<TcpListener>>, std::sync::Arc<mizan_tls::ServerConfig>),
+    /// A TLS session and the plaintext read but not yet consumed.
+    Tls(RefCell<Option<Box<TlsConn>>>, RefCell<Vec<u8>>),
 }
 
 pub struct NetObj {
@@ -91,6 +123,8 @@ impl NetObj {
             Obj::Listener(_) => format!("<tcp listener #{}>", self.id),
             Obj::Stream(..) => format!("<tcp stream #{}>", self.id),
             Obj::Udp(..) => format!("<udp socket #{}>", self.id),
+            Obj::TlsListener(..) => format!("<tls listener #{}>", self.id),
+            Obj::Tls(..) => format!("<tls stream #{}>", self.id),
         }
     }
 }
