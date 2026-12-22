@@ -1,0 +1,73 @@
+// Match arms generated with repetition: one arm per element, separated by new lines (`;` in a
+// quote), from a `Tokens` table and from the variants of an enum under an attribute macro.
+// expect-output: one two many
+// expect-output: Red=0 Green=1 Blue=2
+// expect-output: red green blue
+// expect-output: 3
+
+// `lookup!(x, k => v, ...)` is `match x { k => v ... _ => default }`.
+macro fn lookup(x: Expr, default: Expr, table: Tokens) -> Expr {
+  var c = cursor(table)
+  var keys: List[Code] = []
+  var vals: List[Code] = []
+  skip_newlines(inout c)
+  while not at_end(c) {
+    keys.push(parse_expr(inout c))
+    if not expect_text(inout c, text: "=>") { return fail("expected `=>` after a key") }
+    vals.push(parse_expr(inout c))
+    let _ = expect_text(inout c, text: ",")
+    skip_newlines(inout c)
+  }
+  quote {
+    match $x {
+      $( $keys => $vals );*
+      _ => $default
+    }
+  }
+}
+
+// `@numbered` adds `index`, `label` and `count` to an enum of unit variants.
+macro fn numbered(e: Enum) -> Items {
+  let t = ident(e.name)
+  var vs: List[Code] = []
+  var ns: List[Code] = []
+  var labels: List[Code] = []
+  var i = 0
+  for v in e.variants {
+    vs.push(ident(v.name))
+    ns.push(int_lit(i))
+    labels.push(str_lit(v.name.lowercase()))
+    i += 1
+  }
+  let count = int_lit(i)
+  quote {
+    impl $t {
+      fn index(self) -> Int = match self {
+        $( $t.$vs => $ns );*
+      }
+
+      fn label(self) -> String = match self {
+        $( $vs => $labels ),*
+      }
+
+      fn count() -> Int = $count
+    }
+  }
+}
+
+@numbered
+enum Color {
+  Red
+  Green
+  Blue
+}
+
+fn word(n: Int) -> String = lookup!(n, "many", 1 => "one", 2 => "two")
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${word(1)} ${word(2)} ${word(7)}")
+  let all = [Color.Red, Color.Green, Color.Blue]
+  sys.out.print_line(all.map(fn(c) => "${c}=${c.index()}").join(" "))
+  sys.out.print_line(all.map(fn(c) => c.label()).join(" "))
+  sys.out.print_line("${Color.count()}")
+}

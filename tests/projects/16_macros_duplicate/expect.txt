@@ -1,0 +1,3 @@
+cmd: check
+expect-error: M1102
+expect-stderr: macro `double` is declared here and also imported from module `util`

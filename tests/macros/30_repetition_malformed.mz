@@ -1,0 +1,17 @@
+// `$( ... )` must be followed by `*` or `+` (after an optional separator), and must splice a
+// variable.
+// expect-error: M1102
+// expect-error: M1102
+// expect-stderr: must be followed by `*` or `+`
+// expect-stderr: must splice at least one variable
+macro fn bad(xs: Expr) -> Expr {
+  quote { [$( $xs )] }
+}
+
+macro fn worse(xs: Expr) -> Expr {
+  quote { [$( 1 ),*] }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${bad!(1)} ${worse!(1)}")
+}

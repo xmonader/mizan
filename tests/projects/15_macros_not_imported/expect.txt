@@ -1,0 +1,3 @@
+cmd: check
+expect-error: M1101
+expect-stderr: unknown macro `double!`

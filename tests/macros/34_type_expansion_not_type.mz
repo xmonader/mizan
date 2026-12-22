@@ -1,0 +1,12 @@
+// A type macro must expand to one type.
+// expect-error: M1106
+// expect-stderr: the expansion of `broken!` is not a type
+macro fn broken() -> Type {
+  quote { 1 + 1 }
+}
+
+fn f(x: broken!()) -> Int = 1
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${f(1)}")
+}

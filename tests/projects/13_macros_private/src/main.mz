@@ -1,0 +1,7 @@
+module main
+
+import util.{hidden, twice}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${twice(2)} ${hidden!(3)}")
+}

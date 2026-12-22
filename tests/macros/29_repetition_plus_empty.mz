@@ -1,0 +1,17 @@
+// `$( ... )+` needs at least one element.
+// expect-error: M1112
+// expect-stderr: `$( ... )+` at line 11 of the macro needs at least one element, but `xs` is empty
+macro fn sum(args: Tokens) -> Expr {
+  var c = cursor(args)
+  var xs: List[Code] = []
+  while not at_end(c) {
+    xs.push(parse_expr(inout c))
+    let _ = expect_text(inout c, text: ",")
+  }
+  quote { $( $xs )++ }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${sum!(1, 2)}")
+  sys.out.print_line("${sum!()}")
+}

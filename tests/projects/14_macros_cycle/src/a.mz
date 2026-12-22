@@ -1,0 +1,9 @@
+module a
+
+import b.{from_b}
+
+pub macro fn from_a(e: Expr) -> Expr {
+  quote { $e + 1 }
+}
+
+pub fn use_b() -> Int = from_b!(2)

@@ -1,0 +1,13 @@
+// Lists repeated together must have the same length.
+// expect-error: M1110
+// expect-stderr: walks `keys` (2 element(s)) and `vals` (1 element(s)) together
+// expect-stderr: in expansion of `table!`
+macro fn table(k: Expr, v: Expr) -> Expr {
+  let keys = [k, k]
+  let vals = [v]
+  quote { [$( ($keys, $vals) ),*] }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${table!(1, 2)}")
+}

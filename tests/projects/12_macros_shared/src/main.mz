@@ -1,0 +1,19 @@
+module main
+
+import dsl.{list_of, pair_of, ok_pair, total, doubled}
+
+fn swap(p: pair_of!(Int)) -> pair_of!(Int) = (p.1, p.0)
+
+fn describe(r: Result[pair_of!(Int), String]) -> String = match r {
+  ok_pair!(0, y) => "starts at zero, then ${y}"
+  ok_pair!(x, y) => "${x} and ${y}"
+  Err(e) => "error: ${e}"
+}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  let xs = list_of!(1, 2, 3, doubled(2))
+  sys.out.print_line("${xs} total ${total(xs)}")?
+  sys.out.print_line(describe(Ok(swap((5, 0)))))?
+  sys.out.print_line(describe(Ok((1, 2))))?
+  sys.out.print_line(describe(Err("none")))
+}

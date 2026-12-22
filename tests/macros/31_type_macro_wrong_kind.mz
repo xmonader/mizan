@@ -1,0 +1,18 @@
+// An expression macro cannot stand for a type, nor a type macro for an expression.
+// expect-error: M1104
+// expect-error: M1104
+// expect-stderr: `two!` expands to an expression, but a type is expected here
+// expect-stderr: `int_t!` expands to a type, but an expression is expected here
+macro fn two() -> Expr {
+  quote { 2 }
+}
+
+macro fn int_t() -> Type {
+  quote { Int }
+}
+
+fn f(x: two!()) -> Int = x
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${int_t!()}")
+}

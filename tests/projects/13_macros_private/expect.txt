@@ -1,0 +1,4 @@
+cmd: check
+expect-error: M0110
+expect-error: M1101
+expect-stderr: macro `hidden` is private to module `util`

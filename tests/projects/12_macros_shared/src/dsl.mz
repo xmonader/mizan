@@ -1,0 +1,31 @@
+module dsl
+
+// A list builder with repetition: `list_of!(a, b, c)` is `[a, b, c]`.
+pub macro fn list_of(items: Tokens) -> Expr {
+  var c = cursor(items)
+  var xs: List[Code] = []
+  while not at_end(c) {
+    xs.push(parse_expr(inout c))
+    let _ = expect_text(inout c, text: ",")
+  }
+  quote { [$( $xs ),*] }
+}
+
+// `pair_of!(T)` is the type `(T, T)`.
+pub macro fn pair_of(t: Type) -> Type {
+  quote { ($t, $t) }
+}
+
+// `ok_pair!(a, b)` matches `Ok((a, b))`.
+pub macro fn ok_pair(a: Pattern, b: Pattern) -> Pattern {
+  quote { Ok(($a, $b)) }
+}
+
+// Not exported: importing it is M0110.
+macro fn twice(e: Expr) -> Expr {
+  quote { $e + $e }
+}
+
+pub fn total(xs: List[Int]) -> Int = xs.fold(0, fn(a, b) => a + b)
+
+pub fn doubled(n: Int) -> Int = twice!(n)

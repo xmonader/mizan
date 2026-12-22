@@ -1,0 +1,15 @@
+// A pattern macro must expand to one pattern.
+// expect-error: M1106
+// expect-stderr: the expansion of `sum_pat!` is not a pattern
+// expect-stderr: expanded to: 1 + 2
+macro fn sum_pat() -> Pattern {
+  quote { 1 + 2 }
+}
+
+fn main(sys: System) -> Unit {
+  let s = match 3 {
+    sum_pat!() => "three"
+    _ => "other"
+  }
+  sys.out.print_line(s)
+}
