@@ -1285,7 +1285,7 @@ impl<'a> Gen<'a> {
 
     fn expr_kind(&mut self, e: &'a Expr) -> CV {
         match &e.kind {
-            ExprKind::Int(n) => imm(format!("mz_int({})", int_lit(*n))),
+            ExprKind::Int(n) => imm(format!("mz_int({})", int_lit(*n as i64))),
             ExprKind::Float(f) => imm(format!("mz_fbits(0x{:016x}ULL)", f.to_bits())),
             ExprKind::Bool(b) => imm(format!("mz_bool({})", *b as i32)),
             ExprKind::Unit => imm("MZ_UNIT"),

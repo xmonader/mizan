@@ -4,6 +4,8 @@ use std::fmt;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
     Int,
+    /// A machine integer of fixed width and signedness (`Int8` .. `UInt64`), docs/integers.md.
+    Sized(IntKind),
     Float,
     Bool,
     Str,
@@ -28,6 +30,98 @@ pub enum Ty {
     Dyn(String),
     Var(u32),
     Error,
+}
+
+/// The fixed-width integer types. `Int` (64-bit signed) is separate and does not mix with them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum IntKind {
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+}
+
+impl IntKind {
+    pub const ALL: [IntKind; 8] = [IntKind::I8, IntKind::I16, IntKind::I32, IntKind::I64, IntKind::U8, IntKind::U16, IntKind::U32, IntKind::U64];
+
+    pub fn from_name(n: &str) -> Option<IntKind> {
+        IntKind::ALL.into_iter().find(|k| k.name() == n)
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            IntKind::I8 => "Int8",
+            IntKind::I16 => "Int16",
+            IntKind::I32 => "Int32",
+            IntKind::I64 => "Int64",
+            IntKind::U8 => "UInt8",
+            IntKind::U16 => "UInt16",
+            IntKind::U32 => "UInt32",
+            IntKind::U64 => "UInt64",
+        }
+    }
+    pub fn bits(self) -> u32 {
+        match self {
+            IntKind::I8 | IntKind::U8 => 8,
+            IntKind::I16 | IntKind::U16 => 16,
+            IntKind::I32 | IntKind::U32 => 32,
+            IntKind::I64 | IntKind::U64 => 64,
+        }
+    }
+    pub fn signed(self) -> bool {
+        matches!(self, IntKind::I8 | IntKind::I16 | IntKind::I32 | IntKind::I64)
+    }
+    pub fn min(self) -> i128 {
+        if self.signed() {
+            -(1i128 << (self.bits() - 1))
+        } else {
+            0
+        }
+    }
+    pub fn max(self) -> i128 {
+        if self.signed() {
+            (1i128 << (self.bits() - 1)) - 1
+        } else {
+            (1i128 << self.bits()) - 1
+        }
+    }
+    pub fn contains(self, v: i128) -> bool {
+        self.min() <= v && v <= self.max()
+    }
+    /// The value modulo 2^bits, read back in this type's range (two's complement).
+    pub fn wrap(self, v: i128) -> i128 {
+        let m = 1i128 << self.bits();
+        let r = v.rem_euclid(m);
+        if self.signed() && r > self.max() {
+            r - m
+        } else {
+            r
+        }
+    }
+    /// The value clamped into this type's range.
+    pub fn saturate(self, v: i128) -> i128 {
+        v.clamp(self.min(), self.max())
+    }
+    /// C type of the value (`int32_t`, `uint64_t`, ...).
+    pub fn c_type(self) -> &'static str {
+        match self {
+            IntKind::I8 => "int8_t",
+            IntKind::I16 => "int16_t",
+            IntKind::I32 => "int32_t",
+            IntKind::I64 => "int64_t",
+            IntKind::U8 => "uint8_t",
+            IntKind::U16 => "uint16_t",
+            IntKind::U32 => "uint32_t",
+            IntKind::U64 => "uint64_t",
+        }
+    }
+    /// Index 0..8 in `ALL`.
+    pub fn index(self) -> usize {
+        self as usize
+    }
 }
 
 impl Ty {
@@ -102,6 +196,7 @@ impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Ty::Int => write!(f, "Int"),
+            Ty::Sized(k) => write!(f, "{}", k.name()),
             Ty::Float => write!(f, "Float64"),
             Ty::Bool => write!(f, "Bool"),
             Ty::Str => write!(f, "String"),

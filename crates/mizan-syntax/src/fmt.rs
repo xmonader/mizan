@@ -159,8 +159,8 @@ fn binop_prec(op: BinOp) -> u8 {
         Or => 2,
         And => 3,
         Eq | Ne | Lt | Le | Gt | Ge => 5,
-        Add | Sub | AddWrap | SubWrap => 7,
-        Mul | Div | Rem | MulWrap => 8,
+        Add | Sub | AddWrap | SubWrap | AddSat | SubSat => 7,
+        Mul | Div | Rem | MulWrap | MulSat => 8,
     }
 }
 
@@ -678,7 +678,7 @@ impl Fmt<'_> {
             let lexer::Tok::Int(n) = toks.get(*i)?.tok else { return None };
             let t = src(&toks[*i]).to_string();
             *i += 1;
-            Some(if neg { (format!("-{t}"), -n) } else { (t, n) })
+            Some(if neg { (format!("-{t}"), -(n as i64)) } else { (t, n as i64) })
         };
         let (lt, lv) = num(&mut i)?;
         let op = toks.get(i)?.tok.clone();
@@ -811,7 +811,11 @@ impl Fmt<'_> {
         let clean: String = raw.chars().filter(|c| *c != '_').collect();
         match e.kind {
             ExprKind::Int(n) => {
-                if clean.parse::<i64>().ok() == Some(n) {
+                let (neg, digits) = match clean.strip_prefix('-') {
+                    Some(d) => (true, d),
+                    None => (false, clean.as_str()),
+                };
+                if lexer::int_literal_value(digits).map(|v| if neg { -i128::from(v) } else { i128::from(v) }) == Some(n) {
                     raw
                 } else {
                     n.to_string()

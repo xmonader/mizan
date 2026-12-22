@@ -1,0 +1,53 @@
+// Sized integers are machine types: each has its own width, signedness and limits, and
+// `UInt64` covers 0..=2^64-1. Literals take the expected type, checked against its range.
+// expect-output: Int8 -128 127
+// expect-output: Int16 -32768 32767
+// expect-output: Int32 -2147483648 2147483647
+// expect-output: Int64 -9223372036854775808 9223372036854775807
+// expect-output: UInt8 0 255
+// expect-output: UInt16 0 65535
+// expect-output: UInt32 0 4294967295
+// expect-output: UInt64 0 18446744073709551615
+// expect-output: Int -9223372036854775808 9223372036854775807
+// expect-output: 18446744073709551615 > 9223372036854775808: true
+// expect-output: 255 254 true false
+// expect-output: [1, 2, 255] 258
+// expect-output: {7: "seven", 200: "two hundred"}
+// expect-output: small big max
+fn describe(b: UInt8) -> String = match b {
+  0..=9 => "small",
+  255 => "max",
+  _ => "big",
+}
+
+fn sum(xs: List[UInt16]) -> UInt16 {
+  var t: UInt16 = 0
+  for x in xs {
+    t = t + x
+  }
+  t
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("Int8 ${Int8.MIN} ${Int8.MAX}")
+  sys.out.print_line("Int16 ${Int16.MIN} ${Int16.MAX}")
+  sys.out.print_line("Int32 ${Int32.MIN} ${Int32.MAX}")
+  sys.out.print_line("Int64 ${Int64.MIN} ${Int64.MAX}")
+  sys.out.print_line("UInt8 ${UInt8.MIN} ${UInt8.MAX}")
+  sys.out.print_line("UInt16 ${UInt16.MIN} ${UInt16.MAX}")
+  sys.out.print_line("UInt32 ${UInt32.MIN} ${UInt32.MAX}")
+  sys.out.print_line("UInt64 ${UInt64.MIN} ${UInt64.MAX}")
+  sys.out.print_line("Int ${Int.MIN} ${Int.MAX}")
+  let big: UInt64 = 18446744073709551615
+  let half: UInt64 = 9223372036854775808
+  sys.out.print_line("${big} > ${half}: ${big > half}")
+  let a: UInt8 = 255
+  let b = a - 1
+  sys.out.print_line("${a} ${b} ${a > b} ${a == b}")
+  let xs: List[UInt8] = [1, 2, 255]
+  let ws: List[UInt16] = [1, 2, 255]
+  sys.out.print_line("${xs} ${sum(ws)}")
+  let m: Map[UInt8, String] = Map.from([(200, "two hundred"), (7, "seven")])
+  sys.out.print_line("${m}")
+  sys.out.print_line("${describe(3)} ${describe(100)} ${describe(255)}")
+}

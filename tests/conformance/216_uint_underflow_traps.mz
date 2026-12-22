@@ -1,0 +1,9 @@
+// Unsigned subtraction below zero is an overflow, not a wrap.
+// expect-output: 0
+// expect-panic: integer overflow: 0 - 1 (UInt32)
+fn main(sys: System) -> Unit {
+  let a: UInt32 = 1
+  let z = a - 1
+  sys.out.print_line("${z}")
+  sys.out.print_line("${z - 1}")
+}

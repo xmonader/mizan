@@ -55,6 +55,15 @@ impl<'a> Ck<'a> {
             (Int, "isqrt") => pure(vec![], Int, "isqrt"),
             (Int, "clamp") => pure(vec![Int, Int], Int, "clamp"),
             (Int, "bit_and" | "bit_or" | "bit_xor" | "shift_left" | "shift_right" | "wrapping_add" | "wrapping_sub" | "wrapping_mul") => pure(vec![Int], Int, name),
+            (Int, "bit_not") => pure(vec![], Int, name),
+            // Sized integers (docs/integers.md): the result has the receiver's type.
+            (Sized(k), "bit_and" | "bit_or" | "bit_xor" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "min" | "max") => pure(vec![Sized(*k)], Sized(*k), name),
+            (Sized(k), "shift_left" | "shift_right") => pure(vec![Int], Sized(*k), name),
+            (Sized(k), "bit_not") => pure(vec![], Sized(*k), name),
+            (Sized(k), "clamp") => pure(vec![Sized(*k), Sized(*k)], Sized(*k), "clamp"),
+            (Sized(k), "abs") if k.signed() => pure(vec![], Sized(*k), name),
+            (Sized(_), "to_float") => pure(vec![], Float, name),
+            (Sized(_), "to_string") => pure(vec![], Str, name),
             (Float, "clamp") => pure(vec![Float, Float], Float, "clamp"),
             (Float, "pow") => pure(vec![Float], Float, "powf"),
             (Float, "format") => pure(vec![Int], Str, "format_float"),
@@ -219,11 +228,21 @@ impl<'a> Ck<'a> {
             }
             ("Set", "from") => {
                 let u = self.fresh();
-                (vec![Ty::list(u.clone())], set(u), "set_from")
+                let t = set(u.clone());
+                if let Some(x) = exp {
+                    let x = self.root(x);
+                    self.trial(|s| s.unify(&t, &x));
+                }
+                (vec![Ty::list(u)], t, "set_from")
             }
             ("Map", "from") => {
                 let (k, v) = (self.fresh(), self.fresh());
-                (vec![Ty::list(pair(k.clone(), v.clone()))], Ty::Map(Box::new(k), Box::new(v)), "map_from")
+                let t = Ty::Map(Box::new(k.clone()), Box::new(v.clone()));
+                if let Some(x) = exp {
+                    let x = self.root(x);
+                    self.trial(|s| s.unify(&t, &x));
+                }
+                (vec![Ty::list(pair(k, v))], t, "map_from")
             }
             ("Clock", "fake") => (vec![Ty::Int], Ty::named("Clock"), "clock_fake"),
             ("Rng", "seeded") => (vec![Ty::Int], Ty::named("Rng"), "rng_seeded"),

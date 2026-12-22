@@ -21,7 +21,7 @@ pub mod types;
 use mizan_syntax::ast::{Module, NodeId};
 use mizan_syntax::{Diagnostic, SourceMap};
 use std::collections::{HashMap, HashSet};
-pub use types::Ty;
+pub use types::{IntKind, Ty};
 
 /// Items every program sees. Written in Mizan itself.
 pub const PRELUDE: &str = r#"module prelude
@@ -30,14 +30,6 @@ type Nat = Int range 0..
 type Positive = Int range 1..
 type NonEmpty[T] = List[T] where it.len() > 0
 type Path = distinct String
-type Int8 = Int range -128..=127
-type Int16 = Int range -32768..=32767
-type Int32 = Int range -2147483648..=2147483647
-type Int64 = Int range -9223372036854775807..
-type UInt8 = Int range 0..=255
-type UInt16 = Int range 0..=65535
-type UInt32 = Int range 0..=4294967295
-type UInt64 = Int range 0..
 
 record IoError {
   message: String
@@ -81,6 +73,41 @@ pub enum Res {
     ActorNew(String),
     /// Static function of a built-in type (`Float64.parse`, `Set.empty`, `Clock.fake`).
     StaticBuiltin(String),
+    /// An integer conversion `T.from(x)`, `T.narrow(x)`, `T.try_from(x)`, `T.wrapping_from(x)` or
+    /// `T.saturating_from(x)` (docs/integers.md). `to` is the target (`None` is `Int`); the
+    /// source is whatever integer the argument holds.
+    IntConv { to: Option<IntKind>, mode: ConvMode },
+    /// `Int8.MIN`, `UInt64.MAX`, `Int.MIN`, ... (`kind` `None` is `Int`).
+    IntLimit { kind: Option<IntKind>, max: bool },
+    /// `T.parse(text)` for a sized integer type: `Result[T, String]`.
+    IntParse(IntKind),
+}
+
+/// How an integer conversion treats a value outside the target's range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConvMode {
+    /// `from`: checked statically to always fit; no run-time check.
+    From,
+    /// `narrow`: a run-time range check that panics.
+    Narrow,
+    /// `try_from`: `Ok(value)` or `Err(message)`.
+    Try,
+    /// `wrapping_from`: the value modulo 2^bits (two's complement truncation).
+    Wrapping,
+    /// `saturating_from`: clamped to the target's range.
+    Saturating,
+}
+
+impl ConvMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            ConvMode::From => "from",
+            ConvMode::Narrow => "narrow",
+            ConvMode::Try => "try_from",
+            ConvMode::Wrapping => "wrapping_from",
+            ConvMode::Saturating => "saturating_from",
+        }
+    }
 }
 
 #[derive(Default, Debug, Clone)]

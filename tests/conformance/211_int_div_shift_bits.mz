@@ -1,0 +1,39 @@
+// Division and remainder truncate toward zero at each type's width; unsigned types divide as
+// unsigned. Shifts take an `Int` amount in 0..bits-1; `shift_right` is arithmetic on signed
+// types and logical on unsigned ones. Bit operations work on the two's complement pattern.
+// expect-output: -7/2=-3 -7%2=-1 7/-2=-3 7%-2=1
+// expect-output: 250/7=35 250%7=5
+// expect-output: 18446744073709551615/3=6148914691236517205 r0
+// expect-output: 4000000000/16=250000000
+// expect-output: -128>>1=-64 1<<7=-128 255>>4=15 1<<7=128
+// expect-output: and=8 or=254 xor=246 not=5 not=-6
+// expect-output: 9223372036854775808
+// expect-output: -1 4294967295
+fn main(sys: System) -> Unit {
+  let a: Int8 = -7
+  let b: Int8 = 2
+  let c: Int16 = 7
+  let d: Int16 = -2
+  sys.out.print_line("-7/2=${a / b} -7%2=${a % b} 7/-2=${c / d} 7%-2=${c % d}")
+  let u: UInt8 = 250
+  let v: UInt8 = 7
+  sys.out.print_line("250/7=${u / v} 250%7=${u % v}")
+  let big: UInt64 = UInt64.MAX
+  let three: UInt64 = 3
+  sys.out.print_line("18446744073709551615/3=${big / three} r${big % three}")
+  let w: UInt32 = 4000000000
+  sys.out.print_line("4000000000/16=${w / 16}")
+  let m: Int8 = -128
+  let one: Int8 = 1
+  let f: UInt8 = 255
+  let one_u: UInt8 = 1
+  sys.out.print_line("-128>>1=${m.shift_right(1)} 1<<7=${one.shift_left(7)} 255>>4=${f.shift_right(4)} 1<<7=${one_u.shift_left(7)}")
+  let p: UInt8 = 0b11111010
+  let q: UInt8 = 12
+  let s: Int8 = 5
+  sys.out.print_line("and=${p.bit_and(q)} or=${p.bit_or(q)} xor=${p.bit_xor(q)} not=${p.bit_not()} not=${s.bit_not()}")
+  let top: UInt64 = 1
+  sys.out.print_line("${top.shift_left(63)}")
+  let all: UInt32 = UInt32.MAX
+  sys.out.print_line("${Int32.wrapping_from(all)} ${UInt32.wrapping_from(Int32.wrapping_from(all))}")
+}

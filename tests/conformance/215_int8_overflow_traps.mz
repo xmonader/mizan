@@ -1,0 +1,9 @@
+// Plain arithmetic is checked at the type's width: 100 + 27 fits Int8, one more does not.
+// expect-output: 127
+// expect-panic: integer overflow: 127 + 1 (Int8)
+fn main(sys: System) -> Unit {
+  let a: Int8 = 100
+  let b = a + 27
+  sys.out.print_line("${b}")
+  sys.out.print_line("${b + 1}")
+}

@@ -614,6 +614,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             AddWrap => T::app("wrap64", vec![T::app("+", vec![a, b])]),
             SubWrap => T::app("wrap64", vec![T::app("-", vec![a, b])]),
             MulWrap => T::app("wrap64", vec![T::app("*", vec![a, b])]),
+            AddSat | SubSat | MulSat => return self.unsup(span, "saturating arithmetic is"),
             Eq => T::eq(a, b),
             Ne => T::app("distinct", vec![a, b]),
             Lt | Le | Gt | Ge => T::app(op.symbol(), vec![a, b]),
@@ -625,7 +626,7 @@ impl<'p, 'a> Lw<'p, 'a> {
     // ----- pure mode (contracts, ghost definitions) -----
     pub fn pure(&mut self, e: &Expr) -> R<T> {
         match &e.kind {
-            ExprKind::Int(n) => Ok(T::int(*n)),
+            ExprKind::Int(n) => Ok(T::int(*n as i64)),
             ExprKind::Bool(b) => Ok(T::atom(b.to_string())),
             ExprKind::Unit => Ok(T::unit()),
             ExprKind::Str(segs) => self.string(segs, false),
@@ -848,7 +849,7 @@ impl<'p, 'a> Lw<'p, 'a> {
     fn expr_kind(&mut self, e: &Expr) -> R<T> {
         match &e.kind {
             ExprKind::Int(n) => {
-                let t = T::int(*n);
+                let t = T::int(*n as i64);
                 let ty = self.ty(e);
                 if self.p.refinement(&ty).is_some() {
                     let f = self.facts(&ty, &t, e.span)?;

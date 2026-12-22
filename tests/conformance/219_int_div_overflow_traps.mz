@@ -1,0 +1,9 @@
+// The minimum of a signed type divided by -1 does not fit; division by zero panics too.
+// expect-output: 2147483647
+// expect-panic: integer overflow: -2147483648 / -1 (Int32)
+fn main(sys: System) -> Unit {
+  let m: Int32 = Int32.MIN
+  let neg: Int32 = -1
+  sys.out.print_line("${(m + 1) / neg}")
+  sys.out.print_line("${m / neg}")
+}

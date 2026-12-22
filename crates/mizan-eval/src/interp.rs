@@ -2,7 +2,7 @@
 //! run time everything the language promises to check in Checked mode: overflow, bounds,
 //! contracts, invariants, refinements and loop measures.
 use crate::value::*;
-use mizan_check::{CheckOutput, Res, Ty};
+use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
 use mizan_syntax::ast::*;
 use mizan_syntax::{SourceMap, Span};
 use std::cell::RefCell;
@@ -133,6 +133,9 @@ mod stdlib;
 
 #[path = "netcall.rs"]
 mod netcall;
+
+#[path = "ints.rs"]
+mod ints;
 
 fn type_key(t: &Ty) -> Option<String> {
     Some(match t {
@@ -762,6 +765,8 @@ impl<'a> Interp<'a> {
                 }
             }
             Res::From => Ok(arg),
+            Res::IntConv { to, mode } => self.int_conv(*to, *mode, &arg, span),
+            Res::IntParse(k) => Ok(Self::sized_parse(*k, &str_of(&arg))),
             Res::MapEmpty => Ok(Value::Map(Rc::new(BTreeMap::new()))),
             Res::ListEmpty => Ok(Value::List(Rc::new(Vec::new()))),
             Res::ArgsFrom => Ok(Value::Args(Rc::new(list_of(&arg).iter().map(|v| str_of(v).to_string()).collect()))),
@@ -935,7 +940,10 @@ impl<'a> Interp<'a> {
 
     fn eval_kind(&mut self, e: &'a Expr) -> R<'a, Value<'a>> {
         match &e.kind {
-            ExprKind::Int(n) => Ok(Value::Int(*n)),
+            ExprKind::Int(n) => Ok(match self.info.ann.types.get(&e.id) {
+                Some(Ty::Sized(k)) => sized(*k, *n),
+                _ => Value::Int(*n as i64),
+            }),
             ExprKind::Float(f) => Ok(Value::Float(*f)),
             ExprKind::Bool(b) => Ok(Value::Bool(*b)),
             ExprKind::Unit => Ok(Value::Unit),
@@ -996,6 +1004,7 @@ impl<'a> Interp<'a> {
                         None => self.panic(e.span, format!("integer overflow: -({n})")),
                     },
                     (UnOp::Neg, Value::Float(f)) => Ok(Value::Float(-f)),
+                    (UnOp::Neg, Value::Sized(k, b)) => self.sized_neg(k, sized_get(k, b), e.span),
                     _ => self.panic(e.span, "internal error: bad unary operand"),
                 }
             }
@@ -1344,6 +1353,7 @@ impl<'a> Interp<'a> {
                     AddWrap => Some(x.wrapping_add(y)),
                     SubWrap => Some(x.wrapping_sub(y)),
                     MulWrap => Some(x.wrapping_mul(y)),
+                    AddSat | SubSat | MulSat => Some(Self::int_saturating(op, x, y)),
                     _ => None,
                 };
                 match r {
@@ -1351,6 +1361,7 @@ impl<'a> Interp<'a> {
                     None => self.panic(span, format!("integer overflow: {x} {sym} {y}")),
                 }
             }
+            (Value::Sized(k, x), Value::Sized(_, y)) => self.sized_arith(op, k, sized_get(k, x), sized_get(k, y), span),
             (Value::Float(x), Value::Float(y)) => Ok(Value::Float(match op {
                 Add => x + y,
                 Sub => x - y,
@@ -1374,6 +1385,8 @@ impl<'a> Interp<'a> {
             }
             (PatKind::Int(n), Value::Int(x)) => n == x,
             (PatKind::Range(a, b), Value::Int(x)) => a <= x && x <= b,
+            (PatKind::Int(n), Value::Sized(k, x)) => i128::from(*n) == sized_get(*k, *x),
+            (PatKind::Range(a, b), Value::Sized(k, x)) => (i128::from(*a)..=i128::from(*b)).contains(&sized_get(*k, *x)),
             (PatKind::Str(s), Value::Str(x)) => **s == **x,
             (PatKind::Bool(b), Value::Bool(x)) => b == x,
             (PatKind::Tuple(ps), Value::Tuple(xs)) => ps.iter().zip(xs.iter()).all(|(p, x)| self.match_pat(p, x)),
@@ -1487,7 +1500,7 @@ impl<'a> Interp<'a> {
                 }
             }
             Some(Res::Variant { enum_name, variant }) => self.construct_variant(enum_name, variant, args),
-            Some(r @ (Res::Check { .. } | Res::Parse { .. } | Res::From | Res::MapEmpty | Res::ListEmpty | Res::ArgsFrom)) => {
+            Some(r @ (Res::Check { .. } | Res::Parse { .. } | Res::From | Res::MapEmpty | Res::ListEmpty | Res::ArgsFrom | Res::IntConv { .. } | Res::IntParse(_))) => {
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
                     vals.push(self.eval(&a.value)?);
@@ -1519,6 +1532,10 @@ impl<'a> Interp<'a> {
     fn field(&mut self, e: &'a Expr, recv: &'a Expr, name: &str) -> R<'a, Value<'a>> {
         match self.res(e.id) {
             Some(Res::FloatPi) => return Ok(Value::Float(std::f64::consts::PI)),
+            Some(Res::IntLimit { kind, max }) => {
+                let (lo, hi) = ints::bounds(*kind);
+                return Ok(ints::mk_int(*kind, if *max { hi } else { lo }));
+            }
             Some(Res::Unwrap) => return self.eval(recv),
             Some(Res::Builtin(b)) => {
                 let v = self.eval(recv)?;

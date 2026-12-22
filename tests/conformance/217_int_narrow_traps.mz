@@ -1,0 +1,8 @@
+// `T.narrow` checks the range at run time and panics when the value does not fit.
+// expect-output: 65535
+// expect-panic: 65536 is outside the range of UInt16 (0..=65535)
+fn main(sys: System) -> Unit {
+  let n = 65535
+  sys.out.print_line("${UInt16.narrow(n)}")
+  sys.out.print_line("${UInt16.narrow(n + 1)}")
+}

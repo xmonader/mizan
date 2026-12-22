@@ -1,0 +1,27 @@
+// Sized integers never convert implicitly. Literals out of range, mixing two integer types,
+// `from` that may lose values, and negating an unsigned value are compile-time errors.
+// expect-error: M0301
+// expect-error: M0301
+// expect-error: M0301
+// expect-error: M0304
+// expect-error: M0304
+// expect-error: M0304
+// expect-error: M0302
+// expect-error: M0305
+// expect-error: M0305
+fn main(sys: System) -> Unit {
+  let a: UInt8 = 256
+  let b: Int8 = -129
+  let big = 9223372036854775808
+  let x: Int8 = 1
+  let y: Int = 2
+  let s = x + y
+  let n: Int16 = 300
+  let c: Int32 = n
+  let u: UInt32 = 5
+  let d = UInt32.from(x)
+  let e = -u
+  let f = u.wrapping_add(x)
+  let g = 1.5 +| 2.0
+  sys.out.print_line("${a} ${b} ${big} ${s} ${c} ${d} ${e} ${f} ${g}")
+}

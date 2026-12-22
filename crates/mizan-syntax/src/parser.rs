@@ -745,8 +745,15 @@ impl Parser {
         let neg = self.eat(&Tok::Minus);
         match self.peek().clone() {
             Tok::Int(n) => {
-                self.bump();
-                Ok(if neg { -n } else { n })
+                let sp = self.bump().span;
+                let v = if neg { -n } else { n };
+                match i64::try_from(v) {
+                    Ok(v) => Ok(v),
+                    Err(_) => {
+                        self.diags.push(Diagnostic::new("M0003", sp, format!("integer bound `{v}` does not fit in Int (64-bit)")));
+                        Ok(0)
+                    }
+                }
             }
             t => self.error(format!("expected an integer bound, found {}", describe(&t))),
         }
@@ -1273,6 +1280,8 @@ impl Parser {
                 Tok::Minus => BinOp::Sub,
                 Tok::PlusWrap => BinOp::AddWrap,
                 Tok::MinusWrap => BinOp::SubWrap,
+                Tok::PlusSat => BinOp::AddSat,
+                Tok::MinusSat => BinOp::SubSat,
                 _ => break,
             };
             self.bump();
@@ -1291,6 +1300,7 @@ impl Parser {
                 Tok::Slash => BinOp::Div,
                 Tok::Percent => BinOp::Rem,
                 Tok::StarWrap => BinOp::MulWrap,
+                Tok::StarSat => BinOp::MulSat,
                 _ => break,
             };
             self.bump();
