@@ -28,7 +28,7 @@ fn digest_info(h: HashAlg) -> &'static [u8] {
 /// `s^e mod n` as `k` bytes, after the size checks every verification needs.
 fn public_op(key: &PublicKey, sig: &[u8]) -> Option<(Vec<u8>, usize)> {
     let nb = trim(&key.n);
-    let bits = 8 * nb.len() - nb.first().map_or(8, |b| b.leading_zeros() as usize);
+    let bits = bit_len(nb);
     if !(MIN_BITS..=MAX_BITS).contains(&bits) {
         return None;
     }
@@ -49,6 +49,11 @@ fn public_op(key: &PublicKey, sig: &[u8]) -> Option<(Vec<u8>, usize)> {
     let m = Modulus::new(n)?;
     let r = m.pow_public(&s, &e);
     Some((bignum::bytes(&r, k)?, bits))
+}
+
+/// The bit length of a big-endian magnitude without leading zero bytes.
+pub fn bit_len(nb: &[u8]) -> usize {
+    nb.first().map_or(0, |b| 8 * nb.len() - b.leading_zeros() as usize)
 }
 
 fn trim(b: &[u8]) -> &[u8] {
@@ -130,7 +135,7 @@ pub fn verify_pss(key: &PublicKey, h: HashAlg, m_hash: &[u8], sig: &[u8]) -> boo
 /// returned so that a computation fault cannot leak the key.
 pub fn sign_pss(key: &PrivateKey, h: HashAlg, m_hash: &[u8]) -> Option<Vec<u8>> {
     let nb = trim(&key.n);
-    let bits = 8 * nb.len() - nb.first().map_or(8, |b| b.leading_zeros() as usize);
+    let bits = bit_len(nb);
     if !(MIN_BITS..=MAX_BITS).contains(&bits) {
         return None;
     }

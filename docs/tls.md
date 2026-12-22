@@ -239,6 +239,9 @@ interpreter, slow next to OpenSSL.
   and RSA PKCS#1 v1.5 and PSS signatures made by OpenSSL with a fixed 2048-bit key. Every flipped
   byte of an AES-GCM ciphertext or tag is rejected.
 - X.509 (`tests/x509.rs`): every certificate in the system bundle parses; DER strictness.
+- Malformed input (`tests/robust.rs`): mutated and truncated certificates, chains, recorded
+  handshake flights replayed to a client and to a server, and random bytes return errors and
+  never panic. This is a short seeded run, not a fuzzing campaign.
 - Interop with OpenSSL 3 (`tests/openssl.rs`, `crates/mizan-cli/tests/tls.rs`), offline on
   127.0.0.1 with a CA made by the tests: the Mizan client against `openssl s_server` with P-256,
   P-384 and RSA (with an intermediate) certificates, each cipher suite, HelloRetryRequest to

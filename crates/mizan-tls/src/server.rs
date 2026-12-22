@@ -34,7 +34,7 @@ impl ServerConfig {
             return Err("the private key does not belong to the server certificate".into());
         }
         if let SigningKey::Rsa(k) = &key {
-            let bits = k.n.len() * 8 - k.n.first().map_or(8, |b| b.leading_zeros() as usize);
+            let bits = crate::crypto::rsa::bit_len(&k.n);
             if !(2048..=8192).contains(&bits) {
                 return Err(format!("RSA keys must have 2048 to 8192 bits (this one has {bits})"));
             }
