@@ -6,5 +6,5 @@ panic: precondition failed: `x >= 0`
 1 | double(-1)
   | ^^^^^^^^^^
   = note: where x = -1
-  = note: the caller of `double` must ensure it (declared at <repl>:12:12)
+  = note: the caller of `double` must ensure it (declared at <session>)
 = 10 : Int
