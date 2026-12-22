@@ -1,0 +1,13 @@
+module main
+
+resource record Conn {
+  name: String
+}
+
+fn finish(sink c: Conn) -> Unit {}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let c = Conn(name: "db")
+  finish(c)
+  sys.out.print_line(c.name)
+}

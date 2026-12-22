@@ -1,0 +1,8 @@
+module main
+
+fn transfer(from: String, to: String, cents: Int) -> String = "${cents} from ${from} to ${to}"
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line(transfer("noor", to: "sami", cents: 500))?
+  sys.out.print_line(transfer("noor", "sami", 500))
+}

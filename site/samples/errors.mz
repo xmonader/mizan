@@ -1,0 +1,26 @@
+module main
+
+enum ConfigError {
+  Missing(key: String)
+  NotANumber(key: String, text: String)
+}
+
+fn lookup(cfg: Map[String, String], key: String) -> Result[String, ConfigError] = match cfg.get(key) {
+  Some(v) => Ok(v)
+  None => Err(Missing(key: key))
+}
+
+fn port(cfg: Map[String, String]) -> Result[Int, ConfigError] {
+  let text = lookup(cfg, key: "port")?
+  let n = Int.parse(text).map_err(fn(_) => NotANumber(key: "port", text: text))?
+  Ok(n)
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  var cfg: Map[String, String] = Map.empty()
+  sys.out.print_line("${port(cfg)}")?
+  cfg["port"] = "80x"
+  sys.out.print_line("${port(cfg)}")?
+  cfg["port"] = "8080"
+  sys.out.print_line("${port(cfg)}")
+}

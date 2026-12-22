@@ -1,0 +1,2 @@
+law Monoid.associative for Int ... FAILED: counterexample: a = 48, b = 56, c = 86
+0 passed, 1 failed, 0 skipped

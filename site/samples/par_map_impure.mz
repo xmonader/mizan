@@ -1,0 +1,11 @@
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let ys = scope(deadline: 5.seconds) { s =>
+    s.par_map([1, 2, 3], fn(x) {
+      let _ = sys.out.print_line("${x}")
+      x * 2
+    })
+  }
+  sys.out.print_line("${ys}")
+}

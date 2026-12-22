@@ -1,0 +1,5 @@
+module main
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("hello from hello")
+}

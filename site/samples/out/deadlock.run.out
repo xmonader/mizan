@@ -1,0 +1,7 @@
+panic: deadlock: every task is blocked
+  --> deadlock.mz:7:5
+  |
+7 |     t.join()
+  |     ^^^^^^^^
+  = main waits to join task #1 (spawned at deadlock.mz:6:13)
+  = task #1 (spawned at deadlock.mz:6:13) waits to receive from channel #1 (created at deadlock.mz:4:18)

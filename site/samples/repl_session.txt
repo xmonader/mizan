@@ -1,0 +1,9 @@
+fn double(x: Int) -> Int
+  requires x >= 0
+= x * 2
+
+double(21)
+let y = double(5)
+:type y + 1
+double(-1)
+y

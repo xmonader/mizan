@@ -1,0 +1,14 @@
+module main
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+  requires lo <= hi
+  ensures lo <= result and result <= hi
+{
+  if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${clamp(250, lo: 0, hi: 100)}")?
+  sys.out.print_line("${clamp(-4, lo: 0, hi: 100)}")?
+  sys.out.print_line("${clamp(5, lo: 10, hi: 1)}")
+}

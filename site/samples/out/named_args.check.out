@@ -1,0 +1,11 @@
+error[M0201]: argument 2 of `transfer` must be named: write `to: ...`
+  --> named_args.mz:7:39
+  |
+7 |   sys.out.print_line(transfer("noor", "sami", 500))
+  |                                       ^^^^^^
+error[M0201]: argument 3 of `transfer` must be named: write `cents: ...`
+  --> named_args.mz:7:47
+  |
+7 |   sys.out.print_line(transfer("noor", "sami", 500))
+  |                                               ^^^
+2 error(s)

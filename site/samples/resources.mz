@@ -1,0 +1,29 @@
+module main
+
+resource record Conn {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("close ${name}")
+  }
+}
+
+fn open(out: Out, name: String) -> Conn {
+  let _ = out.print_line("open ${name}")
+  Conn(name: name, out: out)
+}
+
+fn ping(c: Conn) -> String = "ping ${c.name}"
+
+fn finish(sink c: Conn) -> Unit {}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let db = open(sys.out, name: "db")
+  {
+    let cache = open(sys.out, name: "cache")
+    sys.out.print_line(ping(cache))?
+  }
+  let log = open(sys.out, name: "log")
+  finish(log)
+  sys.out.print_line("main ends")
+}

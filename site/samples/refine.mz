@@ -1,0 +1,25 @@
+module main
+
+type Percent = Int range 0..=100
+
+type Even = Int where it % 2 == 0
+
+type Meters = distinct Float64
+
+type Seconds = distinct Float64
+
+fn speed(d: Meters, t: Seconds) -> Float64 = d.value / t.value
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let p: Percent = 42
+  let wide: Int = p + 1
+  sys.out.print_line("p = ${p}, widened = ${wide}")?
+
+  let evens = [3, 8, 10, 7] |> filter(fn(x) => Even.check(x).is_ok())
+  sys.out.print_line("evens = ${evens}")?
+  sys.out.print_line("${Even.check(7)}")?
+
+  let d = Meters.from(100.0)
+  let t = Seconds.from(9.58)
+  sys.out.print_line("speed = ${speed(d, t: t)}")
+}

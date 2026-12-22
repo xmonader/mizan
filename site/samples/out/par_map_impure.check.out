@@ -1,0 +1,6 @@
+error[M0470]: `par_map` runs its function on other threads, so it must be pure: it captures `sys` of type `System`
+  --> par_map_impure.mz:5:26
+  |
+5 |     s.par_map([1, 2, 3], fn(x) {
+  |                          ^^^^^^^
+1 error(s)

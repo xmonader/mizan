@@ -1,0 +1,16 @@
+module main
+
+trait Monoid {
+  fn empty() -> Self
+  fn combine(self, other: Self) -> Self
+  law associative(a: Self, b: Self, c: Self) { a.combine(b).combine(c) == a.combine(b.combine(c)) }
+}
+
+impl Monoid for Int {
+  fn empty() -> Int = 0
+  fn combine(self, other: Int) -> Int = self - other
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${3.combine(1)}")
+}

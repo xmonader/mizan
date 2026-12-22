@@ -1,0 +1,22 @@
+module main
+
+macro fn retry(times: Expr, body: Expr) -> Expr {
+  quote {
+    {
+      var attempt = 1
+      var result = $body
+      while result.is_err() and attempt < $times {
+        attempt += 1
+        result = $body
+      }
+      result
+    }
+  }
+}
+
+fn parse_port(s: String) -> Result[Int, String] = Int.parse(s)
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let r = retry!(3, parse_port("80x"))
+  sys.out.print_line("${r}")
+}

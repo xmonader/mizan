@@ -1,0 +1,25 @@
+module main
+
+record Point {
+  x: Float64
+  y: Float64
+}
+
+record Account {
+  owner: String
+  balance: Int
+  limit: Int
+  invariant balance >= -limit
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let p = Point(x: 1.0, y: 2.0)
+  let q = p with { y: 5.0 }
+  sys.out.print_line("${p} ${q}")?
+
+  let a = Account(owner: "noor", balance: 10, limit: 50)
+  let b = a with { balance: a.balance - 40 }
+  sys.out.print_line("${b.owner} has ${b.balance}")?
+  let c = b with { balance: b.balance - 40 }
+  sys.out.print_line("unreachable: ${c.balance}")
+}

@@ -1,0 +1,28 @@
+module main
+
+enum Shape {
+  Circle(radius: Float64)
+  Rect(w: Float64, h: Float64)
+  Triangle(base: Float64, height: Float64)
+}
+
+fn area(s: Shape) -> Float64 = match s {
+  Circle(radius: r) => Float64.pi * r * r
+  Rect(w: w, h: h) => w * h
+  Triangle(base: b, height: h) => 0.5 * b * h
+}
+
+fn describe(n: Int) -> String = match n {
+  0 => "zero"
+  1..=9 => "digit"
+  x if x < 0 => "negative"
+  _ => "large"
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let shapes = [Circle(radius: 1.0), Rect(w: 2.0, h: 3.0), Triangle(base: 4.0, height: 1.5)]
+  for s in shapes {
+    sys.out.print_line("${s} -> ${area(s)}")?
+  }
+  sys.out.print_line("${[0, 7, -3, 42].map(describe)}")
+}

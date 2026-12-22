@@ -1,0 +1,27 @@
+module main
+
+actor Counter {
+  var n: Int = 0
+  invariant n >= 0
+  on add(k: Int) {
+    n += k
+  }
+  on get() -> Int {
+    n
+  }
+}
+
+fn square(x: Int) -> Int = x * x
+
+fn main(sys: System) -> Result[Unit, AskError] {
+  let total = (scope(deadline: 5.seconds) { s =>
+    let counter = s.start(Counter())
+    let a = s.spawn(fn() => square(3))
+    let b = s.spawn(fn() => square(4))
+    counter.send(add(k: a.join()))
+    counter.send(add(k: b.join()))
+    Ok(counter.ask(get())?)
+  })?
+  let _ = sys.out.print_line("3*3 + 4*4 = ${total}")
+  Ok(())
+}

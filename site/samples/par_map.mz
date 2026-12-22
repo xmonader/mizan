@@ -1,0 +1,17 @@
+module main
+
+fn mix(x: Int) -> Int {
+  var h = x
+  for _ in 1..=200 {
+    h = (h * h + 7) % 1_000_003
+  }
+  h
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let xs = (1..=8).to_list()
+  let ys = scope(deadline: 5.seconds) { s =>
+    s.par_map(xs, mix)
+  }
+  sys.out.print_line("${ys}")
+}

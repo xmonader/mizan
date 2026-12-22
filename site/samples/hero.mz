@@ -1,0 +1,23 @@
+module main
+
+type Percent = Int range 0..=100
+
+enum Grade {
+  Pass(score: Percent)
+  Fail(missing: Int)
+}
+
+fn grade(score: Percent) -> Grade = match score {
+  50..=100 => Pass(score: score)
+  s => Fail(missing: 50 - s)
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  for raw in [72, 31, 140] {
+    match Percent.check(raw) {
+      Ok(p) => sys.out.print_line("${raw}: ${grade(p)}")?
+      Err(e) => sys.out.print_line("${raw}: rejected (${e})")?
+    }
+  }
+  Ok(())
+}
