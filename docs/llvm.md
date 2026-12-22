@@ -41,8 +41,9 @@ It needs `clang`, `opt` and `llvm-link` (LLVM 18 is what it is tested with); `MI
   AArch64) lowering of the 16-byte struct; it is tested on x86-64 Linux only.
 - **Panics in scopes** use `_setjmp` (declared `returns_twice`) exactly where the C backend uses `setjmp`;
   the scope pointer that must survive the jump is kept in a volatile slot.
-- **Never wrong code.** A construct the backend does not handle is rejected with an `M1100`-range
-  diagnostic that names it, and nothing is built.
+- **Never wrong code.** A construct the backend does not handle is rejected with an `M1300`-range
+  diagnostic that names it, and nothing is built. (Up to v0.7 these codes were `M1100`-`M1106`, which
+  clashed with the macro codes in docs/macros.md.)
 
 ## Supported / not yet
 
@@ -53,16 +54,16 @@ It needs `clang`, `opt` and `llvm-link` (LLVM 18 is what it is tested with); `MI
 | `T.check` / `T.parse` / `T.from` as function values | supported |
 | `dyn Trait` values: IR vtables in the runtime's layout, dynamic dispatch, default methods, `inout` arguments (docs/dyn.md) | supported |
 | unboxed `Int`/`Float64`/`Bool` locals, parameters, results and arithmetic | supported |
-| a built-in method the runtime lacks (the same `std` modules the C backend lacks: clock, rng, fs fakes, env, process, log, net) | `M1104` (the C backend's `M1004`) |
-| `foreign "C"` functions (FFI) | `M1103` |
-| `mizan build --lib` | `M1106` (use `--backend c`) |
-| resource types (`resource record`, docs/resources.md) | `M1100` on the declaration (use `--backend c`) |
-| anything the checker left unresolved, unexpanded macros, assignment to a non-place | `M1100` |
+| a built-in method the runtime lacks (the same `std` modules the C backend lacks: clock, rng, fs fakes, env, process, log, net) | `M1304` (the C backend's `M1004`) |
+| `foreign "C"` functions (FFI) | `M1303` |
+| `mizan build --lib` | `M1306` (use `--backend c`) |
+| resource types (`resource record`, docs/resources.md) | `M1300` on the declaration (use `--backend c`) |
+| anything the checker left unresolved, unexpanded macros, assignment to a non-place | `M1300` |
 | unboxed `Duration`, unboxed scalars inside lists/records/closure environments | not done: boxed |
 | `inout` parameters and `self` of non-scalar type, lambda parameters | always boxed |
 | Windows, macOS, AArch64 | untested |
 
-`M1102` (channels, `select`, actors) and `M1105` (`check`/`parse`/`from` values) were rejection codes
+`M1302` and `M1305` are not used: they were rejection codes for channels, `select` and actors, and for `check`/`parse`/`from` values,
 during development; nothing is rejected with them any more.
 
 ## Differential test
@@ -70,12 +71,12 @@ during development; nothing is rejected with them any more.
 `crates/mizan-cli/tests/llvm.rs` builds every program in `tests/conformance/`, `tests/stdlib/`, `examples/`
 and `crates/mizan-codegen-c/tests/programs/` with `--backend llvm` at **both `-O0` and `-O2`**, runs each
 binary, and requires stdout, stderr and exit status to equal `mizan run` exactly; a program the backend
-rejects must be rejected with an `M1100`-range diagnostic. It is skipped with a note when clang, opt or
+rejects must be rejected with an `M1300`-range diagnostic. It is skipped with a note when clang, opt or
 llvm-link is missing. Current result:
 
 - **125 programs compiled and matched the interpreter at -O0 and -O2, 0 mismatches**, including
   every concurrent program (tasks, actors, channels, `select`, deadlines, deadlock report, `par_map`).
-- **12 rejected**, all `M1104`: `examples/http_hello.mz` (net) and `tests/stdlib` 35-42, 44, 45, 53 (clock, rng, fs fakes, env, process, log). These are exactly the programs the C backend rejects
+- **12 rejected**, all `M1304`: `examples/http_hello.mz` (net) and `tests/stdlib` 35-42, 44, 45, 53 (clock, rng, fs fakes, env, process, log). These are exactly the programs the C backend rejects
   (`M1004`) in the same run: the LLVM backend compiles every program the C backend compiles.
 - 39 programs are not run: they expect a compile error or are `mizan test` programs.
 
@@ -110,9 +111,9 @@ Reading them honestly:
 
 ## Not done yet
 
-- FFI (`foreign "C"`, `M1103`) and `--lib` (`M1106`); both work with the C backend.
-- Resource types and their drops (`M1100`); the C backend and the interpreter implement them.
-- The `std` modules the runtime lacks (`M1104`, shared with the C backend).
+- FFI (`foreign "C"`, `M1303`) and `--lib` (`M1306`); both work with the C backend.
+- Resource types and their drops (`M1300`); the C backend and the interpreter implement them.
+- The `std` modules the runtime lacks (`M1304`, shared with the C backend).
 - Unboxed `Duration`, unboxed elements in lists, records and closure environments, unboxed `self` and
   lambda parameters; tagged values cross every runtime call.
 - Escape analysis to avoid reference counting on temporaries; the IR mirrors the C backend's ownership

@@ -92,7 +92,7 @@ pub fn build(args: &[String]) -> u8 {
         return 1;
     }
     if lib && backend == "llvm" {
-        eprintln!("error[M1106]: `--lib` is not supported by the LLVM backend yet; use `--backend c`");
+        eprintln!("error[M1306]: `--lib` is not supported by the LLVM backend yet; use `--backend c`");
         return 1;
     }
     if lib && wasm {

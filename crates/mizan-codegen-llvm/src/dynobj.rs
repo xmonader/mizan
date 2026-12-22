@@ -61,13 +61,13 @@ impl<'a> Gen<'a> {
             return v.clone();
         }
         let Some(td) = self.traits.get(tr).copied() else {
-            self.unsup("M1100", span, &format!("the trait `{tr}` as `dyn`"));
+            self.unsup("M1300", span, &format!("the trait `{tr}` as `dyn`"));
             return "@UNIT".into();
         };
         let mut entries = Vec::new();
         for m in &td.methods {
             let Some(d) = self.find_impl(t, &Some(tr.to_string()), &m.name) else {
-                self.unsup("M1100", span, &format!("the method `{}` for `{t}`", m.name));
+                self.unsup("M1300", span, &format!("the method `{}` for `{t}`", m.name));
                 return "@UNIT".into();
             };
             let env = self.generic_env(d, &[], Some(t));
@@ -132,7 +132,7 @@ impl<'a> Gen<'a> {
     /// A call of method `name` on a `dyn tr` receiver (also `T.m(x)` with `T` a `dyn` type).
     pub(crate) fn dyn_call(&mut self, e: &'a Expr, tr: &str, name: &str, recv: &'a Expr, args: &'a [Arg], is_static: bool) -> Val {
         let Some((d, c)) = self.dyn_thunk(tr, name) else {
-            return self.unsup("M1100", e.span, &format!("the method `{name}` of `dyn {tr}`"));
+            return self.unsup("M1300", e.span, &format!("the method `{name}` of `dyn {tr}`"));
         };
         if is_static {
             return self.call_decl(e, d, &c, None, args);
@@ -147,7 +147,7 @@ impl<'a> Gen<'a> {
     pub(crate) fn dyn_fn_value(&mut self, e: &Expr, tr: &str, name: &str) -> Val {
         match self.dyn_thunk(tr, name) {
             Some((d, c)) => self.fn_value(d, &c),
-            None => self.unsup("M1100", e.span, &format!("the method `{name}` of `dyn {tr}`")),
+            None => self.unsup("M1300", e.span, &format!("the method `{name}` of `dyn {tr}`")),
         }
     }
 }

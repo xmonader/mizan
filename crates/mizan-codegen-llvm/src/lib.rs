@@ -9,7 +9,7 @@
 //! copy on write, panic text and the task scheduler are the C backend's, byte for byte.
 //!
 //! Generics are monomorphized as in the C backend. Constructs this backend does not handle yet
-//! are rejected with an `M1100`-range diagnostic, never compiled to wrong code.
+//! are rejected with an `M1300`-range diagnostic, never compiled to wrong code.
 use mizan_check::{CheckOutput, Res, Ty};
 use mizan_codegen_c::{BUILTINS, BUILTINS_MUT, RUNTIME, STATIC_BUILTINS};
 use mizan_syntax::ast::*;
@@ -37,7 +37,7 @@ pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<Pr
         .iter()
         .flat_map(|m| m.items.iter())
         .filter_map(|it| match &it.kind {
-            ItemKind::Record(r) if r.resource => Some(Diagnostic::new("M1100", it.span, format!("the LLVM backend does not support resource types yet (`resource record {}`); use the C backend (`--backend c`)", r.name))),
+            ItemKind::Record(r) if r.resource => Some(Diagnostic::new("M1300", it.span, format!("the LLVM backend does not support resource types yet (`resource record {}`); use the C backend (`--backend c`)", r.name))),
             _ => None,
         })
         .collect();
@@ -1222,7 +1222,7 @@ impl<'a> Gen<'a> {
             }
         }
         if d.foreign.is_some() {
-            self.unsup("M1103", d.name_span, &format!("the foreign function `{}`", d.name));
+            self.unsup("M1303", d.name_span, &format!("the foreign function `{}`", d.name));
         } else {
             let body = d.body.as_ref().expect("function body");
             let v = self.expr(body);
@@ -1416,7 +1416,7 @@ impl<'a> Gen<'a> {
                 Some(self.ins(&format!("call ptr @mzl_desc(i32 {k})")))
             }
             None => {
-                self.unsup("M1100", span, &format!("the variant `{variant}`"));
+                self.unsup("M1300", span, &format!("the variant `{variant}`"));
                 None
             }
         }
@@ -1609,7 +1609,7 @@ impl<'a> Gen<'a> {
                 v
             }
             ExprKind::Try(_) if matches!(self.info.ann.res.get(&e.id), Some(Res::Method { .. })) => {
-                self.unsup("M1100", e.span, "an error conversion through `From` in `?`")
+                self.unsup("M1300", e.span, "an error conversion through `From` in `?`")
             }
             ExprKind::Try(inner) => {
                 let v = self.expr(inner);
@@ -1758,7 +1758,7 @@ impl<'a> Gen<'a> {
                 self.slot_val(&s, k)
             }
             ExprKind::Break(v) => {
-                let Some(lp) = self.fx.loops.last().cloned() else { return self.unsup("M1100", e.span, "`break` here") };
+                let Some(lp) = self.fx.loops.last().cloned() else { return self.unsup("M1300", e.span, "`break` here") };
                 match (v, &lp.val) {
                     (Some(x), Some(s)) => {
                         let x = self.expr(x);
@@ -1777,10 +1777,10 @@ impl<'a> Gen<'a> {
                 self.br(&lp.brk);
                 self.unit()
             }
-            ExprKind::MacroCall(_) | ExprKind::Quote(_) => self.unsup("M1100", e.span, "an unexpanded macro use"),
-            ExprKind::TypeArgs { .. } => self.unsup("M1100", e.span, "explicit type arguments"),
+            ExprKind::MacroCall(_) | ExprKind::Quote(_) => self.unsup("M1300", e.span, "an unexpanded macro use"),
+            ExprKind::TypeArgs { .. } => self.unsup("M1300", e.span, "explicit type arguments"),
             ExprKind::Continue => {
-                let Some(lp) = self.fx.loops.last().cloned() else { return self.unsup("M1100", e.span, "`continue` here") };
+                let Some(lp) = self.fx.loops.last().cloned() else { return self.unsup("M1300", e.span, "`continue` here") };
                 self.br(&lp.cont);
                 self.unit()
             }
@@ -2093,14 +2093,14 @@ impl<'a> Gen<'a> {
         }
         match self.res(e.id) {
             Some(Res::Fn { name, targs }) => {
-                let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1100", e.span, "this function") };
+                let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1300", e.span, "this function") };
                 let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
                 let tyenv = self.generic_env(d, &targs, None);
                 let c = self.inst(d, tyenv);
                 self.fn_value(d, &c)
             }
             Some(Res::Variant { enum_name, variant }) => self.nullary(enum_name, variant, e.span),
-            _ => self.unsup("M1100", e.span, &format!("the name `{n}` here")),
+            _ => self.unsup("M1300", e.span, &format!("the name `{n}` here")),
         }
     }
 
@@ -2348,7 +2348,7 @@ impl<'a> Gen<'a> {
             ExprKind::Ident(n) => match self.lookup(n) {
                 Some(root) => Some(Place { root, segs: Vec::new() }),
                 None => {
-                    self.unsup("M1100", e.span, &format!("assignment to `{n}`"));
+                    self.unsup("M1300", e.span, &format!("assignment to `{n}`"));
                     None
                 }
             },
@@ -2373,7 +2373,7 @@ impl<'a> Gen<'a> {
                 Some(p)
             }
             _ => {
-                self.unsup("M1100", e.span, "this assignment target");
+                self.unsup("M1300", e.span, "this assignment target");
                 None
             }
         }
@@ -2491,7 +2491,7 @@ impl<'a> Gen<'a> {
         }
         match self.res(e.id) {
             Some(Res::Fn { name, targs }) => {
-                let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1100", e.span, "this call") };
+                let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1300", e.span, "this call") };
                 let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
                 let tyenv = self.generic_env(d, &targs, None);
                 let c = self.inst(d, tyenv);
@@ -2636,12 +2636,12 @@ impl<'a> Gen<'a> {
     }
 
     fn method_like(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], is_static: bool) -> Val {
-        let Some(res) = self.res(e.id) else { return self.unsup("M1100", e.span, "this call") };
+        let Some(res) = self.res(e.id) else { return self.unsup("M1300", e.span, "this call") };
         let site = self.site(e.span);
         match res {
             Res::StaticBuiltin(m) => {
                 if !STATIC_BUILTINS.contains(&m.as_str()) {
-                    return self.unsup("M1104", e.span, &format!("the built-in function `{m}`"));
+                    return self.unsup("M1304", e.span, &format!("the built-in function `{m}`"));
                 }
                 let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
                 let vals = self.eval_list(&xs);
@@ -2658,7 +2658,7 @@ impl<'a> Gen<'a> {
             }
             Res::Builtin(m) => {
                 if !BUILTINS.contains(&m.as_str()) {
-                    return self.unsup("M1104", e.span, &format!("the built-in method `{m}`"));
+                    return self.unsup("M1304", e.span, &format!("the built-in method `{m}`"));
                 }
                 let mut xs: Vec<&'a Expr> = vec![recv];
                 xs.extend(args.iter().map(|a| &a.value));
@@ -2677,12 +2677,12 @@ impl<'a> Gen<'a> {
             }
             Res::BuiltinMut(m) => {
                 if !BUILTINS_MUT.contains(&m.as_str()) {
-                    return self.unsup("M1104", e.span, &format!("the built-in method `{m}`"));
+                    return self.unsup("M1304", e.span, &format!("the built-in method `{m}`"));
                 }
                 let later = args.iter().any(|a| self.has_mut(&a.value));
                 let Some(pl) = self.place(recv, later) else { return self.unit() };
                 if pl.root.rep != Rep::P {
-                    return self.unsup("M1100", e.span, &format!("`{m}` on an unboxed variable"));
+                    return self.unsup("M1300", e.span, &format!("`{m}` on an unboxed variable"));
                 }
                 let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
                 let vals = self.eval_list(&xs);
@@ -2717,7 +2717,7 @@ impl<'a> Gen<'a> {
                     return self.dyn_call(e, tr, name, recv, args, is_static);
                 }
                 let Some(d) = self.find_impl(&st, trait_name, name) else {
-                    return self.unsup("M1100", e.span, &format!("the method `{name}` for `{st}`"));
+                    return self.unsup("M1300", e.span, &format!("the method `{name}` for `{st}`"));
                 };
                 let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
                 let tyenv = self.generic_env(d, &targs, Some(&st));
@@ -2810,7 +2810,7 @@ impl<'a> Gen<'a> {
             Res::Send(h) => self.actor_msg(e, recv, args, h, false),
             Res::Ask(h) => self.actor_msg(e, recv, args, h, true),
             Res::ActorNew(n) => self.actor_new(n, e.span),
-            _ => self.unsup("M1100", e.span, "this call"),
+            _ => self.unsup("M1300", e.span, "this call"),
         }
     }
 
@@ -2964,7 +2964,7 @@ impl<'a> Gen<'a> {
         if let Some(k) = self.actor_ids.get(n) {
             return Val::I(k.to_string());
         }
-        let Some(a) = self.actors.get(n).copied() else { return self.unsup("M1100", span, "this actor") };
+        let Some(a) = self.actors.get(n).copied() else { return self.unsup("M1300", span, "this actor") };
         let k = self.actor_ids.len();
         self.actor_ids.insert(n.to_string(), k);
         let base = format!("mzl_act{}_{}", self.next(), ident(&a.name));
@@ -3048,7 +3048,7 @@ impl<'a> Gen<'a> {
     /// `a.send(h(args))` / `a.ask(h(args))`.
     fn actor_msg(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], h: &str, ask: bool) -> Val {
         let Some(ExprKind::Call { args: margs, .. }) = args.first().map(|a| &a.value.kind) else {
-            return self.unsup("M1100", e.span, "this actor message");
+            return self.unsup("M1300", e.span, "this actor message");
         };
         let params: Vec<String> = self.actors.values().flat_map(|a| a.handlers.iter()).find(|x| x.name == h).map(|x| x.params.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
         let rv = self.expr(recv);
@@ -3084,7 +3084,7 @@ impl<'a> Gen<'a> {
     }
 
     fn construct_record(&mut self, e: &'a Expr, name: &str, args: &'a [Arg]) -> Val {
-        let Some(decl) = self.records.get(name).copied() else { return self.unsup("M1100", e.span, &format!("the record `{name}`")) };
+        let Some(decl) = self.records.get(name).copied() else { return self.unsup("M1300", e.span, &format!("the record `{name}`")) };
         let k = self.descs[&format!("R:{name}")];
         let vals = self.ordered(args, &decl.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
         let site = self.site(e.span);
@@ -3138,7 +3138,7 @@ impl<'a> Gen<'a> {
             Some(Res::FloatPi) => return Val::F(format!("0x{:016X}", std::f64::consts::PI.to_bits())),
             Some(Res::Unwrap) => return self.expr(recv),
             Some(Res::Builtin(b)) if b == "sys_foreign" => return self.unit(),
-            Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1104", e.span, &format!("the capability `sys.{}`", &b[4..])),
+            Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1304", e.span, &format!("the capability `sys.{}`", &b[4..])),
             Some(Res::Builtin(b)) => {
                 let v = self.expr(recv);
                 let site = self.site(e.span);
@@ -3155,7 +3155,7 @@ impl<'a> Gen<'a> {
                     return self.dyn_fn_value(e, tr, name);
                 }
                 let Some(d) = self.find_impl(&st, trait_name, name) else {
-                    return self.unsup("M1100", e.span, &format!("the method `{name}` for `{st}`"));
+                    return self.unsup("M1300", e.span, &format!("the method `{name}` for `{st}`"));
                 };
                 let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
                 let tyenv = self.generic_env(d, &targs, Some(&st));
