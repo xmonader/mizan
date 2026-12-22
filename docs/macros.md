@@ -151,11 +151,12 @@ Names ending in `__` and digits are reserved for hygiene; passing one to a macro
 | `Eq` | `eq(self, other: T) -> Bool`, `ne` (structural) |
 | `Show` | `show(self) -> String` (the same text as `"${x}"`) |
 | `Hash` | `hash(self) -> Int`: FNV-1a of the shown value, stable across runs; equal values hash equal |
-| `Ord` | `compare(self, other: T) -> Int` (-1, 0, 1), `lt`; fields in order (Int, Float64, String, Bool compared directly, other fields by their own `compare`); enums by variant order, then fields; `variant_index` for enums |
+| `Ord` | `compare(self, other: T) -> Int` (-1, 0, 1), `lt`; fields in order (Int, the sized integers, Float64, String, Bool compared directly, other fields by their own `compare`); enums by variant order, then fields; `variant_index` for enums |
 | `Json` | `to_json(self) -> String`, `T.from_json(s: String) -> Result[T, String]`, `T.from_json_value(j: JsonValue)` |
 
 JSON: records are objects in field order, unit variants are strings (`"Dot"`), other variants are
-one-field objects (`{"Rect":{"w":3,"h":4}}`). Supported field types are `Int`, `Bool`, `String`,
+one-field objects (`{"Rect":{"w":3,"h":4}}`). Supported field types are `Int`, the sized integers
+(written as numbers, read with `T.try_from`, so an out-of-range number is an `Err`), `Bool`, `String`,
 `List[T]`, `Option[T]` (`null`, and a missing key reads as `None`) and other derived types,
 nested freely. A module that derives `Json` gets the run-time support from
 `crates/mizan-macro/src/json.mz` (`JsonValue`, `json_parse` and helpers) added once. Parsing

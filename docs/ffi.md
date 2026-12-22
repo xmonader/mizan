@@ -37,7 +37,7 @@ pub fn no_such_var(ffi: Foreign) -> Bool = getenv("MIZAN_UNSET").is_null()
 | A function that calls a foreign function needs a parameter of type `Foreign` | M0128 |
 | Foreign signatures: parameters of C types only, result a C type or `Unit`, at most 6 integer/pointer and 8 `CDouble` parameters, no `inout` | M0129 |
 | A trusted package implicitly `uses = ["Foreign"]`, so each package depending on it must approve it with `allow = ["Foreign"]` | M0122 |
-| `@export("C")` only on `pub`, non-generic functions over `Int`, `Float64`, `Bool` (and `Unit` result) | M1010 |
+| `@export("C")` only on `pub`, non-generic functions over `Int`, `Float64`, `Bool`, the sized integers (and `Unit` result) | M1010 |
 
 ## Types
 
@@ -49,6 +49,7 @@ pub fn no_such_var(ffi: Foreign) -> Bool = getenv("MIZAN_UNSET").is_null()
 | `CDouble` | `double` | is `Float64` |
 | `CStr` | `const char *` | is `String`; borrowed for the call, an argument with a NUL byte panics, a null result panics, a result is copied (and must be UTF-8 in the interpreter) |
 | `Ptr[T]` | `void *` | opaque; `Ptr.null()`, `p.is_null()`; no arithmetic or dereference |
+| `Int8` .. `Int64`, `UInt8` .. `UInt64` | `int8_t` .. `int64_t`, `uint8_t` .. `uint64_t` | the Mizan sized integer types themselves ([integers.md](integers.md)), so they may appear in `pub` signatures; the interpreter reads a result at its width |
 
 ## Contracts
 
@@ -65,12 +66,13 @@ foreign function like any function without a body: its contract is assumed at ca
 | Interpreter signatures: any mix of up to 6 integer/pointer and 8 `double` arguments; result integer-class, `double` or void | supported (one register-only trampoline per result class) |
 | C backend: real prototypes (bound with `__asm__` labels, so system headers never clash) and `-l<name>` at link time | supported |
 | Run-time contract checks around foreign calls | supported, both backends |
-| `@export("C")` + `mizan build --lib` → `lib<name>.a` and `<name>.h` | supported for `Int`, `Float64`, `Bool`, `Unit` |
+| `@export("C")` + `mizan build --lib` → `lib<name>.a` and `<name>.h` | supported for `Int`, `Float64`, `Bool`, `Unit` and the sized integers (`int8_t` .. `uint64_t`) |
 | `mizan audit [project]` | supported: trusted packages and modules, foreign functions with contracts, exports, `--unchecked` (none exists yet), capabilities per dependency |
 | `out` parameters (pointer out-arguments) | not yet |
 | Variadic C functions (`printf`), struct arguments or results, callbacks | not yet |
 | More than 6 integer or 8 `double` arguments (stack-passed) | not yet |
-| `float`, `char`, unsigned and fixed-width C types other than `size_t` | not yet |
+| fixed-width C integers (`int8_t` .. `uint64_t`) | supported, as `Int8` .. `UInt64` |
+| `float`, `char`, `unsigned int`, `unsigned long` | not yet (use the fixed-width type of the same size) |
 | `resource record` with `drop` calling foreign code | not yet |
 | Exporting `String`, records, lists | not yet |
 | `mizan fmt` on files with FFI syntax | refused with an error, the file is left unchanged |
