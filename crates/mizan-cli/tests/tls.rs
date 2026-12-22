@@ -1,0 +1,248 @@
+//! std.tls and HTTPS against OpenSSL (docs/tls.md): Mizan programs as clients of
+//! `openssl s_server` and as servers for `openssl s_client`, with a throw-away CA, plus the
+//! negative cases (wrong host, untrusted CA, expired certificate, a record tampered with in
+//! transit). Offline, on 127.0.0.1. Each test returns early when `openssl` is not installed.
+#[path = "../../mizan-tls/tests/support/pki.rs"]
+mod pki;
+
+use pki::{openssl_bin, Pki};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn wait_port(port: u16) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(Instant::now() < deadline, "nothing listens on port {port}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+struct Kill(Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn s_server(p: &Pki, cert: &str, key: &str, extra: &[&str]) -> (Kill, u16) {
+    let port = free_port();
+    let mut args = vec!["s_server".to_string(), "-accept".into(), format!("127.0.0.1:{port}"), "-cert".into(), p.path(cert), "-key".into(), p.path(key), "-tls1_3".into(), "-www".into(), "-quiet".into()];
+    args.extend(extra.iter().map(|s| s.to_string()));
+    let c = Command::new(openssl_bin().unwrap()).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    wait_port(port);
+    (Kill(c), port)
+}
+
+fn mizan_run(p: &Pki, name: &str, src: &str) -> Command {
+    let file = p.dir.join(format!("{name}.mz"));
+    std::fs::write(&file, src).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_mizan"));
+    c.arg("run").arg(&file).current_dir(&p.dir);
+    c
+}
+
+fn output(mut c: Command) -> (String, String) {
+    let o = c.output().unwrap();
+    (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+const CLIENT: &str = r#"import std.http.{Response, HttpError, http_get_with}
+import std.tls.{TlsError, TlsClientConfig}
+import std.fs.{Path}
+
+fn fetch(sys: System, ca: String, url: String) -> String {
+  match http_get_with(sys.net.only("127.0.0.1"), url: url, tls: TlsClientConfig.trusting(ca).with_server_name("NAME")) {
+    Ok(r) => "${r.status} " + (if r.body.contains("TLSv1.3") { "tls13" } else { r.body })
+    Err(e) => match e {
+      HttpTls(error: t) => match t {
+        TlsCertificate(kind: k, detail: _) => "certificate " + k
+        _ => t.code() + " " + t.message()
+      }
+      _ => e.message()
+    }
+  }
+}
+
+fn main(sys: System) -> Unit {
+  match sys.fs.read_text(Path.from("CA")) {
+    Ok(ca) => {
+      let _ = sys.out.print_line(fetch(sys, ca: ca, url: "https://127.0.0.1:PORT/"))
+    }
+    Err(e) => {
+      let _ = sys.out.print_line(e.message)
+    }
+  }
+}
+"#;
+
+fn client(p: &Pki, port: u16, name: &str, ca: &str) -> String {
+    let src = CLIENT.replace("PORT", &port.to_string()).replace("NAME", name).replace("\"CA\"", &format!("\"{ca}\""));
+    let (out, err) = output(mizan_run(p, "client", &src));
+    format!("{}{}", out.trim(), if out.trim().is_empty() { err } else { String::new() })
+}
+
+#[test]
+fn mizan_https_client_against_s_server() {
+    let Some(p) = Pki::new("cli-ok") else { return };
+    for (cert, key, extra) in [
+        ("ec.pem", "ec.key", vec![]),
+        ("p384.pem", "p384.key", vec!["-groups".to_string(), "P-256".into()]),
+        ("rsa.pem", "rsa.key", vec!["-cert_chain".to_string(), p.path("inter.pem")]),
+        ("ec.pem", "ec.key", vec!["-ciphersuites".to_string(), "TLS_CHACHA20_POLY1305_SHA256".into()]),
+    ] {
+        let extra: Vec<&str> = extra.iter().map(|s| s.as_str()).collect();
+        let (_srv, port) = s_server(&p, cert, key, &extra);
+        assert_eq!(client(&p, port, "localhost", "ca.pem"), "200 tls13", "{cert} {extra:?}");
+    }
+}
+
+#[test]
+fn mizan_https_client_rejects_bad_certificates() {
+    let Some(p) = Pki::new("cli-neg") else { return };
+    let (_s, port) = s_server(&p, "ec.pem", "ec.key", &[]);
+    assert_eq!(client(&p, port, "example.org", "ca.pem"), "certificate name_mismatch");
+    assert_eq!(client(&p, port, "localhost", "other.pem"), "certificate unknown_issuer");
+    let (_s, port) = s_server(&p, "expired.pem", "expired.key", &[]);
+    assert_eq!(client(&p, port, "localhost", "ca.pem"), "certificate expired");
+    let (_s, port) = s_server(&p, "untrusted.pem", "untrusted.key", &[]);
+    assert_eq!(client(&p, port, "localhost", "ca.pem"), "certificate unknown_issuer");
+    let (_s, port) = s_server(&p, "wrongname.pem", "wrongname.key", &[]);
+    assert_eq!(client(&p, port, "localhost", "ca.pem"), "certificate name_mismatch");
+    // A bundle that is not PEM is a configuration error, before any connection.
+    std::fs::write(p.dir.join("junk.pem"), "not a certificate").unwrap();
+    assert!(client(&p, port, "localhost", "junk.pem").starts_with("tls.config"), "{}", client(&p, port, "localhost", "junk.pem"));
+}
+
+const SERVER: &str = r#"import std.http.{Request, Response, HttpLimits, https_serve_on}
+import std.tls.{TlsServerConfig}
+import std.fs.{Path}
+
+fn hello(req: Request) -> Response = Response.text(200, body: "hello " + req.path + " from mizan")
+
+fn main(sys: System) -> Result[Unit, String] {
+  let cert = sys.fs.read_text(Path.from("CERT")).map_err(fn(e) => e.message)?
+  let key = sys.fs.read_text(Path.from("KEY")).map_err(fn(e) => e.message)?
+  let tls = TlsServerConfig.new(cert, key_pem: key).with_alpn(["http/1.1"])
+  let l = sys.net.tls_listen("127.0.0.1:PORT", tls).map_err(fn(e) => e.message())?
+  sys.out.print_line("listening").map_err(fn(e) => e.message)?
+  https_serve_on(l, handler: hello, max_requests: Some(N), limits: HttpLimits.standard()).map_err(fn(e) => e.message())?
+  sys.out.print_line("done").map_err(fn(e) => e.message)?
+  Ok(())
+}
+"#;
+
+fn s_client(p: &Pki, port: u16, extra: &[&str]) -> String {
+    let mut args = vec!["s_client".to_string(), "-connect".into(), format!("127.0.0.1:{port}"), "-CAfile".into(), p.path("ca.pem"), "-verify_return_error".into(), "-ign_eof".into(), "-servername".into(), "localhost".into()];
+    args.extend(extra.iter().map(|s| s.to_string()));
+    let mut c = Command::new(openssl_bin().unwrap()).args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(b"GET /hi HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+    let o = c.wait_with_output().unwrap();
+    format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+#[test]
+fn s_client_against_mizan_https_server() {
+    let Some(p) = Pki::new("srv") else { return };
+    for (cert, key) in [("ec.pem", "ec.key"), ("rsa-chain.pem", "rsa.key")] {
+        let port = free_port();
+        let src = SERVER.replace("PORT", &port.to_string()).replace("CERT", cert).replace("KEY", key).replace("Some(N)", "Some(2)");
+        let mut cmd = mizan_run(&p, "server", &src);
+        let child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut srv = Kill(child);
+        // Output is buffered until exit: wait for the port. The probe connection fails its
+        // handshake and is skipped, like the client below.
+        wait_port(port);
+        // A client that does not trust the server: the server skips it.
+        let bad = s_client(&p, port, &["-verify_hostname", "example.org"]);
+
+        assert!(!bad.contains("from mizan"), "{bad}");
+        for extra in [vec!["-alpn", "http/1.1"], vec!["-ciphersuites", "TLS_AES_256_GCM_SHA384"]] {
+            let text = s_client(&p, port, &extra);
+
+            assert!(text.contains("Verify return code: 0 (ok)"), "{cert} {extra:?}:\n{text}");
+            assert!(text.contains("HTTP/1.1 200 OK"), "{cert}:\n{text}");
+            assert!(text.contains("hello /hi from mizan"), "{cert}:\n{text}");
+        }
+        let o = std::mem::replace(&mut srv.0, Command::new("true").spawn().unwrap()).wait_with_output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "listening\ndone\n");
+    }
+}
+
+const TAMPER: &str = r#"import std.tls.{TlsClientConfig}
+import std.fs.{Path}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let ca = sys.fs.read_text(Path.from("ca.pem")).map_err(fn(e) => e.message)?
+  let c = sys.net.tls_connect_with("127.0.0.1:PORT", TlsClientConfig.trusting(ca).with_server_name("localhost")).map_err(fn(e) => e.message())?
+  // The proxy in the test tampers with the first bytes from the server after a pause.
+  sys.clock.sleep(400.millis)
+  c.write_text("GET / HTTP/1.0\r\n\r\n").map_err(fn(e) => e.message())?
+  match c.read_rest(1000000) {
+    Ok(body) => sys.out.print_line("read ${body.len()} bytes").map_err(fn(e) => e.message)?
+    Err(e) => sys.out.print_line("error: " + e.message()).map_err(fn(e) => e.message)?
+  }
+  Ok(())
+}
+"#;
+
+/// Copy bytes between `a` and `b`. Once the server side has been quiet for 150 ms after the
+/// handshake flight, flip one bit in the next chunk from `b` to `a`.
+fn proxy(a: TcpStream, b: TcpStream) {
+    let (mut a2, mut b2) = (a.try_clone().unwrap(), b.try_clone().unwrap());
+    let up = std::thread::spawn(move || {
+        let mut a = a;
+        let mut b = b;
+        let _ = std::io::copy(&mut a, &mut b);
+        let _ = b.shutdown(std::net::Shutdown::Write);
+    });
+    b2.set_read_timeout(Some(Duration::from_millis(150))).unwrap();
+    let (mut seen, mut armed) = (0usize, false);
+    let mut buf = [0u8; 16384];
+    loop {
+        let n = match b2.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                armed = seen > 0;
+                continue;
+            }
+            Err(_) => break,
+        };
+        if armed {
+            buf[n - 1] ^= 0x01;
+            armed = false;
+            seen = 0;
+        }
+        seen += n;
+        if a2.write_all(&buf[..n]).is_err() {
+            break;
+        }
+    }
+    let _ = a2.shutdown(std::net::Shutdown::Write);
+    let _ = up.join();
+}
+
+#[test]
+fn mizan_client_detects_a_tampered_record() {
+    let Some(p) = Pki::new("tamper") else { return };
+    let (_s, sport) = s_server(&p, "ec.pem", "ec.key", &["-num_tickets", "0"]);
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let pport = l.local_addr().unwrap().port();
+    let t = std::thread::spawn(move || {
+        let (a, _) = l.accept().unwrap();
+        let b = TcpStream::connect(("127.0.0.1", sport)).unwrap();
+        proxy(a, b);
+    });
+    let (out, err) = output(mizan_run(&p, "tamper", &TAMPER.replace("PORT", &pport.to_string())));
+    assert!(out.contains("error: tls: a TLS record failed authentication (bad_record_mac)"), "{out}{err}");
+    t.join().unwrap();
+}
