@@ -497,6 +497,14 @@ impl Walker<'_> {
                 ps.iter().for_each(|x| self.ty(x));
                 self.ty(r);
             }
+            TypeKind::Dyn(tr) => {
+                if let Some(&s) = self.vis.get(tr) {
+                    let l = find_word(self.text, t.span, tr);
+                    if l.width() > 0 {
+                        self.r(l, s);
+                    }
+                }
+            }
         }
     }
 

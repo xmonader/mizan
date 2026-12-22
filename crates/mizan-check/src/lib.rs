@@ -93,6 +93,9 @@ pub struct Annotations {
     /// Expressions in `@proved` code narrowed implicitly to a refinement type. The verifier
     /// proves the refinement; the interpreter still checks it at run time.
     pub narrow: HashMap<NodeId, Ty>,
+    /// Expressions coerced to `dyn Trait` (docs/dyn.md): the trait and the expression's own
+    /// (concrete) type. The backends box the value with that type's implementation of the trait.
+    pub dyn_coerce: HashMap<NodeId, (String, Ty)>,
 }
 
 /// One trait law to property-test against one impl.
@@ -127,6 +130,7 @@ pub fn type_expr_text(te: &mizan_syntax::ast::TypeExpr) -> String {
         TypeKind::Named(n, a) => format!("{n}[{}]", list(a)),
         TypeKind::Tuple(ts) => format!("({})", list(ts)),
         TypeKind::Fn(ps, r) => format!("fn({}) -> {}", list(ps), type_expr_text(r)),
+        TypeKind::Dyn(tr) => format!("dyn {tr}"),
         #[allow(unreachable_patterns)]
         _ => "?".into(),
     }

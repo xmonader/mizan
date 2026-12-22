@@ -928,6 +928,14 @@ impl Parser {
                 };
                 Ok(TypeExpr { kind: TypeKind::Fn(ps, Box::new(ret)), span: start.to(self.prev_span()) })
             }
+            Tok::Ident(name) if name == "dyn" && matches!(self.peek_at(1), Tok::Ident(t) if t.starts_with(|c: char| c.is_ascii_uppercase())) => {
+                self.bump();
+                let (tr, _) = self.ident()?;
+                if self.at(&Tok::LBracket) {
+                    return self.error("`dyn` takes a trait without type arguments (traits with associated types cannot be used as `dyn`)");
+                }
+                Ok(TypeExpr { kind: TypeKind::Dyn(tr), span: start.to(self.prev_span()) })
+            }
             Tok::Ident(name) => {
                 self.bump();
                 let mut name = name;
@@ -1256,7 +1264,7 @@ impl Parser {
     }
 
     fn mul_expr(&mut self) -> P<Expr> {
-        let mut l = self.unary()?;
+        let mut l = self.cast_expr()?;
         loop {
             let op = match self.peek() {
                 Tok::Star => BinOp::Mul,
@@ -1267,10 +1275,29 @@ impl Parser {
             };
             self.bump();
             self.skip_nl();
-            let r = self.unary()?;
+            let r = self.cast_expr()?;
             l = self.bin(op, l, r);
         }
         Ok(l)
+    }
+
+    /// `e as dyn Trait`: the explicit form of the coercion to a trait object. `as` is contextual
+    /// and only accepted before `dyn`. It is parsed as `{ let <as dyn>: dyn Trait = e; <as dyn> }`
+    /// (see `ast::as_dyn`), so later phases see an ordinary annotated `let`.
+    fn cast_expr(&mut self) -> P<Expr> {
+        let mut e = self.unary()?;
+        while matches!(self.peek(), Tok::Ident(a) if a == "as") && matches!(self.peek_at(1), Tok::Ident(d) if d == "dyn") {
+            let as_span = self.bump().span;
+            let te = self.ty()?;
+            let span = e.span.to(te.span);
+            let pid = self.nid();
+            let pat = Pattern { id: pid, kind: PatKind::Bind(AS_DYN.into()), span: as_span };
+            let let_stmt = Stmt { kind: StmtKind::Let { pat, ty: Some(te), value: Some(e), mutable: false }, span };
+            let tail = self.mk(ExprKind::Ident(AS_DYN.into()), as_span);
+            let tail = Stmt { kind: StmtKind::Expr(tail), span: as_span };
+            e = self.mk(ExprKind::Block(vec![let_stmt, tail]), span);
+        }
+        Ok(e)
     }
 
     fn unary(&mut self) -> P<Expr> {

@@ -101,6 +101,7 @@ fn mentions_cap(t: &TypeExpr) -> Option<String> {
         }
         TypeKind::Tuple(xs) => xs.iter().find_map(mentions_cap),
         TypeKind::Fn(ps, r) => ps.iter().find_map(mentions_cap).or_else(|| mentions_cap(r)),
+        TypeKind::Dyn(_) => None,
     }
 }
 
@@ -460,6 +461,7 @@ impl<'a> Ex<'a> {
             TypeKind::Named(n, a) => (n.clone(), a.iter().collect()),
             TypeKind::Tuple(xs) => ("Tuple".into(), xs.iter().collect()),
             TypeKind::Fn(ps, r) => ("Fn".into(), ps.iter().chain(std::iter::once(&**r)).collect()),
+            TypeKind::Dyn(tr) => (format!("dyn {tr}"), Vec::new()),
         };
         vrec("TypeRef", vec![("name", vstr(&name)), ("args", vlist(args.into_iter().map(Self::tref).collect()))])
     }

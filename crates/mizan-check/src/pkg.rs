@@ -808,6 +808,8 @@ fn kinds_of<'m>(t: &'m TypeExpr, defs: &HashMap<&'m str, Vec<&'m TypeExpr>>, see
             ps.iter().for_each(|x| kinds_of(x, defs, seen, out));
             kinds_of(r, defs, seen, out);
         }
+        // A `dyn` value cannot hold a capability (M0724).
+        TypeKind::Dyn(_) => {}
     }
 }
 

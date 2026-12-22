@@ -24,6 +24,8 @@ pub enum Ty {
     /// A not-yet-started actor, as produced by `Counter()`.
     ActorInit(String),
     Param(String),
+    /// `dyn Trait`: an owned value of some type implementing the (object-safe) trait.
+    Dyn(String),
     Var(u32),
     Error,
 }
@@ -130,6 +132,7 @@ impl fmt::Display for Ty {
             }
             Ty::ActorInit(n) => write!(f, "new {n}"),
             Ty::Param(p) => write!(f, "{p}"),
+            Ty::Dyn(t) => write!(f, "dyn {t}"),
             Ty::Var(_) => write!(f, "_"),
             Ty::Error => write!(f, "<error>"),
         }
