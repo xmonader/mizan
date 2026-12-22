@@ -84,6 +84,15 @@ static void mz_program(void);
 
 static inline V mz_int(int64_t i) { V v; v.t = T_INT; v.u.i = i; return v; }
 static inline V mz_sized(int t, int64_t bits) { V v; v.t = t; v.u.i = bits; return v; }
+/* sized arguments of exported functions (`@export("C")`) */
+static inline V mz_from_i8(int8_t x) { return mz_sized(T_I8, x); }
+static inline V mz_from_i16(int16_t x) { return mz_sized(T_I16, x); }
+static inline V mz_from_i32(int32_t x) { return mz_sized(T_I32, x); }
+static inline V mz_from_i64(int64_t x) { return mz_sized(T_I64, x); }
+static inline V mz_from_u8(uint8_t x) { return mz_sized(T_U8, x); }
+static inline V mz_from_u16(uint16_t x) { return mz_sized(T_U16, x); }
+static inline V mz_from_u32(uint32_t x) { return mz_sized(T_U32, (int64_t)x); }
+static inline V mz_from_u64(uint64_t x) { return mz_sized(T_U64, (int64_t)x); }
 static inline V mz_dur(int64_t i) { V v; v.t = T_DUR; v.u.i = i; return v; }
 static inline V mz_cap(int64_t i) { V v; v.t = T_CAP; v.u.i = i; return v; }
 static inline V mz_bool(int b) { V v; v.t = T_BOOL; v.u.i = b != 0; return v; }

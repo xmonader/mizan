@@ -11,6 +11,11 @@ foreign "C" lib "c" {
   fn getpid() -> CInt
     ensures result > 0
   fn getenv(name: CStr) -> Ptr[Unit]
+  // Sized integers map to the C fixed-width types (`uint16_t`, `uint32_t`, `int32_t`, ...).
+  fn htons(x: UInt16) -> UInt16
+  fn htonl(x: UInt32) -> UInt32
+  fn abs32(x: Int32) -> Int32 = "abs"
+  fn strtoull(s: CStr, end: Ptr[Unit], base: CInt) -> UInt64
 }
 
 foreign "C" lib "m" {
@@ -38,3 +43,11 @@ pub fn has_env(ffi: Foreign, name: String) -> Bool {
 }
 
 pub fn no_such_var(ffi: Foreign) -> Bool = getenv("MIZAN_SURELY_UNSET_VAR").is_null()
+
+pub fn swap16(ffi: Foreign, x: UInt16) -> UInt16 = htons(x)
+
+pub fn swap32(ffi: Foreign, x: UInt32) -> UInt32 = htonl(x)
+
+pub fn absolute32(ffi: Foreign, x: Int32) -> Int32 = abs32(x)
+
+pub fn parse_u64(ffi: Foreign, s: String) -> UInt64 = strtoull(s, end: Ptr.null(), base: 10)

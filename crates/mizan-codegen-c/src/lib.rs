@@ -85,7 +85,7 @@ fn ctype(t: Option<&TypeExpr>) -> Option<&'static str> {
             "CStr" => Some("const char *"),
             "Ptr" => Some("void *"),
             "Unit" => Some("void"),
-            _ => None,
+            s => IntKind::from_name(s).map(IntKind::c_type),
         },
         _ => None,
     }
@@ -101,7 +101,19 @@ fn export_type(t: Option<&TypeExpr>) -> Option<(&'static str, &'static str, &'st
             "Float64" => Some(("double", "mz_float", "r.u.f")),
             "Bool" => Some(("bool", "mz_bool", "r.u.i != 0")),
             "Unit" => Some(("void", "", "")),
-            _ => None,
+            s => IntKind::from_name(s).map(|k| {
+                let wrap = match k {
+                    IntKind::I8 => "mz_from_i8",
+                    IntKind::I16 => "mz_from_i16",
+                    IntKind::I32 => "mz_from_i32",
+                    IntKind::I64 => "mz_from_i64",
+                    IntKind::U8 => "mz_from_u8",
+                    IntKind::U16 => "mz_from_u16",
+                    IntKind::U32 => "mz_from_u32",
+                    IntKind::U64 => "mz_from_u64",
+                };
+                (k.c_type(), wrap, "r.u.i")
+            }),
         },
         _ => None,
     }
@@ -1093,6 +1105,10 @@ impl<'a> Gen<'a> {
             "const char *" => self.emit(&format!("{{ const char *r = {call}; if (!r) mz_panic(site, {}); {t} = mz_str(r, (int64_t)strlen(r)); }}", cstr(&format!("{who} returned a null CStr")))),
             "void *" => self.emit(&format!("{t} = mz_int((int64_t)(intptr_t){call});")),
             "size_t" => self.emit(&format!("{{ size_t r = {call}; if (r > (size_t)INT64_MAX) mz_panic(site, {}); {t} = mz_int((int64_t)r); }}", cstr(&format!("{who} returned a CSize too large for Int")))),
+            k if k.ends_with("_t") => {
+                let ik = IntKind::ALL.into_iter().find(|i| i.c_type() == k).expect("sized C type");
+                self.emit(&format!("{t} = mz_sized({}, (int64_t){call});", int_tag(Some(ik))))
+            }
             _ => self.emit(&format!("{t} = mz_int((int64_t){call});")),
         }
         t
@@ -1112,14 +1128,14 @@ impl<'a> Gen<'a> {
             let mut args = Vec::new();
             for (i, p) in d.params.iter().enumerate() {
                 let Some((ct, wrap, _)) = export_type(p.ty.as_ref()).filter(|t| t.0 != "void") else {
-                    self.unsup("M1010", p.span, &format!("the type of exported parameter `{}` (only Int, Float64 and Bool cross the C ABI); that", p.name));
+                    self.unsup("M1010", p.span, &format!("the type of exported parameter `{}` (only Int, Float64, Bool and the sized integers cross the C ABI); that", p.name));
                     continue;
                 };
                 ps.push(format!("{ct} p{i}"));
                 args.push(format!("{wrap}(p{i})"));
             }
             let Some((rt, _, unwrap)) = export_type(d.ret.as_ref()) else {
-                self.unsup("M1010", d.name_span, &format!("the result type of exported function `{}` (only Int, Float64, Bool and Unit cross the C ABI); that", d.name));
+                self.unsup("M1010", d.name_span, &format!("the result type of exported function `{}` (only Int, Float64, Bool, the sized integers and Unit cross the C ABI); that", d.name));
                 continue;
             };
             let c = self.inst(d, Vec::new());

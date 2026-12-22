@@ -7,6 +7,7 @@
 //! as `fn(i64 x 6, f64 x 8)`: unused registers are ignored by the callee. The return value is
 //! read from rax (integer class) or xmm0 (`double`). Variadic C functions are not supported.
 use crate::value::Value;
+use mizan_check::IntKind;
 use mizan_syntax::ast::{FnDecl, TypeExpr, TypeKind};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -31,6 +32,8 @@ thread_local! {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum CKind {
     Int,
+    /// A fixed-width C integer (`int8_t` .. `uint64_t`) for a sized integer type.
+    Sized(IntKind),
     Long,
     Size,
     Double,
@@ -52,7 +55,7 @@ pub fn kind(t: Option<&TypeExpr>) -> Option<CKind> {
             "CStr" => Some(CKind::Str),
             "Ptr" => Some(CKind::Ptr),
             "Unit" => Some(CKind::Unit),
-            _ => None,
+            s => IntKind::from_name(s).map(CKind::Sized),
         },
         _ => None,
     }
@@ -108,14 +111,14 @@ pub fn check_sig(d: &FnDecl) -> Result<(Vec<CKind>, CKind), String> {
     let mut ks = Vec::new();
     for p in &d.params {
         match kind(p.ty.as_ref()) {
-            Some(CKind::Unit) | None => return Err(format!("parameter `{}` of foreign function `{}` must be CInt, CLong, CSize, CDouble, CStr or Ptr[T]", p.name, d.name)),
+            Some(CKind::Unit) | None => return Err(format!("parameter `{}` of foreign function `{}` must be CInt, CLong, CSize, CDouble, CStr, Ptr[T] or a sized integer", p.name, d.name)),
             Some(k) => ks.push(k),
         }
         if p.inout {
             return Err(format!("parameter `{}` of foreign function `{}` cannot be `inout`", p.name, d.name));
         }
     }
-    let Some(r) = kind(d.ret.as_ref()) else { return Err(format!("foreign function `{}` must return CInt, CLong, CSize, CDouble, CStr, Ptr[T] or Unit", d.name)) };
+    let Some(r) = kind(d.ret.as_ref()) else { return Err(format!("foreign function `{}` must return CInt, CLong, CSize, CDouble, CStr, Ptr[T], a sized integer or Unit", d.name)) };
     let ni = ks.iter().filter(|k| **k != CKind::Double).count();
     let nf = ks.len() - ni;
     if ni > MAX_INT_ARGS || nf > MAX_FLOAT_ARGS {
@@ -157,6 +160,8 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
                 ints[ni] = *i;
             }
             (CKind::Long | CKind::Ptr, Value::Int(i)) => ints[ni] = *i,
+            // The register holds the value extended to 64 bits, as the C ABI expects.
+            (CKind::Sized(_), Value::Sized(_, b)) => ints[ni] = *b,
             (CKind::Str, Value::Str(s)) => {
                 let c = CString::new(s.as_bytes()).map_err(|_| format!("argument `{}` of foreign function `{}` contains a NUL byte, so it cannot be passed as a CStr", p.name, d.name))?;
                 ints[ni] = c.as_ptr() as i64;
@@ -187,6 +192,8 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
         drop(keep);
         Ok(match rk {
             CKind::Int => Value::Int(r as i32 as i64),
+            // Only the low bits of the result register are defined: read them at the width.
+            CKind::Sized(k) => crate::value::sized(k, k.wrap(i128::from(r))),
             CKind::Long | CKind::Ptr => Value::Int(r),
             CKind::Size => {
                 if r < 0 {
