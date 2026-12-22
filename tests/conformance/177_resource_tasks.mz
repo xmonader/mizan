@@ -1,0 +1,46 @@
+// A resource crosses into a task only by moving: a closure given to `spawn` takes the
+// resources it names, and the task drops them. `send` moves a resource into a channel and
+// `recv` hands it to the receiver, which drops it.
+// expect-output: task uses job
+// expect-output: drop job
+// expect-output: task done
+// expect-output: received r1
+// expect-output: drop r1
+// expect-output: received r2
+// expect-output: drop r2
+// expect-output: main ends
+resource record Handle {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+fn open(out: Out, name: String) -> Handle = Handle(name: name, out: out)
+
+fn main(sys: System) -> Unit {
+  let job = open(sys.out, name: "job")
+  scope(deadline: 5.seconds) { s =>
+    let t = s.spawn(fn() {
+      let _ = sys.out.print_line("task uses ${job.name}")
+    })
+    t.join()
+    let _ = sys.out.print_line("task done")
+  }
+  let (tx, rx) = channel[Handle](capacity: 2)
+  tx.send(open(sys.out, name: "r1"))
+  let r2 = open(sys.out, name: "r2")
+  tx.send(r2)
+  tx.close()
+  var open_ = true
+  while open_ {
+    match rx.recv() {
+      Some(h) => {
+        let _ = sys.out.print_line("received ${h.name}")
+      }
+      None => { open_ = false }
+    }
+  }
+  sys.out.print_line("main ends")
+}

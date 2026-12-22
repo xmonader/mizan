@@ -1,0 +1,37 @@
+// Resources drop exactly once, at the end of the scope that owns them, last declared first.
+// expect-output: start
+// expect-output: inner block ends
+// expect-output: drop c
+// expect-output: drop b
+// expect-output: after inner block
+// expect-output: drop tmp
+// expect-output: drop discarded
+// expect-output: drop old
+// expect-output: main ends
+// expect-output: drop new
+// expect-output: drop a
+resource record Handle {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+fn open(out: Out, name: String) -> Handle = Handle(name: name, out: out)
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("start")
+  let a = open(sys.out, name: "a")
+  {
+    let b = open(sys.out, name: "b")
+    let c = open(sys.out, name: "c")
+    let _ = sys.out.print_line("inner block ends")
+  }
+  sys.out.print_line("after inner block")
+  open(sys.out, name: "tmp")
+  let _ = open(sys.out, name: "discarded")
+  var h = open(sys.out, name: "old")
+  h = open(sys.out, name: "new")
+  sys.out.print_line("main ends")
+}

@@ -1,0 +1,22 @@
+// A panic stops the program where it is: resources still owned are not dropped.
+// expect-output: before
+// expect-panic: precondition failed
+resource record Handle {
+  name: String
+  out: Out
+  drop {
+    let _ = sys_unused(out)
+  }
+}
+
+fn sys_unused(out: Out) -> Result[Unit, IoError] = out.print_line("drop runs")
+
+fn positive(n: Int) -> Int
+  requires n > 0
+= n
+
+fn main(sys: System) -> Unit {
+  let h = Handle(name: "h", out: sys.out)
+  sys.out.print_line("before")
+  let _ = positive(0)
+}

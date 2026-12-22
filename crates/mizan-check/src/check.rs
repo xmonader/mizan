@@ -11,6 +11,7 @@ struct PSig {
     name: String,
     ty: Ty,
     inout: bool,
+    sink: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -193,7 +194,10 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
     ck.collect_actors(modules);
     ck.check_bodies(modules);
     ck.check_main();
-    let out = ck.finish();
+    let mut out = ck.finish();
+    if ck.diags.is_empty() {
+        crate::affine::run(modules, &mut out, &mut ck.diags);
+    }
     (out, ck.diags)
 }
 
@@ -772,7 +776,7 @@ impl<'a> Ck<'a> {
             if params.iter().any(|q: &PSig| q.name == p.name) {
                 self.err("M0104", p.span, format!("parameter `{}` is declared twice", p.name));
             }
-            params.push(PSig { name: p.name.clone(), ty, inout: p.inout });
+            params.push(PSig { name: p.name.clone(), ty, inout: p.inout, sink: p.sink });
         }
         if f.is_pub && f.ret.is_none() {
             self.err("M0106", f.name_span, format!("public function `{}` must declare its return type (write `-> Unit` if it returns nothing)", f.name));
@@ -1107,6 +1111,17 @@ impl<'a> Ck<'a> {
                     }
                     ItemKind::Record(r) => {
                         if let Some(TDef::Record { generics, fields, .. }) = self.types.get(&r.name).cloned() {
+                            if let Some(body) = &r.drop {
+                                let gs: Vec<(String, Vec<String>)> = generics.iter().map(|g| (g.clone(), Vec::new())).collect();
+                                let self_ty = Ty::Named(r.name.clone(), generics.iter().map(|g| Ty::Param(g.clone())).collect());
+                                self.new_cx(gs, Some(self_ty.clone()), Ty::Unit);
+                                self.push_local("self", self_ty, false, true);
+                                for (n, t) in &fields {
+                                    self.push_local(n, t.clone(), false, true);
+                                }
+                                self.check(body, Some(&Ty::Unit));
+                                self.flush_pending();
+                            }
                             if r.invariants.is_empty() {
                                 continue;
                             }
@@ -2464,6 +2479,9 @@ impl<'a> Ck<'a> {
                 if a.inout {
                     self.err("M0208", a.value.span, format!("parameter `{}` of `{fname}` is not `inout`", p.name));
                 }
+                if p.sink {
+                    self.ann.sink_args.insert(a.value.id);
+                }
                 let pt = p.ty.clone();
                 self.check(&a.value, Some(&pt));
             }
@@ -2789,6 +2807,9 @@ impl<'a> Ck<'a> {
         let (targs, mut map) = self.instantiate(&sig.generics, Some(&self_ty), e.span);
         map.extend(self.impl_bindings(tr.as_deref(), &self_ty, e.span));
         let ps: Vec<PSig> = sig.params.iter().map(|p| PSig { ty: p.ty.subst(&map), ..p.clone() }).collect();
+        if on_value && sig.has_self && sig.params[0].sink {
+            self.ann.sink_args.insert(e.id);
+        }
         let ps = if on_value && sig.has_self { &ps[1..] } else { &ps[..] };
         self.check_args(ps, args, name, e.span);
         self.ann.res.insert(e.id, Res::Method { self_ty, trait_name: tr, name: name.to_string(), targs });

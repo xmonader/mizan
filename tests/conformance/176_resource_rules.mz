@@ -1,0 +1,48 @@
+// Where resources may not go: closures that copy them (M0483), patterns that discard them
+// (M0485), maps, tasks and generic user types (M0486), built-ins that copy (M0487), and a
+// `drop` block on a plain record (M0488).
+// expect-error: M0483
+// expect-error: M0485
+// expect-error: M0485
+// expect-error: M0486
+// expect-error: M0486
+// expect-error: M0486
+// expect-error: M0486
+// expect-error: M0487
+// expect-error: M0487
+// expect-error: M0487
+// expect-error: M0488
+resource record Handle {
+  name: String
+}
+
+record Plain {
+  n: Int
+  drop {
+    let _ = n
+  }
+}
+
+record Wrap[T] {
+  value: T
+}
+
+fn id[T](sink x: T) -> T = x
+
+fn main(sys: System) -> Unit {
+  let h = Handle(name: "h")
+  let f = fn() => h.name
+  match Some(Handle(name: "o")) {
+    Some(_) => {}
+    None => {}
+  }
+  let (a, _) = (Handle(name: "a"), Handle(name: "b"))
+  let m: Map[String, Handle] = Map.empty()
+  let w = Wrap(value: Handle(name: "w"))
+  var xs = [Handle(name: "x")]
+  let names = xs.map(fn(x) => 1)
+  let ys = xs.reverse()
+  var hs = [Handle(name: "y")]
+  hs[0] = Handle(name: "z")
+  let same = id(Handle(name: "i"))
+}

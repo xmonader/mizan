@@ -1,0 +1,84 @@
+// A resource inside a resource, a record or a container drops with its owner: the outer
+// `drop` block first, then its fields last to first; list elements first to last.
+// expect-output: building
+// expect-output: drop conn
+// expect-output: drop log
+// expect-output: drop sock
+// expect-output: pair ends
+// expect-output: drop right
+// expect-output: drop left
+// expect-output: list ends
+// expect-output: drop l0
+// expect-output: drop l1
+// expect-output: drop l2
+// expect-output: popped l2
+// expect-output: drop l2
+// expect-output: drop some
+// expect-output: none holds nothing
+// expect-output: drop ok
+// expect-output: main ends
+// expect-output: drop kept0
+// expect-output: drop kept1
+resource record Handle {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+resource record Conn {
+  sock: Handle
+  log: Handle
+  out: Out
+  drop {
+    let _ = out.print_line("drop conn")
+  }
+}
+
+record Pair {
+  left: Handle
+  right: Handle
+}
+
+fn open(out: Out, name: String) -> Handle = Handle(name: name, out: out)
+
+fn main(sys: System) -> Unit {
+  {
+    sys.out.print_line("building")
+    let c = Conn(sock: open(sys.out, name: "sock"), log: open(sys.out, name: "log"), out: sys.out)
+  }
+  {
+    let p = Pair(left: open(sys.out, name: "left"), right: open(sys.out, name: "right"))
+    let _ = sys.out.print_line("pair ends")
+  }
+  {
+    var xs: List[Handle] = []
+    for i in 0..<3 {
+      xs.push(open(sys.out, name: "l${i}"))
+    }
+    let _ = sys.out.print_line("list ends")
+  }
+  {
+    var ys = [open(sys.out, name: "kept0"), open(sys.out, name: "kept1"), open(sys.out, name: "l2")]
+    let _ = match ys.pop() {
+      Some(h) => sys.out.print_line("popped ${h.name}"),
+      None => sys.out.print_line("empty"),
+    }
+    let s: Option[Handle] = Some(open(sys.out, name: "some"))
+    let n: Option[Handle] = None
+    {
+      let moved = s
+    }
+    if n.is_none() {
+      sys.out.print_line("none holds nothing")
+    }
+    let r: Result[Handle, String] = Ok(open(sys.out, name: "ok"))
+    match r {
+      Ok(h) => {}
+      Err(_) => {}
+    }
+    sys.out.print_line("main ends")
+    let keep = ys
+  }
+}

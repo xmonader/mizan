@@ -122,6 +122,8 @@ pub struct Interp<'a> {
     /// Rotating first arm of each `select`, for fairness.
     select_turn: HashMap<NodeId, usize>,
     std: stdlib::StdState,
+    /// Slots of `env` that own a resource, innermost last (docs/resources.md).
+    owned: Vec<usize>,
 }
 
 #[path = "stdlib.rs"]
@@ -339,6 +341,7 @@ impl<'a> Interp<'a> {
             me: 0,
             shared_out: None,
             select_turn: HashMap::new(),
+            owned: Vec::new(),
             std: Default::default(),
         };
         for m in modules {
@@ -414,9 +417,81 @@ impl<'a> Interp<'a> {
 
     fn with_env<T>(&mut self, env: Env<'a>, f: impl FnOnce(&mut Self) -> R<'a, T>) -> R<'a, T> {
         let saved = std::mem::replace(&mut self.env, env);
+        let saved_owned = std::mem::take(&mut self.owned);
         let r = f(self);
         self.env = saved;
+        self.owned = saved_owned;
         r
+    }
+
+    /// Leave a scope that started at `mark`: drop the resources its bindings still own, last
+    /// declared first, then forget the bindings. A panic skips the drops (the native runtime
+    /// stops at the panic too); a panic in a drop ends the remaining drops.
+    fn leave<T>(&mut self, mark: usize, r: R<'a, T>) -> R<'a, T> {
+        let mut out = r;
+        while let Some(&i) = self.owned.last() {
+            if i < mark {
+                break;
+            }
+            self.owned.pop();
+            if matches!(out, Err(Ctrl::Panic(_))) || i >= self.env.len() {
+                continue;
+            }
+            let v = std::mem::replace(&mut self.env[i].1, Value::Unit);
+            if let Err(c) = self.drop_value(v) {
+                out = Err(c);
+            }
+        }
+        self.env.truncate(mark);
+        out
+    }
+
+    /// Run the `drop` blocks of the resources inside `v`: a resource record's own block first,
+    /// then its fields in reverse declaration order; list elements first to last.
+    fn drop_value(&mut self, v: Value<'a>) -> R<'a, ()> {
+        match &v {
+            Value::Record(r) => {
+                if let Some(body) = self.records.get(&*r.name).and_then(|d| d.drop.as_ref()) {
+                    let mut env: Env<'a> = vec![("self".into(), v.clone())];
+                    env.extend(r.fields.iter().cloned());
+                    let saved_ty = std::mem::take(&mut self.tyenv);
+                    let res = self.with_env(env, |s| match s.eval(body) {
+                        Ok(_) | Err(Ctrl::Return(_)) => Ok(()),
+                        Err(c) => Err(c),
+                    });
+                    self.tyenv = saved_ty;
+                    res?;
+                }
+                for (_, f) in r.fields.iter().rev() {
+                    self.drop_value(f.clone())?;
+                }
+            }
+            Value::Variant(x) => {
+                for (_, f) in x.fields.iter().rev() {
+                    self.drop_value(f.clone())?;
+                }
+            }
+            Value::Tuple(xs) => {
+                for x in xs.iter().rev() {
+                    self.drop_value(x.clone())?;
+                }
+            }
+            Value::List(xs) => {
+                for x in xs.iter() {
+                    self.drop_value(x.clone())?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Mark the slot just pushed for binding `p` as an owner when the checker says it owns a
+    /// resource.
+    fn own_pat(&mut self, p: &Pattern) {
+        if self.info.ann.own.owners.contains(&p.id) {
+            self.owned.push(self.env.len() - 1);
+        }
     }
 
     /// A failed contract: the expression text and the values of its free variables.
@@ -483,6 +558,11 @@ impl<'a> Interp<'a> {
         let saved_ty = std::mem::replace(&mut self.tyenv, tyenv);
         self.depth += 1;
         let r = self.with_env(env, |s| {
+            for (i, p) in d.params.iter().enumerate() {
+                if p.sink && s.info.ann.own.owner_params.contains(&p.span) {
+                    s.owned.push(n - d.params.len() + i);
+                }
+            }
             for req in &d.requires {
                 if !s.eval_bool(req)? {
                     let mut c = s.contract_failure("precondition failed:", req, call_span);
@@ -524,7 +604,9 @@ impl<'a> Interp<'a> {
                 }
                 s.env.pop();
             }
-            Ok((v, s.env[..n].iter().map(|(_, v)| v.clone()).collect()))
+            let finals = s.env[..n].iter().map(|(_, v)| v.clone()).collect();
+            s.leave(0, Ok(()))?;
+            Ok((v, finals))
         });
         self.depth -= 1;
         self.tyenv = saved_ty;
@@ -611,14 +693,22 @@ impl<'a> Interp<'a> {
                     return self.panic(span, format!("call depth limit of {MAX_DEPTH} exceeded (unbounded recursion?)"));
                 }
                 let mut env = env.clone();
+                let caps: Vec<usize> = match self.info.ann.own.move_caps.get(&body.id) {
+                    Some(ns) => ns.iter().filter_map(|n| env.iter().rposition(|(k, _)| &**k == n.as_str())).collect(),
+                    None => Vec::new(),
+                };
                 for (p, v) in params.iter().zip(vals) {
                     env.push((Rc::from(p.name.as_str()), v));
                 }
                 let saved_ty = std::mem::replace(&mut self.tyenv, tyenv.clone());
                 self.depth += 1;
-                let r = self.with_env(env, |s| match s.eval(body) {
-                    Ok(v) | Err(Ctrl::Return(v)) => Ok(v),
-                    Err(e) => Err(e),
+                let r = self.with_env(env, |s| {
+                    s.owned = caps;
+                    let r = match s.eval(body) {
+                        Ok(v) | Err(Ctrl::Return(v)) => Ok(v),
+                        Err(e) => Err(e),
+                    };
+                    s.leave(0, r)
                 });
                 self.depth -= 1;
                 self.tyenv = saved_ty;
@@ -838,6 +928,9 @@ impl<'a> Interp<'a> {
                     }
                 }
                 if let Some(i) = self.lookup(n) {
+                    if self.info.ann.own.moves.contains(&e.id) {
+                        return Ok(std::mem::replace(&mut self.env[i].1, Value::Unit));
+                    }
                     return Ok(self.env[i].1.clone());
                 }
                 match self.res(e.id) {
@@ -987,6 +1080,7 @@ impl<'a> Interp<'a> {
                             Some(g) => match self.eval_bool(g) {
                                 Ok(b) => b,
                                 Err(c) => {
+                                    self.owned.retain(|&i| i < mark);
                                     self.env.truncate(mark);
                                     return Err(c);
                                 }
@@ -995,10 +1089,10 @@ impl<'a> Interp<'a> {
                         };
                         if pass {
                             let r = self.eval(&arm.body);
-                            self.env.truncate(mark);
-                            return r;
+                            return self.leave(mark, r);
                         }
                     }
+                    self.owned.retain(|&i| i < mark);
                     self.env.truncate(mark);
                 }
                 self.panic(e.span, format!("no match arm matched {}", show(&v, false)))
@@ -1006,11 +1100,18 @@ impl<'a> Interp<'a> {
             ExprKind::Block(stmts) => {
                 let mark = self.env.len();
                 let r = self.block(stmts);
-                self.env.truncate(mark);
-                r
+                self.leave(mark, r)
             }
             ExprKind::Lambda { params, body, .. } => {
-                Ok(Value::Func(Rc::new(Func::Closure { params, body, env: self.env.clone(), tyenv: self.tyenv.clone() })))
+                let f = Value::Func(Rc::new(Func::Closure { params, body, env: self.env.clone(), tyenv: self.tyenv.clone() }));
+                if let Some(caps) = self.info.ann.own.move_caps.get(&body.id) {
+                    for n in caps {
+                        if let Some(i) = self.lookup(n) {
+                            self.env[i].1 = Value::Unit;
+                        }
+                    }
+                }
+                Ok(f)
             }
             ExprKind::While { cond, invariants, decreases, body } => {
                 let mut prev: Option<i64> = None;
@@ -1069,7 +1170,7 @@ impl<'a> Interp<'a> {
                     let mark = self.env.len();
                     self.match_pat(pat, &v);
                     let r = self.eval(body);
-                    self.env.truncate(mark);
+                    let r = self.leave(mark, r);
                     match r {
                         Ok(_) | Err(Ctrl::Continue) => {}
                         Err(Ctrl::Break(_)) => break,
@@ -1132,18 +1233,25 @@ impl<'a> Interp<'a> {
             match &s.kind {
                 StmtKind::Expr(x) => {
                     let v = self.eval(x)?;
-                    if i + 1 == stmts.len() {
+                    if self.info.ann.own.drop_now.contains(&x.id) {
+                        self.drop_value(v)?;
+                    } else if i + 1 == stmts.len() {
                         last = v;
                     }
                 }
                 StmtKind::Let { pat, value, .. } => match value {
                     Some(x) => {
                         let v = self.eval(x)?;
+                        if self.info.ann.own.drop_now.contains(&x.id) {
+                            self.drop_value(v)?;
+                            continue;
+                        }
                         self.match_pat(pat, &v);
                     }
                     None => {
                         if let PatKind::Bind(n) = &pat.kind {
                             self.env.push((n.as_str().into(), Value::Unit));
+                            self.own_pat(pat);
                         }
                     }
                 },
@@ -1157,6 +1265,10 @@ impl<'a> Interp<'a> {
                             self.arith(*op, cur, rv, s.span)?
                         }
                     };
+                    if self.info.ann.own.drop_old.contains(&target.id) {
+                        let old = std::mem::replace(&mut self.env[place.slot].1, Value::Unit);
+                        self.drop_value(old)?;
+                    }
                     self.place_set(&place, nv, target.span)?;
                 }
                 StmtKind::Assert(x) => {
@@ -1226,6 +1338,7 @@ impl<'a> Interp<'a> {
             (PatKind::Wild, _) => true,
             (PatKind::Bind(n), v) => {
                 self.env.push((n.as_str().into(), v.clone()));
+                self.own_pat(p);
                 true
             }
             (PatKind::Int(n), Value::Int(x)) => n == x,
@@ -1878,6 +1991,7 @@ impl<'a> Interp<'a> {
             me: 0,
             shared_out: None,
             select_turn: HashMap::new(),
+            owned: Vec::new(),
             std: Default::default(),
         }
     }
@@ -1916,6 +2030,7 @@ impl<'a> Interp<'a> {
             me: id,
             shared_out: Some(shared),
             select_turn: HashMap::new(),
+            owned: Vec::new(),
             std: Default::default(),
         }
     }
@@ -2136,8 +2251,7 @@ impl<'a> Interp<'a> {
                     let mark = self.env.len();
                     self.match_pat(pat, &v);
                     let r = self.eval(&arms[i].body);
-                    self.env.truncate(mark);
-                    return r;
+                    return self.leave(mark, r);
                 }
             }
             let open: Vec<u64> = chans.iter().flatten().filter(|c| !c.borrow().closed).map(|c| c.borrow().id).collect();

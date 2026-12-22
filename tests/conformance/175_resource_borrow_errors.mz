@@ -1,0 +1,36 @@
+// Borrowed resources cannot be moved out (M0481), fields and elements cannot be moved out of
+// their owner (M0482), and a temporary must be bound before it is borrowed (M0484).
+// expect-error: M0481
+// expect-error: M0481
+// expect-error: M0481
+// expect-error: M0482
+// expect-error: M0482
+// expect-error: M0484
+resource record Handle {
+  name: String
+}
+
+record Holder {
+  h: Handle
+}
+
+fn close(sink h: Handle) -> Unit {}
+
+fn peek(h: Handle) -> Int = h.name.len()
+
+fn keep(h: Handle) -> Handle = h
+
+fn edit(inout h: Handle) -> Unit {
+  close(h)
+}
+
+fn main(sys: System) -> Unit {
+  let xs = [Handle(name: "x")]
+  for x in xs {
+    close(x)
+  }
+  let hd = Holder(h: Handle(name: "h"))
+  let inner = hd.h
+  let first = xs[0]
+  let n = peek(Handle(name: "temp"))
+}
