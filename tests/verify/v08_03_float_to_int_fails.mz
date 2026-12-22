@@ -1,0 +1,5 @@
+// expect-fail: M0901
+// expect-counterexample: x = NaN
+module toint @proved
+
+fn trunc(x: Float64) -> Int = x.to_int()

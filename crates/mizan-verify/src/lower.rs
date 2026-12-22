@@ -116,6 +116,15 @@ pub struct FnIr {
 
 pub type R<X> = Result<X, ()>;
 
+/// A lambda's parameters and body, and the bindings it captured (`None`: the current scope,
+/// for a lambda literal read where it stands).
+#[derive(Clone)]
+pub struct Closure {
+    params: Vec<String>,
+    body: Expr,
+    scope: Option<Vec<Vec<(String, T)>>>,
+}
+
 pub struct Lw<'p, 'a> {
     pub p: &'p Prog<'a>,
     cur: Option<&'p FnInfo<'a>>,
@@ -132,6 +141,8 @@ pub struct Lw<'p, 'a> {
     math: bool,
     /// Depth of the loops being lowered (`break`/`continue` need one).
     loops: u32,
+    /// IR variables holding a closure created in this function, with its body.
+    known: HashMap<String, Closure>,
 }
 
 fn list_elem(t: &Ty) -> Option<Ty> {
@@ -160,6 +171,39 @@ pub fn smt_str(s: &str) -> String {
     }
     o.push('"');
     o
+}
+
+/// The SMT literal of a binary64 value, bit for bit.
+pub fn fp_lit(f: f64) -> String {
+    let b = f.to_bits();
+    format!("(fp #b{} #b{:011b} #b{:052b})", b >> 63, (b >> 52) & 0x7ff, b & ((1u64 << 52) - 1))
+}
+
+/// Float64 operators with the run-time semantics: IEEE arithmetic rounding to nearest-even, `%`
+/// as C `fmod` (uninterpreted), `==` as IEEE equality, and `<`/`<=`/`>`/`>=` false when either
+/// side is NaN and otherwise the total order of the bits (so `-0.0 < 0.0`), as the interpreter
+/// and both native backends compare.
+fn float_op(op: BinOp, a: T, b: T) -> T {
+    use BinOp::*;
+    match op {
+        Add => T::app("fp.add", vec![T::atom("RNE"), a, b]),
+        Sub => T::app("fp.sub", vec![T::atom("RNE"), a, b]),
+        Mul => T::app("fp.mul", vec![T::atom("RNE"), a, b]),
+        Div => T::app("fp.div", vec![T::atom("RNE"), a, b]),
+        Rem => T::app("|fp!rem|", vec![a, b]),
+        Eq => T::app("fp.eq", vec![a, b]),
+        Ne => T::negate(T::app("fp.eq", vec![a, b])),
+        Lt => T::app("|fp!lt|", vec![a, b]),
+        Le => T::app("|fp!le|", vec![a, b]),
+        Gt => T::app("|fp!lt|", vec![b, a]),
+        Ge => T::app("|fp!le|", vec![b, a]),
+        And => T::and(vec![a, b]),
+        Or => T::or(a, b),
+        // The checker rejects wrapping operators on floats.
+        AddWrap => T::app("fp.add", vec![T::atom("RNE"), a, b]),
+        SubWrap => T::app("fp.sub", vec![T::atom("RNE"), a, b]),
+        MulWrap => T::app("fp.mul", vec![T::atom("RNE"), a, b]),
+    }
 }
 
 fn has_return(stmts: &[S]) -> bool {
@@ -199,6 +243,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             in_old: false,
             math: false,
             loops: 0,
+            known: HashMap::new(),
         }
     }
 
@@ -587,6 +632,25 @@ impl<'p, 'a> Lw<'p, 'a> {
     }
 
     // ----- arithmetic -----
+    /// A binary operator on operands of type `aty`: strings, floats and the rest.
+    fn bin(&mut self, op: BinOp, aty: &Ty, a: T, b: T, code: bool, span: Span) -> R<T> {
+        let rt = self.p.root(aty);
+        match rt {
+            Ty::Str => return self.str_op(op, a, b, span),
+            Ty::Float => return Ok(float_op(op, a, b)),
+            _ => {}
+        }
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            if self.p.contains(&rt, &|t| matches!(t, Ty::Float)) {
+                return self.unsup_hint(span, format!("`{}` on `{rt}` (it holds Float64 values, which compare by IEEE equality, not identity) is", op.symbol()), "compare the fields one by one");
+            }
+            if self.p.contains(&rt, &|t| matches!(t, Ty::Fn(..) | Ty::Dyn(_))) {
+                return self.unsup(span, format!("`{}` on `{rt}` (function or `dyn` values) is", op.symbol()));
+            }
+        }
+        self.binop(op, a, b, code, span)
+    }
+
     fn binop(&mut self, op: BinOp, a: T, b: T, code: bool, span: Span) -> R<T> {
         use BinOp::*;
         let ov = code && !self.math;
@@ -624,6 +688,9 @@ impl<'p, 'a> Lw<'p, 'a> {
 
     // ----- pure mode (contracts, ghost definitions) -----
     pub fn pure(&mut self, e: &Expr) -> R<T> {
+        if matches!(self.res(e.id), Some(Res::FloatPi)) {
+            return Ok(T::Atom(fp_lit(std::f64::consts::PI)));
+        }
         match &e.kind {
             ExprKind::Int(n) => Ok(T::int(*n)),
             ExprKind::Bool(b) => Ok(T::atom(b.to_string())),
@@ -636,15 +703,14 @@ impl<'p, 'a> Lw<'p, 'a> {
                     _ => self.unsup(e.span, format!("the name `{n}` here is")),
                 },
             },
+            ExprKind::Float(f) => Ok(T::Atom(fp_lit(*f))),
+            ExprKind::Unary(UnOp::Neg, x) if matches!(self.p.root(&self.ty(x)), Ty::Float) => Ok(T::app("fp.neg", vec![self.pure(x)?])),
             ExprKind::Unary(UnOp::Neg, x) => Ok(T::app("-", vec![self.pure(x)?])),
             ExprKind::Unary(UnOp::Not, x) => Ok(T::negate(self.pure(x)?)),
             ExprKind::Binary(op, a, b) => {
-                let s = matches!(self.p.root(&self.ty(a)), Ty::Str);
+                let aty = self.ty(a);
                 let (a, b) = (self.pure(a)?, self.pure(b)?);
-                if s {
-                    return self.str_op(*op, a, b, e.span);
-                }
-                self.binop(*op, a, b, false, e.span)
+                self.bin(*op, &aty, a, b, false, e.span)
             }
             ExprKind::If { cond, then, els } => {
                 let c = self.pure(cond)?;
@@ -846,6 +912,9 @@ impl<'p, 'a> Lw<'p, 'a> {
     }
 
     fn expr_kind(&mut self, e: &Expr) -> R<T> {
+        if matches!(self.res(e.id), Some(Res::FloatPi)) {
+            return Ok(T::Atom(fp_lit(std::f64::consts::PI)));
+        }
         match &e.kind {
             ExprKind::Int(n) => {
                 let t = T::int(*n);
@@ -856,9 +925,20 @@ impl<'p, 'a> Lw<'p, 'a> {
                 }
                 Ok(t)
             }
+            ExprKind::Ident(n) if self.lookup(n).is_none() && matches!(self.res(e.id), Some(Res::Fn { .. })) => {
+                let key = self.res(e.id).and_then(Prog::callee_key).unwrap_or_default();
+                if let Some(cur) = self.cur {
+                    if self.p.fns.contains_key(&key) && self.p.same_group(&cur.key, &key) {
+                        return self.unsup_hint(e.span, format!("using `{n}` (of the enclosing function's recursion group) as a function value is"), "termination through function values cannot be checked");
+                    }
+                }
+                let f = self.temp(&self.ty(e), e.span)?;
+                self.emit(S::Havoc(f.clone()));
+                Ok(T::var(f))
+            }
             ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Ident(_) => self.pure(e),
             ExprKind::Str(segs) => self.string(segs, true),
-            ExprKind::Float(_) => self.unsup(e.span, "Float64 values are"),
+            ExprKind::Float(f) => Ok(T::Atom(fp_lit(*f))),
             ExprKind::List(xs) => {
                 let s = self.sort(&self.ty(e), e.span)?;
                 let mut items = Vec::new();
@@ -871,6 +951,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                     _ => T::app("seq.++", items),
                 })
             }
+            ExprKind::Unary(UnOp::Neg, x) if matches!(self.p.root(&self.ty(x)), Ty::Float) => Ok(T::app("fp.neg", vec![self.expr(x)?])),
             ExprKind::Unary(UnOp::Neg, x) => {
                 let v = self.expr(x)?;
                 if !self.math {
@@ -894,12 +975,9 @@ impl<'p, 'a> Lw<'p, 'a> {
                 Ok(T::var(tmp))
             }
             ExprKind::Binary(op, a, b) => {
-                let s = matches!(self.p.root(&self.ty(a)), Ty::Str);
+                let aty = self.ty(a);
                 let (a, b) = (self.expr(a)?, self.expr(b)?);
-                if s {
-                    return self.str_op(*op, a, b, e.span);
-                }
-                self.binop(*op, a, b, true, e.span)
+                self.bin(*op, &aty, a, b, true, e.span)
             }
             ExprKind::Call { callee, args, .. } => match self.res(e.id) {
                 Some(Res::MapEmpty) => self.map_empty(e),
@@ -912,6 +990,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                         self.call_user(&key, None, args, e)
                     }
                 }
+                Some(Res::Closure) => self.call_value(callee, args, e),
                 Some(Res::Method { .. }) => self.unsup(e.span, "trait method calls are"),
                 Some(Res::Check { .. }) => self.unsup_hint(e.span, "`T.check(...)` is", "narrow with if-conditions instead"),
                 _ => self.unsup(e.span, format!("calling `{}` is", self.snip(callee.span))),
@@ -1054,7 +1133,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             ExprKind::Try(_) if matches!(self.p.info.ann.res.get(&e.id), Some(mizan_check::Res::Method { .. })) => self.unsup(e.span, "`?` with a `From` error conversion"),
             ExprKind::Try(inner) => self.try_op(inner, e),
             ExprKind::TypeArgs { .. } => self.unsup(e.span, "explicit type arguments outside a call"),
-            ExprKind::Lambda { .. } => self.unsup_hint(e.span, "closures outside the argument of `map`, `filter`, `fold`, `any` or `all` on a list are", "pass the lambda directly to one of those methods"),
+            ExprKind::Lambda { params, body, .. } => self.lambda(params, body, e),
             ExprKind::For { pat, iter, body } => self.for_loop(pat, iter, body, e),
             ExprKind::Loop(_) => self.unsup_hint(e.span, "`loop` is", "use `while true` with `invariant`, `decreases` and `break`"),
             ExprKind::Break(Some(_)) => self.unsup(e.span, "`break` with a value is"),
@@ -1116,7 +1195,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             for (i, s) in stmts.iter().enumerate() {
                 last = T::unit();
                 match &s.kind {
-                    StmtKind::Let { pat, value, .. } => match &pat.kind {
+                    StmtKind::Let { pat, value, mutable, .. } => match &pat.kind {
                         PatKind::Bind(n) => {
                             let pty = self.p.info.ann.types.get(&pat.id).cloned().unwrap_or(Ty::Error);
                             let v = match value {
@@ -1124,6 +1203,11 @@ impl<'p, 'a> Lw<'p, 'a> {
                                 None => None,
                             };
                             let ir = self.fresh_ir(n, &pty, pat.span)?;
+                            if let (false, Some(T::Var(src))) = (*mutable, &v) {
+                                if let Some(c) = self.known.get(src).cloned() {
+                                    self.known.insert(ir.clone(), c);
+                                }
+                            }
                             match v {
                                 Some(v) => self.emit(S::Assign(ir.clone(), v)),
                                 None => self.emit(S::Havoc(ir.clone())),
@@ -1142,9 +1226,10 @@ impl<'p, 'a> Lw<'p, 'a> {
                         let v = match op {
                             None => self.expr(value)?,
                             Some(o) => {
+                                let tty = self.ty(target);
                                 let cur = self.expr(target)?;
                                 let rhs = self.expr(value)?;
-                                self.binop(*o, cur, rhs, true, s.span)?
+                                self.bin(*o, &tty, cur, rhs, true, s.span)?
                             }
                         };
                         if let ExprKind::Ident(n) = &target.kind {
@@ -1237,6 +1322,14 @@ impl<'p, 'a> Lw<'p, 'a> {
     fn call_user(&mut self, key: &str, recv: Option<&Expr>, args: &[Arg], e: &Expr) -> R<T> {
         let Some(fi) = self.p.fns.get(key) else { return self.unsup(e.span, format!("calling `{key}` is")) };
         let generic = !fi.decl.generics.is_empty();
+        if generic {
+            // A generic function is proved once, reading `==` on its type parameters as identity;
+            // IEEE equality on floats is not identity (NaN, -0.0).
+            let float = |t: &Ty| self.p.contains(t, &|t| matches!(t, Ty::Float));
+            if float(&self.ty(e)) || recv.into_iter().chain(args.iter().map(|a| &a.value)).any(|a| float(&self.ty(a))) {
+                return self.unsup_hint(e.span, format!("instantiating the generic function `{}` with a type that contains Float64 is", fi.decl.name), "its proof reads `==` on type parameters as identity, which IEEE equality is not");
+            }
+        }
         let names: Vec<String> = fi.params.iter().map(|p| p.0.clone()).collect();
         let off = usize::from(recv.is_some());
         let slots = self.arrange(&names, args, off, e.span)?;
@@ -1371,6 +1464,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                         Ty::Str => parts.push(v),
                         Ty::Int => parts.push(T::app("istr", vec![v])),
                         Ty::Bool => parts.push(T::app("ite", vec![v, T::atom("\"true\""), T::atom("\"false\"")])),
+                        Ty::Float => parts.push(T::app("|fp!str|", vec![v])),
                         t => return self.unsup(x.span, format!("interpolating `{t}` values is")),
                     }
                 }
@@ -1458,8 +1552,70 @@ impl<'p, 'a> Lw<'p, 'a> {
                 Ok(self.is_ctor("Some", T::app("select", vec![T::app("Map.arr", vec![r]), k]), &ot))
             }
             (Ty::List(_), "any" | "all" | "map" | "filter" | "fold") => self.hof(b, recv, args, e, code),
+            (Ty::Int, "to_float") => {
+                let r = self.val(recv, code)?;
+                Ok(T::app("|fp!of_int|", vec![r]))
+            }
+            (Ty::Float, _) => self.float_method(b, name, recv, args, e, code),
             _ => self.unsup(e.span, format!("`.{name}()` on `{rt}` is")),
         }
+    }
+
+    /// Methods of `Float64`, with the run-time checks of `to_int`, `clamp` and `format`.
+    fn float_method(&mut self, b: &str, name: &str, recv: &Expr, args: &[Arg], e: &Expr, code: bool) -> R<T> {
+        let x = self.val(recv, code)?;
+        let mut a = Vec::new();
+        for arg in args {
+            a.push(self.val(&arg.value, code)?);
+        }
+        let rm = |m: &str, x: T| T::app("fp.roundToIntegral", vec![T::atom(m), x]);
+        Ok(match (b, a.as_slice()) {
+            ("abs", []) => T::app("fp.abs", vec![x]),
+            ("sqrt", []) => T::app("fp.sqrt", vec![T::atom("RNE"), x]),
+            ("floor", []) => rm("RTN", x),
+            ("ceil", []) => rm("RTP", x),
+            ("round", []) => rm("RNA", x),
+            ("is_nan", []) => T::app("fp.isNaN", vec![x]),
+            ("min", [y]) => T::app("|fp!min|", vec![x, y.clone()]),
+            ("max", [y]) => T::app("|fp!max|", vec![x, y.clone()]),
+            ("powf", [y]) => T::app("|fp!pow|", vec![x, y.clone()]),
+            ("to_string", []) => T::app("|fp!str|", vec![x]),
+            ("to_int", []) => {
+                if code {
+                    let lim = T::Atom(fp_lit(9_223_372_036_854_775_808.0));
+                    let ok = T::and(vec![
+                        T::negate(T::app("fp.isNaN", vec![x.clone()])),
+                        T::negate(T::app("fp.isInfinite", vec![x.clone()])),
+                        T::app("fp.lt", vec![x.clone(), lim.clone()]),
+                        T::app("fp.leq", vec![T::app("fp.neg", vec![lim]), x.clone()]),
+                    ]);
+                    let msg = format!("`{}` may not fit in Int (NaN, infinite or out of range)", self.snip(e.span));
+                    self.check(Kind::Overflow, e.span, msg, ok);
+                }
+                T::app("|fp!to_int|", vec![x])
+            }
+            ("clamp", [lo, hi]) => {
+                if code {
+                    let ok = T::and(vec![
+                        T::negate(T::app("fp.isNaN", vec![lo.clone()])),
+                        T::negate(T::app("fp.isNaN", vec![hi.clone()])),
+                        T::negate(T::app("fp.gt", vec![lo.clone(), hi.clone()])),
+                    ]);
+                    let msg = format!("precondition of `clamp` may not hold in `{}`: the bounds must be numbers with lower <= upper", self.snip(e.span));
+                    self.check(Kind::Precondition, e.span, msg, ok);
+                }
+                T::app("ite", vec![T::app("fp.lt", vec![x.clone(), lo.clone()]), lo.clone(), T::app("ite", vec![T::app("fp.gt", vec![x.clone(), hi.clone()]), hi.clone(), x])])
+            }
+            ("format_float", [p]) => {
+                if code {
+                    let ok = T::and(vec![T::le(T::int(0), p.clone()), T::le(p.clone(), T::int(30))]);
+                    let msg = format!("precondition of `format` may not hold in `{}`: the precision must be in 0..=30", self.snip(e.span));
+                    self.check(Kind::Precondition, e.span, msg, ok);
+                }
+                T::app("|fp!format|", vec![x, p.clone()])
+            }
+            _ => return self.unsup(e.span, format!("`.{name}()` on `Float64` is")),
+        })
     }
 
     fn map_empty(&mut self, e: &Expr) -> R<T> {
@@ -1499,23 +1655,33 @@ impl<'p, 'a> Lw<'p, 'a> {
         Ok(T::var(old))
     }
 
-    /// `xs.map/filter/any/all/fold` with a lambda literal. The lambda body's run-time checks are
-    /// proved for an arbitrary element (and, for `fold`, an arbitrary accumulator of its type);
-    /// the result is described by quantified axioms over the body read as a pure expression
-    /// (`fold`'s result is only known to have its type, and to be the initial value for an
-    /// empty list).
+    /// `xs.map/filter/any/all/fold(f)`. With a lambda literal, the lambda body's run-time checks
+    /// are proved for an arbitrary element (and, for `fold`, an arbitrary accumulator of its type)
+    /// and the result is described by quantified axioms over the body read as a pure expression.
+    /// A closure created earlier in the function with a known body (a `let`-bound lambda) is read
+    /// the same way; its checks were proved where it was created. Any other function value is
+    /// opaque: the result has the right type and length (`map`) or is a sub-list (`filter`).
+    /// `fold`'s result is only known to have its type, and to be the initial value for an
+    /// empty list.
     fn hof(&mut self, b: &str, recv: &Expr, args: &[Arg], e: &Expr, code: bool) -> R<T> {
         let Some(elem) = list_elem(&self.p.root(&self.ty(recv))) else { return self.unsup(e.span, "this call is") };
         let Some(lam) = args.last() else { return self.unsup(e.span, "this call is") };
-        let ExprKind::Lambda { params, body, .. } = &lam.value.kind else {
-            return self.unsup_hint(lam.value.span, "function values other than lambda literals are", "write the function as `fn(x) => ...` at the call");
-        };
         let fold = b == "fold";
-        if params.len() != if fold { 2 } else { 1 } {
-            return self.unsup(lam.value.span, "this lambda is");
-        }
+        let arity = if fold { 2 } else { 1 };
         if !code && !matches!(b, "any" | "all") {
             return self.unsup(e.span, format!("`.{b}()` in a contract is"));
+        }
+        let lit = match &lam.value.kind {
+            ExprKind::Lambda { params, body, .. } => {
+                if params.len() != arity {
+                    return self.unsup(lam.value.span, "this lambda is");
+                }
+                Some((params.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), (**body).clone()))
+            }
+            _ => None,
+        };
+        if lit.is_none() && !code {
+            return self.unsup_hint(lam.value.span, "function values other than lambda literals in a contract are", "write the function as `fn(x) => ...` at the call");
         }
         let init = if fold { Some(self.expr(&args[0].value)?) } else { None };
         let xs = if code {
@@ -1528,64 +1694,108 @@ impl<'p, 'a> Lw<'p, 'a> {
         };
         let len = T::app("seq.len", vec![xs.clone()]);
         let in_range = |k: &T| T::and(vec![T::le(T::int(0), k.clone()), T::lt(k.clone(), len.clone())]);
-        if code {
-            let saved = std::mem::replace(&mut self.loops, 0);
-            let acc_ty = self.ty(e);
-            let r = self.block(|s| {
-                s.push();
-                let r = (|| {
-                    let ki = s.temp(&Ty::Int, e.span)?;
-                    s.emit(S::Havoc(ki.clone()));
-                    let k = T::var(&ki);
-                    s.emit(S::Assume(in_range(&k)));
-                    let x = T::app("seq.nth", vec![xs.clone(), k]);
-                    let fx = s.facts(&elem, &x, e.span)?;
-                    s.emit(S::Assume(fx));
-                    if fold {
-                        let ai = s.temp(&acc_ty, e.span)?;
-                        s.emit(S::Havoc(ai.clone()));
-                        let fa = s.facts(&acc_ty, &T::var(&ai), e.span)?;
-                        s.emit(S::Assume(fa));
-                        s.bind(&params[0].name, T::var(ai));
-                        s.bind(&params[1].name, x);
-                    } else {
-                        s.bind(&params[0].name, x);
-                    }
-                    s.expr(body)
-                })();
-                s.pop();
-                r
-            });
-            self.loops = saved;
-            let (stmts, _) = r?;
-            if escapes(&stmts) {
-                return self.unsup(lam.value.span, "`return`, `break`, `continue` or `?` inside a lambda are");
+        // The body read as a pure function of its parameter, with the scope it sees.
+        let known: Option<Closure> = match &lit {
+            Some((ps, body)) => Some(Closure { params: ps.clone(), body: body.clone(), scope: None }),
+            None => {
+                let fv = self.expr(&lam.value)?;
+                match &fv {
+                    T::Var(ir) => self.known.get(ir).filter(|c| c.params.len() == arity).cloned(),
+                    _ => None,
+                }
             }
-            self.emit(S::Scoped(stmts));
-        }
-        let pv = |s: &mut Self, at: T| -> R<T> {
-            s.push();
-            s.bind(&params[0].name, at);
-            let r = s.pure(body);
-            s.pop();
-            r
         };
+        if code {
+            if let Some((params, body)) = &lit {
+                let saved = std::mem::replace(&mut self.loops, 0);
+                let acc_ty = self.ty(e);
+                let r = self.block(|s| {
+                    s.push();
+                    let r = (|| {
+                        let ki = s.temp(&Ty::Int, e.span)?;
+                        s.emit(S::Havoc(ki.clone()));
+                        let k = T::var(&ki);
+                        s.emit(S::Assume(in_range(&k)));
+                        let x = T::app("seq.nth", vec![xs.clone(), k]);
+                        let fx = s.facts(&elem, &x, e.span)?;
+                        s.emit(S::Assume(fx));
+                        if fold {
+                            let ai = s.temp(&acc_ty, e.span)?;
+                            s.emit(S::Havoc(ai.clone()));
+                            let fa = s.facts(&acc_ty, &T::var(&ai), e.span)?;
+                            s.emit(S::Assume(fa));
+                            s.bind(&params[0], T::var(ai));
+                            s.bind(&params[1], x);
+                        } else {
+                            s.bind(&params[0], x);
+                        }
+                        s.expr(body)
+                    })();
+                    s.pop();
+                    r
+                });
+                self.loops = saved;
+                let (stmts, _) = r?;
+                if escapes(&stmts) {
+                    return self.unsup(lam.value.span, "`return`, `break`, `continue` or `?` inside a lambda are");
+                }
+                self.emit(S::Scoped(stmts));
+            }
+        }
+        // `pv(at)`: the body applied to `at`, when it is known and readable as a pure expression.
+        let pv = |s: &mut Self, at: T, required: bool| -> R<Option<T>> {
+            let Some(c) = &known else { return Ok(None) };
+            if fold {
+                return Ok(None);
+            }
+            let saved = c.scope.as_ref().map(|sc| std::mem::replace(&mut s.scopes, sc.clone()));
+            let nd = s.diags.len();
+            s.push();
+            s.bind(&c.params[0], at);
+            let r = s.pure(&c.body);
+            s.pop();
+            if let Some(sv) = saved {
+                s.scopes = sv;
+            }
+            match r {
+                Ok(t) => Ok(Some(t)),
+                Err(()) if required => Err(()),
+                Err(()) => {
+                    s.diags.truncate(nd);
+                    Ok(None)
+                }
+            }
+        };
+        let required = lit.is_some();
         match b {
             "all" | "any" => {
                 let qv = self.bound();
                 let k = T::var(&qv);
-                let v = pv(self, T::app("seq.nth", vec![xs.clone(), k.clone()]))?;
-                Ok(if b == "all" { T::Quant(true, vec![qv], Box::new(T::imp(in_range(&k), v))) } else { T::Quant(false, vec![qv], Box::new(T::and(vec![in_range(&k), v]))) })
+                match pv(self, T::app("seq.nth", vec![xs.clone(), k.clone()]), required)? {
+                    Some(v) => Ok(if b == "all" { T::Quant(true, vec![qv], Box::new(T::imp(in_range(&k), v))) } else { T::Quant(false, vec![qv], Box::new(T::and(vec![in_range(&k), v]))) }),
+                    None => {
+                        let r = self.temp(&Ty::Bool, e.span)?;
+                        self.emit(S::Havoc(r.clone()));
+                        Ok(T::var(r))
+                    }
+                }
             }
             "map" => {
                 let qv = self.bound();
                 let k = T::var(&qv);
-                let v = pv(self, T::app("seq.nth", vec![xs.clone(), k.clone()]))?;
-                let ys = self.temp(&self.ty(e), e.span)?;
+                let v = pv(self, T::app("seq.nth", vec![xs.clone(), k.clone()]), required)?;
+                let ty = self.ty(e);
+                let ys = self.temp(&ty, e.span)?;
                 let y = T::var(&ys);
                 self.emit(S::Havoc(ys.clone()));
                 self.emit(S::Assume(T::eq(T::app("seq.len", vec![y.clone()]), len.clone())));
-                self.emit(S::Assume(T::Quant(true, vec![qv], Box::new(T::imp(in_range(&k), T::eq(T::app("seq.nth", vec![y.clone(), k.clone()]), v))))));
+                match v {
+                    Some(v) => self.emit(S::Assume(T::Quant(true, vec![qv], Box::new(T::imp(in_range(&k), T::eq(T::app("seq.nth", vec![y.clone(), k.clone()]), v)))))),
+                    None => {
+                        let f = self.facts(&ty, &y, e.span)?;
+                        self.emit(S::Assume(f));
+                    }
+                }
                 Ok(y)
             }
             "filter" => {
@@ -1597,7 +1807,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 let (qj, qk) = (self.bound(), self.bound());
                 let (j, k) = (T::var(&qj), T::var(&qk));
                 let yj = T::app("seq.nth", vec![y.clone(), j.clone()]);
-                let pj = pv(self, yj.clone())?;
+                let pj = pv(self, yj.clone(), required)?.unwrap_or(T::tru());
                 let jr = T::and(vec![T::le(T::int(0), j.clone()), T::lt(j, ylen)]);
                 let from = T::Quant(false, vec![qk], Box::new(T::and(vec![in_range(&k), T::eq(yj, T::app("seq.nth", vec![xs.clone(), k.clone()]))])));
                 self.emit(S::Assume(T::Quant(true, vec![qj], Box::new(T::imp(jr, T::and(vec![pj, from]))))));
@@ -1615,6 +1825,115 @@ impl<'p, 'a> Lw<'p, 'a> {
                 Ok(T::var(r))
             }
         }
+    }
+
+    /// A lambda that becomes a function value (stored, passed to a user function or returned).
+    /// Its body is proved free of run-time errors for every argument of its parameter types, with
+    /// the captured variables at their values here (closures capture by value). The value is an
+    /// opaque `FnVal`; the body is remembered so that calls through a `let`-bound name in this
+    /// function can read it.
+    fn lambda(&mut self, params: &[Param], body: &Expr, e: &Expr) -> R<T> {
+        let Ty::Fn(pts, _) = self.p.root(&self.ty(e)) else { return self.unsup(e.span, "this lambda is") };
+        if let Some(cur) = self.cur {
+            let mut calls = Vec::new();
+            self.p.calls_in(body, &mut calls);
+            for (k, sp) in calls {
+                if self.p.same_group(&cur.key, &k) {
+                    return self.unsup_hint(sp, format!("calling `{}` (of the enclosing function's recursion group) inside a closure is", self.p.fns[&k].decl.name), "termination through function values cannot be checked");
+                }
+            }
+        }
+        // Copy every captured name into a fresh constant: later assignments to the variable
+        // outside the closure do not change what the closure sees.
+        let pnames: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+        let mut caps: Vec<(String, Ty)> = Vec::new();
+        visit(body, &mut |x| {
+            if let ExprKind::Ident(n) = &x.kind {
+                if !pnames.contains(&n.as_str()) && !caps.iter().any(|(c, _)| c == n) {
+                    caps.push((n.clone(), self.ty(x)));
+                }
+            }
+        });
+        let mut snap = Vec::new();
+        for (n, t) in caps {
+            let Some(v) = self.lookup(&n) else { continue };
+            let c = self.temp(&t, e.span)?;
+            self.emit(S::Assign(c.clone(), v));
+            snap.push((n, T::var(c)));
+        }
+        let saved = std::mem::replace(&mut self.loops, 0);
+        let r = self.block(|s| {
+            s.push();
+            let r = (|| {
+                for (p, t) in params.iter().zip(&pts) {
+                    let a = s.temp(t, p.span)?;
+                    s.display.insert(a.clone(), p.name.clone());
+                    s.emit(S::Havoc(a.clone()));
+                    let f = s.facts(t, &T::var(&a), p.span)?;
+                    s.emit(S::Assume(f));
+                    s.bind(&p.name, T::var(a));
+                }
+                s.expr(body)
+            })();
+            s.pop();
+            r
+        });
+        self.loops = saved;
+        let (stmts, _) = r?;
+        if escapes(&stmts) {
+            return self.unsup(e.span, "`return`, `break`, `continue` or `?` inside a lambda are");
+        }
+        self.emit(S::Scoped(stmts));
+        let f = self.temp(&self.ty(e), e.span)?;
+        self.emit(S::Havoc(f.clone()));
+        self.known.insert(f.clone(), Closure { params: pnames.iter().map(|s| s.to_string()).collect(), body: body.clone(), scope: Some(vec![snap]) });
+        Ok(T::var(f))
+    }
+
+    /// `f(args)` where `f` is a function value. A closure whose body is known (a lambda bound
+    /// with `let` in this function) gives the body read as a pure expression; any other call is
+    /// opaque: a fresh result of the call's type (two calls may differ, since the function may
+    /// perform effects).
+    fn call_value(&mut self, callee: &Expr, args: &[Arg], e: &Expr) -> R<T> {
+        let fv = self.expr(callee)?;
+        let mut vals = Vec::new();
+        for a in args {
+            if a.name.is_some() || a.inout {
+                return self.unsup(a.value.span, "named or `inout` arguments to a function value are");
+            }
+            vals.push(self.expr(&a.value)?);
+        }
+        let ty = self.ty(e);
+        let r = self.temp(&ty, e.span)?;
+        let known = match &fv {
+            T::Var(ir) => self.known.get(ir).filter(|c| c.params.len() == vals.len()).cloned(),
+            _ => None,
+        };
+        let mut val = None;
+        if let Some(c) = known {
+            let saved = c.scope.as_ref().map(|sc| std::mem::replace(&mut self.scopes, sc.clone()));
+            let nd = self.diags.len();
+            self.push();
+            for (pn, v) in c.params.iter().zip(&vals) {
+                self.bind(pn, v.clone());
+            }
+            let t = self.pure(&c.body);
+            self.pop();
+            if let Some(sv) = saved {
+                self.scopes = sv;
+            }
+            match t {
+                Ok(t) => val = Some(t),
+                Err(()) => self.diags.truncate(nd),
+            }
+        }
+        match val {
+            Some(t) => self.emit(S::Assign(r.clone(), t)),
+            None => self.emit(S::Havoc(r.clone())),
+        }
+        let f = self.facts(&ty, &T::var(&r), e.span)?;
+        self.emit(S::Assume(f));
+        Ok(T::var(r))
     }
 
     /// `e?` on an Option or Result: returns early (through the function's postconditions) on

@@ -73,6 +73,9 @@ pub fn type_name(t: &Ty) -> String {
     }
 }
 
+/// The SMT sort of `Float64`: IEEE binary64.
+pub const FP: &str = "(_ FloatingPoint 11 53)";
+
 /// `|name|`, the quoted SMT symbol for a user-level name.
 pub fn q(s: &str) -> String {
     format!("|{s}|")
@@ -217,10 +220,10 @@ impl<'a> Prog<'a> {
         }
     }
 
-    /// Keys of user functions called anywhere inside `e`.
+    /// Keys of user functions called anywhere inside `e`, or used there as function values.
     pub fn calls_in(&self, e: &Expr, out: &mut Vec<(String, mizan_syntax::Span)>) {
         visit(e, &mut |x| {
-            if matches!(x.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+            if matches!(x.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Ident(_)) {
                 if let Some(k) = self.info.ann.res.get(&x.id).and_then(Self::callee_key) {
                     if self.fns.contains_key(&k) {
                         out.push((k, x.span));
@@ -318,21 +321,59 @@ impl<'a> Prog<'a> {
                 return Err(format!("type `{n}` (it has a field of an unsupported type)"))
             }
             Ty::Str => "String".into(),
-            Ty::Float => return Err("Float64 values".into()),
+            Ty::Float => FP.into(),
             Ty::Map(k, v) => format!("(Map {} {})", self.sort(k)?, self.sort(v)?),
             Ty::Tuple(_) => return Err("tuples".into()),
-            Ty::Fn(..) => return Err("function values".into()),
+            Ty::Fn(..) => "FnVal".into(),
+            Ty::Dyn(_) => "DynVal".into(),
             Ty::Param(p) => q(&format!("tp.{p}")),
             other => return Err(format!("values of type `{other}`")),
         })
     }
 
-    /// Calls to this function can be written as an SMT function application.
+    /// Calls to this function can be written as an SMT function application. A function that
+    /// takes a function value or a `dyn` value (directly or inside a record, list, ...) is not:
+    /// calling such a value may perform effects, so two calls with equal arguments need not give
+    /// equal results.
     pub fn appable(&self, f: &FnInfo) -> bool {
         f.decl.kind != FnKind::Lemma
             && f.decl.generics.is_empty()
-            && f.params.iter().all(|(_, t, io)| !io && self.sort(t).is_ok())
+            && f.params.iter().all(|(_, t, io)| !io && self.sort(t).is_ok() && !self.contains(t, &|t| matches!(t, Ty::Fn(..) | Ty::Dyn(_))))
             && self.sort(&f.ret).is_ok()
+    }
+
+    /// Whether `t` (through aliases, refinements, records, enums and type arguments) contains a
+    /// type for which `pred` holds.
+    pub fn contains(&self, t: &Ty, pred: &dyn Fn(&Ty) -> bool) -> bool {
+        fn go(p: &Prog, t: &Ty, pred: &dyn Fn(&Ty) -> bool, seen: &mut Vec<String>) -> bool {
+            let t = p.root(t);
+            if pred(&t) {
+                return true;
+            }
+            match &t {
+                Ty::List(a) | Ty::Option(a) => go(p, a, pred, seen),
+                Ty::Result(a, b) | Ty::Map(a, b) => go(p, a, pred, seen) || go(p, b, pred, seen),
+                Ty::Tuple(v) => v.iter().any(|x| go(p, x, pred, seen)),
+                Ty::Fn(ps, r) => ps.iter().any(|x| go(p, x, pred, seen)) || go(p, r, pred, seen),
+                Ty::Named(n, args) => {
+                    if args.iter().any(|x| go(p, x, pred, seen)) {
+                        return true;
+                    }
+                    if seen.contains(n) {
+                        return false;
+                    }
+                    seen.push(n.clone());
+                    let fields: Vec<&Field> = match (p.records.get(n), p.enums.get(n)) {
+                        (Some(r), _) => r.fields.iter().collect(),
+                        (_, Some(e)) => e.variants.iter().flat_map(|v| v.fields.iter()).collect(),
+                        _ => vec![],
+                    };
+                    fields.iter().any(|f| go(p, &p.field_ty(n, &f.ty, args), pred, seen))
+                }
+                _ => false,
+            }
+        }
+        go(self, t, pred, &mut Vec::new())
     }
 
     pub fn snippet(&self, sp: mizan_syntax::Span) -> String {

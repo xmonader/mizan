@@ -1,0 +1,43 @@
+// expect-proved: 10
+// expect-run: 14 10 11 6 [2, 4]
+module closures @proved
+
+type Small = Int where it >= 0 and it <= 1000
+
+// A function-typed parameter is opaque: its result has only its type.
+fn apply(f: fn(Small) -> Int, x: Small) -> Int = f(x)
+
+// A `let`-bound lambda's body is known at its calls.
+fn twice(x: Small) -> Int
+  ensures result == 2 * x + 6
+{
+  let k = 3
+  let g = fn(y: Small) => y + k
+  g(x) + g(x)
+}
+
+// A lambda passed to a user function must be safe for every argument of its parameter types.
+fn use_apply(x: Small) -> Int = apply(fn(y: Small) => y * 2, x: x)
+
+// Closures capture by value: the later assignment does not change `g`.
+fn snapshot() -> Int
+  ensures result == 11
+{
+  var j = 1
+  let g = fn(y: Small) => y + j
+  j = 2
+  g(10)
+}
+
+// Known closures can be passed to list methods.
+fn evens(xs: List[Small]) -> List[Int]
+  ensures result.len() == xs.len()
+  ensures forall i in result.indices { result[i] == 2 * xs[i] }
+{
+  let dbl = fn(y: Small) => y * 2
+  xs.map(dbl)
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${twice(4)} ${use_apply(5)} ${snapshot()} ${apply(fn(y: Small) => y + 1, x: 5)} ${evens([1, 2])}")
+}

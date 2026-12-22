@@ -1,0 +1,9 @@
+// expect-fail: M0906
+// expect-counterexample: f = <fn>
+module clopaque @proved
+
+// A call through a function-typed parameter is opaque, and two calls may differ (the function
+// may read a clock or a random number generator).
+fn same_twice(f: fn(Int) -> Bool) -> Bool
+  ensures result
+= f(1) == f(1)

@@ -1,0 +1,10 @@
+// expect-fail: M0902
+// expect-counterexample: y = 5
+module clfail @proved
+
+type Small = Int where it >= 0 and it <= 1000
+
+fn apply(f: fn(Small) -> Int, x: Small) -> Int = f(x)
+
+// The closure escapes into `apply`, so its body must be safe for every `Small`, not just 7.
+fn call7() -> Int = apply(fn(y: Small) => 100 / (y - 5), x: 7)
