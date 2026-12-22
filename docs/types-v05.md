@@ -28,7 +28,8 @@
   `union`, `intersection`, `difference`, `is_subset`), `Map.from`, `get_or`, `merge`, `update`, and
   list `insert`, `remove`, `to_set` now compile natively (C runtime `std.c`; a set is a sorted map
   whose values are `Unit`, as in the interpreter). `tests/stdlib/22`-`25` match the interpreter.
-- Native differential: 104 programs compile and match the interpreter, 0 mismatches.
+- Native differential at the time: 104 programs compiled and matched the interpreter, 0 mismatches
+  (current numbers are in docs/native.md).
 
 ## Language server
 

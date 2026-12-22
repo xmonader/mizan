@@ -153,7 +153,7 @@ with `lake build` and check it with `proof/check.sh`; `cargo test -p mizan-cli -
 
 ## Tests
 
-`tests/verify` holds 55 programs (run by `cargo test -p mizan-cli --test verify`). Added for these features:
+Every program in `tests/verify` is run by `cargo test -p mizan-cli --test verify`. Added for these features:
 
 | Program | Kind | Shows |
 | --- | --- | --- |

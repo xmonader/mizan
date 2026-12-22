@@ -100,12 +100,13 @@ mutation). On non-Unix systems the program runs on the main thread's default sta
 
 ## Differential test
 
-`crates/mizan-cli/tests/native.rs` builds every program in `tests/conformance/`, `examples/` and
-`crates/mizan-codegen-c/tests/programs/`, runs it, and requires stdout, stderr and exit status to equal
+`crates/mizan-cli/tests/native.rs` builds every program in `tests/conformance/`, `tests/stdlib/`,
+`examples/` and `crates/mizan-codegen-c/tests/programs/`, runs it, and requires stdout, stderr and exit status to equal
 `mizan run` exactly; a program the backend rejects must be rejected with an `M1000`-range diagnostic.
-It is skipped with a note when no C compiler is found. Current result:
+It is skipped with a note when no C compiler is found. It prints its counts and every rejected
+program; at v0.7:
 
-- **118 programs compiled and matched the interpreter**, including every concurrent program: conformance
+- **142 programs compiled and matched the interpreter, 0 mismatches**, including every concurrent program: conformance
   46, 47, 48, 50, 51, 53, 81-86, 88, 90, 91 (tasks, `map_result`, task panics, actors and their
   invariants and failures, deadlines, producer/consumer, `select` fan-in and timeouts, `try_send`
   backpressure, the deadlock report, draining a closed channel, sender drop, cancellation of siblings),
@@ -114,9 +115,10 @@ It is skipped with a note when no C compiler is found. Current result:
   Conformance 120 and 123 add `par_map` results and a panic in a worker.
   Before this the backend rejected those 18 programs with `M1000`-`M1003`; no program is rejected for
   concurrency any more.
-- **15 rejected as unsupported**, all `M1004` for `std` modules the C runtime lacks (`tests/stdlib`
-  22-25, 35-42, 44, 45, 53).
-- 38 programs are not run: they expect a compile error or are `mizan test` programs.
+- **12 rejected as unsupported**, all `M1004` for `std` modules the C runtime lacks:
+  `examples/http_hello.mz` (net) and `tests/stdlib` 35-42, 44, 45, 53 (clock, rng, fs fakes, env,
+  process, log).
+- 50 programs are not run: they expect a compile error or are `mizan test` programs.
 
 ## Benchmarks
 

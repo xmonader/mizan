@@ -70,10 +70,10 @@ construct the checks missed cannot silently continue.
 cannot target wasm32. `crates/mizan-codegen-c/tests/programs/floats.mz` pins float formatting,
 parsing, `%`, `pow` and rounding.
 
-Current numbers (wasmtime 51): **104 programs match the interpreter, 0 mismatches, 34 rejected**
-(19 for `M1200`-`M1204`, 15 for `M1004` like the native backend), 39 not runnable (compile-error
-or `mizan test` cases). Release modules are about 17 KB for hello world, 37 KB median, 274 KB at
-most.
+The test prints its counts and every rejected program. At v0.7 (wasmtime 51): **119 programs match
+the interpreter, 0 mismatches, 35 rejected** (26 with an `M1200`-`M1204` code, 9 only with `M1004` like
+the native backend), 50 not runnable (compile-error or `mizan test` cases). Release modules are about
+17 KB for hello world, 38 KB median, 275 KB at most.
 
 ## Not yet
 

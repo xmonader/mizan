@@ -72,13 +72,17 @@ during development; nothing is rejected with them any more.
 and `crates/mizan-codegen-c/tests/programs/` with `--backend llvm` at **both `-O0` and `-O2`**, runs each
 binary, and requires stdout, stderr and exit status to equal `mizan run` exactly; a program the backend
 rejects must be rejected with an `M1300`-range diagnostic. It is skipped with a note when clang, opt or
-llvm-link is missing. Current result:
+llvm-link is missing. It prints its counts and every rejected program; at v0.7:
 
-- **125 programs compiled and matched the interpreter at -O0 and -O2, 0 mismatches**, including
-  every concurrent program (tasks, actors, channels, `select`, deadlines, deadlock report, `par_map`).
-- **12 rejected**, all `M1304`: `examples/http_hello.mz` (net) and `tests/stdlib` 35-42, 44, 45, 53 (clock, rng, fs fakes, env, process, log). These are exactly the programs the C backend rejects
-  (`M1004`) in the same run: the LLVM backend compiles every program the C backend compiles.
-- 39 programs are not run: they expect a compile error or are `mizan test` programs.
+- **134 programs compiled and matched the interpreter at -O0 and -O2, 0 mismatches**, including
+  every concurrent program (tasks, actors, channels, `select`, deadlines, deadlock report, `par_map`)
+  and every `dyn Trait` program.
+- **20 rejected**: 12 with `M1304`, `examples/http_hello.mz` (net) and `tests/stdlib` 35-42, 44, 45, 53
+  (clock, rng, fs fakes, env, process, log), which are exactly the programs the C backend rejects with
+  `M1004`; and 8 with `M1300` that the C backend compiles: the six resource-type programs
+  (`tests/conformance` 180-183, 187, 188), `162_generic_impls.mz` (a method of a generic impl) and
+  `164_from_in_try.mz` (an error conversion through `From` in `?`).
+- 50 programs are not run: they expect a compile error or are `mizan test` programs.
 
 ## Benchmarks
 
@@ -113,6 +117,8 @@ Reading them honestly:
 
 - FFI (`foreign "C"`, `M1303`) and `--lib` (`M1306`); both work with the C backend.
 - Resource types and their drops (`M1300`); the C backend and the interpreter implement them.
+- Some generic-impl methods and `From` conversions in `?` (`M1300`; conformance 162 and 164); both work
+  with the C backend.
 - The `std` modules the runtime lacks (`M1304`, shared with the C backend).
 - Unboxed `Duration`, unboxed elements in lists, records and closure environments, unboxed `self` and
   lambda parameters; tagged values cross every runtime call.

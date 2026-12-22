@@ -12,7 +12,7 @@ Built-in methods take positional arguments; functions written in Mizan follow th
 (Unicode scalar values). Every failure that is a caller error (bad index, negative count, overflow) is a
 panic with the message shown; every failure that depends on the outside world is a `Result`.
 
-The whole suite is `tests/stdlib/*.mz` (65 programs, run by `cargo test` through the conformance harness
+The whole suite is `tests/stdlib/*.mz` (every program there is run by `cargo test` through the conformance harness
 and by the native differential test: every program that compiles natively matches the interpreter).
 
 ## Core (no import needed)
