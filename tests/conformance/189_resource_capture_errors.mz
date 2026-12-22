@@ -1,0 +1,31 @@
+// A resource goes into one task only: a second `spawn` closure naming it, or a use after the
+// spawn, is a use after move (M0480). Any other closure copies what it captures, so two plain
+// closures over one resource are each rejected (M0483).
+// expect-error: M0480
+// expect-error: M0480
+// expect-error: M0483
+// expect-error: M0483
+resource record Handle {
+  name: String
+}
+
+fn close(sink h: Handle) -> Unit {}
+
+fn main(sys: System) -> Unit {
+  let j = Handle(name: "j")
+  scope(deadline: 5.seconds) { s =>
+    let t = s.spawn(fn() { let _ = sys.out.print_line(j.name) })
+    let u = s.spawn(fn() { let _ = sys.out.print_line(j.name) })
+    t.join()
+    u.join()
+  }
+  let k = Handle(name: "k")
+  scope(deadline: 5.seconds) { s =>
+    let t = s.spawn(fn() { close(k) })
+    t.join()
+  }
+  close(k)
+  let c = Handle(name: "c")
+  let f = fn() => c.name
+  let g = fn() => c.name
+}
