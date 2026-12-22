@@ -149,6 +149,9 @@ pub struct EnumDecl {
     pub span: Span,
 }
 
+// `Refined` holds a predicate expression; an alias is declared once per type, so its size
+// does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum AliasKind {
     Plain(TypeExpr),

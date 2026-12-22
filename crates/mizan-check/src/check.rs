@@ -863,7 +863,7 @@ impl<'a> Ck<'a> {
                 let key = match self.type_key(&target) {
                     Some(k) if !OPAQUE.contains(&k.as_str()) => k,
                     _ => {
-                        self.err("M0704", im.target.span, format!("cannot implement methods for `{target}` (only named types, Int, Float64, Bool, String, List, Map, Option and Result)"));
+                        self.err("M0704", im.target.span, format!("cannot implement methods for `{target}` (only named types, Int, the sized integers, Float64, Bool, String, List, Map, Option and Result)"));
                         continue;
                     }
                 };
@@ -1154,7 +1154,7 @@ impl<'a> Ck<'a> {
                     ItemKind::Alias(a) => {
                         if let Some(TDef::Refined { generics, base, lo, hi, pred }) = self.types.get(&a.name).cloned() {
                             if (lo.is_some() || hi.is_some()) && self.root(&base) != Ty::Int {
-                                self.err("M0300", a.span, format!("`range` refines integers, but the base of `{}` is `{base}`", a.name));
+                                self.err("M0300", a.span, format!("`range` refines `Int` (and its refinements) only, but the base of `{}` is `{base}`; range refinements of the sized integer types are not supported yet", a.name));
                             }
                             if let (Some(l), Some(h)) = (lo, hi) {
                                 if l > h {
@@ -1404,7 +1404,7 @@ impl<'a> Ck<'a> {
             return false;
         }
         match t {
-            Ty::Int | Ty::Str | Ty::Bool => true,
+            Ty::Int | Ty::Sized(_) | Ty::Str | Ty::Bool => true,
             Ty::Named(n, a) if a.is_empty() => match self.types.get(n) {
                 Some(TDef::Record { generics, fields, .. }) if generics.is_empty() => {
                     fields.iter().all(|(_, f)| self.generatable(f, depth + 1))

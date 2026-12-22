@@ -2513,6 +2513,15 @@ impl<'a> Interp<'a> {
                 1 => rng.range(-1000, 1000),
                 _ => rng.range(-100, 100),
             }),
+            Ty::Sized(k) => {
+                let v = match rng.next() % 8 {
+                    0 => IntKind::min(*k),
+                    1 => IntKind::max(*k),
+                    2 => 0,
+                    _ => i128::from(rng.range(-100, 100)),
+                };
+                sized(*k, k.saturate(v))
+            }
             Ty::Bool => Value::Bool(rng.next().is_multiple_of(2)),
             Ty::Str => {
                 let chars: Vec<char> = "abcxyz AZ09".chars().collect();

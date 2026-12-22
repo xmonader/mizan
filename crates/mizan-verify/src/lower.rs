@@ -212,7 +212,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             let hint = if hint.is_empty() { String::new() } else { format!("; {hint}") };
             self.diags.push(
                 Diagnostic::new("M0910", span, format!("{what} not supported in @total/@proved code{hint}"))
-                    .with_note("verified code may use Int, Bool, Unit, String, List, Map, Option, Result, records and enums (generic ones too), refinements, while and for loops, lambdas passed to list methods, and calls to such functions (see docs/verify.md)"),
+                    .with_note("verified code may use Int, the sized integers (Int8 .. UInt64), Bool, Unit, String, List, Map, Option, Result, records and enums (generic ones too), refinements, while and for loops, lambdas passed to list methods, and calls to such functions (see docs/verify.md)"),
             );
         }
         Err(())
