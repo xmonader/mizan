@@ -55,6 +55,7 @@ It needs `clang`, `opt` and `llvm-link` (LLVM 18 is what it is tested with); `MI
 | a built-in method the runtime lacks (the same `std` modules the C backend lacks: clock, rng, fs fakes, env, process, log, net) | `M1104` (the C backend's `M1004`) |
 | `foreign "C"` functions (FFI) | `M1103` |
 | `mizan build --lib` | `M1106` (use `--backend c`) |
+| resource types (`resource record`, docs/resources.md) | `M1100` on the declaration (use `--backend c`) |
 | anything the checker left unresolved, unexpanded macros, assignment to a non-place | `M1100` |
 | unboxed `Duration`, unboxed scalars inside lists/records/closure environments | not done: boxed |
 | `inout` parameters and `self` of non-scalar type, lambda parameters | always boxed |
@@ -109,6 +110,7 @@ Reading them honestly:
 ## Not done yet
 
 - FFI (`foreign "C"`, `M1103`) and `--lib` (`M1106`); both work with the C backend.
+- Resource types and their drops (`M1100`); the C backend and the interpreter implement them.
 - The `std` modules the runtime lacks (`M1104`, shared with the C backend).
 - Unboxed `Duration`, unboxed elements in lists, records and closure environments, unboxed `self` and
   lambda parameters; tagged values cross every runtime call.

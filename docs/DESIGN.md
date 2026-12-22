@@ -348,7 +348,7 @@ Mizan’s type system is nominal, statically checked and sound, with bidirection
 - **Distinct types.** `distinct T` creates a new nominal type with the same representation and no implicit conversion, for units and identifiers.
 - **Traits.** Single-parameter type classes with associated types and laws. Coherence is enforced: an impl must live in the crate of the trait or the type (orphan rule), and overlapping impls are rejected. Dispatch is static by monomorphization; `dyn Trait` gives explicit dynamic dispatch where code size matters.
 - **Generics.** Type parameters with trait bounds and const parameters (`Array[T, N: Nat]`). No higher-kinded types, no type-level computation.
-- **Resource types.** `resource record File { ... }` marks an affine type: it cannot be copied, must be moved or dropped, and its `drop` runs deterministically at scope end. This is how files, sockets, locks and capabilities with lifetimes are modelled, the same role as Ada’s limited types.
+- **Resource types.** `resource record File { ... }` marks an affine type: it cannot be copied, must be moved or dropped, and its `drop` runs deterministically at scope end. This is how files, sockets, locks and capabilities with lifetimes are modelled, the same role as Ada’s limited types. Implemented as described in docs/resources.md.
 - **Capabilities.** Capability types (`Fs`, `Net`, `Clock`, `Rng`, `Spawn`, `Foreign`) are resource types that can be narrowed (`fs.read_only()`, `net.only(host: "api.example.com")`) but never forged.
 - **No overloading.** A name in a scope means one thing. Methods are functions whose first parameter is `self`, resolved through the type’s module or a trait in scope.
 
