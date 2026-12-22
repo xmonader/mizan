@@ -27,13 +27,19 @@ fn main(sys: System) -> Unit {
   let one: Int8 = 1
   let f: UInt8 = 255
   let one_u: UInt8 = 1
-  sys.out.print_line("-128>>1=${m.shift_right(1)} 1<<7=${one.shift_left(7)} 255>>4=${f.shift_right(4)} 1<<7=${one_u.shift_left(7)}")
+  sys.out.print_line(
+    "-128>>1=${m.shift_right(1)} 1<<7=${one.shift_left(7)} 255>>4=${f.shift_right(4)} 1<<7=${one_u.shift_left(7)}",
+  )
   let p: UInt8 = 0b11111010
   let q: UInt8 = 12
   let s: Int8 = 5
-  sys.out.print_line("and=${p.bit_and(q)} or=${p.bit_or(q)} xor=${p.bit_xor(q)} not=${p.bit_not()} not=${s.bit_not()}")
+  sys.out.print_line(
+    "and=${p.bit_and(q)} or=${p.bit_or(q)} xor=${p.bit_xor(q)} not=${p.bit_not()} not=${s.bit_not()}",
+  )
   let top: UInt64 = 1
   sys.out.print_line("${top.shift_left(63)}")
   let all: UInt32 = UInt32.MAX
-  sys.out.print_line("${Int32.wrapping_from(all)} ${UInt32.wrapping_from(Int32.wrapping_from(all))}")
+  sys.out.print_line(
+    "${Int32.wrapping_from(all)} ${UInt32.wrapping_from(Int32.wrapping_from(all))}",
+  )
 }

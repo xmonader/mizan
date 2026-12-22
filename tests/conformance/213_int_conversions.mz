@@ -24,8 +24,12 @@ fn main(sys: System) -> Unit {
   sys.out.print_line("${small} ${Int8.try_from(100)} ${Int8.try_from(n)}")
   sys.out.print_line("${UInt64.try_from(-1)}")
   sys.out.print_line("${Int.try_from(UInt64.MAX)}")
-  sys.out.print_line("${UInt8.wrapping_from(300)} ${Int8.wrapping_from(200)} ${UInt8.saturating_from(1000)} ${UInt8.saturating_from(-5)} ${Int8.saturating_from(b)} ${Int8.saturating_from(Int.MIN)}")
-  sys.out.print_line("${UInt64.wrapping_from(-1)} ${Int64.wrapping_from(UInt64.MAX)} ${Int.saturating_from(UInt64.MAX)}")
+  sys.out.print_line(
+    "${UInt8.wrapping_from(300)} ${Int8.wrapping_from(200)} ${UInt8.saturating_from(1000)} ${UInt8.saturating_from(-5)} ${Int8.saturating_from(b)} ${Int8.saturating_from(Int.MIN)}",
+  )
+  sys.out.print_line(
+    "${UInt64.wrapping_from(-1)} ${Int64.wrapping_from(UInt64.MAX)} ${Int.saturating_from(UInt64.MAX)}",
+  )
   sys.out.print_line("${UInt16.parse("65535")} ${UInt16.parse("65536")} ${UInt16.parse("x1")}")
   let t: Int16 = 42
   sys.out.print_line("${t.to_string()} ${t.abs().max(-3)} ${Int16.from(b).min(3).to_float()}")

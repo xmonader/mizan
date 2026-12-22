@@ -14,10 +14,40 @@
 // expect-output: [1, 2, 255] 258
 // expect-output: {7: "seven", 200: "two hundred"}
 // expect-output: small big max
+// expect-output: Pixel(r: 255, g: 20, b: 138) -5 600 u16:7 u16:7
+// expect-output: 1748694682 [-1, 2, 3] 4 199
+record Pixel {
+  r: UInt8
+  g: UInt8
+  b: UInt8
+}
+
+trait Describe {
+  fn describe(self) -> String
+}
+
+impl Describe for UInt16 {
+  fn describe(self) -> String = "u16:${self}"
+}
+
+fn id[T](x: T) -> T = x
+
+fn brighten(p: Pixel, by: UInt8) -> Pixel = Pixel(r: p.r +| by, g: p.g +| by, b: p.b +| by)
+
+// FNV-1a, 32 bit: wrapping multiplication at the type's width.
+fn fnv(data: List[UInt8]) -> UInt32 {
+  var h: UInt32 = 2166136261
+  for b in data {
+    h = h.bit_xor(UInt32.from(b))
+    h = h *% 16777619
+  }
+  h
+}
+
 fn describe(b: UInt8) -> String = match b {
-  0..=9 => "small",
-  255 => "max",
-  _ => "big",
+  0..=9 => "small"
+  255 => "max"
+  _ => "big"
 }
 
 fn sum(xs: List[UInt16]) -> UInt16 {
@@ -50,4 +80,18 @@ fn main(sys: System) -> Unit {
   let m: Map[UInt8, String] = Map.from([(200, "two hundred"), (7, "seven")])
   sys.out.print_line("${m}")
   sys.out.print_line("${describe(3)} ${describe(100)} ${describe(255)}")
+  let x: Int8 = id(-5)
+  let double = fn(v: Int16) -> Int16 => v * 2
+  let d: UInt16 = 7
+  let ds: List[dyn Describe] = [d]
+  sys.out.print_line(
+    "${brighten(Pixel(r: 250, g: 10, b: 128), by: 10)} ${x} ${double(300)} ${d.describe()} ${ds[0].describe()}",
+  )
+  let is: List[Int32] = [3, -1, 2]
+  var acc: UInt8 = 0
+  acc += 200
+  acc -= 1
+  sys.out.print_line(
+    "${fnv([104, 105])} ${is.sort()} ${is.fold(0, fn(s: Int32, v: Int32) -> Int32 => s + v)} ${acc}",
+  )
 }

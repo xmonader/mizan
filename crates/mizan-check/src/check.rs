@@ -2515,9 +2515,17 @@ impl<'a> Ck<'a> {
         (targs, map)
     }
 
+    /// An integer literal argument whose parameter type is still an unsolved type variable is
+    /// checked after the other arguments, so that `xs.fold(0, fn(a: Int32, b: Int32) -> Int32 => a + b)`
+    /// reads `0` as `Int32` (docs/integers.md).
+    fn defer_literal(&self, a: &Expr, p: &Ty) -> bool {
+        matches!(a.kind, ExprKind::Int(_)) && matches!(self.resolve(p), Ty::Var(_))
+    }
+
     fn check_args(&mut self, params: &[PSig], args: &'a [Arg], fname: &str, span: Span) {
         let mut filled = vec![false; params.len()];
         let mut inout_roots: Vec<String> = Vec::new();
+        let mut later: Vec<(&'a Expr, Ty)> = Vec::new();
         for (i, a) in args.iter().enumerate() {
             let pi = match &a.name {
                 Some((n, nsp)) => match params.iter().position(|p| &p.name == n) {
@@ -2573,8 +2581,15 @@ impl<'a> Ck<'a> {
                     self.ann.sink_args.insert(a.value.id);
                 }
                 let pt = p.ty.clone();
-                self.check(&a.value, Some(&pt));
+                if self.defer_literal(&a.value, &pt) {
+                    later.push((&a.value, pt));
+                } else {
+                    self.check(&a.value, Some(&pt));
+                }
             }
+        }
+        for (v, pt) in later {
+            self.check(v, Some(&pt));
         }
         for (j, f) in filled.iter().enumerate() {
             if !f {
@@ -2669,6 +2684,12 @@ impl<'a> Ck<'a> {
                 }
             }
             let ps: Vec<PSig> = sig.params.iter().map(|p| PSig { ty: p.ty.subst(&map), ..p.clone() }).collect();
+            // `let x: Int8 = id(-5)`: a sized integer type expected of the result fixes the type
+            // parameters before the arguments are checked, so literals take that type.
+            if let Some(x) = exp.filter(|x| x.any(&|t| matches!(t, Ty::Sized(_)))) {
+                let (r, x) = (sig.ret.subst(&map), self.root(x));
+                self.trial(|s| s.unify(&r, &x));
+            }
             self.check_args(&ps, args, name, e.span);
             for (g, bounds) in &sig.generics {
                 let Some((_, v)) = map.iter().find(|(n, _)| n == g).cloned() else { continue };
@@ -3452,7 +3473,15 @@ impl<'a> Ck<'a> {
         if args.len() != params.len() {
             self.err("M0202", e.span, format!("`.{name}()` takes {} argument(s), found {}", params.len(), args.len()));
         }
+        let mut later = Vec::new();
         for (a, p) in args.iter().zip(params.iter()) {
+            if self.defer_literal(&a.value, p) {
+                later.push((a, p));
+            } else {
+                self.check(&a.value, Some(p));
+            }
+        }
+        for (a, p) in later {
             self.check(&a.value, Some(p));
         }
         if mutating {

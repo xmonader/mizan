@@ -140,6 +140,7 @@ mod ints;
 fn type_key(t: &Ty) -> Option<String> {
     Some(match t {
         Ty::Int => "Int".into(),
+        Ty::Sized(k) => k.name().into(),
         Ty::Float => "Float64".into(),
         Ty::Bool => "Bool".into(),
         Ty::Str => "String".into(),
