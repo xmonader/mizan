@@ -477,7 +477,13 @@ code actions ([docs/types-v05.md](docs/types-v05.md)). Still not done: `dyn Trai
 soundness proof of the core calculus, TLS.
 
 Added in v0.7: `dyn Trait` values with object-safety checks (M0720-M0724) and dynamic dispatch in the interpreter and
-the C, wasm and LLVM backends ([docs/dyn.md](docs/dyn.md)).
+the C, wasm and LLVM backends ([docs/dyn.md](docs/dyn.md)); affine `resource record` types with `sink` parameters and
+deterministic `drop` at every scope exit, checked by an ownership pass (M0480-M0488) and supported in the interpreter,
+C and wasm (the LLVM backend refuses them with M1100, [docs/resources.md](docs/resources.md)); and a machine-checked
+type-safety proof of Mizan Core in Lean 4 with no `sorry` or custom axioms: progress, preservation, range and contract
+checks, determinism and no aliasing of mutable state ([proof/README.md](proof/README.md)). Still not done: TLS,
+networking and FFI in the LLVM and wasm backends, true machine-width sized integers, saturating operators, and resource
+types in the LLVM backend.
 
 ### Deviations from docs/DESIGN.md
 

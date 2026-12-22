@@ -129,6 +129,7 @@ enum M<'a> {
     Stmt(&'a Stmt),
     Field(&'a Field),
     Inv(&'a Expr),
+    Drop(&'a Expr),
     Variant(&'a Variant),
     Method(&'a FnDecl),
     Handler(&'a FnDecl),
@@ -333,6 +334,10 @@ impl Fmt<'_> {
                 let x = self.expr(e, col + 10, 0);
                 format!("invariant {x}")
             }
+            M::Drop(e) => {
+                let x = self.expr(e, col + 5, 0);
+                format!("drop {x}")
+            }
             M::Variant(v) => {
                 if v.fields.is_empty() {
                     v.name.clone()
@@ -449,7 +454,13 @@ impl Fmt<'_> {
     }
 
     fn param(&self, p: &Param) -> String {
-        let io = if p.inout { "inout " } else { "" };
+        let io = if p.inout {
+            "inout "
+        } else if p.sink {
+            "sink "
+        } else {
+            ""
+        };
         match &p.ty {
             Some(t) => format!("{io}{}: {}", p.name, self.ty(t)),
             None => format!("{io}{}", p.name),
@@ -560,9 +571,13 @@ impl Fmt<'_> {
                 for e in &r.invariants {
                     ms.push((e.span.start as usize, e.span.end as usize, M::Inv(e), Blank::Preserve));
                 }
+                if let Some(e) = &r.drop {
+                    ms.push((e.span.start as usize, e.span.end as usize, M::Drop(e), Blank::Preserve));
+                }
                 ms.sort_by_key(|m| m.0);
                 let g = self.generics(&r.generics);
-                self.braced(format!("{p}record {}{g}", r.name), ms, r.span.end as usize)
+                let kw = if r.resource { "resource record" } else { "record" };
+                self.braced(format!("{p}{kw} {}{g}", r.name), ms, r.span.end as usize)
             }
             ItemKind::Enum(e) => {
                 let ms = e

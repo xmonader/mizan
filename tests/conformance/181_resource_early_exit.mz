@@ -1,0 +1,68 @@
+// `return`, `?`, `break` and `continue` drop what the scopes they leave still own.
+// expect-output: drop r1
+// expect-output: returned 1
+// expect-output: drop r2
+// expect-output: drop q1
+// expect-output: drop q0
+// expect-output: tried: Err("no")
+// expect-output: drop t0
+// expect-output: drop q0
+// expect-output: tried: Ok(5)
+// expect-output: body 0
+// expect-output: drop it0
+// expect-output: drop it1
+// expect-output: drop it2
+// expect-output: drop w
+// expect-output: drop w
+// expect-output: broke with 2
+resource record Handle {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+fn open(out: Out, name: String) -> Handle = Handle(name: name, out: out)
+
+fn early(out: Out, n: Int) -> Int {
+  let r = open(out, name: "r${n}")
+  if n == 1 { return 1 }
+  0
+}
+
+fn check(s: String) -> Result[Int, String] {
+  if s == "bad" { Err("no") } else { Ok(5) }
+}
+
+fn attempt(out: Out, s: String) -> Result[Int, String] {
+  let q0 = open(out, name: "q0")
+  if s == "bad" {
+    let q1 = open(out, name: "q1")
+    let v = check(s)?
+    return Ok(v)
+  }
+  let t0 = open(out, name: "t0")
+  check(s)
+}
+
+fn main(sys: System) -> Unit {
+  let n = early(sys.out, n: 1)
+  sys.out.print_line("returned ${n}")
+  let _ = early(sys.out, n: 2)
+  sys.out.print_line("tried: ${attempt(sys.out, s: "bad")}")
+  sys.out.print_line("tried: ${attempt(sys.out, s: "good")}")
+  for i in 0..<5 {
+    let it = open(sys.out, name: "it${i}")
+    if i == 1 { continue }
+    if i == 2 { break }
+    sys.out.print_line("body ${i}")
+  }
+  var k = 0
+  let got = loop {
+    let w = open(sys.out, name: "w")
+    k += 1
+    if k == 2 { break k }
+  }
+  sys.out.print_line("broke with ${got}")
+}

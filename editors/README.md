@@ -94,7 +94,7 @@ Emacs 29 and later ship eglot. In `init.el`:
   `((,(regexp-opt '("module" "import" "pub" "fn" "let" "var" "if" "else" "match" "while" "for" "in"
                     "loop" "break" "continue" "return" "record" "enum" "type" "trait" "impl" "law"
                     "requires" "ensures" "invariant" "decreases" "test" "actor" "on" "scope" "with"
-                    "and" "or" "not" "inout" "assert" "forall" "exists" "distinct" "range" "where"
+                    "and" "or" "not" "inout" "sink" "resource" "drop" "assert" "forall" "exists" "distinct" "range" "where"
                     "select" "ghost" "lemma" "channel" "after" "closed")
                   'symbols)
      . font-lock-keyword-face)

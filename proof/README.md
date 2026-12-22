@@ -27,6 +27,10 @@ runs `AxiomCheck.lean`, which prints the axioms of the main theorems and must sh
 standard ones. `cargo test -p mizan-cli --test lean_proof` runs `check.sh` when `lake` is on PATH
 and skips (passes with a note) otherwise. `SKIP_IF_NO_LEAN=1 ./check.sh` does the same from a shell.
 
+The Lean release ships its own `clang`. When running the whole `cargo test`, put Lean's `bin` at the
+*end* of `PATH` (`export PATH=$PATH:/path/to/lean-4.26.0-linux/bin`) so the C and LLVM backends
+keep using the system compiler and its headers.
+
 ## The calculus
 
 | Mizan | Core (`MizanCore/Syntax.lean`) |

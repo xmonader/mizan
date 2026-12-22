@@ -511,6 +511,12 @@ impl Parser {
                 ItemKind::Fn(f)
             }
             Tok::Record => ItemKind::Record(self.record()?),
+            Tok::Ident(k) if k == "resource" && *self.peek_at(1) == Tok::Record => {
+                self.bump();
+                let mut r = self.record()?;
+                r.resource = true;
+                ItemKind::Record(r)
+            }
             Tok::Enum => ItemKind::Enum(self.enum_decl()?),
             Tok::Type => ItemKind::Alias(self.alias()?),
             Tok::Trait => ItemKind::Trait(self.trait_decl()?),
@@ -570,9 +576,13 @@ impl Parser {
         let mut ps = Vec::new();
         while !self.at(&Tok::RParen) {
             let inout = self.eat(&Tok::Inout);
+            let sink = !inout && matches!(self.peek(), Tok::Ident(k) if k == "sink") && matches!(self.peek_at(1), Tok::Ident(_));
+            if sink {
+                self.bump();
+            }
             let (name, span) = self.ident()?;
             let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
-            ps.push(Param { name, ty, inout, span });
+            ps.push(Param { name, ty, inout, sink, span });
             self.skip_nl();
             if !self.eat(&Tok::Comma) {
                 break;
@@ -674,6 +684,7 @@ impl Parser {
         self.expect(&Tok::LBrace)?;
         let mut fields = Vec::new();
         let mut invariants = Vec::new();
+        let mut drop = None;
         loop {
             self.skip_nl();
             if self.eat(&Tok::RBrace) {
@@ -681,6 +692,15 @@ impl Parser {
             }
             if self.eat(&Tok::Invariant) {
                 invariants.push(self.expr()?);
+                continue;
+            }
+            if matches!(self.peek(), Tok::Ident(k) if k == "drop") && *self.peek_at(1) == Tok::LBrace {
+                self.bump();
+                let b = self.block()?;
+                if drop.is_some() {
+                    self.diags.push(Diagnostic::new("M0488", b.span, "a record has at most one `drop` block"));
+                }
+                drop = Some(b);
                 continue;
             }
             let (fname, span) = self.ident()?;
@@ -693,7 +713,7 @@ impl Parser {
                 return self.error(format!("expected end of field, found {found}"));
             }
         }
-        Ok(RecordDecl { name, generics, fields, invariants, span: start.to(self.prev_span()) })
+        Ok(RecordDecl { name, generics, fields, invariants, resource: false, drop, span: start.to(self.prev_span()) })
     }
 
     fn enum_decl(&mut self) -> P<EnumDecl> {

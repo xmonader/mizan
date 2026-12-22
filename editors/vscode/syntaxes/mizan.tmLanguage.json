@@ -72,7 +72,7 @@
       "patterns": [
         { "match": "\\b(if|else|match|while|for|in|loop|break|continue|return|scope|select|after|closed)\\b", "name": "keyword.control.mizan" },
         { "match": "\\b(requires|ensures|invariant|decreases|assert|forall|exists|ghost)\\b", "name": "keyword.other.contract.mizan" },
-        { "match": "\\b(module|import|pub|fn|let|var|record|enum|type|trait|impl|law|lemma|test|actor|on|with|inout|distinct|range|where|channel)\\b", "name": "keyword.other.mizan" },
+        { "match": "\\b(module|import|pub|fn|let|var|record|enum|type|trait|impl|law|lemma|test|actor|on|with|inout|sink|resource|drop|distinct|range|where|channel)\\b", "name": "keyword.other.mizan" },
         { "match": "\\b(and|or|not)\\b", "name": "keyword.operator.logical.mizan" }
       ]
     },

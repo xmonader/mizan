@@ -280,8 +280,20 @@ enum Slot {
 /// A function instance waiting to be compiled: declaration, type arguments, C name.
 type Job<'a> = (&'a FnDecl, Vec<(String, Ty)>, String);
 
+/// What a scope of owned resources is, for the jumps that leave it.
+#[derive(Clone, Copy, PartialEq)]
+enum RK {
+    Block,
+    /// A loop: `break` and `continue` drop the scopes inside it.
+    Loop,
+    /// A function, closure or `scope` body: `return` and `?` drop the scopes inside it.
+    Boundary,
+}
+
 #[derive(Default)]
 struct Fx {
+    /// Scopes of variables that own resources (docs/resources.md), innermost last.
+    rs: Vec<(RK, Vec<String>)>,
     body: String,
     decls: String,
     env: Vec<(String, String)>,
@@ -332,6 +344,8 @@ struct Gen<'a> {
     traits: HashMap<&'a str, &'a TraitDecl>,
     vtables: HashMap<String, String>,
     thunks: HashMap<String, String>,
+    /// Resource records with a `drop` block and the C function compiled from it.
+    droppers: Vec<(&'a RecordDecl, String)>,
 }
 
 mod dynobj;
@@ -468,6 +482,7 @@ impl<'a> Gen<'a> {
             traits: HashMap::new(),
             vtables: HashMap::new(),
             thunks: HashMap::new(),
+            droppers: Vec::new(),
         };
         g.fid("value");
         g.fid("error");
@@ -521,7 +536,15 @@ impl<'a> Gen<'a> {
             let var = format!("D_{}_{}", g.next(), ident(&r.name));
             let inv = if r.invariants.is_empty() { None } else { Some(g.invariant_fn(r)) };
             let fields: Vec<String> = r.fields.iter().map(|f| f.name.clone()).collect();
-            g.emit_desc(&var, &r.name, None, 0, &fields, inv.as_deref());
+            let drop = if r.resource && r.drop.is_some() {
+                let c = format!("mzdrop_{}_{}", g.next(), ident(&r.name));
+                let _ = writeln!(g.protos, "static void {c}(V self, const char *site);");
+                g.droppers.push((r, c.clone()));
+                Some(c)
+            } else {
+                None
+            };
+            g.emit_desc(&var, &r.name, None, 0, &fields, inv.as_deref(), drop.as_deref());
             g.descs.insert(format!("R:{}", r.name), var);
         }
         for e in enums {
@@ -529,7 +552,7 @@ impl<'a> Gen<'a> {
                 let var = format!("D_{}_{}_{}", g.next(), ident(&e.name), ident(&v.name));
                 let vid = g.vid(&v.name);
                 let fields: Vec<String> = v.fields.iter().map(|f| f.name.clone()).collect();
-                g.emit_desc(&var, &v.name, Some(&e.name), vid, &fields, None);
+                g.emit_desc(&var, &v.name, Some(&e.name), vid, &fields, None, None);
                 g.descs.insert(format!("V:{}.{}", e.name, v.name), var);
             }
         }
@@ -564,7 +587,8 @@ impl<'a> Gen<'a> {
         *self.vids.entry(name.to_string()).or_insert(n)
     }
 
-    fn emit_desc(&mut self, var: &str, name: &str, ename: Option<&str>, vid: usize, fields: &[String], inv: Option<&str>) {
+    #[allow(clippy::too_many_arguments)]
+    fn emit_desc(&mut self, var: &str, name: &str, ename: Option<&str>, vid: usize, fields: &[String], inv: Option<&str>, drop: Option<&str>) {
         let ids: Vec<String> = fields.iter().map(|f| self.fid(f).to_string()).collect();
         let (f, n) = if fields.is_empty() {
             ("NULL".to_string(), "NULL".to_string())
@@ -576,11 +600,12 @@ impl<'a> Gen<'a> {
         };
         let _ = writeln!(
             self.descs_c,
-            "static const MzDesc {var} = {{{}, {}, {vid}, {}, {f}, {n}, {}}};",
+            "static const MzDesc {var} = {{{}, {}, {vid}, {}, {f}, {n}, {}, {}}};",
             cstr(name),
             ename.map(cstr).unwrap_or_else(|| "NULL".into()),
             fields.len(),
-            inv.unwrap_or("NULL")
+            inv.unwrap_or("NULL"),
+            drop.unwrap_or("NULL")
         );
     }
 
@@ -777,8 +802,87 @@ impl<'a> Gen<'a> {
         s
     }
 
+    // ===== resources =====
+    fn own_res(&self) -> &'a mizan_check::Ownership {
+        &self.info.ann.own
+    }
+
+    /// Register `c` as the owner of a resource in the innermost scope.
+    fn add_owner(&mut self, c: &str) {
+        if let Some((_, os)) = self.fx.rs.last_mut() {
+            os.push(c.to_string());
+        }
+    }
+
+    fn rs_push(&mut self, k: RK) {
+        self.fx.rs.push((k, Vec::new()));
+    }
+
+    fn drop_code(os: &[String]) -> String {
+        let mut s = String::new();
+        for o in os.iter().rev() {
+            let _ = write!(s, "mz_rdrop({o}, site); mz_drop({o}); {o} = MZ_UNIT; ");
+        }
+        s
+    }
+
+    /// End the innermost scope, dropping what it still owns.
+    fn rs_pop(&mut self) {
+        if let Some((_, os)) = self.fx.rs.pop() {
+            if !os.is_empty() {
+                let c = Self::drop_code(&os);
+                self.emit(&c);
+            }
+        }
+    }
+
+    /// The drops for a jump out to the innermost scope of kind `to` (included for a boundary,
+    /// excluded for a loop).
+    fn exit_drops(&self, to: RK) -> String {
+        let mut s = String::new();
+        for (k, os) in self.fx.rs.iter().rev() {
+            if *k == to && to == RK::Loop {
+                break;
+            }
+            s += &Self::drop_code(os);
+            if *k == to {
+                break;
+            }
+        }
+        s
+    }
+
+    /// The C function for a resource record's `drop` block: `self` and the fields are borrowed.
+    fn compile_dropper(&mut self, r: &'a RecordDecl, cname: &str) {
+        let Some(body) = &r.drop else { return };
+        let saved = std::mem::take(&mut self.fx);
+        self.fx.env.push(("self".into(), "self".into()));
+        for (i, f) in r.fields.iter().enumerate() {
+            self.fx.env.push((f.name.clone(), format!("AGG(self)->f[{i}]")));
+        }
+        self.rs_push(RK::Boundary);
+        self.emit("    mz_enter(site);");
+        let v = self.expr(body);
+        self.rel(&v);
+        self.fx.rs.pop();
+        self.emit("mz_done: ;\nmz_depth--;");
+        let drops = self.drops();
+        let _ = write!(self.bodies, "static void {cname}(V self, const char *site) {{\n    V ret = MZ_UNIT; (void)ret;\n{}{}{drops}}}\n", self.fx.decls, self.fx.body);
+        self.fx = saved;
+    }
+
+    fn compile_droppers(&mut self) {
+        for (r, c) in std::mem::take(&mut self.droppers) {
+            self.compile_dropper(r, &c);
+        }
+        while let Some((d, tyenv, cname)) = self.queue.pop() {
+            self.compile_fn(d, tyenv, &cname);
+        }
+    }
+
     // ===== whole program =====
     fn run(&mut self, main: &'a FnDecl) {
+        self.compile_droppers();
         let c = self.inst(main, Vec::new());
         let site = self.site(main.name_span);
         let arg = if main.params.is_empty() { String::new() } else { "mz_cap(CAP_SYSTEM), ".into() };
@@ -854,12 +958,16 @@ impl<'a> Gen<'a> {
 
     fn compile_fn(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, cname: &str) {
         let saved = std::mem::replace(&mut self.fx, Fx { tyenv, ..Fx::default() });
+        self.rs_push(RK::Boundary);
         for (i, p) in d.params.iter().enumerate() {
             if p.inout {
                 self.fx.env.push((p.name.clone(), format!("(*a{i})")));
             } else {
                 self.fx.env.push((p.name.clone(), format!("a{i}")));
                 self.fx.owned.push(format!("a{i}"));
+                if p.sink && self.own_res().owner_params.contains(&p.span) {
+                    self.add_owner(&format!("a{i}"));
+                }
             }
         }
         self.emit("    mz_enter(site);");
@@ -884,7 +992,9 @@ impl<'a> Gen<'a> {
             let v = self.expr(body);
             self.take(&v)
         };
-        self.emit(&format!("ret = {t};\nmz_done: ;"));
+        self.emit(&format!("ret = {t};"));
+        self.rs_pop();
+        self.emit("mz_done: ;");
         if !d.ensures.is_empty() {
             self.fx.env.push(("result".into(), "ret".into()));
             for en in &d.ensures {
@@ -955,6 +1065,7 @@ impl<'a> Gen<'a> {
 
     /// Emit `mz_init`, a no-op program and a C-ABI wrapper for each `@export("C")` function.
     fn run_lib(&mut self, exports: &[&'a FnDecl]) -> String {
+        self.compile_droppers();
         let mut header = String::from("/* Generated by `mizan build --lib`. */\n#pragma once\n#include <stdbool.h>\n#include <stdint.h>\n\n");
         let mut wrappers = String::new();
         for d in exports {
@@ -1394,8 +1505,10 @@ impl<'a> Gen<'a> {
                     self.emit(&format!("}}\n{dp} = mv; {dh} = 1; }}"));
                     self.rel(&m);
                 }
+                self.rs_push(RK::Loop);
                 let v = self.expr(body);
                 self.rel(&v);
+                self.fx.rs.pop();
                 self.emit("}");
                 self.fx.loops.pop();
                 imm("MZ_UNIT")
@@ -1412,8 +1525,10 @@ impl<'a> Gen<'a> {
                 let t = self.tmp();
                 self.fx.loops.push(Some(t.clone()));
                 self.emit("for (;;) {");
+                self.rs_push(RK::Loop);
                 let v = self.expr(body);
                 self.rel(&v);
+                self.fx.rs.pop();
                 self.emit("}");
                 self.fx.loops.pop();
                 self.result(e, t)
@@ -1433,12 +1548,14 @@ impl<'a> Gen<'a> {
                     (None, Some(t)) => self.emit(&format!("{t} = MZ_UNIT;")),
                     (None, None) => {}
                 }
-                self.emit("break;");
+                let d = self.exit_drops(RK::Loop);
+                self.emit(&format!("{d}break;"));
                 imm("MZ_UNIT")
             }
             ExprKind::MacroCall(_) | ExprKind::Quote(_) => self.unsup("M1009", e.span, "an unexpanded macro use"),
             ExprKind::Continue => {
-                self.emit("continue;");
+                let d = self.exit_drops(RK::Loop);
+                self.emit(&format!("{d}continue;"));
                 imm("MZ_UNIT")
             }
             ExprKind::Return(v) => {
@@ -1477,9 +1594,10 @@ impl<'a> Gen<'a> {
 
     // ===== concurrency =====
     fn ret_to(&self, v: &str) -> String {
+        let drops = self.exit_drops(RK::Boundary);
         match &self.fx.ret {
-            Some((var, lbl)) => format!("{var} = {v}; goto {lbl};"),
-            None => format!("ret = {v}; goto mz_done;"),
+            Some((var, lbl)) => format!("{var} = {v}; {drops}goto {lbl};"),
+            None => format!("ret = {v}; {drops}goto mz_done;"),
         }
     }
 
@@ -1508,8 +1626,10 @@ impl<'a> Gen<'a> {
         self.emit(&format!("mz_drop({l}); sc{k}->h.rc++; {l} = mz_obj(T_SCOPE, sc{k});"));
         self.emit(&format!("mz_catch_push(&cc{k});\nif (setjmp(cc{k}.jb) == 0) {{"));
         let saved = self.fx.ret.replace((t.clone(), lbl.clone()));
+        self.rs_push(RK::Boundary);
         let v = self.expr(body);
         let tv = self.take(&v);
+        self.fx.rs.pop();
         self.fx.ret = saved;
         self.emit(&format!("{t} = {tv};\n{lbl}: ;\nmz_catch_pop(&cc{k});\n}} else {{\nmz_scope_end(sc{k}, MZ_UNIT, mz_caught, {site});\n}}"));
         self.emit(&format!("mz_drop({l}); {l} = MZ_UNIT;\n{t} = mz_scope_end(sc{k}, {t}, NULL, {site});\n}}"));
@@ -1560,12 +1680,14 @@ impl<'a> Gen<'a> {
         for (i, a) in arms.iter().enumerate() {
             self.emit(&format!("if (idx{k} == {i}) {{"));
             let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+            self.rs_push(RK::Block);
             if let SelectKind::Recv { pat, .. } = &a.kind {
                 self.bind_pat(pat, &format!("selv{k}"));
             }
             let v = self.expr(&a.body);
             let tv = self.take(&v);
             self.emit(&format!("{t} = {tv};"));
+            self.rs_pop();
             self.cleanup(mark, smark);
             self.emit(&format!("goto {end};\n}}"));
         }
@@ -1730,7 +1852,11 @@ impl<'a> Gen<'a> {
         };
         self.fx.loops.push(None);
         let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+        self.rs_push(RK::Loop);
+        self.rs_push(RK::Block);
         each(self, &x);
+        self.rs_pop();
+        self.fx.rs.pop();
         self.cleanup(mark, smark);
         self.fx.loops.pop();
         self.emit("}");
@@ -1755,6 +1881,11 @@ impl<'a> Gen<'a> {
             }
         }
         if let Some(c) = self.lookup(n) {
+            if self.own_res().moves.contains(&e.id) {
+                let t = self.tmp();
+                self.emit(&format!("{t} = {c}; {c} = MZ_UNIT;"));
+                return CV { c: t, k: K::Own };
+            }
             return CV { c, k };
         }
         match self.res(e.id) {
@@ -1782,11 +1913,16 @@ impl<'a> Gen<'a> {
         let captured: Vec<(String, String)> = names.into_iter().filter_map(|n| self.lookup(&n).map(|c| (n, c))).collect();
         let name = format!("lam{}", self.next());
         let tyenv = self.fx.tyenv.clone();
+        let caps: Vec<String> = self.own_res().move_caps.get(&body.id).cloned().unwrap_or_default();
         let saved = std::mem::replace(&mut self.fx, Fx { tyenv, ..Fx::default() });
+        self.rs_push(RK::Boundary);
         self.emit("    mz_enter(site);");
         for (i, (n, _)) in captured.iter().enumerate() {
             let l = self.new_local(n);
             self.emit(&format!("{l} = mz_dup(self->env[{i}]);"));
+            if caps.contains(n) {
+                self.add_owner(&l);
+            }
         }
         for (i, p) in params.iter().enumerate() {
             let l = self.new_local(&p.name);
@@ -1794,7 +1930,9 @@ impl<'a> Gen<'a> {
         }
         let v = self.expr(body);
         let t = self.take(&v);
-        self.emit(&format!("ret = {t};\nmz_done: ;\nmz_depth--;"));
+        self.emit(&format!("ret = {t};"));
+        self.rs_pop();
+        self.emit("mz_done: ;\nmz_depth--;");
         let drops = self.drops();
         let _ = writeln!(self.protos, "static V {name}(MzFn *self, V *a, const char *site);");
         let _ = write!(
@@ -1810,17 +1948,26 @@ impl<'a> Gen<'a> {
             let env: Vec<String> = captured.iter().map(|(_, c)| format!("mz_dup({c})")).collect();
             self.emit(&format!("{{ V env[] = {{{}}}; {t} = mz_closure({name}, {}, env); }}", env.join(", "), captured.len()));
         }
+        for (n, c) in &captured {
+            if caps.contains(n) {
+                self.emit(&format!("mz_drop({c}); {c} = MZ_UNIT;"));
+            }
+        }
         CV { c: t, k: K::Own }
     }
 
     fn block(&mut self, stmts: &'a [Stmt]) -> CV {
         let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+        self.rs_push(RK::Block);
         let mut last = imm("MZ_UNIT");
         for (i, s) in stmts.iter().enumerate() {
             match &s.kind {
                 StmtKind::Expr(x) => {
                     let v = self.expr(x);
-                    if i + 1 == stmts.len() {
+                    if self.own_res().drop_now.contains(&x.id) {
+                        self.emit(&format!("mz_rdrop({}, site);", v.c));
+                        self.rel(&v);
+                    } else if i + 1 == stmts.len() {
                         last = self.pin(v);
                     } else {
                         self.rel(&v);
@@ -1829,10 +1976,16 @@ impl<'a> Gen<'a> {
                 StmtKind::Let { pat, value, .. } => match value {
                     Some(x) => {
                         let v = self.expr(x);
-                        if let PatKind::Bind(n) = &pat.kind {
+                        if self.own_res().drop_now.contains(&x.id) {
+                            self.emit(&format!("mz_rdrop({}, site);", v.c));
+                            self.rel(&v);
+                        } else if let PatKind::Bind(n) = &pat.kind {
                             let tv = self.take(&v);
                             let l = self.new_local(n);
                             self.emit(&format!("mz_drop({l}); {l} = {tv};"));
+                            if self.own_res().owners.contains(&pat.id) {
+                                self.add_owner(&l);
+                            }
                         } else {
                             self.bind_pat(pat, &v.c);
                             self.rel(&v);
@@ -1842,6 +1995,9 @@ impl<'a> Gen<'a> {
                         if let PatKind::Bind(n) = &pat.kind {
                             let l = self.new_local(n);
                             self.emit(&format!("mz_drop({l}); {l} = MZ_UNIT;"));
+                            if self.own_res().owners.contains(&pat.id) {
+                                self.add_owner(&l);
+                            }
                         }
                     }
                 },
@@ -1856,6 +2012,7 @@ impl<'a> Gen<'a> {
                 }
             }
         }
+        self.rs_pop();
         self.cleanup(mark, smark);
         last
     }
@@ -1865,6 +2022,9 @@ impl<'a> Gen<'a> {
             PatKind::Bind(n) => {
                 let l = self.new_local(n);
                 self.emit(&format!("mz_drop({l}); {l} = mz_dup({src});"));
+                if self.own_res().owners.contains(&p.id) {
+                    self.add_owner(&l);
+                }
             }
             PatKind::Tuple(ps) => {
                 for (i, sp) in ps.iter().enumerate() {
@@ -1929,6 +2089,7 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("if (!{cond}) goto {next};"));
             }
             let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+            self.rs_push(RK::Block);
             self.bind_pat(&arm.pat, &s.c);
             if let Some(g) = &arm.guard {
                 let gv = self.expr(g);
@@ -1937,6 +2098,7 @@ impl<'a> Gen<'a> {
             let v = self.expr(&arm.body);
             let tv = self.take(&v);
             self.emit(&format!("{t} = {tv};"));
+            self.rs_pop();
             self.cleanup(mark, smark);
             self.emit(&format!("goto {end};\n{next}: ;"));
         }
@@ -2045,6 +2207,9 @@ impl<'a> Gen<'a> {
         };
         let n = pl.segs.len();
         if n == 0 {
+            if self.own_res().drop_old.contains(&target.id) {
+                self.emit(&format!("mz_rdrop({}, site);", pl.root));
+            }
             self.emit(&format!("mz_drop({0}); {0} = {nv};", pl.root));
             return;
         }

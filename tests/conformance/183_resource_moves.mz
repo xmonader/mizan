@@ -1,0 +1,79 @@
+// Moving a resource hands its drop to the new owner: a `sink` parameter, `sink self`, a new
+// binding, a constructor or a return. Plain parameters and `self` only borrow.
+// expect-output: peek a (1)
+// expect-output: closing a
+// expect-output: drop a
+// expect-output: drop b
+// expect-output: renamed b2
+// expect-output: kept c
+// expect-output: maybe: no move
+// expect-output: drop m1
+// expect-output: maybe: moved
+// expect-output: closing m2
+// expect-output: drop m2
+// expect-output: fresh after move
+// expect-output: drop wrapped
+// expect-output: main ends
+// expect-output: drop again
+// expect-output: drop c
+// expect-output: drop b2
+resource record Handle {
+  name: String
+  uses: Int
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+impl Handle {
+  fn label(self) -> String = "${self.name} (${self.uses})"
+
+  fn close(sink self) -> Unit {
+    let _ = self.out.print_line("closing ${self.name}")
+  }
+
+  fn renamed(sink self, to: String) -> Handle = Handle(name: to, uses: self.uses, out: self.out)
+}
+
+fn open(out: Out, name: String) -> Handle = Handle(name: name, uses: 1, out: out)
+
+fn peek(h: Handle) -> String = h.label()
+
+fn consume(sink h: Handle) -> Unit {
+  h.close()
+}
+
+fn pass_through(sink h: Handle) -> Handle = h
+
+record Box {
+  inner: Handle
+}
+
+fn main(sys: System) -> Unit {
+  let a = open(sys.out, name: "a")
+  sys.out.print_line("peek ${peek(a)}")
+  consume(a)
+  let b = open(sys.out, name: "b")
+  let b2 = b.renamed(to: "b2")
+  sys.out.print_line("renamed ${b2.name}")
+  let c = pass_through(open(sys.out, name: "c"))
+  sys.out.print_line("kept ${c.name}")
+  for i in 1..=2 {
+    let m = open(sys.out, name: "m${i}")
+    if i == 2 {
+      sys.out.print_line("maybe: moved")
+      m.close()
+    } else {
+      let _ = sys.out.print_line("maybe: no move")
+    }
+  }
+  var h = open(sys.out, name: "wrapped")
+  let bx = Box(inner: h)
+  h = open(sys.out, name: "again")
+  sys.out.print_line("fresh after move")
+  {
+    let gone = bx
+  }
+  sys.out.print_line("main ends")
+}

@@ -1,0 +1,40 @@
+// A resource has one owner: using a name after its value moved is an error, on every path.
+// expect-error: M0480
+// expect-error: M0480
+// expect-error: M0480
+// expect-error: M0480
+// expect-error: M0480
+// expect-error: M0480
+// expect-error: M0480
+resource record Handle {
+  name: String
+}
+
+fn close(sink h: Handle) -> Unit {}
+
+fn both(a: Handle, sink b: Handle) -> Unit {}
+
+fn main(sys: System) -> Unit {
+  let a = Handle(name: "a")
+  close(a)
+  sys.out.print_line(a.name)
+  let b = Handle(name: "b")
+  close(b)
+  close(b)
+  let c = Handle(name: "c")
+  let xs = [c]
+  close(c)
+  let d = Handle(name: "d")
+  if xs.len() > 3 { close(d) }
+  close(d)
+  let e = Handle(name: "e")
+  for i in 0..<2 {
+    close(e)
+  }
+  let (tx, rx) = channel[Handle](capacity: 1)
+  let f = Handle(name: "f")
+  tx.send(f)
+  let n = f.name
+  let g = Handle(name: "g")
+  both(g, b: g)
+}

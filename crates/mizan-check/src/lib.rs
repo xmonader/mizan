@@ -2,6 +2,7 @@
 //! refinement literal checks, purity of contracts, and actor rules. It runs before any code
 //! executes and attaches resolution information (`Annotations`) for the interpreter.
 mod check;
+mod affine;
 pub mod desugar;
 pub mod api;
 pub mod ffi;
@@ -96,6 +97,31 @@ pub struct Annotations {
     /// Expressions coerced to `dyn Trait` (docs/dyn.md): the trait and the expression's own
     /// (concrete) type. The backends box the value with that type's implementation of the trait.
     pub dyn_coerce: HashMap<NodeId, (String, Ty)>,
+    /// Arguments passed to a `sink` parameter, and method calls whose `self` is `sink`
+    /// (keyed by the call node).
+    pub sink_args: HashSet<NodeId>,
+    /// Affine resources (docs/resources.md), filled by the ownership pass.
+    pub own: Ownership,
+}
+
+/// Where resource values move and drop. Empty for programs without resource types.
+#[derive(Default, Debug, Clone)]
+pub struct Ownership {
+    /// `Ident` nodes that move the local out (the backends clear its slot).
+    pub moves: HashSet<NodeId>,
+    /// Binding patterns (`PatKind::Bind`) that own a resource: dropped when their scope ends.
+    pub owners: HashSet<NodeId>,
+    /// `sink` parameters of resource type (by the parameter's span): dropped when the call ends.
+    pub owner_params: HashSet<mizan_syntax::Span>,
+    /// Expressions whose resource value is discarded and dropped right away (`f()` as a
+    /// statement, `let _ = f()`).
+    pub drop_now: HashSet<NodeId>,
+    /// Assignment targets (whole locals) whose old resource value is dropped before the store.
+    pub drop_old: HashSet<NodeId>,
+    /// Bodies of lambdas given to `spawn` that move resources in: the captured names.
+    pub move_caps: HashMap<NodeId, Vec<String>>,
+    /// Resource record names with a `drop` block.
+    pub droppers: HashSet<String>,
 }
 
 /// One trait law to property-test against one impl.

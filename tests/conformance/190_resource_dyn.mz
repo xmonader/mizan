@@ -1,0 +1,21 @@
+// A resource cannot become a `dyn` value: dyn values are shared, so it could drop twice (M0486).
+// expect-error: M0486
+trait Show {
+  fn show(self) -> String
+}
+
+resource record H {
+  n: Int
+  drop {
+    let _ = 1
+  }
+}
+
+impl Show for H {
+  fn show(self) -> String = "h"
+}
+
+fn main(sys: System) -> Unit {
+  let x: dyn Show = H(n: 1)
+  sys.out.print_line(x.show())
+}

@@ -31,6 +31,19 @@ pub struct Program {
 
 /// Compile checked, ghost-erased modules to LLVM IR plus its runtime translation unit.
 pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<Program, Vec<Diagnostic>> {
+    // Resource types need scope-exit drops on every exit path; this backend does not emit them
+    // yet (docs/llvm.md), so it refuses them instead of leaking or double-dropping.
+    let res: Vec<Diagnostic> = mods
+        .iter()
+        .flat_map(|m| m.items.iter())
+        .filter_map(|it| match &it.kind {
+            ItemKind::Record(r) if r.resource => Some(Diagnostic::new("M1100", it.span, format!("the LLVM backend does not support resource types yet (`resource record {}`); use the C backend (`--backend c`)", r.name))),
+            _ => None,
+        })
+        .collect();
+    if !res.is_empty() {
+        return Err(res);
+    }
     let mut g = Gen::new(mods, info, sm);
     let Some(main) = g.fns.get("main").copied() else {
         return Err(vec![Diagnostic::new("M0801", Span::default(), "the program has no `main` function")]);
