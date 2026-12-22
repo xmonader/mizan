@@ -1744,6 +1744,7 @@ impl<'a> Gen<'a> {
                 self.unit()
             }
             ExprKind::MacroCall(_) | ExprKind::Quote(_) => self.unsup("M1100", e.span, "an unexpanded macro use"),
+            ExprKind::TypeArgs { .. } => self.unsup("M1100", e.span, "explicit type arguments"),
             ExprKind::Continue => {
                 let Some(lp) = self.fx.loops.last().cloned() else { return self.unsup("M1100", e.span, "`continue` here") };
                 self.br(&lp.cont);

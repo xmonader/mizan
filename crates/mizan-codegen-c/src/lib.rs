@@ -47,7 +47,19 @@ pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_ins
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.
 pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<String, Vec<Diagnostic>> {
+    compile_for(mods, info, sm, false)
+}
+
+/// Compile for `wasm32-wasi`: like [`compile`], but constructs the WebAssembly build cannot run
+/// (anything that catches a panic, threads, FFI, the file system) are rejected with
+/// `M1200`-`M1204` diagnostics. Build the result with [`build_wasm`].
+pub fn compile_wasm(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<String, Vec<Diagnostic>> {
+    compile_for(mods, info, sm, true)
+}
+
+fn compile_for(mods: &[Module], info: &CheckOutput, sm: &SourceMap, wasm: bool) -> Result<String, Vec<Diagnostic>> {
     let mut g = Gen::new(mods, info, sm);
+    g.wasm = wasm;
     let Some(main) = g.fns.get("main").copied() else {
         return Err(vec![Diagnostic::new("M0801", Span::default(), "the program has no `main` function")]);
     };
@@ -180,6 +192,55 @@ pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs:
     Ok(())
 }
 
+/// Built-in methods the wasm target rejects, with their diagnostic code and description.
+fn wasm_rejected_builtin(m: &str) -> Option<(&'static str, &'static str)> {
+    match m {
+        "spawn" | "map_result" | "start" => Some(("M1201", "tasks (they catch panics, which needs unwinding)")),
+        "send" | "try_send" | "close" | "recv" => Some(("M1201", "channels")),
+        "par_map" => Some(("M1201", "`par_map` (threads)")),
+        "read_text" | "read_only" => Some(("M1204", "the file system (WASI has no preopened directories here)")),
+        _ => None,
+    }
+}
+
+/// The freestanding libc subset a wasm build links (see `src/wasm/`).
+const WASM_LIBC_H: &str = include_str!("wasm/mzlibc.h");
+const WASM_LIBC_C: &str = include_str!("wasm/libc.c");
+
+/// Build `c` (from [`compile_wasm`]) into the WebAssembly module `out` with `clang`
+/// (`--target=wasm32-wasi`, freestanding, no sysroot) and `wasm-ld`. The module imports only
+/// WASI preview1 functions and exports `_start`.
+pub fn build_wasm(c: &str, out: &Path, clang: &str, release: bool) -> Result<(), String> {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("mizan-wasm-{}-{nanos}", std::process::id()));
+    let inc = dir.join("include");
+    let write = |p: &Path, s: &str| std::fs::write(p, s).map_err(|e| format!("cannot write {}: {e}", p.display()));
+    let r = (|| {
+        std::fs::create_dir_all(&inc).map_err(|e| format!("cannot create {}: {e}", inc.display()))?;
+        write(&inc.join("mzlibc.h"), WASM_LIBC_H)?;
+        for h in ["stdio.h", "stdlib.h", "string.h", "math.h", "setjmp.h", "errno.h", "time.h"] {
+            write(&inc.join(h), "#include \"mzlibc.h\"\n")?;
+        }
+        write(&dir.join("prog.c"), c)?;
+        write(&dir.join("libc.c"), WASM_LIBC_C)?;
+        let mut cmd = Command::new(clang);
+        cmd.arg("--target=wasm32-wasi").arg("-std=c11").arg(if release { "-O2" } else { "-O1" });
+        cmd.args(["-nostdlib", "-ffreestanding", "-fno-exceptions", "-w"]).arg("-isystem").arg(&inc);
+        cmd.args(["-Wl,-z,stack-size=33554432", "-Wl,--gc-sections"]);
+        if release {
+            cmd.arg("-Wl,--strip-all");
+        }
+        cmd.arg("-o").arg(out).arg(dir.join("prog.c")).arg(dir.join("libc.c"));
+        let o = cmd.output().map_err(|e| format!("cannot run `{clang}` for the wasm32-wasi target: {e}"))?;
+        if !o.status.success() {
+            return Err(format!("`{clang}` failed for the wasm32-wasi target:\n{}", String::from_utf8_lossy(&o.stderr)));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    r
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum K {
     /// The C variable holds a reference this code owns and must consume or drop.
@@ -265,6 +326,8 @@ struct Gen<'a> {
     n: usize,
     fx: Fx,
     diags: Vec<Diagnostic>,
+    /// Compiling for `wasm32-wasi`: reject what that target cannot run (M1200-M1204).
+    wasm: bool,
 }
 
 fn ident(s: &str) -> String {
@@ -395,6 +458,7 @@ impl<'a> Gen<'a> {
             n: 0,
             fx: Fx::default(),
             diags: Vec::new(),
+            wasm: false,
         };
         g.fid("value");
         g.fid("error");
@@ -529,6 +593,14 @@ impl<'a> Gen<'a> {
             }
         };
         format!("mz_k[{i}]")
+    }
+
+    fn wasm_unsup(&mut self, code: &'static str, span: Span, what: &str) -> CV {
+        self.diags.push(
+            Diagnostic::new(code, span, format!("the wasm32-wasi target does not support {what} yet"))
+                .with_note("build a native executable with `mizan build` or run it with `mizan run`; docs/wasm.md lists what the wasm target supports"),
+        );
+        imm("MZ_UNIT")
     }
 
     fn unsup(&mut self, code: &'static str, span: Span, what: &str) -> CV {
@@ -822,6 +894,10 @@ impl<'a> Gen<'a> {
     /// The body of a `foreign "C"` function: check and convert the arguments, call the C
     /// symbol (declared with its real prototype), and convert the result.
     fn foreign_body(&mut self, d: &'a FnDecl) -> String {
+        if self.wasm {
+            self.wasm_unsup("M1203", d.name_span, &format!("the foreign function `{}` (C FFI)", d.name));
+            return String::new();
+        }
         let t = self.tmp();
         let mut ps = Vec::new();
         let mut args = Vec::new();
@@ -1376,8 +1452,10 @@ impl<'a> Gen<'a> {
                 });
                 imm(t)
             }
+            ExprKind::Scope { .. } if self.wasm => self.wasm_unsup("M1200", e.span, "`scope` blocks (structured concurrency catches panics, which needs unwinding)"),
             ExprKind::Scope { deadline, param, body } => self.scope_expr(e, deadline.as_deref(), &param.0, body),
             ExprKind::Channel { capacity, .. } => self.channel_expr(e, capacity),
+            ExprKind::Select { .. } if self.wasm => self.wasm_unsup("M1201", e.span, "`select` over channels"),
             ExprKind::Select { arms } => self.select_expr(e, arms),
         }
     }
@@ -1483,6 +1561,9 @@ impl<'a> Gen<'a> {
     /// `A()`: compiles actor `A` once (field initialisers, invariant check, one C function per
     /// handler with the fields as places) and evaluates to its index in the runtime's table.
     fn actor_new(&mut self, n: &str, span: Span) -> CV {
+        if self.wasm {
+            return self.wasm_unsup("M1202", span, "actors");
+        }
         if let Some(k) = self.actor_ids.get(n) {
             return imm(format!("mz_int({k})"));
         }
@@ -1562,6 +1643,9 @@ impl<'a> Gen<'a> {
 
     /// `a.send(h(args))` / `a.ask(h(args))`.
     fn actor_msg(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], h: &str, ask: bool) -> CV {
+        if self.wasm {
+            return self.wasm_unsup("M1202", e.span, "actors");
+        }
         let Some(ExprKind::Call { args: margs, .. }) = args.first().map(|a| &a.value.kind) else {
             return self.unsup("M1003", e.span, "this actor message");
         };
@@ -2081,6 +2165,15 @@ impl<'a> Gen<'a> {
 
     fn method_like(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], is_static: bool) -> CV {
         let Some(res) = self.res(e.id) else { return self.unsup("M1009", e.span, "this call") };
+        if self.wasm {
+            let name = match &res {
+                Res::Builtin(m) | Res::StaticBuiltin(m) => Some(m.clone()),
+                _ => None,
+            };
+            if let Some((code, what)) = name.as_deref().and_then(wasm_rejected_builtin) {
+                return self.wasm_unsup(code, e.span, what);
+            }
+        }
         let site = self.site(e.span);
         match res {
             Res::StaticBuiltin(m) => {

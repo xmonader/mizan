@@ -1,0 +1,28 @@
+// Float text conversion and arithmetic. The wasm32-wasi target formats and parses floats with
+// its own freestanding libc, so this program pins them against the interpreter bit for bit.
+fn main(sys: System) -> Result[Unit, String] {
+  var x = 1.0
+  var i = 0
+  while i < 70 {
+    let y = x * 1.37 + 0.1 / (i.to_float() + 3.0)
+    sys.out.print_line("${y} ${1.0 / y} ${y % 0.7} ${(0.0 - y) % 0.3} ${y.pow(0.5)} ${y.pow(3.0)} ${y.pow(-2.5)} ${y.pow(1.0 / 3.0)}")
+    sys.out.print_line("${y.sqrt()} ${y.round()} ${(0.0 - y).round()} ${y.format(3)} ${(1.0 / y).format(12)} ${y * 1.0e-300} ${y * 1.0e290}")
+    x = y
+    i += 1
+  }
+  var t = 0.5
+  var k = 0
+  while k < 12 {
+    sys.out.print_line("${t.format(0)} ${(t + 1.0).format(0)} ${(t / 8.0).format(2)} ${(t * 3.0).format(1)}")
+    t += 1.0
+    k += 1
+  }
+  for s in ["0.1", "1e23", "2.2250738585072011e-308", "4.9e-324", "1.7976931348623157e308", "123456789012345678901234567890", "0.000001234", "-2.5e-3", "9007199254740993", "1e-400", "3.14159265358979323846264338327950288"] {
+    match Float64.parse(s) {
+      Ok(v) => sys.out.print_line("${s} -> ${v} ${v * 3.0} ${v / 7.0}"),
+      Err(e) => sys.out.print_line("${s} -> ${e}"),
+    }
+  }
+  sys.out.print_line("${0.1 + 0.2} ${1.0 / 3.0} ${2.0.pow(0.5)} ${10.0.pow(22.0)} ${1.5.pow(40.0)} ${(-2.0).pow(3.0)} ${0.0 - 0.0} ${1.0e15} ${1.0e16} ${123456.789e3}")
+  Ok(())
+}
