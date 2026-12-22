@@ -11,10 +11,12 @@ mod build;
 mod repl;
 
 const USAGE: &str = "usage:
-  mizan run <file.mz|project> [program args...]   check, then run `main`
+  mizan run <file.mz|project> [--trust-proofs] [program args...]
+                                          check, then run `main`
   mizan check <file.mz|project> [--format json]   type-check only
   mizan expand <file.mz|project>                  print the program after macro expansion
-  mizan test <file.mz|project> [--format json]    run `test` blocks and property-check trait laws
+  mizan test <file.mz|project> [--format json] [--trust-proofs]
+                                          run `test` blocks and property-check trait laws
   mizan repl                              interactive session (reads stdin; :help for commands)
   mizan lsp                               run the language server (LSP over stdin/stdout)
   mizan prove <file.mz|project> [--rlimit N] [--no-cache] [--format json]
@@ -23,8 +25,12 @@ const USAGE: &str = "usage:
   mizan audit [project]                   list trusted packages and modules, foreign functions with their
                                           assumed contracts, and capabilities per dependency
   mizan new <name>                        create a project: <name>/mizan.toml and <name>/src/main.mz
-  mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--cc compiler]
-                                          compile to a native executable through C (see docs/native.md)
+  mizan build <file.mz|project> [-o out] [--release] [--trust-proofs]
+              [--backend c|llvm] [--target native|wasm32-wasi] [-O0|-O1|-O2|-O3]
+              [--emit-c] [--emit-llvm] [--lib] [--cc compiler]
+                                          compile to an executable (C backend by default, docs/native.md;
+                                          LLVM, docs/llvm.md) or a wasm module (docs/wasm.md);
+                                          --lib builds a C library (docs/ffi.md)
   mizan pkg lock [dir] [--accept-new-key] resolve dependencies and write mizan.lock (keeps locked versions)
   mizan pkg update [dir] [--accept-new-key]
                                           re-resolve registry dependencies to the newest versions that fit
@@ -44,6 +50,9 @@ const USAGE: &str = "usage:
                                           serve a package registry with a transparency log (docs/registry.md)
 
 A project is a directory with `mizan.toml` and `src/`; its entry point is `src/main.mz` (`module main`).
+
+--trust-proofs drops the run-time `ensures` checks of functions that an earlier `mizan prove` proved
+(read from the proof cache; see docs/verify.md).
 
 Diagnostics go to stderr; with `--format json` they are printed to stdout as JSON lines.";
 
