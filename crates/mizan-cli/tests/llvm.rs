@@ -1,7 +1,7 @@
 //! Differential test of the LLVM backend: every conformance program and example that
 //! `mizan build --backend llvm` accepts must behave exactly like `mizan run` (same stdout, same
 //! stderr, same exit status), at `-O0` and at `-O2`. Programs the backend rejects must be
-//! rejected with an `M1100`-range diagnostic, never miscompiled. Skipped (with a note) when
+//! rejected with an `M1300`-range diagnostic, never miscompiled. Skipped (with a note) when
 //! clang, opt or llvm-link is missing.
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -61,7 +61,7 @@ fn build_and_run(mizan: &str, file: &str, dir: &Path, tmp: &Path, path: &Path, a
     let exe = tmp.join(format!("{}{opt}", path.file_stem().unwrap().to_str().unwrap()));
     let (code, _, err) = out(Command::new(mizan).arg("build").arg("--backend").arg("llvm").arg(opt).arg(file).arg("-o").arg(&exe).current_dir(dir));
     if code != 0 {
-        if err.contains("error[M11") {
+        if err.contains("error[M13") {
             let mut codes: Vec<String> = err.lines().filter_map(|l| l.strip_prefix("error[").map(|r| r[..5].to_string())).collect();
             codes.dedup();
             return Outcome::Unsupported(codes.join(","));

@@ -28,7 +28,8 @@
   `union`, `intersection`, `difference`, `is_subset`), `Map.from`, `get_or`, `merge`, `update`, and
   list `insert`, `remove`, `to_set` now compile natively (C runtime `std.c`; a set is a sorted map
   whose values are `Unit`, as in the interpreter). `tests/stdlib/22`-`25` match the interpreter.
-- Native differential: 104 programs compile and match the interpreter, 0 mismatches.
+- Native differential at the time: 104 programs compiled and matched the interpreter, 0 mismatches
+  (current numbers are in docs/native.md).
 
 ## Language server
 
@@ -93,9 +94,9 @@
 
 ## Not done (still open)
 
-- `dyn Trait` values, object-safety rules and C vtables.
-- Affine `resource record` types with `drop {}` (use-after-move, must-consume, deterministic drop,
-  no capture by spawned tasks).
+`dyn Trait` values and affine `resource record` types, listed here as open at v0.6, were added in
+v0.7: see [dyn.md](dyn.md) and [resources.md](resources.md).
+
 - Saturating `+|` `-|` `*|` and wrapping operators; sized integers as distinct machine types with
   their own overflow traps (today they are refinements of 64-bit `Int`), full `UInt64`.
 - Generic `From` impls, `From` in `?` inside `@proved` code; specialization (an impl for `List[Int]`

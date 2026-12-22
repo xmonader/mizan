@@ -2,8 +2,8 @@
 
 This page is the current reference for what `mizan prove` accepts. The README's "Verification" section
 introduces `@total`/`@proved`, the obligations (M0901-M0911), the encoding of `Int`, records, enums, lists,
-`Option` and `Result`, the proof cache and the trust base; all of that still holds. Its "What verified code
-may use" paragraph is superseded by the tables below.
+`Option` and `Result`, the proof cache and the trust base. Its "What verified code may use" section is a
+summary of the tables below.
 
 ## What verified code may use
 
@@ -153,7 +153,7 @@ with `lake build` and check it with `proof/check.sh`; `cargo test -p mizan-cli -
 
 ## Tests
 
-`tests/verify` holds 55 programs (run by `cargo test -p mizan-cli --test verify`). Added for these features:
+Every program in `tests/verify` is run by `cargo test -p mizan-cli --test verify`. Added for these features:
 
 | Program | Kind | Shows |
 | --- | --- | --- |

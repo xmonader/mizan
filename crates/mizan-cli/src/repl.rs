@@ -32,6 +32,9 @@ const KEYWORDS: &[&str] = &[
     "Int", "Float64", "Bool", "String", "Unit", "List", "Map", "Set", "Option", "Result", "Some", "None", "Ok", "Err", "sys",
 ];
 const PROBE: &str = "MzReplProbe";
+/// File name of the generated session program; locations in it are shown as `<input>:L:C` when they
+/// fall inside the current input, and as `<session>` otherwise.
+const SESSION: &str = "<session>";
 const VALUE: &str = "_mz_v";
 
 #[derive(Default)]
@@ -101,8 +104,38 @@ struct At<'s> {
 
 /// A diagnostic or panic rendered against the user's input lines when its span falls inside
 /// them, and against the session otherwise.
+/// Rewrites `<session>:L:C` locations inside a message or note: a location inside the current
+/// input becomes `<input>:L:C` (lines counted from the input's first line); any other location is a
+/// line of the generated program, meaningless to the user, and becomes `<session>`.
+fn relocate(text: &str, at: &At) -> String {
+    let prefix = format!("{SESSION}:");
+    let n = at.input.lines().count().max(1);
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(i) = rest.find(&prefix) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + prefix.len()..];
+        let ld = after.bytes().take_while(u8::is_ascii_digit).count();
+        let cd = after[ld..].strip_prefix(':').map_or(0, |t| t.bytes().take_while(u8::is_ascii_digit).count());
+        if ld == 0 || cd == 0 {
+            out.push_str(&prefix);
+            rest = after;
+            continue;
+        }
+        let l: usize = after[..ld].parse().unwrap_or(0);
+        let col = &after[ld + 1..ld + 1 + cd];
+        if l >= at.line && l < at.line + n {
+            out += &format!("<input>:{}:{col}", l - at.line + 1);
+        } else {
+            out.push_str(SESSION);
+        }
+        rest = &after[ld + 1 + cd..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn render_at(sm: &SourceMap, head: &str, span: Span, notes: &[String], at: &At) -> String {
-    let mut s = format!("{head}\n");
+    let mut s = format!("{}\n", relocate(head, at));
     let n = at.input.lines().count().max(1);
     let l = span.line as usize;
     if span.line != 0 && l >= at.line && l < at.line + n {
@@ -115,10 +148,10 @@ fn render_at(sm: &SourceMap, head: &str, span: Span, notes: &[String], at: &At) 
         s += &format!("  --> <input>:{rel}:{col}\n{pad} |\n{rel} | {text}\n{pad} | {}{}\n", " ".repeat(col - 1), "^".repeat(width));
     } else if span.line != 0 {
         let text = sm.file(span.file).text.lines().nth(l - 1).unwrap_or("").trim();
-        s += &format!("  --> <session>\n   | {text}\n");
+        s += &format!("  --> {SESSION}\n   | {text}\n");
     }
     for n in notes {
-        s += &format!("  = note: {n}\n");
+        s += &format!("  = note: {}\n", relocate(n, at));
     }
     s
 }
@@ -179,7 +212,7 @@ impl Session {
         let (src, extra_at, _) = self.program(Some(&probe), &[bind(expr), format!("  let _mz_p: {PROBE} = {VALUE}")]);
         let at = At { line: line_of(&src, extra_at) + 1, input: expr };
         let mut sm = SourceMap::default();
-        let (_, _, diags) = mizan_check::analyze(&mut sm, "<repl>", &src);
+        let (_, _, diags) = mizan_check::analyze(&mut sm, SESSION, &src);
         let needle = format!("expected `{PROBE}`, found `");
         let (mut ty, mut other) = (None, Vec::new());
         for d in diags {
@@ -200,7 +233,7 @@ impl Session {
         let (src, extra_at, _) = self.program(None, &extra);
         let at = At { line: line_of(&src, extra_at) + at_offset, input };
         let mut sm = SourceMap::default();
-        let (mods, info, diags) = mizan_check::analyze(&mut sm, "<repl>", &src);
+        let (mods, info, diags) = mizan_check::analyze(&mut sm, SESSION, &src);
         if !diags.is_empty() {
             return Err(render_diags(&sm, &diags, &at));
         }
@@ -252,7 +285,7 @@ impl Session {
             let (src, _, item_at) = self.program(Some(input), &[]);
             let at = At { line: line_of(&src, item_at), input };
             let mut sm = SourceMap::default();
-            let (_, _, diags) = mizan_check::analyze(&mut sm, "<repl>", &src);
+            let (_, _, diags) = mizan_check::analyze(&mut sm, SESSION, &src);
             if !diags.is_empty() {
                 return render_diags(&sm, &diags, &at);
             }
@@ -809,5 +842,10 @@ mod tests {
         assert!(d.contains("2 |   a"), "{d}");
         let p = s.submit("[1][5]");
         assert!(p.contains("panic") && p.contains("<input>:1:"), "{p}");
+        // A note naming a location of an earlier input does not leak generated-program lines.
+        s.submit("fn pos(x: Int) -> Int\n  requires x > 0\n= x");
+        let c = s.submit("pos(-1)");
+        assert!(c.contains("declared at <session>)"), "{c}");
+        assert!(!c.contains("<repl>") && !c.contains("<session>:"), "{c}");
     }
 }

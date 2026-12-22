@@ -1,9 +1,9 @@
-//! `mizan build`: compile a program to a native executable through the C backend.
+//! `mizan build`: compile a program to a native executable (C or LLVM backend) or a wasm32-wasi module.
 use mizan_syntax::ast::{ItemKind, Module};
 use mizan_syntax::SourceMap;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler] [--backend c|llvm] [-O0|-O1|-O2|-O3] [--emit-llvm] [--target native|wasm32-wasi]";
+pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler] [--backend c|llvm] [-O0|-O1|-O2|-O3] [--emit-llvm] [--target native|wasm32-wasi] [--trust-proofs]";
 
 pub fn build(args: &[String]) -> u8 {
     let trust = args.iter().any(|a| a == "--trust-proofs");
@@ -92,7 +92,7 @@ pub fn build(args: &[String]) -> u8 {
         return 1;
     }
     if lib && backend == "llvm" {
-        eprintln!("error[M1106]: `--lib` is not supported by the LLVM backend yet; use `--backend c`");
+        eprintln!("error[M1306]: `--lib` is not supported by the LLVM backend yet; use `--backend c`");
         return 1;
     }
     if lib && wasm {
