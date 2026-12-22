@@ -11,7 +11,16 @@
 // expect-output: Ok(65535) Err("65536 is outside the range of UInt16 (0..=65535)") Err("invalid integer: \"x1\"")
 // expect-output: 42 42 3.0
 // expect-output: 7
+// expect-output: Pkt(id: 65535, ttl: -3) false 1 {"id":65535,"ttl":-3}
+// expect-output: Ok(Pkt(id: 65535, ttl: -3)) Err("70000 is outside the range of UInt16 (0..=65535)")
 fn bump(n: Nat) -> UInt64 = UInt64.from(n) + 1
+
+// Derived order and JSON for sized fields: JSON reads a number and narrows it with `try_from`.
+@derive(Eq, Show, Ord, Json)
+record Pkt {
+  id: UInt16
+  ttl: Int8
+}
 
 fn main(sys: System) -> Unit {
   let b: UInt8 = 200
@@ -34,4 +43,8 @@ fn main(sys: System) -> Unit {
   let t: Int16 = 42
   sys.out.print_line("${t.to_string()} ${t.abs().max(-3)} ${Int16.from(b).min(3).to_float()}")
   sys.out.print_line("${bump(6)}")
+  let a = Pkt(id: 65535, ttl: -3)
+  let c = Pkt(id: 1, ttl: 5)
+  sys.out.print_line("${a} ${a == c} ${a.compare(c)} ${a.to_json()}")
+  sys.out.print_line("${Pkt.from_json(a.to_json())} ${Pkt.from_json("{\"id\":70000,\"ttl\":1}")}")
 }
