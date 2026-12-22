@@ -1,0 +1,143 @@
+# A registry on 127.0.0.1: signed publishes, caret ranges, yanks, owner keys, the transparency log.
+serve reg
+$ pkg keygen --key-dir keys
+out ~ public key ed25519:
+$ pkg keygen --key-dir keys
+exit 1
+err ~ already exists
+$ pkg publish hello --registry $REG --key-dir keys
+out ~ check and tests pass
+out ~ published hello 1.2.0
+$ pkg publish hello --registry $REG --key-dir keys
+exit 1
+err ~ error[M0158]
+err ~ already published
+# 1.3.0 adds a function: a compatible change, so a minor bump passes the semver gate.
+write hello/mizan.toml [package]\nname = "hello"\nversion = "1.3.0"\n
+append hello/src/greet.mz \npub fn shout(name: String) -> String {\n  "HELLO, ${name}"\n}\n
+$ pkg publish hello --registry $REG --key-dir keys
+out ~ ok: 1.2.0 -> 1.3.0 fits a compatible addition
+out ~ published hello 1.3.0
+# Removing `shout` is breaking: 1.4.0 is refused, 2.0.0 is accepted.
+write hello/src/greet.mz module greet\n\npub fn greet(name: String) -> String {\n  "hi, ${name}"\n}\n
+write hello/mizan.toml [package]\nname = "hello"\nversion = "1.4.0"\n
+$ pkg publish hello --registry $REG --key-dir keys
+exit 1
+err ~ error[M0124]
+err ~ not publishing hello 1.4.0
+write hello/mizan.toml [package]\nname = "hello"\nversion = "2.0.0"\n
+$ pkg publish hello --registry $REG --key-dir keys
+out ~ ok: 1.3.0 -> 2.0.0 fits a breaking change
+out ~ published hello 2.0.0
+# A caret range picks the highest compatible version; the lock records it, its key and the log root.
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nhello = { registry = "$REG", version = "^1.2" }\n
+$ pkg lock app
+out ~ using hello 1.3.0
+file app/mizan.lock ~ version = "1.3.0"
+file app/mizan.lock ~ checksum = "sha256:
+file app/mizan.lock ~ key = "ed25519:
+file app/mizan.lock ~ [[registry]]
+file app/mizan.lock ~ log_size = "3"
+$ run app
+out ~ hello, mizan
+# Yanked: the lock keeps 1.3.0, an update moves to 1.2.0.
+$ pkg yank hello 1.3.0 --registry $REG --key-dir keys
+out ~ yanked hello 1.3.0
+$ pkg yank hello 1.3.0 --registry $REG --key-dir keys
+exit 1
+err ~ already yanked
+$ pkg lock app
+out ~ using hello 1.3.0
+$ pkg update app
+out ~ using hello 1.2.0
+file app/mizan.lock ~ log_size = "4"
+$ run app
+out ~ hello, mizan
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nhello = { registry = "$REG", version = ">=1.2, <1.3" }\n
+$ pkg update app
+out ~ using hello 1.2.0
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nhello = { registry = "$REG", version = "=1.3.0" }\n
+$ pkg update app
+exit 1
+err ~ error[M0151]
+err ~ no published version of `hello` matches `=1.3.0` (by `app`)
+err ~ (the versions that match are yanked)
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nhello = { registry = "$REG", version = "^3" }\n
+$ pkg update app
+exit 1
+err ~ versions of `hello` at
+err ~ 1.2.0, 2.0.0
+# lib needs hello ^2.0: together with app's ^1.2 there is no single version.
+write lib/mizan.toml [package]\nname = "lib"\nversion = "0.1.0"\n\n[dependencies]\nhello = { registry = "$REG", version = "~2.0" }\n
+$ pkg lock lib
+$ pkg publish lib --registry $REG --key-dir keys
+out ~ published lib 0.1.0
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nhello = { registry = "$REG", version = "^1.2" }\nlib = { registry = "$REG", version = "^0.1" }\n
+$ pkg update app
+exit 1
+err ~ error[M0151]
+err ~ package `hello` has conflicting requirements: `^1.2` (by `app`) and `~2.0` (by `lib`)
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nlib = { registry = "$REG", version = "^0.1" }\nhello = { registry = "$REG", version = ">=1" }\n
+$ pkg update app
+out ~ using hello 2.0.0
+$ run app
+out ~ hi, mizan
+# Capability approvals apply to registry dependencies.
+$ pkg publish noisy --registry $REG --key-dir keys
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nhello = { registry = "$REG", version = "^2" }\nnoisy = { registry = "$REG", version = "^0.1" }\n
+$ pkg lock app
+$ check app
+exit 1
+err ~ error[M0122]
+err ~ package `noisy` uses the capability `Out`, which `app` does not allow for it
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nhello = { registry = "$REG", version = "^2" }\nnoisy = { registry = "$REG", version = "^0.1", allow = ["Out"] }\n
+$ pkg lock app
+$ check app
+# The owner transfers hello to a new key: the old key may no longer publish, and clients that
+# pinned the old key stop until they accept the new one.
+$ pkg keygen --key-dir keys2
+$ pkg transfer hello --new-key-dir keys2 --registry $REG --key-dir keys
+out ~ transferred hello to ed25519:
+write hello/mizan.toml [package]\nname = "hello"\nversion = "2.1.0"\n
+$ pkg publish hello --registry $REG --key-dir keys
+exit 1
+err ~ is owned by key ed25519:
+$ pkg publish hello --registry $REG --key-dir keys2
+out ~ published hello 2.1.0
+$ pkg lock app
+out ~ using hello 2.0.0
+$ pkg update app
+exit 1
+err ~ error[M0154]
+err ~ the owner key of `hello` changed
+$ pkg update app --accept-new-key
+out ~ using hello 2.1.0
+$ run app
+out ~ hi, mizan
+# The registry rolls back its log: the lock's root proves it.
+stop
+droplast reg/log
+serve reg
+$ pkg update app
+exit 1
+err ~ error[M0156]
+err ~ shrank
+# ... and rewrites history to the same size: not an extension of the recorded tree.
+write hello/src/greet.mz module greet\n\npub fn greet(name: String) -> String {\n  "hey, ${name}"\n}\n
+$ pkg publish hello --registry $REG --key-dir keys2
+out ~ published hello 2.1.0
+$ pkg update app
+exit 1
+err ~ error[M0156]
+err ~ is not an extension of the one recorded in `mizan.lock`
+# Offline builds from the lock and the cache still work.
+$ run app
+out ~ hi, mizan
+# A tampered archive is caught by its signed checksum.
+remove app/mizan.lock
+remove app/.mizan-cache
+tamper reg/blobs
+$ pkg lock app
+exit 1
+err ~ error[M0152]
+err ~ the download was altered

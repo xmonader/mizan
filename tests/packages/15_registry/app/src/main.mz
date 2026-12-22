@@ -1,0 +1,7 @@
+module main
+
+import hello.greet.{greet}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line(greet("mizan"))
+}

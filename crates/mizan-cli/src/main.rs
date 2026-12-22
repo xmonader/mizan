@@ -25,14 +25,23 @@ const USAGE: &str = "usage:
   mizan new <name>                        create a project: <name>/mizan.toml and <name>/src/main.mz
   mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--cc compiler]
                                           compile to a native executable through C (see docs/native.md)
-  mizan pkg lock [dir]                    resolve dependencies and write mizan.lock
-  mizan pkg add <name> (--path P | --git URL --rev R) [--allow K,..] [dir]
+  mizan pkg lock [dir] [--accept-new-key] resolve dependencies and write mizan.lock (keeps locked versions)
+  mizan pkg update [dir] [--accept-new-key]
+                                          re-resolve registry dependencies to the newest versions that fit
+  mizan pkg add <name> (--path P | --git URL --rev R | --registry URL --version REQ) [--allow K,..] [dir]
                                           add a dependency to mizan.toml and relock
   mizan pkg tree [dir]                    print the dependency tree
   mizan pkg vendor [dir]                  copy dependencies into vendor/ (builds then use them)
   mizan pkg diff-api <old-dir> <new-dir>  classify public API changes as breaking or compatible
   mizan pkg check-version <old-dir> <new-dir>
                                           fail unless the version bump matches the API change
+  mizan pkg keygen [--key-dir D]          make an Ed25519 signing key (default ~/.mizan/keys)
+  mizan pkg publish [dir] [--registry URL] [--key-dir D]
+                                          check, test, semver-gate, sign and publish the package
+  mizan pkg yank <name> <version> [--registry URL] [--key-dir D]
+  mizan pkg transfer <name> (--to ed25519:HEX | --new-key-dir D) [--registry URL] [--key-dir D]
+  mizan registry serve --root DIR [--addr 127.0.0.1:PORT]
+                                          serve a package registry with a transparency log (docs/registry.md)
 
 A project is a directory with `mizan.toml` and `src/`; its entry point is `src/main.mz` (`module main`).
 
@@ -69,6 +78,9 @@ fn real_main() -> u8 {
     }
     if args.len() == 1 && args[0] == "lsp" {
         return u8::from(mizan_lsp::run_stdio() != 0);
+    }
+    if args.first().map(|a| a == "registry").unwrap_or(false) {
+        return pkg::registry_main(&args[1..]);
     }
     if args.first().map(|a| a == "pkg").unwrap_or(false) {
         return pkg::main(&args[1..]);

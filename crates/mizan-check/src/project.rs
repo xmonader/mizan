@@ -35,6 +35,8 @@ pub enum DepSource {
     Path(String),
     /// A git repository (absolute path or URL) at a commit id.
     Git { url: String, rev: String },
+    /// A package registry (`http://` URL) and a version requirement such as `^1.2`.
+    Registry { url: String, req: String },
 }
 
 /// One entry of `[dependencies]`.
@@ -260,21 +262,32 @@ pub fn parse_manifest(file: u16, text: &str) -> Result<Manifest, Diagnostic> {
                     return Err(err(i, format!("dependency `{k}` is listed twice")));
                 }
                 let Val::Table(fields) = val else { return Err(err(i, format!("dependency `{k}` must be an inline table such as `{{ path = \"../{k}\" }}`"))) };
-                let (mut path, mut git, mut rev, mut allow) = (None, None, None, Vec::new());
+                let (mut path, mut git, mut rev, mut allow, mut registry, mut version) = (None, None, None, Vec::new(), None, None);
                 for (fk, fv) in fields {
                     match (fk.as_str(), fv) {
                         ("path", Val::Str(s)) if path.is_none() => path = Some(s),
                         ("git", Val::Str(s)) if git.is_none() => git = Some(s),
                         ("rev", Val::Str(s)) if rev.is_none() => rev = Some(s),
                         ("allow", Val::Arr(a)) => allow = a,
-                        ("path" | "git" | "rev" | "allow", _) => return Err(err(i, format!("dependency `{k}`: `{fk}` is repeated or has the wrong type"))),
-                        _ => return Err(err(i, format!("unknown key `{fk}` in dependency `{k}` (expected path, git, rev, allow)"))),
+                        ("registry", Val::Str(s)) if registry.is_none() => registry = Some(s),
+                        ("version", Val::Str(s)) if version.is_none() => version = Some(s),
+                        ("path" | "git" | "rev" | "allow" | "registry" | "version", _) => return Err(err(i, format!("dependency `{k}`: `{fk}` is repeated or has the wrong type"))),
+                        _ => return Err(err(i, format!("unknown key `{fk}` in dependency `{k}` (expected path, git, rev, registry, version, allow)"))),
                     }
                 }
                 check_kinds(&allow).map_err(|e| err(i, format!("dependency `{k}`: {e}")))?;
-                let source = match (path, git, rev) {
-                    (Some(p), None, None) => DepSource::Path(p),
-                    (None, Some(url), Some(rev)) => {
+                let source = match (path, git, rev, registry, version) {
+                    (None, None, None, Some(url), Some(req)) => {
+                        if !url.starts_with("http://") {
+                            return Err(err(i, format!("dependency `{k}`: `registry` must be an `http://` URL, not `{url}`")));
+                        }
+                        crate::semver::Req::parse(&req).map_err(|e| err(i, format!("dependency `{k}`: {e}")))?;
+                        DepSource::Registry { url, req }
+                    }
+                    (None, None, None, Some(_), None) => return Err(err(i, format!("dependency `{k}`: a `registry` dependency needs `version = \"^1.0\"` (a version requirement)"))),
+                    (_, _, _, None, Some(_)) => return Err(err(i, format!("dependency `{k}`: `version` goes with `registry`"))),
+                    (Some(p), None, None, None, None) => DepSource::Path(p),
+                    (None, Some(url), Some(rev), None, None) => {
                         if !(url.starts_with('/') || url.contains("://")) {
                             return Err(err(i, format!("dependency `{k}`: `git` must be an absolute path or a URL, not `{url}`")));
                         }
@@ -283,9 +296,9 @@ pub fn parse_manifest(file: u16, text: &str) -> Result<Manifest, Diagnostic> {
                         }
                         DepSource::Git { url, rev }
                     }
-                    (None, Some(_), None) => return Err(err(i, format!("dependency `{k}`: a `git` dependency needs `rev = \"<commit>\"`"))),
-                    (None, None, _) => return Err(err(i, format!("dependency `{k}` needs `path` or `git`"))),
-                    _ => return Err(err(i, format!("dependency `{k}`: use either `path` or `git` with `rev`, not both"))),
+                    (None, Some(_), None, None, None) => return Err(err(i, format!("dependency `{k}`: a `git` dependency needs `rev = \"<commit>\"`"))),
+                    (None, None, _, None, None) => return Err(err(i, format!("dependency `{k}` needs `path`, `git` or `registry`"))),
+                    _ => return Err(err(i, format!("dependency `{k}`: use one of `path`, `git` with `rev`, or `registry` with `version`"))),
                 };
                 m.dependencies.push(Dependency { name: k.to_string(), source, allow, line: i });
             }

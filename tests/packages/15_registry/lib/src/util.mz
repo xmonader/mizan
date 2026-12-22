@@ -1,0 +1,7 @@
+module util
+
+import hello.greet.{greet}
+
+pub fn twice(name: String) -> String {
+  greet(greet(name))
+}

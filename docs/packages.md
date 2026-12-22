@@ -169,12 +169,21 @@ addition; for `0.x` versions, minor for a breaking change and patch for an addit
 | M0122 | Capability used by a dependency but not in the depending package's `allow` |
 | M0123 | Module or imported name clashes with a package, or a vendored copy is missing |
 | M0124 | Version bump too small for the API change |
+| M0150 | A registry cannot be reached or answered with an error |
+| M0151 | No published version satisfies the requirements (a conflict lists every requirement and who made it) |
+| M0152 | A downloaded archive does not match the checksum in its signed index entry |
+| M0153 | A registry index entry's signature does not verify |
+| M0154 | A package's owner key differs from the key pinned in `mizan.lock` (accept with `--accept-new-key`) |
+| M0155 | A publish record is not included in the registry's transparency log |
+| M0156 | The registry's log is not an extension of the root recorded in `mizan.lock` |
+| M0157 | A downloaded archive is malformed or its manifest disagrees with the signed record |
+| M0158 | `mizan pkg publish`, `yank` or `transfer` refused (by the checks or by the registry) |
 
 ## Supported and not yet
 
 | Area | Supported | Not yet |
 | --- | --- | --- |
-| Sources | Path dependencies; git at a pinned commit through the system `git` (tested with local repositories) | A registry, version ranges and requirement solving, signed packages, a transparency log, namespace ownership, private mirrors, `mizan pkg publish` |
+| Sources | Path dependencies; git at a pinned commit through the system `git` (tested with local repositories); registry dependencies with version ranges, Ed25519-signed packages, a transparency log and `mizan pkg publish` (see `docs/registry.md`) | HTTPS registries, private mirrors, organisations and namespaces |
 | Graph | Transitive dependencies, cycle detection, one version per name with a coded conflict | Several versions of one package in a build; features or optional dependencies; dev-dependencies |
 | Lockfile | Deterministic `mizan.lock` with sources, commits and SHA-256 tree hashes, verified on every build and by the language server | Hashes of non-`.mz` assets; offline verification of git history |
 | Vendoring | `mizan pkg vendor`; builds from `vendor/` checked against the lock | Partial vendoring |
@@ -182,3 +191,80 @@ addition; for `0.x` versions, minor for a breaking change and patch for an addit
 | Capabilities | `uses` and `allow` per edge, checked on public functions, methods and actor handlers, through records, enums and aliases | Fine-grained narrowing in manifests (`Fs.under(path)`, `Net.only(host)`); checking what private code does with a capability |
 | Semver | `diff-api` and `check-version` on the public API including contracts | Proving that an edited contract is weaker or stronger; detecting behavior changes in bodies |
 | Builds | `run`, `check`, `test`, `prove` | A `mizan build` artifact; reproducible native binaries depend on the native backend |
+
+## Registry dependencies
+
+A dependency can come from a package registry (`mizan registry serve`, described with its
+protocol in `docs/registry.md`):
+
+```toml
+[dependencies]
+hello = { registry = "http://127.0.0.1:7878", version = "^1.2" }
+noisy = { registry = "http://127.0.0.1:7878", version = ">=0.1, <0.3", allow = ["Out"] }
+```
+
+`version` is a requirement:
+
+| Requirement | Means |
+| --- | --- |
+| `^1.2.3`, `1.2.3` | `>=1.2.3, <2.0.0`; for `0.x` the minor is the breaking part (`^0.3.1` is `>=0.3.1, <0.4.0`, `^0.0.3` is `=0.0.3`) |
+| `~1.2.3`, `~1.2`, `~1` | `>=1.2.3, <1.3.0`; `>=1.2.0, <1.3.0`; `>=1.0.0, <2.0.0` |
+| `=1.2.3`, `=1.2` | exactly 1.2.3; any 1.2.x |
+| `>=1.2`, `>1.2`, `<2`, `<=1.4` | comparisons; a partial version is filled with zeros (`>1.2` is `>=1.3.0`, `<=1.4` is `<1.5.0`) |
+| `*` | any version |
+| `>=1.2, <1.5` | every comma-separated part must hold |
+
+Resolution keeps one version of each package. It collects every requirement on a package (from
+the root and from other packages' manifests), and picks the highest non-yanked version that fits
+all of them; a version recorded in `mizan.lock` is kept while it still fits, even after it is
+yanked, so existing builds do not break. When no version fits, M0151 names each requirement and
+the package that made it, and lists the published versions. `mizan pkg update` re-resolves from
+scratch to the newest fitting versions.
+
+For each registry package the lock records the exact `version`, the archive `checksum`, the
+owner `key` that signed it and the usual source tree `hash`; a `[[registry]]` table records the
+size and root of the registry's transparency log at the time of the last online resolution:
+
+```toml
+[[package]]
+name = "hello"
+version = "1.3.0"
+source = "registry+http://127.0.0.1:7878"
+checksum = "sha256:7d0f..."
+key = "ed25519:4a1c..."
+hash = "sha256:91e2..."
+dependencies = []
+
+[[registry]]
+url = "http://127.0.0.1:7878"
+log_size = "3"
+log_root = "c0ffee..."
+```
+
+On every online resolution (`pkg lock`, `pkg update`, `pkg add`, `pkg tree`, `pkg vendor`) the
+client checks, for each registry package: the Ed25519 signature on the index entry (M0153); the
+owner key against the key pinned in the lock, trust on first use (M0154 unless
+`--accept-new-key`); that the registry's current log is an extension of the recorded one, by a
+consistency proof (M0156); that the publish record is in the log, by an inclusion proof (M0155);
+and that the downloaded archive matches the signed SHA-256 (M0152) and its manifest matches the
+signed name, version and dependencies (M0157). Archives are cached under
+`.mizan-cache/registry/`; `run`, `check`, `test` and `prove` use a locked package from the cache
+without contacting the registry, and fall back to the online path when it is missing. Vendoring
+copies registry packages like any other.
+
+Capability approvals work the same for registry dependencies: a package that declares
+`uses = ["Out"]` needs `allow = ["Out"]` on the edge (M0122).
+
+Publishing:
+
+| Command | Effect |
+| --- | --- |
+| `mizan pkg keygen [--key-dir D]` | Create an Ed25519 signing key in `D` (default `~/.mizan/keys`, or `$MIZAN_HOME/keys`): `ed25519.key` (mode 0600) and `ed25519.pub` |
+| `mizan pkg publish [dir] [--registry URL] [--key-dir D]` | Run `mizan check` and `mizan test` on a scratch copy (a library gets a stub `main.mz`), run the `check-version` semver gate against the highest version already published below this one, then sign and upload. `--registry` defaults to `$MIZAN_REGISTRY` |
+| `mizan pkg yank <name> <version>` | Mark a version as yanked (signed by the owner); new resolutions skip it |
+| `mizan pkg transfer <name> (--to ed25519:HEX \| --new-key-dir D)` | Hand the package to a new owner key; clients that pinned the old key stop with M0154 until they accept the new one |
+| `mizan pkg update [dir] [--accept-new-key]` | Re-resolve to the newest fitting versions |
+| `mizan pkg add <name> --registry URL --version REQ` | Add a registry dependency and relock |
+
+A published package may depend only on registry packages (path and git dependencies are refused
+with M0158), so that every dependency of a download can be resolved and verified.
