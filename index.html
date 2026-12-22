@@ -543,7 +543,8 @@ total = 15</code></pre><!-- /out -->
           <li>A Lean 4 type-safety proof of the core calculus, with no <code>sorry</code> and no custom axioms</li>
           <li>C, LLVM and wasm32-wasi backends, differentially tested against the interpreter</li>
           <li>Scopes, actors, bounded channels, <code>select</code>; <code>par_map</code> on threads in native builds</li>
-          <li>Traits with laws and default methods, associated types, generic impls, <code>dyn Trait</code>, <code>From</code> in <code>?</code>, sized integer types</li>
+          <li>Traits with laws and default methods, associated types, generic impls, <code>dyn Trait</code>, <code>From</code> in <code>?</code></li>
+          <li>Machine integers <code>Int8</code> to <code>UInt64</code> at their own width in every backend, with checked, saturating (<code>+|</code>) and wrapping (<code>+%</code>) arithmetic and explicit conversions</li>
           <li>Affine resource types with deterministic drop</li>
           <li>Hygienic macros and <code>@derive(Eq, Show, Hash, Ord, Json)</code></li>
           <li>Packages with path and git dependencies, a lockfile, capability manifests, and a signed registry</li>
@@ -556,7 +557,6 @@ total = 15</code></pre><!-- /out -->
           <li>TLS</li>
           <li>Networking and FFI in the LLVM and wasm backends</li>
           <li>Resource types in the LLVM backend; resources in fields and generic functions; drops on panic and cancellation</li>
-          <li>True machine-width sized integers (today they are ranges of 64-bit <code>Int</code>) and saturating operators</li>
           <li>Tasks, channels and files in wasm (no unwinding or threads there yet)</li>
           <li>Parallel <code>spawn</code>ed tasks: only <code>par_map</code> runs in parallel; the interpreter runs it sequentially</li>
           <li><code>Float64</code>, closures and <code>dyn</code> in proved code; <code>@proved(laws)</code>; removing run-time checks from proved code</li>

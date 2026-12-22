@@ -246,7 +246,73 @@ speed = 10.438413361169102</code></pre><!-- /out -->
 <span class="t-gut">   |</span><span class="t-err">               ^^^^^^^</span>
 4 error(s)</code></pre><!-- /out -->
       </figure>
-      <p>The sized integers <code>Int8</code> to <code>UInt64</code> are prelude range refinements of the 64-bit <code>Int</code>. They are not yet separate machine types.</p>
+      <p>The sized integers <code>Int8</code>, <code>Int16</code>, <code>Int32</code>, <code>Int64</code>, <code>UInt8</code>, <code>UInt16</code>, <code>UInt32</code> and <code>UInt64</code> are machine types, each with its own width and signedness; <code>UInt64</code> covers 0 to 2<sup>64</sup>-1. <code>+ - * / %</code> panic on overflow at the type's width. Saturating <code>+| -| *|</code> clamp and wrapping <code>+% -% *%</code> keep the low bits. Integer types never convert implicitly: <code>T.from(x)</code> is accepted only when every value fits, <code>T.narrow(x)</code> panics, <code>T.try_from(x)</code> returns a <code>Result</code>, and <code>T.wrapping_from(x)</code> and <code>T.saturating_from(x)</code> say what they do. A literal takes the type it is used at and is checked against its range.</p>
+      <figure class="sample">
+        <figcaption class="bar">sized.mz</figcaption>
+        <!-- code:sized.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-com">// FNV-1a over bytes: `*%` wraps at the width of UInt32, `+` would panic on overflow.</span>
+<span class="c-kw">fn</span> <span class="c-fn">fnv1a</span>(data: <span class="c-ty">List</span>[<span class="c-ty">UInt8</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">UInt32</span> {
+  <span class="c-kw">var</span> h: <span class="c-ty">UInt32</span> <span class="c-op">=</span> <span class="c-num">0x811C9DC5</span>
+  <span class="c-kw">for</span> b <span class="c-kw">in</span> data {
+    h <span class="c-op">=</span> h.<span class="c-fn">bit_xor</span>(<span class="c-ty">UInt32</span>.<span class="c-fn">from</span>(b)) <span class="c-op">*%</span> <span class="c-num">16777619</span>
+  }
+  h
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> level: <span class="c-ty">UInt8</span> <span class="c-op">=</span> <span class="c-num">250</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>level <span class="c-op">+|</span> <span class="c-num">10</span><span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>level <span class="c-op">+%</span> <span class="c-num">10</span><span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span><span class="c-ty">UInt8</span>.MAX<span class="c-int">}</span><span class="c-str">"</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">fnv1a</span>([<span class="c-num">104</span>, <span class="c-num">105</span>])<span class="c-int">}</span><span class="c-str">"</span>)
+  <span class="c-kw">let</span> big: <span class="c-ty">UInt64</span> <span class="c-op">=</span> <span class="c-ty">UInt64</span>.MAX
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>big<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span><span class="c-ty">Int</span>.<span class="c-fn">try_from</span>(big)<span class="c-int">}</span><span class="c-str">"</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-ty">Int8</span>.<span class="c-fn">wrapping_from</span>(<span class="c-num">200</span>)<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span><span class="c-ty">Int8</span>.<span class="c-fn">saturating_from</span>(<span class="c-num">1000</span>)<span class="c-int">}</span><span class="c-str">"</span>)
+  <span class="c-kw">let</span> n: <span class="c-ty">Int16</span> <span class="c-op">=</span> <span class="c-num">300</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-ty">Int32</span>.<span class="c-fn">from</span>(n) <span class="c-op">*</span> <span class="c-num">1000</span><span class="c-int">}</span><span class="c-str">"</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>level <span class="c-op">+</span> <span class="c-num">10</span><span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:sized.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run sized.mz</span>
+255 4 255
+1748694682
+18446744073709551615 Err("18446744073709551615 is outside the range of Int (-9223372036854775808..=9223372036854775807)")
+-56 127
+300000
+<span class="t-err">panic:</span> integer overflow: 250 + 10 (UInt8)
+<span class="t-loc">  --&gt; sized.mz:21:25</span>
+<span class="t-gut">   |</span>
+<span class="t-gut">21 |</span>   sys.out.print_line("${level + 10}")
+<span class="t-gut">   |</span><span class="t-err">                         ^^^^^^^^^^</span></code></pre><!-- /out -->
+      </figure>
+      <figure class="sample">
+        <figcaption class="bar">sized_errors.mz</figcaption>
+        <!-- code:sized_errors.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> a: <span class="c-ty">UInt8</span> <span class="c-op">=</span> <span class="c-num">256</span>
+  <span class="c-kw">let</span> n: <span class="c-ty">Int16</span> <span class="c-op">=</span> <span class="c-num">300</span>
+  <span class="c-kw">let</span> wide: <span class="c-ty">Int32</span> <span class="c-op">=</span> n
+  <span class="c-kw">let</span> x: <span class="c-ty">Int8</span> <span class="c-op">=</span> <span class="c-num">1</span>
+  <span class="c-kw">let</span> sum <span class="c-op">=</span> x <span class="c-op">+</span> n
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>a<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>wide<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>sum<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:sized_errors.check --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan check sized_errors.mz</span>
+<span class="t-err">error[M0301]:</span> integer literal 256 is outside the range of `UInt8` (0..=255)
+<span class="t-loc">  --&gt; sized_errors.mz:4:18</span>
+<span class="t-gut">  |</span>
+<span class="t-gut">4 |</span>   let a: UInt8 = 256
+<span class="t-gut">  |</span><span class="t-err">                  ^^^</span>
+<span class="t-err">error[M0304]:</span> no implicit conversion from `Int16` to `Int32`; convert explicitly, for example with `Int32.from(value)` (every `Int16` fits in `Int32`)
+<span class="t-loc">  --&gt; sized_errors.mz:6:21</span>
+<span class="t-gut">  |</span>
+<span class="t-gut">6 |</span>   let wide: Int32 = n
+<span class="t-gut">  |</span><span class="t-err">                     ^</span>
+<span class="t-err">error[M0304]:</span> no implicit conversion between `Int8` and `Int16` in `+`; convert explicitly, for example with `Int16.from(value)` (every `Int8` fits in `Int16`)
+<span class="t-loc">  --&gt; sized_errors.mz:8:13</span>
+<span class="t-gut">  |</span>
+<span class="t-gut">8 |</span>   let sum = x + n
+<span class="t-gut">  |</span><span class="t-err">             ^^^^^</span>
+3 error(s)</code></pre><!-- /out -->
+      </figure>
     </section>
 
     <section id="contracts" aria-labelledby="contracts-h">

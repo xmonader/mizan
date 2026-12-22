@@ -1,0 +1,10 @@
+module main
+
+fn main(sys: System) -> Unit {
+  let a: UInt8 = 256
+  let n: Int16 = 300
+  let wide: Int32 = n
+  let x: Int8 = 1
+  let sum = x + n
+  sys.out.print_line("${a} ${wide} ${sum}")
+}
