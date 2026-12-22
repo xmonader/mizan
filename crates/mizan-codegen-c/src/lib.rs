@@ -328,7 +328,13 @@ struct Gen<'a> {
     diags: Vec<Diagnostic>,
     /// Compiling for `wasm32-wasi`: reject what that target cannot run (M1200-M1204).
     wasm: bool,
+    /// Trait declarations, vtables (`trait|type`) and `dyn` dispatch thunks (`trait.method`).
+    traits: HashMap<&'a str, &'a TraitDecl>,
+    vtables: HashMap<String, String>,
+    thunks: HashMap<String, String>,
 }
+
+mod dynobj;
 
 fn ident(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
@@ -459,6 +465,9 @@ impl<'a> Gen<'a> {
             fx: Fx::default(),
             diags: Vec::new(),
             wasm: false,
+            traits: HashMap::new(),
+            vtables: HashMap::new(),
+            thunks: HashMap::new(),
         };
         g.fid("value");
         g.fid("error");
@@ -497,6 +506,9 @@ impl<'a> Gen<'a> {
                     }
                     ItemKind::Actor(a) => {
                         g.actors.insert(&a.name, a);
+                    }
+                    ItemKind::Trait(t) => {
+                        g.traits.insert(&t.name, t);
                     }
                     _ => {}
                 }
@@ -1153,6 +1165,9 @@ impl<'a> Gen<'a> {
             let rf = self.refine(alias, &targs);
             let site = self.site(e.span);
             self.emit(&format!("{{ V m; if (!{rf}({}, &m)) mz_panic_refine({site}, m); }}", v.c));
+        }
+        if let Some((tr, t)) = self.info.ann.dyn_coerce.get(&e.id) {
+            return self.box_dyn(e, v, tr, t);
         }
         v
     }
@@ -2232,6 +2247,9 @@ impl<'a> Gen<'a> {
             }
             Res::Method { self_ty, trait_name, name, targs } => {
                 let st = self.ty_now(self_ty);
+                if let Ty::Dyn(tr) = &st {
+                    return self.dyn_call(e, tr, name, recv, args, is_static);
+                }
                 let Some(d) = self.find_impl(&st, trait_name, name) else {
                     return self.unsup("M1009", e.span, &format!("the method `{name}` for `{st}`"));
                 };
@@ -2373,6 +2391,9 @@ impl<'a> Gen<'a> {
             }
             Some(Res::Method { self_ty, trait_name, name, targs }) => {
                 let st = self.ty_now(self_ty);
+                if let Ty::Dyn(tr) = &st {
+                    return self.dyn_fn_value(e, tr, name);
+                }
                 let Some(d) = self.find_impl(&st, trait_name, name) else {
                     return self.unsup("M1009", e.span, &format!("the method `{name}` for `{st}`"));
                 };

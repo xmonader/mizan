@@ -682,6 +682,7 @@ static V mz_deep(V v) {
         free(f);
         return r;
     }
+    case T_DYN: return mz_dyn(DYN(v)->vt, mz_deep(DYN(v)->v));
     case T_FUNC: {
         MzFn *p = (MzFn *)v.u.o;
         V *e = mz_alloc(sizeof(V) * (size_t)(p->n ? p->n : 1));

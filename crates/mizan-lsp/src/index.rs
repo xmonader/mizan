@@ -446,6 +446,10 @@ impl Walker<'_> {
     }
 
     fn bind(&mut self, name: &str, area: Span, scope: Span, ty: Option<Ty>, kind: Kind, detail: String) {
+        // The hidden local of `e as dyn Trait` is not a name the user wrote.
+        if name == mizan_syntax::ast::AS_DYN {
+            return;
+        }
         let def = find_word(self.text, area, name);
         // A `let` binding is in scope after its statement.
         let from = self.let_end.unwrap_or(def.start);
@@ -496,6 +500,14 @@ impl Walker<'_> {
             TypeKind::Fn(ps, r) => {
                 ps.iter().for_each(|x| self.ty(x));
                 self.ty(r);
+            }
+            TypeKind::Dyn(tr) => {
+                if let Some(&s) = self.vis.get(tr) {
+                    let l = find_word(self.text, t.span, tr);
+                    if l.width() > 0 {
+                        self.r(l, s);
+                    }
+                }
             }
         }
     }

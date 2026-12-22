@@ -174,6 +174,7 @@ fn is_pipe(e: &Expr) -> bool {
 fn prec(e: &Expr) -> u8 {
     match &e.kind {
         _ if is_pipe(e) => 1,
+        _ if as_dyn(e).is_some() => 9,
         ExprKind::Binary(op, ..) => binop_prec(*op),
         ExprKind::Unary(UnOp::Not, _) => 4,
         ExprKind::Unary(UnOp::Neg, _) => 9,
@@ -443,6 +444,7 @@ impl Fmt<'_> {
                     _ => format!("fn({ps}) -> {}", self.ty(r)),
                 }
             }
+            TypeKind::Dyn(tr) => format!("dyn {tr}"),
         }
     }
 
@@ -700,6 +702,9 @@ impl Fmt<'_> {
     /// A block. `allow_flat`: one statement and no comments may stay on one line.
     fn block_of(&mut self, e: &Expr, col: usize, allow_flat: bool) -> String {
         let ExprKind::Block(stmts) = &e.kind else { return self.expr(e, col, 0) };
+        if as_dyn(e).is_some() {
+            return self.expr(e, col, 0);
+        }
         let (s, end) = (e.span.start as usize, e.span.end as usize);
         let comments = self.has_comment(s, end);
         if stmts.is_empty() && !comments {
@@ -837,7 +842,7 @@ impl Fmt<'_> {
         // A trailing lambda with a block body hugs the call: `s.spawn(fn() {` ... `})`.
         if let Some((lbl, last, _)) = items.last() {
             let n = items.len() - 1;
-            if matches!(&last.kind, ExprKind::Lambda { body, .. } if matches!(body.kind, ExprKind::Block(_))) && !flat_items[..n].iter().any(|x| x.contains('\n')) {
+            if matches!(&last.kind, ExprKind::Lambda { body, .. } if matches!(body.kind, ExprKind::Block(_)) && as_dyn(body).is_none()) && !flat_items[..n].iter().any(|x| x.contains('\n')) {
                 let mut head = format!("{prefix}{open}{}", flat_items[..n].join(", "));
                 if n > 0 {
                     head += ", ";
@@ -1060,6 +1065,11 @@ impl Fmt<'_> {
                 let ms = arms.iter().map(|a| (a.span.start as usize, a.span.end as usize, M::Arm(a), Blank::Preserve)).collect();
                 self.braced_after(format!("match {s}"), ms, e.span.end as usize, Some(scrut.span.end as usize))
             }
+            ExprKind::Block(_) if as_dyn(e).is_some() => {
+                let (x, te) = as_dyn(e).unwrap();
+                let v = self.expr(x, col, 9);
+                format!("{v} as {}", self.ty(te))
+            }
             ExprKind::Block(_) => self.block_of(e, col, false),
             ExprKind::Lambda { params, ret, body } => {
                 let ps = self.params(params, col + 2);
@@ -1068,7 +1078,7 @@ impl Fmt<'_> {
                     h += &format!(" -> {}", self.ty(r));
                 }
                 match &body.kind {
-                    ExprKind::Block(_) => {
+                    ExprKind::Block(_) if as_dyn(body).is_none() => {
                         let b = self.block_of(body, col + width(&h) + 1, true);
                         format!("{h} {b}")
                     }

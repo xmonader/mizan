@@ -38,6 +38,14 @@ pub enum Value<'a> {
     ActorInit(Rc<str>),
     /// The `Net` capability or a socket (`TcpListener`, `TcpStream`, `UdpSocket`).
     Net(Rc<crate::net::NetObj>),
+    /// A `dyn Trait` value: a value with the concrete type its methods dispatch on (docs/dyn.md).
+    Dyn(Rc<DynVal<'a>>),
+}
+
+/// The payload of a `dyn Trait` value. It is never mutated: methods take `self` by value.
+pub struct DynVal<'a> {
+    pub ty: Ty,
+    pub val: Value<'a>,
 }
 
 #[derive(Clone)]
@@ -209,6 +217,7 @@ pub fn cmp_values<'a>(a: &Value<'a>, b: &Value<'a>) -> Ordering {
         (Value::Record(x), Value::Record(y)) => {
             x.name.cmp(&y.name).then_with(|| cmp_seq(x.fields.iter().map(|f| &f.1), y.fields.iter().map(|f| &f.1)))
         }
+        (Value::Dyn(x), Value::Dyn(y)) => x.ty.to_string().cmp(&y.ty.to_string()).then_with(|| cmp_values(&x.val, &y.val)),
         (Value::Variant(x), Value::Variant(y)) => x
             .enum_name
             .cmp(&y.enum_name)
@@ -236,6 +245,7 @@ pub fn values_eq<'a>(a: &Value<'a>, b: &Value<'a>) -> bool {
                 && x.enum_name == y.enum_name
                 && x.fields.iter().zip(y.fields.iter()).all(|(p, q)| values_eq(&p.1, &q.1))
         }
+        (Value::Dyn(x), Value::Dyn(y)) => x.ty == y.ty && values_eq(&x.val, &y.val),
         (Value::Func(_), _) | (Value::Scope(_), _) | (Value::Actor(_), _) | (Value::Task(_), _) | (Value::Sender(_), _) | (Value::Receiver(_), _) | (Value::Net(_), _) => false,
         _ => cmp_values(a, b) == Ordering::Equal && rank(a) == rank(b),
     }
@@ -314,6 +324,7 @@ pub fn show(v: &Value, top: bool) -> String {
         Value::Actor(a) => format!("<actor {}>", a.borrow().name),
         Value::ActorInit(n) => format!("<new {n}>"),
         Value::Net(o) => o.show(),
+        Value::Dyn(d) => show(&d.val, top),
     }
 }
 

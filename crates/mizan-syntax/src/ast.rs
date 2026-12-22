@@ -227,6 +227,8 @@ pub enum TypeKind {
     /// Empty tuple is `Unit`.
     Tuple(Vec<TypeExpr>),
     Fn(Vec<TypeExpr>, Box<TypeExpr>),
+    /// `dyn Trait`: an owned value of any type that implements the trait (docs/dyn.md).
+    Dyn(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -521,6 +523,23 @@ macro_rules! children {
 }
 
 /// Visit `e` and every expression inside it, parents first.
+/// The hidden local of a parsed `e as dyn Trait` (a name no source program can write).
+pub const AS_DYN: &str = "as dyn";
+
+/// `e as dyn Trait`, which the parser writes as `{ let <as dyn>: dyn Trait = e; <as dyn> }`:
+/// the operand and the `dyn` type.
+pub fn as_dyn(e: &Expr) -> Option<(&Expr, &TypeExpr)> {
+    let ExprKind::Block(ss) = &e.kind else { return None };
+    match ss.as_slice() {
+        [Stmt { kind: StmtKind::Let { pat: Pattern { kind: PatKind::Bind(n), .. }, ty: Some(te), value: Some(x), mutable: false }, .. }, Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::Ident(m), .. }), .. }]
+            if n == AS_DYN && m == AS_DYN && matches!(te.kind, TypeKind::Dyn(_)) =>
+        {
+            Some((x, te))
+        }
+        _ => None,
+    }
+}
+
 pub fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     f(e);
     let mut go = |x: &Expr| visit(x, f);

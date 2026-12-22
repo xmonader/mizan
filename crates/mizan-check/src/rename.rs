@@ -79,6 +79,7 @@ impl Ren<'_> {
                 ps.iter_mut().for_each(|x| self.ty(x));
                 self.ty(r);
             }
+            TypeKind::Dyn(tr) => self.global(tr),
         }
     }
 

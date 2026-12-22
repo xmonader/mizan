@@ -123,6 +123,8 @@ fn llvm_matches_interpreter() {
         eprintln!("  unsupported: {u}");
     }
     assert!(fails.is_empty(), "{} program(s) differ:\n{}", fails.len(), fails.join("\n"));
+    // `dyn Trait` (docs/dyn.md) is supported here: no `dyn` program may be rejected.
+    assert!(!unsupported.iter().any(|u| u.contains("_dyn_")), "dyn programs rejected: {unsupported:?}");
     assert!(matched >= 100, "only {matched} programs matched");
 }
 

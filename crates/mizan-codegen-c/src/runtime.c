@@ -19,7 +19,7 @@
 #define MZ_THREADS 1
 #endif
 
-enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_MAP, T_REC, T_VAR, T_RANGE, T_FUNC, T_ARGS, T_SCOPE, T_TASK, T_SEND, T_RECV, T_ACTOR };
+enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_MAP, T_REC, T_VAR, T_RANGE, T_FUNC, T_ARGS, T_SCOPE, T_TASK, T_SEND, T_RECV, T_ACTOR, T_DYN };
 enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD };
 enum { VID_SOME, VID_NONE, VID_OK, VID_ERR };
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW };
@@ -204,6 +204,22 @@ static V mz_closure(MzFnPtr fn, int n, const V *env) {
 }
 static V mz_fn_imm(MzFnPtr fn) { V v = mz_closure(fn, 0, NULL); v.u.o->rc = -1; return v; }
 
+/* ---------- `dyn Trait` values (docs/dyn.md) ----------
+ * A box holding a value and the vtable of its type's impl of the trait: one generic function
+ * pointer per trait method, in declaration order, each cast back to its exact type at the call.
+ * The box is never written after it is made (methods take `self` by value), so copies share it. */
+typedef V (*MzAnyFn)(void);
+typedef struct MzVt { const char *tname; const MzAnyFn *m; } MzVt;
+typedef struct { MzObj h; const MzVt *vt; V v; } MzDyn;
+#define DYN(v) ((MzDyn *)(v).u.o)
+static V mz_dyn(const MzVt *vt, V x) {
+    MzDyn *d = mz_alloc(sizeof(MzDyn));
+    d->h.rc = 1; d->vt = vt; d->v = x;
+    return mz_obj(T_DYN, d);
+}
+/* The value inside an owned `dyn` value, owned; the box is released. */
+static V mz_undyn(V d) { V x = mz_dup(DYN(d)->v); mz_drop(d); return x; }
+
 static void mz_free(V v) {
     switch (v.t) {
     case T_STR: case T_RANGE: free(v.u.o); break;
@@ -227,6 +243,7 @@ static void mz_free(V v) {
         for (int i = 0; i < f->n; i++) mz_drop(f->env[i]);
         free(f); break;
     }
+    case T_DYN: mz_drop(DYN(v)->v); free(v.u.o); break;
     default: mz_conc_free(v); break;
     }
 }
@@ -327,6 +344,7 @@ static void sb_show(MzSB *b, V v, int top) {
     }
     case T_RANGE: sb_i64(b, RNG(v)->lo); sb_puts(b, "..<"); sb_i64(b, RNG(v)->hi); break;
     case T_FUNC: sb_puts(b, "<fn>"); break;
+    case T_DYN: sb_show(b, DYN(v)->v, top); break;
     case T_SCOPE: case T_TASK: case T_SEND: case T_RECV: case T_ACTOR: mz_conc_show(b, v); break;
     case T_DUR: if (v.u.i % 1000 == 0) { sb_i64(b, v.u.i / 1000); sb_ch(b, 's'); } else { sb_i64(b, v.u.i); sb_puts(b, "ms"); } break;
     case T_CAP: {
@@ -458,6 +476,10 @@ static int mz_cmp(V a, V b) {
             if (!c) c = mz_strcmp3(AGG(a)->d->name, AGG(b)->d->name);
             return c ? c : mz_cmp_seq(AGG(a)->f, AGG(a)->d->n, AGG(b)->f, AGG(b)->d->n);
         }
+        case T_DYN: {
+            int c = mz_strcmp3(DYN(a)->vt->tname, DYN(b)->vt->tname);
+            return c ? c : mz_cmp(DYN(a)->v, DYN(b)->v);
+        }
         default: break;
         }
     }
@@ -489,6 +511,7 @@ static int mz_eq(V a, V b) {
             for (int i = 0; i < n; i++) if (!mz_eq(x->f[i], y->f[i])) return 0;
             return 1;
         }
+        case T_DYN: return !strcmp(DYN(a)->vt->tname, DYN(b)->vt->tname) && mz_eq(DYN(a)->v, DYN(b)->v);
         default: break;
         }
     }

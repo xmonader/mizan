@@ -51,6 +51,7 @@ construct the checks missed cannot silently continue.
 |---|---|
 | everything the native backend compiles that is not listed below (values, records, enums, generics, traits, closures, contracts and invariants, overflow checks, panics, `main` returning `Err`, `sys.args`, strings and Unicode, lists, maps, sets, `std` modules written in Mizan such as `bigint`, `decimal`, `json`, `regex`) | yes |
 | output (`sys.out.print`, `print_line`), exit status, command-line arguments | yes |
+| `dyn Trait` values (the native backend's vtables, docs/dyn.md) | yes |
 | `scope` blocks, tasks, `map_result`, deadlines | no: `M1200` (needs unwinding) |
 | channels, `select`, `par_map` | no: `M1201` |
 | actors | no: `M1202` (in practice reported as `M1200`, since actors run inside a `scope`) |

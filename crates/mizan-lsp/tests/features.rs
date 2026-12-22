@@ -254,3 +254,40 @@ fn code_action_adds_missing_named_arguments() {
     let fixed = src.replace("clamp(5)", "clamp(5, lo: panic(\"todo: lo\"), hi: panic(\"todo: hi\"))");
     assert!(code_actions(uri, &fixed, range(0, 0, 5, 0)).is_empty());
 }
+
+const DYN: &str = "module d
+
+trait Shape {
+  fn area(self) -> Float64
+}
+
+record Sq {
+  side: Float64
+}
+
+impl Shape for Sq {
+  fn area(self) -> Float64 = self.side * self.side
+}
+
+fn total(shapes: List[dyn Shape]) -> Float64 = shapes.map(fn(s) => s.area()).fold(0.0, fn(a, b) => a + b)
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  let one: dyn Shape = Sq(side: 2.0)
+  let two = Sq(side: 1.0) as dyn Shape
+  sys.out.print_line(\"${total([one, two])}\")
+}
+";
+
+#[test]
+fn hover_shows_dyn_types() {
+    let uri = "file:///nonexistent/mizan-lsp/d.mz";
+    let input = init() + &open(uri, DYN) + &at(1, "textDocument/hover", uri, 17, 7) + &at(2, "textDocument/hover", uri, 18, 7) + &at(3, "textDocument/hover", uri, 19, 25) + &end();
+    let (_, msgs) = session(&input);
+    assert!(diagnostics(&msgs, uri)[0].is_empty());
+    let h = result(&msgs, 1).at(&["contents", "value"]).unwrap().as_str().unwrap();
+    assert!(h.contains("let one: dyn Shape"), "{h}");
+    let h = result(&msgs, 2).at(&["contents", "value"]).unwrap().as_str().unwrap();
+    assert!(h.contains("let two: dyn Shape"), "{h}");
+    let h = result(&msgs, 3).at(&["contents", "value"]).unwrap().as_str().unwrap();
+    assert!(h.contains("fn total(shapes: List[dyn Shape]) -> Float64"), "{h}");
+}

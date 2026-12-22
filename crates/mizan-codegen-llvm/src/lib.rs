@@ -225,7 +225,15 @@ struct Gen<'a> {
     n: usize,
     fx: Fx,
     diags: Vec<Diagnostic>,
+    /// Trait declarations, vtables (`trait|type`), `dyn` dispatch thunks (`trait.method`) and
+    /// vtable entries already emitted.
+    traits: HashMap<&'a str, &'a TraitDecl>,
+    vtables: HashMap<String, String>,
+    thunks: HashMap<String, String>,
+    dyn_entries: BTreeSet<String>,
 }
+
+mod dynobj;
 
 /// The interpreter's `free_idents`: names whose values a failed contract reports.
 fn free_idents(e: &Expr, out: &mut Vec<String>) {
@@ -441,6 +449,10 @@ impl<'a> Gen<'a> {
             n: 0,
             fx: Fx::default(),
             diags: Vec::new(),
+            traits: HashMap::new(),
+            vtables: HashMap::new(),
+            thunks: HashMap::new(),
+            dyn_entries: BTreeSet::new(),
         };
         g.fid("value");
         g.fid("error");
@@ -462,6 +474,9 @@ impl<'a> Gen<'a> {
                     }
                     ItemKind::Alias(a) => {
                         g.aliases.insert(&a.name, a);
+                    }
+                    ItemKind::Trait(t) => {
+                        g.traits.insert(&t.name, t);
                     }
                     ItemKind::Enum(e) => {
                         enums.push(e);
@@ -1429,6 +1444,9 @@ impl<'a> Gen<'a> {
             let good = self.guard(&c);
             self.emit(&format!("call void @mzl_panic_refine(ptr {site}, ptr {m})"));
             self.resume(&good);
+        }
+        if let Some((tr, t)) = self.info.ann.dyn_coerce.get(&e.id) {
+            return self.box_dyn(e, v, tr, t);
         }
         v
     }
@@ -2682,6 +2700,9 @@ impl<'a> Gen<'a> {
             }
             Res::Method { self_ty, trait_name, name, targs } => {
                 let st = self.ty_now(self_ty);
+                if let Ty::Dyn(tr) = &st {
+                    return self.dyn_call(e, tr, name, recv, args, is_static);
+                }
                 let Some(d) = self.find_impl(&st, trait_name, name) else {
                     return self.unsup("M1100", e.span, &format!("the method `{name}` for `{st}`"));
                 };
@@ -3117,6 +3138,9 @@ impl<'a> Gen<'a> {
             }
             Some(Res::Method { self_ty, trait_name, name, targs }) => {
                 let st = self.ty_now(self_ty);
+                if let Ty::Dyn(tr) = &st {
+                    return self.dyn_fn_value(e, tr, name);
+                }
                 let Some(d) = self.find_impl(&st, trait_name, name) else {
                     return self.unsup("M1100", e.span, &format!("the method `{name}` for `{st}`"));
                 };

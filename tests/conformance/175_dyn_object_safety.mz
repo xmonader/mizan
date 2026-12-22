@@ -1,0 +1,37 @@
+// A trait used as `dyn` must be object safe: a generic method (M0720), `Self` outside the
+// receiver (M0721), a method without `self` (M0722), an associated type (M0723).
+// expect-error: M0720
+// expect-error: M0721
+// expect-error: M0721
+// expect-error: M0722
+// expect-error: M0723
+trait Pick {
+  fn pick[T](self, x: T) -> T
+}
+
+trait Same {
+  fn same(self, other: Self) -> Bool
+  fn copies(self) -> List[Self]
+}
+
+trait Make {
+  fn make() -> Int
+}
+
+trait Source {
+  type Item
+
+  fn get(self) -> Self.Item
+}
+
+fn a(x: dyn Pick) -> Unit = ()
+
+fn b(x: dyn Same) -> Unit = ()
+
+fn c(x: dyn Make) -> Unit = ()
+
+fn d(x: dyn Source) -> Unit = ()
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("unreachable")
+}

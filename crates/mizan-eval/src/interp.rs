@@ -104,6 +104,8 @@ pub struct Interp<'a> {
     actors: HashMap<&'a str, &'a ActorDecl>,
     variants: HashMap<&'a str, (&'a str, Vec<Rc<str>>)>,
     laws: HashMap<(String, String), &'a Law>,
+    /// Trait declarations, for the parameter names of methods called on `dyn` values.
+    traits: HashMap<&'a str, &'a TraitDecl>,
     tests: Vec<&'a TestDecl>,
     info: &'a CheckOutput,
     sm: &'a SourceMap,
@@ -220,6 +222,7 @@ fn deep<'a>(v: &Value<'a>) -> Value<'a> {
         Value::Variant(x) => Value::Variant(Rc::new(Var { enum_name: Rc::from(&*x.enum_name), name: Rc::from(&*x.name), fields: fields(&x.fields) })),
         Value::Args(a) => Value::Args(Rc::new((**a).clone())),
         Value::ActorInit(n) => Value::ActorInit(Rc::from(&**n)),
+        Value::Dyn(d) => Value::Dyn(Rc::new(DynVal { ty: d.ty.clone(), val: deep(&d.val) })),
         Value::Func(f) => Value::Func(Rc::new(match &**f {
             Func::User { name, targs } => Func::User { name: name.clone(), targs: targs.clone() },
             Func::Method { self_ty, trait_name, name, targs } => {
@@ -325,6 +328,7 @@ impl<'a> Interp<'a> {
             actors: HashMap::new(),
             variants: HashMap::new(),
             laws: HashMap::new(),
+            traits: HashMap::new(),
             tests: Vec::new(),
             info,
             sm,
@@ -362,6 +366,7 @@ impl<'a> Interp<'a> {
                         }
                     }
                     ItemKind::Trait(t) => {
+                        it.traits.insert(&t.name, t);
                         for l in &t.laws {
                             it.laws.insert((t.name.clone(), l.name.clone()), l);
                         }
@@ -585,6 +590,13 @@ impl<'a> Interp<'a> {
         Ok(v)
     }
 
+    fn trait_method(&self, tr: &str, name: &str, span: Span) -> R<'a, &'a FnDecl> {
+        match self.traits.get(tr).and_then(|t| t.methods.iter().find(|m| m.name == name)) {
+            Some(d) => Ok(d),
+            None => self.panic(span, format!("internal error: trait `{tr}` has no method `{name}`")),
+        }
+    }
+
     fn method_decl(&self, self_ty: &Ty, trait_name: &Option<String>, name: &str, span: Span) -> R<'a, &'a FnDecl> {
         let st = self.ty_now(self_ty);
         match self.find_impl(&st, trait_name, name) {
@@ -599,6 +611,14 @@ impl<'a> Interp<'a> {
             Func::User { name, targs } => {
                 let d = self.fns[name.as_str()];
                 let tyenv = self.generic_env(d, targs, None);
+                Ok(self.call_decl(d, tyenv, Vec::new(), vals, span)?.0)
+            }
+            Func::Method { self_ty: Ty::Dyn(_), trait_name, name, targs } => {
+                let mut vals = vals;
+                let (st, inner) = self.undyn(vals.remove(0), span)?;
+                vals.insert(0, inner);
+                let d = self.method_decl(&st, trait_name, name, span)?;
+                let tyenv = self.generic_env(d, targs, Some(&st));
                 Ok(self.call_decl(d, tyenv, Vec::new(), vals, span)?.0)
             }
             Func::Method { self_ty, trait_name, name, targs } => {
@@ -809,7 +829,18 @@ impl<'a> Interp<'a> {
                 return self.panic(e.span, format!("refinement violated: {m}"));
             }
         }
+        if let Some((_, t)) = self.info.ann.dyn_coerce.get(&e.id) {
+            return Ok(Value::Dyn(Rc::new(DynVal { ty: self.ty_now(t), val: v })));
+        }
         Ok(v)
+    }
+
+    /// The concrete type and value behind a `dyn` receiver.
+    fn undyn(&self, v: Value<'a>, span: Span) -> R<'a, (Ty, Value<'a>)> {
+        match v {
+            Value::Dyn(d) => Ok((d.ty.clone(), d.val.clone())),
+            _ => self.panic(span, "internal error: not a dyn value"),
+        }
     }
 
     fn eval_kind(&mut self, e: &'a Expr) -> R<'a, Value<'a>> {
@@ -1309,6 +1340,20 @@ impl<'a> Interp<'a> {
                 let r = self.builtin_mut(m, &place, vals, e.span)?;
                 self.recheck_path(&place, e.span)?;
                 Ok(r)
+            }
+            Some(Res::Method { self_ty, trait_name: Some(tr), name, targs }) if !is_static && matches!(self.ty_now(self_ty), Ty::Dyn(_)) => {
+                // Dynamic dispatch: the impl of the concrete type behind the `dyn` value. Arguments
+                // are placed by the trait's parameter names, which the checker used.
+                let sv = self.eval(recv)?;
+                let (st, inner) = self.undyn(sv, e.span)?;
+                let tm = self.trait_method(tr, name, e.span)?;
+                let d = self.method_decl(&st, &Some(tr.clone()), name, e.span)?;
+                let tyenv = self.generic_env(d, targs, Some(&st));
+                let (mut vals, places) = self.eval_args(&tm.params[1..], args)?;
+                vals.insert(0, inner);
+                let (v, finals) = self.call_decl(d, tyenv, Vec::new(), vals, e.span)?;
+                self.write_back(places, &finals, 1, e.span)?;
+                Ok(v)
             }
             Some(Res::Method { self_ty, trait_name, name, targs }) => {
                 let d = self.method_decl(self_ty, trait_name, name, e.span)?;
@@ -1864,6 +1909,7 @@ impl<'a> Interp<'a> {
             actors: self.actors.clone(),
             variants: self.variants.iter().map(|(k, (e, fs))| (*k, (*e, fs.iter().map(|f| Rc::from(&**f)).collect()))).collect(),
             laws: self.laws.clone(),
+            traits: self.traits.clone(),
             tests: Vec::new(),
             info: self.info,
             sm: self.sm,
@@ -1902,6 +1948,7 @@ impl<'a> Interp<'a> {
             actors: self.actors.clone(),
             variants: self.variants.clone(),
             laws: self.laws.clone(),
+            traits: self.traits.clone(),
             tests: Vec::new(),
             info: self.info,
             sm: self.sm,

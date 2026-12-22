@@ -47,6 +47,7 @@ struct ImplInfo<'a> {
     methods: BTreeMap<String, (Sig, &'a FnDecl)>,
 }
 
+mod dynobj;
 mod stdm;
 
 const BUILTIN_TYPES: &[&str] = &[
@@ -127,6 +128,8 @@ pub(crate) struct Ck<'a> {
     pending_assoc: Vec<(Ty, String, String, Ty, Span)>,
     /// Names of all associated types declared by traits.
     assoc_names: HashSet<String>,
+    /// Every `dyn Trait` written in a type, for the object-safety check.
+    dyn_uses: Vec<(String, Span)>,
 }
 
 /// Bind the parameters of an impl's target pattern (`List[T]`) against a type (`List[Int]`).
@@ -181,6 +184,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         from_impls: Vec::new(),
         pending_assoc: Vec::new(),
         assoc_names: modules.iter().flat_map(|m| m.items.iter()).filter_map(|it| if let ItemKind::Trait(t) = &it.kind { Some(t.assoc.iter().map(|a| a.0.clone())) } else { None }).flatten().collect(),
+        dyn_uses: Vec::new(),
     };
     for m in modules {
         ck.imports(m);
@@ -193,6 +197,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
     ck.collect_actors(modules);
     ck.check_bodies(modules);
     ck.check_main();
+    ck.check_dyn_uses();
     let out = ck.finish();
     (out, ck.diags)
 }
@@ -355,7 +360,11 @@ impl<'a> Ck<'a> {
         } else if let Some(b) = self.distinct_base(&a).filter(|b| self.clone_trial_coerce(b, &e)) {
             self.err("M0303", span, format!("`{a}` is a distinct type and does not mix with `{e}`; use `.value` to get the `{b}`"));
         } else {
-            self.err("M0300", span, format!("type mismatch: expected `{e}`, found `{a}`"));
+            let d = Diagnostic::new("M0300", span, format!("type mismatch: expected `{e}`, found `{a}`"));
+            self.diags.push(match Self::dyn_hint(&a, &e) {
+                Some(n) => d.with_note(n),
+                None => d,
+            });
         }
         false
     }
@@ -577,6 +586,7 @@ impl<'a> Ck<'a> {
                 let ps = ps.iter().map(|t| self.resolve_te(t, gn, self_ty)).collect();
                 Ty::Fn(ps, Box::new(self.resolve_te(r, gn, self_ty)))
             }
+            TypeKind::Dyn(tr) => self.resolve_dyn(tr, te.span),
             TypeKind::Named(n, args) => {
                 let a: Vec<Ty> = args.iter().map(|t| self.resolve_te(t, gn, self_ty)).collect();
                 let want = |s: &mut Self, k: usize| {
@@ -953,7 +963,8 @@ impl<'a> Ck<'a> {
                             Some((is, f)) => {
                                 let want: Vec<Ty> = ts.params.iter().map(|p| p.ty.subst(&map)).collect();
                                 let got: Vec<Ty> = is.params.iter().map(|p| p.ty.clone()).collect();
-                                if !assoc_missing && (want != got || ts.ret.subst(&map) != is.ret || ts.has_self != is.has_self || !is.generics.is_empty()) {
+                                let inout_differs = ts.params.iter().zip(&is.params).any(|(a, b)| a.inout != b.inout);
+                                if !assoc_missing && (want != got || inout_differs || ts.ret.subst(&map) != is.ret || ts.has_self != is.has_self || !is.generics.is_empty()) {
                                     let (span, ws) = (f.name_span, Ty::func(want, ts.ret.subst(&map)));
                                     self.err("M0701", span, format!("method `{mn}` does not match trait `{tn}`: expected `{ws}`"));
                                 }
@@ -1254,6 +1265,7 @@ impl<'a> Ck<'a> {
         match self.resolve(t) {
             Ty::Error | Ty::Var(_) | Ty::Never => true,
             Ty::Param(p) => self.cx.generics.iter().any(|(n, bs)| *n == p && bs.iter().any(|b| b == tr)),
+            Ty::Dyn(d) => d == tr,
             other => {
                 if let Some(info) = self.impl_for(tr, &other) {
                     if info.generics.is_empty() {
@@ -1321,6 +1333,9 @@ impl<'a> Ck<'a> {
             ann.types.insert(id, z(self, &t));
         }
         for t in ann.narrow.values_mut() {
+            *t = z(self, t);
+        }
+        for (_, t) in ann.dyn_coerce.values_mut() {
             *t = z(self, t);
         }
         for r in ann.res.values_mut() {
@@ -1493,6 +1508,9 @@ impl<'a> Ck<'a> {
             Some(x) => {
                 if self.resolve(&t) == Ty::Never {
                     return Ty::Never;
+                }
+                if let Some(r) = self.dyn_coercion(e, &t, x) {
+                    return r;
                 }
                 self.narrow_at = Some(e.id);
                 let ok = self.expect(&t, x, e.span);
@@ -2047,6 +2065,8 @@ impl<'a> Ck<'a> {
             Eq | Ne => {
                 if matches!(l, Ty::Fn(..)) {
                     self.err("M0305", span, "functions cannot be compared");
+                } else if matches!(l, Ty::Dyn(_)) {
+                    self.err("M0305", span, format!("`{zl}` values cannot be compared: they may hold values of different types"));
                 } else if !same {
                     self.mix_error(&zl, &zr, sym, span);
                 }
@@ -2754,6 +2774,11 @@ impl<'a> Ck<'a> {
             Ty::Param(p) => {
                 if let Some((tr, sig)) = self.bound_method(p, name) {
                     return self.call_method(e, sig, Some(tr), rt.clone(), name, args, true);
+                }
+            }
+            Ty::Dyn(tr) => {
+                if let Some(sig) = self.traits.get(tr).and_then(|t| t.methods.get(name)).cloned() {
+                    return self.call_method(e, sig, Some(tr.clone()), rt.clone(), name, args, true);
                 }
             }
             _ => {}

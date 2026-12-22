@@ -52,6 +52,7 @@ is one translation unit: the runtime (`crates/mizan-codegen-c/src/runtime.c`, em
 | records, enums (with named fields), `with`, field and index assignment, compound assignment | supported |
 | refinement (`range`/`where`), `distinct` types, `T.check`, `T.parse`, `T.from`, `.value` | supported |
 | functions, named arguments, `inout`, recursion, generics (monomorphized), traits and impls, `Self` | supported |
+| `dyn Trait` values: vtables and dynamic dispatch (docs/dyn.md) | supported |
 | closures (captured by value), functions and methods as values, `|>` pipelines | supported |
 | `if`, `match` (guards, nested, literal, range and tuple patterns), `while`, `for`, `loop`/`break` value, `return`, `?` | supported |
 | contracts: `requires`, `ensures`, `old`, invariants, loop invariants, `decreases`, `assert`, `forall`/`exists` | supported |

@@ -743,6 +743,7 @@ impl<'p> Vis<'p> {
                 ps.iter().for_each(|x| self.ty(x));
                 self.ty(r);
             }
+            TypeKind::Dyn(tr) => self.need(tr, &format!("`{tr}`"), t.span),
         }
     }
 

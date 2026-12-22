@@ -1,0 +1,92 @@
+// dyn Trait inside data: record fields, enum variants, Option, Map values and a dyn value that
+// holds another; copies are copy-on-write values. A trait method may take `inout` arguments.
+// expect-output: box(lamp: 40W) / box(fan: 75W)
+// expect-output: total 115
+// expect-output: Room(name: "hall", main: Lamp(watts: 40), spare: Some(Fan(watts: 75)))
+// expect-output: Room(name: "hall", main: Fan(watts: 75), spare: None)
+// expect-output: nested: box(box(lamp: 40W)) = 40W
+// expect-output: tree: lamp: 40W | 3W | fan: 75W
+// expect-output: map: {"a": Lamp(watts: 40), "b": 3}
+// expect-output: count 3, watts 118
+trait Device {
+  fn label(self) -> String
+  fn watts(self) -> Int
+  fn tally(self, inout count: Int, inout sum: Int) -> Unit {
+    count = count + 1
+    sum = sum + self.watts()
+  }
+}
+
+record Lamp {
+  watts: Int
+}
+
+record Fan {
+  watts: Int
+}
+
+record Boxed {
+  inner: dyn Device
+}
+
+impl Device for Lamp {
+  fn label(self) -> String = "lamp: ${self.watts}W"
+  fn watts(self) -> Int = self.watts
+}
+
+impl Device for Fan {
+  fn label(self) -> String = "fan: ${self.watts}W"
+  fn watts(self) -> Int = self.watts
+}
+
+impl Device for Int {
+  fn label(self) -> String = "${self}W"
+  fn watts(self) -> Int = self
+}
+
+impl Device for Boxed {
+  fn label(self) -> String = "box(" + self.inner.label() + ")"
+  fn watts(self) -> Int = self.inner.watts()
+}
+
+record Room {
+  name: String
+  main: dyn Device
+  spare: Option[dyn Device]
+}
+
+enum Tree {
+  Leaf(d: dyn Device)
+  Node(l: Tree, r: Tree)
+}
+
+fn labels(t: Tree) -> String = match t {
+  Leaf(d: d) => d.label()
+  Node(l: l, r: r) => labels(l) + " | " + labels(r)
+}
+
+fn main(sys: System) -> Unit {
+  let a = Boxed(inner: Lamp(watts: 40))
+  let b = Boxed(inner: Fan(watts: 75))
+  sys.out.print_line(a.label() + " / " + b.label())
+  sys.out.print_line("total ${a.watts() + b.watts()}")
+  let room = Room(name: "hall", main: Lamp(watts: 40), spare: Some(Fan(watts: 75)))
+  let moved = room with { main: Fan(watts: 75), spare: None }
+  sys.out.print_line("${room}")
+  sys.out.print_line("${moved}")
+  let nested: dyn Device = Boxed(inner: a)
+  sys.out.print_line("nested: ${nested.label()} = ${nested.watts()}W")
+  let t = Node(l: Leaf(d: Lamp(watts: 40)), r: Node(l: Leaf(d: 3), r: Leaf(d: Fan(watts: 75))))
+  sys.out.print_line("tree: ${labels(t)}")
+  var m: Map[String, dyn Device] = Map.empty()
+  m["a"] = Lamp(watts: 40)
+  m["b"] = 3
+  sys.out.print_line("map: ${m}")
+  var count = 0
+  var sum = 0
+  let all: List[dyn Device] = [room.main, m["b"], b]
+  for d in all {
+    d.tally(inout count, sum: inout sum)
+  }
+  sys.out.print_line("count ${count}, watts ${sum}")
+}
