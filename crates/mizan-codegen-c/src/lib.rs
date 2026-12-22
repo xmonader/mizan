@@ -22,7 +22,7 @@ use std::process::Command;
 pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
-const BUILTINS: &[&str] = &[
+pub const BUILTINS: &[&str] = &[
     "ptr_is_null",
     "len", "is_empty", "split", "words", "lines", "lowercase", "uppercase", "trim", "to_string", "contains",
     "starts_with", "ends_with", "abs", "min", "max", "to_float", "sqrt", "floor", "ceil", "round", "to_int", "get",
@@ -42,8 +42,8 @@ const BUILTINS: &[&str] = &[
     "set_intersection", "set_difference", "set_is_subset",
 ];
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
-const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null"];
-const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove"];
+pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null"];
+pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove"];
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.
 pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<String, Vec<Diagnostic>> {

@@ -1,0 +1,26 @@
+// Benchmark (docs/native.md, docs/llvm.md): 1 000 000 `push`es, a `for` over the list with map
+// updates, and a `map`/`with` pipeline. Every check (overflow, bounds, copy on write) stays on.
+record Acc { n: Int, total: Int }
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  var xs: List[Int] = []
+  var i = 0
+  while i < 1000000 {
+    xs.push(i * 7 % 1000)
+    i += 1
+  }
+  var counts: Map[Int, Int] = Map.empty()
+  for x in xs {
+    let k = x % 100
+    if counts.contains_key(k) {
+      counts[k] = counts[k] + 1
+    } else {
+      counts[k] = 1
+    }
+  }
+  var acc = Acc(n: 0, total: 0)
+  for x in xs.take(200000).map(fn(x) => x * 2) {
+    acc = acc with { n: acc.n + 1, total: acc.total + x }
+  }
+  sys.out.print_line("${xs.len()} ${counts.len()} ${counts[7]} ${acc.n} ${acc.total}")
+}

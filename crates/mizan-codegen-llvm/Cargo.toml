@@ -1,0 +1,13 @@
+[package]
+name = "mizan-codegen-llvm"
+description = "LLVM backend for Mizan: type-checked programs to textual LLVM IR, linked with the native C runtime"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mizan-syntax = { path = "../mizan-syntax" }
+mizan-check = { path = "../mizan-check" }
+mizan-codegen-c = { path = "../mizan-codegen-c" }
