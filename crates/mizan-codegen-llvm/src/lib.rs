@@ -1577,6 +1577,9 @@ impl<'a> Gen<'a> {
                 self.rel(&vals[1]);
                 v
             }
+            ExprKind::Try(_) if matches!(self.info.ann.res.get(&e.id), Some(Res::Method { .. })) => {
+                self.unsup("M1100", e.span, "an error conversion through `From` in `?`")
+            }
             ExprKind::Try(inner) => {
                 let v = self.expr(inner);
                 let v = self.own(v);

@@ -446,7 +446,7 @@ code actions, workspace symbols, incremental re-checking (every change re-checks
 
 ## Status
 
-| Area | Done (v0.5) | Not yet |
+| Area | Done (v0.6) | Not yet |
 | --- | --- | --- |
 | Syntax | Lexer with spans, `${}` interpolation, newline rules; recursive-descent parser for every construct in the tour, error recovery at item boundaries; `mizan fmt`; hygienic macros (`name!()`, `name! {}`, `@attr`), `@derive(Eq, Show, Hash, Ord, Json)`, `mizan expand` ([docs/macros.md](docs/macros.md)) | `$(...)*` repetition, macros in type/pattern position, sharing macros across modules (see docs/macros.md) |
 | Modules | `module`, explicit `import` of std items (`std.text`, `std.fs`, `std.cli`, `std.io`, `std.concurrent`, `std.time`, `std.rand`, `std.env`, `std.process`, `std.collections`, `std.json`, `std.regex`, `std.log`, `std.test`); projects with `mizan.toml` and `src/`, user modules, `pub` visibility, cycle detection, `mizan new`; packages with path/git dependencies, `mizan.lock` with SHA-256 hashes, vendoring, capability manifests and approvals, API diff and semver check ([docs/packages.md](docs/packages.md)) | Registry, signing, version ranges, `publish`, separate compilation, private names repeated across modules (see deviations), re-exports, qualified references (`util.f()`) |
@@ -467,6 +467,13 @@ list lambdas, `for`/`break`/`continue` and `?`, plus `--trust-proofs` ([docs/ver
 methods, `const`, the must-use warning, LSP signature help/workspace symbols/semantic tokens, and a REPL that runs each
 statement once with history and completion ([docs/types-v05.md](docs/types-v05.md)). Rows above that say otherwise are
 superseded by those docs.
+
+Added in v0.6: an LLVM backend (`mizan build --backend llvm`, same coverage as the C backend, [docs/llvm.md](docs/llvm.md)); a
+WebAssembly target (`mizan build --target wasm32-wasi`, [docs/wasm.md](docs/wasm.md)); a signed package registry with an
+append-only Merkle log and version ranges (`mizan registry serve`, `mizan pkg publish`, [docs/registry.md](docs/registry.md));
+associated types, generic impls with coherence checks, `From` in `?`, explicit type arguments, sized integer types and LSP
+code actions ([docs/types-v05.md](docs/types-v05.md)). Still not done: `dyn Trait`, affine resource types, the Lean
+soundness proof of the core calculus, TLS.
 
 ### Deviations from docs/DESIGN.md
 
