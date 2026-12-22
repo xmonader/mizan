@@ -27,6 +27,7 @@ records.run           .       1  run records.mz
 records.run           .       1  @native c records.mz
 shapes.run            .       0  run shapes.mz
 nonexhaustive.check   .       1  check nonexhaustive.mz
+nonexhaustive.json    .       1  check nonexhaustive.mz --format json
 refine.run            .       0  run refine.mz
 refine_errors.check   .       1  check refine_errors.mz
 named_args.check      .       1  check named_args.mz
@@ -71,6 +72,10 @@ repl.session          .       0  @stdin repl_session.txt repl
 
 hello.new             .       0  @new hello
 hello.run             .       0  run hello
+hello.run             .       0  @native c hello
+hello.check           .       0  check hello
+hello.fmt             .       0  fmt hello --check
+pkg_app.lock          pkg     0  pkg lock app
 pkg_app.run           pkg     0  run app
 pkg_strict.run        pkg     1  run strict
 pkg_app.tree          pkg     0  pkg tree app
