@@ -1,8 +1,9 @@
-// std.http: a small HTTP/1.1 client and server written on std.net (docs/net.md).
-// No TLS and no keep-alive: every exchange uses one connection, closed after the response.
+// std.http: a small HTTP/1.1 client and server written on std.net and std.tls (docs/net.md,
+// docs/tls.md). No keep-alive: every exchange uses one connection, closed after the response.
 module std.http
 
 import std.net.{Net, TcpListener, TcpStream, NetError}
+import std.tls.{TlsError, TlsClientConfig, TlsServerConfig, TlsListener, TlsStream}
 
 // Header names are stored lower-case; `header(name)` looks one up case-insensitively.
 pub record Request {
@@ -23,6 +24,7 @@ pub enum HttpError {
   HttpNet(error: NetError)
   HttpBadUrl(url: String)
   HttpBadResponse(message: String)
+  HttpTls(error: TlsError)
 }
 
 // Limits on what a server reads: the request line and headers together, and the body.
@@ -40,6 +42,45 @@ record HtUrl {
   host: String
   port: Int
   target: String
+  tls: Bool
+}
+
+// A connection in the clear or over TLS; both read and write the same way.
+enum HtConn {
+  HtPlain(c: TcpStream)
+  HtTls(t: TlsStream)
+}
+
+impl HtConn {
+  fn read_line_max(self, n: Int) -> Result[Option[String], NetError] = match self {
+    HtPlain(c: c) => c.read_line_max(n)
+    HtTls(t: t) => t.read_line_max(n)
+  }
+
+  fn read_exact(self, n: Int) -> Result[List[Int], NetError] = match self {
+    HtPlain(c: c) => c.read_exact(n)
+    HtTls(t: t) => t.read_exact(n)
+  }
+
+  fn read_rest(self, max: Int) -> Result[String, NetError] = match self {
+    HtPlain(c: c) => c.read_rest(max)
+    HtTls(t: t) => t.read_rest(max)
+  }
+
+  fn write_text(self, text: String) -> Result[Unit, NetError] = match self {
+    HtPlain(c: c) => c.write_text(text)
+    HtTls(t: t) => t.write_text(text)
+  }
+
+  fn shutdown(self) -> Unit = match self {
+    HtPlain(c: c) => c.shutdown()
+    HtTls(t: t) => t.shutdown()
+  }
+
+  fn close(self) -> Unit = match self {
+    HtPlain(c: c) => c.close()
+    HtTls(t: t) => t.close()
+  }
 }
 
 impl HttpLimits {
@@ -69,8 +110,9 @@ impl Response {
 impl HttpError {
   fn message(self) -> String = match self {
     HttpNet(error: e) => e.message()
-    HttpBadUrl(url: u) => "bad URL `" + u + "` (only http://host[:port]/path is supported)"
+    HttpBadUrl(url: u) => "bad URL `" + u + "` (expected http:// or https://host[:port]/path)"
     HttpBadResponse(message: m) => "bad response: " + m
+    HttpTls(error: e) => e.message()
   }
 }
 
@@ -170,7 +212,7 @@ fn ht_query(s: String) -> Map[String, String] {
   m
 }
 
-fn ht_line(c: TcpStream, budget: Int) -> Result[String, HtFail] {
+fn ht_line(c: HtConn, budget: Int) -> Result[String, HtFail] {
   if budget <= 0 { return Err(ht_fail(431, message: "request header section too large")) }
   match c.read_line_max(budget) {
     Ok(o) => match o {
@@ -184,7 +226,7 @@ fn ht_line(c: TcpStream, budget: Int) -> Result[String, HtFail] {
 }
 
 // Header lines up to the blank line; `start` bytes of the section are already used.
-fn ht_headers(c: TcpStream, start: Int, limit: Int) -> Result[Map[String, String], HtFail] {
+fn ht_headers(c: HtConn, start: Int, limit: Int) -> Result[Map[String, String], HtFail] {
   var h: Map[String, String] = Map.empty()
   var used = start
   while true {
@@ -207,12 +249,12 @@ fn ht_headers(c: TcpStream, start: Int, limit: Int) -> Result[Map[String, String
   Ok(h)
 }
 
-fn ht_bytes(c: TcpStream, n: Int) -> Result[List[Int], HtFail] = match c.read_exact(n) {
+fn ht_bytes(c: HtConn, n: Int) -> Result[List[Int], HtFail] = match c.read_exact(n) {
   Ok(b) => Ok(b)
   Err(e) => Err(ht_fail(400, message: e.message()))
 }
 
-fn ht_chunked(c: TcpStream, max: Int) -> Result[String, HtFail] {
+fn ht_chunked(c: HtConn, max: Int) -> Result[String, HtFail] {
   var body: List[Int] = []
   while true {
     let line = ht_line(c, budget: 1024)?
@@ -235,12 +277,12 @@ fn ht_chunked(c: TcpStream, max: Int) -> Result[String, HtFail] {
   Ok(String.from_utf8(body))
 }
 
-fn ht_rest(c: TcpStream, max: Int) -> Result[String, HtFail] = match c.read_rest(max) {
+fn ht_rest(c: HtConn, max: Int) -> Result[String, HtFail] = match c.read_rest(max) {
   Ok(s) => Ok(s)
   Err(e) => Err(ht_fail(if e.code() == "net.too_large" { 413 } else { 400 }, message: e.message()))
 }
 
-fn ht_body(c: TcpStream, headers: Map[String, String], max: Int, until_close: Bool) -> Result[String, HtFail] {
+fn ht_body(c: HtConn, headers: Map[String, String], max: Int, until_close: Bool) -> Result[String, HtFail] {
   let te = headers.get("transfer-encoding").or("").to_lower()
   if te.contains("chunked") { return ht_chunked(c, max: max) }
   match headers.get("content-length") {
@@ -254,7 +296,7 @@ fn ht_body(c: TcpStream, headers: Map[String, String], max: Int, until_close: Bo
   }
 }
 
-fn ht_read_request(c: TcpStream, limits: HttpLimits) -> Result[Request, HtFail] {
+fn ht_read_request(c: HtConn, limits: HttpLimits) -> Result[Request, HtFail] {
   let first = ht_line(c, budget: limits.max_header_bytes)?
   let parts = first.split(" ")
   if parts.len() != 3 { return Err(ht_fail(400, message: "malformed request line")) }
@@ -293,8 +335,8 @@ fn ht_response_head(r: Response) -> String {
   head + "content-length: ${r.body.to_utf8().len()}\r\nconnection: close\r\n\r\n"
 }
 
-fn ht_accept(l: TcpListener) -> Result[TcpStream, HttpError] = match l.accept() {
-  Ok(c) => Ok(c)
+fn ht_accept(l: TcpListener) -> Result[HtConn, HttpError] = match l.accept() {
+  Ok(c) => Ok(HtPlain(c: c))
   Err(e) => Err(HttpNet(error: e))
 }
 
@@ -303,9 +345,19 @@ fn ht_listen(net: Net, addr: String) -> Result[TcpListener, HttpError] = match n
   Err(e) => Err(HttpNet(error: e))
 }
 
-fn ht_connect(net: Net, addr: String) -> Result[TcpStream, HttpError] = match net.connect(addr) {
-  Ok(c) => Ok(c)
-  Err(e) => Err(HttpNet(error: e))
+fn ht_connect(net: Net, u: HtUrl, tls: TlsClientConfig) -> Result[HtConn, HttpError] {
+  let addr = u.host + ":${u.port}"
+  if u.tls {
+    match net.tls_connect_with(addr, tls) {
+      Ok(t) => Ok(HtTls(t: t))
+      Err(e) => Err(HttpTls(error: e))
+    }
+  } else {
+    match net.connect(addr) {
+      Ok(c) => Ok(HtPlain(c: c))
+      Err(e) => Err(HttpNet(error: e))
+    }
+  }
 }
 
 fn ht_sent(r: Result[Unit, NetError]) -> Result[Unit, HttpError] = match r {
@@ -314,7 +366,7 @@ fn ht_sent(r: Result[Unit, NetError]) -> Result[Unit, HttpError] = match r {
 }
 
 // Answer one request on `c` and close it. Write errors (the client went away) are ignored.
-fn ht_answer(c: TcpStream, handler: fn(Request) -> Response, limits: HttpLimits) {
+fn ht_answer(c: HtConn, handler: fn(Request) -> Response, limits: HttpLimits) {
   let resp = match ht_read_request(c, limits: limits) {
     Ok(req) => handler(req)
     Err(f) => Response.text(f.status, body: f.message + "\n")
@@ -359,21 +411,64 @@ pub fn http_serve(
   r
 }
 
+// Like `http_serve_on` over TLS. A client whose handshake fails is skipped (and not counted).
+pub fn https_serve_on(
+  l: TlsListener,
+  handler: fn(Request) -> Response,
+  max_requests: Option[Int],
+  limits: HttpLimits,
+) -> Result[Unit, HttpError] {
+  let n = max_requests.or(-1)
+  var served = 0
+  while n < 0 or served < n {
+    match l.accept() {
+      Ok(t) => {
+        ht_answer(HtTls(t: t), handler: handler, limits: limits)
+        served += 1
+      }
+      Err(e) => if e.code() != "tls.client_failed" { return Err(HttpTls(error: e)) }
+    }
+  }
+  Ok(())
+}
+
+pub fn https_serve(
+  net: Net,
+  addr: String,
+  tls: TlsServerConfig,
+  handler: fn(Request) -> Response,
+  max_requests: Option[Int],
+) -> Result[Unit, HttpError] {
+  let l = match net.tls_listen(addr, tls) {
+    Ok(x) => x
+    Err(e) => return Err(HttpTls(error: e))
+  }
+  let r = https_serve_on(
+    l,
+    handler: handler,
+    max_requests: max_requests,
+    limits: HttpLimits.standard(),
+  )
+  l.close()
+  r
+}
+
 fn ht_parse_url(url: String) -> Result[HtUrl, HttpError] {
-  if not url.starts_with("http://") { return Err(HttpBadUrl(url: url)) }
-  let rest = url.slice(7, url.len())
+  let tls = url.starts_with("https://")
+  if not tls and not url.starts_with("http://") { return Err(HttpBadUrl(url: url)) }
+  let rest = url.slice(if tls { 8 } else { 7 }, url.len())
   let slash = rest.find("/").or(rest.len())
   let hostport = rest.slice(0, slash)
   let target = if slash < rest.len() { rest.slice(slash, rest.len()) } else { "/" }
   if hostport.is_empty() { return Err(HttpBadUrl(url: url)) }
   let colon = hostport.find(":").or(-1)
   let host = if colon < 0 { hostport } else { hostport.slice(0, colon) }
-  let port = if colon < 0 { 80 } else { ht_uint(hostport.slice(colon + 1, hostport.len())) }
+  let port = if colon < 0 { if tls { 443 } else { 80 } } else { ht_uint(hostport.slice(colon + 1, hostport.len())) }
   if host.is_empty() or port < 1 or port > 65535 { return Err(HttpBadUrl(url: url)) }
-  Ok(HtUrl(host: host, port: port, target: target))
+  Ok(HtUrl(host: host, port: port, target: target, tls: tls))
 }
 
-fn ht_read_response(c: TcpStream, method: String) -> Result[Response, HtFail] {
+fn ht_read_response(c: HtConn, method: String) -> Result[Response, HtFail] {
   let limit = 65536
   let first = ht_line(c, budget: limit)?
   let parts = first.split(" ")
@@ -395,16 +490,35 @@ fn ht_read_response(c: TcpStream, method: String) -> Result[Response, HtFail] {
 
 // One request on a fresh connection. `headers` are sent as given; Host, Connection and
 // (when there is a body or the method is POST, PUT or PATCH) Content-Length are added.
+// `https://` URLs check the server against the system trust store.
 pub fn http_request(
   net: Net,
   method: String,
   url: String,
   headers: Map[String, String],
   body: String,
+) -> Result[Response, HttpError] = http_request_with(
+  net,
+  method: method,
+  url: url,
+  headers: headers,
+  body: body,
+  tls: TlsClientConfig.system().with_alpn(["http/1.1"]),
+)
+
+// Like `http_request`; `https://` URLs use `tls` (for example a private CA).
+pub fn http_request_with(
+  net: Net,
+  method: String,
+  url: String,
+  headers: Map[String, String],
+  body: String,
+  tls: TlsClientConfig,
 ) -> Result[Response, HttpError] {
   let u = ht_parse_url(url)?
-  let c = ht_connect(net, addr: u.host + ":${u.port}")?
-  var head = method + " " + u.target + " HTTP/1.1\r\nhost: " + u.host + (if u.port == 80 {
+  let c = ht_connect(net, u: u, tls: tls)?
+  let default_port = if u.tls { 443 } else { 80 }
+  var head = method + " " + u.target + " HTTP/1.1\r\nhost: " + u.host + (if u.port == default_port {
     ""
   } else {
     ":${u.port}"
@@ -433,4 +547,13 @@ pub fn http_get(net: Net, url: String) -> Result[Response, HttpError] = http_req
   url: url,
   headers: Map.empty(),
   body: "",
+)
+
+pub fn http_get_with(net: Net, url: String, tls: TlsClientConfig) -> Result[Response, HttpError] = http_request_with(
+  net,
+  method: "GET",
+  url: url,
+  headers: Map.empty(),
+  body: "",
+  tls: tls,
 )

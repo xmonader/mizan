@@ -1,0 +1,109 @@
+// expect-output: refused: certificate rejected (unknown_issuer): the certificate for `localhost` is not signed by a trusted certificate authority
+// expect-output: 200 hello mizan over https
+// expect-output: 201 posted 11 bytes
+// expect-output: bad URL `ftp://x/` (expected http:// or https://host[:port]/path)
+// expect-output: served
+// HTTPS: `https_serve_on` and `http_request_with` over loopback (interpreter only; docs/tls.md).
+import std.http.{Request, Response, HttpError, HttpLimits, http_get, http_get_with, http_request_with, https_serve_on}
+import std.tls.{TlsClientConfig, TlsServerConfig}
+
+// A test CA and a certificate for localhost / 127.0.0.1 (P-256, valid until 2046). The key is
+// for these tests only.
+fn ca_pem() -> String = [
+  "-----BEGIN CERTIFICATE-----",
+  "MIIBrTCCAVOgAwIBAgIUMQo+I/RD4e/zjcg1xO8nPyS33pUwCgYIKoZIzj0EAwIw",
+  "JDEiMCAGA1UEAwwZTWl6YW4gQ29uZm9ybWFuY2UgVGVzdCBDQTAeFw0yNjEyMjIy",
+  "MjI1NDdaFw00NjEyMTcyMjI1NDdaMCQxIjAgBgNVBAMMGU1pemFuIENvbmZvcm1h",
+  "bmNlIFRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATT34Du7RozTWfF",
+  "N36bx3a+2+jDfU4uy5/VO6Mbohe407XG9kvfT+XN+RwJiO8xf0Et+j2ba56CtxKH",
+  "ok20lNRQo2MwYTAdBgNVHQ4EFgQUG/WMe0SG85pOCU8DaIuMqIriclkwHwYDVR0j",
+  "BBgwFoAUG/WMe0SG85pOCU8DaIuMqIriclkwDwYDVR0TAQH/BAUwAwEB/zAOBgNV",
+  "HQ8BAf8EBAMCAgQwCgYIKoZIzj0EAwIDSAAwRQIhAO4SmJpmAcGOWehXnxdPY2gs",
+  "d4cHT8p8RHM/KGdsRo9wAiBqlKYM8Em+Y2cX0mrtDLeq/IlpEMqmnL5mTW9qNvGf",
+  "zA==",
+  "-----END CERTIFICATE-----",
+].join(
+  "\n",
+)
+
+fn cert_pem() -> String = [
+  "-----BEGIN CERTIFICATE-----",
+  "MIIBuDCCAV6gAwIBAgICIAAwCgYIKoZIzj0EAwIwJDEiMCAGA1UEAwwZTWl6YW4g",
+  "Q29uZm9ybWFuY2UgVGVzdCBDQTAeFw0yNjEyMjIyMjI1NDdaFw00NjEyMTcyMjI1",
+  "NDdaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMGByqGSM49AgEGCCqGSM49AwEH",
+  "A0IABPU4roFqCDwiUiiDDzY91Nqk2mKTyLwYMSkDz+mejC+51WOkyq4xoRLn9ybs",
+  "2MHisl8BMYrV7yCZvjJRXr7p6z+jgY8wgYwwGgYDVR0RBBMwEYIJbG9jYWxob3N0",
+  "hwR/AAABMAkGA1UdEwQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsG",
+  "AQUFBwMBMB0GA1UdDgQWBBRGNNhHS77Ua2pMq5TyXcr50lF9NDAfBgNVHSMEGDAW",
+  "gBQb9Yx7RIbzmk4JTwNoi4yoiuJyWTAKBggqhkjOPQQDAgNIADBFAiEA+pKYzUpv",
+  "4JdB007t6zLV5mftSD/OG27yOGa/mnGa0X4CIEkkLf5sEiuTeR5+IVsLM4ymyy9W",
+  "hZtwep5El6Eo+2MC",
+  "-----END CERTIFICATE-----",
+].join(
+  "\n",
+)
+
+fn key_pem() -> String = [
+  "-----BEGIN PRIVATE KEY-----",
+  "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgRzax4VVPJ9mHvMgH",
+  "/eMA5PI+QEXrlcK/tqB3DoAeoiyhRANCAAT1OK6Bagg8IlIogw82PdTapNpik8i8",
+  "GDEpA8/pnowvudVjpMquMaES5/cm7NjB4rJfATGK1e8gmb4yUV6+6es/",
+  "-----END PRIVATE KEY-----",
+].join(
+  "\n",
+)
+
+fn handle(req: Request) -> Response = if req.method == "POST" {
+  Response.text(201, body: "posted ${req.body.to_utf8().len()} bytes")
+} else {
+  Response.text(200, body: "hello " + req.query.get("name").or("you") + " over https")
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let net = sys.net.only("127.0.0.1")
+  let l = net.tls_listen("127.0.0.1:0", TlsServerConfig.new(cert_pem(), key_pem: key_pem())).map_err(
+    fn(e) => e.message(),
+  )?
+  let base = "https://127.0.0.1:${l.port()}"
+  scope(deadline: 30.seconds) { s =>
+    let server = s.spawn(
+      fn() => https_serve_on(
+        l,
+        handler: handle,
+        max_requests: Some(2),
+        limits: HttpLimits.standard(),
+      ),
+    )
+    let tls = TlsClientConfig.trusting(ca_pem())
+    // The system trust store does not hold the test CA. The server skips the failed
+    // client and does not count it.
+    let line = match http_get(net, url: base + "/") {
+      Ok(r) => "unexpected ${r.status}"
+      Err(e) => "refused: " + e.message()
+    }
+    sys.out.print_line(line)
+    let r = http_get_with(net, url: base + "/greet?name=mizan", tls: tls).map_err(
+      fn(e) => e.message(),
+    )?
+    sys.out.print_line("${r.status} " + r.body)
+    let p = http_request_with(
+      net,
+      method: "POST",
+      url: base + "/upload",
+      headers: Map.empty(),
+      body: "hello world",
+      tls: tls,
+    ).map_err(
+      fn(e) => e.message(),
+    )?
+    sys.out.print_line("${p.status} " + p.body)
+    let bad = match http_get(net, url: "ftp://x/") {
+      Ok(_) => "fetched"
+      Err(e) => e.message()
+    }
+    sys.out.print_line(bad)
+    server.join().map_err(fn(e) => e.message())?
+    sys.out.print_line("served")
+    Ok(())
+  }
+}
