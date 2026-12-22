@@ -3,18 +3,19 @@ use mizan_syntax::ast::{ItemKind, Module};
 use mizan_syntax::SourceMap;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler]";
+pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler] [--target wasm32-wasi]";
 
 pub fn build(args: &[String]) -> u8 {
     let trust = args.iter().any(|a| a == "--trust-proofs");
     let kept: Vec<String> = args.iter().filter(|a| *a != "--trust-proofs").cloned().collect();
     let args = &kept[..];
-    let (mut input, mut out, mut emit_c, mut release, mut lib) = (None, None, false, false, false);
-    let mut cc = std::env::var("CC").ok().filter(|s| !s.is_empty());
+    let (mut input, mut out, mut emit_c, mut release, mut lib, mut wasm) = (None, None, false, false, false, false);
+    let env_cc = std::env::var("CC").ok().filter(|s| !s.is_empty());
+    let mut cc: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-o" | "--cc" if i + 1 >= args.len() => {
+            "-o" | "--cc" | "--target" if i + 1 >= args.len() => {
                 eprintln!("error: `{}` needs a value\n{USAGE}", args[i]);
                 return 1;
             }
@@ -24,6 +25,17 @@ pub fn build(args: &[String]) -> u8 {
             }
             "--cc" => {
                 cc = Some(args[i + 1].clone());
+                i += 1;
+            }
+            "--target" => {
+                match args[i + 1].as_str() {
+                    "wasm32-wasi" | "wasm32-wasip1" => wasm = true,
+                    "native" => wasm = false,
+                    t => {
+                        eprintln!("error: unknown target `{t}` (supported: native, wasm32-wasi)");
+                        return 1;
+                    }
+                }
                 i += 1;
             }
             "--emit-c" => emit_c = true,
@@ -37,6 +49,8 @@ pub fn build(args: &[String]) -> u8 {
         }
         i += 1;
     }
+    // `CC` names the native compiler; the wasm target needs clang unless `--cc` says otherwise.
+    let cc = if wasm { cc } else { cc.or(env_cc) };
     let Some(file) = input else {
         eprintln!("{USAGE}");
         return 1;
@@ -59,6 +73,10 @@ pub fn build(args: &[String]) -> u8 {
     if report(&diags, &sm) {
         return 1;
     }
+    if lib && wasm {
+        eprintln!("error: `--lib` builds a C static library; it cannot be combined with `--target wasm32-wasi`");
+        return 1;
+    }
     if lib {
         return build_lib(&mods, &info, &sm, path, is_project, out, cc.as_deref().unwrap_or("cc"), release);
     }
@@ -75,7 +93,8 @@ pub fn build(args: &[String]) -> u8 {
         eprintln!("note: --trust-proofs: run-time `ensures` checks dropped for {n} proved function(s)");
     }
     let mods = erased;
-    let c = match mizan_codegen_c::compile(&mods, &info, &sm) {
+    let compiled = if wasm { mizan_codegen_c::compile_wasm(&mods, &info, &sm) } else { mizan_codegen_c::compile(&mods, &info, &sm) };
+    let c = match compiled {
         Ok(c) => c,
         Err(d) => {
             report(&d, &sm);
@@ -83,13 +102,25 @@ pub fn build(args: &[String]) -> u8 {
         }
     };
     let stem = if is_project { path.canonicalize().ok().and_then(|p| p.file_name().map(|s| s.to_owned())) } else { path.file_stem().map(|s| s.to_owned()) };
-    let out = out.unwrap_or_else(|| PathBuf::from(stem.unwrap_or_else(|| "a.out".into())));
+    let out = out.unwrap_or_else(|| {
+        let p = PathBuf::from(stem.unwrap_or_else(|| "a.out".into()));
+        if wasm { p.with_extension("wasm") } else { p }
+    });
     if emit_c {
         let c_out = if out.extension().is_some() { out } else { out.with_extension("c") };
         return match std::fs::write(&c_out, c) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("error: cannot write {}: {e}", c_out.display());
+                1
+            }
+        };
+    }
+    if wasm {
+        return match mizan_codegen_c::build_wasm(&c, &out, cc.as_deref().unwrap_or("clang"), release) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("error: {e}");
                 1
             }
         };
