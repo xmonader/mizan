@@ -1,5 +1,8 @@
 # Networking: `Net`, `std.net` and `std.http`
 
+TLS 1.3 (`std.tls`, `net.tls_connect`, `net.tls_listen`) and `https://` are described in
+[tls.md](tls.md).
+
 Networking is a capability like `Fs` or `Clock`: `sys.net` is the only source of a `Net`, and a
 function that is not handed one (or a socket made from one) cannot open a connection. There is
 no static constructor (`Net.connect(...)` does not type-check). Everything here runs in the
@@ -27,6 +30,8 @@ fn fetch_banner(net: Net) -> Result[Option[String], NetError] {
 | `net.connect_timeout("host:port", d)` | same with timeout `d` |
 | `net.listen("addr:port")` | `Result[TcpListener, NetError]` (port 0 picks a free port) |
 | `net.udp("addr:port")` | `Result[UdpSocket, NetError]` |
+| `net.tls_connect("host:port")`, `net.tls_connect_with(addr, config)` | `Result[TlsStream, TlsError]` ([tls.md](tls.md)) |
+| `net.tls_listen("addr:port", config)` | `Result[TlsListener, TlsError]` ([tls.md](tls.md)) |
 
 Narrowing composes: `only("a").only("b")` reaches nothing. The policy applies to the host and
 port you connect to, bind (`listen`, `udp`) or send a datagram to. A refused call returns
@@ -67,7 +72,7 @@ The scope's `deadline` is not passed down to sockets yet: use `set_timeout` or
 
 ## `std.http`
 
-HTTP/1.1 over `std.net`, written in Mizan (`mizan-check/src/std/http.mz`).
+HTTP/1.1 over `std.net` and `std.tls`, written in Mizan (`mizan-check/src/std/http.mz`).
 
 ```mizan
 import std.http.{Request, Response, HttpError, http_get, http_serve}
@@ -85,10 +90,12 @@ fn main(sys: System) -> Unit {
   headers are joined with `, `.
 - `Response { status, headers, body }`, `Response.text(status, body:)` (sets
   `content-type: text/plain; charset=utf-8`), `with_header(name, value:)`, `header(name)`.
-- `HttpError` = `HttpNet(error: NetError)`, `HttpBadUrl(url)`, `HttpBadResponse(message)`;
-  `message()`.
+- `HttpError` = `HttpNet(error: NetError)`, `HttpBadUrl(url)`, `HttpBadResponse(message)`,
+  `HttpTls(error: TlsError)`; `message()`.
 - Client: `http_get(net, url:)` and `http_request(net, method:, url:, headers: Map, body:)` ->
-  `Result[Response, HttpError]`. URLs are `http://host[:port]/path?query`. One connection per
+  `Result[Response, HttpError]`. URLs are `http://host[:port]/path?query` or
+  `https://host[:port]/path?query` (checked against the system trust store); `http_get_with` and
+  `http_request_with` take a `TlsClientConfig` for `https://` ([tls.md](tls.md)). One connection per
   request with `connection: close`; `content-length` is added when there is a body (or the
   method is POST, PUT or PATCH). Bodies are read by `Content-Length`, `Transfer-Encoding:
   chunked` (extensions and trailers are skipped) or to end of stream, up to 64 MiB.
@@ -101,6 +108,9 @@ fn main(sys: System) -> Unit {
   are answered without calling the handler: malformed request line, header line, chunk or
   `Content-Length` -> 400; header section over the limit -> 431; body over the limit -> 413
   (decided from `Content-Length` before reading the body, or while reading chunks).
+
+`https_serve(net, addr:, tls:, handler:, max_requests:)` and `https_serve_on(listener, handler:,
+max_requests:, limits:)` serve over TLS; a client whose handshake fails is skipped and not counted.
 
 `examples/http_hello.mz` serves three requests to a client in the same program.
 
@@ -119,9 +129,9 @@ fn main(sys: System) -> Unit {
 | Scope deadline applied to socket operations | not yet: use `set_timeout` |
 | Narrowing by resolved address or CIDR; `client()` / `server()` split | not yet |
 | Named-argument form `only(host:)` from DESIGN.md | not yet (positional) |
-| HTTPS / TLS | not yet |
+| TLS 1.3 client and server, HTTPS client and server | done ([tls.md](tls.md)); not TLS 1.2, resumption or client certificates |
 | HTTP keep-alive, pipelining, concurrent connections in `http_serve`, `Expect: 100-continue` | not yet |
 | Redirects, cookies, compression, multipart, streaming bodies | not yet |
 | `http.get(...)` qualified calls (single files import `http_get` and friends by name) | not yet |
 | IPv6 literals | partly: `[::1]:port` is parsed, not tested |
-| C backend | not yet: rejected with `M1004` |
+| C backend | not yet: rejected with `M1004` (TLS too) |

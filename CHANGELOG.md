@@ -5,6 +5,16 @@ the README.
 
 ## Unreleased
 
+- TLS 1.3 clients and servers in the interpreter: `std.tls` with `net.tls_connect`,
+  `net.tls_connect_with` and `net.tls_listen`, `TlsStream`, `TlsListener`, `TlsError`, certificate
+  chain and host name verification against the system trust store or a given CA bundle; and
+  `https://` in `std.http` (`http_request_with`, `http_get_with`, `https_serve`, `https_serve_on`,
+  `HttpError.HttpTls`). The new crate `mizan-tls` implements TLS 1.3 and its cryptography (X25519,
+  P-256/P-384, AES-GCM, ChaCha20-Poly1305, SHA-2, HKDF, RSA and ECDSA, X.509) with the standard
+  library only. It is checked against published test vectors and OpenSSL but has not been
+  independently audited. TLS 1.2 is not supported ([docs/tls.md](docs/tls.md)).
+- `std.http` URLs that are neither `http://` nor `https://` are reported as
+  ``bad URL `...` (expected http:// or https://host[:port]/path)``.
 - The LLVM backend's rejection codes are now `M1300`-`M1306` (they were `M1100`-`M1106`, which
   clashed with the macro codes `M1101`-`M1109`).
 - REPL notes that name a location of the generated session program show `<session>`, or `<input>:L:C`
