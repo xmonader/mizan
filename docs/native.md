@@ -67,7 +67,7 @@ is one translation unit: the runtime (`crates/mizan-codegen-c/src/runtime.c`, em
 | a built-in method the runtime lacks (some `std` modules: clock, rng, fs fakes, env, process, log) | `M1004` |
 | anything the checker left unresolved for this backend | `M1009` |
 | `mizan test` blocks and trait-law property tests | not compiled: use `mizan test` |
-| `lowercase` / `uppercase` | ASCII letters only (the interpreter maps all of Unicode) |
+| `lowercase` / `uppercase` | supported: full Unicode case mapping, as in the interpreter |
 
 Known differences that cannot change output of a correct program: a temporary that is live when
 `return`, `break`, `continue` or `?` leaves an expression early may be freed late or not at all (memory,
