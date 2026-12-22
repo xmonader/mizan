@@ -27,7 +27,7 @@ theorem value_no_step {σ σ' : Store} {e e' : Tm} (hs : Step σ e σ' e') : ¬ 
     cases F <;> simp only [Frame.plug] at hv <;> cases hv
     · rename_i h; cases h .trap (by simp)
     · rename_i h; cases h
-  | _ => intro hv; cases hv
+  | head h => intro hv; cases h <;> cases hv
 
 /-- `trap` is final: it does not step. -/
 theorem trap_no_step {σ σ' : Store} {e' : Tm} : ¬ Step σ .trap σ' e' := by
@@ -36,7 +36,7 @@ theorem trap_no_step {σ σ' : Store} {e' : Tm} : ¬ Step σ .trap σ' e' := by
   cases hs with
   | @ctx _ _ _ F _ _ => cases F <;> simp [Frame.plug] at he
   | @trap F _ => cases F <;> simp [Frame.plug] at he
-  | _ => cases he
+  | head h => cases h <;> cases he
 
 /-- Preservation over any number of steps. -/
 theorem preservation_steps {σ σ' : Store} {e e' : Tm} (hs : Steps σ e σ' e') :

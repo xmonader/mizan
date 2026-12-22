@@ -126,18 +126,11 @@ theorem StoreTyped.push {Θ : List Ty} {σ : Store} {v : Tm} {S : Ty}
 
 /-! ## Preservation -/
 
-/-- **Preservation.** If a well-typed program steps, the result has the same type,
-against a store typing that extends the old one, and the new store matches it. -/
-theorem preservation {σ σ' : Store} {e e' : Tm} (hs : Step σ e σ' e') :
+/-- Head reductions preserve types. -/
+theorem head_preservation {σ σ' : Store} {e e' : Tm} (hs : Head σ e σ' e') :
     ∀ {Θ : List Ty} {T : Ty}, HasType Θ [] [] e T → StoreTyped Θ σ →
       ∃ Θ', HasType (Θ ++ Θ') [] [] e' T ∧ StoreTyped (Θ ++ Θ') σ' := by
-  induction hs with
-  | ctx _ _ ih =>
-    intro Θ T h hst
-    obtain ⟨U, he, k⟩ := Frame.typing h
-    obtain ⟨Θ', he', hst'⟩ := ih he hst
-    exact ⟨Θ', k Θ' _ he', hst'⟩
-  | trap => intro Θ T _ hst; exact ⟨[], .trap, by simpa using hst⟩
+  cases hs with
   | arith =>
     intro Θ T h hst
     cases h with
@@ -250,5 +243,19 @@ theorem preservation {σ σ' : Store} {e e' : Tm} (hs : Step σ e σ' e') :
     cases h with
     | while_ hc hb =>
       exact ⟨[], by simpa using .ite hc (.seq hb (.while_ hc hb)) .unit, by simpa using hst⟩
+
+/-- **Preservation.** If a well-typed program steps, the result has the same type,
+against a store typing that extends the old one, and the new store matches it. -/
+theorem preservation {σ σ' : Store} {e e' : Tm} (hs : Step σ e σ' e') :
+    ∀ {Θ : List Ty} {T : Ty}, HasType Θ [] [] e T → StoreTyped Θ σ →
+      ∃ Θ', HasType (Θ ++ Θ') [] [] e' T ∧ StoreTyped (Θ ++ Θ') σ' := by
+  induction hs with
+  | ctx _ _ ih =>
+    intro Θ T h hst
+    obtain ⟨U, he, k⟩ := Frame.typing h
+    obtain ⟨Θ', he', hst'⟩ := ih he hst
+    exact ⟨Θ', k Θ' _ he', hst'⟩
+  | trap => intro Θ T _ hst; exact ⟨[], .trap, by simpa using hst⟩
+  | head h => exact head_preservation h
 
 end MizanCore

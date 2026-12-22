@@ -84,8 +84,10 @@ theorem read_copies {Θ : List Ty} {σ σ' : Store} {l : Nat} {e' : Tm}
   cases hs with
   | @ctx _ _ _ F _ _ => cases F <;> simp [Frame.plug] at he
   | @trap F _ => cases F <;> simp [Frame.plug] at he
-  | loc hl => cases he; exact ⟨rfl, hl, store_locFree hst hl⟩
-  | _ => cases he
+  | head h =>
+    cases h with
+    | loc hl => cases he; exact ⟨rfl, hl, store_locFree hst hl⟩
+    | _ => cases he
 
 /-- The redex in evaluation position of `e` is an assignment to slot `l`. -/
 inductive Writes : Tm → Nat → Prop
@@ -102,9 +104,12 @@ theorem step_store {σ σ' : Store} {e e' : Tm} (hs : Step σ e σ' e') :
     · left; exact h
     · right; left; exact ⟨l, v, hl, h, .ctx hF hw⟩
     · right; right; exact h
-  | lassign _ hl => right; left; exact ⟨_, _, hl, rfl, .here⟩
-  | declVar => right; right; exact ⟨_, rfl⟩
-  | _ => left; rfl
+  | trap => left; rfl
+  | head h =>
+    cases h with
+    | lassign _ hl => right; left; exact ⟨_, _, hl, rfl, .here⟩
+    | declVar => right; right; exact ⟨_, rfl⟩
+    | _ => left; rfl
 
 /-- **Updating one variable does not change another.** A step changes no existing slot
 other than the one its redex assigns. -/
@@ -133,7 +138,9 @@ theorem declVar_fresh {σ σ' : Store} {v body e' : Tm}
     obtain ⟨rfl, rfl⟩ := he
     exact absurd hv (value_no_step hs0)
   | @trap F _ => cases F <;> simp [Frame.plug] at he; obtain ⟨rfl, _⟩ := he; cases hv
-  | declVar => cases he; exact ⟨rfl, rfl, by simp⟩
-  | _ => cases he
+  | head h =>
+    cases h with
+    | declVar => cases he; exact ⟨rfl, rfl, by simp⟩
+    | _ => cases he
 
 end MizanCore

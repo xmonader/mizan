@@ -88,45 +88,50 @@ def callBody (T1 T2 : Ty) (pre post body v : Tm) : Tm :=
     (.ens (subst 1 v post) (subst 0 (.fn T1 T2 pre post body) (subst 0 v body)))
     .trap
 
-/-- One step of the Checked-level semantics. -/
+/-- Head reductions: one rule per construct, with every operand already a value. -/
+inductive Head : Store → Tm → Store → Tm → Prop
+  | arith {σ : Store} {op : ArithOp} {lo hi a b : Int} :
+      Head σ (.arith op lo hi (.lit a) (.lit b)) σ (checkRange lo hi (op.eval a b))
+  | cmp {σ : Store} {op : CmpOp} {a b : Int} :
+      Head σ (.cmp op (.lit a) (.lit b)) σ (.bool (op.eval a b))
+  | iteT {σ : Store} {e1 e2 : Tm} : Head σ (.ite (.bool true) e1 e2) σ e1
+  | iteF {σ : Store} {e1 e2 : Tm} : Head σ (.ite (.bool false) e1 e2) σ e2
+  | letIn {σ : Store} {v e : Tm} : IsValue v → Head σ (.letIn v e) σ (subst 0 v e)
+  | seq {σ : Store} {v e : Tm} : IsValue v → Head σ (.seq v e) σ e
+  | app {σ : Store} {T1 T2 : Ty} {pre post body v : Tm} :
+      IsValue v → Head σ (.app (.fn T1 T2 pre post body) v) σ (callBody T1 T2 pre post body v)
+  | proj {σ : Store} {i : Nat} {vs : List Tm} {v : Tm} :
+      IsValue (.record vs) → vs[i]? = some v → Head σ (.proj i (.record vs)) σ v
+  | upd {σ : Store} {i : Nat} {vs : List Tm} {v : Tm} :
+      IsValue (.record vs) → IsValue v → i < vs.length →
+      Head σ (.upd i (.record vs) v) σ (.record (vs.set i v))
+  | case {σ : Store} {Ts : List Ty} {i : Nat} {v a : Tm} {arms : List Tm} :
+      IsValue v → arms[i]? = some a → Head σ (.case (.inj Ts i v) arms) σ (subst 0 v a)
+  | narrow {σ : Store} {lo hi n : Int} :
+      Head σ (.narrow lo hi (.lit n)) σ (checkRange lo hi (some n))
+  | tryNarrow {σ : Store} {lo hi n : Int} :
+      Head σ (.tryNarrow lo hi (.lit n)) σ (checkResult lo hi n)
+  /-- `ensures`: keep the result if `post[result := v]` holds, else trap. -/
+  | ens {σ : Store} {p v : Tm} : IsValue v → Head σ (.ens p v) σ (.ite (subst 0 v p) v .trap)
+  /-- Reading a variable copies its value out of the store. -/
+  | loc {σ : Store} {l : Nat} {v : Tm} : σ[l]? = some v → Head σ (.loc l) σ v
+  /-- Assignment replaces the value in exactly one slot. -/
+  | lassign {σ : Store} {l : Nat} {v : Tm} :
+      IsValue v → l < σ.length → Head σ (.lassign l v) (σ.set l v) .unit
+  /-- `var x = v; body` allocates a fresh slot for `x`. -/
+  | declVar {σ : Store} {v body : Tm} :
+      IsValue v → Head σ (.declVar v body) (σ ++ [v]) (substM 0 σ.length body)
+  | while_ {σ : Store} {c b : Tm} :
+      Head σ (.while_ c b) σ (.ite c (.seq b (.while_ c b)) .unit)
+
+/-- One step of the Checked-level semantics: a head reduction inside any number of
+evaluation frames, or a trap propagating out of a frame. -/
 inductive Step : Store → Tm → Store → Tm → Prop
   | ctx {σ σ' : Store} {e e' : Tm} {F : Frame} :
       F.WF → Step σ e σ' e' → Step σ (F.plug e) σ' (F.plug e')
   /-- Traps propagate. -/
   | trap {σ : Store} {F : Frame} : F.WF → Step σ (F.plug .trap) σ .trap
-  | arith {σ : Store} {op : ArithOp} {lo hi a b : Int} :
-      Step σ (.arith op lo hi (.lit a) (.lit b)) σ (checkRange lo hi (op.eval a b))
-  | cmp {σ : Store} {op : CmpOp} {a b : Int} :
-      Step σ (.cmp op (.lit a) (.lit b)) σ (.bool (op.eval a b))
-  | iteT {σ : Store} {e1 e2 : Tm} : Step σ (.ite (.bool true) e1 e2) σ e1
-  | iteF {σ : Store} {e1 e2 : Tm} : Step σ (.ite (.bool false) e1 e2) σ e2
-  | letIn {σ : Store} {v e : Tm} : IsValue v → Step σ (.letIn v e) σ (subst 0 v e)
-  | seq {σ : Store} {v e : Tm} : IsValue v → Step σ (.seq v e) σ e
-  | app {σ : Store} {T1 T2 : Ty} {pre post body v : Tm} :
-      IsValue v → Step σ (.app (.fn T1 T2 pre post body) v) σ (callBody T1 T2 pre post body v)
-  | proj {σ : Store} {i : Nat} {vs : List Tm} {v : Tm} :
-      IsValue (.record vs) → vs[i]? = some v → Step σ (.proj i (.record vs)) σ v
-  | upd {σ : Store} {i : Nat} {vs : List Tm} {v : Tm} :
-      IsValue (.record vs) → IsValue v → i < vs.length →
-      Step σ (.upd i (.record vs) v) σ (.record (vs.set i v))
-  | case {σ : Store} {Ts : List Ty} {i : Nat} {v a : Tm} {arms : List Tm} :
-      IsValue v → arms[i]? = some a → Step σ (.case (.inj Ts i v) arms) σ (subst 0 v a)
-  | narrow {σ : Store} {lo hi n : Int} :
-      Step σ (.narrow lo hi (.lit n)) σ (checkRange lo hi (some n))
-  | tryNarrow {σ : Store} {lo hi n : Int} :
-      Step σ (.tryNarrow lo hi (.lit n)) σ (checkResult lo hi n)
-  /-- `ensures`: keep the result if `post[result := v]` holds, else trap. -/
-  | ens {σ : Store} {p v : Tm} : IsValue v → Step σ (.ens p v) σ (.ite (subst 0 v p) v .trap)
-  /-- Reading a variable copies its value out of the store. -/
-  | loc {σ : Store} {l : Nat} {v : Tm} : σ[l]? = some v → Step σ (.loc l) σ v
-  /-- Assignment replaces the value in exactly one slot. -/
-  | lassign {σ : Store} {l : Nat} {v : Tm} :
-      IsValue v → l < σ.length → Step σ (.lassign l v) (σ.set l v) .unit
-  /-- `var x = v; body` allocates a fresh slot for `x`. -/
-  | declVar {σ : Store} {v body : Tm} :
-      IsValue v → Step σ (.declVar v body) (σ ++ [v]) (substM 0 σ.length body)
-  | while_ {σ : Store} {c b : Tm} :
-      Step σ (.while_ c b) σ (.ite c (.seq b (.while_ c b)) .unit)
+  | head {σ σ' : Store} {e e' : Tm} : Head σ e σ' e' → Step σ e σ' e'
 
 /-- Reflexive-transitive closure. -/
 inductive Steps : Store → Tm → Store → Tm → Prop
