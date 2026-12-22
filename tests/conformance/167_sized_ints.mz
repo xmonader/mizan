@@ -1,0 +1,19 @@
+// Sized integers are range refinements of Int: arithmetic is checked (64-bit, then a range check on
+// narrowing), `T.from(x)` widens totally and `T.try_from(x)` narrows with a Result.
+// expect-output: 127 255 -32768
+// expect-output: 200
+// expect-output: Ok(100) Err("128 is outside the range of Int8 (-128..=127)")
+// expect-output: Err("-1 is outside the range of UInt32 (0..=4294967295)")
+fn add8(a: Int8, b: Int8) -> Result[Int8, String] = Int8.try_from(a + b)
+
+fn main(sys: System) -> Unit {
+  let a: Int8 = 127
+  let b: UInt8 = 255
+  let c: Int16 = -32768
+  sys.out.print_line("${a} ${b} ${c}")
+  let w: Int32 = Int32.from(b)
+  let v: Int64 = Int64.from(w)
+  sys.out.print_line("${v - 55}")
+  sys.out.print_line("${add8(60, b: 40)} ${add8(a, b: 1)}")
+  sys.out.print_line("${UInt32.try_from(-1)}")
+}

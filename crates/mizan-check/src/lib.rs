@@ -24,6 +24,14 @@ type Nat = Int range 0..
 type Positive = Int range 1..
 type NonEmpty[T] = List[T] where it.len() > 0
 type Path = distinct String
+type Int8 = Int range -128..=127
+type Int16 = Int range -32768..=32767
+type Int32 = Int range -2147483648..=2147483647
+type Int64 = Int range -9223372036854775807..
+type UInt8 = Int range 0..=255
+type UInt16 = Int range 0..=65535
+type UInt32 = Int range 0..=4294967295
+type UInt64 = Int range 0..
 
 record IoError {
   message: String

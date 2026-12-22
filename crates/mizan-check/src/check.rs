@@ -2862,6 +2862,25 @@ impl<'a> Ck<'a> {
 
     fn static_call(&mut self, e: &'a Expr, tn: &str, tspan: Span, name: &str, args: &'a [Arg], exp: Option<&Ty>) -> Ty {
         let self_ty = self.type_from_name(tn);
+        if name == "from" && matches!(self.types.get(tn), Some(TDef::Refined { pred: None, .. })) && self.root(&self_ty) == Ty::Int {
+            if args.len() != 1 || args[0].name.is_some() || args[0].inout {
+                self.err("M0202", e.span, format!("`{tn}.from` takes one positional argument"));
+                return self_ty;
+            }
+            let at = self.infer(&args[0].value, None);
+            let at = self.zonk(&at);
+            if self.root(&at) != Ty::Int && at != Ty::Error {
+                self.err("M0300", args[0].value.span, format!("`{tn}.from` widens an integer, found `{at}`"));
+            } else if at != Ty::Error {
+                let ((alo, ahi), (tlo, thi)) = (self.literal_range(&at).unwrap_or((None, None)), self.literal_range(&self_ty).unwrap_or((None, None)));
+                let fits = tlo.is_none_or(|t| alo.is_some_and(|a| a >= t)) && thi.is_none_or(|t| ahi.is_some_and(|a| a <= t));
+                if !fits {
+                    self.err("M0302", args[0].value.span, format!("`{tn}.from` only widens, but `{at}` may be outside the range of `{tn}`; use `{tn}.try_from(value)`, which returns a Result"));
+                }
+            }
+            self.ann.res.insert(e.id, Res::From);
+            return self_ty;
+        }
         let plain = |s: &mut Self, ps: Vec<Ty>, ret: Ty, res: Res| -> Ty {
             if args.len() != ps.len() || args.iter().any(|a| a.name.is_some() || a.inout) {
                 s.err("M0202", e.span, format!("`{tn}.{name}` takes {} positional argument(s)", ps.len()));
@@ -2917,7 +2936,9 @@ impl<'a> Ck<'a> {
     /// `check`, `parse` and `from` on refinement and distinct types.
     fn alias_static(&mut self, tn: &str, self_ty: &Ty, name: &str) -> Option<(Vec<Ty>, Ty, Res)> {
         match (self.types.get(tn).cloned(), name) {
-            (Some(TDef::Refined { .. }), "check") => {
+            // `Int8.from(x)` widens a narrower sized integer (total, checked statically through
+            // refinement subtyping); `Int8.try_from(x)` narrows with a run-time range check.
+            (Some(TDef::Refined { .. }), "check" | "try_from") => {
                 let targs = match self_ty {
                     Ty::Named(_, a) => a.clone(),
                     _ => Vec::new(),
