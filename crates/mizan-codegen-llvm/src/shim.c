@@ -1,0 +1,85 @@
+/* ---------- LLVM backend bridge ----------
+ * The generated LLVM IR never passes a `V` by value to the runtime: it calls these wrappers
+ * with pointers, so the IR does not depend on how the C ABI passes a 16-byte struct. The only
+ * by-value crossings are function values (`MzFnPtr`, called by the runtime) and record
+ * invariants (`MzDesc.inv`), whose IR definitions use the x86-64/AArch64 lowering
+ * `{i64, i64}` for a returned `V` and two `i64` arguments for a `V` parameter. */
+void mzl_dup(V *p) { mz_dup(*p); }
+void mzl_drop(V *p) { mz_drop(*p); }
+void mzl_enter(const char *s) { mz_enter(s); }
+void mzl_leave(void) { mz_depth--; }
+void mzl_kstr(V *o, const char *s, int64_t n) { *o = mz_str_imm(s, n); }
+void *mzl_sb_new(void) { MzSB *b = malloc(sizeof *b); sb_init(b); return b; }
+void mzl_sb_put(void *b, const char *s, int64_t n) { sb_put((MzSB *)b, s, (size_t)n); }
+void mzl_sb_show(void *b, V *v) { sb_show((MzSB *)b, *v, 1); }
+void mzl_sb_done(void *b, V *o) { *o = sb_done((MzSB *)b); free(b); }
+void mzl_vec_from(V *o, int t, V *xs, int64_t n) { *o = mz_vec_from(t, xs, n); }
+void mzl_neg(V *o, V *a, const char *s) { *o = mz_neg(*a, s); }
+void mzl_arith(V *o, int op, V *a, V *b, const char *s) { *o = mz_arith(op, *a, *b, s); }
+MZ_NORET void mzl_ovf(int op, int64_t x, int64_t y, const char *s) { mz_panicf(s, "integer overflow: %lld %s %lld", (long long)x, mz_opsym[op], (long long)y); }
+MZ_NORET void mzl_divzero(int op, int64_t x, const char *s) { mz_panicf(s, "division by zero: %lld %s 0", (long long)x, mz_opsym[op]); }
+int mzl_eq(V *a, V *b) { return mz_eq(*a, *b); }
+int mzl_cmpop(int op, V *a, V *b) { return mz_cmpop(op, *a, *b); }
+void mzl_range(V *o, V *lo, V *hi, int incl, const char *s) { *o = mz_range_new(*lo, *hi, incl, s); }
+void mzl_index(V *o, V *r, V *k, const char *s) { *o = mz_index(*r, *k, s); }
+void mzl_field(V *o, V *r, int fid, const char *s) { *o = mz_field(*r, fid, s); }
+void mzl_tup(V *o, V *r, int64_t i, const char *s) { *o = mz_tup(*r, i, s); }
+void mzl_prop(V *o, const char *b, V *v, const char *s) { *o = mz_prop(b, *v, s); }
+V *mzl_mut_field(V *p, int fid, const char *s) { return mz_mut_field(p, fid, s); }
+V *mzl_mut_tup(V *p, int64_t i, const char *s) { return mz_mut_tup(p, i, s); }
+V *mzl_mut_index(V *p, V *k, const char *s) { return mz_mut_index(p, *k, s); }
+void mzl_set_index(V *p, V *k, V *val, const char *s) { mz_set_index(p, *k, *val, s); }
+void mzl_recheck(V *p, const char *s) { mz_recheck(*p, s); }
+void mzl_call(V *o, V *f, V *args, const char *s) { *o = mz_call(*f, args, s); }
+int mzl_try_good(V *v, const char *s) { return mz_try_good(*v, s); }
+void mzl_unwrap0(V *o, V *v) { *o = mz_dup(AGG(*v)->f[0]); mz_drop(*v); }
+void mzl_with_copy(V *o, V *v, const char *s) { *o = mz_with_copy(*v, s); }
+void mzl_with_field(V *r, int fid, V *val) { mz_with_field(r, fid, *val); }
+void mzl_with_key(V *r, V *k, V *val) { mz_with_key(r, *k, *val); }
+void mzl_iter_list(V *o, V *v, const char *s) { *o = mz_iter_list(*v, s); }
+int64_t mzl_len(V *h) { return VEC(*h)->len; }
+V *mzl_elem(V *h, int64_t i) { return &VEC(*h)->a[i]; }
+V *mzl_fld(V *v, int64_t i) { return &AGG(*v)->f[i]; }
+V *mzl_var_fld(V *v, int fid) { return &AGG(*v)->f[mz_fidx(AGG(*v)->d, fid)]; }
+void mzl_range_lohi(V *v, int64_t *lo, int64_t *hi, const char *s) {
+    if (v->t != T_RANGE) mz_panic(s, "internal error: not iterable");
+    *lo = RNG(*v)->lo; *hi = RNG(*v)->hi;
+}
+void mzl_agg(V *o, int t, const MzDesc *d, V *f) { *o = mz_agg(t, d, f); }
+void mzl_some(V *o, V *x) { *o = mz_some(*x); }
+void mzl_ok(V *o, V *x) { *o = mz_ok(*x); }
+void mzl_err(V *o, V *x) { *o = mz_err(*x); }
+void mzl_closure(V *o, MzFnPtr fn, int n, V *env) { *o = mz_closure(fn, n, env); }
+void mzl_fn_imm(V *o, MzFnPtr fn) { *o = mz_fn_imm(fn); }
+V *mzl_env(MzFn *self, int i) { return &self->env[i]; }
+MZ_NORET void mzl_contract(const char *site, const char *msg, int n, const char *const *names, V *vals, const char *extra) { mz_contract(site, msg, n, names, vals, extra); }
+MZ_NORET void mzl_panic_v(const char *s, const char *pre, V *v) { mz_panic_v(s, pre, *v); }
+MZ_NORET void mzl_panic_refine(const char *s, V *m) { mz_panic_refine(s, *m); }
+int mzl_pat_int(V *v, int64_t n) { return v->t == T_INT && v->u.i == n; }
+int mzl_pat_range(V *v, int64_t a, int64_t b) { return v->t == T_INT && v->u.i >= a && v->u.i <= b; }
+int mzl_pat_str(V *v, V *k) { return mz_streq(*v, *k); }
+int mzl_pat_bool(V *v, int b) { return v->t == T_BOOL && v->u.i == b; }
+int mzl_pat_tuple(V *v, int64_t n) { return v->t == T_TUPLE && VEC(*v)->len >= n; }
+int mzl_pat_var(V *v, int vid) { return v->t == T_VAR && AGG(*v)->d->vid == vid; }
+int mzl_var_has_at(V *v, int i) { return mz_var_has_at(*v, i); }
+int mzl_var_has(V *v, int fid) { return mz_var_has(*v, fid); }
+void mzl_refine_range(V *o, V *v, const char *alias, const char *r) { *o = mz_refine_range(*v, alias, r); }
+void mzl_refine_pred(V *o, V *v, const char *pred, const char *alias) { *o = mz_refine_pred(*v, pred, alias); }
+int mzl_parse_i64(V *s, int64_t *out) { return mz_parse_i64(*s, out); }
+void mzl_parse_err(V *o, V *s) { *o = mz_parse_err(*s); }
+void mzl_map_empty(V *o) { *o = mz_map_empty(); }
+void mzl_list_empty(V *o) { *o = mz_list_empty(); }
+void mzl_args_from(V *o, V *l) { *o = mz_args_from(*l); }
+static _Thread_local char mzl_nb[160];
+const char *mzl_fmt_neg(int64_t mv) { snprintf(mzl_nb, sizeof mzl_nb, "`decreases` must stay >= 0, but it is %lld", (long long)mv); return mzl_nb; }
+const char *mzl_fmt_nodec(int64_t p, int64_t mv) { snprintf(mzl_nb, sizeof mzl_nb, "it was %lld on the previous iteration and is %lld now", (long long)p, (long long)mv); return mzl_nb; }
+void mzl_main_result(V *r) { mz_main_result(*r); }
+int64_t mzl_ms(V *v) { return mz_ms(*v); }
+void *mzl_scope_begin(int64_t dl) { return mz_scope_begin(dl); }
+void mzl_scope_obj(V *o, void *sc) { ((MzScope *)sc)->h.rc++; *o = mz_obj(T_SCOPE, sc); }
+void mzl_catch_push(void *c) { mz_catch_push((MzCatch *)c); }
+void mzl_catch_pop(void *c) { mz_catch_pop((MzCatch *)c); }
+void mzl_scope_end(V *o, void *sc, V *v, int caught, const char *s) { *o = mz_scope_end((MzScope *)sc, *v, caught ? mz_caught : NULL, s); }
+void mzl_channel(V *o, V *cap, const char *cs, const char *s) { *o = mz_channel(*cap, cs, s); }
+int mzl_select(V *chs, int n, int64_t sel, int64_t after_ms, int closed_arm, int after_arm, V *out, const char *s) { return mz_select(chs, n, mz_turn(sel), after_ms, closed_arm, after_arm, out, s); }
+void mzl_actor_msg(V *o, V *r, const char *h, V *args, int n, const char *s, int ask) { *o = mz_actor_msg(*r, h, args, n, s, ask); }

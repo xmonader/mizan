@@ -3,7 +3,7 @@ use mizan_syntax::ast::{ItemKind, Module};
 use mizan_syntax::SourceMap;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler]";
+pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler] [--backend c|llvm] [-O0|-O1|-O2|-O3] [--emit-llvm]";
 
 pub fn build(args: &[String]) -> u8 {
     let trust = args.iter().any(|a| a == "--trust-proofs");
@@ -11,10 +11,11 @@ pub fn build(args: &[String]) -> u8 {
     let args = &kept[..];
     let (mut input, mut out, mut emit_c, mut release, mut lib) = (None, None, false, false, false);
     let mut cc = std::env::var("CC").ok().filter(|s| !s.is_empty());
+    let (mut backend, mut opt, mut emit_llvm) = ("c".to_string(), None::<u8>, false);
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-o" | "--cc" if i + 1 >= args.len() => {
+            "-o" | "--cc" | "--backend" if i + 1 >= args.len() => {
                 eprintln!("error: `{}` needs a value\n{USAGE}", args[i]);
                 return 1;
             }
@@ -25,6 +26,19 @@ pub fn build(args: &[String]) -> u8 {
             "--cc" => {
                 cc = Some(args[i + 1].clone());
                 i += 1;
+            }
+            "--backend" => {
+                backend = args[i + 1].clone();
+                if backend != "c" && backend != "llvm" {
+                    eprintln!("error: unknown backend `{backend}` (expected `c` or `llvm`)\n{USAGE}");
+                    return 1;
+                }
+                i += 1;
+            }
+            "-O0" | "-O1" | "-O2" | "-O3" => opt = args[i][2..].parse().ok(),
+            "--emit-llvm" => {
+                emit_llvm = true;
+                backend = "llvm".into();
             }
             "--emit-c" => emit_c = true,
             "--release" => release = true,
@@ -59,6 +73,10 @@ pub fn build(args: &[String]) -> u8 {
     if report(&diags, &sm) {
         return 1;
     }
+    if lib && backend == "llvm" {
+        eprintln!("error[M1106]: `--lib` is not supported by the LLVM backend yet; use `--backend c`");
+        return 1;
+    }
     if lib {
         return build_lib(&mods, &info, &sm, path, is_project, out, cc.as_deref().unwrap_or("cc"), release);
     }
@@ -75,6 +93,9 @@ pub fn build(args: &[String]) -> u8 {
         eprintln!("note: --trust-proofs: run-time `ensures` checks dropped for {n} proved function(s)");
     }
     let mods = erased;
+    if backend == "llvm" {
+        return build_llvm(&mods, &info, &sm, path, is_project, out, opt.unwrap_or(if release { 2 } else { 1 }), emit_llvm);
+    }
     let c = match mizan_codegen_c::compile(&mods, &info, &sm) {
         Ok(c) => c,
         Err(d) => {
@@ -96,6 +117,38 @@ pub fn build(args: &[String]) -> u8 {
     }
     let libs = mizan_codegen_c::foreign_libs(&mods);
     match mizan_codegen_c::build_executable_with(&c, &out, cc.as_deref().unwrap_or("cc"), release, &libs) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+/// `mizan build --backend llvm`: LLVM IR from `mizan-codegen-llvm`, linked with the C runtime.
+#[allow(clippy::too_many_arguments)]
+fn build_llvm(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, path: &Path, is_project: bool, out: Option<PathBuf>, opt: u8, emit_llvm: bool) -> u8 {
+    let p = match mizan_codegen_llvm::compile(mods, info, sm) {
+        Ok(p) => p,
+        Err(d) => {
+            report(&d, sm);
+            return 1;
+        }
+    };
+    let stem = if is_project { path.canonicalize().ok().and_then(|p| p.file_name().map(|s| s.to_owned())) } else { path.file_stem().map(|s| s.to_owned()) };
+    let out = out.unwrap_or_else(|| PathBuf::from(stem.unwrap_or_else(|| "a.out".into())));
+    if emit_llvm {
+        let ll = if out.extension().is_some() { out.clone() } else { out.with_extension("ll") };
+        let rt = ll.with_extension("rt.c");
+        for (f, text) in [(&ll, &p.ll), (&rt, &p.c)] {
+            if let Err(e) = std::fs::write(f, text) {
+                eprintln!("error: cannot write {}: {e}", f.display());
+                return 1;
+            }
+        }
+        return 0;
+    }
+    match mizan_codegen_llvm::build_executable(&p, &out, opt, &mizan_codegen_c::foreign_libs(mods)) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("error: {e}");
