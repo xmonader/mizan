@@ -1,0 +1,11 @@
+// Sized integers: a literal out of range, `from` that would narrow, and implicit narrowing.
+// expect-error: M0301
+// expect-error: M0302
+// expect-error: M0302
+fn main(sys: System) -> Unit {
+  let a: UInt8 = 256
+  let n: Int16 = 300
+  let b: Int8 = Int8.from(n)
+  let c: Int32 = n * 1000
+  sys.out.print_line("${a} ${b} ${c}")
+}

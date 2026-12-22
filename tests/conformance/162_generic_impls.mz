@@ -1,0 +1,46 @@
+// Generic impls: `impl[T: Show] Show for List[T]` and for a generic record; bounds are checked at use.
+// expect-output: [1, 2, 3]
+// expect-output: [<a>, <b>]
+// expect-output: Some(7) / None
+// expect-output: (1 | x)
+trait Show {
+  fn show(self) -> String
+}
+
+impl Show for Int {
+  fn show(self) -> String = "${self}"
+}
+
+impl Show for String {
+  fn show(self) -> String = "<" + self + ">"
+}
+
+impl[T: Show] Show for List[T] {
+  fn show(self) -> String = "[" + self.map(fn(x) => x.show()).join(", ") + "]"
+}
+
+impl[T: Show] Show for Option[T] {
+  fn show(self) -> String = match self {
+    Some(x) => "Some(" + x.show() + ")"
+    None => "None"
+  }
+}
+
+record Pair[A, B] {
+  a: A
+  b: B
+}
+
+impl[A: Show, B: Show] Show for Pair[A, B] {
+  fn show(self) -> String = "(" + self.a.show() + " | " + self.b.show() + ")"
+}
+
+fn render[T: Show](x: T) -> String = x.show()
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line([1, 2, 3].show())
+  sys.out.print_line(render(["a", "b"]))
+  let n: Option[Int] = None
+  sys.out.print_line(Some(7).show() + " / " + n.show())
+  sys.out.print_line(Pair(a: 1, b: "x").show().replace("<", "").replace(">", ""))
+}

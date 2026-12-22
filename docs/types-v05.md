@@ -1,4 +1,4 @@
-# v0.5 `types` branch: what was added
+# v0.5 and v0.6 `types` branches: what was added
 
 ## Type system
 
@@ -53,13 +53,53 @@
   history in `~/.mizan_history`, and Tab completion of keywords, builtins and session names. Piped
   input is read as before.
 
+## v0.6 additions
+
+- **Associated types.** A trait declares `type Item`; each impl binds it with `type Item = Int`.
+  Signatures use `Self.Item` (in traits and impls) and `T.Item` (in generic functions). A bound can
+  fix one: `fn total[T: Source[Item = Int]](s: T)`, checked at each call (M0710). Inside generic code
+  an unconstrained `T.Item` is opaque (no methods). A generic call returning `T.Item` gets the
+  impl's type once `T` is known. Missing or unknown bindings: M0708; unknown projection: M0709.
+  Tests: `160_assoc_types.mz`, `161_assoc_type_errors.mz`.
+- **Generic impls.** `impl[T: Show] Show for List[T]`, also for `Map`, `Option`, `Result` and
+  generic records (`impl[A: Show, B: Show] Show for Pair[A, B]`). The impl's bounds are checked
+  where the impl is used, in method calls and in `T: Show` bounds. Coherence: impls are chosen by
+  the outer type constructor, so a second impl of the same trait for the same constructor is an
+  overlap (M0706); an impl in user code of a std trait (or inherent methods) for a std or builtin
+  type is an orphan (M0707). Both backends bind the impl's parameters from the receiver type when
+  they instantiate a method. Tests: `162_generic_impls.mz`, `163_impl_coherence.mz`.
+- **`From` in `?`.** `impl From[E1] for E2 { fn from(e: E1) -> E2 }` lets `?` on a `Result[_, E1]`
+  return `Err(E2.from(e))` from a function returning `Result[_, E2]` (several `From` impls per
+  target are fine). Shape errors: M0711. Interpreter and C backend; the verifier rejects such `?`
+  in `@proved` code as unsupported. Test: `164_from_in_try.mz`.
+- **Explicit type arguments.** `f[Int](x)`, `f[List[String]]()`, `size[String, Int](m)`. Parsed as
+  type arguments when the bracket holds CamelCase type names and is followed by `(`; otherwise it
+  is an index. Wrong count or use on a non-generic function: M0108. Tests: `165`, `166`.
+- **Sized integers.** `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64` are
+  prelude range refinements of `Int`. Literals are range-checked (M0301); arithmetic runs in
+  checked 64-bit `Int`, and the result narrows back only through `T.try_from(x) -> Result[T,
+  String]` (a run-time range check) or a proof in `@proved` code (M0302 otherwise). `T.from(x)`
+  widens and is accepted only when the argument's range fits (M0302 when it may not). Both
+  backends. Limits: `UInt64` covers 0..2^63-1 and `Int64` stops at -2^63+1 (`Int` is 64-bit
+  signed). Tests: `167_sized_ints.mz`, `168_sized_int_errors.mz`.
+- **LSP code actions** (`textDocument/codeAction`, kind `quickfix`), computed from the current
+  diagnostics in the requested range: import a missing name from the std module or project module
+  that exports it (M0101/M0102, inserted after the last `import` or the `module` line); add the arms
+  a match is missing, each as `Pat => panic("unhandled: Pat")` (M0401); name an argument the
+  named-argument rule wants named (M0201); add every argument a call is missing, named, with a
+  `panic("todo: ...")` placeholder (M0202). Tests:
+  `crates/mizan-lsp/tests/features.rs::code_actions_import_match_arms_named_arguments`,
+  `code_action_adds_missing_named_arguments`.
+
 ## Not done (still open)
 
-- Associated types (`type Item`, `Self.Item`), generic impls (`impl[T: Show] Show for List[T]`)
-  with coherence/overlap checks, `dyn Trait` values and C vtables, `From` conversions in `?`.
-- Affine `resource record` types with `drop {}`, explicit type arguments `f[Int](x)`,
-  compile-time evaluation of constants (they are pure and evaluated on use), `Int8`..`UInt64` with
-  `from`/`try_from`, saturating `+|`.
-- LSP code actions (missing import, missing match arms, naming an argument).
+- `dyn Trait` values, object-safety rules and C vtables.
+- Affine `resource record` types with `drop {}` (use-after-move, must-consume, deterministic drop,
+  no capture by spawned tasks).
+- Saturating `+|` `-|` `*|` and wrapping operators; sized integers as distinct machine types with
+  their own overflow traps (today they are refinements of 64-bit `Int`), full `UInt64`.
+- Generic `From` impls, `From` in `?` inside `@proved` code; specialization (an impl for `List[Int]`
+  beside `List[T]` is rejected as overlap); orphan rule per package rather than std vs program.
+- Compile-time evaluation of constants (they are pure and evaluated on use).
 - REPL: completion of record fields and methods after `.`; values that hold closures may misbehave
   after a later `import` shifts node ids.

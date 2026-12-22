@@ -1,0 +1,48 @@
+// `impl From[E1] for E2` lets `?` convert an error to the error type of the enclosing function.
+// expect-output: ok 42
+// expect-output: app error: io: disk full
+// expect-output: app error: parse: bad digit
+enum DiskError {
+  Full(what: String)
+}
+
+enum AppError {
+  Io(msg: String)
+  Parse(msg: String)
+}
+
+impl From[DiskError] for AppError {
+  fn from(e: DiskError) -> AppError = match e {
+    Full(what: w) => Io(msg: w)
+  }
+}
+
+impl From[String] for AppError {
+  fn from(e: String) -> AppError = Parse(msg: e)
+}
+
+fn read(fail: Bool) -> Result[Int, DiskError] = if fail {
+  Err(Full(what: "disk full"))
+} else {
+  Ok(40)
+}
+
+fn parse(s: String) -> Result[Int, String] = if s == "2" { Ok(2) } else { Err("bad digit") }
+
+fn load(fail: Bool, s: String) -> Result[Int, AppError] {
+  let a = read(fail)?
+  let b = parse(s)?
+  Ok(a + b)
+}
+
+fn show(r: Result[Int, AppError]) -> String = match r {
+  Ok(n) => "ok ${n}"
+  Err(Io(msg: m)) => "app error: io: ${m}"
+  Err(Parse(msg: m)) => "app error: parse: ${m}"
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(show(load(false, s: "2")))
+  sys.out.print_line(show(load(true, s: "2")))
+  sys.out.print_line(show(load(false, s: "x")))
+}

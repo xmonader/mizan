@@ -190,3 +190,67 @@ fn signature_help_workspace_symbols_semantic_tokens() {
     let first: Vec<i64> = data[..5].iter().map(|j| j.as_i64().unwrap()).collect();
     assert_eq!(first, vec![0, 3, 5, 0, 1]);
 }
+
+const CA: &str = "enum Color {\n  Red\n  Green\n  Blue\n}\n\nfn pick(c: Color) -> Int =\n  match c {\n    Red => 1,\n  }\n\nfn load(fail: Bool, s: String) -> Int = 0\n\nfn main(sys: System) -> Unit {\n  let e: JsonError = JsonError(message: \"x\", offset: 0)\n  sys.out.print_line(\"${pick(Red)} ${load(true, \"x\")}\")\n}\n";
+
+fn range(l0: i64, c0: i64, l1: i64, c1: i64) -> Json {
+    Json::obj([
+        ("start", Json::obj([("line", l0.into()), ("character", c0.into())])),
+        ("end", Json::obj([("line", l1.into()), ("character", c1.into())])),
+    ])
+}
+
+fn code_actions(uri: &str, src: &str, r: Json) -> Vec<(String, Json)> {
+    let params = Json::obj([("textDocument", doc(uri)), ("range", r), ("context", Json::obj([("diagnostics", Json::Arr(Vec::new()))]))]);
+    let input = init() + &open(uri, src) + &req(2, "textDocument/codeAction", params) + &end();
+    let (_, msgs) = session(&input);
+    result(&msgs, 2)
+        .as_arr()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            let title = a.get("title").and_then(Json::as_str).unwrap().to_string();
+            let edit = a.at(&["edit", "changes", uri]).and_then(Json::as_arr).unwrap()[0].clone();
+            (title, edit)
+        })
+        .collect()
+}
+
+#[test]
+fn code_actions_import_match_arms_named_arguments() {
+    let uri = "file:///tmp/mz_ca.mz";
+    let all = code_actions(uri, CA, range(0, 0, 17, 0));
+    let find = |t: &str| all.iter().find(|(title, _)| title == t).unwrap_or_else(|| panic!("no action {t:?} in {all:?}")).1.clone();
+    let imp = find("Import `JsonError` from `std.json`");
+    assert_eq!(imp.get("newText").and_then(Json::as_str), Some("import std.json.{JsonError}\n"));
+    assert_eq!(num(&imp, &["range", "start", "line"]), 0);
+    let arms = find("Add the 2 missing arms");
+    assert_eq!(arms.get("newText").and_then(Json::as_str), Some("    Green => panic(\"unhandled: Green\"),\n    Blue => panic(\"unhandled: Blue\"),\n"));
+    assert_eq!(num(&arms, &["range", "start", "line"]), 9);
+    let named = find("Name the argument `s`");
+    assert_eq!(named.get("newText").and_then(Json::as_str), Some("s: "));
+    assert_eq!(num(&named, &["range", "start", "line"]), 15);
+    // A range on the match line alone offers only the match fix.
+    let only = code_actions(uri, CA, range(7, 2, 7, 4));
+    assert_eq!(only.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), vec!["Add the 2 missing arms"]);
+    // Applying the three fixes (and dropping the unused binding) leaves a program that checks.
+    let fixed = CA
+        .replace("    Red => 1,\n  }", "    Red => 1,\n    Green => panic(\"unhandled: Green\"),\n    Blue => panic(\"unhandled: Blue\"),\n  }")
+        .replace("load(true, \\\"x\\\")", "load(true, s: \\\"x\\\")")
+        .replace("load(true, \"x\")", "load(true, s: \"x\")")
+        .replace("  let e: JsonError = JsonError(message: \"x\", offset: 0)\n", "");
+    assert!(code_actions(uri, &fixed, range(0, 0, 17, 0)).is_empty());
+}
+
+#[test]
+fn code_action_adds_missing_named_arguments() {
+    let uri = "file:///tmp/mz_ca2.mz";
+    let src = "fn clamp(x: Int, lo: Int, hi: Int) -> Int = x\n\nfn main(sys: System) -> Unit {\n  sys.out.print_line(\"${clamp(5)}\")\n}\n";
+    let all = code_actions(uri, src, range(3, 0, 3, 40));
+    let (title, edit) = all.iter().find(|(t, _)| t.starts_with("Add the missing argument")).expect("missing-argument action").clone();
+    assert_eq!(title, "Add the missing arguments `lo`, `hi`");
+    assert_eq!(edit.get("newText").and_then(Json::as_str), Some(", lo: panic(\"todo: lo\"), hi: panic(\"todo: hi\")"));
+    assert_eq!(num(&edit, &["range", "start", "character"]), 31);
+    let fixed = src.replace("clamp(5)", "clamp(5, lo: panic(\"todo: lo\"), hi: panic(\"todo: hi\"))");
+    assert!(code_actions(uri, &fixed, range(0, 0, 5, 0)).is_empty());
+}

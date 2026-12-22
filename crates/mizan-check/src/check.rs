@@ -20,6 +20,8 @@ struct Sig {
     ret: Ty,
     has_self: bool,
     pure_: bool,
+    /// Associated-type equalities from bounds: (generic, trait, assoc, type).
+    assoc_eq: Vec<(String, String, String, Ty)>,
 }
 
 #[derive(Clone)]
@@ -38,6 +40,10 @@ struct TraitInfo<'a> {
 
 struct ImplInfo<'a> {
     self_ty: Ty,
+    /// Generic parameters of a generic impl (`impl[T: Show] Show for List[T]`) with their bounds.
+    generics: Vec<(String, Vec<String>)>,
+    /// Associated types bound by the impl.
+    assoc: Vec<(String, Ty)>,
     methods: BTreeMap<String, (Sig, &'a FnDecl)>,
 }
 
@@ -111,6 +117,39 @@ pub(crate) struct Ck<'a> {
     user_modules: HashSet<String>,
     /// Names declared by loaded `std.*` modules written in Mizan.
     std_items: HashMap<String, Vec<String>>,
+    /// Explicit type arguments of the call being checked (`f[Int](x)`).
+    explicit_targs: Option<(Vec<Ty>, Span)>,
+    /// Associated types in scope (`Self.Item`, `T.Item` under `T: Iter[Item = Int]`).
+    assoc_scope: Vec<(String, Ty)>,
+    /// `impl From[A] for B`: (A, B, trait key).
+    from_impls: Vec<(Ty, Ty, String)>,
+    /// Associated-type equalities to check once inference is done: (type, trait, assoc, wanted, span).
+    pending_assoc: Vec<(Ty, String, String, Ty, Span)>,
+    /// Names of all associated types declared by traits.
+    assoc_names: HashSet<String>,
+}
+
+/// Bind the parameters of an impl's target pattern (`List[T]`) against a type (`List[Int]`).
+fn bind_params(pat: &Ty, t: &Ty, out: &mut Vec<(String, Ty)>) {
+    match (pat, t) {
+        (Ty::Param(p), _) => {
+            if !out.iter().any(|(n, _)| n == p) {
+                out.push((p.clone(), t.clone()));
+            }
+        }
+        (Ty::List(a), Ty::List(b)) | (Ty::Option(a), Ty::Option(b)) | (Ty::Task(a), Ty::Task(b)) => bind_params(a, b, out),
+        (Ty::Map(a, b), Ty::Map(c, d)) | (Ty::Result(a, b), Ty::Result(c, d)) => {
+            bind_params(a, c, out);
+            bind_params(b, d, out);
+        }
+        (Ty::Named(n, xs), Ty::Named(m, ys)) if n == m => xs.iter().zip(ys).for_each(|(x, y)| bind_params(x, y, out)),
+        (Ty::Tuple(xs), Ty::Tuple(ys)) => xs.iter().zip(ys).for_each(|(x, y)| bind_params(x, y, out)),
+        _ => {}
+    }
+}
+
+fn is_std_module(m: &Module) -> bool {
+    m.name.as_ref().and_then(|n| n.first()).is_some_and(|f| f == "std" || f == "prelude")
 }
 
 pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOutput, Vec<Diagnostic>) {
@@ -137,6 +176,11 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         mod_level: None,
         user_modules,
         std_items: stdm::std_item_names(modules),
+        explicit_targs: None,
+        assoc_scope: Vec::new(),
+        from_impls: Vec::new(),
+        pending_assoc: Vec::new(),
+        assoc_names: modules.iter().flat_map(|m| m.items.iter()).filter_map(|it| if let ItemKind::Trait(t) = &it.kind { Some(t.assoc.iter().map(|a| a.0.clone())) } else { None }).flatten().collect(),
     };
     for m in modules {
         ck.imports(m);
@@ -402,6 +446,10 @@ impl<'a> Ck<'a> {
             Ty::Str => "String".into(),
             Ty::Unit => "Unit".into(),
             Ty::Duration => "Duration".into(),
+            Ty::List(_) => "List".into(),
+            Ty::Map(..) => "Map".into(),
+            Ty::Option(_) => "Option".into(),
+            Ty::Result(..) => "Result".into(),
             Ty::Named(n, _) => n,
             _ => return None,
         })
@@ -542,6 +590,18 @@ impl<'a> Ck<'a> {
                 if gn.contains(n) {
                     return if want(self, 0) { Ty::Param(n.clone()) } else { Ty::Error };
                 }
+                if let Some((base, an)) = n.split_once('.') {
+                    if let Some((_, t)) = self.assoc_scope.iter().rev().find(|(k, _)| k == n) {
+                        return t.clone();
+                    }
+                    let generic_base = gn.iter().any(|g| g == base) || (base == "Self" && matches!(self_ty, Some(Ty::Param(p)) if p == "Self"));
+                    let known = self.assoc_names.contains(an);
+                    if generic_base && known {
+                        return Ty::Param(n.clone());
+                    }
+                    self.err("M0709", te.span, format!("unknown associated type `{n}`"));
+                    return Ty::Error;
+                }
                 if n == "Self" {
                     return match self_ty {
                         Some(t) => t.clone(),
@@ -665,7 +725,16 @@ impl<'a> Ck<'a> {
     fn sig_of(&mut self, f: &FnDecl, self_ty: Option<&Ty>, outer: &[String]) -> Sig {
         let mut gn: Vec<String> = outer.to_vec();
         let mut generics = Vec::new();
+        let scope_len = self.assoc_scope.len();
+        let mut assoc_eq = Vec::new();
         for g in &f.generics {
+            for (tr, an, te) in &g.assoc_eq {
+                let mut gn2 = gn.clone();
+                gn2.push(g.name.clone());
+                let t = self.resolve_te(te, &gn2, self_ty);
+                self.assoc_scope.push((format!("{}.{an}", g.name), t.clone()));
+                assoc_eq.push((g.name.clone(), tr.clone(), an.clone(), t));
+            }
             let mut bs = Vec::new();
             for (b, sp) in &g.bounds {
                 if !self.trait_names.contains(b) {
@@ -713,7 +782,8 @@ impl<'a> Ck<'a> {
             None => Ty::Unit,
         };
         let pure_ = !params.iter().any(|p| self.contains_cap(&p.ty));
-        Sig { generics, params, ret, has_self, pure_ }
+        self.assoc_scope.truncate(scope_len);
+        Sig { generics, params, ret, has_self, pure_, assoc_eq }
     }
 
     fn collect_fns(&mut self, modules: &'a [Module]) {
@@ -747,55 +817,143 @@ impl<'a> Ck<'a> {
                 }
             }
         }
+        // Where each trait and type is declared: in std (prelude and `std.*`) or in the program.
+        let mut std_decl: HashMap<String, bool> = HashMap::new();
+        for m in modules {
+            for it in &m.items {
+                let n = match &it.kind {
+                    ItemKind::Trait(t) => &t.name,
+                    ItemKind::Record(r) => &r.name,
+                    ItemKind::Enum(e) => &e.name,
+                    ItemKind::Alias(a) => &a.name,
+                    ItemKind::Actor(a) => &a.name,
+                    _ => continue,
+                };
+                std_decl.insert(n.clone(), is_std_module(m));
+            }
+        }
+        let foreign = |n: &str| std_decl.get(n).copied().unwrap_or(true);
         for m in modules {
             for it in &m.items {
                 let ItemKind::Impl(im) = &it.kind else { continue };
-                let target = self.resolve_te(&im.target, &[], None);
+                let (gn, igenerics) = self.impl_generics(im);
+                let target = self.resolve_te(&im.target, &gn, None);
                 if target == Ty::Error {
                     continue;
                 }
-                let generic_target = match &target {
-                    Ty::Named(n, a) => !a.is_empty() || !self.decl_generics(n).is_empty(),
-                    _ => false,
-                };
                 let key = match self.type_key(&target) {
-                    Some(k) if !generic_target && !OPAQUE.contains(&k.as_str()) => k,
+                    Some(k) if !OPAQUE.contains(&k.as_str()) => k,
                     _ => {
-                        self.err("M0704", im.target.span, format!("cannot implement methods for `{target}` in v0.1 (only non-generic named types and Int, Float64, Bool, String)"));
+                        self.err("M0704", im.target.span, format!("cannot implement methods for `{target}` (only named types, Int, Float64, Bool, String, List, Map, Option and Result)"));
                         continue;
                     }
                 };
-                let tname = im.trait_name.as_ref().map(|(n, _)| n.clone()).unwrap_or_default();
+                let is_from = im.trait_name.as_ref().is_some_and(|(n, _)| n == "From") && !self.traits.contains_key("From");
+                let mut from_src = None;
+                let tname = match &im.trait_name {
+                    Some((n, _)) if is_from => {
+                        if im.trait_args.len() != 1 {
+                            self.err("M0711", im.span, "`From` takes one type argument: `impl From[Source] for Target`");
+                            continue;
+                        }
+                        let src = self.resolve_te(&im.trait_args[0], &gn, None);
+                        let _ = n;
+                        let k = crate::impl_trait_key(im);
+                        from_src = Some(src);
+                        k
+                    }
+                    Some((n, sp)) => {
+                        if !im.trait_args.is_empty() {
+                            self.err("M0711", *sp, format!("trait `{n}` takes no type arguments"));
+                        }
+                        n.clone()
+                    }
+                    None => String::new(),
+                };
+                if !is_std_module(m) {
+                    let trait_foreign = im.trait_name.as_ref().is_none_or(|(n, _)| is_from || foreign(n));
+                    let type_foreign = foreign(&key);
+                    if (im.trait_name.is_none() && type_foreign) || (trait_foreign && type_foreign) {
+                        let what = match &im.trait_name {
+                            Some(_) => format!("trait `{tname}`"),
+                            None => "inherent methods".to_string(),
+                        };
+                        self.err("M0707", im.target.span, format!("orphan impl: {what} for `{target}`; an impl must be in the program that declares the trait or the type"));
+                        continue;
+                    }
+                }
                 if let Some((tn, sp)) = &im.trait_name {
-                    if !self.traits.contains_key(tn) {
+                    if !is_from && !self.traits.contains_key(tn) {
                         self.err("M0102", *sp, format!("unknown trait `{tn}`"));
                         continue;
                     }
-                    if self.impls.contains_key(&(tname.clone(), key.clone())) {
-                        self.err("M0702", im.span, format!("`{target}` already implements `{tn}`"));
+                    if let Some(old) = self.impls.get(&(tname.clone(), key.clone())) {
+                        if !old.generics.is_empty() || !igenerics.is_empty() || old.self_ty != target {
+                            let o = old.self_ty.clone();
+                            self.err("M0706", im.span, format!("overlapping impls of `{tname}`: `{target}` and `{o}` (impls are chosen by the outer type, so at most one impl per trait and type constructor)"));
+                        } else {
+                            self.err("M0702", im.span, format!("`{target}` already implements `{tn}`"));
+                        }
                         continue;
                     }
+                }
+                // Associated types.
+                let mut assoc: Vec<(String, Ty)> = Vec::new();
+                for (an, te, sp) in &im.assoc {
+                    let declared = im.trait_name.as_ref().and_then(|(n, _)| self.traits.get(n)).is_some_and(|t| t.decl.assoc.iter().any(|(a, _)| a == an));
+                    if !declared {
+                        self.err("M0708", *sp, format!("`{an}` is not an associated type of {}", im.trait_name.as_ref().map(|(n, _)| format!("trait `{n}`")).unwrap_or("an inherent impl".into())));
+                        continue;
+                    }
+                    let t = self.resolve_te(te, &gn, Some(&target));
+                    assoc.push((an.clone(), t));
+                }
+                let mut assoc_missing = false;
+                if let Some(t) = im.trait_name.as_ref().and_then(|(n, _)| self.traits.get(n)) {
+                    let missing: Vec<String> = t.decl.assoc.iter().filter(|(a, _)| !assoc.iter().any(|(b, _)| b == a)).map(|(a, _)| a.clone()).collect();
+                    for a in missing {
+                        assoc_missing = true;
+                        self.err("M0708", im.span, format!("impl of `{tname}` for `{target}` is missing associated type `type {a} = ...`"));
+                    }
+                }
+                let scope_len = self.assoc_scope.len();
+                for (an, t) in &assoc {
+                    self.assoc_scope.push((format!("Self.{an}"), t.clone()));
                 }
                 let mut methods: BTreeMap<String, (Sig, &'a FnDecl)> =
                     self.impls.remove(&(tname.clone(), key.clone())).map(|i| i.methods).unwrap_or_default();
                 for f in &im.methods {
-                    let s = self.sig_of(f, Some(&target), &[]);
+                    let s = self.sig_of(f, Some(&target), &gn);
                     if methods.contains_key(&f.name) {
                         self.err("M0104", f.name_span, format!("method `{}` is already defined for `{target}`", f.name));
                         continue;
                     }
                     methods.insert(f.name.clone(), (s, f));
                 }
-                if let Some((tn, _)) = &im.trait_name {
+                self.assoc_scope.truncate(scope_len);
+                if let Some(src) = from_src {
+                    let ok = methods.len() == 1
+                        && methods.get("from").is_some_and(|(s, _)| !s.has_self && s.params.len() == 1 && s.params[0].ty == src && s.ret == target && s.generics.is_empty());
+                    if !ok {
+                        self.err("M0711", im.span, format!("`impl From[{src}] for {target}` must define exactly `fn from(x: {src}) -> {target}`"));
+                    } else if !igenerics.is_empty() {
+                        self.err("M0711", im.span, "`From` impls cannot be generic yet");
+                    } else {
+                        self.from_impls.push((src, target.clone(), tname.clone()));
+                    }
+                } else if let Some((tn, _)) = &im.trait_name {
                     let tm: Vec<(String, Sig)> = self.traits[tn].methods.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                    let mut map = vec![("Self".to_string(), target.clone())];
+                    for (an, t) in &assoc {
+                        map.push((format!("Self.{an}"), t.clone()));
+                    }
                     for (mn, ts) in &tm {
                         match methods.get(mn) {
                             None => self.err("M0701", im.span, format!("impl of `{tn}` for `{target}` is missing method `{mn}`")),
                             Some((is, f)) => {
-                                let map = [("Self".to_string(), target.clone())];
                                 let want: Vec<Ty> = ts.params.iter().map(|p| p.ty.subst(&map)).collect();
                                 let got: Vec<Ty> = is.params.iter().map(|p| p.ty.clone()).collect();
-                                if want != got || ts.ret.subst(&map) != is.ret || ts.has_self != is.has_self || !is.generics.is_empty() {
+                                if !assoc_missing && (want != got || ts.ret.subst(&map) != is.ret || ts.has_self != is.has_self || !is.generics.is_empty()) {
                                     let (span, ws) = (f.name_span, Ty::func(want, ts.ret.subst(&map)));
                                     self.err("M0701", span, format!("method `{mn}` does not match trait `{tn}`: expected `{ws}`"));
                                 }
@@ -809,9 +967,70 @@ impl<'a> Ck<'a> {
                         }
                     }
                 }
-                self.impls.insert((tname, key), ImplInfo { self_ty: target, methods });
+                self.impls.insert((tname, key), ImplInfo { self_ty: target, generics: igenerics, assoc, methods });
             }
         }
+    }
+
+    /// The generic parameters of an impl, as names and as (name, bounds).
+    fn impl_generics(&mut self, im: &ImplDecl) -> (Vec<String>, Vec<(String, Vec<String>)>) {
+        let mut gn = Vec::new();
+        let mut gs = Vec::new();
+        for g in &im.generics {
+            let mut bs = Vec::new();
+            for (b, sp) in &g.bounds {
+                if !self.trait_names.contains(b) {
+                    self.err("M0102", *sp, format!("unknown trait `{b}`"));
+                } else {
+                    bs.push(b.clone());
+                }
+            }
+            gn.push(g.name.clone());
+            gs.push((g.name.clone(), bs));
+        }
+        (gn, gs)
+    }
+
+    /// The trait key under which `impl ... for t` is stored, for an impl key `(tr, type_key(t))`.
+    fn impl_for(&self, tr: &str, t: &Ty) -> Option<&ImplInfo<'a>> {
+        let k = self.type_key(t)?;
+        self.impls.get(&(tr.to_string(), k))
+    }
+
+    /// Bindings of a generic impl's parameters for receiver type `t`, plus the associated types
+    /// of trait `tr` (`Self.Item`) for `t`.
+    fn impl_bindings(&mut self, tr: Option<&str>, t: &Ty, span: Span) -> Vec<(String, Ty)> {
+        let rt = self.zonk(t);
+        let mut out = Vec::new();
+        if let Some(info) = self.impl_for(tr.unwrap_or(""), &rt) {
+            let (pat, gens) = (info.self_ty.clone(), info.generics.clone());
+            let assoc = info.assoc.clone();
+            if !gens.is_empty() {
+                let mut b = Vec::new();
+                bind_params(&pat, &rt, &mut b);
+                for (g, bounds) in &gens {
+                    let v = match b.iter().find(|(n, _)| n == g) {
+                        Some((_, t)) => t.clone(),
+                        None => self.fresh(),
+                    };
+                    for bd in bounds {
+                        self.pending.push((v.clone(), bd.clone(), span));
+                    }
+                    out.push((g.clone(), v));
+                }
+            }
+            for (an, at) in assoc {
+                out.push((format!("Self.{an}"), at.subst(&out.clone())));
+            }
+        } else if let (Some(tr), Ty::Param(p)) = (tr, &rt) {
+            let names: Vec<String> = self.traits.get(tr).map(|t| t.decl.assoc.iter().map(|(a, _)| a.clone()).collect()).unwrap_or_default();
+            for an in names {
+                let k = format!("{p}.{an}");
+                let at = self.assoc_scope.iter().rev().find(|(n, _)| *n == k).map(|(_, t)| t.clone()).unwrap_or(Ty::Param(k));
+                out.push((format!("Self.{an}"), at));
+            }
+        }
+        out
     }
 
     fn collect_actors(&mut self, modules: &'a [Module]) {
@@ -941,17 +1160,28 @@ impl<'a> Ck<'a> {
                         }
                     }
                     ItemKind::Impl(im) => {
-                        let target = self.resolve_te(&im.target, &[], None);
-                        let tname = im.trait_name.as_ref().map(|(n, _)| n.clone()).unwrap_or_default();
+                        let (gn, igen) = self.impl_generics(im);
+                        let target = self.resolve_te(&im.target, &gn, None);
                         let Some(key) = self.type_key(&target) else { continue };
+                        let found_key = self.impls.keys().find(|(t, k)| *k == key && self.impls[&(t.clone(), k.clone())].methods.values().any(|(_, d)| im.methods.iter().any(|f| std::ptr::eq(*d, f)))).cloned();
+                        let Some(ikey) = found_key else { continue };
+                        let assoc = self.impls[&ikey].assoc.clone();
+                        let scope_len = self.assoc_scope.len();
+                        for (an, t) in &assoc {
+                            self.assoc_scope.push((format!("Self.{an}"), t.clone()));
+                        }
                         for f in &im.methods {
-                            let found = self.impls.get(&(tname.clone(), key.clone())).and_then(|i| i.methods.get(&f.name).cloned());
-                            if let Some((sig, d)) = found {
+                            let found = self.impls.get(&ikey).and_then(|i| i.methods.get(&f.name).cloned());
+                            if let Some((mut sig, d)) = found {
                                 if std::ptr::eq(d, f) {
+                                    let mut g = igen.clone();
+                                    g.extend(sig.generics);
+                                    sig.generics = g;
                                     self.check_fn(f, &sig, Some(target.clone()), None);
                                 }
                             }
                         }
+                        self.assoc_scope.truncate(scope_len);
                     }
                     ItemKind::Enum(_) => {}
                     ItemKind::Test(t) => {
@@ -981,6 +1211,15 @@ impl<'a> Ck<'a> {
     }
 
     fn check_fn(&mut self, f: &'a FnDecl, sig: &Sig, self_ty: Option<Ty>, actor_fields: Option<&[(String, Ty)]>) {
+        let scope_len = self.assoc_scope.len();
+        for (g, _, an, t) in &sig.assoc_eq {
+            self.assoc_scope.push((format!("{g}.{an}"), t.clone()));
+        }
+        self.check_fn_inner(f, sig, self_ty, actor_fields);
+        self.assoc_scope.truncate(scope_len);
+    }
+
+    fn check_fn_inner(&mut self, f: &'a FnDecl, sig: &Sig, self_ty: Option<Ty>, actor_fields: Option<&[(String, Ty)]>) {
         self.new_cx(sig.generics.clone(), self_ty, sig.ret.clone());
         if let Some(fields) = actor_fields {
             self.cx.in_handler = true;
@@ -1016,10 +1255,13 @@ impl<'a> Ck<'a> {
             Ty::Error | Ty::Var(_) | Ty::Never => true,
             Ty::Param(p) => self.cx.generics.iter().any(|(n, bs)| *n == p && bs.iter().any(|b| b == tr)),
             other => {
-                if let Some(k) = self.type_key(&other) {
-                    if self.impls.contains_key(&(tr.to_string(), k)) {
+                if let Some(info) = self.impl_for(tr, &other) {
+                    if info.generics.is_empty() {
                         return true;
                     }
+                    let mut b = Vec::new();
+                    bind_params(&info.self_ty, &self.zonk(&other), &mut b);
+                    return info.generics.iter().all(|(g, bs)| b.iter().find(|(n, _)| n == g).is_none_or(|(_, t)| bs.iter().all(|bd| self.satisfies(t, bd))));
                 }
                 match self.refined_base(&other) {
                     Some(b) => self.satisfies(&b, tr),
@@ -1034,6 +1276,23 @@ impl<'a> Ck<'a> {
             let z = self.zonk(&t);
             if !self.satisfies(&z, &tr) {
                 self.err("M0701", sp, format!("type `{z}` does not implement trait `{tr}`"));
+            }
+        }
+        for (t, tr, an, want, sp) in std::mem::take(&mut self.pending_assoc) {
+            let z = self.zonk(&t);
+            let got = match &z {
+                Ty::Param(p) => {
+                    let k = format!("{p}.{an}");
+                    Some(self.assoc_scope.iter().rev().find(|(n, _)| *n == k).map(|(_, t)| t.clone()).unwrap_or(Ty::Param(k)))
+                }
+                Ty::Var(_) | Ty::Error => None,
+                _ => self.impl_for(&tr, &z).and_then(|i| i.assoc.iter().find(|(n, _)| *n == an).map(|(_, t)| t.clone())),
+            };
+            if let Some(g) = got {
+                if !self.trial(|s| s.unify(&g, &want)) {
+                    let (g, w) = (self.zonk(&g), self.zonk(&want));
+                    self.err("M0710", sp, format!("`{z}.{an}` is `{g}`, but the bound `{tr}[{an} = {w}]` requires `{w}`"));
+                }
             }
         }
     }
@@ -1412,6 +1671,11 @@ impl<'a> Ck<'a> {
                 }
             }
             ExprKind::Try(inner) => self.try_op(e, inner),
+            ExprKind::TypeArgs { callee, .. } => {
+                self.err("M0108", e.span, "explicit type arguments go on a call: `f[Int](x)`");
+                self.infer(callee, None);
+                Ty::Error
+            }
             ExprKind::With { recv, updates } => {
                 let rt = self.infer(recv, None);
                 let r = self.root(&rt);
@@ -1838,7 +2102,11 @@ impl<'a> Ck<'a> {
             Ty::Result(ok, er) => {
                 match rr {
                     Ty::Result(_, e2) => {
-                        if !self.coerce(&er, &e2) {
+                        let (za, zb) = (self.zonk(&er), self.zonk(&e2));
+                        let conv = self.from_impls.iter().find(|(a, b, _)| *a == za && *b == zb).map(|(_, _, k)| k.clone());
+                        if let Some(k) = conv.filter(|_| za != zb) {
+                            self.ann.res.insert(e.id, Res::Method { self_ty: zb, trait_name: Some(k), name: "from".into(), targs: Vec::new() });
+                        } else if !self.coerce(&er, &e2) {
                             let (a, b) = (self.zonk(&er), self.zonk(&e2));
                             self.err("M0209", e.span, format!("`?` cannot convert error type `{a}` into `{b}` returned by the enclosing function; use `.map_err(...)`"));
                         }
@@ -2208,6 +2476,17 @@ impl<'a> Ck<'a> {
     }
 
     fn call(&mut self, e: &'a Expr, callee: &'a Expr, args: &'a [Arg], piped: bool, exp: Option<&Ty>) -> Ty {
+        if let ExprKind::TypeArgs { callee: inner, targs } = &callee.kind {
+            let gn: Vec<String> = self.cx.generics.iter().map(|(n, _)| n.clone()).collect();
+            let st = self.cx.self_ty.clone();
+            let ts: Vec<Ty> = targs.iter().map(|t| self.resolve_te(t, &gn, st.as_ref())).collect();
+            self.explicit_targs = Some((ts, callee.span));
+            let t = self.call(e, inner, args, piped, exp);
+            if let Some((_, sp)) = self.explicit_targs.take() {
+                self.err("M0108", sp, "explicit type arguments apply only to calls of generic functions: `f[Int](x)`");
+            }
+            return t;
+        }
         let ExprKind::Ident(name) = &callee.kind else {
             let ft = self.infer(callee, None);
             return self.call_value(e, ft, args);
@@ -2266,9 +2545,33 @@ impl<'a> Ck<'a> {
             if self.cx.in_contract && !sig.pure_ {
                 self.err("M0501", e.span, format!("contracts may only call pure functions, but `{name}` takes a capability"));
             }
-            let (targs, map) = self.instantiate(&sig.generics, None, e.span);
+            let (targs, mut map) = self.instantiate(&sig.generics, None, e.span);
+            if let Some((ts, sp)) = self.explicit_targs.take() {
+                if ts.len() != targs.len() {
+                    self.err("M0108", sp, format!("`{name}` takes {} type argument(s), found {}", targs.len(), ts.len()));
+                } else {
+                    for (v, t) in targs.iter().zip(&ts) {
+                        self.unify(v, t);
+                    }
+                }
+            }
+            for (g, tr, an, t) in &sig.assoc_eq {
+                if let Some((_, v)) = map.iter().find(|(n, _)| n == g) {
+                    self.pending_assoc.push((v.clone(), tr.clone(), an.clone(), t.subst(&map), e.span));
+                }
+            }
             let ps: Vec<PSig> = sig.params.iter().map(|p| PSig { ty: p.ty.subst(&map), ..p.clone() }).collect();
             self.check_args(&ps, args, name, e.span);
+            for (g, bounds) in &sig.generics {
+                let Some((_, v)) = map.iter().find(|(n, _)| n == g).cloned() else { continue };
+                for b in bounds {
+                    for (k, t) in self.impl_bindings(Some(b), &v, e.span) {
+                        if let Some(an) = k.strip_prefix("Self.") {
+                            map.push((format!("{g}.{an}"), t));
+                        }
+                    }
+                }
+            }
             self.ann.res.insert(e.id, Res::Fn { name: name.clone(), targs });
             return sig.ret.subst(&map);
         }
@@ -2483,7 +2786,8 @@ impl<'a> Ck<'a> {
             let z = self.zonk(&self_ty);
             self.err("M0105", e.span, format!("`{name}` is a static function of `{z}`; call it as `{}.{name}(...)`", self.head(&z)));
         }
-        let (targs, map) = self.instantiate(&sig.generics, Some(&self_ty), e.span);
+        let (targs, mut map) = self.instantiate(&sig.generics, Some(&self_ty), e.span);
+        map.extend(self.impl_bindings(tr.as_deref(), &self_ty, e.span));
         let ps: Vec<PSig> = sig.params.iter().map(|p| PSig { ty: p.ty.subst(&map), ..p.clone() }).collect();
         let ps = if on_value && sig.has_self { &ps[1..] } else { &ps[..] };
         self.check_args(ps, args, name, e.span);
@@ -2558,6 +2862,25 @@ impl<'a> Ck<'a> {
 
     fn static_call(&mut self, e: &'a Expr, tn: &str, tspan: Span, name: &str, args: &'a [Arg], exp: Option<&Ty>) -> Ty {
         let self_ty = self.type_from_name(tn);
+        if name == "from" && matches!(self.types.get(tn), Some(TDef::Refined { pred: None, .. })) && self.root(&self_ty) == Ty::Int {
+            if args.len() != 1 || args[0].name.is_some() || args[0].inout {
+                self.err("M0202", e.span, format!("`{tn}.from` takes one positional argument"));
+                return self_ty;
+            }
+            let at = self.infer(&args[0].value, None);
+            let at = self.zonk(&at);
+            if self.root(&at) != Ty::Int && at != Ty::Error {
+                self.err("M0300", args[0].value.span, format!("`{tn}.from` widens an integer, found `{at}`"));
+            } else if at != Ty::Error {
+                let ((alo, ahi), (tlo, thi)) = (self.literal_range(&at).unwrap_or((None, None)), self.literal_range(&self_ty).unwrap_or((None, None)));
+                let fits = tlo.is_none_or(|t| alo.is_some_and(|a| a >= t)) && thi.is_none_or(|t| ahi.is_some_and(|a| a <= t));
+                if !fits {
+                    self.err("M0302", args[0].value.span, format!("`{tn}.from` only widens, but `{at}` may be outside the range of `{tn}`; use `{tn}.try_from(value)`, which returns a Result"));
+                }
+            }
+            self.ann.res.insert(e.id, Res::From);
+            return self_ty;
+        }
         let plain = |s: &mut Self, ps: Vec<Ty>, ret: Ty, res: Res| -> Ty {
             if args.len() != ps.len() || args.iter().any(|a| a.name.is_some() || a.inout) {
                 s.err("M0202", e.span, format!("`{tn}.{name}` takes {} positional argument(s)", ps.len()));
@@ -2613,7 +2936,9 @@ impl<'a> Ck<'a> {
     /// `check`, `parse` and `from` on refinement and distinct types.
     fn alias_static(&mut self, tn: &str, self_ty: &Ty, name: &str) -> Option<(Vec<Ty>, Ty, Res)> {
         match (self.types.get(tn).cloned(), name) {
-            (Some(TDef::Refined { .. }), "check") => {
+            // `Int8.from(x)` widens a narrower sized integer (total, checked statically through
+            // refinement subtyping); `Int8.try_from(x)` narrows with a run-time range check.
+            (Some(TDef::Refined { .. }), "check" | "try_from") => {
                 let targs = match self_ty {
                     Ty::Named(_, a) => a.clone(),
                     _ => Vec::new(),

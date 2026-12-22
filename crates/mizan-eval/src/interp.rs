@@ -97,6 +97,8 @@ pub struct LawReport {
 pub struct Interp<'a> {
     fns: HashMap<&'a str, &'a FnDecl>,
     impls: HashMap<(String, String), HashMap<&'a str, &'a FnDecl>>,
+    /// The impl each impl method belongs to (keyed by the method's address), for generic impls.
+    impl_of: HashMap<usize, &'a ImplDecl>,
     records: HashMap<&'a str, &'a RecordDecl>,
     aliases: HashMap<&'a str, &'a AliasDecl>,
     actors: HashMap<&'a str, &'a ActorDecl>,
@@ -136,6 +138,10 @@ fn type_key(t: &Ty) -> Option<String> {
         Ty::Str => "String".into(),
         Ty::Unit => "Unit".into(),
         Ty::Duration => "Duration".into(),
+        Ty::List(_) => "List".into(),
+        Ty::Map(..) => "Map".into(),
+        Ty::Option(_) => "Option".into(),
+        Ty::Result(..) => "Result".into(),
         Ty::Named(n, _) => n.clone(),
         _ => return None,
     })
@@ -313,6 +319,7 @@ impl<'a> Interp<'a> {
         let mut it = Interp {
             fns: HashMap::new(),
             impls: HashMap::new(),
+            impl_of: HashMap::new(),
             records: HashMap::new(),
             aliases: HashMap::new(),
             actors: HashMap::new(),
@@ -369,10 +376,13 @@ impl<'a> Interp<'a> {
                             },
                             _ => continue,
                         };
-                        let tn = im.trait_name.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+                        let tn = mizan_check::impl_trait_key(im);
                         let e = it.impls.entry((tn, key)).or_default();
                         for f in &im.methods {
                             e.insert(&f.name, f);
+                        }
+                        for f in &im.methods {
+                            it.impl_of.insert(f as *const FnDecl as usize, im);
                         }
                     }
                 }
@@ -525,6 +535,10 @@ impl<'a> Interp<'a> {
         let mut env: Vec<(String, Ty)> = Vec::new();
         if let Some(t) = self_ty {
             env.push(("Self".into(), self.ty_now(t)));
+            if let Some(im) = self.impl_of.get(&(d as *const FnDecl as usize)).filter(|im| !im.generics.is_empty()) {
+                let gn: Vec<String> = im.generics.iter().map(|g| g.name.clone()).collect();
+                mizan_check::bind_type_expr(&im.target, &self.ty_now(t), &gn, &mut env);
+            }
         }
         for (g, t) in d.generics.iter().zip(targs) {
             env.push((g.name.clone(), self.ty_now(t)));
@@ -901,12 +915,25 @@ impl<'a> Interp<'a> {
                     Err(m) => self.panic(e.span, m),
                 }
             }
+            ExprKind::TypeArgs { callee, .. } => self.eval(callee),
             ExprKind::Try(inner) => {
                 let v = self.eval(inner)?;
                 if let Value::Variant(x) = &v {
                     match &*x.name {
                         "Ok" | "Some" => return Ok(x.fields[0].1.clone()),
-                        "Err" | "None" => return Err(Ctrl::Return(v)),
+                        "Err" => {
+                            if let Some(Res::Method { self_ty, trait_name, name, targs }) = self.res(e.id) {
+                                // `impl From[E1] for E2`: convert the error before returning it.
+                                let d = self.method_decl(self_ty, trait_name, name, e.span)?;
+                                let tyenv = self.generic_env(d, targs, Some(self_ty));
+                                let (c, _) = self.call_decl(d, tyenv, Vec::new(), vec![x.fields[0].1.clone()], e.span)?;
+                                let mut x2 = (**x).clone();
+                                x2.fields[0].1 = c;
+                                return Err(Ctrl::Return(Value::Variant(Rc::new(x2))));
+                            }
+                            return Err(Ctrl::Return(v));
+                        }
+                        "None" => return Err(Ctrl::Return(v)),
                         _ => {}
                     }
                 }
@@ -1831,6 +1858,7 @@ impl<'a> Interp<'a> {
         Interp {
             fns: self.fns.clone(),
             impls: self.impls.clone(),
+            impl_of: self.impl_of.clone(),
             records: self.records.clone(),
             aliases: self.aliases.clone(),
             actors: self.actors.clone(),
@@ -1868,6 +1896,7 @@ impl<'a> Interp<'a> {
         Interp {
             fns: self.fns.clone(),
             impls: self.impls.clone(),
+            impl_of: self.impl_of.clone(),
             records: self.records.clone(),
             aliases: self.aliases.clone(),
             actors: self.actors.clone(),

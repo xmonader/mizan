@@ -2,6 +2,7 @@
 use crate::index::{analyze_file, analyze_project, type_name, Analysis, Kind, Loc};
 use crate::json::Json;
 use crate::pos::LineIndex;
+use mizan_syntax::ast::ItemKind;
 use mizan_syntax::Diagnostic;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Write};
@@ -235,6 +236,7 @@ impl Server {
             "workspace/symbol" => self.workspace_symbols(p),
             "textDocument/semanticTokens/full" => self.semantic_tokens(p),
             "textDocument/formatting" => self.formatting(p),
+            "textDocument/codeAction" => self.code_action(p),
             "textDocument/prepareRename" => self.prepare_rename(p),
             "textDocument/rename" => self.rename(p),
             _ => Err((METHOD_NOT_FOUND, format!("method not found: {method}"))),
@@ -310,6 +312,7 @@ impl Server {
             ("documentSymbolProvider", true.into()),
             ("completionProvider", Json::obj([("triggerCharacters", vec![Json::from(".")].into())])),
             ("documentFormattingProvider", true.into()),
+            ("codeActionProvider", Json::obj([("codeActionKinds", vec![Json::from("quickfix")].into())])),
             ("signatureHelpProvider", Json::obj([("triggerCharacters", vec![Json::from("("), Json::from(",")].into())])),
             ("workspaceSymbolProvider", true.into()),
             (
@@ -882,6 +885,83 @@ impl Server {
         }
     }
 
+    /// Quick fixes for the diagnostics in a range: import a missing std or project item (M0101),
+    /// add the arms a match is missing (M0401), name the arguments the named-argument rule wants
+    /// named (M0201).
+    fn code_action(&mut self, p: &Json) -> RpcResult {
+        let uri = p.at(&["textDocument", "uri"]).and_then(Json::as_str).ok_or_else(|| bad("missing textDocument.uri"))?.to_string();
+        let (key, _, name) = self.unit_key(&uri);
+        if !self.units.contains_key(&key) {
+            self.refresh(&uri, false);
+        }
+        let a = self.units[&key].cur.clone();
+        let f = a.file_id(&name).ok_or_else(|| (REQUEST_FAILED, format!("`{name}` is not part of its analysis")))?;
+        let text = a.text(f).to_string();
+        let ix = LineIndex::new(&text);
+        let lo = self.offset(&ix, &text, p.at(&["range", "start"])).unwrap_or(0);
+        let hi = self.offset(&ix, &text, p.at(&["range", "end"])).unwrap_or(lo);
+        let mut actions: Vec<Json> = Vec::new();
+        let mut push = |srv: &Self, title: String, at: usize, to: usize, new_text: String| {
+            let edit = Json::obj([("range", srv.range_json(&text, at, to)), ("newText", new_text.into())]);
+            let mut changes = Json::obj([]);
+            changes.set(&uri, Json::Arr(vec![edit]));
+            actions.push(Json::obj([("title", title.into()), ("kind", "quickfix".into()), ("edit", Json::obj([("changes", changes)]))]));
+        };
+        let ticked = |m: &str| -> Vec<String> { m.split('`').skip(1).step_by(2).map(String::from).collect() };
+        for d in &a.diags {
+            let (s, e) = (d.span.start as usize, d.span.end as usize);
+            if d.span.file != f || e < lo || s > hi {
+                continue;
+            }
+            match d.code {
+                "M0101" | "M0102" if d.message.starts_with("unknown") => {
+                    let Some(n) = ticked(&d.message).into_iter().next() else { continue };
+                    let at = import_offset(&text);
+                    for m in import_candidates(&a, f, &n) {
+                        push(self, format!("Import `{n}` from `{m}`"), at, at, format!("import {m}.{{{n}}}\n"));
+                    }
+                }
+                "M0201" => {
+                    if let Some(arg) = d.message.split("write `").nth(1).and_then(|r| r.split(':').next()) {
+                        push(self, format!("Name the argument `{arg}`"), s, s, format!("{arg}: "));
+                    }
+                }
+                "M0202" if d.message.starts_with("missing argument") => {
+                    // All the arguments this call is missing, each named, before its `)`.
+                    let Some(close) = text[s..e].rfind(')').map(|k| s + k) else { continue };
+                    let names: Vec<String> = a
+                        .diags
+                        .iter()
+                        .filter(|x| x.span == d.span && x.code == d.code && x.message.starts_with("missing argument"))
+                        .filter_map(|x| ticked(&x.message).into_iter().next())
+                        .collect();
+                    if names.first() != ticked(&d.message).first() {
+                        continue;
+                    }
+                    let empty = text[s..close].trim_end().ends_with('(');
+                    let args: Vec<String> = names.iter().map(|n| format!("{n}: panic(\"todo: {n}\")")).collect();
+                    let sep = if empty { "" } else { ", " };
+                    let title = if names.len() == 1 { format!("Add the missing argument `{}`", names[0]) } else { format!("Add the missing arguments {}", names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")) };
+                    push(self, title, close, close, format!("{sep}{}", args.join(", ")));
+                }
+                "M0401" => {
+                    let Some(close) = text[s..e].rfind('}').map(|k| s + k) else { continue };
+                    let line_start = text[..close].rfind('\n').map_or(0, |k| k + 1);
+                    let indent: String = text[line_start..close].chars().take_while(|c| *c == ' ').collect();
+                    let mut pats = ticked(&d.message);
+                    if pats.is_empty() || pats == ["_"] {
+                        pats = vec!["_".to_string()];
+                    }
+                    let arms: String = pats.iter().map(|p| format!("{indent}  {p} => panic(\"unhandled: {}\"),\n", p.replace('"', ""))).collect();
+                    let title = if pats.len() == 1 { format!("Add the missing arm {}", pats[0]) } else { format!("Add the {} missing arms", pats.len()) };
+                    push(self, title, line_start, line_start, arms);
+                }
+                _ => {}
+            }
+        }
+        Ok(Json::Arr(actions))
+    }
+
     /// The symbol at the position if it may be renamed.
     fn renameable(&mut self, p: &Json) -> Result<(Rc<Analysis>, Loc, usize), (i64, String)> {
         let (a, f, off) = self.doc_pos(p)?;
@@ -921,4 +1001,60 @@ impl Server {
         }
         Ok(Json::obj([("changes", Json::Obj(changes))]))
     }
+}
+
+/// Where a new `import` line goes: after the last import, else after the `module` line.
+fn import_offset(text: &str) -> usize {
+    let mut at = 0;
+    let mut off = 0;
+    for line in text.split_inclusive('\n') {
+        off += line.len();
+        let t = line.trim_start();
+        if t.starts_with("import ") || t.starts_with("module ") {
+            at = off;
+        } else if !t.is_empty() && !t.starts_with("//") {
+            break;
+        }
+    }
+    at
+}
+
+/// Modules that export an item named `n`: std modules written in Mizan, then project modules.
+fn import_candidates(a: &Analysis, f: u16, n: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (m, src) in mizan_check::STD_SOURCES {
+        let exports = src.lines().any(|l| {
+            let mut w = l.split_whitespace();
+            w.next() == Some("pub")
+                && matches!(w.next(), Some("fn" | "record" | "enum" | "type" | "trait" | "const" | "actor"))
+                && w.next().is_some_and(|x| x.split(|c: char| !(c.is_alphanumeric() || c == '_')).next() == Some(n))
+        });
+        if exports {
+            out.push(m.to_string());
+        }
+    }
+    let own = a.module_of(f).and_then(|i| a.mods[i].name.clone());
+    for m in &a.mods {
+        let Some(path) = &m.name else { continue };
+        if Some(path) == own.as_ref() || path.first().is_some_and(|x| x == "std" || x == "prelude") {
+            continue;
+        }
+        let has = m.items.iter().any(|it| {
+            it.is_pub
+                && match &it.kind {
+                    ItemKind::Fn(d) => d.name == n,
+                    ItemKind::Record(r) => r.name == n,
+                    ItemKind::Enum(e) => e.name == n,
+                    ItemKind::Alias(x) => x.name == n,
+                    ItemKind::Trait(t) => t.name == n,
+                    ItemKind::Actor(x) => x.name == n,
+                    _ => false,
+                }
+        });
+        let p = path.join(".");
+        if has && !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
 }
