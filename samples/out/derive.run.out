@@ -1,0 +1,4 @@
+1 false false
+{"major":0,"minor":7}
+Ok(Version(major: 2, minor: 1))
+Err("missing field `minor`")

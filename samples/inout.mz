@@ -1,0 +1,26 @@
+module main
+
+record Point {
+  x: Int
+  y: Int
+}
+
+fn nudge(inout p: Point, dx: Int) {
+  p = p with { x: p.x + dx }
+}
+
+fn swap(inout a: Int, inout b: Int) {
+  let t = a
+  a = b
+  b = t
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  var p = Point(x: 1, y: 2)
+  let before = p
+  nudge(inout p, dx: 10)
+  var a = 1
+  var b = 2
+  swap(inout a, b: inout b)
+  sys.out.print_line("${before} ${p} ${a} ${b}")
+}

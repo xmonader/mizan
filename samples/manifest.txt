@@ -20,6 +20,9 @@ hero.run              .       0  @native wasm hero.mz
 
 values.run            .       0  run values.mz
 values.run            .       0  @native c values.mz
+inout.run             .       0  run inout.mz
+inout.run             .       0  @native llvm inout.mz
+inout_alias.check     .       1  check inout_alias.mz
 records.run           .       1  run records.mz
 records.run           .       1  @native c records.mz
 shapes.run            .       0  run shapes.mz
@@ -56,7 +59,9 @@ par_map.run           .       0  run par_map.mz
 par_map.run           .       0  @native c par_map.mz
 par_map.run           .       0  @native llvm par_map.mz
 par_map_impure.check  .       1  check par_map_impure.mz
-macros.run            .       0  run macros.mz
+derive.run            .       0  run derive.mz
+derive.run            .       0  @native c derive.mz
+derive.run            .       0  @native wasm derive.mz
 retry.expand          .       0  expand retry.mz
 retry.run             .       0  run retry.mz
 proved.prove          .       0  prove proved.mz --no-cache
