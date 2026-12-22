@@ -62,17 +62,15 @@ fn main(sys: System) -> Unit {
   {
     var ys = [open(sys.out, name: "kept0"), open(sys.out, name: "kept1"), open(sys.out, name: "l2")]
     let _ = match ys.pop() {
-      Some(h) => sys.out.print_line("popped ${h.name}"),
-      None => sys.out.print_line("empty"),
+      Some(h) => sys.out.print_line("popped ${h.name}")
+      None => sys.out.print_line("empty")
     }
     let s: Option[Handle] = Some(open(sys.out, name: "some"))
     let n: Option[Handle] = None
     {
       let moved = s
     }
-    if n.is_none() {
-      sys.out.print_line("none holds nothing")
-    }
+    if n.is_none() { sys.out.print_line("none holds nothing") }
     let r: Result[Handle, String] = Ok(open(sys.out, name: "ok"))
     match r {
       Ok(h) => {}

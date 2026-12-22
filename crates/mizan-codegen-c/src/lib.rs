@@ -843,7 +843,7 @@ impl<'a> Gen<'a> {
     /// The C function for a resource record's `drop` block: `self` and the fields are borrowed.
     fn compile_dropper(&mut self, r: &'a RecordDecl, cname: &str) {
         let Some(body) = &r.drop else { return };
-        let saved = std::mem::replace(&mut self.fx, Fx::default());
+        let saved = std::mem::take(&mut self.fx);
         self.fx.env.push(("self".into(), "self".into()));
         for (i, f) in r.fields.iter().enumerate() {
             self.fx.env.push((f.name.clone(), format!("AGG(self)->f[{i}]")));

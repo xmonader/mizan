@@ -153,8 +153,16 @@ fn root_name(e: &Expr) -> Option<&str> {
 
 impl<'a> Ax<'a> {
     fn err(&mut self, code: &'static str, span: Span, msg: impl Into<String>) {
+        self.err_note(code, span, msg, None);
+    }
+
+    fn err_note(&mut self, code: &'static str, span: Span, msg: impl Into<String>, note: Option<&str>) {
         if self.seen.insert((code, span.start, span.end)) {
-            self.diags.push(Diagnostic::new(code, span, msg));
+            let mut d = Diagnostic::new(code, span, msg);
+            if let Some(n) = note {
+                d = d.with_note(n);
+            }
+            self.diags.push(d);
         }
     }
 
@@ -447,7 +455,7 @@ impl<'a> Ax<'a> {
     fn is_place(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Ident(n) => self.lookup(n).is_some(),
-            ExprKind::Field { recv, .. } | ExprKind::Index { recv, .. } => self.ann.res.get(&e.id).is_none() && self.is_place(recv),
+            ExprKind::Field { recv, .. } | ExprKind::Index { recv, .. } => !self.ann.res.contains_key(&e.id) && self.is_place(recv),
             _ => false,
         }
     }
@@ -499,7 +507,7 @@ impl<'a> Ax<'a> {
             ExprKind::Call { callee, args, .. } => self.call(e, callee, args),
             ExprKind::MethodCall { recv, args, .. } => self.method(e, recv, args),
             ExprKind::Field { recv, name, .. } => {
-                if self.ann.res.get(&e.id).is_none() && aff && cx == Cx::Move {
+                if !self.ann.res.contains_key(&e.id) && aff && cx == Cx::Move {
                     self.err("M0482", e.span, format!("cannot move the resource field `{name}` out of its record; borrow it, or move the whole record"));
                 }
                 self.expr(recv, Cx::Borrow);
@@ -642,7 +650,7 @@ impl<'a> Ax<'a> {
         let b = self.binds[i].clone();
         if self.st.moved.contains_key(&b.key) {
             if !self.st.dead {
-                self.err("M0480", e.span, format!("`{n}` is used after it was moved (a resource has one owner; after a move, possibly on another branch or in an earlier loop iteration, the old name is empty)"));
+                self.err_note("M0480", e.span, format!("`{n}` is used after its resource was moved"), Some("a resource has one owner; the move may be on another branch or in an earlier iteration of a loop"));
             }
             return;
         }
@@ -654,10 +662,11 @@ impl<'a> Ax<'a> {
                 self.st.moved.insert(b.key, e.span);
                 self.own.moves.insert(e.id);
             }
-            Kind::Borrowed => self.err(
+            Kind::Borrowed => self.err_note(
                 "M0481",
                 e.span,
-                format!("cannot move `{n}`: it is borrowed here (a parameter without `sink`, `self` without `sink`, a `for` variable or a field inside `drop`); declare the parameter `sink {n}` to take ownership"),
+                format!("cannot move `{n}`: it is only borrowed here"),
+                Some("parameters and `self` without `sink`, `for` variables over resources and fields inside `drop` borrow; write `sink` on a parameter to take ownership"),
             ),
             Kind::Inout => self.err("M0481", e.span, format!("cannot move out of the `inout` parameter `{n}`; assign it a new value instead")),
         }

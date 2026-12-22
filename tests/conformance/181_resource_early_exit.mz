@@ -27,9 +27,7 @@ fn open(out: Out, name: String) -> Handle = Handle(name: name, out: out)
 
 fn early(out: Out, n: Int) -> Int {
   let r = open(out, name: "r${n}")
-  if n == 1 {
-    return 1
-  }
+  if n == 1 { return 1 }
   0
 }
 
@@ -56,21 +54,15 @@ fn main(sys: System) -> Unit {
   sys.out.print_line("tried: ${attempt(sys.out, s: "good")}")
   for i in 0..<5 {
     let it = open(sys.out, name: "it${i}")
-    if i == 1 {
-      continue
-    }
-    if i == 2 {
-      break
-    }
+    if i == 1 { continue }
+    if i == 2 { break }
     sys.out.print_line("body ${i}")
   }
   var k = 0
   let got = loop {
     let w = open(sys.out, name: "w")
     k += 1
-    if k == 2 {
-      break k
-    }
+    if k == 2 { break k }
   }
   sys.out.print_line("broke with ${got}")
 }

@@ -25,9 +25,7 @@ fn main(sys: System) -> Unit {
   let xs = [c]
   close(c)
   let d = Handle(name: "d")
-  if xs.len() > 3 {
-    close(d)
-  }
+  if xs.len() > 3 { close(d) }
   close(d)
   let e = Handle(name: "e")
   for i in 0..<2 {

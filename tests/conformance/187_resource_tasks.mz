@@ -22,9 +22,7 @@ fn open(out: Out, name: String) -> Handle = Handle(name: name, out: out)
 fn main(sys: System) -> Unit {
   let job = open(sys.out, name: "job")
   scope(deadline: 5.seconds) { s =>
-    let t = s.spawn(fn() {
-      let _ = sys.out.print_line("task uses ${job.name}")
-    })
+    let t = s.spawn(fn() { let _ = sys.out.print_line("task uses ${job.name}") })
     t.join()
     let _ = sys.out.print_line("task done")
   }
@@ -36,9 +34,7 @@ fn main(sys: System) -> Unit {
   var open_ = true
   while open_ {
     match rx.recv() {
-      Some(h) => {
-        let _ = sys.out.print_line("received ${h.name}")
-      }
+      Some(h) => { let _ = sys.out.print_line("received ${h.name}") }
       None => { open_ = false }
     }
   }
