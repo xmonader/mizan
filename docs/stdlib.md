@@ -121,7 +121,7 @@ under test takes them unchanged, in `test` blocks or in `main`.
 ## Not yet
 
 `Bytes`, TLS and HTTPS, `toml`, `csv`, `unicode` normalization, `crypto`, the
-`Spawn` and `Foreign` capabilities, Unicode classes in regexes, word boundaries,
+`Spawn` capability, Unicode classes in regexes, word boundaries,
 backreferences (never: they need backtracking). The Mizan-written modules are not yet `@proved`.
 
 ## std.bigint and std.decimal (*Mizan*, both backends)

@@ -140,5 +140,4 @@ million map updates through the sorted-vector map.
   inside a task with very large frames could overflow it.
 - Unboxed, per-type layouts: values stay uniformly tagged even where the static type is known (arithmetic
   on known `Int`s skips reference counting but still checks tags).
-- Unicode case mapping in `lowercase`/`uppercase`.
 - A hash map; `Map` is a sorted vector (O(log n) lookup, O(n) insertion).

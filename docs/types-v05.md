@@ -94,9 +94,9 @@
 
 ## Not done (still open)
 
-- `dyn Trait` values, object-safety rules and C vtables.
-- Affine `resource record` types with `drop {}` (use-after-move, must-consume, deterministic drop,
-  no capture by spawned tasks).
+`dyn Trait` values and affine `resource record` types, listed here as open at v0.6, were added in
+v0.7: see [dyn.md](dyn.md) and [resources.md](resources.md).
+
 - Saturating `+|` `-|` `*|` and wrapping operators; sized integers as distinct machine types with
   their own overflow traps (today they are refinements of 64-bit `Int`), full `UInt64`.
 - Generic `From` impls, `From` in `?` inside `@proved` code; specialization (an impl for `List[Int]`
