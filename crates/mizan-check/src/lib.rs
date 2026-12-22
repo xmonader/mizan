@@ -9,6 +9,10 @@ pub mod pkg;
 pub mod project;
 mod rename;
 pub mod sha256;
+pub mod sha512;
+pub mod ed25519;
+pub mod merkle;
+pub mod semver;
 pub mod exhaust;
 pub mod types;
 
