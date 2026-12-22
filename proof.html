@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mizan Core: a machine-checked type-safety proof</title>
+<meta name="description" content="What the Lean 4 proof of Mizan Core covers and what it does not: progress, preservation, range and contract checks, determinism and no aliasing of mutable state.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="tour.html">Tour</a></li>
+        <li><a href="start.html">Get started</a></li>
+        <li><a href="proof.html" aria-current="page">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>A machine-checked proof that well-typed programs don't get stuck</h1>
+    <p>The repository's <code>proof/</code> directory holds a Lean 4 proof about Mizan Core, a small calculus that models the heart of the language. Every theorem is checked by Lean's kernel. There is no <code>sorry</code>, no <code>admit</code> and no custom axiom.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#claim">The claim</a></li>
+      <li><a href="#calculus">The calculus</a></li>
+      <li><a href="#theorems">The theorems</a></li>
+      <li><a href="#not-covered">What it does not cover</a></li>
+      <li><a href="#check">Check it yourself</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="claim" aria-labelledby="claim-h">
+      <h2 id="claim-h">1. The claim<a class="anchor" href="#claim" aria-label="Link to this section">#</a></h2>
+      <p>At every point of a run, a well-typed Mizan Core program is in one of three states:</p>
+      <ul>
+        <li>it is a <strong>value</strong>: it has finished;</li>
+        <li>it is a <strong>trap</strong>: it stopped with a defined run-time error, such as an overflow, a division by zero, a failed range check or a failed contract;</li>
+        <li>or it can take <strong>another step</strong>.</li>
+      </ul>
+      <p>It is never stuck in a state the semantics has no rule for. The run-time checks of Mizan's default (Checked) level are part of the semantics, so "traps with a defined error" is exactly the behaviour <code>mizan run</code> promises: a check that fails, never undefined behaviour.</p>
+      <p class="note">The proof is about the calculus defined in Lean. It is not a proof about the Rust implementation. See <a href="#not-covered">what it does not cover</a>.</p>
+    </section>
+
+    <section id="calculus" aria-labelledby="calculus-h">
+      <h2 id="calculus-h">2. The calculus<a class="anchor" href="#calculus" aria-label="Link to this section">#</a></h2>
+      <p>Mizan Core keeps the parts of the language that make its safety story work, and drops the rest.</p>
+      <div class="table-wrap">
+        <table>
+          <caption>Surface Mizan and its Core counterpart (from proof/README.md)</caption>
+          <thead><tr><th scope="col">Mizan</th><th scope="col">In Core</th></tr></thead>
+          <tbody>
+            <tr><td><code>Int</code>, 64-bit signed</td><td>The range type <code>Int[-2^63 .. 2^63-1]</code></td></tr>
+            <tr><td><code>Int range 0..=100</code>, <code>Int8</code>, <code>UInt16</code>, ...</td><td>Range types, with range inclusion as subtyping</td></tr>
+            <tr><td>A literal checked at compile time</td><td>A literal has the singleton type <code>Int[n..n]</code>, so it fits every range that contains it</td></tr>
+            <tr><td><code>+ - * / %</code> with overflow and division-by-zero panics</td><td>Arithmetic at a range; it traps outside the range or on division by zero</td></tr>
+            <tr><td><code>fn</code>, recursion, lambdas, <code>requires</code> and <code>ensures</code></td><td>Recursive functions whose calls check the precondition, run the body, then check the postcondition on the result</td></tr>
+            <tr><td>Records, <code>with</code>, enums, exhaustive <code>match</code></td><td>Records with projection and update; variants with exactly one arm per case</td></tr>
+            <tr><td><code>Percent.check(x)</code> and implicit narrowing</td><td>A checked narrowing that returns <code>Ok</code>/<code>Err</code>, and one that traps</td></tr>
+            <tr><td><code>var</code>, assignment, <code>while</code></td><td>Mutable variables in a store, one slot per variable</td></tr>
+            <tr><td>Panics, which cannot be caught</td><td>A trap that propagates through every evaluation frame</td></tr>
+            <tr><td>Closures capture by value; contracts are pure</td><td>Function bodies and contracts are typed with no mutable variables in scope</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The semantics is small-step, call-by-value, left to right, over a store that holds one value per variable allocated so far.</p>
+    </section>
+
+    <section id="theorems" aria-labelledby="theorems-h">
+      <h2 id="theorems-h">3. The theorems<a class="anchor" href="#theorems" aria-label="Link to this section">#</a></h2>
+      <p>Names are as they appear in the Lean sources, in namespace <code>MizanCore</code>.</p>
+      <h3>Type safety</h3>
+      <dl class="terms">
+        <dt><code>progress</code></dt>
+        <dd>A well-typed term with a well-typed store is a value, a trap, or can step.</dd>
+        <dt><code>preservation</code></dt>
+        <dd>A step keeps the type of the program, and existing store slots keep their types; new slots may be added.</dd>
+        <dt><code>type_safety</code>, <code>well_typed_not_stuck</code></dt>
+        <dd>The two together, over any number of steps from a closed source program: it is never stuck.</dd>
+        <dt><code>range_result</code></dt>
+        <dd>A program of type <code>Int[lo..hi]</code> that finishes, finishes with an integer between <code>lo</code> and <code>hi</code>. For <code>Int</code>, overflow never wraps silently.</dd>
+        <dt><code>variant_result</code></dt>
+        <dd>A program of enum type that finishes, finishes with one of the enum's cases, so a <code>match</code> on it has an arm for it.</dd>
+      </dl>
+      <h3>Determinism and contracts</h3>
+      <dl class="terms">
+        <dt><code>Step.det</code>, <code>outcome_unique</code></dt>
+        <dd>Each configuration has at most one next step, so two runs that finish reach the same value or trap, with the same store.</dd>
+        <dt><code>call_checks_requires</code></dt>
+        <dd>A call checks the precondition before the body runs.</dd>
+        <dt><code>return_checks_ensures</code></dt>
+        <dd>A result is returned only after the postcondition holds for it.</dd>
+      </dl>
+      <h3>Value semantics: no aliasing</h3>
+      <dl class="terms">
+        <dt><code>value_locFree</code>, <code>store_locFree</code></dt>
+        <dd>Values hold no references: no well-typed value, and no store slot, mentions another slot.</dd>
+        <dt><code>read_copies</code></dt>
+        <dd>Reading a variable leaves the store unchanged and yields a reference-free copy.</dd>
+        <dt><code>step_store</code>, <code>step_preserves_unwritten</code>, <code>assign_only_target</code></dt>
+        <dd>A step changes nothing, or writes exactly the one slot being assigned, or adds a new slot. Updating one variable never changes another.</dd>
+        <dt><code>declVar_fresh</code></dt>
+        <dd>Every new variable gets a slot that did not exist before, so two variables never share one.</dd>
+      </dl>
+      <p>Supporting lemmas cover subsumption, weakening, substitution, canonical forms and unique decomposition into evaluation frames. <code>Examples.lean</code> checks that the definitions are not vacuous: <code>7 / 0</code>, <code>Int.max + 1</code>, <code>Int8</code> <code>100 + 100</code> and narrowing <code>101</code> to <code>Int[0..100]</code> all trap; <code>Percent.check(101)</code> returns <code>Err</code>; the literal <code>101</code> is rejected at <code>Int[0..100]</code>; a <code>match</code> with a missing arm is rejected; <code>fact(-1)</code> traps through its precondition.</p>
+    </section>
+
+    <section id="not-covered" aria-labelledby="not-covered-h">
+      <h2 id="not-covered-h">4. What it does not cover<a class="anchor" href="#not-covered" aria-label="Link to this section">#</a></h2>
+      <p>The calculus is a core. The proof says nothing about:</p>
+      <ul>
+        <li><strong>The implementation.</strong> Nothing shows that the Rust type checker implements these typing rules, that the interpreter or the C, LLVM and wasm backends implement this semantics, or that surface Mizan is correctly translated into Core.</li>
+        <li><strong>Concurrency:</strong> scopes, tasks, actors, channels, <code>select</code> and the scheduler.</li>
+        <li><strong>Traits, generics, impls and <code>dyn</code></strong>, associated types, macros, FFI, modules and packages.</li>
+        <li><strong>The SMT layer:</strong> <code>@total</code>, <code>@proved</code>, <code>mizan prove</code>, ghost code, lemmas, loop invariants and termination. Core models the Checked level only.</li>
+        <li><strong>Other data:</strong> strings, floats, <code>Decimal</code>, <code>BigInt</code>, lists, maps, tuples, built-in <code>Option</code> and <code>Result</code>, <code>distinct</code> types, <code>where</code> refinements (only <code>range</code> is modelled), record invariants, resource types and capabilities.</li>
+        <li><strong>Other control:</strong> <code>return</code>, <code>break</code>, <code>continue</code>, <code>?</code>, <code>inout</code> and its exclusivity rule, multi-argument functions, mutual recursion, the call-depth limit, nested and guarded patterns, and the wrapping and saturating operators.</li>
+      </ul>
+      <p>Two known differences from the implementation: Core's <code>%</code> follows mathematics at the boundary, so <code>Int.min % -1</code> is <code>0</code> where the interpreter panics; and Core has no call-depth limit, so unbounded recursion runs forever instead of panicking.</p>
+      <p>The design's target is a proof that also covers refinements, exclusivity and affine resources, and a surface language defined by its translation into Core. Those parts are not done.</p>
+    </section>
+
+    <section id="check" aria-labelledby="check-h">
+      <h2 id="check-h">5. Check it yourself<a class="anchor" href="#check" aria-label="Link to this section">#</a></h2>
+      <p>The proof needs Lean 4.26.0 and its core library only: no Mathlib, no dependencies, nothing downloaded at build time.</p>
+      <figure class="sample">
+        <figcaption class="bar">shell</figcaption>
+        <pre class="code" data-lang="shell" tabindex="0"><code>export PATH=/path/to/lean-4.26.0-linux/bin:$PATH
+cd proof
+lake build        # about 50 s from a clean state
+./check.sh        # build + no sorry/admit/axiom + only standard axioms</code></pre>
+      </figure>
+      <p><code>check.sh</code> builds the library, fails if <code>sorry</code>, <code>admit</code> or <code>axiom</code> appears in the sources, and runs <code>AxiomCheck.lean</code>, which prints the axioms each main theorem depends on. It must show only Lean's standard ones: <code>propext</code>, <code>Quot.sound</code> and <code>Classical.choice</code>. <code>cargo test -p mizan-cli --test lean_proof</code> runs the same check when <code>lake</code> is on <code>PATH</code> and skips with a note otherwise.</p>
+      <p>Lean ships its own <code>clang</code>. When you run the whole <code>cargo test</code>, put Lean's <code>bin</code> at the end of <code>PATH</code> so the C and LLVM backends keep using the system compiler.</p>
+      <p>The sources are about 1,900 lines across eleven files: syntax, typing, semantics, weakening, substitution, progress, preservation, safety, no-aliasing, determinism and examples. Start with <a href="https://github.com/xmonader/mizan/blob/main/proof/README.md">proof/README.md</a>.</p>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="https://github.com/xmonader/mizan/blob/main/docs/DESIGN.md">Design document</a></li>
+      <li><a href="index.html">Home</a></li>
+      <li><a href="tour.html">Tour</a></li>
+      <li><a href="start.html">Get started</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="assets/site.js"></script>
+</body>
+</html>
