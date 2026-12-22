@@ -1,0 +1,30 @@
+// UInt64 values above Int's range are modelled exactly; saturating and wrapping operators
+// are total, and shift amounts must be in range.
+// expect-proved: 4
+// expect-run: 18446744073709551615 9223372036854775807 0 9223372036854775808
+module u64 @proved
+
+fn top() -> UInt64 = UInt64.MAX
+
+fn half(x: UInt64) -> UInt64
+  ensures result <= 9223372036854775807
+{
+  x / 2
+}
+
+fn next(x: UInt64) -> UInt64
+  ensures x == UInt64.MAX or result == x + 1
+{
+  x +% 1
+}
+
+fn high_bit(k: Int) -> UInt64
+  requires k >= 0 and k < 64
+{
+  let one: UInt64 = 1
+  one.shift_left(k)
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${top()} ${half(top())} ${next(top())} ${high_bit(63)}")
+}

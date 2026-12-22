@@ -8,8 +8,8 @@
 //! expression's value is used. Contracts are lowered in *pure* mode, which emits nothing and
 //! interprets integers mathematically.
 use crate::prog::{q, FnInfo, Prog};
-use crate::smt::{T, I64_MIN};
-use mizan_check::{Res, Ty};
+use crate::smt::T;
+use mizan_check::{ConvMode, IntKind, Res, Ty};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, Span};
 use std::collections::HashMap;
@@ -316,6 +316,7 @@ impl<'p, 'a> Lw<'p, 'a> {
         let t = self.p.norm(t);
         Ok(match &t {
             Ty::Int => T::in_i64(x),
+            Ty::Sized(k) => T::in_range(x, IntKind::min(*k), IntKind::max(*k)),
             Ty::Named(n, targs) if self.p.dts.contains(n) => {
                 if seen.contains(n) {
                     return Ok(T::tru());
@@ -587,15 +588,66 @@ impl<'p, 'a> Lw<'p, 'a> {
     }
 
     // ----- arithmetic -----
-    fn binop(&mut self, op: BinOp, a: T, b: T, code: bool, span: Span) -> R<T> {
+    /// The sized integer type of `t` (`None` for `Int` and every other type).
+    fn sized(&self, t: &Ty) -> Option<IntKind> {
+        match self.p.root(t) {
+            Ty::Sized(k) => Some(k),
+            _ => None,
+        }
+    }
+
+    /// Bounds and name of an integer type (`None` is `Int`).
+    fn ibounds(k: Option<IntKind>) -> (i128, i128, &'static str) {
+        match k {
+            Some(k) => (k.min(), k.max(), k.name()),
+            None => (i128::from(i64::MIN), i128::from(i64::MAX), "Int"),
+        }
+    }
+
+    /// `x` reduced modulo 2^bits into the type's range (two's complement).
+    fn wrap_to(x: T, k: Option<IntKind>) -> T {
+        match k {
+            None => T::app("wrap64", vec![x]),
+            Some(k) => {
+                let m = T::big(1i128 << k.bits());
+                if k.signed() {
+                    let h = T::big(1i128 << (k.bits() - 1));
+                    T::app("-", vec![T::app("mod", vec![T::app("+", vec![x, h.clone()]), m]), h])
+                } else {
+                    T::app("mod", vec![x, m])
+                }
+            }
+        }
+    }
+
+    /// The two's complement bit vector of `x` at the width of `k`.
+    fn to_bv(x: T, k: Option<IntKind>) -> T {
+        T::app(format!("(_ int2bv {})", k.map_or(64, IntKind::bits)), vec![x])
+    }
+
+    /// The value of bit vector `v` read in `k`'s range.
+    fn from_bv(v: T, k: Option<IntKind>) -> T {
+        Self::wrap_to(T::app("bv2nat", vec![v]), k)
+    }
+
+    /// `x` clamped into the type's range.
+    fn clamp_to(x: T, k: Option<IntKind>) -> T {
+        let (lo, hi, _) = Self::ibounds(k);
+        T::ite(T::lt(x.clone(), T::big(lo)), T::big(lo), T::ite(T::lt(T::big(hi), x.clone()), T::big(hi), x))
+    }
+
+    /// Integer arithmetic at the width of `k` (`None` is `Int`): checked operators carry an
+    /// overflow obligation for that type's range, wrapping and saturating ones are total.
+    fn binop(&mut self, op: BinOp, a: T, b: T, code: bool, span: Span, k: Option<IntKind>) -> R<T> {
         use BinOp::*;
         let ov = code && !self.math;
+        let (lo, hi, tn) = Self::ibounds(k);
         Ok(match op {
             Add | Sub | Mul => {
                 let r = T::app(op.symbol(), vec![a, b]);
                 if ov {
-                    let msg = format!("`{}` may overflow Int", self.snip(span));
-                    self.check(Kind::Overflow, span, msg, T::in_i64(&r));
+                    let msg = format!("`{}` may overflow {tn}", self.snip(span));
+                    self.check(Kind::Overflow, span, msg, T::in_range(&r, lo, hi));
                 }
                 r
             }
@@ -603,18 +655,20 @@ impl<'p, 'a> Lw<'p, 'a> {
                 if code {
                     let msg = format!("`{}` may divide by zero", self.snip(span));
                     self.check(Kind::DivZero, span, msg, T::app("distinct", vec![b.clone(), T::int(0)]));
-                    if ov {
-                        let msg = format!("`{}` may overflow Int (minimum divided by -1)", self.snip(span));
-                        let bad = T::and(vec![T::eq(a.clone(), T::atom(I64_MIN)), T::eq(b.clone(), T::int(-1))]);
+                    if ov && lo < 0 {
+                        let msg = format!("`{}` may overflow {tn} (minimum divided by -1)", self.snip(span));
+                        let bad = T::and(vec![T::eq(a.clone(), T::big(lo)), T::eq(b.clone(), T::int(-1))]);
                         self.check(Kind::Overflow, span, msg, T::negate(bad));
                     }
                 }
                 T::app(if op == Div { "tdiv" } else { "trem" }, vec![a, b])
             }
-            AddWrap => T::app("wrap64", vec![T::app("+", vec![a, b])]),
-            SubWrap => T::app("wrap64", vec![T::app("-", vec![a, b])]),
-            MulWrap => T::app("wrap64", vec![T::app("*", vec![a, b])]),
-            AddSat | SubSat | MulSat => return self.unsup(span, "saturating arithmetic is"),
+            AddWrap => Self::wrap_to(T::app("+", vec![a, b]), k),
+            SubWrap => Self::wrap_to(T::app("-", vec![a, b]), k),
+            MulWrap => Self::wrap_to(T::app("*", vec![a, b]), k),
+            AddSat => Self::clamp_to(T::app("+", vec![a, b]), k),
+            SubSat => Self::clamp_to(T::app("-", vec![a, b]), k),
+            MulSat => Self::clamp_to(T::app("*", vec![a, b]), k),
             Eq => T::eq(a, b),
             Ne => T::app("distinct", vec![a, b]),
             Lt | Le | Gt | Ge => T::app(op.symbol(), vec![a, b]),
@@ -626,7 +680,7 @@ impl<'p, 'a> Lw<'p, 'a> {
     // ----- pure mode (contracts, ghost definitions) -----
     pub fn pure(&mut self, e: &Expr) -> R<T> {
         match &e.kind {
-            ExprKind::Int(n) => Ok(T::int(*n as i64)),
+            ExprKind::Int(n) => Ok(T::big(*n)),
             ExprKind::Bool(b) => Ok(T::atom(b.to_string())),
             ExprKind::Unit => Ok(T::unit()),
             ExprKind::Str(segs) => self.string(segs, false),
@@ -641,11 +695,12 @@ impl<'p, 'a> Lw<'p, 'a> {
             ExprKind::Unary(UnOp::Not, x) => Ok(T::negate(self.pure(x)?)),
             ExprKind::Binary(op, a, b) => {
                 let s = matches!(self.p.root(&self.ty(a)), Ty::Str);
+                let k = self.sized(&self.ty(a));
                 let (a, b) = (self.pure(a)?, self.pure(b)?);
                 if s {
                     return self.str_op(*op, a, b, e.span);
                 }
-                self.binop(*op, a, b, false, e.span)
+                self.binop(*op, a, b, false, e.span, k)
             }
             ExprKind::If { cond, then, els } => {
                 let c = self.pure(cond)?;
@@ -741,6 +796,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             }
             ExprKind::MethodCall { recv, name, args, .. } => match self.res(e.id) {
                 Some(Res::MapEmpty) => self.map_empty(e),
+                Some(Res::IntConv { to, mode }) => self.int_conv(*to, *mode, &args[0].value, e, false),
                 Some(Res::Builtin(b)) => self.builtin(b, name, recv, args, e, false),
                 Some(r @ Res::Method { trait_name: None, .. }) => {
                     let key = Prog::callee_key(r).unwrap();
@@ -748,6 +804,11 @@ impl<'p, 'a> Lw<'p, 'a> {
                 }
                 _ => self.unsup(e.span, format!("method `.{name}()` is")),
             },
+            ExprKind::Field { .. } if matches!(self.res(e.id), Some(Res::IntLimit { .. })) => {
+                let Some(Res::IntLimit { kind, max }) = self.res(e.id) else { unreachable!() };
+                let (lo, hi, _) = Self::ibounds(*kind);
+                Ok(T::big(if *max { hi } else { lo }))
+            }
             ExprKind::Field { recv, name, .. } => {
                 let rt = self.ty(recv);
                 let r = self.record_of(&rt, e.span)?;
@@ -849,7 +910,7 @@ impl<'p, 'a> Lw<'p, 'a> {
     fn expr_kind(&mut self, e: &Expr) -> R<T> {
         match &e.kind {
             ExprKind::Int(n) => {
-                let t = T::int(*n as i64);
+                let t = T::big(*n);
                 let ty = self.ty(e);
                 if self.p.refinement(&ty).is_some() {
                     let f = self.facts(&ty, &t, e.span)?;
@@ -873,10 +934,12 @@ impl<'p, 'a> Lw<'p, 'a> {
                 })
             }
             ExprKind::Unary(UnOp::Neg, x) => {
+                let k = self.sized(&self.ty(x));
                 let v = self.expr(x)?;
                 if !self.math {
-                    let msg = format!("`{}` may overflow Int (negating the minimum)", self.snip(e.span));
-                    self.check(Kind::Overflow, e.span, msg, T::app("distinct", vec![v.clone(), T::atom(I64_MIN)]));
+                    let (lo, _, tn) = Self::ibounds(k);
+                    let msg = format!("`{}` may overflow {tn} (negating the minimum)", self.snip(e.span));
+                    self.check(Kind::Overflow, e.span, msg, T::app("distinct", vec![v.clone(), T::big(lo)]));
                 }
                 Ok(T::app("-", vec![v]))
             }
@@ -885,7 +948,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 let a = self.expr(a)?;
                 let (bs, bt) = self.block(|s| s.expr(b))?;
                 if bs.is_empty() {
-                    return self.binop(*op, a, bt, true, e.span);
+                    return self.binop(*op, a, bt, true, e.span, None);
                 }
                 let tmp = self.temp(&Ty::Bool, e.span)?;
                 let mut with_b = bs;
@@ -896,11 +959,12 @@ impl<'p, 'a> Lw<'p, 'a> {
             }
             ExprKind::Binary(op, a, b) => {
                 let s = matches!(self.p.root(&self.ty(a)), Ty::Str);
+                let k = self.sized(&self.ty(a));
                 let (a, b) = (self.expr(a)?, self.expr(b)?);
                 if s {
                     return self.str_op(*op, a, b, e.span);
                 }
-                self.binop(*op, a, b, true, e.span)
+                self.binop(*op, a, b, true, e.span, k)
             }
             ExprKind::Call { callee, args, .. } => match self.res(e.id) {
                 Some(Res::MapEmpty) => self.map_empty(e),
@@ -919,6 +983,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             },
             ExprKind::MethodCall { recv, name, args, .. } => match self.res(e.id) {
                 Some(Res::MapEmpty) => self.map_empty(e),
+                Some(Res::IntConv { to, mode }) => self.int_conv(*to, *mode, &args[0].value, e, true),
                 Some(Res::BuiltinMut(b)) if (b == "insert" || b == "remove") && map_kv(&self.p.root(&self.ty(recv))).is_some() => self.map_mut(b, recv, args, e),
                 Some(Res::BuiltinMut(b)) if b == "push" && list_elem(&self.p.root(&self.ty(recv))).is_some() => {
                     let r = self.expr(recv)?;
@@ -935,6 +1000,11 @@ impl<'p, 'a> Lw<'p, 'a> {
                 Some(Res::Method { .. }) => self.unsup(e.span, "trait method calls are"),
                 _ => self.unsup(e.span, format!("method `.{name}()` is")),
             },
+            ExprKind::Field { .. } if matches!(self.res(e.id), Some(Res::IntLimit { .. })) => {
+                let Some(Res::IntLimit { kind, max }) = self.res(e.id) else { unreachable!() };
+                let (lo, hi, _) = Self::ibounds(*kind);
+                Ok(T::big(if *max { hi } else { lo }))
+            }
             ExprKind::Field { recv, name, .. } => {
                 let rt = self.ty(recv);
                 let r = self.record_of(&rt, e.span)?;
@@ -1143,9 +1213,10 @@ impl<'p, 'a> Lw<'p, 'a> {
                         let v = match op {
                             None => self.expr(value)?,
                             Some(o) => {
+                                let k = self.sized(&self.ty(target));
                                 let cur = self.expr(target)?;
                                 let rhs = self.expr(value)?;
-                                self.binop(*o, cur, rhs, true, s.span)?
+                                self.binop(*o, cur, rhs, true, s.span, k)?
                             }
                         };
                         if let ExprKind::Ident(n) = &target.kind {
@@ -1399,8 +1470,85 @@ impl<'p, 'a> Lw<'p, 'a> {
     }
 
     /// Built-in methods of List, String, Map, Option and Result.
+    /// `T.from(x)`, `T.narrow(x)`, `T.try_from(x)`, `T.wrapping_from(x)`, `T.saturating_from(x)`:
+    /// `narrow` carries an obligation that the value fits; the others are total.
+    fn int_conv(&mut self, to: Option<IntKind>, mode: ConvMode, arg: &Expr, e: &Expr, code: bool) -> R<T> {
+        let x = self.val(arg, code)?;
+        let (lo, hi, tn) = Self::ibounds(to);
+        Ok(match mode {
+            ConvMode::From => x,
+            ConvMode::Narrow => {
+                if code {
+                    let msg = format!("`{}` may be outside the range of {tn} ({lo}..={hi})", self.snip(e.span));
+                    self.check(Kind::Refinement, e.span, msg, T::in_range(&x, lo, hi));
+                }
+                x
+            }
+            ConvMode::Wrapping => Self::wrap_to(x, to),
+            ConvMode::Saturating => Self::clamp_to(x, to),
+            ConvMode::Try => {
+                let rt = self.ty(e);
+                if !code {
+                    return self.unsup_hint(e.span, "`T.try_from(...)` in a contract is", "compare with `T.MIN` and `T.MAX` instead");
+                }
+                // `Ok(x)` when it fits; otherwise an `Err` whose message is left unknown.
+                let msg = self.temp(&Ty::Str, e.span)?;
+                let okv = self.ctor("Result", "Ok", vec![x.clone()], e)?;
+                let errv = self.ctor("Result", "Err", vec![T::var(msg)], e)?;
+                let _ = rt;
+                T::ite(T::in_range(&x, lo, hi), okv, errv)
+            }
+        })
+    }
+
     fn builtin(&mut self, b: &str, name: &str, recv: &Expr, args: &[Arg], e: &Expr, code: bool) -> R<T> {
         let rt = self.p.root(&self.ty(recv));
+        if let Ty::Sized(k) = rt {
+            let k = Some(k);
+            let r = self.val(recv, code)?;
+            let a = match args.first() {
+                Some(a) => Some(self.val(&a.value, code)?),
+                None => None,
+            };
+            return Ok(match (b, a) {
+                ("wrapping_add", Some(a)) => Self::wrap_to(T::app("+", vec![r, a]), k),
+                ("wrapping_sub", Some(a)) => Self::wrap_to(T::app("-", vec![r, a]), k),
+                ("wrapping_mul", Some(a)) => Self::wrap_to(T::app("*", vec![r, a]), k),
+                ("bit_and" | "bit_or" | "bit_xor", Some(a)) => {
+                    let f = match b {
+                        "bit_and" => "bvand",
+                        "bit_or" => "bvor",
+                        _ => "bvxor",
+                    };
+                    Self::from_bv(T::app(f, vec![Self::to_bv(r, k), Self::to_bv(a, k)]), k)
+                }
+                ("bit_not", None) => Self::from_bv(T::app("bvnot", vec![Self::to_bv(r, k)]), k),
+                ("shift_left" | "shift_right", Some(a)) => {
+                    let n = k.map_or(64, IntKind::bits);
+                    if code {
+                        let msg = format!("shift amount in `{}` may be outside 0..{}", self.snip(e.span), n - 1);
+                        self.check(Kind::Overflow, e.span, msg, T::in_range(&a, 0, i128::from(n) - 1));
+                    }
+                    let f = match (b, k.is_some_and(IntKind::signed)) {
+                        ("shift_left", _) => "bvshl",
+                        (_, true) => "bvashr",
+                        _ => "bvlshr",
+                    };
+                    Self::from_bv(T::app(f, vec![Self::to_bv(r, k), Self::to_bv(a, k)]), k)
+                }
+                ("min", Some(a)) => T::ite(T::le(r.clone(), a.clone()), r, a),
+                ("max", Some(a)) => T::ite(T::le(a.clone(), r.clone()), r, a),
+                ("abs", None) => {
+                    let (lo, _, tn) = Self::ibounds(k);
+                    if code && !self.math {
+                        let msg = format!("`{}` may overflow {tn} (abs of the minimum)", self.snip(e.span));
+                        self.check(Kind::Overflow, e.span, msg, T::app("distinct", vec![r.clone(), T::big(lo)]));
+                    }
+                    T::ite(T::lt(r.clone(), T::int(0)), T::app("-", vec![r.clone()]), r)
+                }
+                _ => return self.unsup(e.span, format!("`.{name}()` on `{rt}` is")),
+            });
+        }
         match (&rt, b) {
             (Ty::List(_) | Ty::Str | Ty::Map(..), "len" | "is_empty") => {
                 let r = self.val(recv, code)?;

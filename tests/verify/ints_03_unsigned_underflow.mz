@@ -1,0 +1,12 @@
+// Unsigned subtraction below zero is an overflow; the precondition version proves.
+// expect-fail: M0901
+// expect-stderr: `x - 1` may overflow UInt32
+module dec @proved
+
+fn dec(x: UInt32) -> UInt32 = x - 1
+
+fn dec_checked(x: UInt32) -> UInt32
+  requires x > 0
+{
+  x - 1
+}

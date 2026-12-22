@@ -1,0 +1,17 @@
+// Signed division overflows for the minimum divided by -1 at the type's width; unsigned
+// division only needs a non-zero divisor.
+// expect-fail: M0901
+// expect-stderr: may overflow Int16 (minimum divided by -1)
+module div16 @proved
+
+fn quot(a: Int16, b: Int16) -> Int16
+  requires b != 0
+{
+  a / b
+}
+
+fn uquot(a: UInt16, b: UInt16) -> UInt16
+  requires b != 0
+{
+  a / b
+}

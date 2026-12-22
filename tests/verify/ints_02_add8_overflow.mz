@@ -1,0 +1,9 @@
+// The same sum that fits in Int overflows Int8: the obligation is at the type's width.
+// expect-fail: M0901
+// expect-counterexample: a =
+// expect-stderr: may overflow Int8
+module add8 @proved
+
+fn add(a: Int8, b: Int8) -> Int8 = a + b
+
+fn add_wide(a: Int8, b: Int8) -> Int16 = Int16.from(a) + Int16.from(b)

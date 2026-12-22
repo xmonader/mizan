@@ -26,11 +26,22 @@ impl T {
         T::Var(s.into())
     }
     pub fn int(n: i64) -> T {
+        T::big(i128::from(n))
+    }
+    /// An integer constant of any size (`UInt64` values go past `i64`).
+    pub fn big(n: i128) -> T {
         if n < 0 {
-            T::Atom(format!("(- {})", -(n as i128)))
+            T::Atom(format!("(- {})", -n))
         } else {
             T::Atom(n.to_string())
         }
+    }
+    /// `lo <= x <= hi`.
+    pub fn in_range(x: &T, lo: i128, hi: i128) -> T {
+        T::and(vec![T::le(T::big(lo), x.clone()), T::le(x.clone(), T::big(hi))])
+    }
+    pub fn ite(c: T, a: T, b: T) -> T {
+        T::app("ite", vec![c, a, b])
     }
     pub fn tru() -> T {
         T::atom("true")
