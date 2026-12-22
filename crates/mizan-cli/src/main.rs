@@ -197,7 +197,7 @@ fn real_main() -> u8 {
         eprintln!("note: --trust-proofs: run-time `ensures` checks dropped for {n} proved function(s)");
     }
     if elide {
-        elide_proved(&mods, &mut info, &sm, &mut erased);
+        elide_proved(&mods, &mut info, &sm, &mut erased, cmd == "test");
     }
     let mods = erased;
     let out: Box<dyn Write> = Box::new(BufWriter::new(std::io::stdout()));
@@ -280,9 +280,13 @@ pub(crate) const ELIDE_FLAG: &str = "--elide-proved-checks";
 
 /// `--elide-proved-checks`: omit the run-time checks of every function whose obligations (and
 /// everything they rely on) are proved in the proof cache for exactly this source.
-pub(crate) fn elide_proved(mods: &[mizan_syntax::ast::Module], info: &mut mizan_check::CheckOutput, sm: &SourceMap, erased: &mut [mizan_syntax::ast::Module]) {
+/// `testing`: record invariants stay, because law tests generate records through them.
+pub(crate) fn elide_proved(mods: &[mizan_syntax::ast::Module], info: &mut mizan_check::CheckOutput, sm: &SourceMap, erased: &mut [mizan_syntax::ast::Module], testing: bool) {
     let cache_dir = std::path::PathBuf::from(".mizan-cache").join("proofs");
-    let plan = mizan_verify::elide::plan(mods, info, sm, cache_dir);
+    let mut plan = mizan_verify::elide::plan(mods, info, sm, cache_dir);
+    if testing {
+        plan.records.clear();
+    }
     mizan_verify::elide::apply(&plan, erased, info);
     eprintln!("note: {ELIDE_FLAG}: {}", plan.summary());
 }

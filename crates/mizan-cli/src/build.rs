@@ -121,7 +121,7 @@ pub fn build(args: &[String]) -> u8 {
         eprintln!("note: --trust-proofs: run-time `ensures` checks dropped for {n} proved function(s)");
     }
     if elide {
-        crate::elide_proved(&mods, &mut info, &sm, &mut erased);
+        crate::elide_proved(&mods, &mut info, &sm, &mut erased, false);
     }
     let mods = erased;
     if backend == "llvm" {

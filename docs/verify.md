@@ -191,6 +191,8 @@ The rule is modular and conservative:
   list method, and such a function may not be used as a value: termination through function values cannot be
   checked (M0910).
 - Contracts cannot mention function values (M0501, from the checker).
+- `@total` proves termination modulo the functions it calls through values: a call of a function value is
+  assumed to return, like a call of an unverified function.
 
 ```mizan
 type Small = Int where it >= 0 and it <= 1000
@@ -213,7 +215,9 @@ parameter; they may use the parameters, `self` and `result`). Then:
 - A call on a `dyn Trait` value or on a type parameter bounded by the trait proves the trait's `requires` (M0905)
   and gets a fresh result of its type that satisfies the trait's `ensures`, when every impl of the method in the
   program is proved against it (a generic impl, which is not verified, turns the assumption off).
-- Calls of trait methods without a contract on `dyn` values and type parameters are opaque. A `dyn` value is an
+- Calls of trait methods without a contract on `dyn` values and type parameters are opaque. A trait contract that
+  itself calls a trait method (`ensures result == self.size()`) can be used for impls and calls on concrete types
+  only; at a `dyn` or generic call it is M0910. A `dyn` value is an
   opaque `DynVal`; coercing to `dyn Trait` gives a fresh one.
 - Trait contracts are not checked at run time.
 
@@ -269,7 +273,7 @@ What goes, in such a function:
 | `while` loop invariants and measure | removed |
 | `ensures` (`@proved` functions) | removed |
 | `requires` | removed when every call is proved, as above |
-| record invariants | removed from a record type when every construction and `with` of it in the program is in such a function and none of its fields is ever assigned |
+| record invariants | removed from a record type when every construction and `with` of it in the program is in such a function and none of its fields is ever assigned (not with `mizan test`, whose law tests generate records through the invariants) |
 
 Kept: division, remainder and negation checks (the language has no unchecked spelling for them), list writes
 `xs[i] = v`, string slicing and map lookups, and the checks inside built-in functions (`to_int`, `clamp`, ...).
