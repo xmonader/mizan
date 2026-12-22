@@ -1,0 +1,15 @@
+module main
+
+type Percent = Int range 0..=100
+
+type Meters = distinct Float64
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let p: Percent = 120
+  let n: Int = 7
+  let q: Percent = n
+  let m = Meters.from(3.0)
+  let total = m + 1.0
+  let mixed = n + 2.5
+  Ok(())
+}

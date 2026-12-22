@@ -1,0 +1,8 @@
+Point(x: 1.0, y: 2.0) Point(x: 1.0, y: 5.0)
+noor has -30
+panic: invariant of `Account` violated: `balance >= -limit`
+  --> records.mz:23:11
+   |
+23 |   let c = b with { balance: b.balance - 40 }
+   |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = where balance = -70, limit = 50

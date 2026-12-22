@@ -1,0 +1,1 @@
+{"code":"M0401","severity":"error","file":"nonexhaustive.mz","line":9,"col":30,"message":"match is not exhaustive: missing `Amber`","notes":[]}

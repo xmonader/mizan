@@ -1,0 +1,7 @@
+module main
+
+import geo.shapes.{Rect, area}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("area = ${area(Rect(w: 3, h: 4))}")
+}

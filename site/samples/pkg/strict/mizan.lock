@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "geo"
+version = "0.2.0"
+source = "path+../geo"
+hash = "sha256:f6beaae1860a6edef213c6825c4e84c1246960620f693c745a3b4706ae2896aa"
+dependencies = []

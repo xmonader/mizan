@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mizan: a safe, verifiable programming language</title>
+<meta name="description" content="Mizan is a statically typed language with value semantics, range and refinement types, contracts you can check or prove, capabilities instead of ambient effects, and structured concurrency.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="index.html" aria-current="page">Home</a></li>
+        <li><a href="tour.html">Tour</a></li>
+        <li><a href="start.html">Get started</a></li>
+        <li><a href="proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero" aria-labelledby="hero-title">
+  <div class="wrap">
+    <div>
+      <span class="eyebrow">A programming language, v0.7</span>
+      <h1 id="hero-title">Simple to read. Hard to misuse. <em>Ready to prove.</em></h1>
+      <p class="lede">Mizan is a statically typed, general-purpose language. It has <strong>value semantics</strong>, <strong>range and refinement types</strong>, <strong>contracts</strong> that run as checks or are proved by an SMT solver, <strong>capabilities</strong> instead of ambient effects, and <strong>structured concurrency</strong>.</p>
+      <div class="actions">
+        <a class="btn primary" href="start.html">Get started</a>
+        <a class="btn" href="tour.html">Take the tour</a>
+        <a class="btn" href="https://github.com/xmonader/mizan">Source on GitHub</a>
+      </div>
+      <p class="meaning"><span lang="ar">ميزان</span> (mīzān) is Arabic for <em>balance</em>, or a pair of scales. The language weighs what a program claims against what it does.</p>
+    </div>
+    <div>
+      <figure class="sample">
+        <figcaption class="bar">hero.mz</figcaption>
+        <!-- code:hero.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">type</span> <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-ty">Int</span> <span class="c-kw">range</span> <span class="c-num">0</span><span class="c-op">..=</span><span class="c-num">100</span>
+
+<span class="c-kw">enum</span> <span class="c-ty">Grade</span> {
+  <span class="c-ty">Pass</span>(score: <span class="c-ty">Percent</span>)
+  <span class="c-ty">Fail</span>(missing: <span class="c-ty">Int</span>)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">grade</span>(score: <span class="c-ty">Percent</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Grade</span> <span class="c-op">=</span> <span class="c-kw">match</span> score {
+  <span class="c-num">50</span><span class="c-op">..=</span><span class="c-num">100</span> <span class="c-op">=&gt;</span> <span class="c-ty">Pass</span>(score: score)
+  s <span class="c-op">=&gt;</span> <span class="c-ty">Fail</span>(missing: <span class="c-num">50</span> <span class="c-op">-</span> s)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">for</span> raw <span class="c-kw">in</span> [<span class="c-num">72</span>, <span class="c-num">31</span>, <span class="c-num">140</span>] {
+    <span class="c-kw">match</span> <span class="c-ty">Percent</span>.<span class="c-fn">check</span>(raw) {
+      <span class="c-ty">Ok</span>(p) <span class="c-op">=&gt;</span> sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>raw<span class="c-int">}</span><span class="c-str">: </span><span class="c-int">${</span><span class="c-fn">grade</span>(p)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+      <span class="c-ty">Err</span>(e) <span class="c-op">=&gt;</span> sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>raw<span class="c-int">}</span><span class="c-str">: rejected (</span><span class="c-int">${</span>e<span class="c-int">}</span><span class="c-str">)"</span>)<span class="c-op">?</span>
+    }
+  }
+  <span class="c-ty">Ok</span>(())
+}</code></pre><!-- /code -->
+        <!-- out:hero.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run hero.mz</span>
+72: Pass(score: 72)
+31: Fail(missing: 19)
+140: rejected (140 is outside the range of Percent (0..=100))</code></pre><!-- /out -->
+      </figure>
+      <p class="meaning">The interpreter, the C and LLVM backends and the wasm32-wasi target print the same three lines. The site's sample checker runs all four.</p>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="brings" aria-labelledby="brings-title">
+  <div class="wrap">
+    <div class="section-head">
+      <h2 id="brings-title">What Mizan brings</h2>
+      <p>Eight ideas carry the design. Each one removes a class of bugs, or makes a property visible in the source where a reader, a reviewer or a tool can check it.</p>
+    </div>
+    <div class="features">
+      <article class="card">
+        <h3><span class="num">1</span>Values, not references</h3>
+        <p>Lists, maps and records are values. Assignment and argument passing behave as copies; reference counting and copy-on-write keep them cheap. Nothing is shared and mutated behind your back.</p>
+        <figure class="sample">
+          <figcaption class="bar">values.mz, lines 10 to 13</figcaption>
+          <!-- code:values.mz#L10-L13 --><pre class="code" data-lang="mizan" tabindex="0"><code>  <span class="c-kw">let</span> a <span class="c-op">=</span> [<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>]
+  <span class="c-kw">var</span> b <span class="c-op">=</span> a
+  b.<span class="c-fn">push</span>(<span class="c-num">4</span>)
+  <span class="c-kw">let</span> c <span class="c-op">=</span> <span class="c-fn">add_bonus</span>(a)</code></pre><!-- /code -->
+          <!-- out:values.run noprompt --><pre class="term" tabindex="0"><code>a = [1, 2, 3]
+b = [1, 2, 3, 4]
+c = [1, 2, 3, 100]</code></pre><!-- /out -->
+        </figure>
+      </article>
+      <article class="card">
+        <h3><span class="num">2</span>Types that carry their range</h3>
+        <p>From Ada: <code>range</code> and <code>where</code> refinements and <code>distinct</code> types. Literals are checked at compile time. Narrowing needs an explicit <code>check</code> or a proof, never a silent cast.</p>
+        <figure class="sample">
+          <figcaption class="bar">refine_errors.mz (first of four errors)</figcaption>
+          <!-- code:refine_errors.mz#L3-L8 --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">type</span> <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-ty">Int</span> <span class="c-kw">range</span> <span class="c-num">0</span><span class="c-op">..=</span><span class="c-num">100</span>
+
+<span class="c-kw">type</span> <span class="c-ty">Meters</span> <span class="c-op">=</span> <span class="c-kw">distinct</span> <span class="c-ty">Float64</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> p: <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-num">120</span></code></pre><!-- /code -->
+          <!-- out:refine_errors.check#L1-L5 noprompt --><pre class="term" tabindex="0"><code><span class="t-err">error[M0301]:</span> integer literal 120 is outside the range of `Percent` (0..=100)
+<span class="t-loc">  --&gt; refine_errors.mz:8:20</span>
+<span class="t-gut">  |</span>
+<span class="t-gut">8 |</span>   let p: Percent = 120
+<span class="t-gut">  |</span><span class="t-err">                    ^^^</span></code></pre><!-- /out -->
+        </figure>
+      </article>
+      <article class="card">
+        <h3><span class="num">3</span>Contracts in the signature</h3>
+        <p><code>requires</code>, <code>ensures</code>, <code>invariant</code> and <code>decreases</code> are part of the language. They are checked at run time by default. A failed precondition blames the caller and prints the values involved.</p>
+        <figure class="sample">
+          <figcaption class="bar">contracts.mz</figcaption>
+          <!-- code:contracts.mz#L3-L8 --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">clamp</span>(x: <span class="c-ty">Int</span>, lo: <span class="c-ty">Int</span>, hi: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>
+  <span class="c-kw">requires</span> lo <span class="c-op">&lt;=</span> hi
+  <span class="c-kw">ensures</span> lo <span class="c-op">&lt;=</span> <span class="c-con">result</span> <span class="c-kw">and</span> <span class="c-con">result</span> <span class="c-op">&lt;=</span> hi
+{
+  <span class="c-kw">if</span> x <span class="c-op">&lt;</span> lo { lo } <span class="c-kw">else</span> <span class="c-kw">if</span> x <span class="c-op">&gt;</span> hi { hi } <span class="c-kw">else</span> { x }
+}</code></pre><!-- /code -->
+          <!-- out:contracts.run#L3-L9 noprompt --><pre class="term" tabindex="0"><code><span class="t-err">panic:</span> precondition failed: `lo &lt;= hi`
+<span class="t-loc">  --&gt; contracts.mz:13:25</span>
+<span class="t-gut">   |</span>
+<span class="t-gut">13 |</span>   sys.out.print_line("${clamp(5, lo: 10, hi: 1)}")
+<span class="t-gut">   |</span><span class="t-err">                         ^^^^^^^^^^^^^^^^^^^^^^^</span>
+<span class="t-note">  = where lo = 10, hi = 1</span>
+<span class="t-note">  = the caller of `clamp` must ensure it (declared at contracts.mz:4:12)</span></code></pre><!-- /out -->
+        </figure>
+      </article>
+      <article class="card">
+        <h3><span class="num">4</span>Algebraic data, exhaustive match</h3>
+        <p>Records, enums with named fields, and <code>match</code> with ranges and guards. A match that misses a case, or has an arm that can never run, is a compile error, not a warning. There is no null.</p>
+        <figure class="sample">
+          <figcaption class="bar">nonexhaustive.mz</figcaption>
+          <!-- code:nonexhaustive.mz#L3-L12 --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">enum</span> <span class="c-ty">Light</span> {
+  <span class="c-ty">Red</span>
+  <span class="c-ty">Amber</span>
+  <span class="c-ty">Green</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">next</span>(l: <span class="c-ty">Light</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Light</span> <span class="c-op">=</span> <span class="c-kw">match</span> l {
+  <span class="c-ty">Red</span> <span class="c-op">=&gt;</span> <span class="c-ty">Green</span>
+  <span class="c-ty">Green</span> <span class="c-op">=&gt;</span> <span class="c-ty">Amber</span>
+}</code></pre><!-- /code -->
+          <!-- out:nonexhaustive.check#L1-L5 noprompt --><pre class="term" tabindex="0"><code><span class="t-err">error[M0401]:</span> match is not exhaustive: missing `Amber`
+<span class="t-loc">  --&gt; nonexhaustive.mz:9:30</span>
+<span class="t-gut">  |</span>
+<span class="t-gut">9 |</span> fn next(l: Light) -&gt; Light = match l {
+<span class="t-gut">  |</span><span class="t-err">                              ^^^^^^^^^</span></code></pre><!-- /out -->
+        </figure>
+      </article>
+      <article class="card">
+        <h3><span class="num">5</span>Effects are capabilities</h3>
+        <p><code>main(sys: System)</code> is the only source of I/O, files, clock, randomness and network. A function without a capability parameter is pure. Capabilities narrow (<code>under</code>, <code>read_only</code>, <code>only(host)</code>) and have fakes for tests.</p>
+        <figure class="sample">
+          <figcaption class="bar">caps.mz, lines 6 to 15</figcaption>
+          <!-- code:caps.mz#L6-L15 --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-com">// Pure: no capability parameter, so no I/O, no clock, no randomness.</span>
+<span class="c-kw">fn</span> <span class="c-fn">shout</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> s.<span class="c-fn">to_upper</span>() <span class="c-op">+</span> <span class="c-str">"!"</span>
+
+<span class="c-com">// Can read files under the root it is given, and nothing else.</span>
+<span class="c-kw">fn</span> <span class="c-fn">load_greeting</span>(fs: <span class="c-ty">FsRead</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-kw">match</span> fs.<span class="c-fn">read_text</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"greeting.txt"</span>)) {
+  <span class="c-ty">Ok</span>(text) <span class="c-op">=&gt;</span> <span class="c-fn">shout</span>(text.<span class="c-fn">trim</span>())
+  <span class="c-ty">Err</span>(e) <span class="c-op">=&gt;</span> <span class="c-str">"no greeting: </span><span class="c-int">${</span>e<span class="c-int">}</span><span class="c-str">"</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">roll</span>(rng: <span class="c-ty">Rng</span>) <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Int</span>] <span class="c-op">=</span> [rng.<span class="c-fn">int_in</span>(<span class="c-num">1</span>, <span class="c-num">6</span>), rng.<span class="c-fn">int_in</span>(<span class="c-num">1</span>, <span class="c-num">6</span>), rng.<span class="c-fn">int_in</span>(<span class="c-num">1</span>, <span class="c-num">6</span>)]</code></pre><!-- /code -->
+        </figure>
+      </article>
+      <article class="card">
+        <h3><span class="num">6</span>Structured concurrency</h3>
+        <p>Tasks live in scopes that state a deadline and join before they return. Actors run one handler at a time and never block inside it. Channels are bounded. Every run takes the same schedule.</p>
+        <figure class="sample">
+          <figcaption class="bar">concurrency.mz, lines 16 to 24</figcaption>
+          <!-- code:concurrency.mz#L16-L24 --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">AskError</span>] {
+  <span class="c-kw">let</span> total <span class="c-op">=</span> (<span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> counter <span class="c-op">=</span> s.<span class="c-fn">start</span>(<span class="c-ty">Counter</span>())
+    <span class="c-kw">let</span> a <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() <span class="c-op">=&gt;</span> <span class="c-fn">square</span>(<span class="c-num">3</span>))
+    <span class="c-kw">let</span> b <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() <span class="c-op">=&gt;</span> <span class="c-fn">square</span>(<span class="c-num">4</span>))
+    counter.<span class="c-fn">send</span>(<span class="c-fn">add</span>(k: a.<span class="c-fn">join</span>()))
+    counter.<span class="c-fn">send</span>(<span class="c-fn">add</span>(k: b.<span class="c-fn">join</span>()))
+    <span class="c-ty">Ok</span>(counter.<span class="c-fn">ask</span>(<span class="c-fn">get</span>())<span class="c-op">?</span>)
+  })<span class="c-op">?</span></code></pre><!-- /code -->
+          <!-- out:concurrency.run noprompt --><pre class="term" tabindex="0"><code>3*3 + 4*4 = 25</code></pre><!-- /out -->
+        </figure>
+      </article>
+      <article class="card">
+        <h3><span class="num">7</span>Resources drop on time</h3>
+        <p>A <code>resource record</code> is affine: it moves instead of being copied, and its <code>drop</code> block runs exactly once, at the end of the scope that owns it, last declared first. Use after a move is a compile error.</p>
+        <figure class="sample">
+          <figcaption class="bar">resources.mz, lines 20 to 29</figcaption>
+          <!-- code:resources.mz#L20-L29 --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> db <span class="c-op">=</span> <span class="c-fn">open</span>(sys.out, name: <span class="c-str">"db"</span>)
+  {
+    <span class="c-kw">let</span> cache <span class="c-op">=</span> <span class="c-fn">open</span>(sys.out, name: <span class="c-str">"cache"</span>)
+    sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">ping</span>(cache))<span class="c-op">?</span>
+  }
+  <span class="c-kw">let</span> log <span class="c-op">=</span> <span class="c-fn">open</span>(sys.out, name: <span class="c-str">"log"</span>)
+  <span class="c-fn">finish</span>(log)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"main ends"</span>)
+}</code></pre><!-- /code -->
+          <!-- out:resources.run noprompt --><pre class="term" tabindex="0"><code>open db
+open cache
+ping cache
+close cache
+open log
+close log
+main ends
+close db</code></pre><!-- /out -->
+        </figure>
+      </article>
+      <article class="card">
+        <h3><span class="num">8</span>One obvious way</h3>
+        <p>Arguments after the first are named at call sites. No overloading, no implicit conversions, no user-defined operators, one formatter style with no options. Code reads the same everywhere, for people and for tools.</p>
+        <figure class="sample">
+          <figcaption class="bar">named_args.mz (first of two errors)</figcaption>
+          <!-- code:named_args.mz#L3-L7 --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">transfer</span>(<span class="c-kw">from</span>: <span class="c-ty">String</span>, to: <span class="c-ty">String</span>, cents: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"</span><span class="c-int">${</span>cents<span class="c-int">}</span><span class="c-str"> from </span><span class="c-int">${</span><span class="c-kw">from</span><span class="c-int">}</span><span class="c-str"> to </span><span class="c-int">${</span>to<span class="c-int">}</span><span class="c-str">"</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">transfer</span>(<span class="c-str">"noor"</span>, to: <span class="c-str">"sami"</span>, cents: <span class="c-num">500</span>))<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">transfer</span>(<span class="c-str">"noor"</span>, <span class="c-str">"sami"</span>, <span class="c-num">500</span>))</code></pre><!-- /code -->
+          <!-- out:named_args.check#L1-L5 noprompt --><pre class="term" tabindex="0"><code><span class="t-err">error[M0201]:</span> argument 2 of `transfer` must be named: write `to: ...`
+<span class="t-loc">  --&gt; named_args.mz:7:39</span>
+<span class="t-gut">  |</span>
+<span class="t-gut">7 |</span>   sys.out.print_line(transfer("noor", "sami", 500))
+<span class="t-gut">  |</span><span class="t-err">                                       ^^^^^^</span></code></pre><!-- /out -->
+        </figure>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section alt" id="verification" aria-labelledby="verify-title">
+  <div class="wrap split">
+    <div>
+      <h2 id="verify-title">From checked to proved, without a rewrite</h2>
+      <p>Every contract is checked at run time by default. Mark a function or a module <code>@total</code> or <code>@proved</code> and <code>mizan prove</code> turns each possible failure into a query for the Z3 solver. The source does not change between levels.</p>
+      <div class="table-wrap">
+        <table>
+          <caption>Verification levels</caption>
+          <thead><tr><th scope="col">Level</th><th scope="col">What you get</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Checked (default)</th><td>Types, exhaustive matches, and every contract, range, bound and overflow checked at run time</td></tr>
+            <tr><th scope="row"><code>@total</code></th><td>Proved: termination, and that no run-time check can fail (overflow, division by zero, bounds, refinements, callee preconditions, invariants, <code>assert</code>)</td></tr>
+            <tr><th scope="row"><code>@proved</code></th><td>Everything <code>@total</code> proves, plus the function's own <code>ensures</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">A failed obligation comes with a counterexample, printed as Mizan values. "Unknown" (the solver hit its step limit) is never counted as proved. The trust base is stated in the README: the solver, the verifier's own encoding, the checker and the interpreter.</p>
+      <p>Beneath the solver sits a separate result: a <a href="proof.html">machine-checked Lean 4 proof</a> that well-typed programs of the core calculus never get stuck.</p>
+    </div>
+    <div>
+      <figure class="sample">
+        <figcaption class="bar">midpoint_bug.mz: the classic binary-search bug</figcaption>
+        <!-- code:midpoint_bug.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> search <span class="c-at">@proved</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">midpoint</span>(lo: <span class="c-ty">Int</span>, hi: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>
+  <span class="c-kw">requires</span> <span class="c-num">0</span> <span class="c-op">&lt;=</span> lo <span class="c-kw">and</span> lo <span class="c-op">&lt;=</span> hi
+  <span class="c-kw">ensures</span> lo <span class="c-op">&lt;=</span> <span class="c-con">result</span> <span class="c-kw">and</span> <span class="c-con">result</span> <span class="c-op">&lt;=</span> hi
+<span class="c-op">=</span> (lo <span class="c-op">+</span> hi) <span class="c-op">/</span> <span class="c-num">2</span></code></pre><!-- /code -->
+        <!-- out:midpoint_bug.prove --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan prove midpoint_bug.mz</span>
+<span class="t-err">error[M0901]:</span> `lo + hi` may overflow Int
+<span class="t-loc">  --&gt; midpoint_bug.mz:6:4</span>
+<span class="t-gut">  |</span>
+<span class="t-gut">6 |</span> = (lo + hi) / 2
+<span class="t-gut">  |</span><span class="t-err">    ^^^^^^^</span>
+<span class="t-note">  = note: counterexample: lo = 1, hi = 9223372036854775807</span>
+<span class="t-note">  = note: in `midpoint`</span>
+<span class="t-err">midpoint_bug.mz: 4 obligations, 3 proved, 0 cached, 1 failed, 0 unknown (z3)</span></code></pre><!-- /out -->
+      </figure>
+      <figure class="sample">
+        <figcaption class="bar">midpoint.mz: the fix, line 6</figcaption>
+        <!-- code:midpoint.mz#L6-L6 --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-op">=</span> lo <span class="c-op">+</span> (hi <span class="c-op">-</span> lo) <span class="c-op">/</span> <span class="c-num">2</span></code></pre><!-- /code -->
+        <!-- out:midpoint.prove --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan prove midpoint.mz</span>
+<span class="t-ok">midpoint.mz: 5 obligations, 5 proved, 0 cached, 0 failed, 0 unknown (z3)</span></code></pre><!-- /out -->
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="concurrency" aria-labelledby="conc-title">
+  <div class="wrap split">
+    <div>
+      <figure class="sample">
+        <figcaption class="bar">channels.mz</figcaption>
+        <!-- code:channels.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> (tx, rx) <span class="c-op">=</span> <span class="c-kw">channel</span>[<span class="c-ty">Int</span>](capacity: <span class="c-num">2</span>)
+  <span class="c-kw">let</span> total <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> _ <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() {
+      <span class="c-kw">for</span> i <span class="c-kw">in</span> <span class="c-num">1</span><span class="c-op">..=</span><span class="c-num">5</span> {
+        tx.<span class="c-fn">send</span>(i)
+      }
+      tx.<span class="c-fn">close</span>()
+    })
+    <span class="c-kw">var</span> sum <span class="c-op">=</span> <span class="c-num">0</span>
+    <span class="c-kw">var</span> open <span class="c-op">=</span> <span class="c-con">true</span>
+    <span class="c-kw">while</span> open {
+      <span class="c-kw">select</span> {
+        x <span class="c-kw">from</span> rx <span class="c-op">=&gt;</span> { sum <span class="c-op">+=</span> x }
+        <span class="c-kw">after</span> <span class="c-num">1</span>.seconds <span class="c-op">=&gt;</span> { open <span class="c-op">=</span> <span class="c-con">false</span> }
+        <span class="c-kw">closed</span> <span class="c-op">=&gt;</span> { open <span class="c-op">=</span> <span class="c-con">false</span> }
+      }
+    }
+    sum
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"total = </span><span class="c-int">${</span>total<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:channels.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run channels.mz</span>
+total = 15</code></pre><!-- /out -->
+      </figure>
+    </div>
+    <div>
+      <h2 id="conc-title">Concurrency you can reason about</h2>
+      <p>Tasks, actors and channels, with the traps designed out.</p>
+      <ul class="points">
+        <li>A scope must state its <code>deadline</code>, and waits for all its tasks. A failing task cancels its siblings, and the first error is reported, not lost.</li>
+        <li>Channels are bounded; there is no unbounded variant. A <code>select</code> must have an <code>after</code> or a <code>closed</code> arm, so it cannot wait forever.</li>
+        <li>Actor handlers run to completion and cannot <code>ask</code> another actor. The actor's <code>invariant</code> is checked after every handler.</li>
+        <li>Tasks switch only at blocking points, in a fixed order, so a program prints the same thing on every run. When every task is blocked, the runtime reports who waits on what.</li>
+        <li>Real parallelism comes from <code>s.par_map</code>, which the checker accepts only for pure functions over plain data. Native builds run it on OS threads.</li>
+      </ul>
+      <figure class="sample">
+        <figcaption class="bar">deadlock.mz</figcaption>
+        <!-- out:deadlock.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run deadlock.mz</span>
+<span class="t-err">panic:</span> deadlock: every task is blocked
+<span class="t-loc">  --&gt; deadlock.mz:7:5</span>
+<span class="t-gut">  |</span>
+<span class="t-gut">7 |</span>     t.join()
+<span class="t-gut">  |</span><span class="t-err">     ^^^^^^^^</span>
+<span class="t-note">  = main waits to join task #1 (spawned at deadlock.mz:6:13)</span>
+<span class="t-note">  = task #1 (spawned at deadlock.mz:6:13) waits to receive from channel #1 (created at deadlock.mz:4:18)</span></code></pre><!-- /out -->
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="section alt" id="compare" aria-labelledby="compare-title">
+  <div class="wrap">
+    <div class="section-head">
+      <h2 id="compare-title">How it compares</h2>
+      <p>Design choices only, by each language's defaults. No benchmarks. Mizan borrows openly: range types and contracts from Ada/SPARK, ADTs and pipelines from OCaml, traits and tooling from Rust, value semantics from Swift and Hylo, reference counting with reuse from Koka.</p>
+    </div>
+    <div class="table-wrap">
+      <table class="compare">
+        <caption>"External tools" means the language itself has no such feature, but well-known separate tools add it.</caption>
+        <thead>
+          <tr>
+            <th scope="col">Design choice</th>
+            <th scope="col" class="mz">Mizan</th>
+            <th scope="col">Python</th>
+            <th scope="col">Rust</th>
+            <th scope="col">OCaml / Haskell</th>
+            <th scope="col">Ada / SPARK</th>
+            <th scope="col">Go</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Typing</th>
+            <td class="mz">Static, local inference; public signatures written out</td>
+            <td>Dynamic; optional hints checked by external tools</td>
+            <td>Static, local inference</td>
+            <td>Static, global inference</td>
+            <td>Static, explicit</td>
+            <td>Static, local inference</td>
+          </tr>
+          <tr>
+            <th scope="row">Memory</th>
+            <td class="mz">Value semantics, reference counting, copy-on-write; no references, no GC</td>
+            <td>Reference counting plus a cycle collector; shared references</td>
+            <td>Ownership and borrowing; no GC</td>
+            <td>Tracing GC</td>
+            <td>Stack and explicit allocation; SPARK adds ownership rules for pointers</td>
+            <td>Tracing GC</td>
+          </tr>
+          <tr>
+            <th scope="row">Missing values</th>
+            <td class="mz"><code>Option</code>; no null</td>
+            <td><code>None</code></td>
+            <td><code>Option</code></td>
+            <td><code>option</code> / <code>Maybe</code></td>
+            <td><code>null</code> access values</td>
+            <td><code>nil</code></td>
+          </tr>
+          <tr>
+            <th scope="row">Integer overflow</th>
+            <td class="mz">Panics with the location; <code>+%</code> wraps</td>
+            <td>Arbitrary precision</td>
+            <td>Panics in debug builds, wraps in release builds</td>
+            <td>Wraps</td>
+            <td>Raises <code>Constraint_Error</code>; SPARK can prove it absent</td>
+            <td>Wraps</td>
+          </tr>
+          <tr>
+            <th scope="row">Range and refinement types</th>
+            <td class="mz"><code>range</code>, <code>where</code>, <code>distinct</code></td>
+            <td>No</td>
+            <td>No</td>
+            <td>No; external tools for Haskell</td>
+            <td>Range subtypes, predicates, distinct types</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <th scope="row">Contracts</th>
+            <td class="mz"><code>requires</code>, <code>ensures</code>, <code>invariant</code>, <code>decreases</code></td>
+            <td><code>assert</code></td>
+            <td><code>assert!</code></td>
+            <td><code>assert</code></td>
+            <td><code>Pre</code>, <code>Post</code>, type invariants</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <th scope="row">Static verification</th>
+            <td class="mz">Built in: <code>@total</code>, <code>@proved</code> with Z3</td>
+            <td>No</td>
+            <td>External tools</td>
+            <td>External tools</td>
+            <td>SPARK and GNATprove</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <th scope="row">Effects</th>
+            <td class="mz">Capabilities passed as values</td>
+            <td>Untracked</td>
+            <td>Untracked; <code>unsafe</code> is marked</td>
+            <td>OCaml untracked; Haskell has <code>IO</code> in types</td>
+            <td>SPARK <code>Global</code> and <code>Depends</code> contracts</td>
+            <td>Untracked</td>
+          </tr>
+          <tr>
+            <th scope="row">Concurrency</th>
+            <td class="mz">Scopes with deadlines, actors, bounded channels, deterministic schedule</td>
+            <td>Threads, <code>asyncio</code></td>
+            <td>Threads, <code>async</code>; <code>Send</code> and <code>Sync</code></td>
+            <td>OCaml domains; Haskell green threads and STM</td>
+            <td>Tasks and protected objects</td>
+            <td>Goroutines and channels</td>
+          </tr>
+          <tr>
+            <th scope="row">Shared mutable state</th>
+            <td class="mz">None between tasks</td>
+            <td>Yes</td>
+            <td>Only through <code>Sync</code> types</td>
+            <td>Through mutable references</td>
+            <td>Through protected objects and shared variables</td>
+            <td>Yes</td>
+          </tr>
+          <tr>
+            <th scope="row">Sum types</th>
+            <td class="mz">Enums; a missing case is an error</td>
+            <td>No; <code>match</code> is not checked for coverage</td>
+            <td>Enums; a missing case is an error</td>
+            <td>Variants; a missing case is a warning</td>
+            <td>Variant records; <code>case</code> must cover every value</td>
+            <td>No</td>
+          </tr>
+          <tr>
+            <th scope="row">Implicit numeric conversion</th>
+            <td class="mz">None</td>
+            <td><code>int</code> to <code>float</code> in mixed arithmetic</td>
+            <td>None</td>
+            <td>None</td>
+            <td>None</td>
+            <td>None, apart from untyped constants</td>
+          </tr>
+          <tr>
+            <th scope="row">Overloading</th>
+            <td class="mz">None; a name means one thing</td>
+            <td>Operator methods</td>
+            <td>Through traits only</td>
+            <td>OCaml none; Haskell type classes</td>
+            <td>Subprogram and operator overloading</td>
+            <td>None</td>
+          </tr>
+          <tr>
+            <th scope="row">Maturity</th>
+            <td class="mz">v0.7: one implementation, no ecosystem yet</td>
+            <td colspan="5">Mature, with large ecosystems, many users and long production records</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="toolchain" aria-labelledby="tools-title">
+  <div class="wrap">
+    <div class="section-head">
+      <h2 id="tools-title">One tool, the whole loop</h2>
+      <p>The <code>mizan</code> binary is written in Rust with the standard library only. Every command that takes a file also takes a project directory.</p>
+    </div>
+    <ul class="tools">
+      <li><code>mizan run</code> Check, then run <code>main</code> on the reference interpreter.</li>
+      <li><code>mizan check</code> Types only. Stable diagnostic codes, human or JSON output.</li>
+      <li><code>mizan test</code> <code>test</code> blocks, plus property tests of every trait law.</li>
+      <li><code>mizan prove</code> Prove <code>@total</code> and <code>@proved</code> code with Z3; counterexamples and a proof cache.</li>
+      <li><code>mizan build</code> Native executables through C, or LLVM with <code>--backend llvm</code>, or WebAssembly with <code>--target wasm32-wasi</code>.</li>
+      <li><code>mizan fmt</code> One canonical style, no options. <code>--check</code> for CI.</li>
+      <li><code>mizan lsp</code> Language server: diagnostics with proofs on save, hover with contracts, rename, code actions.</li>
+      <li><code>mizan repl</code> Interactive sessions on the interpreter.</li>
+      <li><code>mizan expand</code> Print a program after macro expansion.</li>
+      <li><code>mizan pkg</code> Dependencies, lockfile with SHA-256 hashes, vendoring, capability approvals, semver checks, signed publishing.</li>
+      <li><code>mizan registry</code> A package registry with Ed25519 signatures and an append-only Merkle log.</li>
+      <li><code>mizan audit</code> List trusted modules, foreign functions and the capabilities each dependency uses.</li>
+    </ul>
+    <div class="table-wrap">
+      <table>
+        <caption>Differential tests (<code>crates/mizan-cli/tests</code>) build every conformance, standard-library and example program with each backend and require stdout, stderr and the exit status to equal <code>mizan run</code> byte for byte. Counts are from running them at v0.7. A rejected program gets a coded diagnostic naming the missing feature; nothing is built.</caption>
+        <thead><tr><th scope="col">Backend</th><th scope="col">Matched the interpreter</th><th scope="col">Rejected as unsupported</th><th scope="col">Main gaps</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">C (default)</th><td>142 programs</td><td>12</td><td>Some <code>std</code> capabilities (clock, rng, fs fakes, env, process, log, net)</td></tr>
+          <tr><th scope="row">LLVM</th><td>134 programs, at <code>-O0</code> and <code>-O2</code></td><td>20</td><td>As C, plus FFI, <code>--lib</code> and resource types</td></tr>
+          <tr><th scope="row">wasm32-wasi</th><td>119 programs, under wasmtime</td><td>35</td><td>Scopes, tasks, actors, channels, files, FFI</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="section alt" id="status" aria-labelledby="status-title">
+  <div class="wrap">
+    <div class="section-head">
+      <h2 id="status-title">Status</h2>
+      <p>Mizan is at v0.7 and in active development. It is not production-ready. This is what works today and what does not.</p>
+    </div>
+    <div class="status">
+      <div>
+        <span class="badge done">Works</span>
+        <ul>
+          <li>Checker with stable error codes, reference interpreter, formatter, REPL, language server</li>
+          <li>Contracts at run time; <code>mizan prove</code> over integers, lists, strings, maps, generics, list lambdas, <code>for</code> loops and <code>?</code></li>
+          <li>A Lean 4 type-safety proof of the core calculus, with no <code>sorry</code> and no custom axioms</li>
+          <li>C, LLVM and wasm32-wasi backends, differentially tested against the interpreter</li>
+          <li>Scopes, actors, bounded channels, <code>select</code>; <code>par_map</code> on threads in native builds</li>
+          <li>Traits with laws and default methods, associated types, generic impls, <code>dyn Trait</code>, <code>From</code> in <code>?</code>, sized integer types</li>
+          <li>Affine resource types with deterministic drop</li>
+          <li>Hygienic macros and <code>@derive(Eq, Show, Hash, Ord, Json)</code></li>
+          <li>Packages with path and git dependencies, a lockfile, capability manifests, and a signed registry</li>
+          <li>Standard library: strings, lists, maps, sets, time, JSON, linear-time regex, logging, BigInt, Decimal; TCP, UDP and HTTP/1.1 in the interpreter; a C FFI</li>
+        </ul>
+      </div>
+      <div>
+        <span class="badge todo">Not yet</span>
+        <ul>
+          <li>TLS</li>
+          <li>Networking and FFI in the LLVM and wasm backends</li>
+          <li>Resource types in the LLVM backend; resources in fields and generic functions; drops on panic and cancellation</li>
+          <li>True machine-width sized integers (today they are ranges of 64-bit <code>Int</code>) and saturating operators</li>
+          <li>Tasks, channels and files in wasm (no unwinding or threads there yet)</li>
+          <li>Parallel <code>spawn</code>ed tasks: only <code>par_map</code> runs in parallel; the interpreter runs it sequentially</li>
+          <li><code>Float64</code>, closures and <code>dyn</code> in proved code; <code>@proved(laws)</code>; removing run-time checks from proved code</li>
+          <li>A mechanized link between the Lean model and the Rust implementation</li>
+          <li>Macro repetition <code>$(...)*</code>, macros in type and pattern position</li>
+          <li>Testing on platforms other than x86-64 Linux</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="https://github.com/xmonader/mizan/blob/main/docs/DESIGN.md">Design document</a></li>
+      <li><a href="tour.html">Tour</a></li>
+      <li><a href="start.html">Get started</a></li>
+      <li><a href="proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="assets/site.js"></script>
+</body>
+</html>

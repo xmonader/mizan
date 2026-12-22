@@ -1,0 +1,7 @@
+module main
+
+import shapes.{Rect, area}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${area(Rect(w: 2, h: 3))}")
+}

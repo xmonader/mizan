@@ -1,0 +1,9 @@
+100
+0
+panic: precondition failed: `lo <= hi`
+  --> contracts.mz:13:25
+   |
+13 |   sys.out.print_line("${clamp(5, lo: 10, hi: 1)}")
+   |                         ^^^^^^^^^^^^^^^^^^^^^^^
+  = where lo = 10, hi = 1
+  = the caller of `clamp` must ensure it (declared at contracts.mz:4:12)

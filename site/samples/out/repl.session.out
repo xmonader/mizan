@@ -1,0 +1,10 @@
+= 42 : Int
+y + 1 : Int
+panic: precondition failed: `x >= 0`
+  --> <input>:1:1
+  |
+1 | double(-1)
+  | ^^^^^^^^^^
+  = note: where x = -1
+  = note: the caller of `double` must ensure it (declared at <repl>:12:12)
+= 10 : Int

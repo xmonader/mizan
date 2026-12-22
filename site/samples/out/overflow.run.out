@@ -1,0 +1,6 @@
+-9223372036854775616
+panic: integer overflow: 9223372036854775000 + 1000
+  --> overflow.mz:6:25
+  |
+6 |   sys.out.print_line("${big + 1000}")
+  |                         ^^^^^^^^^^

@@ -1,0 +1,902 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A tour of Mizan</title>
+<meta name="description" content="A guided tour of the Mizan language: records, enums, refinements, contracts, errors, traits, generics, value semantics, resources, capabilities, concurrency, macros, testing and proofs.">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="tour.html" aria-current="page">Tour</a></li>
+        <li><a href="start.html">Get started</a></li>
+        <li><a href="proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>A tour of Mizan</h1>
+    <p>Fourteen short stops, each with a complete program and the exact output the <code>mizan</code> tool prints for it. Blocks are delimited by braces, newlines end statements, and indentation means nothing.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#records">Values and records</a></li>
+      <li><a href="#enums">Enums and match</a></li>
+      <li><a href="#refinements">Ranges and refinements</a></li>
+      <li><a href="#contracts">Contracts</a></li>
+      <li><a href="#errors">Errors and <code>?</code></a></li>
+      <li><a href="#traits">Traits and <code>dyn</code></a></li>
+      <li><a href="#generics">Generics</a></li>
+      <li><a href="#values">Value semantics</a></li>
+      <li><a href="#resources">Resources and drop</a></li>
+      <li><a href="#capabilities">Capabilities</a></li>
+      <li><a href="#concurrency">Concurrency</a></li>
+      <li><a href="#macros">Macros</a></li>
+      <li><a href="#testing">Testing</a></li>
+      <li><a href="#proving">Proving</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="records" aria-labelledby="records-h">
+      <h2 id="records-h">1. Values and records<a class="anchor" href="#records" aria-label="Link to this section">#</a></h2>
+      <p>A <code>record</code> is a product type with named fields. Constructors take named arguments, and <code>p with { y: 5.0 }</code> makes a copy with one field changed. A record can state an <code>invariant</code>; it is checked when the record is built, on every <code>with</code> and on every field write.</p>
+      <figure class="sample">
+        <figcaption class="bar">records.mz</figcaption>
+        <!-- code:records.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">record</span> <span class="c-ty">Point</span> {
+  x: <span class="c-ty">Float64</span>
+  y: <span class="c-ty">Float64</span>
+}
+
+<span class="c-kw">record</span> <span class="c-ty">Account</span> {
+  owner: <span class="c-ty">String</span>
+  balance: <span class="c-ty">Int</span>
+  limit: <span class="c-ty">Int</span>
+  <span class="c-kw">invariant</span> balance <span class="c-op">&gt;=</span> <span class="c-op">-</span>limit
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> p <span class="c-op">=</span> <span class="c-ty">Point</span>(x: <span class="c-num">1.0</span>, y: <span class="c-num">2.0</span>)
+  <span class="c-kw">let</span> q <span class="c-op">=</span> p <span class="c-kw">with</span> { y: <span class="c-num">5.0</span> }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>p<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>q<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+
+  <span class="c-kw">let</span> a <span class="c-op">=</span> <span class="c-ty">Account</span>(owner: <span class="c-str">"noor"</span>, balance: <span class="c-num">10</span>, limit: <span class="c-num">50</span>)
+  <span class="c-kw">let</span> b <span class="c-op">=</span> a <span class="c-kw">with</span> { balance: a.balance <span class="c-op">-</span> <span class="c-num">40</span> }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>b.owner<span class="c-int">}</span><span class="c-str"> has </span><span class="c-int">${</span>b.balance<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  <span class="c-kw">let</span> c <span class="c-op">=</span> b <span class="c-kw">with</span> { balance: b.balance <span class="c-op">-</span> <span class="c-num">40</span> }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"unreachable: </span><span class="c-int">${</span>c.balance<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:records.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run records.mz</span>
+Point(x: 1.0, y: 2.0) Point(x: 1.0, y: 5.0)
+noor has -30
+<span class="t-err">panic:</span> invariant of `Account` violated: `balance &gt;= -limit`
+<span class="t-loc">  --&gt; records.mz:23:11</span>
+<span class="t-gut">   |</span>
+<span class="t-gut">23 |</span>   let c = b with { balance: b.balance - 40 }
+<span class="t-gut">   |</span><span class="t-err">           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^</span>
+<span class="t-note">  = where balance = -70, limit = 50</span></code></pre><!-- /out -->
+      </figure>
+      <p>Every program starts at <code>main(sys: System)</code>. <code>print_line</code> returns <code>Result[Unit, IoError]</code>, and <code>?</code> passes an error up. When a check fails the program stops with a panic that names the rule, the location and the values involved. Panics end the task; they cannot be caught inside it.</p>
+    </section>
+
+    <section id="enums" aria-labelledby="enums-h">
+      <h2 id="enums-h">2. Enums and match<a class="anchor" href="#enums" aria-label="Link to this section">#</a></h2>
+      <p>An <code>enum</code> is a tagged sum whose variants have named fields. <code>match</code> takes variant, literal, range and wildcard patterns, and guards. Every value is a value type and there is no null: <code>Option[T]</code> and <code>Result[T, E]</code> are ordinary enums.</p>
+      <figure class="sample">
+        <figcaption class="bar">shapes.mz</figcaption>
+        <!-- code:shapes.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">enum</span> <span class="c-ty">Shape</span> {
+  <span class="c-ty">Circle</span>(radius: <span class="c-ty">Float64</span>)
+  <span class="c-ty">Rect</span>(w: <span class="c-ty">Float64</span>, h: <span class="c-ty">Float64</span>)
+  <span class="c-ty">Triangle</span>(base: <span class="c-ty">Float64</span>, height: <span class="c-ty">Float64</span>)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">area</span>(s: <span class="c-ty">Shape</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span> <span class="c-op">=</span> <span class="c-kw">match</span> s {
+  <span class="c-ty">Circle</span>(radius: r) <span class="c-op">=&gt;</span> <span class="c-ty">Float64</span>.pi <span class="c-op">*</span> r <span class="c-op">*</span> r
+  <span class="c-ty">Rect</span>(w: w, h: h) <span class="c-op">=&gt;</span> w <span class="c-op">*</span> h
+  <span class="c-ty">Triangle</span>(base: b, height: h) <span class="c-op">=&gt;</span> <span class="c-num">0.5</span> <span class="c-op">*</span> b <span class="c-op">*</span> h
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">describe</span>(n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-kw">match</span> n {
+  <span class="c-num">0</span> <span class="c-op">=&gt;</span> <span class="c-str">"zero"</span>
+  <span class="c-num">1</span><span class="c-op">..=</span><span class="c-num">9</span> <span class="c-op">=&gt;</span> <span class="c-str">"digit"</span>
+  x <span class="c-kw">if</span> x <span class="c-op">&lt;</span> <span class="c-num">0</span> <span class="c-op">=&gt;</span> <span class="c-str">"negative"</span>
+  _ <span class="c-op">=&gt;</span> <span class="c-str">"large"</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> shapes <span class="c-op">=</span> [<span class="c-ty">Circle</span>(radius: <span class="c-num">1.0</span>), <span class="c-ty">Rect</span>(w: <span class="c-num">2.0</span>, h: <span class="c-num">3.0</span>), <span class="c-ty">Triangle</span>(base: <span class="c-num">4.0</span>, height: <span class="c-num">1.5</span>)]
+  <span class="c-kw">for</span> s <span class="c-kw">in</span> shapes {
+    sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>s<span class="c-int">}</span><span class="c-str"> -&gt; </span><span class="c-int">${</span><span class="c-fn">area</span>(s)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>[<span class="c-num">0</span>, <span class="c-num">7</span>, <span class="c-op">-</span><span class="c-num">3</span>, <span class="c-num">42</span>].<span class="c-fn">map</span>(describe)<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:shapes.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run shapes.mz</span>
+Circle(radius: 1.0) -&gt; 3.141592653589793
+Rect(w: 2.0, h: 3.0) -&gt; 6.0
+Triangle(base: 4.0, height: 1.5) -&gt; 3.0
+["zero", "digit", "negative", "large"]</code></pre><!-- /out -->
+      </figure>
+      <p>A match must cover every value, and every arm must be reachable. Both are compile errors, checked with the usefulness algorithm that also handles nested patterns and tuples.</p>
+      <figure class="sample">
+        <figcaption class="bar">nonexhaustive.mz</figcaption>
+        <!-- code:nonexhaustive.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">enum</span> <span class="c-ty">Light</span> {
+  <span class="c-ty">Red</span>
+  <span class="c-ty">Amber</span>
+  <span class="c-ty">Green</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">next</span>(l: <span class="c-ty">Light</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Light</span> <span class="c-op">=</span> <span class="c-kw">match</span> l {
+  <span class="c-ty">Red</span> <span class="c-op">=&gt;</span> <span class="c-ty">Green</span>
+  <span class="c-ty">Green</span> <span class="c-op">=&gt;</span> <span class="c-ty">Amber</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">next</span>(<span class="c-ty">Red</span>)<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:nonexhaustive.check --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan check nonexhaustive.mz</span>
+<span class="t-err">error[M0401]:</span> match is not exhaustive: missing `Amber`
+<span class="t-loc">  --&gt; nonexhaustive.mz:9:30</span>
+<span class="t-gut">  |</span>
+<span class="t-gut">9 |</span> fn next(l: Light) -&gt; Light = match l {
+<span class="t-gut">  |</span><span class="t-err">                              ^^^^^^^^^</span>
+1 error(s)</code></pre><!-- /out -->
+      </figure>
+    </section>
+
+    <section id="refinements" aria-labelledby="refinements-h">
+      <h2 id="refinements-h">3. Ranges and refinements<a class="anchor" href="#refinements" aria-label="Link to this section">#</a></h2>
+      <p>This is the part Mizan takes from Ada. <code>Int range 0..=100</code> and <code>Int where it % 2 == 0</code> attach a predicate to a base type. A refined value widens to its base for free. Going the other way takes <code>T.check(x)</code>, which returns a <code>Result</code>. <code>distinct Float64</code> makes a new type with the same representation that mixes with nothing else; <code>Meters.from(x)</code> and <code>m.value</code> convert explicitly.</p>
+      <figure class="sample">
+        <figcaption class="bar">refine.mz</figcaption>
+        <!-- code:refine.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">type</span> <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-ty">Int</span> <span class="c-kw">range</span> <span class="c-num">0</span><span class="c-op">..=</span><span class="c-num">100</span>
+
+<span class="c-kw">type</span> <span class="c-ty">Even</span> <span class="c-op">=</span> <span class="c-ty">Int</span> <span class="c-kw">where</span> it <span class="c-op">%</span> <span class="c-num">2</span> <span class="c-op">==</span> <span class="c-num">0</span>
+
+<span class="c-kw">type</span> <span class="c-ty">Meters</span> <span class="c-op">=</span> <span class="c-kw">distinct</span> <span class="c-ty">Float64</span>
+
+<span class="c-kw">type</span> <span class="c-ty">Seconds</span> <span class="c-op">=</span> <span class="c-kw">distinct</span> <span class="c-ty">Float64</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">speed</span>(d: <span class="c-ty">Meters</span>, t: <span class="c-ty">Seconds</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span> <span class="c-op">=</span> d.value <span class="c-op">/</span> t.value
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> p: <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-num">42</span>
+  <span class="c-kw">let</span> wide: <span class="c-ty">Int</span> <span class="c-op">=</span> p <span class="c-op">+</span> <span class="c-num">1</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"p = </span><span class="c-int">${</span>p<span class="c-int">}</span><span class="c-str">, widened = </span><span class="c-int">${</span>wide<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+
+  <span class="c-kw">let</span> evens <span class="c-op">=</span> [<span class="c-num">3</span>, <span class="c-num">8</span>, <span class="c-num">10</span>, <span class="c-num">7</span>] <span class="c-op">|&gt;</span> <span class="c-fn">filter</span>(<span class="c-kw">fn</span>(<span class="c-fn">x</span>) <span class="c-op">=&gt;</span> <span class="c-ty">Even</span>.<span class="c-fn">check</span>(x).<span class="c-fn">is_ok</span>())
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"evens = </span><span class="c-int">${</span>evens<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-ty">Even</span>.<span class="c-fn">check</span>(<span class="c-num">7</span>)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+
+  <span class="c-kw">let</span> d <span class="c-op">=</span> <span class="c-ty">Meters</span>.<span class="c-fn">from</span>(<span class="c-num">100.0</span>)
+  <span class="c-kw">let</span> t <span class="c-op">=</span> <span class="c-ty">Seconds</span>.<span class="c-fn">from</span>(<span class="c-num">9.58</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"speed = </span><span class="c-int">${</span><span class="c-fn">speed</span>(d, t: t)<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:refine.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run refine.mz</span>
+p = 42, widened = 43
+evens = [8, 10]
+Err("7 does not satisfy `it % 2 == 0` required by Even")
+speed = 10.438413361169102</code></pre><!-- /out -->
+      </figure>
+      <p>Integer literals assigned to a range type are checked at compile time. Silent narrowing, mixing distinct types and implicit <code>Int</code>/<code>Float64</code> conversion are all compile errors, each with its own code.</p>
+      <figure class="sample">
+        <figcaption class="bar">refine_errors.mz</figcaption>
+        <!-- code:refine_errors.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">type</span> <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-ty">Int</span> <span class="c-kw">range</span> <span class="c-num">0</span><span class="c-op">..=</span><span class="c-num">100</span>
+
+<span class="c-kw">type</span> <span class="c-ty">Meters</span> <span class="c-op">=</span> <span class="c-kw">distinct</span> <span class="c-ty">Float64</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> p: <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-num">120</span>
+  <span class="c-kw">let</span> n: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">7</span>
+  <span class="c-kw">let</span> q: <span class="c-ty">Percent</span> <span class="c-op">=</span> n
+  <span class="c-kw">let</span> m <span class="c-op">=</span> <span class="c-ty">Meters</span>.<span class="c-fn">from</span>(<span class="c-num">3.0</span>)
+  <span class="c-kw">let</span> total <span class="c-op">=</span> m <span class="c-op">+</span> <span class="c-num">1.0</span>
+  <span class="c-kw">let</span> mixed <span class="c-op">=</span> n <span class="c-op">+</span> <span class="c-num">2.5</span>
+  <span class="c-ty">Ok</span>(())
+}</code></pre><!-- /code -->
+        <!-- out:refine_errors.check --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan check refine_errors.mz</span>
+<span class="t-err">error[M0301]:</span> integer literal 120 is outside the range of `Percent` (0..=100)
+<span class="t-loc">  --&gt; refine_errors.mz:8:20</span>
+<span class="t-gut">  |</span>
+<span class="t-gut">8 |</span>   let p: Percent = 120
+<span class="t-gut">  |</span><span class="t-err">                    ^^^</span>
+<span class="t-err">error[M0302]:</span> cannot narrow `Int` to refinement type `Percent` implicitly; use `Percent.check(value)`, which returns a Result
+<span class="t-loc">  --&gt; refine_errors.mz:10:20</span>
+<span class="t-gut">   |</span>
+<span class="t-gut">10 |</span>   let q: Percent = n
+<span class="t-gut">   |</span><span class="t-err">                    ^</span>
+<span class="t-err">error[M0303]:</span> `Meters` and `Float64` do not mix in `+`: distinct types only combine with themselves
+<span class="t-loc">  --&gt; refine_errors.mz:12:15</span>
+<span class="t-gut">   |</span>
+<span class="t-gut">12 |</span>   let total = m + 1.0
+<span class="t-gut">   |</span><span class="t-err">               ^^^^^^^</span>
+<span class="t-err">error[M0304]:</span> no implicit conversion between `Int` and `Float64` in `+`; convert one side with `.to_float()` or `.to_int()`
+<span class="t-loc">  --&gt; refine_errors.mz:13:15</span>
+<span class="t-gut">   |</span>
+<span class="t-gut">13 |</span>   let mixed = n + 2.5
+<span class="t-gut">   |</span><span class="t-err">               ^^^^^^^</span>
+4 error(s)</code></pre><!-- /out -->
+      </figure>
+      <p>The sized integers <code>Int8</code> to <code>UInt64</code> are prelude range refinements of the 64-bit <code>Int</code>. They are not yet separate machine types.</p>
+    </section>
+
+    <section id="contracts" aria-labelledby="contracts-h">
+      <h2 id="contracts-h">4. Contracts<a class="anchor" href="#contracts" aria-label="Link to this section">#</a></h2>
+      <p><code>requires</code> states what the caller must guarantee, <code>ensures</code> what the function promises about <code>result</code>. Loops can carry an <code>invariant</code> and a <code>decreases</code> measure. All of them are checked at run time unless the code is proved. A failed precondition blames the caller.</p>
+      <figure class="sample">
+        <figcaption class="bar">contracts.mz</figcaption>
+        <!-- code:contracts.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">fn</span> <span class="c-fn">clamp</span>(x: <span class="c-ty">Int</span>, lo: <span class="c-ty">Int</span>, hi: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>
+  <span class="c-kw">requires</span> lo <span class="c-op">&lt;=</span> hi
+  <span class="c-kw">ensures</span> lo <span class="c-op">&lt;=</span> <span class="c-con">result</span> <span class="c-kw">and</span> <span class="c-con">result</span> <span class="c-op">&lt;=</span> hi
+{
+  <span class="c-kw">if</span> x <span class="c-op">&lt;</span> lo { lo } <span class="c-kw">else</span> <span class="c-kw">if</span> x <span class="c-op">&gt;</span> hi { hi } <span class="c-kw">else</span> { x }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">clamp</span>(<span class="c-num">250</span>, lo: <span class="c-num">0</span>, hi: <span class="c-num">100</span>)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">clamp</span>(<span class="c-op">-</span><span class="c-num">4</span>, lo: <span class="c-num">0</span>, hi: <span class="c-num">100</span>)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">clamp</span>(<span class="c-num">5</span>, lo: <span class="c-num">10</span>, hi: <span class="c-num">1</span>)<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:contracts.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run contracts.mz</span>
+100
+0
+<span class="t-err">panic:</span> precondition failed: `lo &lt;= hi`
+<span class="t-loc">  --&gt; contracts.mz:13:25</span>
+<span class="t-gut">   |</span>
+<span class="t-gut">13 |</span>   sys.out.print_line("${clamp(5, lo: 10, hi: 1)}")
+<span class="t-gut">   |</span><span class="t-err">                         ^^^^^^^^^^^^^^^^^^^^^^^</span>
+<span class="t-note">  = where lo = 10, hi = 1</span>
+<span class="t-note">  = the caller of `clamp` must ensure it (declared at contracts.mz:4:12)</span></code></pre><!-- /out -->
+      </figure>
+      <p>Contracts, invariants and refinement predicates may only call pure functions, so a specification cannot have side effects. Arithmetic is checked too: <code>Int</code> is 64-bit, and overflow or division by zero panics with the location. The wrapping operators <code>+%</code>, <code>-%</code> and <code>*%</code> are separate and explicit.</p>
+      <figure class="sample">
+        <figcaption class="bar">overflow.mz</figcaption>
+        <!-- code:overflow.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> big <span class="c-op">=</span> <span class="c-num">9_223_372_036_854_775_000</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>big <span class="c-op">+%</span> <span class="c-num">1000</span><span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>big <span class="c-op">+</span> <span class="c-num">1000</span><span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:overflow.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run overflow.mz</span>
+-9223372036854775616
+<span class="t-err">panic:</span> integer overflow: 9223372036854775000 + 1000
+<span class="t-loc">  --&gt; overflow.mz:6:25</span>
+<span class="t-gut">  |</span>
+<span class="t-gut">6 |</span>   sys.out.print_line("${big + 1000}")
+<span class="t-gut">  |</span><span class="t-err">                         ^^^^^^^^^^</span></code></pre><!-- /out -->
+      </figure>
+    </section>
+
+    <section id="errors" aria-labelledby="errors-h">
+      <h2 id="errors-h">5. Errors with Result and <code>?</code><a class="anchor" href="#errors" aria-label="Link to this section">#</a></h2>
+      <p>Errors are values. A function that can fail returns <code>Result[T, E]</code>; <code>?</code> returns early with the error, and <code>map_err</code> converts one error type to another. An <code>impl From[E1] for E2</code> lets <code>?</code> do that conversion itself. There are no exceptions.</p>
+      <figure class="sample">
+        <figcaption class="bar">errors.mz</figcaption>
+        <!-- code:errors.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">enum</span> <span class="c-ty">ConfigError</span> {
+  <span class="c-ty">Missing</span>(key: <span class="c-ty">String</span>)
+  <span class="c-ty">NotANumber</span>(key: <span class="c-ty">String</span>, text: <span class="c-ty">String</span>)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">lookup</span>(cfg: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>], key: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">String</span>, <span class="c-ty">ConfigError</span>] <span class="c-op">=</span> <span class="c-kw">match</span> cfg.<span class="c-fn">get</span>(key) {
+  <span class="c-ty">Some</span>(v) <span class="c-op">=&gt;</span> <span class="c-ty">Ok</span>(v)
+  <span class="c-ty">None</span> <span class="c-op">=&gt;</span> <span class="c-ty">Err</span>(<span class="c-ty">Missing</span>(key: key))
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">port</span>(cfg: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Int</span>, <span class="c-ty">ConfigError</span>] {
+  <span class="c-kw">let</span> text <span class="c-op">=</span> <span class="c-fn">lookup</span>(cfg, key: <span class="c-str">"port"</span>)<span class="c-op">?</span>
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-ty">Int</span>.<span class="c-fn">parse</span>(text).<span class="c-fn">map_err</span>(<span class="c-kw">fn</span>(<span class="c-fn">_</span>) <span class="c-op">=&gt;</span> <span class="c-ty">NotANumber</span>(key: <span class="c-str">"port"</span>, text: text))<span class="c-op">?</span>
+  <span class="c-ty">Ok</span>(n)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">var</span> cfg: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>] <span class="c-op">=</span> <span class="c-ty">Map</span>.<span class="c-fn">empty</span>()
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">port</span>(cfg)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  cfg[<span class="c-str">"port"</span>] <span class="c-op">=</span> <span class="c-str">"80x"</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">port</span>(cfg)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  cfg[<span class="c-str">"port"</span>] <span class="c-op">=</span> <span class="c-str">"8080"</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">port</span>(cfg)<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:errors.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run errors.mz</span>
+Err(Missing(key: "port"))
+Err(NotANumber(key: "port", text: "80x"))
+Ok(8080)</code></pre><!-- /out -->
+      </figure>
+      <p>When <code>main</code> returns <code>Err</code>, the program prints it and exits with status 1. A <code>Result</code> that is computed and then dropped without being handled draws warning W0101.</p>
+    </section>
+
+    <section id="traits" aria-labelledby="traits-h">
+      <h2 id="traits-h">6. Traits and <code>dyn</code><a class="anchor" href="#traits" aria-label="Link to this section">#</a></h2>
+      <p>A trait lists methods; a method with a body is a default that an impl may override. Generic code is monomorphized, so calls are static. <code>dyn Trait</code> is the explicit opt-in to dynamic dispatch: a value of some type that implements the trait, chosen at run time.</p>
+      <figure class="sample">
+        <figcaption class="bar">traits.mz</figcaption>
+        <!-- code:traits.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">trait</span> <span class="c-ty">Shape</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">area</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span>
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"shape"</span>
+}
+
+<span class="c-kw">record</span> <span class="c-ty">Circle</span> {
+  r: <span class="c-ty">Float64</span>
+}
+
+<span class="c-kw">record</span> <span class="c-ty">Square</span> {
+  side: <span class="c-ty">Float64</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Shape</span> <span class="c-kw">for</span> <span class="c-ty">Circle</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">area</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span> <span class="c-op">=</span> <span class="c-ty">Float64</span>.pi <span class="c-op">*</span> <span class="c-con">self</span>.r <span class="c-op">*</span> <span class="c-con">self</span>.r
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"circle"</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Shape</span> <span class="c-kw">for</span> <span class="c-ty">Square</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">area</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span> <span class="c-op">=</span> <span class="c-con">self</span>.side <span class="c-op">*</span> <span class="c-con">self</span>.side
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">largest</span>[<span class="c-ty">T</span>: <span class="c-ty">Shape</span>](xs: <span class="c-ty">List</span>[<span class="c-ty">T</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> {
+  <span class="c-kw">var</span> best <span class="c-op">=</span> xs[<span class="c-num">0</span>]
+  <span class="c-kw">for</span> x <span class="c-kw">in</span> xs {
+    <span class="c-kw">if</span> x.<span class="c-fn">area</span>() <span class="c-op">&gt;</span> best.<span class="c-fn">area</span>() { best <span class="c-op">=</span> x }
+  }
+  best.<span class="c-fn">name</span>()
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> squares <span class="c-op">=</span> [<span class="c-ty">Square</span>(side: <span class="c-num">1.0</span>), <span class="c-ty">Square</span>(side: <span class="c-num">3.0</span>)]
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"static: </span><span class="c-int">${</span><span class="c-fn">largest</span>(squares)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+
+  <span class="c-kw">let</span> mixed: <span class="c-ty">List</span>[<span class="c-kw">dyn</span> <span class="c-ty">Shape</span>] <span class="c-op">=</span> [<span class="c-ty">Circle</span>(r: <span class="c-num">1.0</span>), <span class="c-ty">Square</span>(side: <span class="c-num">2.0</span>)]
+  <span class="c-kw">for</span> s <span class="c-kw">in</span> mixed {
+    sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>s.<span class="c-fn">name</span>()<span class="c-int">}</span><span class="c-str">: </span><span class="c-int">${</span>s.<span class="c-fn">area</span>()<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"dynamic: </span><span class="c-int">${</span><span class="c-fn">largest</span>(mixed)<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:traits.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run traits.mz</span>
+static: shape
+circle: 3.141592653589793
+shape: 4.0
+dynamic: shape</code></pre><!-- /out -->
+      </figure>
+      <p><code>Square</code> keeps the default <code>name</code>, which is why it prints <code>shape</code>. A concrete value becomes <code>dyn Shape</code> only where that type is expected, or with <code>x as dyn Shape</code>; a <code>List[Circle]</code> is never silently a <code>List[dyn Shape]</code>. A <code>dyn</code> value satisfies the bound <code>T: Shape</code>, so <code>largest</code> works for both lists. Traits that cannot be called through <code>dyn</code> (generic methods, <code>Self</code> outside the receiver, static functions, associated types) are rejected where <code>dyn</code> is written, and a <code>dyn</code> value cannot hold a capability.</p>
+    </section>
+
+    <section id="generics" aria-labelledby="generics-h">
+      <h2 id="generics-h">7. Generics<a class="anchor" href="#generics" aria-label="Link to this section">#</a></h2>
+      <p>Type parameters go in square brackets, which keeps the grammar free of the <code>&lt;</code> ambiguity, and take trait bounds. <code>T.empty()</code> calls a trait function on the type parameter. A trait can also state <code>law</code>s that every impl must satisfy; <a href="#testing">testing</a> shows how they are checked.</p>
+      <figure class="sample">
+        <figcaption class="bar">laws.mz</figcaption>
+        <!-- code:laws.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">trait</span> <span class="c-ty">Monoid</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">empty</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Self</span>
+  <span class="c-kw">fn</span> <span class="c-fn">combine</span>(<span class="c-con">self</span>, other: <span class="c-ty">Self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Self</span>
+  <span class="c-kw">law</span> <span class="c-fn">identity</span>(a: <span class="c-ty">Self</span>) { <span class="c-ty">Self</span>.<span class="c-fn">empty</span>().<span class="c-fn">combine</span>(a) <span class="c-op">==</span> a }
+  <span class="c-kw">law</span> <span class="c-fn">associative</span>(a: <span class="c-ty">Self</span>, b: <span class="c-ty">Self</span>, c: <span class="c-ty">Self</span>) { a.<span class="c-fn">combine</span>(b).<span class="c-fn">combine</span>(c) <span class="c-op">==</span> a.<span class="c-fn">combine</span>(b.<span class="c-fn">combine</span>(c)) }
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Monoid</span> <span class="c-kw">for</span> <span class="c-ty">Int</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">empty</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">fn</span> <span class="c-fn">combine</span>(<span class="c-con">self</span>, other: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-con">self</span> <span class="c-op">+</span> other
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Monoid</span> <span class="c-kw">for</span> <span class="c-ty">String</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">empty</span>() <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">""</span>
+  <span class="c-kw">fn</span> <span class="c-fn">combine</span>(<span class="c-con">self</span>, other: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-con">self</span> <span class="c-op">+</span> other
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">concat_all</span>[<span class="c-ty">T</span>: <span class="c-ty">Monoid</span>](xs: <span class="c-ty">List</span>[<span class="c-ty">T</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">T</span> <span class="c-op">=</span> xs.<span class="c-fn">fold</span>(<span class="c-ty">T</span>.<span class="c-fn">empty</span>(), <span class="c-ty">T</span>.combine)
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">concat_all</span>([<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>, <span class="c-num">4</span>])<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">concat_all</span>([<span class="c-str">"mi"</span>, <span class="c-str">"z"</span>, <span class="c-str">"an"</span>]))
+}
+
+<span class="c-kw">test</span> <span class="c-str">"concat_all of nothing is empty"</span> {
+  <span class="c-kw">assert</span> <span class="c-fn">concat_all</span>([]) <span class="c-op">==</span> <span class="c-num">0</span>
+  <span class="c-kw">assert</span> <span class="c-fn">concat_all</span>([<span class="c-str">"a"</span>]) <span class="c-op">==</span> <span class="c-str">"a"</span>
+}</code></pre><!-- /code -->
+        <!-- out:laws.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run laws.mz</span>
+10
+mizan</code></pre><!-- /out -->
+      </figure>
+      <p>Also available: associated types (<code>type Item</code> in a trait, <code>T.Item</code> in generic code), generic impls such as <code>impl[T: Show] Show for List[T]</code> with overlap and orphan checks, and explicit type arguments such as <code>f[Int](x)</code>. There are no higher-kinded types and no type-level computation, by design.</p>
+    </section>
+
+    <section id="values" aria-labelledby="values-h">
+      <h2 id="values-h">8. Value semantics<a class="anchor" href="#values" aria-label="Link to this section">#</a></h2>
+      <p>Assignment and argument passing behave as copies. <code>var b = a; b.push(4)</code> leaves <code>a</code> alone, and a function that changes its copy of an argument does not change the caller's. Physically the copies share storage, counted by reference, until one side writes.</p>
+      <figure class="sample">
+        <figcaption class="bar">values.mz</figcaption>
+        <!-- code:values.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">fn</span> <span class="c-fn">add_bonus</span>(scores: <span class="c-ty">List</span>[<span class="c-ty">Int</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Int</span>] {
+  <span class="c-kw">var</span> out <span class="c-op">=</span> scores
+  out.<span class="c-fn">push</span>(<span class="c-num">100</span>)
+  out
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> a <span class="c-op">=</span> [<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>]
+  <span class="c-kw">var</span> b <span class="c-op">=</span> a
+  b.<span class="c-fn">push</span>(<span class="c-num">4</span>)
+  <span class="c-kw">let</span> c <span class="c-op">=</span> <span class="c-fn">add_bonus</span>(a)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"a = </span><span class="c-int">${</span>a<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"b = </span><span class="c-int">${</span>b<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"c = </span><span class="c-int">${</span>c<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:values.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run values.mz</span>
+a = [1, 2, 3]
+b = [1, 2, 3, 4]
+c = [1, 2, 3, 100]</code></pre><!-- /out -->
+      </figure>
+      <p>To let a function change the caller's variable, mark the parameter and the argument <code>inout</code>. The caller writes <code>inout</code> too, so the change is visible at the call site.</p>
+      <figure class="sample">
+        <figcaption class="bar">inout.mz</figcaption>
+        <!-- code:inout.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">record</span> <span class="c-ty">Point</span> {
+  x: <span class="c-ty">Int</span>
+  y: <span class="c-ty">Int</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">nudge</span>(<span class="c-kw">inout</span> p: <span class="c-ty">Point</span>, dx: <span class="c-ty">Int</span>) {
+  p <span class="c-op">=</span> p <span class="c-kw">with</span> { x: p.x <span class="c-op">+</span> dx }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">swap</span>(<span class="c-kw">inout</span> a: <span class="c-ty">Int</span>, <span class="c-kw">inout</span> b: <span class="c-ty">Int</span>) {
+  <span class="c-kw">let</span> t <span class="c-op">=</span> a
+  a <span class="c-op">=</span> b
+  b <span class="c-op">=</span> t
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">var</span> p <span class="c-op">=</span> <span class="c-ty">Point</span>(x: <span class="c-num">1</span>, y: <span class="c-num">2</span>)
+  <span class="c-kw">let</span> before <span class="c-op">=</span> p
+  <span class="c-fn">nudge</span>(<span class="c-kw">inout</span> p, dx: <span class="c-num">10</span>)
+  <span class="c-kw">var</span> a <span class="c-op">=</span> <span class="c-num">1</span>
+  <span class="c-kw">var</span> b <span class="c-op">=</span> <span class="c-num">2</span>
+  <span class="c-fn">swap</span>(<span class="c-kw">inout</span> a, b: <span class="c-kw">inout</span> b)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>before<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>p<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>a<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>b<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:inout.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run inout.mz</span>
+Point(x: 1, y: 2) Point(x: 11, y: 2) 2 1</code></pre><!-- /out -->
+      </figure>
+      <p>The same variable cannot be passed as two <code>inout</code> arguments, so two names never refer to the same mutable place. Closures capture by value, and assigning to a captured variable is a compile error.</p>
+      <figure class="sample">
+        <figcaption class="bar">inout_alias.mz, line 11</figcaption>
+        <!-- code:inout_alias.mz#L11-L11 --><pre class="code" data-lang="mizan" tabindex="0"><code>  <span class="c-fn">swap</span>(<span class="c-kw">inout</span> x, b: <span class="c-kw">inout</span> x)</code></pre><!-- /code -->
+        <!-- out:inout_alias.check --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan check inout_alias.mz</span>
+<span class="t-err">error[M0208]:</span> `x` is passed as `inout` more than once; inout arguments must not alias
+<span class="t-loc">  --&gt; inout_alias.mz:11:26</span>
+<span class="t-gut">   |</span>
+<span class="t-gut">11 |</span>   swap(inout x, b: inout x)
+<span class="t-gut">   |</span><span class="t-err">                          ^</span>
+1 error(s)</code></pre><!-- /out -->
+      </figure>
+    </section>
+
+    <section id="resources" aria-labelledby="resources-h">
+      <h2 id="resources-h">9. Resources and drop<a class="anchor" href="#resources" aria-label="Link to this section">#</a></h2>
+      <p>Most values copy. A <code>resource record</code> does not: it has exactly one owner, it moves, and its <code>drop</code> block runs exactly once when the owner goes away. Drops happen at the end of the owning scope, last declared first, on every exit path. A parameter borrows unless it is marked <code>sink</code>, which takes ownership.</p>
+      <figure class="sample">
+        <figcaption class="bar">resources.mz</figcaption>
+        <!-- code:resources.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">resource</span> <span class="c-kw">record</span> <span class="c-ty">Conn</span> {
+  name: <span class="c-ty">String</span>
+  out: <span class="c-ty">Out</span>
+  <span class="c-kw">drop</span> {
+    <span class="c-kw">let</span> _ <span class="c-op">=</span> out.<span class="c-fn">print_line</span>(<span class="c-str">"close </span><span class="c-int">${</span>name<span class="c-int">}</span><span class="c-str">"</span>)
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">open</span>(out: <span class="c-ty">Out</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Conn</span> {
+  <span class="c-kw">let</span> _ <span class="c-op">=</span> out.<span class="c-fn">print_line</span>(<span class="c-str">"open </span><span class="c-int">${</span>name<span class="c-int">}</span><span class="c-str">"</span>)
+  <span class="c-ty">Conn</span>(name: name, out: out)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">ping</span>(c: <span class="c-ty">Conn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"ping </span><span class="c-int">${</span>c.name<span class="c-int">}</span><span class="c-str">"</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">finish</span>(<span class="c-kw">sink</span> c: <span class="c-ty">Conn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> db <span class="c-op">=</span> <span class="c-fn">open</span>(sys.out, name: <span class="c-str">"db"</span>)
+  {
+    <span class="c-kw">let</span> cache <span class="c-op">=</span> <span class="c-fn">open</span>(sys.out, name: <span class="c-str">"cache"</span>)
+    sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">ping</span>(cache))<span class="c-op">?</span>
+  }
+  <span class="c-kw">let</span> log <span class="c-op">=</span> <span class="c-fn">open</span>(sys.out, name: <span class="c-str">"log"</span>)
+  <span class="c-fn">finish</span>(log)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"main ends"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:resources.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run resources.mz</span>
+open db
+open cache
+ping cache
+close cache
+open log
+close log
+main ends
+close db</code></pre><!-- /out -->
+      </figure>
+      <p>An ownership pass after type checking rejects use after a move, moves out of a borrow, closures that would copy a resource, and containers that could duplicate one.</p>
+      <figure class="sample">
+        <figcaption class="bar">use_after_move.mz</figcaption>
+        <!-- code:use_after_move.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">resource</span> <span class="c-kw">record</span> <span class="c-ty">Conn</span> {
+  name: <span class="c-ty">String</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">finish</span>(<span class="c-kw">sink</span> c: <span class="c-ty">Conn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> c <span class="c-op">=</span> <span class="c-ty">Conn</span>(name: <span class="c-str">"db"</span>)
+  <span class="c-fn">finish</span>(c)
+  sys.out.<span class="c-fn">print_line</span>(c.name)
+}</code></pre><!-- /code -->
+        <!-- out:use_after_move.check --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan check use_after_move.mz</span>
+<span class="t-err">error[M0480]:</span> `c` is used after its resource was moved
+<span class="t-loc">  --&gt; use_after_move.mz:12:22</span>
+<span class="t-gut">   |</span>
+<span class="t-gut">12 |</span>   sys.out.print_line(c.name)
+<span class="t-gut">   |</span><span class="t-err">                      ^</span>
+<span class="t-note">   = note: a resource has one owner; the move may be on another branch or in an earlier iteration of a loop</span>
+1 error(s)</code></pre><!-- /out -->
+      </figure>
+      <p>The interpreter, the C backend and wasm implement drops. The LLVM backend rejects resource types for now, and a panic does not run drops.</p>
+    </section>
+
+    <section id="capabilities" aria-labelledby="capabilities-h">
+      <h2 id="capabilities-h">10. Capabilities<a class="anchor" href="#capabilities" aria-label="Link to this section">#</a></h2>
+      <p>There is no ambient authority. <code>main</code> receives <code>sys: System</code>, and the console, files, clock, randomness, environment, processes and network are reachable only through it. A function that takes no capability is pure, which is visible in its signature. Code narrows a capability before handing it out: <code>fs.under(path)</code> roots it at a directory and refuses <code>..</code> and absolute paths, <code>read_only()</code> drops write access, <code>net.only(host)</code> limits connections.</p>
+      <figure class="sample">
+        <figcaption class="bar">caps.mz</figcaption>
+        <!-- code:caps.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">import</span> std.fs.{<span class="c-ty">Fs</span>, <span class="c-ty">FsRead</span>, <span class="c-ty">Path</span>}
+<span class="c-kw">import</span> std.rand.{<span class="c-ty">Rng</span>}
+
+<span class="c-com">// Pure: no capability parameter, so no I/O, no clock, no randomness.</span>
+<span class="c-kw">fn</span> <span class="c-fn">shout</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> s.<span class="c-fn">to_upper</span>() <span class="c-op">+</span> <span class="c-str">"!"</span>
+
+<span class="c-com">// Can read files under the root it is given, and nothing else.</span>
+<span class="c-kw">fn</span> <span class="c-fn">load_greeting</span>(fs: <span class="c-ty">FsRead</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-kw">match</span> fs.<span class="c-fn">read_text</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"greeting.txt"</span>)) {
+  <span class="c-ty">Ok</span>(text) <span class="c-op">=&gt;</span> <span class="c-fn">shout</span>(text.<span class="c-fn">trim</span>())
+  <span class="c-ty">Err</span>(e) <span class="c-op">=&gt;</span> <span class="c-str">"no greeting: </span><span class="c-int">${</span>e<span class="c-int">}</span><span class="c-str">"</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">roll</span>(rng: <span class="c-ty">Rng</span>) <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Int</span>] <span class="c-op">=</span> [rng.<span class="c-fn">int_in</span>(<span class="c-num">1</span>, <span class="c-num">6</span>), rng.<span class="c-fn">int_in</span>(<span class="c-num">1</span>, <span class="c-num">6</span>), rng.<span class="c-fn">int_in</span>(<span class="c-num">1</span>, <span class="c-num">6</span>)]
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> fs <span class="c-op">=</span> <span class="c-ty">Fs</span>.<span class="c-fn">fake</span>()
+  <span class="c-kw">let</span> _a <span class="c-op">=</span> fs.<span class="c-fn">create_dir_all</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"app"</span>))
+  <span class="c-kw">let</span> _b <span class="c-op">=</span> fs.<span class="c-fn">write_text</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"app/greeting.txt"</span>), <span class="c-str">"salaam</span><span class="c-esc">\n</span><span class="c-str">"</span>)
+  <span class="c-kw">let</span> _c <span class="c-op">=</span> fs.<span class="c-fn">write_text</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"secret.txt"</span>), <span class="c-str">"hunter2"</span>)
+
+  <span class="c-kw">let</span> app <span class="c-op">=</span> fs.<span class="c-fn">under</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"app"</span>)).<span class="c-fn">read_only</span>()
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">load_greeting</span>(app))<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>app.<span class="c-fn">read_text</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"../secret.txt"</span>))<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">roll</span>(<span class="c-ty">Rng</span>.<span class="c-fn">seeded</span>(<span class="c-num">7</span>))<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span><span class="c-fn">roll</span>(<span class="c-ty">Rng</span>.<span class="c-fn">seeded</span>(<span class="c-num">7</span>))<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:caps.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run caps.mz</span>
+SALAAM!
+Err(IoError(message: "../secret.txt: path escapes the root"))
+[1, 1, 2] [1, 1, 2]</code></pre><!-- /out -->
+      </figure>
+      <p><code>Fs.fake()</code>, <code>Clock.fake(ms)</code>, <code>Rng.seeded(n)</code> and <code>Env.fake(pairs)</code> have the same types as the real capabilities, so code under test takes them unchanged. Packages declare which capability kinds their API uses, and a dependent must approve them (see <a href="start.html#packages">packages</a>).</p>
+    </section>
+
+    <section id="concurrency" aria-labelledby="concurrency-h">
+      <h2 id="concurrency-h">11. Concurrency<a class="anchor" href="#concurrency" aria-label="Link to this section">#</a></h2>
+      <p>Tasks exist only inside a <code>scope</code>, which must state a deadline (<code>deadline: none</code> is allowed but must be written) and waits for every task before it returns. An actor owns its state and runs one handler at a time; <code>send</code> is fire and forget, <code>ask</code> waits for the answer.</p>
+      <figure class="sample">
+        <figcaption class="bar">concurrency.mz</figcaption>
+        <!-- code:concurrency.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">actor</span> <span class="c-ty">Counter</span> {
+  <span class="c-kw">var</span> n: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">invariant</span> n <span class="c-op">&gt;=</span> <span class="c-num">0</span>
+  <span class="c-kw">on</span> <span class="c-fn">add</span>(k: <span class="c-ty">Int</span>) {
+    n <span class="c-op">+=</span> k
+  }
+  <span class="c-kw">on</span> <span class="c-fn">get</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> {
+    n
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">square</span>(x: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> x <span class="c-op">*</span> x
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">AskError</span>] {
+  <span class="c-kw">let</span> total <span class="c-op">=</span> (<span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> counter <span class="c-op">=</span> s.<span class="c-fn">start</span>(<span class="c-ty">Counter</span>())
+    <span class="c-kw">let</span> a <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() <span class="c-op">=&gt;</span> <span class="c-fn">square</span>(<span class="c-num">3</span>))
+    <span class="c-kw">let</span> b <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() <span class="c-op">=&gt;</span> <span class="c-fn">square</span>(<span class="c-num">4</span>))
+    counter.<span class="c-fn">send</span>(<span class="c-fn">add</span>(k: a.<span class="c-fn">join</span>()))
+    counter.<span class="c-fn">send</span>(<span class="c-fn">add</span>(k: b.<span class="c-fn">join</span>()))
+    <span class="c-ty">Ok</span>(counter.<span class="c-fn">ask</span>(<span class="c-fn">get</span>())<span class="c-op">?</span>)
+  })<span class="c-op">?</span>
+  <span class="c-kw">let</span> _ <span class="c-op">=</span> sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"3*3 + 4*4 = </span><span class="c-int">${</span>total<span class="c-int">}</span><span class="c-str">"</span>)
+  <span class="c-ty">Ok</span>(())
+}</code></pre><!-- /code -->
+        <!-- out:concurrency.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run concurrency.mz</span>
+3*3 + 4*4 = 25</code></pre><!-- /out -->
+      </figure>
+      <p>Channels are bounded and typed; <code>select</code> waits on several at once and must have an <code>after</code> or <code>closed</code> arm (see the <a href="index.html#concurrency">example on the home page</a>). Tasks are cooperative and switch only at blocking points in a fixed order, so output is the same on every run, and a deadlock is reported with every waiting task:</p>
+      <figure class="sample">
+        <figcaption class="bar">deadlock.mz</figcaption>
+        <!-- code:deadlock.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> (tx, rx) <span class="c-op">=</span> <span class="c-kw">channel</span>[<span class="c-ty">Int</span>](capacity: <span class="c-num">1</span>)
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> t <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() <span class="c-op">=&gt;</span> <span class="c-fn">rx</span>.<span class="c-fn">recv</span>())
+    t.<span class="c-fn">join</span>()
+  }
+  tx.<span class="c-fn">send</span>(<span class="c-num">1</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>n<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:deadlock.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run deadlock.mz</span>
+<span class="t-err">panic:</span> deadlock: every task is blocked
+<span class="t-loc">  --&gt; deadlock.mz:7:5</span>
+<span class="t-gut">  |</span>
+<span class="t-gut">7 |</span>     t.join()
+<span class="t-gut">  |</span><span class="t-err">     ^^^^^^^^</span>
+<span class="t-note">  = main waits to join task #1 (spawned at deadlock.mz:6:13)</span>
+<span class="t-note">  = task #1 (spawned at deadlock.mz:6:13) waits to receive from channel #1 (created at deadlock.mz:4:18)</span></code></pre><!-- /out -->
+      </figure>
+      <p>For speed there is <code>s.par_map(xs, f)</code>. Results come back in the order of <code>xs</code>, whatever the thread count. Native builds run it on OS threads; the interpreter runs it sequentially with the same results.</p>
+      <figure class="sample">
+        <figcaption class="bar">par_map.mz</figcaption>
+        <!-- code:par_map.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">fn</span> <span class="c-fn">mix</span>(x: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> {
+  <span class="c-kw">var</span> h <span class="c-op">=</span> x
+  <span class="c-kw">for</span> _ <span class="c-kw">in</span> <span class="c-num">1</span><span class="c-op">..=</span><span class="c-num">200</span> {
+    h <span class="c-op">=</span> (h <span class="c-op">*</span> h <span class="c-op">+</span> <span class="c-num">7</span>) <span class="c-op">%</span> <span class="c-num">1_000_003</span>
+  }
+  h
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> xs <span class="c-op">=</span> (<span class="c-num">1</span><span class="c-op">..=</span><span class="c-num">8</span>).<span class="c-fn">to_list</span>()
+  <span class="c-kw">let</span> ys <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    s.<span class="c-fn">par_map</span>(xs, mix)
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>ys<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:par_map.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run par_map.mz</span>
+[2421, 818441, 102571, 730217, 847865, 872206, 768525, 861233]</code></pre><!-- /out -->
+      </figure>
+      <p>The checker accepts <code>par_map</code> only when the function is pure and everything that crosses threads is plain data, so a worker cannot do anything another worker could observe:</p>
+      <figure class="sample">
+        <figcaption class="bar">par_map_impure.mz</figcaption>
+        <!-- code:par_map_impure.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> ys <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    s.<span class="c-fn">par_map</span>([<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>], <span class="c-kw">fn</span>(<span class="c-fn">x</span>) {
+      <span class="c-kw">let</span> _ <span class="c-op">=</span> sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>x<span class="c-int">}</span><span class="c-str">"</span>)
+      x <span class="c-op">*</span> <span class="c-num">2</span>
+    })
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>ys<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:par_map_impure.check --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan check par_map_impure.mz</span>
+<span class="t-err">error[M0470]:</span> `par_map` runs its function on other threads, so it must be pure: it captures `sys` of type `System`
+<span class="t-loc">  --&gt; par_map_impure.mz:5:26</span>
+<span class="t-gut">  |</span>
+<span class="t-gut">5 |</span>     s.par_map([1, 2, 3], fn(x) {
+<span class="t-gut">  |</span><span class="t-err">                          ^^^^^^^</span>
+1 error(s)</code></pre><!-- /out -->
+      </figure>
+    </section>
+
+    <section id="macros" aria-labelledby="macros-h">
+      <h2 id="macros-h">12. Macros<a class="anchor" href="#macros" aria-label="Link to this section">#</a></h2>
+      <p>Macros are Mizan functions that run at compile time, take syntax and return syntax. Every use is marked with <code>!</code> or <code>@</code>, so a reader always sees where code is generated. Names a <code>quote</code> binds are renamed per expansion (hygiene), and a macro cannot take a capability, so expansion is pure and deterministic.</p>
+      <figure class="sample">
+        <figcaption class="bar">retry.mz</figcaption>
+        <!-- code:retry.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">macro</span> <span class="c-kw">fn</span> <span class="c-fn">retry</span>(times: <span class="c-ty">Expr</span>, body: <span class="c-ty">Expr</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Expr</span> {
+  <span class="c-kw">quote</span> {
+    {
+      <span class="c-kw">var</span> attempt <span class="c-op">=</span> <span class="c-num">1</span>
+      <span class="c-kw">var</span> <span class="c-con">result</span> <span class="c-op">=</span> <span class="c-at">$body</span>
+      <span class="c-kw">while</span> <span class="c-con">result</span>.<span class="c-fn">is_err</span>() <span class="c-kw">and</span> attempt <span class="c-op">&lt;</span> <span class="c-at">$times</span> {
+        attempt <span class="c-op">+=</span> <span class="c-num">1</span>
+        <span class="c-con">result</span> <span class="c-op">=</span> <span class="c-at">$body</span>
+      }
+      <span class="c-con">result</span>
+    }
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">parse_port</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Int</span>, <span class="c-ty">String</span>] <span class="c-op">=</span> <span class="c-ty">Int</span>.<span class="c-fn">parse</span>(s)
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> r <span class="c-op">=</span> <span class="c-at">retry!</span>(<span class="c-num">3</span>, <span class="c-fn">parse_port</span>(<span class="c-str">"80x"</span>))
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>r<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:retry.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run retry.mz</span>
+Err("invalid integer: \"80x\"")</code></pre><!-- /out -->
+      </figure>
+      <p><code>mizan expand</code> prints the program after expansion. Note the renamed locals:</p>
+      <figure class="sample">
+        <figcaption class="bar">expanded retry.mz</figcaption>
+        <!-- out:retry.expand --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan expand retry.mz</span>
+module main
+
+fn parse_port(s: String) -&gt; Result[Int, String] = Int.parse(s)
+
+fn main(sys: System) -&gt; Result[Unit, IoError] {
+  let r = {
+    var attempt__1 = 1
+    var result__1 = parse_port("80x")
+    while result__1.is_err() and attempt__1 &lt; 3 {
+      attempt__1 += 1
+      result__1 = parse_port("80x")
+    }
+    result__1
+  }
+  sys.out.print_line("${r}")
+}</code></pre><!-- /out -->
+      </figure>
+      <p>The built-in <code>@derive(Eq, Show, Hash, Ord, Json)</code> is written as ordinary Mizan macros:</p>
+      <figure class="sample">
+        <figcaption class="bar">derive.mz</figcaption>
+        <!-- code:derive.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-at">@derive</span>(<span class="c-ty">Eq</span>, <span class="c-ty">Ord</span>, <span class="c-ty">Json</span>)
+<span class="c-kw">record</span> <span class="c-ty">Version</span> {
+  major: <span class="c-ty">Int</span>
+  minor: <span class="c-ty">Int</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> a <span class="c-op">=</span> <span class="c-ty">Version</span>(major: <span class="c-num">0</span>, minor: <span class="c-num">7</span>)
+  <span class="c-kw">let</span> b <span class="c-op">=</span> <span class="c-ty">Version</span>(major: <span class="c-num">0</span>, minor: <span class="c-num">6</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>a.<span class="c-fn">compare</span>(b)<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>a.<span class="c-fn">eq</span>(b)<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>a.<span class="c-fn">lt</span>(b)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(a.<span class="c-fn">to_json</span>())<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-ty">Version</span>.<span class="c-fn">from_json</span>(<span class="c-str">"{</span><span class="c-esc">\"</span><span class="c-str">minor</span><span class="c-esc">\"</span><span class="c-str">: 1, </span><span class="c-esc">\"</span><span class="c-str">major</span><span class="c-esc">\"</span><span class="c-str">: 2}"</span>)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-ty">Version</span>.<span class="c-fn">from_json</span>(<span class="c-str">"{</span><span class="c-esc">\"</span><span class="c-str">major</span><span class="c-esc">\"</span><span class="c-str">: 2}"</span>)<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:derive.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run derive.mz</span>
+1 false false
+{"major":0,"minor":7}
+Ok(Version(major: 2, minor: 1))
+Err("missing field `minor`")</code></pre><!-- /out -->
+      </figure>
+    </section>
+
+    <section id="testing" aria-labelledby="testing-h">
+      <h2 id="testing-h">13. Testing<a class="anchor" href="#testing" aria-label="Link to this section">#</a></h2>
+      <p><code>mizan test</code> runs the <code>test "..." { }</code> blocks of a file or project, then checks every trait <code>law</code> against every impl whose type is <code>Int</code>, <code>String</code>, <code>Bool</code> or a non-generic record of those: 200 generated cases from a fixed seed. Here it runs <a href="#generics">laws.mz</a> from the generics stop:</p>
+      <figure class="sample">
+        <figcaption class="bar">laws.mz</figcaption>
+        <!-- out:laws.test --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan test laws.mz</span>
+test concat_all of nothing is empty <span class="t-ok">... ok</span>
+law Monoid.identity for Int <span class="t-ok">... ok</span> (200 cases)
+law Monoid.associative for Int <span class="t-ok">... ok</span> (200 cases)
+law Monoid.identity for String <span class="t-ok">... ok</span> (200 cases)
+law Monoid.associative for String <span class="t-ok">... ok</span> (200 cases)
+<span class="t-ok">5 passed, 0 failed, 0 skipped</span></code></pre><!-- /out -->
+      </figure>
+      <p>Get an impl wrong and the law catches it with a counterexample:</p>
+      <figure class="sample">
+        <figcaption class="bar">law_fails.mz</figcaption>
+        <!-- code:law_fails.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-kw">trait</span> <span class="c-ty">Monoid</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">empty</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Self</span>
+  <span class="c-kw">fn</span> <span class="c-fn">combine</span>(<span class="c-con">self</span>, other: <span class="c-ty">Self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Self</span>
+  <span class="c-kw">law</span> <span class="c-fn">associative</span>(a: <span class="c-ty">Self</span>, b: <span class="c-ty">Self</span>, c: <span class="c-ty">Self</span>) { a.<span class="c-fn">combine</span>(b).<span class="c-fn">combine</span>(c) <span class="c-op">==</span> a.<span class="c-fn">combine</span>(b.<span class="c-fn">combine</span>(c)) }
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Monoid</span> <span class="c-kw">for</span> <span class="c-ty">Int</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">empty</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">fn</span> <span class="c-fn">combine</span>(<span class="c-con">self</span>, other: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-con">self</span> <span class="c-op">-</span> other
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-num">3</span>.<span class="c-fn">combine</span>(<span class="c-num">1</span>)<span class="c-int">}</span><span class="c-str">"</span>)
+}</code></pre><!-- /code -->
+        <!-- out:law_fails.test --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan test law_fails.mz</span>
+law Monoid.associative for Int ... <span class="t-err">FAILED</span>: counterexample: a = 48, b = 56, c = 86
+<span class="t-err">0 passed, 1 failed, 0 skipped</span></code></pre><!-- /out -->
+      </figure>
+    </section>
+
+    <section id="proving" aria-labelledby="proving-h">
+      <h2 id="proving-h">14. Proving<a class="anchor" href="#proving" aria-label="Link to this section">#</a></h2>
+      <p>Annotate a module or a function with <code>@proved</code> and <code>mizan prove</code> discharges every obligation with Z3: no overflow, no out-of-bounds index, every refinement and precondition holds, loop invariants hold and are preserved, every loop and recursion terminates, and each <code>ensures</code> holds. <code>mizan run</code> runs the same file unchanged, with its checks.</p>
+      <figure class="sample">
+        <figcaption class="bar">proved.mz</figcaption>
+        <!-- code:proved.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> stats <span class="c-at">@proved</span>
+
+<span class="c-kw">type</span> <span class="c-ty">Score</span> <span class="c-op">=</span> <span class="c-ty">Int</span> <span class="c-kw">range</span> <span class="c-num">0</span><span class="c-op">..=</span><span class="c-num">100</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">clamp</span>(x: <span class="c-ty">Int</span>, lo: <span class="c-ty">Int</span>, hi: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>
+  <span class="c-kw">requires</span> lo <span class="c-op">&lt;=</span> hi
+  <span class="c-kw">ensures</span> lo <span class="c-op">&lt;=</span> <span class="c-con">result</span> <span class="c-kw">and</span> <span class="c-con">result</span> <span class="c-op">&lt;=</span> hi
+{
+  <span class="c-kw">if</span> x <span class="c-op">&lt;</span> lo { lo } <span class="c-kw">else</span> <span class="c-kw">if</span> x <span class="c-op">&gt;</span> hi { hi } <span class="c-kw">else</span> { x }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">to_score</span>(raw: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Score</span> <span class="c-op">=</span> <span class="c-fn">clamp</span>(raw, lo: <span class="c-num">0</span>, hi: <span class="c-num">100</span>)
+
+<span class="c-kw">fn</span> <span class="c-fn">max_of</span>(xs: <span class="c-ty">List</span>[<span class="c-ty">Int</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>
+  <span class="c-kw">requires</span> xs.<span class="c-fn">len</span>() <span class="c-op">&gt;</span> <span class="c-num">0</span>
+  <span class="c-kw">ensures</span> <span class="c-kw">forall</span> i <span class="c-kw">in</span> <span class="c-num">0</span><span class="c-op">..&lt;</span>xs.<span class="c-fn">len</span>() { xs[i] <span class="c-op">&lt;=</span> <span class="c-con">result</span> }
+{
+  <span class="c-kw">var</span> best <span class="c-op">=</span> xs[<span class="c-num">0</span>]
+  <span class="c-kw">var</span> i <span class="c-op">=</span> <span class="c-num">1</span>
+  <span class="c-kw">while</span> i <span class="c-op">&lt;</span> xs.<span class="c-fn">len</span>()
+    <span class="c-kw">invariant</span> <span class="c-num">1</span> <span class="c-op">&lt;=</span> i <span class="c-kw">and</span> i <span class="c-op">&lt;=</span> xs.<span class="c-fn">len</span>()
+    <span class="c-kw">invariant</span> <span class="c-kw">forall</span> j <span class="c-kw">in</span> <span class="c-num">0</span><span class="c-op">..&lt;</span>i { xs[j] <span class="c-op">&lt;=</span> best }
+    <span class="c-kw">decreases</span> xs.<span class="c-fn">len</span>() <span class="c-op">-</span> i
+  {
+    <span class="c-kw">if</span> xs[i] <span class="c-op">&gt;</span> best { best <span class="c-op">=</span> xs[i] }
+    i <span class="c-op">+=</span> <span class="c-num">1</span>
+  }
+  best
+}</code></pre><!-- /code -->
+        <!-- out:proved.prove --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan prove proved.mz</span>
+<span class="t-ok">proved.mz: 14 obligations, 14 proved, 0 cached, 0 failed, 0 unknown (z3)</span></code></pre><!-- /out -->
+      </figure>
+      <p>Note <code>to_score</code>: it returns <code>clamp</code>'s <code>Int</code> as a <code>Score</code>. In unverified code that implicit narrowing is error M0302. In a verified module it becomes a proof obligation, discharged here from <code>clamp</code>'s postcondition. The <a href="index.html#verification">home page</a> shows a failing proof with its counterexample. Verified code may use integers, booleans, lists, strings, maps, options, results, records, enums and generic functions; floats, closures other than list lambdas, <code>dyn</code> and concurrency are rejected with a code that names the construct, never skipped.</p>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="https://github.com/xmonader/mizan/blob/main/docs/DESIGN.md">Design document</a></li>
+      <li><a href="index.html">Home</a></li>
+      <li><a href="start.html">Get started</a></li>
+      <li><a href="proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="assets/site.js"></script>
+</body>
+</html>

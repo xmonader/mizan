@@ -1,0 +1,3 @@
+SALAAM!
+Err(IoError(message: "../secret.txt: path escapes the root"))
+[1, 1, 2] [1, 1, 2]

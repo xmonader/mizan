@@ -1,0 +1,7 @@
+error[M0480]: `c` is used after its resource was moved
+  --> use_after_move.mz:12:22
+   |
+12 |   sys.out.print_line(c.name)
+   |                      ^
+   = note: a resource has one owner; the move may be on another branch or in an earlier iteration of a loop
+1 error(s)

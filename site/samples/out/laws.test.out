@@ -1,0 +1,6 @@
+test concat_all of nothing is empty ... ok
+law Monoid.identity for Int ... ok (200 cases)
+law Monoid.associative for Int ... ok (200 cases)
+law Monoid.identity for String ... ok (200 cases)
+law Monoid.associative for String ... ok (200 cases)
+5 passed, 0 failed, 0 skipped
