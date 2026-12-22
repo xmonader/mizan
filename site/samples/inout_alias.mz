@@ -1,0 +1,13 @@
+module main
+
+fn swap(inout a: Int, inout b: Int) {
+  let t = a
+  a = b
+  b = t
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  var x = 1
+  swap(inout x, b: inout x)
+  sys.out.print_line("${x}")
+}

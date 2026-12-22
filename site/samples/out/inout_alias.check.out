@@ -1,0 +1,6 @@
+error[M0208]: `x` is passed as `inout` more than once; inout arguments must not alias
+  --> inout_alias.mz:11:26
+   |
+11 |   swap(inout x, b: inout x)
+   |                          ^
+1 error(s)
