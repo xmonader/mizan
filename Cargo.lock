@@ -71,6 +71,10 @@ name = "mizan-syntax"
 version = "0.1.0"
 
 [[package]]
+name = "mizan-tls"
+version = "0.1.0"
+
+[[package]]
 name = "mizan-verify"
 version = "0.1.0"
 dependencies = [

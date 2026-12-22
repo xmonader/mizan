@@ -1,0 +1,6 @@
+//! TLS 1.3 for Mizan (docs/tls.md): a client and a server over any byte transport, X.509
+//! certificate verification against a set of trust anchors, and the cryptography they need.
+//!
+//! Everything is written for this crate with the standard library only. It is new code that has
+//! not been independently audited.
+pub mod crypto;
