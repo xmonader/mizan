@@ -35,7 +35,7 @@ impl<'a> Gen<'a> {
     }
 
     /// Box the value of `e` (its concrete type is in the checker's `dyn_coerce`) as `dyn Trait`.
-    pub(crate) fn to_dyn(&mut self, e: &Expr, v: CV, tr: &str, t: &Ty) -> CV {
+    pub(crate) fn box_dyn(&mut self, e: &Expr, v: CV, tr: &str, t: &Ty) -> CV {
         let t = self.ty_now(t);
         let vt = self.vtable(tr, &t, e.span);
         let tv = self.take(&v);

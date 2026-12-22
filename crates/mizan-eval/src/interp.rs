@@ -613,7 +613,7 @@ impl<'a> Interp<'a> {
                 let tyenv = self.generic_env(d, targs, None);
                 Ok(self.call_decl(d, tyenv, Vec::new(), vals, span)?.0)
             }
-            Func::Method { self_ty, trait_name, name, targs } if matches!(self_ty, Ty::Dyn(_)) => {
+            Func::Method { self_ty: Ty::Dyn(_), trait_name, name, targs } => {
                 let mut vals = vals;
                 let (st, inner) = self.undyn(vals.remove(0), span)?;
                 vals.insert(0, inner);

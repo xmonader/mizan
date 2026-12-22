@@ -1167,7 +1167,7 @@ impl<'a> Gen<'a> {
             self.emit(&format!("{{ V m; if (!{rf}({}, &m)) mz_panic_refine({site}, m); }}", v.c));
         }
         if let Some((tr, t)) = self.info.ann.dyn_coerce.get(&e.id) {
-            return self.to_dyn(e, v, tr, t);
+            return self.box_dyn(e, v, tr, t);
         }
         v
     }
