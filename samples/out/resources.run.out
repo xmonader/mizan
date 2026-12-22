@@ -1,0 +1,8 @@
+open db
+open cache
+ping cache
+close cache
+open log
+close log
+main ends
+close db

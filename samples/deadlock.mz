@@ -1,0 +1,11 @@
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[Int](capacity: 1)
+  let n = scope(deadline: 5.seconds) { s =>
+    let t = s.spawn(fn() => rx.recv())
+    t.join()
+  }
+  tx.send(1)
+  sys.out.print_line("${n}")
+}

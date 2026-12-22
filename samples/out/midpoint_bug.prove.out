@@ -1,0 +1,8 @@
+error[M0901]: `lo + hi` may overflow Int
+  --> midpoint_bug.mz:6:4
+  |
+6 | = (lo + hi) / 2
+  |    ^^^^^^^
+  = note: counterexample: lo = 1, hi = 9223372036854775807
+  = note: in `midpoint`
+midpoint_bug.mz: 4 obligations, 3 proved, 0 cached, 1 failed, 0 unknown (z3)

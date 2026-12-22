@@ -1,0 +1,71 @@
+# Every sample shown on the site, with the command that produces its output.
+#
+#   id  dir  exit  command...
+#
+# `id` names the expected output, out/<id>.out (stdout and stderr together).
+# `dir` is the working directory, relative to site/samples.
+# `exit` is the expected exit status.
+# `command` is the arguments to `mizan`, or one of:
+#   @native c|llvm|wasm FILE   build FILE with that backend, run it, compare with out/<id>.out
+#   @stdin FILE ARGS...        run `mizan ARGS...` with FILE on standard input
+#   @new NAME                  run `mizan new NAME` in a scratch directory and compare the
+#                              created project with the committed copy in site/samples/NAME
+# Lines that share an id must produce the same output; the first one is the command the
+# site shows above the output.
+
+hero.run              .       0  run hero.mz
+hero.run              .       0  @native c hero.mz
+hero.run              .       0  @native llvm hero.mz
+hero.run              .       0  @native wasm hero.mz
+
+values.run            .       0  run values.mz
+values.run            .       0  @native c values.mz
+records.run           .       1  run records.mz
+records.run           .       1  @native c records.mz
+shapes.run            .       0  run shapes.mz
+nonexhaustive.check   .       1  check nonexhaustive.mz
+refine.run            .       0  run refine.mz
+refine_errors.check   .       1  check refine_errors.mz
+named_args.check      .       1  check named_args.mz
+contracts.run         .       1  run contracts.mz
+contracts.run         .       1  @native c contracts.mz
+contracts.run         .       1  @native llvm contracts.mz
+overflow.run          .       1  run overflow.mz
+errors.run            .       0  run errors.mz
+traits.run            .       0  run traits.mz
+traits.run            .       0  @native c traits.mz
+traits.run            .       0  @native llvm traits.mz
+traits.run            .       0  @native wasm traits.mz
+laws.test             .       0  test laws.mz
+laws.run              .       0  run laws.mz
+law_fails.test        .       1  test law_fails.mz
+resources.run         .       0  run resources.mz
+resources.run         .       0  @native c resources.mz
+resources.run         .       0  @native wasm resources.mz
+use_after_move.check  .       1  check use_after_move.mz
+caps.run              .       0  run caps.mz
+concurrency.run       .       0  run concurrency.mz
+concurrency.run       .       0  @native c concurrency.mz
+concurrency.run       .       0  @native llvm concurrency.mz
+channels.run          .       0  run channels.mz
+channels.run          .       0  @native c channels.mz
+channels.run          .       0  @native llvm channels.mz
+deadlock.run          .       1  run deadlock.mz
+deadlock.run          .       1  @native c deadlock.mz
+par_map.run           .       0  run par_map.mz
+par_map.run           .       0  @native c par_map.mz
+par_map.run           .       0  @native llvm par_map.mz
+par_map_impure.check  .       1  check par_map_impure.mz
+macros.run            .       0  run macros.mz
+retry.expand          .       0  expand retry.mz
+retry.run             .       0  run retry.mz
+proved.prove          .       0  prove proved.mz --no-cache
+midpoint_bug.prove    .       1  prove midpoint_bug.mz --no-cache
+midpoint.prove        .       0  prove midpoint.mz --no-cache
+repl.session          .       0  @stdin repl_session.txt repl
+
+hello.new             .       0  @new hello
+hello.run             .       0  run hello
+pkg_app.run           pkg     0  run app
+pkg_strict.run        pkg     1  run strict
+pkg_app.tree          pkg     0  pkg tree app

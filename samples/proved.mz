@@ -1,0 +1,29 @@
+module stats @proved
+
+type Score = Int range 0..=100
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+  requires lo <= hi
+  ensures lo <= result and result <= hi
+{
+  if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+fn to_score(raw: Int) -> Score = clamp(raw, lo: 0, hi: 100)
+
+fn max_of(xs: List[Int]) -> Int
+  requires xs.len() > 0
+  ensures forall i in 0..<xs.len() { xs[i] <= result }
+{
+  var best = xs[0]
+  var i = 1
+  while i < xs.len()
+    invariant 1 <= i and i <= xs.len()
+    invariant forall j in 0..<i { xs[j] <= best }
+    decreases xs.len() - i
+  {
+    if xs[i] > best { best = xs[i] }
+    i += 1
+  }
+  best
+}

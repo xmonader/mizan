@@ -1,0 +1,21 @@
+error[M0301]: integer literal 120 is outside the range of `Percent` (0..=100)
+  --> refine_errors.mz:8:20
+  |
+8 |   let p: Percent = 120
+  |                    ^^^
+error[M0302]: cannot narrow `Int` to refinement type `Percent` implicitly; use `Percent.check(value)`, which returns a Result
+  --> refine_errors.mz:10:20
+   |
+10 |   let q: Percent = n
+   |                    ^
+error[M0303]: `Meters` and `Float64` do not mix in `+`: distinct types only combine with themselves
+  --> refine_errors.mz:12:15
+   |
+12 |   let total = m + 1.0
+   |               ^^^^^^^
+error[M0304]: no implicit conversion between `Int` and `Float64` in `+`; convert one side with `.to_float()` or `.to_int()`
+  --> refine_errors.mz:13:15
+   |
+13 |   let mixed = n + 2.5
+   |               ^^^^^^^
+4 error(s)

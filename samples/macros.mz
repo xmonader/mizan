@@ -1,0 +1,32 @@
+module main
+
+macro fn retry(times: Expr, body: Expr) -> Expr {
+  quote {
+    {
+      var attempt = 1
+      var result = $body
+      while result.is_err() and attempt < $times {
+        attempt += 1
+        result = $body
+      }
+      result
+    }
+  }
+}
+
+@derive(Eq, Ord, Json)
+record Version {
+  major: Int
+  minor: Int
+}
+
+fn parse_port(s: String) -> Result[Int, String] = Int.parse(s)
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let r = retry!(3, parse_port("80x"))
+  sys.out.print_line("${r}")?
+  let a = Version(major: 0, minor: 7)
+  let b = Version(major: 0, minor: 6)
+  sys.out.print_line("${a.compare(b)} ${a.eq(b)} ${a.to_json()}")?
+  sys.out.print_line("${Version.from_json("{\"major\": 1, \"minor\": 0}")}")
+}

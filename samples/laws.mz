@@ -1,0 +1,30 @@
+module main
+
+trait Monoid {
+  fn empty() -> Self
+  fn combine(self, other: Self) -> Self
+  law identity(a: Self) { Self.empty().combine(a) == a }
+  law associative(a: Self, b: Self, c: Self) { a.combine(b).combine(c) == a.combine(b.combine(c)) }
+}
+
+impl Monoid for Int {
+  fn empty() -> Int = 0
+  fn combine(self, other: Int) -> Int = self + other
+}
+
+impl Monoid for String {
+  fn empty() -> String = ""
+  fn combine(self, other: String) -> String = self + other
+}
+
+fn concat_all[T: Monoid](xs: List[T]) -> T = xs.fold(T.empty(), T.combine)
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${concat_all([1, 2, 3, 4])}")?
+  sys.out.print_line(concat_all(["mi", "z", "an"]))
+}
+
+test "concat_all of nothing is empty" {
+  assert concat_all([]) == 0
+  assert concat_all(["a"]) == "a"
+}

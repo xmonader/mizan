@@ -1,0 +1,16 @@
+module main
+
+enum Light {
+  Red
+  Amber
+  Green
+}
+
+fn next(l: Light) -> Light = match l {
+  Red => Green
+  Green => Amber
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${next(Red)}")
+}

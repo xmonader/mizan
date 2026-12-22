@@ -1,0 +1,24 @@
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[Int](capacity: 2)
+  let total = scope(deadline: 5.seconds) { s =>
+    let _ = s.spawn(fn() {
+      for i in 1..=5 {
+        tx.send(i)
+      }
+      tx.close()
+    })
+    var sum = 0
+    var open = true
+    while open {
+      select {
+        x from rx => { sum += x }
+        after 1.seconds => { open = false }
+        closed => { open = false }
+      }
+    }
+    sum
+  }
+  sys.out.print_line("total = ${total}")
+}

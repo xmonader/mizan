@@ -1,0 +1,6 @@
+error[M0401]: match is not exhaustive: missing `Amber`
+  --> nonexhaustive.mz:9:30
+  |
+9 | fn next(l: Light) -> Light = match l {
+  |                              ^^^^^^^^^
+1 error(s)

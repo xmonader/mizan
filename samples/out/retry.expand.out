@@ -1,0 +1,16 @@
+module main
+
+fn parse_port(s: String) -> Result[Int, String] = Int.parse(s)
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let r = {
+    var attempt__1 = 1
+    var result__1 = parse_port("80x")
+    while result__1.is_err() and attempt__1 < 3 {
+      attempt__1 += 1
+      result__1 = parse_port("80x")
+    }
+    result__1
+  }
+  sys.out.print_line("${r}")
+}

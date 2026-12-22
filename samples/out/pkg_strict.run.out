@@ -1,0 +1,7 @@
+error[M0122]: package `geo` uses the capability `Out`, which `strict` does not allow for it
+  --> strict/mizan.toml:7:1
+  |
+7 | geo = { path = "../geo" }
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^
+  = note: if `geo` should receive `Out`, approve it: `geo = { ..., allow = ["Out"] }`
+1 error(s)

@@ -1,0 +1,12 @@
+module shapes
+
+pub record Rect {
+  w: Int
+  h: Int
+}
+
+pub fn area(r: Rect) -> Int = r.w * r.h
+
+pub fn draw(out: Out, r: Rect) -> Result[Unit, IoError] {
+  out.print_line("[${r.w} x ${r.h}]")
+}

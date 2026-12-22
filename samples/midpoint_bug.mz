@@ -1,0 +1,6 @@
+module search @proved
+
+fn midpoint(lo: Int, hi: Int) -> Int
+  requires 0 <= lo and lo <= hi
+  ensures lo <= result and result <= hi
+= (lo + hi) / 2
