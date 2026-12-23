@@ -77,6 +77,30 @@ the README.
   obligation (and everything they rely on) is proved in the proof cache for exactly that source. Proof cache
   entries now also record the SHA-256 of their query, which this option requires. Benchmark:
   [bench/proved_checks.mz](bench/proved_checks.mz) ([docs/verify.md](docs/verify.md#running-proved-code-without-its-checks---elide-proved-checks)).
+- Parallel spawned tasks in native builds ([docs/parallel.md](docs/parallel.md)). Programs built with
+  `mizan build` (C and LLVM backends) run tasks and actor handlers on a pool of worker threads
+  (`MIZAN_THREADS`, else the available cores): an M:N scheduler with a shared queue for new tasks and
+  one queue per worker for tasks it started, which never move. Channels, `select` with timeouts,
+  deadlines, cancellation, actor mailboxes and `ask`, failure reporting and deadlock detection work as
+  before. Values that cross between tasks (spawned closures, sent values, actor messages and replies,
+  task results) are marked shared, which makes their reference counts atomic; other objects keep plain
+  counts. ThreadSanitizer reports no race (the runtime annotates its coroutine switches). On a 4-core
+  machine shared with other builds, `bench/tasks.mz` (16 CPU-bound tasks) ran 1.6x to 2.8x faster
+  with 4 threads than with 1.
+- The deterministic schedule is kept: `MIZAN_SCHEDULE=deterministic` at run time, or
+  `mizan build --schedule deterministic`, runs tasks in the interpreter's order. `mizan run` and
+  `mizan test` always use it, and the differential tests run native programs with it. In the parallel
+  schedule the results of `join`, `map` and `par_map` are the same; the order of output between tasks
+  is not. A spawn no longer runs the new task first, a failed task cancels its siblings at once
+  (tasks not yet started do not run), and a scope whose body failed only because of that reports the
+  task's panic. `--lib` builds and wasm stay single-threaded.
+- `print_line` output of one task is never split by another's.
+- The interpreter runs `s.par_map` on OS threads again (2.2x on `bench/par_map.mz` with 4 threads).
+  The race that made it sequential was on the scope value held by the closure's environment; copies
+  for workers now leave out scopes, tasks, channel ends, actors and sockets.
+- Conformance programs 260-269 (parallel schedule), `bench/tasks.mz`, and tests in
+  `crates/mizan-cli/tests/parallel.rs` that run them on 1 to 16 threads in both backends, a stress
+  program, and ThreadSanitizer builds.
 
 ## v0.7
 

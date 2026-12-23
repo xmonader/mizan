@@ -29,10 +29,12 @@ const USAGE: &str = "usage:
   mizan new <name>                        create a project: <name>/mizan.toml and <name>/src/main.mz
   mizan build <file.mz|project> [-o out] [--release] [--trust-proofs] [--elide-proved-checks]
               [--backend c|llvm] [--target native|wasm32-wasi] [-O0|-O1|-O2|-O3]
-              [--emit-c] [--emit-llvm] [--lib] [--cc compiler]
+              [--emit-c] [--emit-llvm] [--lib] [--cc compiler] [--schedule parallel|deterministic]
                                           compile to an executable (C backend by default, docs/native.md;
                                           LLVM, docs/llvm.md) or a wasm module (docs/wasm.md);
-                                          --lib builds a C library (docs/ffi.md)
+                                          --lib builds a C library (docs/ffi.md); tasks run in parallel
+                                          unless --schedule deterministic or MIZAN_SCHEDULE says otherwise
+                                          (docs/parallel.md)
   mizan pkg lock [dir] [--accept-new-key] resolve dependencies and write mizan.lock (keeps locked versions)
   mizan pkg update [dir] [--accept-new-key]
                                           re-resolve registry dependencies to the newest versions that fit

@@ -1,0 +1,42 @@
+// Spawned tasks may run on several threads at once; what `join` returns does not depend on the
+// schedule, so the output is the same on every run and every thread count.
+// expect-output: 0 1260451
+// expect-output: 1 1229506
+// expect-output: 2 1249390
+// expect-output: 3 1249687
+// expect-output: 4 1211834
+// expect-output: 5 1250602
+// expect-output: 6 1228943
+// expect-output: 7 1250502
+// expect-output: total 9930915
+module main
+
+fn work(seed: Int) -> Int {
+  var h = seed
+  var acc = 0
+  for i in 0..<2000 {
+    h = (h * 31 + 7) % 1000003
+    acc += h % 1241
+  }
+  acc
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let totals = scope(deadline: 30.seconds) { s =>
+    var ts = []
+    for k in 0..<8 {
+      ts.push(s.spawn(fn() => work(k * 1000 + 1)))
+    }
+    var out = []
+    for t in ts {
+      out.push(t.join())
+    }
+    out
+  }
+  var sum = 0
+  for (k, v) in totals.enumerate() {
+    sys.out.print_line("${k} ${v}")?
+    sum += v
+  }
+  sys.out.print_line("total ${sum}")
+}

@@ -1,0 +1,43 @@
+// Eight tasks send to one actor at the same time. Its handlers still run one message at a time,
+// so no increment is lost; `ask` after every task has finished sees all of them.
+// expect-output: 40400 8
+module main
+
+actor Counter {
+  var n: Int = 0
+  var hits: Map[Int, Int] = Map.empty()
+
+  on add(who: Int, k: Int) {
+    n += k
+    hits[who] = hits.get(who).or(0) + 1
+  }
+  on total() -> Int {
+    n
+  }
+  on who_count() -> Int {
+    hits.len()
+  }
+}
+
+fn main(sys: System) -> Result[Unit, AskError] {
+  scope(deadline: 30.seconds) { s =>
+    let c = s.start(Counter())
+    var ts = []
+    for w in 0..<8 {
+      ts.push(
+        s.spawn(fn() {
+          for i in 1..=100 {
+            c.send(add(who: w, k: i))
+          }
+        }),
+      )
+    }
+    for t in ts {
+      t.join()
+    }
+    let n = c.ask(total())?
+    let w = c.ask(who_count())?
+    sys.out.print_line("${n} ${w}")
+    Ok(())
+  }
+}

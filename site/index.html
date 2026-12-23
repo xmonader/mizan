@@ -327,8 +327,8 @@ total = 15</code></pre><!-- /out -->
         <li>A scope must state its <code>deadline</code>, and waits for all its tasks. A failing task cancels its siblings, and the first error is reported, not lost.</li>
         <li>Channels are bounded; there is no unbounded variant. A <code>select</code> must have an <code>after</code> or a <code>closed</code> arm, so it cannot wait forever.</li>
         <li>Actor handlers run to completion and cannot <code>ask</code> another actor. The actor's <code>invariant</code> is checked after every handler.</li>
-        <li>Tasks switch only at blocking points, in a fixed order, so a program prints the same thing on every run. When every task is blocked, the runtime reports who waits on what.</li>
-        <li>Real parallelism comes from <code>s.par_map</code>, which the checker accepts only for pure functions over plain data. Native builds run it on OS threads.</li>
+        <li>Native builds run tasks and actors on every core; <code>join</code> and <code>map</code> give the same results as in <code>mizan run</code>, where tasks switch only at blocking points in a fixed order and a program prints the same thing on every run. When every task is blocked, the runtime reports who waits on what.</li>
+        <li><code>s.par_map</code> runs a function over a list on several threads, in the interpreter too; the checker accepts it only for pure functions over plain data.</li>
       </ul>
       <figure class="sample">
         <figcaption class="bar">deadlock.mz</figcaption>
@@ -440,7 +440,7 @@ total = 15</code></pre><!-- /out -->
           </tr>
           <tr>
             <th scope="row">Concurrency</th>
-            <td class="mz">Scopes with deadlines, actors, bounded channels, deterministic schedule</td>
+            <td class="mz">Scopes with deadlines, actors, bounded channels, parallel or deterministic schedule</td>
             <td>Threads, <code>asyncio</code></td>
             <td>Threads, <code>async</code>; <code>Send</code> and <code>Sync</code></td>
             <td>OCaml domains; Haskell green threads and STM</td>
@@ -543,7 +543,7 @@ total = 15</code></pre><!-- /out -->
           <li>A Lean 4 type-safety proof of the core calculus, with no <code>sorry</code> and no custom axioms</li>
           <li>A proved Lean reference checker and evaluator for the core, with the Rust checker and interpreter differentially tested against it</li>
           <li>C, LLVM and wasm32-wasi backends, differentially tested against the interpreter</li>
-          <li>Scopes, actors, bounded channels, <code>select</code>; <code>par_map</code> on threads in native builds</li>
+          <li>Scopes, actors, bounded channels, <code>select</code>; tasks and actors on worker threads in native builds, with a deterministic schedule on request; <code>par_map</code> on threads</li>
           <li>Traits with laws and default methods, associated types, generic impls, <code>dyn Trait</code>, <code>From</code> in <code>?</code></li>
           <li>Machine integers <code>Int8</code> to <code>UInt64</code> at their own width in every backend, with checked, saturating (<code>+|</code>) and wrapping (<code>+%</code>) arithmetic and explicit conversions</li>
           <li>Affine resource types with deterministic drop</li>
@@ -558,7 +558,7 @@ total = 15</code></pre><!-- /out -->
           <li>Networking and FFI in the LLVM and wasm backends</li>
           <li>Resource types in the LLVM backend; resources in fields and generic functions; drops on panic and cancellation</li>
           <li>Tasks, channels and files in wasm (no unwinding or threads there yet)</li>
-          <li>Parallel <code>spawn</code>ed tasks: only <code>par_map</code> runs in parallel; the interpreter runs it sequentially</li>
+          <li>Parallel <code>spawn</code>ed tasks in the interpreter; moving tasks between worker threads, and preemption</li>
           <li>Removing division and built-in checks from proved code; trait method contracts checked at run time</li>
           <li>A proof (not only tests) that the Rust checker and interpreter implement the core; a core subset beyond integers, ranges, records and enums</li>
           <li>Testing on platforms other than x86-64 Linux</li>

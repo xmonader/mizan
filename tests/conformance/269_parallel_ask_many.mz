@@ -1,0 +1,31 @@
+// Many tasks `ask` one actor at the same time; each gets its own reply. The replies are the
+// numbers 1 to 40 in some order, so their sum and maximum do not depend on the schedule.
+// expect-output: 820 40
+module main
+
+actor Ticket {
+  var next: Int = 0
+  on take() -> Int {
+    next += 1
+    next
+  }
+}
+
+fn main(sys: System) -> Result[Unit, AskError] {
+  scope(deadline: 30.seconds) { s =>
+    let t = s.start(Ticket())
+    var ts = []
+    for k in 0..<40 {
+      ts.push(s.spawn(fn() => t.ask(take())))
+    }
+    var sum = 0
+    var most = 0
+    for task in ts {
+      let n = task.join()?
+      sum += n
+      if n > most { most = n }
+    }
+    sys.out.print_line("${sum} ${most}")
+    Ok(())
+  }
+}

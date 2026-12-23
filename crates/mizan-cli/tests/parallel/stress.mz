@@ -1,0 +1,108 @@
+// Stress program for the parallel schedule (crates/mizan-cli/tests/parallel.rs): in each round
+// 16 producers and 4 workers share bounded channels, the workers `select` with `closed` and
+// `after` arms and report to an actor, and main checks the actor's total against its own; then
+// 20 tasks blocked on a channel are cancelled by a sibling's panic. Run many times on several
+// thread counts, and under ThreadSanitizer.
+module main
+
+actor Tally {
+  var n: Int = 0
+  var names: List[String] = []
+  on add(k: Int, who: String) {
+    n += k
+    if names.len() < 3 { names.push(who) }
+  }
+  on get() -> Int {
+    n
+  }
+}
+
+fn churn(seed: Int) -> Int {
+  var h = seed
+  for i in 0..<300 {
+    h = (h * 31 + 7) % 1000003
+  }
+  h
+}
+
+// many tasks, a pipeline of bounded channels, select with timeouts, an actor, cancellation
+fn round(r: Int) -> Int {
+  let total = scope(deadline: 60.seconds) { s =>
+    let (tx, rx) = channel[(Int, String)](capacity: 3)
+    let (out_tx, out_rx) = channel[Int](capacity: 2)
+    let tally = s.start(Tally())
+    for p in 0..<16 {
+      let _ = s.spawn(fn() {
+        for i in 0..<20 {
+          tx.send((p * 100 + i, "p${p}-${i}"))
+        }
+        tx.send((-1, "end"))
+      })
+    }
+    for w in 0..<4 {
+      let _ = s.spawn(fn() {
+        var mine = 0
+        var going = true
+        while going {
+          select {
+            item from rx => {
+              let (v, name) = item
+              if v < 0 {
+                out_tx.send(-1)
+              } else {
+                let c = churn(v + r)
+                tally.send(add(k: c % 10, who: name))
+                mine += c % 10
+                out_tx.send(c % 10)
+              }
+            }
+            closed => { going = false }
+            after 5.seconds => { going = false }
+          }
+        }
+        mine
+      })
+    }
+    var sum = 0
+    var seen = 0
+    while seen < 336 {
+      match out_rx.recv() {
+        Some(v) => {
+          seen += 1
+          if v >= 0 { sum += v }
+        }
+        None => { seen = 336 }
+      }
+    }
+    tx.close()
+    let t = tally.ask(get()).or(-1)
+    if t != sum { -1 } else { sum }
+  }
+  total
+}
+
+fn cancel_round() -> String {
+  let (never_tx, never_rx) = channel[Int](capacity: 1)
+  let r = scope(deadline: 60.seconds) { s =>
+    var ws = []
+    for i in 0..<20 {
+      ws.push(s.spawn(fn() => never_rx.recv()))
+    }
+    let bad = s.spawn(fn() {
+      let xs = [1, 2, 3]
+      xs[5]
+    })
+    0
+  }
+  never_tx.close()
+  "${r}"
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  var all = []
+  for r in 0..<3 {
+    all.push(round(r))
+  }
+  sys.out.print_line("${all}")?
+  sys.out.print_line(cancel_round())
+}

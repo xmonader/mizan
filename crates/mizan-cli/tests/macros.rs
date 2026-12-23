@@ -163,7 +163,7 @@ fn shared_macros_project() {
         args.extend(flags.iter());
         let (code, _, err) = mizan(&args, &root());
         assert_eq!(code, 0, "{name} build failed:\n{err}");
-        let o = if *name == "wasm" { Command::new("wasmtime").arg(exe).output() } else { Command::new(exe).output() }.unwrap();
+        let o = if *name == "wasm" { Command::new("wasmtime").arg(exe).output() } else { Command::new(exe).env("MIZAN_SCHEDULE", "deterministic").output() }.unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), want, "{name} differs from the interpreter");
     }
     let _ = std::fs::remove_dir_all(&tmp);

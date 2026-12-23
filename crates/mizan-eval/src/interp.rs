@@ -216,7 +216,9 @@ fn par_threads() -> usize {
 }
 
 /// A copy of `v` that shares no `Rc` with anything else (for `par_map` workers). The checker
-/// keeps scopes, tasks, channel ends and actors out of `par_map`, so they never reach here.
+/// keeps scopes, tasks, channel ends, actors and sockets out of what a `par_map` function uses
+/// (M0470), but a closure's environment also holds the names it does not use, such as the
+/// scope `s` itself: those become `Unit` in the copy, so no worker can touch their `Rc`.
 fn deep<'a>(v: &Value<'a>) -> Value<'a> {
     fn fields<'a>(fs: &[(Rc<str>, Value<'a>)]) -> Vec<(Rc<str>, Value<'a>)> {
         fs.iter().map(|(n, x)| (Rc::from(&**n), deep(x))).collect()
@@ -239,6 +241,7 @@ fn deep<'a>(v: &Value<'a>) -> Value<'a> {
             Func::Closure { params, body, env, tyenv } => Func::Closure { params, body, env: fields(env), tyenv: tyenv.clone() },
             Func::Static(r) => Func::Static(r.clone()),
         })),
+        Value::Scope(_) | Value::Task(_) | Value::Sender(_) | Value::Receiver(_) | Value::Actor(_) | Value::Net(_) => Value::Unit,
         other => other.clone(),
     }
 }
@@ -1995,32 +1998,46 @@ impl<'a> Interp<'a> {
         }
         let threads = par_threads().min(items.len());
         let chunk = items.len().div_ceil(threads);
-        // The interpreter runs the chunks one after another on this thread. Its values and its
-        // view of the checked program share `Rc`s, so running them on OS threads would race on
-        // reference counts. Results and the reported panic are the same as a parallel run; real
-        // parallelism is in native builds (docs/parallel.md).
+        // Everything a worker can reach is its own: a fresh interpreter, a deep copy of `f` and
+        // of its chunk, all made here before the threads start. Results move back after `join`.
+        let jobs: Vec<_> = items.chunks(chunk).map(|c| AssertSend((self.worker(), deep(&f), c.iter().map(deep).collect::<Vec<_>>()))).collect();
         let _ = threads;
-        let mut outs: Vec<Result<Vec<Value<'a>>, Panic>> = Vec::new();
-        for c in items.chunks(chunk) {
-            let mut w = self.worker();
-            let f = deep(&f);
-            let mut out = Vec::with_capacity(c.len());
-            let mut failed = None;
-            for x in c.iter().map(deep) {
-                match w.call_value(&f, vec![x], span) {
-                    Ok(v) | Err(Ctrl::Return(v)) => out.push(v),
-                    Err(Ctrl::Panic(p)) => {
-                        failed = Some(*p);
-                        break;
-                    }
-                    Err(_) => out.push(Value::Unit),
-                }
-            }
-            outs.push(match failed {
-                Some(p) => Err(p),
-                None => Ok(out),
-            });
-        }
+        let outs: Vec<Result<Vec<Value<'a>>, Panic>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = jobs
+                .into_iter()
+                .map(|job| {
+                    std::thread::Builder::new().stack_size(TASK_STACK).spawn_scoped(sc, move || {
+                        let (mut w, f, xs) = job.into_inner();
+                        let mut out = Vec::with_capacity(xs.len());
+                        let mut failed = None;
+                        for x in xs {
+                            match w.call_value(&f, vec![x], span) {
+                                Ok(v) | Err(Ctrl::Return(v)) => out.push(v),
+                                Err(Ctrl::Panic(p)) => {
+                                    failed = Some(*p);
+                                    break;
+                                }
+                                Err(_) => out.push(Value::Unit),
+                            }
+                        }
+                        drop(f);
+                        drop(w);
+                        AssertSend(match failed {
+                            Some(p) => Err(p),
+                            None => Ok(out),
+                        })
+                    })
+                })
+                .collect();
+            hs.into_iter()
+                .map(|h| match h {
+                    Ok(h) => h.join().map(AssertSend::into_inner).unwrap_or_else(|_| {
+                        Err(Panic { message: "internal error: the interpreter failed inside a worker".into(), span, notes: Vec::new() })
+                    }),
+                    Err(e) => Err(Panic { message: format!("cannot start a worker thread: {e}"), span, notes: Vec::new() }),
+                })
+                .collect()
+        });
         let mut all = Vec::with_capacity(items.len());
         for o in outs {
             match o {
