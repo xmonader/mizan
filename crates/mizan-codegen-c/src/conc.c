@@ -414,8 +414,9 @@ static void mz_par_init(void) {
 }
 #endif
 
+static int mz_sched_ready;
 static void mz_sched_init(void) {
-    if (mz_ntk) return;
+    if (__atomic_load_n(&mz_sched_ready, __ATOMIC_ACQUIRE)) return;
 #if defined(MZ_THREADS) && !defined(MZ_LIB)
     mz_par = MZ_SCHED_DEFAULT;
     const char *e = getenv("MIZAN_SCHEDULE");
@@ -431,6 +432,7 @@ static void mz_sched_init(void) {
 #ifdef MZ_THREADS
     if (mz_par > 0) mz_par_init();
 #endif
+    __atomic_store_n(&mz_sched_ready, 1, __ATOMIC_RELEASE);
 }
 
 /* Hand the baton to the next runnable task; the caller is blocked or finished. */

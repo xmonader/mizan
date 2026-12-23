@@ -1,0 +1,20 @@
+// A task that panics cancels its siblings at once in the parallel schedule: the sibling blocked on
+// a channel that will never get a value is cancelled, and the scope reports the first panic.
+// expect-panic: division by zero
+// expect-stderr: 264_parallel_cancel_on_panic.mz:14:
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[Int](capacity: 1)
+  (scope(deadline: 30.seconds) { s =>
+    let waiter = s.spawn(fn() => rx.recv())
+    let bad = s.spawn(fn() {
+      var d = 3
+      while d > 0 { d -= 1 }
+      100 / d
+    })
+    sys.out.print_line("${waiter.join()} ${bad.join()}")
+  })?
+  tx.close()
+  Ok(())
+}

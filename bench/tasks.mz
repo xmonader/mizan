@@ -1,0 +1,41 @@
+// Benchmark for parallel spawned tasks (docs/parallel.md): 16 tasks share one 1 000 000-element
+// list and each runs a CPU-bound loop over its sixteenth of it; `main` joins them in order.
+// Compare `MIZAN_THREADS=1` with the default (one worker per core), and with
+// `MIZAN_SCHEDULE=deterministic` (one thread).
+fn mix(x: Int) -> Int {
+  var h = x
+  var i = 0
+  while i < 200 {
+    h = (h * 31 + 7) % 1000003
+    i += 1
+  }
+  h
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let xs = (0..=999999).to_list()
+  let parts = 16
+  let each = xs.len() / parts
+  let sums = scope(deadline: none) { s =>
+    var ts = []
+    for k in 0..<parts {
+      ts.push(s.spawn(fn() {
+        var t = 0
+        for i in k * each..<(k + 1) * each {
+          t += mix(xs[i])
+        }
+        t
+      }))
+    }
+    var out = []
+    for t in ts {
+      out.push(t.join())
+    }
+    out
+  }
+  var sum = 0
+  for v in sums {
+    sum += v
+  }
+  sys.out.print_line("${sums.len()} ${sum}")
+}

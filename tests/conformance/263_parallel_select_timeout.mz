@@ -1,0 +1,27 @@
+// `select ... after` under the parallel schedule: a task that waits with a timeout is woken by
+// whichever comes first, a value or the deadline; here the value comes only after the timeout.
+// expect-output: timed out, got 42
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[Int](capacity: 1)
+  let (go, wait) = channel[Int](capacity: 1)
+  let r = scope(deadline: 30.seconds) { s =>
+    let t = s.spawn(fn() {
+      let first = select {
+        x from rx => "early ${x}"
+        after 30.millis => "timed out"
+      }
+      go.send(1)
+      let second = select {
+        x from rx => "got ${x}"
+        after 10.seconds => "late"
+      }
+      "${first}, ${second}"
+    })
+    let _ = wait.recv()
+    tx.send(42)
+    t.join()
+  }
+  sys.out.print_line(r)
+}

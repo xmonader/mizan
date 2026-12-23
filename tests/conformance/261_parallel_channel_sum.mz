@@ -1,0 +1,30 @@
+// Four producers send into one bounded channel, possibly from different threads at once; the
+// consumer's total does not depend on how their sends interleave. Each producer ends with a -1.
+// expect-output: 1625500
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let total = scope(deadline: 30.seconds) { s =>
+    let (tx, rx) = channel[Int](capacity: 4)
+    for p in 0..<4 {
+      let _ = s.spawn(fn() {
+        for i in 1..=250 {
+          tx.send(p * 1000 + i)
+        }
+        tx.send(-1)
+      })
+    }
+    var sum = 0
+    var done = 0
+    while done < 4 {
+      match rx.recv() {
+        Some(v) => {
+          if v < 0 { done += 1 } else { sum += v }
+        }
+        None => { done = 4 }
+      }
+    }
+    sum
+  }
+  sys.out.print_line("${total}")
+}

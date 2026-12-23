@@ -1,0 +1,26 @@
+// Value semantics across threads: every task reads the same large list without copying it, and
+// a copy that main changes after spawning them is main's own; the tasks still see the original.
+// expect-output: [12502500, 37502500, 62502500, 87502500] 1000000 20001 1
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let xs = (1..=20000).to_list()
+  let sums = scope(deadline: 30.seconds) { s =>
+    var ts = []
+    for k in 0..<4 {
+      ts.push(s.spawn(fn() {
+        var t = 0
+        for i in 0..<5000 { t += xs[k * 5000 + i] }
+        t
+      }))
+    }
+    var mine = xs
+    mine[0] = 1000000
+    mine.push(7)
+    var out = []
+    for t in ts { out.push(t.join()) }
+    (out, mine[0], mine.len())
+  }
+  let (out, first, n) = sums
+  sys.out.print_line("${out} ${first} ${n} ${xs[0]}")
+}

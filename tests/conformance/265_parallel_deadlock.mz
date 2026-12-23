@@ -1,0 +1,20 @@
+// When no task can run and none waits for a timeout, the parallel schedule reports the same
+// deadlock as the deterministic one, with one note per blocked task.
+// expect-panic: deadlock: every task is blocked
+// expect-stderr: main waits to join task #1
+// expect-stderr: task #1 (spawned at 265_parallel_deadlock.mz:13:13) waits to receive from channel #1
+// expect-stderr: task #2 (spawned at 265_parallel_deadlock.mz:14:13) waits to receive from channel #2
+module main
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx1, rx1) = channel[Int](capacity: 1)
+  let (tx2, rx2) = channel[Int](capacity: 1)
+  let n = scope(deadline: 30.seconds) { s =>
+    let a = s.spawn(fn() => rx1.recv())
+    let b = s.spawn(fn() => rx2.recv())
+    a.join()
+  }
+  tx1.close()
+  tx2.close()
+  sys.out.print_line("${n}")
+}

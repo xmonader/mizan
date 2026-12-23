@@ -3,7 +3,10 @@ use mizan_syntax::ast::{ItemKind, Module};
 use mizan_syntax::SourceMap;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler] [--backend c|llvm] [-O0|-O1|-O2|-O3] [--emit-llvm] [--target native|wasm32-wasi] [--trust-proofs] [--elide-proved-checks]";
+pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler] [--backend c|llvm] [-O0|-O1|-O2|-O3] [--emit-llvm] [--target native|wasm32-wasi] [--trust-proofs] [--elide-proved-checks] [--schedule parallel|deterministic]";
+
+/// Prepended to the C runtime by `--schedule deterministic` (see `MZ_SCHED_DEFAULT` in conc.c).
+const DETERMINISTIC: &str = "#define MZ_SCHED_DEFAULT 0\n";
 
 pub fn build(args: &[String]) -> u8 {
     let trust = args.iter().any(|a| a == "--trust-proofs");
@@ -14,10 +17,13 @@ pub fn build(args: &[String]) -> u8 {
     let env_cc = std::env::var("CC").ok().filter(|s| !s.is_empty());
     let mut cc: Option<String> = None;
     let (mut backend, mut opt, mut emit_llvm) = ("c".to_string(), None::<u8>, false);
+    // `--schedule deterministic` makes the deterministic schedule the default of the program
+    // (docs/parallel.md); `MIZAN_SCHEDULE` still overrides it when the program runs.
+    let mut deterministic = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "-o" | "--cc" | "--backend" | "--target" if i + 1 >= args.len() => {
+            "-o" | "--cc" | "--backend" | "--target" | "--schedule" if i + 1 >= args.len() => {
                 eprintln!("error: `{}` needs a value\n{USAGE}", args[i]);
                 return 1;
             }
@@ -35,6 +41,17 @@ pub fn build(args: &[String]) -> u8 {
                     eprintln!("error: unknown backend `{backend}` (expected `c` or `llvm`)\n{USAGE}");
                     return 1;
                 }
+                i += 1;
+            }
+            "--schedule" => {
+                deterministic = match args[i + 1].as_str() {
+                    "deterministic" => true,
+                    "parallel" => false,
+                    s => {
+                        eprintln!("error: unknown schedule `{s}` (expected `parallel` or `deterministic`)\n{USAGE}");
+                        return 1;
+                    }
+                };
                 i += 1;
             }
             "-O0" | "-O1" | "-O2" | "-O3" => opt = args[i][2..].parse().ok(),
@@ -125,10 +142,11 @@ pub fn build(args: &[String]) -> u8 {
     }
     let mods = erased;
     if backend == "llvm" {
-        return build_llvm(&mods, &info, &sm, path, is_project, out, opt.unwrap_or(if release { 2 } else { 1 }), emit_llvm);
+        return build_llvm(&mods, &info, &sm, path, is_project, out, opt.unwrap_or(if release { 2 } else { 1 }), emit_llvm, deterministic);
     }
     let compiled = if wasm { mizan_codegen_c::compile_wasm(&mods, &info, &sm) } else { mizan_codegen_c::compile(&mods, &info, &sm) };
     let c = match compiled {
+        Ok(c) if deterministic => format!("{DETERMINISTIC}{c}"),
         Ok(c) => c,
         Err(d) => {
             report(&d, &sm);
@@ -171,14 +189,17 @@ pub fn build(args: &[String]) -> u8 {
 
 /// `mizan build --backend llvm`: LLVM IR from `mizan-codegen-llvm`, linked with the C runtime.
 #[allow(clippy::too_many_arguments)]
-fn build_llvm(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, path: &Path, is_project: bool, out: Option<PathBuf>, opt: u8, emit_llvm: bool) -> u8 {
-    let p = match mizan_codegen_llvm::compile(mods, info, sm) {
+fn build_llvm(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, path: &Path, is_project: bool, out: Option<PathBuf>, opt: u8, emit_llvm: bool, deterministic: bool) -> u8 {
+    let mut p = match mizan_codegen_llvm::compile(mods, info, sm) {
         Ok(p) => p,
         Err(d) => {
             report(&d, sm);
             return 1;
         }
     };
+    if deterministic {
+        p.c = format!("{DETERMINISTIC}{}", p.c);
+    }
     let stem = if is_project { path.canonicalize().ok().and_then(|p| p.file_name().map(|s| s.to_owned())) } else { path.file_stem().map(|s| s.to_owned()) };
     let out = out.unwrap_or_else(|| PathBuf::from(stem.unwrap_or_else(|| "a.out".into())));
     if emit_llvm {
