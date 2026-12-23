@@ -5,7 +5,9 @@ module main
 
 fn leaf(k: Int) -> Int {
   var h = k
-  for i in 0..<500 { h = (h * 17 + 3) % 65521 }
+  for i in 0..<500 {
+    h = (h * 17 + 3) % 65521
+  }
   h
 }
 
@@ -13,18 +15,26 @@ fn main(sys: System) -> Result[Unit, IoError] {
   let r = scope(deadline: 30.seconds) { s =>
     var mids = []
     for m in 0..<4 {
-      mids.push(s.spawn(fn() {
-        scope(deadline: 30.seconds) { inner =>
-          var ls = []
-          for l in 0..<4 { ls.push(inner.spawn(fn() => leaf(m * 4 + l))) }
-          var sum = 0
-          for t in ls { sum += t.join() }
-          sum
-        }
-      }))
+      mids.push(
+        s.spawn(fn() {
+          scope(deadline: 30.seconds) { inner =>
+            var ls = []
+            for l in 0..<4 {
+              ls.push(inner.spawn(fn() => leaf(m * 4 + l)))
+            }
+            var sum = 0
+            for t in ls {
+              sum += t.join()
+            }
+            sum
+          }
+        }),
+      )
     }
     var all = []
-    for t in mids { all.push(t.join()) }
+    for t in mids {
+      all.push(t.join())
+    }
     all
   }
   sys.out.print_line("${r}")

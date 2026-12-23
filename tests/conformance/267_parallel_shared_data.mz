@@ -8,17 +8,23 @@ fn main(sys: System) -> Result[Unit, IoError] {
   let sums = scope(deadline: 30.seconds) { s =>
     var ts = []
     for k in 0..<4 {
-      ts.push(s.spawn(fn() {
-        var t = 0
-        for i in 0..<5000 { t += xs[k * 5000 + i] }
-        t
-      }))
+      ts.push(
+        s.spawn(fn() {
+          var t = 0
+          for i in 0..<5000 {
+            t += xs[k * 5000 + i]
+          }
+          t
+        }),
+      )
     }
     var mine = xs
     mine[0] = 1000000
     mine.push(7)
     var out = []
-    for t in ts { out.push(t.join()) }
+    for t in ts {
+      out.push(t.join())
+    }
     (out, mine[0], mine.len())
   }
   let (out, first, n) = sums

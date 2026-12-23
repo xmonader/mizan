@@ -19,13 +19,15 @@ fn main(sys: System) -> Result[Unit, IoError] {
   let sums = scope(deadline: none) { s =>
     var ts = []
     for k in 0..<parts {
-      ts.push(s.spawn(fn() {
-        var t = 0
-        for i in k * each..<(k + 1) * each {
-          t += mix(xs[i])
-        }
-        t
-      }))
+      ts.push(
+        s.spawn(fn() {
+          var t = 0
+          for i in k * each..<(k + 1) * each {
+            t += mix(xs[i])
+          }
+          t
+        }),
+      )
     }
     var out = []
     for t in ts {

@@ -18,9 +18,7 @@ fn main(sys: System) -> Result[Unit, IoError] {
     var done = 0
     while done < 4 {
       match rx.recv() {
-        Some(v) => {
-          if v < 0 { done += 1 } else { sum += v }
-        }
+        Some(v) => { if v < 0 { done += 1 } else { sum += v } }
         None => { done = 4 }
       }
     }

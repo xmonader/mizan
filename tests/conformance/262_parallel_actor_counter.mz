@@ -11,8 +11,12 @@ actor Counter {
     n += k
     hits[who] = hits.get(who).or(0) + 1
   }
-  on total() -> Int { n }
-  on who_count() -> Int { hits.len() }
+  on total() -> Int {
+    n
+  }
+  on who_count() -> Int {
+    hits.len()
+  }
 }
 
 fn main(sys: System) -> Result[Unit, AskError] {
@@ -20,11 +24,13 @@ fn main(sys: System) -> Result[Unit, AskError] {
     let c = s.start(Counter())
     var ts = []
     for w in 0..<8 {
-      ts.push(s.spawn(fn() {
-        for i in 1..=100 {
-          c.send(add(who: w, k: i))
-        }
-      }))
+      ts.push(
+        s.spawn(fn() {
+          for i in 1..=100 {
+            c.send(add(who: w, k: i))
+          }
+        }),
+      )
     }
     for t in ts {
       t.join()

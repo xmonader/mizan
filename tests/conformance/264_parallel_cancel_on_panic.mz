@@ -1,7 +1,7 @@
 // A task that panics cancels its siblings at once in the parallel schedule: the sibling blocked on
 // a channel that will never get a value is cancelled, and the scope reports the first panic.
 // expect-panic: division by zero
-// expect-stderr: 264_parallel_cancel_on_panic.mz:14:
+// expect-stderr: 264_parallel_cancel_on_panic.mz:16:
 module main
 
 fn main(sys: System) -> Result[Unit, IoError] {
@@ -10,7 +10,9 @@ fn main(sys: System) -> Result[Unit, IoError] {
     let waiter = s.spawn(fn() => rx.recv())
     let bad = s.spawn(fn() {
       var d = 3
-      while d > 0 { d -= 1 }
+      while d > 0 {
+        d -= 1
+      }
       100 / d
     })
     sys.out.print_line("${waiter.join()} ${bad.join()}")
