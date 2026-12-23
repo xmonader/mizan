@@ -498,6 +498,10 @@ struct Fx {
 }
 
 struct Gen<'a> {
+    /// Inline-cache slots handed out by `ic`.
+    n_ic: usize,
+    /// The immortal object of each field-less variant (by descriptor), see `nullary`.
+    nullaries: HashMap<String, usize>,
     info: &'a CheckOutput,
     sm: &'a SourceMap,
     fns: HashMap<&'a str, &'a FnDecl>,
@@ -680,6 +684,8 @@ fn free_idents(e: &Expr, out: &mut Vec<String>) {
 impl<'a> Gen<'a> {
     fn new(mods: &'a [Module], info: &'a CheckOutput, sm: &'a SourceMap) -> Self {
         let mut g = Gen {
+            n_ic: 0,
+            nullaries: HashMap::new(),
             info,
             sm,
             fns: HashMap::new(),
@@ -926,6 +932,16 @@ impl<'a> Gen<'a> {
         t.subst(&self.fx.tyenv)
     }
 
+    /// `'i'` for an expression of type `Int`, `'f'` for `Float64`, else `' '`.
+    fn num_kind(&self, e: &Expr) -> char {
+        match self.info.ann.types.get(&e.id).map(|t| self.ty_now(t)) {
+            Some(Ty::Int) => 'i',
+            Some(Ty::Float) => 'f',
+            None if matches!(e.kind, ExprKind::Int(_)) => 'i',
+            _ => ' ',
+        }
+    }
+
     fn scalar(&self, e: &Expr) -> bool {
         self.info.ann.types.get(&e.id).map(|t| is_scalar(&self.ty_now(t))).unwrap_or(false)
     }
@@ -1152,9 +1168,16 @@ impl<'a> Gen<'a> {
         o.push_str(&self.descs_c);
         o.push_str(&self.sites_c);
         let _ = writeln!(o, "static V mz_k[{}];", self.kstrs_v.len().max(1));
+        let _ = writeln!(o, "static uint64_t mz_ic[{}];", self.n_ic.max(1));
         o.push_str(&self.globals);
         o.push_str(&self.bodies);
         o
+    }
+
+    /// A new inline-cache slot for a field lookup (`mz_fidx_ic` in the runtime).
+    fn ic(&mut self) -> String {
+        self.n_ic += 1;
+        format!("&mz_ic[{}]", self.n_ic - 1)
     }
 
     fn sig(d: &FnDecl, c: &str) -> String {
@@ -1487,9 +1510,13 @@ impl<'a> Gen<'a> {
 
     fn nullary(&mut self, enum_name: &str, variant: &str, span: Span) -> CV {
         let Some(d) = self.desc(enum_name, variant, span) else { return imm("MZ_UNIT") };
-        let t = self.tmp();
-        self.emit(&format!("{t} = mz_agg(T_VAR, {d}, NULL);"));
-        CV { c: t, k: K::Own }
+        // A variant without fields is one immortal object per program (count -1).
+        let n = self.nullaries.len();
+        let k = *self.nullaries.entry(d.clone()).or_insert(n);
+        if k == n {
+            let _ = writeln!(self.globals, "static MzAgg mz_nv{k} = {{{{-1}}, {d}}};");
+        }
+        imm(format!("mz_obj(T_VAR, &mz_nv{k})"))
     }
 
     // ===== expressions =====
@@ -1587,7 +1614,27 @@ impl<'a> Gen<'a> {
                 let (a, b) = (&vals[0].c, &vals[1].c);
                 let t = self.tmp();
                 let site = self.site(e.span);
-                let (code, cmp) = match op {
+                // Operands the checker typed as plain `Int` or `Float64` skip the generic dispatch.
+                let kinds = (self.num_kind(l), self.num_kind(r));
+                let typed = match (kinds, op) {
+                    (('i', 'i'), BinOp::Add) => Some((format!("mz_iadd({a}, {b}, {site})"), false)),
+                    (('i', 'i'), BinOp::Sub) => Some((format!("mz_isub({a}, {b}, {site})"), false)),
+                    (('i', 'i'), BinOp::Mul) => Some((format!("mz_imul({a}, {b}, {site})"), false)),
+                    (('i', 'i'), BinOp::Eq) => Some((format!("mz_bool({a}.u.i == {b}.u.i)"), true)),
+                    (('i', 'i'), BinOp::Ne) => Some((format!("mz_bool({a}.u.i != {b}.u.i)"), true)),
+                    (('i', 'i'), BinOp::Lt) => Some((format!("mz_bool({a}.u.i < {b}.u.i)"), true)),
+                    (('i', 'i'), BinOp::Le) => Some((format!("mz_bool({a}.u.i <= {b}.u.i)"), true)),
+                    (('i', 'i'), BinOp::Gt) => Some((format!("mz_bool({a}.u.i > {b}.u.i)"), true)),
+                    (('i', 'i'), BinOp::Ge) => Some((format!("mz_bool({a}.u.i >= {b}.u.i)"), true)),
+                    (('f', 'f'), BinOp::Add) => Some((format!("mz_float({a}.u.f + {b}.u.f)"), false)),
+                    (('f', 'f'), BinOp::Sub) => Some((format!("mz_float({a}.u.f - {b}.u.f)"), false)),
+                    (('f', 'f'), BinOp::Mul) => Some((format!("mz_float({a}.u.f * {b}.u.f)"), false)),
+                    (('f', 'f'), BinOp::Div) => Some((format!("mz_float({a}.u.f / {b}.u.f)"), false)),
+                    (('f', 'f'), BinOp::Eq) => Some((format!("mz_bool({a}.u.f == {b}.u.f)"), true)),
+                    (('f', 'f'), BinOp::Ne) => Some((format!("mz_bool({a}.u.f != {b}.u.f)"), true)),
+                    _ => None,
+                };
+                let (code, cmp) = if let Some(x) = typed { x } else { match op {
                     BinOp::Eq => (format!("mz_bool(mz_eq({a}, {b}))"), true),
                     BinOp::Ne => (format!("mz_bool(!mz_eq({a}, {b}))"), true),
                     BinOp::Lt => (format!("mz_bool(mz_cmpop(0, {a}, {b}))"), true),
@@ -1595,7 +1642,7 @@ impl<'a> Gen<'a> {
                     BinOp::Gt => (format!("mz_bool(mz_cmpop(2, {a}, {b}))"), true),
                     BinOp::Ge => (format!("mz_bool(mz_cmpop(3, {a}, {b}))"), true),
                     _ => (format!("mz_arith({}, {a}, {b}, {site})", Self::opcode(*op)), false),
-                };
+                } };
                 self.emit(&format!("{t} = {code};"));
                 self.rel(&vals[0]);
                 self.rel(&vals[1]);
@@ -2276,7 +2323,8 @@ impl<'a> Gen<'a> {
                 }
                 for pf in fields {
                     let fid = self.fid(&pf.name);
-                    self.bind_pat(&pf.pat, &format!("mz_var_fld({src}, {fid})"));
+                    let ic = self.ic();
+                    self.bind_pat(&pf.pat, &format!("mz_var_fld_ic({src}, {fid}, {ic})"));
                 }
             }
             _ => {}
@@ -2308,8 +2356,9 @@ impl<'a> Gen<'a> {
                 }
                 for pf in fields {
                     let fid = self.fid(&pf.name);
-                    c.push(format!("mz_var_has({src}, {fid})"));
-                    c.push(self.pat_cond(&pf.pat, &format!("mz_var_fld({src}, {fid})")));
+                    let ic = self.ic();
+                    c.push(format!("mz_var_has_ic({src}, {fid}, {ic})"));
+                    c.push(self.pat_cond(&pf.pat, &format!("mz_var_fld_ic({src}, {fid}, {ic})")));
                 }
                 format!("({})", c.join(" && "))
             }
@@ -2400,7 +2449,7 @@ impl<'a> Gen<'a> {
             let prev = ps.last().unwrap().clone();
             let p = self.ptmp();
             let code = match seg {
-                PSeg::Field(fid) => format!("{p} = mz_mut_field({prev}, {fid}, {site});"),
+                PSeg::Field(fid) => format!("{p} = mz_mut_field_ic({prev}, {fid}, {}, {site});", self.ic()),
                 PSeg::Tup(i) => format!("{p} = mz_mut_tup({prev}, {i}, {site});"),
                 PSeg::Key(k) => format!("{p} = mz_mut_index({prev}, {}, {site});", k.c),
             };
@@ -2421,6 +2470,28 @@ impl<'a> Gen<'a> {
     fn assign(&mut self, span: Span, target: &'a Expr, op: Option<BinOp>, value: &'a Expr) {
         let Some(pl) = self.place(target, self.has_mut(value)) else { return };
         let tsite = self.site(target.span);
+        // `x += e` on a plain local: the variable's old value moves into `mz_add_into`, which
+        // appends to a string it alone holds in place (amortized linear string building).
+        if let (Some(op), true) = (op, pl.segs.is_empty()) {
+            if !self.own_res().drop_old.contains(&target.id) {
+                let rv = self.expr(value);
+                let ssite = self.site(span);
+                let r = &pl.root;
+                let code = match ((self.num_kind(target), self.num_kind(value)), op) {
+                    (('i', 'i'), BinOp::Add) => format!("{r} = mz_iadd({r}, {}, {ssite});", rv.c),
+                    (('i', 'i'), BinOp::Sub) => format!("{r} = mz_isub({r}, {}, {ssite});", rv.c),
+                    (('i', 'i'), BinOp::Mul) => format!("{r} = mz_imul({r}, {}, {ssite});", rv.c),
+                    (('f', 'f'), BinOp::Add) => format!("{r} = mz_float({r}.u.f + {}.u.f);", rv.c),
+                    (('f', 'f'), BinOp::Sub) => format!("{r} = mz_float({r}.u.f - {}.u.f);", rv.c),
+                    (('f', 'f'), BinOp::Mul) => format!("{r} = mz_float({r}.u.f * {}.u.f);", rv.c),
+                    (('f', 'f'), BinOp::Div) => format!("{r} = mz_float({r}.u.f / {}.u.f);", rv.c),
+                    _ => format!("{r} = mz_add_into({}, {r}, {}, {ssite});", Self::opcode(op), rv.c),
+                };
+                self.emit(&code);
+                self.rel(&rv);
+                return;
+            }
+        }
         let nv = match op {
             None => {
                 let v = self.expr(value);
@@ -2434,7 +2505,7 @@ impl<'a> Gen<'a> {
                 for seg in &pl.segs {
                     let t = self.tmp();
                     let code = match seg {
-                        PSeg::Field(fid) => format!("{t} = mz_field({cur}, {fid}, {tsite});"),
+                        PSeg::Field(fid) => format!("{t} = mz_field_ic({cur}, {fid}, {}, {tsite});", self.ic()),
                         PSeg::Tup(i) => format!("{t} = mz_tup({cur}, {i}, {tsite});"),
                         PSeg::Key(k) => format!("{t} = mz_index({cur}, {}, {tsite});", k.c),
                     };
@@ -2466,7 +2537,7 @@ impl<'a> Gen<'a> {
             PSeg::Field(fid) if drop_old => format!("{{ V *s = mz_mut_field({last}, {fid}, {tsite}); mz_rdrop(*s, site); mz_drop(*s); *s = {nv}; }}"),
             PSeg::Tup(i) if drop_old => format!("{{ V *s = mz_mut_tup({last}, {i}, {tsite}); mz_rdrop(*s, site); mz_drop(*s); *s = {nv}; }}"),
             PSeg::Key(k) => format!("mz_set_index({last}, {}, {nv}, {tsite});", k.c),
-            PSeg::Field(fid) => format!("{{ V *s = mz_mut_field({last}, {fid}, {tsite}); mz_drop(*s); *s = {nv}; }}"),
+            PSeg::Field(fid) => format!("{{ V *s = mz_mut_field_ic({last}, {fid}, {}, {tsite}); mz_drop(*s); *s = {nv}; }}", self.ic()),
             PSeg::Tup(i) => format!("{{ V *s = mz_mut_tup({last}, {i}, {tsite}); mz_drop(*s); *s = {nv}; }}"),
         };
         self.emit(&code);
@@ -2860,7 +2931,10 @@ impl<'a> Gen<'a> {
         let site = self.site(e.span);
         let access = match name.parse::<usize>() {
             Ok(i) => format!("mz_tup({}, {i}, {site})", v.c),
-            Err(_) => format!("mz_field({}, {}, {site})", v.c, self.fid(name)),
+            Err(_) => {
+                let fid = self.fid(name);
+                format!("mz_field_ic({}, {fid}, {}, {site})", v.c, self.ic())
+            }
         };
         self.borrow_from(e, v, access)
     }

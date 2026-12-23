@@ -37,9 +37,19 @@ enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW, OP_ADD
 
 typedef struct MzObj { int64_t rc; } MzObj;
 typedef struct V { int32_t t; union { int64_t i; double f; MzObj *o; } u; } V;
-typedef struct { MzObj h; int64_t len; char s[]; } MzStr;
+/* `cap`: bytes allocated for the text (without its NUL), at least `len`; `x += y` on a unique string
+   appends in place and doubles it (mz_add_into). `nch`: the number of characters once counted,
+   else -1 (mz_str_chars); `nch == len` means the text is ASCII, so character indexes are byte
+   offsets. Strings never change after they are built, except by that append, which keeps both. */
+typedef struct { MzObj h; int64_t len, cap, nch; char s[]; } MzStr;
 typedef struct { MzObj h; int64_t len, cap; V *a; } MzVec;
-typedef struct { MzObj h; int64_t len, cap; V *k, *v; } MzMap;
+/* A map keeps its entries in `k`/`v`. `sorted`: they are in key order (mz_cmp), which every
+   ordered use (iteration, display, comparison) needs and gets through mz_map_sort. From
+   MZ_MAP_IX entries on, lookups go through `ix`, an open-addressing hash table of entry
+   positions plus one (0 = empty slot) with `ixn` slots, so inserting a new key appends in O(1)
+   and the order is restored, once, when it is next needed. A map that may cross to another
+   thread is sorted and indexed first (mz_map_prepare), so shared maps are never changed. */
+typedef struct { MzObj h; int64_t len, cap; V *k, *v; int64_t *ix; int64_t ixn; int sorted; } MzMap;
 typedef struct MzDesc {
     const char *name;  /* record or variant name */
     const char *ename; /* enum name, NULL for records */
@@ -110,6 +120,7 @@ static void mz_program(void);
 #define STR(v) ((MzStr *)(v).u.o)
 #define VEC(v) ((MzVec *)(v).u.o)
 #define MAP(v) ((MzMap *)(v).u.o)
+static MzMap *mz_map_sort(MzMap *m);
 #define AGG(v) ((MzAgg *)(v).u.o)
 #define RNG(v) ((MzRange *)(v).u.o)
 
@@ -198,8 +209,25 @@ static char *sb_cstr(MzSB *b) { sb_ch(b, 0); b->n--; return b->p; }
 
 static MzStr *mz_str_alloc(int64_t n) {
     MzStr *s = mz_alloc(sizeof(MzStr) + (size_t)n + 1);
-    s->h.rc = 1; s->len = n; s->s[n] = 0;
+    s->h.rc = 1; s->len = n; s->cap = n; s->nch = -1; s->s[n] = 0;
     return s;
+}
+/* The number of characters (code points) of `s`, counted once. */
+static int64_t mz_str_chars(MzStr *s) {
+#if defined(__GNUC__) || defined(__clang__)
+    int64_t c = __atomic_load_n(&s->nch, __ATOMIC_RELAXED);
+#else
+    int64_t c = s->nch;
+#endif
+    if (c >= 0) return c;
+    c = 0;
+    for (int64_t i = 0; i < s->len; i++) if (((unsigned char)s->s[i] & 0xC0) != 0x80) c++;
+#if defined(__GNUC__) || defined(__clang__)
+    __atomic_store_n(&s->nch, c, __ATOMIC_RELAXED);
+#else
+    s->nch = c;
+#endif
+    return c;
 }
 static V mz_str(const char *p, int64_t n) { MzStr *s = mz_str_alloc(n); if (n) memcpy(s->s, p, (size_t)n); return mz_obj(T_STR, s); }
 static V mz_cstr(const char *p) { return mz_str(p, (int64_t)strlen(p)); }
@@ -240,6 +268,7 @@ static MzMap *mz_map_new(int64_t cap) {
     m->h.rc = 1; m->len = 0; m->cap = cap > 0 ? cap : 0;
     m->k = m->cap ? mz_alloc((size_t)m->cap * sizeof(V)) : NULL;
     m->v = m->cap ? mz_alloc((size_t)m->cap * sizeof(V)) : NULL;
+    m->ix = NULL; m->ixn = 0; m->sorted = 1;
     return m;
 }
 static V mz_map_empty(void) { return mz_obj(T_MAP, mz_map_new(0)); }
@@ -248,7 +277,7 @@ static MzMap *mz_map_uniq(V *p) {
     if (mz_uniq(&o->h)) return o;
     MzMap *c = mz_map_new(o->len);
     for (int64_t i = 0; i < o->len; i++) { c->k[i] = mz_dup(o->k[i]); c->v[i] = mz_dup(o->v[i]); }
-    c->len = o->len;
+    c->len = o->len; c->sorted = o->sorted;
     mz_drop(*p);
     p->u.o = &c->h;
     return c;
@@ -311,7 +340,7 @@ static void mz_free(V v) {
     case T_MAP: {
         MzMap *m = MAP(v);
         for (int64_t i = 0; i < m->len; i++) { mz_drop(m->k[i]); mz_drop(m->v[i]); }
-        free(m->k); free(m->v); free(m); break;
+        free(m->k); free(m->v); free(m->ix); free(m); break;
     }
     case T_REC: case T_VAR: {
         MzAgg *a = AGG(v);
@@ -339,7 +368,9 @@ static const MzDesc MZ_D_NONE = {"None", "Option", VID_NONE, 0, NULL, NULL, NULL
 static const MzDesc MZ_D_OK = {"Ok", "Result", VID_OK, 1, mz_fid_value, mz_fn_value, NULL};
 static const MzDesc MZ_D_ERR = {"Err", "Result", VID_ERR, 1, mz_fid_error, mz_fn_error, NULL};
 static V mz_some(V x) { return mz_agg(T_VAR, &MZ_D_SOME, &x); }
-static V mz_none(void) { return mz_agg(T_VAR, &MZ_D_NONE, NULL); }
+/* `None` is one immortal object (a count of -1 is never changed or freed). */
+static MzAgg mz_none_obj = {{-1}, &MZ_D_NONE};
+static V mz_none(void) { return mz_obj(T_VAR, &mz_none_obj); }
 static V mz_ok(V x) { return mz_agg(T_VAR, &MZ_D_OK, &x); }
 static V mz_err(V x) { return mz_agg(T_VAR, &MZ_D_ERR, &x); }
 /* Run the `drop` blocks of the resources inside `v` (docs/resources.md): a record's own block,
@@ -433,7 +464,7 @@ static void sb_show(MzSB *b, V v, int top) {
         break;
     }
     case T_MAP: {
-        MzMap *m = MAP(v);
+        MzMap *m = mz_map_sort(MAP(v));
         sb_ch(b, '{');
         for (int64_t i = 0; i < m->len; i++) { if (i) sb_puts(b, ", "); sb_show(b, m->k[i], 0); sb_puts(b, ": "); sb_show(b, m->v[i], 0); }
         sb_ch(b, '}');
@@ -648,7 +679,7 @@ static int mz_cmp(V a, V b) {
         case T_RANGE: { int c = mz_c3(RNG(a)->lo, RNG(b)->lo); return c ? c : mz_c3(RNG(a)->hi, RNG(b)->hi); }
         case T_TUPLE: case T_LIST: return mz_cmp_seq(VEC(a)->a, VEC(a)->len, VEC(b)->a, VEC(b)->len);
         case T_MAP: {
-            MzMap *x = MAP(a), *y = MAP(b);
+            MzMap *x = mz_map_sort(MAP(a)), *y = mz_map_sort(MAP(b));
             int64_t n = x->len < y->len ? x->len : y->len;
             for (int64_t i = 0; i < n; i++) {
                 int c = mz_cmp(x->k[i], y->k[i]); if (c) return c;
@@ -687,7 +718,7 @@ static int mz_eq(V a, V b) {
             return 1;
         }
         case T_MAP: {
-            MzMap *x = MAP(a), *y = MAP(b);
+            MzMap *x = mz_map_sort(MAP(a)), *y = mz_map_sort(MAP(b));
             if (x->len != y->len) return 0;
             for (int64_t i = 0; i < x->len; i++) if (mz_cmp(x->k[i], y->k[i]) || !mz_eq(x->v[i], y->v[i])) return 0;
             return 1;
@@ -716,7 +747,110 @@ static int mz_cmpop(int op, V a, V b) {
 }
 
 /* ---------- maps ---------- */
+#define MZ_MAP_IX 16
+static uint64_t mz_hmix(uint64_t h, uint64_t x) { h ^= x + 0x9E3779B97F4A7C15ULL + (h << 6) + (h >> 2); return h; }
+static uint64_t mz_hbytes(const char *p, int64_t n) {
+    uint64_t h = 0xCBF29CE484222325ULL ^ (uint64_t)n;
+    int64_t i = 0;
+    for (; i + 8 <= n; i += 8) { uint64_t w; memcpy(&w, p + i, 8); h = (h ^ w) * 0x100000001B3ULL; h ^= h >> 29; }
+    for (; i < n; i++) h = (h ^ (unsigned char)p[i]) * 0x100000001B3ULL;
+    return h;
+}
+/* A hash that agrees with mz_cmp: keys that compare equal hash equal (keys of one map share a
+   tag, which mz_map_index checks). */
+static uint64_t mz_hash(V v) {
+    switch (v.t) {
+    case T_BOOL: case T_INT: case T_DUR: case T_I8: case T_I16: case T_I32: case T_I64: case T_U8: case T_U16: case T_U32: case T_U64:
+        return mz_hmix(0x51, (uint64_t)v.u.i);
+    case T_FLOAT: { uint64_t x; memcpy(&x, &v.u.f, 8); return mz_hmix(0x52, x); }
+    case T_STR: return mz_hbytes(STR(v)->s, STR(v)->len);
+    case T_RANGE: return mz_hmix(mz_hmix(0x53, (uint64_t)RNG(v)->lo), (uint64_t)RNG(v)->hi);
+    case T_TUPLE: case T_LIST: {
+        uint64_t h = 0x54 + (uint64_t)VEC(v)->len;
+        for (int64_t i = 0; i < VEC(v)->len; i++) h = mz_hmix(h, mz_hash(VEC(v)->a[i]));
+        return h;
+    }
+    case T_REC: case T_VAR: {
+        const MzDesc *d = AGG(v)->d;
+        uint64_t h = mz_hbytes(d->name, (int64_t)strlen(d->name));
+        for (int i = 0; i < d->n; i++) h = mz_hmix(h, mz_hash(AGG(v)->f[i]));
+        return h;
+    }
+    case T_MAP: return mz_hmix(0x55, (uint64_t)MAP(v)->len);
+    case T_DYN: return mz_hmix(mz_hbytes(DYN(v)->vt->tname, (int64_t)strlen(DYN(v)->vt->tname)), mz_hash(DYN(v)->v));
+    default: return mz_hmix(0x56, (uint64_t)mz_rank(v));
+    }
+}
+static inline int mz_key_eq(V a, V b) {
+    if (a.t == T_STR && b.t == T_STR) return STR(a)->len == STR(b)->len && !memcmp(STR(a)->s, STR(b)->s, (size_t)STR(a)->len);
+    if (a.t == T_INT && b.t == T_INT) return a.u.i == b.u.i;
+    return mz_cmp(a, b) == 0;
+}
+static void mz_ix_add(MzMap *m, int64_t i) {
+    uint64_t mask = (uint64_t)m->ixn - 1, h = mz_hash(m->k[i]) & mask;
+    while (m->ix[h]) h = (h + 1) & mask;
+    m->ix[h] = i + 1;
+}
+/* Build the hash index (when every key has the same tag); 0 when the map cannot have one. */
+static int mz_map_index(MzMap *m) {
+    for (int64_t i = 1; i < m->len; i++) if (m->k[i].t != m->k[0].t) return 0;
+    free(m->ix);
+    int64_t n = 32;
+    while (n < 2 * m->len + 2) n *= 2;
+    m->ix = calloc((size_t)n, sizeof(int64_t));
+    if (!m->ix) { fflush(stdout); fputs("panic: out of memory\n", stderr); exit(1); }
+    m->ixn = n;
+    for (int64_t i = 0; i < m->len; i++) mz_ix_add(m, i);
+    return 1;
+}
+static void mz_map_unindex(MzMap *m) { free(m->ix); m->ix = NULL; m->ixn = 0; }
+/* Merge sort of entry positions by key. */
+static void mz_map_msort(MzMap *m, int64_t *a, int64_t *t, int64_t n) {
+    if (n < 2) return;
+    int64_t h = n / 2;
+    mz_map_msort(m, a, t, h); mz_map_msort(m, a + h, t, n - h);
+    int64_t i = 0, j = h, k = 0;
+    while (i < h && j < n) t[k++] = mz_cmp(m->k[a[j]], m->k[a[i]]) < 0 ? a[j++] : a[i++];
+    while (i < h) t[k++] = a[i++];
+    while (j < n) t[k++] = a[j++];
+    memcpy(a, t, (size_t)n * sizeof(int64_t));
+}
+/* Put the entries in key order (for iteration, display and comparison). */
+static MzMap *mz_map_sort(MzMap *m) {
+    if (m->sorted) return m;
+    int64_t n = m->len;
+    int64_t *a = mz_alloc((size_t)n * 2 * sizeof(int64_t));
+    for (int64_t i = 0; i < n; i++) a[i] = i;
+    mz_map_msort(m, a, a + n, n);
+    V *k = mz_alloc((size_t)(m->cap ? m->cap : 1) * sizeof(V)), *v = mz_alloc((size_t)(m->cap ? m->cap : 1) * sizeof(V));
+    for (int64_t i = 0; i < n; i++) { k[i] = m->k[a[i]]; v[i] = m->v[a[i]]; }
+    free(a); free(m->k); free(m->v);
+    m->k = k; m->v = v; m->sorted = 1;
+    if (m->ix) mz_map_index(m);
+    return m;
+}
+/* Before a map can be reached from another thread: afterwards lookups and ordered uses
+   change nothing in it. */
+static void mz_map_prepare(MzMap *m) {
+    mz_map_sort(m);
+    if (!m->ix && m->len >= MZ_MAP_IX) mz_map_index(m);
+}
+/* The position of key `k`, or -1. */
 static int64_t mz_map_find(MzMap *m, V k) {
+    if (!m->ix && m->len >= MZ_MAP_IX && !mz_map_index(m)) mz_map_sort(m);
+    if (m->ix) {
+        uint64_t mask = (uint64_t)m->ixn - 1, h = mz_hash(k) & mask;
+        for (;;) {
+            int64_t e = m->ix[h];
+            if (!e) return -1;
+            if (mz_key_eq(m->k[e - 1], k)) return e - 1;
+            h = (h + 1) & mask;
+        }
+    }
+    if (!m->sorted) {
+        for (int64_t i = 0; i < m->len; i++) if (mz_key_eq(m->k[i], k)) return i;
+        return -1;
+    }
     int64_t lo = 0, hi = m->len;
     while (lo < hi) {
         int64_t mid = lo + (hi - lo) / 2;
@@ -724,21 +858,35 @@ static int64_t mz_map_find(MzMap *m, V k) {
         if (c == 0) return mid;
         if (c < 0) lo = mid + 1; else hi = mid;
     }
-    return -lo - 1;
+    return -1;
 }
 /* m unique; k and v owned */
 static void mz_map_put(MzMap *m, V k, V v) {
     int64_t i = mz_map_find(m, k);
     if (i >= 0) { mz_drop(k); mz_drop(m->v[i]); m->v[i] = v; return; }
-    i = -i - 1;
     if (m->len == m->cap) {
         m->cap = m->cap ? m->cap * 2 : 4;
         m->k = mz_realloc(m->k, (size_t)m->cap * sizeof(V));
         m->v = mz_realloc(m->v, (size_t)m->cap * sizeof(V));
     }
-    memmove(m->k + i + 1, m->k + i, (size_t)(m->len - i) * sizeof(V));
-    memmove(m->v + i + 1, m->v + i, (size_t)(m->len - i) * sizeof(V));
-    m->k[i] = k; m->v[i] = v; m->len++;
+    if (m->sorted && m->len && mz_cmp(k, m->k[m->len - 1]) < 0) {
+        if (m->len < MZ_MAP_IX) {
+            /* a small sorted map stays sorted: insert in place */
+            int64_t lo = 0, hi = m->len;
+            while (lo < hi) { int64_t mid = lo + (hi - lo) / 2; if (mz_cmp(m->k[mid], k) < 0) lo = mid + 1; else hi = mid; }
+            memmove(m->k + lo + 1, m->k + lo, (size_t)(m->len - lo) * sizeof(V));
+            memmove(m->v + lo + 1, m->v + lo, (size_t)(m->len - lo) * sizeof(V));
+            m->k[lo] = k; m->v[lo] = v; m->len++;
+            if (m->ix) mz_map_index(m);
+            return;
+        }
+        m->sorted = 0;
+    }
+    m->k[m->len] = k; m->v[m->len] = v; m->len++;
+    if (m->ix) {
+        if (2 * m->len + 2 > m->ixn || k.t != m->k[0].t) { if (!mz_map_index(m)) mz_map_unindex(m); }
+        else mz_ix_add(m, m->len - 1);
+    }
 }
 
 /* ---------- arithmetic ---------- */
@@ -748,6 +896,40 @@ static V mz_concat(V a, V b) {
     MzStr *s = mz_str_alloc(x->len + y->len);
     memcpy(s->s, x->s, (size_t)x->len); memcpy(s->s + x->len, y->s, (size_t)y->len);
     return mz_obj(T_STR, s);
+}
+/* Checked `Int` arithmetic on operands the checker typed as `Int` (same panics as mz_arith). */
+#if defined(__GNUC__) || defined(__clang__)
+static MZ_NORET void mz_iovf(int op, int64_t x, int64_t y, const char *site) { mz_panicf(site, "integer overflow: %lld %s %lld", (long long)x, mz_opsym[op], (long long)y); }
+static inline V mz_iadd(V a, V b, const char *site) { int64_t r; if (__builtin_add_overflow(a.u.i, b.u.i, &r)) mz_iovf(OP_ADD, a.u.i, b.u.i, site); return mz_int(r); }
+static inline V mz_isub(V a, V b, const char *site) { int64_t r; if (__builtin_sub_overflow(a.u.i, b.u.i, &r)) mz_iovf(OP_SUB, a.u.i, b.u.i, site); return mz_int(r); }
+static inline V mz_imul(V a, V b, const char *site) { int64_t r; if (__builtin_mul_overflow(a.u.i, b.u.i, &r)) mz_iovf(OP_MUL, a.u.i, b.u.i, site); return mz_int(r); }
+#else
+#define mz_iadd(a, b, s) mz_arith(OP_ADD, a, b, s)
+#define mz_isub(a, b, s) mz_arith(OP_SUB, a, b, s)
+#define mz_imul(a, b, s) mz_arith(OP_MUL, a, b, s)
+#endif
+/* `a op= b` on a local: takes `a` (the old value of the variable), borrows `b`, returns the new
+   value. A string that only this variable holds grows in place with doubling capacity, so a loop
+   of appends is linear; everything else is `mz_arith`. */
+static V mz_arith(int op, V a, V b, const char *site);
+static V mz_add_into(int op, V a, V b, const char *site) {
+    if (op == OP_ADD && a.t == T_STR && b.t == T_STR && mz_uniq(a.u.o) && a.u.o != b.u.o) {
+        MzStr *x = STR(a), *y = STR(b);
+        int64_t need = x->len + y->len;
+        if (need > x->cap) {
+            int64_t cap = x->cap * 2 > need ? x->cap * 2 : need;
+            if (cap < 32) cap = 32;
+            x = mz_realloc(x, sizeof(MzStr) + (size_t)cap + 1);
+            x->cap = cap;
+        }
+        memcpy(x->s + x->len, y->s, (size_t)y->len);
+        x->nch = x->nch >= 0 && y->nch >= 0 ? x->nch + y->nch : -1;
+        x->len = need; x->s[need] = 0;
+        return mz_obj(T_STR, x);
+    }
+    V r = mz_arith(op, a, b, site);
+    mz_drop(a);
+    return r;
 }
 /* ---------- sized integers (docs/integers.md) ----------
    Arithmetic runs on the C fixed-width type of the operands' tag, with the compiler's overflow
@@ -943,6 +1125,34 @@ static V mz_field(V r, int fid, const char *site) {
     }
     mz_panicf(site, "internal error: no field `%s`", mz_fnames[fid]);
 }
+/* Field lookup with a per-site inline cache (`mz_ic[k]` in the generated code): the
+   descriptor's address shifted left 16 bits, or'ed with the field's index. A descriptor whose
+   address needs more than 48 bits never matches, which only costs the lookup. */
+static inline int mz_fidx_ic(const MzDesc *d, int fid, uint64_t *ic) {
+#if defined(__GNUC__) || defined(__clang__)
+    uint64_t c = __atomic_load_n(ic, __ATOMIC_RELAXED);
+#else
+    uint64_t c = *ic;
+#endif
+    if ((c >> 16) == (uint64_t)(uintptr_t)d) return (int)(c & 0xFFFF);
+    int i = mz_fidx(d, fid);
+    if (i >= 0 && i < 0xFFFF) {
+        c = ((uint64_t)(uintptr_t)d << 16) | (uint64_t)i;
+#if defined(__GNUC__) || defined(__clang__)
+        __atomic_store_n(ic, c, __ATOMIC_RELAXED);
+#else
+        *ic = c;
+#endif
+    }
+    return i;
+}
+static inline V mz_field_ic(V r, int fid, uint64_t *ic, const char *site) {
+    if (r.t == T_REC) {
+        int i = mz_fidx_ic(AGG(r)->d, fid, ic);
+        if (i >= 0) return AGG(r)->f[i];
+    }
+    return mz_field(r, fid, site);
+}
 static V mz_tup(V r, int64_t i, const char *site) {
     if (r.t == T_TUPLE && i < VEC(r)->len) return VEC(r)->a[i];
     mz_panicf(site, "internal error: no tuple field `%lld`", (long long)i);
@@ -970,6 +1180,13 @@ static V *mz_mut_field(V *p, int fid, const char *site) {
         mz_panicf(site, "no field `%s`", mz_fnames[fid]);
     }
     mz_panic(site, "invalid place");
+}
+static inline V *mz_mut_field_ic(V *p, int fid, uint64_t *ic, const char *site) {
+    if (p->t == T_REC) {
+        int i = mz_fidx_ic(AGG(*p)->d, fid, ic);
+        if (i >= 0) { MzAgg *a = AGG(*p); return mz_uniq(&a->h) ? &a->f[i] : &mz_agg_uniq(p)->f[i]; }
+    }
+    return mz_mut_field(p, fid, site);
 }
 static V *mz_mut_tup(V *p, int64_t i, const char *site) {
     if (p->t == T_TUPLE && i < VEC(*p)->len) return &mz_vec_uniq(p)->a[i];
@@ -1018,6 +1235,8 @@ static int mz_try_good(V v, const char *site) {
 static int mz_var_has_at(V v, int i) { return v.t == T_VAR && i < AGG(v)->d->n; }
 static int mz_var_has(V v, int fid) { return v.t == T_VAR && mz_fidx(AGG(v)->d, fid) >= 0; }
 static V mz_var_fld(V v, int fid) { return AGG(v)->f[mz_fidx(AGG(v)->d, fid)]; }
+static inline int mz_var_has_ic(V v, int fid, uint64_t *ic) { return v.t == T_VAR && mz_fidx_ic(AGG(v)->d, fid, ic) >= 0; }
+static inline V mz_var_fld_ic(V v, int fid, uint64_t *ic) { return AGG(v)->f[mz_fidx_ic(AGG(v)->d, fid, ic)]; }
 static int mz_streq(V a, V b) { return a.t == T_STR && STR(a)->len == STR(b)->len && !memcmp(STR(a)->s, STR(b)->s, (size_t)STR(a)->len); }
 /* `with`: an owned unique copy of a record or map */
 static V mz_with_copy(V v, const char *site) {
@@ -1046,7 +1265,7 @@ static V mz_iter_list(V v, const char *site) {
         return mz_obj(T_LIST, o);
     }
     if (v.t == T_MAP) {
-        MzMap *m = MAP(v);
+        MzMap *m = mz_map_sort(MAP(v));
         MzVec *o = mz_vec_new(m->len);
         for (int64_t i = 0; i < m->len; i++) mz_vec_push(o, mz_tuple2(mz_dup(m->k[i]), mz_dup(m->v[i])));
         return mz_obj(T_LIST, o);
@@ -1154,7 +1373,7 @@ static V mz_strs_push(MzVec *o, const char *p, int64_t n) { mz_vec_push(o, mz_st
 BI(len) {
     UNUSED;
     switch (r.t) {
-    case T_STR: { int64_t c = 0; for (int64_t i = 0; i < STR(r)->len; i++) if (((unsigned char)STR(r)->s[i] & 0xC0) != 0x80) c++; return mz_int(c); }
+    case T_STR: return mz_int(mz_str_chars(STR(r)));
     case T_LIST: case T_ARGS: return mz_int(VEC(r)->len);
     case T_MAP: return mz_int(MAP(r)->len);
     case T_RANGE: return mz_int(RNG(r)->hi - RNG(r)->lo);
@@ -1315,6 +1534,7 @@ BI(entries) { UNUSED; if (r.t == T_MAP) return mz_iter_list(r, site); mz_nometho
 BI(keys) {
     UNUSED;
     if (r.t != T_MAP) mz_nomethod("keys", r, site);
+    mz_map_sort(MAP(r));
     MzVec *o = mz_vec_new(MAP(r)->len);
     for (int64_t i = 0; i < MAP(r)->len; i++) mz_vec_push(o, mz_dup(MAP(r)->k[i]));
     return mz_obj(T_LIST, o);
@@ -1322,6 +1542,7 @@ BI(keys) {
 BI(values) {
     UNUSED;
     if (r.t != T_MAP) mz_nomethod("values", r, site);
+    mz_map_sort(MAP(r));
     MzVec *o = mz_vec_new(MAP(r)->len);
     for (int64_t i = 0; i < MAP(r)->len; i++) mz_vec_push(o, mz_dup(MAP(r)->v[i]));
     return mz_obj(T_LIST, o);
@@ -1333,6 +1554,7 @@ BI(fold) {
         return acc;
     }
     if (r.t == T_MAP) {
+        mz_map_sort(MAP(r));
         for (int64_t i = 0; i < MAP(r)->len; i++) { V args[3] = {acc, mz_dup(MAP(r)->k[i]), mz_dup(MAP(r)->v[i])}; acc = mz_call(a1, args, site); }
         return acc;
     }
@@ -1574,6 +1796,7 @@ static V mz_bm_remove(V *p, V a0, V a1, const char *site) {
     memmove(m->k + i, m->k + i + 1, (size_t)(m->len - i - 1) * sizeof(V));
     memmove(m->v + i, m->v + i + 1, (size_t)(m->len - i - 1) * sizeof(V));
     m->len--;
+    mz_map_unindex(m);
     return mz_some(v);
 }
 static V mz_bm_insert(V *p, V a0, V a1, const char *site) {
