@@ -37,8 +37,30 @@ impl<'a> Ck<'a> {
         let path = || Ty::named("Path");
         let fserr = |t: Ty| Ty::result(t, Ty::named("FsError"));
         let pure = |ps: Vec<Ty>, r: Ty, res: &str| Some((ps, r, false, n(res)));
+        let bytes = || Ty::named("Bytes");
         match (rt, name) {
             (Named(p, _), "is_null") if p == "Ptr" => pure(vec![], Bool, "ptr_is_null"),
+            (Str, "to_bytes") => pure(vec![], bytes(), "str_to_bytes"),
+            // Bytes (std.bytes): a list of UInt8 at run time, so list built-ins serve where they fit.
+            (Named(b, _), _) if b == "Bytes" => match name {
+                "len" => pure(vec![], Int, "len"),
+                "is_empty" => pure(vec![], Bool, "is_empty"),
+                "get" => pure(vec![Int], Ty::option(Sized(IntKind::U8)), "bytes_get"),
+                "slice" => pure(vec![Int, Int], bytes(), "list_slice"),
+                "concat" => pure(vec![bytes()], bytes(), "concat"),
+                "starts_with" | "ends_with" => pure(vec![bytes()], Bool, &format!("bytes_{name}")),
+                "find" => pure(vec![bytes()], Ty::option(Int), "bytes_find"),
+                "to_list" => pure(vec![], Ty::list(Sized(IntKind::U8)), "bytes_to_list"),
+                "to_ints" => pure(vec![], Ty::list(Int), "bytes_to_ints"),
+                "to_hex" | "to_base64" | "to_base64_url" | "to_text_lossy" => pure(vec![], Str, &format!("bytes_{name}")),
+                "to_text" => pure(vec![], Ty::result(Str, Str), "bytes_to_text"),
+                "digest" => pure(vec![Str], bytes(), "bytes_digest"),
+                "hmac" => pure(vec![Str, bytes()], bytes(), "bytes_hmac"),
+                "crc32" | "adler32" => pure(vec![], Int, &format!("bytes_{name}")),
+                "fnv1a64" => pure(vec![], Sized(IntKind::U64), "bytes_fnv1a64"),
+                "ct_eq" => pure(vec![bytes()], Bool, "bytes_ct_eq"),
+                _ => None,
+            },
             (Str, "to_utf8") => pure(vec![], Ty::list(Int), "str_to_utf8"),
             (Str, "find") => pure(vec![Str], Ty::option(Int), "str_find"),
             (Str, "replace") => pure(vec![Str, Str], Str, "replace"),
@@ -135,6 +157,7 @@ impl<'a> Ck<'a> {
                 "int_in" => pure(vec![Int, Int], Int, "rng_int_in"),
                 "float" => pure(vec![], Float, "rng_float"),
                 "next_u32" => pure(vec![], Int, "rng_next"),
+                "bytes" => pure(vec![Int], bytes(), "rng_bytes"),
                 "shuffle" => {
                     let u = self.fresh();
                     pure(vec![Ty::list(u.clone())], Ty::list(u), "rng_shuffle")
@@ -211,14 +234,18 @@ impl<'a> Ck<'a> {
                 let write = s == "Fs";
                 match name {
                     "read_text" => pure(vec![path()], Ty::result(Str, Ty::named("IoError")), "fs_read_text"),
-                    "read_bytes" => pure(vec![path()], fserr(Ty::list(Int)), "fs_read_bytes"),
+                    "read_bytes" => pure(vec![path()], fserr(bytes()), "fs_read_bytes"),
                     "exists" => pure(vec![path()], Bool, "fs_exists"),
-                    "list_dir" => pure(vec![path()], fserr(Ty::list(Str)), "fs_list_dir"),
+                    "list_dir" | "walk" => pure(vec![path()], fserr(Ty::list(Str)), &format!("fs_{name}")),
+                    "glob" => pure(vec![Str], fserr(Ty::list(Str)), "fs_glob"),
                     "metadata" => pure(vec![path()], fserr(Ty::named("FileInfo")), "fs_metadata"),
                     "under" => pure(vec![path()], me, "fs_under"),
                     "write_text" | "append_text" if write => pure(vec![path(), Str], fserr(Unit), &format!("fs_{name}")),
-                    "create_dir_all" | "remove_file" if write => pure(vec![path()], fserr(Unit), &format!("fs_{name}")),
-                    "rename" if write => pure(vec![path(), path()], fserr(Unit), "fs_rename"),
+                    "write_bytes" | "append_bytes" if write => pure(vec![path(), bytes()], fserr(Unit), &format!("fs_{name}")),
+                    "create_dir" | "create_dir_all" | "remove_file" | "remove_dir" | "remove_all" if write => pure(vec![path()], fserr(Unit), &format!("fs_{name}")),
+                    "rename" | "copy" if write => pure(vec![path(), path()], fserr(Unit), &format!("fs_{name}")),
+                    "temp_dir" if write => pure(vec![Str], fserr(Ty::named("TempDir")), "fs_temp_dir"),
+                    "temp_file" if write => pure(vec![Str], fserr(Str), "fs_temp_file"),
                     _ => None,
                 }
             }
@@ -228,9 +255,10 @@ impl<'a> Ck<'a> {
 
     /// Static functions of built-in types: `Float64.parse`, `Set.empty`, `Clock.fake`, ...
     pub(super) fn std_static(&mut self, e: &'a Expr, tn: &str, name: &str, args: &'a [Arg], exp: Option<&Ty>) -> Option<Ty> {
-        if self.types.contains_key(tn) {
+        if self.types.contains_key(tn) && tn != "Bytes" {
             return None;
         }
+        let bytes = || Ty::named("Bytes");
         let set = |t: Ty| Ty::Named("Set".into(), vec![t]);
         let pair = |a: Ty, b: Ty| Ty::Tuple(vec![a, b]);
         let (ps, ret, res): (Vec<Ty>, Ty, &str) = match (tn, name) {
@@ -238,6 +266,9 @@ impl<'a> Ck<'a> {
             ("Bool", "parse") => (vec![Ty::Str], Ty::result(Ty::Bool, Ty::Str), "parse_bool"),
             ("String", "from_utf8") => (vec![Ty::list(Ty::Int)], Ty::Str, "str_from_utf8"),
             ("String", "from_codes") => (vec![Ty::list(Ty::Int)], Ty::Str, "from_codes"),
+            ("Bytes", "empty") => (vec![], bytes(), "bytes_empty"),
+            ("Bytes", "from_ints") => (vec![Ty::list(Ty::Int)], bytes(), "bytes_from_ints"),
+            ("Bytes", "from_hex" | "from_base64" | "from_base64_url") => (vec![Ty::Str], Ty::result(bytes(), Ty::Str), if name == "from_hex" { "bytes_from_hex" } else if name == "from_base64" { "bytes_from_base64" } else { "bytes_from_base64_url" }),
             ("Set", "empty") => {
                 let t = set(self.fresh());
                 if let Some(x) = exp {

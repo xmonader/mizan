@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"));
+pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("bytes.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
@@ -45,6 +45,10 @@ pub const BUILTINS: &[&str] = &[
     "sock_set_timeout", "sock_clear_timeout", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
     "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
     "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",
+    // Bytes and digests (bytes.c)
+    "str_to_bytes", "bytes_get", "bytes_starts_with", "bytes_ends_with", "bytes_find", "bytes_to_list", "bytes_to_ints",
+    "bytes_to_hex", "bytes_to_base64", "bytes_to_base64_url", "bytes_to_text", "bytes_to_text_lossy", "bytes_digest",
+    "bytes_hmac", "bytes_crc32", "bytes_adler32", "bytes_fnv1a64", "bytes_ct_eq",
 ];
 /// The `std.net` and `std.tls` descriptors the runtime builds values with, in `mz_net_desc`
 /// order (net.c, tls.c).
@@ -107,7 +111,10 @@ pub fn wasm_net_builtin(m: &str) -> bool {
     m != "str_to_utf8" && ["net_", "sock_", "tcp_", "tcpl_", "udp_", "tls_", "tlsl_"].iter().any(|p| m.starts_with(p))
 }
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
-pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "str_from_utf8"];
+pub const STATIC_BUILTINS: &[&str] = &[
+    "parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "str_from_utf8",
+    "bytes_empty", "bytes_from_ints", "bytes_from_hex", "bytes_from_base64", "bytes_from_base64_url",
+];
 pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove"];
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.

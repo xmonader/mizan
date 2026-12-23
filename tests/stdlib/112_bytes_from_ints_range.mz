@@ -1,0 +1,5 @@
+// expect-panic: byte 256 is out of range 0..=255
+fn main(sys: System) {
+  let b = Bytes.from_ints([1, 256])
+  sys.out.print_line("${b}")
+}

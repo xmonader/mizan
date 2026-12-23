@@ -1736,6 +1736,10 @@ impl<'a> Ck<'a> {
                         self.check(index, Some(&k));
                         *v
                     }
+                    Ty::Named(n, _) if n == "Bytes" => {
+                        self.check(index, Some(&Ty::Int));
+                        Ty::Sized(IntKind::U8)
+                    }
                     Ty::Error => Ty::Error,
                     Ty::Var(_) => {
                         self.err("M0107", recv.span, "cannot infer the type of this value; add a type annotation");
@@ -2446,6 +2450,12 @@ impl<'a> Ck<'a> {
         }
         self.check_mutable_place(target);
         let tt = self.infer(target, None);
+        if let ExprKind::Index { recv, .. } = &target.kind {
+            let rt = self.tys.iter().rev().find(|(id, _)| *id == recv.id).map(|(_, t)| t.clone());
+            if matches!(rt.map(|t| self.root(&t)), Some(Ty::Named(n, _)) if n == "Bytes") {
+                self.err("M0205", target.span, "`Bytes` is immutable: build a `List[UInt8]` and convert it with `Bytes.from(xs)`");
+            }
+        }
         match op {
             None => {
                 self.check(value, Some(&tt));

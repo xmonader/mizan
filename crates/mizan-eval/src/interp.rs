@@ -141,6 +141,8 @@ mod stdlib;
 
 #[path = "netcall.rs"]
 mod netcall;
+#[path = "bytescall.rs"]
+mod bytescall;
 #[path = "tlscall.rs"]
 mod tlscall;
 

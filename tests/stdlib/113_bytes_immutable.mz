@@ -1,0 +1,6 @@
+// expect-error: M0205
+fn main(sys: System) {
+  var b = "abc".to_bytes()
+  b[0] = UInt8.narrow(65)
+  sys.out.print_line("${b}")
+}

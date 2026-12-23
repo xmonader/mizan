@@ -1,0 +1,23 @@
+// expect-output: :    true
+// expect-output: f: 66 Zg== Zg true
+// expect-output: fo: 666f Zm8= Zm8 true
+// expect-output: foo: 666f6f Zm9v Zm9v true
+// expect-output: foob: 666f6f62 Zm9vYg== Zm9vYg true
+// expect-output: fooba: 666f6f6261 Zm9vYmE= Zm9vYmE true
+// expect-output: foobar: 666f6f626172 Zm9vYmFy Zm9vYmFy true
+// expect-output: +/+/AA== -_-_AA Ok([251, 255, 191, 0]) Ok([251, 255, 191, 0])
+// expect-output: Ok([222, 173, 190, 239]) Err("hex text has an odd number of digits") Err("invalid hex digit `z` at character 0") Err("invalid hex digit `é` at character 1")
+// expect-output: Ok([102, 111, 111]) Err("base64 text has an invalid length") Err("invalid base64 character `!` at character 4") Err("base64 text has an invalid length")
+// expect-output: Ok([251, 255, 191]) Err("invalid base64 character `-` at character 0") Err("base64 text has an invalid length")
+// Bytes: hex and base64 (RFC 4648 test vectors), both alphabets, and their errors.
+fn main(sys: System) {
+  for s in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+    let b = s.to_bytes()
+    sys.out.print_line("${s}: ${b.to_hex()} ${b.to_base64()} ${b.to_base64_url()} ${Bytes.from_base64(b.to_base64()) == Ok(b)}")
+  }
+  let odd = Bytes.from_ints([251, 255, 191, 0])
+  sys.out.print_line("${odd.to_base64()} ${odd.to_base64_url()} ${Bytes.from_base64_url("-_-_AA")} ${Bytes.from_base64_url("-_-_AA==")}")
+  sys.out.print_line("${Bytes.from_hex("DEADbeef")} ${Bytes.from_hex("abc")} ${Bytes.from_hex("zz")} ${Bytes.from_hex("aé")}")
+  sys.out.print_line("${Bytes.from_base64("Zm9v")} ${Bytes.from_base64("Zm9")} ${Bytes.from_base64("Zm9v!A==")} ${Bytes.from_base64("Z===")}")
+  sys.out.print_line("${Bytes.from_base64("+/+/")} ${Bytes.from_base64("-_-_")} ${Bytes.from_base64_url("Zm9vY")}")
+}

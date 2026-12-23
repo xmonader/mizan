@@ -1,0 +1,31 @@
+// expect-output: 6 104 195 Some(111) None None
+// expect-output: [195, 169] true [104, 195, 169, 108, 108, 111]
+// expect-output: [0, 255, 7, 8] 4 [0, 255, 7, 8] 0
+// expect-output: Some(3) None Some(0) true true false
+// expect-output: true false 6
+// expect-output: Ok("héllo") Err("invalid UTF-8 at byte 1") Err("invalid UTF-8 at byte 0")
+// expect-output: h�i Err("invalid UTF-8 at byte 0")
+// expect-output: Some(1) 2
+// expect-output: 795
+// Bytes: building, indexing, slicing, searching, comparing, UTF-8 text.
+fn main(sys: System) {
+  let b = "héllo".to_bytes()
+  sys.out.print_line("${b.len()} ${b[0]} ${b[1]} ${b.get(5)} ${b.get(6)} ${b.get(-1)}")
+  sys.out.print_line("${b.slice(1, 3)} ${b.slice(6, 6).is_empty()} ${b.to_ints()}")
+  let c = Bytes.from([UInt8.narrow(0), UInt8.MAX]).concat(Bytes.from_ints([7, 8]))
+  sys.out.print_line("${c} ${c.len()} ${c.to_list()} ${Bytes.empty().len()}")
+  let ll = "llo".to_bytes()
+  sys.out.print_line("${b.find(ll)} ${b.find("x".to_bytes())} ${b.find(Bytes.empty())} ${b.starts_with("h".to_bytes())} ${b.ends_with(ll)} ${b.ends_with(b.concat(b))}")
+  sys.out.print_line("${b == "héllo".to_bytes()} ${b == ll} ${b.value.len()}")
+  sys.out.print_line("${b.to_text()} ${Bytes.from_ints([104, 255, 105]).to_text()} ${Bytes.from_ints([226, 130]).to_text()}")
+  sys.out.print_line("${Bytes.from_ints([104, 255, 105]).to_text_lossy()} ${Bytes.from_ints([237, 160, 128]).to_text()}")
+  var seen: Map[Bytes, Int] = Map.empty()
+  seen.insert(b, 1)
+  seen.insert(ll, 2)
+  sys.out.print_line("${seen.get("héllo".to_bytes())} ${seen.len()}")
+  var total = 0
+  for x in b.to_list() {
+    total += Int.from(x)
+  }
+  sys.out.print_line("${total}")
+}

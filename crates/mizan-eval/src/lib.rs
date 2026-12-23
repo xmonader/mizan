@@ -8,6 +8,7 @@
 #![allow(clippy::mutable_key_type)]
 
 mod ffi;
+pub mod digest;
 pub mod interp;
 pub mod net;
 pub mod sched;

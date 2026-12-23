@@ -17,6 +17,8 @@ pub(super) struct StdState {
     roots: Vec<(Option<usize>, String)>,
     envs: Vec<Vec<(String, String)>>,
     start: Option<std::time::Instant>,
+    /// Generators made by `sys.rng`: their `bytes(n)` reads the operating system's entropy.
+    system_rngs: BTreeSet<usize>,
 }
 
 #[derive(Default)]
@@ -163,6 +165,7 @@ impl<'a> Interp<'a> {
                 let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
                 let seed = t ^ (u64::from(std::process::id()) << 32) ^ (self.std.rngs.len() as u64);
                 self.std.rngs.push(pcg_seed(seed, 54));
+                self.std.system_rngs.insert(self.std.rngs.len() - 1);
                 Value::Cap(Cap::Rng(self.std.rngs.len() - 1))
             }
             "sys_env" => Value::Cap(Cap::Env(usize::MAX)),
@@ -173,6 +176,11 @@ impl<'a> Interp<'a> {
 
     pub(super) fn std_static(&mut self, m: &str, args: Vec<Value<'a>>, span: Span) -> R<'a, Value<'a>> {
         let a0 = args.first().cloned().unwrap_or(Value::Unit);
+        if m.starts_with("bytes_") {
+            if let Some(v) = self.bytes_static(m, &a0, span)? {
+                return Ok(v);
+            }
+        }
         Ok(match m {
             "parse_float" => {
                 let s = str_of(&a0);
@@ -258,6 +266,7 @@ impl<'a> Interp<'a> {
             Value::Sized(k, b) => self.std_sized(m, *k, sized_get(*k, *b), &a0, &a1, span),
             Value::Float(f) => self.std_float(m, *f, &a0, &a1, span),
             Value::Duration(d) => self.std_dur(m, *d, &a0, span),
+            Value::List(_) if m.starts_with("bytes_") => self.bytes_method(m, recv, &a0, &a1, span),
             Value::List(l) => self.std_list(m, l.clone(), a0, &a1, span),
             Value::Map(mp) => Ok(std_map(m, mp, &a0, &a1)),
             Value::Cap(c) => self.std_cap(m, *c, &a0, &a1, span),
@@ -275,6 +284,7 @@ impl<'a> Interp<'a> {
         let n = s.chars().count() as i64;
         Ok(Some(match m {
             "str_to_utf8" => mk(s.bytes().map(|b| Value::Int(i64::from(b))).collect()),
+            "str_to_bytes" => bytescall::mk_bytes(s.as_bytes()),
             "str_find" => match s.find(&*str_of(a0)) {
                 Some(b) => some(Value::Int(s[..b].chars().count() as i64)),
                 None => none(),
@@ -587,6 +597,23 @@ impl<'a> Interp<'a> {
                 } else {
                     let j = self.rng_in(i, 0, v.len() as i64 - 1) as usize;
                     some(v[j].clone())
+                }
+            }
+            ("rng_bytes", Cap::Rng(i)) => {
+                let n = int(a0);
+                if !(0..=1 << 30).contains(&n) {
+                    return self.panic(span, format!("`bytes({n})` needs a count in 0..=2^30"));
+                }
+                let n = n as usize;
+                if self.std.system_rngs.contains(&i) {
+                    bytescall::mk_bytes(&mizan_tls::crypto::random::bytes(n))
+                } else {
+                    let mut out = Vec::with_capacity(n + 3);
+                    while out.len() < n {
+                        out.extend_from_slice(&pcg_step(&mut self.std.rngs[i]).to_le_bytes());
+                    }
+                    out.truncate(n);
+                    bytescall::mk_bytes(&out)
                 }
             }
             ("env_get", Cap::Env(i)) => {

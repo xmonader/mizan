@@ -1,0 +1,6 @@
+// std.bytes: `Bytes`, an immutable sequence of bytes. It is loaded into every program, like
+// `String`; its methods are built-ins (docs/stdlib.md, "Bytes"). The representation is a list of
+// `UInt8`, so `Bytes.from(xs)` and `b.value` convert for free.
+module std.bytes
+
+pub type Bytes = distinct List[UInt8]

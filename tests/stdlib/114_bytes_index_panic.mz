@@ -1,0 +1,5 @@
+// expect-panic: index 3 is out of bounds for a list of length 3
+fn main(sys: System) {
+  let b = "abc".to_bytes()
+  sys.out.print_line("${b[3]}")
+}

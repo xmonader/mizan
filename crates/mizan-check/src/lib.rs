@@ -423,6 +423,7 @@ pub fn erase_ghost(modules: &[Module]) -> Vec<Module> {
 
 /// Standard modules written in Mizan, loaded when a program imports them (docs/stdlib.md).
 pub const STD_SOURCES: &[(&str, &str)] = &[
+    ("std.bytes", include_str!("std/bytes.mz")),
     ("std.time", include_str!("std/time.mz")),
     ("std.fs", include_str!("std/fs.mz")),
     ("std.process", include_str!("std/process.mz")),
@@ -439,6 +440,8 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
 /// Parse the Mizan-written std modules that `mods` import, directly or through each other.
 pub fn std_modules(sm: &mut SourceMap, mods: &[Module], next_id: &mut u32) -> (Vec<Module>, Vec<Diagnostic>) {
     let mut want: Vec<String> = mods.iter().flat_map(|m| m.imports.iter().map(|i| i.path.join("."))).collect();
+    // `Bytes` is a core type: std.bytes is part of every program.
+    want.push("std.bytes".into());
     let mut done = HashSet::new();
     let (mut out, mut diags) = (Vec::new(), Vec::new());
     while let Some(p) = want.pop() {
