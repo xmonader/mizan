@@ -107,7 +107,7 @@ impl<'a> Interp<'a> {
     fn bytes_arg(&self, v: &Value<'a>, span: Span) -> R<'a, Vec<u8>> {
         let mut out = Vec::new();
         for x in list_of(v).iter() {
-            let n = int(x);
+            let n = if let Value::Sized(_, b) = x { *b } else { int(x) };
             if !(0..=255).contains(&n) {
                 return self.panic(span, format!("byte {n} is out of range 0..=255"));
             }
@@ -209,6 +209,18 @@ impl<'a> Interp<'a> {
                 Ok(v) => ok(v),
                 Err(e) => e,
             },
+            (Obj::Stream(..) | Obj::Tls(..), "tcp_read_bytes" | "tcp_read_exact_bytes" | "tcp_write_bytes") => {
+                let base = match m {
+                    "tcp_read_bytes" => "tcp_read",
+                    "tcp_read_exact_bytes" => "tcp_read_exact",
+                    _ => "tcp_write",
+                };
+                let r = self.net_method(base, o, a0, a1, span)?;
+                return Ok(r.map(|v| match &v {
+                    Value::Variant(var) if &*var.name == "Ok" && matches!(var.fields.first(), Some((_, Value::List(_)))) => ok(bytescall::mk_bytes(&bytescall::bytes_of(&var.fields[0].1))),
+                    _ => v,
+                }));
+            }
             (Obj::Stream(..) | Obj::Tls(..), "tcp_read") => {
                 let n = self.count_arg(a0, span)?;
                 let mut p = Poll::new(o);

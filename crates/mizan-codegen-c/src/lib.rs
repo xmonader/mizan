@@ -45,6 +45,7 @@ pub const BUILTINS: &[&str] = &[
     "sock_set_timeout", "sock_clear_timeout", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
     "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
     "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",
+    "tcp_read_bytes", "tcp_read_exact_bytes", "tcp_write_bytes",
     // Bytes and digests (bytes.c)
     "str_to_bytes", "bytes_get", "bytes_starts_with", "bytes_ends_with", "bytes_find", "bytes_to_list", "bytes_to_ints",
     "bytes_to_hex", "bytes_to_base64", "bytes_to_base64_url", "bytes_to_text", "bytes_to_text_lossy", "bytes_digest",

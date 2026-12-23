@@ -713,6 +713,17 @@ BI(tcp_write) {
     return v;
 }
 BI(tcp_write_text) { UNUSED; return mz_tcp_write(r, STR(a0)->s, STR(a0)->len, site); }
+/* The `Bytes` forms: the same reads with the list's elements retagged as UInt8. */
+static V mz_as_bytes(V res) {
+    if (res.t == T_VAR && AGG(res)->d == &MZ_D_OK && AGG(res)->f[0].t == T_LIST) {
+        MzVec *v = VEC(AGG(res)->f[0]);
+        for (int64_t i = 0; i < v->len; i++) v->a[i].t = T_U8;
+    }
+    return res;
+}
+BI(tcp_read_bytes) { return mz_as_bytes(mz_b_tcp_read(r, a0, a1, site)); }
+BI(tcp_read_exact_bytes) { return mz_as_bytes(mz_b_tcp_read_exact(r, a0, a1, site)); }
+BI(tcp_write_bytes) { return mz_b_tcp_write(r, a0, a1, site); }
 
 /* ----- `UdpSocket` ----- */
 static V mz_udp_send(V r, const char *data, int64_t len, V to, const char *site) {

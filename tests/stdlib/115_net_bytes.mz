@@ -1,0 +1,44 @@
+// expect-output: 6162c801 bcbdb4574d8d82a000ff
+// TCP with Bytes: read_bytes, read_exact_bytes and write_bytes over loopback between tasks.
+import std.net.{Net, NetError, TcpListener, TcpStream}
+
+fn serve(l: TcpListener) -> Result[String, NetError] {
+  let c = l.accept()?
+  let head = c.read_exact_bytes(4)?
+  let digest = head.digest("sha256")
+  c.write_bytes(digest.slice(0, 8))?
+  c.write_bytes(Bytes.from_ints([0, 255]))?
+  c.shutdown()
+  Ok(head.to_hex())
+}
+
+fn client(net: Net, port: Int) -> Result[String, NetError] {
+  let c = net.connect("127.0.0.1:${port}")?
+  c.set_timeout(5.seconds)
+  c.write_bytes("ab".to_bytes())?
+  c.write_bytes(Bytes.from_ints([200, 1]))?
+  var got: List[UInt8] = []
+  var done = false
+  while not done {
+    let part = c.read_bytes(3)?
+    if part.is_empty() {
+      done = true
+    } else {
+      got = got.concat(part.to_list())
+    }
+  }
+  Ok(Bytes.from(got).to_hex())
+}
+
+fn main(sys: System) -> Result[Unit, NetError] {
+  let l = sys.net.listen("127.0.0.1:0")?
+  let port = l.port()
+  let out = scope(deadline: 10.seconds) { s =>
+    let srv = s.spawn(fn() => serve(l))
+    let got = client(sys.net, port: port)?
+    let served = srv.join()?
+    Ok(served + " " + got)
+  }?
+  sys.out.print_line(out)
+  Ok(())
+}

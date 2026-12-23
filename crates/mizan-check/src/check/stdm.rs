@@ -183,7 +183,7 @@ impl<'a> Ck<'a> {
                 let tr = |t: Ty| Ty::result(t, Ty::named("TlsError"));
                 let bytes = || Ty::list(Int);
                 // A TLS stream reads and writes like a TCP stream (same built-ins, NetError).
-                let s = if s == "TlsStream" && matches!(name, "read" | "read_exact" | "read_line" | "read_line_max" | "read_rest" | "write" | "write_text" | "peer_addr") { "TcpStream" } else { s.as_str() };
+                let s = if s == "TlsStream" && matches!(name, "read" | "read_exact" | "read_line" | "read_line_max" | "read_rest" | "write" | "write_text" | "peer_addr" | "read_bytes" | "read_exact_bytes" | "write_bytes") { "TcpStream" } else { s.as_str() };
                 match (s, name) {
                     ("Net", "tls_connect") => pure(vec![Str], tr(Ty::named("TlsStream")), "net_tls_connect"),
                     ("Net", "tls_connect_with") => pure(vec![Str, Ty::named("TlsClientConfig")], tr(Ty::named("TlsStream")), "net_tls_connect_with"),
@@ -220,6 +220,8 @@ impl<'a> Ck<'a> {
                     ("TcpStream", "read_line_max") => pure(vec![Int], r(Ty::option(Str)), "tcp_read_line_max"),
                     ("TcpStream", "read_rest") => pure(vec![Int], r(Str), "tcp_read_rest"),
                     ("TcpStream", "write") => pure(vec![bytes()], r(Unit), "tcp_write"),
+                    ("TcpStream", "read_bytes" | "read_exact_bytes") => pure(vec![Int], r(Ty::named("Bytes")), &format!("tcp_{name}")),
+                    ("TcpStream", "write_bytes") => pure(vec![Ty::named("Bytes")], r(Unit), "tcp_write_bytes"),
                     ("TcpStream", "write_text") => pure(vec![Str], r(Unit), "tcp_write_text"),
                     ("TcpStream", "shutdown") => pure(vec![], Unit, "tcp_shutdown"),
                     ("TcpStream", "peer_addr") => pure(vec![], Str, "tcp_peer_addr"),
