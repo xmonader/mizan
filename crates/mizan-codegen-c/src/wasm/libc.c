@@ -131,6 +131,13 @@ char *strchr(const char *s, int c) {
         if (!*s) return NULL;
     }
 }
+char *strrchr(const char *s, int c) {
+    const char *r = NULL;
+    for (;; s++) {
+        if (*s == (char)c) r = s;
+        if (!*s) return (char *)r;
+    }
+}
 char *strstr(const char *h, const char *n) {
     size_t k = strlen(n);
     for (; *h; h++) if (!strncmp(h, n, k)) return (char *)h;

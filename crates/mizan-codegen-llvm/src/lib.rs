@@ -703,6 +703,11 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(g.c_init, "    mz_net_desc[{i}] = {};", g.desc_names[*k]);
             }
         }
+        for (i, key) in mizan_codegen_c::STD_DESC_KEYS.iter().enumerate() {
+            if let Some(k) = g.descs.get(*key) {
+                let _ = writeln!(g.c_init, "    mz_std_desc[{i}] = {};", g.desc_names[*k]);
+            }
+        }
         g
     }
 

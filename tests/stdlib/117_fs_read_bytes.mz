@@ -1,0 +1,11 @@
+// expect-output: Ok(Ok("// expect-output: ")) Ok(true) FsNotFound(path: "no-such-file")
+// Reading a file as Bytes and as text, also on wasm (wasmtime --dir .).
+fn main(sys: System) {
+  let me = sys.fs.read_bytes(Path.from("117_fs_read_bytes.mz"))
+  let head = me.map(fn(b) => b.slice(0, 18).to_text())
+  let msg = match sys.fs.read_bytes(Path.from("no-such-file")) {
+    Ok(_) => "?"
+    Err(e) => "${e}"
+  }
+  sys.out.print_line("${head} ${me.map(fn(b) => b.len() > 100)} ${msg}")
+}

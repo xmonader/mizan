@@ -1,0 +1,68 @@
+// expect-output: Ok("one\ntwo\n") Ok([0, 1, 254, 255, 33])
+// expect-output: ok d: already exists x/y: not found
+// expect-output: ok ok a.txt/z: Not a directory (os error 20)
+// expect-output: Ok(["e", "top.mz"]) Err(FsNotFound(path: "nope"))
+// expect-output: Ok(["d/e", "d/e/.hidden.mz", "d/e/f", "d/e/f/deep.mz", "d/top.mz"])
+// expect-output: Ok(["a.txt", "b.bin", "d", "d/e", "d/e/.hidden.mz", "d/e/f", "d/e/f/deep.mz", "d/top.mz"])
+// expect-output: Ok(["d/e/.hidden.mz", "d/e/f/deep.mz", "d/top.mz"]) Ok(["d/top.mz"]) Ok(["a.txt"]) Ok(["d/e/f/deep.mz"]) Ok([])
+// expect-output: Ok(["a.txt", "b.bin"]) Ok(["a.txt"]) Ok(["b.bin", "d"]) Ok(["d/e", "d/e/.hidden.mz", "d/e/f", "d/e/f/deep.mz", "d/top.mz"])
+// expect-output: 5 false true true true
+// expect-output: ok ok gone: not found
+// expect-output: Ok("one\ntwo\n") false true
+// expect-output: d: Directory not empty (os error 39) d: Is a directory (os error 21) nope: not found
+// expect-output: ok d: not found false
+// expect-output: ok ../x: path escapes the root /etc/passwd: path escapes the root
+// expect-output: true Ok("") true
+// expect-output: true true
+// expect-output: false
+// The real file system, narrowed to a temporary directory: write, append, bytes, directories,
+// walk, glob, metadata, copy, rename, remove, temp files, and the errors of each.
+import std.fs.{Fs, FsError, FileInfo, TempDir}
+
+fn show(r: Result[Unit, FsError]) -> String {
+  match r {
+    Ok(_) => "ok"
+    Err(e) => e.message()
+  }
+}
+
+fn run(sys: System) -> Result[Unit, FsError] {
+  let t = sys.fs.temp_dir("mizan-test-")?
+  let fs = t.fs
+  let out = sys.out
+  fs.write_text(Path.from("a.txt"), "one\n")?
+  fs.append_text(Path.from("a.txt"), "two\n")?
+  fs.write_bytes(Path.from("b.bin"), Bytes.from_ints([0, 1, 254, 255]))?
+  fs.append_bytes(Path.from("b.bin"), "!".to_bytes())?
+  out.print_line("${fs.read_text(Path.from("a.txt"))} ${fs.read_bytes(Path.from("b.bin"))}")
+  out.print_line(show(fs.create_dir(Path.from("d"))) + " " + show(fs.create_dir(Path.from("d"))) + " " + show(fs.create_dir(Path.from("x/y"))))
+  out.print_line(show(fs.create_dir_all(Path.from("d/e/f"))) + " " + show(fs.create_dir_all(Path.from("d/e/f"))) + " " + show(fs.create_dir_all(Path.from("a.txt/z"))))
+  fs.write_text(Path.from("d/e/f/deep.mz"), "fn main() {}")?
+  fs.write_text(Path.from("d/top.mz"), "x")?
+  fs.write_text(Path.from("d/e/.hidden.mz"), "h")?
+  out.print_line("${fs.list_dir(Path.from("d"))} ${fs.list_dir(Path.from("nope"))}")
+  out.print_line("${fs.walk(Path.from("d"))}")
+  out.print_line("${fs.walk(Path.from("."))}")
+  out.print_line("${fs.glob("**/*.mz")} ${fs.glob("d/*.mz")} ${fs.glob("*.txt")} ${fs.glob("d/e/f/deep.mz")} ${fs.glob("zz/*")}")
+  out.print_line("${fs.glob("[ab].*")} ${fs.glob("?.txt")} ${fs.glob("[!a]*")} ${fs.glob("d/**")}")
+  let m = fs.metadata(Path.from("b.bin"))?
+  let md = fs.metadata(Path.from("d"))?
+  out.print_line("${m.size} ${m.is_dir} ${md.is_dir} ${m.modified.unix_millis > 1700000000000} ${fs.metadata(Path.from("none")).is_err()}")
+  out.print_line(show(fs.copy(Path.from("a.txt"), Path.from("d/copy.txt"))) + " " + show(fs.rename(Path.from("d/copy.txt"), Path.from("moved.txt"))) + " " + show(fs.copy(Path.from("gone"), Path.from("g2"))))
+  out.print_line("${fs.read_text(Path.from("moved.txt"))} ${fs.exists(Path.from("d/copy.txt"))} ${fs.exists(Path.from("moved.txt"))}")
+  out.print_line(show(fs.remove_dir(Path.from("d"))) + " " + show(fs.remove_file(Path.from("d"))) + " " + show(fs.remove_file(Path.from("nope"))))
+  out.print_line(show(fs.remove_all(Path.from("d"))) + " " + show(fs.remove_all(Path.from("d"))) + " ${fs.exists(Path.from("d"))}")
+  fs.create_dir(Path.from("empty"))?
+  out.print_line(show(fs.remove_dir(Path.from("empty"))) + " " + show(fs.write_text(Path.from("../x"), "no")) + " " + show(fs.read_bytes(Path.from("/etc/passwd")).map(fn(_) => ())))
+  let tf = fs.temp_file("note-")?
+  out.print_line("${tf.value.starts_with("note-")} ${fs.read_text(tf)} ${fs.temp_file("a/b").is_err()}")
+  let sub = fs.under(Path.from("."))
+  out.print_line("${sub.read_only().read_text(Path.from("a.txt")).is_ok()} ${sys.fs.exists(t.path)}")
+  sys.fs.remove_all(t.path)?
+  out.print_line("${sys.fs.exists(t.path)}")
+  Ok(())
+}
+
+fn main(sys: System) -> Result[Unit, FsError] {
+  run(sys)
+}

@@ -62,6 +62,7 @@ size_t strlen(const char *s);
 int strcmp(const char *a, const char *b);
 int strncmp(const char *a, const char *b, size_t n);
 char *strchr(const char *s, int c);
+char *strrchr(const char *s, int c);
 char *strstr(const char *h, const char *n);
 char *strerror(int e);
 
@@ -108,6 +109,7 @@ extern int errno;
 #define ENOTDIR 20
 #define ENAMETOOLONG 36
 #define ELOOP 40
+#define EEXIST 17
 /* WASI's own: no preopened directory grants access to the path */
 #define ENOTCAPABLE 76
 

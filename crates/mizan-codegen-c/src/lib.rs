@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("bytes.c"));
+pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("bytes.c"), include_str!("fs.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
@@ -50,6 +50,16 @@ pub const BUILTINS: &[&str] = &[
     "str_to_bytes", "bytes_get", "bytes_starts_with", "bytes_ends_with", "bytes_find", "bytes_to_list", "bytes_to_ints",
     "bytes_to_hex", "bytes_to_base64", "bytes_to_base64_url", "bytes_to_text", "bytes_to_text_lossy", "bytes_digest",
     "bytes_hmac", "bytes_crc32", "bytes_adler32", "bytes_fnv1a64", "bytes_ct_eq",
+    // the file system (fs.c)
+    "fs_read_text", "fs_read_bytes", "fs_under", "fs_exists", "fs_list_dir", "fs_walk", "fs_glob", "fs_metadata",
+    "fs_write_text", "fs_append_text", "fs_write_bytes", "fs_append_bytes", "fs_create_dir", "fs_create_dir_all",
+    "fs_remove_file", "fs_remove_dir", "fs_remove_all", "fs_rename", "fs_copy", "fs_temp_dir", "fs_temp_file",
+];
+/// The `std.fs` and `std.time` descriptors the runtime builds values with, in `mz_std_desc`
+/// order (fs.c).
+pub const STD_DESC_KEYS: [&str; 8] = [
+    "V:FsError.FsNotFound", "V:FsError.FsDenied", "V:FsError.FsExists", "V:FsError.FsEscapes", "V:FsError.FsOther",
+    "R:FileInfo", "R:Instant", "R:TempDir",
 ];
 /// The `std.net` and `std.tls` descriptors the runtime builds values with, in `mz_net_desc`
 /// order (net.c, tls.c).
@@ -372,6 +382,9 @@ pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs:
 fn wasm_rejected_builtin(m: &str) -> Option<(&'static str, &'static str)> {
     match m {
         _ if wasm_net_builtin(m) => Some(("M1205", "networking (WASI preview1 cannot open sockets)")),
+        _ if m.starts_with("fs_") && !matches!(m, "fs_read_text" | "fs_read_bytes") => {
+            Some(("M1206", "file-system operations beyond reading files (the wasm runtime has no directory, write or metadata calls yet)"))
+        }
         _ => None,
     }
 }
@@ -805,6 +818,11 @@ impl<'a> Gen<'a> {
         for (i, key) in NET_DESC_KEYS.iter().enumerate() {
             if let Some(d) = g.descs.get(*key) {
                 g.init += &format!("    mz_net_desc[{i}] = &{d};\n");
+            }
+        }
+        for (i, key) in STD_DESC_KEYS.iter().enumerate() {
+            if let Some(d) = g.descs.get(*key) {
+                g.init += &format!("    mz_std_desc[{i}] = &{d};\n");
             }
         }
         g

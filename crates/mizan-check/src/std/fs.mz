@@ -1,6 +1,8 @@
 // std.fs: error and metadata types of the file-system capability (`Fs`, `FsRead`).
 module std.fs
 
+import std.time.{Instant}
+
 pub enum FsError {
   FsNotFound(path: String)
   FsDenied(path: String)
@@ -12,4 +14,34 @@ pub enum FsError {
 pub record FileInfo {
   size: Int
   is_dir: Bool
+  modified: Instant
+}
+
+// A new, empty directory from `fs.temp_dir(prefix)`: its path, and a capability rooted there.
+// Remove it with `fs.remove_all(t.path)` when done.
+pub record TempDir {
+  path: Path
+  fs: Fs
+}
+
+impl FsError {
+  fn path(self) -> String {
+    match self {
+      FsNotFound(path: p) => p
+      FsDenied(path: p) => p
+      FsExists(path: p) => p
+      FsEscapes(path: p) => p
+      FsOther(path: p, ..) => p
+    }
+  }
+
+  fn message(self) -> String {
+    match self {
+      FsNotFound(path: p) => p + ": not found"
+      FsDenied(path: p) => p + ": permission denied"
+      FsExists(path: p) => p + ": already exists"
+      FsEscapes(path: p) => p + ": path escapes the root"
+      FsOther(path: p, message: m) => p + ": " + m
+    }
+  }
 }

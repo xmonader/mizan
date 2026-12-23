@@ -247,7 +247,7 @@ impl<'a> Ck<'a> {
                     "create_dir" | "create_dir_all" | "remove_file" | "remove_dir" | "remove_all" if write => pure(vec![path()], fserr(Unit), &format!("fs_{name}")),
                     "rename" | "copy" if write => pure(vec![path(), path()], fserr(Unit), &format!("fs_{name}")),
                     "temp_dir" if write => pure(vec![Str], fserr(Ty::named("TempDir")), "fs_temp_dir"),
-                    "temp_file" if write => pure(vec![Str], fserr(Str), "fs_temp_file"),
+                    "temp_file" if write => pure(vec![Str], fserr(path()), "fs_temp_file"),
                     _ => None,
                 }
             }

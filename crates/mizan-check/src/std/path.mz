@@ -1,0 +1,222 @@
+// std.path: methods of `Path` for taking paths apart and putting them together, without touching
+// the file system (POSIX rules: `/` separates components). Loaded into every program with
+// `Path` itself; see docs/stdlib.md, "std.path".
+module std.path
+
+fn ph_parts(s: String) -> List[String] {
+  var out: List[String] = []
+  for c in s.split("/") {
+    if c != "" { out.push(c) }
+  }
+  out
+}
+
+fn ph_trim_slashes(s: String) -> String {
+  var t = s
+  while t.len() > 1 and t.ends_with("/") {
+    t = t.slice(0, t.len() - 1)
+  }
+  t
+}
+
+// The index of the last `.` that starts a suffix of `name`, or -1.
+fn ph_dot(name: String) -> Int {
+  let cs = name.chars()
+  var i = cs.len() - 1
+  while i > 0 {
+    if cs[i] == "." { return if i == cs.len() - 1 { -1 } else { i } }
+    i -= 1
+  }
+  -1
+}
+
+fn ph_clean(s: String) -> String {
+  let abs = s.starts_with("/")
+  var out: List[String] = []
+  for c in s.split("/") {
+    if c == "" or c == "." {
+      continue
+    }
+    if c == ".." {
+      if out.len() > 0 and out[out.len() - 1] != ".." {
+        let _ = out.pop()
+      } else if not abs {
+        out.push("..")
+      }
+    } else {
+      out.push(c)
+    }
+  }
+  let body = out.join("/")
+  if abs { return "/" + body }
+  if body == "" { "." } else { body }
+}
+
+// `*`, `?` and `[...]` inside one component (the same rules as `fs.glob`).
+fn ph_class(pat: List[String], at: Int, c: String) -> (Bool, Int) {
+  let p0 = pat[at]
+  if p0 == "?" { return (true, 1) }
+  if p0 != "[" { return (p0 == c, 1) }
+  var i = at + 1
+  let neg = i < pat.len() and (pat[i] == "!" or pat[i] == "^")
+  if neg { i += 1 }
+  let start = i
+  var hit = false
+  let code = c.codes()[0]
+  while i < pat.len() and (pat[i] != "]" or i == start) {
+    if i + 2 < pat.len() and pat[i + 1] == "-" and pat[i + 2] != "]" {
+      if pat[i].codes()[0] <= code and code <= pat[i + 2].codes()[0] { hit = true }
+      i += 3
+    } else {
+      if pat[i] == c { hit = true }
+      i += 1
+    }
+  }
+  if i >= pat.len() { return (c == "[", 1) }
+  (hit != neg, i + 1 - at)
+}
+
+fn ph_component(pat: List[String], name: List[String]) -> Bool {
+  var p = 0
+  var n = 0
+  var star_p = -1
+  var star_n = 0
+  while n < name.len() {
+    if p < pat.len() and pat[p] == "*" {
+      star_p = p
+      star_n = n
+      p += 1
+      continue
+    }
+    if p < pat.len() {
+      let r = ph_class(pat, at: p, c: name[n])
+      if r.0 {
+        p += r.1
+        n += 1
+        continue
+      }
+    }
+    if star_p >= 0 {
+      p = star_p + 1
+      star_n += 1
+      n = star_n
+      continue
+    }
+    return false
+  }
+  while p < pat.len() and pat[p] == "*" {
+    p += 1
+  }
+  p == pat.len()
+}
+
+fn ph_glob(pat: List[String], pi: Int, path: List[String], qi: Int) -> Bool {
+  if pi == pat.len() { return qi == path.len() }
+  if pat[pi] == "**" {
+    var k = qi
+    while k <= path.len() {
+      if ph_glob(pat, pi: pi + 1, path: path, qi: k) { return true }
+      k += 1
+    }
+    return false
+  }
+  if qi == path.len() { return false }
+  ph_component(pat[pi].chars(), name: path[qi].chars()) and ph_glob(pat, pi: pi + 1, path: path, qi: qi + 1)
+}
+
+impl Path {
+  // `child` appended after a `/`; an absolute `child` replaces the path.
+  fn join(self, child: String) -> Path {
+    let s = self.value
+    if child.starts_with("/") or s == "" { return Path.from(child) }
+    if child == "" { return self }
+    if s.ends_with("/") { Path.from(s + child) } else { Path.from(s + "/" + child) }
+  }
+
+  // The path without its last component: `a/b.txt` -> `a`, `a` -> `.`, `/a` -> `/`.
+  fn parent(self) -> Path {
+    let s = ph_trim_slashes(self.value)
+    if s == "/" { return Path.from("/") }
+    match s.split("/").len() {
+      1 => Path.from(".")
+      _ => {
+        let cs = s.chars()
+        var i = cs.len() - 1
+        while i > 0 and cs[i] != "/" {
+          i -= 1
+        }
+        var j = i
+        while j > 0 and cs[j - 1] == "/" {
+          j -= 1
+        }
+        if j == 0 { Path.from("/") } else { Path.from(s.slice(0, j)) }
+      }
+    }
+  }
+
+  // The last component: `a/b.txt` -> `b.txt`; empty for `/` and ``.
+  fn file_name(self) -> String {
+    let ps = ph_parts(self.value)
+    if ps.is_empty() { "" } else { ps[ps.len() - 1] }
+  }
+
+  // The last suffix with its dot (`.gz` of `a.tar.gz`); empty when there is none (`.bashrc`).
+  fn extension(self) -> String {
+    let n = self.file_name()
+    let d = ph_dot(n)
+    if d < 0 { "" } else { n.slice(d, n.len()) }
+  }
+
+  // The file name without its last suffix: `a.tar.gz` -> `a.tar`, `.bashrc` -> `.bashrc`.
+  fn stem(self) -> String {
+    let n = self.file_name()
+    let d = ph_dot(n)
+    if d < 0 { n } else { n.slice(0, d) }
+  }
+
+  // The path with its suffix replaced (`md` or `.md`); an empty `ext` removes the suffix.
+  fn with_extension(self, ext: String) -> Path {
+    let n = self.file_name()
+    if n == "" { return self }
+    let s = ph_trim_slashes(self.value)
+    let base = s.slice(0, s.len() - n.len()) + self.stem()
+    if ext == "" { return Path.from(base) }
+    if ext.starts_with(".") { Path.from(base + ext) } else { Path.from(base + "." + ext) }
+  }
+
+  // Lexically cleaned: no `.`, no empty components, `..` folded where it can be (`a/../b` -> `b`).
+  fn normalize(self) -> Path = Path.from(ph_clean(self.value))
+
+  fn is_absolute(self) -> Bool = self.value.starts_with("/")
+
+  // The components, `/` first for an absolute path.
+  fn components(self) -> List[String] {
+    let ps = ph_parts(self.value)
+    if self.is_absolute() { ["/"].concat(ps) } else { ps }
+  }
+
+  // The path written relative to `base` (both absolute, or both relative), lexically.
+  fn relative_to(self, base: Path) -> Result[Path, String] {
+    if self.is_absolute() != base.is_absolute() {
+      return Err("cannot make `${self.value}` relative to `${base.value}`: one is absolute and the other is not")
+    }
+    let t = ph_parts(ph_clean(self.value)).filter(fn(c) => c != ".")
+    let b = ph_parts(ph_clean(base.value)).filter(fn(c) => c != ".")
+    var i = 0
+    while i < t.len() and i < b.len() and t[i] == b[i] {
+      i += 1
+    }
+    var out: List[String] = []
+    var j = i
+    while j < b.len() {
+      if b[j] == ".." { return Err("cannot make `${self.value}` relative to `${base.value}`") }
+      out.push("..")
+      j += 1
+    }
+    out = out.concat(t.skip(i))
+    Ok(Path.from(if out.is_empty() { "." } else { out.join("/") }))
+  }
+
+  // Does the path match the glob `pattern` (`*`, `?`, `[a-z]`, `[!x]`, and `**` for any number of components)?
+  fn matches(self, pattern: String) -> Bool = ph_glob(ph_parts(pattern).filter(fn(c) => c != "."), pi: 0, path: ph_parts(self.value).filter(fn(c) => c != "."), qi: 0)
+}
