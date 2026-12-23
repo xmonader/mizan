@@ -139,8 +139,10 @@ mizan run prog.mz --profile-out run.folded   # choose the stacks file
 
 Every call and return is timed. The flat table lists, per function, self time, its share, total time
 and calls, sorted by self time. A function's total counts each outermost call once, so recursion is
-not double counted. Times are wall clock: a task blocked on `join`, a channel or a deadline counts as
-self time of the function that waits. The folded-stacks file has one line per call path with its self
+not double counted. The interpreter runs one task at a time, and each task has its own clock that runs
+only while it does: while `main` waits in `join` for a task, the time is the task's. Time during which
+no task can run (a sleep, waiting for a deadline or the network) counts as self time of the function
+that waits. The folded-stacks file has one line per call path with its self
 time in microseconds (`main;parse;next_token 1234`), the input of `flamegraph.pl`, `inferno` and
 speedscope.
 

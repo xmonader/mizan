@@ -1,9 +1,11 @@
 //! `mizan run --profile`: an instrumenting profiler for the interpreter (docs/tooling.md).
 //!
 //! Every call and return is timed with a monotonic clock. A function's total time counts each
-//! call once even when it recurses; its self time excludes the calls it makes. Times are wall
-//! clock, so time a task spends blocked (on `join`, a channel, a deadline) counts as self time
-//! of the function that waits. The folded-stacks file has one line per call path,
+//! call once even when it recurses; its self time excludes the calls it makes. The interpreter
+//! runs one task at a time, so each task has its own clock that runs only while that task does:
+//! while `main` waits in `join` and the joined task runs, the time is the task's, not `main`'s,
+//! and the self times add up to the wall clock. Time during which no task can run (a sleep, a
+//! deadline) counts as self time of the function that waits. The folded-stacks file has one line per call path,
 //! `main;parse;next_token 1234`, with the self time in microseconds: the input format of
 //! flamegraph.pl, inferno and speedscope.
 use mizan_eval::value::Env;
@@ -14,7 +16,8 @@ use std::time::{Duration, Instant};
 
 struct Frame {
     name: String,
-    start: Instant,
+    /// The task's own clock when the call started.
+    start: Duration,
     children: Duration,
 }
 
@@ -33,20 +36,44 @@ pub struct Profiler {
     pub folded: HashMap<String, Duration>,
     /// Where each function is defined, for the table.
     pub defs: HashMap<String, Span>,
+    /// The task that ran at the last event, and when that event was.
+    cur: usize,
+    mark: Option<Instant>,
+    /// Each task's clock: the time it has been running.
+    clocks: HashMap<usize, Duration>,
+}
+
+impl Profiler {
+    /// Charge the time since the last event to the task that was running, switch to `task`,
+    /// and return `task`'s clock.
+    fn tick(&mut self, task: usize) -> Duration {
+        let now = Instant::now();
+        if let Some(m) = self.mark {
+            *self.clocks.entry(self.cur).or_default() += now - m;
+        }
+        self.mark = Some(now);
+        self.cur = task;
+        self.clocks.get(&task).copied().unwrap_or_default()
+    }
 }
 
 impl<'a> Hook<'a> for Profiler {
-    fn line(&mut self, _span: Span, _env: &Env<'a>, _task: usize, _depth: usize) {}
+    fn line(&mut self, _span: Span, _env: &Env<'a>, task: usize, _depth: usize) {
+        if task != self.cur {
+            self.tick(task);
+        }
+    }
     fn enter(&mut self, name: &str, def: Span, _call: Span, task: usize) {
+        let start = self.tick(task);
         let name = if name == "<lambda>" { format!("<lambda {}:{}>", def.line, def.col) } else { name.to_string() };
         self.defs.entry(name.clone()).or_insert(def);
-        self.stacks.entry(task).or_default().push(Frame { name, start: Instant::now(), children: Duration::ZERO });
+        self.stacks.entry(task).or_default().push(Frame { name, start, children: Duration::ZERO });
     }
     fn exit(&mut self, task: usize) {
-        let now = Instant::now();
+        let now = self.tick(task);
         let Some(stack) = self.stacks.get_mut(&task) else { return };
         let Some(f) = stack.pop() else { return };
-        let total = now - f.start;
+        let total = now.saturating_sub(f.start);
         let selft = total.saturating_sub(f.children);
         let recursive = stack.iter().any(|g| g.name == f.name);
         if let Some(parent) = stack.last_mut() {

@@ -18,14 +18,27 @@ mod repl;
 mod testrun;
 
 const USAGE: &str = "usage:
-  mizan run <file.mz|project> [--trust-proofs] [--elide-proved-checks] [program args...]
-                                          check, then run `main`
+  mizan run <file.mz|project> [--trust-proofs] [--elide-proved-checks] [--profile] [--profile-out F]
+            [program args...]             check, then run `main`; --profile prints a flat profile and
+                                          writes folded stacks (default mizan-profile.folded)
   mizan check <file.mz|project> [--format json]   type-check only
   mizan expand <file.mz|project>                  print the program after macro expansion
   mizan core <file.mz> [entry]                    print the Mizan Core term of `entry` (no parameters)
                                                   for the Lean reference checker (proof/RefMain.lean)
   mizan test <file.mz|project> [--format json] [--trust-proofs] [--elide-proved-checks]
-                                          run `test` blocks and property-check trait laws
+             [--filter S | -k S]... [--exact] [--jobs N] [--junit FILE] [--update-snapshots]
+             [--coverage] [--lcov FILE] [--coverage-dir DIR]
+                                          run `test` and `snapshot` blocks and property-check trait laws
+  mizan test --doc <file.mz|project|file.md|dir|std>...
+                                          run the examples in doc comments and Markdown files
+  mizan bench <file.mz|project> [--filter S] [--time MS]
+                                          time `bench` blocks
+  mizan doc <file.mz|project> [-o DIR] [--format html|markdown] [--private]
+  mizan doc --std [-o DIR] | --site SITE [--check]
+                                          API docs from doc comments (docs/tooling.md)
+  mizan debug <file.mz|project> [program args...]
+                                          terminal debugger on the interpreter (`help` lists commands)
+  mizan dap                               Debug Adapter Protocol server on stdin/stdout
   mizan repl                              interactive session (reads stdin; :help for commands)
   mizan lsp                               run the language server (LSP over stdin/stdout)
   mizan prove <file.mz|project> [--rlimit N] [--no-cache] [--format json]
@@ -37,11 +50,13 @@ const USAGE: &str = "usage:
   mizan build <file.mz|project> [-o out] [--release] [--trust-proofs] [--elide-proved-checks]
               [--backend c|llvm] [--target native|wasm32-wasi] [-O0|-O1|-O2|-O3]
               [--emit-c] [--emit-llvm] [--lib] [--cc compiler] [--schedule parallel|deterministic]
+              [--profile]
                                           compile to an executable (C backend by default, docs/native.md;
                                           LLVM, docs/llvm.md) or a wasm module (docs/wasm.md);
                                           --lib builds a C library (docs/ffi.md); tasks run in parallel
                                           unless --schedule deterministic or MIZAN_SCHEDULE says otherwise
-                                          (docs/parallel.md)
+                                          (docs/parallel.md); --profile instruments a C-backend build
+                                          (docs/tooling.md)
   mizan pkg lock [dir] [--accept-new-key] resolve dependencies and write mizan.lock (keeps locked versions)
   mizan pkg update [dir] [--accept-new-key]
                                           re-resolve registry dependencies to the newest versions that fit
