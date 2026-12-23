@@ -1,0 +1,126 @@
+// expect-output: log: GET /items/7 200
+// expect-output: 200 {"id":7,"name":"item 7"} [content-type=application/json, x-order=tag]
+// expect-output: log: GET /items/x 400
+// expect-output: 400 {"error":"id must be a number"} [content-type=application/json, x-order=tag]
+// expect-output: log: DELETE /items/7 405
+// expect-output: 405 {"error":"method not allowed"} [content-type=application/json, allow=GET, x-order=tag]
+// expect-output: log: GET /nope 404
+// expect-output: 404 {"error":"not found"} [content-type=application/json, x-order=tag]
+// expect-output: log: HEAD /files/a/b/c.txt 200
+// expect-output: 200 file=a/b/c.txt [content-type=text/plain; charset=utf-8, x-order=tag]
+// expect-output: log: POST /items 201
+// expect-output: 201 {"id":101,"name":"pen"} [content-type=application/json, x-order=tag]
+// expect-output: log: POST /items 400
+// expect-output: 400 {"error":"invalid request body: expected an integer"} [content-type=application/json, x-order=tag]
+// expect-output: log: POST /items 413
+// expect-output: 413 {"error":"request body larger than 64 bytes"} [content-type=application/json]
+// expect-output: log: POST /login 303
+// expect-output: 303  [content-type=text/plain; charset=utf-8, location=/home, set-cookie=session=ada%20l%26%3B%20x%3D1; Path=/; HttpOnly; SameSite=Lax | theme=dark; Path=/; HttpOnly; SameSite=Lax, x-order=tag]
+// expect-output: log: GET /me 200
+// expect-output: 200 session=ada l&; x=1 tag=t1 [content-type=text/plain; charset=utf-8, x-order=tag]
+// expect-output: log: GET /boom 500
+// expect-output: 500 {"error":"internal server error"} [content-type=application/json]
+// expect-output: log: OPTIONS /items 204
+// expect-output: 204  [content-type=text/plain; charset=utf-8, access-control-allow-origin=https://a.example]
+// expect-output: log: GET /items/2 200
+// expect-output: 200 {"id":2,"name":"item 2"} [content-type=application/json, x-order=tag]
+// expect-output: log: GET /items/3 200
+// expect-output: 200 {"id":3,"name":"item 3"} [content-type=application/json, access-control-allow-origin=https://a.example, x-order=tag]
+// expect-output: 200 [1,"a\"b"] [content-type=application/json]
+// expect-output: 200 bye [content-type=text/plain; charset=utf-8, set-cookie=session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax]
+// A std.web app run directly with `App.handle` (no sockets): routes, parameters, 404, 405,
+// HEAD, middleware order, JSON bodies, cookies, forms and CORS (docs/web.md).
+import std.http.{Request, Response}
+import std.json.{Json}
+import std.web.{App, Ctx, Cookie, test_request, set_cookie, clear_cookie, error_response, json_response, redirect, logger, recover, cors, body_limit}
+
+@derive(Json)
+record Item {
+  id: Int
+  name: String
+}
+
+fn show_item(c: Ctx) -> Response = match Int.parse(c.param("id")) {
+  Ok(n) => Response.json(200, body: Item(id: n, name: "item ${n}").to_json())
+  Err(_) => error_response(400, message: "id must be a number")
+}
+
+fn create_item(c: Ctx) -> Response = match c.decode(Item.from_json) {
+  Ok(it) => Response.json(201, body: Item(id: it.id + 100, name: it.name).to_json())
+  Err(r) => r
+}
+
+fn files(c: Ctx) -> Response = Response.text(200, body: "file=" + c.param("rest"))
+
+fn login(c: Ctx) -> Response {
+  let f = c.form()
+  let user = f.get("user").or("?")
+  let r = redirect(303, location: "/home")
+  set_cookie(set_cookie(r, cookie: Cookie.new("session", value: user + "; x=1")), cookie: Cookie.new("theme", value: "dark"))
+}
+
+fn whoami(c: Ctx) -> Response = Response.text(200, body: "session=" + c.cookie("session").or("none") + " tag=" + c.value("tag").or(""))
+
+fn boom(c: Ctx) -> Response {
+  let xs: List[Int] = []
+  Response.text(200, body: "${xs[3]}")
+}
+
+fn tag(c: Ctx, next: fn(Ctx) -> Response) -> Response {
+  let r = next(c.with_value("tag", value: "t1"))
+  r.with_header("x-order", value: r.headers.get("x-order").or("") + "tag")
+}
+
+fn ignore(m: String) -> Unit {}
+
+fn show(sys: System, r: Response) {
+  var hs: List[String] = []
+  for k in ["content-type", "allow", "location", "set-cookie", "access-control-allow-origin", "x-order"] {
+    match r.headers.get(k) {
+      Some(v) => hs.push(k + "=" + v.replace("\n", " | "))
+      None => {}
+    }
+  }
+  let _ = sys.out.print_line("${r.status} " + r.body + " [" + hs.join(", ") + "]")
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let app = App.new()
+    .wrap(logger(fn(line: String) => {
+      let _ = out.print_line("log: " + line)
+    }))
+    .wrap(recover(ignore))
+    .wrap(cors(["https://a.example"], methods: ["GET", "POST"], headers: ["content-type"]))
+    .wrap(body_limit(64))
+    .wrap(tag)
+    .get("/items/:id", handler: show_item)
+    .post("/items", handler: create_item)
+    .get("/files/*rest", handler: files)
+    .post("/login", handler: login)
+    .get("/me", handler: whoami)
+    .get("/boom", handler: boom)
+  let none: List[(String, String)] = []
+  let reqs = [
+    test_request("GET", target: "/items/7", headers: none, body: ""),
+    test_request("GET", target: "/items/x", headers: none, body: ""),
+    test_request("DELETE", target: "/items/7", headers: none, body: ""),
+    test_request("GET", target: "/nope", headers: none, body: ""),
+    test_request("HEAD", target: "/files/a/b/c.txt", headers: none, body: ""),
+    test_request("POST", target: "/items", headers: none, body: "{\"id\": 1, \"name\": \"pen\"}"),
+    test_request("POST", target: "/items", headers: none, body: "{\"id\": \"one\"}"),
+    test_request("POST", target: "/items", headers: none, body: "x".repeat(65)),
+    test_request("POST", target: "/login", headers: [("Content-Type", "application/x-www-form-urlencoded")], body: "user=ada+l%26&x=1"),
+    test_request("GET", target: "/me", headers: [("Cookie", "theme=dark; session=ada%20l%26%3B%20x%3D1")], body: ""),
+    test_request("GET", target: "/boom", headers: none, body: ""),
+    test_request("OPTIONS", target: "/items", headers: [("Origin", "https://a.example"), ("Access-Control-Request-Method", "POST")], body: ""),
+    test_request("GET", target: "/items/2", headers: [("Origin", "https://evil.example")], body: ""),
+    test_request("GET", target: "/items/3", headers: [("Origin", "https://a.example")], body: ""),
+  ]
+  for r in reqs {
+    show(sys, r: app.handle(r))
+  }
+  let j = json_response(200, value: JsonArr(items: [JsonInt(n: 1), JsonStr(s: "a\"b")]))
+  show(sys, r: j)
+  show(sys, r: clear_cookie(Response.text(200, body: "bye"), name: "session"))
+}

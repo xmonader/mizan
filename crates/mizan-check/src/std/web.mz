@@ -1,0 +1,380 @@
+// std.web: a small web framework on std.http (docs/web.md). An `App` holds routes with path
+// parameters and a middleware chain; `app.handler()` is the `fn(Request) -> Response` that
+// `std.http.serve` runs for each request, and `app.handle(req)` runs one request directly
+// (no sockets), which is how handlers are tested.
+module std.web
+
+import std.http.{Request, Response, parse_query, url_decode, url_encode}
+import std.json.{Json, JsonError}
+import std.fs.{FsRead, Path}
+
+// One request as a handler sees it: the request, the path parameters of the matched route
+// (`:id` and `*rest`), and values that middleware passes on (`with_value`, `value`).
+pub record Ctx {
+  req: Request
+  params: Map[String, String]
+  values: Map[String, String]
+}
+
+pub record Route {
+  method: String
+  segs: List[String]
+  handler: fn(Ctx) -> Response
+}
+
+pub record App {
+  routes: List[Route]
+  middleware: List[fn(Ctx, fn(Ctx) -> Response) -> Response]
+  not_found: fn(Ctx) -> Response
+}
+
+// A cookie to set with `set_cookie`. `Cookie.new` gives path `/`, HttpOnly, SameSite=Lax, no
+// Max-Age (a session cookie) and not Secure. The value is percent-encoded when it is sent and
+// decoded by `Ctx.cookie`.
+pub record Cookie {
+  name: String
+  value: String
+  path: String
+  max_age: Option[Int]
+  http_only: Bool
+  secure: Bool
+  same_site: String
+}
+
+impl Cookie {
+  fn new(name: String, value: String) -> Cookie = Cookie(
+    name: name,
+    value: value,
+    path: "/",
+    max_age: None,
+    http_only: true,
+    secure: false,
+    same_site: "Lax",
+  )
+}
+
+fn wb_not_found(c: Ctx) -> Response = error_response(404, message: "not found")
+
+impl Ctx {
+  fn new(req: Request) -> Ctx = Ctx(req: req, params: Map.empty(), values: Map.empty())
+
+  fn method(self) -> String = self.req.method
+
+  fn path(self) -> String = self.req.path
+
+  fn body(self) -> String = self.req.body
+
+  // A path parameter of the matched route (`""` when the route has none of that name).
+  fn param(self, name: String) -> String = self.params.get(name).or("")
+
+  fn query(self, name: String) -> Option[String] = self.req.query.get(name)
+
+  fn header(self, name: String) -> Option[String] = self.req.headers.get(name.to_lower())
+
+  fn value(self, name: String) -> Option[String] = self.values.get(name)
+
+  fn with_value(self, name: String, value: String) -> Ctx {
+    var vs = self.values
+    vs[name] = value
+    Ctx(req: self.req, params: self.params, values: vs)
+  }
+
+  // The cookies the request sent (`Cookie: a=1; b=2`), percent-decoded.
+  fn cookies(self) -> Map[String, String] {
+    var m: Map[String, String] = Map.empty()
+    for part in self.req.headers.get("cookie").or("").split(";") {
+      let p = part.trim()
+      match p.find("=") {
+        Some(i) => {
+          let k = p.slice(0, i).trim()
+          if not k.is_empty() and not m.contains_key(k) { m[k] = url_decode(p.slice(i + 1, p.len()).trim()) }
+        }
+        None => {}
+      }
+    }
+    m
+  }
+
+  fn cookie(self, name: String) -> Option[String] = self.cookies().get(name)
+
+  // The fields of an `application/x-www-form-urlencoded` body (empty for other content types).
+  fn form(self) -> Map[String, String] {
+    let ct = self.req.headers.get("content-type").or("").to_lower()
+    if not ct.starts_with("application/x-www-form-urlencoded") { return Map.empty() }
+    parse_query(self.req.body)
+  }
+
+  // The body as JSON, or a 400 response that says why it is not.
+  fn json(self) -> Result[Json, Response] = match Json.parse(self.req.body) {
+    Ok(j) => Ok(j)
+    Err(e) => Err(error_response(400, message: "invalid JSON body: " + e.message + " at offset ${e.offset}"))
+  }
+
+  // The body decoded by `parse` (for example `User.from_json` from `@derive(Json)`), or a 400
+  // response that says why it could not be.
+  fn decode[T](self, parse: fn(String) -> Result[T, String]) -> Result[T, Response] = match parse(self.req.body) {
+    Ok(v) => Ok(v)
+    Err(m) => Err(error_response(400, message: "invalid request body: " + m))
+  }
+}
+
+// `{"error": message}` with `status`.
+pub fn error_response(status: Int, message: String) -> Response = Response.json(
+  status,
+  body: JsonObj(fields: [("error", JsonStr(s: message))]).stringify(),
+)
+
+// A JSON response from a `Json` value.
+pub fn json_response(status: Int, value: Json) -> Response = Response.json(status, body: value.stringify())
+
+// A redirect (`303 See Other` after a form post, `302`, `301`, `307`, `308`).
+pub fn redirect(status: Int, location: String) -> Response = Response.text(status, body: "")
+  .with_header("location", value: location)
+
+// `resp` with one more `Set-Cookie` field.
+pub fn set_cookie(resp: Response, cookie: Cookie) -> Response {
+  var v = cookie.name + "=" + url_encode(cookie.value)
+  if not cookie.path.is_empty() { v = v + "; Path=" + cookie.path }
+  match cookie.max_age {
+    Some(n) => { v = v + "; Max-Age=${n}" }
+    None => {}
+  }
+  if cookie.http_only { v = v + "; HttpOnly" }
+  if cookie.secure { v = v + "; Secure" }
+  if not cookie.same_site.is_empty() { v = v + "; SameSite=" + cookie.same_site }
+  let prev = resp.headers.get("set-cookie")
+  let all = match prev {
+    Some(p) => p + "\n" + v
+    None => v
+  }
+  resp.with_header("set-cookie", value: all)
+}
+
+// `resp` with a `Set-Cookie` that removes cookie `name` (Max-Age=0).
+pub fn clear_cookie(resp: Response, name: String) -> Response {
+  var c = Cookie.new(name, value: "")
+  c.max_age = Some(0)
+  set_cookie(resp, cookie: c)
+}
+
+fn wb_segs(path: String) -> List[String] {
+  var out: List[String] = []
+  for s in path.split("/") {
+    if not s.is_empty() { out.push(s) }
+  }
+  out
+}
+
+// The parameters when `segs` (a route pattern) matches `path`.
+fn wb_match(segs: List[String], path: List[String]) -> Option[Map[String, String]] {
+  var m: Map[String, String] = Map.empty()
+  var i = 0
+  while i < segs.len() {
+    let s = segs[i]
+    if s.starts_with("*") {
+      m[s.slice(1, s.len())] = path.skip(i).join("/")
+      return Some(m)
+    }
+    if i >= path.len() { return None }
+    if s.starts_with(":") {
+      m[s.slice(1, s.len())] = path[i]
+    } else if s != path[i] {
+      return None
+    }
+    i += 1
+  }
+  if i == path.len() { Some(m) } else { None }
+}
+
+fn wb_route(routes: List[Route], c: Ctx, not_found: fn(Ctx) -> Response) -> Response {
+  let path = wb_segs(c.req.path)
+  let method = if c.req.method == "HEAD" { "GET" } else { c.req.method }
+  var allowed: List[String] = []
+  for r in routes {
+    match wb_match(r.segs, path: path) {
+      Some(ps) => {
+        if r.method == method {
+          let h = r.handler
+          return h(Ctx(req: c.req, params: ps, values: c.values))
+        }
+        if not allowed.contains(r.method) { allowed.push(r.method) }
+      }
+      None => {}
+    }
+  }
+  if not allowed.is_empty() {
+    return error_response(405, message: "method not allowed").with_header("allow", value: allowed.join(", "))
+  }
+  not_found(c)
+}
+
+fn wb_chain(mws: List[fn(Ctx, fn(Ctx) -> Response) -> Response], i: Int, last: fn(Ctx) -> Response) -> fn(Ctx) -> Response {
+  if i >= mws.len() { return last }
+  let mw = mws[i]
+  let next = wb_chain(mws, i: i + 1, last: last)
+  fn(c: Ctx) => mw(c, next)
+}
+
+impl App {
+  fn new() -> App = App(routes: [], middleware: [], not_found: wb_not_found)
+
+  // A route: `pattern` is a path whose segments may be `:name` (one segment) or, last,
+  // `*name` (the rest of the path). Routes are tried in the order they were added; a GET
+  // route also answers HEAD. A path that matches only other methods answers 405 with `Allow`.
+  fn route(self, method: String, pattern: String, handler: fn(Ctx) -> Response) -> App {
+    var rs = self.routes
+    rs.push(Route(method: method.to_upper(), segs: wb_segs(pattern), handler: handler))
+    App(routes: rs, middleware: self.middleware, not_found: self.not_found)
+  }
+
+  fn get(self, pattern: String, handler: fn(Ctx) -> Response) -> App = self.route("GET", pattern: pattern, handler: handler)
+
+  fn post(self, pattern: String, handler: fn(Ctx) -> Response) -> App = self.route("POST", pattern: pattern, handler: handler)
+
+  fn put(self, pattern: String, handler: fn(Ctx) -> Response) -> App = self.route("PUT", pattern: pattern, handler: handler)
+
+  fn patch(self, pattern: String, handler: fn(Ctx) -> Response) -> App = self.route("PATCH", pattern: pattern, handler: handler)
+
+  fn delete(self, pattern: String, handler: fn(Ctx) -> Response) -> App = self.route("DELETE", pattern: pattern, handler: handler)
+
+  // Middleware runs in the order added, around routing: the first added is outermost.
+  fn wrap(self, mw: fn(Ctx, fn(Ctx) -> Response) -> Response) -> App {
+    var ms = self.middleware
+    ms.push(mw)
+    App(routes: self.routes, middleware: ms, not_found: self.not_found)
+  }
+
+  fn with_not_found(self, handler: fn(Ctx) -> Response) -> App = App(
+    routes: self.routes,
+    middleware: self.middleware,
+    not_found: handler,
+  )
+
+  // Serve the files under `dir` (read through `fs`) at `prefix/...`. Only text files (the
+  // body is a `String`); paths with `..`, empty or hidden segments answer 404.
+  fn static_files(self, prefix: String, fs: FsRead, dir: String) -> App {
+    let pattern = prefix + "/*file"
+    let h = fn(c: Ctx) => wb_static(fs, dir: dir, rel: c.param("file"))
+    self.route("GET", pattern: pattern, handler: h)
+  }
+
+  // Run one request through the middleware and the routes.
+  fn handle(self, req: Request) -> Response {
+    let routes = self.routes
+    let nf = self.not_found
+    let last = fn(c: Ctx) => wb_route(routes, c: c, not_found: nf)
+    let run = wb_chain(self.middleware, i: 0, last: last)
+    run(Ctx.new(req))
+  }
+
+  // The handler to give `std.http.serve`.
+  fn handler(self) -> fn(Request) -> Response {
+    let routes = self.routes
+    let nf = self.not_found
+    let last = fn(c: Ctx) => wb_route(routes, c: c, not_found: nf)
+    let run = wb_chain(self.middleware, i: 0, last: last)
+    fn(req: Request) => run(Ctx.new(req))
+  }
+}
+
+// The content type for a file name, by its extension.
+pub fn content_type_for(name: String) -> String {
+  let dot = name.split(".")
+  let ext = if dot.len() > 1 { dot[dot.len() - 1].to_lower() } else { "" }
+  if ext == "html" or ext == "htm" { return "text/html; charset=utf-8" }
+  if ext == "css" { return "text/css; charset=utf-8" }
+  if ext == "js" or ext == "mjs" { return "text/javascript; charset=utf-8" }
+  if ext == "json" { return "application/json" }
+  if ext == "svg" { return "image/svg+xml" }
+  if ext == "txt" or ext == "md" { return "text/plain; charset=utf-8" }
+  if ext == "xml" { return "application/xml" }
+  "application/octet-stream"
+}
+
+fn wb_static(fs: FsRead, dir: String, rel: String) -> Response {
+  let parts = rel.split("/")
+  for p in parts {
+    if p.is_empty() or p.starts_with(".") or p.contains("\\") { return error_response(404, message: "not found") }
+  }
+  let full = if dir.ends_with("/") { dir + rel } else { dir + "/" + rel }
+  match fs.read_text(Path.from(full)) {
+    Ok(text) => Response.with_type(200, content_type: content_type_for(rel), body: text)
+    Err(_) => error_response(404, message: "not found")
+  }
+}
+
+// Middleware: one line per request through `sink`: `GET /path 200`.
+pub fn logger(sink: fn(String) -> Unit) -> fn(Ctx, fn(Ctx) -> Response) -> Response = fn(c: Ctx, next: fn(Ctx) -> Response) => {
+  let r = next(c)
+  sink(c.req.method + " " + c.req.target + " ${r.status}")
+  r
+}
+
+// Middleware: a handler that panics answers 500 (`{"error": "internal server error"}`) and the
+// panic message goes to `on_panic`. The handler runs in an isolated task, so its siblings and
+// the server go on.
+pub fn recover(on_panic: fn(String) -> Unit) -> fn(Ctx, fn(Ctx) -> Response) -> Response = fn(c: Ctx, next: fn(Ctx) -> Response) => {
+  scope(deadline: none) { s =>
+    match s.spawn_isolated(fn() => next(c)).join_result() {
+      Ok(r) => r
+      Err(m) => {
+        on_panic(m)
+        error_response(500, message: "internal server error")
+      }
+    }
+  }
+}
+
+// Middleware: CORS for the listed origins (`["*"]` for any). Answers preflight `OPTIONS`
+// requests with 204 and adds `Access-Control-Allow-Origin` to responses for a listed origin.
+pub fn cors(origins: List[String], methods: List[String], headers: List[String]) -> fn(Ctx, fn(Ctx) -> Response) -> Response = fn(c: Ctx, next: fn(Ctx) -> Response) => {
+  let origin = c.req.headers.get("origin").or("")
+  let any = origins.contains("*")
+  let ok = not origin.is_empty() and (any or origins.contains(origin))
+  if c.req.method == "OPTIONS" and c.req.headers.contains_key("access-control-request-method") {
+    var r = Response.text(204, body: "")
+    if ok {
+      r = r.with_header("access-control-allow-origin", value: if any { "*" } else { origin })
+        .with_header("access-control-allow-methods", value: methods.join(", "))
+        .with_header("access-control-allow-headers", value: headers.join(", "))
+        .with_header("access-control-max-age", value: "600")
+      if not any { r = r.with_header("vary", value: "Origin") }
+    }
+    r
+  } else {
+    var r = next(c)
+    if ok {
+      r = r.with_header("access-control-allow-origin", value: if any { "*" } else { origin })
+      if not any { r = r.with_header("vary", value: "Origin") }
+    }
+    r
+  }
+}
+
+// Middleware: requests whose body is longer than `max` bytes answer 413 without reaching the
+// handler (the server's own `HttpLimits.max_body_bytes` still applies first).
+pub fn body_limit(max: Int) -> fn(Ctx, fn(Ctx) -> Response) -> Response = fn(c: Ctx, next: fn(Ctx) -> Response) => {
+  if c.req.body.to_utf8().len() > max {
+    error_response(413, message: "request body larger than ${max} bytes")
+  } else {
+    next(c)
+  }
+}
+
+// A request for tests and for `App.handle`: `method`, `target` (path and query), headers and body.
+pub fn test_request(method: String, target: String, headers: List[(String, String)], body: String) -> Request {
+  var hs: Map[String, String] = Map.empty()
+  for (k, v) in headers {
+    hs[k.to_lower()] = v
+  }
+  let q = target.find("?")
+  let path = match q {
+    Some(i) => target.slice(0, i)
+    None => target
+  }
+  let query: Map[String, String] = match q {
+    Some(i) => parse_query(target.slice(i + 1, target.len()))
+    None => Map.empty()
+  }
+  Request(method: method, path: url_decode(path), query: query, headers: hs, body: body, target: target, remote: "")
+}

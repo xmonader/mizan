@@ -435,6 +435,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.tls", include_str!("std/tls.mz")),
     ("std.http", include_str!("std/http.mz")),
     ("std.template", include_str!("std/template.mz")),
+    ("std.web", include_str!("std/web.mz")),
 ];
 
 /// Parse the Mizan-written std modules that `mods` import, directly or through each other.

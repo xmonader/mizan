@@ -295,6 +295,17 @@ fn ht_token(s: String) -> Bool {
   true
 }
 
+// A header field name (RFC 9110 token characters).
+fn ht_hname(s: String) -> Bool {
+  let cs = s.codes()
+  if cs.is_empty() { return false }
+  for c in cs {
+    let ok = (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or "!#$%&'*+-.^_`|~".codes().contains(c)
+    if not ok { return false }
+  }
+  true
+}
+
 // Percent-decoding (and `+` as a space in queries), as UTF-8.
 fn ht_decode(s: String, plus: Bool) -> String {
   let b = s.to_utf8()
@@ -498,8 +509,16 @@ fn ht_no_body(status: Int) -> Bool = status < 200 or status == 204 or status == 
 fn ht_head(r: Response, keep: Bool, http10: Bool, length: Option[Int]) -> String {
   var head = "HTTP/1.1 ${r.status} " + ht_reason(r.status) + "\r\n"
   for k in r.headers.keys() {
-    if k != "content-length" and k != "connection" and k != "transfer-encoding" {
-      head = head + k + ": " + r.headers.get(k).or("") + "\r\n"
+    if k != "content-length" and k != "connection" and k != "transfer-encoding" and ht_hname(k) {
+      let v = r.headers.get(k).or("")
+      if v.contains("\n") or v.contains("\r") {
+        // one field per line (several `set-cookie` values); a line break never ends the field
+        for line in v.replace("\r", "").split("\n") {
+          head = head + k + ": " + line + "\r\n"
+        }
+      } else {
+        head = head + k + ": " + v + "\r\n"
+      }
     }
   }
   match length {
