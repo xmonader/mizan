@@ -117,8 +117,10 @@ Other import tables: `std.time.{Clock, Duration}`, `std.rand.{Rng}`, `std.env.{E
 ## Test fakes (`std.test`)
 
 `Fs.fake()` (an in-memory file system with directories), `Clock.fake(unix_ms)` (moves only by `advance`
-or `sleep`), `Rng.seeded(n)` and `Env.fake(pairs)` have the same types as the real capabilities, so code
-under test takes them unchanged, in `test` blocks or in `main`.
+or `sleep`), `Rng.seeded(n)`, `Env.fake(pairs)` and `Out.fake()` (keeps what is printed; `captured()`
+returns it, interpreter only) have the same types as the real capabilities, so code under test takes them
+unchanged, in `test` blocks or in `main`. Because `assert` is a contract and contracts cannot use
+capabilities, read `captured()` into a `let` before comparing it ([tooling](tooling.md#fixtures-and-fakes)).
 
 ## Not yet
 

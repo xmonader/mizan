@@ -162,8 +162,10 @@ real file system the deepest existing ancestor of the target, symlinks resolved,
     <section id="test-fakes-stdtest" aria-labelledby="test-fakes-stdtest-h">
       <h2 id="test-fakes-stdtest-h">Test fakes (<code>std.test</code>)<a class="anchor" href="#test-fakes-stdtest" aria-label="Link to this section">#</a></h2>
 <p><code>Fs.fake()</code> (an in-memory file system with directories), <code>Clock.fake(unix_ms)</code> (moves only by <code>advance</code>
-or <code>sleep</code>), <code>Rng.seeded(n)</code> and <code>Env.fake(pairs)</code> have the same types as the real capabilities, so code
-under test takes them unchanged, in <code>test</code> blocks or in <code>main</code>.</p>
+or <code>sleep</code>), <code>Rng.seeded(n)</code>, <code>Env.fake(pairs)</code> and <code>Out.fake()</code> (keeps what is printed; <code>captured()</code>
+returns it, interpreter only) have the same types as the real capabilities, so code under test takes them
+unchanged, in <code>test</code> blocks or in <code>main</code>. Because <code>assert</code> is a contract and contracts cannot use
+capabilities, read <code>captured()</code> into a <code>let</code> before comparing it (<a href="../guide/tooling.html#fixtures-and-fakes">tooling</a>).</p>
     </section>
     <section id="not-yet" aria-labelledby="not-yet-h">
       <h2 id="not-yet-h">Not yet<a class="anchor" href="#not-yet" aria-label="Link to this section">#</a></h2>
