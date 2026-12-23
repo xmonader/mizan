@@ -1,0 +1,32 @@
+// expect-output: [104, 195, 169, 108, 108, 111] -> 5 "héllo" [104, 195, 169, 108, 108, 111]
+// expect-output: [255, 65] -> 2 "�A" [239, 191, 189, 65]
+// expect-output: [226, 130] -> 1 "�" [239, 191, 189]
+// expect-output: [237, 160, 128, 66] -> 4 "���B" [239, 191, 189, 239, 191, 189, 239, 191, 189, 66]
+// expect-output: [240, 159, 152, 128, 33] -> 2 "😀!" [240, 159, 152, 128, 33]
+// expect-output: [240, 159, 152] -> 1 "�" [239, 191, 189]
+// expect-output: [192, 175] -> 2 "��" [239, 191, 189, 239, 191, 189]
+// expect-output: [244, 144, 128, 128] -> 4 "����" [239, 191, 189, 239, 191, 189, 239, 191, 189, 239, 191, 189]
+// expect-output: [225, 128, 65, 128, 191] -> 4 "�A��" [239, 191, 189, 65, 239, 191, 189, 239, 191, 189]
+// expect-output: [] -> 0 "" []
+// expect-output: [97, 195, 169, 226, 130, 172, 240, 159, 152, 128]
+// `String.from_utf8` replaces each invalid sequence with U+FFFD as Rust's from_utf8_lossy does,
+// and `to_utf8` gives the bytes; the same on every backend (wasm included).
+fn main(sys: System) -> Unit {
+  let cases = [
+    [104, 195, 169, 108, 108, 111],
+    [255, 65],
+    [226, 130],
+    [237, 160, 128, 66],
+    [240, 159, 152, 128, 33],
+    [240, 159, 152],
+    [192, 175],
+    [244, 144, 128, 128],
+    [225, 128, 65, 0x80, 0xBF],
+    [],
+  ]
+  for c in cases {
+    let s = String.from_utf8(c)
+    sys.out.print_line("${c} -> ${s.len()} \"" + s + "\" ${s.to_utf8()}")
+  }
+  sys.out.print_line("${"aé€😀".to_utf8()}")
+}

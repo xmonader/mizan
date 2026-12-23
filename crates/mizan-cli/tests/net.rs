@@ -1,8 +1,10 @@
 //! std.net and std.http over real loopback sockets (docs/net.md). Every program binds
-//! 127.0.0.1 port 0 or a port picked by the test, so tests can run in parallel.
+//! 127.0.0.1 port 0 or a port picked by the test, so tests can run in parallel. Each program
+//! runs in the interpreter and, when the tools are installed, as a native executable from the
+//! C backend and from the LLVM backend; all of them must print the same thing.
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -14,10 +16,79 @@ fn write_prog(name: &str, src: &str) -> PathBuf {
     p
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Backend {
+    Interp,
+    C,
+    Llvm,
+}
+
+/// The interpreter, then each native backend whose tools are installed.
+fn backends() -> Vec<Backend> {
+    let ok = |t: &str| Command::new(t).arg("--version").output().is_ok_and(|o| o.status.success());
+    let mut v = vec![Backend::Interp];
+    if ok("cc") {
+        v.push(Backend::C);
+    }
+    if ok("clang") && ok("opt") && ok("llvm-link") {
+        v.push(Backend::Llvm);
+    }
+    v
+}
+
+/// A command that runs the program `p` on `b` (building it first for a native backend).
+fn command(b: Backend, p: &Path) -> Command {
+    let mizan = env!("CARGO_BIN_EXE_mizan");
+    if b == Backend::Interp {
+        let mut c = Command::new(mizan);
+        c.arg("run").arg(p);
+        return c;
+    }
+    let exe = p.with_extension(format!("{b:?}.bin"));
+    let o = Command::new(mizan).arg("build").args(["--backend", if b == Backend::C { "c" } else { "llvm" }]).arg(p).arg("-o").arg(&exe).output().expect("run mizan build");
+    assert!(o.status.success(), "{b:?} build of {} failed: {}", p.display(), String::from_utf8_lossy(&o.stderr));
+    Command::new(exe)
+}
+
+fn out(mut c: Command) -> (i32, String, String) {
+    let o = c.output().expect("run program");
+    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+/// Run the program on every backend; they must agree. Returns the interpreter's result.
 fn run(name: &str, src: &str) -> (i32, String, String) {
     let p = write_prog(name, src);
-    let o = Command::new(env!("CARGO_BIN_EXE_mizan")).arg("run").arg(&p).output().expect("run mizan");
-    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    let mut first: Option<(i32, String, String)> = None;
+    for b in backends() {
+        let (code, o, e) = out(command(b, &p));
+        let got = (code, o, strip_warnings(&e));
+        match &first {
+            None => first = Some(got),
+            Some(want) => assert_eq!(&got, want, "{name}: the {b:?} backend differs from the interpreter"),
+        }
+    }
+    first.unwrap()
+}
+
+/// `stderr` without the warnings `mizan run` prints while checking.
+fn strip_warnings(stderr: &str) -> String {
+    let mut out = String::new();
+    let mut in_warning = false;
+    for l in stderr.lines() {
+        if l.starts_with("warning[") {
+            in_warning = true;
+            continue;
+        }
+        let t = l.trim_start();
+        let part = t.starts_with("--> ") || t.starts_with('|') || t.starts_with("= ") || t.split_once(" |").is_some_and(|(n, _)| n.chars().all(|c| c.is_ascii_digit()));
+        if in_warning && part {
+            continue;
+        }
+        in_warning = false;
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
 }
 
 fn check(name: &str, src: &str) -> (i32, String) {
@@ -26,9 +97,9 @@ fn check(name: &str, src: &str) -> (i32, String) {
     (o.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
 }
 
-fn spawn(name: &str, src: &str) -> Child {
+fn spawn(b: Backend, name: &str, src: &str) -> Child {
     let p = write_prog(name, src);
-    Command::new(env!("CARGO_BIN_EXE_mizan")).arg("run").arg(&p).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("run mizan")
+    command(b, &p).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("run program")
 }
 
 fn free_port() -> u16 {
@@ -193,6 +264,12 @@ fn http_server_and_client_in_one_program() {
 
 #[test]
 fn http_client_reads_chunked_and_length_bodies() {
+    for b in backends() {
+        chunked_on(b);
+    }
+}
+
+fn chunked_on(b: Backend) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let server = std::thread::spawn(move || {
@@ -232,12 +309,12 @@ fn main(sys: System) -> Unit {
 }
 "#
     .replace("PORT", &port.to_string());
-    let (code, out, err) = run("chunked", &src);
+    let (code, out, err) = out(command(b, &write_prog(&format!("chunked_{b:?}"), &src)));
     server.join().unwrap();
     assert_eq!(
         out,
         "200 <héllo, chunked world> None\n404 <missing> None\nerror: bad URL `ftp://example.com/` (expected http:// or https://host[:port]/path)\n",
-        "exit {code}: {err}"
+        "{b:?} exit {code}: {err}"
     );
 }
 
@@ -259,8 +336,14 @@ fn main(sys: System) -> Unit {{
 
 #[test]
 fn http_server_rejects_malformed_and_oversize_requests() {
+    for b in backends() {
+        limits_on(b);
+    }
+}
+
+fn limits_on(b: Backend) {
     let port = free_port();
-    let child = spawn("limits", &server_src(port, 5));
+    let child = spawn(b, &format!("limits_{b:?}"), &server_src(port, 5));
     let bad = exchange(port, b"GARBAGE\r\n\r\n");
     assert!(bad.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{bad}");
     let bad_header = exchange(port, b"GET / HTTP/1.1\r\nno colon here\r\n\r\n");
@@ -340,10 +423,11 @@ fn main(sys: System) -> Unit {
 }
 
 #[test]
-fn native_backend_rejects_net() {
-    let p = write_prog("native", HTTP_PAIR);
-    let out_bin = p.with_extension("bin");
-    let o = Command::new(env!("CARGO_BIN_EXE_mizan")).arg("build").arg(&p).arg("-o").arg(&out_bin).output().expect("run mizan");
+fn wasm_target_rejects_net() {
+    let p = write_prog("wasm", HTTP_PAIR);
+    let out_bin = p.with_extension("wasm");
+    let o = Command::new(env!("CARGO_BIN_EXE_mizan")).args(["build", "--target", "wasm32-wasi"]).arg(&p).arg("-o").arg(&out_bin).output().expect("run mizan");
     let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
-    assert!(!o.status.success() && text.contains("M1004"), "{text}");
+    assert!(!o.status.success() && text.contains("M1205"), "{text}");
+    assert!(!out_bin.exists());
 }
