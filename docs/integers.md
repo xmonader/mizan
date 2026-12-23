@@ -122,8 +122,9 @@ In `foreign "C"` blocks (docs/ffi.md) the sized types are the C fixed-width type
 `fn htons(x: UInt16) -> UInt16`, `fn strtoull(s: CStr, end: Ptr[Unit], base: CInt) -> UInt64`.
 The interpreter passes the value extended to 64 bits and reads a result at its width; the C
 backend declares the real prototype. `@export("C")` functions take and return them too
-(`uint8_t add_bytes(uint8_t p0, uint8_t p1);` in the generated header). The LLVM backend and
-wasm have no FFI.
+(`uint8_t add_bytes(uint8_t p0, uint8_t p1);` in the generated header). The LLVM backend uses
+the C backend's prototypes; on wasm32-wasi a foreign function is an import, and `Int8`, `Int16`,
+`UInt8` and `UInt16` travel as `i32` and are narrowed on return (docs/wasm.md).
 
 ## Verification
 

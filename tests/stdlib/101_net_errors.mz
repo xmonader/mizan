@@ -78,5 +78,7 @@ fn main(sys: System) -> Unit {
     Ok(s) => sys.out.print_line(s)
     Err(e) => sys.out.print_line(e.message())
   }
-  sys.out.print_line("${net} ${net.only("Example.COM")} ${net.only_port(8080)} ${net.only("a").only_port(1)} ${net.only("a").only("b")}")
+  sys.out.print_line(
+    "${net} ${net.only("Example.COM")} ${net.only_port(8080)} ${net.only("a").only_port(1)} ${net.only("a").only("b")}",
+  )
 }

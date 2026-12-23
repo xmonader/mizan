@@ -90,7 +90,7 @@ binding (a parameter without `sink`) cannot move into a task (`M0481`).
 ## Backends
 
 The interpreter and the C backend implement drops; the wasm32-wasi target inherits them from the C
-backend (programs that use `scope` or channels are still rejected there, `M1200`/`M1201`). The LLVM
+backend. The LLVM
 backend rejects any program declaring a resource type with `M1300` (docs/llvm.md); use
 `--backend c`. The resource programs `tests/conformance/180_*`-`189_*` are checked by the
 conformance suite and by the native and wasm differential tests.

@@ -1303,7 +1303,7 @@ impl<'a> Gen<'a> {
         };
         for (d, c, site, unit) in wanted {
             let sig = self.sigs[&c].clone();
-            if sig.params.iter().any(|r| *r == Rep::P) || (!unit && sig.ret == Rep::P) {
+            if sig.params.contains(&Rep::P) || (!unit && sig.ret == Rep::P) {
                 self.unsup("M1306", d.name_span, &format!("the exported function `{}`, whose parameters or result are boxed here; that", d.name));
                 continue;
             }

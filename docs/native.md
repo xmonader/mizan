@@ -14,7 +14,9 @@ mizan build prog.mz --cc clang      # or CC=clang mizan build prog.mz
 The C compiler is `cc` unless `--cc` or the `CC` environment variable says otherwise. The generated file
 is one translation unit: the runtime (`crates/mizan-codegen-c/src/runtime.c`, embedded with
 `include_str!`) followed by the program. It needs only the C standard library, `libm`, and on Unix
-`pthread` (the program runs on a thread with a 1 GiB stack, like the interpreter).
+`pthread` (the program runs on a thread with a 1 GiB stack, like the interpreter). A program that
+uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS library described in
+"Networking" below.
 
 ## How it works
 
@@ -64,7 +66,10 @@ is one translation unit: the runtime (`crates/mizan-codegen-c/src/runtime.c`, em
 | `select` (fair rotation, `after` and `closed` arms) | supported |
 | actors: `start`, `send`, `ask`, run-to-completion handlers, invariants, failures | supported |
 | `s.par_map(xs, f)` (real parallelism on OS threads, see `docs/parallel.md`) | supported |
-| a built-in method the runtime lacks (some `std` modules: clock, rng, fs fakes, env, process, log) | `M1004` |
+| networking: `sys.net`, `only`/`only_port`, TCP and UDP sockets, `String.from_utf8`/`to_utf8`, `std.http` (docs/net.md) | supported on Unix (same results and error texts as `mizan run`) |
+| TLS 1.3 and `https://` (`std.tls`, docs/tls.md) | supported on Unix: the interpreter's TLS engine, linked as a static library |
+| `foreign "C"` functions and `mizan build --lib` (docs/ffi.md) | supported |
+| a built-in method the runtime lacks (some `std` modules: clock, rng, fs fakes and the `std.fs` operations beyond `read_text`, env, process, log) | `M1004` |
 | anything the checker left unresolved for this backend | `M1009` |
 | `mizan test` blocks and trait-law property tests | not compiled: use `mizan test` |
 | `lowercase` / `uppercase` | supported: full Unicode case mapping, as in the interpreter |
@@ -98,27 +103,53 @@ mutation). On non-Unix systems the program runs on the main thread's default sta
   on a copy of the fields, which replaces them only when the handler and the invariant succeed. A
   panic marks the actor failed with `message (in handler `h` at file:line:col)`.
 
+## Networking
+
+`crates/mizan-codegen-c/src/net.c` is a port of the interpreter's `netcall.rs`: the `Net`
+capability and its policy, TCP listeners and streams (with the read-ahead buffer that
+`read_line` uses), UDP sockets, timeouts, and the same error values. Error texts follow Rust's
+`std::io::Error` display (`Address already in use (os error 98)`) and addresses Rust's
+`SocketAddr` display, so a native program prints what `mizan run` prints. Every socket is
+non-blocking; an operation that would block parks its task in the scheduler with a wake-up time,
+backing off from 0.2 ms to about 13 ms, exactly as the interpreter does, so tasks that all wait on
+I/O are never reported as a deadlock. `connect` (name resolution plus the handshake) runs on a
+helper thread that the task polls. `std.http` is Mizan code and needs nothing more.
+
+TLS (`src/tls.c`) uses the interpreter's TLS engine, `crates/mizan-tls`, through a small C
+interface (`crates/mizan-codegen-c/tls/capi.rs`). The build script of `mizan-codegen-c` compiles
+`mizan-tls` and that interface with the same `rustc` into a static library, which is embedded in
+the `mizan` binary (about 14 MB, which is most of the binary's size) and linked only into programs
+that use a TLS built-in. The engine runs over the program's non-blocking socket: its reads and
+writes call back into the runtime, which parks the task while the socket would block. A
+cancellation, a deadlock report or an actor handler's attempt to block is never raised inside the
+engine (that would jump over its frames): the callback fails, the engine returns, and the panic is
+raised by the runtime. See docs/tls.md, "Backends".
+
+Networking and TLS need a Unix system; elsewhere the TLS library is not built (TLS is rejected
+with `M1004`) and the socket functions panic.
+
 ## Differential test
 
 `crates/mizan-cli/tests/native.rs` builds every program in `tests/conformance/`, `tests/stdlib/`,
 `examples/` and `crates/mizan-codegen-c/tests/programs/`, runs it, and requires stdout, stderr and exit status to equal
 `mizan run` exactly; a program the backend rejects must be rejected with an `M1000`-range diagnostic.
 It is skipped with a note when no C compiler is found. It prints its counts and every rejected
-program; at v0.7:
+program. Now:
 
-- **142 programs compiled and matched the interpreter, 0 mismatches**, including every concurrent program: conformance
-  46, 47, 48, 50, 51, 53, 81-86, 88, 90, 91 (tasks, `map_result`, task panics, actors and their
-  invariants and failures, deadlines, producer/consumer, `select` fan-in and timeouts, `try_send`
-  backpressure, the deadlock report, draining a closed channel, sender drop, cancellation of siblings),
-  `examples/inventory.mz`, `examples/tour.mz`, `examples/wordfreq.mz`, and
-  `tests/programs/concurrency.mz` (channels, `select` with a `closed` arm, an actor, nested scopes).
-  Conformance 120 and 123 add `par_map` results and a panic in a worker.
-  Before this the backend rejected those 18 programs with `M1000`-`M1003`; no program is rejected for
-  concurrency any more.
-- **12 rejected as unsupported**, all `M1004` for `std` modules the C runtime lacks:
-  `examples/http_hello.mz` (net) and `tests/stdlib` 35-42, 44, 45, 53 (clock, rng, fs fakes, env,
-  process, log).
-- 50 programs are not run: they expect a compile error or are `mizan test` programs.
+- **166 programs compiled and matched the interpreter, 0 mismatches**, including every concurrent
+  program (tasks, `map_result`, task panics, actors and their invariants and failures, deadlines,
+  `select`, the deadlock report, cancellation, `par_map`), the networking programs
+  (`examples/http_hello.mz`, `tests/stdlib/100`-`102`, TCP and UDP between tasks, errors and
+  UTF-8) and the TLS programs (`tests/stdlib/90`-`92`, a TLS 1.3 server and client and HTTPS in
+  one program, `tests/conformance/201`).
+- **11 rejected as unsupported**, all `M1004` for `std` modules the C runtime lacks:
+  `tests/stdlib` 35-42, 44, 45, 53 (clock, rng, fs fakes and `std.fs`, env, process, log).
+- 53 programs are not run: they expect a compile error or are `mizan test` programs.
+
+`crates/mizan-cli/tests/net.rs` runs each of its programs (TCP echo between tasks, UDP, HTTP
+client and server in one program, chunked bodies from a Rust server, 400/413/431 from a Mizan
+server, the `Net` policy) in the interpreter and as C and LLVM executables, and requires the same
+output from all three.
 
 ## Benchmarks
 
@@ -135,7 +166,9 @@ million map updates through the sorted-vector map.
 
 ## Not done yet
 
-- Tasks on non-Unix systems (no `ucontext`): spawning panics there.
+- Tasks on non-Unix systems (no `ucontext`): spawning panics there. Networking and TLS on
+  non-Unix systems.
+- The scope's `deadline` is not passed down to socket operations (as in the interpreter).
 - A task's stack is 64 MiB (the main program's is 1 GiB): recursion close to the 10 000-call limit
   inside a task with very large frames could overflow it.
 - Unboxed, per-type layouts: values stay uniformly tagged even where the static type is known (arithmetic

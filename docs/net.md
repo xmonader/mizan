@@ -6,8 +6,9 @@ TLS 1.3 (`std.tls`, `net.tls_connect`, `net.tls_listen`) and `https://` are desc
 Networking is a capability like `Fs` or `Clock`: `sys.net` is the only source of a `Net`, and a
 function that is not handed one (or a socket made from one) cannot open a connection. There is
 no static constructor (`Net.connect(...)` does not type-check). Everything here runs in the
-interpreter only; the C backend rejects `sys.net`, the `Net` methods and `String.from_utf8` /
-`to_utf8` with `M1004`.
+interpreter and in native builds from the C and LLVM backends on Unix, with the same results and
+error texts ([native.md](native.md), "Networking"); the wasm32-wasi target rejects networking with
+`M1205` ([wasm.md](wasm.md#networking)).
 
 ```mizan
 import std.net.{Net, NetError, TcpStream}
@@ -134,4 +135,5 @@ max_requests:, limits:)` serve over TLS; a client whose handshake fails is skipp
 | Redirects, cookies, compression, multipart, streaming bodies | not yet |
 | `http.get(...)` qualified calls (single files import `http_get` and friends by name) | not yet |
 | IPv6 literals | partly: `[::1]:port` is parsed, not tested |
-| C backend | not yet: rejected with `M1004` (TLS too) |
+| C and LLVM backends | done on Unix (`src/net.c`, `src/tls.c` in `mizan-codegen-c`); `crates/mizan-cli/tests/net.rs` runs every program in the interpreter and as C and LLVM executables |
+| wasm32-wasi | not possible with WASI preview1 (no `connect`, `bind`, name resolution or UDP): `M1205` |
