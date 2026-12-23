@@ -81,7 +81,16 @@ def machine():
         "clang": version(["clang", "--version"]),
         "mizan": f"mizan at {rev}" if rev else "mizan",
         "hyperfine": version(["hyperfine", "--version"]),
+        "load": load(),
     }
+
+
+def load():
+    """The 1, 5 and 15 minute load averages: other work on the machine makes timings noisier."""
+    try:
+        return " ".join(f"{x:.2f}" for x in os.getloadavg())
+    except (OSError, AttributeError):
+        return None
 
 
 def command(engine, name, args):
@@ -189,6 +198,7 @@ def main():
         subprocess.run([sys.executable, os.path.join(SUITE, "gen_words.py"), words], check=True)
     use_hf = shutil.which("hyperfine") is not None
     print(f"timing with {'hyperfine' if use_hf else 'the built-in timer'}, {o.runs} runs, engines: {', '.join(engines)}")
+    load_start = load()
     compile_times = build(engines, names)
     shutil.rmtree(os.path.join(OUT, "cache"), ignore_errors=True)
     results = {}
@@ -219,7 +229,9 @@ def main():
             results[(engine, name)] = (med, len(ts))
             print(f"{name:13} {engine:15} {med * 1000:10.1f} ms  ({len(ts)} run{'s' if len(ts) > 1 else ''})", flush=True)
     if not o.no_write:
-        write(machine(), names, engines, results, compile_times, o.runs, use_hf)
+        m = machine()
+        m["load"] = f"{load_start} at the start, {m['load']} at the end"
+        write(m, names, engines, results, compile_times, o.runs, use_hf)
 
 
 def fmt(s):
@@ -234,7 +246,7 @@ def write(m, names, engines, results, compile_times, runs, use_hf):
              "and how to reproduce. Wall time of the whole process, median of "
              f"{runs} runs ({'hyperfine' if use_hf else 'built-in timer'}; a program slower than {SLOW:.0f} s is timed once, marked `*`).",
              "Every implementation printed the same output. Lower is better.", "", "## Machine", ""]
-    for k in ("cpu", "os", "python", "ruby", "go", "cc", "clang", "mizan", "hyperfine"):
+    for k in ("cpu", "os", "python", "ruby", "go", "cc", "clang", "mizan", "hyperfine", "load"):
         if m.get(k):
             lines.append(f"- {k}: {m[k]}")
     desc = {b[0]: b[1] for b in BENCHMARKS}
