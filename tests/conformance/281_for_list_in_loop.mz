@@ -4,11 +4,17 @@
 fn main(sys: System) -> Result[Unit, IoError] {
   let xs = [1, 2]
   var n = 0
-  for it in xs { n += it }
-  for it in xs { n += it }
+  for it in xs {
+    n += it
+  }
+  for it in xs {
+    n += it
+  }
   var r = 0
   while r < 3 {
-    for it in xs { n += it }
+    for it in xs {
+      n += it
+    }
     r += 1
   }
   var pairs = 0
