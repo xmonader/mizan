@@ -2562,6 +2562,8 @@ impl<'a> Gen<'a> {
             let p = self.bref(&it);
             self.emit(&format!("call void @mzl_iter_list(ptr {h}, ptr {p}, ptr {site})"));
             self.rel(&it);
+            // The index starts at 0 on every entry, also when this loop sits in another loop.
+            self.emit(&format!("store i64 0, ptr {k}"));
             self.lbl(&top);
             let kv = self.ins(&format!("load i64, ptr {k}"));
             let n = self.ins(&format!("call i64 @mzl_len(ptr {h})"));
