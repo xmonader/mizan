@@ -63,6 +63,20 @@ Positions are character (code point) indices. Leftmost-first semantics, like RE2
   prog: <span class="c-ty">List</span>[<span class="c-ty">RxInst</span>]
   groups: <span class="c-ty">Int</span>
 }</code></pre>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Regex</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">compile</span>(pattern: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Regex</span>, <span class="c-ty">RegexError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">is_match</span>(<span class="c-con">self</span>, text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">find</span>(<span class="c-con">self</span>, text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">Match</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">find_all</span>(<span class="c-con">self</span>, text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Match</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">captures</span>(<span class="c-con">self</span>, text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">List</span>[<span class="c-ty">Option</span>[<span class="c-ty">String</span>]]]</code></dt>
+<dd><p>Group 0 is the whole match; a group that did not take part is <code>None</code>.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">replace_all</span>(<span class="c-con">self</span>, text: <span class="c-ty">String</span>, replacement: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+<dd><p><code>$0</code>..<code>$9</code> in the replacement insert groups, <code>$$</code> inserts <code>$</code>.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">split</span>(<span class="c-con">self</span>, text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">String</span>]</code></dt>
+</dl>
 <h3 id="record.RegexError"><code>record</code> RegexError<a class="anchor" href="#record.RegexError" aria-label="Link to RegexError">#</a></h3>
 <pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">RegexError</span> {
   message: <span class="c-ty">String</span>

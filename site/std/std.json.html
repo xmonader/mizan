@@ -76,6 +76,20 @@
   <span class="c-ty">JsonArr</span>
   <span class="c-ty">JsonObj</span>
 }</code></pre>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Json</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">parse</span>(text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Json</span>, <span class="c-ty">JsonError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">stringify</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">pretty</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">get</span>(<span class="c-con">self</span>, key: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">Json</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">at</span>(<span class="c-con">self</span>, index: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">Json</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">as_str</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">String</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">as_int</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">Int</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">as_float</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">Float64</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">as_bool</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">Bool</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">as_list</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">List</span>[<span class="c-ty">Json</span>]]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">is_null</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span></code></dt>
+</dl>
     </section>
   </article>
 </div>

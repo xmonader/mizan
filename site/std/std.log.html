@@ -63,6 +63,17 @@
   min: <span class="c-ty">Int</span>
   clock: <span class="c-ty">Option</span>[<span class="c-ty">Clock</span>]
 }</code></pre>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Logger</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">new</span>(out: <span class="c-ty">Out</span>, level: <span class="c-ty">LogLevel</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Logger</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_clock</span>(<span class="c-con">self</span>, clock: <span class="c-ty">Clock</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Logger</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">enabled</span>(<span class="c-con">self</span>, level: <span class="c-ty">LogLevel</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">log</span>(<span class="c-con">self</span>, level: <span class="c-ty">LogLevel</span>, message: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">debug</span>(<span class="c-con">self</span>, message: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">info</span>(<span class="c-con">self</span>, message: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">warn</span>(<span class="c-con">self</span>, message: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">error</span>(<span class="c-con">self</span>, message: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>]</code></dt>
+</dl>
     </section>
     <section id="enums" aria-labelledby="enums-h">
       <h2 id="enums-h">Enums<a class="anchor" href="#enums" aria-label="Link to this section">#</a></h2>

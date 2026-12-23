@@ -65,6 +65,39 @@ and the remainder has the dividend's sign (-7 divmod 2 is (-3, -1)).</p>
 }</code></pre>
 <p><code>limbs</code> is little-endian in base 10^9 with no zero limb at the top; zero has no limbs and
 is never negative. Build values with <code>BigInt.from</code> or <code>BigInt.parse</code> to keep that form.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">BigInt</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-kw">from</span>(x: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">BigInt</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">parse</span>(text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">BigInt</span>, <span class="c-ty">String</span>]</code></dt>
+<dd><p><code>[+-]digits</code>; leading zeros are allowed.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">to_string</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">to_int</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">Int</span>]</code></dt>
+<dd><p><code>None</code> when the value is outside Int's range.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">is_zero</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">neg</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">BigInt</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">abs</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">BigInt</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">compare</span>(<span class="c-con">self</span>, other: <span class="c-ty">BigInt</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span></code></dt>
+<dd><p>-1, 0 or 1.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">eq</span>(<span class="c-con">self</span>, other: <span class="c-ty">BigInt</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">add</span>(<span class="c-con">self</span>, other: <span class="c-ty">BigInt</span>) <span class="c-op">-&gt;</span> <span class="c-ty">BigInt</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">sub</span>(<span class="c-con">self</span>, other: <span class="c-ty">BigInt</span>) <span class="c-op">-&gt;</span> <span class="c-ty">BigInt</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">mul</span>(<span class="c-con">self</span>, other: <span class="c-ty">BigInt</span>) <span class="c-op">-&gt;</span> <span class="c-ty">BigInt</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">divmod_nonzero</span>(<span class="c-con">self</span>, other: <span class="c-ty">BigInt</span>) <span class="c-op">-&gt;</span> (<span class="c-ty">BigInt</span>, <span class="c-ty">BigInt</span>)</code></dt>
+<dd><ul class="contracts">
+<li><code><span class="c-kw">requires</span> other.limbs.<span class="c-fn">len</span>() <span class="c-op">&gt;</span> <span class="c-num">0</span></code></li>
+</ul>
+<p>Truncated quotient and remainder for a nonzero divisor.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">divmod</span>(<span class="c-con">self</span>, other: <span class="c-ty">BigInt</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[(<span class="c-ty">BigInt</span>, <span class="c-ty">BigInt</span>), <span class="c-ty">String</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">pow</span>(<span class="c-con">self</span>, e: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">BigInt</span></code></dt>
+<dd><ul class="contracts">
+<li><code><span class="c-kw">requires</span> e <span class="c-op">&gt;=</span> <span class="c-num">0</span></code></li>
+</ul>
+</dd>
+</dl>
     </section>
   </article>
 </div>

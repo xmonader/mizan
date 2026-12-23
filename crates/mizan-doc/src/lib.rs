@@ -116,6 +116,9 @@ impl DocModule {
 pub struct Options {
     /// Also document items that are not `pub`.
     pub private: bool,
+    /// Document every method of an `impl`, `pub` or not: in the standard library, methods of
+    /// public types are callable from every module.
+    pub all_methods: bool,
 }
 
 /// The first sentence (or first paragraph line) of a doc comment, for index pages.
@@ -461,7 +464,7 @@ pub fn document_module(m: &Module, file_id: u16, sm: &SourceMap, opts: Options) 
                 let tname = target.split(['[', ' ']).next().unwrap_or("").to_string();
                 let head = source(text, start, text[start..].find('{').map(|i| start + i).unwrap_or(it.span.end as usize));
                 let trait_impl = im.trait_name.is_some();
-                let ms: Vec<Member> = im.methods.iter().filter(|f| trait_impl || f.is_pub || opts.private).map(|f| c.method(f, "method")).collect();
+                let ms: Vec<Member> = im.methods.iter().filter(|f| trait_impl || f.is_pub || opts.private || opts.all_methods).map(|f| c.method(f, "method")).collect();
                 if !ms.is_empty() || trait_impl {
                     impls.push((tname, head, ms));
                 }

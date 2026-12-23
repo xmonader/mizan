@@ -67,6 +67,13 @@ built in; <code>net.tls_connect</code>, <code>net.tls_connect_with</code> and <c
 <p>How a client checks the server. <code>ca_pem: None</code> trusts the system store
 (/etc/ssl/certs/ca-certificates.crt or $SSL_CERT_FILE); <code>Some(pem)</code> trusts only the CA
 certificates in <code>pem</code>. <code>server_name: None</code> uses the host of the address you connect to.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">TlsClientConfig</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">system</span>() <span class="c-op">-&gt;</span> <span class="c-ty">TlsClientConfig</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">trusting</span>(ca_pem: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">TlsClientConfig</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_server_name</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">TlsClientConfig</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_alpn</span>(<span class="c-con">self</span>, protocols: <span class="c-ty">List</span>[<span class="c-ty">String</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">TlsClientConfig</span></code></dt>
+</dl>
 <h3 id="record.TlsServerConfig"><code>record</code> TlsServerConfig<a class="anchor" href="#record.TlsServerConfig" aria-label="Link to TlsServerConfig">#</a></h3>
 <pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">TlsServerConfig</span> {
   cert_chain_pem: <span class="c-ty">String</span>
@@ -75,6 +82,11 @@ certificates in <code>pem</code>. <code>server_name: None</code> uses the host o
 }</code></pre>
 <p>A server's certificate chain (its own certificate first, then intermediates) and private
 key, both PEM. <code>alpn</code> lists the protocols it accepts, most preferred first.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">TlsServerConfig</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">new</span>(cert_chain_pem: <span class="c-ty">String</span>, key_pem: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">TlsServerConfig</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_alpn</span>(<span class="c-con">self</span>, protocols: <span class="c-ty">List</span>[<span class="c-ty">String</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">TlsServerConfig</span></code></dt>
+</dl>
     </section>
     <section id="enums" aria-labelledby="enums-h">
       <h2 id="enums-h">Enums<a class="anchor" href="#enums" aria-label="Link to this section">#</a></h2>
@@ -109,6 +121,11 @@ key, both PEM. <code>alpn</code> lists the protocols it accepts, most preferred 
 <dt><code><span class="c-ty">TlsClientFailed</span></code></dt>
 <dd><p>On a <code>TlsListener</code>: one client's handshake failed. The listener is still usable.</p>
 </dd>
+</dl>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">TlsError</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">code</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">message</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
 </dl>
     </section>
   </article>

@@ -59,9 +59,9 @@ pub fn main(args: &[String]) -> u8 {
     if let Some(s) = site {
         return site_pages(&s, check);
     }
-    let opts = Options { private };
+    let opts = Options { private, all_methods: false };
     let (mods, title, sources): (Vec<DocModule>, String, bool) = if std_lib {
-        (std_docs(opts), "Mizan standard library".into(), true)
+        (std_docs(Options { all_methods: true, ..opts }), "Mizan standard library".into(), true)
     } else {
         let Some(t) = target else {
             eprintln!("{USAGE}");
@@ -233,7 +233,7 @@ fn site_pages(site: &Path, check: bool) -> u8 {
     let mut files: Vec<(PathBuf, String)> = Vec::new();
     // std/
     let ch = Chrome { root: "../".into(), site: true, current: "Std" };
-    let mods = std_docs(Options { private: false });
+    let mods = std_docs(Options { private: false, all_methods: true });
     for m in &mods {
         files.push((site.join("std").join(m.page()), mizan_doc::html::module_page(&ch, m, false, std_source_link(&m.name).as_deref())));
     }

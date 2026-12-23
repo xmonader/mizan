@@ -61,6 +61,14 @@ capability (<code>sys.clock</code>, or <code>Clock.fake(ms)</code> in tests).</p
 <pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">Instant</span> {
   unix_millis: <span class="c-ty">Int</span>
 }</code></pre>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Instant</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">plus</span>(<span class="c-con">self</span>, d: <span class="c-ty">Duration</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Instant</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">minus</span>(<span class="c-con">self</span>, d: <span class="c-ty">Duration</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Instant</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">since</span>(<span class="c-con">self</span>, earlier: <span class="c-ty">Instant</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Duration</span> <span class="c-op">=</span> (</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">to_datetime</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">DateTime</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">format_iso</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+</dl>
 <h3 id="record.DateTime"><code>record</code> DateTime<a class="anchor" href="#record.DateTime" aria-label="Link to DateTime">#</a></h3>
 <pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">DateTime</span> {
   year: <span class="c-ty">Int</span>
@@ -71,12 +79,36 @@ capability (<code>sys.clock</code>, or <code>Clock.fake(ms)</code> in tests).</p
   second: <span class="c-ty">Int</span>
   millis: <span class="c-ty">Int</span>
 }</code></pre>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">DateTime</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">from_unix_millis</span>(ms: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">DateTime</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">from_unix_seconds</span>(s: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">DateTime</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">to_unix_millis</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">to_unix_seconds</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">to_instant</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Instant</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">date</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Date</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">format_iso</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">parse_iso</span>(text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">DateTime</span>, <span class="c-ty">String</span>]</code></dt>
+</dl>
 <h3 id="record.Date"><code>record</code> Date<a class="anchor" href="#record.Date" aria-label="Link to Date">#</a></h3>
 <pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">Date</span> {
   year: <span class="c-ty">Int</span>
   month: <span class="c-ty">Int</span>
   day: <span class="c-ty">Int</span>
 }</code></pre>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Date</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">from_days</span>(days: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Date</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">days_since_epoch</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">add_days</span>(<span class="c-con">self</span>, n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Date</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">weekday</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span></code></dt>
+<dd><p>ISO weekday: 1 is Monday, 7 is Sunday.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">is_leap_year</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">days_in_month</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">format_iso</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">parse_iso</span>(text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Date</span>, <span class="c-ty">String</span>]</code></dt>
+</dl>
     </section>
   </article>
 </div>
