@@ -65,6 +65,11 @@ derive.run            .       0  @native c derive.mz
 derive.run            .       0  @native wasm derive.mz
 retry.expand          .       0  expand retry.mz
 retry.run             .       0  run retry.mz
+macro_rep.run         .       0  run macro_rep.mz
+macro_rep.run         .       0  @native c macro_rep.mz
+macro_rep.run         .       0  @native llvm macro_rep.mz
+macro_rep.run         .       0  @native wasm macro_rep.mz
+macro_rep.expand      .       0  expand macro_rep.mz
 proved.prove          .       0  prove proved.mz --no-cache
 midpoint_bug.prove    .       1  prove midpoint_bug.mz --no-cache
 midpoint.prove        .       0  prove midpoint.mz --no-cache

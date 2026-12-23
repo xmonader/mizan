@@ -1,0 +1,34 @@
+module main
+
+// `$( ... ),*` repeats once per element of a `List[Code]`.
+macro fn list_of(items: Tokens) -> Expr {
+  var c = cursor(items)
+  var xs: List[Code] = []
+  while not at_end(c) {
+    xs.push(parse_expr(inout c))
+    let _ = expect_text(inout c, text: ",")
+  }
+  quote { [$( $xs * $xs ),*] }
+}
+
+// A macro in type position.
+macro fn pair_of(t: Type) -> Type {
+  quote { ($t, $t) }
+}
+
+// A macro in pattern position.
+macro fn ok_pair(a: Pattern, b: Pattern) -> Pattern {
+  quote { Ok(($a, $b)) }
+}
+
+fn describe(r: Result[pair_of!(Int), String]) -> String = match r {
+  ok_pair!(0, y) => "starts at zero, then ${y}"
+  ok_pair!(x, y) => "${x} and ${y}"
+  Err(e) => "error: ${e}"
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${list_of!(1, 2, 3)}")?
+  sys.out.print_line(describe(Ok((0, 5))))?
+  sys.out.print_line(describe(Ok((1, 2))))
+}
