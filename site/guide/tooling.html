@@ -204,7 +204,9 @@ functions.</p>
 <code>launch</code> (<code>program</code>, <code>args</code>, <code>stopOnEntry</code>), line and function breakpoints, <code>configurationDone</code>,
 <code>threads</code>, <code>stackTrace</code>, <code>scopes</code>, <code>variables</code> (records, enum variants, tuples, lists and maps expand, up to 1000 children),
 <code>evaluate</code> (the same paths as <code>print</code>), <code>continue</code>, <code>next</code>, <code>stepIn</code>, <code>stepOut</code>, <code>pause</code>,
-<code>terminate</code> and <code>disconnect</code>. Program output arrives as <code>output</code> events, compile errors as an
+<code>terminate</code> and <code>disconnect</code>. Tasks run one at a time in the interpreter and appear as one thread; the
+<code>stopped</code> event's description names the task, and the stack trace shows the stopped task's calls.
+Program output arrives as <code>output</code> events, compile errors as an
 <code>output</code> event and a non-zero exit code. The VS Code extension in <a href="https://github.com/xmonader/mizan/blob/main/editors/README.md">editors/vscode</a>
 registers a <code>mizan</code> debug type that runs it.</p>
 <p>Not yet: conditional breakpoints and hit counts, setting variables, breaking on panics, attaching to a

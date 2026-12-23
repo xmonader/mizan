@@ -199,7 +199,9 @@ functions.
 `launch` (`program`, `args`, `stopOnEntry`), line and function breakpoints, `configurationDone`,
 `threads`, `stackTrace`, `scopes`, `variables` (records, enum variants, tuples, lists and maps expand, up to 1000 children),
 `evaluate` (the same paths as `print`), `continue`, `next`, `stepIn`, `stepOut`, `pause`,
-`terminate` and `disconnect`. Program output arrives as `output` events, compile errors as an
+`terminate` and `disconnect`. Tasks run one at a time in the interpreter and appear as one thread; the
+`stopped` event's description names the task, and the stack trace shows the stopped task's calls.
+Program output arrives as `output` events, compile errors as an
 `output` event and a non-zero exit code. The VS Code extension in [editors/vscode](../editors/README.md)
 registers a `mizan` debug type that runs it.
 

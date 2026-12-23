@@ -130,7 +130,9 @@ impl<'a> Frontend<'a> for DapFront {
             "step"
         };
         self.stopped.store(true, Ordering::SeqCst);
-        self.conn.event("stopped", Json::obj([("reason", Json::Str(reason.into())), ("description", Json::Str(stop.reason.clone())), ("threadId", num(1)), ("allThreadsStopped", Json::Bool(true))]));
+        // Tasks run one at a time and are shown as one thread; the description names the task.
+        let description = if stop.task == 0 { stop.reason.clone() } else { format!("{} in task #{}", stop.reason, stop.task) };
+        self.conn.event("stopped", Json::obj([("reason", Json::Str(reason.into())), ("description", Json::Str(description)), ("threadId", num(1)), ("allThreadsStopped", Json::Bool(true))]));
         // Composite values the client may expand: reference 1000 + k is `vals[k]`; frame `i`'s
         // locals are reference `i + 1` (frame 0 is the innermost).
         let mut vals: Vec<Value<'a>> = Vec::new();
