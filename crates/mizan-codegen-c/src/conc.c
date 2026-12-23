@@ -337,6 +337,21 @@ static void mz_run_task(MzWorker *w, int id) {
     mz_nrun--;
     if (t->done && t->stack) { free(t->stack); t->stack = NULL; MZ_FIBER_FREE(t->fiber); t->fiber = NULL; }
 }
+/* A task cancelled before any worker started it finishes without running (the lock is held;
+ * dropping its function may close channels, so the drop runs as if under `mz_lock`). */
+static void mz_skip_task(int id) {
+    MzTask *t = mz_tk[id];
+    MzSB b; sb_init(&b);
+    sb_puts(&b, "panic: "); sb_puts(&b, MZ_CANCELLED); sb_ch(&b, '\n'); sb_puts(&b, t->site);
+    t->panic = sb_cstr(&b);
+    t->has_result = 1; t->started = 1;
+    V f = t->fn; t->fn = MZ_UNIT;
+    mz_lockn = 1;
+    mz_drop(f);
+    mz_lockn = 0;
+    t->done = 1;
+    mz_wake(MZ_TASK_KEY + id);
+}
 /* A worker's scheduler: run what is ready here, else start a new task, else sleep. */
 static void mz_wloop(MzWorker *w) {
     pthread_mutex_lock(&mz_lk);
@@ -345,6 +360,7 @@ static void mz_wloop(MzWorker *w) {
         int id = -1;
         if (w->rq.len) id = mz_ring_pop(&w->rq);
         else if (mz_nq.len) id = mz_ring_pop(&mz_nq);
+        if (id >= 0 && !mz_tk[id]->started && mz_tk[id]->cancelled) { mz_nready--; mz_skip_task(id); continue; }
         if (id >= 0) { mz_nready--; mz_run_task(w, id); continue; }
         if (!mz_nrun && !mz_nready && !mz_ntimed && mz_deadlock_wake()) continue;
         w->sleeping = 1;
@@ -544,7 +560,7 @@ static int64_t mz_ms(V v) { int64_t m = (v.t == T_INT || v.t == T_DUR) ? v.u.i :
 
 /* ---------- scopes and tasks ---------- */
 typedef struct MzActor MzActor;
-typedef struct MzScope { MzObj h; int64_t dl_ms, start; int closed, nt, capt, na, capa; int *tasks; MzActor **actors; } MzScope;
+typedef struct MzScope { MzObj h; int64_t dl_ms, start; int closed, nt, capt, na, capa, failed; int *tasks; MzActor **actors; } MzScope;
 typedef struct { MzObj h; int id; } MzTaskV;
 #define SCOPE(v) ((MzScope *)(v).u.o)
 
@@ -579,6 +595,7 @@ static V mz_b_spawn(V r, V f, V a1, const char *site) {
     free(loc);
     MzTask *t = mz_tk[id];
     t->fn = mz_dup(f); t->site = site; t->scope = sc;
+    if (sc->failed) t->cancelled = 1; /* parallel: a sibling has already failed */
 #ifdef MZ_THREADS
     if (mz_par <= 0) {
         t->stack = mz_alloc(MZ_TASK_STACK);
@@ -613,6 +630,7 @@ static int mz_is_cancel(const char *text) {
 static void mz_fail_siblings(MzTask *t) {
     MzScope *sc = t->scope;
     if (!sc || mz_is_cancel(t->panic)) return;
+    sc->failed = 1;
     for (int i = 0; i < sc->nt; i++) if (!mz_tk[sc->tasks[i]]->has_result) mz_cancel(sc->tasks[i]);
 }
 static V mz_c_join(V r, const char *site) {
