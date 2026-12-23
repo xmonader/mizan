@@ -45,9 +45,8 @@ fn runners() -> Vec<Runner> {
     v
 }
 
-/// Start `prog` (run from `dir`) with `args` and wait until it listens on `port`.
-fn start(r: Runner, prog: &Path, dir: &Path, port: u16, args: &[&str]) -> Server {
-    let mut cmd = match r {
+fn command(r: Runner, prog: &Path) -> Command {
+    match r {
         Runner::Interp => {
             let mut c = Command::new(env!("CARGO_BIN_EXE_mizan"));
             c.arg("run").arg(prog).arg("--");
@@ -60,7 +59,12 @@ fn start(r: Runner, prog: &Path, dir: &Path, port: u16, args: &[&str]) -> Server
             assert!(b.status.success(), "{backend} build of {}: {}", prog.display(), String::from_utf8_lossy(&b.stderr));
             Command::new(exe)
         }
-    };
+    }
+}
+
+/// Start `prog` (run from `dir`) with `args` and wait until it listens on `port`.
+fn start(r: Runner, prog: &Path, dir: &Path, port: u16, args: &[&str]) -> Server {
+    let mut cmd = command(r, prog);
     cmd.args(["--port", &port.to_string()]).args(args).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let s = Server(cmd.spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -188,6 +192,14 @@ fn http_server_features() {
         let n = rd2.read(&mut buf).unwrap_or(0);
         assert_eq!(n, 0, "{r:?}");
         assert!(t.elapsed() >= Duration::from_millis(300) && t.elapsed() < Duration::from_secs(5), "{r:?} idle close after {:?}", t.elapsed());
+        // the pooled client: reuse, a streamed body, parallel requests, a retry after the server closed an idle connection
+        let o = command(r, &prog.with_file_name("client.mz")).args(["--port", &port.to_string()]).output().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            "200 GET /one 0\nidle 1\n200 POST /two 7 naïve ✓\n200 part 0\npart 1\npart 2\n✓\nidle 1\n200 GET /par/0 0\n200 GET /par/1 0\n200 GET /par/2 0\n200 GET /par/3 0\nidle after parallel true\n200 GET /after-idle 0\n",
+            "{r:?} client\n{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
     }
 }
 
