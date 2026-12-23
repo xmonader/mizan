@@ -1,0 +1,35 @@
+// The binary-trees benchmark of the Computer Language Benchmarks Game, max depth 16:
+// allocation and freeing of many small tree nodes (reference counting here).
+enum Tree {
+  Leaf
+  Node(l: Tree, r: Tree)
+}
+
+fn make(d: Int) -> Tree {
+  if d == 0 { Leaf } else { Node(l: make(d - 1), r: make(d - 1)) }
+}
+
+fn check(t: Tree) -> Int = match t {
+  Leaf => 1
+  Node(l: l, r: r) => 1 + check(l) + check(r)
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let max_depth = 16
+  let stretch = max_depth + 1
+  sys.out.print_line("stretch tree of depth ${stretch}\t check: ${check(make(stretch))}")
+  let long_lived = make(max_depth)
+  var d = 4
+  while d <= max_depth {
+    let iters = 1.shift_left(max_depth - d + 4)
+    var sum = 0
+    var i = 0
+    while i < iters {
+      sum += check(make(d))
+      i += 1
+    }
+    sys.out.print_line("${iters}\t trees of depth ${d}\t check: ${sum}")
+    d += 2
+  }
+  sys.out.print_line("long lived tree of depth ${max_depth}\t check: ${check(long_lived)}")
+}

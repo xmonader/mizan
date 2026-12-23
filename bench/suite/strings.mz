@@ -1,0 +1,27 @@
+// Strings: build a 200 000-line text by appending, split it into lines and fields, replace,
+// search, join, and sum the numbers a regular expression finds in the first 20 000 lines.
+import std.regex.{Regex, RegexError}
+
+fn main(sys: System) -> Result[Unit, RegexError] {
+  var text = ""
+  for i in 0..<200000 {
+    text += "line ${i}: key${i % 97}=value${i * 7 % 1000};\n"
+  }
+  var fields = 0
+  var sevens = 0
+  var lines: List[String] = []
+  for line in text.lines() {
+    let parts = line.split("=")
+    fields += parts.len()
+    if line.contains("777") { sevens += 1 }
+    lines.push(line.replace("value", "v").to_upper())
+  }
+  let joined = lines.join("|")
+  let re = Regex.compile("V(\\d+)")?
+  var total = 0
+  for m in re.find_all(lines.take(20000).join("\n")) {
+    total += Int.parse(m.text.slice(1, m.text.len())).or(0)
+  }
+  sys.out.print_line("${text.len()} ${fields} ${sevens} ${joined.len()} ${total}")
+  Ok(())
+}

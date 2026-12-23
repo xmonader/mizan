@@ -1,0 +1,20 @@
+// Word frequency: read a text file, split it into words on whitespace, lowercase them,
+// count them in a map and print the ten most frequent (ties by word).
+import std.fs.{Path}
+fn main(sys: System) -> Result[Unit, IoError] {
+  let path = sys.args.positional()[0]
+  let text = sys.fs.read_only().read_text(Path.from(path))?
+  var counts: Map[String, Int] = Map.empty()
+  var total = 0
+  for w in text.words() {
+    let k = w.to_lower()
+    counts[k] = counts.get(k).or(0) + 1
+    total += 1
+  }
+  let top = counts.entries().sort_by(fn(e) => (-e.1, e.0)).take(10)
+  sys.out.print_line("${total} words, ${counts.len()} distinct")
+  for (w, n) in top {
+    sys.out.print_line("${n} ${w}")
+  }
+  Ok(())
+}

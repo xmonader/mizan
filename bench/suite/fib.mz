@@ -1,0 +1,8 @@
+// Naive recursive Fibonacci: function calls and checked integer arithmetic.
+fn fib(n: Int) -> Int {
+  if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${fib(32)}")
+}
