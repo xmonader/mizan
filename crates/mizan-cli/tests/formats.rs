@@ -18,16 +18,25 @@ fn run(cmd: &mut Command) -> String {
     String::from_utf8(o.stdout).expect("utf-8 output")
 }
 
+/// The output of `prog` with `args` as a native executable from the C backend, if there is a C
+/// compiler.
+fn native_output(prog: &Path, args: &[String], dir: &Path) -> Option<String> {
+    let mizan = env!("CARGO_BIN_EXE_mizan");
+    if !Command::new("cc").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        return None;
+    }
+    let exe = std::env::temp_dir().join(format!("mizan-formats-{}-{}", std::process::id(), prog.file_stem().unwrap().to_string_lossy()));
+    run(Command::new(mizan).arg("build").arg(prog).arg("-o").arg(&exe));
+    let out = run(Command::new(&exe).args(args).current_dir(dir));
+    let _ = std::fs::remove_file(&exe);
+    Some(out)
+}
+
 /// The outputs of `prog` with `args` in the interpreter and, with a C compiler, natively.
 fn mizan_outputs(prog: &Path, args: &[String], dir: &Path) -> Vec<(&'static str, String)> {
     let mizan = env!("CARGO_BIN_EXE_mizan");
     let mut outs = vec![("interpreter", run(Command::new(mizan).arg("run").arg(prog).args(args).current_dir(dir)))];
-    if Command::new("cc").arg("--version").output().is_ok_and(|o| o.status.success()) {
-        let exe = std::env::temp_dir().join(format!("mizan-formats-{}-{}", std::process::id(), prog.file_stem().unwrap().to_string_lossy()));
-        run(Command::new(mizan).arg("build").arg(prog).arg("-o").arg(&exe));
-        outs.push(("C backend", run(Command::new(&exe).args(args).current_dir(dir))));
-        let _ = std::fs::remove_file(&exe);
-    }
+    outs.extend(native_output(prog, args, dir).map(|o| ("C backend", o)));
     outs
 }
 
@@ -66,4 +75,40 @@ fn time_zones_match_zoneinfo() {
     for (who, got) in mizan_outputs(&dir.join("tz_offsets.mz"), &[], &dir) {
         assert_eq!(got, want, "std.time ({who}) and zoneinfo disagree");
     }
+}
+
+#[test]
+fn compress_matches_zlib_and_gzip() {
+    if !python_has("zlib") || !python_has("gzip") {
+        eprintln!("note: skipping: python3 with zlib and gzip is not available");
+        return;
+    }
+    let src = root().join("tests/formats");
+    let py = src.join("compress_check.py");
+    let prog = src.join("compress_check.mz");
+    let base = std::env::temp_dir().join(format!("mizan-compress-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    // The interpreter is slow on large inputs, so it gets the small ones and the native
+    // executable gets all of them.
+    let (all, small) = (base.join("all"), base.join("small"));
+    for d in [&all, &small] {
+        std::fs::create_dir_all(d).unwrap();
+        run(Command::new("python3").arg("-I").arg(&py).arg("make").arg(d));
+    }
+    for e in std::fs::read_dir(&small).unwrap() {
+        let p = e.unwrap().path();
+        let stem = p.file_name().unwrap().to_string_lossy().split('.').next().unwrap().to_string();
+        if !["empty", "one", "bytes", "random"].contains(&stem.as_str()) {
+            std::fs::remove_file(&p).unwrap();
+        }
+    }
+    let mut runs = mizan_outputs(&prog, &[small.to_string_lossy().into_owned()], &small).into_iter().map(|(w, o)| (w, o, &small, 4)).collect::<Vec<_>>();
+    runs.extend(native_output(&prog, &[all.to_string_lossy().into_owned()], &all).map(|o| ("C backend", o, &all, 7)));
+    for (who, got, dir, want) in runs {
+        assert_eq!(got.lines().count(), want, "{who}: {got}");
+        assert!(got.lines().all(|l| l.ends_with(" ok ok ok")), "std.compress ({who}) could not read Python's output: {got}");
+        let verdict = run(Command::new("python3").arg("-I").arg(&py).arg("verify").arg(dir));
+        assert!(verdict.lines().count() == want && verdict.lines().all(|l| l.contains(" ok ")), "Python could not read std.compress ({who}) output: {verdict}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
 }

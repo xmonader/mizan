@@ -1,0 +1,38 @@
+// Run by crates/mizan-cli/tests/formats.rs: for every `<name>.bin` in the directory given as the
+// argument, decompress the files Python made from it (`<name>.<level>.zz`, `.gz`, `.raw`) and
+// write `<name>.mz<level>.zz`, `.gz` and `.raw` for Python to decompress.
+import std.compress.{deflate, inflate, zlib_compress, zlib_decompress, gzip_compress, gzip_decompress}
+import std.fs.{Fs, FsError}
+
+fn check(fs: Fs, name: String, orig: Bytes) -> Result[String, FsError] {
+  var out: List[String] = []
+  for lv in [1, 6, 9] {
+    let zz = fs.read_bytes(Path.from("${name}.${lv}.zz"))?
+    let gz = fs.read_bytes(Path.from("${name}.${lv}.gz"))?
+    let raw = fs.read_bytes(Path.from("${name}.${lv}.raw"))?
+    let ok = zlib_decompress(zz, max_output: 100000000) == Ok(orig) and gzip_decompress(
+      gz,
+      max_output: 100000000,
+    ) == Ok(orig) and inflate(raw, max_output: 100000000) == Ok(orig)
+    out.push(if ok { "ok" } else { "BAD" })
+  }
+  for lv in [0, 1, 6, 9] {
+    fs.write_bytes(Path.from("${name}.mz${lv}.zz"), zlib_compress(orig, level: lv))?
+    fs.write_bytes(Path.from("${name}.mz${lv}.gz"), gzip_compress(orig, level: lv))?
+    fs.write_bytes(Path.from("${name}.mz${lv}.raw"), deflate(orig, level: lv))?
+  }
+  Ok(out.join(" "))
+}
+
+fn main(sys: System) -> Result[Unit, FsError] {
+  let dir = sys.args.positional()[0]
+  let fs = sys.fs.under(Path.from(dir))
+  for f in fs.list_dir(Path.from("."))? {
+    if f.ends_with(".bin") {
+      let name = f.slice(0, f.len() - 4)
+      let orig = fs.read_bytes(Path.from(f))?
+      sys.out.print_line(name + " " + check(fs, name: name, orig: orig)?)
+    }
+  }
+  Ok(())
+}

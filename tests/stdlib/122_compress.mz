@@ -1,0 +1,44 @@
+// expect-output: true Ok("hello hello hello hello, mizan mizan mizan")
+// expect-output: Ok("hello hello hello")
+// expect-output: levels: true true true true true true true true
+// expect-output: Err("compressed data ends early") Err("a zlib stream is at least 6 bytes long")
+// expect-output: Err("the zlib Adler-32 checksum does not match") Err("the decompressed data is larger than the limit of 5 bytes")
+// expect-output: Err("not a gzip file: wrong magic number")
+// expect-output: Ok("abcd") 20
+// std.compress: DEFLATE, zlib and gzip in both directions; damaged input is an error, not a panic.
+import std.compress.{deflate, inflate, zlib_compress, zlib_decompress, gzip_compress, gzip_decompress}
+
+fn main(sys: System) {
+  let o = sys.out
+  let text = "hello hello hello hello, mizan mizan mizan".to_bytes()
+  let z = zlib_compress(text, level: 6)
+  o.print_line(
+    "${z.len() < text.len()} ${zlib_decompress(z, max_output: 1000).map(fn(b) => b.to_text_lossy())}",
+  )
+  let py = Bytes.from_ints([120, 156, 203, 72, 205, 201, 201, 87, 200, 64, 144, 0, 58, 46, 6, 125])
+  o.print_line("${zlib_decompress(py, max_output: 100).map(fn(b) => b.to_text_lossy())}")
+  o.print("levels:")
+  for lv in [0, 1, 6, 9] {
+    let g = gzip_compress(text, level: lv)
+    let d = deflate(text, level: lv)
+    o.print(
+      " ${gzip_decompress(g, max_output: 1000) == Ok(text)} ${inflate(d, max_output: 1000) == Ok(text)}",
+    )
+  }
+  o.print_line("")
+  o.print_line(
+    "${inflate(Bytes.from_ints([]), max_output: 10)} ${zlib_decompress(Bytes.from_ints([1, 2, 3]), max_output: 10)}",
+  )
+  var bad = z.to_ints()
+  bad[bad.len() - 1] = (bad[bad.len() - 1] + 1) % 256
+  o.print_line(
+    "${zlib_decompress(Bytes.from_ints(bad), max_output: 1000)} ${zlib_decompress(z, max_output: 5)}",
+  )
+  o.print_line("${gzip_decompress("not a gzip file at all".to_bytes(), max_output: 10)}")
+  let two = gzip_compress("ab".to_bytes(), level: 6).concat(
+    gzip_compress("cd".to_bytes(), level: 1),
+  )
+  o.print_line(
+    "${gzip_decompress(two, max_output: 10).map(fn(b) => b.to_text_lossy())} ${gzip_compress(Bytes.from_ints([]), level: 6).len()}",
+  )
+}

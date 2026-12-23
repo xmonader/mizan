@@ -1,0 +1,957 @@
+// std.compress: DEFLATE (RFC 1951) and its zlib (RFC 1950) and gzip (RFC 1952) wrappings, both
+// directions, written in Mizan. The encoder uses LZ77 with hash chains and picks, per block,
+// whichever of a dynamic Huffman code, the fixed code or a stored copy is smallest. See
+// docs/stdlib.md, "std.compress".
+module std.compress
+
+record CzIn {
+  b: List[Int]
+  pos: Int
+  bit: Int
+  bits: Int
+}
+
+fn cz_need(inout s: CzIn, n: Int) -> Result[Int, String] {
+  while s.bits < n {
+    if s.pos >= s.b.len() { return Err("compressed data ends early") }
+    s.bit = s.bit + s.b[s.pos].shift_left(s.bits)
+    s.pos += 1
+    s.bits += 8
+  }
+  let v = s.bit.bit_and(1.shift_left(n) - 1)
+  s.bit = s.bit.shift_right(n)
+  s.bits -= n
+  Ok(v)
+}
+
+// A canonical Huffman code as counts per length and symbols in code order (as in zlib's puff).
+record CzCode {
+  counts: List[Int]
+  symbols: List[Int]
+}
+
+fn cz_code(lengths: List[Int]) -> Result[CzCode, String] {
+  var counts: List[Int] = []
+  var l = 0
+  while l <= 15 {
+    counts.push(0)
+    l += 1
+  }
+  for x in lengths {
+    counts[x] = counts[x] + 1
+  }
+  var left = 1
+  l = 1
+  while l <= 15 {
+    left = left * 2 - counts[l]
+    if left < 0 { return Err("invalid Huffman code: too many codes of length ${l}") }
+    l += 1
+  }
+  var offs: List[Int] = [0, 0]
+  l = 1
+  while l < 15 {
+    offs.push(offs[l] + counts[l])
+    l += 1
+  }
+  var symbols: List[Int] = []
+  for _ in lengths {
+    symbols.push(0)
+  }
+  var sym = 0
+  while sym < lengths.len() {
+    let n = lengths[sym]
+    if n != 0 {
+      symbols[offs[n]] = sym
+      offs[n] = offs[n] + 1
+    }
+    sym += 1
+  }
+  counts[0] = 0
+  Ok(CzCode(counts: counts, symbols: symbols))
+}
+
+fn cz_decode(inout s: CzIn, c: CzCode) -> Result[Int, String] {
+  var code = 0
+  var first = 0
+  var index = 0
+  var len = 1
+  while len <= 15 {
+    code = code + cz_need(inout s, n: 1)?
+    let count = c.counts[len]
+    if code - count < first { return Ok(c.symbols[index + (code - first)]) }
+    index += count
+    first = (first + count) * 2
+    code = code * 2
+    len += 1
+  }
+  Err("invalid Huffman code in the compressed data")
+}
+
+fn cz_len_base() -> List[Int] = [
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  13,
+  15,
+  17,
+  19,
+  23,
+  27,
+  31,
+  35,
+  43,
+  51,
+  59,
+  67,
+  83,
+  99,
+  115,
+  131,
+  163,
+  195,
+  227,
+  258,
+]
+
+fn cz_len_extra() -> List[Int] = [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  1,
+  1,
+  1,
+  1,
+  2,
+  2,
+  2,
+  2,
+  3,
+  3,
+  3,
+  3,
+  4,
+  4,
+  4,
+  4,
+  5,
+  5,
+  5,
+  5,
+  0,
+]
+
+fn cz_dist_base() -> List[Int] = [
+  1,
+  2,
+  3,
+  4,
+  5,
+  7,
+  9,
+  13,
+  17,
+  25,
+  33,
+  49,
+  65,
+  97,
+  129,
+  193,
+  257,
+  385,
+  513,
+  769,
+  1025,
+  1537,
+  2049,
+  3073,
+  4097,
+  6145,
+  8193,
+  12289,
+  16385,
+  24577,
+]
+
+fn cz_dist_extra() -> List[Int] = [
+  0,
+  0,
+  0,
+  0,
+  1,
+  1,
+  2,
+  2,
+  3,
+  3,
+  4,
+  4,
+  5,
+  5,
+  6,
+  6,
+  7,
+  7,
+  8,
+  8,
+  9,
+  9,
+  10,
+  10,
+  11,
+  11,
+  12,
+  12,
+  13,
+  13,
+]
+
+fn cz_fixed_lengths() -> List[Int] {
+  var ls: List[Int] = []
+  var i = 0
+  while i < 288 {
+    ls.push(if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 })
+    i += 1
+  }
+  ls
+}
+
+fn cz_codes(inout s: CzIn, inout out: List[Int], lit: CzCode, dist: CzCode, max: Int) -> Result[Unit, String] {
+  let lb = cz_len_base()
+  let le = cz_len_extra()
+  let db = cz_dist_base()
+  let de = cz_dist_extra()
+  while true {
+    let sym = cz_decode(inout s, c: lit)?
+    if sym < 256 {
+      if out.len() >= max {
+        return Err("the decompressed data is larger than the limit of ${max} bytes")
+      }
+      out.push(sym)
+    } else if sym == 256 {
+      return Ok(())
+    } else {
+      let k = sym - 257
+      if k >= 29 { return Err("invalid length code ${sym}") }
+      let len = lb[k] + cz_need(inout s, n: le[k])?
+      let ds = cz_decode(inout s, c: dist)?
+      if ds >= 30 { return Err("invalid distance code ${ds}") }
+      let d = db[ds] + cz_need(inout s, n: de[ds])?
+      if d > out.len() { return Err("a distance reaches before the start of the data") }
+      if out.len() + len > max {
+        return Err("the decompressed data is larger than the limit of ${max} bytes")
+      }
+      var i = 0
+      let from = out.len() - d
+      while i < len {
+        out.push(out[from + i])
+        i += 1
+      }
+    }
+  }
+  Ok(())
+}
+
+fn cz_dynamic(inout s: CzIn) -> Result[(CzCode, CzCode), String] {
+  let nlen = cz_need(inout s, n: 5)? + 257
+  let ndist = cz_need(inout s, n: 5)? + 1
+  let ncode = cz_need(inout s, n: 4)? + 4
+  if nlen > 286 or ndist > 30 { return Err("invalid dynamic block header") }
+  let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+  var cl: List[Int] = []
+  for _ in order {
+    cl.push(0)
+  }
+  var i = 0
+  while i < ncode {
+    cl[order[i]] = cz_need(inout s, n: 3)?
+    i += 1
+  }
+  let lencode = cz_code(cl)?
+  var lengths: List[Int] = []
+  while lengths.len() < nlen + ndist {
+    let sym = cz_decode(inout s, c: lencode)?
+    if sym < 16 {
+      lengths.push(sym)
+      continue
+    }
+    var rep = 0
+    var val = 0
+    if sym == 16 {
+      if lengths.is_empty() { return Err("a repeat code with no previous length") }
+      val = lengths[lengths.len() - 1]
+      rep = 3 + cz_need(inout s, n: 2)?
+    } else if sym == 17 {
+      rep = 3 + cz_need(inout s, n: 3)?
+    } else {
+      rep = 11 + cz_need(inout s, n: 7)?
+    }
+    if lengths.len() + rep > nlen + ndist {
+      return Err("code lengths overflow the dynamic block header")
+    }
+    var k = 0
+    while k < rep {
+      lengths.push(val)
+      k += 1
+    }
+  }
+  if lengths[256] == 0 { return Err("the dynamic block has no end-of-block code") }
+  let lit = cz_code(lengths.take(nlen))?
+  let dist = cz_code(lengths.skip(nlen))?
+  Ok((lit, dist))
+}
+
+// Inflate raw DEFLATE data starting at `s`; the cursor is left after the last block.
+fn cz_inflate(inout s: CzIn, max: Int) -> Result[List[Int], String] {
+  var out: List[Int] = []
+  var last = 0
+  while last == 0 {
+    last = cz_need(inout s, n: 1)?
+    let kind = cz_need(inout s, n: 2)?
+    if kind == 0 {
+      s.bit = 0
+      s.bits = 0
+      if s.pos + 4 > s.b.len() { return Err("compressed data ends early") }
+      let n = s.b[s.pos] + s.b[s.pos + 1] * 256
+      let nn = s.b[s.pos + 2] + s.b[s.pos + 3] * 256
+      if n != 65535 - nn { return Err("a stored block's length check failed") }
+      s.pos += 4
+      if s.pos + n > s.b.len() { return Err("compressed data ends early") }
+      if out.len() + n > max {
+        return Err("the decompressed data is larger than the limit of ${max} bytes")
+      }
+      out = out.concat(s.b.slice(s.pos, s.pos + n))
+      s.pos += n
+    } else if kind == 1 {
+      let lit = cz_code(cz_fixed_lengths())?
+      var dl: List[Int] = []
+      while dl.len() < 30 {
+        dl.push(5)
+      }
+      let dist = cz_code(dl)?
+      cz_codes(inout s, out: inout out, lit: lit, dist: dist, max: max)?
+    } else if kind == 2 {
+      let codes = cz_dynamic(inout s)?
+      cz_codes(inout s, out: inout out, lit: codes.0, dist: codes.1, max: max)?
+    } else {
+      return Err("invalid block type 3")
+    }
+  }
+  Ok(out)
+}
+
+// ===== Encoding =====
+
+record CzOut {
+  out: List[Int]
+  bit: Int
+  bits: Int
+}
+
+fn cz_put(inout w: CzOut, value: Int, n: Int) {
+  w.bit = w.bit + value.shift_left(w.bits)
+  w.bits += n
+  while w.bits >= 8 {
+    w.out.push(w.bit.bit_and(255))
+    w.bit = w.bit.shift_right(8)
+    w.bits -= 8
+  }
+}
+
+fn cz_flush(inout w: CzOut) {
+  if w.bits > 0 { w.out.push(w.bit.bit_and(255)) }
+  w.bit = 0
+  w.bits = 0
+}
+
+fn cz_rev(code: Int, n: Int) -> Int {
+  var r = 0
+  var c = code
+  var i = 0
+  while i < n {
+    r = r * 2 + c.bit_and(1)
+    c = c.shift_right(1)
+    i += 1
+  }
+  r
+}
+
+// Canonical codes (bit-reversed, ready to write) for code lengths.
+fn cz_canon(lengths: List[Int]) -> List[Int] {
+  var count: List[Int] = []
+  while count.len() < 16 {
+    count.push(0)
+  }
+  for l in lengths {
+    count[l] = count[l] + 1
+  }
+  count[0] = 0
+  var nx: List[Int] = [0]
+  var code = 0
+  var b = 1
+  while b < 16 {
+    code = (code + count[b - 1]) * 2
+    nx.push(code)
+    b += 1
+  }
+  var out: List[Int] = []
+  for l in lengths {
+    if l == 0 {
+      out.push(0)
+    } else {
+      out.push(cz_rev(nx[l], n: l))
+      nx[l] = nx[l] + 1
+    }
+  }
+  out
+}
+
+// Huffman code lengths for `freqs`, none longer than `limit` (frequencies are halved until the
+// code fits). A lone used symbol gets length 1.
+fn cz_lengths(freqs: List[Int], limit: Int) -> List[Int] {
+  var f = freqs
+  while true {
+    var weight: List[Int] = []
+    var parent: List[Int] = []
+    var alive: List[Bool] = []
+    var used = 0
+    for x in f {
+      weight.push(x)
+      parent.push(-1)
+      alive.push(x > 0)
+      if x > 0 { used += 1 }
+    }
+    var lens: List[Int] = []
+    for x in f {
+      lens.push(0)
+    }
+    if used == 0 { return lens }
+    if used == 1 {
+      var i = 0
+      while i < f.len() {
+        if f[i] > 0 { lens[i] = 1 }
+        i += 1
+      }
+      return lens
+    }
+    var left = used
+    while left > 1 {
+      var a = -1
+      var b = -1
+      var i = 0
+      while i < weight.len() {
+        if alive[i] {
+          if a < 0 or weight[i] < weight[a] {
+            b = a
+            a = i
+          } else if b < 0 or weight[i] < weight[b] {
+            b = i
+          }
+        }
+        i += 1
+      }
+      weight.push(weight[a] + weight[b])
+      parent.push(-1)
+      alive.push(true)
+      alive[a] = false
+      alive[b] = false
+      parent[a] = weight.len() - 1
+      parent[b] = weight.len() - 1
+      left -= 1
+    }
+    var longest = 0
+    var i = 0
+    while i < f.len() {
+      if f[i] > 0 {
+        var d = 0
+        var p = i
+        while parent[p] >= 0 {
+          p = parent[p]
+          d += 1
+        }
+        lens[i] = d
+        if d > longest { longest = d }
+      }
+      i += 1
+    }
+    if longest <= limit { return lens }
+    f = f.map(fn(x) => if x == 0 { 0 } else { (x + 1) / 2 })
+  }
+  []
+}
+
+fn cz_log2(x: Int) -> Int {
+  var n = 0
+  var v = x
+  while v > 1 {
+    v = v.shift_right(1)
+    n += 1
+  }
+  n
+}
+
+// The length code (0..28, add 257) of a match length 3..258.
+fn cz_len_code(len: Int) -> Int {
+  if len == 258 { return 28 }
+  let l = len - 3
+  if l < 8 { return l }
+  let e = cz_log2(l) - 2
+  4 * e + 4 + l.shift_right(e).bit_and(3)
+}
+
+// The distance code (0..29) of a distance 1..32768.
+fn cz_dist_code(d: Int) -> Int {
+  let x = d - 1
+  if x < 4 { return x }
+  let e = cz_log2(x) - 1
+  2 * e + 2 + x.shift_right(e).bit_and(1)
+}
+
+// LZ77 tokens: a literal is `(byte, 0)`, a match `(length, distance)`.
+fn cz_tokens(
+  b: List[Int],
+  from: Int,
+  to: Int,
+  chain: Int,
+  inout head: List[Int],
+  inout prev: List[Int],
+) -> List[(Int, Int)] {
+  var toks: List[(Int, Int)] = []
+  var i = from
+  while i < to {
+    var best = 0
+    var bestd = 0
+    if i + 2 < b.len() and chain > 0 {
+      let h = (b[i] * 1024 + b[i + 1] * 32 + b[i + 2]).bit_and(head.len() - 1)
+      var cand = head[h]
+      var tries = 0
+      while cand >= 0 and i - cand <= 32768 and tries < chain {
+        if b[cand + best] == b[i + best] or best == 0 {
+          var n = 0
+          let lim = if to - i < 258 { to - i } else { 258 }
+          while n < lim and b[cand + n] == b[i + n] {
+            n += 1
+          }
+          if n > best {
+            best = n
+            bestd = i - cand
+            if n == lim { break }
+          }
+        }
+        // A slot of `prev` is reused every 32768 positions; a chain only goes backwards.
+        let nx = prev[cand % prev.len()]
+        if nx >= cand { break }
+        cand = nx
+        tries += 1
+      }
+    }
+    if best >= 3 {
+      toks.push((best, bestd))
+      var k = 0
+      while k < best {
+        cz_insert(b, at: i + k, head: inout head, prev: inout prev)
+        k += 1
+      }
+      i += best
+    } else {
+      toks.push((b[i], 0))
+      cz_insert(b, at: i, head: inout head, prev: inout prev)
+      i += 1
+    }
+  }
+  toks
+}
+
+fn cz_insert(b: List[Int], at: Int, inout head: List[Int], inout prev: List[Int]) {
+  if at + 2 >= b.len() { return }
+  let h = (b[at] * 1024 + b[at + 1] * 32 + b[at + 2]).bit_and(head.len() - 1)
+  prev[at % prev.len()] = head[h]
+  head[h] = at
+}
+
+fn cz_write_tokens(
+  inout w: CzOut,
+  toks: List[(Int, Int)],
+  lcodes: List[Int],
+  llens: List[Int],
+  dcodes: List[Int],
+  dlens: List[Int],
+) {
+  let le = cz_len_extra()
+  let lb = cz_len_base()
+  let de = cz_dist_extra()
+  let db = cz_dist_base()
+  for t in toks {
+    if t.1 == 0 {
+      cz_put(inout w, value: lcodes[t.0], n: llens[t.0])
+    } else {
+      let k = cz_len_code(t.0)
+      cz_put(inout w, value: lcodes[257 + k], n: llens[257 + k])
+      cz_put(inout w, value: t.0 - lb[k], n: le[k])
+      let d = cz_dist_code(t.1)
+      cz_put(inout w, value: dcodes[d], n: dlens[d])
+      cz_put(inout w, value: t.1 - db[d], n: de[d])
+    }
+  }
+  cz_put(inout w, value: lcodes[256], n: llens[256])
+}
+
+// Run-length coded code lengths (symbols 0..18 with their extra bits).
+fn cz_rle(ls: List[Int]) -> List[(Int, Int)] {
+  var out: List[(Int, Int)] = []
+  var i = 0
+  while i < ls.len() {
+    let v = ls[i]
+    var run = 1
+    while i + run < ls.len() and ls[i + run] == v {
+      run += 1
+    }
+    var left = run
+    if v == 0 {
+      while left >= 11 {
+        let n = if left > 138 { 138 } else { left }
+        out.push((18, n - 11))
+        left -= n
+      }
+      if left >= 3 {
+        out.push((17, left - 3))
+        left = 0
+      }
+    } else {
+      out.push((v, 0))
+      left -= 1
+      while left >= 3 {
+        let n = if left > 6 { 6 } else { left }
+        out.push((16, n - 3))
+        left -= n
+      }
+    }
+    while left > 0 {
+      out.push((v, 0))
+      left -= 1
+    }
+    i += run
+  }
+  out
+}
+
+fn cz_block_bits(toks: List[(Int, Int)], llens: List[Int], dlens: List[Int]) -> Int {
+  var bits = llens[256]
+  let le = cz_len_extra()
+  let de = cz_dist_extra()
+  for t in toks {
+    if t.1 == 0 {
+      bits += llens[t.0]
+    } else {
+      let k = cz_len_code(t.0)
+      let d = cz_dist_code(t.1)
+      bits += llens[257 + k] + le[k] + dlens[d] + de[d]
+    }
+  }
+  bits
+}
+
+fn cz_block(inout w: CzOut, b: List[Int], from: Int, to: Int, toks: List[(Int, Int)], last: Bool) {
+  if toks.is_empty() {
+    cz_stored(inout w, b: b, from: from, to: to, last: last)
+    return
+  }
+  var lf: List[Int] = []
+  while lf.len() < 286 {
+    lf.push(0)
+  }
+  var df: List[Int] = []
+  while df.len() < 30 {
+    df.push(0)
+  }
+  lf[256] = 1
+  for t in toks {
+    if t.1 == 0 {
+      lf[t.0] = lf[t.0] + 1
+    } else {
+      let k = 257 + cz_len_code(t.0)
+      lf[k] = lf[k] + 1
+      let d = cz_dist_code(t.1)
+      df[d] = df[d] + 1
+    }
+  }
+  if df.all(fn(x) => x == 0) { df[0] = 1 }
+  let llens = cz_lengths(lf, limit: 15)
+  let dlens = cz_lengths(df, limit: 15)
+  var nlit = 286
+  while nlit > 257 and llens[nlit - 1] == 0 {
+    nlit -= 1
+  }
+  var ndist = 30
+  while ndist > 1 and dlens[ndist - 1] == 0 {
+    ndist -= 1
+  }
+  let rle = cz_rle(llens.take(nlit).concat(dlens.take(ndist)))
+  var cf: List[Int] = []
+  while cf.len() < 19 {
+    cf.push(0)
+  }
+  for r in rle {
+    cf[r.0] = cf[r.0] + 1
+  }
+  let clens = cz_lengths(cf, limit: 7)
+  let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+  var ncl = 19
+  while ncl > 4 and clens[order[ncl - 1]] == 0 {
+    ncl -= 1
+  }
+  var hdr = 14 + ncl * 3
+  for r in rle {
+    hdr += clens[r.0] + (if r.0 == 16 {
+      2
+    } else if r.0 == 17 {
+      3
+    } else if r.0 == 18 {
+      7
+    } else {
+      0
+    })
+  }
+  let dyn_bits = hdr + cz_block_bits(toks, llens: llens, dlens: dlens)
+  let fl = cz_fixed_lengths()
+  var fd: List[Int] = []
+  while fd.len() < 30 {
+    fd.push(5)
+  }
+  let fixed_bits = cz_block_bits(toks, llens: fl, dlens: fd)
+  let stored_bits = (to - from) * 8 + 32 + 8
+  let lastbit = if last { 1 } else { 0 }
+  if stored_bits <= dyn_bits and stored_bits <= fixed_bits {
+    cz_stored(inout w, b: b, from: from, to: to, last: last)
+  } else if fixed_bits <= dyn_bits {
+    cz_put(inout w, value: lastbit + 2, n: 3)
+    cz_write_tokens(
+      inout w,
+      toks: toks,
+      lcodes: cz_canon(fl),
+      llens: fl,
+      dcodes: cz_canon(fd),
+      dlens: fd,
+    )
+  } else {
+    cz_put(inout w, value: lastbit + 4, n: 3)
+    cz_put(inout w, value: nlit - 257, n: 5)
+    cz_put(inout w, value: ndist - 1, n: 5)
+    cz_put(inout w, value: ncl - 4, n: 4)
+    var i = 0
+    while i < ncl {
+      cz_put(inout w, value: clens[order[i]], n: 3)
+      i += 1
+    }
+    let ccodes = cz_canon(clens)
+    for r in rle {
+      cz_put(inout w, value: ccodes[r.0], n: clens[r.0])
+      if r.0 == 16 { cz_put(inout w, value: r.1, n: 2) }
+      if r.0 == 17 { cz_put(inout w, value: r.1, n: 3) }
+      if r.0 == 18 { cz_put(inout w, value: r.1, n: 7) }
+    }
+    cz_write_tokens(
+      inout w,
+      toks: toks,
+      lcodes: cz_canon(llens),
+      llens: llens,
+      dcodes: cz_canon(dlens),
+      dlens: dlens,
+    )
+  }
+}
+
+fn cz_stored(inout w: CzOut, b: List[Int], from: Int, to: Int, last: Bool) {
+  cz_put(inout w, value: if last { 1 } else { 0 }, n: 3)
+  cz_flush(inout w)
+  let n = to - from
+  w.out = w.out.concat(
+    [n.bit_and(255), n.shift_right(8), (65535 - n).bit_and(255), (65535 - n).shift_right(8)],
+  ).concat(
+    b.slice(from, to),
+  )
+}
+
+fn cz_deflate(b: List[Int], level: Int) -> List[Int] {
+  let chain = if level <= 0 {
+    0
+  } else if level >= 9 {
+    1024
+  } else {
+    [0, 4, 8, 16, 32, 64, 128, 256, 512][level]
+  }
+  var head: List[Int] = []
+  let hsize = if b.len() > 65536 { 32768 } else if b.len() > 4096 { 8192 } else { 1024 }
+  while head.len() < hsize {
+    head.push(-1)
+  }
+  var prev: List[Int] = []
+  while prev.len() < 32768 and prev.len() < b.len() {
+    prev.push(-1)
+  }
+  var w = CzOut(out: [], bit: 0, bits: 0)
+  if b.is_empty() {
+    cz_put(inout w, value: 3, n: 3)
+    cz_put(inout w, value: 0, n: 7)
+    cz_flush(inout w)
+    return w.out
+  }
+  let block = if chain == 0 { 65535 } else { 32768 }
+  var from = 0
+  while from < b.len() {
+    let to = if b.len() - from > block { from + block } else { b.len() }
+    let toks: List[(Int, Int)] = if chain == 0 {
+      []
+    } else {
+      cz_tokens(b, from: from, to: to, chain: chain, head: inout head, prev: inout prev)
+    }
+    cz_block(inout w, b: b, from: from, to: to, toks: toks, last: to == b.len())
+    from = to
+  }
+  cz_flush(inout w)
+  w.out
+}
+
+fn cz_u32be(n: Int) -> List[Int] = [
+  n.shift_right(24).bit_and(255),
+  n.shift_right(16).bit_and(255),
+  n.shift_right(8).bit_and(255),
+  n.bit_and(255),
+]
+
+fn cz_u32le(n: Int) -> List[Int] = [
+  n.bit_and(255),
+  n.shift_right(8).bit_and(255),
+  n.shift_right(16).bit_and(255),
+  n.shift_right(24).bit_and(255),
+]
+
+fn cz_level(level: Int) -> Int
+  requires level >= 0 and level <= 9
+{
+  level
+}
+
+// ===== The public functions =====
+
+// Raw DEFLATE at `level` 0 (stored) to 9 (slowest, smallest); 6 is the usual choice.
+pub fn deflate(data: Bytes, level: Int) -> Bytes = Bytes.from_ints(
+  cz_deflate(data.to_ints(), level: cz_level(level)),
+)
+
+// Raw DEFLATE data back to bytes; at most `max_output` bytes are produced (an error beyond).
+pub fn inflate(data: Bytes, max_output: Int) -> Result[Bytes, String] {
+  var s = CzIn(b: data.to_ints(), pos: 0, bit: 0, bits: 0)
+  let out = cz_inflate(inout s, max: max_output)?
+  Ok(Bytes.from_ints(out))
+}
+
+// A zlib stream (RFC 1950): a two-byte header, DEFLATE data, the Adler-32 of the data.
+pub fn zlib_compress(data: Bytes, level: Int) -> Bytes {
+  let lv = cz_level(level)
+  let flevel = if lv < 2 { 0 } else if lv < 6 { 1 } else if lv == 6 { 2 } else { 3 }
+  let cmf = 120
+  var flg = flevel * 64
+  flg = flg + (31 - (cmf * 256 + flg) % 31) % 31
+  Bytes.from_ints(
+    [cmf, flg].concat(cz_deflate(data.to_ints(), level: lv)).concat(cz_u32be(data.adler32())),
+  )
+}
+
+pub fn zlib_decompress(data: Bytes, max_output: Int) -> Result[Bytes, String] {
+  let b = data.to_ints()
+  if b.len() < 6 { return Err("a zlib stream is at least 6 bytes long") }
+  if b[0].bit_and(15) != 8 or b[0].shift_right(4) > 7 {
+    return Err("not a zlib stream: unknown compression method")
+  }
+  if (b[0] * 256 + b[1]) % 31 != 0 { return Err("not a zlib stream: the header check failed") }
+  if b[1].bit_and(32) != 0 { return Err("zlib streams with a preset dictionary are not supported") }
+  var s = CzIn(b: b, pos: 2, bit: 0, bits: 0)
+  let out = cz_inflate(inout s, max: max_output)?
+  if s.pos + 4 > b.len() { return Err("the zlib stream ends before its Adler-32 checksum") }
+  let want = ((b[s.pos] * 256 + b[s.pos + 1]) * 256 + b[s.pos + 2]) * 256 + b[s.pos + 3]
+  let res = Bytes.from_ints(out)
+  if res.adler32() != want { return Err("the zlib Adler-32 checksum does not match") }
+  Ok(res)
+}
+
+// A gzip file (RFC 1952) with one member, no file name and modification time 0.
+pub fn gzip_compress(data: Bytes, level: Int) -> Bytes {
+  let lv = cz_level(level)
+  let xfl = if lv == 9 { 2 } else if lv <= 1 { 4 } else { 0 }
+  let hdr = [31, 139, 8, 0, 0, 0, 0, 0, xfl, 255]
+  Bytes.from_ints(
+    hdr.concat(cz_deflate(data.to_ints(), level: lv)).concat(cz_u32le(data.crc32())).concat(
+      cz_u32le(data.len().bit_and(4294967295)),
+    ),
+  )
+}
+
+// Every member of a gzip file, concatenated; header fields (name, comment, extra) are skipped
+// and the CRC-32 and length of each member are checked.
+pub fn gzip_decompress(data: Bytes, max_output: Int) -> Result[Bytes, String] {
+  let b = data.to_ints()
+  var out: List[Int] = []
+  var pos = 0
+  while true {
+    if pos + 18 > b.len() {
+      return Err(
+        if pos == 0 {
+          "a gzip file is at least 18 bytes long"
+        } else {
+          "trailing data after a gzip member"
+        },
+      )
+    }
+    if b[pos] != 31 or b[pos + 1] != 139 {
+      return Err(
+        if pos == 0 {
+          "not a gzip file: wrong magic number"
+        } else {
+          "trailing data after a gzip member"
+        },
+      )
+    }
+    if b[pos + 2] != 8 { return Err("unknown gzip compression method ${b[pos + 2]}") }
+    let flg = b[pos + 3]
+    if flg.bit_and(224) != 0 { return Err("reserved gzip header flags are set") }
+    var p = pos + 10
+    if flg.bit_and(4) != 0 {
+      if p + 2 > b.len() { return Err("the gzip header ends early") }
+      p += 2 + b[p] + b[p + 1] * 256
+    }
+    for bitv in [8, 16] {
+      if flg.bit_and(bitv) != 0 {
+        while p < b.len() and b[p] != 0 {
+          p += 1
+        }
+        p += 1
+      }
+    }
+    if flg.bit_and(2) != 0 { p += 2 }
+    if p > b.len() { return Err("the gzip header ends early") }
+    var s = CzIn(b: b, pos: p, bit: 0, bits: 0)
+    let member = cz_inflate(inout s, max: max_output - out.len())?
+    if s.pos + 8 > b.len() { return Err("the gzip member ends before its CRC-32 and length") }
+    let crc = b[s.pos] + b[s.pos + 1] * 256 + b[s.pos + 2] * 65536 + b[s.pos + 3] * 16777216
+    let size = b[s.pos + 4] + b[s.pos + 5] * 256 + b[s.pos + 6] * 65536 + b[s.pos + 7] * 16777216
+    let mb = Bytes.from_ints(member)
+    if mb.crc32() != crc { return Err("the gzip CRC-32 checksum does not match") }
+    if member.len().bit_and(4294967295) != size { return Err("the gzip length does not match") }
+    out = out.concat(member)
+    pos = s.pos + 8
+    if pos == b.len() { break }
+  }
+  Ok(Bytes.from_ints(out))
+}
