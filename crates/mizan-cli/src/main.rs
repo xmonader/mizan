@@ -201,6 +201,8 @@ fn real_main() -> u8 {
     }
     let mut sm = SourceMap::default();
     let is_project = std::path::Path::new(&file).is_dir();
+    // The source of a single-file `run`, for the source index of the native cache.
+    let mut front_src: Option<String> = None;
     let (mods, info, diags) = if is_project {
         let (p, o, d) = mizan_check::project::analyze(&mut sm, std::path::Path::new(&file));
         (p.modules, o, d)
@@ -212,6 +214,12 @@ fn real_main() -> u8 {
                 return 1;
             }
         };
+        if cmd == "run" && !trust && !elide {
+            if let Some(code) = fastrun::run_cached_source(&file, &src, &args, engine) {
+                return code;
+            }
+            front_src = Some(src.clone());
+        }
         mizan_check::analyze(&mut sm, &file, &src)
     };
     if !diags.is_empty() {
@@ -227,11 +235,14 @@ fn real_main() -> u8 {
         }
         return 1;
     }
+    let mut warned = String::new();
     for w in &info.warnings {
         if json {
             println!("{}", w.to_json(&sm));
         } else {
-            eprint!("{}", w.render(&sm));
+            let r = w.render(&sm);
+            eprint!("{r}");
+            warned.push_str(&r);
         }
     }
     if cmd == "prove" {
@@ -266,7 +277,8 @@ fn real_main() -> u8 {
                 return 1;
             }
             if engine != fastrun::Engine::Interp {
-                if let Some(code) = fastrun::run(&mods, &info, &sm, &args, engine) {
+                let front = front_src.as_deref().map(|s| (file.as_str(), s, warned.as_str()));
+                if let Some(code) = fastrun::run(&mods, &info, &sm, &args, engine, front) {
                     return code;
                 }
             }

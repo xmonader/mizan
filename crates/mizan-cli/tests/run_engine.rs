@@ -74,7 +74,9 @@ fn auto_matches_interpreter_on_every_program() {
         let dir = path.parent().unwrap();
         let want = run(&cache, Some("interp"), &a, dir);
         let got = run(&cache, None, &a, dir);
-        Some(if got == want { Ok(()) } else { Err(format!("{}\n--- interp {want:?}\n--- auto {got:?}", path.display())) })
+        // The second run may start the executable from the source index without checking.
+        let again = run(&cache, None, &a, dir);
+        Some(if got == want && again == want { Ok(()) } else { Err(format!("{}\n--- interp {want:?}\n--- auto {got:?}\n--- auto again {again:?}", path.display())) })
     };
     let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
     let chunks: Vec<Vec<PathBuf>> = (0..workers).map(|w| files.iter().skip(w).step_by(workers).cloned().collect()).collect();
@@ -151,6 +153,24 @@ fn cache_hits_keys_and_fallbacks() {
     // `--engine` after the file is a program argument.
     write("sys.out.print_line(\"${sys.args.positional()}\")");
     assert_eq!(run(&cache, None, &["p.mz", "--engine=interp"], &dir).1, run(&cache, Some("interp"), &["p.mz", "--engine=interp"], &dir).1);
+    // The source index: an unchanged file skips the front end and prints the same warnings.
+    std::fs::write(&prog, "fn f() -> Result[Int, String] = Ok(1)\nfn main(sys: System) -> Result[Unit, IoError] {\n  f()\n  sys.out.print_line(\"w\")\n}\n").unwrap();
+    let want = run(&cache, Some("interp"), &["p.mz"], &dir);
+    assert!(want.2.contains("warning["), "{want:?}");
+    let (c, o, e) = log(&["p.mz"]);
+    assert_eq!((c, o.as_str()), (0, "w\n"));
+    assert!(e.contains("compiled") && e.contains("warning["), "{e}");
+    let (c, o, e) = log(&["p.mz"]);
+    assert_eq!((c, o.as_str()), (0, "w\n"));
+    assert!(e.contains("unchanged source") && e.contains("warning["), "{e}");
+    assert_eq!(run(&cache, None, &["p.mz"], &dir), want);
+    // The same text at another path is another program (its panics name the path).
+    std::fs::copy(&prog, dir.join("q.mz")).unwrap();
+    let (_, _, e) = log(&["q.mz"]);
+    assert!(!e.contains("unchanged source"), "{e}");
+    // `--trust-proofs` never takes the source index.
+    let (_, _, e) = log(&["--trust-proofs", "p.mz"]);
+    assert!(!e.contains("unchanged source"), "{e}");
     // `mizan cache dir | clean`.
     let cachecmd = |a: &str| out(Command::new(env!("CARGO_BIN_EXE_mizan")).env("MIZAN_CACHE_DIR", &cache).args(["cache", a]));
     assert_eq!(cachecmd("dir").1.trim(), cache.display().to_string());

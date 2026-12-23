@@ -8,6 +8,11 @@
 //! rendered source snippet), the identity of the `mizan` executable and of the C compiler, and
 //! the compiler flags. A program the backend rejects, or a missing or failing C compiler, falls
 //! back to the interpreter without a word, unless `--engine native` asked for native code.
+//!
+//! A second, smaller index (`front/`) maps a single source file's exact text (with its path, the
+//! `mizan` executable and the C compiler) to the executable built from it and to the warnings
+//! its check printed. A run of an unchanged file finds the executable there, prints the same
+//! warnings and starts it without parsing, checking or generating C.
 use mizan_syntax::ast::Module;
 use mizan_syntax::SourceMap;
 use std::path::{Path, PathBuf};
@@ -48,7 +53,7 @@ const OPT: &str = "-O1";
 /// Executables kept in the cache before the least recently used are removed.
 const MAX_ENTRIES: usize = 256;
 /// Bumped when the layout or the meaning of a cache entry changes.
-const CACHE_FORMAT: &str = "mizan-run-cache-1";
+const CACHE_FORMAT: &str = "mizan-run-cache-2";
 
 /// Whether the fast-path log (`MIZAN_RUN_LOG=1`) is on.
 fn logging() -> bool {
@@ -100,7 +105,9 @@ fn stamp(p: &Path) -> String {
 /// Try to run the program natively. `None`: run it in the interpreter instead (nothing has been
 /// printed). `Some(code)`: the program ran (or, with `Engine::Native`, could not), with this exit
 /// status. On Unix a successful start replaces this process and never returns.
-pub fn run(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, args: &[String], engine: Engine) -> Option<u8> {
+/// `front`: the file name, its source and the warnings its check printed, for a single-file
+/// program whose run may later skip the front end (`run_cached_source`).
+pub fn run(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, args: &[String], engine: Engine, front: Option<(&str, &str, &str)>) -> Option<u8> {
     let forced = engine == Engine::Native;
     let fail = |msg: String| -> Option<u8> {
         if forced {
@@ -111,7 +118,7 @@ pub fn run(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, arg
             None
         }
     };
-    let cc_name = std::env::var("CC").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "cc".into());
+    let cc_name = cc_name();
     let Some(cc) = resolve(&cc_name) else {
         return fail(format!("no C compiler `{cc_name}` found"));
     };
@@ -131,8 +138,7 @@ pub fn run(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, arg
         }
     };
     let libs = mizan_codegen_c::foreign_libs(mods);
-    let exe = std::env::current_exe().map(|p| stamp(&p)).unwrap_or_default();
-    let key_text = format!("{CACHE_FORMAT}\0{}\0{exe}\0{}\0{}\0{OPT}\0{}\0", env!("CARGO_PKG_VERSION"), cc.display(), stamp(&cc), libs.join(","));
+    let key_text = format!("{}{}\0", toolchain(&cc), libs.join(","));
     let mut buf = key_text.into_bytes();
     buf.extend_from_slice(c.as_bytes());
     let key = mizan_check::sha256::hex(&mizan_check::sha256::digest(&buf));
@@ -162,7 +168,72 @@ pub fn run(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, arg
         log(&format!("compiled {} in {} ms", bin.display(), t0.elapsed().as_millis()));
         prune(&cache_dir().join("run"));
     }
+    if let Some((file, src, warnings)) = front {
+        write_front(&front_key(file, src, &cc), &key, warnings);
+    }
     exec(&bin, args, forced)
+}
+
+fn cc_name() -> String {
+    std::env::var("CC").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "cc".into())
+}
+
+/// What every cache key shares: the cache format, this `mizan` and the C compiler and flags.
+fn toolchain(cc: &Path) -> String {
+    let exe = std::env::current_exe().map(|p| stamp(&p)).unwrap_or_default();
+    format!("{CACHE_FORMAT}\0{}\0{exe}\0{}\0{}\0{OPT}\0", env!("CARGO_PKG_VERSION"), cc.display(), stamp(cc))
+}
+
+fn front_key(file: &str, src: &str, cc: &Path) -> String {
+    let mut buf = format!("{}front\0{file}\0", toolchain(cc)).into_bytes();
+    buf.extend_from_slice(src.as_bytes());
+    mizan_check::sha256::hex(&mizan_check::sha256::digest(&buf))
+}
+
+fn front_path(key: &str) -> PathBuf {
+    cache_dir().join("front").join(&key[..2]).join(key)
+}
+
+/// Record that the source behind `fkey` builds to the executable `key` and checks with these
+/// warnings (rendered as the check printed them).
+fn write_front(fkey: &str, key: &str, warnings: &str) {
+    let p = front_path(fkey);
+    let Some(dir) = p.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let tmp = dir.join(format!("tmp-{}-{nanos}", std::process::id()));
+    if std::fs::write(&tmp, format!("{key}\n{warnings}")).is_ok() && std::fs::rename(&tmp, &p).is_ok() {
+        return;
+    }
+    let _ = std::fs::remove_file(&tmp);
+}
+
+/// The warm path of `mizan run file.mz`: when this exact source (at this path, with this `mizan`
+/// and C compiler) was built before and its executable is still cached, print the warnings its
+/// check printed and start it. `None`: nothing was found or printed; take the ordinary path.
+pub fn run_cached_source(file: &str, src: &str, args: &[String], engine: Engine) -> Option<u8> {
+    if engine == Engine::Interp {
+        return None;
+    }
+    let cc = resolve(&cc_name())?;
+    let fkey = front_key(file, src, &cc);
+    let entry = std::fs::read_to_string(front_path(&fkey)).ok()?;
+    let (key, warnings) = entry.split_once('\n')?;
+    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let bin = cache_dir().join("run").join(&key[..2]).join(if cfg!(windows) { format!("{key}.exe") } else { key.to_string() });
+    if !bin.is_file() {
+        return None;
+    }
+    log(&format!("cache hit {} (unchanged source, not checked again)", bin.display()));
+    if let Ok(f) = std::fs::File::options().append(true).open(&bin) {
+        let _ = f.set_modified(std::time::SystemTime::now());
+    }
+    eprint!("{warnings}");
+    exec(&bin, args, engine == Engine::Native)
 }
 
 /// Start the executable with the interpreter's schedule, inheriting stdio.
@@ -230,18 +301,18 @@ pub fn cache_main(args: &[String]) -> u8 {
             0
         }
         Some("clean") if args.len() == 1 => {
-            let d = cache_dir().join("run");
-            match std::fs::remove_dir_all(&d) {
-                Ok(()) => {
-                    println!("removed {}", d.display());
-                    0
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
-                Err(e) => {
-                    eprintln!("error: cannot remove {}: {e}", d.display());
-                    1
+            let mut code = 0;
+            for d in [cache_dir().join("run"), cache_dir().join("front")] {
+                match std::fs::remove_dir_all(&d) {
+                    Ok(()) => println!("removed {}", d.display()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        eprintln!("error: cannot remove {}: {e}", d.display());
+                        code = 1;
+                    }
                 }
             }
+            code
         }
         _ => {
             eprintln!("usage: mizan cache dir | clean");
