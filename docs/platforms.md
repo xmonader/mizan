@@ -1,0 +1,140 @@
+# Platforms
+
+What runs where, and how each claim was checked. "Run here" means the test suite was run on the
+development machine (an x86-64 Ubuntu 24.04 host), on real hardware or under qemu-user as stated.
+"CI" means the GitHub Actions workflow `.github/workflows/ci.yml` runs it; until that workflow has
+had a passing run on a platform, the platform is listed as not yet confirmed.
+
+## Summary
+
+| Platform | Toolchain (`check`, `run`, `prove`, `fmt`, `lsp`, `repl`) | Native C backend | LLVM backend | wasm32-wasi | Interpreter FFI | How it was checked |
+| --- | --- | --- | --- | --- | --- | --- |
+| Linux x86-64 | yes | yes | yes | yes | yes | full suite run here; CI job `linux-x86_64` |
+| Linux AArch64 | yes | yes | yes | yes | yes | full suite run here under qemu-user (see below); CI job `linux-aarch64` on an Arm runner |
+| macOS arm64 (Apple silicon) | expected | expected | expected (Homebrew LLVM) | expected (Homebrew LLVM and lld) | expected | `cargo clippy --target aarch64-apple-darwin` here (compiles, no link, no run); CI job `macos-arm64`, allowed to fail until it passes |
+| macOS x86-64 | expected | expected | expected | expected | expected | not checked; same code paths as Linux x86-64 and macOS arm64 |
+| Windows x86-64 | expected | no (see below) | no (refused) | expected | no (refused) | `cargo clippy --target x86_64-pc-windows-msvc` and a MinGW-w64 cross build and link of `mizan.exe` here, not run; CI job `windows-x86_64`, allowed to fail until it passes |
+| Other Unix (FreeBSD, other architectures) | expected | expected (ucontext task switches) | no (refused on other architectures) | expected | no | not checked |
+
+"Expected" means the code has no known obstacle on that platform and compiles for it, but no test
+has run there yet.
+
+## What was run here
+
+On x86-64 Linux, natively:
+
+- `cargo test --workspace` (every suite, with z3, clang 18, opt, llvm-link, wasmtime, OpenSSL and
+  Lean 4.26 present) and `cargo clippy --workspace --all-targets -- -D warnings`.
+- `STRICT=1 site/tools/check_samples.sh` and `site/tools/check_site.py`.
+
+On AArch64 Linux, with `tools/test-aarch64-qemu.sh`:
+
+- The workspace is cross-compiled for `aarch64-unknown-linux-gnu` (rustup target, linker
+  `aarch64-linux-gnu-gcc`) and `cargo test --workspace` runs every test binary under
+  `qemu-aarch64-static`. The `mizan` binary the tests start is the AArch64 one.
+- `cc` is the AArch64 cross GCC and `clang` is clang 18 with `--target=aarch64-linux-gnu`, so the
+  native differential tests (C backend and LLVM backend, every conformance, stdlib and example
+  program) build real AArch64 executables of the runtime and the program, which qemu runs. A few
+  programs were also built with clang as the C compiler and compared by hand.
+- z3, wasmtime and openssl are the host's x86-64 binaries, started as subprocesses; the wasm
+  modules are the same on every host.
+- Lean was left off `PATH`, so the Lean link tests skipped there.
+
+Result: every suite passes except two programs of the stdlib suite, both understood:
+
+- `tests/stdlib/91_tls_loopback.mz` printed the negotiated cipher suite, which is AES-128-GCM with
+  x86-64 AES-NI and ChaCha20-Poly1305 without it (`docs/tls.md`). The program now checks that the
+  suite is one of the two.
+- `tests/stdlib/45_process_run.mz` expects starting `/no/such/program` to fail. Under qemu-user it
+  appears to succeed with exit status 127, because qemu emulates the `vfork` that glibc's
+  `posix_spawn` uses as a plain fork, so the parent never sees the `exec` error. A C program
+  calling `posix_spawnp` directly shows the same under qemu and not natively. This is a qemu
+  artifact; the CI job on an Arm runner is the real test.
+
+`tools/test-aarch64-qemu.sh` documents the packages it needs (Ubuntu: `qemu-user-static
+gcc-aarch64-linux-gnu libc6-dev-arm64-cross`) and the binfmt_misc registration the tests rely on.
+
+For Windows and macOS, only compilation was checked here:
+
+- `cargo clippy --workspace --all-targets -- -D warnings` for `x86_64-pc-windows-msvc`,
+  `x86_64-pc-windows-gnu` and `aarch64-apple-darwin`.
+- `cargo build --release --target x86_64-pc-windows-gnu` with the MinGW-w64 linker links
+  `mizan.exe`. Running it under Wine was attempted and failed inside Wine itself (a plain MinGW
+  hello world crashed the same way), so nothing was run on Windows.
+- A program without tasks, built by the C backend with `x86_64-w64-mingw32-gcc`, compiles and links
+  as a Windows executable (not run).
+
+## Per-platform notes
+
+### Task switching in native builds
+
+Tasks are coroutines. On x86-64 and AArch64 (Linux, macOS, the BSDs) a switch is a short assembly
+routine in `crates/mizan-codegen-c/src/conc.c` that saves the callee-saved registers of the
+platform convention (x86-64: `rbx`, `rbp`, `r12`-`r15`, MXCSR and the x87 control word; AArch64:
+`x19`-`x30` and `d8`-`d15`) and swaps stack pointers. It is emitted as ELF or Mach-O assembly as
+needed, as weak hidden symbols, so several Mizan libraries can be linked together. Other Unix
+architectures use `ucontext`; compiling the runtime with `-DMZ_UCONTEXT` forces that path
+everywhere (checked here on x86-64). The routine was tested on x86-64 natively and on AArch64
+under qemu; the Mach-O variant is untested until the macOS CI job runs.
+
+### macOS
+
+- The C compiler is `cc` (Apple clang); `-lm` and `-lpthread` resolve to libSystem.
+- The runtime defines `_POSIX_C_SOURCE` only; `clock_gettime`, `nanosleep` and `sysconf` are
+  declared by macOS headers in that mode as far as we know, but this has not been compiled on a Mac.
+- The LLVM backend and wasm builds need Homebrew's `llvm` (for `opt`, `llvm-link` and a clang with
+  the wasm32 target) and `lld` (for `wasm-ld`); Apple's toolchain has neither.
+- TLS reads `/etc/ssl/cert.pem` (or Homebrew's OpenSSL bundle, or `$SSL_CERT_FILE`). Certificates
+  added only to the macOS keychain are not trusted.
+- Interpreter FFI opens `lib<name>.dylib`. Whether every libc symbol the FFI tests call (for
+  example `htons`, a macro on macOS) exists as a function in libSystem is not known yet.
+
+### Windows
+
+- The interpreter, checker, verifier, formatter, language server and REPL (without line editing,
+  which uses Linux termios) are plain Rust and build there. Random bytes for TLS and registry keys
+  come from `BCryptGenRandom`.
+- Native builds are supported on Linux and macOS only. The C runtime compiles with MinGW-w64, and
+  programs without tasks may work, but spawning a task panics (there are no coroutines or threads
+  on Windows yet; Windows fibers would be the way), and nothing has been run. The native
+  differential tests skip on Windows.
+- The LLVM backend refuses to build (`mizan build --backend llvm` reports that it needs the SysV
+  x86-64 or AAPCS64 convention): the bridge passes the 16-byte runtime value in two registers,
+  which Windows x64 does not.
+- Interpreter FFI is refused at the call: there is no `dlopen`, and the Windows x64 convention
+  numbers integer and floating-point argument registers together, which the trampolines do not.
+- TLS has no system bundle file: set `SSL_CERT_FILE` to a PEM bundle.
+- Several stdlib test programs start Unix commands (`echo`, `sh`), so the stdlib suite is expected
+  to fail there until those programs are made portable or skipped.
+
+### LLVM target
+
+The generated module starts with the `target datalayout` and `target triple` lines that the clang
+named by `MIZAN_CLANG` (default `clang`) emits for an empty C file, so `llvm-link` and `opt` work
+with the same layout as the runtime. To build for another target, point `MIZAN_CLANG` at a clang
+wrapper that adds `--target=...` (as `tools/test-aarch64-qemu.sh` does). `--emit-llvm` writes the
+module without these lines.
+
+### AES
+
+AES-GCM uses AES-NI on x86-64 when the CPU has it and a constant-time software implementation
+elsewhere, including AArch64 (the ARMv8 crypto extensions are not used). On machines without AES-NI
+both TLS ends prefer ChaCha20-Poly1305.
+
+## CI
+
+`.github/workflows/ci.yml` runs on pushes to `main`, pull requests and by hand:
+
+| Job | Runner | Installs | Runs |
+| --- | --- | --- | --- |
+| `test (linux-x86_64)` | `ubuntu-latest` | Rust stable with clippy, z3 (pip `z3-solver`), clang, LLVM, lld, OpenSSL, wasmtime | build, `cargo clippy -D warnings`, `cargo test --workspace` |
+| `test (linux-aarch64)` | `ubuntu-24.04-arm` | the same | the same |
+| `test (macos-arm64)` | `macos-latest` | Rust, z3, Homebrew `llvm` and `lld`, wasmtime | the same; allowed to fail |
+| `test (windows-x86_64)` | `windows-latest` | Rust, z3, wasmtime (the runner's LLVM provides clang) | the same; allowed to fail |
+| `site checks` | `ubuntu-latest` | as Linux | `STRICT=1 site/tools/check_samples.sh`, `site/tools/check_site.py` |
+| `Lean proof and link` | `ubuntu-latest` | elan, then the toolchain in `proof/lean-toolchain` | `proof/check.sh`, the `lean_proof`, `lean_link_programs` and `lean_link_random` tests |
+
+The macOS and Windows jobs have `continue-on-error` set: their results show on every run but do not
+fail the workflow. Once a job passes, remove its `experimental: true` to make it required.
+`.github/workflows/pages.yml` publishes `site/` to GitHub Pages (site/README.md). Neither workflow
+has been run yet; the YAML was only checked for syntax here.

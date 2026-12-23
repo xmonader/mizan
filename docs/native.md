@@ -79,7 +79,9 @@ mutation). On non-Unix systems the program runs on the main thread's default sta
 `crates/mizan-codegen-c/src/conc.c` is the native side of structured concurrency.
 
 - **Scheduler.** Task 0 is `main`; each `s.spawn(f)` gets a coroutine with a 64 MiB stack (allocated
-  lazily by the OS) and runs at once, the spawner going to the front of the ready queue. A blocking
+  lazily by the OS) and runs at once, the spawner going to the front of the ready queue. A switch between
+  coroutines is a short assembly routine on x86-64 and AArch64 and `ucontext` on other Unix systems
+  ([platforms.md](platforms.md#task-switching-in-native-builds)). A blocking
   operation (full `send`, empty `recv`, `select`, `join`, the end of a scope) records what it waits
   on (channel ids, or `2^40 + task id`) and hands the baton to the first ready task; a send, receive,
   close or finishing task moves the tasks waiting on it to the back of the queue. `select ... after d`
@@ -135,7 +137,8 @@ million map updates through the sorted-vector map.
 
 ## Not done yet
 
-- Tasks on non-Unix systems (no `ucontext`): spawning panics there.
+- Tasks on Windows (no coroutines or threads there yet): spawning panics. Native builds are supported and
+  tested on Linux and macOS only ([platforms.md](platforms.md)).
 - A task's stack is 64 MiB (the main program's is 1 GiB): recursion close to the 10 000-call limit
   inside a task with very large frames could overflow it.
 - Unboxed, per-type layouts: values stay uniformly tagged even where the static type is known (arithmetic

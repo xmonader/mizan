@@ -5,6 +5,27 @@ the README.
 
 ## Unreleased
 
+- Platforms ([docs/platforms.md](docs/platforms.md)). The whole test suite now also runs for AArch64 Linux,
+  cross-compiled and run under qemu-user by `tools/test-aarch64-qemu.sh`, with the native and LLVM
+  differential tests building real AArch64 executables. GitHub Actions CI (`.github/workflows/ci.yml`) builds,
+  runs clippy and runs the tests on Linux x86-64, Linux AArch64, macOS arm64 and Windows x86-64 (macOS and
+  Windows are allowed to fail until they have passed once), plus the site checks and the Lean proof and link
+  tests. `.github/workflows/pages.yml` deploys `site/` to GitHub Pages, replacing the `gh-pages` branch once
+  Pages is set to "GitHub Actions".
+- Native task switches use a small assembly routine on x86-64 and AArch64 instead of `ucontext` (deprecated
+  on macOS, and a signal-mask system call per switch); other Unix systems keep `ucontext`.
+- The LLVM backend's module carries clang's `target datalayout` and `target triple`, and the backend refuses
+  hosts whose C convention does not match its by-value lowering of runtime values (Windows, architectures
+  other than x86-64 and AArch64).
+- Windows and macOS: the workspace compiles and passes clippy for `x86_64-pc-windows-msvc`,
+  `x86_64-pc-windows-gnu` and `aarch64-apple-darwin`, and `mizan.exe` links with MinGW-w64. Random bytes come
+  from `BCryptGenRandom` on Windows; interpreter FFI opens `lib<name>.dylib` on macOS and is refused on
+  Windows; native builds skip `-lm` on Windows hosts. The C runtime defines `_DARWIN_C_SOURCE` on macOS.
+- The TLS system trust store is also looked for at FreeBSD's and Homebrew OpenSSL's bundle paths.
+- Tests: the native, FFI and parallel tests skip on Windows; the wasm differential test skips when
+  `clang --target=wasm32-wasi` cannot link (no `wasm-ld`); `tests/stdlib/91_tls_loopback.mz` no longer
+  depends on whether the CPU has AES instructions.
+
 - Sized integers are machine types ([docs/integers.md](docs/integers.md)). `Int8` .. `UInt64` are no longer
   prelude refinements of `Int`: each has its own width and signedness, `UInt64` covers 0..=2^64-1, and
   arithmetic is checked at the type's width (`integer overflow: 127 + 1 (Int8)`). The C and wasm backends give

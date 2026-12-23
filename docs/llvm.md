@@ -37,8 +37,13 @@ It needs `clang`, `opt` and `llvm-link` (LLVM 18 is what it is tested with); `MI
   clang.
 - **ABI crossings.** The IR never passes a `V` by value to C. Only functions the runtime calls back are
   defined with the C ABI of a returned `V`: function values and lambdas (`MzFnPtr`) and actor handlers
-  return `{i64, i64}`, record invariants take a `V` as two `i64`s. This is the System V x86-64 (and
-  AArch64) lowering of the 16-byte struct; it is tested on x86-64 Linux only.
+  return `{i64, i64}`, record invariants take a `V` as two `i64`s. This is the System V x86-64 and
+  AAPCS64 lowering of the 16-byte struct, tested on x86-64 Linux and on AArch64 Linux under qemu. On
+  Windows, which passes such a struct by reference, and on other architectures the backend refuses to
+  build.
+- **Target.** The module starts with the `target datalayout` and `target triple` that clang emits for an
+  empty C file, so `llvm-link` and `opt` use the runtime's layout; a `MIZAN_CLANG` wrapper adding
+  `--target=...` selects another target. `--emit-llvm` writes the module without these lines.
 - **Panics in scopes** use `_setjmp` (declared `returns_twice`) exactly where the C backend uses `setjmp`;
   the scope pointer that must survive the jump is kept in a volatile slot.
 - **Never wrong code.** A construct the backend does not handle is rejected with an `M1300`-range
@@ -62,7 +67,9 @@ It needs `clang`, `opt` and `llvm-link` (LLVM 18 is what it is tested with); `MI
 | anything the checker left unresolved, unexpanded macros, assignment to a non-place | `M1300` |
 | unboxed `Duration`, unboxed scalars inside lists/records/closure environments | not done: boxed |
 | `inout` parameters and `self` of non-scalar type, lambda parameters | always boxed |
-| Windows, macOS, AArch64 | untested |
+| AArch64 Linux | tested under qemu-user ([platforms.md](platforms.md)) |
+| macOS | untested (needs Homebrew LLVM for `opt` and `llvm-link`) |
+| Windows | refused: the bridge's by-value `V` does not fit the Windows x64 convention |
 
 `M1302` and `M1305` are not used: they were rejection codes for channels, `select` and actors, and for `check`/`parse`/`from` values,
 during development; nothing is rejected with them any more.
