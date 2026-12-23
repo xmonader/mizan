@@ -137,3 +137,35 @@ code --install-extension mizan-0.1.0.vsix
 or open `editors/vscode` in VS Code and press F5 to run it in an Extension Development Host. The setting
 `mizan.server.path` chooses the `mizan` binary (default: `mizan` from `PATH`). This client has not been run in
 VS Code here (no editor was available); the server it starts is the tested one.
+
+### Debugging
+
+The extension registers a debugger of type `mizan` whose adapter is `mizan dap` (the Debug Adapter Protocol
+over stdin/stdout, [docs/tooling.md](../docs/tooling.md#the-debugger)). Press F5 in a `.mz` file to debug it
+without a `launch.json`, or add one:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "mizan",
+      "request": "launch",
+      "name": "Debug the current file",
+      "program": "${file}",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "stopOnEntry": false
+    }
+  ]
+}
+```
+
+`program` is a `.mz` file or a project directory. Breakpoints in the gutter, function breakpoints, step
+over/into/out, pause, the call stack, locals (records, lists, maps and tuples expand) and hovers and watches on
+variable paths (`acc.items[0]`, `m["k"]`, `xs.len()`) work; conditional breakpoints, setting values and
+"run to cursor" do not. The adapter is tested by `cargo test` with scripted sessions
+(`crates/mizan-cli/tests/tooling.rs`); the extension's debug wiring has not been run in VS Code here.
+
+Other editors with a DAP client (Neovim's nvim-dap, Emacs dape, Helix) can start `mizan dap` the same way,
+with a launch request whose arguments are `program`, `args`, `cwd` and `stopOnEntry`.

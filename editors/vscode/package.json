@@ -1,27 +1,49 @@
 {
   "name": "mizan",
   "displayName": "Mizan",
-  "description": "Mizan language support: syntax highlighting and the mizan language server",
+  "description": "Mizan language support: syntax highlighting, the mizan language server and the mizan debugger",
   "version": "0.1.0",
   "publisher": "xmonader",
   "author": "xmonader <xmonader@gmail.com>",
   "license": "Apache-2.0",
-  "repository": { "type": "git", "url": "https://github.com/xmonader/mizan" },
-  "engines": { "vscode": "^1.82.0" },
-  "categories": ["Programming Languages", "Formatters"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xmonader/mizan"
+  },
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters",
+    "Debuggers"
+  ],
   "main": "./extension.js",
-  "activationEvents": ["onLanguage:mizan"],
+  "activationEvents": [
+    "onLanguage:mizan",
+    "onDebugResolve:mizan",
+    "onDebugDynamicConfigurations:mizan"
+  ],
   "contributes": {
     "languages": [
       {
         "id": "mizan",
-        "aliases": ["Mizan", "mizan"],
-        "extensions": [".mz"],
+        "aliases": [
+          "Mizan",
+          "mizan"
+        ],
+        "extensions": [
+          ".mz"
+        ],
         "configuration": "./language-configuration.json"
       }
     ],
     "grammars": [
-      { "language": "mizan", "scopeName": "source.mizan", "path": "./syntaxes/mizan.tmLanguage.json" }
+      {
+        "language": "mizan",
+        "scopeName": "source.mizan",
+        "path": "./syntaxes/mizan.tmLanguage.json"
+      }
     ],
     "configuration": {
       "title": "Mizan",
@@ -29,10 +51,80 @@
         "mizan.server.path": {
           "type": "string",
           "default": "mizan",
-          "description": "Path to the mizan binary; the extension runs `<path> lsp`."
+          "description": "Path to the mizan binary; the extension runs `<path> lsp` and, for debugging, `<path> dap`."
         }
       }
-    }
+    },
+    "breakpoints": [
+      {
+        "language": "mizan"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "mizan",
+        "label": "Mizan",
+        "languages": [
+          "mizan"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "A .mz file or a project directory (with mizan.toml) to run in the interpreter.",
+                "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Program arguments (sys.args).",
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Working directory of the program.",
+                "default": "${workspaceFolder}"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Stop at the first statement of main.",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "mizan",
+            "request": "launch",
+            "name": "Debug the current file",
+            "program": "${file}",
+            "cwd": "${workspaceFolder}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Mizan: launch",
+            "description": "Debug a Mizan file or project in the interpreter",
+            "body": {
+              "type": "mizan",
+              "request": "launch",
+              "name": "Debug ${1:program}",
+              "program": "^\"\\${file}\"",
+              "cwd": "^\"\\${workspaceFolder}\""
+            }
+          }
+        ]
+      }
+    ]
   },
-  "dependencies": { "vscode-languageclient": "^9.0.1" }
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
 }
