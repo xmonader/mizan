@@ -34,8 +34,9 @@ On AArch64 Linux, with `tools/test-aarch64-qemu.sh`:
   `qemu-aarch64-static`. The `mizan` binary the tests start is the AArch64 one.
 - `cc` is the AArch64 cross GCC and `clang` is clang 18 with `--target=aarch64-linux-gnu`, so the
   native differential tests (C backend and LLVM backend, every conformance, stdlib and example
-  program) build real AArch64 executables of the runtime and the program, which qemu runs. A few
-  programs were also built with clang as the C compiler and compared by hand.
+  program) build real AArch64 executables of the runtime and the program, which qemu runs. The native
+  and parallel tests were run a second time with clang 18 (`--target=aarch64-linux-gnu`) as the C
+  compiler.
 - z3, wasmtime and openssl are the host's x86-64 binaries, started as subprocesses; the wasm
   modules are the same on every host.
 - Lean was left off `PATH`, so the Lean link tests skipped there.
@@ -74,7 +75,7 @@ platform convention (x86-64: `rbx`, `rbp`, `r12`-`r15`, MXCSR and the x87 contro
 `x19`-`x30` and `d8`-`d15`) and swaps stack pointers. It is emitted as ELF or Mach-O assembly as
 needed, as weak hidden symbols, so several Mizan libraries can be linked together. Other Unix
 architectures use `ucontext`; compiling the runtime with `-DMZ_UCONTEXT` forces that path
-everywhere (checked here on x86-64). The routine was tested on x86-64 natively and on AArch64
+everywhere (the native differential test passes with it on x86-64). The routine was tested on x86-64 natively and on AArch64
 under qemu; the Mach-O variant is untested until the macOS CI job runs.
 
 ### macOS
