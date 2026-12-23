@@ -43,6 +43,7 @@
       <li><a href="#claim">The claim</a></li>
       <li><a href="#calculus">The calculus</a></li>
       <li><a href="#theorems">The theorems</a></li>
+      <li><a href="#link">The link to the implementation</a></li>
       <li><a href="#not-covered">What it does not cover</a></li>
       <li><a href="#check">Check it yourself</a></li>
     </ol>
@@ -58,7 +59,7 @@
         <li>or it can take <strong>another step</strong>.</li>
       </ul>
       <p>It is never stuck in a state the semantics has no rule for. The run-time checks of Mizan's default (Checked) level are part of the semantics, so "traps with a defined error" is exactly the behaviour <code>mizan run</code> promises: a check that fails, never undefined behaviour.</p>
-      <p class="note">The proof is about the calculus defined in Lean. It is not a proof about the Rust implementation. See <a href="#not-covered">what it does not cover</a>.</p>
+      <p class="note">The proof is about the calculus defined in Lean. It is not a proof about the Rust implementation, which is tested against a proved Lean reference instead. See <a href="#link">the link to the implementation</a> and <a href="#not-covered">what it does not cover</a>.</p>
     </section>
 
     <section id="calculus" aria-labelledby="calculus-h">
@@ -121,37 +122,53 @@
         <dt><code>declVar_fresh</code></dt>
         <dd>Every new variable gets a slot that did not exist before, so two variables never share one.</dd>
       </dl>
-      <p>Supporting lemmas cover subsumption, weakening, substitution, canonical forms and unique decomposition into evaluation frames. <code>Examples.lean</code> checks that the definitions are not vacuous: <code>7 / 0</code>, <code>Int.max + 1</code>, <code>Int8</code> <code>100 + 100</code> and narrowing <code>101</code> to <code>Int[0..100]</code> all trap; <code>Percent.check(101)</code> returns <code>Err</code>; the literal <code>101</code> is rejected at <code>Int[0..100]</code>; a <code>match</code> with a missing arm is rejected; <code>fact(-1)</code> traps through its precondition.</p>
+      <p>Supporting lemmas cover subsumption, weakening, substitution, canonical forms and unique decomposition into evaluation frames. <code>Examples.lean</code> checks that the definitions are not vacuous: <code>7 / 0</code>, <code>Int.max + 1</code>, <code>Int8</code> <code>100 + 100</code>, <code>Int.min % -1</code> and narrowing <code>101</code> to <code>Int[0..100]</code> all trap; <code>Percent.check(101)</code> returns <code>Err</code>; the literal <code>101</code> is rejected at <code>Int[0..100]</code>; a <code>match</code> with a missing arm is rejected; <code>fact(-1)</code> traps through its precondition.</p>
+    </section>
+
+    <section id="link" aria-labelledby="link-h">
+      <h2 id="link-h">4. The link to the implementation<a class="anchor" href="#link" aria-label="Link to this section">#</a></h2>
+      <p>The Rust checker and interpreter are not verified. They are tested against a reference that is.</p>
+      <dl class="terms">
+        <dt><code>step?_iff</code>, <code>eval_value_sound</code>, <code>eval_trap_sound</code>, <code>eval_complete</code></dt>
+        <dd><code>MizanCore/Exec.lean</code>: a computable one-step function that agrees exactly with the semantics, and a fuel-bounded evaluator whose answers are runs of the semantics and which finds every run that finishes.</dd>
+        <dt><code>typeOf?_sound</code>, <code>checkProgram_sound</code>, <code>checked_eval_not_stuck</code></dt>
+        <dd><code>MizanCore/Check.lean</code>: a computable type checker whose every answer is a typing derivation, so the evaluator never gets stuck on a program it accepts. The checker is sound, not proved complete.</dd>
+      </dl>
+      <p>Lean compiles the two into the program <code>mizan-core-ref</code>, which reads Core terms as S-expressions. <code>mizan core FILE [ENTRY]</code> translates the Core subset of a Mizan program (integers and their ranges, <code>Bool</code>, records, enums, <code>match</code>, <code>check</code>, contracts, <code>var</code> and <code>while</code>, self-recursive functions) into that form, or says why a program is outside it.</p>
+      <p>Two cargo tests then require the Rust checker and interpreter to give the same answer as the Lean reference: accept or reject, trap or finish, and the same value. One runs every repository program in the subset (59 entry functions); the other generates 3000 programs, a third of them with a planted type error, in about four seconds. The first disagreement it found was <code>Int.min % -1</code>, which Core computed as <code>0</code> while the interpreter panics; Core now traps there too.</p>
+      <p class="note">This is testing against a proved reference, not a proof about the Rust code: the translator is not verified, and programs outside the subset are not compared.</p>
     </section>
 
     <section id="not-covered" aria-labelledby="not-covered-h">
-      <h2 id="not-covered-h">4. What it does not cover<a class="anchor" href="#not-covered" aria-label="Link to this section">#</a></h2>
+      <h2 id="not-covered-h">5. What it does not cover<a class="anchor" href="#not-covered" aria-label="Link to this section">#</a></h2>
       <p>The calculus is a core. The proof says nothing about:</p>
       <ul>
-        <li><strong>The implementation.</strong> Nothing shows that the Rust type checker implements these typing rules, that the interpreter or the C, LLVM and wasm backends implement this semantics, or that surface Mizan is correctly translated into Core.</li>
+        <li><strong>The implementation.</strong> Nothing proves that the Rust type checker implements these typing rules, that the interpreter or the C, LLVM and wasm backends implement this semantics, or that surface Mizan is correctly translated into Core. The checker and interpreter are only tested against the Lean reference.</li>
         <li><strong>Concurrency:</strong> scopes, tasks, actors, channels, <code>select</code> and the scheduler.</li>
         <li><strong>Traits, generics, impls and <code>dyn</code></strong>, associated types, macros, FFI, modules and packages.</li>
         <li><strong>The SMT layer:</strong> <code>@total</code>, <code>@proved</code>, <code>mizan prove</code>, ghost code, lemmas, loop invariants and termination. Core models the Checked level only.</li>
         <li><strong>Other data:</strong> strings, floats, <code>Decimal</code>, <code>BigInt</code>, lists, maps, tuples, built-in <code>Option</code> and <code>Result</code>, <code>distinct</code> types, <code>where</code> refinements (only <code>range</code> is modelled), record invariants, resource types and capabilities.</li>
         <li><strong>Other control:</strong> <code>return</code>, <code>break</code>, <code>continue</code>, <code>?</code>, <code>inout</code> and its exclusivity rule, multi-argument functions, mutual recursion, the call-depth limit, nested and guarded patterns, and the wrapping and saturating operators.</li>
       </ul>
-      <p>Two known differences from the implementation: Core's <code>%</code> follows mathematics at the boundary, so <code>Int.min % -1</code> is <code>0</code> where the interpreter panics; and Core has no call-depth limit, so unbounded recursion runs forever instead of panicking.</p>
+      <p>Known differences from the implementation: Core has no call-depth limit, so unbounded recursion runs forever instead of panicking, and Core has no names, so the rule that arguments after the first are named is not modelled.</p>
       <p>The design's target is a proof that also covers refinements, exclusivity and affine resources, and a surface language defined by its translation into Core. Those parts are not done.</p>
     </section>
 
     <section id="check" aria-labelledby="check-h">
-      <h2 id="check-h">5. Check it yourself<a class="anchor" href="#check" aria-label="Link to this section">#</a></h2>
+      <h2 id="check-h">6. Check it yourself<a class="anchor" href="#check" aria-label="Link to this section">#</a></h2>
       <p>The proof needs Lean 4.26.0 and its core library only: no Mathlib, no dependencies, nothing downloaded at build time.</p>
       <figure class="sample">
         <figcaption class="bar">shell</figcaption>
         <pre class="code" data-lang="shell" tabindex="0"><code>export PATH=/path/to/lean-4.26.0-linux/bin:$PATH
 cd proof
 lake build        # about 50 s from a clean state
-./check.sh        # build + no sorry/admit/axiom + only standard axioms</code></pre>
+./check.sh        # build + no sorry/admit/axiom + only standard axioms
+cd ..
+cargo test -p mizan-cli --test lean_link_programs --test lean_link_random</code></pre>
       </figure>
       <p><code>check.sh</code> builds the library, fails if <code>sorry</code>, <code>admit</code> or <code>axiom</code> appears in the sources, and runs <code>AxiomCheck.lean</code>, which prints the axioms each main theorem depends on. It must show only Lean's standard ones: <code>propext</code>, <code>Quot.sound</code> and <code>Classical.choice</code>. <code>cargo test -p mizan-cli --test lean_proof</code> runs the same check when <code>lake</code> is on <code>PATH</code> and skips with a note otherwise.</p>
       <p>Lean ships its own <code>clang</code>. When you run the whole <code>cargo test</code>, put Lean's <code>bin</code> at the end of <code>PATH</code> so the C and LLVM backends keep using the system compiler.</p>
-      <p>The sources are about 1,900 lines across eleven files: syntax, typing, semantics, weakening, substitution, progress, preservation, safety, no-aliasing, determinism and examples. Start with <a href="https://github.com/xmonader/mizan/blob/main/proof/README.md">proof/README.md</a>.</p>
+      <p>The sources are about 3,300 lines across fourteen files: syntax, typing, semantics, weakening, substitution, progress, preservation, safety, no-aliasing, determinism, examples, the executable evaluator and checker, and the <code>mizan-core-ref</code> program. Start with <a href="https://github.com/xmonader/mizan/blob/main/proof/README.md">proof/README.md</a>.</p>
     </section>
   </article>
 </div>
