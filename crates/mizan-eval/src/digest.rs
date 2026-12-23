@@ -171,7 +171,7 @@ pub fn to_hex(b: &[u8]) -> String {
 
 pub fn from_hex(s: &str) -> Result<Vec<u8>, String> {
     let cs: Vec<char> = s.chars().collect();
-    if cs.len() % 2 != 0 {
+    if !cs.len().is_multiple_of(2) {
         return Err("hex text has an odd number of digits".into());
     }
     let mut out = Vec::with_capacity(cs.len() / 2);
@@ -221,7 +221,7 @@ pub fn from_base64(s: &str, url: bool) -> Result<Vec<u8>, String> {
         end -= 1;
     }
     let pad = cs.len() - end;
-    if (!url || pad > 0) && (cs.len() % 4 != 0 || pad > 2) {
+    if (!url || pad > 0) && (!cs.len().is_multiple_of(4) || pad > 2) {
         return Err("base64 text has an invalid length".into());
     }
     if end % 4 == 1 {
