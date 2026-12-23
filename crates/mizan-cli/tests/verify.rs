@@ -280,7 +280,7 @@ fn elide_proved_checks_in_emitted_code() {
     assert!(err.contains("omitted in 0 proved function(s)"), "{err}");
     // A checked `Int` addition is `mz_iadd` (typed operands) or `mz_arith(OP_ADD, ...)`.
     let checked_add = |b: &str| b.contains("mz_arith(OP_ADD,") || b.contains("mz_iadd(");
-    assert!(checked_add(&c_body(&c, "sum_prefix")), "{}", c_body(&c, "sum_prefix"));
+    assert!(checked_add(c_body(&c, "sum_prefix")), "{}", c_body(&c, "sum_prefix"));
     assert!(ll_body(&ll, "sum_prefix").contains("with.overflow"));
     let (code, out, err) = mizan(&["prove", "e.mz"], &dir, &[]);
     assert_eq!(code, 1, "{out}{err}");
@@ -292,7 +292,7 @@ fn elide_proved_checks_in_emitted_code() {
         assert!(!sp.contains(gone), "`{gone}` left in the proved function:\n{sp}");
     }
     assert!(sp.contains("mz_arith(OP_ADDW,") && sp.contains("VEC("), "{sp}");
-    assert!(checked_add(&un), "{un}");
+    assert!(checked_add(un), "{un}");
     // `small` is called only from proved code? No: from `main`, so its `requires` stays, but its
     // refinement narrowing and its arithmetic go.
     let sm = c_body(&c, "small");
@@ -304,7 +304,7 @@ fn elide_proved_checks_in_emitted_code() {
     // The default build is unchanged.
     let (c, ll, err) = emit(&[]);
     assert!(!err.contains("--elide-proved-checks"), "{err}");
-    assert!(checked_add(&c_body(&c, "sum_prefix")) && ll_body(&ll, "sum_prefix").contains("with.overflow"));
+    assert!(checked_add(c_body(&c, "sum_prefix")) && ll_body(&ll, "sum_prefix").contains("with.overflow"));
     // Same output from the interpreter and both backends.
     for args in [vec!["run", "e.mz"], vec!["run", "e.mz", "--elide-proved-checks"]] {
         let (code, out, err) = mizan(&args, &dir, &[]);
