@@ -1,0 +1,19 @@
+// expect-output: 3 words, longest "gammas"
+// The program the debugger tests drive (crates/mizan-cli/tests/tooling.rs).
+record Stats {
+  count: Int
+  longest: String
+}
+
+fn add(st: Stats, w: String) -> Stats {
+  let longer = w.len() > st.longest.len()
+  st with { count: st.count + 1, longest: if longer { w } else { st.longest } }
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  var st = Stats(count: 0, longest: "")
+  for w in ["alpha", "be", "gammas"] {
+    st = add(st, w: w)
+  }
+  sys.out.print_line("${st.count} words, longest \"${st.longest}\"")
+}

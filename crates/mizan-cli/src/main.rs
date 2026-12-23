@@ -9,7 +9,10 @@ use std::process::ExitCode;
 mod audit;
 mod build;
 mod coverage;
+mod dap;
+mod debug;
 mod doc;
+mod profile;
 mod repl;
 mod testrun;
 
@@ -98,6 +101,9 @@ fn real_main() -> u8 {
     if args.len() == 1 && args[0] == "repl" {
         return repl::run();
     }
+    if args.len() == 1 && args[0] == "dap" {
+        return dap::main();
+    }
     if args.len() == 1 && args[0] == "lsp" {
         return u8::from(mizan_lsp::run_stdio() != 0);
     }
@@ -124,7 +130,7 @@ fn real_main() -> u8 {
         }
         _ => false,
     };
-    if args.len() < 2 || !matches!(args[0].as_str(), "run" | "check" | "test" | "prove" | "bench") {
+    if args.len() < 2 || !matches!(args[0].as_str(), "run" | "check" | "test" | "prove" | "bench" | "debug") {
         if args.first().map(|a| a == "--help" || a == "-h").unwrap_or(false) {
             println!("{USAGE}");
             return 0;
@@ -141,6 +147,21 @@ fn real_main() -> u8 {
         }
     }
     let file = args.remove(0);
+    let mut prof_out: Option<String> = None;
+    if cmd == "run" {
+        if let Some(i) = args.iter().position(|a| a == "--profile") {
+            args.remove(i);
+            prof_out = Some("mizan-profile.folded".into());
+        }
+        if let Some(i) = args.iter().position(|a| a == "--profile-out") {
+            if i + 1 >= args.len() {
+                eprintln!("error: `--profile-out` needs a file name");
+                return 1;
+            }
+            prof_out = Some(args.remove(i + 1));
+            args.remove(i);
+        }
+    }
     let topts = if cmd == "test" {
         match testrun::parse_flags(&mut args) {
             Ok(o) => o,
@@ -158,7 +179,7 @@ fn real_main() -> u8 {
         return doc::test_main(&targets, topts);
     }
     let mut json = false;
-    if cmd != "run" {
+    if cmd != "run" && cmd != "debug" {
         if let Some(i) = args.iter().position(|a| a == "--format") {
             json = args.get(i + 1).map(|f| f == "json").unwrap_or(false);
             args.drain(i..(i + 2).min(args.len()));
@@ -253,7 +274,23 @@ fn real_main() -> u8 {
                 return 1;
             }
             let mut it = Interp::new(&mods, &info, &sm, out, args);
-            match it.run_main() {
+            let prof = prof_out.as_ref().map(|_| std::rc::Rc::new(std::cell::RefCell::new(profile::Profiler::default())));
+            if let Some(p) = &prof {
+                it.set_hook(p.clone());
+            }
+            let started = std::time::Instant::now();
+            let r = it.run_main();
+            if let (Some(p), Some(path)) = (&prof, &prof_out) {
+                let wall = started.elapsed();
+                drop(it);
+                let p = p.borrow();
+                eprint!("{}", p.table(&sm, wall, 25));
+                match std::fs::write(path, p.folded_text()) {
+                    Ok(()) => eprintln!("folded stacks: {path} (for flamegraph.pl, inferno or speedscope)"),
+                    Err(e) => eprintln!("error: cannot write {path}: {e}"),
+                }
+            }
+            match r {
                 Ok(None) => 0,
                 Ok(Some(e)) => {
                     eprintln!("error: main returned Err({e})");
@@ -268,6 +305,10 @@ fn real_main() -> u8 {
         "bench" => {
             drop(out);
             testrun::bench(&mods, &info, &sm, &args)
+        }
+        "debug" => {
+            drop(out);
+            debug::main(&file, &mods, &info, &sm, args)
         }
         _ => {
             drop(out);
