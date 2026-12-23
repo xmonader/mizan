@@ -843,6 +843,65 @@ fn main(sys: System) -&gt; Result[Unit, IoError] {
   sys.out.print_line("${r}")
 }</code></pre><!-- /out -->
       </figure>
+      <p>Inside <code>quote</code>, <code>$( ... ),*</code> repeats once per element of a list of code. Macros can also stand for a type or a pattern, and a <code>pub macro fn</code> is imported by other modules like a function:</p>
+      <figure class="sample">
+        <figcaption class="bar">macro_rep.mz</figcaption>
+        <!-- code:macro_rep.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
+
+<span class="c-com">// `$( ... ),*` repeats once per element of a `List[Code]`.</span>
+<span class="c-kw">macro</span> <span class="c-kw">fn</span> <span class="c-fn">list_of</span>(items: <span class="c-ty">Tokens</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Expr</span> {
+  <span class="c-kw">var</span> c <span class="c-op">=</span> <span class="c-fn">cursor</span>(items)
+  <span class="c-kw">var</span> xs: <span class="c-ty">List</span>[<span class="c-ty">Code</span>] <span class="c-op">=</span> []
+  <span class="c-kw">while</span> <span class="c-kw">not</span> <span class="c-fn">at_end</span>(c) {
+    xs.<span class="c-fn">push</span>(<span class="c-fn">parse_expr</span>(<span class="c-kw">inout</span> c))
+    <span class="c-kw">let</span> _ <span class="c-op">=</span> <span class="c-fn">expect_text</span>(<span class="c-kw">inout</span> c, text: <span class="c-str">","</span>)
+  }
+  <span class="c-kw">quote</span> { [$( <span class="c-at">$xs</span> <span class="c-op">*</span> <span class="c-at">$xs</span> ),<span class="c-op">*</span>] }
+}
+
+<span class="c-com">// A macro in type position.</span>
+<span class="c-kw">macro</span> <span class="c-kw">fn</span> <span class="c-fn">pair_of</span>(t: <span class="c-ty">Type</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Type</span> {
+  <span class="c-kw">quote</span> { (<span class="c-at">$t</span>, <span class="c-at">$t</span>) }
+}
+
+<span class="c-com">// A macro in pattern position.</span>
+<span class="c-kw">macro</span> <span class="c-kw">fn</span> <span class="c-fn">ok_pair</span>(a: <span class="c-ty">Pattern</span>, b: <span class="c-ty">Pattern</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Pattern</span> {
+  <span class="c-kw">quote</span> { <span class="c-ty">Ok</span>((<span class="c-at">$a</span>, <span class="c-at">$b</span>)) }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">describe</span>(r: <span class="c-ty">Result</span>[<span class="c-at">pair_of!</span>(<span class="c-ty">Int</span>), <span class="c-ty">String</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-kw">match</span> r {
+  <span class="c-at">ok_pair!</span>(<span class="c-num">0</span>, y) <span class="c-op">=&gt;</span> <span class="c-str">"starts at zero, then </span><span class="c-int">${</span>y<span class="c-int">}</span><span class="c-str">"</span>
+  <span class="c-at">ok_pair!</span>(x, y) <span class="c-op">=&gt;</span> <span class="c-str">"</span><span class="c-int">${</span>x<span class="c-int">}</span><span class="c-str"> and </span><span class="c-int">${</span>y<span class="c-int">}</span><span class="c-str">"</span>
+  <span class="c-ty">Err</span>(e) <span class="c-op">=&gt;</span> <span class="c-str">"error: </span><span class="c-int">${</span>e<span class="c-int">}</span><span class="c-str">"</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-at">list_of!</span>(<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">describe</span>(<span class="c-ty">Ok</span>((<span class="c-num">0</span>, <span class="c-num">5</span>))))<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">describe</span>(<span class="c-ty">Ok</span>((<span class="c-num">1</span>, <span class="c-num">2</span>))))
+}</code></pre><!-- /code -->
+        <!-- out:macro_rep.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run macro_rep.mz</span>
+[1, 4, 9]
+starts at zero, then 5
+1 and 2</code></pre><!-- /out -->
+      </figure>
+      <figure class="sample">
+        <figcaption class="bar">expanded macro_rep.mz</figcaption>
+        <!-- out:macro_rep.expand --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan expand macro_rep.mz</span>
+module main
+
+fn describe(r: Result[(Int, Int), String]) -&gt; String = match r {
+  Ok((0, y)) =&gt; "starts at zero, then ${y}"
+  Ok((x, y)) =&gt; "${x} and ${y}"
+  Err(e) =&gt; "error: ${e}"
+}
+
+fn main(sys: System) -&gt; Result[Unit, IoError] {
+  sys.out.print_line("${[1 * 1, 2 * 2, 3 * 3]}")?
+  sys.out.print_line(describe(Ok((0, 5))))?
+  sys.out.print_line(describe(Ok((1, 2))))
+}</code></pre><!-- /out -->
+      </figure>
       <p>The built-in <code>@derive(Eq, Show, Hash, Ord, Json)</code> is written as ordinary Mizan macros:</p>
       <figure class="sample">
         <figcaption class="bar">derive.mz</figcaption>
