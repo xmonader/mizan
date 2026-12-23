@@ -11,7 +11,7 @@
 //! Generics are monomorphized as in the C backend. Constructs this backend does not handle yet
 //! are rejected with an `M1300`-range diagnostic, never compiled to wrong code.
 use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
-use mizan_codegen_c::{conv_code, BUILTINS, BUILTINS_MUT, RUNTIME, STATIC_BUILTINS};
+use mizan_codegen_c::{conv_code, BUILTINS_MUT, RUNTIME, STATIC_BUILTINS};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, SourceMap, Span};
 use std::collections::{BTreeSet, HashMap};
@@ -42,6 +42,71 @@ pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<Pr
         return Err(g.diags);
     }
     Ok(g.finish())
+}
+
+/// Compile a library (`mizan build --backend llvm --lib`): every `@export("C")` function becomes
+/// a C-ABI symbol defined in the IR. Returns the program (its runtime unit is built with
+/// `MZ_LIB`) and the C header declaring the exports, the same header as the C backend's.
+pub fn compile_lib(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<(Program, String), Vec<Diagnostic>> {
+    let exports: Vec<&FnDecl> = mods
+        .iter()
+        .flat_map(|m| &m.items)
+        .filter_map(|it| match &it.kind {
+            ItemKind::Fn(f) if f.export.is_some() => Some(f),
+            _ => None,
+        })
+        .collect();
+    if exports.is_empty() {
+        return Err(vec![Diagnostic::new("M1010", Span::default(), "the library exports nothing: mark public functions with `@export(\"C\")`")]);
+    }
+    let mut g = Gen::new(mods, info, sm);
+    g.lib = true;
+    let header = g.run_lib(&exports);
+    if g.uses_tls {
+        g.diags.push(Diagnostic::new("M1304", Span::default(), "TLS (`std.tls`, `https://`) is not supported in `--lib` builds"));
+    }
+    if !g.diags.is_empty() {
+        let mut seen = std::collections::HashSet::new();
+        g.diags.retain(|d| seen.insert((d.code, d.span, d.message.clone())));
+        return Err(g.diags);
+    }
+    let mut p = g.finish();
+    p.c = format!("#include <stdbool.h>\n#define MZ_LIB 1\n{}", p.c);
+    Ok((p, header))
+}
+
+/// Build `p` (from [`compile_lib`]) into the static library `out`; above `-O0` every symbol but
+/// the exports is internalized before optimisation.
+pub fn build_static_lib(p: &Program, out: &Path, opt: u8, exports: &[String]) -> Result<(), String> {
+    let (clang, optt, link) = (tool("MIZAN_CLANG", "clang"), tool("MIZAN_OPT", "opt"), tool("MIZAN_LLVM_LINK", "llvm-link"));
+    let ll = out.with_extension("mz.ll");
+    let c = out.with_extension("rt.c");
+    let rt = out.with_extension("rt.ll");
+    let bc = out.with_extension("mz.bc");
+    let (o1, o2) = (out.with_extension("mz.o"), out.with_extension("rt.o"));
+    std::fs::write(&ll, &p.ll).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
+    std::fs::write(&c, &p.c).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
+    let o = format!("-O{opt}");
+    let r = (|| {
+        let mut objs = vec![o1.clone()];
+        if opt == 0 {
+            run(Command::new(&clang).args(["-c", "-O0", "-w", "-o"]).arg(&o1).arg(&ll), &clang)?;
+            run(Command::new(&clang).args(["-c", "-O0", "-w", "-std=c11", "-o"]).arg(&o2).arg(&c), &clang)?;
+            objs.push(o2.clone());
+        } else {
+            run(Command::new(&clang).args(["-S", "-emit-llvm", &o, "-w", "-std=c11", "-o"]).arg(&rt).arg(&c), &clang)?;
+            run(Command::new(&link).arg(&ll).arg(&rt).arg("-o").arg(&bc), &link)?;
+            let keep = format!("-internalize-public-api-list={}", exports.join(","));
+            run(Command::new(&optt).arg(format!("-passes=internalize,default<O{opt}>")).arg(&keep).arg(&bc).arg("-o").arg(&bc), &optt)?;
+            run(Command::new(&clang).args(["-c", &o, "-o"]).arg(&o1).arg(&bc), &clang)?;
+        }
+        let _ = std::fs::remove_file(out);
+        run(Command::new("ar").arg("rcs").arg(out).args(&objs), "ar")
+    })();
+    for f in [&ll, &c, &rt, &bc, &o1, &o2] {
+        let _ = std::fs::remove_file(f);
+    }
+    r
 }
 
 fn tool(var: &str, default: &str) -> String {
@@ -85,6 +150,9 @@ pub fn build_executable(p: &Program, out: &Path, opt: u8, libs: &[String]) -> Re
             run(Command::new(&link).arg(&ll).arg(&rt).arg("-o").arg(&bc), &link)?;
             run(Command::new(&optt).arg(&o).arg(&bc).arg("-o").arg(&bc), &optt)?;
             fin.arg(&o).arg("-o").arg(out).arg(&bc);
+        }
+        if mizan_codegen_c::uses_tls(&p.c) {
+            fin.args(mizan_codegen_c::tls_link_args()?);
         }
         for l in libs {
             fin.arg(format!("-l{l}"));
@@ -280,6 +348,10 @@ struct Gen<'a> {
     vtables: HashMap<String, String>,
     thunks: HashMap<String, String>,
     dyn_entries: BTreeSet<String>,
+    /// A TLS built-in was compiled: the runtime unit links the TLS library.
+    uses_tls: bool,
+    /// Compiling a `--lib` build.
+    lib: bool,
 }
 
 mod dynobj;
@@ -490,6 +562,8 @@ impl<'a> Gen<'a> {
             c_init: String::new(),
             c_shims: String::new(),
             shims_done: BTreeSet::new(),
+            uses_tls: false,
+            lib: false,
             decls: BTreeSet::new(),
             sites: HashMap::new(),
             strs: HashMap::new(),
@@ -583,6 +657,11 @@ impl<'a> Gen<'a> {
         for (key, var) in [("R:IoError", "mz_ioerror_desc"), ("R:Full", "mz_full_desc"), ("V:AskError.Failed", "mz_askfail_desc")] {
             if let Some(k) = g.descs.get(key) {
                 let _ = writeln!(g.c_init, "    {var} = {};", g.desc_names[*k]);
+            }
+        }
+        for (i, key) in mizan_codegen_c::NET_DESC_KEYS.iter().enumerate() {
+            if let Some(k) = g.descs.get(*key) {
+                let _ = writeln!(g.c_init, "    mz_net_desc[{i}] = {};", g.desc_names[*k]);
             }
         }
         g
@@ -1179,6 +1258,81 @@ impl<'a> Gen<'a> {
         let _ = write!(self.bodies, "define void @mzl_main() {{\nentry:\n{pre}{call}  call void @mzl_main_result(ptr %r)\n  ret void\n}}\n");
     }
 
+    /// Compile the exports and their C-ABI wrappers; `mz_program` (unused) and the exports
+    /// initialise the runtime once. Returns the header.
+    fn run_lib(&mut self, exports: &[&'a FnDecl]) -> String {
+        let mut header = String::from("/* Generated by `mizan build --lib`. */\n#pragma once\n#include <stdbool.h>\n#include <stdint.h>\n\n");
+        let mut wanted = Vec::new();
+        for d in exports {
+            if !d.is_pub || !d.generics.is_empty() {
+                self.unsup("M1010", d.name_span, &format!("`@export(\"C\")` on `{}`, which is not a public non-generic function; that", d.name));
+                continue;
+            }
+            let mut cps = Vec::new();
+            let mut ok = true;
+            for (i, p) in d.params.iter().enumerate() {
+                match mizan_codegen_c::export_type(p.ty.as_ref()).filter(|t| t.0 != "void") {
+                    Some((ct, _, _)) => cps.push(format!("{ct} p{i}")),
+                    None => {
+                        self.unsup("M1010", p.span, &format!("the type of exported parameter `{}` (only Int, Float64, Bool and the sized integers cross the C ABI); that", p.name));
+                        ok = false;
+                    }
+                }
+            }
+            let Some((rt, _, _)) = mizan_codegen_c::export_type(d.ret.as_ref()) else {
+                self.unsup("M1010", d.name_span, &format!("the result type of exported function `{}` (only Int, Float64, Bool, the sized integers and Unit cross the C ABI); that", d.name));
+                continue;
+            };
+            if !ok {
+                continue;
+            }
+            let _ = writeln!(header, "{rt} {}({});", d.name, if cps.is_empty() { "void".to_string() } else { cps.join(", ") });
+            let c = self.inst(d, Vec::new());
+            let site = self.site(d.name_span);
+            wanted.push((*d, c, site, rt == "void"));
+        }
+        while let Some((d, tyenv, cname)) = self.queue.pop() {
+            self.compile_fn(d, tyenv, &cname);
+        }
+        // An integer narrower than 32 bits, or a Bool, is extended as the C ABI expects.
+        let ext = |r: Rep| match r {
+            Rep::B => "zeroext ",
+            Rep::S(k) if k.bits() < 32 => {
+                if k.signed() {
+                    "signext "
+                } else {
+                    "zeroext "
+                }
+            }
+            _ => "",
+        };
+        for (d, c, site, unit) in wanted {
+            let sig = self.sigs[&c].clone();
+            if sig.params.contains(&Rep::P) || (!unit && sig.ret == Rep::P) {
+                self.unsup("M1306", d.name_span, &format!("the exported function `{}`, whose parameters or result are boxed here; that", d.name));
+                continue;
+            }
+            let ps: Vec<String> = sig.params.iter().enumerate().map(|(i, r)| format!("{}{} %p{i}", r.ll(), ext(*r))).collect();
+            let mut args: Vec<String> = sig.params.iter().enumerate().map(|(i, r)| format!("{} %p{i}", r.ll())).collect();
+            args.push(format!("ptr {site}"));
+            let body = if unit {
+                if sig.ret == Rep::P {
+                    format!("  %r = alloca %V, align 8\n  store %V zeroinitializer, ptr %r\n  call void @{c}(ptr %r, {})\n  call void @mzl_drop(ptr %r)\n  ret void\n", args.join(", "))
+                } else {
+                    format!("  %r = call {} @{c}({})\n  ret void\n", sig.ret.ll(), args.join(", "))
+                }
+            } else {
+                format!("  %r = call {} @{c}({})\n  ret {} %r\n", sig.ret.ll(), args.join(", "), sig.ret.ll())
+            };
+            let rt = if unit { "void".to_string() } else { format!("{}{}", ext(sig.ret), sig.ret.ll()) };
+            let _ = write!(self.bodies, "define {rt} @{}({}) {{\nentry:\n  call void @mzl_lib_init()\n{body}}}\n", d.name, ps.join(", "));
+        }
+        let init = std::mem::take(&mut self.init);
+        let _ = write!(self.bodies, "define void @mzl_main() {{\nentry:\n{init}  ret void\n}}\n");
+        self.decls.insert("declare void @mzl_lib_init()".into());
+        header
+    }
+
     fn finish(self) -> Program {
         let mut ll = String::from("; Generated by the Mizan LLVM backend.\n%V = type { i32, i64 }\n@UNIT = private constant %V zeroinitializer\n");
         ll.push_str(&self.globals);
@@ -1190,6 +1344,9 @@ impl<'a> Gen<'a> {
         ll.push_str(&self.bodies);
         ll.push_str("attributes #0 = { returns_twice }\nattributes #1 = { noreturn }\n");
         let mut c = String::with_capacity(RUNTIME.len() + SHIM.len() + 4096);
+        if self.uses_tls {
+            c.push_str(mizan_codegen_c::TLS_MARK);
+        }
         c.push_str(RUNTIME);
         let names: Vec<String> = self.fnames.iter().map(|f| cstr(f)).collect();
         let _ = writeln!(c, "const char *const mz_fnames[] = {{{}}};", names.join(", "));
@@ -1198,7 +1355,11 @@ impl<'a> Gen<'a> {
         c.push_str("const MzDesc *mzl_desc(int k) { return mzl_descs[k]; }\n");
         c.push_str(SHIM);
         c.push_str(&self.c_shims);
-        let _ = write!(c, "void mzl_main(void);\nstatic void mz_program(void) {{\n{}    mzl_main();\n}}\n", self.c_init);
+        if self.lib {
+            let _ = write!(c, "void mzl_main(void);\nvoid mzl_lib_init(void) {{\n    static int done = 0;\n    if (done) return;\n    done = 1;\n{}    mzl_main();\n}}\nstatic void mz_program(void) {{ mzl_lib_init(); }}\n", self.c_init);
+        } else {
+            let _ = write!(c, "void mzl_main(void);\nstatic void mz_program(void) {{\n{}    mzl_main();\n}}\n", self.c_init);
+        }
         Program { ll, c }
     }
 
@@ -1302,7 +1463,7 @@ impl<'a> Gen<'a> {
             }
         }
         if d.foreign.is_some() {
-            self.unsup("M1303", d.name_span, &format!("the foreign function `{}`", d.name));
+            self.foreign_call(d, &rs);
         } else {
             let body = d.body.as_ref().expect("function body");
             let v = self.expr(body);
@@ -1332,6 +1493,34 @@ impl<'a> Gen<'a> {
         let rt = if sig.ret == Rep::P { "void" } else { sig.ret.ll() };
         self.func_text(&format!("define internal {rt} @{cname}({})", ps.join(", ")));
         self.fx = saved;
+    }
+
+    /// The body of a `foreign "C"` function (docs/ffi.md): its arguments go to a C bridge
+    /// function, built by the C backend's `foreign_call`, that checks them, calls the symbol
+    /// through its real prototype and boxes the result.
+    fn foreign_call(&mut self, d: &'a FnDecl, rs: &Slot) {
+        let name = format!("mzl_ffi{}_{}", self.next(), ident(&d.name));
+        let (proto, code) = match mizan_codegen_c::foreign_call(d, &|i| format!("a[{i}]"), "t", false) {
+            Ok(x) => x,
+            Err((span, what)) => {
+                self.unsup("M1303", span, &what);
+                return;
+            }
+        };
+        self.shim(&name, format!("{proto}\nvoid {name}(V *o, V *a, const char *site) {{\n    V t;\n{code}    *o = t;\n}}"), format!("declare void @{name}(ptr, ptr, ptr)"));
+        let n = d.params.len().max(1);
+        let arr = format!("%ffa{}", self.next());
+        let _ = writeln!(self.fx.decls, "  {arr} = alloca [{n} x %V], align 8");
+        for i in 0..d.params.len() {
+            let slot = self.fx.env[i].1.clone();
+            let v = self.load_slot(&slot);
+            let b = self.bref(&v);
+            let e = self.ins(&format!("getelementptr inbounds %V, ptr {arr}, i64 {i}"));
+            self.copy(&b, &e);
+        }
+        let t = self.tmpv();
+        self.emit(&format!("call void @{name}(ptr {t}, ptr {arr}, ptr %site)"));
+        self.store_into(rs, &Val::P(t, K::Own));
     }
 
     /// A record invariant, called by the runtime through `MzDesc.inv` with the C ABI
@@ -3019,8 +3208,11 @@ impl<'a> Gen<'a> {
                 Val::P(t, self.kind_of(e))
             }
             Res::Builtin(m) => {
-                if !BUILTINS.contains(&m.as_str()) {
+                if !mizan_codegen_c::has_builtin(m) {
                     return self.unsup("M1304", e.span, &format!("the built-in method `{m}`"));
+                }
+                if mizan_codegen_c::TLS_BUILTINS.contains(&m.as_str()) {
+                    self.uses_tls = true;
                 }
                 let mut xs: Vec<&'a Expr> = vec![recv];
                 xs.extend(args.iter().map(|a| &a.value));
@@ -3526,6 +3718,12 @@ impl<'a> Gen<'a> {
             }
             Some(Res::Unwrap) => return self.expr(recv),
             Some(Res::Builtin(b)) if b == "sys_foreign" => return self.unit(),
+            Some(Res::Builtin(b)) if b == "sys_net" => {
+                self.shim("mzl_net_sys", "void mzl_net_sys(V *o) { *o = mz_net_sys(); }".into(), "declare void @mzl_net_sys(ptr)".into());
+                let t = self.tmpv();
+                self.emit(&format!("call void @mzl_net_sys(ptr {t})"));
+                return Val::P(t, K::Own);
+            }
             Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1304", e.span, &format!("the capability `sys.{}`", &b[4..])),
             Some(Res::Builtin(b)) => {
                 let v = self.expr(recv);

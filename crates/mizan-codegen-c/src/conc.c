@@ -27,7 +27,8 @@
  *
  * Panics inside tasks, scope bodies and actor handlers are caught with `setjmp`/`longjmp`
  * (`MzCatch`); a caught panic is its rendered text, re-raised unchanged where the interpreter
- * re-raises it. Objects left live by a caught panic are leaked, never freed twice. */
+ * re-raises it. Objects left live by a caught panic are leaked, never freed twice. On wasm32-wasi
+ * tasks are WebAssembly continuations and panics are handled without unwinding (wasm_tasks.c). */
 #ifdef MZ_THREADS
 #include <ucontext.h>
 #include <unistd.h>
@@ -58,6 +59,9 @@ void __tsan_switch_to_fiber(void *fiber, unsigned flags);
 /* 1: parallel unless MIZAN_SCHEDULE says otherwise; `mizan build --schedule deterministic` sets 0. */
 #ifndef MZ_SCHED_DEFAULT
 #define MZ_SCHED_DEFAULT 1
+#endif
+#ifdef MZ_WASM_TASKS
+static void mz_ss_switch(void); /* wasm_tasks.c: tasks are continuations */
 #endif
 
 #define MZ_TASK_KEY ((int64_t)1 << 40)
@@ -256,6 +260,8 @@ static void mz_switch(int to) {
     mz_catch_top = b->catch_top; mz_depth = b->depth; mz_hdepth = b->hdepth; mz_ds = b->ds;
 #ifdef MZ_THREADS
     swapcontext(&a->ctx, &b->ctx);
+#elif defined(MZ_WASM_TASKS)
+    mz_ss_switch();
 #endif
 }
 static void mz_clear_wait(MzTask *t) {
@@ -531,6 +537,9 @@ static void mz_task_main(int id) {
     char *volatile panic = NULL;
     V volatile r = MZ_UNIT;
     mz_catch_push(&c);
+#ifdef __wasm__
+    c.kind = MZ_CK_TASK; c.arg = id;
+#endif
     if (!setjmp(c.jb)) {
         r = mz_call(t->fn, NULL, t->site);
         mz_catch_pop(&c);
@@ -606,6 +615,8 @@ static V mz_b_spawn(V r, V f, V a1, const char *site) {
         t->ctx.uc_link = NULL;
         makecontext(&t->ctx, (void (*)(void))mz_task_main, 1, id);
     }
+#elif defined(MZ_WASM_TASKS)
+    /* its continuation is made when it first runs (wasm_tasks.c) */
 #else
     mz_panic(site, "tasks need a Unix system in native programs");
 #endif
@@ -833,6 +844,16 @@ static V mz_b_start(V r, V a0, V a1, const char *site) {
     mz_scope_check(sc, site);
     return mz_obj(T_ACTOR, a);
 }
+#ifdef MZ_WASM_TASKS
+typedef struct { MzActor *a; MzMsg *m; V *fields; int saved; V v; } MzHCall;
+static void mz_hcall(void *p) {
+    MzHCall *h = p;
+    h->v = h->a->d->h[h->m->h](h->fields, h->m->args, h->m->site);
+    mz_hdepth = h->saved;
+    if (h->a->d->inv) h->a->d->inv(h->fields, h->m->site);
+}
+static int mz_ss_try(void (*fn)(void *), void *arg, MzCatch *c);
+#endif
 /* Run message `m`'s handler on a copy of the fields; on success the copy becomes the state.
  * Returns 1 and the handler's value in `*out`, or 0 with the failure in `a->failed`. */
 static int mz_handle(MzActor *a, MzMsg m, V *out) {
@@ -843,10 +864,17 @@ static int mz_handle(MzActor *a, MzMsg m, V *out) {
     MzCatch c;
     mz_catch_push(&c);
     mz_hdepth = saved + 1;
+#ifdef MZ_WASM_TASKS
+    /* the handler runs on a continuation of its own, which a panic abandons */
+    MzHCall hc = {a, &m, fields, saved, MZ_UNIT};
+    if (!mz_ss_try(mz_hcall, &hc, &c)) {
+        V v = hc.v;
+#else
     if (!setjmp(c.jb)) {
         V v = a->d->h[m.h](fields, m.args, m.site);
         mz_hdepth = saved;
         if (a->d->inv) a->d->inv(fields, m.site);
+#endif
         mz_catch_pop(&c);
         for (int i = 0; i < nf; i++) mz_drop(a->f[i]);
         free(a->f);
@@ -1111,6 +1139,9 @@ static void mz_par_run(MzPar *w) {
     MzCatch c;
     volatile int64_t i = 0;
     mz_catch_push(&c);
+#ifdef __wasm__
+    c.kind = MZ_CK_PAR; /* one worker, in order: its panic is the one to raise */
+#endif
     if (!setjmp(c.jb)) {
         for (; i < w->n; i++) {
             V a[1] = {w->xs[i]};

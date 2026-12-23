@@ -1,5 +1,5 @@
 // An HTTP server that answers a few requests, then stops; and a client in the same program.
-// Run it with `mizan run examples/http_hello.mz` (interpreter only; see docs/net.md).
+// Run it with `mizan run examples/http_hello.mz`, or build it with `mizan build` (docs/net.md).
 import std.http.{Request, Response, HttpError, HttpLimits, http_get, http_serve_on}
 import std.net.{Net, NetError, TcpListener}
 

@@ -112,6 +112,38 @@ the README.
 - Conformance programs 260-269 (parallel schedule), `bench/tasks.mz`, and tests in
   `crates/mizan-cli/tests/parallel.rs` that run them on 1 to 16 threads in both backends, a stress
   program, and ThreadSanitizer builds.
+- Networking in native builds (C and LLVM backends, on Unix): `sys.net`, `only`/`only_port`, TCP
+  listeners and streams, UDP sockets, timeouts, `String.from_utf8`/`to_utf8` and all of `std.http`,
+  with the interpreter's results, error texts and cooperative blocking in the task scheduler
+  (`crates/mizan-codegen-c/src/net.c`; [docs/native.md](docs/native.md#networking)).
+- TLS in native builds: the interpreter's TLS engine (`mizan-tls`) behind a C interface
+  (`crates/mizan-codegen-c/tls/capi.rs`), compiled by the build script of `mizan-codegen-c` into a
+  static library that the `mizan` binary embeds (about 14 MB) and links into programs that use
+  `std.tls` or `https://`. `tests/stdlib/90`-`92` and `examples/http_hello.mz` now run as C and LLVM
+  executables ([docs/tls.md](docs/tls.md#backends)). `--lib` builds reject TLS.
+- The LLVM backend compiles `foreign "C"` functions (one C bridge per function, shared with the C
+  backend through `mizan_codegen_c::foreign_call`) and `mizan build --backend llvm --lib` (exports
+  defined in the IR, other symbols internalized above `-O0`). `M1303` and `M1306` now reject only
+  what cannot be built.
+- wasm32-wasi: scopes, tasks, `map_result`, deadlines, channels, `select`, actors and `par_map`
+  (sequential) through the WebAssembly stack-switching proposal. A post-link rewrite
+  (`crates/mizan-codegen-c/src/wasm_ss.rs`) gives the placeholder functions of `src/wasm/switch.c`
+  `cont.new`/`resume`/`suspend` bodies; tasks run on continuations with their own shadow stacks,
+  and panics in tasks, scope bodies and actor handlers are handled without unwinding. Such
+  modules need `wasmtime run -W stack-switching=y`; modules without tasks are unchanged
+  ([docs/wasm.md](docs/wasm.md#tasks-channels-and-actors-stack-switching)).
+- wasm32-wasi: `fs.read_only().read_text` through the directories the host preopens (`wasmtime
+  run --dir`), with Linux error numbers in messages; `nanosleep` through `poll_oneoff`.
+- wasm32-wasi: foreign functions over numeric types are imports from the wasm module named by
+  `lib` (`wasmtime run --preload`); `CStr`/`Ptr` are rejected with `M1203`
+  ([docs/wasm.md](docs/wasm.md#ffi-imports-from-another-module)).
+- New code `M1205`: networking on wasm32-wasi (WASI preview1 cannot open sockets). `M1200`-`M1202`
+  and `M1204` are retired.
+- `crates/mizan-cli/tests/net.rs` runs every program in the interpreter and as C and LLVM
+  executables and requires the same output; `ffi.rs` covers the LLVM backend and wasm imports.
+  New programs: `tests/stdlib/100`-`102` (TCP between tasks, network errors, UTF-8),
+  `tests/conformance/240`-`241` (panics in tasks, nested scopes and actor handlers; deep recursion
+  in tasks), `tests/ffi/wasm_import`.
 
 ## v0.7
 

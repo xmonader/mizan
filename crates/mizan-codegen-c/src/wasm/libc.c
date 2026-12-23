@@ -1,7 +1,8 @@
 /* Freestanding C library subset for Mizan programs on wasm32-wasi (see mzlibc.h).
  *
  * The host is reached only through WASI preview1 imports: fd_write, proc_exit, args_get,
- * args_sizes_get and clock_time_get. Floating-point text conversion is exact (big-integer
+ * args_sizes_get, clock_time_get, poll_oneoff, and for files fd_prestat_get,
+ * fd_prestat_dir_name, path_open, fd_fdstat_get, fd_read and fd_close. Floating-point text conversion is exact (big-integer
  * arithmetic, round half to even), so `%.*e`, `%.*f` and `strtod` agree bit for bit with glibc,
  * which is what the native backend and the interpreter print. */
 #include "mzlibc.h"
@@ -12,6 +13,13 @@ WASI(proc_exit) _Noreturn void mz_wasi_proc_exit(int32_t code);
 WASI(args_sizes_get) int32_t mz_wasi_args_sizes_get(int32_t *argc, int32_t *size);
 WASI(args_get) int32_t mz_wasi_args_get(char **argv, char *buf);
 WASI(clock_time_get) int32_t mz_wasi_clock_time_get(int32_t id, int64_t precision, uint64_t *time);
+WASI(fd_prestat_get) int32_t mz_wasi_fd_prestat_get(int32_t fd, void *prestat);
+WASI(fd_prestat_dir_name) int32_t mz_wasi_fd_prestat_dir_name(int32_t fd, char *buf, int32_t len);
+WASI(path_open) int32_t mz_wasi_path_open(int32_t dirfd, int32_t dirflags, const char *path, int32_t path_len, int32_t oflags, int64_t rights, int64_t inheriting, int32_t fdflags, int32_t *fd);
+WASI(fd_read) int32_t mz_wasi_fd_read(int32_t fd, const void *iovs, int32_t n, int32_t *nread);
+WASI(fd_close) int32_t mz_wasi_fd_close(int32_t fd);
+WASI(fd_fdstat_get) int32_t mz_wasi_fd_fdstat_get(int32_t fd, void *stat);
+WASI(poll_oneoff) int32_t mz_wasi_poll_oneoff(const void *in, void *out, int32_t n, int32_t *nevents);
 
 int errno;
 
@@ -138,6 +146,13 @@ char *strerror(int e) {
     case EINVAL: return "Invalid argument";
     case ERANGE: return "Numerical result out of range";
     case ENOSYS: return "Function not implemented";
+    case EPERM: return "Operation not permitted";
+    case ENOMEM: return "Cannot allocate memory";
+    case EBADF: return "Bad file descriptor";
+    case ENOTDIR: return "Not a directory";
+    case ENAMETOOLONG: return "File name too long";
+    case ELOOP: return "Too many levels of symbolic links";
+    case ENOTCAPABLE: return "Capabilities insufficient";
     default: return "Unknown error";
     }
 }
@@ -146,9 +161,9 @@ long labs(long x) { return x < 0 ? -x : x; }
 long long llabs(long long x) { return x < 0 ? -x : x; }
 
 /* ---------- process ---------- */
-struct MzFile { int fd; char *buf; size_t cap, len; int unbuffered; };
+struct MzFile { int fd; char *buf; size_t cap, len; int unbuffered, err, isdir; };
 static char stdout_buf[4096];
-static struct MzFile f_in = {0, NULL, 0, 0, 1}, f_out = {1, stdout_buf, sizeof stdout_buf, 0, 0}, f_err = {2, NULL, 0, 0, 1};
+static struct MzFile f_in = {0, NULL, 0, 0, 1, 0, 0}, f_out = {1, stdout_buf, sizeof stdout_buf, 0, 0, 0, 0}, f_err = {2, NULL, 0, 0, 1, 0, 0};
 FILE *stdin = &f_in, *stdout = &f_out, *stderr = &f_err;
 
 _Noreturn void _Exit(int code) { mz_wasi_proc_exit(code); }
@@ -194,7 +209,15 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
     struct timespec a, b;
     if (rem) rem->tv_sec = 0, rem->tv_nsec = 0;
     if (clock_gettime(CLOCK_MONOTONIC, &a)) return -1;
-    int64_t until = (int64_t)a.tv_sec * 1000000000 + a.tv_nsec + (int64_t)req->tv_sec * 1000000000 + req->tv_nsec;
+    int64_t d = (int64_t)req->tv_sec * 1000000000 + req->tv_nsec;
+    int64_t until = (int64_t)a.tv_sec * 1000000000 + a.tv_nsec + d;
+    /* One relative clock subscription (WASI preview1 layout); busy-wait if the host refuses. */
+    struct { uint64_t userdata; uint8_t tag; uint8_t pad[7]; uint32_t id; uint32_t pad2; uint64_t timeout, precision; uint16_t flags; uint8_t pad3[6]; } sub;
+    memset(&sub, 0, sizeof sub);
+    sub.tag = 0; sub.id = 1; sub.timeout = d > 0 ? (uint64_t)d : 0; sub.precision = 1000;
+    uint64_t ev[4];
+    int32_t n = 0;
+    if (d > 0 && mz_wasi_poll_oneoff(&sub, ev, 1, &n) == 0) return 0;
     do {
         if (clock_gettime(CLOCK_MONOTONIC, &b)) return -1;
     } while ((int64_t)b.tv_sec * 1000000000 + b.tv_nsec < until);
@@ -239,11 +262,117 @@ int setvbuf(FILE *f, char *buf, int mode, size_t size) {
     f->unbuffered = 0;
     return 0;
 }
-/* No file system: the wasm target rejects `fs` use at compile time (M1204). */
-FILE *fopen(const char *path, const char *mode) { (void)path, (void)mode; errno = ENOSYS; return NULL; }
-size_t fread(void *p, size_t size, size_t n, FILE *f) { (void)p, (void)size, (void)n, (void)f; return 0; }
-int fclose(FILE *f) { (void)f; return 0; }
-int ferror(FILE *f) { (void)f; return 0; }
+/* ---------- files: read-only, through the directories the host preopened ----------
+ *
+ * `wasmtime run --dir DIR` preopens DIR as fd 3, 4, ...; a path is opened relative to the
+ * preopen whose name is its longest prefix ("." for a relative path). WASI error numbers are
+ * mapped to the Linux ones, so messages read as they do natively (`... (os error 2)`). A path no
+ * preopen covers fails with "Capabilities insufficient (os error 76)". */
+static int wasi_errno(int e) {
+    switch (e) {
+    case 2: return EACCES;
+    case 8: return EBADF;
+    case 28: return EINVAL;
+    case 29: return EIO;
+    case 31: return EISDIR;
+    case 32: return ELOOP;
+    case 37: return ENAMETOOLONG;
+    case 44: return ENOENT;
+    case 52: return ENOSYS;
+    case 54: return ENOTDIR;
+    case 63: return EPERM;
+    case 76: return ENOTCAPABLE;
+    default: return EIO;
+    }
+}
+typedef struct { int fd; char *name; size_t len; } Preopen;
+static Preopen *preopens;
+static int npreopens = -1;
+static void find_preopens(void) {
+    if (npreopens >= 0) return;
+    npreopens = 0;
+    for (int fd = 3;; fd++) {
+        struct { uint8_t tag; uint32_t len; } ps;
+        if (mz_wasi_fd_prestat_get(fd, &ps) != 0) break;
+        if (ps.tag != 0) continue;
+        char *name = malloc(ps.len + 1);
+        if (!name || mz_wasi_fd_prestat_dir_name(fd, name, (int32_t)ps.len) != 0) { free(name); continue; }
+        name[ps.len] = 0;
+        size_t n = ps.len;
+        while (n > 1 && name[n - 1] == '/') name[--n] = 0;
+        preopens = realloc(preopens, sizeof(Preopen) * (size_t)(npreopens + 1));
+        preopens[npreopens].fd = fd; preopens[npreopens].name = name; preopens[npreopens].len = n;
+        npreopens++;
+    }
+}
+/* The preopen that covers `path`, and the rest of the path relative to it. */
+static int resolve(const char *path, const char **rest) {
+    find_preopens();
+    int best = -1;
+    size_t blen = 0;
+    const char *p = path;
+    int abs = path[0] == '/';
+    if (!abs) while (p[0] == '.' && p[1] == '/') p += 2;
+    for (int i = 0; i < npreopens; i++) {
+        const char *n = preopens[i].name;
+        size_t k = preopens[i].len;
+        if (!abs) {
+            if (!strcmp(n, ".") && best < 0) { best = i; *rest = p; }
+            continue;
+        }
+        if (k == 1 && n[0] == '/') { if (best < 0 || blen < 1) { best = i; blen = 1; *rest = path + 1; } continue; }
+        if (!strncmp(path, n, k) && (path[k] == '/' || path[k] == 0) && k > blen) {
+            best = i; blen = k;
+            *rest = path[k] ? path + k + 1 : ".";
+        }
+    }
+    if (best >= 0 && !**rest) *rest = ".";
+    return best;
+}
+static struct MzFile *mz_file_new(int fd) {
+    struct MzFile *f = malloc(sizeof *f);
+    if (!f) return NULL;
+    f->fd = fd; f->buf = NULL; f->cap = 0; f->len = 0; f->unbuffered = 1; f->err = 0; f->isdir = 0;
+    return f;
+}
+FILE *fopen(const char *path, const char *mode) {
+    if (!mode || mode[0] != 'r') { errno = EACCES; return NULL; }
+    const char *rest = NULL;
+    int i = resolve(path, &rest);
+    if (i < 0) { errno = ENOTCAPABLE; return NULL; }
+    int32_t fd = -1;
+    /* rights: fd_read, fd_seek, fd_tell, fd_filestat_get, fd_readdir */
+    int64_t rights = (1 << 1) | (1 << 2) | (1 << 5) | (1 << 21) | (1 << 14);
+    int32_t e = mz_wasi_path_open(preopens[i].fd, 1, rest, (int32_t)strlen(rest), 0, rights, rights, 0, &fd);
+    if (e != 0) { errno = wasi_errno(e); return NULL; }
+    FILE *f = mz_file_new(fd);
+    if (!f) { mz_wasi_fd_close(fd); errno = ENOMEM; return NULL; }
+    /* Opening a directory succeeds natively and the read fails: the same here. */
+    struct { uint8_t filetype; uint8_t pad[7]; uint64_t rights[2]; } st;
+    if (mz_wasi_fd_fdstat_get(fd, &st) == 0 && st.filetype == 3) f->isdir = 1;
+    return f;
+}
+size_t fread(void *p, size_t size, size_t n, FILE *f) {
+    size_t want = size * n, got = 0;
+    if (!want || f->err) return 0;
+    if (f->isdir) { errno = EISDIR; f->err = 1; return 0; }
+    while (got < want) {
+        struct { void *b; size_t l; } iov = {(char *)p + got, want - got};
+        int32_t k = 0;
+        int32_t e = mz_wasi_fd_read(f->fd, &iov, 1, &k);
+        if (e != 0) { errno = wasi_errno(e); f->err = 1; break; }
+        if (k == 0) break;
+        got += (size_t)k;
+    }
+    return size ? got / size : 0;
+}
+int fclose(FILE *f) {
+    if (!f || f == stdin || f == stdout || f == stderr) return 0;
+    mz_wasi_fd_close(f->fd);
+    free(f);
+    return 0;
+}
+int ferror(FILE *f) { return f ? f->err : 0; }
 
 /* ---------- big integers (for exact float <-> text) ---------- */
 #define BIG_LIMBS 330

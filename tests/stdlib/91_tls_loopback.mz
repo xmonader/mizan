@@ -6,7 +6,7 @@
 // expect-output: tls.config TLS configuration: the private key does not belong to the server certificate
 // expect-output: tls.net net.denied
 // expect-output: server: hello over tls sni=Some("localhost"), then tls.client_failed, tls.client_failed
-// A TLS server and client in one program over loopback (interpreter only; docs/tls.md).
+// A TLS server and client in one program over loopback (docs/tls.md).
 import std.tls.{TlsError, TlsClientConfig, TlsServerConfig, TlsListener, TlsStream}
 import std.net.{Net, NetError}
 

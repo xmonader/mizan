@@ -159,10 +159,15 @@ traffic.
 
 The interpreter, the C backend, the LLVM backend and the wasm32-wasi target (from the C backend)
 implement moves, drops, stores into fields and elements, generic functions over resources and drops
-on panic and cancellation, with the same order. wasm still rejects programs that use `scope` or
-channels (`M1200`/`M1201`), so cancellation is not reachable there. The resource programs
-`tests/conformance/180_*`-`190_*` and `250_*`-`259_*` are checked by the conformance suite and by
-the native, LLVM and wasm differential tests.
+on panic and cancellation, with the same order. On wasm32-wasi, where tasks run on WebAssembly
+continuations and a panic does not unwind the C stack (docs/wasm.md), the drops of the frames a
+panic leaves run before its catcher (a task, a scope body or an actor handler) handles it. In the
+parallel schedule of native builds (docs/parallel.md) each task's drops keep this order; drops in
+different tasks interleave as their other output does, and a failed task's siblings are cancelled
+at once, so which values a cancelled task still holds (and drops) can differ from run to run. The
+resource programs `tests/conformance/180_*`-`190_*` and `250_*`-`259_*` are checked by the
+conformance suite and by the native, LLVM and wasm differential tests (the native ones in the
+deterministic schedule).
 
 ## Not done yet
 

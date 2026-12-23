@@ -1,0 +1,80 @@
+// expect-output: hello [1, 2, 3, 250] net.too_large [a line that is too long|last]
+// expect-output: got hello [1, 2, 3, 250] [] true true
+// expect-output: read timed out, accepted, accept timed out
+// TCP between tasks of one program over loopback: line and byte reads, read_exact,
+// read_line_max, read_rest, shutdown, addresses and timeouts (docs/net.md). The same output
+// from `mizan run` and from native builds (C and LLVM backends).
+import std.net.{Net, NetError, TcpListener, TcpStream}
+
+fn serve(l: TcpListener) -> Result[String, NetError] {
+  let c = l.accept()?
+  let first = c.read_line()?.or("?")
+  let four = c.read_exact(4)?
+  let long = match c.read_line_max(8) {
+    Ok(_) => "fits"
+    Err(e) => e.code()
+  }
+  let rest = c.read_rest(1000)?
+  c.write_text("got " + first + "\n")?
+  c.write(four)?
+  c.shutdown()
+  Ok(first + " ${four} " + long + " [" + rest.replace("\n", "|") + "]")
+}
+
+fn client(net: Net, port: Int) -> Result[String, NetError] {
+  let c = net.connect("127.0.0.1:${port}")?
+  c.set_timeout(5.seconds)
+  let peer_ok = c.peer_addr() == "127.0.0.1:${port}"
+  let local_ok = c.local_addr().starts_with("127.0.0.1:")
+  c.write_text("hello\r\n")?
+  c.write([1, 2, 3, 250])?
+  c.write_text("a line that is too long\nlast")?
+  c.shutdown()
+  let back = c.read_line()?.or("?")
+  let bytes = c.read(10)?
+  let end = c.read(10)?
+  Ok(back + " ${bytes} ${end} ${peer_ok} ${local_ok}")
+}
+
+fn run(net: Net) -> Result[String, NetError] {
+  let l = net.listen("127.0.0.1:0")?
+  let port = l.port()
+  scope(deadline: 10.seconds) { s =>
+    let srv = s.spawn(fn() => serve(l))
+    let got = client(net, port: port)?
+    let served = srv.join()?
+    Ok(served + "\n" + got)
+  }
+}
+
+fn timeouts(net: Net) -> Result[String, NetError] {
+  let l = net.listen("127.0.0.1:0")?
+  let c = net.connect("127.0.0.1:${l.port()}")?
+  c.set_timeout(50.millis)
+  let r = match c.read(1) {
+    Ok(_) => "read?"
+    Err(e) => e.message()
+  }
+  c.clear_timeout()
+  l.set_timeout(20.millis)
+  let a = match l.accept() {
+    Ok(_) => "accepted"
+    Err(e) => e.message()
+  }
+  let b = match l.accept() {
+    Ok(_) => "accepted?"
+    Err(e) => e.message()
+  }
+  Ok(r + ", " + a + ", " + b)
+}
+
+fn main(sys: System) -> Unit {
+  match run(sys.net) {
+    Ok(s) => sys.out.print_line(s)
+    Err(e) => sys.out.print_line("error: " + e.message())
+  }
+  match timeouts(sys.net) {
+    Ok(s) => sys.out.print_line(s)
+    Err(e) => sys.out.print_line("error: " + e.message())
+  }
+}

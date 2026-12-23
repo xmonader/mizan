@@ -3,7 +3,7 @@
 // expect-output: 201 posted 11 bytes
 // expect-output: bad URL `ftp://x/` (expected http:// or https://host[:port]/path)
 // expect-output: served
-// HTTPS: `https_serve_on` and `http_request_with` over loopback (interpreter only; docs/tls.md).
+// HTTPS: `https_serve_on` and `http_request_with` over loopback (docs/tls.md).
 import std.http.{Request, Response, HttpError, HttpLimits, http_get, http_get_with, http_request_with, https_serve_on}
 import std.tls.{TlsClientConfig, TlsServerConfig}
 

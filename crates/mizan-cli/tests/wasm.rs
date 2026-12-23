@@ -57,7 +57,7 @@ fn check(path: &Path, tmp: &Path, wasmtime: Option<&str>) -> Outcome {
     };
     let interp = out(Command::new(mizan).arg("run").arg(file).args(&args).current_dir(dir));
     let interp = (interp.0, interp.1, strip_warnings(&interp.2));
-    let got = out(Command::new(wt).args(["run", "-W", "max-wasm-stack=33554432"]).arg(&wasm).args(&args).current_dir(dir));
+    let got = out(Command::new(wt).args(["run", "-W", "max-wasm-stack=33554432", "-W", "stack-switching=y", "--dir", "."]).arg(&wasm).args(&args).current_dir(dir));
     let _ = std::fs::remove_file(&wasm);
     if got != interp {
         return Outcome::Fail(format!(
@@ -159,15 +159,16 @@ fn strip_warnings(stderr: &str) -> String {
 }
 
 /// Constructs the wasm target cannot run are rejected with coded diagnostics, and the target
-/// flag is validated.
+/// flag is validated. A module with tasks needs stack switching, and only such a module does.
 #[test]
 fn wasm_rejections_are_coded() {
     let mizan = env!("CARGO_BIN_EXE_mizan");
     let dir = root().join("crates/mizan-codegen-c/tests/programs");
     let tmp = std::env::temp_dir().join(format!("mizan-wasm-rej-{}.wasm", std::process::id()));
-    let (code, _, err) = out(Command::new(mizan).args(["build", "--target", "wasm32-wasi", "concurrency.mz", "-o"]).arg(&tmp).current_dir(&dir));
+    let ex = root().join("examples");
+    let (code, _, err) = out(Command::new(mizan).args(["build", "--target", "wasm32-wasi", "http_hello.mz", "-o"]).arg(&tmp).current_dir(&ex));
     assert_eq!(code, 1);
-    assert!(err.contains("error[M1200]") && err.contains("docs/wasm.md"), "{err}");
+    assert!(err.contains("error[M1205]") && err.contains("docs/wasm.md"), "{err}");
     assert!(!tmp.exists());
     let (code, _, err) = out(Command::new(mizan).args(["build", "--target", "riscv", "values.mz"]).current_dir(&dir));
     assert_eq!(code, 1);
@@ -175,4 +176,18 @@ fn wasm_rejections_are_coded() {
     let (code, _, err) = out(Command::new(mizan).args(["build", "--target", "wasm32-wasi", "--lib", "values.mz"]).current_dir(&dir));
     assert_eq!(code, 1);
     assert!(err.contains("--lib"), "{err}");
+    if Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        let (code, _, err) = out(Command::new(mizan).args(["build", "--target", "wasm32-wasi", "concurrency.mz", "-o"]).arg(&tmp).current_dir(&dir));
+        assert_eq!(code, 0, "{err}");
+        let (code, _, err) = out(Command::new("wasmtime").arg("run").arg(&tmp));
+        assert_ne!(code, 0, "a module with tasks ran without stack switching");
+        assert!(err.contains("stack") || err.contains("switch") || err.contains("cont"), "{err}");
+        let (code, _, err) = out(Command::new("wasmtime").args(["run", "-W", "stack-switching=y"]).arg(&tmp));
+        assert_eq!(code, 0, "{err}");
+        let (code, _, err) = out(Command::new(mizan).args(["build", "--target", "wasm32-wasi", "values.mz", "-o"]).arg(&tmp).current_dir(&dir));
+        assert_eq!(code, 0, "{err}");
+        let (code, _, err) = out(Command::new("wasmtime").arg("run").arg(&tmp));
+        assert_eq!(code, 0, "a module without tasks must run without stack switching: {err}");
+        let _ = std::fs::remove_file(&tmp);
+    }
 }

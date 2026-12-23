@@ -1,7 +1,8 @@
 # TLS: `std.tls` and HTTPS
 
 TLS 1.3 clients and servers on the `Net` capability, and `https://` in `std.http`. Like the rest
-of networking this runs in the interpreter only (see [Backends](#backends)).
+of networking this runs in the interpreter and in native builds (C and LLVM backends); see
+[Backends](#backends).
 
 **Status.** This is a new implementation of TLS 1.3 and of the cryptography under it, written for
 this project with the Rust standard library only. It is checked against published test vectors
@@ -259,5 +260,44 @@ interpreter, slow next to OpenSSL.
 
 ## Backends
 
-The C, LLVM and wasm backends have no networking yet, so they reject TLS like the rest of
-`std.net`: the C backend and the wasm target with `M1004`, the LLVM backend with `M1304`.
+Native builds (the C and LLVM backends, on Unix) run the same TLS engine as the interpreter.
+
+**How.** `crates/mizan-codegen-c/tls/capi.rs` is a C interface to `mizan-tls`: create a client or
+server configuration, run a handshake, read, write, close, and query the ALPN protocol, server
+name, version and cipher suite. The build script of `mizan-codegen-c` compiles `mizan-tls` and
+that file with the same `rustc` (`-C opt-level=2 -C panic=abort`) into a static library, strips
+its debug information when `strip` exists, and embeds it in the `mizan` binary. `mizan build`
+writes it to the temporary directory once and links it only into programs that compile a TLS
+built-in (`-lpthread -lm -ldl` for the Rust standard library). The C side is
+`crates/mizan-codegen-c/src/tls.c`, a port of the interpreter's `tlscall.rs`.
+
+**Why this way.** The other option was to keep TLS interpreter-only; but `std.http` reaches
+`tls_connect_with` for `https://` URLs, so an interpreter-only TLS would have kept every HTTP
+program out of native builds, or forced native HTTPS to fail at run time. Writing TLS again in C
+would have doubled the code that most needs review. Linking the one engine keeps one
+implementation to audit and gives byte-identical behaviour (same handshake, same errors, same
+alert names) in every backend. The costs: the `mizan` binary grows by about 14 MB (the Rust
+standard library is in the archive; a program that uses TLS grows by about 1.5 MB after linking),
+building `mizan-codegen-c` compiles `mizan-tls` a second time, and the archive is built for the
+target `mizan` itself is built for, so cross-compiling a TLS program needs a `mizan` built for that
+target.
+
+**Blocking without jumping over Rust frames.** The engine runs over the program's non-blocking
+socket through two callbacks. When the socket would block, a callback parks the task in the
+scheduler (other tasks run meanwhile), exactly like the interpreter's `TaskIo`. A cancellation, a
+deadlock report or an actor handler's attempt to block must become a panic, and a panic in the C
+runtime is a `longjmp`, which must not cross the engine's frames. So the callback only records it
+and fails; the engine returns an error; the runtime then raises the panic. Two tasks using one
+TLS stream at once get `NetOther("the TLS stream is in use by another task")`, as in the
+interpreter.
+
+**Where it is not available.** On non-Unix hosts, or when the library could not be built (the
+build script then prints a warning; `MIZAN_NO_NATIVE_TLS=1` turns it off), native builds reject
+the TLS built-ins with `M1004` / `M1304`, as before. `--lib` builds reject TLS. The wasm32-wasi
+target rejects all networking with `M1205` ([wasm.md](wasm.md#networking)).
+
+The native differential tests (`crates/mizan-cli/tests/native.rs`, `llvm.rs`) run
+`tests/stdlib/90`-`92` (a TLS server and client and HTTPS in one program, with certificate
+errors and policy checks) and `tests/conformance/201` as C and LLVM executables and compare them
+with `mizan run`. `crates/mizan-cli/tests/tls.rs`, against OpenSSL, still runs the interpreter
+only: its programs read their CA with `std.fs`, which native builds do not have yet.

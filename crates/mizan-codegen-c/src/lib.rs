@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"));
+pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
@@ -40,9 +40,74 @@ pub const BUILTINS: &[&str] = &[
     // sets (maps with unit values) and more map operations (std.c)
     "to_set", "map_get_or", "map_merge", "set_contains", "set_len", "set_is_empty", "set_to_list", "set_union",
     "set_intersection", "set_difference", "set_is_subset",
+    // networking (net.c)
+    "str_to_utf8", "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_udp",
+    "sock_set_timeout", "sock_clear_timeout", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
+    "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
+    "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",
 ];
+/// The `std.net` and `std.tls` descriptors the runtime builds values with, in `mz_net_desc`
+/// order (net.c, tls.c).
+pub const NET_DESC_KEYS: [&str; 14] = [
+    "V:NetError.NetDenied", "V:NetError.NetRefused", "V:NetError.NetTimeout", "V:NetError.NetBadAddress",
+    "V:NetError.NetTooLarge", "V:NetError.NetClosed", "V:NetError.NetOther", "R:Datagram",
+    "V:TlsError.TlsNet", "V:TlsError.TlsCertificate", "V:TlsError.TlsAlert", "V:TlsError.TlsProtocol",
+    "V:TlsError.TlsConfig", "V:TlsError.TlsClientFailed",
+];
+/// TLS built-ins (tls.c). They need the `mizan-tls` static library, which `build.rs` builds on
+/// Unix; without it they are rejected with `M1004`.
+pub const TLS_BUILTINS: &[&str] = &["net_tls_connect", "net_tls_connect_with", "net_tls_listen", "tlsl_accept", "tls_alpn", "tls_server_name", "tls_version", "tls_cipher_suite"];
+/// The `mizan-tls` static library (docs/tls.md, "Backends"); empty when it could not be built.
+const TLS_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libmizan_tls_c.a"));
+
+/// Can native programs use TLS in this build of `mizan`?
+pub fn tls_available() -> bool {
+    !TLS_ARCHIVE.is_empty()
+}
+
+/// Is `m` a built-in this backend can compile (`mz_b_<m>` in the runtime)?
+pub fn has_builtin(m: &str) -> bool {
+    BUILTINS.contains(&m) || (tls_available() && TLS_BUILTINS.contains(&m))
+}
+
+/// The line a wasm C unit starts with when the program uses tasks, channels or actors: the
+/// module is then built with stack switching (docs/wasm.md).
+pub const WASM_TASKS_MARK: &str = "#define MZ_WASM_TASKS 1\n";
+
+/// The line a generated C unit starts with when the program uses TLS.
+pub const TLS_MARK: &str = "#define MZ_TLS 1\n";
+
+/// Does the generated C unit `c` need the TLS library?
+pub fn uses_tls(c: &str) -> bool {
+    c.starts_with(TLS_MARK)
+}
+
+/// Linker arguments for the TLS library: the archive, written once to the temporary
+/// directory, and the system libraries the Rust standard library needs.
+pub fn tls_link_args() -> Result<Vec<String>, String> {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in TLS_ARCHIVE.iter().step_by(97) {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
+    }
+    let path = std::env::temp_dir().join(format!("mizan-tls-{}-{h:016x}.a", TLS_ARCHIVE.len()));
+    if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(TLS_ARCHIVE.len() as u64) {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+        let tmp = path.with_extension(format!("{}-{nanos}.tmp", std::process::id()));
+        std::fs::write(&tmp, TLS_ARCHIVE).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    let mut v = vec![path.display().to_string(), "-lpthread".into(), "-lm".into()];
+    if cfg!(target_os = "linux") {
+        v.push("-ldl".into());
+    }
+    Ok(v)
+}
+/// Whether the wasm target rejects the built-in `m` as networking (`M1205`).
+pub fn wasm_net_builtin(m: &str) -> bool {
+    m != "str_to_utf8" && ["net_", "sock_", "tcp_", "tcpl_", "udp_", "tls_", "tlsl_"].iter().any(|p| m.starts_with(p))
+}
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
-pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null"];
+pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "str_from_utf8"];
 pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove"];
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.
@@ -92,7 +157,7 @@ fn ctype(t: Option<&TypeExpr>) -> Option<&'static str> {
 }
 
 /// C type, wrap-into-V function and unwrap expression (of `r`) for an exported signature type.
-fn export_type(t: Option<&TypeExpr>) -> Option<(&'static str, &'static str, &'static str)> {
+pub fn export_type(t: Option<&TypeExpr>) -> Option<(&'static str, &'static str, &'static str)> {
     let Some(t) = t else { return Some(("void", "", "")) };
     match &t.kind {
         TypeKind::Tuple(ts) if ts.is_empty() => Some(("void", "", "")),
@@ -136,6 +201,87 @@ pub fn foreign_libs(mods: &[Module]) -> Vec<String> {
     v
 }
 
+/// The C code of a call to the foreign function `d` (docs/ffi.md): the argument checks, the
+/// call through a private alias bound to the real symbol, and the result boxed into the `V`
+/// variable `t`. `arg(i)` is the C expression of argument `i` (a `V`); the code uses `site`.
+/// Returns the alias prototype and the code, or the span and text of an `M1010` diagnostic.
+///
+/// For `wasm32-wasi` (`wasm`), the function is an import from the wasm module named by its
+/// `lib`, and the range checks follow wasm32's C types (`long` and `size_t` are 32 bits).
+pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bool) -> Result<(String, String), (Span, String)> {
+    let mut code = String::new();
+    let mut ps = Vec::new();
+    let mut args = Vec::new();
+    for (i, p) in d.params.iter().enumerate() {
+        let Some(k) = ctype(p.ty.as_ref()).filter(|k| *k != "void") else {
+            return Err((p.span, format!("the foreign parameter type of `{}`", p.name)));
+        };
+        ps.push(k.to_string());
+        let a = arg(i);
+        let who = format!("argument `{}` of foreign function `{}`", p.name, d.name);
+        match k {
+            "long" if wasm => {
+                let _ = writeln!(code, "if ({a}.u.i < INT32_MIN || {a}.u.i > INT32_MAX) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CLong (32 bits on wasm32)")));
+            }
+            "size_t" if wasm => {
+                let _ = writeln!(code, "if ({a}.u.i < 0 || {a}.u.i > 4294967295LL) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CSize (32 bits on wasm32)")));
+            }
+            "int" => {
+                let _ = writeln!(code, "if ({a}.u.i < INT32_MIN || {a}.u.i > INT32_MAX) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CInt (32 bits)")));
+            }
+            "size_t" => {
+                let _ = writeln!(code, "if ({a}.u.i < 0) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, but a CSize cannot be negative")));
+            }
+            "const char *" => {
+                let _ = writeln!(code, "if (memchr(STR({a})->s, 0, (size_t)STR({a})->len)) mz_panic(site, {});", cstr(&format!("{who} contains a NUL byte, so it cannot be passed as a CStr")));
+            }
+            _ => {}
+        }
+        args.push(match k {
+            "double" => format!("{a}.u.f"),
+            "const char *" => format!("(const char *)STR({a})->s"),
+            "void *" => format!("(void *)(intptr_t){a}.u.i"),
+            _ => format!("({k}){a}.u.i"),
+        });
+    }
+    let Some(rk) = ctype(d.ret.as_ref()) else {
+        return Err((d.name_span, format!("the foreign result type of `{}`", d.name)));
+    };
+    let sym = d.symbol.as_deref().unwrap_or(&d.name);
+    let alias = format!("mz_ffi_{}", ident(sym));
+    // A wasm import passes integers narrower than 32 bits as i32, and another module need not
+    // extend them: declare them 32 bits wide and narrow the result here.
+    let wide = |k: &str| -> String {
+        match k {
+            "int8_t" | "int16_t" if wasm => "int32_t".into(),
+            "uint8_t" | "uint16_t" if wasm => "uint32_t".into(),
+            _ => k.to_string(),
+        }
+    };
+    let params = if ps.is_empty() { "void".to_string() } else { ps.iter().map(|k| wide(k)).collect::<Vec<_>>().join(", ") };
+    let proto = if wasm {
+        let lib = d.foreign.as_deref().unwrap_or("env");
+        format!("{} {alias}({params}) __attribute__((import_module({}), import_name({})));", wide(rk), cstr(lib), cstr(sym))
+    } else {
+        format!("{rk} {alias}({params}) __asm__(MZ_SYM({}));", cstr(sym))
+    };
+    let call = format!("{alias}({})", args.join(", "));
+    let who = format!("foreign function `{}`", d.name);
+    let _ = match rk {
+        "void" => writeln!(code, "{call}; {t} = MZ_UNIT;"),
+        "double" => writeln!(code, "{t} = mz_float({call});"),
+        "const char *" => writeln!(code, "{{ const char *r = {call}; if (!r) mz_panic(site, {}); {t} = mz_str(r, (int64_t)strlen(r)); }}", cstr(&format!("{who} returned a null CStr"))),
+        "void *" => writeln!(code, "{t} = mz_int((int64_t)(intptr_t){call});"),
+        "size_t" => writeln!(code, "{{ size_t r = {call}; if (r > (size_t)INT64_MAX) mz_panic(site, {}); {t} = mz_int((int64_t)r); }}", cstr(&format!("{who} returned a CSize too large for Int"))),
+        k if k.ends_with("_t") => {
+            let ik = IntKind::ALL.into_iter().find(|i| i.c_type() == k).expect("sized C type");
+            writeln!(code, "{t} = mz_sized({}, (int64_t)({k}){call});", int_tag(Some(ik)))
+        }
+        _ => writeln!(code, "{t} = mz_int((int64_t){call});"),
+    };
+    Ok((proto, code))
+}
+
 /// Compile a library: every `@export("C")` function becomes a C-ABI symbol. Returns the C
 /// translation unit (to build with `-DMZ_LIB`) and the generated header.
 pub fn compile_lib(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<(String, String), Vec<Diagnostic>> {
@@ -148,6 +294,9 @@ pub fn compile_lib(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Resul
         return Err(vec![Diagnostic::new("M1010", Span::default(), "the library exports nothing: mark public functions with `@export(\"C\")`")]);
     }
     let header = g.run_lib(&exports);
+    if g.uses_tls {
+        g.diags.push(Diagnostic::new("M1004", Span::default(), "TLS (`std.tls`, `https://`) is not supported in `--lib` builds"));
+    }
     if !g.diags.is_empty() {
         let mut seen = std::collections::HashSet::new();
         g.diags.retain(|d| seen.insert((d.code, d.span, d.message.clone())));
@@ -188,6 +337,9 @@ pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs:
     std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
     let mut cmd = Command::new(cc);
     cmd.arg("-std=c11").arg(if release { "-O2" } else { "-O1" }).arg("-o").arg(out).arg(&c_path);
+    if uses_tls(c) {
+        cmd.args(tls_link_args()?);
+    }
     for l in libs {
         cmd.arg(format!("-l{l}"));
     }
@@ -207,17 +359,25 @@ pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs:
 /// Built-in methods the wasm target rejects, with their diagnostic code and description.
 fn wasm_rejected_builtin(m: &str) -> Option<(&'static str, &'static str)> {
     match m {
-        "spawn" | "map_result" | "start" => Some(("M1201", "tasks (they catch panics, which needs unwinding)")),
-        "send" | "try_send" | "close" | "recv" => Some(("M1201", "channels")),
-        "par_map" => Some(("M1201", "`par_map` (threads)")),
-        "read_text" | "read_only" => Some(("M1204", "the file system (WASI has no preopened directories here)")),
+        _ if wasm_net_builtin(m) => Some(("M1205", "networking (WASI preview1 cannot open sockets)")),
         _ => None,
     }
+}
+
+/// Built-ins of structured concurrency: a wasm module that uses them switches stacks.
+fn wasm_task_builtin(m: &str) -> bool {
+    matches!(m, "spawn" | "map_result" | "start" | "send" | "try_send" | "close" | "recv" | "par_map")
 }
 
 /// The freestanding libc subset a wasm build links (see `src/wasm/`).
 const WASM_LIBC_H: &str = include_str!("wasm/mzlibc.h");
 const WASM_LIBC_C: &str = include_str!("wasm/libc.c");
+const WASM_SWITCH_C: &str = include_str!("wasm/switch.c");
+
+/// Does the wasm C unit `c` use tasks (and so need stack switching)?
+pub fn uses_wasm_tasks(c: &str) -> bool {
+    c.starts_with(WASM_TASKS_MARK)
+}
 
 /// Build `c` (from [`compile_wasm`]) into the WebAssembly module `out` with `clang`
 /// (`--target=wasm32-wasi`, freestanding, no sysroot) and `wasm-ld`. The module imports only
@@ -243,9 +403,19 @@ pub fn build_wasm(c: &str, out: &Path, clang: &str, release: bool) -> Result<(),
             cmd.arg("-Wl,--strip-all");
         }
         cmd.arg("-o").arg(out).arg(dir.join("prog.c")).arg(dir.join("libc.c"));
+        let tasks = uses_wasm_tasks(c);
+        if tasks {
+            write(&dir.join("switch.c"), WASM_SWITCH_C)?;
+            cmd.arg(dir.join("switch.c"));
+        }
         let o = cmd.output().map_err(|e| format!("cannot run `{clang}` for the wasm32-wasi target: {e}"))?;
         if !o.status.success() {
             return Err(format!("`{clang}` failed for the wasm32-wasi target:\n{}", String::from_utf8_lossy(&o.stderr)));
+        }
+        if tasks {
+            let m = std::fs::read(out).map_err(|e| format!("cannot read {}: {e}", out.display()))?;
+            let m = add_stack_switching(&m)?;
+            std::fs::write(out, m).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
         }
         Ok(())
     })();
@@ -358,9 +528,15 @@ struct Gen<'a> {
     thunks: HashMap<String, String>,
     /// Resource records with a `drop` block and the C function compiled from it.
     droppers: Vec<(&'a RecordDecl, String)>,
+    /// A TLS built-in was compiled: the unit starts with `TLS_MARK` and links the TLS library.
+    uses_tls: bool,
+    /// Structured concurrency was compiled: a wasm unit starts with `WASM_TASKS_MARK`.
+    wasm_tasks: bool,
 }
 
 mod dynobj;
+mod wasm_ss;
+pub use wasm_ss::add_stack_switching;
 
 fn ident(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
@@ -530,6 +706,8 @@ impl<'a> Gen<'a> {
             vtables: HashMap::new(),
             thunks: HashMap::new(),
             droppers: Vec::new(),
+            uses_tls: false,
+            wasm_tasks: false,
         };
         g.fid("value");
         g.fid("error");
@@ -611,6 +789,11 @@ impl<'a> Gen<'a> {
         }
         if let Some(d) = g.descs.get("V:AskError.Failed") {
             g.init += &format!("    mz_askfail_desc = &{d};\n");
+        }
+        for (i, key) in NET_DESC_KEYS.iter().enumerate() {
+            if let Some(d) = g.descs.get(*key) {
+                g.init += &format!("    mz_net_desc[{i}] = &{d};\n");
+            }
         }
         g
     }
@@ -947,6 +1130,12 @@ impl<'a> Gen<'a> {
 
     fn finish(self) -> String {
         let mut o = String::with_capacity(RUNTIME.len() + self.bodies.len() + 4096);
+        if self.uses_tls {
+            o.push_str(TLS_MARK);
+        }
+        if self.wasm_tasks && self.wasm {
+            o.push_str(WASM_TASKS_MARK);
+        }
         o.push_str(RUNTIME);
         let names: Vec<String> = self.fnames.iter().map(|f| cstr(f)).collect();
         let _ = writeln!(o, "const char *const mz_fnames[] = {{{}}};", names.join(", "));
@@ -1069,53 +1258,22 @@ impl<'a> Gen<'a> {
     /// The body of a `foreign "C"` function: check and convert the arguments, call the C
     /// symbol (declared with its real prototype), and convert the result.
     fn foreign_body(&mut self, d: &'a FnDecl) -> String {
-        if self.wasm {
-            self.wasm_unsup("M1203", d.name_span, &format!("the foreign function `{}` (C FFI)", d.name));
-            return String::new();
-        }
         let t = self.tmp();
-        let mut ps = Vec::new();
-        let mut args = Vec::new();
-        for (i, p) in d.params.iter().enumerate() {
-            let Some(k) = ctype(p.ty.as_ref()).filter(|k| *k != "void") else {
-                self.unsup("M1010", p.span, &format!("the foreign parameter type of `{}`", p.name));
+        if self.wasm {
+            let raw = d.params.iter().map(|p| p.ty.as_ref()).chain(std::iter::once(d.ret.as_ref())).any(|t| matches!(ctype(t), Some("const char *" | "void *")));
+            if raw {
+                self.wasm_unsup("M1203", d.name_span, &format!("the foreign function `{}`: on wasm32-wasi a foreign function is an import from another module, which cannot read this module's memory, so `CStr` and `Ptr` cannot cross", d.name));
                 return t;
-            };
-            ps.push(k.to_string());
-            let who = format!("argument `{}` of foreign function `{}`", p.name, d.name);
-            match k {
-                "int" => self.emit(&format!("if (a{i}.u.i < INT32_MIN || a{i}.u.i > INT32_MAX) mz_panicf(site, {}, (long long)a{i}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CInt (32 bits)")))),
-                "size_t" => self.emit(&format!("if (a{i}.u.i < 0) mz_panicf(site, {}, (long long)a{i}.u.i);", cstr(&format!("{who} is %lld, but a CSize cannot be negative")))),
-                "const char *" => self.emit(&format!("if (memchr(STR(a{i})->s, 0, (size_t)STR(a{i})->len)) mz_panic(site, {});", cstr(&format!("{who} contains a NUL byte, so it cannot be passed as a CStr")))),
-                _ => {}
             }
-            args.push(match k {
-                "double" => format!("a{i}.u.f"),
-                "const char *" => format!("(const char *)STR(a{i})->s"),
-                "void *" => format!("(void *)(intptr_t)a{i}.u.i"),
-                _ => format!("({k})a{i}.u.i"),
-            });
         }
-        let Some(rk) = ctype(d.ret.as_ref()) else {
-            self.unsup("M1010", d.name_span, &format!("the foreign result type of `{}`", d.name));
-            return t;
-        };
-        let sym = d.symbol.as_deref().unwrap_or(&d.name);
-        let alias = format!("mz_ffi_{}", ident(sym));
-        let _ = writeln!(self.protos, "{rk} {alias}({}) __asm__(MZ_SYM({}));", if ps.is_empty() { "void".to_string() } else { ps.join(", ") }, cstr(sym));
-        let call = format!("{alias}({})", args.join(", "));
-        let who = format!("foreign function `{}`", d.name);
-        match rk {
-            "void" => self.emit(&format!("{call}; {t} = MZ_UNIT;")),
-            "double" => self.emit(&format!("{t} = mz_float({call});")),
-            "const char *" => self.emit(&format!("{{ const char *r = {call}; if (!r) mz_panic(site, {}); {t} = mz_str(r, (int64_t)strlen(r)); }}", cstr(&format!("{who} returned a null CStr")))),
-            "void *" => self.emit(&format!("{t} = mz_int((int64_t)(intptr_t){call});")),
-            "size_t" => self.emit(&format!("{{ size_t r = {call}; if (r > (size_t)INT64_MAX) mz_panic(site, {}); {t} = mz_int((int64_t)r); }}", cstr(&format!("{who} returned a CSize too large for Int")))),
-            k if k.ends_with("_t") => {
-                let ik = IntKind::ALL.into_iter().find(|i| i.c_type() == k).expect("sized C type");
-                self.emit(&format!("{t} = mz_sized({}, (int64_t){call});", int_tag(Some(ik))))
+        match foreign_call(d, &|i| format!("a{i}"), &t, self.wasm) {
+            Ok((proto, code)) => {
+                let _ = writeln!(self.protos, "{proto}");
+                self.emit(&code);
             }
-            _ => self.emit(&format!("{t} = mz_int((int64_t){call});")),
+            Err((span, what)) => {
+                self.unsup("M1010", span, &what);
+            }
         }
         t
     }
@@ -1649,11 +1807,18 @@ impl<'a> Gen<'a> {
                 });
                 imm(t)
             }
-            ExprKind::Scope { .. } if self.wasm => self.wasm_unsup("M1200", e.span, "`scope` blocks (structured concurrency catches panics, which needs unwinding)"),
-            ExprKind::Scope { deadline, param, body } => self.scope_expr(e, deadline.as_deref(), &param.0, body),
-            ExprKind::Channel { capacity, .. } => self.channel_expr(e, capacity),
-            ExprKind::Select { .. } if self.wasm => self.wasm_unsup("M1201", e.span, "`select` over channels"),
-            ExprKind::Select { arms } => self.select_expr(e, arms),
+            ExprKind::Scope { deadline, param, body } => {
+                self.wasm_tasks = true;
+                self.scope_expr(e, deadline.as_deref(), &param.0, body)
+            }
+            ExprKind::Channel { capacity, .. } => {
+                self.wasm_tasks = true;
+                self.channel_expr(e, capacity)
+            }
+            ExprKind::Select { arms } => {
+                self.wasm_tasks = true;
+                self.select_expr(e, arms)
+            }
         }
     }
 
@@ -1689,7 +1854,8 @@ impl<'a> Gen<'a> {
         let mark = self.fx.env.len();
         let l = self.new_local(param);
         self.emit(&format!("mz_drop({l}); sc{k}->h.rc++; {l} = mz_obj(T_SCOPE, sc{k});"));
-        self.emit(&format!("mz_catch_push(&cc{k});\nif (setjmp(cc{k}.jb) == 0) {{"));
+        let wasm_catch = if self.wasm { format!("\nmz_catch_scope(&cc{k}, sc{k}, {site});") } else { String::new() };
+        self.emit(&format!("mz_catch_push(&cc{k});{wasm_catch}\nif (setjmp(cc{k}.jb) == 0) {{"));
         let saved = self.fx.ret.replace((t.clone(), lbl.clone()));
         self.rs_push(RK::Boundary);
         let v = self.expr(body);
@@ -1763,9 +1929,7 @@ impl<'a> Gen<'a> {
     /// `A()`: compiles actor `A` once (field initialisers, invariant check, one C function per
     /// handler with the fields as places) and evaluates to its index in the runtime's table.
     fn actor_new(&mut self, n: &str, span: Span) -> CV {
-        if self.wasm {
-            return self.wasm_unsup("M1202", span, "actors");
-        }
+        self.wasm_tasks = true;
         if let Some(k) = self.actor_ids.get(n) {
             return imm(format!("mz_int({k})"));
         }
@@ -1845,9 +2009,7 @@ impl<'a> Gen<'a> {
 
     /// `a.send(h(args))` / `a.ask(h(args))`.
     fn actor_msg(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], h: &str, ask: bool) -> CV {
-        if self.wasm {
-            return self.wasm_unsup("M1202", e.span, "actors");
-        }
+        self.wasm_tasks = true;
         let Some(ExprKind::Call { args: margs, .. }) = args.first().map(|a| &a.value.kind) else {
             return self.unsup("M1003", e.span, "this actor message");
         };
@@ -2428,6 +2590,9 @@ impl<'a> Gen<'a> {
                 Res::Builtin(m) | Res::StaticBuiltin(m) => Some(m.clone()),
                 _ => None,
             };
+            if name.as_deref().is_some_and(wasm_task_builtin) {
+                self.wasm_tasks = true;
+            }
             if let Some((code, what)) = name.as_deref().and_then(wasm_rejected_builtin) {
                 return self.wasm_unsup(code, e.span, what);
             }
@@ -2450,8 +2615,11 @@ impl<'a> Gen<'a> {
                 self.result(e, t)
             }
             Res::Builtin(m) => {
-                if !BUILTINS.contains(&m.as_str()) {
+                if !has_builtin(m) {
                     return self.unsup("M1004", e.span, &format!("the built-in method `{m}`"));
+                }
+                if TLS_BUILTINS.contains(&m.as_str()) {
+                    self.uses_tls = true;
                 }
                 let mut xs: Vec<&'a Expr> = vec![recv];
                 xs.extend(args.iter().map(|a| &a.value));
@@ -2647,6 +2815,12 @@ impl<'a> Gen<'a> {
             }
             Some(Res::Unwrap) => return self.expr(recv),
             Some(Res::Builtin(b)) if b == "sys_foreign" => return imm("MZ_UNIT"),
+            Some(Res::Builtin(b)) if b == "sys_net" && self.wasm => return self.wasm_unsup("M1205", e.span, "networking (WASI preview1 cannot open sockets)"),
+            Some(Res::Builtin(b)) if b == "sys_net" => {
+                let t = self.tmp();
+                self.emit(&format!("{t} = mz_net_sys();"));
+                return CV { c: t, k: K::Own };
+            }
             Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..])),
             Some(Res::Builtin(b)) => {
                 let v = self.expr(recv);

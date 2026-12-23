@@ -1,0 +1,84 @@
+// expect-output: net.refused
+// expect-output: net.bad_address: bad address `127.0.0.1` (expected host:port)
+// expect-output: net.bad_address: bad address `[::1]:x` (expected host:port)
+// expect-output: net.denied: connection to 127.0.0.1:1 (this Net allows host localhost) denied by the capability
+// expect-output: net.denied: connection to 127.0.0.1:80 (this Net allows nothing) denied by the capability
+// expect-output: net.closed net.closed net.closed [] 0
+// expect-output: net.denied, connection to 10.1.2.3:9 (this Net allows host 127.0.0.1) denied by the capability, net.bad_address
+// expect-output: <Net: any host> <Net: host example.com> <Net: port 8080> <Net: a:1> <Net: nothing>
+// Network errors as values, with the same codes and texts natively as in `mizan run`:
+// refused, bad address, denied, closed, and the display of Net values.
+import std.net.{Net, NetError, TcpStream, UdpSocket}
+
+fn show(r: Result[TcpStream, NetError]) -> String = match r {
+  Ok(_) => "connected"
+  Err(e) => e.code() + ": " + e.message()
+}
+
+fn closed_port(net: Net) -> Result[Int, NetError] {
+  let l = net.listen("127.0.0.1:0")?
+  let p = l.port()
+  l.close()
+  Ok(p)
+}
+
+fn after_close(net: Net) -> Result[String, NetError] {
+  let l = net.listen("127.0.0.1:0")?
+  let c = net.connect("127.0.0.1:${l.port()}")?
+  c.close()
+  let w = match c.write_text("x") {
+    Ok(_) => "wrote"
+    Err(e) => e.code()
+  }
+  let r = match c.read_line() {
+    Ok(_) => "read"
+    Err(e) => e.code()
+  }
+  l.close()
+  let a = match l.accept() {
+    Ok(_) => "accepted"
+    Err(e) => e.code()
+  }
+  Ok(w + " " + r + " " + a + " [" + c.peer_addr() + "] ${l.port()}")
+}
+
+fn udp(net: Net) -> Result[String, NetError] {
+  let u = net.only_port(9).udp("127.0.0.1:0")
+  let v = match u {
+    Ok(_) => "bound?"
+    Err(e) => e.code()
+  }
+  let w = net.udp("127.0.0.1:0")?
+  let denied = match net.only("127.0.0.1").udp("127.0.0.1:0")?.send_text_to("x", "10.1.2.3:9") {
+    Ok(_) => "sent?"
+    Err(e) => e.message()
+  }
+  let bad = match w.send_to([1], "nowhere") {
+    Ok(_) => "sent?"
+    Err(e) => e.code()
+  }
+  Ok(v + ", " + denied + ", " + bad)
+}
+
+fn main(sys: System) -> Unit {
+  let net = sys.net
+  match closed_port(net) {
+    Ok(p) => sys.out.print_line(show(net.connect("127.0.0.1:${p}")).split(":")[0])
+    Err(e) => sys.out.print_line(e.message())
+  }
+  sys.out.print_line(show(net.connect("127.0.0.1")))
+  sys.out.print_line(show(net.connect("[::1]:x")))
+  sys.out.print_line(show(net.only("localhost").connect("127.0.0.1:1")))
+  sys.out.print_line(show(net.only_port(443).only_port(80).connect("127.0.0.1:80")))
+  match after_close(net) {
+    Ok(s) => sys.out.print_line(s)
+    Err(e) => sys.out.print_line(e.message())
+  }
+  match udp(net) {
+    Ok(s) => sys.out.print_line(s)
+    Err(e) => sys.out.print_line(e.message())
+  }
+  sys.out.print_line(
+    "${net} ${net.only("Example.COM")} ${net.only_port(8080)} ${net.only("a").only_port(1)} ${net.only("a").only("b")}",
+  )
+}

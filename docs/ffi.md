@@ -53,9 +53,10 @@ pub fn no_such_var(ffi: Foreign) -> Bool = getenv("MIZAN_UNSET").is_null()
 
 ## Contracts
 
-`requires`/`ensures` on a foreign function are checked at run time around every call, in both
-backends (a broken `ensures` panics with "`f` broke its own guarantee"). `mizan prove` treats a
-foreign function like any function without a body: its contract is assumed at call sites.
+`requires`/`ensures` on a foreign function are checked at run time around every call, in the
+interpreter and in every backend (a broken `ensures` panics with "`f` broke its own guarantee").
+`mizan prove` treats a foreign function like any function without a body: its contract is
+assumed at call sites.
 
 ## Supported / not yet
 
@@ -65,8 +66,10 @@ foreign function like any function without a body: its contract is assumed at ca
 | Interpreter calls via `dlopen`/`dlsym` (`lib<name>.so`, `.so.6`, ..., then the running process) | supported on x86-64 and AArch64 Linux |
 | Interpreter signatures: any mix of up to 6 integer/pointer and 8 `double` arguments; result integer-class, `double` or void | supported (one register-only trampoline per result class) |
 | C backend: real prototypes (bound with `__asm__` labels, so system headers never clash) and `-l<name>` at link time | supported |
-| Run-time contract checks around foreign calls | supported, both backends |
-| `@export("C")` + `mizan build --lib` → `lib<name>.a` and `<name>.h` | supported for `Int`, `Float64`, `Bool`, `Unit` and the sized integers (`int8_t` .. `uint64_t`) |
+| LLVM backend: the same checks, prototype and call in a C bridge per foreign function (the C backend's `foreign_call`), called from the IR | supported |
+| wasm32-wasi: a foreign function is an import from the wasm module named by `lib` (supply it with `wasmtime run --preload <lib>=<module>`); `CInt`, `CLong`, `CSize` are 32 bits there (wider arguments panic); `CStr` and `Ptr` cannot cross (`M1203`) | supported for numeric signatures ([wasm.md](wasm.md#ffi-imports-from-another-module)) |
+| Run-time contract checks around foreign calls | supported, every backend |
+| `@export("C")` + `mizan build --lib` → `lib<name>.a` and `<name>.h` | supported for `Int`, `Float64`, `Bool`, `Unit` and the sized integers (`int8_t` .. `uint64_t`), with the C backend and with `--backend llvm` (exports defined in the IR; other symbols internalized above `-O0`) |
 | `mizan audit [project]` | supported: trusted packages and modules, foreign functions with contracts, exports, `--unchecked` (none exists yet), capabilities per dependency |
 | `out` parameters (pointer out-arguments) | not yet |
 | Variadic C functions (`printf`), struct arguments or results, callbacks | not yet |
@@ -77,4 +80,4 @@ foreign function like any function without a body: its contract is assumed at ca
 | Exporting `String`, records, lists | not yet |
 | `mizan fmt` on files with FFI syntax | refused with an error, the file is left unchanged |
 | Interpreter on other architectures, Windows and macOS `dlopen` naming | not yet |
-| WebAssembly / WIT, `mizan bindgen` | not yet |
+| `CStr`/`Ptr` across wasm imports (needs an imported or shared memory), WIT, `mizan bindgen` | not yet |

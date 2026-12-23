@@ -28,9 +28,20 @@ fn have_cc() -> bool {
 
 const CALLS: &str = "strlen(\"hello, ffi\") = 10\nabs(-42) = 42\nlabs(-5000000000) = 5000000000\ngetpid() > 0: true\ncos(0.0) = 1.0\nsqrt(2.25) = 1.5\nPATH set: true\nunset var is null: true\nhtons(0x1234) = 13330 htonl(1) = 16777216\nabs(-7 as Int32) = 7\nstrtoull = 18446744073709551615\n";
 
+fn have_llvm() -> bool {
+    ["clang", "opt", "llvm-link"].iter().all(|t| Command::new(t).arg("--version").output().is_ok_and(|o| o.status.success()))
+}
+
 fn native(project: &str) -> (i32, String, String) {
-    let exe = tmp(project).join(project);
-    let (c, _, e) = mizan(&["build", ffi(project).to_str().unwrap(), "-o", exe.to_str().unwrap()]);
+    native_with(project, &[])
+}
+
+/// Build the project with `mizan build <flags>` and run it.
+fn native_with(project: &str, flags: &[&str]) -> (i32, String, String) {
+    let exe = tmp(&format!("{project}{}", flags.join(""))).join(project);
+    let mut args = vec!["build"];
+    args.extend_from_slice(flags);
+    let (c, _, e) = mizan(&[&args[..], &[ffi(project).to_str().unwrap(), "-o", exe.to_str().unwrap()]].concat());
     assert_eq!(c, 0, "build {project}: {e}");
     let o = Command::new(&exe).output().unwrap();
     (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
@@ -55,7 +66,20 @@ fn libc_and_libm_in_the_c_backend() {
 }
 
 #[test]
-fn foreign_postcondition_violation_panics_in_both_backends() {
+fn libc_and_libm_in_the_llvm_backend() {
+    if !have_llvm() {
+        eprintln!("note: no clang/opt/llvm-link, skipped");
+        return;
+    }
+    for o in ["-O0", "-O2"] {
+        let (c, out, err) = native_with("calls", &["--backend", "llvm", o]);
+        assert_eq!(c, 0, "{o}: {err}");
+        assert_eq!(out, CALLS, "{o}");
+    }
+}
+
+#[test]
+fn foreign_postcondition_violation_panics_in_every_backend() {
     let (c, out, err) = mizan(&["run", ffi("contract").to_str().unwrap()]);
     assert_ne!(c, 0);
     assert_eq!(out, "atoi(\"42\") = 42\n");
@@ -65,6 +89,12 @@ fn foreign_postcondition_violation_panics_in_both_backends() {
         assert_ne!(c, 0);
         assert_eq!(out, "atoi(\"42\") = 42\n");
         assert!(err.contains("postcondition failed"), "{err}");
+    }
+    if have_llvm() {
+        let (c, out, err) = native_with("contract", &["--backend", "llvm"]);
+        assert_ne!(c, 0);
+        assert_eq!(out, "atoi(\"42\") = 42\n");
+        assert!(err.contains("postcondition failed") && err.contains("`atoi` broke its own guarantee"), "{err}");
     }
 }
 
@@ -99,17 +129,26 @@ fn exported_functions_link_into_a_c_program() {
         eprintln!("note: no C compiler, skipped");
         return;
     }
-    let d = tmp("export");
-    let (c, _, err) = mizan(&["build", "--lib", ffi("export").to_str().unwrap(), "-o", d.join("export").to_str().unwrap()]);
-    assert_eq!(c, 0, "{err}");
-    let h = std::fs::read_to_string(d.join("export.h")).unwrap();
-    assert!(h.contains("int64_t add(int64_t p0, int64_t p1);") && h.contains("bool is_even(int64_t p0);"), "{h}");
-    assert!(h.contains("uint8_t add_bytes(uint8_t p0, uint8_t p1);") && h.contains("uint64_t widen(uint32_t p0);"), "{h}");
-    let exe = d.join("use_lib");
-    let o = Command::new("cc").arg("-I").arg(&d).arg(ffi("export/use_lib.c")).arg(d.join("libexport.a")).args(["-lm", "-lpthread", "-o"]).arg(&exe).output().unwrap();
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let o = Command::new(&exe).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&o.stdout), "add(40, 2) = 42\nnorm(3, 4) = 5.0\nis_even(7) = 0, is_even(8) = 1\nfib(50) = 12586269025\nadd_bytes(200, 100) = 44\nwiden(4000000000) = 16000000000\n");
+    let mut flags: Vec<Vec<&str>> = vec![vec![]];
+    if have_llvm() {
+        flags.push(vec!["--backend", "llvm", "-O0"]);
+        flags.push(vec!["--backend", "llvm", "-O2"]);
+    }
+    for f in flags {
+        let d = tmp(&format!("export{}", f.join("")));
+        let mut args = vec!["build", "--lib"];
+        args.extend_from_slice(&f);
+        let (c, _, err) = mizan(&[&args[..], &[ffi("export").to_str().unwrap(), "-o", d.join("export").to_str().unwrap()]].concat());
+        assert_eq!(c, 0, "{f:?}: {err}");
+        let h = std::fs::read_to_string(d.join("export.h")).unwrap();
+        assert!(h.contains("int64_t add(int64_t p0, int64_t p1);") && h.contains("bool is_even(int64_t p0);"), "{h}");
+        assert!(h.contains("uint8_t add_bytes(uint8_t p0, uint8_t p1);") && h.contains("uint64_t widen(uint32_t p0);"), "{h}");
+        let exe = d.join("use_lib");
+        let o = Command::new("cc").arg("-I").arg(&d).arg(ffi("export/use_lib.c")).arg(d.join("libexport.a")).args(["-lm", "-lpthread", "-o"]).arg(&exe).output().unwrap();
+        assert!(o.status.success(), "{f:?}: {}", String::from_utf8_lossy(&o.stderr));
+        let o = Command::new(&exe).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "add(40, 2) = 42\nnorm(3, 4) = 5.0\nis_even(7) = 0, is_even(8) = 1\nfib(50) = 12586269025\nadd_bytes(200, 100) = 44\nwiden(4000000000) = 16000000000\n", "{f:?}");
+    }
     // The interpreter ignores `@export`.
     let (c, out, _) = mizan(&["run", ffi("export").to_str().unwrap()]);
     assert_eq!((c, out.as_str()), (0, "5 true 55\n"));
@@ -127,4 +166,25 @@ fn fmt_leaves_ffi_files_alone() {
     let (c, _, err) = mizan(&["fmt", "--check", ffi("contract/src/main.mz").to_str().unwrap()]);
     assert_ne!(c, 0);
     assert!(err.contains("does not format FFI syntax"), "{err}");
+}
+
+/// On wasm32-wasi a foreign function is an import from another wasm module; `CStr` and `Ptr`
+/// cannot cross (M1203).
+#[test]
+fn foreign_functions_are_wasm_imports() {
+    let wasmtime = Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success());
+    let probe = Command::new("clang").args(["--target=wasm32-wasi", "-ffreestanding", "-c", "-x", "c", "-", "-o", "/dev/null"]).stdin(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success());
+    if !wasmtime || !probe {
+        eprintln!("note: no wasmtime or no clang for wasm32, skipped");
+        return;
+    }
+    let d = tmp("wasm-import");
+    let m = d.join("m.wasm");
+    let (c, _, err) = mizan(&["build", "--target", "wasm32-wasi", ffi("wasm_import").to_str().unwrap(), "-o", m.to_str().unwrap()]);
+    assert_eq!(c, 0, "{err}");
+    let o = Command::new("wasmtime").arg("run").arg("--preload").arg(format!("mathx={}", ffi("wasm_import/mathx.wat").display())).arg(&m).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "42 2.5 44\n", "{}", String::from_utf8_lossy(&o.stderr));
+    let (c, _, err) = mizan(&["build", "--target", "wasm32-wasi", ffi("calls").to_str().unwrap(), "-o", d.join("calls.wasm").to_str().unwrap()]);
+    assert_ne!(c, 0);
+    assert!(err.contains("error[M1203]") && err.contains("`CStr` and `Ptr`"), "{err}");
 }
