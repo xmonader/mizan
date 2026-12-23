@@ -8,11 +8,15 @@ use std::process::ExitCode;
 
 mod audit;
 mod build;
+mod fastrun;
 mod repl;
 
 const USAGE: &str = "usage:
-  mizan run <file.mz|project> [--trust-proofs] [--elide-proved-checks] [program args...]
-                                          check, then run `main`
+  mizan run [--engine auto|native|interp] <file.mz|project> [--trust-proofs] [--elide-proved-checks]
+            [program args...]             check, then run `main`: as a cached native executable when the
+                                          C backend supports the program and a C compiler is found,
+                                          else in the interpreter (docs/performance.md)
+  mizan cache dir | clean                 print or empty the cache of `mizan run` executables
   mizan check <file.mz|project> [--format json]   type-check only
   mizan expand <file.mz|project>                  print the program after macro expansion
   mizan core <file.mz> [entry]                    print the Mizan Core term of `entry` (no parameters)
@@ -91,6 +95,9 @@ fn real_main() -> u8 {
     if args.first().map(|a| a == "build").unwrap_or(false) {
         return build::build(&args[1..]);
     }
+    if args.first().map(|a| a == "cache").unwrap_or(false) {
+        return fastrun::cache_main(&args[1..]);
+    }
     if args.len() == 1 && args[0] == "repl" {
         return repl::run();
     }
@@ -112,6 +119,39 @@ fn real_main() -> u8 {
             true
         }
         _ => false,
+    };
+    // `mizan run --engine auto|native|interp <file>` (docs/performance.md); only before the file,
+    // so program arguments are never taken.
+    let mut engine = None;
+    while args.first().map(|a| a == "run").unwrap_or(false) && args.get(1).map(|a| a.starts_with("--engine")).unwrap_or(false) {
+        let v = if let Some(v) = args[1].strip_prefix("--engine=") {
+            let v = v.to_string();
+            args.remove(1);
+            v
+        } else if args[1] == "--engine" && args.len() > 2 {
+            args.remove(1);
+            args.remove(1)
+        } else {
+            eprintln!("error: `--engine` needs a value (auto, native or interp)");
+            return 1;
+        };
+        match fastrun::Engine::parse(&v) {
+            Some(e) => engine = Some(e),
+            None => {
+                eprintln!("error: unknown engine `{v}` (expected auto, native or interp)");
+                return 1;
+            }
+        }
+    }
+    let engine = match engine {
+        Some(e) => e,
+        None => match fastrun::Engine::from_env() {
+            Ok(e) => e,
+            Err(m) => {
+                eprintln!("{m}");
+                return 1;
+            }
+        },
     };
     let elide = match args.iter().position(|a| a == ELIDE_FLAG) {
         Some(i) if matches!(args.first().map(String::as_str), Some("run" | "test")) => {
@@ -224,6 +264,11 @@ fn real_main() -> u8 {
                 let what = if is_project { format!("`{file}/src/main.mz`") } else { format!("`{file}`") };
                 eprintln!("error[M0801]: {what} has no `main` function");
                 return 1;
+            }
+            if engine != fastrun::Engine::Interp {
+                if let Some(code) = fastrun::run(&mods, &info, &sm, &args, engine) {
+                    return code;
+                }
             }
             let mut it = Interp::new(&mods, &info, &sm, out, args);
             match it.run_main() {

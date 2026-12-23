@@ -333,10 +333,15 @@ pub fn build_executable(c: &str, out: &Path, cc: &str, release: bool) -> Result<
 
 /// Like [`build_executable`], also linking `-l<lib>` for each foreign library.
 pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs: &[String]) -> Result<(), String> {
+    build_executable_opt(c, out, cc, if release { "-O2" } else { "-O1" }, libs)
+}
+
+/// [`build_executable_with`] at the optimization flag `opt` (such as `-O1`).
+pub fn build_executable_opt(c: &str, out: &Path, cc: &str, opt: &str, libs: &[String]) -> Result<(), String> {
     let c_path = out.with_extension("mz.c");
     std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
     let mut cmd = Command::new(cc);
-    cmd.arg("-std=c11").arg(if release { "-O2" } else { "-O1" }).arg("-o").arg(out).arg(&c_path);
+    cmd.arg("-std=c11").arg(opt).arg("-o").arg(out).arg(&c_path);
     if uses_tls(c) {
         cmd.args(tls_link_args()?);
     }

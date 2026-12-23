@@ -16,6 +16,7 @@ fn root() -> PathBuf {
 
 fn mizan(args: &[&str], dir: &Path, env: &[(&str, &str)]) -> (i32, String, String) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_mizan"));
+    c.env("MIZAN_ENGINE", "interp");
     c.args(args).current_dir(dir);
     for (k, v) in env {
         c.env(k, v);

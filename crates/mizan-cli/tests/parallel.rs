@@ -211,7 +211,7 @@ fn resource_drops_in_parallel_schedule() {
     let mut failures = Vec::new();
     for f in &files {
         let name = f.file_name().unwrap().to_str().unwrap();
-        let o = Command::new(env!("CARGO_BIN_EXE_mizan")).arg("run").arg(name).current_dir(&dir).output().unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_mizan")).env("MIZAN_ENGINE", "interp").arg("run").arg(name).current_dir(&dir).output().unwrap();
         let (want_code, want_err) = (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).into_owned());
         let mut want_out: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect();
         want_out.sort();
@@ -251,7 +251,7 @@ fn parallel_stress() {
         return;
     }
     let src = root().join("crates/mizan-cli/tests/parallel/stress.mz");
-    let o = Command::new(env!("CARGO_BIN_EXE_mizan")).arg("run").arg(&src).output().unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_mizan")).env("MIZAN_ENGINE", "interp").arg("run").arg(&src).output().unwrap();
     let want = (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned());
     assert_eq!(want.0, 1, "the stress program ends with a panic");
     let want_panic = String::from_utf8_lossy(&o.stderr).lines().next().unwrap().to_string();
@@ -316,7 +316,7 @@ fn schedule_flag_and_variable() {
         return;
     }
     let src = root().join("tests/conformance/83_select_fan_in.mz");
-    let want = run(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("run").arg(&src), "4");
+    let want = run(Command::new(env!("CARGO_BIN_EXE_mizan")).env("MIZAN_ENGINE", "interp").arg("run").arg(&src), "4");
     let d = tmp("flag");
     let exe = d.join("fan_in");
     build_with(&src, &exe, &["--schedule", "deterministic"]);
@@ -335,7 +335,7 @@ fn par_map_is_deterministic() {
     let d = tmp("det");
     let src = d.join("par.mz");
     std::fs::write(&src, PROG).unwrap();
-    let interp = |t: &str| run(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("run").arg(&src), t);
+    let interp = |t: &str| run(Command::new(env!("CARGO_BIN_EXE_mizan")).env("MIZAN_ENGINE", "interp").arg("run").arg(&src), t);
     let want = interp("1");
     assert!(want.starts_with("10000 "), "{want}");
     for i in 0..20 {
@@ -376,8 +376,8 @@ fn par_map_speedup() {
             assert!(t1 / tn > 1.3, "no speed-up: {}", lines.last().unwrap());
         }
     }
-    let (t1, o1) = time(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("run").arg(&src), "1");
-    let (tn, on) = time(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("run").arg(&src), &cores.to_string());
+    let (t1, o1) = time(Command::new(env!("CARGO_BIN_EXE_mizan")).env("MIZAN_ENGINE", "interp").arg("run").arg(&src), "1");
+    let (tn, on) = time(Command::new(env!("CARGO_BIN_EXE_mizan")).env("MIZAN_ENGINE", "interp").arg("run").arg(&src), &cores.to_string());
     assert_eq!(o1, on);
     lines.push(format!("interpreter: 1 thread {t1:.3} s, {cores} threads {tn:.3} s, speed-up {:.2}x", t1 / tn));
     eprintln!("{}", lines.join("\n"));
