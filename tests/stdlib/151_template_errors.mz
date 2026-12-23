@@ -1,0 +1,37 @@
+// expect-output: template error on line 2: `{% if %}` has no `{% endif %}`
+// expect-output: template error on line 1: unknown filter `shout`
+// expect-output: template error on line 3: `user.email` is not defined
+// expect-output: template error on line 1: unclosed `{{`
+// expect-output: template error on line 1: unexpected `{% endfor %}`
+// expect-output: template error on line 1: `{% for %}` needs a list
+// expect-output: template error on line 1: `a b` is not a name, a path like `a.b` or a literal
+// expect-output: ok: &lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; and &amp;amp;
+// Template errors carry a line; undefined names are errors, not empty output (docs/web.md).
+import std.json.{Json}
+import std.template.{render_template, escape_html}
+
+fn show(src: String, data: Json) -> String = match render_template(src, data: data) {
+  Ok(s) => "ok: " + s
+  Err(e) => e.to_string()
+}
+
+fn main(sys: System) -> Unit {
+  let data = match Json.parse("{\"user\": {\"name\": \"x\"}, \"n\": 3, \"evil\": \"<script>alert('x')</script>\"}") {
+    Ok(j) => j
+    Err(_) => JsonNull
+  }
+  let cases = [
+    "line 1\n{% if user %}open",
+    "{{ user.name | shout }}",
+    "a\nb\n{{ user.email }}",
+    "{{ user.name",
+    "{% endfor %}",
+    "{% for x in n %}{% endfor %}",
+    "{{ a b }}",
+    "{{ evil }} and {{ \"&amp;\" }}",
+  ]
+  for c in cases {
+    let _ = sys.out.print_line(show(c, data: data))
+  }
+  let _ = escape_html("")
+}

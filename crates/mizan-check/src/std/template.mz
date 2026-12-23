@@ -1,0 +1,415 @@
+// std.template: HTML templates with automatic escaping (docs/web.md). A template is parsed once
+// (`Template.parse`) and rendered against a `Json` value (`render`); records with
+// `@derive(Json)` render through `Json.parse(x.to_json())`.
+//
+//   {{ user.name }}             the value, HTML-escaped
+//   {{ user.bio | raw }}        not escaped (only for text you trust)
+//   {{ items | len }}           filters: raw, len, upper, lower, json
+//   {% if user.admin %} .. {% elif x == "a" %} .. {% else %} .. {% endif %}
+//   {% for item in items %} {{ loop.index }} {{ item.name }} {% else %} none {% endfor %}
+//   {# a comment #}
+//
+// A path that names nothing is an error at render time (no silent empty output); `null`
+// renders as empty text.
+module std.template
+
+import std.json.{Json, JsonError}
+
+pub record TemplateError {
+  message: String
+  line: Int
+}
+
+impl TemplateError {
+  fn to_string(self) -> String = "template error on line ${self.line}: " + self.message
+}
+
+// A value in a condition or an output: a path into the data, or a literal.
+enum TmExpr {
+  TmPath(parts: List[String])
+  TmLitStr(s: String)
+  TmLitInt(n: Int)
+}
+
+record TmCond {
+  neg: Bool
+  left: TmExpr
+  op: String
+  right: TmExpr
+}
+
+enum TmNode {
+  TmText(s: String)
+  TmOut(e: TmExpr, filters: List[String], line: Int)
+  TmIf(conds: List[TmCond], bodies: List[List[TmNode]], other: List[TmNode], line: Int)
+  TmFor(name: String, e: TmExpr, body: List[TmNode], empty: List[TmNode], line: Int)
+}
+
+// Tokens: kind 0 text, 1 `{{ }}`, 2 `{% %}`.
+record TmTok {
+  kind: Int
+  text: String
+  line: Int
+}
+
+record TmCur {
+  toks: List[TmTok]
+  pos: Int
+}
+
+pub record Template {
+  nodes: List[TmNode]
+}
+
+fn tm_err(message: String, line: Int) -> TemplateError = TemplateError(message: message, line: line)
+
+fn tm_lines(cs: List[Int], lo: Int, hi: Int) -> Int {
+  var n = 0
+  var i = lo
+  while i < hi {
+    if cs[i] == 10 { n += 1 }
+    i += 1
+  }
+  n
+}
+
+fn tm_lex(src: String) -> Result[List[TmTok], TemplateError] {
+  let cs = src.codes()
+  var toks: List[TmTok] = []
+  var line = 1
+  var start = 0
+  var i = 0
+  while i + 1 < cs.len() {
+    let c = cs[i]
+    let d = cs[i + 1]
+    if c == 123 and (d == 123 or d == 37 or d == 35) {
+      if i > start {
+        toks.push(TmTok(kind: 0, text: String.from_codes(cs.slice(start, i)), line: line))
+        line += tm_lines(cs, lo: start, hi: i)
+      }
+      // the closing pair: `}}`, `%}` or `#}`
+      let close = if d == 123 { 125 } else { d }
+      var j = i + 2
+      var found = -1
+      while j + 1 < cs.len() and found < 0 {
+        if cs[j] == close and cs[j + 1] == 125 { found = j } else { j += 1 }
+      }
+      if found < 0 { return Err(tm_err("unclosed `{" + d.to_char() + "`", line: line)) }
+      let inner = String.from_codes(cs.slice(i + 2, found)).trim()
+      if d == 123 { toks.push(TmTok(kind: 1, text: inner, line: line)) }
+      if d == 37 { toks.push(TmTok(kind: 2, text: inner, line: line)) }
+      line += tm_lines(cs, lo: i, hi: found)
+      i = found + 2
+      start = i
+    } else {
+      i += 1
+    }
+  }
+  if start < cs.len() { toks.push(TmTok(kind: 0, text: String.from_codes(cs.slice(start, cs.len())), line: line)) }
+  Ok(toks)
+}
+
+fn tm_ident(s: String) -> Bool {
+  if s.is_empty() { return false }
+  for c in s.codes() {
+    let ok = (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 95
+    if not ok { return false }
+  }
+  true
+}
+
+fn tm_expr(s: String, line: Int) -> Result[TmExpr, TemplateError] {
+  let t = s.trim()
+  if t.len() >= 2 and t.starts_with("\"") and t.ends_with("\"") {
+    return Ok(TmLitStr(s: t.slice(1, t.len() - 1)))
+  }
+  match Int.parse(t) {
+    Ok(n) => return Ok(TmLitInt(n: n))
+    Err(_) => {}
+  }
+  let parts = t.split(".")
+  for p in parts {
+    if not tm_ident(p) { return Err(tm_err("`" + t + "` is not a name, a path like `a.b` or a literal", line: line)) }
+  }
+  Ok(TmPath(parts: parts))
+}
+
+fn tm_cond(s: String, line: Int) -> Result[TmCond, TemplateError] {
+  var t = s.trim()
+  var neg = false
+  if t.starts_with("not ") {
+    neg = true
+    t = t.slice(4, t.len()).trim()
+  }
+  for op in ["==", "!="] {
+    match t.find(op) {
+      Some(k) => {
+        let l = tm_expr(t.slice(0, k), line: line)?
+        let r = tm_expr(t.slice(k + 2, t.len()), line: line)?
+        return Ok(TmCond(neg: neg, left: l, op: op, right: r))
+      }
+      None => {}
+    }
+  }
+  let e = tm_expr(t, line: line)?
+  Ok(TmCond(neg: neg, left: e, op: "", right: TmLitInt(n: 0)))
+}
+
+fn tm_filters() -> List[String] = ["raw", "len", "upper", "lower", "json"]
+
+// Parse nodes until a tag in `stops` (returned) or the end ("" returned).
+fn tm_block(inout c: TmCur, stops: List[String]) -> Result[(List[TmNode], String), TemplateError] {
+  var out: List[TmNode] = []
+  while c.pos < c.toks.len() {
+    let t = c.toks[c.pos]
+    c.pos += 1
+    if t.kind == 0 {
+      out.push(TmText(s: t.text))
+    } else if t.kind == 1 {
+      let pieces = t.text.split("|")
+      let e = tm_expr(pieces[0], line: t.line)?
+      var fs: List[String] = []
+      for p in pieces.skip(1) {
+        let f = p.trim()
+        if not tm_filters().contains(f) { return Err(tm_err("unknown filter `" + f + "`", line: t.line)) }
+        fs.push(f)
+      }
+      out.push(TmOut(e: e, filters: fs, line: t.line))
+    } else {
+      let word = t.text.split(" ")[0]
+      if stops.contains(word) { return Ok((out, t.text)) }
+      if word == "if" {
+        var conds: List[TmCond] = [tm_cond(t.text.slice(2, t.text.len()), line: t.line)?]
+        var bodies: List[List[TmNode]] = []
+        var other: List[TmNode] = []
+        var done = false
+        while not done {
+          let (body, end) = tm_block(inout c, stops: ["elif", "else", "endif"])?
+          bodies.push(body)
+          if end.starts_with("elif") {
+            conds.push(tm_cond(end.slice(4, end.len()), line: t.line)?)
+          } else if end == "else" {
+            let (b2, e2) = tm_block(inout c, stops: ["endif"])?
+            if e2 != "endif" { return Err(tm_err("`{% if %}` has no `{% endif %}`", line: t.line)) }
+            other = b2
+            done = true
+          } else if end == "endif" {
+            done = true
+          } else {
+            return Err(tm_err("`{% if %}` has no `{% endif %}`", line: t.line))
+          }
+        }
+        out.push(TmIf(conds: conds, bodies: bodies, other: other, line: t.line))
+      } else if word == "for" {
+        let ws = t.text.words()
+        if ws.len() != 4 or ws[2] != "in" or not tm_ident(ws[1]) {
+          return Err(tm_err("expected `{% for name in path %}`", line: t.line))
+        }
+        let e = tm_expr(ws[3], line: t.line)?
+        let (body, end) = tm_block(inout c, stops: ["else", "endfor"])?
+        var empty: List[TmNode] = []
+        if end == "else" {
+          let (b2, e2) = tm_block(inout c, stops: ["endfor"])?
+          if e2 != "endfor" { return Err(tm_err("`{% for %}` has no `{% endfor %}`", line: t.line)) }
+          empty = b2
+        } else if end != "endfor" {
+          return Err(tm_err("`{% for %}` has no `{% endfor %}`", line: t.line))
+        }
+        out.push(TmFor(name: ws[1], e: e, body: body, empty: empty, line: t.line))
+      } else {
+        return Err(tm_err("unexpected `{% " + t.text + " %}`", line: t.line))
+      }
+    }
+  }
+  Ok((out, ""))
+}
+
+// HTML escaping of `&`, `<`, `>`, `"` and `'`.
+pub fn escape_html(s: String) -> String {
+  var plain = true
+  for c in s.codes() {
+    if c == 38 or c == 60 or c == 62 or c == 34 or c == 39 { plain = false }
+  }
+  if plain { return s }
+  var out: List[String] = []
+  for ch in s.chars() {
+    if ch == "&" {
+      out.push("&amp;")
+    } else if ch == "<" {
+      out.push("&lt;")
+    } else if ch == ">" {
+      out.push("&gt;")
+    } else if ch == "\"" {
+      out.push("&quot;")
+    } else if ch == "'" {
+      out.push("&#39;")
+    } else {
+      out.push(ch)
+    }
+  }
+  out.join("")
+}
+
+fn tm_lookup(scopes: List[(String, Json)], parts: List[String], line: Int) -> Result[Json, TemplateError] {
+  var i = scopes.len() - 1
+  var cur: Option[Json] = None
+  while i >= 0 and cur.is_none() {
+    if scopes[i].0 == parts[0] { cur = Some(scopes[i].1) }
+    i -= 1
+  }
+  var v = match cur {
+    Some(j) => j
+    None => return Err(tm_err("`" + parts.join(".") + "` is not defined", line: line))
+  }
+  for p in parts.skip(1) {
+    let next = match Int.parse(p) {
+      Ok(k) => v.at(k)
+      Err(_) => v.get(p)
+    }
+    v = match next {
+      Some(j) => j
+      None => return Err(tm_err("`" + parts.join(".") + "` is not defined", line: line))
+    }
+  }
+  Ok(v)
+}
+
+fn tm_value(scopes: List[(String, Json)], e: TmExpr, line: Int) -> Result[Json, TemplateError] = match e {
+  TmPath(parts: ps) => tm_lookup(scopes, parts: ps, line: line)
+  TmLitStr(s: s) => Ok(JsonStr(s: s))
+  TmLitInt(n: n) => Ok(JsonInt(n: n))
+}
+
+fn tm_truthy(v: Json) -> Bool = match v {
+  JsonNull => false
+  JsonBool(b: b) => b
+  JsonInt(n: n) => n != 0
+  JsonNum(n: x) => x != 0.0
+  JsonStr(s: s) => not s.is_empty()
+  JsonArr(items: xs) => not xs.is_empty()
+  JsonObj(fields: fs) => not fs.is_empty()
+}
+
+fn tm_text(v: Json) -> String = match v {
+  JsonNull => ""
+  JsonStr(s: s) => s
+  _ => v.stringify()
+}
+
+fn tm_test(scopes: List[(String, Json)], c: TmCond, line: Int) -> Result[Bool, TemplateError] {
+  let l = tm_value(scopes, e: c.left, line: line)?
+  var r = tm_truthy(l)
+  if c.op != "" {
+    let rv = tm_value(scopes, e: c.right, line: line)?
+    let same = l.stringify() == rv.stringify()
+    r = if c.op == "==" { same } else { not same }
+  }
+  Ok(if c.neg { not r } else { r })
+}
+
+fn tm_filter(v: Json, f: String, line: Int) -> Result[Json, TemplateError] {
+  if f == "len" {
+    return match v {
+      JsonArr(items: xs) => Ok(JsonInt(n: xs.len()))
+      JsonObj(fields: fs) => Ok(JsonInt(n: fs.len()))
+      JsonStr(s: s) => Ok(JsonInt(n: s.len()))
+      _ => Err(tm_err("`len` needs a list, an object or text", line: line))
+    }
+  }
+  if f == "upper" { return Ok(JsonStr(s: tm_text(v).to_upper())) }
+  if f == "lower" { return Ok(JsonStr(s: tm_text(v).to_lower())) }
+  if f == "json" { return Ok(JsonStr(s: v.stringify())) }
+  Ok(v)
+}
+
+fn tm_loop(i: Int, n: Int) -> Json = JsonObj(
+  fields: [
+    ("index", JsonInt(n: i + 1)),
+    ("index0", JsonInt(n: i)),
+    ("first", JsonBool(b: i == 0)),
+    ("last", JsonBool(b: i == n - 1)),
+    ("length", JsonInt(n: n)),
+  ],
+)
+
+fn tm_render(nodes: List[TmNode], scopes: List[(String, Json)], inout out: List[String]) -> Result[Unit, TemplateError] {
+  for n in nodes {
+    match n {
+      TmText(s: s) => out.push(s)
+      TmOut(e: e, filters: fs, line: line) => {
+        var v = tm_value(scopes, e: e, line: line)?
+        for f in fs {
+          v = tm_filter(v, f: f, line: line)?
+        }
+        let t = tm_text(v)
+        out.push(if fs.contains("raw") { t } else { escape_html(t) })
+      }
+      TmIf(conds: cs, bodies: bs, other: other, line: line) => {
+        var chosen = -1
+        var i = 0
+        while i < cs.len() and chosen < 0 {
+          if tm_test(scopes, c: cs[i], line: line)? { chosen = i }
+          i += 1
+        }
+        if chosen >= 0 {
+          tm_render(bs[chosen], scopes: scopes, out: inout out)?
+        } else {
+          tm_render(other, scopes: scopes, out: inout out)?
+        }
+      }
+      TmFor(name: name, e: e, body: body, empty: empty, line: line) => {
+        let v = tm_value(scopes, e: e, line: line)?
+        let items = match v {
+          JsonArr(items: xs) => xs
+          JsonNull => []
+          _ => return Err(tm_err("`{% for %}` needs a list", line: line))
+        }
+        if items.is_empty() {
+          tm_render(empty, scopes: scopes, out: inout out)?
+        } else {
+          var k = 0
+          for x in items {
+            var inner = scopes
+            inner.push(("loop", tm_loop(k, n: items.len())))
+            inner.push((name, x))
+            tm_render(body, scopes: inner, out: inout out)?
+            k += 1
+          }
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
+impl Template {
+  fn parse(source: String) -> Result[Template, TemplateError] {
+    let toks = tm_lex(source)?
+    var c = TmCur(toks: toks, pos: 0)
+    let (nodes, end) = tm_block(inout c, stops: ["endif", "endfor", "else", "elif"])?
+    if end != "" { return Err(tm_err("unexpected `{% " + end + " %}`", line: c.toks[c.pos - 1].line)) }
+    Ok(Template(nodes: nodes))
+  }
+
+  // Render with `data`'s fields as the top-level names (`data` should be an object).
+  fn render(self, data: Json) -> Result[String, TemplateError] {
+    var scopes: List[(String, Json)] = []
+    match data {
+      JsonObj(fields: fs) => {
+        for f in fs {
+          scopes.push(f)
+        }
+      }
+      _ => {}
+    }
+    var out: List[String] = []
+    tm_render(self.nodes, scopes: scopes, out: inout out)?
+    Ok(out.join(""))
+  }
+}
+
+// Parse and render in one step.
+pub fn render_template(source: String, data: Json) -> Result[String, TemplateError] {
+  let t = Template.parse(source)?
+  t.render(data)
+}

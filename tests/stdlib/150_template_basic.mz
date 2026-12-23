@@ -1,0 +1,56 @@
+// expect-output: <h1>Users &amp; friends</h1>
+// expect-output: <ul>
+// expect-output:   <li>1/2 Ada &lt;admin&gt; (admin)</li>
+// expect-output:   <li>2/2 Bo &quot;B&quot;</li>
+// expect-output: </ul>
+// expect-output: count=2 raw=<b>ok</b> upper=ADA <ADMIN>
+// expect-output: json=["x",1]
+// expect-output: none
+// expect-output: second
+// A template with escaping, a loop with `loop`, conditions and filters (docs/web.md).
+import std.json.{Json}
+import std.template.{Template, render_template}
+
+@derive(Json)
+record User {
+  name: String
+  admin: Bool
+}
+
+@derive(Json)
+record Page {
+  title: String
+  users: List[User]
+  note: String
+}
+
+fn main(sys: System) -> Unit {
+  let src = "<h1>{{ title }}</h1>\n<ul>\n{% for u in users %}  <li>{{ loop.index }}/{{ loop.length }} {{ u.name }}{% if u.admin %} (admin){% endif %}</li>\n{% endfor %}</ul>\ncount={{ users | len }} raw={{ note | raw }} upper={{ users.0.name | upper | raw }}"
+  let page = Page(title: "Users & friends", users: [User(name: "Ada <admin>", admin: true), User(name: "Bo \"B\"", admin: false)], note: "<b>ok</b>")
+  let data = match Json.parse(page.to_json()) {
+    Ok(j) => j
+    Err(e) => {
+      let _ = sys.out.print_line(e.message)
+      return
+    }
+  }
+  let _ = match Template.parse(src) {
+    Ok(t) => match t.render(data) {
+      Ok(s) => sys.out.print_line(s)
+      Err(e) => sys.out.print_line(e.to_string())
+    }
+    Err(e) => sys.out.print_line(e.to_string())
+  }
+  let more = match Json.parse("{\"xs\": [\"x\", 1], \"empty\": [], \"k\": \"b\"}") {
+    Ok(j) => j
+    Err(e) => {
+      let _ = sys.out.print_line(e.message)
+      return
+    }
+  }
+  let r = render_template("json={{ xs | json | raw }}\n{% for e in empty %}{{ e }}{% else %}none{% endfor %}\n{# hidden #}{% if k == \"a\" %}first{% elif k == \"b\" %}second{% else %}third{% endif %}", data: more)
+  let _ = match r {
+    Ok(s) => sys.out.print_line(s)
+    Err(e) => sys.out.print_line(e.to_string())
+  }
+}
