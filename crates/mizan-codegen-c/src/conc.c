@@ -234,8 +234,11 @@ static int64_t mz_par_threads(void) {
     long n = e ? strtol(e, NULL, 10) : 0;
 #ifdef MZ_THREADS
     if (n <= 0) n = sysconf(_SC_NPROCESSORS_ONLN);
-#endif
     return n > 0 ? n : 1;
+#else
+    (void)n;
+    return 1; /* no threads (wasm32-wasi): one worker */
+#endif
 }
 
 /* Make waiting task `i` runnable again. */
@@ -1162,6 +1165,7 @@ static void *mz_par_thread(void *p) {
     mz_depth = 0;
     mz_catch_top = NULL;
     mz_par_run(p);
+    free(mz_ds.a);
     return NULL;
 }
 #endif
