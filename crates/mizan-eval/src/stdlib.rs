@@ -486,6 +486,35 @@ impl<'a> Interp<'a> {
                     none()
                 }
             }
+            "bytes_sha256" | "bytes_hmac_sha256" | "bytes_pbkdf2_sha256" => {
+                let bytes = |v: &[Value<'a>]| -> Option<Vec<u8>> { v.iter().map(|x| u8::try_from(int(x)).ok()).collect() };
+                let Some(data) = bytes(&l) else { return self.panic(span, format!("{} needs bytes (0..255)", &m[6..])) };
+                use mizan_tls::crypto::sha2::{hmac, HashAlg};
+                let out = match m {
+                    "bytes_sha256" => HashAlg::Sha256.hash(&data),
+                    "bytes_hmac_sha256" => {
+                        let Some(msg) = bytes(&list_of(&a0)) else { return self.panic(span, "hmac_sha256 needs bytes (0..255)".to_string()) };
+                        hmac(HashAlg::Sha256, &data, &[&msg])
+                    }
+                    _ => {
+                        let Some(salt) = bytes(&list_of(&a0)) else { return self.panic(span, "pbkdf2_sha256 needs bytes (0..255)".to_string()) };
+                        let n = int(&a1);
+                        if !(1..=10_000_000).contains(&n) {
+                            return self.panic(span, format!("pbkdf2_sha256 iterations must be in 1..=10000000, found {n}"));
+                        }
+                        let mut first = salt.clone();
+                        first.extend_from_slice(&[0, 0, 0, 1]);
+                        let mut u = hmac(HashAlg::Sha256, &data, &[&first]);
+                        let mut t = u.clone();
+                        for _ in 1..n {
+                            u = hmac(HashAlg::Sha256, &data, &[&u]);
+                            t.iter_mut().zip(&u).for_each(|(a, b)| *a ^= b);
+                        }
+                        t
+                    }
+                };
+                mk(out.into_iter().map(|b| Value::Int(i64::from(b))).collect())
+            }
             "chunks" | "windows" => {
                 let k = int(&a0);
                 if k <= 0 {

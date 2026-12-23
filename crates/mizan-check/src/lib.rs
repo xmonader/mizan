@@ -438,6 +438,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.web", include_str!("std/web.mz")),
     ("std.sql", include_str!("std/sql.mz")),
     ("std.sqlite", include_str!("std/sqlite.mz")),
+    ("std.scram", include_str!("std/scram.mz")),
 ];
 
 /// Parse the Mizan-written std modules that `mods` import, directly or through each other.

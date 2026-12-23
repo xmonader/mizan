@@ -77,6 +77,10 @@ impl<'a> Ck<'a> {
             }
             (List(t), "binary_search") => pure(vec![(**t).clone()], Ty::result(Int, Int), "binary_search"),
             (List(t), "dedup") => pure(vec![], List(t.clone()), "dedup"),
+            // Digests of byte lists (std.scram uses them; docs/db.md).
+            (List(t), "sha256") if matches!(self.resolve(t), Int) => pure(vec![], Ty::list(Int), "bytes_sha256"),
+            (List(t), "hmac_sha256") if matches!(self.resolve(t), Int) => pure(vec![Ty::list(Int)], Ty::list(Int), "bytes_hmac_sha256"),
+            (List(t), "pbkdf2_sha256") if matches!(self.resolve(t), Int) => pure(vec![Ty::list(Int), Int], Ty::list(Int), "bytes_pbkdf2_sha256"),
             (List(t), "zip") => {
                 let u = self.fresh();
                 pure(vec![Ty::list(u.clone())], Ty::list(Tuple(vec![(**t).clone(), u])), "zip")

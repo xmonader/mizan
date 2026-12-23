@@ -34,7 +34,8 @@ pub const BUILTINS: &[&str] = &[
     "pow", "checked_pow", "gcd", "isqrt", "clamp", "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",
     "shift_right", "bit_not", "wrapping_add", "wrapping_sub", "wrapping_mul", "to_millis", "dur_plus", "dur_minus", "binary_search",
     "dedup", "zip", "enumerate", "flat_map", "list_find", "position", "count", "chunks", "windows", "list_slice",
-    "list_sum", "list_sum_float", "list_min", "list_max", "index_of",
+    "list_sum", "list_sum_float", "list_min", "list_max", "index_of", "bytes_sha256", "bytes_hmac_sha256",
+    "bytes_pbkdf2_sha256",
     // concurrency (conc.c)
     "spawn", "map_result", "start", "send", "try_send", "close", "recv", "par_map", "spawn_isolated", "join_result",
     // sets (maps with unit values) and more map operations (std.c)
