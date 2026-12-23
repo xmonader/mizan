@@ -16,21 +16,35 @@ fn main(sys: System) {
   let c = Csv.standard()
   o.print_line("${c.parse("a,b,c\n1,\"x,y\",3\r\n\n\"he said \"\"hi\"\"\",,\"multi\nline\"\n")}")
   o.print_line("${c.parse("")} ${c.parse("x")} ${c.parse("a,\n")} ${c.parse("\"\"\n,")}")
-  o.print_line("${c.parse("a,b\n\"open")} ${c.parse("a,b\"c")} ${c.parse("\"a\"b")} ${c.parse("a\rb")}")
-  let rows = [["name", "note"], ["Ann", "likes, commas"], ["Bo", "say \"x\""], ["", " pad"], ["two\nlines", "é"]]
+  o.print_line(
+    "${c.parse("a,b\n\"open")} ${c.parse("a,b\"c")} ${c.parse("\"a\"b")} ${c.parse("a\rb")}",
+  )
+  let rows = [
+    ["name", "note"],
+    ["Ann", "likes, commas"],
+    ["Bo", "say \"x\""],
+    ["", " pad"],
+    ["two\nlines", "é"],
+  ]
   let text = c.write(rows)
   o.print_line(text.replace("\n", "|"))
-  o.print_line("${c.parse(text) == Ok(rows)} ${c.with_crlf().write([["a", "b"], [""]]).replace("\r", "R").replace("\n", "N")}")
+  o.print_line(
+    "${c.parse(text) == Ok(rows)} ${c.with_crlf().write([["a", "b"], [""]]).replace("\r", "R").replace("\n", "N")}",
+  )
   let tsv = Csv.tsv().parse("a\tb\n1\t2,3\n")
   o.print_line("${tsv} ${c.with_delimiter(";").format_row(["a;b", "c"])}")
   let _ = match c.parse_table("id,name\n1,Ann\n2,Bo\n") {
     Ok(t) => {
-      o.print_line("${t.header} ${t.rows.len()} ${t.get(1, column: "name")} ${t.get(5, column: "name")} ${t.get(0, column: "zz")} ${t.values("id")}")
+      o.print_line(
+        "${t.header} ${t.rows.len()} ${t.get(1, column: "name")} ${t.get(5, column: "name")} ${t.get(0, column: "zz")} ${t.values("id")}",
+      )
       o.print_line("${t.records()} ${c.write_table(t) == "id,name\n1,Ann\n2,Bo\n"}")
       let back = CsvTable.from_records(["name", "age"], records: t.records())
       o.print_line("${back.rows}")
     }
     Err(e) => o.print_line("${e}")
   }
-  o.print_line("${c.parse_table("a,b\n1\n").map(fn(t) => t.rows)} ${c.parse_table("").is_err()} ${c.parse_table("a,a\n").map(fn(t) => t.rows)}")
+  o.print_line(
+    "${c.parse_table("a,b\n1\n").map(fn(t) => t.rows)} ${c.parse_table("").is_err()} ${c.parse_table("a,a\n").map(fn(t) => t.rows)}",
+  )
 }

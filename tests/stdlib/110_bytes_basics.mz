@@ -15,10 +15,16 @@ fn main(sys: System) {
   let c = Bytes.from([UInt8.narrow(0), UInt8.MAX]).concat(Bytes.from_ints([7, 8]))
   sys.out.print_line("${c} ${c.len()} ${c.to_list()} ${Bytes.empty().len()}")
   let ll = "llo".to_bytes()
-  sys.out.print_line("${b.find(ll)} ${b.find("x".to_bytes())} ${b.find(Bytes.empty())} ${b.starts_with("h".to_bytes())} ${b.ends_with(ll)} ${b.ends_with(b.concat(b))}")
+  sys.out.print_line(
+    "${b.find(ll)} ${b.find("x".to_bytes())} ${b.find(Bytes.empty())} ${b.starts_with("h".to_bytes())} ${b.ends_with(ll)} ${b.ends_with(b.concat(b))}",
+  )
   sys.out.print_line("${b == "héllo".to_bytes()} ${b == ll} ${b.value.len()}")
-  sys.out.print_line("${b.to_text()} ${Bytes.from_ints([104, 255, 105]).to_text()} ${Bytes.from_ints([226, 130]).to_text()}")
-  sys.out.print_line("${Bytes.from_ints([104, 255, 105]).to_text_lossy()} ${Bytes.from_ints([237, 160, 128]).to_text()}")
+  sys.out.print_line(
+    "${b.to_text()} ${Bytes.from_ints([104, 255, 105]).to_text()} ${Bytes.from_ints([226, 130]).to_text()}",
+  )
+  sys.out.print_line(
+    "${Bytes.from_ints([104, 255, 105]).to_text_lossy()} ${Bytes.from_ints([237, 160, 128]).to_text()}",
+  )
   var seen: Map[Bytes, Int] = Map.empty()
   seen.insert(b, 1)
   seen.insert(ll, 2)

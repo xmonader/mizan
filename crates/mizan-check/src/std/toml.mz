@@ -1,0 +1,1013 @@
+// std.toml: TOML 1.0 documents: a parser that enforces the table rules (no key or table defined
+// twice, inline tables closed) and reports line and column, accessors, and a printer whose
+// output parses back to the same value. See docs/stdlib.md, "std.toml".
+module std.toml
+
+import std.time.{DateTime}
+
+// Date-times keep their text, with the separator written `T` and a `z` written `Z`: an offset
+// date-time (`1979-05-27T07:32:00Z`, `as_datetime()` converts it), a local date-time, a local
+// date (`1979-05-27`) or a local time (`07:32:00.5`).
+pub enum Toml {
+  TomlStr(s: String)
+  TomlInt(n: Int)
+  TomlFloat(x: Float64)
+  TomlBool(b: Bool)
+  TomlDateTime(text: String)
+  TomlArr(items: List[Toml])
+  TomlTable(fields: List[(String, Toml)])
+}
+
+// `line` and `column` count from 1; columns count characters.
+pub record TomlError {
+  message: String
+  line: Int
+  column: Int
+}
+
+record TqCur {
+  cs: List[Int]
+  pos: Int
+}
+
+// The document while it is read: which tables were opened by a header or made by dotted keys
+// decides what may still be added to them.
+enum TmNode {
+  TnVal(v: Toml)
+  TnTable(fields: List[(String, TmNode)], header: Bool, dotted: Bool)
+  TnAoT(items: List[TmNode])
+}
+
+fn tq_err(c: TqCur, message: String) -> TomlError {
+  var line = 1
+  var col = 1
+  var i = 0
+  while i < c.pos and i < c.cs.len() {
+    if c.cs[i] == 10 {
+      line += 1
+      col = 1
+    } else {
+      col += 1
+    }
+    i += 1
+  }
+  TomlError(message: message, line: line, column: col)
+}
+
+fn tq_at(c: TqCur, k: Int) -> Int = if c.pos + k < c.cs.len() { c.cs[c.pos + k] } else { -1 }
+
+fn tq_peek(c: TqCur) -> Int = tq_at(c, k: 0)
+
+fn tq_is_digit(ch: Int) -> Bool = ch >= 48 and ch <= 57
+
+fn tq_is_bare(ch: Int) -> Bool = ch >= 65 and ch <= 90 or ch >= 97 and ch <= 122 or tq_is_digit(ch) or ch == 95 or ch == 45
+
+// A control character that may not appear in a comment or a string (tab is allowed).
+fn tq_is_control(ch: Int) -> Bool = ch >= 0 and ch < 32 and ch != 9 or ch == 127
+
+fn tq_ws(inout c: TqCur) {
+  while tq_peek(c) == 32 or tq_peek(c) == 9 {
+    c.pos += 1
+  }
+}
+
+fn tq_comment(inout c: TqCur) -> Result[Unit, TomlError] {
+  if tq_peek(c) != 35 { return Ok(()) }
+  while c.pos < c.cs.len() {
+    let ch = tq_peek(c)
+    if ch == 10 or ch == 13 and tq_at(c, k: 1) == 10 { break }
+    if tq_is_control(ch) { return Err(tq_err(c, message: "control character in a comment")) }
+    c.pos += 1
+  }
+  Ok(())
+}
+
+// A newline (`\n` or `\r\n`) at the cursor: its length, else 0.
+fn tq_newline(c: TqCur) -> Int {
+  if tq_peek(c) == 10 { return 1 }
+  if tq_peek(c) == 13 and tq_at(c, k: 1) == 10 { 2 } else { 0 }
+}
+
+// The rest of a line after a key/value pair or a header: blanks, a comment, then a newline or the end.
+fn tq_eol(inout c: TqCur) -> Result[Unit, TomlError] {
+  tq_ws(inout c)
+  tq_comment(inout c)?
+  if c.pos >= c.cs.len() { return Ok(()) }
+  let n = tq_newline(c)
+  if n == 0 { return Err(tq_err(c, message: "expected the end of the line")) }
+  c.pos += n
+  Ok(())
+}
+
+// Blanks, newlines and comments, as allowed inside an array.
+fn tq_skip_all(inout c: TqCur) -> Result[Unit, TomlError] {
+  while true {
+    tq_ws(inout c)
+    tq_comment(inout c)?
+    let n = tq_newline(c)
+    if n == 0 { break }
+    c.pos += n
+  }
+  Ok(())
+}
+
+fn tq_hex(inout c: TqCur, n: Int) -> Result[Int, TomlError] {
+  var v = 0
+  var i = 0
+  while i < n {
+    let ch = tq_peek(c)
+    let d = if tq_is_digit(ch) {
+      ch - 48
+    } else if ch >= 97 and ch <= 102 {
+      ch - 87
+    } else if ch >= 65 and ch <= 70 {
+      ch - 55
+    } else {
+      -1
+    }
+    if d < 0 { return Err(tq_err(c, message: "expected ${n} hex digits in a Unicode escape")) }
+    v = v * 16 + d
+    c.pos += 1
+    i += 1
+  }
+  Ok(v)
+}
+
+// An escape after `\` in a basic string.
+fn tq_escape(inout c: TqCur, inout out: List[Int]) -> Result[Unit, TomlError] {
+  let at = c
+  c.pos += 1
+  let e = tq_peek(c)
+  c.pos += 1
+  if e == 34 or e == 92 {
+    out.push(e)
+  } else if e == 98 {
+    out.push(8)
+  } else if e == 116 {
+    out.push(9)
+  } else if e == 110 {
+    out.push(10)
+  } else if e == 102 {
+    out.push(12)
+  } else if e == 114 {
+    out.push(13)
+  } else if e == 117 or e == 85 {
+    let u = tq_hex(inout c, n: if e == 117 { 4 } else { 8 })?
+    if u >= 55296 and u <= 57343 or u > 1114111 {
+      return Err(tq_err(at, message: "the escape is not a Unicode scalar value"))
+    }
+    out.push(u)
+  } else {
+    return Err(tq_err(at, message: "invalid escape sequence"))
+  }
+  Ok(())
+}
+
+// `"..."`, `"""..."""`, `'...'` or `'''...'''`, the cursor on the opening quote.
+fn tq_string(inout c: TqCur) -> Result[String, TomlError] {
+  let q = tq_peek(c)
+  let start = c
+  let multi = tq_at(c, k: 1) == q and tq_at(c, k: 2) == q
+  c.pos += if multi { 3 } else { 1 }
+  if multi { c.pos += tq_newline(c) }
+  var out: List[Int] = []
+  while true {
+    if c.pos >= c.cs.len() { return Err(tq_err(start, message: "string is not closed")) }
+    let ch = tq_peek(c)
+    if ch == q {
+      if not multi {
+        c.pos += 1
+        return Ok(String.from_codes(out))
+      }
+      var n = 0
+      while tq_at(c, k: n) == q {
+        n += 1
+      }
+      if n >= 3 {
+        if n > 5 {
+          return Err(tq_err(c, message: "too many quotes at the end of a multi-line string"))
+        }
+        var k = 3
+        while k < n {
+          out.push(q)
+          k += 1
+        }
+        c.pos += n
+        return Ok(String.from_codes(out))
+      }
+      var k = 0
+      while k < n {
+        out.push(q)
+        k += 1
+      }
+      c.pos += n
+      continue
+    }
+    if ch == 92 and q == 34 {
+      if multi {
+        // A line-ending backslash drops the newline and the blanks after it.
+        var k = 1
+        while tq_at(c, k: k) == 32 or tq_at(c, k: k) == 9 {
+          k += 1
+        }
+        if tq_at(c, k: k) == 10 or tq_at(c, k: k) == 13 {
+          c.pos += k
+          while tq_peek(c) == 32 or tq_peek(c) == 9 or tq_newline(c) > 0 {
+            c.pos += if tq_newline(c) > 0 { tq_newline(c) } else { 1 }
+          }
+          continue
+        }
+      }
+      tq_escape(inout c, out: inout out)?
+      continue
+    }
+    if multi and tq_newline(c) > 0 {
+      out.push(10)
+      c.pos += tq_newline(c)
+      continue
+    }
+    if tq_is_control(ch) {
+      return Err(
+        tq_err(
+          c,
+          message: if ch == 10 or ch == 13 {
+            "newline in a single-line string"
+          } else {
+            "control character in a string"
+          },
+        ),
+      )
+    }
+    out.push(ch)
+    c.pos += 1
+  }
+  Err(tq_err(start, message: "string is not closed"))
+}
+
+fn tq_simple_key(inout c: TqCur) -> Result[String, TomlError] {
+  let ch = tq_peek(c)
+  if ch == 34 or ch == 39 {
+    if tq_at(c, k: 1) == ch and tq_at(c, k: 2) == ch {
+      return Err(tq_err(c, message: "a key cannot be a multi-line string"))
+    }
+    return tq_string(inout c)
+  }
+  var out: List[Int] = []
+  while tq_is_bare(tq_peek(c)) {
+    out.push(tq_peek(c))
+    c.pos += 1
+  }
+  if out.is_empty() { return Err(tq_err(c, message: "expected a key")) }
+  Ok(String.from_codes(out))
+}
+
+fn tq_key(inout c: TqCur) -> Result[List[String], TomlError] {
+  var parts = [tq_simple_key(inout c)?]
+  while true {
+    tq_ws(inout c)
+    if tq_peek(c) != 46 { break }
+    c.pos += 1
+    tq_ws(inout c)
+    parts.push(tq_simple_key(inout c)?)
+  }
+  Ok(parts)
+}
+
+fn tq_word(inout c: TqCur, w: String) -> Bool {
+  let ws = w.codes()
+  var i = 0
+  while i < ws.len() {
+    if tq_at(c, k: i) != ws[i] { return false }
+    i += 1
+  }
+  if tq_is_bare(tq_at(c, k: ws.len())) { return false }
+  c.pos += ws.len()
+  true
+}
+
+fn tq_digits_at(s: List[Int], at: Int, n: Int) -> Bool {
+  if at + n > s.len() { return false }
+  var i = 0
+  while i < n {
+    if not tq_is_digit(s[at + i]) { return false }
+    i += 1
+  }
+  true
+}
+
+fn tq_num2(s: List[Int], at: Int) -> Int = (s[at] - 48) * 10 + s[at + 1] - 48
+
+fn tq_leap(y: Int) -> Bool = y % 4 == 0 and y % 100 != 0 or y % 400 == 0
+
+// `YYYY-MM-DD` at `at`, with a real day of the month.
+fn tq_date_ok(s: List[Int], at: Int) -> Bool {
+  if not (tq_digits_at(s, at: at, n: 4) and s.len() >= at + 10 and s[at + 4] == 45 and tq_digits_at(
+    s,
+    at: at + 5,
+    n: 2,
+  ) and s[at + 7] == 45 and tq_digits_at(s, at: at + 8, n: 2)) {
+    return false
+  }
+  let y = (s[at] - 48) * 1000 + (s[at + 1] - 48) * 100 + tq_num2(s, at: at + 2)
+  let m = tq_num2(s, at: at + 5)
+  let d = tq_num2(s, at: at + 8)
+  if m < 1 or m > 12 or d < 1 { return false }
+  let dim = if m == 2 {
+    if tq_leap(y) { 29 } else { 28 }
+  } else if m == 4 or m == 6 or m == 9 or m == 11 {
+    30
+  } else {
+    31
+  }
+  d <= dim
+}
+
+// `HH:MM:SS[.fraction]` at `at`: the index after it, or -1.
+fn tq_time_end(s: List[Int], at: Int) -> Int {
+  if not (tq_digits_at(s, at: at, n: 2) and s.len() >= at + 8 and s[at + 2] == 58 and tq_digits_at(
+    s,
+    at: at + 3,
+    n: 2,
+  ) and s[at + 5] == 58 and tq_digits_at(s, at: at + 6, n: 2)) {
+    return -1
+  }
+  if tq_num2(s, at: at) > 23 or tq_num2(s, at: at + 3) > 59 or tq_num2(s, at: at + 6) > 59 {
+    return -1
+  }
+  var i = at + 8
+  if i < s.len() and s[i] == 46 {
+    i += 1
+    let f = i
+    while i < s.len() and tq_is_digit(s[i]) {
+      i += 1
+    }
+    if i == f { return -1 }
+  }
+  i
+}
+
+// A date-time token, normalized, or an error message.
+fn tq_datetime(s: List[Int]) -> Result[String, String] {
+  let bad = Err("invalid date-time `" + String.from_codes(s) + "`")
+  if s.len() >= 3 and s[2] == 58 {
+    return if tq_time_end(s, at: 0) == s.len() { Ok(String.from_codes(s)) } else { bad }
+  }
+  if not tq_date_ok(s, at: 0) { return bad }
+  if s.len() == 10 { return Ok(String.from_codes(s)) }
+  let sep = s[10]
+  if sep != 84 and sep != 116 and sep != 32 { return bad }
+  let e = tq_time_end(s, at: 11)
+  if e < 0 { return bad }
+  var out = s.slice(0, 10).concat([84]).concat(s.slice(11, e))
+  if e == s.len() { return Ok(String.from_codes(out)) }
+  let z = s[e]
+  if (z == 90 or z == 122) and e + 1 == s.len() { return Ok(String.from_codes(out.concat([90]))) }
+  if (z == 43 or z == 45) and e + 6 == s.len() and tq_digits_at(s, at: e + 1, n: 2) and s[e + 3] == 58 and tq_digits_at(
+    s,
+    at: e + 4,
+    n: 2,
+  ) {
+    if tq_num2(s, at: e + 1) > 23 or tq_num2(s, at: e + 4) > 59 { return bad }
+    return Ok(String.from_codes(out.concat(s.slice(e, s.len()))))
+  }
+  bad
+}
+
+// Digits of `base` with single underscores between them: their value, or an error.
+fn tq_radix(s: List[Int], base: Int) -> Result[Int, String] {
+  if s.is_empty() { return Err("expected digits after the base prefix") }
+  var v = 0
+  var i = 0
+  while i < s.len() {
+    let ch = s[i]
+    if ch == 95 {
+      if i == 0 or i == s.len() - 1 or s[i - 1] == 95 {
+        return Err("an underscore must sit between two digits")
+      }
+      i += 1
+      continue
+    }
+    let d = if tq_is_digit(ch) {
+      ch - 48
+    } else if ch >= 97 and ch <= 102 {
+      ch - 87
+    } else if ch >= 65 and ch <= 70 {
+      ch - 55
+    } else {
+      99
+    }
+    if d >= base { return Err("invalid digit for base ${base}") }
+    if v > (Int.MAX - d) / base { return Err("integer is out of range") }
+    v = v * base + d
+    i += 1
+  }
+  Ok(v)
+}
+
+// Decimal digits with single underscores between them (`allow_zero_lead`: leading zeros allowed,
+// as in an exponent); the digits without underscores.
+fn tq_dec_digits(s: List[Int], allow_zero_lead: Bool) -> Result[List[Int], String] {
+  if s.is_empty() { return Err("expected digits") }
+  var out: List[Int] = []
+  var i = 0
+  while i < s.len() {
+    let ch = s[i]
+    if ch == 95 {
+      if i == 0 or i == s.len() - 1 or s[i - 1] == 95 {
+        return Err("an underscore must sit between two digits")
+      }
+    } else if tq_is_digit(ch) {
+      out.push(ch)
+    } else {
+      return Err("invalid character `" + ch.to_char() + "` in a number")
+    }
+    i += 1
+  }
+  if not allow_zero_lead and out.len() > 1 and out[0] == 48 {
+    return Err("leading zeros are not allowed")
+  }
+  Ok(out)
+}
+
+fn tq_number(s: List[Int]) -> Result[Toml, String] {
+  if s.len() > 2 and s[0] == 48 and (s[1] == 120 or s[1] == 111 or s[1] == 98) {
+    let base = if s[1] == 120 { 16 } else if s[1] == 111 { 8 } else { 2 }
+    return tq_radix(s.skip(2), base: base).map(fn(n) => TomlInt(n: n))
+  }
+  var i = 0
+  var sign: List[Int] = []
+  if s[0] == 43 or s[0] == 45 {
+    if s[0] == 45 { sign = [45] }
+    i = 1
+  }
+  var j = i
+  while j < s.len() and s[j] != 46 and s[j] != 101 and s[j] != 69 {
+    j += 1
+  }
+  let int_part = tq_dec_digits(s.slice(i, j), allow_zero_lead: false)?
+  if j == s.len() {
+    return match Int.parse(String.from_codes(sign.concat(int_part))) {
+      Ok(n) => Ok(TomlInt(n: n))
+      Err(_) => Err("integer is out of range")
+    }
+  }
+  var text = sign.concat(int_part)
+  if s[j] == 46 {
+    var k = j + 1
+    while k < s.len() and s[k] != 101 and s[k] != 69 {
+      k += 1
+    }
+    text = text.concat([46]).concat(tq_dec_digits(s.slice(j + 1, k), allow_zero_lead: true)?)
+    j = k
+  }
+  if j < s.len() {
+    var k = j + 1
+    var esign: List[Int] = []
+    if k < s.len() and (s[k] == 43 or s[k] == 45) {
+      esign = [s[k]]
+      k += 1
+    }
+    text = text.concat([101]).concat(esign).concat(
+      tq_dec_digits(s.slice(k, s.len()), allow_zero_lead: true)?,
+    )
+  }
+  match Float64.parse(String.from_codes(text)) {
+    Ok(x) => Ok(TomlFloat(x: x))
+    Err(_) => Err("invalid float")
+  }
+}
+
+fn tq_scalar(inout c: TqCur) -> Result[Toml, TomlError] {
+  let start = c
+  var tok: List[Int] = []
+  while true {
+    let ch = tq_peek(c)
+    if tq_is_bare(ch) or ch == 46 or ch == 58 or ch == 43 {
+      tok.push(ch)
+      c.pos += 1
+    } else if ch == 32 and tok.len() == 10 and tq_date_ok(tok, at: 0) and tq_is_digit(
+      tq_at(c, k: 1),
+    ) {
+      tok.push(ch)
+      c.pos += 1
+    } else {
+      break
+    }
+  }
+  if tok.is_empty() { return Err(tq_err(c, message: "expected a value")) }
+  let t = String.from_codes(tok)
+  if t == "inf" or t == "+inf" { return Ok(TomlFloat(x: 1.0 / 0.0)) }
+  if t == "-inf" { return Ok(TomlFloat(x: -1.0 / 0.0)) }
+  if t == "nan" or t == "+nan" or t == "-nan" { return Ok(TomlFloat(x: 0.0 / 0.0)) }
+  if tok.len() >= 8 and (tok[2] == 58 or tok[4] == 45) {
+    return match tq_datetime(tok) {
+      Ok(s) => Ok(TomlDateTime(text: s))
+      Err(m) => Err(tq_err(start, message: m))
+    }
+  }
+  if not (tq_is_digit(tok[0]) or tok[0] == 43 or tok[0] == 45) {
+    return Err(tq_err(start, message: "unexpected `" + t + "`; strings must be quoted"))
+  }
+  match tq_number(tok) {
+    Ok(v) => Ok(v)
+    Err(m) => Err(tq_err(start, message: m + " in `" + t + "`"))
+  }
+}
+
+fn tq_value(inout c: TqCur, depth: Int) -> Result[Toml, TomlError] {
+  if depth > 200 { return Err(tq_err(c, message: "TOML is nested too deeply")) }
+  let ch = tq_peek(c)
+  if ch == -1 { return Err(tq_err(c, message: "expected a value")) }
+  if ch == 34 or ch == 39 { return Ok(TomlStr(s: tq_string(inout c)?)) }
+  if tq_word(inout c, w: "true") { return Ok(TomlBool(b: true)) }
+  if tq_word(inout c, w: "false") { return Ok(TomlBool(b: false)) }
+  if ch == 91 {
+    c.pos += 1
+    var items: List[Toml] = []
+    while true {
+      tq_skip_all(inout c)?
+      if tq_peek(c) == 93 { break }
+      items.push(tq_value(inout c, depth: depth + 1)?)
+      tq_skip_all(inout c)?
+      if tq_peek(c) == 44 {
+        c.pos += 1
+        continue
+      }
+      if tq_peek(c) != 93 { return Err(tq_err(c, message: "expected `,` or `]` in an array")) }
+      break
+    }
+    c.pos += 1
+    return Ok(TomlArr(items: items))
+  }
+  if ch == 123 {
+    c.pos += 1
+    var node = TnTable(fields: [], header: true, dotted: false)
+    tq_ws(inout c)
+    if tq_peek(c) == 125 {
+      c.pos += 1
+      return Ok(TomlTable(fields: []))
+    }
+    while true {
+      tq_ws(inout c)
+      let at = c
+      let key = tq_key(inout c)?
+      tq_ws(inout c)
+      if tq_peek(c) != 61 { return Err(tq_err(c, message: "expected `=` after a key")) }
+      c.pos += 1
+      tq_ws(inout c)
+      let v = tq_value(inout c, depth: depth + 1)?
+      node = match tn_dotted(node, key: key, i: 0, v: v) {
+        Ok(n) => n
+        Err(m) => return Err(tq_err(at, message: m))
+      }
+      tq_ws(inout c)
+      if tq_peek(c) == 44 {
+        c.pos += 1
+        continue
+      }
+      if tq_peek(c) != 125 {
+        return Err(
+          tq_err(c, message: "expected `,` or `}` in an inline table (it must fit on one line)"),
+        )
+      }
+      break
+    }
+    c.pos += 1
+    return Ok(tn_freeze(node))
+  }
+  tq_scalar(inout c)
+}
+
+fn tn_find(fs: List[(String, TmNode)], k: String) -> Int {
+  var i = 0
+  while i < fs.len() {
+    if fs[i].0 == k { return i }
+    i += 1
+  }
+  -1
+}
+
+fn tn_put(fs: List[(String, TmNode)], i: Int, e: (String, TmNode)) -> List[(String, TmNode)] = fs.slice(
+  0,
+  i,
+).concat(
+  [e],
+).concat(
+  fs.skip(i + 1),
+)
+
+fn tn_name(key: List[String], upto: Int) -> String = key.take(upto + 1).join(".")
+
+// Set `key[i..]` = `v` inside the table `node`, creating tables for the dotted parts.
+fn tn_dotted(node: TmNode, key: List[String], i: Int, v: Toml) -> Result[TmNode, String] {
+  match node {
+    TnTable(fields: fs, header: h, dotted: d) => {
+      let k = key[i]
+      let j = tn_find(fs, k: k)
+      if i == key.len() - 1 {
+        if j >= 0 { return Err("key `" + tn_name(key, upto: i) + "` is defined twice") }
+        return Ok(TnTable(fields: fs.concat([(k, TnVal(v: v))]), header: h, dotted: d))
+      }
+      if j < 0 {
+        let child = tn_dotted(
+          TnTable(fields: [], header: false, dotted: true),
+          key: key,
+          i: i + 1,
+          v: v,
+        )?
+        return Ok(TnTable(fields: fs.concat([(k, child)]), header: h, dotted: d))
+      }
+      match fs[j].1 {
+        TnTable(dotted: true, ..) => {
+          let child = tn_dotted(fs[j].1, key: key, i: i + 1, v: v)?
+          Ok(TnTable(fields: tn_put(fs, i: j, e: (k, child)), header: h, dotted: d))
+        }
+        _ => Err("cannot add keys to `" + tn_name(key, upto: i) + "`: it is already defined")
+      }
+    }
+    _ => Err("internal error: not a table")
+  }
+}
+
+// Open the table (or a new element of the array of tables) named by a header.
+fn tn_header(node: TmNode, path: List[String], i: Int, aot: Bool) -> Result[TmNode, String] {
+  match node {
+    TnTable(fields: fs, header: h, dotted: d) => {
+      let k = path[i]
+      let j = tn_find(fs, k: k)
+      let name = tn_name(path, upto: i)
+      if i == path.len() - 1 {
+        let fresh = TnTable(fields: [], header: true, dotted: false)
+        if j < 0 {
+          let e = if aot { TnAoT(items: [fresh]) } else { fresh }
+          return Ok(TnTable(fields: fs.concat([(k, e)]), header: h, dotted: d))
+        }
+        return match fs[j].1 {
+          TnAoT(items: xs) if aot => Ok(
+            TnTable(
+              fields: tn_put(fs, i: j, e: (k, TnAoT(items: xs.concat([fresh])))),
+              header: h,
+              dotted: d,
+            ),
+          )
+          TnTable(fields: sub, header: false, dotted: false) if not aot => Ok(
+            TnTable(
+              fields: tn_put(fs, i: j, e: (k, TnTable(fields: sub, header: true, dotted: false))),
+              header: h,
+              dotted: d,
+            ),
+          )
+          _ => if aot {
+            Err("`" + name + "` is already defined and is not an array of tables")
+          } else {
+            Err("table `" + name + "` is defined twice")
+          }
+        }
+      }
+      if j < 0 {
+        let child = tn_header(
+          TnTable(fields: [], header: false, dotted: false),
+          path: path,
+          i: i + 1,
+          aot: aot,
+        )?
+        return Ok(TnTable(fields: fs.concat([(k, child)]), header: h, dotted: d))
+      }
+      match fs[j].1 {
+        TnTable(..) => {
+          let child = tn_header(fs[j].1, path: path, i: i + 1, aot: aot)?
+          Ok(TnTable(fields: tn_put(fs, i: j, e: (k, child)), header: h, dotted: d))
+        }
+        TnAoT(items: xs) => {
+          let last = tn_header(xs[xs.len() - 1], path: path, i: i + 1, aot: aot)?
+          Ok(
+            TnTable(
+              fields: tn_put(fs, i: j, e: (k, TnAoT(items: xs.take(xs.len() - 1).concat([last])))),
+              header: h,
+              dotted: d,
+            ),
+          )
+        }
+        _ => Err("`" + name + "` is already defined and is not a table")
+      }
+    }
+    _ => Err("internal error: not a table")
+  }
+}
+
+// A key/value pair in the section `cur`.
+fn tn_at(node: TmNode, cur: List[String], i: Int, key: List[String], v: Toml) -> Result[TmNode, String] {
+  if i == cur.len() { return tn_dotted(node, key: key, i: 0, v: v) }
+  match node {
+    TnTable(fields: fs, header: h, dotted: d) => {
+      let j = tn_find(fs, k: cur[i])
+      match fs[j].1 {
+        TnAoT(items: xs) => {
+          let last = tn_at(xs[xs.len() - 1], cur: cur, i: i + 1, key: key, v: v)?
+          Ok(
+            TnTable(
+              fields: tn_put(
+                fs,
+                i: j,
+                e: (cur[i], TnAoT(items: xs.take(xs.len() - 1).concat([last]))),
+              ),
+              header: h,
+              dotted: d,
+            ),
+          )
+        }
+        _ => {
+          let child = tn_at(fs[j].1, cur: cur, i: i + 1, key: key, v: v)?
+          Ok(TnTable(fields: tn_put(fs, i: j, e: (cur[i], child)), header: h, dotted: d))
+        }
+      }
+    }
+    _ => Err("internal error: not a table")
+  }
+}
+
+fn tn_freeze(n: TmNode) -> Toml {
+  match n {
+    TnVal(v: v) => v
+    TnTable(fields: fs, ..) => TomlTable(fields: fs.map(fn(e) => (e.0, tn_freeze(e.1))))
+    TnAoT(items: xs) => TomlArr(items: xs.map(fn(x) => tn_freeze(x)))
+  }
+}
+
+fn tq_doc(text: String) -> Result[Toml, TomlError] {
+  var c = TqCur(cs: text.codes(), pos: 0)
+  if tq_peek(c) == 65279 { c.pos += 1 }
+  var root = TnTable(fields: [], header: true, dotted: false)
+  var cur: List[String] = []
+  while true {
+    tq_ws(inout c)
+    if c.pos >= c.cs.len() { break }
+    let ch = tq_peek(c)
+    if ch == 35 or tq_newline(c) > 0 {
+      tq_eol(inout c)?
+      continue
+    }
+    let at = c
+    if ch == 91 {
+      let aot = tq_at(c, k: 1) == 91
+      c.pos += if aot { 2 } else { 1 }
+      tq_ws(inout c)
+      let path = tq_key(inout c)?
+      tq_ws(inout c)
+      if tq_peek(c) != 93 or aot and tq_at(c, k: 1) != 93 {
+        return Err(tq_err(c, message: if aot { "expected `]]`" } else { "expected `]`" }))
+      }
+      c.pos += if aot { 2 } else { 1 }
+      root = match tn_header(root, path: path, i: 0, aot: aot) {
+        Ok(n) => n
+        Err(m) => return Err(tq_err(at, message: m))
+      }
+      cur = path
+    } else {
+      let key = tq_key(inout c)?
+      tq_ws(inout c)
+      if tq_peek(c) != 61 { return Err(tq_err(c, message: "expected `=` after a key")) }
+      c.pos += 1
+      tq_ws(inout c)
+      let v = tq_value(inout c, depth: 0)?
+      root = match tn_at(root, cur: cur, i: 0, key: key, v: v) {
+        Ok(n) => n
+        Err(m) => return Err(tq_err(at, message: m))
+      }
+    }
+    tq_eol(inout c)?
+  }
+  Ok(tn_freeze(root))
+}
+
+fn te_str(s: String) -> String {
+  var out: List[String] = ["\""]
+  for ch in s.chars() {
+    let k = ch.codes()[0]
+    if ch == "\"" {
+      out.push("\\\"")
+    } else if ch == "\\" {
+      out.push("\\\\")
+    } else if ch == "\n" {
+      out.push("\\n")
+    } else if ch == "\t" {
+      out.push("\\t")
+    } else if ch == "\r" {
+      out.push("\\r")
+    } else if k < 32 or k == 127 {
+      out.push("\\u" + "0000".slice(0, 4 - te_hex(k).len()) + te_hex(k))
+    } else {
+      out.push(ch)
+    }
+  }
+  out.push("\"")
+  out.join("")
+}
+
+fn te_hex(n: Int) -> String {
+  let ds = "0123456789ABCDEF".chars()
+  if n < 16 { return ds[n] }
+  te_hex(n / 16) + ds[n % 16]
+}
+
+fn te_key(k: String) -> String = if k != "" and k.codes().all(fn(ch) => tq_is_bare(ch)) {
+  k
+} else {
+  te_str(k)
+}
+
+fn te_float(x: Float64) -> String {
+  if x.is_nan() { return "nan" }
+  let s = "${x}"
+  if s == "inf" or s == "-inf" { return s }
+  if s.contains(".") or s.contains("e") or s.contains("E") { s } else { s + ".0" }
+}
+
+fn te_inline(v: Toml) -> String {
+  match v {
+    TomlStr(s: s) => te_str(s)
+    TomlInt(n: n) => "${n}"
+    TomlFloat(x: x) => te_float(x)
+    TomlBool(b: b) => "${b}"
+    TomlDateTime(text: t) => t
+    TomlArr(items: xs) => "[" + xs.map(fn(x) => te_inline(x)).join(", ") + "]"
+    TomlTable(fields: fs) => if fs.is_empty() {
+      "{}"
+    } else {
+      "{ " + fs.map(fn(e) => te_key(e.0) + " = " + te_inline(e.1)).join(", ") + " }"
+    }
+  }
+}
+
+fn te_is_table(v: Toml) -> Bool {
+  match v {
+    TomlTable(..) => true
+    _ => false
+  }
+}
+
+fn te_is_aot(v: Toml) -> Bool {
+  match v {
+    TomlArr(items: xs) => not xs.is_empty() and xs.all(fn(x) => te_is_table(x))
+    _ => false
+  }
+}
+
+fn te_fields(v: Toml) -> List[(String, Toml)] {
+  match v {
+    TomlTable(fields: fs) => fs
+    _ => []
+  }
+}
+
+fn te_doc(fs: List[(String, Toml)], prefix: List[String], inout out: List[String]) {
+  for e in fs {
+    if not te_is_table(e.1) and not te_is_aot(e.1) {
+      out.push(te_key(e.0) + " = " + te_inline(e.1) + "\n")
+    }
+  }
+  for e in fs {
+    if te_is_table(e.1) {
+      let path = prefix.concat([e.0])
+      let sub = te_fields(e.1)
+      let plain = sub.any(fn(x) => not te_is_table(x.1) and not te_is_aot(x.1))
+      if plain or sub.is_empty() {
+        if not out.is_empty() { out.push("\n") }
+        out.push("[" + path.map(fn(k) => te_key(k)).join(".") + "]\n")
+      }
+      te_doc(sub, prefix: path, out: inout out)
+    }
+  }
+  for e in fs {
+    if te_is_aot(e.1) {
+      let path = prefix.concat([e.0])
+      match e.1 {
+        TomlArr(items: xs) => {
+          for x in xs {
+            if not out.is_empty() { out.push("\n") }
+            out.push("[[" + path.map(fn(k) => te_key(k)).join(".") + "]]\n")
+            te_doc(te_fields(x), prefix: path, out: inout out)
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+}
+
+impl Toml {
+  // Parse a TOML 1.0 document; the result is a `TomlTable`.
+  fn parse(text: String) -> Result[Toml, TomlError] = tq_doc(text)
+
+  // A table as a document (`[table]` and `[[array]]` sections, values first); any other value
+  // as its inline form. `Toml.parse` reads the document back to an equal value.
+  fn to_toml(self) -> String {
+    match self {
+      TomlTable(fields: fs) => {
+        var out: List[String] = []
+        te_doc(fs, prefix: [], out: inout out)
+        out.join("")
+      }
+      _ => te_inline(self)
+    }
+  }
+
+  // The value written inline (`{ a = 1 }`, `[1, 2]`, `"text"`).
+  fn to_inline(self) -> String = te_inline(self)
+
+  // The field `key` of a table.
+  fn get(self, key: String) -> Option[Toml] {
+    match self {
+      TomlTable(fields: fs) => {
+        for e in fs {
+          if e.0 == key { return Some(e.1) }
+        }
+        None
+      }
+      _ => None
+    }
+  }
+
+  // The value at a path of keys (`["server", "port"]`); an integer key indexes an array.
+  fn lookup(self, keys: List[String]) -> Option[Toml] {
+    var v = self
+    for k in keys {
+      let next = match v {
+        TomlArr(items: xs) => match Int.parse(k) {
+          Ok(i) => if i >= 0 and i < xs.len() { Some(xs[i]) } else { None }
+          Err(_) => None
+        }
+        _ => v.get(k)
+      }
+      match next {
+        Some(x) => { v = x }
+        None => return None
+      }
+    }
+    Some(v)
+  }
+
+  fn keys(self) -> List[String] = te_fields(self).map(fn(e) => e.0)
+
+  fn as_table(self) -> Option[List[(String, Toml)]] {
+    match self {
+      TomlTable(fields: fs) => Some(fs)
+      _ => None
+    }
+  }
+
+  fn as_str(self) -> Option[String] {
+    match self {
+      TomlStr(s: s) => Some(s)
+      _ => None
+    }
+  }
+
+  fn as_int(self) -> Option[Int] {
+    match self {
+      TomlInt(n: n) => Some(n)
+      _ => None
+    }
+  }
+
+  // A float, or an integer converted to one.
+  fn as_float(self) -> Option[Float64] {
+    match self {
+      TomlFloat(x: x) => Some(x)
+      TomlInt(n: n) => Some(n.to_float())
+      _ => None
+    }
+  }
+
+  fn as_bool(self) -> Option[Bool] {
+    match self {
+      TomlBool(b: b) => Some(b)
+      _ => None
+    }
+  }
+
+  fn as_list(self) -> Option[List[Toml]] {
+    match self {
+      TomlArr(items: xs) => Some(xs)
+      _ => None
+    }
+  }
+
+  // An offset date-time as UTC civil time (`None` for local dates and times).
+  fn as_datetime(self) -> Option[DateTime] {
+    match self {
+      TomlDateTime(text: t) => match DateTime.parse_iso(t) {
+        Ok(d) => if t.len() > 19 and (t.ends_with("Z") or t.slice(t.len() - 6, t.len() - 5) == "+" or t.slice(
+          t.len() - 6,
+          t.len() - 5,
+        ) == "-") {
+          Some(d)
+        } else {
+          None
+        }
+        Err(_) => None
+      }
+      _ => None
+    }
+  }
+}

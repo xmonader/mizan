@@ -9,11 +9,25 @@
 fn main(sys: System) {
   let o = sys.out
   let p = Path.from("src/lib/main.tar.gz")
-  o.print_line("${p.file_name()} ${p.stem()} ${p.extension()} ${p.parent().value} ${p.with_extension("md").value} ${p.with_extension("").value}")
-  o.print_line("${Path.from(".bashrc").stem()} [${Path.from(".bashrc").extension()}] [${Path.from("a.").extension()}] ${Path.from("/").parent().value} ${Path.from("a").parent().value} ${Path.from("/a").parent().value} ${Path.from("a//b/").parent().value}")
-  o.print_line("${Path.from("a").join("b").value} ${Path.from("a/").join("b").value} ${Path.from("a").join("/etc").value} ${Path.from("").join("x").value} ${Path.from("a").join("").value}")
-  o.print_line("${Path.from("a/./b/../c//d/").normalize().value} ${Path.from("../../x/..").normalize().value} ${Path.from("/../a/..").normalize().value} ${Path.from("./").normalize().value}")
-  o.print_line("${Path.from("/a/b").components()} ${Path.from("a/b/").components()} ${Path.from("/x").is_absolute()} ${Path.from("x").is_absolute()}")
-  o.print_line("${Path.from("/a/b/c").relative_to(Path.from("/a/x")).map(fn(r) => r.value)} ${Path.from("a/b").relative_to(Path.from("a/b")).map(fn(r) => r.value)} ${Path.from("a").relative_to(Path.from("/a")).is_err()} ${Path.from("a").relative_to(Path.from("../b")).is_err()}")
-  o.print_line("${Path.from("src/a/b.mz").matches("src/**/*.mz")} ${Path.from("src/b.mz").matches("src/**/*.mz")} ${Path.from("src/b.rs").matches("**/*.mz")} ${Path.from("x1").matches("x[0-9]")} ${Path.from("xa").matches("x[!a]")}")
+  o.print_line(
+    "${p.file_name()} ${p.stem()} ${p.extension()} ${p.parent().value} ${p.with_extension("md").value} ${p.with_extension("").value}",
+  )
+  o.print_line(
+    "${Path.from(".bashrc").stem()} [${Path.from(".bashrc").extension()}] [${Path.from("a.").extension()}] ${Path.from("/").parent().value} ${Path.from("a").parent().value} ${Path.from("/a").parent().value} ${Path.from("a//b/").parent().value}",
+  )
+  o.print_line(
+    "${Path.from("a").join("b").value} ${Path.from("a/").join("b").value} ${Path.from("a").join("/etc").value} ${Path.from("").join("x").value} ${Path.from("a").join("").value}",
+  )
+  o.print_line(
+    "${Path.from("a/./b/../c//d/").normalize().value} ${Path.from("../../x/..").normalize().value} ${Path.from("/../a/..").normalize().value} ${Path.from("./").normalize().value}",
+  )
+  o.print_line(
+    "${Path.from("/a/b").components()} ${Path.from("a/b/").components()} ${Path.from("/x").is_absolute()} ${Path.from("x").is_absolute()}",
+  )
+  o.print_line(
+    "${Path.from("/a/b/c").relative_to(Path.from("/a/x")).map(fn(r) => r.value)} ${Path.from("a/b").relative_to(Path.from("a/b")).map(fn(r) => r.value)} ${Path.from("a").relative_to(Path.from("/a")).is_err()} ${Path.from("a").relative_to(Path.from("../b")).is_err()}",
+  )
+  o.print_line(
+    "${Path.from("src/a/b.mz").matches("src/**/*.mz")} ${Path.from("src/b.mz").matches("src/**/*.mz")} ${Path.from("src/b.rs").matches("**/*.mz")} ${Path.from("x1").matches("x[0-9]")} ${Path.from("xa").matches("x[!a]")}",
+  )
 }

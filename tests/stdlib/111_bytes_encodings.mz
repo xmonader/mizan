@@ -13,11 +13,21 @@
 fn main(sys: System) {
   for s in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
     let b = s.to_bytes()
-    sys.out.print_line("${s}: ${b.to_hex()} ${b.to_base64()} ${b.to_base64_url()} ${Bytes.from_base64(b.to_base64()) == Ok(b)}")
+    sys.out.print_line(
+      "${s}: ${b.to_hex()} ${b.to_base64()} ${b.to_base64_url()} ${Bytes.from_base64(b.to_base64()) == Ok(b)}",
+    )
   }
   let odd = Bytes.from_ints([251, 255, 191, 0])
-  sys.out.print_line("${odd.to_base64()} ${odd.to_base64_url()} ${Bytes.from_base64_url("-_-_AA")} ${Bytes.from_base64_url("-_-_AA==")}")
-  sys.out.print_line("${Bytes.from_hex("DEADbeef")} ${Bytes.from_hex("abc")} ${Bytes.from_hex("zz")} ${Bytes.from_hex("aé")}")
-  sys.out.print_line("${Bytes.from_base64("Zm9v")} ${Bytes.from_base64("Zm9")} ${Bytes.from_base64("Zm9v!A==")} ${Bytes.from_base64("Z===")}")
-  sys.out.print_line("${Bytes.from_base64("+/+/")} ${Bytes.from_base64("-_-_")} ${Bytes.from_base64_url("Zm9vY")}")
+  sys.out.print_line(
+    "${odd.to_base64()} ${odd.to_base64_url()} ${Bytes.from_base64_url("-_-_AA")} ${Bytes.from_base64_url("-_-_AA==")}",
+  )
+  sys.out.print_line(
+    "${Bytes.from_hex("DEADbeef")} ${Bytes.from_hex("abc")} ${Bytes.from_hex("zz")} ${Bytes.from_hex("aé")}",
+  )
+  sys.out.print_line(
+    "${Bytes.from_base64("Zm9v")} ${Bytes.from_base64("Zm9")} ${Bytes.from_base64("Zm9v!A==")} ${Bytes.from_base64("Z===")}",
+  )
+  sys.out.print_line(
+    "${Bytes.from_base64("+/+/")} ${Bytes.from_base64("-_-_")} ${Bytes.from_base64_url("Zm9vY")}",
+  )
 }

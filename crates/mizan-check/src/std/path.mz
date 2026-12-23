@@ -34,9 +34,7 @@ fn ph_clean(s: String) -> String {
   let abs = s.starts_with("/")
   var out: List[String] = []
   for c in s.split("/") {
-    if c == "" or c == "." {
-      continue
-    }
+    if c == "" or c == "." { continue }
     if c == ".." {
       if out.len() > 0 and out[out.len() - 1] != ".." {
         let _ = out.pop()
@@ -121,7 +119,12 @@ fn ph_glob(pat: List[String], pi: Int, path: List[String], qi: Int) -> Bool {
     return false
   }
   if qi == path.len() { return false }
-  ph_component(pat[pi].chars(), name: path[qi].chars()) and ph_glob(pat, pi: pi + 1, path: path, qi: qi + 1)
+  ph_component(pat[pi].chars(), name: path[qi].chars()) and ph_glob(
+    pat,
+    pi: pi + 1,
+    path: path,
+    qi: qi + 1,
+  )
 }
 
 impl Path {
@@ -198,7 +201,9 @@ impl Path {
   // The path written relative to `base` (both absolute, or both relative), lexically.
   fn relative_to(self, base: Path) -> Result[Path, String] {
     if self.is_absolute() != base.is_absolute() {
-      return Err("cannot make `${self.value}` relative to `${base.value}`: one is absolute and the other is not")
+      return Err(
+        "cannot make `${self.value}` relative to `${base.value}`: one is absolute and the other is not",
+      )
     }
     let t = ph_parts(ph_clean(self.value)).filter(fn(c) => c != ".")
     let b = ph_parts(ph_clean(base.value)).filter(fn(c) => c != ".")
@@ -218,5 +223,10 @@ impl Path {
   }
 
   // Does the path match the glob `pattern` (`*`, `?`, `[a-z]`, `[!x]`, and `**` for any number of components)?
-  fn matches(self, pattern: String) -> Bool = ph_glob(ph_parts(pattern).filter(fn(c) => c != "."), pi: 0, path: ph_parts(self.value).filter(fn(c) => c != "."), qi: 0)
+  fn matches(self, pattern: String) -> Bool = ph_glob(
+    ph_parts(pattern).filter(fn(c) => c != "."),
+    pi: 0,
+    path: ph_parts(self.value).filter(fn(c) => c != "."),
+    qi: 0,
+  )
 }

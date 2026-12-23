@@ -30,7 +30,11 @@ record CvCur {
   col: Int
 }
 
-fn cv_err(c: CvCur, message: String) -> CsvError = CsvError(message: message, line: c.line, column: c.col)
+fn cv_err(c: CvCur, message: String) -> CsvError = CsvError(
+  message: message,
+  line: c.line,
+  column: c.col,
+)
 
 fn cv_peek(c: CvCur) -> Int = if c.pos < c.cs.len() { c.cs[c.pos] } else { -1 }
 
@@ -73,7 +77,14 @@ fn cv_field(inout c: CvCur, delim: Int) -> Result[String, CsvError] {
   while true {
     let ch = cv_peek(c)
     if ch == -1 or ch == delim or ch == 10 or ch == 13 { break }
-    if ch == 34 { return Err(cv_err(c, message: "a quote inside an unquoted field (quote the whole field and double the quote)")) }
+    if ch == 34 {
+      return Err(
+        cv_err(
+          c,
+          message: "a quote inside an unquoted field (quote the whole field and double the quote)",
+        ),
+      )
+    }
     out.push(ch)
     cv_step(inout c)
   }
@@ -106,7 +117,9 @@ fn cv_parse(text: String, delim: Int) -> Result[List[(Int, List[String])], CsvEr
       }
       if ch == 13 {
         cv_step(inout c)
-        if cv_peek(c) != 10 { return Err(cv_err(c, message: "a carriage return not followed by a line feed")) }
+        if cv_peek(c) != 10 {
+          return Err(cv_err(c, message: "a carriage return not followed by a line feed"))
+        }
         cv_step(inout c)
       } else if ch == 10 {
         cv_step(inout c)
@@ -159,13 +172,23 @@ impl Csv {
     let header = rows[0].1
     var seen: Map[String, Int] = Map.empty()
     for h in header {
-      if seen.contains_key(h) { return Err(CsvError(message: "column `${h}` appears twice in the header", line: rows[0].0, column: 1)) }
+      if seen.contains_key(h) {
+        return Err(
+          CsvError(message: "column `${h}` appears twice in the header", line: rows[0].0, column: 1),
+        )
+      }
       seen.insert(h, 1)
     }
     var body: List[List[String]] = []
     for r in rows.skip(1) {
       if r.1.len() != header.len() {
-        return Err(CsvError(message: "record has ${r.1.len()} fields, the header has ${header.len()}", line: r.0, column: 1))
+        return Err(
+          CsvError(
+            message: "record has ${r.1.len()} fields, the header has ${header.len()}",
+            line: r.0,
+            column: 1,
+          ),
+        )
       }
       body.push(r.1)
     }
@@ -173,7 +196,11 @@ impl Csv {
   }
 
   // One record, without a line ending.
-  fn format_row(self, row: List[String]) -> String = row.map(fn(f) => cv_quote(f, delim: self.delimiter)).join(self.delimiter)
+  fn format_row(self, row: List[String]) -> String = row.map(
+    fn(f) => cv_quote(f, delim: self.delimiter),
+  ).join(
+    self.delimiter,
+  )
 
   // Every record, each ended by the dialect's line ending. A record that is a single empty field
   // is written as `""` so that it reads back.

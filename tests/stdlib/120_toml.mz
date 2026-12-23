@@ -1,0 +1,72 @@
+// expect-output: ["name", "port", "ratio", "tags", "started", "db", "route"] Some(Some(8080)) Some(TomlInt(n: 10)) Some(Some("/health"))
+// expect-output: Some(Some(0.75)) Some(Some(8080.0)) Some(Some([TomlStr(s: "a"), TomlStr(s: "b")])) Some(None)
+// expect-output: Some(Some(DateTime(year: 2026, month: 12, day: 23, hour: 8, minute: 0, second: 0, millis: 0))) None None
+// expect-output: name = "api"|port = 8080|ratio = 0.75|tags = ["a", "b"]|started = 2026-12-23T10:00:00+02:00||[db]|url = "postgres://x"||[db.pool]|max = 10||[[route]]|path = "/"||[[route]]|path = "/health"|auth = false|
+// expect-output: true
+// expect-output: s = "q\"\\\n\u0001é"|"odd key" = 100000000000000000000.0|n = nan|e = []|i = [{ a = 1 }, 2]||[t]|
+// expect-output: Ok(Some(TomlStr(s: "q\"\\\né"))) -3 [true]
+// expect-output: 2:1 key `a` is defined twice
+// expect-output: 2:1 table `t` is defined twice
+// expect-output: 1:8 expected `,` or `]` in an array
+// expect-output: 1:5 string is not closed
+// expect-output: 1:5 leading zeros are not allowed in `0123`
+// expect-output: 1:5 invalid date-time `2023-02-29`
+// expect-output: 2:1 cannot add keys to `a.b`: it is already defined
+// expect-output: 2:1 cannot add keys to `t`: it is already defined
+// expect-output: 1:5 unexpected `hello`; strings must be quoted
+// expect-output: 1:7 integer is out of range in `9223372036854775808`
+// std.toml: parsing (TOML 1.0 table rules, errors with positions), accessors, and printing that reads back.
+import std.toml.{Toml, TomlError}
+
+fn main(sys: System) {
+  let o = sys.out
+  let doc = "# a service\nname = \"api\"\nport = 8_080\nratio = 0.75\ntags = [\"a\", 'b']\nstarted = 2026-12-23T10:00:00+02:00\n\n[db]\nurl = \"postgres://x\"\npool.max = 10\n\n[[route]]\npath = \"/\"\n\n[[route]]\npath = \"/health\"\nauth = false\n"
+  let _ = match Toml.parse(doc) {
+    Ok(t) => {
+      o.print_line(
+        "${t.keys()} ${t.get("port").map(fn(v) => v.as_int())} ${t.lookup(["db", "pool", "max"])} ${t.lookup(["route", "1", "path"]).map(fn(v) => v.as_str())}",
+      )
+      o.print_line(
+        "${t.get("ratio").map(fn(v) => v.as_float())} ${t.get("port").map(fn(v) => v.as_float())} ${t.get("tags").map(fn(v) => v.as_list())} ${t.get("name").map(fn(v) => v.as_bool())}",
+      )
+      o.print_line(
+        "${t.get("started").map(fn(v) => v.as_datetime())} ${t.lookup(["nope", "x"])} ${t.lookup(["route", "9"])}",
+      )
+      let text = t.to_toml()
+      o.print_line(text.replace("\n", "|"))
+      o.print_line("${Toml.parse(text) == Ok(t)}")
+    }
+    Err(e) => o.print_line("${e}")
+  }
+  let v = TomlTable(
+    fields: [
+      ("s", TomlStr(s: "q\"\\\n" + 1.to_char() + "é")),
+      ("odd key", TomlFloat(x: 1.0e20)),
+      ("n", TomlFloat(x: 0.0 / 0.0)),
+      ("e", TomlArr(items: [])),
+      ("t", TomlTable(fields: [])),
+      ("i", TomlArr(items: [TomlTable(fields: [("a", TomlInt(n: 1))]), TomlInt(n: 2)])),
+    ],
+  )
+  o.print_line(v.to_toml().replace("\n", "|"))
+  o.print_line(
+    "${Toml.parse(v.to_toml()).map(fn(w) => w.lookup(["s"]))} ${TomlInt(n: -3).to_toml()} ${TomlArr(items: [TomlBool(b: true)]).to_inline()}",
+  )
+  for bad in [
+    "a = 1\na = 2",
+    "[t]\n[t]",
+    "x = [1 2]",
+    "s = \"unterminated",
+    "n = 0123",
+    "d = 2023-02-29",
+    "a.b = 1\na.b.c = 2",
+    "t = { a = 1 }\nt.b = 2",
+    "k = hello",
+    "big = 9223372036854775808",
+  ] {
+    let _ = match Toml.parse(bad) {
+      Ok(_) => o.print_line("accepted?")
+      Err(e) => o.print_line("${e.line}:${e.column} ${e.message}")
+    }
+  }
+}

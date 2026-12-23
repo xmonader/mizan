@@ -1,0 +1,46 @@
+import std.toml.{Toml, TomlError}
+import std.json.{Json}
+
+fn canon(v: Toml) -> String {
+  match v {
+    TomlStr(s: s) => "s" + JsonStr(s: s).stringify()
+    TomlInt(n: n) => "i${n}"
+    TomlFloat(x: x) => if x.is_nan() {
+      "fnan"
+    } else if x > 1.0e308 {
+      "finf"
+    } else if x < -1.0e308 {
+      "f-inf"
+    } else {
+      "f" + x.format(6)
+    }
+    TomlBool(b: b) => "b${b}"
+    TomlDateTime(text: t) => "d" + t.slice(0, if t.len() < 16 { t.len() } else { 16 })
+    TomlArr(items: xs) => "[" + xs.map(fn(x) => canon(x)).join(",") + "]"
+    TomlTable(fields: fs) => "{" + fs.sort_by_key(fn(e) => e.0).map(
+      fn(e) => JsonStr(s: e.0).stringify() + ":" + canon(e.1),
+    ).join(
+      ",",
+    ) + "}"
+  }
+}
+
+fn main(sys: System) {
+  for f in sys.args.positional() {
+    let text = sys.fs.read_text(Path.from(f))
+    let _ = match text {
+      Ok(t) => match Toml.parse(t) {
+        Ok(v) => {
+          let again = Toml.parse(v.to_toml())
+          let rt = match again {
+            Ok(w) => if canon(w) == canon(v) { "" } else { " ROUNDTRIP-DIFF " + canon(w) }
+            Err(e) => " ROUNDTRIP-ERR ${e}"
+          }
+          sys.out.print_line(f + " " + canon(v) + rt)
+        }
+        Err(e) => sys.out.print_line(f + " ERR")
+      }
+      Err(e) => sys.out.print_line(f + " IOERR")
+    }
+  }
+}
