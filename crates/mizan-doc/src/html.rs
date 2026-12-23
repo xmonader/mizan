@@ -183,7 +183,7 @@ pub fn module_page(ch: &Chrome, m: &DocModule, private_shown: bool, source_link:
     let mut toc: Vec<(String, String)> = Vec::new();
     body += "    <section id=\"overview\" aria-labelledby=\"overview-h\">\n";
     r.ids.insert("overview-h".into());
-    body += &format!("      <h2 id=\"overview-h\">Overview<a class=\"anchor\" href=\"#overview\" aria-label=\"Link to this section\">#</a></h2>\n");
+    body += "      <h2 id=\"overview-h\">Overview<a class=\"anchor\" href=\"#overview\" aria-label=\"Link to this section\">#</a></h2>\n";
     toc.push(("overview".into(), "Overview".into()));
     if let Some(l) = level_text(m.level) {
         body += &format!("<p>The whole module is verified at <code>{l}</code>.</p>\n");
