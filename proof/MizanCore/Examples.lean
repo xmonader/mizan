@@ -19,20 +19,32 @@ theorem zero_in_int : Sub (.range 0 0) .int := .range (by decide) (by decide)
 
 /-- `7 / 0` traps (division by zero). -/
 example : Step [] (.arith .div i64Min i64Max (.lit 7) (.lit 0)) [] .trap := by
-  have h : checkRange i64Min i64Max (ArithOp.eval .div 7 0) = .trap := by
+  have h : checkRange i64Min i64Max (ArithOp.eval i64Min i64Max .div 7 0) = .trap := by
     simp [ArithOp.eval, checkRange]
   exact h ▸ .head .arith
 
 /-- `Int.max + 1` traps (overflow is never silent). -/
 example : Step [] (.arith .add i64Min i64Max (.lit i64Max) (.lit 1)) [] .trap := by
-  have h : checkRange i64Min i64Max (ArithOp.eval .add i64Max 1) = .trap := by
+  have h : checkRange i64Min i64Max (ArithOp.eval i64Min i64Max .add i64Max 1) = .trap := by
     simp [ArithOp.eval, checkRange, i64Max]
   exact h ▸ .head .arith
 
 /-- `Int8` arithmetic is checked at the bounds of `Int8`: `100 + 100` traps. -/
 example : Step [] (.arith .add (-128) 127 (.lit 100) (.lit 100)) [] .trap := by
-  have h : checkRange (-128) 127 (ArithOp.eval .add 100 100) = .trap := by
+  have h : checkRange (-128) 127 (ArithOp.eval (-128) 127 .add 100 100) = .trap := by
     simp [ArithOp.eval, checkRange]
+  exact h ▸ .head .arith
+
+/-- `Int.min % -1` traps: the quotient `2^63` overflows `Int`, as Rust's `checked_rem`
+reports. A remainder whose quotient fits is computed as usual: `-7 % 2 = -1`. -/
+example : Step [] (.arith .rem i64Min i64Max (.lit i64Min) (.lit (-1))) [] .trap := by
+  have h : checkRange i64Min i64Max (ArithOp.eval i64Min i64Max .rem i64Min (-1)) = .trap := by
+    simp [ArithOp.eval, checkRange, i64Min, i64Max]
+  exact h ▸ .head .arith
+
+example : Step [] (.arith .rem i64Min i64Max (.lit (-7)) (.lit 2)) [] (.lit (-1)) := by
+  have h : checkRange i64Min i64Max (ArithOp.eval i64Min i64Max .rem (-7) 2) = .lit (-1) := by
+    simp [ArithOp.eval, checkRange, i64Min, i64Max]
   exact h ▸ .head .arith
 
 /-- Narrowing `42` to `Percent = Int[0..100]` succeeds; narrowing `101` traps. -/
