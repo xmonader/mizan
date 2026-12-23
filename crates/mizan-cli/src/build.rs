@@ -3,7 +3,7 @@ use mizan_syntax::ast::{ItemKind, Module};
 use mizan_syntax::SourceMap;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler] [--backend c|llvm] [-O0|-O1|-O2|-O3] [--emit-llvm] [--target native|wasm32-wasi] [--trust-proofs] [--elide-proved-checks] [--schedule parallel|deterministic]";
+pub const USAGE: &str = "usage: mizan build <file.mz|project> [-o out] [--emit-c] [--release] [--lib] [--cc compiler] [--backend c|llvm] [-O0|-O1|-O2|-O3] [--emit-llvm] [--target native|wasm32-wasi] [--trust-proofs] [--elide-proved-checks] [--schedule parallel|deterministic] [--profile]";
 
 /// Prepended to the C runtime by `--schedule deterministic` (see `MZ_SCHED_DEFAULT` in conc.c).
 const DETERMINISTIC: &str = "#define MZ_SCHED_DEFAULT 0\n";
@@ -20,6 +20,7 @@ pub fn build(args: &[String]) -> u8 {
     // `--schedule deterministic` makes the deterministic schedule the default of the program
     // (docs/parallel.md); `MIZAN_SCHEDULE` still overrides it when the program runs.
     let mut deterministic = false;
+    let mut profile = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -71,6 +72,7 @@ pub fn build(args: &[String]) -> u8 {
                 i += 1;
             }
             "--emit-c" => emit_c = true,
+            "--profile" => profile = true,
             "--release" => release = true,
             "--lib" => lib = true,
             a if a.starts_with('-') || input.is_some() => {
@@ -138,6 +140,10 @@ pub fn build(args: &[String]) -> u8 {
         crate::elide_proved(&mods, &mut info, &sm, &mut erased, false);
     }
     let mods = erased;
+    if profile && (backend == "llvm" || wasm) {
+        eprintln!("error: `--profile` instruments the C backend's native output; it cannot be combined with `--backend llvm` or `--target wasm32-wasi`");
+        return 1;
+    }
     if backend == "llvm" {
         return build_llvm(&mods, &info, &sm, path, is_project, out, opt.unwrap_or(if release { 2 } else { 1 }), emit_llvm, deterministic);
     }
@@ -149,6 +155,17 @@ pub fn build(args: &[String]) -> u8 {
             report(&d, &sm);
             return 1;
         }
+    };
+    let c = if profile {
+        match crate::nprof::instrument(&c) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("error: --profile: {e}");
+                return 1;
+            }
+        }
+    } else {
+        c
     };
     let stem = if is_project { path.canonicalize().ok().and_then(|p| p.file_name().map(|s| s.to_owned())) } else { path.file_stem().map(|s| s.to_owned()) };
     let out = out.unwrap_or_else(|| {

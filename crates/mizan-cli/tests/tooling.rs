@@ -228,6 +228,29 @@ fn profile_table_and_folded_stacks() {
 }
 
 #[test]
+fn native_profile() {
+    if cfg!(windows) || Command::new("cc").arg("--version").output().is_err() {
+        eprintln!("note: skipping the native profiler test: no C compiler");
+        return;
+    }
+    let dir = tmp("nprof");
+    let exe = dir.join("prog");
+    let o = mizan().arg("build").arg(target()).arg("--profile").arg("-o").arg(&exe).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let folded = dir.join("n.folded");
+    let o = Command::new(&exe).env("MIZAN_PROFILE_OUT", &folded).output().unwrap();
+    assert!(o.status.success());
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "3 words, longest \"gammas\"\n");
+    let err = String::from_utf8_lossy(&o.stderr);
+    let add = err.lines().find(|l| l.ends_with("  add")).unwrap_or_else(|| panic!("{err}"));
+    assert_eq!(add.split_whitespace().nth(3), Some("3"), "{err}");
+    let f = std::fs::read_to_string(&folded).unwrap();
+    assert!(f.lines().any(|l| l.starts_with("main;add ")), "{f}");
+    let o = mizan().arg("build").arg(target()).arg("--profile").arg("--backend").arg("llvm").output().unwrap();
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("C backend"));
+}
+
+#[test]
 fn coverage_reports_junit_snapshots_bench() {
     let dir = tmp("cov");
     let src = "fn sign(n: Int) -> Int {\n  if n > 0 {\n    let one = 1\n    one\n  } else {\n    let other = -1\n    other\n  }\n}\n\ntest \"pos\" {\n  assert sign(3) == 1\n}\n\nsnapshot \"list\" {\n  [sign(1), sign(2)]\n}\n\nbench \"sign\" {\n  let _ = sign(4)\n}\n";

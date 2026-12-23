@@ -12,6 +12,7 @@ mod coverage;
 mod dap;
 mod debug;
 mod doc;
+mod nprof;
 mod profile;
 mod repl;
 mod testrun;
