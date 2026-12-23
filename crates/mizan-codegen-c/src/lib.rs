@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("bytes.c"), include_str!("fs.c"));
+pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("bytes.c"), include_str!("fs.c"), include_str!("caps.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
@@ -54,6 +54,9 @@ pub const BUILTINS: &[&str] = &[
     "fs_read_text", "fs_read_bytes", "fs_under", "fs_exists", "fs_list_dir", "fs_walk", "fs_glob", "fs_metadata",
     "fs_write_text", "fs_append_text", "fs_write_bytes", "fs_append_bytes", "fs_create_dir", "fs_create_dir_all",
     "fs_remove_file", "fs_remove_dir", "fs_remove_all", "fs_rename", "fs_copy", "fs_temp_dir", "fs_temp_file",
+    // Clock, Rng and Env (caps.c)
+    "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_int_in", "rng_float", "rng_shuffle",
+    "rng_choice", "rng_bytes", "env_get", "env_vars",
 ];
 /// The `std.fs` and `std.time` descriptors the runtime builds values with, in `mz_std_desc`
 /// order (fs.c).
@@ -125,6 +128,7 @@ pub fn wasm_net_builtin(m: &str) -> bool {
 pub const STATIC_BUILTINS: &[&str] = &[
     "parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "str_from_utf8",
     "bytes_empty", "bytes_from_ints", "bytes_from_hex", "bytes_from_base64", "bytes_from_base64_url",
+    "clock_fake", "rng_seeded", "env_fake",
 ];
 pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove"];
 
@@ -2849,6 +2853,12 @@ impl<'a> Gen<'a> {
             Some(Res::Builtin(b)) if b == "sys_net" => {
                 let t = self.tmp();
                 self.emit(&format!("{t} = mz_net_sys();"));
+                return CV { c: t, k: K::Own };
+            }
+            Some(Res::Builtin(b)) if b == "sys_env" && self.wasm => return self.wasm_unsup("M1207", e.span, "environment variables (a wasm module is given none)"),
+            Some(Res::Builtin(b)) if matches!(b.as_str(), "sys_clock" | "sys_rng" | "sys_env") => {
+                let t = self.tmp();
+                self.emit(&format!("{t} = mz_sys_cap({});", cstr(&b[4..])));
                 return CV { c: t, k: K::Own };
             }
             Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..])),

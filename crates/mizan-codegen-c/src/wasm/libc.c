@@ -13,6 +13,8 @@ WASI(proc_exit) _Noreturn void mz_wasi_proc_exit(int32_t code);
 WASI(args_sizes_get) int32_t mz_wasi_args_sizes_get(int32_t *argc, int32_t *size);
 WASI(args_get) int32_t mz_wasi_args_get(char **argv, char *buf);
 WASI(clock_time_get) int32_t mz_wasi_clock_time_get(int32_t id, int64_t precision, uint64_t *time);
+WASI(random_get) int32_t mz_wasi_random_get(uint8_t *buf, int32_t len);
+int mz_wasi_random(uint8_t *buf, size_t n) { return mz_wasi_random_get(buf, (int32_t)n); }
 WASI(fd_prestat_get) int32_t mz_wasi_fd_prestat_get(int32_t fd, void *prestat);
 WASI(fd_prestat_dir_name) int32_t mz_wasi_fd_prestat_dir_name(int32_t fd, char *buf, int32_t len);
 WASI(path_open) int32_t mz_wasi_path_open(int32_t dirfd, int32_t dirflags, const char *path, int32_t path_len, int32_t oflags, int64_t rights, int64_t inheriting, int32_t fdflags, int32_t *fd);

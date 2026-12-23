@@ -3768,6 +3768,13 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("call void @mzl_net_sys(ptr {t})"));
                 return Val::P(t, K::Own);
             }
+            Some(Res::Builtin(b)) if matches!(b.as_str(), "sys_clock" | "sys_rng" | "sys_env") => {
+                let f = format!("mzl_{b}");
+                self.shim(&f, format!("void {f}(V *o) {{ *o = mz_sys_cap(\"{}\"); }}", &b[4..]), format!("declare void @{f}(ptr)"));
+                let t = self.tmpv();
+                self.emit(&format!("call void @{f}(ptr {t})"));
+                return Val::P(t, K::Own);
+            }
             Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1304", e.span, &format!("the capability `sys.{}`", &b[4..])),
             Some(Res::Builtin(b)) => {
                 let v = self.expr(recv);

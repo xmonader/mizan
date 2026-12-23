@@ -30,6 +30,7 @@ enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_M
     /* sockets and the `Net` capability (net.c) */
     T_NET };
 enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD };
+static const char *mz_cap_name(int64_t c); /* caps.c */
 enum { VID_SOME, VID_NONE, VID_OK, VID_ERR };
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW, OP_ADDS, OP_SUBS, OP_MULS };
 #define MZ_ISSIZED(t) ((t) >= T_I8 && (t) <= T_U64)
@@ -455,7 +456,7 @@ static void sb_show(MzSB *b, V v, int top) {
     case T_DUR: if (v.u.i % 1000 == 0) { sb_i64(b, v.u.i / 1000); sb_ch(b, 's'); } else { sb_i64(b, v.u.i); sb_puts(b, "ms"); } break;
     case T_CAP: {
         static const char *const n[] = {"<System>", "<Out>", "<Fs>", "<FsRead>"};
-        sb_puts(b, n[v.u.i]); break;
+        sb_puts(b, v.u.i < 0 ? mz_cap_name(v.u.i) : v.u.i < 4 ? n[v.u.i] : "<Fs>"); break;
     }
     case T_ARGS: {
         MzVec *o = VEC(v);
