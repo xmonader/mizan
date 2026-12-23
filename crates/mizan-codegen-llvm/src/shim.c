@@ -6,6 +6,11 @@
  * `{i64, i64}` for a returned `V` and two `i64` arguments for a `V` parameter. */
 void mzl_dup(V *p) { mz_dup(*p); }
 void mzl_drop(V *p) { mz_drop(*p); }
+/* Resource types (docs/resources.md): run the `drop` blocks inside a value, and register or
+ * forget the owners a panic unwinds. */
+void mzl_rdrop(V *p, const char *s) { mz_rdrop(*p, s); }
+void mzl_own(V *p, const char *s) { mz_own(p, s); }
+void mzl_disown(int64_t k) { mz_disown(k); }
 void mzl_enter(const char *s) { mz_enter(s); }
 void mzl_leave(void) { mz_depth--; }
 void mzl_kstr(V *o, const char *s, int64_t n) { *o = mz_str_imm(s, n); }

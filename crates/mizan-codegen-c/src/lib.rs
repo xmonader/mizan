@@ -859,8 +859,8 @@ impl<'a> Gen<'a> {
     fn add_owner(&mut self, c: &str) {
         if let Some((_, os)) = self.fx.rs.last_mut() {
             os.push(c.to_string());
+            self.emit(&format!("mz_own(&{c}, site);"));
         }
-        self.emit(&format!("mz_own(&{c}, site);"));
     }
 
     fn rs_push(&mut self, k: RK) {
