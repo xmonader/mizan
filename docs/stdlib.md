@@ -87,6 +87,7 @@ and contracts cannot use one (`M0501`).
 
 | Capability | Functions | Backends |
 | --- | --- | --- |
+| `Out` (`sys.out`) | `print_line(s)`, `print(s)`, `flush()` (output is buffered; a server flushes after a line it wants seen at once) | every backend |
 | `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)`, `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter |
 | `Rng` (`sys.rng` seeded from the OS, `Rng.seeded(n)` deterministic PCG32) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffle(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter |
 | `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text` (`IoError`), `read_bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `under(path)`; on `Fs` also `write_text`, `append_text`, `create_dir_all`, `remove_file`, `rename`, `read_only()`; errors are `FsError` | interpreter (`read_text` on `FsRead`: both) |
@@ -110,6 +111,8 @@ real file system the deepest existing ancestor of the target, symlinks resolved,
 | `std.regex` | `Regex.compile(pattern) -> Result[Regex, RegexError { message, offset }]`; `is_match`, `find -> Option[Match { start, end, text }]`, `find_all`, `captures -> Option[List[Option[String]]]` (group 0 first), `replace_all(text, replacement:)` with `$0`..`$9` and `$$`, `split`. Syntax: literals, `.`, `[a-z]`, `[^...]`, `\d \w \s \D \W \S`, `^`, `$`, groups `(...)`, `(?:...)`, `|`, `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (up to 1000), lazy `?` suffix. Matching is a Pike VM: time is O(pattern x text), no backtracking (`(a?){30}a{30}` on 30 `a`s is instant) | both |
 | `std.log` | `LogLevel` (`LogDebug`, `LogInfo`, `LogWarn`, `LogError`); `Logger.new(out, level:)`, `with_clock(clock)` (adds ISO timestamps), `debug`, `info`, `warn`, `error`, `log(level, message:)`, `enabled(level)` | interpreter (tested) |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
+| `std.web`, `std.template` | routes, middleware, cookies, forms, static files; HTML templates with escaping ([web.md](web.md)) | every backend (servers need `Net`: not wasm) |
+| `std.sql`, `std.sqlite`, `std.postgres`, `std.scram` | database values and rows, SQLite through `libsqlite3`, a PostgreSQL client, SHA-256/HMAC/PBKDF2/SCRAM ([db.md](db.md)) | interpreter, C and LLVM; `std.sql` and `std.scram` also wasm |
 
 Other import tables: `std.time.{Clock, Duration}`, `std.rand.{Rng}`, `std.env.{Env}`,
 `std.process.{Process}`, `std.collections.{Set, Map, List}`, `std.math`, `std.test.{Fs, Clock, Rng, Env}`.

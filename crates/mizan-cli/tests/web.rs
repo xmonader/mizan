@@ -182,6 +182,8 @@ fn http_server_features() {
         assert!([431, 400].contains(&send(port, &hdr).status), "{r:?}");
         assert_eq!(send(port, "GET / HTTP/1.1\r\nhost: t\r\ncontent-length: 1\r\ncontent-length: 2\r\n\r\nab").status, 400, "{r:?} conflicting lengths");
         assert_eq!(send(port, "GET / HTTP/1.1\r\nhost: t\r\ntransfer-encoding: chunked\r\n\r\nzz\r\n").status, 400, "{r:?} bad chunk size");
+        assert_eq!(send(port, "POST / HTTP/1.1\r\nhost: t\r\ntransfer-encoding: gzip\r\n\r\nxx").status, 501, "{r:?} unknown coding");
+        assert_eq!(send(port, "GET / HTTP/2.0\r\nhost: t\r\n\r\n").status, 505, "{r:?}");
         // a handler that panics answers 500 and the server goes on
         assert_eq!(send(port, "GET /panic HTTP/1.1\r\nhost: t\r\n\r\n").status, 500, "{r:?}");
         assert_eq!(send(port, "GET /ok HTTP/1.1\r\nhost: t\r\n\r\n").status, 200, "{r:?}");

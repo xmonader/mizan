@@ -489,6 +489,11 @@ fn ht_read_rest(c: HttpConn, first: String, limits: HttpLimits, remote: String) 
     // request smuggling guard (RFC 9112 6.1): refuse both framings at once
     return Err(ht_fail(400, message: "both Transfer-Encoding and Content-Length"))
   }
+  match headers.get("transfer-encoding") {
+    // only `chunked`, last (RFC 9112 6.1); a body in another coding cannot be framed
+    Some(te) => if not te.to_lower().trim().ends_with("chunked") { return Err(ht_fail(501, message: "transfer coding `" + te + "` is not supported")) }
+    None => {}
+  }
   let body = ht_body(c, headers: headers, max: limits.max_body_bytes, until_close: false)?
   let q = target.find("?").or(-1)
   let path = if q < 0 { target } else { target.slice(0, q) }
