@@ -1,0 +1,38 @@
+// A scope whose deadline passes fails at its next scope operation; the body drops what it owns,
+// and each task still running is cancelled and drops its resources at its next blocking point.
+// expect-output: worker holds w
+// expect-output: body slept
+// expect-output: drop b
+// expect-output: drop w
+// expect-output: drop main
+// expect-panic: scope deadline of 50ms exceeded
+resource record Handle {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+fn open(out: Out, name: String) -> Handle = Handle(name: name, out: out)
+
+fn main(sys: System) -> Unit {
+  let m = open(sys.out, name: "main")
+  let (tx, rx) = channel[Int](capacity: 1)
+  let (tx2, rx2) = channel[Int](capacity: 1)
+  let r = scope(deadline: 50.millis) { s =>
+    let b = open(sys.out, name: "b")
+    let t = s.spawn(fn() {
+      let w = open(sys.out, name: "w")
+      let _ = sys.out.print_line("worker holds w")
+      rx.recv()
+    })
+    select {
+      x from rx2 => {}
+      after 200.millis => { let _ = sys.out.print_line("body slept") }
+    }
+    s.spawn(fn() => 0).join()
+  }
+  tx.close()
+  tx2.close()
+}

@@ -1,0 +1,32 @@
+// A `drop` block that panics when its scope ends normally starts unwinding from there: the
+// rest of that scope and the enclosing scopes still drop, last declared first.
+// expect-output: inner ends
+// expect-output: drop y
+// expect-output: drop bad
+// expect-output: drop x
+// expect-output: drop outer
+// expect-panic: division by zero
+resource record Handle {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+    if name == "bad" {
+      let zero = name.len() - 3
+      let _ = 1 / zero
+    }
+  }
+}
+
+fn open(out: Out, name: String) -> Handle = Handle(name: name, out: out)
+
+fn main(sys: System) -> Unit {
+  let o = open(sys.out, name: "outer")
+  {
+    let x = open(sys.out, name: "x")
+    let bad = open(sys.out, name: "bad")
+    let y = open(sys.out, name: "y")
+    let _ = sys.out.print_line("inner ends")
+  }
+  sys.out.print_line("never")
+}

@@ -1,0 +1,46 @@
+// A generic function whose body copies a `T` value cannot take a resource type for `T` (M0486):
+// a second use after a move, returning a borrowed parameter, indexing a list of `T`, a built-in
+// that copies, a closure over `T`, a `Map` of `T` and a call of such a function all copy.
+// expect-error: M0486
+// expect-error: M0486
+// expect-error: M0486
+// expect-error: M0486
+// expect-error: M0486
+// expect-error: M0486
+// expect-error: M0486
+resource record Handle {
+  name: String
+}
+
+fn twice[T](sink x: T) -> List[T] = [x, x]
+
+fn keep[T](x: T) -> T = x
+
+fn first[T](xs: List[T]) -> T = xs[0]
+
+fn backwards[T](xs: List[T]) -> List[T] = xs.reverse()
+
+fn later[T](sink x: T) -> Int {
+  let f = fn() => x
+  1
+}
+
+fn index[T](sink x: T) -> Int {
+  let m: Map[String, T] = Map.empty()
+  m.len()
+}
+
+fn wrap_twice[T](sink x: T) -> List[T] = twice(x)
+
+fn main(sys: System) -> Unit {
+  let a = twice(Handle(name: "a"))
+  let b = Handle(name: "b")
+  let c = keep(b)
+  let hs = [Handle(name: "h")]
+  let d = first(hs)
+  let e = backwards(hs)
+  let n = later(Handle(name: "l"))
+  let k = index(Handle(name: "i"))
+  let w = wrap_twice(Handle(name: "w"))
+  let fine = twice(1)
+}
