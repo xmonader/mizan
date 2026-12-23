@@ -82,6 +82,8 @@ const CAPS: &[&str] = &["System", "Out", "Fs", "FsRead", "Args"];
 struct Sig {
     params: Vec<(String, Kind)>,
     ret: Kind,
+    /// The name in the declaration (`None` for built-in macros).
+    def: Option<Span>,
 }
 
 fn named(t: &TypeExpr) -> Option<&str> {
@@ -101,7 +103,7 @@ fn mentions_cap(t: &TypeExpr) -> Option<String> {
         }
         TypeKind::Tuple(xs) => xs.iter().find_map(mentions_cap),
         TypeKind::Fn(ps, r) => ps.iter().find_map(mentions_cap).or_else(|| mentions_cap(r)),
-        TypeKind::Dyn(_) => None,
+        TypeKind::Dyn(_) | TypeKind::Macro(_) => None,
     }
 }
 
@@ -133,9 +135,9 @@ fn signature(f: &FnDecl, diags: &mut Vec<Diagnostic>) -> Option<Sig> {
     }
     let ret = f.ret.as_ref().and_then(named).and_then(Kind::from_name);
     let ret = match ret {
-        Some(k @ (Kind::Expr | Kind::Items | Kind::Type)) => k,
+        Some(k @ (Kind::Expr | Kind::Items | Kind::Type | Kind::Pattern)) => k,
         _ => {
-            diags.push(Diagnostic::new("M1102", f.name_span, format!("macro `{}` must return Expr, Type or Items", f.name)));
+            diags.push(Diagnostic::new("M1102", f.name_span, format!("macro `{}` must return Expr, Type, Pattern or Items", f.name)));
             Kind::Expr
         }
     };
@@ -163,7 +165,7 @@ fn signature(f: &FnDecl, diags: &mut Vec<Diagnostic>) -> Option<Sig> {
             _ => {}
         });
     }
-    (diags.len() == before).then_some(Sig { params, ret })
+    (diags.len() == before).then_some(Sig { params, ret, def: Some(f.name_span) })
 }
 
 // ----- tokens as data -----
@@ -255,6 +257,34 @@ fn render(toks: &[Token]) -> String {
     s.trim_end().to_string()
 }
 
+/// Tokens as readable text: no space inside brackets or before `,` `.` `:` and after `.`,
+/// line breaks kept (for hover).
+fn pretty(toks: &[Token]) -> String {
+    let mut s = String::new();
+    let mut prev: Option<&Tok> = None;
+    for t in toks {
+        let (k, txt) = kind_text(&t.tok);
+        if k == "nl" {
+            s.push('\n');
+            prev = None;
+            continue;
+        }
+        let glue_before = matches!(t.tok, Tok::Comma | Tok::Dot | Tok::Colon | Tok::RParen | Tok::RBracket | Tok::Question)
+            || (matches!(t.tok, Tok::LParen | Tok::LBracket | Tok::Bang) && matches!(prev, Some(Tok::Ident(_) | Tok::RParen | Tok::RBracket | Tok::Bang | Tok::Fn)));
+        let glue_after = matches!(prev, Some(Tok::LParen | Tok::LBracket | Tok::Dot | Tok::Bang | Tok::At) | None);
+        if !glue_before && !glue_after {
+            s.push(' ');
+        }
+        if k == "str" {
+            s.push_str(&format!("{txt:?}"));
+        } else {
+            s.push_str(&txt);
+        }
+        prev = Some(&t.tok);
+    }
+    s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
 fn vstr<'a>(s: &str) -> Value<'a> {
     Value::Str(s.into())
 }
@@ -319,6 +349,9 @@ struct Desugar<'s> {
     next_id: u32,
     srcs: HashMap<u16, &'s str>,
     diags: Vec<Diagnostic>,
+    /// For each enclosing repetition: repeated variable -> the local holding its element.
+    reps: Vec<HashMap<String, String>>,
+    reps_made: u32,
 }
 
 impl Desugar<'_> {
@@ -336,72 +369,7 @@ impl Desugar<'_> {
 
     /// `quote { ... }` becomes `__concat([Code(toks: [...]), spliced, ...])`.
     fn quote(&mut self, toks: &[Token], span: Span) -> Expr {
-        let mut parts: Vec<String> = Vec::new();
-        let mut lit: Vec<String> = Vec::new();
-        fn flush(lit: &mut Vec<String>, parts: &mut Vec<String>) {
-            if !lit.is_empty() {
-                parts.push(format!("Code(toks: [{}])", lit.join(", ")));
-                lit.clear();
-            }
-        }
-        let src = self.srcs.get(&span.file).copied().unwrap_or("");
-        let mut i = 0;
-        while i < toks.len() {
-            let t = &toks[i];
-            let tk = |k: usize| toks.get(i + k).map(|t| &t.tok);
-            if t.tok == Tok::Dollar {
-                match tk(1) {
-                    Some(Tok::Ident(n)) => {
-                        flush(&mut lit, &mut parts);
-                        parts.push(n.clone());
-                        i += 2;
-                        continue;
-                    }
-                    Some(Tok::LBrace) => {
-                        let mut depth = 0;
-                        let mut j = i + 1;
-                        while j < toks.len() {
-                            match toks[j].tok {
-                                Tok::LBrace => depth += 1,
-                                Tok::RBrace => {
-                                    depth -= 1;
-                                    if depth == 0 {
-                                        break;
-                                    }
-                                }
-                                _ => {}
-                            }
-                            j += 1;
-                        }
-                        if j < toks.len() {
-                            let (a, b) = (toks[i + 1].span.end as usize, toks[j].span.start as usize);
-                            flush(&mut lit, &mut parts);
-                            parts.push(format!("({})", src.get(a..b).unwrap_or("")));
-                            i = j + 1;
-                            continue;
-                        }
-                    }
-                    _ => {}
-                }
-                self.diags.push(Diagnostic::new("M1102", t.span, "`$` in a quote must be followed by a name or `{ expression }`"));
-                i += 1;
-                continue;
-            }
-            if matches!(&t.tok, Tok::Ident(n) if n == "stringify") && tk(1) == Some(&Tok::LParen) && tk(2) == Some(&Tok::Dollar) && tk(4) == Some(&Tok::RParen) {
-                if let Some(Tok::Ident(x)) = tk(3) {
-                    flush(&mut lit, &mut parts);
-                    parts.push(format!("__strfy({x})"));
-                    i += 5;
-                    continue;
-                }
-            }
-            let id = self.arena.len();
-            self.arena.push(t.clone());
-            let (k, txt) = kind_text(&t.tok);
-            lit.push(format!("__t(\"{k}\", text: {}, id: {id})", mz_str(&txt)));
-            i += 1;
-        }
-        flush(&mut lit, &mut parts);
+        let parts = self.parts(toks);
         let text = format!("__concat([{}])", parts.join(", "));
         let (ltoks, _) = lexer::lex(span.file, &text);
         let mut p = Parser::new(ltoks, self.next_id);
@@ -419,6 +387,197 @@ impl Desugar<'_> {
             }
         }
     }
+
+    /// The `Code`-valued Mizan expressions (as source text) that a quote's tokens concatenate.
+    fn parts(&mut self, toks: &[Token]) -> Vec<String> {
+        let mut parts: Vec<String> = Vec::new();
+        let mut lit: Vec<String> = Vec::new();
+        fn flush(lit: &mut Vec<String>, parts: &mut Vec<String>) {
+            if !lit.is_empty() {
+                parts.push(format!("Code(toks: [{}])", lit.join(", ")));
+                lit.clear();
+            }
+        }
+        let mut i = 0;
+        while i < toks.len() {
+            let t = &toks[i];
+            let tk = |k: usize| toks.get(i + k).map(|t| &t.tok);
+            if t.tok == Tok::Dollar {
+                match tk(1) {
+                    Some(Tok::Ident(n)) => {
+                        flush(&mut lit, &mut parts);
+                        parts.push(self.renamed(n));
+                        i += 2;
+                        continue;
+                    }
+                    Some(Tok::LBrace) => {
+                        if let Some(j) = closing(toks, i + 1) {
+                            let src = self.srcs.get(&t.span.file).copied().unwrap_or("");
+                            let (a, b) = (toks[i + 1].span.end as usize, toks[j].span.start as usize);
+                            flush(&mut lit, &mut parts);
+                            parts.push(format!("({})", self.rename_text(src.get(a..b).unwrap_or(""))));
+                            i = j + 1;
+                            continue;
+                        }
+                    }
+                    Some(Tok::LParen) => {
+                        flush(&mut lit, &mut parts);
+                        match self.repetition(toks, i) {
+                            Some((code, next)) => {
+                                parts.push(code);
+                                i = next;
+                            }
+                            None => i = toks.len(),
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                self.diags.push(Diagnostic::new("M1102", t.span, "`$` in a quote must be followed by a name, `{ expression }` or `( ... )*`"));
+                i += 1;
+                continue;
+            }
+            if matches!(&t.tok, Tok::Ident(n) if n == "stringify") && tk(1) == Some(&Tok::LParen) && tk(2) == Some(&Tok::Dollar) && tk(4) == Some(&Tok::RParen) {
+                if let Some(Tok::Ident(x)) = tk(3) {
+                    flush(&mut lit, &mut parts);
+                    parts.push(format!("__strfy({})", self.renamed(x)));
+                    i += 5;
+                    continue;
+                }
+            }
+            lit.push(self.lit_tok(t));
+            i += 1;
+        }
+        flush(&mut lit, &mut parts);
+        parts
+    }
+
+    fn lit_tok(&mut self, t: &Token) -> String {
+        let id = self.arena.len();
+        self.arena.push(t.clone());
+        let (k, txt) = kind_text(&t.tok);
+        format!("__t(\"{k}\", text: {}, id: {id})", mz_str(&txt))
+    }
+
+    /// The local that holds the current element of a variable inside a repetition.
+    fn renamed(&self, n: &str) -> String {
+        self.reps.iter().rev().find_map(|m| m.get(n).cloned()).unwrap_or_else(|| n.to_string())
+    }
+
+    /// `${expr}` inside a repetition sees the current elements of the repeated variables.
+    fn rename_text(&self, text: &str) -> String {
+        if self.reps.is_empty() {
+            return text.to_string();
+        }
+        let (toks, _) = lexer::lex(0, text);
+        let mut out = String::new();
+        let mut last = 0usize;
+        for (k, t) in toks.iter().enumerate() {
+            if k > 0 && toks[k - 1].tok == Tok::Dot {
+                continue;
+            }
+            if let Tok::Ident(n) = &t.tok {
+                let r = self.renamed(n);
+                if r != *n {
+                    out.push_str(&text[last..t.span.start as usize]);
+                    out.push_str(&r);
+                    last = t.span.end as usize;
+                }
+            }
+        }
+        out.push_str(&text[last..]);
+        out
+    }
+
+    /// `$( body ) sep? op` at `toks[at]` (the `$`): the Mizan expression that builds the
+    /// repetition and the index after it. Every `$name` in the body is a repetition variable:
+    /// a `List` is walked element by element (all lists in lockstep), any other `Code` is
+    /// repeated as it is.
+    fn repetition(&mut self, toks: &[Token], at: usize) -> Option<(String, usize)> {
+        let dollar = toks[at].span;
+        let Some(close) = closing(toks, at + 1) else {
+            self.diags.push(Diagnostic::new("M1102", dollar, "`$(` in a quote is not closed"));
+            return None;
+        };
+        let op_at = |k: usize| matches!(toks.get(k).map(|t| &t.tok), Some(Tok::Star | Tok::Plus));
+        // `$( ... ),*` has a separator; in `$( ... )++` the first `+` is the separator.
+        let (sep, op, next) = if op_at(close + 2) && !matches!(toks[close + 1].tok, Tok::LParen | Tok::RParen | Tok::LBracket | Tok::RBracket | Tok::LBrace | Tok::RBrace | Tok::Dollar) {
+            (Some(toks[close + 1].clone()), close + 2, close + 3)
+        } else if op_at(close + 1) {
+            (None, close + 1, close + 2)
+        } else {
+            self.diags.push(Diagnostic::new(
+                "M1102",
+                dollar,
+                "`$( ... )` in a quote must be followed by `*` or `+`, with an optional separator token before it: `$( ... )*`, `$( ... ),*`, `$( ... )+`",
+            ));
+            return None;
+        };
+        let body = &toks[at + 2..close];
+        let mut vars: Vec<String> = Vec::new();
+        for w in body.windows(2) {
+            if let (Tok::Dollar, Tok::Ident(n)) = (&w[0].tok, &w[1].tok) {
+                if !vars.contains(n) {
+                    vars.push(n.clone());
+                }
+            }
+        }
+        if vars.is_empty() {
+            self.diags.push(Diagnostic::new("M1102", dollar, "a repetition `$( ... )*` must splice at least one variable with `$name`; it repeats once per element of the lists it splices"));
+            return None;
+        }
+        self.reps_made += 1;
+        let r = format!("__rep{}", self.reps_made);
+        let outer: Vec<String> = vars.iter().map(|v| self.renamed(v)).collect();
+        let lens = outer.iter().map(|v| format!("{v}.splice_len()")).collect::<Vec<_>>().join(", ");
+        let names = vars.iter().map(|v| mz_str(v)).collect::<Vec<_>>().join(", ");
+        let plus = toks[op].tok == Tok::Plus;
+        let mut text = format!(
+            "{{\n  let {r} = __rep_plan([{lens}], names: [{names}], plus: {plus}, line: {})\n  var {r}_parts: List[Code] = [{r}.err]\n  var {r}_i = 0\n  while {r}_i < {r}.count {{\n",
+            dollar.line
+        );
+        let mut map = HashMap::new();
+        for (k, (v, o)) in vars.iter().zip(&outer).enumerate() {
+            let local = format!("{r}_v{k}");
+            text.push_str(&format!("    let {local} = {o}.splice_at({r}_i)\n"));
+            map.insert(v.clone(), local);
+        }
+        if let Some(sep) = &sep {
+            let st = self.lit_tok(sep);
+            text.push_str(&format!("    if {r}_i > 0 {{\n      {r}_parts.push(Code(toks: [{st}]))\n    }}\n"));
+        }
+        self.reps.push(map);
+        let inner = self.parts(body);
+        self.reps.pop();
+        text.push_str(&format!("    {r}_parts.push(__concat([{}]))\n    {r}_i += 1\n  }}\n", inner.join(", ")));
+        // The lexer drops a line break after `*` or `+` (they continue a line); a repetition
+        // that ends its line keeps it.
+        let opt = &toks[op];
+        if toks.get(next).is_some_and(|t| t.tok != Tok::Newline && t.span.line > opt.span.line) {
+            let nl = self.lit_tok(&Token { tok: Tok::Newline, span: opt.span });
+            text.push_str(&format!("  {r}_parts.push(Code(toks: [{nl}]))\n"));
+        }
+        text.push_str(&format!("  __concat({r}_parts)\n}}"));
+        Some((text, next))
+    }
+}
+
+/// The index of the bracket that closes the one at `toks[open]`.
+fn closing(toks: &[Token], open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for (j, t) in toks.iter().enumerate().skip(open) {
+        match t.tok {
+            Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+            Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 // ----- expansion -----
@@ -462,6 +621,7 @@ impl<'a> Ex<'a> {
             TypeKind::Tuple(xs) => ("Tuple".into(), xs.iter().collect()),
             TypeKind::Fn(ps, r) => ("Fn".into(), ps.iter().chain(std::iter::once(&**r)).collect()),
             TypeKind::Dyn(tr) => (format!("dyn {tr}"), Vec::new()),
+            TypeKind::Macro(u) => (format!("{}!", u.name), Vec::new()),
         };
         vrec("TypeRef", vec![("name", vstr(&name)), ("args", vlist(args.into_iter().map(Self::tref).collect()))])
     }
@@ -618,13 +778,30 @@ impl<'a> Ex<'a> {
                 return None;
             }
         };
-        match self.tokens_of(&v, u.span) {
+        match self.tokens_of(&v, u.span, want) {
             Ok(t) => Some(t),
             Err(m) => {
-                self.err("M1105", u.span, what, m);
+                let (code, m) = match m.split_once('|') {
+                    Some(("M1110", r)) => ("M1110", r.to_string()),
+                    Some(("M1111", r)) => ("M1111", r.to_string()),
+                    Some(("M1112", r)) => ("M1112", r.to_string()),
+                    _ => ("M1105", m),
+                };
+                self.err(code, u.span, what, m);
                 None
             }
         }
+    }
+
+    /// Remember a successful expansion for tools.
+    fn note(&self, u: &MacroUse, what: &str, toks: &[Token]) {
+        mizan_check::record_expanded(mizan_check::Expansion {
+            span: u.span,
+            name_span: u.name_span,
+            what: what.to_string(),
+            def: self.sigs.get(&u.name).and_then(|s| s.def),
+            text: pretty(toks),
+        });
     }
 
     fn text_of(&self, inner: &[(Token, bool)]) -> String {
@@ -640,7 +817,7 @@ impl<'a> Ex<'a> {
         render(&toks)
     }
 
-    fn tokens_of(&mut self, v: &Value<'a>, use_span: Span) -> Result<Vec<Token>, String> {
+    fn tokens_of(&mut self, v: &Value<'a>, use_span: Span, want: Kind) -> Result<Vec<Token>, String> {
         let Some(Value::List(list)) = field(v, "toks") else { return Err("a macro must return a `Code` value".into()) };
         let mut out: Vec<(Token, bool)> = Vec::new();
         let mut open: Vec<usize> = Vec::new();
@@ -657,6 +834,7 @@ impl<'a> Ex<'a> {
             let quoted = matches!(field(e, "quoted"), Some(Value::Bool(true)));
             match kind.as_str() {
                 "error" => return Err(text),
+                k if k.starts_with("error-") => return Err(format!("{}|{text}", &k[6..])),
                 "runtime" => {
                     self.runtimes.push((text, use_span));
                     continue;
@@ -690,7 +868,7 @@ impl<'a> Ex<'a> {
         }
         let mut toks = normalize(out);
         self.gensym += 1;
-        hygiene(&mut toks, self.gensym);
+        hygiene(&mut toks, self.gensym, want == Kind::Pattern);
         Ok(toks.into_iter().map(|(t, _)| t).collect())
     }
 
@@ -702,6 +880,7 @@ impl<'a> Ex<'a> {
 
     fn parse_items(&mut self, toks: Vec<Token>, u: &MacroUse, what: &str) -> Option<Vec<Item>> {
         let text = render(&toks);
+        self.note(u, what, &toks);
         let mut p = Parser::new(toks, self.next_id);
         let m = p.parse_module();
         self.next_id = p.next_id;
@@ -736,6 +915,7 @@ impl<'a> Ex<'a> {
             }
             ItemKind::Macro(_) => {}
             _ => {
+                item_types_mut(&mut it, &mut |t| self.expand_type(t, depth));
                 item_exprs_mut(&mut it, &mut |e| self.expand_expr(e, depth));
                 out.push(it);
             }
@@ -748,14 +928,123 @@ impl<'a> Ex<'a> {
                 let u = u.clone();
                 let sp = x.span;
                 *x = self.expand_call(&u, depth).unwrap_or(Expr { id: 0, kind: ExprKind::Unit, span: sp });
+                return;
             }
+            self.expand_node(x, depth);
         });
+    }
+
+    /// Expand the macro uses in the types and patterns written directly in one expression node.
+    fn expand_node(&mut self, x: &mut Expr, depth: usize) {
+        match &mut x.kind {
+            ExprKind::TypeArgs { targs, .. } => targs.iter_mut().for_each(|t| self.expand_type(t, depth)),
+            ExprKind::Lambda { params, ret, .. } => {
+                for t in params.iter_mut().filter_map(|p| p.ty.as_mut()).chain(ret.iter_mut()) {
+                    self.expand_type(t, depth);
+                }
+            }
+            ExprKind::Channel { elem, .. } => self.expand_type(elem, depth),
+            ExprKind::Match { arms, .. } => arms.iter_mut().for_each(|a| self.expand_pat(&mut a.pat, depth)),
+            ExprKind::For { pat, .. } => self.expand_pat(pat, depth),
+            ExprKind::Block(stmts) => {
+                for st in stmts {
+                    if let StmtKind::Let { pat, ty, .. } = &mut st.kind {
+                        self.expand_pat(pat, depth);
+                        if let Some(t) = ty {
+                            self.expand_type(t, depth);
+                        }
+                    }
+                }
+            }
+            ExprKind::Select { arms } => {
+                for a in arms {
+                    if let SelectKind::Recv { pat, .. } = &mut a.kind {
+                        self.expand_pat(pat, depth);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn expand_type(&mut self, t: &mut TypeExpr, depth: usize) {
+        match &mut t.kind {
+            TypeKind::Macro(u) => {
+                let u = u.clone();
+                let what = format!("{}!", u.name);
+                let toks = self.run(&u, &what, depth, Kind::Type, None);
+                match toks.and_then(|toks| self.parse_as(toks, &u, &what, Kind::Type)) {
+                    Some(Parsed::Type(mut nt)) => {
+                        self.expand_type(&mut nt, depth + 1);
+                        *t = nt;
+                    }
+                    _ => t.kind = TypeKind::Tuple(Vec::new()),
+                }
+            }
+            TypeKind::Named(_, args) | TypeKind::Tuple(args) => args.iter_mut().for_each(|a| self.expand_type(a, depth)),
+            TypeKind::Fn(ps, r) => {
+                ps.iter_mut().for_each(|a| self.expand_type(a, depth));
+                self.expand_type(r, depth);
+            }
+            TypeKind::Dyn(_) => {}
+        }
+    }
+
+    fn expand_pat(&mut self, p: &mut Pattern, depth: usize) {
+        match &mut p.kind {
+            PatKind::Macro(u) => {
+                let u = u.clone();
+                let what = format!("{}!", u.name);
+                let toks = self.run(&u, &what, depth, Kind::Pattern, None);
+                match toks.and_then(|toks| self.parse_as(toks, &u, &what, Kind::Pattern)) {
+                    Some(Parsed::Pattern(mut np)) => {
+                        self.expand_pat(&mut np, depth + 1);
+                        *p = np;
+                    }
+                    _ => p.kind = PatKind::Wild,
+                }
+            }
+            PatKind::Tuple(ps) => ps.iter_mut().for_each(|q| self.expand_pat(q, depth)),
+            PatKind::Variant { fields, positional, .. } => {
+                fields.iter_mut().for_each(|f| self.expand_pat(&mut f.pat, depth));
+                positional.iter_mut().for_each(|q| self.expand_pat(q, depth));
+            }
+            _ => {}
+        }
+    }
+
+    /// Parse an expansion as the type or pattern its use needs (M1106 otherwise).
+    fn parse_as(&mut self, toks: Vec<Token>, u: &MacroUse, what: &str, want: Kind) -> Option<Parsed> {
+        let text = render(&toks);
+        self.note(u, what, &toks);
+        let mut p = Parser::new(toks, self.next_id);
+        let r = match want {
+            Kind::Type => p.parse_type_only().map(Parsed::Type),
+            _ => p.parse_pattern_only().map(Parsed::Pattern),
+        };
+        self.next_id = p.next_id;
+        match r {
+            Some(r) if p.diags.is_empty() => {
+                mizan_check::record_expansion(u.span, what);
+                Some(r)
+            }
+            _ => {
+                let msg = p.diags.first().map(|d| d.message.clone()).unwrap_or_default();
+                self.diags.push(
+                    Diagnostic::new("M1106", u.span, format!("the expansion of `{what}` is not {}: {msg}", want.word()))
+                        .with_note(format!("in expansion of `{what}`"))
+                        .with_note(format!("expanded to: {text}")),
+                );
+                None
+            }
+        }
     }
 
     fn expand_call(&mut self, u: &MacroUse, depth: usize) -> Option<Expr> {
         let what = format!("{}!", u.name);
         let toks = self.run(u, &what, depth, Kind::Expr, None)?;
         let text = render(&toks);
+        self.note(u, &what, &toks);
         let mut p = Parser::new(toks, self.next_id);
         let r = p.parse_expr_only();
         self.next_id = p.next_id;
@@ -776,6 +1065,11 @@ impl<'a> Ex<'a> {
             }
         }
     }
+}
+
+enum Parsed {
+    Type(TypeExpr),
+    Pattern(Pattern),
 }
 
 /// Drop newlines the lexer would not have produced: inside `(`/`[`, after a token that
@@ -817,7 +1111,7 @@ fn normalize(toks: Vec<(Token, bool)>) -> Vec<(Token, bool)> {
 /// Rename the binders a quote introduced (let/var/for patterns, function and lambda
 /// parameters, match-arm patterns) and their quoted uses to `name__N`, so they can neither
 /// capture nor shadow names written by the macro's user.
-fn hygiene(toks: &mut [(Token, bool)], g: u32) {
+fn hygiene(toks: &mut [(Token, bool)], g: u32, pattern: bool) {
     let n = toks.len();
     let mut binders: HashSet<String> = HashSet::new();
     let mut at = vec![false; n];
@@ -827,12 +1121,18 @@ fn hygiene(toks: &mut [(Token, bool)], g: u32) {
         if let Tok::Ident(name) = &t.tok {
             let next = toks.get(j + 1).map(|(t, _)| t.tok.clone()).unwrap_or(Tok::Eof);
             let lower = name.chars().next().is_some_and(|c| c.is_lowercase() || c == '_');
-            if *q && lower && name != "self" && name != "_" && !matches!(next, Tok::LParen | Tok::Dot) && (colon_ok || next != Tok::Colon) {
+            if *q && lower && name != "self" && name != "_" && !matches!(next, Tok::LParen | Tok::Dot | Tok::Bang) && (colon_ok || next != Tok::Colon) {
                 binders.insert(name.clone());
                 at[j] = true;
             }
         }
     };
+    if pattern {
+        // A pattern macro's result is one pattern: every name it binds is a binder.
+        for j in 0..n {
+            mark(toks, j, false, &mut binders, &mut at);
+        }
+    }
     for i in 0..n {
         match tok(toks, i) {
             Tok::Let | Tok::Var | Tok::For => {
@@ -952,10 +1252,19 @@ fn take_macros(items: &mut Vec<Item>) -> Vec<FnDecl> {
 }
 
 /// The [`mizan_check::Expander`]: expand every macro use in `m`.
-pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32) -> Vec<Diagnostic> {
-    let lib_file = file + 1;
+pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32, imported: &[mizan_check::MacroDef]) -> Vec<Diagnostic> {
+    let lib_file = imported.iter().map(|d| d.file).max().unwrap_or(0).max(file) + 1;
     let mut diags = Vec::new();
-    let user = take_macros(&mut m.items);
+    let mut user = take_macros(&mut m.items);
+    let mut srcs: HashMap<u16, &str> = HashMap::from([(file, src), (lib_file, SYNTAX_LIB)]);
+    for d in imported {
+        if let Some(local) = user.iter().find(|f| f.name == d.decl.name) {
+            diags.push(Diagnostic::new("M1102", local.name_span, format!("macro `{}` is declared here and also imported from module `{}`", d.decl.name, d.module)));
+            continue;
+        }
+        srcs.insert(d.file, &d.src);
+        user.push(d.decl.clone());
+    }
     let (ltoks, mut ld) = lexer::lex(lib_file, SYNTAX_LIB);
     let mut lp = Parser::new(ltoks, *next_id);
     lp.quote_ok = true;
@@ -982,7 +1291,7 @@ pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32) ->
         if !sigs.contains_key(&f.name) {
             let mut sink = Vec::new();
             if let Some(s) = signature(&f, &mut sink) {
-                sigs.insert(f.name.clone(), s);
+                sigs.insert(f.name.clone(), Sig { def: None, ..s });
                 decls.push(f);
             }
         }
@@ -990,7 +1299,7 @@ pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32) ->
     if !diags.is_empty() {
         return diags;
     }
-    let mut dz = Desugar { arena: Vec::new(), next_id: *next_id, srcs: HashMap::from([(file, src), (lib_file, SYNTAX_LIB)]), diags: Vec::new() };
+    let mut dz = Desugar { arena: Vec::new(), next_id: *next_id, srcs, diags: Vec::new(), reps: Vec::new(), reps_made: 0 };
     for it in &mut lib.items {
         if let ItemKind::Fn(f) = &mut it.kind {
             dz.fn_body(f);
@@ -1015,14 +1324,15 @@ pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32) ->
         return dz.diags;
     }
     let mut sm = SourceMap::default();
-    for i in 0..file {
+    for i in 0..lib_file {
         if i == 0 {
             sm.add("<prelude>", mizan_check::PRELUDE);
+        } else if i == file {
+            sm.add("<macros>", src);
         } else {
-            sm.add("<other>", "");
+            sm.add("<other>", imported.iter().find(|d| d.file == i).map(|d| &*d.src).unwrap_or(""));
         }
     }
-    sm.add("<macros>", src);
     sm.add("<std.syntax>", SYNTAX_LIB);
     let (pm, _) = mizan_syntax::parse_file(0, mizan_check::PRELUDE, next_id);
     let mods = vec![pm, lib];

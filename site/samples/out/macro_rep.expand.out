@@ -1,0 +1,13 @@
+module main
+
+fn describe(r: Result[(Int, Int), String]) -> String = match r {
+  Ok((0, y)) => "starts at zero, then ${y}"
+  Ok((x, y)) => "${x} and ${y}"
+  Err(e) => "error: ${e}"
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${[1 * 1, 2 * 2, 3 * 3]}")?
+  sys.out.print_line(describe(Ok((0, 5))))?
+  sys.out.print_line(describe(Ok((1, 2))))
+}

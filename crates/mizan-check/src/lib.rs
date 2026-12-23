@@ -237,15 +237,64 @@ pub fn check(modules: &[Module]) -> (CheckOutput, Vec<Diagnostic>) {
     (out, diags)
 }
 
-/// Expands the macros of one parsed module in place: `(file, source, module, next node id)`.
-/// Installed by the `mizan-macro` crate, which needs the interpreter and so cannot be a
-/// dependency of the checker.
-pub type Expander = fn(u16, &str, &mut Module, &mut u32) -> Vec<Diagnostic>;
+/// A `macro fn` declared in a module of a project, as another module that imports it sees it.
+#[derive(Debug, Clone)]
+pub struct MacroDef {
+    /// The defining module (its key in the project, as `import` paths name it).
+    pub module: String,
+    pub decl: mizan_syntax::ast::FnDecl,
+    pub is_pub: bool,
+    /// The defining file and its text (quotes in the body refer to it).
+    pub file: u16,
+    pub src: std::rc::Rc<str>,
+}
+
+/// The macros a module declares, before expansion removes them.
+pub fn macro_defs(module: &str, file: u16, src: &str, m: &Module) -> Vec<MacroDef> {
+    let src: std::rc::Rc<str> = src.into();
+    m.items
+        .iter()
+        .filter_map(|it| match &it.kind {
+            mizan_syntax::ast::ItemKind::Macro(f) => Some(MacroDef { module: module.to_string(), decl: f.clone(), is_pub: it.is_pub, file, src: src.clone() }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Expands the macros of one parsed module in place: `(file, source, module, next node id,
+/// macros imported from other modules of the project)`. Installed by the `mizan-macro` crate,
+/// which needs the interpreter and so cannot be a dependency of the checker.
+pub type Expander = fn(u16, &str, &mut Module, &mut u32, &[MacroDef]) -> Vec<Diagnostic>;
 
 static EXPANDER: std::sync::OnceLock<Expander> = std::sync::OnceLock::new();
 
 thread_local! {
     static EXPANSIONS: std::cell::RefCell<Vec<(mizan_syntax::Span, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static EXPANDED: std::cell::RefCell<Vec<Expansion>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One macro use and what it expanded to, for tools (the language server's hover and
+/// go-to-definition).
+#[derive(Debug, Clone)]
+pub struct Expansion {
+    /// The whole use and its name.
+    pub span: mizan_syntax::Span,
+    pub name_span: mizan_syntax::Span,
+    /// `name!` or `@name`.
+    pub what: String,
+    /// The name in the `macro fn` declaration (`None` for built-in macros).
+    pub def: Option<mizan_syntax::Span>,
+    /// The expanded code, as text.
+    pub text: String,
+}
+
+pub fn record_expanded(e: Expansion) {
+    EXPANDED.with(|x| x.borrow_mut().push(e));
+}
+
+/// The expansions recorded since the last [`clear_expansions`].
+pub fn expansions() -> Vec<Expansion> {
+    EXPANDED.with(|x| x.borrow().clone())
 }
 
 /// Install the macro expander used by [`parse_program`] and project loading.
@@ -261,6 +310,7 @@ pub fn record_expansion(span: mizan_syntax::Span, what: &str) {
 
 pub fn clear_expansions() {
     EXPANSIONS.with(|e| e.borrow_mut().clear());
+    EXPANDED.with(|e| e.borrow_mut().clear());
 }
 
 fn expansion_note(d: &mut Diagnostic) {
@@ -281,12 +331,12 @@ fn expansion_note(d: &mut Diagnostic) {
 
 /// Expand the macros of `m` if it has any. Without an installed expander a module that uses
 /// macros gets one diagnostic.
-pub fn expand(file: u16, src: &str, m: &mut Module, next_id: &mut u32) -> Vec<Diagnostic> {
+pub fn expand(file: u16, src: &str, m: &mut Module, next_id: &mut u32, imported: &[MacroDef]) -> Vec<Diagnostic> {
     if !mizan_syntax::ast::has_macros(m) {
         return Vec::new();
     }
     match EXPANDER.get() {
-        Some(f) => f(file, src, m, next_id),
+        Some(f) => f(file, src, m, next_id, imported),
         None => vec![Diagnostic::new("M1108", m.items.first().map(|i| i.span).unwrap_or_default(), "macro expansion is not available in this tool")],
     }
 }
@@ -413,7 +463,7 @@ pub fn parse_program(sm: &mut SourceMap, name: &str, src: &str) -> (Vec<Module>,
     clear_expansions();
     let (mut um, mut d2) = mizan_syntax::parse_file(f, src, &mut next_id);
     if d2.is_empty() && diags.is_empty() {
-        d2 = expand(f, src, &mut um, &mut next_id);
+        d2 = expand(f, src, &mut um, &mut next_id, &[]);
     }
     diags.extend(d2);
     let (extra, d3) = std_modules(sm, std::slice::from_ref(&um), &mut next_id);

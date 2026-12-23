@@ -341,6 +341,8 @@ struct Loader<'s> {
     stack: Vec<String>,
     failed: HashSet<String>,
     diags: Vec<Diagnostic>,
+    /// The macros each loaded module declares (module key -> declarations).
+    macros: HashMap<String, Vec<crate::MacroDef>>,
 }
 
 impl Loader<'_> {
@@ -409,11 +411,12 @@ impl Loader<'_> {
             return;
         };
         let fid = self.sm.add(&full.display().to_string(), &text);
-        let (mut m, mut d) = mizan_syntax::parse_file(fid, &text, &mut self.next_id);
-        if d.is_empty() {
-            d = crate::expand(fid, &text, &mut m, &mut self.next_id);
-        }
+        let (mut m, d) = mizan_syntax::parse_file(fid, &text, &mut self.next_id);
+        let parsed = d.is_empty();
         self.diags.extend(d);
+        // Macro declarations are known before the imports are loaded, so a module's macros
+        // are available to the modules it imports even when the imports form a cycle (M0111).
+        self.macros.insert(key.clone(), crate::macro_defs(&key, fid, &text, &m));
         match &m.name {
             None => {
                 let sp = Span { file: fid, start: 0, end: 0, line: 1, col: 1 };
@@ -452,6 +455,23 @@ impl Loader<'_> {
             self.visit(q, &local, Some(sp));
         }
         self.stack.pop();
+        if parsed {
+            // Expand after the imported modules are loaded: `import m.{name}` brings in `pub macro fn name`.
+            let mut imported = Vec::new();
+            for imp in m.imports.iter().filter(|i| !is_std(i)) {
+                let Some(defs) = self.macros.get(&imp.path.join(".")) else { continue };
+                for (n, _) in &imp.names {
+                    imported.extend(defs.iter().filter(|d| d.is_pub && d.decl.name == *n).cloned());
+                }
+            }
+            let d = crate::expand(fid, &text, &mut m, &mut self.next_id, &imported);
+            for x in d {
+                // A diagnostic in an imported macro's body is reported once, by its own module.
+                if !self.diags.iter().any(|y| y.code == x.code && y.span == x.span && y.message == x.message) {
+                    self.diags.push(x);
+                }
+            }
+        }
         self.index.insert(key.clone(), self.modules.len());
         self.modules.push(m);
         self.names.push(key);
@@ -564,6 +584,7 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
         stack: Vec::new(),
         failed: HashSet::new(),
         diags: Vec::new(),
+        macros: HashMap::new(),
     };
     ld.visit(root, "main", None);
     ld.visit_all(root);
@@ -582,16 +603,41 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
             let path = imp.path.join(".");
             let Some(&t) = ld.index.get(&path) else { continue };
             for (n, sp) in &imp.names {
+                let mac = ld.macros.get(&path).and_then(|ds| ds.iter().find(|d| d.decl.name == *n));
                 match ld.modules[t].items.iter().find(|it| item_name(it) == Some(n.as_str())) {
                     Some(it) if it.is_pub => {}
                     Some(_) => diags.push(
                         Diagnostic::new("M0110", *sp, format!("`{n}` is private to module `{path}`"))
                             .with_note(format!("mark it `pub` in `{path}` to import it")),
                     ),
-                    None => diags.push(Diagnostic::new("M0103", *sp, format!("module `{path}` has no item `{n}`"))),
+                    None => match mac {
+                        Some(d) if d.is_pub => {}
+                        Some(_) => diags.push(
+                            Diagnostic::new("M0110", *sp, format!("macro `{n}` is private to module `{path}`"))
+                                .with_note(format!("declare it `pub macro fn {n}` in `{path}` to import it")),
+                        ),
+                        None => diags.push(Diagnostic::new("M0103", *sp, format!("module `{path}` has no item `{n}`"))),
+                    },
                 }
             }
         }
+    }
+    // Imported macros are expanded away: drop their names from the imports (and an import
+    // left with no names), so the expanded program reads as plain Mizan.
+    for i in 0..ld.modules.len() {
+        let mut imports = std::mem::take(&mut ld.modules[i].imports);
+        imports.retain_mut(|imp| {
+            if is_std(imp) || imp.names.is_empty() {
+                return true;
+            }
+            let path = imp.path.join(".");
+            let Some(&t) = ld.index.get(&path) else { return true };
+            let Some(defs) = ld.macros.get(&path) else { return true };
+            let target = &ld.modules[t];
+            imp.names.retain(|(n, _)| !defs.iter().any(|d| d.decl.name == *n) || target.items.iter().any(|it| item_name(it) == Some(n.as_str())));
+            !imp.names.is_empty()
+        });
+        ld.modules[i].imports = imports;
     }
     let (mut modules, names, owner, index) = (std::mem::take(&mut ld.modules), std::mem::take(&mut ld.names), std::mem::take(&mut ld.owner), std::mem::take(&mut ld.index));
     if graph.packages.len() > 1 {
@@ -744,6 +790,7 @@ impl<'p> Vis<'p> {
                 self.ty(r);
             }
             TypeKind::Dyn(tr) => self.need(tr, &format!("`{tr}`"), t.span),
+            TypeKind::Macro(_) => {}
         }
     }
 

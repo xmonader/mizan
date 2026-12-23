@@ -1,0 +1,14 @@
+// A name a pattern macro's own quote binds is hygienic: the arm cannot use it.
+// expect-error: M0101
+// expect-stderr: 33_pattern_hygiene.mz:10:23
+macro fn some_any() -> Pattern {
+  quote { Some(v) }
+}
+
+fn main(sys: System) -> Unit {
+  let s = match Some(4) {
+    some_any!() => "${v}"
+    None => "none"
+  }
+  sys.out.print_line(s)
+}

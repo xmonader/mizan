@@ -1,0 +1,4 @@
+# A `pub macro fn` of a dependency is imported like its functions; private macros stay inside.
+$ pkg lock app
+$ run app
+out ~ [1, 4, 9]

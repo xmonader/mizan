@@ -1,0 +1,66 @@
+// Macros in type position: a `macro fn` returning `Type` is used as `name!(...)` wherever a
+// type is written (parameters, results, `let`, fields, aliases, type arguments, lambdas),
+// and a type macro can expand to another type macro.
+// expect-output: (2, 1)
+// expect-output: 3 [4, 5]
+// expect-output: Some(("k", 7))
+// expect-output: 12
+// expect-output: 6
+
+macro fn pair_of(t: Type) -> Type {
+  quote { ($t, $t) }
+}
+
+// `table_of!(K, V)` is `List[(K, V)]`, written with another type macro.
+macro fn entry(k: Type, v: Type) -> Type {
+  quote { ($k, $v) }
+}
+
+macro fn table_of(k: Type, v: Type) -> Type {
+  quote { List[entry!($k, $v)] }
+}
+
+// A type built with repetition: `fn_of!(A, B, R)` is `fn(A, B) -> R`.
+macro fn fn_of(ts: Tokens) -> Type {
+  var c = cursor(ts)
+  var args: List[Code] = []
+  while not at_end(c) {
+    args.push(parse_expr(inout c))
+    let _ = expect_text(inout c, text: ",")
+  }
+  let ret = args.pop()
+  match ret {
+    Some(r) => quote { fn($( $args ),*) -> $r }
+    None => fail("fn_of! needs at least a result type")
+  }
+}
+
+record Span2 {
+  lo: Int
+  hi: List[Int]
+}
+
+record Boxed {
+  inner: pair_of!(Int)
+  span: Span2
+}
+
+type Grid = List[pair_of!(Int)]
+
+fn swap(p: pair_of!(Int)) -> pair_of!(Int) = (p.1, p.0)
+
+fn first_entry(t: table_of!(String, Int)) -> Option[entry!(String, Int)] = t.first()
+
+fn apply(f: fn_of!(Int, Int, Int), a: Int, b: Int) -> Int = f(a, b)
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${swap((1, 2))}")
+  let b = Boxed(inner: (3, 3), span: Span2(lo: 3, hi: [4, 5]))
+  sys.out.print_line("${b.span.lo} ${b.span.hi}")
+  let t: table_of!(String, Int) = [("k", 7), ("j", 8)]
+  sys.out.print_line("${first_entry(t)}")
+  let g: Grid = [(1, 2), (3, 6)]
+  let add: fn_of!(Int, Int, Int) = fn(x: Int, y: Int) => x + y
+  sys.out.print_line("${g.map(fn(p: pair_of!(Int)) => p.0 + p.1).fold(0, add)}")
+  sys.out.print_line("${apply(fn(x, y) => x * y, a: 2, b: b.inner.0)}")
+}

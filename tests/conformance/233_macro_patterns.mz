@@ -1,0 +1,80 @@
+// Macros in pattern position: a `macro fn` returning `Pattern` is used as `name!(...)` in
+// `match` arms, `let`, `for` and inside other patterns. Names the user passes in bind as
+// written; a name the macro's own quote binds is hygienic and invisible to the arm.
+// expect-output: origin
+// expect-output: on the x axis at 4
+// expect-output: at (2, 3)
+// expect-output: 7 8
+// expect-output: 3 6
+// expect-output: small 2
+// expect-output: x is still 100
+
+enum Shape {
+  Circle(r: Int)
+  Rect(w: Int, h: Int)
+}
+
+macro fn point(x: Pattern, y: Pattern) -> Pattern {
+  quote { ($x, $y) }
+}
+
+// `ok_point!(x, y)` is `Ok(point!(x, y))`: a pattern macro expanding to another.
+macro fn ok_point(x: Pattern, y: Pattern) -> Pattern {
+  quote { Ok(point!($x, $y)) }
+}
+
+// Alternatives are not patterns in Mizan; a macro can stand for a range instead.
+macro fn small() -> Pattern {
+  quote { 0..=3 }
+}
+
+// `any_shape!()` matches every shape; its binders are hygienic.
+macro fn any_shape() -> Pattern {
+  quote { Rect(w: x, h: _) }
+}
+
+// A pattern built with repetition: `tuple_of!(a, b, c)` is `(a, b, c)`.
+macro fn tuple_of(ps: Tokens) -> Pattern {
+  var c = cursor(ps)
+  var xs: List[Code] = []
+  while not at_end(c) {
+    xs.push(parse_expr(inout c))
+    let _ = expect_text(inout c, text: ",")
+  }
+  quote { ($( $xs ),*) }
+}
+
+fn where_is(p: Result[(Int, Int), String]) -> String = match p {
+  ok_point!(0, 0) => "origin"
+  ok_point!(x, 0) => "on the x axis at ${x}"
+  ok_point!(x, y) => "at (${x}, ${y})"
+  Err(e) => e
+}
+
+fn size(n: Int) -> String = match n {
+  small!() => "small ${n}"
+  _ => "large"
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(where_is(Ok((0, 0))))
+  sys.out.print_line(where_is(Ok((4, 0))))
+  sys.out.print_line(where_is(Ok((2, 3))))
+  let point!(a, b) = (7, 8)
+  sys.out.print_line("${a} ${b}")
+  var total = 0
+  var last = 0
+  for tuple_of!(i, j, _) in [(1, 2, 0), (2, 4, 0)] {
+    total += i
+    last = j
+  }
+  sys.out.print_line("${total} ${last + 2}")
+  sys.out.print_line(size(2))
+  let x = 100
+  let s = Shape.Rect(w: 5, h: 6)
+  let shown = match s {
+    Shape.Circle(r: _) => "circle"
+    any_shape!() => "x is still ${x}"
+  }
+  sys.out.print_line(shown)
+}

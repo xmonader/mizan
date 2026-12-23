@@ -80,6 +80,7 @@ impl Ren<'_> {
                 self.ty(r);
             }
             TypeKind::Dyn(tr) => self.global(tr),
+            TypeKind::Macro(_) => {}
         }
     }
 
@@ -114,7 +115,7 @@ impl Ren<'_> {
                     self.pat(x);
                 }
             }
-            PatKind::Wild | PatKind::Int(_) | PatKind::Str(_) | PatKind::Bool(_) | PatKind::Range(..) => {}
+            PatKind::Wild | PatKind::Int(_) | PatKind::Str(_) | PatKind::Bool(_) | PatKind::Range(..) | PatKind::Macro(_) => {}
         }
     }
 

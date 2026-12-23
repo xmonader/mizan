@@ -1,0 +1,10 @@
+// A repetition must walk at least one list: here `$x` is a single `Code`.
+// expect-error: M1111
+// expect-stderr: has nothing to repeat: `x` is not a list
+macro fn many(x: Expr) -> Expr {
+  quote { [$( $x ),*] }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${many!(1)}")
+}

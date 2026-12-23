@@ -220,7 +220,7 @@ impl<'a> Ax<'a> {
                 self.named_affine(n, args.iter().map(|a| self.te_affine(a, env)).collect())
             }
             TypeKind::Tuple(ts) => ts.iter().any(|t| self.te_affine(t, env)),
-            TypeKind::Fn(..) | TypeKind::Dyn(_) => false,
+            TypeKind::Fn(..) | TypeKind::Dyn(_) | TypeKind::Macro(_) => false,
         }
     }
 

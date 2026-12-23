@@ -1,0 +1,106 @@
+// Repetition in `quote`: `$( ... )*`, `$( ... ),*` with a separator, `$( ... )+`, lists
+// walked in lockstep, a `Code` repeated as it is, nested repetition and `${...}` inside one.
+// expect-output: [1, 2, 3]
+// expect-output: 14
+// expect-output: [11, 22, 33]
+// expect-output: [[1, 2], [], [3]]
+// expect-output: [("a", 1), ("bb", 2), ("ccc", 3)]
+// expect-output: 6
+// expect-output: [] 0
+
+// The comma-separated arguments of a `Tokens` parameter, as one `Code` each.
+macro fn list_of(args: Tokens) -> Expr {
+  var c = cursor(args)
+  var xs: List[Code] = []
+  skip_newlines(inout c)
+  while not at_end(c) {
+    xs.push(parse_expr(inout c))
+    let _ = expect_text(inout c, text: ",")
+    skip_newlines(inout c)
+  }
+  quote { [$( $xs ),*] }
+}
+
+// `$( ... )+` with `+` as the separator: at least one term.
+macro fn sum_of(args: Tokens) -> Expr {
+  var c = cursor(args)
+  var xs: List[Code] = []
+  while not at_end(c) {
+    xs.push(parse_expr(inout c))
+    let _ = expect_text(inout c, text: ",")
+  }
+  quote { 0 + $( $xs * $xs )++ }
+}
+
+// Two lists in lockstep and a `Code` (`k`) repeated as it is.
+macro fn scaled(k: Expr, args: Tokens) -> Expr {
+  var c = cursor(args)
+  var xs: List[Code] = []
+  var ys: List[Code] = []
+  while not at_end(c) {
+    xs.push(parse_expr(inout c))
+    if not expect_text(inout c, text: "=>") { return fail("expected `=>`") }
+    ys.push(parse_expr(inout c))
+    let _ = expect_text(inout c, text: ",")
+  }
+  quote { [$( $xs * $k + $ys ),*] }
+}
+
+// Nested repetition: rows separated by `=>`, cells by `,`; the inner `$rows` walks one row.
+macro fn matrix(args: Tokens) -> Expr {
+  var c = cursor(args)
+  var rows: List[List[Code]] = []
+  var row: List[Code] = []
+  while not at_end(c) {
+    if peek_text(c) == "=>" {
+      let _ = take_tok(inout c)
+      rows.push(row)
+      row = []
+    } else {
+      row.push(parse_expr(inout c))
+      let _ = expect_text(inout c, text: ",")
+    }
+  }
+  rows.push(row)
+  quote { [$( [$( $rows ),*] ),*] }
+}
+
+// `${...}` inside a repetition sees the current element of a repeated variable.
+macro fn names(args: Tokens) -> Expr {
+  var c = cursor(args)
+  var xs: List[Code] = []
+  while not at_end(c) {
+    xs.push(take_tok(inout c))
+    let _ = expect_text(inout c, text: ",")
+  }
+  quote { [$( (stringify($xs), ${int_lit(text_of(xs).len())}) ),*] }
+}
+
+// A statement per element, separated by new lines (`;` in a quote is a new line).
+macro fn count_up(args: Tokens) -> Expr {
+  var c = cursor(args)
+  var xs: List[Code] = []
+  while not at_end(c) {
+    xs.push(parse_expr(inout c))
+    let _ = expect_text(inout c, text: ",")
+  }
+  quote {
+    {
+      var total = 0
+      $( total += $xs );*
+      total
+    }
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let total = 100
+  sys.out.print_line("${list_of!(1, 2, 3)}")
+  sys.out.print_line("${sum_of!(1, 2, 3)}")
+  sys.out.print_line("${scaled!(10, 1 => 1, 2 => 2, 3 => 3)}")
+  sys.out.print_line("${matrix!(1, 2 => => 3)}")
+  sys.out.print_line("${names!(a, bb, ccc)}")
+  sys.out.print_line("${count_up!(1, 2, 3)}")
+  let empty: List[Int] = list_of!()
+  sys.out.print_line("${empty} ${total - 100}")
+}

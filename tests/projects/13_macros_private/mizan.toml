@@ -1,0 +1,5 @@
+[package]
+name = "macros_private"
+version = "0.1.0"
+authors = ["xmonader <xmonader@gmail.com>"]
+license = "Apache-2.0"

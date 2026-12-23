@@ -43,6 +43,66 @@ record Cursor {
   pos: Int
 }
 
+// Repetition `$( ... )*` in a quote: a spliced `List` is walked element by element, any
+// other `Code` is repeated as it is.
+trait Splice {
+  type Elem
+
+  fn splice_len(self) -> Int
+
+  fn splice_at(self, i: Int) -> Self.Elem
+}
+
+impl Splice for Code {
+  type Elem = Code
+
+  fn splice_len(self) -> Int = -1
+
+  fn splice_at(self, i: Int) -> Code = self
+}
+
+impl[T] Splice for List[T] {
+  type Elem = T
+
+  fn splice_len(self) -> Int = self.len()
+
+  fn splice_at(self, i: Int) -> T = self[i]
+}
+
+record RepPlan {
+  count: Int
+  err: Code
+}
+
+fn __rep_plan(lens: List[Int], names: List[String], plus: Bool, line: Int) -> RepPlan {
+  var n = -1
+  var first = ""
+  var i = 0
+  while i < lens.len() {
+    let l = lens[i]
+    if l >= 0 {
+      if n < 0 {
+        n = l
+        first = names[i]
+      } else if l != n {
+        let msg = "the repetition `$( ... )` at line ${line} of the macro walks `${first}` (${n} element(s)) and `${names[i]}` (${l} element(s)) together; repeated lists must have the same length"
+        return RepPlan(count: 0, err: __one("error-M1110", text: msg))
+      }
+    }
+    i += 1
+  }
+  if n < 0 {
+    let shown = names.map(fn(x) => "`${x}`").join(", ")
+    let msg = "the repetition `$( ... )` at line ${line} of the macro has nothing to repeat: ${shown} is not a list (a repetition walks the `List[Code]` values it splices)"
+    return RepPlan(count: 0, err: __one("error-M1111", text: msg))
+  }
+  if plus and n == 0 {
+    let msg = "the repetition `$( ... )+` at line ${line} of the macro needs at least one element, but `${first}` is empty"
+    return RepPlan(count: 0, err: __one("error-M1112", text: msg))
+  }
+  RepPlan(count: n, err: empty_code())
+}
+
 fn __t(kind: String, text: String, id: Int) -> Tok = Tok(kind: kind, text: text, id: id, quoted: true)
 
 fn __concat(parts: List[Code]) -> Code {

@@ -1,0 +1,7 @@
+module util
+
+pub macro fn double(e: Expr) -> Expr {
+  quote { $e * 2 }
+}
+
+pub fn one() -> Int = 1

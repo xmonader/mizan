@@ -1,0 +1,7 @@
+module util
+
+macro fn hidden(e: Expr) -> Expr {
+  quote { $e * 2 }
+}
+
+pub fn twice(n: Int) -> Int = hidden!(n)

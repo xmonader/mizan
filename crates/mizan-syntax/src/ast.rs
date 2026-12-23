@@ -242,6 +242,9 @@ pub enum TypeKind {
     Fn(Vec<TypeExpr>, Box<TypeExpr>),
     /// `dyn Trait`: an owned value of any type that implements the trait (docs/dyn.md).
     Dyn(String),
+    /// A macro use `name!(...)` in type position (a macro returning `Type`), replaced by its
+    /// expansion before checking.
+    Macro(Box<MacroUse>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -417,6 +420,9 @@ pub enum PatKind {
     Range(i64, i64),
     Tuple(Vec<Pattern>),
     Variant { qual: Option<String>, name: String, fields: Vec<PatField>, positional: Vec<Pattern>, rest: bool },
+    /// A macro use `name!(...)` in pattern position (a macro returning `Pattern`), replaced by
+    /// its expansion before checking.
+    Macro(MacroUse),
 }
 
 macro_rules! children {
@@ -615,7 +621,93 @@ pub fn item_exprs_mut(it: &mut Item, g: &mut dyn FnMut(&mut Expr)) {
     }
 }
 
-/// True when the module uses or declares a macro anywhere.
+fn fn_types_mut(f: &mut FnDecl, g: &mut dyn FnMut(&mut TypeExpr)) {
+    generics_types_mut(&mut f.generics, g);
+    for t in f.params.iter_mut().filter_map(|p| p.ty.as_mut()).chain(f.ret.iter_mut()) {
+        g(t);
+    }
+}
+
+fn generics_types_mut(gs: &mut [Generic], g: &mut dyn FnMut(&mut TypeExpr)) {
+    for gen in gs {
+        for (_, _, t) in &mut gen.assoc_eq {
+            g(t);
+        }
+    }
+}
+
+/// Call `g` on every type written at the item level (signatures, fields, aliases, impl
+/// headers); types inside expressions are reached through the expressions.
+pub fn item_types_mut(it: &mut Item, g: &mut dyn FnMut(&mut TypeExpr)) {
+    match &mut it.kind {
+        ItemKind::Fn(f) => fn_types_mut(f, g),
+        ItemKind::Record(r) => {
+            generics_types_mut(&mut r.generics, g);
+            r.fields.iter_mut().for_each(|f| g(&mut f.ty));
+        }
+        ItemKind::Enum(e) => {
+            generics_types_mut(&mut e.generics, g);
+            e.variants.iter_mut().flat_map(|v| v.fields.iter_mut()).for_each(|f| g(&mut f.ty));
+        }
+        ItemKind::Alias(a) => {
+            generics_types_mut(&mut a.generics, g);
+            match &mut a.kind {
+                AliasKind::Plain(t) | AliasKind::Distinct(t) | AliasKind::Refined { base: t, .. } => g(t),
+            }
+        }
+        ItemKind::Trait(t) => t.methods.iter_mut().for_each(|m| fn_types_mut(m, g)),
+        ItemKind::Impl(im) => {
+            generics_types_mut(&mut im.generics, g);
+            im.trait_args.iter_mut().for_each(&mut *g);
+            im.assoc.iter_mut().for_each(|(_, t, _)| g(t));
+            g(&mut im.target);
+            im.methods.iter_mut().for_each(|m| fn_types_mut(m, g));
+        }
+        ItemKind::Actor(a) => {
+            a.fields.iter_mut().filter_map(|f| f.ty.as_mut()).for_each(&mut *g);
+            a.handlers.iter_mut().for_each(|h| fn_types_mut(h, g));
+        }
+        ItemKind::Test(_) | ItemKind::Macro(_) | ItemKind::MacroItems(_) | ItemKind::Attr { .. } => {}
+    }
+}
+
+fn type_has_macro(t: &TypeExpr) -> bool {
+    match &t.kind {
+        TypeKind::Macro(_) => true,
+        TypeKind::Named(_, a) | TypeKind::Tuple(a) => a.iter().any(type_has_macro),
+        TypeKind::Fn(ps, r) => ps.iter().any(type_has_macro) || type_has_macro(r),
+        TypeKind::Dyn(_) => false,
+    }
+}
+
+fn pat_has_macro(p: &Pattern) -> bool {
+    match &p.kind {
+        PatKind::Macro(_) => true,
+        PatKind::Tuple(ps) => ps.iter().any(pat_has_macro),
+        PatKind::Variant { fields, positional, .. } => fields.iter().any(|f| pat_has_macro(&f.pat)) || positional.iter().any(pat_has_macro),
+        _ => false,
+    }
+}
+
+/// True when the types or patterns written directly in one expression node use a macro.
+fn node_has_macro(x: &Expr) -> bool {
+    match &x.kind {
+        ExprKind::MacroCall(_) | ExprKind::Quote(_) => true,
+        ExprKind::TypeArgs { targs, .. } => targs.iter().any(type_has_macro),
+        ExprKind::Lambda { params, ret, .. } => params.iter().filter_map(|p| p.ty.as_ref()).chain(ret.iter()).any(type_has_macro),
+        ExprKind::Channel { elem, .. } => type_has_macro(elem),
+        ExprKind::Match { arms, .. } => arms.iter().any(|a| pat_has_macro(&a.pat)),
+        ExprKind::For { pat, .. } => pat_has_macro(pat),
+        ExprKind::Block(stmts) => stmts.iter().any(|s| match &s.kind {
+            StmtKind::Let { pat, ty, .. } => pat_has_macro(pat) || ty.as_ref().is_some_and(type_has_macro),
+            _ => false,
+        }),
+        ExprKind::Select { arms } => arms.iter().any(|a| matches!(&a.kind, SelectKind::Recv { pat, .. } if pat_has_macro(pat))),
+        _ => false,
+    }
+}
+
+/// True when the module uses or declares a macro anywhere (in expressions, types or patterns).
 pub fn has_macros(m: &Module) -> bool {
     let mut m = m.clone();
     let mut found = false;
@@ -623,9 +715,10 @@ pub fn has_macros(m: &Module) -> bool {
         if matches!(it.kind, ItemKind::Macro(_) | ItemKind::MacroItems(_) | ItemKind::Attr { .. }) {
             return true;
         }
+        item_types_mut(it, &mut |t| found |= type_has_macro(t));
         item_exprs_mut(it, &mut |e| {
             visit(e, &mut |x| {
-                if matches!(x.kind, ExprKind::MacroCall(_) | ExprKind::Quote(_)) {
+                if node_has_macro(x) {
                     found = true;
                 }
             })

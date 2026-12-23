@@ -37,13 +37,15 @@ let r = retry!(3, fetch(url))
 | `Record`, `Enum`, `Item` | the item under `@name` (first parameter only) | `Decl` |
 
 The result kind is `Expr` (used as `name!(...)` in expression position), `Items` (used as
-`name! { ... }` at the top level or as `@name(...)` on an item) or `Type` (reserved: type-position
-uses are not supported yet). Arguments are split at top-level commas; a last `Tokens` parameter
+`name! { ... }` at the top level or as `@name(...)` on an item), `Type` (used as `name!(...)`
+where a type is written) or `Pattern` (used as `name!(...)` where a pattern is written). A use
+whose macro returns another kind than its position needs is M1104. Arguments are split at top-level commas; a last `Tokens` parameter
 takes everything after the earlier arguments. `name! { ... }` passes the braces' content. Each
 argument is parsed against its kind before the macro runs (M1104 otherwise).
 
 A macro's own name space is the module it is declared in; built-in macros (`assert_eq!`,
-`assert_ne!`, `@derive`) can be shadowed by a user macro of the same name.
+`assert_ne!`, `@derive`) can be shadowed by a user macro of the same name. In a project,
+`pub macro fn` exports a macro to other modules (see "Sharing macros across modules").
 
 ## `quote`, splices and `std.syntax`
 
@@ -65,6 +67,99 @@ computes, and `stringify($x)` becomes a string literal with the source text of `
   `parse_expr(inout c)` (the tokens of one expression: up to a top-level `,`, `=>`, end of line or
   closing bracket).
 - Reporting: `return fail("message")` stops expansion with M1105 at the use site.
+
+### Repetition
+
+Inside `quote`, `$( ... )` followed by `*` or `+` repeats its body once per element of the
+`List[Code]` values it splices. A single token between `)` and `*`/`+` is a separator written
+between repetitions (`$( $xs ),*`, `$( $a * $b )++`, `$( $k => $v );*`, where `;` becomes a line
+break). `*` allows zero repetitions, `+` needs at least one.
+
+- Every `$name` in the body that holds a `List` is walked in lockstep: in each round `$name` is
+  the current element. All such lists must have the same length (M1110).
+- A `$name` that holds a single `Code` is repeated as it is in every round.
+- At least one spliced variable must be a list (M1111 at run time when none is; M1102 when the
+  body splices no `$name` at all).
+- `$( ... )+` over empty lists is M1112.
+- Repetitions nest: with `rows: List[List[Code]]`, `$( [$( $rows ),*] ),*` walks the rows, and
+  inside, `$rows` is one row, walked by the inner repetition.
+- `${expr}` inside a repetition sees the current elements of the repeated variables.
+- `$(` not followed by `*`, `+` or a separator and one of them is M1102.
+
+```mizan
+macro fn list_of(args: Tokens) -> Expr {
+  var c = cursor(args)
+  var xs: List[Code] = []
+  while not at_end(c) {
+    xs.push(parse_expr(inout c))
+    let _ = expect_text(inout c, text: ",")
+  }
+  quote { [$( $xs ),*] }
+}
+
+let v = list_of!(1, 2, 3)   // [1, 2, 3]
+```
+
+A match-arm generator (tests/conformance/231_macro_match_arms.mz):
+
+```mizan
+macro fn lookup(x: Expr, default: Expr, table: Tokens) -> Expr {
+  // ... fill keys and vals from the table with a cursor ...
+  quote {
+    match $x {
+      $( $keys => $vals );*
+      _ => $default
+    }
+  }
+}
+
+lookup!(n, "many", 1 => "one", 2 => "two")
+```
+
+### Type and pattern macros
+
+A macro returning `Type` stands for a type in signatures, fields, aliases, impl headers, `let`
+annotations and inside other types; one returning `Pattern` stands for a pattern in `match` arms,
+`let`, `for` and inside other patterns. The expansion must parse as one type or one pattern
+(M1106 otherwise, with the tokens in a note).
+
+```mizan
+macro fn pair_of(t: Type) -> Type {
+  quote { ($t, $t) }
+}
+
+macro fn ok_pair(a: Pattern, b: Pattern) -> Pattern {
+  quote { Ok(($a, $b)) }
+}
+
+fn swap(p: pair_of!(Int)) -> pair_of!(Int) = (p.1, p.0)
+
+fn describe(r: Result[pair_of!(Int), String]) -> String = match r {
+  ok_pair!(0, y) => "starts at zero, then ${y}"
+  ok_pair!(x, y) => "${x} and ${y}"
+  Err(e) => e
+}
+```
+
+Names the user passes into a pattern macro bind as written. A name the macro's own quote binds
+is renamed like any other quote binder, so the arm cannot see it (tests/macros/33).
+
+### Sharing macros across modules
+
+In a project, `pub macro fn` exports a macro, and other modules import it by name with the usual
+syntax, next to functions and types: `import dsl.{list_of, pair_of, total}`. Imports are resolved
+before a module's macros are expanded, so an imported macro is used like a local one.
+
+- The same works across packages: a dependency's `pub macro fn` is imported as
+  `import foo.m.{name}` (tests/packages/16_macro_dep).
+- Importing a macro that is not `pub` is M0110; using a macro that was not imported is M1101.
+- A local `macro fn` with the same name as an imported one is M1102.
+- Import cycles are M0111, whether the modules share macros, functions or both.
+- Imported macro names are dropped from the `import` that `mizan expand` prints, since the
+  expanded program no longer uses them.
+- Free names in an exported macro's expansion (functions, types, other macros) resolve where the
+  macro is used, not where it is declared. If `pub macro fn outer` expands to `helper(...)` or
+  `inner!(...)`, the importing module must import `helper` or `inner` too, so they must be `pub`.
 
 A block DSL (tests/macros/04_routes_dsl.mz):
 
@@ -179,6 +274,12 @@ one-character strings) and `s.hash()`.
 | M1107 | expansion nested more than 128 levels |
 | M1108 | macro syntax reached the checker unexpanded (a tool without the expander) |
 | M1109 | internal error in the macro library |
+| M1110 | a repetition walks lists of different lengths |
+| M1111 | a repetition has nothing to repeat: no spliced variable is a list |
+| M1112 | `$( ... )+` over empty lists |
+
+Project errors for shared macros use the existing project codes: M0110 (private macro
+imported), M0111 (import cycle).
 
 ## Tooling
 
@@ -188,16 +289,18 @@ one-character strings) and `s.hash()`.
   syntax tree) and formats everything around them; `macro fn` declarations are formatted like
   functions.
 - The language server shows diagnostics of expanded code at the use site, with the note.
+  Hover on a macro use's name shows its expansion (expression, items, type or pattern), and
+  go-to-definition on it jumps to the `macro fn`, also across modules of a project.
 
 ## Supported / not yet
 
 | Area | Supported | Not yet |
 |---|---|---|
-| Declarations | `macro fn` with Expr, Type, Pattern, Block, Tokens, Record, Enum, Item parameters; Expr and Items results | `Type` results in type position; generic or contract-carrying macros; helper `fn`s of the user's own that use `quote` (only the macro library has them); exporting macros across modules of a project |
-| Uses | `name!(...)` and `name! { ... }` in expressions, `name! { ... }` as items, `@name(args)` on items, stacked attributes, macros expanding to macro uses | macro uses in type and pattern position |
-| Quote | `$x`, `${expr}`, `stringify($x)`, nesting | `$(...)*` repetition (use `sep_by` / `on_lines` over a list), splices inside string literals |
+| Declarations | `macro fn` with Expr, Type, Pattern, Block, Tokens, Record, Enum, Item parameters; Expr, Items, Type and Pattern results; `pub macro fn` exported to other modules of a project | generic or contract-carrying macros; helper `fn`s of the user's own that use `quote` (only the macro library has them) |
+| Uses | `name!(...)` and `name! { ... }` in expressions, `name! { ... }` as items, `@name(args)` on items, `name!(...)` in type and pattern position, stacked attributes, macros expanding to macro uses | qualified uses (`dsl.name!()`); definition-site resolution of an exported macro's free names |
+| Quote | `$x`, `${expr}`, `stringify($x)`, nesting, repetition `$(...)*`, `$(...)+` with an optional one-token separator, nested, in lockstep | `$(...)?`; separators longer than one token; splices inside string literals |
 | Syntax API | tokens, `Decl` with fields, variants and structured types, a token cursor, expression splitting | a full syntax tree (`Expr` nodes to match on), parsing types or patterns from a cursor |
 | Hygiene | renaming of let/var/for, parameter and match-arm binders; `unhygienic` | `scope { s => }` and `select` binders; protecting a quote's free names from a user's local of the same name |
 | Execution | pure, deterministic, depth limit 128, use-site spans and notes | a step limit for macro bodies that never return |
 | Derives | Eq, Show, Hash, Ord, Json on non-generic records and enums | generic types, `Map` and `Float64` in Json, custom field names |
-| Tooling | `mizan expand`, `mizan fmt`, LSP diagnostics | LSP hover showing a use's expansion; go-to-definition for macros |
+| Tooling | `mizan expand`, `mizan fmt`, LSP diagnostics, hover with the expansion, go-to-definition for macro uses | completion of macro names; semantic tokens inside quotes |

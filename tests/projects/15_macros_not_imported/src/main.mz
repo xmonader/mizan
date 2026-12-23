@@ -1,0 +1,7 @@
+module main
+
+import util.{one}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${double!(one())}")
+}

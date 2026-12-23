@@ -1,0 +1,11 @@
+module main
+
+import util.{double}
+
+macro fn double(e: Expr) -> Expr {
+  quote { $e + $e }
+}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${double!(2)}")
+}

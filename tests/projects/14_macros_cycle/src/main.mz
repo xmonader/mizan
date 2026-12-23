@@ -1,0 +1,7 @@
+module main
+
+import a.{from_a}
+
+pub fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${from_a!(1)}")
+}

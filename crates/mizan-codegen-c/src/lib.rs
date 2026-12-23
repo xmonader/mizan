@@ -2108,7 +2108,7 @@ impl<'a> Gen<'a> {
 
     fn pat_cond(&mut self, p: &Pattern, src: &str) -> String {
         match &p.kind {
-            PatKind::Wild | PatKind::Bind(_) => "1".into(),
+            PatKind::Wild | PatKind::Bind(_) | PatKind::Macro(_) => "1".into(),
             PatKind::Int(n) => format!("(MZ_ISINT({src}.t) && {src}.u.i == {})", int_lit(*n)),
             // A UInt64 value above Int's range is stored with the sign bit set, so the `>= 0` of
             // a pattern's lower bound (always in Int range) excludes it, as it should.

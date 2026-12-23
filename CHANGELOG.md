@@ -36,6 +36,16 @@ the README.
   independently audited. TLS 1.2 is not supported ([docs/tls.md](docs/tls.md)).
 - `std.http` URLs that are neither `http://` nor `https://` are reported as
   ``bad URL `...` (expected http:// or https://host[:port]/path)``.
+- Macro repetition in `quote`: `$( ... )*` and `$( ... )+` with an optional one-token separator,
+  over `List[Code]` values walked in lockstep, nested; errors M1110 (lengths differ), M1111
+  (nothing to repeat) and M1112 (`+` over empty lists) ([docs/macros.md](docs/macros.md)).
+- Macros returning `Type` and `Pattern`, used as `name!(...)` in type and pattern position;
+  binders a pattern macro's own quote writes are hygienic.
+- `pub macro fn` exports a macro to other modules of a project and to depending packages,
+  imported with `import m.{name}`; private macros are M0110.
+- The language server's hover on a macro use shows its expansion, and go-to-definition jumps to
+  the `macro fn`.
+- `mizan fmt` no longer prints `pub` twice on `pub macro fn`.
 - The LLVM backend's rejection codes are now `M1300`-`M1306` (they were `M1100`-`M1106`, which
   clashed with the macro codes `M1101`-`M1109`).
 - REPL notes that name a location of the generated session program show `<session>`, or `<input>:L:C`
