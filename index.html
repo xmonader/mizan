@@ -545,7 +545,7 @@ total = 15</code></pre><!-- /out -->
           <li>Scopes, actors, bounded channels, <code>select</code>; <code>par_map</code> on threads in native builds</li>
           <li>Traits with laws and default methods, associated types, generic impls, <code>dyn Trait</code>, <code>From</code> in <code>?</code>, sized integer types</li>
           <li>Affine resource types with deterministic drop</li>
-          <li>Hygienic macros and <code>@derive(Eq, Show, Hash, Ord, Json)</code></li>
+          <li>Hygienic macros in expression, item, type and pattern position, with <code>$(...)*</code> repetition, shared across modules; <code>@derive(Eq, Show, Hash, Ord, Json)</code></li>
           <li>Packages with path and git dependencies, a lockfile, capability manifests, and a signed registry</li>
           <li>Standard library: strings, lists, maps, sets, time, JSON, linear-time regex, logging, BigInt, Decimal; TCP, UDP and HTTP/1.1 in the interpreter; a C FFI</li>
         </ul>
@@ -561,7 +561,6 @@ total = 15</code></pre><!-- /out -->
           <li>Parallel <code>spawn</code>ed tasks: only <code>par_map</code> runs in parallel; the interpreter runs it sequentially</li>
           <li><code>Float64</code>, closures and <code>dyn</code> in proved code; <code>@proved(laws)</code>; removing run-time checks from proved code</li>
           <li>A mechanized link between the Lean model and the Rust implementation</li>
-          <li>Macro repetition <code>$(...)*</code>, macros in type and pattern position</li>
           <li>Testing on platforms other than x86-64 Linux</li>
         </ul>
       </div>
