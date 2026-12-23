@@ -180,13 +180,57 @@ static inline void mz_drop(V v) {
 /* Only this reference points to `o`, so it may be changed in place. */
 static inline int mz_uniq(MzObj *o) { int64_t rc = MZ_RC_ACQ(o); return rc == 1 || rc == MZ_SHARED + 1; }
 
+/* Small blocks: every request of up to MZ_POOL_MAX bytes is rounded up to a multiple of 16
+   (malloc's own granularity, so this costs no memory), and the objects mz_free releases (strings,
+   ranges, records, variants, list and tuple headers, closures) go to a per-thread free list of
+   their size class instead of back to malloc, to be handed out again by mz_alloc. Every block on a
+   list is an ordinary malloc block at least as large as its class, so code that frees a reused
+   block with free() stays correct. A list keeps at most MZ_POOL_KEEP blocks. */
+#define MZ_POOL_MAX 128
+#define MZ_POOL_KEEP 4096
+#define MZ_ROUND16(n) (((n) + 15) & ~(size_t)15)
+#if defined(MZ_NO_POOL)
+#define MZ_POOL 0
+#elif (defined(__GNUC__) || defined(__clang__)) && !defined(__wasm__)
+#define MZ_POOL 1
+typedef struct MzFree { struct MzFree *next; } MzFree;
+static __thread MzFree *mz_pool[MZ_POOL_MAX / 16 + 1];
+static __thread int32_t mz_pool_n[MZ_POOL_MAX / 16 + 1];
+#elif defined(__wasm__)
+#define MZ_POOL 1
+typedef struct MzFree { struct MzFree *next; } MzFree;
+static MzFree *mz_pool[MZ_POOL_MAX / 16 + 1];
+static int32_t mz_pool_n[MZ_POOL_MAX / 16 + 1];
+#else
+#define MZ_POOL 0
+#endif
 static void *mz_alloc(size_t n) {
-    void *p = malloc(n ? n : 1);
+    if (n <= MZ_POOL_MAX) {
+        n = n ? MZ_ROUND16(n) : 16;
+#if MZ_POOL
+        MzFree *f = mz_pool[n >> 4];
+        if (f) { mz_pool[n >> 4] = f->next; mz_pool_n[n >> 4]--; return f; }
+#endif
+    }
+    void *p = malloc(n);
     if (!p) { fflush(stdout); fputs("panic: out of memory\n", stderr); exit(1); }
     return p;
 }
+/* Release a block that mz_alloc or mz_realloc returned for a request of at least `n` bytes. */
+static inline void mz_pfree(void *p, size_t n) {
+#if MZ_POOL
+    if (n <= MZ_POOL_MAX) {
+        size_t c = n ? MZ_ROUND16(n) >> 4 : 1;
+        if (mz_pool_n[c] < MZ_POOL_KEEP) { MzFree *f = p; f->next = mz_pool[c]; mz_pool[c] = f; mz_pool_n[c]++; return; }
+    }
+#else
+    (void)n;
+#endif
+    free(p);
+}
 static void *mz_realloc(void *q, size_t n) {
-    void *p = realloc(q, n ? n : 1);
+    if (n <= MZ_POOL_MAX) n = n ? MZ_ROUND16(n) : 16;
+    void *p = realloc(q, n);
     if (!p) { fflush(stdout); fputs("panic: out of memory\n", stderr); exit(1); }
     return p;
 }
@@ -213,7 +257,7 @@ static MzStr *mz_str_alloc(int64_t n) {
     return s;
 }
 /* The number of characters (code points) of `s`, counted once. */
-static int64_t mz_str_chars(MzStr *s) {
+static inline int64_t mz_str_chars(MzStr *s) {
 #if defined(__GNUC__) || defined(__clang__)
     int64_t c = __atomic_load_n(&s->nch, __ATOMIC_RELAXED);
 #else
@@ -291,14 +335,13 @@ static V mz_agg(int t, const MzDesc *d, const V *f) {
 static MzAgg *mz_agg_uniq(V *p) {
     MzAgg *o = AGG(*p);
     if (mz_uniq(&o->h)) return o;
-    V tmp[64];
-    V *f = o->d->n <= 64 ? tmp : mz_alloc((size_t)o->d->n * sizeof(V));
-    for (int i = 0; i < o->d->n; i++) f[i] = mz_dup(o->f[i]);
-    V c = mz_agg(p->t, o->d, f);
-    if (f != tmp) free(f);
+    int n = o->d->n;
+    MzAgg *c = mz_alloc(sizeof(MzAgg) + (size_t)n * sizeof(V));
+    c->h.rc = 1; c->d = o->d;
+    for (int i = 0; i < n; i++) c->f[i] = mz_dup(o->f[i]);
     mz_drop(*p);
-    *p = c;
-    return AGG(c);
+    p->u.o = &c->h;
+    return c;
 }
 static V mz_range_v(int64_t lo, int64_t hi) {
     MzRange *r = mz_alloc(sizeof(MzRange));
@@ -331,11 +374,12 @@ static V mz_undyn(V d) { V x = mz_dup(DYN(d)->v); mz_drop(d); return x; }
 
 static void mz_free(V v) {
     switch (v.t) {
-    case T_STR: case T_RANGE: free(v.u.o); break;
+    case T_STR: mz_pfree(v.u.o, sizeof(MzStr) + (size_t)STR(v)->cap + 1); break;
+    case T_RANGE: mz_pfree(v.u.o, sizeof(MzRange)); break;
     case T_LIST: case T_TUPLE: case T_ARGS: {
         MzVec *o = VEC(v);
         for (int64_t i = 0; i < o->len; i++) mz_drop(o->a[i]);
-        free(o->a); free(o); break;
+        free(o->a); mz_pfree(o, sizeof(MzVec)); break;
     }
     case T_MAP: {
         MzMap *m = MAP(v);
@@ -344,13 +388,15 @@ static void mz_free(V v) {
     }
     case T_REC: case T_VAR: {
         MzAgg *a = AGG(v);
-        for (int i = 0; i < a->d->n; i++) mz_drop(a->f[i]);
-        free(a); break;
+        int n = a->d->n;
+        for (int i = 0; i < n; i++) mz_drop(a->f[i]);
+        mz_pfree(a, sizeof(MzAgg) + (size_t)n * sizeof(V)); break;
     }
     case T_FUNC: {
         MzFn *f = (MzFn *)v.u.o;
-        for (int i = 0; i < f->n; i++) mz_drop(f->env[i]);
-        free(f); break;
+        int n = f->n;
+        for (int i = 0; i < n; i++) mz_drop(f->env[i]);
+        mz_pfree(f, sizeof(MzFn) + (size_t)n * sizeof(V)); break;
     }
     case T_DYN: mz_drop(DYN(v)->v); free(v.u.o); break;
     case T_NET: mz_net_free(v); break;
@@ -1157,7 +1203,7 @@ static V mz_tup(V r, int64_t i, const char *site) {
     if (r.t == T_TUPLE && i < VEC(r)->len) return VEC(r)->a[i];
     mz_panicf(site, "internal error: no tuple field `%lld`", (long long)i);
 }
-static V mz_index(V r, V k, const char *site) {
+static V mz_index_slow(V r, V k, const char *site) {
     if (r.t == T_LIST) {
         int64_t i = mz_toi(k), n = VEC(r)->len;
         if (i < 0 || i >= n) mz_panicf(site, "index %lld is out of bounds for a list of length %lld", (long long)i, (long long)n);
@@ -1172,6 +1218,11 @@ static V mz_index(V r, V k, const char *site) {
         return MAP(r)->v[i];
     }
     mz_panic(site, "invalid place");
+}
+/* `r[k]`: the common case, an `Int` index inside a list, is inlined. */
+static inline V mz_index(V r, V k, const char *site) {
+    if (r.t == T_LIST && k.t == T_INT && (uint64_t)k.u.i < (uint64_t)VEC(r)->len) return VEC(r)->a[k.u.i];
+    return mz_index_slow(r, k, site);
 }
 static V *mz_mut_field(V *p, int fid, const char *site) {
     if (p->t == T_REC) {
@@ -1370,7 +1421,7 @@ static const char *mz_memmem(const char *h, int64_t hn, const char *n, int64_t n
 #define UNUSED (void)a0; (void)a1; (void)site
 static V mz_strs_push(MzVec *o, const char *p, int64_t n) { mz_vec_push(o, mz_str(p, n)); return MZ_UNIT; }
 
-BI(len) {
+static V mz_b_len_slow(V r, V a0, V a1, const char *site) {
     UNUSED;
     switch (r.t) {
     case T_STR: return mz_int(mz_str_chars(STR(r)));
@@ -1379,6 +1430,12 @@ BI(len) {
     case T_RANGE: return mz_int(RNG(r)->hi - RNG(r)->lo);
     default: mz_nomethod("len", r, site);
     }
+}
+/* `len()`: lists, and strings whose character count is known, without a call. */
+static inline V mz_b_len(V r, V a0, V a1, const char *site) {
+    if (r.t == T_LIST) return mz_int(VEC(r)->len);
+    if (r.t == T_STR) return mz_int(mz_str_chars(STR(r)));
+    return mz_b_len_slow(r, a0, a1, site);
 }
 BI(is_empty) {
     UNUSED;
