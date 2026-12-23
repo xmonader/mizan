@@ -55,7 +55,8 @@ fn check(path: &Path, tmp: &Path) -> Outcome {
         }
         return Outcome::Fail(format!("build failed:\n{err}"));
     }
-    let native = out(Command::new(&exe).args(&args).current_dir(dir));
+    // the deterministic schedule runs tasks in the interpreter's order (docs/parallel.md)
+    let native = out(Command::new(&exe).args(&args).current_dir(dir).env("MIZAN_SCHEDULE", "deterministic"));
     let _ = std::fs::remove_file(&exe);
     if native != interp {
         return Outcome::Fail(format!(

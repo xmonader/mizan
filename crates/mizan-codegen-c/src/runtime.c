@@ -64,6 +64,7 @@ static void mz_catch_pop(MzCatch *c) { mz_catch_top = c->prev; }
 static V mz_c_smap(V r, V xs, V f, const char *site, int res);
 static V mz_c_join(V r, const char *site);
 static void mz_conc_free(V v);
+static void mz_unlock_all(void);
 static int mz_exit_code;
 static void mz_program(void);
 /* Foreign functions are declared under a private name bound to the real symbol, so their exact
@@ -101,9 +102,42 @@ static inline V mz_fbits(uint64_t b) { V v; v.t = T_FLOAT; memcpy(&v.u.f, &b, 8)
 static inline V mz_obj(int t, void *o) { V v; v.t = t; v.u.o = (MzObj *)o; return v; }
 static inline int mz_truth(V v) { return v.t == T_BOOL && v.u.i; }
 static inline int64_t mz_toi(V v) { return v.t == T_INT ? v.u.i : 0; }
-static inline V mz_dup(V v) { if (ISHEAP(v) && v.u.o->rc > 0) v.u.o->rc++; return v; }
+/* Reference counts. A count at or above MZ_SHARED marks an object that more than one thread may
+ * reach (docs/parallel.md): its count is changed with atomic operations and holds MZ_SHARED plus
+ * the number of references. Every other object belongs to one task, and its count is a plain
+ * integer. Objects are marked shared when they cross between tasks in parallel mode (`mz_share`);
+ * handles (scopes, tasks, channel ends, actors) are shared from birth. Negative counts are
+ * immortal objects (literals), never counted or freed. */
+#define MZ_SHARED ((int64_t)1 << 48)
+#ifdef MZ_THREADS
+#define MZ_RC_LOAD(o) __atomic_load_n(&(o)->rc, __ATOMIC_RELAXED)
+#define MZ_RC_INC(o) __atomic_fetch_add(&(o)->rc, 1, __ATOMIC_RELAXED)
+#define MZ_RC_DEC(o) __atomic_sub_fetch(&(o)->rc, 1, __ATOMIC_ACQ_REL)
+#define MZ_RC_ACQ(o) __atomic_load_n(&(o)->rc, __ATOMIC_ACQUIRE)
+#else
+#define MZ_RC_LOAD(o) ((o)->rc)
+#define MZ_RC_INC(o) ((o)->rc++)
+#define MZ_RC_DEC(o) (--(o)->rc)
+#define MZ_RC_ACQ(o) ((o)->rc)
+#endif
+static inline V mz_dup(V v) {
+    if (ISHEAP(v)) {
+        int64_t rc = MZ_RC_LOAD(v.u.o);
+        if (rc > 0) { if (rc < MZ_SHARED) v.u.o->rc = rc + 1; else MZ_RC_INC(v.u.o); }
+    }
+    return v;
+}
 static void mz_free(V v);
-static inline void mz_drop(V v) { if (ISHEAP(v) && v.u.o->rc > 0 && --v.u.o->rc == 0) mz_free(v); }
+static inline void mz_drop(V v) {
+    if (ISHEAP(v)) {
+        int64_t rc = MZ_RC_LOAD(v.u.o);
+        if (rc <= 0) return;
+        if (rc < MZ_SHARED) { v.u.o->rc = rc - 1; if (rc == 1) mz_free(v); }
+        else if (MZ_RC_DEC(v.u.o) == MZ_SHARED) mz_free(v);
+    }
+}
+/* Only this reference points to `o`, so it may be changed in place. */
+static inline int mz_uniq(MzObj *o) { int64_t rc = MZ_RC_ACQ(o); return rc == 1 || rc == MZ_SHARED + 1; }
 
 static void *mz_alloc(size_t n) {
     void *p = malloc(n ? n : 1);
@@ -163,7 +197,7 @@ static V mz_list_empty(void) { return mz_obj(T_LIST, mz_vec_new(0)); }
 static V mz_tuple2(V a, V b) { V xs[2] = {a, b}; return mz_vec_from(T_TUPLE, xs, 2); }
 static MzVec *mz_vec_uniq(V *p) {
     MzVec *o = VEC(*p);
-    if (o->h.rc == 1) return o;
+    if (mz_uniq(&o->h)) return o;
     MzVec *c = mz_vec_new(o->len);
     for (int64_t i = 0; i < o->len; i++) c->a[i] = mz_dup(o->a[i]);
     c->len = o->len;
@@ -181,7 +215,7 @@ static MzMap *mz_map_new(int64_t cap) {
 static V mz_map_empty(void) { return mz_obj(T_MAP, mz_map_new(0)); }
 static MzMap *mz_map_uniq(V *p) {
     MzMap *o = MAP(*p);
-    if (o->h.rc == 1) return o;
+    if (mz_uniq(&o->h)) return o;
     MzMap *c = mz_map_new(o->len);
     for (int64_t i = 0; i < o->len; i++) { c->k[i] = mz_dup(o->k[i]); c->v[i] = mz_dup(o->v[i]); }
     c->len = o->len;
@@ -197,7 +231,7 @@ static V mz_agg(int t, const MzDesc *d, const V *f) {
 }
 static MzAgg *mz_agg_uniq(V *p) {
     MzAgg *o = AGG(*p);
-    if (o->h.rc == 1) return o;
+    if (mz_uniq(&o->h)) return o;
     V tmp[64];
     V *f = o->d->n <= 64 ? tmp : mz_alloc((size_t)o->d->n * sizeof(V));
     for (int i = 0; i < o->d->n; i++) f[i] = mz_dup(o->f[i]);
@@ -400,6 +434,7 @@ static char *mz_show_c(V v, int top) { MzSB b; sb_init(&b); sb_show(&b, v, top);
 #define MZ_NORET
 #endif
 static MZ_NORET void mz_die(MzSB *b) {
+    mz_unlock_all();
     if (mz_catch_top) {
         MzCatch *c = mz_catch_top;
         mz_catch_top = c->prev;
@@ -866,8 +901,8 @@ static int mz_streq(V a, V b) { return a.t == T_STR && STR(a)->len == STR(b)->le
 /* `with`: an owned unique copy of a record or map */
 static V mz_with_copy(V v, const char *site) {
     V c = mz_dup(v);
-    if (c.t == T_REC) { if (AGG(c)->h.rc != 1) mz_agg_uniq(&c); return c; }
-    if (c.t == T_MAP) { if (MAP(c)->h.rc != 1) mz_map_uniq(&c); return c; }
+    if (c.t == T_REC) { if (!mz_uniq(&AGG(c)->h)) mz_agg_uniq(&c); return c; }
+    if (c.t == T_MAP) { if (!mz_uniq(&MAP(c)->h)) mz_map_uniq(&c); return c; }
     mz_panic(site, "internal error: bad `with` receiver");
 }
 static void mz_with_field(V *r, int fid, V val) {
@@ -1324,8 +1359,14 @@ BI(join) {
 BI(to_list) { UNUSED; if (r.t == T_RANGE) return mz_iter_list(r, site); mz_nomethod("to_list", r, site); }
 static V mz_print(V r, V a0, int nl, const char *site) {
     if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod(nl ? "print_line" : "print", r, site);
+#ifdef MZ_THREADS
+    flockfile(stdout); /* a line printed by one task is never split by another's */
+#endif
     if (a0.t == T_STR) fwrite(STR(a0)->s, 1, (size_t)STR(a0)->len, stdout);
     if (nl) fputc('\n', stdout);
+#ifdef MZ_THREADS
+    funlockfile(stdout);
+#endif
     return mz_ok(MZ_UNIT);
 }
 BI(print_line) { UNUSED; return mz_print(r, a0, 1, site); }
