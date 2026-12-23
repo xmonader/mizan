@@ -1,0 +1,28 @@
+// Mizan Core subset: integer edge cases. Every function with no parameters is run by
+// crates/mizan-cli/tests/lean_link_programs.rs through the Rust interpreter and the Lean
+// reference evaluator (proof/RefMain.lean); both must agree.
+fn int_min() -> Int = -9223372036854775807 - 1
+
+fn min_rem_minus_one() -> Int = int_min() % -1 // traps: the quotient 2^63 overflows
+
+fn min_div_minus_one() -> Int = int_min() / -1 // traps: overflow
+
+fn neg_min() -> Int = -int_min() // traps: overflow
+
+fn rem_truncates() -> Int = -7 % 2 // -1: remainder takes the dividend's sign
+
+fn div_truncates() -> Int = -7 / 2 // -3: division truncates toward zero
+
+fn min_rem_two() -> Int = int_min() % 2 // 0
+
+fn max_plus_one() -> Int = 9223372036854775807 + 1 // traps
+
+fn min_minus_one() -> Int = int_min() - 1 // traps
+
+fn mul_overflow() -> Int = 4611686018427387904 * 2 // traps
+
+fn mul_fits() -> Int = 4611686018427387904 * -2 // Int.min
+
+fn div_by_zero() -> Int = 1 / (1 - 1) // traps
+
+fn rem_by_zero() -> Int = 1 % (1 - 1) // traps
