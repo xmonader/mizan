@@ -1504,6 +1504,7 @@ static V mz_print(V r, V a0, int nl, const char *site) {
 }
 BI(print_line) { UNUSED; return mz_print(r, a0, 1, site); }
 BI(print) { UNUSED; return mz_print(r, a0, 0, site); }
+BI(flush) { UNUSED; if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod("flush", r, site); fflush(stdout); return mz_ok(MZ_UNIT); }
 BI(read_only) { UNUSED; if (r.t == T_CAP && r.u.i == CAP_FS) return mz_cap(CAP_FSREAD); mz_nomethod("read_only", r, site); }
 static V mz_io_error(const char *msg) { V m = mz_cstr(msg); return mz_agg(T_REC, mz_ioerror_desc, &m); }
 BI(read_text) {

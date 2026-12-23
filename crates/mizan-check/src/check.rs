@@ -3423,6 +3423,7 @@ impl<'a> Ck<'a> {
             (Named(n, _), "close") if n == "Sender" => (vec![], Unit),
             (Named(n, a), "recv") if n == "Receiver" => (vec![], Ty::option(a.first().cloned().unwrap_or(Ty::Error))),
             (Named(n, _), "print_line" | "print") if n == "Out" => (vec![Str], Ty::result(Unit, named("IoError"))),
+            (Named(n, _), "flush") if n == "Out" => (vec![], Ty::result(Unit, named("IoError"))),
             (Named(n, _), "read_only") if n == "Fs" => (vec![], named("FsRead")),
             (Named(n, _), "read_text") if n == "FsRead" => (vec![named("Path")], Ty::result(Str, named("IoError"))),
             (Named(n, _), "flag") if n == "Args" => (vec![Str], Ty::option(Str)),

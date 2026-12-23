@@ -1806,6 +1806,10 @@ impl<'a> Interp<'a> {
                     Err(e) => err(io_error(e.to_string())),
                 }
             }
+            (Value::Cap(Cap::Out), "flush") => match self.out.flush() {
+                Ok(()) => ok(Value::Unit),
+                Err(e) => err(io_error(e.to_string())),
+            },
             (Value::Cap(Cap::Fs), "read_only") => Value::Cap(Cap::FsRead),
             (Value::Cap(Cap::FsRead), "read_text") => {
                 let p = str_of(&a0);
