@@ -35,12 +35,14 @@ is one translation unit: the runtime (`crates/mizan-codegen-c/src/runtime.c`, em
 - **Same output.** Value display (including floats as Rust prints them), map order (maps are sorted
   vectors under the interpreter's total order), stable sorting, string splitting/trimming with Unicode
   whitespace, argument parsing (`flag`, `positional`) and `read_text` errors follow the interpreter.
-- **Same schedule.** Tasks are coroutines (`ucontext`) on the program's one thread, driven by a C port
-  of the interpreter's scheduler (`mizan-eval/src/sched.rs`): the same baton-passing points, the same
-  FIFO ready queue, the same wake order, per-task `select` rotation, the same cancellation and the same
-  deadlock report, so a concurrent program prints exactly what `mizan run` prints. Panics in tasks,
-  scope bodies and actor handlers are caught with `setjmp`/`longjmp` and re-raised where the interpreter
-  re-raises them. See "Concurrency" below.
+- **Same schedule, when asked.** Native programs run tasks in parallel by default (below). With
+  `MIZAN_SCHEDULE=deterministic`, or when built with `--schedule deterministic`, tasks are coroutines
+  (`ucontext`) on the program's one thread, driven by a C port of the interpreter's scheduler
+  (`mizan-eval/src/sched.rs`): the same baton-passing points, the same FIFO ready queue, the same wake
+  order, per-task `select` rotation, the same cancellation and the same deadlock report, so a
+  concurrent program prints exactly what `mizan run` prints; the differential tests use this mode.
+  Panics in tasks, scope bodies and actor handlers are caught with `setjmp`/`longjmp` and re-raised
+  where the interpreter re-raises them. See "Concurrency" below.
 - **Never wrong code.** A construct the backend does not handle is rejected with a coded diagnostic that
   names it, and nothing is built.
 
@@ -59,11 +61,11 @@ is one translation unit: the runtime (`crates/mizan-codegen-c/src/runtime.c`, em
 | built-in methods on strings, numbers, lists, maps, options, results, ranges, `Args` | supported (all the interpreter has) |
 | `System` capabilities: `out.print`/`print_line`, `fs.read_only().read_text`, `args` | supported |
 | projects (`mizan.toml`, modules, imports) | supported |
-| `scope`, `spawn`/`join`, `map`/`map_result`, deadlines, cancellation, deadlock reports | supported (same schedule as `mizan run`) |
+| `scope`, `spawn`/`join`, `map`/`map_result`, deadlines, cancellation, deadlock reports | supported: in parallel on worker threads, or in the schedule of `mizan run` (`MIZAN_SCHEDULE=deterministic`, see `docs/parallel.md`) |
 | bounded channels: `send`, `try_send`, `recv`, `close`, close when the last sender is dropped | supported |
 | `select` (fair rotation, `after` and `closed` arms) | supported |
 | actors: `start`, `send`, `ask`, run-to-completion handlers, invariants, failures | supported |
-| `s.par_map(xs, f)` (real parallelism on OS threads, see `docs/parallel.md`) | supported |
+| `s.par_map(xs, f)` (on OS threads, see `docs/parallel.md`) | supported |
 | a built-in method the runtime lacks (some `std` modules: clock, rng, fs fakes, env, process, log) | `M1004` |
 | anything the checker left unresolved for this backend | `M1009` |
 | `mizan test` blocks and trait-law property tests | not compiled: use `mizan test` |
@@ -76,7 +78,11 @@ mutation). On non-Unix systems the program runs on the main thread's default sta
 
 ## Concurrency
 
-`crates/mizan-codegen-c/src/conc.c` is the native side of structured concurrency.
+`crates/mizan-codegen-c/src/conc.c` is the native side of structured concurrency. It has two
+schedules, picked when the program first uses a scope or a channel: parallel (the default) and
+deterministic. `docs/parallel.md` describes the parallel one, what it guarantees and how values that
+cross threads are shared; this section describes the deterministic one, which both share where not
+said otherwise.
 
 - **Scheduler.** Task 0 is `main`; each `s.spawn(f)` gets a coroutine with a 64 MiB stack (allocated
   lazily by the OS) and runs at once, the spawner going to the front of the ready queue. A blocking
@@ -85,7 +91,9 @@ mutation). On non-Unix systems the program runs on the main thread's default sta
   close or finishing task moves the tasks waiting on it to the back of the queue. `select ... after d`
   waits with a deadline; when nothing can run and only timed waits remain the runtime sleeps until the
   earliest one. When nothing can run at all, every waiting task is woken with
-  `deadlock: every task is blocked` and one note per task, as in the interpreter.
+  `deadlock: every task is blocked` and one note per task, as in the interpreter. In the parallel
+  schedule the same coroutines run on a pool of worker threads (`MIZAN_THREADS`, else the cores), a
+  spawn queues the new task, and a started task stays on its worker.
 - **Scopes.** The scope body is compiled inline under a panic catcher; `return` and `?` inside it
   give the scope's value. At the end of the scope the runtime cancels the unfinished tasks if the
   body or any task failed, waits for every task, then reports, in the interpreter's order, the body's
@@ -93,7 +101,8 @@ mutation). On non-Unix systems the program runs on the main thread's default sta
   deadline. The call-depth counter, the active catcher and the actor-handler depth are saved and
   restored per task on every switch.
 - **Channels** are ring buffers with ids numbered from 1 in creation order. Dropping the last copy
-  of a `Sender` closes the channel (reference counting decides, as `Rc` does in the interpreter).
+  of a `Sender` closes the channel (reference counting decides, as `Rc` does in the interpreter; the
+  counts of channel ends, tasks, scopes and actors are atomic).
 - **Actors** compile to one C function per handler that takes the fields as places; a message runs
   on a copy of the fields, which replaces them only when the handler and the invariant succeed. A
   panic marks the actor failed with `message (in handler `h` at file:line:col)`.
@@ -136,6 +145,8 @@ million map updates through the sorted-vector map.
 ## Not done yet
 
 - Tasks on non-Unix systems (no `ucontext`): spawning panics there.
+- In the parallel schedule a started task never moves to another worker, and nothing preempts a
+  CPU-bound task (docs/parallel.md, "Not done").
 - A task's stack is 64 MiB (the main program's is 1 GiB): recursion close to the 10 000-call limit
   inside a task with very large frames could overflow it.
 - Unboxed, per-type layouts: values stay uniformly tagged even where the static type is known (arithmetic

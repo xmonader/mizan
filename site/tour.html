@@ -722,7 +722,7 @@ Err(IoError(message: "../secret.txt: path escapes the root"))
         <!-- out:concurrency.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run concurrency.mz</span>
 3*3 + 4*4 = 25</code></pre><!-- /out -->
       </figure>
-      <p>Channels are bounded and typed; <code>select</code> waits on several at once and must have an <code>after</code> or <code>closed</code> arm (see the <a href="index.html#concurrency">example on the home page</a>). Tasks are cooperative and switch only at blocking points in a fixed order, so output is the same on every run, and a deadlock is reported with every waiting task:</p>
+      <p>Channels are bounded and typed; <code>select</code> waits on several at once and must have an <code>after</code> or <code>closed</code> arm (see the <a href="index.html#concurrency">example on the home page</a>). In <code>mizan run</code> tasks switch only at blocking points in a fixed order, so output is the same on every run; native builds run them on every core, with the same results from <code>join</code> and <code>map</code>. A deadlock is reported with every waiting task:</p>
       <figure class="sample">
         <figcaption class="bar">deadlock.mz</figcaption>
         <!-- code:deadlock.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
@@ -745,7 +745,7 @@ Err(IoError(message: "../secret.txt: path escapes the root"))
 <span class="t-note">  = main waits to join task #1 (spawned at deadlock.mz:6:13)</span>
 <span class="t-note">  = task #1 (spawned at deadlock.mz:6:13) waits to receive from channel #1 (created at deadlock.mz:4:18)</span></code></pre><!-- /out -->
       </figure>
-      <p>For speed there is <code>s.par_map(xs, f)</code>. Results come back in the order of <code>xs</code>, whatever the thread count. Native builds run it on OS threads; the interpreter runs it sequentially with the same results.</p>
+      <p>For speed there is <code>s.par_map(xs, f)</code>. Results come back in the order of <code>xs</code>, whatever the thread count. Native builds and the interpreter run it on OS threads.</p>
       <figure class="sample">
         <figcaption class="bar">par_map.mz</figcaption>
         <!-- code:par_map.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main

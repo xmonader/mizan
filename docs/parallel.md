@@ -1,9 +1,153 @@
-# Real parallelism: `s.par_map`
+# Parallelism: the parallel schedule and `s.par_map`
 
-Structured concurrency (`scope`, `spawn`, channels, `select`, actors) is deterministic by design: tasks
-take turns on one baton, so a program prints the same thing on every run. That gives concurrency, not
-speed. `s.par_map(xs, f)` is the one construct that runs Mizan code on several cores at once, and it
-stays deterministic because the checker only lets it run code that cannot observe the interleaving.
+Structured concurrency (`scope`, `spawn`, channels, `select`, actors) has two schedules in native
+builds:
+
+- **Parallel** (the default of `mizan build`): spawned tasks and actor handlers run on a pool of
+  worker threads, several at once.
+- **Deterministic**: tasks take turns on one baton, on one thread, in a fixed order, so a program
+  prints the same thing on every run. This is the schedule of `mizan run` and `mizan test`, and of
+  native programs started with `MIZAN_SCHEDULE=deterministic`.
+
+Data races are impossible in both: values have value semantics, there is no shared mutable state,
+and tasks talk only through channels, actors and `join`. What the parallel schedule gives up is a
+fixed interleaving: lines printed by different tasks can come out in a different order on each run.
+Results that do not depend on the interleaving (below) are the same in both schedules.
+
+`s.par_map(xs, f)` is the other source of parallelism: it runs a pure function over a list on
+several threads, in both schedules and in the interpreter.
+
+## Choosing the schedule
+
+| Where | Schedule |
+|---|---|
+| `mizan run`, `mizan test`, the REPL | deterministic (the interpreter; `par_map` is parallel) |
+| a program built with `mizan build` (C or LLVM backend) | parallel, unless `MIZAN_SCHEDULE=deterministic` |
+| a program built with `mizan build --schedule deterministic` | deterministic, unless `MIZAN_SCHEDULE=parallel` |
+| `mizan build --lib` (C static library) | deterministic |
+| `--target wasm32-wasi` | single-threaded (docs/wasm.md) |
+
+`MIZAN_SCHEDULE` must be `parallel` or `deterministic`; any other value stops the program with exit
+code 2 when it first uses a scope or a channel. `MIZAN_THREADS` (a positive number) sets the number
+of worker threads; the default is the number of available cores. `MIZAN_THREADS=1` keeps the
+parallel schedule's rules (a spawn does not run the new task first) on one thread.
+
+The differential tests (`crates/mizan-cli/tests/native.rs`, `llvm.rs`, `macros.rs`) run native
+programs with `MIZAN_SCHEDULE=deterministic` and compare them with the interpreter byte for byte.
+
+## What the parallel schedule guarantees
+
+Deterministic, whatever the thread count and timing:
+
+- The value of `t.join()`, of `s.map(xs, f)`, `s.map_result(xs, f)` and `s.par_map(xs, f)`, and of a
+  scope, given that the tasks themselves compute deterministic results.
+- Values from one sender arrive in the order it sent them; a bounded channel never holds more than
+  its capacity.
+- An actor runs one handler at a time, to completion, in the order its messages were queued; an
+  `ask` gets the reply to its own message. Totals kept by an actor are exact (conformance 262, 269).
+- A scope waits for all its tasks. A panicking task fails its scope: its unfinished siblings are
+  cancelled at once (a task waiting in a blocking operation fails with
+  `task cancelled: another task of its scope failed`; a task no worker has started yet does not run;
+  a task spawned into the scope afterwards is cancelled too), and the scope reports the first real
+  panic in spawn order (conformance 264).
+- Deadlock is reported, with one note per blocked task in task order, when no task can run and none
+  waits for a timeout (conformance 265).
+- A line printed with `print_line` is never split by another task's output.
+
+Not deterministic:
+
+- The order in which lines printed by different tasks appear.
+- Which arm of a `select` fires when several channels are ready, the order of values from
+  different senders on one channel, and the order of messages from different tasks to one actor.
+- Where a task notices cancellation: CPU-bound code is not interrupted, only blocking operations
+  fail.
+- Whether a program that deadlocks only under some interleavings deadlocks on a given run.
+
+Differences from the deterministic schedule that a program can observe:
+
+- `s.spawn(f)` queues the task and returns at once. In the deterministic schedule the new task runs
+  first until it blocks or finishes, and a panic it raises before blocking is raised by `spawn`; in
+  the parallel schedule that panic is reported by `join` or at the end of the scope.
+- A failed task cancels its siblings at once, not only when the scope's body reaches its end. When
+  the body itself fails only because of that (it joined a cancelled task, or it deadlocked waiting
+  for the failed task), the scope reports the task's panic, the cause.
+- An `ask` waiting for its reply is not cancelled; the task notices cancellation at its next
+  blocking operation.
+
+Every conformance program that uses tasks, channels or actors ends the same way (exit code and
+panic message) in both schedules; `concurrent_programs_end_alike` in
+`crates/mizan-cli/tests/parallel.rs` checks this for all of them.
+
+## How it works (native)
+
+`crates/mizan-codegen-c/src/conc.c`; the LLVM backend links the same runtime.
+
+- **M:N threads.** Tasks are `ucontext` coroutines with 64 MiB stacks (committed lazily by the OS).
+  The program's thread is worker 0 and runs `main`; the other workers start with the first scope or
+  channel. A new task waits in a shared queue until an idle worker starts it. From then on the task
+  stays on that worker: when it blocks it parks in its worker's scheduler, and a wake puts it on that
+  worker's own queue. Tasks never move between threads because C compilers may keep the address of
+  a thread-local variable (the call depth, the panic catcher) in a register across a call, which
+  would be wrong after a move. The cost is balance: a ready task waits for its own worker even when
+  another one is idle. There is no work stealing and no preemption: a task runs until it blocks or
+  ends.
+- **One lock** guards the scheduler, channels, scopes and actor queues. Mizan code runs without it.
+  A task parks by releasing the lock and switching to its worker's scheduler; since only that worker
+  can resume it, a wake that comes in between cannot resume it twice.
+- **Deadlock** is detected by the last worker to go idle: no worker runs a task, no task is ready
+  and none waits for a timeout, but some task waits. Every waiting task is then woken with the
+  report, as in the deterministic schedule.
+- **Timeouts** (`select ... after`): idle workers sleep until the earliest timed wait. Deadlines are
+  checked at scope operations, as before.
+- **Actors.** A message is queued under the lock; if no handler of that actor is running, the
+  sender runs the queued handlers itself, without the lock, one at a time. An `ask` whose actor is
+  busy on another worker waits for its reply slot to be filled.
+- **Panics** use `setjmp`/`longjmp` as before; a panic raised while the lock is held releases it
+  before jumping, since catchers are only set where the lock is not held.
+
+### Values that cross threads
+
+A value can reach another task only through a spawned closure, a channel, an actor message or
+reply, or a task's result. In the parallel schedule each of these marks the value and everything it
+reaches as **shared** (`mz_share`): its reference count gets a high flag bit and from then on is
+changed with atomic operations. Every other object belongs to one task and keeps a plain count, so
+code that shares nothing runs as before. Copy on write stays correct: an object is changed in place
+only when its count (without the flag) is 1, read with acquire ordering, which is the rule of Rust's
+`Arc::get_mut`. Channel ends, tasks, scopes and actors are shared from birth. The deterministic
+schedule marks nothing.
+
+The alternatives were measured on the development machine (4 cores, GCC 13; other builds were
+running, so wall times are noisy):
+
+| Choice | Measured |
+|---|---|
+| plain counts for unshared objects, atomic for shared ones (chosen) | `bench/loops.mz`: +0.4% instructions (C), -0.04% (LLVM) against the runtime before this change; `bench/fib.mz`: unchanged (valgrind) |
+| every count atomic | `bench/loops.mz`: 1% to 10% slower than the chosen scheme |
+| a deep copy at every crossing instead of sharing | `bench/tasks.mz` (16 tasks capture one 1 000 000-element list): 261 MiB peak memory instead of 17 MiB, about 20% slower |
+
+### ThreadSanitizer
+
+The runtime tells ThreadSanitizer about its coroutine switches (`__tsan_switch_to_fiber`), so a C
+build with `-fsanitize=thread` checks the parallel schedule. `thread_sanitizer_finds_no_race` in
+`crates/mizan-cli/tests/parallel.rs` builds the stress program and six of the 26x conformance
+programs that way and runs each with 2, 4 and 8 threads; it reports nothing. As a check that the
+tool sees the runtime, a build with sharing turned off reports 17 races in the stress program.
+ThreadSanitizer found one real race while this was written (an unlocked first-use check of the
+scheduler), now fixed.
+
+### Tests
+
+- `parallel_conformance_programs`: conformance programs 260-269 (join results, a channel fed by four
+  producers, an actor counter, `select` timeouts, cancellation on panic, deadlock, nested scopes, a
+  large list read by four tasks while main changes its own copy, close on the last sender drop,
+  concurrent `ask`s) meet their `expect-*` lines on 12 runs each with 1 to 16 threads, in the C and
+  LLVM backends. They also run deterministically in the interpreter and the differential tests.
+- `parallel_stress` (`crates/mizan-cli/tests/parallel/stress.mz`): 16 producers, 4 workers selecting
+  with `closed` and `after` arms, an actor whose total is checked against main's, and 20 tasks
+  cancelled by a sibling's panic; 30 runs per backend give the interpreter's output.
+- `schedule_flag_and_variable`: `--schedule deterministic` and `MIZAN_SCHEDULE`.
+
+## `s.par_map(xs, f)`
 
 ```mizan
 fn mix(x: Int) -> Int { ... }   // pure CPU work
@@ -14,9 +158,10 @@ let ys = scope(deadline: 5.seconds) { s =>
 ```
 
 `s.par_map(xs, f)` has the type of `s.map(xs, f)` for a non-`Result` function: `List[T]` and
-`fn(T) -> U` give `List[U]`. It runs in both backends; only native builds (`mizan build`) run it on several threads.
+`fn(T) -> U` give `List[U]`. It runs on several threads in native builds (both schedules) and in the
+interpreter.
 
-## Safe by construction (`M0470`)
+### Safe by construction (`M0470`)
 
 The checker accepts `s.par_map(xs, f)` only when it can see that `f` is pure and that everything
 crossing threads is plain data:
@@ -37,7 +182,7 @@ error[M0470]: `par_map` runs its function on other threads, so it must be pure: 
 So a `par_map` function cannot print, read files, send on a channel, talk to an actor or spawn
 tasks; there is nothing it could do whose order another worker could see.
 
-## Determinism
+### Determinism
 
 - Results come back in the order of `xs`, whatever the thread count.
 - If `f` panics for some elements, the panic raised is the one of the lowest failing index, which is
@@ -46,53 +191,74 @@ tasks; there is nothing it could do whose order another worker could see.
   cores. `xs` is cut into that many contiguous chunks, one per thread.
 - The call-depth limit (10 000) counts from 0 inside each worker.
 
-`crates/mizan-cli/tests/parallel.rs` runs a 10 000-element `par_map` (tuples with strings) 20 times in
-the interpreter with 2, 3, 4, 8 and 16 threads and 20 times natively with 1 to 8 threads, and requires
+`par_map_is_deterministic` runs a 10 000-element `par_map` (tuples with strings) 20 times in the
+interpreter with 2, 3, 4, 8 and 16 threads and 20 times natively with 1 to 8 threads, and requires
 every output to equal the single-threaded interpreter's. Conformance programs 120 (results), 121 and
 122 (`M0470` for a captured capability and a captured `Sender`) and 123 (a panic in a worker fails the
 scope) run in both backends through the differential test.
 
-## Design
+### Design
 
-**Interpreter.** `mizan run` evaluates `par_map` chunk by chunk on the calling thread, with a fresh
-worker interpreter and deep copies per chunk, so results and the reported panic are exactly those of a
-parallel run, but there is no speed-up. An earlier version ran the chunks on OS threads; that raced on
-reference counts shared through the checked program (types are `Rc`-based), found under repeated test
-runs, so it was removed. Real parallelism is native-only (`mizan build`); a ThreadSanitizer build of the
-determinism test program reports no races there.
+**Interpreter.** Each worker gets a fresh interpreter and its own deep copies of `f` and of its
+chunk, made before any worker starts, so no `Rc` a worker can reach is reachable from another
+thread; results move back after the workers are joined. An earlier version raced on one `Rc`: a
+closure's environment holds every visible name, including the scope `s` itself, which `f` cannot
+use but whose `Rc` the copy shared. Deep copies now replace scopes, tasks, channel ends, actors and
+sockets with `Unit`. A ThreadSanitizer build of the interpreter (`RUSTC_BOOTSTRAP=1
+RUSTFLAGS="-Zsanitizer=thread -Cunsafe-allow-abi-mismatch=sanitizer"`) found that race and reports
+none for `par_map` programs without tasks. (Programs with interpreter tasks report false races
+there: the task baton is handed over through the standard library's mutex, which that build does not
+instrument.)
 
-**Native.** The C runtime does the same: the calling thread deep-copies `f` and each chunk for its
-worker (immortal objects such as literals and function values are never counted or written, so they
-stay shared), workers are `pthread`s with 256 MiB stacks writing into disjoint parts of one output
-array, and the caller frees the copies and builds the result list after `pthread_join`. Reference
-counts stay non-atomic: no counted object is ever reachable from two threads. The call-depth counter
-and the panic catcher are `_Thread_local`; a panic in a worker is caught there and re-raised by the
-caller. Making them thread-local did not change `fib(30)` (0.008 s before and after).
+**Native.** The calling thread deep-copies `f` and each chunk for its worker (immortal objects such
+as literals and function values are never counted or written, so they stay shared), workers are
+`pthread`s with 256 MiB stacks writing into disjoint parts of one output array, and the caller frees
+the copies and builds the result list after `pthread_join`. The call-depth counter and the panic
+catcher are `_Thread_local`; a panic in a worker is caught there and re-raised by the caller.
 
-## Benchmark
+## Benchmarks
 
-`bench/par_map.mz`: `s.par_map` over `(0..=999999).to_list()` with a pure function doing 200 rounds
-of `h = (h * 31 + 7) % 1000003`, then a sum of the results. Measured on the development machine
-(4 cores, GCC 13, `cargo build --release`, native with `--release`), wall time of the whole process:
+Measured on the development machine (4 cores, GCC 13, `cargo build --release`, native with
+`--release`), wall time of the whole process. Other builds were running at the same time (load
+average 4 to 8 on 4 cores), so these speed-ups are lower than on an idle machine.
+
+`bench/tasks.mz`: 16 spawned tasks share one 1 000 000-element list; each runs 200 rounds of
+`h = (h * 31 + 7) % 1000003` per element over its sixteenth, and `main` joins them.
+
+| Backend | deterministic | parallel, 1 thread | 2 threads | 4 threads | speed-up (4 threads) |
+|---|---|---|---|---|---|
+| C | 2.795 s | 2.554 s | 1.469 s | 0.951 s | 2.7x |
+| LLVM | 0.888 s | 0.915 s | 0.466 s | 0.330 s | 2.8x |
+
+`bench/par_map.mz`: `s.par_map` over `(0..=999999).to_list()` with the same function, then a sum.
 
 | Backend | 1 thread | 2 threads | 4 threads | speed-up (4 threads) |
 |---|---|---|---|---|
-| native | 0.871 / 0.818 / 0.817 s | 0.439 / 0.438 / 0.446 s | 0.251 / 0.258 / 0.251 s | 3.3x |
-| `mizan run` | sequential by design (see Design) | | | 1x |
+| native (C) | 0.871 / 0.818 / 0.817 s | 0.439 / 0.438 / 0.446 s | 0.251 / 0.258 / 0.251 s | 3.3x |
+| `mizan run` | 63.6 s | 32.7 s | 28.4 s | 2.2x |
 
-The native single-thread time includes building the million-element input list and copying it once
-for the workers. Reproduce with
+The interpreter's single-threaded speed is unchanged: only `par_map` changed there. Reproduce with
 `cargo test -p mizan-cli --release --test parallel -- --ignored --nocapture`.
 
 ## Not done
 
-- `scope(deadline: d, parallel: true)` with parallel `spawn`ed tasks: tasks keep the deterministic
-  baton schedule; only `par_map` runs in parallel.
-- A `par_map` over a `Result`-returning function does not short-circuit like `s.map` does (it returns
+- Tasks do not move between workers once started (see "M:N threads"), and there is no work
+  stealing or preemption: a CPU-bound task keeps its worker until it blocks or ends.
+- Spawned tasks in the interpreter keep the deterministic schedule. Running them in parallel would
+  need thread-safe values throughout the interpreter (`Arc` and locks instead of `Rc` and `RefCell`
+  for scopes, channels, actors and the shared output, and a copy or a share of every closure
+  environment at a spawn); only `par_map` runs in parallel there.
+- One lock guards all scheduler, channel and actor state; programs dominated by channel traffic
+  between many workers contend on it.
+- `par_map` over a `Result`-returning function does not short-circuit like `s.map` does (it returns
   the list of `Result`s).
 - The purity check does not look inside user record and enum declarations: a record with a field of
   type `Sender` would pass as plain. Captured function values and the listed opaque types are
   rejected.
-- No work stealing: chunks are contiguous and equal in length, so very uneven per-element costs
-  balance poorly.
-- The deadline is checked before and after `par_map`, not between elements.
+- `par_map` chunks are contiguous and equal in length, so very uneven per-element costs balance
+  poorly. The deadline is checked before and after `par_map`, not between elements.
+- Foreign functions called from tasks run on whichever worker runs the task, so in the parallel
+  schedule they must be thread-safe.
+- wasm has no threads; `--lib` builds use the deterministic schedule.
+- Sharing a deeply nested value (a long chain of enum values) marks it recursively and can use a lot
+  of C stack, as `par_map`'s deep copy already does.
