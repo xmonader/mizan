@@ -425,6 +425,7 @@ pub fn erase_ghost(modules: &[Module]) -> Vec<Module> {
 pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.bytes", include_str!("std/bytes.mz")),
     ("std.path", include_str!("std/path.mz")),
+    ("std.csv", include_str!("std/csv.mz")),
     ("std.time", include_str!("std/time.mz")),
     ("std.fs", include_str!("std/fs.mz")),
     ("std.process", include_str!("std/process.mz")),

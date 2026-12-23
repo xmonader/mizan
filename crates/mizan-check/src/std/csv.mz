@@ -1,0 +1,237 @@
+// std.csv: comma-separated values (RFC 4180): a reader with line numbers in its errors, a
+// writer that quotes only where needed, and tables with a header row. See docs/stdlib.md, "std.csv".
+module std.csv
+
+// The dialect: a one-character `delimiter` (`,` by default, `\t` for TSV) and the line ending the
+// writer uses (`\n`, or `\r\n` with `with_crlf()`). The reader accepts both line endings.
+pub record Csv {
+  delimiter: String
+  crlf: Bool
+}
+
+// `line` counts from 1 and is the line where the bad record starts; `column` counts characters
+// from 1 on the line where the error was found.
+pub record CsvError {
+  message: String
+  line: Int
+  column: Int
+}
+
+// A header row and the records under it, every record as long as the header.
+pub record CsvTable {
+  header: List[String]
+  rows: List[List[String]]
+}
+
+record CvCur {
+  cs: List[Int]
+  pos: Int
+  line: Int
+  col: Int
+}
+
+fn cv_err(c: CvCur, message: String) -> CsvError = CsvError(message: message, line: c.line, column: c.col)
+
+fn cv_peek(c: CvCur) -> Int = if c.pos < c.cs.len() { c.cs[c.pos] } else { -1 }
+
+fn cv_step(inout c: CvCur) {
+  if c.cs[c.pos] == 10 {
+    c.line += 1
+    c.col = 1
+  } else {
+    c.col += 1
+  }
+  c.pos += 1
+}
+
+// One field, the cursor left on the delimiter, the line end or the end of the text.
+fn cv_field(inout c: CvCur, delim: Int) -> Result[String, CsvError] {
+  var out: List[Int] = []
+  if cv_peek(c) == 34 {
+    let start = c
+    cv_step(inout c)
+    while true {
+      let ch = cv_peek(c)
+      if ch == -1 { return Err(cv_err(start, message: "quoted field is not closed")) }
+      if ch == 34 {
+        cv_step(inout c)
+        if cv_peek(c) == 34 {
+          out.push(34)
+          cv_step(inout c)
+          continue
+        }
+        let n = cv_peek(c)
+        if n != delim and n != 10 and n != 13 and n != -1 {
+          return Err(cv_err(c, message: "unexpected character after a closing quote"))
+        }
+        return Ok(String.from_codes(out))
+      }
+      out.push(ch)
+      cv_step(inout c)
+    }
+  }
+  while true {
+    let ch = cv_peek(c)
+    if ch == -1 or ch == delim or ch == 10 or ch == 13 { break }
+    if ch == 34 { return Err(cv_err(c, message: "a quote inside an unquoted field (quote the whole field and double the quote)")) }
+    out.push(ch)
+    cv_step(inout c)
+  }
+  Ok(String.from_codes(out))
+}
+
+fn cv_parse(text: String, delim: Int) -> Result[List[(Int, List[String])], CsvError] {
+  var c = CvCur(cs: text.codes(), pos: 0, line: 1, col: 1)
+  var rows: List[(Int, List[String])] = []
+  while c.pos < c.cs.len() {
+    let first = cv_peek(c)
+    // Blank lines are skipped.
+    if first == 10 {
+      cv_step(inout c)
+      continue
+    }
+    if first == 13 and c.pos + 1 < c.cs.len() and c.cs[c.pos + 1] == 10 {
+      cv_step(inout c)
+      cv_step(inout c)
+      continue
+    }
+    let line = c.line
+    var row: List[String] = []
+    while true {
+      row.push(cv_field(inout c, delim: delim)?)
+      let ch = cv_peek(c)
+      if ch == delim {
+        cv_step(inout c)
+        continue
+      }
+      if ch == 13 {
+        cv_step(inout c)
+        if cv_peek(c) != 10 { return Err(cv_err(c, message: "a carriage return not followed by a line feed")) }
+        cv_step(inout c)
+      } else if ch == 10 {
+        cv_step(inout c)
+      }
+      break
+    }
+    rows.push((line, row))
+  }
+  Ok(rows)
+}
+
+fn cv_needs_quotes(s: String, delim: String) -> Bool {
+  if s.contains(delim) or s.contains("\"") or s.contains("\n") or s.contains("\r") { return true }
+  s.starts_with(" ") or s.ends_with(" ")
+}
+
+fn cv_quote(s: String, delim: String) -> String {
+  if cv_needs_quotes(s, delim: delim) { "\"" + s.replace("\"", "\"\"") + "\"" } else { s }
+}
+
+impl Csv {
+  // Comma-separated, `\n` line endings.
+  fn standard() -> Csv = Csv(delimiter: ",", crlf: false)
+
+  // Tab-separated, `\n` line endings.
+  fn tsv() -> Csv = Csv(delimiter: "\t", crlf: false)
+
+  // The same dialect with another one-character delimiter other than `"`, `\r` or `\n` (a
+  // contract: anything else is a caller error).
+  fn with_delimiter(self, d: String) -> Csv
+    requires d.len() == 1 and d != "\"" and d != "\n" and d != "\r"
+  {
+    Csv(delimiter: d, crlf: self.crlf)
+  }
+
+  // The same dialect writing `\r\n` line endings, as RFC 4180 specifies.
+  fn with_crlf(self) -> Csv = Csv(delimiter: self.delimiter, crlf: true)
+
+  // Every record of `text`, as lists of fields. Records may have different lengths.
+  fn parse(self, text: String) -> Result[List[List[String]], CsvError] {
+    let rows = cv_parse(text, delim: self.delimiter.codes()[0])?
+    Ok(rows.map(fn(r) => r.1))
+  }
+
+  // The first record as the header and the rest as rows; a row whose length differs from the
+  // header's is an error, as are an empty text and a header that names a column twice.
+  fn parse_table(self, text: String) -> Result[CsvTable, CsvError] {
+    let rows = cv_parse(text, delim: self.delimiter.codes()[0])?
+    if rows.is_empty() { return Err(CsvError(message: "no header row", line: 1, column: 1)) }
+    let header = rows[0].1
+    var seen: Map[String, Int] = Map.empty()
+    for h in header {
+      if seen.contains_key(h) { return Err(CsvError(message: "column `${h}` appears twice in the header", line: rows[0].0, column: 1)) }
+      seen.insert(h, 1)
+    }
+    var body: List[List[String]] = []
+    for r in rows.skip(1) {
+      if r.1.len() != header.len() {
+        return Err(CsvError(message: "record has ${r.1.len()} fields, the header has ${header.len()}", line: r.0, column: 1))
+      }
+      body.push(r.1)
+    }
+    Ok(CsvTable(header: header, rows: body))
+  }
+
+  // One record, without a line ending.
+  fn format_row(self, row: List[String]) -> String = row.map(fn(f) => cv_quote(f, delim: self.delimiter)).join(self.delimiter)
+
+  // Every record, each ended by the dialect's line ending. A record that is a single empty field
+  // is written as `""` so that it reads back.
+  fn write(self, rows: List[List[String]]) -> String {
+    let nl = if self.crlf { "\r\n" } else { "\n" }
+    var out: List[String] = []
+    for r in rows {
+      if r.len() == 1 and r[0] == "" {
+        out.push("\"\"" + nl)
+      } else {
+        out.push(self.format_row(r) + nl)
+      }
+    }
+    out.join("")
+  }
+
+  // The header and then the rows.
+  fn write_table(self, t: CsvTable) -> String = self.write([t.header].concat(t.rows))
+}
+
+impl CsvTable {
+  // The position of `column` in the header.
+  fn column(self, name: String) -> Option[Int] = self.header.index_of(name)
+
+  // The field of row `row` (from 0) under `column`; `None` for an unknown column or row.
+  fn get(self, row: Int, column: String) -> Option[String] {
+    if row < 0 or row >= self.rows.len() { return None }
+    match self.column(column) {
+      Some(i) => Some(self.rows[row][i])
+      None => None
+    }
+  }
+
+  // Every field under `column`, in row order; `None` for an unknown column.
+  fn values(self, column: String) -> Option[List[String]] {
+    match self.column(column) {
+      Some(i) => Some(self.rows.map(fn(r) => r[i]))
+      None => None
+    }
+  }
+
+  // Each row as a map from column name to field.
+  fn records(self) -> List[Map[String, String]] {
+    var out: List[Map[String, String]] = []
+    for r in self.rows {
+      var m: Map[String, String] = Map.empty()
+      var i = 0
+      while i < self.header.len() {
+        m.insert(self.header[i], r[i])
+        i += 1
+      }
+      out.push(m)
+    }
+    out
+  }
+
+  // A table from a header and maps (a missing column is an empty field).
+  fn from_records(header: List[String], records: List[Map[String, String]]) -> CsvTable {
+    CsvTable(header: header, rows: records.map(fn(m) => header.map(fn(h) => m.get(h).or(""))))
+  }
+}

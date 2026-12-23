@@ -1,0 +1,36 @@
+// expect-output: Ok([["a", "b", "c"], ["1", "x,y", "3"], ["he said \"hi\"", "", "multi\nline"]])
+// expect-output: Ok([]) Ok([["x"]]) Ok([["a", ""]]) Ok([[""], ["", ""]])
+// expect-output: Err(CsvError(message: "quoted field is not closed", line: 2, column: 1)) Err(CsvError(message: "a quote inside an unquoted field (quote the whole field and double the quote)", line: 1, column: 4)) Err(CsvError(message: "unexpected character after a closing quote", line: 1, column: 4)) Err(CsvError(message: "a carriage return not followed by a line feed", line: 1, column: 3))
+// expect-output: name,note|Ann,"likes, commas"|Bo,"say ""x"""|," pad"|"two|lines",é|
+// expect-output: true a,bRN""RN
+// expect-output: Ok([["a", "b"], ["1", "2,3"]]) "a;b";c
+// expect-output: ["id", "name"] 2 Some("Bo") None None Some(["1", "2"])
+// expect-output: [{"id": "1", "name": "Ann"}, {"id": "2", "name": "Bo"}] true
+// expect-output: [["Ann", ""], ["Bo", ""]]
+// expect-output: Err(CsvError(message: "record has 1 fields, the header has 2", line: 2, column: 1)) true Err(CsvError(message: "column `a` appears twice in the header", line: 1, column: 1))
+// std.csv: RFC 4180 reading and writing, errors with positions, tables with a header.
+import std.csv.{Csv, CsvError, CsvTable}
+
+fn main(sys: System) {
+  let o = sys.out
+  let c = Csv.standard()
+  o.print_line("${c.parse("a,b,c\n1,\"x,y\",3\r\n\n\"he said \"\"hi\"\"\",,\"multi\nline\"\n")}")
+  o.print_line("${c.parse("")} ${c.parse("x")} ${c.parse("a,\n")} ${c.parse("\"\"\n,")}")
+  o.print_line("${c.parse("a,b\n\"open")} ${c.parse("a,b\"c")} ${c.parse("\"a\"b")} ${c.parse("a\rb")}")
+  let rows = [["name", "note"], ["Ann", "likes, commas"], ["Bo", "say \"x\""], ["", " pad"], ["two\nlines", "é"]]
+  let text = c.write(rows)
+  o.print_line(text.replace("\n", "|"))
+  o.print_line("${c.parse(text) == Ok(rows)} ${c.with_crlf().write([["a", "b"], [""]]).replace("\r", "R").replace("\n", "N")}")
+  let tsv = Csv.tsv().parse("a\tb\n1\t2,3\n")
+  o.print_line("${tsv} ${c.with_delimiter(";").format_row(["a;b", "c"])}")
+  let _ = match c.parse_table("id,name\n1,Ann\n2,Bo\n") {
+    Ok(t) => {
+      o.print_line("${t.header} ${t.rows.len()} ${t.get(1, column: "name")} ${t.get(5, column: "name")} ${t.get(0, column: "zz")} ${t.values("id")}")
+      o.print_line("${t.records()} ${c.write_table(t) == "id,name\n1,Ann\n2,Bo\n"}")
+      let back = CsvTable.from_records(["name", "age"], records: t.records())
+      o.print_line("${back.rows}")
+    }
+    Err(e) => o.print_line("${e}")
+  }
+  o.print_line("${c.parse_table("a,b\n1\n").map(fn(t) => t.rows)} ${c.parse_table("").is_err()} ${c.parse_table("a,a\n").map(fn(t) => t.rows)}")
+}
