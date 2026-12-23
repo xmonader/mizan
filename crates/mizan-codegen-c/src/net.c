@@ -9,14 +9,24 @@
  * and are implemented in `tls.c` over the `mizan-tls` C interface. */
 
 /* UTF-8 helpers (no sockets involved, so the wasm target has them too). */
+static V mz_utf8_lossy(const unsigned char *s, int64_t n);
 static V mz_s_str_from_utf8(V a0, V a1, const char *site) {
     (void)a1; (void)site;
-    MzSB b; sb_init(&b);
     int64_t n = a0.t == T_LIST ? VEC(a0)->len : 0;
     unsigned char *s = mz_alloc((size_t)(n ? n : 1));
     for (int64_t i = 0; i < n; i++) s[i] = (unsigned char)VEC(a0)->a[i].u.i;
-    /* String::from_utf8_lossy: each maximal invalid subpart becomes one U+FFFD. */
-    int64_t i = 0;
+    V v = mz_utf8_lossy(s, n);
+    free(s);
+    return v;
+}
+/* String::from_utf8_lossy: each maximal invalid subpart becomes one U+FFFD. */
+static V mz_utf8_lossy(const unsigned char *s, int64_t n) {
+    int64_t a = 0;
+    while (a < n && s[a] < 0x80) a++;
+    if (a == n) return mz_str((const char *)s, n);
+    MzSB b; sb_init(&b);
+    sb_put(&b, (const char *)s, (size_t)a);
+    int64_t i = a;
     while (i < n) {
         unsigned c = s[i];
         if (c < 0x80) { sb_ch(&b, (char)c); i++; continue; }
@@ -40,7 +50,6 @@ static V mz_s_str_from_utf8(V a0, V a1, const char *site) {
         else sb_puts(&b, "\xEF\xBF\xBD");
         i = j;
     }
-    free(s);
     return sb_done(&b);
 }
 static V mz_b_str_to_utf8(V r, V a0, V a1, const char *site) {
@@ -209,12 +218,7 @@ static V mz_net_list(const char *p, int64_t n) {
     for (int64_t i = 0; i < n; i++) mz_vec_push(o, mz_int((unsigned char)p[i]));
     return mz_obj(T_LIST, o);
 }
-static V mz_net_text(const char *p, int64_t n) {
-    V l = mz_net_list(p, n);
-    V s = mz_s_str_from_utf8(l, MZ_UNIT, NULL);
-    mz_drop(l);
-    return s;
-}
+static V mz_net_text(const char *p, int64_t n) { return mz_utf8_lossy((const unsigned char *)p, n); }
 static int64_t mz_dur_arg(V v) { return (v.t == T_DUR || v.t == T_INT) && v.u.i > 0 ? v.u.i : 0; }
 
 /* The retry state of one blocking operation: the socket and direction it waits on (`fd` -1:

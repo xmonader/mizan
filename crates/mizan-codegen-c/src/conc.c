@@ -210,6 +210,7 @@ typedef struct MzTask {
     uint64_t wseq;
     int io, kwi, sidx, holds, offstack, freed, nextfree;
     int isolated, observed; /* `spawn_isolated`; its panic was returned by `join_result` */
+    int wjoin;              /* waiting to join this task (its `what` is made on demand) */
 } MzTask;
 static void mz_fail_siblings(MzTask *t);
 static void mz_task_try_free(int id);
@@ -357,6 +358,15 @@ static void mz_stack_put(char *p) {
     if (mz_nstack_pool < 64) mz_stack_pool[mz_nstack_pool++] = p;
     else free(p);
 }
+/* A task's name, made when first needed (a deadlock report): `task #N (spawned at f.mz:3:7)`. */
+static const char *mz_task_name(MzTask *t) {
+    if (!t->name) {
+        char *loc = mz_loc(t->site);
+        t->name = mz_fmt("task #%lld (spawned at %s)", (long long)t->num, loc);
+        free(loc);
+    }
+    return t->name;
+}
 static int mz_task_new(char *name) {
     int id;
     MzTask *t;
@@ -375,7 +385,7 @@ static int mz_task_new(char *name) {
     }
     memset(t, 0, sizeof *t);
     t->name = name; t->until = -1; t->fn = MZ_UNIT; t->result = MZ_UNIT; t->worker = -1;
-    t->num = mz_tnum++; t->kwi = -1; t->sidx = -1;
+    t->num = mz_tnum++; t->kwi = -1; t->sidx = -1; t->wjoin = -1;
     return id;
 }
 static int64_t mz_par_threads(void) {
@@ -505,7 +515,7 @@ static void mz_clear_wait(MzTask *t) {
     if (t->waiting && t->until >= 0) mz_ntimed--;
     if (t->io) { t->io = 0; mz_nio--; }
     if (t->kwi >= 0) mz_kw_del(t);
-    t->waiting = 0; free(t->what); t->what = NULL; free(t->keys); t->keys = NULL; t->nkeys = 0; t->until = -1;
+    t->waiting = 0; free(t->what); t->what = NULL; free(t->keys); t->keys = NULL; t->nkeys = 0; t->until = -1; t->wjoin = -1;
 }
 static void mz_wake(int64_t key) {
     int n = 0;
@@ -545,7 +555,11 @@ static int mz_deadlock_wake(void) {
     int any = 0;
     MzSB b; sb_init(&b); sb_puts(&b, "deadlock: every task is blocked");
     for (int i = 0; i < mz_ntk; i++)
-        if (mz_tk[i]->waiting) { any = 1; sb_ch(&b, '\n'); sb_puts(&b, mz_tk[i]->name); sb_puts(&b, " waits to "); sb_puts(&b, mz_tk[i]->what ? mz_tk[i]->what : "wait for I/O"); }
+        if (mz_tk[i]->waiting) { any = 1; sb_ch(&b, '\n'); sb_puts(&b, mz_task_name(mz_tk[i])); sb_puts(&b, " waits to ");
+            if (mz_tk[i]->what) sb_puts(&b, mz_tk[i]->what);
+            else if (mz_tk[i]->wjoin >= 0) { sb_puts(&b, "join "); sb_puts(&b, mz_task_name(mz_tk[mz_tk[i]->wjoin])); }
+            else sb_puts(&b, "wait for I/O");
+        }
     if (!any) { free(b.p); return 0; }
     if (!mz_deadlock) mz_deadlock = sb_cstr(&b); else free(b.p);
     for (int i = 0; i < mz_ntk; i++)
@@ -1032,10 +1046,15 @@ static const char *mz_block(char *what, int64_t *keys, int n, int64_t until) {
 static void mz_block_on(char *what, int64_t *keys, int n, int64_t until, const char *site) {
     if (mz_hdepth > 0) {
         MzSB b; sb_init(&b);
-        sb_puts(&b, "panic: an actor handler cannot block: it would "); sb_puts(&b, what); sb_ch(&b, '\n'); sb_puts(&b, site);
+        sb_puts(&b, "panic: an actor handler cannot block: it would ");
+        int j = mz_tk[mz_run_id]->wjoin;
+        if (what) sb_puts(&b, what);
+        else if (j >= 0) { sb_puts(&b, "join "); sb_puts(&b, mz_task_name(mz_tk[j])); }
+        sb_ch(&b, '\n'); sb_puts(&b, site);
         mz_die(&b);
     }
     const char *e = mz_block(what, keys, n, until);
+    mz_tk[mz_run_id]->wjoin = -1;
     if (e) mz_block_panic(e, site);
 }
 static void mz_cancel(int id) {
@@ -1177,9 +1196,7 @@ static V mz_spawn(V r, V f, int isolated, const char *site) {
     mz_cross(f);
     mz_lock();
     mz_scope_check(sc, site);
-    char *loc = mz_loc(site);
-    int id = mz_task_new(mz_fmt("task #%lld (spawned at %s)", (long long)mz_tnum, loc));
-    free(loc);
+    int id = mz_task_new(NULL);
     MzTask *t = mz_tk[id];
     t->fn = mz_dup(f); t->site = site; t->scope = sc; t->holds = 1; t->isolated = isolated;
     if (sc->failed) t->cancelled = 1; /* parallel: a sibling has already failed */
@@ -1231,7 +1248,8 @@ static V mz_c_join(V r, const char *site) {
             return v;
         }
         int64_t k = MZ_TASK_KEY + id;
-        mz_block_on(mz_fmt("join %s", t->name), &k, 1, -1, site);
+        mz_tk[mz_run_id]->wjoin = id;
+        mz_block_on(NULL, &k, 1, -1, site);
     }
 }
 /* `t.join_result()`: Ok(result), or Err(panic message) for a task that panicked (not for a
@@ -1258,7 +1276,8 @@ static V mz_b_join_result(V r, V a0, V a1, const char *site) {
             return mz_ok(v);
         }
         int64_t k = MZ_TASK_KEY + id;
-        mz_block_on(mz_fmt("join %s", t->name), &k, 1, -1, site);
+        mz_tk[mz_run_id]->wjoin = id;
+        mz_block_on(NULL, &k, 1, -1, site);
     }
 }
 static V mz_c_smap(V r, V xs, V f, const char *site, int res) {
