@@ -3417,6 +3417,7 @@ impl<'a> Ck<'a> {
             (Range, "contains") => (vec![Int], Bool),
             (Range, "to_list") => (vec![], Ty::list(Int)),
             (Task(t), "join") => (vec![], (**t).clone()),
+            (Task(t), "join_result") => (vec![], Ty::result((**t).clone(), Str)),
             (Named(n, a), "send") if n == "Sender" => (vec![a.first().cloned().unwrap_or(Ty::Error)], Unit),
             (Named(n, a), "try_send") if n == "Sender" => (vec![a.first().cloned().unwrap_or(Ty::Error)], Ty::result(Unit, named("Full"))),
             (Named(n, _), "close") if n == "Sender" => (vec![], Unit),
@@ -3427,7 +3428,7 @@ impl<'a> Ck<'a> {
             (Named(n, _), "flag") if n == "Args" => (vec![Str], Ty::option(Str)),
             (Named(n, _), "positional" | "all") if n == "Args" => (vec![], Ty::list(Str)),
             (Named(n, _), "len") if n == "Args" => (vec![], Int),
-            (Named(n, _), "spawn") if n == "Scope" => {
+            (Named(n, _), "spawn" | "spawn_isolated") if n == "Scope" => {
                 let t = self.fresh();
                 (vec![f(vec![], t.clone())], Task(Box::new(t)))
             }

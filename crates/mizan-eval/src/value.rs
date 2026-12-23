@@ -92,6 +92,10 @@ pub enum Cap {
 pub struct TaskSlot<'a> {
     pub id: usize,
     pub result: Option<Result<Value<'a>, crate::interp::Panic>>,
+    /// Spawned with `spawn_isolated`: a panic fails neither the spawner nor the scope once
+    /// `join_result` has observed it.
+    pub isolated: bool,
+    pub observed: bool,
 }
 
 /// A bounded channel. Its buffer holds values; `closed` is set by `close()` or when the last

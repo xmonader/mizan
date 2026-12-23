@@ -167,6 +167,16 @@ impl<'a> Interp<'a> {
                 o.timeout.set(Some(Duration::from_millis(dur_ms(a0))));
                 Value::Unit
             }
+            (_, "sock_is_closed") => Value::Bool(o.is_closed()),
+            (_, "sock_tag") => Value::Int(o.tag.get()),
+            (_, "sock_cas_tag") => {
+                let (from, to) = (int(a0), int(a1));
+                let hit = o.tag.get() == from;
+                if hit {
+                    o.tag.set(to);
+                }
+                Value::Bool(hit)
+            }
             (_, "sock_clear_timeout") => {
                 o.timeout.set(None);
                 Value::Unit
