@@ -1,0 +1,64 @@
+// expect-output: Ok(3) Err(Failed(message: "index 2 is out of bounds for a list of length 1 (in handler `boom` at 240_task_panics_everywhere.mz:14:5)")) Err(Failed(message: "index 2 is out of bounds for a list of length 1 (in handler `boom` at 240_task_panics_everywhere.mz:14:5)"))
+// expect-output: total 30
+// expect-panic: index 5 is out of bounds for a list of length 3
+// Panics inside tasks, nested scopes and actor handlers are caught where the interpreter
+// catches them, on every backend; on wasm32-wasi without unwinding (docs/wasm.md).
+actor Counter {
+  var n: Int = 0
+  invariant n >= 0
+  on add(k: Int) -> Int {
+    n += k
+    n
+  }
+  on boom(k: Int) -> Int {
+    let xs = [k]
+    xs[k]
+  }
+}
+
+fn inner(sys: System) -> String {
+  let r = scope(deadline: none) { s =>
+    let t = s.spawn(fn() => {
+      let v = scope(deadline: none) { s2 =>
+        let u = s2.spawn(fn() => {
+          let xs = [1, 2, 3]
+          xs[5]
+        })
+        u.join()
+      }
+      v + 1
+    })
+    t.join()
+  }
+  "${r}"
+}
+
+fn main(sys: System) -> Unit {
+  let total = scope(deadline: none) { s =>
+    let c = s.start(Counter())
+    let a = c.ask(add(k: 3))
+    let b = c.ask(boom(k: 2))
+    let d = c.ask(add(k: 4))
+    sys.out.print_line("${a} ${b} ${d}")
+    let (tx, rx) = channel[Int](capacity: 1)
+    let p = s.spawn(fn() => {
+      for i in 0..<3 {
+        tx.send(i * 10)
+      }
+      tx.close()
+      0
+    })
+    var sum = 0
+    while true {
+      match rx.recv() {
+        Some(v) => {
+          sum += v
+        }
+        None => break
+      }
+    }
+    p.join() + sum
+  }
+  sys.out.print_line("total ${total}")
+  sys.out.print_line(inner(sys))
+}

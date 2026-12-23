@@ -167,3 +167,24 @@ fn fmt_leaves_ffi_files_alone() {
     assert_ne!(c, 0);
     assert!(err.contains("does not format FFI syntax"), "{err}");
 }
+
+/// On wasm32-wasi a foreign function is an import from another wasm module; `CStr` and `Ptr`
+/// cannot cross (M1203).
+#[test]
+fn foreign_functions_are_wasm_imports() {
+    let wasmtime = Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success());
+    let probe = Command::new("clang").args(["--target=wasm32-wasi", "-ffreestanding", "-c", "-x", "c", "-", "-o", "/dev/null"]).stdin(std::process::Stdio::null()).output().is_ok_and(|o| o.status.success());
+    if !wasmtime || !probe {
+        eprintln!("note: no wasmtime or no clang for wasm32, skipped");
+        return;
+    }
+    let d = tmp("wasm-import");
+    let m = d.join("m.wasm");
+    let (c, _, err) = mizan(&["build", "--target", "wasm32-wasi", ffi("wasm_import").to_str().unwrap(), "-o", m.to_str().unwrap()]);
+    assert_eq!(c, 0, "{err}");
+    let o = Command::new("wasmtime").arg("run").arg("--preload").arg(format!("mathx={}", ffi("wasm_import/mathx.wat").display())).arg(&m).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "42 2.5 44\n", "{}", String::from_utf8_lossy(&o.stderr));
+    let (c, _, err) = mizan(&["build", "--target", "wasm32-wasi", ffi("calls").to_str().unwrap(), "-o", d.join("calls.wasm").to_str().unwrap()]);
+    assert_ne!(c, 0);
+    assert!(err.contains("error[M1203]") && err.contains("`CStr` and `Ptr`"), "{err}");
+}

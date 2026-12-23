@@ -1,0 +1,27 @@
+// Deep recursion inside tasks runs to the call depth limit on every backend; the limit
+// panics in the task and the scope raises it again (on wasm32-wasi, tasks have stacks of
+// their own through stack switching, docs/wasm.md).
+// expect-output: 29802
+// expect-panic: call depth limit of 10000 exceeded
+fn depth(n: Int, acc: List[Int]) -> Int {
+  if n == 0 { return acc.len() }
+  var next = acc
+  next.push(n % 7)
+  depth(n - 1, acc: next) + 1
+}
+
+fn forever(n: Int) -> Int = forever(n + 1) + 1
+
+fn main(sys: System) -> Unit {
+  let r = scope(deadline: none) { s =>
+    let a = s.spawn(fn() => depth(9900, acc: []))
+    let b = s.spawn(fn() => depth(5000, acc: [1, 2]))
+    a.join() + b.join()
+  }
+  sys.out.print_line("${r}")
+  let x = scope(deadline: none) { s =>
+    let t = s.spawn(fn() => forever(0))
+    t.join()
+  }
+  sys.out.print_line("${x}")
+}

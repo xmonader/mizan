@@ -1,0 +1,17 @@
+// Foreign functions on wasm32-wasi are imports from another wasm module, here `mathx.wat`
+// (`wasmtime run --preload mathx=mathx.wat`). Natively they would come from `libmathx`.
+@trusted
+module main
+
+foreign "C" lib "mathx" {
+  fn twice(x: CInt) -> CInt
+  fn half(x: CDouble) -> CDouble
+    ensures result <= x
+  fn low_byte(x: Int64) -> UInt8 = "wide"
+}
+
+fn calc(ffi: Foreign) -> String = "${twice(21)} ${half(5.0)} ${low_byte(300)}"
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(calc(sys.foreign))
+}

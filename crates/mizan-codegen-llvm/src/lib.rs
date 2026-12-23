@@ -1486,7 +1486,7 @@ impl<'a> Gen<'a> {
     /// through its real prototype and boxes the result.
     fn foreign_call(&mut self, d: &'a FnDecl, rs: &Slot) {
         let name = format!("mzl_ffi{}_{}", self.next(), ident(&d.name));
-        let (proto, code) = match mizan_codegen_c::foreign_call(d, &|i| format!("a[{i}]"), "t") {
+        let (proto, code) = match mizan_codegen_c::foreign_call(d, &|i| format!("a[{i}]"), "t", false) {
             Ok(x) => x,
             Err((span, what)) => {
                 self.unsup("M1303", span, &what);

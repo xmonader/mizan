@@ -205,7 +205,10 @@ pub fn foreign_libs(mods: &[Module]) -> Vec<String> {
 /// call through a private alias bound to the real symbol, and the result boxed into the `V`
 /// variable `t`. `arg(i)` is the C expression of argument `i` (a `V`); the code uses `site`.
 /// Returns the alias prototype and the code, or the span and text of an `M1010` diagnostic.
-pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str) -> Result<(String, String), (Span, String)> {
+///
+/// For `wasm32-wasi` (`wasm`), the function is an import from the wasm module named by its
+/// `lib`, and the range checks follow wasm32's C types (`long` and `size_t` are 32 bits).
+pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bool) -> Result<(String, String), (Span, String)> {
     let mut code = String::new();
     let mut ps = Vec::new();
     let mut args = Vec::new();
@@ -217,6 +220,12 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str) -> Resul
         let a = arg(i);
         let who = format!("argument `{}` of foreign function `{}`", p.name, d.name);
         match k {
+            "long" if wasm => {
+                let _ = writeln!(code, "if ({a}.u.i < INT32_MIN || {a}.u.i > INT32_MAX) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CLong (32 bits on wasm32)")));
+            }
+            "size_t" if wasm => {
+                let _ = writeln!(code, "if ({a}.u.i < 0 || {a}.u.i > 4294967295LL) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CSize (32 bits on wasm32)")));
+            }
             "int" => {
                 let _ = writeln!(code, "if ({a}.u.i < INT32_MIN || {a}.u.i > INT32_MAX) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CInt (32 bits)")));
             }
@@ -240,7 +249,22 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str) -> Resul
     };
     let sym = d.symbol.as_deref().unwrap_or(&d.name);
     let alias = format!("mz_ffi_{}", ident(sym));
-    let proto = format!("{rk} {alias}({}) __asm__(MZ_SYM({}));", if ps.is_empty() { "void".to_string() } else { ps.join(", ") }, cstr(sym));
+    // A wasm import passes integers narrower than 32 bits as i32, and another module need not
+    // extend them: declare them 32 bits wide and narrow the result here.
+    let wide = |k: &str| -> String {
+        match k {
+            "int8_t" | "int16_t" if wasm => "int32_t".into(),
+            "uint8_t" | "uint16_t" if wasm => "uint32_t".into(),
+            _ => k.to_string(),
+        }
+    };
+    let params = if ps.is_empty() { "void".to_string() } else { ps.iter().map(|k| wide(k)).collect::<Vec<_>>().join(", ") };
+    let proto = if wasm {
+        let lib = d.foreign.as_deref().unwrap_or("env");
+        format!("{} {alias}({params}) __attribute__((import_module({}), import_name({})));", wide(rk), cstr(lib), cstr(sym))
+    } else {
+        format!("{rk} {alias}({params}) __asm__(MZ_SYM({}));", cstr(sym))
+    };
     let call = format!("{alias}({})", args.join(", "));
     let who = format!("foreign function `{}`", d.name);
     let _ = match rk {
@@ -251,7 +275,7 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str) -> Resul
         "size_t" => writeln!(code, "{{ size_t r = {call}; if (r > (size_t)INT64_MAX) mz_panic(site, {}); {t} = mz_int((int64_t)r); }}", cstr(&format!("{who} returned a CSize too large for Int"))),
         k if k.ends_with("_t") => {
             let ik = IntKind::ALL.into_iter().find(|i| i.c_type() == k).expect("sized C type");
-            writeln!(code, "{t} = mz_sized({}, (int64_t){call});", int_tag(Some(ik)))
+            writeln!(code, "{t} = mz_sized({}, (int64_t)({k}){call});", int_tag(Some(ik)))
         }
         _ => writeln!(code, "{t} = mz_int((int64_t){call});"),
     };
@@ -1228,12 +1252,15 @@ impl<'a> Gen<'a> {
     /// The body of a `foreign "C"` function: check and convert the arguments, call the C
     /// symbol (declared with its real prototype), and convert the result.
     fn foreign_body(&mut self, d: &'a FnDecl) -> String {
-        if self.wasm {
-            self.wasm_unsup("M1203", d.name_span, &format!("the foreign function `{}` (C FFI)", d.name));
-            return String::new();
-        }
         let t = self.tmp();
-        match foreign_call(d, &|i| format!("a{i}"), &t) {
+        if self.wasm {
+            let raw = d.params.iter().map(|p| p.ty.as_ref()).chain(std::iter::once(d.ret.as_ref())).any(|t| matches!(ctype(t), Some("const char *" | "void *")));
+            if raw {
+                self.wasm_unsup("M1203", d.name_span, &format!("the foreign function `{}`: on wasm32-wasi a foreign function is an import from another module, which cannot read this module's memory, so `CStr` and `Ptr` cannot cross", d.name));
+                return t;
+            }
+        }
+        match foreign_call(d, &|i| format!("a{i}"), &t, self.wasm) {
             Ok((proto, code)) => {
                 let _ = writeln!(self.protos, "{proto}");
                 self.emit(&code);
