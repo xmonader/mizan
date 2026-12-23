@@ -48,7 +48,7 @@ fn auto_matches_interpreter_on_every_program() {
     }
     let cache = tmp("all");
     let mut files = Vec::new();
-    for d in ["tests/conformance", "tests/stdlib", "examples"] {
+    for d in ["tests/conformance", "tests/stdlib", "examples", "tests/macros", "crates/mizan-codegen-c/tests/programs"] {
         let mut fs: Vec<PathBuf> = std::fs::read_dir(root().join(d)).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "mz")).collect();
         fs.sort();
         files.extend(fs);
@@ -58,7 +58,8 @@ fn auto_matches_interpreter_on_every_program() {
         let mut args: Vec<String> = Vec::new();
         for line in src.lines() {
             let Some(d) = line.strip_prefix("// ") else { continue };
-            if d.starts_with("expect-error:") || d.trim() == "mode: test" {
+            // Programs that fail to compile are compared too: both engines must report the same.
+            if d.trim() == "mode: test" {
                 return None;
             }
             if let Some(v) = d.strip_prefix("args:") {
@@ -90,6 +91,35 @@ fn auto_matches_interpreter_on_every_program() {
     eprintln!("mizan run: {ran} programs, {native} through the native cache, {} in the interpreter", ran - native);
     assert!(fails.is_empty(), "{} program(s) differ:\n{}", fails.len(), fails.join("\n"));
     assert!(native >= 100, "only {native} programs used the native path");
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// Every project in tests/projects (multi-file programs, packages of macros, compile errors):
+/// `mizan run <dir>` behaves the same in both engines.
+#[test]
+fn auto_matches_interpreter_on_projects() {
+    if !have_cc() {
+        eprintln!("note: skipping: no C compiler");
+        return;
+    }
+    let cache = tmp("projects");
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(root().join("tests/projects")).unwrap().map(|e| e.unwrap().path()).filter(|p| p.join("mizan.toml").exists()).collect();
+    dirs.sort();
+    let mut fails = Vec::new();
+    for d in &dirs {
+        let spec = std::fs::read_to_string(d.join("expect.txt")).unwrap_or_default();
+        if spec.lines().any(|l| l.trim() == "cmd: prove" || l.trim() == "cmd: test") {
+            continue;
+        }
+        let want = run(&cache, Some("interp"), &["."], d);
+        let got = run(&cache, None, &["."], d);
+        let again = run(&cache, None, &["."], d);
+        if got != want || again != want {
+            fails.push(format!("{}\n--- interp {want:?}\n--- auto {got:?}\n--- auto again {again:?}", d.display()));
+        }
+    }
+    assert!(dirs.len() >= 10, "only {} projects", dirs.len());
+    assert!(fails.is_empty(), "{} project(s) differ:\n{}", fails.len(), fails.join("\n"));
     let _ = std::fs::remove_dir_all(&cache);
 }
 
