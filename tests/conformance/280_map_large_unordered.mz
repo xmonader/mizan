@@ -9,13 +9,17 @@
 fn main(sys: System) -> Unit {
   var m: Map[Int, Int] = Map.empty()
   for i in 0..<40 {
-    let k = (i * 17) % 40
+    let k = i * 17 % 40
     m[k] = i
   }
-  sys.out.print_line("${m.len()} ${m.get(9)} ${m.get(40)} ${m.contains_key(0)} ${m.contains_key(-1)}")
+  sys.out.print_line(
+    "${m.len()} ${m.get(9)} ${m.get(40)} ${m.contains_key(0)} ${m.contains_key(-1)}",
+  )
   let ks = m.keys()
   var sum = 0
-  for (k, v) in m { sum += k }
+  for (k, v) in m {
+    sum += k
+  }
   sys.out.print_line("${ks.slice(0, 5)} ${ks.slice(37, 40).reverse()} ${sum}")
   var n = m
   let gone = n.remove(5)
@@ -29,7 +33,9 @@ fn main(sys: System) -> Unit {
   }
   sys.out.print_line("${w}")
   var f: Map[Float64, Int] = Map.empty()
-  for i in 0..<20 { f[(10 - i).to_float() / 2.0] = i }
+  for i in 0..<20 {
+    f[(10 - i).to_float() / 2.0] = i
+  }
   var g: Map[Float64, Int] = Map.empty()
   for i in 0..<20 {
     let j = 19 - i
