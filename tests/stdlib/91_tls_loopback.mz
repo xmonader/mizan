@@ -1,4 +1,4 @@
-// expect-output: TLSv1.3 TLS_AES_128_GCM_SHA256 alpn=Some("http/1.1")
+// expect-output: TLSv1.3 preferred-suite alpn=Some("http/1.1")
 // expect-output: echo: hello over tls
 // expect-output: 3000 bytes back
 // expect-output: tls.certificate name_mismatch
@@ -94,7 +94,13 @@ fn main(sys: System) -> Result[Unit, String] {
     let c = net.tls_connect_with(addr, trust.with_server_name("localhost").with_alpn(["http/1.1"])).map_err(
       fn(e) => e.message(),
     )?
-    sys.out.print_line(c.version() + " " + c.cipher_suite() + " alpn=${c.alpn()}")
+    // Both ends prefer AES-128-GCM on CPUs with AES instructions (x86-64 AES-NI) and
+    // ChaCha20-Poly1305 elsewhere, so the suite depends on the machine.
+    let suite = c.cipher_suite()
+    let preferred = suite == "TLS_AES_128_GCM_SHA256" or suite == "TLS_CHACHA20_POLY1305_SHA256"
+    sys.out.print_line(
+      c.version() + " " + (if preferred { "preferred-suite" } else { suite }) + " alpn=${c.alpn()}",
+    )
     c.write_text("hello over tls\n").map_err(fn(e) => e.message())?
     sys.out.print_line(c.read_line().map_err(fn(e) => e.message())?.or("<eof>"))
     var big: List[Int] = []

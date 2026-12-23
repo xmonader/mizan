@@ -52,7 +52,8 @@ cannot silently continue.
 
 ## Tasks, channels and actors: stack switching
 
-A native build runs each task as a coroutine (`ucontext`) and catches panics with `longjmp`.
+A native build runs each task as a coroutine (a stack switched by a small assembly routine, or
+`ucontext`) and catches panics with `longjmp`.
 Neither exists in WebAssembly: the C stack lives partly in the engine (wasm locals and return
 addresses) where code cannot reach it. A module that uses `scope`, `spawn`, `map_result`,
 channels, `select`, actors or `par_map` is therefore built with the WebAssembly

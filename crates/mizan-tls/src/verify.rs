@@ -107,7 +107,9 @@ impl TrustStore {
     }
 
     /// The system trust store: `$SSL_CERT_FILE` if set, else the first of the usual bundle
-    /// paths that exists. Loaded once per process.
+    /// paths that exists (Debian/Ubuntu/Alpine, Fedora/RHEL, macOS and the BSDs, openSUSE,
+    /// Homebrew's OpenSSL). Loaded once per process. Windows has no such file: set
+    /// `SSL_CERT_FILE` there.
     pub fn system() -> Result<Arc<TrustStore>, String> {
         static S: OnceLock<Result<Arc<TrustStore>, String>> = OnceLock::new();
         S.get_or_init(|| {
@@ -115,7 +117,15 @@ impl TrustStore {
             if let Ok(p) = std::env::var("SSL_CERT_FILE") {
                 paths.push(p);
             }
-            for p in ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem", "/etc/ssl/ca-bundle.pem"] {
+            for p in [
+                "/etc/ssl/certs/ca-certificates.crt",
+                "/etc/pki/tls/certs/ca-bundle.crt",
+                "/etc/ssl/cert.pem",
+                "/etc/ssl/ca-bundle.pem",
+                "/usr/local/share/certs/ca-root-nss.crt",
+                "/opt/homebrew/etc/openssl@3/cert.pem",
+                "/usr/local/etc/openssl@3/cert.pem",
+            ] {
                 paths.push(p.into());
             }
             for p in &paths {

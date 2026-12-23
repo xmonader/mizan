@@ -56,6 +56,18 @@ refresh the pages. A missing C compiler, LLVM or wasmtime makes the checker skip
 
 ## Publish on GitHub Pages
 
+There are two ways. Pick one in **Settings > Pages > Build and deployment > Source**.
+
+### With GitHub Actions (recommended)
+
+`.github/workflows/pages.yml` uploads `site/` as the Pages artifact and deploys it on every push to
+`main` that changes `site/` (or when run by hand from the Actions tab). Set **Source: GitHub
+Actions** once; no `gh-pages` branch is needed, and an existing one can be deleted after the first
+deployment. The workflow publishes exactly what is committed under `site/`, so run the checks in
+"The samples are real" before pushing; the CI workflow's `site checks` job runs them too.
+
+### From the `gh-pages` branch
+
 1. Push the contents of `site/` (not the directory itself) to the root of a `gh-pages` branch,
    including `.nojekyll`. For example, from the repository root:
 
@@ -65,7 +77,8 @@ refresh the pages. A missing C compiler, LLVM or wasmtime makes the checker skip
    ```
 
 2. On GitHub: **Settings > Pages > Build and deployment > Source: Deploy from a branch**, then pick
-   the branch `gh-pages` and the folder `/ (root)`, and save.
+   the branch `gh-pages` and the folder `/ (root)`, and save. The branch has to be pushed again
+   after every change to `site/`.
 
 3. The site appears at `https://<owner>.github.io/<repository>/` after a minute or two; for this
    repository that is https://xmonader.github.io/mizan/.

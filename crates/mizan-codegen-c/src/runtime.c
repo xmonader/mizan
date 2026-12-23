@@ -6,6 +6,10 @@
  * assignment is a logical copy, exactly like the reference interpreter. Objects with a
  * negative count are immortal (literals, function values) and are never mutated in place. */
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+/* With a bare _POSIX_C_SOURCE, macOS headers may hide clock_gettime and _SC_NPROCESSORS_ONLN. */
+#define _DARWIN_C_SOURCE 1
+#endif
 #include <errno.h>
 #include <math.h>
 #include <setjmp.h>

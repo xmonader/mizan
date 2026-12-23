@@ -82,7 +82,9 @@ panic message) in both schedules; `concurrent_programs_end_alike` in
 
 `crates/mizan-codegen-c/src/conc.c`; the LLVM backend links the same runtime.
 
-- **M:N threads.** Tasks are `ucontext` coroutines with 64 MiB stacks (committed lazily by the OS).
+- **M:N threads.** Tasks are coroutines with 64 MiB stacks (committed lazily by the OS), switched by
+  the same routine as in the deterministic schedule (assembly on x86-64 and AArch64, `ucontext`
+  elsewhere; [platforms.md](platforms.md#task-switching-in-native-builds)).
   The program's thread is worker 0 and runs `main`; the other workers start with the first scope or
   channel. A new task waits in a shared queue until an idle worker starts it. From then on the task
   stays on that worker: when it blocks it parks in its worker's scheduler, and a wake puts it on that
@@ -131,7 +133,10 @@ The runtime tells ThreadSanitizer about its coroutine switches (`__tsan_switch_t
 build with `-fsanitize=thread` checks the parallel schedule. `thread_sanitizer_finds_no_race` in
 `crates/mizan-cli/tests/parallel.rs` builds the stress program and six of the 26x conformance
 programs that way and runs each with 2, 4 and 8 threads; it reports nothing. As a check that the
-tool sees the runtime, a build with sharing turned off reports 17 races in the stress program.
+tool sees the runtime, a build with sharing turned off reports 17 races in the stress program. The
+annotations do not depend on how a switch is made: the test passes with the assembly routine and
+with `-DMZ_UCONTEXT`, and with the assembly routine a build with sharing turned off still reports
+races (7 in one run of the stress program with 4 threads).
 ThreadSanitizer found one real race while this was written (an unlocked first-use check of the
 scheduler), now fixed.
 

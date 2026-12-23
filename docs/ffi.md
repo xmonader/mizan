@@ -63,7 +63,7 @@ assumed at call sites.
 | Feature | Status |
 | --- | --- |
 | `@trusted module`, `foreign "C" lib "name" { ... }`, `= "symbol"` renames | supported |
-| Interpreter calls via `dlopen`/`dlsym` (`lib<name>.so`, `.so.6`, ..., then the running process) | supported on x86-64 and AArch64 Linux |
+| Interpreter calls via `dlopen`/`dlsym` (`lib<name>.so`, `.so.6`, ..., or `lib<name>.dylib` on macOS, then the running process) | supported on x86-64 and AArch64 Linux (AArch64 tested under qemu); macOS untested; refused on Windows |
 | Interpreter signatures: any mix of up to 6 integer/pointer and 8 `double` arguments; result integer-class, `double` or void | supported (one register-only trampoline per result class) |
 | C backend: real prototypes (bound with `__asm__` labels, so system headers never clash) and `-l<name>` at link time | supported |
 | LLVM backend: the same checks, prototype and call in a C bridge per foreign function (the C backend's `foreign_call`), called from the IR | supported |
@@ -79,5 +79,5 @@ assumed at call sites.
 | `resource record` with `drop` calling foreign code | not yet |
 | Exporting `String`, records, lists | not yet |
 | `mizan fmt` on files with FFI syntax | refused with an error, the file is left unchanged |
-| Interpreter on other architectures, Windows and macOS `dlopen` naming | not yet |
+| Interpreter on other architectures and on Windows (no `dlopen`; its x64 convention shares registers between integer and `double` arguments) | not yet |
 | `CStr`/`Ptr` across wasm imports (needs an imported or shared memory), WIT, `mizan bindgen` | not yet |

@@ -6,6 +6,8 @@
 //! non-variadic signature with at most 6 integer-class and 8 `double` arguments can be called
 //! as `fn(i64 x 6, f64 x 8)`: unused registers are ignored by the callee. The return value is
 //! read from rax (integer class) or xmm0 (`double`). Variadic C functions are not supported.
+// Where the trampolines are not built (see `call`), some of what they use is unused.
+#![cfg_attr(not(all(unix, any(target_arch = "x86_64", target_arch = "aarch64"))), allow(unused_imports, dead_code))]
 use crate::value::Value;
 use mizan_check::IntKind;
 use mizan_syntax::ast::{FnDecl, TypeExpr, TypeKind};
@@ -14,9 +16,20 @@ use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::rc::Rc;
 
+#[cfg(unix)]
 extern "C" {
     fn dlopen(file: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, sym: *const c_char) -> *mut c_void;
+}
+
+// Without `dlopen` (Windows) no library can be opened; `symbol` reports that.
+#[cfg(not(unix))]
+unsafe fn dlopen(_file: *const c_char, _flags: c_int) -> *mut c_void {
+    std::ptr::null_mut()
+}
+#[cfg(not(unix))]
+unsafe fn dlsym(_handle: *mut c_void, _sym: *const c_char) -> *mut c_void {
+    std::ptr::null_mut()
 }
 
 const RTLD_NOW: c_int = 2;
@@ -63,8 +76,10 @@ pub fn kind(t: Option<&TypeExpr>) -> Option<CKind> {
 
 fn open(lib: &str) -> *mut c_void {
     let mut names: Vec<String> = Vec::new();
-    if lib.contains('/') || lib.contains(".so") {
+    if lib.contains('/') || lib.contains(".so") || lib.contains(".dylib") {
         names.push(lib.to_string());
+    } else if cfg!(target_os = "macos") {
+        names.push(format!("lib{lib}.dylib"));
     } else {
         names.push(format!("lib{lib}.so"));
         for v in ["6", "1", "0", "2", "3"] {
@@ -86,6 +101,9 @@ fn symbol(lib: &str, name: &str) -> Result<usize, String> {
     let key = (lib.to_string(), name.to_string());
     if let Some(a) = SYMS.with(|s| s.borrow().get(&key).copied()) {
         return Ok(a);
+    }
+    if cfg!(not(unix)) {
+        return Err(format!("cannot load the C library `{lib}`: foreign calls in the interpreter need a Unix system (dlopen)"));
     }
     let sym = CString::new(name).map_err(|_| format!("bad symbol name `{name}`"))?;
     let mut h = open(lib);
@@ -172,12 +190,14 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
         ni += 1;
     }
     let (i, f) = (ints, flts);
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    // The trampolines rely on the SysV x86-64 and AAPCS64 register assignment; the Windows x64
+    // convention numbers integer and `double` registers together, so it is not supported.
+    #[cfg(not(all(unix, any(target_arch = "x86_64", target_arch = "aarch64"))))]
     {
-        let _ = (addr, i, f, rk);
-        return Err("foreign calls in the interpreter are only supported on x86-64 and AArch64".into());
+        let _ = (addr, i, f, rk, keep);
+        Err("foreign calls in the interpreter are only supported on Unix systems on x86-64 and AArch64".into())
     }
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         // SAFETY: the symbol was declared by a trusted module with this C signature; the
         // trampoline passes every argument register, which the callee reads by position.

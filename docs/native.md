@@ -39,7 +39,7 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
   whitespace, argument parsing (`flag`, `positional`) and `read_text` errors follow the interpreter.
 - **Same schedule, when asked.** Native programs run tasks in parallel by default (below). With
   `MIZAN_SCHEDULE=deterministic`, or when built with `--schedule deterministic`, tasks are coroutines
-  (`ucontext`) on the program's one thread, driven by a C port of the interpreter's scheduler
+  (switched by the assembly routine or `ucontext`, below) on the program's one thread, driven by a C port of the interpreter's scheduler
   (`mizan-eval/src/sched.rs`): the same baton-passing points, the same FIFO ready queue, the same wake
   order, per-task `select` rotation, the same cancellation and the same deadlock report, so a
   concurrent program prints exactly what `mizan run` prints; the differential tests use this mode.
@@ -90,7 +90,9 @@ cross threads are shared; this section describes the deterministic one, which bo
 said otherwise.
 
 - **Scheduler.** Task 0 is `main`; each `s.spawn(f)` gets a coroutine with a 64 MiB stack (allocated
-  lazily by the OS) and runs at once, the spawner going to the front of the ready queue. A blocking
+  lazily by the OS) and runs at once, the spawner going to the front of the ready queue. A switch between
+  coroutines is a short assembly routine on x86-64 and AArch64 and `ucontext` on other Unix systems
+  ([platforms.md](platforms.md#task-switching-in-native-builds)). A blocking
   operation (full `send`, empty `recv`, `select`, `join`, the end of a scope) records what it waits
   on (channel ids, or `2^40 + task id`) and hands the baton to the first ready task; a send, receive,
   close or finishing task moves the tasks waiting on it to the back of the queue. `select ... after d`
@@ -177,8 +179,9 @@ million map updates through the sorted-vector map.
 
 ## Not done yet
 
-- Tasks on non-Unix systems (no `ucontext`): spawning panics there. Networking and TLS on
-  non-Unix systems.
+- Tasks on Windows (no coroutines or threads there yet): spawning panics. Networking and TLS on
+  non-Unix systems. Native builds are tested on Linux (x86-64, and AArch64 under qemu); macOS is
+  expected to work but has not been run ([platforms.md](platforms.md)).
 - In the parallel schedule a started task never moves to another worker, and nothing preempts a
   CPU-bound task (docs/parallel.md, "Not done").
 - The scope's `deadline` is not passed down to socket operations (as in the interpreter).

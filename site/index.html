@@ -542,7 +542,7 @@ total = 15</code></pre><!-- /out -->
           <li>Contracts at run time; <code>mizan prove</code> over integers, <code>Float64</code>, lists, strings, maps, generics, closures, <code>dyn</code> and trait contracts, <code>for</code> loops and <code>?</code>; <code>@proved(laws)</code>; <code>--elide-proved-checks</code> to run proved functions without their checks</li>
           <li>A Lean 4 type-safety proof of the core calculus, with no <code>sorry</code> and no custom axioms</li>
           <li>A proved Lean reference checker and evaluator for the core, with the Rust checker and interpreter differentially tested against it</li>
-          <li>C, LLVM and wasm32-wasi backends, differentially tested against the interpreter</li>
+          <li>C, LLVM and wasm32-wasi backends, differentially tested against the interpreter on x86-64 and AArch64 Linux</li>
           <li>Scopes, actors, bounded channels, <code>select</code> in every backend (wasm through WebAssembly stack switching); tasks and actors on worker threads in native builds, with a deterministic schedule on request; <code>par_map</code> on threads</li>
           <li>Traits with laws and default methods, associated types, generic impls, <code>dyn Trait</code>, <code>From</code> in <code>?</code></li>
           <li>Machine integers <code>Int8</code> to <code>UInt64</code> at their own width in every backend, with checked, saturating (<code>+|</code>) and wrapping (<code>+%</code>) arithmetic and explicit conversions</li>
@@ -561,7 +561,7 @@ total = 15</code></pre><!-- /out -->
           <li>Parallel <code>spawn</code>ed tasks in the interpreter; moving tasks between worker threads, and preemption</li>
           <li>Removing division and built-in checks from proved code; trait method contracts checked at run time</li>
           <li>A proof (not only tests) that the Rust checker and interpreter implement the core; a core subset beyond integers, ranges, records and enums</li>
-          <li>Testing on platforms other than x86-64 Linux</li>
+          <li>A passing test run on macOS and Windows (Linux on x86-64 and AArch64 is tested); native builds on Windows</li>
         </ul>
       </div>
     </div>

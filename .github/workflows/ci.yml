@@ -1,0 +1,131 @@
+# Build and test on Linux (x86-64 and AArch64), macOS (Apple silicon) and Windows.
+# docs/platforms.md lists what each job covers and which platforms are allowed to fail.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    # macOS and Windows have not had a passing run yet; their results are reported but do not
+    # fail the workflow until they do (docs/platforms.md).
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-latest, experimental: false }
+          - { name: linux-aarch64, os: ubuntu-24.04-arm, experimental: false }
+          - { name: macos-arm64, os: macos-latest, experimental: true }
+          - { name: windows-x86_64, os: windows-latest, experimental: true }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The verifier's tests need an SMT solver; the z3-solver wheel puts a `z3` executable on PATH
+      # on every runner.
+      - name: Install Z3
+        run: python -m pip install z3-solver
+
+      - name: Install clang, LLVM, lld and OpenSSL (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld openssl
+
+      # Apple's clang has no wasm32 target and Xcode has no `opt` or `llvm-link`; Homebrew's
+      # LLVM provides them. `cc` stays Apple's clang.
+      - name: Install LLVM and lld (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install llvm lld
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          echo "SDKROOT=$(xcrun --show-sdk-path)" >> "$GITHUB_ENV"
+
+      - name: Install wasmtime
+        uses: bytecodealliance/actions/wasmtime/setup@v1
+
+      - name: Tool versions
+        shell: bash
+        run: |
+          rustc --version; cargo --version
+          z3 --version || true
+          clang --version || true
+          opt --version | head -2 || true
+          wasmtime --version || true
+          openssl version || true
+
+      - name: Build
+        run: cargo build --workspace --all-targets
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  # The website's samples are run with the real `mizan`, including native, LLVM and wasm builds.
+  site:
+    name: site checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install tools
+        run: |
+          python -m pip install z3-solver
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+      - name: Build mizan
+        run: cargo build --release
+      - name: Samples
+        run: STRICT=1 bash site/tools/check_samples.sh
+      - name: HTML structure and links
+        run: python3 site/tools/check_site.py
+
+  # The Lean proof of Mizan Core, and the differential tests that compare the Lean reference
+  # checker and evaluator with the Rust implementation.
+  lean:
+    name: Lean proof and link
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install elan (the toolchain in proof/lean-toolchain is fetched on first use)
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Proof
+        run: sh proof/check.sh
+      - name: Lean link tests
+        run: cargo test -p mizan-cli --test lean_proof --test lean_link_programs --test lean_link_random

@@ -22,14 +22,26 @@ fn tmp(name: &str) -> PathBuf {
     d
 }
 
+/// Foreign calls need `dlopen` and the SysV/AAPCS64 conventions (docs/ffi.md); native builds
+/// are supported on Linux and macOS only.
+fn unix() -> bool {
+    if !cfg!(unix) {
+        eprintln!("note: foreign calls are supported on Unix systems only, skipped");
+    }
+    cfg!(unix)
+}
+
 fn have_cc() -> bool {
-    Command::new("cc").arg("--version").output().is_ok_and(|o| o.status.success())
+    unix() && Command::new("cc").arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
 const CALLS: &str = "strlen(\"hello, ffi\") = 10\nabs(-42) = 42\nlabs(-5000000000) = 5000000000\ngetpid() > 0: true\ncos(0.0) = 1.0\nsqrt(2.25) = 1.5\nPATH set: true\nunset var is null: true\nhtons(0x1234) = 13330 htonl(1) = 16777216\nabs(-7 as Int32) = 7\nstrtoull = 18446744073709551615\n";
 
+/// The LLVM backend also needs a host whose C convention its bridge fits (docs/llvm.md).
 fn have_llvm() -> bool {
-    ["clang", "opt", "llvm-link"].iter().all(|t| Command::new(t).arg("--version").output().is_ok_and(|o| o.status.success()))
+    unix()
+        && cfg!(any(target_arch = "x86_64", target_arch = "aarch64"))
+        && ["clang", "opt", "llvm-link"].iter().all(|t| Command::new(t).arg("--version").output().is_ok_and(|o| o.status.success()))
 }
 
 fn native(project: &str) -> (i32, String, String) {
@@ -49,6 +61,9 @@ fn native_with(project: &str, flags: &[&str]) -> (i32, String, String) {
 
 #[test]
 fn libc_and_libm_in_the_interpreter() {
+    if !unix() {
+        return;
+    }
     let (c, out, err) = mizan(&["run", ffi("calls").to_str().unwrap()]);
     assert_eq!(c, 0, "{err}");
     assert_eq!(out, CALLS);
@@ -80,6 +95,9 @@ fn libc_and_libm_in_the_llvm_backend() {
 
 #[test]
 fn foreign_postcondition_violation_panics_in_every_backend() {
+    if !unix() {
+        return;
+    }
     let (c, out, err) = mizan(&["run", ffi("contract").to_str().unwrap()]);
     assert_ne!(c, 0);
     assert_eq!(out, "atoi(\"42\") = 42\n");

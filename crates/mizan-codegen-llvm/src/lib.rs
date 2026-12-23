@@ -78,13 +78,17 @@ pub fn compile_lib(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Resul
 /// Build `p` (from [`compile_lib`]) into the static library `out`; above `-O0` every symbol but
 /// the exports is internalized before optimisation.
 pub fn build_static_lib(p: &Program, out: &Path, opt: u8, exports: &[String]) -> Result<(), String> {
+    if !ABI_SUPPORTED {
+        return Err(ABI_REFUSAL.into());
+    }
     let (clang, optt, link) = (tool("MIZAN_CLANG", "clang"), tool("MIZAN_OPT", "opt"), tool("MIZAN_LLVM_LINK", "llvm-link"));
     let ll = out.with_extension("mz.ll");
     let c = out.with_extension("rt.c");
     let rt = out.with_extension("rt.ll");
     let bc = out.with_extension("mz.bc");
     let (o1, o2) = (out.with_extension("mz.o"), out.with_extension("rt.o"));
-    std::fs::write(&ll, &p.ll).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
+    let module = format!("{}{}", target_header(&clang)?, p.ll);
+    std::fs::write(&ll, module).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
     std::fs::write(&c, &p.c).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
     let o = format!("-O{opt}");
     let r = (|| {
@@ -113,11 +117,42 @@ fn tool(var: &str, default: &str) -> String {
     std::env::var(var).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| default.to_string())
 }
 
-/// Are `clang`, `opt` and `llvm-link` available (`MIZAN_CLANG`, `MIZAN_OPT`, `MIZAN_LLVM_LINK`)?
+/// Does this host's C calling convention match the bridge's by-value lowering of a `V`
+/// (`{i64, i64}` returned in two registers, two `i64` arguments; see `shim.c`)? True for the SysV
+/// x86-64 and AAPCS64 conventions (Linux, macOS, the BSDs); false on Windows, which passes a
+/// 16-byte struct by reference.
+pub const ABI_SUPPORTED: bool = cfg!(all(not(windows), any(target_arch = "x86_64", target_arch = "aarch64")));
+const ABI_REFUSAL: &str = "the LLVM backend needs the SysV x86-64 or AAPCS64 C calling convention (Linux, macOS, the BSDs on x86-64 or AArch64); use the C backend here";
+
+/// Are `clang`, `opt` and `llvm-link` available (`MIZAN_CLANG`, `MIZAN_OPT`, `MIZAN_LLVM_LINK`),
+/// on a host whose C convention the bridge supports ([`ABI_SUPPORTED`])?
 pub fn tools_available() -> bool {
-    [tool("MIZAN_CLANG", "clang"), tool("MIZAN_OPT", "opt"), tool("MIZAN_LLVM_LINK", "llvm-link")]
-        .iter()
-        .all(|t| Command::new(t).arg("--version").output().is_ok_and(|o| o.status.success()))
+    ABI_SUPPORTED
+        && [tool("MIZAN_CLANG", "clang"), tool("MIZAN_OPT", "opt"), tool("MIZAN_LLVM_LINK", "llvm-link")]
+            .iter()
+            .all(|t| Command::new(t).arg("--version").output().is_ok_and(|o| o.status.success()))
+}
+
+/// The `target datalayout` and `target triple` lines clang uses by default (for the host, or for
+/// the target a `MIZAN_CLANG` wrapper selects), read from the IR it emits for an empty C file.
+/// The generated module carries them, so `opt` and `llvm-link` see the same layout as the
+/// runtime clang compiles.
+fn target_header(clang: &str) -> Result<String, String> {
+    let o = Command::new(clang)
+        .args(["-S", "-emit-llvm", "-x", "c", "-o", "-", "-"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run `{clang}`: {e}"))?;
+    if !o.status.success() {
+        return Err(format!("`{clang}` failed:\n{}", String::from_utf8_lossy(&o.stderr)));
+    }
+    let ir = String::from_utf8_lossy(&o.stdout);
+    let mut h = String::new();
+    for l in ir.lines().filter(|l| l.starts_with("target datalayout") || l.starts_with("target triple")) {
+        h.push_str(l);
+        h.push('\n');
+    }
+    Ok(h)
 }
 
 fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
@@ -133,12 +168,16 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
 /// with the program by `llvm-link` and optimised as one module by `opt`, so the bridge
 /// wrappers inline into the program.
 pub fn build_executable(p: &Program, out: &Path, opt: u8, libs: &[String]) -> Result<(), String> {
+    if !ABI_SUPPORTED {
+        return Err(ABI_REFUSAL.into());
+    }
     let (clang, optt, link) = (tool("MIZAN_CLANG", "clang"), tool("MIZAN_OPT", "opt"), tool("MIZAN_LLVM_LINK", "llvm-link"));
     let ll = out.with_extension("mz.ll");
     let c = out.with_extension("rt.c");
     let rt = out.with_extension("rt.ll");
     let bc = out.with_extension("mz.bc");
-    std::fs::write(&ll, &p.ll).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
+    let module = format!("{}{}", target_header(&clang)?, p.ll);
+    std::fs::write(&ll, module).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
     std::fs::write(&c, &p.c).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
     let o = format!("-O{opt}");
     let mut fin = Command::new(&clang);

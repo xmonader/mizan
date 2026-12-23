@@ -5,7 +5,7 @@
  * `--schedule deterministic`) and the parallel one (the default).
  *
  * Deterministic: a port of `mizan-eval/src/sched.rs`, so a native program runs the very
- * interleaving the interpreter runs. Every task is a coroutine (`ucontext`) on the program's one
+ * interleaving the interpreter runs. Every task is a coroutine (`mz_ctx_swap`, below) on the program's one
  * thread; only the task holding the baton runs. The baton moves only where the interpreter's
  * moves: a spawn runs the new task at once (the spawner goes to the front of the ready queue), a
  * blocking operation hands it to the first task of the FIFO ready queue, and a finishing task
@@ -30,7 +30,74 @@
  * re-raises it. Objects left live by a caught panic are leaked, never freed twice. On wasm32-wasi
  * tasks are WebAssembly continuations and panics are handled without unwinding (wasm_tasks.c). */
 #ifdef MZ_THREADS
+/* Task contexts. On x86-64 and AArch64 (Linux, macOS, the BSDs) a task switch is the small
+ * assembly routine below, which saves the callee-saved registers of the platform ABI on the
+ * current stack and swaps stack pointers; elsewhere it is `ucontext`, which macOS deprecates and
+ * which also changes the signal mask on every switch. The routine is a weak, hidden symbol, so
+ * several Mizan libraries can be linked into one program. */
+#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(MZ_UCONTEXT)
+#define MZ_ASMCTX 1
+#if defined(__APPLE__)
+#define MZ_CSYM(n) "_" #n
+#define MZ_CSYM_DECL(n) ".globl _" #n "\n.weak_definition _" #n "\n.private_extern _" #n "\n"
+#define MZ_TEXT_BEGIN ".text\n"
+#define MZ_TEXT_END ""
+#else
+#define MZ_CSYM(n) #n
+#define MZ_CSYM_DECL(n) ".weak " #n "\n.hidden " #n "\n.type " #n ", %function\n"
+#define MZ_TEXT_BEGIN ".pushsection .text\n"
+#define MZ_TEXT_END ".popsection\n"
+#endif
+/* mz_ctx_swap_v1(void **save, void *load): push the callee-saved state, store the stack pointer
+ * in *save, switch to load and pop the state saved there. mz_ctx_start_v1 is where a new task's
+ * first switch returns to: it calls fn(arg), both left in callee-saved registers by
+ * mz_ctx_init. */
+void mz_ctx_swap_v1(void **save, void *load);
+void mz_ctx_start_v1(void);
+#if defined(__x86_64__)
+__asm__(MZ_TEXT_BEGIN MZ_CSYM_DECL(mz_ctx_swap_v1) ".p2align 4\n" MZ_CSYM(mz_ctx_swap_v1) ":\n"
+        "pushq %rbp\n pushq %rbx\n pushq %r12\n pushq %r13\n pushq %r14\n pushq %r15\n"
+        "subq $8, %rsp\n stmxcsr (%rsp)\n fnstcw 4(%rsp)\n"
+        "movq %rsp, (%rdi)\n movq %rsi, %rsp\n"
+        "ldmxcsr (%rsp)\n fldcw 4(%rsp)\n addq $8, %rsp\n"
+        "popq %r15\n popq %r14\n popq %r13\n popq %r12\n popq %rbx\n popq %rbp\n ret\n"
+        MZ_CSYM_DECL(mz_ctx_start_v1) ".p2align 4\n" MZ_CSYM(mz_ctx_start_v1) ":\n"
+        "movq %r12, %rdi\n callq *%rbx\n ud2\n" MZ_TEXT_END);
+/* The frame mz_ctx_swap_v1 pops, lowest address first. */
+typedef struct { uint32_t mxcsr, fpcw; uint64_t r15, r14, r13, r12, rbx, rbp, ret; } MzCtxFrame;
+static void *mz_ctx_init(char *stack, size_t size, void (*fn)(intptr_t), intptr_t arg) {
+    uintptr_t top = ((uintptr_t)(stack + size) & ~(uintptr_t)15) - 16;
+    MzCtxFrame *f = (MzCtxFrame *)(top - sizeof(MzCtxFrame));
+    memset(f, 0, sizeof *f);
+    f->mxcsr = 0x1F80; f->fpcw = 0x037F;
+    f->rbx = (uint64_t)(uintptr_t)fn; f->r12 = (uint64_t)arg; f->ret = (uint64_t)(uintptr_t)mz_ctx_start_v1;
+    return f;
+}
+#else
+__asm__(MZ_TEXT_BEGIN MZ_CSYM_DECL(mz_ctx_swap_v1) ".p2align 2\n" MZ_CSYM(mz_ctx_swap_v1) ":\n"
+        "sub sp, sp, #176\n"
+        "stp x19, x20, [sp, #0]\n stp x21, x22, [sp, #16]\n stp x23, x24, [sp, #32]\n"
+        "stp x25, x26, [sp, #48]\n stp x27, x28, [sp, #64]\n stp x29, x30, [sp, #80]\n"
+        "stp d8, d9, [sp, #96]\n stp d10, d11, [sp, #112]\n stp d12, d13, [sp, #128]\n stp d14, d15, [sp, #144]\n"
+        "mov x2, sp\n str x2, [x0]\n mov sp, x1\n"
+        "ldp x19, x20, [sp, #0]\n ldp x21, x22, [sp, #16]\n ldp x23, x24, [sp, #32]\n"
+        "ldp x25, x26, [sp, #48]\n ldp x27, x28, [sp, #64]\n ldp x29, x30, [sp, #80]\n"
+        "ldp d8, d9, [sp, #96]\n ldp d10, d11, [sp, #112]\n ldp d12, d13, [sp, #128]\n ldp d14, d15, [sp, #144]\n"
+        "add sp, sp, #176\n ret\n"
+        MZ_CSYM_DECL(mz_ctx_start_v1) ".p2align 2\n" MZ_CSYM(mz_ctx_start_v1) ":\n"
+        "mov x0, x20\n blr x19\n brk #0\n" MZ_TEXT_END);
+typedef struct { uint64_t x[12]; uint64_t d[8]; uint64_t pad[2]; } MzCtxFrame; /* x19..x30, d8..d15 */
+static void *mz_ctx_init(char *stack, size_t size, void (*fn)(intptr_t), intptr_t arg) {
+    uintptr_t top = ((uintptr_t)(stack + size) & ~(uintptr_t)15) - 16;
+    MzCtxFrame *f = (MzCtxFrame *)(top - sizeof(MzCtxFrame));
+    memset(f, 0, sizeof *f);
+    f->x[0] = (uint64_t)(uintptr_t)fn; f->x[1] = (uint64_t)arg; f->x[11] = (uint64_t)(uintptr_t)mz_ctx_start_v1;
+    return f;
+}
+#endif
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 #endif
 #include <time.h>
@@ -64,6 +131,45 @@ void __tsan_switch_to_fiber(void *fiber, unsigned flags);
 static void mz_ss_switch(void); /* wasm_tasks.c: tasks are continuations */
 #endif
 
+#ifdef MZ_THREADS
+/* A suspended context: a saved stack pointer (the assembly routine) or a `ucontext_t`. */
+#ifdef MZ_ASMCTX
+typedef void *MzCtx;
+#else
+typedef ucontext_t MzCtx;
+#endif
+static void mz_task_main(int id);
+static void mz_w0_main(void);
+/* Where a new context starts: task `id`, or worker 0's scheduler for -1. */
+static void mz_ctx_entry(intptr_t id) {
+    if (id < 0) mz_w0_main();
+    else mz_task_main((int)id);
+}
+#ifndef MZ_ASMCTX
+static void mz_ctx_entry_uc(int id) { mz_ctx_entry(id); }
+#endif
+/* Make `*c` a context that runs `mz_ctx_entry(id)` on `stack`; it never returns. */
+static void mz_ctx_make(MzCtx *c, char *stack, size_t size, int id) {
+#ifdef MZ_ASMCTX
+    *c = mz_ctx_init(stack, size, mz_ctx_entry, id);
+#else
+    getcontext(c);
+    c->uc_stack.ss_sp = stack;
+    c->uc_stack.ss_size = size;
+    c->uc_link = NULL;
+    makecontext(c, (void (*)(void))mz_ctx_entry_uc, 1, id);
+#endif
+}
+/* Save the running context in `*save` and resume `*load`. */
+static void mz_ctx_swap(MzCtx *save, MzCtx *load) {
+#ifdef MZ_ASMCTX
+    mz_ctx_swap_v1(save, *load);
+#else
+    swapcontext(save, load);
+#endif
+}
+#endif
+
 #define MZ_TASK_KEY ((int64_t)1 << 40)
 #define MZ_ACTOR_KEY ((int64_t)1 << 41)
 #define MZ_TASK_STACK ((size_t)64 << 20)
@@ -80,7 +186,7 @@ typedef struct MzTask {
     char *panic; /* rendered panic text */
     const char *site;
 #ifdef MZ_THREADS
-    ucontext_t ctx;
+    MzCtx ctx; /* while the task is switched out */
 #endif
     char *stack;
     MzCatch *catch_top;
@@ -130,7 +236,7 @@ typedef struct MzWorker {
     int id, sleeping;
     pthread_cond_t cv;
     MzRing rq;      /* tasks started here and ready again */
-    ucontext_t sched;
+    MzCtx sched;
     char *sstack;
     void *fiber;
 } MzWorker;
@@ -262,7 +368,7 @@ static void mz_switch(int to) {
     mz_run_id = to;
     mz_catch_top = b->catch_top; mz_depth = b->depth; mz_hdepth = b->hdepth; mz_ds = b->ds;
 #ifdef MZ_THREADS
-    swapcontext(&a->ctx, &b->ctx);
+    mz_ctx_swap(&a->ctx, &b->ctx);
 #elif defined(MZ_WASM_TASKS)
     mz_ss_switch();
 #endif
@@ -320,7 +426,7 @@ static void mz_park(void) {
     mz_lockn = 0;
     pthread_mutex_unlock(&mz_lk);
     MZ_FIBER_TO(w->fiber);
-    swapcontext(&t->ctx, &w->sched);
+    mz_ctx_swap(&t->ctx, &w->sched);
     pthread_mutex_lock(&mz_lk);
     mz_lockn = t->lockn; mz_catch_top = t->catch_top; mz_depth = t->depth; mz_hdepth = t->hdepth; mz_ds = t->ds; mz_run_id = me;
 }
@@ -331,18 +437,14 @@ static void mz_run_task(MzWorker *w, int id) {
     if (!t->started) {
         t->started = 1; t->worker = w->id;
         t->stack = mz_alloc(MZ_TASK_STACK);
-        getcontext(&t->ctx);
-        t->ctx.uc_stack.ss_sp = t->stack;
-        t->ctx.uc_stack.ss_size = MZ_TASK_STACK;
-        t->ctx.uc_link = NULL;
-        makecontext(&t->ctx, (void (*)(void))mz_task_main, 1, id);
+        mz_ctx_make(&t->ctx, t->stack, MZ_TASK_STACK, id);
         t->fiber = MZ_FIBER_NEW();
     }
     mz_run_id = id;
     mz_nrun++;
     pthread_mutex_unlock(&mz_lk);
     MZ_FIBER_TO(t->fiber);
-    swapcontext(&w->sched, &t->ctx);
+    mz_ctx_swap(&w->sched, &t->ctx);
     pthread_mutex_lock(&mz_lk);
     mz_nrun--;
     if (t->done && t->stack) { free(t->stack); t->stack = NULL; MZ_FIBER_FREE(t->fiber); t->fiber = NULL; }
@@ -418,11 +520,7 @@ static void mz_par_init(void) {
     MzWorker *w0 = mz_wk[0];
     size_t ss = (size_t)1 << 20;
     w0->sstack = mz_alloc(ss);
-    getcontext(&w0->sched);
-    w0->sched.uc_stack.ss_sp = w0->sstack;
-    w0->sched.uc_stack.ss_size = ss;
-    w0->sched.uc_link = NULL;
-    makecontext(&w0->sched, mz_w0_main, 0);
+    mz_ctx_make(&w0->sched, w0->sstack, ss, -1);
     w0->fiber = MZ_FIBER_NEW();
     mz_w = w0;
     MzTask *m = mz_tk[0];
@@ -615,11 +713,7 @@ static V mz_b_spawn(V r, V f, V a1, const char *site) {
 #ifdef MZ_THREADS
     if (mz_par <= 0) {
         t->stack = mz_alloc(MZ_TASK_STACK);
-        getcontext(&t->ctx);
-        t->ctx.uc_stack.ss_sp = t->stack;
-        t->ctx.uc_stack.ss_size = MZ_TASK_STACK;
-        t->ctx.uc_link = NULL;
-        makecontext(&t->ctx, (void (*)(void))mz_task_main, 1, id);
+        mz_ctx_make(&t->ctx, t->stack, MZ_TASK_STACK, id);
     }
 #elif defined(MZ_WASM_TASKS)
     /* its continuation is made when it first runs (wasm_tasks.c) */

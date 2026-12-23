@@ -343,7 +343,11 @@ pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs:
     for l in libs {
         cmd.arg(format!("-l{l}"));
     }
-    cmd.arg("-lm");
+    // Windows C libraries include the math functions and have no separate libm (clang there
+    // fails on `-lm`); tasks need pthreads, which only Unix builds use.
+    if !cfg!(windows) {
+        cmd.arg("-lm");
+    }
     if cfg!(unix) {
         cmd.arg("-lpthread");
     }
