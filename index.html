@@ -516,12 +516,12 @@ total = 15</code></pre><!-- /out -->
     </ul>
     <div class="table-wrap">
       <table>
-        <caption>Differential tests (<code>crates/mizan-cli/tests</code>) build every conformance, standard-library and example program with each backend and require stdout, stderr and the exit status to equal <code>mizan run</code> byte for byte. Counts are from running them at v0.7, and for LLVM after resource types were added to it. A rejected program gets a coded diagnostic naming the missing feature; nothing is built.</caption>
+        <caption>Differential tests (<code>crates/mizan-cli/tests</code>) build every conformance, standard-library and example program with each backend and require stdout, stderr and the exit status to equal <code>mizan run</code> byte for byte (native programs in the deterministic schedule). Counts are from the current development tree, the same on x86-64 Linux and on AArch64 Linux under qemu. A rejected program gets a coded diagnostic naming the missing feature; nothing is built.</caption>
         <thead><tr><th scope="col">Backend</th><th scope="col">Matched the interpreter</th><th scope="col">Rejected as unsupported</th><th scope="col">Main gaps</th></tr></thead>
         <tbody>
-          <tr><th scope="row">C (default)</th><td>142 programs</td><td>12</td><td>Some <code>std</code> capabilities (clock, rng, fs fakes, env, process, log, net)</td></tr>
-          <tr><th scope="row">LLVM</th><td>163 programs, at <code>-O0</code> and <code>-O2</code></td><td>17</td><td>As C, plus FFI, <code>--lib</code>, some generic-impl methods and <code>From</code> in <code>?</code></td></tr>
-          <tr><th scope="row">wasm32-wasi</th><td>119 programs, under wasmtime</td><td>35</td><td>Scopes, tasks, actors, channels, files, FFI</td></tr>
+          <tr><th scope="row">C (default)</th><td>184 programs</td><td>11</td><td>Some <code>std</code> capabilities (clock, rng, fs fakes, env, process, log)</td></tr>
+          <tr><th scope="row">LLVM</th><td>182 programs, at <code>-O0</code> and <code>-O2</code></td><td>13</td><td>As C, plus some generic-impl methods and <code>From</code> in <code>?</code></td></tr>
+          <tr><th scope="row">wasm32-wasi</th><td>178 programs, under wasmtime with stack switching</td><td>17</td><td>As C, plus networking and TLS; no threads</td></tr>
         </tbody>
       </table>
     </div>
