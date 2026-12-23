@@ -292,7 +292,7 @@ const HELP: &str = "commands:
   break FILE:LINE | break LINE | break FUNCTION   set a breakpoint (b)
   delete N | delete                               remove breakpoint N, or all
   breakpoints                                     list breakpoints (info b)
-  continue (c)   step (s)   next (n)   finish (out)
+  continue (c, run)   step (s)   next (n)   finish (out)
   print PATH (p)    a variable, then .field, .0, [index], [\"key\"], .len()
   locals         the bindings of the selected frame
   backtrace (bt) the calls of the stopped task; frame N selects one
@@ -362,7 +362,7 @@ impl<'a, R: BufRead, W: Write> Frontend<'a> for Terminal<R, W> {
             };
             match cmd {
                 "" => {}
-                "c" | "continue" => return Resume::Continue,
+                "c" | "continue" | "r" | "run" => return Resume::Continue,
                 "s" | "step" => return Resume::StepIn,
                 "n" | "next" => return Resume::StepOver,
                 "finish" | "out" => return Resume::StepOut,

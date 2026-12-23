@@ -209,14 +209,14 @@ pub struct TestDecl {
     pub name: String,
     pub body: Expr,
     pub span: Span,
-    /// `test`, `bench` or `snapshot` (the last two are contextual words, docs/testing.md).
+    /// `test`, `bench` or `snapshot` (the last two are contextual words, docs/tooling.md).
     pub kind: TestKind,
     /// `test "name" for pat in rows { ... }`: the body is the block `{ for pat in rows { ... } }`,
     /// and the runner reports each row as its own case.
     pub table: bool,
 }
 
-/// What a `test`-like block is for (docs/testing.md).
+/// What a `test`-like block is for (docs/tooling.md).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestKind {
     /// `test "name" { ... }`: passes unless it panics.

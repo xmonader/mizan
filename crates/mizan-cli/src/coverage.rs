@@ -1,4 +1,4 @@
-//! Line and branch coverage for `mizan test --coverage` (docs/testing.md).
+//! Line and branch coverage for `mizan test --coverage` (docs/tooling.md).
 //!
 //! A line is executable when a statement, an expression body of a function, lambda or match arm
 //! starts on it. A branch point is an `if` (then, else), a `match` (one branch per arm), a

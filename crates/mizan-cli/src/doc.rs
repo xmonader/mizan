@@ -203,8 +203,11 @@ fn site_link(dir: &str, target: &str) -> String {
         }
     }
     let full = parts.join("/");
-    let up = if dir.is_empty() { "../" } else { "../" };
-    let published = |sub: &str, file: &str| format!("{up}{sub}/{}{frag}", file.trim_end_matches(".md").to_string() + ".html");
+    let up = "../";
+    let published = |sub: &str, file: &str| {
+        let stem = file.trim_end_matches(".md");
+        format!("{up}{sub}/{}.html{frag}", if stem == "README" { "index" } else { stem })
+    };
     if let Some(f) = full.strip_prefix("docs/reference/") {
         if f.ends_with(".md") && !f.contains('/') {
             return published("reference", f);
@@ -217,6 +220,9 @@ fn site_link(dir: &str, target: &str) -> String {
     }
     if full == "docs/stdlib.md" {
         return format!("{up}std/core.html{frag}");
+    }
+    if full == "docs/tooling.md" {
+        return format!("{up}guide/tooling.html{frag}");
     }
     format!("{REPO}{full}{frag}")
 }
@@ -254,6 +260,17 @@ fn site_pages(site: &Path, check: bool) -> u8 {
             let src = std::fs::read_to_string(&p).unwrap_or_default();
             let name = p.file_stem().unwrap().to_string_lossy().replace("README", "index");
             files.push((site.join(sub).join(format!("{name}.html")), mizan_doc::html::markdown_page(&ch, &src, &|t| site_link(sub, t))));
+        }
+    }
+    // docs/tooling.md is published with the guides.
+    match std::fs::read_to_string(docs.join("tooling.md")) {
+        Ok(src) => {
+            let ch = Chrome { root: "../".into(), site: true, current: "Guides" };
+            files.push((site.join("guide/tooling.html"), mizan_doc::html::markdown_page(&ch, &src, &|t| site_link("", t))));
+        }
+        Err(e) => {
+            eprintln!("error: cannot read {}: {e}", docs.join("tooling.md").display());
+            return 1;
         }
     }
     if check {
@@ -546,7 +563,11 @@ fn markdown_tests(files: &[PathBuf]) -> u8 {
             }
             let src = doctest::program_source(total, &ex);
             match run_md_example(&name, &src, &ex) {
-                Ok(()) => {
+                Ok(Some(why)) => {
+                    skipped += 1;
+                    println!("example {label} ... skipped: {why}");
+                }
+                Ok(None) => {
                     passed += 1;
                     println!("example {label} ... ok");
                 }
@@ -564,9 +585,29 @@ fn markdown_tests(files: &[PathBuf]) -> u8 {
     u8::from(failed > 0)
 }
 
-fn run_md_example(name: &str, src: &str, ex: &Example) -> Result<(), String> {
+/// `Ok(None)`: passed; `Ok(Some(why))`: skipped; `Err(msg)`: failed.
+fn run_md_example(name: &str, src: &str, ex: &Example) -> Result<Option<String>, String> {
     let mut sm = SourceMap::default();
     let (mods, info, diags) = mizan_check::analyze(&mut sm, name, src);
+    if ex.has("prove") {
+        // `mizan prove`: every obligation proved, or exactly the failures `error=` names.
+        if !diags.is_empty() {
+            return Err(diags.iter().map(|d| d.render(&sm)).collect());
+        }
+        let o = mizan_verify::prove(&mods, &info, &sm, &mizan_verify::Options::new(mizan_verify::DEFAULT_RLIMIT, None));
+        if o.diags.iter().any(|d| d.code == "M0900") {
+            return Ok(Some("no SMT solver (z3 or cvc5)".into()));
+        }
+        let mut got: Vec<String> = o.diags.iter().map(|d| d.code.to_string()).collect();
+        got.sort();
+        got.dedup();
+        let want = ex.errors().unwrap_or_default();
+        let shown: String = o.diags.iter().map(|d| d.render(&sm)).collect();
+        if got != want || (want.is_empty() && !o.ok()) {
+            return Err(format!("`mizan prove`: expected {}, got {}: {}\n{shown}", if want.is_empty() { "every obligation proved".into() } else { want.join(", ") }, if got.is_empty() { "no failures".into() } else { got.join(", ") }, o.summary()));
+        }
+        return Ok(None);
+    }
     if let Some(want) = ex.errors() {
         let mut got: Vec<String> = diags.iter().map(|d| d.code.to_string()).collect();
         got.sort();
@@ -574,13 +615,17 @@ fn run_md_example(name: &str, src: &str, ex: &Example) -> Result<(), String> {
         let mut want = want;
         want.dedup();
         if got == want {
-            return Ok(());
+            return Ok(None);
         }
         let shown: String = diags.iter().map(|d| d.render(&sm)).collect();
         return Err(format!("expected {}, got {}\n{shown}", want.join(", "), if got.is_empty() { "no diagnostics".into() } else { got.join(", ") }));
     }
     if !diags.is_empty() {
         return Err(diags.iter().map(|d| d.render(&sm)).collect());
+    }
+    if ex.has("no_run") {
+        // Type-checked only: it reads real files, arguments or the network.
+        return if ex.output.is_some() { Err("a `no_run` example cannot have an `output` block".into()) } else { Ok(None) };
     }
     let mods = mizan_check::erase_ghost(&mods);
     let buf = mizan_eval::SharedBuf::default();
@@ -592,11 +637,11 @@ fn run_md_example(name: &str, src: &str, ex: &Example) -> Result<(), String> {
                 fails += &format!("test {} failed:\n{e}", r.name);
             }
         }
-        return if fails.is_empty() { Ok(()) } else { Err(fails) };
+        return if fails.is_empty() { Ok(None) } else { Err(fails) };
     }
     let has_main = mods.iter().any(|m| m.items.iter().any(|i| matches!(&i.kind, ItemKind::Fn(f) if f.name == "main")));
     if !has_main {
-        return if ex.output.is_some() { Err("an example with an `output` block needs `main`".into()) } else { Ok(()) };
+        return if ex.output.is_some() { Err("an example with an `output` block needs `main`".into()) } else { Ok(None) };
     }
     let r = it.run_main();
     let mut got = buf.text();
@@ -619,5 +664,5 @@ fn run_md_example(name: &str, src: &str, ex: &Example) -> Result<(), String> {
             return Err(format!("output differs\n--- expected\n{want}--- got\n{got}"));
         }
     }
-    Ok(())
+    Ok(None)
 }

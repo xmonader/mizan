@@ -17,7 +17,9 @@
 //! In a Markdown file every ```` ```mizan ```` fence is a whole program. It is type-checked; when
 //! it has `main` it runs, and when the next fence is ```` ```output ```` the output must match
 //! exactly. `test` runs its `test` blocks instead; `error=M0301` (several separated by `+`)
-//! expects exactly those diagnostic codes; `panics` expects `main` to panic; `ignore` skips it.
+//! expects exactly those diagnostic codes; `panics` expects `main` to panic; `prove` runs the
+//! verifier and expects every obligation proved, or with `error=M0901` exactly those failures
+//! (skipped without an SMT solver); `no_run` only type-checks it; `ignore` skips it.
 
 /// One example.
 #[derive(Debug, Clone)]

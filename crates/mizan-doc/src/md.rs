@@ -347,17 +347,12 @@ fn list_marker(t: &str) -> Option<(bool, usize)> {
 }
 
 /// A heading's id: lower case, words joined by `-`.
+/// A heading's anchor, as GitHub computes it, so that a link such as `errors.md#m0300` works both on
+/// GitHub and on the generated site: lower case, letters, digits, `-` and `_` kept, spaces turned into
+/// `-`, everything else dropped.
 pub fn slug(s: &str) -> String {
     let p = plain(s).to_lowercase();
-    let mut o = String::new();
-    for c in p.chars() {
-        if c.is_alphanumeric() {
-            o.push(c);
-        } else if !o.ends_with('-') && !o.is_empty() {
-            o.push('-');
-        }
-    }
-    let o = o.trim_end_matches('-').to_string();
+    let o: String = p.trim().chars().filter_map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { Some(c) } else if c == ' ' { Some('-') } else { None }).collect();
     if o.is_empty() {
         "section".into()
     } else {

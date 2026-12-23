@@ -1,5 +1,5 @@
 //! `mizan test` and `mizan bench`: filtering, parallel runs, table rows, snapshots, JUnit XML,
-//! coverage (docs/testing.md).
+//! coverage (docs/tooling.md).
 use crate::coverage::{self, Coverage};
 use mizan_check::CheckOutput;
 use mizan_eval::{Interp, LawOutcome, SharedBuf, TestInfo};
