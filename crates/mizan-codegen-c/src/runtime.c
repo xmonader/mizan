@@ -19,10 +19,15 @@
 #define MZ_THREADS 1
 #endif
 
-enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_MAP, T_REC, T_VAR, T_RANGE, T_FUNC, T_ARGS, T_SCOPE, T_TASK, T_SEND, T_RECV, T_ACTOR, T_DYN };
+enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_MAP, T_REC, T_VAR, T_RANGE, T_FUNC, T_ARGS, T_SCOPE, T_TASK, T_SEND, T_RECV, T_ACTOR, T_DYN,
+    /* sized integers (docs/integers.md), in mizan_check::IntKind order: u.i holds the value
+       sign-extended (signed) or zero-extended (unsigned; T_U64 uses all 64 bits) */
+    T_I8, T_I16, T_I32, T_I64, T_U8, T_U16, T_U32, T_U64 };
 enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD };
 enum { VID_SOME, VID_NONE, VID_OK, VID_ERR };
-enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW };
+enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW, OP_ADDS, OP_SUBS, OP_MULS };
+#define MZ_ISSIZED(t) ((t) >= T_I8 && (t) <= T_U64)
+#define MZ_ISINT(t) ((t) == T_INT || MZ_ISSIZED(t))
 
 typedef struct MzObj { int64_t rc; } MzObj;
 typedef struct V { int32_t t; union { int64_t i; double f; MzObj *o; } u; } V;
@@ -70,7 +75,7 @@ static void mz_program(void);
 #endif
 
 #define MZ_UNIT ((V){T_UNIT, {.i = 0}})
-#define ISHEAP(v) ((v).t >= T_STR)
+#define ISHEAP(v) ((v).t >= T_STR && (v).t <= T_DYN)
 #define STR(v) ((MzStr *)(v).u.o)
 #define VEC(v) ((MzVec *)(v).u.o)
 #define MAP(v) ((MzMap *)(v).u.o)
@@ -78,6 +83,16 @@ static void mz_program(void);
 #define RNG(v) ((MzRange *)(v).u.o)
 
 static inline V mz_int(int64_t i) { V v; v.t = T_INT; v.u.i = i; return v; }
+static inline V mz_sized(int t, int64_t bits) { V v; v.t = t; v.u.i = bits; return v; }
+/* sized arguments of exported functions (`@export("C")`) */
+static inline V mz_from_i8(int8_t x) { return mz_sized(T_I8, x); }
+static inline V mz_from_i16(int16_t x) { return mz_sized(T_I16, x); }
+static inline V mz_from_i32(int32_t x) { return mz_sized(T_I32, x); }
+static inline V mz_from_i64(int64_t x) { return mz_sized(T_I64, x); }
+static inline V mz_from_u8(uint8_t x) { return mz_sized(T_U8, x); }
+static inline V mz_from_u16(uint16_t x) { return mz_sized(T_U16, x); }
+static inline V mz_from_u32(uint32_t x) { return mz_sized(T_U32, (int64_t)x); }
+static inline V mz_from_u64(uint64_t x) { return mz_sized(T_U64, (int64_t)x); }
 static inline V mz_dur(int64_t i) { V v; v.t = T_DUR; v.u.i = i; return v; }
 static inline V mz_cap(int64_t i) { V v; v.t = T_CAP; v.u.i = i; return v; }
 static inline V mz_bool(int b) { V v; v.t = T_BOOL; v.u.i = b != 0; return v; }
@@ -331,7 +346,8 @@ static void sb_fields(MzSB *b, MzAgg *a) {
 static void sb_show(MzSB *b, V v, int top) {
     switch (v.t) {
     case T_UNIT: sb_puts(b, "()"); break;
-    case T_INT: sb_i64(b, v.u.i); break;
+    case T_INT: case T_I8: case T_I16: case T_I32: case T_I64: case T_U8: case T_U16: case T_U32: sb_i64(b, v.u.i); break;
+    case T_U64: { char t[32]; int k = snprintf(t, sizeof t, "%llu", (unsigned long long)(uint64_t)v.u.i); sb_put(b, t, (size_t)k); break; }
     case T_FLOAT: sb_float(b, v.u.f); break;
     case T_BOOL: sb_puts(b, v.u.i ? "true" : "false"); break;
     case T_STR: if (top) sb_put(b, STR(v)->s, (size_t)STR(v)->len); else sb_quote(b, STR(v)->s, STR(v)->len); break;
@@ -442,7 +458,7 @@ static int mz_rank(V v) {
     switch (v.t) {
     case T_UNIT: return 0; case T_BOOL: return 1; case T_INT: return 2; case T_FLOAT: return 3; case T_STR: return 4;
     case T_TUPLE: return 5; case T_LIST: return 6; case T_MAP: return 7; case T_REC: return 8; case T_VAR: return 9;
-    case T_RANGE: return 10; case T_DUR: return 11; default: return 12;
+    case T_RANGE: return 10; case T_DUR: return 11; default: return MZ_ISSIZED(v.t) ? 2 : 12;
     }
 }
 static int mz_c3(int64_t a, int64_t b) { return a < b ? -1 : a > b; }
@@ -457,6 +473,8 @@ static int mz_cmp(V a, V b) {
     if (a.t == b.t) {
         switch (a.t) {
         case T_BOOL: case T_INT: case T_DUR: return mz_c3(a.u.i, b.u.i);
+        case T_I8: case T_I16: case T_I32: case T_I64: case T_U8: case T_U16: case T_U32: return mz_c3(a.u.i, b.u.i);
+        case T_U64: { uint64_t x = (uint64_t)a.u.i, y = (uint64_t)b.u.i; return x < y ? -1 : x > y; }
         case T_FLOAT: {
             int64_t x, y;
             memcpy(&x, &a.u.f, 8); memcpy(&y, &b.u.f, 8);
@@ -568,12 +586,127 @@ static void mz_map_put(MzMap *m, V k, V v) {
 }
 
 /* ---------- arithmetic ---------- */
-static const char *const mz_opsym[] = {"+", "-", "*", "/", "%", "+%", "-%", "*%"};
+static const char *const mz_opsym[] = {"+", "-", "*", "/", "%", "+%", "-%", "*%", "+|", "-|", "*|"};
 static V mz_concat(V a, V b) {
     MzStr *x = STR(a), *y = STR(b);
     MzStr *s = mz_str_alloc(x->len + y->len);
     memcpy(s->s, x->s, (size_t)x->len); memcpy(s->s + x->len, y->s, (size_t)y->len);
     return mz_obj(T_STR, s);
+}
+/* ---------- sized integers (docs/integers.md) ----------
+   Arithmetic runs on the C fixed-width type of the operands' tag, with the compiler's overflow
+   builtins: checked operators panic, wrapping ones keep the low bits, saturating ones clamp. */
+static const char *const mz_szname[] = {"Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"};
+static const int mz_szbits[] = {8, 16, 32, 64, 8, 16, 32, 64};
+static const char *const mz_szlo_s[] = {"-128", "-32768", "-2147483648", "-9223372036854775808", "0", "0", "0", "0"};
+static const char *const mz_szhi_s[] = {"127", "32767", "2147483647", "9223372036854775807", "255", "65535", "4294967295", "18446744073709551615"};
+static const int64_t mz_szlo[] = {INT8_MIN, INT16_MIN, INT32_MIN, INT64_MIN, 0, 0, 0, 0};
+/* upper bounds as stored bits (UInt64's is all ones) */
+static const int64_t mz_szhi[] = {INT8_MAX, INT16_MAX, INT32_MAX, INT64_MAX, UINT8_MAX, UINT16_MAX, UINT32_MAX, -1};
+#define MZ_SZK(t) ((t) - T_I8)
+static const char *mz_sz_text(V v, char *buf) {
+    if (v.t == T_U64) snprintf(buf, 24, "%llu", (unsigned long long)(uint64_t)v.u.i);
+    else snprintf(buf, 24, "%lld", (long long)v.u.i);
+    return buf;
+}
+/* x reduced modulo 2^bits of tag t, as stored */
+static int64_t mz_sz_wrap(int t, uint64_t x) {
+    switch (t) {
+    case T_I8: return (int8_t)(uint8_t)x;
+    case T_I16: return (int16_t)(uint16_t)x;
+    case T_I32: return (int32_t)(uint32_t)x;
+    case T_U8: return (uint8_t)x;
+    case T_U16: return (uint16_t)x;
+    case T_U32: return (uint32_t)x;
+    default: return (int64_t)x;
+    }
+}
+static MZ_NORET void mz_sz_ovf(int op, V a, V b, const char *site) {
+    char x[24], y[24];
+    mz_panicf(site, "integer overflow: %s %s %s (%s)", mz_sz_text(a, x), mz_opsym[op], mz_sz_text(b, y), mz_szname[MZ_SZK(a.t)]);
+}
+static MZ_NORET void mz_sz_div0(int op, V a, const char *site) {
+    char x[24];
+    mz_panicf(site, "division by zero: %s %s 0", mz_sz_text(a, x), mz_opsym[op]);
+}
+#define MZ_SZ_SIGNED(CT, T, LO, HI) \
+    static V mz_sz_##T(int op, V a, V b, const char *site) { \
+        CT x = (CT)a.u.i, y = (CT)b.u.i, r = 0; \
+        int ovf = 0; \
+        switch (op) { \
+        case OP_ADD: case OP_ADDW: case OP_ADDS: ovf = __builtin_add_overflow(x, y, &r); if (ovf && op == OP_ADDS) r = y > 0 ? HI : LO; break; \
+        case OP_SUB: case OP_SUBW: case OP_SUBS: ovf = __builtin_sub_overflow(x, y, &r); if (ovf && op == OP_SUBS) r = y < 0 ? HI : LO; break; \
+        case OP_MUL: case OP_MULW: case OP_MULS: ovf = __builtin_mul_overflow(x, y, &r); if (ovf && op == OP_MULS) r = (x < 0) != (y < 0) ? LO : HI; break; \
+        default: \
+            if (y == 0) mz_sz_div0(op, a, site); \
+            if (x == LO && y == -1) ovf = 1; else r = (CT)(op == OP_DIV ? x / y : x % y); \
+        } \
+        if (ovf && (op == OP_ADD || op == OP_SUB || op == OP_MUL || op == OP_DIV || op == OP_REM)) mz_sz_ovf(op, a, b, site); \
+        return mz_sized(T, (int64_t)r); \
+    }
+#define MZ_SZ_UNSIGNED(CT, T, HI) \
+    static V mz_sz_##T(int op, V a, V b, const char *site) { \
+        CT x = (CT)a.u.i, y = (CT)b.u.i, r = 0; \
+        int ovf = 0; \
+        switch (op) { \
+        case OP_ADD: case OP_ADDW: case OP_ADDS: ovf = __builtin_add_overflow(x, y, &r); if (ovf && op == OP_ADDS) r = HI; break; \
+        case OP_SUB: case OP_SUBW: case OP_SUBS: ovf = __builtin_sub_overflow(x, y, &r); if (ovf && op == OP_SUBS) r = 0; break; \
+        case OP_MUL: case OP_MULW: case OP_MULS: ovf = __builtin_mul_overflow(x, y, &r); if (ovf && op == OP_MULS) r = HI; break; \
+        default: \
+            if (y == 0) mz_sz_div0(op, a, site); \
+            r = (CT)(op == OP_DIV ? x / y : x % y); \
+        } \
+        if (ovf && (op == OP_ADD || op == OP_SUB || op == OP_MUL)) mz_sz_ovf(op, a, b, site); \
+        return mz_sized(T, (int64_t)r); \
+    }
+MZ_SZ_SIGNED(int8_t, T_I8, INT8_MIN, INT8_MAX)
+MZ_SZ_SIGNED(int16_t, T_I16, INT16_MIN, INT16_MAX)
+MZ_SZ_SIGNED(int32_t, T_I32, INT32_MIN, INT32_MAX)
+MZ_SZ_SIGNED(int64_t, T_I64, INT64_MIN, INT64_MAX)
+MZ_SZ_UNSIGNED(uint8_t, T_U8, UINT8_MAX)
+MZ_SZ_UNSIGNED(uint16_t, T_U16, UINT16_MAX)
+MZ_SZ_UNSIGNED(uint32_t, T_U32, UINT32_MAX)
+MZ_SZ_UNSIGNED(uint64_t, T_U64, UINT64_MAX)
+static V mz_sz_arith(int op, V a, V b, const char *site) {
+    switch (a.t) {
+    case T_I8: return mz_sz_T_I8(op, a, b, site);
+    case T_I16: return mz_sz_T_I16(op, a, b, site);
+    case T_I32: return mz_sz_T_I32(op, a, b, site);
+    case T_I64: return mz_sz_T_I64(op, a, b, site);
+    case T_U8: return mz_sz_T_U8(op, a, b, site);
+    case T_U16: return mz_sz_T_U16(op, a, b, site);
+    case T_U32: return mz_sz_T_U32(op, a, b, site);
+    default: return mz_sz_T_U64(op, a, b, site);
+    }
+}
+static V mz_sz_neg(V v, const char *site) {
+    if (v.u.i == mz_szlo[MZ_SZK(v.t)]) { char x[24]; mz_panicf(site, "integer overflow: -(%s) (%s)", mz_sz_text(v, x), mz_szname[MZ_SZK(v.t)]); }
+    return mz_sized(v.t, -v.u.i);
+}
+/* Conversion targets: T_INT or a sized tag. Bounds of T_INT are Int64's. */
+static int mz_sz_tk(int to) { return to == T_INT ? MZ_SZK(T_I64) : MZ_SZK(to); }
+static int mz_sz_fits(V v, int to) {
+    if (v.t == T_U64) return to == T_U64 || (uint64_t)v.u.i <= (uint64_t)mz_szhi[mz_sz_tk(to)];
+    if (to == T_U64) return v.u.i >= 0;
+    return v.u.i >= mz_szlo[mz_sz_tk(to)] && v.u.i <= mz_szhi[mz_sz_tk(to)];
+}
+static V mz_intv(int to, int64_t bits) { return to == T_INT ? mz_int(bits) : mz_sized(to, bits); }
+static V mz_range_msg(V v, int to) {
+    char x[24];
+    MzSB b; sb_init(&b);
+    sb_puts(&b, mz_sz_text(v, x)); sb_puts(&b, " is outside the range of "); sb_puts(&b, to == T_INT ? "Int" : mz_szname[MZ_SZK(to)]);
+    sb_puts(&b, " ("); sb_puts(&b, mz_szlo_s[mz_sz_tk(to)]); sb_puts(&b, "..="); sb_puts(&b, mz_szhi_s[mz_sz_tk(to)]); sb_puts(&b, ")");
+    return sb_done(&b);
+}
+/* mode: 0 from, 1 narrow, 2 try_from, 3 wrapping_from, 4 saturating_from */
+static V mz_int_conv(V v, int to, int mode, const char *site) {
+    if (mode == 3) return mz_intv(to, to == T_INT ? v.u.i : mz_sz_wrap(to, (uint64_t)v.u.i));
+    int fits = mode == 0 || mz_sz_fits(v, to);
+    if (fits) return mode == 2 ? mz_ok(mz_intv(to, v.u.i)) : mz_intv(to, v.u.i);
+    if (mode == 4) return mz_intv(to, v.t != T_U64 && v.u.i < 0 ? mz_szlo[mz_sz_tk(to)] : mz_szhi[mz_sz_tk(to)]);
+    V m = mz_range_msg(v, to);
+    if (mode == 2) return mz_err(m);
+    mz_panicf(site, "%s", STR(m)->s);
 }
 static inline V mz_arith(int op, V a, V b, const char *site) {
     if (a.t == T_INT && b.t == T_INT) {
@@ -596,7 +729,10 @@ static inline V mz_arith(int op, V a, V b, const char *site) {
             break;
         case OP_ADDW: r = (int64_t)((uint64_t)x + (uint64_t)y); break;
         case OP_SUBW: r = (int64_t)((uint64_t)x - (uint64_t)y); break;
-        default: r = (int64_t)((uint64_t)x * (uint64_t)y); break;
+        case OP_MULW: r = (int64_t)((uint64_t)x * (uint64_t)y); break;
+        case OP_ADDS: if (__builtin_add_overflow(x, y, &r)) r = y > 0 ? INT64_MAX : INT64_MIN; break;
+        case OP_SUBS: if (__builtin_sub_overflow(x, y, &r)) r = y < 0 ? INT64_MAX : INT64_MIN; break;
+        default: if (__builtin_mul_overflow(x, y, &r)) r = (x < 0) != (y < 0) ? INT64_MIN : INT64_MAX; break;
         }
         if (ovf) mz_panicf(site, "integer overflow: %lld %s %lld", (long long)x, mz_opsym[op], (long long)y);
         return mz_int(r);
@@ -613,6 +749,7 @@ static inline V mz_arith(int op, V a, V b, const char *site) {
         }
     }
     if (a.t == T_STR && b.t == T_STR) return mz_concat(a, b);
+    if (MZ_ISSIZED(a.t) && a.t == b.t) return mz_sz_arith(op, a, b, site);
     mz_panic(site, "internal error: bad operands");
 }
 static V mz_neg(V v, const char *site) {
@@ -621,6 +758,7 @@ static V mz_neg(V v, const char *site) {
         return mz_int(-v.u.i);
     }
     if (v.t == T_FLOAT) return mz_float(-v.u.f);
+    if (MZ_ISSIZED(v.t)) return mz_sz_neg(v, site);
     mz_panic(site, "internal error: bad unary operand");
 }
 static V mz_range_new(V lo, V hi, int incl, const char *site) {
@@ -795,6 +933,25 @@ static V mz_parse_err(V s) {
     sb_ch(&b, '"');
     return mz_err(sb_done(&b));
 }
+/* `T.parse(text)` for a sized integer type `to` */
+static V mz_sz_parse(int to, V s) {
+    if (s.t != T_STR) return mz_parse_err(s);
+    const char *p = STR(s)->s; int64_t n = STR(s)->len, i = 0;
+    int neg = 0;
+    if (n > 0 && (p[0] == '+' || p[0] == '-')) { neg = p[0] == '-'; i = 1; }
+    if (i >= n) return mz_parse_err(s);
+    uint64_t acc = 0;
+    for (; i < n; i++) {
+        if (p[i] < '0' || p[i] > '9') return mz_parse_err(s);
+        uint64_t d = (uint64_t)(p[i] - '0');
+        if (acc > (UINT64_MAX - d) / 10) return mz_parse_err(s);
+        acc = acc * 10 + d;
+    }
+    if (neg && acc > (uint64_t)INT64_MAX + 1) return mz_parse_err(s);
+    V v = neg ? mz_int((int64_t)(0 - acc)) : acc > (uint64_t)INT64_MAX ? mz_sized(T_U64, (int64_t)acc) : mz_int((int64_t)acc);
+    if (!mz_sz_fits(v, to)) return mz_err(mz_range_msg(v, to));
+    return mz_ok(mz_intv(to, v.u.i));
+}
 
 /* ---------- unicode helpers ---------- */
 static int64_t mz_u8len(unsigned char c) { return c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4; }
@@ -925,7 +1082,7 @@ BI(trim) {
 BI(to_string) {
     UNUSED;
     if (r.t == T_STR) return mz_dup(r);
-    if (r.t == T_INT || r.t == T_FLOAT || r.t == T_BOOL) { MzSB b; sb_init(&b); sb_show(&b, r, 1); return sb_done(&b); }
+    if (MZ_ISINT(r.t) || r.t == T_FLOAT || r.t == T_BOOL) { MzSB b; sb_init(&b); sb_show(&b, r, 1); return sb_done(&b); }
     mz_nomethod("to_string", r, site);
 }
 BI(contains) {
@@ -951,21 +1108,32 @@ BI(abs) {
     UNUSED;
     if (r.t == T_INT) { if (r.u.i == INT64_MIN) mz_panicf(site, "integer overflow: abs(%lld)", (long long)r.u.i); return mz_int(r.u.i < 0 ? -r.u.i : r.u.i); }
     if (r.t == T_FLOAT) return mz_float(fabs(r.u.f));
+    if (MZ_ISSIZED(r.t)) {
+        if (r.u.i == mz_szlo[MZ_SZK(r.t)] && r.t <= T_I64) { char x[24]; mz_panicf(site, "integer overflow: abs(%s) (%s)", mz_sz_text(r, x), mz_szname[MZ_SZK(r.t)]); }
+        return r.t <= T_I64 && r.u.i < 0 ? mz_sized(r.t, -r.u.i) : r;
+    }
     mz_nomethod("abs", r, site);
 }
 BI(min) {
     UNUSED;
     if (r.t == T_INT) { int64_t y = mz_toi(a0); return mz_int(r.u.i < y ? r.u.i : y); }
     if (r.t == T_FLOAT) return mz_float(fmin(r.u.f, a0.t == T_FLOAT ? a0.u.f : 0.0));
+    if (MZ_ISSIZED(r.t)) return mz_cmp(r, a0) <= 0 ? r : a0;
     mz_nomethod("min", r, site);
 }
 BI(max) {
     UNUSED;
     if (r.t == T_INT) { int64_t y = mz_toi(a0); return mz_int(r.u.i > y ? r.u.i : y); }
     if (r.t == T_FLOAT) return mz_float(fmax(r.u.f, a0.t == T_FLOAT ? a0.u.f : 0.0));
+    if (MZ_ISSIZED(r.t)) return mz_cmp(r, a0) >= 0 ? r : a0;
     mz_nomethod("max", r, site);
 }
-BI(to_float) { UNUSED; if (r.t == T_INT) return mz_float((double)r.u.i); mz_nomethod("to_float", r, site); }
+BI(to_float) {
+    UNUSED;
+    if (r.t == T_U64) return mz_float((double)(uint64_t)r.u.i);
+    if (MZ_ISINT(r.t)) return mz_float((double)r.u.i);
+    mz_nomethod("to_float", r, site);
+}
 BI(sqrt) { UNUSED; if (r.t == T_FLOAT) return mz_float(sqrt(r.u.f)); mz_nomethod("sqrt", r, site); }
 BI(floor) { UNUSED; if (r.t == T_FLOAT) return mz_float(floor(r.u.f)); mz_nomethod("floor", r, site); }
 BI(ceil) { UNUSED; if (r.t == T_FLOAT) return mz_float(ceil(r.u.f)); mz_nomethod("ceil", r, site); }

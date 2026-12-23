@@ -55,8 +55,10 @@ V *mzl_env(MzFn *self, int i) { return &self->env[i]; }
 MZ_NORET void mzl_contract(const char *site, const char *msg, int n, const char *const *names, V *vals, const char *extra) { mz_contract(site, msg, n, names, vals, extra); }
 MZ_NORET void mzl_panic_v(const char *s, const char *pre, V *v) { mz_panic_v(s, pre, *v); }
 MZ_NORET void mzl_panic_refine(const char *s, V *m) { mz_panic_refine(s, *m); }
-int mzl_pat_int(V *v, int64_t n) { return v->t == T_INT && v->u.i == n; }
-int mzl_pat_range(V *v, int64_t a, int64_t b) { return v->t == T_INT && v->u.i >= a && v->u.i <= b; }
+int mzl_pat_int(V *v, int64_t n) { return MZ_ISINT(v->t) && v->u.i == n; }
+int mzl_pat_range(V *v, int64_t a, int64_t b) { return MZ_ISINT(v->t) && v->u.i >= a && v->u.i <= b; }
+void mzl_int_conv(V *o, V *v, int to, int mode, const char *s) { *o = mz_int_conv(*v, to, mode, s); }
+void mzl_sz_parse(V *o, int to, V *s) { *o = mz_sz_parse(to, *s); }
 int mzl_pat_str(V *v, V *k) { return mz_streq(*v, *k); }
 int mzl_pat_bool(V *v, int b) { return v->t == T_BOOL && v->u.i == b; }
 int mzl_pat_tuple(V *v, int64_t n) { return v->t == T_TUPLE && VEC(*v)->len >= n; }

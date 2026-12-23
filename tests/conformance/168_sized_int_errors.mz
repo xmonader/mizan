@@ -1,7 +1,7 @@
-// Sized integers: a literal out of range, `from` that would narrow, and implicit narrowing.
+// Sized integers: a literal out of range, `from` that would narrow, and an implicit conversion.
 // expect-error: M0301
 // expect-error: M0302
-// expect-error: M0302
+// expect-error: M0304
 fn main(sys: System) -> Unit {
   let a: UInt8 = 256
   let n: Int16 = 300

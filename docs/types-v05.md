@@ -76,7 +76,8 @@
 - **Explicit type arguments.** `f[Int](x)`, `f[List[String]]()`, `size[String, Int](m)`. Parsed as
   type arguments when the bracket holds CamelCase type names and is followed by `(`; otherwise it
   is an index. Wrong count or use on a non-generic function: M0108. Tests: `165`, `166`.
-- **Sized integers.** `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64` are
+- **Sized integers** (superseded after v0.7: they are now machine types, see
+  [integers.md](integers.md)). `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64` were
   prelude range refinements of `Int`. Literals are range-checked (M0301); arithmetic runs in
   checked 64-bit `Int`, and the result narrows back only through `T.try_from(x) -> Result[T,
   String]` (a run-time range check) or a proof in `@proved` code (M0302 otherwise). `T.from(x)`
@@ -97,8 +98,8 @@
 `dyn Trait` values and affine `resource record` types, listed here as open at v0.6, were added in
 v0.7: see [dyn.md](dyn.md) and [resources.md](resources.md).
 
-- Saturating `+|` `-|` `*|` and wrapping operators; sized integers as distinct machine types with
-  their own overflow traps (today they are refinements of 64-bit `Int`), full `UInt64`.
+- Saturating `+|` `-|` `*|`, sized integers as distinct machine types with their own overflow traps,
+  and full `UInt64` were open at v0.6 and are done after v0.7: see [integers.md](integers.md).
 - Generic `From` impls, `From` in `?` inside `@proved` code; specialization (an impl for `List[Int]`
   beside `List[T]` is rejected as overlap); orphan rule per package rather than std vs program.
 - Compile-time evaluation of constants (they are pure and evaluated on use).

@@ -74,8 +74,9 @@ Rust uses the full Case_Ignorable property, so exotic punctuation next to a fina
 | `abs`, `min`, `max` | Int and Float64 | both |
 | `b.pow(e)` / `b.checked_pow(e) -> Option[Int]` | panics `integer overflow: b.pow(e)` / `None` | both |
 | `a.gcd(b)`, `n.isqrt()`, `x.clamp(lo, hi)` | non-negative gcd; floor square root; clamp (panics when `lo > hi`) | both |
-| `bit_and`, `bit_or`, `bit_xor`, `shift_left(k)`, `shift_right(k)` (logical, `k` in 0..63) | bit operations | both |
-| `wrapping_add`, `wrapping_sub`, `wrapping_mul` | two's-complement arithmetic, for hashes and generators | both |
+| `bit_and`, `bit_or`, `bit_xor`, `bit_not()`, `shift_left(k)`, `shift_right(k)` (on Int: logical, `k` in 0..63) | bit operations; on a sized integer at its width, `k` in 0..bits-1, `shift_right` arithmetic for signed types ([integers.md](integers.md)) | both |
+| `wrapping_add`, `wrapping_sub`, `wrapping_mul` | two's-complement arithmetic, for hashes and generators; on a sized integer at its width | both |
+| `T.from`, `T.narrow`, `T.try_from`, `T.wrapping_from`, `T.saturating_from`, `T.parse`, `T.MIN`, `T.MAX` | integer conversions and limits for `Int` and `Int8` .. `UInt64` ([integers.md](integers.md)) | both |
 | `floor`, `ceil`, `round`, `sqrt`, `pow(y)`, `clamp`, `is_nan`, `to_int` on Float64 | | both |
 | `d.to_millis()`, `d.plus(e)`, `d.minus(e)` on Duration; `n.seconds`, `n.millis`, `n.minutes` | checked | both |
 

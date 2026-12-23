@@ -1,0 +1,8 @@
+// `T.narrow(x)` needs a proof that the value fits; a guard supplies one.
+// expect-fail: M0904
+// expect-stderr: may be outside the range of UInt8 (0..=255)
+module narrow @proved
+
+fn byte(n: Int) -> UInt8 = UInt8.narrow(n)
+
+fn byte_guarded(n: Int) -> UInt8 = if n >= 0 and n <= 255 { UInt8.narrow(n) } else { 0 }

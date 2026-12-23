@@ -1,0 +1,22 @@
+module main
+
+// FNV-1a over bytes: `*%` wraps at the width of UInt32, `+` would panic on overflow.
+fn fnv1a(data: List[UInt8]) -> UInt32 {
+  var h: UInt32 = 0x811C9DC5
+  for b in data {
+    h = h.bit_xor(UInt32.from(b)) *% 16777619
+  }
+  h
+}
+
+fn main(sys: System) -> Unit {
+  let level: UInt8 = 250
+  sys.out.print_line("${level +| 10} ${level +% 10} ${UInt8.MAX}")
+  sys.out.print_line("${fnv1a([104, 105])}")
+  let big: UInt64 = UInt64.MAX
+  sys.out.print_line("${big} ${Int.try_from(big)}")
+  sys.out.print_line("${Int8.wrapping_from(200)} ${Int8.saturating_from(1000)}")
+  let n: Int16 = 300
+  sys.out.print_line("${Int32.from(n) * 1000}")
+  sys.out.print_line("${level + 10}")
+}

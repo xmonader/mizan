@@ -26,7 +26,7 @@ fn have_cc() -> bool {
     Command::new("cc").arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
-const CALLS: &str = "strlen(\"hello, ffi\") = 10\nabs(-42) = 42\nlabs(-5000000000) = 5000000000\ngetpid() > 0: true\ncos(0.0) = 1.0\nsqrt(2.25) = 1.5\nPATH set: true\nunset var is null: true\n";
+const CALLS: &str = "strlen(\"hello, ffi\") = 10\nabs(-42) = 42\nlabs(-5000000000) = 5000000000\ngetpid() > 0: true\ncos(0.0) = 1.0\nsqrt(2.25) = 1.5\nPATH set: true\nunset var is null: true\nhtons(0x1234) = 13330 htonl(1) = 16777216\nabs(-7 as Int32) = 7\nstrtoull = 18446744073709551615\n";
 
 fn native(project: &str) -> (i32, String, String) {
     let exe = tmp(project).join(project);
@@ -104,11 +104,12 @@ fn exported_functions_link_into_a_c_program() {
     assert_eq!(c, 0, "{err}");
     let h = std::fs::read_to_string(d.join("export.h")).unwrap();
     assert!(h.contains("int64_t add(int64_t p0, int64_t p1);") && h.contains("bool is_even(int64_t p0);"), "{h}");
+    assert!(h.contains("uint8_t add_bytes(uint8_t p0, uint8_t p1);") && h.contains("uint64_t widen(uint32_t p0);"), "{h}");
     let exe = d.join("use_lib");
     let o = Command::new("cc").arg("-I").arg(&d).arg(ffi("export/use_lib.c")).arg(d.join("libexport.a")).args(["-lm", "-lpthread", "-o"]).arg(&exe).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let o = Command::new(&exe).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&o.stdout), "add(40, 2) = 42\nnorm(3, 4) = 5.0\nis_even(7) = 0, is_even(8) = 1\nfib(50) = 12586269025\n");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "add(40, 2) = 42\nnorm(3, 4) = 5.0\nis_even(7) = 0, is_even(8) = 1\nfib(50) = 12586269025\nadd_bytes(200, 100) = 44\nwiden(4000000000) = 16000000000\n");
     // The interpreter ignores `@export`.
     let (c, out, _) = mizan(&["run", ffi("export").to_str().unwrap()]);
     assert_eq!((c, out.as_str()), (0, "5 true 55\n"));

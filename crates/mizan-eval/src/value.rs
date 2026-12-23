@@ -1,6 +1,6 @@
 //! Run-time values. Aggregates are reference counted and copied on write
 //! (`Rc::make_mut`), so assignment is a logical copy: value semantics without deep copies.
-use mizan_check::{Res, Ty};
+use mizan_check::{IntKind, Res, Ty};
 use mizan_syntax::ast::{Expr, Param};
 use mizan_syntax::Span;
 use std::cell::RefCell;
@@ -15,6 +15,9 @@ pub type Env<'a> = Vec<(Rc<str>, Value<'a>)>;
 pub enum Value<'a> {
     Unit,
     Int(i64),
+    /// A sized integer (docs/integers.md): its type and its value's 64 bits (sign-extended for
+    /// the signed types, zero-extended for the unsigned ones; `UInt64` uses all 64).
+    Sized(IntKind, i64),
     Float(f64),
     Bool(bool),
     Str(Rc<str>),
@@ -174,7 +177,7 @@ fn rank(v: &Value) -> u8 {
     match v {
         Value::Unit => 0,
         Value::Bool(_) => 1,
-        Value::Int(_) => 2,
+        Value::Int(_) | Value::Sized(..) => 2,
         Value::Float(_) => 3,
         Value::Str(_) => 4,
         Value::Tuple(_) => 5,
@@ -204,6 +207,7 @@ pub fn cmp_values<'a>(a: &Value<'a>, b: &Value<'a>) -> Ordering {
     match (a, b) {
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
+        (Value::Sized(k, x), Value::Sized(_, y)) => sized_get(*k, *x).cmp(&sized_get(*k, *y)),
         (Value::Float(x), Value::Float(y)) => x.total_cmp(y),
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
         (Value::Duration(x), Value::Duration(y)) => x.cmp(y),
@@ -281,6 +285,7 @@ pub fn show(v: &Value, top: bool) -> String {
     match v {
         Value::Unit => "()".into(),
         Value::Int(n) => n.to_string(),
+        Value::Sized(k, b) => sized_get(*k, *b).to_string(),
         Value::Float(f) => fmt_float(*f),
         Value::Bool(b) => b.to_string(),
         Value::Str(s) => {
@@ -348,4 +353,28 @@ pub fn string<'a>(s: impl Into<Rc<str>>) -> Value<'a> {
 }
 pub fn io_error<'a>(msg: String) -> Value<'a> {
     Value::Record(Rc::new(Rec { name: "IoError".into(), fields: vec![("message".into(), string(msg))] }))
+}
+
+/// The value of a sized integer's stored bits.
+pub fn sized_get(k: IntKind, bits: i64) -> i128 {
+    if k == IntKind::U64 {
+        i128::from(bits as u64)
+    } else {
+        i128::from(bits)
+    }
+}
+
+/// A sized integer value; `v` must be in `k`'s range.
+pub fn sized<'a>(k: IntKind, v: i128) -> Value<'a> {
+    debug_assert!(k.contains(v));
+    Value::Sized(k, v as i64)
+}
+
+/// The integer in an `Int` or sized value, with its kind (`None` for `Int`).
+pub fn int_parts(v: &Value) -> Option<(Option<IntKind>, i128)> {
+    match v {
+        Value::Int(n) => Some((None, i128::from(*n))),
+        Value::Sized(k, b) => Some((Some(*k), sized_get(*k, *b))),
+        _ => None,
+    }
 }

@@ -54,6 +54,7 @@ It needs `clang`, `opt` and `llvm-link` (LLVM 18 is what it is tested with); `MI
 | `T.check` / `T.parse` / `T.from` as function values | supported |
 | `dyn Trait` values: IR vtables in the runtime's layout, dynamic dispatch, default methods, `inout` arguments (docs/dyn.md) | supported |
 | unboxed `Int`/`Float64`/`Bool` locals, parameters, results and arithmetic | supported |
+| sized integers `Int8` .. `UInt64` as unboxed `i8`/`i16`/`i32`/`i64`, with `llvm.{s,u}*.with.overflow`, unsigned comparison and division, `.sat` intrinsics for `+|` `-|` `*|` ([integers.md](integers.md)) | supported |
 | a built-in method the runtime lacks (the same `std` modules the C backend lacks: clock, rng, fs fakes, env, process, log, net) | `M1304` (the C backend's `M1004`) |
 | `foreign "C"` functions (FFI) | `M1303` |
 | `mizan build --lib` | `M1306` (use `--backend c`) |

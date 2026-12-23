@@ -10,8 +10,8 @@
 //!
 //! Generics are monomorphized as in the C backend. Constructs this backend does not handle yet
 //! are rejected with an `M1300`-range diagnostic, never compiled to wrong code.
-use mizan_check::{CheckOutput, Res, Ty};
-use mizan_codegen_c::{BUILTINS, BUILTINS_MUT, RUNTIME, STATIC_BUILTINS};
+use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
+use mizan_codegen_c::{conv_code, BUILTINS, BUILTINS_MUT, RUNTIME, STATIC_BUILTINS};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, SourceMap, Span};
 use std::collections::{BTreeSet, HashMap};
@@ -111,12 +111,14 @@ pub fn build_executable(p: &Program, out: &Path, opt: u8, libs: &[String]) -> Re
     r
 }
 
-/// How a value is held: unboxed `i64`/`double`/`i1`, or a pointer to a `%V`.
+/// How a value is held: unboxed `i64`/`double`/`i1`, a sized integer at its own width
+/// (`i8` .. `i64`, docs/integers.md), or a pointer to a `%V`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Rep {
     I,
     F,
     B,
+    S(IntKind),
     P,
 }
 
@@ -126,8 +128,42 @@ impl Rep {
             Rep::I => "i64",
             Rep::F => "double",
             Rep::B => "i1",
+            Rep::S(k) => iw(k),
             Rep::P => "ptr",
         }
+    }
+}
+
+/// The IR integer type of a sized integer.
+fn iw(k: IntKind) -> &'static str {
+    match k.bits() {
+        8 => "i8",
+        16 => "i16",
+        32 => "i32",
+        _ => "i64",
+    }
+}
+
+/// The runtime tag of a sized integer (`T_I8` .. `T_U64` in runtime.c).
+fn sized_tag(k: IntKind) -> usize {
+    21 + k.index()
+}
+
+/// The IR constant for value `v` of sized type `k`: its bit pattern read as signed.
+fn sized_const(k: IntKind, v: i128) -> String {
+    let b = k.bits();
+    let m = 1i128 << b;
+    let r = v.rem_euclid(m);
+    (if r >= m / 2 { r - m } else { r }).to_string()
+}
+
+/// A value of representation `rep` held in IR register `x`.
+fn val_of(rep: Rep, x: String) -> Val {
+    match rep {
+        Rep::I => Val::I(x),
+        Rep::F => Val::F(x),
+        Rep::S(k) => Val::S(k, x),
+        _ => Val::B(x),
     }
 }
 
@@ -146,6 +182,7 @@ enum Val {
     I(String),
     F(String),
     B(String),
+    S(IntKind, String),
     /// Pointer to a `%V`.
     P(String, K),
 }
@@ -316,6 +353,7 @@ fn cstr(s: &str) -> String {
 fn type_key(t: &Ty) -> Option<String> {
     Some(match t {
         Ty::Int => "Int".into(),
+        Ty::Sized(k) => k.name().into(),
         Ty::Float => "Float64".into(),
         Ty::Bool => "Bool".into(),
         Ty::Str => "String".into(),
@@ -327,7 +365,7 @@ fn type_key(t: &Ty) -> Option<String> {
 }
 
 fn is_scalar(t: &Ty) -> bool {
-    matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Unit | Ty::Duration | Ty::Never)
+    matches!(t, Ty::Int | Ty::Sized(_) | Ty::Float | Ty::Bool | Ty::Unit | Ty::Duration | Ty::Never)
 }
 
 fn opcode(op: BinOp) -> i32 {
@@ -339,6 +377,9 @@ fn opcode(op: BinOp) -> i32 {
         BinOp::Rem => 4,
         BinOp::AddWrap => 5,
         BinOp::SubWrap => 6,
+        BinOp::AddSat => 8,
+        BinOp::SubSat => 9,
+        BinOp::MulSat => 10,
         _ => 7,
     }
 }
@@ -420,6 +461,8 @@ declare i32 @_setjmp(ptr) #0
 declare void @mzl_channel(ptr, ptr, ptr, ptr)
 declare i32 @mzl_select(ptr, i32, i64, i64, i32, i32, ptr, ptr)
 declare void @mzl_actor_msg(ptr, ptr, ptr, ptr, i32, ptr, i32)
+declare void @mzl_int_conv(ptr, ptr, i32, i32, ptr)
+declare void @mzl_sz_parse(ptr, i32, ptr)
 declare {i64, i1} @llvm.sadd.with.overflow.i64(i64, i64)
 declare {i64, i1} @llvm.ssub.with.overflow.i64(i64, i64)
 declare {i64, i1} @llvm.smul.with.overflow.i64(i64, i64)
@@ -717,7 +760,7 @@ impl<'a> Gen<'a> {
         }
         let t = format!("%x{}", self.next());
         let zero = match rep {
-            Rep::I => "0",
+            Rep::I | Rep::S(_) => "0",
             Rep::F => "0.0",
             _ => "false",
         };
@@ -760,6 +803,7 @@ impl<'a> Gen<'a> {
     fn rep_ty(&self, t: &Ty) -> Rep {
         match self.ty_now(t) {
             Ty::Int => Rep::I,
+            Ty::Sized(k) => Rep::S(k),
             Ty::Float => Rep::F,
             Ty::Bool => Rep::B,
             _ => Rep::P,
@@ -793,8 +837,10 @@ impl<'a> Gen<'a> {
                 "Int" => Rep::I,
                 "Float64" => Rep::F,
                 "Bool" => Rep::B,
+                s if IntKind::from_name(s).is_some() => Rep::S(IntKind::from_name(s).unwrap()),
                 _ => match tyenv.iter().rev().find(|(k, _)| k == n).map(|(_, t)| t) {
                     Some(Ty::Int) => Rep::I,
+                    Some(Ty::Sized(k)) => Rep::S(*k),
                     Some(Ty::Float) => Rep::F,
                     Some(Ty::Bool) => Rep::B,
                     _ => Rep::P,
@@ -814,6 +860,7 @@ impl<'a> Gen<'a> {
                 } else if p.ty.is_none() && p.name == "self" {
                     match tyenv.iter().find(|(k, _)| k == "Self").map(|(_, t)| t) {
                         Some(Ty::Int) => Rep::I,
+                        Some(Ty::Sized(k)) => Rep::S(*k),
                         Some(Ty::Float) => Rep::F,
                         Some(Ty::Bool) => Rep::B,
                         _ => Rep::P,
@@ -835,6 +882,10 @@ impl<'a> Gen<'a> {
                 return;
             }
             Val::I(x) => (2, "i64", x.clone()),
+            Val::S(k, x) => {
+                let x = if k.bits() == 64 { x.clone() } else { self.ins(&format!("{} {} {x} to i64", if k.signed() { "sext" } else { "zext" }, iw(*k))) };
+                (sized_tag(*k), "i64", x)
+            }
             Val::F(x) => (3, "double", x.clone()),
             Val::B(x) => {
                 let z = self.ins(&format!("zext i1 {x} to i64"));
@@ -900,6 +951,22 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn unbox_s(&mut self, v: &Val, k: IntKind) -> String {
+        match v {
+            Val::S(_, x) => x.clone(),
+            _ => {
+                let p = self.bref(v);
+                let q = self.pay(&p);
+                let x = self.ins(&format!("load i64, ptr {q}"));
+                if k.bits() == 64 {
+                    x
+                } else {
+                    self.ins(&format!("trunc i64 {x} to {}", iw(k)))
+                }
+            }
+        }
+    }
+
     fn unbox_f(&mut self, v: &Val) -> String {
         match v {
             Val::F(x) => x.clone(),
@@ -915,7 +982,7 @@ impl<'a> Gen<'a> {
     fn truth(&mut self, v: &Val) -> String {
         match v {
             Val::B(x) => x.clone(),
-            Val::I(_) | Val::F(_) => "false".into(),
+            Val::I(_) | Val::F(_) | Val::S(..) => "false".into(),
             Val::P(p, _) => {
                 let p = p.clone();
                 let tg = self.ins(&format!("load i32, ptr {p}"));
@@ -931,6 +998,7 @@ impl<'a> Gen<'a> {
     fn conv(&mut self, v: &Val, rep: Rep) -> Val {
         match rep {
             Rep::I => Val::I(self.unbox_i(v)),
+            Rep::S(k) => Val::S(k, self.unbox_s(v, k)),
             Rep::F => Val::F(self.unbox_f(v)),
             Rep::B => Val::B(self.truth(v)),
             Rep::P => match v {
@@ -945,7 +1013,7 @@ impl<'a> Gen<'a> {
         match rep {
             Rep::P => format!("ptr {}", self.take(v)),
             r => match self.conv(v, r) {
-                Val::I(x) | Val::F(x) | Val::B(x) => format!("{} {x}", r.ll()),
+                Val::I(x) | Val::F(x) | Val::B(x) | Val::S(_, x) => format!("{} {x}", r.ll()),
                 Val::P(..) => unreachable!(),
             },
         }
@@ -956,11 +1024,7 @@ impl<'a> Gen<'a> {
             Rep::P => Val::P(s.ptr.clone(), K::Bor),
             r => {
                 let x = self.ins(&format!("load {}, ptr {}", r.ll(), s.ptr));
-                match r {
-                    Rep::I => Val::I(x),
-                    Rep::F => Val::F(x),
-                    _ => Val::B(x),
-                }
+                val_of(r, x)
             }
         }
     }
@@ -974,7 +1038,7 @@ impl<'a> Gen<'a> {
             }
             r => {
                 let x = self.conv(v, r);
-                let (Val::I(x) | Val::F(x) | Val::B(x)) = x else { unreachable!() };
+                let (Val::I(x) | Val::F(x) | Val::B(x) | Val::S(_, x)) = x else { unreachable!() };
                 self.emit(&format!("store {} {x}, ptr {}", r.ll(), s.ptr));
             }
         }
@@ -1097,6 +1161,8 @@ impl<'a> Gen<'a> {
                 let (tag, ty) = match r {
                     Rep::I => (2, "i64"),
                     Rep::F => (3, "double"),
+                    // `main` returns Unit or a Result, never a sized integer.
+                    Rep::S(k) => (sized_tag(k), iw(k)),
                     _ => (1, "i1"),
                 };
                 let store = if r == Rep::B { "  %rz = zext i1 %rv to i64\n  store i64 %rz, ptr %rp\n".to_string() } else { format!("  store {ty} %rv, ptr %rp\n") };
@@ -1390,11 +1456,7 @@ impl<'a> Gen<'a> {
             self.emit(&format!("call void @{cname}({})", args.join(", ")));
         } else {
             let r = self.ins(&format!("call {} @{cname}({})", sig.ret.ll(), args.join(", ")));
-            let v = match sig.ret {
-                Rep::I => Val::I(r),
-                Rep::F => Val::F(r),
-                _ => Val::B(r),
-            };
+            let v = val_of(sig.ret, r);
             self.store_boxed(&out, &v);
         }
         for io in ios {
@@ -1470,7 +1532,10 @@ impl<'a> Gen<'a> {
 
     fn expr_kind(&mut self, e: &'a Expr) -> Val {
         match &e.kind {
-            ExprKind::Int(n) => Val::I(n.to_string()),
+            ExprKind::Int(n) => match self.info.ann.types.get(&e.id) {
+                Some(Ty::Sized(k)) => Val::S(*k, sized_const(*k, *n)),
+                _ => Val::I(n.to_string()),
+            },
             ExprKind::Float(f) => Val::F(format!("0x{:016X}", f.to_bits())),
             ExprKind::Bool(b) => Val::B(b.to_string()),
             ExprKind::Unit => self.unit(),
@@ -1543,6 +1608,16 @@ impl<'a> Gen<'a> {
                                 Val::I(self.ins(&format!("sub i64 0, {x}")))
                             }
                             Val::F(x) => Val::F(self.ins(&format!("fneg double {x}"))),
+                            Val::S(k, x) if k.signed() => {
+                                let (k, w) = (*k, iw(*k));
+                                let ok = self.ins(&format!("icmp ne {w} {x}, {}", sized_const(k, k.min())));
+                                let good = self.guard(&ok);
+                                let p = self.bref(&v);
+                                let t = self.tmpv();
+                                self.emit(&format!("call void @mzl_neg(ptr {t}, ptr {p}, ptr {site})"));
+                                self.resume(&good);
+                                Val::S(k, self.ins(&format!("sub {w} 0, {x}")))
+                            }
                             _ => {
                                 let p = self.bref(&v);
                                 let t = self.tmpv();
@@ -1844,6 +1919,27 @@ impl<'a> Gen<'a> {
                 let c = if op == BinOp::Eq { "eq" } else { "ne" };
                 Val::B(self.ins(&format!("icmp {c} i64 {x}, {y}")))
             }
+            (BinOp::Eq | BinOp::Ne, Val::S(k, x), Val::S(_, y)) => {
+                let c = if op == BinOp::Eq { "eq" } else { "ne" };
+                Val::B(self.ins(&format!("icmp {c} {} {x}, {y}", iw(*k))))
+            }
+            (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge, Val::S(k, x), Val::S(_, y)) => {
+                let c = match (op, k.signed()) {
+                    (BinOp::Lt, true) => "slt",
+                    (BinOp::Le, true) => "sle",
+                    (BinOp::Gt, true) => "sgt",
+                    (BinOp::Ge, true) => "sge",
+                    (BinOp::Lt, false) => "ult",
+                    (BinOp::Le, false) => "ule",
+                    (BinOp::Gt, false) => "ugt",
+                    _ => "uge",
+                };
+                Val::B(self.ins(&format!("icmp {c} {} {x}, {y}", iw(*k))))
+            }
+            (_, Val::S(k, x), Val::S(_, y)) => {
+                let (k, x, y) = (*k, x.clone(), y.clone());
+                Val::S(k, self.sized_arith(op, k, &x, &y, site))
+            }
             (BinOp::Eq | BinOp::Ne, Val::B(x), Val::B(y)) => {
                 let c = if op == BinOp::Eq { "eq" } else { "ne" };
                 Val::B(self.ins(&format!("icmp {c} i1 {x}, {y}")))
@@ -1932,7 +2028,81 @@ impl<'a> Gen<'a> {
             }
             BinOp::AddWrap => self.ins(&format!("add i64 {x}, {y}")),
             BinOp::SubWrap => self.ins(&format!("sub i64 {x}, {y}")),
+            BinOp::AddSat | BinOp::SubSat | BinOp::MulSat => self.saturating(op, true, "i64", x, y),
             _ => self.ins(&format!("mul i64 {x}, {y}")),
+        }
+    }
+
+    /// `x +| y`, `x -| y`, `x *| y` at width `w` through LLVM's saturating intrinsics.
+    fn saturating(&mut self, op: BinOp, signed: bool, w: &str, x: &str, y: &str) -> String {
+        let s = if signed { "s" } else { "u" };
+        if op == BinOp::MulSat {
+            let f = format!("llvm.{s}mul.fix.sat.{w}");
+            self.decls.insert(format!("declare {w} @{f}({w}, {w}, i32)"));
+            self.ins(&format!("call {w} @{f}({w} {x}, {w} {y}, i32 0)"))
+        } else {
+            let f = format!("llvm.{s}{}.sat.{w}", if op == BinOp::AddSat { "add" } else { "sub" });
+            self.decls.insert(format!("declare {w} @{f}({w}, {w})"));
+            self.ins(&format!("call {w} @{f}({w} {x}, {w} {y})"))
+        }
+    }
+
+    /// Arithmetic on two unboxed values of sized type `k` (docs/integers.md): checked operators
+    /// through `llvm.{s,u}*.with.overflow` at the type's width, wrapping ones as plain IR
+    /// arithmetic, saturating ones through the `.sat` intrinsics. On a failure the operands are
+    /// boxed and handed to the runtime, which reports the panic exactly as the C backend does.
+    fn sized_arith(&mut self, op: BinOp, k: IntKind, x: &str, y: &str, site: &str) -> String {
+        let w = iw(k);
+        let s = if k.signed() { "s" } else { "u" };
+        let fail = |g: &mut Self| {
+            let (pa, pb) = (g.bref(&Val::S(k, x.to_string())), g.bref(&Val::S(k, y.to_string())));
+            let t = g.tmpv();
+            g.emit(&format!("call void @mzl_arith(ptr {t}, i32 {}, ptr {pa}, ptr {pb}, ptr {site})", opcode(op)));
+        };
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                let f = format!("llvm.{s}{}.with.overflow.{w}", match op {
+                    BinOp::Add => "add",
+                    BinOp::Sub => "sub",
+                    _ => "mul",
+                });
+                if !(k.signed() && k.bits() == 64) {
+                    // The signed i64 forms are declared for `Int` in DECLS.
+                    self.decls.insert(format!("declare {{{w}, i1}} @{f}({w}, {w})"));
+                }
+                let r = self.ins(&format!("call {{{w}, i1}} @{f}({w} {x}, {w} {y})"));
+                let v = self.ins(&format!("extractvalue {{{w}, i1}} {r}, 0"));
+                let ov = self.ins(&format!("extractvalue {{{w}, i1}} {r}, 1"));
+                let ok = self.ins(&format!("xor i1 {ov}, true"));
+                let good = self.guard(&ok);
+                fail(self);
+                self.resume(&good);
+                v
+            }
+            BinOp::Div | BinOp::Rem => {
+                let mut ok = self.ins(&format!("icmp ne {w} {y}, 0"));
+                if k.signed() {
+                    let a = self.ins(&format!("icmp eq {w} {x}, {}", sized_const(k, k.min())));
+                    let b = self.ins(&format!("icmp eq {w} {y}, -1"));
+                    let ov = self.ins(&format!("and i1 {a}, {b}"));
+                    let nov = self.ins(&format!("xor i1 {ov}, true"));
+                    ok = self.ins(&format!("and i1 {ok}, {nov}"));
+                }
+                let good = self.guard(&ok);
+                fail(self);
+                self.resume(&good);
+                let i = match (op, k.signed()) {
+                    (BinOp::Div, true) => "sdiv",
+                    (BinOp::Div, false) => "udiv",
+                    (_, true) => "srem",
+                    _ => "urem",
+                };
+                self.ins(&format!("{i} {w} {x}, {y}"))
+            }
+            BinOp::AddWrap => self.ins(&format!("add {w} {x}, {y}")),
+            BinOp::SubWrap => self.ins(&format!("sub {w} {x}, {y}")),
+            BinOp::MulWrap => self.ins(&format!("mul {w} {x}, {y}")),
+            _ => self.saturating(op, k.signed(), w, x, y),
         }
     }
 
@@ -2611,11 +2781,7 @@ impl<'a> Gen<'a> {
             Val::P(t, self.kind_of(e))
         } else {
             let r = self.ins(&format!("call {} @{cname}({})", sig.ret.ll(), argv.join(", ")));
-            match sig.ret {
-                Rep::I => Val::I(r),
-                Rep::F => Val::F(r),
-                _ => Val::B(r),
-            }
+            val_of(sig.ret, r)
         };
         for (pl, ps) in places {
             let n = pl.segs.len();
@@ -2792,6 +2958,24 @@ impl<'a> Gen<'a> {
                 let x = self.expr(&args[0].value);
                 let tx = self.take(&x);
                 Val::P(tx, self.kind_of(e))
+            }
+            Res::IntConv { to, mode } => {
+                let x = self.expr(&args[0].value);
+                let p = self.bref(&x);
+                let t = self.tmpv();
+                let site = self.site(e.span);
+                let tag = to.map_or(2, sized_tag);
+                self.emit(&format!("call void @mzl_int_conv(ptr {t}, ptr {p}, i32 {tag}, i32 {}, ptr {site})", conv_code(*mode)));
+                self.rel(&x);
+                Val::P(t, if *mode == ConvMode::Try { K::Own } else { K::Imm })
+            }
+            Res::IntParse(k) => {
+                let s = self.expr(&args[0].value);
+                let p = self.bref(&s);
+                let t = self.tmpv();
+                self.emit(&format!("call void @mzl_sz_parse(ptr {t}, i32 {}, ptr {p})", sized_tag(*k)));
+                self.rel(&s);
+                Val::P(t, K::Own)
             }
             Res::MapEmpty | Res::ListEmpty => {
                 let t = self.tmpv();
@@ -3136,6 +3320,12 @@ impl<'a> Gen<'a> {
     fn field(&mut self, e: &'a Expr, recv: &'a Expr, name: &str) -> Val {
         match self.res(e.id) {
             Some(Res::FloatPi) => return Val::F(format!("0x{:016X}", std::f64::consts::PI.to_bits())),
+            Some(Res::IntLimit { kind, max }) => {
+                return match kind {
+                    Some(k) => Val::S(*k, sized_const(*k, if *max { IntKind::max(*k) } else { IntKind::min(*k) })),
+                    None => Val::I(if *max { i64::MAX } else { i64::MIN }.to_string()),
+                };
+            }
             Some(Res::Unwrap) => return self.expr(recv),
             Some(Res::Builtin(b)) if b == "sys_foreign" => return self.unit(),
             Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1304", e.span, &format!("the capability `sys.{}`", &b[4..])),

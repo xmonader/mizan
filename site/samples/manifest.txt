@@ -30,6 +30,11 @@ nonexhaustive.check   .       1  check nonexhaustive.mz
 nonexhaustive.json    .       1  check nonexhaustive.mz --format json
 refine.run            .       0  run refine.mz
 refine_errors.check   .       1  check refine_errors.mz
+sized.run             .       1  run sized.mz
+sized.run             .       1  @native c sized.mz
+sized.run             .       1  @native llvm sized.mz
+sized.run             .       1  @native wasm sized.mz
+sized_errors.check    .       1  check sized_errors.mz
 named_args.check      .       1  check named_args.mz
 contracts.run         .       1  run contracts.mz
 contracts.run         .       1  @native c contracts.mz

@@ -10,6 +10,7 @@ summary of the tables below.
 | Construct | Supported | Encoding and notes |
 | --- | --- | --- |
 | `Int`, `Bool`, `Unit` | yes | SMT `Int` with explicit i64 obligations, `Bool`, a one-value datatype |
+| `Int8` .. `UInt64` | yes | SMT `Int` with the type's bounds as facts and overflow obligations at its width; saturating, wrapping, conversions exact; bit operations and shifts through bit vectors ([integers.md](integers.md)) |
 | `List[T]` | yes | `(Seq T)`: literals, `len`, `is_empty`, `push`, `xs[i]`, `xs[i] = v` |
 | `Option[T]`, `Result[T, E]` | yes | parametric datatypes; `is_some`, `is_none`, `is_ok`, `is_err` |
 | `String` | yes | SMT strings (Unicode code points, as `len` and `slice` count them at run time) |

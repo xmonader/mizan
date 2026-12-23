@@ -5,6 +5,27 @@ the README.
 
 ## Unreleased
 
+- Sized integers are machine types ([docs/integers.md](docs/integers.md)). `Int8` .. `UInt64` are no longer
+  prelude refinements of `Int`: each has its own width and signedness, `UInt64` covers 0..=2^64-1, and
+  arithmetic is checked at the type's width (`integer overflow: 127 + 1 (Int8)`). The C and wasm backends give
+  each type a run-time tag and compute on the C fixed-width types; the LLVM backend keeps them unboxed as
+  `i8`..`i64`. Integer types never mix implicitly (M0304, which used to cover only `Int`/`Float64`); a literal
+  takes its expected type and is range-checked (M0301).
+- Saturating operators `+|`, `-|`, `*|` on `Int` and the sized types; the wrapping operators `+%`, `-%`, `*%`
+  and `wrapping_add`/`sub`/`mul` now work on the sized types too.
+- Conversions `T.from` (only when every value fits, M0302), `T.narrow` (panics), `T.try_from` (a `Result`),
+  `T.wrapping_from`, `T.saturating_from`; `T.parse`, `T.MIN`, `T.MAX` for every integer type; `bit_not`; bit
+  operations and shifts at the type's width, with an out-of-range shift amount panicking.
+- Hexadecimal, binary and octal integer literals (`0xFF`, `0b1010`, `0o17`).
+- `mizan prove` models the sized types with their bounds: overflow obligations at the type's width, exact
+  saturating and wrapping arithmetic and conversions, bit operations through bit vectors
+  (`tests/verify/ints_*`).
+- FFI: the sized types are the C fixed-width types in `foreign` signatures and `@export("C")` functions.
+- `@derive(Ord, Json)` support sized fields. Trait law tests generate sized values.
+- Breaking: sized arithmetic no longer runs in `Int` (`Int8.try_from(a + b)` with `a, b: Int8` now panics when
+  the sum overflows `Int8`; convert first with `Int.from`), and assigning across integer types
+  (`let c: Int32 = n * 1000` with `n: Int16`) needs an explicit conversion. `Int64` now reaches
+  `-9223372036854775808`.
 - The LLVM backend's rejection codes are now `M1300`-`M1306` (they were `M1100`-`M1106`, which
   clashed with the macro codes `M1101`-`M1109`).
 - REPL notes that name a location of the generated session program show `<session>`, or `<input>:L:C`

@@ -1,0 +1,16 @@
+error[M0301]: integer literal 256 is outside the range of `UInt8` (0..=255)
+  --> sized_errors.mz:4:18
+  |
+4 |   let a: UInt8 = 256
+  |                  ^^^
+error[M0304]: no implicit conversion from `Int16` to `Int32`; convert explicitly, for example with `Int32.from(value)` (every `Int16` fits in `Int32`)
+  --> sized_errors.mz:6:21
+  |
+6 |   let wide: Int32 = n
+  |                     ^
+error[M0304]: no implicit conversion between `Int8` and `Int16` in `+`; convert explicitly, for example with `Int16.from(value)` (every `Int8` fits in `Int16`)
+  --> sized_errors.mz:8:13
+  |
+8 |   let sum = x + n
+  |             ^^^^^
+3 error(s)

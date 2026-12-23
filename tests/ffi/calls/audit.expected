@@ -17,6 +17,14 @@ foreign functions (contracts assumed by `mizan prove`, checked at run time):
     ensures result > 0
   clib.cffi.getenv(name: CStr) -> Ptr[Unit]  [C, lib "c"]
     no contract: nothing is assumed or checked
+  clib.cffi.htons(x: UInt16) -> UInt16  [C, lib "c"]
+    no contract: nothing is assumed or checked
+  clib.cffi.htonl(x: UInt32) -> UInt32  [C, lib "c"]
+    no contract: nothing is assumed or checked
+  clib.cffi.abs32(x: Int32) -> Int32  [C, lib "c", symbol "abs"]
+    no contract: nothing is assumed or checked
+  clib.cffi.strtoull(s: CStr, end: Ptr[Unit], base: CInt) -> UInt64  [C, lib "c"]
+    no contract: nothing is assumed or checked
   clib.cffi.cos(x: CDouble) -> CDouble  [C, lib "m"]
     ensures -1.0 <= result and result <= 1.0
   clib.cffi.sqrt(x: CDouble) -> CDouble  [C, lib "m"]

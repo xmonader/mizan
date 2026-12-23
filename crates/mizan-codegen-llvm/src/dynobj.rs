@@ -41,11 +41,7 @@ impl<'a> Gen<'a> {
             self.emit(&format!("call void @{cname}({})", args.join(", ")));
         } else {
             let r = self.ins(&format!("call {} @{cname}({})", sig.ret.ll(), args.join(", ")));
-            let v = match sig.ret {
-                Rep::I => Val::I(r),
-                Rep::F => Val::F(r),
-                _ => Val::B(r),
-            };
+            let v = val_of(sig.ret, r);
             self.store_boxed("%out", &v);
         }
         self.term("ret void");

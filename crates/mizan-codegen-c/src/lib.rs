@@ -10,7 +10,7 @@
 //! the same rules as `mizan run`, so a native binary prints what the interpreter prints.
 //! Constructs the backend does not handle yet are rejected with an `M1000`-range diagnostic
 //! instead of being compiled to wrong code.
-use mizan_check::{CheckOutput, Res, Ty};
+use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, SourceMap, Span};
 use std::collections::HashMap;
@@ -32,7 +32,7 @@ pub const BUILTINS: &[&str] = &[
     // std (std.c)
     "chars", "codes", "to_char", "str_find", "replace", "str_slice", "repeat", "pad_left", "pad_right", "format_float",
     "pow", "checked_pow", "gcd", "isqrt", "clamp", "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",
-    "shift_right", "wrapping_add", "wrapping_sub", "wrapping_mul", "to_millis", "dur_plus", "dur_minus", "binary_search",
+    "shift_right", "bit_not", "wrapping_add", "wrapping_sub", "wrapping_mul", "to_millis", "dur_plus", "dur_minus", "binary_search",
     "dedup", "zip", "enumerate", "flat_map", "list_find", "position", "count", "chunks", "windows", "list_slice",
     "list_sum", "list_sum_float", "list_min", "list_max", "index_of",
     // concurrency (conc.c)
@@ -85,7 +85,7 @@ fn ctype(t: Option<&TypeExpr>) -> Option<&'static str> {
             "CStr" => Some("const char *"),
             "Ptr" => Some("void *"),
             "Unit" => Some("void"),
-            _ => None,
+            s => IntKind::from_name(s).map(IntKind::c_type),
         },
         _ => None,
     }
@@ -101,7 +101,19 @@ fn export_type(t: Option<&TypeExpr>) -> Option<(&'static str, &'static str, &'st
             "Float64" => Some(("double", "mz_float", "r.u.f")),
             "Bool" => Some(("bool", "mz_bool", "r.u.i != 0")),
             "Unit" => Some(("void", "", "")),
-            _ => None,
+            s => IntKind::from_name(s).map(|k| {
+                let wrap = match k {
+                    IntKind::I8 => "mz_from_i8",
+                    IntKind::I16 => "mz_from_i16",
+                    IntKind::I32 => "mz_from_i32",
+                    IntKind::I64 => "mz_from_i64",
+                    IntKind::U8 => "mz_from_u8",
+                    IntKind::U16 => "mz_from_u16",
+                    IntKind::U32 => "mz_from_u32",
+                    IntKind::U64 => "mz_from_u64",
+                };
+                (k.c_type(), wrap, "r.u.i")
+            }),
         },
         _ => None,
     }
@@ -381,9 +393,44 @@ fn int_lit(n: i64) -> String {
     }
 }
 
+/// The runtime tag of an integer type (`T_INT` for `Int`, `T_I8` .. `T_U64` for sized ones).
+pub fn int_tag(k: Option<IntKind>) -> &'static str {
+    match k {
+        None => "T_INT",
+        Some(IntKind::I8) => "T_I8",
+        Some(IntKind::I16) => "T_I16",
+        Some(IntKind::I32) => "T_I32",
+        Some(IntKind::I64) => "T_I64",
+        Some(IntKind::U8) => "T_U8",
+        Some(IntKind::U16) => "T_U16",
+        Some(IntKind::U32) => "T_U32",
+        Some(IntKind::U64) => "T_U64",
+    }
+}
+
+/// The runtime's code for a conversion mode (`mz_int_conv`).
+pub fn conv_code(m: ConvMode) -> i32 {
+    match m {
+        ConvMode::From => 0,
+        ConvMode::Narrow => 1,
+        ConvMode::Try => 2,
+        ConvMode::Wrapping => 3,
+        ConvMode::Saturating => 4,
+    }
+}
+
+/// The 64 stored bits of integer `v` of type `k`, as a C expression.
+fn int_bits(k: Option<IntKind>, v: i128) -> String {
+    match k {
+        None => int_lit(v as i64),
+        Some(k) => format!("mz_sized({}, {})", int_tag(Some(k)), int_lit(v as i64)),
+    }
+}
+
 fn type_key(t: &Ty) -> Option<String> {
     Some(match t {
         Ty::Int => "Int".into(),
+        Ty::Sized(k) => k.name().into(),
         Ty::Float => "Float64".into(),
         Ty::Bool => "Bool".into(),
         Ty::Str => "String".into(),
@@ -399,7 +446,7 @@ fn type_key(t: &Ty) -> Option<String> {
 }
 
 fn is_scalar(t: &Ty) -> bool {
-    matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Unit | Ty::Duration | Ty::Never)
+    matches!(t, Ty::Int | Ty::Sized(_) | Ty::Float | Ty::Bool | Ty::Unit | Ty::Duration | Ty::Never)
 }
 
 /// The interpreter's `free_idents`: names whose values a failed contract reports.
@@ -1058,6 +1105,10 @@ impl<'a> Gen<'a> {
             "const char *" => self.emit(&format!("{{ const char *r = {call}; if (!r) mz_panic(site, {}); {t} = mz_str(r, (int64_t)strlen(r)); }}", cstr(&format!("{who} returned a null CStr")))),
             "void *" => self.emit(&format!("{t} = mz_int((int64_t)(intptr_t){call});")),
             "size_t" => self.emit(&format!("{{ size_t r = {call}; if (r > (size_t)INT64_MAX) mz_panic(site, {}); {t} = mz_int((int64_t)r); }}", cstr(&format!("{who} returned a CSize too large for Int")))),
+            k if k.ends_with("_t") => {
+                let ik = IntKind::ALL.into_iter().find(|i| i.c_type() == k).expect("sized C type");
+                self.emit(&format!("{t} = mz_sized({}, (int64_t){call});", int_tag(Some(ik))))
+            }
             _ => self.emit(&format!("{t} = mz_int((int64_t){call});")),
         }
         t
@@ -1077,14 +1128,14 @@ impl<'a> Gen<'a> {
             let mut args = Vec::new();
             for (i, p) in d.params.iter().enumerate() {
                 let Some((ct, wrap, _)) = export_type(p.ty.as_ref()).filter(|t| t.0 != "void") else {
-                    self.unsup("M1010", p.span, &format!("the type of exported parameter `{}` (only Int, Float64 and Bool cross the C ABI); that", p.name));
+                    self.unsup("M1010", p.span, &format!("the type of exported parameter `{}` (only Int, Float64, Bool and the sized integers cross the C ABI); that", p.name));
                     continue;
                 };
                 ps.push(format!("{ct} p{i}"));
                 args.push(format!("{wrap}(p{i})"));
             }
             let Some((rt, _, unwrap)) = export_type(d.ret.as_ref()) else {
-                self.unsup("M1010", d.name_span, &format!("the result type of exported function `{}` (only Int, Float64, Bool and Unit cross the C ABI); that", d.name));
+                self.unsup("M1010", d.name_span, &format!("the result type of exported function `{}` (only Int, Float64, Bool, the sized integers and Unit cross the C ABI); that", d.name));
                 continue;
             };
             let c = self.inst(d, Vec::new());
@@ -1285,7 +1336,10 @@ impl<'a> Gen<'a> {
 
     fn expr_kind(&mut self, e: &'a Expr) -> CV {
         match &e.kind {
-            ExprKind::Int(n) => imm(format!("mz_int({})", int_lit(*n))),
+            ExprKind::Int(n) => match self.info.ann.types.get(&e.id) {
+                Some(Ty::Sized(k)) => imm(int_bits(Some(*k), *n)),
+                _ => imm(format!("mz_int({})", int_lit(*n as i64))),
+            },
             ExprKind::Float(f) => imm(format!("mz_fbits(0x{:016x}ULL)", f.to_bits())),
             ExprKind::Bool(b) => imm(format!("mz_bool({})", *b as i32)),
             ExprKind::Unit => imm("MZ_UNIT"),
@@ -1823,6 +1877,9 @@ impl<'a> Gen<'a> {
             BinOp::Rem => "OP_REM",
             BinOp::AddWrap => "OP_ADDW",
             BinOp::SubWrap => "OP_SUBW",
+            BinOp::AddSat => "OP_ADDS",
+            BinOp::SubSat => "OP_SUBS",
+            BinOp::MulSat => "OP_MULS",
             _ => "OP_MULW",
         }
     }
@@ -2047,8 +2104,10 @@ impl<'a> Gen<'a> {
     fn pat_cond(&mut self, p: &Pattern, src: &str) -> String {
         match &p.kind {
             PatKind::Wild | PatKind::Bind(_) => "1".into(),
-            PatKind::Int(n) => format!("({src}.t == T_INT && {src}.u.i == {})", int_lit(*n)),
-            PatKind::Range(a, b) => format!("({src}.t == T_INT && {src}.u.i >= {} && {src}.u.i <= {})", int_lit(*a), int_lit(*b)),
+            PatKind::Int(n) => format!("(MZ_ISINT({src}.t) && {src}.u.i == {})", int_lit(*n)),
+            // A UInt64 value above Int's range is stored with the sign bit set, so the `>= 0` of
+            // a pattern's lower bound (always in Int range) excludes it, as it should.
+            PatKind::Range(a, b) => format!("(MZ_ISINT({src}.t) && {src}.u.i >= {} && {src}.u.i <= {})", int_lit(*a), int_lit(*b)),
             PatKind::Str(s) => format!("mz_streq({src}, {})", self.kstr(s)),
             PatKind::Bool(b) => format!("({src}.t == T_BOOL && {src}.u.i == {})", *b as i32),
             PatKind::Tuple(ps) => {
@@ -2463,6 +2522,25 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("{t} = {tx};"));
                 self.result(e, t)
             }
+            Res::IntConv { to, mode } => {
+                let x = self.expr(&args[0].value);
+                let t = self.tmp();
+                let site = self.site(e.span);
+                self.emit(&format!("{t} = mz_int_conv({}, {}, {}, {site});", x.c, int_tag(*to), conv_code(*mode)));
+                self.rel(&x);
+                if *mode == ConvMode::Try {
+                    CV { c: t, k: K::Own }
+                } else {
+                    imm(t)
+                }
+            }
+            Res::IntParse(k) => {
+                let s = self.expr(&args[0].value);
+                let t = self.tmp();
+                self.emit(&format!("{t} = mz_sz_parse({}, {});", int_tag(Some(*k)), s.c));
+                self.rel(&s);
+                CV { c: t, k: K::Own }
+            }
             Res::MapEmpty | Res::ListEmpty => {
                 let t = self.tmp();
                 self.emit(&format!("{t} = {};", if *res == Res::MapEmpty { "mz_map_empty()" } else { "mz_list_empty()" }));
@@ -2543,6 +2621,11 @@ impl<'a> Gen<'a> {
     fn field(&mut self, e: &'a Expr, recv: &'a Expr, name: &str) -> CV {
         match self.res(e.id) {
             Some(Res::FloatPi) => return imm(format!("mz_fbits(0x{:016x}ULL)", std::f64::consts::PI.to_bits())),
+            Some(Res::IntLimit { kind, max }) => {
+                let (lo, hi) = kind.map_or((i128::from(i64::MIN), i128::from(i64::MAX)), |k| (k.min(), k.max()));
+                let v = if *max { hi } else { lo };
+                return imm(if kind.is_some() { int_bits(*kind, v) } else { format!("mz_int({})", int_lit(v as i64)) });
+            }
             Some(Res::Unwrap) => return self.expr(recv),
             Some(Res::Builtin(b)) if b == "sys_foreign" => return imm("MZ_UNIT"),
             Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..])),

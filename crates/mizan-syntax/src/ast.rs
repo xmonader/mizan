@@ -149,6 +149,9 @@ pub struct EnumDecl {
     pub span: Span,
 }
 
+// `Refined` holds a predicate expression; an alias is declared once per type, so its size
+// does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum AliasKind {
     Plain(TypeExpr),
@@ -245,7 +248,7 @@ pub enum UnOp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BinOp {
-    Add, Sub, Mul, Div, Rem, AddWrap, SubWrap, MulWrap, Eq, Ne, Lt, Le, Gt, Ge, And, Or,
+    Add, Sub, Mul, Div, Rem, AddWrap, SubWrap, MulWrap, AddSat, SubSat, MulSat, Eq, Ne, Lt, Le, Gt, Ge, And, Or,
 }
 
 impl BinOp {
@@ -253,7 +256,7 @@ impl BinOp {
         use BinOp::*;
         match self {
             Add => "+", Sub => "-", Mul => "*", Div => "/", Rem => "%", AddWrap => "+%",
-            SubWrap => "-%", MulWrap => "*%", Eq => "==", Ne => "!=", Lt => "<", Le => "<=",
+            SubWrap => "-%", MulWrap => "*%", AddSat => "+|", SubSat => "-|", MulSat => "*|", Eq => "==", Ne => "!=", Lt => "<", Le => "<=",
             Gt => ">", Ge => ">=", And => "and", Or => "or",
         }
     }
@@ -295,7 +298,9 @@ pub struct Arm {
 
 #[derive(Debug, Clone)]
 pub enum ExprKind {
-    Int(i64),
+    /// Integer literal; up to `u64::MAX` so that `UInt64` literals fit (`Int` literals are
+    /// range-checked by the checker).
+    Int(i128),
     Float(f64),
     Bool(bool),
     Str(Vec<StrSeg>),

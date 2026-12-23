@@ -172,7 +172,7 @@ const PUNCT: &[Tok] = &[
     Tok::LParen, Tok::RParen, Tok::LBracket, Tok::RBracket, Tok::LBrace, Tok::RBrace, Tok::Comma, Tok::Colon,
     Tok::Dot, Tok::DotDot, Tok::DotDotEq, Tok::DotDotLt, Tok::Arrow, Tok::FatArrow, Tok::Eq, Tok::EqEq,
     Tok::NotEq, Tok::Lt, Tok::Le, Tok::Gt, Tok::Ge, Tok::Plus, Tok::Minus, Tok::Star, Tok::Slash, Tok::Percent,
-    Tok::PlusWrap, Tok::MinusWrap, Tok::StarWrap, Tok::PlusEq, Tok::MinusEq, Tok::StarEq, Tok::Pipe,
+    Tok::PlusWrap, Tok::MinusWrap, Tok::StarWrap, Tok::PlusSat, Tok::MinusSat, Tok::StarSat, Tok::PlusEq, Tok::MinusEq, Tok::StarEq, Tok::Pipe,
     Tok::Question, Tok::At, Tok::Bang, Tok::Dollar,
 ];
 

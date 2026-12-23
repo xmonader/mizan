@@ -1,6 +1,6 @@
 module main
 
-import clib.cffi.{length, absolute, absolute_long, pid, cosine, root, has_env, no_such_var}
+import clib.cffi.{length, absolute, absolute_long, pid, cosine, root, has_env, no_such_var, swap16, swap32, absolute32, parse_u64}
 
 fn main(sys: System) -> Unit {
   let ffi = sys.foreign
@@ -12,4 +12,7 @@ fn main(sys: System) -> Unit {
   sys.out.print_line("sqrt(2.25) = ${root(ffi, x: 2.25)}")
   sys.out.print_line("PATH set: ${has_env(ffi, name: "PATH")}")
   sys.out.print_line("unset var is null: ${no_such_var(ffi)}")
+  sys.out.print_line("htons(0x1234) = ${swap16(ffi, x: 0x1234)} htonl(1) = ${swap32(ffi, x: 1)}")
+  sys.out.print_line("abs(-7 as Int32) = ${absolute32(ffi, x: -7)}")
+  sys.out.print_line("strtoull = ${parse_u64(ffi, s: "18446744073709551615")}")
 }

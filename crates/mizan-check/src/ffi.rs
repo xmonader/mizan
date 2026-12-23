@@ -121,7 +121,7 @@ fn c_kind(t: Option<&TypeExpr>) -> Option<&'static str> {
     let Some(t) = t else { return Some("Unit") };
     match &t.kind {
         TypeKind::Tuple(ts) if ts.is_empty() => Some("Unit"),
-        TypeKind::Named(n, _) => ["CInt", "CLong", "CSize", "CDouble", "CStr", "Ptr", "Unit"].into_iter().find(|k| k == n),
+        TypeKind::Named(n, _) => ["CInt", "CLong", "CSize", "CDouble", "CStr", "Ptr", "Unit", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"].into_iter().find(|k| k == n),
         _ => None,
     }
 }
@@ -133,7 +133,7 @@ fn unsupported_sig(f: &FnDecl) -> Option<Diagnostic> {
         match c_kind(p.ty.as_ref()) {
             Some("CDouble") => dbls += 1,
             Some("Unit") | None => {
-                return Some(Diagnostic::new("M0129", p.span, format!("parameter `{}` of foreign function `{}` must have a C type: CInt, CLong, CSize, CDouble, CStr or Ptr[T]", p.name, f.name)));
+                return Some(Diagnostic::new("M0129", p.span, format!("parameter `{}` of foreign function `{}` must have a C type: CInt, CLong, CSize, CDouble, CStr, Ptr[T] or a sized integer (Int8 .. UInt64)", p.name, f.name)));
             }
             Some(_) => ints += 1,
         }
@@ -143,7 +143,7 @@ fn unsupported_sig(f: &FnDecl) -> Option<Diagnostic> {
     }
     if c_kind(f.ret.as_ref()).is_none() {
         let sp = f.ret.as_ref().map(|t| t.span).unwrap_or(f.name_span);
-        return Some(Diagnostic::new("M0129", sp, format!("foreign function `{}` must return CInt, CLong, CSize, CDouble, CStr, Ptr[T] or Unit", f.name)));
+        return Some(Diagnostic::new("M0129", sp, format!("foreign function `{}` must return CInt, CLong, CSize, CDouble, CStr, Ptr[T], a sized integer (Int8 .. UInt64) or Unit", f.name)));
     }
     if ints > 6 || dbls > 8 {
         return Some(

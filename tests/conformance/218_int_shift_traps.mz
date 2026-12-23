@@ -1,0 +1,8 @@
+// A shift amount must be in 0..bits-1 for the receiver's type.
+// expect-output: 128
+// expect-panic: shift amount 8 is out of range 0..7 (UInt8)
+fn main(sys: System) -> Unit {
+  let one: UInt8 = 1
+  sys.out.print_line("${one.shift_left(7)}")
+  sys.out.print_line("${one.shift_left(8)}")
+}

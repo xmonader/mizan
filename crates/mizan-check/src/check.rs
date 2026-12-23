@@ -1,7 +1,7 @@
 //! The checker proper.
 use crate::exhaust::{self, Lit, SPat};
-use crate::types::Ty;
-use crate::{Annotations, CheckOutput, LawCase, Res};
+use crate::types::{IntKind, Ty};
+use crate::{Annotations, CheckOutput, ConvMode, LawCase, Res};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, Span};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -54,6 +54,7 @@ mod stdm;
 const BUILTIN_TYPES: &[&str] = &[
     "Set", "Clock", "Rng", "Env", "Process",
     "Int", "Float64", "Bool", "String", "Unit", "Duration", "Range", "List", "Map", "Option", "Result", "Task",
+    "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64",
     "System", "Out", "Fs", "FsRead", "Args", "Scope", "Sender", "Receiver", "Foreign", "Ptr",
     "Net", "TcpListener", "TcpStream", "UdpSocket",
 ];
@@ -342,7 +343,9 @@ impl<'a> Ck<'a> {
         }
         let (a, e) = (self.zonk(a), self.zonk(e));
         let (ra, re) = (self.root(&a), self.root(&e));
-        if matches!((&ra, &re), (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int)) {
+        if let Some(m) = Self::int_mix(&ra, &re) {
+            self.err("M0304", span, format!("no implicit conversion from `{a}` to `{e}`; {m}"));
+        } else if matches!((&ra, &re), (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int)) {
             let hint = if ra == Ty::Int { "`.to_float()`" } else { "`.to_int()`" };
             self.err("M0304", span, format!("no implicit conversion from `{a}` to `{e}`; convert explicitly with {hint}"));
         } else if self.is_refined(&e) && self.trial(|s| s.coerce(&a, &re)) {
@@ -454,6 +457,7 @@ impl<'a> Ck<'a> {
     fn type_key(&self, t: &Ty) -> Option<String> {
         Some(match self.resolve(t) {
             Ty::Int => "Int".into(),
+            Ty::Sized(k) => k.name().into(),
             Ty::Float => "Float64".into(),
             Ty::Bool => "Bool".into(),
             Ty::Str => "String".into(),
@@ -638,6 +642,7 @@ impl<'a> Ck<'a> {
                     "Unit" => Some(Ty::Unit),
                     "Duration" => Some(Ty::Duration),
                     "Range" => Some(Ty::Range),
+                    s if IntKind::from_name(s).is_some() => IntKind::from_name(s).map(Ty::Sized),
                     s if OPAQUE.contains(&s) => Some(Ty::named(s)),
                     _ => None,
                 };
@@ -858,7 +863,7 @@ impl<'a> Ck<'a> {
                 let key = match self.type_key(&target) {
                     Some(k) if !OPAQUE.contains(&k.as_str()) => k,
                     _ => {
-                        self.err("M0704", im.target.span, format!("cannot implement methods for `{target}` (only named types, Int, Float64, Bool, String, List, Map, Option and Result)"));
+                        self.err("M0704", im.target.span, format!("cannot implement methods for `{target}` (only named types, Int, the sized integers, Float64, Bool, String, List, Map, Option and Result)"));
                         continue;
                     }
                 };
@@ -1149,7 +1154,7 @@ impl<'a> Ck<'a> {
                     ItemKind::Alias(a) => {
                         if let Some(TDef::Refined { generics, base, lo, hi, pred }) = self.types.get(&a.name).cloned() {
                             if (lo.is_some() || hi.is_some()) && self.root(&base) != Ty::Int {
-                                self.err("M0300", a.span, format!("`range` refines integers, but the base of `{}` is `{base}`", a.name));
+                                self.err("M0300", a.span, format!("`range` refines `Int` (and its refinements) only, but the base of `{}` is `{base}`; range refinements of the sized integer types are not supported yet", a.name));
                             }
                             if let (Some(l), Some(h)) = (lo, hi) {
                                 if l > h {
@@ -1399,7 +1404,7 @@ impl<'a> Ck<'a> {
             return false;
         }
         match t {
-            Ty::Int | Ty::Str | Ty::Bool => true,
+            Ty::Int | Ty::Sized(_) | Ty::Str | Ty::Bool => true,
             Ty::Named(n, a) if a.is_empty() => match self.types.get(n) {
                 Some(TDef::Record { generics, fields, .. }) if generics.is_empty() => {
                     fields.iter().all(|(_, f)| self.generatable(f, depth + 1))
@@ -1572,7 +1577,14 @@ impl<'a> Ck<'a> {
             ExprKind::Int(n) => {
                 if let Some(x) = exp {
                     let x = self.resolve(x);
+                    if let Ty::Sized(k) = x {
+                        if !k.contains(*n) {
+                            self.err("M0301", e.span, format!("integer literal {n} is outside the range of `{}` ({}..={})", k.name(), k.min(), k.max()));
+                        }
+                        return x;
+                    }
                     if let Some((lo, hi)) = self.literal_range(&x) {
+                        let (lo, hi) = (lo.map(i128::from), hi.map(i128::from));
                         if lo.is_some_and(|l| *n < l) || hi.is_some_and(|h| *n > h) {
                             let r = match (lo, hi) {
                                 (Some(l), Some(h)) => format!("{l}..={h}"),
@@ -1584,6 +1596,9 @@ impl<'a> Ck<'a> {
                         }
                         return x;
                     }
+                }
+                if i64::try_from(*n).is_err() {
+                    self.err("M0301", e.span, format!("integer literal {n} does not fit in `Int` (64-bit signed); give it a type such as `UInt64`"));
                 }
                 Ty::Int
             }
@@ -1643,9 +1658,14 @@ impl<'a> Ck<'a> {
                     Ty::Bool
                 }
                 UnOp::Neg => {
-                    let t = self.infer(x, None);
+                    let t = self.infer(x, exp);
                     let r = self.root(&t);
-                    if self.is_num(&r) {
+                    if let Ty::Sized(k) = r {
+                        if !k.signed() {
+                            self.err("M0305", e.span, format!("unary `-` is not defined for the unsigned type `{}`", k.name()));
+                        }
+                        r
+                    } else if self.is_num(&r) {
                         r
                     } else {
                         if r != Ty::Error {
@@ -1655,7 +1675,7 @@ impl<'a> Ck<'a> {
                     }
                 }
             },
-            ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e.span),
+            ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e.span, exp),
             ExprKind::Range { lo, hi, .. } => {
                 self.check(lo, Some(&Ty::Int));
                 self.check(hi, Some(&Ty::Int));
@@ -2033,26 +2053,39 @@ impl<'a> Ck<'a> {
 
     fn is_num(&self, t: &Ty) -> bool {
         match self.resolve(t) {
-            Ty::Int | Ty::Float => true,
-            other => self.distinct_base(&other).is_some_and(|b| matches!(self.root(&b), Ty::Int | Ty::Float)),
+            Ty::Int | Ty::Sized(_) | Ty::Float => true,
+            other => self.distinct_base(&other).is_some_and(|b| matches!(self.root(&b), Ty::Int | Ty::Sized(_) | Ty::Float)),
         }
     }
 
     fn is_ordered(&self, t: &Ty) -> bool {
         match self.resolve(t) {
-            Ty::Int | Ty::Float | Ty::Str | Ty::Duration => true,
+            Ty::Int | Ty::Sized(_) | Ty::Float | Ty::Str | Ty::Duration => true,
             other => self.distinct_base(&other).is_some_and(|b| self.is_ordered(&self.root(&b))),
         }
     }
 
-    fn binary(&mut self, op: BinOp, l: &'a Expr, r: &'a Expr, span: Span) -> Ty {
+    fn binary(&mut self, op: BinOp, l: &'a Expr, r: &'a Expr, span: Span, exp: Option<&Ty>) -> Ty {
         use BinOp::*;
         if matches!(op, And | Or) {
             self.check(l, Some(&Ty::Bool));
             self.check(r, Some(&Ty::Bool));
             return Ty::Bool;
         }
-        let lt = self.infer(l, None);
+        // An integer literal takes its type from the other operand (`1 + x` with `x: UInt8`),
+        // or, in arithmetic, from the expected sized type (`let b: UInt8 = 200 + 50`).
+        let hint = match exp.map(|x| self.root(x)) {
+            Some(t @ Ty::Sized(_)) if !matches!(op, Eq | Ne | Lt | Le | Gt | Ge) => Some(t),
+            _ => None,
+        };
+        if hint.is_none() && matches!(l.kind, ExprKind::Int(_)) && !matches!(r.kind, ExprKind::Int(_)) {
+            let rt = self.infer(r, None);
+            let rt = self.root(&rt);
+            let lt = self.infer(l, Some(&rt));
+            let lt = self.root(&lt);
+            return self.arith(op, &lt, &rt, span);
+        }
+        let lt = self.infer(l, hint.as_ref());
         let lt = self.root(&lt);
         let rt = self.infer(r, Some(&lt));
         let rt = self.root(&rt);
@@ -2095,11 +2128,21 @@ impl<'a> Ck<'a> {
                 }
                 Ty::Bool
             }
-            AddWrap | SubWrap | MulWrap => {
-                if !(l == Ty::Int && r == Ty::Int) {
-                    self.err("M0305", span, format!("wrapping operator `{sym}` needs Int operands, found `{zl}` and `{zr}`"));
+            AddWrap | SubWrap | MulWrap | AddSat | SubSat | MulSat => {
+                let what = if matches!(op, AddWrap | SubWrap | MulWrap) { "wrapping" } else { "saturating" };
+                if !same {
+                    if matches!((&l, &r), (Ty::Int | Ty::Sized(_), Ty::Int | Ty::Sized(_))) {
+                        self.mix_error(&zl, &zr, sym, span);
+                    } else {
+                        self.err("M0305", span, format!("{what} operator `{sym}` needs integer operands of one type, found `{zl}` and `{zr}`"));
+                    }
+                    return Ty::Error;
                 }
-                Ty::Int
+                if !matches!(l, Ty::Int | Ty::Sized(_)) {
+                    self.err("M0305", span, format!("{what} operator `{sym}` needs integer operands, found `{zl}`"));
+                    return Ty::Error;
+                }
+                l
             }
             _ => {
                 if op == Add && l == Ty::Str && r == Ty::Str {
@@ -2118,8 +2161,35 @@ impl<'a> Ck<'a> {
         }
     }
 
+    /// The hint for mixing two different integer types (`Int`, `Int8` .. `UInt64`), which never
+    /// convert implicitly (docs/integers.md).
+    fn int_mix(a: &Ty, b: &Ty) -> Option<String> {
+        let name = |t: &Ty| match t {
+            Ty::Int => Some("Int"),
+            Ty::Sized(k) => Some(k.name()),
+            _ => None,
+        };
+        let range = |t: &Ty| match t {
+            Ty::Sized(k) => (IntKind::min(*k), IntKind::max(*k)),
+            _ => (i128::from(i64::MIN), i128::from(i64::MAX)),
+        };
+        match (name(a), name(b)) {
+            (Some(x), Some(y)) if x != y => {
+                let ((alo, ahi), (blo, bhi)) = (range(a), range(b));
+                Some(if blo <= alo && ahi <= bhi {
+                    format!("convert explicitly, for example with `{y}.from(value)` (every `{x}` fits in `{y}`)")
+                } else {
+                    format!("convert explicitly, for example with `{y}.narrow(value)` (panics if out of range), `{y}.try_from(value)` (a Result) or `{y}.wrapping_from(value)`")
+                })
+            }
+            _ => None,
+        }
+    }
+
     fn mix_error(&mut self, l: &Ty, r: &Ty, sym: &str, span: Span) {
-        if matches!((l, r), (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int)) {
+        if let Some(m) = Self::int_mix(l, r) {
+            self.err("M0304", span, format!("no implicit conversion between `{l}` and `{r}` in `{sym}`; {m}"));
+        } else if matches!((l, r), (Ty::Int, Ty::Float) | (Ty::Float, Ty::Int)) {
             self.err("M0304", span, format!("no implicit conversion between `{l}` and `{r}` in `{sym}`; convert one side with `.to_float()` or `.to_int()`"));
         } else if self.distinct_base(l).is_some() || self.distinct_base(r).is_some() {
             self.err("M0303", span, format!("`{l}` and `{r}` do not mix in `{sym}`: distinct types only combine with themselves"));
@@ -2445,9 +2515,17 @@ impl<'a> Ck<'a> {
         (targs, map)
     }
 
+    /// An integer literal argument whose parameter type is still an unsolved type variable is
+    /// checked after the other arguments, so that `xs.fold(0, fn(a: Int32, b: Int32) -> Int32 => a + b)`
+    /// reads `0` as `Int32` (docs/integers.md).
+    fn defer_literal(&self, a: &Expr, p: &Ty) -> bool {
+        matches!(a.kind, ExprKind::Int(_)) && matches!(self.resolve(p), Ty::Var(_))
+    }
+
     fn check_args(&mut self, params: &[PSig], args: &'a [Arg], fname: &str, span: Span) {
         let mut filled = vec![false; params.len()];
         let mut inout_roots: Vec<String> = Vec::new();
+        let mut later: Vec<(&'a Expr, Ty)> = Vec::new();
         for (i, a) in args.iter().enumerate() {
             let pi = match &a.name {
                 Some((n, nsp)) => match params.iter().position(|p| &p.name == n) {
@@ -2503,8 +2581,15 @@ impl<'a> Ck<'a> {
                     self.ann.sink_args.insert(a.value.id);
                 }
                 let pt = p.ty.clone();
-                self.check(&a.value, Some(&pt));
+                if self.defer_literal(&a.value, &pt) {
+                    later.push((&a.value, pt));
+                } else {
+                    self.check(&a.value, Some(&pt));
+                }
             }
+        }
+        for (v, pt) in later {
+            self.check(v, Some(&pt));
         }
         for (j, f) in filled.iter().enumerate() {
             if !f {
@@ -2599,6 +2684,12 @@ impl<'a> Ck<'a> {
                 }
             }
             let ps: Vec<PSig> = sig.params.iter().map(|p| PSig { ty: p.ty.subst(&map), ..p.clone() }).collect();
+            // `let x: Int8 = id(-5)`: a sized integer type expected of the result fixes the type
+            // parameters before the arguments are checked, so literals take that type.
+            if let Some(x) = exp.filter(|x| x.any(&|t| matches!(t, Ty::Sized(_)))) {
+                let (r, x) = (sig.ret.subst(&map), self.root(x));
+                self.trial(|s| s.unify(&r, &x));
+            }
             self.check_args(&ps, args, name, e.span);
             for (g, bounds) in &sig.generics {
                 let Some((_, v)) = map.iter().find(|(n, _)| n == g).cloned() else { continue };
@@ -2879,6 +2970,9 @@ impl<'a> Ck<'a> {
         if self.cx.generics.iter().any(|(g, _)| g == tn) {
             return Ty::Param(tn.to_string());
         }
+        if let Some(k) = IntKind::from_name(tn) {
+            return Ty::Sized(k);
+        }
         match tn {
             "Int" => Ty::Int,
             "Float64" => Ty::Float,
@@ -2908,6 +3002,9 @@ impl<'a> Ck<'a> {
 
     fn static_call(&mut self, e: &'a Expr, tn: &str, tspan: Span, name: &str, args: &'a [Arg], exp: Option<&Ty>) -> Ty {
         let self_ty = self.type_from_name(tn);
+        if let Some(t) = self.int_static(e, tn, name, args) {
+            return t;
+        }
         if name == "from" && matches!(self.types.get(tn), Some(TDef::Refined { pred: None, .. })) && self.root(&self_ty) == Ty::Int {
             if args.len() != 1 || args[0].name.is_some() || args[0].inout {
                 self.err("M0202", e.span, format!("`{tn}.from` takes one positional argument"));
@@ -2979,6 +3076,73 @@ impl<'a> Ck<'a> {
         Ty::Error
     }
 
+    /// Integer conversions and `parse` on `Int` and the sized integer types (docs/integers.md).
+    fn int_static(&mut self, e: &'a Expr, tn: &str, name: &str, args: &'a [Arg]) -> Option<Ty> {
+        let to = match tn {
+            "Int" => None,
+            _ => Some(IntKind::from_name(tn)?),
+        };
+        if self.cx.generics.iter().any(|(g, _)| g == tn) {
+            return None;
+        }
+        let target = to.map_or(Ty::Int, Ty::Sized);
+        let mode = match name {
+            "from" => ConvMode::From,
+            "narrow" => ConvMode::Narrow,
+            "try_from" => ConvMode::Try,
+            "wrapping_from" => ConvMode::Wrapping,
+            "saturating_from" => ConvMode::Saturating,
+            "parse" => {
+                let k = to?;
+                if args.len() != 1 || args[0].name.is_some() || args[0].inout {
+                    self.err("M0202", e.span, format!("`{tn}.parse` takes one positional argument"));
+                }
+                for a in args {
+                    self.check(&a.value, Some(&Ty::Str));
+                }
+                self.ann.res.insert(e.id, Res::IntParse(k));
+                return Some(Ty::result(target, Ty::Str));
+            }
+            _ => return None,
+        };
+        if args.len() != 1 || args[0].name.is_some() || args[0].inout {
+            self.err("M0202", e.span, format!("`{tn}.{name}` takes one positional argument"));
+            for a in args {
+                self.infer(&a.value, None);
+            }
+            return Some(Ty::Error);
+        }
+        // `from` is the identity on a literal of the target type; the others read a literal as `Int`.
+        let hint = if mode == ConvMode::From { Some(&target) } else { None };
+        let at = self.infer(&args[0].value, hint);
+        let at = self.zonk(&at);
+        let ar = self.root(&at);
+        let src = match ar {
+            Ty::Int => {
+                let (lo, hi) = self.literal_range(&at).unwrap_or((None, None));
+                Some((lo.map_or(i64::MIN as i128, i128::from), hi.map_or(i64::MAX as i128, i128::from)))
+            }
+            Ty::Sized(k) => Some((k.min(), k.max())),
+            Ty::Error => None,
+            _ => {
+                self.err("M0300", args[0].value.span, format!("`{tn}.{name}` converts an integer, found `{at}`"));
+                None
+            }
+        };
+        if let (Some((lo, hi)), ConvMode::From) = (src, mode) {
+            let (tlo, thi) = to.map_or((i64::MIN as i128, i64::MAX as i128), |k| (k.min(), k.max()));
+            if lo < tlo || hi > thi {
+                self.err(
+                    "M0302",
+                    args[0].value.span,
+                    format!("`{tn}.from` only converts when every value fits, but `{at}` may be outside the range of `{tn}`; use `{tn}.narrow(value)` (panics), `{tn}.try_from(value)` (a Result) or `{tn}.wrapping_from(value)`"),
+                );
+            }
+        }
+        self.ann.res.insert(e.id, Res::IntConv { to, mode });
+        Some(if mode == ConvMode::Try { Ty::result(target, Ty::Str) } else { target })
+    }
+
     /// `check`, `parse` and `from` on refinement and distinct types.
     fn alias_static(&mut self, tn: &str, self_ty: &Ty, name: &str) -> Option<(Vec<Ty>, Ty, Res)> {
         match (self.types.get(tn).cloned(), name) {
@@ -3005,6 +3169,11 @@ impl<'a> Ck<'a> {
         if (tn, name) == ("Float64", "pi") {
             self.ann.res.insert(e.id, Res::FloatPi);
             return Ty::Float;
+        }
+        if matches!(name, "MIN" | "MAX") && (tn == "Int" || IntKind::from_name(tn).is_some()) && !self.cx.generics.iter().any(|(g, _)| g == tn) {
+            let kind = IntKind::from_name(tn);
+            self.ann.res.insert(e.id, Res::IntLimit { kind, max: name == "MAX" });
+            return kind.map_or(Ty::Int, Ty::Sized);
         }
         if (tn, name) == ("Int", "parse") {
             self.ann.res.insert(e.id, Res::Parse { alias: None });
@@ -3304,7 +3473,15 @@ impl<'a> Ck<'a> {
         if args.len() != params.len() {
             self.err("M0202", e.span, format!("`.{name}()` takes {} argument(s), found {}", params.len(), args.len()));
         }
+        let mut later = Vec::new();
         for (a, p) in args.iter().zip(params.iter()) {
+            if self.defer_literal(&a.value, p) {
+                later.push((a, p));
+            } else {
+                self.check(&a.value, Some(p));
+            }
+        }
+        for (a, p) in later {
             self.check(&a.value, Some(p));
         }
         if mutating {
@@ -3368,7 +3545,19 @@ impl<'a> Ck<'a> {
         match &p.kind {
             PatKind::Wild => {}
             PatKind::Bind(n) => self.push_local(n, t.clone(), false, true),
-            PatKind::Int(_) | PatKind::Range(..) => want(self, Ty::Int),
+            PatKind::Int(_) | PatKind::Range(..) => match r {
+                Ty::Sized(k) => {
+                    let (a, b) = match &p.kind {
+                        PatKind::Int(n) => (*n, *n),
+                        PatKind::Range(a, b) => (*a, *b),
+                        _ => unreachable!(),
+                    };
+                    if !k.contains(a.into()) || !k.contains(b.into()) {
+                        self.err("M0301", p.span, format!("pattern is outside the range of `{}` ({}..={})", k.name(), k.min(), k.max()));
+                    }
+                }
+                _ => want(self, Ty::Int),
+            },
             PatKind::Str(_) => want(self, Ty::Str),
             PatKind::Bool(_) => want(self, Ty::Bool),
             PatKind::Tuple(ps) => {

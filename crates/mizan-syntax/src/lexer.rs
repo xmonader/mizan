@@ -7,7 +7,7 @@ use crate::span::Span;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tok {
     Ident(String),
-    Int(i64),
+    Int(i128),
     Float(f64),
     Str(Vec<StrPart>),
     // keywords
@@ -18,7 +18,7 @@ pub enum Tok {
     // punctuation
     LParen, RParen, LBracket, RBracket, LBrace, RBrace, Comma, Colon, Dot, DotDot, DotDotEq,
     DotDotLt, Arrow, FatArrow, Eq, EqEq, NotEq, Lt, Le, Gt, Ge, Plus, Minus, Star, Slash, Percent,
-    PlusWrap, MinusWrap, StarWrap, PlusEq, MinusEq, StarEq, Pipe, Question, At, Bang, Dollar, Newline, Eof,
+    PlusWrap, MinusWrap, StarWrap, PlusSat, MinusSat, StarSat, PlusEq, MinusEq, StarEq, Pipe, Question, At, Bang, Dollar, Newline, Eof,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +68,7 @@ pub fn describe(t: &Tok) -> String {
         Tok::NotEq => "!=", Tok::Lt => "<", Tok::Le => "<=", Tok::Gt => ">", Tok::Ge => ">=",
         Tok::Plus => "+", Tok::Minus => "-", Tok::Star => "*", Tok::Slash => "/",
         Tok::Percent => "%", Tok::PlusWrap => "+%", Tok::MinusWrap => "-%", Tok::StarWrap => "*%",
+        Tok::PlusSat => "+|", Tok::MinusSat => "-|", Tok::StarSat => "*|",
         Tok::PlusEq => "+=", Tok::MinusEq => "-=", Tok::StarEq => "*=", Tok::Pipe => "|>",
         Tok::Question => "?",
         Tok::At => "@", Tok::Bang => "!", Tok::Dollar => "$",
@@ -81,7 +82,7 @@ pub fn continues_line(t: &Tok) -> bool {
     use Tok::*;
     matches!(
         t,
-        Plus | Minus | Star | Slash | Percent | PlusWrap | MinusWrap | StarWrap | EqEq | NotEq
+        Plus | Minus | Star | Slash | Percent | PlusWrap | MinusWrap | StarWrap | PlusSat | MinusSat | StarSat | EqEq | NotEq
             | Lt | Le | Gt | Ge | And | Or | Not | Comma | LParen | LBracket | LBrace | FatArrow
             | Arrow | Eq | Pipe | Dot | DotDotEq | DotDotLt | PlusEq | MinusEq | StarEq | Newline
     )
@@ -108,6 +109,17 @@ pub fn lex(file: u16, src: &str) -> (Vec<Token>, Vec<Diagnostic>) {
     let mut lx = Lexer { chars, offs, pos: 0, line: 1, col: 1, file, diags: Vec::new() };
     let toks = lx.tokens(false);
     (toks, lx.diags)
+}
+
+/// The value of an integer literal's text (`255`, `0xFF`, `0b1010`, `0o17`; no underscores).
+pub fn int_literal_value(s: &str) -> Option<u64> {
+    let (radix, digits) = match s.get(..2) {
+        Some("0x" | "0X") => (16, &s[2..]),
+        Some("0b" | "0B") => (2, &s[2..]),
+        Some("0o" | "0O") => (8, &s[2..]),
+        _ => (10, s),
+    };
+    u64::from_str_radix(digits, radix).ok()
 }
 
 impl Lexer {
@@ -249,12 +261,15 @@ impl Lexer {
                         '-' if n == '>' => two(self, Tok::Arrow),
                         '-' if n == '=' => two(self, Tok::MinusEq),
                         '-' if n == '%' => two(self, Tok::MinusWrap),
+                        '-' if n == '|' && self.peek(1) != '>' => two(self, Tok::MinusSat),
                         '-' => Tok::Minus,
                         '+' if n == '=' => two(self, Tok::PlusEq),
                         '+' if n == '%' => two(self, Tok::PlusWrap),
+                        '+' if n == '|' && self.peek(1) != '>' => two(self, Tok::PlusSat),
                         '+' => Tok::Plus,
                         '*' if n == '=' => two(self, Tok::StarEq),
                         '*' if n == '%' => two(self, Tok::StarWrap),
+                        '*' if n == '|' && self.peek(1) != '>' => two(self, Tok::StarSat),
                         '*' => Tok::Star,
                         '/' => Tok::Slash,
                         '%' => Tok::Percent,
@@ -368,6 +383,30 @@ impl Lexer {
     fn number(&mut self, after_dot: bool) -> Tok {
         let start = self.here();
         let mut s = String::new();
+        let radix = match (self.peek(0), self.peek(1)) {
+            ('0', 'x' | 'X') => 16,
+            ('0', 'b' | 'B') => 2,
+            ('0', 'o' | 'O') => 8,
+            _ => 10,
+        };
+        if radix != 10 && self.peek(2).is_digit(radix) {
+            s.push(self.bump());
+            s.push(self.bump());
+            while self.peek(0).is_digit(radix) || self.peek(0) == '_' {
+                let c = self.bump();
+                if c != '_' {
+                    s.push(c);
+                }
+            }
+            return match int_literal_value(&s) {
+                Some(n) => Tok::Int(n as i128),
+                None => {
+                    let sp = self.finish(start);
+                    self.err("M0003", sp, format!("integer literal `{s}` does not fit in 64 bits"));
+                    Tok::Int(0)
+                }
+            };
+        }
         while self.peek(0).is_ascii_digit() || self.peek(0) == '_' {
             let c = self.bump();
             if c != '_' {
@@ -401,11 +440,11 @@ impl Lexer {
         if is_float {
             Tok::Float(s.parse().unwrap_or(0.0))
         } else {
-            match s.parse::<i64>() {
-                Ok(n) => Tok::Int(n),
+            match s.parse::<u64>() {
+                Ok(n) => Tok::Int(n as i128),
                 Err(_) => {
                     let sp = self.finish(start);
-                    self.err("M0003", sp, format!("integer literal `{s}` does not fit in Int (64-bit)"));
+                    self.err("M0003", sp, format!("integer literal `{s}` does not fit in 64 bits"));
                     Tok::Int(0)
                 }
             }
@@ -438,6 +477,7 @@ mod tests {
         assert_eq!(kinds("1_000 2.5 1..=9 t.0.1"), vec![Int(1000), Float(2.5), Int(1), DotDotEq, Int(9), Ident("t".into()), Dot, Int(0), Dot, Int(1), Newline, Eof]);
         let (_, d) = lex(0, "99999999999999999999");
         assert_eq!(d[0].code, "M0003");
+        assert_eq!(kinds("0xFF 0b1010 0o17 0xf_f 18446744073709551615"), vec![Int(255), Int(10), Int(15), Int(255), Int(18446744073709551615), Newline, Eof]);
     }
 
     #[test]

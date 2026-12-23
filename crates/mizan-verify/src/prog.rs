@@ -47,6 +47,7 @@ pub fn te_to_ty(te: &TypeExpr, subst: &[(String, Ty)], self_ty: Option<&Ty>) -> 
             let a: Vec<Ty> = args.iter().map(|t| te_to_ty(t, subst, self_ty)).collect();
             match (n.as_str(), a.len()) {
                 ("Int", 0) => Ty::Int,
+                (s, 0) if mizan_check::IntKind::from_name(s).is_some() => Ty::Sized(mizan_check::IntKind::from_name(s).unwrap()),
                 ("Bool", 0) => Ty::Bool,
                 ("String", 0) => Ty::Str,
                 ("Float64", 0) => Ty::Float,
@@ -296,7 +297,7 @@ impl<'a> Prog<'a> {
     pub fn sort(&self, t: &Ty) -> Result<String, String> {
         let t = self.root(t);
         Ok(match &t {
-            Ty::Int => "Int".into(),
+            Ty::Int | Ty::Sized(_) => "Int".into(),
             Ty::Bool => "Bool".into(),
             Ty::Unit | Ty::Never => "Unit".into(),
             Ty::List(e) => format!("(Seq {})", self.sort(e)?),

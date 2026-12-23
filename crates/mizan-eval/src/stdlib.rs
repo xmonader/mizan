@@ -255,6 +255,7 @@ impl<'a> Interp<'a> {
         let r = match recv {
             Value::Str(s) => self.std_str(m, s, &a0, &a1, span),
             Value::Int(n) => self.std_int(m, *n, &a0, &a1, span),
+            Value::Sized(k, b) => self.std_sized(m, *k, sized_get(*k, *b), &a0, &a1, span),
             Value::Float(f) => self.std_float(m, *f, &a0, &a1, span),
             Value::Duration(d) => self.std_dur(m, *d, &a0, span),
             Value::List(l) => self.std_list(m, l.clone(), a0, &a1, span),
@@ -389,6 +390,7 @@ impl<'a> Interp<'a> {
             "wrapping_add" => x.wrapping_add(y),
             "wrapping_sub" => x.wrapping_sub(y),
             "wrapping_mul" => x.wrapping_mul(y),
+            "bit_not" => !x,
             _ => return Ok(None),
         })))
     }

@@ -1,0 +1,47 @@
+// Sized integers are modelled with their own bounds: each function below is proved at its
+// type's width (no overflow, conversions fit, contracts hold).
+// expect-proved: 10
+// expect-run: 200 4000000000 255 255 0 132 Ok(7) Err
+module widths @proved
+
+fn avg(a: UInt8, b: UInt8) -> UInt8 = UInt8.narrow((UInt16.from(a) + UInt16.from(b)) / 2)
+
+fn mid(lo: UInt32, hi: UInt32) -> UInt32
+  requires lo <= hi
+  ensures lo <= result and result <= hi
+{
+  lo + (hi - lo) / 2
+}
+
+fn brighten(x: UInt8, by: UInt8) -> UInt8
+  ensures result >= x
+{
+  x +| by
+}
+
+fn to_byte(n: Int) -> UInt8
+  ensures n < 255 or result == 255
+{
+  UInt8.saturating_from(n)
+}
+
+fn step(h: UInt32, b: UInt8) -> UInt32 = h.bit_xor(UInt32.from(b)) *% 16777619
+
+fn low_byte(x: UInt16) -> UInt8
+  ensures UInt16.from(result) == x % 256
+{
+  UInt8.wrapping_from(x)
+}
+
+fn small(n: Int) -> Result[Int8, String] = Int8.try_from(n)
+
+fn main(sys: System) -> Unit {
+  let r = small(7)
+  let bad = match small(300) {
+    Ok(_) => "Ok"
+    Err(_) => "Err"
+  }
+  sys.out.print_line(
+    "${avg(150, b: 250)} ${mid(4000000000, hi: 4000000000)} ${brighten(250, by: 10)} ${to_byte(1000)} ${to_byte(-4)} ${low_byte(900)} ${r} ${bad}",
+  )
+}

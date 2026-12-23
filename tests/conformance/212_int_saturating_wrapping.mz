@@ -1,0 +1,32 @@
+// Saturating operators `+|`, `-|`, `*|` clamp to the type's range; wrapping operators `+%`,
+// `-%`, `*%` and the `wrapping_add`/`wrapping_sub`/`wrapping_mul` methods reduce modulo 2^bits.
+// Both work on every sized type and on `Int`. Plain `+ - *` panic on overflow.
+// expect-output: 127 -128 120 -128 127
+// expect-output: 255 0 255 0
+// expect-output: 4294967295 0
+// expect-output: 18446744073709551615 0
+// expect-output: 9223372036854775807 -9223372036854775808
+// expect-output: -128 127 0 88
+// expect-output: 0 255 1
+// expect-output: 18446744073709551615 0
+// expect-output: -9223372036854775808
+fn main(sys: System) -> Unit {
+  let a: Int8 = 100
+  let b: Int8 = -100
+  sys.out.print_line("${a +| a} ${b +| b} ${a -| -20} ${b -| a} ${a *| 2}")
+  let u: UInt8 = 200
+  let z: UInt8 = 0
+  sys.out.print_line("${u +| u} ${z -| 1} ${u *| u} ${u -| u -| 1}")
+  let w: UInt32 = 4000000000
+  sys.out.print_line("${w +| w} ${w -| UInt32.MAX}")
+  let big: UInt64 = UInt64.MAX
+  let zero: UInt64 = 0
+  sys.out.print_line("${big +| 1} ${zero -| 1}")
+  let n = Int.MAX
+  sys.out.print_line("${n +| 1} ${Int.MIN -| 1}")
+  let x: Int8 = 127
+  sys.out.print_line("${x +% 1} ${x.wrapping_add(1) -% 1} ${x *% 0} ${u.wrapping_mul(3)}")
+  sys.out.print_line("${u.wrapping_add(56)} ${z.wrapping_sub(1)} ${z -% 255}")
+  sys.out.print_line("${zero -% 1} ${big +% 1}")
+  sys.out.print_line("${Int.MAX +% 1}")
+}

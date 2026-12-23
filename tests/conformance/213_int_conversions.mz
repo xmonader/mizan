@@ -1,0 +1,50 @@
+// Conversions between integer types are always explicit. `T.from` is accepted only when every
+// source value fits (checked statically); `T.narrow` panics when the value does not fit,
+// `T.try_from` returns a Result, `T.wrapping_from` keeps the low bits (two's complement) and
+// `T.saturating_from` clamps. `T.parse` reads decimal text into the type.
+// expect-output: 200 200 200 -56
+// expect-output: 100 Ok(100) Err("300 is outside the range of Int8 (-128..=127)")
+// expect-output: Err("-1 is outside the range of UInt64 (0..=18446744073709551615)")
+// expect-output: Err("18446744073709551615 is outside the range of Int (-9223372036854775808..=9223372036854775807)")
+// expect-output: 44 -56 255 0 127 -128
+// expect-output: 18446744073709551615 -1 9223372036854775807
+// expect-output: Ok(65535) Err("65536 is outside the range of UInt16 (0..=65535)") Err("invalid integer: \"x1\"")
+// expect-output: 42 42 3.0
+// expect-output: 7
+// expect-output: Pkt(id: 65535, ttl: -3) false 1 {"id":65535,"ttl":-3}
+// expect-output: Ok(Pkt(id: 65535, ttl: -3)) Err("70000 is outside the range of UInt16 (0..=65535)")
+fn bump(n: Nat) -> UInt64 = UInt64.from(n) + 1
+
+// Derived order and JSON for sized fields: JSON reads a number and narrows it with `try_from`.
+@derive(Eq, Show, Ord, Json)
+record Pkt {
+  id: UInt16
+  ttl: Int8
+}
+
+fn main(sys: System) -> Unit {
+  let b: UInt8 = 200
+  let w: Int32 = Int32.from(b)
+  let l: Int64 = Int64.from(w)
+  let i: Int = Int.from(b)
+  sys.out.print_line("${w} ${l} ${i} ${Int8.wrapping_from(b)}")
+  let n = 300
+  let small: Int8 = Int8.narrow(100)
+  sys.out.print_line("${small} ${Int8.try_from(100)} ${Int8.try_from(n)}")
+  sys.out.print_line("${UInt64.try_from(-1)}")
+  sys.out.print_line("${Int.try_from(UInt64.MAX)}")
+  sys.out.print_line(
+    "${UInt8.wrapping_from(300)} ${Int8.wrapping_from(200)} ${UInt8.saturating_from(1000)} ${UInt8.saturating_from(-5)} ${Int8.saturating_from(b)} ${Int8.saturating_from(Int.MIN)}",
+  )
+  sys.out.print_line(
+    "${UInt64.wrapping_from(-1)} ${Int64.wrapping_from(UInt64.MAX)} ${Int.saturating_from(UInt64.MAX)}",
+  )
+  sys.out.print_line("${UInt16.parse("65535")} ${UInt16.parse("65536")} ${UInt16.parse("x1")}")
+  let t: Int16 = 42
+  sys.out.print_line("${t.to_string()} ${t.abs().max(-3)} ${Int16.from(b).min(3).to_float()}")
+  sys.out.print_line("${bump(6)}")
+  let a = Pkt(id: 65535, ttl: -3)
+  let c = Pkt(id: 1, ttl: 5)
+  sys.out.print_line("${a} ${a == c} ${a.compare(c)} ${a.to_json()}")
+  sys.out.print_line("${Pkt.from_json(a.to_json())} ${Pkt.from_json("{\"id\":70000,\"ttl\":1}")}")
+}
