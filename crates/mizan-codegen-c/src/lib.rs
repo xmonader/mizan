@@ -153,7 +153,7 @@ fn ctype(t: Option<&TypeExpr>) -> Option<&'static str> {
 }
 
 /// C type, wrap-into-V function and unwrap expression (of `r`) for an exported signature type.
-fn export_type(t: Option<&TypeExpr>) -> Option<(&'static str, &'static str, &'static str)> {
+pub fn export_type(t: Option<&TypeExpr>) -> Option<(&'static str, &'static str, &'static str)> {
     let Some(t) = t else { return Some(("void", "", "")) };
     match &t.kind {
         TypeKind::Tuple(ts) if ts.is_empty() => Some(("void", "", "")),
@@ -195,6 +195,63 @@ pub fn foreign_libs(mods: &[Module]) -> Vec<String> {
         }
     }
     v
+}
+
+/// The C code of a call to the foreign function `d` (docs/ffi.md): the argument checks, the
+/// call through a private alias bound to the real symbol, and the result boxed into the `V`
+/// variable `t`. `arg(i)` is the C expression of argument `i` (a `V`); the code uses `site`.
+/// Returns the alias prototype and the code, or the span and text of an `M1010` diagnostic.
+pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str) -> Result<(String, String), (Span, String)> {
+    let mut code = String::new();
+    let mut ps = Vec::new();
+    let mut args = Vec::new();
+    for (i, p) in d.params.iter().enumerate() {
+        let Some(k) = ctype(p.ty.as_ref()).filter(|k| *k != "void") else {
+            return Err((p.span, format!("the foreign parameter type of `{}`", p.name)));
+        };
+        ps.push(k.to_string());
+        let a = arg(i);
+        let who = format!("argument `{}` of foreign function `{}`", p.name, d.name);
+        match k {
+            "int" => {
+                let _ = writeln!(code, "if ({a}.u.i < INT32_MIN || {a}.u.i > INT32_MAX) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CInt (32 bits)")));
+            }
+            "size_t" => {
+                let _ = writeln!(code, "if ({a}.u.i < 0) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, but a CSize cannot be negative")));
+            }
+            "const char *" => {
+                let _ = writeln!(code, "if (memchr(STR({a})->s, 0, (size_t)STR({a})->len)) mz_panic(site, {});", cstr(&format!("{who} contains a NUL byte, so it cannot be passed as a CStr")));
+            }
+            _ => {}
+        }
+        args.push(match k {
+            "double" => format!("{a}.u.f"),
+            "const char *" => format!("(const char *)STR({a})->s"),
+            "void *" => format!("(void *)(intptr_t){a}.u.i"),
+            _ => format!("({k}){a}.u.i"),
+        });
+    }
+    let Some(rk) = ctype(d.ret.as_ref()) else {
+        return Err((d.name_span, format!("the foreign result type of `{}`", d.name)));
+    };
+    let sym = d.symbol.as_deref().unwrap_or(&d.name);
+    let alias = format!("mz_ffi_{}", ident(sym));
+    let proto = format!("{rk} {alias}({}) __asm__(MZ_SYM({}));", if ps.is_empty() { "void".to_string() } else { ps.join(", ") }, cstr(sym));
+    let call = format!("{alias}({})", args.join(", "));
+    let who = format!("foreign function `{}`", d.name);
+    let _ = match rk {
+        "void" => writeln!(code, "{call}; {t} = MZ_UNIT;"),
+        "double" => writeln!(code, "{t} = mz_float({call});"),
+        "const char *" => writeln!(code, "{{ const char *r = {call}; if (!r) mz_panic(site, {}); {t} = mz_str(r, (int64_t)strlen(r)); }}", cstr(&format!("{who} returned a null CStr"))),
+        "void *" => writeln!(code, "{t} = mz_int((int64_t)(intptr_t){call});"),
+        "size_t" => writeln!(code, "{{ size_t r = {call}; if (r > (size_t)INT64_MAX) mz_panic(site, {}); {t} = mz_int((int64_t)r); }}", cstr(&format!("{who} returned a CSize too large for Int"))),
+        k if k.ends_with("_t") => {
+            let ik = IntKind::ALL.into_iter().find(|i| i.c_type() == k).expect("sized C type");
+            writeln!(code, "{t} = mz_sized({}, (int64_t){call});", int_tag(Some(ik)))
+        }
+        _ => writeln!(code, "{t} = mz_int((int64_t){call});"),
+    };
+    Ok((proto, code))
 }
 
 /// Compile a library: every `@export("C")` function becomes a C-ABI symbol. Returns the C
@@ -1147,48 +1204,14 @@ impl<'a> Gen<'a> {
             return String::new();
         }
         let t = self.tmp();
-        let mut ps = Vec::new();
-        let mut args = Vec::new();
-        for (i, p) in d.params.iter().enumerate() {
-            let Some(k) = ctype(p.ty.as_ref()).filter(|k| *k != "void") else {
-                self.unsup("M1010", p.span, &format!("the foreign parameter type of `{}`", p.name));
-                return t;
-            };
-            ps.push(k.to_string());
-            let who = format!("argument `{}` of foreign function `{}`", p.name, d.name);
-            match k {
-                "int" => self.emit(&format!("if (a{i}.u.i < INT32_MIN || a{i}.u.i > INT32_MAX) mz_panicf(site, {}, (long long)a{i}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CInt (32 bits)")))),
-                "size_t" => self.emit(&format!("if (a{i}.u.i < 0) mz_panicf(site, {}, (long long)a{i}.u.i);", cstr(&format!("{who} is %lld, but a CSize cannot be negative")))),
-                "const char *" => self.emit(&format!("if (memchr(STR(a{i})->s, 0, (size_t)STR(a{i})->len)) mz_panic(site, {});", cstr(&format!("{who} contains a NUL byte, so it cannot be passed as a CStr")))),
-                _ => {}
+        match foreign_call(d, &|i| format!("a{i}"), &t) {
+            Ok((proto, code)) => {
+                let _ = writeln!(self.protos, "{proto}");
+                self.emit(&code);
             }
-            args.push(match k {
-                "double" => format!("a{i}.u.f"),
-                "const char *" => format!("(const char *)STR(a{i})->s"),
-                "void *" => format!("(void *)(intptr_t)a{i}.u.i"),
-                _ => format!("({k})a{i}.u.i"),
-            });
-        }
-        let Some(rk) = ctype(d.ret.as_ref()) else {
-            self.unsup("M1010", d.name_span, &format!("the foreign result type of `{}`", d.name));
-            return t;
-        };
-        let sym = d.symbol.as_deref().unwrap_or(&d.name);
-        let alias = format!("mz_ffi_{}", ident(sym));
-        let _ = writeln!(self.protos, "{rk} {alias}({}) __asm__(MZ_SYM({}));", if ps.is_empty() { "void".to_string() } else { ps.join(", ") }, cstr(sym));
-        let call = format!("{alias}({})", args.join(", "));
-        let who = format!("foreign function `{}`", d.name);
-        match rk {
-            "void" => self.emit(&format!("{call}; {t} = MZ_UNIT;")),
-            "double" => self.emit(&format!("{t} = mz_float({call});")),
-            "const char *" => self.emit(&format!("{{ const char *r = {call}; if (!r) mz_panic(site, {}); {t} = mz_str(r, (int64_t)strlen(r)); }}", cstr(&format!("{who} returned a null CStr")))),
-            "void *" => self.emit(&format!("{t} = mz_int((int64_t)(intptr_t){call});")),
-            "size_t" => self.emit(&format!("{{ size_t r = {call}; if (r > (size_t)INT64_MAX) mz_panic(site, {}); {t} = mz_int((int64_t)r); }}", cstr(&format!("{who} returned a CSize too large for Int")))),
-            k if k.ends_with("_t") => {
-                let ik = IntKind::ALL.into_iter().find(|i| i.c_type() == k).expect("sized C type");
-                self.emit(&format!("{t} = mz_sized({}, (int64_t){call});", int_tag(Some(ik))))
+            Err((span, what)) => {
+                self.unsup("M1010", span, &what);
             }
-            _ => self.emit(&format!("{t} = mz_int((int64_t){call});")),
         }
         t
     }
