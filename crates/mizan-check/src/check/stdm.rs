@@ -155,10 +155,30 @@ impl<'a> Ck<'a> {
                 "exit" => pure(vec![Int], Unit, "process_exit"),
                 _ => None,
             },
-            (Named(s, _), _) if matches!(s.as_str(), "Net" | "TcpListener" | "TcpStream" | "UdpSocket") => {
+            (Named(s, _), _) if matches!(s.as_str(), "Net" | "TcpListener" | "TcpStream" | "UdpSocket" | "TlsStream" | "TlsListener") => {
                 let r = |t: Ty| Ty::result(t, Ty::named("NetError"));
+                let tr = |t: Ty| Ty::result(t, Ty::named("TlsError"));
                 let bytes = || Ty::list(Int);
-                match (s.as_str(), name) {
+                // A TLS stream reads and writes like a TCP stream (same built-ins, NetError).
+                let s = if s == "TlsStream" && matches!(name, "read" | "read_exact" | "read_line" | "read_line_max" | "read_rest" | "write" | "write_text" | "peer_addr") { "TcpStream" } else { s.as_str() };
+                match (s, name) {
+                    ("Net", "tls_connect") => pure(vec![Str], tr(Ty::named("TlsStream")), "net_tls_connect"),
+                    ("Net", "tls_connect_with") => pure(vec![Str, Ty::named("TlsClientConfig")], tr(Ty::named("TlsStream")), "net_tls_connect_with"),
+                    ("Net", "tls_listen") => pure(vec![Str, Ty::named("TlsServerConfig")], tr(Ty::named("TlsListener")), "net_tls_listen"),
+                    ("TlsListener", "accept") => pure(vec![], tr(Ty::named("TlsStream")), "tlsl_accept"),
+                    ("TlsListener", "port") => pure(vec![], Int, "sock_port"),
+                    ("TlsStream", "shutdown") => pure(vec![], Unit, "tcp_shutdown"),
+                    ("TlsStream", "alpn") => pure(vec![], Ty::option(Str), "tls_alpn"),
+                    ("TlsStream", "server_name") => pure(vec![], Ty::option(Str), "tls_server_name"),
+                    ("TlsStream", "version") => pure(vec![], Str, "tls_version"),
+                    ("TlsStream", "cipher_suite") => pure(vec![], Str, "tls_cipher_suite"),
+                    ("TlsStream" | "TlsListener", "set_timeout" | "clear_timeout" | "close" | "local_addr") => match name {
+                        "set_timeout" => pure(vec![Duration], Unit, "sock_set_timeout"),
+                        "clear_timeout" => pure(vec![], Unit, "sock_clear_timeout"),
+                        "close" => pure(vec![], Unit, "sock_close"),
+                        _ => pure(vec![], Str, "sock_local_addr"),
+                    },
+                    ("TlsStream" | "TlsListener", _) => None,
                     ("Net", "only") => pure(vec![Str], Ty::named("Net"), "net_only"),
                     ("Net", "only_port") => pure(vec![Int], Ty::named("Net"), "net_only_port"),
                     ("Net", "connect") => pure(vec![Str], r(Ty::named("TcpStream")), "net_connect"),

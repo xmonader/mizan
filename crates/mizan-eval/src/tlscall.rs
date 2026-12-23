@@ -1,0 +1,298 @@
+//! The interpreter side of `std.tls` (docs/tls.md): `net.tls_connect`, `net.tls_connect_with`,
+//! `net.tls_listen`, `TlsListener.accept` and the TLS-only methods of `TlsStream`. Reads and
+//! writes go through the same built-ins as `TcpStream` (see `netcall.rs`); the TLS engine is
+//! `mizan-tls`, run over the non-blocking socket with the scheduler's I/O waits.
+use super::netcall::{closed, io_err, other, timed_out, wrap, Poll, Step};
+use super::*;
+use crate::net::{split_addr, NetObj, Obj, Policy, TlsConn};
+use mizan_tls::verify::TrustStore;
+use mizan_tls::{ClientConfig, Error as TErr, Io, ServerConfig, TlsError as TE};
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+
+type O<'a> = R<'a, Option<Value<'a>>>;
+
+/// The handshake must finish within this time.
+const HANDSHAKE: Duration = Duration::from_secs(30);
+
+pub(super) enum IoFail<'a> {
+    /// A `Result.Err(NetError)` value.
+    Net(Value<'a>),
+    Ctrl(Ctrl<'a>),
+}
+
+/// The socket as the TLS engine sees it: blocking calls that park the task in the scheduler.
+struct TaskIo<'i, 'a> {
+    it: &'i mut Interp<'a>,
+    s: &'i TcpStream,
+    poll: &'i mut Poll,
+    span: Span,
+    what: &'static str,
+}
+
+impl<'a> Io for TaskIo<'_, 'a> {
+    type Error = IoFail<'a>;
+
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, IoFail<'a>> {
+        loop {
+            match (&*self.s).read(buf) {
+                Ok(n) => return Ok(n),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => match self.it.io_pause(self.what, self.poll, self.span) {
+                    Ok(true) => {}
+                    Ok(false) => return Err(IoFail::Net(timed_out(self.what))),
+                    Err(c) => return Err(IoFail::Ctrl(c)),
+                },
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(IoFail::Net(io_err("read", &e))),
+            }
+        }
+    }
+
+    fn write_all(&mut self, data: &[u8]) -> Result<(), IoFail<'a>> {
+        let mut at = 0;
+        while at < data.len() {
+            match (&*self.s).write(&data[at..]) {
+                Ok(0) => return Err(IoFail::Net(closed())),
+                Ok(n) => at += n,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => match self.it.io_pause(self.what, self.poll, self.span) {
+                    Ok(true) => {}
+                    Ok(false) => return Err(IoFail::Net(timed_out(self.what))),
+                    Err(c) => return Err(IoFail::Ctrl(c)),
+                },
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(IoFail::Net(io_err("write", &e))),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The NetError inside a `Result.Err` value.
+fn inner<'a>(v: Value<'a>) -> Value<'a> {
+    match &v {
+        Value::Variant(x) if &*x.name == "Err" => x.fields[0].1.clone(),
+        _ => v,
+    }
+}
+
+fn tls_err<'a>(kind: &str, fields: Vec<(&str, Value<'a>)>) -> Value<'a> {
+    err(variant("TlsError", kind, fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect()))
+}
+
+fn config_err<'a>(m: impl Into<String>) -> Value<'a> {
+    tls_err("TlsConfig", vec![("message", string(m.into()))])
+}
+
+/// A failed handshake as a `Result.Err(TlsError)` value.
+fn handshake_err<'a>(e: TE) -> Value<'a> {
+    match e {
+        TE::Certificate(c) => tls_err("TlsCertificate", vec![("kind", string(c.kind())), ("detail", string(c.detail()))]),
+        TE::Alert(a) => tls_err("TlsAlert", vec![("alert", string(mizan_tls::tls::alert_name(a)))]),
+        TE::Protocol { alert, message } => tls_err("TlsProtocol", vec![("alert", string(mizan_tls::tls::alert_name(alert))), ("message", string(message))]),
+        TE::Eof(_) | TE::Closed => tls_err("TlsNet", vec![("error", inner(closed()))]),
+    }
+}
+
+/// A failure after the handshake, as a `Result.Err(NetError)` value.
+fn stream_err<'a>(e: TE) -> Value<'a> {
+    match e {
+        TE::Closed => closed(),
+        other_e => other(format!("tls: {other_e}")),
+    }
+}
+
+fn field<'v, 'a>(v: &'v Value<'a>, name: &str) -> Option<&'v Value<'a>> {
+    match v {
+        Value::Record(r) => r.fields.iter().find(|(k, _)| &**k == name).map(|(_, x)| x),
+        _ => None,
+    }
+}
+
+fn opt_str(v: Option<&Value>) -> Option<String> {
+    match v {
+        Some(Value::Variant(x)) if &*x.name == "Some" => match &x.fields[0].1 {
+            Value::Str(s) => Some(s.to_string()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn str_list(v: Option<&Value>) -> Vec<Vec<u8>> {
+    match v {
+        Some(Value::List(l)) => l.iter().filter_map(|x| if let Value::Str(s) = x { Some(s.as_bytes().to_vec()) } else { None }).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn opt_bytes<'a>(b: Option<&[u8]>) -> Value<'a> {
+    match b {
+        Some(x) => some(string(String::from_utf8_lossy(x).into_owned())),
+        None => none(),
+    }
+}
+
+impl<'a> Interp<'a> {
+    pub(super) fn tls_method(&mut self, m: &str, o: &Rc<NetObj>, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> O<'a> {
+        let v = match (&o.obj, m) {
+            (Obj::Cap(p), "net_tls_connect") => self.tls_connect(p, &str_of(a0), None, span)?,
+            (Obj::Cap(p), "net_tls_connect_with") => self.tls_connect(p, &str_of(a0), Some(a1), span)?,
+            (Obj::Cap(p), "net_tls_listen") => {
+                let a = str_of(a0);
+                let Some((h, port)) = split_addr(&a) else { return Ok(Some(tls_err("TlsNet", vec![("error", inner(super::netcall::bad_addr(&a)))]))) };
+                if !p.allows(&h, port) {
+                    return Ok(Some(tls_err("TlsNet", vec![("error", inner(super::netcall::denied(&a, p)))])));
+                }
+                let (Some(Value::Str(chain)), Some(Value::Str(key))) = (field(a1, "cert_chain_pem"), field(a1, "key_pem")) else {
+                    return Ok(Some(config_err("expected a TlsServerConfig")));
+                };
+                let cfg = match ServerConfig::from_pem(chain, key, str_list(field(a1, "alpn"))) {
+                    Ok(c) => c,
+                    Err(e) => return Ok(Some(config_err(e))),
+                };
+                match TcpListener::bind(&*a) {
+                    Ok(l) => {
+                        let _ = l.set_nonblocking(true);
+                        ok(wrap(Obj::TlsListener(RefCell::new(Some(l)), std::sync::Arc::new(cfg))))
+                    }
+                    Err(e) => tls_err("TlsNet", vec![("error", inner(io_err(&a, &e)))]),
+                }
+            }
+            (Obj::TlsListener(l, cfg), "tlsl_accept") => {
+                let tcp = match self.accept_tcp(l, o, span)? {
+                    Ok(s) => s,
+                    Err(e) => return Ok(Some(tls_err("TlsNet", vec![("error", inner(e))]))),
+                };
+                let peer = tcp.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+                let _ = tcp.set_nonblocking(true);
+                let _ = tcp.set_nodelay(true);
+                let cfg = cfg.clone();
+                let mut poll = Poll { tries: 0, deadline: Some(Instant::now() + HANDSHAKE) };
+                let r = {
+                    let mut io = TaskIo { it: self, s: &tcp, poll: &mut poll, span, what: "TLS handshake" };
+                    mizan_tls::accept(&mut io, &cfg)
+                };
+                let failed = |m: String| tls_err("TlsClientFailed", vec![("peer", string(peer.clone())), ("message", string(m))]);
+                match r {
+                    Ok(sess) => ok(wrap(Obj::Tls(RefCell::new(Some(Box::new(TlsConn { tcp, sess }))), RefCell::new(Vec::new())))),
+                    Err(TErr::Io(IoFail::Ctrl(c))) => return Err(c),
+                    Err(TErr::Io(IoFail::Net(v))) => failed(net_message(&inner(v))),
+                    Err(TErr::Tls(t)) => failed(t.to_string()),
+                }
+            }
+            (Obj::TlsListener(l, _), "sock_close") => {
+                l.borrow_mut().take();
+                Value::Unit
+            }
+            (Obj::Tls(c, _), "sock_close") => {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    g.take();
+                }
+                Value::Unit
+            }
+            (Obj::Tls(c, _), "tcp_peer_addr") => string(c.try_borrow().ok().and_then(|c| c.as_ref().and_then(|x| x.tcp.peer_addr().ok())).map(|x| x.to_string()).unwrap_or_default()),
+            (Obj::Tls(c, _), "tcp_shutdown") => {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(conn) = g.as_mut() {
+                        let TlsConn { tcp, sess } = &mut **conn;
+                        let mut poll = Poll::new(o);
+                        let mut io = TaskIo { it: self, s: tcp, poll: &mut poll, span, what: "TLS close" };
+                        if let Err(TErr::Io(IoFail::Ctrl(c))) = sess.close(&mut io) {
+                            return Err(c);
+                        }
+                        let _ = tcp.shutdown(Shutdown::Write);
+                    }
+                }
+                Value::Unit
+            }
+            (Obj::Tls(c, _), "tls_alpn" | "tls_server_name" | "tls_version" | "tls_cipher_suite") => {
+                let g = c.try_borrow().ok();
+                let s = g.as_ref().and_then(|g| g.as_ref()).map(|x| &x.sess);
+                match m {
+                    "tls_alpn" => opt_bytes(s.and_then(|s| s.alpn.as_deref())),
+                    "tls_server_name" => opt_bytes(s.and_then(|s| s.server_name.as_deref().map(str::as_bytes))),
+                    "tls_version" => string(s.map_or("", |s| s.version())),
+                    _ => string(s.map_or("", |s| s.suite.name())),
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(v))
+    }
+
+    fn tls_connect(&mut self, p: &Policy, addr: &str, cfg: Option<&Value<'a>>, span: Span) -> R<'a, Value<'a>> {
+        let Some((host, _)) = split_addr(addr) else { return Ok(tls_err("TlsNet", vec![("error", inner(super::netcall::bad_addr(addr)))])) };
+        let name = cfg.and_then(|c| opt_str(field(c, "server_name"))).unwrap_or(host);
+        let trust = match cfg.and_then(|c| opt_str(field(c, "ca_pem"))) {
+            Some(pem) => match TrustStore::from_pem(&pem) {
+                Ok(t) => std::sync::Arc::new(t),
+                Err(e) => return Ok(config_err(e)),
+            },
+            None => match TrustStore::system() {
+                Ok(t) => t,
+                Err(e) => return Ok(config_err(e)),
+            },
+        };
+        let mut client = ClientConfig::new(trust);
+        client.alpn = str_list(cfg.and_then(|c| field(c, "alpn")));
+        let tcp = match self.connect_tcp(p, addr, HANDSHAKE, span)? {
+            Ok(s) => s,
+            Err(e) => return Ok(tls_err("TlsNet", vec![("error", inner(e))])),
+        };
+        let _ = tcp.set_nonblocking(true);
+        let _ = tcp.set_nodelay(true);
+        let mut poll = Poll { tries: 0, deadline: Some(Instant::now() + HANDSHAKE) };
+        let r = {
+            let mut io = TaskIo { it: self, s: &tcp, poll: &mut poll, span, what: "TLS handshake" };
+            mizan_tls::connect(&mut io, &client, &name)
+        };
+        Ok(match r {
+            Ok(sess) => ok(wrap(Obj::Tls(RefCell::new(Some(Box::new(TlsConn { tcp, sess }))), RefCell::new(Vec::new())))),
+            Err(TErr::Io(IoFail::Ctrl(c))) => return Err(c),
+            Err(TErr::Io(IoFail::Net(v))) => tls_err("TlsNet", vec![("error", inner(v))]),
+            Err(TErr::Tls(t)) => handshake_err(t),
+        })
+    }
+
+    /// Read the next application data into the stream's buffer; `Ok(Ok(0))` after close_notify.
+    pub(super) fn tls_fill(&mut self, c: &RefCell<Option<Box<TlsConn>>>, buf: &RefCell<Vec<u8>>, p: &mut Poll, span: Span) -> Step<'a, usize> {
+        let Ok(mut g) = c.try_borrow_mut() else { return Ok(Err(other("the TLS stream is in use by another task"))) };
+        let Some(conn) = g.as_mut() else { return Ok(Err(closed())) };
+        let TlsConn { tcp, sess } = &mut **conn;
+        let mut io = TaskIo { it: self, s: tcp, poll: p, span, what: "read from a TLS stream" };
+        match sess.read(&mut io) {
+            Ok(d) => {
+                buf.borrow_mut().extend_from_slice(&d);
+                Ok(Ok(d.len()))
+            }
+            Err(TErr::Io(IoFail::Ctrl(c))) => Err(c),
+            Err(TErr::Io(IoFail::Net(v))) => Ok(Err(v)),
+            Err(TErr::Tls(t)) => Ok(Err(stream_err(t))),
+        }
+    }
+
+    pub(super) fn tls_write(&mut self, c: &RefCell<Option<Box<TlsConn>>>, o: &NetObj, data: &[u8], span: Span) -> Step<'a, ()> {
+        let Ok(mut g) = c.try_borrow_mut() else { return Ok(Err(other("the TLS stream is in use by another task"))) };
+        let Some(conn) = g.as_mut() else { return Ok(Err(closed())) };
+        let TlsConn { tcp, sess } = &mut **conn;
+        let mut poll = Poll::new(o);
+        let mut io = TaskIo { it: self, s: tcp, poll: &mut poll, span, what: "write to a TLS stream" };
+        match sess.write(&mut io, data) {
+            Ok(()) => Ok(Ok(())),
+            Err(TErr::Io(IoFail::Ctrl(c))) => Err(c),
+            Err(TErr::Io(IoFail::Net(v))) => Ok(Err(v)),
+            Err(TErr::Tls(t)) => Ok(Err(stream_err(t))),
+        }
+    }
+}
+
+/// The text of a NetError value, for `TlsClientFailed`.
+fn net_message(v: &Value) -> String {
+    match v {
+        Value::Variant(x) => match x.fields.first() {
+            Some((_, Value::Str(s))) => format!("{} ({s})", x.name),
+            _ => x.name.to_string(),
+        },
+        _ => "network error".into(),
+    }
+}

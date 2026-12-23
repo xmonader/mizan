@@ -1,0 +1,35 @@
+// expect-output: tls.certificate
+// expect-output: certificate rejected (name_mismatch): the certificate is for `a.example`
+// expect-output: tls.alert the peer refused the TLS handshake: handshake_failure
+// expect-output: tls.protocol TLS protocol error (decode_error): bad record
+// expect-output: tls.net the connection is closed
+// expect-output: tls.config TLS configuration: no key
+// expect-output: tls.client_failed TLS handshake with 10.0.0.1:5 failed: timed out
+// expect-output: system None None 0
+// expect-output: trusting true Some("localhost") ["http/1.1"]
+// expect-output: server 0 ["h2", "http/1.1"]
+// TlsError codes and messages, and the configuration builders (no network).
+import std.tls.{TlsError, TlsClientConfig, TlsServerConfig}
+import std.net.{NetError}
+
+fn main(sys: System) -> Unit {
+  let errs = [
+    TlsCertificate(kind: "name_mismatch", detail: "the certificate is for `a.example`"),
+    TlsAlert(alert: "handshake_failure"),
+    TlsProtocol(alert: "decode_error", message: "bad record"),
+    TlsNet(error: NetClosed),
+    TlsConfig(message: "no key"),
+    TlsClientFailed(peer: "10.0.0.1:5", message: "timed out"),
+  ]
+  sys.out.print_line(errs[0].code())
+  sys.out.print_line(errs[0].message())
+  for e in errs.slice(1, errs.len()) {
+    sys.out.print_line(e.code() + " " + e.message())
+  }
+  let s = TlsClientConfig.system()
+  sys.out.print_line("system ${s.ca_pem} ${s.server_name} ${s.alpn.len()}")
+  let t = TlsClientConfig.trusting("PEM").with_server_name("localhost").with_alpn(["http/1.1"])
+  sys.out.print_line("trusting ${t.ca_pem.is_some()} ${t.server_name} ${t.alpn}")
+  let v = TlsServerConfig.new("CHAIN", key_pem: "KEY").with_alpn(["h2", "http/1.1"])
+  sys.out.print_line("server ${v.cert_chain_pem.find("X").or(0)} ${v.alpn}")
+}

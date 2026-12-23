@@ -228,7 +228,7 @@ fn fetch(net: Net, url: String) -> String = match http_get(net, url: url) {
 fn main(sys: System) -> Unit {
   sys.out.print_line(fetch(sys.net, url: "http://127.0.0.1:PORT/x"))
   sys.out.print_line(fetch(sys.net, url: "http://127.0.0.1:PORT/x"))
-  sys.out.print_line(fetch(sys.net, url: "https://example.com/"))
+  sys.out.print_line(fetch(sys.net, url: "ftp://example.com/"))
 }
 "#
     .replace("PORT", &port.to_string());
@@ -236,7 +236,7 @@ fn main(sys: System) -> Unit {
     server.join().unwrap();
     assert_eq!(
         out,
-        "200 <héllo, chunked world> None\n404 <missing> None\nerror: bad URL `https://example.com/` (only http://host[:port]/path is supported)\n",
+        "200 <héllo, chunked world> None\n404 <missing> None\nerror: bad URL `ftp://example.com/` (expected http:// or https://host[:port]/path)\n",
         "exit {code}: {err}"
     );
 }

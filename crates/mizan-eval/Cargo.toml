@@ -10,3 +10,4 @@ repository.workspace = true
 [dependencies]
 mizan-syntax = { path = "../mizan-syntax" }
 mizan-check = { path = "../mizan-check" }
+mizan-tls = { path = "../mizan-tls" }

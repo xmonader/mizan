@@ -18,23 +18,23 @@ fn net_err<'a>(kind: &str, field: &str, v: Value<'a>) -> Value<'a> {
     err(variant("NetError", kind, vec![(Rc::from(field), v)]))
 }
 
-fn denied<'a>(target: &str, p: &Policy) -> Value<'a> {
+pub(super) fn denied<'a>(target: &str, p: &Policy) -> Value<'a> {
     net_err("NetDenied", "target", string(format!("{target} (this Net allows {})", p.describe())))
 }
 
-fn other<'a>(m: impl ToString) -> Value<'a> {
+pub(super) fn other<'a>(m: impl ToString) -> Value<'a> {
     net_err("NetOther", "message", string(m.to_string()))
 }
 
-fn timed_out<'a>(op: &str) -> Value<'a> {
+pub(super) fn timed_out<'a>(op: &str) -> Value<'a> {
     net_err("NetTimeout", "op", string(op))
 }
 
-fn closed<'a>() -> Value<'a> {
+pub(super) fn closed<'a>() -> Value<'a> {
     err(variant("NetError", "NetClosed", vec![]))
 }
 
-fn bad_addr<'a>(a: &str) -> Value<'a> {
+pub(super) fn bad_addr<'a>(a: &str) -> Value<'a> {
     net_err("NetBadAddress", "addr", string(a))
 }
 
@@ -42,7 +42,7 @@ fn too_large<'a>(n: usize) -> Value<'a> {
     net_err("NetTooLarge", "limit", Value::Int(n as i64))
 }
 
-fn io_err<'a>(target: &str, e: &std::io::Error) -> Value<'a> {
+pub(super) fn io_err<'a>(target: &str, e: &std::io::Error) -> Value<'a> {
     match e.kind() {
         ErrorKind::ConnectionRefused => net_err("NetRefused", "target", string(target)),
         ErrorKind::TimedOut => timed_out(target),
@@ -61,7 +61,7 @@ fn bytes<'a>(b: &[u8]) -> Value<'a> {
     Value::List(Rc::new(b.iter().map(|x| Value::Int(i64::from(*x))).collect()))
 }
 
-fn wrap<'a>(obj: Obj) -> Value<'a> {
+pub(super) fn wrap<'a>(obj: Obj) -> Value<'a> {
     Value::Net(Rc::new(NetObj::new(obj)))
 }
 
@@ -76,23 +76,23 @@ fn text<'a>(b: &[u8]) -> Value<'a> {
 }
 
 /// Retry state of one blocking operation.
-struct Poll {
-    tries: u32,
-    deadline: Option<Instant>,
+pub(super) struct Poll {
+    pub(super) tries: u32,
+    pub(super) deadline: Option<Instant>,
 }
 
 impl Poll {
-    fn new(o: &NetObj) -> Poll {
+    pub(super) fn new(o: &NetObj) -> Poll {
         Poll { tries: 0, deadline: o.timeout.get().map(|d| Instant::now() + d) }
     }
 }
 
 /// What an operation that may block produced: a value, or an error value for the program.
-type Step<'a, T> = R<'a, Result<T, Value<'a>>>;
+pub(super) type Step<'a, T> = R<'a, Result<T, Value<'a>>>;
 
 impl<'a> Interp<'a> {
     /// Park this task briefly. `Ok(false)` when the operation's timeout has passed.
-    fn io_pause(&mut self, what: &str, p: &mut Poll, span: Span) -> R<'a, bool> {
+    pub(super) fn io_pause(&mut self, what: &str, p: &mut Poll, span: Span) -> R<'a, bool> {
         let now = Instant::now();
         if p.deadline.is_some_and(|d| now >= d) {
             return Ok(false);
@@ -188,6 +188,8 @@ impl<'a> Interp<'a> {
                     Obj::Listener(l) => l.borrow().as_ref().and_then(|x| x.local_addr().ok()),
                     Obj::Stream(s, _) => s.borrow().as_ref().and_then(|x| x.local_addr().ok()),
                     Obj::Udp(u, _) => u.borrow().as_ref().and_then(|x| x.local_addr().ok()),
+                    Obj::TlsListener(l, _) => l.borrow().as_ref().and_then(|x| x.local_addr().ok()),
+                    Obj::Tls(c, _) => c.try_borrow().ok().and_then(|c| c.as_ref().and_then(|x| x.tcp.local_addr().ok())),
                     Obj::Cap(_) => None,
                 };
                 if m == "sock_port" {
@@ -207,7 +209,7 @@ impl<'a> Interp<'a> {
                 Ok(v) => ok(v),
                 Err(e) => e,
             },
-            (Obj::Stream(..), "tcp_read") => {
+            (Obj::Stream(..) | Obj::Tls(..), "tcp_read") => {
                 let n = self.count_arg(a0, span)?;
                 let mut p = Poll::new(o);
                 if Self::buffered(o) == 0 {
@@ -217,7 +219,7 @@ impl<'a> Interp<'a> {
                 }
                 ok(bytes(&Self::take(o, n)))
             }
-            (Obj::Stream(..), "tcp_read_exact") => {
+            (Obj::Stream(..) | Obj::Tls(..), "tcp_read_exact") => {
                 let n = self.count_arg(a0, span)?;
                 let mut p = Poll::new(o);
                 while Self::buffered(o) < n {
@@ -229,7 +231,7 @@ impl<'a> Interp<'a> {
                 }
                 ok(bytes(&Self::take(o, n)))
             }
-            (Obj::Stream(..), "tcp_read_line" | "tcp_read_line_max") => {
+            (Obj::Stream(..) | Obj::Tls(..), "tcp_read_line" | "tcp_read_line_max") => {
                 let max = if m == "tcp_read_line" { 65536 } else { self.count_arg(a0, span)? };
                 match self.read_line(o, max, span)? {
                     Ok(Some(l)) => ok(some(text(&l))),
@@ -237,7 +239,7 @@ impl<'a> Interp<'a> {
                     Err(e) => e,
                 }
             }
-            (Obj::Stream(..), "tcp_read_rest") => {
+            (Obj::Stream(..) | Obj::Tls(..), "tcp_read_rest") => {
                 let max = self.count_arg(a0, span)?;
                 let mut p = Poll::new(o);
                 loop {
@@ -252,7 +254,7 @@ impl<'a> Interp<'a> {
                 }
                 ok(text(&Self::take(o, usize::MAX)))
             }
-            (Obj::Stream(..), "tcp_write" | "tcp_write_text") => {
+            (Obj::Stream(..) | Obj::Tls(..), "tcp_write" | "tcp_write_text") => {
                 let data = if m == "tcp_write" { self.bytes_arg(a0, span)? } else { str_of(a0).as_bytes().to_vec() };
                 match self.write_all(o, &data, span)? {
                     Ok(()) => ok(Value::Unit),
@@ -272,15 +274,23 @@ impl<'a> Interp<'a> {
                 let n = self.count_arg(a0, span)?.max(1);
                 self.udp_recv(o, n, span)?
             }
-            _ => return Ok(None),
+            _ => return self.tls_method(m, o, a0, a1, span),
         };
         Ok(Some(v))
     }
 
     fn connect(&mut self, p: &Policy, addr: &str, limit: Duration, span: Span) -> R<'a, Value<'a>> {
-        let Some((h, port)) = split_addr(addr) else { return Ok(bad_addr(addr)) };
+        Ok(match self.connect_tcp(p, addr, limit, span)? {
+            Ok(s) => ok(stream(s)),
+            Err(e) => e,
+        })
+    }
+
+    /// Check the policy, resolve and connect; the error is a `Result.Err(NetError)` value.
+    pub(super) fn connect_tcp(&mut self, p: &Policy, addr: &str, limit: Duration, span: Span) -> Step<'a, TcpStream> {
+        let Some((h, port)) = split_addr(addr) else { return Ok(Err(bad_addr(addr))) };
         if !p.allows(&h, port) {
-            return Ok(denied(addr, p));
+            return Ok(Err(denied(addr, p)));
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let a = addr.to_string();
@@ -300,18 +310,22 @@ impl<'a> Interp<'a> {
         let mut poll = Poll { tries: 0, deadline: None };
         loop {
             match rx.try_recv() {
-                Ok(Ok(s)) => return Ok(ok(stream(s))),
-                Ok(Err(e)) => return Ok(io_err(addr, &e)),
+                Ok(Ok(s)) => return Ok(Ok(s)),
+                Ok(Err(e)) => return Ok(Err(io_err(addr, &e))),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     self.io_pause(&format!("connect to {addr}"), &mut poll, span)?;
                 }
-                Err(_) => return Ok(other(format!("{addr}: the connecting thread failed"))),
+                Err(_) => return Ok(Err(other(format!("{addr}: the connecting thread failed")))),
             }
         }
     }
 
     fn accept(&mut self, o: &NetObj, span: Span) -> Step<'a, Value<'a>> {
         let Obj::Listener(l) = &o.obj else { return Ok(Err(closed())) };
+        Ok(self.accept_tcp(l, o, span)?.map(stream))
+    }
+
+    pub(super) fn accept_tcp(&mut self, l: &RefCell<Option<TcpListener>>, o: &NetObj, span: Span) -> Step<'a, TcpStream> {
         let mut p = Poll::new(o);
         loop {
             let r = match l.borrow().as_ref() {
@@ -319,7 +333,7 @@ impl<'a> Interp<'a> {
                 Some(x) => x.accept(),
             };
             match r {
-                Ok((s, _)) => return Ok(Ok(stream(s))),
+                Ok((s, _)) => return Ok(Ok(s)),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     if !self.io_pause("accept a TCP connection", &mut p, span)? {
                         return Ok(Err(timed_out("accept")));
@@ -333,13 +347,13 @@ impl<'a> Interp<'a> {
 
     fn buffered(o: &NetObj) -> usize {
         match &o.obj {
-            Obj::Stream(_, b) => b.borrow().len(),
+            Obj::Stream(_, b) | Obj::Tls(_, b) => b.borrow().len(),
             _ => 0,
         }
     }
 
     fn take(o: &NetObj, n: usize) -> Vec<u8> {
-        let Obj::Stream(_, b) = &o.obj else { return Vec::new() };
+        let (Obj::Stream(_, b) | Obj::Tls(_, b)) = &o.obj else { return Vec::new() };
         let mut b = b.borrow_mut();
         let n = n.min(b.len());
         b.drain(..n).collect()
@@ -347,6 +361,9 @@ impl<'a> Interp<'a> {
 
     /// Read more bytes into the stream's buffer; `Ok(Ok(0))` at the end of the stream.
     fn fill(&mut self, o: &NetObj, p: &mut Poll, span: Span) -> Step<'a, usize> {
+        if let Obj::Tls(c, buf) = &o.obj {
+            return self.tls_fill(c, buf, p, span);
+        }
         let Obj::Stream(s, buf) = &o.obj else { return Ok(Err(closed())) };
         let mut tmp = [0u8; 8192];
         loop {
@@ -372,7 +389,7 @@ impl<'a> Interp<'a> {
 
     /// One line without its `\n` or `\r\n`; `max` bounds the line's bytes, newline included.
     fn read_line(&mut self, o: &NetObj, max: usize, span: Span) -> Step<'a, Option<Vec<u8>>> {
-        let Obj::Stream(_, buf) = &o.obj else { return Ok(Err(closed())) };
+        let (Obj::Stream(_, buf) | Obj::Tls(_, buf)) = &o.obj else { return Ok(Err(closed())) };
         let mut p = Poll::new(o);
         let mut seen = 0;
         loop {
@@ -404,6 +421,9 @@ impl<'a> Interp<'a> {
     }
 
     fn write_all(&mut self, o: &NetObj, data: &[u8], span: Span) -> Step<'a, ()> {
+        if let Obj::Tls(c, _) = &o.obj {
+            return self.tls_write(c, o, data, span);
+        }
         let Obj::Stream(s, _) = &o.obj else { return Ok(Err(closed())) };
         let mut p = Poll::new(o);
         let mut at = 0;

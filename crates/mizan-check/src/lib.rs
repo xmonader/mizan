@@ -381,6 +381,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.bigint", include_str!("std/bigint.mz")),
     ("std.decimal", include_str!("std/decimal.mz")),
     ("std.net", include_str!("std/net.mz")),
+    ("std.tls", include_str!("std/tls.mz")),
     ("std.http", include_str!("std/http.mz")),
 ];
 

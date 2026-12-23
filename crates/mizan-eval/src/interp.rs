@@ -133,6 +133,8 @@ mod stdlib;
 
 #[path = "netcall.rs"]
 mod netcall;
+#[path = "tlscall.rs"]
+mod tlscall;
 
 #[path = "ints.rs"]
 mod ints;
