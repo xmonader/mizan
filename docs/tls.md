@@ -62,7 +62,10 @@ must finish within 30 s.
 
 - `ca_pem: None` uses the system trust store: the file named by `$SSL_CERT_FILE`, else the first of
   `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/cert.pem`
-  and `/etc/ssl/ca-bundle.pem` that exists. It is read once per process; certificates in it that
+  (macOS, the BSDs), `/etc/ssl/ca-bundle.pem`, `/usr/local/share/certs/ca-root-nss.crt` (FreeBSD)
+  and Homebrew's `/opt/homebrew/etc/openssl@3/cert.pem` or `/usr/local/etc/openssl@3/cert.pem`
+  that exists. The macOS keychain is not read, so certificates added only to it are not trusted;
+  Windows has no bundle file, so set `SSL_CERT_FILE` there. It is read once per process; certificates in it that
   cannot be parsed are skipped. Reading it needs no `Fs` capability (it is part of what `Net`
   grants). `ca_pem: Some(pem)` trusts exactly the CA certificates in `pem` (every `CERTIFICATE`
   block; a block that does not parse is a `TlsConfig` error). Read the bundle with

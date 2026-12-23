@@ -669,6 +669,28 @@ pub fn default_key_dir() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".mizan").join("keys")
 }
 
+/// Fill `buf` from the operating system's random source.
+#[cfg(not(windows))]
+fn os_random(buf: &mut [u8]) -> Result<(), String> {
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(buf)).map_err(|e| format!("cannot read random bytes from /dev/urandom: {e}"))
+}
+
+/// Fill `buf` from the operating system's random source.
+#[cfg(windows)]
+fn os_random(buf: &mut [u8]) -> Result<(), String> {
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(alg: *mut std::ffi::c_void, buf: *mut u8, len: u32, flags: u32) -> i32;
+    }
+    // SAFETY: `buf` is a valid writable buffer (32 bytes here); a null algorithm handle is
+    // allowed with BCRYPT_USE_SYSTEM_PREFERRED_RNG (2).
+    let st = unsafe { BCryptGenRandom(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32, 2) };
+    if st != 0 {
+        return Err(format!("cannot read random bytes: BCryptGenRandom failed with status {st:#x}"));
+    }
+    Ok(())
+}
+
 /// Make a new signing key in `dir` (`ed25519.key`, mode 0600, and `ed25519.pub`); returns the
 /// public key as hex. Refuses to overwrite an existing key.
 pub fn keygen(dir: &Path) -> Result<String, String> {
@@ -677,7 +699,7 @@ pub fn keygen(dir: &Path) -> Result<String, String> {
         return Err(format!("`{}` already exists; refusing to overwrite a signing key", kf.display()));
     }
     let mut seed = [0u8; 32];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut seed)).map_err(|e| format!("cannot read random bytes from /dev/urandom: {e}"))?;
+    os_random(&mut seed)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create `{}`: {e}", dir.display()))?;
     let mut o = std::fs::OpenOptions::new();
     o.write(true).create_new(true);
