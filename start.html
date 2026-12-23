@@ -146,7 +146,7 @@ hello: ok</code></pre><!-- /out -->
         <li><code>--rlimit N</code> sets the solver's limit per obligation in deterministic solver steps, not time (default 20,000,000), so results do not depend on the machine.</li>
         <li>Proved queries are cached in <code>.mizan-cache/proofs</code>, so an unchanged function is not proved again. <code>--no-cache</code> skips the cache.</li>
         <li><code>--format json</code> prints one line per obligation, then diagnostics, then a summary.</li>
-        <li><code>mizan run --trust-proofs</code> drops the run-time <code>ensures</code> checks of functions whose every obligation is in the cache. The default stays fully checked.</li>
+        <li><code>mizan run --elide-proved-checks</code> (also <code>test</code> and <code>build</code>) omits the overflow, bounds, refinement, assert, loop and contract checks of functions whose every obligation is proved in the cache for exactly that source. <code>--trust-proofs</code> drops only their <code>ensures</code> checks. The default stays fully checked.</li>
       </ul>
       <p>The repository's <code>examples/proved_bank.mz</code> is a small bank whose every function is proved: no overflow, no broken account invariant, and no transfer that creates or destroys money.</p>
     </section>
