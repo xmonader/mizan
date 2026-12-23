@@ -498,7 +498,7 @@ impl<'a> Interp<'a> {
                     }
                     _ => {
                         let Some(salt) = bytes(&list_of(&a0)) else { return self.panic(span, "pbkdf2_sha256 needs bytes (0..255)".to_string()) };
-                        let n = int(&a1);
+                        let n = int(a1);
                         if !(1..=10_000_000).contains(&n) {
                             return self.panic(span, format!("pbkdf2_sha256 iterations must be in 1..=10000000, found {n}"));
                         }

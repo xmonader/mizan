@@ -12,9 +12,18 @@ record Item {
 
 fn session(net: Net, ffi: Foreign, cfg: PgConfig, out: Out) -> Result[Unit, DbError] {
   let c = pg_connect(net, ffi: ffi, config: cfg)?
-  c.exec_script("DROP TABLE IF EXISTS item; CREATE TABLE item (id serial PRIMARY KEY, name text NOT NULL UNIQUE, price float8 NOT NULL, tags text, qty int4 DEFAULT 0, ok boolean DEFAULT true)")?
-  let ins = c.prepare("ins_item", sql: "INSERT INTO item (name, price, tags) VALUES ($1, $2, $3) RETURNING id")?
-  for (name, price, tags) in [("pen", 1.5, SqlNull), ("ink'; DROP TABLE item;--", 12.25, SqlText(s: "naïve ✓")), ("pad", 3.0, SqlText(s: "paper"))] {
+  c.exec_script(
+    "DROP TABLE IF EXISTS item; CREATE TABLE item (id serial PRIMARY KEY, name text NOT NULL UNIQUE, price float8 NOT NULL, tags text, qty int4 DEFAULT 0, ok boolean DEFAULT true)",
+  )?
+  let ins = c.prepare(
+    "ins_item",
+    sql: "INSERT INTO item (name, price, tags) VALUES ($1, $2, $3) RETURNING id",
+  )?
+  for (name, price, tags) in [
+    ("pen", 1.5, SqlNull),
+    ("ink'; DROP TABLE item;--", 12.25, SqlText(s: "naïve ✓")),
+    ("pad", 3.0, SqlText(s: "paper")),
+  ] {
     let rows = ins.query([SqlText(s: name), SqlFloat(x: price), tags])?
     let _ = out.print_line("inserted ${rows[0].int("id")?}")
   }
@@ -22,34 +31,64 @@ fn session(net: Net, ffi: Foreign, cfg: PgConfig, out: Out) -> Result[Unit, DbEr
     Ok(_) => {}
     Err(e) => { let _ = out.print_line("duplicate: " + e.code) }
   }
-  let r = c.exec("UPDATE item SET qty = qty + $1 WHERE price > $2", params: [SqlInt(n: 5), SqlFloat(x: 2.0)])?
+  let r = c.exec(
+    "UPDATE item SET qty = qty + $1 WHERE price > $2",
+    params: [SqlInt(n: 5), SqlFloat(x: 2.0)],
+  )?
   let _ = out.print_line("updated ${r.rows_affected}")
-  let rows = c.query("SELECT id, name, price, tags, qty, ok FROM item WHERE id >= $1 ORDER BY id", params: [SqlInt(n: 1)])?
+  let rows = c.query(
+    "SELECT id, name, price, tags, qty, ok FROM item WHERE id >= $1 ORDER BY id",
+    params: [SqlInt(n: 1)],
+  )?
   for row in rows {
-    let _ = out.print_line("${row.int("id")?} " + row.text("name")? + " ${row.float("price")?} ${row.opt_text("tags")?} qty=${row.int("qty")?} ok=${row.bool("ok")?}")
+    let _ = out.print_line(
+      "${row.int("id")?} " + row.text("name")? + " ${row.float("price")?} ${row.opt_text("tags")?} qty=${row.int("qty")?} ok=${row.bool("ok")?}",
+    )
   }
-  let items = decode_rows(c.query("SELECT id, name, tags FROM item ORDER BY id", params: [])?, parse: Item.from_json)?
+  let items = decode_rows(
+    c.query("SELECT id, name, tags FROM item ORDER BY id", params: [])?,
+    parse: Item.from_json,
+  )?
   let _ = out.print_line("${items.len()} items, last " + items[items.len() - 1].name)
-  let t = c.transaction(fn(tx: PgConn) => {
+  let t = c.transaction(fn(tx: PgConn) {
     let _ = tx.exec("DELETE FROM item", params: [])?
     let n = tx.query_one("SELECT count(*) AS n FROM item", params: [])?
-    Err(DbError(code: "app", message: "changed my mind after ${n.map(fn(r: Row) => r.int("n").or(-1))}"))
+    Err(
+      DbError(
+        code: "app",
+        message: "changed my mind after ${n.map(fn(r: Row) => r.int("n").or(-1))}",
+      ),
+    )
   })
   let _ = out.print_line("transaction: ${t.map(fn(u: Unit) => 0)}")
-  let left = c.query_one("SELECT count(*) AS n, sum(qty) AS q, NULL::text AS z, 1.5::numeric AS d FROM item", params: [])?
+  let left = c.query_one(
+    "SELECT count(*) AS n, sum(qty) AS q, NULL::text AS z, 1.5::numeric AS d FROM item",
+    params: [],
+  )?
   match left {
-    Some(row) => { let _ = out.print_line("after rollback: ${row.int("n")?} q=${row.int("q")?} json=" + row.to_json().stringify()) }
+    Some(row) => {
+      let _ = out.print_line(
+        "after rollback: ${row.int("n")?} q=${row.int("q")?} json=" + row.to_json().stringify(),
+      )
+    }
     None => {}
   }
   match c.query("SELECT nope FROM item", params: []) {
     Ok(_) => {}
     Err(e) => { let _ = out.print_line("bad query: " + e.to_string()) }
   }
-  let after = c.query_one("SELECT $1::int + $2 AS s, $3::text AS t", params: [SqlInt(n: 40), SqlInt(n: 2), SqlText(s: "still usable")])?
-  let _ = out.print_line("${after.map(fn(r: Row) => r.int("s").or(0))} ${after.map(fn(r: Row) => r.text("t").or(""))}")
+  let after = c.query_one(
+    "SELECT $1::int + $2 AS s, $3::text AS t",
+    params: [SqlInt(n: 40), SqlInt(n: 2), SqlText(s: "still usable")],
+  )?
+  let _ = out.print_line(
+    "${after.map(fn(r: Row) => r.int("s").or(0))} ${after.map(fn(r: Row) => r.text("t").or(""))}",
+  )
   c.close()
   // a wrong password
-  let bad = PgConfig.new(cfg.host, user: cfg.user, password: "wrong", database: cfg.database).with_port(cfg.port)
+  let bad = PgConfig.new(cfg.host, user: cfg.user, password: "wrong", database: cfg.database).with_port(
+    cfg.port,
+  )
   match pg_connect(net, ffi: ffi, config: bad) {
     Ok(_) => { let _ = out.print_line("wrong password accepted?") }
     Err(e) => { let _ = out.print_line("wrong password: " + e.code) }
@@ -62,18 +101,30 @@ fn pooled(net: Net, ffi: Foreign, cfg: PgConfig, out: Out) -> Result[Unit, DbErr
     let pool = pg_pool(s, net: net, ffi: ffi, config: cfg)
     var tasks = []
     for i in 0..<8 {
-      tasks.push(s.spawn(fn() => pool.query("SELECT $1::int * 2 AS d, pg_backend_pid() AS pid", params: [SqlInt(n: i)])))
+      tasks.push(
+        s.spawn(
+          fn() => pool.query(
+            "SELECT $1::int * 2 AS d, pg_backend_pid() AS pid",
+            params: [SqlInt(n: i)],
+          ),
+        ),
+      )
     }
     var total = 0
     for t in tasks {
       let rows = t.join()?
       total += rows[0].int("d")?
     }
-    let n = pool.transaction(fn(c: PgConn) => {
-      let _ = c.exec("INSERT INTO item (name, price) VALUES ($1, $2)", params: [SqlText(s: "pooled"), SqlFloat(x: 9.0)])?
+    let n = pool.transaction(fn(c: PgConn) {
+      let _ = c.exec(
+        "INSERT INTO item (name, price) VALUES ($1, $2)",
+        params: [SqlText(s: "pooled"), SqlFloat(x: 9.0)],
+      )?
       c.query_one("SELECT count(*) AS n FROM item", params: [])
     })?
-    let _ = out.print_line("pool: total ${total}, count ${n.map(fn(r: Row) => r.int("n").or(-1))}, idle ${pool.idle_count() > 0}")
+    let _ = out.print_line(
+      "pool: total ${total}, count ${n.map(fn(r: Row) => r.int("n").or(-1))}, idle ${pool.idle_count() > 0}",
+    )
     pool.close()
     Ok(())
   }
@@ -84,7 +135,14 @@ fn main(sys: System) -> Unit {
     Ok(p) => p
     Err(_) => 5432
   }
-  let cfg = PgConfig.new("127.0.0.1", user: "mizan", password: sys.args.flag("password").or(""), database: "postgres").with_port(port)
+  let cfg = PgConfig.new(
+    "127.0.0.1",
+    user: "mizan",
+    password: sys.args.flag("password").or(""),
+    database: "postgres",
+  ).with_port(
+    port,
+  )
   let net = sys.net.only("127.0.0.1")
   match session(net, ffi: sys.foreign, cfg: cfg, out: sys.out) {
     Ok(_) => {}

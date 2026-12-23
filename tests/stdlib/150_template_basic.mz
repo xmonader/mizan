@@ -26,7 +26,11 @@ record Page {
 
 fn main(sys: System) -> Unit {
   let src = "<h1>{{ title }}</h1>\n<ul>\n{% for u in users %}  <li>{{ loop.index }}/{{ loop.length }} {{ u.name }}{% if u.admin %} (admin){% endif %}</li>\n{% endfor %}</ul>\ncount={{ users | len }} raw={{ note | raw }} upper={{ users.0.name | upper | raw }}"
-  let page = Page(title: "Users & friends", users: [User(name: "Ada <admin>", admin: true), User(name: "Bo \"B\"", admin: false)], note: "<b>ok</b>")
+  let page = Page(
+    title: "Users & friends",
+    users: [User(name: "Ada <admin>", admin: true), User(name: "Bo \"B\"", admin: false)],
+    note: "<b>ok</b>",
+  )
   let data = match Json.parse(page.to_json()) {
     Ok(j) => j
     Err(e) => {
@@ -48,7 +52,10 @@ fn main(sys: System) -> Unit {
       return
     }
   }
-  let r = render_template("json={{ xs | json | raw }}\n{% for e in empty %}{{ e }}{% else %}none{% endfor %}\n{# hidden #}{% if k == \"a\" %}first{% elif k == \"b\" %}second{% else %}third{% endif %}", data: more)
+  let r = render_template(
+    "json={{ xs | json | raw }}\n{% for e in empty %}{{ e }}{% else %}none{% endfor %}\n{# hidden #}{% if k == \"a\" %}first{% elif k == \"b\" %}second{% else %}third{% endif %}",
+    data: more,
+  )
   let _ = match r {
     Ok(s) => sys.out.print_line(s)
     Err(e) => sys.out.print_line(e.to_string())

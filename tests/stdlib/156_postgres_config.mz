@@ -14,9 +14,17 @@ fn show(url: String) -> String = match PgConfig.parse_url(url) {
 }
 
 fn main(sys: System) -> Unit {
-  for u in ["postgres://app:p%40ss%2Fw0rd@db.example.com:5433/shop", "postgresql://bob@localhost", "mysql://x@y", "postgres://a@h:port/db", "postgres://a@/db"] {
+  for u in [
+    "postgres://app:p%40ss%2Fw0rd@db.example.com:5433/shop",
+    "postgresql://bob@localhost",
+    "mysql://x@y",
+    "postgres://a@h:port/db",
+    "postgres://a@/db",
+  ] {
     let _ = sys.out.print_line(show(u))
   }
-  let c = PgConfig.new("10.0.0.2", user: "u", password: "", database: "d").with_port(6432).with_timeout(2.seconds)
+  let c = PgConfig.new("10.0.0.2", user: "u", password: "", database: "d").with_port(6432).with_timeout(
+    2.seconds,
+  )
   let _ = sys.out.print_line(c.host + " ${c.port} ${c.timeout.to_millis()}")
 }

@@ -15,13 +15,27 @@ fn main(sys: System) -> Unit {
   let out = sys.out
   let _ = out.print_line(hex(sha256("abc".to_utf8())))
   let _ = out.print_line(hex(sha256([])))
-  let _ = out.print_line(hex(sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_utf8())))
-  let _ = out.print_line(hex(hmac_sha256("Jefe".to_utf8(), msg: "what do ya want for nothing?".to_utf8())))
-  let _ = out.print_line(hex(pbkdf2_sha256("password".to_utf8(), salt: "salt".to_utf8(), iterations: 1)))
-  let _ = out.print_line(hex(pbkdf2_sha256("password".to_utf8(), salt: "salt".to_utf8(), iterations: 4096)))
+  let _ = out.print_line(
+    hex(sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".to_utf8())),
+  )
+  let _ = out.print_line(
+    hex(hmac_sha256("Jefe".to_utf8(), msg: "what do ya want for nothing?".to_utf8())),
+  )
+  let _ = out.print_line(
+    hex(pbkdf2_sha256("password".to_utf8(), salt: "salt".to_utf8(), iterations: 1)),
+  )
+  let _ = out.print_line(
+    hex(pbkdf2_sha256("password".to_utf8(), salt: "salt".to_utf8(), iterations: 4096)),
+  )
   let back = base64_decode("aGVsbG8=").map(fn(b: List[Int]) => String.from_utf8(b))
-  let _ = out.print_line(base64_encode("hello".to_utf8()) + " " + base64_encode("hi".to_utf8()) + " ${back}")
-  match scram_client_final("pencil", client_first_bare: "n=user,r=rOprNGfwEbeRWgbNEkqO", server_first: "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096") {
+  let _ = out.print_line(
+    base64_encode("hello".to_utf8()) + " " + base64_encode("hi".to_utf8()) + " ${back}",
+  )
+  match scram_client_final(
+    "pencil",
+    client_first_bare: "n=user,r=rOprNGfwEbeRWgbNEkqO",
+    server_first: "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096",
+  ) {
     Ok(f) => {
       let _ = out.print_line(f.message)
       let _ = out.print_line(f.server_signature)

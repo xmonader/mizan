@@ -14,7 +14,9 @@ fn main(sys: System) -> Unit {
     let client = http_client(s, net: net)
     let _ = sys.out.print_line(line(client.get(base + "/one?x=1")))
     let _ = sys.out.print_line("idle ${client.idle_connections()}")
-    let _ = sys.out.print_line(line(client.post(base + "/two", content_type: "text/plain", body: "naïve ✓")))
+    let _ = sys.out.print_line(
+      line(client.post(base + "/two", content_type: "text/plain", body: "naïve ✓")),
+    )
     let _ = sys.out.print_line(line(client.get(base + "/stream")))
     let _ = sys.out.print_line("idle ${client.idle_connections()}")
     var tasks = []

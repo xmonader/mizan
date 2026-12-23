@@ -12,7 +12,9 @@ fn stream(w: BodyWriter) -> Result[Unit, NetError] {
 }
 
 fn handle(req: Request) -> Response {
-  if req.path == "/stream" { return Response.streaming(200, content_type: "text/plain; charset=utf-8", write: stream) }
+  if req.path == "/stream" {
+    return Response.streaming(200, content_type: "text/plain; charset=utf-8", write: stream)
+  }
   if req.path == "/panic" {
     let xs: List[Int] = []
     return Response.text(200, body: "${xs[3]}")

@@ -70,7 +70,10 @@ impl Store {
       Some(t) => SqlText(s: t)
       None => SqlNull
     }
-    let r = db.exec("UPDATE todo SET title = coalesce(?, title), done = coalesce(?, done) WHERE id = ?", params: [title, done, SqlInt(n: id)])?
+    let r = db.exec(
+      "UPDATE todo SET title = coalesce(?, title), done = coalesce(?, done) WHERE id = ?",
+      params: [title, done, SqlInt(n: id)],
+    )?
     if r.rows_affected == 0 { return Ok(None) }
     self.find(id)
   }
@@ -83,16 +86,22 @@ impl Store {
 }
 
 // SQLite keeps booleans as 0 and 1; `Row.bool` reads them.
-fn to_todo(r: Row) -> Result[Todo, DbError] = Ok(Todo(id: r.int("id")?, title: r.text("title")?, done: r.bool("done")?))
+fn to_todo(r: Row) -> Result[Todo, DbError] = Ok(
+  Todo(id: r.int("id")?, title: r.text("title")?, done: r.bool("done")?),
+)
 
-fn todo_json(t: Todo) -> Json = JsonObj(fields: [("id", JsonInt(n: t.id)), ("title", JsonStr(s: t.title)), ("done", JsonBool(b: t.done))])
+fn todo_json(t: Todo) -> Json = JsonObj(
+  fields: [("id", JsonInt(n: t.id)), ("title", JsonStr(s: t.title)), ("done", JsonBool(b: t.done))],
+)
 
 fn db_failed(e: DbError) -> Response = error_response(500, message: "database: " + e.code)
 
 fn check_title(t: String) -> Option[Response] {
   let s = t.trim()
   if s.is_empty() { return Some(error_response(422, message: "title must not be empty")) }
-  if s.len() > 200 { return Some(error_response(422, message: "title is longer than 200 characters")) }
+  if s.len() > 200 {
+    return Some(error_response(422, message: "title is longer than 200 characters"))
+  }
   None
 }
 
@@ -120,7 +129,10 @@ fn create_todo(st: Store, c: Ctx) -> Response {
     None => {}
   }
   match st.add(title.trim()) {
-    Ok(t) => json_response(201, value: todo_json(t)).with_header("location", value: "/api/todos/${t.id}")
+    Ok(t) => json_response(201, value: todo_json(t)).with_header(
+      "location",
+      value: "/api/todos/${t.id}",
+    )
     Err(e) => db_failed(e)
   }
 }
@@ -179,7 +191,9 @@ fn page(st: Store, tpl: Template, c: Ctx) -> Response {
     Err(e) => return db_failed(e)
   }
   let open = ts.filter(fn(t: Todo) => not t.done).len()
-  let data = JsonObj(fields: [("todos", JsonArr(items: ts.map(todo_json))), ("open", JsonInt(n: open))])
+  let data = JsonObj(
+    fields: [("todos", JsonArr(items: ts.map(todo_json))), ("open", JsonInt(n: open))],
+  )
   match tpl.render(data) {
     Ok(html) => Response.html(200, body: html)
     Err(e) => error_response(500, message: e.to_string())
@@ -199,23 +213,41 @@ fn form_add(st: Store, c: Ctx) -> Response {
   }
 }
 
-fn app(st: Store, tpl: Template, fs: FsRead, out: Out) -> App = App.new()
-  .wrap(logger(fn(line: String) => {
+fn app(st: Store, tpl: Template, fs: FsRead, out: Out) -> App = App.new().wrap(
+  logger(fn(line: String) {
     let _ = out.print_line(line)
     let _ = out.flush()
-  }))
-  .wrap(recover(fn(m: String) => {
-    let _ = out.print_line("panic: " + m)
-  }))
-  .wrap(body_limit(16384))
-  .get("/", handler: fn(c: Ctx) => page(st, tpl: tpl, c: c))
-  .post("/todos", handler: fn(c: Ctx) => form_add(st, c: c))
-  .get("/api/todos", handler: fn(c: Ctx) => list_todos(st, c: c))
-  .post("/api/todos", handler: fn(c: Ctx) => create_todo(st, c: c))
-  .get("/api/todos/:id", handler: fn(c: Ctx) => get_todo(st, c: c))
-  .patch("/api/todos/:id", handler: fn(c: Ctx) => patch_todo(st, c: c))
-  .delete("/api/todos/:id", handler: fn(c: Ctx) => delete_todo(st, c: c))
-  .static_files("/static", fs: fs, dir: "static")
+  }),
+).wrap(
+  recover(fn(m: String) { let _ = out.print_line("panic: " + m) }),
+).wrap(
+  body_limit(16384),
+).get(
+  "/",
+  handler: fn(c: Ctx) => page(st, tpl: tpl, c: c),
+).post(
+  "/todos",
+  handler: fn(c: Ctx) => form_add(st, c: c),
+).get(
+  "/api/todos",
+  handler: fn(c: Ctx) => list_todos(st, c: c),
+).post(
+  "/api/todos",
+  handler: fn(c: Ctx) => create_todo(st, c: c),
+).get(
+  "/api/todos/:id",
+  handler: fn(c: Ctx) => get_todo(st, c: c),
+).patch(
+  "/api/todos/:id",
+  handler: fn(c: Ctx) => patch_todo(st, c: c),
+).delete(
+  "/api/todos/:id",
+  handler: fn(c: Ctx) => delete_todo(st, c: c),
+).static_files(
+  "/static",
+  fs: fs,
+  dir: "static",
+)
 
 fn main(sys: System) -> Unit {
   let port = sys.args.flag("port").or("8080")
@@ -251,7 +283,11 @@ fn main(sys: System) -> Unit {
     Ok(l) => {
       let _ = sys.out.print_line("listening on ${l.port()}")
       let _ = sys.out.flush()
-      match serve(l, handler: app(st, tpl: tpl, fs: fs, out: sys.out).handler(), config: ServerConfig.standard()) {
+      match serve(
+        l,
+        handler: app(st, tpl: tpl, fs: fs, out: sys.out).handler(),
+        config: ServerConfig.standard(),
+      ) {
         Ok(_) => {}
         Err(e) => { let _ = sys.out.print_line("serve: " + e.message()) }
       }
