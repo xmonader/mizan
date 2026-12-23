@@ -642,7 +642,7 @@ impl<'a> Tr<'a> {
     fn expr(&mut self, e: &'a Expr) -> R<CTm> {
         let res = self.info.ann.res.get(&e.id);
         Ok(match &e.kind {
-            ExprKind::Int(n) => CTm::Lit(*n),
+            ExprKind::Int(n) => CTm::Lit(i64::try_from(*n).map_err(|_| format!("the literal {n} is outside Int"))?),
             ExprKind::Bool(x) => CTm::Bool(*x),
             ExprKind::Unit => CTm::Unit,
             ExprKind::Ident(n) => match res {
