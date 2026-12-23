@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("net.c"), include_str!("tls.c"));
+pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
@@ -69,6 +69,10 @@ pub fn tls_available() -> bool {
 pub fn has_builtin(m: &str) -> bool {
     BUILTINS.contains(&m) || (tls_available() && TLS_BUILTINS.contains(&m))
 }
+
+/// The line a wasm C unit starts with when the program uses tasks, channels or actors: the
+/// module is then built with stack switching (docs/wasm.md).
+pub const WASM_TASKS_MARK: &str = "#define MZ_WASM_TASKS 1\n";
 
 /// The line a generated C unit starts with when the program uses TLS.
 pub const TLS_MARK: &str = "#define MZ_TLS 1\n";
@@ -331,17 +335,25 @@ pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs:
 /// Built-in methods the wasm target rejects, with their diagnostic code and description.
 fn wasm_rejected_builtin(m: &str) -> Option<(&'static str, &'static str)> {
     match m {
-        "spawn" | "map_result" | "start" => Some(("M1201", "tasks (they catch panics, which needs unwinding)")),
-        "send" | "try_send" | "close" | "recv" => Some(("M1201", "channels")),
-        "par_map" => Some(("M1201", "`par_map` (threads)")),
         _ if wasm_net_builtin(m) => Some(("M1205", "networking (WASI preview1 cannot open sockets)")),
         _ => None,
     }
 }
 
+/// Built-ins of structured concurrency: a wasm module that uses them switches stacks.
+fn wasm_task_builtin(m: &str) -> bool {
+    matches!(m, "spawn" | "map_result" | "start" | "send" | "try_send" | "close" | "recv" | "par_map")
+}
+
 /// The freestanding libc subset a wasm build links (see `src/wasm/`).
 const WASM_LIBC_H: &str = include_str!("wasm/mzlibc.h");
 const WASM_LIBC_C: &str = include_str!("wasm/libc.c");
+const WASM_SWITCH_C: &str = include_str!("wasm/switch.c");
+
+/// Does the wasm C unit `c` use tasks (and so need stack switching)?
+pub fn uses_wasm_tasks(c: &str) -> bool {
+    c.starts_with(WASM_TASKS_MARK)
+}
 
 /// Build `c` (from [`compile_wasm`]) into the WebAssembly module `out` with `clang`
 /// (`--target=wasm32-wasi`, freestanding, no sysroot) and `wasm-ld`. The module imports only
@@ -367,9 +379,19 @@ pub fn build_wasm(c: &str, out: &Path, clang: &str, release: bool) -> Result<(),
             cmd.arg("-Wl,--strip-all");
         }
         cmd.arg("-o").arg(out).arg(dir.join("prog.c")).arg(dir.join("libc.c"));
+        let tasks = uses_wasm_tasks(c);
+        if tasks {
+            write(&dir.join("switch.c"), WASM_SWITCH_C)?;
+            cmd.arg(dir.join("switch.c"));
+        }
         let o = cmd.output().map_err(|e| format!("cannot run `{clang}` for the wasm32-wasi target: {e}"))?;
         if !o.status.success() {
             return Err(format!("`{clang}` failed for the wasm32-wasi target:\n{}", String::from_utf8_lossy(&o.stderr)));
+        }
+        if tasks {
+            let m = std::fs::read(out).map_err(|e| format!("cannot read {}: {e}", out.display()))?;
+            let m = add_stack_switching(&m)?;
+            std::fs::write(out, m).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
         }
         Ok(())
     })();
@@ -484,9 +506,13 @@ struct Gen<'a> {
     droppers: Vec<(&'a RecordDecl, String)>,
     /// A TLS built-in was compiled: the unit starts with `TLS_MARK` and links the TLS library.
     uses_tls: bool,
+    /// Structured concurrency was compiled: a wasm unit starts with `WASM_TASKS_MARK`.
+    wasm_tasks: bool,
 }
 
 mod dynobj;
+mod wasm_ss;
+pub use wasm_ss::add_stack_switching;
 
 fn ident(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect()
@@ -657,6 +683,7 @@ impl<'a> Gen<'a> {
             thunks: HashMap::new(),
             droppers: Vec::new(),
             uses_tls: false,
+            wasm_tasks: false,
         };
         g.fid("value");
         g.fid("error");
@@ -1079,6 +1106,9 @@ impl<'a> Gen<'a> {
         let mut o = String::with_capacity(RUNTIME.len() + self.bodies.len() + 4096);
         if self.uses_tls {
             o.push_str(TLS_MARK);
+        }
+        if self.wasm_tasks && self.wasm {
+            o.push_str(WASM_TASKS_MARK);
         }
         o.push_str(RUNTIME);
         let names: Vec<String> = self.fnames.iter().map(|f| cstr(f)).collect();
@@ -1744,11 +1774,18 @@ impl<'a> Gen<'a> {
                 });
                 imm(t)
             }
-            ExprKind::Scope { .. } if self.wasm => self.wasm_unsup("M1200", e.span, "`scope` blocks (structured concurrency catches panics, which needs unwinding)"),
-            ExprKind::Scope { deadline, param, body } => self.scope_expr(e, deadline.as_deref(), &param.0, body),
-            ExprKind::Channel { capacity, .. } => self.channel_expr(e, capacity),
-            ExprKind::Select { .. } if self.wasm => self.wasm_unsup("M1201", e.span, "`select` over channels"),
-            ExprKind::Select { arms } => self.select_expr(e, arms),
+            ExprKind::Scope { deadline, param, body } => {
+                self.wasm_tasks = true;
+                self.scope_expr(e, deadline.as_deref(), &param.0, body)
+            }
+            ExprKind::Channel { capacity, .. } => {
+                self.wasm_tasks = true;
+                self.channel_expr(e, capacity)
+            }
+            ExprKind::Select { arms } => {
+                self.wasm_tasks = true;
+                self.select_expr(e, arms)
+            }
         }
     }
 
@@ -1784,7 +1821,8 @@ impl<'a> Gen<'a> {
         let mark = self.fx.env.len();
         let l = self.new_local(param);
         self.emit(&format!("mz_drop({l}); sc{k}->h.rc++; {l} = mz_obj(T_SCOPE, sc{k});"));
-        self.emit(&format!("mz_catch_push(&cc{k});\nif (setjmp(cc{k}.jb) == 0) {{"));
+        let wasm_catch = if self.wasm { format!("\nmz_catch_scope(&cc{k}, sc{k}, {site});") } else { String::new() };
+        self.emit(&format!("mz_catch_push(&cc{k});{wasm_catch}\nif (setjmp(cc{k}.jb) == 0) {{"));
         let saved = self.fx.ret.replace((t.clone(), lbl.clone()));
         self.rs_push(RK::Boundary);
         let v = self.expr(body);
@@ -1858,9 +1896,7 @@ impl<'a> Gen<'a> {
     /// `A()`: compiles actor `A` once (field initialisers, invariant check, one C function per
     /// handler with the fields as places) and evaluates to its index in the runtime's table.
     fn actor_new(&mut self, n: &str, span: Span) -> CV {
-        if self.wasm {
-            return self.wasm_unsup("M1202", span, "actors");
-        }
+        self.wasm_tasks = true;
         if let Some(k) = self.actor_ids.get(n) {
             return imm(format!("mz_int({k})"));
         }
@@ -1940,9 +1976,7 @@ impl<'a> Gen<'a> {
 
     /// `a.send(h(args))` / `a.ask(h(args))`.
     fn actor_msg(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], h: &str, ask: bool) -> CV {
-        if self.wasm {
-            return self.wasm_unsup("M1202", e.span, "actors");
-        }
+        self.wasm_tasks = true;
         let Some(ExprKind::Call { args: margs, .. }) = args.first().map(|a| &a.value.kind) else {
             return self.unsup("M1003", e.span, "this actor message");
         };
@@ -2515,6 +2549,9 @@ impl<'a> Gen<'a> {
                 Res::Builtin(m) | Res::StaticBuiltin(m) => Some(m.clone()),
                 _ => None,
             };
+            if name.as_deref().is_some_and(wasm_task_builtin) {
+                self.wasm_tasks = true;
+            }
             if let Some((code, what)) = name.as_deref().and_then(wasm_rejected_builtin) {
                 return self.wasm_unsup(code, e.span, what);
             }

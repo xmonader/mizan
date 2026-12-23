@@ -50,15 +50,16 @@ static V mz_b_str_to_utf8(V r, V a0, V a1, const char *site) {
     return mz_obj(T_LIST, o);
 }
 
+/* The NetError variants and the Datagram record, set by the generated program's init. */
+enum { NE_DENIED, NE_REFUSED, NE_TIMEOUT, NE_BADADDR, NE_TOOLARGE, NE_CLOSED, NE_OTHER, NE_DATAGRAM, NE_N };
+/* followed by the TlsError variants (tls.c) */
+static const MzDesc *mz_net_desc[NE_N + 6];
+
 #ifdef __wasm__
 /* No sockets in WASI preview1: the wasm target rejects networking at compile time (M1205). */
 static void mz_net_free(V v) { free(v.u.o); }
 static void mz_net_show(MzSB *b, V v) { (void)v; sb_puts(b, "<net>"); }
 #else
-/* The NetError variants and the Datagram record, set by the generated program's init. */
-enum { NE_DENIED, NE_REFUSED, NE_TIMEOUT, NE_BADADDR, NE_TOOLARGE, NE_CLOSED, NE_OTHER, NE_DATAGRAM, NE_N };
-/* followed by the TlsError variants (tls.c) */
-static const MzDesc *mz_net_desc[NE_N + 6];
 
 #if (defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__)
 #include <arpa/inet.h>

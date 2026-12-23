@@ -58,10 +58,27 @@ static V mz_args_v;
 static _Thread_local int64_t mz_depth;
 /* A panic catcher (tasks, scope bodies, actor handlers): `mz_die` jumps to the innermost one
  * with the rendered panic text in `mz_caught` instead of exiting. */
-typedef struct MzCatch { jmp_buf jb; struct MzCatch *prev; int64_t depth; } MzCatch;
+typedef struct MzCatch {
+    jmp_buf jb;
+    struct MzCatch *prev;
+    int64_t depth;
+#ifdef __wasm__
+    /* wasm cannot jump: what a panic does instead (wasm_tasks.c) */
+    int kind, arg;
+    void *scope;
+    const char *site;
+#endif
+} MzCatch;
 static _Thread_local MzCatch *mz_catch_top;
 static _Thread_local char *mz_caught;
+#ifdef __wasm__
+enum { MZ_CK_JUMP, MZ_CK_SCOPE, MZ_CK_TASK, MZ_CK_TRY, MZ_CK_PAR };
+static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; c->kind = MZ_CK_JUMP; mz_catch_top = c; }
+/* The catcher of a scope body: a panic in the body ends the scope, then goes on outwards. */
+static void mz_catch_scope(MzCatch *c, void *scope, const char *site) { c->kind = MZ_CK_SCOPE; c->scope = scope; c->site = site; }
+#else
 static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; mz_catch_top = c; }
+#endif
 static void mz_catch_pop(MzCatch *c) { mz_catch_top = c->prev; }
 static V mz_c_smap(V r, V xs, V f, const char *site, int res);
 static V mz_c_join(V r, const char *site);
@@ -405,7 +422,21 @@ static char *mz_show_c(V v, int top) { MzSB b; sb_init(&b); sb_show(&b, v, top);
 #else
 #define MZ_NORET
 #endif
+#ifdef MZ_WASM_TASKS
+static MZ_NORET void mz_ss_unwind(MzCatch *c, char *text);
+#endif
 static MZ_NORET void mz_die(MzSB *b) {
+#ifdef MZ_WASM_TASKS
+    /* No unwinding: the innermost catcher that is not a `par_map` worker handles the panic
+       where it happened (wasm_tasks.c). */
+    while (mz_catch_top && mz_catch_top->kind != MZ_CK_JUMP) {
+        MzCatch *c = mz_catch_top;
+        mz_catch_top = c->prev;
+        mz_depth = c->depth;
+        if (c->kind == MZ_CK_PAR) continue;
+        mz_ss_unwind(c, sb_cstr(b));
+    }
+#endif
     if (mz_catch_top) {
         MzCatch *c = mz_catch_top;
         mz_catch_top = c->prev;
