@@ -367,9 +367,15 @@ static V mz_channel(V capv, const char *csite, const char *site) {
 }
 static V mz_chsend(V r, V v, int try_send, const char *site) {
     MzChan *c = CHAN(r);
+    /* A value that may hold resources is owned by the send until it is buffered: when the send
+     * panics (closed channel, cancellation, deadlock) it drops with the frames (docs/resources.md). */
+    V held = v;
+    int owns = !try_send && (v.t == T_REC || v.t == T_VAR || v.t == T_TUPLE || v.t == T_LIST);
+    if (owns) mz_own(&held, site);
     for (;;) {
         if (c->closed) mz_panicf(site, "send on closed channel #%lld", (long long)c->id);
         if (c->len < c->cap) {
+            if (owns) mz_disown(1);
             c->buf[(c->head + c->len++) % c->cap] = mz_dup(v);
             mz_wake(c->id);
             return try_send ? mz_ok(MZ_UNIT) : MZ_UNIT;

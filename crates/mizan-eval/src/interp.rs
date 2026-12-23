@@ -2256,6 +2256,20 @@ impl<'a> Interp<'a> {
 
     fn chan_send(&mut self, c: &Rc<RefCell<Chan<'a>>>, v: Value<'a>, try_send: bool, span: Span) -> R<'a, Value<'a>> {
         let mut v = Some(v);
+        let r = self.chan_send_in(c, &mut v, try_send, span);
+        // A value the send still holds when it panics (closed channel, cancellation, deadlock)
+        // drops with the frames it leaves (docs/resources.md).
+        if let (Err(Ctrl::Panic(p)), Some(x), false) = (&r, v.take(), try_send) {
+            let mut p = p.clone();
+            if let Err(Ctrl::Panic(q)) = self.drop_value(x) {
+                p.notes.push(unwind_note(&q, self.sm));
+            }
+            return Err(Ctrl::Panic(p));
+        }
+        r
+    }
+
+    fn chan_send_in(&mut self, c: &Rc<RefCell<Chan<'a>>>, v: &mut Option<Value<'a>>, try_send: bool, span: Span) -> R<'a, Value<'a>> {
         loop {
             let (id, cap, origin) = {
                 let mut ch = c.borrow_mut();
