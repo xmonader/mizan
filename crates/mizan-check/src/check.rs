@@ -1242,7 +1242,9 @@ impl<'a> Ck<'a> {
                     ItemKind::Enum(_) => {}
                     ItemKind::Test(t) => {
                         self.new_cx(Vec::new(), None, Ty::Unit);
-                        self.check(&t.body, Some(&Ty::Unit));
+                        // A snapshot's value is shown and compared with its stored snapshot.
+                        let want = if t.kind == mizan_syntax::ast::TestKind::Snapshot { None } else { Some(&Ty::Unit) };
+                        self.check(&t.body, want);
                         self.flush_pending();
                     }
                     ItemKind::Actor(a) => {
@@ -3422,6 +3424,7 @@ impl<'a> Ck<'a> {
             (Named(n, _), "close") if n == "Sender" => (vec![], Unit),
             (Named(n, a), "recv") if n == "Receiver" => (vec![], Ty::option(a.first().cloned().unwrap_or(Ty::Error))),
             (Named(n, _), "print_line" | "print") if n == "Out" => (vec![Str], Ty::result(Unit, named("IoError"))),
+            (Named(n, _), "captured") if n == "Out" => (vec![], Str),
             (Named(n, _), "read_only") if n == "Fs" => (vec![], named("FsRead")),
             (Named(n, _), "read_text") if n == "FsRead" => (vec![named("Path")], Ty::result(Str, named("IoError"))),
             (Named(n, _), "flag") if n == "Args" => (vec![Str], Ty::option(Str)),

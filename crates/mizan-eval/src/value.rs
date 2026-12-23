@@ -82,6 +82,8 @@ pub enum Cap {
     FsAt { write: bool, id: usize },
     Clock,
     FakeClock(usize),
+    /// An `Out` made by `Out.fake()`, which keeps what is printed (index into the std state).
+    FakeOut(usize),
     Rng(usize),
     /// `usize::MAX` is the real environment.
     Env(usize),

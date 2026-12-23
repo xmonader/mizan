@@ -91,6 +91,15 @@ pub struct TestReport {
     pub result: Result<(), String>,
 }
 
+/// A `test`, `bench` or `snapshot` block (see [`Interp::test_infos`]).
+#[derive(Debug, Clone)]
+pub struct TestInfo {
+    pub name: String,
+    pub kind: TestKind,
+    pub table: bool,
+    pub span: Span,
+}
+
 pub enum LawOutcome {
     Passed(usize),
     Failed(String),
@@ -134,6 +143,8 @@ pub struct Interp<'a> {
     std: stdlib::StdState,
     /// Slots of `env` that own a resource, innermost last (docs/resources.md).
     owned: Vec<usize>,
+    /// Coverage, profiling or debugging observer (docs/tooling.md); `None` normally.
+    hook: Option<crate::hook::SharedHook<'a>>,
 }
 
 #[path = "stdlib.rs"]
@@ -364,6 +375,7 @@ impl<'a> Interp<'a> {
             select_turn: HashMap::new(),
             owned: Vec::new(),
             std: Default::default(),
+            hook: None,
         };
         for m in modules {
             for item in &m.items {
@@ -418,6 +430,40 @@ impl<'a> Interp<'a> {
 
     pub fn flush(&mut self) {
         let _ = self.out.flush();
+    }
+
+    /// Install an observer (coverage, profiler, debugger); tasks spawned later share it.
+    pub fn set_hook(&mut self, h: crate::hook::SharedHook<'a>) {
+        self.hook = Some(h);
+    }
+
+    fn hook_line(&mut self, span: Span) {
+        if let Some(h) = &self.hook {
+            h.borrow_mut().line(span, &self.env, self.me, self.depth);
+        }
+    }
+
+    fn hook_branch(&self, id: NodeId, arm: usize) {
+        if let Some(h) = &self.hook {
+            h.borrow_mut().branch(id, arm);
+        }
+    }
+
+    /// The name a call reports to a hook: `Type.method` for impl methods.
+    fn hook_enter(&self, d: &FnDecl, call: Span) {
+        if let Some(h) = &self.hook {
+            let name = match self.impl_of.get(&(d as *const FnDecl as usize)) {
+                Some(im) => format!("{}.{}", self.sm.snippet(im.target.span).split('[').next().unwrap_or(""), d.name),
+                None => d.name.clone(),
+            };
+            h.borrow_mut().enter(&name, d.name_span, call, self.me);
+        }
+    }
+
+    fn hook_exit(&self) {
+        if let Some(h) = &self.hook {
+            h.borrow_mut().exit(self.me);
+        }
     }
 
     // ===== helpers =====
@@ -584,6 +630,7 @@ impl<'a> Interp<'a> {
         let n = env.len();
         let saved_ty = std::mem::replace(&mut self.tyenv, tyenv);
         self.depth += 1;
+        self.hook_enter(d, call_span);
         let r = self.with_env(env, |s| {
             for (i, p) in d.params.iter().enumerate() {
                 if p.sink && s.info.ann.own.owner_params.contains(&p.span) {
@@ -615,6 +662,9 @@ impl<'a> Interp<'a> {
                 }
             } else {
                 let body = d.body.as_ref().expect("function body");
+                if d.expr_body {
+                    s.hook_line(body.span);
+                }
                 match s.eval(body) {
                     Ok(v) | Err(Ctrl::Return(v)) => v,
                     Err(e) => return Err(e),
@@ -641,6 +691,7 @@ impl<'a> Interp<'a> {
                 Err(c) => s.leave(0, Err(c)),
             }
         });
+        self.hook_exit();
         self.depth -= 1;
         self.tyenv = saved_ty;
         r
@@ -750,14 +801,21 @@ impl<'a> Interp<'a> {
                 }
                 let saved_ty = std::mem::replace(&mut self.tyenv, tyenv.clone());
                 self.depth += 1;
+                if let Some(h) = &self.hook {
+                    h.borrow_mut().enter("<lambda>", body.span, span, self.me);
+                }
                 let r = self.with_env(env, |s| {
                     s.owned = caps;
+                    if !matches!(body.kind, ExprKind::Block(_)) {
+                        s.hook_line(body.span);
+                    }
                     let r = match s.eval(body) {
                         Ok(v) | Err(Ctrl::Return(v)) => Ok(v),
                         Err(e) => Err(e),
                     };
                     s.leave(0, r)
                 });
+                self.hook_exit();
                 self.depth -= 1;
                 self.tyenv = saved_ty;
                 r
@@ -1129,16 +1187,19 @@ impl<'a> Interp<'a> {
             }
             ExprKind::If { cond, then, els } => {
                 if self.eval_bool(cond)? {
+                    self.hook_branch(e.id, 0);
                     self.eval(then)
-                } else if let Some(x) = els {
-                    self.eval(x)
                 } else {
-                    Ok(Value::Unit)
+                    self.hook_branch(e.id, 1);
+                    match els {
+                        Some(x) => self.eval(x),
+                        None => Ok(Value::Unit),
+                    }
                 }
             }
             ExprKind::Match { scrut, arms } => {
                 let v = self.eval(scrut)?;
-                for arm in arms {
+                for (ai, arm) in arms.iter().enumerate() {
                     let mark = self.env.len();
                     if self.match_pat(&arm.pat, &v) {
                         let pass = match &arm.guard {
@@ -1153,6 +1214,12 @@ impl<'a> Interp<'a> {
                             None => true,
                         };
                         if pass {
+                            if self.hook.is_some() {
+                                self.hook_branch(e.id, ai);
+                                if !matches!(arm.body.kind, ExprKind::Block(_)) {
+                                    self.hook_line(arm.body.span);
+                                }
+                            }
                             let r = self.eval(&arm.body);
                             return self.leave(mark, r);
                         }
@@ -1187,8 +1254,10 @@ impl<'a> Interp<'a> {
                         }
                     }
                     if !self.eval_bool(cond)? {
+                        self.hook_branch(e.id, 1);
                         break;
                     }
+                    self.hook_branch(e.id, 0);
                     if let Some(d) = decreases {
                         let m = int(&self.eval(d)?);
                         if m < 0 {
@@ -1231,7 +1300,12 @@ impl<'a> Interp<'a> {
                     }
                     _ => return self.panic(e.span, "internal error: not iterable"),
                 };
+                let mut first = true;
                 for v in items {
+                    if first {
+                        self.hook_branch(e.id, 0);
+                        first = false;
+                    }
                     let mark = self.env.len();
                     self.match_pat(pat, &v);
                     let r = self.eval(body);
@@ -1241,6 +1315,9 @@ impl<'a> Interp<'a> {
                         Err(Ctrl::Break(_)) => break,
                         Err(c) => return Err(c),
                     }
+                }
+                if first {
+                    self.hook_branch(e.id, 1);
                 }
                 Ok(Value::Unit)
             }
@@ -1295,6 +1372,9 @@ impl<'a> Interp<'a> {
     fn block(&mut self, stmts: &'a [Stmt]) -> R<'a, Value<'a>> {
         let mut last = Value::Unit;
         for (i, s) in stmts.iter().enumerate() {
+            if self.hook.is_some() {
+                self.hook_line(s.span);
+            }
             match &s.kind {
                 StmtKind::Expr(x) => {
                     let v = self.eval(x)?;
@@ -1781,6 +1861,15 @@ impl<'a> Interp<'a> {
                 let c = c.clone();
                 self.chan_recv(&c, span)?
             }
+            (Value::Cap(Cap::FakeOut(i)), "print_line" | "print") => {
+                let o = &mut self.std.outs[*i];
+                o.push_str(&str_of(&a0));
+                if m == "print_line" {
+                    o.push('\n');
+                }
+                ok(Value::Unit)
+            }
+            (Value::Cap(Cap::FakeOut(i)), "captured") => string(self.std.outs[*i].clone()),
             (Value::Cap(Cap::Out), "print_line" | "print") => {
                 let s = str_of(&a0);
                 let r = if m == "print_line" { writeln!(self.out, "{s}") } else { write!(self.out, "{s}") };
@@ -2097,6 +2186,7 @@ impl<'a> Interp<'a> {
             select_turn: HashMap::new(),
             owned: Vec::new(),
             std: Default::default(),
+            hook: None,
         }
     }
 
@@ -2137,6 +2227,7 @@ impl<'a> Interp<'a> {
             select_turn: HashMap::new(),
             owned: Vec::new(),
             std: Default::default(),
+            hook: self.hook.clone(),
         }
     }
 
@@ -2558,22 +2649,92 @@ impl<'a> Interp<'a> {
         (r, env)
     }
 
+    /// Run every `test` block (not `bench` or `snapshot` blocks), in source order.
     pub fn run_tests(&mut self) -> Vec<TestReport> {
-        let tests = self.tests.clone();
         let mut out = Vec::new();
-        for t in tests {
-            self.sched = Sched::new();
-            self.env.clear();
-            self.tyenv.clear();
-            let r = self.eval(&t.body);
-            self.flush();
-            let result = match r {
-                Err(Ctrl::Panic(p)) => Err(p.render(self.sm)),
-                _ => Ok(()),
-            };
-            out.push(TestReport { name: t.name.clone(), result });
+        for (i, t) in self.tests.clone().iter().enumerate() {
+            if t.kind == TestKind::Test {
+                out.extend(self.run_test(i));
+            }
         }
         out
+    }
+
+    /// The `test`, `bench` and `snapshot` blocks of the program, in source order; the index of
+    /// each is what [`Interp::run_test`], [`Interp::run_snapshot`] and [`Interp::run_bench`] take.
+    pub fn test_infos(&self) -> Vec<TestInfo> {
+        self.tests.iter().map(|t| TestInfo { name: t.name.clone(), kind: t.kind, table: t.table, span: t.span }).collect()
+    }
+
+    fn reset_for_test(&mut self) {
+        self.sched = Sched::new();
+        self.env.clear();
+        self.tyenv.clear();
+        self.owned.clear();
+        self.depth = 0;
+    }
+
+    /// Run test `i`. A table-driven test gives one report per row, named `name [k]`; a failing
+    /// row's report starts with the row's value.
+    pub fn run_test(&mut self, i: usize) -> Vec<TestReport> {
+        let t = self.tests[i];
+        self.reset_for_test();
+        if t.table {
+            if let ExprKind::Block(ss) = &t.body.kind {
+                if let [Stmt { kind: StmtKind::Expr(Expr { kind: ExprKind::For { pat, iter, body }, .. }), .. }] = ss.as_slice() {
+                    let rows: Vec<Value<'a>> = match self.eval(iter) {
+                        Ok(Value::List(l)) => l.iter().cloned().collect(),
+                        Ok(Value::Range(a, b)) => (a..b).map(Value::Int).collect(),
+                        Ok(Value::Map(m)) => m.iter().map(|(k, v)| Value::Tuple(Rc::new(vec![k.0.clone(), v.clone()]))).collect(),
+                        Ok(_) => Vec::new(),
+                        Err(Ctrl::Panic(p)) => return vec![TestReport { name: t.name.clone(), result: Err(p.render(self.sm)) }],
+                        Err(_) => Vec::new(),
+                    };
+                    let mut out = Vec::new();
+                    for (k, row) in rows.iter().enumerate() {
+                        self.reset_for_test();
+                        self.match_pat(pat, row);
+                        let r = self.eval(body);
+                        let r = self.leave(0, r);
+                        self.flush();
+                        let result = match r {
+                            Err(Ctrl::Panic(p)) => Err(format!("row {k}: {}\n{}", show(row, false), p.render(self.sm))),
+                            _ => Ok(()),
+                        };
+                        out.push(TestReport { name: format!("{} [{k}]", t.name), result });
+                    }
+                    return out;
+                }
+            }
+        }
+        let r = self.eval(&t.body);
+        let r = self.leave(0, r);
+        self.flush();
+        let result = match r {
+            Err(Ctrl::Panic(p)) => Err(p.render(self.sm)),
+            _ => Ok(()),
+        };
+        vec![TestReport { name: t.name.clone(), result }]
+    }
+
+    /// Evaluate `snapshot` block `i`: its value as `mizan run` would print it (strings as they
+    /// are), or the panic.
+    pub fn run_snapshot(&mut self, i: usize) -> Result<String, String> {
+        let t = self.tests[i];
+        self.reset_for_test();
+        let r = self.eval(&t.body);
+        let r = self.leave(0, r);
+        self.flush();
+        match r {
+            Ok(v) | Err(Ctrl::Break(v)) | Err(Ctrl::Return(v)) => Ok(show(&v, true)),
+            Err(Ctrl::Panic(p)) => Err(p.render(self.sm)),
+            Err(Ctrl::Continue) => Ok(String::new()),
+        }
+    }
+
+    /// Run `bench` block `i` once.
+    pub fn run_bench(&mut self, i: usize) -> Result<(), String> {
+        self.run_snapshot(i).map(|_| ())
     }
 
     fn gen(&mut self, t: &Ty, rng: &mut Rng, depth: u32) -> Option<Value<'a>> {
