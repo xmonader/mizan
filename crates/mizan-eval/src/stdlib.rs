@@ -181,7 +181,7 @@ impl<'a> Interp<'a> {
                     _ => err(string(format!("`{s}` is not a Float64"))),
                 }
             }
-            "parse_bool" => match &*str_of(&a0) {
+            "parse_bool" => match str_of(&a0).as_str() {
                 "true" => ok(Value::Bool(true)),
                 "false" => ok(Value::Bool(false)),
                 s => err(string(format!("`{s}` is not a Bool"))),
@@ -271,7 +271,7 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn std_str(&mut self, m: &str, s: &Rc<str>, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> Opt<'a> {
+    fn std_str(&mut self, m: &str, s: &Rc<String>, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> Opt<'a> {
         let n = s.chars().count() as i64;
         Ok(Some(match m {
             "str_to_utf8" => mk(s.bytes().map(|b| Value::Int(i64::from(b))).collect()),

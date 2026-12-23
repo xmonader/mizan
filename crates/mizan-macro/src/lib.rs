@@ -286,7 +286,7 @@ fn pretty(toks: &[Token]) -> String {
 }
 
 fn vstr<'a>(s: &str) -> Value<'a> {
-    Value::Str(s.into())
+    Value::Str(std::rc::Rc::new(s.to_string()))
 }
 fn vlist<'a>(xs: Vec<Value<'a>>) -> Value<'a> {
     Value::List(Rc::new(xs))
