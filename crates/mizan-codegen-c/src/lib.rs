@@ -942,6 +942,21 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// `a op b` for operands the checker typed as plain `Int` or `Float64`, without the generic
+    /// dispatch of `mz_arith` (same results and overflow panics); `None` for anything else.
+    fn typed_arith(&self, l: &Expr, r: &Expr, op: BinOp, a: &str, b: &str, site: &str) -> Option<String> {
+        Some(match ((self.num_kind(l), self.num_kind(r)), op) {
+            (('i', 'i'), BinOp::Add) => format!("mz_iadd({a}, {b}, {site})"),
+            (('i', 'i'), BinOp::Sub) => format!("mz_isub({a}, {b}, {site})"),
+            (('i', 'i'), BinOp::Mul) => format!("mz_imul({a}, {b}, {site})"),
+            (('f', 'f'), BinOp::Add) => format!("mz_float({a}.u.f + {b}.u.f)"),
+            (('f', 'f'), BinOp::Sub) => format!("mz_float({a}.u.f - {b}.u.f)"),
+            (('f', 'f'), BinOp::Mul) => format!("mz_float({a}.u.f * {b}.u.f)"),
+            (('f', 'f'), BinOp::Div) => format!("mz_float({a}.u.f / {b}.u.f)"),
+            _ => return None,
+        })
+    }
+
     fn scalar(&self, e: &Expr) -> bool {
         self.info.ann.types.get(&e.id).map(|t| is_scalar(&self.ty_now(t))).unwrap_or(false)
     }
@@ -1617,19 +1632,13 @@ impl<'a> Gen<'a> {
                 // Operands the checker typed as plain `Int` or `Float64` skip the generic dispatch.
                 let kinds = (self.num_kind(l), self.num_kind(r));
                 let typed = match (kinds, op) {
-                    (('i', 'i'), BinOp::Add) => Some((format!("mz_iadd({a}, {b}, {site})"), false)),
-                    (('i', 'i'), BinOp::Sub) => Some((format!("mz_isub({a}, {b}, {site})"), false)),
-                    (('i', 'i'), BinOp::Mul) => Some((format!("mz_imul({a}, {b}, {site})"), false)),
+                    (_, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) if self.typed_arith(l, r, *op, a, b, &site).is_some() => self.typed_arith(l, r, *op, a, b, &site).map(|c| (c, false)),
                     (('i', 'i'), BinOp::Eq) => Some((format!("mz_bool({a}.u.i == {b}.u.i)"), true)),
                     (('i', 'i'), BinOp::Ne) => Some((format!("mz_bool({a}.u.i != {b}.u.i)"), true)),
                     (('i', 'i'), BinOp::Lt) => Some((format!("mz_bool({a}.u.i < {b}.u.i)"), true)),
                     (('i', 'i'), BinOp::Le) => Some((format!("mz_bool({a}.u.i <= {b}.u.i)"), true)),
                     (('i', 'i'), BinOp::Gt) => Some((format!("mz_bool({a}.u.i > {b}.u.i)"), true)),
                     (('i', 'i'), BinOp::Ge) => Some((format!("mz_bool({a}.u.i >= {b}.u.i)"), true)),
-                    (('f', 'f'), BinOp::Add) => Some((format!("mz_float({a}.u.f + {b}.u.f)"), false)),
-                    (('f', 'f'), BinOp::Sub) => Some((format!("mz_float({a}.u.f - {b}.u.f)"), false)),
-                    (('f', 'f'), BinOp::Mul) => Some((format!("mz_float({a}.u.f * {b}.u.f)"), false)),
-                    (('f', 'f'), BinOp::Div) => Some((format!("mz_float({a}.u.f / {b}.u.f)"), false)),
                     (('f', 'f'), BinOp::Eq) => Some((format!("mz_bool({a}.u.f == {b}.u.f)"), true)),
                     (('f', 'f'), BinOp::Ne) => Some((format!("mz_bool({a}.u.f != {b}.u.f)"), true)),
                     _ => None,
@@ -2115,16 +2124,33 @@ impl<'a> Gen<'a> {
 
     /// Iterate a range, list or map; `each` compiles the body with the element's C expression.
     fn for_loop(&mut self, iter: &'a Expr, each: &mut dyn FnMut(&mut Self, &str)) {
-        let it = self.expr(iter);
         let site = self.site(iter.span);
         let is_range = matches!(self.info.ann.types.get(&iter.id).map(|t| self.ty_now(t)), Some(Ty::Range));
+        // `for x in a..<b` (or `a..=b`) reads the bounds without building a range object.
+        let literal = match &iter.kind {
+            ExprKind::Range { lo, hi, inclusive } if is_range => Some((&**lo, &**hi, *inclusive)),
+            _ => None,
+        };
+        let it = if literal.is_some() { imm("MZ_UNIT") } else { self.expr(iter) };
         let x = self.tmp();
         let k = format!("k{}", self.next());
         let held = if is_range {
             let (lo, hi) = (format!("lo{}", self.next()), format!("hi{}", self.next()));
             let _ = writeln!(self.fx.decls, "    int64_t {k} = 0, {lo} = 0, {hi} = 0;");
-            self.emit(&format!("if ({0}.t != T_RANGE) mz_panic({site}, \"internal error: not iterable\");\n{lo} = RNG({0})->lo; {hi} = RNG({0})->hi;", it.c));
-            self.rel(&it);
+            if let Some((a, b, inclusive)) = literal {
+                // Same bounds as `mz_range_new`.
+                let vals = self.eval_list(&[a, b]);
+                self.emit(&format!("{lo} = mz_toi({}); {hi} = mz_toi({});", vals[0].c, vals[1].c));
+                if inclusive {
+                    self.emit(&format!("if ({hi} == INT64_MAX) mz_panic({site}, \"integer overflow in range bound\");\n{hi}++;"));
+                }
+                self.emit(&format!("if ({hi} < {lo}) {hi} = {lo};"));
+                self.rel(&vals[0]);
+                self.rel(&vals[1]);
+            } else {
+                self.emit(&format!("if ({0}.t != T_RANGE) mz_panic({site}, \"internal error: not iterable\");\n{lo} = RNG({0})->lo; {hi} = RNG({0})->hi;", it.c));
+                self.rel(&it);
+            }
             self.emit(&format!("for ({k} = {lo}; {k} < {hi}; {k}++) {{\n{x} = mz_int({k});"));
             None
         } else {
@@ -2477,15 +2503,9 @@ impl<'a> Gen<'a> {
                 let rv = self.expr(value);
                 let ssite = self.site(span);
                 let r = &pl.root;
-                let code = match ((self.num_kind(target), self.num_kind(value)), op) {
-                    (('i', 'i'), BinOp::Add) => format!("{r} = mz_iadd({r}, {}, {ssite});", rv.c),
-                    (('i', 'i'), BinOp::Sub) => format!("{r} = mz_isub({r}, {}, {ssite});", rv.c),
-                    (('i', 'i'), BinOp::Mul) => format!("{r} = mz_imul({r}, {}, {ssite});", rv.c),
-                    (('f', 'f'), BinOp::Add) => format!("{r} = mz_float({r}.u.f + {}.u.f);", rv.c),
-                    (('f', 'f'), BinOp::Sub) => format!("{r} = mz_float({r}.u.f - {}.u.f);", rv.c),
-                    (('f', 'f'), BinOp::Mul) => format!("{r} = mz_float({r}.u.f * {}.u.f);", rv.c),
-                    (('f', 'f'), BinOp::Div) => format!("{r} = mz_float({r}.u.f / {}.u.f);", rv.c),
-                    _ => format!("{r} = mz_add_into({}, {r}, {}, {ssite});", Self::opcode(op), rv.c),
+                let code = match self.typed_arith(target, value, op, r, &rv.c, &ssite) {
+                    Some(c) => format!("{r} = {c};"),
+                    None => format!("{r} = mz_add_into({}, {r}, {}, {ssite});", Self::opcode(op), rv.c),
                 };
                 self.emit(&code);
                 self.rel(&rv);
@@ -2515,7 +2535,8 @@ impl<'a> Gen<'a> {
                 let rv = self.expr(value);
                 let t = self.tmp();
                 let ssite = self.site(span);
-                self.emit(&format!("{t} = mz_arith({}, {cur}, {}, {ssite});", Self::opcode(op), rv.c));
+                let code = self.typed_arith(target, value, op, &cur, &rv.c, &ssite).unwrap_or_else(|| format!("mz_arith({}, {cur}, {}, {ssite})", Self::opcode(op), rv.c));
+                self.emit(&format!("{t} = {code};"));
                 self.rel(&rv);
                 t
             }

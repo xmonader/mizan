@@ -2434,6 +2434,8 @@ impl<'a> Ck<'a> {
                     let rt = self.infer(value, Some(&self.root(&ty)));
                     let res = self.arith(op, &ty, &rt, value.span);
                     self.expect(&res, &ty, value.span);
+                    // The variable's type, for backends that specialize `x op= e` on it.
+                    self.tys.push((target.id, ty.clone()));
                 }
             }
             self.cx.locals[i].init = true;
