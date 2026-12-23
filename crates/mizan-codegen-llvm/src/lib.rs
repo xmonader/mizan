@@ -509,6 +509,7 @@ declare void @mzl_sb_done(ptr, ptr)
 declare void @mzl_vec_from(ptr, i32, ptr, i64)
 declare void @mzl_neg(ptr, ptr, ptr)
 declare void @mzl_arith(ptr, i32, ptr, ptr, ptr)
+declare void @mzl_add_into(ptr, i32, ptr, ptr)
 declare void @mzl_ovf(i32, i64, i64, ptr) #1
 declare void @mzl_divzero(i32, i64, ptr) #1
 declare i32 @mzl_eq(ptr, ptr)
@@ -2993,6 +2994,18 @@ impl<'a> Gen<'a> {
             };
             self.store_into(&pl.root, &nv);
             return;
+        }
+        // `x += e` on a boxed local: the runtime's `mz_add_into` takes the variable's old value and
+        // appends in place to a string only it holds (amortized linear string building).
+        if let (Some(BinOp::Add), true) = (op, pl.segs.is_empty()) {
+            if !self.own_res().drop_old.contains(&target.id) {
+                let rv = self.expr(value);
+                let ssite = self.site(span);
+                let pb = self.bref(&rv);
+                self.emit(&format!("call void @mzl_add_into(ptr {}, i32 {}, ptr {pb}, ptr {ssite})", pl.root.ptr, opcode(BinOp::Add)));
+                self.rel(&rv);
+                return;
+            }
         }
         let nv = match op {
             None => {
