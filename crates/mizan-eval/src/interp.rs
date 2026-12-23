@@ -36,7 +36,10 @@ impl Write for SharedOut {
     }
 }
 
-const TASK_STACK: usize = 256 << 20;
+/// The stack of a task's thread. Unoptimized builds have much larger frames, so they get the main
+/// thread's 1 GiB, enough for the 10 000-call depth limit (conformance 241); the memory is only
+/// reserved, not committed.
+const TASK_STACK: usize = if cfg!(debug_assertions) { 1 << 30 } else { 256 << 20 };
 
 const MAX_DEPTH: usize = 10_000;
 
