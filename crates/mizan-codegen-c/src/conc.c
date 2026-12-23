@@ -15,7 +15,74 @@
  * (`MzCatch`); a caught panic is its rendered text, re-raised unchanged where the interpreter
  * re-raises it. Objects left live by a caught panic are leaked, never freed twice. */
 #ifdef MZ_THREADS
+/* Task contexts. On x86-64 and AArch64 (Linux, macOS, the BSDs) a task switch is the small
+ * assembly routine below, which saves the callee-saved registers of the platform ABI on the
+ * current stack and swaps stack pointers; elsewhere it is `ucontext`, which macOS deprecates and
+ * which also changes the signal mask on every switch. The routine is a weak, hidden symbol, so
+ * several Mizan libraries can be linked into one program. */
+#if (defined(__x86_64__) || defined(__aarch64__)) && !defined(MZ_UCONTEXT)
+#define MZ_ASMCTX 1
+#if defined(__APPLE__)
+#define MZ_CSYM(n) "_" #n
+#define MZ_CSYM_DECL(n) ".globl _" #n "\n.weak_definition _" #n "\n.private_extern _" #n "\n"
+#define MZ_TEXT_BEGIN ".text\n"
+#define MZ_TEXT_END ""
+#else
+#define MZ_CSYM(n) #n
+#define MZ_CSYM_DECL(n) ".weak " #n "\n.hidden " #n "\n.type " #n ", %function\n"
+#define MZ_TEXT_BEGIN ".pushsection .text\n"
+#define MZ_TEXT_END ".popsection\n"
+#endif
+/* mz_ctx_swap_v1(void **save, void *load): push the callee-saved state, store the stack pointer
+ * in *save, switch to load and pop the state saved there. mz_ctx_start_v1 is where a new task's
+ * first switch returns to: it calls fn(arg), both left in callee-saved registers by
+ * mz_ctx_init. */
+void mz_ctx_swap_v1(void **save, void *load);
+void mz_ctx_start_v1(void);
+#if defined(__x86_64__)
+__asm__(MZ_TEXT_BEGIN MZ_CSYM_DECL(mz_ctx_swap_v1) ".p2align 4\n" MZ_CSYM(mz_ctx_swap_v1) ":\n"
+        "pushq %rbp\n pushq %rbx\n pushq %r12\n pushq %r13\n pushq %r14\n pushq %r15\n"
+        "subq $8, %rsp\n stmxcsr (%rsp)\n fnstcw 4(%rsp)\n"
+        "movq %rsp, (%rdi)\n movq %rsi, %rsp\n"
+        "ldmxcsr (%rsp)\n fldcw 4(%rsp)\n addq $8, %rsp\n"
+        "popq %r15\n popq %r14\n popq %r13\n popq %r12\n popq %rbx\n popq %rbp\n ret\n"
+        MZ_CSYM_DECL(mz_ctx_start_v1) ".p2align 4\n" MZ_CSYM(mz_ctx_start_v1) ":\n"
+        "movq %r12, %rdi\n callq *%rbx\n ud2\n" MZ_TEXT_END);
+/* The frame mz_ctx_swap_v1 pops, lowest address first. */
+typedef struct { uint32_t mxcsr, fpcw; uint64_t r15, r14, r13, r12, rbx, rbp, ret; } MzCtxFrame;
+static void *mz_ctx_init(char *stack, size_t size, void (*fn)(intptr_t), intptr_t arg) {
+    uintptr_t top = ((uintptr_t)(stack + size) & ~(uintptr_t)15) - 16;
+    MzCtxFrame *f = (MzCtxFrame *)(top - sizeof(MzCtxFrame));
+    memset(f, 0, sizeof *f);
+    f->mxcsr = 0x1F80; f->fpcw = 0x037F;
+    f->rbx = (uint64_t)(uintptr_t)fn; f->r12 = (uint64_t)arg; f->ret = (uint64_t)(uintptr_t)mz_ctx_start_v1;
+    return f;
+}
+#else
+__asm__(MZ_TEXT_BEGIN MZ_CSYM_DECL(mz_ctx_swap_v1) ".p2align 2\n" MZ_CSYM(mz_ctx_swap_v1) ":\n"
+        "sub sp, sp, #176\n"
+        "stp x19, x20, [sp, #0]\n stp x21, x22, [sp, #16]\n stp x23, x24, [sp, #32]\n"
+        "stp x25, x26, [sp, #48]\n stp x27, x28, [sp, #64]\n stp x29, x30, [sp, #80]\n"
+        "stp d8, d9, [sp, #96]\n stp d10, d11, [sp, #112]\n stp d12, d13, [sp, #128]\n stp d14, d15, [sp, #144]\n"
+        "mov x2, sp\n str x2, [x0]\n mov sp, x1\n"
+        "ldp x19, x20, [sp, #0]\n ldp x21, x22, [sp, #16]\n ldp x23, x24, [sp, #32]\n"
+        "ldp x25, x26, [sp, #48]\n ldp x27, x28, [sp, #64]\n ldp x29, x30, [sp, #80]\n"
+        "ldp d8, d9, [sp, #96]\n ldp d10, d11, [sp, #112]\n ldp d12, d13, [sp, #128]\n ldp d14, d15, [sp, #144]\n"
+        "add sp, sp, #176\n ret\n"
+        MZ_CSYM_DECL(mz_ctx_start_v1) ".p2align 2\n" MZ_CSYM(mz_ctx_start_v1) ":\n"
+        "mov x0, x20\n blr x19\n brk #0\n" MZ_TEXT_END);
+typedef struct { uint64_t x[12]; uint64_t d[8]; uint64_t pad[2]; } MzCtxFrame; /* x19..x30, d8..d15 */
+static void *mz_ctx_init(char *stack, size_t size, void (*fn)(intptr_t), intptr_t arg) {
+    uintptr_t top = ((uintptr_t)(stack + size) & ~(uintptr_t)15) - 16;
+    MzCtxFrame *f = (MzCtxFrame *)(top - sizeof(MzCtxFrame));
+    memset(f, 0, sizeof *f);
+    f->x[0] = (uint64_t)(uintptr_t)fn; f->x[1] = (uint64_t)arg; f->x[11] = (uint64_t)(uintptr_t)mz_ctx_start_v1;
+    return f;
+}
+#endif
+#else
 #include <ucontext.h>
+#endif
 #endif
 #include <time.h>
 
@@ -33,7 +100,9 @@ typedef struct MzTask {
     V fn, result;
     char *panic; /* rendered panic text */
     const char *site;
-#ifdef MZ_THREADS
+#if defined(MZ_ASMCTX)
+    void *sp; /* saved stack pointer while the task is switched out */
+#elif defined(MZ_THREADS)
     ucontext_t ctx;
 #endif
     char *stack;
@@ -135,7 +204,9 @@ static void mz_switch(int to) {
     a->catch_top = mz_catch_top; a->depth = mz_depth; a->hdepth = mz_hdepth;
     mz_run_id = to;
     mz_catch_top = b->catch_top; mz_depth = b->depth; mz_hdepth = b->hdepth;
-#ifdef MZ_THREADS
+#if defined(MZ_ASMCTX)
+    mz_ctx_swap_v1(&a->sp, b->sp);
+#elif defined(MZ_THREADS)
     swapcontext(&a->ctx, &b->ctx);
 #endif
 }
@@ -237,6 +308,9 @@ static void mz_task_main(int id) {
     V f = t->fn; t->fn = MZ_UNIT; mz_drop(f);
     mz_finish(id);
 }
+#ifdef MZ_ASMCTX
+static void mz_task_entry(intptr_t id) { mz_task_main((int)id); }
+#endif
 static int64_t *mz_turn(int64_t sel) {
     MzTask *t = mz_tk[mz_run_id];
     if (sel >= t->nturns) {
@@ -286,11 +360,15 @@ static V mz_b_spawn(V r, V f, V a1, const char *site) {
     t->fn = mz_dup(f); t->site = site;
 #ifdef MZ_THREADS
     t->stack = mz_alloc(MZ_TASK_STACK);
+#if defined(MZ_ASMCTX)
+    t->sp = mz_ctx_init(t->stack, MZ_TASK_STACK, mz_task_entry, id);
+#else
     getcontext(&t->ctx);
     t->ctx.uc_stack.ss_sp = t->stack;
     t->ctx.uc_stack.ss_size = MZ_TASK_STACK;
     t->ctx.uc_link = NULL;
     makecontext(&t->ctx, (void (*)(void))mz_task_main, 1, id);
+#endif
 #else
     mz_panic(site, "tasks need a Unix system in native programs");
 #endif
