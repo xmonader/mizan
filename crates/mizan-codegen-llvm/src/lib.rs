@@ -11,7 +11,7 @@
 //! Generics are monomorphized as in the C backend. Constructs this backend does not handle yet
 //! are rejected with an `M1300`-range diagnostic, never compiled to wrong code.
 use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
-use mizan_codegen_c::{conv_code, BUILTINS, BUILTINS_MUT, RUNTIME, STATIC_BUILTINS};
+use mizan_codegen_c::{conv_code, BUILTINS_MUT, RUNTIME, STATIC_BUILTINS};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, SourceMap, Span};
 use std::collections::{BTreeSet, HashMap};
@@ -98,6 +98,9 @@ pub fn build_executable(p: &Program, out: &Path, opt: u8, libs: &[String]) -> Re
             run(Command::new(&link).arg(&ll).arg(&rt).arg("-o").arg(&bc), &link)?;
             run(Command::new(&optt).arg(&o).arg(&bc).arg("-o").arg(&bc), &optt)?;
             fin.arg(&o).arg("-o").arg(out).arg(&bc);
+        }
+        if mizan_codegen_c::uses_tls(&p.c) {
+            fin.args(mizan_codegen_c::tls_link_args()?);
         }
         for l in libs {
             fin.arg(format!("-l{l}"));
@@ -281,6 +284,8 @@ struct Gen<'a> {
     vtables: HashMap<String, String>,
     thunks: HashMap<String, String>,
     dyn_entries: BTreeSet<String>,
+    /// A TLS built-in was compiled: the runtime unit links the TLS library.
+    uses_tls: bool,
 }
 
 mod dynobj;
@@ -488,6 +493,7 @@ impl<'a> Gen<'a> {
             c_init: String::new(),
             c_shims: String::new(),
             shims_done: BTreeSet::new(),
+            uses_tls: false,
             decls: BTreeSet::new(),
             sites: HashMap::new(),
             strs: HashMap::new(),
@@ -1190,6 +1196,9 @@ impl<'a> Gen<'a> {
         ll.push_str(&self.bodies);
         ll.push_str("attributes #0 = { returns_twice }\nattributes #1 = { noreturn }\n");
         let mut c = String::with_capacity(RUNTIME.len() + SHIM.len() + 4096);
+        if self.uses_tls {
+            c.push_str(mizan_codegen_c::TLS_MARK);
+        }
         c.push_str(RUNTIME);
         let names: Vec<String> = self.fnames.iter().map(|f| cstr(f)).collect();
         let _ = writeln!(c, "const char *const mz_fnames[] = {{{}}};", names.join(", "));
@@ -2834,8 +2843,11 @@ impl<'a> Gen<'a> {
                 Val::P(t, self.kind_of(e))
             }
             Res::Builtin(m) => {
-                if !BUILTINS.contains(&m.as_str()) {
+                if !mizan_codegen_c::has_builtin(m) {
                     return self.unsup("M1304", e.span, &format!("the built-in method `{m}`"));
+                }
+                if mizan_codegen_c::TLS_BUILTINS.contains(&m.as_str()) {
+                    self.uses_tls = true;
                 }
                 let mut xs: Vec<&'a Expr> = vec![recv];
                 xs.extend(args.iter().map(|a| &a.value));

@@ -46,11 +46,58 @@ pub const BUILTINS: &[&str] = &[
     "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
     "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",
 ];
-/// The `std.net` descriptors the runtime builds values with, in `mz_net_desc` order (net.c).
-pub const NET_DESC_KEYS: [&str; 8] = [
+/// The `std.net` and `std.tls` descriptors the runtime builds values with, in `mz_net_desc`
+/// order (net.c, tls.c).
+pub const NET_DESC_KEYS: [&str; 14] = [
     "V:NetError.NetDenied", "V:NetError.NetRefused", "V:NetError.NetTimeout", "V:NetError.NetBadAddress",
     "V:NetError.NetTooLarge", "V:NetError.NetClosed", "V:NetError.NetOther", "R:Datagram",
+    "V:TlsError.TlsNet", "V:TlsError.TlsCertificate", "V:TlsError.TlsAlert", "V:TlsError.TlsProtocol",
+    "V:TlsError.TlsConfig", "V:TlsError.TlsClientFailed",
 ];
+/// TLS built-ins (tls.c). They need the `mizan-tls` static library, which `build.rs` builds on
+/// Unix; without it they are rejected with `M1004`.
+pub const TLS_BUILTINS: &[&str] = &["net_tls_connect", "net_tls_connect_with", "net_tls_listen", "tlsl_accept", "tls_alpn", "tls_server_name", "tls_version", "tls_cipher_suite"];
+/// The `mizan-tls` static library (docs/tls.md, "Backends"); empty when it could not be built.
+const TLS_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libmizan_tls_c.a"));
+
+/// Can native programs use TLS in this build of `mizan`?
+pub fn tls_available() -> bool {
+    !TLS_ARCHIVE.is_empty()
+}
+
+/// Is `m` a built-in this backend can compile (`mz_b_<m>` in the runtime)?
+pub fn has_builtin(m: &str) -> bool {
+    BUILTINS.contains(&m) || (tls_available() && TLS_BUILTINS.contains(&m))
+}
+
+/// The line a generated C unit starts with when the program uses TLS.
+pub const TLS_MARK: &str = "#define MZ_TLS 1\n";
+
+/// Does the generated C unit `c` need the TLS library?
+pub fn uses_tls(c: &str) -> bool {
+    c.starts_with(TLS_MARK)
+}
+
+/// Linker arguments for the TLS library: the archive, written once to the temporary
+/// directory, and the system libraries the Rust standard library needs.
+pub fn tls_link_args() -> Result<Vec<String>, String> {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in TLS_ARCHIVE.iter().step_by(97) {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x100000001b3);
+    }
+    let path = std::env::temp_dir().join(format!("mizan-tls-{}-{h:016x}.a", TLS_ARCHIVE.len()));
+    if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(TLS_ARCHIVE.len() as u64) {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+        let tmp = path.with_extension(format!("{}-{nanos}.tmp", std::process::id()));
+        std::fs::write(&tmp, TLS_ARCHIVE).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    let mut v = vec![path.display().to_string(), "-lpthread".into(), "-lm".into()];
+    if cfg!(target_os = "linux") {
+        v.push("-ldl".into());
+    }
+    Ok(v)
+}
 /// Whether the wasm target rejects the built-in `m` as networking (`M1205`).
 pub fn wasm_net_builtin(m: &str) -> bool {
     m != "str_to_utf8" && ["net_", "sock_", "tcp_", "tcpl_", "udp_", "tls_", "tlsl_"].iter().any(|p| m.starts_with(p))
@@ -162,6 +209,9 @@ pub fn compile_lib(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Resul
         return Err(vec![Diagnostic::new("M1010", Span::default(), "the library exports nothing: mark public functions with `@export(\"C\")`")]);
     }
     let header = g.run_lib(&exports);
+    if g.uses_tls {
+        g.diags.push(Diagnostic::new("M1004", Span::default(), "TLS (`std.tls`, `https://`) is not supported in `--lib` builds"));
+    }
     if !g.diags.is_empty() {
         let mut seen = std::collections::HashSet::new();
         g.diags.retain(|d| seen.insert((d.code, d.span, d.message.clone())));
@@ -202,6 +252,9 @@ pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs:
     std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
     let mut cmd = Command::new(cc);
     cmd.arg("-std=c11").arg(if release { "-O2" } else { "-O1" }).arg("-o").arg(out).arg(&c_path);
+    if uses_tls(c) {
+        cmd.args(tls_link_args()?);
+    }
     for l in libs {
         cmd.arg(format!("-l{l}"));
     }
@@ -373,6 +426,8 @@ struct Gen<'a> {
     thunks: HashMap<String, String>,
     /// Resource records with a `drop` block and the C function compiled from it.
     droppers: Vec<(&'a RecordDecl, String)>,
+    /// A TLS built-in was compiled: the unit starts with `TLS_MARK` and links the TLS library.
+    uses_tls: bool,
 }
 
 mod dynobj;
@@ -545,6 +600,7 @@ impl<'a> Gen<'a> {
             vtables: HashMap::new(),
             thunks: HashMap::new(),
             droppers: Vec::new(),
+            uses_tls: false,
         };
         g.fid("value");
         g.fid("error");
@@ -965,6 +1021,9 @@ impl<'a> Gen<'a> {
 
     fn finish(self) -> String {
         let mut o = String::with_capacity(RUNTIME.len() + self.bodies.len() + 4096);
+        if self.uses_tls {
+            o.push_str(TLS_MARK);
+        }
         o.push_str(RUNTIME);
         let names: Vec<String> = self.fnames.iter().map(|f| cstr(f)).collect();
         let _ = writeln!(o, "const char *const mz_fnames[] = {{{}}};", names.join(", "));
@@ -2456,8 +2515,11 @@ impl<'a> Gen<'a> {
                 self.result(e, t)
             }
             Res::Builtin(m) => {
-                if !BUILTINS.contains(&m.as_str()) {
+                if !has_builtin(m) {
                     return self.unsup("M1004", e.span, &format!("the built-in method `{m}`"));
+                }
+                if TLS_BUILTINS.contains(&m.as_str()) {
+                    self.uses_tls = true;
                 }
                 let mut xs: Vec<&'a Expr> = vec![recv];
                 xs.extend(args.iter().map(|a| &a.value));

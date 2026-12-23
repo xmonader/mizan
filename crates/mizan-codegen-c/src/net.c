@@ -52,7 +52,8 @@ static V mz_b_str_to_utf8(V r, V a0, V a1, const char *site) {
 
 /* The NetError variants and the Datagram record, set by the generated program's init. */
 enum { NE_DENIED, NE_REFUSED, NE_TIMEOUT, NE_BADADDR, NE_TOOLARGE, NE_CLOSED, NE_OTHER, NE_DATAGRAM, NE_N };
-static const MzDesc *mz_net_desc[NE_N];
+/* followed by the TlsError variants (tls.c) */
+static const MzDesc *mz_net_desc[NE_N + 6];
 
 #if (defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__)
 #include <arpa/inet.h>
@@ -84,10 +85,12 @@ typedef struct MzNet {
     int64_t blen, bcap;
     int64_t timeout_ms; /* -1: wait for ever */
     void *tls;          /* a TLS session or server configuration (tls.c) */
+    int busy;           /* a TLS call is running on it (another task is parked inside) */
 } MzNet;
 #define NET(v) ((MzNet *)(v).u.o)
 static int64_t mz_net_next = 1;
 static void mz_tls_free(MzNet *n);
+static int mz_tls_close_blocked(MzNet *n);
 
 static MzNet *mz_net_new(int kind, int fd) {
     MzNet *n = mz_alloc(sizeof *n);
@@ -552,7 +555,7 @@ BI(net_udp) { UNUSED; return mz_net_bind(r, a0, NK_UDP, site); }
 /* ----- every socket ----- */
 BI(sock_set_timeout) { UNUSED; NET(r)->timeout_ms = mz_dur_arg(a0); return MZ_UNIT; }
 BI(sock_clear_timeout) { UNUSED; NET(r)->timeout_ms = -1; return MZ_UNIT; }
-BI(sock_close) { UNUSED; if (NET(r)->kind != NK_CAP) mz_net_close(NET(r)); return MZ_UNIT; }
+BI(sock_close) { UNUSED; if (NET(r)->kind != NK_CAP && !mz_tls_close_blocked(NET(r))) mz_net_close(NET(r)); return MZ_UNIT; }
 BI(sock_local_addr) {
     UNUSED;
 #ifdef MZ_NET
@@ -586,6 +589,7 @@ BI(tcpl_accept) {
 BI(tcp_peer_addr) {
     UNUSED;
 #ifdef MZ_NET
+    if (NET(r)->busy) return mz_cstr("");
     char *s = mz_fd_addr(NET(r)->fd, 1);
     V v = mz_cstr(s); free(s);
     return v;
