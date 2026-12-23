@@ -1,0 +1,285 @@
+// std.sqlite: SQLite through the system's libsqlite3 (docs/db.md). A connection and a prepared
+// statement are resources: each has one owner and is closed (finalized) exactly once, when its
+// owner goes away, so neither can be used after it is closed. Parameters are bound, never
+// spliced into the SQL text: `?`, `?NNN`, `:name` placeholders are numbered from 1.
+@trusted
+module std.sqlite
+
+import std.sql.{SqlValue, Row, DbError, ExecResult}
+
+foreign "C" lib "sqlite3" {
+  fn sqlite3_open_v2(name: CStr, inout db: Ptr[Unit], flags: CInt, vfs: Ptr[Unit]) -> CInt
+  fn sqlite3_close_v2(db: Ptr[Unit]) -> CInt
+  fn sqlite3_errmsg(db: Ptr[Unit]) -> CStr
+  fn sqlite3_errstr(code: CInt) -> CStr
+  fn sqlite3_extended_errcode(db: Ptr[Unit]) -> CInt
+  fn sqlite3_busy_timeout(db: Ptr[Unit], ms: CInt) -> CInt
+  fn sqlite3_exec(db: Ptr[Unit], sql: CStr, cb: Ptr[Unit], arg: Ptr[Unit], err: Ptr[Unit]) -> CInt
+  fn sqlite3_prepare_v2(db: Ptr[Unit], sql: CStr, n: CInt, inout st: Ptr[Unit], tail: Ptr[Unit]) -> CInt
+  fn sqlite3_bind_parameter_count(st: Ptr[Unit]) -> CInt
+  fn sqlite3_bind_null(st: Ptr[Unit], i: CInt) -> CInt
+  fn sqlite3_bind_int64(st: Ptr[Unit], i: CInt, v: CLong) -> CInt
+  fn sqlite3_bind_double(st: Ptr[Unit], i: CInt, v: CDouble) -> CInt
+  // the last argument is the destructor; -1 is SQLITE_TRANSIENT (SQLite copies the text)
+  fn sqlite3_bind_text(st: Ptr[Unit], i: CInt, s: CStr, n: CInt, d: CLong) -> CInt
+  fn sqlite3_step(st: Ptr[Unit]) -> CInt
+  fn sqlite3_reset(st: Ptr[Unit]) -> CInt
+  fn sqlite3_clear_bindings(st: Ptr[Unit]) -> CInt
+  fn sqlite3_finalize(st: Ptr[Unit]) -> CInt
+  fn sqlite3_column_count(st: Ptr[Unit]) -> CInt
+  fn sqlite3_column_name(st: Ptr[Unit], i: CInt) -> CStr
+  fn sqlite3_column_type(st: Ptr[Unit], i: CInt) -> CInt
+  fn sqlite3_column_int64(st: Ptr[Unit], i: CInt) -> CLong
+  fn sqlite3_column_double(st: Ptr[Unit], i: CInt) -> CDouble
+  fn sqlite3_column_text(st: Ptr[Unit], i: CInt) -> CStr
+  fn sqlite3_changes(db: Ptr[Unit]) -> CInt
+  fn sqlite3_last_insert_rowid(db: Ptr[Unit]) -> CLong
+  fn sqlite3_get_autocommit(db: Ptr[Unit]) -> CInt
+  fn sqlite3_libversion() -> CStr
+}
+
+// An open database. `Sqlite.open` creates the file if it does not exist; `Sqlite.memory` is a
+// private in-memory database. Closed when its owner goes away.
+pub resource record Sqlite {
+  ffi: Foreign
+  db: Ptr[Unit]
+  path: String
+  drop {
+    let _ = sqlite3_close_v2(db)
+  }
+}
+
+// A prepared statement, finalized when its owner goes away. Running it again reuses the
+// compiled statement with new parameters.
+pub resource record Statement {
+  ffi: Foreign
+  db: Ptr[Unit]
+  st: Ptr[Unit]
+  sql: String
+  drop {
+    let _ = sqlite3_finalize(st)
+  }
+}
+
+fn sl_nul(s: String) -> Bool = s.codes().contains(0)
+
+fn sl_code_name(code: Int) -> String {
+  let primary = code.bit_and(255)
+  let base = if primary == 1 {
+    "SQLITE_ERROR"
+  } else if primary == 5 {
+    "SQLITE_BUSY"
+  } else if primary == 6 {
+    "SQLITE_LOCKED"
+  } else if primary == 8 {
+    "SQLITE_READONLY"
+  } else if primary == 14 {
+    "SQLITE_CANTOPEN"
+  } else if primary == 19 {
+    "SQLITE_CONSTRAINT"
+  } else if primary == 20 {
+    "SQLITE_MISMATCH"
+  } else if primary == 21 {
+    "SQLITE_MISUSE"
+  } else if primary == 25 {
+    "SQLITE_RANGE"
+  } else if primary == 26 {
+    "SQLITE_NOTADB"
+  } else {
+    "SQLITE_${primary}"
+  }
+  if code == 2067 { return "SQLITE_CONSTRAINT_UNIQUE" }
+  if code == 1555 { return "SQLITE_CONSTRAINT_PRIMARYKEY" }
+  if code == 787 { return "SQLITE_CONSTRAINT_FOREIGNKEY" }
+  if code == 1299 { return "SQLITE_CONSTRAINT_NOTNULL" }
+  if code == 275 { return "SQLITE_CONSTRAINT_CHECK" }
+  base
+}
+
+fn sl_err(ffi: Foreign, db: Ptr[Unit]) -> DbError {
+  let code = sqlite3_extended_errcode(db)
+  DbError(code: sl_code_name(code), message: sqlite3_errmsg(db))
+}
+
+fn sl_open(ffi: Foreign, path: String, flags: Int) -> Result[Sqlite, DbError] {
+  var db: Ptr[Unit] = Ptr.null()
+  let rc = sqlite3_open_v2(path, db: inout db, flags: flags, vfs: Ptr.null())
+  if db.is_null() { return Err(DbError(code: sl_code_name(rc), message: sqlite3_errstr(rc))) }
+  // the connection is owned (and so closed) from here on, also when opening failed
+  let conn = Sqlite(ffi: ffi, db: db, path: path)
+  if rc != 0 { return Err(sl_err(ffi, db: conn.db)) }
+  let _ = sqlite3_busy_timeout(conn.db, ms: 5000)
+  Ok(conn)
+}
+
+fn sl_bind(ffi: Foreign, db: Ptr[Unit], st: Ptr[Unit], params: List[SqlValue]) -> Result[Unit, DbError] {
+  let want = sqlite3_bind_parameter_count(st)
+  if want != params.len() {
+    return Err(DbError(code: "usage", message: "the statement has ${want} parameter(s), but ${params.len()} were given"))
+  }
+  var i = 0
+  while i < params.len() {
+    let rc = match params[i] {
+      SqlNull => sqlite3_bind_null(st, i: i + 1)
+      SqlInt(n: n) => sqlite3_bind_int64(st, i: i + 1, v: n)
+      SqlFloat(x: x) => sqlite3_bind_double(st, i: i + 1, v: x)
+      SqlBool(b: b) => sqlite3_bind_int64(st, i: i + 1, v: if b { 1 } else { 0 })
+      SqlText(s: s) => {
+        if sl_nul(s) { return Err(DbError(code: "usage", message: "text parameter ${i + 1} contains a NUL character")) }
+        sqlite3_bind_text(st, i: i + 1, s: s, n: -1, d: -1)
+      }
+    }
+    if rc != 0 { return Err(sl_err(ffi, db: db)) }
+    i += 1
+  }
+  Ok(())
+}
+
+fn sl_column(ffi: Foreign, st: Ptr[Unit], i: Int) -> Result[SqlValue, DbError] {
+  let t = sqlite3_column_type(st, i: i)
+  if t == 1 { return Ok(SqlInt(n: sqlite3_column_int64(st, i: i))) }
+  if t == 2 { return Ok(SqlFloat(x: sqlite3_column_double(st, i: i))) }
+  if t == 3 { return Ok(SqlText(s: sqlite3_column_text(st, i: i))) }
+  if t == 5 { return Ok(SqlNull) }
+  Err(DbError(code: "type", message: "column `" + sqlite3_column_name(st, i: i) + "` is a BLOB; BLOB columns are not supported yet (select hex(column) instead)"))
+}
+
+// Step through every row of a bound statement, then reset it.
+fn sl_rows(ffi: Foreign, db: Ptr[Unit], st: Ptr[Unit]) -> Result[List[Row], DbError] {
+  let n = sqlite3_column_count(st)
+  var names: List[String] = []
+  var i = 0
+  while i < n {
+    names.push(sqlite3_column_name(st, i: i))
+    i += 1
+  }
+  var rows: List[Row] = []
+  var done = false
+  while not done {
+    let rc = sqlite3_step(st)
+    if rc == 100 {
+      var vs: List[SqlValue] = []
+      var k = 0
+      while k < n {
+        match sl_column(ffi, st: st, i: k) {
+          Ok(v) => vs.push(v)
+          Err(e) => {
+            let _ = sqlite3_reset(st)
+            return Err(e)
+          }
+        }
+        k += 1
+      }
+      rows.push(Row(columns: names, values: vs))
+    } else if rc == 101 {
+      done = true
+    } else {
+      let e = sl_err(ffi, db: db)
+      let _ = sqlite3_reset(st)
+      return Err(e)
+    }
+  }
+  let _ = sqlite3_reset(st)
+  Ok(rows)
+}
+
+fn sl_run(ffi: Foreign, db: Ptr[Unit], st: Ptr[Unit], params: List[SqlValue]) -> Result[List[Row], DbError] {
+  let _ = sqlite3_reset(st)
+  let _ = sqlite3_clear_bindings(st)
+  sl_bind(ffi, db: db, st: st, params: params)?
+  sl_rows(ffi, db: db, st: st)
+}
+
+fn sl_script(ffi: Foreign, db: Ptr[Unit], sql: String) -> Result[Unit, DbError] {
+  if sl_nul(sql) { return Err(DbError(code: "usage", message: "the SQL text contains a NUL character")) }
+  let rc = sqlite3_exec(db, sql: sql, cb: Ptr.null(), arg: Ptr.null(), err: Ptr.null())
+  if rc != 0 { return Err(sl_err(ffi, db: db)) }
+  Ok(())
+}
+
+fn sl_prepare(ffi: Foreign, db: Ptr[Unit], sql: String) -> Result[Ptr[Unit], DbError] {
+  if sl_nul(sql) { return Err(DbError(code: "usage", message: "the SQL text contains a NUL character")) }
+  var st: Ptr[Unit] = Ptr.null()
+  let rc = sqlite3_prepare_v2(db, sql: sql, n: -1, st: inout st, tail: Ptr.null())
+  if rc != 0 {
+    let e = sl_err(ffi, db: db)
+    if not st.is_null() { let _ = sqlite3_finalize(st) }
+    return Err(e)
+  }
+  if st.is_null() { return Err(DbError(code: "usage", message: "the SQL text has no statement")) }
+  Ok(st)
+}
+
+fn sl_autocommit(ffi: Foreign, db: Ptr[Unit]) -> Int = sqlite3_get_autocommit(db)
+
+fn sl_last_id(ffi: Foreign, db: Ptr[Unit]) -> Int = sqlite3_last_insert_rowid(db)
+
+fn sl_changes(ffi: Foreign, db: Ptr[Unit]) -> Int = sqlite3_changes(db)
+
+impl Sqlite {
+  // Open (creating if needed) the database file at `path`, read-write. The path is not
+  // confined by an `Fs` capability: this needs `Foreign`.
+  fn open(ffi: Foreign, path: String) -> Result[Sqlite, DbError] = sl_open(ffi, path: path, flags: 65542)
+
+  // Open an existing database file read-only.
+  fn open_read_only(ffi: Foreign, path: String) -> Result[Sqlite, DbError] = sl_open(ffi, path: path, flags: 65537)
+
+  // A new, private in-memory database.
+  fn memory(ffi: Foreign) -> Result[Sqlite, DbError] = sl_open(ffi, path: ":memory:", flags: 65542)
+
+  fn version(ffi: Foreign) -> String = sqlite3_libversion()
+
+  // Run SQL text without parameters, several statements separated by `;` (schemas,
+  // migrations). For anything with values in it, use `exec` or `query` with parameters.
+  fn exec_script(self, sql: String) -> Result[Unit, DbError] = sl_script(self.ffi, db: self.db, sql: sql)
+
+  // Compile one statement for repeated use.
+  fn prepare(self, sql: String) -> Result[Statement, DbError] {
+    let st = sl_prepare(self.ffi, db: self.db, sql: sql)?
+    Ok(Statement(ffi: self.ffi, db: self.db, st: st, sql: sql))
+  }
+
+  // Run one statement with `params` and return its rows.
+  fn query(self, sql: String, params: List[SqlValue]) -> Result[List[Row], DbError] {
+    let st = self.prepare(sql)?
+    st.query(params)
+  }
+
+  // The first row, or None.
+  fn query_one(self, sql: String, params: List[SqlValue]) -> Result[Option[Row], DbError] {
+    let rows = self.query(sql, params: params)?
+    Ok(rows.get(0))
+  }
+
+  // Run one statement with `params` for its effect.
+  fn exec(self, sql: String, params: List[SqlValue]) -> Result[ExecResult, DbError] {
+    let st = self.prepare(sql)?
+    st.exec(params)
+  }
+
+  // Start a transaction (`BEGIN IMMEDIATE`, so a writer takes the lock at once); end it with
+  // `commit` or `rollback`. A connection that goes away inside a transaction rolls it back.
+  fn begin(self) -> Result[Unit, DbError] = self.exec_script("BEGIN IMMEDIATE")
+
+  fn commit(self) -> Result[Unit, DbError] = self.exec_script("COMMIT")
+
+  fn rollback(self) -> Result[Unit, DbError] = self.exec_script("ROLLBACK")
+
+  fn in_transaction(self) -> Bool = sl_autocommit(self.ffi, db: self.db) == 0
+
+  fn last_insert_id(self) -> Int = sl_last_id(self.ffi, db: self.db)
+}
+
+impl Statement {
+  fn query(self, params: List[SqlValue]) -> Result[List[Row], DbError] = sl_run(
+    self.ffi,
+    db: self.db,
+    st: self.st,
+    params: params,
+  )
+
+  fn exec(self, params: List[SqlValue]) -> Result[ExecResult, DbError] {
+    let _ = sl_run(self.ffi, db: self.db, st: self.st, params: params)?
+    Ok(ExecResult(rows_affected: sl_changes(self.ffi, db: self.db), last_insert_id: sl_last_id(self.ffi, db: self.db)))
+  }
+}
