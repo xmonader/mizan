@@ -240,6 +240,31 @@ static EXPANDER: std::sync::OnceLock<Expander> = std::sync::OnceLock::new();
 
 thread_local! {
     static EXPANSIONS: std::cell::RefCell<Vec<(mizan_syntax::Span, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static EXPANDED: std::cell::RefCell<Vec<Expansion>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// One macro use and what it expanded to, for tools (the language server's hover and
+/// go-to-definition).
+#[derive(Debug, Clone)]
+pub struct Expansion {
+    /// The whole use and its name.
+    pub span: mizan_syntax::Span,
+    pub name_span: mizan_syntax::Span,
+    /// `name!` or `@name`.
+    pub what: String,
+    /// The name in the `macro fn` declaration (`None` for built-in macros).
+    pub def: Option<mizan_syntax::Span>,
+    /// The expanded code, as text.
+    pub text: String,
+}
+
+pub fn record_expanded(e: Expansion) {
+    EXPANDED.with(|x| x.borrow_mut().push(e));
+}
+
+/// The expansions recorded since the last [`clear_expansions`].
+pub fn expansions() -> Vec<Expansion> {
+    EXPANDED.with(|x| x.borrow().clone())
 }
 
 /// Install the macro expander used by [`parse_program`] and project loading.
@@ -255,6 +280,7 @@ pub fn record_expansion(span: mizan_syntax::Span, what: &str) {
 
 pub fn clear_expansions() {
     EXPANSIONS.with(|e| e.borrow_mut().clear());
+    EXPANDED.with(|e| e.borrow_mut().clear());
 }
 
 fn expansion_note(d: &mut Diagnostic) {

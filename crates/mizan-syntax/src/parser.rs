@@ -950,7 +950,7 @@ impl Parser {
             }
             Tok::Ident(_) if *self.peek_at(1) == Tok::Bang => {
                 let u = self.macro_use()?;
-                Ok(TypeExpr { kind: TypeKind::Macro(u), span: start.to(self.prev_span()) })
+                Ok(TypeExpr { kind: TypeKind::Macro(Box::new(u)), span: start.to(self.prev_span()) })
             }
             Tok::Ident(name) if name == "dyn" && matches!(self.peek_at(1), Tok::Ident(t) if t.starts_with(|c: char| c.is_ascii_uppercase())) => {
                 self.bump();

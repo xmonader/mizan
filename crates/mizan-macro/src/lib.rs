@@ -82,6 +82,8 @@ const CAPS: &[&str] = &["System", "Out", "Fs", "FsRead", "Args"];
 struct Sig {
     params: Vec<(String, Kind)>,
     ret: Kind,
+    /// The name in the declaration (`None` for built-in macros).
+    def: Option<Span>,
 }
 
 fn named(t: &TypeExpr) -> Option<&str> {
@@ -163,7 +165,7 @@ fn signature(f: &FnDecl, diags: &mut Vec<Diagnostic>) -> Option<Sig> {
             _ => {}
         });
     }
-    (diags.len() == before).then_some(Sig { params, ret })
+    (diags.len() == before).then_some(Sig { params, ret, def: Some(f.name_span) })
 }
 
 // ----- tokens as data -----
@@ -253,6 +255,34 @@ fn render(toks: &[Token]) -> String {
         }
     }
     s.trim_end().to_string()
+}
+
+/// Tokens as readable text: no space inside brackets or before `,` `.` `:` and after `.`,
+/// line breaks kept (for hover).
+fn pretty(toks: &[Token]) -> String {
+    let mut s = String::new();
+    let mut prev: Option<&Tok> = None;
+    for t in toks {
+        let (k, txt) = kind_text(&t.tok);
+        if k == "nl" {
+            s.push('\n');
+            prev = None;
+            continue;
+        }
+        let glue_before = matches!(t.tok, Tok::Comma | Tok::Dot | Tok::Colon | Tok::RParen | Tok::RBracket | Tok::Question)
+            || (matches!(t.tok, Tok::LParen | Tok::LBracket | Tok::Bang) && matches!(prev, Some(Tok::Ident(_) | Tok::RParen | Tok::RBracket | Tok::Bang | Tok::Fn)));
+        let glue_after = matches!(prev, Some(Tok::LParen | Tok::LBracket | Tok::Dot | Tok::Bang | Tok::At) | None);
+        if !glue_before && !glue_after {
+            s.push(' ');
+        }
+        if k == "str" {
+            s.push_str(&format!("{txt:?}"));
+        } else {
+            s.push_str(&txt);
+        }
+        prev = Some(&t.tok);
+    }
+    s.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
 fn vstr<'a>(s: &str) -> Value<'a> {
@@ -763,6 +793,17 @@ impl<'a> Ex<'a> {
         }
     }
 
+    /// Remember a successful expansion for tools.
+    fn note(&self, u: &MacroUse, what: &str, toks: &[Token]) {
+        mizan_check::record_expanded(mizan_check::Expansion {
+            span: u.span,
+            name_span: u.name_span,
+            what: what.to_string(),
+            def: self.sigs.get(&u.name).and_then(|s| s.def),
+            text: pretty(toks),
+        });
+    }
+
     fn text_of(&self, inner: &[(Token, bool)]) -> String {
         let real = !inner.is_empty() && inner.iter().all(|(t, q)| !q && t.span.file == self.file);
         if real {
@@ -839,6 +880,7 @@ impl<'a> Ex<'a> {
 
     fn parse_items(&mut self, toks: Vec<Token>, u: &MacroUse, what: &str) -> Option<Vec<Item>> {
         let text = render(&toks);
+        self.note(u, what, &toks);
         let mut p = Parser::new(toks, self.next_id);
         let m = p.parse_module();
         self.next_id = p.next_id;
@@ -974,6 +1016,7 @@ impl<'a> Ex<'a> {
     /// Parse an expansion as the type or pattern its use needs (M1106 otherwise).
     fn parse_as(&mut self, toks: Vec<Token>, u: &MacroUse, what: &str, want: Kind) -> Option<Parsed> {
         let text = render(&toks);
+        self.note(u, what, &toks);
         let mut p = Parser::new(toks, self.next_id);
         let r = match want {
             Kind::Type => p.parse_type_only().map(Parsed::Type),
@@ -1001,6 +1044,7 @@ impl<'a> Ex<'a> {
         let what = format!("{}!", u.name);
         let toks = self.run(u, &what, depth, Kind::Expr, None)?;
         let text = render(&toks);
+        self.note(u, &what, &toks);
         let mut p = Parser::new(toks, self.next_id);
         let r = p.parse_expr_only();
         self.next_id = p.next_id;
@@ -1247,7 +1291,7 @@ pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32, im
         if !sigs.contains_key(&f.name) {
             let mut sink = Vec::new();
             if let Some(s) = signature(&f, &mut sink) {
-                sigs.insert(f.name.clone(), s);
+                sigs.insert(f.name.clone(), Sig { def: None, ..s });
                 decls.push(f);
             }
         }

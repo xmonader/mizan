@@ -557,7 +557,7 @@ impl Fmt<'_> {
         let p = if it.is_pub { "pub " } else { "" };
         match &it.kind {
             ItemKind::Fn(f) => self.fn_decl(f, if it.is_pub { "pub fn " } else { "fn " }),
-            ItemKind::Macro(f) => format!("{p}macro {}", self.fn_decl(f, "fn ")),
+            ItemKind::Macro(f) => self.fn_decl(f, if it.is_pub { "pub macro fn " } else { "macro fn " }),
             ItemKind::MacroItems(u) => self.verbatim(u.span),
             ItemKind::Attr { attr, item } => {
                 let a = self.verbatim(attr.span);

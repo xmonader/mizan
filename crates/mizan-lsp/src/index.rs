@@ -93,12 +93,15 @@ pub struct Analysis {
     pub checked: bool,
     pub root: Option<PathBuf>,
     pub index: Index,
+    /// Every macro use that expanded, with its expansion.
+    pub expansions: Vec<mizan_check::Expansion>,
 }
 
 /// Analyze one file that is not part of a project. `name` becomes its source-map name.
 pub fn analyze_file(name: &str, text: &str) -> Analysis {
     let mut sm = SourceMap::default();
     let (mods, mut diags) = mizan_check::parse_program(&mut sm, name, text);
+    let expansions = mizan_check::expansions();
     let checked = diags.is_empty();
     let mut out = CheckOutput::default();
     if checked {
@@ -107,13 +110,14 @@ pub fn analyze_file(name: &str, text: &str) -> Analysis {
         diags.extend(d);
     }
     let names = vec!["prelude".to_string(), mods[1].name.as_ref().map(|n| n.join(".")).unwrap_or_default()];
-    build(sm, mods, names, out, diags, checked, None)
+    Analysis { expansions, ..build(sm, mods, names, out, diags, checked, None) }
 }
 
 /// Analyze the project in `root`, with open buffers in `overlay` replacing files on disk.
 pub fn analyze_project(root: &Path, overlay: &HashMap<PathBuf, String>) -> Analysis {
     let mut sm = SourceMap::default();
     let (p, mut diags) = mizan_check::project::load_with(&mut sm, root, overlay);
+    let expansions = mizan_check::expansions();
     let checked = diags.is_empty();
     let mut out = CheckOutput::default();
     if checked {
@@ -121,10 +125,17 @@ pub fn analyze_project(root: &Path, overlay: &HashMap<PathBuf, String>) -> Analy
         out = o;
         diags.extend(d);
     }
-    build(sm, p.modules, p.names, out, diags, checked, Some(root.to_path_buf()))
+    Analysis { expansions, ..build(sm, p.modules, p.names, out, diags, checked, Some(root.to_path_buf())) }
 }
 
 impl Analysis {
+    /// The innermost macro use at `off`, and whether `off` is on its name (`name!` or `@name`).
+    pub fn expansion_at(&self, file: u16, off: usize) -> Option<(&mizan_check::Expansion, bool)> {
+        let e = self.expansions.iter().filter(|e| Loc::of(e.span).contains(file, off)).min_by_key(|e| e.span.end - e.span.start)?;
+        let on_name = e.name_span.file == file && (e.span.start as usize) <= off && off <= e.name_span.end as usize + 1;
+        Some((e, on_name))
+    }
+
     pub fn file_id(&self, name: &str) -> Option<u16> {
         self.sm.files.iter().rposition(|f| f.name == name).map(|i| i as u16)
     }
@@ -414,7 +425,7 @@ fn build(sm: SourceMap, mods: Vec<Module>, names: Vec<String>, out: CheckOutput,
         let mut w = Walker { ix: &mut ix, ann: &out.ann, text: &sm.file(file).text, vis, scopes: Vec::new(), module: mi, let_end: None };
         w.module(m);
     }
-    Analysis { sm, mods, out, diags, checked, root, index: ix }
+    Analysis { sm, mods, out, diags, checked, root, index: ix, expansions: Vec::new() }
 }
 
 struct Walker<'a> {

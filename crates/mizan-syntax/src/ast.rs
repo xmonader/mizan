@@ -237,7 +237,7 @@ pub enum TypeKind {
     Dyn(String),
     /// A macro use `name!(...)` in type position (a macro returning `Type`), replaced by its
     /// expansion before checking.
-    Macro(MacroUse),
+    Macro(Box<MacroUse>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -528,10 +528,15 @@ impl Server {
 
     fn hover(&mut self, p: &Json) -> RpcResult {
         let (a, f, off) = self.doc_pos(p)?;
-        let (range, value) = if let Some((l, si)) = a.ref_at(f, off) {
+        let mac = a.expansion_at(f, off);
+        let (range, value) = if let Some((e, true)) = mac {
+            (Loc::of(e.span), format!("```mizan\n{}\n```\n\nexpansion of `{}`", e.text, e.what))
+        } else if let Some((l, si)) = a.ref_at(f, off) {
             (l, self.hover_text(&a, si, l))
         } else if let Some((l, t)) = a.expr_at(f, off) {
             (l, format!("```mizan\n{t}\n```"))
+        } else if let Some((e, _)) = mac {
+            (Loc::of(e.span), format!("```mizan\n{}\n```\n\nexpansion of `{}`", e.text, e.what))
         } else {
             return Ok(Json::Null);
         };
@@ -543,6 +548,9 @@ impl Server {
 
     fn definition(&mut self, p: &Json) -> RpcResult {
         let (a, f, off) = self.doc_pos(p)?;
+        if let Some((e, true)) = a.expansion_at(f, off) {
+            return Ok(e.def.and_then(|d| self.location(&a, Loc::of(d))).unwrap_or(Json::Null));
+        }
         let Some((_, si)) = a.ref_at(f, off) else { return Ok(Json::Null) };
         Ok(self.location(&a, a.index.syms[si].def).unwrap_or(Json::Null))
     }
