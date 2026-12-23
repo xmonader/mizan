@@ -1,0 +1,261 @@
+// A small to-do service on std.web with SQLite storage (docs/web.md, docs/db.md):
+//   a JSON API under /api/todos (list, create, read, update, delete),
+//   an HTML page at / rendered with std.template, with a form that posts to /todos,
+//   a stylesheet served from static/.
+// Run it from this directory with `mizan run todo.mz -- --port 8080 --db todo.db`, or build it
+// with `mizan build todo.mz -o todo`. `--port 0` picks a free port; the first line printed is
+// `listening on <port>`. Each request opens the database file (SQLite connections are resources
+// and stay in one task); the file runs in WAL mode so readers do not wait for the writer.
+import std.http.{Request, Response, ServerConfig, serve}
+import std.json.{Json}
+import std.sql.{SqlValue, Row, DbError}
+import std.sqlite.{Sqlite}
+import std.template.{Template}
+import std.web.{App, Ctx, error_response, json_response, redirect, logger, recover, body_limit}
+
+@derive(Json)
+record Todo {
+  id: Int
+  title: String
+  done: Bool
+}
+
+// What a client may send to create or change a to-do; absent fields stay as they are.
+@derive(Json)
+record TodoPatch {
+  title: Option[String]
+  done: Option[Bool]
+}
+
+record Store {
+  ffi: Foreign
+  path: String
+}
+
+const SCHEMA: String = "PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS todo (id INTEGER PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL DEFAULT (datetime('now')))"
+
+impl Store {
+  fn open(self) -> Result[Sqlite, DbError] = Sqlite.open(self.ffi, path: self.path)
+
+  fn all(self) -> Result[List[Todo], DbError] {
+    let db = self.open()?
+    var ts: List[Todo] = []
+    for r in db.query("SELECT id, title, done FROM todo ORDER BY id", params: [])? {
+      ts.push(to_todo(r)?)
+    }
+    Ok(ts)
+  }
+
+  fn find(self, id: Int) -> Result[Option[Todo], DbError] {
+    let db = self.open()?
+    match db.query_one("SELECT id, title, done FROM todo WHERE id = ?", params: [SqlInt(n: id)])? {
+      Some(r) => Ok(Some(to_todo(r)?))
+      None => Ok(None)
+    }
+  }
+
+  fn add(self, title: String) -> Result[Todo, DbError] {
+    let db = self.open()?
+    let r = db.exec("INSERT INTO todo (title) VALUES (?)", params: [SqlText(s: title)])?
+    Ok(Todo(id: r.last_insert_id, title: title, done: false))
+  }
+
+  fn update(self, id: Int, p: TodoPatch) -> Result[Option[Todo], DbError] {
+    let db = self.open()?
+    let done: SqlValue = match p.done {
+      Some(b) => SqlBool(b: b)
+      None => SqlNull
+    }
+    let title: SqlValue = match p.title {
+      Some(t) => SqlText(s: t)
+      None => SqlNull
+    }
+    let r = db.exec("UPDATE todo SET title = coalesce(?, title), done = coalesce(?, done) WHERE id = ?", params: [title, done, SqlInt(n: id)])?
+    if r.rows_affected == 0 { return Ok(None) }
+    self.find(id)
+  }
+
+  fn remove(self, id: Int) -> Result[Bool, DbError] {
+    let db = self.open()?
+    let r = db.exec("DELETE FROM todo WHERE id = ?", params: [SqlInt(n: id)])?
+    Ok(r.rows_affected > 0)
+  }
+}
+
+// SQLite keeps booleans as 0 and 1; `Row.bool` reads them.
+fn to_todo(r: Row) -> Result[Todo, DbError] = Ok(Todo(id: r.int("id")?, title: r.text("title")?, done: r.bool("done")?))
+
+fn todo_json(t: Todo) -> Json = JsonObj(fields: [("id", JsonInt(n: t.id)), ("title", JsonStr(s: t.title)), ("done", JsonBool(b: t.done))])
+
+fn db_failed(e: DbError) -> Response = error_response(500, message: "database: " + e.code)
+
+fn check_title(t: String) -> Option[Response] {
+  let s = t.trim()
+  if s.is_empty() { return Some(error_response(422, message: "title must not be empty")) }
+  if s.len() > 200 { return Some(error_response(422, message: "title is longer than 200 characters")) }
+  None
+}
+
+fn id_of(c: Ctx) -> Option[Int] = match Int.parse(c.param("id")) {
+  Ok(n) => Some(n)
+  Err(_) => None
+}
+
+fn list_todos(st: Store, c: Ctx) -> Response = match st.all() {
+  Ok(ts) => json_response(200, value: JsonArr(items: ts.map(todo_json)))
+  Err(e) => db_failed(e)
+}
+
+fn create_todo(st: Store, c: Ctx) -> Response {
+  let p = match c.decode(TodoPatch.from_json) {
+    Ok(p) => p
+    Err(r) => return r
+  }
+  let title = match p.title {
+    Some(t) => t
+    None => return error_response(422, message: "title is required")
+  }
+  match check_title(title) {
+    Some(r) => return r
+    None => {}
+  }
+  match st.add(title.trim()) {
+    Ok(t) => json_response(201, value: todo_json(t)).with_header("location", value: "/api/todos/${t.id}")
+    Err(e) => db_failed(e)
+  }
+}
+
+fn get_todo(st: Store, c: Ctx) -> Response {
+  let id = match id_of(c) {
+    Some(n) => n
+    None => return error_response(400, message: "id must be a number")
+  }
+  match st.find(id) {
+    Ok(Some(t)) => json_response(200, value: todo_json(t))
+    Ok(None) => error_response(404, message: "no to-do ${id}")
+    Err(e) => db_failed(e)
+  }
+}
+
+fn patch_todo(st: Store, c: Ctx) -> Response {
+  let id = match id_of(c) {
+    Some(n) => n
+    None => return error_response(400, message: "id must be a number")
+  }
+  let p = match c.decode(TodoPatch.from_json) {
+    Ok(p) => p
+    Err(r) => return r
+  }
+  match p.title {
+    Some(t) => match check_title(t) {
+      Some(r) => return r
+      None => {}
+    }
+    None => {}
+  }
+  let clean = TodoPatch(title: p.title.map(fn(t: String) => t.trim()), done: p.done)
+  match st.update(id, p: clean) {
+    Ok(Some(t)) => json_response(200, value: todo_json(t))
+    Ok(None) => error_response(404, message: "no to-do ${id}")
+    Err(e) => db_failed(e)
+  }
+}
+
+fn delete_todo(st: Store, c: Ctx) -> Response {
+  let id = match id_of(c) {
+    Some(n) => n
+    None => return error_response(400, message: "id must be a number")
+  }
+  match st.remove(id) {
+    Ok(true) => Response.text(204, body: "")
+    Ok(false) => error_response(404, message: "no to-do ${id}")
+    Err(e) => db_failed(e)
+  }
+}
+
+fn page(st: Store, tpl: Template, c: Ctx) -> Response {
+  let ts = match st.all() {
+    Ok(ts) => ts
+    Err(e) => return db_failed(e)
+  }
+  let open = ts.filter(fn(t: Todo) => not t.done).len()
+  let data = JsonObj(fields: [("todos", JsonArr(items: ts.map(todo_json))), ("open", JsonInt(n: open))])
+  match tpl.render(data) {
+    Ok(html) => Response.html(200, body: html)
+    Err(e) => error_response(500, message: e.to_string())
+  }
+}
+
+// The HTML form posts `title=...` (application/x-www-form-urlencoded).
+fn form_add(st: Store, c: Ctx) -> Response {
+  let title = c.form().get("title").or("")
+  match check_title(title) {
+    Some(r) => return r
+    None => {}
+  }
+  match st.add(title.trim()) {
+    Ok(_) => redirect(303, location: "/")
+    Err(e) => db_failed(e)
+  }
+}
+
+fn app(st: Store, tpl: Template, fs: FsRead, out: Out) -> App = App.new()
+  .wrap(logger(fn(line: String) => {
+    let _ = out.print_line(line)
+    let _ = out.flush()
+  }))
+  .wrap(recover(fn(m: String) => {
+    let _ = out.print_line("panic: " + m)
+  }))
+  .wrap(body_limit(16384))
+  .get("/", handler: fn(c: Ctx) => page(st, tpl: tpl, c: c))
+  .post("/todos", handler: fn(c: Ctx) => form_add(st, c: c))
+  .get("/api/todos", handler: fn(c: Ctx) => list_todos(st, c: c))
+  .post("/api/todos", handler: fn(c: Ctx) => create_todo(st, c: c))
+  .get("/api/todos/:id", handler: fn(c: Ctx) => get_todo(st, c: c))
+  .patch("/api/todos/:id", handler: fn(c: Ctx) => patch_todo(st, c: c))
+  .delete("/api/todos/:id", handler: fn(c: Ctx) => delete_todo(st, c: c))
+  .static_files("/static", fs: fs, dir: "static")
+
+fn main(sys: System) -> Unit {
+  let port = sys.args.flag("port").or("8080")
+  let st = Store(ffi: sys.foreign, path: sys.args.flag("db").or("todo.db"))
+  match st.open() {
+    Ok(db) => match db.exec_script(SCHEMA) {
+      Ok(_) => {}
+      Err(e) => {
+        let _ = sys.out.print_line("schema: " + e.to_string())
+        return
+      }
+    }
+    Err(e) => {
+      let _ = sys.out.print_line("open: " + e.to_string())
+      return
+    }
+  }
+  let fs = sys.fs.read_only()
+  let tpl = match fs.read_text(Path.from("templates/index.html")) {
+    Ok(src) => match Template.parse(src) {
+      Ok(t) => t
+      Err(e) => {
+        let _ = sys.out.print_line(e.to_string())
+        return
+      }
+    }
+    Err(e) => {
+      let _ = sys.out.print_line("templates/index.html: ${e}")
+      return
+    }
+  }
+  match sys.net.listen("127.0.0.1:" + port) {
+    Ok(l) => {
+      let _ = sys.out.print_line("listening on ${l.port()}")
+      let _ = sys.out.flush()
+      match serve(l, handler: app(st, tpl: tpl, fs: fs, out: sys.out).handler(), config: ServerConfig.standard()) {
+        Ok(_) => {}
+        Err(e) => { let _ = sys.out.print_line("serve: " + e.message()) }
+      }
+    }
+    Err(e) => { let _ = sys.out.print_line("listen: " + e.message()) }
+  }
+}
