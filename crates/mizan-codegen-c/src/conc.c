@@ -13,7 +13,8 @@
  *
  * Panics inside tasks, scope bodies and actor handlers are caught with `setjmp`/`longjmp`
  * (`MzCatch`); a caught panic is its rendered text, re-raised unchanged where the interpreter
- * re-raises it. Objects left live by a caught panic are leaked, never freed twice. */
+ * re-raises it. Objects left live by a caught panic are leaked, never freed twice. On wasm32-wasi
+ * tasks are WebAssembly continuations and panics are handled without unwinding (wasm_tasks.c). */
 #ifdef MZ_THREADS
 #include <ucontext.h>
 #endif

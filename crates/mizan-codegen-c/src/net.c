@@ -247,6 +247,10 @@ static void mz_fd_setup(int fd, int stream) {
     if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     if (stream) { int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one); }
+#ifdef SO_NOSIGPIPE
+    /* no MSG_NOSIGNAL there: a write to a closed peer must fail, not kill the program */
+    { int one = 1; setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); }
+#endif
 }
 /* Rust's `SocketAddr` display. */
 static char *mz_sockaddr_text(const struct sockaddr *sa) {

@@ -149,7 +149,12 @@ pub fn build(args: &[String]) -> u8 {
     }
     if wasm {
         return match mizan_codegen_c::build_wasm(&c, &out, cc.as_deref().unwrap_or("clang"), release) {
-            Ok(()) => 0,
+            Ok(()) => {
+                if mizan_codegen_c::uses_wasm_tasks(&c) {
+                    eprintln!("note: {} uses tasks through WebAssembly stack switching: run it with `wasmtime run -W stack-switching=y` (docs/wasm.md)", out.display());
+                }
+                0
+            }
             Err(e) => {
                 eprintln!("error: {e}");
                 1
