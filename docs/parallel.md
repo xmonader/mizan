@@ -230,6 +230,9 @@ average 4 to 8 on 4 cores), so these speed-ups are lower than on an idle machine
 | C | 2.795 s | 2.554 s | 1.469 s | 0.951 s | 2.7x |
 | LLVM | 0.888 s | 0.915 s | 0.466 s | 0.330 s | 2.8x |
 
+These are the runs with the least interference; repeated runs under the same load gave speed-ups
+from 1.6x to 2.8x with 4 threads.
+
 `bench/par_map.mz`: `s.par_map` over `(0..=999999).to_list()` with the same function, then a sum.
 
 | Backend | 1 thread | 2 threads | 4 threads | speed-up (4 threads) |

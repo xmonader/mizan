@@ -85,8 +85,8 @@ the README.
   before. Values that cross between tasks (spawned closures, sent values, actor messages and replies,
   task results) are marked shared, which makes their reference counts atomic; other objects keep plain
   counts. ThreadSanitizer reports no race (the runtime annotates its coroutine switches). On a 4-core
-  machine `bench/tasks.mz` (16 CPU-bound tasks) runs 2.7x (C) and 2.8x (LLVM) faster with 4 threads
-  than with 1.
+  machine shared with other builds, `bench/tasks.mz` (16 CPU-bound tasks) ran 1.6x to 2.8x faster
+  with 4 threads than with 1.
 - The deterministic schedule is kept: `MIZAN_SCHEDULE=deterministic` at run time, or
   `mizan build --schedule deterministic`, runs tasks in the interpreter's order. `mizan run` and
   `mizan test` always use it, and the differential tests run native programs with it. In the parallel
