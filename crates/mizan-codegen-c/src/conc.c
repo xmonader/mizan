@@ -38,6 +38,7 @@ typedef struct MzTask {
 #endif
     char *stack;
     MzCatch *catch_top;
+    MzDS ds;
     int64_t depth;
     int hdepth;
     int64_t *turns;
@@ -132,9 +133,9 @@ static void mz_switch(int to) {
     int me = mz_run_id;
     if (to == me) return;
     MzTask *a = mz_tk[me], *b = mz_tk[to];
-    a->catch_top = mz_catch_top; a->depth = mz_depth; a->hdepth = mz_hdepth;
+    a->catch_top = mz_catch_top; a->depth = mz_depth; a->hdepth = mz_hdepth; a->ds = mz_ds;
     mz_run_id = to;
-    mz_catch_top = b->catch_top; mz_depth = b->depth; mz_hdepth = b->hdepth;
+    mz_catch_top = b->catch_top; mz_depth = b->depth; mz_hdepth = b->hdepth; mz_ds = b->ds;
 #ifdef MZ_THREADS
     swapcontext(&a->ctx, &b->ctx);
 #endif

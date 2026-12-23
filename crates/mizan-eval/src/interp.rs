@@ -47,6 +47,11 @@ pub struct Panic {
     pub notes: Vec<String>,
 }
 
+/// The note a panic gets when a `drop` block panics while it unwinds (docs/resources.md).
+fn unwind_note(q: &Panic, sm: &SourceMap) -> String {
+    format!("while unwinding, a `drop` block panicked: {} (at {})", q.message, sm.location(q.span))
+}
+
 impl Panic {
     pub fn render(&self, sm: &SourceMap) -> String {
         let mut s = format!("panic: {}\n", self.message);
@@ -436,8 +441,10 @@ impl<'a> Interp<'a> {
     }
 
     /// Leave a scope that started at `mark`: drop the resources its bindings still own, last
-    /// declared first, then forget the bindings. A panic skips the drops (the native runtime
-    /// stops at the panic too); a panic in a drop ends the remaining drops.
+    /// declared first, then forget the bindings. This runs on every exit, a panic included (a
+    /// panic unwinds through the scope). A drop that panics while the scope is left normally
+    /// starts that unwinding: the remaining drops still run. A drop that panics while a panic
+    /// already unwinds is stopped and recorded as a note on the first panic, which goes on.
     fn leave<T>(&mut self, mark: usize, r: R<'a, T>) -> R<'a, T> {
         let mut out = r;
         while let Some(&i) = self.owned.last() {
@@ -445,12 +452,15 @@ impl<'a> Interp<'a> {
                 break;
             }
             self.owned.pop();
-            if matches!(out, Err(Ctrl::Panic(_))) || i >= self.env.len() {
+            if i >= self.env.len() {
                 continue;
             }
             let v = std::mem::replace(&mut self.env[i].1, Value::Unit);
             if let Err(c) = self.drop_value(v) {
-                out = Err(c);
+                match (&mut out, c) {
+                    (Err(Ctrl::Panic(p)), Ctrl::Panic(q)) => p.notes.push(unwind_note(&q, self.sm)),
+                    (_, c) => out = Err(c),
+                }
             }
         }
         self.env.truncate(mark);
@@ -574,6 +584,8 @@ impl<'a> Interp<'a> {
                     s.owned.push(n - d.params.len() + i);
                 }
             }
+            // Owned `sink` parameters drop when the call ends, also when it panics.
+            let r = (|| -> R<'a, (Value<'a>, Vec<Value<'a>>)> {
             for req in &d.requires {
                 if !s.eval_bool(req)? {
                     let mut c = s.contract_failure("precondition failed:", req, call_span);
@@ -616,8 +628,12 @@ impl<'a> Interp<'a> {
                 s.env.pop();
             }
             let finals = s.env[..n].iter().map(|(_, v)| v.clone()).collect();
-            s.leave(0, Ok(()))?;
             Ok((v, finals))
+            })();
+            match r {
+                Ok(x) => s.leave(0, Ok(x)),
+                Err(c) => s.leave(0, Err(c)),
+            }
         });
         self.depth -= 1;
         self.tyenv = saved_ty;
@@ -1309,7 +1325,9 @@ impl<'a> Interp<'a> {
                         }
                     };
                     if self.info.ann.own.drop_old.contains(&target.id) {
-                        let old = std::mem::replace(&mut self.env[place.slot].1, Value::Unit);
+                        // The old value drops first; a field or element keeps its old value
+                        // until the store, so a failing bounds check drops nothing.
+                        let old = if place.path.is_empty() { std::mem::replace(&mut self.env[place.slot].1, Value::Unit) } else { self.place_get(&place, target.span)? };
                         self.drop_value(old)?;
                     }
                     self.place_set(&place, nv, target.span)?;

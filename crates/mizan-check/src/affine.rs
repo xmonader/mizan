@@ -72,6 +72,17 @@ struct Ax<'a> {
     own: Ownership,
     diags: Vec<Diagnostic>,
     seen: HashSet<(&'static str, u32, u32)>,
+    /// Type parameters treated as affine while a generic body is checked for an instantiation
+    /// with resources (see `trial`).
+    aparams: HashSet<String>,
+    fns: HashMap<&'a str, &'a FnDecl>,
+    /// Impl methods by (type name, trait name or "", method name), with the impl's target.
+    methods: HashMap<(String, String, String), (&'a FnDecl, &'a TypeExpr)>,
+    /// Generic bodies checked with some type parameters affine: `None` when the body uses them
+    /// affinely, else the first reason it does not.
+    trials: HashMap<(usize, Vec<bool>), Option<String>>,
+    /// Ownership facts of the generic bodies that passed a trial, merged in at the end.
+    extra: Ownership,
 }
 
 pub(crate) fn run(modules: &[Module], out: &mut CheckOutput, diags: &mut Vec<Diagnostic>) {
@@ -104,6 +115,11 @@ pub(crate) fn run(modules: &[Module], out: &mut CheckOutput, diags: &mut Vec<Dia
         own: Ownership::default(),
         diags: Vec::new(),
         seen: HashSet::new(),
+        aparams: HashSet::new(),
+        fns: HashMap::new(),
+        methods: HashMap::new(),
+        trials: HashMap::new(),
+        extra: Ownership::default(),
     };
     for m in modules {
         for it in &m.items {
@@ -122,6 +138,17 @@ pub(crate) fn run(modules: &[Module], out: &mut CheckOutput, diags: &mut Vec<Dia
                     let vs = e.variants.iter().map(|v| (v.name.clone(), v.fields.iter().map(|f| (f.name.as_str(), &f.ty)).collect())).collect();
                     ax.types.insert(&e.name, TypeDecl { generics: e.generics.iter().map(|g| g.name.clone()).collect(), variants: vs });
                 }
+                ItemKind::Fn(f) => {
+                    ax.fns.insert(&f.name, f);
+                }
+                ItemKind::Impl(im) => {
+                    if let TypeKind::Named(tn, _) = &im.target.kind {
+                        let tr = im.trait_name.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+                        for f in &im.methods {
+                            ax.methods.insert((tn.clone(), tr.clone(), f.name.clone()), (f, &im.target));
+                        }
+                    }
+                }
                 ItemKind::Alias(a) => {
                     let te = match &a.kind {
                         AliasKind::Plain(t) | AliasKind::Distinct(t) => t,
@@ -138,9 +165,27 @@ pub(crate) fn run(modules: &[Module], out: &mut CheckOutput, diags: &mut Vec<Dia
             ax.item(it);
         }
     }
-    let Ax { own, diags: d, .. } = ax;
+    let Ax { mut own, diags: d, extra, .. } = ax;
+    merge_own(&mut own, extra);
     diags.extend(d);
     out.ann.own = own;
+}
+
+fn merge_own(into: &mut Ownership, o: Ownership) {
+    into.moves.extend(o.moves);
+    into.owners.extend(o.owners);
+    into.owner_params.extend(o.owner_params);
+    into.drop_now.extend(o.drop_now);
+    into.drop_old.extend(o.drop_old);
+    into.droppers.extend(o.droppers);
+    for (k, v) in o.move_caps {
+        let e = into.move_caps.entry(k).or_default();
+        for n in v {
+            if !e.contains(&n) {
+                e.push(n);
+            }
+        }
+    }
 }
 
 fn root_name(e: &Expr) -> Option<&str> {
@@ -177,6 +222,7 @@ impl<'a> Ax<'a> {
             Ty::Result(a, b) | Ty::Map(a, b) => self.affine(a) || self.affine(b),
             Ty::Tuple(ts) => ts.iter().any(|t| self.affine(t)),
             Ty::Named(n, args) => self.named_affine(n, args.iter().map(|a| self.affine(a)).collect()),
+            Ty::Param(n) => self.aparams.contains(n),
             _ => false,
         }
     }
@@ -216,6 +262,9 @@ impl<'a> Ax<'a> {
                     if let Some(b) = env.get(n.as_str()) {
                         return *b;
                     }
+                    if self.aparams.contains(n.as_str()) {
+                        return true;
+                    }
                 }
                 self.named_affine(n, args.iter().map(|a| self.te_affine(a, env)).collect())
             }
@@ -254,12 +303,64 @@ impl<'a> Ax<'a> {
         }
     }
 
-    fn check_targs(&mut self, name: &str, targs: &[Ty], span: Span) {
-        for t in targs {
-            if self.affine(t) {
-                self.err("M0486", span, format!("`{name}` is generic, and a type parameter cannot be the resource type `{t}`"));
-            }
+    /// A call of a generic function or method. Type arguments may be resource types only when
+    /// the body uses those type parameters affinely (docs/resources.md, "Generic functions").
+    fn check_targs(&mut self, decl: Option<(&'a FnDecl, Option<&'a TypeExpr>)>, name: &str, targs: &[Ty], span: Span) {
+        let pattern: Vec<bool> = targs.iter().map(|t| self.affine(t)).collect();
+        if !pattern.iter().any(|b| *b) {
+            return;
         }
+        let Some((d, self_te)) = decl.filter(|(d, _)| d.generics.len() == targs.len() && d.body.is_some()) else {
+            let t = targs.iter().find(|t| self.affine(t)).cloned().unwrap_or(Ty::Error);
+            self.err("M0486", span, format!("`{name}` is generic, and its type parameter cannot be the resource type `{t}` here"));
+            return;
+        };
+        if let Some(why) = self.trial(d, self_te, &pattern) {
+            let (g, t) = d.generics.iter().zip(targs).find(|(_, t)| self.affine(t)).map(|(g, t)| (g.name.clone(), t.clone())).unwrap_or((String::new(), Ty::Error));
+            let msg = format!("`{name}` cannot take the resource type `{t}` for `{g}`: its body does not use `{g}` as a resource");
+            let note = format!("checked with `{g}` as a resource, the body of `{name}` fails: {why}; a generic body may move, borrow and drop a `{g}` value, but not copy it");
+            self.err_note("M0486", span, msg, Some(&note));
+        }
+    }
+
+    /// Check the body of `d` with the type parameters marked in `pattern` treated as affine.
+    /// Returns the first ownership error, or `None` (then its ownership facts are kept, so the
+    /// backends move and drop those values; for an instantiation with a plain type the extra
+    /// moves and drops do nothing).
+    fn trial(&mut self, d: &'a FnDecl, self_te: Option<&'a TypeExpr>, pattern: &[bool]) -> Option<String> {
+        let key = (d as *const FnDecl as usize, pattern.to_vec());
+        if let Some(r) = self.trials.get(&key) {
+            return r.clone();
+        }
+        // A recursive call with the same pattern is assumed fine while the body is checked.
+        self.trials.insert(key.clone(), None);
+        let aparams: HashSet<String> = d.generics.iter().zip(pattern).filter(|(_, b)| **b).map(|(g, _)| g.name.clone()).collect();
+        let saved = (
+            std::mem::take(&mut self.binds),
+            std::mem::take(&mut self.st),
+            std::mem::take(&mut self.loops),
+            std::mem::take(&mut self.rets),
+            std::mem::take(&mut self.own),
+            std::mem::take(&mut self.diags),
+            std::mem::take(&mut self.seen),
+            std::mem::replace(&mut self.aparams, aparams),
+        );
+        self.func(d, self_te);
+        let own = std::mem::take(&mut self.own);
+        let diags = std::mem::take(&mut self.diags);
+        (self.binds, self.st, self.loops, self.rets, self.own, self.diags, self.seen, self.aparams) = saved;
+        let r = diags.first().map(|x| format!("{} [{}]", x.message, x.code));
+        if r.is_none() {
+            merge_own(&mut self.extra, own);
+        }
+        self.trials.insert(key, r.clone());
+        r
+    }
+
+    fn method_decl(&self, self_ty: &Ty, trait_name: &Option<String>, name: &str) -> Option<(&'a FnDecl, Option<&'a TypeExpr>)> {
+        let Ty::Named(tn, _) = self_ty else { return None };
+        let k = (tn.clone(), trait_name.clone().unwrap_or_default(), name.to_string());
+        self.methods.get(&k).map(|(f, t)| (*f, Some(*t)))
     }
 
     fn param_affine(&self, p: &Param, self_te: Option<&TypeExpr>) -> bool {
@@ -722,12 +823,14 @@ impl<'a> Ax<'a> {
         match self.ann.res.get(&e.id) {
             Some(Res::Fn { name, targs }) => {
                 let (name, targs) = (name.clone(), targs.clone());
-                self.check_targs(&name, &targs, e.span);
+                let d = self.fns.get(name.as_str()).map(|d| (*d, None));
+                self.check_targs(d, &name, &targs, e.span);
                 self.args(None, args);
             }
-            Some(Res::Method { name, targs, .. }) => {
+            Some(Res::Method { self_ty, trait_name, name, targs }) => {
                 let (name, targs) = (name.clone(), targs.clone());
-                self.check_targs(&name, &targs, e.span);
+                let d = self.method_decl(self_ty, trait_name, &name);
+                self.check_targs(d, &name, &targs, e.span);
                 self.args(None, args);
             }
             Some(Res::Builtin(b)) if b == "old" => args.iter().for_each(|a| self.expr(&a.value, Cx::Borrow)),
@@ -749,9 +852,10 @@ impl<'a> Ax<'a> {
 
     fn method_on(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg]) {
         match self.ann.res.get(&e.id) {
-            Some(Res::Method { name, targs, .. }) => {
+            Some(Res::Method { self_ty, trait_name, name, targs }) => {
                 let (name, targs) = (name.clone(), targs.clone());
-                self.check_targs(&name, &targs, e.span);
+                let d = self.method_decl(self_ty, trait_name, &name);
+                self.check_targs(d, &name, &targs, e.span);
                 let is_static = matches!(&recv.kind, ExprKind::Ident(n) if self.lookup(n).is_none());
                 if is_static {
                     self.args(None, args);
@@ -888,8 +992,9 @@ impl<'a> Ax<'a> {
                             }
                         }
                         _ => {
+                            // `p.h = r`, `xs[i] = r`: the old value drops, then `r` moves in.
                             if self.affine(&tt) {
-                                self.err("M0487", target.span, format!("cannot store a resource (`{tt}`) into a field or element; rebuild the value, or keep the resource in its own variable"));
+                                self.own.drop_old.insert(target.id);
                             }
                             self.expr(target, Cx::Borrow);
                         }
