@@ -2455,6 +2455,22 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// Call the top-level function `name`, which takes no parameters, and return its value
+    /// (used by the differential test against the Lean reference evaluator).
+    pub fn call_fn(&mut self, name: &str) -> Result<Value<'a>, Panic> {
+        let Some(d) = self.fns.get(name).copied() else {
+            return Err(Panic { message: format!("no function `{name}`"), span: Span::default(), notes: Vec::new() });
+        };
+        self.sched = Sched::new();
+        let r = self.call_decl(d, Vec::new(), Vec::new(), Vec::new(), d.name_span);
+        self.flush();
+        match r {
+            Ok((v, _)) | Err(Ctrl::Return(v)) => Ok(v),
+            Err(Ctrl::Panic(p)) => Err(*p),
+            Err(_) => Err(Panic { message: "`break` or `continue` outside a loop".into(), span: d.name_span, notes: Vec::new() }),
+        }
+    }
+
     /// Runs `main`'s body from its statement `skip` on, with `env` holding the bindings that the
     /// statements before `skip` made in an earlier run (empty on the first run, when `main`'s
     /// capability parameter is bound here). Returns how the run ended and the bindings after it,

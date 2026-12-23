@@ -46,6 +46,15 @@ the README.
 - The language server's hover on a macro use shows its expansion, and go-to-definition jumps to
   the `macro fn`.
 - `mizan fmt` no longer prints `pub` twice on `pub macro fn`.
+- A mechanized link between the Lean model and the Rust implementation (proof/README.md, "The link to
+  the Rust implementation"): `MizanCore/Exec.lean` (`step?`, fuel-bounded `eval`, proved sound and
+  complete against `Step`) and `MizanCore/Check.lean` (`typeOf?`, `checkProgram`, proved sound against
+  `HasType`), built as the program `mizan-core-ref`; `mizan core FILE [ENTRY]` translates the Core subset
+  of a Mizan program to its input; the differential tests `lean_link_programs` (every repository program
+  in the subset, plus `tests/core/*.mz`) and `lean_link_random` (3000 generated programs, a third with a
+  planted type error) compare it with the Rust checker and interpreter, and skip without `lake`.
+- Core now traps on `Int.min % -1`, as the interpreter and the backends do (it used to give `0`).
+- `Interp::call_fn` runs a function with no parameters and returns its value.
 - The LLVM backend's rejection codes are now `M1300`-`M1306` (they were `M1100`-`M1106`, which
   clashed with the macro codes `M1101`-`M1109`).
 - REPL notes that name a location of the generated session program show `<session>`, or `<input>:L:C`

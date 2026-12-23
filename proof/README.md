@@ -9,7 +9,9 @@ no custom axiom; the theorems use only Lean's standard axioms (`propext`, `Quot.
 The proof is about the **core calculus**, defined here in Lean. It is not a proof about the Rust
 implementation: nothing here shows that `crates/mizan-check` implements the typing rules below, that
 `crates/mizan-eval` or the native backends implement the semantics below, or that surface Mizan is
-correctly desugared into Core. See "What is not covered".
+correctly desugared into Core. What connects the two is an executable checker and evaluator proved
+correct in Lean and a differential test against the Rust checker and interpreter; see "The link to
+the Rust implementation" and "What is not covered".
 
 ## Build and check
 
@@ -19,7 +21,8 @@ Lean 4.26.0, core library only (no Mathlib, no dependencies, nothing downloaded)
 export PATH=/path/to/lean-4.26.0-linux/bin:$PATH
 cd proof
 lake build        # about 50 s from a clean state
-./check.sh        # build + no sorry/admit/axiom + only standard axioms
+lake build mizan-core-ref   # the reference checker and evaluator as a program
+./check.sh        # both builds + no sorry/admit/axiom + only standard axioms
 ```
 
 `check.sh` builds the library, fails if `sorry`, `admit` or `axiom` appears in the sources, and
@@ -125,7 +128,7 @@ canonical forms (`canon_range`, `canon_bool`, `canon_arrow`, `canon_record`, `ca
 frame inversion (`Frame.typing`), unique decomposition into frames (`Frame.plug_inj`).
 
 `Examples.lean` checks that the definitions are not vacuous: `7 / 0`, `Int.max + 1`, `Int8`
-`100 + 100` and narrowing `101` to `Int[0..100]` trap; `Percent.check(101)` returns `Err`; the
+`100 + 100`, `Int.min % -1` and narrowing `101` to `Int[0..100]` trap; `-7 % 2` is `-1`; `Percent.check(101)` returns `Err`; the
 literal `101` is rejected at `Int[0..100]`; an `Int` variable is not implicitly a `Percent`; a
 `match` with a missing arm is rejected; a recursive `fact` with `requires n >= 0` and
 `ensures result >= 1`, a `var`/`while` counter and an enum `match` type-check; `fact(5)` cannot get
@@ -135,7 +138,7 @@ stuck; `fact(-1)` steps to `trap` through its precondition.
 
 | File | Lines | Contents |
 | --- | --- | --- |
-| `MizanCore/Syntax.lean` | 215 | types, operators, terms, values, the two substitutions, `locFree` |
+| `MizanCore/Syntax.lean` | 220 | types, operators, terms, values, the two substitutions, `locFree` |
 | `MizanCore/Typing.lean` | 178 | subtyping, typing rules, admissible subsumption |
 | `MizanCore/Semantics.lean` | 148 | frames, head reductions, steps, store typing |
 | `MizanCore/Weakening.lean` | 116 | list lookups, weakening, closed values |
@@ -145,15 +148,121 @@ stuck; `fact(-1)` steps to `trap` through its precondition.
 | `MizanCore/Safety.lean` | 96 | multi-step preservation, type safety, results |
 | `MizanCore/NoAlias.lean` | 146 | no aliasing of mutable state |
 | `MizanCore/Determinism.lean` | 153 | determinism, unique outcomes, contract checks |
-| `MizanCore/Examples.lean` | 187 | sanity examples |
-| `AxiomCheck.lean`, `check.sh` | 65 | completeness check |
+| `MizanCore/Examples.lean` | 199 | sanity examples |
+| `MizanCore/Exec.lean` | 543 | computable `step?` and fuel-bounded `eval`, proved against `Step` |
+| `MizanCore/Check.lean` | 628 | computable `typeOf?` and `checkProgram`, proved sound against `HasType` |
+| `RefMain.lean` | 173 | `mizan-core-ref`: S-expression reader, printer, `main` (not verified) |
+| `AxiomCheck.lean`, `check.sh` | 79 | completeness check |
+
+## The link to the Rust implementation
+
+The Rust checker and interpreter are not verified. The link to them has two parts: a reference
+checker and evaluator written in Lean and proved correct against the definitions above, and a
+differential test that runs real Mizan programs through both the Rust implementation and the
+Lean reference and requires the same answer.
+
+### Proved in Lean
+
+`MizanCore/Exec.lean` and `MizanCore/Check.lean` define functions that Lean compiles and runs, and
+prove them correct against the inductive definitions (`Step`, `HasType`) that the safety proof
+is about:
+
+- `step?_sound`, `step?_complete` (together `step?_iff`): `step? σ e = some (σ', e')` exactly when
+  `Step σ e σ' e'`. `step?` is the small-step semantics as a function.
+- `eval n σ e` runs at most `n` steps and answers `value`, `trap`, `stuck` or `outOfFuel`.
+  `eval_value_sound` and `eval_trap_sound`: a `value` or `trap` answer is reached by a run of
+  `Steps`. `eval_complete`: every run of `Steps` to a value or `trap` is found with enough fuel.
+  `eval_value_unique`, `eval_trap_unique`: that answer is the program's only outcome.
+- `typeOf?_sound` and `checkProgram_sound`: when the checker returns a type, the term has that type
+  under `HasType`. The checker is not proved complete: it may reject a well-typed term (it infers
+  one type per term and joins `if` branches by range hull), which the tests would show as a
+  disagreement with the Rust checker.
+- `eval_not_stuck`, `checked_eval_not_stuck`: an accepted program never makes `eval` answer `stuck`.
+  This is the type-safety theorem applied to the executable pair.
+
+`check.sh` requires these theorems to use only the standard axioms, like the others.
+
+`RefMain.lean` wraps the two functions as the executable `mizan-core-ref` (`lake build
+mizan-core-ref`, then `.lake/build/bin/mizan-core-ref [fuel]`). It reads one Core term per line as
+an S-expression (the syntax is at the top of `RefMain.lean`) and prints `reject`,
+`ok <type> value <v>`, `ok <type> trap` or `ok <type> fuel` (the step budget, 20 million by
+default, ran out). The reader and printer are not verified; a bug there shows up as a
+disagreement or a parse error, not as a wrong verdict that the theorems cover.
+
+### Tested against Rust
+
+`crates/mizan-check/src/core_ir.rs` translates the Core subset of surface Mizan into that format:
+an entry function with no parameters and the functions it calls. `mizan core FILE [ENTRY]` prints
+the term, or says why the program is outside the subset:
+
+- types: `Int`, `Bool`, `Unit`, `range` refinements of `Int` (and `Nat`, `Positive`), records and
+  enums of these (not generic, no invariants, not resources), `Result[R, String]` from `R.check`;
+- expressions: literals, names, `+ - * / %`, unary `-`, comparisons, `==`/`!=` on `Int` and `Bool`,
+  `and`/`or`/`not`, `if`, blocks, `let`, `var`, assignment (also `x.f = e` and `op=`), `while`
+  without invariants or measures, `assert`, calls of top-level functions (self-recursion, no
+  mutual recursion), record and enum construction, field access, `with`, `R.check(x)`, `match`
+  with flat constructor and `_` arms and no guards;
+- functions: no generics, `inout`, `sink`, ghost code, lemmas or `decreases`; `requires` and
+  `ensures` become Core contracts.
+
+The translation passes several parameters as one record, gives each record an extra first field and
+each enum an extra last case of a singleton type so that two nominal types are never the same
+structural Core type, and ascribes every binder, parameter and field to its declared type
+(`case (inj [T] 0 e) [var 0]`), since Core gives literals singleton types and records structural
+types. Sized integers (`Int8` ... `UInt64`) are outside the subset.
+
+Two cargo tests compare the two sides; both build `mizan-core-ref` and skip (pass with a note) when
+`lake` is not on PATH:
+
+- `cargo test -p mizan-cli --test lean_link_programs`: every repository program (tests, examples,
+  bench, site samples, C backend programs, and `tests/core/*.mz`, written for this test) is
+  analyzed, and each function with no parameters that is in the subset is run through the Rust
+  checker and interpreter and through `mizan-core-ref`. 59 entry functions today (42 values, 16
+  traps, 1 rejected); most repository programs print through `System` and are outside the subset.
+- `cargo test -p mizan-cli --test lean_link_random`: a deterministic generator writes 3000 programs
+  in the subset (records, enums, `match`, `check`, contracts, loops, a recursive function, edge
+  literals such as `Int.min`), a third of them with one planted type error (a wrong-typed operand,
+  an out-of-range literal, a missing `match` arm). About 2940 are compared: about 1070 values, 1200
+  traps and 680 rejections. It runs in about 4 s. `LEAN_LINK_CASES`, `LEAN_LINK_SEED` and
+  `LEAN_LINK_DUMP=<file>` change the count, the seed and dump every case.
+
+The tests require, for each entry: if the Rust checker reports an error inside the translated code,
+the Lean checker rejects; otherwise the Lean checker accepts at the translated result type, and
+either both runs trap (any Rust panic: overflow, division by zero, `requires`, `ensures`,
+`assert`) or both return the same value. These cases are skipped as not
+comparable, and counted: Rust errors outside the translated code, errors only for surface rules
+that Core does not model (M0201, arguments after the first must be named), runs that hit the
+interpreter's call-depth limit, and runs where the Lean step budget (200000 in the tests) ran out.
+
+### Disagreements found and fixed
+
+- `Int.min % -1`: Core computed the mathematical remainder `0`; the interpreter (and the native
+  backends) panic, as Rust's `checked_rem` reports overflow. Core now traps too: `ArithOp.eval`
+  takes the range and a remainder fails when the quotient of the same division is outside it,
+  which at `Int` is exactly `Int.min % -1`. The safety proof is unchanged otherwise.
+- The translator first ascribed only range types; a record literal with a wrong-typed field that
+  was never read type-checked in Core (records are structural) while Mizan rejects it. Every fixed
+  type is now ascribed.
+- `decreases` measures on loops and functions are checked at run time by the interpreter and do not
+  exist in Core, so they are outside the subset.
+
+### What the link does not give
+
+It is not a proof that the Rust implementation is correct. The Lean side is proved; the Rust side
+is only tested, on the programs above, through an unverified translator whose output the Lean
+checker checks again. Programs outside the subset (most real programs: strings, lists, I/O,
+traits, generics, concurrency) are not compared, nor are the C, LLVM and wasm backends (they are
+compared with the interpreter by their own differential tests). The Lean evaluator is small-step
+with substitution and costs time proportional to the term's depth at each step, so deep recursion
+is slow; it is a reference, not a fast interpreter.
 
 ## What is not covered
 
 The calculus is a core; these are outside it, and the proof says nothing about them:
 
 - **The implementation.** The type checker, the interpreter, the C/LLVM/wasm backends and the
-  desugaring of surface Mizan into Core are not verified against these definitions.
+  desugaring of surface Mizan into Core are not verified against these definitions. The checker and
+  interpreter are tested against the proved Lean reference (above); that is evidence, not proof.
 - **Concurrency**: scopes, tasks, actors, channels, `select`, the deterministic scheduler.
 - **Traits, generics, impls, `dyn`**, associated types; **macros**; **FFI**; **modules and packages**.
 - **The SMT layer**: `@proved`, `@total`, `mizan prove`, `--trust-proofs`, ghost code, lemmas,
@@ -172,6 +281,6 @@ The calculus is a core; these are outside it, and the proof says nothing about t
 - **Wrapping and saturating operators** (`+%`, `+|`): deliberately not modelled; every Core
   operator is checked.
 
-Known differences from the Rust implementation: Core's `%` follows mathematics at the boundary,
-so `Int.min % -1` is `0`, while Rust's `checked_rem` reports overflow there and the interpreter
-panics. Core has no call-depth limit, so unbounded recursion runs forever instead of panicking.
+Known differences from the Rust implementation: Core has no call-depth limit, so unbounded
+recursion runs forever instead of panicking; Core has no names, so the named-argument rule (M0201)
+is not modelled. (`Int.min % -1` used to be `0` in Core; it now traps, as in Rust.)

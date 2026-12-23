@@ -1,0 +1,89 @@
+// Mizan Core subset: records, enums, match, loops and recursion. See arith_edges.mz.
+type Percent = Int range 0..=100
+
+record Item {
+  price: Int
+
+  discount: Percent
+
+  taxed: Bool
+}
+
+enum Shape {
+  Dot
+  Square(side: Int)
+  Rect(w: Int, h: Int)
+}
+
+fn area(s: Shape) -> Int {
+  match s {
+    Dot => 0
+    Square(side: a) => a * a
+    Rect(w: w, h: h) => w * h
+  }
+}
+
+fn total(it: Item, qty: Int) -> Int
+  requires qty >= 0
+{
+  let base = it.price * qty
+  let off = base * it.discount / 100
+  if it.taxed { (base - off) * 114 / 100 } else { base - off }
+}
+
+fn areas() -> Int = area(Shape.Dot) + area(Shape.Square(side: 5)) + area(Shape.Rect(w: 2, h: 3))
+
+fn invoice() -> Int {
+  let it = Item(price: 250, discount: 10, taxed: true)
+  let cheaper = it with { discount: 50 }
+  total(it, qty: 3) + total(cheaper, qty: 1)
+}
+
+fn update_in_place() -> Item {
+  var it = Item(price: 1, discount: 0, taxed: false)
+  it.price = 99
+  it.discount = 5
+  it.price += 1
+  it
+}
+
+fn pick() -> Shape {
+  let n = 7
+  if n % 2 == 0 { Shape.Square(side: n) } else { Shape.Rect(w: n, h: n + 1) }
+}
+
+fn fact(n: Int) -> Int
+  requires n >= 0
+{
+  if n <= 1 { 1 } else { n * fact(n - 1) }
+}
+
+fn fact20() -> Int = fact(20)
+
+fn fact21() -> Int = fact(21) // traps: overflow
+
+fn sum_to() -> Int {
+  var acc = 0
+  var i = 1
+  while i <= 1000 {
+    acc += i
+    i += 1
+  }
+  acc
+}
+
+fn collatz_steps() -> Int {
+  var n = 27
+  var steps = 0
+  while n != 1 {
+    if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
+    steps += 1
+  }
+  steps
+}
+
+fn flags() -> Bool {
+  let a = true
+  let b = 3 < 4
+  a and not b or a == b
+}

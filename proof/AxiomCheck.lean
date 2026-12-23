@@ -18,3 +18,15 @@ open MizanCore
 #print axioms read_copies
 #print axioms declVar_fresh
 #print axioms MizanCore.Examples.fact_requires_traps
+#print axioms step?_sound
+#print axioms step?_complete
+#print axioms eval_value_sound
+#print axioms eval_trap_sound
+#print axioms eval_complete
+#print axioms eval_not_stuck
+#print axioms typeOf?_sound
+#print axioms checkProgram_sound
+#print axioms checked_eval_not_stuck
+#print axioms step?_iff
+#print axioms eval_value_unique
+#print axioms eval_trap_unique

@@ -9,3 +9,5 @@ import MizanCore.Safety
 import MizanCore.NoAlias
 import MizanCore.Determinism
 import MizanCore.Examples
+import MizanCore.Exec
+import MizanCore.Check

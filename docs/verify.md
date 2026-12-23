@@ -323,6 +323,13 @@ level, not `mizan prove`, and it is a proof about the calculus, not about the Ru
 with `lake build` and check it with `proof/check.sh`; `cargo test -p mizan-cli --test lean_proof` runs the check when
 `lake` is on PATH.
 
+The proof also contains an executable checker and evaluator for Core, proved sound against the typing rules and the
+semantics, and built as the program `mizan-core-ref`. `mizan core FILE [ENTRY]` translates the Core subset of a Mizan
+program into its input format, and two differential tests (`lean_link_programs`, `lean_link_random`) require the Rust
+checker and interpreter to agree with it on accept/reject, trap versus success and the result value, on every
+repository program in the subset and on 3000 generated programs. This tests the Rust implementation against a proved
+reference; it does not prove it. See "The link to the Rust implementation" in [`proof/README.md`](../proof/README.md).
+
 ## Tests
 
 Every program in `tests/verify` is run by `cargo test -p mizan-cli --test verify`. Added for these features:

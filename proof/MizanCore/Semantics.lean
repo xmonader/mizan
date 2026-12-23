@@ -91,7 +91,7 @@ def callBody (T1 T2 : Ty) (pre post body v : Tm) : Tm :=
 /-- Head reductions: one rule per construct, with every operand already a value. -/
 inductive Head : Store → Tm → Store → Tm → Prop
   | arith {σ : Store} {op : ArithOp} {lo hi a b : Int} :
-      Head σ (.arith op lo hi (.lit a) (.lit b)) σ (checkRange lo hi (op.eval a b))
+      Head σ (.arith op lo hi (.lit a) (.lit b)) σ (checkRange lo hi (op.eval lo hi a b))
   | cmp {σ : Store} {op : CmpOp} {a b : Int} :
       Head σ (.cmp op (.lit a) (.lit b)) σ (.bool (op.eval a b))
   | iteT {σ : Store} {e1 e2 : Tm} : Head σ (.ite (.bool true) e1 e2) σ e1

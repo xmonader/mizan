@@ -8,3 +8,7 @@ package «mizan-core» where
 
 @[default_target]
 lean_lib MizanCore where
+
+/-- The reference checker and evaluator as a program (reads S-expressions, see RefMain.lean). -/
+lean_exe «mizan-core-ref» where
+  root := `RefMain

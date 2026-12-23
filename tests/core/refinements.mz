@@ -1,0 +1,55 @@
+// Mizan Core subset: range types, `check`, contracts. See arith_edges.mz.
+type Percent = Int range 0..=100
+
+type Digit = Percent range 0..=9
+
+fn clamp(x: Int) -> Percent
+  ensures result >= 0
+{
+  match Percent.check(x) {
+    Ok(p) => p
+    Err(_) => if x < 0 { 0 } else { 100 }
+  }
+}
+
+fn half(p: Percent) -> Percent
+  ensures result <= p
+{
+  match Percent.check(p / 2) {
+    Ok(h) => h
+    Err(_) => 0
+  }
+}
+
+fn digit_sum() -> Int {
+  let d: Digit = 7
+  let p: Percent = d
+  p + d
+}
+
+fn clamp_low() -> Percent = clamp(-5)
+
+fn clamp_high() -> Percent = clamp(250)
+
+fn clamp_mid() -> Int = clamp(42) + half(clamp(99))
+
+fn needs_positive(n: Int) -> Int
+  requires n > 0
+{
+  n * 2
+}
+
+fn requires_fails() -> Int = needs_positive(0) // traps: precondition
+
+fn bad_ensures(n: Int) -> Int
+  ensures result > n
+{
+  n
+}
+
+fn ensures_fails() -> Int = bad_ensures(3) // traps: postcondition
+
+fn assert_fails() -> Unit {
+  let x = 3
+  assert x > 4
+}

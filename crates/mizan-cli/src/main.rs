@@ -15,6 +15,8 @@ const USAGE: &str = "usage:
                                           check, then run `main`
   mizan check <file.mz|project> [--format json]   type-check only
   mizan expand <file.mz|project>                  print the program after macro expansion
+  mizan core <file.mz> [entry]                    print the Mizan Core term of `entry` (no parameters)
+                                                  for the Lean reference checker (proof/RefMain.lean)
   mizan test <file.mz|project> [--format json] [--trust-proofs] [--elide-proved-checks]
                                           run `test` blocks and property-check trait laws
   mizan repl                              interactive session (reads stdin; :help for commands)
@@ -74,6 +76,9 @@ fn real_main() -> u8 {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() == 2 && args[0] == "expand" {
         return expand(&args[1]);
+    }
+    if (args.len() == 2 || args.len() == 3) && args[0] == "core" {
+        return core(&args[1], args.get(2).map(String::as_str).unwrap_or("main"));
     }
     if args.first().map(|a| a == "fmt").unwrap_or(false) {
         return fmt(&args[1..]);
@@ -503,6 +508,34 @@ fn fmt(args: &[String]) -> u8 {
 }
 
 /// `mizan expand <file|dir>`: print the program after macro expansion, formatted.
+/// `mizan core FILE [ENTRY]`: print the Mizan Core term of the function ENTRY (default `main`,
+/// no parameters) as the S-expression `proof/RefMain.lean` reads, or why it is outside the
+/// Core subset. The file need not type-check (the Lean checker then should reject the term).
+fn core(path: &str, entry: &str) -> u8 {
+    let src = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: cannot read {path}: {e}");
+            return 1;
+        }
+    };
+    let mut sm = SourceMap::default();
+    let (mods, info, diags) = mizan_check::analyze(&mut sm, path, &src);
+    match mizan_check::core_ir::translate(&mods, &info, entry) {
+        Ok(cp) => {
+            println!("{}", cp.term);
+            if !diags.is_empty() {
+                eprintln!("note: the Rust checker reports {} error(s) in this file", diags.len());
+            }
+            0
+        }
+        Err(why) => {
+            eprintln!("error: `{entry}` is outside the Mizan Core subset: {why}");
+            1
+        }
+    }
+}
+
 fn expand(path: &str) -> u8 {
     let mut sm = SourceMap::default();
     let p = std::path::Path::new(path);

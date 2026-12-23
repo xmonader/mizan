@@ -49,14 +49,19 @@ inductive ArithOp where
   | add | sub | mul | div | rem
   deriving DecidableEq
 
-/-- Mathematical result of an operator; `none` for division or remainder by zero.
-Division truncates toward zero, as Rust's `checked_div`/`checked_rem` do. -/
-def ArithOp.eval : ArithOp → Int → Int → Option Int
+/-- Result of an operator computed at the range `Int[lo..hi]`, before the range check of the
+result; `none` for division or remainder by zero. Division truncates toward zero, as Rust's
+`checked_div`/`checked_rem` do. Remainder also fails when the quotient of the same division
+is outside `[lo, hi]`: at `Int` that is exactly `Int.min % -1`, which Rust's `checked_rem`
+reports as overflow (the mathematical remainder there is `0`). -/
+def ArithOp.eval (lo hi : Int) : ArithOp → Int → Int → Option Int
   | .add, a, b => some (a + b)
   | .sub, a, b => some (a - b)
   | .mul, a, b => some (a * b)
   | .div, a, b => if b = 0 then none else some (a.tdiv b)
-  | .rem, a, b => if b = 0 then none else some (a.tmod b)
+  | .rem, a, b =>
+      if b = 0 then none
+      else if lo ≤ a.tdiv b ∧ a.tdiv b ≤ hi then some (a.tmod b) else none
 
 inductive CmpOp where
   | lt | le | gt | ge | eq | ne

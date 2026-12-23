@@ -16,6 +16,7 @@ pub mod merkle;
 pub mod semver;
 pub mod registry;
 pub mod exhaust;
+pub mod core_ir;
 pub mod types;
 
 use mizan_syntax::ast::{Module, NodeId};
