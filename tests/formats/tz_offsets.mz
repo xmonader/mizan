@@ -1,0 +1,43 @@
+import std.time.{TimeZone, Instant, DateTime, ZonedDateTime}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let zones = [
+    "Europe/Berlin",
+    "America/New_York",
+    "Australia/Lord_Howe",
+    "Asia/Kolkata",
+    "America/Sao_Paulo",
+    "Europe/Dublin",
+    "America/Nuuk",
+    "Pacific/Chatham",
+    "Africa/Casablanca",
+    "UTC",
+  ]
+  let ts = [
+    -2208988800,
+    0,
+    946684800,
+    1711846800,
+    1711850400,
+    1729990800,
+    1729994400,
+    1767225600,
+    2147483647,
+    2524608000,
+    3155760000,
+    4102444800,
+    4118000000,
+    4133980800,
+  ]
+  for name in zones {
+    let z = TimeZone.load(sys.fs.read_only(), name: name)?
+    for t in ts {
+      let i = Instant.from_unix_seconds(t)
+      let l = z.to_local(i)
+      sys.out.print_line(
+        "${name} ${t} ${l.offset} ${l.abbreviation} ${z.is_dst_at(i)} ${l.format_iso()}",
+      )
+    }
+  }
+  Ok(())
+}

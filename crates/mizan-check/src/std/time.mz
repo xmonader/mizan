@@ -2,6 +2,9 @@
 // capability (`sys.clock`, or `Clock.fake(ms)` in tests).
 module std.time
 
+import std.fs.{FsRead, FsError}
+import std.env.{Env}
+
 pub record Instant {
   unix_millis: Int
 }
@@ -237,4 +240,997 @@ impl Date {
     let dt = tm_parse(text)?
     Ok(dt.date())
   }
+}
+
+// ===== Calendar arithmetic =====
+
+impl Date {
+  // `n` months later (earlier when negative); the day is clamped to the new month's length
+  // (`2024-01-31` plus one month is `2024-02-29`).
+  fn add_months(self, n: Int) -> Date {
+    let m0 = self.year * 12 + (self.month - 1) + n
+    let y = tm_fdiv(m0, b: 12)
+    let m = m0 - y * 12 + 1
+    let dim = tm_days_in_month(y, m: m)
+    Date(year: y, month: m, day: if self.day > dim { dim } else { self.day })
+  }
+
+  fn add_years(self, n: Int) -> Date = self.add_months(n * 12)
+
+  // Days from `self` to `other` (negative when `other` is earlier).
+  fn days_until(self, other: Date) -> Int = other.days_since_epoch() - self.days_since_epoch()
+
+  // 1 for January 1st.
+  fn day_of_year(self) -> Int = self.days_since_epoch() - tm_days_from_civil(self.year, m: 1, d: 1) + 1
+
+  // The ISO 8601 week-numbering year and week (1..53): weeks start on Monday and week 1 holds
+  // the year's first Thursday.
+  fn iso_week(self) -> (Int, Int) {
+    let thursday = self.add_days(4 - self.weekday())
+    (thursday.year, (thursday.day_of_year() - 1) / 7 + 1)
+  }
+
+  fn at(self, hour: Int, minute: Int, second: Int) -> DateTime = DateTime(
+    year: self.year,
+    month: self.month,
+    day: self.day,
+    hour: hour,
+    minute: minute,
+    second: second,
+    millis: 0,
+  )
+}
+
+impl DateTime {
+  fn plus(self, d: Duration) -> DateTime = DateTime.from_unix_millis(
+    self.to_unix_millis() + d.to_millis(),
+  )
+
+  fn minus(self, d: Duration) -> DateTime = DateTime.from_unix_millis(
+    self.to_unix_millis() - d.to_millis(),
+  )
+
+  // The calendar parts moved by months or days, the time of day kept.
+  fn add_months(self, n: Int) -> DateTime = self.date().add_months(n).at(
+    self.hour,
+    minute: self.minute,
+    second: self.second,
+  ).with_millis(
+    self.millis,
+  )
+
+  fn add_days(self, n: Int) -> DateTime = self.date().add_days(n).at(
+    self.hour,
+    minute: self.minute,
+    second: self.second,
+  ).with_millis(
+    self.millis,
+  )
+
+  fn with_millis(self, ms: Int) -> DateTime = DateTime(
+    year: self.year,
+    month: self.month,
+    day: self.day,
+    hour: self.hour,
+    minute: self.minute,
+    second: self.second,
+    millis: ms,
+  )
+
+  // The time between two civil times read as UTC.
+  fn since(self, earlier: DateTime) -> Duration = (self.to_unix_millis() - earlier.to_unix_millis()).millis
+
+  // Formatted with `strftime`-style directives (see `tm_format` and docs/stdlib.md), as UTC.
+  fn format(self, pattern: String) -> String = tm_format(self, off: 0, abbr: "UTC", pat: pattern)
+
+  // Parsed with the same directives; an offset (`%z`) converts the result to UTC.
+  fn parse_format(text: String, pattern: String) -> Result[DateTime, String] {
+    let z = tm_strptime(text, pat: pattern)?
+    Ok(z.to_utc())
+  }
+}
+
+impl Instant {
+  fn format(self, pattern: String) -> String = self.to_datetime().format(pattern)
+
+  fn to_unix_seconds(self) -> Int = tm_fdiv(self.unix_millis, b: 1000)
+
+  fn from_unix_seconds(s: Int) -> Instant = Instant(unix_millis: s * 1000)
+}
+
+// ===== Durations =====
+
+// `1h2m3.5s` style text: hours, minutes, seconds with up to three decimals; `0s` for zero,
+// `250ms` below one second, a leading `-` when negative.
+pub fn format_duration(d: Duration) -> String {
+  let ms0 = d.to_millis()
+  if ms0 == 0 { return "0s" }
+  let neg = ms0 < 0
+  let ms = if neg { 0 - ms0 } else { ms0 }
+  var out = if neg { "-" } else { "" }
+  if ms < 1000 { return out + "${ms}ms" }
+  let h = ms / 3600000
+  let m = ms / 60000 % 60
+  let s = ms / 1000 % 60
+  let frac = ms % 1000
+  if h > 0 { out = out + "${h}h" }
+  if h > 0 or m > 0 { out = out + "${m}m" }
+  var st = "${s}"
+  if frac > 0 {
+    var f = tm_pad(frac, width: 3)
+    while f.ends_with("0") {
+      f = f.slice(0, f.len() - 1)
+    }
+    st = st + "." + f
+  }
+  out + st + "s"
+}
+
+// The inverse of `format_duration`, also accepting `d` (days), `ms`, fractions on any unit
+// (`1.5h`) and several parts in any order of size (`2h30m`, `90s`); results are whole milliseconds.
+pub fn parse_duration(text: String) -> Result[Duration, String] {
+  let cs = text.chars()
+  let bad = "invalid duration `" + text + "`"
+  if cs.is_empty() { return Err(bad + ": it is empty") }
+  var i = 0
+  var neg = false
+  if cs[0] == "-" or cs[0] == "+" {
+    neg = cs[0] == "-"
+    i = 1
+  }
+  if text == "0" { return Ok(0.millis) }
+  var total = 0
+  var parts = 0
+  while i < cs.len() {
+    var whole = 0
+    var frac = 0
+    var scale = 1
+    var digits = 0
+    while i < cs.len() and "0123456789".contains(cs[i]) {
+      if whole > 922337203685477 { return Err(bad + ": it is too large") }
+      whole = whole * 10 + cs[i].codes()[0] - 48
+      digits += 1
+      i += 1
+    }
+    if i < cs.len() and cs[i] == "." {
+      i += 1
+      while i < cs.len() and "0123456789".contains(cs[i]) {
+        if scale < 1000000000 {
+          frac = frac * 10 + cs[i].codes()[0] - 48
+          scale *= 10
+        }
+        digits += 1
+        i += 1
+      }
+    }
+    if digits == 0 { return Err(bad + ": expected a number at character ${i}") }
+    var unit = ""
+    while i < cs.len() and not "0123456789.".contains(cs[i]) {
+      unit = unit + cs[i]
+      i += 1
+    }
+    let per = if unit == "ms" {
+      1
+    } else if unit == "s" {
+      1000
+    } else if unit == "m" {
+      60000
+    } else if unit == "h" {
+      3600000
+    } else if unit == "d" {
+      86400000
+    } else {
+      -1
+    }
+    if per < 0 {
+      return Err(
+        bad + (if unit == "" {
+          ": a number needs a unit (ms, s, m, h, d)"
+        } else {
+          ": unknown unit `" + unit + "`"
+        }),
+      )
+    }
+    if whole > 9223372036854 / per * 1000 { return Err(bad + ": it is too large") }
+    total = total + whole * per + frac * per / scale
+    parts += 1
+  }
+  Ok((if neg { 0 - total } else { total }).millis)
+}
+
+// ===== Formatting and parsing with directives =====
+
+fn tm_month_names() -> List[String] = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+]
+
+fn tm_day_names() -> List[String] = [
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+  "Sunday",
+]
+
+fn tm_offset_text(off: Int, colon: Bool) -> String {
+  let a = if off < 0 { 0 - off } else { off }
+  let sign = if off < 0 { "-" } else { "+" }
+  let sep = if colon { ":" } else { "" }
+  let secs = if a % 60 == 0 { "" } else { sep + tm_pad(a % 60, width: 2) }
+  sign + tm_pad(a / 3600, width: 2) + sep + tm_pad(a / 60 % 60, width: 2) + secs
+}
+
+// %Y %y %m %d %e %j %H %I %M %S %L (milliseconds) %p %a %A %b %B %u (1 = Monday) %w (0 = Sunday)
+// %z (+hhmm) %:z (+hh:mm) %Z (abbreviation) %s (Unix seconds) %F (%Y-%m-%d) %T (%H:%M:%S) %%.
+// Any other directive is kept as written.
+fn tm_format(d: DateTime, off: Int, abbr: String, pat: String) -> String {
+  let cs = pat.chars()
+  var out: List[String] = []
+  var i = 0
+  while i < cs.len() {
+    if cs[i] != "%" or i + 1 >= cs.len() {
+      out.push(cs[i])
+      i += 1
+      continue
+    }
+    var c = cs[i + 1]
+    var colon = false
+    if c == ":" and i + 2 < cs.len() and cs[i + 2] == "z" {
+      colon = true
+      c = "z"
+      i += 1
+    }
+    i += 2
+    let wd = d.date().weekday()
+    out.push(
+      if c == "Y" {
+        tm_pad(d.year, width: 4)
+      } else if c == "y" {
+        tm_pad((d.year % 100 + 100) % 100, width: 2)
+      } else if c == "m" {
+        tm_pad(d.month, width: 2)
+      } else if c == "d" {
+        tm_pad(d.day, width: 2)
+      } else if c == "e" {
+        "${d.day}".pad_left(2, " ")
+      } else if c == "j" {
+        tm_pad(d.date().day_of_year(), width: 3)
+      } else if c == "H" {
+        tm_pad(d.hour, width: 2)
+      } else if c == "I" {
+        tm_pad(if d.hour % 12 == 0 { 12 } else { d.hour % 12 }, width: 2)
+      } else if c == "M" {
+        tm_pad(d.minute, width: 2)
+      } else if c == "S" {
+        tm_pad(d.second, width: 2)
+      } else if c == "L" {
+        tm_pad(d.millis, width: 3)
+      } else if c == "p" {
+        if d.hour < 12 { "AM" } else { "PM" }
+      } else if c == "a" {
+        tm_day_names()[wd - 1].slice(0, 3)
+      } else if c == "A" {
+        tm_day_names()[wd - 1]
+      } else if c == "b" {
+        tm_month_names()[d.month - 1].slice(0, 3)
+      } else if c == "B" {
+        tm_month_names()[d.month - 1]
+      } else if c == "u" {
+        "${wd}"
+      } else if c == "w" {
+        "${wd % 7}"
+      } else if c == "z" {
+        tm_offset_text(off, colon: colon)
+      } else if c == "Z" {
+        abbr
+      } else if c == "s" {
+        "${tm_fdiv(d.to_unix_millis(), b: 1000) - off}"
+      } else if c == "F" {
+        d.date().format_iso()
+      } else if c == "T" {
+        tm_pad(d.hour, width: 2) + ":" + tm_pad(d.minute, width: 2) + ":" + tm_pad(
+          d.second,
+          width: 2,
+        )
+      } else if c == "%" {
+        "%"
+      } else {
+        "%" + (if colon { ":" } else { "" }) + c
+      },
+    )
+  }
+  out.join("")
+}
+
+fn tm_take_num(cs: List[String], at: Int, max: Int, text: String) -> Result[(Int, Int), String] {
+  var v = 0
+  var i = at
+  while i < cs.len() and i - at < max and "0123456789".contains(cs[i]) {
+    v = v * 10 + cs[i].codes()[0] - 48
+    i += 1
+  }
+  if i == at {
+    return Err("`" + text + "` does not match the pattern: expected a number at character ${at}")
+  }
+  Ok((v, i))
+}
+
+fn tm_take_name(cs: List[String], at: Int, names: List[String], text: String) -> Result[(Int, Int), String] {
+  var k = 0
+  while k < names.len() {
+    for cand in [names[k], names[k].chars().take(3).join("")] {
+      let n = cand.len()
+      if at + n <= cs.len() and cs.slice(at, at + n).join("").to_lower() == cand.to_lower() {
+        return Ok((k + 1, at + n))
+      }
+    }
+    k += 1
+  }
+  Err("`" + text + "` does not match the pattern: expected a name at character ${at}")
+}
+
+// The directives of `tm_format` that carry values (%Y %m %d %e %H %I %M %S %L %p %b %B %a %A
+// %z %Z %F %T %y %j %s %%); a parsed offset is kept.
+fn tm_strptime(text: String, pat: String) -> Result[ZonedDateTime, String] {
+  let ps = pat.replace("%F", "%Y-%m-%d").replace("%T", "%H:%M:%S").chars()
+  let cs = text.chars()
+  let fail = "`" + text + "` does not match the pattern `" + pat + "`"
+  var y = 1970
+  var mo = 1
+  var d = 1
+  var h = 0
+  var mi = 0
+  var s = 0
+  var ms = 0
+  var off = 0
+  var pm = -1
+  var doy = -1
+  var unix: Option[Int] = None
+  var abbr = ""
+  var i = 0
+  var p = 0
+  while p < ps.len() {
+    if ps[p] != "%" or p + 1 >= ps.len() {
+      if i >= cs.len() or cs[i] != ps[p] {
+        return Err(fail + ": expected `" + ps[p] + "` at character ${i}")
+      }
+      i += 1
+      p += 1
+      continue
+    }
+    var c = ps[p + 1]
+    p += 2
+    if c == ":" and p < ps.len() and ps[p] == "z" {
+      c = "z"
+      p += 1
+    }
+    if c == "%" {
+      if i >= cs.len() or cs[i] != "%" { return Err(fail + ": expected `%` at character ${i}") }
+      i += 1
+    } else if c == "Y" {
+      var sign = 1
+      if i < cs.len() and cs[i] == "-" {
+        sign = -1
+        i += 1
+      }
+      let r = tm_take_num(cs, at: i, max: 6, text: text)?
+      y = sign * r.0
+      i = r.1
+    } else if c == "y" {
+      let r = tm_take_num(cs, at: i, max: 2, text: text)?
+      y = if r.0 < 69 { 2000 + r.0 } else { 1900 + r.0 }
+      i = r.1
+    } else if c == "m" or c == "d" or c == "e" or c == "H" or c == "I" or c == "M" or c == "S" or c == "j" or c == "L" {
+      if c == "e" and i < cs.len() and cs[i] == " " { i += 1 }
+      let r = tm_take_num(cs, at: i, max: if c == "j" or c == "L" { 3 } else { 2 }, text: text)?
+      i = r.1
+      if c == "m" { mo = r.0 }
+      if c == "d" or c == "e" { d = r.0 }
+      if c == "H" or c == "I" { h = r.0 }
+      if c == "M" { mi = r.0 }
+      if c == "S" { s = r.0 }
+      if c == "j" { doy = r.0 }
+      if c == "L" { ms = r.0 }
+    } else if c == "s" {
+      var sign = 1
+      if i < cs.len() and cs[i] == "-" {
+        sign = -1
+        i += 1
+      }
+      let r = tm_take_num(cs, at: i, max: 18, text: text)?
+      unix = Some(sign * r.0)
+      i = r.1
+    } else if c == "b" or c == "B" {
+      let r = tm_take_name(cs, at: i, names: tm_month_names(), text: text)?
+      mo = r.0
+      i = r.1
+    } else if c == "a" or c == "A" {
+      let r = tm_take_name(cs, at: i, names: tm_day_names(), text: text)?
+      i = r.1
+    } else if c == "p" {
+      let r = tm_take_name(cs, at: i, names: ["AM", "PM"], text: text)?
+      pm = r.0 - 1
+      i = r.1
+    } else if c == "Z" {
+      let st = i
+      while i < cs.len() and (cs[i].to_upper() != cs[i].to_lower() or cs[i] == "+" or cs[i] == "-" or "0123456789".contains(
+        cs[i],
+      )) {
+        i += 1
+      }
+      abbr = cs.slice(st, i).join("")
+    } else if c == "z" {
+      if i < cs.len() and (cs[i] == "Z" or cs[i] == "z") {
+        i += 1
+        off = 0
+      } else {
+        if i >= cs.len() or cs[i] != "+" and cs[i] != "-" {
+          return Err(fail + ": expected an offset at character ${i}")
+        }
+        let sign = if cs[i] == "-" { -1 } else { 1 }
+        let r = tm_take_num(cs, at: i + 1, max: 2, text: text)?
+        i = r.1
+        if i < cs.len() and cs[i] == ":" { i += 1 }
+        let r2 = tm_take_num(cs, at: i, max: 2, text: text)?
+        i = r2.1
+        if r.0 > 23 or r2.0 > 59 { return Err(fail + ": the offset is out of range") }
+        off = sign * (r.0 * 3600 + r2.0 * 60)
+      }
+    } else {
+      return Err("unknown directive `%" + c + "` in the pattern `" + pat + "`")
+    }
+  }
+  if i != cs.len() { return Err(fail + ": unexpected text at character ${i}") }
+  match unix {
+    Some(u) => {
+      let utc = DateTime.from_unix_seconds(u)
+      return Ok(ZonedDateTime(local: utc.plus(off.seconds), offset: off, abbreviation: abbr))
+    }
+    None => ()
+  }
+  if pm >= 0 {
+    if h < 1 or h > 12 { return Err(fail + ": the hour ${h} is out of range for %I") }
+    h = h % 12 + pm * 12
+  }
+  if doy > 0 {
+    let dd = Date.from_days(tm_days_from_civil(y, m: 1, d: 1) + doy - 1)
+    if dd.year != y { return Err(fail + ": day of the year ${doy} is out of range") }
+    mo = dd.month
+    d = dd.day
+  }
+  if mo < 1 or mo > 12 { return Err(fail + ": month ${mo} is out of range") }
+  if d < 1 or d > tm_days_in_month(y, m: mo) { return Err(fail + ": day ${d} is out of range") }
+  if h > 23 or mi > 59 or s > 59 { return Err(fail + ": the time of day is out of range") }
+  Ok(
+    ZonedDateTime(
+      local: DateTime(year: y, month: mo, day: d, hour: h, minute: mi, second: s, millis: ms),
+      offset: off,
+      abbreviation: abbr,
+    ),
+  )
+}
+
+// ===== Time zones =====
+
+// A civil time with the UTC offset (seconds east) in force there and its abbreviation (`CET`).
+pub record ZonedDateTime {
+  local: DateTime
+  offset: Int
+  abbreviation: String
+}
+
+impl ZonedDateTime {
+  fn to_instant(self) -> Instant = Instant(
+    unix_millis: self.local.to_unix_millis() - self.offset * 1000,
+  )
+
+  fn to_utc(self) -> DateTime = DateTime.from_unix_millis(
+    self.local.to_unix_millis() - self.offset * 1000,
+  )
+
+  // `2026-12-23T10:00:00+02:00` (`.mmm` when the milliseconds are not zero; `Z` for offset 0).
+  fn format_iso(self) -> String {
+    let base = self.local.format_iso()
+    let body = base.slice(0, base.len() - 1)
+    if self.offset == 0 { base } else { body + tm_offset_text(self.offset, colon: true) }
+  }
+
+  fn format(self, pattern: String) -> String = tm_format(
+    self.local,
+    off: self.offset,
+    abbr: self.abbreviation,
+    pat: pattern,
+  )
+
+  // An ISO 8601 date-time with `Z` or `+hh:mm`, the offset kept.
+  fn parse_iso(text: String) -> Result[ZonedDateTime, String] {
+    let utc = tm_parse(text)?
+    let cs = text.chars()
+    var off = 0
+    if cs.len() >= 6 {
+      let sg = cs[cs.len() - 6]
+      if (sg == "+" or sg == "-") and cs[cs.len() - 3] == ":" {
+        let hh = Int.parse(cs.slice(cs.len() - 5, cs.len() - 3).join("")).or(0)
+        let mm = Int.parse(cs.slice(cs.len() - 2, cs.len()).join("")).or(0)
+        off = (hh * 3600 + mm * 60) * (if sg == "-" { -1 } else { 1 })
+      }
+    }
+    Ok(ZonedDateTime(local: utc.plus(off.seconds), offset: off, abbreviation: ""))
+  }
+
+  fn parse_format(text: String, pattern: String) -> Result[ZonedDateTime, String] = tm_strptime(
+    text,
+    pat: pattern,
+  )
+}
+
+// When a POSIX TZ rule switches: `kind` 0 is `Mm.w.d` (day `day` of week `week` of `month`,
+// week 5 the last), 1 is `Jn` (1..365, February 29 never counted), 2 is `n` (0..365); `secs` is
+// the local time of day of the switch.
+pub record TzWhen {
+  kind: Int
+  month: Int
+  week: Int
+  day: Int
+  n: Int
+  secs: Int
+}
+
+// The rule a POSIX TZ string such as `CET-1CEST,M3.5.0,M10.5.0/3` describes (offsets in seconds
+// east of UTC).
+pub record TzRule {
+  std_abbr: String
+  std_offset: Int
+  dst_abbr: String
+  dst_offset: Int
+  has_dst: Bool
+  start: TzWhen
+  end: TzWhen
+}
+
+// A time zone: the transitions of a TZif file (RFC 8536) and, for later instants, its POSIX
+// rule. `offsets`, `dsts` and `abbrs` describe each local-time type; `kinds[i]` is the type in
+// force from `times[i]` (Unix seconds).
+pub record TimeZone {
+  name: String
+  times: List[Int]
+  kinds: List[Int]
+  offsets: List[Int]
+  dsts: List[Bool]
+  abbrs: List[String]
+  rule: Option[TzRule]
+}
+
+fn tz_u32(b: Bytes, at: Int) -> Int = ((Int.from(b[at]) * 256 + Int.from(b[at + 1])) * 256 + Int.from(
+  b[at + 2],
+)) * 256 + Int.from(b[at + 3])
+
+fn tz_i32(b: Bytes, at: Int) -> Int {
+  let u = tz_u32(b, at: at)
+  if u >= 2147483648 { u - 4294967296 } else { u }
+}
+
+fn tz_i64(b: Bytes, at: Int) -> Int {
+  var v = 0
+  var k = 0
+  while k < 8 {
+    v = v.wrapping_mul(256).wrapping_add(Int.from(b[at + k]))
+    k += 1
+  }
+  v
+}
+
+fn tz_parse_tzif(name: String, b: Bytes) -> Result[TimeZone, String] {
+  let bad = "`" + name + "` is not a valid TZif file"
+  if b.len() < 44 or b.slice(0, 4) != "TZif".to_bytes() { return Err(bad + ": no TZif header") }
+  var at = 0
+  var wide = false
+  if Int.from(b[4]) >= 50 {
+    let isut0 = tz_u32(b, at: 20)
+    let isstd0 = tz_u32(b, at: 24)
+    let leap0 = tz_u32(b, at: 28)
+    let time0 = tz_u32(b, at: 32)
+    let type0 = tz_u32(b, at: 36)
+    let char0 = tz_u32(b, at: 40)
+    at = 44 + time0 * 5 + type0 * 6 + char0 + leap0 * 8 + isstd0 + isut0
+    if at + 44 > b.len() or b.slice(at, at + 4) != "TZif".to_bytes() {
+      return Err(bad + ": the version 2 header is missing")
+    }
+    wide = true
+  }
+  let isut = tz_u32(b, at: at + 20)
+  let isstd = tz_u32(b, at: at + 24)
+  let leap = tz_u32(b, at: at + 28)
+  let timecnt = tz_u32(b, at: at + 32)
+  let typecnt = tz_u32(b, at: at + 36)
+  let charcnt = tz_u32(b, at: at + 40)
+  let tw = if wide { 8 } else { 4 }
+  let data = at + 44
+  let end = data + timecnt * (tw + 1) + typecnt * 6 + charcnt + leap * (tw + 4) + isstd + isut
+  if typecnt == 0 or end > b.len() { return Err(bad + ": it is truncated") }
+  var times: List[Int] = []
+  var kinds: List[Int] = []
+  var i = 0
+  while i < timecnt {
+    times.push(if wide { tz_i64(b, at: data + i * 8) } else { tz_i32(b, at: data + i * 4) })
+    let k = Int.from(b[data + timecnt * tw + i])
+    if k >= typecnt { return Err(bad + ": a transition names a missing type") }
+    kinds.push(k)
+    i += 1
+  }
+  let tt = data + timecnt * (tw + 1)
+  let chars = tt + typecnt * 6
+  var offsets: List[Int] = []
+  var dsts: List[Bool] = []
+  var abbrs: List[String] = []
+  i = 0
+  while i < typecnt {
+    offsets.push(tz_i32(b, at: tt + i * 6))
+    dsts.push(Int.from(b[tt + i * 6 + 4]) != 0)
+    var j = chars + Int.from(b[tt + i * 6 + 5])
+    var name_bytes: List[Int] = []
+    while j < chars + charcnt and Int.from(b[j]) != 0 {
+      name_bytes.push(Int.from(b[j]))
+      j += 1
+    }
+    abbrs.push(Bytes.from_ints(name_bytes).to_text_lossy())
+    i += 1
+  }
+  var rule: Option[TzRule] = None
+  if wide and end < b.len() and Int.from(b[end]) == 10 {
+    var j = end + 1
+    while j < b.len() and Int.from(b[j]) != 10 {
+      j += 1
+    }
+    let spec = b.slice(end + 1, j).to_text_lossy()
+    if spec != "" {
+      rule = match tz_posix(spec) {
+        Ok(r) => Some(r)
+        Err(m) => return Err(bad + ": " + m)
+      }
+    }
+  }
+  Ok(
+    TimeZone(
+      name: name,
+      times: times,
+      kinds: kinds,
+      offsets: offsets,
+      dsts: dsts,
+      abbrs: abbrs,
+      rule: rule,
+    ),
+  )
+}
+
+record TzCur {
+  cs: List[String]
+  pos: Int
+}
+
+fn tz_peek(c: TzCur) -> String = if c.pos < c.cs.len() { c.cs[c.pos] } else { "" }
+
+fn tz_abbr(inout c: TzCur) -> Result[String, String] {
+  var out: List[String] = []
+  if tz_peek(c) == "<" {
+    c.pos += 1
+    while tz_peek(c) != ">" {
+      if tz_peek(c) == "" { return Err("an unclosed `<` in the zone name") }
+      out.push(tz_peek(c))
+      c.pos += 1
+    }
+    c.pos += 1
+  } else {
+    while tz_peek(c) != "" and tz_peek(c).to_upper() != tz_peek(c).to_lower() {
+      out.push(tz_peek(c))
+      c.pos += 1
+    }
+  }
+  if out.len() < 3 { return Err("a zone name needs at least three characters") }
+  Ok(out.join(""))
+}
+
+// `[+-]hh[:mm[:ss]]` as seconds.
+fn tz_hms(inout c: TzCur, max_hours: Int) -> Result[Int, String] {
+  var sign = 1
+  if tz_peek(c) == "+" or tz_peek(c) == "-" {
+    if tz_peek(c) == "-" { sign = -1 }
+    c.pos += 1
+  }
+  var parts: List[Int] = []
+  while parts.len() < 3 {
+    var v = 0
+    var n = 0
+    while "0123456789".contains(tz_peek(c)) and tz_peek(c) != "" and n < 3 {
+      v = v * 10 + tz_peek(c).codes()[0] - 48
+      n += 1
+      c.pos += 1
+    }
+    if n == 0 { return Err("expected a number in an offset or time") }
+    parts.push(v)
+    if tz_peek(c) != ":" { break }
+    c.pos += 1
+  }
+  if parts[0] > max_hours or parts.len() > 1 and parts[1] > 59 or parts.len() > 2 and parts[2] > 59 {
+    return Err("an offset or time is out of range")
+  }
+  let mm = if parts.len() > 1 { parts[1] } else { 0 }
+  let ss = if parts.len() > 2 { parts[2] } else { 0 }
+  Ok(sign * (parts[0] * 3600 + mm * 60 + ss))
+}
+
+fn tz_int(inout c: TzCur) -> Result[Int, String] {
+  var v = 0
+  var n = 0
+  while tz_peek(c) != "" and "0123456789".contains(tz_peek(c)) {
+    v = v * 10 + tz_peek(c).codes()[0] - 48
+    n += 1
+    c.pos += 1
+  }
+  if n == 0 or n > 3 { return Err("expected a number in a rule date") }
+  Ok(v)
+}
+
+fn tz_when(inout c: TzCur) -> Result[TzWhen, String] {
+  var w = TzWhen(kind: 2, month: 0, week: 0, day: 0, n: 0, secs: 7200)
+  if tz_peek(c) == "M" {
+    c.pos += 1
+    let m = tz_int(inout c)?
+    if tz_peek(c) != "." { return Err("expected `.` in an `M` rule") }
+    c.pos += 1
+    let wk = tz_int(inout c)?
+    if tz_peek(c) != "." { return Err("expected `.` in an `M` rule") }
+    c.pos += 1
+    let d = tz_int(inout c)?
+    if m < 1 or m > 12 or wk < 1 or wk > 5 or d > 6 { return Err("an `M` rule is out of range") }
+    w = TzWhen(kind: 0, month: m, week: wk, day: d, n: 0, secs: 7200)
+  } else if tz_peek(c) == "J" {
+    c.pos += 1
+    let n = tz_int(inout c)?
+    if n < 1 or n > 365 { return Err("a `J` day is out of range") }
+    w = TzWhen(kind: 1, month: 0, week: 0, day: 0, n: n, secs: 7200)
+  } else {
+    let n = tz_int(inout c)?
+    if n > 365 { return Err("a day of the year is out of range") }
+    w = TzWhen(kind: 2, month: 0, week: 0, day: 0, n: n, secs: 7200)
+  }
+  if tz_peek(c) == "/" {
+    c.pos += 1
+    let t = tz_hms(inout c, max_hours: 167)?
+    w = TzWhen(kind: w.kind, month: w.month, week: w.week, day: w.day, n: w.n, secs: t)
+  }
+  Ok(w)
+}
+
+fn tz_posix(spec: String) -> Result[TzRule, String] {
+  var c = TzCur(cs: spec.chars(), pos: 0)
+  let sa = tz_abbr(inout c)?
+  let so = 0 - tz_hms(inout c, max_hours: 24)?
+  let none = TzWhen(kind: 2, month: 0, week: 0, day: 0, n: 0, secs: 0)
+  if tz_peek(c) == "" {
+    return Ok(
+      TzRule(
+        std_abbr: sa,
+        std_offset: so,
+        dst_abbr: sa,
+        dst_offset: so,
+        has_dst: false,
+        start: none,
+        end: none,
+      ),
+    )
+  }
+  let da = tz_abbr(inout c)?
+  var dof = so + 3600
+  if tz_peek(c) != "," and tz_peek(c) != "" { dof = 0 - tz_hms(inout c, max_hours: 24)? }
+  var start = TzWhen(kind: 0, month: 3, week: 2, day: 0, n: 0, secs: 7200)
+  var end = TzWhen(kind: 0, month: 11, week: 1, day: 0, n: 0, secs: 7200)
+  if tz_peek(c) == "," {
+    c.pos += 1
+    start = tz_when(inout c)?
+    if tz_peek(c) != "," { return Err("expected `,` before the end of daylight time") }
+    c.pos += 1
+    end = tz_when(inout c)?
+  }
+  if tz_peek(c) != "" {
+    return Err("unexpected text at character ${c.pos} of the TZ rule `" + spec + "`")
+  }
+  Ok(
+    TzRule(
+      std_abbr: sa,
+      std_offset: so,
+      dst_abbr: da,
+      dst_offset: dof,
+      has_dst: true,
+      start: start,
+      end: end,
+    ),
+  )
+}
+
+// Unix seconds of a rule's switch in `year`, read as UTC (the caller subtracts the offset).
+fn tz_when_local(w: TzWhen, year: Int) -> Int {
+  let jan1 = tm_days_from_civil(year, m: 1, d: 1)
+  var days = jan1 + w.n
+  if w.kind == 0 {
+    let first = tm_days_from_civil(year, m: w.month, d: 1)
+    let wd = first + 4 - tm_fdiv(first + 4, b: 7) * 7
+    var off = (w.day - wd + 7) % 7 + (w.week - 1) * 7
+    while off >= tm_days_in_month(year, m: w.month) {
+      off -= 7
+    }
+    days = first + off
+  } else if w.kind == 1 {
+    days = jan1 + w.n - 1 + (if tm_is_leap(year) and w.n >= 60 { 1 } else { 0 })
+  }
+  days * 86400 + w.secs
+}
+
+// (offset, is DST, abbreviation) of a rule at Unix second `t`.
+fn tz_rule_at(r: TzRule, t: Int) -> (Int, Bool, String) {
+  if not r.has_dst { return (r.std_offset, false, r.std_abbr) }
+  let y = DateTime.from_unix_seconds(t + r.std_offset).year
+  let s = tz_when_local(r.start, year: y) - r.std_offset
+  let e = tz_when_local(r.end, year: y) - r.dst_offset
+  let dst = if s < e { s <= t and t < e } else { not (e <= t and t < s) }
+  if dst { (r.dst_offset, true, r.dst_abbr) } else { (r.std_offset, false, r.std_abbr) }
+}
+
+fn tz_at(z: TimeZone, t: Int) -> (Int, Bool, String) {
+  let n = z.times.len()
+  if n == 0 or t >= z.times[n - 1] {
+    match z.rule {
+      Some(r) => return tz_rule_at(r, t: t)
+      None => ()
+    }
+  }
+  if z.offsets.is_empty() { return (0, false, "UTC") }
+  if n == 0 or t < z.times[0] { return (z.offsets[0], z.dsts[0], z.abbrs[0]) }
+  var lo = 0
+  var hi = n - 1
+  while lo < hi {
+    let mid = (lo + hi + 1) / 2
+    if z.times[mid] <= t { lo = mid } else { hi = mid - 1 }
+  }
+  let k = z.kinds[lo]
+  (z.offsets[k], z.dsts[k], z.abbrs[k])
+}
+
+impl TimeZone {
+  fn utc() -> TimeZone = TimeZone(
+    name: "UTC",
+    times: [],
+    kinds: [],
+    offsets: [0],
+    dsts: [false],
+    abbrs: ["UTC"],
+    rule: None,
+  )
+
+  // A zone that is always `offset_seconds` east of UTC, named like `+05:30`.
+  fn fixed(offset_seconds: Int) -> TimeZone {
+    let n = if offset_seconds == 0 { "UTC" } else { tm_offset_text(offset_seconds, colon: true) }
+    TimeZone(
+      name: n,
+      times: [],
+      kinds: [],
+      offsets: [offset_seconds],
+      dsts: [false],
+      abbrs: [n],
+      rule: None,
+    )
+  }
+
+  // A zone from a POSIX TZ string (`EST5EDT,M3.2.0,M11.1.0`, `<+0530>-5:30`).
+  fn from_posix(spec: String) -> Result[TimeZone, String] {
+    let r = tz_posix(spec)?
+    Ok(
+      TimeZone(
+        name: spec,
+        times: [],
+        kinds: [],
+        offsets: [r.std_offset],
+        dsts: [false],
+        abbrs: [r.std_abbr],
+        rule: Some(r),
+      ),
+    )
+  }
+
+  // A zone from the bytes of a TZif file (versions 1 to 4).
+  fn from_tzif(name: String, data: Bytes) -> Result[TimeZone, String] = tz_parse_tzif(name, b: data)
+
+  // `/usr/share/zoneinfo/<name>` (`Europe/Berlin`), read through `fs`.
+  fn load(fs: FsRead, name: String) -> Result[TimeZone, String] {
+    if name == "" or name.starts_with("/") or name.split("/").any(
+      fn(p) => p == ".." or p == "." or p == "",
+    ) {
+      return Err("`" + name + "` is not a time zone name")
+    }
+    match fs.read_bytes(Path.from("/usr/share/zoneinfo/" + name)) {
+      Ok(b) => tz_parse_tzif(name, b: b)
+      Err(e) => Err("time zone `" + name + "`: " + e.message())
+    }
+  }
+
+  // The zone of this machine: `TZ` from `env` (a zone name, `:name`, an absolute TZif path or a
+  // POSIX rule), else `/etc/localtime`, else UTC.
+  fn local(fs: FsRead, env: Env) -> Result[TimeZone, String] {
+    match env.get("TZ") {
+      Some(tz0) => {
+        let tz = if tz0.starts_with(":") { tz0.slice(1, tz0.len()) } else { tz0 }
+        if tz == "" or tz == "UTC" { return Ok(TimeZone.utc()) }
+        if tz.starts_with("/") {
+          return match fs.read_bytes(Path.from(tz)) {
+            Ok(b) => tz_parse_tzif(tz, b: b)
+            Err(e) => Err("time zone file " + e.message())
+          }
+        }
+        match TimeZone.load(fs, name: tz) {
+          Ok(z) => Ok(z)
+          Err(m) => match TimeZone.from_posix(tz) {
+            Ok(z) => Ok(z)
+            Err(_) => Err(m)
+          }
+        }
+      }
+      None => match fs.read_bytes(Path.from("/etc/localtime")) {
+        Ok(b) => tz_parse_tzif("localtime", b: b)
+        Err(_) => Ok(TimeZone.utc())
+      }
+    }
+  }
+
+  // Seconds east of UTC at `t`.
+  fn offset_at(self, t: Instant) -> Int = tz_at(self, t: t.to_unix_seconds()).0
+
+  fn is_dst_at(self, t: Instant) -> Bool = tz_at(self, t: t.to_unix_seconds()).1
+
+  fn abbreviation_at(self, t: Instant) -> String = tz_at(self, t: t.to_unix_seconds()).2
+
+  // The civil time here at `t`.
+  fn to_local(self, t: Instant) -> ZonedDateTime {
+    let a = tz_at(self, t: t.to_unix_seconds())
+    ZonedDateTime(
+      local: DateTime.from_unix_millis(t.unix_millis + a.0 * 1000),
+      offset: a.0,
+      abbreviation: a.2,
+    )
+  }
+
+  // The instant a civil time names here. A time that happens twice (when clocks go back) takes
+  // the earlier offset; a time that never happens (when clocks go forward) is read with the
+  // offset before the change, which lands after it (`02:30` becomes `03:30`).
+  fn from_local(self, local: DateTime) -> ZonedDateTime {
+    let ls = tm_fdiv(local.to_unix_millis(), b: 1000)
+    let before = tz_at(self, t: ls - 86400).0
+    let after = tz_at(self, t: ls + 86400).0
+    var best = -1
+    var best_t = 0
+    for o in [before, after] {
+      let t = ls - o
+      if tz_at(self, t: t).0 == o and (best < 0 or t < best_t) {
+        best = 1
+        best_t = t
+      }
+    }
+    let t = if best < 0 { ls - before } else { best_t }
+    self.to_local(Instant(unix_millis: t * 1000 + (local.to_unix_millis() - ls * 1000)))
+  }
+
+  // The current civil time here, from `clock`.
+  fn now(self, clock: Clock) -> ZonedDateTime = self.to_local(clock.now())
 }

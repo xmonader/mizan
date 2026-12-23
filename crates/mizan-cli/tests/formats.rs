@@ -53,3 +53,17 @@ fn toml_matches_tomllib() {
         assert_eq!(got.lines().count(), files.len(), "{who}");
     }
 }
+
+#[test]
+fn time_zones_match_zoneinfo() {
+    if !Path::new("/usr/share/zoneinfo/Europe/Berlin").exists() || !python_has("zoneinfo") {
+        eprintln!("note: skipping: /usr/share/zoneinfo or python3's zoneinfo is not available");
+        return;
+    }
+    let dir = root().join("tests/formats");
+    let want = run(Command::new("python3").arg("-I").arg(dir.join("tz_offsets.py")).current_dir(&dir));
+    assert!(want.lines().count() > 100);
+    for (who, got) in mizan_outputs(&dir.join("tz_offsets.mz"), &[], &dir) {
+        assert_eq!(got, want, "std.time ({who}) and zoneinfo disagree");
+    }
+}

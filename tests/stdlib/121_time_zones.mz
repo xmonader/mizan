@@ -1,0 +1,108 @@
+// expect-output: 2025-12-23T11:00:00+01:00 2025-12-23T05:00:00-05:00 2025-12-23T21:00:00+11:00 +11
+// expect-output: 2100-06-30T02:53:20+02:00 true
+// expect-output: 2024-03-31T03:30:00+02:00 2024-10-27T02:30:00+02:00 CEST 2026-07-04T12:00:00-04:00 2026-07-04T16:00:00Z
+// expect-output: 2025-12-23 11:00:00.123 CET +0100 +01:00 | Tue Tuesday Dec December 23 357 2 2 11 AM 1766484000 2025-12-23 11:00:00 % %q
+// expect-output: Ok(DateTime(year: 2026, month: 12, day: 23, hour: 9, minute: 0, second: 0, millis: 0)) Ok("2026-12-25T19:05:00Z")
+// expect-output: Ok("2026-12-23T10:00:00+01:00") Ok(DateTime(year: 2025, month: 12, day: 23, hour: 10, minute: 0, second: 0, millis: 0))
+// expect-output: Err("`2026-02-30` does not match the pattern `%F`: day 30 is out of range") Err("`10:00` does not match the pattern `%H:%M:%S`: expected `:` at character 5") Err("unknown directive `%Q` in the pattern `%Q`")
+// expect-output: Ok("10:00:00.500 +0530") Ok(0)
+// expect-output: 2026-07-04T08:00:00-04:00 EST 2025-12-23T15:30:00+05:30 21:00 AEDT 22:00 AEST
+// expect-output: Err("expected a number in an offset or time") true 2025-12-23T06:30:00-03:30 2025-12-23T10:00:00Z
+// expect-output: true Err("`x` is not a valid TZif file: no TZif header")
+// expect-output: 2025-12-23T05:00:00-05:00 EST5EDT,M3.2.0,M11.1.0 Ok("UTC")
+// expect-output: Date(year: 2024, month: 2, day: 29) 2025-02-28 2023-11-30 2025-01-31 366 31
+// expect-output: (2020, 53) (2020, 53) (2026, 53)
+// expect-output: 2027-01-01T00:15:00Z 2027-01-01T23:30:00Z 2027-02-28T23:30:00Z 1s
+// expect-output: 0s 250ms 1h2m3.5s -1m30s 24h0m0s
+// expect-output: Ok(5400s) Ok(1500ms) Ok(172800s) Ok(-250ms) Ok(0s) Err("invalid duration `5`: a number needs a unit (ms, s, m, h, d)") Err("invalid duration `3x`: unknown unit `x`") Err("invalid duration ``: it is empty")
+// std.time: time zones from TZif data and POSIX rules, gaps and overlaps, strftime-style formatting
+// and parsing, calendar arithmetic, durations. The TZif files in data/tz are copies from tzdata.
+import std.time.{TimeZone, Instant, DateTime, Date, ZonedDateTime, Clock, format_duration, parse_duration}
+import std.env.{Env}
+
+fn zone(sys: System, file: String) -> Result[TimeZone, String] {
+  let b = sys.fs.read_bytes(Path.from("data/tz/" + file.replace("/", "_"))).map_err(
+    fn(e) => e.message(),
+  )?
+  TimeZone.from_tzif(file, data: b)
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let o = sys.out
+  let berlin = zone(sys, file: "Europe/Berlin")?
+  let ny = zone(sys, file: "America/New_York")?
+  let lh = zone(sys, file: "Australia/Lord_Howe")?
+  let t = Instant.from_unix_seconds(1766484000)
+  o.print_line(
+    "${berlin.to_local(t).format_iso()} ${ny.to_local(t).format_iso()} ${lh.to_local(t).format_iso()} ${lh.abbreviation_at(t)}",
+  )
+  o.print_line(
+    "${berlin.to_local(Instant.from_unix_seconds(4118000000)).format_iso()} ${ny.is_dst_at(Instant.from_unix_seconds(4118000000))}",
+  )
+  // clocks go forward in Berlin at 02:00 on 2024-03-31 and back at 03:00 on 2024-10-27
+  let gap = berlin.from_local(
+    DateTime(year: 2024, month: 3, day: 31, hour: 2, minute: 30, second: 0, millis: 0),
+  )
+  let twice = berlin.from_local(
+    DateTime(year: 2024, month: 10, day: 27, hour: 2, minute: 30, second: 0, millis: 0),
+  )
+  let plain = ny.from_local(
+    DateTime(year: 2026, month: 7, day: 4, hour: 12, minute: 0, second: 0, millis: 0),
+  )
+  o.print_line(
+    "${gap.format_iso()} ${twice.format_iso()} ${twice.abbreviation} ${plain.format_iso()} ${plain.to_instant().format_iso()}",
+  )
+  let z = berlin.to_local(Instant(unix_millis: 1766484000123))
+  o.print_line(
+    z.format("%Y-%m-%d %H:%M:%S.%L %Z %z %:z | %a %A %b %B %e %j %u %w %I %p %s %F %T %% %q"),
+  )
+  o.print_line(
+    "${DateTime.parse_format("23/Dec/2026:10:00:00 +0100", pattern: "%d/%b/%Y:%H:%M:%S %z")} ${DateTime.parse_format("2026-359 07:05 PM", pattern: "%Y-%j %I:%M %p").map(fn(d) => d.format_iso())}",
+  )
+  o.print_line(
+    "${ZonedDateTime.parse_format("Wed, 23 Dec 2026 10:00:00 CET +01:00", pattern: "%a, %d %b %Y %T %Z %:z").map(fn(x) => x.format_iso())} ${DateTime.parse_format("1766484000", pattern: "%s")}",
+  )
+  o.print_line(
+    "${DateTime.parse_format("2026-02-30", pattern: "%F")} ${DateTime.parse_format("10:00", pattern: "%H:%M:%S")} ${DateTime.parse_format("x", pattern: "%Q")}",
+  )
+  o.print_line(
+    "${ZonedDateTime.parse_iso("2026-12-23T10:00:00.5+05:30").map(fn(x) => x.format("%T.%L %z"))} ${ZonedDateTime.parse_iso("2026-12-23T10:00:00Z").map(fn(x) => x.offset)}",
+  )
+  let p = TimeZone.from_posix("EST5EDT,M3.2.0,M11.1.0")?
+  let q = TimeZone.from_posix("<+0530>-5:30")?
+  let s = TimeZone.from_posix("AEST-10AEDT,M10.1.0,M4.1.0/3")?
+  let jul = Instant.from_unix_seconds(1783166400)
+  o.print_line(
+    "${p.to_local(jul).format_iso()} ${p.abbreviation_at(t)} ${q.to_local(t).format_iso()} ${s.to_local(t).format("%H:%M %Z")} ${s.to_local(jul).format("%H:%M %Z")}",
+  )
+  o.print_line(
+    "${TimeZone.from_posix("EST")} ${TimeZone.from_posix("XYZ5ABC,M13.1.0,M1.1.0").is_err()} ${TimeZone.fixed(-12600).to_local(t).format_iso()} ${TimeZone.utc().to_local(t).format_iso()}",
+  )
+  o.print_line(
+    "${TimeZone.from_tzif("x", data: "TZif-not-really".to_bytes()).is_err()} ${TimeZone.from_tzif("x", data: Bytes.empty())}",
+  )
+  let env = Env.fake([("TZ", "EST5EDT,M3.2.0,M11.1.0")])
+  let local = TimeZone.local(sys.fs.read_only(), env: env)?
+  let c = Clock.fake(1766484000000)
+  o.print_line(
+    "${local.now(c).format_iso()} ${local.name} ${TimeZone.local(sys.fs.read_only(), env: Env.fake([("TZ", ":UTC")])).map(fn(z) => z.name)}",
+  )
+  let d = Date(year: 2024, month: 1, day: 31)
+  o.print_line(
+    "${d.add_months(1)} ${d.add_months(13).format_iso()} ${d.add_months(-2).format_iso()} ${d.add_years(1).format_iso()} ${d.days_until(Date(year: 2025, month: 1, day: 31))} ${d.day_of_year()}",
+  )
+  o.print_line(
+    "${Date(year: 2021, month: 1, day: 3).iso_week()} ${Date(year: 2020, month: 12, day: 31).iso_week()} ${Date(year: 2026, month: 12, day: 28).iso_week()}",
+  )
+  let dt = DateTime(year: 2026, month: 12, day: 31, hour: 23, minute: 30, second: 0, millis: 0)
+  o.print_line(
+    "${dt.plus(45.minutes).format_iso()} ${dt.add_days(1).format_iso()} ${dt.add_months(2).format_iso()} ${dt.plus(1.seconds).since(dt)}",
+  )
+  o.print_line(
+    "${format_duration(0.millis)} ${format_duration(250.millis)} ${format_duration(3723500.millis)} ${format_duration((0 - 90).seconds)} ${format_duration(86400.seconds)}",
+  )
+  o.print_line(
+    "${parse_duration("1h30m")} ${parse_duration("1.5s")} ${parse_duration("2d")} ${parse_duration("-250ms")} ${parse_duration("0")} ${parse_duration("5")} ${parse_duration("3x")} ${parse_duration("")}",
+  )
+  Ok(())
+}
