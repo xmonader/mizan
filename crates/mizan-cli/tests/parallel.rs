@@ -184,6 +184,65 @@ fn concurrent_programs_end_alike() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The resource programs 250-259 in the parallel schedule (docs/resources.md): the same exit code
+/// and panic as `mizan run`, every `drop` line at most once, `drop main` last, and (except for
+/// 259, where how much a cancelled task holds depends on timing) the deterministic output in
+/// some order.
+#[test]
+fn resource_drops_in_parallel_schedule() {
+    if !has_cc() {
+        eprintln!("no C compiler: skipped");
+        return;
+    }
+    let d = tmp("res");
+    let dir = root().join("tests/conformance");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_str().unwrap();
+            n.starts_with("25") && n.contains("_resource_") && !std::fs::read_to_string(p).unwrap().contains("expect-error:")
+        })
+        .collect();
+    files.sort();
+    assert!(files.len() >= 8, "{files:?}");
+    let backends: &[&str] = if has_llvm() { &["c", "llvm"] } else { &["c"] };
+    let mut failures = Vec::new();
+    for f in &files {
+        let name = f.file_name().unwrap().to_str().unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_mizan")).arg("run").arg(name).current_dir(&dir).output().unwrap();
+        let (want_code, want_err) = (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).into_owned());
+        let mut want_out: Vec<String> = String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect();
+        want_out.sort();
+        for be in backends {
+            let exe = d.join(format!("{}-{be}", f.file_stem().unwrap().to_str().unwrap()));
+            let o = Command::new(env!("CARGO_BIN_EXE_mizan")).arg("build").arg(name).args(["--backend", be, "-o"]).arg(&exe).current_dir(&dir).output().unwrap();
+            assert!(o.status.success(), "build failed: {}", String::from_utf8_lossy(&o.stderr));
+            for i in 0..8 {
+                let t = THREADS[i % THREADS.len()];
+                let (code, so, se) = run_sched(&exe, "parallel", t);
+                let lines: Vec<&str> = so.lines().collect();
+                let drops: Vec<&&str> = lines.iter().filter(|l| l.starts_with("drop ")).collect();
+                let mut uniq = drops.clone();
+                uniq.sort();
+                uniq.dedup();
+                let mut sorted: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+                sorted.sort();
+                let ok = code == want_code
+                    && se == want_err
+                    && uniq.len() == drops.len()
+                    && (!so.contains("drop main") || drops.last().is_some_and(|l| **l == "drop main"))
+                    && (name.starts_with("259") || sorted == want_out);
+                if !ok {
+                    failures.push(format!("{name} ({be}, {t} threads, run {i}): exit {code}\n{so}{se}"));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn parallel_stress() {
     if !has_cc() {

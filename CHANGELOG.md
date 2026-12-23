@@ -112,6 +112,10 @@ the README.
 - Conformance programs 260-269 (parallel schedule), `bench/tasks.mz`, and tests in
   `crates/mizan-cli/tests/parallel.rs` that run them on 1 to 16 threads in both backends, a stress
   program, and ThreadSanitizer builds.
+- Each task keeps its own resource owner stack in the parallel schedule too: a task that parked
+  used to leave its owners on its worker thread, where the next task started there pushed onto
+  them, so drops on panic and cancellation could run for the wrong task. `parallel.rs` now runs
+  the resource programs 250-259 in the parallel schedule (C and LLVM, 1 to 16 threads).
 - Networking in native builds (C and LLVM backends, on Unix): `sys.net`, `only`/`only_port`, TCP
   listeners and streams, UDP sockets, timeouts, `String.from_utf8`/`to_utf8` and all of `std.http`,
   with the interpreter's results, error texts and cooperative blocking in the task scheduler

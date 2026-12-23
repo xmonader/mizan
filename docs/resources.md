@@ -167,7 +167,7 @@ different tasks interleave as their other output does, and a failed task's sibli
 at once, so which values a cancelled task still holds (and drops) can differ from run to run. The
 resource programs `tests/conformance/180_*`-`190_*` and `250_*`-`259_*` are checked by the
 conformance suite and by the native, LLVM and wasm differential tests (the native ones in the
-deterministic schedule).
+deterministic schedule), and the parallel tests run 250-259 in the parallel schedule.
 
 ## Not done yet
 

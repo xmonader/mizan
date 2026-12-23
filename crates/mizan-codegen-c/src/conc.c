@@ -313,13 +313,13 @@ static void mz_park(void) {
     int me = mz_run_id;
     MzTask *t = mz_tk[me];
     MzWorker *w = mz_w;
-    t->catch_top = mz_catch_top; t->depth = mz_depth; t->hdepth = mz_hdepth; t->lockn = mz_lockn;
+    t->catch_top = mz_catch_top; t->depth = mz_depth; t->hdepth = mz_hdepth; t->lockn = mz_lockn; t->ds = mz_ds;
     mz_lockn = 0;
     pthread_mutex_unlock(&mz_lk);
     MZ_FIBER_TO(w->fiber);
     swapcontext(&t->ctx, &w->sched);
     pthread_mutex_lock(&mz_lk);
-    mz_lockn = t->lockn; mz_catch_top = t->catch_top; mz_depth = t->depth; mz_hdepth = t->hdepth; mz_run_id = me;
+    mz_lockn = t->lockn; mz_catch_top = t->catch_top; mz_depth = t->depth; mz_hdepth = t->hdepth; mz_ds = t->ds; mz_run_id = me;
 }
 static void mz_task_main(int id);
 /* Run task `id` on worker `w` until it parks (the lock is held before and after). */
@@ -532,7 +532,9 @@ static void mz_task_main(int id) {
     mz_lock();
     MzTask *t = mz_tk[id];
     mz_unlock();
-    mz_depth = 0; mz_catch_top = NULL; mz_hdepth = 0;
+    /* a task starts with empty per-task state: in the parallel schedule its worker's thread
+     * still holds the state of the task that parked last (each task saves its own on parking) */
+    mz_depth = 0; mz_catch_top = NULL; mz_hdepth = 0; mz_ds = (MzDS){0};
     MzCatch c;
     char *volatile panic = NULL;
     V volatile r = MZ_UNIT;
@@ -548,6 +550,7 @@ static void mz_task_main(int id) {
         panic = mz_caught;
     }
     V f = t->fn; t->fn = MZ_UNIT; mz_drop(f);
+    free(mz_ds.a); mz_ds = (MzDS){0};
     mz_lock();
     t->result = r; t->panic = panic;
     t->has_result = 1;
