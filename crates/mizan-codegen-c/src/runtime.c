@@ -29,7 +29,7 @@ enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_M
     T_I8, T_I16, T_I32, T_I64, T_U8, T_U16, T_U32, T_U64,
     /* sockets and the `Net` capability (net.c) */
     T_NET };
-enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD };
+enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD, CAP_ERR };
 static const char *mz_cap_name(int64_t c); /* caps.c */
 enum { VID_SOME, VID_NONE, VID_OK, VID_ERR };
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW, OP_ADDS, OP_SUBS, OP_MULS };
@@ -455,8 +455,8 @@ static void sb_show(MzSB *b, V v, int top) {
     case T_NET: mz_net_show(b, v); break;
     case T_DUR: if (v.u.i % 1000 == 0) { sb_i64(b, v.u.i / 1000); sb_ch(b, 's'); } else { sb_i64(b, v.u.i); sb_puts(b, "ms"); } break;
     case T_CAP: {
-        static const char *const n[] = {"<System>", "<Out>", "<Fs>", "<FsRead>"};
-        sb_puts(b, v.u.i < 0 ? mz_cap_name(v.u.i) : v.u.i < 4 ? n[v.u.i] : "<Fs>"); break;
+        static const char *const n[] = {"<System>", "<Out>", "<Fs>", "<FsRead>", "<Out>"};
+        sb_puts(b, v.u.i < 0 ? mz_cap_name(v.u.i) : v.u.i < 5 ? n[v.u.i] : "<Fs>"); break;
     }
     case T_ARGS: {
         MzVec *o = VEC(v);
@@ -939,6 +939,7 @@ static V mz_field(V r, int fid, const char *site) {
     } else if (r.t == T_CAP && r.u.i == CAP_SYSTEM) {
         const char *n = mz_fnames[fid];
         if (!strcmp(n, "out")) return mz_cap(CAP_OUT);
+        if (!strcmp(n, "err")) return mz_cap(CAP_ERR);
         if (!strcmp(n, "fs")) return mz_cap(CAP_FS);
         return mz_args_v;
     }
@@ -1480,14 +1481,16 @@ BI(join) {
 }
 BI(to_list) { UNUSED; if (r.t == T_RANGE) return mz_iter_list(r, site); mz_nomethod("to_list", r, site); }
 static V mz_print(V r, V a0, int nl, const char *site) {
-    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod(nl ? "print_line" : "print", r, site);
+    if (!(r.t == T_CAP && (r.u.i == CAP_OUT || r.u.i == CAP_ERR))) mz_nomethod(nl ? "print_line" : "print", r, site);
+    FILE *f = r.u.i == CAP_ERR ? stderr : stdout;
+    if (f == stderr) fflush(stdout);
 #ifdef MZ_THREADS
-    flockfile(stdout); /* a line printed by one task is never split by another's */
+    flockfile(f); /* a line printed by one task is never split by another's */
 #endif
-    if (a0.t == T_STR) fwrite(STR(a0)->s, 1, (size_t)STR(a0)->len, stdout);
-    if (nl) fputc('\n', stdout);
+    if (a0.t == T_STR) fwrite(STR(a0)->s, 1, (size_t)STR(a0)->len, f);
+    if (nl) fputc('\n', f);
 #ifdef MZ_THREADS
-    funlockfile(stdout);
+    funlockfile(f);
 #endif
     return mz_ok(MZ_UNIT);
 }
@@ -1519,6 +1522,17 @@ BI(flag) {
     }
     free(w.p);
     return res;
+}
+BI(has) {
+    UNUSED;
+    if (r.t != T_ARGS) mz_nomethod("has", r, site);
+    int64_t wn = (a0.t == T_STR ? STR(a0)->len : 0) + 2;
+    MzVec *a = VEC(r);
+    for (int64_t i = 0; i < a->len; i++) {
+        MzStr *s = STR(a->a[i]);
+        if (s->len >= wn && s->s[0] == '-' && s->s[1] == '-' && !memcmp(s->s + 2, STR(a0)->s, (size_t)(wn - 2)) && (s->len == wn || s->s[wn] == '=')) return mz_bool(1);
+    }
+    return mz_bool(0);
 }
 BI(positional) {
     UNUSED;

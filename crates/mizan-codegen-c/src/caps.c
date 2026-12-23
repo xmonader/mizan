@@ -3,7 +3,7 @@
  * environment are fixed negative numbers; `Clock.fake`, `Rng.seeded` and `Env.fake` allocate a
  * slot in a table and encode its index. The generators are the interpreter's PCG32 (stream 54),
  * so seeded sequences match `mizan run` exactly. */
-enum { MZ_CAP_CLOCK = -1, MZ_CAP_ENV = -3 };
+enum { MZ_CAP_CLOCK = -1, MZ_CAP_ENV = -3, MZ_CAP_PROCESS = -4, MZ_CAP_STDIN = -5 };
 #define MZ_FAKE_CLOCK (-1000000)
 #define MZ_RNG_BASE (-2000000)
 #define MZ_FAKE_ENV (-3000000)
@@ -60,6 +60,8 @@ static void mz_sys_random(uint8_t *p, size_t n) {
 static V mz_sys_cap(const char *which) {
     if (!strcmp(which, "clock")) return mz_cap(MZ_CAP_CLOCK);
     if (!strcmp(which, "env")) return mz_cap(MZ_CAP_ENV);
+    if (!strcmp(which, "process")) return mz_cap(MZ_CAP_PROCESS);
+    if (!strcmp(which, "stdin")) return mz_cap(MZ_CAP_STDIN);
     uint64_t seed = 0;
     mz_sys_random((uint8_t *)&seed, sizeof seed);
     return mz_cap(MZ_RNG_BASE - mz_new_rng(seed, 1));
@@ -68,6 +70,8 @@ static const char *mz_cap_name(int64_t c) {
     if (c == MZ_CAP_CLOCK || (c <= MZ_FAKE_CLOCK && c > MZ_FAKE_CLOCK - MZ_CAP_SLOTS)) return "<Clock>";
     if (c <= MZ_RNG_BASE && c > MZ_RNG_BASE - MZ_CAP_SLOTS) return "<Rng>";
     if (c == MZ_CAP_ENV || (c <= MZ_FAKE_ENV && c > MZ_FAKE_ENV - MZ_CAP_SLOTS)) return "<Env>";
+    if (c == MZ_CAP_PROCESS) return "<Process>";
+    if (c == MZ_CAP_STDIN) return "<Stdin>";
     return "<capability>";
 }
 
@@ -295,4 +299,87 @@ BI(env_vars) {
         o->a[j] = x;
     }
     return mz_obj(T_LIST, o);
+}
+
+/* ----- Process (`exit` only) and standard input ----- */
+BI(process_exit) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == MZ_CAP_PROCESS)) mz_nomethod("exit", r, site);
+    fflush(stdout);
+    fflush(stderr);
+    exit((int)mz_toi(a0));
+}
+static int mz_stdin_byte(void) {
+#ifdef __wasm__
+    unsigned char c;
+    return fread(&c, 1, 1, stdin) == 1 ? c : -1;
+#else
+    return getc(stdin);
+#endif
+}
+static void mz_stdin_check(V r, const char *what, const char *site) {
+    if (!(r.t == T_CAP && r.u.i == MZ_CAP_STDIN)) mz_nomethod(what, r, site);
+    fflush(stdout);
+}
+/* The rest of standard input as Bytes. */
+static V mz_stdin_rest(void) {
+    size_t cap = 4096, n = 0;
+    uint8_t *p = malloc(cap);
+    if (!p) { fputs("out of memory\n", stderr); exit(1); }
+    for (;;) {
+        if (n == cap) {
+            cap *= 2;
+            uint8_t *q = realloc(p, cap);
+            if (!q) { fputs("out of memory\n", stderr); exit(1); }
+            p = q;
+        }
+        size_t k = fread(p + n, 1, cap - n, stdin);
+        if (k == 0) break;
+        n += k;
+    }
+    return mz_bytes_take(p, (int64_t)n);
+}
+BI(stdin_read_line) {
+    UNUSED;
+    mz_stdin_check(r, "read_line", site);
+    size_t cap = 128, n = 0;
+    uint8_t *p = malloc(cap);
+    if (!p) { fputs("out of memory\n", stderr); exit(1); }
+    int c = 0, any = 0;
+    while ((c = mz_stdin_byte()) >= 0) {
+        any = 1;
+        if (c == '\n') break;
+        if (n == cap) {
+            cap *= 2;
+            uint8_t *q = realloc(p, cap);
+            if (!q) { fputs("out of memory\n", stderr); exit(1); }
+            p = q;
+        }
+        p[n++] = (uint8_t)c;
+    }
+    if (!any) { free(p); return mz_none(); }
+    if (c == '\n' && n > 0 && p[n - 1] == '\r') n--;
+    V b = mz_bytes_take(p, (int64_t)n);
+    V s = mz_s_str_from_utf8(b, MZ_UNIT, site);
+    mz_drop(b);
+    return mz_some(s);
+}
+BI(stdin_read_bytes) { UNUSED; mz_stdin_check(r, "read_bytes", site); return mz_stdin_rest(); }
+BI(stdin_read_all) {
+    UNUSED;
+    mz_stdin_check(r, "read_all", site);
+    V b = mz_stdin_rest();
+    V s = mz_s_str_from_utf8(b, MZ_UNIT, site);
+    mz_drop(b);
+    return s;
+}
+BI(stdin_lines) {
+    UNUSED;
+    mz_stdin_check(r, "lines", site);
+    V b = mz_stdin_rest();
+    V s = mz_s_str_from_utf8(b, MZ_UNIT, site);
+    mz_drop(b);
+    V l = mz_b_lines(s, MZ_UNIT, MZ_UNIT, site);
+    mz_drop(s);
+    return l;
 }

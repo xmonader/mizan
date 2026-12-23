@@ -1,0 +1,20 @@
+// args: --verbose --name=Ann --level 3 file.txt
+// expect-output: true false true Some("Ann") Some("3")
+// expect-output: None [] 0
+// expect-output: before exit
+// expect-stderr: a warning on standard error
+// expect-exit: 3
+// sys.err (standard error), sys.args.has, sys.stdin at end of input, sys.process.exit.
+fn main(sys: System) {
+  let a = sys.args
+  sys.out.print_line(
+    "${a.has("verbose")} ${a.has("verb")} ${a.has("name")} ${a.flag("name")} ${a.flag("level")}",
+  )
+  sys.err.print_line("a warning on standard error")
+  sys.out.print_line(
+    "${sys.stdin.read_line()} ${sys.stdin.lines()} ${sys.stdin.read_bytes().len()}",
+  )
+  sys.out.print_line("before exit")
+  sys.process.exit(3)
+  sys.out.print_line("not printed")
+}

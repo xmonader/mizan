@@ -173,6 +173,13 @@ impl<'a> Ck<'a> {
                 "vars" => pure(vec![], Ty::list(Tuple(vec![Str, Str])), "env_vars"),
                 _ => None,
             },
+            (Named(s, _), _) if s == "Stdin" => match name {
+                "read_line" => pure(vec![], Ty::option(Str), "stdin_read_line"),
+                "lines" => pure(vec![], Ty::list(Str), "stdin_lines"),
+                "read_all" => pure(vec![], Str, "stdin_read_all"),
+                "read_bytes" => pure(vec![], bytes(), "stdin_read_bytes"),
+                _ => None,
+            },
             (Named(s, _), _) if s == "Process" => match name {
                 "run" => pure(vec![Str, Ty::list(Str)], Ty::result(Ty::named("ProcessOutput"), Ty::named("IoError")), "process_run"),
                 "exit" => pure(vec![Int], Unit, "process_exit"),

@@ -172,6 +172,7 @@ impl<'a> Interp<'a> {
                 Value::Cap(Cap::Rng(self.std.rngs.len() - 1))
             }
             "sys_env" => Value::Cap(Cap::Env(usize::MAX)),
+            "sys_stdin" => Value::Cap(Cap::Stdin),
             "sys_net" => Value::Net(Rc::new(crate::net::NetObj::new(crate::net::Obj::Cap(crate::net::Policy::default())))),
             _ => Value::Cap(Cap::Process),
         }
@@ -645,6 +646,35 @@ impl<'a> Interp<'a> {
                         ],
                     )),
                     Err(e) => err(io_error(format!("{cmd}: {e}"))),
+                }
+            }
+            ("stdin_read_line", Cap::Stdin) => {
+                let _ = self.out.flush();
+                let mut line = Vec::new();
+                match std::io::BufRead::read_until(&mut std::io::stdin().lock(), b'\n', &mut line) {
+                    Ok(0) | Err(_) => none(),
+                    Ok(_) => {
+                        if line.last() == Some(&b'\n') {
+                            line.pop();
+                            if line.last() == Some(&b'\r') {
+                                line.pop();
+                            }
+                        }
+                        some(string(String::from_utf8_lossy(&line).into_owned()))
+                    }
+                }
+            }
+            ("stdin_lines" | "stdin_read_all" | "stdin_read_bytes", Cap::Stdin) => {
+                let _ = self.out.flush();
+                let mut all = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut all);
+                match m {
+                    "stdin_read_bytes" => super::bytescall::mk_bytes(&all),
+                    "stdin_read_all" => string(String::from_utf8_lossy(&all).into_owned()),
+                    _ => {
+                        let text = String::from_utf8_lossy(&all);
+                        Value::List(Rc::new(text.lines().map(string).collect()))
+                    }
                 }
             }
             ("process_exit", Cap::Process) => {

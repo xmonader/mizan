@@ -86,6 +86,9 @@ pub enum Cap {
     /// `usize::MAX` is the real environment.
     Env(usize),
     Process,
+    /// `sys.err`: an `Out` that writes to standard error.
+    Err,
+    Stdin,
 }
 
 /// The outcome of a spawned task, filled in when it finishes.
@@ -320,6 +323,7 @@ pub fn show(v: &Value, top: bool) -> String {
                 format!("{ms}ms")
             }
         }
+        Value::Cap(Cap::Err) => "<Out>".into(),
         Value::Cap(c) => format!("<{c:?}>"),
         Value::Args(a) => format!("Args({})", a.iter().map(|s| quote(s)).collect::<Vec<_>>().join(", ")),
         Value::Scope(_) => "<scope>".into(),

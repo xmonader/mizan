@@ -52,14 +52,14 @@ mod dynobj;
 mod stdm;
 
 const BUILTIN_TYPES: &[&str] = &[
-    "Set", "Clock", "Rng", "Env", "Process",
+    "Set", "Clock", "Rng", "Env", "Process", "Stdin",
     "Int", "Float64", "Bool", "String", "Unit", "Duration", "Range", "List", "Map", "Option", "Result", "Task",
     "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64",
     "System", "Out", "Fs", "FsRead", "Args", "Scope", "Sender", "Receiver", "Foreign", "Ptr",
     "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener",
 ];
-const OPAQUE: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Args", "Scope", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener"];
-const CAPS: &[&str] = &["Clock", "Rng", "Env", "Process", "System", "Out", "Fs", "FsRead", "Scope", "Sender", "Receiver", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener"];
+const OPAQUE: &[&str] = &["Clock", "Rng", "Env", "Process", "Stdin", "System", "Out", "Fs", "FsRead", "Args", "Scope", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener"];
+const CAPS: &[&str] = &["Clock", "Rng", "Env", "Process", "Stdin", "System", "Out", "Fs", "FsRead", "Scope", "Sender", "Receiver", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener"];
 const RESERVED_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
 struct Local {
@@ -519,7 +519,7 @@ impl<'a> Ck<'a> {
                 "std.text" => &["words", "lines", "lowercase", "uppercase", "trim", "split", "contains", "starts_with", "ends_with"],
                 "std.fs" => &["Fs", "FsRead", "Path"],
                 "std.cli" => &["Args"],
-                "std.io" => &["Out", "IoError", "System"],
+                "std.io" => &["Out", "IoError", "System", "Stdin"],
                 "std.concurrent" => &["Scope", "Task", "AskError", "Duration"],
                 "std.time" => &["Clock", "Duration"],
                 "std.rand" => &["Rng"],
@@ -3251,25 +3251,26 @@ impl<'a> Ck<'a> {
             }
             Ty::Named(n, _) if n == "System" => {
                 let t = match name {
-                    "out" => Ty::named("Out"),
+                    "out" | "err" => Ty::named("Out"),
                     "fs" => Ty::named("Fs"),
                     "args" => Ty::named("Args"),
                     "foreign" => {
                         self.ann.res.insert(e.id, Res::Builtin("sys_foreign".into()));
                         Ty::named("Foreign")
                     }
-                    "clock" | "rng" | "env" | "process" | "net" => {
+                    "clock" | "rng" | "env" | "process" | "net" | "stdin" => {
                         self.ann.res.insert(e.id, Res::Builtin(format!("sys_{name}")));
                         Ty::named(match name {
                             "clock" => "Clock",
                             "rng" => "Rng",
                             "env" => "Env",
                             "net" => "Net",
+                            "stdin" => "Stdin",
                             _ => "Process",
                         })
                     }
                     _ => {
-                        self.err("M0105", e.span, format!("`System` has no field `{name}` (it has `out`, `fs`, `args`, `clock`, `rng`, `env`, `process` and `net`)"));
+                        self.err("M0105", e.span, format!("`System` has no field `{name}` (it has `out`, `err`, `stdin`, `fs`, `args`, `clock`, `rng`, `env`, `process` and `net`)"));
                         return Ty::Error;
                     }
                 };
@@ -3435,6 +3436,7 @@ impl<'a> Ck<'a> {
             (Named(n, _), "read_only") if n == "Fs" => (vec![], named("FsRead")),
             (Named(n, _), "read_text") if n == "FsRead" => (vec![named("Path")], Ty::result(Str, named("IoError"))),
             (Named(n, _), "flag") if n == "Args" => (vec![Str], Ty::option(Str)),
+            (Named(n, _), "has") if n == "Args" => (vec![Str], Bool),
             (Named(n, _), "positional" | "all") if n == "Args" => (vec![], Ty::list(Str)),
             (Named(n, _), "len") if n == "Args" => (vec![], Int),
             (Named(n, _), "spawn") if n == "Scope" => {

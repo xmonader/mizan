@@ -1596,6 +1596,7 @@ impl<'a> Interp<'a> {
         match &v {
             Value::Cap(Cap::System) => Ok(match name {
                 "out" => Value::Cap(Cap::Out),
+                "err" => Value::Cap(Cap::Err),
                 "fs" => Value::Cap(Cap::Fs),
                 _ => Value::Args(Rc::new(self.args.clone())),
             }),
@@ -1783,6 +1784,16 @@ impl<'a> Interp<'a> {
                 let c = c.clone();
                 self.chan_recv(&c, span)?
             }
+            (Value::Cap(Cap::Err), "print_line" | "print") => {
+                let s = str_of(&a0);
+                let _ = self.out.flush();
+                let mut e = std::io::stderr().lock();
+                let r = if m == "print_line" { writeln!(e, "{s}") } else { write!(e, "{s}") };
+                match r {
+                    Ok(()) => ok(Value::Unit),
+                    Err(e) => err(io_error(e.to_string())),
+                }
+            }
             (Value::Cap(Cap::Out), "print_line" | "print") => {
                 let s = str_of(&a0);
                 let r = if m == "print_line" { writeln!(self.out, "{s}") } else { write!(self.out, "{s}") };
@@ -1802,6 +1813,10 @@ impl<'a> Interp<'a> {
             (Value::Args(a), _) => match m {
                 "all" => strs(a.iter().map(|s| s.as_str()).collect()),
                 "len" => Value::Int(a.len() as i64),
+                "has" => {
+                    let want = format!("--{}", str_of(&a0));
+                    Value::Bool(a.iter().any(|x| *x == want || x.strip_prefix(&want).is_some_and(|r| r.starts_with('='))))
+                }
                 "flag" => {
                     let want = format!("--{}", str_of(&a0));
                     let mut i = 0;

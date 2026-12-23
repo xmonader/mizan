@@ -28,7 +28,7 @@ pub const BUILTINS: &[&str] = &[
     "starts_with", "ends_with", "abs", "min", "max", "to_float", "sqrt", "floor", "ceil", "round", "to_int", "get",
     "contains_key", "entries", "keys", "values", "fold", "is_some", "is_ok", "is_none", "is_err", "or", "ok", "ok_or",
     "and_then", "map_err", "map", "first", "last", "filter", "any", "all", "sort", "sort_by", "reverse", "take", "skip",
-    "concat", "indices", "join", "to_list", "print_line", "print", "read_only", "read_text", "flag", "positional",
+    "concat", "indices", "join", "to_list", "print_line", "print", "read_only", "read_text", "flag", "has", "positional",
     // std (std.c)
     "chars", "codes", "to_char", "str_find", "replace", "str_slice", "repeat", "pad_left", "pad_right", "format_float",
     "pow", "checked_pow", "gcd", "isqrt", "clamp", "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",
@@ -57,6 +57,8 @@ pub const BUILTINS: &[&str] = &[
     // Clock, Rng and Env (caps.c)
     "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_int_in", "rng_float", "rng_shuffle",
     "rng_choice", "rng_bytes", "env_get", "env_vars",
+    // Process (exit) and standard input (caps.c)
+    "process_exit", "stdin_read_line", "stdin_lines", "stdin_read_all", "stdin_read_bytes",
 ];
 /// The `std.fs` and `std.time` descriptors the runtime builds values with, in `mz_std_desc`
 /// order (fs.c).
@@ -2856,7 +2858,7 @@ impl<'a> Gen<'a> {
                 return CV { c: t, k: K::Own };
             }
             Some(Res::Builtin(b)) if b == "sys_env" && self.wasm => return self.wasm_unsup("M1207", e.span, "environment variables (a wasm module is given none)"),
-            Some(Res::Builtin(b)) if matches!(b.as_str(), "sys_clock" | "sys_rng" | "sys_env") => {
+            Some(Res::Builtin(b)) if matches!(b.as_str(), "sys_clock" | "sys_rng" | "sys_env" | "sys_process" | "sys_stdin") => {
                 let t = self.tmp();
                 self.emit(&format!("{t} = mz_sys_cap({});", cstr(&b[4..])));
                 return CV { c: t, k: K::Own };
