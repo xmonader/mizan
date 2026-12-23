@@ -1,0 +1,82 @@
+// std.uuid: RFC 9562 UUIDs. Version 4 is random; version 7 starts with the Unix time in
+// milliseconds, so values made later sort later (within one millisecond the order is random).
+// See docs/stdlib.md, "std.uuid".
+module std.uuid
+
+import std.time.{Instant}
+
+pub record Uuid {
+  bytes: Bytes
+}
+
+fn uu_set(b: Bytes, version: Int) -> Uuid {
+  var xs = b.to_ints()
+  xs[6] = xs[6].bit_and(15) + version * 16
+  xs[8] = xs[8].bit_and(63) + 128
+  Uuid(bytes: Bytes.from_ints(xs))
+}
+
+impl Uuid {
+  // 00000000-0000-0000-0000-000000000000
+  fn nil() -> Uuid = Uuid(bytes: Bytes.from_ints([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]))
+
+  // A random UUID (version 4): 122 random bits from `rng`.
+  fn v4(rng: Rng) -> Uuid = uu_set(rng.bytes(16), version: 4)
+
+  // A time-ordered UUID (version 7): 48 bits of Unix milliseconds from `clock`, 74 random bits.
+  fn v7(clock: Clock, rng: Rng) -> Uuid {
+    let ms = clock.now().unix_millis
+    var xs: List[Int] = []
+    var sh = 40
+    while sh >= 0 {
+      xs.push(ms.shift_right(sh).bit_and(255))
+      sh -= 8
+    }
+    uu_set(Bytes.from_ints(xs).concat(rng.bytes(10)), version: 7)
+  }
+
+  // From 16 bytes.
+  fn from_bytes(b: Bytes) -> Result[Uuid, String] {
+    if b.len() != 16 { return Err("a UUID is 16 bytes, not ${b.len()}") }
+    Ok(Uuid(bytes: b))
+  }
+
+  // The canonical form `8-4-4-4-12` hex digits (either case), optionally in braces or with a
+  // `urn:uuid:` prefix.
+  fn parse(text: String) -> Result[Uuid, String] {
+    var t = text
+    if t.starts_with("urn:uuid:") { t = t.slice(9, t.len()) }
+    if t.starts_with("{") and t.ends_with("}") { t = t.slice(1, t.len() - 1) }
+    if t.len() != 36 { return Err("a UUID has 36 characters (8-4-4-4-12 hex digits)") }
+    for i in [8, 13, 18, 23] {
+      if t.slice(i, i + 1) != "-" { return Err("a UUID has a `-` at character ${i}") }
+    }
+    let h = t.slice(0, 8) + t.slice(9, 13) + t.slice(14, 18) + t.slice(19, 23) + t.slice(24, 36)
+    match Bytes.from_hex(h) {
+      Ok(b) => Ok(Uuid(bytes: b))
+      Err(e) => Err("invalid UUID: ${e}")
+    }
+  }
+
+  // Lower-case `8-4-4-4-12` form.
+  fn to_string(self) -> String {
+    let h = self.bytes.to_hex()
+    h.slice(0, 8) + "-" + h.slice(8, 12) + "-" + h.slice(12, 16) + "-" + h.slice(16, 20) + "-" + h.slice(
+      20,
+      32,
+    )
+  }
+
+  // The version field (4, 7, ...; 0 for the nil UUID).
+  fn version(self) -> Int = Int.from(self.bytes[6]).shift_right(4)
+
+  // For version 7, the Unix time in milliseconds it carries.
+  fn unix_millis(self) -> Option[Int] {
+    if self.version() != 7 { return None }
+    var ms = 0
+    for x in self.bytes.slice(0, 6).to_ints() {
+      ms = ms * 256 + x
+    }
+    Some(ms)
+  }
+}

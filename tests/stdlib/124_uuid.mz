@@ -1,0 +1,27 @@
+// expect-output: 4 7 36 true Some(true)
+// expect-output: 01941f29-7c7b-7 Some(1735689600123) 00000000-0000-0000-0000-000000000000 0
+// expect-output: Ok("550e8400-e29b-41d4-a716-446655440000") Ok(4)
+// expect-output: Err("a UUID has 36 characters (8-4-4-4-12 hex digits)") Err("a UUID has a `-` at character 23") Err("invalid UUID: invalid hex digit `g` at character 31")
+// expect-output: Err("a UUID is 16 bytes, not 2")
+// std.uuid: versions 4 and 7, parsing forms and errors, the time in a version 7 UUID.
+import std.uuid.{Uuid}
+
+fn main(sys: System) {
+  let o = sys.out
+  let a = Uuid.v4(sys.rng)
+  let b = Uuid.v7(sys.clock, rng: sys.rng)
+  o.print_line(
+    "${a.version()} ${b.version()} ${a.to_string().len()} ${Uuid.parse(a.to_string()) == Ok(a)} ${b.unix_millis().map(fn(m) => m > 1700000000000)}",
+  )
+  let f = Uuid.v7(Clock.fake(1735689600123), rng: Rng.seeded(1))
+  o.print_line(
+    "${f.to_string().slice(0, 15)} ${f.unix_millis()} ${Uuid.nil().to_string()} ${Uuid.nil().version()}",
+  )
+  o.print_line(
+    "${Uuid.parse("{550E8400-E29B-41D4-A716-446655440000}").map(fn(u) => u.to_string())} ${Uuid.parse("urn:uuid:550e8400-e29b-41d4-a716-446655440000").map(fn(u) => u.version())}",
+  )
+  o.print_line(
+    "${Uuid.parse("550e8400e29b41d4a716446655440000")} ${Uuid.parse("550e8400-e29b-41d4-a716+446655440000")} ${Uuid.parse("550e8400-e29b-41d4-a716-44665544000g")}",
+  )
+  o.print_line("${Uuid.from_bytes(Bytes.from_ints([1, 2])).map(fn(u) => u.to_string())}")
+}

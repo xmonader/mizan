@@ -1,0 +1,96 @@
+// std.crypto: hashes, HMAC, HKDF and constant-time comparison over `Bytes`, and random bytes
+// from the `Rng` capability. The digests are the run time's own (the same SHA-2 code that
+// std.tls uses); SHA-1 and MD5 are here for old formats only. See docs/stdlib.md, "std.crypto".
+module std.crypto
+
+pub enum HashAlg {
+  Sha256
+  Sha384
+  Sha512
+  // Legacy: broken for collision resistance; for checksums of old formats only.
+  Sha1
+  Md5
+}
+
+impl HashAlg {
+  fn name(self) -> String {
+    match self {
+      Sha256 => "sha256"
+      Sha384 => "sha384"
+      Sha512 => "sha512"
+      Sha1 => "sha1"
+      Md5 => "md5"
+    }
+  }
+
+  // The digest length in bytes.
+  fn size(self) -> Int {
+    match self {
+      Sha256 => 32
+      Sha384 => 48
+      Sha512 => 64
+      Sha1 => 20
+      Md5 => 16
+    }
+  }
+}
+
+pub fn hash(alg: HashAlg, data: Bytes) -> Bytes = data.digest(alg.name())
+
+pub fn sha256(data: Bytes) -> Bytes = data.digest("sha256")
+
+pub fn sha512(data: Bytes) -> Bytes = data.digest("sha512")
+
+// HMAC (RFC 2104) of `message` under `key`.
+pub fn hmac(alg: HashAlg, key: Bytes, message: Bytes) -> Bytes = message.hmac(alg.name(), key)
+
+// HKDF-Extract (RFC 5869): a pseudorandom key from input keying material and a salt (an empty
+// salt means a string of zeros as long as the digest).
+pub fn hkdf_extract(alg: HashAlg, salt: Bytes, ikm: Bytes) -> Bytes {
+  var s = salt
+  if s.is_empty() {
+    var zeros: List[Int] = []
+    while zeros.len() < alg.size() {
+      zeros.push(0)
+    }
+    s = Bytes.from_ints(zeros)
+  }
+  ikm.hmac(alg.name(), s)
+}
+
+// HKDF-Expand (RFC 5869): `length` bytes of output keying material; at most 255 digests long.
+pub fn hkdf_expand(alg: HashAlg, prk: Bytes, info: Bytes, length: Int) -> Result[Bytes, String] {
+  if length < 0 or length > 255 * alg.size() {
+    return Err("HKDF output length must be in 0..=${255 * alg.size()}")
+  }
+  var out = Bytes.empty()
+  var t = Bytes.empty()
+  var i = 1
+  while out.len() < length {
+    t = t.concat(info).concat(Bytes.from_ints([i])).hmac(alg.name(), prk)
+    out = out.concat(t)
+    i += 1
+  }
+  Ok(out.slice(0, length))
+}
+
+// HKDF (RFC 5869): extract, then expand.
+pub fn hkdf(alg: HashAlg, ikm: Bytes, salt: Bytes, info: Bytes, length: Int) -> Result[Bytes, String] = hkdf_expand(
+  alg,
+  prk: hkdf_extract(alg, salt: salt, ikm: ikm),
+  info: info,
+  length: length,
+)
+
+// Equal contents, in time that depends on the lengths only (for MACs and tokens).
+pub fn constant_time_eq(a: Bytes, b: Bytes) -> Bool = a.ct_eq(b)
+
+// `n` random bytes. With `sys.rng` they come from the operating system and are fit for keys and
+// tokens; with `Rng.seeded(s)` they repeat for the seed (tests only).
+pub fn random_bytes(rng: Rng, n: Int) -> Bytes = rng.bytes(n)
+
+// CRC-32 (IEEE, as in zlib, gzip and PNG).
+pub fn crc32(data: Bytes) -> Int = data.crc32()
+
+// FNV-1a, 64 bits: a fast hash for tables and sharding, not for security.
+pub fn fnv1a64(data: Bytes) -> UInt64 = data.fnv1a64()

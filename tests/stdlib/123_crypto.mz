@@ -1,0 +1,38 @@
+// expect-output: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+// expect-output: a9993e364706816aba3e25717850c26c9cd0d89d
+// expect-output: f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8
+// expect-output: Ok("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+// expect-output: Ok("8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8")
+// expect-output: Err("HKDF output length must be in 0..=8160")
+// expect-output: true false 16
+// expect-output: 3421780262 12638187200555641996
+// std.crypto: SHA-2 and legacy digests, HMAC (RFC 4231 style), HKDF (RFC 5869 cases 1 and 3), CRC-32, FNV-1a.
+import std.crypto.{HashAlg, hash, sha256, hmac, hkdf, hkdf_expand, constant_time_eq, random_bytes, crc32, fnv1a64}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let o = sys.out
+  o.print_line(sha256("abc".to_bytes()).to_hex())
+  o.print_line(hash(HashAlg.Sha1, data: "abc".to_bytes()).to_hex())
+  o.print_line(
+    hmac(
+      HashAlg.Sha256,
+      key: "key".to_bytes(),
+      message: "The quick brown fox jumps over the lazy dog".to_bytes(),
+    ).to_hex(),
+  )
+  let ikm = Bytes.from_hex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")?
+  let salt = Bytes.from_hex("000102030405060708090a0b0c")?
+  let info = Bytes.from_hex("f0f1f2f3f4f5f6f7f8f9")?
+  o.print_line(
+    "${hkdf(HashAlg.Sha256, ikm: ikm, salt: salt, info: info, length: 42).map(fn(b) => b.to_hex())}",
+  )
+  o.print_line(
+    "${hkdf(HashAlg.Sha256, ikm: ikm, salt: Bytes.empty(), info: Bytes.empty(), length: 42).map(fn(b) => b.to_hex())}",
+  )
+  o.print_line("${hkdf_expand(HashAlg.Sha256, prk: ikm, info: info, length: 9000)}")
+  o.print_line(
+    "${constant_time_eq("ab".to_bytes(), b: "ab".to_bytes())} ${constant_time_eq("ab".to_bytes(), b: "ac".to_bytes())} ${random_bytes(sys.rng, n: 16).len()}",
+  )
+  o.print_line("${crc32("123456789".to_bytes())} ${fnv1a64("a".to_bytes())}")
+  Ok(())
+}
