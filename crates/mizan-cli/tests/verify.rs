@@ -214,3 +214,134 @@ fn trust_proofs_uses_the_proof_cache() {
     assert!(!err.contains("--trust-proofs"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The body of the C function generated for Mizan function `name` in `c` (from `--emit-c`).
+fn c_body<'c>(c: &'c str, name: &str) -> &'c str {
+    let pat = format!("_{name}(V");
+    let start = c.lines().position(|l| l.starts_with("static V f") && l.contains(&pat) && l.ends_with('{')).unwrap_or_else(|| panic!("no C function for `{name}`"));
+    let off: usize = c.lines().take(start).map(|l| l.len() + 1).sum();
+    let rest = &c[off..];
+    // Bodies are not indented: the function ends where the next top-level definition starts.
+    let end = rest[1..].find("\nstatic ").map(|i| i + 1).unwrap_or(rest.len());
+    &rest[..end]
+}
+
+/// The body of the LLVM function generated for Mizan function `name` in `ll` (`--emit-llvm`).
+fn ll_body<'c>(ll: &'c str, name: &str) -> &'c str {
+    let pat = format!("_{name}(");
+    let off = ll.find("define internal").and_then(|_| {
+        let mut o = 0;
+        for l in ll.lines() {
+            if l.starts_with("define internal") && l.contains(&pat) {
+                return Some(o);
+            }
+            o += l.len() + 1;
+        }
+        None
+    });
+    let off = off.unwrap_or_else(|| panic!("no LLVM function for `{name}`"));
+    let rest = &ll[off..];
+    let end = rest.find("\n}\n").map(|i| i + 3).unwrap_or(rest.len());
+    &rest[..end]
+}
+
+fn elide_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mizan-elide-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(root().join("tests/verify/elide/checks.mz"), dir.join("e.mz")).unwrap();
+    dir
+}
+
+/// `--elide-proved-checks` omits the checks of a proved function in the emitted C and LLVM IR,
+/// and only after `mizan prove`; the unproved function keeps its checks; the default build keeps
+/// every check; the program prints the same with and without the option.
+#[test]
+fn elide_proved_checks_in_emitted_code() {
+    if !solver_available() {
+        eprintln!("note: no SMT solver found; skipping");
+        return;
+    }
+    let dir = elide_dir("ir");
+    let emit = |extra: &[&str]| -> (String, String, String) {
+        let mut a = vec!["build", "e.mz", "--emit-c", "-o", "e.c"];
+        a.extend_from_slice(extra);
+        let (code, _, err) = mizan(&a, &dir, &[]);
+        assert_eq!(code, 0, "{err}");
+        let mut b = vec!["build", "e.mz", "--emit-llvm", "-o", "e.ll"];
+        b.extend_from_slice(extra);
+        let (code, _, err2) = mizan(&b, &dir, &[]);
+        assert_eq!(code, 0, "{err2}");
+        (std::fs::read_to_string(dir.join("e.c")).unwrap(), std::fs::read_to_string(dir.join("e.ll")).unwrap(), err)
+    };
+    // Nothing proved yet: every check stays.
+    let (c, ll, err) = emit(&["--elide-proved-checks"]);
+    assert!(err.contains("omitted in 0 proved function(s)"), "{err}");
+    assert!(c_body(&c, "sum_prefix").contains("mz_arith(OP_ADD,"), "{}", c_body(&c, "sum_prefix"));
+    assert!(ll_body(&ll, "sum_prefix").contains("with.overflow"));
+    let (code, out, err) = mizan(&["prove", "e.mz"], &dir, &[]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(err.contains("error[M0901]") && err.contains("in `unproved`"), "{err}");
+    let (c, ll, err) = emit(&["--elide-proved-checks"]);
+    assert!(err.contains("omitted in 3 proved function(s)"), "{err}");
+    let (sp, un) = (c_body(&c, "sum_prefix"), c_body(&c, "unproved"));
+    for gone in ["mz_arith(OP_ADD,", "mz_index(", "loop invariant failed", "decreases", "precondition failed", "postcondition failed", "mz_assert"] {
+        assert!(!sp.contains(gone), "`{gone}` left in the proved function:\n{sp}");
+    }
+    assert!(sp.contains("mz_arith(OP_ADDW,") && sp.contains("VEC("), "{sp}");
+    assert!(un.contains("mz_arith(OP_ADD,"), "{un}");
+    // `small` is called only from proved code? No: from `main`, so its `requires` stays, but its
+    // refinement narrowing and its arithmetic go.
+    let sm = c_body(&c, "small");
+    assert!(sm.contains("precondition failed") && !sm.contains("mz_panic_refine") && !sm.contains("mz_arith(OP_MUL,"), "{sm}");
+    // `sum_prefix` is called only from the proved `count`, so its `requires` goes too.
+    let (lsp, lun) = (ll_body(&ll, "sum_prefix"), ll_body(&ll, "unproved"));
+    assert!(!lsp.contains("with.overflow") && !lsp.contains("@mzl_index(") && lsp.contains("@mzl_index_nc("), "{lsp}");
+    assert!(lun.contains("with.overflow"), "{lun}");
+    // The default build is unchanged.
+    let (c, ll, err) = emit(&[]);
+    assert!(!err.contains("--elide-proved-checks"), "{err}");
+    assert!(c_body(&c, "sum_prefix").contains("mz_arith(OP_ADD,") && ll_body(&ll, "sum_prefix").contains("with.overflow"));
+    // Same output from the interpreter and both backends.
+    for args in [vec!["run", "e.mz"], vec!["run", "e.mz", "--elide-proved-checks"]] {
+        let (code, out, err) = mizan(&args, &dir, &[]);
+        assert_eq!((code, out.as_str()), (0, "6 8 5\n"), "{err}");
+    }
+    for be in ["c", "llvm"] {
+        let (code, _, err) = mizan(&["build", "e.mz", "--backend", be, "--elide-proved-checks", "-o", "e.bin"], &dir, &[]);
+        assert_eq!(code, 0, "{err}");
+        let o = Command::new(dir.join("e.bin")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), "6 8 5\n");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A cache entry counts only if it records the SHA-256 of the exact query: entries without it
+/// (or for a different source) omit nothing, while `--trust-proofs` still reads them.
+#[test]
+fn elide_proved_checks_needs_hash_checked_proofs_of_this_source() {
+    if !solver_available() {
+        eprintln!("note: no SMT solver found; skipping");
+        return;
+    }
+    let dir = elide_dir("hash");
+    let (code, _, err) = mizan(&["prove", "e.mz"], &dir, &[]);
+    assert_eq!(code, 1, "{err}");
+    let (_, _, err) = mizan(&["run", "e.mz", "--elide-proved-checks"], &dir, &[]);
+    assert!(err.contains("omitted in 3 proved function(s)"), "{err}");
+    // A changed source: `sum_prefix`'s queries differ, so it (and `count`, which relies on its
+    // contract only through checked code) is no longer elided until it is proved again.
+    let src = std::fs::read_to_string(dir.join("e.mz")).unwrap().replace("i = i + 1", "i = i + 1 + 0");
+    std::fs::write(dir.join("e.mz"), src).unwrap();
+    let (_, _, err) = mizan(&["run", "e.mz", "--elide-proved-checks"], &dir, &[]);
+    assert!(err.contains("omitted in 2 proved function(s)"), "{err}");
+    // Cache entries without the hash line are not trusted.
+    for f in std::fs::read_dir(dir.join(".mizan-cache/proofs")).unwrap() {
+        std::fs::write(f.unwrap().path(), "unsat\n").unwrap();
+    }
+    let (_, _, err) = mizan(&["run", "e.mz", "--elide-proved-checks"], &dir, &[]);
+    assert!(err.contains("omitted in 0 proved function(s)"), "{err}");
+    let (code, out, err) = mizan(&["run", "e.mz", "--elide-proved-checks"], &dir, &[]);
+    assert_eq!((code, out.as_str()), (0, "6 8 5\n"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

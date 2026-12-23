@@ -16,6 +16,10 @@ pub struct FnInfo<'a> {
     pub ret: Ty,
     /// Declared in the user's file (not the prelude).
     pub user: bool,
+    /// For a method of a trait impl: the trait's name and its declaration of the method.
+    pub trait_sig: Option<(String, &'a FnDecl)>,
+    /// For a method of a trait impl: the impl's type (`Self`).
+    pub self_ty: Option<Ty>,
 }
 
 pub struct Prog<'a> {
@@ -30,8 +34,17 @@ pub struct Prog<'a> {
     pub sm: &'a SourceMap,
     /// Functions reachable from each function through calls in its body.
     pub reach: HashMap<String, HashSet<String>>,
-    /// Trait-impl methods of verified user modules: not verified (trait laws are tested).
+    /// Trait-impl methods of verified user modules that are not verified (their trait method
+    /// has no contract and the impl is not `@proved(laws)`).
     pub trait_methods: Vec<String>,
+    pub traits: HashMap<String, &'a TraitDecl>,
+    /// Every impl of each trait: the key prefix (`Int.Monoid`) of a non-generic impl, `None` for
+    /// a generic one (not verified).
+    pub trait_impls: HashMap<String, Vec<Option<String>>>,
+    /// Impls whose trait laws are to be proved: (trait, impl type, impl declaration).
+    pub law_impls: Vec<(String, Ty, &'a ImplDecl)>,
+    /// `@proved(laws)` impls that cannot be proved (generic impls).
+    pub law_unsupported: Vec<(mizan_syntax::Span, String)>,
 }
 
 pub fn te_to_ty(te: &TypeExpr, subst: &[(String, Ty)], self_ty: Option<&Ty>) -> Ty {
@@ -74,6 +87,9 @@ pub fn type_name(t: &Ty) -> String {
     }
 }
 
+/// The SMT sort of `Float64`: IEEE binary64.
+pub const FP: &str = "(_ FloatingPoint 11 53)";
+
 /// `|name|`, the quoted SMT symbol for a user-level name.
 pub fn q(s: &str) -> String {
     format!("|{s}|")
@@ -92,6 +108,10 @@ impl<'a> Prog<'a> {
             sm,
             reach: HashMap::new(),
             trait_methods: Vec::new(),
+            traits: HashMap::new(),
+            trait_impls: HashMap::new(),
+            law_impls: Vec::new(),
+            law_unsupported: Vec::new(),
         };
         for m in mods {
             for it in &m.items {
@@ -107,6 +127,9 @@ impl<'a> Prog<'a> {
                     }
                     ItemKind::Alias(a) => {
                         p.aliases.insert(a.name.clone(), a);
+                    }
+                    ItemKind::Trait(t) => {
+                        p.traits.insert(t.name.clone(), t);
                     }
                     _ => {}
                 }
@@ -126,11 +149,47 @@ impl<'a> Prog<'a> {
                             p.add_fn(f, key, Some(&target), f.level.max(m.level), mi > 0);
                         }
                     }
-                    ItemKind::Impl(im) if mi > 0 && m.level.is_some() => {
-                        let target = te_to_ty(&im.target, &[], None);
+                    ItemKind::Impl(im) if mi == 0 => {
+                        if let Some((tn, _)) = &im.trait_name {
+                            p.trait_impls.entry(tn.clone()).or_default().push(None);
+                        }
+                    }
+                    ItemKind::Impl(im) => {
                         let tn = im.trait_name.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+                        if !im.generics.is_empty() || !im.trait_args.is_empty() {
+                            if im.laws || m.laws {
+                                p.law_unsupported.push((im.span, format!("proving the laws of the generic impl of `{tn}` for `{}`", mizan_check::type_expr_text(&im.target))));
+                            }
+                            p.trait_impls.entry(tn).or_default().push(None);
+                            continue;
+                        }
+                        let target = te_to_ty(&im.target, &[], None);
+                        let prefix = format!("{}.{tn}", type_name(&target));
+                        p.trait_impls.entry(tn.clone()).or_default().push(Some(prefix.clone()));
+                        let laws = mi > 0 && (im.laws || m.laws);
+                        if laws {
+                            p.law_impls.push((tn.clone(), target.clone(), im));
+                        }
+                        let tdecl = p.traits.get(&tn).copied();
                         for f in &im.methods {
-                            p.trait_methods.push(format!("{tn}.{} for {}", f.name, type_name(&target)));
+                            let sig = tdecl.and_then(|t| t.methods.iter().find(|x| x.name == f.name));
+                            let contract = sig.is_some_and(|s| !s.requires.is_empty() || !s.ensures.is_empty());
+                            // Impls of methods with a contract are proved against it wherever they
+                            // are; `@proved(laws)` proves the whole impl.
+                            let level = if laws || contract {
+                                Some(Level::Proved)
+                            } else {
+                                if m.level.is_some() {
+                                    p.trait_methods.push(format!("{tn}.{} for {}", f.name, type_name(&target)));
+                                }
+                                None
+                            };
+                            let key = format!("{prefix}.{}", f.name);
+                            p.add_fn(f, key.clone(), Some(&target), level, mi > 0);
+                            if let Some(fi) = p.fns.get_mut(&key) {
+                                fi.trait_sig = sig.map(|s| (tn.clone(), s));
+                                fi.self_ty = Some(target.clone());
+                            }
                         }
                     }
                     _ => {}
@@ -157,7 +216,7 @@ impl<'a> Prog<'a> {
             .collect();
         let ret = f.ret.as_ref().map(|t| te_to_ty(t, &gs, self_ty)).unwrap_or(Ty::Unit);
         let sym = q(&format!("f.{key}"));
-        self.fns.insert(key.clone(), FnInfo { decl: f, key, sym, level, params, ret, user });
+        self.fns.insert(key.clone(), FnInfo { decl: f, key, sym, level, params, ret, user, trait_sig: None, self_ty: None });
     }
 
     fn compute_dts(&mut self) {
@@ -214,14 +273,15 @@ impl<'a> Prog<'a> {
         match res {
             Res::Fn { name, .. } => Some(name.clone()),
             Res::Method { self_ty, trait_name: None, name, .. } => Some(format!("{}.{}", type_name(self_ty), name)),
+            Res::Method { self_ty, trait_name: Some(t), name, .. } if !matches!(self_ty, Ty::Param(_) | Ty::Dyn(_)) => Some(format!("{}.{t}.{name}", type_name(self_ty))),
             _ => None,
         }
     }
 
-    /// Keys of user functions called anywhere inside `e`.
+    /// Keys of user functions called anywhere inside `e`, or used there as function values.
     pub fn calls_in(&self, e: &Expr, out: &mut Vec<(String, mizan_syntax::Span)>) {
         visit(e, &mut |x| {
-            if matches!(x.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+            if matches!(x.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Ident(_)) {
                 if let Some(k) = self.info.ann.res.get(&x.id).and_then(Self::callee_key) {
                     if self.fns.contains_key(&k) {
                         out.push((k, x.span));
@@ -250,6 +310,16 @@ impl<'a> Prog<'a> {
             }
             self.reach.insert(k.clone(), seen);
         }
+    }
+
+    /// Whether every impl of trait method `tr.name` is proved against the trait's contract, so
+    /// that a dynamic or generic call may assume the trait's `ensures`.
+    pub fn trait_method_proved(&self, tr: &str, name: &str) -> bool {
+        let impls = self.trait_impls.get(tr).map(Vec::as_slice).unwrap_or(&[]);
+        impls.iter().all(|i| match i {
+            Some(prefix) => self.fns.get(&format!("{prefix}.{name}")).is_some_and(|f| f.level == Some(Level::Proved)),
+            None => false,
+        })
     }
 
     /// Whether `a` and `b` are in one recursion group (for `a == b`: `a` is recursive).
@@ -319,21 +389,59 @@ impl<'a> Prog<'a> {
                 return Err(format!("type `{n}` (it has a field of an unsupported type)"))
             }
             Ty::Str => "String".into(),
-            Ty::Float => return Err("Float64 values".into()),
+            Ty::Float => FP.into(),
             Ty::Map(k, v) => format!("(Map {} {})", self.sort(k)?, self.sort(v)?),
             Ty::Tuple(_) => return Err("tuples".into()),
-            Ty::Fn(..) => return Err("function values".into()),
+            Ty::Fn(..) => "FnVal".into(),
+            Ty::Dyn(_) => "DynVal".into(),
             Ty::Param(p) => q(&format!("tp.{p}")),
             other => return Err(format!("values of type `{other}`")),
         })
     }
 
-    /// Calls to this function can be written as an SMT function application.
+    /// Calls to this function can be written as an SMT function application. A function that
+    /// takes a function value or a `dyn` value (directly or inside a record, list, ...) is not:
+    /// calling such a value may perform effects, so two calls with equal arguments need not give
+    /// equal results.
     pub fn appable(&self, f: &FnInfo) -> bool {
         f.decl.kind != FnKind::Lemma
             && f.decl.generics.is_empty()
-            && f.params.iter().all(|(_, t, io)| !io && self.sort(t).is_ok())
+            && f.params.iter().all(|(_, t, io)| !io && self.sort(t).is_ok() && !self.contains(t, &|t| matches!(t, Ty::Fn(..) | Ty::Dyn(_))))
             && self.sort(&f.ret).is_ok()
+    }
+
+    /// Whether `t` (through aliases, refinements, records, enums and type arguments) contains a
+    /// type for which `pred` holds.
+    pub fn contains(&self, t: &Ty, pred: &dyn Fn(&Ty) -> bool) -> bool {
+        fn go(p: &Prog, t: &Ty, pred: &dyn Fn(&Ty) -> bool, seen: &mut Vec<String>) -> bool {
+            let t = p.root(t);
+            if pred(&t) {
+                return true;
+            }
+            match &t {
+                Ty::List(a) | Ty::Option(a) => go(p, a, pred, seen),
+                Ty::Result(a, b) | Ty::Map(a, b) => go(p, a, pred, seen) || go(p, b, pred, seen),
+                Ty::Tuple(v) => v.iter().any(|x| go(p, x, pred, seen)),
+                Ty::Fn(ps, r) => ps.iter().any(|x| go(p, x, pred, seen)) || go(p, r, pred, seen),
+                Ty::Named(n, args) => {
+                    if args.iter().any(|x| go(p, x, pred, seen)) {
+                        return true;
+                    }
+                    if seen.contains(n) {
+                        return false;
+                    }
+                    seen.push(n.clone());
+                    let fields: Vec<&Field> = match (p.records.get(n), p.enums.get(n)) {
+                        (Some(r), _) => r.fields.iter().collect(),
+                        (_, Some(e)) => e.variants.iter().flat_map(|v| v.fields.iter()).collect(),
+                        _ => vec![],
+                    };
+                    fields.iter().any(|f| go(p, &p.field_ty(n, &f.ty, args), pred, seen))
+                }
+                _ => false,
+            }
+        }
+        go(self, t, pred, &mut Vec::new())
     }
 
     pub fn snippet(&self, sp: mizan_syntax::Span) -> String {

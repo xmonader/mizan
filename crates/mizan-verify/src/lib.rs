@@ -22,6 +22,7 @@
 //!   is `@proved` its contract becomes a quantified axiom (with the call as trigger) for every
 //!   other function. A function never assumes the axiom of its own recursion group: recursive
 //!   calls use the call-site contract, guarded by the termination obligation.
+pub mod elide;
 pub mod lower;
 pub mod prog;
 pub mod smt;
@@ -43,8 +44,26 @@ pub struct Options {
     /// Directory for proved-query files; `None` disables the cache.
     pub cache_dir: Option<PathBuf>,
     /// Only read the proof cache: obligations that are not cached are reported unknown and
-    /// the solver is not run (used by `--trust-proofs`).
+    /// the solver is not run (used by `--trust-proofs` and `--elide-proved-checks`).
     pub cache_only: bool,
+    /// Count a cache entry only if it also records the SHA-256 of the exact query text (written
+    /// by every `mizan prove` since v0.8), not only its FNV-1a file name.
+    pub strict_cache: bool,
+}
+
+impl Options {
+    pub fn new(rlimit: u64, cache_dir: Option<PathBuf>) -> Self {
+        Options { rlimit, cache_dir, cache_only: false, strict_cache: false }
+    }
+}
+
+/// What `mizan prove` established about one function (or law), for `--elide-proved-checks`.
+pub struct FnProof {
+    pub key: String,
+    /// Every obligation proved or found in the cache.
+    pub proved: bool,
+    pub sites: Vec<lower::Site>,
+    pub relies: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +108,8 @@ pub struct Outcome {
     pub trait_methods: Vec<String>,
     /// Name spans of the functions whose every obligation was proved (or found in the cache).
     pub proved_fns: Vec<Span>,
+    /// Every function and law that was lowered, with its check sites.
+    pub fn_proofs: Vec<FnProof>,
 }
 
 impl Outcome {
@@ -110,8 +131,35 @@ impl Outcome {
     }
 }
 
+/// Definitions for `Float64` (`(_ FloatingPoint 11 53)`), sent only with queries that mention
+/// floats. Comparisons follow the run-time semantics (false with a NaN operand, otherwise the
+/// total order of the bits); `min`/`max` return the other operand for a NaN and either zero for
+/// two zeros of opposite sign (the backends differ there); `%`, `powf`, formatting and the
+/// decimal text of a float are uninterpreted; `to_int` truncates toward zero and `Int.to_float` rounds to nearest-even (both through
+/// 64-bit vectors).
+pub const FLOAT_PRELUDE: &str = "\
+(define-fun |fp!lt| ((a (_ FloatingPoint 11 53)) (b (_ FloatingPoint 11 53))) Bool (and (not (fp.isNaN a)) (not (fp.isNaN b)) (or (fp.lt a b) (and (fp.isZero a) (fp.isZero b) (fp.isNegative a) (fp.isPositive b)))))
+(define-fun |fp!le| ((a (_ FloatingPoint 11 53)) (b (_ FloatingPoint 11 53))) Bool (and (not (fp.isNaN a)) (not (fp.isNaN b)) (or (fp.lt a b) (= a b) (and (fp.isZero a) (fp.isZero b) (fp.isNegative a)))))
+(declare-fun |fp!minz| ((_ FloatingPoint 11 53) (_ FloatingPoint 11 53)) Bool)
+(declare-fun |fp!maxz| ((_ FloatingPoint 11 53) (_ FloatingPoint 11 53)) Bool)
+(define-fun |fp!min| ((a (_ FloatingPoint 11 53)) (b (_ FloatingPoint 11 53))) (_ FloatingPoint 11 53) (ite (fp.isNaN a) b (ite (fp.isNaN b) a (ite (and (fp.isZero a) (fp.isZero b)) (ite (|fp!minz| a b) a b) (ite (fp.lt a b) a b)))))
+(define-fun |fp!max| ((a (_ FloatingPoint 11 53)) (b (_ FloatingPoint 11 53))) (_ FloatingPoint 11 53) (ite (fp.isNaN a) b (ite (fp.isNaN b) a (ite (and (fp.isZero a) (fp.isZero b)) (ite (|fp!maxz| a b) a b) (ite (fp.gt a b) a b)))))
+(declare-fun |fp!rem| ((_ FloatingPoint 11 53) (_ FloatingPoint 11 53)) (_ FloatingPoint 11 53))
+(declare-fun |fp!pow| ((_ FloatingPoint 11 53) (_ FloatingPoint 11 53)) (_ FloatingPoint 11 53))
+(declare-fun |fp!str| ((_ FloatingPoint 11 53)) String)
+(declare-fun |fp!format| ((_ FloatingPoint 11 53) Int) String)
+(define-fun |fp!to_int| ((x (_ FloatingPoint 11 53))) Int (let ((b ((_ fp.to_sbv 64) RTZ x))) (ite (bvslt b #x0000000000000000) (- (bv2nat b) 18446744073709551616) (bv2nat b))))
+(define-fun |fp!of_int| ((n Int)) (_ FloatingPoint 11 53) ((_ to_fp 11 53) RNE ((_ int2bv 64) n)))
+";
+
+fn mentions_float(text: &str) -> bool {
+    text.contains("FloatingPoint") || text.contains("(fp ") || text.contains("fp!")
+}
+
 /// Common preamble (datatypes, helper functions, function symbols) and per-function axioms.
 struct Preamble {
+    /// Sorts and datatypes; the float definitions go between this and `common`.
+    head: String,
     common: String,
     axioms: Vec<(String, String)>,
     /// SMT symbol and text of every `define-fun`d user function.
@@ -120,6 +168,8 @@ struct Preamble {
 
 fn preamble(p: &Prog) -> Preamble {
     let mut s = String::new();
+    // Function values and `dyn` values are opaque.
+    s.push_str("(declare-sort FnVal 0)\n(declare-sort DynVal 0)\n");
     s.push_str("(declare-datatypes ((Unit 0) (Option 1) (Result 2)) (((unit)) (par (T) ((None) (Some (Some.value T)))) (par (T E) ((Ok (Ok.value T)) (Err (Err.error E))))))\n");
     let mut tps: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for f in p.fns.values() {
@@ -164,6 +214,7 @@ fn preamble(p: &Prog) -> Preamble {
         }
         s.push_str(&format!("(declare-datatypes ({}) ({}))\n", heads.join(" "), bodies.join(" ")));
     }
+    let head = std::mem::take(&mut s);
     s.push_str("(define-fun tdiv ((a Int) (b Int)) Int (ite (>= a 0) (div a b) (- (div (- a) b))))\n");
     s.push_str("(define-fun trem ((a Int) (b Int)) Int (- a (* b (tdiv a b))))\n");
     s.push_str("(define-fun wrap64 ((x Int)) Int (- (mod (+ x 9223372036854775808) 18446744073709551616) 9223372036854775808))\n");
@@ -265,7 +316,7 @@ fn preamble(p: &Prog) -> Preamble {
     }
     let mut defs_out: Vec<(String, String)> = defs.iter().map(|(k, d)| (p.fns[k].sym.clone(), d.clone())).collect();
     defs_out.sort();
-    Preamble { common: s, axioms, defs: defs_out }
+    Preamble { head, common: s, axioms, defs: defs_out }
 }
 
 /// Structural rules checked before any solving: recursion needs `decreases`, and a contract may
@@ -325,9 +376,51 @@ fn map_items(sx: &Sx, p: &Prog, out: &mut Vec<String>) -> bool {
     }
 }
 
+/// A binary64 model value (`(fp #b0 #b.. #x..)` or `(_ +zero 11 53)`, ...), as Mizan prints it
+/// (with an exponent for very large and very small magnitudes).
+fn fmt_fp(v: &[Sx]) -> Option<String> {
+    let bits = |a: &Sx| -> Option<(u64, u32)> {
+        let Sx::A(t) = a else { return None };
+        if let Some(b) = t.strip_prefix("#b") {
+            return Some((u64::from_str_radix(b, 2).ok()?, b.len() as u32));
+        }
+        let h = t.strip_prefix("#x")?;
+        Some((u64::from_str_radix(h, 16).ok()?, 4 * h.len() as u32))
+    };
+    let f = match v {
+        [Sx::A(h), s, e, m] if h == "fp" => {
+            let ((s, _), (e, _), (m, _)) = (bits(s)?, bits(e)?, bits(m)?);
+            f64::from_bits((s << 63) | (e << 52) | m)
+        }
+        [Sx::A(u), Sx::A(k), ..] if u == "_" => match k.as_str() {
+            "+zero" => 0.0,
+            "-zero" => -0.0,
+            "+oo" => f64::INFINITY,
+            "-oo" => f64::NEG_INFINITY,
+            "NaN" => f64::NAN,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(if f.is_nan() {
+        "NaN".into()
+    } else if f.is_infinite() {
+        if f > 0.0 { "inf" } else { "-inf" }.into()
+    } else if f.fract() == 0.0 && f.abs() < 1e15 {
+        format!("{f:.1}")
+    } else if f.abs() >= 1e-4 && f.abs() < 1e15 {
+        format!("{f}")
+    } else {
+        format!("{f:e}")
+    })
+}
+
 /// A model value in Mizan syntax.
 fn fmt_val(sx: &Sx, p: &Prog) -> String {
     if let Sx::L(v) = sx {
+        if let Some(f) = fmt_fp(v) {
+            return f;
+        }
         if v.len() == 3 && v[0] == Sx::A("Map.mk".into()) {
             let mut items = Vec::new();
             if map_items(&v[1], p, &mut items) {
@@ -359,6 +452,8 @@ fn fmt_val(sx: &Sx, p: &Prog) -> String {
     };
     match sx {
         Sx::A(a) if a == "unit" => "()".into(),
+        Sx::A(a) if a.starts_with("FnVal!") => "<fn>".into(),
+        Sx::A(a) if a.starts_with("DynVal!") => "<dyn>".into(),
         Sx::A(a) => ctor(a, &[]),
         Sx::L(v) => {
             let mut items = Vec::new();
@@ -433,6 +528,24 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
         }
         out.diags.extend(lw.diags);
     }
+    for (tn, target, _) in &p.law_impls {
+        let Some(t) = p.traits.get(tn) else { continue };
+        for law in &t.laws {
+            out.functions += 1;
+            let mut lw = Lw::new(&p);
+            match lw.lower_law(tn, target, law) {
+                Ok(ir) => irs.push(ir),
+                Err(()) if lw.diags.is_empty() => {
+                    lw.diags.push(Diagnostic::new("M0910", law.span, format!("law `{tn}.{}` could not be translated for verification", law.name)));
+                }
+                Err(()) => {}
+            }
+            out.diags.extend(lw.diags);
+        }
+    }
+    for (sp, what) in &p.law_unsupported {
+        out.diags.push(Diagnostic::new("M0910", *sp, format!("{what} is not supported")).with_note("only impls for a type without type parameters can prove their laws"));
+    }
     if !out.diags.is_empty() && !opts.cache_only {
         return out;
     }
@@ -454,7 +567,8 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
         }
     }
     if jobs.is_empty() {
-        out.proved_fns = irs.iter().map(|ir| p.fns[&ir.key].decl.name_span).collect();
+        out.proved_fns = irs.iter().filter_map(|ir| p.fns.get(&ir.key)).map(|f| f.decl.name_span).collect();
+        out.fn_proofs = irs.iter().map(|ir| FnProof { key: ir.key.clone(), proved: true, sites: ir.sites.clone(), relies: ir.relies.clone() }).collect();
         return out;
     }
     let Some(solver) = Solver::find() else {
@@ -471,6 +585,8 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
         .iter()
         .map(|j| {
             let mut s = header.clone();
+            s.push_str(&pre.head);
+            let fp_at = s.len();
             s.push_str(&pre.common);
             // Only axioms of functions the query mentions (directly, through a definition
             // or through another included axiom): unrelated quantifiers make answers unknown.
@@ -510,6 +626,9 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
                 s.push_str(&format!("(assert {a})\n"));
             }
             s.push_str(&format!("(assert (not {}))\n(check-sat)\n", j.q.goal));
+            if mentions_float(&s[fp_at..]) {
+                s.insert_str(fp_at, FLOAT_PRELUDE);
+            }
             if !j.q.show.is_empty() {
                 let syms: Vec<&str> = j.q.show.iter().map(|(_, s)| s.as_str()).collect();
                 s.push_str(&format!("(get-value ({}))\n", syms.join(" ")));
@@ -545,7 +664,11 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
                     break;
                 }
                 let file = opts.cache_dir.as_ref().map(|d| d.join(format!("{:016x}", hashes[u])));
-                let cached = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|c| c.trim() == "unsat");
+                let sha = || mizan_check::sha256::hex(&mizan_check::sha256::digest(format!("{tag}{}", texts[uniq[u]]).as_bytes()));
+                let cached = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).is_some_and(|c| {
+                    let mut ls = c.lines();
+                    ls.next().map(str::trim) == Some("unsat") && (!opts.strict_cache || ls.next().map(str::trim) == Some(sha().as_str()))
+                });
                 let r = if cached {
                     (Verdict::Cached, None)
                 } else if opts.cache_only {
@@ -554,7 +677,7 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
                     match solver.run(&texts[uniq[u]], opts.rlimit) {
                         Ok(Status::Unsat) => {
                             if let Some(f) = &file {
-                                let _ = std::fs::write(f, "unsat\n");
+                                let _ = std::fs::write(f, format!("unsat\n{}\n", sha()));
                             }
                             (Verdict::Proved, None)
                         }
@@ -574,7 +697,8 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
             open.insert(j.key.as_str());
         }
     }
-    out.proved_fns = irs.iter().filter(|ir| !open.contains(ir.key.as_str())).map(|ir| p.fns[&ir.key].decl.name_span).collect();
+    out.proved_fns = irs.iter().filter(|ir| !open.contains(ir.key.as_str())).filter_map(|ir| p.fns.get(&ir.key)).map(|f| f.decl.name_span).collect();
+    out.fn_proofs = irs.iter().map(|ir| FnProof { key: ir.key.clone(), proved: !open.contains(ir.key.as_str()), sites: ir.sites.clone(), relies: ir.relies.clone() }).collect();
     // Identical queries are solved once but reported for every function and location
     // that needs them; exact repeats at one location (two checks of one value) count once.
     let mut reported: HashSet<(usize, &str, Span)> = HashSet::new();
@@ -603,11 +727,14 @@ pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options
                 });
                 out.diags.push(d.with_note(format!("in `{}`", j.function)));
             }
-            Verdict::Unknown => out.diags.push(
-                Diagnostic::new("M0912", ob.span, format!("could not decide: {}", ob.msg))
-                    .with_note(format!("the solver gave up within the resource limit ({}); raise it with `--rlimit`, or add an `assert`, invariant or lemma", opts.rlimit))
-                    .with_note(format!("in `{}`", j.function)),
-            ),
+            Verdict::Unknown => {
+                let mut d = Diagnostic::new("M0912", ob.span, format!("could not decide: {}", ob.msg))
+                    .with_note(format!("the solver gave up within the resource limit ({}); raise it with `--rlimit`, or add an `assert`, invariant or lemma", opts.rlimit));
+                if mentions_float(&texts[i]) {
+                    d = d.with_note("floating-point obligations are decided bit by bit and can need a much higher limit (try `--rlimit 400000000`)");
+                }
+                out.diags.push(d.with_note(format!("in `{}`", j.function)));
+            }
             Verdict::Error => out.diags.push(
                 Diagnostic::new("M0913", ob.span, format!("solver error on: {}", ob.msg)).with_note(extra.clone().unwrap_or_default()),
             ),

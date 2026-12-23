@@ -412,7 +412,7 @@ impl Server {
         if verify && a.checked && diags.is_empty() && a.has_verified() {
             let base = root.clone().or_else(|| uri_to_path(uri).and_then(|p| p.parent().map(Path::to_path_buf)));
             let cache_dir = base.map(|b| b.join(".mizan-cache").join("proofs"));
-            let o = mizan_verify::prove(&a.mods, &a.out, &a.sm, &mizan_verify::Options { rlimit: mizan_verify::DEFAULT_RLIMIT, cache_dir, cache_only: false });
+            let o = mizan_verify::prove(&a.mods, &a.out, &a.sm, &mizan_verify::Options::new(mizan_verify::DEFAULT_RLIMIT, cache_dir));
             diags.extend(o.diags);
         }
         let mut by_uri: HashMap<String, Vec<Json>> = HashMap::new();

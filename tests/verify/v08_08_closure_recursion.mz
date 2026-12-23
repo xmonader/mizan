@@ -1,0 +1,10 @@
+// expect-fail: M0910
+// expect-stderr: inside a closure is not supported
+module clrec @proved
+
+fn apply(f: fn(Int) -> Int, x: Int) -> Int = f(x)
+
+fn down(n: Int) -> Int
+  requires n >= 0
+  decreases n
+= if n == 0 { 0 } else { apply(fn(m) => down(n - 1), x: n) }

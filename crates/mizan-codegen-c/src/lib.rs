@@ -1448,7 +1448,12 @@ impl<'a> Gen<'a> {
             ExprKind::Index { recv, index } => {
                 let vals = self.eval_list(&[&**recv, &**index]);
                 let site = self.site(e.span);
-                let access = format!("mz_index({}, {}, {site})", vals[0].c, vals[1].c);
+                let access = if self.info.elided_bounds.contains(&e.id) {
+                    // `--elide-proved-checks`: a list read whose bounds check was proved.
+                    format!("VEC({})->a[mz_toi({})]", vals[0].c, vals[1].c)
+                } else {
+                    format!("mz_index({}, {}, {site})", vals[0].c, vals[1].c)
+                };
                 let v = self.borrow_from(e, vals[0].clone(), access);
                 self.rel(&vals[1]);
                 v

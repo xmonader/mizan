@@ -1170,6 +1170,26 @@ impl<'a> Ck<'a> {
                         }
                     }
                     ItemKind::Trait(t) => {
+                        // Contracts on trait method signatures: `mizan prove` checks every impl
+                        // against them and uses them at dynamic and generic calls.
+                        for m in t.methods.iter().filter(|m| !m.requires.is_empty() || !m.ensures.is_empty()) {
+                            let Some(sig) = self.traits.get(&t.name).and_then(|ti| ti.methods.get(&m.name)).cloned() else { continue };
+                            let mut gens = vec![("Self".to_string(), vec![t.name.clone()])];
+                            gens.extend(sig.generics.iter().cloned());
+                            self.new_cx(gens, Some(Ty::Param("Self".into())), sig.ret.clone());
+                            self.cx.trait_ctx = Some(t.name.clone());
+                            for p in &sig.params {
+                                self.push_local(&p.name, p.ty.clone(), false, true);
+                            }
+                            for r in &m.requires {
+                                self.contract(|s| s.check(r, Some(&Ty::Bool)));
+                            }
+                            self.push_local("result", sig.ret.clone(), false, true);
+                            for en in &m.ensures {
+                                self.contract(|s| s.check(en, Some(&Ty::Bool)));
+                            }
+                            self.flush_pending();
+                        }
                         for law in &t.laws {
                             self.new_cx(vec![("Self".into(), vec![t.name.clone()])], Some(Ty::Param("Self".into())), Ty::Bool);
                             self.cx.trait_ctx = Some(t.name.clone());

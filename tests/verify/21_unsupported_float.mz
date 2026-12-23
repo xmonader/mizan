@@ -1,5 +1,10 @@
 // expect-fail: M0910
-// expect-stderr: Float64 values are not supported
+// expect-stderr: it holds Float64 values, which compare by IEEE equality, not identity
 module halves @proved
 
-fn half(x: Float64) -> Float64 = x / 2.0
+record Point {
+  x: Float64
+  y: Float64
+}
+
+fn same(a: Point, b: Point) -> Bool = a == b

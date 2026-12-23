@@ -1,0 +1,9 @@
+// expect-fail: M0906
+// expect-counterexample: x =
+// expect-stderr: postcondition of `halve` may not hold
+module floatfail @proved
+
+// Halving and doubling is not exact for the smallest subnormals, and NaN is not equal to itself.
+fn halve(x: Float64) -> Float64
+  ensures result * 2.0 == x
+= x / 2.0

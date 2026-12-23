@@ -1,0 +1,62 @@
+// Benchmark for `--elide-proved-checks` (docs/verify.md): a proved dot product over two lists
+// of 1 000 elements, 20 000 times. Run `mizan prove bench/proved_checks.mz` first, then compare
+// `mizan build` with and without `--elide-proved-checks` (C and LLVM backends).
+module proved_checks @proved
+
+fn table(n: Int) -> List[Int]
+  requires n >= 0 and n <= 100000
+  ensures result.len() == n
+  ensures forall j in 0..<n { result[j] >= 0 and result[j] < 1000 }
+{
+  var xs: List[Int] = []
+  var k = 0
+  while k < n
+    invariant 0 <= k and k <= n and xs.len() == k
+    invariant forall j in 0..<k { xs[j] >= 0 and xs[j] < 1000 }
+    decreases n - k
+  {
+    xs.push(k * 7 % 1000)
+    k = k + 1
+  }
+  xs
+}
+
+fn dot(xs: List[Int], ys: List[Int]) -> Int
+  requires xs.len() == ys.len() and xs.len() <= 100000
+  requires forall j in 0..<xs.len() { xs[j] >= 0 and xs[j] < 1000 and ys[j] >= 0 and ys[j] < 1000 }
+  ensures result >= 0 and result <= 1000000 * xs.len()
+{
+  var t = 0
+  var i = 0
+  while i < xs.len()
+    invariant 0 <= i and i <= xs.len()
+    invariant 0 <= t and t <= 1000000 * i
+    decreases xs.len() - i
+  {
+    t = t + xs[i] * ys[i]
+    i = i + 1
+  }
+  t
+}
+
+fn work(rounds: Int) -> Int
+  requires rounds >= 0 and rounds <= 1000000
+  ensures result >= 0 and result < 1000003
+{
+  let xs = table(1000)
+  let ys = table(1000)
+  var acc = 0
+  var r = 0
+  while r < rounds
+    invariant 0 <= r and r <= rounds and 0 <= acc and acc < 1000003
+    decreases rounds - r
+  {
+    acc = (acc + dot(xs, ys: ys)) % 1000003
+    r = r + 1
+  }
+  acc
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${work(20000)}")
+}

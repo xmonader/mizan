@@ -1,0 +1,51 @@
+// expect-proved: 10
+// expect-run: 1.5 2 true 0.5 3.0 true 12.5
+module floats @proved
+
+type Unit01 = Float64 where it >= 0.0 and it <= 1.0
+
+fn half(x: Float64) -> Float64
+  requires x >= 0.0 and x <= 100.0
+  ensures result >= 0.0 and result <= 50.0
+= x * 0.5
+
+fn trunc(x: Float64) -> Int
+  requires x >= -1000.0 and x <= 1000.0
+  ensures result >= -1000 and result <= 1000
+= x.to_int()
+
+fn nan_never_less(x: Float64) -> Bool
+  ensures result == false
+= x.is_nan() and x < 1.0
+
+// Comparisons are false with a NaN operand and otherwise follow the total order, so -0.0 < 0.0;
+// `==` is IEEE equality, so -0.0 == 0.0 as well.
+fn signed_zero() -> Bool
+  ensures result
+= -0.0 < 0.0 and -0.0 == 0.0 and not 0.0 / 0.0 == 0.0 / 0.0
+
+fn mix(t: Unit01) -> Float64
+  ensures result >= 0.0 and result <= 1.0
+= t.clamp(0.0, 1.0)
+
+fn whole(n: Int) -> Float64
+  requires n >= 0 and n <= 1000
+  ensures result >= 0.0 and result <= 1000.0
+= n.to_float()
+
+fn bigger(a: Float64, b: Float64) -> Float64
+  requires a >= 1.0 and b >= 1.0
+  ensures result >= a and result >= b
+= a.max(b)
+
+fn rounded(x: Float64) -> Float64
+  requires x >= 0.0 and x <= 10.0
+  ensures result >= 0.0 and result <= 10.0
+= x.round()
+
+fn main(sys: System) -> Unit {
+  let u: Unit01 = 0.5
+  sys.out.print_line(
+    "${half(3.0)} ${trunc(2.5)} ${signed_zero()} ${mix(u)} ${rounded(2.5)} ${nan_never_less(1.0) == false} ${bigger(12.5, b: 3.0)}",
+  )
+}

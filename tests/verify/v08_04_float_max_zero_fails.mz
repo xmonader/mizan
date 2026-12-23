@@ -1,0 +1,10 @@
+// expect-fail: M0906
+// expect-counterexample: a = -0.0, b = 0.0
+module fmax @proved
+
+// For two zeros of opposite sign `max` may return either (the backends differ), and
+// -0.0 < 0.0 in Mizan's order, so this does not hold.
+fn bigger(a: Float64, b: Float64) -> Float64
+  requires not a.is_nan() and not b.is_nan()
+  ensures result >= a and result >= b
+= a.max(b)

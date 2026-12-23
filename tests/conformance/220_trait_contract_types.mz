@@ -1,0 +1,8 @@
+// expect-error: M0300
+// Contracts on trait method signatures are type-checked (with `Self` as a type parameter).
+trait Shape {
+  fn area(self) -> Int
+    ensures result >= "zero"
+}
+
+fn main() -> Unit {}

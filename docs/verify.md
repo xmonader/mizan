@@ -1,7 +1,7 @@
 # Verification reference (`mizan prove`)
 
 This page is the current reference for what `mizan prove` accepts. The README's "Verification" section
-introduces `@total`/`@proved`, the obligations (M0901-M0911), the encoding of `Int`, records, enums, lists,
+introduces `@total`/`@proved`, the obligations (M0901-M0911, M0914), the encoding of `Int`, records, enums, lists,
 `Option` and `Result`, the proof cache and the trust base. Its "What verified code may use" section is a
 summary of the tables below.
 
@@ -27,25 +27,30 @@ summary of the tables below.
 | calls to generic functions | yes | the callee's `requires`/`ensures` at the instantiated types; the result is a fresh value of the call's type |
 | generic records and enums | yes | parametric SMT datatypes |
 | lambdas passed to `map`, `filter`, `fold`, `any`, `all` on a list | yes | see "Lambdas" |
+| `Float64` | yes | `(_ FloatingPoint 11 53)`, see "Floats" |
+| other lambdas, function-typed parameters and values, calls of function values | yes | see "Closures and function values" |
+| trait method calls (static, on `dyn Trait`, on a bounded type parameter) | yes | the trait method's contract, see "Trait method contracts and `dyn`" |
+| `dyn Trait` values | yes | an opaque sort `DynVal` |
+| `@proved(laws)` on a trait impl or module | yes | see "`@proved(laws)`" |
 | `for x in xs`, `for i in a..<b`, `for i in a..=b` | yes | see "`for` loops" |
 | `break`, `continue` (in `while` and `for`) | yes | `break` states join the loop exit; `continue` checks the invariants and measure |
 | `e?` on `Option` / `Result` | yes | early return through the function's postconditions; the error type must be the function's own |
-| `Float64` | no (M0910) | see "Not supported" |
+| `==` on records, lists, ... that hold `Float64` values; on function or `dyn` values | no (M0910) | IEEE equality inside a structure is not identity; function values never compare equal at run time |
+| a generic function instantiated with a type that holds `Float64` | no (M0910) | its proof reads `==` on type parameters as identity |
+| a closure calling a function of the enclosing recursion group; such a function used as a value | no (M0910) | termination through function values is not checked |
 | `loop { ... }` | no (M0910) | the grammar has no `decreases` for `loop`; write `while true decreases m { ... break ... }` |
-| other closures and function values | no (M0910) | function-typed parameters, lambdas stored in variables or passed to user functions |
-| tuples, `distinct` types, trait method calls, `T.check(...)`, scopes, tasks, actors, channels, `select`, destructuring `let`, `break` with a value | no (M0910) | unchanged |
+| tuples, `distinct` types, `T.check(...)`, scopes, tasks, actors, channels, `select`, destructuring `let`, `break` with a value | no (M0910) | unchanged |
 
 ### Not supported
 
-- `Float64`: rejected with M0910. Z3's floating-point theory (`FloatingPoint 11 53`) could encode IEEE
-  doubles bit-exactly, but `sqrt`, `pow`, formatting and the conversions to and from `Int` are not cheap to model
-  faithfully, and FP queries are slow; it is left out deliberately.
 - Quantifiers over map keys (`forall k in m.keys()`): bound variables are `Int` only. Map contents are
   reasoned about through `get`/`contains_key`/`m[k]` at specific keys.
-- `@inline` user higher-order functions and `requires forall x { f(x) ... }` specs for function-typed
-  parameters: not done; function-typed parameters are rejected.
-- `mizan prove` itself still checks the same set of obligations; only `--trust-proofs` (below) uses its results
-  at run time.
+- Contracts that mention a function value (`requires f(0) > 0` for `f: fn(Int) -> Int`): the checker rejects them
+  (M0501), because calling a function value may perform effects. A function-typed parameter is therefore opaque.
+- Trait method contracts are checked by `mizan prove` only; the interpreter and the backends do not check them at
+  run time.
+- `mizan prove` itself checks the same set of obligations whatever runs later; `--trust-proofs` and
+  `--elide-proved-checks` (below) use its results at run time.
 
 ## Encodings in detail
 
@@ -129,7 +134,174 @@ joined after the loop. `continue` ends the iteration: the invariants and the mea
 there. `e?` evaluates `e` once; on `None` (or `Err(x)`) it returns `None` (or `Err(x)`) through the function's
 postconditions, otherwise it continues with the payload.
 
-## Running proved code without its checks: `--trust-proofs`
+### Floats
+
+`Float64` is the SMT sort `(_ FloatingPoint 11 53)` (IEEE binary64). Literals are written bit for bit
+(`(fp #b0 #b... #b...)`), so `0.1` means the same double as at run time. The operators follow what the interpreter
+and both native backends do:
+
+| Mizan | SMT | Notes |
+| --- | --- | --- |
+| `a + b`, `-`, `*`, `/` | `fp.add RNE` ... `fp.div RNE` | round to nearest, ties to even; division by zero gives an infinity or NaN, no check |
+| `a % b` | uninterpreted `fp!rem` | C `fmod`; nothing is known about the result |
+| `-a` | `fp.neg` | |
+| `a == b`, `a != b` | `fp.eq` | IEEE equality: `-0.0 == 0.0`, NaN is not equal to itself |
+| `a < b`, `<=`, `>`, `>=` | `fp!lt`, `fp!le` | false when either side is NaN; otherwise the total order of the bits, so `-0.0 < 0.0` (as at run time) |
+| `abs`, `sqrt`, `floor`, `ceil`, `round` | `fp.abs`, `fp.sqrt RNE`, `fp.roundToIntegral` RTN, RTP, RNA | `round` rounds half away from zero |
+| `min`, `max` | `fp!min`, `fp!max` | the other operand for a NaN; for two zeros of opposite sign either one (the backends differ) |
+| `is_nan` | `fp.isNaN` | |
+| `to_int` | `fp.to_sbv 64 RTZ` | obligation M0901: not NaN, not infinite, `-2^63 <= x < 2^63` (the run-time check) |
+| `n.to_float()` | `to_fp` from a 64-bit vector, RNE | |
+| `clamp(lo, hi)` | `ite` | obligation M0905: neither bound NaN and `lo <= hi` (IEEE `>`), as the run time checks |
+| `pow`, `format(p)`, `"${x}"`, `to_string` | uninterpreted | `format` has the obligation `0 <= p <= 30` (M0905) |
+| `Float64.pi` | its bits | |
+
+`==` on records, lists, options and other structures that hold floats is rejected: the run time compares the
+floats inside with IEEE equality, while SMT equality on datatypes is identity. Map keys that hold floats are
+rejected for the same reason. A generic function is proved once with `==` on its type parameters read as
+identity, so instantiating one with a type that holds `Float64` is rejected in verified code. Float definitions
+are sent only with queries that mention floats. Floating-point queries are bit-precise and much harder than
+integer ones; when the default `--rlimit` gives up the obligation is M0912 (raise the limit, or split the
+argument with `assert`). Counterexamples print floats as Mizan does (`-0.0`, `NaN`, `inf`), with an exponent for
+very small or large values (`-4.196921991999515e-308`).
+
+```
+$ mizan prove tests/verify/v08_02_float_postcondition_fails.mz
+error[M0906]: postcondition of `halve` may not hold: ensures `result * 2.0 == x`
+  = note: counterexample: x = -4.196921991999515e-308, result = -2.098460995999757e-308
+```
+
+### Closures and function values
+
+The rule is modular and conservative:
+
+- A lambda that becomes a value (stored with `let`, put in a record or list, passed to a user function or returned)
+  is proved free of run-time errors **for every argument of its parameter types**, with the variables it captures
+  at their values where the lambda is created (closures capture by value, so later assignments to a captured
+  `var` do not matter). Use a refinement type on the parameter (`fn(y: Small) => ...`) to restrict the arguments;
+  the caller then narrows its argument, which is checked or proved where the call is.
+- A lambda passed directly to `map`, `filter`, `fold`, `any` or `all` on a list keeps the more precise treatment of
+  "Lambdas" (its body is proved for the list's elements).
+- Function values have an opaque sort `FnVal`. A call `g(args)` where `g` is a `let`-bound lambda of the same
+  function reads the lambda's body as a pure expression of the arguments (the body's checks were proved where it
+  was created). Any other call of a function value (a parameter, a field, an element) is opaque: its result is a
+  fresh value of the result type, and two calls with the same arguments may differ, because the function may
+  read a clock or a random number generator. For the same reason a function that takes a function value (or a
+  `dyn` value) has no SMT function symbol: calls of it are fresh values constrained by its contract.
+- A lambda may not call a function of the enclosing function's recursion group unless it is passed directly to a
+  list method, and such a function may not be used as a value: termination through function values cannot be
+  checked (M0910).
+- Contracts cannot mention function values (M0501, from the checker).
+- `@total` proves termination modulo the functions it calls through values: a call of a function value is
+  assumed to return, like a call of an unverified function.
+
+```mizan
+type Small = Int where it >= 0 and it <= 1000
+
+fn apply(f: fn(Small) -> Int, x: Small) -> Int = f(x)   // opaque: only the result type is known
+
+fn call7() -> Int = apply(fn(y: Small) => 100 / (y - 5), x: 7)   // M0902, counterexample y = 5
+```
+
+### Trait method contracts and `dyn`
+
+A trait method signature may carry `requires` and `ensures` (the checker type-checks them with `Self` as a type
+parameter; they may use the parameters, `self` and `result`). Then:
+
+- Every impl of the method in the program is proved against the trait's contract, wherever the impl is: the
+  impl's body, under the trait's `requires` and its own, must establish the trait's `ensures` (M0906, "the impl of
+  `Shape.grow` for `Bad` may not satisfy the trait's `ensures ...`") and its own. The impl's methods are proved
+  like `@proved` functions.
+- A call on a concrete type is a call of that impl's method: its own contract and the trait's.
+- A call on a `dyn Trait` value or on a type parameter bounded by the trait proves the trait's `requires` (M0905)
+  and gets a fresh result of its type that satisfies the trait's `ensures`, when every impl of the method in the
+  program is proved against it (a generic impl, which is not verified, turns the assumption off).
+- Calls of trait methods without a contract on `dyn` values and type parameters are opaque. A trait contract that
+  itself calls a trait method (`ensures result == self.size()`) can be used for impls and calls on concrete types
+  only; at a `dyn` or generic call it is M0910. A `dyn` value is an
+  opaque `DynVal`; coercing to `dyn Trait` gives a fresh one.
+- Trait contracts are not checked at run time.
+
+### `@proved(laws)`
+
+`@proved(laws) impl Monoid for Int { ... }` (or `module m @proved(laws)`, for every impl in the module) asks
+`mizan prove` to prove every law of the trait for that impl: the law's body is read as a pure expression for
+arbitrary parameters of their types (with `Self` the impl's type and the trait's methods resolved to the impl's,
+whose bodies become `define-fun`s when they are expressions), one obligation per law (M0914 on failure, with a
+counterexample for the law's parameters). The impl's methods are proved like `@proved` functions. `mizan test`
+still property-tests the laws. Impls of generic types (`impl[T] ... for List[T]`) cannot prove their laws
+(M0910).
+
+```
+$ mizan prove tests/verify/v08_13_law_fails.mz
+error[M0914]: law `Monoid.identity` may not hold for `Max`
+  = note: counterexample: a = Max(v: 0)
+  = note: in `Monoid.identity for Max`
+```
+
+## Running proved code without its checks: `--elide-proved-checks`
+
+`mizan run FILE --elide-proved-checks`, `mizan test FILE --elide-proved-checks` and
+`mizan build FILE --elide-proved-checks` (C, LLVM and wasm) omit the run-time checks that an earlier `mizan prove`
+discharged. The default is unchanged: every check runs. A note on stderr counts what was omitted.
+
+Which proofs count. The plan is read from the proof cache (`.mizan-cache/proofs` in the current directory, written
+with the default `--rlimit`) without running a solver. An entry counts only if it records the SHA-256 of the exact
+query text (every `mizan prove` writes it), so a check goes only when its obligation was proved for this very
+source and its callees' contracts; entries from older versions, or for a changed source, omit nothing until
+`mizan prove` runs again.
+
+Which functions. The granularity is the function. A function's checks are omitted only when:
+
+- every one of its obligations is proved;
+- everything its proof assumes without a run-time check is proved too: impls proved against a trait contract it
+  relies on, lemmas it calls, ghost functions its contracts use, and callees whose `ensures` mention ghost
+  functions (erased at run time);
+- it is not generic, not a ghost function or lemma, and not an impl method of a trait method with `requires`;
+- its `requires` hold at run time: either they are checked (and mention no ghost function), or every call of the
+  function in the program is a proved call from a function whose checks are omitted (then its `requires` checks go
+  too; `main`, `@export` functions and functions used as values always keep them). This is a greatest fixed
+  point over the call graph, sound by induction on the call stack, which always starts outside proved code.
+
+What goes, in such a function:
+
+| Check | How |
+| --- | --- |
+| `+ - *` overflow on `Int`, compound assignments too | the operator becomes `+%`, `-%`, `*%`, which agree when nothing overflows |
+| list read bounds `xs[i]` | the C and LLVM backends read the element directly (`CheckOutput::elided_bounds`); the interpreter's Rust indexing stays |
+| implicit narrowing to a refinement | no refinement check |
+| `assert e` | becomes `assert true` |
+| `while` loop invariants and measure | removed |
+| `ensures` (`@proved` functions) | removed |
+| `requires` | removed when every call is proved, as above |
+| record invariants | removed from a record type when every construction and `with` of it in the program is in such a function and none of its fields is ever assigned (not with `mizan test`, whose law tests generate records through the invariants) |
+
+Kept: division, remainder and negation checks (the language has no unchecked spelling for them), list writes
+`xs[i] = v`, string slicing and map lookups, and the checks inside built-in functions (`to_int`, `clamp`, ...).
+`--lib` builds reject the option (exported functions are called from C).
+
+The plan is applied to the checked program, so the interpreter, C, LLVM and wasm omit the same checks. The test
+`elide_proved_checks_in_emitted_code` (in `crates/mizan-cli/tests/verify.rs`) builds
+[tests/verify/elide/checks.mz](../tests/verify/elide/checks.mz) with `--emit-c` and `--emit-llvm`: before
+`mizan prove` and without the option every check is in the output; after it, the proved `sum_prefix` has no
+overflow intrinsic, checked `mz_arith(OP_ADD, ...)`, `mz_index`, loop or contract checks, while the unproved
+`unproved` keeps its overflow check. `elide_proved_checks_needs_hash_checked_proofs_of_this_source` shows that a
+changed function and cache entries without the hash omit nothing.
+
+[bench/proved_checks.mz](../bench/proved_checks.mz) (a proved dot product, 20 000 times over two lists of 1 000)
+on the development machine, after `mizan prove`, `--release` builds:
+
+| Backend | default | `--elide-proved-checks` |
+| --- | --- | --- |
+| C | 0.92 s | 0.18 s |
+| LLVM | 0.61 s | 0.21 s |
+| interpreter (`mizan run`) | 23.2 s | 7.6 s |
+
+Most of the difference is the `requires forall j in 0..<xs.len() { ... }` of `dot`, an O(n) check on every call,
+and the loop invariants checked before every test of the loop condition; the arithmetic and bounds checks are the
+rest.
+
+## Running proved code without its `ensures` checks: `--trust-proofs`
 
 `mizan run FILE --trust-proofs`, `mizan test FILE --trust-proofs` and `mizan build FILE --trust-proofs` look
 up, without running a solver, which functions have every obligation in the proof cache
@@ -137,9 +309,8 @@ up, without running a solver, which functions have every obligation in the proof
 `--rlimit`), and drop the run-time `ensures` checks of those functions. A note on stderr says how many. The
 default stays fully checked.
 
-Kept on purpose: `requires` (an unverified caller may still violate it), and the overflow, bounds, refinement,
-loop-invariant and record-invariant checks inside the body (they are not individually removable at the AST
-level that the interpreter and the C backend share; they are cheap, and proved not to fail).
+This is the older, narrower option: it keeps `requires` and every check inside the body, and it accepts cache
+entries without the SHA-256 line. `--elide-proved-checks` (above) is the one that removes the body's checks.
 
 ## Type safety of the core calculus (Lean 4)
 
@@ -169,7 +340,21 @@ Every program in `tests/verify` is run by `cargo test -p mizan-cli --test verify
 | `53_for_loops.mz` | prove (46) | range and list `for`, `break`, `continue`, `while true` with `break` |
 | `54_for_invariant_fails.mz` | fail M0908 | a leading `assert` that is not preserved |
 | `55_try.mz` | prove (7) | `?` on `Option` and `Result` |
-| `21_unsupported_float.mz`, `22_unsupported_loop.mz` | fail M0910 | what is still rejected |
+| `21_unsupported_float.mz`, `22_unsupported_loop.mz` | fail M0910 | what is still rejected (`==` on records of floats, `loop`) |
+| `v08_01_floats.mz` | prove (10) | float arithmetic, comparisons with NaN and signed zeros, `to_int`, `clamp`, `max`, `round`, a float refinement |
+| `v08_02_float_postcondition_fails.mz` | fail M0906 | `x / 2.0 * 2.0 == x` fails for a subnormal |
+| `v08_03_float_to_int_fails.mz` | fail M0901 | `to_int` of NaN |
+| `v08_04_float_max_zero_fails.mz` | fail M0906 | `max` of two zeros of opposite sign |
+| `v08_05_closures.mz` | prove (10) | function-typed parameters, `let`-bound lambdas, capture by value, a closure passed to `map` |
+| `v08_06_closure_unsafe_fails.mz` | fail M0902 | an escaping closure must be safe for every argument |
+| `v08_07_closure_opaque_fails.mz` | fail M0906 | calls through a parameter are opaque and need not repeat |
+| `v08_08_closure_recursion.mz` | fail M0910 | a closure calling its own recursion group |
+| `v08_09_dyn_contracts.mz` | prove (14) | trait method contracts at `dyn` and static calls, impls proved against them |
+| `v08_10_impl_contract_fails.mz` | fail M0906 | an impl that breaks the trait's `ensures` |
+| `v08_11_dyn_requires_fails.mz` | fail M0905 | a `dyn` call that breaks the trait's `requires` |
+| `v08_12_laws.mz` | prove (7) | `@proved(laws)` for `Int`, `String` and a record |
+| `v08_13_law_fails.mz` | fail M0914 | a law that does not hold, with its counterexample |
 
 `trust_proofs_uses_the_proof_cache` (in `crates/mizan-cli/tests/verify.rs`) runs a program with
-`--trust-proofs` before and after `mizan prove`.
+`--trust-proofs` before and after `mizan prove`; the two `elide_proved_checks_*` tests cover
+`--elide-proved-checks`.

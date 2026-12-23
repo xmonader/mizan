@@ -1,0 +1,10 @@
+// expect-output: true true false false true
+// The comparison order that `mizan prove` models: NaN compares false, otherwise the total order
+// of the bits (so -0.0 < 0.0), while `==` is IEEE equality.
+fn main(sys: System) -> Unit {
+  let z = 0.0
+  let nan = z / z
+  sys.out.print_line(
+    "${-z < z} ${-z == z} ${nan == nan} ${nan < 1.0 or nan >= 1.0} ${2.5.round() == 3.0}",
+  )
+}
