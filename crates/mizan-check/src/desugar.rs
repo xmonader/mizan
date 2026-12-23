@@ -22,10 +22,10 @@ pub fn is_const(f: &FnDecl) -> bool {
     f.params.is_empty() && f.generics.is_empty() && f.ret.is_some() && f.expr_body && f.kind == FnKind::Normal && is_const_name(&f.name)
 }
 
+// The parser hands out ids `*n + 1, *n + 2, ...` (`Parser::nid`), so `*n` itself is taken.
 fn fresh(n: &mut u32) -> NodeId {
-    let id = *n;
     *n += 1;
-    id
+    *n
 }
 
 fn renumber_pat(p: &mut Pattern, n: &mut u32) {
