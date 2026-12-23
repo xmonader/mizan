@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Expressions - Mizan</title>
+<meta name="description" content="Almost everything in Mizan is an expression: &lt;code&gt;if&lt;/code&gt;, &lt;code&gt;match&lt;/code&gt;, blocks, &lt;code&gt;scope&lt;/code&gt; and &lt;code&gt;select&lt;/code&gt; have values. This chapter lists the forms in order of precedence and the rules each one checks.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html" aria-current="page">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Expressions</h1>
+    <p>Almost everything in Mizan is an expression: <code>if</code>, <code>match</code>, blocks, <code>scope</code> and <code>select</code> have values. This chapter lists the forms in order of precedence and the rules each one checks.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#names">Names</a></li>
+      <li><a href="#operators">Operators</a></li>
+      <li><a href="#calls-and-named-arguments">Calls and named arguments</a></li>
+      <li><a href="#field-access-and-methods">Field access and methods</a></li>
+      <li><a href="#indexing-and-ranges">Indexing and ranges</a></li>
+      <li><a href="#if-and-blocks">If and blocks</a></li>
+      <li><a href="#match">Match</a></li>
+      <li><a href="#lambdas">Lambdas</a></li>
+      <li><a href="#pipelines">Pipelines</a></li>
+      <li><a href="#the-question-mark-operator">The question mark operator</a></li>
+      <li><a href="#with">With</a></li>
+      <li><a href="#quantifiers-and-old">Quantifiers and old</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="names" aria-labelledby="names-h">
+      <h2 id="names-h">Names<a class="anchor" href="#names" aria-label="Link to this section">#</a></h2>
+<p>A name refers to the innermost binding (a parameter, <code>let</code>, <code>var</code>, pattern or loop variable), then to an item
+of the module or one it imports, then to the prelude. An unknown name is <a href="../reference/errors.html#m0101">M0101</a>.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> total <span class="c-op">=</span> count <span class="c-op">+</span> <span class="c-num">1</span>
+}</code></pre></figure>
+    </section>
+    <section id="operators" aria-labelledby="operators-h">
+      <h2 id="operators-h">Operators<a class="anchor" href="#operators" aria-label="Link to this section">#</a></h2>
+<p>From lowest to highest precedence:</p>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Level</th><th scope="col">Operators</th><th scope="col">Notes</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>x |&gt; f(a)</code></td><td>pipeline: <code>f(x, a)</code> when a function <code>f</code> is in scope, else the method <code>x.f(a)</code></td></tr>
+<tr><td>2</td><td><code>or</code></td><td>short-circuit</td></tr>
+<tr><td>3</td><td><code>and</code></td><td>short-circuit</td></tr>
+<tr><td>4</td><td><code>not</code></td><td></td></tr>
+<tr><td>5</td><td><code>== != &lt; &lt;= &gt; &gt;=</code></td><td>not chainable (<a href="../reference/errors.html#m0011">M0011</a>)</td></tr>
+<tr><td>6</td><td><code>a..=b</code>, <code>a..&lt;b</code></td><td>inclusive and half-open integer ranges</td></tr>
+<tr><td>7</td><td><code>+ - +% -% +| -|</code></td><td>left associative</td></tr>
+<tr><td>8</td><td><code>* / % *% *|</code></td><td>left associative</td></tr>
+<tr><td>9</td><td><code>e as dyn Trait</code></td><td></td></tr>
+<tr><td>10</td><td>unary <code>-</code></td><td></td></tr>
+<tr><td>11</td><td>calls, <code>.field</code>, <code>.method()</code>, <code>[index]</code>, <code>?</code></td><td>postfix</td></tr>
+</tbody></table></div>
+<p>Arithmetic on <code>Int</code> and the sized integers is checked: overflow, division by zero and <code>Int.MIN / -1</code> panic
+with the location. <code>+%</code>, <code>-%</code>, <code>*%</code> wrap and <code>+|</code>, <code>-|</code>, <code>*|</code> saturate. <code>/</code> and <code>%</code> truncate toward zero.
+<code>==</code> compares values structurally (records, lists and maps by content). <code>+</code> also joins strings; lists use <code>concat</code>. An
+operator, index or iteration that a type does not have is <a href="../reference/errors.html#m0305">M0305</a>.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> a <span class="c-op">=</span> <span class="c-num">7</span> <span class="c-op">/</span> <span class="c-num">2</span>
+  <span class="c-kw">let</span> b <span class="c-op">=</span> <span class="c-op">-</span><span class="c-num">7</span> <span class="c-op">%</span> <span class="c-num">3</span>
+  <span class="c-kw">let</span> c <span class="c-op">=</span> <span class="c-ty">Int</span>.MAX <span class="c-op">+%</span> <span class="c-num">1</span>
+  <span class="c-kw">let</span> joined <span class="c-op">=</span> <span class="c-str">"ab"</span> <span class="c-op">+</span> <span class="c-str">"cd"</span>
+  <span class="c-kw">let</span> same <span class="c-op">=</span> [<span class="c-num">1</span>, <span class="c-num">2</span>] <span class="c-op">==</span> [<span class="c-num">1</span>, <span class="c-num">2</span>] <span class="c-kw">and</span> <span class="c-kw">not</span> (<span class="c-num">3</span> <span class="c-op">&gt;</span> <span class="c-num">4</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>a<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>b<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>c<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>joined<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>same<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>[<span class="c-num">1</span>].<span class="c-fn">concat</span>([<span class="c-num">2</span>])<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>3 -1 -9223372036854775808 abcd true [1, 2]</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> big <span class="c-op">=</span> <span class="c-ty">Int</span>.MAX
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>big <span class="c-op">+</span> <span class="c-num">1</span><span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>panic: integer overflow: 9223372036854775807 + 1
+  --&gt; docs/reference/expressions.md:58:25
+   |
+58 |   sys.out.print_line("${big + 1}")
+   |                         ^^^^^^^</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> ok <span class="c-op">=</span> <span class="c-num">1</span> <span class="c-op">&lt;</span> <span class="c-num">2</span> <span class="c-op">&lt;</span> <span class="c-num">3</span>
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> x <span class="c-op">=</span> <span class="c-con">true</span> <span class="c-op">+</span> <span class="c-con">false</span>
+}</code></pre></figure>
+    </section>
+    <section id="calls-and-named-arguments" aria-labelledby="calls-and-named-arguments-h">
+      <h2 id="calls-and-named-arguments-h">Calls and named arguments<a class="anchor" href="#calls-and-named-arguments" aria-label="Link to this section">#</a></h2>
+<p>The first argument of a call is positional; every later argument is named (<a href="../reference/errors.html#m0201">M0201</a>). A
+missing, unknown or repeated argument is <a href="../reference/errors.html#m0202">M0202</a>, and calling a value that is not a function
+is <a href="../reference/errors.html#m0203">M0203</a>. Records and enum variants are built the same way, every field named. Built-in
+methods take positional arguments (<code>xs.fold(0, f)</code>).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">clamp</span>(x: <span class="c-ty">Int</span>, lo: <span class="c-ty">Int</span>, hi: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-kw">if</span> x <span class="c-op">&lt;</span> lo { lo } <span class="c-kw">else</span> <span class="c-kw">if</span> x <span class="c-op">&gt;</span> hi { hi } <span class="c-kw">else</span> { x }
+
+<span class="c-kw">record</span> <span class="c-ty">User</span> {
+  name: <span class="c-ty">String</span>
+  age: <span class="c-ty">Int</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> u <span class="c-op">=</span> <span class="c-ty">User</span>(name: <span class="c-str">"ada"</span>, age: <span class="c-num">36</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">clamp</span>(<span class="c-num">250</span>, lo: <span class="c-num">0</span>, hi: <span class="c-num">100</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-fn">clamp</span>(<span class="c-num">5</span>, hi: <span class="c-num">3</span>, lo: <span class="c-num">0</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>u.name<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>100 3 ada</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">clamp</span>(x: <span class="c-ty">Int</span>, lo: <span class="c-ty">Int</span>, hi: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> x
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> y <span class="c-op">=</span> <span class="c-fn">clamp</span>(<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">clamp</span>(x: <span class="c-ty">Int</span>, lo: <span class="c-ty">Int</span>, hi: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> x
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> y <span class="c-op">=</span> <span class="c-fn">clamp</span>(<span class="c-num">1</span>, lo: <span class="c-num">2</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-num">3</span>
+  <span class="c-kw">let</span> y <span class="c-op">=</span> <span class="c-fn">n</span>(<span class="c-num">1</span>)
+}</code></pre></figure>
+    </section>
+    <section id="field-access-and-methods" aria-labelledby="field-access-and-methods-h">
+      <h2 id="field-access-and-methods-h">Field access and methods<a class="anchor" href="#field-access-and-methods" aria-label="Link to this section">#</a></h2>
+<p><code>e.f</code> reads a field of a record or a variant's field, <code>t.0</code> a tuple element. <code>e.m(args)</code> calls a method:
+first the methods of <code>impl</code> blocks for the type (inherent, then trait methods), then the built-in methods of
+the type (<a href="../std/core.html">standard library</a>). <code>T.f(args)</code> calls a static function (<code>Even.check(x)</code>,
+<code>Map.empty()</code>). An unknown field or method is <a href="../reference/errors.html#m0105">M0105</a>.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">record</span> <span class="c-ty">Temp</span> {
+  celsius: <span class="c-ty">Float64</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Temp</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">fahrenheit</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span> <span class="c-op">=</span> <span class="c-con">self</span>.celsius <span class="c-op">*</span> <span class="c-num">9.0</span> <span class="c-op">/</span> <span class="c-num">5.0</span> <span class="c-op">+</span> <span class="c-num">32.0</span>
+  <span class="c-kw">fn</span> <span class="c-fn">freezing</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Temp</span> <span class="c-op">=</span> <span class="c-ty">Temp</span>(celsius: <span class="c-num">0.0</span>)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> t <span class="c-op">=</span> <span class="c-ty">Temp</span>(celsius: <span class="c-num">100.0</span>)
+  <span class="c-kw">let</span> pair <span class="c-op">=</span> (<span class="c-num">1</span>, <span class="c-str">"one"</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>t.<span class="c-fn">fahrenheit</span>()<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-ty">Temp</span>.<span class="c-fn">freezing</span>().celsius<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>pair.<span class="c-num">1</span><span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-str">"abc"</span>.<span class="c-fn">len</span>()<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>212.0 0.0 one 3</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">record</span> <span class="c-ty">Temp</span> {
+  celsius: <span class="c-ty">Float64</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> t <span class="c-op">=</span> <span class="c-ty">Temp</span>(celsius: <span class="c-num">1.0</span>)
+  <span class="c-kw">let</span> k <span class="c-op">=</span> t.kelvin
+}</code></pre></figure>
+    </section>
+    <section id="indexing-and-ranges" aria-labelledby="indexing-and-ranges-h">
+      <h2 id="indexing-and-ranges-h">Indexing and ranges<a class="anchor" href="#indexing-and-ranges" aria-label="Link to this section">#</a></h2>
+<p><code>xs[i]</code> reads a list element (a panic outside <code>0..&lt;len</code>), <code>m[k]</code> a map entry (a panic if the key is missing;
+<code>m.get(k)</code> returns an <code>Option</code>). On a <code>var</code>, <code>xs[i] = v</code> and <code>m[k] = v</code> write. <code>a..&lt;b</code> and <code>a..=b</code> are ranges
+of <code>Int</code>, used by <code>for</code>, <code>slice</code> style methods and quantifiers.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">var</span> xs <span class="c-op">=</span> [<span class="c-num">10</span>, <span class="c-num">20</span>, <span class="c-num">30</span>]
+  xs[<span class="c-num">1</span>] <span class="c-op">=</span> <span class="c-num">25</span>
+  <span class="c-kw">var</span> m: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">Int</span>] <span class="c-op">=</span> <span class="c-ty">Map</span>.<span class="c-fn">empty</span>()
+  m[<span class="c-str">"a"</span>] <span class="c-op">=</span> <span class="c-num">1</span>
+  <span class="c-kw">var</span> total <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">for</span> i <span class="c-kw">in</span> <span class="c-num">0</span><span class="c-op">..&lt;</span>xs.<span class="c-fn">len</span>() {
+    total <span class="c-op">+=</span> xs[i]
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>xs<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>m[<span class="c-str">"a"</span>]<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>m.<span class="c-fn">get</span>(<span class="c-str">"z"</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>total<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>[10, 25, 30] 1 None 65</code></pre></figure>
+    </section>
+    <section id="if-and-blocks" aria-labelledby="if-and-blocks-h">
+      <h2 id="if-and-blocks-h">If and blocks<a class="anchor" href="#if-and-blocks" aria-label="Link to this section">#</a></h2>
+<p><code>if c { a } else { b }</code> is an expression; both branches must have the same type, and without <code>else</code> the value
+is <code>Unit</code>. A block <code>{ ... }</code> runs its statements and has the value of its last expression.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">sign</span>(n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-kw">if</span> n <span class="c-op">&lt;</span> <span class="c-num">0</span> { <span class="c-str">"negative"</span> } <span class="c-kw">else</span> <span class="c-kw">if</span> n <span class="c-op">==</span> <span class="c-num">0</span> { <span class="c-str">"zero"</span> } <span class="c-kw">else</span> { <span class="c-str">"positive"</span> }
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> area <span class="c-op">=</span> {
+    <span class="c-kw">let</span> w <span class="c-op">=</span> <span class="c-num">3</span>
+    <span class="c-kw">let</span> h <span class="c-op">=</span> <span class="c-num">4</span>
+    w <span class="c-op">*</span> h
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">sign</span>(<span class="c-op">-</span><span class="c-num">2</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-fn">sign</span>(<span class="c-num">0</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>area<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>negative zero 12</code></pre></figure>
+    </section>
+    <section id="match" aria-labelledby="match-h">
+      <h2 id="match-h">Match<a class="anchor" href="#match" aria-label="Link to this section">#</a></h2>
+<p><code>match v { pattern =&gt; expr ... }</code> tries arms in order. Patterns are literals, ranges (<code>1..=9</code>), <code>_</code>,
+bindings (lowercase names), variants with named fields (<code>Circle(radius: r)</code>), tuples, and <code>..</code> for the rest
+of a variant's fields; an arm may have a guard <code>if cond</code>. A <code>match</code> must cover every value
+(<a href="../reference/errors.html#m0401">M0401</a>) and every arm must be reachable (<a href="../reference/errors.html#m0402">M0402</a>); the check uses the
+usefulness algorithm, so guards and nested patterns are handled exactly. A <code>let</code> pattern must be irrefutable
+(also M0401).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">enum</span> <span class="c-ty">Token</span> {
+  <span class="c-ty">Num</span>(value: <span class="c-ty">Int</span>)
+  <span class="c-ty">Op</span>(symbol: <span class="c-ty">String</span>)
+  <span class="c-ty">End</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">describe</span>(t: <span class="c-ty">Token</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-kw">match</span> t {
+  <span class="c-ty">Num</span>(value: n) <span class="c-kw">if</span> n <span class="c-op">&lt;</span> <span class="c-num">0</span> <span class="c-op">=&gt;</span> <span class="c-str">"negative </span><span class="c-esc">${</span>n<span class="c-esc">}</span><span class="c-str">"</span>
+  <span class="c-ty">Num</span>(value: <span class="c-num">0</span>) <span class="c-op">=&gt;</span> <span class="c-str">"zero"</span>
+  <span class="c-ty">Num</span>(value: n) <span class="c-op">=&gt;</span> <span class="c-str">"number </span><span class="c-esc">${</span>n<span class="c-esc">}</span><span class="c-str">"</span>
+  <span class="c-ty">Op</span>(symbol: <span class="c-str">"+"</span>) <span class="c-op">=&gt;</span> <span class="c-str">"plus"</span>
+  <span class="c-ty">Op</span>(<span class="c-op">..</span>) <span class="c-op">=&gt;</span> <span class="c-str">"operator"</span>
+  <span class="c-ty">End</span> <span class="c-op">=&gt;</span> <span class="c-str">"end"</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> (a, b) <span class="c-op">=</span> (<span class="c-num">1</span>, <span class="c-num">2</span>)
+  <span class="c-kw">let</span> ts <span class="c-op">=</span> [<span class="c-ty">Num</span>(value: <span class="c-op">-</span><span class="c-num">1</span>), <span class="c-ty">Num</span>(value: <span class="c-num">0</span>), <span class="c-ty">Num</span>(value: <span class="c-num">7</span>), <span class="c-ty">Op</span>(symbol: <span class="c-str">"+"</span>), <span class="c-ty">Op</span>(symbol: <span class="c-str">"*"</span>), <span class="c-ty">End</span>]
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>ts.<span class="c-fn">map</span>(describe)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>a <span class="c-op">+</span> b<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>["negative -1", "zero", "number 7", "plus", "operator", "end"] 3</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">enum</span> <span class="c-ty">Light</span> {
+  <span class="c-ty">Red</span>
+  <span class="c-ty">Amber</span>
+  <span class="c-ty">Green</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">go</span>(l: <span class="c-ty">Light</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span> <span class="c-op">=</span> <span class="c-kw">match</span> l {
+  <span class="c-ty">Green</span> <span class="c-op">=&gt;</span> <span class="c-con">true</span>
+  <span class="c-ty">Red</span> <span class="c-op">=&gt;</span> <span class="c-con">false</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">f</span>(n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-kw">match</span> n {
+  _ <span class="c-op">=&gt;</span> <span class="c-num">0</span>
+  <span class="c-num">1</span> <span class="c-op">=&gt;</span> <span class="c-num">1</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+    </section>
+    <section id="lambdas" aria-labelledby="lambdas-h">
+      <h2 id="lambdas-h">Lambdas<a class="anchor" href="#lambdas" aria-label="Link to this section">#</a></h2>
+<p><code>fn(x) =&gt; expr</code> and <code>fn(x: Int) -&gt; Int { ... }</code> are function values. A lambda captures the variables it
+uses <strong>by value</strong>, when it is created; assigning to a captured variable is <a href="../reference/errors.html#m0207">M0207</a>. A named
+function can be passed as a value (<code>xs.map(describe)</code>).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">apply_twice</span>(f: <span class="c-kw">fn</span>(<span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>, x: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-fn">f</span>(<span class="c-fn">f</span>(x))
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> step <span class="c-op">=</span> <span class="c-num">10</span>
+  <span class="c-kw">let</span> add <span class="c-op">=</span> <span class="c-kw">fn</span>(<span class="c-fn">x</span>: <span class="c-ty">Int</span>) <span class="c-op">=&gt;</span> x <span class="c-op">+</span> step
+  <span class="c-kw">let</span> squares <span class="c-op">=</span> [<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>].<span class="c-fn">map</span>(<span class="c-kw">fn</span>(<span class="c-fn">x</span>) <span class="c-op">=&gt;</span> x <span class="c-op">*</span> x)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">apply_twice</span>(add, x: <span class="c-num">1</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>squares<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>[<span class="c-num">3</span>, <span class="c-num">1</span>, <span class="c-num">2</span>].<span class="c-fn">sort_by</span>(<span class="c-kw">fn</span>(<span class="c-fn">x</span>) <span class="c-op">=&gt;</span> <span class="c-op">-</span>x)<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>21 [1, 4, 9] [3, 2, 1]</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">var</span> count <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">let</span> bump <span class="c-op">=</span> <span class="c-kw">fn</span>() {
+    <span class="c-fn">count</span> <span class="c-op">+=</span> <span class="c-num">1</span>
+  }
+}</code></pre></figure>
+    </section>
+    <section id="pipelines" aria-labelledby="pipelines-h">
+      <h2 id="pipelines-h">Pipelines<a class="anchor" href="#pipelines" aria-label="Link to this section">#</a></h2>
+<p><code>x |&gt; f(a)</code> is <code>f(x, a)</code> when <code>f</code> is a function in scope, and <code>x.f(a)</code> otherwise, so pipelines mix your own
+functions and built-in methods. A line may start with <code>|&gt;</code> to continue the previous one.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">double</span>(x: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> x <span class="c-op">*</span> <span class="c-num">2</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> r <span class="c-op">=</span> [<span class="c-num">5</span>, <span class="c-num">3</span>, <span class="c-num">8</span>, <span class="c-num">1</span>]
+    <span class="c-op">|&gt;</span> <span class="c-fn">filter</span>(<span class="c-kw">fn</span>(<span class="c-fn">x</span>) <span class="c-op">=&gt;</span> x <span class="c-op">&gt;</span> <span class="c-num">2</span>)
+    <span class="c-op">|&gt;</span> <span class="c-fn">sort</span>()
+    <span class="c-op">|&gt;</span> <span class="c-fn">map</span>(double)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>r<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>[6, 10, 16]</code></pre></figure>
+    </section>
+    <section id="the-question-mark-operator" aria-labelledby="the-question-mark-operator-h">
+      <h2 id="the-question-mark-operator-h">The question mark operator<a class="anchor" href="#the-question-mark-operator" aria-label="Link to this section">#</a></h2>
+<p><code>e?</code> on a <code>Result</code> returns its <code>Ok</code> value, or returns the <code>Err</code> from the enclosing function; on an <code>Option</code>
+it returns the <code>Some</code> value or <code>None</code>. The error type must be the function's error type, or convert to it
+through an <code>impl From[E] for F</code> (<a href="../reference/errors.html#m0711">M0711</a> for a malformed one); anything else is
+<a href="../reference/errors.html#m0209">M0209</a>. Inside a <code>scope</code> body, <code>?</code> leaves the body.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">record</span> <span class="c-ty">AppError</span> {
+  message: <span class="c-ty">String</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">From</span>[<span class="c-ty">String</span>] <span class="c-kw">for</span> <span class="c-ty">AppError</span> {
+  <span class="c-kw">fn</span> <span class="c-kw">from</span>(e: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">AppError</span> <span class="c-op">=</span> <span class="c-ty">AppError</span>(message: <span class="c-str">"bad number: </span><span class="c-esc">${</span>e<span class="c-esc">}</span><span class="c-str">"</span>)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">parse_sum</span>(a: <span class="c-ty">String</span>, b: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Int</span>, <span class="c-ty">AppError</span>] {
+  <span class="c-kw">let</span> x <span class="c-op">=</span> <span class="c-ty">Int</span>.<span class="c-fn">parse</span>(a)<span class="c-op">?</span>
+  <span class="c-kw">let</span> y <span class="c-op">=</span> <span class="c-ty">Int</span>.<span class="c-fn">parse</span>(b)<span class="c-op">?</span>
+  <span class="c-ty">Ok</span>(x <span class="c-op">+</span> y)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">first_even</span>(xs: <span class="c-ty">List</span>[<span class="c-ty">Int</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">Int</span>] {
+  <span class="c-kw">let</span> x <span class="c-op">=</span> xs.<span class="c-fn">find</span>(<span class="c-kw">fn</span>(<span class="c-fn">x</span>) <span class="c-op">=&gt;</span> x <span class="c-op">%</span> <span class="c-num">2</span> <span class="c-op">==</span> <span class="c-num">0</span>)<span class="c-op">?</span>
+  <span class="c-ty">Some</span>(x <span class="c-op">*</span> <span class="c-num">10</span>)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">parse_sum</span>(<span class="c-str">"2"</span>, b: <span class="c-str">"3"</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-fn">parse_sum</span>(<span class="c-str">"2"</span>, b: <span class="c-str">"x"</span>).<span class="c-fn">is_err</span>()<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-fn">first_even</span>([<span class="c-num">1</span>, <span class="c-num">4</span>])<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-fn">first_even</span>([<span class="c-num">1</span>])<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>Ok(5) true Some(40) None</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">f</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> {
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-ty">Int</span>.<span class="c-fn">parse</span>(s)<span class="c-op">?</span>
+  n
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+    </section>
+    <section id="with" aria-labelledby="with-h">
+      <h2 id="with-h">With<a class="anchor" href="#with" aria-label="Link to this section">#</a></h2>
+<p><code>r with { field: value }</code> is a copy of the record <code>r</code> with some fields replaced; the record's invariants are
+checked on the result. On a <code>var</code>, <code>r.field = v</code> writes one field (the invariant is checked too).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">record</span> <span class="c-ty">Account</span> {
+  balance: <span class="c-ty">Int</span>
+  <span class="c-kw">invariant</span> balance <span class="c-op">&gt;=</span> <span class="c-num">0</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> a <span class="c-op">=</span> <span class="c-ty">Account</span>(balance: <span class="c-num">10</span>)
+  <span class="c-kw">let</span> b <span class="c-op">=</span> a <span class="c-kw">with</span> { balance: <span class="c-num">4</span> }
+  <span class="c-kw">var</span> c <span class="c-op">=</span> b
+  c.balance <span class="c-op">=</span> <span class="c-num">7</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>a.balance<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>b.balance<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>c.balance<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>10 4 7</code></pre></figure>
+    </section>
+    <section id="quantifiers-and-old" aria-labelledby="quantifiers-and-old-h">
+      <h2 id="quantifiers-and-old-h">Quantifiers and old<a class="anchor" href="#quantifiers-and-old" aria-label="Link to this section">#</a></h2>
+<p><code>forall x in iter { pred }</code> and <code>exists x in iter { pred }</code> are <code>Bool</code> expressions over a range or a list,
+used mostly in contracts and asserts. <code>old(e)</code> in an <code>ensures</code> clause is the value of <code>e</code> on entry (for <code>inout</code>
+parameters). Both are covered in <a href="../reference/contracts.html">contracts</a>.</p>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

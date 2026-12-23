@@ -313,7 +313,7 @@ fn site_pages_are_generated_from_the_sources() {
 
 #[test]
 fn docs_examples_run() {
-    let o = mizan().arg("test").arg("--doc").arg(root().join("docs/reference")).arg(root().join("docs/guide")).output().unwrap();
+    let o = mizan().arg("test").arg("--doc").arg(root().join("docs/reference")).arg(root().join("docs/guide")).arg(root().join("docs/tooling.md")).output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success(), "{out}{}", String::from_utf8_lossy(&o.stderr));
     let n: usize = out.lines().last().and_then(|l| l.split_whitespace().next()).and_then(|n| n.parse().ok()).unwrap_or(0);

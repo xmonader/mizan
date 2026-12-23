@@ -1,0 +1,329 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mizan for Ruby programmers - Mizan</title>
+<meta name="description" content="Ruby code is built from small objects and blocks; Mizan code is built from small values and lambdas. Much of the feel carries over: &lt;code&gt;map&lt;/code&gt;, &lt;code&gt;select&lt;/code&gt; (here &lt;code&gt;filter&lt;/code&gt;), &lt;code&gt;inject&lt;/code&gt; (here &lt;code&gt;fold&lt;/code&gt;) and friends on collections, string interpolation, no semicolons, a REPL. What changes is that Mizan is statically typed, values are immutable unless declared &lt;code&gt;var&lt;/code&gt;, classes cannot be reopened at run time, and a method can only do I/O if it is handed the capability to do it.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html" aria-current="page">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Mizan for Ruby programmers</h1>
+    <p>Ruby code is built from small objects and blocks; Mizan code is built from small values and lambdas. Much of the feel carries over: <code>map</code>, <code>select</code> (here <code>filter</code>), <code>inject</code> (here <code>fold</code>) and friends on collections, string interpolation, no semicolons, a REPL. What changes is that Mizan is statically typed, values are immutable unless declared <code>var</code>, classes cannot be reopened at run time, and a method can only do I/O if it is handed the capability to do it.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#hello-world">Hello, world</a></li>
+      <li><a href="#blocks-and-enumerable">Blocks and Enumerable</a></li>
+      <li><a href="#classes-modules-and-mixins">Classes, modules and mixins</a></li>
+      <li><a href="#symbols-nil-and-case">Symbols, nil and case</a></li>
+      <li><a href="#exceptions">Exceptions</a></li>
+      <li><a href="#hashes-and-strings">Hashes and strings</a></li>
+      <li><a href="#tests">Tests</a></li>
+      <li><a href="#tools">Tools</a></li>
+      <li><a href="#what-mizan-does-not-have-yet">What Mizan does not have (yet)</a></li>
+    </ol>
+  </nav>
+
+  <article>
+<p>Every Mizan program on this page is checked and run by <code>mizan test --doc docs/guide/</code>.</p>
+    <section id="hello-world" aria-labelledby="hello-world-h">
+      <h2 id="hello-world-h">Hello, world<a class="anchor" href="#hello-world" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">ruby</figcaption><pre class="code" data-lang="ruby" tabindex="0"><code>puts "hello, world"</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"hello, world"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>hello, world</code></pre></figure>
+<p>There is no global <code>puts</code>, <code>File</code> or <code>ENV</code>. <code>main</code> gets <code>sys</code>, and passes on only what each function needs
+(<code>sys.out</code>, <code>sys.fs.read_only()</code>, <code>sys.env</code>, <code>sys.net.only("api.example.com")</code>). A function that does not
+receive one cannot do that effect, which the checker uses to keep contracts and <code>par_map</code> pure.</p>
+    </section>
+    <section id="blocks-and-enumerable" aria-labelledby="blocks-and-enumerable-h">
+      <h2 id="blocks-and-enumerable-h">Blocks and Enumerable<a class="anchor" href="#blocks-and-enumerable" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">ruby</figcaption><pre class="code" data-lang="ruby" tabindex="0"><code>nums = (1..10).to_a
+evens = nums.select(&amp;:even?).map { |n| n * n }
+total = nums.inject(0) { |acc, n| acc + n }
+words = %w[apple avocado banana]
+groups = words.group_by { |w| w[0] }</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> nums <span class="c-op">=</span> (<span class="c-num">1</span><span class="c-op">..=</span><span class="c-num">10</span>).<span class="c-fn">to_list</span>()
+  <span class="c-kw">let</span> evens <span class="c-op">=</span> nums.<span class="c-fn">filter</span>(<span class="c-kw">fn</span>(<span class="c-fn">n</span>) <span class="c-op">=&gt;</span> n <span class="c-op">%</span> <span class="c-num">2</span> <span class="c-op">==</span> <span class="c-num">0</span>).<span class="c-fn">map</span>(<span class="c-kw">fn</span>(<span class="c-fn">n</span>) <span class="c-op">=&gt;</span> n <span class="c-op">*</span> n)
+  <span class="c-kw">let</span> total <span class="c-op">=</span> nums.<span class="c-fn">fold</span>(<span class="c-num">0</span>, <span class="c-kw">fn</span>(<span class="c-fn">acc</span>, n) <span class="c-op">=&gt;</span> acc <span class="c-op">+</span> n)
+  <span class="c-kw">var</span> groups: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">List</span>[<span class="c-ty">String</span>]] <span class="c-op">=</span> <span class="c-ty">Map</span>.<span class="c-fn">empty</span>()
+  <span class="c-kw">for</span> w <span class="c-kw">in</span> [<span class="c-str">"apple"</span>, <span class="c-str">"avocado"</span>, <span class="c-str">"banana"</span>] {
+    <span class="c-kw">let</span> k <span class="c-op">=</span> w.<span class="c-fn">slice</span>(<span class="c-num">0</span>, <span class="c-num">1</span>)
+    groups[k] <span class="c-op">=</span> groups.<span class="c-fn">get</span>(k).<span class="c-fn">or</span>([]).<span class="c-fn">concat</span>([w])
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>evens<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>total<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>groups<span class="c-esc">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>nums.<span class="c-fn">chunks</span>(<span class="c-num">4</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>nums.<span class="c-fn">any</span>(<span class="c-kw">fn</span>(<span class="c-fn">n</span>) <span class="c-op">=&gt;</span> n <span class="c-op">&gt;</span> <span class="c-num">9</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>nums.<span class="c-fn">take</span>(<span class="c-num">3</span>).<span class="c-fn">reverse</span>()<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>[4, 16, 36, 64, 100] 55 {"a": ["apple", "avocado"], "b": ["banana"]}
+[[1, 2, 3, 4], [5, 6, 7, 8], [9, 10]] true [3, 2, 1]</code></pre></figure>
+<p>A block is a lambda: <code>fn(n) =&gt; expr</code>, or <code>fn(n) { statements }</code> for several lines. A method that yields
+takes a function parameter instead:</p>
+<figure class="sample"><figcaption class="bar">ruby</figcaption><pre class="code" data-lang="ruby" tabindex="0"><code>def with_retry(tries)
+  tries.times { |i| r = yield(i + 1); return r if r }
+  nil
+end</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">with_retry</span>(tries: <span class="c-ty">Int</span>, f: <span class="c-kw">fn</span>(<span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>] {
+  <span class="c-kw">var</span> last <span class="c-op">=</span> <span class="c-ty">Err</span>(<span class="c-str">"never tried"</span>)
+  <span class="c-kw">for</span> i <span class="c-kw">in</span> <span class="c-num">1</span><span class="c-op">..=</span>tries {
+    last <span class="c-op">=</span> <span class="c-fn">f</span>(i)
+    <span class="c-kw">if</span> last.<span class="c-fn">is_ok</span>() {
+      <span class="c-kw">return</span> last
+    }
+  }
+  last
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> r <span class="c-op">=</span> <span class="c-fn">with_retry</span>(<span class="c-num">3</span>, f: <span class="c-kw">fn</span>(<span class="c-fn">i</span>) <span class="c-op">=&gt;</span> <span class="c-kw">if</span> i <span class="c-op">&lt;</span> <span class="c-num">3</span> { <span class="c-ty">Err</span>(<span class="c-str">"attempt </span><span class="c-esc">${</span>i<span class="c-esc">}</span><span class="c-str"> failed"</span>) } <span class="c-kw">else</span> { <span class="c-ty">Ok</span>(<span class="c-str">"worked on </span><span class="c-esc">${</span>i<span class="c-esc">}</span><span class="c-str">"</span>) })
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>r<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>Ok("worked on 3")</code></pre></figure>
+<p>Arguments after the first are named at the call (<code>f:</code>), a little like Ruby keyword arguments, but there are
+no defaults and no trailing-block syntax for your own functions.</p>
+    </section>
+    <section id="classes-modules-and-mixins" aria-labelledby="classes-modules-and-mixins-h">
+      <h2 id="classes-modules-and-mixins-h">Classes, modules and mixins<a class="anchor" href="#classes-modules-and-mixins" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">ruby</figcaption><pre class="code" data-lang="ruby" tabindex="0"><code>module Describable
+  def describe = "I am #{name}"
+end
+
+class Robot
+  include Describable
+  attr_reader :id
+  def initialize(id) = @id = id
+  def name = "robot #{id}"
+end</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">trait</span> <span class="c-ty">Describable</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span>
+  <span class="c-kw">fn</span> <span class="c-fn">describe</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"I am "</span> <span class="c-op">+</span> <span class="c-con">self</span>.<span class="c-fn">name</span>()
+}
+
+<span class="c-kw">record</span> <span class="c-ty">Robot</span> {
+  id: <span class="c-ty">Int</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Describable</span> <span class="c-kw">for</span> <span class="c-ty">Robot</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"robot </span><span class="c-esc">${</span><span class="c-con">self</span>.id<span class="c-esc">}</span><span class="c-str">"</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Robot</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">upgraded</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Robot</span> <span class="c-op">=</span> <span class="c-con">self</span> <span class="c-kw">with</span> { id: <span class="c-con">self</span>.id <span class="c-op">+</span> <span class="c-num">100</span> }
+}
+
+<span class="c-kw">trait</span> <span class="c-ty">Shout</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">shout</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Shout</span> <span class="c-kw">for</span> <span class="c-ty">String</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">shout</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-con">self</span>.<span class="c-fn">to_upper</span>() <span class="c-op">+</span> <span class="c-str">"!"</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> r <span class="c-op">=</span> <span class="c-ty">Robot</span>(id: <span class="c-num">7</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>r.<span class="c-fn">describe</span>()<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>r.<span class="c-fn">upgraded</span>()<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-str">"hi"</span>.<span class="c-fn">shout</span>()<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>I am robot 7 Robot(id: 107) HI!</code></pre></figure>
+<ul>
+<li>A <code>record</code> replaces a class with <code>attr_reader</code>s; construction is <code>Robot(id: 7)</code>, and there is no
+<code>initialize</code> (write a function such as <code>Robot.new_default()</code> in an <code>impl</code> when you need one).</li>
+<li>A <code>trait</code> with default methods is a mixin. Adding methods to <code>String</code> is done with a trait of your own
+and an <code>impl</code>, not by reopening the class. A standard trait cannot be implemented for a standard type
+(an orphan, <a href="../reference/errors.html#m0707">M0707</a>), so two libraries cannot both redefine the same method.</li>
+<li>Records are values: <code>r.upgraded()</code> returns a new robot and <code>r</code> is unchanged. There is no <code>@id = ...</code> on
+a shared object.</li>
+<li>No inheritance, <code>method_missing</code>, <code>respond_to?</code>, <code>send</code> or <code>define_method</code>. Macros generate code at
+compile time when you need repetition (<a href="../reference/macros.html">macros</a>).</li>
+</ul>
+    </section>
+    <section id="symbols-nil-and-case" aria-labelledby="symbols-nil-and-case-h">
+      <h2 id="symbols-nil-and-case-h">Symbols, nil and case<a class="anchor" href="#symbols-nil-and-case" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">ruby</figcaption><pre class="code" data-lang="ruby" tabindex="0"><code>status = :active
+label = case status
+        when :active then "ok"
+        when :banned then "blocked"
+        end
+user = users.find { |u| u.name == "lin" }
+puts user&amp;.age || 0</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">enum</span> <span class="c-ty">Status</span> {
+  <span class="c-ty">Active</span>
+  <span class="c-ty">Banned</span>
+  <span class="c-ty">Suspended</span>(days: <span class="c-ty">Int</span>)
+}
+
+<span class="c-kw">record</span> <span class="c-ty">User</span> {
+  name: <span class="c-ty">String</span>
+  age: <span class="c-ty">Int</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">label</span>(s: <span class="c-ty">Status</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-kw">match</span> s {
+  <span class="c-ty">Active</span> <span class="c-op">=&gt;</span> <span class="c-str">"ok"</span>
+  <span class="c-ty">Banned</span> <span class="c-op">=&gt;</span> <span class="c-str">"blocked"</span>
+  <span class="c-ty">Suspended</span>(days: d) <span class="c-kw">if</span> d <span class="c-op">&gt;</span> <span class="c-num">30</span> <span class="c-op">=&gt;</span> <span class="c-str">"long break"</span>
+  <span class="c-ty">Suspended</span>(days: d) <span class="c-op">=&gt;</span> <span class="c-str">"back in </span><span class="c-esc">${</span>d<span class="c-esc">}</span><span class="c-str"> days"</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> users <span class="c-op">=</span> [<span class="c-ty">User</span>(name: <span class="c-str">"ada"</span>, age: <span class="c-num">36</span>)]
+  <span class="c-kw">let</span> age <span class="c-op">=</span> users.<span class="c-fn">find</span>(<span class="c-kw">fn</span>(<span class="c-fn">u</span>) <span class="c-op">=&gt;</span> u.name <span class="c-op">==</span> <span class="c-str">"lin"</span>).<span class="c-fn">map</span>(<span class="c-kw">fn</span>(<span class="c-fn">u</span>) <span class="c-op">=&gt;</span> u.age).<span class="c-fn">or</span>(<span class="c-num">0</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">label</span>(<span class="c-ty">Active</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-fn">label</span>(<span class="c-ty">Suspended</span>(days: <span class="c-num">3</span>))<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>age<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>ok back in 3 days 0</code></pre></figure>
+<p>Symbols used as tags become an <code>enum</code>, and <code>match</code> must handle every variant (error
+<a href="../reference/errors.html#m0401">M0401</a> names the missing ones), so adding a variant shows you every <code>case</code>
+to update. There is no <code>nil</code>: a value that may be missing is an <code>Option</code>, and <code>&amp;.</code> / <code>||</code> become <code>map</code> and
+<code>or</code>.</p>
+    </section>
+    <section id="exceptions" aria-labelledby="exceptions-h">
+      <h2 id="exceptions-h">Exceptions<a class="anchor" href="#exceptions" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">ruby</figcaption><pre class="code" data-lang="ruby" tabindex="0"><code>def parse_age(s)
+  n = Integer(s)
+  raise ArgumentError, "negative" if n &lt; 0
+  n
+rescue ArgumentError =&gt; e
+  warn e.message
+  nil
+end</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">parse_age</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Int</span>, <span class="c-ty">String</span>] {
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-ty">Int</span>.<span class="c-fn">parse</span>(s)<span class="c-op">?</span>
+  <span class="c-kw">if</span> n <span class="c-op">&lt;</span> <span class="c-num">0</span> {
+    <span class="c-kw">return</span> <span class="c-ty">Err</span>(<span class="c-str">"negative: </span><span class="c-esc">${</span>n<span class="c-esc">}</span><span class="c-str">"</span>)
+  }
+  <span class="c-ty">Ok</span>(n)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">parse_age</span>(<span class="c-str">"42"</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-fn">parse_age</span>(<span class="c-str">"-1"</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-fn">parse_age</span>(<span class="c-str">"old"</span>)<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>Ok(42) Err("negative: -1") Err("invalid integer: \"old\"")</code></pre></figure>
+<p>Errors a caller should handle are <code>Result</code> values; <code>?</code> passes an <code>Err</code> up, which is the visible version of
+letting an exception propagate. Bugs panic, and panics are not rescued. <code>ensure</code> blocks become resource
+types whose <code>drop</code> runs when the owner's scope ends (<a href="../reference/memory.html#resources">memory model</a>).</p>
+    </section>
+    <section id="hashes-and-strings" aria-labelledby="hashes-and-strings-h">
+      <h2 id="hashes-and-strings-h">Hashes and strings<a class="anchor" href="#hashes-and-strings" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">ruby</figcaption><pre class="code" data-lang="ruby" tabindex="0"><code>prices = { "tea" =&gt; 3, "milk" =&gt; 2 }
+prices["bread"] = 4
+prices.sort_by { |_, v| -v }.first(2).each { |k, v| puts "#{k}: #{v}" }
+"  Hello World ".strip.downcase.split</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">var</span> prices <span class="c-op">=</span> <span class="c-ty">Map</span>.<span class="c-fn">from</span>([(<span class="c-str">"tea"</span>, <span class="c-num">3</span>), (<span class="c-str">"milk"</span>, <span class="c-num">2</span>)])
+  prices[<span class="c-str">"bread"</span>] <span class="c-op">=</span> <span class="c-num">4</span>
+  <span class="c-kw">for</span> (k, v) <span class="c-kw">in</span> prices.<span class="c-fn">entries</span>().<span class="c-fn">sort_by</span>(<span class="c-kw">fn</span>(<span class="c-fn">e</span>) <span class="c-op">=&gt;</span> <span class="c-op">-</span>e.<span class="c-num">1</span>).<span class="c-fn">take</span>(<span class="c-num">2</span>) {
+    sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>k<span class="c-esc">}</span><span class="c-str">: </span><span class="c-esc">${</span>v<span class="c-esc">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-str">"  Hello World "</span>.<span class="c-fn">trim</span>().<span class="c-fn">to_lower</span>().<span class="c-fn">split</span>(<span class="c-str">" "</span>)<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>bread: 4
+tea: 3
+["hello", "world"]</code></pre></figure>
+<p>Strings are immutable values; methods return new strings. A <code>Map</code> is ordered by key, not by insertion as a
+Ruby <code>Hash</code> is.</p>
+    </section>
+    <section id="tests" aria-labelledby="tests-h">
+      <h2 id="tests-h">Tests<a class="anchor" href="#tests" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">ruby</figcaption><pre class="code" data-lang="ruby" tabindex="0"><code>RSpec.describe "slug" do
+  it "joins words" do
+    expect(slug("Hello World")).to eq("hello-world")
+  end
+end</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">slug</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> s.<span class="c-fn">trim</span>().<span class="c-fn">to_lower</span>().<span class="c-fn">split</span>(<span class="c-str">" "</span>).<span class="c-fn">filter</span>(<span class="c-kw">fn</span>(<span class="c-fn">w</span>) <span class="c-op">=&gt;</span> <span class="c-kw">not</span> w.<span class="c-fn">is_empty</span>()).<span class="c-fn">join</span>(<span class="c-str">"-"</span>)
+
+<span class="c-kw">test</span> <span class="c-str">"slug joins words"</span> {
+  <span class="c-kw">assert</span> <span class="c-fn">slug</span>(<span class="c-str">"Hello World"</span>) <span class="c-op">==</span> <span class="c-str">"hello-world"</span>
+}
+
+<span class="c-kw">test</span> <span class="c-str">"slug rows"</span> <span class="c-kw">for</span> (input, want) <span class="c-kw">in</span> [(<span class="c-str">"a"</span>, <span class="c-str">"a"</span>), (<span class="c-str">"  A  b "</span>, <span class="c-str">"a-b"</span>), (<span class="c-str">""</span>, <span class="c-str">""</span>)] {
+  <span class="c-kw">assert</span> <span class="c-fn">slug</span>(input) <span class="c-op">==</span> want
+}</code></pre></figure>
+<p><code>mizan test</code> runs <code>test</code> blocks; a failing <code>assert</code> prints the values involved. Table tests,
+snapshot tests (<code>snapshot "name" { value }</code>, like approval tests), filters, JUnit output and coverage
+(SimpleCov's job) are built in (<a href="../guide/tooling.html">tooling</a>). Instead of mocks, pass a fake capability:
+<code>Out.fake()</code>, <code>Fs.fake()</code>, <code>Clock.fake(ms)</code>, <code>Env.fake(pairs)</code>.</p>
+    </section>
+    <section id="tools" aria-labelledby="tools-h">
+      <h2 id="tools-h">Tools<a class="anchor" href="#tools" aria-label="Link to this section">#</a></h2>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Ruby</th><th scope="col">Mizan</th></tr></thead>
+<tbody>
+<tr><td><code>ruby app.rb</code></td><td><code>mizan run app.mz</code>; <code>mizan build app.mz</code> for a native executable</td></tr>
+<tr><td><code>irb</code>, <code>pry</code></td><td><code>mizan repl</code>; <code>mizan debug</code> for breakpoints</td></tr>
+<tr><td>RuboCop (format)</td><td><code>mizan fmt</code></td></tr>
+<tr><td>Sorbet, RBS</td><td>built in: <code>mizan check</code></td></tr>
+<tr><td>RSpec, Minitest, SimpleCov</td><td><code>mizan test</code>, <code>--coverage</code></td></tr>
+<tr><td>Bundler, <code>Gemfile.lock</code></td><td><code>mizan pkg</code>, <code>mizan.toml</code>, <code>mizan.lock</code> (<a href="https://github.com/xmonader/mizan/blob/main/docs/packages.md">packages</a>)</td></tr>
+<tr><td>YARD, RDoc</td><td><code>mizan doc</code></td></tr>
+<tr><td>ruby-prof, stackprof</td><td><code>mizan run --profile</code> (flat table, folded stacks for flame graphs)</td></tr>
+</tbody></table></div>
+    </section>
+    <section id="what-mizan-does-not-have-yet" aria-labelledby="what-mizan-does-not-have-yet-h">
+      <h2 id="what-mizan-does-not-have-yet-h">What Mizan does not have (yet)<a class="anchor" href="#what-mizan-does-not-have-yet" aria-label="Link to this section">#</a></h2>
+<ul>
+<li><strong>Rails and the gem ecosystem.</strong> There is no ORM, template engine, asset pipeline or background job
+library. The standard library has a small HTTP/1.1 server and client (<code>std.http</code>), JSON, regex, time and
+files (<a href="../std/core.html">stdlib</a>); a web framework is being written.</li>
+<li><strong>Metaprogramming at run time.</strong> No reopening classes, <code>method_missing</code>, <code>instance_variable_get</code>,
+<code>eval</code> or <code>define_method</code>. Traits and compile-time macros cover the common uses, explicitly.</li>
+<li><strong>Duck typing.</strong> A function states the trait it needs; passing something without an <code>impl</code> is a compile
+error.</li>
+<li><strong>Mutable shared objects.</strong> Two variables never point at the same changing object. Shared state across
+tasks lives in an actor.</li>
+<li><strong>Default and splat arguments</strong>, <code>Comparable</code> via <code>&lt;=&gt;</code> (traits with laws instead), and blocks passed to
+your own methods without naming the parameter.</li>
+<li><strong>Big integers by default.</strong> <code>Int</code> is 64-bit and overflow panics; <code>std.bigint</code> is explicit.</li>
+</ul>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

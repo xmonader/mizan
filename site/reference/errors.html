@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diagnostic codes - Mizan</title>
+<meta name="description" content="Every diagnostic has a stable code, a &lt;code&gt;file:line:col&lt;/code&gt; location, a message and a source snippet. This page lists every code, what it means, and the section of the reference that states the rule. &lt;code&gt;mizan check --format json&lt;/code&gt; prints the same diagnostics as JSON lines, with the code in the &lt;code&gt;code&lt;/code&gt; field.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html" aria-current="page">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Diagnostic codes</h1>
+    <p>Every diagnostic has a stable code, a <code>file:line:col</code> location, a message and a source snippet. This page lists every code, what it means, and the section of the reference that states the rule. <code>mizan check --format json</code> prints the same diagnostics as JSON lines, with the code in the <code>code</code> field.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#lexical-structure">Lexical structure</a></li>
+      <li><a href="#names-and-items">Names and items</a></li>
+      <li><a href="#calls-bindings-and-control-flow">Calls, bindings and control flow</a></li>
+      <li><a href="#types">Types</a></li>
+      <li><a href="#contracts">Contracts</a></li>
+      <li><a href="#concurrency">Concurrency</a></li>
+      <li><a href="#traits">Traits</a></li>
+      <li><a href="#verification">Verification</a></li>
+      <li><a href="#backends">Backends</a></li>
+      <li><a href="#macros">Macros</a></li>
+      <li><a href="#warnings">Warnings</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="lexical-structure" aria-labelledby="lexical-structure-h">
+      <h2 id="lexical-structure-h">Lexical structure<a class="anchor" href="#lexical-structure" aria-label="Link to this section">#</a></h2>
+<h3 id="m0001">M0001<a class="anchor" href="#m0001" aria-label="Link to this section">#</a></h3>
+<p>A character that cannot start a token (<code>!</code> is written <code>not</code>). Rule: <a href="../reference/lexical.html#tokens">Lexical structure: tokens</a>.</p>
+<h3 id="m0002">M0002<a class="anchor" href="#m0002" aria-label="Link to this section">#</a></h3>
+<p>An unterminated string or <code>${</code> interpolation, or an unknown escape (<code>\q</code>). Rule: <a href="../reference/lexical.html#strings">Lexical structure: strings</a>.</p>
+<h3 id="m0003">M0003<a class="anchor" href="#m0003" aria-label="Link to this section">#</a></h3>
+<p>An integer literal that does not fit in 64 bits. Rule: <a href="../reference/lexical.html#numbers">Lexical structure: numbers</a>.</p>
+<h3 id="m0010">M0010<a class="anchor" href="#m0010" aria-label="Link to this section">#</a></h3>
+<p>A syntax error (the message says what was expected). Rule: <a href="../reference/lexical.html#tokens">Lexical structure: tokens</a>.</p>
+<h3 id="m0011">M0011<a class="anchor" href="#m0011" aria-label="Link to this section">#</a></h3>
+<p>Chained comparison (<code>a &lt; b &lt; c</code>); use <code>and</code>. Rule: <a href="../reference/expressions.html#operators">Expressions: operators</a>.</p>
+    </section>
+    <section id="names-and-items" aria-labelledby="names-and-items-h">
+      <h2 id="names-and-items-h">Names and items<a class="anchor" href="#names-and-items" aria-label="Link to this section">#</a></h2>
+<h3 id="m0101">M0101<a class="anchor" href="#m0101" aria-label="Link to this section">#</a></h3>
+<p>Unknown name. Rule: <a href="../reference/expressions.html#names">Expressions: names</a>.</p>
+<h3 id="m0102">M0102<a class="anchor" href="#m0102" aria-label="Link to this section">#</a></h3>
+<p>Unknown type or trait. Rule: <a href="../reference/types.html#named-types">Types: named types</a>.</p>
+<h3 id="m0103">M0103<a class="anchor" href="#m0103" aria-label="Link to this section">#</a></h3>
+<p>Unknown module or import. Rule: <a href="../reference/modules.html#imports">Modules and packages: imports</a>.</p>
+<h3 id="m0104">M0104<a class="anchor" href="#m0104" aria-label="Link to this section">#</a></h3>
+<p>Duplicate definition (top-level names are unique across a project). Rule: <a href="../reference/items.html#top-level-items">Items: top level items</a>.</p>
+<h3 id="m0105">M0105<a class="anchor" href="#m0105" aria-label="Link to this section">#</a></h3>
+<p>Unknown field or method. Rule: <a href="../reference/expressions.html#field-access-and-methods">Expressions: field access and methods</a>.</p>
+<h3 id="m0106">M0106<a class="anchor" href="#m0106" aria-label="Link to this section">#</a></h3>
+<p>Public function without a return type. Rule: <a href="../reference/items.html#functions">Items: functions</a>.</p>
+<h3 id="m0107">M0107<a class="anchor" href="#m0107" aria-label="Link to this section">#</a></h3>
+<p>A type that cannot be inferred (annotate the binding). Rule: <a href="../reference/types.html#inference">Types: inference</a>.</p>
+<h3 id="m0108">M0108<a class="anchor" href="#m0108" aria-label="Link to this section">#</a></h3>
+<p>Wrong number of type arguments. Rule: <a href="../reference/types.html#generics">Types: generics</a>.</p>
+<h3 id="m0110">M0110<a class="anchor" href="#m0110" aria-label="Link to this section">#</a></h3>
+<p>Importing or calling an item that is private to another module. Rule: <a href="../reference/modules.html#visibility">Modules and packages: visibility</a>.</p>
+<h3 id="m0111">M0111<a class="anchor" href="#m0111" aria-label="Link to this section">#</a></h3>
+<p>Import cycle (the cycle is printed). Rule: <a href="../reference/modules.html#imports">Modules and packages: imports</a>.</p>
+<h3 id="m0112">M0112<a class="anchor" href="#m0112" aria-label="Link to this section">#</a></h3>
+<p>The <code>module</code> line does not match the file's path under <code>src/</code>. Rule: <a href="../reference/modules.html#projects">Modules and packages: projects</a>.</p>
+<h3 id="m0113">M0113<a class="anchor" href="#m0113" aria-label="Link to this section">#</a></h3>
+<p>Another module's item used without importing it. Rule: <a href="../reference/modules.html#imports">Modules and packages: imports</a>.</p>
+<h3 id="m0114">M0114<a class="anchor" href="#m0114" aria-label="Link to this section">#</a></h3>
+<p>Bad project: <code>mizan.toml</code> missing or invalid, no <code>src/main.mz</code>. Rule: <a href="../reference/modules.html#projects">Modules and packages: projects</a>.</p>
+<h3 id="m0115">M0115<a class="anchor" href="#m0115" aria-label="Link to this section">#</a></h3>
+<p>Dependency not found, wrong name, or not a direct dependency. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0116">M0116<a class="anchor" href="#m0116" aria-label="Link to this section">#</a></h3>
+<p>Git clone or checkout failed. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0117">M0117<a class="anchor" href="#m0117" aria-label="Link to this section">#</a></h3>
+<p>Dependency cycle. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0118">M0118<a class="anchor" href="#m0118" aria-label="Link to this section">#</a></h3>
+<p>One package name from two sources. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0119">M0119<a class="anchor" href="#m0119" aria-label="Link to this section">#</a></h3>
+<p><code>mizan.lock</code> missing, malformed or out of date. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0120">M0120<a class="anchor" href="#m0120" aria-label="Link to this section">#</a></h3>
+<p>Package content does not match its locked hash. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0121">M0121<a class="anchor" href="#m0121" aria-label="Link to this section">#</a></h3>
+<p>Capability accepted by a public API but not declared in <code>uses</code>. Rule: <a href="../reference/modules.html#capability-manifests">Modules and packages: capability manifests</a>.</p>
+<h3 id="m0122">M0122<a class="anchor" href="#m0122" aria-label="Link to this section">#</a></h3>
+<p>A dependency uses a capability the depending package does not allow for it. Rule: <a href="../reference/modules.html#capability-manifests">Modules and packages: capability manifests</a>.</p>
+<h3 id="m0123">M0123<a class="anchor" href="#m0123" aria-label="Link to this section">#</a></h3>
+<p>Module or imported name clashes with a package, or a vendored copy is missing. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0124">M0124<a class="anchor" href="#m0124" aria-label="Link to this section">#</a></h3>
+<p>The version bump does not match the public API change. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0125">M0125<a class="anchor" href="#m0125" aria-label="Link to this section">#</a></h3>
+<p><code>@trusted</code> module in a package that is not <code>trusted = true</code>. Rule: <a href="../reference/items.html#foreign-functions">Items: foreign functions</a>.</p>
+<h3 id="m0126">M0126<a class="anchor" href="#m0126" aria-label="Link to this section">#</a></h3>
+<p><code>foreign</code> block or raw C type outside a trusted module. Rule: <a href="../reference/items.html#foreign-functions">Items: foreign functions</a>.</p>
+<h3 id="m0127">M0127<a class="anchor" href="#m0127" aria-label="Link to this section">#</a></h3>
+<p>Raw C type in the signature of a <code>pub</code> function. Rule: <a href="../reference/items.html#foreign-functions">Items: foreign functions</a>.</p>
+<h3 id="m0128">M0128<a class="anchor" href="#m0128" aria-label="Link to this section">#</a></h3>
+<p>Calling a foreign function without a <code>Foreign</code> parameter. Rule: <a href="../reference/items.html#foreign-functions">Items: foreign functions</a>.</p>
+<h3 id="m0129">M0129<a class="anchor" href="#m0129" aria-label="Link to this section">#</a></h3>
+<p>A foreign signature the C bridge cannot call. Rule: <a href="../reference/items.html#foreign-functions">Items: foreign functions</a>.</p>
+<h3 id="m0130">M0130<a class="anchor" href="#m0130" aria-label="Link to this section">#</a></h3>
+<p>A constant that refers to itself. Rule: <a href="../reference/items.html#constants">Items: constants</a>.</p>
+<h3 id="m0131">M0131<a class="anchor" href="#m0131" aria-label="Link to this section">#</a></h3>
+<p>A constant initializer that loops, spawns or returns. Rule: <a href="../reference/items.html#constants">Items: constants</a>.</p>
+<h3 id="m0150">M0150<a class="anchor" href="#m0150" aria-label="Link to this section">#</a></h3>
+<p>A registry cannot be reached or answered with an error. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0151">M0151<a class="anchor" href="#m0151" aria-label="Link to this section">#</a></h3>
+<p>No published version satisfies the requirements. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0152">M0152<a class="anchor" href="#m0152" aria-label="Link to this section">#</a></h3>
+<p>A downloaded archive does not match its signed checksum. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0153">M0153<a class="anchor" href="#m0153" aria-label="Link to this section">#</a></h3>
+<p>A registry index entry's signature does not verify. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0154">M0154<a class="anchor" href="#m0154" aria-label="Link to this section">#</a></h3>
+<p>A package's owner key differs from the key pinned in <code>mizan.lock</code>. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0155">M0155<a class="anchor" href="#m0155" aria-label="Link to this section">#</a></h3>
+<p>A publish record is not in the registry's transparency log. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0156">M0156<a class="anchor" href="#m0156" aria-label="Link to this section">#</a></h3>
+<p>The registry's log is not an extension of the locked root. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0157">M0157<a class="anchor" href="#m0157" aria-label="Link to this section">#</a></h3>
+<p>A downloaded archive is malformed or disagrees with its signed record. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+<h3 id="m0158">M0158<a class="anchor" href="#m0158" aria-label="Link to this section">#</a></h3>
+<p><code>mizan pkg publish</code>, <code>yank</code> or <code>transfer</code> refused. Rule: <a href="../reference/modules.html#packages">Modules and packages: packages</a>.</p>
+    </section>
+    <section id="calls-bindings-and-control-flow" aria-labelledby="calls-bindings-and-control-flow-h">
+      <h2 id="calls-bindings-and-control-flow-h">Calls, bindings and control flow<a class="anchor" href="#calls-bindings-and-control-flow" aria-label="Link to this section">#</a></h2>
+<h3 id="m0201">M0201<a class="anchor" href="#m0201" aria-label="Link to this section">#</a></h3>
+<p>Positional argument after the first. Rule: <a href="../reference/expressions.html#calls-and-named-arguments">Expressions: calls and named arguments</a>.</p>
+<h3 id="m0202">M0202<a class="anchor" href="#m0202" aria-label="Link to this section">#</a></h3>
+<p>Missing, unknown or duplicate argument or field. Rule: <a href="../reference/expressions.html#calls-and-named-arguments">Expressions: calls and named arguments</a>.</p>
+<h3 id="m0203">M0203<a class="anchor" href="#m0203" aria-label="Link to this section">#</a></h3>
+<p>Calling something that is not a function. Rule: <a href="../reference/expressions.html#calls-and-named-arguments">Expressions: calls and named arguments</a>.</p>
+<h3 id="m0204">M0204<a class="anchor" href="#m0204" aria-label="Link to this section">#</a></h3>
+<p>Use before initialization. Rule: <a href="../reference/statements.html#let-and-var">Statements: let and var</a>.</p>
+<h3 id="m0205">M0205<a class="anchor" href="#m0205" aria-label="Link to this section">#</a></h3>
+<p>Assignment to, or mutation of, an immutable binding. Rule: <a href="../reference/statements.html#let-and-var">Statements: let and var</a>.</p>
+<h3 id="m0207">M0207<a class="anchor" href="#m0207" aria-label="Link to this section">#</a></h3>
+<p>Assignment to a variable captured by a closure. Rule: <a href="../reference/expressions.html#lambdas">Expressions: lambdas</a>.</p>
+<h3 id="m0208">M0208<a class="anchor" href="#m0208" aria-label="Link to this section">#</a></h3>
+<p><code>inout</code> misuse or aliasing. Rule: <a href="../reference/memory.html#inout-parameters">Memory model: inout parameters</a>.</p>
+<h3 id="m0209">M0209<a class="anchor" href="#m0209" aria-label="Link to this section">#</a></h3>
+<p><code>?</code> misuse, or an error type that does not match. Rule: <a href="../reference/expressions.html#the-question-mark-operator">Expressions: the question mark operator</a>.</p>
+<h3 id="m0210">M0210<a class="anchor" href="#m0210" aria-label="Link to this section">#</a></h3>
+<p><code>break</code>, <code>continue</code> or <code>return</code> out of place. Rule: <a href="../reference/statements.html#loops">Statements: loops</a>.</p>
+    </section>
+    <section id="types" aria-labelledby="types-h">
+      <h2 id="types-h">Types<a class="anchor" href="#types" aria-label="Link to this section">#</a></h2>
+<h3 id="m0300">M0300<a class="anchor" href="#m0300" aria-label="Link to this section">#</a></h3>
+<p>Type mismatch. Rule: <a href="../reference/types.html#built-in-types">Types: built in types</a>.</p>
+<h3 id="m0301">M0301<a class="anchor" href="#m0301" aria-label="Link to this section">#</a></h3>
+<p>An integer literal outside a <code>range</code> type. Rule: <a href="../reference/types.html#refinement-types">Types: refinement types</a>.</p>
+<h3 id="m0302">M0302<a class="anchor" href="#m0302" aria-label="Link to this section">#</a></h3>
+<p>Implicit narrowing to a refinement (use <code>T.check(x)</code>). Rule: <a href="../reference/types.html#refinement-types">Types: refinement types</a>.</p>
+<h3 id="m0303">M0303<a class="anchor" href="#m0303" aria-label="Link to this section">#</a></h3>
+<p>A <code>distinct</code> type mixed with another type. Rule: <a href="../reference/types.html#distinct-types">Types: distinct types</a>.</p>
+<h3 id="m0304">M0304<a class="anchor" href="#m0304" aria-label="Link to this section">#</a></h3>
+<p>Implicit numeric conversion (<code>Int</code> and <code>Float64</code>, or between integer types). Rule: <a href="../reference/types.html#numbers">Types: numbers</a>.</p>
+<h3 id="m0305">M0305<a class="anchor" href="#m0305" aria-label="Link to this section">#</a></h3>
+<p>An operator, index or iteration not defined for the type. Rule: <a href="../reference/expressions.html#operators">Expressions: operators</a>.</p>
+<h3 id="m0401">M0401<a class="anchor" href="#m0401" aria-label="Link to this section">#</a></h3>
+<p>Non-exhaustive <code>match</code>, or a refutable <code>let</code> pattern. Rule: <a href="../reference/expressions.html#match">Expressions: match</a>.</p>
+<h3 id="m0402">M0402<a class="anchor" href="#m0402" aria-label="Link to this section">#</a></h3>
+<p>Unreachable <code>match</code> arm. Rule: <a href="../reference/expressions.html#match">Expressions: match</a>.</p>
+<h3 id="m0470">M0470<a class="anchor" href="#m0470" aria-label="Link to this section">#</a></h3>
+<p><code>par_map</code> function that is not plain data. Rule: <a href="../reference/concurrency.html#parallel-map">Concurrency: parallel map</a>.</p>
+<h3 id="m0480">M0480<a class="anchor" href="#m0480" aria-label="Link to this section">#</a></h3>
+<p>Use of a resource after it was moved. Rule: <a href="../reference/memory.html#resources">Memory model: resources</a>.</p>
+<h3 id="m0481">M0481<a class="anchor" href="#m0481" aria-label="Link to this section">#</a></h3>
+<p>Moving out of a borrow (a parameter without <code>sink</code>, an <code>inout</code>, a <code>for</code> variable). Rule: <a href="../reference/memory.html#resources">Memory model: resources</a>.</p>
+<h3 id="m0482">M0482<a class="anchor" href="#m0482" aria-label="Link to this section">#</a></h3>
+<p>Moving a resource field out of its record, or indexing a list of resources. Rule: <a href="../reference/memory.html#resources">Memory model: resources</a>.</p>
+<h3 id="m0483">M0483<a class="anchor" href="#m0483" aria-label="Link to this section">#</a></h3>
+<p>A closure other than a spawned task captures a resource. Rule: <a href="../reference/memory.html#resources">Memory model: resources</a>.</p>
+<h3 id="m0484">M0484<a class="anchor" href="#m0484" aria-label="Link to this section">#</a></h3>
+<p>Borrowing a temporary resource that has no owner. Rule: <a href="../reference/memory.html#resources">Memory model: resources</a>.</p>
+<h3 id="m0485">M0485<a class="anchor" href="#m0485" aria-label="Link to this section">#</a></h3>
+<p>A <code>_</code> or <code>..</code> pattern that would discard a resource. Rule: <a href="../reference/memory.html#resources">Memory model: resources</a>.</p>
+<h3 id="m0486">M0486<a class="anchor" href="#m0486" aria-label="Link to this section">#</a></h3>
+<p>A type that may not hold a resource. Rule: <a href="../reference/memory.html#resources">Memory model: resources</a>.</p>
+<h3 id="m0487">M0487<a class="anchor" href="#m0487" aria-label="Link to this section">#</a></h3>
+<p>An operation that would copy a resource. Rule: <a href="../reference/memory.html#resources">Memory model: resources</a>.</p>
+<h3 id="m0488">M0488<a class="anchor" href="#m0488" aria-label="Link to this section">#</a></h3>
+<p>A <code>drop</code> block on a plain record. Rule: <a href="../reference/memory.html#resources">Memory model: resources</a>.</p>
+    </section>
+    <section id="contracts" aria-labelledby="contracts-h">
+      <h2 id="contracts-h">Contracts<a class="anchor" href="#contracts" aria-label="Link to this section">#</a></h2>
+<h3 id="m0501">M0501<a class="anchor" href="#m0501" aria-label="Link to this section">#</a></h3>
+<p>An impure call (a capability) in a contract, invariant, predicate, <code>assert</code> or law. Rule: <a href="../reference/contracts.html#purity">Contracts: purity</a>.</p>
+    </section>
+    <section id="concurrency" aria-labelledby="concurrency-h">
+      <h2 id="concurrency-h">Concurrency<a class="anchor" href="#concurrency" aria-label="Link to this section">#</a></h2>
+<h3 id="m0601">M0601<a class="anchor" href="#m0601" aria-label="Link to this section">#</a></h3>
+<p><code>ask</code> inside an actor handler. Rule: <a href="../reference/concurrency.html#actors">Concurrency: actors</a>.</p>
+<h3 id="m0602">M0602<a class="anchor" href="#m0602" aria-label="Link to this section">#</a></h3>
+<p><code>scope</code> without a deadline. Rule: <a href="../reference/concurrency.html#scopes">Concurrency: scopes</a>.</p>
+<h3 id="m0603">M0603<a class="anchor" href="#m0603" aria-label="Link to this section">#</a></h3>
+<p>A scope handle, task or actor escaping its scope. Rule: <a href="../reference/concurrency.html#scopes">Concurrency: scopes</a>.</p>
+<h3 id="m0604">M0604<a class="anchor" href="#m0604" aria-label="Link to this section">#</a></h3>
+<p>A <code>select</code> that could wait forever, or more than one <code>after</code> or <code>closed</code> arm. Rule: <a href="../reference/concurrency.html#select">Concurrency: select</a>.</p>
+<h3 id="m0605">M0605<a class="anchor" href="#m0605" aria-label="Link to this section">#</a></h3>
+<p>Channel capacity below 1. Rule: <a href="../reference/concurrency.html#channels">Concurrency: channels</a>.</p>
+    </section>
+    <section id="traits" aria-labelledby="traits-h">
+      <h2 id="traits-h">Traits<a class="anchor" href="#traits" aria-label="Link to this section">#</a></h2>
+<h3 id="m0701">M0701<a class="anchor" href="#m0701" aria-label="Link to this section">#</a></h3>
+<p>Trait not implemented, or an impl that does not match its trait. Rule: <a href="../reference/items.html#traits-and-impls">Items: traits and impls</a>.</p>
+<h3 id="m0702">M0702<a class="anchor" href="#m0702" aria-label="Link to this section">#</a></h3>
+<p>Duplicate impl. Rule: <a href="../reference/items.html#traits-and-impls">Items: traits and impls</a>.</p>
+<h3 id="m0704">M0704<a class="anchor" href="#m0704" aria-label="Link to this section">#</a></h3>
+<p>Methods for a type that cannot have impls. Rule: <a href="../reference/items.html#traits-and-impls">Items: traits and impls</a>.</p>
+<h3 id="m0706">M0706<a class="anchor" href="#m0706" aria-label="Link to this section">#</a></h3>
+<p>Overlapping impls. Rule: <a href="../reference/items.html#traits-and-impls">Items: traits and impls</a>.</p>
+<h3 id="m0707">M0707<a class="anchor" href="#m0707" aria-label="Link to this section">#</a></h3>
+<p>Orphan impl (a std trait for a std type). Rule: <a href="../reference/items.html#traits-and-impls">Items: traits and impls</a>.</p>
+<h3 id="m0708">M0708<a class="anchor" href="#m0708" aria-label="Link to this section">#</a></h3>
+<p>Associated type missing in an impl. Rule: <a href="../reference/items.html#traits-and-impls">Items: traits and impls</a>.</p>
+<h3 id="m0709">M0709<a class="anchor" href="#m0709" aria-label="Link to this section">#</a></h3>
+<p>Unknown associated type. Rule: <a href="../reference/items.html#traits-and-impls">Items: traits and impls</a>.</p>
+<h3 id="m0710">M0710<a class="anchor" href="#m0710" aria-label="Link to this section">#</a></h3>
+<p>Associated type mismatch. Rule: <a href="../reference/items.html#traits-and-impls">Items: traits and impls</a>.</p>
+<h3 id="m0711">M0711<a class="anchor" href="#m0711" aria-label="Link to this section">#</a></h3>
+<p>Malformed <code>From</code> impl. Rule: <a href="../reference/expressions.html#the-question-mark-operator">Expressions: the question mark operator</a>.</p>
+<h3 id="m0720">M0720<a class="anchor" href="#m0720" aria-label="Link to this section">#</a></h3>
+<p>Trait not usable as <code>dyn</code>: a generic method. Rule: <a href="../reference/types.html#dyn-trait">Types: dyn trait</a>.</p>
+<h3 id="m0721">M0721<a class="anchor" href="#m0721" aria-label="Link to this section">#</a></h3>
+<p>Trait not usable as <code>dyn</code>: <code>Self</code> outside the receiver. Rule: <a href="../reference/types.html#dyn-trait">Types: dyn trait</a>.</p>
+<h3 id="m0722">M0722<a class="anchor" href="#m0722" aria-label="Link to this section">#</a></h3>
+<p>Trait not usable as <code>dyn</code>: a method without <code>self</code>. Rule: <a href="../reference/types.html#dyn-trait">Types: dyn trait</a>.</p>
+<h3 id="m0723">M0723<a class="anchor" href="#m0723" aria-label="Link to this section">#</a></h3>
+<p>Trait not usable as <code>dyn</code>: associated types. Rule: <a href="../reference/types.html#dyn-trait">Types: dyn trait</a>.</p>
+<h3 id="m0724">M0724<a class="anchor" href="#m0724" aria-label="Link to this section">#</a></h3>
+<p>A <code>dyn</code> value that would hold a capability. Rule: <a href="../reference/types.html#dyn-trait">Types: dyn trait</a>.</p>
+<h3 id="m0801">M0801<a class="anchor" href="#m0801" aria-label="Link to this section">#</a></h3>
+<p>Bad or missing <code>main</code>. Rule: <a href="../reference/items.html#the-main-function">Items: the main function</a>.</p>
+    </section>
+    <section id="verification" aria-labelledby="verification-h">
+      <h2 id="verification-h">Verification<a class="anchor" href="#verification" aria-label="Link to this section">#</a></h2>
+<h3 id="m0900">M0900<a class="anchor" href="#m0900" aria-label="Link to this section">#</a></h3>
+<p>No SMT solver found. Rule: <a href="../reference/contracts.html#static-verification">Contracts: static verification</a>.</p>
+<h3 id="m0901">M0901<a class="anchor" href="#m0901" aria-label="Link to this section">#</a></h3>
+<p>Possible overflow. Rule: <a href="../reference/contracts.html#static-verification">Contracts: static verification</a>.</p>
+<h3 id="m0902">M0902<a class="anchor" href="#m0902" aria-label="Link to this section">#</a></h3>
+<p>Possible division by zero. Rule: <a href="../reference/contracts.html#static-verification">Contracts: static verification</a>.</p>
+<h3 id="m0903">M0903<a class="anchor" href="#m0903" aria-label="Link to this section">#</a></h3>
+<p>Possible index out of bounds. Rule: <a href="../reference/contracts.html#static-verification">Contracts: static verification</a>.</p>
+<h3 id="m0904">M0904<a class="anchor" href="#m0904" aria-label="Link to this section">#</a></h3>
+<p>A refinement may not hold. Rule: <a href="../reference/contracts.html#static-verification">Contracts: static verification</a>.</p>
+<h3 id="m0905">M0905<a class="anchor" href="#m0905" aria-label="Link to this section">#</a></h3>
+<p>A callee's precondition may not hold. Rule: <a href="../reference/contracts.html#static-verification">Contracts: static verification</a>.</p>
+<h3 id="m0906">M0906<a class="anchor" href="#m0906" aria-label="Link to this section">#</a></h3>
+<p>A postcondition may not hold. Rule: <a href="../reference/contracts.html#static-verification">Contracts: static verification</a>.</p>
+<h3 id="m0907">M0907<a class="anchor" href="#m0907" aria-label="Link to this section">#</a></h3>
+<p>A record invariant may not hold. Rule: <a href="../reference/contracts.html#static-verification">Contracts: static verification</a>.</p>
+<h3 id="m0908">M0908<a class="anchor" href="#m0908" aria-label="Link to this section">#</a></h3>
+<p>A loop invariant may not hold on entry or be preserved. Rule: <a href="../reference/contracts.html#static-verification">Contracts: static verification</a>.</p>
+<h3 id="m0909">M0909<a class="anchor" href="#m0909" aria-label="Link to this section">#</a></h3>
+<p>A measure is not bounded or does not decrease. Rule: <a href="../reference/contracts.html#termination">Contracts: termination</a>.</p>
+<h3 id="m0910">M0910<a class="anchor" href="#m0910" aria-label="Link to this section">#</a></h3>
+<p>A construct that verified code may not use. Rule: <a href="../reference/contracts.html#static-verification">Contracts: static verification</a>.</p>
+<h3 id="m0911">M0911<a class="anchor" href="#m0911" aria-label="Link to this section">#</a></h3>
+<p>An <code>assert</code> may fail. Rule: <a href="../reference/contracts.html#static-verification">Contracts: static verification</a>.</p>
+<h3 id="m0912">M0912<a class="anchor" href="#m0912" aria-label="Link to this section">#</a></h3>
+<p>Undecided: the solver reached its resource limit. Rule: <a href="../reference/contracts.html#static-verification">Contracts: static verification</a>.</p>
+<h3 id="m0913">M0913<a class="anchor" href="#m0913" aria-label="Link to this section">#</a></h3>
+<p>Solver error. Rule: <a href="../reference/contracts.html#static-verification">Contracts: static verification</a>.</p>
+<h3 id="m0914">M0914<a class="anchor" href="#m0914" aria-label="Link to this section">#</a></h3>
+<p>A trait law may not hold for an <code>@proved(laws)</code> impl. Rule: <a href="../reference/contracts.html#laws">Contracts: laws</a>.</p>
+<h3 id="m0920">M0920<a class="anchor" href="#m0920" aria-label="Link to this section">#</a></h3>
+<p>Ghost function or lemma used outside proofs. Rule: <a href="../reference/contracts.html#ghost-code-and-lemmas">Contracts: ghost code and lemmas</a>.</p>
+<h3 id="m0921">M0921<a class="anchor" href="#m0921" aria-label="Link to this section">#</a></h3>
+<p>Ghost function in a contract of unverified code. Rule: <a href="../reference/contracts.html#ghost-code-and-lemmas">Contracts: ghost code and lemmas</a>.</p>
+<h3 id="m0930">M0930<a class="anchor" href="#m0930" aria-label="Link to this section">#</a></h3>
+<p>Recursion without <code>decreases</code> in verified code. Rule: <a href="../reference/contracts.html#termination">Contracts: termination</a>.</p>
+<h3 id="m0931">M0931<a class="anchor" href="#m0931" aria-label="Link to this section">#</a></h3>
+<p>Verified <code>while</code> loop without <code>decreases</code>. Rule: <a href="../reference/contracts.html#termination">Contracts: termination</a>.</p>
+<h3 id="m0932">M0932<a class="anchor" href="#m0932" aria-label="Link to this section">#</a></h3>
+<p>A contract that depends on its own recursion group. Rule: <a href="../reference/contracts.html#termination">Contracts: termination</a>.</p>
+    </section>
+    <section id="backends" aria-labelledby="backends-h">
+      <h2 id="backends-h">Backends<a class="anchor" href="#backends" aria-label="Link to this section">#</a></h2>
+<h3 id="m1003">M1003<a class="anchor" href="#m1003" aria-label="Link to this section">#</a></h3>
+<p>A construct the C backend does not compile (this actor or message). Rule: <a href="https://github.com/xmonader/mizan/blob/main/docs/native.md">docs/native.md</a>.</p>
+<h3 id="m1004">M1004<a class="anchor" href="#m1004" aria-label="Link to this section">#</a></h3>
+<p>A built-in the C runtime does not have (some <code>std</code> modules). Rule: <a href="https://github.com/xmonader/mizan/blob/main/docs/native.md">docs/native.md</a>.</p>
+<h3 id="m1009">M1009<a class="anchor" href="#m1009" aria-label="Link to this section">#</a></h3>
+<p>Something the checker left unresolved for the C backend (an internal error). Rule: <a href="https://github.com/xmonader/mizan/blob/main/docs/native.md">docs/native.md</a>.</p>
+<h3 id="m1010">M1010<a class="anchor" href="#m1010" aria-label="Link to this section">#</a></h3>
+<p><code>@export("C")</code> on a function the C ABI cannot carry. Rule: <a href="https://github.com/xmonader/mizan/blob/main/docs/ffi.md">docs/ffi.md</a>.</p>
+<h3 id="m1203">M1203<a class="anchor" href="#m1203" aria-label="Link to this section">#</a></h3>
+<p><code>CStr</code> or <code>Ptr</code> across a wasm import. Rule: <a href="https://github.com/xmonader/mizan/blob/main/docs/wasm.md">docs/wasm.md</a>.</p>
+<h3 id="m1205">M1205<a class="anchor" href="#m1205" aria-label="Link to this section">#</a></h3>
+<p>Networking in wasm32-wasi (WASI preview 1 has none). Rule: <a href="https://github.com/xmonader/mizan/blob/main/docs/wasm.md">docs/wasm.md</a>.</p>
+<h3 id="m1300">M1300<a class="anchor" href="#m1300" aria-label="Link to this section">#</a></h3>
+<p>Something the LLVM backend cannot compile yet. Rule: <a href="https://github.com/xmonader/mizan/blob/main/docs/llvm.md">docs/llvm.md</a>.</p>
+<h3 id="m1303">M1303<a class="anchor" href="#m1303" aria-label="Link to this section">#</a></h3>
+<p>A foreign function the LLVM bridge cannot build. Rule: <a href="https://github.com/xmonader/mizan/blob/main/docs/llvm.md">docs/llvm.md</a>.</p>
+<h3 id="m1304">M1304<a class="anchor" href="#m1304" aria-label="Link to this section">#</a></h3>
+<p>A built-in the runtime lacks, in the LLVM backend. Rule: <a href="https://github.com/xmonader/mizan/blob/main/docs/llvm.md">docs/llvm.md</a>.</p>
+<h3 id="m1306">M1306<a class="anchor" href="#m1306" aria-label="Link to this section">#</a></h3>
+<p>An exported function whose types are boxed in the LLVM backend. Rule: <a href="https://github.com/xmonader/mizan/blob/main/docs/llvm.md">docs/llvm.md</a>.</p>
+    </section>
+    <section id="macros" aria-labelledby="macros-h">
+      <h2 id="macros-h">Macros<a class="anchor" href="#macros" aria-label="Link to this section">#</a></h2>
+<h3 id="m1101">M1101<a class="anchor" href="#m1101" aria-label="Link to this section">#</a></h3>
+<p>Unknown macro. Rule: <a href="../reference/macros.html#using-macros">Macros: using macros</a>.</p>
+<h3 id="m1102">M1102<a class="anchor" href="#m1102" aria-label="Link to this section">#</a></h3>
+<p>Bad macro declaration. Rule: <a href="../reference/macros.html#declaring-macros">Macros: declaring macros</a>.</p>
+<h3 id="m1103">M1103<a class="anchor" href="#m1103" aria-label="Link to this section">#</a></h3>
+<p>Impure macro: it uses a capability. Rule: <a href="../reference/macros.html#declaring-macros">Macros: declaring macros</a>.</p>
+<h3 id="m1104">M1104<a class="anchor" href="#m1104" aria-label="Link to this section">#</a></h3>
+<p>A macro use that does not fit its declaration. Rule: <a href="../reference/macros.html#using-macros">Macros: using macros</a>.</p>
+<h3 id="m1105">M1105<a class="anchor" href="#m1105" aria-label="Link to this section">#</a></h3>
+<p>The macro reported <code>fail(...)</code> or panicked. Rule: <a href="../reference/macros.html#declaring-macros">Macros: declaring macros</a>.</p>
+<h3 id="m1106">M1106<a class="anchor" href="#m1106" aria-label="Link to this section">#</a></h3>
+<p>The expansion does not parse as what the use needs. Rule: <a href="../reference/macros.html#using-macros">Macros: using macros</a>.</p>
+<h3 id="m1107">M1107<a class="anchor" href="#m1107" aria-label="Link to this section">#</a></h3>
+<p>Expansion nested more than 128 levels. Rule: <a href="../reference/macros.html#using-macros">Macros: using macros</a>.</p>
+<h3 id="m1108">M1108<a class="anchor" href="#m1108" aria-label="Link to this section">#</a></h3>
+<p>Macro syntax reached the checker unexpanded. Rule: <a href="../reference/macros.html#using-macros">Macros: using macros</a>.</p>
+<h3 id="m1109">M1109<a class="anchor" href="#m1109" aria-label="Link to this section">#</a></h3>
+<p>Internal error in the macro library. Rule: <a href="../reference/macros.html#using-macros">Macros: using macros</a>.</p>
+<h3 id="m1110">M1110<a class="anchor" href="#m1110" aria-label="Link to this section">#</a></h3>
+<p>A repetition walks lists of different lengths. Rule: <a href="../reference/macros.html#quote-and-repetition">Macros: quote and repetition</a>.</p>
+<h3 id="m1111">M1111<a class="anchor" href="#m1111" aria-label="Link to this section">#</a></h3>
+<p>A repetition has nothing to repeat. Rule: <a href="../reference/macros.html#quote-and-repetition">Macros: quote and repetition</a>.</p>
+<h3 id="m1112">M1112<a class="anchor" href="#m1112" aria-label="Link to this section">#</a></h3>
+<p>A <code>$( ... )+</code> repetition over empty lists (<code>+</code> needs at least one element). Rule: <a href="../reference/macros.html#quote-and-repetition">Macros: quote and repetition</a>.</p>
+    </section>
+    <section id="warnings" aria-labelledby="warnings-h">
+      <h2 id="warnings-h">Warnings<a class="anchor" href="#warnings" aria-label="Link to this section">#</a></h2>
+<h3 id="w0101">W0101<a class="anchor" href="#w0101" aria-label="Link to this section">#</a></h3>
+<p>A <code>Result</code> dropped in statement position. Rule: <a href="../reference/statements.html#expression-statements">Statements: expression statements</a>.</p>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

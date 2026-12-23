@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>std.json - Mizan API</title>
+<meta name="description" content="std.json: JSON values (RFC 8259), a parser with error offsets, and printers.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html" aria-current="page">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Module <code>std.json</code></h1>
+    <p>std.json: JSON values (RFC 8259), a parser with error offsets, and printers.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#overview">Overview</a></li>
+      <li><a href="#records">Records</a></li>
+      <li><a href="#enums">Enums</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="overview" aria-labelledby="overview-h">
+      <h2 id="overview-h">Overview<a class="anchor" href="#overview" aria-label="Link to this section">#</a></h2>
+<p>std.json: JSON values (RFC 8259), a parser with error offsets, and printers.</p>
+<p>Source: <a href="https://github.com/xmonader/mizan/blob/main/crates/mizan-check/src/std/json.mz"><code>&lt;std.json&gt;</code></a></p>
+    </section>
+    <section id="records" aria-labelledby="records-h">
+      <h2 id="records-h">Records<a class="anchor" href="#records" aria-label="Link to this section">#</a></h2>
+<h3 id="record.JsonError"><code>record</code> JsonError<a class="anchor" href="#record.JsonError" aria-label="Link to JsonError">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">JsonError</span> {
+  message: <span class="c-ty">String</span>
+  offset: <span class="c-ty">Int</span>
+}</code></pre>
+<p><code>offset</code> counts characters from the start of the text.</p>
+    </section>
+    <section id="enums" aria-labelledby="enums-h">
+      <h2 id="enums-h">Enums<a class="anchor" href="#enums" aria-label="Link to this section">#</a></h2>
+<h3 id="enum.Json"><code>enum</code> Json<a class="anchor" href="#enum.Json" aria-label="Link to Json">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">enum</span> <span class="c-ty">Json</span> {
+  <span class="c-ty">JsonNull</span>
+  <span class="c-ty">JsonBool</span>
+  <span class="c-ty">JsonInt</span>
+  <span class="c-ty">JsonNum</span>
+  <span class="c-ty">JsonStr</span>
+  <span class="c-ty">JsonArr</span>
+  <span class="c-ty">JsonObj</span>
+}</code></pre>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

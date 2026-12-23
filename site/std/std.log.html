@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>std.log - Mizan API</title>
+<meta name="description" content="std.log: leveled logging to an Out, with UTC timestamps when a Clock is given.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html" aria-current="page">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Module <code>std.log</code></h1>
+    <p>std.log: leveled logging to an Out, with UTC timestamps when a Clock is given.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#overview">Overview</a></li>
+      <li><a href="#records">Records</a></li>
+      <li><a href="#enums">Enums</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="overview" aria-labelledby="overview-h">
+      <h2 id="overview-h">Overview<a class="anchor" href="#overview" aria-label="Link to this section">#</a></h2>
+<p>std.log: leveled logging to an <code>Out</code>, with UTC timestamps when a <code>Clock</code> is given.</p>
+<p>Source: <a href="https://github.com/xmonader/mizan/blob/main/crates/mizan-check/src/std/log.mz"><code>&lt;std.log&gt;</code></a></p>
+    </section>
+    <section id="records" aria-labelledby="records-h">
+      <h2 id="records-h">Records<a class="anchor" href="#records" aria-label="Link to this section">#</a></h2>
+<h3 id="record.Logger"><code>record</code> Logger<a class="anchor" href="#record.Logger" aria-label="Link to Logger">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">Logger</span> {
+  out: <span class="c-ty">Out</span>
+  min: <span class="c-ty">Int</span>
+  clock: <span class="c-ty">Option</span>[<span class="c-ty">Clock</span>]
+}</code></pre>
+    </section>
+    <section id="enums" aria-labelledby="enums-h">
+      <h2 id="enums-h">Enums<a class="anchor" href="#enums" aria-label="Link to this section">#</a></h2>
+<h3 id="enum.LogLevel"><code>enum</code> LogLevel<a class="anchor" href="#enum.LogLevel" aria-label="Link to LogLevel">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">enum</span> <span class="c-ty">LogLevel</span> {
+  <span class="c-ty">LogDebug</span>
+  <span class="c-ty">LogInfo</span>
+  <span class="c-ty">LogWarn</span>
+  <span class="c-ty">LogError</span>
+}</code></pre>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

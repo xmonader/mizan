@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Modules and packages - Mizan</title>
+<meta name="description" content="A file is a module; a directory with &lt;code&gt;mizan.toml&lt;/code&gt; and &lt;code&gt;src/&lt;/code&gt; is a project (a package). This chapter covers module names, imports, visibility, projects, dependencies and capability manifests. The multi-file rules are exercised by the projects in &lt;code&gt;tests/projects&lt;/code&gt; and &lt;code&gt;tests/packages&lt;/code&gt;; the examples here that need several files are shown as text.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html" aria-current="page">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Modules and packages</h1>
+    <p>A file is a module; a directory with <code>mizan.toml</code> and <code>src/</code> is a project (a package). This chapter covers module names, imports, visibility, projects, dependencies and capability manifests. The multi-file rules are exercised by the projects in <code>tests/projects</code> and <code>tests/packages</code>; the examples here that need several files are shown as text.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#modules">Modules</a></li>
+      <li><a href="#imports">Imports</a></li>
+      <li><a href="#visibility">Visibility</a></li>
+      <li><a href="#projects">Projects</a></li>
+      <li><a href="#packages">Packages</a></li>
+      <li><a href="#capability-manifests">Capability manifests</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="modules" aria-labelledby="modules-h">
+      <h2 id="modules-h">Modules<a class="anchor" href="#modules" aria-label="Link to this section">#</a></h2>
+<p>A file may start with <code>module a.b.c</code>; a single file without one is a module too. Items are referred to by
+their bare names: there are no <code>module.item</code> paths.</p>
+    </section>
+    <section id="imports" aria-labelledby="imports-h">
+      <h2 id="imports-h">Imports<a class="anchor" href="#imports" aria-label="Link to this section">#</a></h2>
+<p><code>import path.{name, ...}</code> brings named items into scope: functions, records, enums (and with them their
+variants), aliases, traits and actors. There are no glob imports. The standard library's modules written in
+Mizan (<code>std.json</code>, <code>std.regex</code>, <code>std.time</code>, <code>std.http</code>, ...) are imported the same way and loaded only when
+imported. An unknown module or name is <a href="../reference/errors.html#m0103">M0103</a>; using another module's item without
+importing it is <a href="../reference/errors.html#m0113">M0113</a>; a cycle of imports is <a href="../reference/errors.html#m0111">M0111</a> and the message
+prints the cycle.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">import</span> std.json.{<span class="c-ty">Json</span>}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> v <span class="c-op">=</span> <span class="c-ty">Json</span>.<span class="c-fn">parse</span>(<span class="c-str">"{</span><span class="c-esc">\"</span><span class="c-str">n</span><span class="c-esc">\"</span><span class="c-str">: 3}"</span>)
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-kw">match</span> v {
+    <span class="c-ty">Ok</span>(<span class="c-ty">JsonObj</span>(fields: fs)) <span class="c-op">=&gt;</span> fs.<span class="c-fn">find</span>(<span class="c-kw">fn</span>(<span class="c-fn">p</span>) <span class="c-op">=&gt;</span> p.<span class="c-num">0</span> <span class="c-op">==</span> <span class="c-str">"n"</span>).<span class="c-fn">map</span>(<span class="c-kw">fn</span>(<span class="c-fn">p</span>) <span class="c-op">=&gt;</span> p.<span class="c-num">1</span>)
+    _ <span class="c-op">=&gt;</span> <span class="c-ty">None</span>
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>n<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>Some(JsonInt(n: 3))</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">import</span> std.nothing.{thing}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+    </section>
+    <section id="visibility" aria-labelledby="visibility-h">
+      <h2 id="visibility-h">Visibility<a class="anchor" href="#visibility" aria-label="Link to this section">#</a></h2>
+<p>Items are private to their module unless marked <code>pub</code>; so are methods in an <code>impl</code>. Importing or calling a
+private item of another module is <a href="../reference/errors.html#m0110">M0110</a>. A public function must write its return type
+(<a href="../reference/errors.html#m0106">M0106</a>).</p>
+<figure class="sample"><figcaption class="bar">text</figcaption><pre class="code" data-lang="text" tabindex="0"><code>// src/shop/store.mz
+module shop.store
+
+import shop.model.{Item}
+
+pub record Store {
+  items: List[Item]
+}
+
+impl Store {
+  pub fn count(self) -&gt; Int = self.items.len()   // callable from other modules
+  fn audit(self) -&gt; Bool = true                    // private: M0110 if called from elsewhere
+}</code></pre></figure>
+    </section>
+    <section id="projects" aria-labelledby="projects-h">
+      <h2 id="projects-h">Projects<a class="anchor" href="#projects" aria-label="Link to this section">#</a></h2>
+<p><code>mizan new name</code> creates <code>name/mizan.toml</code> and <code>name/src/main.mz</code>. Module <code>a.b.c</code> is the file <code>src/a/b/c.mz</code>,
+whose <code>module</code> line must say <code>a.b.c</code> (<a href="../reference/errors.html#m0112">M0112</a>). The entry point is <code>src/main.mz</code> with
+<code>module main</code>. Every <code>.mz</code> file under <code>src/</code> is loaded and checked, imported or not. A missing or invalid
+manifest, or a missing <code>src/main.mz</code>, is <a href="../reference/errors.html#m0114">M0114</a>.</p>
+<figure class="sample"><figcaption class="bar">toml</figcaption><pre class="code" data-lang="toml" tabindex="0"><code>[package]
+name = "shop"
+version = "0.1.0"
+authors = ["Your Name &lt;you@example.com&gt;"]
+license = "Apache-2.0"
+
+[dependencies]
+geo = { path = "../geo" }
+
+[capabilities]
+uses = ["Out"]</code></pre></figure>
+    </section>
+    <section id="packages" aria-labelledby="packages-h">
+      <h2 id="packages-h">Packages<a class="anchor" href="#packages" aria-label="Link to this section">#</a></h2>
+<p>Dependencies are directories (<code>path</code>), git commits (<code>git</code> and <code>rev</code>) or versions from a registry with signed
+packages and a transparency log (<code>registry</code> and <code>version</code>). <code>mizan pkg lock</code> writes <code>mizan.lock</code> with a
+SHA-256 hash of every package; a lock that is missing or stale is <a href="../reference/errors.html#m0119">M0119</a> and content that
+does not match its hash is <a href="../reference/errors.html#m0120">M0120</a>. Module <code>m</code> of dependency <code>geo</code> is imported as <code>geo.m</code>;
+only direct dependencies can be imported (<a href="../reference/errors.html#m0115">M0115</a>). Codes M0115 to M0124 and M0150 to M0158
+cover resolution, git, cycles, the registry's signatures and log, and the semver gate of <code>mizan pkg publish</code>
+(<a href="../reference/errors.html#m0124">M0124</a>); <a href="https://github.com/xmonader/mizan/blob/main/docs/packages.md">packages</a> and <a href="https://github.com/xmonader/mizan/blob/main/docs/registry.md">registry</a> have the details.</p>
+    </section>
+    <section id="capability-manifests" aria-labelledby="capability-manifests-h">
+      <h2 id="capability-manifests-h">Capability manifests<a class="anchor" href="#capability-manifests" aria-label="Link to this section">#</a></h2>
+<p>A function receives authority only through capability parameters, so a package's public signatures say what it
+can do. <code>[capabilities] uses</code> lists the capability kinds its public API accepts, and a public function that
+takes an undeclared kind is <a href="../reference/errors.html#m0121">M0121</a>. A depending package approves the kinds a dependency may
+use with <code>allow</code> in the dependency's entry; a dependency that uses more is <a href="../reference/errors.html#m0122">M0122</a>.
+<code>mizan audit</code> lists the capabilities each dependency uses.</p>
+<figure class="sample"><figcaption class="bar">text</figcaption><pre class="code" data-lang="text" tabindex="0"><code>$ mizan run strict
+error[M0122]: package `geo` uses the capability `Out`, which `strict` does not allow for it
+  --&gt; strict/mizan.toml:7:1
+  = note: if `geo` should receive `Out`, approve it: `geo = { ..., allow = ["Out"] }`</code></pre></figure>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

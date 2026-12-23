@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Standard library reference</title>
+<meta name="description" content="Generated with &lt;code&gt;mizan doc --std&lt;/code&gt; from the doc comments of the standard modules written in Mizan, and from docs/stdlib.md for the built-in types.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html" aria-current="page">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Standard library reference</h1>
+    <p>Generated with <code>mizan doc --std</code> from the doc comments of the standard modules written in Mizan, and from docs/stdlib.md for the built-in types.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#pages">Pages</a></li>
+      <li><a href="#modules">Modules</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="pages" aria-labelledby="pages-h">
+      <h2 id="pages-h">Pages<a class="anchor" href="#pages" aria-label="Link to this section">#</a></h2>
+      <ul>
+        <li><a href="core.html">Built-in types and the library overview</a>: String, List, Map, Set, numbers, capabilities, test fakes, and which backends run each.</li>
+      </ul>
+    </section>
+    <section id="modules" aria-labelledby="modules-h">
+      <h2 id="modules-h">Modules<a class="anchor" href="#modules" aria-label="Link to this section">#</a></h2>
+      <div class="table-wrap"><table>
+<thead><tr><th scope="col">Module</th><th scope="col">Items</th><th scope="col">Summary</th></tr></thead>
+<tbody>
+<tr><td><a href="std.bigint.html"><code>std.bigint</code></a></td><td>1</td><td>std.bigint: arbitrary-precision integers (sign and magnitude in base 10^9 limbs).</td></tr>
+<tr><td><a href="std.decimal.html"><code>std.decimal</code></a></td><td>2</td><td>std.decimal: exact decimal numbers, an unscaled BigInt divided by 10^scale (scale 0..=38).</td></tr>
+<tr><td><a href="std.fs.html"><code>std.fs</code></a></td><td>2</td><td>std.fs: error and metadata types of the file-system capability (Fs, FsRead).</td></tr>
+<tr><td><a href="std.http.html"><code>std.http</code></a></td><td>12</td><td>std.http: a small HTTP/1.1 client and server written on std.net and std.tls (docs/net.md, docs/tls.md).</td></tr>
+<tr><td><a href="std.json.html"><code>std.json</code></a></td><td>2</td><td>std.json: JSON values (RFC 8259), a parser with error offsets, and printers.</td></tr>
+<tr><td><a href="std.log.html"><code>std.log</code></a></td><td>2</td><td>std.log: leveled logging to an Out, with UTC timestamps when a Clock is given.</td></tr>
+<tr><td><a href="std.net.html"><code>std.net</code></a></td><td>2</td><td>std.net: the error and datagram types of the Net capability (docs/net.md).</td></tr>
+<tr><td><a href="std.process.html"><code>std.process</code></a></td><td>1</td><td>std.process: the result of Process.run.</td></tr>
+<tr><td><a href="std.regex.html"><code>std.regex</code></a></td><td>3</td><td>std.regex: regular expressions matched in linear time by a Pike VM (no backtracking).</td></tr>
+<tr><td><a href="std.time.html"><code>std.time</code></a></td><td>3</td><td>std.time: instants, UTC calendar dates and ISO-8601.</td></tr>
+<tr><td><a href="std.tls.html"><code>std.tls</code></a></td><td>3</td><td>std.tls: TLS 1.3 over the Net capability (docs/tls.md).</td></tr>
+</tbody></table></div>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

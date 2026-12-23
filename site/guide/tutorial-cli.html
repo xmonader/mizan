@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tutorial: a command-line tool - Mizan</title>
+<meta name="description" content="This tutorial builds &lt;code&gt;seek&lt;/code&gt;, a small &lt;code&gt;grep&lt;/code&gt;: it prints the lines of some files that match a regular expression, or with &lt;code&gt;--count&lt;/code&gt; how many matched. On the way it shows how a Mizan program is split into pure code and code that is handed capabilities, how errors flow with &lt;code&gt;Result&lt;/code&gt; and &lt;code&gt;?&lt;/code&gt;, how to test file and output code with fakes, and how to build a native executable. It takes about twenty minutes.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html" aria-current="page">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Tutorial: a command-line tool</h1>
+    <p>This tutorial builds <code>seek</code>, a small <code>grep</code>: it prints the lines of some files that match a regular expression, or with <code>--count</code> how many matched. On the way it shows how a Mizan program is split into pure code and code that is handed capabilities, how errors flow with <code>Result</code> and <code>?</code>, how to test file and output code with fakes, and how to build a native executable. It takes about twenty minutes.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#1-a-project">1. A project</a></li>
+      <li><a href="#2-arguments-and-errors">2. Arguments and errors</a></li>
+      <li><a href="#3-searching">3. Searching</a></li>
+      <li><a href="#4-files-and-output-with-fakes">4. Files and output, with fakes</a></li>
+      <li><a href="#5-running-it">5. Running it</a></li>
+      <li><a href="#6-checking-building-shipping">6. Checking, building, shipping</a></li>
+      <li><a href="#what-is-missing-for-tools-like-this">What is missing for tools like this</a></li>
+    </ol>
+  </nav>
+
+  <article>
+<p>You need a <code>mizan</code> binary on <code>PATH</code> (<a href="https://github.com/xmonader/mizan/blob/main/README.md#build">Get started</a>). Every Mizan block on this page is
+checked by <code>mizan test --doc docs/guide/</code>.</p>
+    <section id="1-a-project" aria-labelledby="1-a-project-h">
+      <h2 id="1-a-project-h">1. A project<a class="anchor" href="#1-a-project" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">sh</figcaption><pre class="code" data-lang="sh" tabindex="0"><code>mizan new seek
+cd seek
+mizan run .</code></pre></figure>
+<p><code>mizan new</code> writes <code>mizan.toml</code> (name, version, dependencies) and <code>src/main.mz</code>, whose <code>main</code> prints a
+greeting. For this tutorial one file is enough; put everything below in <code>src/main.mz</code>, or in a file
+<code>seek.mz</code> and run it with <code>mizan run seek.mz</code>.</p>
+    </section>
+    <section id="2-arguments-and-errors" aria-labelledby="2-arguments-and-errors-h">
+      <h2 id="2-arguments-and-errors-h">2. Arguments and errors<a class="anchor" href="#2-arguments-and-errors" aria-label="Link to this section">#</a></h2>
+<p><code>sys.args.all()</code> gives the program's arguments as a <code>List[String]</code>. We parse them into an <code>Options</code>
+record ourselves, which keeps the parser a pure function that is easy to test. Everything that can go
+wrong is a variant of one error enum:</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">record</span> <span class="c-ty">Options</span> {
+  pattern: <span class="c-ty">String</span>
+  count_only: <span class="c-ty">Bool</span>
+  invert: <span class="c-ty">Bool</span>
+  files: <span class="c-ty">List</span>[<span class="c-ty">String</span>]
+}
+
+<span class="c-kw">enum</span> <span class="c-ty">SeekError</span> {
+  <span class="c-ty">Usage</span>(message: <span class="c-ty">String</span>)
+  <span class="c-ty">BadPattern</span>(message: <span class="c-ty">String</span>)
+  <span class="c-ty">Read</span>(path: <span class="c-ty">String</span>, cause: <span class="c-ty">IoError</span>)
+  <span class="c-ty">Write</span>(cause: <span class="c-ty">IoError</span>)
+  <span class="c-ty">NoMatch</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">parse_args</span>(args: <span class="c-ty">List</span>[<span class="c-ty">String</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Options</span>, <span class="c-ty">SeekError</span>] {
+  <span class="c-kw">var</span> count_only <span class="c-op">=</span> <span class="c-con">false</span>
+  <span class="c-kw">var</span> invert <span class="c-op">=</span> <span class="c-con">false</span>
+  <span class="c-kw">var</span> rest: <span class="c-ty">List</span>[<span class="c-ty">String</span>] <span class="c-op">=</span> []
+  <span class="c-kw">for</span> a <span class="c-kw">in</span> args {
+    <span class="c-kw">if</span> a <span class="c-op">==</span> <span class="c-str">"--count"</span> {
+      count_only <span class="c-op">=</span> <span class="c-con">true</span>
+    } <span class="c-kw">else</span> <span class="c-kw">if</span> a <span class="c-op">==</span> <span class="c-str">"--invert"</span> <span class="c-kw">or</span> a <span class="c-op">==</span> <span class="c-str">"-v"</span> {
+      invert <span class="c-op">=</span> <span class="c-con">true</span>
+    } <span class="c-kw">else</span> <span class="c-kw">if</span> a.<span class="c-fn">starts_with</span>(<span class="c-str">"-"</span>) {
+      <span class="c-kw">return</span> <span class="c-ty">Err</span>(<span class="c-ty">Usage</span>(message: <span class="c-str">"unknown flag </span><span class="c-esc">${</span>a<span class="c-esc">}</span><span class="c-str">"</span>))
+    } <span class="c-kw">else</span> {
+      rest.<span class="c-fn">push</span>(a)
+    }
+  }
+  <span class="c-kw">if</span> rest.<span class="c-fn">len</span>() <span class="c-op">&lt;</span> <span class="c-num">2</span> { <span class="c-kw">return</span> <span class="c-ty">Err</span>(<span class="c-ty">Usage</span>(message: <span class="c-str">"give a pattern and at least one file"</span>)) }
+  <span class="c-ty">Ok</span>(<span class="c-ty">Options</span>(pattern: rest[<span class="c-num">0</span>], count_only: count_only, invert: invert, files: rest.<span class="c-fn">skip</span>(<span class="c-num">1</span>)))
+}
+
+<span class="c-kw">test</span> <span class="c-str">"flags and files"</span> {
+  <span class="c-kw">let</span> o <span class="c-op">=</span> <span class="c-fn">parse_args</span>([<span class="c-str">"--count"</span>, <span class="c-str">"fn"</span>, <span class="c-str">"a.mz"</span>, <span class="c-str">"b.mz"</span>])
+  <span class="c-kw">assert</span> o.<span class="c-fn">map</span>(<span class="c-kw">fn</span>(<span class="c-fn">o</span>) <span class="c-op">=&gt;</span> o.files) <span class="c-op">==</span> <span class="c-ty">Ok</span>([<span class="c-str">"a.mz"</span>, <span class="c-str">"b.mz"</span>])
+}
+
+<span class="c-kw">test</span> <span class="c-str">"unknown flag"</span> {
+  <span class="c-kw">assert</span> <span class="c-fn">parse_args</span>([<span class="c-str">"--colour"</span>, <span class="c-str">"x"</span>, <span class="c-str">"f"</span>]).<span class="c-fn">is_err</span>()
+}</code></pre></figure>
+<p>Run the tests with <code>mizan test seek.mz</code>. <code>parse_args</code> gets no capability, so the checker knows it cannot
+read files or print: it is pure. <code>Ok(...)</code> and <code>Err(...)</code> are the two variants of <code>Result</code>; a test
+compares them with <code>==</code>.</p>
+<p><code>sys.args</code> also has <code>flag(name)</code> (the value after <code>--name</code>) and <code>positional()</code>; they suit
+<code>--top 3</code>-style options, but a flag without a value, like <code>--count</code>, needs the loop above.</p>
+    </section>
+    <section id="3-searching" aria-labelledby="3-searching-h">
+      <h2 id="3-searching-h">3. Searching<a class="anchor" href="#3-searching" aria-label="Link to this section">#</a></h2>
+<p>The search itself takes a compiled regular expression and a text, and returns the matching lines with
+their numbers. It is pure too:</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">import</span> std.regex.{<span class="c-ty">Regex</span>}
+
+<span class="c-kw">record</span> <span class="c-ty">Hit</span> {
+  line: <span class="c-ty">Int</span>
+  text: <span class="c-ty">String</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">search</span>(re: <span class="c-ty">Regex</span>, text: <span class="c-ty">String</span>, invert: <span class="c-ty">Bool</span>) <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Hit</span>] {
+  <span class="c-kw">var</span> hits: <span class="c-ty">List</span>[<span class="c-ty">Hit</span>] <span class="c-op">=</span> []
+  <span class="c-kw">for</span> (i, l) <span class="c-kw">in</span> text.<span class="c-fn">lines</span>().<span class="c-fn">enumerate</span>() {
+    <span class="c-kw">if</span> re.<span class="c-fn">is_match</span>(l) <span class="c-op">!=</span> invert { hits.<span class="c-fn">push</span>(<span class="c-ty">Hit</span>(line: i <span class="c-op">+</span> <span class="c-num">1</span>, text: l)) }
+  }
+  hits
+}
+
+<span class="c-kw">test</span> <span class="c-str">"search"</span> {
+  <span class="c-kw">let</span> lines <span class="c-op">=</span> <span class="c-kw">match</span> <span class="c-ty">Regex</span>.<span class="c-fn">compile</span>(<span class="c-str">"o+"</span>) {
+    <span class="c-ty">Ok</span>(re) <span class="c-op">=&gt;</span> <span class="c-fn">search</span>(re, text: <span class="c-str">"foo</span><span class="c-esc">\n</span><span class="c-str">bar</span><span class="c-esc">\n</span><span class="c-str">boo"</span>, invert: <span class="c-con">false</span>).<span class="c-fn">map</span>(<span class="c-kw">fn</span>(<span class="c-fn">h</span>) <span class="c-op">=&gt;</span> h.line)
+    <span class="c-ty">Err</span>(_) <span class="c-op">=&gt;</span> []
+  }
+  <span class="c-kw">assert</span> lines <span class="c-op">==</span> [<span class="c-num">1</span>, <span class="c-num">3</span>]
+}</code></pre></figure>
+<p><code>std.regex</code> matches in time linear in the text (no backtracking), so a hostile pattern cannot hang the
+tool. There is no <code>unwrap()</code> in Mizan: a test that needs the <code>Ok</code> side says what happens otherwise, as the
+<code>match</code> does here.</p>
+    </section>
+    <section id="4-files-and-output-with-fakes" aria-labelledby="4-files-and-output-with-fakes-h">
+      <h2 id="4-files-and-output-with-fakes-h">4. Files and output, with fakes<a class="anchor" href="#4-files-and-output-with-fakes" aria-label="Link to this section">#</a></h2>
+<p><code>run</code> does the work: it reads each file and prints hits. It is not pure, but instead of reaching for a
+global it takes exactly the capabilities it needs: <code>FsRead</code> (read-only files) and <code>Out</code> (standard output).
+That makes it testable with in-memory fakes of the same types, and shows in its signature that it never
+writes files or opens sockets. Here is the whole program:</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">import</span> std.fs.{<span class="c-ty">FsRead</span>, <span class="c-ty">Path</span>}
+<span class="c-kw">import</span> std.regex.{<span class="c-ty">Regex</span>}
+
+<span class="c-kw">record</span> <span class="c-ty">Options</span> {
+  pattern: <span class="c-ty">String</span>
+  count_only: <span class="c-ty">Bool</span>
+  invert: <span class="c-ty">Bool</span>
+  files: <span class="c-ty">List</span>[<span class="c-ty">String</span>]
+}
+
+<span class="c-kw">enum</span> <span class="c-ty">SeekError</span> {
+  <span class="c-ty">Usage</span>(message: <span class="c-ty">String</span>)
+  <span class="c-ty">BadPattern</span>(message: <span class="c-ty">String</span>)
+  <span class="c-ty">Read</span>(path: <span class="c-ty">String</span>, cause: <span class="c-ty">IoError</span>)
+  <span class="c-ty">Write</span>(cause: <span class="c-ty">IoError</span>)
+  <span class="c-ty">NoMatch</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">parse_args</span>(args: <span class="c-ty">List</span>[<span class="c-ty">String</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Options</span>, <span class="c-ty">SeekError</span>] {
+  <span class="c-kw">var</span> count_only <span class="c-op">=</span> <span class="c-con">false</span>
+  <span class="c-kw">var</span> invert <span class="c-op">=</span> <span class="c-con">false</span>
+  <span class="c-kw">var</span> rest: <span class="c-ty">List</span>[<span class="c-ty">String</span>] <span class="c-op">=</span> []
+  <span class="c-kw">for</span> a <span class="c-kw">in</span> args {
+    <span class="c-kw">if</span> a <span class="c-op">==</span> <span class="c-str">"--count"</span> {
+      count_only <span class="c-op">=</span> <span class="c-con">true</span>
+    } <span class="c-kw">else</span> <span class="c-kw">if</span> a <span class="c-op">==</span> <span class="c-str">"--invert"</span> <span class="c-kw">or</span> a <span class="c-op">==</span> <span class="c-str">"-v"</span> {
+      invert <span class="c-op">=</span> <span class="c-con">true</span>
+    } <span class="c-kw">else</span> <span class="c-kw">if</span> a.<span class="c-fn">starts_with</span>(<span class="c-str">"-"</span>) {
+      <span class="c-kw">return</span> <span class="c-ty">Err</span>(<span class="c-ty">Usage</span>(message: <span class="c-str">"unknown flag </span><span class="c-esc">${</span>a<span class="c-esc">}</span><span class="c-str">"</span>))
+    } <span class="c-kw">else</span> {
+      rest.<span class="c-fn">push</span>(a)
+    }
+  }
+  <span class="c-kw">if</span> rest.<span class="c-fn">len</span>() <span class="c-op">&lt;</span> <span class="c-num">2</span> { <span class="c-kw">return</span> <span class="c-ty">Err</span>(<span class="c-ty">Usage</span>(message: <span class="c-str">"give a pattern and at least one file"</span>)) }
+  <span class="c-ty">Ok</span>(<span class="c-ty">Options</span>(pattern: rest[<span class="c-num">0</span>], count_only: count_only, invert: invert, files: rest.<span class="c-fn">skip</span>(<span class="c-num">1</span>)))
+}
+
+<span class="c-kw">record</span> <span class="c-ty">Hit</span> {
+  line: <span class="c-ty">Int</span>
+  text: <span class="c-ty">String</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">search</span>(re: <span class="c-ty">Regex</span>, text: <span class="c-ty">String</span>, invert: <span class="c-ty">Bool</span>) <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Hit</span>] {
+  <span class="c-kw">var</span> hits: <span class="c-ty">List</span>[<span class="c-ty">Hit</span>] <span class="c-op">=</span> []
+  <span class="c-kw">for</span> (i, l) <span class="c-kw">in</span> text.<span class="c-fn">lines</span>().<span class="c-fn">enumerate</span>() {
+    <span class="c-kw">if</span> re.<span class="c-fn">is_match</span>(l) <span class="c-op">!=</span> invert { hits.<span class="c-fn">push</span>(<span class="c-ty">Hit</span>(line: i <span class="c-op">+</span> <span class="c-num">1</span>, text: l)) }
+  }
+  hits
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">run</span>(fs: <span class="c-ty">FsRead</span>, out: <span class="c-ty">Out</span>, args: <span class="c-ty">List</span>[<span class="c-ty">String</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Int</span>, <span class="c-ty">SeekError</span>] {
+  <span class="c-kw">let</span> opts <span class="c-op">=</span> <span class="c-fn">parse_args</span>(args)<span class="c-op">?</span>
+  <span class="c-kw">let</span> re <span class="c-op">=</span> <span class="c-ty">Regex</span>.<span class="c-fn">compile</span>(opts.pattern).<span class="c-fn">map_err</span>(<span class="c-kw">fn</span>(<span class="c-fn">e</span>) <span class="c-op">=&gt;</span> <span class="c-ty">BadPattern</span>(message: e.message))<span class="c-op">?</span>
+  <span class="c-kw">var</span> total <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">for</span> f <span class="c-kw">in</span> opts.files {
+    <span class="c-kw">let</span> text <span class="c-op">=</span> fs.<span class="c-fn">read_text</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(f)).<span class="c-fn">map_err</span>(<span class="c-kw">fn</span>(<span class="c-fn">e</span>) <span class="c-op">=&gt;</span> <span class="c-ty">Read</span>(path: f, cause: e))<span class="c-op">?</span>
+    <span class="c-kw">let</span> hits <span class="c-op">=</span> <span class="c-fn">search</span>(re, text: text, invert: opts.invert)
+    total <span class="c-op">+=</span> hits.<span class="c-fn">len</span>()
+    <span class="c-kw">if</span> opts.count_only {
+      out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>f<span class="c-esc">}</span><span class="c-str">: </span><span class="c-esc">${</span>hits.<span class="c-fn">len</span>()<span class="c-esc">}</span><span class="c-str">"</span>).<span class="c-fn">map_err</span>(<span class="c-kw">fn</span>(<span class="c-fn">e</span>) <span class="c-op">=&gt;</span> <span class="c-ty">Write</span>(cause: e))<span class="c-op">?</span>
+    } <span class="c-kw">else</span> {
+      <span class="c-kw">for</span> h <span class="c-kw">in</span> hits {
+        out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>f<span class="c-esc">}</span><span class="c-str">:</span><span class="c-esc">${</span>h.line<span class="c-esc">}</span><span class="c-str">: </span><span class="c-esc">${</span>h.text<span class="c-esc">}</span><span class="c-str">"</span>).<span class="c-fn">map_err</span>(<span class="c-kw">fn</span>(<span class="c-fn">e</span>) <span class="c-op">=&gt;</span> <span class="c-ty">Write</span>(cause: e))<span class="c-op">?</span>
+      }
+    }
+  }
+  <span class="c-ty">Ok</span>(total)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">SeekError</span>] {
+  <span class="c-kw">let</span> found <span class="c-op">=</span> <span class="c-fn">run</span>(sys.fs.<span class="c-fn">read_only</span>(), out: sys.out, args: sys.args.<span class="c-fn">all</span>())<span class="c-op">?</span>
+  <span class="c-kw">if</span> found <span class="c-op">==</span> <span class="c-num">0</span> { <span class="c-kw">return</span> <span class="c-ty">Err</span>(<span class="c-ty">NoMatch</span>) }
+  <span class="c-ty">Ok</span>(())
+}
+
+<span class="c-kw">test</span> <span class="c-str">"prints matching lines"</span> {
+  <span class="c-kw">var</span> fs <span class="c-op">=</span> <span class="c-ty">Fs</span>.<span class="c-fn">fake</span>()
+  <span class="c-kw">let</span> _ <span class="c-op">=</span> fs.<span class="c-fn">write_text</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"notes.txt"</span>), <span class="c-str">"buy milk</span><span class="c-esc">\n</span><span class="c-str">call Ada</span><span class="c-esc">\n</span><span class="c-str">milk again</span><span class="c-esc">\n</span><span class="c-str">"</span>)
+  <span class="c-kw">let</span> out <span class="c-op">=</span> <span class="c-ty">Out</span>.<span class="c-fn">fake</span>()
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-fn">run</span>(fs.<span class="c-fn">read_only</span>(), out: out, args: [<span class="c-str">"milk"</span>, <span class="c-str">"notes.txt"</span>])
+  <span class="c-kw">assert</span> n <span class="c-op">==</span> <span class="c-ty">Ok</span>(<span class="c-num">2</span>)
+  <span class="c-kw">let</span> got <span class="c-op">=</span> out.<span class="c-fn">captured</span>()
+  <span class="c-kw">assert</span> got <span class="c-op">==</span> <span class="c-str">"notes.txt:1: buy milk</span><span class="c-esc">\n</span><span class="c-str">notes.txt:3: milk again</span><span class="c-esc">\n</span><span class="c-str">"</span>
+}
+
+<span class="c-kw">test</span> <span class="c-str">"counts per file"</span> {
+  <span class="c-kw">var</span> fs <span class="c-op">=</span> <span class="c-ty">Fs</span>.<span class="c-fn">fake</span>()
+  <span class="c-kw">let</span> _ <span class="c-op">=</span> fs.<span class="c-fn">write_text</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"a"</span>), <span class="c-str">"x</span><span class="c-esc">\n</span><span class="c-str">y</span><span class="c-esc">\n</span><span class="c-str">x</span><span class="c-esc">\n</span><span class="c-str">"</span>)
+  <span class="c-kw">let</span> out <span class="c-op">=</span> <span class="c-ty">Out</span>.<span class="c-fn">fake</span>()
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-fn">run</span>(fs.<span class="c-fn">read_only</span>(), out: out, args: [<span class="c-str">"--count"</span>, <span class="c-str">"--invert"</span>, <span class="c-str">"x"</span>, <span class="c-str">"a"</span>])
+  <span class="c-kw">assert</span> n <span class="c-op">==</span> <span class="c-ty">Ok</span>(<span class="c-num">1</span>)
+  <span class="c-kw">let</span> got <span class="c-op">=</span> out.<span class="c-fn">captured</span>()
+  <span class="c-kw">assert</span> got <span class="c-op">==</span> <span class="c-str">"a: 1</span><span class="c-esc">\n</span><span class="c-str">"</span>
+}
+
+<span class="c-kw">test</span> <span class="c-str">"a missing file is an error"</span> {
+  <span class="c-kw">let</span> out <span class="c-op">=</span> <span class="c-ty">Out</span>.<span class="c-fn">fake</span>()
+  <span class="c-kw">let</span> r <span class="c-op">=</span> <span class="c-fn">run</span>(<span class="c-ty">Fs</span>.<span class="c-fn">fake</span>().<span class="c-fn">read_only</span>(), out: out, args: [<span class="c-str">"x"</span>, <span class="c-str">"nope.txt"</span>])
+  <span class="c-kw">assert</span> r.<span class="c-fn">is_err</span>()
+}</code></pre></figure>
+<p>An <code>assert</code> is a contract, and contracts may not use capabilities, so the captured text goes into a
+<code>let</code> before it is compared. Each <code>?</code> returns the error to the caller when there is one. <code>map_err</code> turns a library's error (<code>IoError</code>,
+<code>RegexError</code>) into our own enum on the way, so <code>run</code> has one error type and <code>main</code> sees every failure.</p>
+    </section>
+    <section id="5-running-it" aria-labelledby="5-running-it-h">
+      <h2 id="5-running-it-h">5. Running it<a class="anchor" href="#5-running-it" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">sh</figcaption><pre class="code" data-lang="sh" tabindex="0"><code>$ mizan run seek.mz fn seek.mz
+seek.mz:19: fn parse_args(args: List[String]) -&gt; Result[Options, SeekError] {
+...
+$ mizan run seek.mz --count Hit seek.mz
+seek.mz: 4
+$ mizan run seek.mz zzz seek.mz; echo $?
+error: main returned Err(NoMatch)
+1</code></pre></figure>
+<p>When <code>main</code> returns <code>Err</code>, the program prints the error value on stderr and exits with status 1, as with
+any diagnostic or panic.</p>
+    </section>
+    <section id="6-checking-building-shipping" aria-labelledby="6-checking-building-shipping-h">
+      <h2 id="6-checking-building-shipping-h">6. Checking, building, shipping<a class="anchor" href="#6-checking-building-shipping" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">sh</figcaption><pre class="code" data-lang="sh" tabindex="0"><code>mizan fmt seek.mz                    # canonical formatting
+mizan test seek.mz --coverage        # tests, with line and branch coverage
+mizan build seek.mz -o seek          # a native executable through C (or --backend llvm)
+./seek --count fn seek.mz
+mizan build seek.mz --target wasm32-wasi -o seek.wasm
+wasmtime --dir=. seek.wasm fn seek.mz</code></pre></figure>
+<p>The native executable has no dependencies beyond the C library. <code>--profile</code> on <code>mizan build</code> or
+<code>mizan run</code> shows where time goes (<a href="../guide/tooling.html#profiling">tooling</a>), and <code>mizan debug seek.mz fn seek.mz</code>
+steps through it.</p>
+    </section>
+    <section id="what-is-missing-for-tools-like-this" aria-labelledby="what-is-missing-for-tools-like-this-h">
+      <h2 id="what-is-missing-for-tools-like-this-h">What is missing for tools like this<a class="anchor" href="#what-is-missing-for-tools-like-this" aria-label="Link to this section">#</a></h2>
+<p>Mizan is young, and a few things a CLI author expects are not there yet:</p>
+<ul>
+<li><strong>Standard error.</strong> Programs have only <code>sys.out</code>; there is no <code>sys.err</code> yet, so diagnostics either go to
+stdout or come from returning <code>Err</code> from <code>main</code> (printed in its debug form).</li>
+<li><strong>Exit codes.</strong> <code>sys.process.exit(code)</code> works in <code>mizan run</code> only; native builds exit with 0, or 1 when
+<code>main</code> returns <code>Err</code> or panics.</li>
+<li><strong>An argument parser.</strong> <code>sys.args</code> has <code>flag</code>, <code>positional</code> and <code>all</code>; flags without values, short
+options and generated <code>--help</code> are up to you, as in step 2.</li>
+<li><strong>Reading standard input</strong> and streaming large files line by line: <code>read_text</code> loads a whole file.</li>
+</ul>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

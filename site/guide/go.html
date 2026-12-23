@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mizan for Go programmers - Mizan</title>
+<meta name="description" content="Go and Mizan agree on a lot: a small language, one formatter, tests next to the code, a single binary toolchain, errors as values, and concurrency built on tasks and channels. Mizan differs in three ways that matter day to day. Values are immutable or copied, never shared through pointers. Errors are &lt;code&gt;Result&lt;/code&gt; values checked by the compiler rather than &lt;code&gt;if err != nil&lt;/code&gt; by convention. And concurrency is structured: every task belongs to a &lt;code&gt;scope&lt;/code&gt; that waits for it, so there are no leaked goroutines.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html" aria-current="page">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Mizan for Go programmers</h1>
+    <p>Go and Mizan agree on a lot: a small language, one formatter, tests next to the code, a single binary toolchain, errors as values, and concurrency built on tasks and channels. Mizan differs in three ways that matter day to day. Values are immutable or copied, never shared through pointers. Errors are <code>Result</code> values checked by the compiler rather than <code>if err != nil</code> by convention. And concurrency is structured: every task belongs to a <code>scope</code> that waits for it, so there are no leaked goroutines.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#hello-world">Hello, world</a></li>
+      <li><a href="#structs-methods-and-interfaces">Structs, methods and interfaces</a></li>
+      <li><a href="#errors">Errors</a></li>
+      <li><a href="#goroutines-channels-and-select">Goroutines, channels and select</a></li>
+      <li><a href="#defer-and-close">defer and Close</a></li>
+      <li><a href="#slices-and-maps">Slices and maps</a></li>
+      <li><a href="#tests-benchmarks-fuzzing">Tests, benchmarks, fuzzing</a></li>
+      <li><a href="#tools">Tools</a></li>
+      <li><a href="#what-mizan-does-not-have-yet">What Mizan does not have (yet)</a></li>
+    </ol>
+  </nav>
+
+  <article>
+<p>Every Mizan program on this page is checked and run by <code>mizan test --doc docs/guide/</code>.</p>
+    <section id="hello-world" aria-labelledby="hello-world-h">
+      <h2 id="hello-world-h">Hello, world<a class="anchor" href="#hello-world" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">go</figcaption><pre class="code" data-lang="go" tabindex="0"><code>package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("hello, world")
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"hello, world"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>hello, world</code></pre></figure>
+<p>A file without a <code>module</code> line is the module <code>main</code>. There are no package-level effects: <code>os.Args</code>,
+<code>os.Stdout</code>, the file system, the network and the clock all arrive as fields of <code>sys</code>. A function that is
+not passed one cannot use it, so <code>func parse(s string)</code> in Mizan is guaranteed not to touch the disk.</p>
+    </section>
+    <section id="structs-methods-and-interfaces" aria-labelledby="structs-methods-and-interfaces-h">
+      <h2 id="structs-methods-and-interfaces-h">Structs, methods and interfaces<a class="anchor" href="#structs-methods-and-interfaces" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">go</figcaption><pre class="code" data-lang="go" tabindex="0"><code>type Shape interface {
+	Area() float64
+	Name() string
+}
+
+type Square struct{ Side float64 }
+
+func (s Square) Area() float64 { return s.Side * s.Side }
+func (s Square) Name() string  { return "square" }</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">trait</span> <span class="c-ty">Shape</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">area</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span>
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span>
+}
+
+<span class="c-kw">record</span> <span class="c-ty">Square</span> {
+  side: <span class="c-ty">Float64</span>
+}
+
+<span class="c-kw">record</span> <span class="c-ty">Circle</span> {
+  r: <span class="c-ty">Float64</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Shape</span> <span class="c-kw">for</span> <span class="c-ty">Square</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">area</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span> <span class="c-op">=</span> <span class="c-con">self</span>.side <span class="c-op">*</span> <span class="c-con">self</span>.side
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"square"</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Shape</span> <span class="c-kw">for</span> <span class="c-ty">Circle</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">area</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span> <span class="c-op">=</span> <span class="c-ty">Float64</span>.pi <span class="c-op">*</span> <span class="c-con">self</span>.r <span class="c-op">*</span> <span class="c-con">self</span>.r
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"circle"</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">largest</span>(shapes: <span class="c-ty">List</span>[<span class="c-kw">dyn</span> <span class="c-ty">Shape</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">String</span>] {
+  <span class="c-kw">let</span> best <span class="c-op">=</span> shapes.<span class="c-fn">sort_by</span>(<span class="c-kw">fn</span>(<span class="c-fn">s</span>) <span class="c-op">=&gt;</span> <span class="c-op">-</span>s.<span class="c-fn">area</span>()).<span class="c-fn">first</span>()<span class="c-op">?</span>
+  <span class="c-ty">Some</span>(best.<span class="c-fn">name</span>())
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> shapes: <span class="c-ty">List</span>[<span class="c-kw">dyn</span> <span class="c-ty">Shape</span>] <span class="c-op">=</span> [<span class="c-ty">Square</span>(side: <span class="c-num">2.0</span>), <span class="c-ty">Circle</span>(r: <span class="c-num">1.0</span>)]
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">largest</span>(shapes)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-fn">largest</span>([])<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>Some("square") None</code></pre></figure>
+<ul>
+<li><code>record</code> is a struct, <code>trait</code> an interface, <code>impl Trait for Type</code> the method set. Implementations are
+explicit, not structural: a type implements a trait only where an <code>impl</code> says so.</li>
+<li><code>dyn Shape</code> is an interface value. Generic code (<code>fn f[T: Shape](x: T)</code>) is checked once and
+specialized, like Go generics with constraints.</li>
+<li>Methods take <code>self</code> by value. There are no pointer receivers because there are no pointers: to change a
+value, return a new one (<code>self with { side: 3.0 }</code>) or take an <code>inout</code> parameter.</li>
+<li>Fields are always initialized: no zero values, and no <code>nil</code> maps, slices or interfaces.</li>
+</ul>
+    </section>
+    <section id="errors" aria-labelledby="errors-h">
+      <h2 id="errors-h">Errors<a class="anchor" href="#errors" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">go</figcaption><pre class="code" data-lang="go" tabindex="0"><code>func parsePort(s string) (int, error) {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, err
+	}
+	if n &lt; 1 || n &gt; 65535 {
+		return 0, fmt.Errorf("port out of range: %d", n)
+	}
+	return n, nil
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">enum</span> <span class="c-ty">ConfigError</span> {
+  <span class="c-ty">BadPort</span>(text: <span class="c-ty">String</span>)
+  <span class="c-ty">PortRange</span>(port: <span class="c-ty">Int</span>)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">parse_port</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Int</span>, <span class="c-ty">ConfigError</span>] {
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-ty">Int</span>.<span class="c-fn">parse</span>(s).<span class="c-fn">map_err</span>(<span class="c-kw">fn</span>(<span class="c-fn">_</span>) <span class="c-op">=&gt;</span> <span class="c-ty">BadPort</span>(text: s))<span class="c-op">?</span>
+  <span class="c-kw">if</span> n <span class="c-op">&lt;</span> <span class="c-num">1</span> <span class="c-kw">or</span> n <span class="c-op">&gt;</span> <span class="c-num">65535</span> {
+    <span class="c-kw">return</span> <span class="c-ty">Err</span>(<span class="c-ty">PortRange</span>(port: n))
+  }
+  <span class="c-ty">Ok</span>(n)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">for</span> s <span class="c-kw">in</span> [<span class="c-str">"8080"</span>, <span class="c-str">"x"</span>, <span class="c-str">"70000"</span>] {
+    <span class="c-kw">let</span> line <span class="c-op">=</span> <span class="c-kw">match</span> <span class="c-fn">parse_port</span>(s) {
+      <span class="c-ty">Ok</span>(p) <span class="c-op">=&gt;</span> <span class="c-str">"ok </span><span class="c-esc">${</span>p<span class="c-esc">}</span><span class="c-str">"</span>
+      <span class="c-ty">Err</span>(<span class="c-ty">BadPort</span>(text: t)) <span class="c-op">=&gt;</span> <span class="c-str">"not a number: </span><span class="c-esc">${</span>t<span class="c-esc">}</span><span class="c-str">"</span>
+      <span class="c-ty">Err</span>(<span class="c-ty">PortRange</span>(port: p)) <span class="c-op">=&gt;</span> <span class="c-str">"out of range: </span><span class="c-esc">${</span>p<span class="c-esc">}</span><span class="c-str">"</span>
+    }
+    sys.out.<span class="c-fn">print_line</span>(line)<span class="c-op">?</span>
+  }
+  <span class="c-ty">Ok</span>(())
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>ok 8080
+not a number: x
+out of range: 70000</code></pre></figure>
+<p><code>Result[T, E]</code> is the <code>(T, error)</code> pair as one value, so you cannot use <code>n</code> without checking the error. <code>?</code>
+is <code>if err != nil { return err }</code>. Error types are ordinary enums, so <code>match</code> replaces <code>errors.Is</code> and
+<code>errors.As</code>, and the checker tells you when a case is not handled. Ignoring a <code>Result</code> is warning
+<a href="../reference/errors.html#w0101">W0101</a>. A panic is for bugs, as in Go. There is no <code>recover</code>: a panic in a task
+panics the scope that started it, which cancels the sibling tasks and reports the first panic.</p>
+    </section>
+    <section id="goroutines-channels-and-select" aria-labelledby="goroutines-channels-and-select-h">
+      <h2 id="goroutines-channels-and-select-h">Goroutines, channels and select<a class="anchor" href="#goroutines-channels-and-select" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">go</figcaption><pre class="code" data-lang="go" tabindex="0"><code>jobs := make(chan int, 10)
+results := make(chan int, 10)
+var wg sync.WaitGroup
+for w := 1; w &lt;= 3; w++ {
+	wg.Add(1)
+	go func() { defer wg.Done(); for j := range jobs { results &lt;- j * j } }()
+}
+for j := 1; j &lt;= 5; j++ { jobs &lt;- j }
+close(jobs)
+wg.Wait()</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">worker</span>(jobs: <span class="c-ty">Receiver</span>[<span class="c-ty">Int</span>], results: <span class="c-ty">Sender</span>[<span class="c-ty">Int</span>]) {
+  <span class="c-kw">var</span> next <span class="c-op">=</span> jobs.<span class="c-fn">recv</span>()
+  <span class="c-kw">while</span> next.<span class="c-fn">is_some</span>() {
+    results.<span class="c-fn">send</span>(next.<span class="c-fn">or</span>(<span class="c-num">0</span>) <span class="c-op">*</span> next.<span class="c-fn">or</span>(<span class="c-num">0</span>))
+    next <span class="c-op">=</span> jobs.<span class="c-fn">recv</span>()
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> (jtx, jrx) <span class="c-op">=</span> <span class="c-kw">channel</span>[<span class="c-ty">Int</span>](capacity: <span class="c-num">10</span>)
+  <span class="c-kw">let</span> (rtx, rrx) <span class="c-op">=</span> <span class="c-kw">channel</span>[<span class="c-ty">Int</span>](capacity: <span class="c-num">10</span>)
+  <span class="c-kw">let</span> total <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">for</span> _ <span class="c-kw">in</span> <span class="c-num">1</span><span class="c-op">..=</span><span class="c-num">3</span> {
+      <span class="c-kw">let</span> _ <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() <span class="c-op">=&gt;</span> <span class="c-fn">worker</span>(jrx, results: rtx))
+    }
+    <span class="c-kw">for</span> j <span class="c-kw">in</span> <span class="c-num">1</span><span class="c-op">..=</span><span class="c-num">5</span> {
+      jtx.<span class="c-fn">send</span>(j)
+    }
+    jtx.<span class="c-fn">close</span>()
+    <span class="c-kw">var</span> sum <span class="c-op">=</span> <span class="c-num">0</span>
+    <span class="c-kw">for</span> _ <span class="c-kw">in</span> <span class="c-num">1</span><span class="c-op">..=</span><span class="c-num">5</span> {
+      sum <span class="c-op">+=</span> rrx.<span class="c-fn">recv</span>().<span class="c-fn">or</span>(<span class="c-num">0</span>)
+    }
+    sum
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>total<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>55</code></pre></figure>
+<ul>
+<li><code>scope { s =&gt; ... }</code> is a <code>sync.WaitGroup</code> plus <code>errgroup</code> plus <code>context.WithTimeout</code>: it waits for every
+task it spawned, cancels the others when one panics, and enforces <code>deadline:</code> (every scope states one,
+<code>none</code> included). A task cannot escape its
+scope, so goroutine leaks and "send on closed channel after main returned" do not happen.</li>
+<li><code>s.spawn(f)</code> returns a task; <code>t.join()</code> gets its result.</li>
+<li>Channels are bounded (<code>capacity:</code> at least 1). <code>rx.recv()</code> returns <code>None</code> once the channel is closed and
+drained. <code>select { x from rx =&gt; ... after 1.seconds =&gt; ... closed =&gt; ... }</code> must have a timeout or a
+<code>closed</code> arm, so it cannot block forever by accident.</li>
+<li>Tasks share nothing mutable. Instead of a <code>sync.Mutex</code> around shared state, keep the state in an
+<code>actor</code> and send it messages (<a href="../reference/concurrency.html#actors">concurrency</a>).</li>
+<li>In native builds tasks run in parallel on a thread pool sized to the machine; <code>mizan run</code> runs them
+one at a time in a deterministic order, and so does a native build with <code>MIZAN_SCHEDULE=deterministic</code>,
+which makes concurrency bugs reproducible. When every task is blocked, the program panics with a report
+of what each one waits for, instead of Go's "all goroutines are asleep".</li>
+</ul>
+    </section>
+    <section id="defer-and-close" aria-labelledby="defer-and-close-h">
+      <h2 id="defer-and-close-h">defer and Close<a class="anchor" href="#defer-and-close" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">go</figcaption><pre class="code" data-lang="go" tabindex="0"><code>f, err := os.Open(path)
+if err != nil { return err }
+defer f.Close()</code></pre></figure>
+<p>There is no <code>defer</code>. Values that need cleanup are <code>resource record</code>s with a <code>drop</code> block, which runs exactly
+once when the owner's scope ends: on return, on a panic, and when a task is cancelled. The checker rejects
+a use after the value was moved or closed. Sockets and TLS streams in <code>std.net</code> and <code>std.tls</code> are
+resources (<a href="../reference/memory.html#resources">memory model</a>).</p>
+    </section>
+    <section id="slices-and-maps" aria-labelledby="slices-and-maps-h">
+      <h2 id="slices-and-maps-h">Slices and maps<a class="anchor" href="#slices-and-maps" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">go</figcaption><pre class="code" data-lang="go" tabindex="0"><code>xs := []int{3, 1, 4}
+ys := xs          // shares the backing array
+ys[0] = 99        // xs[0] is 99 too
+m := map[string]int{}
+m["a"]++
+for k, v := range m { ... } // random order</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> xs <span class="c-op">=</span> [<span class="c-num">3</span>, <span class="c-num">1</span>, <span class="c-num">4</span>]
+  <span class="c-kw">var</span> ys <span class="c-op">=</span> xs
+  ys[<span class="c-num">0</span>] <span class="c-op">=</span> <span class="c-num">99</span>
+  <span class="c-kw">var</span> m: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">Int</span>] <span class="c-op">=</span> <span class="c-ty">Map</span>.<span class="c-fn">empty</span>()
+  m[<span class="c-str">"b"</span>] <span class="c-op">=</span> m.<span class="c-fn">get</span>(<span class="c-str">"b"</span>).<span class="c-fn">or</span>(<span class="c-num">0</span>) <span class="c-op">+</span> <span class="c-num">1</span>
+  m[<span class="c-str">"a"</span>] <span class="c-op">=</span> m.<span class="c-fn">get</span>(<span class="c-str">"a"</span>).<span class="c-fn">or</span>(<span class="c-num">0</span>) <span class="c-op">+</span> <span class="c-num">1</span>
+  <span class="c-kw">for</span> (k, v) <span class="c-kw">in</span> m {
+    sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>k<span class="c-esc">}</span><span class="c-str">=</span><span class="c-esc">${</span>v<span class="c-esc">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>xs<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>ys<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>xs.<span class="c-fn">slice</span>(<span class="c-num">1</span>, <span class="c-num">3</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>xs.<span class="c-fn">sort</span>()<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>a=1
+b=1
+[3, 1, 4] [99, 1, 4] [1, 4] [1, 3, 4]</code></pre></figure>
+<p>Assignment copies (storage is shared until one side writes, so copies are cheap), so aliasing bugs through
+slices are impossible. Maps iterate in key order, which makes output stable. Indexing out of range panics
+with the index and the length, like Go.</p>
+    </section>
+    <section id="tests-benchmarks-fuzzing" aria-labelledby="tests-benchmarks-fuzzing-h">
+      <h2 id="tests-benchmarks-fuzzing-h">Tests, benchmarks, fuzzing<a class="anchor" href="#tests-benchmarks-fuzzing" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">reverse</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> s.<span class="c-fn">chars</span>().<span class="c-fn">reverse</span>().<span class="c-fn">join</span>(<span class="c-str">""</span>)
+
+<span class="c-kw">test</span> <span class="c-str">"reverse"</span> {
+  <span class="c-kw">assert</span> <span class="c-fn">reverse</span>(<span class="c-str">"abc"</span>) <span class="c-op">==</span> <span class="c-str">"cba"</span>
+}
+
+<span class="c-kw">test</span> <span class="c-str">"reverse rows"</span> <span class="c-kw">for</span> (input, want) <span class="c-kw">in</span> [(<span class="c-str">""</span>, <span class="c-str">""</span>), (<span class="c-str">"a"</span>, <span class="c-str">"a"</span>), (<span class="c-str">"añb"</span>, <span class="c-str">"bña"</span>)] {
+  <span class="c-kw">assert</span> <span class="c-fn">reverse</span>(input) <span class="c-op">==</span> want
+}
+
+<span class="c-kw">bench</span> <span class="c-str">"reverse 100 chars"</span> {
+  <span class="c-kw">let</span> _ <span class="c-op">=</span> <span class="c-fn">reverse</span>(<span class="c-str">"x"</span>.<span class="c-fn">repeat</span>(<span class="c-num">100</span>))
+}</code></pre></figure>
+<p><code>mizan test</code> is <code>go test</code>: table tests are built in (<code>test "name" for row in rows</code>, each row reported on its
+own), <code>-k</code> is <code>-run</code>, <code>--jobs</code> is <code>-parallel</code>, <code>--coverage</code> and <code>--lcov</code> are <code>-cover</code> and <code>-coverprofile</code>,
+and <code>mizan bench</code> runs <code>bench</code> blocks like <code>go test -bench</code>. Instead of fuzzing, trait laws are
+property-tested with generated inputs, and functions marked <code>@proved</code> are checked for all inputs by an SMT
+solver (<a href="../reference/contracts.html">contracts</a>). Snapshot tests are built in too (<a href="../guide/tooling.html">tooling</a>).</p>
+    </section>
+    <section id="tools" aria-labelledby="tools-h">
+      <h2 id="tools-h">Tools<a class="anchor" href="#tools" aria-label="Link to this section">#</a></h2>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Go</th><th scope="col">Mizan</th></tr></thead>
+<tbody>
+<tr><td><code>go run</code>, <code>go build</code></td><td><code>mizan run</code> (interpreter), <code>mizan build</code> (native, through C or LLVM)</td></tr>
+<tr><td><code>GOOS=wasip1 go build</code></td><td><code>mizan build --target wasm32-wasi</code></td></tr>
+<tr><td><code>go vet</code>, <code>staticcheck</code></td><td><code>mizan check</code>, <code>mizan prove</code></td></tr>
+<tr><td><code>gofmt</code></td><td><code>mizan fmt</code></td></tr>
+<tr><td><code>go test</code>, <code>-cover</code>, <code>-bench</code></td><td><code>mizan test</code>, <code>--coverage</code>, <code>mizan bench</code></td></tr>
+<tr><td><code>go mod</code>, <code>go.sum</code></td><td><code>mizan pkg</code>, <code>mizan.toml</code>, <code>mizan.lock</code> (signed registry, <a href="https://github.com/xmonader/mizan/blob/main/docs/packages.md">packages</a>)</td></tr>
+<tr><td><code>go doc</code>, pkg.go.dev</td><td><code>mizan doc</code>, <code>mizan test --doc</code></td></tr>
+<tr><td><code>dlv</code>, <code>pprof</code></td><td><code>mizan debug</code>, <code>mizan dap</code>, <code>mizan run --profile</code>, <code>mizan build --profile</code></td></tr>
+<tr><td><code>gopls</code></td><td><code>mizan lsp</code></td></tr>
+<tr><td>cgo</td><td><code>foreign</code> blocks in trusted modules (<a href="https://github.com/xmonader/mizan/blob/main/docs/ffi.md">ffi</a>)</td></tr>
+</tbody></table></div>
+    </section>
+    <section id="what-mizan-does-not-have-yet" aria-labelledby="what-mizan-does-not-have-yet-h">
+      <h2 id="what-mizan-does-not-have-yet-h">What Mizan does not have (yet)<a class="anchor" href="#what-mizan-does-not-have-yet" aria-label="Link to this section">#</a></h2>
+<ul>
+<li><strong>Go's standard library and ecosystem.</strong> <code>std.http</code> is a small HTTP/1.1 client and server without
+keep-alive or HTTP/2; there is no <code>database/sql</code>, no <code>encoding/*</code> beyond JSON, no <code>html/template</code>, and
+the package registry is new. Several standard modules run only in the interpreter so far
+(<a href="../std/core.html">stdlib</a>).</li>
+<li><strong>Pointers and shared mutable state.</strong> By design. Code that relies on two goroutines writing one struct
+must be restructured around an actor or channels.</li>
+<li><strong>Unstructured goroutines.</strong> A task cannot outlive its scope. A long-lived background worker is a task in
+a scope near the top of <code>main</code>.</li>
+<li><strong>Build speed and maturity.</strong> Native builds go through a C compiler or LLVM and take seconds, not
+milliseconds; the optimizer and runtime are young, and only Linux is tested (macOS and Windows compile,
+<a href="https://github.com/xmonader/mizan/blob/main/docs/platforms.md">platforms</a>).</li>
+<li><strong>Mutexes, atomics, <code>sync.Pool</code>, <code>unsafe</code>, reflection, struct tags, <code>go:generate</code>.</strong> Macros cover some
+code generation.</li>
+<li><strong>Garbage-collected cycles.</strong> Values are reference counted with copy on write; since values cannot point
+back at themselves, there are no cycles to collect.</li>
+</ul>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

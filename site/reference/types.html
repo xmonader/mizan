@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Types - Mizan</title>
+<meta name="description" content="Mizan is statically typed with local inference. Values are immutable or copied on write, so a type says everything about what a value can do: there are no references, no null, and no implicit conversions.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html" aria-current="page">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Types</h1>
+    <p>Mizan is statically typed with local inference. Values are immutable or copied on write, so a type says everything about what a value can do: there are no references, no null, and no implicit conversions.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#built-in-types">Built-in types</a></li>
+      <li><a href="#numbers">Numbers</a></li>
+      <li><a href="#named-types">Named types</a></li>
+      <li><a href="#generics">Generics</a></li>
+      <li><a href="#inference">Inference</a></li>
+      <li><a href="#refinement-types">Refinement types</a></li>
+      <li><a href="#distinct-types">Distinct types</a></li>
+      <li><a href="#dyn-trait">Dyn Trait</a></li>
+      <li><a href="#resource-types">Resource types</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="built-in-types" aria-labelledby="built-in-types-h">
+      <h2 id="built-in-types-h">Built-in types<a class="anchor" href="#built-in-types" aria-label="Link to this section">#</a></h2>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Type</th><th scope="col">Values</th></tr></thead>
+<tbody>
+<tr><td><code>Int</code></td><td>64-bit signed integers; overflow and division by zero panic</td></tr>
+<tr><td><code>Int8</code>, <code>Int16</code>, <code>Int32</code>, <code>Int64</code>, <code>UInt8</code>, <code>UInt16</code>, <code>UInt32</code>, <code>UInt64</code></td><td>integers at their own width (<a href="https://github.com/xmonader/mizan/blob/main/docs/integers.md">integers</a>)</td></tr>
+<tr><td><code>Float64</code></td><td>IEEE 754 binary64</td></tr>
+<tr><td><code>Bool</code></td><td><code>true</code>, <code>false</code></td></tr>
+<tr><td><code>String</code></td><td>Unicode text; lengths and positions count characters</td></tr>
+<tr><td><code>Unit</code></td><td><code>()</code>, the value of statements and of functions with no result</td></tr>
+<tr><td><code>Duration</code></td><td><code>5.seconds</code>, <code>250.millis</code>; used by deadlines and clocks</td></tr>
+<tr><td><code>List[T]</code></td><td>ordered values: <code>[1, 2, 3]</code>, <code>List.empty()</code></td></tr>
+<tr><td><code>Map[K, V]</code></td><td>ordered by key: <code>Map.from([("a", 1)])</code>, <code>Map.empty()</code>, <code>m[k] = v</code> on a <code>var</code></td></tr>
+<tr><td><code>Set[T]</code></td><td>ordered set: <code>Set.from([1, 2])</code></td></tr>
+<tr><td><code>Option[T]</code></td><td><code>Some(x)</code> or <code>None</code></td></tr>
+<tr><td><code>Result[T, E]</code></td><td><code>Ok(x)</code> or <code>Err(e)</code></td></tr>
+<tr><td><code>(A, B, ...)</code></td><td>tuples; <code>t.0</code>, <code>t.1</code>, or destructuring</td></tr>
+<tr><td><code>fn(A, B) -&gt; R</code></td><td>function values: named functions and lambdas</td></tr>
+</tbody></table></div>
+<p>The prelude adds <code>Nat</code> (<code>Int range 0..</code>), <code>Positive</code> (<code>Int range 1..</code>), <code>NonEmpty[T]</code> (a list with at least one
+element), <code>Path</code> (<code>distinct String</code>), and the records <code>IoError</code> and <code>Full</code> and the enum <code>AskError</code>.
+Capabilities (<code>System</code>, <code>Out</code>, <code>Fs</code>, <code>Clock</code>, ...) are types too (<a href="../reference/memory.html#capabilities">memory model</a>).</p>
+<p>A value of the wrong type is <a href="../reference/errors.html#m0300">M0300</a>:</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">twice</span>(x: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> x <span class="c-op">*</span> <span class="c-num">2</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> s <span class="c-op">=</span> <span class="c-fn">twice</span>(<span class="c-str">"two"</span>)
+}</code></pre></figure>
+    </section>
+    <section id="numbers" aria-labelledby="numbers-h">
+      <h2 id="numbers-h">Numbers<a class="anchor" href="#numbers" aria-label="Link to this section">#</a></h2>
+<p><code>Int + Float64</code> is an error, not a conversion (<a href="../reference/errors.html#m0304">M0304</a>); convert with <code>.to_float()</code> and
+<code>.to_int()</code>. Integer types do not mix either: <code>Int32.from(x)</code> widens where every value fits, and <code>T.narrow</code>,
+<code>T.try_from</code>, <code>T.wrapping_from</code> and <code>T.saturating_from</code> say what happens to a value that does not
+(<a href="https://github.com/xmonader/mizan/blob/main/docs/integers.md">integers</a>). <code>+%</code> wraps, <code>+|</code> saturates.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-num">7</span>
+  <span class="c-kw">let</span> avg <span class="c-op">=</span> n.<span class="c-fn">to_float</span>() <span class="c-op">/</span> <span class="c-num">2.0</span>
+  <span class="c-kw">let</span> byte: <span class="c-ty">UInt8</span> <span class="c-op">=</span> <span class="c-num">250</span>
+  <span class="c-kw">let</span> more <span class="c-op">=</span> byte <span class="c-op">+|</span> <span class="c-ty">UInt8</span>.<span class="c-fn">from</span>(<span class="c-num">10</span>)
+  <span class="c-kw">let</span> wrapped <span class="c-op">=</span> byte <span class="c-op">+%</span> <span class="c-ty">UInt8</span>.<span class="c-fn">from</span>(<span class="c-num">10</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>avg<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>more<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>wrapped<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-ty">Int8</span>.<span class="c-fn">try_from</span>(<span class="c-num">300</span>)<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>3.5 255 4 Err("300 is outside the range of Int8 (-128..=127)")</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> x <span class="c-op">=</span> <span class="c-num">1</span> <span class="c-op">+</span> <span class="c-num">2.5</span>
+}</code></pre></figure>
+    </section>
+    <section id="named-types" aria-labelledby="named-types-h">
+      <h2 id="named-types-h">Named types<a class="anchor" href="#named-types" aria-label="Link to this section">#</a></h2>
+<p>Records, enums, aliases, traits and actors are declared by name (<a href="../reference/items.html">items</a>); an unknown type or trait
+name is <a href="../reference/errors.html#m0102">M0102</a>.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">f</span>(x: <span class="c-ty">Widget</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">1</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+<p>A record has named fields and is built with named arguments; <code>with</code> copies it with some fields changed. An
+enum's variants may carry named fields; variant names are unique in a program and are used unqualified.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">record</span> <span class="c-ty">Point</span> {
+  x: <span class="c-ty">Int</span>
+  y: <span class="c-ty">Int</span>
+}
+
+<span class="c-kw">enum</span> <span class="c-ty">Shape</span> {
+  <span class="c-ty">Circle</span>(radius: <span class="c-ty">Float64</span>)
+  <span class="c-ty">Rect</span>(w: <span class="c-ty">Float64</span>, h: <span class="c-ty">Float64</span>)
+  <span class="c-ty">Dot</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">area</span>(s: <span class="c-ty">Shape</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span> <span class="c-op">=</span> <span class="c-kw">match</span> s {
+  <span class="c-ty">Circle</span>(radius: r) <span class="c-op">=&gt;</span> <span class="c-num">3.0</span> <span class="c-op">*</span> r <span class="c-op">*</span> r
+  <span class="c-ty">Rect</span>(w: w, h: h) <span class="c-op">=&gt;</span> w <span class="c-op">*</span> h
+  <span class="c-ty">Dot</span> <span class="c-op">=&gt;</span> <span class="c-num">0.0</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> p <span class="c-op">=</span> <span class="c-ty">Point</span>(x: <span class="c-num">1</span>, y: <span class="c-num">2</span>)
+  <span class="c-kw">let</span> q <span class="c-op">=</span> p <span class="c-kw">with</span> { y: <span class="c-num">5</span> }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>p<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>q<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-fn">area</span>(<span class="c-ty">Rect</span>(w: <span class="c-num">2.0</span>, h: <span class="c-num">3.0</span>))<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-fn">area</span>(<span class="c-ty">Dot</span>)<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>Point(x: 1, y: 2) Point(x: 1, y: 5) 6.0 0.0</code></pre></figure>
+    </section>
+    <section id="generics" aria-labelledby="generics-h">
+      <h2 id="generics-h">Generics<a class="anchor" href="#generics" aria-label="Link to this section">#</a></h2>
+<p>Functions, records, enums, traits and impls take type parameters in brackets, optionally bounded by traits
+(<code>T: Show</code>). Arguments are usually inferred; they can be written: <code>parse_all[Int](xs)</code>. The wrong number of
+type arguments is <a href="../reference/errors.html#m0108">M0108</a>.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">record</span> <span class="c-ty">Pair</span>[<span class="c-ty">A</span>, <span class="c-ty">B</span>] {
+  first: <span class="c-ty">A</span>
+  second: <span class="c-ty">B</span>
+}
+
+<span class="c-kw">trait</span> <span class="c-ty">Label</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">label</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Label</span> <span class="c-kw">for</span> <span class="c-ty">Int</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">label</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"#</span><span class="c-esc">${</span><span class="c-con">self</span><span class="c-esc">}</span><span class="c-str">"</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">swap</span>[<span class="c-ty">A</span>, <span class="c-ty">B</span>](p: <span class="c-ty">Pair</span>[<span class="c-ty">A</span>, <span class="c-ty">B</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Pair</span>[<span class="c-ty">B</span>, <span class="c-ty">A</span>] <span class="c-op">=</span> <span class="c-ty">Pair</span>(first: p.second, second: p.first)
+
+<span class="c-kw">fn</span> <span class="c-fn">labels</span>[<span class="c-ty">T</span>: <span class="c-ty">Label</span>](xs: <span class="c-ty">List</span>[<span class="c-ty">T</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> xs.<span class="c-fn">map</span>(<span class="c-kw">fn</span>(<span class="c-fn">x</span>) <span class="c-op">=&gt;</span> x.<span class="c-fn">label</span>()).<span class="c-fn">join</span>(<span class="c-str">" "</span>)
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> p <span class="c-op">=</span> <span class="c-fn">swap</span>(<span class="c-ty">Pair</span>(first: <span class="c-num">1</span>, second: <span class="c-str">"one"</span>))
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>p.first<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>p.second<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-fn">labels</span>([<span class="c-num">3</span>, <span class="c-num">9</span>])<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>one 1 #3 #9</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> xs: <span class="c-ty">List</span>[<span class="c-ty">Int</span>, <span class="c-ty">Int</span>] <span class="c-op">=</span> []
+}</code></pre></figure>
+    </section>
+    <section id="inference" aria-labelledby="inference-h">
+      <h2 id="inference-h">Inference<a class="anchor" href="#inference" aria-label="Link to this section">#</a></h2>
+<p>Types of <code>let</code> and <code>var</code> bindings, lambda parameters and type arguments are inferred inside a function.
+Function signatures are written out: a parameter without a type, or a value whose type nothing determines
+where it is used, is <a href="../reference/errors.html#m0107">M0107</a>. A missing return type means <code>Unit</code>; public functions must write
+it (<a href="../reference/items.html#functions">items</a>).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">first</span>(xs) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">0</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> xs: <span class="c-ty">List</span>[<span class="c-ty">Int</span>] <span class="c-op">=</span> []
+  <span class="c-kw">let</span> ys <span class="c-op">=</span> xs.<span class="c-fn">concat</span>([<span class="c-num">1</span>])
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>ys<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>[1]</code></pre></figure>
+    </section>
+    <section id="refinement-types" aria-labelledby="refinement-types-h">
+      <h2 id="refinement-types-h">Refinement types<a class="anchor" href="#refinement-types" aria-label="Link to this section">#</a></h2>
+<p>A refinement type is a base type and a predicate. <code>range lo..=hi</code> (either end may be open: <code>0..</code>) refines
+<code>Int</code>; <code>where pred</code> refines any type, with <code>it</code> naming the value. A refined value widens to its base for free.
+Narrowing is explicit: <code>T.check(x)</code> returns a <code>Result</code>, and <code>T.parse(s)</code> parses an integer refinement.</p>
+<ul>
+<li>An integer literal assigned to a <code>range</code> type is checked at compile time (<a href="../reference/errors.html#m0301">M0301</a>).</li>
+<li>Any other narrowing must go through <code>check</code> (<a href="../reference/errors.html#m0302">M0302</a>); in <code>@total</code>/<code>@proved</code> code the
+verifier proves narrowings from flow facts instead (<a href="../reference/contracts.html#static-verification">contracts</a>).</li>
+<li>A predicate may only call pure functions (<a href="../reference/errors.html#m0501">M0501</a>).</li>
+<li><code>let</code> keeps the refinement of its value; a <code>var</code> without an annotation takes the base type.</li>
+</ul>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">type</span> <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-ty">Int</span> <span class="c-kw">range</span> <span class="c-num">0</span><span class="c-op">..=</span><span class="c-num">100</span>
+
+<span class="c-kw">type</span> <span class="c-ty">Even</span> <span class="c-op">=</span> <span class="c-ty">Int</span> <span class="c-kw">where</span> it <span class="c-op">%</span> <span class="c-num">2</span> <span class="c-op">==</span> <span class="c-num">0</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">describe</span>(p: <span class="c-ty">Percent</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"</span><span class="c-esc">${</span>p<span class="c-esc">}</span><span class="c-str">%"</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> p: <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-num">42</span>
+  <span class="c-kw">let</span> wide: <span class="c-ty">Int</span> <span class="c-op">=</span> p
+  <span class="c-kw">let</span> e <span class="c-op">=</span> <span class="c-ty">Even</span>.<span class="c-fn">check</span>(<span class="c-num">7</span>)
+  <span class="c-kw">let</span> f <span class="c-op">=</span> <span class="c-ty">Even</span>.<span class="c-fn">check</span>(<span class="c-num">8</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">describe</span>(p)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>wide <span class="c-op">+</span> <span class="c-num">1</span><span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>e.<span class="c-fn">is_ok</span>()<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>f.<span class="c-fn">is_ok</span>()<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-ty">Percent</span>.<span class="c-fn">parse</span>(<span class="c-str">"101"</span>).<span class="c-fn">is_err</span>()<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>42% 43 false true true</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">type</span> <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-ty">Int</span> <span class="c-kw">range</span> <span class="c-num">0</span><span class="c-op">..=</span><span class="c-num">100</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> p: <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-num">101</span>
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">type</span> <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-ty">Int</span> <span class="c-kw">range</span> <span class="c-num">0</span><span class="c-op">..=</span><span class="c-num">100</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-num">5</span>
+  <span class="c-kw">let</span> p: <span class="c-ty">Percent</span> <span class="c-op">=</span> n
+}</code></pre></figure>
+    </section>
+    <section id="distinct-types" aria-labelledby="distinct-types-h">
+      <h2 id="distinct-types-h">Distinct types<a class="anchor" href="#distinct-types" aria-label="Link to this section">#</a></h2>
+<p><code>type Meters = distinct Float64</code> is a new type with the same representation. It does not mix with its base or
+with other distinct types (<a href="../reference/errors.html#m0303">M0303</a>); <code>Meters.from(x)</code> wraps and <code>m.value</code> unwraps. <code>Path</code> is
+<code>distinct String</code>.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">type</span> <span class="c-ty">Meters</span> <span class="c-op">=</span> <span class="c-kw">distinct</span> <span class="c-ty">Float64</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">run</span>(d: <span class="c-ty">Meters</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"ran </span><span class="c-esc">${</span>d.value<span class="c-esc">}</span><span class="c-str"> m"</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">run</span>(<span class="c-ty">Meters</span>.<span class="c-fn">from</span>(<span class="c-num">400.0</span>)))
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>ran 400.0 m</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">type</span> <span class="c-ty">Meters</span> <span class="c-op">=</span> <span class="c-kw">distinct</span> <span class="c-ty">Float64</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">run</span>(d: <span class="c-ty">Meters</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span> <span class="c-op">=</span> d.value
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> x <span class="c-op">=</span> <span class="c-fn">run</span>(<span class="c-num">400.0</span>)
+}</code></pre></figure>
+    </section>
+    <section id="dyn-trait" aria-labelledby="dyn-trait-h">
+      <h2 id="dyn-trait-h">Dyn Trait<a class="anchor" href="#dyn-trait" aria-label="Link to this section">#</a></h2>
+<p><code>dyn Trait</code> is an owned value of any type that implements the trait; method calls dispatch on the value's
+type at run time (<a href="https://github.com/xmonader/mizan/blob/main/docs/dyn.md">dyn</a>). A value becomes <code>dyn</code> where the expected type says so, or with <code>e as dyn
+Trait</code>. The trait must be usable as an object: no generic methods (<a href="../reference/errors.html#m0720">M0720</a>), <code>Self</code> only as
+the receiver (<a href="../reference/errors.html#m0721">M0721</a>), every method takes <code>self</code> (<a href="../reference/errors.html#m0722">M0722</a>), no associated
+types (<a href="../reference/errors.html#m0723">M0723</a>). A <code>dyn</code> value may not hold a capability (<a href="../reference/errors.html#m0724">M0724</a>).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">trait</span> <span class="c-ty">Shape</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">area</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span>
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span>
+}
+
+<span class="c-kw">record</span> <span class="c-ty">Square</span> {
+  side: <span class="c-ty">Float64</span>
+}
+
+<span class="c-kw">record</span> <span class="c-ty">Circle</span> {
+  r: <span class="c-ty">Float64</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Shape</span> <span class="c-kw">for</span> <span class="c-ty">Square</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">area</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span> <span class="c-op">=</span> <span class="c-con">self</span>.side <span class="c-op">*</span> <span class="c-con">self</span>.side
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"square"</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Shape</span> <span class="c-kw">for</span> <span class="c-ty">Circle</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">area</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span> <span class="c-op">=</span> <span class="c-num">3.0</span> <span class="c-op">*</span> <span class="c-con">self</span>.r <span class="c-op">*</span> <span class="c-con">self</span>.r
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"circle"</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> shapes: <span class="c-ty">List</span>[<span class="c-kw">dyn</span> <span class="c-ty">Shape</span>] <span class="c-op">=</span> [<span class="c-ty">Square</span>(side: <span class="c-num">2.0</span>), <span class="c-ty">Circle</span>(r: <span class="c-num">1.0</span>)]
+  <span class="c-kw">for</span> s <span class="c-kw">in</span> shapes {
+    sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>s.<span class="c-fn">name</span>()<span class="c-esc">}</span><span class="c-str">: </span><span class="c-esc">${</span>s.<span class="c-fn">area</span>()<span class="c-esc">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  }
+  <span class="c-ty">Ok</span>(())
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>square: 4.0
+circle: 3.0</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">trait</span> <span class="c-ty">Make</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">make</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Self</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">f</span>(x: <span class="c-kw">dyn</span> <span class="c-ty">Make</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">1</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+    </section>
+    <section id="resource-types" aria-labelledby="resource-types-h">
+      <h2 id="resource-types-h">Resource types<a class="anchor" href="#resource-types" aria-label="Link to this section">#</a></h2>
+<p><code>resource record</code> declares an affine type: a value has one owner, moves instead of being copied, and its
+<code>drop</code> block runs exactly once when its owner's scope ends. The rules are in the
+<a href="../reference/memory.html#resources">memory model</a>.</p>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

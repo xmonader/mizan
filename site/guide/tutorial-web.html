@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tutorial: a small web service - Mizan</title>
+<meta name="description" content="This tutorial builds a to-do list service with a JSON API: &lt;code&gt;GET /todos&lt;/code&gt; lists items, &lt;code&gt;POST /todos&lt;/code&gt; with &lt;code&gt;{&quot;title&quot;: &quot;...&quot;}&lt;/code&gt; adds one, and &lt;code&gt;GET /health&lt;/code&gt; answers &lt;code&gt;ok&lt;/code&gt;. It shows how a request handler is a plain function, how state lives in an actor, how to test routes without opening a socket, and how to serve and call the service from one program.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html" aria-current="page">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Tutorial: a small web service</h1>
+    <p>This tutorial builds a to-do list service with a JSON API: <code>GET /todos</code> lists items, <code>POST /todos</code> with <code>{"title": "..."}</code> adds one, and <code>GET /health</code> answers <code>ok</code>. It shows how a request handler is a plain function, how state lives in an actor, how to test routes without opening a socket, and how to serve and call the service from one program.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#1-requests-and-responses-are-values">1. Requests and responses are values</a></li>
+      <li><a href="#2-state-in-an-actor">2. State in an actor</a></li>
+      <li><a href="#3-routing-and-json">3. Routing and JSON</a></li>
+      <li><a href="#4-serving">4. Serving</a></li>
+      <li><a href="#5-server-and-client-in-one-program">5. Server and client in one program</a></li>
+      <li><a href="#what-stdhttp-does-not-do-yet">What std.http does not do yet</a></li>
+    </ol>
+  </nav>
+
+  <article>
+<p>It uses <code>std.http</code>, the small HTTP/1.1 client and server in the standard library (<a href="https://github.com/xmonader/mizan/blob/main/docs/net.md">net.md</a>).
+A web framework, <code>std.web</code>, with routing, middleware and path parameters is being written; when it lands
+this page will move to it, and the handler and tests below will stay almost the same.</p>
+<p>Every Mizan block on this page is checked by <code>mizan test --doc docs/guide/</code>; the last one starts a real
+server on a loopback port.</p>
+    <section id="1-requests-and-responses-are-values" aria-labelledby="1-requests-and-responses-are-values-h">
+      <h2 id="1-requests-and-responses-are-values-h">1. Requests and responses are values<a class="anchor" href="#1-requests-and-responses-are-values" aria-label="Link to this section">#</a></h2>
+<p><code>std.http</code> gives a <code>Request</code> record (<code>method</code>, <code>path</code>, <code>query</code>, <code>headers</code> with lower-case names, <code>body</code>)
+and a <code>Response</code> (<code>status</code>, <code>headers</code>, <code>body</code>). A handler is any function from one to the other, so the
+first version of the service is a function you can call directly:</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">import</span> std.http.{<span class="c-ty">Request</span>, <span class="c-ty">Response</span>}
+
+<span class="c-kw">fn</span> <span class="c-fn">hello</span>(req: <span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span> {
+  <span class="c-kw">let</span> name <span class="c-op">=</span> req.query.<span class="c-fn">get</span>(<span class="c-str">"name"</span>).<span class="c-fn">or</span>(<span class="c-str">"world"</span>)
+  <span class="c-ty">Response</span>.<span class="c-fn">text</span>(<span class="c-num">200</span>, body: <span class="c-str">"hello, </span><span class="c-esc">${</span>name<span class="c-esc">}</span><span class="c-esc">\n</span><span class="c-str">"</span>)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> req <span class="c-op">=</span> <span class="c-ty">Request</span>(method: <span class="c-str">"GET"</span>, path: <span class="c-str">"/"</span>, query: <span class="c-ty">Map</span>.<span class="c-fn">from</span>([(<span class="c-str">"name"</span>, <span class="c-str">"ada"</span>)]), headers: <span class="c-ty">Map</span>.<span class="c-fn">empty</span>(), body: <span class="c-str">""</span>)
+  <span class="c-kw">let</span> res <span class="c-op">=</span> <span class="c-fn">hello</span>(req)
+  sys.out.<span class="c-fn">print</span>(res.body)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>hello, ada</code></pre></figure>
+    </section>
+    <section id="2-state-in-an-actor" aria-labelledby="2-state-in-an-actor-h">
+      <h2 id="2-state-in-an-actor-h">2. State in an actor<a class="anchor" href="#2-state-in-an-actor" aria-label="Link to this section">#</a></h2>
+<p>Handlers cannot share a mutable variable: Mizan has no shared mutable state between tasks. The list of
+to-dos lives in an <code>actor</code>, which handles one message at a time, and the handler holds a handle to it.
+<code>ask</code> sends a message and waits for the answer; it returns a <code>Result</code> because the actor may have stopped.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">record</span> <span class="c-ty">Todo</span> {
+  id: <span class="c-ty">Int</span>
+  title: <span class="c-ty">String</span>
+}
+
+<span class="c-kw">actor</span> <span class="c-ty">Store</span> {
+  <span class="c-kw">var</span> todos: <span class="c-ty">List</span>[<span class="c-ty">Todo</span>] <span class="c-op">=</span> []
+  <span class="c-kw">var</span> next_id: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">1</span>
+  <span class="c-kw">invariant</span> next_id <span class="c-op">==</span> todos.<span class="c-fn">len</span>() <span class="c-op">+</span> <span class="c-num">1</span>
+  <span class="c-kw">on</span> <span class="c-fn">add</span>(title: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Todo</span> {
+    <span class="c-kw">let</span> t <span class="c-op">=</span> <span class="c-ty">Todo</span>(id: next_id, title: title)
+    todos.<span class="c-fn">push</span>(t)
+    next_id <span class="c-op">+=</span> <span class="c-num">1</span>
+    t
+  }
+  <span class="c-kw">on</span> <span class="c-fn">all</span>() <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Todo</span>] {
+    todos
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> store <span class="c-op">=</span> s.<span class="c-fn">start</span>(<span class="c-ty">Store</span>())
+    <span class="c-kw">let</span> _ <span class="c-op">=</span> store.<span class="c-fn">ask</span>(<span class="c-fn">add</span>(title: <span class="c-str">"buy milk"</span>))
+    <span class="c-kw">let</span> _ <span class="c-op">=</span> store.<span class="c-fn">ask</span>(<span class="c-fn">add</span>(title: <span class="c-str">"write docs"</span>))
+    store.<span class="c-fn">ask</span>(<span class="c-fn">all</span>()).<span class="c-fn">map</span>(<span class="c-kw">fn</span>(<span class="c-fn">ts</span>) <span class="c-op">=&gt;</span> ts.<span class="c-fn">len</span>()).<span class="c-fn">or</span>(<span class="c-num">0</span>)
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>n<span class="c-esc">}</span><span class="c-str"> todos"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>2 todos</code></pre></figure>
+<p>The <code>invariant</code> is checked after every handler, so a bug that forgets to bump <code>next_id</code> fails at once,
+with the values involved, instead of handing out duplicate ids later.</p>
+    </section>
+    <section id="3-routing-and-json" aria-labelledby="3-routing-and-json-h">
+      <h2 id="3-routing-and-json-h">3. Routing and JSON<a class="anchor" href="#3-routing-and-json" aria-label="Link to this section">#</a></h2>
+<p>Routing is a <code>match</code> on the method and the path. JSON goes through <code>std.json</code>: <code>Json.parse</code> reads a body
+and <code>stringify()</code> writes one. Everything that can fail in parsing a body is an <code>Option</code> here, and <code>?</code>
+inside a function that returns <code>Option</code> stops at the first <code>None</code>.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">import</span> std.http.{<span class="c-ty">Request</span>, <span class="c-ty">Response</span>}
+<span class="c-kw">import</span> std.json.{<span class="c-ty">Json</span>}
+
+<span class="c-kw">record</span> <span class="c-ty">Todo</span> {
+  id: <span class="c-ty">Int</span>
+  title: <span class="c-ty">String</span>
+}
+
+<span class="c-kw">actor</span> <span class="c-ty">Store</span> {
+  <span class="c-kw">var</span> todos: <span class="c-ty">List</span>[<span class="c-ty">Todo</span>] <span class="c-op">=</span> []
+  <span class="c-kw">var</span> next_id: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">1</span>
+  <span class="c-kw">on</span> <span class="c-fn">add</span>(title: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Todo</span> {
+    <span class="c-kw">let</span> t <span class="c-op">=</span> <span class="c-ty">Todo</span>(id: next_id, title: title)
+    todos.<span class="c-fn">push</span>(t)
+    next_id <span class="c-op">+=</span> <span class="c-num">1</span>
+    t
+  }
+  <span class="c-kw">on</span> <span class="c-fn">all</span>() <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Todo</span>] {
+    todos
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">todo_json</span>(t: <span class="c-ty">Todo</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Json</span> <span class="c-op">=</span> <span class="c-ty">JsonObj</span>(fields: [(<span class="c-str">"id"</span>, <span class="c-ty">JsonInt</span>(n: t.id)), (<span class="c-str">"title"</span>, <span class="c-ty">JsonStr</span>(s: t.title))])
+
+<span class="c-kw">fn</span> <span class="c-fn">json</span>(status: <span class="c-ty">Int</span>, body: <span class="c-ty">Json</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span> <span class="c-op">=</span> <span class="c-ty">Response</span>.<span class="c-fn">text</span>(status, body: body.<span class="c-fn">stringify</span>() <span class="c-op">+</span> <span class="c-str">"</span><span class="c-esc">\n</span><span class="c-str">"</span>).<span class="c-fn">with_header</span>(
+  <span class="c-str">"content-type"</span>,
+  value: <span class="c-str">"application/json"</span>,
+)
+
+<span class="c-kw">fn</span> <span class="c-fn">title_of</span>(body: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">String</span>] {
+  <span class="c-kw">let</span> j <span class="c-op">=</span> <span class="c-ty">Json</span>.<span class="c-fn">parse</span>(body).<span class="c-fn">ok</span>()<span class="c-op">?</span>
+  <span class="c-kw">let</span> t <span class="c-op">=</span> j.<span class="c-fn">get</span>(<span class="c-str">"title"</span>)<span class="c-op">?</span>.<span class="c-fn">as_str</span>()<span class="c-op">?</span>
+  <span class="c-kw">if</span> t.<span class="c-fn">trim</span>().<span class="c-fn">is_empty</span>() { <span class="c-ty">None</span> } <span class="c-kw">else</span> { <span class="c-ty">Some</span>(t.<span class="c-fn">trim</span>()) }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">route</span>(store: <span class="c-ty">Store</span>, req: <span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span> {
+  <span class="c-kw">match</span> (req.method, req.path) {
+    (<span class="c-str">"GET"</span>, <span class="c-str">"/health"</span>) <span class="c-op">=&gt;</span> <span class="c-ty">Response</span>.<span class="c-fn">text</span>(<span class="c-num">200</span>, body: <span class="c-str">"ok</span><span class="c-esc">\n</span><span class="c-str">"</span>)
+    (<span class="c-str">"GET"</span>, <span class="c-str">"/todos"</span>) <span class="c-op">=&gt;</span> <span class="c-kw">match</span> store.<span class="c-fn">ask</span>(<span class="c-fn">all</span>()) {
+      <span class="c-ty">Ok</span>(ts) <span class="c-op">=&gt;</span> <span class="c-fn">json</span>(<span class="c-num">200</span>, body: <span class="c-ty">JsonArr</span>(items: ts.<span class="c-fn">map</span>(todo_json)))
+      <span class="c-ty">Err</span>(_) <span class="c-op">=&gt;</span> <span class="c-ty">Response</span>.<span class="c-fn">text</span>(<span class="c-num">503</span>, body: <span class="c-str">"store unavailable</span><span class="c-esc">\n</span><span class="c-str">"</span>)
+    }
+    (<span class="c-str">"POST"</span>, <span class="c-str">"/todos"</span>) <span class="c-op">=&gt;</span> <span class="c-kw">match</span> <span class="c-fn">title_of</span>(req.body) {
+      <span class="c-ty">None</span> <span class="c-op">=&gt;</span> <span class="c-ty">Response</span>.<span class="c-fn">text</span>(<span class="c-num">400</span>, body: <span class="c-str">"expected {</span><span class="c-esc">\"</span><span class="c-str">title</span><span class="c-esc">\"</span><span class="c-str">: </span><span class="c-esc">\"</span><span class="c-str">...</span><span class="c-esc">\"</span><span class="c-str">}</span><span class="c-esc">\n</span><span class="c-str">"</span>)
+      <span class="c-ty">Some</span>(title) <span class="c-op">=&gt;</span> <span class="c-kw">match</span> store.<span class="c-fn">ask</span>(<span class="c-fn">add</span>(title: title)) {
+        <span class="c-ty">Ok</span>(t) <span class="c-op">=&gt;</span> <span class="c-fn">json</span>(<span class="c-num">201</span>, body: <span class="c-fn">todo_json</span>(t))
+        <span class="c-ty">Err</span>(_) <span class="c-op">=&gt;</span> <span class="c-ty">Response</span>.<span class="c-fn">text</span>(<span class="c-num">503</span>, body: <span class="c-str">"store unavailable</span><span class="c-esc">\n</span><span class="c-str">"</span>)
+      }
+    }
+    (_, <span class="c-str">"/todos"</span>) <span class="c-op">=&gt;</span> <span class="c-ty">Response</span>.<span class="c-fn">text</span>(<span class="c-num">405</span>, body: <span class="c-str">"method not allowed</span><span class="c-esc">\n</span><span class="c-str">"</span>)
+    _ <span class="c-op">=&gt;</span> <span class="c-ty">Response</span>.<span class="c-fn">text</span>(<span class="c-num">404</span>, body: <span class="c-str">"not found</span><span class="c-esc">\n</span><span class="c-str">"</span>)
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">request</span>(method: <span class="c-ty">String</span>, path: <span class="c-ty">String</span>, body: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Request</span> <span class="c-op">=</span> <span class="c-ty">Request</span>(
+  method: method,
+  path: path,
+  query: <span class="c-ty">Map</span>.<span class="c-fn">empty</span>(),
+  headers: <span class="c-ty">Map</span>.<span class="c-fn">empty</span>(),
+  body: body,
+)
+
+<span class="c-kw">test</span> <span class="c-str">"health"</span> {
+  <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> store <span class="c-op">=</span> s.<span class="c-fn">start</span>(<span class="c-ty">Store</span>())
+    <span class="c-kw">assert</span> <span class="c-fn">route</span>(store, req: <span class="c-fn">request</span>(<span class="c-str">"GET"</span>, path: <span class="c-str">"/health"</span>, body: <span class="c-str">""</span>)).status <span class="c-op">==</span> <span class="c-num">200</span>
+  }
+}
+
+<span class="c-kw">test</span> <span class="c-str">"add and list"</span> {
+  <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> store <span class="c-op">=</span> s.<span class="c-fn">start</span>(<span class="c-ty">Store</span>())
+    <span class="c-kw">let</span> r <span class="c-op">=</span> <span class="c-fn">route</span>(store, req: <span class="c-fn">request</span>(<span class="c-str">"POST"</span>, path: <span class="c-str">"/todos"</span>, body: <span class="c-str">"{</span><span class="c-esc">\"</span><span class="c-str">title</span><span class="c-esc">\"</span><span class="c-str">: </span><span class="c-esc">\"</span><span class="c-str">milk</span><span class="c-esc">\"</span><span class="c-str">}"</span>))
+    <span class="c-kw">assert</span> r.status <span class="c-op">==</span> <span class="c-num">201</span>
+    <span class="c-kw">assert</span> r.body <span class="c-op">==</span> <span class="c-str">"{</span><span class="c-esc">\"</span><span class="c-str">id</span><span class="c-esc">\"</span><span class="c-str">:1,</span><span class="c-esc">\"</span><span class="c-str">title</span><span class="c-esc">\"</span><span class="c-str">:</span><span class="c-esc">\"</span><span class="c-str">milk</span><span class="c-esc">\"</span><span class="c-str">}</span><span class="c-esc">\n</span><span class="c-str">"</span>
+    <span class="c-kw">assert</span> r.<span class="c-fn">header</span>(<span class="c-str">"Content-Type"</span>) <span class="c-op">==</span> <span class="c-ty">Some</span>(<span class="c-str">"application/json"</span>)
+    <span class="c-kw">let</span> all <span class="c-op">=</span> <span class="c-fn">route</span>(store, req: <span class="c-fn">request</span>(<span class="c-str">"GET"</span>, path: <span class="c-str">"/todos"</span>, body: <span class="c-str">""</span>))
+    <span class="c-kw">assert</span> all.body <span class="c-op">==</span> <span class="c-str">"[{</span><span class="c-esc">\"</span><span class="c-str">id</span><span class="c-esc">\"</span><span class="c-str">:1,</span><span class="c-esc">\"</span><span class="c-str">title</span><span class="c-esc">\"</span><span class="c-str">:</span><span class="c-esc">\"</span><span class="c-str">milk</span><span class="c-esc">\"</span><span class="c-str">}]</span><span class="c-esc">\n</span><span class="c-str">"</span>
+  }
+}
+
+<span class="c-kw">test</span> <span class="c-str">"bad requests"</span> <span class="c-kw">for</span> (method, path, body, want) <span class="c-kw">in</span> [
+  (<span class="c-str">"POST"</span>, <span class="c-str">"/todos"</span>, <span class="c-str">"not json"</span>, <span class="c-num">400</span>),
+  (<span class="c-str">"POST"</span>, <span class="c-str">"/todos"</span>, <span class="c-str">"{</span><span class="c-esc">\"</span><span class="c-str">title</span><span class="c-esc">\"</span><span class="c-str">: </span><span class="c-esc">\"</span><span class="c-str">  </span><span class="c-esc">\"</span><span class="c-str">}"</span>, <span class="c-num">400</span>),
+  (<span class="c-str">"DELETE"</span>, <span class="c-str">"/todos"</span>, <span class="c-str">""</span>, <span class="c-num">405</span>),
+  (<span class="c-str">"GET"</span>, <span class="c-str">"/nope"</span>, <span class="c-str">""</span>, <span class="c-num">404</span>),
+] {
+  <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> store <span class="c-op">=</span> s.<span class="c-fn">start</span>(<span class="c-ty">Store</span>())
+    <span class="c-kw">let</span> got <span class="c-op">=</span> <span class="c-fn">route</span>(store, req: <span class="c-fn">request</span>(method, path: path, body: body)).status
+    <span class="c-kw">assert</span> got <span class="c-op">==</span> want
+  }
+}</code></pre></figure>
+<p>The tests build <code>Request</code> values directly and start their own <code>Store</code>, so they need no network, run in
+milliseconds and cannot interfere with each other. <code>mizan test --coverage</code> shows which routes they reach.</p>
+    </section>
+    <section id="4-serving" aria-labelledby="4-serving-h">
+      <h2 id="4-serving-h">4. Serving<a class="anchor" href="#4-serving" aria-label="Link to this section">#</a></h2>
+<p><code>http_serve(net, addr:, handler:, max_requests:)</code> listens and calls the handler for each request.
+The handler is a lambda that captures the store's handle. <code>sys.net.only("127.0.0.1")</code> narrows the network
+capability, so this program cannot connect anywhere else, even by mistake. With <code>max_requests: None</code> it
+serves until it is stopped:</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">import</span> std.http.{<span class="c-ty">Request</span>, <span class="c-ty">Response</span>, http_serve}
+
+<span class="c-kw">actor</span> <span class="c-ty">Hits</span> {
+  <span class="c-kw">var</span> n: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">on</span> <span class="c-fn">hit</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> {
+    n <span class="c-op">+=</span> <span class="c-num">1</span>
+    n
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> net <span class="c-op">=</span> sys.net.<span class="c-fn">only</span>(<span class="c-str">"127.0.0.1"</span>)
+  <span class="c-kw">let</span> r <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-con">none</span>) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> hits <span class="c-op">=</span> s.<span class="c-fn">start</span>(<span class="c-ty">Hits</span>())
+    <span class="c-kw">let</span> handler <span class="c-op">=</span> <span class="c-kw">fn</span>(<span class="c-fn">req</span>: <span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span> {
+      <span class="c-kw">let</span> n <span class="c-op">=</span> hits.<span class="c-fn">ask</span>(<span class="c-fn">hit</span>()).<span class="c-fn">or</span>(<span class="c-num">0</span>)
+      <span class="c-ty">Response</span>.<span class="c-fn">text</span>(<span class="c-num">200</span>, body: <span class="c-str">"request </span><span class="c-esc">${</span>n<span class="c-esc">}</span><span class="c-str">: </span><span class="c-esc">${</span>req.method<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>req.path<span class="c-esc">}</span><span class="c-esc">\n</span><span class="c-str">"</span>)
+    }
+    <span class="c-fn">http_serve</span>(net, addr: <span class="c-str">"127.0.0.1:8080"</span>, handler: handler, max_requests: <span class="c-ty">None</span>)
+  }
+  <span class="c-kw">match</span> r {
+    <span class="c-ty">Ok</span>(_) <span class="c-op">=&gt;</span> {}
+    <span class="c-ty">Err</span>(e) <span class="c-op">=&gt;</span> {
+      <span class="c-kw">let</span> _ <span class="c-op">=</span> sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"server stopped: "</span> <span class="c-op">+</span> e.<span class="c-fn">message</span>())
+    }
+  }
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">sh</figcaption><pre class="code" data-lang="sh" tabindex="0"><code>mizan run server.mz &amp;           # or: mizan build server.mz -o server &amp;&amp; ./server &amp;
+curl -s localhost:8080/hello    # request 1: GET /hello</code></pre></figure>
+    </section>
+    <section id="5-server-and-client-in-one-program" aria-labelledby="5-server-and-client-in-one-program-h">
+      <h2 id="5-server-and-client-in-one-program-h">5. Server and client in one program<a class="anchor" href="#5-server-and-client-in-one-program" aria-label="Link to this section">#</a></h2>
+<p>The last version of the service binds port 0 (the system picks a free one), serves exactly three requests
+in a task, and calls itself with <code>http_request</code>. This is also how to write an end-to-end test.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">import</span> std.http.{<span class="c-ty">Request</span>, <span class="c-ty">Response</span>, <span class="c-ty">HttpError</span>, <span class="c-ty">HttpLimits</span>, http_request, http_serve_on}
+<span class="c-kw">import</span> std.json.{<span class="c-ty">Json</span>}
+<span class="c-kw">import</span> std.net.{<span class="c-ty">Net</span>, <span class="c-ty">TcpListener</span>}
+
+<span class="c-kw">record</span> <span class="c-ty">Todo</span> {
+  id: <span class="c-ty">Int</span>
+  title: <span class="c-ty">String</span>
+}
+
+<span class="c-kw">actor</span> <span class="c-ty">Store</span> {
+  <span class="c-kw">var</span> todos: <span class="c-ty">List</span>[<span class="c-ty">Todo</span>] <span class="c-op">=</span> []
+  <span class="c-kw">var</span> next_id: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">1</span>
+  <span class="c-kw">on</span> <span class="c-fn">add</span>(title: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Todo</span> {
+    <span class="c-kw">let</span> t <span class="c-op">=</span> <span class="c-ty">Todo</span>(id: next_id, title: title)
+    todos.<span class="c-fn">push</span>(t)
+    next_id <span class="c-op">+=</span> <span class="c-num">1</span>
+    t
+  }
+  <span class="c-kw">on</span> <span class="c-fn">all</span>() <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Todo</span>] {
+    todos
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">todo_json</span>(t: <span class="c-ty">Todo</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Json</span> <span class="c-op">=</span> <span class="c-ty">JsonObj</span>(fields: [(<span class="c-str">"id"</span>, <span class="c-ty">JsonInt</span>(n: t.id)), (<span class="c-str">"title"</span>, <span class="c-ty">JsonStr</span>(s: t.title))])
+
+<span class="c-kw">fn</span> <span class="c-fn">route</span>(store: <span class="c-ty">Store</span>, req: <span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span> {
+  <span class="c-kw">match</span> (req.method, req.path) {
+    (<span class="c-str">"GET"</span>, <span class="c-str">"/todos"</span>) <span class="c-op">=&gt;</span> <span class="c-kw">match</span> store.<span class="c-fn">ask</span>(<span class="c-fn">all</span>()) {
+      <span class="c-ty">Ok</span>(ts) <span class="c-op">=&gt;</span> <span class="c-ty">Response</span>.<span class="c-fn">text</span>(<span class="c-num">200</span>, body: <span class="c-ty">JsonArr</span>(items: ts.<span class="c-fn">map</span>(todo_json)).<span class="c-fn">stringify</span>())
+      <span class="c-ty">Err</span>(_) <span class="c-op">=&gt;</span> <span class="c-ty">Response</span>.<span class="c-fn">text</span>(<span class="c-num">503</span>, body: <span class="c-str">"store unavailable"</span>)
+    }
+    (<span class="c-str">"POST"</span>, <span class="c-str">"/todos"</span>) <span class="c-op">=&gt;</span> <span class="c-kw">match</span> store.<span class="c-fn">ask</span>(<span class="c-fn">add</span>(title: req.body.<span class="c-fn">trim</span>())) {
+      <span class="c-ty">Ok</span>(t) <span class="c-op">=&gt;</span> <span class="c-ty">Response</span>.<span class="c-fn">text</span>(<span class="c-num">201</span>, body: <span class="c-fn">todo_json</span>(t).<span class="c-fn">stringify</span>())
+      <span class="c-ty">Err</span>(_) <span class="c-op">=&gt;</span> <span class="c-ty">Response</span>.<span class="c-fn">text</span>(<span class="c-num">503</span>, body: <span class="c-str">"store unavailable"</span>)
+    }
+    _ <span class="c-op">=&gt;</span> <span class="c-ty">Response</span>.<span class="c-fn">text</span>(<span class="c-num">404</span>, body: <span class="c-str">"not found"</span>)
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">demo</span>(net: <span class="c-ty">Net</span>, l: <span class="c-ty">TcpListener</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">List</span>[<span class="c-ty">String</span>], <span class="c-ty">HttpError</span>] {
+  <span class="c-kw">let</span> base <span class="c-op">=</span> <span class="c-str">"http://127.0.0.1:</span><span class="c-esc">${</span>l.<span class="c-fn">port</span>()<span class="c-esc">}</span><span class="c-str">/todos"</span>
+  <span class="c-kw">scope</span>(deadline: <span class="c-num">10</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> store <span class="c-op">=</span> s.<span class="c-fn">start</span>(<span class="c-ty">Store</span>())
+    <span class="c-kw">let</span> server <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(
+      <span class="c-kw">fn</span>() <span class="c-op">=&gt;</span> <span class="c-fn">http_serve_on</span>(l, handler: <span class="c-kw">fn</span>(<span class="c-fn">req</span>) <span class="c-op">=&gt;</span> <span class="c-fn">route</span>(store, req: req), max_requests: <span class="c-ty">Some</span>(<span class="c-num">3</span>), limits: <span class="c-ty">HttpLimits</span>.<span class="c-fn">standard</span>()),
+    )
+    <span class="c-kw">var</span> seen: <span class="c-ty">List</span>[<span class="c-ty">String</span>] <span class="c-op">=</span> []
+    <span class="c-kw">for</span> body <span class="c-kw">in</span> [<span class="c-str">"buy milk"</span>, <span class="c-str">"write docs"</span>] {
+      <span class="c-kw">let</span> r <span class="c-op">=</span> <span class="c-fn">http_request</span>(net, method: <span class="c-str">"POST"</span>, url: base, headers: <span class="c-ty">Map</span>.<span class="c-fn">empty</span>(), body: body)<span class="c-op">?</span>
+      seen.<span class="c-fn">push</span>(<span class="c-str">"</span><span class="c-esc">${</span>r.status<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>r.body<span class="c-esc">}</span><span class="c-str">"</span>)
+    }
+    <span class="c-kw">let</span> r <span class="c-op">=</span> <span class="c-fn">http_request</span>(net, method: <span class="c-str">"GET"</span>, url: base, headers: <span class="c-ty">Map</span>.<span class="c-fn">empty</span>(), body: <span class="c-str">""</span>)<span class="c-op">?</span>
+    seen.<span class="c-fn">push</span>(<span class="c-str">"</span><span class="c-esc">${</span>r.status<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>r.body<span class="c-esc">}</span><span class="c-str">"</span>)
+    server.<span class="c-fn">join</span>()<span class="c-op">?</span>
+    <span class="c-ty">Ok</span>(seen)
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> net <span class="c-op">=</span> sys.net.<span class="c-fn">only</span>(<span class="c-str">"127.0.0.1"</span>)
+  <span class="c-kw">let</span> lines <span class="c-op">=</span> <span class="c-kw">match</span> net.<span class="c-fn">listen</span>(<span class="c-str">"127.0.0.1:0"</span>) {
+    <span class="c-ty">Ok</span>(l) <span class="c-op">=&gt;</span> <span class="c-kw">match</span> <span class="c-fn">demo</span>(net, l: l) {
+      <span class="c-ty">Ok</span>(seen) <span class="c-op">=&gt;</span> seen
+      <span class="c-ty">Err</span>(e) <span class="c-op">=&gt;</span> [<span class="c-str">"error: "</span> <span class="c-op">+</span> e.<span class="c-fn">message</span>()]
+    }
+    <span class="c-ty">Err</span>(e) <span class="c-op">=&gt;</span> [<span class="c-str">"listen: "</span> <span class="c-op">+</span> e.<span class="c-fn">message</span>()]
+  }
+  sys.out.<span class="c-fn">print_line</span>(lines.<span class="c-fn">join</span>(<span class="c-str">"</span><span class="c-esc">\n</span><span class="c-str">"</span>))
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>201 {"id":1,"title":"buy milk"}
+201 {"id":2,"title":"write docs"}
+200 [{"id":1,"title":"buy milk"},{"id":2,"title":"write docs"}]</code></pre></figure>
+<p>The same program builds to a native executable with <code>mizan build</code>, where the server task and the client
+run on separate threads.</p>
+    </section>
+    <section id="what-stdhttp-does-not-do-yet" aria-labelledby="what-stdhttp-does-not-do-yet-h">
+      <h2 id="what-stdhttp-does-not-do-yet-h">What <code>std.http</code> does not do yet<a class="anchor" href="#what-stdhttp-does-not-do-yet" aria-label="Link to this section">#</a></h2>
+<ul>
+<li><strong>Concurrent connections.</strong> <code>http_serve</code> answers one request at a time; there is no keep-alive, HTTP/2 or
+streaming body. Put it behind a reverse proxy for anything public.</li>
+<li><strong>Routing helpers, path parameters, middleware, cookies, sessions, templates.</strong> These are what <code>std.web</code>
+adds; until then a <code>match</code> on <code>(method, path)</code> and <code>path.split("/")</code> do the job.</li>
+<li><strong>A database driver.</strong> There is no SQL client in the standard library yet.</li>
+<li><strong>Wasm.</strong> Networking is not available in <code>wasm32-wasi</code> builds (<a href="https://github.com/xmonader/mizan/blob/main/docs/wasm.md">wasm.md</a>).</li>
+<li><strong>HTTPS</strong> is there: <code>https_serve</code> and <code>https://</code> URLs use <code>std.tls</code> (<a href="https://github.com/xmonader/mizan/blob/main/docs/tls.md">tls.md</a>).</li>
+</ul>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

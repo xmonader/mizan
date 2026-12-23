@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Language reference - Mizan</title>
+<meta name="description" content="This reference states the rules of Mizan as the v0.8 toolchain implements them. Each rule that the checker enforces names the diagnostic code it reports, and &lt;a href=&quot;../reference/errors.html&quot;&gt;Diagnostic codes&lt;/a&gt; lists every code with a link back to its rule. Where the implementation differs from the design, the &lt;a href=&quot;https://github.com/xmonader/mizan/blob/main/docs/DESIGN.md&quot;&gt;design document&lt;/a&gt; and the README's &quot;Deviations&quot; section say so; this reference follows the implementation.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html" aria-current="page">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Language reference</h1>
+    <p>This reference states the rules of Mizan as the v0.8 toolchain implements them. Each rule that the checker enforces names the diagnostic code it reports, and <a href="../reference/errors.html">Diagnostic codes</a> lists every code with a link back to its rule. Where the implementation differs from the design, the <a href="https://github.com/xmonader/mizan/blob/main/docs/DESIGN.md">design document</a> and the README's "Deviations" section say so; this reference follows the implementation.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+
+  <article>
+<p>Every <code>mizan</code> example on these pages is a whole program that <code>mizan test --doc docs/reference/</code> checks
+and, when it has <code>main</code>, runs, comparing the output shown below it.</p>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Chapter</th><th scope="col">What it covers</th></tr></thead>
+<tbody>
+<tr><td><a href="../reference/lexical.html">Lexical structure</a></td><td>comments, significant newlines, tokens, numbers, strings, operators</td></tr>
+<tr><td><a href="../reference/types.html">Types</a></td><td>built-in types, numbers, records and enums, generics, inference, refinement and distinct types, <code>dyn</code>, resources</td></tr>
+<tr><td><a href="../reference/expressions.html">Expressions</a></td><td>names, operators, calls and named arguments, methods, indexing, <code>if</code>, <code>match</code>, lambdas, pipelines, <code>?</code>, <code>with</code>, quantifiers</td></tr>
+<tr><td><a href="../reference/statements.html">Statements</a></td><td><code>let</code> and <code>var</code>, assignment, <code>assert</code>, expression statements, loops</td></tr>
+<tr><td><a href="../reference/items.html">Items</a></td><td>functions, constants, records, enums, aliases, traits and impls, actors, tests, benches and snapshots, macros, foreign functions, <code>main</code></td></tr>
+<tr><td><a href="../reference/modules.html">Modules and packages</a></td><td>modules, imports, visibility, projects, packages, capability manifests</td></tr>
+<tr><td><a href="../reference/contracts.html">Contracts</a></td><td><code>requires</code>, <code>ensures</code>, invariants, loop invariants and measures, purity, laws, static verification, ghost code</td></tr>
+<tr><td><a href="../reference/concurrency.html">Concurrency</a></td><td>scopes and tasks, <code>par_map</code>, channels, <code>select</code>, actors</td></tr>
+<tr><td><a href="../reference/macros.html">Macros</a></td><td>using, declaring, quoting and repetition</td></tr>
+<tr><td><a href="../reference/memory.html">Memory model</a></td><td>values and copy on write, <code>inout</code>, closures, capabilities, resources</td></tr>
+<tr><td><a href="../reference/errors.html">Diagnostic codes</a></td><td>every error and warning code</td></tr>
+</tbody></table></div>
+<p>The standard library has its own reference, generated from doc comments with <code>mizan doc --std</code>
+(on the website under Std).</p>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

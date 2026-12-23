@@ -109,6 +109,10 @@ jobs:
         run: cargo build --release
       - name: Samples
         run: STRICT=1 bash site/tools/check_samples.sh
+      - name: Generated pages (std/, reference/, guide/) match their sources
+        run: target/release/mizan doc --site site --check
+      - name: Examples in the reference and guides
+        run: target/release/mizan test --doc docs/reference docs/guide docs/tooling.md
       - name: HTML structure and links
         run: python3 site/tools/check_site.py
 

@@ -21,6 +21,9 @@
         <li><a href="index.html">Home</a></li>
         <li><a href="tour.html">Tour</a></li>
         <li><a href="start.html" aria-current="page">Get started</a></li>
+        <li><a href="guide/index.html">Guides</a></li>
+        <li><a href="reference/index.html">Reference</a></li>
+        <li><a href="std/index.html">Std</a></li>
         <li><a href="proof.html">Proof</a></li>
         <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
       </ul>
@@ -48,6 +51,7 @@
       <li><a href="#editors">Editors</a></li>
       <li><a href="#repl">The REPL</a></li>
       <li><a href="#packages">Packages</a></li>
+      <li><a href="#next">Where next</a></li>
     </ol>
   </nav>
 
@@ -116,7 +120,13 @@ hello from hello</code></pre><!-- /out -->
         <dt><code>mizan check &lt;file|project&gt; [--format json]</code></dt>
         <dd>Types only. Every diagnostic has a stable code, a location and a source snippet.</dd>
         <dt><code>mizan test &lt;file|project&gt;</code></dt>
-        <dd>Run <code>test</code> blocks and property-test trait laws (<a href="tour.html#testing">tour</a>).</dd>
+        <dd>Run <code>test</code> blocks and property-test trait laws (<a href="tour.html#testing">tour</a>). <code>-k NAME</code> filters, <code>--jobs N</code>, <code>--junit FILE</code>, <code>--coverage</code>, <code>--lcov FILE</code>, <code>--coverage-dir DIR</code>; <code>--doc</code> runs the examples in doc comments and Markdown (<a href="guide/tooling.html">tooling</a>).</dd>
+        <dt><code>mizan doc &lt;file|project&gt; [-o DIR] [--format markdown]</code></dt>
+        <dd>API documentation from doc comments; <code>mizan doc --std</code> for the <a href="std/index.html">standard library</a>.</dd>
+        <dt><code>mizan debug &lt;file&gt; [args...]</code>, <code>mizan dap</code></dt>
+        <dd>A terminal debugger on the interpreter, and the same engine over the Debug Adapter Protocol for editors.</dd>
+        <dt><code>mizan run --profile</code>, <code>mizan build --profile</code>, <code>mizan bench</code></dt>
+        <dd>A flat profile and folded stacks for flame graphs, in the interpreter or a native build; timings of <code>bench</code> blocks.</dd>
         <dt><code>mizan fmt &lt;file|dir&gt; [--check]</code></dt>
         <dd>Rewrite files in the one canonical style. <code>--check</code> changes nothing and exits 1 if a file differs.</dd>
         <dt><code>mizan expand &lt;file|project&gt;</code></dt>
@@ -280,6 +290,16 @@ area = 12</code></pre><!-- /out -->
 1 error(s)</code></pre><!-- /out -->
       </figure>
       <p>Also in <code>mizan pkg</code>: <code>add</code>, <code>update</code>, <code>vendor</code>, <code>diff-api</code> and <code>check-version</code> (classify public API changes and require a matching semver bump), and <code>keygen</code>, <code>publish</code>, <code>yank</code> and <code>transfer</code> for the registry. <code>mizan registry serve</code> runs a registry that stores signed archives by content hash and records every change in an append-only Merkle log, with audit paths and consistency proofs the client checks. <code>publish</code> runs the checks and tests and refuses a version bump that does not match the API change.</p>
+    </section>
+
+    <section id="next" aria-labelledby="next-h">
+      <h2 id="next-h">9. Where next<a class="anchor" href="#next" aria-label="Link to this section">#</a></h2>
+      <ul>
+        <li>Coming from another language: <a href="guide/python.html">Mizan for Python programmers</a>, <a href="guide/go.html">for Go programmers</a>, <a href="guide/ruby.html">for Ruby programmers</a>.</li>
+        <li>Build something: <a href="guide/tutorial-cli.html">a command-line tool</a>, <a href="guide/tutorial-web.html">a small web service</a>.</li>
+        <li>Look a rule up: the <a href="reference/index.html">language reference</a> and the <a href="reference/errors.html">diagnostic codes</a>.</li>
+        <li>Find a function: the <a href="std/index.html">standard library reference</a>.</li>
+      </ul>
     </section>
   </article>
 </div>

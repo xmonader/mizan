@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Items - Mizan</title>
+<meta name="description" content="A module is a sequence of items: functions, constants, records, enums, type aliases, traits, impls, actors, tests, macros and foreign blocks.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html" aria-current="page">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Items</h1>
+    <p>A module is a sequence of items: functions, constants, records, enums, type aliases, traits, impls, actors, tests, macros and foreign blocks.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#top-level-items">Top-level items</a></li>
+      <li><a href="#functions">Functions</a></li>
+      <li><a href="#constants">Constants</a></li>
+      <li><a href="#records">Records</a></li>
+      <li><a href="#enums">Enums</a></li>
+      <li><a href="#type-aliases">Type aliases</a></li>
+      <li><a href="#traits-and-impls">Traits and impls</a></li>
+      <li><a href="#actors">Actors</a></li>
+      <li><a href="#tests-benchmarks-and-snapshots">Tests, benchmarks and snapshots</a></li>
+      <li><a href="#macros">Macros</a></li>
+      <li><a href="#foreign-functions">Foreign functions</a></li>
+      <li><a href="#the-main-function">The main function</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="top-level-items" aria-labelledby="top-level-items-h">
+      <h2 id="top-level-items-h">Top-level items<a class="anchor" href="#top-level-items" aria-label="Link to this section">#</a></h2>
+<p>Items may come in any order; every item sees every other one. <code>pub</code> makes an item visible to other modules
+(<a href="../reference/modules.html#visibility">modules</a>). Top-level names must be unique across the whole program, a project's
+private names included, and enum variant names too (<a href="../reference/errors.html#m0104">M0104</a>).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">total</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">1</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">total</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">2</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+    </section>
+    <section id="functions" aria-labelledby="functions-h">
+      <h2 id="functions-h">Functions<a class="anchor" href="#functions" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">text</figcaption><pre class="code" data-lang="text" tabindex="0"><code>[pub] [@total | @proved] fn name[T: Bound, ...](first: T, second: U, ...) -&gt; R
+  requires cond        // zero or more
+  ensures cond         // zero or more; `result` is the return value
+  decreases measure    // for recursion
+{ body }               // or `= expr`</code></pre></figure>
+<p>A missing return type means <code>Unit</code>; a <code>pub</code> function must write it (<a href="../reference/errors.html#m0106">M0106</a>). Parameters are
+values; <code>inout p: T</code> lets the function write back to the caller's variable (<a href="../reference/memory.html#inout-parameters">memory model</a>),
+and <code>sink p: T</code> takes ownership of a resource. A function is <strong>pure</strong> exactly when no parameter's type holds a
+capability; contracts may only call pure functions. <code>ghost fn</code> and <code>lemma</code> exist only for proofs
+(<a href="../reference/contracts.html#ghost-code-and-lemmas">contracts</a>). Contracts are in <a href="../reference/contracts.html">contracts</a>.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">mean</span>(xs: <span class="c-ty">List</span>[<span class="c-ty">Float64</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span>
+  <span class="c-kw">requires</span> xs.<span class="c-fn">len</span>() <span class="c-op">&gt;</span> <span class="c-num">0</span>
+{
+  <span class="c-kw">var</span> s <span class="c-op">=</span> <span class="c-num">0.0</span>
+  <span class="c-kw">for</span> x <span class="c-kw">in</span> xs {
+    s <span class="c-op">+=</span> x
+  }
+  s <span class="c-op">/</span> xs.<span class="c-fn">len</span>().<span class="c-fn">to_float</span>()
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">swap</span>(<span class="c-kw">inout</span> a: <span class="c-ty">Int</span>, <span class="c-kw">inout</span> b: <span class="c-ty">Int</span>) {
+  <span class="c-kw">let</span> t <span class="c-op">=</span> a
+  a <span class="c-op">=</span> b
+  b <span class="c-op">=</span> t
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">var</span> x <span class="c-op">=</span> <span class="c-num">1</span>
+  <span class="c-kw">var</span> y <span class="c-op">=</span> <span class="c-num">2</span>
+  <span class="c-fn">swap</span>(<span class="c-kw">inout</span> x, b: <span class="c-kw">inout</span> y)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">mean</span>([<span class="c-num">1.0</span>, <span class="c-num">2.0</span>, <span class="c-num">6.0</span>])<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>x<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>y<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>3.0 2 1</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">greet</span>() {}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+    </section>
+    <section id="constants" aria-labelledby="constants-h">
+      <h2 id="constants-h">Constants<a class="anchor" href="#constants" aria-label="Link to this section">#</a></h2>
+<p><code>const NAME: T = expr</code> is a pure value with a <code>SCREAMING_CASE</code> name. Its initializer may not loop, start
+tasks or return early (<a href="../reference/errors.html#m0131">M0131</a>), and constants may not refer to themselves, directly or
+through others (<a href="../reference/errors.html#m0130">M0130</a>).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">const</span> <span class="c-ty">LIMIT</span>: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">10</span>
+
+<span class="c-kw">const</span> <span class="c-ty">DOUBLE_LIMIT</span>: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-ty">LIMIT</span> <span class="c-op">*</span> <span class="c-num">2</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-ty">LIMIT</span><span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-ty">DOUBLE_LIMIT</span><span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>10 20</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">const</span> <span class="c-ty">A</span>: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-ty">B</span> <span class="c-op">+</span> <span class="c-num">1</span>
+
+<span class="c-kw">const</span> <span class="c-ty">B</span>: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-ty">A</span> <span class="c-op">+</span> <span class="c-num">1</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+    </section>
+    <section id="records" aria-labelledby="records-h">
+      <h2 id="records-h">Records<a class="anchor" href="#records" aria-label="Link to this section">#</a></h2>
+<p><code>record Name[T] { field: Type ... invariant cond ... }</code>. An invariant is checked when a value is built, by
+<code>with</code>, and when a field of a <code>var</code> is written. <code>resource record</code> makes the type affine and may have a
+<code>drop { ... }</code> block (<a href="../reference/memory.html#resources">memory model</a>).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">record</span> <span class="c-ty">Span</span> {
+  lo: <span class="c-ty">Int</span>
+  hi: <span class="c-ty">Int</span>
+  <span class="c-kw">invariant</span> lo <span class="c-op">&lt;=</span> hi
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> r <span class="c-op">=</span> <span class="c-ty">Span</span>(lo: <span class="c-num">1</span>, hi: <span class="c-num">5</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>r<span class="c-esc">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  <span class="c-kw">let</span> bad <span class="c-op">=</span> r <span class="c-kw">with</span> { lo: <span class="c-num">9</span> }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>bad<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>Span(lo: 1, hi: 5)
+panic: invariant of `Span` violated: `lo &lt;= hi`
+  --&gt; docs/reference/items.md:115:13
+    |
+115 |   let bad = r with { lo: 9 }
+    |             ^^^^^^^^^^^^^^^^
+  = where lo = 9, hi = 5</code></pre></figure>
+    </section>
+    <section id="enums" aria-labelledby="enums-h">
+      <h2 id="enums-h">Enums<a class="anchor" href="#enums" aria-label="Link to this section">#</a></h2>
+<p><code>enum Name[T] { Variant(field: Type, ...) ... }</code>. A variant without fields is written bare. Variants are
+built and matched unqualified (<code>Some(1)</code>, <code>Circle(radius: 1.0)</code>); <code>Shape.Circle</code> also works.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">enum</span> <span class="c-ty">Tree</span> {
+  <span class="c-ty">Leaf</span>
+  <span class="c-ty">Node</span>(left: <span class="c-ty">Tree</span>, value: <span class="c-ty">Int</span>, right: <span class="c-ty">Tree</span>)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">sum</span>(t: <span class="c-ty">Tree</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-kw">match</span> t {
+  <span class="c-ty">Leaf</span> <span class="c-op">=&gt;</span> <span class="c-num">0</span>
+  <span class="c-ty">Node</span>(left: l, value: v, right: r) <span class="c-op">=&gt;</span> <span class="c-fn">sum</span>(l) <span class="c-op">+</span> v <span class="c-op">+</span> <span class="c-fn">sum</span>(r)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> t <span class="c-op">=</span> <span class="c-ty">Node</span>(left: <span class="c-ty">Node</span>(left: <span class="c-ty">Leaf</span>, value: <span class="c-num">1</span>, right: <span class="c-ty">Leaf</span>), value: <span class="c-num">2</span>, right: <span class="c-ty">Leaf</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">sum</span>(t)<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>3</code></pre></figure>
+    </section>
+    <section id="type-aliases" aria-labelledby="type-aliases-h">
+      <h2 id="type-aliases-h">Type aliases<a class="anchor" href="#type-aliases" aria-label="Link to this section">#</a></h2>
+<p><code>type Name = T</code> is a plain alias; <code>type Name = Base range lo..=hi where pred</code> a refinement; <code>type Name =
+distinct T</code> a new type (<a href="../reference/types.html#refinement-types">types</a>).</p>
+    </section>
+    <section id="traits-and-impls" aria-labelledby="traits-and-impls-h">
+      <h2 id="traits-and-impls-h">Traits and impls<a class="anchor" href="#traits-and-impls" aria-label="Link to this section">#</a></h2>
+<p>A trait lists method signatures, optional default bodies, associated types (<code>type Item</code>) and laws. <code>impl
+Trait for Type { ... }</code> implements it; <code>impl Type { ... }</code> adds inherent methods. A method whose first
+parameter is <code>self</code> is called on a value; one without it is called on the type (<code>T.empty()</code>). Methods are
+private unless <code>pub</code>. A generic impl is written <code>impl[T: Show] Show for List[T]</code>.</p>
+<ul>
+<li>A missing method, or a signature that differs from the trait's, is <a href="../reference/errors.html#m0701">M0701</a>; calling a
+bounded generic function with a type that lacks the impl is M0701 too.</li>
+<li>Two impls of one trait for one type are <a href="../reference/errors.html#m0702">M0702</a>, and generic impls that could both apply
+are <a href="../reference/errors.html#m0706">M0706</a>.</li>
+<li>Methods can be added only to named types and the built-in value types (<a href="../reference/errors.html#m0704">M0704</a>); a std
+trait implemented for a std type is an orphan (<a href="../reference/errors.html#m0707">M0707</a>).</li>
+<li>Associated types must be given in the impl (<a href="../reference/errors.html#m0708">M0708</a>), known to the trait
+(<a href="../reference/errors.html#m0709">M0709</a>) and used consistently (<a href="../reference/errors.html#m0710">M0710</a>).</li>
+<li><code>impl From[E] for F</code> lets <code>?</code> convert errors (<a href="../reference/expressions.html#the-question-mark-operator">expressions</a>).</li>
+<li>A law is an equation every impl must satisfy; <code>mizan test</code> checks it on generated values and <code>@proved(laws)</code>
+proves it (<a href="../reference/contracts.html#laws">contracts</a>).</li>
+</ul>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">trait</span> <span class="c-ty">Describe</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span>
+  <span class="c-kw">fn</span> <span class="c-fn">describe</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"this is </span><span class="c-esc">${</span><span class="c-con">self</span>.<span class="c-fn">name</span>()<span class="c-esc">}</span><span class="c-str">"</span>
+}
+
+<span class="c-kw">record</span> <span class="c-ty">Cat</span> {
+  lives: <span class="c-ty">Int</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Describe</span> <span class="c-kw">for</span> <span class="c-ty">Cat</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"a cat with </span><span class="c-esc">${</span><span class="c-con">self</span>.lives<span class="c-esc">}</span><span class="c-str"> lives"</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Cat</span> {
+  <span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">kitten</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Cat</span> <span class="c-op">=</span> <span class="c-ty">Cat</span>(lives: <span class="c-num">9</span>)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-ty">Cat</span>.<span class="c-fn">kitten</span>().<span class="c-fn">describe</span>())
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>this is a cat with 9 lives</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">trait</span> <span class="c-ty">Describe</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span>
+}
+
+<span class="c-kw">record</span> <span class="c-ty">Cat</span> {
+  lives: <span class="c-ty">Int</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Describe</span> <span class="c-kw">for</span> <span class="c-ty">Cat</span> {}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">trait</span> <span class="c-ty">Describe</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Describe</span> <span class="c-kw">for</span> <span class="c-ty">Int</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"int"</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Describe</span> <span class="c-kw">for</span> <span class="c-ty">Int</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">name</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"integer"</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+    </section>
+    <section id="actors" aria-labelledby="actors-h">
+      <h2 id="actors-h">Actors<a class="anchor" href="#actors" aria-label="Link to this section">#</a></h2>
+<p><code>actor Name { var field: T = init ... invariant cond ... on handler(args) -&gt; R { } }</code> declares a type whose
+state is changed only by its handlers, one message at a time. Actors are started in a scope and talked to
+with <code>send</code> and <code>ask</code> (<a href="../reference/concurrency.html#actors">concurrency</a>).</p>
+    </section>
+    <section id="tests-benchmarks-and-snapshots" aria-labelledby="tests-benchmarks-and-snapshots-h">
+      <h2 id="tests-benchmarks-and-snapshots-h">Tests, benchmarks and snapshots<a class="anchor" href="#tests-benchmarks-and-snapshots" aria-label="Link to this section">#</a></h2>
+<p><code>test "name" { ... }</code> passes unless it panics; <code>test "name" for pattern in rows { ... }</code> runs once per row and
+reports each row. <code>snapshot "name" { expr }</code> compares the value of <code>expr</code> with a stored file, and <code>bench
+"name" { ... }</code> is timed by <code>mizan bench</code>. Test bodies are pure: they get no <code>System</code>, and use fakes such as
+<code>Out.fake()</code> for code that takes a capability. All of this is in <a href="../guide/tooling.html#the-test-runner-mizan-test">tooling</a>.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">add</span>(a: <span class="c-ty">Int</span>, b: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> a <span class="c-op">+</span> b
+
+<span class="c-kw">test</span> <span class="c-str">"adds"</span> {
+  <span class="c-kw">assert</span> <span class="c-fn">add</span>(<span class="c-num">1</span>, b: <span class="c-num">2</span>) <span class="c-op">==</span> <span class="c-num">3</span>
+}
+
+<span class="c-kw">test</span> <span class="c-str">"table"</span> <span class="c-kw">for</span> (a, b, want) <span class="c-kw">in</span> [(<span class="c-num">1</span>, <span class="c-num">1</span>, <span class="c-num">2</span>), (<span class="c-num">2</span>, <span class="c-num">3</span>, <span class="c-num">5</span>)] {
+  <span class="c-kw">assert</span> <span class="c-fn">add</span>(a, b: b) <span class="c-op">==</span> want
+}</code></pre></figure>
+    </section>
+    <section id="macros" aria-labelledby="macros-h">
+      <h2 id="macros-h">Macros<a class="anchor" href="#macros" aria-label="Link to this section">#</a></h2>
+<p><code>macro fn name(p: Kind, ...) -&gt; Kind { ... }</code> runs at compile time and produces syntax; it is used as
+<code>name!(...)</code>, <code>name! { ... }</code> or <code>@name(...)</code> on an item (<a href="../reference/macros.html">macros</a>).</p>
+    </section>
+    <section id="foreign-functions" aria-labelledby="foreign-functions-h">
+      <h2 id="foreign-functions-h">Foreign functions<a class="anchor" href="#foreign-functions" aria-label="Link to this section">#</a></h2>
+<p>A module marked <code>@trusted</code>, in a package whose <code>mizan.toml</code> says <code>trusted = true</code> (<a href="../reference/errors.html#m0125">M0125</a>),
+may declare <code>foreign "C" lib "name" { fn ... }</code> blocks and use the raw C types <code>CInt</code>, <code>CLong</code>, <code>CDouble</code>,
+<code>CSize</code>, <code>CStr</code> and <code>Ptr[T]</code>; elsewhere they are <a href="../reference/errors.html#m0126">M0126</a>. Raw types may not appear in a
+<code>pub</code> signature (<a href="../reference/errors.html#m0127">M0127</a>), a function that calls a foreign function needs a <code>Foreign</code>
+capability parameter (<a href="../reference/errors.html#m0128">M0128</a>), and a signature the bridge cannot call is
+<a href="../reference/errors.html#m0129">M0129</a>. <code>@export("C")</code> exports a function to C. Details: <a href="https://github.com/xmonader/mizan/blob/main/docs/ffi.md">FFI</a>.</p>
+    </section>
+    <section id="the-main-function" aria-labelledby="the-main-function-h">
+      <h2 id="the-main-function-h">The main function<a class="anchor" href="#the-main-function" aria-label="Link to this section">#</a></h2>
+<p>A program's entry point is <code>fn main(sys: System) -&gt; Unit</code> or <code>fn main(sys: System) -&gt; Result[Unit, E]</code>; the
+parameter may be left out. <code>mizan run</code> exits with 1 when <code>main</code> returns <code>Err</code>. Any other signature is
+<a href="../reference/errors.html#m0801">M0801</a>.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> n</code></pre></figure>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

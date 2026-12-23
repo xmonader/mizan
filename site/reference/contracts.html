@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contracts - Mizan</title>
+<meta name="description" content="Contracts are part of a declaration: &lt;code&gt;requires&lt;/code&gt;, &lt;code&gt;ensures&lt;/code&gt;, &lt;code&gt;invariant&lt;/code&gt; and &lt;code&gt;decreases&lt;/code&gt;. Every contract is checked at run time by default. Code marked &lt;code&gt;@total&lt;/code&gt; or &lt;code&gt;@proved&lt;/code&gt; is also verified statically by &lt;code&gt;mizan prove&lt;/code&gt; with an SMT solver, and the examples marked &lt;code&gt;prove&lt;/code&gt; below are checked that way by the docs' test run (skipped where no solver is installed).">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html" aria-current="page">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Contracts</h1>
+    <p>Contracts are part of a declaration: <code>requires</code>, <code>ensures</code>, <code>invariant</code> and <code>decreases</code>. Every contract is checked at run time by default. Code marked <code>@total</code> or <code>@proved</code> is also verified statically by <code>mizan prove</code> with an SMT solver, and the examples marked <code>prove</code> below are checked that way by the docs' test run (skipped where no solver is installed).</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#preconditions-and-postconditions">Preconditions and postconditions</a></li>
+      <li><a href="#invariants">Invariants</a></li>
+      <li><a href="#loop-invariants-and-measures">Loop invariants and measures</a></li>
+      <li><a href="#purity">Purity</a></li>
+      <li><a href="#laws">Laws</a></li>
+      <li><a href="#static-verification">Static verification</a></li>
+      <li><a href="#termination">Termination</a></li>
+      <li><a href="#ghost-code-and-lemmas">Ghost code and lemmas</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="preconditions-and-postconditions" aria-labelledby="preconditions-and-postconditions-h">
+      <h2 id="preconditions-and-postconditions-h">Preconditions and postconditions<a class="anchor" href="#preconditions-and-postconditions" aria-label="Link to this section">#</a></h2>
+<p><code>requires cond</code> must hold when the function is called; a failure blames the caller and names the call site.
+<code>ensures cond</code> must hold when it returns; <code>result</code> is the return value. A failure prints the clause and the
+values of its variables.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">isqrt</span>(n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>
+  <span class="c-kw">requires</span> n <span class="c-op">&gt;=</span> <span class="c-num">0</span>
+  <span class="c-kw">ensures</span> <span class="c-con">result</span> <span class="c-op">*</span> <span class="c-con">result</span> <span class="c-op">&lt;=</span> n <span class="c-kw">and</span> n <span class="c-op">&lt;</span> (<span class="c-con">result</span> <span class="c-op">+</span> <span class="c-num">1</span>) <span class="c-op">*</span> (<span class="c-con">result</span> <span class="c-op">+</span> <span class="c-num">1</span>)
+{
+  <span class="c-kw">var</span> r <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">while</span> (r <span class="c-op">+</span> <span class="c-num">1</span>) <span class="c-op">*</span> (r <span class="c-op">+</span> <span class="c-num">1</span>) <span class="c-op">&lt;=</span> n {
+    r <span class="c-op">+=</span> <span class="c-num">1</span>
+  }
+  r
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">isqrt</span>(<span class="c-num">17</span>)<span class="c-esc">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">isqrt</span>(<span class="c-op">-</span><span class="c-num">1</span>)<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>4
+panic: precondition failed: `n &gt;= 0`
+  --&gt; docs/reference/contracts.md:28:25
+   |
+28 |   sys.out.print_line("${isqrt(-1)}")
+   |                         ^^^^^^^^^
+  = where n = -1
+  = the caller of `isqrt` must ensure it (declared at docs/reference/contracts.md:16:12)</code></pre></figure>
+<p><code>old(e)</code> in an <code>ensures</code> clause is the value of <code>e</code> when the call started, for <code>inout</code> parameters:</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">deposit</span>(<span class="c-kw">inout</span> balance: <span class="c-ty">Int</span>, amount: <span class="c-ty">Int</span>)
+  <span class="c-kw">requires</span> amount <span class="c-op">&gt;</span> <span class="c-num">0</span>
+  <span class="c-kw">ensures</span> balance <span class="c-op">==</span> <span class="c-fn">old</span>(balance) <span class="c-op">+</span> amount
+{
+  balance <span class="c-op">+=</span> amount
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">var</span> b <span class="c-op">=</span> <span class="c-num">10</span>
+  <span class="c-fn">deposit</span>(<span class="c-kw">inout</span> b, amount: <span class="c-num">5</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>b<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>15</code></pre></figure>
+    </section>
+    <section id="invariants" aria-labelledby="invariants-h">
+      <h2 id="invariants-h">Invariants<a class="anchor" href="#invariants" aria-label="Link to this section">#</a></h2>
+<p>A record's <code>invariant</code> holds for every value of the type: it is checked when a value is built, by <code>with</code>, and
+when a field is assigned (<a href="../reference/items.html#records">items</a>). An actor's invariant is checked after every handler
+(<a href="../reference/concurrency.html#actors">concurrency</a>).</p>
+    </section>
+    <section id="loop-invariants-and-measures" aria-labelledby="loop-invariants-and-measures-h">
+      <h2 id="loop-invariants-and-measures-h">Loop invariants and measures<a class="anchor" href="#loop-invariants-and-measures" aria-label="Link to this section">#</a></h2>
+<p>A <code>while</code> loop may carry <code>invariant</code> clauses, checked before every test of the condition, and a <code>decreases</code>
+measure, which must stay <code>&gt;= 0</code> and strictly decrease from one iteration to the next. A recursive function
+writes <code>decreases</code> among its contracts.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">var</span> i <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">var</span> n <span class="c-op">=</span> <span class="c-num">3</span>
+  <span class="c-kw">while</span> i <span class="c-op">&lt;</span> <span class="c-num">10</span>
+    <span class="c-kw">decreases</span> n
+  {
+    i <span class="c-op">+=</span> <span class="c-num">1</span>
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>i<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>panic: loop measure did not decrease: `n`
+  --&gt; docs/reference/contracts.md:81:15
+   |
+81 |     decreases n
+   |               ^
+  = where n = 3
+  = it was 3 on the previous iteration and is 3 now</code></pre></figure>
+    </section>
+    <section id="purity" aria-labelledby="purity-h">
+      <h2 id="purity-h">Purity<a class="anchor" href="#purity" aria-label="Link to this section">#</a></h2>
+<p>Contracts, invariants, refinement predicates, <code>assert</code> and laws may only call pure functions: functions with
+no capability among their parameters. Anything else is <a href="../reference/errors.html#m0501">M0501</a>. Purity is decided by
+types, so it cannot be hidden behind a helper.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">log_and_check</span>(out: <span class="c-ty">Out</span>, x: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span> {
+  <span class="c-kw">let</span> _ <span class="c-op">=</span> out.<span class="c-fn">print_line</span>(<span class="c-str">"checking"</span>)
+  x <span class="c-op">&gt;</span> <span class="c-num">0</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">f</span>(out: <span class="c-ty">Out</span>, x: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>
+  <span class="c-kw">requires</span> <span class="c-fn">log_and_check</span>(out, x: x)
+<span class="c-op">=</span> x
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+    </section>
+    <section id="laws" aria-labelledby="laws-h">
+      <h2 id="laws-h">Laws<a class="anchor" href="#laws" aria-label="Link to this section">#</a></h2>
+<p>A trait's <code>law</code> is an equation every implementation must satisfy. <code>mizan test</code> checks each law for every
+impl on <code>Int</code>, <code>String</code>, <code>Bool</code> or a non-generic record of those, with 200 generated cases from a fixed seed,
+and reports the first counterexample. An impl marked <code>@proved(laws)</code> has its laws proved by <code>mizan prove</code>
+(<a href="../reference/errors.html#m0914">M0914</a> when one may not hold).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">trait</span> <span class="c-ty">Monoid</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">empty</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Self</span>
+  <span class="c-kw">fn</span> <span class="c-fn">combine</span>(<span class="c-con">self</span>, other: <span class="c-ty">Self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Self</span>
+  <span class="c-kw">law</span> <span class="c-fn">identity</span>(a: <span class="c-ty">Self</span>) { <span class="c-ty">Self</span>.<span class="c-fn">empty</span>().<span class="c-fn">combine</span>(a) <span class="c-op">==</span> a }
+  <span class="c-kw">law</span> <span class="c-fn">associative</span>(a: <span class="c-ty">Self</span>, b: <span class="c-ty">Self</span>, c: <span class="c-ty">Self</span>) { a.<span class="c-fn">combine</span>(b).<span class="c-fn">combine</span>(c) <span class="c-op">==</span> a.<span class="c-fn">combine</span>(b.<span class="c-fn">combine</span>(c)) }
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Monoid</span> <span class="c-kw">for</span> <span class="c-ty">String</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">empty</span>() <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">""</span>
+  <span class="c-kw">fn</span> <span class="c-fn">combine</span>(<span class="c-con">self</span>, other: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-con">self</span> <span class="c-op">+</span> other
+}</code></pre></figure>
+    </section>
+    <section id="static-verification" aria-labelledby="static-verification-h">
+      <h2 id="static-verification-h">Static verification<a class="anchor" href="#static-verification" aria-label="Link to this section">#</a></h2>
+<p><code>@total</code> on a function or a module line proves termination and that no run-time check can fail: overflow
+(<a href="../reference/errors.html#m0901">M0901</a>), division by zero (<a href="../reference/errors.html#m0902">M0902</a>), list bounds
+(<a href="../reference/errors.html#m0903">M0903</a>), refinements (<a href="../reference/errors.html#m0904">M0904</a>), callee preconditions
+(<a href="../reference/errors.html#m0905">M0905</a>), record invariants (<a href="../reference/errors.html#m0907">M0907</a>), loop invariants
+(<a href="../reference/errors.html#m0908">M0908</a>) and <code>assert</code> (<a href="../reference/errors.html#m0911">M0911</a>). <code>@proved</code> adds the function's own
+<code>ensures</code> (<a href="../reference/errors.html#m0906">M0906</a>). Verification is modular: a call is reasoned about through the callee's
+contract, not its body. A failure comes with a counterexample.</p>
+<p>Verified code uses a subset of the language; a construct outside it is <a href="../reference/errors.html#m0910">M0910</a>, never
+skipped. A query the solver cannot decide within its resource limit is <a href="../reference/errors.html#m0912">M0912</a> and is never
+counted as proved; no solver is <a href="../reference/errors.html#m0900">M0900</a>, and a solver failure <a href="../reference/errors.html#m0913">M0913</a>.
+Functions that take a capability, such as <code>main</code>, are reported and not proved. The details are in
+<a href="https://github.com/xmonader/mizan/blob/main/docs/verify.md">verification</a>.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> bank <span class="c-at">@proved</span>
+
+<span class="c-kw">record</span> <span class="c-ty">Account</span> {
+  balance: <span class="c-ty">Int</span>
+  limit: <span class="c-ty">Int</span>
+  <span class="c-kw">invariant</span> limit <span class="c-op">&gt;=</span> <span class="c-num">0</span> <span class="c-kw">and</span> balance <span class="c-op">&gt;=</span> <span class="c-op">-</span>limit
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">withdraw</span>(a: <span class="c-ty">Account</span>, amount: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Account</span>
+  <span class="c-kw">requires</span> amount <span class="c-op">&gt;</span> <span class="c-num">0</span> <span class="c-kw">and</span> amount <span class="c-op">&lt;=</span> <span class="c-num">1_000_000</span>
+  <span class="c-kw">requires</span> a.balance <span class="c-op">-</span> amount <span class="c-op">&gt;=</span> <span class="c-op">-</span>a.limit
+  <span class="c-kw">ensures</span> <span class="c-con">result</span>.balance <span class="c-op">==</span> a.balance <span class="c-op">-</span> amount
+{
+  a <span class="c-kw">with</span> { balance: a.balance <span class="c-op">-</span> amount }
+}</code></pre></figure>
+<p>The same function without the overdraft precondition fails twice, each time with a counterexample: the
+subtraction may overflow, and the result may break the invariant.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> bank <span class="c-at">@proved</span>
+
+<span class="c-kw">record</span> <span class="c-ty">Account</span> {
+  balance: <span class="c-ty">Int</span>
+  limit: <span class="c-ty">Int</span>
+  <span class="c-kw">invariant</span> limit <span class="c-op">&gt;=</span> <span class="c-num">0</span> <span class="c-kw">and</span> balance <span class="c-op">&gt;=</span> <span class="c-op">-</span>limit
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">withdraw</span>(a: <span class="c-ty">Account</span>, amount: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Account</span>
+  <span class="c-kw">requires</span> amount <span class="c-op">&gt;</span> <span class="c-num">0</span> <span class="c-kw">and</span> amount <span class="c-op">&lt;=</span> <span class="c-num">1_000_000</span>
+  <span class="c-kw">ensures</span> <span class="c-con">result</span>.balance <span class="c-op">==</span> a.balance <span class="c-op">-</span> amount
+{
+  a <span class="c-kw">with</span> { balance: a.balance <span class="c-op">-</span> amount }
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">console</figcaption><pre class="term" data-lang="console" tabindex="0"><code>$ mizan prove bank.mz
+error[M0901]: `a.balance - amount` may overflow Int
+  = note: counterexample: a = Account(balance: -9223372036853775809, limit: 9223372036853775809), amount = 1000000
+error[M0907]: invariant of `Account` may not hold: `limit &gt;= 0 and balance &gt;= -limit`
+  = note: counterexample: a = Account(balance: 0, limit: 0), amount = 1
+bank.mz: 3 obligations, 1 proved, 0 cached, 2 failed, 0 unknown (z3)</code></pre></figure>
+<p>Overflow is the usual surprise:</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-at">@total</span> <span class="c-kw">fn</span> <span class="c-fn">fact</span>(n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>
+  <span class="c-kw">requires</span> n <span class="c-op">&gt;=</span> <span class="c-num">0</span>
+  <span class="c-kw">decreases</span> n
+{
+  <span class="c-kw">if</span> n <span class="c-op">==</span> <span class="c-num">0</span> { <span class="c-num">1</span> } <span class="c-kw">else</span> { n <span class="c-op">*</span> <span class="c-fn">fact</span>(n <span class="c-op">-</span> <span class="c-num">1</span>) }
+}</code></pre></figure>
+<p><code>--elide-proved-checks</code> on <code>run</code>, <code>test</code> and <code>build</code> omits the run-time checks of functions whose obligations
+are all proved in the proof cache for exactly that source.</p>
+    </section>
+    <section id="termination" aria-labelledby="termination-h">
+      <h2 id="termination-h">Termination<a class="anchor" href="#termination" aria-label="Link to this section">#</a></h2>
+<p>In verified code every loop needs <code>decreases</code> (<a href="../reference/errors.html#m0931">M0931</a>) and so does every recursive function
+(<a href="../reference/errors.html#m0930">M0930</a>); the measure must be non-negative and decrease on every iteration and every
+recursive call (<a href="../reference/errors.html#m0909">M0909</a>). A contract may not call back into its own recursion group
+(<a href="../reference/errors.html#m0932">M0932</a>).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-at">@total</span> <span class="c-kw">fn</span> <span class="c-fn">gcd</span>(a: <span class="c-ty">Int</span>, b: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>
+  <span class="c-kw">requires</span> a <span class="c-op">&gt;=</span> <span class="c-num">0</span> <span class="c-kw">and</span> b <span class="c-op">&gt;=</span> <span class="c-num">0</span>
+  <span class="c-kw">decreases</span> b
+{
+  <span class="c-kw">if</span> b <span class="c-op">==</span> <span class="c-num">0</span> { a } <span class="c-kw">else</span> { <span class="c-fn">gcd</span>(b, b: a <span class="c-op">%</span> b) }
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-at">@total</span> <span class="c-kw">fn</span> <span class="c-fn">forever</span>(n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-fn">forever</span>(n)</code></pre></figure>
+    </section>
+    <section id="ghost-code-and-lemmas" aria-labelledby="ghost-code-and-lemmas-h">
+      <h2 id="ghost-code-and-lemmas-h">Ghost code and lemmas<a class="anchor" href="#ghost-code-and-lemmas" aria-label="Link to this section">#</a></h2>
+<p><code>ghost fn</code> is a pure function used only in proofs: in contracts, <code>assert</code>, other ghost functions and lemmas
+(<a href="../reference/errors.html#m0920">M0920</a> elsewhere), and only in the contracts of <code>@proved</code> code (<a href="../reference/errors.html#m0921">M0921</a>
+in unverified code). <code>lemma</code> is a ghost function that states a fact: its <code>ensures</code> is proved once and assumed
+wherever the lemma is called as a statement. <code>mizan run</code> erases both.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> lemmas <span class="c-at">@proved</span>
+
+<span class="c-kw">ghost</span> <span class="c-kw">fn</span> <span class="c-fn">even</span>(n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span> <span class="c-op">=</span> n <span class="c-op">%</span> <span class="c-num">2</span> <span class="c-op">==</span> <span class="c-num">0</span>
+
+<span class="c-kw">lemma</span> <span class="c-fn">sum_of_evens</span>(a: <span class="c-ty">Int</span>, b: <span class="c-ty">Int</span>)
+  <span class="c-kw">requires</span> <span class="c-fn">even</span>(a) <span class="c-kw">and</span> <span class="c-fn">even</span>(b)
+  <span class="c-kw">ensures</span> <span class="c-fn">even</span>(a <span class="c-op">+</span> b)
+{}
+
+<span class="c-kw">fn</span> <span class="c-fn">add_evens</span>(a: <span class="c-ty">Int</span>, b: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>
+  <span class="c-kw">requires</span> <span class="c-fn">even</span>(a) <span class="c-kw">and</span> <span class="c-fn">even</span>(b)
+  <span class="c-kw">requires</span> <span class="c-num">0</span> <span class="c-op">&lt;=</span> a <span class="c-kw">and</span> a <span class="c-op">&lt;=</span> <span class="c-num">1000</span> <span class="c-kw">and</span> <span class="c-num">0</span> <span class="c-op">&lt;=</span> b <span class="c-kw">and</span> b <span class="c-op">&lt;=</span> <span class="c-num">1000</span>
+  <span class="c-kw">ensures</span> <span class="c-fn">even</span>(<span class="c-con">result</span>)
+{
+  <span class="c-fn">sum_of_evens</span>(a, b: b)
+  a <span class="c-op">+</span> b
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">ghost</span> <span class="c-kw">fn</span> <span class="c-fn">positive</span>(n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span> <span class="c-op">=</span> n <span class="c-op">&gt;</span> <span class="c-num">0</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">f</span>(n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>
+  <span class="c-kw">requires</span> <span class="c-fn">positive</span>(n)
+<span class="c-op">=</span> n
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

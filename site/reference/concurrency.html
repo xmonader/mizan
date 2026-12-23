@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Concurrency - Mizan</title>
+<meta name="description" content="Concurrency is structured: tasks and actors live inside a &lt;code&gt;scope&lt;/code&gt;, and the scope does not return until all of them have finished. Values crossing between tasks are immutable or copied on write, so there are no data races to guard against. Programs run on one of two schedules (&lt;a href=&quot;https://github.com/xmonader/mizan/blob/main/docs/parallel.md&quot;&gt;parallel&lt;/a&gt;):">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html" aria-current="page">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Concurrency</h1>
+    <p>Concurrency is structured: tasks and actors live inside a <code>scope</code>, and the scope does not return until all of them have finished. Values crossing between tasks are immutable or copied on write, so there are no data races to guard against. Programs run on one of two schedules (<a href="https://github.com/xmonader/mizan/blob/main/docs/parallel.md">parallel</a>):</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#scopes">Scopes</a></li>
+      <li><a href="#parallel-map">Parallel map</a></li>
+      <li><a href="#channels">Channels</a></li>
+      <li><a href="#select">Select</a></li>
+      <li><a href="#actors">Actors</a></li>
+    </ol>
+  </nav>
+
+  <article>
+<ul>
+<li><strong>Deterministic</strong>: <code>mizan run</code>, <code>mizan test</code>, and native programs with <code>MIZAN_SCHEDULE=deterministic</code>. A
+spawned task runs at once until it blocks or finishes; tasks switch only at blocking points, always in the
+same order, so a program prints the same thing on every run.</li>
+<li><strong>Parallel</strong>: the default of native builds. Tasks and actor handlers run on a pool of worker threads; the
+results of <code>join</code> and <code>map</code> are the same as in the deterministic schedule, only the order of output between
+tasks can differ.</li>
+</ul>
+    <section id="scopes" aria-labelledby="scopes-h">
+      <h2 id="scopes-h">Scopes<a class="anchor" href="#scopes" aria-label="Link to this section">#</a></h2>
+<p><code>scope(deadline: d) { s =&gt; body }</code> runs <code>body</code> with a scope handle <code>s</code>. Every scope states a deadline
+(<code>5.seconds</code>, <code>250.millis</code>, or <code>none</code> written out); a scope without one is <a href="../reference/errors.html#m0602">M0602</a>. The
+scope's value is its body's value. Deadlines are checked at scope operations and at the scope's end.</p>
+<ul>
+<li><code>s.spawn(f)</code> starts a task and returns a handle; <code>t.join()</code> waits for its result.</li>
+<li><code>s.map(xs, f)</code> runs <code>f</code> over a list in order in the calling task and collects <code>Result</code>s, returning the first
+<code>Err</code>.</li>
+<li>A panicking task panics its scope: siblings still running are cancelled (their next blocking operation
+fails) and the first panic is reported.</li>
+<li>A scope handle, a task or an actor may not escape the scope (<a href="../reference/errors.html#m0603">M0603</a>), so nothing outlives
+the scope that owns it.</li>
+</ul>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">fib</span>(n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-kw">if</span> n <span class="c-op">&lt;</span> <span class="c-num">2</span> { n } <span class="c-kw">else</span> { <span class="c-fn">fib</span>(n <span class="c-op">-</span> <span class="c-num">1</span>) <span class="c-op">+</span> <span class="c-fn">fib</span>(n <span class="c-op">-</span> <span class="c-num">2</span>) }
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> total <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> a <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() <span class="c-op">=&gt;</span> <span class="c-fn">fib</span>(<span class="c-num">20</span>))
+    <span class="c-kw">let</span> b <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() <span class="c-op">=&gt;</span> <span class="c-fn">fib</span>(<span class="c-num">21</span>))
+    a.<span class="c-fn">join</span>() <span class="c-op">+</span> b.<span class="c-fn">join</span>()
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>total<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>17711</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">f</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-kw">scope</span>() { s <span class="c-op">=&gt;</span>
+  <span class="c-num">1</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">f</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> {
+  <span class="c-kw">let</span> t <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-con">none</span>) { s <span class="c-op">=&gt;</span>
+    s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() <span class="c-op">=&gt;</span> <span class="c-num">1</span>)
+  }
+  <span class="c-fn">t</span>.<span class="c-fn">join</span>()
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+    </section>
+    <section id="parallel-map" aria-labelledby="parallel-map-h">
+      <h2 id="parallel-map-h">Parallel map<a class="anchor" href="#parallel-map" aria-label="Link to this section">#</a></h2>
+<p><code>s.par_map(xs, f)</code> runs a pure function over a list on several threads in every mode (<code>MIZAN_THREADS</code> sets
+how many). <code>f</code> must be plain data: no capability, scope, task, channel or actor in what it uses
+(<a href="../reference/errors.html#m0470">M0470</a>).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">mix</span>(x: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> {
+  <span class="c-kw">var</span> h <span class="c-op">=</span> x
+  <span class="c-kw">for</span> _ <span class="c-kw">in</span> <span class="c-num">1</span><span class="c-op">..=</span><span class="c-num">100</span> {
+    h <span class="c-op">=</span> (h <span class="c-op">*</span> h <span class="c-op">+</span> <span class="c-num">7</span>) <span class="c-op">%</span> <span class="c-num">1_000_003</span>
+  }
+  h
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> ys <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    s.<span class="c-fn">par_map</span>([<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>, <span class="c-num">4</span>], mix)
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>ys<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>[820648, 116759, 864797, 581845]</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> ys <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    s.<span class="c-fn">par_map</span>([<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>], <span class="c-kw">fn</span>(<span class="c-fn">x</span>) {
+      <span class="c-kw">let</span> _ <span class="c-op">=</span> sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>x<span class="c-esc">}</span><span class="c-str">"</span>)
+      x <span class="c-op">*</span> <span class="c-num">2</span>
+    })
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>ys<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+    </section>
+    <section id="channels" aria-labelledby="channels-h">
+      <h2 id="channels-h">Channels<a class="anchor" href="#channels" aria-label="Link to this section">#</a></h2>
+<p><code>channel[T](capacity: n)</code> returns a bounded <code>(Sender[T], Receiver[T])</code>; the capacity must be at least 1
+(<a href="../reference/errors.html#m0605">M0605</a>). <code>tx.send(v)</code> waits while the channel is full and panics if it is closed;
+<code>tx.try_send(v)</code> returns <code>Err(Full(capacity: n))</code> instead of waiting; <code>rx.recv()</code> returns <code>Some(v)</code>, or <code>None</code>
+once the channel is closed and drained; <code>tx.close()</code> closes it, and so does dropping the last copy of the
+sender. Senders and receivers are capabilities, so pure code and contracts cannot use them.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> (tx, rx) <span class="c-op">=</span> <span class="c-kw">channel</span>[<span class="c-ty">Int</span>](capacity: <span class="c-num">2</span>)
+  <span class="c-kw">let</span> total <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> _ <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() {
+      <span class="c-kw">for</span> i <span class="c-kw">in</span> <span class="c-num">1</span><span class="c-op">..=</span><span class="c-num">5</span> {
+        tx.<span class="c-fn">send</span>(i)
+      }
+      tx.<span class="c-fn">close</span>()
+    })
+    <span class="c-kw">var</span> sum <span class="c-op">=</span> <span class="c-num">0</span>
+    <span class="c-kw">var</span> next <span class="c-op">=</span> rx.<span class="c-fn">recv</span>()
+    <span class="c-kw">while</span> next.<span class="c-fn">is_some</span>() {
+      sum <span class="c-op">+=</span> next.<span class="c-fn">or</span>(<span class="c-num">0</span>)
+      next <span class="c-op">=</span> rx.<span class="c-fn">recv</span>()
+    }
+    sum
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>total<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>15</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> (tx, rx) <span class="c-op">=</span> <span class="c-kw">channel</span>[<span class="c-ty">Int</span>](capacity: <span class="c-num">0</span>)
+}</code></pre></figure>
+<p>When every task is blocked and none waits for a timeout, the program panics with a report that names what
+each task waits for.</p>
+    </section>
+    <section id="select" aria-labelledby="select-h">
+      <h2 id="select-h">Select<a class="anchor" href="#select" aria-label="Link to this section">#</a></h2>
+<p><code>select { x from rx =&gt; ... after d =&gt; ... closed =&gt; ... }</code> waits for the first arm that can fire: a value from
+a receiver, a timeout, or every channel closed and drained. It needs an <code>after</code> or a <code>closed</code> arm, and at most
+one of each (<a href="../reference/errors.html#m0604">M0604</a>), so it cannot wait forever by accident. It is fair: the arm tried first
+rotates on every evaluation.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> (atx, arx) <span class="c-op">=</span> <span class="c-kw">channel</span>[<span class="c-ty">String</span>](capacity: <span class="c-num">1</span>)
+  <span class="c-kw">let</span> (btx, brx) <span class="c-op">=</span> <span class="c-kw">channel</span>[<span class="c-ty">String</span>](capacity: <span class="c-num">1</span>)
+  <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> _ <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() {
+      <span class="c-fn">atx</span>.<span class="c-fn">send</span>(<span class="c-str">"a1"</span>)
+      atx.<span class="c-fn">close</span>()
+    })
+    <span class="c-kw">let</span> _ <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() {
+      <span class="c-fn">btx</span>.<span class="c-fn">send</span>(<span class="c-str">"b1"</span>)
+      btx.<span class="c-fn">close</span>()
+    })
+    <span class="c-kw">var</span> got: <span class="c-ty">List</span>[<span class="c-ty">String</span>] <span class="c-op">=</span> []
+    <span class="c-kw">var</span> open <span class="c-op">=</span> <span class="c-con">true</span>
+    <span class="c-kw">while</span> open {
+      <span class="c-kw">select</span> {
+        x <span class="c-kw">from</span> arx <span class="c-op">=&gt;</span> got.<span class="c-fn">push</span>(x)
+        y <span class="c-kw">from</span> brx <span class="c-op">=&gt;</span> got.<span class="c-fn">push</span>(y)
+        <span class="c-kw">closed</span> <span class="c-op">=&gt;</span> { open <span class="c-op">=</span> <span class="c-con">false</span> }
+      }
+    }
+    sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>got.<span class="c-fn">sort</span>()<span class="c-esc">}</span><span class="c-str">"</span>)
+  }
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>["a1", "b1"]</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> (tx, rx) <span class="c-op">=</span> <span class="c-kw">channel</span>[<span class="c-ty">Int</span>](capacity: <span class="c-num">1</span>)
+  <span class="c-kw">select</span> {
+    x <span class="c-kw">from</span> rx <span class="c-op">=&gt;</span> {}
+  }
+}</code></pre></figure>
+    </section>
+    <section id="actors" aria-labelledby="actors-h">
+      <h2 id="actors-h">Actors<a class="anchor" href="#actors" aria-label="Link to this section">#</a></h2>
+<p>An actor holds state that only its handlers change, one message at a time. <code>s.start(A())</code> starts one in a
+scope; <code>a.send(h(args))</code> queues a message and returns at once; <code>a.ask(h(args))</code> waits for the handler's result
+and returns a <code>Result</code>: <code>Err(Failed(message: ...))</code> when the handler panicked, which marks the actor failed.
+A failure nobody observed panics the scope at its end. The actor's invariant is checked after every handler.
+Calling <code>ask</code> inside a handler is <a href="../reference/errors.html#m0601">M0601</a> (it could deadlock the actor); through helper
+functions it is a run-time panic, and so is a blocking channel operation in a handler.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">actor</span> <span class="c-ty">Counter</span> {
+  <span class="c-kw">var</span> n: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">invariant</span> n <span class="c-op">&gt;=</span> <span class="c-num">0</span>
+  <span class="c-kw">on</span> <span class="c-fn">add</span>(k: <span class="c-ty">Int</span>) {
+    n <span class="c-op">+=</span> k
+  }
+  <span class="c-kw">on</span> <span class="c-fn">get</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> {
+    n
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">AskError</span>] {
+  <span class="c-kw">let</span> total <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> c <span class="c-op">=</span> s.<span class="c-fn">start</span>(<span class="c-ty">Counter</span>())
+    <span class="c-kw">for</span> i <span class="c-kw">in</span> <span class="c-num">1</span><span class="c-op">..=</span><span class="c-num">4</span> {
+      c.<span class="c-fn">send</span>(<span class="c-fn">add</span>(k: i))
+    }
+    c.<span class="c-fn">ask</span>(<span class="c-fn">get</span>())
+  }<span class="c-op">?</span>
+  <span class="c-kw">let</span> _ <span class="c-op">=</span> sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>total<span class="c-esc">}</span><span class="c-str">"</span>)
+  <span class="c-ty">Ok</span>(())
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>10</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">actor</span> <span class="c-ty">A</span> {
+  <span class="c-kw">var</span> n: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">on</span> <span class="c-fn">get</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> {
+    n
+  }
+}
+
+<span class="c-kw">actor</span> <span class="c-ty">B</span> {
+  <span class="c-kw">var</span> n: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">on</span> <span class="c-fn">poke</span>(a: <span class="c-ty">A</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> {
+    a.<span class="c-fn">ask</span>(<span class="c-fn">get</span>()).<span class="c-fn">or</span>(<span class="c-num">0</span>)
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

@@ -21,6 +21,9 @@
         <li><a href="index.html" aria-current="page">Home</a></li>
         <li><a href="tour.html">Tour</a></li>
         <li><a href="start.html">Get started</a></li>
+        <li><a href="guide/index.html">Guides</a></li>
+        <li><a href="reference/index.html">Reference</a></li>
+        <li><a href="std/index.html">Std</a></li>
         <li><a href="proof.html">Proof</a></li>
         <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
       </ul>
@@ -503,13 +506,17 @@ total = 15</code></pre><!-- /out -->
     <ul class="tools">
       <li><code>mizan run</code> Check, then run <code>main</code> on the reference interpreter.</li>
       <li><code>mizan check</code> Types only. Stable diagnostic codes, human or JSON output.</li>
-      <li><code>mizan test</code> <code>test</code> blocks, plus property tests of every trait law.</li>
+      <li><code>mizan test</code> <code>test</code>, table and snapshot tests, plus property tests of every trait law; filters, parallel jobs, JUnit XML, line and branch coverage (lcov, HTML).</li>
       <li><code>mizan prove</code> Prove <code>@total</code> and <code>@proved</code> code with Z3; counterexamples and a proof cache.</li>
       <li><code>mizan build</code> Native executables through C, or LLVM with <code>--backend llvm</code>, or WebAssembly with <code>--target wasm32-wasi</code>.</li>
       <li><code>mizan fmt</code> One canonical style, no options. <code>--check</code> for CI.</li>
       <li><code>mizan lsp</code> Language server: diagnostics with proofs on save, hover with contracts, rename, code actions.</li>
       <li><code>mizan repl</code> Interactive sessions on the interpreter.</li>
       <li><code>mizan expand</code> Print a program after macro expansion.</li>
+      <li><code>mizan doc</code> API docs from doc comments, as HTML or Markdown; <code>mizan test --doc</code> runs their examples.</li>
+      <li><code>mizan bench</code> Time <code>bench</code> blocks.</li>
+      <li><code>mizan debug</code> A terminal debugger with breakpoints, stepping, frames and watches; <code>mizan dap</code> serves the Debug Adapter Protocol to editors.</li>
+      <li><code>--profile</code> On <code>mizan run</code> and <code>mizan build</code>: a flat profile and folded stacks for flame graphs.</li>
       <li><code>mizan pkg</code> Dependencies, lockfile with SHA-256 hashes, vendoring, capability approvals, semver checks, signed publishing.</li>
       <li><code>mizan registry</code> A package registry with Ed25519 signatures and an append-only Merkle log.</li>
       <li><code>mizan audit</code> List trusted modules, foreign functions and the capabilities each dependency uses.</li>
@@ -528,7 +535,30 @@ total = 15</code></pre><!-- /out -->
   </div>
 </section>
 
-<section class="section alt" id="status" aria-labelledby="status-title">
+<section class="section alt" id="learn" aria-labelledby="learn-title">
+  <div class="wrap">
+    <div class="section-head">
+      <h2 id="learn-title">Learn it</h2>
+      <p>Every Mizan program in the guides and the reference is type-checked and run, with its output compared, on every test run.</p>
+    </div>
+    <div class="features">
+      <article class="card">
+        <h3>Guides</h3>
+        <p>Mizan for <a href="guide/python.html">Python</a>, <a href="guide/go.html">Go</a> and <a href="guide/ruby.html">Ruby</a> programmers, side by side and honest about what is missing; tutorials for <a href="guide/tutorial-cli.html">a command-line tool</a> and <a href="guide/tutorial-web.html">a web service</a>; <a href="guide/tooling.html">the tools</a>.</p>
+      </article>
+      <article class="card">
+        <h3>Language reference</h3>
+        <p><a href="reference/index.html">The rules</a>, chapter by chapter, from lexical structure to the memory model, each linked to the <a href="reference/errors.html">diagnostic code</a> that enforces it.</p>
+      </article>
+      <article class="card">
+        <h3>Standard library</h3>
+        <p><a href="std/index.html">Every standard module</a>, generated with <code>mizan doc --std</code> from the doc comments, with contracts and links to the source; <a href="std/core.html">the built-in types</a> and which backends run each function.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="status" aria-labelledby="status-title">
   <div class="wrap">
     <div class="section-head">
       <h2 id="status-title">Status</h2>
@@ -577,6 +607,9 @@ total = 15</code></pre><!-- /out -->
       <li><a href="https://github.com/xmonader/mizan/blob/main/docs/DESIGN.md">Design document</a></li>
       <li><a href="tour.html">Tour</a></li>
       <li><a href="start.html">Get started</a></li>
+      <li><a href="guide/index.html">Guides</a></li>
+      <li><a href="reference/index.html">Reference</a></li>
+      <li><a href="std/index.html">Standard library</a></li>
       <li><a href="proof.html">Proof</a></li>
     </ul>
   </div>
