@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"));
+pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("net.c"), include_str!("tls.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
@@ -40,9 +40,23 @@ pub const BUILTINS: &[&str] = &[
     // sets (maps with unit values) and more map operations (std.c)
     "to_set", "map_get_or", "map_merge", "set_contains", "set_len", "set_is_empty", "set_to_list", "set_union",
     "set_intersection", "set_difference", "set_is_subset",
+    // networking (net.c)
+    "str_to_utf8", "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_udp",
+    "sock_set_timeout", "sock_clear_timeout", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
+    "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
+    "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",
 ];
+/// The `std.net` descriptors the runtime builds values with, in `mz_net_desc` order (net.c).
+pub const NET_DESC_KEYS: [&str; 8] = [
+    "V:NetError.NetDenied", "V:NetError.NetRefused", "V:NetError.NetTimeout", "V:NetError.NetBadAddress",
+    "V:NetError.NetTooLarge", "V:NetError.NetClosed", "V:NetError.NetOther", "R:Datagram",
+];
+/// Whether the wasm target rejects the built-in `m` as networking (`M1205`).
+pub fn wasm_net_builtin(m: &str) -> bool {
+    m != "str_to_utf8" && ["net_", "sock_", "tcp_", "tcpl_", "udp_", "tls_", "tlsl_"].iter().any(|p| m.starts_with(p))
+}
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
-pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null"];
+pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "str_from_utf8"];
 pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove"];
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.
@@ -211,6 +225,7 @@ fn wasm_rejected_builtin(m: &str) -> Option<(&'static str, &'static str)> {
         "send" | "try_send" | "close" | "recv" => Some(("M1201", "channels")),
         "par_map" => Some(("M1201", "`par_map` (threads)")),
         "read_text" | "read_only" => Some(("M1204", "the file system (WASI has no preopened directories here)")),
+        _ if wasm_net_builtin(m) => Some(("M1205", "networking (WASI preview1 cannot open sockets)")),
         _ => None,
     }
 }
@@ -611,6 +626,11 @@ impl<'a> Gen<'a> {
         }
         if let Some(d) = g.descs.get("V:AskError.Failed") {
             g.init += &format!("    mz_askfail_desc = &{d};\n");
+        }
+        for (i, key) in NET_DESC_KEYS.iter().enumerate() {
+            if let Some(d) = g.descs.get(*key) {
+                g.init += &format!("    mz_net_desc[{i}] = &{d};\n");
+            }
         }
         g
     }
@@ -2633,6 +2653,12 @@ impl<'a> Gen<'a> {
             }
             Some(Res::Unwrap) => return self.expr(recv),
             Some(Res::Builtin(b)) if b == "sys_foreign" => return imm("MZ_UNIT"),
+            Some(Res::Builtin(b)) if b == "sys_net" && self.wasm => return self.wasm_unsup("M1205", e.span, "networking (WASI preview1 cannot open sockets)"),
+            Some(Res::Builtin(b)) if b == "sys_net" => {
+                let t = self.tmp();
+                self.emit(&format!("{t} = mz_net_sys();"));
+                return CV { c: t, k: K::Own };
+            }
             Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..])),
             Some(Res::Builtin(b)) => {
                 let v = self.expr(recv);

@@ -22,7 +22,9 @@
 enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_MAP, T_REC, T_VAR, T_RANGE, T_FUNC, T_ARGS, T_SCOPE, T_TASK, T_SEND, T_RECV, T_ACTOR, T_DYN,
     /* sized integers (docs/integers.md), in mizan_check::IntKind order: u.i holds the value
        sign-extended (signed) or zero-extended (unsigned; T_U64 uses all 64 bits) */
-    T_I8, T_I16, T_I32, T_I64, T_U8, T_U16, T_U32, T_U64 };
+    T_I8, T_I16, T_I32, T_I64, T_U8, T_U16, T_U32, T_U64,
+    /* sockets and the `Net` capability (net.c) */
+    T_NET };
 enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD };
 enum { VID_SOME, VID_NONE, VID_OK, VID_ERR };
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW, OP_ADDS, OP_SUBS, OP_MULS };
@@ -64,6 +66,7 @@ static void mz_catch_pop(MzCatch *c) { mz_catch_top = c->prev; }
 static V mz_c_smap(V r, V xs, V f, const char *site, int res);
 static V mz_c_join(V r, const char *site);
 static void mz_conc_free(V v);
+static void mz_net_free(V v);
 static int mz_exit_code;
 static void mz_program(void);
 /* Foreign functions are declared under a private name bound to the real symbol, so their exact
@@ -75,7 +78,7 @@ static void mz_program(void);
 #endif
 
 #define MZ_UNIT ((V){T_UNIT, {.i = 0}})
-#define ISHEAP(v) ((v).t >= T_STR && (v).t <= T_DYN)
+#define ISHEAP(v) (((v).t >= T_STR && (v).t <= T_DYN) || (v).t == T_NET)
 #define STR(v) ((MzStr *)(v).u.o)
 #define VEC(v) ((MzVec *)(v).u.o)
 #define MAP(v) ((MzMap *)(v).u.o)
@@ -260,6 +263,7 @@ static void mz_free(V v) {
         free(f); break;
     }
     case T_DYN: mz_drop(DYN(v)->v); free(v.u.o); break;
+    case T_NET: mz_net_free(v); break;
     default: mz_conc_free(v); break;
     }
 }
@@ -337,6 +341,7 @@ static void sb_quote(MzSB *b, const char *s, int64_t n) {
 }
 static void sb_show(MzSB *b, V v, int top);
 static void mz_conc_show(MzSB *b, V v);
+static void mz_net_show(MzSB *b, V v);
 static void sb_fields(MzSB *b, MzAgg *a) {
     for (int i = 0; i < a->d->n; i++) {
         if (i) sb_puts(b, ", ");
@@ -377,6 +382,7 @@ static void sb_show(MzSB *b, V v, int top) {
     case T_FUNC: sb_puts(b, "<fn>"); break;
     case T_DYN: sb_show(b, DYN(v)->v, top); break;
     case T_SCOPE: case T_TASK: case T_SEND: case T_RECV: case T_ACTOR: mz_conc_show(b, v); break;
+    case T_NET: mz_net_show(b, v); break;
     case T_DUR: if (v.u.i % 1000 == 0) { sb_i64(b, v.u.i / 1000); sb_ch(b, 's'); } else { sb_i64(b, v.u.i); sb_puts(b, "ms"); } break;
     case T_CAP: {
         static const char *const n[] = {"<System>", "<Out>", "<Fs>", "<FsRead>"};
@@ -521,7 +527,7 @@ static int mz_cmp(V a, V b) {
 static int mz_eq(V a, V b) {
     if (a.t == T_INT && b.t == T_INT) return a.u.i == b.u.i;
     if (a.t == T_FLOAT && b.t == T_FLOAT) return a.u.f == b.u.f;
-    if (a.t == T_FUNC) return 0;
+    if (a.t == T_FUNC || a.t == T_NET) return 0;
     if (a.t == b.t) {
         switch (a.t) {
         case T_TUPLE: case T_LIST: {

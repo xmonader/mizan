@@ -582,6 +582,11 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(g.c_init, "    {var} = {};", g.desc_names[*k]);
             }
         }
+        for (i, key) in mizan_codegen_c::NET_DESC_KEYS.iter().enumerate() {
+            if let Some(k) = g.descs.get(*key) {
+                let _ = writeln!(g.c_init, "    mz_net_desc[{i}] = {};", g.desc_names[*k]);
+            }
+        }
         g
     }
 
@@ -3334,6 +3339,12 @@ impl<'a> Gen<'a> {
             }
             Some(Res::Unwrap) => return self.expr(recv),
             Some(Res::Builtin(b)) if b == "sys_foreign" => return self.unit(),
+            Some(Res::Builtin(b)) if b == "sys_net" => {
+                self.shim("mzl_net_sys", "void mzl_net_sys(V *o) { *o = mz_net_sys(); }".into(), "declare void @mzl_net_sys(ptr)".into());
+                let t = self.tmpv();
+                self.emit(&format!("call void @mzl_net_sys(ptr {t})"));
+                return Val::P(t, K::Own);
+            }
             Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1304", e.span, &format!("the capability `sys.{}`", &b[4..])),
             Some(Res::Builtin(b)) => {
                 let v = self.expr(recv);
