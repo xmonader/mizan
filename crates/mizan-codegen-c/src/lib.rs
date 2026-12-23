@@ -334,7 +334,6 @@ fn wasm_rejected_builtin(m: &str) -> Option<(&'static str, &'static str)> {
         "spawn" | "map_result" | "start" => Some(("M1201", "tasks (they catch panics, which needs unwinding)")),
         "send" | "try_send" | "close" | "recv" => Some(("M1201", "channels")),
         "par_map" => Some(("M1201", "`par_map` (threads)")),
-        "read_text" | "read_only" => Some(("M1204", "the file system (WASI has no preopened directories here)")),
         _ if wasm_net_builtin(m) => Some(("M1205", "networking (WASI preview1 cannot open sockets)")),
         _ => None,
     }

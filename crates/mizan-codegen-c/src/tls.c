@@ -6,6 +6,7 @@
  * the non-blocking socket, parking the task in the scheduler while the socket would block. A
  * cancellation or an actor handler's block is not raised inside the engine (that would jump
  * over its frames): the callback fails, the engine returns, and the panic is raised here. */
+#ifndef __wasm__
 enum { TE_NET = NE_N, TE_CERT, TE_ALERT, TE_PROTO, TE_CONFIG, TE_CLIENTFAILED };
 
 #if defined(MZ_TLS) && defined(MZ_NET)
@@ -321,3 +322,4 @@ static int mz_tls_write(MzNet *n, const char *data, int64_t len, const char *sit
 static void mz_tls_shutdown(MzNet *n, const char *site) { (void)n; (void)site; }
 static int mz_tls_close_blocked(MzNet *n) { (void)n; return 0; }
 #endif
+#endif /* !__wasm__ */

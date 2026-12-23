@@ -101,7 +101,15 @@ extern int errno;
 #define EISDIR 21
 #define EINVAL 22
 #define ERANGE 34
-#define ENOSYS 52
+#define ENOSYS 38
+#define EPERM 1
+#define EBADF 9
+#define ENOMEM 12
+#define ENOTDIR 20
+#define ENAMETOOLONG 36
+#define ELOOP 40
+/* WASI's own: no preopened directory grants access to the path */
+#define ENOTCAPABLE 76
 
 /* time */
 typedef long long time_t;
