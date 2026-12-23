@@ -27,3 +27,6 @@ open MizanCore
 #print axioms typeOf?_sound
 #print axioms checkProgram_sound
 #print axioms checked_eval_not_stuck
+#print axioms step?_iff
+#print axioms eval_value_unique
+#print axioms eval_trap_unique

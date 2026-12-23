@@ -40,8 +40,8 @@ if [ -n "$bad" ]; then
   exit 1
 fi
 n=$(echo "$out" | grep -c "depends on axioms" || true)
-if [ "$n" -lt 25 ]; then
-  echo "check.sh: expected 25 axiom reports, got $n" >&2
+if [ "$n" -lt 28 ]; then
+  echo "check.sh: expected 28 axiom reports, got $n" >&2
   exit 1
 fi
 echo "check.sh: OK, the proof is complete"
