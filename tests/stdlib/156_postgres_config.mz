@@ -1,0 +1,22 @@
+// std.postgres connection settings from URLs (docs/db.md); the live client is tested against a
+// real server by crates/mizan-cli/tests/db.rs.
+// expect-output: db.example.com 5433 app p@ss/w0rd shop 30000
+// expect-output: localhost 5432 bob  bob 30000
+// expect-output: usage: a PostgreSQL URL starts with postgres://
+// expect-output: usage: bad port in the PostgreSQL URL
+// expect-output: usage: no host in the PostgreSQL URL
+// expect-output: 10.0.0.2 6432 2000
+import std.postgres.{PgConfig}
+
+fn show(url: String) -> String = match PgConfig.parse_url(url) {
+  Ok(c) => c.host + " ${c.port} " + c.user + " " + c.password + " " + c.database + " ${c.timeout.to_millis()}"
+  Err(e) => e.to_string()
+}
+
+fn main(sys: System) -> Unit {
+  for u in ["postgres://app:p%40ss%2Fw0rd@db.example.com:5433/shop", "postgresql://bob@localhost", "mysql://x@y", "postgres://a@h:port/db", "postgres://a@/db"] {
+    let _ = sys.out.print_line(show(u))
+  }
+  let c = PgConfig.new("10.0.0.2", user: "u", password: "", database: "d").with_port(6432).with_timeout(2.seconds)
+  let _ = sys.out.print_line(c.host + " ${c.port} ${c.timeout.to_millis()}")
+}
