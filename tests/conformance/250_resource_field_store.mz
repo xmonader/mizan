@@ -1,0 +1,55 @@
+// Storing a resource into a field or a list element moves it in; the old value drops first, as
+// when a whole variable is assigned.
+// expect-output: drop a1
+// expect-output: stored a2
+// expect-output: drop x1
+// expect-output: drop t0
+// expect-output: drop i0
+// expect-output: stored all
+// expect-output: drop inner0
+// expect-output: main ends
+// expect-output: drop inner1
+// expect-output: drop i1
+// expect-output: drop t1
+// expect-output: drop x0
+// expect-output: drop x2
+// expect-output: drop a2
+resource record Handle {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+record Pair {
+  label: String
+  h: Handle
+}
+
+record Outer {
+  p: Pair
+}
+
+fn open(out: Out, name: String) -> Handle = Handle(name: name, out: out)
+
+fn replace_first(inout xs: List[Handle], sink h: Handle) -> Unit {
+  xs[0] = h
+}
+
+fn main(sys: System) -> Unit {
+  var p = Pair(label: "p", h: open(sys.out, name: "a1"))
+  p.h = open(sys.out, name: "a2")
+  sys.out.print_line("stored ${p.h.name}")
+  var xs = [open(sys.out, name: "x0"), open(sys.out, name: "x1")]
+  let x2 = open(sys.out, name: "x2")
+  xs[1] = x2
+  var t = (open(sys.out, name: "t0"), 1)
+  t.0 = open(sys.out, name: "t1")
+  var ins = [open(sys.out, name: "i0")]
+  replace_first(inout ins, h: open(sys.out, name: "i1"))
+  sys.out.print_line("stored all")
+  var o = Outer(p: Pair(label: "o", h: open(sys.out, name: "inner0")))
+  o.p.h = open(sys.out, name: "inner1")
+  sys.out.print_line("main ends")
+}

@@ -1,0 +1,119 @@
+// A generic function can take a resource type when its body uses the type parameter as a
+// resource: it moves, borrows and drops `T` values but never copies one. The same functions
+// still work for plain types.
+// expect-output: consume drops
+// expect-output: drop k
+// expect-output: id kept a
+// expect-output: describe: handle a
+// expect-output: popped c
+// expect-output: drop c
+// expect-output: pick some
+// expect-output: drop fallback1
+// expect-output: pick none
+// expect-output: drop old
+// expect-output: replaced with new
+// expect-output: pick some
+// expect-output: plain: 7 seven [1, 2] int 3
+// expect-output: drop r1
+// expect-output: drop r2
+// expect-output: counted 2
+// expect-output: main ends
+// expect-output: drop new
+// expect-output: drop fallback2
+// expect-output: drop s
+// expect-output: drop b
+// expect-output: drop a
+resource record Handle {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+trait Show {
+  fn show(self) -> String
+}
+
+impl Show for Handle {
+  fn show(self) -> String = "handle ${self.name}"
+}
+
+impl Show for Int {
+  fn show(self) -> String = "int ${self}"
+}
+
+fn open(out: Out, name: String) -> Handle = Handle(name: name, out: out)
+
+fn id[T](sink x: T) -> T = x
+
+fn via[T](sink x: T) -> T = id(x)
+
+fn count_down[T](inout xs: List[T]) -> Int {
+  match xs.pop() {
+    Some(x) => 1 + count_down(inout xs)
+    None => 0
+  }
+}
+
+fn consume[T](sink x: T, out: Out) -> Unit {
+  let _ = out.print_line("consume drops")
+}
+
+fn describe[T: Show](x: T) -> String = x.show()
+
+fn push_one[T](inout xs: List[T], sink x: T) -> Unit {
+  xs.push(x)
+}
+
+fn take_last[T](inout xs: List[T]) -> Option[T] = xs.pop()
+
+fn pick[T](sink o: Option[T], sink fallback: T, out: Out) -> T {
+  match o {
+    Some(x) => {
+      let _ = out.print_line("pick some")
+      x
+    }
+    None => {
+      let _ = out.print_line("pick none")
+      fallback
+    }
+  }
+}
+
+fn replace[T](inout slot: T, sink v: T) -> Unit {
+  slot = v
+}
+
+fn main(sys: System) -> Unit {
+  consume(open(sys.out, name: "k"), out: sys.out)
+  let a = via(open(sys.out, name: "a"))
+  sys.out.print_line("id kept ${a.name}")
+  sys.out.print_line("describe: ${describe(a)}")
+  var hs: List[Handle] = []
+  push_one(inout hs, x: open(sys.out, name: "b"))
+  push_one(inout hs, x: open(sys.out, name: "c"))
+  match take_last(inout hs) {
+    Some(h) => { let _ = sys.out.print_line("popped ${h.name}") }
+    None => {}
+  }
+  let s = pick(
+    Some(open(sys.out, name: "s")),
+    fallback: open(sys.out, name: "fallback1"),
+    out: sys.out,
+  )
+  let f = pick(None, fallback: open(sys.out, name: "fallback2"), out: sys.out)
+  var r = open(sys.out, name: "old")
+  replace(inout r, v: open(sys.out, name: "new"))
+  sys.out.print_line("replaced with ${r.name}")
+  var ns = [1]
+  push_one(inout ns, x: 2)
+  var m = 3
+  replace(inout m, v: 7)
+  sys.out.print_line(
+    "plain: ${id(m)} ${pick(Some("seven"), fallback: "none", out: sys.out)} ${ns} ${describe(3)}",
+  )
+  var rest = [open(sys.out, name: "r1"), open(sys.out, name: "r2")]
+  sys.out.print_line("counted ${count_down(inout rest)}")
+  sys.out.print_line("main ends")
+}

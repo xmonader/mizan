@@ -58,7 +58,7 @@ It needs `clang`, `opt` and `llvm-link` (LLVM 18 is what it is tested with); `MI
 | a built-in method the runtime lacks (the same `std` modules the C backend lacks: clock, rng, fs fakes, env, process, log, net) | `M1304` (the C backend's `M1004`) |
 | `foreign "C"` functions (FFI) | `M1303` |
 | `mizan build --lib` | `M1306` (use `--backend c`) |
-| resource types (`resource record`, docs/resources.md) | `M1300` on the declaration (use `--backend c`) |
+| resource types (`resource record`, docs/resources.md): moves, drops at every exit, stores into fields and elements, generic functions over resources, drops on panic and cancellation, in the C backend's order | supported (same runtime owner stack as the C backend) |
 | anything the checker left unresolved, unexpanded macros, assignment to a non-place | `M1300` |
 | unboxed `Duration`, unboxed scalars inside lists/records/closure environments | not done: boxed |
 | `inout` parameters and `self` of non-scalar type, lambda parameters | always boxed |
@@ -73,17 +73,22 @@ during development; nothing is rejected with them any more.
 and `crates/mizan-codegen-c/tests/programs/` with `--backend llvm` at **both `-O0` and `-O2`**, runs each
 binary, and requires stdout, stderr and exit status to equal `mizan run` exactly; a program the backend
 rejects must be rejected with an `M1300`-range diagnostic. It is skipped with a note when clang, opt or
-llvm-link is missing. It prints its counts and every rejected program; at v0.7:
+llvm-link is missing. It prints its counts and every rejected program. With resource types supported
+(Unreleased):
 
-- **134 programs compiled and matched the interpreter at -O0 and -O2, 0 mismatches**, including
-  every concurrent program (tasks, actors, channels, `select`, deadlines, deadlock report, `par_map`)
-  and every `dyn Trait` program.
-- **20 rejected**: 12 with `M1304`, `examples/http_hello.mz` (net) and `tests/stdlib` 35-42, 44, 45, 53
-  (clock, rng, fs fakes, env, process, log), which are exactly the programs the C backend rejects with
-  `M1004`; and 8 with `M1300` that the C backend compiles: the six resource-type programs
-  (`tests/conformance` 180-183, 187, 188), `162_generic_impls.mz` (a method of a generic impl) and
-  `164_from_in_try.mz` (an error conversion through `From` in `?`).
-- 50 programs are not run: they expect a compile error or are `mizan test` programs.
+- **163 programs compiled and matched the interpreter at -O0 and -O2, 0 mismatches**, including
+  every concurrent program (tasks, actors, channels, `select`, deadlines, deadlock report, `par_map`),
+  every `dyn Trait` program and every runnable resource program (`tests/conformance` 180-190 and 250-259:
+  moves, drops, stores into fields and elements, generic functions over resources, drops on panic and
+  cancellation). The test fails if any `_dyn_` or `_resource_` program is rejected.
+- **17 rejected**: 15 with `M1304`, `examples/http_hello.mz`, `201_tls_needs_net.mz` (net) and
+  `tests/stdlib` 35-42, 44, 45, 53, 91, 92 (clock, rng, fs fakes, env, process, log, TLS), which are the
+  programs the C backend rejects with `M1004`; and 2 with `M1300` that the C backend compiles:
+  `162_generic_impls.mz` (a method of a generic impl) and `164_from_in_try.mz` (an error conversion
+  through `From` in `?`).
+- 55 programs are not run: they expect a compile error or are `mizan test` programs.
+
+At v0.7 the counts were 134 matched and 20 rejected, the six resource programs among them.
 
 ## Benchmarks
 
@@ -117,7 +122,6 @@ Reading them honestly:
 ## Not done yet
 
 - FFI (`foreign "C"`, `M1303`) and `--lib` (`M1306`); both work with the C backend.
-- Resource types and their drops (`M1300`); the C backend and the interpreter implement them.
 - Some generic-impl methods and `From` conversions in `?` (`M1300`; conformance 162 and 164); both work
   with the C backend.
 - The `std` modules the runtime lacks (`M1304`, shared with the C backend).

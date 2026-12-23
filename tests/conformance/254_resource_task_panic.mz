@@ -1,0 +1,45 @@
+// A panic in a task unwinds the task and drops what it owns; the scope then cancels the
+// other tasks, which drop theirs at their next blocking point, once, last declared first.
+// expect-output: worker waits
+// expect-output: failing task starts
+// expect-output: drop f2
+// expect-output: drop f1
+// expect-output: drop body
+// expect-output: drop w2
+// expect-output: drop w1
+// expect-output: drop main
+// expect-panic: integer overflow
+resource record Handle {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+fn open(out: Out, name: String) -> Handle = Handle(name: name, out: out)
+
+fn overflow(sink h: Handle, n: Int) -> Int {
+  let f2 = open(h.out, name: "f2")
+  n + 9223372036854775807
+}
+
+fn main(sys: System) -> Unit {
+  let m = open(sys.out, name: "main")
+  let (tx, rx) = channel[Int](capacity: 1)
+  let r = scope(deadline: 5.seconds) { s =>
+    let b = open(sys.out, name: "body")
+    let worker = s.spawn(fn() {
+      let w1 = open(sys.out, name: "w1")
+      let w2 = open(sys.out, name: "w2")
+      let _ = sys.out.print_line("worker waits")
+      rx.recv()
+    })
+    let failing = s.spawn(fn() {
+      let _ = sys.out.print_line("failing task starts")
+      overflow(open(sys.out, name: "f1"), n: 1)
+    })
+    failing.join()
+  }
+  tx.close()
+}

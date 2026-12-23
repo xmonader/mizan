@@ -1,0 +1,59 @@
+// Cancellation drops at the next blocking point: when a task fails, a consumer blocked on
+// `recv` drops the resources it collected, and a producer blocked on a full channel drops the
+// value it was sending and then its own; each drops once, last declared first. (`p2`, still
+// buffered in the channel, is not dropped: see docs/resources.md.)
+// expect-output: consumer got p1
+// expect-output: fail now
+// expect-output: drop p1
+// expect-output: drop guard
+// expect-output: drop p3
+// expect-output: drop mine
+// expect-output: drop main
+// expect-panic: integer overflow
+resource record Handle {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+fn open(out: Out, name: String) -> Handle = Handle(name: name, out: out)
+
+fn main(sys: System) -> Unit {
+  let m = open(sys.out, name: "main")
+  let (tx, rx) = channel[Handle](capacity: 1)
+  let (ftx, frx) = channel[Int](capacity: 1)
+  let r = scope(deadline: 5.seconds) { s =>
+    let consumer = s.spawn(fn() {
+      let guard = open(sys.out, name: "guard")
+      var held: List[Handle] = []
+      var more = true
+      while more {
+        match rx.recv() {
+          Some(h) => {
+            let _ = sys.out.print_line("consumer got ${h.name}")
+            held.push(h)
+          }
+          None => { more = false }
+        }
+      }
+    })
+    let producer = s.spawn(fn() {
+      let mine = open(sys.out, name: "mine")
+      tx.send(open(sys.out, name: "p1"))
+      tx.send(open(sys.out, name: "p2"))
+      tx.send(open(sys.out, name: "p3"))
+    })
+    let failing = s.spawn(fn() {
+      let n = frx.recv()
+      let _ = sys.out.print_line("fail now")
+      match n {
+        Some(k) => k + 9223372036854775807
+        None => 0
+      }
+    })
+    ftx.send(1)
+    failing.join()
+  }
+}

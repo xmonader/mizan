@@ -1,5 +1,6 @@
-// A panic stops the program where it is: resources still owned are not dropped.
+// A panic unwinds: every frame it leaves drops the resources it still owns, as a `return` would.
 // expect-output: before
+// expect-output: drop runs
 // expect-panic: precondition failed
 resource record Handle {
   name: String

@@ -31,19 +31,6 @@ pub struct Program {
 
 /// Compile checked, ghost-erased modules to LLVM IR plus its runtime translation unit.
 pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<Program, Vec<Diagnostic>> {
-    // Resource types need scope-exit drops on every exit path; this backend does not emit them
-    // yet (docs/llvm.md), so it refuses them instead of leaking or double-dropping.
-    let res: Vec<Diagnostic> = mods
-        .iter()
-        .flat_map(|m| m.items.iter())
-        .filter_map(|it| match &it.kind {
-            ItemKind::Record(r) if r.resource => Some(Diagnostic::new("M1300", it.span, format!("the LLVM backend does not support resource types yet (`resource record {}`); use the C backend (`--backend c`)", r.name))),
-            _ => None,
-        })
-        .collect();
-    if !res.is_empty() {
-        return Err(res);
-    }
     let mut g = Gen::new(mods, info, sm);
     let Some(main) = g.fns.get("main").copied() else {
         return Err(vec![Diagnostic::new("M0801", Span::default(), "the program has no `main` function")]);
@@ -225,8 +212,20 @@ struct Sig {
 
 type Job<'a> = (&'a FnDecl, Vec<(String, Ty)>, String);
 
+/// What a scope of owned resources is, for the jumps that leave it (as in the C backend).
+#[derive(Clone, Copy, PartialEq)]
+enum RK {
+    Block,
+    /// A loop: `break` and `continue` drop the scopes inside it.
+    Loop,
+    /// A function, closure or `scope` body: `return` and `?` drop the scopes inside it.
+    Boundary,
+}
+
 #[derive(Default)]
 struct Fx {
+    /// Scopes of variables that own resources (docs/resources.md), innermost last: the slots.
+    rs: Vec<(RK, Vec<String>)>,
     body: String,
     decls: String,
     env: Vec<(String, Slot)>,
@@ -386,6 +385,9 @@ fn opcode(op: BinOp) -> i32 {
 
 const DECLS: &str = "declare void @mzl_dup(ptr)
 declare void @mzl_drop(ptr)
+declare void @mzl_rdrop(ptr, ptr)
+declare void @mzl_own(ptr, ptr)
+declare void @mzl_disown(i64)
 declare void @mzl_enter(ptr)
 declare void @mzl_leave()
 declare void @mzl_kstr(ptr, ptr, i64)
@@ -562,7 +564,8 @@ impl<'a> Gen<'a> {
             let var = format!("D_{}_{}", g.next(), ident(&r.name));
             let inv = if r.invariants.is_empty() { None } else { Some(g.invariant_fn(r)) };
             let fields: Vec<String> = r.fields.iter().map(|f| f.name.clone()).collect();
-            let k = g.emit_desc(&var, &r.name, None, 0, &fields, inv.as_deref());
+            let drop = if r.resource && r.drop.is_some() { Some(g.dropper_fn(r)) } else { None };
+            let k = g.emit_desc(&var, &r.name, None, 0, &fields, inv.as_deref(), drop.as_deref());
             g.descs.insert(format!("R:{}", r.name), k);
         }
         for e in enums {
@@ -573,7 +576,7 @@ impl<'a> Gen<'a> {
                 let var = format!("D_{}_{}_{}", g.next(), ident(&e.name), ident(&v.name));
                 let vid = g.vid(&v.name);
                 let fields: Vec<String> = v.fields.iter().map(|f| f.name.clone()).collect();
-                let k = g.emit_desc(&var, &v.name, Some(&e.name), vid, &fields, None);
+                let k = g.emit_desc(&var, &v.name, Some(&e.name), vid, &fields, None, None);
                 g.descs.insert(format!("V:{}.{}", e.name, v.name), k);
             }
         }
@@ -604,7 +607,8 @@ impl<'a> Gen<'a> {
         *self.vids.entry(name.to_string()).or_insert(n)
     }
 
-    fn emit_desc(&mut self, var: &str, name: &str, ename: Option<&str>, vid: usize, fields: &[String], inv: Option<&str>) -> usize {
+    #[allow(clippy::too_many_arguments)]
+    fn emit_desc(&mut self, var: &str, name: &str, ename: Option<&str>, vid: usize, fields: &[String], inv: Option<&str>, drop: Option<&str>) -> usize {
         let ids: Vec<String> = fields.iter().map(|f| self.fid(f).to_string()).collect();
         let (f, n) = if fields.is_empty() {
             ("NULL".to_string(), "NULL".to_string())
@@ -614,16 +618,17 @@ impl<'a> Gen<'a> {
             let _ = writeln!(self.descs_c, "static const char *const {var}_n[] = {{{}}};", names.join(", "));
             (format!("{var}_f"), format!("{var}_n"))
         };
-        if let Some(i) = inv {
-            let _ = writeln!(self.descs_c, "void {i}(V r, const char *site);");
+        for x in [inv, drop].into_iter().flatten() {
+            let _ = writeln!(self.descs_c, "void {x}(V r, const char *site);");
         }
         let _ = writeln!(
             self.descs_c,
-            "static const MzDesc {var} = {{{}, {}, {vid}, {}, {f}, {n}, {}}};",
+            "static const MzDesc {var} = {{{}, {}, {vid}, {}, {f}, {n}, {}, {}}};",
             cstr(name),
             ename.map(cstr).unwrap_or_else(|| "NULL".into()),
             fields.len(),
-            inv.unwrap_or("NULL")
+            inv.unwrap_or("NULL"),
+            drop.unwrap_or("NULL")
         );
         self.desc_names.push(format!("&{var}"));
         self.desc_names.len() - 1
@@ -1256,6 +1261,8 @@ impl<'a> Gen<'a> {
         if sig.ret == Rep::P {
             ps.push("ptr %out".to_string());
         }
+        self.rs_push(RK::Boundary);
+        let mut sinks = Vec::new();
         for (i, p) in d.params.iter().enumerate() {
             let r = sig.params[i];
             ps.push(format!("{} %a{i}", r.ll()));
@@ -1265,6 +1272,9 @@ impl<'a> Gen<'a> {
                 let s = self.tmpv();
                 self.copy(&format!("%a{i}"), &s);
                 self.fx.owned.push(s.clone());
+                if p.sink && self.own_res().owner_params.contains(&p.span) {
+                    sinks.push(s.clone());
+                }
                 self.fx.env.push((p.name.clone(), Slot { ptr: s, rep: r }));
             } else {
                 let s = self.slot(r);
@@ -1276,6 +1286,9 @@ impl<'a> Gen<'a> {
         let rs = Slot { ptr: self.slot(sig.ret), rep: sig.ret };
         self.fx.ret_slot = Some(rs.clone());
         self.emit("call void @mzl_enter(ptr %site)");
+        for s in sinks {
+            self.add_owner(&s);
+        }
         for req in &d.requires {
             let c = self.expr(req);
             let note = self.cs(&format!("the caller of `{}` must ensure it (declared at {})", d.name, self.sm.location(req.span)));
@@ -1295,6 +1308,7 @@ impl<'a> Gen<'a> {
             let v = self.expr(body);
             self.store_into(&rs, &v);
         }
+        self.rs_pop();
         self.lbl("mz_done");
         if !d.ensures.is_empty() {
             self.fx.env.push(("result".into(), rs.clone()));
@@ -1346,6 +1360,89 @@ impl<'a> Gen<'a> {
         self.func_text(&format!("define void @{name}(i64 %rt, i64 %ru, ptr %site)"));
         self.fx = saved;
         name
+    }
+
+    /// A resource record's `drop` block, called by the runtime through `MzDesc.drop` with the C
+    /// ABI `void (V self, const char *site)`: `self` and the fields are borrowed.
+    fn dropper_fn(&mut self, r: &'a RecordDecl) -> String {
+        let name = format!("mzl_rdrop{}_{}", self.next(), ident(&r.name));
+        let Some(body) = &r.drop else { return name };
+        let saved = std::mem::take(&mut self.fx);
+        let rv = self.tmpv();
+        self.emit(&format!("%rt32 = trunc i64 %rt to i32\n  store i32 %rt32, ptr {rv}"));
+        let q = self.pay(&rv);
+        self.emit(&format!("store i64 %ru, ptr {q}"));
+        self.fx.env.push(("self".into(), Slot { ptr: rv.clone(), rep: Rep::P }));
+        for (i, f) in r.fields.iter().enumerate() {
+            let p = self.ins(&format!("call ptr @mzl_fld(ptr {rv}, i64 {i})"));
+            self.fx.env.push((f.name.clone(), Slot { ptr: p, rep: Rep::P }));
+        }
+        let dummy = Slot { ptr: self.tmpv(), rep: Rep::P };
+        self.fx.ret_slot = Some(dummy);
+        self.rs_push(RK::Boundary);
+        self.emit("call void @mzl_enter(ptr %site)");
+        let v = self.expr(body);
+        self.rel(&v);
+        self.rs_pop();
+        self.lbl("mz_done");
+        self.emit("call void @mzl_leave()");
+        self.drops();
+        self.term("ret void");
+        self.func_text(&format!("define void @{name}(i64 %rt, i64 %ru, ptr %site)"));
+        self.fx = saved;
+        name
+    }
+
+    // ===== resources (docs/resources.md) =====
+    fn own_res(&self) -> &'a mizan_check::Ownership {
+        &self.info.ann.own
+    }
+
+    /// Register slot `p` as the owner of a resource in the innermost scope, and at run time on
+    /// the owner stack a panic unwinds.
+    fn add_owner(&mut self, p: &str) {
+        if let Some((_, os)) = self.fx.rs.last_mut() {
+            os.push(p.to_string());
+            self.emit(&format!("call void @mzl_own(ptr {p}, ptr %site)"));
+        }
+    }
+
+    fn rs_push(&mut self, k: RK) {
+        self.fx.rs.push((k, Vec::new()));
+    }
+
+    fn drop_owners(&mut self, os: &[String]) {
+        for o in os.iter().rev() {
+            self.emit("call void @mzl_disown(i64 1)");
+            self.emit(&format!("call void @mzl_rdrop(ptr {o}, ptr %site)"));
+            self.drop_p(o);
+            self.set_unit(o);
+        }
+    }
+
+    /// End the innermost scope, dropping what it still owns.
+    fn rs_pop(&mut self) {
+        if let Some((_, os)) = self.fx.rs.pop() {
+            self.drop_owners(&os);
+        }
+    }
+
+    /// The drops for a jump out to the innermost scope of kind `to` (included for a boundary,
+    /// excluded for a loop).
+    fn exit_drops(&mut self, to: RK) {
+        let mut all = Vec::new();
+        for (k, os) in self.fx.rs.iter().rev() {
+            if *k == to && to == RK::Loop {
+                break;
+            }
+            all.push(os.clone());
+            if *k == to {
+                break;
+            }
+        }
+        for os in all {
+            self.drop_owners(&os);
+        }
     }
 
     /// `i32 @rfN(ptr v, ptr msg)`: does `v` satisfy refinement `alias` (and its bases)?
@@ -1809,8 +1906,10 @@ impl<'a> Gen<'a> {
                     self.emit(&format!("store i64 {mv}, ptr {dp}\n  store i1 true, ptr {dh}"));
                     self.rel(&m);
                 }
+                self.rs_push(RK::Loop);
                 let v = self.expr(body);
                 self.rel(&v);
+                self.fx.rs.pop();
                 self.br(&top);
                 self.lbl(&end);
                 self.fx.loops.pop();
@@ -1830,8 +1929,10 @@ impl<'a> Gen<'a> {
                 let (top, end) = (self.label(), self.label());
                 self.fx.loops.push(Lp { brk: end.clone(), cont: top.clone(), val: Some(s.clone()) });
                 self.lbl(&top);
+                self.rs_push(RK::Loop);
                 let v = self.expr(body);
                 self.rel(&v);
+                self.fx.rs.pop();
                 self.br(&top);
                 self.lbl(&end);
                 self.fx.loops.pop();
@@ -1855,6 +1956,7 @@ impl<'a> Gen<'a> {
                     }
                     (None, None) => {}
                 }
+                self.exit_drops(RK::Loop);
                 self.br(&lp.brk);
                 self.unit()
             }
@@ -1862,6 +1964,7 @@ impl<'a> Gen<'a> {
             ExprKind::TypeArgs { .. } => self.unsup("M1300", e.span, "explicit type arguments"),
             ExprKind::Continue => {
                 let Some(lp) = self.fx.loops.last().cloned() else { return self.unsup("M1300", e.span, "`continue` here") };
+                self.exit_drops(RK::Loop);
                 self.br(&lp.cont);
                 self.unit()
             }
@@ -2128,11 +2231,13 @@ impl<'a> Gen<'a> {
         match self.fx.ret.clone() {
             Some((s, l)) => {
                 self.store_into(&s, v);
+                self.exit_drops(RK::Boundary);
                 self.br(&l);
             }
             None => {
                 let s = self.fx.ret_slot.clone().expect("return slot");
                 self.store_into(&s, v);
+                self.exit_drops(RK::Boundary);
                 self.br("mz_done");
             }
         }
@@ -2171,8 +2276,10 @@ impl<'a> Gen<'a> {
         self.lbl(&bodyl);
         let ts = Slot { ptr: t.clone(), rep: Rep::P };
         let saved = self.fx.ret.replace((ts.clone(), lbl.clone()));
+        self.rs_push(RK::Boundary);
         let v = self.expr(body);
         self.store_into(&ts, &v);
+        self.rs_pop();
         self.fx.ret = saved;
         self.lbl(&lbl);
         self.emit(&format!("call void @mzl_catch_pop(ptr %cc{k})"));
@@ -2214,7 +2321,11 @@ impl<'a> Gen<'a> {
             self.lbl(&body);
             self.fx.loops.push(Lp { brk: end.clone(), cont: cont.clone(), val: None });
             let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+            self.rs_push(RK::Loop);
+            self.rs_push(RK::Block);
             each(self, Val::I(kv));
+            self.rs_pop();
+            self.fx.rs.pop();
             self.cleanup(mark, smark);
             None
         } else {
@@ -2232,7 +2343,11 @@ impl<'a> Gen<'a> {
             let x = self.ins(&format!("call ptr @mzl_elem(ptr {h}, i64 {kv})"));
             self.fx.loops.push(Lp { brk: end.clone(), cont: cont.clone(), val: None });
             let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+            self.rs_push(RK::Loop);
+            self.rs_push(RK::Block);
             each(self, Val::P(x, K::Bor));
+            self.rs_pop();
+            self.fx.rs.pop();
             self.cleanup(mark, smark);
             Some(h)
         };
@@ -2265,6 +2380,13 @@ impl<'a> Gen<'a> {
             }
         }
         if let Some(s) = self.lookup(n) {
+            if s.rep == Rep::P && self.own_res().moves.contains(&e.id) {
+                // A resource moves out: the slot holds Unit from here on (docs/resources.md).
+                let t = self.tmpv();
+                self.copy(&s.ptr, &t);
+                self.set_unit(&s.ptr);
+                return Val::P(t, K::Own);
+            }
             return self.slot_val(&s, K::Bor);
         }
         match self.res(e.id) {
@@ -2292,15 +2414,20 @@ impl<'a> Gen<'a> {
         let captured: Vec<(String, Slot)> = names.into_iter().filter_map(|n| self.lookup(&n).map(|c| (n, c))).collect();
         let name = format!("lam{}", self.next());
         let tyenv = self.fx.tyenv.clone();
+        let caps: Vec<String> = self.own_res().move_caps.get(&body.id).cloned().unwrap_or_default();
         let saved = std::mem::replace(&mut self.fx, Fx { tyenv, ..Fx::default() });
         let rs = Slot { ptr: self.tmpv(), rep: Rep::P };
         self.fx.ret_slot = Some(rs.clone());
+        self.rs_push(RK::Boundary);
         self.emit("call void @mzl_enter(ptr %site)");
         for (i, (n, _)) in captured.iter().enumerate() {
             let l = self.new_local(n, Rep::P);
             let p = self.ins(&format!("call ptr @mzl_env(ptr %self, i32 {i})"));
             self.copy(&p, &l.ptr);
             self.emit(&format!("call void @mzl_dup(ptr {})", l.ptr));
+            if caps.contains(n) {
+                self.add_owner(&l.ptr);
+            }
         }
         for (i, p) in params.iter().enumerate() {
             let l = self.new_local(&p.name, Rep::P);
@@ -2309,6 +2436,7 @@ impl<'a> Gen<'a> {
         }
         let v = self.expr(body);
         self.store_into(&rs, &v);
+        self.rs_pop();
         self.lbl("mz_done");
         self.emit("call void @mzl_leave()");
         self.drops();
@@ -2328,17 +2456,29 @@ impl<'a> Gen<'a> {
             }
             self.emit(&format!("call void @mzl_closure(ptr {t}, ptr @{name}, i32 {n}, ptr {arr})"));
         }
+        // Resources a `spawn` closure moves in now belong to the task.
+        for (n, s) in &captured {
+            if caps.contains(n) && s.rep == Rep::P {
+                self.drop_p(&s.ptr);
+                self.set_unit(&s.ptr);
+            }
+        }
         Val::P(t, K::Own)
     }
 
     fn block(&mut self, stmts: &'a [Stmt]) -> Val {
         let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+        self.rs_push(RK::Block);
         let mut last = self.unit();
         for (i, s) in stmts.iter().enumerate() {
             match &s.kind {
                 StmtKind::Expr(x) => {
                     let v = self.expr(x);
-                    if i + 1 == stmts.len() {
+                    if self.own_res().drop_now.contains(&x.id) {
+                        let p = self.bref(&v);
+                        self.emit(&format!("call void @mzl_rdrop(ptr {p}, ptr %site)"));
+                        self.rel(&v);
+                    } else if i + 1 == stmts.len() {
                         last = self.own(v);
                     } else {
                         self.rel(&v);
@@ -2347,13 +2487,20 @@ impl<'a> Gen<'a> {
                 StmtKind::Let { pat, value, .. } => match value {
                     Some(x) => {
                         let v = self.expr(x);
-                        if let PatKind::Bind(n) = &pat.kind {
+                        if self.own_res().drop_now.contains(&x.id) {
+                            let p = self.bref(&v);
+                            self.emit(&format!("call void @mzl_rdrop(ptr {p}, ptr %site)"));
+                            self.rel(&v);
+                        } else if let PatKind::Bind(n) = &pat.kind {
                             let rep = self.rep_pat(pat).unwrap_or_else(|| self.rep_e(x));
                             if rep == Rep::P {
                                 let tv = self.take(&v);
                                 let l = self.new_local(n, Rep::P);
                                 self.drop_p(&l.ptr);
                                 self.copy(&tv, &l.ptr);
+                                if self.own_res().owners.contains(&pat.id) {
+                                    self.add_owner(&l.ptr);
+                                }
                             } else {
                                 let l = self.new_local(n, rep);
                                 self.store_into(&l, &v);
@@ -2368,6 +2515,9 @@ impl<'a> Gen<'a> {
                             let l = self.new_local(n, Rep::P);
                             self.drop_p(&l.ptr);
                             self.set_unit(&l.ptr);
+                            if self.own_res().owners.contains(&pat.id) {
+                                self.add_owner(&l.ptr);
+                            }
                         }
                     }
                 },
@@ -2380,6 +2530,7 @@ impl<'a> Gen<'a> {
                 }
             }
         }
+        self.rs_pop();
         self.cleanup(mark, smark);
         last
     }
@@ -2392,6 +2543,9 @@ impl<'a> Gen<'a> {
                     let l = self.new_local(n, Rep::P);
                     self.drop_p(&l.ptr);
                     self.dup_into(&l.ptr, src);
+                    if self.own_res().owners.contains(&p.id) {
+                        self.add_owner(&l.ptr);
+                    }
                 } else {
                     let l = self.new_local(n, rep);
                     self.store_into(&l, src);
@@ -2491,16 +2645,28 @@ impl<'a> Gen<'a> {
             let next = self.label();
             self.pat_test(&arm.pat, &sp, &next);
             let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+            self.rs_push(RK::Block);
             self.bind_pat(&arm.pat, &Val::P(sp.clone(), K::Bor));
             if let Some(g) = &arm.guard {
                 let gv = self.expr(g);
                 let tg = self.truth(&gv);
                 let ok = self.label();
-                self.cbr(&tg, &ok, &next);
+                // A failed guard hands the value on to the next arm: forget the bindings' owners.
+                let n = self.fx.rs.last().map(|(_, os)| os.len()).unwrap_or(0);
+                if n > 0 {
+                    let gf = self.label();
+                    self.cbr(&tg, &ok, &gf);
+                    self.lbl(&gf);
+                    self.emit(&format!("call void @mzl_disown(i64 {n})"));
+                    self.br(&next);
+                } else {
+                    self.cbr(&tg, &ok, &next);
+                }
                 self.lbl(&ok);
             }
             let v = self.expr(&arm.body);
             self.store_into(&t, &v);
+            self.rs_pop();
             self.cleanup(mark, smark);
             self.br(&end);
             self.lbl(&next);
@@ -2625,7 +2791,11 @@ impl<'a> Gen<'a> {
             }
         };
         let n = pl.segs.len();
+        let drop_old = self.own_res().drop_old.contains(&target.id);
         if n == 0 {
+            if drop_old {
+                self.emit(&format!("call void @mzl_rdrop(ptr {}, ptr %site)", pl.root.ptr));
+            }
             self.drop_p(&pl.root.ptr);
             self.copy(&nv, &pl.root.ptr);
             return;
@@ -2633,6 +2803,26 @@ impl<'a> Gen<'a> {
         let ps = self.chain(&pl, n - 1, &tsite);
         let last = ps.last().unwrap().clone();
         match &pl.segs[n - 1] {
+            // A resource element: the old one drops first (docs/resources.md).
+            PSeg::Key(k) if drop_old => {
+                let kp = self.bref(k);
+                let s = self.ins(&format!("call ptr @mzl_mut_index(ptr {last}, ptr {kp}, ptr {tsite})"));
+                self.emit(&format!("call void @mzl_rdrop(ptr {s}, ptr %site)"));
+                self.drop_p(&s);
+                self.copy(&nv, &s);
+            }
+            PSeg::Field(fid) if drop_old => {
+                let s = self.ins(&format!("call ptr @mzl_mut_field(ptr {last}, i32 {fid}, ptr {tsite})"));
+                self.emit(&format!("call void @mzl_rdrop(ptr {s}, ptr %site)"));
+                self.drop_p(&s);
+                self.copy(&nv, &s);
+            }
+            PSeg::Tup(i) if drop_old => {
+                let s = self.ins(&format!("call ptr @mzl_mut_tup(ptr {last}, i64 {i}, ptr {tsite})"));
+                self.emit(&format!("call void @mzl_rdrop(ptr {s}, ptr %site)"));
+                self.drop_p(&s);
+                self.copy(&nv, &s);
+            }
             PSeg::Key(k) => {
                 let kp = self.bref(k);
                 self.emit(&format!("call void @mzl_set_index(ptr {last}, ptr {kp}, ptr {nv}, ptr {tsite})"));
@@ -3132,11 +3322,13 @@ impl<'a> Gen<'a> {
             self.cbr(&c, &arm, &next);
             self.lbl(&arm);
             let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+            self.rs_push(RK::Block);
             if let SelectKind::Recv { pat, .. } = &a.kind {
                 self.bind_pat(pat, &Val::P(selv.clone(), K::Bor));
             }
             let v = self.expr(&a.body);
             self.store_into(&t, &v);
+            self.rs_pop();
             self.cleanup(mark, smark);
             self.br(&end);
             self.lbl(&next);

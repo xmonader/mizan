@@ -5,6 +5,17 @@ the README.
 
 ## Unreleased
 
+- Resource types are finished ([docs/resources.md](docs/resources.md)). Storing into a field or element
+  (`p.h = r`, `xs[i] = r`, `t.0 = r`) moves the value in and drops the old one first (was M0487). A generic
+  function may take a resource type for `T` when its body, checked with `T` affine, moves, borrows and drops
+  `T` values without copying one; otherwise the call is M0486 with the reason. A panic now unwinds: every
+  scope and call it leaves drops what it still owns, innermost first, up to the task, scope, test or `main`
+  that ends it; a `drop` block that panics during unwinding becomes a note on the first panic. A cancelled
+  task drops its resources at its next blocking point, and a blocked `send` drops the value it was handing
+  over. The LLVM backend supports resource types (was M1300), with the same order as the C backend; the
+  native runtimes keep a per-task stack of owners that a panic unwinds. New conformance programs 250-259.
+- Breaking: `188_resource_panic.mz` and programs like it now run the `drop` blocks of the resources a
+  panic leaves (they used to be skipped).
 - Sized integers are machine types ([docs/integers.md](docs/integers.md)). `Int8` .. `UInt64` are no longer
   prelude refinements of `Int`: each has its own width and signedness, `UInt64` covers 0..=2^64-1, and
   arithmetic is checked at the type's width (`integer overflow: 127 + 1 (Int8)`). The C and wasm backends give

@@ -80,6 +80,7 @@ typedef struct MzTask {
 #endif
     char *stack;
     MzCatch *catch_top;
+    MzDS ds;
     int64_t depth;
     int hdepth;
     int64_t *turns;
@@ -250,9 +251,9 @@ static void mz_switch(int to) {
     int me = mz_run_id;
     if (to == me) return;
     MzTask *a = mz_tk[me], *b = mz_tk[to];
-    a->catch_top = mz_catch_top; a->depth = mz_depth; a->hdepth = mz_hdepth;
+    a->catch_top = mz_catch_top; a->depth = mz_depth; a->hdepth = mz_hdepth; a->ds = mz_ds;
     mz_run_id = to;
-    mz_catch_top = b->catch_top; mz_depth = b->depth; mz_hdepth = b->hdepth;
+    mz_catch_top = b->catch_top; mz_depth = b->depth; mz_hdepth = b->hdepth; mz_ds = b->ds;
 #ifdef MZ_THREADS
     swapcontext(&a->ctx, &b->ctx);
 #endif
@@ -702,10 +703,16 @@ static V mz_channel(V capv, const char *csite, const char *site) {
 static V mz_chsend(V r, V v, int try_send, const char *site) {
     MzChan *c = CHAN(r);
     mz_cross(v);
+    /* A value that may hold resources is owned by the send until it is buffered: when the send
+     * panics (closed channel, cancellation, deadlock) it drops with the frames (docs/resources.md). */
+    V held = v;
+    int owns = !try_send && (v.t == T_REC || v.t == T_VAR || v.t == T_TUPLE || v.t == T_LIST);
+    if (owns) mz_own(&held, site);
     mz_lock();
     for (;;) {
         if (c->closed) mz_panicf(site, "send on closed channel #%lld", (long long)c->id);
         if (c->len < c->cap) {
+            if (owns) mz_disown(1);
             c->buf[(c->head + c->len++) % c->cap] = mz_dup(v);
             mz_wake(c->id);
             mz_unlock();

@@ -1,0 +1,46 @@
+// A panic unwinds: each frame and scope it leaves drops the resources it still owns, innermost
+// first and last declared first, exactly like a `return`. Moved values are not dropped again.
+// expect-output: drop it0
+// expect-output: deep 0
+// expect-output: drop local0
+// expect-output: drop arg0
+// expect-output: drop local1
+// expect-output: drop arg1
+// expect-output: drop it1
+// expect-output: drop kept
+// expect-output: drop a
+// expect-panic: precondition failed
+resource record Handle {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+fn open(out: Out, name: String) -> Handle = Handle(name: name, out: out)
+
+fn positive(n: Int) -> Int
+  requires n > 0
+= n
+
+fn pass(sink h: Handle) -> Handle = h
+
+fn deep(sink h: Handle, n: Int) -> Int {
+  let local = open(h.out, name: "local${n}")
+  if n == 0 {
+    let _ = h.out.print_line("deep 0")
+    return positive(n)
+  }
+  deep(open(h.out, name: "arg${n - 1}"), n: n - 1)
+}
+
+fn main(sys: System) -> Unit {
+  let a = open(sys.out, name: "a")
+  let moved = open(sys.out, name: "kept")
+  let kept = pass(moved)
+  for i in 0..<3 {
+    let it = open(sys.out, name: "it${i}")
+    if i == 1 { let _ = deep(open(sys.out, name: "arg1"), n: 1) }
+  }
+}

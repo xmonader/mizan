@@ -56,10 +56,16 @@ static V mz_args_v;
 static _Thread_local int64_t mz_depth;
 /* A panic catcher (tasks, scope bodies, actor handlers): `mz_die` jumps to the innermost one
  * with the rendered panic text in `mz_caught` instead of exiting. */
-typedef struct MzCatch { jmp_buf jb; struct MzCatch *prev; int64_t depth; } MzCatch;
+/* The owners of resources (docs/resources.md), innermost last: every variable that owns a
+ * resource is registered here while its scope runs, so a panic can drop what the frames it
+ * leaves still own (`mz_unwind`). Per thread, and saved per task by the scheduler. */
+typedef struct { V *slot; const char *site; } MzOwn;
+typedef struct { MzOwn *a; int64_t n, cap; } MzDS;
+static _Thread_local MzDS mz_ds;
+typedef struct MzCatch { jmp_buf jb; struct MzCatch *prev; int64_t depth, ds; } MzCatch;
 static _Thread_local MzCatch *mz_catch_top;
 static _Thread_local char *mz_caught;
-static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; mz_catch_top = c; }
+static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; c->ds = mz_ds.n; mz_catch_top = c; }
 static void mz_catch_pop(MzCatch *c) { mz_catch_top = c->prev; }
 static V mz_c_smap(V r, V xs, V f, const char *site, int res);
 static V mz_c_join(V r, const char *site);
@@ -325,6 +331,14 @@ static void mz_rdrop(V v, const char *site) {
         for (int64_t i = 0; i < VEC(v)->len; i++) mz_rdrop(VEC(v)->a[i], site);
     }
 }
+static void mz_own(V *slot, const char *site) {
+    if (mz_ds.n == mz_ds.cap) {
+        mz_ds.cap = mz_ds.cap ? mz_ds.cap * 2 : 64;
+        mz_ds.a = mz_realloc(mz_ds.a, (size_t)mz_ds.cap * sizeof *mz_ds.a);
+    }
+    mz_ds.a[mz_ds.n].slot = slot; mz_ds.a[mz_ds.n].site = site; mz_ds.n++;
+}
+static void mz_disown(int64_t k) { mz_ds.n -= k; }
 static int mz_is_optres(V v) { return v.t == T_VAR && (AGG(v)->d->ename && (!strcmp(AGG(v)->d->ename, "Option") || !strcmp(AGG(v)->d->ename, "Result"))); }
 
 /* ---------- formatting ---------- */
@@ -433,15 +447,83 @@ static char *mz_show_c(V v, int top) { MzSB b; sb_init(&b); sb_show(&b, v, top);
 #else
 #define MZ_NORET
 #endif
+/* `b` (a rendered panic) gets the note that a `drop` block panicked while it unwound, from
+ * that second panic's rendered text `t`: its message line and location. */
+static void mz_unwind_note(MzSB *b, const char *t) {
+    const char *m = t;
+    if (!strncmp(m, "panic: ", 7)) m += 7;
+    const char *me = strchr(m, '\n');
+    const char *l = strstr(t, "--> ");
+    sb_puts(b, "  = while unwinding, a `drop` block panicked: ");
+    sb_put(b, m, me ? (size_t)(me - m) : strlen(m));
+    if (l) {
+        l += 4;
+        const char *le = strchr(l, '\n');
+        sb_puts(b, " (at "); sb_put(b, l, le ? (size_t)(le - l) : strlen(l)); sb_ch(b, ')');
+    }
+    sb_ch(b, '\n');
+}
+#ifdef __wasm__
+/* wasm cannot leave a `drop` block that panics, so the unwinding it interrupted goes on from the
+ * second panic's `mz_die` (which never returns): one level per drop in progress. */
+typedef struct { MzSB *b; int64_t to, mark; } MzUnw;
+static MzUnw mz_unw[256];
+static int mz_nunw;
+#endif
+/* A panic leaves the frames above the catcher (or every frame): drop what they still own,
+ * innermost first. A drop that panics is stopped and noted on the first panic, and the other
+ * drops still run. */
+static void mz_unwind(int64_t to, MzSB *b) {
+    while (mz_ds.n > to) {
+        MzOwn o = mz_ds.a[--mz_ds.n];
+        V v = *o.slot;
+        *o.slot = MZ_UNIT;
+        if (v.t != T_REC && v.t != T_VAR && v.t != T_TUPLE && v.t != T_LIST) continue;
+#ifdef __wasm__
+        if (mz_nunw == 256) continue;
+        mz_unw[mz_nunw++] = (MzUnw){b, to, mz_ds.n};
+        mz_rdrop(v, o.site);
+        mz_nunw--;
+#else
+        MzCatch c;
+        mz_catch_push(&c);
+        if (!setjmp(c.jb)) {
+            mz_rdrop(v, o.site);
+            mz_catch_pop(&c);
+        } else {
+            mz_unwind_note(b, mz_caught);
+            free(mz_caught);
+        }
+#endif
+    }
+}
 static MZ_NORET void mz_die(MzSB *b) {
     mz_unlock_all();
+#ifdef __wasm__
+    if (mz_nunw > 0) {
+        while (mz_nunw > 0) {
+            MzUnw u = mz_unw[mz_nunw - 1];
+            mz_unwind(u.mark, b);
+            mz_nunw--;
+            mz_unwind_note(u.b, sb_cstr(b));
+            b = u.b;
+            mz_unwind(u.to, b);
+        }
+        fflush(stdout);
+        fwrite(b->p, 1, b->n, stderr);
+        fflush(stderr);
+        exit(1);
+    }
+#endif
     if (mz_catch_top) {
         MzCatch *c = mz_catch_top;
+        mz_unwind(c->ds, b);
         mz_catch_top = c->prev;
         mz_depth = c->depth;
         mz_caught = sb_cstr(b);
         longjmp(c->jb, 1);
     }
+    mz_unwind(0, b);
     fflush(stdout);
     fwrite(b->p, 1, b->n, stderr);
     fflush(stderr);

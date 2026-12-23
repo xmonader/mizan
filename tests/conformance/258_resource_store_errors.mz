@@ -1,0 +1,31 @@
+// Storing into a field or element moves the new value in, so the usual ownership rules apply:
+// the record must still be owned here (M0480), the new value must be owned (M0481), and it cannot
+// be taken out of another field or element (M0482).
+// expect-error: M0480
+// expect-error: M0481
+// expect-error: M0482
+// expect-error: M0482
+resource record Handle {
+  name: String
+}
+
+record Pair {
+  h: Handle
+}
+
+fn store_borrowed(inout p: Pair, h: Handle) -> Unit {
+  p.h = h
+}
+
+fn consume(sink p: Pair) -> Unit {}
+
+fn main(sys: System) -> Unit {
+  var p = Pair(h: Handle(name: "a"))
+  consume(p)
+  p.h = Handle(name: "b")
+  var xs = [Handle(name: "x"), Handle(name: "y")]
+  xs[0] = xs[1]
+  var r = Pair(h: Handle(name: "r"))
+  var s = Pair(h: Handle(name: "s"))
+  r.h = s.h
+}

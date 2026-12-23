@@ -854,10 +854,12 @@ impl<'a> Gen<'a> {
         &self.info.ann.own
     }
 
-    /// Register `c` as the owner of a resource in the innermost scope.
+    /// Register `c` as the owner of a resource in the innermost scope, and at run time on the
+    /// owner stack that a panic unwinds (`mz_unwind`).
     fn add_owner(&mut self, c: &str) {
         if let Some((_, os)) = self.fx.rs.last_mut() {
             os.push(c.to_string());
+            self.emit(&format!("mz_own(&{c}, site);"));
         }
     }
 
@@ -868,7 +870,7 @@ impl<'a> Gen<'a> {
     fn drop_code(os: &[String]) -> String {
         let mut s = String::new();
         for o in os.iter().rev() {
-            let _ = write!(s, "mz_rdrop({o}, site); mz_drop({o}); {o} = MZ_UNIT; ");
+            let _ = write!(s, "mz_disown(1); mz_rdrop({o}, site); mz_drop({o}); {o} = MZ_UNIT; ");
         }
         s
     }
@@ -1006,6 +1008,7 @@ impl<'a> Gen<'a> {
     fn compile_fn(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, cname: &str) {
         let saved = std::mem::replace(&mut self.fx, Fx { tyenv, ..Fx::default() });
         self.rs_push(RK::Boundary);
+        let mut sinks = Vec::new();
         for (i, p) in d.params.iter().enumerate() {
             if p.inout {
                 self.fx.env.push((p.name.clone(), format!("(*a{i})")));
@@ -1013,11 +1016,14 @@ impl<'a> Gen<'a> {
                 self.fx.env.push((p.name.clone(), format!("a{i}")));
                 self.fx.owned.push(format!("a{i}"));
                 if p.sink && self.own_res().owner_params.contains(&p.span) {
-                    self.add_owner(&format!("a{i}"));
+                    sinks.push(format!("a{i}"));
                 }
             }
         }
         self.emit("    mz_enter(site);");
+        for a in sinks {
+            self.add_owner(&a);
+        }
         for req in &d.requires {
             let c = self.expr(req);
             self.emit(&format!("if (!mz_truth({})) {{", c.c));
@@ -2157,7 +2163,10 @@ impl<'a> Gen<'a> {
             self.bind_pat(&arm.pat, &s.c);
             if let Some(g) = &arm.guard {
                 let gv = self.expr(g);
-                self.emit(&format!("if (!mz_truth({})) goto {next};", gv.c));
+                // A failed guard hands the value on to the next arm: forget the bindings' owners.
+                let n = self.fx.rs.last().map(|(_, os)| os.len()).unwrap_or(0);
+                let un = if n > 0 { format!("mz_disown({n}); ") } else { String::new() };
+                self.emit(&format!("if (!mz_truth({})) {{ {un}goto {next}; }}", gv.c));
             }
             let v = self.expr(&arm.body);
             let tv = self.take(&v);
@@ -2279,7 +2288,12 @@ impl<'a> Gen<'a> {
         }
         let ps = self.chain(&pl, n - 1, &tsite);
         let last = ps.last().unwrap().clone();
+        let drop_old = self.own_res().drop_old.contains(&target.id);
         let code = match &pl.segs[n - 1] {
+            // A resource element: the old one drops first (docs/resources.md).
+            PSeg::Key(k) if drop_old => format!("{{ V *s = mz_mut_index({last}, {}, {tsite}); mz_rdrop(*s, site); mz_drop(*s); *s = {nv}; }}", k.c),
+            PSeg::Field(fid) if drop_old => format!("{{ V *s = mz_mut_field({last}, {fid}, {tsite}); mz_rdrop(*s, site); mz_drop(*s); *s = {nv}; }}"),
+            PSeg::Tup(i) if drop_old => format!("{{ V *s = mz_mut_tup({last}, {i}, {tsite}); mz_rdrop(*s, site); mz_drop(*s); *s = {nv}; }}"),
             PSeg::Key(k) => format!("mz_set_index({last}, {}, {nv}, {tsite});", k.c),
             PSeg::Field(fid) => format!("{{ V *s = mz_mut_field({last}, {fid}, {tsite}); mz_drop(*s); *s = {nv}; }}"),
             PSeg::Tup(i) => format!("{{ V *s = mz_mut_tup({last}, {i}, {tsite}); mz_drop(*s); *s = {nv}; }}"),
