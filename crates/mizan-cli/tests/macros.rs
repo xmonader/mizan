@@ -148,7 +148,7 @@ fn shared_macros_project() {
     std::fs::create_dir_all(&tmp).unwrap();
     let mut builds: Vec<(&str, Vec<&str>, PathBuf)> = Vec::new();
     let cc = std::env::var("CC").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "cc".into());
-    if Command::new(&cc).arg("--version").output().is_ok() {
+    if !cfg!(windows) && Command::new(&cc).arg("--version").output().is_ok() {
         builds.push(("c", vec![], tmp.join("c")));
     }
     if mizan_codegen_llvm::tools_available() {

@@ -40,7 +40,8 @@ fn tmp(name: &str) -> PathBuf {
 }
 
 fn has_cc() -> bool {
-    Command::new(std::env::var("CC").unwrap_or_else(|_| "cc".into())).arg("--version").output().is_ok_and(|o| o.status.success())
+    // Native builds (and so par_map's threads) are supported on Linux and macOS only.
+    !cfg!(windows) && Command::new(std::env::var("CC").unwrap_or_else(|_| "cc".into())).arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
 fn run(cmd: &mut Command, threads: &str) -> String {

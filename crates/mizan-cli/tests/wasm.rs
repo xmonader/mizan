@@ -72,11 +72,17 @@ fn check(path: &Path, tmp: &Path, wasmtime: Option<&str>) -> Outcome {
 fn wasm_matches_interpreter() {
     let probe = std::env::temp_dir().join(format!("mizan-wasm-probe-{}.c", std::process::id()));
     std::fs::write(&probe, "int f(int x) { return x + 1; }\n").unwrap();
-    let ok = Command::new("clang").args(["--target=wasm32-wasi", "-ffreestanding", "-c", "-o"]).arg(probe.with_extension("o")).arg(&probe).output().is_ok_and(|o| o.status.success());
+    // Compile and link, so a clang without the wasm32 target or without `wasm-ld` is a skip.
+    let ok = Command::new("clang")
+        .args(["--target=wasm32-wasi", "-ffreestanding", "-nostdlib", "-Wl,--no-entry", "-Wl,--export=f", "-o"])
+        .arg(probe.with_extension("wasm"))
+        .arg(&probe)
+        .output()
+        .is_ok_and(|o| o.status.success());
     let _ = std::fs::remove_file(&probe);
-    let _ = std::fs::remove_file(probe.with_extension("o"));
+    let _ = std::fs::remove_file(probe.with_extension("wasm"));
     if !ok {
-        eprintln!("note: skipping the wasm differential test: `clang --target=wasm32-wasi` is not available");
+        eprintln!("note: skipping the wasm differential test: `clang --target=wasm32-wasi` or `wasm-ld` is not available");
         return;
     }
     let wasmtime = Command::new("wasmtime").arg("--version").output().is_ok_and(|o| o.status.success()).then_some("wasmtime");

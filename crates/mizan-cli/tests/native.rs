@@ -68,6 +68,10 @@ fn check(path: &Path, tmp: &Path) -> Outcome {
 
 #[test]
 fn native_matches_interpreter() {
+    if cfg!(windows) {
+        eprintln!("note: skipping the native differential test: native builds are supported on Linux and macOS only (docs/platforms.md)");
+        return;
+    }
     let cc = std::env::var("CC").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "cc".into());
     if Command::new(&cc).arg("--version").output().is_err() {
         eprintln!("note: skipping the native differential test: no C compiler `{cc}`");
