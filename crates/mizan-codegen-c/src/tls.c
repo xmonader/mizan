@@ -40,6 +40,7 @@ typedef struct {
 static int mz_tls_wait(MzTlsIo *x) {
     if (x->nowait) return 1;
     if (mz_hdepth > 0) { x->hblock = 1; return 2; }
+    x->poll->fd = x->fd;
     int r = mz_io_pause_r(x->what, x->poll, x->site, &x->fail);
     if (r < 0) return 2;
     if (!r) { x->err = mz_net_timeout(x->what); return 1; }
@@ -50,7 +51,7 @@ static int mz_tls_rd(void *c, unsigned char *buf, size_t n, size_t *got) {
     for (;;) {
         ssize_t k = recv(x->fd, buf, n, 0);
         if (k >= 0) { *got = (size_t)k; return 0; }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) { int w = mz_tls_wait(x); if (w) return w; continue; }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) { x->poll->dir = 0; int w = mz_tls_wait(x); if (w) return w; continue; }
         if (errno == EINTR) continue;
         if (!x->nowait) x->err = mz_net_io_err("read", errno, NULL);
         return 1;
@@ -63,7 +64,7 @@ static int mz_tls_wr(void *c, const unsigned char *data, size_t n) {
         ssize_t k = send(x->fd, data + at, n - at, MSG_NOSIGNAL);
         if (k == 0) { if (!x->nowait) x->err = mz_net_closed(); return 1; }
         if (k > 0) { at += (size_t)k; continue; }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) { int w = mz_tls_wait(x); if (w) return w; continue; }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) { x->poll->dir = 1; int w = mz_tls_wait(x); if (w) return w; continue; }
         if (errno == EINTR) continue;
         if (!x->nowait) x->err = mz_net_io_err("write", errno, NULL);
         return 1;
@@ -163,7 +164,7 @@ static V mz_tls_connect(V r, V a0, V cfg, int has_cfg, const char *site) {
         if (fail) mz_block_panic(fail, site);
         return mz_tls_net(err);
     }
-    MzPoll poll = {0, mz_now_ns() + (int64_t)30000 * 1000000};
+    MzPoll poll = {0, mz_now_ns() + (int64_t)30000 * 1000000, -1, 0};
     MzTlsIo x = {fd, &poll, site, "TLS handshake", MZ_UNIT, NULL, 0, 0};
     MztIo io = mz_tls_io(&x);
     const char *name = sn ? STR(*sn)->s : host;
@@ -172,7 +173,7 @@ static V mz_tls_connect(V r, V a0, V cfg, int has_cfg, const char *site) {
     mzt_client_free(client);
     free(host);
     if (!sess) {
-        close(fd);
+        mz_io_forget(fd); close(fd);
         if (mz_tls_ctrl(&e, &x)) { mz_tls_errfree(&e); mz_tls_raise(&x); }
         V v = mz_tls_handshake_err(&e, &x);
         mz_tls_errfree(&e);
@@ -216,7 +217,7 @@ BI(tlsl_accept) {
     if (fd == -2) mz_block_panic(fail, site);
     if (fd < 0) return mz_tls_net(err);
     char *peer = mz_fd_addr(fd, 1);
-    MzPoll poll = {0, mz_now_ns() + (int64_t)30000 * 1000000};
+    MzPoll poll = {0, mz_now_ns() + (int64_t)30000 * 1000000, -1, 0};
     MzTlsIo x = {fd, &poll, site, "TLS handshake", MZ_UNIT, NULL, 0, 0};
     MztIo io = mz_tls_io(&x);
     MztErr e = {0, 0, NULL, NULL};
@@ -227,7 +228,7 @@ BI(tlsl_accept) {
         n->tls = sess;
         return mz_ok(mz_obj(T_NET, n));
     }
-    close(fd);
+    mz_io_forget(fd); close(fd);
     if (mz_tls_ctrl(&e, &x)) { free(peer); mz_tls_errfree(&e); mz_tls_raise(&x); }
     char *m;
     if (e.kind == 1) { V ne = mz_err_inner(x.err); m = mz_net_message(ne); mz_drop(ne); }

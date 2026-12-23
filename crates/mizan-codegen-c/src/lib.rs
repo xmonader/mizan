@@ -36,13 +36,14 @@ pub const BUILTINS: &[&str] = &[
     "dedup", "zip", "enumerate", "flat_map", "list_find", "position", "count", "chunks", "windows", "list_slice",
     "list_sum", "list_sum_float", "list_min", "list_max", "index_of",
     // concurrency (conc.c)
-    "spawn", "map_result", "start", "send", "try_send", "close", "recv", "par_map",
+    "spawn", "map_result", "start", "send", "try_send", "close", "recv", "par_map", "spawn_isolated", "join_result",
     // sets (maps with unit values) and more map operations (std.c)
     "to_set", "map_get_or", "map_merge", "set_contains", "set_len", "set_is_empty", "set_to_list", "set_union",
     "set_intersection", "set_difference", "set_is_subset",
     // networking (net.c)
     "str_to_utf8", "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_udp",
     "sock_set_timeout", "sock_clear_timeout", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
+    "sock_is_closed", "sock_tag", "sock_cas_tag",
     "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
     "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",
 ];
@@ -370,7 +371,7 @@ fn wasm_rejected_builtin(m: &str) -> Option<(&'static str, &'static str)> {
 
 /// Built-ins of structured concurrency: a wasm module that uses them switches stacks.
 fn wasm_task_builtin(m: &str) -> bool {
-    matches!(m, "spawn" | "map_result" | "start" | "send" | "try_send" | "close" | "recv" | "par_map")
+    matches!(m, "spawn" | "spawn_isolated" | "map_result" | "start" | "send" | "try_send" | "close" | "recv" | "par_map")
 }
 
 /// The freestanding libc subset a wasm build links (see `src/wasm/`).
