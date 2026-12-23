@@ -1,0 +1,22 @@
+// expect-output: 0 Nov
+// expect-output: 1 Dec
+// expect-output: 2 Nov
+// expect-output: 6
+// A `for` over a list restarts from the first element each time an outer loop enters it.
+fn main(sys: System) {
+  let names = ["Nov", "Dec"]
+  var k = 0
+  while k < 3 {
+    for c in [names[k % 2]] {
+      sys.out.print_line("${k} ${c}")
+    }
+    k += 1
+  }
+  var total = 0
+  for i in [1, 2] {
+    for j in [i, i] {
+      total += j
+    }
+  }
+  sys.out.print_line("${total}")
+}
