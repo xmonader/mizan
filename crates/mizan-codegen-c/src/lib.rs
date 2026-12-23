@@ -217,8 +217,19 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
         let Some(k) = ctype(p.ty.as_ref()).filter(|k| *k != "void") else {
             return Err((p.span, format!("the foreign parameter type of `{}`", p.name)));
         };
-        ps.push(k.to_string());
         let a = arg(i);
+        if p.inout {
+            // An out-argument (docs/ffi.md): C gets the address of a cell holding the value,
+            // and what it leaves there is the variable's new value.
+            if k != "void *" && k != "long" {
+                return Err((p.span, format!("the `inout` foreign parameter `{}` (only Ptr[T] and CLong)", p.name)));
+            }
+            ps.push(format!("{k} *"));
+            let _ = writeln!(code, "{k} mz_cell{i} = ({k})(intptr_t){a}.u.i;");
+            args.push(format!("&mz_cell{i}"));
+            continue;
+        }
+        ps.push(k.to_string());
         let who = format!("argument `{}` of foreign function `{}`", p.name, d.name);
         match k {
             "long" if wasm => {
@@ -280,6 +291,9 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
         }
         _ => writeln!(code, "{t} = mz_int((int64_t){call});"),
     };
+    for (i, _) in d.params.iter().enumerate().filter(|(_, p)| p.inout) {
+        let _ = writeln!(code, "{} = mz_int((int64_t)(intptr_t)mz_cell{i});", arg(i));
+    }
     Ok((proto, code))
 }
 
@@ -1271,7 +1285,7 @@ impl<'a> Gen<'a> {
                 return t;
             }
         }
-        match foreign_call(d, &|i| format!("a{i}"), &t, self.wasm) {
+        match foreign_call(d, &|i| if d.params[i].inout { format!("(*a{i})") } else { format!("a{i}") }, &t, self.wasm) {
             Ok((proto, code)) => {
                 let _ = writeln!(self.protos, "{proto}");
                 self.emit(&code);

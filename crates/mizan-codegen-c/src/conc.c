@@ -504,7 +504,15 @@ static void mz_wbuf_need(int n) {
     mz_capwbuf = n < 64 ? 64 : n * 2;
     mz_wbuf = mz_realloc(mz_wbuf, (size_t)mz_capwbuf * sizeof *mz_wbuf);
 }
-static int mz_int_cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
+/* Sort task ids (a Shell sort: the wasm target's libc has no qsort). */
+static void mz_sort_ids(int *a, int n) {
+    for (int gap = n / 2; gap > 0; gap /= 2)
+        for (int i = gap; i < n; i++) {
+            int x = a[i], j = i;
+            for (; j >= gap && a[j - gap] > x; j -= gap) a[j] = a[j - gap];
+            a[j] = x;
+        }
+}
 static void mz_kw_del(MzTask *t) {
     int i = t->kwi, last = mz_kw[--mz_nkw];
     mz_kw[i] = last;
@@ -525,7 +533,7 @@ static void mz_wake(int64_t key) {
         for (int k = 0; k < t->nkeys; k++)
             if (t->keys[k] == key) { mz_wbuf[n++] = mz_kw[j]; break; }
     }
-    if (n > 1) qsort(mz_wbuf, (size_t)n, sizeof *mz_wbuf, mz_int_cmp);
+    if (n > 1) mz_sort_ids(mz_wbuf, n);
     for (int j = 0; j < n; j++) { mz_clear_wait(mz_tk[mz_wbuf[j]]); mz_ready(mz_wbuf[j]); }
 }
 static const char *mz_outcome(int me) {
@@ -542,7 +550,7 @@ static void mz_expire(int64_t now) {
         mz_wbuf_need(n + 1);
         mz_wbuf[n++] = e.id;
     }
-    if (n > 1) qsort(mz_wbuf, (size_t)n, sizeof *mz_wbuf, mz_int_cmp);
+    if (n > 1) mz_sort_ids(mz_wbuf, n);
     for (int j = 0; j < n; j++) { mz_clear_wait(mz_tk[mz_wbuf[j]]); mz_ready(mz_wbuf[j]); }
 }
 static int64_t mz_earliest(void) {

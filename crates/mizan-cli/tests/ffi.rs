@@ -35,7 +35,7 @@ fn have_cc() -> bool {
     unix() && Command::new("cc").arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
-const CALLS: &str = "strlen(\"hello, ffi\") = 10\nabs(-42) = 42\nlabs(-5000000000) = 5000000000\ngetpid() > 0: true\ncos(0.0) = 1.0\nsqrt(2.25) = 1.5\nPATH set: true\nunset var is null: true\nhtons(0x1234) = 13330 htonl(1) = 16777216\nabs(-7 as Int32) = 7\nstrtoull = 18446744073709551615\n";
+const CALLS: &str = "strlen(\"hello, ffi\") = 10\nabs(-42) = 42\nlabs(-5000000000) = 5000000000\ngetpid() > 0: true\ncos(0.0) = 1.0\nsqrt(2.25) = 1.5\nPATH set: true\nunset var is null: true\nhtons(0x1234) = 13330 htonl(1) = 16777216\nabs(-7 as Int32) = 7\nstrtoull = 18446744073709551615\nposix_memalign = 0, stored a pointer: true\n";
 
 /// The LLVM backend also needs a host whose C convention its bridge fits (docs/llvm.md).
 fn have_llvm() -> bool {

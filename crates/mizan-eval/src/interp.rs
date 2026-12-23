@@ -610,7 +610,13 @@ impl<'a> Interp<'a> {
             let v = if d.foreign.is_some() {
                 let args: Vec<Value<'a>> = s.env[n - d.params.len()..n].iter().map(|(_, v)| v.clone()).collect();
                 match crate::ffi::call(d, &args) {
-                    Ok(v) => v,
+                    Ok((v, outs)) => {
+                        let base = n - d.params.len();
+                        for (i, x) in outs {
+                            s.env[base + i].1 = x;
+                        }
+                        v
+                    }
                     Err(m) => return s.panic(call_span, m),
                 }
             } else {
