@@ -47,7 +47,8 @@ Windows.
 ## Use
 
 ```sh
-mizan run examples/wordfreq.mz --top 3 examples/sample.txt
+mizan run examples/wordfreq.mz --top 3 examples/sample.txt   # cached native code when it can (docs/performance.md)
+mizan run --engine interp prog.mz     # always the reference interpreter
 mizan check file.mz                   # types only
 mizan check file.mz --format json     # diagnostics as JSON lines on stdout
 mizan test file.mz                    # `test` blocks + property tests of trait laws
@@ -532,7 +533,7 @@ change re-checks the file or project),
 | Stdlib | Strings (Unicode case in every backend), lists, maps, `Set`, math and bit operations, `std.time` (UTC dates, ISO-8601), `std.json` (RFC 8259), `std.regex` (linear-time Pike VM), `std.log`, `std.bigint`, `std.decimal`; `std.net` (TCP, UDP), `std.tls` (TLS 1.3 client and server with certificate verification, its own std-only cryptography, not independently audited) and `std.http` (HTTP/1.1 and HTTPS client and server) in the interpreter and in native builds, the same TLS engine linked into C and LLVM executables ([docs/stdlib.md](docs/stdlib.md), [docs/net.md](docs/net.md), [docs/tls.md](docs/tls.md)) | `Bytes`, TLS 1.2, TLS session resumption and client certificates, certificate revocation checks, `toml`, `csv`, `crypto`, Unicode normalization, Unicode classes and word boundaries in regexes; networking in wasm |
 | Backends | `mizan build` through C (default), through LLVM IR (`--backend llvm`, faster on scalar code), and to `wasm32-wasi` (own freestanding libc, no wasi-libc; files through preopened directories; tasks, channels and actors through WebAssembly stack switching, `wasmtime run -W stack-switching=y`); networking, TLS and FFI in the C and LLVM backends; each checked against the interpreter by a differential test over every conformance, stdlib and example program ([docs/native.md](docs/native.md), [docs/llvm.md](docs/llvm.md), [docs/wasm.md](docs/wasm.md)) | LLVM: some generic-impl methods and `From` in `?` (`M1300`); wasm: networking (`M1205`), threads, `CStr`/`Ptr` across imports (`M1203`); debug info |
 | FFI | `@trusted` modules, `foreign "C"` blocks with assumed contracts checked at run time, `Ptr[T]`/`CStr`/C numeric types, sized integers as `int8_t`..`uint64_t`, `Foreign` capability, `@export("C")` and `mizan build --lib`, `mizan audit` ([docs/ffi.md](docs/ffi.md)); in the C and LLVM backends; on wasm32-wasi foreign functions over numeric types are imports from another wasm module | `CStr`/`Ptr` across wasm imports, out-params, structs, callbacks, variadics, more than 6 integer or 8 double arguments, WIT, `bindgen` |
-| Tooling | `mizan run`, `check`, `test`, `prove`, `fmt`, `new`, `expand`, `build`, `repl` (line editing, history, completion; [docs/repl.md](docs/repl.md)), `lsp` (see [Language server](#language-server-mizan-lsp)), `pkg`, `registry`, `audit`; human and JSON diagnostics | Incremental re-checking in the language server, completion of built-in types' members, breaking long binary expressions in `mizan fmt` |
+| Tooling | `mizan run` (cached native executables for the programs the C backend supports, the interpreter for the rest, the same output either way; [docs/performance.md](docs/performance.md)), `check`, `test`, `prove`, `fmt`, `new`, `expand`, `build`, `repl` (line editing, history, completion; [docs/repl.md](docs/repl.md)), `lsp` (see [Language server](#language-server-mizan-lsp)), `pkg`, `registry`, `audit`; human and JSON diagnostics | Incremental re-checking in the language server, completion of built-in types' members, breaking long binary expressions in `mizan fmt`; a faster interpreter (it is 10 to 70 times slower than CPython, so programs the C backend rejects run slowly), a first `mizan run` without a C compiler pass ([docs/performance.md](docs/performance.md)) |
 | Platforms | Linux x86-64 (every suite run natively) and Linux AArch64 (every suite run under qemu-user, `tools/test-aarch64-qemu.sh`); task switches by a small assembly routine on x86-64 and AArch64; the LLVM module takes clang's target triple and data layout; compile checks for macOS arm64 and Windows x86-64; CI for Linux x86-64 and AArch64, macOS and Windows ([docs/platforms.md](docs/platforms.md)) | A passing run on macOS and Windows (their CI jobs may fail for now); native builds, the LLVM backend and interpreter FFI on Windows; reading the macOS keychain or the Windows certificate store; other architectures |
 
 ### Diagnostic code ranges
@@ -607,7 +608,7 @@ crates/mizan-cli           the `mizan` binary (run, build, pkg, registry, repl, 
 editors                    Neovim, Helix and Emacs setups; a minimal VS Code extension (editors/vscode)
 proof                      Lean 4 proof of type safety for Mizan Core
 site                       the website (static HTML) and the checks for its code samples
-bench                      benchmark programs for the backends
+bench                      benchmark suite against Python, Go and Ruby (bench/run.sh), backend benchmarks
 tools                      test-aarch64-qemu.sh: the test suite for AArch64 under qemu-user
 .github/workflows          CI (Linux x86-64 and AArch64, macOS, Windows; site; Lean) and the Pages deployment
 tests/conformance          programs with expected output, error codes or panics
