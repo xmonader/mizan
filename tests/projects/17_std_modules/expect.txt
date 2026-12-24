@@ -1,0 +1,4 @@
+cmd: run
+expect-output: Ok(true) r a,"b,c"
+expect-output: Ok(Some(Some(DateTime(year: 1979, month: 5, day: 27, hour: 7, minute: 32, second: 0, millis: 0))))
+expect-output: ba7816bf .txt Ok(Decimal(unscaled: BigInt(negative: false, limbs: [150]), scale: 2)) 0

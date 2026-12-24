@@ -15,7 +15,8 @@
 //! `pkg::Name` before checking (see [`crate::rename`]); the root package keeps its names.
 //! Visibility is enforced on top of that: a module may use only its own items, the prelude, and
 //! items it imports; using another module's item without importing it is M0113, importing or
-//! calling a private item is M0110.
+//! calling a private item is M0110. The Mizan-written std modules are exempt: their methods are
+//! public, they may use each other's items, and `Bytes` and `Path` need no import anywhere.
 use crate::pkg::{self, Graph, Mode, Package};
 use crate::{check, CheckOutput, Res, PRELUDE};
 use mizan_syntax::ast::*;
@@ -766,7 +767,9 @@ struct Vis<'p> {
 impl<'p> Vis<'p> {
     fn need(&mut self, name: &str, shown: &str, sp: Span) {
         let Some(&(o, _)) = self.owner.get(name) else { return };
-        if o == 0 || o == self.cur || self.visible.contains(name) || !self.reported.insert(name.to_string()) {
+        // `Bytes` and `Path` are core types, part of every program (std.bytes, std.path)
+        let core = matches!(self.p.names[o].as_str(), "std.bytes" | "std.path");
+        if o == 0 || o == self.cur || core || self.visible.contains(name) || !self.reported.insert(name.to_string()) {
             return;
         }
         let m = &self.p.names[o];
@@ -911,7 +914,8 @@ pub fn visibility(p: &Project, out: &CheckOutput) -> Vec<Diagnostic> {
                 ItemKind::Impl(im) if im.trait_name.is_none() => {
                     if let TypeKind::Named(t, _) = &im.target.kind {
                         for f in &im.methods {
-                            v.methods.insert((t.as_str(), f.name.as_str()), (i, f.is_pub));
+                            // the methods of a Mizan-written std module are its public API
+                            v.methods.insert((t.as_str(), f.name.as_str()), (i, f.is_pub || p.names[i].starts_with("std.")));
                         }
                     }
                 }
@@ -920,6 +924,10 @@ pub fn visibility(p: &Project, out: &CheckOutput) -> Vec<Diagnostic> {
         }
     }
     for (i, m) in p.modules.iter().enumerate().skip(1) {
+        // std modules are checked by the std test suites, not against a project's import rules
+        if p.names[i].starts_with("std.") {
+            continue;
+        }
         v.cur = i;
         v.reported.clear();
         v.visible = m.items.iter().filter_map(item_name).collect();

@@ -1,0 +1,26 @@
+module main
+
+// A project that uses Mizan-written std modules, which call each other (std.decimal uses
+// std.bigint, std.toml uses std.time, std.crypto uses Bytes): their methods are public and
+// Bytes and Path need no import.
+import std.cli.{Cli}
+import std.term.{Term}
+import std.csv.{Csv}
+import std.toml.{Toml}
+import std.crypto.{sha256}
+import std.decimal.{Decimal}
+import std.uuid.{Uuid}
+
+fn main(sys: System) {
+  let m = Cli.new("p", about: "").flag("x", short: "x", help: "").parse(["-x"])
+  let _ = sys.out.print_line(
+    "${m.map(fn(v) => v.has("x"))} ${Term.plain().red("r")} ${Csv.standard().write([["a", "b,c"]]).trim()}",
+  )
+  let t = Toml.parse("when = 1979-05-27T07:32:00Z")
+  let _ = sys.out.print_line("${t.map(fn(v) => v.get("when").map(fn(w) => w.as_datetime()))}")
+  let b: Bytes = sha256("abc".to_bytes())
+  let p: Path = Path.from("a/b.txt")
+  let _ = sys.out.print_line(
+    "${b.to_hex().slice(0, 8)} ${p.extension()} ${Decimal.parse("1.50")} ${Uuid.nil().version()}",
+  )
+}

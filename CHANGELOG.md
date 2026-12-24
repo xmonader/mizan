@@ -19,7 +19,10 @@ the README.
   `Out.is_terminal()`). `Clock`, `Rng`, `Env`, `sys.err`, `sys.stdin`, `sys.args.has` and
   `sys.process.exit` now work in C and LLVM builds (and in wasm, except `sys.env`, which is `M1207`), with
   seeded `Rng` streams equal to the interpreter's. Fixed: the LLVM backend did not reset a `for` loop's
-  counter over a list when the loop was entered again; desugaring reused the parser's last node id.
+  counter over a list when the loop was entered again; desugaring reused the parser's last node id; in a
+  project (`mizan.toml`) every call of a method of a Mizan-written std module was `M0110` and std modules
+  using `Bytes` were `M0113` (`tests/projects/17_std_modules`); `mizan expand` printed the always-loaded
+  `std.bytes` and `std.path` as part of the program.
   New stdlib programs 110-130. Not done: `Float32`, a streaming file reader, `Process.run` in compiled
   programs, ciphers and signatures in `std.crypto`, terminal raw mode.
 
