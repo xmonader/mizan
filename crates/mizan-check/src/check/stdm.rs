@@ -265,6 +265,7 @@ impl<'a> Ck<'a> {
                 (vec![Ty::list(pair(k, v))], t, "map_from")
             }
             ("Clock", "fake") => (vec![Ty::Int], Ty::named("Clock"), "clock_fake"),
+            ("Out", "fake") => (vec![], Ty::named("Out"), "out_fake"),
             ("Rng", "seeded") => (vec![Ty::Int], Ty::named("Rng"), "rng_seeded"),
             ("Fs", "fake") => (vec![], Ty::named("Fs"), "fs_fake"),
             ("Ptr", "null") => {
@@ -285,7 +286,7 @@ impl<'a> Ck<'a> {
         for (a, p) in args.iter().zip(ps.iter()) {
             self.check(&a.value, Some(p));
         }
-        if self.cx.in_contract && matches!(tn, "Clock" | "Rng" | "Fs" | "Env") {
+        if self.cx.in_contract && matches!(tn, "Clock" | "Rng" | "Fs" | "Env" | "Out") {
             self.err("M0501", e.span, "contracts cannot use capabilities");
         }
         self.ann.res.insert(e.id, Res::StaticBuiltin(n(res)));

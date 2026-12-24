@@ -1,0 +1,19 @@
+// mode: test
+// expect-output: test sum is right ... ok
+// expect-output: 1 passed, 0 failed, 0 skipped
+// `mizan test` does not run `bench` blocks; `mizan bench` times them.
+fn sum_to(n: Int) -> Int {
+  var s = 0
+  for i in 1..=n {
+    s += i
+  }
+  s
+}
+
+test "sum is right" {
+  assert sum_to(100) == 5050
+}
+
+bench "sum to 1000" {
+  let _ = sum_to(1000)
+}

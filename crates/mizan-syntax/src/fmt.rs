@@ -647,8 +647,22 @@ impl Fmt<'_> {
                 self.braced(head, ms, im.span.end as usize)
             }
             ItemKind::Test(t) => {
+                let kw = match t.kind {
+                    TestKind::Test => "test",
+                    TestKind::Bench => "bench",
+                    TestKind::Snapshot => "snapshot",
+                };
+                if t.table {
+                    // `test "name" for pat in rows { ... }`: print the loop in place of the block.
+                    if let ExprKind::Block(ss) = &t.body.kind {
+                        if let [Stmt { kind: StmtKind::Expr(f), .. }] = ss.as_slice() {
+                            let col = self.ind + kw.len() + t.name.len() + 4;
+                            return format!("{kw} {} {}", escape(&t.name), self.expr(f, col, 0));
+                        }
+                    }
+                }
                 let b = self.block_of(&t.body, self.ind, false);
-                format!("test {} {b}", escape(&t.name))
+                format!("{kw} {} {b}", escape(&t.name))
             }
             ItemKind::Actor(a) => {
                 let mut ms: Vec<(usize, usize, M, Blank)> = Vec::new();

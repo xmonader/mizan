@@ -1,24 +1,44 @@
 //! `mizan run | check | test <file.mz>`.
 mod pkg;
 
-use mizan_eval::{Interp, LawOutcome};
+use mizan_eval::Interp;
 use mizan_syntax::SourceMap;
 use std::io::{BufWriter, Write};
 use std::process::ExitCode;
 
 mod audit;
 mod build;
+mod coverage;
+mod dap;
+mod debug;
+mod doc;
+mod nprof;
+mod profile;
 mod repl;
+mod testrun;
 
 const USAGE: &str = "usage:
-  mizan run <file.mz|project> [--trust-proofs] [--elide-proved-checks] [program args...]
-                                          check, then run `main`
+  mizan run <file.mz|project> [--trust-proofs] [--elide-proved-checks] [--profile] [--profile-out F]
+            [program args...]             check, then run `main`; --profile prints a flat profile and
+                                          writes folded stacks (default mizan-profile.folded)
   mizan check <file.mz|project> [--format json]   type-check only
   mizan expand <file.mz|project>                  print the program after macro expansion
   mizan core <file.mz> [entry]                    print the Mizan Core term of `entry` (no parameters)
                                                   for the Lean reference checker (proof/RefMain.lean)
   mizan test <file.mz|project> [--format json] [--trust-proofs] [--elide-proved-checks]
-                                          run `test` blocks and property-check trait laws
+             [--filter S | -k S]... [--exact] [--jobs N] [--junit FILE] [--update-snapshots]
+             [--coverage] [--lcov FILE] [--coverage-dir DIR]
+                                          run `test` and `snapshot` blocks and property-check trait laws
+  mizan test --doc <file.mz|project|file.md|dir|std>...
+                                          run the examples in doc comments and Markdown files
+  mizan bench <file.mz|project> [--filter S] [--time MS]
+                                          time `bench` blocks
+  mizan doc <file.mz|project> [-o DIR] [--format html|markdown] [--private]
+  mizan doc --std [-o DIR] | --site SITE [--check]
+                                          API docs from doc comments (docs/tooling.md)
+  mizan debug <file.mz|project> [program args...]
+                                          terminal debugger on the interpreter (`help` lists commands)
+  mizan dap                               Debug Adapter Protocol server on stdin/stdout
   mizan repl                              interactive session (reads stdin; :help for commands)
   mizan lsp                               run the language server (LSP over stdin/stdout)
   mizan prove <file.mz|project> [--rlimit N] [--no-cache] [--format json]
@@ -30,11 +50,13 @@ const USAGE: &str = "usage:
   mizan build <file.mz|project> [-o out] [--release] [--trust-proofs] [--elide-proved-checks]
               [--backend c|llvm] [--target native|wasm32-wasi] [-O0|-O1|-O2|-O3]
               [--emit-c] [--emit-llvm] [--lib] [--cc compiler] [--schedule parallel|deterministic]
+              [--profile]
                                           compile to an executable (C backend by default, docs/native.md;
                                           LLVM, docs/llvm.md) or a wasm module (docs/wasm.md);
                                           --lib builds a C library (docs/ffi.md); tasks run in parallel
                                           unless --schedule deterministic or MIZAN_SCHEDULE says otherwise
-                                          (docs/parallel.md)
+                                          (docs/parallel.md); --profile instruments a C-backend build
+                                          (docs/tooling.md)
   mizan pkg lock [dir] [--accept-new-key] resolve dependencies and write mizan.lock (keeps locked versions)
   mizan pkg update [dir] [--accept-new-key]
                                           re-resolve registry dependencies to the newest versions that fit
@@ -62,8 +84,6 @@ loop invariants and measures, `requires`/`ensures` and record invariants (docs/v
 
 Diagnostics go to stderr; with `--format json` they are printed to stdout as JSON lines.";
 
-const LAW_CASES: usize = 200;
-const LAW_SEED: u64 = 0x4D49_5A41_4E00_0001;
 
 fn main() -> ExitCode {
     let child = std::thread::Builder::new().stack_size(1 << 30).spawn(real_main).expect("spawn interpreter thread");
@@ -85,6 +105,9 @@ fn real_main() -> u8 {
     if args.first().map(|a| a == "fmt").unwrap_or(false) {
         return fmt(&args[1..]);
     }
+    if args.first().map(|a| a == "doc").unwrap_or(false) {
+        return doc::main(&args[1..]);
+    }
     if args.first().map(|a| a == "audit").unwrap_or(false) {
         return audit::main(&args[1..]);
     }
@@ -93,6 +116,9 @@ fn real_main() -> u8 {
     }
     if args.len() == 1 && args[0] == "repl" {
         return repl::run();
+    }
+    if args.len() == 1 && args[0] == "dap" {
+        return dap::main();
     }
     if args.len() == 1 && args[0] == "lsp" {
         return u8::from(mizan_lsp::run_stdio() != 0);
@@ -120,7 +146,7 @@ fn real_main() -> u8 {
         }
         _ => false,
     };
-    if args.len() < 2 || !matches!(args[0].as_str(), "run" | "check" | "test" | "prove") {
+    if args.len() < 2 || !matches!(args[0].as_str(), "run" | "check" | "test" | "prove" | "bench" | "debug") {
         if args.first().map(|a| a == "--help" || a == "-h").unwrap_or(false) {
             println!("{USAGE}");
             return 0;
@@ -129,9 +155,47 @@ fn real_main() -> u8 {
         return 1;
     }
     let cmd = args.remove(0);
+    if cmd == "test" {
+        // `mizan test --doc FILE`: flags may come before the file.
+        while args.len() > 1 && matches!(args[0].as_str(), "--doc" | "--coverage" | "--update-snapshots" | "--exact") {
+            let f = args.remove(0);
+            args.push(f);
+        }
+    }
     let file = args.remove(0);
+    let mut prof_out: Option<String> = None;
+    if cmd == "run" {
+        if let Some(i) = args.iter().position(|a| a == "--profile") {
+            args.remove(i);
+            prof_out = Some("mizan-profile.folded".into());
+        }
+        if let Some(i) = args.iter().position(|a| a == "--profile-out") {
+            if i + 1 >= args.len() {
+                eprintln!("error: `--profile-out` needs a file name");
+                return 1;
+            }
+            prof_out = Some(args.remove(i + 1));
+            args.remove(i);
+        }
+    }
+    let topts = if cmd == "test" {
+        match testrun::parse_flags(&mut args) {
+            Ok(o) => o,
+            Err(m) => {
+                eprintln!("error: {m}");
+                return 1;
+            }
+        }
+    } else {
+        testrun::Opts::default()
+    };
+    if topts.doc {
+        let mut targets = vec![file];
+        targets.extend(args.into_iter().filter(|a| !a.starts_with('-')));
+        return doc::test_main(&targets, topts);
+    }
     let mut json = false;
-    if cmd != "run" {
+    if cmd != "run" && cmd != "debug" {
         if let Some(i) = args.iter().position(|a| a == "--format") {
             json = args.get(i + 1).map(|f| f == "json").unwrap_or(false);
             args.drain(i..(i + 2).min(args.len()));
@@ -226,7 +290,23 @@ fn real_main() -> u8 {
                 return 1;
             }
             let mut it = Interp::new(&mods, &info, &sm, out, args);
-            match it.run_main() {
+            let prof = prof_out.as_ref().map(|_| std::rc::Rc::new(std::cell::RefCell::new(profile::Profiler::default())));
+            if let Some(p) = &prof {
+                it.set_hook(p.clone());
+            }
+            let started = std::time::Instant::now();
+            let r = it.run_main();
+            if let (Some(p), Some(path)) = (&prof, &prof_out) {
+                let wall = started.elapsed();
+                drop(it);
+                let p = p.borrow();
+                eprint!("{}", p.table(&sm, wall, 25));
+                match std::fs::write(path, p.folded_text()) {
+                    Ok(()) => eprintln!("folded stacks: {path} (for flamegraph.pl, inferno or speedscope)"),
+                    Err(e) => eprintln!("error: cannot write {path}: {e}"),
+                }
+            }
+            match r {
                 Ok(None) => 0,
                 Ok(Some(e)) => {
                     eprintln!("error: main returned Err({e})");
@@ -238,46 +318,17 @@ fn real_main() -> u8 {
                 }
             }
         }
+        "bench" => {
+            drop(out);
+            testrun::bench(&mods, &info, &sm, &args)
+        }
+        "debug" => {
+            drop(out);
+            debug::main(&file, &mods, &info, &sm, args)
+        }
         _ => {
-            let mut it = Interp::new(&mods, &info, &sm, out, args);
-            let (mut passed, mut failed, mut skipped) = (0, 0, 0);
-            let tests = it.run_tests();
-            let laws = it.run_laws(LAW_SEED, LAW_CASES);
-            let stdout = std::io::stdout();
-            let mut o = stdout.lock();
-            for t in tests {
-                match t.result {
-                    Ok(()) => {
-                        passed += 1;
-                        let _ = writeln!(o, "test {} ... ok", t.name);
-                    }
-                    Err(e) => {
-                        failed += 1;
-                        let _ = writeln!(o, "test {} ... FAILED", t.name);
-                        for l in e.lines() {
-                            let _ = writeln!(o, "    {l}");
-                        }
-                    }
-                }
-            }
-            for l in laws {
-                match l.outcome {
-                    LawOutcome::Passed(n) => {
-                        passed += 1;
-                        let _ = writeln!(o, "law {} ... ok ({n} cases)", l.name);
-                    }
-                    LawOutcome::Failed(m) => {
-                        failed += 1;
-                        let _ = writeln!(o, "law {} ... FAILED: {m}", l.name);
-                    }
-                    LawOutcome::Skipped(m) => {
-                        skipped += 1;
-                        let _ = writeln!(o, "law {} ... skipped: {m}", l.name);
-                    }
-                }
-            }
-            let _ = writeln!(o, "{passed} passed, {failed} failed, {skipped} skipped");
-            u8::from(failed > 0)
+            drop(out);
+            testrun::run(&mods, &info, &sm, &file, &topts)
         }
     }
 }

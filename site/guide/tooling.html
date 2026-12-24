@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tooling: docs, tests, coverage, benchmarks, profiling and debugging - Mizan</title>
+<meta name="description" content="This page covers the developer tools that ship in the &lt;code&gt;mizan&lt;/code&gt; binary besides the compiler: &lt;code&gt;mizan doc&lt;/code&gt;, the test runner (&lt;code&gt;mizan test&lt;/code&gt;, &lt;code&gt;mizan bench&lt;/code&gt;), coverage, the profilers (&lt;code&gt;mizan run --profile&lt;/code&gt;, &lt;code&gt;mizan build --profile&lt;/code&gt;), the terminal debugger (&lt;code&gt;mizan debug&lt;/code&gt;) and the Debug Adapter Protocol server (&lt;code&gt;mizan dap&lt;/code&gt;). The formatter, language server and REPL have their own pages (&lt;a href=&quot;https://github.com/xmonader/mizan/blob/main/README.md#use&quot;&gt;README&lt;/a&gt;, &lt;a href=&quot;https://github.com/xmonader/mizan/blob/main/docs/repl.md&quot;&gt;repl.md&lt;/a&gt;, &lt;a href=&quot;https://github.com/xmonader/mizan/blob/main/editors/README.md&quot;&gt;editors/&lt;/a&gt;).">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html" aria-current="page">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Tooling: docs, tests, coverage, benchmarks, profiling and debugging</h1>
+    <p>This page covers the developer tools that ship in the <code>mizan</code> binary besides the compiler: <code>mizan doc</code>, the test runner (<code>mizan test</code>, <code>mizan bench</code>), coverage, the profilers (<code>mizan run --profile</code>, <code>mizan build --profile</code>), the terminal debugger (<code>mizan debug</code>) and the Debug Adapter Protocol server (<code>mizan dap</code>). The formatter, language server and REPL have their own pages (<a href="https://github.com/xmonader/mizan/blob/main/README.md#use">README</a>, <a href="https://github.com/xmonader/mizan/blob/main/docs/repl.md">repl.md</a>, <a href="https://github.com/xmonader/mizan/blob/main/editors/README.md">editors/</a>).</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#api-documentation-mizan-doc">API documentation: mizan doc</a></li>
+      <li><a href="#doc-tests-mizan-test---doc">Doc tests: mizan test --doc</a></li>
+      <li><a href="#the-test-runner-mizan-test">The test runner: mizan test</a></li>
+      <li><a href="#coverage">Coverage</a></li>
+      <li><a href="#profiling">Profiling</a></li>
+      <li><a href="#debugging">Debugging</a></li>
+    </ol>
+  </nav>
+
+  <article>
+<p>Everything here runs on the reference interpreter, except <code>mizan build --profile</code>, which instruments
+a native build from the C backend.</p>
+    <section id="api-documentation-mizan-doc" aria-labelledby="api-documentation-mizan-doc-h">
+      <h2 id="api-documentation-mizan-doc-h">API documentation: <code>mizan doc</code><a class="anchor" href="#api-documentation-mizan-doc" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">sh</figcaption><pre class="code" data-lang="sh" tabindex="0"><code>mizan doc file.mz                  # HTML into target/doc/
+mizan doc my-project -o docs/api   # a project: one page per module, plus an index
+mizan doc file.mz --format markdown  # Markdown on stdout (or -o api.md)
+mizan doc file.mz --private        # include items that are not `pub`
+mizan doc --std -o std-docs        # the standard library reference
+mizan doc --site site              # regenerate the website's std/, reference/ and guide/ pages
+mizan doc --site site --check      # fail if those pages differ from their sources</code></pre></figure>
+<p>A doc comment is the run of <code>///</code> lines directly above an item, a field, a variant, a method or an
+actor handler. Where an item has no <code>///</code> lines, a run of plain <code>//</code> lines directly above it (with no
+blank line in between) is used instead, as in Go, so code that is already commented documents itself.
+A module's doc comment is the run of <code>//!</code> lines at the top of the file, or else the leading <code>//</code>
+block before the <code>module</code> line. Doc comments are Markdown (paragraphs, lists, tables, inline code,
+links, fenced code).</p>
+<p>Each item's page shows its signature, its contracts (<code>requires</code>, <code>ensures</code>, <code>invariant</code>,
+<code>decreases</code>), whether it is <code>@total</code> or <code>@proved</code>, and its members. Without <code>--private</code> only <code>pub</code>
+items are shown.</p>
+    </section>
+    <section id="doc-tests-mizan-test---doc" aria-labelledby="doc-tests-mizan-test---doc-h">
+      <h2 id="doc-tests-mizan-test---doc-h">Doc tests: <code>mizan test --doc</code><a class="anchor" href="#doc-tests-mizan-test---doc" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">sh</figcaption><pre class="code" data-lang="sh" tabindex="0"><code>mizan test --doc file.mz           # the examples in the doc comments of a file or project
+mizan test --doc docs/guide/       # the mizan fences of Markdown files (a directory is searched)
+mizan test --doc std               # the examples in the standard library's doc comments</code></pre></figure>
+<p>In a <code>.mz</code> file a fenced block in a doc comment is a list of statements, run as a <code>test</code> block inside
+the documented module, so private items are in scope. A line <code>expr // =&gt; want</code> asserts
+<code>expr == want</code>. A line that starts with <code>#</code> runs but is hidden in the rendered docs.</p>
+<p>In a Markdown file every <code>```mizan</code> fence is a whole program. It is type-checked; when it has
+<code>main</code> it runs, and when the next fence is <code>```output</code> the output (and a panic message, if it
+panics) must match exactly. Attributes after the language, separated by commas, change what is
+expected:</p>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Attribute</th><th scope="col">In <code>.mz</code> doc comments</th><th scope="col">In Markdown</th></tr></thead>
+<tbody>
+<tr><td>(none)</td><td>runs, must not panic</td><td>type-checked; <code>main</code> runs; output compared</td></tr>
+<tr><td><code>panics</code></td><td>must panic</td><td><code>main</code> must panic</td></tr>
+<tr><td><code>no_run</code></td><td>type-checked only</td><td>type-checked only (for programs that need files, arguments or the network)</td></tr>
+<tr><td><code>ignore</code></td><td>skipped</td><td>skipped</td></tr>
+<tr><td><code>test</code></td><td></td><td>runs the program's <code>test</code> blocks instead of <code>main</code></td></tr>
+<tr><td><code>error=M0300</code></td><td></td><td>exactly these diagnostic codes (several joined by <code>+</code>)</td></tr>
+<tr><td><code>prove</code></td><td></td><td><code>mizan prove</code> must prove every obligation, or with <code>error=M0901</code> fail exactly those; skipped without Z3 or cvc5</td></tr>
+</tbody></table></div>
+<p>The language reference and the guides in <a href="../reference/index.html">docs/</a> are checked this way by
+<code>cargo test</code> (<code>docs_examples_run</code> in <code>crates/mizan-cli/tests/tooling.rs</code>).</p>
+    </section>
+    <section id="the-test-runner-mizan-test" aria-labelledby="the-test-runner-mizan-test-h">
+      <h2 id="the-test-runner-mizan-test-h">The test runner: <code>mizan test</code><a class="anchor" href="#the-test-runner-mizan-test" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">sh</figcaption><pre class="code" data-lang="sh" tabindex="0"><code>mizan test file.mz                         # every test, snapshot and trait law
+mizan test file.mz --filter parse          # names that contain `parse` (-k; may repeat)
+mizan test file.mz --filter "parse digits" --exact
+mizan test file.mz --jobs 4                # tests on 4 threads (-j; default: the core count, at most 16)
+mizan test file.mz --junit report.xml      # JUnit XML for CI
+mizan test file.mz --update-snapshots      # write snapshot files instead of comparing
+mizan test file.mz --format json           # one JSON object per result</code></pre></figure>
+<p>Each test runs in its own interpreter, so tests cannot see each other's state, and <code>--jobs</code> does not
+change results. The summary line counts passed, failed, skipped and filtered-out tests. A run in which
+the filter selects nothing passes.</p>
+<h3 id="table-driven-tests">Table-driven tests<a class="anchor" href="#table-driven-tests" aria-label="Link to this section">#</a></h3>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">fizz</span>(n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-kw">if</span> n <span class="c-op">%</span> <span class="c-num">15</span> <span class="c-op">==</span> <span class="c-num">0</span> { <span class="c-str">"FizzBuzz"</span> } <span class="c-kw">else</span> <span class="c-kw">if</span> n <span class="c-op">%</span> <span class="c-num">3</span> <span class="c-op">==</span> <span class="c-num">0</span> { <span class="c-str">"Fizz"</span> } <span class="c-kw">else</span> <span class="c-kw">if</span> n <span class="c-op">%</span> <span class="c-num">5</span> <span class="c-op">==</span> <span class="c-num">0</span> { <span class="c-str">"Buzz"</span> } <span class="c-kw">else</span> { <span class="c-str">"</span><span class="c-esc">${</span>n<span class="c-esc">}</span><span class="c-str">"</span> }
+
+<span class="c-kw">test</span> <span class="c-str">"fizz"</span> <span class="c-kw">for</span> (n, want) <span class="c-kw">in</span> [(<span class="c-num">1</span>, <span class="c-str">"1"</span>), (<span class="c-num">3</span>, <span class="c-str">"Fizz"</span>), (<span class="c-num">5</span>, <span class="c-str">"Buzz"</span>), (<span class="c-num">15</span>, <span class="c-str">"FizzBuzz"</span>)] {
+  <span class="c-kw">assert</span> <span class="c-fn">fizz</span>(n) <span class="c-op">==</span> want
+}</code></pre></figure>
+<p>Each row is its own case, named <code>fizz [0]</code>, <code>fizz [1]</code>, ...; a failing row is reported with its
+value, and the other rows still run.</p>
+<h3 id="snapshot-tests">Snapshot tests<a class="anchor" href="#snapshot-tests" aria-label="Link to this section">#</a></h3>
+<p><code>snapshot "name" { expr }</code> renders the value of <code>expr</code> (a <code>String</code> as is, any other value as
+<code>"${value}"</code>) and compares it with <code>snapshots/&lt;file stem&gt;/&lt;name&gt;.snap</code> next to the file (in a project,
+<code>snapshots/</code> at its root). A missing or different snapshot fails with a line diff;
+<code>--update-snapshots</code> writes the files. Commit them with the code.</p>
+<h3 id="fixtures-and-fakes">Fixtures and fakes<a class="anchor" href="#fixtures-and-fakes" aria-label="Link to this section">#</a></h3>
+<p>There is no fixture syntax: a fixture is a function that builds what the test needs. Code that does
+an effect takes the capability as a parameter, and tests pass a fake of the same type:
+<code>Out.fake()</code> keeps what is printed (<code>captured()</code> returns it), <code>Fs.fake()</code> is an in-memory file system,
+<code>Clock.fake(ms)</code>, <code>Rng.seeded(n)</code> and <code>Env.fake(pairs)</code> are deterministic
+(<a href="../std/core.html#test-fakes-stdtest">stdlib.md</a>).</p>
+<h3 id="benchmarks-mizan-bench">Benchmarks: <code>mizan bench</code><a class="anchor" href="#benchmarks-mizan-bench" aria-label="Link to this section">#</a></h3>
+<p><code>bench "name" { ... }</code> blocks are skipped by <code>mizan test</code>. <code>mizan bench file.mz [--filter S] [--time MS]</code> runs
+each one repeatedly for about a second (or <code>MS</code> milliseconds) after a warm-up and prints the mean time per iteration, the
+median and the spread. These are interpreter timings: use them to compare two versions of the same
+code, not to predict the speed of a native build.</p>
+    </section>
+    <section id="coverage" aria-labelledby="coverage-h">
+      <h2 id="coverage-h">Coverage<a class="anchor" href="#coverage" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">sh</figcaption><pre class="code" data-lang="sh" tabindex="0"><code>mizan test file.mz --coverage              # line and branch summary per file on stderr
+mizan test file.mz --lcov coverage.info    # lcov tracefile (genhtml, Codecov, editors)
+mizan test file.mz --coverage-dir cov/     # HTML: an index and one annotated page per file</code></pre></figure>
+<p><code>--lcov</code> and <code>--coverage-dir</code> imply <code>--coverage</code>. A line is executable when a statement, or the
+expression body of a function, lambda or match arm, starts on it, and covered when that runs. Branches are the arms of <code>if</code> (then, else, also an implicit else),
+<code>match</code> (one per arm), <code>while</code> (another iteration, exit) and <code>for</code> (at least one iteration, none).
+Test blocks and the standard library are not measured. Coverage is measured in the interpreter;
+<code>par_map</code> workers run on other threads and are not observed, so the body of a <code>par_map</code> lambda shows
+as not run.</p>
+    </section>
+    <section id="profiling" aria-labelledby="profiling-h">
+      <h2 id="profiling-h">Profiling<a class="anchor" href="#profiling" aria-label="Link to this section">#</a></h2>
+<h3 id="in-the-interpreter-mizan-run---profile">In the interpreter: <code>mizan run --profile</code><a class="anchor" href="#in-the-interpreter-mizan-run---profile" aria-label="Link to this section">#</a></h3>
+<figure class="sample"><figcaption class="bar">sh</figcaption><pre class="code" data-lang="sh" tabindex="0"><code>mizan run prog.mz --profile                  # table on stderr, stacks in mizan-profile.folded
+mizan run prog.mz --profile-out run.folded   # choose the stacks file</code></pre></figure>
+<p>Every call and return is timed. The flat table lists, per function, self time, its share, total time
+and calls, sorted by self time. A function's total counts each outermost call once, so recursion is
+not double counted. The interpreter runs one task at a time, and each task has its own clock that runs
+only while it does: while <code>main</code> waits in <code>join</code> for a task, the time is the task's. Time during which
+no task can run (a sleep, waiting for a deadline or the network) counts as self time of the function
+that waits. The folded-stacks file has one line per call path with its self
+time in microseconds (<code>main;parse;next_token 1234</code>), the input of <code>flamegraph.pl</code>, <code>inferno</code> and
+speedscope.</p>
+<p>Interpreter profiles show where the interpreter spends time, which mostly follows where the program
+does, but the costs of individual operations differ from native code.</p>
+<h3 id="in-native-builds-mizan-build---profile">In native builds: <code>mizan build --profile</code><a class="anchor" href="#in-native-builds-mizan-build---profile" aria-label="Link to this section">#</a></h3>
+<figure class="sample"><figcaption class="bar">sh</figcaption><pre class="code" data-lang="sh" tabindex="0"><code>mizan build prog.mz --profile -o prog
+./prog                                       # table on stderr, stacks in mizan-profile.folded
+MIZAN_PROFILE_OUT=run.folded ./prog</code></pre></figure>
+<p>The C backend's output gets a timed frame per function call, kept per thread and carried across task
+switches and caught panics, so each task has its own call path. At exit the per-thread trees are
+merged, and the same flat table and folded stacks are written. The instrumentation costs a clock read
+on every call and return, which matters for very small functions. <code>--profile</code> cannot be combined with
+<code>--backend llvm</code> or <code>--target wasm32-wasi</code>.</p>
+    </section>
+    <section id="debugging" aria-labelledby="debugging-h">
+      <h2 id="debugging-h">Debugging<a class="anchor" href="#debugging" aria-label="Link to this section">#</a></h2>
+<h3 id="the-terminal-debugger-mizan-debug">The terminal debugger: <code>mizan debug</code><a class="anchor" href="#the-terminal-debugger-mizan-debug" aria-label="Link to this section">#</a></h3>
+<figure class="sample"><figcaption class="bar">sh</figcaption><pre class="code" data-lang="sh" tabindex="0"><code>mizan debug prog.mz [program args...]</code></pre></figure>
+<p>The program stops before its first statement. Commands:</p>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Command</th><th scope="col">Effect</th></tr></thead>
+<tbody>
+<tr><td><code>break FILE:LINE</code>, <code>break LINE</code>, <code>break FUNCTION</code> (<code>b</code>)</td><td>set a breakpoint</td></tr>
+<tr><td><code>delete N</code>, <code>delete</code></td><td>remove one breakpoint, or all</td></tr>
+<tr><td><code>breakpoints</code> (<code>info b</code>)</td><td>list them</td></tr>
+<tr><td><code>continue</code> (<code>c</code>, <code>run</code>)</td><td>run to the next breakpoint or the end</td></tr>
+<tr><td><code>step</code> (<code>s</code>), <code>next</code> (<code>n</code>), <code>finish</code> (<code>out</code>)</td><td>step into, over, out of the current call</td></tr>
+<tr><td><code>print PATH</code> (<code>p</code>)</td><td>a variable, then <code>.field</code>, <code>.0</code>, <code>[index]</code>, <code>["key"]</code>, <code>.len()</code></td></tr>
+<tr><td><code>locals</code></td><td>the bindings of the selected frame</td></tr>
+<tr><td><code>backtrace</code> (<code>bt</code>), <code>frame N</code></td><td>the calls of the stopped task; select one</td></tr>
+<tr><td><code>watch PATH</code>, <code>unwatch N</code></td><td>print PATH at every stop</td></tr>
+<tr><td><code>list</code> (<code>l</code>)</td><td>the source around the current line</td></tr>
+<tr><td><code>quit</code> (<code>q</code>)</td><td>stop the program</td></tr>
+</tbody></table></div>
+<p>Commands are read line by line from stdin, so a session can be scripted:
+<code>printf 'break add\ncontinue\nlocals\ncontinue\n' | mizan debug prog.mz</code>. Tasks run one at a time in
+the interpreter; a breakpoint in a spawned task stops that task, and <code>backtrace</code> shows its calls.
+<code>print</code> reads variables and paths into them; it does not evaluate arbitrary expressions or call
+functions.</p>
+<h3 id="debug-adapter-protocol-mizan-dap">Debug Adapter Protocol: <code>mizan dap</code><a class="anchor" href="#debug-adapter-protocol-mizan-dap" aria-label="Link to this section">#</a></h3>
+<p><code>mizan dap</code> serves the Debug Adapter Protocol on stdin and stdout for the interpreter. It supports
+<code>launch</code> (<code>program</code>, <code>args</code>, <code>stopOnEntry</code>), line and function breakpoints, <code>configurationDone</code>,
+<code>threads</code>, <code>stackTrace</code>, <code>scopes</code>, <code>variables</code> (records, enum variants, tuples, lists and maps expand, up to 1000 children),
+<code>evaluate</code> (the same paths as <code>print</code>), <code>continue</code>, <code>next</code>, <code>stepIn</code>, <code>stepOut</code>, <code>pause</code>,
+<code>terminate</code> and <code>disconnect</code>. Tasks run one at a time in the interpreter and appear as one thread; the
+<code>stopped</code> event's description names the task, and the stack trace shows the stopped task's calls.
+Program output arrives as <code>output</code> events, compile errors as an
+<code>output</code> event and a non-zero exit code. The VS Code extension in <a href="https://github.com/xmonader/mizan/blob/main/editors/README.md">editors/vscode</a>
+registers a <code>mizan</code> debug type that runs it.</p>
+<p>Not yet: conditional breakpoints and hit counts, setting variables, breaking on panics, attaching to a
+running program, and debugging native builds (use <code>gdb</code> or <code>lldb</code> on a <code>mizan build</code> executable built
+with <code>-O0</code>; the C backend emits <code>#line</code> information for neither, so they show the generated C).</p>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

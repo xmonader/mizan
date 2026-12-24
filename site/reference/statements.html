@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Statements - Mizan</title>
+<meta name="description" content="A block is a sequence of statements, one per line (or separated by &lt;code&gt;;&lt;/code&gt;). Its value is the value of its last expression statement.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html" aria-current="page">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Statements</h1>
+    <p>A block is a sequence of statements, one per line (or separated by <code>;</code>). Its value is the value of its last expression statement.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#let-and-var">Let and var</a></li>
+      <li><a href="#assignment">Assignment</a></li>
+      <li><a href="#assert">Assert</a></li>
+      <li><a href="#expression-statements">Expression statements</a></li>
+      <li><a href="#loops">Loops</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="let-and-var" aria-labelledby="let-and-var-h">
+      <h2 id="let-and-var-h">Let and var<a class="anchor" href="#let-and-var" aria-label="Link to this section">#</a></h2>
+<p><code>let pattern = expr</code> binds immutably; <code>var name = expr</code> binds a variable that can be assigned. Both may carry
+a type (<code>let n: Int = 0</code>). A <code>let</code> pattern must be irrefutable (<a href="../reference/errors.html#m0401">M0401</a>). Assigning to, or
+mutating (<code>push</code>, <code>xs[i] = v</code>), a <code>let</code> binding is <a href="../reference/errors.html#m0205">M0205</a>. <code>var x: T</code> without a value
+declares a variable that must be assigned before it is read (<a href="../reference/errors.html#m0204">M0204</a>).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> (name, age) <span class="c-op">=</span> (<span class="c-str">"ada"</span>, <span class="c-num">36</span>)
+  <span class="c-kw">var</span> xs: <span class="c-ty">List</span>[<span class="c-ty">Int</span>] <span class="c-op">=</span> []
+  xs.<span class="c-fn">push</span>(<span class="c-num">1</span>)
+  xs.<span class="c-fn">push</span>(<span class="c-num">2</span>)
+  <span class="c-kw">var</span> label: <span class="c-ty">String</span>
+  <span class="c-kw">if</span> age <span class="c-op">&gt;</span> <span class="c-num">30</span> {
+    label <span class="c-op">=</span> <span class="c-str">"senior"</span>
+  } <span class="c-kw">else</span> {
+    label <span class="c-op">=</span> <span class="c-str">"junior"</span>
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>name<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>label<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>xs<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>ada senior [1, 2]</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> xs <span class="c-op">=</span> [<span class="c-num">1</span>]
+  xs.<span class="c-fn">push</span>(<span class="c-num">2</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">var</span> x: <span class="c-ty">Int</span>
+  <span class="c-kw">let</span> y <span class="c-op">=</span> x <span class="c-op">+</span> <span class="c-num">1</span>
+}</code></pre></figure>
+    </section>
+    <section id="assignment" aria-labelledby="assignment-h">
+      <h2 id="assignment-h">Assignment<a class="anchor" href="#assignment" aria-label="Link to this section">#</a></h2>
+<p><code>place = expr</code> and the compound forms <code>+=</code>, <code>-=</code>, <code>*=</code> write a <code>var</code>, one of its fields (<code>p.x = 1</code>), a list
+element (<code>xs[i] = v</code>) or a map entry (<code>m[k] = v</code>). Because values are not shared (<a href="../reference/memory.html">memory model</a>),
+an assignment never changes any other binding.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">record</span> <span class="c-ty">P</span> {
+  x: <span class="c-ty">Int</span>
+  y: <span class="c-ty">Int</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">var</span> p <span class="c-op">=</span> <span class="c-ty">P</span>(x: <span class="c-num">1</span>, y: <span class="c-num">2</span>)
+  <span class="c-kw">let</span> before <span class="c-op">=</span> p
+  p.x <span class="c-op">+=</span> <span class="c-num">10</span>
+  <span class="c-kw">var</span> grid <span class="c-op">=</span> [[<span class="c-num">0</span>, <span class="c-num">0</span>], [<span class="c-num">0</span>, <span class="c-num">0</span>]]
+  grid[<span class="c-num">1</span>][<span class="c-num">0</span>] <span class="c-op">=</span> <span class="c-num">5</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>before<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>p<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>grid<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>P(x: 1, y: 2) P(x: 11, y: 2) [[0, 0], [5, 0]]</code></pre></figure>
+    </section>
+    <section id="assert" aria-labelledby="assert-h">
+      <h2 id="assert-h">Assert<a class="anchor" href="#assert" aria-label="Link to this section">#</a></h2>
+<p><code>assert cond</code> panics with the condition's text and the values of its variables when it is false. It may only
+call pure functions (<a href="../reference/errors.html#m0501">M0501</a>). In <code>@total</code>/<code>@proved</code> code it is also an obligation for the
+verifier (<a href="../reference/contracts.html#static-verification">contracts</a>).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> a <span class="c-op">=</span> <span class="c-num">2</span>
+  <span class="c-kw">let</span> b <span class="c-op">=</span> <span class="c-num">3</span>
+  <span class="c-kw">assert</span> a <span class="c-op">+</span> b <span class="c-op">==</span> <span class="c-num">6</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"unreachable"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>panic: assertion failed: `a + b == 6`
+  --&gt; docs/reference/statements.md:83:10
+   |
+83 |   assert a + b == 6
+   |          ^^^^^^^^^^
+  = where a = 2, b = 3</code></pre></figure>
+    </section>
+    <section id="expression-statements" aria-labelledby="expression-statements-h">
+      <h2 id="expression-statements-h">Expression statements<a class="anchor" href="#expression-statements" aria-label="Link to this section">#</a></h2>
+<p>Any expression can stand as a statement. A <code>Result</code> dropped in statement position is warning
+<a href="../reference/errors.html#w0101">W0101</a>: handle it with <code>?</code>, <code>match</code>, or bind it with <code>let _ =</code> to ignore it on purpose.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"one"</span>)<span class="c-op">?</span>
+  <span class="c-kw">let</span> _ <span class="c-op">=</span> sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"two"</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"three"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>one
+two
+three</code></pre></figure>
+    </section>
+    <section id="loops" aria-labelledby="loops-h">
+      <h2 id="loops-h">Loops<a class="anchor" href="#loops" aria-label="Link to this section">#</a></h2>
+<p><code>while cond { }</code> repeats while <code>cond</code> holds; it may carry <code>invariant</code> clauses (checked before every test of
+the condition) and a <code>decreases</code> measure (non-negative and strictly smaller each time,
+<a href="../reference/contracts.html#loop-invariants-and-measures">contracts</a>). <code>for pattern in iter { }</code> walks a range, a list (its
+elements) or a map (its <code>(key, value)</code> pairs, in key order); the list is the value when the loop starts, so
+changing the variable inside does not change the iteration. <code>loop { }</code> repeats until <code>break</code>, and <code>break v</code>
+gives the loop a value. <code>continue</code> starts the next iteration; <code>return v</code> leaves the function. <code>break</code> or
+<code>continue</code> outside a loop, and <code>return</code> where there is no function to return from, are
+<a href="../reference/errors.html#m0210">M0210</a>.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">var</span> n <span class="c-op">=</span> <span class="c-num">10</span>
+  <span class="c-kw">var</span> steps <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">while</span> n <span class="c-op">!=</span> <span class="c-num">1</span>
+    <span class="c-kw">decreases</span> n
+  {
+    n <span class="c-op">=</span> <span class="c-kw">if</span> n <span class="c-op">%</span> <span class="c-num">2</span> <span class="c-op">==</span> <span class="c-num">0</span> { n <span class="c-op">/</span> <span class="c-num">2</span> } <span class="c-kw">else</span> { n <span class="c-op">-</span> <span class="c-num">1</span> }
+    steps <span class="c-op">+=</span> <span class="c-num">1</span>
+  }
+  <span class="c-kw">let</span> ages <span class="c-op">=</span> <span class="c-ty">Map</span>.<span class="c-fn">from</span>([(<span class="c-str">"ada"</span>, <span class="c-num">36</span>), (<span class="c-str">"lin"</span>, <span class="c-num">29</span>)])
+  <span class="c-kw">var</span> names: <span class="c-ty">List</span>[<span class="c-ty">String</span>] <span class="c-op">=</span> []
+  <span class="c-kw">for</span> (name, age) <span class="c-kw">in</span> ages {
+    <span class="c-kw">if</span> age <span class="c-op">&lt;</span> <span class="c-num">30</span> {
+      <span class="c-kw">continue</span>
+    }
+    names.<span class="c-fn">push</span>(name)
+  }
+  <span class="c-kw">var</span> i <span class="c-op">=</span> <span class="c-num">0</span>
+  <span class="c-kw">let</span> found <span class="c-op">=</span> <span class="c-kw">loop</span> {
+    i <span class="c-op">+=</span> <span class="c-num">1</span>
+    <span class="c-kw">if</span> i <span class="c-op">*</span> i <span class="c-op">&gt;</span> <span class="c-num">50</span> {
+      <span class="c-kw">break</span> i
+    }
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>steps<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>names<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>found<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>4 ["ada"] 8</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">break</span>
+}</code></pre></figure>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

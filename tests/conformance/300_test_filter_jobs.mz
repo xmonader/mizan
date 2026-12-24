@@ -1,0 +1,18 @@
+// mode: test
+// args: --filter parse --jobs 2
+// expect-output: test parse digits ... ok
+// expect-output: test parse sign ... ok
+// expect-output: 2 passed, 0 failed, 0 skipped, 1 filtered out
+fn digits(s: String) -> Int = Int.parse(s).or(0)
+
+test "parse digits" {
+  assert digits("42") == 42
+}
+
+test "parse sign" {
+  assert digits("-7") == -7
+}
+
+test "slow and unrelated" {
+  assert digits("x") == 0
+}

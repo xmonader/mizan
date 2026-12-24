@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memory model - Mizan</title>
+<meta name="description" content="Mizan has values, not references. There is no null, no pointer arithmetic, no garbage-collector pause to tune, and no aliasing to reason about: when two bindings hold &quot;the same&quot; list, writing to one never changes the other.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html" aria-current="page">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Memory model</h1>
+    <p>Mizan has values, not references. There is no null, no pointer arithmetic, no garbage-collector pause to tune, and no aliasing to reason about: when two bindings hold "the same" list, writing to one never changes the other.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#values-and-copy-on-write">Values and copy on write</a></li>
+      <li><a href="#inout-parameters">Inout parameters</a></li>
+      <li><a href="#closures">Closures</a></li>
+      <li><a href="#capabilities">Capabilities</a></li>
+      <li><a href="#resources">Resources</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="values-and-copy-on-write" aria-labelledby="values-and-copy-on-write-h">
+      <h2 id="values-and-copy-on-write-h">Values and copy on write<a class="anchor" href="#values-and-copy-on-write" aria-label="Link to this section">#</a></h2>
+<p>Lists, maps, sets, strings, records and enums are values. Assigning or passing one is cheap, because the
+copies share storage until one side writes; the first write to a shared value copies it (copy on write).
+Storage is reference counted: memory is freed when the last copy goes away, at a predictable point, in the
+interpreter and in native builds. Cycles cannot form, since a value cannot refer to itself.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">add_one</span>(xs: <span class="c-ty">List</span>[<span class="c-ty">Int</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Int</span>] {
+  <span class="c-kw">var</span> ys <span class="c-op">=</span> xs
+  ys.<span class="c-fn">push</span>(<span class="c-num">1</span>)
+  ys
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> a <span class="c-op">=</span> [<span class="c-num">5</span>]
+  <span class="c-kw">var</span> b <span class="c-op">=</span> a
+  b.<span class="c-fn">push</span>(<span class="c-num">6</span>)
+  <span class="c-kw">let</span> c <span class="c-op">=</span> <span class="c-fn">add_one</span>(a)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>a<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>b<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>c<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>[5] [5, 6] [5, 1]</code></pre></figure>
+    </section>
+    <section id="inout-parameters" aria-labelledby="inout-parameters-h">
+      <h2 id="inout-parameters-h">Inout parameters<a class="anchor" href="#inout-parameters" aria-label="Link to this section">#</a></h2>
+<p>A function changes its caller's variable only through an <code>inout</code> parameter, and the call says so:
+<code>normalize(inout p)</code>, or <code>swap(inout x, b: inout y)</code> for a later argument. The argument must be a <code>var</code> (or a
+field or element of one), and two <code>inout</code> arguments of one call may not overlap (<a href="../reference/errors.html#m0208">M0208</a>), so
+<code>inout</code> is never aliasing in disguise. In an <code>ensures</code> clause, <code>old(p)</code> is the value on entry.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">normalize</span>(<span class="c-kw">inout</span> xs: <span class="c-ty">List</span>[<span class="c-ty">Int</span>]) {
+  xs <span class="c-op">=</span> xs.<span class="c-fn">sort</span>().<span class="c-fn">dedup</span>()
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">var</span> xs <span class="c-op">=</span> [<span class="c-num">3</span>, <span class="c-num">1</span>, <span class="c-num">3</span>, <span class="c-num">2</span>]
+  <span class="c-fn">normalize</span>(<span class="c-kw">inout</span> xs)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>xs<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>[1, 2, 3]</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">swap</span>(<span class="c-kw">inout</span> a: <span class="c-ty">Int</span>, <span class="c-kw">inout</span> b: <span class="c-ty">Int</span>) {
+  <span class="c-kw">let</span> t <span class="c-op">=</span> a
+  a <span class="c-op">=</span> b
+  b <span class="c-op">=</span> t
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">var</span> x <span class="c-op">=</span> <span class="c-num">1</span>
+  <span class="c-fn">swap</span>(<span class="c-kw">inout</span> x, b: <span class="c-kw">inout</span> x)
+}</code></pre></figure>
+    </section>
+    <section id="closures" aria-labelledby="closures-h">
+      <h2 id="closures-h">Closures<a class="anchor" href="#closures" aria-label="Link to this section">#</a></h2>
+<p>A lambda captures the values of the variables it uses when it is created; later writes to those variables
+do not reach it, and it cannot write them (<a href="../reference/errors.html#m0207">M0207</a>).</p>
+    </section>
+    <section id="capabilities" aria-labelledby="capabilities-h">
+      <h2 id="capabilities-h">Capabilities<a class="anchor" href="#capabilities" aria-label="Link to this section">#</a></h2>
+<p>Effects need authority, and authority is a value. <code>main</code> receives <code>sys: System</code>, which holds <code>sys.out</code>
+(<code>Out</code>), <code>sys.fs</code> (<code>Fs</code>), <code>sys.args</code>, <code>sys.net</code>, <code>sys.clock</code>, <code>sys.env</code> and the others. A function can print,
+read files or open sockets only if it is passed the capability, so its signature says what it may do, and a
+function without capability parameters is pure. Capabilities can be narrowed (<code>sys.fs.read_only()</code>,
+<code>fs.under(path)</code>, <code>net.only(host)</code>), and tests pass fakes (<code>Out.fake()</code>, <code>Fs.fake()</code>, <code>Clock.fake(ms)</code>,
+<code>Rng.seeded(n)</code>, <code>Env.fake(pairs)</code>).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">report</span>(out: <span class="c-ty">Out</span>, total: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  out.<span class="c-fn">print_line</span>(<span class="c-str">"total: </span><span class="c-esc">${</span>total<span class="c-esc">}</span><span class="c-str">"</span>)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-fn">report</span>(sys.out, total: <span class="c-num">3</span>)<span class="c-op">?</span>
+  <span class="c-kw">let</span> fake <span class="c-op">=</span> <span class="c-ty">Out</span>.<span class="c-fn">fake</span>()
+  <span class="c-fn">report</span>(fake, total: <span class="c-num">4</span>)<span class="c-op">?</span>
+  <span class="c-kw">let</span> kept <span class="c-op">=</span> fake.<span class="c-fn">captured</span>()
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"captured: </span><span class="c-esc">${</span>kept.<span class="c-fn">trim</span>()<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>total: 3
+captured: total: 4</code></pre></figure>
+    </section>
+    <section id="resources" aria-labelledby="resources-h">
+      <h2 id="resources-h">Resources<a class="anchor" href="#resources" aria-label="Link to this section">#</a></h2>
+<p>A <code>resource record</code> is affine: one owner, moved instead of copied, and its <code>drop</code> block runs exactly once,
+deterministically, when the owner's scope ends: on a normal exit, on a panic unwinding through it, and when a
+task is cancelled. A parameter borrows unless it is marked <code>sink</code>, which takes ownership. The ownership
+rules, checked after type checking, are:</p>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Code</th><th scope="col">Rule</th></tr></thead>
+<tbody>
+<tr><td><a href="../reference/errors.html#m0480">M0480</a></td><td>no use after a move (also a second move, or a move on one branch then a use)</td></tr>
+<tr><td><a href="../reference/errors.html#m0481">M0481</a></td><td>no move out of a borrow: a parameter without <code>sink</code>, an <code>inout</code>, a <code>for</code> variable</td></tr>
+<tr><td><a href="../reference/errors.html#m0482">M0482</a></td><td>no moving a resource field out of its record, no indexing a list of resources</td></tr>
+<tr><td><a href="../reference/errors.html#m0483">M0483</a></td><td>only a spawned task's closure may capture a resource</td></tr>
+<tr><td><a href="../reference/errors.html#m0484">M0484</a></td><td>no borrowing a temporary resource with no owner</td></tr>
+<tr><td><a href="../reference/errors.html#m0485">M0485</a></td><td>no <code>_</code> or <code>..</code> pattern that would discard a resource</td></tr>
+<tr><td><a href="../reference/errors.html#m0486">M0486</a></td><td><code>Map</code>, <code>Set</code>, function types, actor state and <code>dyn</code> may not hold resources</td></tr>
+<tr><td><a href="../reference/errors.html#m0487">M0487</a></td><td>no operation that would copy a resource (<code>with</code>, most built-in methods)</td></tr>
+<tr><td><a href="../reference/errors.html#m0488">M0488</a></td><td><code>drop</code> blocks only on resource records</td></tr>
+</tbody></table></div>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">resource</span> <span class="c-kw">record</span> <span class="c-ty">Conn</span> {
+  name: <span class="c-ty">String</span>
+  out: <span class="c-ty">Out</span>
+  <span class="c-kw">drop</span> {
+    <span class="c-kw">let</span> _ <span class="c-op">=</span> out.<span class="c-fn">print_line</span>(<span class="c-str">"close </span><span class="c-esc">${</span>name<span class="c-esc">}</span><span class="c-str">"</span>)
+  }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">open</span>(out: <span class="c-ty">Out</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Conn</span> {
+  <span class="c-kw">let</span> _ <span class="c-op">=</span> out.<span class="c-fn">print_line</span>(<span class="c-str">"open </span><span class="c-esc">${</span>name<span class="c-esc">}</span><span class="c-str">"</span>)
+  <span class="c-ty">Conn</span>(name: name, out: out)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">ping</span>(c: <span class="c-ty">Conn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span> <span class="c-op">=</span> <span class="c-str">"ping </span><span class="c-esc">${</span>c.name<span class="c-esc">}</span><span class="c-str">"</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">finish</span>(<span class="c-kw">sink</span> c: <span class="c-ty">Conn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> db <span class="c-op">=</span> <span class="c-fn">open</span>(sys.out, name: <span class="c-str">"db"</span>)
+  {
+    <span class="c-kw">let</span> cache <span class="c-op">=</span> <span class="c-fn">open</span>(sys.out, name: <span class="c-str">"cache"</span>)
+    sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">ping</span>(cache))<span class="c-op">?</span>
+  }
+  <span class="c-kw">let</span> log <span class="c-op">=</span> <span class="c-fn">open</span>(sys.out, name: <span class="c-str">"log"</span>)
+  <span class="c-fn">finish</span>(log)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"main ends"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>open db
+open cache
+ping cache
+close cache
+open log
+close log
+main ends
+close db</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">resource</span> <span class="c-kw">record</span> <span class="c-ty">Conn</span> {
+  name: <span class="c-ty">String</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">finish</span>(<span class="c-kw">sink</span> c: <span class="c-ty">Conn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> c <span class="c-op">=</span> <span class="c-ty">Conn</span>(name: <span class="c-str">"db"</span>)
+  <span class="c-fn">finish</span>(c)
+  <span class="c-fn">finish</span>(c)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">record</span> <span class="c-ty">Plain</span> {
+  n: <span class="c-ty">Int</span>
+  <span class="c-kw">drop</span> {}
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}</code></pre></figure>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

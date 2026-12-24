@@ -547,6 +547,7 @@ impl Parser {
             Tok::Trait => ItemKind::Trait(self.trait_decl()?),
             Tok::Impl => ItemKind::Impl(self.impl_decl()?),
             Tok::Test => ItemKind::Test(self.test_decl()?),
+            Tok::Ident(k) if (k == "bench" || k == "snapshot") && matches!(self.peek_at(1), Tok::Str(_)) => ItemKind::Test(self.test_decl()?),
             Tok::Actor => ItemKind::Actor(self.actor()?),
             t => {
                 let d = describe(t);
@@ -890,7 +891,12 @@ impl Parser {
     }
 
     fn test_decl(&mut self) -> P<TestDecl> {
-        let start = self.expect(&Tok::Test)?;
+        let kind = match self.peek() {
+            Tok::Ident(k) if k == "bench" => TestKind::Bench,
+            Tok::Ident(k) if k == "snapshot" => TestKind::Snapshot,
+            _ => TestKind::Test,
+        };
+        let start = if kind == TestKind::Test { self.expect(&Tok::Test)? } else { self.bump().span };
         let name = match self.peek().clone() {
             Tok::Str(parts) => {
                 self.bump();
@@ -898,8 +904,20 @@ impl Parser {
             }
             t => return self.error(format!("expected a test name string, found {}", describe(&t))),
         };
+        if self.at(&Tok::For) {
+            // A table-driven test: `test "name" for (x, want) in rows { ... }`.
+            if kind != TestKind::Test {
+                return self.error("only a `test` can be table-driven (`test \"name\" for x in rows { ... }`)");
+            }
+            let fstart = self.span();
+            let f = self.primary_for()?;
+            let span = fstart.to(self.prev_span());
+            let stmt = Stmt { kind: StmtKind::Expr(f), span };
+            let body = self.mk(ExprKind::Block(vec![stmt]), span);
+            return Ok(TestDecl { name, body, span: start.to(self.prev_span()), kind, table: true });
+        }
         let body = self.block()?;
-        Ok(TestDecl { name, body, span: start.to(self.prev_span()) })
+        Ok(TestDecl { name, body, span: start.to(self.prev_span()), kind, table: false })
     }
 
     fn actor(&mut self) -> P<ActorDecl> {
@@ -1516,6 +1534,16 @@ impl Parser {
         matches!(self.peek(), Tok::Newline | Tok::RBrace | Tok::RParen | Tok::Comma | Tok::Eof | Tok::RBracket)
     }
 
+    /// `for pat in iter { body }`.
+    fn primary_for(&mut self) -> P<Expr> {
+        let start = self.expect(&Tok::For)?;
+        let pat = self.pattern()?;
+        self.expect(&Tok::In)?;
+        let iter = self.expr()?;
+        let body = self.block()?;
+        Ok(self.mk(ExprKind::For { pat, iter: Box::new(iter), body: Box::new(body) }, start.to(self.prev_span())))
+    }
+
     fn primary(&mut self) -> P<Expr> {
         let start = self.span();
         let t = self.peek().clone();
@@ -1734,14 +1762,7 @@ impl Parser {
                 let body = self.block()?;
                 Ok(self.mk(ExprKind::While { cond: Box::new(cond), invariants, decreases, body: Box::new(body) }, start.to(self.prev_span())))
             }
-            Tok::For => {
-                self.bump();
-                let pat = self.pattern()?;
-                self.expect(&Tok::In)?;
-                let iter = self.expr()?;
-                let body = self.block()?;
-                Ok(self.mk(ExprKind::For { pat, iter: Box::new(iter), body: Box::new(body) }, start.to(self.prev_span())))
-            }
+            Tok::For => self.primary_for(),
             Tok::Loop => {
                 self.bump();
                 let body = self.block()?;

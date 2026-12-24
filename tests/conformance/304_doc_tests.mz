@@ -1,0 +1,52 @@
+// mode: test
+// args: --doc
+// expect-exit: 1
+// expect-output-contains: test doc module (304_doc_tests.mz:14) ... ok
+// expect-output-contains: test doc clamp (304_doc_tests.mz:21) ... ok
+// expect-output-contains: test doc clamp (304_doc_tests.mz:28) ... ok
+// expect-output-contains: test doc area (304_doc_tests.mz:39) ... FAILED
+// expect-output-contains: where got = 6
+// expect-output-contains: test doc area (304_doc_tests.mz:45) ... ok (checked, not run)
+// expect-output-contains: test doc area (304_doc_tests.mz:49) ... skipped: ignored
+// expect-output-contains: 4 passed, 1 failed, 1 skipped
+//! Examples in doc comments run as tests:
+//!
+//! ```
+//! assert clamp(5, lo: 0, hi: 3) == 3
+//! ```
+module main
+
+/// Clamp `x` into `lo..=hi`.
+///
+/// ```
+/// clamp(250, lo: 0, hi: 100) // => 100
+/// clamp(-3, lo: 0, hi: 10) // => 0
+/// ```
+///
+/// A bad range is the caller's fault:
+///
+/// ```mizan,panics
+/// let _ = clamp(1, lo: 5, hi: 0)
+/// ```
+pub fn clamp(x: Int, lo: Int, hi: Int) -> Int
+  requires lo <= hi
+{
+  if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// The area of a `w` by `h` rectangle. This example is wrong on purpose:
+///
+/// ```
+/// area(2, h: 3) // => 5
+/// ```
+///
+/// Checked but not run:
+///
+/// ```mizan,no_run
+/// let big = area(1, h: 1)
+/// ```
+///
+/// ```mizan,ignore
+/// this is not code
+/// ```
+pub fn area(w: Int, h: Int) -> Int = w * h

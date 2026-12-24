@@ -768,6 +768,33 @@ tbody tr:last-child > * {
   margin-bottom: 0.35rem;
 }
 
+/* Generated API pages (std/): contracts and member lists */
+
+.doc ul.contracts {
+  list-style: none;
+  padding-left: 0;
+  margin: 0.5rem 0 1rem;
+}
+
+.doc ul.contracts li {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 0.9rem;
+  color: var(--muted);
+  border-left: 2px solid var(--accent);
+  padding-left: 0.6rem;
+  margin-bottom: 0.2rem;
+}
+
+.doc dl.members dt {
+  margin-top: 0.9rem;
+  font-weight: 550;
+}
+
+.doc dl.members dd {
+  margin: 0.25rem 0 0 1.25rem;
+  color: var(--muted);
+}
+
 .anchor {
   color: var(--muted);
   text-decoration: none;

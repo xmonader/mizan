@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>std.http - Mizan API</title>
+<meta name="description" content="std.http: a small HTTP/1.1 client and server written on std.net and std.tls (docs/net.md, docs/tls.md).">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html" aria-current="page">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Module <code>std.http</code></h1>
+    <p>std.http: a small HTTP/1.1 client and server written on std.net and std.tls (docs/net.md, docs/tls.md).</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#overview">Overview</a></li>
+      <li><a href="#records">Records</a></li>
+      <li><a href="#enums">Enums</a></li>
+      <li><a href="#fns">Functions</a></li>
+      <li><a href="#impls">Implementations</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="overview" aria-labelledby="overview-h">
+      <h2 id="overview-h">Overview<a class="anchor" href="#overview" aria-label="Link to this section">#</a></h2>
+<p>std.http: a small HTTP/1.1 client and server written on std.net and std.tls (docs/net.md,
+docs/tls.md). No keep-alive: every exchange uses one connection, closed after the response.</p>
+<p>Source: <a href="https://github.com/xmonader/mizan/blob/main/crates/mizan-check/src/std/http.mz"><code>&lt;std.http&gt;</code></a></p>
+    </section>
+    <section id="records" aria-labelledby="records-h">
+      <h2 id="records-h">Records<a class="anchor" href="#records" aria-label="Link to this section">#</a></h2>
+<h3 id="record.Request"><code>record</code> Request<a class="anchor" href="#record.Request" aria-label="Link to Request">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">Request</span> {
+  method: <span class="c-ty">String</span>
+  path: <span class="c-ty">String</span>
+  query: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>]
+  headers: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>]
+  body: <span class="c-ty">String</span>
+}</code></pre>
+<p>Header names are stored lower-case; <code>header(name)</code> looks one up case-insensitively.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Request</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">header</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">String</span>]</code></dt>
+</dl>
+<h3 id="record.Response"><code>record</code> Response<a class="anchor" href="#record.Response" aria-label="Link to Response">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">Response</span> {
+  status: <span class="c-ty">Int</span>
+  headers: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>]
+  body: <span class="c-ty">String</span>
+}</code></pre>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Response</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">text</span>(status: <span class="c-ty">Int</span>, body: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_header</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>, value: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">header</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">String</span>]</code></dt>
+</dl>
+<h3 id="record.HttpLimits"><code>record</code> HttpLimits<a class="anchor" href="#record.HttpLimits" aria-label="Link to HttpLimits">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">HttpLimits</span> {
+  max_header_bytes: <span class="c-ty">Int</span>
+  max_body_bytes: <span class="c-ty">Int</span>
+}</code></pre>
+<p>Limits on what a server reads: the request line and headers together, and the body.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">HttpLimits</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">standard</span>() <span class="c-op">-&gt;</span> <span class="c-ty">HttpLimits</span></code></dt>
+</dl>
+    </section>
+    <section id="enums" aria-labelledby="enums-h">
+      <h2 id="enums-h">Enums<a class="anchor" href="#enums" aria-label="Link to this section">#</a></h2>
+<h3 id="enum.HttpError"><code>enum</code> HttpError<a class="anchor" href="#enum.HttpError" aria-label="Link to HttpError">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">enum</span> <span class="c-ty">HttpError</span> {
+  <span class="c-ty">HttpNet</span>
+  <span class="c-ty">HttpBadUrl</span>
+  <span class="c-ty">HttpBadResponse</span>
+  <span class="c-ty">HttpTls</span>
+}</code></pre>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">HttpError</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">message</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+</dl>
+    </section>
+    <section id="fns" aria-labelledby="fns-h">
+      <h2 id="fns-h">Functions<a class="anchor" href="#fns" aria-label="Link to this section">#</a></h2>
+<h3 id="fn.http_serve_on"><code>fn</code> http_serve_on<a class="anchor" href="#fn.http_serve_on" aria-label="Link to http_serve_on">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">http_serve_on</span>(
+  l: <span class="c-ty">TcpListener</span>,
+  handler: <span class="c-kw">fn</span>(<span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>,
+  max_requests: <span class="c-ty">Option</span>[<span class="c-ty">Int</span>],
+  limits: <span class="c-ty">HttpLimits</span>,
+) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">HttpError</span>]</code></pre>
+<p>Serve on an already bound listener (bind to port 0 and read <code>port()</code> to pick a free port).
+<code>max_requests: None</code> serves for ever; <code>Some(n)</code> returns after n requests.</p>
+<h3 id="fn.http_serve"><code>fn</code> http_serve<a class="anchor" href="#fn.http_serve" aria-label="Link to http_serve">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">http_serve</span>(
+  net: <span class="c-ty">Net</span>,
+  addr: <span class="c-ty">String</span>,
+  handler: <span class="c-kw">fn</span>(<span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>,
+  max_requests: <span class="c-ty">Option</span>[<span class="c-ty">Int</span>],
+) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">HttpError</span>]</code></pre>
+<h3 id="fn.https_serve_on"><code>fn</code> https_serve_on<a class="anchor" href="#fn.https_serve_on" aria-label="Link to https_serve_on">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">https_serve_on</span>(
+  l: <span class="c-ty">TlsListener</span>,
+  handler: <span class="c-kw">fn</span>(<span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>,
+  max_requests: <span class="c-ty">Option</span>[<span class="c-ty">Int</span>],
+  limits: <span class="c-ty">HttpLimits</span>,
+) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">HttpError</span>]</code></pre>
+<p>Like <code>http_serve_on</code> over TLS. A client whose handshake fails is skipped (and not counted).</p>
+<h3 id="fn.https_serve"><code>fn</code> https_serve<a class="anchor" href="#fn.https_serve" aria-label="Link to https_serve">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">https_serve</span>(
+  net: <span class="c-ty">Net</span>,
+  addr: <span class="c-ty">String</span>,
+  tls: <span class="c-ty">TlsServerConfig</span>,
+  handler: <span class="c-kw">fn</span>(<span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>,
+  max_requests: <span class="c-ty">Option</span>[<span class="c-ty">Int</span>],
+) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">HttpError</span>]</code></pre>
+<h3 id="fn.http_request"><code>fn</code> http_request<a class="anchor" href="#fn.http_request" aria-label="Link to http_request">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">http_request</span>(
+  net: <span class="c-ty">Net</span>,
+  method: <span class="c-ty">String</span>,
+  url: <span class="c-ty">String</span>,
+  headers: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>],
+  body: <span class="c-ty">String</span>,
+) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Response</span>, <span class="c-ty">HttpError</span>]</code></pre>
+<p>One request on a fresh connection. <code>headers</code> are sent as given; Host, Connection and
+(when there is a body or the method is POST, PUT or PATCH) Content-Length are added.
+<code>https://</code> URLs check the server against the system trust store.</p>
+<h3 id="fn.http_request_with"><code>fn</code> http_request_with<a class="anchor" href="#fn.http_request_with" aria-label="Link to http_request_with">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">http_request_with</span>(
+  net: <span class="c-ty">Net</span>,
+  method: <span class="c-ty">String</span>,
+  url: <span class="c-ty">String</span>,
+  headers: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>],
+  body: <span class="c-ty">String</span>,
+  tls: <span class="c-ty">TlsClientConfig</span>,
+) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Response</span>, <span class="c-ty">HttpError</span>]</code></pre>
+<p>Like <code>http_request</code>; <code>https://</code> URLs use <code>tls</code> (for example a private CA).</p>
+<h3 id="fn.http_get"><code>fn</code> http_get<a class="anchor" href="#fn.http_get" aria-label="Link to http_get">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">http_get</span>(net: <span class="c-ty">Net</span>, url: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Response</span>, <span class="c-ty">HttpError</span>]</code></pre>
+<h3 id="fn.http_get_with"><code>fn</code> http_get_with<a class="anchor" href="#fn.http_get_with" aria-label="Link to http_get_with">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">http_get_with</span>(net: <span class="c-ty">Net</span>, url: <span class="c-ty">String</span>, tls: <span class="c-ty">TlsClientConfig</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Response</span>, <span class="c-ty">HttpError</span>]</code></pre>
+    </section>
+    <section id="impls" aria-labelledby="impls-h">
+      <h2 id="impls-h">Implementations<a class="anchor" href="#impls" aria-label="Link to this section">#</a></h2>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">HtConn</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">read_line_max</span>(<span class="c-con">self</span>, n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Option</span>[<span class="c-ty">String</span>], <span class="c-ty">NetError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">read_exact</span>(<span class="c-con">self</span>, n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">List</span>[<span class="c-ty">Int</span>], <span class="c-ty">NetError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">read_rest</span>(<span class="c-con">self</span>, max: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">String</span>, <span class="c-ty">NetError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">write_text</span>(<span class="c-con">self</span>, text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">NetError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">shutdown</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">close</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span></code></dt>
+</dl>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

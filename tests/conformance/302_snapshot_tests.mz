@@ -1,0 +1,20 @@
+// mode: test
+// expect-exit: 1
+// expect-output-contains: test report ... ok
+// expect-output-contains: test missing ... FAILED
+// expect-output-contains: no snapshot snapshots/302_snapshot_tests/missing.snap yet
+// expect-output-contains: 1 passed, 1 failed, 0 skipped
+record Line {
+  item: String
+  qty: Int
+}
+
+fn report(ls: List[Line]) -> String = ls.map(fn(l) => "${l.item} x${l.qty}").join("\n")
+
+snapshot "report" {
+  report([Line(item: "tea", qty: 2), Line(item: "milk", qty: 1)])
+}
+
+snapshot "missing" {
+  [1, 2, 3].map(fn(x) => x * x)
+}

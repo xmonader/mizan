@@ -8,12 +8,14 @@
 #![allow(clippy::mutable_key_type)]
 
 mod ffi;
+pub mod hook;
 pub mod interp;
 pub mod net;
 pub mod sched;
 pub mod value;
 
-pub use interp::{Interp, LawOutcome, LawReport, Panic, TestReport};
+pub use hook::{Hook, SharedHook};
+pub use interp::{Interp, LawOutcome, LawReport, Panic, TestInfo, TestReport};
 
 use std::cell::RefCell;
 use std::io::Write;

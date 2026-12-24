@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mizan standard library - Mizan</title>
+<meta name="description" content="Status of the library described in &lt;a href=&quot;https://github.com/xmonader/mizan/blob/main/docs/DESIGN.md&quot;&gt;DESIGN.md&lt;/a&gt; (&quot;Standard library scope&quot;). Built-in methods are typed in &lt;code&gt;mizan-check&lt;/code&gt; (&lt;code&gt;check/stdm.rs&lt;/code&gt;), run by the interpreter in &lt;code&gt;mizan-eval&lt;/code&gt; (&lt;code&gt;stdlib.rs&lt;/code&gt;) and, where marked &lt;strong&gt;both&lt;/strong&gt;, by the C backend (&lt;code&gt;mizan-codegen-c/src/std.c&lt;/code&gt;). A program that uses an interpreter-only item is rejected by &lt;code&gt;mizan build&lt;/code&gt; with &lt;code&gt;M1004&lt;/code&gt;; it is never compiled differently. Modules marked &lt;em&gt;Mizan&lt;/em&gt; are written in Mizan (&lt;code&gt;mizan-check/src/std/.mz&lt;/code&gt;) and are loaded only when a program imports them; they run on both backends whenever the built-ins they use do.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html" aria-current="page">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Mizan standard library</h1>
+    <p>Status of the library described in <a href="https://github.com/xmonader/mizan/blob/main/docs/DESIGN.md">DESIGN.md</a> ("Standard library scope"). Built-in methods are typed in <code>mizan-check</code> (<code>check/stdm.rs</code>), run by the interpreter in <code>mizan-eval</code> (<code>stdlib.rs</code>) and, where marked <strong>both</strong>, by the C backend (<code>mizan-codegen-c/src/std.c</code>). A program that uses an interpreter-only item is rejected by <code>mizan build</code> with <code>M1004</code>; it is never compiled differently. Modules marked <em>Mizan</em> are written in Mizan (<code>mizan-check/src/std/*.mz</code>) and are loaded only when a program imports them; they run on both backends whenever the built-ins they use do.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#core-no-import-needed">Core (no import needed)</a></li>
+      <li><a href="#capabilities">Capabilities</a></li>
+      <li><a href="#modules-written-in-mizan">Modules written in Mizan</a></li>
+      <li><a href="#test-fakes-stdtest">Test fakes (std.test)</a></li>
+      <li><a href="#not-yet">Not yet</a></li>
+      <li><a href="#stdbigint-and-stddecimal-mizan-both-backends">std.bigint and std.decimal (Mizan, both backends)</a></li>
+    </ol>
+  </nav>
+
+  <article>
+<p>Built-in methods take positional arguments; functions written in Mizan follow the named-argument rule
+(<code>re.replace_all(text, replacement: "$1")</code>). Positions and lengths of strings count characters
+(Unicode scalar values). Every failure that is a caller error (bad index, negative count, overflow) is a
+panic with the message shown; every failure that depends on the outside world is a <code>Result</code>.</p>
+<p>The whole suite is <code>tests/stdlib/*.mz</code> (every program there is run by <code>cargo test</code> through the conformance harness
+and by the native differential test: every program that compiles natively matches the interpreter).</p>
+    <section id="core-no-import-needed" aria-labelledby="core-no-import-needed-h">
+      <h2 id="core-no-import-needed-h">Core (no import needed)<a class="anchor" href="#core-no-import-needed" aria-label="Link to this section">#</a></h2>
+<h3 id="string">String<a class="anchor" href="#string" aria-label="Link to this section">#</a></h3>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Function</th><th scope="col">Description</th><th scope="col">Backends</th></tr></thead>
+<tbody>
+<tr><td><code>s.find(sub) -&gt; Option[Int]</code></td><td>character index of the first occurrence (<code>Some(0)</code> for <code>""</code>)</td><td>both</td></tr>
+<tr><td><code>s.replace(from, to) -&gt; String</code></td><td>replace every occurrence; an empty <code>from</code> leaves <code>s</code> unchanged</td><td>both</td></tr>
+<tr><td><code>s.slice(lo, hi) -&gt; String</code></td><td>characters <code>lo..&lt;hi</code>; panics <code>slice lo..&lt;hi is out of range for length n</code></td><td>both</td></tr>
+<tr><td><code>s.chars() -&gt; List[String]</code>, <code>s.codes() -&gt; List[Int]</code></td><td>characters, code points</td><td>both</td></tr>
+<tr><td><code>n.to_char() -&gt; String</code>, <code>String.from_codes(xs)</code></td><td>code point to text; panics on a surrogate or out-of-range value</td><td>both</td></tr>
+<tr><td><code>s.repeat(n)</code></td><td><code>n</code> copies; panics when <code>n &lt; 0</code> or the result passes 2^30 bytes</td><td>both</td></tr>
+<tr><td><code>s.pad_left(width, fill)</code>, <code>s.pad_right(width, fill)</code></td><td>pad to <code>width</code> characters with a one-character <code>fill</code></td><td>both</td></tr>
+<tr><td><code>s.to_upper()</code>, <code>s.to_lower()</code> (also <code>uppercase</code>, <code>lowercase</code>)</td><td>full Unicode case mapping (<code>ß</code> to <code>SS</code>, final sigma)</td><td>both</td></tr>
+<tr><td><code>xs.join(sep)</code> on <code>List[String]</code></td><td>join</td><td>both</td></tr>
+<tr><td><code>Int.parse(s) -&gt; Result[Int, String]</code></td><td>decimal integer</td><td>both</td></tr>
+<tr><td><code>Float64.parse(s) -&gt; Result[Float64, String]</code></td><td><code>[+-]digits[.digits][e[+-]digits]</code>; no <code>inf</code>/<code>nan</code></td><td>both</td></tr>
+<tr><td><code>Bool.parse(s) -&gt; Result[Bool, String]</code></td><td>exactly <code>true</code> or <code>false</code></td><td>both</td></tr>
+<tr><td><code>x.format(precision) -&gt; String</code> on <code>Float64</code></td><td>fixed decimals, 0..30, correctly rounded; <code>NaN</code>, <code>inf</code>, <code>-inf</code></td><td>both</td></tr>
+<tr><td><code>len</code>, <code>is_empty</code>, <code>split</code>, <code>words</code>, <code>lines</code>, <code>trim</code>, <code>contains</code>, <code>starts_with</code>, <code>ends_with</code></td><td>as before</td><td>both</td></tr>
+</tbody></table></div>
+<p>Final sigma in the C backend treats <code>' . : ^ \</code><code>, a few spacing marks and U+0300..U+036F as case-ignorable;
+Rust uses the full Case_Ignorable property, so exotic punctuation next to a final</code>Σ` could differ.</p>
+<h3 id="list">List<a class="anchor" href="#list" aria-label="Link to this section">#</a></h3>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Function</th><th scope="col">Description</th><th scope="col">Backends</th></tr></thead>
+<tbody>
+<tr><td><code>sort_by_key(f)</code> (= <code>sort_by</code>), <code>sort</code>, <code>reverse</code></td><td>stable sorts</td><td>both</td></tr>
+<tr><td><code>binary_search(x) -&gt; Result[Int, Int]</code></td><td><code>Ok(index)</code> or <code>Err(insertion point)</code> on a sorted list</td><td>both</td></tr>
+<tr><td><code>dedup()</code></td><td>drop consecutive equal elements</td><td>both</td></tr>
+<tr><td><code>zip(ys)</code>, <code>enumerate()</code></td><td>pairs (shortest length), <code>(index, x)</code> pairs</td><td>both</td></tr>
+<tr><td><code>flat_map(f)</code>, <code>find(f) -&gt; Option[T]</code>, <code>position(f) -&gt; Option[Int]</code>, <code>count(f)</code>, <code>any(f)</code>, <code>all(f)</code></td><td>higher-order queries</td><td>both</td></tr>
+<tr><td><code>chunks(n)</code>, <code>windows(n)</code></td><td>groups; panic when <code>n &lt;= 0</code></td><td>both</td></tr>
+<tr><td><code>slice(lo, hi)</code>, <code>index_of(x)</code>, <code>concat(ys)</code>, <code>take</code>, <code>skip</code></td><td>sublists</td><td>both</td></tr>
+<tr><td><code>sum() -&gt; Option[T]</code></td><td>Int: <code>None</code> on overflow, <code>Some(0)</code> when empty; Float64: plain sum</td><td>both</td></tr>
+<tr><td><code>min()</code>, <code>max() -&gt; Option[T]</code></td><td>first smallest / largest; <code>None</code> when empty</td><td>both</td></tr>
+<tr><td><code>xs.insert(i, x)</code>, <code>xs.remove(i) -&gt; T</code> on a <code>var</code></td><td>in place; panic outside <code>0..=len</code> / <code>0..&lt;len</code></td><td>interpreter</td></tr>
+<tr><td><code>to_set() -&gt; Set[T]</code></td><td></td><td>interpreter</td></tr>
+</tbody></table></div>
+<h3 id="map-and-set">Map and Set<a class="anchor" href="#map-and-set" aria-label="Link to this section">#</a></h3>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Function</th><th scope="col">Description</th><th scope="col">Backends</th></tr></thead>
+<tbody>
+<tr><td><code>Map.from(pairs)</code></td><td>later pairs win</td><td>interpreter</td></tr>
+<tr><td><code>m.get_or(k, default)</code>, <code>m.merge(other)</code> (other wins)</td><td></td><td>interpreter</td></tr>
+<tr><td><code>m.update(k, default, f)</code> on a <code>var</code></td><td><code>m[k] = f(m.get_or(k, default))</code></td><td>interpreter</td></tr>
+<tr><td><code>get</code>, <code>insert</code>, <code>remove</code>, <code>contains_key</code>, <code>keys</code>, <code>values</code>, <code>entries</code>, <code>fold</code>, <code>len</code></td><td>as before</td><td>both</td></tr>
+<tr><td><code>Set.empty()</code>, <code>Set.from(xs)</code>; type <code>Set[T]</code> (<code>import std.collections.{Set}</code> optional)</td><td>ordered set</td><td>interpreter</td></tr>
+<tr><td><code>s.insert(x) -&gt; Bool</code>, <code>s.remove(x) -&gt; Bool</code> on a <code>var</code></td><td>whether the set changed</td><td>interpreter</td></tr>
+<tr><td><code>contains</code>, <code>union</code>, <code>intersection</code>, <code>difference</code>, <code>is_subset</code>, <code>len</code>, <code>is_empty</code>, <code>to_list</code> (sorted)</td><td></td><td>interpreter</td></tr>
+</tbody></table></div>
+<h3 id="numbers-stdmath-needs-no-import">Numbers (<code>std.math</code> needs no import)<a class="anchor" href="#numbers-stdmath-needs-no-import" aria-label="Link to this section">#</a></h3>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Function</th><th scope="col">Description</th><th scope="col">Backends</th></tr></thead>
+<tbody>
+<tr><td><code>abs</code>, <code>min</code>, <code>max</code></td><td>Int and Float64</td><td>both</td></tr>
+<tr><td><code>b.pow(e)</code> / <code>b.checked_pow(e) -&gt; Option[Int]</code></td><td>panics <code>integer overflow: b.pow(e)</code> / <code>None</code></td><td>both</td></tr>
+<tr><td><code>a.gcd(b)</code>, <code>n.isqrt()</code>, <code>x.clamp(lo, hi)</code></td><td>non-negative gcd; floor square root; clamp (panics when <code>lo &gt; hi</code>)</td><td>both</td></tr>
+<tr><td><code>bit_and</code>, <code>bit_or</code>, <code>bit_xor</code>, <code>bit_not()</code>, <code>shift_left(k)</code>, <code>shift_right(k)</code> (on Int: logical, <code>k</code> in 0..63)</td><td>bit operations; on a sized integer at its width, <code>k</code> in 0..bits-1, <code>shift_right</code> arithmetic for signed types (<a href="https://github.com/xmonader/mizan/blob/main/docs/integers.md">integers.md</a>)</td><td>both</td></tr>
+<tr><td><code>wrapping_add</code>, <code>wrapping_sub</code>, <code>wrapping_mul</code></td><td>two's-complement arithmetic, for hashes and generators; on a sized integer at its width</td><td>both</td></tr>
+<tr><td><code>T.from</code>, <code>T.narrow</code>, <code>T.try_from</code>, <code>T.wrapping_from</code>, <code>T.saturating_from</code>, <code>T.parse</code>, <code>T.MIN</code>, <code>T.MAX</code></td><td>integer conversions and limits for <code>Int</code> and <code>Int8</code> .. <code>UInt64</code> (<a href="https://github.com/xmonader/mizan/blob/main/docs/integers.md">integers.md</a>)</td><td>both</td></tr>
+<tr><td><code>floor</code>, <code>ceil</code>, <code>round</code>, <code>sqrt</code>, <code>pow(y)</code>, <code>clamp</code>, <code>is_nan</code>, <code>to_int</code> on Float64</td><td></td><td>both</td></tr>
+<tr><td><code>d.to_millis()</code>, <code>d.plus(e)</code>, <code>d.minus(e)</code> on Duration; <code>n.seconds</code>, <code>n.millis</code>, <code>n.minutes</code></td><td>checked</td><td>both</td></tr>
+</tbody></table></div>
+    </section>
+    <section id="capabilities" aria-labelledby="capabilities-h">
+      <h2 id="capabilities-h">Capabilities<a class="anchor" href="#capabilities" aria-label="Link to this section">#</a></h2>
+<p>A capability is a value from <code>sys</code> (or a fake); functions that do not receive one cannot do the effect,
+and contracts cannot use one (<code>M0501</code>).</p>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Capability</th><th scope="col">Functions</th><th scope="col">Backends</th></tr></thead>
+<tbody>
+<tr><td><code>Clock</code> (<code>sys.clock</code>, <code>Clock.fake(unix_ms)</code>)</td><td><code>now() -&gt; Instant</code>, <code>ticks() -&gt; Duration</code> (monotonic), <code>sleep(d)</code>, <code>advance(d)</code> (fake clocks only; <code>sleep</code> on a fake clock advances it)</td><td>interpreter</td></tr>
+<tr><td><code>Rng</code> (<code>sys.rng</code> seeded from the OS, <code>Rng.seeded(n)</code> deterministic PCG32)</td><td><code>int_in(lo, hi)</code> (inclusive, unbiased), <code>float()</code> in <code>[0, 1)</code>, <code>next_u32()</code>, <code>shuffle(xs)</code>, <code>choice(xs) -&gt; Option[T]</code>; copies share one stream</td><td>interpreter</td></tr>
+<tr><td><code>Fs</code> / <code>FsRead</code> (<code>sys.fs</code>, <code>Fs.fake()</code> in memory)</td><td><code>read_text</code> (<code>IoError</code>), <code>read_bytes</code>, <code>exists</code>, <code>list_dir</code> (sorted), <code>metadata -&gt; FileInfo</code>, <code>under(path)</code>; on <code>Fs</code> also <code>write_text</code>, <code>append_text</code>, <code>create_dir_all</code>, <code>remove_file</code>, <code>rename</code>, <code>read_only()</code>; errors are <code>FsError</code></td><td>interpreter (<code>read_text</code> on <code>FsRead</code>: both)</td></tr>
+<tr><td><code>Env</code> (<code>sys.env</code>, <code>Env.fake(pairs)</code>)</td><td><code>get(name) -&gt; Option[String]</code>, <code>vars()</code> (sorted)</td><td>interpreter</td></tr>
+<tr><td><code>Net</code> (<code>sys.net</code>)</td><td><code>only(host)</code>, <code>only_port(p)</code>, <code>connect</code>, <code>listen</code>, <code>udp</code>, <code>tls_connect</code>, <code>tls_connect_with</code>, <code>tls_listen</code>; sockets and <code>std.http</code> are described in <a href="https://github.com/xmonader/mizan/blob/main/docs/net.md">net.md</a>, TLS and HTTPS in <a href="https://github.com/xmonader/mizan/blob/main/docs/tls.md">tls.md</a></td><td>interpreter, C and LLVM backends on Unix (<code>net.c</code>, <code>tls.c</code>); not wasm (<code>M1205</code>)</td></tr>
+<tr><td><code>Process</code> (<code>sys.process</code>)</td><td><code>run(cmd, args) -&gt; Result[ProcessOutput, IoError]</code> (status, stdout, stderr), <code>exit(code)</code></td><td>interpreter</td></tr>
+</tbody></table></div>
+<p><code>fs.under(path)</code> returns a capability of the same kind rooted at <code>path</code>. Every path given to it is
+relative to that root; absolute paths and <code>..</code> components are refused with <code>FsEscapes(path)</code>, and on the
+real file system the deepest existing ancestor of the target, symlinks resolved, must lie inside the root
+(a symlink pointing out is refused too). <code>under</code> can be applied again to narrow further.</p>
+    </section>
+    <section id="modules-written-in-mizan" aria-labelledby="modules-written-in-mizan-h">
+      <h2 id="modules-written-in-mizan-h">Modules written in Mizan<a class="anchor" href="#modules-written-in-mizan" aria-label="Link to this section">#</a></h2>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Module</th><th scope="col">Items</th><th scope="col">Backends</th></tr></thead>
+<tbody>
+<tr><td><code>std.fs</code></td><td><code>FsError</code> (<code>FsNotFound</code>, <code>FsDenied</code>, <code>FsExists</code>, <code>FsEscapes</code>, <code>FsOther(path, message)</code>), <code>FileInfo { size, is_dir }</code></td><td>types only</td></tr>
+<tr><td><code>std.process</code></td><td><code>ProcessOutput { status, stdout, stderr }</code></td><td>types only</td></tr>
+<tr><td><code>std.time</code></td><td><code>Instant { unix_millis }</code> with <code>plus</code>, <code>minus</code>, <code>since</code>, <code>to_datetime</code>, <code>format_iso</code>; <code>DateTime</code> (UTC civil time) with <code>from_unix_millis</code>, <code>from_unix_seconds</code>, <code>to_unix_millis</code>, <code>to_unix_seconds</code>, <code>to_instant</code>, <code>date</code>, <code>format_iso</code> (<code>2026-12-20T18:40:00Z</code>, <code>.mmm</code> when non-zero), <code>parse_iso</code> (date, or date-time with <code>Z</code> or <code>+hh:mm</code>, fractions to milliseconds); <code>Date</code> with <code>from_days</code>, <code>days_since_epoch</code>, <code>add_days</code>, <code>weekday</code> (1 = Monday), <code>is_leap_year</code>, <code>days_in_month</code>, <code>format_iso</code>, <code>parse_iso</code></td><td>both</td></tr>
+<tr><td><code>std.json</code></td><td><code>Json</code> = <code>JsonNull</code>, <code>JsonBool(b)</code>, <code>JsonInt(n)</code>, <code>JsonNum(n: Float64)</code>, <code>JsonStr(s)</code>, <code>JsonArr(items)</code>, <code>JsonObj(fields: List[(String, Json)])</code> (ordered); <code>Json.parse(text) -&gt; Result[Json, JsonError { message, offset }]</code> (RFC 8259: escapes, surrogate pairs, no leading zeros, depth limit 500; integers that overflow become <code>JsonNum</code>); <code>stringify()</code>, <code>pretty()</code> (2-space indent); <code>get(key)</code>, <code>at(i)</code>, <code>as_str</code>, <code>as_int</code>, <code>as_float</code>, <code>as_bool</code>, <code>as_list</code>, <code>is_null</code></td><td>both</td></tr>
+<tr><td><code>std.regex</code></td><td><code>Regex.compile(pattern) -&gt; Result[Regex, RegexError { message, offset }]</code>; <code>is_match</code>, <code>find -&gt; Option[Match { start, end, text }]</code>, <code>find_all</code>, <code>captures -&gt; Option[List[Option[String]]]</code> (group 0 first), <code>replace_all(text, replacement:)</code> with <code>$0</code>..<code>$9</code> and <code>$$</code>, <code>split</code>. Syntax: literals, <code>.</code>, <code>[a-z]</code>, <code>[^...]</code>, <code>\d \w \s \D \W \S</code>, <code>^</code>, <code>$</code>, groups <code>(...)</code>, <code>(?:...)</code>, <code>|</code>, <code>*</code>, <code>+</code>, <code>?</code>, <code>{m}</code>, <code>{m,}</code>, <code>{m,n}</code> (up to 1000), lazy <code>?</code> suffix. Matching is a Pike VM: time is O(pattern x text), no backtracking (<code>(a?){30}a{30}</code> on 30 <code>a</code>s is instant)</td><td>both</td></tr>
+<tr><td><code>std.log</code></td><td><code>LogLevel</code> (<code>LogDebug</code>, <code>LogInfo</code>, <code>LogWarn</code>, <code>LogError</code>); <code>Logger.new(out, level:)</code>, <code>with_clock(clock)</code> (adds ISO timestamps), <code>debug</code>, <code>info</code>, <code>warn</code>, <code>error</code>, <code>log(level, message:)</code>, <code>enabled(level)</code></td><td>interpreter (tested)</td></tr>
+<tr><td><code>std.tls</code></td><td><code>TlsError</code> (<code>TlsNet</code>, <code>TlsCertificate(kind, detail)</code>, <code>TlsAlert</code>, <code>TlsProtocol</code>, <code>TlsConfig</code>, <code>TlsClientFailed</code>) with <code>code</code>, <code>message</code>; <code>TlsClientConfig</code> (<code>system()</code>, <code>trusting(ca_pem)</code>, <code>with_server_name</code>, <code>with_alpn</code>), <code>TlsServerConfig</code> (<code>new(cert_chain_pem, key_pem:)</code>, <code>with_alpn</code>); the streams are described in <a href="https://github.com/xmonader/mizan/blob/main/docs/tls.md">tls.md</a></td><td>types on every backend; streams in the interpreter and native builds</td></tr>
+</tbody></table></div>
+<p>Other import tables: <code>std.time.{Clock, Duration}</code>, <code>std.rand.{Rng}</code>, <code>std.env.{Env}</code>,
+<code>std.process.{Process}</code>, <code>std.collections.{Set, Map, List}</code>, <code>std.math</code>, <code>std.test.{Fs, Clock, Rng, Env}</code>.</p>
+    </section>
+    <section id="test-fakes-stdtest" aria-labelledby="test-fakes-stdtest-h">
+      <h2 id="test-fakes-stdtest-h">Test fakes (<code>std.test</code>)<a class="anchor" href="#test-fakes-stdtest" aria-label="Link to this section">#</a></h2>
+<p><code>Fs.fake()</code> (an in-memory file system with directories), <code>Clock.fake(unix_ms)</code> (moves only by <code>advance</code>
+or <code>sleep</code>), <code>Rng.seeded(n)</code>, <code>Env.fake(pairs)</code> and <code>Out.fake()</code> (keeps what is printed; <code>captured()</code>
+returns it, interpreter only) have the same types as the real capabilities, so code under test takes them
+unchanged, in <code>test</code> blocks or in <code>main</code>. Because <code>assert</code> is a contract and contracts cannot use
+capabilities, read <code>captured()</code> into a <code>let</code> before comparing it (<a href="../guide/tooling.html#fixtures-and-fakes">tooling</a>).</p>
+    </section>
+    <section id="not-yet" aria-labelledby="not-yet-h">
+      <h2 id="not-yet-h">Not yet<a class="anchor" href="#not-yet" aria-label="Link to this section">#</a></h2>
+<p><code>Bytes</code>, TLS 1.2, <code>toml</code>, <code>csv</code>, <code>unicode</code> normalization, <code>crypto</code>, the
+<code>Spawn</code> capability, Unicode classes in regexes, word boundaries,
+backreferences (never: they need backtracking). The Mizan-written modules are not yet <code>@proved</code>.</p>
+    </section>
+    <section id="stdbigint-and-stddecimal-mizan-both-backends" aria-labelledby="stdbigint-and-stddecimal-mizan-both-backends-h">
+      <h2 id="stdbigint-and-stddecimal-mizan-both-backends-h">std.bigint and std.decimal (<em>Mizan</em>, both backends)<a class="anchor" href="#stdbigint-and-stddecimal-mizan-both-backends" aria-label="Link to this section">#</a></h2>
+<p><code>import std.bigint.{BigInt}</code> gives arbitrary-precision integers: a sign and little-endian base-10^9
+limbs, always normalized (no zero limb on top; zero has no limbs and is never negative). Every limb
+product is below 10^18 and column sums keep their high and low halves apart, so no step can overflow
+<code>Int</code>.</p>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Function</th><th scope="col">Description</th></tr></thead>
+<tbody>
+<tr><td><code>BigInt.from(x)</code>, <code>BigInt.parse(s) -&gt; Result[BigInt, String]</code></td><td>from an <code>Int</code> (including its minimum); <code>[+-]digits</code>, leading zeros allowed</td></tr>
+<tr><td><code>to_string()</code>, <code>to_int() -&gt; Option[Int]</code></td><td>decimal text; <code>None</code> outside <code>Int</code>'s range</td></tr>
+<tr><td><code>add</code>, <code>sub</code>, <code>mul</code>, <code>neg</code>, <code>abs</code></td><td>exact; <code>mul</code> is schoolbook</td></tr>
+<tr><td><code>divmod(d) -&gt; Result[(BigInt, BigInt), String]</code></td><td>truncated like <code>Int</code> (<code>-7 divmod 2</code> is <code>(-3, -1)</code>); <code>Err("division by zero")</code></td></tr>
+<tr><td><code>divmod_nonzero(d) -&gt; (BigInt, BigInt)</code></td><td>the same with <code>requires</code> a nonzero divisor</td></tr>
+<tr><td><code>pow(e)</code></td><td><code>requires e &gt;= 0</code>; square and multiply</td></tr>
+<tr><td><code>compare(o) -&gt; Int</code> (-1/0/1), <code>eq(o)</code>, <code>is_zero()</code></td><td></td></tr>
+</tbody></table></div>
+<p><code>import std.decimal.{Decimal, Rounding}</code> gives exact decimals: a <code>BigInt</code> unscaled value and a
+<code>scale</code> in <code>0..=38</code> (value = unscaled / 10^scale). <code>Rounding</code> is <code>HalfEven</code>, <code>HalfUp</code>, <code>Down</code>
+(toward zero) or <code>Up</code> (away from zero).</p>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Function</th><th scope="col">Description</th></tr></thead>
+<tbody>
+<tr><td><code>Decimal.parse("12.340") -&gt; Result[Decimal, String]</code>, <code>Decimal.from_int(x)</code></td><td><code>[+-][digits][.digits][(e|E)[+-]digits]</code>, at least one digit, e.g. <code>.5</code>, <code>1.2e5</code>, <code>1.25E-3</code>; more than 38 digits after the point, or an exponent above 1000, is an error</td></tr>
+<tr><td><code>to_string()</code></td><td>keeps the scale (<code>"12.340"</code>)</td></tr>
+<tr><td><code>add</code>, <code>sub</code>, <code>neg</code></td><td>exact, at the larger scale</td></tr>
+<tr><td><code>mul(o) -&gt; Result[Decimal, String]</code></td><td>exact; the scales add, and a sum above 38 is an error</td></tr>
+<tr><td><code>div(o, scale:, mode:) -&gt; Result[Decimal, String]</code></td><td>rounded to <code>scale</code> (<code>requires 0..=38</code>); <code>Err</code> on division by zero</td></tr>
+<tr><td><code>round(scale, mode:)</code></td><td>to any scale <code>0..=38</code>; growing the scale is exact</td></tr>
+<tr><td><code>compare(o)</code>, <code>eq(o)</code>, <code>is_zero()</code></td><td>by value: <code>1.5</code> equals <code>1.50</code></td></tr>
+</tbody></table></div>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+[package]
+name = "mizan-doc"
+description = "API documentation and doc tests for Mizan: doc comments to HTML and Markdown"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mizan-syntax = { path = "../mizan-syntax" }

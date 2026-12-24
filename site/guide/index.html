@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guides - Mizan</title>
+<meta name="description" content="Guides for learning Mizan by doing, and for moving to it from another language. The &lt;a href=&quot;../reference/index.html&quot;&gt;language reference&lt;/a&gt; states the rules precisely; these pages show how to use them. Every Mizan program in them is type-checked and run, with its output compared, by &lt;code&gt;mizan test --doc docs/guide/&lt;/code&gt;.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html" aria-current="page">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Guides</h1>
+    <p>Guides for learning Mizan by doing, and for moving to it from another language. The <a href="../reference/index.html">language reference</a> states the rules precisely; these pages show how to use them. Every Mizan program in them is type-checked and run, with its output compared, by <code>mizan test --doc docs/guide/</code>.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#coming-from-another-language">Coming from another language</a></li>
+      <li><a href="#tutorials">Tutorials</a></li>
+      <li><a href="#tools">Tools</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="coming-from-another-language" aria-labelledby="coming-from-another-language-h">
+      <h2 id="coming-from-another-language-h">Coming from another language<a class="anchor" href="#coming-from-another-language" aria-label="Link to this section">#</a></h2>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Guide</th><th scope="col">What it covers</th></tr></thead>
+<tbody>
+<tr><td><a href="../guide/python.html">Mizan for Python programmers</a></td><td>variables, collections instead of comprehensions, <code>Option</code> instead of <code>None</code>, records and enums instead of classes, <code>Result</code> instead of exceptions, tasks instead of threads and asyncio, pytest-style tests</td></tr>
+<tr><td><a href="../guide/go.html">Mizan for Go programmers</a></td><td>records, traits and <code>dyn</code> instead of structs and interfaces, <code>Result</code> and <code>?</code> instead of <code>if err != nil</code>, scopes and channels instead of goroutines and <code>WaitGroup</code>, resources instead of <code>defer</code></td></tr>
+<tr><td><a href="../guide/ruby.html">Mizan for Ruby programmers</a></td><td>lambdas instead of blocks, Enumerable methods, traits as mixins, enums instead of symbols, <code>Option</code> instead of <code>nil</code>, RSpec-style tests</td></tr>
+</tbody></table></div>
+<p>Each guide ends with what Mizan does not have yet, so you can judge whether a port makes sense today.</p>
+    </section>
+    <section id="tutorials" aria-labelledby="tutorials-h">
+      <h2 id="tutorials-h">Tutorials<a class="anchor" href="#tutorials" aria-label="Link to this section">#</a></h2>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Tutorial</th><th scope="col">What you build</th></tr></thead>
+<tbody>
+<tr><td><a href="../guide/tutorial-cli.html">A command-line tool</a></td><td><code>seek</code>, a small <code>grep</code>: argument parsing, regular expressions, files through a read-only capability, tests with fakes, native and wasm builds</td></tr>
+<tr><td><a href="../guide/tutorial-web.html">A small web service</a></td><td>a to-do JSON API on <code>std.http</code>: an actor for state, routing with <code>match</code>, route tests without sockets, a server and client in one program</td></tr>
+</tbody></table></div>
+    </section>
+    <section id="tools" aria-labelledby="tools-h">
+      <h2 id="tools-h">Tools<a class="anchor" href="#tools" aria-label="Link to this section">#</a></h2>
+<p><a href="../guide/tooling.html">Tooling</a> covers <code>mizan doc</code>, the test runner (filters, parallel jobs, table and snapshot
+tests, JUnit, coverage), benchmarks, the profilers, the debugger and the Debug Adapter Protocol server.</p>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

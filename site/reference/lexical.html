@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lexical structure - Mizan</title>
+<meta name="description" content="A Mizan source file is UTF-8 text. This chapter covers how it is split into tokens: comments, newlines, identifiers, keywords, literals and operators. Codes in brackets link to &lt;a href=&quot;../reference/errors.html&quot;&gt;the list of diagnostics&lt;/a&gt;.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html" aria-current="page">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Lexical structure</h1>
+    <p>A Mizan source file is UTF-8 text. This chapter covers how it is split into tokens: comments, newlines, identifiers, keywords, literals and operators. Codes in brackets link to <a href="../reference/errors.html">the list of diagnostics</a>.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#comments">Comments</a></li>
+      <li><a href="#newlines-and-statements">Newlines and statements</a></li>
+      <li><a href="#tokens">Tokens</a></li>
+      <li><a href="#numbers">Numbers</a></li>
+      <li><a href="#strings">Strings</a></li>
+      <li><a href="#operators-and-punctuation">Operators and punctuation</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="comments" aria-labelledby="comments-h">
+      <h2 id="comments-h">Comments<a class="anchor" href="#comments" aria-label="Link to this section">#</a></h2>
+<p>A comment starts with <code>//</code> and runs to the end of the line. There are no block comments.</p>
+<ul>
+<li><code>///</code> lines directly above an item, field, variant, method or handler are its <strong>doc comment</strong> (Markdown).
+<code>//!</code> lines at the top of a file document the module. <code>mizan doc</code> renders them and <code>mizan test --doc</code> runs
+the examples in them (<a href="../guide/tooling.html#api-documentation-mizan-doc">tooling</a>).</li>
+<li>Where an item has no <code>///</code> lines, a run of plain <code>//</code> lines directly above it serves as its documentation,
+as in Go.</li>
+</ul>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-com">//! A module doc comment.</span>
+<span class="c-kw">module</span> main
+
+<span class="c-com">/// The answer, as a doc comment.</span>
+<span class="c-kw">fn</span> <span class="c-fn">answer</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">42</span> <span class="c-com">// a trailing comment</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-com">// an ordinary comment</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">answer</span>()<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>42</code></pre></figure>
+    </section>
+    <section id="newlines-and-statements" aria-labelledby="newlines-and-statements-h">
+      <h2 id="newlines-and-statements-h">Newlines and statements<a class="anchor" href="#newlines-and-statements" aria-label="Link to this section">#</a></h2>
+<p>Statements end at a newline. A newline does not end a statement when the line ends with a token that needs
+more: a binary operator (<code>+</code>, <code>==</code>, <code>and</code>, <code>|&gt;</code>, ...), <code>,</code>, <code>(</code>, <code>[</code>, <code>{</code>, <code>=</code>, <code>=&gt;</code>, <code>-&gt;</code> or <code>.</code>. A newline is
+also skipped when the next non-blank line starts with <code>|&gt;</code> or with <code>.</code> (a method chain). <code>;</code> is the same as a
+newline, so two statements can share a line.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> total <span class="c-op">=</span> <span class="c-num">1</span> <span class="c-op">+</span>
+    <span class="c-num">2</span> <span class="c-op">+</span>
+    <span class="c-num">3</span>
+  <span class="c-kw">let</span> words <span class="c-op">=</span> <span class="c-str">"b a c"</span>
+    .<span class="c-fn">split</span>(<span class="c-str">" "</span>)
+    .<span class="c-fn">sort</span>()
+  <span class="c-kw">let</span> a <span class="c-op">=</span> <span class="c-num">1</span>; <span class="c-kw">let</span> b <span class="c-op">=</span> <span class="c-num">2</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>total<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>words<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>a <span class="c-op">+</span> b<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>6 ["a", "b", "c"] 3</code></pre></figure>
+    </section>
+    <section id="tokens" aria-labelledby="tokens-h">
+      <h2 id="tokens-h">Tokens<a class="anchor" href="#tokens" aria-label="Link to this section">#</a></h2>
+<p>Identifiers start with a letter or <code>_</code> and continue with letters, digits and <code>_</code>. By convention types, traits,
+variants and actors are <code>UpperCamelCase</code>, functions and bindings <code>snake_case</code>, constants <code>SCREAMING_CASE</code>
+(enforced for <code>const</code>). In a pattern, an uppercase name is a variant and a lowercase one a new binding.</p>
+<p>Keywords:</p>
+<figure class="sample"><figcaption class="bar">text</figcaption><pre class="code" data-lang="text" tabindex="0"><code>module import pub fn let var if else match while for in loop break continue return
+record enum type trait impl law requires ensures invariant decreases test actor on
+scope with and or not true false inout assert forall exists distinct range where select</code></pre></figure>
+<p>Contextual words, keywords only where they are expected: <code>after</code>, <code>closed</code>, <code>from</code> (in <code>select</code>), <code>ghost</code>,
+<code>lemma</code>, <code>macro</code>, <code>quote</code>, <code>resource</code>, <code>sink</code>, <code>drop</code>, <code>channel</code>, <code>as</code>, <code>dyn</code>, <code>const</code>, <code>foreign</code>, <code>bench</code>
+and <code>snapshot</code> (before a test name). A character that cannot start a token is an error
+(<a href="../reference/errors.html#m0001">M0001</a>); <code>!</code> on its own is one of them, since negation is written <code>not</code>. Anything that does
+not parse is a syntax error (<a href="../reference/errors.html#m0010">M0010</a>).</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> ok <span class="c-op">=</span> !<span class="c-con">true</span>
+}</code></pre></figure>
+    </section>
+    <section id="numbers" aria-labelledby="numbers-h">
+      <h2 id="numbers-h">Numbers<a class="anchor" href="#numbers" aria-label="Link to this section">#</a></h2>
+<p>Integer literals are decimal (<code>255</code>), hexadecimal (<code>0xFF</code>), binary (<code>0b1010</code>) or octal (<code>0o17</code>); <code>_</code> may
+separate digits (<code>1_000_000</code>). A literal must fit in 64 bits (<a href="../reference/errors.html#m0003">M0003</a>); its type is <code>Int</code> unless the context
+asks for a sized integer (<code>let b: UInt8 = 255</code>). A float literal has a <code>.</code> with digits on both sides and an
+optional exponent: <code>1.5</code>, <code>2.0e-3</code>. There is no implicit conversion between <code>Int</code> and <code>Float64</code>.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> mask <span class="c-op">=</span> <span class="c-num">0xFF</span>
+  <span class="c-kw">let</span> bits <span class="c-op">=</span> <span class="c-num">0b1010</span>
+  <span class="c-kw">let</span> perms <span class="c-op">=</span> <span class="c-num">0o755</span>
+  <span class="c-kw">let</span> million <span class="c-op">=</span> <span class="c-num">1_000_000</span>
+  <span class="c-kw">let</span> small: <span class="c-ty">UInt8</span> <span class="c-op">=</span> <span class="c-num">200</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>mask<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>bits<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>perms<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>million<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>small<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span><span class="c-num">2.5e2</span><span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>255 10 493 1000000 200 250.0</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-num">99999999999999999999</span>
+}</code></pre></figure>
+    </section>
+    <section id="strings" aria-labelledby="strings-h">
+      <h2 id="strings-h">Strings<a class="anchor" href="#strings" aria-label="Link to this section">#</a></h2>
+<p>String literals are in double quotes and may not span lines. Escapes are <code>\n</code>, <code>\t</code>, <code>\r</code>, <code>\0</code>, <code>\\</code>, <code>\"</code>
+and <code>\$</code>; any other escape is an error, and so is a string or <code>${</code> without its end (<a href="../reference/errors.html#m0002">M0002</a>).
+<code>${expr}</code> interpolates any expression; strings inside it are shown as they are, other values as <code>mizan run</code>
+prints them.</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> name <span class="c-op">=</span> <span class="c-str">"Mizan"</span>
+  <span class="c-kw">let</span> xs <span class="c-op">=</span> [<span class="c-num">1</span>, <span class="c-num">2</span>]
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"hello, </span><span class="c-esc">${</span>name<span class="c-esc">}</span><span class="c-str">! </span><span class="c-esc">${</span>xs.<span class="c-fn">len</span>()<span class="c-esc">}</span><span class="c-str"> items: </span><span class="c-esc">${</span>xs<span class="c-esc">}</span><span class="c-esc">\t</span><span class="c-str">cost: </span><span class="c-esc">\$</span><span class="c-str">5"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>hello, Mizan! 2 items: [1, 2]	cost: $5</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  <span class="c-kw">let</span> s <span class="c-op">=</span> <span class="c-str">"bad </span><span class="c-esc">\q</span><span class="c-str"> escape"</span>
+}</code></pre></figure>
+    </section>
+    <section id="operators-and-punctuation" aria-labelledby="operators-and-punctuation-h">
+      <h2 id="operators-and-punctuation-h">Operators and punctuation<a class="anchor" href="#operators-and-punctuation" aria-label="Link to this section">#</a></h2>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Tokens</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>+ - * / %</code></td><td>checked arithmetic (<a href="../reference/expressions.html#operators">expressions</a>)</td></tr>
+<tr><td><code>+% -% *%</code></td><td>wrapping arithmetic</td></tr>
+<tr><td><code>+| -| *|</code></td><td>saturating arithmetic (sized integers)</td></tr>
+<tr><td><code>== != &lt; &lt;= &gt; &gt;=</code></td><td>comparison (not chainable)</td></tr>
+<tr><td><code>and or not</code></td><td>boolean logic, short-circuiting</td></tr>
+<tr><td><code>..= ..&lt;</code></td><td>ranges</td></tr>
+<tr><td><code>|&gt;</code></td><td>pipeline</td></tr>
+<tr><td><code>?</code></td><td>error propagation</td></tr>
+<tr><td><code>= += -= *=</code></td><td>assignment</td></tr>
+<tr><td><code>-&gt; =&gt;</code></td><td>result types; arms and lambdas</td></tr>
+<tr><td><code>@</code></td><td>annotations (<code>@total</code>, <code>@proved</code>, <code>@derive</code>, <code>@trusted</code>)</td></tr>
+<tr><td><code>!</code> after a name</td><td>a macro use (<code>name!(...)</code>)</td></tr>
+</tbody></table></div>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

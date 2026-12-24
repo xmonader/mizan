@@ -1,0 +1,28 @@
+// mode: test
+// expect-output: test greets by name ... ok
+// expect-output: test greets everyone ... ok
+// expect-output: 2 passed, 0 failed, 0 skipped
+// A function that prints takes the `Out` capability; tests pass a fake that keeps the text.
+fn greet(out: Out, names: List[String]) -> Result[Unit, IoError] {
+  for n in names {
+    out.print_line("hello ${n}")?
+  }
+  Ok(())
+}
+
+// A fixture is a plain function that builds what a test needs.
+fn fixture() -> Out = Out.fake()
+
+test "greets by name" {
+  let out = fixture()
+  let _ = greet(out, names: ["ada"])
+  let got = out.captured()
+  assert got == "hello ada\n"
+}
+
+test "greets everyone" {
+  let out = fixture()
+  let _ = greet(out, names: ["ada", "lin"])
+  let got = out.captured().lines()
+  assert got == ["hello ada", "hello lin"]
+}

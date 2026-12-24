@@ -17,6 +17,8 @@ pub(super) struct StdState {
     roots: Vec<(Option<usize>, String)>,
     envs: Vec<Vec<(String, String)>>,
     start: Option<std::time::Instant>,
+    /// What each `Out.fake()` has printed.
+    pub(super) outs: Vec<String>,
 }
 
 #[derive(Default)]
@@ -208,6 +210,10 @@ impl<'a> Interp<'a> {
                     }
                 }
                 Value::Map(Rc::new(mp))
+            }
+            "out_fake" => {
+                self.std.outs.push(String::new());
+                Value::Cap(Cap::FakeOut(self.std.outs.len() - 1))
             }
             "clock_fake" => {
                 self.std.clocks.push(int(&a0));

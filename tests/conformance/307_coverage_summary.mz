@@ -1,0 +1,17 @@
+// mode: test
+// args: --coverage
+// expect-output: test positive ... ok
+// expect-output: 1 passed, 0 failed, 0 skipped
+// expect-stderr: 307_coverage_summary.mz       5/5 100.0%        2/4 50.0%
+fn describe(n: Int) -> String {
+  var parts: List[String] = []
+  if n > 0 { parts.push("positive") } else { parts.push("not positive") }
+  for p in parts {
+    parts.push(p.to_upper())
+  }
+  parts.join(" ")
+}
+
+test "positive" {
+  assert describe(5) == "positive POSITIVE"
+}

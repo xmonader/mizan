@@ -209,6 +209,22 @@ pub struct TestDecl {
     pub name: String,
     pub body: Expr,
     pub span: Span,
+    /// `test`, `bench` or `snapshot` (the last two are contextual words, docs/tooling.md).
+    pub kind: TestKind,
+    /// `test "name" for pat in rows { ... }`: the body is the block `{ for pat in rows { ... } }`,
+    /// and the runner reports each row as its own case.
+    pub table: bool,
+}
+
+/// What a `test`-like block is for (docs/tooling.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestKind {
+    /// `test "name" { ... }`: passes unless it panics.
+    Test,
+    /// `bench "name" { ... }`: timed by `mizan bench`, never run by `mizan test`.
+    Bench,
+    /// `snapshot "name" { expr }`: the value is compared with a stored snapshot file.
+    Snapshot,
 }
 
 #[derive(Debug, Clone)]

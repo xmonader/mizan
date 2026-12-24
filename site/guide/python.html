@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mizan for Python programmers - Mizan</title>
+<meta name="description" content="Mizan reads a lot like Python with braces: no semicolons, string interpolation, list and map literals, &lt;code&gt;for x in xs&lt;/code&gt;, &lt;code&gt;and&lt;/code&gt;/&lt;code&gt;or&lt;/code&gt;/&lt;code&gt;not&lt;/code&gt;, and a REPL. The differences are about what the compiler knows: every value has a static type (mostly inferred), there is no &lt;code&gt;None&lt;/code&gt; that can sneak into any variable, errors are values, and a function can only do I/O if it is handed the capability to do it. This page puts common Python idioms next to their Mizan form and ends with what Mizan does not have.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html" aria-current="page">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Mizan for Python programmers</h1>
+    <p>Mizan reads a lot like Python with braces: no semicolons, string interpolation, list and map literals, <code>for x in xs</code>, <code>and</code>/<code>or</code>/<code>not</code>, and a REPL. The differences are about what the compiler knows: every value has a static type (mostly inferred), there is no <code>None</code> that can sneak into any variable, errors are values, and a function can only do I/O if it is handed the capability to do it. This page puts common Python idioms next to their Mizan form and ends with what Mizan does not have.</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#hello-world">Hello, world</a></li>
+      <li><a href="#variables-numbers-and-strings">Variables, numbers and strings</a></li>
+      <li><a href="#lists-dicts-and-comprehensions">Lists, dicts and comprehensions</a></li>
+      <li><a href="#none-and-option">None and Option</a></li>
+      <li><a href="#classes">Classes</a></li>
+      <li><a href="#exceptions">Exceptions</a></li>
+      <li><a href="#context-managers">Context managers</a></li>
+      <li><a href="#type-hints">Type hints</a></li>
+      <li><a href="#threads-and-asyncio">Threads and asyncio</a></li>
+      <li><a href="#tests">Tests</a></li>
+      <li><a href="#tools">Tools</a></li>
+      <li><a href="#what-mizan-does-not-have-yet">What Mizan does not have (yet)</a></li>
+    </ol>
+  </nav>
+
+  <article>
+<p>Every Mizan program on this page is checked and run by <code>mizan test --doc docs/guide/</code>.</p>
+    <section id="hello-world" aria-labelledby="hello-world-h">
+      <h2 id="hello-world-h">Hello, world<a class="anchor" href="#hello-world" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">python</figcaption><pre class="code" data-lang="python" tabindex="0"><code>print("hello, world")</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"hello, world"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>hello, world</code></pre></figure>
+<p>There is no global <code>print</code>. <code>main</code> receives <code>sys</code>, which holds the program's capabilities (<code>sys.out</code>,
+<code>sys.fs</code>, <code>sys.net</code>, <code>sys.args</code>, <code>sys.env</code>, ...). A function that does not get one of them cannot print,
+read files or open sockets, and the checker knows it is pure. Printing can fail (a closed pipe), so
+<code>print_line</code> returns a <code>Result</code>; <code>main</code> may return it.</p>
+    </section>
+    <section id="variables-numbers-and-strings" aria-labelledby="variables-numbers-and-strings-h">
+      <h2 id="variables-numbers-and-strings-h">Variables, numbers and strings<a class="anchor" href="#variables-numbers-and-strings" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">python</figcaption><pre class="code" data-lang="python" tabindex="0"><code>name = "ada"
+count = 3
+count += 1
+ratio = count / 2          # 2.0
+label = f"{name}: {count} ({ratio:.2f})"</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> name <span class="c-op">=</span> <span class="c-str">"ada"</span>     <span class="c-com">// immutable</span>
+  <span class="c-kw">var</span> count <span class="c-op">=</span> <span class="c-num">3</span>        <span class="c-com">// mutable</span>
+  count <span class="c-op">+=</span> <span class="c-num">1</span>
+  <span class="c-kw">let</span> ratio <span class="c-op">=</span> count.<span class="c-fn">to_float</span>() <span class="c-op">/</span> <span class="c-num">2.0</span>
+  <span class="c-kw">let</span> half <span class="c-op">=</span> count <span class="c-op">/</span> <span class="c-num">2</span> <span class="c-com">// Int division</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>name<span class="c-esc">}</span><span class="c-str">: </span><span class="c-esc">${</span>count<span class="c-esc">}</span><span class="c-str"> (</span><span class="c-esc">${</span>ratio.<span class="c-fn">format</span>(<span class="c-num">2</span>)<span class="c-esc">}</span><span class="c-str">) </span><span class="c-esc">${</span>half<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>ada: 4 (2.00) 2</code></pre></figure>
+<ul>
+<li><code>let</code> names cannot be reassigned; <code>var</code> ones can. Writing to a <code>let</code> is error <a href="../reference/errors.html#m0205">M0205</a>.</li>
+<li><code>Int</code> is 64 bits and overflow panics instead of growing; use <code>std.bigint</code> for big numbers. <code>Int</code> and
+<code>Float64</code> never mix implicitly (<code>count / 2.0</code> is error <a href="../reference/errors.html#m0304">M0304</a>): convert with <code>to_float()</code> and <code>to_int()</code>.</li>
+<li><code>"${expr}"</code> interpolates any expression. Strings are Unicode and indexed by character
+(<code>s.slice(1, 3)</code>, <code>s.chars()</code>), not by byte. <code>s[i]</code> does not exist.</li>
+</ul>
+    </section>
+    <section id="lists-dicts-and-comprehensions" aria-labelledby="lists-dicts-and-comprehensions-h">
+      <h2 id="lists-dicts-and-comprehensions-h">Lists, dicts and comprehensions<a class="anchor" href="#lists-dicts-and-comprehensions" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">python</figcaption><pre class="code" data-lang="python" tabindex="0"><code>xs = [3, 1, 4, 1, 5, 9, 2, 6]
+squares = [x * x for x in xs if x % 2 == 0]
+counts = {}
+for w in "the cat the hat".split():
+    counts[w] = counts.get(w, 0) + 1
+for i, x in enumerate(xs[:3]):
+    print(i, x)</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> xs <span class="c-op">=</span> [<span class="c-num">3</span>, <span class="c-num">1</span>, <span class="c-num">4</span>, <span class="c-num">1</span>, <span class="c-num">5</span>, <span class="c-num">9</span>, <span class="c-num">2</span>, <span class="c-num">6</span>]
+  <span class="c-kw">let</span> squares <span class="c-op">=</span> xs.<span class="c-fn">filter</span>(<span class="c-kw">fn</span>(<span class="c-fn">x</span>) <span class="c-op">=&gt;</span> x <span class="c-op">%</span> <span class="c-num">2</span> <span class="c-op">==</span> <span class="c-num">0</span>).<span class="c-fn">map</span>(<span class="c-kw">fn</span>(<span class="c-fn">x</span>) <span class="c-op">=&gt;</span> x <span class="c-op">*</span> x)
+  <span class="c-kw">var</span> counts: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">Int</span>] <span class="c-op">=</span> <span class="c-ty">Map</span>.<span class="c-fn">empty</span>()
+  <span class="c-kw">for</span> w <span class="c-kw">in</span> <span class="c-str">"the cat the hat"</span>.<span class="c-fn">split</span>(<span class="c-str">" "</span>) {
+    counts[w] <span class="c-op">=</span> counts.<span class="c-fn">get</span>(w).<span class="c-fn">or</span>(<span class="c-num">0</span>) <span class="c-op">+</span> <span class="c-num">1</span>
+  }
+  <span class="c-kw">for</span> (i, x) <span class="c-kw">in</span> xs.<span class="c-fn">take</span>(<span class="c-num">3</span>).<span class="c-fn">enumerate</span>() {
+    sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>i<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>x<span class="c-esc">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>squares<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>counts<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>xs.<span class="c-fn">sum</span>().<span class="c-fn">or</span>(<span class="c-num">0</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>xs.<span class="c-fn">max</span>()<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>0 3
+1 1
+2 4
+[16, 4, 36] {"cat": 1, "hat": 1, "the": 2} 31 Some(9)</code></pre></figure>
+<p>There are no comprehensions; <code>filter</code>, <code>map</code>, <code>fold</code>, <code>flat_map</code>, <code>zip</code>, <code>enumerate</code>, <code>any</code>, <code>all</code> and
+<code>find</code> take lambdas (<code>fn(x) =&gt; expr</code>). <code>|&gt;</code> pipes a value into a function: <code>xs |&gt; filter(f) |&gt; sort()</code>.
+A list holds one element type; <code>Map</code> is ordered by key (not by insertion) and <code>m.get(k)</code> returns an
+<code>Option</code>. Lists and maps are values: <code>let ys = xs</code> copies (cheaply, storage is shared until one side writes),
+so changing <code>ys</code> never changes <code>xs</code>.</p>
+    </section>
+    <section id="none-and-option" aria-labelledby="none-and-option-h">
+      <h2 id="none-and-option-h">None and Option<a class="anchor" href="#none-and-option" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">python</figcaption><pre class="code" data-lang="python" tabindex="0"><code>def find_user(users, name):
+    for u in users:
+        if u["name"] == name:
+            return u
+    return None
+
+u = find_user(users, "lin")
+print(u["age"] if u else "no such user")</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">record</span> <span class="c-ty">User</span> {
+  name: <span class="c-ty">String</span>
+  age: <span class="c-ty">Int</span>
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">find_user</span>(users: <span class="c-ty">List</span>[<span class="c-ty">User</span>], name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">User</span>] <span class="c-op">=</span> users.<span class="c-fn">find</span>(<span class="c-kw">fn</span>(<span class="c-fn">u</span>) <span class="c-op">=&gt;</span> u.name <span class="c-op">==</span> name)
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> users <span class="c-op">=</span> [<span class="c-ty">User</span>(name: <span class="c-str">"ada"</span>, age: <span class="c-num">36</span>), <span class="c-ty">User</span>(name: <span class="c-str">"lin"</span>, age: <span class="c-num">29</span>)]
+  <span class="c-kw">let</span> msg <span class="c-op">=</span> <span class="c-kw">match</span> <span class="c-fn">find_user</span>(users, name: <span class="c-str">"lin"</span>) {
+    <span class="c-ty">Some</span>(u) <span class="c-op">=&gt;</span> <span class="c-str">"</span><span class="c-esc">${</span>u.age<span class="c-esc">}</span><span class="c-str">"</span>
+    <span class="c-ty">None</span> <span class="c-op">=&gt;</span> <span class="c-str">"no such user"</span>
+  }
+  <span class="c-kw">let</span> age <span class="c-op">=</span> <span class="c-fn">find_user</span>(users, name: <span class="c-str">"bob"</span>).<span class="c-fn">map</span>(<span class="c-kw">fn</span>(<span class="c-fn">u</span>) <span class="c-op">=&gt;</span> u.age).<span class="c-fn">or</span>(<span class="c-num">0</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>msg<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>age<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>29 0</code></pre></figure>
+<p>A <code>User</code> is always a user; "maybe a user" is <code>Option[User]</code>, and the checker makes you handle <code>None</code> before
+you read a field. <code>match</code> must cover every case (<a href="../reference/errors.html#m0401">M0401</a> otherwise). Arguments after the first are passed by
+name (<code>find_user(users, name: "lin")</code>), which keeps call sites readable without keyword-only tricks.</p>
+    </section>
+    <section id="classes" aria-labelledby="classes-h">
+      <h2 id="classes-h">Classes<a class="anchor" href="#classes" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">python</figcaption><pre class="code" data-lang="python" tabindex="0"><code>from dataclasses import dataclass
+import math
+
+@dataclass(frozen=True)
+class Circle:
+    radius: float
+    def area(self): return math.pi * self.radius ** 2
+
+@dataclass(frozen=True)
+class Rect:
+    w: float
+    h: float
+    def area(self): return self.w * self.h
+
+shapes = [Circle(1.0), Rect(2.0, 3.0)]
+print(sum(s.area() for s in shapes))</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">enum</span> <span class="c-ty">Shape</span> {
+  <span class="c-ty">Circle</span>(radius: <span class="c-ty">Float64</span>)
+  <span class="c-ty">Rect</span>(w: <span class="c-ty">Float64</span>, h: <span class="c-ty">Float64</span>)
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Shape</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">area</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span> <span class="c-op">=</span> <span class="c-kw">match</span> <span class="c-con">self</span> {
+    <span class="c-ty">Circle</span>(radius: r) <span class="c-op">=&gt;</span> <span class="c-ty">Float64</span>.pi <span class="c-op">*</span> r <span class="c-op">*</span> r
+    <span class="c-ty">Rect</span>(w: w, h: h) <span class="c-op">=&gt;</span> w <span class="c-op">*</span> h
+  }
+}
+
+<span class="c-kw">record</span> <span class="c-ty">Account</span> {
+  owner: <span class="c-ty">String</span>
+  balance: <span class="c-ty">Int</span>
+  <span class="c-kw">invariant</span> balance <span class="c-op">&gt;=</span> <span class="c-num">0</span>
+}
+
+<span class="c-kw">impl</span> <span class="c-ty">Account</span> {
+  <span class="c-kw">fn</span> <span class="c-fn">deposit</span>(<span class="c-con">self</span>, amount: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Account</span> <span class="c-op">=</span> <span class="c-con">self</span> <span class="c-kw">with</span> { balance: <span class="c-con">self</span>.balance <span class="c-op">+</span> amount }
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> shapes <span class="c-op">=</span> [<span class="c-ty">Circle</span>(radius: <span class="c-num">1.0</span>), <span class="c-ty">Rect</span>(w: <span class="c-num">2.0</span>, h: <span class="c-num">3.0</span>)]
+  <span class="c-kw">let</span> total <span class="c-op">=</span> shapes.<span class="c-fn">map</span>(<span class="c-kw">fn</span>(<span class="c-fn">s</span>) <span class="c-op">=&gt;</span> s.<span class="c-fn">area</span>()).<span class="c-fn">sum</span>().<span class="c-fn">or</span>(<span class="c-num">0.0</span>)
+  <span class="c-kw">let</span> acct <span class="c-op">=</span> <span class="c-ty">Account</span>(owner: <span class="c-str">"ada"</span>, balance: <span class="c-num">10</span>).<span class="c-fn">deposit</span>(<span class="c-num">5</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>total.<span class="c-fn">format</span>(<span class="c-num">3</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>acct<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>9.142 Account(owner: "ada", balance: 15)</code></pre></figure>
+<p>Data is a <code>record</code> (named fields) or an <code>enum</code> (a closed set of variants, like a tagged union).
+Methods go in <code>impl</code> blocks. There is no inheritance: shared behaviour is a <code>trait</code>, with default
+methods where useful, and <code>dyn Trait</code> holds any value whose type implements it (see the Go and Ruby
+guides). Values are immutable unless they sit in a <code>var</code>; <code>r with { field: v }</code> makes an updated copy.
+An <code>invariant</code> is checked whenever a value is built or changed, so an <code>Account</code> with a negative balance
+cannot exist.</p>
+    </section>
+    <section id="exceptions" aria-labelledby="exceptions-h">
+      <h2 id="exceptions-h">Exceptions<a class="anchor" href="#exceptions" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">python</figcaption><pre class="code" data-lang="python" tabindex="0"><code>def parse_port(s):
+    n = int(s)            # raises ValueError
+    if not 1 &lt;= n &lt;= 65535:
+        raise ValueError(f"port out of range: {n}")
+    return n
+
+try:
+    port = parse_port(arg)
+except ValueError as e:
+    print("error:", e)</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">parse_port</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Int</span>, <span class="c-ty">String</span>] {
+  <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-ty">Int</span>.<span class="c-fn">parse</span>(s)<span class="c-op">?</span>
+  <span class="c-kw">if</span> n <span class="c-op">&lt;</span> <span class="c-num">1</span> <span class="c-kw">or</span> n <span class="c-op">&gt;</span> <span class="c-num">65535</span> {
+    <span class="c-kw">return</span> <span class="c-ty">Err</span>(<span class="c-str">"port out of range: </span><span class="c-esc">${</span>n<span class="c-esc">}</span><span class="c-str">"</span>)
+  }
+  <span class="c-ty">Ok</span>(n)
+}
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">for</span> arg <span class="c-kw">in</span> [<span class="c-str">"8080"</span>, <span class="c-str">"http"</span>, <span class="c-str">"0"</span>] {
+    <span class="c-kw">match</span> <span class="c-fn">parse_port</span>(arg) {
+      <span class="c-ty">Ok</span>(p) <span class="c-op">=&gt;</span> sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"port </span><span class="c-esc">${</span>p<span class="c-esc">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+      <span class="c-ty">Err</span>(e) <span class="c-op">=&gt;</span> sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"error: </span><span class="c-esc">${</span>e<span class="c-esc">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+    }
+  }
+  <span class="c-ty">Ok</span>(())
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>port 8080
+error: invalid integer: "http"
+error: port out of range: 0</code></pre></figure>
+<p>Errors that a caller should handle are values of type <code>Result[T, E]</code>. <code>?</code> returns the error to the caller
+(like letting an exception propagate), but it is visible at every call site and the error type is part of
+the signature. Dropping a <code>Result</code> without looking at it is warning <a href="../reference/errors.html#w0101">W0101</a>. Bugs (an index out of range,
+overflow, a broken contract) panic instead; a panic ends the program or the test with a message and a
+source location. There is no <code>except</code> for panics: they are not meant to be caught.</p>
+    </section>
+    <section id="context-managers" aria-labelledby="context-managers-h">
+      <h2 id="context-managers-h">Context managers<a class="anchor" href="#context-managers" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">python</figcaption><pre class="code" data-lang="python" tabindex="0"><code>with open("data.txt") as f:
+    text = f.read()</code></pre></figure>
+<p>Reading a whole file needs no cleanup: <code>sys.fs.read_text(path)</code> returns a <code>Result[String, IoError]</code>.
+For things that must be released (sockets, files kept open, locks), Mizan has resource types: a
+<code>resource record</code> has a <code>drop</code> block that runs exactly once when the value goes out of scope, and the
+checker rejects copying or using it after it was moved (<a href="../reference/memory.html#resources">memory model</a>).</p>
+    </section>
+    <section id="type-hints" aria-labelledby="type-hints-h">
+      <h2 id="type-hints-h">Type hints<a class="anchor" href="#type-hints" aria-label="Link to this section">#</a></h2>
+<p>Python's type hints are optional and checked by a separate tool. Mizan's types are always checked, before
+the program runs. Inside functions you rarely write them; parameters and results you always do. Types can
+also say more than Python's:</p>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">type</span> <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-ty">Int</span> <span class="c-kw">range</span> <span class="c-num">0</span><span class="c-op">..=</span><span class="c-num">100</span>
+<span class="c-kw">type</span> <span class="c-ty">Even</span> <span class="c-op">=</span> <span class="c-ty">Int</span> <span class="c-kw">where</span> it <span class="c-op">%</span> <span class="c-num">2</span> <span class="c-op">==</span> <span class="c-num">0</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">discount</span>(price: <span class="c-ty">Int</span>, pct: <span class="c-ty">Percent</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> price <span class="c-op">-</span> price <span class="c-op">*</span> pct <span class="c-op">/</span> <span class="c-num">100</span>
+
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> ok <span class="c-op">=</span> <span class="c-ty">Even</span>.<span class="c-fn">check</span>(<span class="c-num">4</span>)
+  <span class="c-kw">let</span> bad <span class="c-op">=</span> <span class="c-ty">Even</span>.<span class="c-fn">check</span>(<span class="c-num">3</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span><span class="c-fn">discount</span>(<span class="c-num">200</span>, pct: <span class="c-num">15</span>)<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>ok.<span class="c-fn">is_ok</span>()<span class="c-esc">}</span><span class="c-str"> </span><span class="c-esc">${</span>bad.<span class="c-fn">is_ok</span>()<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>170 true false</code></pre></figure>
+<p>A literal outside <code>0..=100</code> passed as a <code>Percent</code> is a compile error (<a href="../reference/errors.html#m0301">M0301</a>); a computed value is checked
+when it is converted (<code>Percent.check(x)</code> or <code>Percent.narrow(x)</code>).</p>
+    </section>
+    <section id="threads-and-asyncio" aria-labelledby="threads-and-asyncio-h">
+      <h2 id="threads-and-asyncio-h">Threads and asyncio<a class="anchor" href="#threads-and-asyncio" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">python</figcaption><pre class="code" data-lang="python" tabindex="0"><code>from concurrent.futures import ThreadPoolExecutor
+with ThreadPoolExecutor() as ex:
+    sizes = list(ex.map(len, ["a", "bb", "ccc"]))</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+  <span class="c-kw">let</span> sizes <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
+    <span class="c-kw">let</span> a <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() <span class="c-op">=&gt;</span> <span class="c-str">"a"</span>.<span class="c-fn">len</span>())
+    <span class="c-kw">let</span> b <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() <span class="c-op">=&gt;</span> <span class="c-str">"bb"</span>.<span class="c-fn">len</span>())
+    <span class="c-kw">let</span> squares <span class="c-op">=</span> s.<span class="c-fn">par_map</span>([<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>, <span class="c-num">4</span>], <span class="c-kw">fn</span>(<span class="c-fn">x</span>) <span class="c-op">=&gt;</span> x <span class="c-op">*</span> x)
+    (a.<span class="c-fn">join</span>() <span class="c-op">+</span> b.<span class="c-fn">join</span>(), squares)
+  }
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-esc">${</span>sizes<span class="c-esc">}</span><span class="c-str">"</span>)
+}</code></pre></figure>
+<figure class="sample"><figcaption class="bar">output</figcaption><pre class="term" data-lang="output" tabindex="0"><code>(3, [1, 4, 9, 16])</code></pre></figure>
+<p>There is no <code>async</code>/<code>await</code> and no function colouring. Tasks live inside a <code>scope</code>, which waits for all of
+them, cancels the rest when one fails, and enforces its deadline; a task cannot outlive the block that
+started it. In native builds tasks run in parallel on a thread pool; the interpreter runs them one at a
+time in a fixed order, which makes tests reproducible. <code>s.par_map</code> runs a pure function over a list on
+several threads. Tasks share no mutable state: they communicate through channels, actors or their
+results (<a href="../reference/concurrency.html">concurrency</a>).</p>
+    </section>
+    <section id="tests" aria-labelledby="tests-h">
+      <h2 id="tests-h">Tests<a class="anchor" href="#tests" aria-label="Link to this section">#</a></h2>
+<figure class="sample"><figcaption class="bar">python</figcaption><pre class="code" data-lang="python" tabindex="0"><code>def test_parse_port():
+    assert parse_port("80") == 80</code></pre></figure>
+<figure class="sample"><figcaption class="bar">mizan</figcaption><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">fn</span> <span class="c-fn">double</span>(x: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> x <span class="c-op">*</span> <span class="c-num">2</span>
+
+<span class="c-kw">test</span> <span class="c-str">"double"</span> {
+  <span class="c-kw">assert</span> <span class="c-fn">double</span>(<span class="c-num">21</span>) <span class="c-op">==</span> <span class="c-num">42</span>
+}
+
+<span class="c-kw">test</span> <span class="c-str">"double rows"</span> <span class="c-kw">for</span> (x, want) <span class="c-kw">in</span> [(<span class="c-num">0</span>, <span class="c-num">0</span>), (<span class="c-num">1</span>, <span class="c-num">2</span>), (<span class="c-op">-</span><span class="c-num">3</span>, <span class="c-op">-</span><span class="c-num">6</span>)] {
+  <span class="c-kw">assert</span> <span class="c-fn">double</span>(x) <span class="c-op">==</span> want
+}</code></pre></figure>
+<p><code>mizan test file.mz</code> runs <code>test</code> blocks (pytest-style filters with <code>-k</code>, <code>--jobs</code>, JUnit XML, coverage,
+snapshot tests: <a href="../guide/tooling.html">tooling</a>). A failed <code>assert</code> prints the values of the variables in it,
+like pytest's assertion rewriting. Trait laws are property-tested automatically.</p>
+    </section>
+    <section id="tools" aria-labelledby="tools-h">
+      <h2 id="tools-h">Tools<a class="anchor" href="#tools" aria-label="Link to this section">#</a></h2>
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Python</th><th scope="col">Mizan</th></tr></thead>
+<tbody>
+<tr><td><code>python prog.py</code></td><td><code>mizan run prog.mz</code> (interpreter) or <code>mizan build prog.mz</code> (native executable)</td></tr>
+<tr><td><code>python -i</code>, IPython</td><td><code>mizan repl</code></td></tr>
+<tr><td><code>mypy</code>, <code>pyright</code></td><td>built in: <code>mizan check</code></td></tr>
+<tr><td><code>black</code>, <code>ruff format</code></td><td><code>mizan fmt</code></td></tr>
+<tr><td><code>pytest</code>, <code>coverage.py</code></td><td><code>mizan test</code>, <code>mizan test --coverage</code></td></tr>
+<tr><td><code>pip</code>, <code>pyproject.toml</code></td><td><code>mizan pkg</code>, <code>mizan.toml</code> (<a href="https://github.com/xmonader/mizan/blob/main/docs/packages.md">packages</a>)</td></tr>
+<tr><td><code>pdoc</code>, Sphinx autodoc, doctest</td><td><code>mizan doc</code>, <code>mizan test --doc</code></td></tr>
+<tr><td><code>pdb</code>, debugpy</td><td><code>mizan debug</code>, <code>mizan dap</code></td></tr>
+<tr><td><code>cProfile</code></td><td><code>mizan run --profile</code></td></tr>
+</tbody></table></div>
+    </section>
+    <section id="what-mizan-does-not-have-yet" aria-labelledby="what-mizan-does-not-have-yet-h">
+      <h2 id="what-mizan-does-not-have-yet-h">What Mizan does not have (yet)<a class="anchor" href="#what-mizan-does-not-have-yet" aria-label="Link to this section">#</a></h2>
+<p>Be clear about these before porting Python code:</p>
+<ul>
+<li><strong>The ecosystem.</strong> There is no NumPy, pandas, Django, requests or SQLAlchemy equivalent, and the package
+registry is new. The standard library covers text, collections, JSON, regex, time, files, processes,
+sockets, TLS and a small HTTP/1.1 client and server (<a href="../std/core.html">stdlib</a>); many smaller modules
+are interpreter-only so far.</li>
+<li><strong>Dynamic features.</strong> No <code>eval</code>, no reflection or <code>getattr</code>, no monkey patching, no decorators that rewrite
+functions (macros cover some of this at compile time), no <code>**kwargs</code> or <code>*args</code>, no default argument
+values (write a second function or take an options record).</li>
+<li><strong>Inheritance.</strong> Use traits, enums and composition.</li>
+<li><strong>Generators and <code>yield</code>.</strong> Build a list, use a channel between tasks, or write an iterator as a record
+with a <code>next</code> method.</li>
+<li><strong>Arbitrary-precision <code>int</code> by default.</strong> <code>Int</code> is 64-bit and overflow panics; <code>std.bigint</code> is explicit.</li>
+<li><strong>Interactive notebooks</strong> and a plotting stack.</li>
+<li><strong>Speed of <code>mizan run</code>.</strong> The interpreter is a tree walker, closer to CPython than to PyPy; for speed,
+build natively.</li>
+</ul>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>
