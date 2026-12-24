@@ -353,7 +353,7 @@ fn limits_on(b: Backend) {
     let long = format!("GET / HTTP/1.1\r\nX-Big: {}\r\n\r\n", "a".repeat(9000));
     let huge_header = exchange(port, long.as_bytes());
     assert!(huge_header.starts_with("HTTP/1.1 431 "), "{huge_header}");
-    let fine = exchange(port, b"POST /up HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nabcde");
+    let fine = exchange(port, b"POST /up HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 5\r\n\r\nabcde");
     assert!(fine.starts_with("HTTP/1.1 200 OK\r\n") && fine.ends_with("len 5"), "{fine}");
     assert!(fine.to_ascii_lowercase().contains("connection: close"), "{fine}");
     assert_eq!(finish(child).trim(), "served");

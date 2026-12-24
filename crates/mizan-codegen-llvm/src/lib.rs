@@ -1559,6 +1559,13 @@ impl<'a> Gen<'a> {
         }
         let t = self.tmpv();
         self.emit(&format!("call void @{name}(ptr {t}, ptr {arr}, ptr %site)"));
+        // out-arguments (`inout` Ptr / CLong, plain integers): copy the new values back
+        for (i, p) in d.params.iter().enumerate() {
+            if p.inout {
+                let e = self.ins(&format!("getelementptr inbounds %V, ptr {arr}, i64 {i}"));
+                self.copy(&e, &format!("%a{i}"));
+            }
+        }
         self.store_into(rs, &Val::P(t, K::Own));
     }
 

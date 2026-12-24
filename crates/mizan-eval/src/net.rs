@@ -108,13 +108,26 @@ pub struct NetObj {
     pub obj: Obj,
     /// Applies to each blocking operation on the socket; `None` waits for ever.
     pub timeout: Cell<Option<Duration>>,
+    /// A number shared by every copy of the socket (`tag`, `cas_tag`).
+    pub tag: Cell<i64>,
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 impl NetObj {
     pub fn new(obj: Obj) -> NetObj {
-        NetObj { id: NEXT.fetch_add(1, Ordering::Relaxed), obj, timeout: Cell::new(None) }
+        NetObj { id: NEXT.fetch_add(1, Ordering::Relaxed), obj, timeout: Cell::new(None), tag: Cell::new(0) }
+    }
+
+    /// `close()` was called (or the socket was never opened).
+    pub fn is_closed(&self) -> bool {
+        match &self.obj {
+            Obj::Cap(_) => false,
+            Obj::Listener(l) | Obj::TlsListener(l, _) => l.borrow().is_none(),
+            Obj::Stream(s, _) => s.borrow().is_none(),
+            Obj::Udp(u, _) => u.borrow().is_none(),
+            Obj::Tls(c, _) => c.try_borrow().map(|c| c.is_none()).unwrap_or(false),
+        }
     }
 
     pub fn show(&self) -> String {

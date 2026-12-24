@@ -59,14 +59,29 @@ U+FFFD) and `s.to_utf8()` encodes.
 
 ## Blocking I/O and the scheduler
 
-Every socket is non-blocking. When an operation would block, its task parks in the deterministic
-scheduler (`sched.rs`) with a wake-up time, like `select` with `after`, backing off from 0.2 ms
-to about 13 ms between retries; the baton passes to the next ready task meanwhile. A task waiting
-on I/O always has a wake-up time, so when every task waits only on I/O the scheduler sleeps
-until the earliest one instead of reporting a deadlock. Connecting (name resolution plus the
-handshake) runs on a helper OS thread that the task polls the same way. Cancelling a scope
-cancels its tasks' I/O waits at their next retry. An actor handler cannot block, so it cannot
-do socket I/O. Interleavings that depend on network timing are, of course, not deterministic.
+Every socket is non-blocking. When an operation would block, its task parks and the next ready
+task runs; how it is woken depends on where the program runs:
+
+- Native executables (C and LLVM backends, `src/conc.c` and `src/net.c` in `mizan-codegen-c`):
+  each socket is registered once, edge-triggered, in one process-wide epoll set (Linux) or
+  kqueue (macOS, the BSDs), or watched with `poll` elsewhere. A parked task has no timer unless
+  its socket has a timeout (timed waits sit in a min-heap); one idle worker at a time waits on the
+  set, and busy workers look at it every 32 task switches. Closing a socket wakes its waiters.
+  Finished tasks whose handle was dropped give back their slot and stack (stacks are pooled), so a
+  server that spawns a task per connection does not grow. 10 000 idle connections cost no CPU
+  ([web.md](web.md) has the numbers).
+- The interpreter: the task parks in the deterministic scheduler (`sched.rs`) with a wake-up
+  time, like `select` with `after`, backing off from 0.2 ms to about 13 ms between retries. When
+  every task waits only on I/O the scheduler sleeps until the earliest one instead of reporting a
+  deadlock.
+
+Connecting (name resolution plus the handshake) runs on a helper OS thread that the task polls.
+Cancelling a scope cancels its tasks' I/O waits. An actor handler cannot block, so it cannot do
+socket I/O. Interleavings that depend on network timing are, of course, not deterministic.
+
+Sockets have `tag()` and `cas_tag(from, to:)`: a number shared by every copy of the socket, for
+tasks that coordinate over one connection (`std.http` keeps connection states in it), and
+`is_closed()`.
 
 The scope's `deadline` is not passed down to sockets yet: use `set_timeout` or
 `connect_timeout`.
@@ -97,18 +112,21 @@ fn main(sys: System) -> Unit {
   `Result[Response, HttpError]`. URLs are `http://host[:port]/path?query` or
   `https://host[:port]/path?query` (checked against the system trust store); `http_get_with` and
   `http_request_with` take a `TlsClientConfig` for `https://` ([tls.md](tls.md)). One connection per
-  request with `connection: close`; `content-length` is added when there is a body (or the
+  request with `connection: close` (`HttpClient` reuses connections); `content-length` is added when there is a body (or the
   method is POST, PUT or PATCH). Bodies are read by `Content-Length`, `Transfer-Encoding:
   chunked` (extensions and trailers are skipped) or to end of stream, up to 64 MiB.
-- Server: `http_serve(net, addr:, handler: fn(Request) -> Response, max_requests: Option[Int])`
-  binds and serves; `http_serve_on(listener, handler:, max_requests:, limits: HttpLimits)`
-  serves on a listener you bound (bind port 0 and read `port()` in tests).
+- Server: `serve(listener, handler:, config: ServerConfig)` serves until the listener is
+  closed, one task per connection, with keep-alive, pipelining, chunked request bodies, streamed
+  responses, per-phase timeouts, a connection limit and graceful shutdown; [web.md](web.md)
+  describes it, `std.web` and `std.template`. `http_serve(net, addr:, handler:, max_requests:)` and
+  `http_serve_on(listener, handler:, max_requests:, limits: HttpLimits)` are shorthands for it.
   `HttpLimits.standard()` is 8 KiB for the request line plus headers and 1 MiB for the body.
-  Requests are handled one at a time, in order, with keep-alive off: each response carries
-  `content-length` and `connection: close`, and the connection is closed after it. Violations
-  are answered without calling the handler: malformed request line, header line, chunk or
-  `Content-Length` -> 400; header section over the limit -> 431; body over the limit -> 413
-  (decided from `Content-Length` before reading the body, or while reading chunks).
+  Violations are answered without calling the handler: malformed request line, header line,
+  chunk or `Content-Length`, or both framings at once -> 400; header section over the limit ->
+  431; body over the limit -> 413 (decided from `Content-Length` before reading the body, or while
+  reading chunks); another transfer coding -> 501.
+- Pooled client: `http_client(s, net:)` keeps connections alive between requests to the same
+  host ([web.md](web.md)).
 
 `https_serve(net, addr:, tls:, handler:, max_requests:)` and `https_serve_on(listener, handler:,
 max_requests:, limits:)` serve over TLS; a client whose handshake fails is skipped and not counted.
@@ -124,15 +142,20 @@ max_requests:, limits:)` serve over TLS; a client whose handshake fails is skipp
 | UDP `bind`, `send_to`, `recv_from` | done |
 | Cooperative blocking in the task scheduler (all tasks on I/O is not a deadlock) | done |
 | HTTP/1.1 client: Content-Length, chunked, read-to-close bodies | done |
-| HTTP/1.1 server: query and header parsing, 400 / 413 / 431, `max_requests` | done |
+| HTTP/1.1 server: query and header parsing, 400 / 413 / 431 / 501, `max_requests` | done |
+| Event-driven socket waits (epoll, kqueue, poll) in native executables | done; the interpreter polls with back-off |
+| HTTP keep-alive, pipelining, concurrent connections, `Expect: 100-continue`, graceful shutdown | done ([web.md](web.md)) |
+| Chunked request bodies, streamed responses, idle/read/write timeouts, `max_connections` | done |
+| Pooled keep-alive client (`HttpClient`) | done |
+| Cookies, forms, routing, middleware, static files, templates | done in `std.web` and `std.template` ([web.md](web.md)) |
+| PostgreSQL client over `std.net` | done ([db.md](db.md)) |
 | Tests over real loopback sockets (`crates/mizan-cli/tests/net.rs`) | done |
 | `Net.fake()` (in-memory network for tests) | not yet: tests use loopback |
 | Scope deadline applied to socket operations | not yet: use `set_timeout` |
 | Narrowing by resolved address or CIDR; `client()` / `server()` split | not yet |
 | Named-argument form `only(host:)` from DESIGN.md | not yet (positional) |
 | TLS 1.3 client and server, HTTPS client and server | done ([tls.md](tls.md)); not TLS 1.2, resumption or client certificates |
-| HTTP keep-alive, pipelining, concurrent connections in `http_serve`, `Expect: 100-continue` | not yet |
-| Redirects, cookies, compression, multipart, streaming bodies | not yet |
+| Client redirects, compression, multipart, streamed request bodies, HTTP/2 | not yet |
 | `http.get(...)` qualified calls (single files import `http_get` and friends by name) | not yet |
 | IPv6 literals | partly: `[::1]:port` is parsed, not tested |
 | C and LLVM backends | done on Unix (`src/net.c`, `src/tls.c` in `mizan-codegen-c`); `crates/mizan-cli/tests/net.rs` runs every program in the interpreter and as C and LLVM executables |

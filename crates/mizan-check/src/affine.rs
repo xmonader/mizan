@@ -898,7 +898,7 @@ impl<'a> Ax<'a> {
         };
         let rt = recv.map(|r| self.ty(r.id)).unwrap_or(Ty::Unit);
         let involved = self.affine(&rt) || args.iter().any(|a| self.affine(&self.ty(a.value.id)));
-        if m == "spawn" {
+        if m == "spawn" || m == "spawn_isolated" {
             if let Some(r) = recv {
                 self.expr(r, Cx::Borrow);
             }

@@ -1,0 +1,11 @@
+// `Out.flush()` sends what was printed so far (a server prints its port, then flushes, so a
+// supervisor reading its output sees the line at once). The output is the same either way.
+// expect-output: listening
+// expect-output: Ok(())
+// expect-output: done
+fn main(sys: System) -> Unit {
+  let _ = sys.out.print_line("listening")
+  let r = sys.out.flush()
+  let _ = sys.out.print_line("${r}")
+  let _ = sys.out.print("done\n")
+}

@@ -1,0 +1,58 @@
+// expect-output: wrote 3 rows
+// expect-output: reopened: 3 rows, last Ada 3
+// expect-output: read-only write: SQLITE_READONLY
+// expect-output: missing file: SQLITE_CANTOPEN
+// expect-output: statement after its connection: 3
+// A database file kept across connections, read-only connections, and a prepared statement
+// that outlives the connection value it came from (docs/db.md).
+import std.sql.{SqlValue, DbError}
+import std.sqlite.{Sqlite, Statement}
+
+fn path() -> String = "/tmp/mizan-stdlib-154.sqlite"
+
+fn counter(ffi: Foreign) -> Result[Statement, DbError] {
+  let db = Sqlite.open_read_only(ffi, path: path())?
+  db.prepare("SELECT count(*) AS n FROM people")
+}
+
+fn run(ffi: Foreign, out: Out) -> Result[Unit, DbError] {
+  {
+    let db = Sqlite.open(ffi, path: path())?
+    db.exec_script("DROP TABLE IF EXISTS people; CREATE TABLE people (name TEXT, n INTEGER);")?
+    db.begin()?
+    let ins = db.prepare("INSERT INTO people VALUES (?1, ?2)")?
+    var i = 1
+    for name in ["Bo", "Cy", "Ada"] {
+      let _ = ins.exec([SqlText(s: name), SqlInt(n: i)])?
+      i += 1
+    }
+    db.commit()?
+    let _ = out.print_line("wrote 3 rows")
+  }
+  let db2 = Sqlite.open(ffi, path: path())?
+  let rows = db2.query("SELECT name, n FROM people ORDER BY n", params: [])?
+  let last = rows[rows.len() - 1]
+  let _ = out.print_line(
+    "reopened: ${rows.len()} rows, last " + last.text("name")? + " ${last.int("n")?}",
+  )
+  let ro = Sqlite.open_read_only(ffi, path: path())?
+  match ro.exec("DELETE FROM people", params: []) {
+    Ok(_) => { let _ = out.print_line("deleted?") }
+    Err(e) => { let _ = out.print_line("read-only write: " + e.code) }
+  }
+  match Sqlite.open_read_only(ffi, path: "/tmp/mizan-no-such-dir/x.db") {
+    Ok(db) => { let _ = out.print_line("opened ${db.in_transaction()}?") }
+    Err(e) => { let _ = out.print_line("missing file: " + e.code) }
+  }
+  let st = counter(ffi)?
+  let n = st.query([])?
+  let _ = out.print_line("statement after its connection: ${n[0].int("n")?}")
+  Ok(())
+}
+
+fn main(sys: System) -> Unit {
+  match run(sys.foreign, out: sys.out) {
+    Ok(_) => {}
+    Err(e) => { let _ = sys.out.print_line("error: " + e.to_string()) }
+  }
+}

@@ -3419,18 +3419,20 @@ impl<'a> Ck<'a> {
             (Range, "contains") => (vec![Int], Bool),
             (Range, "to_list") => (vec![], Ty::list(Int)),
             (Task(t), "join") => (vec![], (**t).clone()),
+            (Task(t), "join_result") => (vec![], Ty::result((**t).clone(), Str)),
             (Named(n, a), "send") if n == "Sender" => (vec![a.first().cloned().unwrap_or(Ty::Error)], Unit),
             (Named(n, a), "try_send") if n == "Sender" => (vec![a.first().cloned().unwrap_or(Ty::Error)], Ty::result(Unit, named("Full"))),
             (Named(n, _), "close") if n == "Sender" => (vec![], Unit),
             (Named(n, a), "recv") if n == "Receiver" => (vec![], Ty::option(a.first().cloned().unwrap_or(Ty::Error))),
             (Named(n, _), "print_line" | "print") if n == "Out" => (vec![Str], Ty::result(Unit, named("IoError"))),
             (Named(n, _), "captured") if n == "Out" => (vec![], Str),
+            (Named(n, _), "flush") if n == "Out" => (vec![], Ty::result(Unit, named("IoError"))),
             (Named(n, _), "read_only") if n == "Fs" => (vec![], named("FsRead")),
             (Named(n, _), "read_text") if n == "FsRead" => (vec![named("Path")], Ty::result(Str, named("IoError"))),
             (Named(n, _), "flag") if n == "Args" => (vec![Str], Ty::option(Str)),
             (Named(n, _), "positional" | "all") if n == "Args" => (vec![], Ty::list(Str)),
             (Named(n, _), "len") if n == "Args" => (vec![], Int),
-            (Named(n, _), "spawn") if n == "Scope" => {
+            (Named(n, _), "spawn" | "spawn_isolated") if n == "Scope" => {
                 let t = self.fresh();
                 (vec![f(vec![], t.clone())], Task(Box::new(t)))
             }

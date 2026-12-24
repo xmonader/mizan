@@ -132,8 +132,8 @@ pub fn check_sig(d: &FnDecl) -> Result<(Vec<CKind>, CKind), String> {
             Some(CKind::Unit) | None => return Err(format!("parameter `{}` of foreign function `{}` must be CInt, CLong, CSize, CDouble, CStr, Ptr[T] or a sized integer", p.name, d.name)),
             Some(k) => ks.push(k),
         }
-        if p.inout {
-            return Err(format!("parameter `{}` of foreign function `{}` cannot be `inout`", p.name, d.name));
+        if p.inout && !matches!(ks.last(), Some(CKind::Ptr | CKind::Long)) {
+            return Err(format!("parameter `{}` of foreign function `{}` cannot be `inout` (only Ptr[T] and CLong)", p.name, d.name));
         }
     }
     let Some(r) = kind(d.ret.as_ref()) else { return Err(format!("foreign function `{}` must return CInt, CLong, CSize, CDouble, CStr, Ptr[T], a sized integer or Unit", d.name)) };
@@ -148,8 +148,9 @@ pub fn check_sig(d: &FnDecl) -> Result<(Vec<CKind>, CKind), String> {
 type FnI = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64, f64, f64) -> i64;
 type FnF = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, f64, f64, f64, f64, f64, f64, f64, f64) -> f64;
 
-/// Call the foreign function `d` with Mizan arguments `args`; errors become panics.
-pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
+/// Call the foreign function `d` with Mizan arguments `args`; errors become panics. Returns
+/// the result and, for each `inout` (out-argument) parameter, its index and new value.
+pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<(Value<'a>, Vec<(usize, Value<'a>)>), String> {
     let (ks, rk) = check_sig(d)?;
     let lib = d.foreign.as_deref().unwrap_or("c");
     let addr = symbol(lib, d.symbol.as_deref().unwrap_or(&d.name))?;
@@ -157,8 +158,18 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
     let mut flts = [0f64; MAX_FLOAT_ARGS];
     let (mut ni, mut nf) = (0, 0);
     let mut keep: Vec<CString> = Vec::new();
-    for ((p, k), v) in d.params.iter().zip(&ks).zip(args) {
+    // out-argument cells: C gets each one's address and may store a new value there
+    let mut cells: Vec<(usize, Box<i64>)> = Vec::new();
+    for (pi, ((p, k), v)) in d.params.iter().zip(&ks).zip(args).enumerate() {
         let bad = || format!("argument `{}` of foreign function `{}` has the wrong value", p.name, d.name);
+        if p.inout {
+            let Value::Int(x) = v else { return Err(bad()) };
+            let cell = Box::new(*x);
+            ints[ni] = &*cell as *const i64 as i64;
+            cells.push((pi, cell));
+            ni += 1;
+            continue;
+        }
         match (k, v) {
             (CKind::Double, Value::Float(f)) => {
                 flts[nf] = *f;
@@ -194,7 +205,7 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
     // convention numbers integer and `double` registers together, so it is not supported.
     #[cfg(not(all(unix, any(target_arch = "x86_64", target_arch = "aarch64"))))]
     {
-        let _ = (addr, i, f, rk, keep);
+        let _ = (addr, i, f, rk, keep, cells);
         Err("foreign calls in the interpreter are only supported on Unix systems on x86-64 and AArch64".into())
     }
     #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -204,13 +215,15 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
         let r = unsafe {
             if rk == CKind::Double {
                 let fp: FnF = std::mem::transmute::<usize, FnF>(addr);
-                return Ok(Value::Float(fp(i[0], i[1], i[2], i[3], i[4], i[5], f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7])));
+                let x = fp(i[0], i[1], i[2], i[3], i[4], i[5], f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
+                return Ok((Value::Float(x), cells.into_iter().map(|(pi, c)| (pi, Value::Int(*c))).collect()));
             }
             let fp: FnI = std::mem::transmute::<usize, FnI>(addr);
             fp(i[0], i[1], i[2], i[3], i[4], i[5], f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7])
         };
         drop(keep);
-        Ok(match rk {
+        let outs = cells.into_iter().map(|(pi, c)| (pi, Value::Int(*c))).collect();
+        let v = match rk {
             CKind::Int => Value::Int(r as i32 as i64),
             // Only the low bits of the result register are defined: read them at the width.
             CKind::Sized(k) => crate::value::sized(k, k.wrap(i128::from(r))),
@@ -231,6 +244,7 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
                 Value::Str(Rc::from(s))
             }
             CKind::Unit | CKind::Double => Value::Unit,
-        })
+        };
+        Ok((v, outs))
     }
 }

@@ -1,0 +1,51 @@
+// The HTTP server features that crates/mizan-cli/tests/web.rs drives over raw TCP: keep-alive,
+// chunked request bodies, streamed responses, size limits, idle timeouts, a panicking handler.
+// `mizan run http_features.mz -- --port P`.
+import std.http.{Request, Response, ServerConfig, HttpLimits, BodyWriter, serve}
+import std.net.{NetError}
+
+fn stream(w: BodyWriter) -> Result[Unit, NetError] {
+  for i in 0..<3 {
+    w.write("part ${i}\n")?
+  }
+  w.write_bytes([0xE2, 0x9C, 0x93, 10])
+}
+
+fn handle(req: Request) -> Response {
+  if req.path == "/stream" {
+    return Response.streaming(200, content_type: "text/plain; charset=utf-8", write: stream)
+  }
+  if req.path == "/panic" {
+    let xs: List[Int] = []
+    return Response.text(200, body: "${xs[3]}")
+  }
+  Response.text(200, body: req.method + " " + req.path + " ${req.body.len()} " + req.body)
+}
+
+fn main(sys: System) -> Unit {
+  let port = sys.args.flag("port").or("0")
+  let std = ServerConfig.standard()
+  let config = ServerConfig(
+    limits: HttpLimits(max_header_bytes: 1024, max_body_bytes: 1024),
+    keep_alive: true,
+    max_connections: 64,
+    idle_timeout: 400.millis,
+    read_timeout: 2.seconds,
+    write_timeout: 2.seconds,
+    max_requests: None,
+    max_requests_per_connection: 0,
+    isolate: true,
+    on_panic: std.on_panic,
+  )
+  match sys.net.listen("127.0.0.1:" + port) {
+    Ok(l) => {
+      let _ = sys.out.print_line("listening on ${l.port()}")
+      let _ = sys.out.flush()
+      match serve(l, handler: handle, config: config) {
+        Ok(_) => {}
+        Err(e) => { let _ = sys.out.print_line("serve: " + e.message()) }
+      }
+    }
+    Err(e) => { let _ = sys.out.print_line("listen: " + e.message()) }
+  }
+}

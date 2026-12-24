@@ -70,7 +70,7 @@ pub fn report(sm: &mut SourceMap, dir: &Path) -> Result<String, Vec<mizan_syntax
             let ItemKind::Fn(f) = &it.kind else { continue };
             let Some(lib) = &f.foreign else { continue };
             any = true;
-            let ps: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.name, p.ty.as_ref().map(|t| sm.snippet(t.span).to_string()).unwrap_or_default())).collect();
+            let ps: Vec<String> = f.params.iter().map(|p| format!("{}{}: {}", if p.inout { "inout " } else { "" }, p.name, p.ty.as_ref().map(|t| sm.snippet(t.span).to_string()).unwrap_or_default())).collect();
             let ret = f.ret.as_ref().map(|t| format!(" -> {}", sm.snippet(t.span))).unwrap_or_default();
             let sym = f.symbol.as_ref().map(|s| format!(", symbol \"{s}\"")).unwrap_or_default();
             let _ = writeln!(o, "  {name}.{}({}){ret}  [C, lib \"{lib}\"{sym}]", f.name, ps.join(", "));

@@ -77,6 +77,10 @@ impl<'a> Ck<'a> {
             }
             (List(t), "binary_search") => pure(vec![(**t).clone()], Ty::result(Int, Int), "binary_search"),
             (List(t), "dedup") => pure(vec![], List(t.clone()), "dedup"),
+            // Digests of byte lists (std.scram uses them; docs/db.md).
+            (List(t), "sha256") if matches!(self.resolve(t), Int) => pure(vec![], Ty::list(Int), "bytes_sha256"),
+            (List(t), "hmac_sha256") if matches!(self.resolve(t), Int) => pure(vec![Ty::list(Int)], Ty::list(Int), "bytes_hmac_sha256"),
+            (List(t), "pbkdf2_sha256") if matches!(self.resolve(t), Int) => pure(vec![Ty::list(Int), Int], Ty::list(Int), "bytes_pbkdf2_sha256"),
             (List(t), "zip") => {
                 let u = self.fresh();
                 pure(vec![Ty::list(u.clone())], Ty::list(Tuple(vec![(**t).clone(), u])), "zip")
@@ -178,6 +182,9 @@ impl<'a> Ck<'a> {
                         "close" => pure(vec![], Unit, "sock_close"),
                         _ => pure(vec![], Str, "sock_local_addr"),
                     },
+                    ("TlsStream" | "TlsListener", "is_closed") => pure(vec![], Bool, "sock_is_closed"),
+                    ("TlsStream", "tag") => pure(vec![], Int, "sock_tag"),
+                    ("TlsStream", "cas_tag") => pure(vec![Int, Int], Bool, "sock_cas_tag"),
                     ("TlsStream" | "TlsListener", _) => None,
                     ("Net", "only") => pure(vec![Str], Ty::named("Net"), "net_only"),
                     ("Net", "only_port") => pure(vec![Int], Ty::named("Net"), "net_only_port"),
@@ -190,6 +197,9 @@ impl<'a> Ck<'a> {
                     (_, "clear_timeout") => pure(vec![], Unit, "sock_clear_timeout"),
                     (_, "close") => pure(vec![], Unit, "sock_close"),
                     (_, "local_addr") => pure(vec![], Str, "sock_local_addr"),
+                    (_, "is_closed") => pure(vec![], Bool, "sock_is_closed"),
+                    (_, "tag") => pure(vec![], Int, "sock_tag"),
+                    (_, "cas_tag") => pure(vec![Int, Int], Bool, "sock_cas_tag"),
                     ("TcpListener" | "UdpSocket", "port") => pure(vec![], Int, "sock_port"),
                     ("TcpListener", "accept") => pure(vec![], r(Ty::named("TcpStream")), "tcpl_accept"),
                     ("TcpStream", "read" | "read_exact") => pure(vec![Int], r(bytes()), &format!("tcp_{name}")),

@@ -1,0 +1,12 @@
+// A hello-world server for bench/web/run.sh: keep-alive, each request in an isolated task.
+import std.http.{Request, Response, ServerConfig, serve}
+fn hello(req: Request) -> Response = Response.text(200, body: "Hello, World!")
+fn main(sys: System) -> Unit {
+  match sys.net.listen("127.0.0.1:8098") {
+    Ok(l) => match serve(l, handler: hello, config: ServerConfig.standard()) {
+      Ok(_) => { let _ = sys.out.print_line("done") }
+      Err(e) => { let _ = sys.out.print_line("error: " + e.message()) }
+    }
+    Err(e) => { let _ = sys.out.print_line("listen: " + e.message()) }
+  }
+}

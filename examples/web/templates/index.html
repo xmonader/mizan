@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>To-do ({{ open }} open)</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<h1>To-do</h1>
+<p>{{ open }} open of {{ todos | len }}.</p>
+{% if todos %}<ul>
+{% for t in todos %}  <li class="{% if t.done %}done{% else %}open{% endif %}">{{ t.title }}</li>
+{% endfor %}</ul>
+{% else %}<p>Nothing yet.</p>
+{% endif %}<form method="post" action="/todos">
+<input name="title" maxlength="200" required>
+<button>Add</button>
+</form>
+</body>
+</html>

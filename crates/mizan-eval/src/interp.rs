@@ -657,7 +657,13 @@ impl<'a> Interp<'a> {
             let v = if d.foreign.is_some() {
                 let args: Vec<Value<'a>> = s.env[n - d.params.len()..n].iter().map(|(_, v)| v.clone()).collect();
                 match crate::ffi::call(d, &args) {
-                    Ok(v) => v,
+                    Ok((v, outs)) => {
+                        let base = n - d.params.len();
+                        for (i, x) in outs {
+                            s.env[base + i].1 = x;
+                        }
+                        v
+                    }
                     Err(m) => return s.panic(call_span, m),
                 }
             } else {
@@ -1844,6 +1850,17 @@ impl<'a> Interp<'a> {
                 let v = v.clone();
                 self.join(&v, span)?
             }
+            (Value::Task(v), "join_result") => {
+                let v = v.clone();
+                match self.join(&v, span) {
+                    Ok(x) => ok(x),
+                    Err(Ctrl::Panic(p)) if p.message != CANCELLED && !p.message.starts_with("deadlock:") => {
+                        v.borrow_mut().observed = true;
+                        err(string(p.message.clone()))
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
             (Value::Sender(t), "send" | "try_send") => {
                 let c = t.chan.clone();
                 self.chan_send(&c, a0, m == "try_send", span)?
@@ -1878,6 +1895,10 @@ impl<'a> Interp<'a> {
                     Err(e) => err(io_error(e.to_string())),
                 }
             }
+            (Value::Cap(Cap::Out), "flush") => match self.out.flush() {
+                Ok(()) => ok(Value::Unit),
+                Err(e) => err(io_error(e.to_string())),
+            },
             (Value::Cap(Cap::Fs), "read_only") => Value::Cap(Cap::FsRead),
             (Value::Cap(Cap::FsRead), "read_text") => {
                 let p = str_of(&a0);
@@ -2040,7 +2061,8 @@ impl<'a> Interp<'a> {
     fn scope_method(&mut self, m: &str, st: Rc<RefCell<ScopeState<'a>>>, a0: Value<'a>, a1: Value<'a>, span: Span) -> R<'a, Value<'a>> {
         self.deadline_check(&st, span)?;
         let r = match m {
-            "spawn" => self.spawn_task(a0, &st, span)?,
+            "spawn" => self.spawn_task(a0, &st, false, span)?,
+            "spawn_isolated" => self.spawn_task(a0, &st, true, span)?,
             "par_map" => self.par_map(a0, a1, span)?,
             "map" | "map_result" => {
                 let items = list_of(&a0);
@@ -2246,10 +2268,10 @@ impl<'a> Interp<'a> {
     }
 
     /// Start a task for `f` in scope `st` and run it until it blocks or finishes.
-    fn spawn_task(&mut self, f: Value<'a>, st: &Rc<RefCell<ScopeState<'a>>>, span: Span) -> R<'a, Value<'a>> {
+    fn spawn_task(&mut self, f: Value<'a>, st: &Rc<RefCell<ScopeState<'a>>>, isolated: bool, span: Span) -> R<'a, Value<'a>> {
         let loc = self.sm.location(span);
         let id = self.sched.add(|i| format!("task #{i} (spawned at {loc})"));
-        let slot = Rc::new(RefCell::new(TaskSlot { id, result: None }));
+        let slot = Rc::new(RefCell::new(TaskSlot { id, result: None, isolated, observed: false }));
         let child = self.child(id);
         let sched = self.sched.clone();
         let state = AssertSend((child, f, slot.clone()));
@@ -2280,7 +2302,7 @@ impl<'a> Interp<'a> {
         st.borrow_mut().tasks.push((id, slot.clone(), h));
         self.sched.start(self.me, id).map_err(|m| self.block_panic(m, span))?;
         let failed = match &slot.borrow().result {
-            Some(Err(p)) => Some(p.clone()),
+            Some(Err(p)) if !isolated => Some(p.clone()),
             _ => None,
         };
         if let Some(p) = failed {
@@ -2316,7 +2338,9 @@ impl<'a> Interp<'a> {
         let pending = |ts: &[TaskEntry<'a>]| -> Vec<usize> {
             ts.iter().filter(|t| t.1.borrow().result.is_none()).map(|t| t.0).collect()
         };
-        let failed = r.is_err() || tasks.iter().any(|t| matches!(t.1.borrow().result, Some(Err(_))));
+        // a panic `join_result` observed in an isolated task is handled; any other fails the scope
+        let counts = |s: &TaskSlot<'a>| matches!(s.result, Some(Err(_))) && !(s.isolated && s.observed);
+        let failed = r.is_err() || tasks.iter().any(|t| counts(&t.1.borrow()));
         if failed {
             self.sched.cancel(&pending(&tasks));
         }
@@ -2333,7 +2357,8 @@ impl<'a> Interp<'a> {
         let mut first_panic = None;
         for (_, slot, h) in tasks {
             let _ = h.join();
-            if let Some(Err(p)) = &slot.borrow().result {
+            let s = slot.borrow();
+            if let (Some(Err(p)), true) = (&s.result, !(s.isolated && s.observed)) {
                 if first_panic.is_none() && p.message != CANCELLED {
                     first_panic = Some(p.clone());
                 }

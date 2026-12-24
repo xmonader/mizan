@@ -29,6 +29,30 @@ the README.
 - Limits found while writing the guides, not fixed here: programs have no standard error stream
   (`sys.out` only), `sys.process.exit` is interpreter-only, `sys.args` has no flags without values, and
   there is no `unwrap` (by design) or default argument values.
+- Server and database stack ([docs/web.md](docs/web.md), [docs/db.md](docs/db.md), [docs/net.md](docs/net.md)).
+  Native runtimes wait on sockets through one epoll (Linux), kqueue (macOS, BSDs) or poll set instead of
+  polling, with a timer heap and reuse of finished tasks' slots and stacks. `std.http.serve(listener,
+  handler:, config: ServerConfig)`: one task per connection, keep-alive and pipelining, HTTP/1.0,
+  `Expect: 100-continue`, chunked request bodies, `Response.streaming`, idle/read/write timeouts,
+  `max_connections` (503), refusal of conflicting framings (400) and other transfer codings (501),
+  each request in an isolated task (a panic answers 500), graceful shutdown when the listener closes.
+  `http_client(s, net:)` keeps connections alive per host and retries idempotent requests once on a
+  stale one. New modules: `std.web` (routes with `:param` and `*rest`, 404/405, middleware `logger`,
+  `recover`, `cors`, `body_limit`, JSON, cookies, forms, static files, `App.handle` for tests),
+  `std.template` (escaped HTML templates with `if`/`elif`/`for`/filters), `std.sql` (shared values, rows,
+  errors), `std.sqlite` (the system `libsqlite3`; connections and statements are resources),
+  `std.postgres` (protocol 3.0 over `std.net`: SCRAM-SHA-256, extended queries with typed parameters,
+  prepared statements, transactions, a pool), `std.scram` (SHA-256, HMAC, PBKDF2, base64; built-ins on
+  byte lists). `scope.spawn_isolated` and `join_result`; socket `tag`, `cas_tag`, `is_closed`;
+  `Out.flush()` in every backend. FFI: `inout Ptr[T]` and `CLong` out-arguments. `examples/web/todo.mz`
+  is a JSON API on SQLite with an HTML page; `crates/mizan-cli/tests/web.rs` drives it and the server
+  features over TCP in the interpreter and native builds, and `tests/db.rs` runs the PostgreSQL client
+  against a throw-away `initdb` cluster (skipped without one). `bench/web/run.sh` measures hello-world
+  requests per second and 10 000 idle connections against Go `net/http` and a minimal Python asyncio
+  server; one run's numbers are in docs/web.md. Reason phrases for 303, 307, 308, 401 and 410.
+  Limits: no HTTP/2, WebSockets, compression or multipart; request bodies are read whole; no PostgreSQL
+  TLS or binary format; no SQLite pool; servers do not run in wasm. New tests: stdlib 150-156,
+  conformance 290.
 
 - Resource types are finished ([docs/resources.md](docs/resources.md)). Storing into a field or element
   (`p.h = r`, `xs[i] = r`, `t.0 = r`) moves the value in and drops the old one first (was M0487). A generic

@@ -1,0 +1,130 @@
+// std.scram: what SCRAM-SHA-256 authentication (RFC 5802, RFC 7677) needs, for std.postgres:
+// SHA-256, HMAC-SHA-256, PBKDF2-HMAC-SHA-256 (the built-in methods `sha256`, `hmac_sha256`,
+// `pbkdf2_sha256` on byte lists) and base64, over bytes as `List[Int]` (0..255). Small and
+// self-contained; meant to be folded into a general crypto module when one exists.
+module std.scram
+
+// SHA-256 of `data` (32 bytes).
+pub fn sha256(data: List[Int]) -> List[Int] = data.sha256()
+
+// HMAC-SHA-256 (RFC 2104).
+pub fn hmac_sha256(key: List[Int], msg: List[Int]) -> List[Int] = key.hmac_sha256(msg)
+
+// PBKDF2-HMAC-SHA-256 (RFC 8018) with a 32-byte result.
+pub fn pbkdf2_sha256(password: List[Int], salt: List[Int], iterations: Int) -> List[Int] = password.pbkdf2_sha256(salt, iterations)
+
+pub fn xor_bytes(a: List[Int], b: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  var i = 0
+  while i < a.len() and i < b.len() {
+    out.push(a[i].bit_xor(b[i]))
+    i += 1
+  }
+  out
+}
+
+fn sc_alphabet() -> List[Int] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".codes()
+
+// Standard base64 with `=` padding.
+pub fn base64_encode(data: List[Int]) -> String {
+  let a = sc_alphabet()
+  var out: List[Int] = []
+  var i = 0
+  while i < data.len() {
+    let b0 = data[i]
+    let b1 = if i + 1 < data.len() { data[i + 1] } else { 0 }
+    let b2 = if i + 2 < data.len() { data[i + 2] } else { 0 }
+    let n = b0.shift_left(16).bit_or(b1.shift_left(8)).bit_or(b2)
+    out.push(a[n.shift_right(18).bit_and(63)])
+    out.push(a[n.shift_right(12).bit_and(63)])
+    out.push(if i + 1 < data.len() { a[n.shift_right(6).bit_and(63)] } else { 61 })
+    out.push(if i + 2 < data.len() { a[n.bit_and(63)] } else { 61 })
+    i += 3
+  }
+  String.from_codes(out)
+}
+
+fn sc_b64_value(c: Int) -> Int {
+  if c >= 65 and c <= 90 { return c - 65 }
+  if c >= 97 and c <= 122 { return c - 71 }
+  if c >= 48 and c <= 57 { return c + 4 }
+  if c == 43 { return 62 }
+  if c == 47 { return 63 }
+  -1
+}
+
+// Standard base64 (padding optional); None for any other character.
+pub fn base64_decode(text: String) -> Option[List[Int]] {
+  var out: List[Int] = []
+  var acc = 0
+  var bits = 0
+  for c in text.codes() {
+    if c != 61 {
+      let v = sc_b64_value(c)
+      if v < 0 { return None }
+      acc = acc.shift_left(6).bit_or(v).bit_and(16777215)
+      bits += 6
+      if bits >= 8 {
+        bits -= 8
+        out.push(acc.shift_right(bits).bit_and(255))
+      }
+    }
+  }
+  Some(out)
+}
+
+pub fn hex(data: List[Int]) -> String {
+  let digits = "0123456789abcdef".codes()
+  var out: List[Int] = []
+  for b in data {
+    out.push(digits[b.shift_right(4)])
+    out.push(digits[b.bit_and(15)])
+  }
+  String.from_codes(out)
+}
+
+// The client's side of SCRAM-SHA-256 after the server's first message: the client-final
+// message to send and the server signature (`v=...`) to expect back. `client_first_bare` is the
+// `n=...,r=<client nonce>` the client sent; `password` is used as given (no SASLprep).
+pub record ScramFinal {
+  message: String
+  server_signature: String
+}
+
+fn sc_attr(msg: String, key: String) -> Option[String] {
+  for part in msg.split(",") {
+    if part.starts_with(key + "=") { return Some(part.slice(key.len() + 1, part.len())) }
+  }
+  None
+}
+
+pub fn scram_client_final(password: String, client_first_bare: String, server_first: String) -> Result[ScramFinal, String] {
+  let nonce = match sc_attr(server_first, key: "r") {
+    Some(r) => r
+    None => return Err("the server's SCRAM message has no nonce")
+  }
+  let mine = sc_attr(client_first_bare, key: "r").or("")
+  if mine.is_empty() or not nonce.starts_with(mine) { return Err("the server's SCRAM nonce does not extend the client's") }
+  let salt = match sc_attr(server_first, key: "s") {
+    Some(s) => match base64_decode(s) {
+      Some(b) => b
+      None => return Err("the server's SCRAM salt is not base64")
+    }
+    None => return Err("the server's SCRAM message has no salt")
+  }
+  let iterations = match Int.parse(sc_attr(server_first, key: "i").or("")) {
+    Ok(n) => n
+    Err(_) => return Err("the server's SCRAM message has no iteration count")
+  }
+  if iterations < 1 or iterations > 1000000 { return Err("the server asks for ${iterations} SCRAM iterations") }
+  let salted = pbkdf2_sha256(password.to_utf8(), salt: salt, iterations: iterations)
+  let client_key = hmac_sha256(salted, msg: "Client Key".to_utf8())
+  let stored = sha256(client_key)
+  let without_proof = "c=biws,r=" + nonce
+  let auth = client_first_bare + "," + server_first + "," + without_proof
+  let sig = hmac_sha256(stored, msg: auth.to_utf8())
+  let proof = xor_bytes(client_key, b: sig)
+  let server_key = hmac_sha256(salted, msg: "Server Key".to_utf8())
+  let server_sig = hmac_sha256(server_key, msg: auth.to_utf8())
+  Ok(ScramFinal(message: without_proof + ",p=" + base64_encode(proof), server_signature: base64_encode(server_sig)))
+}

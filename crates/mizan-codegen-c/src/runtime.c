@@ -1220,7 +1220,19 @@ BI(lines) {
 }
 static V mz_ucase_str(V r, int up);
 /* Unicode case mapping, the same as Rust's `str::to_uppercase` / `to_lowercase` (std.c). */
-static V mz_case(V r, int up) { return mz_ucase_str(r, up); }
+static V mz_case(V r, int up) {
+    /* ASCII text maps byte by byte (and is returned as it is when nothing changes) */
+    const unsigned char *s = (const unsigned char *)STR(r)->s;
+    int64_t n = STR(r)->len, i = 0;
+    int change = 0;
+    for (; i < n && s[i] < 0x80; i++) if (up ? (s[i] >= 'a' && s[i] <= 'z') : (s[i] >= 'A' && s[i] <= 'Z')) change = 1;
+    if (i < n) return mz_ucase_str(r, up);
+    if (!change) return mz_dup(r);
+    V v = mz_str((const char *)s, n);
+    char *d = STR(v)->s;
+    for (i = 0; i < n; i++) if (up ? (d[i] >= 'a' && d[i] <= 'z') : (d[i] >= 'A' && d[i] <= 'Z')) d[i] = (char)(d[i] ^ 0x20);
+    return v;
+}
 BI(lowercase) { UNUSED; if (r.t != T_STR) mz_nomethod("lowercase", r, site); return mz_case(r, 0); }
 BI(uppercase) { UNUSED; if (r.t != T_STR) mz_nomethod("uppercase", r, site); return mz_case(r, 1); }
 BI(trim) {
@@ -1492,6 +1504,7 @@ static V mz_print(V r, V a0, int nl, const char *site) {
 }
 BI(print_line) { UNUSED; return mz_print(r, a0, 1, site); }
 BI(print) { UNUSED; return mz_print(r, a0, 0, site); }
+BI(flush) { UNUSED; if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod("flush", r, site); fflush(stdout); return mz_ok(MZ_UNIT); }
 BI(read_only) { UNUSED; if (r.t == T_CAP && r.u.i == CAP_FS) return mz_cap(CAP_FSREAD); mz_nomethod("read_only", r, site); }
 static V mz_io_error(const char *msg) { V m = mz_cstr(msg); return mz_agg(T_REC, mz_ioerror_desc, &m); }
 BI(read_text) {

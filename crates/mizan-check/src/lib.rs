@@ -434,6 +434,12 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.net", include_str!("std/net.mz")),
     ("std.tls", include_str!("std/tls.mz")),
     ("std.http", include_str!("std/http.mz")),
+    ("std.template", include_str!("std/template.mz")),
+    ("std.web", include_str!("std/web.mz")),
+    ("std.sql", include_str!("std/sql.mz")),
+    ("std.sqlite", include_str!("std/sqlite.mz")),
+    ("std.scram", include_str!("std/scram.mz")),
+    ("std.postgres", include_str!("std/postgres.mz")),
 ];
 
 /// Parse the Mizan-written std modules that `mods` import, directly or through each other.
@@ -483,7 +489,8 @@ pub fn analyze(sm: &mut SourceMap, name: &str, src: &str) -> (Vec<Module>, Check
     if !diags.is_empty() {
         return (mods, CheckOutput::default(), diags);
     }
-    for m in mods.iter().filter(|m| m.trusted) {
+    // the program's own file (the std modules after it may be trusted: std.sqlite)
+    for m in mods.iter().take(2).filter(|m| m.trusted) {
         diags.push(ffi::untrusted_package(m, "a single file has no mizan.toml to mark it trusted"));
     }
     let (out, d) = check(&mods);

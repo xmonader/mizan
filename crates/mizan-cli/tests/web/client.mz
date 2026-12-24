@@ -1,0 +1,38 @@
+// The pooled HTTP client (std.http.HttpClient) against the http_features.mz server, run by
+// crates/mizan-cli/tests/web.rs: `mizan run client.mz -- --port P`.
+import std.http.{Response, HttpError, http_client}
+
+fn line(r: Result[Response, HttpError]) -> String = match r {
+  Ok(resp) => "${resp.status} " + resp.body.trim()
+  Err(e) => "error: " + e.message()
+}
+
+fn main(sys: System) -> Unit {
+  let base = "http://127.0.0.1:" + sys.args.flag("port").or("0")
+  let net = sys.net.only("127.0.0.1")
+  scope(deadline: 30.seconds) { s =>
+    let client = http_client(s, net: net)
+    let _ = sys.out.print_line(line(client.get(base + "/one?x=1")))
+    let _ = sys.out.print_line("idle ${client.idle_connections()}")
+    let _ = sys.out.print_line(
+      line(client.post(base + "/two", content_type: "text/plain", body: "naïve ✓")),
+    )
+    let _ = sys.out.print_line(line(client.get(base + "/stream")))
+    let _ = sys.out.print_line("idle ${client.idle_connections()}")
+    var tasks = []
+    for i in 0..<4 {
+      tasks.push(s.spawn(fn() => line(client.get(base + "/par/${i}"))))
+    }
+    for t in tasks {
+      let _ = sys.out.print_line(t.join())
+    }
+    let _ = sys.out.print_line("idle after parallel ${client.idle_connections() >= 1}")
+    // the server closes idle connections after 400 ms; the client retries a GET on a new one
+    let (_never, wait) = channel[Int](capacity: 1)
+    let _ = select {
+      x from wait => x
+      after 700.millis => 0
+    }
+    let _ = sys.out.print_line(line(client.get(base + "/after-idle")))
+  }
+}

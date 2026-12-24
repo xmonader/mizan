@@ -28,21 +28,23 @@ pub const BUILTINS: &[&str] = &[
     "starts_with", "ends_with", "abs", "min", "max", "to_float", "sqrt", "floor", "ceil", "round", "to_int", "get",
     "contains_key", "entries", "keys", "values", "fold", "is_some", "is_ok", "is_none", "is_err", "or", "ok", "ok_or",
     "and_then", "map_err", "map", "first", "last", "filter", "any", "all", "sort", "sort_by", "reverse", "take", "skip",
-    "concat", "indices", "join", "to_list", "print_line", "print", "read_only", "read_text", "flag", "positional",
+    "concat", "indices", "join", "to_list", "print_line", "print", "flush", "read_only", "read_text", "flag", "positional",
     // std (std.c)
     "chars", "codes", "to_char", "str_find", "replace", "str_slice", "repeat", "pad_left", "pad_right", "format_float",
     "pow", "checked_pow", "gcd", "isqrt", "clamp", "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",
     "shift_right", "bit_not", "wrapping_add", "wrapping_sub", "wrapping_mul", "to_millis", "dur_plus", "dur_minus", "binary_search",
     "dedup", "zip", "enumerate", "flat_map", "list_find", "position", "count", "chunks", "windows", "list_slice",
-    "list_sum", "list_sum_float", "list_min", "list_max", "index_of",
+    "list_sum", "list_sum_float", "list_min", "list_max", "index_of", "bytes_sha256", "bytes_hmac_sha256",
+    "bytes_pbkdf2_sha256",
     // concurrency (conc.c)
-    "spawn", "map_result", "start", "send", "try_send", "close", "recv", "par_map",
+    "spawn", "map_result", "start", "send", "try_send", "close", "recv", "par_map", "spawn_isolated", "join_result",
     // sets (maps with unit values) and more map operations (std.c)
     "to_set", "map_get_or", "map_merge", "set_contains", "set_len", "set_is_empty", "set_to_list", "set_union",
     "set_intersection", "set_difference", "set_is_subset",
     // networking (net.c)
     "str_to_utf8", "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_udp",
     "sock_set_timeout", "sock_clear_timeout", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
+    "sock_is_closed", "sock_tag", "sock_cas_tag",
     "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
     "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",
 ];
@@ -216,8 +218,19 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
         let Some(k) = ctype(p.ty.as_ref()).filter(|k| *k != "void") else {
             return Err((p.span, format!("the foreign parameter type of `{}`", p.name)));
         };
-        ps.push(k.to_string());
         let a = arg(i);
+        if p.inout {
+            // An out-argument (docs/ffi.md): C gets the address of a cell holding the value,
+            // and what it leaves there is the variable's new value.
+            if k != "void *" && k != "long" {
+                return Err((p.span, format!("the `inout` foreign parameter `{}` (only Ptr[T] and CLong)", p.name)));
+            }
+            ps.push(format!("{k} *"));
+            let _ = writeln!(code, "{k} mz_cell{i} = ({k})(intptr_t){a}.u.i;");
+            args.push(format!("&mz_cell{i}"));
+            continue;
+        }
+        ps.push(k.to_string());
         let who = format!("argument `{}` of foreign function `{}`", p.name, d.name);
         match k {
             "long" if wasm => {
@@ -279,6 +292,9 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
         }
         _ => writeln!(code, "{t} = mz_int((int64_t){call});"),
     };
+    for (i, _) in d.params.iter().enumerate().filter(|(_, p)| p.inout) {
+        let _ = writeln!(code, "{} = mz_int((int64_t)(intptr_t)mz_cell{i});", arg(i));
+    }
     Ok((proto, code))
 }
 
@@ -370,7 +386,7 @@ fn wasm_rejected_builtin(m: &str) -> Option<(&'static str, &'static str)> {
 
 /// Built-ins of structured concurrency: a wasm module that uses them switches stacks.
 fn wasm_task_builtin(m: &str) -> bool {
-    matches!(m, "spawn" | "map_result" | "start" | "send" | "try_send" | "close" | "recv" | "par_map")
+    matches!(m, "spawn" | "spawn_isolated" | "map_result" | "start" | "send" | "try_send" | "close" | "recv" | "par_map")
 }
 
 /// The freestanding libc subset a wasm build links (see `src/wasm/`).
@@ -1270,7 +1286,7 @@ impl<'a> Gen<'a> {
                 return t;
             }
         }
-        match foreign_call(d, &|i| format!("a{i}"), &t, self.wasm) {
+        match foreign_call(d, &|i| if d.params[i].inout { format!("(*a{i})") } else { format!("a{i}") }, &t, self.wasm) {
             Ok((proto, code)) => {
                 let _ = writeln!(self.protos, "{proto}");
                 self.emit(&code);

@@ -1,0 +1,682 @@
+// std.postgres: a PostgreSQL client speaking the frontend/backend protocol 3.0 over std.net
+// (docs/db.md). SCRAM-SHA-256 and cleartext password authentication; the simple query protocol
+// for scripts and the extended protocol (Parse, Bind, Execute) for every query with parameters;
+// named prepared statements; transactions; a pool of connections kept by an actor. Values are
+// sent and received in text format; parameters are always sent separately from the SQL.
+@trusted
+module std.postgres
+
+import std.net.{Net, NetError, TcpStream}
+import std.sql.{SqlValue, Row, DbError, ExecResult}
+import std.scram.{base64_encode, base64_decode, scram_client_final}
+
+// The SCRAM client nonce comes from the C library's arc4random (glibc 2.36 or later, macOS,
+// the BSDs).
+foreign "C" lib "c" {
+  fn arc4random() -> UInt32
+}
+
+pub record PgConfig {
+  host: String
+  port: Int
+  user: String
+  password: String
+  database: String
+  application_name: String
+  timeout: Duration
+}
+
+impl PgConfig {
+  // Port 5432, 30 s for connecting and for each read or write.
+  fn new(host: String, user: String, password: String, database: String) -> PgConfig = PgConfig(
+    host: host,
+    port: 5432,
+    user: user,
+    password: password,
+    database: database,
+    application_name: "mizan",
+    timeout: 30.seconds,
+  )
+
+  fn with_port(self, port: Int) -> PgConfig = PgConfig(
+    host: self.host,
+    port: port,
+    user: self.user,
+    password: self.password,
+    database: self.database,
+    application_name: self.application_name,
+    timeout: self.timeout,
+  )
+
+  fn with_timeout(self, d: Duration) -> PgConfig = PgConfig(
+    host: self.host,
+    port: self.port,
+    user: self.user,
+    password: self.password,
+    database: self.database,
+    application_name: self.application_name,
+    timeout: d,
+  )
+
+  // `postgres://user:password@host:port/database` (user, password and port optional; the
+  // user and password percent-decoded).
+  fn parse_url(url: String) -> Result[PgConfig, DbError] {
+    var rest = ""
+    if url.starts_with("postgres://") {
+      rest = url.slice(11, url.len())
+    } else if url.starts_with("postgresql://") {
+      rest = url.slice(13, url.len())
+    } else {
+      return Err(pg_usage("a PostgreSQL URL starts with postgres://"))
+    }
+    var user = ""
+    var password = ""
+    match rest.find("@") {
+      Some(at) => {
+        let cred = rest.slice(0, at)
+        rest = rest.slice(at + 1, rest.len())
+        match cred.find(":") {
+          Some(c) => {
+            user = pg_pct(cred.slice(0, c))
+            password = pg_pct(cred.slice(c + 1, cred.len()))
+          }
+          None => { user = pg_pct(cred) }
+        }
+      }
+      None => {}
+    }
+    var db = user
+    match rest.find("/") {
+      Some(s) => {
+        db = rest.slice(s + 1, rest.len())
+        rest = rest.slice(0, s)
+      }
+      None => {}
+    }
+    var host = rest
+    var port = 5432
+    match rest.find(":") {
+      Some(c) => {
+        host = rest.slice(0, c)
+        port = match Int.parse(rest.slice(c + 1, rest.len())) {
+          Ok(p) => p
+          Err(_) => return Err(pg_usage("bad port in the PostgreSQL URL"))
+        }
+      }
+      None => {}
+    }
+    if host.is_empty() { return Err(pg_usage("no host in the PostgreSQL URL")) }
+    Ok(PgConfig.new(host, user: user, password: password, database: db).with_port(port))
+  }
+}
+
+// One connection. Each call sends its messages and reads up to the server's ReadyForQuery,
+// so a connection can be used again (or returned to a pool) after any call that did not fail
+// with code `connection` or `protocol`.
+pub record PgConn {
+  sock: TcpStream
+  pid: Int
+}
+
+// A prepared statement on one connection (`PgConn.prepare`).
+pub record PgStatement {
+  conn: PgConn
+  name: String
+  params: Int
+}
+
+fn pg_usage(m: String) -> DbError = DbError(code: "usage", message: m)
+
+fn pg_conn_err(e: NetError) -> DbError = DbError(code: "connection", message: e.message())
+
+fn pg_proto(m: String) -> DbError = DbError(code: "protocol", message: m)
+
+fn pg_hexval(c: Int) -> Int {
+  if c >= 48 and c <= 57 { return c - 48 }
+  if c >= 97 and c <= 102 { return c - 87 }
+  if c >= 65 and c <= 70 { return c - 55 }
+  -1
+}
+
+fn pg_pct(s: String) -> String {
+  let cs = s.to_utf8()
+  var out: List[Int] = []
+  var i = 0
+  while i < cs.len() {
+    if cs[i] == 37 and i + 2 < cs.len() and pg_hexval(cs[i + 1]) >= 0 and pg_hexval(cs[i + 2]) >= 0 {
+      out.push(pg_hexval(cs[i + 1]) * 16 + pg_hexval(cs[i + 2]))
+      i += 3
+    } else {
+      out.push(cs[i])
+      i += 1
+    }
+  }
+  String.from_utf8(out)
+}
+
+// Byte encoding.
+fn pg_i32(n: Int) -> List[Int] = [n.shift_right(24).bit_and(255), n.shift_right(16).bit_and(255), n.shift_right(8).bit_and(255), n.bit_and(255)]
+
+fn pg_i16(n: Int) -> List[Int] = [n.shift_right(8).bit_and(255), n.bit_and(255)]
+
+fn pg_cstr(s: String) -> Result[List[Int], DbError] {
+  var b = s.to_utf8()
+  if b.contains(0) { return Err(pg_usage("text sent to PostgreSQL cannot contain a NUL character")) }
+  b.push(0)
+  Ok(b)
+}
+
+fn pg_msg(kind: String, body: List[Int]) -> List[Int] = kind.to_utf8().concat(pg_i32(body.len() + 4)).concat(body)
+
+fn pg_get32(b: List[Int], at: Int) -> Int {
+  let n = b[at].shift_left(24).bit_or(b[at + 1].shift_left(16)).bit_or(b[at + 2].shift_left(8)).bit_or(b[at + 3])
+  if n >= 2147483648 { n - 4294967296 } else { n }
+}
+
+fn pg_get16(b: List[Int], at: Int) -> Int {
+  let n = b[at].shift_left(8).bit_or(b[at + 1])
+  if n >= 32768 { n - 65536 } else { n }
+}
+
+// The NUL-terminated string at `at` and the position after it.
+fn pg_getstr(b: List[Int], at: Int) -> (String, Int) {
+  var j = at
+  while j < b.len() and b[j] != 0 {
+    j += 1
+  }
+  (String.from_utf8(b.slice(at, j)), j + 1)
+}
+
+record PgMsg {
+  kind: Int
+  body: List[Int]
+}
+
+fn pg_read(c: TcpStream) -> Result[PgMsg, DbError] {
+  let head = match c.read_exact(5) {
+    Ok(h) => h
+    Err(e) => return Err(pg_conn_err(e))
+  }
+  let n = pg_get32(head, at: 1)
+  if n < 4 or n > 1073741824 { return Err(pg_proto("message length ${n}")) }
+  let body = if n == 4 {
+    []
+  } else {
+    match c.read_exact(n - 4) {
+      Ok(b) => b
+      Err(e) => return Err(pg_conn_err(e))
+    }
+  }
+  Ok(PgMsg(kind: head[0], body: body))
+}
+
+fn pg_send(c: TcpStream, bytes: List[Int]) -> Result[Unit, DbError] = match c.write(bytes) {
+  Ok(_) => Ok(())
+  Err(e) => Err(pg_conn_err(e))
+}
+
+// The fields of an ErrorResponse: SQLSTATE as the code, the message and its detail.
+fn pg_error(b: List[Int]) -> DbError {
+  var code = "XX000"
+  var message = ""
+  var detail = ""
+  var at = 0
+  while at < b.len() and b[at] != 0 {
+    let f = b[at]
+    let (v, next) = pg_getstr(b, at: at + 1)
+    if f == 67 { code = v }
+    if f == 77 { message = v }
+    if f == 68 { detail = v }
+    at = next
+  }
+  DbError(code: code, message: if detail.is_empty() { message } else { message + " (" + detail + ")" })
+}
+
+fn pg_nonce(ffi: Foreign) -> String {
+  var bytes: List[Int] = []
+  var i = 0
+  while i < 6 {
+    let x = Int.from(arc4random())
+    for s in [0, 8, 16, 24] {
+      bytes.push(x.shift_right(s).bit_and(255))
+    }
+    i += 1
+  }
+  base64_encode(bytes)
+}
+
+fn pg_auth(c: TcpStream, cfg: PgConfig, nonce: String) -> Result[Unit, DbError] {
+  var first_bare = ""
+  var expect = ""
+  while true {
+    let m = pg_read(c)?
+    if m.kind == 69 { return Err(pg_error(m.body)) }
+    if m.kind != 82 { return Err(pg_proto("expected an authentication request, got message `" + m.kind.to_char() + "`")) }
+    let code = pg_get32(m.body, at: 0)
+    if code == 0 { return Ok(()) }
+    if code == 3 {
+      pg_send(c, bytes: pg_msg("p", body: pg_cstr(cfg.password)?))?
+    } else if code == 5 {
+      return Err(DbError(code: "auth", message: "the server asks for MD5 password authentication, which is not supported; use scram-sha-256"))
+    } else if code == 10 {
+      var mechs: List[String] = []
+      var at = 4
+      while at < m.body.len() and m.body[at] != 0 {
+        let (s, next) = pg_getstr(m.body, at: at)
+        mechs.push(s)
+        at = next
+      }
+      if not mechs.contains("SCRAM-SHA-256") {
+        return Err(DbError(code: "auth", message: "the server offers SASL mechanisms " + mechs.join(", ") + "; only SCRAM-SHA-256 is supported"))
+      }
+      first_bare = "n=,r=" + nonce
+      let data = ("n,," + first_bare).to_utf8()
+      pg_send(c, bytes: pg_msg("p", body: pg_cstr("SCRAM-SHA-256")?.concat(pg_i32(data.len())).concat(data)))?
+    } else if code == 11 {
+      let server_first = String.from_utf8(m.body.skip(4))
+      let fin = match scram_client_final(cfg.password, client_first_bare: first_bare, server_first: server_first) {
+        Ok(f) => f
+        Err(e) => return Err(DbError(code: "auth", message: e))
+      }
+      expect = fin.server_signature
+      pg_send(c, bytes: pg_msg("p", body: fin.message.to_utf8()))?
+    } else if code == 12 {
+      let server_final = String.from_utf8(m.body.skip(4))
+      if server_final != "v=" + expect {
+        return Err(DbError(code: "auth", message: "the server's SCRAM signature does not match: it does not know the password"))
+      }
+    } else {
+      return Err(DbError(code: "auth", message: "authentication method ${code} is not supported"))
+    }
+  }
+  Err(pg_proto("unreachable"))
+}
+
+// Connect, authenticate and wait until the server is ready. `ffi` is used only for the SCRAM
+// nonce (the C library's random generator).
+pub fn pg_connect(net: Net, ffi: Foreign, config: PgConfig) -> Result[PgConn, DbError] {
+  let c = match net.connect_timeout(config.host + ":${config.port}", config.timeout) {
+    Ok(s) => s
+    Err(e) => return Err(pg_conn_err(e))
+  }
+  c.set_timeout(config.timeout)
+  var body = pg_i32(196608)
+  for (k, v) in [("user", config.user), ("database", config.database), ("client_encoding", "UTF8"), ("application_name", config.application_name)] {
+    body = body.concat(pg_cstr(k)?).concat(pg_cstr(v)?)
+  }
+  body.push(0)
+  let r = pg_start(c, body: body, cfg: config, nonce: pg_nonce(ffi))
+  match r {
+    Ok(pid) => Ok(PgConn(sock: c, pid: pid))
+    Err(e) => {
+      c.close()
+      Err(e)
+    }
+  }
+}
+
+fn pg_start(c: TcpStream, body: List[Int], cfg: PgConfig, nonce: String) -> Result[Int, DbError] {
+  pg_send(c, bytes: pg_i32(body.len() + 4).concat(body))?
+  pg_auth(c, cfg: cfg, nonce: nonce)?
+  var pid = 0
+  while true {
+    let m = pg_read(c)?
+    if m.kind == 90 { return Ok(pid) }
+    if m.kind == 69 { return Err(pg_error(m.body)) }
+    if m.kind == 75 { pid = pg_get32(m.body, at: 0) }
+  }
+  Err(pg_proto("unreachable"))
+}
+
+// What one round trip produced.
+record PgResult {
+  rows: List[Row]
+  affected: Int
+  error: Option[DbError]
+}
+
+fn pg_value(oid: Int, text: String) -> SqlValue {
+  if oid == 20 or oid == 21 or oid == 23 or oid == 26 {
+    return match Int.parse(text) {
+      Ok(n) => SqlInt(n: n)
+      Err(_) => SqlText(s: text)
+    }
+  }
+  if oid == 700 or oid == 701 {
+    return match Float64.parse(text) {
+      Ok(x) => SqlFloat(x: x)
+      Err(_) => SqlText(s: text)
+    }
+  }
+  if oid == 16 { return SqlBool(b: text == "t") }
+  SqlText(s: text)
+}
+
+fn pg_tag_count(tag: String) -> Int {
+  let ws = tag.words()
+  if ws.is_empty() { return 0 }
+  match Int.parse(ws[ws.len() - 1]) {
+    Ok(n) => n
+    Err(_) => 0
+  }
+}
+
+// Read messages up to ReadyForQuery.
+fn pg_collect(c: TcpStream) -> Result[PgResult, DbError] {
+  var names: List[String] = []
+  var oids: List[Int] = []
+  var rows: List[Row] = []
+  var affected = 0
+  var error: Option[DbError] = None
+  while true {
+    let m = pg_read(c)?
+    let k = m.kind
+    if k == 90 { return Ok(PgResult(rows: rows, affected: affected, error: error)) }
+    if k == 84 {
+      let n = pg_get16(m.body, at: 0)
+      var at = 2
+      names = []
+      oids = []
+      var i = 0
+      while i < n {
+        let (name, next) = pg_getstr(m.body, at: at)
+        names.push(name)
+        oids.push(pg_get32(m.body, at: next + 6))
+        at = next + 18
+        i += 1
+      }
+    } else if k == 68 {
+      let n = pg_get16(m.body, at: 0)
+      var at = 2
+      var vs: List[SqlValue] = []
+      var i = 0
+      while i < n {
+        let len = pg_get32(m.body, at: at)
+        at += 4
+        if len < 0 {
+          vs.push(SqlNull)
+        } else {
+          vs.push(pg_value(if i < oids.len() { oids[i] } else { 25 }, text: String.from_utf8(m.body.slice(at, at + len))))
+          at += len
+        }
+        i += 1
+      }
+      rows.push(Row(columns: names, values: vs))
+    } else if k == 67 {
+      let (tag, _) = pg_getstr(m.body, at: 0)
+      affected = pg_tag_count(tag)
+    } else if k == 69 {
+      if error.is_none() { error = Some(pg_error(m.body)) }
+    }
+    // ParseComplete, BindComplete, NoData, EmptyQuery, notices, parameter status: nothing to keep
+  }
+  Err(pg_proto("unreachable"))
+}
+
+fn pg_finish(r: PgResult) -> Result[PgResult, DbError] = match r.error {
+  Some(e) => Err(e)
+  None => Ok(r)
+}
+
+fn pg_text(v: SqlValue) -> Option[String] = match v {
+  SqlNull => None
+  SqlInt(n: n) => Some("${n}")
+  SqlFloat(x: x) => Some("${x}")
+  SqlText(s: s) => Some(s)
+  SqlBool(b: b) => Some(if b { "true" } else { "false" })
+}
+
+fn pg_oid(v: SqlValue) -> Int = match v {
+  SqlInt(n: _) => 20
+  SqlFloat(x: _) => 701
+  SqlBool(b: _) => 16
+  _ => 0
+}
+
+fn pg_bind(stmt: String, params: List[SqlValue]) -> Result[List[Int], DbError] {
+  var b = pg_cstr("")?.concat(pg_cstr(stmt)?).concat(pg_i16(0)).concat(pg_i16(params.len()))
+  for p in params {
+    match pg_text(p) {
+      Some(t) => {
+        let bytes = t.to_utf8()
+        b = b.concat(pg_i32(bytes.len())).concat(bytes)
+      }
+      None => { b = b.concat(pg_i32(-1)) }
+    }
+  }
+  Ok(pg_msg("B", body: b.concat(pg_i16(0))))
+}
+
+fn pg_exec_msgs() -> Result[List[Int], DbError] {
+  let d = pg_msg("D", body: [80].concat(pg_cstr("")?))
+  let e = pg_msg("E", body: pg_cstr("")?.concat(pg_i32(0)))
+  Ok(d.concat(e).concat(pg_msg("S", body: [])))
+}
+
+fn pg_extended(c: TcpStream, sql: String, params: List[SqlValue]) -> Result[PgResult, DbError] {
+  var parse = pg_cstr("")?.concat(pg_cstr(sql)?).concat(pg_i16(params.len()))
+  for p in params {
+    parse = parse.concat(pg_i32(pg_oid(p)))
+  }
+  let msgs = pg_msg("P", body: parse).concat(pg_bind("", params: params)?).concat(pg_exec_msgs()?)
+  pg_send(c, bytes: msgs)?
+  pg_finish(pg_collect(c)?)
+}
+
+impl PgConn {
+  // Run SQL text without parameters (several statements separated by `;`); for schemas and
+  // migrations. Anything with values in it goes through `query` or `exec` with parameters.
+  fn exec_script(self, sql: String) -> Result[Unit, DbError] {
+    pg_send(self.sock, bytes: pg_msg("Q", body: pg_cstr(sql)?))?
+    let _ = pg_finish(pg_collect(self.sock)?)?
+    Ok(())
+  }
+
+  // Run one statement with `params` (`$1`, `$2`, ...) and return its rows.
+  fn query(self, sql: String, params: List[SqlValue]) -> Result[List[Row], DbError] {
+    let r = pg_extended(self.sock, sql: sql, params: params)?
+    Ok(r.rows)
+  }
+
+  fn query_one(self, sql: String, params: List[SqlValue]) -> Result[Option[Row], DbError] {
+    let rows = self.query(sql, params: params)?
+    Ok(rows.get(0))
+  }
+
+  // Run one statement for its effect; `rows_affected` comes from the command tag.
+  fn exec(self, sql: String, params: List[SqlValue]) -> Result[ExecResult, DbError] {
+    let r = pg_extended(self.sock, sql: sql, params: params)?
+    Ok(ExecResult(rows_affected: r.affected, last_insert_id: 0))
+  }
+
+  // A named prepared statement; the server infers the parameter types from the SQL.
+  fn prepare(self, name: String, sql: String) -> Result[PgStatement, DbError] {
+    if name.is_empty() { return Err(pg_usage("a prepared statement needs a name")) }
+    let parse = pg_cstr(name)?.concat(pg_cstr(sql)?).concat(pg_i16(0))
+    let desc = pg_msg("D", body: [83].concat(pg_cstr(name)?))
+    pg_send(self.sock, bytes: pg_msg("P", body: parse).concat(desc).concat(pg_msg("S", body: [])))?
+    // ParameterDescription ('t') gives the number of parameters
+    var n = 0
+    var error: Option[DbError] = None
+    var done = false
+    while not done {
+      let m = pg_read(self.sock)?
+      if m.kind == 116 { n = pg_get16(m.body, at: 0) }
+      if m.kind == 69 and error.is_none() { error = Some(pg_error(m.body)) }
+      if m.kind == 90 { done = true }
+    }
+    match error {
+      Some(e) => Err(e)
+      None => Ok(PgStatement(conn: self, name: name, params: n))
+    }
+  }
+
+  fn begin(self) -> Result[Unit, DbError] = self.exec_script("BEGIN")
+
+  fn commit(self) -> Result[Unit, DbError] = self.exec_script("COMMIT")
+
+  fn rollback(self) -> Result[Unit, DbError] = self.exec_script("ROLLBACK")
+
+  // Run `work` inside BEGIN and COMMIT; ROLLBACK when it returns an error (the error is
+  // returned). A panic inside `work` leaves the transaction open on this connection: close it.
+  fn transaction[T](self, work: fn(PgConn) -> Result[T, DbError]) -> Result[T, DbError] {
+    self.begin()?
+    match work(self) {
+      Ok(v) => {
+        self.commit()?
+        Ok(v)
+      }
+      Err(e) => {
+        let _ = self.rollback()
+        Err(e)
+      }
+    }
+  }
+
+  // The server process id of this connection.
+  fn backend_pid(self) -> Int = self.pid
+
+  fn close(self) -> Unit {
+    let _ = self.sock.write(pg_msg("X", body: []))
+    self.sock.close()
+  }
+
+  fn is_closed(self) -> Bool = self.sock.is_closed()
+}
+
+impl PgStatement {
+  fn query(self, params: List[SqlValue]) -> Result[List[Row], DbError] {
+    if params.len() != self.params {
+      return Err(pg_usage("statement `" + self.name + "` has ${self.params} parameter(s), but ${params.len()} were given"))
+    }
+    pg_send(self.conn.sock, bytes: pg_bind(self.name, params: params)?.concat(pg_exec_msgs()?))?
+    let r = pg_finish(pg_collect(self.conn.sock)?)?
+    Ok(r.rows)
+  }
+
+  fn exec(self, params: List[SqlValue]) -> Result[ExecResult, DbError] {
+    if params.len() != self.params {
+      return Err(pg_usage("statement `" + self.name + "` has ${self.params} parameter(s), but ${params.len()} were given"))
+    }
+    pg_send(self.conn.sock, bytes: pg_bind(self.name, params: params)?.concat(pg_exec_msgs()?))?
+    let r = pg_finish(pg_collect(self.conn.sock)?)?
+    Ok(ExecResult(rows_affected: r.affected, last_insert_id: 0))
+  }
+}
+
+// Idle connections of a `PgPool`.
+pub actor PgIdle {
+  var idle: List[PgConn] = []
+  var max_idle: Int = 8
+
+  on take() -> Option[PgConn] {
+    var got: Option[PgConn] = None
+    while got.is_none() and not idle.is_empty() {
+      let c = idle[idle.len() - 1]
+      idle = idle.slice(0, idle.len() - 1)
+      if not c.is_closed() { got = Some(c) }
+    }
+    got
+  }
+
+  // Keep `c`; over the limit it comes back for the caller to close.
+  on give(c: PgConn) -> Option[PgConn] {
+    if idle.len() >= max_idle {
+      Some(c)
+    } else {
+      idle = idle.concat([c])
+      None
+    }
+  }
+
+  on drain() -> List[PgConn] {
+    let all = idle
+    idle = []
+    all
+  }
+
+  on count() -> Int = idle.len()
+}
+
+// Connections to one database, opened on demand and kept for reuse (up to 8 idle). It belongs
+// to the scope it was made in: `pg_pool(s, net, ffi, config)`. Each call takes a connection,
+// runs, and gives it back, unless the call failed with a `connection` or `protocol` error.
+pub record PgPool {
+  net: Net
+  ffi: Foreign
+  config: PgConfig
+  idle: PgIdle
+}
+
+pub fn pg_pool(s: Scope, net: Net, ffi: Foreign, config: PgConfig) -> PgPool = PgPool(
+  net: net,
+  ffi: ffi,
+  config: config,
+  idle: s.start(PgIdle()),
+)
+
+fn pg_broken(e: DbError) -> Bool = e.code == "connection" or e.code == "protocol"
+
+impl PgPool {
+  // A connection: an idle one, or a new one.
+  fn get(self) -> Result[PgConn, DbError] {
+    let pooled: Option[PgConn] = match self.idle.ask(take()) {
+      Ok(o) => o
+      Err(_) => None
+    }
+    match pooled {
+      Some(c) => Ok(c)
+      None => pg_connect(self.net, ffi: self.ffi, config: self.config)
+    }
+  }
+
+  // Give back a connection from `get` (it must not be inside a transaction).
+  fn put(self, c: PgConn) -> Unit {
+    match self.idle.ask(give(c: c)) {
+      Ok(o) => match o {
+        Some(extra) => extra.close()
+        None => {}
+      }
+      Err(_) => c.close()
+    }
+  }
+
+  // Run `work` on a pooled connection.
+  fn with_conn[T](self, work: fn(PgConn) -> Result[T, DbError]) -> Result[T, DbError] {
+    let c = self.get()?
+    let r = work(c)
+    match r {
+      Ok(_) => self.put(c)
+      Err(e) => if pg_broken(e) { c.close() } else { self.put(c) }
+    }
+    r
+  }
+
+  fn query(self, sql: String, params: List[SqlValue]) -> Result[List[Row], DbError] = self.with_conn(
+    fn(c: PgConn) => c.query(sql, params: params),
+  )
+
+  fn exec(self, sql: String, params: List[SqlValue]) -> Result[ExecResult, DbError] = self.with_conn(
+    fn(c: PgConn) => c.exec(sql, params: params),
+  )
+
+  fn transaction[T](self, work: fn(PgConn) -> Result[T, DbError]) -> Result[T, DbError] = self.with_conn(
+    fn(c: PgConn) => c.transaction(work),
+  )
+
+  fn idle_count(self) -> Int = match self.idle.ask(count()) {
+    Ok(n) => n
+    Err(_) => 0
+  }
+
+  // Close every idle connection.
+  fn close(self) -> Unit {
+    let all: List[PgConn] = match self.idle.ask(drain()) {
+      Ok(l) => l
+      Err(_) => []
+    }
+    for c in all {
+      c.close()
+    }
+  }
+}

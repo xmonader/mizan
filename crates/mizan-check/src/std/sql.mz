@@ -1,0 +1,157 @@
+// std.sql: values, rows and errors shared by std.sqlite and std.postgres (docs/db.md).
+// Queries take their parameters as a separate list (`$1`, `$2` in PostgreSQL, `?` or `?1` in
+// SQLite): text is never spliced into SQL.
+module std.sql
+
+import std.json.{Json}
+
+pub enum SqlValue {
+  SqlNull
+  SqlInt(n: Int)
+  SqlFloat(x: Float64)
+  SqlText(s: String)
+  SqlBool(b: Bool)
+}
+
+// `code` is the database's own error code (`SQLITE_CONSTRAINT_UNIQUE`, the PostgreSQL SQLSTATE
+// such as `23505`), or one of `usage`, `type`, `connection`, `protocol`, `auth`.
+pub record DbError {
+  code: String
+  message: String
+}
+
+impl DbError {
+  fn to_string(self) -> String = self.code + ": " + self.message
+}
+
+pub record Row {
+  columns: List[String]
+  values: List[SqlValue]
+}
+
+// The number of rows a statement changed, and the last inserted row id where the database has
+// one (SQLite; 0 for PostgreSQL, which uses `RETURNING`).
+pub record ExecResult {
+  rows_affected: Int
+  last_insert_id: Int
+}
+
+fn sq_type_err(column: String, want: String, got: SqlValue) -> DbError = DbError(
+  code: "type",
+  message: "column `" + column + "` is " + sql_type_name(got) + ", not " + want,
+)
+
+pub fn sql_type_name(v: SqlValue) -> String = match v {
+  SqlNull => "NULL"
+  SqlInt(n: _) => "an integer"
+  SqlFloat(x: _) => "a float"
+  SqlText(s: _) => "text"
+  SqlBool(b: _) => "a boolean"
+}
+
+// SQL text for a value, for messages and logs (never for building queries).
+pub fn sql_show(v: SqlValue) -> String = match v {
+  SqlNull => "NULL"
+  SqlInt(n: n) => "${n}"
+  SqlFloat(x: x) => "${x}"
+  SqlText(s: s) => "'" + s.replace("'", "''") + "'"
+  SqlBool(b: b) => if b { "TRUE" } else { "FALSE" }
+}
+
+fn sq_json(v: SqlValue) -> Json = match v {
+  SqlNull => JsonNull
+  SqlInt(n: n) => JsonInt(n: n)
+  SqlFloat(x: x) => JsonNum(n: x)
+  SqlText(s: s) => JsonStr(s: s)
+  SqlBool(b: b) => JsonBool(b: b)
+}
+
+impl Row {
+  fn get(self, column: String) -> Option[SqlValue] = match self.columns.index_of(column) {
+    Some(i) => Some(self.values[i])
+    None => None
+  }
+
+  fn at(self, index: Int) -> Option[SqlValue] = self.values.get(index)
+
+  fn value(self, column: String) -> Result[SqlValue, DbError] = match self.get(column) {
+    Some(v) => Ok(v)
+    None => Err(DbError(code: "usage", message: "no column `" + column + "` in the result (columns: " + self.columns.join(", ") + ")"))
+  }
+
+  fn int(self, column: String) -> Result[Int, DbError] {
+    let v = self.value(column)?
+    match v {
+      SqlInt(n: n) => Ok(n)
+      _ => Err(sq_type_err(column, want: "an integer", got: v))
+    }
+  }
+
+  fn float(self, column: String) -> Result[Float64, DbError] {
+    let v = self.value(column)?
+    match v {
+      SqlFloat(x: x) => Ok(x)
+      SqlInt(n: n) => Ok(n.to_float())
+      _ => Err(sq_type_err(column, want: "a float", got: v))
+    }
+  }
+
+  fn text(self, column: String) -> Result[String, DbError] {
+    let v = self.value(column)?
+    match v {
+      SqlText(s: s) => Ok(s)
+      _ => Err(sq_type_err(column, want: "text", got: v))
+    }
+  }
+
+  // A boolean column; SQLite stores booleans as the integers 0 and 1.
+  fn bool(self, column: String) -> Result[Bool, DbError] {
+    let v = self.value(column)?
+    match v {
+      SqlBool(b: b) => Ok(b)
+      SqlInt(n: n) => if n == 0 or n == 1 { Ok(n == 1) } else { Err(sq_type_err(column, want: "a boolean", got: v)) }
+      _ => Err(sq_type_err(column, want: "a boolean", got: v))
+    }
+  }
+
+  fn opt_int(self, column: String) -> Result[Option[Int], DbError] {
+    match self.value(column)? {
+      SqlNull => Ok(None)
+      _ => Ok(Some(self.int(column)?))
+    }
+  }
+
+  fn opt_text(self, column: String) -> Result[Option[String], DbError] {
+    match self.value(column)? {
+      SqlNull => Ok(None)
+      _ => Ok(Some(self.text(column)?))
+    }
+  }
+
+  // The row as a JSON object, column names as keys, in column order.
+  fn to_json(self) -> Json {
+    var fs: List[(String, Json)] = []
+    var i = 0
+    while i < self.columns.len() {
+      fs.push((self.columns[i], sq_json(self.values[i])))
+      i += 1
+    }
+    JsonObj(fields: fs)
+  }
+
+  // The row decoded into a record by `parse` (for example `User.from_json` from
+  // `@derive(Json)`), through its JSON object.
+  fn decode[T](self, parse: fn(String) -> Result[T, String]) -> Result[T, DbError] = match parse(self.to_json().stringify()) {
+    Ok(v) => Ok(v)
+    Err(m) => Err(DbError(code: "type", message: "cannot decode the row: " + m))
+  }
+}
+
+// Every row decoded by `parse`.
+pub fn decode_rows[T](rows: List[Row], parse: fn(String) -> Result[T, String]) -> Result[List[T], DbError] {
+  var out: List[T] = []
+  for r in rows {
+    out.push(r.decode(parse)?)
+  }
+  Ok(out)
+}

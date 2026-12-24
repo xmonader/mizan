@@ -137,8 +137,8 @@ fn unsupported_sig(f: &FnDecl) -> Option<Diagnostic> {
             }
             Some(_) => ints += 1,
         }
-        if p.inout {
-            return Some(Diagnostic::new("M0129", p.span, format!("parameter `{}` of foreign function `{}` cannot be `inout`; pointer out-arguments are not supported yet", p.name, f.name)));
+        if p.inout && !matches!(c_kind(p.ty.as_ref()), Some("Ptr" | "CLong")) {
+            return Some(Diagnostic::new("M0129", p.span, format!("parameter `{}` of foreign function `{}` cannot be `inout`: only `Ptr[T]` and `CLong` out-arguments (C `void **` and `long *`) are supported", p.name, f.name)));
         }
     }
     if c_kind(f.ret.as_ref()).is_none() {

@@ -1,0 +1,99 @@
+// expect-output: inserted ids 1 2, changed 1
+// expect-output: duplicate: SQLITE_CONSTRAINT_UNIQUE
+// expect-output: 1 write docs done=false note=None
+// expect-output: 2 Robert'); DROP TABLE todo;-- done=true note=Some("naïve ✓")
+// expect-output: Ok([Todo(id: 1, title: "write docs", note: None), Todo(id: 2, title: "Robert'); DROP TABLE todo;--", note: Some("naïve ✓"))])
+// expect-output: sum 3.5 count 2 z=Some(SqlNull) json={"s":3.5,"n":2,"z":null}
+// expect-output: in transaction: true
+// expect-output: after rollback, not done: Some(1)
+// expect-output: bad query: SQLITE_ERROR: no such column: nope
+// expect-output: bad params: usage: the statement has 2 parameter(s), but 1 were given
+// expect-output: bad type: type: column `title` is text, not an integer
+// expect-output: ok
+// SQLite through std.sqlite: schema, typed parameters, prepared statements, rows to records,
+// transactions, constraint errors (docs/db.md). Needs the system libsqlite3.
+import std.sql.{SqlValue, Row, DbError, decode_rows}
+import std.sqlite.{Sqlite, Statement}
+
+@derive(Json)
+record Todo {
+  id: Int
+  title: String
+  note: Option[String]
+}
+
+fn run(ffi: Foreign, out: Out) -> Result[Unit, DbError] {
+  let db = Sqlite.memory(ffi)?
+  db.exec_script(
+    "CREATE TABLE todo (id INTEGER PRIMARY KEY, title TEXT NOT NULL UNIQUE, done INTEGER NOT NULL, note TEXT, score REAL);",
+  )?
+  let ins = db.prepare("INSERT INTO todo (title, done, note, score) VALUES (?, ?, ?, ?)")?
+  let a = ins.exec([SqlText(s: "write docs"), SqlBool(b: false), SqlNull, SqlFloat(x: 1.5)])?
+  let b = ins.exec(
+    [
+      SqlText(s: "Robert'); DROP TABLE todo;--"),
+      SqlBool(b: true),
+      SqlText(s: "naïve ✓"),
+      SqlInt(n: 2),
+    ],
+  )?
+  let _ = out.print_line(
+    "inserted ids ${a.last_insert_id} ${b.last_insert_id}, changed ${b.rows_affected}",
+  )
+  match ins.exec([SqlText(s: "write docs"), SqlBool(b: false), SqlNull, SqlNull]) {
+    Ok(_) => { let _ = out.print_line("duplicate accepted?") }
+    Err(e) => { let _ = out.print_line("duplicate: " + e.code) }
+  }
+  let rows = db.query(
+    "SELECT id, title, done, note FROM todo WHERE done = ? OR id = ? ORDER BY id",
+    params: [SqlInt(n: 1), SqlInt(n: 1)],
+  )?
+  for r in rows {
+    let _ = out.print_line(
+      "${r.int("id")?} " + r.text("title")? + " done=${r.bool("done")?} note=${r.opt_text("note")?}",
+    )
+  }
+  let todos = decode_rows(
+    db.query("SELECT id, title, note FROM todo ORDER BY id", params: [])?,
+    parse: Todo.from_json,
+  )
+  let _ = out.print_line("${todos}")
+  let sum = db.query_one("SELECT sum(score) AS s, count(*) AS n, NULL AS z FROM todo", params: [])?
+  match sum {
+    Some(r) => {
+      let _ = out.print_line(
+        "sum ${r.float("s")?} count ${r.int("n")?} z=${r.get("z")} json=" + r.to_json().stringify(),
+      )
+    }
+    None => {}
+  }
+  db.begin()?
+  let _ = db.exec("UPDATE todo SET done = 1", params: [])?
+  let _ = out.print_line("in transaction: ${db.in_transaction()}")
+  db.rollback()?
+  let left = db.query_one("SELECT count(*) AS n FROM todo WHERE done = 0", params: [])?
+  let _ = out.print_line("after rollback, not done: ${left.map(fn(r: Row) => r.int("n").or(-1))}")
+  match db.query("SELECT nope FROM todo", params: []) {
+    Ok(_) => {}
+    Err(e) => { let _ = out.print_line("bad query: " + e.to_string()) }
+  }
+  match db.query("SELECT ? + ?", params: [SqlInt(n: 1)]) {
+    Ok(_) => {}
+    Err(e) => { let _ = out.print_line("bad params: " + e.to_string()) }
+  }
+  match db.query_one("SELECT title FROM todo", params: []) {
+    Ok(Some(r)) => match r.int("title") {
+      Ok(_) => {}
+      Err(e) => { let _ = out.print_line("bad type: " + e.to_string()) }
+    }
+    _ => {}
+  }
+  Ok(())
+}
+
+fn main(sys: System) -> Unit {
+  match run(sys.foreign, out: sys.out) {
+    Ok(_) => { let _ = sys.out.print_line("ok") }
+    Err(e) => { let _ = sys.out.print_line("error: " + e.to_string()) }
+  }
+}
