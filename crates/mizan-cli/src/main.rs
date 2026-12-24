@@ -561,8 +561,10 @@ fn expand(path: &str) -> u8 {
         eprintln!("{} error(s)", diags.len());
         return 1;
     }
-    let many = mods.len() > 2;
-    for m in mods.iter().skip(1) {
+    // the Mizan-written std modules a program loads (`std.bytes` and `std.path` always) are not its code
+    let user: Vec<_> = mods.iter().skip(1).filter(|m| m.name.as_ref().is_none_or(|n| n.first().is_none_or(|h| h != "std"))).collect();
+    let many = user.len() > 1;
+    for m in user {
         if many {
             println!("// ---- {}", m.name.as_ref().map(|n| n.join(".")).unwrap_or_default());
         }
