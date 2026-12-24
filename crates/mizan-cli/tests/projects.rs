@@ -13,7 +13,7 @@ fn root() -> PathBuf {
 }
 
 fn mizan(args: &[&str], dir: &Path) -> (i32, String, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_mizan")).args(args).current_dir(dir).output().expect("run mizan");
+    let o = Command::new(env!("CARGO_BIN_EXE_mizan")).env("MIZAN_ENGINE", "interp").args(args).current_dir(dir).output().expect("run mizan");
     (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
 }
 

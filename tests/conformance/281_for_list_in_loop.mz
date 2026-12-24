@@ -1,0 +1,29 @@
+// A `for` over a list inside another loop starts from the first element on every entry
+// (the LLVM backend used to keep the index of the previous entry).
+// expect-output: 15 3 9
+fn main(sys: System) -> Result[Unit, IoError] {
+  let xs = [1, 2]
+  var n = 0
+  for it in xs {
+    n += it
+  }
+  for it in xs {
+    n += it
+  }
+  var r = 0
+  while r < 3 {
+    for it in xs {
+      n += it
+    }
+    r += 1
+  }
+  var pairs = 0
+  for a in [1, 2, 3] {
+    for b in [10, 20, 30, 40] {
+      if b > a * 10 { pairs += 1 }
+    }
+  }
+  pairs += 3
+  sys.out.print_line("${n} ${r} ${pairs}")
+  Ok(())
+}

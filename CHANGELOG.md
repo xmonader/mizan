@@ -54,6 +54,27 @@ the README.
   TLS or binary format; no SQLite pool; servers do not run in wasm. New tests: stdlib 150-156,
   conformance 290.
 
+- `mizan run` runs native code ([docs/performance.md](docs/performance.md)). A checked program that the C backend
+  supports is compiled once to a native executable (`-O1`), kept in a content-addressed cache
+  (`MIZAN_CACHE_DIR`, else `$XDG_CACHE_HOME/mizan` or `~/.cache/mizan`, at most 256 executables, least
+  recently used removed first) and started in place of the interpreter, in the interpreter's deterministic
+  schedule. A single file whose text is unchanged starts from a source index without being parsed or
+  checked again (its warnings are printed as before). Programs the C backend rejects, a missing C compiler
+  or a failing build fall back to the interpreter without a word. `--engine auto|native|interp` (before the
+  file) and `MIZAN_ENGINE` pick the engine, `MIZAN_RUN_LOG=1` says which was used, and `mizan cache dir`
+  and `mizan cache clean` manage the cache. A test runs every conformance, stdlib, macro, example, C
+  backend and project program both ways and requires equal stdout, stderr and exit status.
+- Native runtime speed: operators on values the checker typed as `Int` or `Float64` skip the generic
+  dispatch; field reads and writes keep a per-site cache of the field index; maps of 16 or more entries
+  keep a hash index; `s += t` on a uniquely held string appends in place; strings remember their character
+  count (ASCII indexing and slicing are O(1)); small objects come from per-thread free lists; `xs[i]` and
+  `len()` are inline; `for x in a..<b` and typed compound assignment on fields need no allocation in the C
+  backend; `std.json` quotes strings without escapes without rebuilding them. New conformance program 280.
+- A benchmark suite (`bench/suite/`, `bench/run.sh`): eight programs written in Mizan, Python, Go and
+  Ruby, checked to print identical output and timed with hyperfine; results in
+  [bench/RESULTS.md](bench/RESULTS.md).
+- Fix: in the LLVM backend a `for` over a list inside another loop kept the index of its previous entry
+  and ran its body only on the first entry. Conformance program 281.
 - Resource types are finished ([docs/resources.md](docs/resources.md)). Storing into a field or element
   (`p.h = r`, `xs[i] = r`, `t.0 = r`) moves the value in and drops the old one first (was M0487). A generic
   function may take a resource type for `T` when its body, checked with `T` affine, moves, borrows and drops

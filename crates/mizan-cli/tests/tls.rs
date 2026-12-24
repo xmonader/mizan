@@ -45,6 +45,7 @@ fn mizan_run(p: &Pki, name: &str, src: &str) -> Command {
     let file = p.dir.join(format!("{name}.mz"));
     std::fs::write(&file, src).unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_mizan"));
+    c.env("MIZAN_ENGINE", "interp");
     c.arg("run").arg(&file).current_dir(&p.dir);
     c
 }

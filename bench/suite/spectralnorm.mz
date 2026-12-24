@@ -1,0 +1,54 @@
+// The spectral-norm benchmark of the Computer Language Benchmarks Game, n = 400:
+// Float64 loops over lists.
+fn a(i: Int, j: Int) -> Float64 {
+  let ij = i + j
+  1.0 / (ij * (ij + 1) / 2 + i + 1).to_float()
+}
+
+fn mul_av(v: List[Float64]) -> List[Float64] {
+  let n = v.len()
+  var out: List[Float64] = []
+  for i in 0..<n {
+    var s = 0.0
+    for j in 0..<n {
+      s += a(i, j: j) * v[j]
+    }
+    out.push(s)
+  }
+  out
+}
+
+fn mul_atv(v: List[Float64]) -> List[Float64] {
+  let n = v.len()
+  var out: List[Float64] = []
+  for i in 0..<n {
+    var s = 0.0
+    for j in 0..<n {
+      s += a(j, j: i) * v[j]
+    }
+    out.push(s)
+  }
+  out
+}
+
+fn mul_atav(v: List[Float64]) -> List[Float64] = mul_atv(mul_av(v))
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let n = 400
+  var u: List[Float64] = []
+  for i in 0..<n {
+    u.push(1.0)
+  }
+  var v: List[Float64] = []
+  for i in 0..<10 {
+    v = mul_atav(u)
+    u = mul_atav(v)
+  }
+  var vbv = 0.0
+  var vv = 0.0
+  for i in 0..<n {
+    vbv += u[i] * v[i]
+    vv += v[i] * v[i]
+  }
+  sys.out.print_line((vbv / vv).sqrt().format(9))
+}

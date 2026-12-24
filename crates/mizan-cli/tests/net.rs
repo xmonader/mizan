@@ -41,6 +41,7 @@ fn command(b: Backend, p: &Path) -> Command {
     let mizan = env!("CARGO_BIN_EXE_mizan");
     if b == Backend::Interp {
         let mut c = Command::new(mizan);
+        c.env("MIZAN_ENGINE", "interp");
         c.arg("run").arg(p);
         return c;
     }

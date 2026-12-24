@@ -324,6 +324,7 @@ static void mz_share(V v) {
     MzObj *o = v.u.o;
     int64_t rc = MZ_RC_LOAD(o);
     if (rc < 0 || rc >= MZ_SHARED) return;
+    if (v.t == T_MAP) mz_map_prepare(MAP(v));
     o->rc = rc + MZ_SHARED;
     switch (v.t) {
     case T_LIST: case T_TUPLE: case T_ARGS: for (int64_t i = 0; i < VEC(v)->len; i++) mz_share(VEC(v)->a[i]); break;
@@ -1746,7 +1747,7 @@ static V mz_deep(V v) {
     case T_MAP: {
         MzMap *s = MAP(v), *m = mz_map_new(s->len);
         for (int64_t i = 0; i < s->len; i++) { m->k[i] = mz_deep(s->k[i]); m->v[i] = mz_deep(s->v[i]); }
-        m->len = s->len;
+        m->len = s->len; m->sorted = s->sorted;
         return mz_obj(T_MAP, m);
     }
     case T_REC: case T_VAR: {

@@ -59,9 +59,9 @@ fn sj_value(inout p: SjCur, depth: Int) -> Result[Json, JsonError] {
     let s = sj_string(inout p)?
     return Ok(JsonStr(s: s))
   }
-  if sj_word(inout p, word: "true") { return Ok(JsonBool(b: true)) }
-  if sj_word(inout p, word: "false") { return Ok(JsonBool(b: false)) }
-  if sj_word(inout p, word: "null") { return Ok(JsonNull) }
+  if c == 116 and sj_word(inout p, word: "true") { return Ok(JsonBool(b: true)) }
+  if c == 102 and sj_word(inout p, word: "false") { return Ok(JsonBool(b: false)) }
+  if c == 110 and sj_word(inout p, word: "null") { return Ok(JsonNull) }
   if c == 45 or sj_is_digit(c) { return sj_number(inout p) }
   Err(sj_err(p, message: "unexpected character `" + c.to_char() + "`"))
 }
@@ -253,9 +253,19 @@ fn sj_object(inout p: SjCur, depth: Int) -> Result[Json, JsonError] {
 
 fn sj_hexdig(n: Int) -> Int = if n < 10 { 48 + n } else { 87 + n }
 
+// Whether no code of `cs` needs an escape in a JSON string.
+fn sj_plain(cs: List[Int]) -> Bool {
+  for c in cs {
+    if c == 34 or c == 92 or c < 32 { return false }
+  }
+  true
+}
+
 fn sj_quote(s: String) -> String {
+  let cs = s.codes()
+  if sj_plain(cs) { return "\"" + s + "\"" }
   var out: List[Int] = [34]
-  for c in s.codes() {
+  for c in cs {
     if c == 34 or c == 92 {
       out.push(92)
       out.push(c)

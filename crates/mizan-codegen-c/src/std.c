@@ -21,6 +21,8 @@ static void sb_u8(MzSB *b, uint32_t c) {
 }
 static int64_t mz_u8_count(const char *s, int64_t n) { int64_t c = 0; for (int64_t i = 0; i < n; i++) if (((unsigned char)s[i] & 0xC0) != 0x80) c++; return c; }
 static int64_t mz_u8_off(const char *s, int64_t n, int64_t k) { int64_t i = 0; while (k > 0 && i < n) { mz_u8_next(s, n, &i); k--; } return i; }
+/* The byte offset of character `k` of `s` (O(1) for ASCII text). */
+static int64_t mz_str_off(MzStr *s, int64_t k) { return mz_str_chars(s) == s->len ? (k < s->len ? k : s->len) : mz_u8_off(s->s, s->len, k); }
 static uint32_t *mz_u8_decode(V r, int64_t *cnt) {
     const char *s = STR(r)->s; int64_t n = STR(r)->len, i = 0, k = 0;
     uint32_t *cs = malloc(sizeof(uint32_t) * (size_t)(n + 1));
@@ -47,6 +49,23 @@ static int mz_uc_ignorable(uint32_t c) {
     return c == 0x27 || c == 0x2E || c == 0x3A || c == 0x5E || c == 0x60 || c == 0xA8 || c == 0xAD || c == 0xAF || c == 0xB4 || c == 0xB7 || c == 0xB8 || c == 0x2019 || (c >= 0x300 && c <= 0x36F);
 }
 static V mz_ucase_str(V r, int up) {
+    MzStr *rs = STR(r);
+    if (mz_str_chars(rs) == rs->len) {
+        /* ASCII: only A-Z or a-z change; text with none of them is returned as it is */
+        int64_t i = 0;
+        if (up) { while (i < rs->len && !(rs->s[i] >= 'a' && rs->s[i] <= 'z')) i++; }
+        else { while (i < rs->len && !(rs->s[i] >= 'A' && rs->s[i] <= 'Z')) i++; }
+        if (i == rs->len) return mz_dup(r);
+        MzStr *o = mz_str_alloc(rs->len);
+        memcpy(o->s, rs->s, (size_t)rs->len);
+        for (; i < rs->len; i++) {
+            char c = o->s[i];
+            if (up && c >= 'a' && c <= 'z') o->s[i] = (char)(c - 32);
+            else if (!up && c >= 'A' && c <= 'Z') o->s[i] = (char)(c + 32);
+        }
+        o->nch = rs->len;
+        return mz_obj(T_STR, o);
+    }
     int64_t cnt; uint32_t *cs = mz_u8_decode(r, &cnt);
     MzSB b; sb_init(&b);
     for (int64_t k = 0; k < cnt; k++) {
@@ -80,8 +99,10 @@ BI(chars) {
 }
 BI(codes) {
     UNUSED; NEED(r.t == T_STR, "codes");
-    MzVec *o = mz_vec_new(0); const char *s = STR(r)->s; int64_t n = STR(r)->len, i = 0;
-    while (i < n) mz_vec_push(o, mz_int(mz_u8_next(s, n, &i)));
+    int64_t nch = mz_str_chars(STR(r));
+    MzVec *o = mz_vec_new(nch); const char *s = STR(r)->s; int64_t n = STR(r)->len, i = 0;
+    if (nch == n) { for (; i < n; i++) o->a[i] = mz_int((unsigned char)s[i]); o->len = n; }
+    else while (i < n) mz_vec_push(o, mz_int(mz_u8_next(s, n, &i)));
     return mz_obj(T_LIST, o);
 }
 BI(to_char) {
@@ -93,7 +114,7 @@ BI(str_find) {
     UNUSED; NEED(r.t == T_STR && a0.t == T_STR, "find");
     int64_t sn = STR(a0)->len;
     const char *p = mz_memmem(STR(r)->s, STR(r)->len, sn ? STR(a0)->s : "", sn);
-    return p ? mz_some(mz_int(mz_u8_count(STR(r)->s, p - STR(r)->s))) : mz_none();
+    return p ? mz_some(mz_int(mz_str_chars(STR(r)) == STR(r)->len ? p - STR(r)->s : mz_u8_count(STR(r)->s, p - STR(r)->s))) : mz_none();
 }
 BI(replace) {
     UNUSED; NEED(r.t == T_STR && a0.t == T_STR && a1.t == T_STR, "replace");
@@ -112,9 +133,9 @@ BI(replace) {
 }
 BI(str_slice) {
     UNUSED; NEED(r.t == T_STR, "slice");
-    int64_t lo = mz_toi(a0), hi = mz_toi(a1), n = mz_u8_count(STR(r)->s, STR(r)->len);
+    int64_t lo = mz_toi(a0), hi = mz_toi(a1), n = mz_str_chars(STR(r));
     if (lo < 0 || hi < lo || hi > n) mz_panicf(site, "slice %lld..<%lld is out of range for length %lld", (long long)lo, (long long)hi, (long long)n);
-    int64_t a = mz_u8_off(STR(r)->s, STR(r)->len, lo), z = mz_u8_off(STR(r)->s, STR(r)->len, hi);
+    int64_t a = mz_str_off(STR(r), lo), z = mz_str_off(STR(r), hi);
     return mz_str(STR(r)->s + a, z - a);
 }
 BI(repeat) {
@@ -362,6 +383,15 @@ static V mz_s_parse_bool(V a0, V a1, const char *site) {
 }
 static V mz_s_from_codes(V a0, V a1, const char *site) {
     (void)a1;
+    int64_t n = VEC(a0)->len, i = 0;
+    /* ASCII prefix: one byte per code, written straight into the string */
+    while (i < n && VEC(a0)->a[i].t == T_INT && (uint64_t)VEC(a0)->a[i].u.i < 128) i++;
+    if (i == n) {
+        MzStr *o = mz_str_alloc(n);
+        for (int64_t j = 0; j < n; j++) o->s[j] = (char)VEC(a0)->a[j].u.i;
+        o->nch = n;
+        return mz_obj(T_STR, o);
+    }
     MzSB b; sb_init(&b);
     for (int64_t i = 0; i < VEC(a0)->len; i++) {
         int64_t c = mz_toi(VEC(a0)->a[i]);
@@ -399,7 +429,7 @@ static V mz_s_map_from(V a0, V a1, const char *site) {
 static V mz_map_copy(V r) {
     MzMap *m = mz_map_new(MAP(r)->len);
     for (int64_t i = 0; i < MAP(r)->len; i++) { m->k[i] = mz_dup(MAP(r)->k[i]); m->v[i] = mz_dup(MAP(r)->v[i]); }
-    m->len = MAP(r)->len;
+    m->len = MAP(r)->len; m->sorted = MAP(r)->sorted;
     return mz_obj(T_MAP, m);
 }
 BI(to_set) { UNUSED; if (r.t != T_LIST) mz_nomethod("to_set", r, site); return mz_set_of_list(r); }
@@ -422,6 +452,7 @@ BI(set_is_empty) { UNUSED; if (r.t != T_MAP) mz_nomethod("is_empty", r, site); r
 BI(set_to_list) {
     UNUSED;
     if (r.t != T_MAP) mz_nomethod("to_list", r, site);
+    mz_map_sort(MAP(r));
     MzVec *o = mz_vec_new(MAP(r)->len);
     for (int64_t i = 0; i < MAP(r)->len; i++) mz_vec_push(o, mz_dup(MAP(r)->k[i]));
     return mz_obj(T_LIST, o);

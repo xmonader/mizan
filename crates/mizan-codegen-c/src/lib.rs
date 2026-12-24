@@ -349,10 +349,15 @@ pub fn build_executable(c: &str, out: &Path, cc: &str, release: bool) -> Result<
 
 /// Like [`build_executable`], also linking `-l<lib>` for each foreign library.
 pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs: &[String]) -> Result<(), String> {
+    build_executable_opt(c, out, cc, if release { "-O2" } else { "-O1" }, libs)
+}
+
+/// [`build_executable_with`] at the optimization flag `opt` (such as `-O1`).
+pub fn build_executable_opt(c: &str, out: &Path, cc: &str, opt: &str, libs: &[String]) -> Result<(), String> {
     let c_path = out.with_extension("mz.c");
     std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
     let mut cmd = Command::new(cc);
-    cmd.arg("-std=c11").arg(if release { "-O2" } else { "-O1" }).arg("-o").arg(out).arg(&c_path);
+    cmd.arg("-std=c11").arg(opt).arg("-o").arg(out).arg(&c_path);
     if uses_tls(c) {
         cmd.args(tls_link_args()?);
     }
@@ -509,6 +514,10 @@ struct Fx {
 }
 
 struct Gen<'a> {
+    /// Inline-cache slots handed out by `ic`.
+    n_ic: usize,
+    /// The immortal object of each field-less variant (by descriptor), see `nullary`.
+    nullaries: HashMap<String, usize>,
     info: &'a CheckOutput,
     sm: &'a SourceMap,
     fns: HashMap<&'a str, &'a FnDecl>,
@@ -691,6 +700,8 @@ fn free_idents(e: &Expr, out: &mut Vec<String>) {
 impl<'a> Gen<'a> {
     fn new(mods: &'a [Module], info: &'a CheckOutput, sm: &'a SourceMap) -> Self {
         let mut g = Gen {
+            n_ic: 0,
+            nullaries: HashMap::new(),
             info,
             sm,
             fns: HashMap::new(),
@@ -937,6 +948,31 @@ impl<'a> Gen<'a> {
         t.subst(&self.fx.tyenv)
     }
 
+    /// `'i'` for an expression of type `Int`, `'f'` for `Float64`, else `' '`.
+    fn num_kind(&self, e: &Expr) -> char {
+        match self.info.ann.types.get(&e.id).map(|t| self.ty_now(t)) {
+            Some(Ty::Int) => 'i',
+            Some(Ty::Float) => 'f',
+            None if matches!(e.kind, ExprKind::Int(_)) => 'i',
+            _ => ' ',
+        }
+    }
+
+    /// `a op b` for operands the checker typed as plain `Int` or `Float64`, without the generic
+    /// dispatch of `mz_arith` (same results and overflow panics); `None` for anything else.
+    fn typed_arith(&self, l: &Expr, r: &Expr, op: BinOp, a: &str, b: &str, site: &str) -> Option<String> {
+        Some(match ((self.num_kind(l), self.num_kind(r)), op) {
+            (('i', 'i'), BinOp::Add) => format!("mz_iadd({a}, {b}, {site})"),
+            (('i', 'i'), BinOp::Sub) => format!("mz_isub({a}, {b}, {site})"),
+            (('i', 'i'), BinOp::Mul) => format!("mz_imul({a}, {b}, {site})"),
+            (('f', 'f'), BinOp::Add) => format!("mz_float({a}.u.f + {b}.u.f)"),
+            (('f', 'f'), BinOp::Sub) => format!("mz_float({a}.u.f - {b}.u.f)"),
+            (('f', 'f'), BinOp::Mul) => format!("mz_float({a}.u.f * {b}.u.f)"),
+            (('f', 'f'), BinOp::Div) => format!("mz_float({a}.u.f / {b}.u.f)"),
+            _ => return None,
+        })
+    }
+
     fn scalar(&self, e: &Expr) -> bool {
         self.info.ann.types.get(&e.id).map(|t| is_scalar(&self.ty_now(t))).unwrap_or(false)
     }
@@ -1163,9 +1199,16 @@ impl<'a> Gen<'a> {
         o.push_str(&self.descs_c);
         o.push_str(&self.sites_c);
         let _ = writeln!(o, "static V mz_k[{}];", self.kstrs_v.len().max(1));
+        let _ = writeln!(o, "static uint64_t mz_ic[{}];", self.n_ic.max(1));
         o.push_str(&self.globals);
         o.push_str(&self.bodies);
         o
+    }
+
+    /// A new inline-cache slot for a field lookup (`mz_fidx_ic` in the runtime).
+    fn ic(&mut self) -> String {
+        self.n_ic += 1;
+        format!("&mz_ic[{}]", self.n_ic - 1)
     }
 
     fn sig(d: &FnDecl, c: &str) -> String {
@@ -1498,9 +1541,13 @@ impl<'a> Gen<'a> {
 
     fn nullary(&mut self, enum_name: &str, variant: &str, span: Span) -> CV {
         let Some(d) = self.desc(enum_name, variant, span) else { return imm("MZ_UNIT") };
-        let t = self.tmp();
-        self.emit(&format!("{t} = mz_agg(T_VAR, {d}, NULL);"));
-        CV { c: t, k: K::Own }
+        // A variant without fields is one immortal object per program (count -1).
+        let n = self.nullaries.len();
+        let k = *self.nullaries.entry(d.clone()).or_insert(n);
+        if k == n {
+            let _ = writeln!(self.globals, "static MzAgg mz_nv{k} = {{{{-1}}, {d}}};");
+        }
+        imm(format!("mz_obj(T_VAR, &mz_nv{k})"))
     }
 
     // ===== expressions =====
@@ -1598,7 +1645,21 @@ impl<'a> Gen<'a> {
                 let (a, b) = (&vals[0].c, &vals[1].c);
                 let t = self.tmp();
                 let site = self.site(e.span);
-                let (code, cmp) = match op {
+                // Operands the checker typed as plain `Int` or `Float64` skip the generic dispatch.
+                let kinds = (self.num_kind(l), self.num_kind(r));
+                let typed = match (kinds, op) {
+                    (_, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) if self.typed_arith(l, r, *op, a, b, &site).is_some() => self.typed_arith(l, r, *op, a, b, &site).map(|c| (c, false)),
+                    (('i', 'i'), BinOp::Eq) => Some((format!("mz_bool({a}.u.i == {b}.u.i)"), true)),
+                    (('i', 'i'), BinOp::Ne) => Some((format!("mz_bool({a}.u.i != {b}.u.i)"), true)),
+                    (('i', 'i'), BinOp::Lt) => Some((format!("mz_bool({a}.u.i < {b}.u.i)"), true)),
+                    (('i', 'i'), BinOp::Le) => Some((format!("mz_bool({a}.u.i <= {b}.u.i)"), true)),
+                    (('i', 'i'), BinOp::Gt) => Some((format!("mz_bool({a}.u.i > {b}.u.i)"), true)),
+                    (('i', 'i'), BinOp::Ge) => Some((format!("mz_bool({a}.u.i >= {b}.u.i)"), true)),
+                    (('f', 'f'), BinOp::Eq) => Some((format!("mz_bool({a}.u.f == {b}.u.f)"), true)),
+                    (('f', 'f'), BinOp::Ne) => Some((format!("mz_bool({a}.u.f != {b}.u.f)"), true)),
+                    _ => None,
+                };
+                let (code, cmp) = if let Some(x) = typed { x } else { match op {
                     BinOp::Eq => (format!("mz_bool(mz_eq({a}, {b}))"), true),
                     BinOp::Ne => (format!("mz_bool(!mz_eq({a}, {b}))"), true),
                     BinOp::Lt => (format!("mz_bool(mz_cmpop(0, {a}, {b}))"), true),
@@ -1606,7 +1667,7 @@ impl<'a> Gen<'a> {
                     BinOp::Gt => (format!("mz_bool(mz_cmpop(2, {a}, {b}))"), true),
                     BinOp::Ge => (format!("mz_bool(mz_cmpop(3, {a}, {b}))"), true),
                     _ => (format!("mz_arith({}, {a}, {b}, {site})", Self::opcode(*op)), false),
-                };
+                } };
                 self.emit(&format!("{t} = {code};"));
                 self.rel(&vals[0]);
                 self.rel(&vals[1]);
@@ -2079,16 +2140,33 @@ impl<'a> Gen<'a> {
 
     /// Iterate a range, list or map; `each` compiles the body with the element's C expression.
     fn for_loop(&mut self, iter: &'a Expr, each: &mut dyn FnMut(&mut Self, &str)) {
-        let it = self.expr(iter);
         let site = self.site(iter.span);
         let is_range = matches!(self.info.ann.types.get(&iter.id).map(|t| self.ty_now(t)), Some(Ty::Range));
+        // `for x in a..<b` (or `a..=b`) reads the bounds without building a range object.
+        let literal = match &iter.kind {
+            ExprKind::Range { lo, hi, inclusive } if is_range => Some((&**lo, &**hi, *inclusive)),
+            _ => None,
+        };
+        let it = if literal.is_some() { imm("MZ_UNIT") } else { self.expr(iter) };
         let x = self.tmp();
         let k = format!("k{}", self.next());
         let held = if is_range {
             let (lo, hi) = (format!("lo{}", self.next()), format!("hi{}", self.next()));
             let _ = writeln!(self.fx.decls, "    int64_t {k} = 0, {lo} = 0, {hi} = 0;");
-            self.emit(&format!("if ({0}.t != T_RANGE) mz_panic({site}, \"internal error: not iterable\");\n{lo} = RNG({0})->lo; {hi} = RNG({0})->hi;", it.c));
-            self.rel(&it);
+            if let Some((a, b, inclusive)) = literal {
+                // Same bounds as `mz_range_new`.
+                let vals = self.eval_list(&[a, b]);
+                self.emit(&format!("{lo} = mz_toi({}); {hi} = mz_toi({});", vals[0].c, vals[1].c));
+                if inclusive {
+                    self.emit(&format!("if ({hi} == INT64_MAX) mz_panic({site}, \"integer overflow in range bound\");\n{hi}++;"));
+                }
+                self.emit(&format!("if ({hi} < {lo}) {hi} = {lo};"));
+                self.rel(&vals[0]);
+                self.rel(&vals[1]);
+            } else {
+                self.emit(&format!("if ({0}.t != T_RANGE) mz_panic({site}, \"internal error: not iterable\");\n{lo} = RNG({0})->lo; {hi} = RNG({0})->hi;", it.c));
+                self.rel(&it);
+            }
             self.emit(&format!("for ({k} = {lo}; {k} < {hi}; {k}++) {{\n{x} = mz_int({k});"));
             None
         } else {
@@ -2287,7 +2365,8 @@ impl<'a> Gen<'a> {
                 }
                 for pf in fields {
                     let fid = self.fid(&pf.name);
-                    self.bind_pat(&pf.pat, &format!("mz_var_fld({src}, {fid})"));
+                    let ic = self.ic();
+                    self.bind_pat(&pf.pat, &format!("mz_var_fld_ic({src}, {fid}, {ic})"));
                 }
             }
             _ => {}
@@ -2319,8 +2398,9 @@ impl<'a> Gen<'a> {
                 }
                 for pf in fields {
                     let fid = self.fid(&pf.name);
-                    c.push(format!("mz_var_has({src}, {fid})"));
-                    c.push(self.pat_cond(&pf.pat, &format!("mz_var_fld({src}, {fid})")));
+                    let ic = self.ic();
+                    c.push(format!("mz_var_has_ic({src}, {fid}, {ic})"));
+                    c.push(self.pat_cond(&pf.pat, &format!("mz_var_fld_ic({src}, {fid}, {ic})")));
                 }
                 format!("({})", c.join(" && "))
             }
@@ -2411,7 +2491,7 @@ impl<'a> Gen<'a> {
             let prev = ps.last().unwrap().clone();
             let p = self.ptmp();
             let code = match seg {
-                PSeg::Field(fid) => format!("{p} = mz_mut_field({prev}, {fid}, {site});"),
+                PSeg::Field(fid) => format!("{p} = mz_mut_field_ic({prev}, {fid}, {}, {site});", self.ic()),
                 PSeg::Tup(i) => format!("{p} = mz_mut_tup({prev}, {i}, {site});"),
                 PSeg::Key(k) => format!("{p} = mz_mut_index({prev}, {}, {site});", k.c),
             };
@@ -2432,6 +2512,22 @@ impl<'a> Gen<'a> {
     fn assign(&mut self, span: Span, target: &'a Expr, op: Option<BinOp>, value: &'a Expr) {
         let Some(pl) = self.place(target, self.has_mut(value)) else { return };
         let tsite = self.site(target.span);
+        // `x += e` on a plain local: the variable's old value moves into `mz_add_into`, which
+        // appends to a string it alone holds in place (amortized linear string building).
+        if let (Some(op), true) = (op, pl.segs.is_empty()) {
+            if !self.own_res().drop_old.contains(&target.id) {
+                let rv = self.expr(value);
+                let ssite = self.site(span);
+                let r = &pl.root;
+                let code = match self.typed_arith(target, value, op, r, &rv.c, &ssite) {
+                    Some(c) => format!("{r} = {c};"),
+                    None => format!("{r} = mz_add_into({}, {r}, {}, {ssite});", Self::opcode(op), rv.c),
+                };
+                self.emit(&code);
+                self.rel(&rv);
+                return;
+            }
+        }
         let nv = match op {
             None => {
                 let v = self.expr(value);
@@ -2445,7 +2541,7 @@ impl<'a> Gen<'a> {
                 for seg in &pl.segs {
                     let t = self.tmp();
                     let code = match seg {
-                        PSeg::Field(fid) => format!("{t} = mz_field({cur}, {fid}, {tsite});"),
+                        PSeg::Field(fid) => format!("{t} = mz_field_ic({cur}, {fid}, {}, {tsite});", self.ic()),
                         PSeg::Tup(i) => format!("{t} = mz_tup({cur}, {i}, {tsite});"),
                         PSeg::Key(k) => format!("{t} = mz_index({cur}, {}, {tsite});", k.c),
                     };
@@ -2455,7 +2551,8 @@ impl<'a> Gen<'a> {
                 let rv = self.expr(value);
                 let t = self.tmp();
                 let ssite = self.site(span);
-                self.emit(&format!("{t} = mz_arith({}, {cur}, {}, {ssite});", Self::opcode(op), rv.c));
+                let code = self.typed_arith(target, value, op, &cur, &rv.c, &ssite).unwrap_or_else(|| format!("mz_arith({}, {cur}, {}, {ssite})", Self::opcode(op), rv.c));
+                self.emit(&format!("{t} = {code};"));
                 self.rel(&rv);
                 t
             }
@@ -2477,7 +2574,7 @@ impl<'a> Gen<'a> {
             PSeg::Field(fid) if drop_old => format!("{{ V *s = mz_mut_field({last}, {fid}, {tsite}); mz_rdrop(*s, site); mz_drop(*s); *s = {nv}; }}"),
             PSeg::Tup(i) if drop_old => format!("{{ V *s = mz_mut_tup({last}, {i}, {tsite}); mz_rdrop(*s, site); mz_drop(*s); *s = {nv}; }}"),
             PSeg::Key(k) => format!("mz_set_index({last}, {}, {nv}, {tsite});", k.c),
-            PSeg::Field(fid) => format!("{{ V *s = mz_mut_field({last}, {fid}, {tsite}); mz_drop(*s); *s = {nv}; }}"),
+            PSeg::Field(fid) => format!("{{ V *s = mz_mut_field_ic({last}, {fid}, {}, {tsite}); mz_drop(*s); *s = {nv}; }}", self.ic()),
             PSeg::Tup(i) => format!("{{ V *s = mz_mut_tup({last}, {i}, {tsite}); mz_drop(*s); *s = {nv}; }}"),
         };
         self.emit(&code);
@@ -2871,7 +2968,10 @@ impl<'a> Gen<'a> {
         let site = self.site(e.span);
         let access = match name.parse::<usize>() {
             Ok(i) => format!("mz_tup({}, {i}, {site})", v.c),
-            Err(_) => format!("mz_field({}, {}, {site})", v.c, self.fid(name)),
+            Err(_) => {
+                let fid = self.fid(name);
+                format!("mz_field_ic({}, {fid}, {}, {site})", v.c, self.ic())
+            }
         };
         self.borrow_from(e, v, access)
     }

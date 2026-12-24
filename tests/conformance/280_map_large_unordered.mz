@@ -1,0 +1,45 @@
+// Maps with many keys inserted out of order: lookups, updates, removal, iteration order,
+// equality and display stay in key order (the native runtime hashes large maps).
+// expect-output: 40 Some(17) None true false
+// expect-output: [0, 1, 2, 3, 4] [39, 38, 37] 780
+// expect-output: 39 None Some(8) true
+// expect-output: 5 [1, 2, 3, 5, 8]
+// expect-output: {"a": 3, "b": 2, "c": 1, "d": 1}
+// expect-output: 20 Some(0.0) true
+fn main(sys: System) -> Unit {
+  var m: Map[Int, Int] = Map.empty()
+  for i in 0..<40 {
+    let k = i * 17 % 40
+    m[k] = i
+  }
+  sys.out.print_line(
+    "${m.len()} ${m.get(9)} ${m.get(40)} ${m.contains_key(0)} ${m.contains_key(-1)}",
+  )
+  let ks = m.keys()
+  var sum = 0
+  for (k, v) in m {
+    sum += k
+  }
+  sys.out.print_line("${ks.slice(0, 5)} ${ks.slice(37, 40).reverse()} ${sum}")
+  var n = m
+  let gone = n.remove(5)
+  n[8] = 8
+  sys.out.print_line("${n.len()} ${n.get(5)} ${n.get(8)} ${m != n}")
+  let s = Set.from([8, 3, 5, 1, 2, 3, 8, 1])
+  sys.out.print_line("${s.len()} ${s.to_list()}")
+  var w: Map[String, Int] = Map.empty()
+  for word in "d c b a b a a".split(" ") {
+    w[word] = w.get_or(word, 0) + 1
+  }
+  sys.out.print_line("${w}")
+  var f: Map[Float64, Int] = Map.empty()
+  for i in 0..<20 {
+    f[(10 - i).to_float() / 2.0] = i
+  }
+  var g: Map[Float64, Int] = Map.empty()
+  for i in 0..<20 {
+    let j = 19 - i
+    g[(10 - j).to_float() / 2.0] = j
+  }
+  sys.out.print_line("${f.len()} ${f.keys().get(9)} ${f == g}")
+}

@@ -55,7 +55,7 @@ fn check(path: &Path, tmp: &Path, wasmtime: Option<&str>) -> Outcome {
         let _ = std::fs::remove_file(&wasm);
         return Outcome::Built(size);
     };
-    let interp = out(Command::new(mizan).arg("run").arg(file).args(&args).current_dir(dir));
+    let interp = out(Command::new(mizan).env("MIZAN_ENGINE", "interp").arg("run").arg(file).args(&args).current_dir(dir));
     let interp = (interp.0, interp.1, strip_warnings(&interp.2));
     let got = out(Command::new(wt).args(["run", "-W", "max-wasm-stack=33554432", "-W", "stack-switching=y", "--dir", "."]).arg(&wasm).args(&args).current_dir(dir));
     let _ = std::fs::remove_file(&wasm);

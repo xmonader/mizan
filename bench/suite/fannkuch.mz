@@ -1,0 +1,63 @@
+// The fannkuch-redux benchmark of the Computer Language Benchmarks Game, n = 9:
+// in-place updates of small integer lists.
+fn fannkuch(n: Int) -> (Int, Int) {
+  var perm1: List[Int] = []
+  var count: List[Int] = []
+  for i in 0..<n {
+    perm1.push(i)
+    count.push(0)
+  }
+  var max_flips = 0
+  var checksum = 0
+  var perm_count = 0
+  var r = n
+  loop {
+    while r != 1 {
+      count[r - 1] = r
+      r -= 1
+    }
+    var perm = perm1 // a copy: the swaps below copy on first write
+    var flips = 0
+    var k = perm[0]
+    while k != 0 {
+      var i = 0
+      var j = k
+      while i < j {
+        let t = perm[i]
+        perm[i] = perm[j]
+        perm[j] = t
+        i += 1
+        j -= 1
+      }
+      flips += 1
+      k = perm[0]
+    }
+    if flips > max_flips { max_flips = flips }
+    checksum += if perm_count % 2 == 0 { flips } else { -flips }
+    // next permutation
+    var done = true
+    while r != n {
+      let p0 = perm1[0]
+      var i = 0
+      while i < r {
+        perm1[i] = perm1[i + 1]
+        i += 1
+      }
+      perm1[r] = p0
+      count[r] = count[r] - 1
+      if count[r] > 0 {
+        done = false
+        break
+      }
+      r += 1
+    }
+    if done { break }
+    perm_count += 1
+  }
+  (checksum, max_flips)
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (c, m) = fannkuch(9)
+  sys.out.print_line("${c}\nPfannkuchen(9) = ${m}")
+}

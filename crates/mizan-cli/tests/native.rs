@@ -42,7 +42,7 @@ fn check(path: &Path, tmp: &Path) -> Outcome {
         args = ["--top", "3", "sample.txt"].map(String::from).to_vec();
     }
     let mizan = env!("CARGO_BIN_EXE_mizan");
-    let interp = out(Command::new(mizan).arg("run").arg(file).args(&args).current_dir(dir));
+    let interp = out(Command::new(mizan).env("MIZAN_ENGINE", "interp").arg("run").arg(file).args(&args).current_dir(dir));
     // Warnings are reported when the program is checked: by `mizan run` and by `mizan build`, not by the executable.
     let interp = (interp.0, interp.1, strip_warnings(&interp.2));
     let exe = tmp.join(path.file_stem().unwrap());

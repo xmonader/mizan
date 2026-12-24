@@ -20,7 +20,7 @@ pub enum Value<'a> {
     Sized(IntKind, i64),
     Float(f64),
     Bool(bool),
-    Str(Rc<str>),
+    Str(Rc<String>),
     List(Rc<Vec<Value<'a>>>),
     Map(Rc<BTreeMap<Key<'a>, Value<'a>>>),
     Tuple(Rc<Vec<Value<'a>>>),
@@ -354,8 +354,8 @@ pub fn ok(v: Value) -> Value {
 pub fn err(v: Value) -> Value {
     variant("Result", "Err", vec![("error".into(), v)])
 }
-pub fn string<'a>(s: impl Into<Rc<str>>) -> Value<'a> {
-    Value::Str(s.into())
+pub fn string<'a>(s: impl Into<String>) -> Value<'a> {
+    Value::Str(Rc::new(s.into()))
 }
 pub fn io_error<'a>(msg: String) -> Value<'a> {
     Value::Record(Rc::new(Rec { name: "IoError".into(), fields: vec![("message".into(), string(msg))] }))

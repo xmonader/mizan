@@ -241,7 +241,7 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<(Value<'a>, Vec<(usize
                 // SAFETY: a non-null CStr result is a NUL-terminated string owned by C.
                 let s = unsafe { CStr::from_ptr(r as *const c_char) };
                 let s = s.to_str().map_err(|_| format!("foreign function `{}` returned a CStr that is not valid UTF-8", d.name))?;
-                Value::Str(Rc::from(s))
+                Value::Str(Rc::new(s.to_string()))
             }
             CKind::Unit | CKind::Double => Value::Unit,
         };

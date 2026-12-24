@@ -1,0 +1,40 @@
+// JSON: build a document of 20 000 objects, serialize it, parse it back and read every
+// field, three times (std.json, which is written in Mizan).
+import std.json.{Json, JsonError}
+
+fn document(n: Int) -> Json {
+  var items: List[Json] = []
+  for i in 0..<n {
+    items.push(JsonObj(fields: [
+      ("id", JsonInt(n: i)),
+      ("name", JsonStr(s: "item-${i}")),
+      ("price", JsonNum(n: i.to_float() * 1.5)),
+      ("tags", JsonArr(items: [JsonStr(s: "a"), JsonStr(s: "b\"q")])),
+      ("ok", JsonBool(b: i % 3 == 0)),
+    ]))
+  }
+  JsonObj(fields: [("items", JsonArr(items: items))])
+}
+
+fn main(sys: System) -> Result[Unit, JsonError] {
+  let doc = document(20000)
+  var bytes = 0
+  var ids = 0
+  var price = 0.0
+  var oks = 0
+  var round = 0
+  while round < 3 {
+    let text = doc.stringify()
+    bytes += if text.len() > 0 { 0 } else { 1 }
+    let back = Json.parse(text)?
+    for it in back.get("items").and_then(fn(x) => x.as_list()).or([]) {
+      ids += it.get("id").and_then(fn(x) => x.as_int()).or(0)
+      price += it.get("price").and_then(fn(x) => x.as_float()).or(0.0)
+      if it.get("ok").and_then(fn(x) => x.as_bool()).or(false) { oks += 1 }
+      bytes += it.get("name").and_then(fn(x) => x.as_str()).or("").len()
+    }
+    round += 1
+  }
+  sys.out.print_line("${bytes} ${ids} ${price.format(1)} ${oks}")
+  Ok(())
+}

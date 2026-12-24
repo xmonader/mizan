@@ -243,7 +243,7 @@ fn deep<'a>(v: &Value<'a>) -> Value<'a> {
         fs.iter().map(|(n, x)| (Rc::from(&**n), deep(x))).collect()
     }
     match v {
-        Value::Str(s) => Value::Str(Rc::from(&**s)),
+        Value::Str(s) => Value::Str(Rc::new(String::clone(s))),
         Value::List(l) => Value::List(Rc::new(l.iter().map(deep).collect())),
         Value::Tuple(l) => Value::Tuple(Rc::new(l.iter().map(deep).collect())),
         Value::Map(m) => Value::Map(Rc::new(m.iter().map(|(k, x)| (Key(deep(&k.0)), deep(x))).collect())),
@@ -272,10 +272,10 @@ fn list_of<'a>(v: &Value<'a>) -> Rc<Vec<Value<'a>>> {
     }
 }
 
-fn str_of<'a>(v: &Value<'a>) -> Rc<str> {
+fn str_of<'a>(v: &Value<'a>) -> Rc<String> {
     match v {
         Value::Str(s) => s.clone(),
-        _ => "".into(),
+        _ => Rc::default(),
     }
 }
 
@@ -1408,6 +1408,25 @@ impl<'a> Interp<'a> {
                 },
                 StmtKind::Assign { target, op, value } => {
                     let place = self.eval_place(target)?;
+                    // `s += t` on a local string that only this variable holds appends in place
+                    // (amortized linear string building). The old value is read before `t` runs,
+                    // as below: if evaluating `t` replaced the variable, the general path is taken.
+                    if *op == Some(BinOp::Add) && place.path.is_empty() && !self.info.ann.own.drop_old.contains(&target.id) {
+                        if let Value::Str(cur) = &self.env[place.slot].1 {
+                            let cur = cur.clone();
+                            let rv = self.eval(value)?;
+                            if let (Value::Str(now), Value::Str(y)) = (&mut self.env[place.slot].1, &rv) {
+                                if Rc::ptr_eq(now, &cur) {
+                                    drop(cur);
+                                    Rc::make_mut(now).push_str(y);
+                                    continue;
+                                }
+                            }
+                            let nv = self.arith(BinOp::Add, Value::Str(cur), rv, s.span)?;
+                            self.place_set(&place, nv, target.span)?;
+                            continue;
+                        }
+                    }
                     let nv = match op {
                         None => self.eval(value)?,
                         Some(op) => {

@@ -14,13 +14,19 @@ mod debug;
 mod doc;
 mod nprof;
 mod profile;
+mod fastrun;
 mod repl;
 mod testrun;
 
 const USAGE: &str = "usage:
-  mizan run <file.mz|project> [--trust-proofs] [--elide-proved-checks] [--profile] [--profile-out F]
-            [program args...]             check, then run `main`; --profile prints a flat profile and
-                                          writes folded stacks (default mizan-profile.folded)
+  mizan run [--engine auto|native|interp] <file.mz|project> [--trust-proofs] [--elide-proved-checks]
+            [--profile] [--profile-out F]
+            [program args...]             check, then run `main`: as a cached native executable when the
+                                          C backend supports the program and a C compiler is found,
+                                          else in the interpreter (docs/performance.md); --profile runs
+                                          in the interpreter, prints a flat profile and writes folded
+                                          stacks (default mizan-profile.folded)
+  mizan cache dir | clean                 print or empty the cache of `mizan run` executables
   mizan check <file.mz|project> [--format json]   type-check only
   mizan expand <file.mz|project>                  print the program after macro expansion
   mizan core <file.mz> [entry]                    print the Mizan Core term of `entry` (no parameters)
@@ -114,6 +120,9 @@ fn real_main() -> u8 {
     if args.first().map(|a| a == "build").unwrap_or(false) {
         return build::build(&args[1..]);
     }
+    if args.first().map(|a| a == "cache").unwrap_or(false) {
+        return fastrun::cache_main(&args[1..]);
+    }
     if args.len() == 1 && args[0] == "repl" {
         return repl::run();
     }
@@ -138,6 +147,39 @@ fn real_main() -> u8 {
             true
         }
         _ => false,
+    };
+    // `mizan run --engine auto|native|interp <file>` (docs/performance.md); only before the file,
+    // so program arguments are never taken.
+    let mut engine = None;
+    while args.first().map(|a| a == "run").unwrap_or(false) && args.get(1).map(|a| a.starts_with("--engine")).unwrap_or(false) {
+        let v = if let Some(v) = args[1].strip_prefix("--engine=") {
+            let v = v.to_string();
+            args.remove(1);
+            v
+        } else if args[1] == "--engine" && args.len() > 2 {
+            args.remove(1);
+            args.remove(1)
+        } else {
+            eprintln!("error: `--engine` needs a value (auto, native or interp)");
+            return 1;
+        };
+        match fastrun::Engine::parse(&v) {
+            Some(e) => engine = Some(e),
+            None => {
+                eprintln!("error: unknown engine `{v}` (expected auto, native or interp)");
+                return 1;
+            }
+        }
+    }
+    let engine = match engine {
+        Some(e) => e,
+        None => match fastrun::Engine::from_env() {
+            Ok(e) => e,
+            Err(m) => {
+                eprintln!("{m}");
+                return 1;
+            }
+        },
     };
     let elide = match args.iter().position(|a| a == ELIDE_FLAG) {
         Some(i) if matches!(args.first().map(String::as_str), Some("run" | "test")) => {
@@ -225,6 +267,8 @@ fn real_main() -> u8 {
     }
     let mut sm = SourceMap::default();
     let is_project = std::path::Path::new(&file).is_dir();
+    // The source of a single-file `run`, for the source index of the native cache.
+    let mut front_src: Option<String> = None;
     let (mods, info, diags) = if is_project {
         let (p, o, d) = mizan_check::project::analyze(&mut sm, std::path::Path::new(&file));
         (p.modules, o, d)
@@ -236,6 +280,12 @@ fn real_main() -> u8 {
                 return 1;
             }
         };
+        if cmd == "run" && !trust && !elide && prof_out.is_none() {
+            if let Some(code) = fastrun::run_cached_source(&file, &src, &args, engine) {
+                return code;
+            }
+            front_src = Some(src.clone());
+        }
         mizan_check::analyze(&mut sm, &file, &src)
     };
     if !diags.is_empty() {
@@ -251,11 +301,14 @@ fn real_main() -> u8 {
         }
         return 1;
     }
+    let mut warned = String::new();
     for w in &info.warnings {
         if json {
             println!("{}", w.to_json(&sm));
         } else {
-            eprint!("{}", w.render(&sm));
+            let r = w.render(&sm);
+            eprint!("{r}");
+            warned.push_str(&r);
         }
     }
     if cmd == "prove" {
@@ -288,6 +341,12 @@ fn real_main() -> u8 {
                 let what = if is_project { format!("`{file}/src/main.mz`") } else { format!("`{file}`") };
                 eprintln!("error[M0801]: {what} has no `main` function");
                 return 1;
+            }
+            if engine != fastrun::Engine::Interp && prof_out.is_none() {
+                let front = front_src.as_deref().map(|s| (file.as_str(), s, warned.as_str()));
+                if let Some(code) = fastrun::run(&mods, &info, &sm, &args, engine, front) {
+                    return code;
+                }
             }
             let mut it = Interp::new(&mods, &info, &sm, out, args);
             let prof = prof_out.as_ref().map(|_| std::rc::Rc::new(std::cell::RefCell::new(profile::Profiler::default())));

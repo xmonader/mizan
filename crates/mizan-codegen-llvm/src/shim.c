@@ -21,6 +21,7 @@ void mzl_sb_done(void *b, V *o) { *o = sb_done((MzSB *)b); free(b); }
 void mzl_vec_from(V *o, int t, V *xs, int64_t n) { *o = mz_vec_from(t, xs, n); }
 void mzl_neg(V *o, V *a, const char *s) { *o = mz_neg(*a, s); }
 void mzl_arith(V *o, int op, V *a, V *b, const char *s) { *o = mz_arith(op, *a, *b, s); }
+void mzl_add_into(V *a, int op, V *b, const char *s) { *a = mz_add_into(op, *a, *b, s); }
 MZ_NORET void mzl_ovf(int op, int64_t x, int64_t y, const char *s) { mz_panicf(s, "integer overflow: %lld %s %lld", (long long)x, mz_opsym[op], (long long)y); }
 MZ_NORET void mzl_divzero(int op, int64_t x, const char *s) { mz_panicf(s, "division by zero: %lld %s 0", (long long)x, mz_opsym[op]); }
 int mzl_eq(V *a, V *b) { return mz_eq(*a, *b); }
