@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>std.web - Mizan API</title>
+<meta name="description" content="std.web: a small web framework on std.http (docs/web.md).">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html" aria-current="page">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Module <code>std.web</code></h1>
+    <p>std.web: a small web framework on std.http (docs/web.md).</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#overview">Overview</a></li>
+      <li><a href="#records">Records</a></li>
+      <li><a href="#fns">Functions</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="overview" aria-labelledby="overview-h">
+      <h2 id="overview-h">Overview<a class="anchor" href="#overview" aria-label="Link to this section">#</a></h2>
+<p>std.web: a small web framework on std.http (docs/web.md). An <code>App</code> holds routes with path
+parameters and a middleware chain; <code>app.handler()</code> is the <code>fn(Request) -&gt; Response</code> that
+<code>std.http.serve</code> runs for each request, and <code>app.handle(req)</code> runs one request directly
+(no sockets), which is how handlers are tested.</p>
+<p>Source: <a href="https://github.com/xmonader/mizan/blob/main/crates/mizan-check/src/std/web.mz"><code>&lt;std.web&gt;</code></a></p>
+    </section>
+    <section id="records" aria-labelledby="records-h">
+      <h2 id="records-h">Records<a class="anchor" href="#records" aria-label="Link to this section">#</a></h2>
+<h3 id="record.Ctx"><code>record</code> Ctx<a class="anchor" href="#record.Ctx" aria-label="Link to Ctx">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">Ctx</span> {
+  req: <span class="c-ty">Request</span>
+  params: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>]
+  values: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>]
+}</code></pre>
+<p>One request as a handler sees it: the request, the path parameters of the matched route
+(<code>:id</code> and <code>*rest</code>), and values that middleware passes on (<code>with_value</code>, <code>value</code>).</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Ctx</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">new</span>(req: <span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Ctx</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">method</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">path</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">body</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">param</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+<dd><p>A path parameter of the matched route (<code>""</code> when the route has none of that name).</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">query</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">String</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">header</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">String</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">value</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">String</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_value</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>, value: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Ctx</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">cookies</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>]</code></dt>
+<dd><p>The cookies the request sent (<code>Cookie: a=1; b=2</code>), percent-decoded.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">cookie</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">String</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">form</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>]</code></dt>
+<dd><p>The fields of an <code>application/x-www-form-urlencoded</code> body (empty for other content types).</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">json</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Json</span>, <span class="c-ty">Response</span>]</code></dt>
+<dd><p>The body as JSON, or a 400 response that says why it is not.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">decode</span>[<span class="c-ty">T</span>](<span class="c-con">self</span>, parse: <span class="c-kw">fn</span>(<span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">T</span>, <span class="c-ty">String</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">T</span>, <span class="c-ty">Response</span>]</code></dt>
+<dd><p>The body decoded by <code>parse</code> (for example <code>User.from_json</code> from <code>@derive(Json)</code>), or a 400
+response that says why it could not be.</p>
+</dd>
+</dl>
+<h3 id="record.Route"><code>record</code> Route<a class="anchor" href="#record.Route" aria-label="Link to Route">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">Route</span> {
+  method: <span class="c-ty">String</span>
+  segs: <span class="c-ty">List</span>[<span class="c-ty">String</span>]
+  handler: <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>
+}</code></pre>
+<h3 id="record.App"><code>record</code> App<a class="anchor" href="#record.App" aria-label="Link to App">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">App</span> {
+  routes: <span class="c-ty">List</span>[<span class="c-ty">Route</span>]
+  middleware: <span class="c-ty">List</span>[<span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>, <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>]
+  not_found: <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>
+}</code></pre>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">App</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">new</span>() <span class="c-op">-&gt;</span> <span class="c-ty">App</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">route</span>(<span class="c-con">self</span>, method: <span class="c-ty">String</span>, pattern: <span class="c-ty">String</span>, handler: <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">App</span></code></dt>
+<dd><p>A route: <code>pattern</code> is a path whose segments may be <code>:name</code> (one segment) or, last,
+<code>*name</code> (the rest of the path). Routes are tried in the order they were added; a GET
+route also answers HEAD. A path that matches only other methods answers 405 with <code>Allow</code>.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">get</span>(<span class="c-con">self</span>, pattern: <span class="c-ty">String</span>, handler: <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">App</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">post</span>(<span class="c-con">self</span>, pattern: <span class="c-ty">String</span>, handler: <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">App</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">put</span>(<span class="c-con">self</span>, pattern: <span class="c-ty">String</span>, handler: <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">App</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">patch</span>(<span class="c-con">self</span>, pattern: <span class="c-ty">String</span>, handler: <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">App</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">delete</span>(<span class="c-con">self</span>, pattern: <span class="c-ty">String</span>, handler: <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">App</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">wrap</span>(<span class="c-con">self</span>, mw: <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>, <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">App</span></code></dt>
+<dd><p>Middleware runs in the order added, around routing: the first added is outermost.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_not_found</span>(<span class="c-con">self</span>, handler: <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">App</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">static_files</span>(<span class="c-con">self</span>, prefix: <span class="c-ty">String</span>, fs: <span class="c-ty">FsRead</span>, dir: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">App</span></code></dt>
+<dd><p>Serve the files under <code>dir</code> (read through <code>fs</code>) at <code>prefix/...</code>. Only text files (the
+body is a <code>String</code>); paths with <code>..</code>, empty or hidden segments answer 404.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">handle</span>(<span class="c-con">self</span>, req: <span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></dt>
+<dd><p>Run one request through the middleware and the routes.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">handler</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-kw">fn</span>(<span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></dt>
+<dd><p>The handler to give <code>std.http.serve</code>.</p>
+</dd>
+</dl>
+<h3 id="record.Cookie"><code>record</code> Cookie<a class="anchor" href="#record.Cookie" aria-label="Link to Cookie">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">Cookie</span> {
+  name: <span class="c-ty">String</span>
+  value: <span class="c-ty">String</span>
+  path: <span class="c-ty">String</span>
+  max_age: <span class="c-ty">Option</span>[<span class="c-ty">Int</span>]
+  http_only: <span class="c-ty">Bool</span>
+  secure: <span class="c-ty">Bool</span>
+  same_site: <span class="c-ty">String</span>
+}</code></pre>
+<p>A cookie to set with <code>set_cookie</code>. <code>Cookie.new</code> gives path <code>/</code>, HttpOnly, SameSite=Lax, no
+Max-Age (a session cookie) and not Secure. The value is percent-encoded when it is sent and
+decoded by <code>Ctx.cookie</code>.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Cookie</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">new</span>(name: <span class="c-ty">String</span>, value: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Cookie</span></code></dt>
+</dl>
+    </section>
+    <section id="fns" aria-labelledby="fns-h">
+      <h2 id="fns-h">Functions<a class="anchor" href="#fns" aria-label="Link to this section">#</a></h2>
+<h3 id="fn.error_response"><code>fn</code> error_response<a class="anchor" href="#fn.error_response" aria-label="Link to error_response">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">error_response</span>(status: <span class="c-ty">Int</span>, message: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></pre>
+<p><code>{"error": message}</code> with <code>status</code>.</p>
+<h3 id="fn.json_response"><code>fn</code> json_response<a class="anchor" href="#fn.json_response" aria-label="Link to json_response">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">json_response</span>(status: <span class="c-ty">Int</span>, value: <span class="c-ty">Json</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></pre>
+<p>A JSON response from a <code>Json</code> value.</p>
+<h3 id="fn.redirect"><code>fn</code> redirect<a class="anchor" href="#fn.redirect" aria-label="Link to redirect">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">redirect</span>(status: <span class="c-ty">Int</span>, location: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></pre>
+<p>A redirect (<code>303 See Other</code> after a form post, <code>302</code>, <code>301</code>, <code>307</code>, <code>308</code>).</p>
+<h3 id="fn.set_cookie"><code>fn</code> set_cookie<a class="anchor" href="#fn.set_cookie" aria-label="Link to set_cookie">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">set_cookie</span>(resp: <span class="c-ty">Response</span>, cookie: <span class="c-ty">Cookie</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></pre>
+<p><code>resp</code> with one more <code>Set-Cookie</code> field.</p>
+<h3 id="fn.clear_cookie"><code>fn</code> clear_cookie<a class="anchor" href="#fn.clear_cookie" aria-label="Link to clear_cookie">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">clear_cookie</span>(resp: <span class="c-ty">Response</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></pre>
+<p><code>resp</code> with a <code>Set-Cookie</code> that removes cookie <code>name</code> (Max-Age=0).</p>
+<h3 id="fn.content_type_for"><code>fn</code> content_type_for<a class="anchor" href="#fn.content_type_for" aria-label="Link to content_type_for">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">content_type_for</span>(name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></pre>
+<p>The content type for a file name, by its extension.</p>
+<h3 id="fn.logger"><code>fn</code> logger<a class="anchor" href="#fn.logger" aria-label="Link to logger">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">logger</span>(<span class="c-kw">sink</span>: <span class="c-kw">fn</span>(<span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span>) <span class="c-op">-&gt;</span> <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>, <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></pre>
+<p>Middleware: one line per request through <code>sink</code>: <code>GET /path 200</code>.</p>
+<h3 id="fn.recover"><code>fn</code> recover<a class="anchor" href="#fn.recover" aria-label="Link to recover">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">recover</span>(on_panic: <span class="c-kw">fn</span>(<span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span>) <span class="c-op">-&gt;</span> <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>, <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></pre>
+<p>Middleware: a handler that panics answers 500 (<code>{"error": "internal server error"}</code>) and the
+panic message goes to <code>on_panic</code>. The handler runs in an isolated task, so its siblings and
+the server go on.</p>
+<h3 id="fn.cors"><code>fn</code> cors<a class="anchor" href="#fn.cors" aria-label="Link to cors">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">cors</span>(origins: <span class="c-ty">List</span>[<span class="c-ty">String</span>], methods: <span class="c-ty">List</span>[<span class="c-ty">String</span>], headers: <span class="c-ty">List</span>[<span class="c-ty">String</span>]) <span class="c-op">-&gt;</span> <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>, <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></pre>
+<p>Middleware: CORS for the listed origins (<code>["*"]</code> for any). Answers preflight <code>OPTIONS</code>
+requests with 204 and adds <code>Access-Control-Allow-Origin</code> to responses for a listed origin.</p>
+<h3 id="fn.body_limit"><code>fn</code> body_limit<a class="anchor" href="#fn.body_limit" aria-label="Link to body_limit">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">body_limit</span>(max: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>, <span class="c-kw">fn</span>(<span class="c-ty">Ctx</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></pre>
+<p>Middleware: requests whose body is longer than <code>max</code> bytes answer 413 without reaching the
+handler (the server's own <code>HttpLimits.max_body_bytes</code> still applies first).</p>
+<h3 id="fn.test_request"><code>fn</code> test_request<a class="anchor" href="#fn.test_request" aria-label="Link to test_request">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">test_request</span>(method: <span class="c-ty">String</span>, target: <span class="c-ty">String</span>, headers: <span class="c-ty">List</span>[(<span class="c-ty">String</span>, <span class="c-ty">String</span>)], body: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Request</span></code></pre>
+<p>A request for tests and for <code>App.handle</code>: <code>method</code>, <code>target</code> (path and query), headers and body.</p>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

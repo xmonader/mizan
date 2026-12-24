@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>std.sql - Mizan API</title>
+<meta name="description" content="std.sql: values, rows and errors shared by std.sqlite and std.postgres (docs/db.md).">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html" aria-current="page">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Module <code>std.sql</code></h1>
+    <p>std.sql: values, rows and errors shared by std.sqlite and std.postgres (docs/db.md).</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#overview">Overview</a></li>
+      <li><a href="#records">Records</a></li>
+      <li><a href="#enums">Enums</a></li>
+      <li><a href="#fns">Functions</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="overview" aria-labelledby="overview-h">
+      <h2 id="overview-h">Overview<a class="anchor" href="#overview" aria-label="Link to this section">#</a></h2>
+<p>std.sql: values, rows and errors shared by std.sqlite and std.postgres (docs/db.md).
+Queries take their parameters as a separate list (<code>$1</code>, <code>$2</code> in PostgreSQL, <code>?</code> or <code>?1</code> in
+SQLite): text is never spliced into SQL.</p>
+<p>Source: <a href="https://github.com/xmonader/mizan/blob/main/crates/mizan-check/src/std/sql.mz"><code>&lt;std.sql&gt;</code></a></p>
+    </section>
+    <section id="records" aria-labelledby="records-h">
+      <h2 id="records-h">Records<a class="anchor" href="#records" aria-label="Link to this section">#</a></h2>
+<h3 id="record.DbError"><code>record</code> DbError<a class="anchor" href="#record.DbError" aria-label="Link to DbError">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">DbError</span> {
+  code: <span class="c-ty">String</span>
+  message: <span class="c-ty">String</span>
+}</code></pre>
+<p><code>code</code> is the database's own error code (<code>SQLITE_CONSTRAINT_UNIQUE</code>, the PostgreSQL SQLSTATE
+such as <code>23505</code>), or one of <code>usage</code>, <code>type</code>, <code>connection</code>, <code>protocol</code>, <code>auth</code>.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">DbError</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">to_string</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+</dl>
+<h3 id="record.Row"><code>record</code> Row<a class="anchor" href="#record.Row" aria-label="Link to Row">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">Row</span> {
+  columns: <span class="c-ty">List</span>[<span class="c-ty">String</span>]
+  values: <span class="c-ty">List</span>[<span class="c-ty">SqlValue</span>]
+}</code></pre>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Row</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">get</span>(<span class="c-con">self</span>, column: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">SqlValue</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">at</span>(<span class="c-con">self</span>, index: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">SqlValue</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">value</span>(<span class="c-con">self</span>, column: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">SqlValue</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">int</span>(<span class="c-con">self</span>, column: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Int</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">float</span>(<span class="c-con">self</span>, column: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Float64</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">text</span>(<span class="c-con">self</span>, column: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">String</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">bool</span>(<span class="c-con">self</span>, column: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Bool</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>A boolean column; SQLite stores booleans as the integers 0 and 1.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">opt_int</span>(<span class="c-con">self</span>, column: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Option</span>[<span class="c-ty">Int</span>], <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">opt_text</span>(<span class="c-con">self</span>, column: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Option</span>[<span class="c-ty">String</span>], <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">to_json</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Json</span></code></dt>
+<dd><p>The row as a JSON object, column names as keys, in column order.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">decode</span>[<span class="c-ty">T</span>](<span class="c-con">self</span>, parse: <span class="c-kw">fn</span>(<span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">T</span>, <span class="c-ty">String</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">T</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>The row decoded into a record by <code>parse</code> (for example <code>User.from_json</code> from
+<code>@derive(Json)</code>), through its JSON object.</p>
+</dd>
+</dl>
+<h3 id="record.ExecResult"><code>record</code> ExecResult<a class="anchor" href="#record.ExecResult" aria-label="Link to ExecResult">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">ExecResult</span> {
+  rows_affected: <span class="c-ty">Int</span>
+  last_insert_id: <span class="c-ty">Int</span>
+}</code></pre>
+<p>The number of rows a statement changed, and the last inserted row id where the database has
+one (SQLite; 0 for PostgreSQL, which uses <code>RETURNING</code>).</p>
+    </section>
+    <section id="enums" aria-labelledby="enums-h">
+      <h2 id="enums-h">Enums<a class="anchor" href="#enums" aria-label="Link to this section">#</a></h2>
+<h3 id="enum.SqlValue"><code>enum</code> SqlValue<a class="anchor" href="#enum.SqlValue" aria-label="Link to SqlValue">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">enum</span> <span class="c-ty">SqlValue</span> {
+  <span class="c-ty">SqlNull</span>
+  <span class="c-ty">SqlInt</span>
+  <span class="c-ty">SqlFloat</span>
+  <span class="c-ty">SqlText</span>
+  <span class="c-ty">SqlBool</span>
+}</code></pre>
+    </section>
+    <section id="fns" aria-labelledby="fns-h">
+      <h2 id="fns-h">Functions<a class="anchor" href="#fns" aria-label="Link to this section">#</a></h2>
+<h3 id="fn.sql_type_name"><code>fn</code> sql_type_name<a class="anchor" href="#fn.sql_type_name" aria-label="Link to sql_type_name">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">sql_type_name</span>(v: <span class="c-ty">SqlValue</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></pre>
+<h3 id="fn.sql_show"><code>fn</code> sql_show<a class="anchor" href="#fn.sql_show" aria-label="Link to sql_show">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">sql_show</span>(v: <span class="c-ty">SqlValue</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></pre>
+<p>SQL text for a value, for messages and logs (never for building queries).</p>
+<h3 id="fn.decode_rows"><code>fn</code> decode_rows<a class="anchor" href="#fn.decode_rows" aria-label="Link to decode_rows">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">decode_rows</span>[<span class="c-ty">T</span>](rows: <span class="c-ty">List</span>[<span class="c-ty">Row</span>], parse: <span class="c-kw">fn</span>(<span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">T</span>, <span class="c-ty">String</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">List</span>[<span class="c-ty">T</span>], <span class="c-ty">DbError</span>]</code></pre>
+<p>Every row decoded by <code>parse</code>.</p>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

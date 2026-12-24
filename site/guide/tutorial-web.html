@@ -71,7 +71,7 @@ first version of the service is a function you can call directly:</p>
 }
 
 <span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
-  <span class="c-kw">let</span> req <span class="c-op">=</span> <span class="c-ty">Request</span>(method: <span class="c-str">"GET"</span>, path: <span class="c-str">"/"</span>, query: <span class="c-ty">Map</span>.<span class="c-fn">from</span>([(<span class="c-str">"name"</span>, <span class="c-str">"ada"</span>)]), headers: <span class="c-ty">Map</span>.<span class="c-fn">empty</span>(), body: <span class="c-str">""</span>)
+  <span class="c-kw">let</span> req <span class="c-op">=</span> <span class="c-ty">Request</span>(method: <span class="c-str">"GET"</span>, path: <span class="c-str">"/"</span>, query: <span class="c-ty">Map</span>.<span class="c-fn">from</span>([(<span class="c-str">"name"</span>, <span class="c-str">"ada"</span>)]), headers: <span class="c-ty">Map</span>.<span class="c-fn">empty</span>(), body: <span class="c-str">""</span>, target: <span class="c-str">"/?name=ada"</span>, remote: <span class="c-str">"127.0.0.1:50000"</span>)
   <span class="c-kw">let</span> res <span class="c-op">=</span> <span class="c-fn">hello</span>(req)
   sys.out.<span class="c-fn">print</span>(res.body)
 }</code></pre></figure>
@@ -180,6 +180,8 @@ inside a function that returns <code>Option</code> stops at the first <code>None
   query: <span class="c-ty">Map</span>.<span class="c-fn">empty</span>(),
   headers: <span class="c-ty">Map</span>.<span class="c-fn">empty</span>(),
   body: body,
+  target: path,
+  remote: <span class="c-str">"127.0.0.1:50000"</span>,
 )
 
 <span class="c-kw">test</span> <span class="c-str">"health"</span> {

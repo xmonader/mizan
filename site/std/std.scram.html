@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>std.scram - Mizan API</title>
+<meta name="description" content="std.scram: what SCRAM-SHA-256 authentication (RFC 5802, RFC 7677) needs, for std.postgres: SHA-256, HMAC-SHA-256, PBKDF2-HMAC-SHA-256 (the built-in methods sha256, hmac_sha256, pbkdf2_sha256 on byte lists) and base64, over bytes as ListInt] (0..255).">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html" aria-current="page">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Module <code>std.scram</code></h1>
+    <p>std.scram: what SCRAM-SHA-256 authentication (RFC 5802, RFC 7677) needs, for std.postgres: SHA-256, HMAC-SHA-256, PBKDF2-HMAC-SHA-256 (the built-in methods sha256, hmac_sha256, pbkdf2_sha256 on byte lists) and base64, over bytes as ListInt] (0..255).</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#overview">Overview</a></li>
+      <li><a href="#records">Records</a></li>
+      <li><a href="#fns">Functions</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="overview" aria-labelledby="overview-h">
+      <h2 id="overview-h">Overview<a class="anchor" href="#overview" aria-label="Link to this section">#</a></h2>
+<p>std.scram: what SCRAM-SHA-256 authentication (RFC 5802, RFC 7677) needs, for std.postgres:
+SHA-256, HMAC-SHA-256, PBKDF2-HMAC-SHA-256 (the built-in methods <code>sha256</code>, <code>hmac_sha256</code>,
+<code>pbkdf2_sha256</code> on byte lists) and base64, over bytes as <code>List[Int]</code> (0..255). Small and
+self-contained; meant to be folded into a general crypto module when one exists.</p>
+<p>Source: <a href="https://github.com/xmonader/mizan/blob/main/crates/mizan-check/src/std/scram.mz"><code>&lt;std.scram&gt;</code></a></p>
+    </section>
+    <section id="records" aria-labelledby="records-h">
+      <h2 id="records-h">Records<a class="anchor" href="#records" aria-label="Link to this section">#</a></h2>
+<h3 id="record.ScramFinal"><code>record</code> ScramFinal<a class="anchor" href="#record.ScramFinal" aria-label="Link to ScramFinal">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">ScramFinal</span> {
+  message: <span class="c-ty">String</span>
+  server_signature: <span class="c-ty">String</span>
+}</code></pre>
+<p>The client's side of SCRAM-SHA-256 after the server's first message: the client-final
+message to send and the server signature (<code>v=...</code>) to expect back. <code>client_first_bare</code> is the
+<code>n=...,r=&lt;client nonce&gt;</code> the client sent; <code>password</code> is used as given (no SASLprep).</p>
+    </section>
+    <section id="fns" aria-labelledby="fns-h">
+      <h2 id="fns-h">Functions<a class="anchor" href="#fns" aria-label="Link to this section">#</a></h2>
+<h3 id="fn.sha256"><code>fn</code> sha256<a class="anchor" href="#fn.sha256" aria-label="Link to sha256">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">sha256</span>(data: <span class="c-ty">List</span>[<span class="c-ty">Int</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Int</span>]</code></pre>
+<p>SHA-256 of <code>data</code> (32 bytes).</p>
+<h3 id="fn.hmac_sha256"><code>fn</code> hmac_sha256<a class="anchor" href="#fn.hmac_sha256" aria-label="Link to hmac_sha256">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">hmac_sha256</span>(key: <span class="c-ty">List</span>[<span class="c-ty">Int</span>], msg: <span class="c-ty">List</span>[<span class="c-ty">Int</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Int</span>]</code></pre>
+<p>HMAC-SHA-256 (RFC 2104).</p>
+<h3 id="fn.pbkdf2_sha256"><code>fn</code> pbkdf2_sha256<a class="anchor" href="#fn.pbkdf2_sha256" aria-label="Link to pbkdf2_sha256">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">pbkdf2_sha256</span>(password: <span class="c-ty">List</span>[<span class="c-ty">Int</span>], salt: <span class="c-ty">List</span>[<span class="c-ty">Int</span>], iterations: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Int</span>]</code></pre>
+<p>PBKDF2-HMAC-SHA-256 (RFC 8018) with a 32-byte result.</p>
+<h3 id="fn.xor_bytes"><code>fn</code> xor_bytes<a class="anchor" href="#fn.xor_bytes" aria-label="Link to xor_bytes">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">xor_bytes</span>(a: <span class="c-ty">List</span>[<span class="c-ty">Int</span>], b: <span class="c-ty">List</span>[<span class="c-ty">Int</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Int</span>]</code></pre>
+<h3 id="fn.base64_encode"><code>fn</code> base64_encode<a class="anchor" href="#fn.base64_encode" aria-label="Link to base64_encode">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">base64_encode</span>(data: <span class="c-ty">List</span>[<span class="c-ty">Int</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></pre>
+<p>Standard base64 with <code>=</code> padding.</p>
+<h3 id="fn.base64_decode"><code>fn</code> base64_decode<a class="anchor" href="#fn.base64_decode" aria-label="Link to base64_decode">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">base64_decode</span>(text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">List</span>[<span class="c-ty">Int</span>]]</code></pre>
+<p>Standard base64 (padding optional); None for any other character.</p>
+<h3 id="fn.hex"><code>fn</code> hex<a class="anchor" href="#fn.hex" aria-label="Link to hex">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">hex</span>(data: <span class="c-ty">List</span>[<span class="c-ty">Int</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></pre>
+<h3 id="fn.scram_client_final"><code>fn</code> scram_client_final<a class="anchor" href="#fn.scram_client_final" aria-label="Link to scram_client_final">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">scram_client_final</span>(password: <span class="c-ty">String</span>, client_first_bare: <span class="c-ty">String</span>, server_first: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">ScramFinal</span>, <span class="c-ty">String</span>]</code></pre>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

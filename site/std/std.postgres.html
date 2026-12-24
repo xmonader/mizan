@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>std.postgres - Mizan API</title>
+<meta name="description" content="std.postgres: a PostgreSQL client speaking the frontend/backend protocol 3.0 over std.net (docs/db.md).">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html" aria-current="page">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Module <code>std.postgres</code></h1>
+    <p>std.postgres: a PostgreSQL client speaking the frontend/backend protocol 3.0 over std.net (docs/db.md).</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#overview">Overview</a></li>
+      <li><a href="#records">Records</a></li>
+      <li><a href="#actors">Actors</a></li>
+      <li><a href="#fns">Functions</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="overview" aria-labelledby="overview-h">
+      <h2 id="overview-h">Overview<a class="anchor" href="#overview" aria-label="Link to this section">#</a></h2>
+<p>std.postgres: a PostgreSQL client speaking the frontend/backend protocol 3.0 over std.net
+(docs/db.md). SCRAM-SHA-256 and cleartext password authentication; the simple query protocol
+for scripts and the extended protocol (Parse, Bind, Execute) for every query with parameters;
+named prepared statements; transactions; a pool of connections kept by an actor. Values are
+sent and received in text format; parameters are always sent separately from the SQL.</p>
+<p>Source: <a href="https://github.com/xmonader/mizan/blob/main/crates/mizan-check/src/std/postgres.mz"><code>&lt;std.postgres&gt;</code></a></p>
+    </section>
+    <section id="records" aria-labelledby="records-h">
+      <h2 id="records-h">Records<a class="anchor" href="#records" aria-label="Link to this section">#</a></h2>
+<h3 id="record.PgConfig"><code>record</code> PgConfig<a class="anchor" href="#record.PgConfig" aria-label="Link to PgConfig">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">PgConfig</span> {
+  host: <span class="c-ty">String</span>
+  port: <span class="c-ty">Int</span>
+  user: <span class="c-ty">String</span>
+  password: <span class="c-ty">String</span>
+  database: <span class="c-ty">String</span>
+  application_name: <span class="c-ty">String</span>
+  timeout: <span class="c-ty">Duration</span>
+}</code></pre>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">PgConfig</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">new</span>(host: <span class="c-ty">String</span>, user: <span class="c-ty">String</span>, password: <span class="c-ty">String</span>, database: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">PgConfig</span></code></dt>
+<dd><p>Port 5432, 30 s for connecting and for each read or write.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_port</span>(<span class="c-con">self</span>, port: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">PgConfig</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_timeout</span>(<span class="c-con">self</span>, d: <span class="c-ty">Duration</span>) <span class="c-op">-&gt;</span> <span class="c-ty">PgConfig</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">parse_url</span>(url: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">PgConfig</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p><code>postgres://user:password@host:port/database</code> (user, password and port optional; the
+user and password percent-decoded).</p>
+</dd>
+</dl>
+<h3 id="record.PgConn"><code>record</code> PgConn<a class="anchor" href="#record.PgConn" aria-label="Link to PgConn">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">PgConn</span> {
+  sock: <span class="c-ty">TcpStream</span>
+  pid: <span class="c-ty">Int</span>
+}</code></pre>
+<p>One connection. Each call sends its messages and reads up to the server's ReadyForQuery,
+so a connection can be used again (or returned to a pool) after any call that did not fail
+with code <code>connection</code> or <code>protocol</code>.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">PgConn</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">exec_script</span>(<span class="c-con">self</span>, sql: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>Run SQL text without parameters (several statements separated by <code>;</code>); for schemas and
+migrations. Anything with values in it goes through <code>query</code> or <code>exec</code> with parameters.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">query</span>(<span class="c-con">self</span>, sql: <span class="c-ty">String</span>, params: <span class="c-ty">List</span>[<span class="c-ty">SqlValue</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">List</span>[<span class="c-ty">Row</span>], <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>Run one statement with <code>params</code> (<code>$1</code>, <code>$2</code>, ...) and return its rows.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">query_one</span>(<span class="c-con">self</span>, sql: <span class="c-ty">String</span>, params: <span class="c-ty">List</span>[<span class="c-ty">SqlValue</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Option</span>[<span class="c-ty">Row</span>], <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">exec</span>(<span class="c-con">self</span>, sql: <span class="c-ty">String</span>, params: <span class="c-ty">List</span>[<span class="c-ty">SqlValue</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">ExecResult</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>Run one statement for its effect; <code>rows_affected</code> comes from the command tag.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">prepare</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>, sql: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">PgStatement</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>A named prepared statement; the server infers the parameter types from the SQL.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">begin</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">commit</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">rollback</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">transaction</span>[<span class="c-ty">T</span>](<span class="c-con">self</span>, work: <span class="c-kw">fn</span>(<span class="c-ty">PgConn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">T</span>, <span class="c-ty">DbError</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">T</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>Run <code>work</code> inside BEGIN and COMMIT; ROLLBACK when it returns an error (the error is
+returned). A panic inside <code>work</code> leaves the transaction open on this connection: close it.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">backend_pid</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span></code></dt>
+<dd><p>The server process id of this connection.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">close</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">is_closed</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span></code></dt>
+</dl>
+<h3 id="record.PgStatement"><code>record</code> PgStatement<a class="anchor" href="#record.PgStatement" aria-label="Link to PgStatement">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">PgStatement</span> {
+  conn: <span class="c-ty">PgConn</span>
+  name: <span class="c-ty">String</span>
+  params: <span class="c-ty">Int</span>
+}</code></pre>
+<p>A prepared statement on one connection (<code>PgConn.prepare</code>).</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">PgStatement</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">query</span>(<span class="c-con">self</span>, params: <span class="c-ty">List</span>[<span class="c-ty">SqlValue</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">List</span>[<span class="c-ty">Row</span>], <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">exec</span>(<span class="c-con">self</span>, params: <span class="c-ty">List</span>[<span class="c-ty">SqlValue</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">ExecResult</span>, <span class="c-ty">DbError</span>]</code></dt>
+</dl>
+<h3 id="record.PgPool"><code>record</code> PgPool<a class="anchor" href="#record.PgPool" aria-label="Link to PgPool">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">PgPool</span> {
+  net: <span class="c-ty">Net</span>
+  ffi: <span class="c-ty">Foreign</span>
+  config: <span class="c-ty">PgConfig</span>
+  idle: <span class="c-ty">PgIdle</span>
+}</code></pre>
+<p>Connections to one database, opened on demand and kept for reuse (up to 8 idle). It belongs
+to the scope it was made in: <code>pg_pool(s, net, ffi, config)</code>. Each call takes a connection,
+runs, and gives it back, unless the call failed with a <code>connection</code> or <code>protocol</code> error.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">PgPool</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">get</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">PgConn</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>A connection: an idle one, or a new one.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">put</span>(<span class="c-con">self</span>, c: <span class="c-ty">PgConn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span></code></dt>
+<dd><p>Give back a connection from <code>get</code> (it must not be inside a transaction).</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_conn</span>[<span class="c-ty">T</span>](<span class="c-con">self</span>, work: <span class="c-kw">fn</span>(<span class="c-ty">PgConn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">T</span>, <span class="c-ty">DbError</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">T</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>Run <code>work</code> on a pooled connection.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">query</span>(<span class="c-con">self</span>, sql: <span class="c-ty">String</span>, params: <span class="c-ty">List</span>[<span class="c-ty">SqlValue</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">List</span>[<span class="c-ty">Row</span>], <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">exec</span>(<span class="c-con">self</span>, sql: <span class="c-ty">String</span>, params: <span class="c-ty">List</span>[<span class="c-ty">SqlValue</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">ExecResult</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">transaction</span>[<span class="c-ty">T</span>](<span class="c-con">self</span>, work: <span class="c-kw">fn</span>(<span class="c-ty">PgConn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">T</span>, <span class="c-ty">DbError</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">T</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">idle_count</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">close</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span></code></dt>
+<dd><p>Close every idle connection.</p>
+</dd>
+</dl>
+    </section>
+    <section id="actors" aria-labelledby="actors-h">
+      <h2 id="actors-h">Actors<a class="anchor" href="#actors" aria-label="Link to this section">#</a></h2>
+<h3 id="actor.PgIdle"><code>actor</code> PgIdle<a class="anchor" href="#actor.PgIdle" aria-label="Link to PgIdle">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">actor</span> <span class="c-ty">PgIdle</span> {
+  <span class="c-kw">var</span> idle: <span class="c-ty">List</span>[<span class="c-ty">PgConn</span>] <span class="c-op">=</span> []
+  <span class="c-kw">var</span> max_idle: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">8</span>
+  <span class="c-kw">on</span> <span class="c-fn">take</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">PgConn</span>]
+  <span class="c-kw">on</span> <span class="c-fn">give</span>(c: <span class="c-ty">PgConn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">PgConn</span>]
+  <span class="c-kw">on</span> <span class="c-fn">drain</span>() <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">PgConn</span>]
+  <span class="c-kw">on</span> <span class="c-fn">count</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>
+}</code></pre>
+<p>Idle connections of a <code>PgPool</code>.</p>
+<p><strong>Handlers</strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">on</span> <span class="c-fn">take</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">PgConn</span>]</code></dt>
+<dt><code><span class="c-kw">on</span> <span class="c-fn">give</span>(c: <span class="c-ty">PgConn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">PgConn</span>]</code></dt>
+<dd><p>Keep <code>c</code>; over the limit it comes back for the caller to close.</p>
+</dd>
+<dt><code><span class="c-kw">on</span> <span class="c-fn">drain</span>() <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">PgConn</span>]</code></dt>
+<dt><code><span class="c-kw">on</span> <span class="c-fn">count</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span></code></dt>
+</dl>
+    </section>
+    <section id="fns" aria-labelledby="fns-h">
+      <h2 id="fns-h">Functions<a class="anchor" href="#fns" aria-label="Link to this section">#</a></h2>
+<h3 id="fn.pg_connect"><code>fn</code> pg_connect<a class="anchor" href="#fn.pg_connect" aria-label="Link to pg_connect">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">pg_connect</span>(net: <span class="c-ty">Net</span>, ffi: <span class="c-ty">Foreign</span>, config: <span class="c-ty">PgConfig</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">PgConn</span>, <span class="c-ty">DbError</span>]</code></pre>
+<p>Connect, authenticate and wait until the server is ready. <code>ffi</code> is used only for the SCRAM
+nonce (the C library's random generator).</p>
+<h3 id="fn.pg_pool"><code>fn</code> pg_pool<a class="anchor" href="#fn.pg_pool" aria-label="Link to pg_pool">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">pg_pool</span>(s: <span class="c-ty">Scope</span>, net: <span class="c-ty">Net</span>, ffi: <span class="c-ty">Foreign</span>, config: <span class="c-ty">PgConfig</span>) <span class="c-op">-&gt;</span> <span class="c-ty">PgPool</span></code></pre>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

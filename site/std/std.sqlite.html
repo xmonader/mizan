@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>std.sqlite - Mizan API</title>
+<meta name="description" content="std.sqlite: SQLite through the system's libsqlite3 (docs/db.md).">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html" aria-current="page">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Module <code>std.sqlite</code></h1>
+    <p>std.sqlite: SQLite through the system's libsqlite3 (docs/db.md).</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#overview">Overview</a></li>
+      <li><a href="#records">Records</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="overview" aria-labelledby="overview-h">
+      <h2 id="overview-h">Overview<a class="anchor" href="#overview" aria-label="Link to this section">#</a></h2>
+<p>std.sqlite: SQLite through the system's libsqlite3 (docs/db.md). A connection and a prepared
+statement are resources: each has one owner and is closed (finalized) exactly once, when its
+owner goes away, so neither can be used after it is closed. Parameters are bound, never
+spliced into the SQL text: <code>?</code>, <code>?NNN</code>, <code>:name</code> placeholders are numbered from 1.</p>
+<p>Source: <a href="https://github.com/xmonader/mizan/blob/main/crates/mizan-check/src/std/sqlite.mz"><code>&lt;std.sqlite&gt;</code></a></p>
+    </section>
+    <section id="records" aria-labelledby="records-h">
+      <h2 id="records-h">Records<a class="anchor" href="#records" aria-label="Link to this section">#</a></h2>
+<h3 id="record.Sqlite"><code>record</code> Sqlite<a class="anchor" href="#record.Sqlite" aria-label="Link to Sqlite">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">resource</span> <span class="c-kw">record</span> <span class="c-ty">Sqlite</span> {
+  ffi: <span class="c-ty">Foreign</span>
+  db: <span class="c-ty">Ptr</span>[<span class="c-ty">Unit</span>]
+  path: <span class="c-ty">String</span>
+  <span class="c-kw">drop</span> { <span class="c-op">..</span>. }
+}</code></pre>
+<p>An open database. <code>Sqlite.open</code> creates the file if it does not exist; <code>Sqlite.memory</code> is a
+private in-memory database. Closed when its owner goes away.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Sqlite</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">open</span>(ffi: <span class="c-ty">Foreign</span>, path: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Sqlite</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>Open (creating if needed) the database file at <code>path</code>, read-write. The path is not
+confined by an <code>Fs</code> capability: this needs <code>Foreign</code>.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">open_read_only</span>(ffi: <span class="c-ty">Foreign</span>, path: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Sqlite</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>Open an existing database file read-only.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">memory</span>(ffi: <span class="c-ty">Foreign</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Sqlite</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>A new, private in-memory database.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">version</span>(ffi: <span class="c-ty">Foreign</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">exec_script</span>(<span class="c-con">self</span>, sql: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>Run SQL text without parameters, several statements separated by <code>;</code> (schemas,
+migrations). For anything with values in it, use <code>exec</code> or <code>query</code> with parameters.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">prepare</span>(<span class="c-con">self</span>, sql: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Statement</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>Compile one statement for repeated use.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">query</span>(<span class="c-con">self</span>, sql: <span class="c-ty">String</span>, params: <span class="c-ty">List</span>[<span class="c-ty">SqlValue</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">List</span>[<span class="c-ty">Row</span>], <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>Run one statement with <code>params</code> and return its rows.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">query_one</span>(<span class="c-con">self</span>, sql: <span class="c-ty">String</span>, params: <span class="c-ty">List</span>[<span class="c-ty">SqlValue</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Option</span>[<span class="c-ty">Row</span>], <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>The first row, or None.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">exec</span>(<span class="c-con">self</span>, sql: <span class="c-ty">String</span>, params: <span class="c-ty">List</span>[<span class="c-ty">SqlValue</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">ExecResult</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>Run one statement with <code>params</code> for its effect.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">begin</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dd><p>Start a transaction (<code>BEGIN IMMEDIATE</code>, so a writer takes the lock at once); end it with
+<code>commit</code> or <code>rollback</code>. A connection that goes away inside a transaction rolls it back.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">commit</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">rollback</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">in_transaction</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">last_insert_id</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span></code></dt>
+</dl>
+<h3 id="record.Statement"><code>record</code> Statement<a class="anchor" href="#record.Statement" aria-label="Link to Statement">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">resource</span> <span class="c-kw">record</span> <span class="c-ty">Statement</span> {
+  ffi: <span class="c-ty">Foreign</span>
+  db: <span class="c-ty">Ptr</span>[<span class="c-ty">Unit</span>]
+  st: <span class="c-ty">Ptr</span>[<span class="c-ty">Unit</span>]
+  sql: <span class="c-ty">String</span>
+  <span class="c-kw">drop</span> { <span class="c-op">..</span>. }
+}</code></pre>
+<p>A prepared statement, finalized when its owner goes away. Running it again reuses the
+compiled statement with new parameters.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Statement</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">query</span>(<span class="c-con">self</span>, params: <span class="c-ty">List</span>[<span class="c-ty">SqlValue</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">List</span>[<span class="c-ty">Row</span>], <span class="c-ty">DbError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">exec</span>(<span class="c-con">self</span>, params: <span class="c-ty">List</span>[<span class="c-ty">SqlValue</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">ExecResult</span>, <span class="c-ty">DbError</span>]</code></dt>
+</dl>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

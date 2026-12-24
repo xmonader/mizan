@@ -27,7 +27,7 @@ fn hello(req: Request) -> Response {
 }
 
 fn main(sys: System) -> Result[Unit, IoError] {
-  let req = Request(method: "GET", path: "/", query: Map.from([("name", "ada")]), headers: Map.empty(), body: "")
+  let req = Request(method: "GET", path: "/", query: Map.from([("name", "ada")]), headers: Map.empty(), body: "", target: "/?name=ada", remote: "127.0.0.1:50000")
   let res = hello(req)
   sys.out.print(res.body)
 }
@@ -149,6 +149,8 @@ fn request(method: String, path: String, body: String) -> Request = Request(
   query: Map.empty(),
   headers: Map.empty(),
   body: body,
+  target: path,
+  remote: "127.0.0.1:50000",
 )
 
 test "health" {

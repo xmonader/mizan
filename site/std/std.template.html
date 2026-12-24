@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>std.template - Mizan API</title>
+<meta name="description" content="std.template: HTML templates with automatic escaping (docs/web.md).">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="wrap">
+    <a class="brand" href="../index.html" aria-label="Mizan home">
+      <svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M32 12v39M21 53h22M9 19h46M9 19 3.5 34M9 19l5.5 15M55 19l-5.5 15M55 19l5.5 15" stroke="currentColor" stroke-width="4"/><circle cx="32" cy="12" r="4.5" style="fill:var(--accent)"/><path d="M2 34h14a7 7 0 0 1-14 0zM48 34h14a7 7 0 0 1-14 0z" style="fill:var(--accent)"/></svg>
+      <span>Mizan</span><span class="ar" lang="ar">ميزان</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="../tour.html">Tour</a></li>
+        <li><a href="../start.html">Get started</a></li>
+        <li><a href="../guide/index.html">Guides</a></li>
+        <li><a href="../reference/index.html">Reference</a></li>
+        <li><a href="../std/index.html" aria-current="page">Std</a></li>
+        <li><a href="../proof.html">Proof</a></li>
+        <li><a href="https://github.com/xmonader/mizan">GitHub</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="page-head">
+  <div class="wrap">
+    <h1>Module <code>std.template</code></h1>
+    <p>std.template: HTML templates with automatic escaping (docs/web.md).</p>
+  </div>
+</div>
+
+<div class="wrap doc">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#overview">Overview</a></li>
+      <li><a href="#records">Records</a></li>
+      <li><a href="#fns">Functions</a></li>
+    </ol>
+  </nav>
+
+  <article>
+    <section id="overview" aria-labelledby="overview-h">
+      <h2 id="overview-h">Overview<a class="anchor" href="#overview" aria-label="Link to this section">#</a></h2>
+<p>std.template: HTML templates with automatic escaping (docs/web.md). A template is parsed once
+(<code>Template.parse</code>) and rendered against a <code>Json</code> value (<code>render</code>); records with
+<code>@derive(Json)</code> render through <code>Json.parse(x.to_json())</code>.</p>
+<p>{{ user.name }}             the value, HTML-escaped
+{{ user.bio | raw }}        not escaped (only for text you trust)
+{{ items | len }}           filters: raw, len, upper, lower, json
+{% if user.admin %} .. {% elif x == "a" %} .. {% else %} .. {% endif %}
+{% for item in items %} {{ loop.index }} {{ item.name }} {% else %} none {% endfor %}
+{# a comment #}</p>
+<p>A path that names nothing is an error at render time (no silent empty output); <code>null</code>
+renders as empty text.</p>
+<p>Source: <a href="https://github.com/xmonader/mizan/blob/main/crates/mizan-check/src/std/template.mz"><code>&lt;std.template&gt;</code></a></p>
+    </section>
+    <section id="records" aria-labelledby="records-h">
+      <h2 id="records-h">Records<a class="anchor" href="#records" aria-label="Link to this section">#</a></h2>
+<h3 id="record.TemplateError"><code>record</code> TemplateError<a class="anchor" href="#record.TemplateError" aria-label="Link to TemplateError">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">TemplateError</span> {
+  message: <span class="c-ty">String</span>
+  line: <span class="c-ty">Int</span>
+}</code></pre>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">TemplateError</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">to_string</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+</dl>
+<h3 id="record.Template"><code>record</code> Template<a class="anchor" href="#record.Template" aria-label="Link to Template">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">Template</span> {
+  nodes: <span class="c-ty">List</span>[<span class="c-ty">TmNode</span>]
+}</code></pre>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Template</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">parse</span>(source: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Template</span>, <span class="c-ty">TemplateError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">render</span>(<span class="c-con">self</span>, data: <span class="c-ty">Json</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">String</span>, <span class="c-ty">TemplateError</span>]</code></dt>
+<dd><p>Render with <code>data</code>'s fields as the top-level names (<code>data</code> should be an object).</p>
+</dd>
+</dl>
+    </section>
+    <section id="fns" aria-labelledby="fns-h">
+      <h2 id="fns-h">Functions<a class="anchor" href="#fns" aria-label="Link to this section">#</a></h2>
+<h3 id="fn.escape_html"><code>fn</code> escape_html<a class="anchor" href="#fn.escape_html" aria-label="Link to escape_html">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">escape_html</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></pre>
+<p>HTML escaping of <code>&amp;</code>, <code>&lt;</code>, <code>&gt;</code>, <code>"</code> and <code>'</code>.</p>
+<h3 id="fn.render_template"><code>fn</code> render_template<a class="anchor" href="#fn.render_template" aria-label="Link to render_template">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">render_template</span>(source: <span class="c-ty">String</span>, data: <span class="c-ty">Json</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">String</span>, <span class="c-ty">TemplateError</span>]</code></pre>
+<p>Parse and render in one step.</p>
+    </section>
+  </article>
+</div>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <p>Mizan is open source under the <a href="https://github.com/xmonader/mizan/blob/main/LICENSE">Apache License 2.0</a>.</p>
+    <ul>
+      <li><a href="https://github.com/xmonader/mizan">Repository</a></li>
+      <li><a href="../index.html">Home</a></li>
+      <li><a href="../tour.html">Tour</a></li>
+      <li><a href="../start.html">Get started</a></li>
+      <li><a href="../guide/index.html">Guides</a></li>
+      <li><a href="../reference/index.html">Reference</a></li>
+      <li><a href="../std/index.html">Std</a></li>
+      <li><a href="../proof.html">Proof</a></li>
+    </ul>
+  </div>
+</footer>
+<script src="../assets/site.js"></script>
+</body>
+</html>

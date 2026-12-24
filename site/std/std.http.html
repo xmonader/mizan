@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>std.http - Mizan API</title>
-<meta name="description" content="std.http: a small HTTP/1.1 client and server written on std.net and std.tls (docs/net.md, docs/tls.md).">
+<meta name="description" content="std.http: an HTTP/1.1 client and server written on std.net and std.tls (docs/net.md, docs/tls.md).">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="../assets/style.css">
 </head>
@@ -35,7 +35,7 @@
 <div class="page-head">
   <div class="wrap">
     <h1>Module <code>std.http</code></h1>
-    <p>std.http: a small HTTP/1.1 client and server written on std.net and std.tls (docs/net.md, docs/tls.md).</p>
+    <p>std.http: an HTTP/1.1 client and server written on std.net and std.tls (docs/net.md, docs/tls.md).</p>
   </div>
 </div>
 
@@ -46,16 +46,18 @@
       <li><a href="#overview">Overview</a></li>
       <li><a href="#records">Records</a></li>
       <li><a href="#enums">Enums</a></li>
+      <li><a href="#actors">Actors</a></li>
       <li><a href="#fns">Functions</a></li>
-      <li><a href="#impls">Implementations</a></li>
     </ol>
   </nav>
 
   <article>
     <section id="overview" aria-labelledby="overview-h">
       <h2 id="overview-h">Overview<a class="anchor" href="#overview" aria-label="Link to this section">#</a></h2>
-<p>std.http: a small HTTP/1.1 client and server written on std.net and std.tls (docs/net.md,
-docs/tls.md). No keep-alive: every exchange uses one connection, closed after the response.</p>
+<p>std.http: an HTTP/1.1 client and server written on std.net and std.tls (docs/net.md,
+docs/tls.md). The server runs one task per connection with keep-alive, pipelined requests,
+chunked bodies, limits, timeouts, streaming responses and graceful shutdown; the client
+(<code>HttpClient</code>) keeps connections open per host.</p>
 <p>Source: <a href="https://github.com/xmonader/mizan/blob/main/crates/mizan-check/src/std/http.mz"><code>&lt;std.http&gt;</code></a></p>
     </section>
     <section id="records" aria-labelledby="records-h">
@@ -67,8 +69,12 @@ docs/tls.md). No keep-alive: every exchange uses one connection, closed after th
   query: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>]
   headers: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>]
   body: <span class="c-ty">String</span>
+  target: <span class="c-ty">String</span>
+  remote: <span class="c-ty">String</span>
 }</code></pre>
-<p>Header names are stored lower-case; <code>header(name)</code> looks one up case-insensitively.</p>
+<p>Header names are stored lower-case; <code>header(name)</code> looks one up case-insensitively.
+<code>target</code> is the request target as sent (path and query, not decoded); <code>remote</code> the peer's
+address (<code>""</code> when unknown).</p>
 <p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Request</span></code></strong></p>
 <dl class="members">
 <dt><code><span class="c-kw">fn</span> <span class="c-fn">header</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">String</span>]</code></dt>
@@ -78,12 +84,36 @@ docs/tls.md). No keep-alive: every exchange uses one connection, closed after th
   status: <span class="c-ty">Int</span>
   headers: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>]
   body: <span class="c-ty">String</span>
+  stream: <span class="c-ty">Option</span>[<span class="c-kw">fn</span>(<span class="c-ty">BodyWriter</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">NetError</span>]]
 }</code></pre>
+<p>A response; when <code>stream</code> is set, the server sends the head and then calls it to write the
+body in chunks (<code>body</code> is ignored).</p>
 <p><strong><code><span class="c-kw">impl</span> <span class="c-ty">Response</span></code></strong></p>
 <dl class="members">
 <dt><code><span class="c-kw">fn</span> <span class="c-fn">text</span>(status: <span class="c-ty">Int</span>, body: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">html</span>(status: <span class="c-ty">Int</span>, body: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">json</span>(status: <span class="c-ty">Int</span>, body: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_type</span>(status: <span class="c-ty">Int</span>, content_type: <span class="c-ty">String</span>, body: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">streaming</span>(status: <span class="c-ty">Int</span>, content_type: <span class="c-ty">String</span>, write: <span class="c-kw">fn</span>(<span class="c-ty">BodyWriter</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">NetError</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></dt>
+<dd><p>A response whose body <code>write</code> produces in chunks, as it goes.</p>
+</dd>
 <dt><code><span class="c-kw">fn</span> <span class="c-fn">with_header</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>, value: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_status</span>(<span class="c-con">self</span>, status: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span></code></dt>
 <dt><code><span class="c-kw">fn</span> <span class="c-fn">header</span>(<span class="c-con">self</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">String</span>]</code></dt>
+</dl>
+<h3 id="record.BodyWriter"><code>record</code> BodyWriter<a class="anchor" href="#record.BodyWriter" aria-label="Link to BodyWriter">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">BodyWriter</span> {
+  conn: <span class="c-ty">HttpConn</span>
+  chunked: <span class="c-ty">Bool</span>
+}</code></pre>
+<p>Writes a streamed response body: chunked on HTTP/1.1, raw (then the connection closes) on
+HTTP/1.0. Each <code>write</code> is sent at once.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">BodyWriter</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">write</span>(<span class="c-con">self</span>, text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">NetError</span>]</code></dt>
+<dd><p>Send <code>text</code> as one chunk (nothing for an empty string, which would end a chunked body).</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">write_bytes</span>(<span class="c-con">self</span>, bytes: <span class="c-ty">List</span>[<span class="c-ty">Int</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">NetError</span>]</code></dt>
 </dl>
 <h3 id="record.HttpLimits"><code>record</code> HttpLimits<a class="anchor" href="#record.HttpLimits" aria-label="Link to HttpLimits">#</a></h3>
 <pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">HttpLimits</span> {
@@ -94,6 +124,54 @@ docs/tls.md). No keep-alive: every exchange uses one connection, closed after th
 <p><strong><code><span class="c-kw">impl</span> <span class="c-ty">HttpLimits</span></code></strong></p>
 <dl class="members">
 <dt><code><span class="c-kw">fn</span> <span class="c-fn">standard</span>() <span class="c-op">-&gt;</span> <span class="c-ty">HttpLimits</span></code></dt>
+</dl>
+<h3 id="record.ServerConfig"><code>record</code> ServerConfig<a class="anchor" href="#record.ServerConfig" aria-label="Link to ServerConfig">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">ServerConfig</span> {
+  limits: <span class="c-ty">HttpLimits</span>
+  keep_alive: <span class="c-ty">Bool</span>
+  max_connections: <span class="c-ty">Int</span>
+  idle_timeout: <span class="c-ty">Duration</span>
+  read_timeout: <span class="c-ty">Duration</span>
+  write_timeout: <span class="c-ty">Duration</span>
+  max_requests: <span class="c-ty">Option</span>[<span class="c-ty">Int</span>]
+  max_requests_per_connection: <span class="c-ty">Int</span>
+  isolate: <span class="c-ty">Bool</span>
+  on_panic: <span class="c-kw">fn</span>(<span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span>
+}</code></pre>
+<p>Server settings. The durations apply to each blocking read or write: <code>idle_timeout</code> while
+waiting for the next request on a connection, <code>read_timeout</code> while reading the rest of one,
+<code>write_timeout</code> while sending a response.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">ServerConfig</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">standard</span>() <span class="c-op">-&gt;</span> <span class="c-ty">ServerConfig</span></code></dt>
+<dd><p>Keep-alive on, 10 000 connections, 60 s idle, 30 s read and write timeouts, each request in
+an isolated task (a panicking handler answers 500 and the server goes on).</p>
+</dd>
+</dl>
+<h3 id="record.HttpClient"><code>record</code> HttpClient<a class="anchor" href="#record.HttpClient" aria-label="Link to HttpClient">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">record</span> <span class="c-ty">HttpClient</span> {
+  net: <span class="c-ty">Net</span>
+  tls: <span class="c-ty">TlsClientConfig</span>
+  pool: <span class="c-ty">HttpPool</span>
+  timeout: <span class="c-ty">Duration</span>
+}</code></pre>
+<p>An HTTP client that keeps connections open between requests to the same scheme, host and port
+(up to 16 idle ones per host). It belongs to the scope it was made in: <code>http_client(s, net)</code>.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">HttpClient</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_tls</span>(<span class="c-con">self</span>, tls: <span class="c-ty">TlsClientConfig</span>) <span class="c-op">-&gt;</span> <span class="c-ty">HttpClient</span></code></dt>
+<dd><p><code>https://</code> URLs use <code>tls</code> (for example a private CA).</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">with_timeout</span>(<span class="c-con">self</span>, d: <span class="c-ty">Duration</span>) <span class="c-op">-&gt;</span> <span class="c-ty">HttpClient</span></code></dt>
+<dd><p>Each read and write waits at most <code>d</code>.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">get</span>(<span class="c-con">self</span>, url: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Response</span>, <span class="c-ty">HttpError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">post</span>(<span class="c-con">self</span>, url: <span class="c-ty">String</span>, content_type: <span class="c-ty">String</span>, body: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Response</span>, <span class="c-ty">HttpError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">request</span>(<span class="c-con">self</span>, method: <span class="c-ty">String</span>, url: <span class="c-ty">String</span>, headers: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>], body: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Response</span>, <span class="c-ty">HttpError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">idle_connections</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span></code></dt>
+<dd><p>Idle connections the client keeps now.</p>
+</dd>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">send</span>(<span class="c-con">self</span>, method: <span class="c-ty">String</span>, u: <span class="c-ty">HtUrl</span>, headers: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>], body: <span class="c-ty">String</span>, fresh: <span class="c-ty">Bool</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Response</span>, <span class="c-ty">HttpError</span>]</code></dt>
 </dl>
     </section>
     <section id="enums" aria-labelledby="enums-h">
@@ -109,9 +187,65 @@ docs/tls.md). No keep-alive: every exchange uses one connection, closed after th
 <dl class="members">
 <dt><code><span class="c-kw">fn</span> <span class="c-fn">message</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
 </dl>
+<h3 id="enum.HttpConn"><code>enum</code> HttpConn<a class="anchor" href="#enum.HttpConn" aria-label="Link to HttpConn">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">enum</span> <span class="c-ty">HttpConn</span> {
+  <span class="c-ty">HtPlain</span>
+  <span class="c-ty">HtTls</span>
+}</code></pre>
+<p>A connection in the clear or over TLS; both read and write the same way.</p>
+<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">HttpConn</span></code></strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">read_line_max</span>(<span class="c-con">self</span>, n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Option</span>[<span class="c-ty">String</span>], <span class="c-ty">NetError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">read_exact</span>(<span class="c-con">self</span>, n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">List</span>[<span class="c-ty">Int</span>], <span class="c-ty">NetError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">read_rest</span>(<span class="c-con">self</span>, max: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">String</span>, <span class="c-ty">NetError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">write_text</span>(<span class="c-con">self</span>, text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">NetError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">shutdown</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">close</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">write</span>(<span class="c-con">self</span>, bytes: <span class="c-ty">List</span>[<span class="c-ty">Int</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">NetError</span>]</code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">set_timeout</span>(<span class="c-con">self</span>, d: <span class="c-ty">Duration</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">tag</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">cas_tag</span>(<span class="c-con">self</span>, <span class="c-kw">from</span>: <span class="c-ty">Int</span>, to: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">is_closed</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Bool</span></code></dt>
+<dt><code><span class="c-kw">fn</span> <span class="c-fn">peer_addr</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></dt>
+</dl>
+    </section>
+    <section id="actors" aria-labelledby="actors-h">
+      <h2 id="actors-h">Actors<a class="anchor" href="#actors" aria-label="Link to this section">#</a></h2>
+<h3 id="actor.HttpPool"><code>actor</code> HttpPool<a class="anchor" href="#actor.HttpPool" aria-label="Link to HttpPool">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">actor</span> <span class="c-ty">HttpPool</span> {
+  <span class="c-kw">var</span> idle: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">List</span>[<span class="c-ty">HttpConn</span>]] <span class="c-op">=</span> <span class="c-ty">Map</span>.<span class="c-fn">empty</span>()
+  <span class="c-kw">var</span> max_idle: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">16</span>
+  <span class="c-kw">on</span> <span class="c-fn">take</span>(key: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">HttpConn</span>]
+  <span class="c-kw">on</span> <span class="c-fn">give</span>(key: <span class="c-ty">String</span>, c: <span class="c-ty">HttpConn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">HttpConn</span>]
+  <span class="c-kw">on</span> <span class="c-fn">idle_count</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span>
+}</code></pre>
+<p>Idle kept-alive connections of an <code>HttpClient</code>, by scheme, host and port.</p>
+<p><strong>Handlers</strong></p>
+<dl class="members">
+<dt><code><span class="c-kw">on</span> <span class="c-fn">take</span>(key: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">HttpConn</span>]</code></dt>
+<dt><code><span class="c-kw">on</span> <span class="c-fn">give</span>(key: <span class="c-ty">String</span>, c: <span class="c-ty">HttpConn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Option</span>[<span class="c-ty">HttpConn</span>]</code></dt>
+<dd><p>Keep <code>c</code> for later; a connection over the limit comes back to be closed by the caller.</p>
+</dd>
+<dt><code><span class="c-kw">on</span> <span class="c-fn">idle_count</span>() <span class="c-op">-&gt;</span> <span class="c-ty">Int</span></code></dt>
+</dl>
     </section>
     <section id="fns" aria-labelledby="fns-h">
       <h2 id="fns-h">Functions<a class="anchor" href="#fns" aria-label="Link to this section">#</a></h2>
+<h3 id="fn.parse_query"><code>fn</code> parse_query<a class="anchor" href="#fn.parse_query" aria-label="Link to parse_query">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">parse_query</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>]</code></pre>
+<p>Percent-decode a query string or form body (<code>a=1&amp;b=x%20y</code>, <code>+</code> is a space).</p>
+<h3 id="fn.url_decode"><code>fn</code> url_decode<a class="anchor" href="#fn.url_decode" aria-label="Link to url_decode">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">url_decode</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></pre>
+<p>Percent-decoding of a path segment (<code>+</code> stays a <code>+</code>).</p>
+<h3 id="fn.url_encode"><code>fn</code> url_encode<a class="anchor" href="#fn.url_encode" aria-label="Link to url_encode">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">url_encode</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">String</span></code></pre>
+<p>Percent-encoding of everything but unreserved characters (RFC 3986).</p>
+<h3 id="fn.serve"><code>fn</code> serve<a class="anchor" href="#fn.serve" aria-label="Link to serve">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">serve</span>(l: <span class="c-ty">TcpListener</span>, handler: <span class="c-kw">fn</span>(<span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>, config: <span class="c-ty">ServerConfig</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">HttpError</span>]</code></pre>
+<p>Serve on a listener you bound until it is closed (by <code>max_requests</code>, or by another task
+calling <code>close()</code>), then shut down gracefully: no new connections, idle ones closed, requests
+in progress answered. Each connection is a task; a handler that panics answers 500 when
+<code>config.isolate</code> is set.</p>
 <h3 id="fn.http_serve_on"><code>fn</code> http_serve_on<a class="anchor" href="#fn.http_serve_on" aria-label="Link to http_serve_on">#</a></h3>
 <pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">http_serve_on</span>(
   l: <span class="c-ty">TcpListener</span>,
@@ -128,6 +262,10 @@ docs/tls.md). No keep-alive: every exchange uses one connection, closed after th
   handler: <span class="c-kw">fn</span>(<span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>,
   max_requests: <span class="c-ty">Option</span>[<span class="c-ty">Int</span>],
 ) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">HttpError</span>]</code></pre>
+<h3 id="fn.serve_tls"><code>fn</code> serve_tls<a class="anchor" href="#fn.serve_tls" aria-label="Link to serve_tls">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">serve_tls</span>(l: <span class="c-ty">TlsListener</span>, handler: <span class="c-kw">fn</span>(<span class="c-ty">Request</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Response</span>, config: <span class="c-ty">ServerConfig</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">HttpError</span>]</code></pre>
+<p>Like <code>serve</code> over TLS. A client whose handshake fails is skipped (and not counted). The
+handshake runs in the accepting task.</p>
 <h3 id="fn.https_serve_on"><code>fn</code> https_serve_on<a class="anchor" href="#fn.https_serve_on" aria-label="Link to https_serve_on">#</a></h3>
 <pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">https_serve_on</span>(
   l: <span class="c-ty">TlsListener</span>,
@@ -169,18 +307,8 @@ docs/tls.md). No keep-alive: every exchange uses one connection, closed after th
 <pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">http_get</span>(net: <span class="c-ty">Net</span>, url: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Response</span>, <span class="c-ty">HttpError</span>]</code></pre>
 <h3 id="fn.http_get_with"><code>fn</code> http_get_with<a class="anchor" href="#fn.http_get_with" aria-label="Link to http_get_with">#</a></h3>
 <pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">http_get_with</span>(net: <span class="c-ty">Net</span>, url: <span class="c-ty">String</span>, tls: <span class="c-ty">TlsClientConfig</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Response</span>, <span class="c-ty">HttpError</span>]</code></pre>
-    </section>
-    <section id="impls" aria-labelledby="impls-h">
-      <h2 id="impls-h">Implementations<a class="anchor" href="#impls" aria-label="Link to this section">#</a></h2>
-<p><strong><code><span class="c-kw">impl</span> <span class="c-ty">HtConn</span></code></strong></p>
-<dl class="members">
-<dt><code><span class="c-kw">fn</span> <span class="c-fn">read_line_max</span>(<span class="c-con">self</span>, n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Option</span>[<span class="c-ty">String</span>], <span class="c-ty">NetError</span>]</code></dt>
-<dt><code><span class="c-kw">fn</span> <span class="c-fn">read_exact</span>(<span class="c-con">self</span>, n: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">List</span>[<span class="c-ty">Int</span>], <span class="c-ty">NetError</span>]</code></dt>
-<dt><code><span class="c-kw">fn</span> <span class="c-fn">read_rest</span>(<span class="c-con">self</span>, max: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">String</span>, <span class="c-ty">NetError</span>]</code></dt>
-<dt><code><span class="c-kw">fn</span> <span class="c-fn">write_text</span>(<span class="c-con">self</span>, text: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">NetError</span>]</code></dt>
-<dt><code><span class="c-kw">fn</span> <span class="c-fn">shutdown</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span></code></dt>
-<dt><code><span class="c-kw">fn</span> <span class="c-fn">close</span>(<span class="c-con">self</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span></code></dt>
-</dl>
+<h3 id="fn.http_client"><code>fn</code> http_client<a class="anchor" href="#fn.http_client" aria-label="Link to http_client">#</a></h3>
+<pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">pub</span> <span class="c-kw">fn</span> <span class="c-fn">http_client</span>(s: <span class="c-ty">Scope</span>, net: <span class="c-ty">Net</span>) <span class="c-op">-&gt;</span> <span class="c-ty">HttpClient</span></code></pre>
     </section>
   </article>
 </div>
