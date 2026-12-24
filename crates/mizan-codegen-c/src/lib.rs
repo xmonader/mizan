@@ -28,7 +28,7 @@ pub const BUILTINS: &[&str] = &[
     "starts_with", "ends_with", "abs", "min", "max", "to_float", "sqrt", "floor", "ceil", "round", "to_int", "get",
     "contains_key", "entries", "keys", "values", "fold", "is_some", "is_ok", "is_none", "is_err", "or", "ok", "ok_or",
     "and_then", "map_err", "map", "first", "last", "filter", "any", "all", "sort", "sort_by", "reverse", "take", "skip",
-    "concat", "indices", "join", "to_list", "print_line", "print", "read_only", "read_text", "flag", "has", "positional",
+    "concat", "indices", "join", "to_list", "print_line", "print", "is_terminal", "read_only", "read_text", "flag", "has", "positional",
     // std (std.c)
     "chars", "codes", "to_char", "str_find", "replace", "str_slice", "repeat", "pad_left", "pad_right", "format_float",
     "pow", "checked_pow", "gcd", "isqrt", "clamp", "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",
@@ -51,7 +51,7 @@ pub const BUILTINS: &[&str] = &[
     "bytes_to_hex", "bytes_to_base64", "bytes_to_base64_url", "bytes_to_text", "bytes_to_text_lossy", "bytes_digest",
     "bytes_hmac", "bytes_crc32", "bytes_adler32", "bytes_fnv1a64", "bytes_ct_eq",
     // the file system (fs.c)
-    "fs_read_text", "fs_read_bytes", "fs_under", "fs_exists", "fs_list_dir", "fs_walk", "fs_glob", "fs_metadata",
+    "fs_read_text", "fs_read_bytes", "fs_read_lines", "fs_under", "fs_exists", "fs_list_dir", "fs_walk", "fs_glob", "fs_metadata",
     "fs_write_text", "fs_append_text", "fs_write_bytes", "fs_append_bytes", "fs_create_dir", "fs_create_dir_all",
     "fs_remove_file", "fs_remove_dir", "fs_remove_all", "fs_rename", "fs_copy", "fs_temp_dir", "fs_temp_file",
     // Clock, Rng and Env (caps.c)
@@ -388,7 +388,7 @@ pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs:
 fn wasm_rejected_builtin(m: &str) -> Option<(&'static str, &'static str)> {
     match m {
         _ if wasm_net_builtin(m) => Some(("M1205", "networking (WASI preview1 cannot open sockets)")),
-        _ if m.starts_with("fs_") && !matches!(m, "fs_read_text" | "fs_read_bytes") => {
+        _ if m.starts_with("fs_") && !matches!(m, "fs_read_text" | "fs_read_bytes" | "fs_read_lines") => {
             Some(("M1206", "file-system operations beyond reading files (the wasm runtime has no directory, write or metadata calls yet)"))
         }
         _ => None,

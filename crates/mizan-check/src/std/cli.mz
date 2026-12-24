@@ -1,0 +1,501 @@
+// std.cli: a command-line parser with flags, options with values, positional arguments,
+// subcommands and generated help. Parsing is a pure function of the argument list
+// (`sys.args.all()`), so it needs no capability and is easy to test. See docs/stdlib.md,
+// "std.cli".
+module std.cli
+
+// One flag or option. `short` is one character or empty; `takes_value` is false for a flag.
+pub record CliOpt {
+  name: String
+  short: String
+  help: String
+  takes_value: Bool
+  default: Option[String]
+  required: Bool
+}
+
+// A command: the program itself or one of its subcommands.
+pub record Cli {
+  name: String
+  about: String
+  opts: List[CliOpt]
+  positionals: List[(String, String)]
+  rest: Option[(String, String)]
+  commands: List[Cli]
+}
+
+// What a successful parse found. `command` is the chosen subcommand path (empty for none);
+// options of every command on the path are in one table.
+pub record CliMatches {
+  command: List[String]
+  values: Map[String, List[String]]
+  positionals: Map[String, String]
+  rest: List[String]
+}
+
+pub enum CliError {
+  // `--help` or `-h` was given: print `text` to standard output and exit with 0.
+  CliHelp(text: String)
+  // A usage error: print `message` and `usage` to standard error and exit with 2.
+  CliUsage(message: String, usage: String)
+}
+
+impl CliError {
+  // The text to show: the help, or the message followed by the usage lines.
+  fn text(self) -> String {
+    match self {
+      CliHelp(text: t) => t
+      CliUsage(message: m, usage: u) => "error: ${m}\n\n${u}"
+    }
+  }
+
+  // 0 for help, 2 for a usage error (the usual convention).
+  fn exit_code(self) -> Int {
+    match self {
+      CliHelp(..) => 0
+      CliUsage(..) => 2
+    }
+  }
+
+  fn is_help(self) -> Bool {
+    match self {
+      CliHelp(..) => true
+      CliUsage(..) => false
+    }
+  }
+}
+
+fn cl_opt(c: Cli, o: CliOpt) -> Cli = Cli(
+  name: c.name,
+  about: c.about,
+  opts: c.opts.concat([o]),
+  positionals: c.positionals,
+  rest: c.rest,
+  commands: c.commands,
+)
+
+impl Cli {
+  fn new(name: String, about: String) -> Cli = Cli(
+    name: name,
+    about: about,
+    opts: [],
+    positionals: [],
+    rest: None,
+    commands: [],
+  )
+
+  // A flag without a value: `--name` or `-s`; it may be repeated (see `CliMatches.count`).
+  fn flag(self, name: String, short: String, help: String) -> Cli = cl_opt(
+    self,
+    o: CliOpt(
+      name: name,
+      short: short,
+      help: help,
+      takes_value: false,
+      default: None,
+      required: false,
+    ),
+  )
+
+  // An option with a value: `--name v`, `--name=v`, `-s v` or `-sv`.
+  fn option(self, name: String, short: String, help: String) -> Cli = cl_opt(
+    self,
+    o: CliOpt(
+      name: name,
+      short: short,
+      help: help,
+      takes_value: true,
+      default: None,
+      required: false,
+    ),
+  )
+
+  // An option whose value is `default` when it is not given.
+  fn option_default(self, name: String, short: String, help: String, default: String) -> Cli = cl_opt(
+    self,
+    o: CliOpt(
+      name: name,
+      short: short,
+      help: help,
+      takes_value: true,
+      default: Some(default),
+      required: false,
+    ),
+  )
+
+  // An option that must be given.
+  fn option_required(self, name: String, short: String, help: String) -> Cli = cl_opt(
+    self,
+    o: CliOpt(
+      name: name,
+      short: short,
+      help: help,
+      takes_value: true,
+      default: None,
+      required: true,
+    ),
+  )
+
+  // A required positional argument; they are matched in the order they are declared.
+  fn positional(self, name: String, help: String) -> Cli = Cli(
+    name: self.name,
+    about: self.about,
+    opts: self.opts,
+    positionals: self.positionals.concat([(name, help)]),
+    rest: self.rest,
+    commands: self.commands,
+  )
+
+  // Any number of further positional arguments (`CliMatches.rest`).
+  fn rest(self, name: String, help: String) -> Cli = Cli(
+    name: self.name,
+    about: self.about,
+    opts: self.opts,
+    positionals: self.positionals,
+    rest: Some((name, help)),
+    commands: self.commands,
+  )
+
+  // A subcommand. A command with subcommands needs one of them on the command line.
+  fn command(self, sub: Cli) -> Cli = Cli(
+    name: self.name,
+    about: self.about,
+    opts: self.opts,
+    positionals: self.positionals,
+    rest: self.rest,
+    commands: self.commands.concat([sub]),
+  )
+
+  // Parse `args` (without the program name, as `sys.args.all()` gives them).
+  fn parse(self, args: List[String]) -> Result[CliMatches, CliError] {
+    var chain: List[Cli] = [self]
+    var path: List[String] = []
+    var values: Map[String, List[String]] = Map.empty()
+    var pos: List[String] = []
+    var i = 0
+    var only_pos = false
+    while i < args.len() {
+      let a = args[i]
+      let cur = chain[chain.len() - 1]
+      i += 1
+      if not only_pos and a == "--" {
+        only_pos = true
+        continue
+      }
+      if not only_pos and (a == "--help" or a == "-h") { return Err(CliHelp(text: cl_help(chain))) }
+      if not only_pos and a.starts_with("--") and a.len() > 2 {
+        var name = a.slice(2, a.len())
+        var inline: Option[String] = None
+        match name.find("=") {
+          Some(k) => {
+            inline = Some(name.slice(k + 1, name.len()))
+            name = name.slice(0, k)
+          }
+          None => {}
+        }
+        match cl_find(chain, name: name, short: false) {
+          None => return Err(
+            cl_usage(chain, message: "unknown option `--${name}`${cl_suggest(chain, name: name)}"),
+          )
+          Some(o) => {
+            if o.takes_value {
+              match inline {
+                Some(v) => { values = cl_add(values, k: o.name, v: v) }
+                None => {
+                  if i >= args.len() {
+                    return Err(cl_usage(chain, message: "option `--${o.name}` needs a value"))
+                  }
+                  values = cl_add(values, k: o.name, v: args[i])
+                  i += 1
+                }
+              }
+            } else {
+              if inline != None {
+                return Err(cl_usage(chain, message: "flag `--${o.name}` does not take a value"))
+              }
+              values = cl_add(values, k: o.name, v: "")
+            }
+          }
+        }
+        continue
+      }
+      if not only_pos and a.starts_with("-") and a.len() > 1 {
+        // one or more short flags; an option's value is the rest of the word or the next word
+        var j = 1
+        while j < a.len() {
+          let s = a.slice(j, j + 1)
+          match cl_find(chain, name: s, short: true) {
+            None => return Err(cl_usage(chain, message: "unknown option `-${s}`"))
+            Some(o) => {
+              if o.takes_value {
+                if j + 1 < a.len() {
+                  values = cl_add(values, k: o.name, v: a.slice(j + 1, a.len()))
+                } else {
+                  if i >= args.len() {
+                    return Err(
+                      cl_usage(chain, message: "option `-${s}` (`--${o.name}`) needs a value"),
+                    )
+                  }
+                  values = cl_add(values, k: o.name, v: args[i])
+                  i += 1
+                }
+                j = a.len()
+              } else {
+                values = cl_add(values, k: o.name, v: "")
+                j += 1
+              }
+            }
+          }
+        }
+        continue
+      }
+      if not cur.commands.is_empty() and pos.is_empty() {
+        let subs = cur.commands.filter(fn(c) => c.name == a)
+        if subs.is_empty() {
+          return Err(
+            cl_usage(chain, message: "unknown command `${a}`${cl_suggest_cmd(cur, name: a)}"),
+          )
+        }
+        chain.push(subs[0])
+        path.push(a)
+        continue
+      }
+      pos.push(a)
+    }
+    let cur = chain[chain.len() - 1]
+    if not cur.commands.is_empty() { return Err(cl_usage(chain, message: "a command is needed")) }
+    for c in chain {
+      for o in c.opts {
+        if o.required and values.get(o.name) == None {
+          return Err(cl_usage(chain, message: "option `--${o.name}` is required"))
+        }
+      }
+    }
+    if pos.len() < cur.positionals.len() {
+      return Err(cl_usage(chain, message: "missing argument <${cur.positionals[pos.len()].0}>"))
+    }
+    if pos.len() > cur.positionals.len() and cur.rest == None {
+      return Err(cl_usage(chain, message: "unexpected argument `${pos[cur.positionals.len()]}`"))
+    }
+    var named: Map[String, String] = Map.empty()
+    var k = 0
+    while k < cur.positionals.len() {
+      named.insert(cur.positionals[k].0, pos[k])
+      k += 1
+    }
+    for c in chain {
+      for o in c.opts {
+        match o.default {
+          Some(d) => { if values.get(o.name) == None { values.insert(o.name, [d]) } }
+          None => {}
+        }
+      }
+    }
+    Ok(
+      CliMatches(
+        command: path,
+        values: values,
+        positionals: named,
+        rest: pos.skip(cur.positionals.len()),
+      ),
+    )
+  }
+
+  // The help text of this command.
+  fn help(self) -> String = cl_help([self])
+}
+
+impl CliMatches {
+  // Whether the flag or option was given (or has a default).
+  fn has(self, name: String) -> Bool = self.values.get(name) != None
+
+  // How many times the flag or option was given (`-vvv` is 3).
+  fn count(self, name: String) -> Int {
+    match self.values.get(name) {
+      Some(vs) => vs.len()
+      None => 0
+    }
+  }
+
+  // The option's last value, or its default.
+  fn value(self, name: String) -> Option[String] {
+    match self.values.get(name) {
+      Some(vs) => vs.last()
+      None => None
+    }
+  }
+
+  // The option's last value, its default, or `fallback`.
+  fn value_or(self, name: String, fallback: String) -> String {
+    match self.value(name) {
+      Some(v) => v
+      None => fallback
+    }
+  }
+
+  // Every value given for a repeatable option, in order.
+  fn values_of(self, name: String) -> List[String] {
+    match self.values.get(name) {
+      Some(vs) => vs
+      None => []
+    }
+  }
+
+  // A declared positional argument.
+  fn arg(self, name: String) -> Option[String] = self.positionals.get(name)
+
+  // The subcommand path as one string (`"remote add"`), empty for none.
+  fn command_name(self) -> String = self.command.join(" ")
+}
+
+fn cl_add(m: Map[String, List[String]], k: String, v: String) -> Map[String, List[String]] {
+  var out = m
+  let old = match m.get(k) {
+    Some(vs) => vs
+    None => []
+  }
+  out.insert(k, old.concat([v]))
+  out
+}
+
+fn cl_find(chain: List[Cli], name: String, short: Bool) -> Option[CliOpt] {
+  var k = chain.len() - 1
+  while k >= 0 {
+    for o in chain[k].opts {
+      if short and o.short == name and name != "" or not short and o.name == name { return Some(o) }
+    }
+    k -= 1
+  }
+  None
+}
+
+// Levenshtein distance, for suggestions.
+fn cl_dist(a: String, b: String) -> Int {
+  let x = a.chars()
+  let y = b.chars()
+  var prev: List[Int] = []
+  var j = 0
+  while j <= y.len() {
+    prev.push(j)
+    j += 1
+  }
+  var i = 1
+  while i <= x.len() {
+    var cur: List[Int] = [i]
+    j = 1
+    while j <= y.len() {
+      let cost = if x[i - 1] == y[j - 1] { 0 } else { 1 }
+      var best = prev[j - 1] + cost
+      if prev[j] + 1 < best { best = prev[j] + 1 }
+      if cur[j - 1] + 1 < best { best = cur[j - 1] + 1 }
+      cur.push(best)
+      j += 1
+    }
+    prev = cur
+    i += 1
+  }
+  prev[y.len()]
+}
+
+fn cl_closest(names: List[String], name: String) -> Option[String] {
+  var best: Option[String] = None
+  var bd = 3
+  for n in names {
+    let d = cl_dist(n, b: name)
+    if d < bd {
+      bd = d
+      best = Some(n)
+    }
+  }
+  best
+}
+
+fn cl_suggest(chain: List[Cli], name: String) -> String {
+  var names: List[String] = []
+  for c in chain {
+    for o in c.opts {
+      names.push(o.name)
+    }
+  }
+  match cl_closest(names, name: name) {
+    Some(n) => " (did you mean `--${n}`?)"
+    None => ""
+  }
+}
+
+fn cl_suggest_cmd(c: Cli, name: String) -> String {
+  match cl_closest(c.commands.map(fn(s) => s.name), name: name) {
+    Some(n) => " (did you mean `${n}`?)"
+    None => ""
+  }
+}
+
+fn cl_usage_line(chain: List[Cli]) -> String {
+  let cur = chain[chain.len() - 1]
+  var line = "Usage: " + chain.map(fn(c) => c.name).join(" ")
+  var any_opt = false
+  for c in chain {
+    if not c.opts.is_empty() { any_opt = true }
+  }
+  if any_opt { line = line + " [options]" }
+  if not cur.commands.is_empty() { line = line + " <command>" }
+  for p in cur.positionals {
+    line = line + " <${p.0}>"
+  }
+  match cur.rest {
+    Some(r) => { line = line + " [${r.0}...]" }
+    None => {}
+  }
+  line
+}
+
+fn cl_usage(chain: List[Cli], message: String) -> CliError = CliUsage(
+  message: message,
+  usage: cl_usage_line(chain) + "\nRun with --help for more information.",
+)
+
+fn cl_table(rows: List[(String, String)]) -> String {
+  var w = 0
+  for r in rows {
+    if r.0.len() > w { w = r.0.len() }
+  }
+  var out = ""
+  for r in rows {
+    out = out + "\n  " + (if r.1 == "" { r.0 } else { r.0.pad_right(w + 2, " ") + r.1 })
+  }
+  out
+}
+
+fn cl_help(chain: List[Cli]) -> String {
+  let cur = chain[chain.len() - 1]
+  var out = if cur.about == "" { "" } else { cur.about + "\n\n" }
+  out = out + cl_usage_line(chain)
+  if not cur.commands.is_empty() {
+    out = out + "\n\nCommands:" + cl_table(cur.commands.map(fn(c) => (c.name, c.about)))
+  }
+  var args: List[(String, String)] = cur.positionals.map(fn(p) => ("<${p.0}>", p.1))
+  match cur.rest {
+    Some(r) => args.push(("[${r.0}...]", r.1))
+    None => {}
+  }
+  if not args.is_empty() { out = out + "\n\nArguments:" + cl_table(args) }
+  var rows: List[(String, String)] = []
+  var k = chain.len() - 1
+  while k >= 0 {
+    for o in chain[k].opts {
+      let head = (if o.short == "" { "    " } else { "-${o.short}, " }) + "--${o.name}" + (if o.takes_value {
+        " <value>"
+      } else {
+        ""
+      })
+      let extra = match o.default {
+        Some(d) => " (default: ${d})"
+        None => if o.required { " (required)" } else { "" }
+      }
+      rows.push((head, o.help + extra))
+    }
+    k -= 1
+  }
+  rows.push(("-h, --help", "show this help"))
+  out + "\n\nOptions:" + cl_table(rows) + "\n"
+}

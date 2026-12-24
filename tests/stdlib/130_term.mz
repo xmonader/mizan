@@ -1,0 +1,32 @@
+// expect-output: 64 error: bad xy 13 [27, 91, 51, 49, 109]
+// expect-output: plain text
+// expect-output: false Term(color: false)
+// expect-output: false true false false
+// expect-output: Ok(Term(color: true)) Ok(Term(color: true)) Err("`sometimes` is not a color choice (use auto, always or never)")
+// expect-output: ab
+// std.term: colors only when wanted. Under the test harness standard output is a pipe, so
+// `is_terminal` is false and `detect` with no overrides turns color off; NO_COLOR beats
+// FORCE_COLOR; `strip_ansi` and `visible_len` measure colored text.
+import std.term.{Term, strip_ansi, visible_len}
+
+fn main(sys: System) {
+  let c = Term.colored()
+  let s = c.red("error") + ": " + c.bold("bad") + " " + c.rgb("x", r: 300, g: 1, b: -2) + c.color256(
+    "y",
+    n: 208,
+  )
+  sys.out.print_line("${s.len()} ${strip_ansi(s)} ${visible_len(s)} ${s.slice(0, 5).codes()}")
+  sys.out.print_line(Term.plain().red("plain") + Term.plain().paint(" text", code: "1;4"))
+  sys.out.print_line("${sys.out.is_terminal()} ${Term.detect(sys.out, env: Env.fake([]))}")
+  let none = Env.fake([("NO_COLOR", "1"), ("FORCE_COLOR", "1")])
+  let force = Env.fake([("FORCE_COLOR", "1")])
+  let zero = Env.fake([("FORCE_COLOR", "0")])
+  let dumb = Env.fake([("TERM", "dumb")])
+  sys.out.print_line(
+    "${Term.detect(sys.out, env: none).color} ${Term.detect(sys.out, env: force).color} ${Term.detect(sys.out, env: zero).color} ${Term.detect(sys.out, env: dumb).color}",
+  )
+  sys.out.print_line(
+    "${Term.choose("always", out: sys.out, env: zero)} ${Term.choose("auto", out: sys.out, env: force)} ${Term.choose("sometimes", out: sys.out, env: force)}",
+  )
+  sys.out.print_line(strip_ansi("a" + 27.to_char() + "]0;title" + 7.to_char() + "b"))
+}

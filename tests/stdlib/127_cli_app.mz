@@ -1,0 +1,62 @@
+// expect-output: HELLO, ANN
+// expect-output: HELLO, ANN
+// expect-output: HELLO, BO
+// expect-output: HELLO, BO
+// args: greet --times 2 --shout Ann Bo
+// expect-stderr: error: unknown option `--shot` (did you mean `--shout`?)
+// expect-exit: 2
+// std.cli in a program: parse `sys.args.all()`, run the subcommand, and on a usage error print the
+// message and usage to standard error and exit with 2 (help goes to standard output with 0).
+import std.cli.{Cli, CliMatches, CliError}
+
+fn app() -> Cli {
+  Cli.new("hello", about: "Greets people.").command(
+    Cli.new("greet", about: "greet each name").option_default(
+      "times",
+      short: "n",
+      help: "how many times",
+      default: "1",
+    ).flag(
+      "shout",
+      short: "s",
+      help: "upper case",
+    ).rest(
+      "names",
+      help: "who to greet",
+    ),
+  )
+}
+
+fn run(sys: System, args: List[String]) -> Int {
+  match app().parse(args) {
+    Err(e) => {
+      let _ = if e.is_help() { sys.out.print(e.text()) } else { sys.err.print_line(e.text()) }
+      e.exit_code()
+    }
+    Ok(m) => {
+      let n = match Int.parse(m.value_or("times", fallback: "1")) {
+        Ok(k) => k
+        Err(_) => {
+          sys.err.print_line("error: --times must be a number")
+          return 2
+        }
+      }
+      for name in m.rest {
+        var i = 0
+        while i < n {
+          let line = "hello, ${name}"
+          sys.out.print_line(if m.has("shout") { line.uppercase() } else { line })
+          i += 1
+        }
+      }
+      0
+    }
+  }
+}
+
+fn main(sys: System) {
+  let code = run(sys, args: sys.args.all())
+  if code != 0 { sys.process.exit(code) }
+  // the same program again with a typo, as a user would type it
+  sys.process.exit(run(sys, args: ["greet", "--shot", "x"]))
+}

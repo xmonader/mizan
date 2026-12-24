@@ -244,6 +244,7 @@ impl<'a> Ck<'a> {
                 match name {
                     "read_text" => pure(vec![path()], Ty::result(Str, Ty::named("IoError")), "fs_read_text"),
                     "read_bytes" => pure(vec![path()], fserr(bytes()), "fs_read_bytes"),
+                    "read_lines" => pure(vec![path()], fserr(Ty::list(Str)), "fs_read_lines"),
                     "exists" => pure(vec![path()], Bool, "fs_exists"),
                     "list_dir" | "walk" => pure(vec![path()], fserr(Ty::list(Str)), &format!("fs_{name}")),
                     "glob" => pure(vec![Str], fserr(Ty::list(Str)), "fs_glob"),

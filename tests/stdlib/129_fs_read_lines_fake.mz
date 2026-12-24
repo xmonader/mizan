@@ -1,0 +1,10 @@
+// expect-output: Ok(["p", "q", "", "r"]) Err(FsOther(path: "d", message: "is a directory")) Err(FsNotFound(path: "b.txt"))
+// fs.read_lines on the in-memory file system (`Fs.fake()` is interpreter-only).
+fn main(sys: System) {
+  let f = Fs.fake()
+  let _ = f.write_text(Path.from("a.txt"), "p\nq\r\n\nr\n")
+  let _ = f.create_dir_all(Path.from("d"))
+  sys.out.print_line(
+    "${f.read_lines(Path.from("a.txt"))} ${f.read_lines(Path.from("d"))} ${f.read_lines(Path.from("b.txt"))}",
+  )
+}

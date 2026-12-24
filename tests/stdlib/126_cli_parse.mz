@@ -1,0 +1,136 @@
+// expect-output: ok cmd=add v=2 color=Some("auto") tag=Some("x") file=Some("a.txt") rest=["b", "c"] all=false
+// expect-output: ok cmd=list v=0 color=Some("never") tag=None file=None rest=[] all=true
+// expect-output: exit 2: error: unknown command `lst` (did you mean `list`?)
+// expect-output:
+// expect-output: Usage: tool [options] <command>
+// expect-output: Run with --help for more information.
+// expect-output: exit 2: error: unknown option `--colr` (did you mean `--color`?)
+// expect-output:
+// expect-output: Usage: tool [options] <command>
+// expect-output: Run with --help for more information.
+// expect-output: exit 2: error: a command is needed
+// expect-output:
+// expect-output: Usage: tool [options] <command>
+// expect-output: Run with --help for more information.
+// expect-output: exit 2: error: missing argument <file>
+// expect-output:
+// expect-output: Usage: tool add [options] <file> [more...]
+// expect-output: Run with --help for more information.
+// expect-output: exit 2: error: option `-t` (`--tag`) needs a value
+// expect-output:
+// expect-output: Usage: tool add [options] <file> [more...]
+// expect-output: Run with --help for more information.
+// expect-output: exit 0: A small tool.
+// expect-output:
+// expect-output: Usage: tool [options] <command>
+// expect-output:
+// expect-output: Commands:
+// expect-output:   add   add a file
+// expect-output:   list  list files
+// expect-output:
+// expect-output: Options:
+// expect-output:   -v, --verbose        say more
+// expect-output:   -c, --color <value>  when to use color (default: auto)
+// expect-output:   -h, --help           show this help
+// expect-output:
+// expect-output: exit 0: add a file
+// expect-output:
+// expect-output: Usage: tool add [options] <file> [more...]
+// expect-output:
+// expect-output: Arguments:
+// expect-output:   <file>     the file
+// expect-output:   [more...]  more files
+// expect-output:
+// expect-output: Options:
+// expect-output:   -t, --tag <value>    a tag
+// expect-output:   -v, --verbose        say more
+// expect-output:   -c, --color <value>  when to use color (default: auto)
+// expect-output:   -h, --help           show this help
+// expect-output:
+// expect-output: exit 2: error: flag `--all` does not take a value
+// expect-output:
+// expect-output: Usage: tool list [options]
+// expect-output: Run with --help for more information.
+// expect-output: ok cmd=add v=0 color=Some("auto") tag=None file=Some("-x") rest=[] all=false
+// expect-output: ok cmd=add v=1 color=Some("never") tag=Some("q") file=Some("f") rest=[] all=false
+// expect-output: port=Some("8080") headers=["a: 1", "b: 2"] quiet=true cmd=[]
+// expect-output: false error: option `--port` is required
+// expect-output:
+// expect-output: Usage: serve [options]
+// expect-output: Run with --help for more information.
+// expect-output: Usage: serve [options]
+// expect-output:
+// expect-output: Options:
+// expect-output:   -p, --port <value>    port to listen on (required)
+// expect-output:   -H, --header <value>  extra header, repeatable
+// expect-output:   -q, --quiet
+// expect-output:   -h, --help            show this help
+// expect-output:
+// std.cli: flags, options with defaults, subcommands, positional and rest arguments, generated help,
+// errors with suggestions. Parsing is pure, so every case is a list of strings.
+import std.cli.{Cli, CliMatches, CliError}
+
+fn app() -> Cli {
+  Cli.new("tool", about: "A small tool.").flag("verbose", short: "v", help: "say more").option_default(
+    "color",
+    short: "c",
+    help: "when to use color",
+    default: "auto",
+  ).command(
+    Cli.new("add", about: "add a file").option("tag", short: "t", help: "a tag").positional(
+      "file",
+      help: "the file",
+    ).rest(
+      "more",
+      help: "more files",
+    ),
+  ).command(
+    Cli.new("list", about: "list files").flag("all", short: "a", help: "include hidden"),
+  )
+}
+
+fn show(args: List[String]) -> String {
+  match app().parse(args) {
+    Ok(m) => "ok cmd=${m.command_name()} v=${m.count("verbose")} color=${m.value("color")} tag=${m.value("tag")} file=${m.arg("file")} rest=${m.rest} all=${m.has("all")}"
+    Err(e) => "exit ${e.exit_code()}: ${e.text()}"
+  }
+}
+
+fn main(sys: System) {
+  sys.out.print_line(show(["-vv", "add", "--tag=x", "a.txt", "b", "c"]))
+  sys.out.print_line(show(["list", "-a", "--color", "never"]))
+  sys.out.print_line(show(["lst"]))
+  sys.out.print_line(show(["--colr", "x", "list"]))
+  sys.out.print_line(show([]))
+  sys.out.print_line(show(["add"]))
+  sys.out.print_line(show(["add", "-t"]))
+  sys.out.print_line(show(["--help"]))
+  sys.out.print_line(show(["add", "-h"]))
+  sys.out.print_line(show(["list", "--all=1"]))
+  sys.out.print_line(show(["add", "--", "-x"]))
+  sys.out.print_line(show(["-v", "-cnever", "add", "-tq", "f"]))
+  let srv = Cli.new("serve", about: "").option_required(
+    "port",
+    short: "p",
+    help: "port to listen on",
+  ).option(
+    "header",
+    short: "H",
+    help: "extra header, repeatable",
+  ).flag(
+    "quiet",
+    short: "q",
+    help: "",
+  )
+  let a = match srv.parse(["-qp", "8080", "-H", "a: 1", "--header=b: 2"]) {
+    Ok(m) => "port=${m.value("port")} headers=${m.values_of("header")} quiet=${m.has("quiet")} cmd=[${m.command_name()}]"
+    Err(e) => e.text()
+  }
+  sys.out.print_line(a)
+  let b = match srv.parse(["-q"]) {
+    Ok(_) => "?"
+    Err(e) => "${e.is_help()} ${e.text()}"
+  }
+  sys.out.print_line(b)
+  sys.out.print_line(srv.help())
+}

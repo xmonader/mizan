@@ -183,6 +183,17 @@ BI(fs_read_bytes) {
     free(b.p);
     return mz_ok(v);
 }
+BI(fs_read_lines) {
+    UNUSED; FS_ARGS; FS_TARGET(full, a0, (void)0);
+    MzSB b; int er;
+    if (mz_read_all(full, &b, &er) < 0) { free(full); return mz_fs_errno(mz_vstr(a0), er); }
+    free(full);
+    if (!mz_utf8_valid((const unsigned char *)b.p, (int64_t)b.n)) { free(b.p); return mz_fs_err(MZ_SD_OTHER, mz_vstr(a0), "stream did not contain valid UTF-8"); }
+    V s = sb_done(&b);
+    V l = mz_b_lines(s, MZ_UNIT, MZ_UNIT, site);
+    mz_drop(s);
+    return mz_ok(l);
+}
 static V mz_fs_under_v(const char *root, const char *p, int write, const char *site) {
     char *full; V e;
     if (mz_fs_target(root, p, &full, &e) < 0) { mz_drop(e); mz_panicf(site, "`under(%s)` escapes the root", p); }

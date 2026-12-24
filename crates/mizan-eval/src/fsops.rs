@@ -344,6 +344,14 @@ fn data_of(m: &str, a1: &Value) -> Vec<u8> {
     }
 }
 
+/// `read_lines`: the file's text split like `String.lines` (`\n` or `\r\n`, no final empty line).
+fn lines_of<'a>(p: &str, b: &[u8]) -> Value<'a> {
+    match std::str::from_utf8(b) {
+        Ok(t) => ok(mk(t.lines().map(|l| string(l.to_string())).collect())),
+        Err(_) => fs_err("FsOther", p, Some("stream did not contain valid UTF-8".into())),
+    }
+}
+
 fn real_op<'a>(m: &str, p: &str, pb: &FsPath, a1: &Value<'a>, t2: Option<Target>) -> Value<'a> {
     use std::io::Write as _;
     let unit = |r: std::io::Result<()>| match r {
@@ -357,6 +365,10 @@ fn real_op<'a>(m: &str, p: &str, pb: &FsPath, a1: &Value<'a>, t2: Option<Target>
         },
         "fs_read_bytes" => match std::fs::read(pb) {
             Ok(b) => ok(super::bytescall::mk_bytes(&b)),
+            Err(e) => io_fs(p, &e),
+        },
+        "fs_read_lines" => match std::fs::read(pb) {
+            Ok(b) => lines_of(p, &b),
             Err(e) => io_fs(p, &e),
         },
         "fs_exists" => Value::Bool(pb.exists()),
@@ -419,6 +431,11 @@ fn fake_op<'a>(st: &mut Store, m: &str, p: &str, k: String, a1: &Value<'a>, t2: 
         "read_text" | "fs_read_text" => match st.files.get(&k) {
             Some(b) => ok(string(String::from_utf8_lossy(b).into_owned())),
             None => err(io_error(format!("{p}: not found"))),
+        },
+        "fs_read_lines" => match st.files.get(&k) {
+            Some(b) => lines_of(p, b),
+            None if is_dir(st, &k) => fs_err("FsOther", p, Some("is a directory".into())),
+            None => fs_err("FsNotFound", p, None),
         },
         "fs_read_bytes" => match st.files.get(&k) {
             Some(b) => ok(super::bytescall::mk_bytes(b)),

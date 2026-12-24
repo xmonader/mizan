@@ -1,0 +1,26 @@
+// expect-output: Ok(["one", "two", "", "four"])
+// expect-output: Err(FsOther(path: "data/not_utf8.txt", message: "stream did not contain valid UTF-8"))
+// expect-output: Err(FsNotFound(path: "data/no-such-file"))
+// expect-output: Ok(4)
+// expect-output: 3 non-empty lines
+// fs.read_lines: a file's lines like `String.lines` (`\n` or `\r\n`, no final empty line), with
+// FsError for a missing file or text that is not UTF-8; also through a read-only capability
+// (and on wasm, through a preopened directory).
+fn main(sys: System) {
+  sys.out.print_line("${sys.fs.read_lines(Path.from("data/lines_crlf.txt"))}")
+  sys.out.print_line("${sys.fs.read_lines(Path.from("data/not_utf8.txt"))}")
+  sys.out.print_line("${sys.fs.read_lines(Path.from("data/no-such-file"))}")
+  sys.out.print_line(
+    "${sys.fs.read_only().read_lines(Path.from("data/lines_crlf.txt")).map(fn(ls) => ls.len())}",
+  )
+  var n = 0
+  match sys.fs.read_lines(Path.from("data/lines_crlf.txt")) {
+    Ok(ls) => {
+      for l in ls {
+        if not l.is_empty() { n += 1 }
+      }
+    }
+    Err(e) => { let _ = sys.out.print_line("${e}") }
+  }
+  sys.out.print_line("${n} non-empty lines")
+}

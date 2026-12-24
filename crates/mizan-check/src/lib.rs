@@ -430,6 +430,8 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.compress", include_str!("std/compress.mz")),
     ("std.crypto", include_str!("std/crypto.mz")),
     ("std.uuid", include_str!("std/uuid.mz")),
+    ("std.cli", include_str!("std/cli.mz")),
+    ("std.term", include_str!("std/term.mz")),
     ("std.time", include_str!("std/time.mz")),
     ("std.fs", include_str!("std/fs.mz")),
     ("std.process", include_str!("std/process.mz")),

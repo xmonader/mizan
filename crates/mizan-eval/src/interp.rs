@@ -1802,6 +1802,8 @@ impl<'a> Interp<'a> {
                     Err(e) => err(io_error(e.to_string())),
                 }
             }
+            (Value::Cap(Cap::Out), "is_terminal") => Value::Bool(std::io::IsTerminal::is_terminal(&std::io::stdout())),
+            (Value::Cap(Cap::Err), "is_terminal") => Value::Bool(std::io::IsTerminal::is_terminal(&std::io::stderr())),
             (Value::Cap(Cap::Fs), "read_only") => Value::Cap(Cap::FsRead),
             (Value::Cap(Cap::FsRead), "read_text") => {
                 let p = str_of(&a0);
