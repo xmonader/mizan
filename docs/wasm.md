@@ -152,11 +152,14 @@ onto that, so the wasm target rejects `sys.net` and every socket method with `M1
 | channels, `select` (with `after` and `closed` arms) | yes, with stack switching |
 | actors, their invariants and failures | yes, with stack switching |
 | `par_map` | yes, sequentially (no threads) |
-| `fs.read_only().read_text` | yes, through preopened directories (`--dir`) |
+| `read_text`, `read_bytes` and `read_lines` on `sys.fs` and `read_only()` | yes, through preopened directories (`--dir`) |
 | `foreign "C"` functions over numeric types | yes, as imports from another wasm module |
 | `foreign "C"` functions with `CStr` or `Ptr` | no: `M1203` |
 | networking (`sys.net`, sockets, TLS, HTTP) | no: `M1205` |
-| environment, process, real clock, seeded RNG, `std.log`, `std.fs` beyond `read_text` | no: `M1004`, as natively (`sys.*` capabilities the C runtime lacks) |
+| real and fake clocks, seeded and system RNG (`random_get`), standard error and input, `process.exit`, `Env.fake`, `std.log`, `Out.is_terminal` (always false) | yes |
+| `sys.env` | no: `M1207` (a module is given no environment) |
+| `std.fs` beyond `read_text`, `read_bytes` and `read_lines`, and `Fs.fake()` | no: `M1206` |
+| `Process.run` | no: `M1004`, as natively |
 | `mizan build --lib` | no |
 
 `M1200`-`M1202` and `M1204` are no longer used: they rejected scopes, tasks, channels, actors and
@@ -175,9 +178,9 @@ stack switching and runs with it, and that a module without tasks needs no flag.
 `crates/mizan-cli/tests/ffi.rs` runs `tests/ffi/wasm_import` against `mathx.wat` and checks
 `M1203`.
 
-The test prints its counts and every rejected program. Now (wasmtime 51): **178 programs match
-the interpreter, 0 mismatches, 17 rejected** (6 with `M1205` for networking, 11 with `M1004` like
-the native backend), 55 not runnable (compile-error or `mizan test` cases). Every concurrent
+The test prints its counts and every rejected program. Now (wasmtime 51): **202 programs match
+the interpreter, 0 mismatches, 14 rejected** (7 with `M1205` for networking, 5 with `M1206` for file
+writes, directories and `under`, 1 with `M1207` for `sys.env`, 1 with `M1004` for `Process.run`), 56 not runnable (compile-error or `mizan test` cases). Every concurrent
 program matches, including task panics, actor failures, deadlines, the deadlock report,
 `tests/conformance/240_task_panics_everywhere.mz` and the resource programs whose tasks drop what
 they own when they panic or are cancelled (`tests/conformance/254`, `255`, `259`).

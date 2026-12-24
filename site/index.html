@@ -519,9 +519,9 @@ total = 15</code></pre><!-- /out -->
         <caption>Differential tests (<code>crates/mizan-cli/tests</code>) build every conformance, standard-library and example program with each backend and require stdout, stderr and the exit status to equal <code>mizan run</code> byte for byte (native programs in the deterministic schedule). Counts are from the current development tree, the same on x86-64 Linux and on AArch64 Linux under qemu. A rejected program gets a coded diagnostic naming the missing feature; nothing is built.</caption>
         <thead><tr><th scope="col">Backend</th><th scope="col">Matched the interpreter</th><th scope="col">Rejected as unsupported</th><th scope="col">Main gaps</th></tr></thead>
         <tbody>
-          <tr><th scope="row">C (default)</th><td>184 programs</td><td>11</td><td>Some <code>std</code> capabilities (clock, rng, fs fakes, env, process, log)</td></tr>
-          <tr><th scope="row">LLVM</th><td>182 programs, at <code>-O0</code> and <code>-O2</code></td><td>13</td><td>As C, plus some generic-impl methods and <code>From</code> in <code>?</code></td></tr>
-          <tr><th scope="row">wasm32-wasi</th><td>178 programs, under wasmtime with stack switching</td><td>17</td><td>As C, plus networking and TLS; no threads</td></tr>
+          <tr><th scope="row">C (default)</th><td>211 programs</td><td>5</td><td><code>Fs.fake()</code> and <code>Process.run</code></td></tr>
+          <tr><th scope="row">LLVM</th><td>209 programs, at <code>-O0</code> and <code>-O2</code></td><td>7</td><td>As C, plus some generic-impl methods and <code>From</code> in <code>?</code></td></tr>
+          <tr><th scope="row">wasm32-wasi</th><td>202 programs, under wasmtime with stack switching</td><td>14</td><td>As C, plus networking and TLS, <code>sys.env</code>, file writes and directories; no threads</td></tr>
         </tbody>
       </table>
     </div>
@@ -549,7 +549,7 @@ total = 15</code></pre><!-- /out -->
           <li>Affine resource types with deterministic drop in every backend: stores into fields and elements, generic functions over resources, drops on panic and task cancellation</li>
           <li>Hygienic macros in expression, item, type and pattern position, with <code>$(...)*</code> repetition, shared across modules; <code>@derive(Eq, Show, Hash, Ord, Json)</code></li>
           <li>Packages with path and git dependencies, a lockfile, capability manifests, and a signed registry</li>
-          <li>Standard library: strings, lists, maps, sets, time, JSON, linear-time regex, logging, BigInt, Decimal; TCP, UDP, TLS 1.3 and HTTP/1.1 with HTTPS in the interpreter and in native builds (C and LLVM); a C FFI in native builds, imports from other modules in wasm</li>
+          <li>Standard library: strings, lists, maps, sets, <code>Bytes</code>, files and paths, time with time zones, JSON, TOML, CSV, linear-time regex, DEFLATE/zlib/gzip, SHA-2, HMAC and HKDF, UUIDs, command-line parsing with generated help, terminal colors, logging, BigInt, Decimal; TCP, UDP, TLS 1.3 and HTTP/1.1 with HTTPS in the interpreter and in native builds (C and LLVM); a C FFI in native builds, imports from other modules in wasm</li>
         </ul>
       </div>
       <div>
@@ -557,10 +557,11 @@ total = 15</code></pre><!-- /out -->
         <ul>
           <li>Networking in wasm (WASI preview1 cannot open sockets); <code>CStr</code> and <code>Ptr</code> across wasm imports</li>
           <li>Resources in generic user types, maps and sets; resources left in a channel buffer are not dropped</li>
-          <li>Threads in wasm (tasks run in the deterministic schedule there, <code>par_map</code> sequentially); the file-system capability's <code>std.fs</code> operations and fakes in compiled programs</li>
+          <li>Threads in wasm (tasks run in the deterministic schedule there, <code>par_map</code> sequentially); file writes and directories in wasm; <code>Fs.fake()</code> and <code>Process.run</code> in compiled programs</li>
           <li>Parallel <code>spawn</code>ed tasks in the interpreter; moving tasks between worker threads, and preemption</li>
           <li>Removing division and built-in checks from proved code; trait method contracts checked at run time</li>
           <li>A proof (not only tests) that the Rust checker and interpreter implement the core; a core subset beyond integers, ranges, records and enums</li>
+          <li><code>Float32</code>; ciphers and signatures in <code>std.crypto</code>; a streaming file reader; terminal raw mode</li>
           <li>A passing test run on macOS and Windows (Linux on x86-64 and AArch64 is tested); native builds on Windows</li>
         </ul>
       </div>

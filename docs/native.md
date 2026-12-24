@@ -71,7 +71,7 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
 | networking: `sys.net`, `only`/`only_port`, TCP and UDP sockets, `String.from_utf8`/`to_utf8`, `std.http` (docs/net.md) | supported on Unix (same results and error texts as `mizan run`) |
 | TLS 1.3 and `https://` (`std.tls`, docs/tls.md) | supported on Unix: the interpreter's TLS engine, linked as a static library |
 | `foreign "C"` functions and `mizan build --lib` (docs/ffi.md) | supported |
-| a built-in method the runtime lacks (some `std` modules: clock, rng, fs fakes and the `std.fs` operations beyond `read_text`, env, process, log) | `M1004` |
+| a built-in method the runtime lacks (`Fs.fake()` and `Process.run`) | `M1004` |
 | anything the checker left unresolved for this backend | `M1009` |
 | `mizan test` blocks and trait-law property tests | not compiled: use `mizan test` |
 | `lowercase` / `uppercase` | supported: full Unicode case mapping, as in the interpreter |
@@ -148,16 +148,17 @@ with `M1004`) and the socket functions panic.
 It is skipped with a note when no C compiler is found. It prints its counts and every rejected
 program. The binaries run with `MIZAN_SCHEDULE=deterministic`. Now:
 
-- **184 programs compiled and matched the interpreter, 0 mismatches**, including every concurrent
+- **211 programs compiled and matched the interpreter, 0 mismatches**, including every concurrent
   program (tasks, `map_result`, task panics, actors and their invariants and failures, deadlines,
   `select`, the deadlock report, cancellation, `par_map`), every resource program (drops on panic
   and cancellation among them), the networking programs
   (`examples/http_hello.mz`, `tests/stdlib/100`-`102`, TCP and UDP between tasks, errors and
   UTF-8) and the TLS programs (`tests/stdlib/90`-`92`, a TLS 1.3 server and client and HTTPS in
   one program, `tests/conformance/201`).
-- **11 rejected as unsupported**, all `M1004` for `std` modules the C runtime lacks:
-  `tests/stdlib` 35-42, 44, 45, 53 (clock, rng, fs fakes and `std.fs`, env, process, log).
-- 55 programs are not run: they expect a compile error or are `mizan test` programs.
+- **5 rejected as unsupported**, all `M1004`: `Fs.fake()` (`tests/stdlib` 40, 41, 129) and
+  `Process.run` (42, 45). `Clock`, `Rng`, `Env`, `std.fs`, standard error and input, `process.exit` and
+  `std.log` compile.
+- 56 programs are not run: they expect a compile error or are `mizan test` programs.
 
 `crates/mizan-cli/tests/net.rs` runs each of its programs (TCP echo between tasks, UDP, HTTP
 client and server in one program, chunked bodies from a Rust server, 400/413/431 from a Mizan

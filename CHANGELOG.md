@@ -5,6 +5,24 @@ the README.
 
 ## Unreleased
 
+- Standard library round ([docs/stdlib.md](docs/stdlib.md)). New: `Bytes` (hex, base64, UTF-8 text, digests,
+  HMAC, CRC-32, constant-time compare) with byte I/O on sockets, files and standard input; `std.fs` complete
+  in the interpreter and the C and LLVM runtimes (write, append, list, walk, glob, metadata with mtime,
+  copy, rename, remove, temporary directories and files, `read_lines`), wasm reading files only (`M1206`);
+  `std.path`; `std.csv` (RFC 4180); `std.toml` (TOML 1.0, compared with Python's `tomllib` on 62
+  documents); time zones in `std.time` (TZif and POSIX rules, compared with Python's `zoneinfo`),
+  `strftime`-style format and parse, calendar arithmetic and durations as text; `std.compress` (DEFLATE,
+  zlib, gzip, compared with Python's `zlib` and `gzip`); `std.crypto` (SHA-2, legacy SHA-1 and MD5, HMAC,
+  HKDF, random bytes); `std.uuid` (versions 4 and 7); `std.cli` (flags, options with defaults or required,
+  positional and rest arguments, subcommands, generated help, usage errors with suggestions, exit codes 0
+  and 2); `std.term` (ANSI styles that follow `NO_COLOR`, `FORCE_COLOR`, `TERM=dumb` and
+  `Out.is_terminal()`). `Clock`, `Rng`, `Env`, `sys.err`, `sys.stdin`, `sys.args.has` and
+  `sys.process.exit` now work in C and LLVM builds (and in wasm, except `sys.env`, which is `M1207`), with
+  seeded `Rng` streams equal to the interpreter's. Fixed: the LLVM backend did not reset a `for` loop's
+  counter over a list when the loop was entered again; desugaring reused the parser's last node id.
+  New stdlib programs 110-130. Not done: `Float32`, a streaming file reader, `Process.run` in compiled
+  programs, ciphers and signatures in `std.crypto`, terminal raw mode.
+
 - Resource types are finished ([docs/resources.md](docs/resources.md)). Storing into a field or element
   (`p.h = r`, `xs[i] = r`, `t.0 = r`) moves the value in and drops the old one first (was M0487). A generic
   function may take a resource type for `T` when its body, checked with `T` affine, moves, borrows and drops
