@@ -5,6 +5,12 @@ introduces `@total`/`@proved`, the obligations (M0901-M0911, M0914), the encodin
 `Option` and `Result`, the proof cache and the trust base. Its "What verified code may use" section is a
 summary of the tables below.
 
+## Annotating
+
+`@total` or `@proved` goes on the `module` line (every function), on a single function, or on a single method of
+an inherent impl (`impl T { @total fn f(self) ... }`). A method of a trait impl cannot be annotated (M0010): it is
+verified through the trait's contracts and laws.
+
 ## What verified code may use
 
 | Construct | Supported | Encoding and notes |

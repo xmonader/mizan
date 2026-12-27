@@ -883,8 +883,24 @@ impl Parser {
                 assoc.push((an, t, ts.to(self.prev_span())));
                 continue;
             }
+            let mut level = None;
+            if self.at(&Tok::At) {
+                let sp = self.span();
+                let (l, laws) = self.level()?;
+                if laws {
+                    return self.error("`@proved(laws)` applies to modules and trait impls");
+                }
+                // The verifier takes a trait impl's level from the trait's contracts and laws.
+                if trait_name.is_some() {
+                    self.diags.push(Diagnostic::new("M0010", sp, "`@total` and `@proved` do not apply to methods of a trait impl"));
+                }
+                level = Some(l);
+                self.skip_nl();
+            }
             let is_pub = self.eat(&Tok::Pub);
-            methods.push(self.fn_decl(is_pub, true)?);
+            let mut f = self.fn_decl(is_pub, true)?;
+            f.level = level;
+            methods.push(f);
         }
         Ok(ImplDecl { generics, trait_name, trait_args, assoc, target, methods, laws: false, span: start.to(self.prev_span()) })
     }
