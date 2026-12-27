@@ -1,0 +1,45 @@
+// expect-output: 15 Some(5) Some(19) Some(19) None
+// expect-output: [-12, -11, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+// expect-output: 64 Some(-12) Some(139) Some(-12) Some(-1) Some(5) Some(139)
+// expect-output: true Some(4828)
+// std.deque across several growths of the ring buffer, with the head moving round the buffer:
+// push_front and push_back interleaved with pops from both ends, checked by to_list and get.
+import std.deque.{Deque}
+
+fn main(sys: System) -> Unit {
+  var d = Deque.empty()
+  var i = 0
+  while i < 20 {
+    Deque.push_back(inout d, x: i)
+    i += 1
+  }
+  for k in [0, 1, 2, 3, 4] {
+    let _ = Deque.pop_front(inout d)
+  }
+  sys.out.print_line("${d.len()} ${d.front()} ${d.back()} ${d.get(14)} ${d.get(15)}")
+  i = 0
+  while i < 12 {
+    Deque.push_front(inout d, x: -1 - i)
+    i += 1
+  }
+  sys.out.print_line("${d.to_list()}")
+  for k in [0, 1, 2] {
+    let _ = Deque.pop_back(inout d)
+  }
+  i = 100
+  while i < 140 {
+    Deque.push_back(inout d, x: i)
+    i += 1
+  }
+  sys.out.print_line(
+    "${d.len()} ${d.front()} ${d.back()} ${d.get(0)} ${d.get(11)} ${d.get(12)} ${d.get(d.len() - 1)}",
+  )
+  let all = d.to_list()
+  var ok = all.len() == d.len()
+  i = 0
+  while i < all.len() {
+    if d.get(i) != Some(all[i]) { ok = false }
+    i += 1
+  }
+  sys.out.print_line("${ok} ${all.sum()}")
+}

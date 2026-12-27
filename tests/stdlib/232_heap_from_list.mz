@@ -1,0 +1,29 @@
+// expect-output: [9, -4, 7, 7, 0, 12, -4, 3]
+// expect-output: 8 Some(-4) [-4, -4, 0, 3, 7, 7, 9, 12]
+// expect-output: Some(42) Some(42) None true
+// expect-output: 0 None None []
+// expect-output: Some(5) [4, 1]
+// std.heap: from_list heapifies the list (O(n)); duplicates, negatives, a single element and an
+// empty list. The input list is not changed.
+import std.heap.{Heap}
+
+fn main(sys: System) -> Unit {
+  let xs = [9, -4, 7, 7, 0, 12, -4, 3]
+  var h = Heap.from_list(xs, before: fn(a: Int, b: Int) => a < b)
+  sys.out.print_line("${xs}")
+  sys.out.print_line("${h.len()} ${h.peek()} ${h.into_sorted()}")
+
+  var one = Heap.from_list([42], before: fn(a: Int, b: Int) => a < b)
+  sys.out.print_line(
+    "${one.peek()} ${Heap.pop(inout one)} ${Heap.pop(inout one)} ${one.is_empty()}",
+  )
+
+  let none: List[Int] = []
+  var empty = Heap.from_list(none, before: fn(a: Int, b: Int) => a < b)
+  sys.out.print_line(
+    "${empty.len()} ${empty.peek()} ${Heap.pop(inout empty)} ${empty.into_sorted()}",
+  )
+
+  var top = Heap.from_list([5, 1, 4], before: fn(a: Int, b: Int) => a > b)
+  sys.out.print_line("${Heap.pop(inout top)} ${top.into_sorted()}")
+}

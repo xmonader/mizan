@@ -1,0 +1,26 @@
+// expect-output: true 0 None None None None None []
+// expect-output: [0, 1, 2, 3] 4 Some(0) Some(3) Some(2) None None
+// expect-output: Some(0) Some(3) [1, 2] 2
+// expect-output: [1, 2] Some(2) Some(1) None true
+// std.deque: push and pop at both ends, front, back, get and to_list, including the empty cases.
+import std.deque.{Deque}
+
+fn main(sys: System) -> Unit {
+  var d = Deque.empty()
+  sys.out.print_line(
+    "${d.is_empty()} ${d.len()} ${d.front()} ${d.back()} ${d.get(0)} ${Deque.pop_front(inout d)} ${Deque.pop_back(inout d)} ${d.to_list()}",
+  )
+  Deque.push_back(inout d, x: 2)
+  Deque.push_front(inout d, x: 1)
+  Deque.push_back(inout d, x: 3)
+  Deque.push_front(inout d, x: 0)
+  sys.out.print_line(
+    "${d.to_list()} ${d.len()} ${d.front()} ${d.back()} ${d.get(2)} ${d.get(4)} ${d.get(-1)}",
+  )
+  sys.out.print_line(
+    "${Deque.pop_front(inout d)} ${Deque.pop_back(inout d)} ${d.to_list()} ${d.len()}",
+  )
+  sys.out.print_line(
+    "${d.to_list()} ${Deque.pop_back(inout d)} ${Deque.pop_front(inout d)} ${Deque.pop_front(inout d)} ${d.is_empty()}",
+  )
+}

@@ -1,0 +1,107 @@
+// std.heap: a binary heap over any element type. The caller chooses the order with a `before`
+// predicate: `before(a, b)` is true when `a` must come out before `b`. `fn(a: Int, b: Int) => a < b`
+// pops the smallest first, `a > b` the largest first, and a comparison of keys orders by the key.
+module std.heap
+
+// The elements in heap order (`items[0]` is the next one out).
+pub record Heap[T] {
+  items: List[T]
+  before: fn(T, T) -> Bool
+}
+
+// Move the element at `start` toward the root while it must come out before its parent.
+// Each swap is written out here: a helper taking `inout h` would cost the interpreter a copy of
+// the list per call.
+fn hp_up[T](inout h: Heap[T], start: Int) {
+  let before = h.before
+  var i = start
+  var more = true
+  while more and i > 0 {
+    let parent = (i - 1) / 2
+    if before(h.items[i], h.items[parent]) {
+      let t = h.items[i]
+      h.items[i] = h.items[parent]
+      h.items[parent] = t
+      i = parent
+    } else {
+      more = false
+    }
+  }
+}
+
+// Move the element at `start` down until neither child must come out before it.
+fn hp_down[T](inout h: Heap[T], start: Int) {
+  let before = h.before
+  let n = h.items.len()
+  var i = start
+  var more = true
+  while more {
+    let l = 2 * i + 1
+    let r = l + 1
+    var best = i
+    if l < n and before(h.items[l], h.items[best]) { best = l }
+    if r < n and before(h.items[r], h.items[best]) { best = r }
+    if best == i {
+      more = false
+    } else {
+      let t = h.items[i]
+      h.items[i] = h.items[best]
+      h.items[best] = t
+      i = best
+    }
+  }
+}
+
+// Remove and return the top element; the heap must not be empty.
+fn hp_take[T](inout h: Heap[T]) -> T {
+  let n = h.items.len()
+  let top = h.items[0]
+  if n > 1 { h.items[0] = h.items[n - 1] }
+  let _ = h.items.pop()
+  hp_down(inout h, start: 0)
+  top
+}
+
+impl[T] Heap[T] {
+  // An empty heap; `before` decides the order (see the module comment).
+  fn empty(before: fn(T, T) -> Bool) -> Heap[T] = Heap(items: [], before: before)
+
+  // A heap of the elements of `xs`, built in O(n) by sifting down from the middle.
+  fn from_list(xs: List[T], before: fn(T, T) -> Bool) -> Heap[T] {
+    var h = Heap(items: xs, before: before)
+    var i = xs.len() / 2
+    while i > 0 {
+      i -= 1
+      hp_down(inout h, start: i)
+    }
+    h
+  }
+
+  // Add `x`: O(log n) comparisons, amortized O(1) moves, the list is updated in place.
+  fn push(inout h: Heap[T], x: T) {
+    h.items.push(x)
+    hp_up(inout h, start: h.items.len() - 1)
+  }
+
+  // Remove and return the element that comes out first, or `None` when empty. O(log n).
+  fn pop(inout h: Heap[T]) -> Option[T] {
+    if h.items.len() == 0 { None } else { Some(hp_take(inout h)) }
+  }
+
+  // The element that comes out first, without removing it. O(1).
+  fn peek(self) -> Option[T] = if self.items.len() == 0 { None } else { Some(self.items[0]) }
+
+  fn len(self) -> Int = self.items.len()
+
+  fn is_empty(self) -> Bool = self.items.len() == 0
+
+  // All elements in pop order. O(n log n); `self` is not changed.
+  fn into_sorted(self) -> List[T] {
+    var h = self
+    var out: List[T] = []
+    while h.items.len() > 0 {
+      out.push(hp_take(inout h))
+    }
+    out
+  }
+}

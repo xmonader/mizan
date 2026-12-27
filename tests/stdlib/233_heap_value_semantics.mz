@@ -1,0 +1,22 @@
+// expect-output: 3 Some(1) 4 Some(0)
+// expect-output: Some(1) 2 4 [0, 1, 2, 3]
+// expect-output: [2, 3, 9] 4
+// expect-output: Some(0) Some(1) 4
+// std.heap has value semantics: after `var b = a`, pushing to or popping from `b` leaves `a` unchanged,
+// and the other way round.
+import std.heap.{Heap}
+
+fn main(sys: System) -> Unit {
+  var a = Heap.from_list([3, 1, 2], before: fn(x: Int, y: Int) => x < y)
+  var b = a
+  Heap.push(inout b, x: 0)
+  sys.out.print_line("${a.len()} ${a.peek()} ${b.len()} ${b.peek()}")
+  let p = Heap.pop(inout a)
+  sys.out.print_line("${p} ${a.len()} ${b.len()} ${b.into_sorted()}")
+  Heap.push(inout a, x: 9)
+  sys.out.print_line("${a.into_sorted()} ${b.len()}")
+  let c = b
+  var d = c
+  let _ = Heap.pop(inout d)
+  sys.out.print_line("${b.peek()} ${d.peek()} ${c.len()}")
+}

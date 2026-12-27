@@ -1,0 +1,34 @@
+// expect-output: [1, 2, 3] [0, 1, 2, 3, 4]
+// expect-output: Some(1) Some(3) [2] [0, 1, 2, 3, 4]
+// expect-output: 10 Some(0) Some(9) Some(99) Some(1) 9
+// expect-output: 9 11 9 Some(9)
+// std.deque has value semantics: after `var b = a`, changing `b` at either end leaves `a` unchanged,
+// and copies of a copy stay independent. Also after the storage has grown.
+import std.deque.{Deque}
+
+fn main(sys: System) -> Unit {
+  var a = Deque.from_list([1, 2, 3])
+  var b = a
+  Deque.push_front(inout b, x: 0)
+  Deque.push_back(inout b, x: 4)
+  sys.out.print_line("${a.to_list()} ${b.to_list()}")
+  let p = Deque.pop_front(inout a)
+  let q = Deque.pop_back(inout a)
+  sys.out.print_line("${p} ${q} ${a.to_list()} ${b.to_list()}")
+
+  var c = Deque.empty()
+  var i = 0
+  while i < 10 {
+    Deque.push_back(inout c, x: i)
+    i += 1
+  }
+  var snapshot = c
+  var e = snapshot
+  let _ = Deque.pop_front(inout e)
+  Deque.push_back(inout c, x: 99)
+  sys.out.print_line(
+    "${snapshot.len()} ${snapshot.front()} ${snapshot.back()} ${c.back()} ${e.front()} ${e.len()}",
+  )
+  let _ = Deque.pop_back(inout snapshot)
+  sys.out.print_line("${snapshot.len()} ${c.len()} ${e.len()} ${e.back()}")
+}
