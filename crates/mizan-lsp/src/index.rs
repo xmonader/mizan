@@ -145,16 +145,18 @@ impl Analysis {
         self.index.mod_files.iter().position(|&f| f == file)
     }
 
-    /// Whether any user module has `@total`/`@proved` code.
+    /// Whether any user module has `@total`/`@proved` code. Imported std modules (loaded as
+    /// `<std.name>`) do not count: a file that only uses them does not start the verifier.
     pub fn has_verified(&self) -> bool {
-        self.mods.iter().skip(1).any(|m| {
+        let imported_std = |i: usize| self.index.mod_files.get(i).and_then(|&f| self.sm.files.get(f as usize)).is_some_and(|f| f.name.starts_with("<std."));
+        self.mods.iter().enumerate().skip(1).any(|(i, m)| !imported_std(i) && (
             m.level.is_some()
                 || m.items.iter().any(|it| match &it.kind {
                     ItemKind::Fn(f) => f.level.is_some(),
                     ItemKind::Impl(im) => im.methods.iter().any(|f| f.level.is_some()),
                     _ => false,
                 })
-        })
+        ))
     }
 
     /// The innermost resolved name at `off`.
@@ -885,5 +887,19 @@ fn type_head(t: &TypeExpr) -> &str {
     match &t.kind {
         TypeKind::Named(n, _) => n,
         _ => "",
+    }
+}
+
+#[cfg(test)]
+mod std_proof_tests {
+    use super::analyze_file;
+
+    #[test]
+    fn importing_a_proved_std_module_does_not_start_the_verifier() {
+        let uses = "import std.bigint.{BigInt}\n\nfn f() -> BigInt = BigInt.from(1)\n";
+        let a = analyze_file("/nonexistent/uses.mz", uses);
+        assert!(a.checked && !a.has_verified());
+        let own = "@total fn g() -> Int = 1\n";
+        assert!(analyze_file("/nonexistent/own.mz", own).has_verified());
     }
 }
