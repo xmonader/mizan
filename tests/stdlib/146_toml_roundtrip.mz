@@ -1,0 +1,90 @@
+// std.toml: what stringify writes parses back to an equal value, with the order of keys kept.
+// expect-output: t = { a = 1 }
+// expect-output: "x y" = "quote \" slash \\ tab \t line \n nul \u0000 del \u007F"
+// expect-output: "" = 0.1
+// expect-output: dt = [0007-01-02T03:04:05.0000006-01:30, 0007-01-02T03:04:05.0000006, 0007-01-02, 03:04:05.0000006]
+// expect-output: floats = [10000000000000000000000.0, -1.2345e-200, -0.0]
+// expect-output: mixed = [{}, 2]
+// expect-output: none = []
+// expect-output:
+// expect-output: [empty]
+// expect-output:
+// expect-output: ["a.b".only]
+// expect-output: deep = true
+// expect-output:
+// expect-output: [[list]]
+// expect-output:
+// expect-output: [[list]]
+// expect-output: sub = {}
+// expect-output: n = 1
+// expect-output:
+// expect-output: [[list]]
+// expect-output:
+// expect-output: [[list.kids]]
+// expect-output: n = 2
+// expect-output:
+// expect-output: true
+// expect-output: true []
+// expect-output: ["a", { k = 1 }]
+import std.toml.{Toml, TomlDate, TomlTime}
+
+fn roundtrip(v: Toml) -> Bool {
+  match Toml.parse(v.stringify()) {
+    Ok(w) => w == v
+    Err(_) => false
+  }
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let date = TomlDate(year: 7, month: 1, day: 2)
+  let time = TomlTime(hour: 3, minute: 4, second: 5, nanosecond: 600)
+  // Tables before plain keys must stay before them.
+  let v = TomlTable(
+    fields: [
+      ("t", TomlTable(fields: [("a", TomlInt(n: 1))])),
+      (
+        "x y",
+        TomlStr(s: "quote \" slash \\ tab \t line \n nul " + 0.to_char() + " del " + 127.to_char()),
+      ),
+      ("", TomlFloat(x: 0.1)),
+      (
+        "dt",
+        TomlArr(
+          items: [
+            TomlOffsetDateTime(date: date, time: time, offset_minutes: -90),
+            TomlLocalDateTime(date: date, time: time),
+            TomlLocalDate(date: date),
+            TomlLocalTime(time: time),
+          ],
+        ),
+      ),
+      (
+        "floats",
+        TomlArr(items: [TomlFloat(x: 1e22), TomlFloat(x: -1.2345e-200), TomlFloat(x: -0.0)]),
+      ),
+      ("mixed", TomlArr(items: [TomlTable(fields: []), TomlInt(n: 2)])),
+      ("none", TomlArr(items: [])),
+      ("empty", TomlTable(fields: [])),
+      ("a.b", TomlTable(fields: [("only", TomlTable(fields: [("deep", TomlBool(b: true))]))])),
+      (
+        "list",
+        TomlArr(
+          items: [
+            TomlTable(fields: []),
+            TomlTable(fields: [("sub", TomlTable(fields: [])), ("n", TomlInt(n: 1))]),
+            TomlTable(
+              fields: [("kids", TomlArr(items: [TomlTable(fields: [("n", TomlInt(n: 2))])]))],
+            ),
+          ],
+        ),
+      ),
+    ],
+  )
+  sys.out.print_line(v.stringify())?
+  sys.out.print_line("${roundtrip(v)}")?
+  sys.out.print_line("${roundtrip(TomlTable(fields: []))} [${TomlTable(fields: []).stringify()}]")?
+  // A value that is not a table is written in one line.
+  sys.out.print_line(
+    TomlArr(items: [TomlStr(s: "a"), TomlTable(fields: [("k", TomlInt(n: 1))])]).stringify(),
+  )
+}

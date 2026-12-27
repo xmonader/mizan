@@ -1,0 +1,26 @@
+// std.toml limits nesting to 500 levels, however it is written.
+// expect-output: ok Ok(true)
+// expect-output: 1:505 TOML is nested too deeply
+// expect-output: 1:1505 TOML is nested too deeply
+// expect-output: ok Ok(true)
+// expect-output: 1:1002 TOML is nested too deeply
+// expect-output: ok Ok(true)
+// expect-output: 2:7 TOML is nested too deeply
+import std.toml.{Toml}
+
+fn show(sys: System, text: String) -> Result[Unit, IoError] {
+  match Toml.parse(text) {
+    Ok(v) => sys.out.print_line("ok ${Toml.parse(v.stringify()).map(fn(w) => w == v)}")
+    Err(e) => sys.out.print_line("${e.line}:${e.column} ${e.message}")
+  }
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  show(sys, text: "a = " + "[".repeat(499) + "]".repeat(499))?
+  show(sys, text: "a = " + "[".repeat(100000))?
+  show(sys, text: "a = " + "{a=".repeat(100000))?
+  show(sys, text: "a" + ".a".repeat(499) + " = 1")?
+  show(sys, text: "a" + ".a".repeat(100000) + " = 1")?
+  show(sys, text: "[a" + ".a".repeat(499) + "]")?
+  show(sys, text: "[a" + ".a".repeat(499) + "]\nb.c = 1")
+}

@@ -1,0 +1,34 @@
+// std.toml integers, floats and booleans: the TOML 1.0 specification examples.
+// expect-output: int1 = 99 | int2 = 42 | int3 = 0 | int4 = -17
+// expect-output: int5 = 1000 | int6 = 5349221 | int7 = 5349221 | int8 = 12345
+// expect-output: hex1 = 3735928559 | hex2 = 3735928559 | hex3 = 3735928559 | oct1 = 342391 | oct2 = 493 | bin1 = 214
+// expect-output: max = 9223372036854775807 | min = -9223372036854775808 | hex = 9223372036854775807 | zero = 0 | plus = 0
+// expect-output: flt1 = 1.0 | flt2 = 3.1415 | flt3 = -0.01 | flt4 = 50000000000000000000000.0 | flt5 = 1000000.0 | flt6 = -0.02 | flt7 = 6.626e-34 | flt8 = 224617.445991228
+// expect-output: sf1 = inf | sf2 = inf | sf3 = -inf | sf4 = nan | sf5 = nan | sf6 = nan | z = -0.0
+// expect-output: big = 1e300 | huge = -15000000000000000000000.0 | tiny = 1.25e-30
+// expect-output: bool1 = true | bool2 = false
+import std.toml.{Toml}
+
+fn show(doc: String) -> String {
+  match Toml.parse(doc) {
+    Ok(v) => v.stringify().trim().replace("\n", " | ")
+    Err(e) => "${e.line}:${e.column} ${e.message}"
+  }
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let docs = [
+    "int1 = +99\nint2 = 42\nint3 = 0\nint4 = -17",
+    "int5 = 1_000\nint6 = 5_349_221\nint7 = 53_49_221\nint8 = 1_2_3_4_5",
+    "hex1 = 0xDEADBEEF\nhex2 = 0xdeadbeef\nhex3 = 0xdead_beef\noct1 = 0o01234567\noct2 = 0o755\nbin1 = 0b11010110",
+    "max = 9223372036854775807\nmin = -9223372036854775808\nhex = 0x7fffffffffffffff\nzero = -0\nplus = +0",
+    "flt1 = +1.0\nflt2 = 3.1415\nflt3 = -0.01\nflt4 = 5e+22\nflt5 = 1e06\nflt6 = -2E-2\nflt7 = 6.626e-34\nflt8 = 224_617.445_991_228",
+    "sf1 = inf\nsf2 = +inf\nsf3 = -inf\nsf4 = nan\nsf5 = +nan\nsf6 = -nan\nz = -0.0",
+    "big = 1e300\nhuge = -1.5e22\ntiny = 1.25e-30",
+    "bool1 = true\nbool2 = false",
+  ]
+  for doc in docs {
+    sys.out.print_line(show(doc))?
+  }
+  Ok(())
+}

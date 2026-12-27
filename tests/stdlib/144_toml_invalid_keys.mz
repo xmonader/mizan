@@ -1,0 +1,74 @@
+// std.toml rejects what TOML 1.0 rejects: duplicate keys and redefined tables (specification examples).
+// expect-output: 1:7 expected a value
+// expect-output: 1:15 expected the end of the line
+// expect-output: 1:1 expected a key
+// expect-output: 1:4 expected `=`
+// expect-output: 1:3 expected `=`
+// expect-output: 2:1 duplicate key: `name`
+// expect-output: 2:1 duplicate key: `spelling`
+// expect-output: 2:1 key already has a value that is not a table: `fruit.apple.smooth`
+// expect-output: 4:1 table is defined twice: `fruit`
+// expect-output: 4:1 key already has a value that is not a table: `fruit.apple`
+// expect-output: 3:1 table is defined twice: `fruit.apple`
+// expect-output: 3:1 table is defined twice: `fruit.apple.taste`
+// expect-output: 3:1 an inline table cannot be extended: `type.edible`
+// expect-output: 3:1 duplicate key: `type`
+// expect-output: 2:1 an inline table cannot be extended: `a.b`
+// expect-output: 1:14 duplicate key: `a`
+// expect-output: 1:14 key already has a value that is not a table: `a.b`
+// expect-output: 1:10 expected a key
+// expect-output: 1:6 expected a key
+// expect-output: 3:1 a table cannot become an array of tables: `fruit`
+// expect-output: 2:1 a static array cannot be extended: `fruits`
+// expect-output: 5:1 table is defined twice: `fruits.varieties`
+// expect-output: 4:1 a table cannot become an array of tables: `fruits.physical`
+// expect-output: 2:1 table is defined twice: `a`
+// expect-output: 2:1 a table cannot become an array of tables: `a`
+// expect-output: 4:1 dotted keys cannot extend a table that has its own header: `b.c.d.k.t`
+// expect-output: 4:1 dotted keys cannot extend a table that has its own header: `b.y`
+// expect-output: 2:1 key already has a value that is not a table: `a`
+import std.toml.{Toml}
+
+fn show(doc: String) -> String {
+  match Toml.parse(doc) {
+    Ok(v) => v.stringify().trim().replace("\n", " | ")
+    Err(e) => "${e.line}:${e.column} ${e.message}"
+  }
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let docs = [
+    "key = # INVALID",
+    "first = \"Tom\" last = \"Preston-Werner\" # INVALID",
+    "= \"no key name\"",
+    "key",
+    "\"\"\"long\"\"\" = 1",
+    "name = \"Tom\"\nname = \"Pradyun\"",
+    "spelling = \"favorite\"\n\"spelling\" = \"favourite\"",
+    "fruit.apple = 1\nfruit.apple.smooth = true",
+    "[fruit]\napple = \"red\"\n\n[fruit]\norange = \"orange\"",
+    "[fruit]\napple = \"red\"\n\n[fruit.apple]\ntexture = \"smooth\"",
+    "[fruit]\napple.color = \"red\"\n[fruit.apple]",
+    "[fruit]\napple.taste.sweet = true\n[fruit.apple.taste]",
+    "[product]\ntype = { name = \"Nail\" }\ntype.edible = false",
+    "[product]\ntype.name = \"Nail\"\ntype = { edible = false }",
+    "a = {}\n[a.b]",
+    "t = { a = 1, a = 2 }",
+    "t = { a = 1, a.b = 2 }",
+    "t = {a=1,}",
+    "t = {\n}",
+    "[fruit.physical]\ncolor = \"red\"\n[[fruit]]\nname = \"apple\"",
+    "fruits = []\n[[fruits]]",
+    "[[fruits]]\nname = \"apple\"\n[[fruits.varieties]]\nname = \"r\"\n[fruits.varieties]\nname = \"g\"",
+    "[[fruits]]\n[fruits.physical]\ncolor = \"red\"\n[[fruits.physical]]",
+    "[[a]]\n[a]",
+    "[a]\n[[a]]",
+    "[a.b.c.d]\nz = 9\n[a]\nb.c.d.k.t = 1",
+    "[a.b]\nx = 1\n[a]\nb.y = 2",
+    "a = 1\n[a]",
+  ]
+  for doc in docs {
+    sys.out.print_line(show(doc))?
+  }
+  Ok(())
+}

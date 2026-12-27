@@ -427,6 +427,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.fs", include_str!("std/fs.mz")),
     ("std.process", include_str!("std/process.mz")),
     ("std.json", include_str!("std/json.mz")),
+    ("std.toml", include_str!("std/toml.mz")),
     ("std.regex", include_str!("std/regex.mz")),
     ("std.log", include_str!("std/log.mz")),
     ("std.bigint", include_str!("std/bigint.mz")),
