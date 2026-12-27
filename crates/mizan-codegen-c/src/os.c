@@ -1,7 +1,7 @@
 /* ---------- OS capabilities: `Clock`, `Rng`, `Env`, `Fs`, `Process` and their fakes ----------
  *
  * A port of the capability half of `mizan-eval/src/stdlib.rs` (docs/stdlib.md, "Capabilities").
- * Plain capabilities (`sys.clock`, `sys.env`, `sys.process`) are `T_CAP` scalars. Everything
+ * Plain capabilities (`sys.clock`, `sys.env`, `sys.process`, `sys.random`) are `T_CAP` scalars. Everything
  * with state (a fake clock, a generator, a fake environment, a narrowed or fake file system) is
  * a counted `T_OS` object, so copies share the state and it is freed with the last copy. State
  * that changes has its own mutex: tasks of the parallel schedule may share a capability.
@@ -25,6 +25,12 @@ static const MzDesc *mz_os_desc[OSD_N];
 #include <unistd.h>
 /* not declared under a bare _POSIX_C_SOURCE */
 extern char *realpath(const char *, char *);
+#if defined(__linux__) || defined(__APPLE__)
+#include <sys/random.h>
+#else
+/* the BSDs: declared in unistd.h, but not under a bare _POSIX_C_SOURCE */
+extern int getentropy(void *, size_t);
+#endif
 #ifdef __APPLE__
 #include <crt_externs.h>
 #define mz_environ (*_NSGetEnviron())
@@ -50,7 +56,7 @@ static int mz_s_cmp(const char *a, size_t an, const char *b, size_t bn) {
 }
 
 /* ----- the objects ----- */
-enum { OK_CLOCK, OK_RNG, OK_ENV, OK_FS };
+enum { OK_CLOCK, OK_RNG, OK_ENV, OK_FS, OK_RANDOM };
 typedef struct { char *k, *data; size_t kn, len, cap; uint64_t h; int file, dir; } MzEnt;
 typedef struct { int64_t rc; pthread_mutex_t mu; MzEnt **t; size_t cap, used; } MzStore;
 typedef struct { MzS k, v; } MzPair;
@@ -60,14 +66,14 @@ typedef struct MzOs {
     int64_t id;
     pthread_mutex_t mu;  /* clock and generator state */
     int64_t clock;       /* fake clock, Unix milliseconds */
-    uint64_t st, inc;    /* PCG32 */
+    uint64_t st, inc;    /* PCG32: `Rng` and `SecureRandom.fake` */
     MzPair *env; int64_t nenv;
     MzStore *store;      /* `Fs.fake()`; NULL: the real file system */
     MzS root;
 } MzOs;
 #define OSO(v) ((MzOs *)(v).u.o)
 /* The interpreter numbers these in creation order (shown when a capability is printed). */
-static int64_t mz_nclock, mz_nrng, mz_nenv, mz_nroot;
+static int64_t mz_nclock, mz_nrng, mz_nenv, mz_nroot, mz_nfake_random;
 
 /* `counter` NULL: the caller sets `id`. */
 static MzOs *mz_os_new(int kind, int64_t *counter) {
@@ -99,6 +105,7 @@ static void mz_os_show(MzSB *b, V v) {
     case OK_CLOCK: sb_puts(b, "<FakeClock("); break;
     case OK_RNG: sb_puts(b, "<Rng("); break;
     case OK_ENV: sb_puts(b, "<Env("); break;
+    case OK_RANDOM: sb_puts(b, "<FakeSecureRandom("); break;
     default:
         sb_puts(b, "<FsAt { write: "); sb_puts(b, o->write ? "true" : "false"); sb_puts(b, ", id: "); sb_i64(b, o->id); sb_puts(b, " }>");
         return;
@@ -196,12 +203,15 @@ static uint32_t mz_pcg_step(MzOs *o) {
     uint32_t xs = (uint32_t)(((old >> 18) ^ old) >> 27), rot = (uint32_t)(old >> 59);
     return (xs >> rot) | (xs << ((32 - rot) & 31));
 }
-static V mz_rng_new(uint64_t seed) {
-    MzOs *o = mz_os_new(OK_RNG, &mz_nrng);
-    o->st = 0; o->inc = (54ULL << 1) | 1;
+static void mz_pcg_seed(MzOs *o, uint64_t seed, uint64_t seq) {
+    o->st = 0; o->inc = (seq << 1) | 1;
     mz_pcg_step(o);
     o->st += seed;
     mz_pcg_step(o);
+}
+static V mz_rng_new(uint64_t seed) {
+    MzOs *o = mz_os_new(OK_RNG, &mz_nrng);
+    mz_pcg_seed(o, seed, 54);
     return mz_obj(T_OS, o);
 }
 static uint64_t mz_rng_u64(MzOs *o) {
@@ -268,6 +278,82 @@ static V mz_b_rng_choice(V r, V a0, V a1, const char *site) {
     int64_t j = mz_rng_in(o, 0, n - 1);
     pthread_mutex_unlock(&o->mu);
     return mz_some(mz_dup(VEC(a0)->a[j]));
+}
+
+/* ----- SecureRandom: the operating system's source, or `SecureRandom.fake` (PCG32) ----- */
+/* `n` bytes from the kernel. There is no weaker source to fall back on: without it, panic. */
+static void mz_os_random(unsigned char *p, int64_t n, const char *site) {
+    while (n) {
+#ifdef __linux__
+        ssize_t k = getrandom(p, n > 1 << 20 ? 1 << 20 : (size_t)n, 0);
+        if (k < 0 && errno == EINTR) continue;
+#else
+        ssize_t k = n > 256 ? 256 : (ssize_t)n; /* getentropy's limit */
+        if (getentropy(p, (size_t)k)) k = -1;
+#endif
+        if (k <= 0) mz_panic(site, "cannot read random bytes from the operating system");
+        p += k; n -= k;
+    }
+}
+static void mz_random_fill(V r, unsigned char *p, int64_t n, const char *site) {
+    if (r.t != T_OS) { mz_os_random(p, n, site); return; }
+    MzOs *o = OSO(r);
+    pthread_mutex_lock(&o->mu);
+    for (int64_t i = 0; i < n; i++) p[i] = (unsigned char)(mz_pcg_step(o) >> 24);
+    pthread_mutex_unlock(&o->mu);
+}
+/* A buffer of `n * per` bytes for `what`, never NULL; panics on a length that cannot be had. */
+static unsigned char *mz_random_buffer(int64_t n, int64_t per, const char *what, const char *site) {
+    if (n < 0) mz_panicf(site, "SecureRandom.%s: length %lld is negative", what, (long long)n);
+    unsigned char *p = n <= PTRDIFF_MAX / per ? malloc(n ? (size_t)(n * per) : 1) : NULL;
+    if (!p) mz_panicf(site, "SecureRandom.%s: cannot allocate %lld bytes", what, (long long)n);
+    return p;
+}
+static V mz_s_secure_fake(V a0, V a1, const char *site) {
+    (void)a1; (void)site;
+    MzOs *o = mz_os_new(OK_RANDOM, &mz_nfake_random);
+    mz_pcg_seed(o, (uint64_t)a0.u.i, 55);
+    return mz_obj(T_OS, o);
+}
+static V mz_b_secure_bytes(V r, V a0, V a1, const char *site) {
+    (void)a1;
+    int64_t n = a0.u.i;
+    MzBytes *b = mz_bytes_new(n < 0 ? 0 : n, 0);
+    b->p = mz_random_buffer(n, 1, "bytes", site);
+    b->cap = n;
+    mz_random_fill(r, b->p, n, site);
+    if (!n) { free(b->p); b->p = NULL; }
+    return mz_obj(T_BYTES, b);
+}
+static V mz_b_secure_token_hex(V r, V a0, V a1, const char *site) {
+    (void)a1;
+    int64_t n = a0.u.i;
+    unsigned char *hex = mz_random_buffer(n, 2, "token_hex", site);
+    mz_random_fill(r, hex + n, n, site);
+    /* expanded in place: digit pairs never overtake the bytes still to be read */
+    for (int64_t i = 0; i < n; i++) {
+        unsigned char x = hex[n + i];
+        hex[2 * i] = (unsigned char)"0123456789abcdef"[x >> 4];
+        hex[2 * i + 1] = (unsigned char)"0123456789abcdef"[x & 15];
+    }
+    V s = mz_str((const char *)hex, 2 * n);
+    free(hex);
+    return s;
+}
+static V mz_b_secure_int_in(V r, V a0, V a1, const char *site) {
+    int64_t lo = a0.u.i, hi = a1.u.i;
+    if (lo > hi) mz_panicf(site, "int_in: the lower bound %lld is above the upper bound %lld", (long long)lo, (long long)hi);
+    uint64_t w = (uint64_t)hi - (uint64_t)lo + 1, x; /* 0: the whole range of Int */
+    for (;;) {
+        unsigned char b[8];
+        mz_random_fill(r, b, 8, site);
+        x = 0;
+        for (int i = 0; i < 8; i++) x = x << 8 | b[i];
+        if (!w) break;
+        /* rejection sampling: only whole blocks of `w` values are used */
+        if (x < (UINT64_MAX / w) * w) { x %= w; break; }
+    }
+    return mz_int((int64_t)((uint64_t)lo + x));
 }
 
 /* ----- Env ----- */
@@ -521,6 +607,41 @@ static int mz_slurp(const char *p, MzSB *b) {
     if (e) free(b->p);
     return e;
 }
+/* The whole file as `Bytes` in `*out`; an errno on failure. It reads straight into the value,
+ * sized from the file's length, so a large file is held once. */
+static int mz_slurp_bytes(const char *p, V *out) {
+    int fd = mz_open(p, O_RDONLY);
+    if (fd < 0) return errno;
+    struct stat st;
+    int64_t cap = 65536;
+    /* one byte more than the file, to see its end without growing */
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0) cap = (int64_t)st.st_size + 1;
+    MzBytes *b = mz_bytes_new(0, cap);
+    int e = 0;
+    for (;;) {
+        if (b->len == b->cap) {
+            b->p = mz_realloc(b->p, mz_size(b->cap, 2));
+            b->cap *= 2;
+        }
+        ssize_t k = read(fd, b->p + b->len, (size_t)(b->cap - b->len));
+        if (k > 0) b->len += k;
+        else if (k < 0 && errno == EINTR) continue;
+        else { if (k < 0) e = errno; break; }
+    }
+    close(fd);
+    if (e) mz_drop(mz_obj(T_BYTES, b));
+    else *out = mz_obj(T_BYTES, b);
+    return e;
+}
+/* What a file write stores: the UTF-8 of a `String`, or the `Bytes` themselves. */
+static const char *mz_file_data(V v, size_t *n) {
+    if (v.t == T_BYTES) {
+        *n = (size_t)BYT(v)->len;
+        return BYT(v)->p ? (const char *)BYT(v)->p : "";
+    }
+    *n = (size_t)STR(v)->len;
+    return STR(v)->s;
+}
 static int mz_spill(const char *p, int flags, const char *data, size_t n) {
     int fd = mz_open(p, O_WRONLY | O_CREAT | flags);
     if (fd < 0) return errno;
@@ -603,7 +724,7 @@ static V mz_list_dir_at(const char *p, const MzS *shown) {
 }
 
 /* ----- the operations ----- */
-enum { FS_READ_TEXT, FS_READ_BYTES, FS_EXISTS, FS_LIST_DIR, FS_METADATA, FS_WRITE_TEXT, FS_APPEND_TEXT, FS_CREATE_DIR_ALL, FS_REMOVE_FILE, FS_RENAME };
+enum { FS_READ_TEXT, FS_READ_BYTES, FS_EXISTS, FS_LIST_DIR, FS_METADATA, FS_WRITE, FS_APPEND, FS_CREATE_DIR_ALL, FS_REMOVE_FILE, FS_RENAME };
 
 /* `Fs.fake()`: the operation `op` on the key `k`; `to` is rename's target key. */
 static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const MzS *to, const MzS *to_shown) {
@@ -616,7 +737,7 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
         out = file ? mz_ok(mz_utf8_lossy((const unsigned char *)e->data, (int64_t)e->len)) : mz_io_fail(p, "not found");
         break;
     case FS_READ_BYTES:
-        out = file ? mz_ok(mz_net_list(e->data, (int64_t)e->len)) : mz_fs_err(OSD_NOTFOUND, p, NULL);
+        out = file ? mz_ok(mz_bytes_from(e->data, (int64_t)e->len)) : mz_fs_err(OSD_NOTFOUND, p, NULL);
         break;
     case FS_EXISTS: out = mz_bool(!k->n || file || dir); break;
     case FS_LIST_DIR: {
@@ -638,15 +759,17 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
         else if (!k->n || dir) out = mz_file_info(0, 1);
         else out = mz_fs_err(OSD_NOTFOUND, p, NULL);
         break;
-    case FS_WRITE_TEXT:
-    case FS_APPEND_TEXT:
+    case FS_WRITE:
+    case FS_APPEND:
         if (!mz_parent_ok(s, k->p, k->n)) out = mz_fs_err(OSD_NOTFOUND, p, NULL);
         else if (!k->n || dir) out = mz_fs_err(OSD_OTHER, p, "is a directory");
         else {
             e = mz_ent(s, k->p, k->n, 1);
             e->file = 1;
-            if (op == FS_WRITE_TEXT) e->len = 0;
-            mz_ent_append(e, STR(a1)->s, (size_t)STR(a1)->len);
+            if (op == FS_WRITE) e->len = 0;
+            size_t dn;
+            const char *data = mz_file_data(a1, &dn);
+            mz_ent_append(e, data, dn);
             out = mz_ok(MZ_UNIT);
         }
         break;
@@ -715,20 +838,23 @@ static V mz_fs_op(int op, V r, V a0, V a1) {
     int e = 0;
     struct stat st;
     switch (op) {
-    case FS_READ_BYTES: {
-        MzSB b;
-        e = mz_slurp(t.p, &b);
-        if (!e) { out = mz_ok(mz_net_list(b.p, (int64_t)b.n)); free(b.p); goto done; }
+    case FS_READ_BYTES:
+        e = mz_slurp_bytes(t.p, &out);
+        if (!e) { out = mz_ok(out); goto done; }
         break;
-    }
     case FS_EXISTS: out = mz_bool(stat(t.p, &st) == 0); goto done;
     case FS_LIST_DIR: out = mz_list_dir_at(t.p, &p); goto done;
     case FS_METADATA:
         if (stat(t.p, &st)) { e = errno; break; }
         out = mz_file_info((int64_t)st.st_size, S_ISDIR(st.st_mode));
         goto done;
-    case FS_WRITE_TEXT: e = mz_spill(t.p, O_TRUNC, STR(a1)->s, (size_t)STR(a1)->len); break;
-    case FS_APPEND_TEXT: e = mz_spill(t.p, O_APPEND, STR(a1)->s, (size_t)STR(a1)->len); break;
+    case FS_WRITE:
+    case FS_APPEND: {
+        size_t dn;
+        const char *data = mz_file_data(a1, &dn);
+        e = mz_spill(t.p, op == FS_WRITE ? O_TRUNC : O_APPEND, data, dn);
+        break;
+    }
     case FS_CREATE_DIR_ALL: e = mz_mkdirs(t.p, t.n); break;
     case FS_REMOVE_FILE: e = unlink(t.p) ? errno : 0; break;
     default: e = rename(t.p, t2.p) ? errno : 0; break;
@@ -745,8 +871,10 @@ MZ_FS(fs_read_bytes, FS_READ_BYTES)
 MZ_FS(fs_exists, FS_EXISTS)
 MZ_FS(fs_list_dir, FS_LIST_DIR)
 MZ_FS(fs_metadata, FS_METADATA)
-MZ_FS(fs_write_text, FS_WRITE_TEXT)
-MZ_FS(fs_append_text, FS_APPEND_TEXT)
+MZ_FS(fs_write_text, FS_WRITE)
+MZ_FS(fs_append_text, FS_APPEND)
+MZ_FS(fs_write_bytes, FS_WRITE)
+MZ_FS(fs_append_bytes, FS_APPEND)
 MZ_FS(fs_create_dir_all, FS_CREATE_DIR_ALL)
 MZ_FS(fs_remove_file, FS_REMOVE_FILE)
 MZ_FS(fs_rename, FS_RENAME)
@@ -936,6 +1064,7 @@ static V mz_b_process_exit(V r, V a0, V a1, const char *site) {
 static V mz_sys_clock(void) { return mz_cap(CAP_CLOCK); }
 static V mz_sys_env(void) { return mz_cap(CAP_ENV); }
 static V mz_sys_process(void) { return mz_cap(CAP_PROCESS); }
+static V mz_sys_random(void) { return mz_cap(CAP_RANDOM); }
 /* each `sys.rng` is a new generator, seeded from the time and the process */
 static V mz_sys_rng(void) {
     struct timespec ts;

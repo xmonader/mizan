@@ -39,7 +39,7 @@ fn main(sys: System) -> Unit {
   )
   let f = p(dir + "/a/f")
   let _b = out.print_line(
-    "${fs.write_text(f, "one")} ${fs.append_text(f, " twö")} ${fs.read_text(f)} ${fs.read_bytes(f)}",
+    "${fs.write_text(f, "one")} ${fs.append_text(f, " twö")} ${fs.read_text(f)} ${fs.read_bytes(f).map(fn(b) => b.to_list())}",
   )
   let _c = out.print_line(
     "${fs.write_text(f, "x")} ${fs.metadata(f)} ${fs.list_dir(p(dir + "/a"))}",
@@ -50,8 +50,8 @@ fn main(sys: System) -> Unit {
   let errs = [
     "${fs.read_text(p(dir + "/zz"))}",
     "${fs.read_text(p(dir))}",
-    "${fs.read_bytes(p(dir + "/zz"))}",
-    "${fs.read_bytes(p(dir))}",
+    "${fs.read_bytes(p(dir + "/zz")).map(fn(b) => b.to_list())}",
+    "${fs.read_bytes(p(dir)).map(fn(b) => b.to_list())}",
     "${fs.list_dir(p(dir + "/a/f"))}",
     "${fs.list_dir(p(""))}",
     "${fs.metadata(p(dir + "/a/f/g"))}",
@@ -79,7 +79,7 @@ fn main(sys: System) -> Unit {
   )
   let _g = out.print_line(
     tail(
-      "${fs.read_text(p(dir + "/bin"))} ${fs.read_bytes(p(dir + "/bin"))} ${fs.list_dir(p(dir))}",
+      "${fs.read_text(p(dir + "/bin"))} ${fs.read_bytes(p(dir + "/bin")).map(fn(b) => b.to_list())} ${fs.list_dir(p(dir))}",
       dir: dir,
     ),
   )

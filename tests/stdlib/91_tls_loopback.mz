@@ -103,7 +103,7 @@ fn main(sys: System) -> Result[Unit, String] {
     )
     c.write_text("hello over tls\n").map_err(fn(e) => e.message())?
     sys.out.print_line(c.read_line().map_err(fn(e) => e.message())?.or("<eof>"))
-    var big: List[Int] = []
+    var big = Bytes.empty()
     for i in 0..<3000 {
       big.push(i % 256)
     }

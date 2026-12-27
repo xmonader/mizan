@@ -1,0 +1,130 @@
+// TCP, UDP and HTTP carry `Bytes`: every byte value, zero bytes and invalid UTF-8 arrive as
+// they were sent (loopback). The same output from `mizan run` and native builds.
+// expect-output: server got Bytes(00 ff fe c3 28 00 80 0a) Bytes() 1048576 true
+// expect-output: client got true true [104, 65533] Bytes(00 07) true
+// expect-output: udp 8 Bytes(00 ff fe c3 28 00 80 0a) [0, 65533, 65533, 65533, 40, 0, 65533, 10] 0 Bytes() [] 1024 Bytes(00 01 02)
+// expect-output: http 200 [97, 65533, 0], 200 [97, 65533, 0]
+import std.net.{Net, NetError, TcpListener, TcpStream, UdpSocket, Datagram}
+import std.http.{Request, Response, HttpError, http_get}
+
+fn pattern(n: Int) -> Bytes {
+  var b = Bytes.empty()
+  for i in 0..<n * 256 {
+    b.push(i % 256)
+  }
+  b
+}
+
+fn odd() -> Bytes = Bytes.from_list([0, 255, 254, 195, 40, 0, 128, 10]).or(Bytes.empty())
+
+fn serve(l: TcpListener, n: Int) -> Result[String, NetError] {
+  let c = l.accept()?
+  let head = c.read_exact(8)?
+  let none = c.read_exact(0)?
+  let big = c.read_exact(n)?
+  c.write(head)?
+  c.write(Bytes.empty())?
+  c.write(big)?
+  // a line that is not UTF-8 is text with U+FFFD in it
+  c.write(Bytes.from_list([104, 255, 10, 0, 7]).or(Bytes.empty()))?
+  c.shutdown()
+  Ok("server got ${head} ${none} ${big.len()} ${big == pattern(4096)}")
+}
+
+fn client(net: Net, port: Int, data: Bytes) -> Result[String, NetError] {
+  let c = net.connect("127.0.0.1:${port}")?
+  c.set_timeout(20.seconds)
+  c.write(odd())?
+  c.write(data)?
+  let head = c.read(3)?
+  let tail = c.read_exact(5)?
+  let big = c.read_exact(data.len())?
+  let line = c.read_line()?.or("?")
+  let rest = c.read(10)?
+  let end = c.read(10)?
+  Ok(
+    "client got ${head.concat(tail) == odd()} ${big == data} ${line.codes()} ${rest} ${end.is_empty()}",
+  )
+}
+
+fn tcp(net: Net) -> Result[String, NetError] {
+  let l = net.listen("127.0.0.1:0")?
+  let port = l.port()
+  let data = pattern(4096)
+  scope(deadline: 60.seconds) { s =>
+    let n = data.len()
+    let srv = s.spawn(fn() => serve(l, n: n))
+    let got = client(net, port: port, data: data)?
+    let served = srv.join()?
+    Ok(served + "\n" + got)
+  }
+}
+
+fn udp(net: Net) -> Result[String, NetError] {
+  let a = net.udp("127.0.0.1:0")?
+  let b = net.udp("127.0.0.1:0")?
+  b.set_timeout(5.seconds)
+  let to = "127.0.0.1:${b.port()}"
+  let n = a.send_to(odd(), to)?
+  let d = b.recv_from(1500)?
+  let z = a.send_to(Bytes.empty(), to)?
+  let e = b.recv_from(1500)?
+  let w = a.send_to(pattern(4), to)?
+  // a short receive keeps the first bytes of the datagram
+  let f = b.recv_from(3)?
+  Ok("udp ${n} ${d.data} ${d.text.codes()} ${z} ${e.data} [${e.text}] ${w} ${f.data}")
+}
+
+// A response whose body is not UTF-8, chunked and then by length.
+fn reply(l: TcpListener) -> Result[Unit, NetError] {
+  let heads = [
+    "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\n",
+    "HTTP/1.1 200 OK\r\ncontent-length: 3\r\n\r\n",
+  ]
+  let tails = ["\r\n0\r\n\r\n", ""]
+  for i in 0..<2 {
+    let c = l.accept()?
+    while true {
+      match c.read_line()? {
+        Some(line) => if line.is_empty() { break }
+        None => break
+      }
+    }
+    var out = Bytes.from_text(heads[i])
+    out.append(Bytes.from_list([97, 255, 0]).or(Bytes.empty()))
+    out.append(Bytes.from_text(tails[i]))
+    c.write(out)?
+    c.close()
+  }
+  Ok(())
+}
+
+fn fetch(net: Net, port: Int) -> String = match http_get(net, url: "http://127.0.0.1:${port}/") {
+  Ok(r) => "${r.status} ${r.body.codes()}"
+  Err(e) => e.message()
+}
+
+fn web(net: Net) -> Result[String, NetError] {
+  let l = net.listen("127.0.0.1:0")?
+  let port = l.port()
+  scope(deadline: 10.seconds) { s =>
+    let srv = s.spawn(fn() => reply(l))
+    let one = fetch(net, port: port)
+    let two = fetch(net, port: port)
+    srv.join()?
+    Ok("http " + one + ", " + two)
+  }
+}
+
+fn show(out: Out, r: Result[String, NetError]) {
+  let _a = match r {
+    Ok(s) => out.print_line(s)
+    Err(e) => out.print_line("error: " + e.message())
+  }
+}
+
+fn main(sys: System) -> Unit {
+  show(sys.out, r: tcp(sys.net))
+  show(sys.out, r: udp(sys.net))
+  show(sys.out, r: web(sys.net))
+}

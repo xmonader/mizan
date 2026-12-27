@@ -18,7 +18,7 @@ fn serve(l: TcpListener) -> Result[String, NetError] {
   c.write_text("got " + first + "\n")?
   c.write(four)?
   c.shutdown()
-  Ok(first + " ${four} " + long + " [" + rest.replace("\n", "|") + "]")
+  Ok(first + " ${four.to_list()} " + long + " [" + rest.replace("\n", "|") + "]")
 }
 
 fn client(net: Net, port: Int) -> Result[String, NetError] {
@@ -27,13 +27,13 @@ fn client(net: Net, port: Int) -> Result[String, NetError] {
   let peer_ok = c.peer_addr() == "127.0.0.1:${port}"
   let local_ok = c.local_addr().starts_with("127.0.0.1:")
   c.write_text("hello\r\n")?
-  c.write([1, 2, 3, 250])?
+  c.write(Bytes.from_list([1, 2, 3, 250]).or(Bytes.empty()))?
   c.write_text("a line that is too long\nlast")?
   c.shutdown()
   let back = c.read_line()?.or("?")
   let bytes = c.read(10)?
   let end = c.read(10)?
-  Ok(back + " ${bytes} ${end} ${peer_ok} ${local_ok}")
+  Ok(back + " ${bytes.to_list()} ${end.to_list()} ${peer_ok} ${local_ok}")
 }
 
 fn run(net: Net) -> Result[String, NetError] {

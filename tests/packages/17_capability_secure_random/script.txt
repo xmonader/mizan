@@ -1,0 +1,16 @@
+# `SecureRandom` is its own capability kind: allowing `Rng` does not allow it.
+$ pkg lock app
+$ check app
+exit 1
+err ~ public function `roll` of package `dice` accepts the capability `SecureRandom`
+write dice/mizan.toml [package]\nname = "dice"\nversion = "0.1.0"\n\n[capabilities]\nuses = ["SecureRandom"]\n
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\ndice = { path = "../dice", allow = ["Rng"] }\n
+$ pkg lock app
+$ check app
+exit 1
+err ~ error[M0122]
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\ndice = { path = "../dice", allow = ["SecureRandom"] }\n
+$ check app
+out ~ ok
+$ audit app
+out ~ SecureRandom

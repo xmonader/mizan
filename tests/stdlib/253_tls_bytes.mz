@@ -1,0 +1,93 @@
+// expect-output: client got true true [65, 65533] true
+// expect-output: server got Bytes(00 ff c3 28 00) 300000
+// A TLS stream carries `Bytes`: zero bytes and invalid UTF-8 arrive as they were sent, over
+// several records. The test CA and certificate are those of 91_tls_loopback.mz.
+import std.tls.{TlsError, TlsClientConfig, TlsServerConfig, TlsListener, TlsStream}
+import std.net.{Net, NetError}
+
+fn ca_pem() -> String = [
+  "-----BEGIN CERTIFICATE-----",
+  "MIIBrTCCAVOgAwIBAgIUMQo+I/RD4e/zjcg1xO8nPyS33pUwCgYIKoZIzj0EAwIw",
+  "JDEiMCAGA1UEAwwZTWl6YW4gQ29uZm9ybWFuY2UgVGVzdCBDQTAeFw0yNjEyMjIy",
+  "MjI1NDdaFw00NjEyMTcyMjI1NDdaMCQxIjAgBgNVBAMMGU1pemFuIENvbmZvcm1h",
+  "bmNlIFRlc3QgQ0EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATT34Du7RozTWfF",
+  "N36bx3a+2+jDfU4uy5/VO6Mbohe407XG9kvfT+XN+RwJiO8xf0Et+j2ba56CtxKH",
+  "ok20lNRQo2MwYTAdBgNVHQ4EFgQUG/WMe0SG85pOCU8DaIuMqIriclkwHwYDVR0j",
+  "BBgwFoAUG/WMe0SG85pOCU8DaIuMqIriclkwDwYDVR0TAQH/BAUwAwEB/zAOBgNV",
+  "HQ8BAf8EBAMCAgQwCgYIKoZIzj0EAwIDSAAwRQIhAO4SmJpmAcGOWehXnxdPY2gs",
+  "d4cHT8p8RHM/KGdsRo9wAiBqlKYM8Em+Y2cX0mrtDLeq/IlpEMqmnL5mTW9qNvGf",
+  "zA==",
+  "-----END CERTIFICATE-----",
+].join(
+  "\n",
+)
+
+fn cert_pem() -> String = [
+  "-----BEGIN CERTIFICATE-----",
+  "MIIBuDCCAV6gAwIBAgICIAAwCgYIKoZIzj0EAwIwJDEiMCAGA1UEAwwZTWl6YW4g",
+  "Q29uZm9ybWFuY2UgVGVzdCBDQTAeFw0yNjEyMjIyMjI1NDdaFw00NjEyMTcyMjI1",
+  "NDdaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMGByqGSM49AgEGCCqGSM49AwEH",
+  "A0IABPU4roFqCDwiUiiDDzY91Nqk2mKTyLwYMSkDz+mejC+51WOkyq4xoRLn9ybs",
+  "2MHisl8BMYrV7yCZvjJRXr7p6z+jgY8wgYwwGgYDVR0RBBMwEYIJbG9jYWxob3N0",
+  "hwR/AAABMAkGA1UdEwQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsG",
+  "AQUFBwMBMB0GA1UdDgQWBBRGNNhHS77Ua2pMq5TyXcr50lF9NDAfBgNVHSMEGDAW",
+  "gBQb9Yx7RIbzmk4JTwNoi4yoiuJyWTAKBggqhkjOPQQDAgNIADBFAiEA+pKYzUpv",
+  "4JdB007t6zLV5mftSD/OG27yOGa/mnGa0X4CIEkkLf5sEiuTeR5+IVsLM4ymyy9W",
+  "hZtwep5El6Eo+2MC",
+  "-----END CERTIFICATE-----",
+].join(
+  "\n",
+)
+
+fn key_pem() -> String = [
+  "-----BEGIN PRIVATE KEY-----",
+  "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgRzax4VVPJ9mHvMgH",
+  "/eMA5PI+QEXrlcK/tqB3DoAeoiyhRANCAAT1OK6Bagg8IlIogw82PdTapNpik8i8",
+  "GDEpA8/pnowvudVjpMquMaES5/cm7NjB4rJfATGK1e8gmb4yUV6+6es/",
+  "-----END PRIVATE KEY-----",
+].join(
+  "\n",
+)
+
+fn odd() -> Bytes = Bytes.from_list([0, 255, 195, 40, 0]).or(Bytes.empty())
+
+fn serve(l: TlsListener) -> Result[String, TlsError] {
+  let c = l.accept()?
+  let head = c.read_exact(5).map_err(fn(e) => TlsNet(error: e))?
+  let big = c.read_exact(300000).map_err(fn(e) => TlsNet(error: e))?
+  c.write(head).map_err(fn(e) => TlsNet(error: e))?
+  c.write(Bytes.empty()).map_err(fn(e) => TlsNet(error: e))?
+  c.write(big).map_err(fn(e) => TlsNet(error: e))?
+  c.write(Bytes.from_list([65, 255, 10]).or(Bytes.empty())).map_err(fn(e) => TlsNet(error: e))?
+  c.shutdown()
+  Ok("server got ${head} ${big.len()}")
+}
+
+fn run(net: Net) -> Result[String, TlsError] {
+  let l = net.tls_listen("127.0.0.1:0", TlsServerConfig.new(cert_pem(), key_pem: key_pem()))?
+  let addr = "127.0.0.1:${l.port()}"
+  var data = Bytes.empty()
+  for i in 0..<300000 {
+    data.push(i * 7 % 256)
+  }
+  scope(deadline: 60.seconds) { s =>
+    let srv = s.spawn(fn() => serve(l))
+    let c = net.tls_connect_with(addr, TlsClientConfig.trusting(ca_pem()))?
+    c.set_timeout(30.seconds)
+    c.write(odd()).map_err(fn(e) => TlsNet(error: e))?
+    c.write(data).map_err(fn(e) => TlsNet(error: e))?
+    let head = c.read_exact(5).map_err(fn(e) => TlsNet(error: e))?
+    let back = c.read_exact(data.len()).map_err(fn(e) => TlsNet(error: e))?
+    let line = c.read_line().map_err(fn(e) => TlsNet(error: e))?.or("?")
+    let end = c.read(10).map_err(fn(e) => TlsNet(error: e))?
+    let served = srv.join()?
+    Ok("client got ${head == odd()} ${back == data} ${line.codes()} ${end.is_empty()}\n" + served)
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let _a = match run(sys.net) {
+    Ok(s) => sys.out.print_line(s)
+    Err(e) => sys.out.print_line(e.code() + " " + e.message())
+  }
+}

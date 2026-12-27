@@ -1,0 +1,52 @@
+// `sys.random` gives bytes from the operating system. Only properties can be checked; the
+// bounds below fail by chance far less than once in 10^12 runs.
+// expect-output: 32 true true Bytes()
+// expect-output: 3000001 true true
+// expect-output: 2000 true true []
+// expect-output: true 6000
+// expect-output: true 9223372036854775807 -9223372036854775808
+// expect-output: <SecureRandom>
+import std.rand.{Rng, SecureRandom}
+
+fn draw(r: SecureRandom) -> Int = r.int_in(10, 12)
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let r = sys.random
+  let a = r.bytes(32)
+  let _a = out.print_line(
+    "${a.len()} ${a != r.bytes(32)} ${sys.random.bytes(32) != a} ${r.bytes(0)}",
+  )
+  // larger than one request to the kernel
+  let big = r.bytes(3000001)
+  var seen: List[Int] = []
+  for i in 0..<256 {
+    seen.push(0)
+  }
+  for x in big {
+    seen[x] += 1
+  }
+  var even = true
+  for n in seen {
+    even = even and n > 10000 and n < 13500
+  }
+  let _b = out.print_line("${big.len()} ${even} ${big.skip(2999000) != Bytes.zeros(1001)}")
+  let t = r.token_hex(1000)
+  var hex = true
+  for c in t.codes() {
+    hex = hex and (c >= 48 and c <= 57 or c >= 97 and c <= 102)
+  }
+  let _c = out.print_line("${t.len()} ${hex} ${t != r.token_hex(1000)} [${r.token_hex(0)}]")
+  var counts: List[Int] = [0, 0, 0]
+  for i in 0..<6000 {
+    counts[draw(r) - 10] += 1
+  }
+  let _d = out.print_line(
+    "${counts[0] > 1600 and counts[1] > 1600 and counts[2] > 1600} ${counts[0] + counts[1] + counts[2]}",
+  )
+  let max = 9223372036854775807
+  let min = -max - 1
+  let x = r.int_in(min, max)
+  let _e = out.print_line("${x != r.int_in(min, max)} ${r.int_in(max, max)} ${r.int_in(min, min)}")
+  let _f = out.print_line("${r}")
+}

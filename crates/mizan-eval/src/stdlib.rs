@@ -1,5 +1,6 @@
 //! Built-ins of the standard library (docs/stdlib.md): string, number, list, map and set
-//! methods, and the `Clock`, `Rng`, `Env` and `Process` capabilities and narrowed or fake `Fs`.
+//! methods, and the `Clock`, `Rng`, `SecureRandom`, `Env` and `Process` capabilities and narrowed
+//! or fake `Fs`.
 
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,6 +12,8 @@ pub(super) struct StdState {
     clocks: Vec<i64>,
     /// PCG32 generators: (state, increment).
     rngs: Vec<(u64, u64)>,
+    /// PCG32 states of `SecureRandom.fake`.
+    fake_random: Vec<(u64, u64)>,
     /// In-memory file systems of `Fs.fake()`.
     stores: Vec<Store>,
     /// Narrowed file systems: (in-memory store, or `None` for the real one; root).
@@ -31,6 +34,9 @@ enum Target {
 }
 
 type Opt<'a> = R<'a, Option<Value<'a>>>;
+
+/// The PCG32 stream of `SecureRandom.fake` (`Rng` uses 54).
+const FAKE_RANDOM_STREAM: u64 = 55;
 
 fn rec<'a>(name: &str, fields: Vec<(&str, Value<'a>)>) -> Value<'a> {
     Value::Record(Rc::new(Rec { name: name.into(), fields: fields.into_iter().map(|(k, v)| (Rc::from(k), v)).collect() }))
@@ -61,6 +67,15 @@ fn dur(v: &Value) -> i64 {
 
 fn truthy(v: &Value) -> bool {
     matches!(v, Value::Bool(true))
+}
+
+/// What a file write stores: the UTF-8 of a `String`, or the `Bytes` themselves.
+fn file_data<'v>(v: &'v Value) -> &'v [u8] {
+    match v {
+        Value::Str(s) => s.as_bytes(),
+        Value::Bytes(b) => b,
+        _ => &[],
+    }
 }
 
 fn fs_err<'a>(kind: &str, path: &str, msg: Option<String>) -> Value<'a> {
@@ -165,6 +180,7 @@ impl<'a> Interp<'a> {
                 self.std.borrow_mut().rngs.push(pcg_seed(seed, 54));
                 Value::Cap(Cap::Rng(self.std.borrow().rngs.len() - 1))
             }
+            "sys_random" => Value::Cap(Cap::SecureRandom),
             "sys_env" => Value::Cap(Cap::Env(usize::MAX)),
             "sys_net" => Value::Net(Rc::new(crate::net::NetObj::new(crate::net::Obj::Cap(crate::net::Policy::default())))),
             _ => Value::Cap(Cap::Process),
@@ -219,6 +235,10 @@ impl<'a> Interp<'a> {
             "rng_seeded" => {
                 self.std.borrow_mut().rngs.push(pcg_seed(int(&a0) as u64, 54));
                 Value::Cap(Cap::Rng(self.std.borrow().rngs.len() - 1))
+            }
+            "secure_fake" => {
+                self.std.borrow_mut().fake_random.push(pcg_seed(int(&a0) as u64, FAKE_RANDOM_STREAM));
+                Value::Cap(Cap::FakeSecureRandom(self.std.borrow().fake_random.len() - 1))
             }
             "str_from_utf8" => {
                 let mut b = Vec::new();
@@ -595,6 +615,43 @@ impl<'a> Interp<'a> {
                     some(v[j].clone())
                 }
             }
+            ("secure_bytes", _) => {
+                let n = int(a0);
+                Value::Bytes(Rc::new(self.random_bytes(c, n, "bytes", span)?))
+            }
+            ("secure_token_hex", _) => {
+                use std::fmt::Write as _;
+                let n = int(a0);
+                let b = self.random_bytes(c, n, "token_hex", span)?;
+                let mut s = String::new();
+                if s.try_reserve_exact(b.len().saturating_mul(2)).is_err() {
+                    return self.panic(span, format!("SecureRandom.token_hex: cannot allocate {n} bytes"));
+                }
+                for x in b {
+                    let _ = write!(s, "{x:02x}");
+                }
+                string(s)
+            }
+            ("secure_int_in", _) => {
+                let (lo, hi) = (int(a0), int(a1));
+                if lo > hi {
+                    return self.panic(span, format!("int_in: the lower bound {lo} is above the upper bound {hi}"));
+                }
+                // The number of values less one: `u64::MAX` is the whole range of `Int`.
+                let width = hi.wrapping_sub(lo) as u64;
+                let x = loop {
+                    let mut b = [0u8; 8];
+                    self.random_fill(c, &mut b, span)?;
+                    let x = u64::from_be_bytes(b);
+                    match width.checked_add(1) {
+                        None => break x,
+                        // rejection sampling: only whole blocks of `w` values are used
+                        Some(w) if x < (u64::MAX / w) * w => break x % w,
+                        Some(_) => {}
+                    }
+                };
+                Value::Int(lo.wrapping_add(x as i64))
+            }
             ("env_get", Cap::Env(i)) => {
                 let k = str_of(a0);
                 let v = if i == usize::MAX { std::env::var(&*k).ok() } else { self.std.borrow().envs[i].iter().find(|(n, _)| **n == *k).map(|(_, v)| v.clone()) };
@@ -629,6 +686,30 @@ impl<'a> Interp<'a> {
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// The next bytes of `sys.random`, or of a fake's stream. There is no weaker source to fall
+    /// back on: when the operating system gives none, the program panics.
+    fn random_fill(&mut self, c: Cap, buf: &mut [u8], span: Span) -> R<'a, ()> {
+        if let Cap::FakeSecureRandom(i) = c {
+            let st = &mut self.std.borrow_mut().fake_random[i];
+            buf.iter_mut().for_each(|b| *b = (pcg_step(st) >> 24) as u8);
+        } else if mizan_tls::crypto::random::fill(buf).is_err() {
+            return self.panic(span, "cannot read random bytes from the operating system");
+        }
+        Ok(())
+    }
+
+    fn random_bytes(&mut self, c: Cap, n: i64, what: &str, span: Span) -> R<'a, Vec<u8>> {
+        if n < 0 {
+            return self.panic(span, format!("SecureRandom.{what}: length {n} is negative"));
+        }
+        let mut b = Vec::new();
+        if usize::try_from(n).ok().and_then(|k| b.try_reserve_exact(k).ok().map(|()| b.resize(k, 0))).is_none() {
+            return self.panic(span, format!("SecureRandom.{what}: cannot allocate {n} bytes"));
+        }
+        self.random_fill(c, &mut b, span)?;
+        Ok(b)
     }
 
     fn rng_u64(&mut self, i: usize) -> u64 {
@@ -732,7 +813,7 @@ impl<'a> Interp<'a> {
                     Err(e) => err(io_error(format!("{p}: {e}"))),
                 },
                 "fs_read_bytes" => match std::fs::read(&pb) {
-                    Ok(b) => ok(mk(b.into_iter().map(|x| Value::Int(i64::from(x))).collect())),
+                    Ok(b) => ok(Value::Bytes(Rc::new(b))),
                     Err(e) => io_fs(&p, &e),
                 },
                 "fs_exists" => Value::Bool(pb.exists()),
@@ -748,13 +829,13 @@ impl<'a> Interp<'a> {
                     Ok(md) => ok(rec("FileInfo", vec![("size", Value::Int(md.len() as i64)), ("is_dir", Value::Bool(md.is_dir()))])),
                     Err(e) => io_fs(&p, &e),
                 },
-                "fs_write_text" => match std::fs::write(&pb, str_of(a1).as_bytes()) {
+                "fs_write_text" | "fs_write_bytes" => match std::fs::write(&pb, file_data(a1)) {
                     Ok(()) => unit(),
                     Err(e) => io_fs(&p, &e),
                 },
-                "fs_append_text" => {
+                "fs_append_text" | "fs_append_bytes" => {
                     use std::io::Write as _;
-                    match std::fs::OpenOptions::new().append(true).create(true).open(&pb).and_then(|mut f| f.write_all(str_of(a1).as_bytes())) {
+                    match std::fs::OpenOptions::new().append(true).create(true).open(&pb).and_then(|mut f| f.write_all(file_data(a1))) {
                         Ok(()) => unit(),
                         Err(e) => io_fs(&p, &e),
                     }
@@ -785,7 +866,7 @@ impl<'a> Interp<'a> {
                         None => err(io_error(format!("{p}: not found"))),
                     },
                     "fs_read_bytes" => match st.files.get(&k) {
-                        Some(b) => ok(mk(b.iter().map(|x| Value::Int(i64::from(*x))).collect())),
+                        Some(b) => ok(Value::Bytes(Rc::new(b.clone()))),
                         None => fs_err("FsNotFound", &p, None),
                     },
                     "fs_exists" => Value::Bool(k.is_empty() || st.files.contains_key(&k) || st.dirs.contains(&k)),
@@ -810,17 +891,17 @@ impl<'a> Interp<'a> {
                         None if k.is_empty() || st.dirs.contains(&k) => ok(rec("FileInfo", vec![("size", Value::Int(0)), ("is_dir", Value::Bool(true))])),
                         None => fs_err("FsNotFound", &p, None),
                     },
-                    "fs_write_text" | "fs_append_text" => {
+                    "fs_write_text" | "fs_append_text" | "fs_write_bytes" | "fs_append_bytes" => {
                         if !parent_ok(st, &k) {
                             fs_err("FsNotFound", &p, None)
                         } else if k.is_empty() || st.dirs.contains(&k) {
                             fs_err("FsOther", &p, Some("is a directory".into()))
                         } else {
                             let f = st.files.entry(k).or_default();
-                            if m == "fs_write_text" {
+                            if m.starts_with("fs_write") {
                                 f.clear();
                             }
-                            f.extend_from_slice(str_of(a1).as_bytes());
+                            f.extend_from_slice(file_data(a1));
                             unit()
                         }
                     }

@@ -1,0 +1,28 @@
+// Drawing a random value is an effect: contracts cannot use `SecureRandom` (M0501).
+// expect-error: M0501
+// expect-error: M0501
+// expect-error: M0501
+// expect-error: M0501
+// expect-error: M0501
+// expect-error: M0501
+import std.rand.{SecureRandom}
+
+fn roll(r: SecureRandom) -> Int = r.int_in(1, 6)
+
+fn a(x: Int) -> Int
+  requires SecureRandom.fake(1).int_in(0, 1) <= x
+= x
+
+fn b(sys: System) -> Int
+  ensures result >= sys.random.int_in(0, 1)
+= 1
+
+fn c(r: SecureRandom) -> Int
+  requires roll(r) > 0
+= 1
+
+fn d(r: SecureRandom) -> Int
+  requires r.bytes(1).len() == 1
+= 1
+
+fn main(sys: System) -> Unit {}

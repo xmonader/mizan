@@ -166,6 +166,12 @@ impl<'a> Ck<'a> {
                 }
                 _ => None,
             },
+            (Named(s, _), _) if s == "SecureRandom" => match name {
+                "bytes" => pure(vec![Int], Ty::named("Bytes"), "secure_bytes"),
+                "int_in" => pure(vec![Int, Int], Int, "secure_int_in"),
+                "token_hex" => pure(vec![Int], Str, "secure_token_hex"),
+                _ => None,
+            },
             (Named(s, _), _) if s == "Env" => match name {
                 "get" => pure(vec![Str], Ty::option(Str), "env_get"),
                 "vars" => pure(vec![], Ty::list(Tuple(vec![Str, Str])), "env_vars"),
@@ -179,7 +185,7 @@ impl<'a> Ck<'a> {
             (Named(s, _), _) if matches!(s.as_str(), "Net" | "TcpListener" | "TcpStream" | "UdpSocket" | "TlsStream" | "TlsListener") => {
                 let r = |t: Ty| Ty::result(t, Ty::named("NetError"));
                 let tr = |t: Ty| Ty::result(t, Ty::named("TlsError"));
-                let bytes = || Ty::list(Int);
+                let bytes = || Ty::named("Bytes");
                 // A TLS stream reads and writes like a TCP stream (same built-ins, NetError).
                 let s = if s == "TlsStream" && matches!(name, "read" | "read_exact" | "read_line" | "read_line_max" | "read_rest" | "write" | "write_text" | "peer_addr") { "TcpStream" } else { s.as_str() };
                 match (s, name) {
@@ -232,12 +238,13 @@ impl<'a> Ck<'a> {
                 let write = s == "Fs";
                 match name {
                     "read_text" => pure(vec![path()], Ty::result(Str, Ty::named("IoError")), "fs_read_text"),
-                    "read_bytes" => pure(vec![path()], fserr(Ty::list(Int)), "fs_read_bytes"),
+                    "read_bytes" => pure(vec![path()], fserr(Ty::named("Bytes")), "fs_read_bytes"),
                     "exists" => pure(vec![path()], Bool, "fs_exists"),
                     "list_dir" => pure(vec![path()], fserr(Ty::list(Str)), "fs_list_dir"),
                     "metadata" => pure(vec![path()], fserr(Ty::named("FileInfo")), "fs_metadata"),
                     "under" => pure(vec![path()], me, "fs_under"),
                     "write_text" | "append_text" if write => pure(vec![path(), Str], fserr(Unit), &format!("fs_{name}")),
+                    "write_bytes" | "append_bytes" if write => pure(vec![path(), Ty::named("Bytes")], fserr(Unit), &format!("fs_{name}")),
                     "create_dir_all" | "remove_file" if write => pure(vec![path()], fserr(Unit), &format!("fs_{name}")),
                     "rename" if write => pure(vec![path(), path()], fserr(Unit), "fs_rename"),
                     _ => None,
@@ -291,6 +298,7 @@ impl<'a> Ck<'a> {
             }
             ("Clock", "fake") => (vec![Ty::Int], Ty::named("Clock"), "clock_fake"),
             ("Rng", "seeded") => (vec![Ty::Int], Ty::named("Rng"), "rng_seeded"),
+            ("SecureRandom", "fake") => (vec![Ty::Int], Ty::named("SecureRandom"), "secure_fake"),
             ("Fs", "fake") => (vec![], Ty::named("Fs"), "fs_fake"),
             ("Ptr", "null") => {
                 let t = self.fresh();
@@ -310,7 +318,7 @@ impl<'a> Ck<'a> {
         for (a, p) in args.iter().zip(ps.iter()) {
             self.check(&a.value, Some(p));
         }
-        if self.cx.in_contract && matches!(tn, "Clock" | "Rng" | "Fs" | "Env") {
+        if self.cx.in_contract && matches!(tn, "Clock" | "Rng" | "SecureRandom" | "Fs" | "Env") {
             self.err("M0501", e.span, "contracts cannot use capabilities");
         }
         self.ann.res.insert(e.id, Res::StaticBuiltin(n(res)));

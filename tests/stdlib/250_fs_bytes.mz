@@ -1,0 +1,127 @@
+// `read_bytes`, `write_bytes` and `append_bytes` keep binary content exactly: zero bytes,
+// invalid UTF-8 and every byte value, on the real file system (under target/), under
+// `under(...)` and on `Fs.fake()`.
+// expect-output: Ok(())
+// expect-output: Ok(()) Ok(Bytes(00 00 ff fe c3 28 00 80 0a 0d 00))
+// expect-output: Ok(()) true Ok(FileInfo(size: 22, is_dir: false))
+// expect-output: Ok(()) Ok(Bytes()) Ok(()) true
+// expect-output: Ok(()) true Ok(()) true Ok(FileInfo(size: 512022, is_dir: false))
+// expect-output: Ok(()) Ok("hé")
+// expect-output: Err(FsNotFound(path: "D/no/x"))
+// expect-output: Err(FsNotFound(path: "D/no/x"))
+// expect-output: Err(FsNotFound(path: "D/zz"))
+// expect-output: 99 0 true
+// expect-output: Ok(()) Ok(Bytes(00 00 ff fe c3 28 00 80 0a 0d 00))
+// expect-output: Ok(()) true Ok(FileInfo(size: 22, is_dir: false))
+// expect-output: Ok(()) Ok(Bytes()) Ok(()) true
+// expect-output: Ok(()) true Ok(()) true Ok(FileInfo(size: 512022, is_dir: false))
+// expect-output: Ok(()) Ok("hé")
+// expect-output: Err(FsNotFound(path: "D/no/x"))
+// expect-output: Err(FsNotFound(path: "D/no/x"))
+// expect-output: Err(FsNotFound(path: "D/zz"))
+// expect-output: 99 0 true
+// expect-output: Err(FsEscapes(path: "../x")) Err(FsEscapes(path: "/etc/x")) Err(FsEscapes(path: "../raw"))
+// expect-output: Err(FsEscapes(path: "up/x")) Err(FsEscapes(path: "up/raw")) Err(FsEscapes(path: "up/raw"))
+// expect-output: Ok(Bytes(68 c3 a9))
+// expect-output: Ok(()) Ok(Bytes(00 00 ff fe c3 28 00 80 0a 0d 00))
+// expect-output: Ok(()) true Ok(FileInfo(size: 22, is_dir: false))
+// expect-output: Ok(()) Ok(Bytes()) Ok(()) true
+// expect-output: Ok(()) true Ok(()) true Ok(FileInfo(size: 512022, is_dir: false))
+// expect-output: Ok(()) Ok("hé")
+// expect-output: Err(FsNotFound(path: "D/no/x"))
+// expect-output: Err(FsNotFound(path: "D/no/x"))
+// expect-output: Err(FsNotFound(path: "D/zz"))
+// expect-output: 99 0 true
+// expect-output: Ok(()) Ok(Bytes(00 00 ff fe c3 28 00 80 0a 0d 00))
+// expect-output: Ok(()) true Ok(FileInfo(size: 22, is_dir: false))
+// expect-output: Ok(()) Ok(Bytes()) Ok(()) true
+// expect-output: Ok(()) true Ok(()) true Ok(FileInfo(size: 512022, is_dir: false))
+// expect-output: Ok(()) Ok("hé")
+// expect-output: Err(FsNotFound(path: "D/no/x"))
+// expect-output: Err(FsNotFound(path: "D/no/x"))
+// expect-output: Err(FsNotFound(path: "D/zz"))
+// expect-output: 99 0 true
+// expect-output: Err(FsOther(path: "sub", message: "is a directory")) Err(FsOther(path: "", message: "is a directory"))
+import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
+import std.process.{Process, ProcessOutput}
+
+fn p(s: String) -> Path = Path.from(s)
+
+// Every byte value, `n` times over.
+fn pattern(n: Int) -> Bytes {
+  var b = Bytes.empty()
+  for i in 0..<n * 256 {
+    b.push(i % 256)
+  }
+  b
+}
+
+fn same(r: Result[Bytes, FsError], want: Bytes) -> Bool = match r {
+  Ok(b) => b == want
+  Err(_) => false
+}
+
+fn round(fs: Fs, out: Out, dir: String) {
+  let raw = Bytes.from_list([0, 0, 255, 254, 195, 40, 0, 128, 10, 13, 0]).or(Bytes.empty())
+  let f = p(dir + "/raw")
+  let _a = out.print_line("${fs.write_bytes(f, raw)} ${fs.read_bytes(f)}")
+  let _b = out.print_line(
+    "${fs.append_bytes(f, raw)} ${same(fs.read_bytes(f), want: raw.concat(raw))} ${fs.metadata(f)}",
+  )
+  // writing replaces; an empty value empties the file; appending creates it
+  let _c = out.print_line(
+    "${fs.write_bytes(f, Bytes.empty())} ${fs.read_bytes(f)} ${fs.append_bytes(p(dir + "/new"), raw)} ${same(fs.read_bytes(p(dir + "/new")), want: raw)}",
+  )
+  // longer than one read of the runtime, and not a multiple of it
+  let big = pattern(1000).concat(raw)
+  let g = p(dir + "/big")
+  let _d = out.print_line(
+    "${fs.write_bytes(g, big)} ${same(fs.read_bytes(g), want: big)} ${fs.append_bytes(g, big)} ${same(fs.read_bytes(g), want: big.concat(big))} ${fs.metadata(g)}",
+  )
+  // the same file read as text
+  let _e = out.print_line("${fs.write_bytes(f, Bytes.from_text("hé"))} ${fs.read_text(f)}")
+  let errs = [
+    "${fs.write_bytes(p(dir + "/no/x"), raw)}",
+    "${fs.append_bytes(p(dir + "/no/x"), raw)}",
+    "${fs.read_bytes(p(dir + "/zz"))}",
+  ]
+  for e in errs {
+    let _f = out.print_line(e.replace(dir, "D"))
+  }
+  // a value read is a value: changing it does not change the file
+  match fs.read_bytes(g) {
+    Ok(b) => {
+      var mine = b
+      mine[0] = 99
+      let _g = out.print_line("${mine[0]} ${b[0]} ${same(fs.read_bytes(g), want: big.concat(big))}")
+    }
+    Err(e) => { let _h = out.print_line("${e}") }
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let fs = sys.fs
+  let dir = "../../target/test_fs_bytes_${sys.rng.int_in(0, 1000000000000)}"
+  let _a = out.print_line("${fs.create_dir_all(p(dir + "/box"))}")
+  round(fs, out: out, dir: dir)
+  let box = fs.under(p(dir + "/box"))
+  let _b = box.create_dir_all(p("in"))
+  round(box, out: out, dir: "in")
+  let raw = Bytes.from_list([0, 200]).or(Bytes.empty())
+  let _c = out.print_line(
+    "${box.write_bytes(p("../x"), raw)} ${box.append_bytes(p("/etc/x"), raw)} ${box.read_bytes(p("../raw"))}",
+  )
+  let _d = sys.process.run("ln", ["-s", "..", dir + "/box/up"])
+  let _e = out.print_line(
+    "${box.write_bytes(p("up/x"), raw)} ${box.append_bytes(p("up/raw"), raw)} ${box.read_bytes(p("up/raw"))}",
+  )
+  let _f = out.print_line("${fs.read_only().read_bytes(p(dir + "/box/in/raw"))}")
+  let _z = sys.process.run("rm", ["-rf", dir])
+  let fake = Fs.fake()
+  let _g = fake.create_dir_all(p("sub"))
+  round(fake, out: out, dir: "sub")
+  let _h = fake.create_dir_all(p("other/in"))
+  round(fake.under(p("other")), out: out, dir: "in")
+  let _i = out.print_line("${fake.write_bytes(p("sub"), raw)} ${fake.write_bytes(p(""), raw)}")
+}

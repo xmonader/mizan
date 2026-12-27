@@ -53,7 +53,8 @@ pub const BUILTINS: &[&str] = &[
     "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_int_in", "rng_float", "rng_shuffle",
     "rng_choice", "env_get", "env_vars", "process_run", "process_exit", "fs_read_text", "fs_read_bytes", "fs_exists",
     "fs_list_dir", "fs_metadata", "fs_under", "fs_write_text", "fs_append_text", "fs_create_dir_all", "fs_remove_file",
-    "fs_rename",
+    "fs_rename", "fs_write_bytes", "fs_append_bytes",
+    "secure_bytes", "secure_int_in", "secure_token_hex",
 ];
 /// The records and `FsError` variants os.c builds, in `mz_os_desc` order: (name, enum,
 /// fields). The shapes are those of `std.time`, `std.fs` and `std.process`; they are emitted
@@ -99,6 +100,7 @@ pub fn os_capability(m: &str) -> Option<&'static str> {
     [
         ("clock_", "the `Clock` capability"),
         ("rng_", "the `Rng` capability"),
+        ("secure_", "the `SecureRandom` capability"),
         ("env_", "the `Env` capability"),
         ("fs_", "the `Fs` operations beyond `FsRead.read_text`"),
         ("process_", "the `Process` capability"),
@@ -146,7 +148,7 @@ pub fn wasm_net_builtin(m: &str) -> bool {
 }
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
 pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "str_from_utf8", "clock_fake", "rng_seeded", "env_fake", "fs_fake",
-    "bytes_empty", "bytes_from_list", "bytes_from_text", "bytes_zeros"];
+    "secure_fake", "bytes_empty", "bytes_from_list", "bytes_from_text", "bytes_zeros"];
 pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove",
     "bytes_push", "bytes_append", "bytes_push_u16_le", "bytes_push_u16_be", "bytes_push_u32_le", "bytes_push_u32_be",
     "bytes_push_i64_le", "bytes_push_i64_be"];
@@ -2876,7 +2878,7 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("{t} = mz_net_sys();"));
                 return CV { c: t, k: K::Own };
             }
-            Some(Res::Builtin(b)) if matches!(b.as_str(), "sys_clock" | "sys_rng" | "sys_env" | "sys_process") => {
+            Some(Res::Builtin(b)) if matches!(b.as_str(), "sys_clock" | "sys_rng" | "sys_random" | "sys_env" | "sys_process") => {
                 if self.wasm {
                     return self.wasm_unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..]));
                 }

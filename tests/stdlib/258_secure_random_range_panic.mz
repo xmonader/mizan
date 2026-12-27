@@ -1,0 +1,6 @@
+// expect-panic: int_in: the lower bound 2 is above the upper bound 1
+fn main(sys: System) -> Unit {
+  let r = sys.random
+  let x = r.int_in(2, 1)
+  sys.out.print_line("${x}")
+}

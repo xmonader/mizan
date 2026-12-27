@@ -156,7 +156,7 @@ onto that, so the wasm target rejects `sys.net` and every socket method with `M1
 | `foreign "C"` functions over numeric types | yes, as imports from another wasm module |
 | `foreign "C"` functions with `CStr` or `Ptr` | no: `M1203` |
 | networking (`sys.net`, sockets, TLS, HTTP) | no: `M1205` |
-| `Clock`, `Rng`, `Env`, `Process`, their fakes, `std.log`, `std.fs` beyond `read_text` | no: `M1004` (native builds have them) |
+| `Clock`, `Rng`, `SecureRandom`, `Env`, `Process`, their fakes, `std.log`, `std.fs` beyond `read_text` | no: `M1004` (native builds have them) |
 | `mizan build --lib` | no |
 
 `M1200`-`M1202` and `M1204` are no longer used: they rejected scopes, tasks, channels, actors and

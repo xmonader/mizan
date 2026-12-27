@@ -1,0 +1,6 @@
+// expect-panic: SecureRandom.token_hex: length -5 is negative
+fn main(sys: System) -> Unit {
+  let r = sys.random
+  let x = r.token_hex(-5)
+  sys.out.print_line("${x}")
+}
