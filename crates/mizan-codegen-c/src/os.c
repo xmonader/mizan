@@ -1,0 +1,951 @@
+/* ---------- OS capabilities: `Clock`, `Rng`, `Env`, `Fs`, `Process` and their fakes ----------
+ *
+ * A port of the capability half of `mizan-eval/src/stdlib.rs` (docs/stdlib.md, "Capabilities").
+ * Plain capabilities (`sys.clock`, `sys.env`, `sys.process`) are `T_CAP` scalars. Everything
+ * with state (a fake clock, a generator, a fake environment, a narrowed or fake file system) is
+ * a counted `T_OS` object, so copies share the state and it is freed with the last copy. State
+ * that changes has its own mutex: tasks of the parallel schedule may share a capability.
+ * Error texts follow Rust's `std::io::Error` display, as in net.c. None of this exists on
+ * wasm32-wasi, where the compiler rejects these built-ins (M1004). */
+
+/* The records and `FsError` variants built here, in `OS_DESCS` order (lib.rs); set by the
+ * generated program's init. */
+enum { OSD_INSTANT, OSD_FILEINFO, OSD_OUTPUT, OSD_NOTFOUND, OSD_DENIED, OSD_EXISTS, OSD_ESCAPES, OSD_OTHER, OSD_N };
+static const MzDesc *mz_os_desc[OSD_N];
+
+#if MZ_OS_CAPS
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+/* not declared under a bare _POSIX_C_SOURCE */
+extern char *realpath(const char *, char *);
+#ifdef __APPLE__
+#include <crt_externs.h>
+#define mz_environ (*_NSGetEnviron())
+#else
+extern char **environ;
+#define mz_environ environ
+#endif
+#if defined(__linux__)
+extern int pipe2(int[2], int);
+#endif
+
+/* ----- length-carrying byte strings (paths may contain NUL, which no system call may see) ----- */
+typedef struct { char *p; size_t n; } MzS;
+static MzS mz_s_of(const char *p, size_t n) {
+    MzS s; s.p = mz_alloc(n + 1); if (n) memcpy(s.p, p, n); s.p[n] = 0; s.n = n;
+    return s;
+}
+static MzS mz_s_val(V v) { return v.t == T_STR ? mz_s_of(STR(v)->s, (size_t)STR(v)->len) : mz_s_of("", 0); }
+static int mz_has_nul(const char *p, size_t n) { return n && memchr(p, 0, n) != NULL; }
+static int mz_s_cmp(const char *a, size_t an, const char *b, size_t bn) {
+    int c = memcmp(a, b, an < bn ? an : bn);
+    return c ? (c < 0 ? -1 : 1) : (an < bn ? -1 : an > bn);
+}
+
+/* ----- the objects ----- */
+enum { OK_CLOCK, OK_RNG, OK_ENV, OK_FS };
+typedef struct { char *k, *data; size_t kn, len, cap; uint64_t h; int file, dir; } MzEnt;
+typedef struct { int64_t rc; pthread_mutex_t mu; MzEnt **t; size_t cap, used; } MzStore;
+typedef struct { MzS k, v; } MzPair;
+typedef struct MzOs {
+    MzObj h;
+    int kind, write;
+    int64_t id;
+    pthread_mutex_t mu;  /* clock and generator state */
+    int64_t clock;       /* fake clock, Unix milliseconds */
+    uint64_t st, inc;    /* PCG32 */
+    MzPair *env; int64_t nenv;
+    MzStore *store;      /* `Fs.fake()`; NULL: the real file system */
+    MzS root;
+} MzOs;
+#define OSO(v) ((MzOs *)(v).u.o)
+/* The interpreter numbers these in creation order (shown when a capability is printed). */
+static int64_t mz_nclock, mz_nrng, mz_nenv, mz_nroot;
+
+/* `counter` NULL: the caller sets `id`. */
+static MzOs *mz_os_new(int kind, int64_t *counter) {
+    MzOs *o = mz_alloc(sizeof *o);
+    memset(o, 0, sizeof *o);
+    o->h.rc = 1; o->kind = kind;
+    if (counter) o->id = __atomic_fetch_add(counter, 1, __ATOMIC_RELAXED);
+    pthread_mutex_init(&o->mu, NULL);
+    return o;
+}
+static void mz_store_release(MzStore *s) {
+    if (__atomic_sub_fetch(&s->rc, 1, __ATOMIC_ACQ_REL)) return;
+    for (size_t i = 0; i < s->cap; i++) if (s->t[i]) { free(s->t[i]->k); free(s->t[i]->data); free(s->t[i]); }
+    pthread_mutex_destroy(&s->mu);
+    free(s->t); free(s);
+}
+static void mz_os_free(V v) {
+    MzOs *o = OSO(v);
+    for (int64_t i = 0; i < o->nenv; i++) { free(o->env[i].k.p); free(o->env[i].v.p); }
+    free(o->env);
+    if (o->store) mz_store_release(o->store);
+    free(o->root.p);
+    pthread_mutex_destroy(&o->mu);
+    free(o);
+}
+static void mz_os_show(MzSB *b, V v) {
+    MzOs *o = OSO(v);
+    switch (o->kind) {
+    case OK_CLOCK: sb_puts(b, "<FakeClock("); break;
+    case OK_RNG: sb_puts(b, "<Rng("); break;
+    case OK_ENV: sb_puts(b, "<Env("); break;
+    default:
+        sb_puts(b, "<FsAt { write: "); sb_puts(b, o->write ? "true" : "false"); sb_puts(b, ", id: "); sb_i64(b, o->id); sb_puts(b, " }>");
+        return;
+    }
+    sb_i64(b, o->id); sb_puts(b, ")>");
+}
+
+/* ----- records and errors, built from the descriptors ----- */
+
+static V mz_fs_err(int k, const MzS *path, const char *msg) {
+    V f[2] = {mz_str(path->p, (int64_t)path->n), MZ_UNIT};
+    if (msg) f[1] = mz_cstr(msg);
+    return mz_err(mz_agg(T_VAR, mz_os_desc[k], f));
+}
+#define MZ_NUL_PATH "file name contained an unexpected NUL byte"
+/* `io_fs`: the FsError of the OS error `e`. */
+static V mz_fs_errno(const MzS *path, int e) {
+    if (e == ENOENT) return mz_fs_err(OSD_NOTFOUND, path, NULL);
+    if (e == EACCES || e == EPERM) return mz_fs_err(OSD_DENIED, path, NULL);
+    if (e == EEXIST) return mz_fs_err(OSD_EXISTS, path, NULL);
+    char *m = mz_os_err(e);
+    V v = mz_fs_err(OSD_OTHER, path, m);
+    free(m);
+    return v;
+}
+/* `Err(IoError("{what}: {msg}"))`; `what` may contain NUL. */
+static V mz_io_fail(const MzS *what, const char *msg) {
+    MzSB b; sb_init(&b);
+    sb_put(&b, what->p, what->n); sb_puts(&b, ": "); sb_puts(&b, msg);
+    V m = sb_done(&b);
+    return mz_err(mz_agg(T_REC, mz_ioerror_desc, &m));
+}
+static V mz_io_errno(const MzS *what, int e) {
+    char *m = mz_os_err(e);
+    V v = mz_io_fail(what, m);
+    free(m);
+    return v;
+}
+
+/* ----- Clock ----- */
+static V mz_instant(int64_t ms) { V f = mz_int(ms); return mz_agg(T_REC, mz_os_desc[OSD_INSTANT], &f); }
+static int64_t mz_start_ns;
+static int mz_is_clock(V r) { return r.t == T_OS && OSO(r)->kind == OK_CLOCK; }
+static int64_t mz_clock_read(MzOs *o) {
+    pthread_mutex_lock(&o->mu);
+    int64_t t = o->clock;
+    pthread_mutex_unlock(&o->mu);
+    return t;
+}
+static void mz_clock_add(MzOs *o, int64_t d) {
+    pthread_mutex_lock(&o->mu);
+    o->clock = o->clock > INT64_MAX - d ? INT64_MAX : o->clock + d;
+    pthread_mutex_unlock(&o->mu);
+}
+static V mz_b_clock_now(V r, V a0, V a1, const char *site) {
+    (void)a0; (void)a1; (void)site;
+    if (mz_is_clock(r)) return mz_instant(mz_clock_read(OSO(r)));
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return mz_instant(ts.tv_sec < 0 ? 0 : (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+static V mz_b_clock_ticks(V r, V a0, V a1, const char *site) {
+    (void)a0; (void)a1; (void)site;
+    if (mz_is_clock(r)) return mz_dur(mz_clock_read(OSO(r)));
+    int64_t now = mz_now_ns(), start = 0;
+    if (__atomic_compare_exchange_n(&mz_start_ns, &start, now, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) start = now;
+    return mz_dur(now > start ? (now - start) / 1000000 : 0);
+}
+static V mz_b_clock_sleep(V r, V a0, V a1, const char *site) {
+    (void)a1; (void)site;
+    int64_t ms = mz_dur_arg(a0);
+    if (mz_is_clock(r)) { mz_clock_add(OSO(r), ms); return MZ_UNIT; }
+    /* the whole thread sleeps, as the interpreter does */
+    struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000};
+    while (nanosleep(&ts, &ts) && errno == EINTR) {}
+    return MZ_UNIT;
+}
+static V mz_b_clock_advance(V r, V a0, V a1, const char *site) {
+    (void)a1;
+    if (!mz_is_clock(r)) mz_panic(site, "`advance` needs a fake clock (`Clock.fake`)");
+    mz_clock_add(OSO(r), mz_dur_arg(a0));
+    return MZ_UNIT;
+}
+static V mz_s_clock_fake(V a0, V a1, const char *site) {
+    (void)a1; (void)site;
+    MzOs *o = mz_os_new(OK_CLOCK, &mz_nclock);
+    o->clock = a0.u.i;
+    return mz_obj(T_OS, o);
+}
+
+/* ----- Rng (PCG32, the interpreter's) ----- */
+static uint32_t mz_pcg_step(MzOs *o) {
+    uint64_t old = o->st;
+    o->st = old * 6364136223846793005ULL + o->inc;
+    uint32_t xs = (uint32_t)(((old >> 18) ^ old) >> 27), rot = (uint32_t)(old >> 59);
+    return (xs >> rot) | (xs << ((32 - rot) & 31));
+}
+static V mz_rng_new(uint64_t seed) {
+    MzOs *o = mz_os_new(OK_RNG, &mz_nrng);
+    o->st = 0; o->inc = (54ULL << 1) | 1;
+    mz_pcg_step(o);
+    o->st += seed;
+    mz_pcg_step(o);
+    return mz_obj(T_OS, o);
+}
+static uint64_t mz_rng_u64(MzOs *o) {
+    uint64_t hi = mz_pcg_step(o);
+    return (hi << 32) | mz_pcg_step(o);
+}
+/* Uniform in `lo..=hi` by rejection sampling; the generator's mutex is held. */
+static int64_t mz_rng_in(MzOs *o, int64_t lo, int64_t hi) {
+    uint64_t w = (uint64_t)hi - (uint64_t)lo + 1;
+    if (w == 0) return (int64_t)mz_rng_u64(o); /* the whole range of Int */
+    uint64_t lim = (UINT64_MAX / w) * w, x;
+    do x = mz_rng_u64(o); while (x >= lim);
+    return (int64_t)((uint64_t)lo + x % w);
+}
+static V mz_s_rng_seeded(V a0, V a1, const char *site) {
+    (void)a1; (void)site;
+    return mz_rng_new((uint64_t)a0.u.i);
+}
+static V mz_b_rng_next(V r, V a0, V a1, const char *site) {
+    (void)a0; (void)a1; (void)site;
+    MzOs *o = OSO(r);
+    pthread_mutex_lock(&o->mu);
+    uint32_t x = mz_pcg_step(o);
+    pthread_mutex_unlock(&o->mu);
+    return mz_int((int64_t)x);
+}
+static V mz_b_rng_int_in(V r, V a0, V a1, const char *site) {
+    MzOs *o = OSO(r);
+    int64_t lo = a0.u.i, hi = a1.u.i;
+    if (lo > hi) mz_panicf(site, "int_in: the lower bound %lld is above the upper bound %lld", (long long)lo, (long long)hi);
+    pthread_mutex_lock(&o->mu);
+    int64_t x = mz_rng_in(o, lo, hi);
+    pthread_mutex_unlock(&o->mu);
+    return mz_int(x);
+}
+static V mz_b_rng_float(V r, V a0, V a1, const char *site) {
+    (void)a0; (void)a1; (void)site;
+    MzOs *o = OSO(r);
+    pthread_mutex_lock(&o->mu);
+    uint64_t x = mz_rng_u64(o) >> 11;
+    pthread_mutex_unlock(&o->mu);
+    return mz_float((double)x / (double)(1ULL << 53));
+}
+static V mz_b_rng_shuffle(V r, V a0, V a1, const char *site) {
+    (void)a1; (void)site;
+    MzOs *o = OSO(r);
+    int64_t n = VEC(a0)->len;
+    MzVec *out = mz_vec_new(n);
+    for (int64_t i = 0; i < n; i++) mz_vec_push(out, mz_dup(VEC(a0)->a[i]));
+    pthread_mutex_lock(&o->mu);
+    for (int64_t k = n - 1; k >= 1; k--) {
+        int64_t j = mz_rng_in(o, 0, k);
+        V t = out->a[k]; out->a[k] = out->a[j]; out->a[j] = t;
+    }
+    pthread_mutex_unlock(&o->mu);
+    return mz_obj(T_LIST, out);
+}
+static V mz_b_rng_choice(V r, V a0, V a1, const char *site) {
+    (void)a1; (void)site;
+    MzOs *o = OSO(r);
+    int64_t n = VEC(a0)->len;
+    if (!n) return mz_none();
+    pthread_mutex_lock(&o->mu);
+    int64_t j = mz_rng_in(o, 0, n - 1);
+    pthread_mutex_unlock(&o->mu);
+    return mz_some(mz_dup(VEC(a0)->a[j]));
+}
+
+/* ----- Env ----- */
+static int mz_pair_cmp(const void *a, const void *b) {
+    const MzPair *x = a, *y = b;
+    int c = mz_s_cmp(x->k.p, x->k.n, y->k.p, y->k.n);
+    return c ? c : mz_s_cmp(x->v.p, x->v.n, y->v.p, y->v.n);
+}
+static V mz_s_env_fake(V a0, V a1, const char *site) {
+    (void)a1; (void)site;
+    MzOs *o = mz_os_new(OK_ENV, &mz_nenv);
+    o->nenv = VEC(a0)->len;
+    o->env = mz_alloc((size_t)o->nenv * sizeof *o->env);
+    for (int64_t i = 0; i < o->nenv; i++) {
+        MzVec *p = VEC(VEC(a0)->a[i]);
+        o->env[i].k = mz_s_val(p->a[0]);
+        o->env[i].v = mz_s_val(p->a[1]);
+    }
+    return mz_obj(T_OS, o);
+}
+static V mz_b_env_get(V r, V a0, V a1, const char *site) {
+    (void)a1; (void)site;
+    const char *k = STR(a0)->s; size_t kn = (size_t)STR(a0)->len;
+    if (r.t == T_OS) {
+        MzOs *o = OSO(r);
+        for (int64_t i = 0; i < o->nenv; i++)
+            if (o->env[i].k.n == kn && !memcmp(o->env[i].k.p, k, kn)) return mz_some(mz_str(o->env[i].v.p, (int64_t)o->env[i].v.n));
+        return mz_none();
+    }
+    const char *v = mz_has_nul(k, kn) ? NULL : getenv(k);
+    /* `std::env::var` fails on a value that is not UTF-8 */
+    if (!v || !mz_utf8_valid((const unsigned char *)v, (int64_t)strlen(v))) return mz_none();
+    return mz_some(mz_cstr(v));
+}
+static V mz_b_env_vars(V r, V a0, V a1, const char *site) {
+    (void)a0; (void)a1;
+    MzPair *p; int64_t n = 0;
+    if (r.t == T_OS) {
+        MzOs *o = OSO(r);
+        p = mz_alloc((size_t)o->nenv * sizeof *p);
+        for (; n < o->nenv; n++) { p[n].k = mz_s_of(o->env[n].k.p, o->env[n].k.n); p[n].v = mz_s_of(o->env[n].v.p, o->env[n].v.n); }
+    } else {
+        int64_t all = 0;
+        while (mz_environ[all]) all++;
+        p = mz_alloc((size_t)all * sizeof *p);
+        for (int64_t i = 0; i < all; i++) {
+            const char *e = mz_environ[i];
+            /* as Rust: a name may begin with `=`; an entry without one later is skipped */
+            const char *eq = *e ? strchr(e + 1, '=') : NULL;
+            if (!eq) continue;
+            if (!mz_utf8_valid((const unsigned char *)e, (int64_t)strlen(e))) mz_panic(site, "an environment variable is not valid UTF-8");
+            p[n].k = mz_s_of(e, (size_t)(eq - e));
+            p[n].v = mz_s_of(eq + 1, strlen(eq + 1));
+            n++;
+        }
+    }
+    if (n) qsort(p, (size_t)n, sizeof *p, mz_pair_cmp);
+    MzVec *out = mz_vec_new(n);
+    for (int64_t i = 0; i < n; i++) {
+        mz_vec_push(out, mz_tuple2(mz_str(p[i].k.p, (int64_t)p[i].k.n), mz_str(p[i].v.p, (int64_t)p[i].v.n)));
+        free(p[i].k.p); free(p[i].v.p);
+    }
+    free(p);
+    return mz_obj(T_LIST, out);
+}
+
+/* ----- the in-memory file system: one hash table of paths, each a file, a directory or both ----- */
+static uint64_t mz_fnv(const char *k, size_t n) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)k[i]) * 0x100000001b3ULL;
+    return h;
+}
+/* The entry of `k`, made when `make`; NULL otherwise. The store's mutex is held. */
+static MzEnt *mz_ent(MzStore *s, const char *k, size_t n, int make) {
+    uint64_t h = mz_fnv(k, n);
+    size_t i = 0;
+    if (s->cap) {
+        for (i = h & (s->cap - 1); s->t[i]; i = (i + 1) & (s->cap - 1))
+            if (s->t[i]->h == h && s->t[i]->kn == n && !memcmp(s->t[i]->k, k, n)) return s->t[i];
+    }
+    if (!make) return NULL;
+    if ((s->used + 1) * 2 > s->cap) {
+        /* grow, dropping the removed files */
+        size_t live = 0, cap = 16;
+        for (size_t j = 0; j < s->cap; j++) if (s->t[j] && (s->t[j]->file || s->t[j]->dir)) live++;
+        while ((live + 1) * 4 > cap) cap *= 2;
+        MzEnt **t = mz_alloc(cap * sizeof *t);
+        memset(t, 0, cap * sizeof *t);
+        s->used = 0;
+        for (size_t j = 0; j < s->cap; j++) {
+            MzEnt *e = s->t[j];
+            if (!e) continue;
+            if (!e->file && !e->dir) { free(e->k); free(e->data); free(e); continue; }
+            size_t at = e->h & (cap - 1);
+            while (t[at]) at = (at + 1) & (cap - 1);
+            t[at] = e; s->used++;
+        }
+        free(s->t);
+        s->t = t; s->cap = cap;
+        for (i = h & (cap - 1); s->t[i]; i = (i + 1) & (cap - 1)) {}
+    }
+    MzEnt *e = mz_alloc(sizeof *e);
+    memset(e, 0, sizeof *e);
+    MzS key = mz_s_of(k, n);
+    e->k = key.p; e->kn = n; e->h = h;
+    s->t[i] = e; s->used++;
+    return e;
+}
+static void mz_ent_append(MzEnt *e, const char *p, size_t n) {
+    if (e->len + n > e->cap) {
+        size_t cap = e->cap ? e->cap : 16;
+        while (e->len + n > cap) cap *= 2;
+        e->data = mz_realloc(e->data, cap);
+        e->cap = cap;
+    }
+    if (n) memcpy(e->data + e->len, p, n);
+    e->len += n;
+}
+static int mz_parent_ok(MzStore *s, const char *k, size_t n) {
+    while (n && k[n - 1] != '/') n--;
+    if (!n) return 1;
+    MzEnt *e = mz_ent(s, k, n - 1, 0);
+    return e && e->dir;
+}
+static int mz_name_cmp(const void *a, const void *b) {
+    const MzS *x = a, *y = b;
+    return mz_s_cmp(x->p, x->n, y->p, y->n);
+}
+static V mz_names_list(MzS *names, size_t n, int copied) {
+    if (n) qsort(names, n, sizeof *names, mz_name_cmp);
+    MzVec *out = mz_vec_new((int64_t)n);
+    for (size_t i = 0; i < n; i++) {
+        mz_vec_push(out, mz_str(names[i].p, (int64_t)names[i].n));
+        if (copied) free(names[i].p);
+    }
+    free(names);
+    return mz_ok(mz_obj(T_LIST, out));
+}
+static V mz_file_info(int64_t size, int dir) {
+    V f[2] = {mz_int(size), mz_bool(dir)};
+    return mz_ok(mz_agg(T_REC, mz_os_desc[OSD_FILEINFO], f));
+}
+
+/* ----- paths ----- */
+/* The path a capability `r` means by `p`: 0 when it escapes the root (`under`). For a real
+ * file system `*out` is the path to use; for a fake one, the key. */
+static int mz_lstat_ok(const char *p, size_t n) {
+    struct stat st;
+    return !mz_has_nul(p, n) && lstat(p, &st) == 0;
+}
+/* Rust's `PathBuf::pop`: shorten `p` to its parent; 0 when it has none. */
+static int mz_path_pop(char *p, size_t *n) {
+    size_t k = *n;
+    for (;;) {
+        if (k > 1 && p[k - 1] == '/') k--;
+        else if (k > 2 && p[k - 1] == '.' && p[k - 2] == '/') k -= 2;
+        else break;
+    }
+    if (!k || (k == 1 && p[0] == '/')) return 0;
+    while (k && p[k - 1] != '/') k--;
+    for (;;) {
+        if (k > 1 && p[k - 1] == '/') k--;
+        else if (k > 2 && p[k - 1] == '.' && p[k - 2] == '/') k -= 2;
+        else break;
+    }
+    p[k] = 0; *n = k;
+    return 1;
+}
+/* The next component of a path, skipping empty and `.` ones. */
+static int mz_comp(const char *p, size_t n, size_t *i, const char **c, size_t *cn) {
+    while (*i < n) {
+        size_t a = *i;
+        while (*i < n && p[*i] != '/') (*i)++;
+        size_t len = *i - a;
+        if (*i < n) (*i)++;
+        if (len && !(len == 1 && p[a] == '.')) { *c = p + a; *cn = len; return 1; }
+    }
+    return 0;
+}
+/* Rust's `Path::starts_with`: whole components. */
+static int mz_path_within(const char *p, size_t n, const MzS *root) {
+    if ((n && p[0] == '/') != (root->n && root->p[0] == '/')) return 0;
+    size_t i = 0, j = 0;
+    const char *a, *b; size_t an, bn;
+    while (mz_comp(root->p, root->n, &j, &b, &bn))
+        if (!mz_comp(p, n, &i, &a, &an) || an != bn || memcmp(a, b, an)) return 0;
+    return 1;
+}
+static int mz_fs_target(V c, const MzS *p, MzS *out) {
+    if (c.t != T_OS) { *out = mz_s_of(p->p, p->n); return 1; }
+    MzOs *o = OSO(c);
+    MzSB rel; sb_init(&rel);
+    for (size_t i = 0; i <= p->n;) {
+        size_t a = i;
+        while (i < p->n && p->p[i] != '/') i++;
+        size_t len = i - a;
+        i++;
+        if (!len || (len == 1 && p->p[a] == '.')) continue;
+        if (len == 2 && p->p[a] == '.' && p->p[a + 1] == '.') { free(rel.p); return 0; }
+        if (rel.n) sb_ch(&rel, '/');
+        sb_put(&rel, p->p + a, len);
+    }
+    if (!o->store && p->n && p->p[0] == '/') { free(rel.p); return 0; }
+    MzSB full; sb_init(&full);
+    sb_put(&full, o->root.p, o->root.n);
+    if (rel.n) {
+        if (o->root.n && !(o->store == NULL && o->root.p[o->root.n - 1] == '/')) sb_ch(&full, '/');
+        sb_put(&full, rel.p, rel.n);
+    }
+    free(rel.p);
+    *out = mz_s_of(full.p, full.n);
+    free(full.p);
+    if (o->store) return 1;
+    /* The deepest existing ancestor, symlinks resolved, must stay under the root. */
+    MzS probe = mz_s_of(out->p, out->n);
+    int inside = 1;
+    for (;;) {
+        if (mz_lstat_ok(probe.p, probe.n)) {
+            char *cp = realpath(probe.p, NULL);
+            inside = cp && mz_path_within(cp, strlen(cp), &o->root);
+            free(cp);
+            break;
+        }
+        if (!mz_path_pop(probe.p, &probe.n)) break;
+    }
+    free(probe.p);
+    if (!inside) { free(out->p); out->p = NULL; }
+    return inside;
+}
+
+/* ----- the real file system ----- */
+static int mz_open(const char *p, int flags) {
+    int fd;
+    do fd = open(p, flags | O_CLOEXEC, 0666); while (fd < 0 && errno == EINTR);
+    return fd;
+}
+/* The whole file into `b` (initialised here); an errno on failure, `b` freed. */
+static int mz_slurp(const char *p, MzSB *b) {
+    int fd = mz_open(p, O_RDONLY);
+    if (fd < 0) return errno;
+    sb_init(b);
+    char *buf = mz_alloc(65536);
+    int e = 0;
+    for (;;) {
+        ssize_t k = read(fd, buf, 65536);
+        if (k > 0) sb_put(b, buf, (size_t)k);
+        else if (k < 0 && errno == EINTR) continue;
+        else { if (k < 0) e = errno; break; }
+    }
+    free(buf); close(fd);
+    if (e) free(b->p);
+    return e;
+}
+static int mz_spill(const char *p, int flags, const char *data, size_t n) {
+    int fd = mz_open(p, O_WRONLY | O_CREAT | flags);
+    if (fd < 0) return errno;
+    int e = 0;
+    while (n) {
+        ssize_t k = write(fd, data, n);
+        if (k < 0 && errno == EINTR) continue;
+        if (k < 0) { e = errno; break; }
+        data += k; n -= (size_t)k;
+    }
+    close(fd);
+    return e;
+}
+/* `read_to_string`: `Err(IoError("{shown}: ..."))` on failure. */
+static V mz_read_text_at(const MzS *path, const MzS *shown) {
+    if (mz_has_nul(path->p, path->n)) return mz_io_fail(shown, MZ_NUL_PATH);
+    MzSB b;
+    int e = mz_slurp(path->p, &b);
+    if (e) return mz_io_errno(shown, e);
+    if (!mz_utf8_valid((const unsigned char *)b.p, (int64_t)b.n)) {
+        free(b.p);
+        return mz_io_fail(shown, "stream did not contain valid UTF-8");
+    }
+    return mz_ok(sb_done(&b));
+}
+static int mz_isdir(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISDIR(st.st_mode); }
+/* Rust's `create_dir_all`; an errno on failure. */
+static int mz_mkdirs(const char *path, size_t n) {
+    if (!n) return 0;
+    char *p = mz_alloc(n + 1);
+    memcpy(p, path, n + 1);
+    /* climb while the parent is missing, remembering each path to create on the way down */
+    size_t *todo = NULL, ntodo = 0, cap = 0, k = n;
+    int e = 0;
+    for (;;) {
+        char save = p[k];
+        p[k] = 0;
+        int r = mkdir(p, 0777) ? errno : 0;
+        if (r && r != ENOENT && mz_isdir(p)) r = 0;
+        p[k] = save;
+        if (!r) break;
+        if (r != ENOENT) { e = r; break; }
+        if (ntodo == cap) { cap = cap ? cap * 2 : 16; todo = mz_realloc(todo, cap * sizeof *todo); }
+        todo[ntodo++] = k;
+        char *q = mz_alloc(k + 1);
+        memcpy(q, p, k); q[k] = 0;
+        size_t qn = k;
+        int up = mz_path_pop(q, &qn);
+        free(q);
+        if (!up) { e = ENOENT; break; }
+        if (!qn) break; /* a relative path of one component: nothing above to create */
+        k = qn;
+    }
+    while (!e && ntodo) {
+        k = todo[--ntodo];
+        char save = p[k];
+        p[k] = 0;
+        int r = mkdir(p, 0777) ? errno : 0;
+        if (r && !mz_isdir(p)) e = r;
+        p[k] = save;
+    }
+    free(todo); free(p);
+    return e;
+}
+static V mz_list_dir_at(const char *p, const MzS *shown) {
+    DIR *d = opendir(p);
+    if (!d) return mz_fs_errno(shown, errno);
+    MzS *names = NULL; size_t n = 0, cap = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (n == cap) { cap = cap ? cap * 2 : 16; names = mz_realloc(names, cap * sizeof *names); }
+        /* `to_string_lossy` */
+        V s = mz_utf8_lossy((const unsigned char *)e->d_name, (int64_t)strlen(e->d_name));
+        names[n++] = mz_s_val(s);
+        mz_drop(s);
+    }
+    closedir(d);
+    return mz_names_list(names, n, 1);
+}
+
+/* ----- the operations ----- */
+enum { FS_READ_TEXT, FS_READ_BYTES, FS_EXISTS, FS_LIST_DIR, FS_METADATA, FS_WRITE_TEXT, FS_APPEND_TEXT, FS_CREATE_DIR_ALL, FS_REMOVE_FILE, FS_RENAME };
+
+/* `Fs.fake()`: the operation `op` on the key `k`; `to` is rename's target key. */
+static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const MzS *to, const MzS *to_shown) {
+    V out;
+    pthread_mutex_lock(&s->mu);
+    MzEnt *e = mz_ent(s, k->p, k->n, 0);
+    int file = e && e->file, dir = e && e->dir;
+    switch (op) {
+    case FS_READ_TEXT:
+        out = file ? mz_ok(mz_utf8_lossy((const unsigned char *)e->data, (int64_t)e->len)) : mz_io_fail(p, "not found");
+        break;
+    case FS_READ_BYTES:
+        out = file ? mz_ok(mz_net_list(e->data, (int64_t)e->len)) : mz_fs_err(OSD_NOTFOUND, p, NULL);
+        break;
+    case FS_EXISTS: out = mz_bool(!k->n || file || dir); break;
+    case FS_LIST_DIR: {
+        if (k->n && !dir) { out = mz_fs_err(OSD_NOTFOUND, p, NULL); break; }
+        MzS *names = NULL; size_t n = 0, cap = 0, pre = k->n ? k->n + 1 : 0;
+        for (size_t i = 0; i < s->cap; i++) {
+            MzEnt *x = s->t[i];
+            if (!x || (!x->file && !x->dir) || x->kn <= pre) continue;
+            if (pre && (memcmp(x->k, k->p, k->n) || x->k[k->n] != '/')) continue;
+            if (memchr(x->k + pre, '/', x->kn - pre)) continue;
+            if (n == cap) { cap = cap ? cap * 2 : 16; names = mz_realloc(names, cap * sizeof *names); }
+            names[n].p = x->k + pre; names[n].n = x->kn - pre; n++;
+        }
+        out = mz_names_list(names, n, 0);
+        break;
+    }
+    case FS_METADATA:
+        if (file) out = mz_file_info((int64_t)e->len, 0);
+        else if (!k->n || dir) out = mz_file_info(0, 1);
+        else out = mz_fs_err(OSD_NOTFOUND, p, NULL);
+        break;
+    case FS_WRITE_TEXT:
+    case FS_APPEND_TEXT:
+        if (!mz_parent_ok(s, k->p, k->n)) out = mz_fs_err(OSD_NOTFOUND, p, NULL);
+        else if (!k->n || dir) out = mz_fs_err(OSD_OTHER, p, "is a directory");
+        else {
+            e = mz_ent(s, k->p, k->n, 1);
+            e->file = 1;
+            if (op == FS_WRITE_TEXT) e->len = 0;
+            mz_ent_append(e, STR(a1)->s, (size_t)STR(a1)->len);
+            out = mz_ok(MZ_UNIT);
+        }
+        break;
+    case FS_CREATE_DIR_ALL: {
+        int bad = 0;
+        for (size_t i = 1; i <= k->n && !bad; i++) {
+            if (i < k->n && k->p[i] != '/') continue;
+            MzEnt *x = mz_ent(s, k->p, i, 1);
+            if (x->file) bad = 1;
+            else x->dir = 1;
+        }
+        out = bad ? mz_fs_err(OSD_EXISTS, p, NULL) : mz_ok(MZ_UNIT);
+        break;
+    }
+    case FS_REMOVE_FILE:
+        if (!file) out = mz_fs_err(OSD_NOTFOUND, p, NULL);
+        else {
+            e->file = 0; free(e->data); e->data = NULL; e->len = e->cap = 0;
+            out = mz_ok(MZ_UNIT);
+        }
+        break;
+    default:
+        if (!mz_parent_ok(s, to->p, to->n)) out = mz_fs_err(OSD_NOTFOUND, to_shown, NULL);
+        else if (!file) out = mz_fs_err(OSD_NOTFOUND, p, NULL);
+        else {
+            char *data = e->data; size_t len = e->len, cap = e->cap;
+            e->file = 0; e->data = NULL; e->len = e->cap = 0;
+            MzEnt *t = mz_ent(s, to->p, to->n, 1); /* may free `e` */
+            free(t->data);
+            t->data = data; t->len = len; t->cap = cap; t->file = 1;
+            out = mz_ok(MZ_UNIT);
+        }
+        break;
+    }
+    pthread_mutex_unlock(&s->mu);
+    return out;
+}
+
+static V mz_fs_op(int op, V r, V a0, V a1) {
+    MzS p = mz_s_val(a0), t = {NULL, 0}, q = {NULL, 0}, t2 = {NULL, 0};
+    MzStore *store = r.t == T_OS ? OSO(r)->store : NULL;
+    V out;
+    if (!mz_fs_target(r, &p, &t)) {
+        if (op == FS_EXISTS) out = mz_bool(0);
+        else if (op == FS_READ_TEXT) out = mz_io_fail(&p, "path escapes the root");
+        else out = mz_fs_err(OSD_ESCAPES, &p, NULL);
+        free(p.p);
+        return out;
+    }
+    if (op == FS_RENAME) {
+        q = mz_s_val(a1);
+        if (!mz_fs_target(r, &q, &t2)) {
+            out = mz_fs_err(OSD_ESCAPES, &q, NULL);
+            goto done;
+        }
+    }
+    if (store) {
+        out = mz_fake_op(op, store, &t, &p, a1, &t2, &q);
+        goto done;
+    }
+    if (op == FS_READ_TEXT) { out = mz_read_text_at(&t, &p); goto done; }
+    if (mz_has_nul(t.p, t.n) || (op == FS_RENAME && mz_has_nul(t2.p, t2.n))) {
+        out = op == FS_EXISTS ? mz_bool(0) : mz_fs_err(OSD_OTHER, &p, MZ_NUL_PATH);
+        goto done;
+    }
+    int e = 0;
+    struct stat st;
+    switch (op) {
+    case FS_READ_BYTES: {
+        MzSB b;
+        e = mz_slurp(t.p, &b);
+        if (!e) { out = mz_ok(mz_net_list(b.p, (int64_t)b.n)); free(b.p); goto done; }
+        break;
+    }
+    case FS_EXISTS: out = mz_bool(stat(t.p, &st) == 0); goto done;
+    case FS_LIST_DIR: out = mz_list_dir_at(t.p, &p); goto done;
+    case FS_METADATA:
+        if (stat(t.p, &st)) { e = errno; break; }
+        out = mz_file_info((int64_t)st.st_size, S_ISDIR(st.st_mode));
+        goto done;
+    case FS_WRITE_TEXT: e = mz_spill(t.p, O_TRUNC, STR(a1)->s, (size_t)STR(a1)->len); break;
+    case FS_APPEND_TEXT: e = mz_spill(t.p, O_APPEND, STR(a1)->s, (size_t)STR(a1)->len); break;
+    case FS_CREATE_DIR_ALL: e = mz_mkdirs(t.p, t.n); break;
+    case FS_REMOVE_FILE: e = unlink(t.p) ? errno : 0; break;
+    default: e = rename(t.p, t2.p) ? errno : 0; break;
+    }
+    out = e ? mz_fs_errno(&p, e) : mz_ok(MZ_UNIT);
+done:
+    free(p.p); free(t.p); free(q.p); free(t2.p);
+    return out;
+}
+#define MZ_FS(name, op) \
+    static V mz_b_##name(V r, V a0, V a1, const char *site) { (void)site; return mz_fs_op(op, r, a0, a1); }
+MZ_FS(fs_read_text, FS_READ_TEXT)
+MZ_FS(fs_read_bytes, FS_READ_BYTES)
+MZ_FS(fs_exists, FS_EXISTS)
+MZ_FS(fs_list_dir, FS_LIST_DIR)
+MZ_FS(fs_metadata, FS_METADATA)
+MZ_FS(fs_write_text, FS_WRITE_TEXT)
+MZ_FS(fs_append_text, FS_APPEND_TEXT)
+MZ_FS(fs_create_dir_all, FS_CREATE_DIR_ALL)
+MZ_FS(fs_remove_file, FS_REMOVE_FILE)
+MZ_FS(fs_rename, FS_RENAME)
+
+/* `read_text` on a `FsRead`: the unnarrowed one, or a narrowed or fake one. */
+static V mz_os_read_text(V r, V a0) {
+    if (r.t == T_OS) return mz_fs_op(FS_READ_TEXT, r, a0, MZ_UNIT);
+    MzS p = mz_s_val(a0);
+    V out = mz_read_text_at(&p, &p);
+    free(p.p);
+    return out;
+}
+static V mz_fs_new(MzStore *store, MzS root, int write, int64_t *counter) {
+    MzOs *o = mz_os_new(OK_FS, counter);
+    o->store = store; o->root = root; o->write = write;
+    return mz_obj(T_OS, o);
+}
+static V mz_os_read_only(V r) {
+    MzOs *o = OSO(r);
+    if (o->store) __atomic_fetch_add(&o->store->rc, 1, __ATOMIC_RELAXED);
+    V v = mz_fs_new(o->store, mz_s_of(o->root.p, o->root.n), 0, NULL);
+    OSO(v)->id = o->id; /* the same root, as in the interpreter */
+    return v;
+}
+static V mz_s_fs_fake(V a0, V a1, const char *site) {
+    (void)a0; (void)a1; (void)site;
+    MzStore *s = mz_alloc(sizeof *s);
+    memset(s, 0, sizeof *s);
+    s->rc = 1;
+    pthread_mutex_init(&s->mu, NULL);
+    return mz_fs_new(s, mz_s_of("", 0), 1, &mz_nroot);
+}
+static V mz_b_fs_under(V r, V a0, V a1, const char *site) {
+    (void)a1;
+    MzS p = mz_s_val(a0), t = {NULL, 0};
+    if (!mz_fs_target(r, &p, &t)) {
+        MzSB b; sb_init(&b);
+        sb_puts(&b, "`under("); sb_put(&b, p.p, p.n); sb_puts(&b, ")` escapes the root");
+        free(p.p);
+        mz_panic(site, sb_cstr(&b));
+    }
+    free(p.p);
+    int write = r.t == T_OS ? OSO(r)->write : r.u.i == CAP_FS;
+    MzStore *store = r.t == T_OS ? OSO(r)->store : NULL;
+    if (store) {
+        __atomic_fetch_add(&store->rc, 1, __ATOMIC_RELAXED);
+        return mz_fs_new(store, t, write, &mz_nroot);
+    }
+    /* the canonical path, or else the path from the working directory */
+    MzSB abs; sb_init(&abs);
+    char *cp = mz_has_nul(t.p, t.n) ? NULL : realpath(t.p, NULL);
+    if (cp) sb_puts(&abs, cp);
+    else {
+        char *cwd = NULL;
+        if (t.n && t.p[0] == '/') sb_put(&abs, t.p, t.n);
+        else {
+            for (size_t n = 4096;; n *= 2) {
+                cwd = mz_realloc(cwd, n);
+                if (getcwd(cwd, n)) break;
+                if (errno != ERANGE) { free(cwd); cwd = NULL; break; }
+            }
+            if (cwd) { sb_puts(&abs, cwd); if (!abs.n || abs.p[abs.n - 1] != '/') sb_ch(&abs, '/'); }
+            sb_put(&abs, t.p, t.n);
+        }
+        free(cwd);
+    }
+    free(cp); free(t.p);
+    V lossy = mz_utf8_lossy((const unsigned char *)abs.p, (int64_t)abs.n);
+    free(abs.p);
+    MzS root = mz_s_val(lossy);
+    mz_drop(lossy);
+    return mz_fs_new(NULL, root, write, &mz_nroot);
+}
+
+/* ----- Process ----- */
+/* A pipe whose ends are close-on-exec and above the standard descriptors. */
+static int mz_pipe(int fd[2]) {
+#if defined(__linux__)
+    if (pipe2(fd, O_CLOEXEC)) return errno;
+#else
+    if (pipe(fd)) return errno;
+    fcntl(fd[0], F_SETFD, FD_CLOEXEC);
+    fcntl(fd[1], F_SETFD, FD_CLOEXEC);
+#endif
+    for (int i = 0; i < 2; i++) {
+        if (fd[i] > 2) continue;
+        int up = fcntl(fd[i], F_DUPFD_CLOEXEC, 3);
+        if (up < 0) { int e = errno; close(fd[0]); close(fd[1]); return e; }
+        close(fd[i]); fd[i] = up;
+    }
+    return 0;
+}
+/* Run `argv` without a shell, collecting both outputs as they come; an errno on failure. */
+static int mz_spawn(char *const *argv, MzSB out[2], int *status) {
+    int o[2], e[2], err;
+#ifndef __linux__
+    /* no pipe2: keep another thread's child from inheriting a pipe before it is close-on-exec */
+    static pthread_mutex_t spawning = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&spawning);
+#endif
+    pid_t pid = 0;
+    if ((err = mz_pipe(o))) goto unlock;
+    if ((err = mz_pipe(e))) { close(o[0]); close(o[1]); goto unlock; }
+    posix_spawn_file_actions_t acts;
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_init(&acts);
+    posix_spawnattr_init(&attr);
+    posix_spawn_file_actions_addopen(&acts, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&acts, o[1], 1);
+    posix_spawn_file_actions_adddup2(&acts, e[1], 2);
+    sigset_t none, dfl;
+    sigemptyset(&none); sigemptyset(&dfl); sigaddset(&dfl, SIGPIPE);
+    posix_spawnattr_setsigmask(&attr, &none);
+    posix_spawnattr_setsigdefault(&attr, &dfl);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    err = posix_spawnp(&pid, argv[0], &acts, &attr, argv, mz_environ);
+    posix_spawn_file_actions_destroy(&acts);
+    posix_spawnattr_destroy(&attr);
+    close(o[1]); close(e[1]);
+    if (err) { close(o[0]); close(e[0]); }
+unlock:
+#ifndef __linux__
+    pthread_mutex_unlock(&spawning);
+#endif
+    if (err) return err;
+    struct pollfd pf[2] = {{o[0], POLLIN, 0}, {e[0], POLLIN, 0}};
+    char *buf = mz_alloc(65536);
+    for (int live = 2; live;) {
+        if (poll(pf, 2, -1) < 0) { if (errno == EINTR) continue; err = errno; break; }
+        for (int i = 0; i < 2; i++) {
+            if (pf[i].fd < 0 || !pf[i].revents) continue;
+            ssize_t k = read(pf[i].fd, buf, 65536);
+            if (k > 0) sb_put(&out[i], buf, (size_t)k);
+            else if (!k || errno != EINTR) {
+                if (k < 0) err = errno;
+                close(pf[i].fd); pf[i].fd = -1; live--;
+            }
+        }
+    }
+    free(buf);
+    for (int i = 0; i < 2; i++) if (pf[i].fd >= 0) close(pf[i].fd);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0) if (errno != EINTR) { if (!err) err = errno; break; }
+    *status = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    return err;
+}
+static V mz_b_process_run(V r, V a0, V a1, const char *site) {
+    (void)r; (void)site;
+    MzS cmd = mz_s_val(a0);
+    int64_t n = VEC(a1)->len;
+    int nul = mz_has_nul(cmd.p, cmd.n);
+    for (int64_t i = 0; i < n; i++) nul |= mz_has_nul(STR(VEC(a1)->a[i])->s, (size_t)STR(VEC(a1)->a[i])->len);
+    V result;
+    if (nul) {
+        result = mz_io_fail(&cmd, "nul byte found in provided data");
+    } else {
+        char **argv = mz_alloc((size_t)(n + 2) * sizeof *argv);
+        argv[0] = cmd.p;
+        for (int64_t i = 0; i < n; i++) argv[i + 1] = STR(VEC(a1)->a[i])->s;
+        argv[n + 1] = NULL;
+        MzSB out[2];
+        sb_init(&out[0]); sb_init(&out[1]);
+        int status = -1;
+        int e = mz_spawn(argv, out, &status);
+        free(argv);
+        if (e) result = mz_io_errno(&cmd, e);
+        else {
+            V f[3] = {mz_int(status), mz_utf8_lossy((const unsigned char *)out[0].p, (int64_t)out[0].n),
+                      mz_utf8_lossy((const unsigned char *)out[1].p, (int64_t)out[1].n)};
+            result = mz_ok(mz_agg(T_REC, mz_os_desc[OSD_OUTPUT], f));
+        }
+        free(out[0].p); free(out[1].p);
+    }
+    free(cmd.p);
+    return result;
+}
+static V mz_b_process_exit(V r, V a0, V a1, const char *site) {
+    (void)r; (void)a1; (void)site;
+    static int exiting;
+    /* `exit` is not thread-safe: a second task that gets here waits for the process to end */
+    if (__atomic_exchange_n(&exiting, 1, __ATOMIC_ACQ_REL)) for (;;) pause();
+    fflush(stdout);
+    exit((int)a0.u.i);
+}
+
+/* ----- `sys` ----- */
+static V mz_sys_clock(void) { return mz_cap(CAP_CLOCK); }
+static V mz_sys_env(void) { return mz_cap(CAP_ENV); }
+static V mz_sys_process(void) { return mz_cap(CAP_PROCESS); }
+/* each `sys.rng` is a new generator, seeded from the time and the process */
+static V mz_sys_rng(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    uint64_t t = (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+    return mz_rng_new(t ^ ((uint64_t)getpid() << 32) ^ (uint64_t)__atomic_load_n(&mz_nrng, __ATOMIC_RELAXED));
+}
+
+#else
+/* No such capability on this target (the compiler rejects it): nothing here is ever reached. */
+static void mz_os_free(V v) { free(v.u.o); }
+static void mz_os_show(MzSB *b, V v) { (void)v; sb_puts(b, "<capability>"); }
+#endif

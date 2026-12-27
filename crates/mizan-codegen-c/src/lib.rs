@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"));
+pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("os.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
@@ -45,6 +45,25 @@ pub const BUILTINS: &[&str] = &[
     "sock_set_timeout", "sock_clear_timeout", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
     "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
     "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",
+    // OS capabilities (os.c)
+    "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_int_in", "rng_float", "rng_shuffle",
+    "rng_choice", "env_get", "env_vars", "process_run", "process_exit", "fs_read_text", "fs_read_bytes", "fs_exists",
+    "fs_list_dir", "fs_metadata", "fs_under", "fs_write_text", "fs_append_text", "fs_create_dir_all", "fs_remove_file",
+    "fs_rename",
+];
+/// The records and `FsError` variants os.c builds, in `mz_os_desc` order: (name, enum,
+/// fields). The shapes are those of `std.time`, `std.fs` and `std.process`; they are emitted
+/// for every program because a value can be made and printed without importing its module,
+/// as under `mizan run`.
+pub const OS_DESCS: [(&str, Option<&str>, &[&str]); 8] = [
+    ("Instant", None, &["unix_millis"]),
+    ("FileInfo", None, &["size", "is_dir"]),
+    ("ProcessOutput", None, &["status", "stdout", "stderr"]),
+    ("FsNotFound", Some("FsError"), &["path"]),
+    ("FsDenied", Some("FsError"), &["path"]),
+    ("FsExists", Some("FsError"), &["path"]),
+    ("FsEscapes", Some("FsError"), &["path"]),
+    ("FsOther", Some("FsError"), &["path", "message"]),
 ];
 /// The `std.net` and `std.tls` descriptors the runtime builds values with, in `mz_net_desc`
 /// order (net.c, tls.c).
@@ -67,7 +86,22 @@ pub fn tls_available() -> bool {
 
 /// Is `m` a built-in this backend can compile (`mz_b_<m>` in the runtime)?
 pub fn has_builtin(m: &str) -> bool {
-    BUILTINS.contains(&m) || (tls_available() && TLS_BUILTINS.contains(&m))
+    (BUILTINS.contains(&m) && !(cfg!(windows) && os_capability(m).is_some())) || (tls_available() && TLS_BUILTINS.contains(&m))
+}
+
+/// What the OS built-in `m` (os.c) belongs to, for the targets that do not have it: Windows
+/// (`M1004`) and wasm32-wasi.
+pub fn os_capability(m: &str) -> Option<&'static str> {
+    [
+        ("clock_", "the `Clock` capability"),
+        ("rng_", "the `Rng` capability"),
+        ("env_", "the `Env` capability"),
+        ("fs_", "the `Fs` operations beyond `FsRead.read_text`"),
+        ("process_", "the `Process` capability"),
+    ]
+    .iter()
+    .find(|(p, _)| m.starts_with(p))
+    .map(|(_, what)| *what)
 }
 
 /// The line a wasm C unit starts with when the program uses tasks, channels or actors: the
@@ -107,7 +141,7 @@ pub fn wasm_net_builtin(m: &str) -> bool {
     m != "str_to_utf8" && ["net_", "sock_", "tcp_", "tcpl_", "udp_", "tls_", "tlsl_"].iter().any(|p| m.starts_with(p))
 }
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
-pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "str_from_utf8"];
+pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "str_from_utf8", "clock_fake", "rng_seeded", "env_fake", "fs_fake"];
 pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove"];
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.
@@ -364,6 +398,7 @@ pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs:
 fn wasm_rejected_builtin(m: &str) -> Option<(&'static str, &'static str)> {
     match m {
         _ if wasm_net_builtin(m) => Some(("M1205", "networking (WASI preview1 cannot open sockets)")),
+        _ if os_capability(m).is_some() => os_capability(m).map(|what| ("M1004", what)),
         _ => None,
     }
 }
@@ -793,6 +828,13 @@ impl<'a> Gen<'a> {
         }
         if let Some(d) = g.descs.get("V:AskError.Failed") {
             g.init += &format!("    mz_askfail_desc = &{d};\n");
+        }
+        for (i, (name, ename, fields)) in OS_DESCS.iter().enumerate() {
+            let var = format!("D_os_{i}");
+            let vid = ename.map_or(0, |_| g.vid(name));
+            let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
+            g.emit_desc(&var, name, *ename, vid, &fields, None, None);
+            g.init += &format!("    mz_os_desc[{i}] = &{var};\n");
         }
         for (i, key) in NET_DESC_KEYS.iter().enumerate() {
             if let Some(d) = g.descs.get(*key) {
@@ -2604,7 +2646,7 @@ impl<'a> Gen<'a> {
         let site = self.site(e.span);
         match res {
             Res::StaticBuiltin(m) => {
-                if !STATIC_BUILTINS.contains(&m.as_str()) {
+                if !STATIC_BUILTINS.contains(&m.as_str()) || (cfg!(windows) && os_capability(m.as_str()).is_some()) {
                     return self.unsup("M1004", e.span, &format!("the built-in function `{m}`"));
                 }
                 let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
@@ -2823,6 +2865,17 @@ impl<'a> Gen<'a> {
             Some(Res::Builtin(b)) if b == "sys_net" => {
                 let t = self.tmp();
                 self.emit(&format!("{t} = mz_net_sys();"));
+                return CV { c: t, k: K::Own };
+            }
+            Some(Res::Builtin(b)) if matches!(b.as_str(), "sys_clock" | "sys_rng" | "sys_env" | "sys_process") => {
+                if self.wasm {
+                    return self.wasm_unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..]));
+                }
+                if cfg!(windows) {
+                    return self.unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..]));
+                }
+                let t = self.tmp();
+                self.emit(&format!("{t} = mz_{b}();"));
                 return CV { c: t, k: K::Own };
             }
             Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..])),

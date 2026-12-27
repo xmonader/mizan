@@ -28,8 +28,11 @@ enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_M
        sign-extended (signed) or zero-extended (unsigned; T_U64 uses all 64 bits) */
     T_I8, T_I16, T_I32, T_I64, T_U8, T_U16, T_U32, T_U64,
     /* sockets and the `Net` capability (net.c) */
-    T_NET };
-enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD };
+    T_NET,
+    /* capabilities with state: fake clocks, generators, fake environments, narrowed and fake
+       file systems (os.c) */
+    T_OS };
+enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD, CAP_CLOCK, CAP_ENV, CAP_PROCESS };
 enum { VID_SOME, VID_NONE, VID_OK, VID_ERR };
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW, OP_ADDS, OP_SUBS, OP_MULS };
 #define MZ_ISSIZED(t) ((t) >= T_I8 && (t) <= T_U64)
@@ -95,6 +98,7 @@ static V mz_c_join(V r, const char *site);
 static void mz_conc_free(V v);
 static void mz_unlock_all(void);
 static void mz_net_free(V v);
+static void mz_os_free(V v);
 static int mz_exit_code;
 static void mz_program(void);
 /* Foreign functions are declared under a private name bound to the real symbol, so their exact
@@ -106,7 +110,7 @@ static void mz_program(void);
 #endif
 
 #define MZ_UNIT ((V){T_UNIT, {.i = 0}})
-#define ISHEAP(v) (((v).t >= T_STR && (v).t <= T_DYN) || (v).t == T_NET)
+#define ISHEAP(v) (((v).t >= T_STR && (v).t <= T_DYN) || (v).t == T_NET || (v).t == T_OS)
 #define STR(v) ((MzStr *)(v).u.o)
 #define VEC(v) ((MzVec *)(v).u.o)
 #define MAP(v) ((MzMap *)(v).u.o)
@@ -325,6 +329,7 @@ static void mz_free(V v) {
     }
     case T_DYN: mz_drop(DYN(v)->v); free(v.u.o); break;
     case T_NET: mz_net_free(v); break;
+    case T_OS: mz_os_free(v); break;
     default: mz_conc_free(v); break;
     }
 }
@@ -411,6 +416,7 @@ static void sb_quote(MzSB *b, const char *s, int64_t n) {
 static void sb_show(MzSB *b, V v, int top);
 static void mz_conc_show(MzSB *b, V v);
 static void mz_net_show(MzSB *b, V v);
+static void mz_os_show(MzSB *b, V v);
 static void sb_fields(MzSB *b, MzAgg *a) {
     for (int i = 0; i < a->d->n; i++) {
         if (i) sb_puts(b, ", ");
@@ -452,9 +458,11 @@ static void sb_show(MzSB *b, V v, int top) {
     case T_DYN: sb_show(b, DYN(v)->v, top); break;
     case T_SCOPE: case T_TASK: case T_SEND: case T_RECV: case T_ACTOR: mz_conc_show(b, v); break;
     case T_NET: mz_net_show(b, v); break;
+    case T_OS: mz_os_show(b, v); break;
     case T_DUR: if (v.u.i % 1000 == 0) { sb_i64(b, v.u.i / 1000); sb_ch(b, 's'); } else { sb_i64(b, v.u.i); sb_puts(b, "ms"); } break;
     case T_CAP: {
-        static const char *const n[] = {"<System>", "<Out>", "<Fs>", "<FsRead>"};
+        /* as the interpreter's `Debug` output; the real environment's index is usize::MAX */
+        static const char *const n[] = {"<System>", "<Out>", "<Fs>", "<FsRead>", "<Clock>", "<Env(18446744073709551615)>", "<Process>"};
         sb_puts(b, n[v.u.i]); break;
     }
     case T_ARGS: {
@@ -1492,10 +1500,29 @@ static V mz_print(V r, V a0, int nl, const char *site) {
 }
 BI(print_line) { UNUSED; return mz_print(r, a0, 1, site); }
 BI(print) { UNUSED; return mz_print(r, a0, 0, site); }
-BI(read_only) { UNUSED; if (r.t == T_CAP && r.u.i == CAP_FS) return mz_cap(CAP_FSREAD); mz_nomethod("read_only", r, site); }
+/* the OS capabilities (os.c) exist on Unix only */
+#if !((defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__))
+#define MZ_OS_CAPS 0
+#else
+#define MZ_OS_CAPS 1
+static V mz_os_read_only(V r);
+static V mz_os_read_text(V r, V a0);
+#endif
+BI(read_only) {
+    UNUSED;
+    if (r.t == T_CAP && r.u.i == CAP_FS) return mz_cap(CAP_FSREAD);
+#if MZ_OS_CAPS
+    if (r.t == T_OS) return mz_os_read_only(r);
+#endif
+    mz_nomethod("read_only", r, site);
+}
 static V mz_io_error(const char *msg) { V m = mz_cstr(msg); return mz_agg(T_REC, mz_ioerror_desc, &m); }
 BI(read_text) {
     UNUSED;
+#if MZ_OS_CAPS
+    if (r.t == T_OS || (r.t == T_CAP && r.u.i == CAP_FSREAD)) return mz_os_read_text(r, a0);
+    mz_nomethod("read_text", r, site);
+#else
     if (!(r.t == T_CAP && r.u.i == CAP_FSREAD)) mz_nomethod("read_text", r, site);
     char *path = a0.t == T_STR ? STR(a0)->s : "";
     char msg[1024];
@@ -1516,6 +1543,7 @@ BI(read_text) {
         return mz_err(mz_io_error(msg));
     }
     return mz_ok(sb_done(&b));
+#endif
 }
 BI(flag) {
     UNUSED;

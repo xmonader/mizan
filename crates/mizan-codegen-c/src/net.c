@@ -9,13 +9,10 @@
  * and are implemented in `tls.c` over the `mizan-tls` C interface. */
 
 /* UTF-8 helpers (no sockets involved, so the wasm target has them too). */
-static V mz_s_str_from_utf8(V a0, V a1, const char *site) {
-    (void)a1; (void)site;
+/* Rust's `String::from_utf8_lossy` over `n` bytes: each maximal invalid subpart becomes one
+ * U+FFFD. */
+static V mz_utf8_lossy(const unsigned char *s, int64_t n) {
     MzSB b; sb_init(&b);
-    int64_t n = a0.t == T_LIST ? VEC(a0)->len : 0;
-    unsigned char *s = mz_alloc((size_t)(n ? n : 1));
-    for (int64_t i = 0; i < n; i++) s[i] = (unsigned char)VEC(a0)->a[i].u.i;
-    /* String::from_utf8_lossy: each maximal invalid subpart becomes one U+FFFD. */
     int64_t i = 0;
     while (i < n) {
         unsigned c = s[i];
@@ -40,8 +37,16 @@ static V mz_s_str_from_utf8(V a0, V a1, const char *site) {
         else sb_puts(&b, "\xEF\xBF\xBD");
         i = j;
     }
-    free(s);
     return sb_done(&b);
+}
+static V mz_s_str_from_utf8(V a0, V a1, const char *site) {
+    (void)a1; (void)site;
+    int64_t n = a0.t == T_LIST ? VEC(a0)->len : 0;
+    unsigned char *s = mz_alloc((size_t)(n ? n : 1));
+    for (int64_t i = 0; i < n; i++) s[i] = (unsigned char)VEC(a0)->a[i].u.i;
+    V v = mz_utf8_lossy(s, n);
+    free(s);
+    return v;
 }
 static V mz_b_str_to_utf8(V r, V a0, V a1, const char *site) {
     (void)a0; (void)a1; (void)site;
