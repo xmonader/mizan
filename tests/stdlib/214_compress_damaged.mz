@@ -1,0 +1,58 @@
+// expect-output: raw: 33 of 33 prefixes and 102 of 264 flips are errors, 156 give other data
+// expect-output: zlib: 39 of 39 prefixes and 306 of 312 flips are errors, 0 give other data
+// expect-output: gzip: 51 of 51 prefixes and 353 of 408 flips are errors, 0 give other data
+// Every proper prefix of a stream is an error, and no single flipped bit makes decompression panic
+// or give other data without an error where a checksum covers it.
+import std.compress.{Deflate, Zlib, Gzip, CompressError}
+
+// 0: an error, 1: the original data, 2: other data.
+fn outcome(r: Result[Bytes, CompressError], d: Bytes) -> Int {
+  match r {
+    Err(e) => 0
+    Ok(x) => if x == d { 1 } else { 2 }
+  }
+}
+
+fn run(format: Int, c: Bytes, d: Bytes) -> Int {
+  if format == 0 { return outcome(Deflate.decompress(c, max_size: 1000), d: d) }
+  if format == 1 { return outcome(Zlib.decompress(c, max_size: 1000), d: d) }
+  outcome(Gzip.decompress(c, max_size: 1000), d: d)
+}
+
+fn prefixes(format: Int, c: Bytes, d: Bytes) -> Int {
+  var errors = 0
+  for i in 0..<c.len() {
+    if run(format, c: c.take(i), d: d) == 0 { errors += 1 }
+  }
+  errors
+}
+
+fn flips(format: Int, c: Bytes, d: Bytes) -> (Int, Int) {
+  var errors = 0
+  var other = 0
+  for i in 0..<c.len() {
+    var bit = 1
+    for k in 0..<8 {
+      var x = c
+      x[i] = x[i].bit_xor(bit)
+      let r = run(format, c: x, d: d)
+      if r == 0 { errors += 1 }
+      if r == 2 { other += 1 }
+      bit *= 2
+    }
+  }
+  (errors, other)
+}
+
+fn report(name: String, format: Int, c: Bytes, d: Bytes) -> String {
+  let f = flips(format, c: c, d: d)
+  "${name}: ${prefixes(format, c: c, d: d)} of ${c.len()} prefixes and ${f.0} of ${c.len() * 8} flips are errors, ${f.1} give other data"
+}
+
+fn main(sys: System) -> Unit {
+  let d = Bytes.from_text("she sells sea shells; the shells she sells are sea shells")
+  // Raw DEFLATE has no checksum, so a flipped literal gives other data.
+  sys.out.print_line(report("raw", format: 0, c: Deflate.compress(d), d: d))
+  sys.out.print_line(report("zlib", format: 1, c: Zlib.compress(d), d: d))
+  sys.out.print_line(report("gzip", format: 2, c: Gzip.compress(d), d: d))
+}

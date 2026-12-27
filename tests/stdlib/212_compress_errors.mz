@@ -1,0 +1,183 @@
+// expect-output: Deflate empty input: 0 unexpected end of input
+// expect-output: Deflate block type 3: 0 invalid block type
+// expect-output: Deflate stored complement: 1 stored block length does not match its complement
+// expect-output: Deflate stored too short: 7 unexpected end of input
+// expect-output: Deflate distance before start: 2 distance reaches before the start of the data
+// expect-output: Deflate distance too far: 3 distance reaches before the start of the data
+// expect-output: Deflate length symbol 286: 2 invalid literal/length code
+// expect-output: Deflate distance symbol 30: 3 invalid distance code
+// expect-output: Deflate no end of block: 2 unexpected end of input
+// expect-output: Deflate 287 literal codes: 0 too many literal or distance codes
+// expect-output: Deflate 31 distance codes: 0 too many literal or distance codes
+// expect-output: Deflate clen over-subscribed: 0 code lengths: over-subscribed Huffman code
+// expect-output: Deflate clen incomplete: 0 code lengths: incomplete Huffman code
+// expect-output: Deflate clen empty: 0 code lengths: incomplete Huffman code
+// expect-output: Deflate repeat with no previous: 10 repeated code length with no previous one
+// expect-output: Deflate lengths past count: 11 code lengths run past their count
+// expect-output: Deflate no end code: 0 no code for the end of the block
+// expect-output: Deflate lit over-subscribed: 0 literal/length codes: over-subscribed Huffman code
+// expect-output: Deflate lit incomplete: 0 literal/length codes: incomplete Huffman code
+// expect-output: Deflate dist incomplete: 0 distance codes: incomplete Huffman code
+// expect-output: Deflate dist over-subscribed: 0 distance codes: over-subscribed Huffman code
+// expect-output: Deflate trailing byte: 5 data after the end of the stream
+// expect-output: Zlib one byte: 1 unexpected end of input
+// expect-output: Zlib header check: 0 not a zlib stream: header check failed
+// expect-output: Zlib method: 0 unknown compression method
+// expect-output: Zlib dictionary: 1 a preset dictionary is not supported
+// expect-output: Zlib no checksum: 7 unexpected end of input
+// expect-output: Zlib checksum: 7 Adler-32 does not match
+// expect-output: Zlib trailing: 11 data after the end of the stream
+// expect-output: Gzip empty: 0 unexpected end of input
+// expect-output: Gzip magic: 0 not a gzip file: bad magic number
+// expect-output: Gzip short header: 9 unexpected end of input
+// expect-output: Gzip method: 2 unknown compression method
+// expect-output: Gzip flags: 3 reserved header flags are set
+// expect-output: Gzip extra cut: 14 unexpected end of input
+// expect-output: Gzip name cut: 12 unexpected end of input
+// expect-output: Gzip comment cut: 12 unexpected end of input
+// expect-output: Gzip header crc: 10 header CRC does not match
+// expect-output: Gzip no trailer: 22 unexpected end of input
+// expect-output: Gzip crc: 15 CRC-32 does not match
+// expect-output: Gzip length: 19 length does not match
+// expect-output: Gzip trailing: 23 not a gzip file: bad magic number
+// expect-output: Gzip zeros then junk: 23 not a gzip file: bad magic number
+// expect-output: Gzip second member cut: 45 unexpected end of input
+// Damaged and hostile input is an `Err` with the offset where it was noticed. The streams are made by
+// hand, bit by bit, from RFC 1950, 1951 and 1952.
+import std.compress.{Deflate, Zlib, Gzip, CompressError}
+
+fn b(xs: List[Int]) -> Bytes {
+  match Bytes.from_list(xs) {
+    Ok(x) => x
+    Err(e) => Bytes.empty()
+  }
+}
+
+fn said(r: Result[Bytes, CompressError]) -> String {
+  match r {
+    Ok(d) => "ok ${d.len()}"
+    Err(e) => "${e.offset} ${e.message}"
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  out.print_line("Deflate empty input: ${said(Deflate.decompress(b([]), max_size: 100))}")
+  out.print_line("Deflate block type 3: ${said(Deflate.decompress(b([7]), max_size: 100))}")
+  out.print_line(
+    "Deflate stored complement: ${said(Deflate.decompress(b([1, 5, 0, 0, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate stored too short: ${said(Deflate.decompress(b([1, 5, 0, 250, 255, 1, 2]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate distance before start: ${said(Deflate.decompress(b([3, 2, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate distance too far: ${said(Deflate.decompress(b([75, 4, 66, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate length symbol 286: ${said(Deflate.decompress(b([27, 3, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate distance symbol 30: ${said(Deflate.decompress(b([75, 4, 62, 0]), max_size: 100))}",
+  )
+  out.print_line("Deflate no end of block: ${said(Deflate.decompress(b([75, 4]), max_size: 100))}")
+  out.print_line(
+    "Deflate 287 literal codes: ${said(Deflate.decompress(b([245, 224, 1, 0, 0, 0, 0, 0, 0, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate 31 distance codes: ${said(Deflate.decompress(b([5, 254, 1, 0, 0, 0, 0, 0, 0, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate clen over-subscribed: ${said(Deflate.decompress(b([5, 224, 1, 4, 0, 0, 0, 64, 16, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate clen incomplete: ${said(Deflate.decompress(b([5, 224, 1, 8, 0, 0, 0, 0, 32, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate clen empty: ${said(Deflate.decompress(b([5, 224, 1, 0, 0, 0, 0, 0, 0, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate repeat with no previous: ${said(Deflate.decompress(b([5, 224, 3, 4, 0, 0, 0, 0, 0, 4]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate lengths past count: ${said(Deflate.decompress(b([5, 224, 129, 4, 0, 0, 0, 0, 0, 252, 255, 3]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate no end code: ${said(Deflate.decompress(b([5, 224, 129, 0, 0, 0, 0, 0, 16, 240, 127, 13]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate lit over-subscribed: ${said(Deflate.decompress(b([5, 224, 129, 0, 0, 0, 0, 0, 16, 224, 63, 26]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate lit incomplete: ${said(Deflate.decompress(b([5, 224, 129, 0, 0, 0, 0, 64, 0, 248, 175, 6]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate dist incomplete: ${said(Deflate.decompress(b([5, 225, 1, 9, 0, 0, 0, 128, 32, 248, 127, 181, 5]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate dist over-subscribed: ${said(Deflate.decompress(b([5, 226, 1, 9, 0, 0, 0, 128, 32, 248, 127, 181, 42]), max_size: 100))}",
+  )
+  out.print_line(
+    "Deflate trailing byte: ${said(Deflate.decompress(b([75, 76, 74, 6, 0, 0]), max_size: 100))}",
+  )
+  out.print_line("Zlib one byte: ${said(Zlib.decompress(b([120]), max_size: 100))}")
+  out.print_line("Zlib header check: ${said(Zlib.decompress(b([120, 0]), max_size: 100))}")
+  out.print_line("Zlib method: ${said(Zlib.decompress(b([119, 9]), max_size: 100))}")
+  out.print_line(
+    "Zlib dictionary: ${said(Zlib.decompress(b([120, 32, 1, 2, 3, 4]), max_size: 100))}",
+  )
+  out.print_line(
+    "Zlib no checksum: ${said(Zlib.decompress(b([120, 156, 75, 76, 74, 6, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Zlib checksum: ${said(Zlib.decompress(b([120, 156, 75, 76, 74, 6, 0, 2, 77, 1, 38]), max_size: 100))}",
+  )
+  out.print_line(
+    "Zlib trailing: ${said(Zlib.decompress(b([120, 156, 75, 76, 74, 6, 0, 2, 77, 1, 39, 33]), max_size: 100))}",
+  )
+  out.print_line("Gzip empty: ${said(Gzip.decompress(b([]), max_size: 100))}")
+  out.print_line(
+    "Gzip magic: ${said(Gzip.decompress(b([80, 75, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Gzip short header: ${said(Gzip.decompress(b([31, 139, 8, 0, 0, 0, 0, 0, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Gzip method: ${said(Gzip.decompress(b([31, 139, 7, 0, 0, 0, 0, 0, 0, 255]), max_size: 100))}",
+  )
+  out.print_line(
+    "Gzip flags: ${said(Gzip.decompress(b([31, 139, 8, 32, 0, 0, 0, 0, 0, 255]), max_size: 100))}",
+  )
+  out.print_line(
+    "Gzip extra cut: ${said(Gzip.decompress(b([31, 139, 8, 4, 0, 0, 0, 0, 0, 255, 9, 0, 97, 98]), max_size: 100))}",
+  )
+  out.print_line(
+    "Gzip name cut: ${said(Gzip.decompress(b([31, 139, 8, 8, 0, 0, 0, 0, 0, 255, 97, 98]), max_size: 100))}",
+  )
+  out.print_line(
+    "Gzip comment cut: ${said(Gzip.decompress(b([31, 139, 8, 16, 0, 0, 0, 0, 0, 255, 97, 98]), max_size: 100))}",
+  )
+  out.print_line(
+    "Gzip header crc: ${said(Gzip.decompress(b([31, 139, 8, 2, 0, 0, 0, 0, 0, 255, 0, 0, 75, 76, 74, 6, 0, 194, 65, 36, 53, 3, 0, 0, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Gzip no trailer: ${said(Gzip.decompress(b([31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 75, 76, 74, 6, 0, 194, 65, 36, 53, 3, 0, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Gzip crc: ${said(Gzip.decompress(b([31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 75, 76, 74, 6, 0, 195, 65, 36, 53, 3, 0, 0, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Gzip length: ${said(Gzip.decompress(b([31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 75, 76, 74, 6, 0, 194, 65, 36, 53, 4, 0, 0, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "Gzip trailing: ${said(Gzip.decompress(b([31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 75, 76, 74, 6, 0, 194, 65, 36, 53, 3, 0, 0, 0, 106, 117, 110, 107]), max_size: 100))}",
+  )
+  out.print_line(
+    "Gzip zeros then junk: ${said(Gzip.decompress(b([31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 75, 76, 74, 6, 0, 194, 65, 36, 53, 3, 0, 0, 0, 0, 0, 120]), max_size: 100))}",
+  )
+  out.print_line(
+    "Gzip second member cut: ${said(Gzip.decompress(b([31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 75, 76, 74, 6, 0, 194, 65, 36, 53, 3, 0, 0, 0, 31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 75, 76, 74, 6, 0, 194, 65, 36, 53, 3, 0, 0]), max_size: 100))}",
+  )
+}

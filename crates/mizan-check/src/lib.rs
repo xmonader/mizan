@@ -438,6 +438,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.http", include_str!("std/http.mz")),
     ("std.csv", include_str!("std/csv.mz")),
     ("std.path", include_str!("std/path.mz")),
+    ("std.compress", include_str!("std/compress.mz")),
 ];
 
 /// Parse the Mizan-written std modules that `mods` import, directly or through each other.

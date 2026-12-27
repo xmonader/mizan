@@ -158,6 +158,7 @@ real file system the deepest existing ancestor of the target, symlinks resolved,
 | `std.log` | `LogLevel` (`LogDebug`, `LogInfo`, `LogWarn`, `LogError`); `Logger.new(out, level:)`, `with_clock(clock)` (adds ISO timestamps), `debug`, `info`, `warn`, `error`, `log(level, message:)`, `enabled(level)` | interpreter (tested) |
 | `std.csv` | `Csv.parse(text) -> Result[List[List[String]], CsvError]`, `Csv.parse_with(text, opts:)`, `Csv.parse_maps(text)` and `parse_maps_with(text, opts:)` (first row = names, `List[Map[String, String]]`; duplicate names and width mismatches are errors), `Csv.stringify(rows)` and `stringify_with(rows, opts:)`; `CsvOptions { delimiter, same_width }` (delimiter one character other than `"`, LF, CR; panics otherwise); `CsvError { message, line, column }` (1-based line and column of the character that caused it). RFC 4180: quoted fields, `""`, CRLF or LF, a missing final newline, a leading BOM. Empty text has no rows; a blank line is a row of one empty field. Writing quotes a field only when it holds the delimiter, a quote or a line break, or when it is the only field and empty; rows end with CRLF; a row with no fields cannot be written (panics). Linear in the text | both |
 | `std.path` | methods on `Path` (`import std.path.{Path}` loads them): `join(other)`, `parent() -> Option[Path]`, `file_name()`, `stem()`, `extension()` (`Option[String]`), `with_extension(ext)`, `components() -> List[String]`, `is_absolute()`, `normalize()`, `relative_to(base) -> Option[Path]`; lexical POSIX, see the table below | both |
+| `std.compress` | `Deflate`, `Zlib`, `Gzip`: `compress`, `compress_with`, `decompress(data, max_size:)` over `Bytes`; `Gzip.header`; see below | interpreter, C, LLVM |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
 
 Other import tables: `std.time.{Clock, Duration}`, `std.rand.{Rng}`, `std.env.{Env}`,
@@ -294,3 +295,30 @@ Asking for an undeclared name panics.
 `CliInvalid(message)`: unknown option or command (with "did you mean" for a likely typo), missing value
 or argument, a value for a flag, or an argument too many. `message()` returns either text; `help()` on a
 spec returns the help text.
+
+## std.compress (*Mizan*, all backends)
+
+DEFLATE (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952) over whole `Bytes` values, written in Mizan.
+
+| Function | Description |
+| --- | --- |
+| `Deflate.compress(data)`, `Zlib.compress(data)`, `Gzip.compress(data) -> Bytes` | a raw DEFLATE stream, a zlib stream, a one-member gzip file (modification time 0, no name) |
+| `Deflate.compress_with(data, level:)`, `Zlib.compress_with(data, level:)` | `level` is `CompressFast` or `CompressDefault` |
+| `Gzip.compress_with(data, level:, mtime:)` | `mtime` in seconds since 1970; panics outside `0..=4294967295` |
+| `Deflate.decompress(data, max_size:)`, `Zlib.decompress`, `Gzip.decompress` `-> Result[Bytes, CompressError]` | `max_size` is the most bytes that may come out; panics when negative |
+| `Gzip.header(data) -> Result[GzipHeader, CompressError]` | `name`, `comment` (`Option[String]`, ISO 8859-1), `extra: Option[Bytes]`, `mtime` of the first member; the compressed data is not looked at |
+
+- `CompressError { message, offset }`: `offset` is a byte offset into the input, where the problem was
+  noticed. Bad input is always an `Err`: an over-subscribed or incomplete Huffman code (with the
+  exceptions zlib allows: one code of one bit, or no distance code), a distance before the start of
+  the data, a length that does not match its complement, truncation, a wrong CRC-32, Adler-32 or
+  length, a wrong header CRC or reserved gzip flag, and output past `max_size`.
+- Nothing may follow a DEFLATE or zlib stream. `Gzip.decompress` reads every member (`max_size`
+  bounds their total) and ignores zero bytes after the last one.
+- zlib preset dictionaries are not supported. There is no streaming interface.
+- The same input and level give the same bytes. On the inputs tried (text, sources, skewed random
+  data) `CompressDefault` output is within 0.1% of the size of `gzip -6` or smaller.
+- Speed on 10 MB of text, natively, on a busy 12-core x86-64 machine: the LLVM backend compressed
+  about 5 MB/s (`CompressDefault`) and decompressed 20 to 35 MB/s; the C backend about 2.5 MB/s
+  (5 for `CompressFast`) and 15 MB/s. The interpreter is far slower: about 0.05 MB/s compressing and
+  0.2 MB/s decompressing.
