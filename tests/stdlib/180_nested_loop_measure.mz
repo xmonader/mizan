@@ -1,0 +1,26 @@
+// A `decreases` measure is compared between iterations of one execution of its loop only:
+// an inner loop that runs again starts over. (The C and LLVM backends once kept the value.)
+// expect-output: 6
+// expect-output: 9
+fn count(rounds: Int, n: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < rounds
+    decreases rounds - i
+  {
+    var k = n
+    while k > 0
+      decreases k
+    {
+      total += 1
+      k -= 1
+    }
+    i += 1
+  }
+  total
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${count(3, n: 2)}")
+  sys.out.print_line("${count(3, n: 3)}")
+}

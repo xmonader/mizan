@@ -2091,6 +2091,10 @@ impl<'a> Gen<'a> {
                 let (top, end) = (self.label(), self.label());
                 self.fx.loops.push(Lp { brk: end.clone(), cont: top.clone(), val: None });
                 let (dp, dh) = (self.slot(Rep::I), self.slot(Rep::B));
+                // Each execution of the loop starts its own sequence of measures.
+                if decreases.is_some() {
+                    self.emit(&format!("store i1 false, ptr {dh}"));
+                }
                 self.lbl(&top);
                 for inv in invariants {
                     let c = self.expr(inv);
