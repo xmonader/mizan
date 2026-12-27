@@ -1,0 +1,61 @@
+// A loop inside another loop starts afresh every time: its position and its `decreases` measure
+// must not carry over from the previous run.
+// expect-output: 16 [0, 1, 2, 3, 4, 5, 6, 7]
+// expect-output: 9
+// expect-output: 6
+// expect-output: 3
+module main
+
+fn grow(n: Int) -> List[Int] {
+  var out = [0]
+  for i in 0..<n {
+    var next: List[Int] = []
+    for w in out {
+      for d in 0..<2 {
+        next.push(w * 2 + d)
+      }
+    }
+    out = next
+  }
+  out
+}
+
+fn pairs(xs: List[Int]) -> Int {
+  var n = 0
+  for x in xs {
+    for y in xs {
+      n += 1
+    }
+  }
+  n
+}
+
+fn steps(rounds: Int) -> Int {
+  var total = 0
+  for r in 0..<rounds {
+    var i = 0
+    while i < 3
+      decreases 3 - i
+    {
+      total += 1
+      i += 1
+    }
+  }
+  total
+}
+
+fn all_seen(xs: List[Int]) -> Int {
+  var hits = 0
+  for x in xs {
+    let seen = exists y in xs { y == x }
+    if seen { hits += 1 }
+  }
+  hits
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  sys.out.print_line("${grow(4).len()} ${grow(3)}")?
+  sys.out.print_line("${pairs([1, 2, 3])}")?
+  sys.out.print_line("${steps(2)}")?
+  sys.out.print_line("${all_seen([4, 5, 6])}")
+}

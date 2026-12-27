@@ -1706,6 +1706,8 @@ impl<'a> Gen<'a> {
                 let (dp, dh) = (format!("dp{}", self.next()), format!("dh{}", self.next()));
                 if decreases.is_some() {
                     let _ = writeln!(self.fx.decls, "    int64_t {dp} = 0; int {dh} = 0;");
+                    // No measure yet, also when this loop starts again inside another one.
+                    self.emit(&format!("{dh} = 0;"));
                 }
                 self.emit("for (;;) {");
                 for inv in invariants {

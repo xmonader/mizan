@@ -2091,6 +2091,8 @@ impl<'a> Gen<'a> {
                 let (top, end) = (self.label(), self.label());
                 self.fx.loops.push(Lp { brk: end.clone(), cont: top.clone(), val: None });
                 let (dp, dh) = (self.slot(Rep::I), self.slot(Rep::B));
+                // No measure yet, also when this loop starts again inside another one.
+                self.emit(&format!("store i1 false, ptr {dh}"));
                 self.lbl(&top);
                 for inv in invariants {
                     let c = self.expr(inv);
@@ -2562,6 +2564,8 @@ impl<'a> Gen<'a> {
             let p = self.bref(&it);
             self.emit(&format!("call void @mzl_iter_list(ptr {h}, ptr {p}, ptr {site})"));
             self.rel(&it);
+            // Slots are zeroed once, at function entry; this loop may start again inside another.
+            self.emit(&format!("store i64 0, ptr {k}"));
             self.lbl(&top);
             let kv = self.ins(&format!("load i64, ptr {k}"));
             let n = self.ins(&format!("call i64 @mzl_len(ptr {h})"));
