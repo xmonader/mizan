@@ -52,8 +52,8 @@ Rust uses the full Case_Ignorable property, so exotic punctuation next to a fina
 | `slice(lo, hi)`, `index_of(x)`, `concat(ys)`, `take`, `skip` | sublists | both |
 | `sum() -> Option[T]` | Int: `None` on overflow, `Some(0)` when empty; Float64: plain sum | both |
 | `min()`, `max() -> Option[T]` | first smallest / largest; `None` when empty | both |
-| `xs.insert(i, x)`, `xs.remove(i) -> T` on a `var` | in place; panic outside `0..=len` / `0..<len` | interpreter |
-| `to_set() -> Set[T]` | | interpreter |
+| `xs.insert(i, x)`, `xs.remove(i) -> T` on a `var` | in place; panic outside `0..=len` / `0..<len` | both |
+| `to_set() -> Set[T]` | | both |
 
 ### Bytes
 
@@ -102,13 +102,13 @@ Limits:
 
 | Function | Description | Backends |
 | --- | --- | --- |
-| `Map.from(pairs)` | later pairs win | interpreter |
-| `m.get_or(k, default)`, `m.merge(other)` (other wins) | | interpreter |
-| `m.update(k, default, f)` on a `var` | `m[k] = f(m.get_or(k, default))` | interpreter |
+| `Map.from(pairs)` | later pairs win | both |
+| `m.get_or(k, default)`, `m.merge(other)` (other wins) | | both |
+| `m.update(k, default, f)` on a `var` | `m[k] = f(m.get_or(k, default))` | both |
 | `get`, `insert`, `remove`, `contains_key`, `keys`, `values`, `entries`, `fold`, `len` | as before | both |
-| `Set.empty()`, `Set.from(xs)`; type `Set[T]` (`import std.collections.{Set}` optional) | ordered set | interpreter |
-| `s.insert(x) -> Bool`, `s.remove(x) -> Bool` on a `var` | whether the set changed | interpreter |
-| `contains`, `union`, `intersection`, `difference`, `is_subset`, `len`, `is_empty`, `to_list` (sorted) | | interpreter |
+| `Set.empty()`, `Set.from(xs)`; type `Set[T]` (`import std.collections.{Set}` optional) | ordered set | both |
+| `s.insert(x) -> Bool`, `s.remove(x) -> Bool` on a `var` | whether the set changed | both |
+| `contains`, `union`, `intersection`, `difference`, `is_subset`, `len`, `is_empty`, `to_list` (sorted) | | both |
 
 ### Numbers (`std.math` needs no import)
 
@@ -209,8 +209,8 @@ under test takes them unchanged, in `test` blocks or in `main`.
 
 ## Not yet
 
-TLS 1.2, `unicode` normalization, ciphers,
-signatures, password hashing and key exchange (DESIGN.md wants an audited library for those), the
+Binary bodies in `std.http` (they are `String`, so bytes that are not UTF-8 are lost), TLS 1.2,
+`unicode` normalization, ciphers, signatures, password hashing and key exchange (DESIGN.md wants an audited library for those), the
 `Spawn` capability, Unicode classes in regexes, word boundaries,
 backreferences (never: they need backtracking). Of the Mizan-written modules, parts of `std.bigint`,
 `std.time` and `std.decimal` are proved (see "What is proved" below); the others are not.

@@ -5,6 +5,30 @@ the README.
 
 ## Unreleased
 
+- A larger standard library ([docs/stdlib.md](docs/stdlib.md)):
+  - `Bytes`, a compact byte string in every backend, with slicing, searching and fixed-width integers.
+  - `std.toml` (TOML 1.0), `std.csv` (RFC 4180), `std.cli` (declarative arguments with help and suggestions),
+    `std.path` (lexical paths), `std.heap`, `std.deque`, `std.compress` (DEFLATE, zlib and gzip, with a
+    bound on the output size) and `std.encoding` (hex, base64, base64url, percent-encoding).
+  - `std.crypto`: SHA-256, SHA-512, SHA-1 (old formats only), HMAC, HKDF-SHA-256, CRC-32 and constant-time
+    equality. Not independently audited.
+  - `SecureRandom` (`sys.random`): random bytes from the operating system, separate from `Rng`.
+  - `Clock`, `Rng`, `Env`, `Fs`, `Process`, their fakes and `std.log` in C and LLVM builds on Unix (was
+    `M1004`/`M1304`), and `write_bytes` and `append_bytes` on `Fs`.
+  - Parts of `std.bigint`, `std.time` and `std.decimal` are proved; docs/stdlib.md lists what is and is not.
+- Breaking: `Fs.read_bytes` and the sockets of `std.net` and `std.tls` carry `Bytes` instead of `List[Int]`
+  (`to_list()` and `Bytes.from_list` convert).
+- Breaking: `inout self` is rejected (`M0208`). It was accepted and the changes were silently lost.
+- The interpreter no longer copies an `inout` argument on each call (except for a function with `ensures`, a
+  variable holding a resource, and actor state).
+- Fixed: in C and LLVM builds a `while` with `decreases` inside another loop could panic with "measure did
+  not decrease" on correct programs; in LLVM builds a `for` over a list inside another loop could do nothing
+  after its first run.
+- Fixed: a constant could share its internal id with the last expression parsed, so a correct program could
+  fail to run or build.
+- Fixed: tasks can use fake, seeded and narrowed capabilities made outside them under `mizan run`;
+  `DateTime.from_unix_millis` no longer overflows near the smallest `Int`; tasks of the parallel schedule
+  no longer race when they number sockets.
 - Resource types are finished ([docs/resources.md](docs/resources.md)). Storing into a field or element
   (`p.h = r`, `xs[i] = r`, `t.0 = r`) moves the value in and drops the old one first (was M0487). A generic
   function may take a resource type for `T` when its body, checked with `T` affine, moves, borrows and drops
