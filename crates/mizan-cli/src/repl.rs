@@ -29,7 +29,7 @@ const STMT_KW: &[&str] = &["let", "var", "for", "while", "loop", "return", "brea
 const KEYWORDS: &[&str] = &[
     "fn", "record", "enum", "type", "trait", "impl", "import", "pub", "actor", "const", "let", "var", "for", "while", "loop",
     "return", "break", "continue", "match", "if", "else", "in", "true", "false", "and", "or", "not", "scope", "select",
-    "Int", "Float64", "Bool", "String", "Unit", "List", "Map", "Set", "Option", "Result", "Some", "None", "Ok", "Err", "sys",
+    "Int", "Float64", "Bool", "String", "Unit", "Bytes", "List", "Map", "Set", "Option", "Result", "Some", "None", "Ok", "Err", "sys",
 ];
 const PROBE: &str = "MzReplProbe";
 /// File name of the generated session program; locations in it are shown as `<input>:L:C` when they

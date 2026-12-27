@@ -53,7 +53,7 @@ mod stdm;
 
 const BUILTIN_TYPES: &[&str] = &[
     "Set", "Clock", "Rng", "Env", "Process",
-    "Int", "Float64", "Bool", "String", "Unit", "Duration", "Range", "List", "Map", "Option", "Result", "Task",
+    "Int", "Float64", "Bool", "String", "Unit", "Duration", "Range", "List", "Map", "Option", "Result", "Task", "Bytes",
     "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64",
     "System", "Out", "Fs", "FsRead", "Args", "Scope", "Sender", "Receiver", "Foreign", "Ptr",
     "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener",
@@ -647,6 +647,7 @@ impl<'a> Ck<'a> {
                     "Unit" => Some(Ty::Unit),
                     "Duration" => Some(Ty::Duration),
                     "Range" => Some(Ty::Range),
+                    "Bytes" => Some(Ty::named("Bytes")),
                     s if IntKind::from_name(s).is_some() => IntKind::from_name(s).map(Ty::Sized),
                     s if OPAQUE.contains(&s) => Some(Ty::named(s)),
                     _ => None,
@@ -1736,6 +1737,10 @@ impl<'a> Ck<'a> {
                         self.check(index, Some(&k));
                         *v
                     }
+                    Ty::Named(n, _) if n == "Bytes" => {
+                        self.check(index, Some(&Ty::Int));
+                        Ty::Int
+                    }
                     Ty::Error => Ty::Error,
                     Ty::Var(_) => {
                         self.err("M0107", recv.span, "cannot infer the type of this value; add a type annotation");
@@ -2063,6 +2068,7 @@ impl<'a> Ck<'a> {
             Ty::List(t) => *t,
             Ty::Range => Ty::Int,
             Ty::Map(k, v) => Ty::Tuple(vec![*k, *v]),
+            Ty::Named(n, _) if n == "Bytes" => Ty::Int,
             Ty::Error => Ty::Error,
             Ty::Var(_) => {
                 self.err("M0107", iter.span, "cannot infer what is being iterated; add a type annotation");
@@ -2086,6 +2092,7 @@ impl<'a> Ck<'a> {
     fn is_ordered(&self, t: &Ty) -> bool {
         match self.resolve(t) {
             Ty::Int | Ty::Sized(_) | Ty::Float | Ty::Str | Ty::Duration => true,
+            Ty::Named(n, _) if n == "Bytes" => true,
             other => self.distinct_base(&other).is_some_and(|b| self.is_ordered(&self.root(&b))),
         }
     }
@@ -2594,6 +2601,13 @@ impl<'a> Ck<'a> {
                 }
                 self.check_mutable_place(&a.value);
                 let t = self.infer(&a.value, None);
+                if let ExprKind::Index { recv, .. } = &a.value.kind {
+                    // A byte is stored in one byte, not as a value an `inout` parameter can alias.
+                    let rt = self.tys.iter().rev().find(|(id, _)| *id == recv.id).map_or(Ty::Error, |(_, t)| t.clone());
+                    if matches!(self.root(&rt), Ty::Named(n, _) if n == "Bytes") {
+                        self.err("M0305", a.value.span, "a byte of `Bytes` cannot be passed `inout`; copy it to a `var` and store it back");
+                    }
+                }
                 if !self.unify(&t, &p.ty) {
                     let (zt, zp) = (self.zonk(&t), self.zonk(&p.ty));
                     self.err("M0300", a.value.span, format!("inout argument must have exactly type `{zp}`, found `{zt}`"));

@@ -21,6 +21,8 @@ pub enum Value<'a> {
     Float(f64),
     Bool(bool),
     Str(Rc<str>),
+    /// `Bytes`: one byte per element, copied on write like `List`.
+    Bytes(Rc<Vec<u8>>),
     List(Rc<Vec<Value<'a>>>),
     Map(Rc<BTreeMap<Key<'a>, Value<'a>>>),
     Tuple(Rc<Vec<Value<'a>>>),
@@ -187,6 +189,7 @@ fn rank(v: &Value) -> u8 {
         Value::Variant(_) => 9,
         Value::Range(..) => 10,
         Value::Duration(_) => 11,
+        Value::Bytes(_) => 13,
         _ => 12,
     }
 }
@@ -210,6 +213,7 @@ pub fn cmp_values<'a>(a: &Value<'a>, b: &Value<'a>) -> Ordering {
         (Value::Sized(k, x), Value::Sized(_, y)) => sized_get(*k, *x).cmp(&sized_get(*k, *y)),
         (Value::Float(x), Value::Float(y)) => x.total_cmp(y),
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
+        (Value::Bytes(x), Value::Bytes(y)) => x.cmp(y),
         (Value::Duration(x), Value::Duration(y)) => x.cmp(y),
         (Value::Range(a1, b1), Value::Range(a2, b2)) => (a1, b1).cmp(&(a2, b2)),
         (Value::Tuple(x), Value::Tuple(y)) | (Value::List(x), Value::List(y)) => cmp_seq(x.iter(), y.iter()),
@@ -278,6 +282,22 @@ fn quote(s: &str) -> String {
     o
 }
 
+/// `Bytes(48 65 6c)`: every byte as two lowercase hex digits; `Bytes()` when empty.
+fn show_bytes(b: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut o = String::with_capacity(7 + b.len() * 3);
+    o.push_str("Bytes(");
+    for (i, x) in b.iter().enumerate() {
+        if i > 0 {
+            o.push(' ');
+        }
+        o.push(char::from(HEX[usize::from(x >> 4)]));
+        o.push(char::from(HEX[usize::from(x & 15)]));
+    }
+    o.push(')');
+    o
+}
+
 /// Display a value. At the top level strings print raw; inside containers they are quoted.
 pub fn show(v: &Value, top: bool) -> String {
     let seq = |xs: &mut dyn Iterator<Item = &Value>| xs.map(|x| show(x, false)).collect::<Vec<_>>().join(", ");
@@ -295,6 +315,7 @@ pub fn show(v: &Value, top: bool) -> String {
                 quote(s)
             }
         }
+        Value::Bytes(b) => show_bytes(b),
         Value::List(xs) => format!("[{}]", seq(&mut xs.iter())),
         Value::Tuple(xs) => format!("({})", seq(&mut xs.iter())),
         Value::Map(m) => {

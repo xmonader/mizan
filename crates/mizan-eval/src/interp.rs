@@ -139,6 +139,9 @@ pub struct Interp<'a> {
 #[path = "stdlib.rs"]
 mod stdlib;
 
+#[path = "bytes.rs"]
+mod bytes;
+
 #[path = "netcall.rs"]
 mod netcall;
 #[path = "tlscall.rs"]
@@ -233,6 +236,7 @@ fn deep<'a>(v: &Value<'a>) -> Value<'a> {
     }
     match v {
         Value::Str(s) => Value::Str(Rc::from(&**s)),
+        Value::Bytes(b) => Value::Bytes(Rc::new((**b).clone())),
         Value::List(l) => Value::List(Rc::new(l.iter().map(deep).collect())),
         Value::Tuple(l) => Value::Tuple(Rc::new(l.iter().map(deep).collect())),
         Value::Map(m) => Value::Map(Rc::new(m.iter().map(|(k, x)| (Key(deep(&k.0)), deep(x))).collect())),
@@ -901,6 +905,12 @@ impl<'a> Interp<'a> {
     }
 
     fn place_get(&self, p: &Place<'a>, span: Span) -> R<'a, Value<'a>> {
+        // A byte of `Bytes` is not a stored `Value`, so `nav` cannot borrow it.
+        if let Some((Seg::Index(k), parent)) = p.path.split_last() {
+            if let Ok(Value::Bytes(b)) = nav(&self.env[p.slot].1, parent) {
+                return self.byte_at(b, int(k), span);
+            }
+        }
         match nav(&self.env[p.slot].1, &p.path) {
             Ok(v) => Ok(v.clone()),
             Err(m) => self.panic(span, m),
@@ -929,6 +939,7 @@ impl<'a> Interp<'a> {
                     Rc::make_mut(m).insert(Key(k.clone()), v);
                     Ok(())
                 }
+                (Value::Bytes(b), Seg::Index(k)) => bytes::set_byte(b, int(k), int(&v)),
                 (par, seg) => {
                     *child_mut(par, seg)? = v;
                     Ok(())
@@ -1068,6 +1079,9 @@ impl<'a> Interp<'a> {
             ExprKind::Index { recv, index } => {
                 let r = self.eval(recv)?;
                 let k = self.eval(index)?;
+                if let Value::Bytes(b) = &r {
+                    return self.byte_at(b, int(&k), e.span);
+                }
                 match child(&r, &Seg::Index(k)) {
                     Ok(v) => Ok(v.clone()),
                     Err(m) => self.panic(e.span, m),
@@ -1225,6 +1239,10 @@ impl<'a> Interp<'a> {
                         let l = l.clone();
                         Box::new((0..l.len()).map(move |i| l[i].clone()))
                     }
+                    Value::Bytes(b) => {
+                        let b = b.clone();
+                        Box::new((0..b.len()).map(move |i| Value::Int(i64::from(b[i]))))
+                    }
                     Value::Map(m) => {
                         let entries: Vec<Value<'a>> = m.iter().map(|(k, v)| Value::Tuple(Rc::new(vec![k.0.clone(), v.clone()]))).collect();
                         Box::new(entries.into_iter())
@@ -1275,6 +1293,7 @@ impl<'a> Interp<'a> {
                 let items: Vec<Value<'a>> = match &it {
                     Value::Range(a, b) => (*a..*b).map(Value::Int).collect(),
                     Value::List(l) => l.to_vec(),
+                    Value::Bytes(b) => b.iter().map(|x| Value::Int(i64::from(*x))).collect(),
                     Value::Map(m) => m.iter().map(|(k, v)| Value::Tuple(Rc::new(vec![k.0.clone(), v.clone()]))).collect(),
                     _ => Vec::new(),
                 };
@@ -1606,6 +1625,9 @@ impl<'a> Interp<'a> {
 
     // ===== built-in methods =====
     fn builtin_mut(&mut self, m: &str, place: &Place<'a>, args: Vec<Value<'a>>, span: Span) -> R<'a, Value<'a>> {
+        if m.starts_with("bytes_") {
+            return self.bytes_mut(m, place, args, span);
+        }
         if let Some(r) = self.std_builtin_mut(m, place, &args, span) {
             return r;
         }

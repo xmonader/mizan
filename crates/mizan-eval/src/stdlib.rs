@@ -173,6 +173,9 @@ impl<'a> Interp<'a> {
 
     pub(super) fn std_static(&mut self, m: &str, args: Vec<Value<'a>>, span: Span) -> R<'a, Value<'a>> {
         let a0 = args.first().cloned().unwrap_or(Value::Unit);
+        if m.starts_with("bytes_") {
+            return self.bytes_static(m, &a0, span);
+        }
         Ok(match m {
             "parse_float" => {
                 let s = str_of(&a0);
@@ -253,6 +256,7 @@ impl<'a> Interp<'a> {
         let a0 = args.first().cloned().unwrap_or(Value::Unit);
         let a1 = args.get(1).cloned().unwrap_or(Value::Unit);
         let r = match recv {
+            Value::Bytes(b) => self.bytes_method(m, b, &a0, &a1, span),
             Value::Str(s) => self.std_str(m, s, &a0, &a1, span),
             Value::Int(n) => self.std_int(m, *n, &a0, &a1, span),
             Value::Sized(k, b) => self.std_sized(m, *k, sized_get(*k, *b), &a0, &a1, span),
