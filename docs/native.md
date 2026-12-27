@@ -61,7 +61,7 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
 | `if`, `match` (guards, nested, literal, range and tuple patterns), `while`, `for`, `loop`/`break` value, `return`, `?` | supported |
 | contracts: `requires`, `ensures`, `old`, invariants, loop invariants, `decreases`, `assert`, `forall`/`exists` | supported |
 | built-in methods on strings, numbers, lists, maps, options, results, ranges, `Args` | supported (all the interpreter has) |
-| `System` capabilities: `out`, `fs`, `args`, `clock`, `rng`, `env`, `process`, and the fakes `Clock.fake`, `Rng.seeded`, `Env.fake`, `Fs.fake` (docs/stdlib.md, "Capabilities") | supported on Unix (`os.c`: same results and error texts as `mizan run`) |
+| `System` capabilities: `out`, `fs`, `args`, `clock`, `rng`, `random`, `env`, `process`, and the fakes `Clock.fake`, `Rng.seeded`, `SecureRandom.fake`, `Env.fake`, `Fs.fake` (docs/stdlib.md, "Capabilities") | supported on Unix (`os.c`: same results and error texts as `mizan run`) |
 | projects (`mizan.toml`, modules, imports) | supported |
 | `scope`, `spawn`/`join`, `map`/`map_result`, deadlines, cancellation, deadlock reports | supported: in parallel on worker threads, or in the schedule of `mizan run` (`MIZAN_SCHEDULE=deterministic`, see `docs/parallel.md`) |
 | bounded channels: `send`, `try_send`, `recv`, `close`, close when the last sender is dropped | supported |
@@ -143,7 +143,8 @@ with `M1004`) and the socket functions panic.
 ## OS capabilities
 
 `crates/mizan-codegen-c/src/os.c` is a port of the capability half of the interpreter's `stdlib.rs`.
-`Rng` is the same PCG32 with the same rejection sampling, so a seed gives the same numbers. Fakes,
+`Rng` is the same PCG32 with the same rejection sampling, so a seed gives the same numbers;
+`SecureRandom` is not `Rng`: `sys.random` calls `getrandom` / `getentropy` and panics without it. Fakes,
 generators and narrowed file systems are counted objects shared by their copies and freed with the
 last one; changing state has its own mutex, for tasks of the parallel schedule. `Process.run` spawns
 with `posix_spawnp` (no shell), reads both pipes with `poll`, and every descriptor the runtime opens is

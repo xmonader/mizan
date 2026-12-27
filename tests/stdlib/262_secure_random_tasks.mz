@@ -1,0 +1,35 @@
+// expect-output: true 4000 16 16
+// Tasks share `sys.random` and the stream of one `SecureRandom.fake`: together they draw each
+// byte of the fake's stream exactly once, in either schedule.
+import std.rand.{SecureRandom}
+
+fn draw(r: SecureRandom) -> List[Int] {
+  var xs: List[Int] = []
+  for i in 0..<1000 {
+    for x in r.bytes(1) {
+      xs.push(x)
+    }
+  }
+  xs
+}
+
+fn token(r: SecureRandom) -> Int = r.token_hex(8).len()
+
+fn main(sys: System) -> Result[Unit, String] {
+  let shared = SecureRandom.fake(3)
+  let os = sys.random
+  let got = scope(deadline: 30.seconds) { s =>
+    let a = s.spawn(fn() => draw(shared))
+    let b = s.spawn(fn() => draw(shared))
+    let c = s.spawn(fn() => draw(shared))
+    let d = s.spawn(fn() => draw(shared))
+    let e = s.spawn(fn() => token(os))
+    let f = s.spawn(fn() => token(os))
+    let all = a.join().concat(b.join()).concat(c.join()).concat(d.join())
+    (all, e.join(), f.join())
+  }
+  let (all, e, f) = got
+  let want = SecureRandom.fake(3).bytes(4000).to_list()
+  let _a = sys.out.print_line("${all.sort() == want.sort()} ${all.len()} ${e} ${f}")
+  Ok(())
+}

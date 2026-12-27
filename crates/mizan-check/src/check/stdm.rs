@@ -166,6 +166,12 @@ impl<'a> Ck<'a> {
                 }
                 _ => None,
             },
+            (Named(s, _), _) if s == "SecureRandom" => match name {
+                "bytes" => pure(vec![Int], Ty::named("Bytes"), "secure_bytes"),
+                "int_in" => pure(vec![Int, Int], Int, "secure_int_in"),
+                "token_hex" => pure(vec![Int], Str, "secure_token_hex"),
+                _ => None,
+            },
             (Named(s, _), _) if s == "Env" => match name {
                 "get" => pure(vec![Str], Ty::option(Str), "env_get"),
                 "vars" => pure(vec![], Ty::list(Tuple(vec![Str, Str])), "env_vars"),
@@ -292,6 +298,7 @@ impl<'a> Ck<'a> {
             }
             ("Clock", "fake") => (vec![Ty::Int], Ty::named("Clock"), "clock_fake"),
             ("Rng", "seeded") => (vec![Ty::Int], Ty::named("Rng"), "rng_seeded"),
+            ("SecureRandom", "fake") => (vec![Ty::Int], Ty::named("SecureRandom"), "secure_fake"),
             ("Fs", "fake") => (vec![], Ty::named("Fs"), "fs_fake"),
             ("Ptr", "null") => {
                 let t = self.fresh();
@@ -311,7 +318,7 @@ impl<'a> Ck<'a> {
         for (a, p) in args.iter().zip(ps.iter()) {
             self.check(&a.value, Some(p));
         }
-        if self.cx.in_contract && matches!(tn, "Clock" | "Rng" | "Fs" | "Env") {
+        if self.cx.in_contract && matches!(tn, "Clock" | "Rng" | "SecureRandom" | "Fs" | "Env") {
             self.err("M0501", e.span, "contracts cannot use capabilities");
         }
         self.ann.res.insert(e.id, Res::StaticBuiltin(n(res)));

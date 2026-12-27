@@ -1,0 +1,6 @@
+// expect-panic: SecureRandom.token_hex: cannot allocate 9223372036854775807 bytes
+fn main(sys: System) -> Unit {
+  let r = sys.random
+  let x = r.token_hex(9223372036854775807)
+  sys.out.print_line("${x}")
+}

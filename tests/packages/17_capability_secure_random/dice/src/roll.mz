@@ -1,0 +1,7 @@
+module roll
+
+import std.rand.{SecureRandom}
+
+pub fn roll(r: SecureRandom) -> Int {
+  r.int_in(1, 6)
+}

@@ -1,0 +1,6 @@
+// expect-panic: SecureRandom.bytes: cannot allocate 9223372036854775807 bytes
+fn main(sys: System) -> Unit {
+  let r = sys.random
+  let x = r.bytes(9223372036854775807)
+  sys.out.print_line("${x}")
+}

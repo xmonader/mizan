@@ -85,6 +85,10 @@ pub enum Cap {
     Clock,
     FakeClock(usize),
     Rng(usize),
+    /// `sys.random`: the operating system's random source.
+    SecureRandom,
+    /// `SecureRandom.fake(seed)`: a predictable stream (index into the std state).
+    FakeSecureRandom(usize),
     /// `usize::MAX` is the real environment.
     Env(usize),
     Process,

@@ -131,7 +131,8 @@ and contracts cannot use one (`M0501`).
 | Capability | Functions | Backends |
 | --- | --- | --- |
 | `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)`, `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
-| `Rng` (`sys.rng` seeded from the OS, `Rng.seeded(n)` deterministic PCG32) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffle(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
+| `Rng` (`sys.rng` seeded from the time, `Rng.seeded(n)` deterministic PCG32; fast and predictable, **not for secrets**: use `SecureRandom`) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffle(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
+| `SecureRandom` (`sys.random`; `SecureRandom.fake(seed)` is predictable, for tests) | `bytes(n) -> Bytes`, `int_in(lo, hi)` (inclusive, unbiased), `token_hex(n)` (`n` random bytes as `2n` hex digits); see below | interpreter; C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text` (`IoError`), `read_bytes -> Bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `under(path)`; on `Fs` also `write_text`, `append_text`, `write_bytes(path, data: Bytes)`, `append_bytes`, `create_dir_all`, `remove_file`, `rename`, `read_only()`; errors are `FsError` | interpreter, C and LLVM backends on Unix (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
 | `Env` (`sys.env`, `Env.fake(pairs)`) | `get(name) -> Option[String]`, `vars()` (sorted) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Net` (`sys.net`) | `only(host)`, `only_port(p)`, `connect`, `listen`, `udp`, `tls_connect`, `tls_connect_with`, `tls_listen`; sockets and `std.http` are described in [net.md](net.md), TLS and HTTPS in [tls.md](tls.md) | interpreter, C and LLVM backends on Unix (`net.c`, `tls.c`); not wasm (`M1205`) |
@@ -156,6 +157,26 @@ system), also between tasks. `Process.run` uses no shell, gives the child an emp
 waits for both outputs to close, replaces invalid UTF-8 with U+FFFD, and reports a child ended by a
 signal as status `-1`.
 
+### `SecureRandom` and `Rng`
+
+Use `SecureRandom` for anything an attacker must not guess: keys, tokens, session identifiers,
+salts, nonces. `Rng` is a different thing and stays one: a fast generator whose whole future
+follows from a small seed (`sys.rng` takes it from the time and the process id), good for
+simulations, sampling and tests.
+
+`sys.random` reads the operating system on every call: in native programs `getrandom` (Linux) or
+`getentropy` (macOS, BSD); in the interpreter `/dev/urandom` (`BCryptGenRandom` on Windows, where
+native builds do not have the capability yet). There is no weaker source to fall back on: if the
+system gives no bytes, the program panics. A negative length, a length that cannot be allocated,
+and `int_in` with `lo > hi` panic too.
+
+`SecureRandom.fake(seed)` has the same type, so code under test takes it unchanged. **It is
+predictable and must never protect anything**: its bytes are the high bytes of PCG32 (stream 55)
+seeded with `seed`, the same in the interpreter and in native builds however they are asked for.
+`println` shows which one a value is (`<SecureRandom>`, `<FakeSecureRandom(0)>`). Drawing is an
+effect, so contracts cannot use either (`M0501`). Packages declare it as the capability kind
+`SecureRandom`, apart from `Rng`.
+
 ## Modules written in Mizan
 
 | Module | Items | Backends |
@@ -172,13 +193,13 @@ signal as status `-1`.
 | `std.path` | methods on `Path` (`import std.path.{Path}` loads them): `join(other)`, `parent() -> Option[Path]`, `file_name()`, `stem()`, `extension()` (`Option[String]`), `with_extension(ext)`, `components() -> List[String]`, `is_absolute()`, `normalize()`, `relative_to(base) -> Option[Path]`; lexical POSIX, see the table below | both |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
 
-Other import tables: `std.time.{Clock, Duration}`, `std.rand.{Rng}`, `std.env.{Env}`,
-`std.process.{Process}`, `std.collections.{Set, Map, List}`, `std.math`, `std.test.{Fs, Clock, Rng, Env}`.
+Other import tables: `std.time.{Clock, Duration}`, `std.rand.{Rng, SecureRandom}`, `std.env.{Env}`,
+`std.process.{Process}`, `std.collections.{Set, Map, List}`, `std.math`, `std.test.{Fs, Clock, Rng, SecureRandom, Env}`.
 
 ## Test fakes (`std.test`)
 
 `Fs.fake()` (an in-memory file system with directories), `Clock.fake(unix_ms)` (moves only by `advance`
-or `sleep`), `Rng.seeded(n)` and `Env.fake(pairs)` have the same types as the real capabilities, so code
+or `sleep`), `Rng.seeded(n)`, `SecureRandom.fake(seed)` (predictable: tests only) and `Env.fake(pairs)` have the same types as the real capabilities, so code
 under test takes them unchanged, in `test` blocks or in `main`.
 
 ## Not yet
