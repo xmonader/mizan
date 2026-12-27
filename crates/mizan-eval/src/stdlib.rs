@@ -161,9 +161,9 @@ impl<'a> Interp<'a> {
             "sys_foreign" => Value::Unit,
             "sys_rng" => {
                 let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-                let seed = t ^ (u64::from(std::process::id()) << 32) ^ (self.std.rngs.len() as u64);
-                self.std.rngs.push(pcg_seed(seed, 54));
-                Value::Cap(Cap::Rng(self.std.rngs.len() - 1))
+                let seed = t ^ (u64::from(std::process::id()) << 32) ^ (self.std.borrow().rngs.len() as u64);
+                self.std.borrow_mut().rngs.push(pcg_seed(seed, 54));
+                Value::Cap(Cap::Rng(self.std.borrow().rngs.len() - 1))
             }
             "sys_env" => Value::Cap(Cap::Env(usize::MAX)),
             "sys_net" => Value::Net(Rc::new(crate::net::NetObj::new(crate::net::Obj::Cap(crate::net::Policy::default())))),
@@ -210,12 +210,12 @@ impl<'a> Interp<'a> {
                 Value::Map(Rc::new(mp))
             }
             "clock_fake" => {
-                self.std.clocks.push(int(&a0));
-                Value::Cap(Cap::FakeClock(self.std.clocks.len() - 1))
+                self.std.borrow_mut().clocks.push(int(&a0));
+                Value::Cap(Cap::FakeClock(self.std.borrow().clocks.len() - 1))
             }
             "rng_seeded" => {
-                self.std.rngs.push(pcg_seed(int(&a0) as u64, 54));
-                Value::Cap(Cap::Rng(self.std.rngs.len() - 1))
+                self.std.borrow_mut().rngs.push(pcg_seed(int(&a0) as u64, 54));
+                Value::Cap(Cap::Rng(self.std.borrow().rngs.len() - 1))
             }
             "str_from_utf8" => {
                 let mut b = Vec::new();
@@ -229,17 +229,18 @@ impl<'a> Interp<'a> {
                 string(String::from_utf8_lossy(&b).into_owned())
             }
             "fs_fake" => {
-                self.std.stores.push(Store::default());
-                self.std.roots.push((Some(self.std.stores.len() - 1), String::new()));
-                Value::Cap(Cap::FsAt { write: true, id: self.std.roots.len() - 1 })
+                self.std.borrow_mut().stores.push(Store::default());
+                let store = self.std.borrow().stores.len() - 1;
+                self.std.borrow_mut().roots.push((Some(store), String::new()));
+                Value::Cap(Cap::FsAt { write: true, id: self.std.borrow().roots.len() - 1 })
             }
             "env_fake" => {
                 let v = list_of(&a0)
                     .iter()
                     .filter_map(|p| if let Value::Tuple(t) = p { Some((str_of(&t[0]).to_string(), str_of(&t[1]).to_string())) } else { None })
                     .collect();
-                self.std.envs.push(v);
-                Value::Cap(Cap::Env(self.std.envs.len() - 1))
+                self.std.borrow_mut().envs.push(v);
+                Value::Cap(Cap::Env(self.std.borrow().envs.len() - 1))
             }
             _ => return self.panic(span, format!("internal error: no static built-in `{m}`")),
         })
@@ -548,19 +549,20 @@ impl<'a> Interp<'a> {
                 let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
                 rec("Instant", vec![("unix_millis", Value::Int(ms))])
             }
-            ("clock_now", Cap::FakeClock(i)) => rec("Instant", vec![("unix_millis", Value::Int(self.std.clocks[i]))]),
-            ("clock_ticks", Cap::Clock) => Value::Duration(self.std.start.get_or_insert_with(std::time::Instant::now).elapsed().as_millis() as i64),
-            ("clock_ticks", Cap::FakeClock(i)) => Value::Duration(self.std.clocks[i]),
+            ("clock_now", Cap::FakeClock(i)) => rec("Instant", vec![("unix_millis", Value::Int(self.std.borrow().clocks[i]))]),
+            ("clock_ticks", Cap::Clock) => Value::Duration(self.std.borrow_mut().start.get_or_insert_with(std::time::Instant::now).elapsed().as_millis() as i64),
+            ("clock_ticks", Cap::FakeClock(i)) => Value::Duration(self.std.borrow().clocks[i]),
             ("clock_sleep", Cap::Clock) => {
                 std::thread::sleep(std::time::Duration::from_millis(dur(a0).max(0) as u64));
                 Value::Unit
             }
             ("clock_sleep" | "clock_advance", Cap::FakeClock(i)) => {
-                self.std.clocks[i] = self.std.clocks[i].saturating_add(dur(a0).max(0));
+                let clock = &mut self.std.borrow_mut().clocks[i];
+                *clock = clock.saturating_add(dur(a0).max(0));
                 Value::Unit
             }
             ("clock_advance", _) => return self.panic(span, "`advance` needs a fake clock (`Clock.fake`)"),
-            ("rng_next", Cap::Rng(i)) => Value::Int(i64::from(pcg_step(&mut self.std.rngs[i]))),
+            ("rng_next", Cap::Rng(i)) => Value::Int(i64::from(pcg_step(&mut self.std.borrow_mut().rngs[i]))),
             ("rng_int_in", Cap::Rng(i)) => {
                 let (lo, hi) = (int(a0), int(a1));
                 if lo > hi {
@@ -591,14 +593,14 @@ impl<'a> Interp<'a> {
             }
             ("env_get", Cap::Env(i)) => {
                 let k = str_of(a0);
-                let v = if i == usize::MAX { std::env::var(&*k).ok() } else { self.std.envs[i].iter().find(|(n, _)| **n == *k).map(|(_, v)| v.clone()) };
+                let v = if i == usize::MAX { std::env::var(&*k).ok() } else { self.std.borrow().envs[i].iter().find(|(n, _)| **n == *k).map(|(_, v)| v.clone()) };
                 match v {
                     Some(v) => some(string(v)),
                     None => none(),
                 }
             }
             ("env_vars", Cap::Env(i)) => {
-                let mut v: Vec<(String, String)> = if i == usize::MAX { std::env::vars().collect() } else { self.std.envs[i].clone() };
+                let mut v: Vec<(String, String)> = if i == usize::MAX { std::env::vars().collect() } else { self.std.borrow().envs[i].clone() };
                 v.sort();
                 mk(v.into_iter().map(|(a, b)| pair(string(a), string(b))).collect())
             }
@@ -626,7 +628,8 @@ impl<'a> Interp<'a> {
     }
 
     fn rng_u64(&mut self, i: usize) -> u64 {
-        let st = &mut self.std.rngs[i];
+        let std = &mut *self.std.borrow_mut();
+        let st = &mut std.rngs[i];
         (u64::from(pcg_step(st)) << 32) | u64::from(pcg_step(st))
     }
 
@@ -648,7 +651,8 @@ impl<'a> Interp<'a> {
 
     fn fs_target(&self, c: Cap, p: &str) -> Result<Target, Value<'a>> {
         let Cap::FsAt { id, .. } = c else { return Ok(Target::Real(PathBuf::from(p))) };
-        let (store, root) = &self.std.roots[id];
+        let std = self.std.borrow();
+        let (store, root) = &std.roots[id];
         let mut comps = Vec::new();
         for part in p.split('/') {
             match part {
@@ -705,8 +709,8 @@ impl<'a> Interp<'a> {
                     (None, abs.display().to_string())
                 }
             };
-            self.std.roots.push(entry);
-            return Ok(Value::Cap(Cap::FsAt { write, id: self.std.roots.len() - 1 }));
+            self.std.borrow_mut().roots.push(entry);
+            return Ok(Value::Cap(Cap::FsAt { write, id: self.std.borrow().roots.len() - 1 }));
         }
         let t2 = if m == "fs_rename" {
             match self.fs_target(c, &str_of(a1)) {
@@ -768,7 +772,8 @@ impl<'a> Interp<'a> {
                 },
             },
             Target::Fake(s, k) => {
-                let st = &mut self.std.stores[s];
+                let std = &mut *self.std.borrow_mut();
+                let st = &mut std.stores[s];
                 let parent_ok = |st: &Store, k: &str| k.rsplit_once('/').is_none_or(|(par, _)| st.dirs.contains(par));
                 match m {
                     "read_text" | "fs_read_text" => match st.files.get(&k) {
