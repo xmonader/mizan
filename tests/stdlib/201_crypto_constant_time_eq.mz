@@ -1,0 +1,26 @@
+// Constant-time equality gives the same answers as `==`.
+// expect-output: true true
+// expect-output: differences found: 100 of 100
+// expect-output: false false false
+// expect-output: true
+import std.crypto.{Crypto}
+
+fn main(sys: System) -> Unit {
+  let a = Bytes.zeros(100)
+  sys.out.print_line(
+    "${Crypto.constant_time_eq(a, b: Bytes.zeros(100))} ${Crypto.constant_time_eq(Bytes.empty(), b: Bytes.empty())}",
+  )
+  var found = 0
+  for i in 0..<100 {
+    var b = a
+    b[i] = 128
+    if not Crypto.constant_time_eq(a, b: b) { found += 1 }
+  }
+  sys.out.print_line("differences found: ${found} of 100")
+  sys.out.print_line(
+    "${Crypto.constant_time_eq(a, b: a.take(99))} ${Crypto.constant_time_eq(Bytes.empty(), b: a)} ${Crypto.constant_time_eq(a.take(1), b: Bytes.empty())}",
+  )
+  sys.out.print_line(
+    "${Crypto.constant_time_eq(Bytes.from_text("tag"), b: Bytes.from_text("tag"))}",
+  )
+}

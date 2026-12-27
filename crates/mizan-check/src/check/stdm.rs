@@ -38,6 +38,15 @@ impl<'a> Ck<'a> {
         let fserr = |t: Ty| Ty::result(t, Ty::named("FsError"));
         let pure = |ps: Vec<Ty>, r: Ty, res: &str| Some((ps, r, false, n(res)));
         match (rt, name) {
+            // Primitives behind std.crypto; only that module can name them.
+            (Named(s, _), _) if s == "Bytes" && Some(e.span.file) == self.crypto_file && matches!(name, "sha1" | "sha256" | "sha512" | "crc32" | "ct_eq") => {
+                let res = format!("crypto_{name}");
+                match name {
+                    "crc32" => pure(vec![Int], Int, &res),
+                    "ct_eq" => pure(vec![Ty::named("Bytes")], Bool, &res),
+                    _ => Some((vec![Ty::named("Bytes"), Int], Unit, true, res)),
+                }
+            }
             (Named(s, _), _) if s == "Bytes" => {
                 let bytes = || Ty::named("Bytes");
                 let res = format!("bytes_{name}");

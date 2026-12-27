@@ -1,0 +1,36 @@
+// The FIPS 180-4 example of one million "a", one-shot and fed in chunks of 997 bytes.
+// expect-output: 34aa973cd4c4daa4f61eeb2bdbad27316534016f
+// expect-output: true
+// expect-output: cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0
+// expect-output: true
+// expect-output: e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973ebde0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b
+// expect-output: true
+// expect-output: 3693461436
+import std.crypto.{Sha1, Sha256, Sha512, Crc32}
+import std.encoding.{Hex}
+
+fn main(sys: System) -> Unit {
+  let chunk = Bytes.from_text("a".repeat(997))
+  var data = Bytes.empty()
+  var h1 = Sha1.new()
+  var h256 = Sha256.new()
+  var h512 = Sha512.new()
+  while data.len() + 997 <= 1000000 {
+    data.append(chunk)
+    h1 = h1.update(chunk)
+    h256 = h256.update(chunk)
+    h512 = h512.update(chunk)
+  }
+  let rest = chunk.take(1000000 - data.len())
+  data.append(rest)
+  let d1 = Sha1.hash(data)
+  sys.out.print_line(Hex.encode(d1))
+  sys.out.print_line("${h1.update(rest).finish() == d1}")
+  let d256 = Sha256.hash(data)
+  sys.out.print_line(Hex.encode(d256))
+  sys.out.print_line("${h256.update(rest).finish() == d256}")
+  let d512 = Sha512.hash(data)
+  sys.out.print_line(Hex.encode(d512))
+  sys.out.print_line("${h512.update(rest).finish() == d512}")
+  sys.out.print_line("${Crc32.checksum(data)}")
+}

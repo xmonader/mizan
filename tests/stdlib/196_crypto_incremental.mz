@@ -1,0 +1,74 @@
+// A 300-byte message split at every offset 0..=300 (this covers the 64- and 128-byte block
+// edges), and three-way splits with a short, an exact and a long middle piece, against one-shot.
+// The digests of the whole message are from Python hashlib and zlib.
+// expect-output: 92de59cf7739d2cf8c2598a6c55b469c29ff92b6
+// expect-output: 4ebe2a8bd5ece93fb899b68e8a5fe64464b2058a5ddca6c079bc907930aa3003
+// expect-output: cd8fc4c36e0e79546fca813c67f25da21fb6d02035d86fa340c0fc5d4df796434a5b613d435ddf9fdf2ed55595947135b0e74fb5b13900f9d95da5e4c27905f2
+// expect-output: 577529385
+// expect-output: two-way mismatches: 0
+// expect-output: three-way mismatches: 0
+// expect-output: finish leaves the hash usable: true
+// expect-output: short messages: ace4f8c2c5687987cc1aa67f687f7d26f9f4ee7508cb7c61f018d35cfff698d6
+import std.crypto.{Sha1, Sha256, Sha512, Crc32}
+import std.encoding.{Hex}
+
+fn pattern(n: Int) -> Bytes {
+  var b = Bytes.empty()
+  for i in 0..<n {
+    b.push((i * 31 + 7) % 256)
+  }
+  b
+}
+
+// How many of the three hashes and the CRC disagree with one-shot when fed `parts`.
+fn check(whole: Bytes, parts: List[Bytes]) -> Int {
+  var a = Sha1.new()
+  var b = Sha256.new()
+  var c = Sha512.new()
+  var crc = 0
+  for p in parts {
+    a = a.update(p)
+    b = b.update(p)
+    c = c.update(p)
+    crc = Crc32.update(crc, data: p)
+  }
+  var bad = 0
+  if a.finish() != Sha1.hash(whole) { bad += 1 }
+  if b.finish() != Sha256.hash(whole) { bad += 1 }
+  if c.finish() != Sha512.hash(whole) { bad += 1 }
+  if crc != Crc32.checksum(whole) { bad += 1 }
+  bad
+}
+
+fn main(sys: System) -> Unit {
+  let m = pattern(300)
+  sys.out.print_line(Hex.encode(Sha1.hash(m)))
+  sys.out.print_line(Hex.encode(Sha256.hash(m)))
+  sys.out.print_line(Hex.encode(Sha512.hash(m)))
+  sys.out.print_line("${Crc32.checksum(m)}")
+  var bad = 0
+  for i in 0..<301 {
+    bad += check(m, parts: [m.take(i), m.skip(i)])
+  }
+  sys.out.print_line("two-way mismatches: ${bad}")
+  bad = 0
+  for i in 0..<131 {
+    for w in [1, 63, 64, 65, 127, 128, 129] {
+      bad += check(m, parts: [m.take(i), m.slice(i, i + w), Bytes.empty(), m.skip(i + w)])
+    }
+  }
+  sys.out.print_line("three-way mismatches: ${bad}")
+  let start = Sha256.new().update(m.take(100))
+  let early = start.finish()
+  sys.out.print_line(
+    "finish leaves the hash usable: ${early == Sha256.hash(m.take(100)) and start.update(m.skip(100)).finish() == Sha256.hash(m)}",
+  )
+  var all = Bytes.empty()
+  for n in 0..<261 {
+    let p = pattern(n)
+    all.append(Sha256.hash(p))
+    all.append(Sha512.hash(p))
+    all.append(Sha1.hash(p))
+  }
+  sys.out.print_line("short messages: ${Hex.encode(Sha256.hash(all))}")
+}

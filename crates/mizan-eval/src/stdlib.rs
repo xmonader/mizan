@@ -256,6 +256,7 @@ impl<'a> Interp<'a> {
         let a0 = args.first().cloned().unwrap_or(Value::Unit);
         let a1 = args.get(1).cloned().unwrap_or(Value::Unit);
         let r = match recv {
+            Value::Bytes(b) if m.starts_with("crypto_") => self.crypto_method(m, b, &a0, span),
             Value::Bytes(b) => self.bytes_method(m, b, &a0, &a1, span),
             Value::Str(s) => self.std_str(m, s, &a0, &a1, span),
             Value::Int(n) => self.std_int(m, *n, &a0, &a1, span),

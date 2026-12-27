@@ -109,6 +109,8 @@ pub(crate) struct Ck<'a> {
     traits: HashMap<String, TraitInfo<'a>>,
     impls: BTreeMap<(String, String), ImplInfo<'a>>,
     std_fns: HashSet<String>,
+    /// The source file of `std.crypto`, the one place its primitive methods can be named.
+    crypto_file: Option<u16>,
     ann: Annotations,
     pending: Vec<(Ty, String, Span)>,
     law_params: HashMap<(String, String), Vec<(String, Ty)>>,
@@ -171,6 +173,11 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         traits: HashMap::new(),
         impls: BTreeMap::new(),
         std_fns: HashSet::new(),
+        crypto_file: modules
+            .iter()
+            .find(|m| m.name.as_ref().is_some_and(|n| n[..] == ["std", "crypto"]))
+            .and_then(|m| m.items.first())
+            .map(|it| it.span.file),
         ann: Annotations::default(),
         pending: Vec::new(),
         law_params: HashMap::new(),

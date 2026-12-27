@@ -1,0 +1,288 @@
+// std.crypto: SHA-256, SHA-512, SHA-1, HMAC (RFC 2104), HKDF (RFC 5869), CRC-32 and
+// constant-time comparison. This code has not been independently audited. There are no ciphers,
+// signatures, password hashes, key exchange or random numbers here (docs/DESIGN.md).
+// The block functions are built in; buffering, padding, HMAC and HKDF are below.
+module std.crypto
+
+// A hash in progress, a value: `update` returns it with more bytes added, `finish` gives the
+// digest of everything added so far. Build one with `Sha256.new()`.
+pub record Sha256 {
+  state: Bytes
+  pending: Bytes
+  length: Int
+}
+
+pub record Sha512 {
+  state: Bytes
+  pending: Bytes
+  length: Int
+}
+
+// SHA-1 is for old formats only (git object names, old protocols). It is not secure: two
+// different inputs with one digest can be made on purpose.
+pub record Sha1 {
+  state: Bytes
+  pending: Bytes
+  length: Int
+}
+
+// Namespaces for the functions below (`Hmac.sha256(key, data)`).
+pub record Hmac {}
+
+pub record Hkdf {}
+
+pub record Crc32 {}
+
+pub record Crypto {}
+
+// The words of an initial hash value, each given as 32 bits.
+fn cr_words(words: List[Int]) -> Bytes {
+  var out = Bytes.empty()
+  for w in words {
+    out.push_u32_be(w)
+  }
+  out
+}
+
+// FIPS 180-4 padding: 0x80, zeros, then the length in bits in the last `field` bytes of a
+// block. `length` is in bytes.
+fn cr_pad(pending: Bytes, length: Int, block: Int, field: Int) -> Bytes {
+  var out = pending
+  out.push(128)
+  let used = out.len() % block
+  let zeros = if used <= block - field { block - field - used } else { 2 * block - field - used }
+  out.append(Bytes.zeros(zeros + field - 8))
+  out.push_i64_be(length * 8)
+  out
+}
+
+impl Sha256 {
+  fn new() -> Sha256 {
+    Sha256(
+      state: cr_words(
+        [
+          0x6a09e667,
+          0xbb67ae85,
+          0x3c6ef372,
+          0xa54ff53a,
+          0x510e527f,
+          0x9b05688c,
+          0x1f83d9ab,
+          0x5be0cd19,
+        ],
+      ),
+      pending: Bytes.empty(),
+      length: 0,
+    )
+  }
+
+  // The hash with `data` added; `self` is not changed, so write `h = h.update(data)`.
+  fn update(self, data: Bytes) -> Sha256 {
+    let length = self.length + data.len()
+    var state = self.state
+    var from = 0
+    if self.pending.len() > 0 {
+      from = (64 - self.pending.len()).min(data.len())
+      var head = self.pending
+      head.append(data.take(from))
+      if head.len() < 64 { return Sha256(state: state, pending: head, length: length) }
+      state.sha256(head, 0)
+    }
+    state.sha256(data, from)
+    let tail = data.skip(data.len() - (data.len() - from) % 64)
+    Sha256(state: state, pending: tail, length: length)
+  }
+
+  // 32 bytes.
+  fn finish(self) -> Bytes {
+    var state = self.state
+    state.sha256(cr_pad(self.pending, length: self.length, block: 64, field: 8), 0)
+    state
+  }
+
+  fn hash(data: Bytes) -> Bytes {
+    Sha256.new().update(data).finish()
+  }
+}
+
+impl Sha512 {
+  fn new() -> Sha512 {
+    Sha512(
+      state: cr_words(
+        [
+          0x6a09e667,
+          0xf3bcc908,
+          0xbb67ae85,
+          0x84caa73b,
+          0x3c6ef372,
+          0xfe94f82b,
+          0xa54ff53a,
+          0x5f1d36f1,
+          0x510e527f,
+          0xade682d1,
+          0x9b05688c,
+          0x2b3e6c1f,
+          0x1f83d9ab,
+          0xfb41bd6b,
+          0x5be0cd19,
+          0x137e2179,
+        ],
+      ),
+      pending: Bytes.empty(),
+      length: 0,
+    )
+  }
+
+  // The hash with `data` added; `self` is not changed, so write `h = h.update(data)`.
+  fn update(self, data: Bytes) -> Sha512 {
+    let length = self.length + data.len()
+    var state = self.state
+    var from = 0
+    if self.pending.len() > 0 {
+      from = (128 - self.pending.len()).min(data.len())
+      var head = self.pending
+      head.append(data.take(from))
+      if head.len() < 128 { return Sha512(state: state, pending: head, length: length) }
+      state.sha512(head, 0)
+    }
+    state.sha512(data, from)
+    let tail = data.skip(data.len() - (data.len() - from) % 128)
+    Sha512(state: state, pending: tail, length: length)
+  }
+
+  // 64 bytes.
+  fn finish(self) -> Bytes {
+    var state = self.state
+    state.sha512(cr_pad(self.pending, length: self.length, block: 128, field: 16), 0)
+    state
+  }
+
+  fn hash(data: Bytes) -> Bytes {
+    Sha512.new().update(data).finish()
+  }
+}
+
+impl Sha1 {
+  fn new() -> Sha1 {
+    Sha1(
+      state: cr_words([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]),
+      pending: Bytes.empty(),
+      length: 0,
+    )
+  }
+
+  // The hash with `data` added; `self` is not changed, so write `h = h.update(data)`.
+  fn update(self, data: Bytes) -> Sha1 {
+    let length = self.length + data.len()
+    var state = self.state
+    var from = 0
+    if self.pending.len() > 0 {
+      from = (64 - self.pending.len()).min(data.len())
+      var head = self.pending
+      head.append(data.take(from))
+      if head.len() < 64 { return Sha1(state: state, pending: head, length: length) }
+      state.sha1(head, 0)
+    }
+    state.sha1(data, from)
+    let tail = data.skip(data.len() - (data.len() - from) % 64)
+    Sha1(state: state, pending: tail, length: length)
+  }
+
+  // 20 bytes.
+  fn finish(self) -> Bytes {
+    var state = self.state
+    state.sha1(cr_pad(self.pending, length: self.length, block: 64, field: 8), 0)
+    state
+  }
+
+  fn hash(data: Bytes) -> Bytes {
+    Sha1.new().update(data).finish()
+  }
+}
+
+// `key`, hashed when longer than a block and padded with zeros, with every byte XOR `pad`.
+fn cr_hmac_key(key: Bytes, block: Int, pad: Int) -> Bytes {
+  var out = Bytes.empty()
+  for b in key {
+    out.push(b.bit_xor(pad))
+  }
+  while out.len() < block {
+    out.push(pad)
+  }
+  out
+}
+
+fn cr_hmac256(key: Bytes, data: Bytes) -> Bytes {
+  let k = if key.len() > 64 { Sha256.hash(key) } else { key }
+  let inner = Sha256.new().update(cr_hmac_key(k, block: 64, pad: 0x36)).update(data)
+  Sha256.new().update(cr_hmac_key(k, block: 64, pad: 0x5c)).update(inner.finish()).finish()
+}
+
+fn cr_hmac512(key: Bytes, data: Bytes) -> Bytes {
+  let k = if key.len() > 128 { Sha512.hash(key) } else { key }
+  let inner = Sha512.new().update(cr_hmac_key(k, block: 128, pad: 0x36)).update(data)
+  Sha512.new().update(cr_hmac_key(k, block: 128, pad: 0x5c)).update(inner.finish()).finish()
+}
+
+// RFC 5869, 2.3.
+fn cr_expand(prk: Bytes, info: Bytes, length: Int) -> Bytes {
+  var out = Bytes.empty()
+  var t = Bytes.empty()
+  var i = 1
+  while out.len() < length {
+    var input = t
+    input.append(info)
+    input.push(i)
+    t = cr_hmac256(prk, data: input)
+    out.append(t)
+    i += 1
+  }
+  out.take(length)
+}
+
+impl Hmac {
+  // 32 bytes.
+  fn sha256(key: Bytes, data: Bytes) -> Bytes = cr_hmac256(key, data: data)
+
+  // 64 bytes.
+  fn sha512(key: Bytes, data: Bytes) -> Bytes = cr_hmac512(key, data: data)
+}
+
+// HKDF with SHA-256. `length` is at most 8160 (255 digests).
+impl Hkdf {
+  // Extract then expand. An empty salt is the same as 32 zero bytes.
+  fn sha256(salt: Bytes, ikm: Bytes, info: Bytes, length: Int) -> Bytes
+    requires 0 <= length and length <= 8160
+  {
+    cr_expand(cr_hmac256(salt, data: ikm), info: info, length: length)
+  }
+
+  // The 32-byte pseudorandom key.
+  fn extract_sha256(salt: Bytes, ikm: Bytes) -> Bytes = cr_hmac256(salt, data: ikm)
+
+  fn expand_sha256(prk: Bytes, info: Bytes, length: Int) -> Bytes
+    requires 0 <= length and length <= 8160
+  {
+    cr_expand(prk, info: info, length: length)
+  }
+}
+
+// A checksum against accidental damage. It is not cryptographic: anyone can make data with a
+// chosen CRC-32.
+impl Crc32 {
+  // The CRC-32 of zip, gzip and PNG.
+  fn checksum(data: Bytes) -> Int = data.crc32(0)
+
+  // Continue `crc`, the checksum of the bytes before `data` (0 for none).
+  fn update(crc: Int, data: Bytes) -> Int
+    requires 0 <= crc and crc <= 4294967295
+  {
+    data.crc32(crc)
+  }
+}
+
+impl Crypto {
+  // `a == b`, in a time that depends on the lengths but not on the contents. Use it to check
+  // a MAC or a token.
+  fn constant_time_eq(a: Bytes, b: Bytes) -> Bool = a.ct_eq(b)
+}
