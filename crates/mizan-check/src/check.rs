@@ -781,6 +781,19 @@ impl<'a> Ck<'a> {
                         self.err("M0202", p.span, "`self` must be the first parameter");
                     }
                     has_self = true;
+                    if p.inout {
+                        // No backend writes a changed receiver back, so reject it rather than lose changes.
+                        // In a trait declaration the type is `Self`, called through an implementing type.
+                        let (ty, via) = match self_ty {
+                            Some(Ty::Named(n, _)) => (n.clone(), n.clone()),
+                            _ => ("Self".to_string(), "T".to_string()),
+                        };
+                        self.err(
+                            "M0208",
+                            p.span,
+                            format!("`self` cannot be `inout`, changes to it would be lost; declare `inout b: {ty}` instead and call it as `{via}.{}(inout b, ...)`", f.name),
+                        );
+                    }
                     match self_ty {
                         Some(t) => t.clone(),
                         None => {

@@ -275,7 +275,7 @@ where nothing is stored). The buffer doubles when full (at least 8 slots).
 | `d.to_list() -> List[T]` | elements from front to back | O(capacity), at most about twice the peak length |
 
 Both types are values: after `var b = a`, changing `b` leaves `a` unchanged. The mutating functions
-take `inout` parameters: `inout self` methods are not supported (see Limits).
+take `inout` parameters, because a method's receiver cannot be `inout`.
 
 Measured on the native backend (`mizan build`, 100 000, 200 000 and 400 000 pushes followed by the same
 number of pops, minimum of five runs; the machine was shared, so absolute times are rough):
@@ -296,9 +296,8 @@ pushes or pops takes O(n^2). Measured with `mizan run` (user time): heap 10 000 
 
 Limits:
 
-- `inout self` is accepted by the parser but does not write the change back: `b.push(3)` on
-  `fn push(inout self, x: Int)` leaves `b` unchanged, with no error. The modules therefore take the
-  container as an `inout` parameter (`Heap.push(inout h, x: 3)`). Reported as a language bug.
+- `inout self` is rejected (`M0208`), so the modules take the container as an `inout` parameter
+  (`Heap.push(inout h, x: 3)`).
 - An `inout` argument is copied into the callee, and the caller keeps its value during the call, so
   the first write in the callee copies the storage. This copy happens on every `inout` call in the
   interpreter, which is why its times grow as O(n^2). The native backend does not copy.
