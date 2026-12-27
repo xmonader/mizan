@@ -1,0 +1,30 @@
+// Verified code over std.bigint: the proved contracts chain through `add`, `mul`, `neg` and
+// `compare`, given well-formed arguments. The count includes the std module's own obligations.
+// (`BigInt.from` cannot be called here: verified code cannot call a method without `self`.)
+// expect-proved: 382
+// expect-run: 1010 -1 Some(-2522)
+module bigint_client
+
+import std.bigint.{BigInt, bigint_wf}
+
+@proved fn combine(x: BigInt, y: BigInt, z: BigInt) -> BigInt
+  requires bigint_wf(x) and bigint_wf(y) and bigint_wf(z)
+  requires x.limbs.len() <= 3 and y.limbs.len() <= 3 and z.limbs.len() <= 3
+  ensures bigint_wf(result)
+{
+  let sum = x.add(y)
+  sum.mul(z).add(x)
+}
+
+@proved fn negated_sign(x: BigInt) -> Int
+  requires bigint_wf(x)
+  requires x.limbs.len() == 1 and not x.negative
+  ensures result == -1
+= x.neg().compare(x)
+
+fn main(sys: System) -> Unit {
+  let v = combine(BigInt.from(2), y: BigInt.from(3), z: BigInt.from(504))
+  sys.out.print_line(
+    "${v.sub(BigInt.from(1512)).to_string()} ${negated_sign(v)} ${v.neg().to_int()}",
+  )
+}
