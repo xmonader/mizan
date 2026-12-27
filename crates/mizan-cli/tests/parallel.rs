@@ -269,6 +269,20 @@ fn parallel_stress() {
     }
 }
 
+/// Runs a ThreadSanitizer program. Its shadow memory clashes with the wide address space
+/// randomization of recent Linux kernels ("unexpected memory mapping" on some runs), so
+/// `setarch -R` turns that off for the program where it can.
+fn tsan_command(exe: &Path) -> Command {
+    let mut c = Command::new("setarch");
+    c.arg("-R");
+    if c.arg("true").output().is_ok_and(|o| o.status.success()) {
+        let mut c = Command::new("setarch");
+        c.arg("-R").arg(exe);
+        return c;
+    }
+    Command::new(exe)
+}
+
 /// The parallel schedule under ThreadSanitizer: the runtime annotates its coroutine switches
 /// (`__tsan_switch_to_fiber`), so a race on a reference count or on scheduler state is reported.
 #[test]
@@ -278,7 +292,7 @@ fn thread_sanitizer_finds_no_race() {
     let probe = d.join("probe.c");
     std::fs::write(&probe, "int main(void) { return 0; }\n").unwrap();
     let ok = Command::new(&cc).arg("-fsanitize=thread").arg("-o").arg(d.join("probe")).arg(&probe).output().is_ok_and(|o| o.status.success())
-        && Command::new(d.join("probe")).output().is_ok_and(|o| o.status.success());
+        && tsan_command(&d.join("probe")).output().is_ok_and(|o| o.status.success());
     if !ok {
         eprintln!("`{cc} -fsanitize=thread` is not available: skipped");
         return;
@@ -291,6 +305,8 @@ fn thread_sanitizer_finds_no_race() {
         root().join("tests/conformance/266_parallel_nested_scopes.mz"),
         root().join("tests/conformance/267_parallel_shared_data.mz"),
         root().join("tests/conformance/269_parallel_ask_many.mz"),
+        root().join("tests/stdlib/113_os_tasks.mz"),
+        root().join("tests/stdlib/135_bytes_tasks.mz"),
     ];
     for p in &progs {
         let stem = p.file_stem().unwrap().to_str().unwrap();
@@ -301,7 +317,8 @@ fn thread_sanitizer_finds_no_race() {
         let o = Command::new(&cc).args(["-std=c11", "-O1", "-g", "-fsanitize=thread", "-o"]).arg(&exe).arg(&c).args(["-lm", "-lpthread"]).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         for t in ["2", "4", "8"] {
-            let (_, _, se) = run_sched(&exe, "parallel", t);
+            let o = tsan_command(&exe).env("MIZAN_SCHEDULE", "parallel").env("MIZAN_THREADS", t).output().unwrap();
+            let se = String::from_utf8_lossy(&o.stderr);
             assert!(!se.contains("ThreadSanitizer"), "{stem}, {t} threads:\n{se}");
         }
     }
