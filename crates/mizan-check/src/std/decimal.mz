@@ -1,7 +1,7 @@
 // std.decimal: exact decimal numbers, an unscaled BigInt divided by 10^scale (scale 0..=38).
 module std.decimal
 
-import std.bigint.{BigInt}
+import std.bigint.{BigInt, bigint_wf, bigint_small}
 
 pub enum Rounding {
   HalfEven
@@ -16,14 +16,108 @@ pub record Decimal {
   scale: Int
 }
 
+// What `mizan prove` establishes for this module is listed in docs/stdlib.md. The contracts
+// below mention ghost functions, so they cost nothing at run time and are not checked there.
+
+// A `Decimal` whose unscaled value is a well-formed `BigInt` short enough to multiply, with a
+// scale in range.
+pub ghost fn decimal_wf(d: Decimal) -> Bool = bigint_wf(d.unscaled) and bigint_small(d.unscaled) and 0 <= d.scale and d.scale <= 38
+
 fn dc_max_scale() -> Int = 38
 
-fn dc_pow10(n: Int) -> BigInt = BigInt.from(10).pow(n)
+// Every limb is a base 10^9 digit. The Int bounds are implied; the solver needs them spelled
+// out (see `bi_digits` in std.bigint).
+ghost fn dc_digit(x: Int) -> Bool = 0 <= x and x < 1_000_000_000
+
+ghost fn dc_digits(limbs: List[Int]) -> Bool = forall i in limbs.indices {
+  dc_digit(limbs[i]) and limbs[i] <= 9_223_372_036_854_775_807 and limbs[i] >= -9_223_372_036_854_775_807 - 1
+}
+
+ghost fn dc_count(limbs: List[Int], n: Int) -> Bool = limbs.len() == n
+
+ghost fn dc_digit_power(p: Int, n: Int) -> Bool = p == (if n == 0 {
+  1
+} else if n == 1 {
+  10
+} else if n == 2 {
+  100
+} else if n == 3 {
+  1000
+} else if n == 4 {
+  10000
+} else if n == 5 {
+  100000
+} else if n == 6 {
+  1000000
+} else if n == 7 {
+  10000000
+} else {
+  100000000
+}) and 0 <= n and n <= 8
+
+ghost fn dc_length(x: BigInt, n: Int) -> Bool = x.limbs.len() == n
+
+ghost fn dc_grew(limbs: List[Int], from: Int) -> Bool = limbs.len() == from + 1
+
+ghost fn dc_top_limb(x: Int) -> Bool = 0 < x and x < 1_000_000_000
+
+ghost fn dc_magnitude(limbs: List[Int]) -> Bool = bigint_wf(BigInt(negative: false, limbs: limbs))
+
+// `push` of one limb, on its own so that each proof about it is small.
+@proved fn dc_push(inout limbs: List[Int], x: Int)
+  requires dc_digits(limbs)
+  requires dc_digit(x)
+  ensures dc_digits(limbs)
+  ensures dc_grew(limbs, from: old(limbs).len())
+= limbs.push(x)
+
+// The last limb, which is not zero.
+@proved fn dc_push_top(inout limbs: List[Int], top: Int)
+  requires dc_digits(limbs)
+  requires dc_top_limb(top)
+  ensures dc_magnitude(limbs)
+  ensures dc_grew(limbs, from: old(limbs).len())
+= limbs.push(top)
+
+// 10^n, written as limbs: n / 9 zero limbs and the power of ten that is left.
+@proved fn dc_pow10(n: Int) -> BigInt
+  requires n >= 0
+  ensures bigint_wf(result)
+  ensures not result.negative
+  ensures dc_length(result, n: n / 9 + 1)
+{
+  var limbs: List[Int] = []
+  for i in 0..<n / 9 {
+    assert dc_count(limbs, n: i)
+    assert dc_digits(limbs)
+    dc_push(inout limbs, x: 0)
+  }
+  var p = 1
+  for i in 0..<n % 9 {
+    assert dc_digit_power(p, n: i)
+    p *= 10
+  }
+  dc_push_top(inout limbs, top: p)
+  BigInt(negative: false, limbs: limbs)
+}
+
+// What `dc_rescale` needs: a well-formed value and at most 38 more digits.
+ghost fn dc_rescalable(d: Decimal, scale: Int) -> Bool = decimal_wf(d) and d.scale <= scale and scale <= 38
+
+ghost fn dc_longer_by(r: BigInt, x: BigInt, n: Int) -> Bool = r.limbs.len() <= x.limbs.len() + n
 
 // The unscaled value of `d` at a scale no smaller than its own.
-fn dc_rescale(d: Decimal, scale: Int) -> BigInt = d.unscaled.mul(dc_pow10(scale - d.scale))
+@proved fn dc_rescale(d: Decimal, scale: Int) -> BigInt
+  requires dc_rescalable(d, scale: scale)
+  ensures bigint_wf(result)
+  ensures dc_longer_by(result, x: d.unscaled, n: 7)
+= d.unscaled.mul(dc_pow10(scale - d.scale))
 
-fn dc_is_odd(x: BigInt) -> Bool = if x.limbs.len() == 0 { false } else { x.limbs[0] % 2 == 1 }
+@total fn dc_is_odd(x: BigInt) -> Bool = if x.limbs.len() == 0 {
+  false
+} else {
+  x.limbs[0] % 2 == 1
+}
 
 // n / d (d nonzero) rounded to an integer by `mode`; Down and Up are toward and away from zero.
 fn dc_div_round(n: BigInt, d: BigInt, mode: Rounding) -> BigInt {
@@ -112,20 +206,35 @@ impl Decimal {
     sign + padded.slice(0, n - self.scale) + "." + padded.slice(n - self.scale, n)
   }
 
-  fn is_zero(self) -> Bool = self.unscaled.is_zero()
+  @proved fn is_zero(self) -> Bool
+    ensures dc_zero_is(result, d: self)
+  = self.unscaled.is_zero()
 
-  fn neg(self) -> Decimal = Decimal(unscaled: self.unscaled.neg(), scale: self.scale)
+  @proved fn neg(self) -> Decimal
+    requires decimal_wf(self)
+    ensures dc_result(result, scale: self.scale)
+    ensures dc_same_length(result, x: self)
+  = Decimal(unscaled: self.unscaled.neg(), scale: self.scale)
 
   // Exact; the result has the larger of the two scales.
-  fn add(self, other: Decimal) -> Decimal {
+  @proved fn add(self, other: Decimal) -> Decimal
+    requires decimal_wf(self) and decimal_wf(other)
+    ensures dc_result(result, scale: dc_larger(self.scale, b: other.scale))
+  {
     let s = if self.scale > other.scale { self.scale } else { other.scale }
     Decimal(unscaled: dc_rescale(self, scale: s).add(dc_rescale(other, scale: s)), scale: s)
   }
 
-  fn sub(self, other: Decimal) -> Decimal = self.add(other.neg())
+  @proved fn sub(self, other: Decimal) -> Decimal
+    requires decimal_wf(self) and decimal_wf(other)
+    ensures dc_result(result, scale: dc_larger(self.scale, b: other.scale))
+  = self.add(other.neg())
 
   // Exact; the scales add, and a sum above 38 is an error (round an operand first).
-  fn mul(self, other: Decimal) -> Result[Decimal, String] {
+  @proved fn mul(self, other: Decimal) -> Result[Decimal, String]
+    requires decimal_wf(self) and decimal_wf(other)
+    ensures dc_product(result, x: self, y: other)
+  {
     let s = self.scale + other.scale
     if s > dc_max_scale() { return Err("scale ${s} exceeds the maximum of 38") }
     Ok(Decimal(unscaled: self.unscaled.mul(other.unscaled), scale: s))
@@ -156,10 +265,29 @@ impl Decimal {
   }
 
   // -1, 0 or 1, by value.
-  fn compare(self, other: Decimal) -> Int {
+  @proved fn compare(self, other: Decimal) -> Int
+    requires decimal_wf(self) and decimal_wf(other)
+    ensures result == -1 or result == 0 or result == 1
+  {
     let s = if self.scale > other.scale { self.scale } else { other.scale }
     dc_rescale(self, scale: s).compare(dc_rescale(other, scale: s))
   }
 
-  fn eq(self, other: Decimal) -> Bool = self.compare(other) == 0
+  @total fn eq(self, other: Decimal) -> Bool
+    requires decimal_wf(self) and decimal_wf(other)
+  = self.compare(other) == 0
+}
+
+ghost fn dc_larger(a: Int, b: Int) -> Int = if a > b { a } else { b }
+
+// A well-formed result at the given scale.
+ghost fn dc_result(r: Decimal, scale: Int) -> Bool = bigint_wf(r.unscaled) and r.scale == scale
+
+ghost fn dc_same_length(r: Decimal, x: Decimal) -> Bool = r.unscaled.limbs.len() == x.unscaled.limbs.len()
+
+ghost fn dc_zero_is(r: Bool, d: Decimal) -> Bool = r == (d.unscaled.limbs.len() == 0)
+
+ghost fn dc_product(r: Result[Decimal, String], x: Decimal, y: Decimal) -> Bool = match r {
+  Ok(p) => x.scale + y.scale <= 38 and dc_result(p, scale: x.scale + y.scale)
+  Err(_) => x.scale + y.scale > 38
 }
