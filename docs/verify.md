@@ -368,6 +368,9 @@ Every program in `tests/verify` is run by `cargo test -p mizan-cli --test verify
 | `v08_12_laws.mz` | prove (7) | `@proved(laws)` for `Int`, `String` and a record |
 | `v08_13_law_fails.mz` | fail M0914 | a law that does not hold, with its counterexample |
 
+The `std_*` programs cover method annotations (`std_01`, `std_02`) and verified callers of the proved
+std modules (`std_03` to `std_06`); what is proved there is listed in [stdlib.md](stdlib.md).
+
 `trust_proofs_uses_the_proof_cache` (in `crates/mizan-cli/tests/verify.rs`) runs a program with
 `--trust-proofs` before and after `mizan prove`; the two `elide_proved_checks_*` tests cover
 `--elide-proved-checks`.

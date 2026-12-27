@@ -124,7 +124,8 @@ under test takes them unchanged, in `test` blocks or in `main`.
 
 `Bytes`, TLS 1.2, `toml`, `csv`, `unicode` normalization, `crypto`, the
 `Spawn` capability, Unicode classes in regexes, word boundaries,
-backreferences (never: they need backtracking). The Mizan-written modules are not yet `@proved`.
+backreferences (never: they need backtracking). Of the Mizan-written modules, parts of `std.bigint`,
+`std.time` and `std.decimal` are proved (see "What is proved" below); the others are not.
 
 ## std.bigint and std.decimal (*Mizan*, both backends)
 
@@ -156,3 +157,90 @@ product is below 10^18 and column sums keep their high and low halves apart, so 
 | `div(o, scale:, mode:) -> Result[Decimal, String]` | rounded to `scale` (`requires 0..=38`); `Err` on division by zero |
 | `round(scale, mode:)` | to any scale `0..=38`; growing the scale is exact |
 | `compare(o)`, `eq(o)`, `is_zero()` | by value: `1.5` equals `1.50` |
+
+## What is proved
+
+`mizan prove crates/mizan-check/src/std/<module>.mz` checks a module by itself. With Z3 5.5.0 at the
+default `--rlimit`:
+
+| Module | Obligations printed |
+| --- | --- |
+| `bigint.mz` | 375 obligations, 375 proved |
+| `time.mz` | 197 obligations, 197 proved |
+| `decimal.mz` | 437 obligations, 437 proved (375 of them are std.bigint's, which it imports) |
+
+`tests/verify/std_03`, `std_05` and `std_06` import the modules, so the `verify` tests fail if an
+obligation stops proving. The annotations are per function: anything not listed here is not verified.
+Run-time checks stay on. The contracts mention ghost functions, so **they are not checked at run
+time**: a proof holds for callers that meet the `requires`, which only other verified code is made to
+do. For other callers the ordinary overflow and bounds checks still apply.
+
+Two consequences for programs that import these modules:
+
+- `mizan prove` on the program proves the imported modules too and counts their obligations (about
+  15 s the first time on 12 cores for all three, cached afterwards).
+- Verified code that calls a method with a `requires` must prove it, for example by requiring
+  `bigint_wf(x)` (`import std.bigint.{BigInt, bigint_wf}`) or `decimal_wf(d)`. Verified code cannot
+  call a method that has no `self` (`BigInt.from`, `Date.from_days`, ...): the verifier rejects the
+  call (M0910).
+
+### std.bigint
+
+`bigint_wf(x)` means: every limb is in `0..<10^9`, the top limb is not zero, and zero is not
+negative. `bigint_small(x)` means at most 10^9 limbs.
+
+| Function | Level | Proved besides freedom from run-time errors and termination |
+| --- | --- | --- |
+| `BigInt.from` | `@proved` | the result is well formed, has at most 3 limbs and **its value is `x`** |
+| `to_int` (requires `bigint_wf`) | `@proved` | `Some(v)` exactly when the value fits in an `Int`, and then `v` is the value |
+| `add`, `sub` (require `bigint_wf` of both) | `@proved` | the result is well formed, with at most one limb more than the longer operand |
+| `mul` (requires `bigint_wf` and `bigint_small` of both) | `@proved` | the result is well formed, with at most `len(a) + len(b) + 2` limbs |
+| `neg` (requires `bigint_wf`) | `@proved` | well formed; same limbs, sign flipped unless zero |
+| `abs`, `is_zero` | `@proved` | same limbs and not negative; true exactly when there are no limbs |
+| `compare`, `eq` | `@proved` | -1, 0 or 1 by sign, then length, then the highest differing limb; `eq` exactly when sign and limbs agree |
+| `to_string` | `@total` | |
+| private: magnitude add, subtract, multiply, multiply by a limb, compare, long division, digit parsing | `@proved` | results are digits (and without a top zero where trimmed) |
+
+**Not proved:** that `add`, `sub`, `mul`, `divmod` or `parse` compute the right number. The value of
+a list of limbs needs a recursive ghost definition, and the verifier does not unfold recursive
+definitions. `parse`, `divmod`, `divmod_nonzero` (tuples; `parse` uses `codes()`) and `pow` (the
+length of its operands is not bounded, so `mul`'s precondition cannot be shown) are not annotated, so
+verified code learns nothing about their results.
+
+### std.time
+
+All under `@proved` unless noted. "Valid date" means a day that exists in the proleptic Gregorian
+calendar, and "day number" its days since 1970-01-01, defined by a ghost function over mathematical
+integers.
+
+| Function | Proved |
+| --- | --- |
+| `Date.from_days(n)` (requires `n` within ±9e18) | a valid date whose day number is `n` |
+| `days_since_epoch` (requires year within ±290,000,000, month and day within ±1000) | the day number |
+| the private lemma `tm_one_date_per_day` | two valid dates with one day number are equal, so date to day number to date is the identity |
+| `add_days(n)` (also requires `n` within ±8e18) | a valid date exactly `n` days later |
+| `weekday` | in `1..=7` |
+| `is_leap_year`, `days_in_month` | the Gregorian rule; in `28..=31` |
+| `DateTime.from_unix_millis(ms)`, any `Int` | a valid date, hour, minute, second and millisecond in range, and converting back gives `ms` (by the same formula as `to_unix_millis`) |
+| `to_unix_millis`, `to_instant` (years within ±290,000,000, month and day within ±1000, clock fields within ±1e9) | the value of that formula, without overflow |
+| `date` | the same year, month and day |
+| `from_unix_seconds`, `to_unix_seconds`, `DateTime.format_iso`, `Date.format_iso` | `@total` only, under the matching bounds |
+
+Not annotated: `Instant`'s methods, `parse_iso` (it uses `chars()` and `codes()`).
+
+### std.decimal
+
+`decimal_wf(d)` means: `bigint_wf(d.unscaled)`, `bigint_small(d.unscaled)` and `0 <= d.scale <= 38`.
+
+| Function | Level | Proved |
+| --- | --- | --- |
+| `add`, `sub` (require `decimal_wf`) | `@proved` | a well-formed unscaled value at the larger scale |
+| `mul` (requires `decimal_wf`) | `@proved` | `Ok` with the scales added exactly when the sum is at most 38 |
+| `neg` (requires `decimal_wf`) | `@proved` | well formed, same scale and length |
+| `compare` (requires `decimal_wf`) | `@proved` | -1, 0 or 1 |
+| `eq` (requires `decimal_wf`) | `@total` | |
+| `is_zero` | `@proved` | true exactly when the unscaled value has no limbs |
+
+No numeric correctness is proved for decimals. Not annotated: `parse` (`codes()`), `from_int` (calls
+`BigInt.from`, which verified code cannot), `to_string` (`pad_left`), `div` and `round` (their
+rounding helper takes apart a tuple).
