@@ -159,6 +159,8 @@ real file system the deepest existing ancestor of the target, symlinks resolved,
 | `std.csv` | `Csv.parse(text) -> Result[List[List[String]], CsvError]`, `Csv.parse_with(text, opts:)`, `Csv.parse_maps(text)` and `parse_maps_with(text, opts:)` (first row = names, `List[Map[String, String]]`; duplicate names and width mismatches are errors), `Csv.stringify(rows)` and `stringify_with(rows, opts:)`; `CsvOptions { delimiter, same_width }` (delimiter one character other than `"`, LF, CR; panics otherwise); `CsvError { message, line, column }` (1-based line and column of the character that caused it). RFC 4180: quoted fields, `""`, CRLF or LF, a missing final newline, a leading BOM. Empty text has no rows; a blank line is a row of one empty field. Writing quotes a field only when it holds the delimiter, a quote or a line break, or when it is the only field and empty; rows end with CRLF; a row with no fields cannot be written (panics). Linear in the text | both |
 | `std.path` | methods on `Path` (`import std.path.{Path}` loads them): `join(other)`, `parent() -> Option[Path]`, `file_name()`, `stem()`, `extension()` (`Option[String]`), `with_extension(ext)`, `components() -> List[String]`, `is_absolute()`, `normalize()`, `relative_to(base) -> Option[Path]`; lexical POSIX, see the table below | both |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
+| `std.heap` | `Heap[T]`: a binary heap ordered by a `before` predicate the caller gives (smallest or largest first, or by key); see below | both |
+| `std.deque` | `Deque[T]`: a double-ended queue on a ring buffer; see below | both |
 
 Other import tables: `std.time.{Clock, Duration}`, `std.rand.{Rng}`, `std.env.{Env}`,
 `std.process.{Process}`, `std.collections.{Set, Map, List}`, `std.math`, `std.test.{Fs, Clock, Rng, Env}`.
@@ -234,6 +236,66 @@ product is below 10^18 and column sums keep their high and low halves apart, so 
 | `div(o, scale:, mode:) -> Result[Decimal, String]` | rounded to `scale` (`requires 0..=38`); `Err` on division by zero |
 | `round(scale, mode:)` | to any scale `0..=38`; growing the scale is exact |
 | `compare(o)`, `eq(o)`, `is_zero()` | by value: `1.5` equals `1.50` |
+
+## std.heap and std.deque (*Mizan*, both backends)
+
+`import std.heap.{Heap}` gives a binary heap. The caller orders the elements with `before`:
+`before(a, b)` is true when `a` must come out first. `fn(a: Int, b: Int) => a < b` pops the smallest
+first, `a > b` the largest first, and comparing a key (`fn(a: Job, b: Job) => a.due < b.due`) orders by
+that key. Elements that compare equal come out in no fixed order. There is no `Ord` bound in the
+language, so the comparison is always given.
+
+| Function | Description | Cost |
+| --- | --- | --- |
+| `Heap.empty(before:)`, `Heap.from_list(xs, before:)` | empty heap; a heap of `xs` (the list is not changed) | O(1); O(n) |
+| `Heap.push(inout h, x:)` | add an element | O(log n) |
+| `Heap.pop(inout h) -> Option[T]` | remove the element that comes out first | O(log n) |
+| `h.peek() -> Option[T]`, `h.len()`, `h.is_empty()` | the first element, without removing it; size | O(1) |
+| `h.into_sorted() -> List[T]` | all elements in pop order; `h` is not changed | O(n log n) |
+
+`import std.deque.{Deque}` gives a double-ended queue on a ring buffer (the slots hold `Option[T]`, `None`
+where nothing is stored). The buffer doubles when full (at least 8 slots).
+
+| Function | Description | Cost |
+| --- | --- | --- |
+| `Deque.empty()`, `Deque.from_list(xs)` | empty deque; a deque of `xs` in order | O(1); O(n) |
+| `Deque.push_back(inout d, x:)`, `Deque.push_front(inout d, x:)` | add at one end | amortized O(1) |
+| `Deque.pop_back(inout d) -> Option[T]`, `Deque.pop_front(inout d) -> Option[T]` | remove at one end | O(1) |
+| `d.front()`, `d.back()`, `d.get(i) -> Option[T]` | read at an end or at position `i` from the front (`None` out of range) | O(1) |
+| `d.len()`, `d.is_empty()` | size | O(1) |
+| `d.to_list() -> List[T]` | elements from front to back | O(capacity), at most about twice the peak length |
+
+Both types are values: after `var b = a`, changing `b` leaves `a` unchanged. The mutating functions
+take `inout` parameters: `inout self` methods are not supported (see Limits).
+
+Measured on the native backend (`mizan build`, 100 000, 200 000 and 400 000 pushes followed by the same
+number of pops, minimum of five runs; the machine was shared, so absolute times are rough):
+
+| Operations | Heap | Deque |
+| --- | --- | --- |
+| 100 000 push + pop | 0.31 s | 0.07 s |
+| 200 000 | 0.67 s | 0.15 s |
+| 400 000 | 1.49 s | 0.31 s |
+
+Doubling the count roughly doubles the time (the heap adds a log factor): no copy of the storage happens
+per operation, as long as the value is not shared when it is written. A copy taken with `var b = a` costs
+one copy of the storage at the first write to `b`.
+
+In the interpreter every call with an `inout` argument costs O(size) (see Limits), so a sequence of n
+pushes or pops takes O(n^2). Measured with `mizan run` (user time): heap 10 000 pushes and pops 2.2 s, 20 000
+8.0 s; deque 10 000 push_back and pop_front 6.5 s, 20 000 39 s.
+
+Limits:
+
+- `inout self` is accepted by the parser but does not write the change back: `b.push(3)` on
+  `fn push(inout self, x: Int)` leaves `b` unchanged, with no error. The modules therefore take the
+  container as an `inout` parameter (`Heap.push(inout h, x: 3)`). Reported as a language bug.
+- An `inout` argument is copied into the callee, and the caller keeps its value during the call, so
+  the first write in the callee copies the storage. This copy happens on every `inout` call in the
+  interpreter, which is why its times grow as O(n^2). The native backend does not copy.
+- `Heap.from_list` in the interpreter calls the sift-down once per internal node, so it is also O(n^2)
+  there.
+- The `before` closure is kept in the record and is called through a local (`let f = h.before; f(a, b)`).
 
 ## std.toml (*Mizan*, both backends)
 
