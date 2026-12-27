@@ -1,0 +1,22 @@
+// expect-output: plain,two words,9|
+// expect-output: "a,b","say ""hi""","x<LF>y","cr<CR>here"|
+// expect-output: ,,|x,|
+// expect-output: ""|""""|
+// expect-output: end
+// expect-output: a,b	"c	d"	e|
+// `stringify` quotes a field only when it must be quoted, ends every row with CRLF, and escapes quotes.
+import std.csv.{Csv, CsvOptions}
+
+// Line breaks shown as text: `|` ends a row (CRLF), `<LF>` and `<CR>` are the bare characters.
+fn show(s: String) -> String = s.replace("\r\n", "|").replace("\n", "<LF>").replace("\r", "<CR>")
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(show(Csv.stringify([["plain", "two words", "9"]])))
+  sys.out.print_line(show(Csv.stringify([["a,b", "say \"hi\"", "x\ny", "cr\rhere"]])))
+  sys.out.print_line(show(Csv.stringify([["", "", ""], ["x", ""]])))
+  sys.out.print_line(show(Csv.stringify([[""], ["\""]])))
+  sys.out.print_line(show(Csv.stringify([])) + "end")
+  let tsv = CsvOptions(delimiter: "\t", same_width: false)
+  sys.out.print_line(show(Csv.stringify_with([["a,b", "c\td", "e"]], opts: tsv)))
+  Ok(())
+}

@@ -156,6 +156,8 @@ real file system the deepest existing ancestor of the target, symlinks resolved,
 | `std.cli` | declarative argument parsing: `CliSpec`, `CliMatches`, `CliError`; see below | both |
 | `std.regex` | `Regex.compile(pattern) -> Result[Regex, RegexError { message, offset }]`; `is_match`, `find -> Option[Match { start, end, text }]`, `find_all`, `captures -> Option[List[Option[String]]]` (group 0 first), `replace_all(text, replacement:)` with `$0`..`$9` and `$$`, `split`. Syntax: literals, `.`, `[a-z]`, `[^...]`, `\d \w \s \D \W \S`, `^`, `$`, groups `(...)`, `(?:...)`, `|`, `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (up to 1000), lazy `?` suffix. Matching is a Pike VM: time is O(pattern x text), no backtracking (`(a?){30}a{30}` on 30 `a`s is instant) | both |
 | `std.log` | `LogLevel` (`LogDebug`, `LogInfo`, `LogWarn`, `LogError`); `Logger.new(out, level:)`, `with_clock(clock)` (adds ISO timestamps), `debug`, `info`, `warn`, `error`, `log(level, message:)`, `enabled(level)` | interpreter (tested) |
+| `std.csv` | `Csv.parse(text) -> Result[List[List[String]], CsvError]`, `Csv.parse_with(text, opts:)`, `Csv.parse_maps(text)` and `parse_maps_with(text, opts:)` (first row = names, `List[Map[String, String]]`; duplicate names and width mismatches are errors), `Csv.stringify(rows)` and `stringify_with(rows, opts:)`; `CsvOptions { delimiter, same_width }` (delimiter one character other than `"`, LF, CR; panics otherwise); `CsvError { message, line, column }` (1-based line and column of the character that caused it). RFC 4180: quoted fields, `""`, CRLF or LF, a missing final newline, a leading BOM. Empty text has no rows; a blank line is a row of one empty field. Writing quotes a field only when it holds the delimiter, a quote or a line break, or when it is the only field and empty; rows end with CRLF; a row with no fields cannot be written (panics). Linear in the text | both |
+| `std.path` | methods on `Path` (`import std.path.{Path}` loads them): `join(other)`, `parent() -> Option[Path]`, `file_name()`, `stem()`, `extension()` (`Option[String]`), `with_extension(ext)`, `components() -> List[String]`, `is_absolute()`, `normalize()`, `relative_to(base) -> Option[Path]`; lexical POSIX, see the table below | both |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
 
 Other import tables: `std.time.{Clock, Duration}`, `std.rand.{Rng}`, `std.env.{Env}`,
@@ -169,9 +171,38 @@ under test takes them unchanged, in `test` blocks or in `main`.
 
 ## Not yet
 
-`Bytes`, TLS 1.2, `csv`, `unicode` normalization, `crypto`, the
+TLS 1.2, `unicode` normalization, `crypto`, the
 `Spawn` capability, Unicode classes in regexes, word boundaries,
 backreferences (never: they need backtracking). The Mizan-written modules are not yet `@proved`.
+
+## std.path: edge cases
+
+Results of the methods on `Path` (`Path.from(s)`) for the inputs that matter most, as the program prints
+them (`Some("")` is `Option` holding the empty string). `tests/stdlib/170_path_table.mz` checks every row.
+
+| Input | `components()` | `is_absolute()` | `parent()` | `file_name()` | `stem()` | `extension()` | `normalize()` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `""` | `[]` | false | None | None | None | None | `.` |
+| `"/"` | `["/"]` | true | None | None | None | None | `/` |
+| `"a/"` | `["a"]` | false | `Some("")` | `Some("a")` | `Some("a")` | None | `a` |
+| `"//a"` | `["/", "a"]` | true | `Some("/")` | `Some("a")` | `Some("a")` | None | `/a` |
+| `".bashrc"` | `[".bashrc"]` | false | `Some("")` | `Some(".bashrc")` | `Some(".bashrc")` | None | `.bashrc` |
+| `"a.tar.gz"` | `["a.tar.gz"]` | false | `Some("")` | `Some("a.tar.gz")` | `Some("a.tar")` | `Some("gz")` | `a.tar.gz` |
+| `".."` | `[".."]` | false | `Some("")` | None | None | None | `..` |
+
+Rules behind the table (`tests/stdlib/171_path_methods.mz`, `172_path_normalize.mz`):
+
+- Paths are text: `/` separates, repeated slashes separate nothing, a leading `//` is the root, and `.`
+  segments are dropped from `components()`. `..` is not resolved by `components()`; `normalize()` resolves it
+  (lexically, so `a/..` is `.`, and `..` above the root is dropped; a relative path keeps the `..` it cannot resolve).
+- `join(other)`: an absolute `other` replaces the path; joining onto `""` gives `other`; otherwise one `/`
+  between (`"a".join("")` is `a/`).
+- `file_name()` is `None` for the root, the empty path, `..` and `.`. A leading dot does not start an
+  extension, and `a.` has the extension `""`.
+- `with_extension(ext)` puts `.ext` on the stem (no dot for `""`); a path with no file name is unchanged;
+  `ext` must not contain `/` (precondition failure).
+- `parent()` is `None` for the root and the empty path; `relative_to(base)` compares normalized components
+  (`.` when they are equal, `None` when `base` is not a prefix or one path is absolute and the other not).
 
 ## std.bigint and std.decimal (*Mizan*, both backends)
 

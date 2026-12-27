@@ -518,6 +518,7 @@ impl<'a> Ck<'a> {
             let table: &[&str] = match path.as_str() {
                 "std.text" => &["words", "lines", "lowercase", "uppercase", "trim", "split", "contains", "starts_with", "ends_with"],
                 "std.fs" => &["Fs", "FsRead", "Path"],
+                "std.path" => &["Path"],
                 "std.cli" => &["Args"],
                 "std.io" => &["Out", "IoError", "System"],
                 "std.concurrent" => &["Scope", "Task", "AskError", "Duration"],

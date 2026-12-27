@@ -1,0 +1,24 @@
+// expect-output: Err(CsvError(message: "unterminated quoted field", line: 1, column: 1))
+// expect-output: Err(CsvError(message: "text after a closing quote", line: 2, column: 5))
+// expect-output: Err(CsvError(message: "quote inside an unquoted field", line: 1, column: 2))
+// expect-output: Err(CsvError(message: "unterminated quoted field", line: 2, column: 1))
+// expect-output: Err(CsvError(message: "unterminated quoted field", line: 1, column: 3))
+// expect-output: Err(CsvError(message: "text after a closing quote", line: 1, column: 4))
+// expect-output: Err(CsvError(message: "text after a closing quote", line: 1, column: 4))
+// expect-output: Err(CsvError(message: "unterminated quoted field", line: 1, column: 1))
+// expect-output: Err(CsvError(message: "text after a closing quote", line: 3, column: 3))
+// Errors from the parser carry the 1-based line and column of the character that caused them.
+import std.csv.{Csv, CsvError}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${Csv.parse("\"a")}")
+  sys.out.print_line("${Csv.parse("x\n\"ab\"c,d\n")}")
+  sys.out.print_line("${Csv.parse("a\"b,c")}")
+  sys.out.print_line("${Csv.parse("a,b\n\"x\ny")}")
+  sys.out.print_line("${Csv.parse("x,\"a\"\"b")}")
+  sys.out.print_line("${Csv.parse("\"a\" \"b\"")}")
+  sys.out.print_line("${Csv.parse("\"a\"\r\rb")}")
+  sys.out.print_line("${Csv.parse("\"\"\"")}")
+  sys.out.print_line("${Csv.parse("1\n\"x\ny\"z\n")}")
+  Ok(())
+}

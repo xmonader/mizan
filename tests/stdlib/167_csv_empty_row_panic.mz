@@ -1,0 +1,7 @@
+// expect-panic: precondition failed: `rows.all(fn(r) => r.len() > 0)`
+import std.csv.{Csv}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(Csv.stringify([["a"], []]))
+  Ok(())
+}

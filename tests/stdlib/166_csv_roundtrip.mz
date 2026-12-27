@@ -1,0 +1,36 @@
+// expect-output: 18 of 18 round trips match
+// expect-output: true true
+// parse(stringify(rows)) == rows, including rows of one empty field (which must not read back as an empty line).
+import std.csv.{Csv, CsvOptions}
+
+fn same(rows: List[List[String]], opts: CsvOptions) -> Bool {
+  let text = Csv.stringify_with(rows, opts: opts)
+  match Csv.parse_with(text, opts: opts) {
+    Ok(back) => back == rows
+    Err(_) => false
+  }
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let comma = CsvOptions(delimiter: ",", same_width: false)
+  let tab = CsvOptions(delimiter: "\t", same_width: false)
+  let cases: List[List[List[String]]] = [
+    [],
+    [[""]],
+    [[""], [""]],
+    [["", ""]],
+    [["a", "", "b"], ["", "x", ""]],
+    [["x,y", "q\"r", "l\nm", "c\rd"], ["", ""]],
+    [["  spaced  ", "tab\there", "é😀"]],
+    [["\r\n"], ["\""], ["\"\""]],
+    [["a\nb"], ["c"]],
+  ]
+  var ok = 0
+  for rows in cases {
+    if same(rows, opts: comma) { ok += 1 }
+    if same(rows, opts: tab) { ok += 1 }
+  }
+  sys.out.print_line("${ok} of ${cases.len() * 2} round trips match")
+  sys.out.print_line("${same([[""]], opts: comma)} ${same([["", "", ""]], opts: tab)}")
+  Ok(())
+}

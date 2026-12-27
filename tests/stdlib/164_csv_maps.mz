@@ -1,0 +1,29 @@
+// expect-output: ann Oslo 0150 3
+// expect-output: bob Rome, IT 00184 3
+// expect-output: Ok([]) Ok([])
+// expect-output: Err(CsvError(message: "duplicate header name `a`", line: 1, column: 5))
+// expect-output: Err(CsvError(message: "row has 1 field(s), header has 2", line: 2, column: 1))
+// expect-output: Ok([{"k": "2", "x": "1"}])
+// With a header row, each later row is a map from the header names to its fields.
+import std.csv.{Csv, CsvOptions}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let rows = Csv.parse_maps("name,city,zip\r\nann,Oslo,0150\r\n\"bob\",\"Rome, IT\",00184\r\n")
+  match rows {
+    Ok(ms) => {
+      for m in ms {
+        sys.out.print_line(
+          "${m.get_or("name", "?")} ${m.get_or("city", "?")} ${m.get_or("zip", "?")} ${m.len()}",
+        )
+      }
+    }
+    Err(e) => { let _ = sys.out.print_line("${e}") }
+  }
+  sys.out.print_line("${Csv.parse_maps("")} ${Csv.parse_maps("a,b\n")}")
+  sys.out.print_line("${Csv.parse_maps("a,b,a\n1,2,3\n")}")
+  sys.out.print_line("${Csv.parse_maps("a,b\n1\n")}")
+  sys.out.print_line(
+    "${Csv.parse_maps_with("x\tk\n1\t2\n", opts: CsvOptions(delimiter: "\t", same_width: false))}",
+  )
+  Ok(())
+}

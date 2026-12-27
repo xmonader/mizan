@@ -1,0 +1,31 @@
+// expect-output: Ok([["a", "b", "c"], ["1", "2", "3"]])
+// expect-output: Ok([["a", "b"], ["1", "2"]])
+// expect-output: Ok([["a,b", "c\"d", "e\nf"]])
+// expect-output: Ok([["", "", ""], ["", "", "x", ""]])
+// expect-output: Ok([["name", "v"]]) Ok([]) Ok([["a", ""]])
+// expect-output: Ok([]) Ok([[""]]) Ok([[""]]) Ok([["a"], [""], ["b"]])
+// expect-output: Ok([["\""], ["\"x\""]])
+// expect-output: 3 c
+// RFC 4180 section 2 examples and the parser's edge cases: quoting, CRLF and LF, final newline, BOM.
+import std.csv.{Csv}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line("${Csv.parse("a,b,c\r\n1,2,3\r\n")}")
+  sys.out.print_line("${Csv.parse("a,b\n1,2")}")
+  sys.out.print_line("${Csv.parse("\"a,b\",\"c\"\"d\",\"e\nf\"\r\n")}")
+  sys.out.print_line("${Csv.parse(",,\n,\"\",x,\n")}")
+  let bom = String.from_codes([65279])
+  sys.out.print_line(
+    "${Csv.parse(bom + "name,v\n")} ${Csv.parse(bom)} ${Csv.parse(bom + "a,\"\"")}",
+  )
+  sys.out.print_line(
+    "${Csv.parse("")} ${Csv.parse("\n")} ${Csv.parse("\r\n")} ${Csv.parse("a\n\nb\n")}",
+  )
+  sys.out.print_line("${Csv.parse("\"\"\"\"\n\"\"\"x\"\"\"\n")}")
+  // A CR that is not part of CRLF is data: the field holds three characters.
+  let _ = match Csv.parse("a\rb,c\n") {
+    Ok(rows) => sys.out.print_line("${rows[0][0].len()} ${rows[0][1]}")
+    Err(e) => sys.out.print_line("${e.message}")
+  }
+  Ok(())
+}

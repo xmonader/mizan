@@ -1,0 +1,46 @@
+// expect-output: a/b a/b /b
+// expect-output: b a/ /x
+// expect-output: a.tar.zip a.tar
+// expect-output: .bashrc.txt /x/y.o
+// expect-output: Some("") Some("a") Some("x")
+// expect-output: / .. dir.d
+// expect-output: Some("b/c")
+// expect-output: Some(".")
+// expect-output: None
+// expect-output: None
+// expect-output: Some("b")
+// expect-output: Some("a")
+// expect-output: None
+// join, with_extension and relative_to on Path: the cases the docs state, and the ones next to them.
+import std.path.{Path}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(
+    "${Path.from("a").join("b").value} ${Path.from("a/").join("b").value} ${Path.from("a").join("/b").value}",
+  )
+  sys.out.print_line(
+    "${Path.from("").join("b").value} ${Path.from("a").join("").value} ${Path.from("/").join("x").value}",
+  )
+  sys.out.print_line(
+    "${Path.from("a.tar.gz").with_extension("zip").value} ${Path.from("a.tar.gz").with_extension("").value}",
+  )
+  sys.out.print_line(
+    "${Path.from(".bashrc").with_extension("txt").value} ${Path.from("/x/y.c").with_extension("o").value}",
+  )
+  sys.out.print_line(
+    "${Path.from("a.").extension()} ${Path.from("a.").stem()} ${Path.from("x/.").file_name()}",
+  )
+  sys.out.print_line(
+    "${Path.from("/").with_extension("x").value} ${Path.from("..").with_extension("x").value} ${Path.from("dir/").with_extension("d").value}",
+  )
+  sys.out.print_line("${Path.from("/a/b/c").relative_to(Path.from("/a")).map(fn(p) => p.value)}")
+  sys.out.print_line("${Path.from("a/b").relative_to(Path.from("a/b")).map(fn(p) => p.value)}")
+  sys.out.print_line("${Path.from("/a/b").relative_to(Path.from("a")).map(fn(p) => p.value)}")
+  sys.out.print_line("${Path.from("a/b").relative_to(Path.from("x")).map(fn(p) => p.value)}")
+  sys.out.print_line(
+    "${Path.from("/a/x/../b").relative_to(Path.from("/a/c/..")).map(fn(p) => p.value)}",
+  )
+  sys.out.print_line("${Path.from("../a").relative_to(Path.from("..")).map(fn(p) => p.value)}")
+  sys.out.print_line("${Path.from("a").relative_to(Path.from("../a")).map(fn(p) => p.value)}")
+  Ok(())
+}

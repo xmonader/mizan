@@ -1,0 +1,21 @@
+// expect-output: [] false None None None None .
+// expect-output: ["/"] true None None None None /
+// expect-output: ["a"] false Some("") Some("a") Some("a") None a
+// expect-output: ["/", "a"] true Some("/") Some("a") Some("a") None /a
+// expect-output: [".bashrc"] false Some("") Some(".bashrc") Some(".bashrc") None .bashrc
+// expect-output: ["a.tar.gz"] false Some("") Some("a.tar.gz") Some("a.tar") Some("gz") a.tar.gz
+// expect-output: [".."] false Some("") None None None ..
+// The edge-case table in docs/stdlib.md (std.path): one line per input, in the table's column order.
+import std.path.{Path}
+
+fn row(s: String) -> String {
+  let p = Path.from(s)
+  "${p.components()} ${p.is_absolute()} ${p.parent()} ${p.file_name()} ${p.stem()} ${p.extension()} ${p.normalize().value}"
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  for s in ["", "/", "a/", "//a", ".bashrc", "a.tar.gz", ".."] {
+    sys.out.print_line(row(s))
+  }
+  Ok(())
+}
