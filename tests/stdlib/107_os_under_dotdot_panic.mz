@@ -1,0 +1,8 @@
+// expect-panic: `under(a/../..)` escapes the root
+import std.fs.{Fs, Path}
+
+fn main(sys: System) -> Unit {
+  let box = sys.fs.under(Path.from("."))
+  let _x = box.under(Path.from("a/../.."))
+  sys.out.print_line("unreachable")
+}

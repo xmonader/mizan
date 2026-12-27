@@ -698,6 +698,13 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(g.c_init, "    {var} = {};", g.desc_names[*k]);
             }
         }
+        for (i, (name, ename, fields)) in mizan_codegen_c::OS_DESCS.iter().enumerate() {
+            let var = format!("D_os_{i}");
+            let vid = ename.map_or(0, |_| g.vid(name));
+            let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
+            let k = g.emit_desc(&var, name, *ename, vid, &fields, None, None);
+            let _ = writeln!(g.c_init, "    mz_os_desc[{i}] = {};", g.desc_names[k]);
+        }
         for (i, key) in mizan_codegen_c::NET_DESC_KEYS.iter().enumerate() {
             if let Some(k) = g.descs.get(*key) {
                 let _ = writeln!(g.c_init, "    mz_net_desc[{i}] = {};", g.desc_names[*k]);
@@ -3765,6 +3772,13 @@ impl<'a> Gen<'a> {
                 self.shim("mzl_net_sys", "void mzl_net_sys(V *o) { *o = mz_net_sys(); }".into(), "declare void @mzl_net_sys(ptr)".into());
                 let t = self.tmpv();
                 self.emit(&format!("call void @mzl_net_sys(ptr {t})"));
+                return Val::P(t, K::Own);
+            }
+            Some(Res::Builtin(b)) if matches!(b.as_str(), "sys_clock" | "sys_rng" | "sys_env" | "sys_process") => {
+                let f = format!("mzl_{b}");
+                self.shim(&f, format!("void {f}(V *o) {{ *o = mz_{b}(); }}"), format!("declare void @{f}(ptr)"));
+                let t = self.tmpv();
+                self.emit(&format!("call void @{f}(ptr {t})"));
                 return Val::P(t, K::Own);
             }
             Some(Res::Builtin(b)) if b.starts_with("sys_") => return self.unsup("M1304", e.span, &format!("the capability `sys.{}`", &b[4..])),

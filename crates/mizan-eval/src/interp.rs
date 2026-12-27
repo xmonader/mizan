@@ -131,7 +131,8 @@ pub struct Interp<'a> {
     shared_out: Option<Rc<RefCell<Box<dyn Write>>>>,
     /// Rotating first arm of each `select`, for fairness.
     select_turn: HashMap<NodeId, usize>,
-    std: stdlib::StdState,
+    /// Fake and seeded capabilities, shared by the tasks of the program (one runs at a time).
+    std: Rc<RefCell<stdlib::StdState>>,
     /// Slots of `env` that own a resource, innermost last (docs/resources.md).
     owned: Vec<usize>,
 }
@@ -2158,7 +2159,7 @@ impl<'a> Interp<'a> {
             shared_out: Some(shared),
             select_turn: HashMap::new(),
             owned: Vec::new(),
-            std: Default::default(),
+            std: self.std.clone(),
         }
     }
 

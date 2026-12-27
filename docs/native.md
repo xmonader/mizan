@@ -61,7 +61,7 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
 | `if`, `match` (guards, nested, literal, range and tuple patterns), `while`, `for`, `loop`/`break` value, `return`, `?` | supported |
 | contracts: `requires`, `ensures`, `old`, invariants, loop invariants, `decreases`, `assert`, `forall`/`exists` | supported |
 | built-in methods on strings, numbers, lists, maps, options, results, ranges, `Args` | supported (all the interpreter has) |
-| `System` capabilities: `out.print`/`print_line`, `fs.read_only().read_text`, `args` | supported |
+| `System` capabilities: `out`, `fs`, `args`, `clock`, `rng`, `env`, `process`, and the fakes `Clock.fake`, `Rng.seeded`, `Env.fake`, `Fs.fake` (docs/stdlib.md, "Capabilities") | supported on Unix (`os.c`: same results and error texts as `mizan run`) |
 | projects (`mizan.toml`, modules, imports) | supported |
 | `scope`, `spawn`/`join`, `map`/`map_result`, deadlines, cancellation, deadlock reports | supported: in parallel on worker threads, or in the schedule of `mizan run` (`MIZAN_SCHEDULE=deterministic`, see `docs/parallel.md`) |
 | bounded channels: `send`, `try_send`, `recv`, `close`, close when the last sender is dropped | supported |
@@ -71,7 +71,7 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
 | networking: `sys.net`, `only`/`only_port`, TCP and UDP sockets, `String.from_utf8`/`to_utf8`, `std.http` (docs/net.md) | supported on Unix (same results and error texts as `mizan run`) |
 | TLS 1.3 and `https://` (`std.tls`, docs/tls.md) | supported on Unix: the interpreter's TLS engine, linked as a static library |
 | `foreign "C"` functions and `mizan build --lib` (docs/ffi.md) | supported |
-| a built-in method the runtime lacks (some `std` modules: clock, rng, fs fakes and the `std.fs` operations beyond `read_text`, env, process, log) | `M1004` |
+| a built-in method the runtime lacks | `M1004` |
 | anything the checker left unresolved for this backend | `M1009` |
 | `mizan test` blocks and trait-law property tests | not compiled: use `mizan test` |
 | `lowercase` / `uppercase` | supported: full Unicode case mapping, as in the interpreter |
@@ -140,6 +140,17 @@ raised by the runtime. See docs/tls.md, "Backends".
 Networking and TLS need a Unix system; elsewhere the TLS library is not built (TLS is rejected
 with `M1004`) and the socket functions panic.
 
+## OS capabilities
+
+`crates/mizan-codegen-c/src/os.c` is a port of the capability half of the interpreter's `stdlib.rs`.
+`Rng` is the same PCG32 with the same rejection sampling, so a seed gives the same numbers. Fakes,
+generators and narrowed file systems are counted objects shared by their copies and freed with the
+last one; changing state has its own mutex, for tasks of the parallel schedule. `Process.run` spawns
+with `posix_spawnp` (no shell), reads both pipes with `poll`, and every descriptor the runtime opens is
+close-on-exec. Two differences from `mizan run`: `env.vars()` on an environment that is not valid
+UTF-8 panics with a message (the interpreter aborts), and in the parallel schedule the numbers that
+printing a capability shows (`<Rng(1)>`) follow the order in which tasks created them.
+
 ## Differential test
 
 `crates/mizan-cli/tests/native.rs` builds every program in `tests/conformance/`, `tests/stdlib/`,
@@ -148,15 +159,14 @@ with `M1004`) and the socket functions panic.
 It is skipped with a note when no C compiler is found. It prints its counts and every rejected
 program. The binaries run with `MIZAN_SCHEDULE=deterministic`. Now:
 
-- **184 programs compiled and matched the interpreter, 0 mismatches**, including every concurrent
+- **207 programs compiled and matched the interpreter, 0 mismatches**, including every concurrent
   program (tasks, `map_result`, task panics, actors and their invariants and failures, deadlines,
   `select`, the deadlock report, cancellation, `par_map`), every resource program (drops on panic
   and cancellation among them), the networking programs
   (`examples/http_hello.mz`, `tests/stdlib/100`-`102`, TCP and UDP between tasks, errors and
-  UTF-8) and the TLS programs (`tests/stdlib/90`-`92`, a TLS 1.3 server and client and HTTPS in
+  UTF-8), the capability programs (`tests/stdlib/35`-`45`, `53`, `103`-`114`) and the TLS programs (`tests/stdlib/90`-`92`, a TLS 1.3 server and client and HTTPS in
   one program, `tests/conformance/201`).
-- **11 rejected as unsupported**, all `M1004` for `std` modules the C runtime lacks:
-  `tests/stdlib` 35-42, 44, 45, 53 (clock, rng, fs fakes and `std.fs`, env, process, log).
+- none is rejected as unsupported.
 - 55 programs are not run: they expect a compile error or are `mizan test` programs.
 
 `crates/mizan-cli/tests/net.rs` runs each of its programs (TCP echo between tasks, UDP, HTTP

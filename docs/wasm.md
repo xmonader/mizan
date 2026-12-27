@@ -113,7 +113,7 @@ differences remain, both from the WASI sandbox: a path that no preopened directo
 with `Capabilities insufficient (os error 76)`, and a path that climbs out of its preopen with
 `..` fails with `Operation not permitted (os error 1)`, where the interpreter would read the file.
 The `std.fs` operations of the `Fs` capability beyond `read_text` (`read_bytes`, `exists`,
-`list_dir`, `metadata`, `under`, writes, fakes) are rejected with `M1004`, as in native builds.
+`list_dir`, `metadata`, `under`, writes, fakes) are rejected with `M1004`; native builds have them.
 
 ## FFI: imports from another module
 
@@ -156,7 +156,7 @@ onto that, so the wasm target rejects `sys.net` and every socket method with `M1
 | `foreign "C"` functions over numeric types | yes, as imports from another wasm module |
 | `foreign "C"` functions with `CStr` or `Ptr` | no: `M1203` |
 | networking (`sys.net`, sockets, TLS, HTTP) | no: `M1205` |
-| environment, process, real clock, seeded RNG, `std.log`, `std.fs` beyond `read_text` | no: `M1004`, as natively (`sys.*` capabilities the C runtime lacks) |
+| `Clock`, `Rng`, `Env`, `Process`, their fakes, `std.log`, `std.fs` beyond `read_text` | no: `M1004` (native builds have them) |
 | `mizan build --lib` | no |
 
 `M1200`-`M1202` and `M1204` are no longer used: they rejected scopes, tasks, channels, actors and
@@ -180,7 +180,8 @@ the interpreter, 0 mismatches, 17 rejected** (6 with `M1205` for networking, 11 
 the native backend), 55 not runnable (compile-error or `mizan test` cases). Every concurrent
 program matches, including task panics, actor failures, deadlines, the deadlock report,
 `tests/conformance/240_task_panics_everywhere.mz` and the resource programs whose tasks drop what
-they own when they panic or are cancelled (`tests/conformance/254`, `255`, `259`).
+they own when they panic or are cancelled (`tests/conformance/254`, `255`, `259`). Since then the
+capability programs `tests/stdlib/103`-`114` were added; they are rejected with `M1004`.
 
 ## Not yet
 

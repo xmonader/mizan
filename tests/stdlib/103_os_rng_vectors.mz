@@ -1,0 +1,48 @@
+// Seeded generators: `Rng.seeded(n)` is PCG32 with state `n` and stream 54, so seed 42 gives
+// the first six values of the reference demo `pcg32_srandom_r(&rng, 42u, 54u)`
+// (pcg-c-basic, pcg32-demo.c): a15c02b7 7b47f409 ba1d3330 83d2f293 bfa4784b cbed606e.
+// Copies of a generator share one stream.
+// expect-output: [2707161783, 2068313097, 3122475824, 2211639955, 3215226955, 3421331566]
+// expect-output: 4 7 0.6531494689818926 0.17722663338635403
+// expect-output: -3636905105795811727 -749288744194079909 5683225062435940691 -3155293855950273831
+// expect-output: [] ["a"] ["b", "a", "c", "e", "d"]
+// expect-output: None Some("x") Some([1])
+// expect-output: 49971218 [5, 3, 7, 9, 6, 1, 8, 4, 2]
+import std.rand.{Rng}
+
+record Dice {
+  rng: Rng
+}
+
+fn take(r: Rng) -> Int = r.next_u32()
+
+fn main(sys: System) -> Unit {
+  let r = Rng.seeded(42)
+  let d = Dice(rng: r)
+  let e = d
+  let a = r.next_u32()
+  let b = take(r)
+  let c = d.rng.next_u32()
+  let x = e.rng.next_u32()
+  sys.out.print_line("${[a, b, c, x, r.next_u32(), r.next_u32()]}")
+  let n = Rng.seeded(-1)
+  sys.out.print_line("${n.int_in(-10, 10)} ${n.int_in(7, 7)} ${n.float()} ${n.float()}")
+  let lo = -9223372036854775807 - 1
+  let hi = 9223372036854775807
+  sys.out.print_line(
+    "${n.int_in(lo, hi)} ${n.int_in(lo, 0)} ${n.int_in(0, hi)} ${n.int_in(lo, hi - 1)}",
+  )
+  let none: List[String] = []
+  sys.out.print_line(
+    "${n.shuffle(none)} ${n.shuffle(["a"])} ${n.shuffle(["a", "b", "c", "d", "e"])}",
+  )
+  sys.out.print_line("${n.choice(none)} ${n.choice(["x", "y", "z"])} ${n.choice([[1], [2]])}")
+  var sum = 0
+  var i = 0
+  let big = Rng.seeded(2026)
+  while i < 100000 {
+    sum += big.int_in(0, 999)
+    i += 1
+  }
+  sys.out.print_line("${sum} ${Rng.seeded(3).shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9])}")
+}

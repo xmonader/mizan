@@ -132,17 +132,26 @@ and contracts cannot use one (`M0501`).
 
 | Capability | Functions | Backends |
 | --- | --- | --- |
-| `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)`, `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter |
-| `Rng` (`sys.rng` seeded from the OS, `Rng.seeded(n)` deterministic PCG32) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffle(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter |
-| `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text` (`IoError`), `read_bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `under(path)`; on `Fs` also `write_text`, `append_text`, `create_dir_all`, `remove_file`, `rename`, `read_only()`; errors are `FsError` | interpreter (`read_text` on `FsRead`: both) |
-| `Env` (`sys.env`, `Env.fake(pairs)`) | `get(name) -> Option[String]`, `vars()` (sorted) | interpreter |
+| `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)`, `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
+| `Rng` (`sys.rng` seeded from the OS, `Rng.seeded(n)` deterministic PCG32) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffle(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
+| `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text` (`IoError`), `read_bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `under(path)`; on `Fs` also `write_text`, `append_text`, `create_dir_all`, `remove_file`, `rename`, `read_only()`; errors are `FsError` | interpreter, C and LLVM backends on Unix (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
+| `Env` (`sys.env`, `Env.fake(pairs)`) | `get(name) -> Option[String]`, `vars()` (sorted) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Net` (`sys.net`) | `only(host)`, `only_port(p)`, `connect`, `listen`, `udp`, `tls_connect`, `tls_connect_with`, `tls_listen`; sockets and `std.http` are described in [net.md](net.md), TLS and HTTPS in [tls.md](tls.md) | interpreter, C and LLVM backends on Unix (`net.c`, `tls.c`); not wasm (`M1205`) |
-| `Process` (`sys.process`) | `run(cmd, args) -> Result[ProcessOutput, IoError]` (status, stdout, stderr), `exit(code)` | interpreter |
+| `Process` (`sys.process`) | `run(cmd, args) -> Result[ProcessOutput, IoError]` (status, stdout, stderr), `exit(code)` | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 
 `fs.under(path)` returns a capability of the same kind rooted at `path`. Every path given to it is
 relative to that root; absolute paths and `..` components are refused with `FsEscapes(path)`, and on the
 real file system the deepest existing ancestor of the target, symlinks resolved, must lie inside the root
-(a symlink pointing out is refused too). `under` can be applied again to narrow further.
+(a symlink pointing out is refused too). `under` can be applied again to narrow further. An in-memory
+file system has no links, and a leading `/` in a path given to it means its root. A real root that does
+not exist yet and is named by a relative path with `..` in it refuses everything, also once created.
+The check is made when the operation starts: it does not defend against another process replacing a
+directory with a link in between.
+
+Copies of a capability share its state (a generator's stream, a fake clock's time, a fake file
+system), also between tasks. `Process.run` uses no shell, gives the child an empty standard input,
+waits for both outputs to close, replaces invalid UTF-8 with U+FFFD, and reports a child ended by a
+signal as status `-1`.
 
 ## Modules written in Mizan
 
@@ -155,7 +164,7 @@ real file system the deepest existing ancestor of the target, symlinks resolved,
 | `std.toml` | `Toml` = `TomlStr(s)`, `TomlInt(n)`, `TomlFloat(x)`, `TomlBool(b)`, `TomlOffsetDateTime(date, time, offset_minutes)`, `TomlLocalDateTime(date, time)`, `TomlLocalDate(date)`, `TomlLocalTime(time)`, `TomlArr(items)`, `TomlTable(fields: List[(String, Toml)])` (ordered); `Toml.parse(text) -> Result[Toml, TomlError { message, line, column }]`, `stringify()`, `get(key)`, `at(i)`, `lookup(path)`, `as_str`, `as_int`, `as_float`, `as_bool`, `as_list`, `as_table`, `as_date`, `as_time`, `offset_minutes`; see below | both |
 | `std.cli` | declarative argument parsing: `CliSpec`, `CliMatches`, `CliError`; see below | both |
 | `std.regex` | `Regex.compile(pattern) -> Result[Regex, RegexError { message, offset }]`; `is_match`, `find -> Option[Match { start, end, text }]`, `find_all`, `captures -> Option[List[Option[String]]]` (group 0 first), `replace_all(text, replacement:)` with `$0`..`$9` and `$$`, `split`. Syntax: literals, `.`, `[a-z]`, `[^...]`, `\d \w \s \D \W \S`, `^`, `$`, groups `(...)`, `(?:...)`, `|`, `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (up to 1000), lazy `?` suffix. Matching is a Pike VM: time is O(pattern x text), no backtracking (`(a?){30}a{30}` on 30 `a`s is instant) | both |
-| `std.log` | `LogLevel` (`LogDebug`, `LogInfo`, `LogWarn`, `LogError`); `Logger.new(out, level:)`, `with_clock(clock)` (adds ISO timestamps), `debug`, `info`, `warn`, `error`, `log(level, message:)`, `enabled(level)` | interpreter (tested) |
+| `std.log` | `LogLevel` (`LogDebug`, `LogInfo`, `LogWarn`, `LogError`); `Logger.new(out, level:)`, `with_clock(clock)` (adds ISO timestamps), `debug`, `info`, `warn`, `error`, `log(level, message:)`, `enabled(level)` | interpreter, C and LLVM; not wasm (`M1004`, through `Clock`) |
 | `std.csv` | `Csv.parse(text) -> Result[List[List[String]], CsvError]`, `Csv.parse_with(text, opts:)`, `Csv.parse_maps(text)` and `parse_maps_with(text, opts:)` (first row = names, `List[Map[String, String]]`; duplicate names and width mismatches are errors), `Csv.stringify(rows)` and `stringify_with(rows, opts:)`; `CsvOptions { delimiter, same_width }` (delimiter one character other than `"`, LF, CR; panics otherwise); `CsvError { message, line, column }` (1-based line and column of the character that caused it). RFC 4180: quoted fields, `""`, CRLF or LF, a missing final newline, a leading BOM. Empty text has no rows; a blank line is a row of one empty field. Writing quotes a field only when it holds the delimiter, a quote or a line break, or when it is the only field and empty; rows end with CRLF; a row with no fields cannot be written (panics). Linear in the text | both |
 | `std.path` | methods on `Path` (`import std.path.{Path}` loads them): `join(other)`, `parent() -> Option[Path]`, `file_name()`, `stem()`, `extension()` (`Option[String]`), `with_extension(ext)`, `components() -> List[String]`, `is_absolute()`, `normalize()`, `relative_to(base) -> Option[Path]`; lexical POSIX, see the table below | both |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |

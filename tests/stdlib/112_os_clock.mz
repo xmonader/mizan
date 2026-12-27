@@ -1,0 +1,30 @@
+// Clocks: copies of a fake share its time, negative sleeps do nothing, and time saturates.
+// expect-output: 0 0s 1000 1s 1000
+// expect-output: 9223372036854775807 9223372036854775807ms
+// expect-output: 1970-01-01T00:00:00.007Z <FakeClock(2)> <Clock>
+// expect-output: true true
+import std.time.{Clock, Instant, DateTime, Date}
+
+record Timer {
+  clock: Clock
+}
+
+fn main(sys: System) -> Unit {
+  let c = Clock.fake(0)
+  let t = Timer(clock: c)
+  let a = c.now().unix_millis
+  let b = c.ticks()
+  t.clock.advance(1.seconds)
+  c.sleep(0.millis)
+  c.advance((-5).millis)
+  sys.out.print_line("${a} ${b} ${c.now().unix_millis} ${c.ticks()} ${t.clock.now().unix_millis}")
+  let m = Clock.fake(9223372036854775800)
+  m.advance(1000.millis)
+  sys.out.print_line("${m.now().unix_millis} ${m.ticks()}")
+  let s = Clock.fake(7)
+  sys.out.print_line("${s.now().format_iso()} ${s} ${sys.clock}")
+  let first = sys.clock.ticks()
+  sys.clock.sleep(20.millis)
+  let later = sys.clock.ticks()
+  sys.out.print_line("${first.to_millis() == 0} ${later.to_millis() >= 20}")
+}

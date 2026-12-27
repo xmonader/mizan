@@ -1,0 +1,49 @@
+// Tasks share one generator, fake clock and fake file system: every draw, step and line is
+// counted once, whatever the schedule (run with MIZAN_SCHEDULE=parallel too).
+// expect-output: true true 4000 4000 8 true
+import std.rand.{Rng}
+import std.time.{Clock}
+import std.fs.{Fs, Path}
+
+fn work(r: Rng, c: Clock, fs: Fs, i: Int) -> List[Int] {
+  var xs: List[Int] = []
+  var k = 0
+  while k < 500 {
+    xs.push(r.next_u32())
+    c.advance(1.millis)
+    let _a = fs.append_text(Path.from("log"), ".")
+    let mine = Fs.fake()
+    let _b = mine.write_text(Path.from("x"), "y")
+    let _c = fs.under(Path.from("d")).read_only().exists(Path.from("x"))
+    let _d = Rng.seeded(k).int_in(0, 9)
+    k += 1
+  }
+  let _w = fs.write_text(Path.from("d/t${i}"), "done")
+  xs
+}
+
+fn main(sys: System) -> Unit {
+  let r = Rng.seeded(9)
+  let c = Clock.fake(0)
+  let fs = Fs.fake()
+  let _m = fs.create_dir_all(Path.from("d"))
+  let got = scope(deadline: none) { s =>
+    var ts = []
+    for i in 0..<8 {
+      ts.push(s.spawn(fn() => work(r, c: c, fs: fs, i: i)))
+    }
+    var all: List[Int] = []
+    for t in ts {
+      all = all.concat(t.join())
+    }
+    all
+  }
+  let one = Rng.seeded(9)
+  var want: List[Int] = []
+  for _i in 0..<4000 {
+    want.push(one.next_u32())
+  }
+  sys.out.print_line(
+    "${got.sort() == want.sort()} ${r.next_u32() == one.next_u32()} ${c.now().unix_millis} ${fs.read_text(Path.from("log")).or("").len()} ${fs.list_dir(Path.from("d")).or([]).len()} ${got.len() == 4000}",
+  )
+}

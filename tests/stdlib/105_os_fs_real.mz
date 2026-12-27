@@ -1,0 +1,90 @@
+// The real file system, with the operating system's errors. Works under target/.
+// expect-output: Ok(()) Ok(()) Ok(())
+// expect-output: Ok(()) Ok(()) Ok("one twö") Ok([111, 110, 101, 32, 116, 119, 195, 182])
+// expect-output: Ok(()) Ok(FileInfo(size: 1, is_dir: false)) Ok(["b", "f"])
+// expect-output: Ok(true) true false false
+// expect-output: Err(IoError(message: "D/zz: No such file or directory (os error 2)"))
+// expect-output: Err(IoError(message: "D: Is a directory (os error 21)"))
+// expect-output: Err(FsNotFound(path: "D/zz"))
+// expect-output: Err(FsOther(path: "D", message: "Is a directory (os error 21)"))
+// expect-output: Err(FsOther(path: "D/a/f", message: "Not a directory (os error 20)"))
+// expect-output: Err(FsNotFound(path: ""))
+// expect-output: Err(FsOther(path: "D/a/f/g", message: "Not a directory (os error 20)"))
+// expect-output: Err(FsOther(path: "D", message: "Is a directory (os error 21)"))
+// expect-output: Err(FsNotFound(path: "D/no/x"))
+// expect-output: Err(FsOther(path: "D/a", message: "Is a directory (os error 21)"))
+// expect-output: Err(FsExists(path: "D/a/f"))
+// expect-output: Err(FsOther(path: "D/a/f/g", message: "Not a directory (os error 20)"))
+// expect-output: Err(FsNotFound(path: "D/zz"))
+// expect-output: Err(FsOther(path: "D/a", message: "Is a directory (os error 21)"))
+// expect-output: Err(FsNotFound(path: "D/zz"))
+// expect-output: Err(FsOther(path: "D/a/f", message: "Is a directory (os error 21)"))
+// expect-output: Err(IoError(message: "D/zz: No such file or directory (os error 2)"))
+// expect-output: false Err(FsOther(path: "D/a0b", message: "file name contained an unexpected NUL byte")) Err(IoError(message: "D/a0b: file name contained an unexpected NUL byte"))
+// expect-output: Err(IoError(message: "D/bin: stream did not contain valid UTF-8")) Ok([97, 255, 98]) Ok(["a", "bin", "n�"])
+// expect-output: Ok(()) false Ok("x") Ok(()) false
+import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
+import std.process.{Process, ProcessOutput}
+
+fn p(s: String) -> Path = Path.from(s)
+
+fn tail(s: String, dir: String) -> String = s.replace(dir, "D").replace(String.from_codes([0]), "0")
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let fs = sys.fs
+  let dir = "../../target/test_os_real_${sys.rng.int_in(0, 1000000000000)}"
+  let _a = out.print_line(
+    "${fs.create_dir_all(p(dir + "/a/b/c"))} ${fs.create_dir_all(p(dir + "/a/./b//"))} ${fs.create_dir_all(p(""))}",
+  )
+  let f = p(dir + "/a/f")
+  let _b = out.print_line(
+    "${fs.write_text(f, "one")} ${fs.append_text(f, " twö")} ${fs.read_text(f)} ${fs.read_bytes(f)}",
+  )
+  let _c = out.print_line(
+    "${fs.write_text(f, "x")} ${fs.metadata(f)} ${fs.list_dir(p(dir + "/a"))}",
+  )
+  let _d = out.print_line(
+    "${fs.metadata(p(dir + "/a/b")).map(fn(m) => m.is_dir)} ${fs.exists(f)} ${fs.exists(p(dir + "/zz"))} ${fs.exists(p(""))}",
+  )
+  let errs = [
+    "${fs.read_text(p(dir + "/zz"))}",
+    "${fs.read_text(p(dir))}",
+    "${fs.read_bytes(p(dir + "/zz"))}",
+    "${fs.read_bytes(p(dir))}",
+    "${fs.list_dir(p(dir + "/a/f"))}",
+    "${fs.list_dir(p(""))}",
+    "${fs.metadata(p(dir + "/a/f/g"))}",
+    "${fs.write_text(p(dir), "x")}",
+    "${fs.write_text(p(dir + "/no/x"), "x")}",
+    "${fs.append_text(p(dir + "/a"), "x")}",
+    "${fs.create_dir_all(p(dir + "/a/f"))}",
+    "${fs.create_dir_all(p(dir + "/a/f/g"))}",
+    "${fs.remove_file(p(dir + "/zz"))}",
+    "${fs.remove_file(p(dir + "/a"))}",
+    "${fs.rename(p(dir + "/zz"), p(dir + "/yy"))}",
+    "${fs.rename(p(dir + "/a/f"), p(dir + "/a/b"))}",
+    "${fs.read_only().read_text(p(dir + "/zz"))}",
+  ]
+  for e in errs {
+    let _e = out.print_line(tail(e, dir: dir))
+  }
+  let nul = String.from_codes([97, 0, 98])
+  let _f = out.print_line(
+    "${fs.exists(p(dir + "/a/f" + String.from_codes([0])))} ${tail("${fs.write_text(p(dir + "/" + nul), "x")}", dir: dir)} ${tail("${fs.read_text(p(dir + "/" + nul))}", dir: dir)}",
+  )
+  let _u = sys.process.run(
+    "sh",
+    ["-c", "printf 'a\\377b' > \"$0/bin\"; : > \"$0/$(printf 'n\\377')\"", dir],
+  )
+  let _g = out.print_line(
+    tail(
+      "${fs.read_text(p(dir + "/bin"))} ${fs.read_bytes(p(dir + "/bin"))} ${fs.list_dir(p(dir))}",
+      dir: dir,
+    ),
+  )
+  let _h = out.print_line(
+    "${fs.rename(f, p(dir + "/g"))} ${fs.exists(f)} ${fs.read_text(p(dir + "/g"))} ${fs.remove_file(p(dir + "/g"))} ${fs.exists(p(dir + "/g"))}",
+  )
+  let _z = sys.process.run("rm", ["-rf", dir])
+}

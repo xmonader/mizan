@@ -1,0 +1,14 @@
+// A link inside the root that points out of it cannot be narrowed to.
+// expect-panic: `under(out)` escapes the root
+import std.fs.{Fs, Path}
+import std.process.{Process, ProcessOutput}
+
+fn main(sys: System) -> Unit {
+  // one fixed directory, made once and reused: a panic leaves no way to clean up after it
+  let dir = "../../target/test_os_under_link"
+  let _a = sys.fs.create_dir_all(Path.from(dir))
+  let _b = sys.process.run("ln", ["-sn", "/", dir + "/out"])
+  let box = sys.fs.under(Path.from(dir))
+  let _x = box.under(Path.from("out"))
+  sys.out.print_line("unreachable")
+}

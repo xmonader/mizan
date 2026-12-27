@@ -1,0 +1,25 @@
+// Environment: fake pairs keep duplicates and are sorted by name then value; the first wins.
+// expect-output: [("", "empty"), ("Z", "1"), ("a", "a"), ("a", "z"), ("b", "2"), ("é", "ü")] Some("z") Some("empty") Some("ü") None
+// expect-output: [] None
+// expect-output: true true None None None
+import std.env.{Env}
+
+fn main(sys: System) -> Unit {
+  let e = Env.fake([("b", "2"), ("a", "z"), ("Z", "1"), ("a", "a"), ("", "empty"), ("é", "ü")])
+  let f = e
+  sys.out.print_line("${f.vars()} ${e.get("a")} ${e.get("")} ${e.get("é")} ${e.get("A")}")
+  sys.out.print_line("${Env.fake([]).vars()} ${Env.fake([]).get("PATH")}")
+  let real = sys.env.vars()
+  var sorted = true
+  var path = ""
+  var i = 0
+  while i < real.len() {
+    let (k, v) = real[i]
+    if i > 0 and real[i - 1].0 > k { sorted = false }
+    if k == "PATH" { path = v }
+    i += 1
+  }
+  sys.out.print_line(
+    "${sorted} ${Some(path) == sys.env.get("PATH")} ${sys.env.get("")} ${sys.env.get("PATH=")} ${sys.env.get("PATH" + String.from_codes([0]))}",
+  )
+}

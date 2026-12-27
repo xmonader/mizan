@@ -1,0 +1,68 @@
+// Processes: no shell, both outputs collected at once (each far larger than a pipe's buffer),
+// lossy UTF-8, signals, and the operating system's errors.
+// expect-output: 0 [$HOME; echo no | *] []
+// expect-output: 0 2000000 2000000
+// expect-output: -1 [before]
+// expect-output: 7 [a�b] [é]
+// expect-output: 0 [] []
+// expect-output: Err(IoError(message: "/no/such/program: No such file or directory (os error 2)"))
+// expect-output: Err(IoError(message: "mizan-surely-no-such-program: No such file or directory (os error 2)"))
+// expect-output: Err(IoError(message: ": No such file or directory (os error 2)"))
+// expect-output: Err(IoError(message: "../stdlib: Permission denied (os error 13)"))
+// expect-output: Err(IoError(message: "./110_os_process.mz: Permission denied (os error 13)"))
+// expect-output: true true
+// expect-output: 200 0
+import std.process.{Process, ProcessOutput}
+
+fn sh(p: Process, script: String) -> String {
+  match p.run("sh", ["-c", script]) {
+    Ok(o) => "${o.status} [${o.stdout}] [${o.stderr}]"
+    Err(e) => e.message
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let pr = sys.process
+  match pr.run("echo", ["-n", "$HOME;", "echo", "no", "|", "*"]) {
+    Ok(o) => sys.out.print_line("${o.status} [${o.stdout}] [${o.stderr}]")
+    Err(e) => sys.out.print_line(e.message)
+  }
+  match pr.run(
+    "sh",
+    [
+      "-c",
+      "i=0; while [ $i -lt 20 ]; do head -c 100000 /dev/zero | tr '\\0' o; head -c 100000 /dev/zero | tr '\\0' e >&2; i=$((i+1)); done",
+    ],
+  ) {
+    Ok(o) => sys.out.print_line("${o.status} ${o.stdout.len()} ${o.stderr.len()}")
+    Err(e) => sys.out.print_line(e.message)
+  }
+  match pr.run("sh", ["-c", "printf before; kill -9 $$"]) {
+    Ok(o) => sys.out.print_line("${o.status} [${o.stdout}]")
+    Err(e) => sys.out.print_line(e.message)
+  }
+  sys.out.print_line(sh(pr, script: "printf 'a\\377b'; printf '\\303\\251' >&2; exit 7"))
+  sys.out.print_line(sh(pr, script: "cat"))
+  sys.out.print_line("${pr.run("/no/such/program", ["x"])}")
+  sys.out.print_line("${pr.run("mizan-surely-no-such-program", [])}")
+  sys.out.print_line("${pr.run("", [])}")
+  sys.out.print_line("${pr.run("../stdlib", [])}")
+  sys.out.print_line("${pr.run("./110_os_process.mz", [])}")
+  let nul = String.from_codes([0])
+  sys.out.print_line("${pr.run("echo" + nul, []).is_err()} ${pr.run("echo", [nul]).is_err()}")
+  var ran = 0
+  var failed = 0
+  var i = 0
+  while i < 200 {
+    // more runs than a process may keep descriptors for, if any leaked
+    match pr.run("sh", ["-c", "test $(ls /proc/self/fd 2>/dev/null | wc -l) -lt 40"]) {
+      Ok(o) => {
+        ran += 1
+        if o.status != 0 { failed += 1 }
+      }
+      Err(_) => { failed += 1 }
+    }
+    i += 1
+  }
+  sys.out.print_line("${ran} ${failed}")
+}
