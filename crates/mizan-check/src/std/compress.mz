@@ -8,6 +8,8 @@
 // The inner loops keep their state in local variables, because a call per byte is costly.
 module std.compress
 
+import std.crypto.{Crc32}
+
 // `offset` is a byte offset into the compressed input.
 pub record CompressError {
   message: String
@@ -178,30 +180,6 @@ fn cz_zeros(n: Int) -> List[Int] {
     xs.push(0)
   }
   xs
-}
-
-// The table for CRC-32 (polynomial 0xEDB88320, as in RFC 1952 section 8): the effect of each byte.
-fn cz_crc_table() -> List[Int] {
-  var table: List[Int] = []
-  for n in 0..<256 {
-    var c = n
-    for k in 0..<8 {
-      c = if c.bit_and(1) == 1 { c.shift_right(1).bit_xor(3988292384) } else { c.shift_right(1) }
-    }
-    table.push(c)
-  }
-  table
-}
-
-// The CRC-32 of `data[lo..<hi]`.
-fn cz_crc32(data: Bytes, lo: Int, hi: Int, table: List[Int]) -> Int {
-  var crc = 4294967295
-  var i = lo
-  while i < hi {
-    crc = table[crc.bit_xor(data[i]).bit_and(255)].bit_xor(crc.shift_right(8))
-    i += 1
-  }
-  crc.bit_xor(4294967295)
 }
 
 // Adler-32 (RFC 1950 section 9). 5552 bytes is the most that can be added before reducing.
@@ -605,7 +583,7 @@ fn cz_latin1(data: Bytes, lo: Int, hi: Int) -> String = String.from_codes(
 )
 
 // The member header at `start`, and where its compressed data begins.
-fn cz_member(data: Bytes, start: Int, table: List[Int]) -> Result[CzMember, CompressError] {
+fn cz_member(data: Bytes, start: Int) -> Result[CzMember, CompressError] {
   let n = data.len()
   if n - start < 2 { return Err(cz_truncated(n)) }
   if data[start] != 31 or data[start + 1] != 139 {
@@ -642,7 +620,7 @@ fn cz_member(data: Bytes, start: Int, table: List[Int]) -> Result[CzMember, Comp
   }
   if flags.bit_and(2) != 0 {
     if n - p < 2 { return Err(cz_truncated(n)) }
-    if data[p] + data[p + 1] * 256 != cz_crc32(data, lo: start, hi: p, table: table).bit_and(65535) {
+    if data[p] + data[p + 1] * 256 != Crc32.checksum(data.slice(start, p)).bit_and(65535) {
       return Err(cz_bad(p, message: "header CRC does not match"))
     }
     p += 2
@@ -666,15 +644,14 @@ fn cz_all_zero(data: Bytes, from: Int) -> Bool {
 fn cz_gzip_decompress(data: Bytes, max_size: Int) -> Result[Bytes, CompressError] {
   let n = data.len()
   let fixed = cz_tables()?
-  let table = cz_crc_table()
   var out = Bytes.empty()
   var pos = 0
   var first = true
   while first or pos < n and not (data[pos] == 0 and cz_all_zero(data, from: pos)) {
-    let m = cz_member(data, start: pos, table: table)?
+    let m = cz_member(data, start: pos)?
     let r = cz_inflate(data, start: m.body, limit: max_size - out.len(), fixed: fixed)?
     if n - r.end < 8 { return Err(cz_truncated(n)) }
-    if cz_le32(data, i: r.end) != cz_crc32(r.out, lo: 0, hi: r.out.len(), table: table) {
+    if cz_le32(data, i: r.end) != Crc32.checksum(r.out) {
       return Err(cz_bad(r.end, message: "CRC-32 does not match"))
     }
     if cz_le32(data, i: r.end + 4) != r.out.len() % 4294967296 {
@@ -1273,7 +1250,7 @@ fn cz_gzip_compress(data: Bytes, level: CompressLevel, mtime: Int) -> Bytes {
   // Operating system: unknown.
   head.push(255)
   var out = cz_deflate(data, level: level, start: head)
-  out.push_u32_le(cz_crc32(data, lo: 0, hi: data.len(), table: cz_crc_table()))
+  out.push_u32_le(Crc32.checksum(data))
   out.push_u32_le(data.len() % 4294967296)
   out
 }
@@ -1331,7 +1308,7 @@ impl Gzip {
 
   // The header of the first member; the compressed data is not looked at.
   fn header(data: Bytes) -> Result[GzipHeader, CompressError] {
-    let m = cz_member(data, start: 0, table: cz_crc_table())?
+    let m = cz_member(data, start: 0)?
     Ok(m.header)
   }
 }
