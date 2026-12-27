@@ -314,7 +314,7 @@ fn __derive_hash(d: Decl) -> Code {
 fn __sized(name: String) -> Bool = ["Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"].contains(name)
 
 fn __cmp_one(x: Code, y: Code, t: TypeRef, rest: Code) -> Code {
-  if t.name == "Int" or t.name == "Float64" or t.name == "String" or __sized(t.name) {
+  if t.name == "Int" or t.name == "Float64" or t.name == "String" or t.name == "Bytes" or __sized(t.name) {
     return quote { if $x < $y { -1 } else if $x > $y { 1 } else { $rest } }
   }
   if t.name == "Bool" {
@@ -403,6 +403,9 @@ fn __enc(v: Code, t: TypeRef) -> Code {
   if t.name == "String" {
     return quote { json_escape($v) }
   }
+  if t.name == "Bytes" {
+    return quote { "[" + ($v).to_list().map(fn(x) => x.to_string()).join(",") + "]" }
+  }
   if t.name == "List" and t.args.len() == 1 {
     let inner = __enc(ident("x"), t: t.args[0])
     return quote { "[" + ($v).map(fn(x) => $inner).join(",") + "]" }
@@ -427,6 +430,9 @@ fn __dec(j: Code, t: TypeRef) -> Code {
   }
   if t.name == "String" {
     return quote { json_str($j) }
+  }
+  if t.name == "Bytes" {
+    return quote { json_list_of($j, f: fn(x) => json_int(x)).and_then(fn(l) => Bytes.from_list(l)) }
   }
   if t.name == "List" and t.args.len() == 1 {
     let inner = __dec(ident("x"), t: t.args[0])
