@@ -1,0 +1,279 @@
+// std.encoding: hex, base64 and base64url (RFC 4648) and URL percent-encoding.
+// Decoders are strict and return `Err(EncodingError)`; `offset` is a byte offset (from 0) into
+// the UTF-8 of the text being decoded. Every function takes time linear in its input.
+module std.encoding
+
+pub record EncodingError {
+  message: String
+  offset: Int
+}
+
+// Namespaces for the functions below (`Hex.encode(b)`).
+pub record Hex {}
+
+pub record Base64 {}
+
+pub record Base64Url {}
+
+pub record Percent {}
+
+fn en_err(message: String, offset: Int) -> EncodingError = EncodingError(
+  message: message,
+  offset: offset,
+)
+
+// The text of bytes that are known to be ASCII.
+fn en_ascii(b: Bytes) -> String {
+  match b.to_text() {
+    Ok(s) => s
+    Err(m) => m
+  }
+}
+
+fn en_digit(n: Int) -> Int = if n < 10 { 48 + n } else { 87 + n }
+
+// The value of a hex digit in either case, or -1.
+fn en_hex_value(c: Int) -> Int {
+  if c >= 48 and c <= 57 { return c - 48 }
+  if c >= 97 and c <= 102 { return c - 87 }
+  if c >= 65 and c <= 70 { return c - 55 }
+  -1
+}
+
+fn en_hex(data: Bytes) -> String {
+  var out = Bytes.empty()
+  for x in data {
+    out.push(en_digit(x / 16))
+    out.push(en_digit(x % 16))
+  }
+  en_ascii(out)
+}
+
+fn en_unhex(text: String) -> Result[Bytes, EncodingError] {
+  let s = Bytes.from_text(text)
+  var out = Bytes.empty()
+  var high = 0
+  var i = 0
+  while i < s.len() {
+    let v = en_hex_value(s[i])
+    if v < 0 { return Err(en_err("invalid hex character", offset: i)) }
+    if i % 2 == 0 { high = v } else { out.push(high * 16 + v) }
+    i += 1
+  }
+  if s.len() % 2 != 0 { return Err(en_err("odd number of hex digits", offset: s.len())) }
+  Ok(out)
+}
+
+// The character for the 6-bit value `n`; `url` selects the base64url alphabet.
+fn en_b64_char(n: Int, url: Bool) -> Int {
+  if n < 26 { return 65 + n }
+  if n < 52 { return 71 + n }
+  if n < 62 { return n - 4 }
+  if n == 62 { return if url { 45 } else { 43 } }
+  if url { 95 } else { 47 }
+}
+
+// The 6-bit value of a character, or -1 when it is not in the alphabet.
+fn en_b64_value(c: Int, url: Bool) -> Int {
+  if c >= 65 and c <= 90 { return c - 65 }
+  if c >= 97 and c <= 122 { return c - 71 }
+  if c >= 48 and c <= 57 { return c + 4 }
+  if c == (if url { 45 } else { 43 }) { return 62 }
+  if c == (if url { 95 } else { 47 }) { return 63 }
+  -1
+}
+
+fn en_b64(data: Bytes, url: Bool, pad: Bool) -> String {
+  var out = Bytes.empty()
+  let n = data.len()
+  var i = 0
+  while i + 3 <= n {
+    let v = data[i] * 65536 + data[i + 1] * 256 + data[i + 2]
+    out.push(en_b64_char(v / 262144, url: url))
+    out.push(en_b64_char(v / 4096 % 64, url: url))
+    out.push(en_b64_char(v / 64 % 64, url: url))
+    out.push(en_b64_char(v % 64, url: url))
+    i += 3
+  }
+  if n - i == 1 {
+    let v = data[i]
+    out.push(en_b64_char(v / 4, url: url))
+    out.push(en_b64_char(v % 4 * 16, url: url))
+    if pad {
+      out.push(61)
+      out.push(61)
+    }
+  }
+  if n - i == 2 {
+    let v = data[i] * 256 + data[i + 1]
+    out.push(en_b64_char(v / 1024, url: url))
+    out.push(en_b64_char(v / 16 % 64, url: url))
+    out.push(en_b64_char(v % 16 * 4, url: url))
+    if pad { out.push(61) }
+  }
+  en_ascii(out)
+}
+
+// Where the `=` padding starts, after checking that it is what `pad` calls for.
+fn en_b64_body(s: Bytes, pad: Bool) -> Result[Int, EncodingError] {
+  let n = s.len()
+  var d = 0
+  while d < n {
+    if s[d] == 61 { break }
+    d += 1
+  }
+  if not pad {
+    if d < n { return Err(en_err("unexpected padding", offset: d)) }
+    if d % 4 == 1 { return Err(en_err("invalid length", offset: n)) }
+    return Ok(d)
+  }
+  var i = d
+  while i < n {
+    if s[i] != 61 { return Err(en_err("data after padding", offset: i)) }
+    i += 1
+  }
+  if d % 4 == 1 { return Err(en_err("invalid length", offset: d)) }
+  let want = (4 - d % 4) % 4
+  if n - d < want { return Err(en_err("missing padding", offset: n)) }
+  if n - d > want { return Err(en_err("unexpected padding", offset: d + want)) }
+  Ok(d)
+}
+
+// Errors are reported in this order: the first character outside the alphabet before any `=`,
+// then padding and length, then trailing bits.
+fn en_unb64(text: String, url: Bool, pad: Bool) -> Result[Bytes, EncodingError] {
+  let s = Bytes.from_text(text)
+  var out = Bytes.empty()
+  var acc = 0
+  var bits = 0
+  var i = 0
+  while i < s.len() {
+    let c = s[i]
+    if c == 61 { break }
+    let v = en_b64_value(c, url: url)
+    if v < 0 { return Err(en_err("invalid base64 character", offset: i)) }
+    acc = acc * 64 + v
+    bits += 6
+    if bits >= 8 {
+      bits -= 8
+      let unit = if bits == 0 { 1 } else if bits == 2 { 4 } else { 16 }
+      out.push(acc / unit)
+      acc = acc % unit
+    }
+    i += 1
+  }
+  let body = en_b64_body(s, pad: pad)?
+  if acc != 0 { return Err(en_err("non-zero trailing bits", offset: body - 1)) }
+  Ok(out)
+}
+
+// The characters RFC 3986 calls unreserved: letters, digits, `-`, `.`, `_` and `~`.
+fn en_unreserved(c: Int) -> Bool {
+  if c >= 65 and c <= 90 or c >= 97 and c <= 122 { return true }
+  c >= 48 and c <= 57 or c == 45 or c == 46 or c == 95 or c == 126
+}
+
+fn en_upper(n: Int) -> Int = if n < 10 { 48 + n } else { 55 + n }
+
+fn en_percent(text: String) -> String {
+  var out = Bytes.empty()
+  for c in Bytes.from_text(text) {
+    if en_unreserved(c) {
+      out.push(c)
+    } else {
+      out.push(37)
+      out.push(en_upper(c / 16))
+      out.push(en_upper(c % 16))
+    }
+  }
+  en_ascii(out)
+}
+
+// The offset in `s` (whose escapes are all well formed) of the text behind decoded byte `k`.
+fn en_source_offset(s: Bytes, k: Int) -> Int {
+  var i = 0
+  var done = 0
+  while done < k {
+    i += if s[i] == 37 { 3 } else { 1 }
+    done += 1
+  }
+  i
+}
+
+fn en_unpercent(text: String) -> Result[String, EncodingError] {
+  let s = Bytes.from_text(text)
+  let n = s.len()
+  var out = Bytes.empty()
+  var i = 0
+  while i < n {
+    let c = s[i]
+    if c != 37 {
+      out.push(c)
+      i += 1
+    } else {
+      let high = if i + 2 < n { en_hex_value(s[i + 1]) } else { -1 }
+      let low = if i + 2 < n { en_hex_value(s[i + 2]) } else { -1 }
+      if high < 0 or low < 0 { return Err(en_err("malformed percent escape", offset: i)) }
+      out.push(high * 16 + low)
+      i += 3
+    }
+  }
+  match out.to_text() {
+    Ok(t) => Ok(t)
+    Err(m) => {
+      // `m` is "invalid UTF-8 at byte offset k", k counting decoded bytes.
+      let k = match Int.parse(m.slice(29, m.len())) {
+        Ok(v) => v
+        Err(_) => 0
+      }
+      Err(en_err("invalid UTF-8", offset: en_source_offset(s, k: k)))
+    }
+  }
+}
+
+impl Hex {
+  // Two lower-case digits per byte.
+  fn encode(data: Bytes) -> String = en_hex(data)
+
+  // Digits in either case; no prefix, spaces or separators.
+  fn decode(text: String) -> Result[Bytes, EncodingError] = en_unhex(text)
+}
+
+impl Base64 {
+  // With `=` padding.
+  fn encode(data: Bytes) -> String = en_b64(data, url: false, pad: true)
+
+  fn encode_nopad(data: Bytes) -> String = en_b64(data, url: false, pad: false)
+
+  // Requires the padding.
+  fn decode(text: String) -> Result[Bytes, EncodingError] = en_unb64(text, url: false, pad: true)
+
+  // Rejects padding.
+  fn decode_nopad(text: String) -> Result[Bytes, EncodingError] = en_unb64(
+    text,
+    url: false,
+    pad: false,
+  )
+}
+
+impl Base64Url {
+  fn encode(data: Bytes) -> String = en_b64(data, url: true, pad: true)
+
+  fn encode_nopad(data: Bytes) -> String = en_b64(data, url: true, pad: false)
+
+  fn decode(text: String) -> Result[Bytes, EncodingError] = en_unb64(text, url: true, pad: true)
+
+  fn decode_nopad(text: String) -> Result[Bytes, EncodingError] = en_unb64(
+    text,
+    url: true,
+    pad: false,
+  )
+}
+
+impl Percent {
+  // One URL component: everything but the unreserved characters becomes `%XX` per UTF-8 byte.
+  fn encode(text: String) -> String = en_percent(text)
+
+  // `+` stays `+`, and characters that are not `%` pass through unchanged.
+  fn decode(text: String) -> Result[String, EncodingError] = en_unpercent(text)
+}

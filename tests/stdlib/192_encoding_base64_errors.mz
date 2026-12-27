@@ -1,0 +1,66 @@
+// Strict base64 decoding: bad characters, bad padding, bad lengths and non-zero trailing bits.
+// expect-output: Err(EncodingError(message: "missing padding", offset: 2))
+// expect-output: Err(EncodingError(message: "missing padding", offset: 3))
+// expect-output: Err(EncodingError(message: "missing padding", offset: 3))
+// expect-output: Err(EncodingError(message: "unexpected padding", offset: 4))
+// expect-output: Err(EncodingError(message: "unexpected padding", offset: 4))
+// expect-output: Err(EncodingError(message: "unexpected padding", offset: 4))
+// expect-output: Err(EncodingError(message: "unexpected padding", offset: 0))
+// expect-output: Err(EncodingError(message: "invalid length", offset: 1))
+// expect-output: Err(EncodingError(message: "invalid length", offset: 1))
+// expect-output: Err(EncodingError(message: "invalid length", offset: 5))
+// expect-output: Err(EncodingError(message: "data after padding", offset: 4))
+// expect-output: Err(EncodingError(message: "data after padding", offset: 4))
+// expect-output: Err(EncodingError(message: "non-zero trailing bits", offset: 1))
+// expect-output: Err(EncodingError(message: "non-zero trailing bits", offset: 2))
+// expect-output: Err(EncodingError(message: "non-zero trailing bits", offset: 5))
+// expect-output: Err(EncodingError(message: "invalid base64 character", offset: 3))
+// expect-output: Err(EncodingError(message: "invalid base64 character", offset: 4))
+// expect-output: Err(EncodingError(message: "invalid base64 character", offset: 2))
+// expect-output: Err(EncodingError(message: "invalid base64 character", offset: 2))
+// expect-output: Err(EncodingError(message: "invalid base64 character", offset: 0))
+// expect-output: Err(EncodingError(message: "invalid base64 character", offset: 2))
+// expect-output: Err(EncodingError(message: "unexpected padding", offset: 2))
+// expect-output: Err(EncodingError(message: "unexpected padding", offset: 3))
+// expect-output: Err(EncodingError(message: "invalid length", offset: 1))
+// expect-output: Err(EncodingError(message: "invalid length", offset: 5))
+// expect-output: Err(EncodingError(message: "non-zero trailing bits", offset: 1))
+// expect-output: Err(EncodingError(message: "non-zero trailing bits", offset: 2))
+// expect-output: Err(EncodingError(message: "invalid base64 character", offset: 2))
+// expect-output: Err(EncodingError(message: "invalid base64 character", offset: 2))
+// expect-output: Err(EncodingError(message: "invalid base64 character", offset: 2))
+import std.encoding.{Base64, Base64Url}
+
+fn main(sys: System) -> Unit {
+  for s in [
+    "Zg",
+    "Zg=",
+    "Zm8",
+    "Zg===",
+    "Zm9v=",
+    "Zm9v====",
+    "=",
+    "Z",
+    "Z===",
+    "Zm9vY",
+    "Zg==Zg==",
+    "Zm8=x",
+    "Zh==",
+    "Zm9=",
+    "Zm9vZh==",
+    "Zm9 v",
+    "Zm9v\n",
+    "Zm-v",
+    "Zm_v",
+    "é",
+    "Zm!",
+  ] {
+    sys.out.print_line("${Base64.decode(s)}")
+  }
+  for s in ["Zg==", "Zm8=", "Z", "Zm9vY", "Zh", "Zm9", "Zm 9"] {
+    sys.out.print_line("${Base64.decode_nopad(s)}")
+  }
+  for s in ["Zm+v", "Zm/v"] {
+    sys.out.print_line("${Base64Url.decode(s)}")
+  }
+}

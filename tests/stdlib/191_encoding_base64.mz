@@ -1,0 +1,39 @@
+// std.encoding base64 and base64url: the test vectors of RFC 4648 section 10, with and
+// without padding, then the two characters where the alphabets differ and every length to 300.
+// expect-output: "" "" "" "" true
+// expect-output: "Zg==" "Zg" "Zg==" "Zg" true
+// expect-output: "Zm8=" "Zm8" "Zm8=" "Zm8" true
+// expect-output: "Zm9v" "Zm9v" "Zm9v" "Zm9v" true
+// expect-output: "Zm9vYg==" "Zm9vYg" "Zm9vYg==" "Zm9vYg" true
+// expect-output: "Zm9vYmE=" "Zm9vYmE" "Zm9vYmE=" "Zm9vYmE" true
+// expect-output: "Zm9vYmFy" "Zm9vYmFy" "Zm9vYmFy" "Zm9vYmFy" true
+// expect-output: +/+//g== -_-__g==
+// expect-output: round trips: true
+import std.encoding.{Base64, Base64Url}
+
+fn main(sys: System) -> Unit {
+  for s in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+    let b = Bytes.from_text(s)
+    let p = Base64.encode(b)
+    let q = Base64.encode_nopad(b)
+    let back = Base64.decode(p) == Ok(b) and Base64.decode_nopad(q) == Ok(b) and Base64Url.decode(
+      Base64Url.encode(b),
+    ) == Ok(b) and Base64Url.decode_nopad(Base64Url.encode_nopad(b)) == Ok(b)
+    sys.out.print_line(
+      "\"${p}\" \"${q}\" \"${Base64Url.encode(b)}\" \"${Base64Url.encode_nopad(b)}\" ${back}",
+    )
+  }
+  let odd = match Bytes.from_list([251, 255, 191, 254]) {
+    Ok(b) => b
+    Err(_) => Bytes.empty()
+  }
+  sys.out.print_line("${Base64.encode(odd)} ${Base64Url.encode(odd)}")
+  var b = Bytes.empty()
+  var ok = true
+  for i in 0..<300 {
+    b.push(i * 37 % 256)
+    ok = ok and Base64.decode(Base64.encode(b)) == Ok(b)
+    ok = ok and Base64Url.decode_nopad(Base64Url.encode_nopad(b)) == Ok(b)
+  }
+  sys.out.print_line("round trips: ${ok}")
+}

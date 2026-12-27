@@ -1,0 +1,34 @@
+// std.encoding hex. The first values are the BASE16 vectors of RFC 4648 section 10 (lower case here).
+// expect-output:
+// expect-output: 66
+// expect-output: 666f
+// expect-output: 666f6f
+// expect-output: 666f6f62
+// expect-output: 666f6f6261
+// expect-output: 666f6f626172
+// expect-output: Ok(Bytes(00 ff ab cd ef))
+// expect-output: Ok(Bytes())
+// expect-output: all 256 bytes: true
+// expect-output: Err(EncodingError(message: "odd number of hex digits", offset: 3))
+// expect-output: Err(EncodingError(message: "invalid hex character", offset: 1))
+// expect-output: Err(EncodingError(message: "invalid hex character", offset: 2))
+// expect-output: Err(EncodingError(message: "invalid hex character", offset: 2))
+// expect-output: Err(EncodingError(message: "invalid hex character", offset: 1))
+// expect-output: Err(EncodingError(message: "invalid hex character", offset: 2))
+import std.encoding.{Hex}
+
+fn main(sys: System) -> Unit {
+  for s in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+    sys.out.print_line(Hex.encode(Bytes.from_text(s)))
+  }
+  sys.out.print_line("${Hex.decode("00fFAbcDEF")}")
+  sys.out.print_line("${Hex.decode("")}")
+  var all = Bytes.empty()
+  for i in 0..<256 {
+    all.push(i)
+  }
+  sys.out.print_line("all 256 bytes: ${Hex.decode(Hex.encode(all)) == Ok(all)}")
+  for bad in ["abc", "0x12", "ab cd", "12g4", "a:", "abé"] {
+    sys.out.print_line("${Hex.decode(bad)}")
+  }
+}
