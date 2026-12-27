@@ -22,10 +22,10 @@ pub fn is_const(f: &FnDecl) -> bool {
     f.params.is_empty() && f.generics.is_empty() && f.ret.is_some() && f.expr_body && f.kind == FnKind::Normal && is_const_name(&f.name)
 }
 
+/// The counter holds the last id given out, as in the parser.
 fn fresh(n: &mut u32) -> NodeId {
-    let id = *n;
     *n += 1;
-    id
+    *n
 }
 
 fn renumber_pat(p: &mut Pattern, n: &mut u32) {
