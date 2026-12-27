@@ -97,7 +97,7 @@ Limits:
 
 - A byte cannot be passed as an `inout` argument (`M0305`): copy it to a `var` and store it back.
 - `@total` and `@proved` code cannot use `Bytes` (`M0910`).
-- `std.net`, `std.tls` and `Fs` still take and return `List[Int]`; convert with `to_list` and
+- `std.net` and `std.tls` still take and return `List[Int]`; convert with `to_list` and
   `Bytes.from_list`.
 
 ### Map and Set
@@ -134,10 +134,15 @@ and contracts cannot use one (`M0501`).
 | --- | --- | --- |
 | `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)`, `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Rng` (`sys.rng` seeded from the OS, `Rng.seeded(n)` deterministic PCG32) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffle(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
-| `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text` (`IoError`), `read_bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `under(path)`; on `Fs` also `write_text`, `append_text`, `create_dir_all`, `remove_file`, `rename`, `read_only()`; errors are `FsError` | interpreter, C and LLVM backends on Unix (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
+| `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text` (`IoError`), `read_bytes -> Bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `under(path)`; on `Fs` also `write_text`, `append_text`, `write_bytes(path, data: Bytes)`, `append_bytes`, `create_dir_all`, `remove_file`, `rename`, `read_only()`; errors are `FsError` | interpreter, C and LLVM backends on Unix (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
 | `Env` (`sys.env`, `Env.fake(pairs)`) | `get(name) -> Option[String]`, `vars()` (sorted) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Net` (`sys.net`) | `only(host)`, `only_port(p)`, `connect`, `listen`, `udp`, `tls_connect`, `tls_connect_with`, `tls_listen`; sockets and `std.http` are described in [net.md](net.md), TLS and HTTPS in [tls.md](tls.md) | interpreter, C and LLVM backends on Unix (`net.c`, `tls.c`); not wasm (`M1205`) |
 | `Process` (`sys.process`) | `run(cmd, args) -> Result[ProcessOutput, IoError]` (status, stdout, stderr), `exit(code)` | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
+
+`read_bytes`, `write_bytes` and `append_bytes` keep every byte as it is, zero bytes and invalid UTF-8
+included (`read_text` refuses invalid UTF-8 on the real file system and replaces it on `Fs.fake()`).
+`write_bytes` replaces the file and `append_bytes` creates it when missing, like the text forms. A
+native `read_bytes` reads straight into the value, so it holds a large file once.
 
 `fs.under(path)` returns a capability of the same kind rooted at `path`. Every path given to it is
 relative to that root; absolute paths and `..` components are refused with `FsEscapes(path)`, and on the

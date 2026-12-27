@@ -232,12 +232,13 @@ impl<'a> Ck<'a> {
                 let write = s == "Fs";
                 match name {
                     "read_text" => pure(vec![path()], Ty::result(Str, Ty::named("IoError")), "fs_read_text"),
-                    "read_bytes" => pure(vec![path()], fserr(Ty::list(Int)), "fs_read_bytes"),
+                    "read_bytes" => pure(vec![path()], fserr(Ty::named("Bytes")), "fs_read_bytes"),
                     "exists" => pure(vec![path()], Bool, "fs_exists"),
                     "list_dir" => pure(vec![path()], fserr(Ty::list(Str)), "fs_list_dir"),
                     "metadata" => pure(vec![path()], fserr(Ty::named("FileInfo")), "fs_metadata"),
                     "under" => pure(vec![path()], me, "fs_under"),
                     "write_text" | "append_text" if write => pure(vec![path(), Str], fserr(Unit), &format!("fs_{name}")),
+                    "write_bytes" | "append_bytes" if write => pure(vec![path(), Ty::named("Bytes")], fserr(Unit), &format!("fs_{name}")),
                     "create_dir_all" | "remove_file" if write => pure(vec![path()], fserr(Unit), &format!("fs_{name}")),
                     "rename" if write => pure(vec![path(), path()], fserr(Unit), "fs_rename"),
                     _ => None,

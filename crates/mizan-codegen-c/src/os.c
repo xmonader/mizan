@@ -521,6 +521,41 @@ static int mz_slurp(const char *p, MzSB *b) {
     if (e) free(b->p);
     return e;
 }
+/* The whole file as `Bytes` in `*out`; an errno on failure. It reads straight into the value,
+ * sized from the file's length, so a large file is held once. */
+static int mz_slurp_bytes(const char *p, V *out) {
+    int fd = mz_open(p, O_RDONLY);
+    if (fd < 0) return errno;
+    struct stat st;
+    int64_t cap = 65536;
+    /* one byte more than the file, to see its end without growing */
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0) cap = (int64_t)st.st_size + 1;
+    MzBytes *b = mz_bytes_new(0, cap);
+    int e = 0;
+    for (;;) {
+        if (b->len == b->cap) {
+            b->p = mz_realloc(b->p, mz_size(b->cap, 2));
+            b->cap *= 2;
+        }
+        ssize_t k = read(fd, b->p + b->len, (size_t)(b->cap - b->len));
+        if (k > 0) b->len += k;
+        else if (k < 0 && errno == EINTR) continue;
+        else { if (k < 0) e = errno; break; }
+    }
+    close(fd);
+    if (e) mz_drop(mz_obj(T_BYTES, b));
+    else *out = mz_obj(T_BYTES, b);
+    return e;
+}
+/* What a file write stores: the UTF-8 of a `String`, or the `Bytes` themselves. */
+static const char *mz_file_data(V v, size_t *n) {
+    if (v.t == T_BYTES) {
+        *n = (size_t)BYT(v)->len;
+        return BYT(v)->p ? (const char *)BYT(v)->p : "";
+    }
+    *n = (size_t)STR(v)->len;
+    return STR(v)->s;
+}
 static int mz_spill(const char *p, int flags, const char *data, size_t n) {
     int fd = mz_open(p, O_WRONLY | O_CREAT | flags);
     if (fd < 0) return errno;
@@ -603,7 +638,7 @@ static V mz_list_dir_at(const char *p, const MzS *shown) {
 }
 
 /* ----- the operations ----- */
-enum { FS_READ_TEXT, FS_READ_BYTES, FS_EXISTS, FS_LIST_DIR, FS_METADATA, FS_WRITE_TEXT, FS_APPEND_TEXT, FS_CREATE_DIR_ALL, FS_REMOVE_FILE, FS_RENAME };
+enum { FS_READ_TEXT, FS_READ_BYTES, FS_EXISTS, FS_LIST_DIR, FS_METADATA, FS_WRITE, FS_APPEND, FS_CREATE_DIR_ALL, FS_REMOVE_FILE, FS_RENAME };
 
 /* `Fs.fake()`: the operation `op` on the key `k`; `to` is rename's target key. */
 static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const MzS *to, const MzS *to_shown) {
@@ -616,7 +651,7 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
         out = file ? mz_ok(mz_utf8_lossy((const unsigned char *)e->data, (int64_t)e->len)) : mz_io_fail(p, "not found");
         break;
     case FS_READ_BYTES:
-        out = file ? mz_ok(mz_net_list(e->data, (int64_t)e->len)) : mz_fs_err(OSD_NOTFOUND, p, NULL);
+        out = file ? mz_ok(mz_bytes_from(e->data, (int64_t)e->len)) : mz_fs_err(OSD_NOTFOUND, p, NULL);
         break;
     case FS_EXISTS: out = mz_bool(!k->n || file || dir); break;
     case FS_LIST_DIR: {
@@ -638,15 +673,17 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
         else if (!k->n || dir) out = mz_file_info(0, 1);
         else out = mz_fs_err(OSD_NOTFOUND, p, NULL);
         break;
-    case FS_WRITE_TEXT:
-    case FS_APPEND_TEXT:
+    case FS_WRITE:
+    case FS_APPEND:
         if (!mz_parent_ok(s, k->p, k->n)) out = mz_fs_err(OSD_NOTFOUND, p, NULL);
         else if (!k->n || dir) out = mz_fs_err(OSD_OTHER, p, "is a directory");
         else {
             e = mz_ent(s, k->p, k->n, 1);
             e->file = 1;
-            if (op == FS_WRITE_TEXT) e->len = 0;
-            mz_ent_append(e, STR(a1)->s, (size_t)STR(a1)->len);
+            if (op == FS_WRITE) e->len = 0;
+            size_t dn;
+            const char *data = mz_file_data(a1, &dn);
+            mz_ent_append(e, data, dn);
             out = mz_ok(MZ_UNIT);
         }
         break;
@@ -715,20 +752,23 @@ static V mz_fs_op(int op, V r, V a0, V a1) {
     int e = 0;
     struct stat st;
     switch (op) {
-    case FS_READ_BYTES: {
-        MzSB b;
-        e = mz_slurp(t.p, &b);
-        if (!e) { out = mz_ok(mz_net_list(b.p, (int64_t)b.n)); free(b.p); goto done; }
+    case FS_READ_BYTES:
+        e = mz_slurp_bytes(t.p, &out);
+        if (!e) { out = mz_ok(out); goto done; }
         break;
-    }
     case FS_EXISTS: out = mz_bool(stat(t.p, &st) == 0); goto done;
     case FS_LIST_DIR: out = mz_list_dir_at(t.p, &p); goto done;
     case FS_METADATA:
         if (stat(t.p, &st)) { e = errno; break; }
         out = mz_file_info((int64_t)st.st_size, S_ISDIR(st.st_mode));
         goto done;
-    case FS_WRITE_TEXT: e = mz_spill(t.p, O_TRUNC, STR(a1)->s, (size_t)STR(a1)->len); break;
-    case FS_APPEND_TEXT: e = mz_spill(t.p, O_APPEND, STR(a1)->s, (size_t)STR(a1)->len); break;
+    case FS_WRITE:
+    case FS_APPEND: {
+        size_t dn;
+        const char *data = mz_file_data(a1, &dn);
+        e = mz_spill(t.p, op == FS_WRITE ? O_TRUNC : O_APPEND, data, dn);
+        break;
+    }
     case FS_CREATE_DIR_ALL: e = mz_mkdirs(t.p, t.n); break;
     case FS_REMOVE_FILE: e = unlink(t.p) ? errno : 0; break;
     default: e = rename(t.p, t2.p) ? errno : 0; break;
@@ -745,8 +785,10 @@ MZ_FS(fs_read_bytes, FS_READ_BYTES)
 MZ_FS(fs_exists, FS_EXISTS)
 MZ_FS(fs_list_dir, FS_LIST_DIR)
 MZ_FS(fs_metadata, FS_METADATA)
-MZ_FS(fs_write_text, FS_WRITE_TEXT)
-MZ_FS(fs_append_text, FS_APPEND_TEXT)
+MZ_FS(fs_write_text, FS_WRITE)
+MZ_FS(fs_append_text, FS_APPEND)
+MZ_FS(fs_write_bytes, FS_WRITE)
+MZ_FS(fs_append_bytes, FS_APPEND)
 MZ_FS(fs_create_dir_all, FS_CREATE_DIR_ALL)
 MZ_FS(fs_remove_file, FS_REMOVE_FILE)
 MZ_FS(fs_rename, FS_RENAME)

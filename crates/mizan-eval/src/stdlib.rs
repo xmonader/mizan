@@ -63,6 +63,15 @@ fn truthy(v: &Value) -> bool {
     matches!(v, Value::Bool(true))
 }
 
+/// What a file write stores: the UTF-8 of a `String`, or the `Bytes` themselves.
+fn file_data<'v>(v: &'v Value) -> &'v [u8] {
+    match v {
+        Value::Str(s) => s.as_bytes(),
+        Value::Bytes(b) => b,
+        _ => &[],
+    }
+}
+
 fn fs_err<'a>(kind: &str, path: &str, msg: Option<String>) -> Value<'a> {
     let mut f = vec![(Rc::from("path"), string(path))];
     if let Some(m) = msg {
@@ -732,7 +741,7 @@ impl<'a> Interp<'a> {
                     Err(e) => err(io_error(format!("{p}: {e}"))),
                 },
                 "fs_read_bytes" => match std::fs::read(&pb) {
-                    Ok(b) => ok(mk(b.into_iter().map(|x| Value::Int(i64::from(x))).collect())),
+                    Ok(b) => ok(Value::Bytes(Rc::new(b))),
                     Err(e) => io_fs(&p, &e),
                 },
                 "fs_exists" => Value::Bool(pb.exists()),
@@ -748,13 +757,13 @@ impl<'a> Interp<'a> {
                     Ok(md) => ok(rec("FileInfo", vec![("size", Value::Int(md.len() as i64)), ("is_dir", Value::Bool(md.is_dir()))])),
                     Err(e) => io_fs(&p, &e),
                 },
-                "fs_write_text" => match std::fs::write(&pb, str_of(a1).as_bytes()) {
+                "fs_write_text" | "fs_write_bytes" => match std::fs::write(&pb, file_data(a1)) {
                     Ok(()) => unit(),
                     Err(e) => io_fs(&p, &e),
                 },
-                "fs_append_text" => {
+                "fs_append_text" | "fs_append_bytes" => {
                     use std::io::Write as _;
-                    match std::fs::OpenOptions::new().append(true).create(true).open(&pb).and_then(|mut f| f.write_all(str_of(a1).as_bytes())) {
+                    match std::fs::OpenOptions::new().append(true).create(true).open(&pb).and_then(|mut f| f.write_all(file_data(a1))) {
                         Ok(()) => unit(),
                         Err(e) => io_fs(&p, &e),
                     }
@@ -785,7 +794,7 @@ impl<'a> Interp<'a> {
                         None => err(io_error(format!("{p}: not found"))),
                     },
                     "fs_read_bytes" => match st.files.get(&k) {
-                        Some(b) => ok(mk(b.iter().map(|x| Value::Int(i64::from(*x))).collect())),
+                        Some(b) => ok(Value::Bytes(Rc::new(b.clone()))),
                         None => fs_err("FsNotFound", &p, None),
                     },
                     "fs_exists" => Value::Bool(k.is_empty() || st.files.contains_key(&k) || st.dirs.contains(&k)),
@@ -810,17 +819,17 @@ impl<'a> Interp<'a> {
                         None if k.is_empty() || st.dirs.contains(&k) => ok(rec("FileInfo", vec![("size", Value::Int(0)), ("is_dir", Value::Bool(true))])),
                         None => fs_err("FsNotFound", &p, None),
                     },
-                    "fs_write_text" | "fs_append_text" => {
+                    "fs_write_text" | "fs_append_text" | "fs_write_bytes" | "fs_append_bytes" => {
                         if !parent_ok(st, &k) {
                             fs_err("FsNotFound", &p, None)
                         } else if k.is_empty() || st.dirs.contains(&k) {
                             fs_err("FsOther", &p, Some("is a directory".into()))
                         } else {
                             let f = st.files.entry(k).or_default();
-                            if m == "fs_write_text" {
+                            if m.starts_with("fs_write") {
                                 f.clear();
                             }
-                            f.extend_from_slice(str_of(a1).as_bytes());
+                            f.extend_from_slice(file_data(a1));
                             unit()
                         }
                     }

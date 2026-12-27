@@ -31,7 +31,7 @@ fn main(sys: System) -> Unit {
   let _f = sys.process.run("sh", ["-c", script, dir])
   let box = fs.under(p(dir + "/box"))
   let _1 = out.print_line(
-    "absolute: ${box.exists(p("/etc/passwd"))} ${box.read_bytes(p("/etc/passwd"))} ${box.read_text(p("/etc/passwd"))}",
+    "absolute: ${box.exists(p("/etc/passwd"))} ${box.read_bytes(p("/etc/passwd")).map(fn(b) => b.to_list())} ${box.read_text(p("/etc/passwd"))}",
   )
   let _2 = out.print_line(
     "dotdot: ${box.list_dir(p(".."))} ${box.metadata(p("../secret"))} ${box.write_text(p("in/../../secret"), "x")} ${box.list_dir(p("in/.."))}",
@@ -40,13 +40,13 @@ fn main(sys: System) -> Unit {
     "dir link out: ${box.read_text(p("out/secret"))} ${box.write_text(p("out/new"), "x")} ${box.list_dir(p("out"))} ${box.create_dir_all(p("out/a/b/c"))} ${box.exists(p("out/secret"))}",
   )
   let _4 = out.print_line(
-    "file link out: ${box.read_bytes(p("leak"))} ${box.write_text(p("leak"), "x")} ${box.append_text(p("leak"), "x")} ${box.remove_file(p("leak"))}",
+    "file link out: ${box.read_bytes(p("leak")).map(fn(b) => b.to_list())} ${box.write_text(p("leak"), "x")} ${box.append_text(p("leak"), "x")} ${box.remove_file(p("leak"))}",
   )
   let _5 = out.print_line(
     "dangling: ${box.write_text(p("dangle"), "x")} ${box.create_dir_all(p("dangle/x"))} ${box.exists(p("dangle"))}",
   )
   let _6 = out.print_line(
-    "sibling: ${box.read_bytes(p("twin/secret"))} chain: ${box.read_bytes(p("hop/secret"))}",
+    "sibling: ${box.read_bytes(p("twin/secret")).map(fn(b) => b.to_list())} chain: ${box.read_bytes(p("hop/secret")).map(fn(b) => b.to_list())}",
   )
   let _7 = out.print_line(
     "rename: ${box.rename(p("in/ok"), p("../moved"))} ${box.rename(p("in/ok"), p("out/moved"))} ${box.rename(p("out/secret"), p("mine"))}",
@@ -56,15 +56,17 @@ fn main(sys: System) -> Unit {
   )
   let inner = box.under(p("in"))
   let _9 = out.print_line(
-    "narrowed: ${inner.read_text(p("../ok"))} ${inner.read_text(p("alias"))} ${inner.read_bytes(p("up/ok"))}",
+    "narrowed: ${inner.read_text(p("../ok"))} ${inner.read_text(p("alias"))} ${inner.read_bytes(p("up/ok")).map(fn(b) => b.to_list())}",
   )
   let via = fs.read_only().under(p(dir + "/boxlink"))
-  let _10 = out.print_line("linked root: ${via.read_text(p("in/ok"))} ${via.read_bytes(p("leak"))}")
+  let _10 = out.print_line(
+    "linked root: ${via.read_text(p("in/ok"))} ${via.read_bytes(p("leak")).map(fn(b) => b.to_list())}",
+  )
   // narrowed to a relative path that does not exist yet, the root keeps its `..` and nothing
   // resolves into it, even once made: it fails closed
   let later = fs.under(p(dir + "/box/later"))
   let _11 = out.print_line(
-    "missing root: ${fs.create_dir_all(p(dir + "/box/later"))} ${later.read_bytes(p("x"))}",
+    "missing root: ${fs.create_dir_all(p(dir + "/box/later"))} ${later.read_bytes(p("x")).map(fn(b) => b.to_list())}",
   )
   let nul = String.from_codes([0])
   let _12 = out.print_line("nul: ${box.write_text(p("out/x"), nul)} ${box.exists(p("leak" + nul))}")

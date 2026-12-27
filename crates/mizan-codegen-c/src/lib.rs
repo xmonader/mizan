@@ -53,7 +53,7 @@ pub const BUILTINS: &[&str] = &[
     "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_int_in", "rng_float", "rng_shuffle",
     "rng_choice", "env_get", "env_vars", "process_run", "process_exit", "fs_read_text", "fs_read_bytes", "fs_exists",
     "fs_list_dir", "fs_metadata", "fs_under", "fs_write_text", "fs_append_text", "fs_create_dir_all", "fs_remove_file",
-    "fs_rename",
+    "fs_rename", "fs_write_bytes", "fs_append_bytes",
 ];
 /// The records and `FsError` variants os.c builds, in `mz_os_desc` order: (name, enum,
 /// fields). The shapes are those of `std.time`, `std.fs` and `std.process`; they are emitted

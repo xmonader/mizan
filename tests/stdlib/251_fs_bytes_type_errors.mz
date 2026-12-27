@@ -1,0 +1,14 @@
+// A read-only file system has no write methods, and they take `Bytes`, not text or a list.
+// expect-error: M0105
+// expect-error: M0105
+// expect-error: M0300
+// expect-error: M0300
+import std.fs.{Fs, FsRead, Path}
+
+fn main(sys: System) -> Unit {
+  let ro = sys.fs.read_only()
+  let a = ro.write_bytes(Path.from("x"), Bytes.empty())
+  let b = ro.append_bytes(Path.from("x"), Bytes.empty())
+  let c = sys.fs.write_bytes(Path.from("x"), "text")
+  let d = sys.fs.append_bytes(Path.from("x"), [1, 2])
+}

@@ -27,7 +27,7 @@ fn main(sys: System) -> Unit {
     "${fs.write_text(p("d"), "x")} ${fs.write_text(p(""), "x")} ${fs.write_text(p("no/x"), "x")}",
   )
   out.print_line(
-    "${fs.read_text(p("d"))} ${fs.read_bytes(p("d"))} ${fs.remove_file(p("d"))} ${fs.list_dir(p("log"))}",
+    "${fs.read_text(p("d"))} ${fs.read_bytes(p("d")).map(fn(b) => b.to_list())} ${fs.remove_file(p("d"))} ${fs.list_dir(p("log"))}",
   )
   out.print_line(
     "${fs.rename(p("nope"), p("d/x"))} ${fs.rename(p("log"), p("no/x"))} ${fs.rename(p("log"), p("log"))}",
