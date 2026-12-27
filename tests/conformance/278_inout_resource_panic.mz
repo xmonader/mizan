@@ -1,0 +1,31 @@
+// A resource passed `inout`, or holding the place passed `inout`, stays owned by the caller: when
+// the call panics, the caller's `drop` block still sees it.
+// expect-output: renamed log.txt.1
+// expect-output: drop log.txt.1 [1, 2]
+// expect-panic: index 9 is out of bounds
+module main
+
+resource record File {
+  name: String
+  lines: List[Int]
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name} ${lines}")
+  }
+}
+
+fn rename(inout name: String) {
+  name = name + ".1"
+}
+
+fn add(inout lines: List[Int], i: Int) {
+  let _ = lines[i]
+  lines.push(i)
+}
+
+fn main(sys: System) {
+  var f = File(name: "log.txt", lines: [1, 2], out: sys.out)
+  rename(inout f.name)
+  sys.out.print_line("renamed ${f.name}")
+  add(inout f.lines, i: 9)
+}

@@ -10,8 +10,6 @@ pub record Heap[T] {
 }
 
 // Move the element at `start` toward the root while it must come out before its parent.
-// Each swap is written out here: a helper taking `inout h` would cost the interpreter a copy of
-// the list per call.
 fn hp_up[T](inout h: Heap[T], start: Int) {
   let before = h.before
   var i = start

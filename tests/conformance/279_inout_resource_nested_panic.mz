@@ -1,0 +1,37 @@
+// A resource passed `inout` down two calls is dropped once, by its owner, when the inner call
+// panics, and so is a list of resources.
+// expect-output: 2 1
+// expect-output: drop first
+// expect-output: drop second
+// expect-output: drop owner
+// expect-panic: index 5 is out of bounds
+module main
+
+resource record File {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+fn fail(inout f: File) {
+  let xs = [f.name]
+  let _ = xs[5]
+}
+
+fn outer(inout f: File) {
+  fail(inout f)
+}
+
+fn keep(inout files: List[File], out: Out) {
+  files.push(File(name: "second", out: out))
+}
+
+fn main(sys: System) {
+  var owner = File(name: "owner", out: sys.out)
+  var files = [File(name: "first", out: sys.out)]
+  keep(inout files, out: sys.out)
+  sys.out.print_line("${files.len()} 1")
+  outer(inout owner)
+}

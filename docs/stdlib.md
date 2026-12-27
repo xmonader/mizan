@@ -290,19 +290,26 @@ Doubling the count roughly doubles the time (the heap adds a log factor): no cop
 per operation, as long as the value is not shared when it is written. A copy taken with `var b = a` costs
 one copy of the storage at the first write to `b`.
 
-In the interpreter every call with an `inout` argument costs O(size) (see Limits), so a sequence of n
-pushes or pops takes O(n^2). Measured with `mizan run` (user time): heap 10 000 pushes and pops 2.2 s, 20 000
-8.0 s; deque 10 000 push_back and pop_front 6.5 s, 20 000 39 s.
+The interpreter (`mizan run`) also updates the storage in place, so doubling the count roughly doubles
+the time. Measured with a release build (user time, one run, the machine was shared and busy), the same
+number of pushes followed by pops:
+
+| Operations | Heap | Deque (`push_back`, `pop_front`) |
+| --- | --- | --- |
+| 10 000 push + pop | 0.83 s | 0.18 s |
+| 20 000 | 1.75 s | 0.35 s |
+| 40 000 | 3.93 s | 0.73 s |
+
+`Heap.from_list` took 0.07 s, 0.21 s and 0.27 s for 10 000, 20 000 and 40 000 elements.
 
 Limits:
 
 - `inout self` is rejected (`M0208`), so the modules take the container as an `inout` parameter
   (`Heap.push(inout h, x: 3)`).
-- An `inout` argument is copied into the callee, and the caller keeps its value during the call, so
-  the first write in the callee copies the storage. This copy happens on every `inout` call in the
-  interpreter, which is why its times grow as O(n^2). The native backend does not copy.
-- `Heap.from_list` in the interpreter calls the sift-down once per internal node, so it is also O(n^2)
-  there.
+- In the interpreter an `inout` call still copies the value at its first write, so n such calls take
+  O(n^2), when the function has an `ensures` clause (the value before the call is kept for `old`), when
+  the variable holds a resource (the caller keeps it, to drop it if the call panics), or when it is a
+  field of actor state.
 - The `before` closure is kept in the record and is called through a local (`let f = h.before; f(a, b)`).
 
 ## std.toml (*Mizan*, both backends)

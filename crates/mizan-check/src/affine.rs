@@ -178,6 +178,7 @@ fn merge_own(into: &mut Ownership, o: Ownership) {
     into.drop_now.extend(o.drop_now);
     into.drop_old.extend(o.drop_old);
     into.droppers.extend(o.droppers);
+    into.inout_resources.extend(o.inout_resources);
     for (k, v) in o.move_caps {
         let e = into.move_caps.entry(k).or_default();
         for n in v {
@@ -185,6 +186,14 @@ fn merge_own(into: &mut Ownership, o: Ownership) {
                 e.push(n);
             }
         }
+    }
+}
+
+/// The variable a place starts at: `xs` in `xs[i].name`.
+fn root_expr(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Field { recv, .. } | ExprKind::Index { recv, .. } => root_expr(recv),
+        _ => e,
     }
 }
 
@@ -792,6 +801,9 @@ impl<'a> Ax<'a> {
             items.push((r, if sink { Cx::Move } else { Cx::Borrow }));
         }
         for a in args {
+            if a.inout && self.affine(&self.ty(root_expr(&a.value).id)) {
+                self.own.inout_resources.insert(a.value.id);
+            }
             let sink = !a.inout && self.ann.sink_args.contains(&a.value.id);
             items.push((&a.value, if sink { Cx::Move } else { Cx::Borrow }));
         }

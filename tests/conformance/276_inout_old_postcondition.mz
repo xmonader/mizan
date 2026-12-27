@@ -1,0 +1,24 @@
+// `old(...)` in a postcondition still sees the value an `inout` argument had before the call.
+// expect-output: [1, 2]
+// expect-panic: postcondition failed: `a.len() == old(a).len() + 1`
+// expect-stderr: where a = [1, 2, 3, 3]
+module main
+
+record Box {
+  items: List[Int]
+}
+
+fn add(inout a: List[Int], x: Int, times: Int)
+  ensures a.len() == old(a).len() + 1
+{
+  for i in 0..<times {
+    a.push(x)
+  }
+}
+
+fn main(sys: System) {
+  var b = Box(items: [1])
+  add(inout b.items, x: 2, times: 1)
+  sys.out.print_line("${b.items}")
+  add(inout b.items, x: 3, times: 2)
+}

@@ -1,0 +1,94 @@
+// `inout` works on a variable, a field, a list element and a map value, through nested and
+// recursive calls, and a later argument may read the same variable. Copies taken before the call
+// (another binding, a closure) keep the old value.
+// expect-output: [0, 1, 2]
+// expect-output: [7, 8] [[1], [2, 3]] [1, 4] 5
+// expect-output: [10, 11, 3, 2, 1]
+// expect-output: [1, 2] [1, 2, 2] 2
+// expect-output: [1, 2, 9] [1, 2]
+// expect-output: [1, 2, 9] [1, 2] [5]
+// expect-output: ab 6
+module main
+
+record Inner {
+  items: List[Int]
+}
+
+record Outer {
+  inner: Inner
+  n: Int
+}
+
+fn add(inout a: List[Int], i: Int) {
+  a.push(i)
+}
+
+fn twice(inout a: List[Int], i: Int) {
+  add(inout a, i: i)
+  add(inout a, i: i + 1)
+}
+
+fn countdown(inout a: List[Int], n: Int) {
+  if n > 0 {
+    a.push(n)
+    countdown(inout a, n: n - 1)
+  }
+}
+
+fn bump(inout n: Int) {
+  n += 1
+}
+
+fn join(inout s: String, t: String) {
+  s = s + t
+}
+
+fn pair(inout a: List[Int], inout b: List[Int]) {
+  a.push(b.len())
+  b.push(a.len())
+}
+
+fn main(sys: System) {
+  var a: List[Int] = []
+  for i in 0..<3 {
+    add(inout a, i: a.len())
+  }
+  sys.out.print_line("${a}")
+
+  var o = Outer(inner: Inner(items: [7]), n: 4)
+  var xs = [[1], [2]]
+  var m = Map.empty()
+  m.insert("k", [1])
+  add(inout o.inner.items, i: o.inner.items.len() + 7)
+  add(inout xs[1], i: xs[1].len() + 2)
+  add(inout m["k"], i: 4)
+  bump(inout o.n)
+  sys.out.print_line("${o.inner.items} ${xs} ${m["k"]} ${o.n}")
+
+  var t: List[Int] = []
+  twice(inout t, i: 10)
+  countdown(inout t, n: 3)
+  sys.out.print_line("${t}")
+
+  var p = [1]
+  var q = [1, 2]
+  pair(inout p, b: inout q)
+  sys.out.print_line("${[p[0], p[1]]} ${q} ${q.len() - 1}")
+
+  var b = [1, 2]
+  let kept = b
+  add(inout b, i: 9)
+  sys.out.print_line("${b} ${kept}")
+
+  var c = Outer(inner: Inner(items: [1, 2]), n: 0)
+  let before = c
+  let seen = fn(i: Int) => c.inner.items.len() + i
+  add(inout c.inner.items, i: 9)
+  sys.out.print_line("${c.inner.items} ${before.inner.items} ${[seen(3)]}")
+
+  var s = "a"
+  join(inout s, t: "b")
+  var k = 5
+  bump(inout k)
+  sys.out.print_line("${s} ${k}")
+}

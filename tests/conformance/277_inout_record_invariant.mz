@@ -1,0 +1,21 @@
+// The invariant of the record around an `inout` field is checked on the value the call leaves.
+// expect-output: [1, 2]
+// expect-panic: invariant of `Small` violated: `items.len() <= limit.len()`
+module main
+
+record Small {
+  items: List[Int]
+  limit: List[Int]
+  invariant items.len() <= limit.len()
+}
+
+fn add(inout a: List[Int], x: Int) {
+  a.push(x)
+}
+
+fn main(sys: System) {
+  var s = Small(items: [1], limit: [0, 0])
+  add(inout s.items, x: 2)
+  sys.out.print_line("${s.items}")
+  add(inout s.items, x: s.items.len())
+}

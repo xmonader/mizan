@@ -1,0 +1,16 @@
+// A failed precondition of a function with an `inout` parameter prints the values passed to it.
+// expect-panic: precondition failed: `a.len() < limit`
+// expect-stderr: where a = [1, 2], limit = 2
+module main
+
+fn add(inout a: List[Int], x: Int, limit: Int)
+  requires a.len() < limit
+{
+  a.push(x)
+}
+
+fn main() {
+  var a = [1]
+  add(inout a, x: 2, limit: 2)
+  add(inout a, x: 3, limit: a.len())
+}
