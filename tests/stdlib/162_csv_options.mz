@@ -1,0 +1,24 @@
+// expect-output: Ok([["a", "b,c", "d\te"], ["1", "", "3"]])
+// expect-output: Ok([["a", "b", "c;d"]])
+// expect-output: Err(CsvError(message: "row has 1 field(s), expected 2", line: 3, column: 1))
+// expect-output: Err(CsvError(message: "row has 3 field(s), expected 2", line: 2, column: 1))
+// expect-output: Ok([["a,b"], ["1"]])
+// expect-output: Ok([])
+// Options: a tab (TSV) or another delimiter, and rows that must all have the same width.
+import std.csv.{Csv, CsvOptions}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let tsv = CsvOptions(delimiter: "\t", same_width: false)
+  sys.out.print_line("${Csv.parse_with("a\tb,c\t\"d\te\"\n1\t\t3\n", opts: tsv)}")
+  sys.out.print_line(
+    "${Csv.parse_with("a;b;\"c;d\"\n", opts: CsvOptions(delimiter: ";", same_width: false))}",
+  )
+  let strict = CsvOptions(delimiter: ",", same_width: true)
+  sys.out.print_line("${Csv.parse_with("a,b\n1,2\n\n", opts: strict)}")
+  sys.out.print_line("${Csv.parse_with("a,b\n1,2,3\n", opts: strict)}")
+  sys.out.print_line(
+    "${Csv.parse_with("a,b\n1\n", opts: CsvOptions(delimiter: "\t", same_width: true))}",
+  )
+  sys.out.print_line("${Csv.parse_with("", opts: strict)}")
+  Ok(())
+}

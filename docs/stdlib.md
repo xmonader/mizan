@@ -109,6 +109,7 @@ real file system the deepest existing ancestor of the target, symlinks resolved,
 | `std.json` | `Json` = `JsonNull`, `JsonBool(b)`, `JsonInt(n)`, `JsonNum(n: Float64)`, `JsonStr(s)`, `JsonArr(items)`, `JsonObj(fields: List[(String, Json)])` (ordered); `Json.parse(text) -> Result[Json, JsonError { message, offset }]` (RFC 8259: escapes, surrogate pairs, no leading zeros, depth limit 500; integers that overflow become `JsonNum`); `stringify()`, `pretty()` (2-space indent); `get(key)`, `at(i)`, `as_str`, `as_int`, `as_float`, `as_bool`, `as_list`, `is_null` | both |
 | `std.regex` | `Regex.compile(pattern) -> Result[Regex, RegexError { message, offset }]`; `is_match`, `find -> Option[Match { start, end, text }]`, `find_all`, `captures -> Option[List[Option[String]]]` (group 0 first), `replace_all(text, replacement:)` with `$0`..`$9` and `$$`, `split`. Syntax: literals, `.`, `[a-z]`, `[^...]`, `\d \w \s \D \W \S`, `^`, `$`, groups `(...)`, `(?:...)`, `|`, `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (up to 1000), lazy `?` suffix. Matching is a Pike VM: time is O(pattern x text), no backtracking (`(a?){30}a{30}` on 30 `a`s is instant) | both |
 | `std.log` | `LogLevel` (`LogDebug`, `LogInfo`, `LogWarn`, `LogError`); `Logger.new(out, level:)`, `with_clock(clock)` (adds ISO timestamps), `debug`, `info`, `warn`, `error`, `log(level, message:)`, `enabled(level)` | interpreter (tested) |
+| `std.csv` | `Csv.parse(text) -> Result[List[List[String]], CsvError]`, `Csv.parse_with(text, opts:)`, `Csv.parse_maps(text)` and `parse_maps_with(text, opts:)` (first row = names, `List[Map[String, String]]`; duplicate names and width mismatches are errors), `Csv.stringify(rows)` and `stringify_with(rows, opts:)`; `CsvOptions { delimiter, same_width }` (delimiter one character other than `"`, LF, CR; panics otherwise); `CsvError { message, line, column }` (1-based line and column of the character that caused it). RFC 4180: quoted fields, `""`, CRLF or LF, a missing final newline, a leading BOM. Empty text has no rows; a blank line is a row of one empty field. Writing quotes a field only when it holds the delimiter, a quote or a line break, or when it is the only field and empty; rows end with CRLF; a row with no fields cannot be written (panics). Linear in the text | both |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
 
 Other import tables: `std.time.{Clock, Duration}`, `std.rand.{Rng}`, `std.env.{Env}`,
@@ -122,7 +123,7 @@ under test takes them unchanged, in `test` blocks or in `main`.
 
 ## Not yet
 
-`Bytes`, TLS 1.2, `toml`, `csv`, `unicode` normalization, `crypto`, the
+`Bytes`, TLS 1.2, `toml`, `unicode` normalization, `crypto`, the
 `Spawn` capability, Unicode classes in regexes, word boundaries,
 backreferences (never: they need backtracking). The Mizan-written modules are not yet `@proved`.
 

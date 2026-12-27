@@ -1,0 +1,254 @@
+// std.csv: comma-separated values (RFC 4180) with other one-character delimiters such as tab.
+// Parsing is one pass over the characters; errors carry the 1-based line and column of the
+// character that caused them.
+module std.csv
+
+// `delimiter` is one character other than `"`, LF and CR. `same_width` makes `parse_with` fail
+// when a row has a different number of fields from the first row.
+pub record CsvOptions {
+  delimiter: String
+  same_width: Bool
+}
+
+pub record CsvError {
+  message: String
+  line: Int
+  column: Int
+}
+
+// Namespace for the functions below (`Csv.parse(text)`).
+pub record Csv {}
+
+record CvCur {
+  cs: List[Int]
+  pos: Int
+}
+
+fn cv_peek(p: CvCur) -> Int = if p.pos < p.cs.len() { p.cs[p.pos] } else { -1 }
+
+fn cv_peek_at(cs: List[Int], i: Int) -> Int = if i < cs.len() { cs[i] } else { -1 }
+
+// The characters of `text`, without a leading byte order mark.
+fn cv_text(text: String) -> List[Int] {
+  let cs = text.codes()
+  if cs.len() > 0 and cs[0] == 65279 { cs.slice(1, cs.len()) } else { cs }
+}
+
+// Line and column (both from 1) of the character at `offset`; a line ends at LF.
+fn cv_at(cs: List[Int], offset: Int) -> (Int, Int) {
+  var line = 1
+  var start = 0
+  var i = 0
+  while i < offset {
+    if cs[i] == 10 {
+      line += 1
+      start = i + 1
+    }
+    i += 1
+  }
+  (line, offset - start + 1)
+}
+
+fn cv_err(cs: List[Int], offset: Int, message: String) -> CsvError {
+  let at = cv_at(cs, offset: offset)
+  CsvError(message: message, line: at.0, column: at.1)
+}
+
+// A field between quotes; `""` is a quote. The closing quote must be followed by the
+// delimiter, a line break or the end of the text.
+fn cv_quoted(inout p: CvCur, delim: Int) -> Result[String, CsvError] {
+  let open = p.pos
+  p.pos += 1
+  var buf: List[Int] = []
+  var closed = false
+  while not closed {
+    if p.pos >= p.cs.len() {
+      return Err(cv_err(p.cs, offset: open, message: "unterminated quoted field"))
+    }
+    let c = p.cs[p.pos]
+    if c != 34 {
+      buf.push(c)
+      p.pos += 1
+    } else if cv_peek_at(p.cs, i: p.pos + 1) == 34 {
+      buf.push(34)
+      p.pos += 2
+    } else {
+      p.pos += 1
+      closed = true
+    }
+  }
+  let c = cv_peek(p)
+  let crlf = c == 13 and cv_peek_at(p.cs, i: p.pos + 1) == 10
+  if c != -1 and c != delim and c != 10 and not crlf {
+    return Err(cv_err(p.cs, offset: p.pos, message: "text after a closing quote"))
+  }
+  Ok(String.from_codes(buf))
+}
+
+// An unquoted field: everything up to the delimiter or a line break. A quote in it is an error.
+fn cv_bare(inout p: CvCur, delim: Int) -> Result[String, CsvError] {
+  var buf: List[Int] = []
+  while p.pos < p.cs.len() {
+    let c = p.cs[p.pos]
+    if c == delim or c == 10 { break }
+    if c == 13 and cv_peek_at(p.cs, i: p.pos + 1) == 10 { break }
+    if c == 34 {
+      return Err(cv_err(p.cs, offset: p.pos, message: "quote inside an unquoted field"))
+    }
+    buf.push(c)
+    p.pos += 1
+  }
+  Ok(String.from_codes(buf))
+}
+
+// One record, up to and including its line break (or the end of the text). `starts` gets the
+// offset where each field begins.
+fn cv_record(inout p: CvCur, delim: Int, inout starts: List[Int]) -> Result[List[String], CsvError] {
+  var fields: List[String] = []
+  var more = true
+  while more {
+    starts.push(p.pos)
+    if cv_peek(p) == 34 {
+      fields.push(cv_quoted(inout p, delim: delim)?)
+    } else {
+      fields.push(cv_bare(inout p, delim: delim)?)
+    }
+    let c = cv_peek(p)
+    if c == delim {
+      p.pos += 1
+    } else {
+      if c == 10 { p.pos += 1 }
+      if c == 13 { p.pos += 2 }
+      more = false
+    }
+  }
+  Ok(fields)
+}
+
+// The rows of the text. Empty text has no rows; a final line break ends the last row.
+fn cv_rows(cs: List[Int], delim: Int, same_width: Bool) -> Result[List[List[String]], CsvError] {
+  var p = CvCur(cs: cs, pos: 0)
+  var rows: List[List[String]] = []
+  var width = -1
+  while p.pos < cs.len() {
+    let at = p.pos
+    var starts: List[Int] = []
+    let row = cv_record(inout p, delim: delim, starts: inout starts)?
+    if width < 0 { width = row.len() }
+    if same_width and row.len() != width {
+      return Err(
+        cv_err(cs, offset: at, message: "row has ${row.len()} field(s), expected ${width}"),
+      )
+    }
+    rows.push(row)
+  }
+  Ok(rows)
+}
+
+// The first row names the columns; every later row becomes a map from those names to its fields.
+fn cv_maps(cs: List[Int], delim: Int) -> Result[List[Map[String, String]], CsvError] {
+  var out: List[Map[String, String]] = []
+  var p = CvCur(cs: cs, pos: 0)
+  if p.pos >= cs.len() { return Ok(out) }
+  var hstarts: List[Int] = []
+  let header = cv_record(inout p, delim: delim, starts: inout hstarts)?
+  var seen: Map[String, Bool] = Map.empty()
+  var i = 0
+  while i < header.len() {
+    if seen.contains_key(header[i]) {
+      return Err(cv_err(cs, offset: hstarts[i], message: "duplicate header name `${header[i]}`"))
+    }
+    seen.insert(header[i], true)
+    i += 1
+  }
+  while p.pos < cs.len() {
+    let at = p.pos
+    var starts: List[Int] = []
+    let row = cv_record(inout p, delim: delim, starts: inout starts)?
+    if row.len() != header.len() {
+      return Err(
+        cv_err(cs, offset: at, message: "row has ${row.len()} field(s), header has ${header.len()}"),
+      )
+    }
+    var m: Map[String, String] = Map.empty()
+    var j = 0
+    while j < row.len() {
+      m.insert(header[j], row[j])
+      j += 1
+    }
+    out.push(m)
+  }
+  Ok(out)
+}
+
+fn cv_good_delim(d: String) -> Bool = d.len() == 1 and d != "\"" and d != "\n" and d != "\r"
+
+// The code of the delimiter (the callers require `cv_good_delim`).
+fn cv_delim(d: String) -> Int = d.codes()[0]
+
+// One field, quoted only when it needs it: it holds the delimiter, a quote or a line break, or it is
+// the only field of its row and empty (so that a row of one empty field is not an empty line).
+fn cv_field(s: String, delim: String, lone: Bool) -> String {
+  if s.is_empty() { return if lone { "\"\"" } else { "" } }
+  if s.contains("\"") or s.contains("\n") or s.contains("\r") or s.contains(delim) {
+    "\"" + s.replace("\"", "\"\"") + "\""
+  } else {
+    s
+  }
+}
+
+// Nested loops are `while` loops: on the LLVM backend an inner `for` ran only during the first outer
+// iteration (found while testing this module; `while` is correct there).
+fn cv_write(rows: List[List[String]], delim: String) -> String {
+  var parts: List[String] = []
+  var i = 0
+  while i < rows.len() {
+    let row = rows[i]
+    var cells: List[String] = []
+    var j = 0
+    while j < row.len() {
+      cells.push(cv_field(row[j], delim: delim, lone: row.len() == 1))
+      j += 1
+    }
+    parts.push(cells.join(delim) + "\r\n")
+    i += 1
+  }
+  parts.join("")
+}
+
+impl Csv {
+  // RFC 4180 with `,` as the delimiter; rows may have different widths.
+  fn parse(text: String) -> Result[List[List[String]], CsvError] {
+    cv_rows(cv_text(text), delim: 44, same_width: false)
+  }
+
+  fn parse_with(text: String, opts: CsvOptions) -> Result[List[List[String]], CsvError]
+    requires cv_good_delim(opts.delimiter)
+  {
+    cv_rows(cv_text(text), delim: cv_delim(opts.delimiter), same_width: opts.same_width)
+  }
+
+  // The first row gives the names; a duplicate name, or a row of another width, is an error.
+  fn parse_maps(text: String) -> Result[List[Map[String, String]], CsvError] {
+    cv_maps(cv_text(text), delim: 44)
+  }
+
+  fn parse_maps_with(text: String, opts: CsvOptions) -> Result[List[Map[String, String]], CsvError]
+    requires cv_good_delim(opts.delimiter)
+  {
+    cv_maps(cv_text(text), delim: cv_delim(opts.delimiter))
+  }
+
+  // Each row ends with CRLF (RFC 4180). A row with no fields cannot be written: use `[""]`.
+  fn stringify(rows: List[List[String]]) -> String
+    requires rows.all(fn(r) => r.len() > 0)
+  {
+    cv_write(rows, delim: ",")
+  }
+
+  fn stringify_with(rows: List[List[String]], opts: CsvOptions) -> String
+    requires rows.all(fn(r) => r.len() > 0) and cv_good_delim(opts.delimiter)
+  {
+    cv_write(rows, delim: opts.delimiter)
+  }
+}
