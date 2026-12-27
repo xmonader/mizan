@@ -1,0 +1,15 @@
+// expect-output: ["fig", "date", "kiwi", "pear", "apple", "banana"]
+// expect-output: Some("") 7
+// std.heap with String elements: the order is the caller's, here by length and then by text.
+import std.heap.{Heap}
+
+fn shorter(a: String, b: String) -> Bool {
+  if a.len() != b.len() { a.len() < b.len() } else { a < b }
+}
+
+fn main(sys: System) -> Unit {
+  var words = Heap.from_list(["pear", "fig", "banana", "kiwi", "apple", "date"], before: shorter)
+  sys.out.print_line("${words.into_sorted()}")
+  Heap.push(inout words, x: "")
+  sys.out.print_line("${words.peek()} ${words.len()}")
+}

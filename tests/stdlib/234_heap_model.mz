@@ -1,0 +1,46 @@
+// expect-output: pushes=1608 pops=1392 left=219 mismatches=0 checksum=532910958
+// std.heap against a sorted-list model: 3000 pseudo-random operations (pushes, pops, peeks)
+// from a linear congruential generator, checked after every step. Prints the number of
+// operations of each kind and the mismatches (always 0).
+import std.heap.{Heap}
+
+fn lcg(x: Int) -> Int = (x * 1103515245 + 12345) % 2147483648
+
+fn main(sys: System) -> Unit {
+  var h = Heap.empty(before: fn(a: Int, b: Int) => a < b)
+  var model: List[Int] = []
+  var seed = 7
+  var pushes = 0
+  var pops = 0
+  var mismatches = 0
+  var checksum = 0
+  var i = 0
+  while i < 3000 {
+    seed = lcg(seed)
+    let r = seed / 65536 % 100
+    if r < 55 {
+      let v = seed / 256 % 2001 - 1000
+      Heap.push(inout h, x: v)
+      model.push(v)
+      model = model.sort()
+      pushes += 1
+    } else {
+      match Heap.pop(inout h) {
+        Some(x) => {
+          if model.len() == 0 or model[0] != x { mismatches += 1 }
+          checksum = (checksum * 31 + x + 1000) % 1000000007
+          model = model.skip(1)
+        }
+        None => { if model.len() != 0 { mismatches += 1 } }
+      }
+      pops += 1
+    }
+    if h.len() != model.len() { mismatches += 1 }
+    if h.peek() != model.min() { mismatches += 1 }
+    i += 1
+  }
+  if h.into_sorted() != model { mismatches += 1 }
+  sys.out.print_line(
+    "pushes=${pushes} pops=${pops} left=${model.len()} mismatches=${mismatches} checksum=${checksum}",
+  )
+}
