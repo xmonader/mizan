@@ -1,0 +1,53 @@
+// `Bytes`: construction, reading, slicing, searching and display (docs/stdlib.md).
+// expect-output: Bytes() len=0 empty=true
+// expect-output: Bytes(48 65 6c 6c 6f 2c 20 c3 a9 e2 82 ac) len=12 empty=false
+// expect-output: Ok(Bytes(00 01 7f 80 ff)) Ok(Bytes())
+// expect-output: Err("byte 256 at index 1 is out of range 0..=255")
+// expect-output: Err("byte -1 at index 0 is out of range 0..=255")
+// expect-output: Bytes(00 00 00) Bytes()
+// expect-output: 72 172 Some(101) None None
+// expect-output: Bytes(65 6c 6c) Bytes() Bytes() Bytes(48 65) Bytes(ac) Bytes()
+// expect-output: true Bytes() Bytes() Bytes()
+// expect-output: Bytes(48 65 6c 6c 6f 2c 20 c3 a9 e2 82 ac 21) Bytes()
+// expect-output: Some(3) Some(0) None Some(0) None
+// expect-output: true false true false true
+// expect-output: true
+// expect-output: [72, 101, 108, 108, 111, 44, 32, 195, 169, 226, 130, 172] []
+// expect-output: Ok("Hello, é€") Ok("")
+// expect-output: sum 1468
+// expect-output: [Bytes(61 62)] (Bytes(), 1) Some(Bytes())
+fn describe(b: Bytes) -> String {
+  "${b} len=${b.len()} empty=${b.is_empty()}"
+}
+
+fn main(sys: System) -> Unit {
+  let e = Bytes.empty()
+  sys.out.print_line(describe(e))
+  let t = Bytes.from_text("Hello, é€")
+  sys.out.print_line(describe(t))
+  sys.out.print_line("${Bytes.from_list([0, 1, 127, 128, 255])} ${Bytes.from_list([])}")
+  sys.out.print_line("${Bytes.from_list([1, 256, -2])}")
+  sys.out.print_line("${Bytes.from_list([-1])}")
+  sys.out.print_line("${Bytes.zeros(3)} ${Bytes.zeros(0)}")
+  sys.out.print_line("${t[0]} ${t[t.len() - 1]} ${t.get(1)} ${t.get(100)} ${t.get(-1)}")
+  sys.out.print_line(
+    "${t.slice(1, 4)} ${t.slice(0, 0)} ${t.take(-1)} ${t.take(2)} ${t.skip(11)} ${t.skip(100)}",
+  )
+  sys.out.print_line("${t.take(100) == t} ${e.slice(0, 0)} ${e.take(1)} ${e.skip(1)}")
+  sys.out.print_line("${t.concat(Bytes.from_text("!"))} ${e.concat(e)}")
+  sys.out.print_line(
+    "${t.index_of(Bytes.from_text("lo"))} ${t.index_of(e)} ${t.index_of(Bytes.from_text("x"))} ${e.index_of(e)} ${e.index_of(t)}",
+  )
+  sys.out.print_line(
+    "${t.starts_with(Bytes.from_text("He"))} ${t.starts_with(Bytes.from_text("e"))} ${t.ends_with(e)} ${e.starts_with(t)} ${e.ends_with(e)}",
+  )
+  sys.out.print_line("${t.ends_with(Bytes.from_text("€"))}")
+  sys.out.print_line("${t.to_list()} ${e.to_list()}")
+  sys.out.print_line("${t.to_text()} ${e.to_text()}")
+  var sum = 0
+  for x in t {
+    sum += x
+  }
+  sys.out.print_line("sum ${sum}")
+  sys.out.print_line("${[Bytes.from_text("ab")]} ${(e, 1)} ${Some(e)}")
+}

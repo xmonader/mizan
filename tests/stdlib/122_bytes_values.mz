@@ -1,0 +1,89 @@
+// `Bytes` has value semantics: mutation changes one variable only (copy on write).
+// expect-output: Bytes(61 62 63) Bytes(41 62 63 64)
+// expect-output: Bytes(41 62 63 64 41 62 63 64)
+// expect-output: Bytes(41 63 62 c8 41 62 63 64)
+// expect-output: Bytes(61 62 63) Bytes(61 62 63 00) Bytes(61 62 63)
+// expect-output: Packet(name: "p", data: Bytes(00 63 63 01 09))
+// expect-output: Packet(name: "p", data: Bytes(61 62 63)) Bytes(61 62 63)
+// expect-output: [Bytes(61 62 63 02), Bytes(03 62 63 09)] Bytes(61 62 63)
+// expect-output: {"k": Bytes(6b 62 63 04)} {"k": Bytes(61 62 63)}
+// expect-output: [97, 98, 99] Bytes(61 62 63 61 62 63)
+// expect-output: 5000 622690 230 [1, 1001, 2001, 3001, 4001]
+// expect-output: 3 4
+record Packet {
+  name: String
+  data: Bytes
+}
+
+fn grow(inout b: Bytes) {
+  b.push(9)
+}
+
+fn with_zero(b: Bytes) -> Bytes {
+  var c = b
+  c.push(0)
+  c
+}
+
+fn main(sys: System) -> Unit {
+  var a = Bytes.from_text("abc")
+  var b = a
+  b.push(100)
+  b[0] = 65
+  sys.out.print_line("${a} ${b}")
+  b.append(b)
+  sys.out.print_line("${b}")
+  b.append(Bytes.empty())
+  b[1] += 1
+  b[2] -= 1
+  b[3] *= 2
+  sys.out.print_line("${b}")
+  var e = Bytes.empty()
+  e.append(e)
+  e.append(a)
+  sys.out.print_line("${e} ${with_zero(a)} ${a}")
+
+  var p = Packet(name: "p", data: a)
+  let q = p
+  p.data.push(1)
+  p.data[0] = 0
+  p.data[1] += 1
+  grow(inout p.data)
+  sys.out.print_line("${p}")
+  sys.out.print_line("${q} ${a}")
+
+  var xs = [a, a]
+  xs[0].push(2)
+  xs[1][0] = 3
+  grow(inout xs[1])
+  sys.out.print_line("${xs} ${a}")
+
+  var m = Map.from([("k", a)])
+  let m2 = m
+  m["k"].push(4)
+  m["k"][0] += 10
+  sys.out.print_line("${m} ${m2}")
+
+  var s = a
+  var seen = []
+  for x in s {
+    s.push(x)
+    seen.push(x)
+  }
+  sys.out.print_line("${seen} ${s}")
+
+  var big = Bytes.empty()
+  var snapshots: List[Bytes] = []
+  for i in 0..<5000 {
+    big.push(i % 251)
+    if i % 1000 == 0 { snapshots.push(big) }
+  }
+  var total = 0
+  for x in big {
+    total += x
+  }
+  sys.out.print_line("${big.len()} ${total} ${big[4999]} ${snapshots.map(fn(x) => x.len())}")
+  let f = fn() => a.len()
+  a.push(5)
+  sys.out.print_line("${f()} ${a.len()}")
+}

@@ -1,0 +1,7 @@
+// `Bytes` is a built-in type name.
+// expect-error: M0104
+record Bytes {
+  n: Int
+}
+
+fn main(sys: System) -> Unit {}

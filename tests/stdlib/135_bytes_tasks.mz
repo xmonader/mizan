@@ -1,0 +1,75 @@
+// `Bytes` crossing tasks, channels, actors and `par_map`; each side keeps its own value.
+// expect-output: (1921140, 1001, 969401) 1004 1000 7 9
+// expect-output: [837725, 398007, 96354] [(255, 1000), (255, 1004), (255, 3)] [0, 0, 97]
+// expect-output: Bytes(61 62 63 64)
+actor Sink {
+  var data: Bytes = Bytes.empty()
+
+  on add(b: Bytes) {
+    data.append(b)
+  }
+
+  on read() -> Bytes {
+    data
+  }
+}
+
+fn checksum(b: Bytes) -> Int {
+  var h = 0
+  for x in b {
+    h = (h * 31 + x) % 1000003
+  }
+  h
+}
+
+fn mark(b: Bytes) -> Bytes {
+  var c = b
+  c[0] = 255
+  c
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  scope(deadline: 5.seconds) { s =>
+    var shared = Bytes.zeros(1000)
+    shared[1] = 7
+    let snapshot = shared
+    let (tx, rx) = channel[Bytes](capacity: 2)
+    let t = s.spawn(fn() {
+      var total = 0
+      var mine = snapshot
+      mine.push(1)
+      loop {
+        match rx.recv() {
+          Some(b) => { total += checksum(b) }
+          None => break
+        }
+      }
+      (total, mine.len(), checksum(mine))
+    })
+    var i = 0
+    while i < 4 {
+      shared.push(i)
+      tx.send(shared)
+      i += 1
+    }
+    tx.close()
+    shared[1] = 9
+    sys.out.print_line("${t.join()} ${shared.len()} ${snapshot.len()} ${snapshot[1]} ${shared[1]}")
+
+    let parts = [snapshot, shared, Bytes.from_text("abc")]
+    let sums = s.par_map(parts, checksum)
+    let marked = s.par_map(parts, mark)
+    sys.out.print_line(
+      "${sums} ${marked.map(fn(b) => (b[0], b.len()))} ${parts.map(fn(b) => b[0])}",
+    )
+
+    let sink = s.start(Sink())
+    sink.send(add(Bytes.from_text("ab")))
+    sink.send(add(Bytes.from_text("cd")))
+    match sink.ask(read()) {
+      Ok(b) => sys.out.print_line("${b}")
+      Err(_) => sys.out.print_line("failed")
+    }
+  }
+  Ok(())
+}

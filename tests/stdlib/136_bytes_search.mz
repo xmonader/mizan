@@ -1,0 +1,37 @@
+// `index_of` finds the first occurrence, on periodic patterns and large inputs too (linear time).
+// expect-output: 16128 cases, 0 wrong
+// expect-output: None
+// expect-output: Some(1000000)
+fn naive(hay: Bytes, sub: Bytes) -> Option[Int] {
+  var i = 0
+  while i + sub.len() <= hay.len() {
+    if hay.slice(i, i + sub.len()) == sub { return Some(i) }
+    i += 1
+  }
+  None
+}
+
+// Every string of length `n` over {a, b}.
+fn words(n: Int) -> List[Bytes] {
+  if n == 0 { return [Bytes.empty()] }
+  words(n - 1).flat_map(fn(w) => [w.concat(Bytes.from_text("a")), w.concat(Bytes.from_text("b"))])
+}
+
+fn main(sys: System) -> Unit {
+  let hays = words(8)
+  let subs = words(0).concat(words(1)).concat(words(2)).concat(words(3)).concat(words(4)).concat(
+    words(5),
+  )
+  let cases = hays.len() * subs.len()
+  let bad = hays.fold(
+    0,
+    fn(total, hay) => total + subs.count(fn(sub) => hay.index_of(sub) != naive(hay, sub: sub)),
+  )
+  sys.out.print_line("${cases} cases, ${bad} wrong")
+  var hay = Bytes.zeros(2000000)
+  var sub = Bytes.zeros(1000000)
+  sub.push(1)
+  sys.out.print_line("${hay.index_of(sub)}")
+  hay.push(1)
+  sys.out.print_line("${hay.index_of(sub)}")
+}

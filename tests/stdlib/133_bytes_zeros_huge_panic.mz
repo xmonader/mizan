@@ -1,0 +1,4 @@
+// expect-panic: Bytes.zeros: cannot allocate 4611686018427387904 bytes
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${Bytes.zeros(4611686018427387904).len()}")
+}
