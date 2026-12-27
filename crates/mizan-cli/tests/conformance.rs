@@ -136,6 +136,31 @@ fn wordfreq_example() {
 }
 
 #[test]
+fn services_example() {
+    let ex = root().join("examples");
+    let run = |args: &[&str]| {
+        let mut a = vec!["run", "services.mz"];
+        a.extend_from_slice(args);
+        mizan(&a, &ex)
+    };
+    let (code, so, se) = run(&["list", "services.toml"]);
+    assert_eq!(code, 0, "{se}");
+    assert_eq!(so, "api eu-1 x3\nworker us-2 x1\ncache eu-1 x1\n");
+    let (_, so, _) = run(&["list", "services.toml", "-r", "us-2"]);
+    assert_eq!(so, "worker us-2 x1\n");
+    let (_, so, _) = run(&["show", "services.toml", "api"]);
+    assert_eq!(so, "name: api\nport: 8080\nreplicas: 3\nenv: LOG = \"info\"\nregion: eu-1\n");
+    let (_, so, _) = run(&["show", "services.toml", "cache", "--format=toml"]);
+    assert_eq!(so, "name = \"cache\"\nport = 6379\nreplicas = 1\nregion = \"eu-1\"\n");
+    let (code, so, _) = run(&["show", "--help"]);
+    assert_eq!(code, 0);
+    assert!(so.contains("Usage: services show [options] <file> <name>"), "{so}");
+    let (code, _, se) = run(&["shwo"]);
+    assert_eq!(code, 1);
+    assert!(se.contains("unknown command `shwo`; did you mean `show`?"), "{se}");
+}
+
+#[test]
 fn inventory_example() {
     let (code, so, se) = mizan(&["run", "inventory.mz"], &root().join("examples"));
     assert_eq!(code, 0, "{se}");

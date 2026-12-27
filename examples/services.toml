@@ -1,0 +1,20 @@
+# Sample configuration for services.mz.
+title = "demo stack"
+
+[defaults]
+replicas = 1
+region = "eu-1"
+
+[[service]]
+name = "api"
+port = 8080
+replicas = 3
+env.LOG = "info"
+
+[[service]]
+name = "worker"
+region = "us-2"
+
+[[service]]
+name = "cache"
+port = 6379
