@@ -1,0 +1,36 @@
+// `inout self` would drop the changes a method makes to its receiver, so it is rejected where the
+// method is declared: in an inherent impl, a trait declaration and a trait impl.
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0208
+module main
+
+record Box {
+  items: List[Int]
+}
+
+impl Box {
+  fn add(inout self, x: Int) {
+    self.items.push(x)
+  }
+}
+
+trait Fill {
+  fn fill(inout self, n: Int) -> Unit
+}
+
+record Bag {
+  items: List[Int]
+}
+
+impl Fill for Bag {
+  fn fill(inout self, n: Int) -> Unit {
+    self.items.push(n)
+  }
+}
+
+fn main(sys: System) {
+  var b = Box(items: [1])
+  b.add(3)
+  sys.out.print_line("${b.items}")
+}

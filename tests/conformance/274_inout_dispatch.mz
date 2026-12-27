@@ -1,0 +1,95 @@
+// `inout` arguments through trait methods, `dyn` values, generic functions, functions called
+// from closures and actor handlers.
+// expect-output: [1, 2, 2, 3]
+// expect-output: [4] [4, 4]
+// expect-output: [0, 1, 2]
+// expect-output: Ok(3)
+module main
+
+trait Put {
+  fn put(self, inout out: List[Int]) -> Unit
+}
+
+record Num {
+  n: Int
+}
+
+impl Put for Num {
+  fn put(self, inout out: List[Int]) -> Unit {
+    out.push(self.n)
+  }
+}
+
+record Holder {
+  log: List[Int]
+
+  num: Num
+}
+
+impl Holder {
+  fn feed(self, inout out: List[Int]) {
+    out.push(self.log.len())
+  }
+  fn add(inout h: Holder, x: Int) {
+    h.log.push(x)
+  }
+}
+
+fn put_all[T: Put](x: T, inout out: List[Int]) {
+  x.put(inout out)
+}
+
+fn push[T](inout xs: List[T], x: T) {
+  xs.push(x)
+}
+
+fn build(n: Int) -> List[Int] {
+  var xs: List[Int] = []
+  for i in 0..<n {
+    push(inout xs, x: i)
+  }
+  xs
+}
+
+actor Keeper {
+  var seen: List[Int] = []
+
+  on add(x: Int) -> Int {
+    var local = seen
+    push(inout local, x: x)
+    push(inout seen, x: x)
+    assert local == seen
+    seen.len()
+  }
+}
+
+fn main(sys: System) {
+  var out: List[Int] = []
+  let d: dyn Put = Num(n: 2)
+  Num(n: 1).put(inout out)
+  d.put(inout out)
+  put_all(d, out: inout out)
+  put_all(Num(n: 3), out: inout out)
+  sys.out.print_line("${out}")
+
+  var h = Holder(log: [], num: Num(n: 4))
+  var got: List[Int] = []
+  h.num.put(inout got)
+  var both = got
+  h.num.put(inout both)
+  sys.out.print_line("${got} ${both}")
+
+  let make = fn(n: Int) => build(n)
+  Holder.add(inout h, x: 0)
+  h.feed(inout h.log)
+  Holder.add(inout h, x: 2)
+  sys.out.print_line("${make(h.log.len())}")
+
+  let total = scope(deadline: none) { s =>
+    let k = s.start(Keeper())
+    let _ = k.ask(add(x: 1))
+    let _ = k.ask(add(x: 2))
+    k.ask(add(x: 3))
+  }
+  sys.out.print_line("${total}")
+}

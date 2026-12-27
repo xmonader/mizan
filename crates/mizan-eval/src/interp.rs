@@ -86,6 +86,15 @@ struct Place<'a> {
     path: Vec<Seg<'a>>,
 }
 
+/// The caller's side of one `inout` argument.
+struct InOut<'a> {
+    /// Index of the parameter it is passed to.
+    param: usize,
+    place: Place<'a>,
+    /// May the place be emptied while the call runs (see `hand_over`)?
+    movable: bool,
+}
+
 pub struct TestReport {
     pub name: String,
     pub result: Result<(), String>,
@@ -669,8 +678,7 @@ impl<'a> Interp<'a> {
     }
 
     /// Evaluate arguments in written order and arrange them in parameter order.
-    #[allow(clippy::type_complexity)]
-    fn eval_args(&mut self, params: &'a [Param], args: &'a [Arg]) -> R<'a, (Vec<Value<'a>>, Vec<(usize, Place<'a>)>)> {
+    fn eval_args(&mut self, params: &'a [Param], args: &'a [Arg]) -> R<'a, (Vec<Value<'a>>, Vec<InOut<'a>>)> {
         let mut slots: Vec<Option<Value<'a>>> = vec![None; params.len().max(args.len())];
         let mut places = Vec::new();
         for (i, a) in args.iter().enumerate() {
@@ -681,7 +689,8 @@ impl<'a> Interp<'a> {
             if a.inout {
                 let pl = self.eval_place(&a.value)?;
                 let v = self.place_get(&pl, a.value.span)?;
-                places.push((pi, pl));
+                let movable = !self.info.ann.own.inout_resources.contains(&a.value.id);
+                places.push(InOut { param: pi, place: pl, movable });
                 slots[pi] = Some(v);
             } else {
                 slots[pi] = Some(self.eval(&a.value)?);
@@ -690,10 +699,24 @@ impl<'a> Interp<'a> {
         Ok((slots.into_iter().map(|s| s.unwrap_or(Value::Unit)).collect(), places))
     }
 
-    fn write_back(&mut self, places: Vec<(usize, Place<'a>)>, finals: &[Value<'a>], offset: usize, span: Span) -> R<'a, ()> {
-        for (pi, pl) in places {
-            let v = finals[offset + pi].clone();
-            self.place_set(&pl, v, span)?;
+    /// Empty the places of the `inout` arguments, after every argument has been evaluated and
+    /// right before the call, so that the callee holds the only reference to each value and can
+    /// write to it in place. `write_back` fills them again. Until then nothing reads them: the
+    /// callee has its own environment, and a panic never resumes the caller. A place that holds
+    /// a resource is left alone, because the caller drops it while a panic unwinds.
+    fn hand_over(&mut self, places: &[InOut<'a>]) {
+        for io in places.iter().filter(|io| io.movable) {
+            // A later argument may have removed the element; `write_back` then reports it.
+            if let Ok(v) = nav_mut(&mut self.env[io.place.slot].1, &io.place.path) {
+                *v = Value::Unit;
+            }
+        }
+    }
+
+    fn write_back(&mut self, places: Vec<InOut<'a>>, finals: &[Value<'a>], offset: usize, span: Span) -> R<'a, ()> {
+        for io in places {
+            let v = finals[offset + io.param].clone();
+            self.place_set(&io.place, v, span)?;
         }
         Ok(())
     }
@@ -702,6 +725,7 @@ impl<'a> Interp<'a> {
         let d = self.fns[name];
         let tyenv = self.generic_env(d, targs, None);
         let (vals, places) = self.eval_args(&d.params, args)?;
+        self.hand_over(&places);
         let (v, finals) = self.call_decl(d, tyenv, Vec::new(), vals, span)?;
         self.write_back(places, &finals, 0, span)?;
         Ok(v)
@@ -1526,6 +1550,7 @@ impl<'a> Interp<'a> {
                 let tyenv = self.generic_env(d, targs, Some(&st));
                 let (mut vals, places) = self.eval_args(&tm.params[1..], args)?;
                 vals.insert(0, inner);
+                self.hand_over(&places);
                 let (v, finals) = self.call_decl(d, tyenv, Vec::new(), vals, e.span)?;
                 self.write_back(places, &finals, 1, e.span)?;
                 Ok(v)
@@ -1536,6 +1561,7 @@ impl<'a> Interp<'a> {
                 let has_self = d.params.first().is_some_and(|p| p.name == "self" && p.ty.is_none());
                 if is_static || !has_self {
                     let (vals, places) = self.eval_args(&d.params, args)?;
+                    self.hand_over(&places);
                     let (v, finals) = self.call_decl(d, tyenv, Vec::new(), vals, e.span)?;
                     self.write_back(places, &finals, 0, e.span)?;
                     Ok(v)
@@ -1543,6 +1569,7 @@ impl<'a> Interp<'a> {
                     let sv = self.eval(recv)?;
                     let (mut vals, places) = self.eval_args(&d.params[1..], args)?;
                     vals.insert(0, sv);
+                    self.hand_over(&places);
                     let (v, finals) = self.call_decl(d, tyenv, Vec::new(), vals, e.span)?;
                     self.write_back(places, &finals, 1, e.span)?;
                     Ok(v)

@@ -1,0 +1,50 @@
+// The alternative to `inout self`: the receiver is a named `inout` parameter, called through the
+// type. `sink self` still takes the receiver.
+// expect-output: [1, 3]
+// expect-output: [1, 3, 4]
+// expect-output: [5, 9]
+// expect-output: 3
+module main
+
+record Box {
+  items: List[Int]
+}
+
+impl Box {
+  fn add(inout b: Box, x: Int) {
+    b.items.push(x)
+  }
+  fn count(sink self) -> Int = self.items.len()
+}
+
+trait Fill {
+  fn fill(inout b: Self, n: Int) -> Unit
+}
+
+record Bag {
+  items: List[Int]
+}
+
+impl Fill for Bag {
+  fn fill(inout b: Bag, n: Int) -> Unit {
+    b.items.push(n)
+  }
+}
+
+fn fill_both[T: Fill](inout x: T) {
+  T.fill(inout x, n: 9)
+}
+
+fn main(sys: System) {
+  var b = Box(items: [1])
+  Box.add(inout b, x: 3)
+  sys.out.print_line("${b.items}")
+  Box.add(inout b, x: 4)
+  sys.out.print_line("${b.items}")
+  var g = Bag(items: [])
+  Bag.fill(inout g, n: 5)
+  fill_both(inout g)
+  sys.out.print_line("${g.items}")
+  let n = b.count()
+  sys.out.print_line("${n}")
+}

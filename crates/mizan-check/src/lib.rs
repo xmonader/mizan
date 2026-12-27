@@ -150,6 +150,9 @@ pub struct Ownership {
     pub move_caps: HashMap<NodeId, Vec<String>>,
     /// Resource record names with a `drop` block.
     pub droppers: HashSet<String>,
+    /// `inout` arguments whose variable holds a resource: the caller's place keeps its value
+    /// during the call, so that it can still drop it if the call panics.
+    pub inout_resources: HashSet<NodeId>,
 }
 
 /// One trait law to property-test against one impl.

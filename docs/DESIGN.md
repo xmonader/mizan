@@ -362,6 +362,7 @@ Mizan uses mutable value semantics: assignment and argument passing behave as co
 
 - Every value has exactly one logical owner. `let b = a` gives `b` its own logical copy; physically both share one buffer with a count of 2 until one is mutated.
 - Mutation goes through `var` locals and `inout` parameters. The law of exclusivity forbids passing the same variable as two `inout` arguments, or as `inout` plus a read, checked statically.
+- A method's receiver cannot be `inout` (`M0208`, in inherent impls, trait impls and trait declarations): no backend writes a changed `self` back. A method that changes its value takes it as a named parameter, `fn add(inout b: Box, x: Int)`, called as `Box.add(inout b, x: 3)`.
 - The compiler inserts precise increments and decrements (Perceus), drops values at their last use, and reuses a uniquely owned buffer in place. `counts[word] = ...` in a loop mutates one map, not a copy per iteration.
 - Values cannot contain references, so cycles cannot form and reference counting is complete. Graph-shaped data uses `Arena[T]` with typed `Id[T]` handles; a stale id fails a check instead of reading freed memory.
 - Resource types (files, sockets, capabilities) are affine and dropped deterministically at scope end.
