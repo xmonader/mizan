@@ -55,6 +55,51 @@ Rust uses the full Case_Ignorable property, so exotic punctuation next to a fina
 | `xs.insert(i, x)`, `xs.remove(i) -> T` on a `var` | in place; panic outside `0..=len` / `0..<len` | interpreter |
 | `to_set() -> Set[T]` | | interpreter |
 
+### Bytes
+
+`Bytes` is a sequence of bytes stored at one byte per element. It is a value, like `List` and
+`String`: `var c = b; c.push(1)` leaves `b` unchanged, and copies share storage until one side writes.
+A byte is an `Int` in `0..=255`. All of it runs in the interpreter, both native backends and the C
+code that the wasm target builds from.
+
+| Function | Description |
+| --- | --- |
+| `Bytes.empty()`, `Bytes.zeros(n)` | no bytes, `n` zero bytes; `zeros` panics when `n` is negative or cannot be allocated |
+| `Bytes.from_list(xs) -> Result[Bytes, String]` | from a `List[Int]`; `Err` names the first value outside `0..=255` and its index |
+| `Bytes.from_text(s)` | the UTF-8 bytes of a `String` |
+| `len()`, `is_empty()` | size |
+| `b[i] -> Int`, `get(i) -> Option[Int]` | one byte; `b[i]` panics when `i` is out of range |
+| `slice(lo, hi)` | a copy of bytes `lo..<hi`; panics `slice lo..<hi is out of range for length n` |
+| `take(n)`, `skip(n)`, `concat(other)` | as on `List` (`n` is clamped to the length) |
+| `index_of(sub) -> Option[Int]` | first occurrence (`Some(0)` for an empty `sub`), in linear time |
+| `starts_with(p)`, `ends_with(p)` | prefix and suffix tests |
+| `to_list() -> List[Int]`, `for x in b` | the bytes as `Int`s |
+| `to_text() -> Result[String, String]` | strict UTF-8; `Err("invalid UTF-8 at byte offset n")`, `n` the start of the first bad sequence |
+| `u16_le(i)`, `u16_be(i)`, `u32_le(i)`, `u32_be(i)`, `i64_le(i)`, `i64_be(i)` `-> Option[Int]` | the integer at bytes `i..` in little or big endian; `None` unless all of it lies inside `b` |
+
+On a `var` (or a field or element of one):
+
+| Function | Description |
+| --- | --- |
+| `b.push(x)`, `b.append(other)` | amortized O(1) per byte while the storage is not shared |
+| `b[i] = v`, `b[i] += 1`, ... | store a byte |
+| `b.push_u16_le(v)`, `push_u16_be`, `push_u32_le`, `push_u32_be`, `push_i64_le`, `push_i64_be` | append an integer; `u16` and `u32` values must be unsigned and fit, `i64` takes any `Int` |
+
+A value outside its width panics (`byte 256 is out of range 0..=255`,
+`value 65536 is out of range for u16 (0..=65535)`); nothing is truncated.
+
+`==` compares contents, `<` and `sort` order lexicographically by unsigned byte value (a prefix comes
+first), and `Bytes` can be a `Map` key or a `Set` element. It displays as every byte in two lowercase
+hex digits, `Bytes(48 65 6c)`, or `Bytes()` when empty; long values are not shortened. `@derive(Eq,
+Show, Ord, Json)` accept `Bytes` fields; in JSON a `Bytes` is an array of numbers.
+
+Limits:
+
+- A byte cannot be passed as an `inout` argument (`M0305`): copy it to a `var` and store it back.
+- `@total` and `@proved` code cannot use `Bytes` (`M0910`).
+- `std.net`, `std.tls` and `Fs` still take and return `List[Int]`; convert with `to_list` and
+  `Bytes.from_list`.
+
 ### Map and Set
 
 | Function | Description | Backends |

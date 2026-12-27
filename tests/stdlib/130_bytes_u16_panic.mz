@@ -1,0 +1,5 @@
+// expect-panic: value 65536 is out of range for u16 (0..=65535)
+fn main(sys: System) -> Unit {
+  var b = Bytes.empty()
+  b.push_u16_be(65536)
+}

@@ -1,0 +1,4 @@
+// expect-panic: Bytes.zeros: length -5 is negative
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${Bytes.zeros(-5)}")
+}

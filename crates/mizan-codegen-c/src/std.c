@@ -504,3 +504,164 @@ static V mz_bm_map_update(V *p, V a0, V a1, V a2, const char *site) {
     mz_map_put(mz_map_uniq(p), a0, nv);
     return MZ_UNIT;
 }
+
+/* ---------- Bytes (docs/stdlib.md; the interpreter's are in mizan-eval/src/bytes.rs) ---------- */
+#define BYTES_RECV(what) NEED(r.t == T_BYTES, what); MzBytes *B = BYT(r)
+static V mz_s_bytes_empty(V a0, V a1, const char *site) {
+    (void)a0; (void)a1; (void)site;
+    return mz_obj(T_BYTES, mz_bytes_new(0, 0));
+}
+static V mz_s_bytes_from_text(V a0, V a1, const char *site) {
+    (void)a1; (void)site;
+    return mz_bytes_from(STR(a0)->s, STR(a0)->len);
+}
+static V mz_s_bytes_from_list(V a0, V a1, const char *site) {
+    (void)a1; (void)site;
+    int64_t n = VEC(a0)->len;
+    MzBytes *b = mz_bytes_new(n, n);
+    for (int64_t i = 0; i < n; i++) {
+        int64_t x = mz_toi(VEC(a0)->a[i]);
+        if (x < 0 || x > 255) {
+            char msg[96];
+            snprintf(msg, sizeof msg, "byte %lld at index %lld is out of range 0..=255", (long long)x, (long long)i);
+            mz_drop(mz_obj(T_BYTES, b));
+            return mz_err(mz_cstr(msg));
+        }
+        b->p[i] = (unsigned char)x;
+    }
+    return mz_ok(mz_obj(T_BYTES, b));
+}
+static V mz_s_bytes_zeros(V a0, V a1, const char *site) {
+    (void)a1;
+    int64_t n = mz_toi(a0);
+    if (n < 0) mz_panicf(site, "Bytes.zeros: length %lld is negative", (long long)n);
+    unsigned char *p = NULL;
+    if (n && ((uint64_t)n > (uint64_t)PTRDIFF_MAX || !(p = calloc((size_t)n, 1)))) mz_panicf(site, "Bytes.zeros: cannot allocate %lld bytes", (long long)n);
+    MzBytes *b = mz_bytes_new(n, 0);
+    b->p = p; b->cap = n;
+    return mz_obj(T_BYTES, b);
+}
+BI(bytes_len) { UNUSED; BYTES_RECV("len"); return mz_int(B->len); }
+BI(bytes_is_empty) { UNUSED; BYTES_RECV("is_empty"); return mz_bool(B->len == 0); }
+BI(bytes_get) {
+    UNUSED; BYTES_RECV("get");
+    int64_t i = mz_toi(a0);
+    return i < 0 || i >= B->len ? mz_none() : mz_some(mz_int(B->p[i]));
+}
+static V mz_bytes_part(const MzBytes *b, int64_t lo, int64_t hi) { return mz_bytes_from(b->p ? b->p + lo : NULL, hi - lo); }
+BI(bytes_slice) {
+    UNUSED; BYTES_RECV("slice");
+    int64_t lo = mz_toi(a0), hi = mz_toi(a1);
+    if (lo < 0 || hi < lo || hi > B->len) mz_panicf(site, "slice %lld..<%lld is out of range for length %lld", (long long)lo, (long long)hi, (long long)B->len);
+    return mz_bytes_part(B, lo, hi);
+}
+static int64_t mz_bytes_clamp(const MzBytes *b, V k) { int64_t i = mz_toi(k); return i < 0 ? 0 : i > b->len ? b->len : i; }
+BI(bytes_take) { UNUSED; BYTES_RECV("take"); return mz_bytes_part(B, 0, mz_bytes_clamp(B, a0)); }
+BI(bytes_skip) { UNUSED; BYTES_RECV("skip"); return mz_bytes_part(B, mz_bytes_clamp(B, a0), B->len); }
+BI(bytes_concat) {
+    UNUSED; BYTES_RECV("concat"); NEED(a0.t == T_BYTES, "concat");
+    MzBytes *x = BYT(a0), *o = mz_bytes_new(B->len + x->len, B->len + x->len);
+    if (B->len) memcpy(o->p, B->p, (size_t)B->len);
+    if (x->len) memcpy(o->p + B->len, x->p, (size_t)x->len);
+    return mz_obj(T_BYTES, o);
+}
+BI(bytes_index_of) {
+    UNUSED; BYTES_RECV("index_of"); NEED(a0.t == T_BYTES, "index_of");
+    const unsigned char *sub = BYT(a0)->p;
+    int64_t m = BYT(a0)->len, k = 0, at = -1;
+    if (m == 0) return mz_some(mz_int(0));
+    if (m > B->len) return mz_none();
+    /* Knuth-Morris-Pratt: linear in both lengths. */
+    int64_t *back = mz_alloc(mz_size(m, sizeof *back));
+    back[0] = 0;
+    for (int64_t i = 1; i < m; i++) {
+        while (k > 0 && sub[i] != sub[k]) k = back[k - 1];
+        if (sub[i] == sub[k]) k++;
+        back[i] = k;
+    }
+    k = 0;
+    for (int64_t i = 0; i < B->len; i++) {
+        while (k > 0 && B->p[i] != sub[k]) k = back[k - 1];
+        if (B->p[i] == sub[k]) k++;
+        if (k == m) { at = i + 1 - m; break; }
+    }
+    free(back);
+    return at < 0 ? mz_none() : mz_some(mz_int(at));
+}
+BI(bytes_starts_with) {
+    UNUSED; BYTES_RECV("starts_with"); NEED(a0.t == T_BYTES, "starts_with");
+    int64_t m = BYT(a0)->len;
+    return mz_bool(m <= B->len && (!m || !memcmp(B->p, BYT(a0)->p, (size_t)m)));
+}
+BI(bytes_ends_with) {
+    UNUSED; BYTES_RECV("ends_with"); NEED(a0.t == T_BYTES, "ends_with");
+    int64_t m = BYT(a0)->len;
+    return mz_bool(m <= B->len && (!m || !memcmp(B->p + (B->len - m), BYT(a0)->p, (size_t)m)));
+}
+BI(bytes_to_list) {
+    UNUSED; BYTES_RECV("to_list");
+    (void)mz_size(B->len, sizeof(V));
+    MzVec *o = mz_vec_new(B->len);
+    for (int64_t i = 0; i < B->len; i++) o->a[i] = mz_int(B->p[i]);
+    o->len = B->len;
+    return mz_obj(T_LIST, o);
+}
+BI(bytes_to_text) {
+    UNUSED; BYTES_RECV("to_text");
+    int64_t k = B->len ? mz_utf8_prefix(B->p, B->len) : 0;
+    if (k == B->len) return mz_ok(mz_str((const char *)B->p, B->len));
+    char msg[64];
+    snprintf(msg, sizeof msg, "invalid UTF-8 at byte offset %lld", (long long)k);
+    return mz_err(mz_cstr(msg));
+}
+/* The `w`-byte integer at `i`, or None when it does not fit inside the bytes. */
+static V mz_bytes_read(V r, V at, int w, int big, const char *site) {
+    BYTES_RECV("read");
+    int64_t i = mz_toi(at);
+    if (i < 0 || i > B->len - w) return mz_none();
+    uint64_t x = 0;
+    for (int k = 0; k < w; k++) x = (x << 8) | B->p[i + (big ? k : w - 1 - k)];
+    return mz_some(mz_int((int64_t)x));
+}
+BI(bytes_u16_le) { (void)a1; return mz_bytes_read(r, a0, 2, 0, site); }
+BI(bytes_u16_be) { (void)a1; return mz_bytes_read(r, a0, 2, 1, site); }
+BI(bytes_u32_le) { (void)a1; return mz_bytes_read(r, a0, 4, 0, site); }
+BI(bytes_u32_be) { (void)a1; return mz_bytes_read(r, a0, 4, 1, site); }
+BI(bytes_i64_le) { (void)a1; return mz_bytes_read(r, a0, 8, 0, site); }
+BI(bytes_i64_be) { (void)a1; return mz_bytes_read(r, a0, 8, 1, site); }
+
+/* mutating: `p` is the variable, the arguments are owned */
+static V mz_bm_bytes_push(V *p, V a0, V a1, const char *site) {
+    mz_drop(a1);
+    if (p->t != T_BYTES) mz_panic(site, "internal error: bad mutating method `push`");
+    unsigned char x = mz_to_byte(a0, site);
+    *mz_bytes_grow(p, 1) = x;
+    return MZ_UNIT;
+}
+static V mz_bm_bytes_append(V *p, V a0, V a1, const char *site) {
+    mz_drop(a1);
+    if (p->t != T_BYTES || a0.t != T_BYTES) mz_panic(site, "internal error: bad mutating method `append`");
+    int64_t m = BYT(a0)->len;
+    /* `a0` holds its own reference, so `b.append(b)` copies before it writes. */
+    unsigned char *to = mz_bytes_grow(p, m);
+    if (m) memcpy(to, BYT(a0)->p, (size_t)m);
+    mz_drop(a0);
+    return MZ_UNIT;
+}
+/* `max` is the largest value of an unsigned width, or -1 when every Int fits (i64). */
+static V mz_bytes_push_int(V *p, V v, int w, int big, int64_t max, const char *ty, const char *site) {
+    if (p->t != T_BYTES) mz_panic(site, "internal error: bad mutating method `push`");
+    int64_t x = mz_toi(v);
+    if (max >= 0 && (x < 0 || x > max)) mz_panicf(site, "value %lld is out of range for %s (0..=%lld)", (long long)x, ty, (long long)max);
+    unsigned char *to = mz_bytes_grow(p, w);
+    for (int k = 0; k < w; k++) to[big ? w - 1 - k : k] = (unsigned char)((uint64_t)x >> (8 * k));
+    return MZ_UNIT;
+}
+#define MZ_BYTES_PUSH(name, w, big, max, ty) \
+    static V mz_bm_bytes_push_##name(V *p, V a0, V a1, const char *site) { mz_drop(a1); return mz_bytes_push_int(p, a0, w, big, max, ty, site); }
+MZ_BYTES_PUSH(u16_le, 2, 0, 65535, "u16")
+MZ_BYTES_PUSH(u16_be, 2, 1, 65535, "u16")
+MZ_BYTES_PUSH(u32_le, 4, 0, 4294967295LL, "u32")
+MZ_BYTES_PUSH(u32_be, 4, 1, 4294967295LL, "u32")
+MZ_BYTES_PUSH(i64_le, 8, 0, -1, "i64")
+MZ_BYTES_PUSH(i64_be, 8, 1, -1, "i64")

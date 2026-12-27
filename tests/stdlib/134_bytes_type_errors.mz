@@ -1,0 +1,17 @@
+// expect-error: M0205
+// expect-error: M0300
+// expect-error: M0305
+// expect-error: M0305
+fn bump(inout x: Int) {
+  x += 1
+}
+
+fn main(sys: System) -> Unit {
+  let a = Bytes.empty()
+  a.push(1)
+  var b = Bytes.empty()
+  b.push("x")
+  b.push(1)
+  bump(inout b[0])
+  let s = b + b
+}

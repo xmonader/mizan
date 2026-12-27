@@ -1,0 +1,5 @@
+// expect-panic: byte 256 is out of range 0..=255
+fn main(sys: System) -> Unit {
+  var b = Bytes.from_list([255]).or(Bytes.empty())
+  b[0] += 1
+}

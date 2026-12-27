@@ -1202,6 +1202,7 @@ static V mz_deep(V v) {
     if (!ISHEAP(v) || v.u.o->rc < 0) return v;
     switch (v.t) {
     case T_STR: return mz_str(STR(v)->s, STR(v)->len);
+    case T_BYTES: return mz_bytes_from(BYT(v)->p, BYT(v)->len);
     case T_RANGE: return mz_range_v(RNG(v)->lo, RNG(v)->hi);
     case T_LIST: case T_TUPLE: case T_ARGS: {
         MzVec *s = VEC(v), *o = mz_vec_new(s->len);

@@ -38,6 +38,27 @@ impl<'a> Ck<'a> {
         let fserr = |t: Ty| Ty::result(t, Ty::named("FsError"));
         let pure = |ps: Vec<Ty>, r: Ty, res: &str| Some((ps, r, false, n(res)));
         match (rt, name) {
+            (Named(s, _), _) if s == "Bytes" => {
+                let bytes = || Ty::named("Bytes");
+                let res = format!("bytes_{name}");
+                let change = |ps: Vec<Ty>| Some((ps, Unit, true, res.clone()));
+                match name {
+                    "len" => pure(vec![], Int, &res),
+                    "is_empty" => pure(vec![], Bool, &res),
+                    "get" => pure(vec![Int], Ty::option(Int), &res),
+                    "slice" => pure(vec![Int, Int], bytes(), &res),
+                    "take" | "skip" => pure(vec![Int], bytes(), &res),
+                    "concat" => pure(vec![bytes()], bytes(), &res),
+                    "index_of" => pure(vec![bytes()], Ty::option(Int), &res),
+                    "starts_with" | "ends_with" => pure(vec![bytes()], Bool, &res),
+                    "to_list" => pure(vec![], Ty::list(Int), &res),
+                    "to_text" => pure(vec![], Ty::result(Str, Str), &res),
+                    "u16_le" | "u16_be" | "u32_le" | "u32_be" | "i64_le" | "i64_be" => pure(vec![Int], Ty::option(Int), &res),
+                    "push" | "push_u16_le" | "push_u16_be" | "push_u32_le" | "push_u32_be" | "push_i64_le" | "push_i64_be" => change(vec![Int]),
+                    "append" => change(vec![bytes()]),
+                    _ => None,
+                }
+            }
             (Named(p, _), "is_null") if p == "Ptr" => pure(vec![], Bool, "ptr_is_null"),
             (Str, "to_utf8") => pure(vec![], Ty::list(Int), "str_to_utf8"),
             (Str, "find") => pure(vec![Str], Ty::option(Int), "str_find"),
@@ -238,6 +259,10 @@ impl<'a> Ck<'a> {
             ("Bool", "parse") => (vec![Ty::Str], Ty::result(Ty::Bool, Ty::Str), "parse_bool"),
             ("String", "from_utf8") => (vec![Ty::list(Ty::Int)], Ty::Str, "str_from_utf8"),
             ("String", "from_codes") => (vec![Ty::list(Ty::Int)], Ty::Str, "from_codes"),
+            ("Bytes", "empty") => (vec![], Ty::named("Bytes"), "bytes_empty"),
+            ("Bytes", "from_list") => (vec![Ty::list(Ty::Int)], Ty::result(Ty::named("Bytes"), Ty::Str), "bytes_from_list"),
+            ("Bytes", "from_text") => (vec![Ty::Str], Ty::named("Bytes"), "bytes_from_text"),
+            ("Bytes", "zeros") => (vec![Ty::Int], Ty::named("Bytes"), "bytes_zeros"),
             ("Set", "empty") => {
                 let t = set(self.fresh());
                 if let Some(x) = exp {

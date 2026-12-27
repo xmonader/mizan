@@ -1,0 +1,38 @@
+// `Bytes` in contracts, refinements, generics and traits.
+// expect-panic: precondition
+// expect-output: 4 bytes Some(Bytes(61 62 63 64)) 4
+// expect-output: key Bytes(61 62 63 64) 97 4 Some(0)
+// expect-output: Err("Bytes() does not satisfy `it.len() == 4` required by Key")
+// expect-output: [98, 99, 100, 101]
+type Key = Bytes where it.len() == 4
+
+trait Describe {
+  fn describe(self) -> String
+}
+
+impl Describe for Bytes {
+  fn describe(self) -> String = "${self.len()} bytes"
+}
+
+fn show[T: Describe](x: T) -> String = x.describe()
+
+fn first[T](xs: List[T]) -> Option[T] = xs.first()
+
+fn ascii(b: Bytes) -> Int
+  requires forall x in b { x < 128 }
+  ensures result == b.len()
+{
+  b.len()
+}
+
+fn main(sys: System) -> Unit {
+  let b = Bytes.from_text("abcd")
+  sys.out.print_line("${show(b)} ${first([b])} ${ascii(b)}")
+  match Key.check(b) {
+    Ok(k) => sys.out.print_line("key ${k} ${k[0]} ${k.len()} ${k.index_of(b)}")
+    Err(m) => sys.out.print_line(m)
+  }
+  sys.out.print_line("${Key.check(Bytes.empty())}")
+  sys.out.print_line("${b.to_list().map(fn(x) => x + 1)}")
+  sys.out.print_line("${ascii(Bytes.from_text("é"))}")
+}

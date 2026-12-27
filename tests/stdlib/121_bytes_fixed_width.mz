@@ -1,0 +1,48 @@
+// Fixed-width reads and writes of `Bytes`, little and big endian.
+// expect-output: Some(513) Some(258) Some(67305985) Some(16909060)
+// expect-output: Some(578437695752307201) Some(72623859790382856) Some(650777868590383874) Some(144964032628459529)
+// expect-output: Some(2312) None Some(101124105) None None
+// expect-output: None None None None
+// expect-output: Some(65535) Some(4294967295) Some(-1)
+// expect-output: Bytes(02 01 01 02 04 03 02 01 01 02 03 04)
+// expect-output: Bytes(ff ff 00 00 ff ff ff ff 00 00 00 00)
+// expect-output: Bytes(fe ff ff ff ff ff ff ff ff ff ff ff ff ff ff fe 80 00 00 00 00 00 00 00 ff ff ff ff ff ff ff 7f)
+// expect-output: Some(-2) Some(-2) Some(-9223372036854775808) Some(9223372036854775807)
+fn b(xs: List[Int]) -> Bytes {
+  match Bytes.from_list(xs) {
+    Ok(v) => v
+    Err(_) => Bytes.empty()
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let a = b([1, 2, 3, 4, 5, 6, 7, 8, 9])
+  sys.out.print_line("${a.u16_le(0)} ${a.u16_be(0)} ${a.u32_le(0)} ${a.u32_be(0)}")
+  sys.out.print_line("${a.i64_le(0)} ${a.i64_be(0)} ${a.i64_le(1)} ${a.i64_be(1)}")
+  sys.out.print_line("${a.u16_le(7)} ${a.u16_le(8)} ${a.u32_be(5)} ${a.u32_be(6)} ${a.i64_le(2)}")
+  sys.out.print_line(
+    "${a.u16_le(-1)} ${a.u32_le(-9223372036854775807)} ${a.i64_be(9223372036854775807)} ${Bytes.empty().u16_le(0)}",
+  )
+  let f = b([255, 255, 255, 255, 255, 255, 255, 255])
+  sys.out.print_line("${f.u16_le(0)} ${f.u32_be(0)} ${f.i64_le(0)}")
+
+  var w = Bytes.empty()
+  w.push_u16_le(258)
+  w.push_u16_be(258)
+  w.push_u32_le(16909060)
+  w.push_u32_be(16909060)
+  sys.out.print_line("${w}")
+  w = Bytes.empty()
+  w.push_u16_le(65535)
+  w.push_u16_be(0)
+  w.push_u32_le(4294967295)
+  w.push_u32_be(0)
+  sys.out.print_line("${w}")
+  w = Bytes.empty()
+  w.push_i64_le(-2)
+  w.push_i64_be(-2)
+  w.push_i64_be(-9223372036854775807 - 1)
+  w.push_i64_le(9223372036854775807)
+  sys.out.print_line("${w}")
+  sys.out.print_line("${w.i64_le(0)} ${w.i64_be(8)} ${w.i64_be(16)} ${w.i64_le(24)}")
+}

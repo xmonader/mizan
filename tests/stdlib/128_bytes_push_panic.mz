@@ -1,0 +1,6 @@
+// expect-panic: byte 256 is out of range 0..=255
+fn main(sys: System) -> Unit {
+  var b = Bytes.empty()
+  b.push(255)
+  b.push(256)
+}

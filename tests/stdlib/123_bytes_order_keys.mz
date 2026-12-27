@@ -1,0 +1,55 @@
+// Equality, lexicographic order (bytes are unsigned), Map and Set keys, `@derive`.
+// expect-output: true false true true true false true true true
+// expect-output: true true
+// expect-output: [Bytes(), Bytes(01 02), Bytes(01 02 00), Bytes(c8)]
+// expect-output: Some(Bytes(01 02)) Some(Bytes(c8)) Some(1) [Bytes(01 02), Bytes(01 02 00)] true
+// expect-output: {Bytes(01 02): 4, Bytes(01 02 00): 3, Bytes(c8): 1} Some(4) false
+// expect-output: true false true 2 {Bytes(01 02): (), Bytes(c8): ()}
+// expect-output: true false -1 1 Entry(key: Bytes(01 02), n: 1)
+// expect-output: {"key":[1,2],"n":1}
+// expect-output: Ok(Entry(key: Bytes(01 02), n: 1))
+// expect-output: true
+import std.json.{Json, JsonError}
+
+@derive(Eq, Show, Ord, Json)
+record Entry {
+  key: Bytes
+  n: Int
+}
+
+fn b(xs: List[Int]) -> Bytes {
+  match Bytes.from_list(xs) {
+    Ok(v) => v
+    Err(_) => Bytes.empty()
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let x = b([1, 2])
+  let y = b([1, 2, 0])
+  let z = b([200])
+  sys.out.print_line(
+    "${x == x} ${x == y} ${x != y} ${x < y} ${y < z} ${z < x} ${x <= x} ${z > y} ${z >= z}",
+  )
+  sys.out.print_line("${Bytes.empty() < x} ${Bytes.empty() == Bytes.zeros(0)}")
+  sys.out.print_line("${[z, y, Bytes.empty(), x].sort()}")
+  sys.out.print_line(
+    "${[z, y, x].min()} ${[z, y, x].max()} ${[y, x].index_of(x)} ${[x, x, y].dedup()} ${[x].contains(b([1, 2]))}",
+  )
+  var m = Map.empty()
+  m.insert(z, 1)
+  m.insert(x, 2)
+  m.insert(y, 3)
+  m.insert(b([1, 2]), 4)
+  sys.out.print_line("${m} ${m.get(x)} ${m.contains_key(Bytes.empty())}")
+  var s = Set.empty()
+  sys.out.print_line("${s.insert(x)} ${s.insert(b([1, 2]))} ${s.insert(z)} ${s.len()} ${s}")
+
+  let e1 = Entry(key: x, n: 1)
+  let e2 = Entry(key: y, n: 0)
+  sys.out.print_line("${e1.eq(e1)} ${e1.eq(e2)} ${e1.compare(e2)} ${e2.compare(e1)} ${e1.show()}")
+  let text = e1.to_json()
+  sys.out.print_line(text)
+  sys.out.print_line("${Entry.from_json(text)}")
+  sys.out.print_line("${Entry.from_json("{\"key\":[1,300],\"n\":1}").is_err()}")
+}

@@ -44,8 +44,14 @@ void mzl_with_copy(V *o, V *v, const char *s) { *o = mz_with_copy(*v, s); }
 void mzl_with_field(V *r, int fid, V *val) { mz_with_field(r, fid, *val); }
 void mzl_with_key(V *r, V *k, V *val) { mz_with_key(r, *k, *val); }
 void mzl_iter_list(V *o, V *v, const char *s) { *o = mz_iter_list(*v, s); }
-int64_t mzl_len(V *h) { return VEC(*h)->len; }
-V *mzl_elem(V *h, int64_t i) { return &VEC(*h)->a[i]; }
+int64_t mzl_len(V *h) { return mz_iter_len(*h); }
+/* A loop element is read through a pointer; the bytes of `Bytes` are not stored values, so they
+ * point into a table of the 256 of them (only ever read). */
+#define MZL_B4(x) {T_INT, {.i = (x)}}, {T_INT, {.i = (x) + 1}}, {T_INT, {.i = (x) + 2}}, {T_INT, {.i = (x) + 3}}
+#define MZL_B16(x) MZL_B4(x), MZL_B4((x) + 4), MZL_B4((x) + 8), MZL_B4((x) + 12)
+#define MZL_B64(x) MZL_B16(x), MZL_B16((x) + 16), MZL_B16((x) + 32), MZL_B16((x) + 48)
+static const V mzl_bytes[256] = {MZL_B64(0), MZL_B64(64), MZL_B64(128), MZL_B64(192)};
+V *mzl_elem(V *h, int64_t i) { return h->t == T_BYTES ? (V *)&mzl_bytes[BYT(*h)->p[i]] : &VEC(*h)->a[i]; }
 V *mzl_fld(V *v, int64_t i) { return &AGG(*v)->f[i]; }
 V *mzl_var_fld(V *v, int fid) { return &AGG(*v)->f[mz_fidx(AGG(*v)->d, fid)]; }
 void mzl_range_lohi(V *v, int64_t *lo, int64_t *hi, const char *s) {

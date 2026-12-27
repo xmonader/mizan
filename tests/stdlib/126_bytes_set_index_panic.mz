@@ -1,0 +1,5 @@
+// expect-panic: index -1 is out of bounds for Bytes of length 0
+fn main(sys: System) -> Unit {
+  var b = Bytes.empty()
+  b[-1] = 999
+}

@@ -1,0 +1,10 @@
+// `Bytes` is outside what the verifier translates: it is rejected, never skipped.
+// expect-fail: M0910
+// expect-stderr: `Bytes`
+@total fn size(b: Bytes) -> Int = b.len()
+
+@total fn made(n: Int) -> Int
+  requires n >= 0
+{
+  Bytes.zeros(n).len()
+}
