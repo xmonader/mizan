@@ -108,6 +108,7 @@ real file system the deepest existing ancestor of the target, symlinks resolved,
 | `std.time` | `Instant { unix_millis }` with `plus`, `minus`, `since`, `to_datetime`, `format_iso`; `DateTime` (UTC civil time) with `from_unix_millis`, `from_unix_seconds`, `to_unix_millis`, `to_unix_seconds`, `to_instant`, `date`, `format_iso` (`2026-12-20T18:40:00Z`, `.mmm` when non-zero), `parse_iso` (date, or date-time with `Z` or `+hh:mm`, fractions to milliseconds); `Date` with `from_days`, `days_since_epoch`, `add_days`, `weekday` (1 = Monday), `is_leap_year`, `days_in_month`, `format_iso`, `parse_iso` | both |
 | `std.json` | `Json` = `JsonNull`, `JsonBool(b)`, `JsonInt(n)`, `JsonNum(n: Float64)`, `JsonStr(s)`, `JsonArr(items)`, `JsonObj(fields: List[(String, Json)])` (ordered); `Json.parse(text) -> Result[Json, JsonError { message, offset }]` (RFC 8259: escapes, surrogate pairs, no leading zeros, depth limit 500; integers that overflow become `JsonNum`); `stringify()`, `pretty()` (2-space indent); `get(key)`, `at(i)`, `as_str`, `as_int`, `as_float`, `as_bool`, `as_list`, `is_null` | both |
 | `std.toml` | `Toml` = `TomlStr(s)`, `TomlInt(n)`, `TomlFloat(x)`, `TomlBool(b)`, `TomlOffsetDateTime(date, time, offset_minutes)`, `TomlLocalDateTime(date, time)`, `TomlLocalDate(date)`, `TomlLocalTime(time)`, `TomlArr(items)`, `TomlTable(fields: List[(String, Toml)])` (ordered); `Toml.parse(text) -> Result[Toml, TomlError { message, line, column }]`, `stringify()`, `get(key)`, `at(i)`, `lookup(path)`, `as_str`, `as_int`, `as_float`, `as_bool`, `as_list`, `as_table`, `as_date`, `as_time`, `offset_minutes`; see below | both |
+| `std.cli` | declarative argument parsing: `CliSpec`, `CliMatches`, `CliError`; see below | both |
 | `std.regex` | `Regex.compile(pattern) -> Result[Regex, RegexError { message, offset }]`; `is_match`, `find -> Option[Match { start, end, text }]`, `find_all`, `captures -> Option[List[Option[String]]]` (group 0 first), `replace_all(text, replacement:)` with `$0`..`$9` and `$$`, `split`. Syntax: literals, `.`, `[a-z]`, `[^...]`, `\d \w \s \D \W \S`, `^`, `$`, groups `(...)`, `(?:...)`, `|`, `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (up to 1000), lazy `?` suffix. Matching is a Pike VM: time is O(pattern x text), no backtracking (`(a?){30}a{30}` on 30 `a`s is instant) | both |
 | `std.log` | `LogLevel` (`LogDebug`, `LogInfo`, `LogWarn`, `LogError`); `Logger.new(out, level:)`, `with_clock(clock)` (adds ISO timestamps), `debug`, `info`, `warn`, `error`, `log(level, message:)`, `enabled(level)` | interpreter (tested) |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
@@ -179,3 +180,41 @@ first appearance.
 - Parsing is linear. A 1 MB document parses and prints in about 0.5 s natively and 9 to 16 s in the
   interpreter.
 
+## std.cli (*Mizan*, both backends)
+
+`import std.cli.{CliSpec}` parses a `List[String]`, usually `sys.args.all()`. It prints nothing and never
+exits.
+
+```mizan
+let add = CliSpec.new("add", about: "Add a task")
+  .positional("title", help: "What to do")
+  .option_or("priority", short: "p", help: "1 to 5", default_value: "3")
+let spec = CliSpec.new("todo", about: "A task list")
+  .flag("verbose", short: "v", help: "Say more")
+  .command(add)
+let matches = spec.parse(sys.args.all())  // Result[CliMatches, CliError]
+```
+
+| Builder (`short` may be `""`) | Declares |
+| --- | --- |
+| `flag(name, short:, help:)` | a switch, `--name` or `-s`; flags combine (`-abc`) and repeat (`-vv`) |
+| `option(name, short:, help:)` | `--name v`, `--name=v`, `-s v`, `-sv`, `-s=v`; the last one counts |
+| `option_or(name, short:, help:, default_value:)` | the same with a default |
+| `repeated(name, short:, help:)` | an option whose every value is kept |
+| `positional(name, help:)` | a required argument, filled in order |
+| `trailing(name, help:)` | all arguments after the required ones |
+| `command(sub)` | a subcommand; one is then required, and the parent has no positionals |
+
+`--` ends the options. `-` and arguments such as `-5` are positionals. An option takes the next argument
+as its value unless that is `--` or a declared option. A name declared twice, a short name that is not one
+character, and similar mistakes in a spec panic.
+
+`CliMatches`: `has(name)` (given), `count(name)`, `get(name) -> Option[String]` (or the default),
+`value(name)` (requires a value: positionals and defaults), `get_all(name)`, `get_int(name)` and
+`get_float(name) -> Result[Option[_], CliError]`, `rest()`, `command() -> Option[(String, CliMatches)]`.
+Asking for an undeclared name panics.
+
+`CliError` is `CliHelp(text)` when `--help` or `-h` was given (unless the spec declares them itself), else
+`CliInvalid(message)`: unknown option or command (with "did you mean" for a likely typo), missing value
+or argument, a value for a flag, or an argument too many. `message()` returns either text; `help()` on a
+spec returns the help text.

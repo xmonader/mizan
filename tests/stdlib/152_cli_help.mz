@@ -1,0 +1,83 @@
+// std.cli: the generated help text, and `--help` as a value: nothing exits.
+// expect-output: A task list
+// expect-output:
+// expect-output: Usage: todo [options] <command> ...
+// expect-output:
+// expect-output: Commands:
+// expect-output:   add   Add a task
+// expect-output:   list  Show the tasks
+// expect-output:
+// expect-output: Options:
+// expect-output:   -h, --help-all     Not the help
+// expect-output:   -f, --file <FILE>  Where the tasks are
+// expect-output:       --help         Show this help
+// expect-output:
+// expect-output: Add a task
+// expect-output:
+// expect-output: Usage: todo add [options] <title> [notes...]
+// expect-output:
+// expect-output: Arguments:
+// expect-output:   <title>     What to do
+// expect-output:   [notes...]
+// expect-output:
+// expect-output: Options:
+// expect-output:   -p, --priority <PRIORITY>  1 to 5 [default: 3]
+// expect-output:       --tag <TAG>            Label it (repeatable)
+// expect-output:   -h, --help                 Show this help
+// expect-output:
+// expect-output: Usage: x [options]
+// expect-output:
+// expect-output: Options:
+// expect-output:       --help  Mine
+// expect-output:
+// expect-output: Ok(true)
+// expect-output: -h asks for help
+import std.cli.{CliSpec, CliError}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let add = CliSpec.new("add", about: "Add a task").option_or(
+    "priority",
+    short: "p",
+    help: "1 to 5",
+    default_value: "3",
+  ).repeated(
+    "tag",
+    short: "",
+    help: "Label it",
+  ).positional(
+    "title",
+    help: "What to do",
+  ).trailing(
+    "notes",
+    help: "",
+  )
+  let spec = CliSpec.new("todo", about: "A task list").flag(
+    "help-all",
+    short: "h",
+    help: "Not the help",
+  ).option(
+    "file",
+    short: "f",
+    help: "Where the tasks are",
+  ).command(
+    add,
+  ).command(
+    CliSpec.new("list", about: "Show the tasks"),
+  )
+  sys.out.print_line(spec.help())?
+  match spec.parse(["add", "--help", "--nonsense"]) {
+    Ok(_) => ()
+    Err(e) => sys.out.print_line(e.message())?
+  }
+  let own = CliSpec.new("x", about: "").flag("help", short: "", help: "Mine")
+  sys.out.print_line(own.help())?
+  sys.out.print_line("${own.parse(["--help"]).map(fn(m) => m.has("help"))}")?
+  match own.parse(["-h"]) {
+    Ok(_) => ()
+    Err(e) => match e {
+      CliHelp(..) => sys.out.print_line("-h asks for help")?
+      CliInvalid(..) => ()
+    }
+  }
+  Ok(())
+}

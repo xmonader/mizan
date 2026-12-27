@@ -1,0 +1,54 @@
+// std.cli over `sys.args`, with typed getters.
+// args: --count=12 --rate 2.5 --limit many -w 3 -w x report.txt
+// expect-output: Ok(Some(12)) Ok(Some(2.5)) Ok(None) Ok(Some(10))
+// expect-output: invalid value `many` for `limit`: expected an integer
+// expect-output: invalid value `many` for `limit`: expected a number
+// expect-output: ["3", "x"] Err(CliInvalid(message: "invalid value `x` for `worker`: expected an integer"))
+// expect-output: report.txt true false
+import std.cli.{CliSpec, CliError}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let spec = CliSpec.new("t", about: "").option("count", short: "c", help: "").option(
+    "rate",
+    short: "",
+    help: "",
+  ).option(
+    "seed",
+    short: "",
+    help: "",
+  ).option_or(
+    "size",
+    short: "",
+    help: "",
+    default_value: "10",
+  ).option(
+    "limit",
+    short: "",
+    help: "",
+  ).repeated(
+    "worker",
+    short: "w",
+    help: "",
+  ).positional(
+    "file",
+    help: "",
+  )
+  match spec.parse(sys.args.all()) {
+    Ok(m) => {
+      sys.out.print_line(
+        "${m.get_int("count")} ${m.get_float("rate")} ${m.get_int("seed")} ${m.get_int("size")}",
+      )?
+      match m.get_int("limit") {
+        Ok(_) => ()
+        Err(e) => sys.out.print_line(e.message())?
+      }
+      match m.get_float("limit") {
+        Ok(_) => ()
+        Err(e) => sys.out.print_line(e.message())?
+      }
+      sys.out.print_line("${m.get_all("worker")} ${m.get_int("worker")}")?
+      sys.out.print_line("${m.value("file")} ${m.has("count")} ${m.has("size")}")
+    }
+    Err(e) => sys.out.print_line(e.message())
+  }
+}
