@@ -1,0 +1,8 @@
+// std.toml: a lookup path that is not a dotted key is a mistake of the caller.
+// expect-panic: tom_is_path(path)
+import std.toml.{Toml}
+
+fn main(sys: System) -> Unit {
+  let v = TomlTable(fields: [])
+  let _ = v.lookup("a..b")
+}

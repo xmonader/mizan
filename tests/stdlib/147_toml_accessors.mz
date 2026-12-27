@@ -1,0 +1,46 @@
+// std.toml: typed accessors and dotted-path lookup.
+// expect-output: Some(TomlStr(s: "x")) None
+// expect-output: Some(TomlStr(s: "beta"))
+// expect-output: Some(TomlFloat(x: 1.5)) Some(TomlInt(n: 8000))
+// expect-output: None None None
+// expect-output: Some(Some(2)) Some(Some(2.0))
+// expect-output: Some(Some(true)) Some(None)
+// expect-output: Some(Some(2)) Some(Some(TomlInt(n: 8001)))
+// expect-output: Some(["ports", "ratio", "up", "a.b", "at", "node"])
+// expect-output: Some(Some(TomlDate(year: 1979, month: 5, day: 27)))
+// expect-output: Some(Some(TomlTime(hour: 7, minute: 32, second: 0, nanosecond: 0)))
+// expect-output: Some(Some(-420)) None
+import std.toml.{Toml}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let text = "title = \"x\"\n[server]\nports = [8000, 8001]\nratio = 2\nup = true\n\"a.b\" = 1.5\nat = 1979-05-27T07:32:00-07:00\n[[server.node]]\nname = \"alpha\"\n[[server.node]]\nname = \"beta\"\n"
+  let doc = match Toml.parse(text) {
+    Ok(v) => v
+    Err(e) => return sys.out.print_line(e.message)
+  }
+  sys.out.print_line("${doc.get("title")} ${doc.get("nope")}")?
+  sys.out.print_line("${doc.lookup("server.node.1.name")}")?
+  sys.out.print_line("${doc.lookup("server.\"a.b\"")} ${doc.lookup("server . ports . 0")}")?
+  sys.out.print_line(
+    "${doc.lookup("server.ports.2")} ${doc.lookup("server.ports.x")} ${doc.lookup("title.x")}",
+  )?
+  match doc.get("server") {
+    Some(s) => {
+      sys.out.print_line(
+        "${s.get("ratio").map(fn(v) => v.as_int())} ${s.get("ratio").map(fn(v) => v.as_float())}",
+      )?
+      sys.out.print_line(
+        "${s.get("up").map(fn(v) => v.as_bool())} ${s.get("up").map(fn(v) => v.as_str())}",
+      )?
+      sys.out.print_line(
+        "${s.get("ports").map(fn(v) => v.as_list().map(fn(xs) => xs.len()))} ${s.get("ports").map(fn(v) => v.at(1))}",
+      )?
+      sys.out.print_line("${s.as_table().map(fn(fs) => fs.map(fn(f) => f.0))}")?
+      sys.out.print_line("${s.get("at").map(fn(v) => v.as_date())}")?
+      sys.out.print_line("${s.get("at").map(fn(v) => v.as_time())}")?
+      sys.out.print_line("${s.get("at").map(fn(v) => v.offset_minutes())} ${s.offset_minutes()}")?
+    }
+    None => ()
+  }
+  Ok(())
+}

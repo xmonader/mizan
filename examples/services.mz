@@ -1,0 +1,131 @@
+// A small tool over a TOML service list, using std.cli and std.toml.
+//   mizan run services.mz list services.toml
+//   mizan run services.mz show services.toml api --format=toml
+//   mizan run services.mz list services.toml --region us-2
+module services
+
+import std.cli.{CliSpec, CliError, CliMatches}
+import std.toml.{Toml}
+
+fn command_line() -> CliSpec {
+  let list = CliSpec.new("list", about: "List the services").positional(
+    "file",
+    help: "TOML configuration",
+  ).option(
+    "region",
+    short: "r",
+    help: "Only services in this region",
+  )
+  let show = CliSpec.new("show", about: "Show one service with the defaults applied").positional(
+    "file",
+    help: "TOML configuration",
+  ).positional(
+    "name",
+    help: "Service name",
+  ).option_or(
+    "format",
+    short: "f",
+    help: "text or toml",
+    default_value: "text",
+  )
+  CliSpec.new("services", about: "Inspect a service configuration").command(list).command(show)
+}
+
+fn text_of(table: Toml, key: String) -> String {
+  match table.get(key) {
+    Some(TomlStr(s: s)) => s
+    Some(v) => v.stringify().trim()
+    None => "-"
+  }
+}
+
+// The service table with the keys it lacks taken from `[defaults]`.
+fn with_defaults(doc: Toml, service: Toml) -> Toml {
+  var fields: List[(String, Toml)] = match service.as_table() {
+    Some(fs) => fs
+    None => []
+  }
+  match doc.get("defaults") {
+    Some(TomlTable(fields: defaults)) => for d in defaults {
+      if service.get(d.0).is_none() { fields.push(d) }
+    }
+    _ => ()
+  }
+  TomlTable(fields: fields)
+}
+
+fn services(doc: Toml) -> Result[List[Toml], String] {
+  match doc.get("service") {
+    Some(TomlArr(items: xs)) => {
+      var out: List[Toml] = []
+      for x in xs {
+        if x.get("name").is_none() { return Err("a [[service]] has no name") }
+        out.push(with_defaults(doc, service: x))
+      }
+      Ok(out)
+    }
+    _ => Err("the configuration has no [[service]] tables")
+  }
+}
+
+fn render(args: CliMatches, doc: Toml, command: String) -> Result[String, String] {
+  let all = services(doc)?
+  var lines: List[String] = []
+  if command == "list" {
+    for s in all {
+      let wanted = match args.get("region") {
+        Some(r) => text_of(s, key: "region") == r
+        None => true
+      }
+      if wanted {
+        lines.push(
+          "${text_of(s, key: "name")} ${text_of(s, key: "region")} x${text_of(s, key: "replicas")}",
+        )
+      }
+    }
+    return Ok(lines.join("\n"))
+  }
+  let name = args.value("name")
+  for s in all {
+    if text_of(s, key: "name") == name {
+      if args.value("format") == "toml" { return Ok(s.stringify().trim()) }
+      match s.as_table() {
+        Some(fields) => for f in fields {
+          lines.push("${f.0}: ${text_of(s, key: f.0)}")
+        }
+        None => ()
+      }
+      return Ok(lines.join("\n"))
+    }
+  }
+  Err("no service named `" + name + "`")
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let matches = match command_line().parse(sys.args.all()) {
+    Ok(m) => m
+    Err(e) => match e {
+      CliHelp(text: t) => {
+        let _ = sys.out.print_line(t.trim())
+        return Ok(())
+      }
+      CliInvalid(message: m) => return Err(m + " (try --help)")
+    }
+  }
+  let (command, args) = match matches.command() {
+    Some(c) => c
+    None => return Err("missing command")
+  }
+  let path = args.value("file")
+  let text = match sys.fs.read_only().read_text(Path.from(path)) {
+    Ok(t) => t
+    Err(_) => return Err("cannot read " + path)
+  }
+  let doc = match Toml.parse(text) {
+    Ok(d) => d
+    Err(e) => return Err("${path}:${e.line}:${e.column}: ${e.message}")
+  }
+  let out = render(args, doc: doc, command: command)?
+  let _ = sys.out.print_line(out)
+  Ok(())
+}

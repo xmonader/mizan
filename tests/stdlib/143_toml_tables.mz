@@ -1,0 +1,44 @@
+// std.toml keys, tables, inline tables and arrays of tables: TOML 1.0 specification examples.
+// expect-output: key = "value" | bare-key = 1 | 1234 = 2 | "127.0.0.1" = 3 | "character encoding" = 4 | "quoted \"value\"" = 5 | "" = 6
+// expect-output: name = "Orange" |  | [physical] | color = "orange" | shape = "round" |  | [site] | "google.com" = true |  | [fruit] | color = "yellow"
+// expect-output: [apple] | type = "fruit" | skin = "thin" |  | [orange] | type = "fruit" | skin = "thick" |  | [3] | 14159 = "pi"
+// expect-output: [table-1] | key1 = "some string" | key2 = 123 |  | [dog."tater.man".type] | name = "pug" |  | [g.h.i] |  | [j."ʞ".l]
+// expect-output: [x.y.z.w]
+// expect-output: [fruit.apple] | color = "red" |  | [fruit.apple.taste] | sweet = true |  | [fruit.apple.texture] | smooth = true
+// expect-output: [name] | first = "Tom" | last = "Preston-Werner" |  | [point] | x = 1 | y = 2 |  | [animal.type] | name = "pug" |  | [empty]
+// expect-output: [[products]] | name = "Hammer" | sku = 738594937 |  | [[products]] |  | [[products]] | name = "Nail" | sku = 284758393 | color = "gray"
+// expect-output: [[fruits]] | name = "apple" |  | [fruits.physical] | color = "red" |  | [[fruits.varieties]] | name = "red delicious" |  | [[fruits.varieties]] | name = "granny smith" |  | [[fruits]] | name = "banana" |  | [[fruits.varieties]] | name = "plantain"
+// expect-output: integers = [1, 2, 3] | nested = [[1, 2], ["a", "b", "c"]] | trailing = [1, 2] | points = [{ x = 1 }, { x = 7 }] | mixed = [0.1, 1, "a", { name = "Baz" }]
+// expect-output: [a] | b = { x = 1 } | y = 2 |  | [z]
+// expect-output: bom = 1
+// expect-output:
+import std.toml.{Toml}
+
+fn show(doc: String) -> String {
+  match Toml.parse(doc) {
+    Ok(v) => v.stringify().trim().replace("\n", " | ")
+    Err(e) => "${e.line}:${e.column} ${e.message}"
+  }
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let docs = [
+    "key = \"value\" # comment\n# a full line\nbare-key = 1\n1234 = 2\n\"127.0.0.1\" = 3\n\"character encoding\" = 4\n'quoted \"value\"' = 5\n\"\" = 6",
+    "name = \"Orange\"\nphysical.color = \"orange\"\nphysical.shape = \"round\"\nsite.\"google.com\" = true\nfruit . color = \"yellow\"",
+    "apple.type = \"fruit\"\norange.type = \"fruit\"\napple.skin = \"thin\"\norange.skin = \"thick\"\n3.14159 = \"pi\"",
+    "[table-1]\nkey1 = \"some string\"\nkey2 = 123\n\n[dog.\"tater.man\"]\ntype.name = \"pug\"\n[ g .  h  . i ]\n[ j . \"ʞ\" . 'l' ]",
+    "# [x] you\n# [x.y] don't\n[x.y.z.w] # for this to work\n\n[x] # defining a super-table after is ok",
+    "[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n\n[fruit.apple.texture]  # you can add sub-tables\nsmooth = true",
+    "name = { first = \"Tom\", last = \"Preston-Werner\" }\npoint = { x = 1, y = 2 }\nanimal = { type.name = \"pug\" }\nempty = {}",
+    "[[products]]\nname = \"Hammer\"\nsku = 738594937\n\n[[products]]  # empty table within the array\n\n[[products]]\nname = \"Nail\"\nsku = 284758393\n\ncolor = \"gray\"",
+    "[[fruits]]\nname = \"apple\"\n[fruits.physical]\ncolor = \"red\"\n[[fruits.varieties]]\nname = \"red delicious\"\n[[fruits.varieties]]\nname = \"granny smith\"\n[[fruits]]\nname = \"banana\"\n[[fruits.varieties]]\nname = \"plantain\"",
+    "integers = [ 1, 2, 3 ]\nnested = [ [ 1, 2 ], [\"a\", \"b\", \"c\"] ]\ntrailing = [\n  1,\n  2, # this is ok\n]\npoints = [ { x = 1 }, { x = 7 } ]\nmixed = [ 0.1, 1, \"a\", { name = \"Baz\" } ]",
+    "[a.b]\nx = 1\n[a]\ny = 2\n[z]",
+    "" + 65279.to_char() + "bom = 1",
+    "",
+  ]
+  for doc in docs {
+    sys.out.print_line(show(doc))?
+  }
+  Ok(())
+}

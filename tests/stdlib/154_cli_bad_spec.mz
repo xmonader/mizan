@@ -1,0 +1,11 @@
+// std.cli: a spec that declares the same name twice is a mistake of the program.
+// expect-panic: cli_name_ok(self, name: name)
+import std.cli.{CliSpec}
+
+fn main(sys: System) -> Unit {
+  let _ = CliSpec.new("t", about: "").flag("all", short: "a", help: "").option(
+    "all",
+    short: "b",
+    help: "",
+  )
+}

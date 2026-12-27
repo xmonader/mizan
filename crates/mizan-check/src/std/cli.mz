@@ -1,0 +1,573 @@
+// std.cli: declarative command-line parsing over a `List[String]`, such as `sys.args.all()`.
+// Nothing here prints or exits: help requests and mistakes come back as `CliError` values.
+module std.cli
+
+// `kind`: 0 a flag, 1 an option with one value, 2 a repeatable option, 3 a required positional,
+// 4 the trailing positional that takes the rest. `short` is "" when there is none.
+pub record CliArg {
+  kind: Int
+  name: String
+  short: String
+  help: String
+  fallback: Option[String]
+}
+
+// A program or subcommand. Start with `CliSpec.new` and add to it; each call returns a new spec.
+pub record CliSpec {
+  name: String
+  about: String
+  args: List[CliArg]
+  commands: List[CliSpec]
+}
+
+pub enum CliError {
+  // `--help` or `-h` was given; `text` is the help of the command it was given to.
+  CliHelp(text: String)
+  CliInvalid(message: String)
+}
+
+// What was given. `values` holds (name, value) in command-line order; a flag's value is "".
+pub record CliMatches {
+  declared: List[String]
+  values: List[(String, String)]
+  defaults: List[(String, String)]
+  trailing: List[String]
+  sub: List[CliMatches]
+  command_name: String
+}
+
+fn cli_has_name(spec: CliSpec, name: String) -> Bool {
+  for a in spec.args {
+    if a.name == name { return true }
+  }
+  false
+}
+
+fn cli_name_ok(spec: CliSpec, name: String) -> Bool {
+  name != "" and not name.starts_with("-") and not name.contains("=") and not name.contains(" ") and not cli_has_name(
+    spec,
+    name: name,
+  )
+}
+
+fn cli_short_ok(spec: CliSpec, short: String) -> Bool {
+  if short == "" { return true }
+  if short.len() != 1 or short == "-" or short == "=" or short == " " { return false }
+  if short >= "0" and short <= "9" { return false }
+  for a in spec.args {
+    if a.short == short { return false }
+  }
+  true
+}
+
+fn cli_positionals_ok(spec: CliSpec) -> Bool {
+  if not spec.commands.is_empty() { return false }
+  for a in spec.args {
+    if a.kind == 4 { return false }
+  }
+  true
+}
+
+fn cli_command_ok(spec: CliSpec, name: String) -> Bool {
+  for a in spec.args {
+    if a.kind >= 3 { return false }
+  }
+  for c in spec.commands {
+    if c.name == name { return false }
+  }
+  name != "" and not name.starts_with("-")
+}
+
+fn cli_add(spec: CliSpec, arg: CliArg) -> CliSpec {
+  var args = spec.args
+  args.push(arg)
+  CliSpec(name: spec.name, about: spec.about, args: args, commands: spec.commands)
+}
+
+fn cli_arg(kind: Int, name: String, short: String, help: String) -> CliArg = CliArg(
+  kind: kind,
+  name: name,
+  short: short,
+  help: help,
+  fallback: None,
+)
+
+// The argument with this long name (or short name), as an index into `spec.args`, or -1.
+fn cli_find(spec: CliSpec, text: String, by_short: Bool) -> Int {
+  var i = 0
+  while i < spec.args.len() {
+    let a = spec.args[i]
+    if a.kind < 3 { if (if by_short { a.short } else { a.name }) == text { return i } }
+    i += 1
+  }
+  -1
+}
+
+// Edit distance counting a swap of neighbours as one step; 99 when the lengths differ by too much.
+fn cli_distance(a: String, b: String) -> Int {
+  let x = a.codes()
+  let y = b.codes()
+  if x.len() - y.len() > 2 or y.len() - x.len() > 2 { return 99 }
+  var before: List[Int] = []
+  var above: List[Int] = []
+  var j = 0
+  while j <= y.len() {
+    above.push(j)
+    j += 1
+  }
+  var i = 1
+  while i <= x.len() {
+    var row: List[Int] = [i]
+    j = 1
+    while j <= y.len() {
+      var best = above[j - 1] + (if x[i - 1] == y[j - 1] { 0 } else { 1 })
+      best = best.min(above[j] + 1)
+      best = best.min(row[j - 1] + 1)
+      if i > 1 and j > 1 {
+        if x[i - 1] == y[j - 2] and x[i - 2] == y[j - 1] { best = best.min(before[j - 2] + 1) }
+      }
+      row.push(best)
+      j += 1
+    }
+    before = above
+    above = row
+    i += 1
+  }
+  above[y.len()]
+}
+
+// The candidate closest to `word`, if it is close enough to be a likely typo.
+fn cli_closest(word: String, candidates: List[String]) -> Option[String] {
+  var found: Option[String] = None
+  var best = 3
+  for c in candidates {
+    let d = cli_distance(word, b: c)
+    if d < best and d < c.len() {
+      best = d
+      found = Some(c)
+    }
+  }
+  found
+}
+
+fn cli_long_names(spec: CliSpec) -> List[String] {
+  var names: List[String] = []
+  for a in spec.args {
+    if a.kind < 3 { names.push(a.name) }
+  }
+  names.push("help")
+  names
+}
+
+fn cli_command_names(spec: CliSpec) -> List[String] {
+  var names: List[String] = []
+  for c in spec.commands {
+    names.push(c.name)
+  }
+  names
+}
+
+fn cli_unknown(spec: CliSpec, shown: String, word: String) -> CliError {
+  var message = "unknown option `" + shown + "`"
+  match cli_closest(word, candidates: cli_long_names(spec)) {
+    Some(n) => { message += "; did you mean `--" + n + "`?" }
+    None => ()
+  }
+  CliInvalid(message: message)
+}
+
+// Whether `token` names a declared option, so that it is not taken as another option's value.
+fn cli_is_option(spec: CliSpec, token: String) -> Bool {
+  if token == "--" { return true }
+  let cs = token.codes()
+  if cs.len() < 2 or cs[0] != 45 { return false }
+  if cs[1] == 45 {
+    let name = token.slice(2, cs.len()).split("=")[0]
+    return cli_find(spec, text: name, by_short: false) >= 0 or name == "help"
+  }
+  cli_find(spec, text: cs[1].to_char(), by_short: true) >= 0
+}
+
+// The value of the option at `argv[i]`, which is the next argument.
+fn cli_next(spec: CliSpec, argv: List[String], i: Int, shown: String) -> Result[String, CliError] {
+  match argv.get(i + 1) {
+    Some(v) => if not cli_is_option(spec, token: v) { return Ok(v) }
+    None => ()
+  }
+  Err(CliInvalid(message: "option `" + shown + "` needs a value"))
+}
+
+fn cli_help(spec: CliSpec, path: String) -> CliError = CliHelp(
+  text: cli_help_text(spec, path: path),
+)
+
+// Parse `argv` from index `start` against `spec`, known to the user as `path`.
+fn cli_run(spec: CliSpec, argv: List[String], start: Int, path: String) -> Result[CliMatches, CliError] {
+  var values: List[(String, String)] = []
+  var trailing: List[String] = []
+  var sub: List[CliMatches] = []
+  var command_name = ""
+  var positionals: List[CliArg] = []
+  var has_rest = false
+  var declared: List[String] = []
+  var defaults: List[(String, String)] = []
+  for a in spec.args {
+    declared.push(a.name)
+    match a.fallback {
+      Some(d) => defaults.push((a.name, d))
+      None => ()
+    }
+    if a.kind == 3 { positionals.push(a) }
+    if a.kind == 4 { has_rest = true }
+  }
+  var taken = 0
+  var options_done = false
+  var i = start
+  while i < argv.len() {
+    let token = argv[i]
+    let cs = token.codes()
+    // A lone `-`, and a negative number that is not a declared short option, are positionals.
+    var option = not options_done and cs.len() > 1
+    if option { option = cs[0] == 45 }
+    if option { if cs[1] >= 48 and cs[1] <= 57 { option = false } }
+    if not option {
+      if not options_done and not spec.commands.is_empty() {
+        for c in spec.commands {
+          if c.name == token {
+            let m = cli_run(c, argv: argv, start: i + 1, path: path + " " + c.name)?
+            sub.push(m)
+            command_name = c.name
+          }
+        }
+        if command_name == "" {
+          var message = "unknown command `" + token + "`"
+          match cli_closest(token, candidates: cli_command_names(spec)) {
+            Some(n) => { message += "; did you mean `" + n + "`?" }
+            None => ()
+          }
+          return Err(CliInvalid(message: message))
+        }
+        break
+      }
+      if taken < positionals.len() {
+        values.push((positionals[taken].name, token))
+        taken += 1
+      } else if has_rest {
+        trailing.push(token)
+      } else {
+        return Err(CliInvalid(message: "unexpected argument `" + token + "`"))
+      }
+    } else if token == "--" {
+      options_done = true
+    } else if cs[1] == 45 {
+      var eq = 2
+      while eq < cs.len() {
+        if cs[eq] == 61 { break }
+        eq += 1
+      }
+      let name = token.slice(2, eq)
+      let found = cli_find(spec, text: name, by_short: false)
+      if found < 0 {
+        if name == "help" { return Err(cli_help(spec, path: path)) }
+        return Err(cli_unknown(spec, shown: "--" + name, word: name))
+      }
+      let a = spec.args[found]
+      let shown = "--" + name
+      if a.kind == 0 {
+        if eq < cs.len() { return Err(CliInvalid(message: "flag `" + shown + "` takes no value")) }
+        values.push((a.name, ""))
+      } else if eq < cs.len() {
+        values.push((a.name, token.slice(eq + 1, cs.len())))
+      } else {
+        let v = cli_next(spec, argv: argv, i: i, shown: shown)?
+        values.push((a.name, v))
+        i += 1
+      }
+    } else {
+      // Short options, possibly several in one argument: -abc, -n5, -vn 5.
+      var j = 1
+      while j < cs.len() {
+        let short = cs[j].to_char()
+        let shown = "-" + short
+        let found = cli_find(spec, text: short, by_short: true)
+        if found < 0 {
+          if short == "h" { return Err(cli_help(spec, path: path)) }
+          let word = token.slice(1, cs.len())
+          if j == 1 and cli_long_names(spec).contains(word) {
+            return Err(
+              CliInvalid(message: "unknown option `" + token + "`; did you mean `--" + word + "`?"),
+            )
+          }
+          return Err(cli_unknown(spec, shown: shown, word: word))
+        }
+        let a = spec.args[found]
+        if a.kind == 0 {
+          values.push((a.name, ""))
+          j += 1
+        } else {
+          var from = j + 1
+          if from < cs.len() {
+            if cs[from] == 61 { from += 1 }
+            values.push((a.name, token.slice(from, cs.len())))
+          } else {
+            let v = cli_next(spec, argv: argv, i: i, shown: shown)?
+            values.push((a.name, v))
+            i += 1
+          }
+          break
+        }
+      }
+    }
+    i += 1
+  }
+  if taken < positionals.len() {
+    return Err(CliInvalid(message: "missing required argument <" + positionals[taken].name + ">"))
+  }
+  if not spec.commands.is_empty() and sub.is_empty() {
+    return Err(CliInvalid(message: "missing command: one of " + cli_command_names(spec).join(", ")))
+  }
+  Ok(
+    CliMatches(
+      declared: declared,
+      values: values,
+      defaults: defaults,
+      trailing: trailing,
+      sub: sub,
+      command_name: command_name,
+    ),
+  )
+}
+
+fn cli_bad_value(name: String, text: String, wanted: String) -> CliError = CliInvalid(
+  message: "invalid value `" + text + "` for `" + name + "`: expected " + wanted,
+)
+
+// Rows of (left, right) with the right column aligned.
+fn cli_table(rows: List[(String, String)]) -> String {
+  var width = 0
+  for r in rows {
+    width = width.max(r.0.len())
+  }
+  var out: List[String] = []
+  for r in rows {
+    if r.1 == "" {
+      out.push("  " + r.0 + "\n")
+    } else {
+      out.push("  " + r.0.pad_right(width, " ") + "  " + r.1 + "\n")
+    }
+  }
+  out.join("")
+}
+
+fn cli_help_text(spec: CliSpec, path: String) -> String {
+  var positionals: List[(String, String)] = []
+  var options: List[(String, String)] = []
+  var usage = "Usage: " + path + " [options]"
+  var h_taken = false
+  var help_taken = false
+  for a in spec.args {
+    if a.short == "h" { h_taken = true }
+    if a.name == "help" and a.kind < 3 { help_taken = true }
+    if a.kind >= 3 {
+      let shown = if a.kind == 3 { "<" + a.name + ">" } else { "[" + a.name + "...]" }
+      usage += " " + shown
+      positionals.push((shown, a.help))
+    } else {
+      var left = if a.short == "" { "    --" + a.name } else { "-" + a.short + ", --" + a.name }
+      if a.kind > 0 { left += " <" + a.name.to_upper() + ">" }
+      var right = a.help
+      if a.kind == 2 { right += " (repeatable)" }
+      match a.fallback {
+        Some(d) => { right += " [default: " + d + "]" }
+        None => ()
+      }
+      options.push((left, right.trim()))
+    }
+  }
+  if not help_taken {
+    options.push((if h_taken { "    --help" } else { "-h, --help" }, "Show this help"))
+  }
+  var commands: List[(String, String)] = []
+  for c in spec.commands {
+    commands.push((c.name, c.about))
+  }
+  if not commands.is_empty() { usage += " <command> ..." }
+  var out = if spec.about == "" { "" } else { spec.about + "\n\n" }
+  out += usage + "\n"
+  if not positionals.is_empty() { out += "\nArguments:\n" + cli_table(positionals) }
+  if not commands.is_empty() { out += "\nCommands:\n" + cli_table(commands) }
+  out + "\nOptions:\n" + cli_table(options)
+}
+
+impl CliSpec {
+  fn new(name: String, about: String) -> CliSpec = CliSpec(
+    name: name,
+    about: about,
+    args: [],
+    commands: [],
+  )
+
+  // A switch: `--name`, `-s`.
+  fn flag(self, name: String, short: String, help: String) -> CliSpec
+    requires cli_name_ok(self, name: name)
+    requires cli_short_ok(self, short: short)
+  {
+    cli_add(self, arg: cli_arg(0, name: name, short: short, help: help))
+  }
+
+  // An option with a value; when given more than once the last one counts.
+  fn option(self, name: String, short: String, help: String) -> CliSpec
+    requires cli_name_ok(self, name: name)
+    requires cli_short_ok(self, short: short)
+  {
+    cli_add(self, arg: cli_arg(1, name: name, short: short, help: help))
+  }
+
+  // An option that has `default_value` when it is not given.
+  fn option_or(self, name: String, short: String, help: String, default_value: String) -> CliSpec
+    requires cli_name_ok(self, name: name)
+    requires cli_short_ok(self, short: short)
+  {
+    var a = cli_arg(1, name: name, short: short, help: help)
+    a.fallback = Some(default_value)
+    cli_add(self, arg: a)
+  }
+
+  // An option whose every value is kept (`get_all`).
+  fn repeated(self, name: String, short: String, help: String) -> CliSpec
+    requires cli_name_ok(self, name: name)
+    requires cli_short_ok(self, short: short)
+  {
+    cli_add(self, arg: cli_arg(2, name: name, short: short, help: help))
+  }
+
+  // A required positional argument; they are filled in the order declared.
+  fn positional(self, name: String, help: String) -> CliSpec
+    requires cli_name_ok(self, name: name)
+    requires cli_positionals_ok(self)
+  {
+    cli_add(self, arg: cli_arg(3, name: name, short: "", help: help))
+  }
+
+  // Every positional argument after the required ones (`rest()`).
+  fn trailing(self, name: String, help: String) -> CliSpec
+    requires cli_name_ok(self, name: name)
+    requires cli_positionals_ok(self)
+  {
+    cli_add(self, arg: cli_arg(4, name: name, short: "", help: help))
+  }
+
+  // A subcommand, called by `sub.name`. One must then be given. A spec with subcommands has
+  // no positionals of its own; its options come before the subcommand.
+  fn command(self, sub: CliSpec) -> CliSpec
+    requires cli_command_ok(self, name: sub.name)
+  {
+    var commands = self.commands
+    commands.push(sub)
+    CliSpec(name: self.name, about: self.about, args: self.args, commands: commands)
+  }
+
+  fn help(self) -> String = cli_help_text(self, path: self.name)
+
+  // `argv` holds the arguments only, without the program name.
+  fn parse(self, argv: List[String]) -> Result[CliMatches, CliError] = cli_run(
+    self,
+    argv: argv,
+    start: 0,
+    path: self.name,
+  )
+}
+
+impl CliError {
+  // The help text, or the mistake.
+  fn message(self) -> String {
+    match self {
+      CliHelp(text: t) => t
+      CliInvalid(message: m) => m
+    }
+  }
+}
+
+impl CliMatches {
+  // How many times `name` was given.
+  fn count(self, name: String) -> Int
+    requires self.declared.contains(name)
+  {
+    var n = 0
+    for v in self.values {
+      if v.0 == name { n += 1 }
+    }
+    n
+  }
+
+  // Whether `name` was given (a default does not count).
+  fn has(self, name: String) -> Bool = self.count(name) > 0
+
+  // Every value given for `name`, in order.
+  fn get_all(self, name: String) -> List[String]
+    requires self.declared.contains(name)
+  {
+    var out: List[String] = []
+    for v in self.values {
+      if v.0 == name { out.push(v.1) }
+    }
+    out
+  }
+
+  // The last value given for `name`, or its default.
+  fn get(self, name: String) -> Option[String]
+    requires self.declared.contains(name)
+  {
+    var found: Option[String] = None
+    for d in self.defaults {
+      if d.0 == name { found = Some(d.1) }
+    }
+    for v in self.values {
+      if v.0 == name { found = Some(v.1) }
+    }
+    found
+  }
+
+  // `get` for what is always there: a required positional or an option with a default.
+  fn value(self, name: String) -> String
+    requires self.get(name).is_some()
+  {
+    match self.get(name) {
+      Some(v) => v
+      None => ""
+    }
+  }
+
+  fn get_int(self, name: String) -> Result[Option[Int], CliError]
+    requires self.declared.contains(name)
+  {
+    match self.get(name) {
+      None => Ok(None)
+      Some(text) => match Int.parse(text) {
+        Ok(n) => Ok(Some(n))
+        Err(_) => Err(cli_bad_value(name, text: text, wanted: "an integer"))
+      }
+    }
+  }
+
+  fn get_float(self, name: String) -> Result[Option[Float64], CliError]
+    requires self.declared.contains(name)
+  {
+    match self.get(name) {
+      None => Ok(None)
+      Some(text) => match Float64.parse(text) {
+        Ok(x) => Ok(Some(x))
+        Err(_) => Err(cli_bad_value(name, text: text, wanted: "a number"))
+      }
+    }
+  }
+
+  // The arguments taken by the `trailing` positional.
+  fn rest(self) -> List[String] = self.trailing
+
+  // The subcommand that was given, and what was given to it.
+  fn command(self) -> Option[(String, CliMatches)] {
+    if self.sub.is_empty() { return None }
+    Some((self.command_name, self.sub[0]))
+  }
+}

@@ -1,0 +1,87 @@
+// std.cli: every mistake is a `CliInvalid` value with a message; typos get a suggestion.
+// expect-output: missing command: one of build, clean
+// expect-output: missing command: one of build, clean
+// expect-output: unknown command `biuld`; did you mean `build`?
+// expect-output: unknown command `zzz`
+// expect-output: unknown option `--verbsoe`; did you mean `--verbose`?
+// expect-output: unknown option `--vrebose`; did you mean `--verbose`?
+// expect-output: unknown option `--colour`
+// expect-output: unknown option `--hepl`; did you mean `--help`?
+// expect-output: unknown option `-e`; did you mean `--verbose`?
+// expect-output: unknown option `-x`
+// expect-output: missing required argument <path>
+// expect-output: missing required argument <out>
+// expect-output: unexpected argument `c`
+// expect-output: unknown option `--releas`; did you mean `--release`?
+// expect-output: flag `--release` takes no value
+// expect-output: option `--target` needs a value
+// expect-output: option `-t` needs a value
+// expect-output: option `-t` needs a value
+// expect-output: option `--target` needs a value
+// expect-output: option `--target` needs a value
+// expect-output: unknown option `-z`
+// expect-output: unknown option `--release`
+// expect-output: unexpected argument `x`
+// expect-output: help
+// expect-output: help
+// expect-output: help
+import std.cli.{CliSpec, CliError}
+
+fn show(spec: CliSpec, line: String) -> String {
+  match spec.parse(line.words()) {
+    Ok(_) => "ok"
+    Err(e) => match e {
+      CliInvalid(message: m) => m
+      CliHelp(..) => "help"
+    }
+  }
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let build = CliSpec.new("build", about: "").flag("release", short: "r", help: "").option(
+    "target",
+    short: "t",
+    help: "",
+  ).positional(
+    "path",
+    help: "",
+  ).positional(
+    "out",
+    help: "",
+  )
+  let spec = CliSpec.new("mk", about: "").flag("verbose", short: "v", help: "").command(build).command(
+    CliSpec.new("clean", about: ""),
+  )
+  let lines = [
+    "",
+    "-v",
+    "biuld a b",
+    "zzz",
+    "--verbsoe build a b",
+    "--vrebose build a b",
+    "--colour build",
+    "--hepl",
+    "-verbose clean",
+    "-x clean",
+    "build",
+    "build a",
+    "build a b c",
+    "build a b --releas",
+    "build a b --release=yes",
+    "build a b --target",
+    "build a b -t",
+    "build a b -t -r",
+    "build a b --target --release",
+    "build a b --target --",
+    "build a b -rz",
+    "clean --release",
+    "clean x",
+    "--help",
+    "clean -h",
+    "build -rh",
+  ]
+  for line in lines {
+    sys.out.print_line(show(spec, line: line))?
+  }
+  Ok(())
+}

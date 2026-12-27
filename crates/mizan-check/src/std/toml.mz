@@ -1,0 +1,1088 @@
+// std.toml: TOML 1.0 values, a parser with line and column errors, and a printer.
+//
+// Parsing is linear in the input. The interpreter copies a list that a callee changes through
+// `inout`, so every list that grows with the input is changed only by the function that owns it:
+// the cursor passed around holds only a position, and `tom_build` changes its tables itself.
+module std.toml
+
+pub record TomlDate {
+  year: Int
+  month: Int
+  day: Int
+}
+
+// `nanosecond` keeps up to nine fraction digits; further ones are dropped.
+pub record TomlTime {
+  hour: Int
+  minute: Int
+  second: Int
+  nanosecond: Int
+}
+
+pub enum Toml {
+  TomlStr(s: String)
+  TomlInt(n: Int)
+  TomlFloat(x: Float64)
+  TomlBool(b: Bool)
+  TomlOffsetDateTime(date: TomlDate, time: TomlTime, offset_minutes: Int)
+  TomlLocalDateTime(date: TomlDate, time: TomlTime)
+  TomlLocalDate(date: TomlDate)
+  TomlLocalTime(time: TomlTime)
+  TomlArr(items: List[Toml])
+  TomlTable(fields: List[(String, Toml)])
+}
+
+// `line` and `column` count from 1; the column counts characters.
+pub record TomlError {
+  message: String
+  line: Int
+  column: Int
+}
+
+record TomCur {
+  cs: List[Int]
+  pos: Int
+}
+
+record TomFail {
+  message: String
+  pos: Int
+}
+
+// One line of a document: `kind` 0 is `path = value`, 1 is `[path]`, 2 is `[[path]]`.
+record TomStmt {
+  kind: Int
+  path: List[String]
+  value: Toml
+  pos: Int
+}
+
+fn tom_fail(p: TomCur, message: String) -> TomFail = TomFail(message: message, pos: p.pos)
+
+fn tom_at(p: TomCur, ahead: Int) -> Int = if p.pos + ahead < p.cs.len() {
+  p.cs[p.pos + ahead]
+} else {
+  -1
+}
+
+fn tom_peek(p: TomCur) -> Int = tom_at(p, ahead: 0)
+
+fn tom_is_digit(c: Int) -> Bool = c >= 48 and c <= 57
+
+fn tom_is_bare(c: Int) -> Bool {
+  tom_is_digit(c) or c >= 65 and c <= 90 or c >= 97 and c <= 122 or c == 95 or c == 45
+}
+
+fn tom_is_control(c: Int) -> Bool = c < 32 and c != 9 or c == 127
+
+fn tom_ws(inout p: TomCur) {
+  while tom_peek(p) == 32 or tom_peek(p) == 9 {
+    p.pos += 1
+  }
+}
+
+fn tom_newline_len(p: TomCur) -> Int {
+  if tom_peek(p) == 10 { return 1 }
+  if tom_peek(p) == 13 and tom_at(p, ahead: 1) == 10 { return 2 }
+  0
+}
+
+// Skip a comment, if one starts here, up to but not including its newline.
+fn tom_comment(inout p: TomCur) -> Result[Unit, TomFail] {
+  if tom_peek(p) != 35 { return Ok(()) }
+  while p.pos < p.cs.len() and tom_newline_len(p) == 0 {
+    if tom_is_control(tom_peek(p)) {
+      return Err(tom_fail(p, message: "control character in comment"))
+    }
+    p.pos += 1
+  }
+  Ok(())
+}
+
+// The end of a line: optional spaces and comment, then a newline or the end of input.
+fn tom_eol(inout p: TomCur) -> Result[Unit, TomFail] {
+  tom_ws(inout p)
+  tom_comment(inout p)?
+  if p.pos >= p.cs.len() { return Ok(()) }
+  let n = tom_newline_len(p)
+  if n == 0 { return Err(tom_fail(p, message: "expected the end of the line")) }
+  p.pos += n
+  Ok(())
+}
+
+// Spaces, newlines and comments, as allowed inside arrays.
+fn tom_blank(inout p: TomCur) -> Result[Unit, TomFail] {
+  while true {
+    tom_ws(inout p)
+    tom_comment(inout p)?
+    let n = tom_newline_len(p)
+    if n == 0 { break }
+    p.pos += n
+  }
+  Ok(())
+}
+
+fn tom_hex_value(c: Int) -> Int {
+  if tom_is_digit(c) { return c - 48 }
+  if c >= 97 and c <= 122 { return c - 87 }
+  if c >= 65 and c <= 90 { return c - 55 }
+  99
+}
+
+// The code point of an escape; `p` is just past the backslash.
+fn tom_escape(inout p: TomCur) -> Result[Int, TomFail] {
+  let at = p.pos - 1
+  let e = tom_peek(p)
+  p.pos += 1
+  if e == 98 { return Ok(8) }
+  if e == 116 { return Ok(9) }
+  if e == 110 { return Ok(10) }
+  if e == 102 { return Ok(12) }
+  if e == 114 { return Ok(13) }
+  if e == 34 or e == 92 { return Ok(e) }
+  if e != 117 and e != 85 { return Err(TomFail(message: "invalid escape", pos: at)) }
+  let count = if e == 117 { 4 } else { 8 }
+  var v = 0
+  var i = 0
+  while i < count {
+    let d = tom_hex_value(tom_peek(p))
+    if d > 15 { return Err(tom_fail(p, message: "expected a hex digit")) }
+    v = v * 16 + d
+    p.pos += 1
+    i += 1
+  }
+  if v > 1114111 or v >= 55296 and v <= 57343 {
+    return Err(TomFail(message: "escape is not a Unicode scalar value", pos: at))
+  }
+  Ok(v)
+}
+
+// Any of the four string forms; `p` is at the opening quote.
+fn tom_string(inout p: TomCur, multiline_ok: Bool) -> Result[String, TomFail] {
+  let q = tom_peek(p)
+  let basic = q == 34
+  let multi = multiline_ok and tom_at(p, ahead: 1) == q and tom_at(p, ahead: 2) == q
+  p.pos += if multi { 3 } else { 1 }
+  if multi { p.pos += tom_newline_len(p) }
+  var out: List[Int] = []
+  while p.pos < p.cs.len() {
+    let c = tom_peek(p)
+    if c == q {
+      if not multi {
+        p.pos += 1
+        return Ok(String.from_codes(out))
+      }
+      var run = 0
+      while tom_at(p, ahead: run) == q and run < 6 {
+        run += 1
+      }
+      if run > 5 { return Err(tom_fail(p, message: "too many quotes at the end of a string")) }
+      let keep = if run >= 3 { run - 3 } else { run }
+      var i = 0
+      while i < keep {
+        out.push(q)
+        i += 1
+      }
+      p.pos += run
+      if run >= 3 { return Ok(String.from_codes(out)) }
+    } else if tom_newline_len(p) > 0 {
+      if not multi { return Err(tom_fail(p, message: "newline in a single-line string")) }
+      out.push(10)
+      p.pos += tom_newline_len(p)
+    } else if basic and c == 92 {
+      p.pos += 1
+      // A backslash that ends a line swallows all the whitespace that follows.
+      var k = 0
+      while tom_at(p, ahead: k) == 32 or tom_at(p, ahead: k) == 9 {
+        k += 1
+      }
+      let after = tom_at(p, ahead: k)
+      if multi and (after == 10 or after == 13 and tom_at(p, ahead: k + 1) == 10) {
+        p.pos += k
+        while true {
+          tom_ws(inout p)
+          let n = tom_newline_len(p)
+          if n == 0 { break }
+          p.pos += n
+        }
+      } else {
+        let v = tom_escape(inout p)?
+        out.push(v)
+      }
+    } else if tom_is_control(c) {
+      return Err(tom_fail(p, message: "control character in string"))
+    } else {
+      out.push(c)
+      p.pos += 1
+    }
+  }
+  Err(tom_fail(p, message: "unterminated string"))
+}
+
+fn tom_simple_key(inout p: TomCur) -> Result[String, TomFail] {
+  let c = tom_peek(p)
+  if c == 34 or c == 39 { return tom_string(inout p, multiline_ok: false) }
+  var out: List[Int] = []
+  while tom_is_bare(tom_peek(p)) {
+    out.push(tom_peek(p))
+    p.pos += 1
+  }
+  if out.is_empty() { return Err(tom_fail(p, message: "expected a key")) }
+  Ok(String.from_codes(out))
+}
+
+// A possibly dotted key, with the spaces after it.
+fn tom_key(inout p: TomCur) -> Result[List[String], TomFail] {
+  var path: List[String] = []
+  while true {
+    tom_ws(inout p)
+    let k = tom_simple_key(inout p)?
+    path.push(k)
+    if path.len() > 500 { return Err(tom_fail(p, message: "TOML is nested too deeply")) }
+    tom_ws(inout p)
+    if tom_peek(p) != 46 { break }
+    p.pos += 1
+  }
+  Ok(path)
+}
+
+fn tom_is_token(c: Int) -> Bool = tom_is_bare(c) or c == 43 or c == 46 or c == 58
+
+fn tom_value(inout p: TomCur, depth: Int) -> Result[Toml, TomFail] {
+  if depth > 500 { return Err(tom_fail(p, message: "TOML is nested too deeply")) }
+  let c = tom_peek(p)
+  if c == 34 or c == 39 {
+    let s = tom_string(inout p, multiline_ok: true)?
+    return Ok(TomlStr(s: s))
+  }
+  if c == 91 { return tom_array(inout p, depth: depth) }
+  if c == 123 { return tom_inline(inout p, depth: depth) }
+  tom_scalar(inout p)
+}
+
+fn tom_array(inout p: TomCur, depth: Int) -> Result[Toml, TomFail] {
+  p.pos += 1
+  var items: List[Toml] = []
+  while true {
+    tom_blank(inout p)?
+    if tom_peek(p) == 93 { break }
+    let v = tom_value(inout p, depth: depth + 1)?
+    items.push(v)
+    tom_blank(inout p)?
+    if tom_peek(p) == 93 { break }
+    if tom_peek(p) != 44 { return Err(tom_fail(p, message: "expected `,` or `]`")) }
+    p.pos += 1
+  }
+  p.pos += 1
+  Ok(TomlArr(items: items))
+}
+
+fn tom_inline(inout p: TomCur, depth: Int) -> Result[Toml, TomFail] {
+  p.pos += 1
+  var stmts: List[TomStmt] = []
+  tom_ws(inout p)
+  if tom_peek(p) == 125 {
+    p.pos += 1
+    return Ok(TomlTable(fields: []))
+  }
+  while true {
+    tom_ws(inout p)
+    let at = p.pos
+    let path = tom_key(inout p)?
+    if tom_peek(p) != 61 { return Err(tom_fail(p, message: "expected `=`")) }
+    p.pos += 1
+    tom_ws(inout p)
+    let v = tom_value(inout p, depth: depth + path.len())?
+    stmts.push(TomStmt(kind: 0, path: path, value: v, pos: at))
+    tom_ws(inout p)
+    if tom_peek(p) == 125 { break }
+    if tom_peek(p) != 44 { return Err(tom_fail(p, message: "expected `,` or `}`")) }
+    p.pos += 1
+  }
+  p.pos += 1
+  tom_build(stmts)
+}
+
+fn tom_scalar(inout p: TomCur) -> Result[Toml, TomFail] {
+  let start = p.pos
+  var t: List[Int] = []
+  while tom_is_token(tom_peek(p)) {
+    t.push(tom_peek(p))
+    p.pos += 1
+  }
+  if t.is_empty() { return Err(tom_fail(p, message: "expected a value")) }
+  // A date and a time may be separated by one space.
+  if t.len() == 10 and t[4] == 45 and tom_peek(p) == 32 and tom_is_digit(tom_at(p, ahead: 1)) and tom_is_digit(
+    tom_at(p, ahead: 2),
+  ) and tom_at(p, ahead: 3) == 58 {
+    t.push(32)
+    p.pos += 1
+    while tom_is_token(tom_peek(p)) {
+      t.push(tom_peek(p))
+      p.pos += 1
+    }
+  }
+  let word = String.from_codes(t)
+  if word == "true" { return Ok(TomlBool(b: true)) }
+  if word == "false" { return Ok(TomlBool(b: false)) }
+  let parsed = if t.len() > 4 and tom_is_digit(t[0]) and t[4] == 45 {
+    tom_datetime(t)
+  } else if t.len() > 2 and tom_is_digit(t[0]) and t[2] == 58 {
+    tom_local_time(t)
+  } else {
+    tom_number(t)
+  }
+  match parsed {
+    Ok(v) => Ok(v)
+    Err(m) => Err(TomFail(message: m + ": `" + word + "`", pos: start))
+  }
+}
+
+// `count` decimal digits of `t` at `at`, or -1.
+fn tom_field(t: List[Int], at: Int, count: Int) -> Int {
+  if at + count > t.len() { return -1 }
+  var v = 0
+  var i = at
+  while i < at + count {
+    if not tom_is_digit(t[i]) { return -1 }
+    v = v * 10 + (t[i] - 48)
+    i += 1
+  }
+  v
+}
+
+fn tom_has(t: List[Int], at: Int, c: Int) -> Bool = at < t.len() and t[at] == c
+
+fn tom_month_days(year: Int, month: Int) -> Int {
+  if month == 2 {
+    return if year % 4 == 0 and year % 100 != 0 or year % 400 == 0 { 29 } else { 28 }
+  }
+  if month == 4 or month == 6 or month == 9 or month == 11 { 30 } else { 31 }
+}
+
+// The time that starts at `at`, and the index just after it.
+fn tom_clock(t: List[Int], at: Int) -> Result[(TomlTime, Int), String] {
+  let h = tom_field(t, at: at, count: 2)
+  let m = tom_field(t, at: at + 3, count: 2)
+  let s = tom_field(t, at: at + 6, count: 2)
+  if h < 0 or m < 0 or s < 0 or not tom_has(t, at: at + 2, c: 58) or not tom_has(
+    t,
+    at: at + 5,
+    c: 58,
+  ) {
+    return Err("invalid time")
+  }
+  // RFC 3339 allows second 60 for a leap second.
+  if h > 23 or m > 59 or s > 60 { return Err("time out of range") }
+  var i = at + 8
+  var nanos = 0
+  if tom_has(t, at: i, c: 46) {
+    i += 1
+    var scale = 100_000_000
+    let first = i
+    while i < t.len() {
+      if not tom_is_digit(t[i]) { break }
+      nanos += (t[i] - 48) * scale
+      scale = scale / 10
+      i += 1
+    }
+    if i == first { return Err("expected a digit after `.`") }
+  }
+  Ok((TomlTime(hour: h, minute: m, second: s, nanosecond: nanos), i))
+}
+
+fn tom_local_time(t: List[Int]) -> Result[Toml, String] {
+  let (time, end) = tom_clock(t, at: 0)?
+  if end != t.len() { return Err("invalid time") }
+  Ok(TomlLocalTime(time: time))
+}
+
+fn tom_datetime(t: List[Int]) -> Result[Toml, String] {
+  let y = tom_field(t, at: 0, count: 4)
+  let m = tom_field(t, at: 5, count: 2)
+  let d = tom_field(t, at: 8, count: 2)
+  if y < 0 or m < 0 or d < 0 or not tom_has(t, at: 7, c: 45) { return Err("invalid date") }
+  if m < 1 or m > 12 { return Err("date out of range") }
+  if d < 1 or d > tom_month_days(y, month: m) { return Err("date out of range") }
+  let date = TomlDate(year: y, month: m, day: d)
+  if t.len() == 10 { return Ok(TomlLocalDate(date: date)) }
+  if not (tom_has(t, at: 10, c: 84) or tom_has(t, at: 10, c: 116) or tom_has(t, at: 10, c: 32)) {
+    return Err("invalid date-time")
+  }
+  let (time, end) = tom_clock(t, at: 11)?
+  if end == t.len() { return Ok(TomlLocalDateTime(date: date, time: time)) }
+  let z = t[end]
+  if (z == 90 or z == 122) and end + 1 == t.len() {
+    return Ok(TomlOffsetDateTime(date: date, time: time, offset_minutes: 0))
+  }
+  if z != 43 and z != 45 { return Err("invalid date-time") }
+  let oh = tom_field(t, at: end + 1, count: 2)
+  let om = tom_field(t, at: end + 4, count: 2)
+  if oh < 0 or om < 0 or not tom_has(t, at: end + 3, c: 58) or end + 6 != t.len() {
+    return Err("invalid offset")
+  }
+  if oh > 23 or om > 59 { return Err("offset out of range") }
+  let minutes = oh * 60 + om
+  Ok(
+    TomlOffsetDateTime(
+      date: date,
+      time: time,
+      offset_minutes: if z == 45 { -minutes } else { minutes },
+    ),
+  )
+}
+
+// The digits of `base` in `t` from `lo`, with single underscores between them: appended to the
+// result without the underscores, together with the index just after them.
+fn tom_digit_run(t: List[Int], lo: Int, base: Int) -> Result[(List[Int], Int), String] {
+  var out: List[Int] = []
+  var i = lo
+  while i < t.len() {
+    if tom_hex_value(t[i]) < base {
+      out.push(t[i])
+      i += 1
+    } else if t[i] == 95 {
+      if out.is_empty() or i + 1 >= t.len() { return Err("misplaced `_` in number") }
+      if tom_hex_value(t[i + 1]) >= base { return Err("misplaced `_` in number") }
+      i += 1
+    } else {
+      break
+    }
+  }
+  if out.is_empty() { return Err("invalid value") }
+  Ok((out, i))
+}
+
+// The integer written by `digits`, accumulated downwards so that the minimum fits.
+fn tom_integer(digits: List[Int], base: Int, negative: Bool) -> Result[Toml, String] {
+  let min = -9223372036854775807 - 1
+  var v = 0
+  for c in digits {
+    let d = tom_hex_value(c)
+    if v < (min + d) / base { return Err("integer out of range") }
+    v = v * base - d
+  }
+  if negative { return Ok(TomlInt(n: v)) }
+  if v == min { return Err("integer out of range") }
+  Ok(TomlInt(n: -v))
+}
+
+fn tom_number(t: List[Int]) -> Result[Toml, String] {
+  let signed = t[0] == 43 or t[0] == 45
+  let negative = t[0] == 45
+  let start = if signed { 1 } else { 0 }
+  if t.len() == start + 3 {
+    let word = String.from_codes(t.slice(start, start + 3))
+    let inf = 1.0 / 0.0
+    if word == "inf" { return Ok(TomlFloat(x: if negative { -inf } else { inf })) }
+    if word == "nan" { return Ok(TomlFloat(x: inf - inf)) }
+  }
+  if t.len() > start + 1 and t[start] == 48 {
+    let n = t[start + 1]
+    let base = if n == 120 { 16 } else if n == 111 { 8 } else if n == 98 { 2 } else { 0 }
+    if base > 0 {
+      if signed { return Err("a sign is not allowed here") }
+      let (digits, end) = tom_digit_run(t, lo: 2, base: base)?
+      if end != t.len() { return Err("invalid number") }
+      return tom_integer(digits, base: base, negative: false)
+    }
+  }
+  let (whole, after_whole) = tom_digit_run(t, lo: start, base: 10)?
+  if whole.len() > 1 and whole[0] == 48 { return Err("leading zeros are not allowed") }
+  var i = after_whole
+  if i == t.len() { return tom_integer(whole, base: 10, negative: negative) }
+  var text: List[Int] = if negative { [45] } else { [] }
+  for c in whole {
+    text.push(c)
+  }
+  var is_float = false
+  if t[i] == 46 {
+    is_float = true
+    let (frac, end) = tom_digit_run(t, lo: i + 1, base: 10)?
+    text.push(46)
+    for c in frac {
+      text.push(c)
+    }
+    i = end
+  }
+  if i < t.len() and (t[i] == 101 or t[i] == 69) {
+    is_float = true
+    i += 1
+    text.push(101)
+    if i < t.len() and (t[i] == 43 or t[i] == 45) {
+      text.push(t[i])
+      i += 1
+    }
+    let (exp, end) = tom_digit_run(t, lo: i, base: 10)?
+    for c in exp {
+      text.push(c)
+    }
+    i = end
+  }
+  if not is_float or i != t.len() { return Err("invalid number") }
+  match Float64.parse(String.from_codes(text)) {
+    Ok(x) => if x - x != 0.0 { Err("float out of range") } else { Ok(TomlFloat(x: x)) }
+    Err(_) => Err("invalid number")
+  }
+}
+
+fn tom_hash(parent: Int, key: String) -> Int {
+  var h = parent +% 1469598103
+  for c in key.codes() {
+    h = (h +% c) *% 1099511628211
+  }
+  h.bit_and(9223372036854775807)
+}
+
+// The tree under construction. Node 0 is the root table. `kind`: 0 a value (which nothing may
+// extend), 1 a table made only as the parent of a `[header]`, 2 a table with its own header,
+// 3 a table made by dotted keys, 4 an array of tables.
+record TomTree {
+  kind: List[Int]
+  value: List[Toml]
+  key: List[String]
+  first: List[Int]
+  next: List[Int]
+}
+
+fn tom_node(t: TomTree, n: Int) -> Toml {
+  let kind = t.kind[n]
+  if kind == 0 { return t.value[n] }
+  var c = t.first[n]
+  if kind == 4 {
+    var items: List[Toml] = []
+    while c >= 0 {
+      items.push(tom_node(t, n: c))
+      c = t.next[c]
+    }
+    return TomlArr(items: items)
+  }
+  var fields: List[(String, Toml)] = []
+  while c >= 0 {
+    fields.push((t.key[c], tom_node(t, n: c)))
+    c = t.next[c]
+  }
+  TomlTable(fields: fields)
+}
+
+// Why a statement may not use an existing node, or "" if it may.
+fn tom_refuse(stmt: Int, last: Bool, kind: Int, value: Toml) -> String {
+  if kind == 0 {
+    if stmt == 0 and last { return "duplicate key" }
+    return match value {
+      TomlTable(..) => "an inline table cannot be extended"
+      TomlArr(..) => "a static array cannot be extended"
+      _ => "key already has a value that is not a table"
+    }
+  }
+  if stmt == 0 {
+    if last { return "duplicate key" }
+    if kind == 2 { return "dotted keys cannot extend a table that has its own header" }
+    if kind == 4 { return "dotted keys cannot extend an array of tables" }
+  } else if last {
+    if stmt == 1 and kind != 1 { return "table is defined twice" }
+    if stmt == 2 and kind != 4 { return "a table cannot become an array of tables" }
+  }
+  ""
+}
+
+// Put the statements of a document, or of one inline table, into a tree.
+fn tom_build(stmts: List[TomStmt]) -> Result[Toml, TomFail] {
+  let none = TomlBool(b: false)
+  var kind: List[Int] = [2]
+  var value: List[Toml] = [none]
+  var key: List[String] = [""]
+  var parent: List[Int] = [-1]
+  var depth: List[Int] = [0]
+  var first: List[Int] = [-1]
+  var tail: List[Int] = [-1]
+  var next: List[Int] = [-1]
+  // A hash table from (parent, key) to node; `chain` links the nodes of a bucket.
+  var hash: List[Int] = [0]
+  var chain: List[Int] = [-1]
+  var heads: List[Int] = [-1, -1, -1, -1, -1, -1, -1, -1]
+  var current = 0
+  for st in stmts {
+    var node = if st.kind == 0 { current } else { 0 }
+    // `[[a.b]]` takes one more step, to a new element of the array `a.b`.
+    let steps = st.path.len() + (if st.kind == 2 { 1 } else { 0 })
+    var j = 0
+    while j < steps {
+      let element = j == st.path.len()
+      let last = j == st.path.len() - 1
+      let k = if element { "" } else { st.path[j] }
+      let h = if element { 0 } else { tom_hash(node, key: k) }
+      var c = -1
+      if not element {
+        c = heads[h % heads.len()]
+        while c >= 0 {
+          if parent[c] == node and key[c] == k { break }
+          c = chain[c]
+        }
+      }
+      if c < 0 {
+        c = kind.len()
+        let made = if element {
+          2
+        } else if st.kind == 0 {
+          if last { 0 } else { 3 }
+        } else if last {
+          if st.kind == 1 { 2 } else { 4 }
+        } else {
+          1
+        }
+        if depth[node] >= 500 {
+          return Err(TomFail(message: "TOML is nested too deeply", pos: st.pos))
+        }
+        kind.push(made)
+        value.push(if made == 0 { st.value } else { none })
+        key.push(k)
+        parent.push(node)
+        depth.push(depth[node] + 1)
+        first.push(-1)
+        tail.push(-1)
+        next.push(-1)
+        if tail[node] < 0 { first[node] = c } else { next[tail[node]] = c }
+        tail[node] = c
+        hash.push(h)
+        chain.push(-1)
+        if not element {
+          chain[c] = heads[h % heads.len()]
+          heads[h % heads.len()] = c
+        }
+        if kind.len() > heads.len() {
+          var bigger: List[Int] = []
+          while bigger.len() < heads.len() * 2 {
+            bigger.push(-1)
+          }
+          var n = 1
+          while n < kind.len() {
+            // Array elements have no key and are in no bucket.
+            if kind[parent[n]] != 4 {
+              chain[n] = bigger[hash[n] % bigger.len()]
+              bigger[hash[n] % bigger.len()] = n
+            }
+            n += 1
+          }
+          heads = bigger
+        }
+      } else {
+        let why = tom_refuse(st.kind, last: last, kind: kind[c], value: value[c])
+        if why != "" {
+          return Err(TomFail(message: why + ": `" + st.path.join(".") + "`", pos: st.pos))
+        }
+        if st.kind == 0 { kind[c] = 3 } else if last and st.kind == 1 { kind[c] = 2 }
+      }
+      node = c
+      // A header path goes through the latest element of an array of tables.
+      if st.kind != 0 and kind[node] == 4 and j < st.path.len() - 1 { node = tail[node] }
+      j += 1
+    }
+    if st.kind != 0 { current = node }
+  }
+  Ok(tom_node(TomTree(kind: kind, value: value, key: key, first: first, next: next), n: 0))
+}
+
+fn tom_document(inout p: TomCur) -> Result[List[TomStmt], TomFail] {
+  var stmts: List[TomStmt] = []
+  var depth = 0
+  if tom_peek(p) == 65279 { p.pos += 1 }
+  while p.pos < p.cs.len() {
+    tom_ws(inout p)
+    let at = p.pos
+    let c = tom_peek(p)
+    if c == 91 {
+      let array = tom_at(p, ahead: 1) == 91
+      p.pos += if array { 2 } else { 1 }
+      let path = tom_key(inout p)?
+      if tom_peek(p) != 93 or array and tom_at(p, ahead: 1) != 93 {
+        return Err(tom_fail(p, message: if array { "expected `]]`" } else { "expected `]`" }))
+      }
+      p.pos += if array { 2 } else { 1 }
+      depth = path.len() + (if array { 1 } else { 0 })
+      stmts.push(
+        TomStmt(kind: if array { 2 } else { 1 }, path: path, value: TomlBool(b: false), pos: at),
+      )
+    } else if c != -1 and c != 35 and tom_newline_len(p) == 0 {
+      let path = tom_key(inout p)?
+      if tom_peek(p) != 61 { return Err(tom_fail(p, message: "expected `=`")) }
+      p.pos += 1
+      tom_ws(inout p)
+      let v = tom_value(inout p, depth: depth + path.len())?
+      stmts.push(TomStmt(kind: 0, path: path, value: v, pos: at))
+    }
+    tom_eol(inout p)?
+  }
+  Ok(stmts)
+}
+
+fn tom_error(cs: List[Int], f: TomFail) -> TomlError {
+  var line = 1
+  var column = 1
+  var i = 0
+  while i < f.pos and i < cs.len() {
+    if cs[i] == 10 {
+      line += 1
+      column = 1
+    } else {
+      column += 1
+    }
+    i += 1
+  }
+  TomlError(message: f.message, line: line, column: column)
+}
+
+// The segments of a dotted lookup path, written like a TOML key; None if it is not one.
+fn tom_path(path: String) -> Option[List[String]] {
+  var p = TomCur(cs: path.codes(), pos: 0)
+  match tom_key(inout p) {
+    Ok(keys) => if p.pos == p.cs.len() { Some(keys) } else { None }
+    Err(_) => None
+  }
+}
+
+fn tom_is_path(path: String) -> Bool = tom_path(path).is_some()
+
+// The array index written by `s`, or -1.
+fn tom_index(s: String) -> Int {
+  match Int.parse(s) {
+    Ok(n) => n
+    Err(_) => -1
+  }
+}
+
+fn tom_hexdig(n: Int) -> Int = if n < 10 { 48 + n } else { 55 + n }
+
+fn tom_quote(s: String) -> String {
+  var out: List[Int] = [34]
+  for c in s.codes() {
+    if c == 34 or c == 92 {
+      out.push(92)
+      out.push(c)
+    } else if c == 8 {
+      out.push(92)
+      out.push(98)
+    } else if c == 9 {
+      out.push(92)
+      out.push(116)
+    } else if c == 10 {
+      out.push(92)
+      out.push(110)
+    } else if c == 12 {
+      out.push(92)
+      out.push(102)
+    } else if c == 13 {
+      out.push(92)
+      out.push(114)
+    } else if c < 32 or c == 127 {
+      out.push(92)
+      out.push(117)
+      out.push(48)
+      out.push(48)
+      out.push(tom_hexdig(c / 16))
+      out.push(tom_hexdig(c % 16))
+    } else {
+      out.push(c)
+    }
+  }
+  out.push(34)
+  String.from_codes(out)
+}
+
+fn tom_write_key(k: String) -> String {
+  let cs = k.codes()
+  if cs.is_empty() { return "\"\"" }
+  for c in cs {
+    if not tom_is_bare(c) { return tom_quote(k) }
+  }
+  k
+}
+
+// A float always has a `.` or an exponent, so that it is not read back as an integer; very long
+// plain forms are written with an exponent.
+fn tom_write_float(x: Float64) -> String {
+  if x.is_nan() { return "nan" }
+  if x - x != 0.0 { return if x > 0.0 { "inf" } else { "-inf" } }
+  let s = "${x}"
+  let cs = s.codes()
+  var dot = false
+  for c in cs {
+    if c == 46 or c == 101 { dot = true }
+  }
+  if cs.len() <= 24 or s.contains("e") { return if dot { s } else { s + ".0" } }
+  let start = if cs[0] == 45 { 1 } else { 0 }
+  var digits: List[Int] = []
+  var point = -1
+  var exp = -1
+  var i = start
+  while i < cs.len() {
+    if cs[i] == 46 {
+      point = i - start
+    } else if digits.is_empty() and cs[i] == 48 {
+      // A leading zero moves the first significant digit one place down.
+      if point >= 0 { exp -= 1 }
+    } else {
+      digits.push(cs[i])
+      if point < 0 { exp += 1 }
+    }
+    i += 1
+  }
+  var n = digits.len()
+  while n > 1 and digits[n - 1] == 48 {
+    n -= 1
+  }
+  var mantissa = String.from_codes(digits.slice(0, 1))
+  if n > 1 { mantissa += "." + String.from_codes(digits.slice(1, n)) }
+  (if start == 1 { "-" } else { "" }) + mantissa + "e${exp}"
+}
+
+fn tom_pad(n: Int, width: Int) -> String = "${n}".pad_left(width, "0")
+
+fn tom_write_date(d: TomlDate) -> String {
+  tom_pad(d.year, width: 4) + "-" + tom_pad(d.month, width: 2) + "-" + tom_pad(d.day, width: 2)
+}
+
+fn tom_write_time(t: TomlTime) -> String {
+  let base = tom_pad(t.hour, width: 2) + ":" + tom_pad(t.minute, width: 2) + ":" + tom_pad(
+    t.second,
+    width: 2,
+  )
+  if t.nanosecond == 0 { return base }
+  var digits = tom_pad(t.nanosecond, width: 9).codes()
+  while digits[digits.len() - 1] == 48 {
+    digits = digits.slice(0, digits.len() - 1)
+  }
+  base + "." + String.from_codes(digits)
+}
+
+fn tom_write_offset(minutes: Int) -> String {
+  if minutes == 0 { return "Z" }
+  let m = minutes.abs()
+  (if minutes < 0 { "-" } else { "+" }) + tom_pad(m / 60, width: 2) + ":" + tom_pad(
+    m % 60,
+    width: 2,
+  )
+}
+
+// A value on one line.
+fn tom_write_value(v: Toml) -> String {
+  match v {
+    TomlStr(s: s) => tom_quote(s)
+    TomlInt(n: n) => "${n}"
+    TomlFloat(x: x) => tom_write_float(x)
+    TomlBool(b: b) => if b { "true" } else { "false" }
+    TomlOffsetDateTime(date: d, time: t, offset_minutes: o) => tom_write_date(d) + "T" + tom_write_time(
+      t,
+    ) + tom_write_offset(o)
+    TomlLocalDateTime(date: d, time: t) => tom_write_date(d) + "T" + tom_write_time(t)
+    TomlLocalDate(date: d) => tom_write_date(d)
+    TomlLocalTime(time: t) => tom_write_time(t)
+    TomlArr(items: xs) => {
+      var parts: List[String] = []
+      for x in xs {
+        parts.push(tom_write_value(x))
+      }
+      "[" + parts.join(", ") + "]"
+    }
+    TomlTable(fields: fs) => {
+      if fs.is_empty() { return "{}" }
+      var parts: List[String] = []
+      for f in fs {
+        parts.push(tom_write_key(f.0) + " = " + tom_write_value(f.1))
+      }
+      "{ " + parts.join(", ") + " }"
+    }
+  }
+}
+
+// Whether a field can be written as `[table]` or `[[array of tables]]` sections.
+fn tom_is_section(v: Toml) -> Bool {
+  match v {
+    TomlTable(..) => true
+    TomlArr(items: xs) => {
+      for x in xs {
+        match x {
+          TomlTable(..) => ()
+          _ => return false
+        }
+      }
+      not xs.is_empty()
+    }
+    _ => false
+  }
+}
+
+// How many leading fields must be written as `key = value`. Sections come after them, so only a
+// trailing run of tables can become sections without changing the order of the keys.
+fn tom_plain_count(fields: List[(String, Toml)]) -> Int {
+  var n = fields.len()
+  while n > 0 {
+    if not tom_is_section(fields[n - 1].1) { break }
+    n -= 1
+  }
+  n
+}
+
+// The lines of a table: its own pairs, then its sections. `prefix` is its dotted name.
+fn tom_write_table(fields: List[(String, Toml)], prefix: String) -> String {
+  let plain = tom_plain_count(fields)
+  var out: List[String] = []
+  var i = 0
+  while i < fields.len() {
+    let (k, v) = fields[i]
+    if i < plain {
+      out.push(tom_write_key(k) + " = " + tom_write_value(v) + "\n")
+    } else {
+      let name = if prefix == "" { tom_write_key(k) } else { prefix + "." + tom_write_key(k) }
+      match v {
+        TomlTable(fields: fs) => out.push(tom_write_section(fs, name: name))
+        TomlArr(items: xs) => for x in xs {
+          match x {
+            TomlTable(fields: fs) => out.push(
+              "\n[[" + name + "]]\n" + tom_write_table(fs, prefix: name),
+            )
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+    i += 1
+  }
+  out.join("")
+}
+
+fn tom_write_section(fields: List[(String, Toml)], name: String) -> String {
+  let body = tom_write_table(fields, prefix: name)
+  // A table with only sections in it is defined by their headers.
+  if not fields.is_empty() and tom_plain_count(fields) == 0 { return body }
+  "\n[" + name + "]\n" + body
+}
+
+impl Toml {
+  fn parse(text: String) -> Result[Toml, TomlError] {
+    var p = TomCur(cs: text.codes(), pos: 0)
+    match tom_document(inout p) {
+      Ok(stmts) => match tom_build(stmts) {
+        Ok(v) => Ok(v)
+        Err(f) => Err(tom_error(p.cs, f: f))
+      }
+      Err(f) => Err(tom_error(p.cs, f: f))
+    }
+  }
+
+  // A table is written as a document that parses back to an equal value (its keys must be
+  // distinct). Any other value is written in TOML's one-line value syntax.
+  fn stringify(self) -> String {
+    match self {
+      TomlTable(fields: fs) => {
+        let text = tom_write_table(fs, prefix: "")
+        if text.starts_with("\n") { text.slice(1, text.len()) } else { text }
+      }
+      _ => tom_write_value(self)
+    }
+  }
+
+  fn get(self, key: String) -> Option[Toml] {
+    match self {
+      TomlTable(fields: fs) => {
+        for f in fs {
+          if f.0 == key { return Some(f.1) }
+        }
+        None
+      }
+      _ => None
+    }
+  }
+
+  fn at(self, index: Int) -> Option[Toml] {
+    match self {
+      TomlArr(items: xs) => xs.get(index)
+      _ => None
+    }
+  }
+
+  // Follow a dotted path such as `servers."a.b".0.ip`; a number indexes an array.
+  fn lookup(self, path: String) -> Option[Toml]
+    requires tom_is_path(path)
+  {
+    var v = self
+    for k in tom_path(path)? {
+      v = match v {
+        TomlArr(items: xs) => xs.get(tom_index(k))?
+        _ => v.get(k)?
+      }
+    }
+    Some(v)
+  }
+
+  fn as_str(self) -> Option[String] {
+    match self {
+      TomlStr(s: s) => Some(s)
+      _ => None
+    }
+  }
+
+  fn as_int(self) -> Option[Int] {
+    match self {
+      TomlInt(n: n) => Some(n)
+      _ => None
+    }
+  }
+
+  fn as_float(self) -> Option[Float64] {
+    match self {
+      TomlFloat(x: x) => Some(x)
+      TomlInt(n: n) => Some(n.to_float())
+      _ => None
+    }
+  }
+
+  fn as_bool(self) -> Option[Bool] {
+    match self {
+      TomlBool(b: b) => Some(b)
+      _ => None
+    }
+  }
+
+  fn as_list(self) -> Option[List[Toml]] {
+    match self {
+      TomlArr(items: xs) => Some(xs)
+      _ => None
+    }
+  }
+
+  fn as_table(self) -> Option[List[(String, Toml)]] {
+    match self {
+      TomlTable(fields: fs) => Some(fs)
+      _ => None
+    }
+  }
+
+  // The date of a local date or of either date-time.
+  fn as_date(self) -> Option[TomlDate] {
+    match self {
+      TomlOffsetDateTime(date: d, ..) => Some(d)
+      TomlLocalDateTime(date: d, ..) => Some(d)
+      TomlLocalDate(date: d) => Some(d)
+      _ => None
+    }
+  }
+
+  // The time of day of a local time or of either date-time.
+  fn as_time(self) -> Option[TomlTime] {
+    match self {
+      TomlOffsetDateTime(time: t, ..) => Some(t)
+      TomlLocalDateTime(time: t, ..) => Some(t)
+      TomlLocalTime(time: t) => Some(t)
+      _ => None
+    }
+  }
+
+  fn offset_minutes(self) -> Option[Int] {
+    match self {
+      TomlOffsetDateTime(offset_minutes: o, ..) => Some(o)
+      _ => None
+    }
+  }
+}

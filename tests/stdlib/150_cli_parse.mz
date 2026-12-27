@@ -1,0 +1,101 @@
+// std.cli: flags, options in every spelling, combined short flags, repeats, defaults,
+// positionals, `--` and subcommands.
+// expect-output: v=0 q=false n=Some("anon") i=[] src=a rest=[]
+// expect-output: v=0 q=false n=Some("x") i=[] src=a rest=[]
+// expect-output: v=0 q=false n=Some("x") i=[] src=a rest=[]
+// expect-output: v=0 q=false n=Some("x") i=[] src=a rest=[]
+// expect-output: v=0 q=false n=Some("x") i=[] src=a rest=[]
+// expect-output: v=0 q=false n=Some("x") i=[] src=a rest=[]
+// expect-output: v=0 q=false n=Some("") i=[] src=a rest=[]
+// expect-output: v=2 q=true n=Some("anon") i=[] src=a rest=[]
+// expect-output: v=1 q=false n=Some("x") i=[] src=a rest=[]
+// expect-output: v=1 q=true n=Some("x") i=[] src=a rest=["b", "c"]
+// expect-output: v=0 q=false n=Some("anon") i=["one", "two", "three", "four"] src=a rest=[]
+// expect-output: v=0 q=false n=Some("2") i=[] src=a rest=[]
+// expect-output: v=1 q=true n=Some("anon") i=[] src=a rest=["b", "c"]
+// expect-output: v=0 q=false n=Some("anon") i=[] src=-v rest=["--name", "x"]
+// expect-output: v=0 q=false n=Some("anon") i=[] src=a rest=["--", "b"]
+// expect-output: v=0 q=false n=Some("-5") i=[] src=-7 rest=["-", "-1.5"]
+// expect-output: v=1 q=false n=Some("anon") i=[] src=a rest=[]
+// expect-output: 1 remote add 2 host
+import std.cli.{CliSpec, CliMatches}
+
+fn show(spec: CliSpec, line: String) -> String {
+  let argv = line.words()
+  match spec.parse(argv) {
+    Ok(m) => {
+      var out = "v=${m.count("verbose")} q=${m.has("quiet")} n=${m.get("name")} i=${m.get_all("include")} src=${m.value("src")} rest=${m.rest()}"
+      out
+    }
+    Err(e) => e.message()
+  }
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let spec = CliSpec.new("cp", about: "Copy").flag("verbose", short: "v", help: "").flag(
+    "quiet",
+    short: "q",
+    help: "",
+  ).option_or(
+    "name",
+    short: "n",
+    help: "",
+    default_value: "anon",
+  ).repeated(
+    "include",
+    short: "I",
+    help: "",
+  ).positional(
+    "src",
+    help: "",
+  ).trailing(
+    "more",
+    help: "",
+  )
+  let lines = [
+    "a",
+    "--name x a",
+    "--name=x a",
+    "-n x a",
+    "-nx a",
+    "-n=x a",
+    "--name= a",
+    "-vqv a",
+    "-vn x a",
+    "-vqnx a b c",
+    "-I one a --include two --include=three -Ifour",
+    "-n 1 -n 2 a",
+    "a -v b --quiet c",
+    "-- -v --name x",
+    "a -- -- b",
+    "-n -5 -7 - -1.5",
+    "a --verbose",
+  ]
+  for line in lines {
+    sys.out.print_line(show(spec, line: line))?
+  }
+  let tool = CliSpec.new("tool", about: "").flag("verbose", short: "v", help: "").command(
+    CliSpec.new("remote", about: "").command(
+      CliSpec.new("add", about: "").positional("url", help: "").flag(
+        "verbose",
+        short: "v",
+        help: "",
+      ),
+    ),
+  ).command(
+    CliSpec.new("status", about: ""),
+  )
+  match tool.parse(["-v", "remote", "add", "-vv", "host"]) {
+    Ok(m) => match m.command() {
+      Some((a, r)) => match r.command() {
+        Some((b, s)) => sys.out.print_line(
+          "${m.count("verbose")} ${a} ${b} ${s.count("verbose")} ${s.value("url")}",
+        )?
+        None => ()
+      }
+      None => ()
+    }
+    Err(e) => sys.out.print_line(e.message())?
+  }
+  Ok(())
+}
