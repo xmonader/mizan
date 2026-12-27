@@ -1,0 +1,15 @@
+// Every Int is an instant: the ends of the range format instead of overflowing. (The smallest
+// one once panicked in `from_unix_millis`.) Expected dates computed independently with Python's
+// proleptic Gregorian `datetime`, reduced by whole 400-year cycles of 146097 days.
+// expect-output: -292275055-05-16T16:47:04.192Z
+// expect-output: -292275055-05-16T23:59:59.999Z
+// expect-output: -292275055-05-17T00:00:00Z
+// expect-output: 292278994-08-17T07:12:55.807Z
+import std.time.{DateTime}
+
+fn main(sys: System) -> Unit {
+  let min = -9223372036854775807 - 1
+  for ms in [min, -9223372036828800001, -9223372036828800000, 9223372036854775807] {
+    sys.out.print_line(DateTime.from_unix_millis(ms).format_iso())
+  }
+}

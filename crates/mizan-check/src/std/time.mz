@@ -173,7 +173,9 @@ impl Instant {
 impl DateTime {
   fn from_unix_millis(ms: Int) -> DateTime {
     let days = tm_fdiv(ms, b: 86400000)
-    let rem = ms - days * 86400000
+    // Not `ms - days * 86400000`: near the smallest Int that product is out of range.
+    let r = ms % 86400000
+    let rem = if r < 0 { r + 86400000 } else { r }
     let c = tm_civil_from_days(days)
     DateTime(
       year: c.0,
