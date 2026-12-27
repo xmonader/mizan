@@ -1,0 +1,100 @@
+// std.deque: a double-ended queue. The elements sit in a ring buffer: `slots` holds `None` in the
+// free positions, `head` is the index of the front element and `count` the number of elements.
+module std.deque
+
+pub record Deque[T] {
+  slots: List[Option[T]]
+  head: Int
+  count: Int
+}
+
+// Position of the element `i` places after the front (the caller checks the bounds).
+fn dq_at[T](d: Deque[T], i: Int) -> Int = (d.head + i) % d.slots.len()
+
+// Make room for one more element: the capacity doubles (at least 8), the elements move to the
+// front of the new buffer. Amortized O(1) per push.
+fn dq_grow[T](inout d: Deque[T]) {
+  let cap = d.slots.len()
+  let new_cap = if cap < 8 { 8 } else { 2 * cap }
+  var fresh: List[Option[T]] = []
+  var i = 0
+  while i < d.count {
+    fresh.push(d.slots[dq_at(d, i: i)])
+    i += 1
+  }
+  while fresh.len() < new_cap {
+    fresh.push(None)
+  }
+  d.slots = fresh
+  d.head = 0
+}
+
+impl[T] Deque[T] {
+  fn empty() -> Deque[T] = Deque(slots: [], head: 0, count: 0)
+
+  // A deque holding `xs` in order, built in O(n).
+  fn from_list(xs: List[T]) -> Deque[T] = Deque(
+    slots: xs.map(fn(x) => Some(x)),
+    head: 0,
+    count: xs.len(),
+  )
+
+  fn push_back(inout d: Deque[T], x: T) {
+    if d.count == d.slots.len() { dq_grow(inout d) }
+    let i = dq_at(d, i: d.count)
+    d.slots[i] = Some(x)
+    d.count += 1
+  }
+
+  fn push_front(inout d: Deque[T], x: T) {
+    if d.count == d.slots.len() { dq_grow(inout d) }
+    d.head = (d.head + d.slots.len() - 1) % d.slots.len()
+    d.slots[d.head] = Some(x)
+    d.count += 1
+  }
+
+  // Remove and return the back element, or `None` when empty. O(1).
+  fn pop_back(inout d: Deque[T]) -> Option[T] {
+    if d.count == 0 { return None }
+    let i = dq_at(d, i: d.count - 1)
+    let x = d.slots[i]
+    d.slots[i] = None
+    d.count -= 1
+    x
+  }
+
+  // Remove and return the front element, or `None` when empty. O(1).
+  fn pop_front(inout d: Deque[T]) -> Option[T] {
+    if d.count == 0 { return None }
+    let x = d.slots[d.head]
+    d.slots[d.head] = None
+    d.head = (d.head + 1) % d.slots.len()
+    d.count -= 1
+    x
+  }
+
+  fn front(self) -> Option[T] = self.get(0)
+
+  fn back(self) -> Option[T] = if self.count == 0 { None } else { self.get(self.count - 1) }
+
+  // The element `i` places from the front, or `None` when `i` is out of range. O(1).
+  fn get(self, i: Int) -> Option[T] {
+    if i < 0 or i >= self.count { None } else { self.slots[dq_at(self, i: i)] }
+  }
+
+  fn len(self) -> Int = self.count
+
+  fn is_empty(self) -> Bool = self.count == 0
+
+  // The elements from front to back. O(capacity): the buffer is read from the front position
+  // round to the back, and the free positions (`None`) are dropped.
+  fn to_list(self) -> List[T] {
+    let from_front = self.slots.skip(self.head).concat(self.slots.take(self.head))
+    from_front.flat_map(
+      fn(o) => match o {
+        Some(x) => [x]
+        None => []
+      },
+    )
+  }
+}
