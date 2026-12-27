@@ -28,7 +28,9 @@ enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_M
        sign-extended (signed) or zero-extended (unsigned; T_U64 uses all 64 bits) */
     T_I8, T_I16, T_I32, T_I64, T_U8, T_U16, T_U32, T_U64,
     /* sockets and the `Net` capability (net.c) */
-    T_NET };
+    T_NET,
+    /* `Bytes`: one byte per element (std.c has its methods) */
+    T_BYTES };
 enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD };
 enum { VID_SOME, VID_NONE, VID_OK, VID_ERR };
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW, OP_ADDS, OP_SUBS, OP_MULS };
@@ -39,6 +41,7 @@ typedef struct MzObj { int64_t rc; } MzObj;
 typedef struct V { int32_t t; union { int64_t i; double f; MzObj *o; } u; } V;
 typedef struct { MzObj h; int64_t len; char s[]; } MzStr;
 typedef struct { MzObj h; int64_t len, cap; V *a; } MzVec;
+typedef struct { MzObj h; int64_t len, cap; unsigned char *p; } MzBytes; /* p is NULL while cap is 0 */
 typedef struct { MzObj h; int64_t len, cap; V *k, *v; } MzMap;
 typedef struct MzDesc {
     const char *name;  /* record or variant name */
@@ -106,9 +109,10 @@ static void mz_program(void);
 #endif
 
 #define MZ_UNIT ((V){T_UNIT, {.i = 0}})
-#define ISHEAP(v) (((v).t >= T_STR && (v).t <= T_DYN) || (v).t == T_NET)
+#define ISHEAP(v) (((v).t >= T_STR && (v).t <= T_DYN) || (v).t == T_NET || (v).t == T_BYTES)
 #define STR(v) ((MzStr *)(v).u.o)
 #define VEC(v) ((MzVec *)(v).u.o)
+#define BYT(v) ((MzBytes *)(v).u.o)
 #define MAP(v) ((MzMap *)(v).u.o)
 #define AGG(v) ((MzAgg *)(v).u.o)
 #define RNG(v) ((MzRange *)(v).u.o)
@@ -223,6 +227,47 @@ static V mz_vec_from(int t, V *xs, int64_t n) {
     v->len = n;
     return mz_obj(t, v);
 }
+/* The allocation size of `n` elements of `unit` bytes. `size_t` is 32 bits on wasm32, so a size
+ * that does not fit must not be cut down to one that does. */
+static size_t mz_size(int64_t n, size_t unit) {
+    if ((uint64_t)n > (uint64_t)PTRDIFF_MAX / unit) { fflush(stdout); fputs("panic: out of memory\n", stderr); exit(1); }
+    return (size_t)n * unit;
+}
+/* `len` bytes, not yet filled, with room for `cap` (>= len). */
+static MzBytes *mz_bytes_new(int64_t len, int64_t cap) {
+    MzBytes *b = mz_alloc(sizeof(MzBytes));
+    b->h.rc = 1; b->len = len; b->cap = cap;
+    b->p = cap ? mz_alloc(mz_size(cap, 1)) : NULL;
+    return b;
+}
+static V mz_bytes_from(const void *p, int64_t n) {
+    MzBytes *b = mz_bytes_new(n, n);
+    if (n) memcpy(b->p, p, (size_t)n);
+    return mz_obj(T_BYTES, b);
+}
+/* Make `*p` uniquely owned and `extra` bytes longer (amortized O(1) per byte), and return
+ * where the new bytes go; NULL when the result is empty. */
+static unsigned char *mz_bytes_grow(V *p, int64_t extra) {
+    MzBytes *o = BYT(*p);
+    int64_t len = o->len, need = len + extra;
+    int uniq = mz_uniq(&o->h);
+    if (!uniq || need > o->cap) {
+        int64_t cap = extra ? (need > 2 * len ? need : 2 * len) : need;
+        if (extra && cap < 16) cap = 16;
+        if (uniq) {
+            o->p = mz_realloc(o->p, mz_size(cap, 1));
+            o->cap = cap;
+        } else {
+            MzBytes *c = mz_bytes_new(len, cap);
+            if (len) memcpy(c->p, o->p, (size_t)len);
+            mz_drop(*p);
+            p->u.o = &c->h;
+            o = c;
+        }
+    }
+    o->len = need;
+    return o->p ? o->p + len : NULL;
+}
 static V mz_list_empty(void) { return mz_obj(T_LIST, mz_vec_new(0)); }
 static V mz_tuple2(V a, V b) { V xs[2] = {a, b}; return mz_vec_from(T_TUPLE, xs, 2); }
 static MzVec *mz_vec_uniq(V *p) {
@@ -324,6 +369,7 @@ static void mz_free(V v) {
         free(f); break;
     }
     case T_DYN: mz_drop(DYN(v)->v); free(v.u.o); break;
+    case T_BYTES: free(BYT(v)->p); free(v.u.o); break;
     case T_NET: mz_net_free(v); break;
     default: mz_conc_free(v); break;
     }
@@ -448,6 +494,17 @@ static void sb_show(MzSB *b, V v, int top) {
         break;
     }
     case T_RANGE: sb_i64(b, RNG(v)->lo); sb_puts(b, "..<"); sb_i64(b, RNG(v)->hi); break;
+    case T_BYTES: {
+        MzBytes *o = BYT(v);
+        sb_puts(b, "Bytes(");
+        for (int64_t i = 0; i < o->len; i++) {
+            if (i) sb_ch(b, ' ');
+            sb_ch(b, "0123456789abcdef"[o->p[i] >> 4]);
+            sb_ch(b, "0123456789abcdef"[o->p[i] & 15]);
+        }
+        sb_ch(b, ')');
+        break;
+    }
     case T_FUNC: sb_puts(b, "<fn>"); break;
     case T_DYN: sb_show(b, DYN(v)->v, top); break;
     case T_SCOPE: case T_TASK: case T_SEND: case T_RECV: case T_ACTOR: mz_conc_show(b, v); break;
@@ -614,7 +671,7 @@ static int mz_rank(V v) {
     switch (v.t) {
     case T_UNIT: return 0; case T_BOOL: return 1; case T_INT: return 2; case T_FLOAT: return 3; case T_STR: return 4;
     case T_TUPLE: return 5; case T_LIST: return 6; case T_MAP: return 7; case T_REC: return 8; case T_VAR: return 9;
-    case T_RANGE: return 10; case T_DUR: return 11; default: return MZ_ISSIZED(v.t) ? 2 : 12;
+    case T_RANGE: return 10; case T_DUR: return 11; case T_BYTES: return 13; default: return MZ_ISSIZED(v.t) ? 2 : 12;
     }
 }
 static int mz_c3(int64_t a, int64_t b) { return a < b ? -1 : a > b; }
@@ -646,6 +703,13 @@ static int mz_cmp(V a, V b) {
             return mz_c3(x->len, y->len);
         }
         case T_RANGE: { int c = mz_c3(RNG(a)->lo, RNG(b)->lo); return c ? c : mz_c3(RNG(a)->hi, RNG(b)->hi); }
+        case T_BYTES: {
+            MzBytes *x = BYT(a), *y = BYT(b);
+            int64_t n = x->len < y->len ? x->len : y->len;
+            int c = n ? memcmp(x->p, y->p, (size_t)n) : 0;
+            if (c) return c < 0 ? -1 : 1;
+            return mz_c3(x->len, y->len);
+        }
         case T_TUPLE: case T_LIST: return mz_cmp_seq(VEC(a)->a, VEC(a)->len, VEC(b)->a, VEC(b)->len);
         case T_MAP: {
             MzMap *x = MAP(a), *y = MAP(b);
@@ -947,12 +1011,23 @@ static V mz_tup(V r, int64_t i, const char *site) {
     if (r.t == T_TUPLE && i < VEC(r)->len) return VEC(r)->a[i];
     mz_panicf(site, "internal error: no tuple field `%lld`", (long long)i);
 }
+static int64_t mz_bytes_at(V r, V k, const char *site) {
+    int64_t i = mz_toi(k), n = BYT(r)->len;
+    if (i < 0 || i >= n) mz_panicf(site, "index %lld is out of bounds for Bytes of length %lld", (long long)i, (long long)n);
+    return i;
+}
+static unsigned char mz_to_byte(V v, const char *site) {
+    int64_t x = mz_toi(v);
+    if (x < 0 || x > 255) mz_panicf(site, "byte %lld is out of range 0..=255", (long long)x);
+    return (unsigned char)x;
+}
 static V mz_index(V r, V k, const char *site) {
     if (r.t == T_LIST) {
         int64_t i = mz_toi(k), n = VEC(r)->len;
         if (i < 0 || i >= n) mz_panicf(site, "index %lld is out of bounds for a list of length %lld", (long long)i, (long long)n);
         return VEC(r)->a[i];
     }
+    if (r.t == T_BYTES) return mz_int(BYT(r)->p[mz_bytes_at(r, k, site)]);
     if (r.t == T_MAP) {
         int64_t i = mz_map_find(MAP(r), k);
         if (i < 0) {
@@ -995,6 +1070,13 @@ static V *mz_mut_index(V *p, V k, const char *site) {
 /* key borrowed, val owned */
 static void mz_set_index(V *p, V k, V val, const char *site) {
     if (p->t == T_MAP) { mz_map_put(mz_map_uniq(p), mz_dup(k), val); return; }
+    if (p->t == T_BYTES) {
+        int64_t i = mz_bytes_at(*p, k, site);
+        unsigned char x = mz_to_byte(val, site);
+        mz_bytes_grow(p, 0);
+        BYT(*p)->p[i] = x;
+        return;
+    }
     V *s = mz_mut_index(p, k, site);
     mz_drop(*s);
     *s = val;
@@ -1037,9 +1119,10 @@ static void mz_with_key(V *r, V k, V val) {
     if (r->t == T_MAP) { mz_map_put(mz_map_uniq(r), k, val); return; }
     mz_drop(k); mz_drop(val);
 }
-/* iteration source as a list: ranges, lists and maps (as (key, value) tuples) */
+/* iteration source as a list: ranges, lists and maps (as (key, value) tuples). `Bytes` stays as
+ * it is: the loops read it through mz_iter_len and mz_iter_at. */
 static V mz_iter_list(V v, const char *site) {
-    if (v.t == T_LIST) return mz_dup(v);
+    if (v.t == T_LIST || v.t == T_BYTES) return mz_dup(v);
     if (v.t == T_RANGE) {
         MzVec *o = mz_vec_new(RNG(v)->hi - RNG(v)->lo);
         for (int64_t i = RNG(v)->lo; i < RNG(v)->hi; i++) mz_vec_push(o, mz_int(i));
@@ -1121,25 +1204,27 @@ static int mz_isws(uint32_t c) {
     return (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) ||
            c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
 }
-static int mz_utf8_valid(const unsigned char *s, int64_t n) {
+/* The length of the longest valid UTF-8 prefix of `s`. */
+static int64_t mz_utf8_prefix(const unsigned char *s, int64_t n) {
     int64_t i = 0;
     while (i < n) {
         unsigned char c = s[i];
         int64_t k = c < 0x80 ? 1 : (c >= 0xC2 && c < 0xE0) ? 2 : (c >= 0xE0 && c < 0xF0) ? 3 : (c >= 0xF0 && c < 0xF5) ? 4 : 0;
-        if (!k || i + k > n) return 0;
-        for (int64_t j = 1; j < k; j++) if ((s[i + j] & 0xC0) != 0x80) return 0;
+        if (!k || i + k > n) return i;
+        for (int64_t j = 1; j < k; j++) if ((s[i + j] & 0xC0) != 0x80) return i;
         if (k == 3) {
             uint32_t cp = mz_u8dec(s + i, 3);
-            if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) return 0;
+            if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) return i;
         }
         if (k == 4) {
             uint32_t cp = mz_u8dec(s + i, 4);
-            if (cp < 0x10000 || cp > 0x10FFFF) return 0;
+            if (cp < 0x10000 || cp > 0x10FFFF) return i;
         }
         i += k;
     }
-    return 1;
+    return n;
 }
+static int mz_utf8_valid(const unsigned char *s, int64_t n) { return mz_utf8_prefix(s, n) == n; }
 static const char *mz_memmem(const char *h, int64_t hn, const char *n, int64_t nn) {
     if (nn == 0) return h;
     for (int64_t i = 0; i + nn <= hn; i++) if (h[i] == n[0] && !memcmp(h + i, n, (size_t)nn)) return h + i;
@@ -1147,6 +1232,9 @@ static const char *mz_memmem(const char *h, int64_t hn, const char *n, int64_t n
 }
 
 /* ---------- built-in methods: receiver and arguments borrowed, result owned ---------- */
+static inline int64_t mz_iter_len(V v) { return v.t == T_BYTES ? BYT(v)->len : VEC(v)->len; }
+static inline V mz_iter_at(V v, int64_t i) { return v.t == T_BYTES ? mz_int(BYT(v)->p[i]) : VEC(v)->a[i]; }
+
 #define BI(name) static V mz_b_##name(V r, V a0, V a1, const char *site)
 #define UNUSED (void)a0; (void)a1; (void)site
 static V mz_strs_push(MzVec *o, const char *p, int64_t n) { mz_vec_push(o, mz_str(p, n)); return MZ_UNIT; }

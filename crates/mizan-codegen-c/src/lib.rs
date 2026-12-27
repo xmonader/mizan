@@ -45,6 +45,10 @@ pub const BUILTINS: &[&str] = &[
     "sock_set_timeout", "sock_clear_timeout", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
     "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
     "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",
+    // Bytes (std.c)
+    "bytes_len", "bytes_is_empty", "bytes_get", "bytes_slice", "bytes_take", "bytes_skip", "bytes_concat",
+    "bytes_index_of", "bytes_starts_with", "bytes_ends_with", "bytes_to_list", "bytes_to_text",
+    "bytes_u16_le", "bytes_u16_be", "bytes_u32_le", "bytes_u32_be", "bytes_i64_le", "bytes_i64_be",
 ];
 /// The `std.net` and `std.tls` descriptors the runtime builds values with, in `mz_net_desc`
 /// order (net.c, tls.c).
@@ -107,8 +111,11 @@ pub fn wasm_net_builtin(m: &str) -> bool {
     m != "str_to_utf8" && ["net_", "sock_", "tcp_", "tcpl_", "udp_", "tls_", "tlsl_"].iter().any(|p| m.starts_with(p))
 }
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
-pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "str_from_utf8"];
-pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove"];
+pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "str_from_utf8",
+    "bytes_empty", "bytes_from_list", "bytes_from_text", "bytes_zeros"];
+pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove",
+    "bytes_push", "bytes_append", "bytes_push_u16_le", "bytes_push_u16_be", "bytes_push_u32_le", "bytes_push_u32_be",
+    "bytes_push_i64_le", "bytes_push_i64_be"];
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.
 pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<String, Vec<Diagnostic>> {
@@ -2081,7 +2088,7 @@ impl<'a> Gen<'a> {
             let _ = writeln!(self.fx.decls, "    int64_t {k} = 0;");
             self.emit(&format!("{h} = mz_iter_list({}, {site});", it.c));
             self.rel(&it);
-            self.emit(&format!("for ({k} = 0; {k} < VEC({h})->len; {k}++) {{\n{x} = VEC({h})->a[{k}];"));
+            self.emit(&format!("for ({k} = 0; {k} < mz_iter_len({h}); {k}++) {{\n{x} = mz_iter_at({h}, {k});"));
             Some(h)
         };
         self.fx.loops.push(None);
