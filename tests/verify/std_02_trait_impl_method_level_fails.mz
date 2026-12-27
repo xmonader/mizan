@@ -1,0 +1,17 @@
+// A trait impl's level comes from the trait's contracts and laws, so an annotation on one of
+// its methods would be ignored: it is rejected.
+// expect-fail: M0010
+// expect-stderr: do not apply to methods of a trait impl
+module trait_level
+
+trait Sized2 {
+  fn size(self) -> Int
+}
+
+record Box2 {
+  n: Int
+}
+
+impl Sized2 for Box2 {
+  @total fn size(self) -> Int = self.n
+}

@@ -1,0 +1,19 @@
+// `@total` and `@proved` on single methods of an inherent impl (the std modules rely on it).
+// expect-proved: 4
+module method_levels
+
+record Counter {
+  n: Int
+}
+
+impl Counter {
+  @proved fn next(self) -> Int
+    requires self.n >= 0 and self.n < 1000
+    ensures result > self.n
+  = self.n + 1
+
+  // Not annotated: not verified.
+  fn double(self) -> Int = self.n * 2
+
+  @total fn half(self) -> Int = self.n / 2
+}

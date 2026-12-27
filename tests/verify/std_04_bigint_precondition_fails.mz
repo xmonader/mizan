@@ -1,0 +1,10 @@
+// A `BigInt` from the outside is not known to be well formed: without saying so, a verified
+// caller cannot use `add`: the precondition is not provable (reported as undecided,
+// never as proved).
+// expect-fail: M0912
+// expect-stderr: precondition of `add` may not hold
+module bigint_precondition @proved
+
+import std.bigint.{BigInt}
+
+fn double(x: BigInt) -> BigInt = x.add(x)

@@ -5,6 +5,12 @@ introduces `@total`/`@proved`, the obligations (M0901-M0911, M0914), the encodin
 `Option` and `Result`, the proof cache and the trust base. Its "What verified code may use" section is a
 summary of the tables below.
 
+## Annotating
+
+`@total` or `@proved` goes on the `module` line (every function), on a single function, or on a single method of
+an inherent impl (`impl T { @total fn f(self) ... }`). A method of a trait impl cannot be annotated (M0010): it is
+verified through the trait's contracts and laws.
+
 ## What verified code may use
 
 | Construct | Supported | Encoding and notes |
@@ -361,6 +367,9 @@ Every program in `tests/verify` is run by `cargo test -p mizan-cli --test verify
 | `v08_11_dyn_requires_fails.mz` | fail M0905 | a `dyn` call that breaks the trait's `requires` |
 | `v08_12_laws.mz` | prove (7) | `@proved(laws)` for `Int`, `String` and a record |
 | `v08_13_law_fails.mz` | fail M0914 | a law that does not hold, with its counterexample |
+
+The `std_*` programs cover method annotations (`std_01`, `std_02`) and verified callers of the proved
+std modules (`std_03` to `std_06`); what is proved there is listed in [stdlib.md](stdlib.md).
 
 `trust_proofs_uses_the_proof_cache` (in `crates/mizan-cli/tests/verify.rs`) runs a program with
 `--trust-proofs` before and after `mizan prove`; the two `elide_proved_checks_*` tests cover
