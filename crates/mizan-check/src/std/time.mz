@@ -22,45 +22,241 @@ pub record Date {
   day: Int
 }
 
-fn tm_fdiv(a: Int, b: Int) -> Int {
+// What `mizan prove` establishes for this module is listed in docs/stdlib.md. The contracts
+// below mention ghost functions, so they cost nothing at run time and are not checked there.
+
+// The fields `to_unix_millis` and `days_since_epoch` are proved not to overflow for.
+ghost fn tm_date_bounded(y: Int, m: Int, d: Int) -> Bool = -290_000_000 <= y and y <= 290_000_000 and -1000 <= m and m <= 1000 and -1000 <= d and d <= 1000
+
+ghost fn tm_clock_bounded(h: Int, mi: Int, s: Int, ms: Int) -> Bool = -1_000_000_000 <= h and h <= 1_000_000_000 and -1_000_000_000 <= mi and mi <= 1_000_000_000 and -1_000_000_000 <= s and s <= 1_000_000_000 and -1_000_000_000 <= ms and ms <= 1_000_000_000
+
+ghost fn tm_days_bounded(z: Int) -> Bool = -9_000_000_000_000_000_000 <= z and z <= 9_000_000_000_000_000_000
+
+ghost fn tm_positive(b: Int) -> Bool = b > 0
+
+ghost fn tm_is_floor(q: Int, a: Int, b: Int) -> Bool = q * b <= a and a < q * b + b
+
+@proved fn tm_fdiv(a: Int, b: Int) -> Int
+  requires tm_positive(b)
+  ensures tm_is_floor(result, a: a, b: b)
+{
   let q = a / b
   if q * b > a { q - 1 } else { q }
 }
 
-fn tm_is_leap(y: Int) -> Bool = y % 4 == 0 and y % 100 != 0 or y % 400 == 0
+ghost fn tm_same_int(a: Int, b: Int) -> Bool = a == b
 
-fn tm_days_in_month(y: Int, m: Int) -> Int {
+// Year `yoe` of its era and day `doy` of that year are where day `doe` of the era falls.
+ghost fn tm_in_era(yoe: Int, doy: Int, doe: Int) -> Bool = 0 <= yoe and yoe <= 399 and 0 <= doy and doy <= 365 and tm_year_start(
+  yoe,
+) + doy == doe and (doy < 365 or tm_leap_year(
+  yoe + 1,
+))
+
+// The hour, minute, second and millisecond of `rem` milliseconds add back up to it.
+ghost fn tm_splits(rem: Int) -> Bool = 0 <= rem and rem < 86400000 and rem / 3600000 * 3600000 + rem / 60000 % 60 * 60000 + rem / 1000 % 60 * 1000 + rem % 1000 == rem
+
+@total fn tm_is_leap(y: Int) -> Bool = y % 4 == 0 and y % 100 != 0 or y % 400 == 0
+
+@proved fn tm_days_in_month(y: Int, m: Int) -> Int
+  ensures 28 <= result and result <= 31
+{
   if m == 2 { return if tm_is_leap(y) { 29 } else { 28 } }
   if m == 4 or m == 6 or m == 9 or m == 11 { 30 } else { 31 }
 }
 
+// A day that exists in the Gregorian calendar.
+ghost fn tm_valid(y: Int, m: Int, d: Int) -> Bool = 1 <= m and m <= 12 and 1 <= d and d <= (if m == 2 {
+  if tm_leap_year(y) { 29 } else { 28 }
+} else if m == 4 or m == 6 or m == 9 or m == 11 {
+  30
+} else {
+  31
+})
+
+ghost fn tm_leap_year(y: Int) -> Bool = y % 4 == 0 and y % 100 != 0 or y % 400 == 0
+
+// The days since 1970-01-01 of a date, over mathematical integers: a year that starts in March
+// (`tm_march_year`), split into 400-year eras of 146097 days.
+ghost fn tm_march_year(y: Int, m: Int) -> Int = if m <= 2 { y - 1 } else { y }
+
+ghost fn tm_march_month(m: Int) -> Int = if m > 2 { m - 3 } else { m + 9 }
+
+ghost fn tm_floor400(y: Int) -> Int = if y >= 0 { y / 400 } else { -((399 - y) / 400) }
+
+ghost fn tm_year_start(yoe: Int) -> Int = yoe * 365 + yoe / 4 - yoe / 100
+
+ghost fn tm_month_start(mp: Int) -> Int = (153 * mp + 2) / 5
+
+ghost fn tm_civil_days(y: Int, m: Int, d: Int) -> Int = tm_floor400(tm_march_year(y, m: m)) * 146097 + tm_year_start(
+  tm_march_year(y, m: m) - tm_floor400(tm_march_year(y, m: m)) * 400,
+) + tm_month_start(tm_march_month(m)) + d - 1 - 719468
+
 // Days since 1970-01-01 of a proleptic Gregorian date (Hinnant's algorithm).
-fn tm_days_from_civil(y0: Int, m: Int, d: Int) -> Int {
+@proved fn tm_days_from_civil(y0: Int, m: Int, d: Int) -> Int
+  requires tm_date_bounded(y0, m: m, d: d)
+  ensures result == tm_civil_days(y0, m: m, d: d)
+  ensures tm_millis_safe(result)
+{
   let y = if m <= 2 { y0 - 1 } else { y0 }
   let era = tm_fdiv(y, b: 400)
   let yoe = y - era * 400
+  assert tm_same_int(era, b: tm_floor400(y))
   let mp = if m > 2 { m - 3 } else { m + 9 }
   let doy = (153 * mp + 2) / 5 + d - 1
   let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  assert tm_same_int(y, b: tm_march_year(y0, m: m))
+  assert tm_same_int(yoe, b: y - tm_floor400(y) * 400)
+  assert tm_same_int(doe, b: tm_year_start(yoe) + tm_month_start(tm_march_month(m)) + d - 1)
   era * 146097 + doe - 719468
 }
 
-fn tm_civil_from_days(z0: Int) -> (Int, Int, Int) {
+// Small enough to be turned into milliseconds.
+ghost fn tm_millis_safe(days: Int) -> Bool = -105_930_000_000 <= days and days <= 105_930_000_000
+
+record TmYmd {
+  year: Int
+  month: Int
+  day: Int
+}
+
+@proved fn tm_civil_from_days(z0: Int) -> TmYmd
+  requires tm_days_bounded(z0)
+  ensures tm_valid(result.year, m: result.month, d: result.day)
+  ensures tm_civil_days(result.year, m: result.month, d: result.day) == z0
+{
   let z = z0 + 719468
   let era = tm_fdiv(z, b: 146097)
   let doe = z - era * 146097
   let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
   let y = yoe + era * 400
   let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  assert tm_in_era(yoe, doy: doy, doe: doe)
+  assert tm_same_int(tm_floor400(y), b: era)
   let mp = (5 * doy + 2) / 153
   let d = doy - (153 * mp + 2) / 5 + 1
   let m = if mp < 10 { mp + 3 } else { mp - 9 }
-  (if m <= 2 { y + 1 } else { y }, m, d)
+  let year = if m <= 2 { y + 1 } else { y }
+  assert tm_same_int(tm_march_year(year, m: m), b: y)
+  assert tm_same_int(tm_march_month(m), b: mp)
+  assert tm_same_int(tm_month_start(mp) + d - 1, b: doy)
+  assert tm_valid(year, m: m, d: d)
+  TmYmd(year: year, month: m, day: d)
 }
 
-fn tm_pad(n: Int, width: Int) -> String {
-  if n < 0 { return "-" + "${0 - n}".pad_left(width, "0") }
-  "${n}".pad_left(width, "0")
+@proved fn tm_date(days: Int) -> Date
+  requires tm_days_bounded(days)
+  ensures tm_valid(result.year, m: result.month, d: result.day)
+  ensures tm_civil_days(result.year, m: result.month, d: result.day) == days
+{
+  let c = tm_civil_from_days(days)
+  Date(year: c.year, month: c.month, day: c.day)
+}
+
+@proved fn tm_datetime(ms: Int) -> DateTime
+  ensures tm_valid_datetime(result)
+  ensures tm_millis_of(result) == ms
+{
+  let days = tm_fdiv(ms, b: 86400000)
+  // Not `ms - days * 86400000`: near the smallest Int that product is out of range.
+  let r = ms % 86400000
+  let rem = if r < 0 { r + 86400000 } else { r }
+  assert tm_splits(rem)
+  let c = tm_civil_from_days(days)
+  DateTime(
+    year: c.year,
+    month: c.month,
+    day: c.day,
+    hour: rem / 3600000,
+    minute: rem / 60000 % 60,
+    second: rem / 1000 % 60,
+    millis: rem % 1000,
+  )
+}
+
+ghost fn tm_above_min(n: Int) -> Bool = n > -9_223_372_036_854_775_807 - 1
+
+@total fn tm_pad(n: Int, width: Int) -> String
+  requires tm_above_min(n)
+{
+  if n < 0 { return "-" + tm_zeros("${0 - n}", width: width) }
+  tm_zeros("${n}", width: width)
+}
+
+@total fn tm_zeros(digits: String, width: Int) -> String {
+  var s = digits
+  while s.len() < width
+    decreases width - s.len()
+  {
+    s = "0" + s
+  }
+  s
+}
+
+ghost fn tm_yoe(y: Int, m: Int) -> Int = tm_march_year(y, m: m) - tm_floor400(
+  tm_march_year(y, m: m),
+) * 400
+
+ghost fn tm_doy(m: Int, d: Int) -> Int = tm_month_start(tm_march_month(m)) + d - 1
+
+// A date that exists is a day of its year, the year of its era.
+lemma tm_in_its_era(y: Int, m: Int, d: Int)
+  requires tm_valid(y, m: m, d: d)
+  ensures tm_in_era(
+    tm_yoe(y, m: m),
+    doy: tm_doy(m, d: d),
+    doe: tm_year_start(tm_yoe(y, m: m)) + tm_doy(m, d: d),
+  )
+  ensures tm_year_start(tm_yoe(y, m: m)) + tm_doy(m, d: d) <= 146096
+{}
+
+// Years of an era do not overlap, so a day of an era belongs to one of them.
+lemma tm_one_year_per_day(a: Int, i: Int, b: Int, j: Int)
+  requires tm_in_era(a, doy: i, doe: tm_year_start(a) + i)
+  requires tm_in_era(b, doy: j, doe: tm_year_start(b) + j)
+  requires tm_year_start(a) + i == tm_year_start(b) + j
+  ensures a == b
+  ensures i == j
+{
+  assert tm_same_int(a, b: b)
+  assert tm_same_int(tm_year_start(a), b: tm_year_start(b))
+}
+
+// Months of a year do not overlap either.
+lemma tm_one_month_per_day(y: Int, m: Int, d: Int, n: Int, e: Int)
+  requires tm_valid(y, m: m, d: d)
+  requires tm_valid(y, m: n, d: e)
+  requires tm_doy(m, d: d) == tm_doy(n, d: e)
+  ensures m == n
+  ensures d == e
+{}
+
+// Two dates that exist and fall on the same day are the same date, so converting a date to its
+// day number and back gives the date again.
+lemma tm_one_date_per_day(y1: Int, m1: Int, d1: Int, y2: Int, m2: Int, d2: Int)
+  requires tm_valid(y1, m: m1, d: d1)
+  requires tm_valid(y2, m: m2, d: d2)
+  requires tm_civil_days(y1, m: m1, d: d1) == tm_civil_days(y2, m: m2, d: d2)
+  ensures y1 == y2
+  ensures m1 == m2
+  ensures d1 == d2
+{
+  tm_in_its_era(y1, m: m1, d: d1)
+  tm_in_its_era(y2, m: m2, d: d2)
+  assert tm_same_int(
+    tm_floor400(tm_march_year(y1, m: m1)),
+    b: tm_floor400(tm_march_year(y2, m: m2)),
+  )
+  tm_one_year_per_day(
+    tm_yoe(y1, m: m1),
+    i: tm_doy(m1, d: d1),
+    b: tm_yoe(y2, m: m2),
+    j: tm_doy(m2, d: d2),
+  )
+  assert tm_same_int(tm_march_year(y1, m: m1), b: tm_march_year(y2, m: m2))
+  assert tm_same_int(tm_march_month(m1), b: tm_march_month(m2))
+  assert tm_same_int(y1, b: y2)
+  tm_one_month_per_day(y1, m: m1, d: d1, n: m2, e: d2)
 }
 
 record TmCur {
@@ -170,35 +366,53 @@ impl Instant {
   fn format_iso(self) -> String = self.to_datetime().format_iso()
 }
 
+ghost fn tm_datetime_bounded(t: DateTime) -> Bool = tm_date_bounded(t.year, m: t.month, d: t.day) and tm_clock_bounded(
+  t.hour,
+  mi: t.minute,
+  s: t.second,
+  ms: t.millis,
+)
+
+ghost fn tm_millis_of(t: DateTime) -> Int = tm_civil_days(t.year, m: t.month, d: t.day) * 86400000 + t.hour * 3600000 + t.minute * 60000 + t.second * 1000 + t.millis
+
+// A real date and time of day.
+ghost fn tm_valid_datetime(t: DateTime) -> Bool = tm_valid(t.year, m: t.month, d: t.day) and 0 <= t.hour and t.hour <= 23 and 0 <= t.minute and t.minute <= 59 and 0 <= t.second and t.second <= 59 and 0 <= t.millis and t.millis <= 999
+
 impl DateTime {
-  fn from_unix_millis(ms: Int) -> DateTime {
-    let days = tm_fdiv(ms, b: 86400000)
-    // Not `ms - days * 86400000`: near the smallest Int that product is out of range.
-    let r = ms % 86400000
-    let rem = if r < 0 { r + 86400000 } else { r }
-    let c = tm_civil_from_days(days)
-    DateTime(
-      year: c.0,
-      month: c.1,
-      day: c.2,
-      hour: rem / 3600000,
-      minute: rem / 60000 % 60,
-      second: rem / 1000 % 60,
-      millis: rem % 1000,
-    )
+  @proved fn from_unix_millis(ms: Int) -> DateTime
+    ensures tm_valid_datetime(result)
+    ensures tm_millis_of(result) == ms
+  {
+    tm_datetime(ms)
   }
 
-  fn from_unix_seconds(s: Int) -> DateTime = DateTime.from_unix_millis(s * 1000)
+  @total fn from_unix_seconds(s: Int) -> DateTime
+    requires tm_seconds_bounded(s)
+  = tm_datetime(s * 1000)
 
-  fn to_unix_millis(self) -> Int = tm_days_from_civil(self.year, m: self.month, d: self.day) * 86400000 + self.hour * 3600000 + self.minute * 60000 + self.second * 1000 + self.millis
+  @proved fn to_unix_millis(self) -> Int
+    requires tm_datetime_bounded(self)
+    ensures result == tm_millis_of(self)
+  = tm_days_from_civil(self.year, m: self.month, d: self.day) * 86400000 + self.hour * 3600000 + self.minute * 60000 + self.second * 1000 + self.millis
 
-  fn to_unix_seconds(self) -> Int = tm_fdiv(self.to_unix_millis(), b: 1000)
+  @total fn to_unix_seconds(self) -> Int
+    requires tm_datetime_bounded(self)
+  = tm_fdiv(self.to_unix_millis(), b: 1000)
 
-  fn to_instant(self) -> Instant = Instant(unix_millis: self.to_unix_millis())
+  @proved fn to_instant(self) -> Instant
+    requires tm_datetime_bounded(self)
+    ensures result.unix_millis == tm_millis_of(self)
+  = Instant(unix_millis: self.to_unix_millis())
 
-  fn date(self) -> Date = Date(year: self.year, month: self.month, day: self.day)
+  @proved fn date(self) -> Date
+    ensures result.year == self.year and result.month == self.month and result.day == self.day
+  = Date(year: self.year, month: self.month, day: self.day)
 
-  fn format_iso(self) -> String {
+  @total fn format_iso(self) -> String
+    requires tm_printable(self.year, m: self.month, d: self.day)
+    requires tm_printable(self.hour, m: self.minute, d: self.second)
+    requires tm_above_min(self.millis)
+  {
     let base = self.date().format_iso() + "T" + tm_pad(self.hour, width: 2) + ":" + tm_pad(
       self.minute,
       width: 2,
@@ -209,27 +423,60 @@ impl DateTime {
   fn parse_iso(text: String) -> Result[DateTime, String] = tm_parse(text)
 }
 
+ghost fn tm_seconds_bounded(s: Int) -> Bool = -9_223_372_036_854_775 <= s and s <= 9_223_372_036_854_775
+
+ghost fn tm_printable(y: Int, m: Int, d: Int) -> Bool = tm_above_min(y) and tm_above_min(m) and tm_above_min(
+  d,
+)
+
+ghost fn tm_shift_bounded(n: Int) -> Bool = -8_000_000_000_000_000_000 <= n and n <= 8_000_000_000_000_000_000
+
 impl Date {
-  fn from_days(days: Int) -> Date {
-    let c = tm_civil_from_days(days)
-    Date(year: c.0, month: c.1, day: c.2)
+  @proved fn from_days(days: Int) -> Date
+    requires tm_days_bounded(days)
+    ensures tm_valid(result.year, m: result.month, d: result.day)
+    ensures tm_civil_days(result.year, m: result.month, d: result.day) == days
+  {
+    tm_date(days)
   }
 
-  fn days_since_epoch(self) -> Int = tm_days_from_civil(self.year, m: self.month, d: self.day)
+  @proved fn days_since_epoch(self) -> Int
+    requires tm_date_bounded(self.year, m: self.month, d: self.day)
+    ensures result == tm_civil_days(self.year, m: self.month, d: self.day)
+    ensures tm_millis_safe(result)
+  = tm_days_from_civil(self.year, m: self.month, d: self.day)
 
-  fn add_days(self, n: Int) -> Date = Date.from_days(self.days_since_epoch() + n)
+  @proved fn add_days(self, n: Int) -> Date
+    requires tm_date_bounded(self.year, m: self.month, d: self.day)
+    requires tm_shift_bounded(n)
+    ensures tm_valid(result.year, m: result.month, d: result.day)
+    ensures tm_civil_days(result.year, m: result.month, d: result.day) == tm_civil_days(
+      self.year,
+      m: self.month,
+      d: self.day,
+    ) + n
+  = tm_date(self.days_since_epoch() + n)
 
   // ISO weekday: 1 is Monday, 7 is Sunday.
-  fn weekday(self) -> Int {
+  @proved fn weekday(self) -> Int
+    requires tm_date_bounded(self.year, m: self.month, d: self.day)
+    ensures 1 <= result and result <= 7
+  {
     let d = self.days_since_epoch() + 3
     d - tm_fdiv(d, b: 7) * 7 + 1
   }
 
-  fn is_leap_year(self) -> Bool = tm_is_leap(self.year)
+  @proved fn is_leap_year(self) -> Bool
+    ensures tm_same_bool(result, b: tm_leap_year(self.year))
+  = tm_is_leap(self.year)
 
-  fn days_in_month(self) -> Int = tm_days_in_month(self.year, m: self.month)
+  @proved fn days_in_month(self) -> Int
+    ensures 28 <= result and result <= 31
+  = tm_days_in_month(self.year, m: self.month)
 
-  fn format_iso(self) -> String = tm_pad(self.year, width: 4) + "-" + tm_pad(self.month, width: 2) + "-" + tm_pad(
+  @total fn format_iso(self) -> String
+    requires tm_printable(self.year, m: self.month, d: self.day)
+  = tm_pad(self.year, width: 4) + "-" + tm_pad(self.month, width: 2) + "-" + tm_pad(
     self.day,
     width: 2,
   )
@@ -240,3 +487,5 @@ impl Date {
     Ok(dt.date())
   }
 }
+
+ghost fn tm_same_bool(a: Bool, b: Bool) -> Bool = a == b
