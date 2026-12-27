@@ -1,0 +1,22 @@
+// expect-output: /b / /
+// expect-output: ../../a/c .. .
+// expect-output: a/b/c /x/y a
+// expect-output: a/..b/.c ..a/b.. ../z
+// normalize: `.` and `name/..` resolve lexically; `..` never climbs above the root.
+import std.path.{path_separator}
+
+fn main(sys: System) -> Result[Unit, String] {
+  sys.out.print_line(
+    "${Path.from("/a/../../b").normalize().value} ${Path.from("/../..").normalize().value} ${Path.from("/").normalize().value}",
+  )
+  sys.out.print_line(
+    "${Path.from("../../a/./b/../c").normalize().value} ${Path.from("a/../..").normalize().value} ${Path.from("./").normalize().value}",
+  )
+  sys.out.print_line(
+    "${Path.from("a//b///c/").normalize().value} ${Path.from("//x/./y").normalize().value} ${Path.from("a/b/..").normalize().value}",
+  )
+  sys.out.print_line(
+    "${Path.from("a/..b/.c").normalize().value} ${Path.from("..a/b..").normalize().value} ${Path.from("x/y/../../../z").normalize().value}",
+  )
+  Ok(())
+}

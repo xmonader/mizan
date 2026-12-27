@@ -1,0 +1,163 @@
+// std.path: POSIX paths as methods on `Path` (`/` separates components). Everything is lexical:
+// nothing is read from the file system, and each call takes time linear in the path length.
+// Rules (docs/stdlib.md has a table): repeated slashes separate nothing, `.` segments are dropped
+// from components, and a leading `//` is the root, like `/`.
+module std.path
+
+// The separator the methods on `Path` use. Importing it (`import std.path.{path_separator}`) loads the methods.
+pub fn path_separator() -> String = "/"
+
+impl Path {
+  // `other` appended after a `/`; an absolute `other` replaces this path, and joining onto `""` gives `other`.
+  fn join(self, other: String) -> Path {
+    let base = self.value
+    if other.starts_with("/") or base.is_empty() { return Path.from(other) }
+    if base.ends_with("/") { return Path.from(base + other) }
+    Path.from(base + "/" + other)
+  }
+
+  // The components: `/` first when absolute, then the names and `..` segments.
+  fn components(self) -> List[String] = pa_comps(self.value)
+
+  fn is_absolute(self) -> Bool = self.value.starts_with("/")
+
+  // The path without its last component; `None` for the root and for the empty path.
+  fn parent(self) -> Option[Path] {
+    let comps = pa_comps(self.value)
+    if comps.len() == 0 or comps.len() == 1 and comps[0] == "/" { return None }
+    Some(Path.from(pa_build(pa_drop_last(comps))))
+  }
+
+  // The last component when it is a name: `None` for the root, the empty path, `..` and `.`.
+  fn file_name(self) -> Option[String] {
+    let comps = pa_comps(self.value)
+    if comps.len() == 0 { return None }
+    let last = comps[comps.len() - 1]
+    if last == "/" or last == ".." { return None }
+    Some(last)
+  }
+
+  // The file name without its extension. A leading dot does not start an extension (`.bashrc`).
+  fn stem(self) -> Option[String] {
+    match self.file_name() {
+      Some(name) => {
+        let i = pa_ext_at(name)
+        if i < 0 { Some(name) } else { Some(name.slice(0, i)) }
+      }
+      None => None
+    }
+  }
+
+  // The text after the last dot of the file name, which may be empty (`a.` has extension `""`).
+  fn extension(self) -> Option[String] {
+    match self.file_name() {
+      Some(name) => {
+        let i = pa_ext_at(name)
+        if i < 0 { None } else { Some(name.slice(i + 1, name.len())) }
+      }
+      None => None
+    }
+  }
+
+  // The file name replaced by stem + "." + `ext` (no dot when `ext` is empty); a path with no
+  // file name is returned unchanged.
+  fn with_extension(self, ext: String) -> Path
+    requires not ext.contains("/")
+  {
+    let comps = pa_comps(self.value)
+    if comps.len() == 0 { return self }
+    let last = comps[comps.len() - 1]
+    if last == "/" or last == ".." { return self }
+    let i = pa_ext_at(last)
+    let stem = if i < 0 { last } else { last.slice(0, i) }
+    var out = pa_drop_last(comps)
+    out.push(if ext.is_empty() { stem } else { stem + "." + ext })
+    Path.from(pa_build(out))
+  }
+
+  // Lexically resolved: `.` and empty segments go, `name/..` goes; `..` at the root is dropped,
+  // and a relative path keeps the `..` it cannot resolve. The empty result is `/` or `.`.
+  fn normalize(self) -> Path {
+    let abs = self.is_absolute()
+    let segs = pa_resolve(pa_split(self.value), abs: abs)
+    if abs { return Path.from("/" + segs.join("/")) }
+    if segs.len() == 0 { return Path.from(".") }
+    Path.from(segs.join("/"))
+  }
+
+  // This path, normalized, relative to `base`, normalized: `None` when `base` is not a prefix of it
+  // (or one is absolute and the other is not). The same path gives `.`.
+  fn relative_to(self, base: Path) -> Option[Path] {
+    let p = self.normalize()
+    let b = base.normalize()
+    if p.is_absolute() != b.is_absolute() { return None }
+    let pc = p.components()
+    let bc = b.components()
+    if bc.len() > pc.len() { return None }
+    var i = 0
+    while i < bc.len() {
+      if bc[i] != pc[i] { return None }
+      i += 1
+    }
+    let rest = pc.slice(bc.len(), pc.len())
+    if rest.len() == 0 { return Some(Path.from(".")) }
+    Some(Path.from(rest.join("/")))
+  }
+}
+
+// The non-empty `/`-separated segments of `s`; `.` and `..` are kept.
+fn pa_split(s: String) -> List[String] {
+  var out: List[String] = []
+  for seg in s.split("/") {
+    if not seg.is_empty() { out.push(seg) }
+  }
+  out
+}
+
+// Components: `/` first when absolute, then the segments other than `.`.
+fn pa_comps(s: String) -> List[String] {
+  var out: List[String] = []
+  if s.starts_with("/") { out.push("/") }
+  for seg in pa_split(s) {
+    if seg != "." { out.push(seg) }
+  }
+  out
+}
+
+fn pa_drop_last(xs: List[String]) -> List[String] = xs.slice(0, xs.len() - 1)
+
+// The text of components again: `/` and the segments after it, or the segments joined by `/`.
+fn pa_build(comps: List[String]) -> String {
+  if comps.len() == 0 { return "" }
+  if comps[0] == "/" { return "/" + comps.slice(1, comps.len()).join("/") }
+  comps.join("/")
+}
+
+// Segments with `.` dropped and each `..` removed together with the segment before it. A `..` that
+// has nothing to remove is dropped at the root and kept in a relative path.
+fn pa_resolve(segs: List[String], abs: Bool) -> List[String] {
+  var out: List[String] = []
+  for s in segs {
+    if s == ".." {
+      if out.len() > 0 and out[out.len() - 1] != ".." {
+        let _last = out.pop()
+      } else if not abs {
+        out.push(s)
+      }
+    } else if s != "." {
+      out.push(s)
+    }
+  }
+  out
+}
+
+// Index of the dot that starts the extension of `name`, or -1. The first character never starts one.
+fn pa_ext_at(name: String) -> Int {
+  let cs = name.codes()
+  var i = cs.len() - 1
+  while i > 0 {
+    if cs[i] == 46 { return i }
+    i -= 1
+  }
+  -1
+}
