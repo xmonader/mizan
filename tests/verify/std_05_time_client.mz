@@ -1,0 +1,38 @@
+// Verified code over std.time: the contracts of `add_days`, `weekday` and `to_unix_millis` are
+// usable by a caller. The count includes the std module's own obligations, so this test also
+// keeps those proved.
+// expect-proved: 202
+// expect-run: 7 2027-01-01 1799625600000
+module time_client
+
+import std.time.{Date, DateTime}
+
+@proved fn next_week_day(d: Date) -> Int
+  requires d.year == 2026 and d.month == 12 and d.day == 20
+  ensures 1 <= result and result <= 7
+{
+  d.add_days(7).weekday()
+}
+
+@proved fn midnight(d: Date) -> Int
+  requires 1970 <= d.year and d.year <= 9999 and 1 <= d.month and d.month <= 12
+  requires 1 <= d.day and d.day <= 28
+{
+  let t = DateTime(
+    year: d.year,
+    month: d.month,
+    day: d.day,
+    hour: 0,
+    minute: 0,
+    second: 0,
+    millis: 0,
+  )
+  t.to_unix_millis()
+}
+
+fn main(sys: System) -> Unit {
+  let d = Date(year: 2026, month: 12, day: 20)
+  sys.out.print_line(
+    "${next_week_day(d)} ${d.add_days(12).format_iso()} ${midnight(Date(year: 2027, month: 1, day: 11))}",
+  )
+}

@@ -1,0 +1,23 @@
+// Verified code over std.decimal. The count includes the obligations of std.decimal and of
+// std.bigint, so this test also keeps those proved.
+// expect-proved: 439
+// expect-run: 4.00 true
+module decimal_client
+
+import std.decimal.{Decimal, decimal_wf}
+
+@proved fn total(a: Decimal, b: Decimal) -> Decimal
+  requires decimal_wf(a) and decimal_wf(b)
+  requires a.scale == 2 and b.scale == 2
+  ensures result.scale == 2
+{
+  a.add(b)
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let a = Decimal.parse("1.25")?
+  let b = Decimal.parse("2.75")?
+  let t = total(a, b: b)
+  sys.out.print_line("${t.to_string()} ${t.eq(Decimal.parse("4")?)}")
+  Ok(())
+}
