@@ -99,14 +99,14 @@ typedef struct MzNet {
     int busy;           /* a TLS call is running on it (another task is parked inside) */
 } MzNet;
 #define NET(v) ((MzNet *)(v).u.o)
-static int64_t mz_net_next = 1;
+static int64_t mz_net_next = 1; /* atomic: tasks of the parallel schedule open sockets */
 static void mz_tls_free(MzNet *n);
 static int mz_tls_close_blocked(MzNet *n);
 
 static MzNet *mz_net_new(int kind, int fd) {
     MzNet *n = mz_alloc(sizeof *n);
     memset(n, 0, sizeof *n);
-    n->h.rc = 1; n->id = mz_net_next++; n->kind = kind; n->fd = fd; n->pport = -1; n->timeout_ms = -1;
+    n->h.rc = 1; n->id = __atomic_fetch_add(&mz_net_next, 1, __ATOMIC_RELAXED); n->kind = kind; n->fd = fd; n->pport = -1; n->timeout_ms = -1;
     return n;
 }
 static void mz_net_close(MzNet *n) {
