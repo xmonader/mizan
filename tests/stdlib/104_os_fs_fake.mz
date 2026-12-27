@@ -1,0 +1,57 @@
+// The in-memory file system: errors, directories, rename, shared state and narrowing.
+// expect-output: Ok([]) true Ok(FileInfo(size: 0, is_dir: true))
+// expect-output: Ok(()) Ok(()) Ok("ab")
+// expect-output: Ok(()) Ok(()) Err(FsExists(path: "log/x"))
+// expect-output: Err(FsOther(path: "d", message: "is a directory")) Err(FsOther(path: "", message: "is a directory")) Err(FsNotFound(path: "no/x"))
+// expect-output: Err(IoError(message: "d: not found")) Err(FsNotFound(path: "d")) Err(FsNotFound(path: "d")) Err(FsNotFound(path: "log"))
+// expect-output: Err(FsNotFound(path: "nope")) Err(FsNotFound(path: "no/x")) Ok(())
+// expect-output: Ok(()) Ok(FileInfo(size: 2, is_dir: false)) Ok("ab") Ok(["f"])
+// expect-output: Ok("from sub") Ok(["f", "new"]) Ok(FileInfo(size: 2, is_dir: false))
+// expect-output: false Err(FsNotFound(path: ""))
+// expect-output: 251 ["e", "n1", "n101", "n103"] Ok("499") false
+import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
+
+fn p(s: String) -> Path = Path.from(s)
+
+fn main(sys: System) -> Unit {
+  let fs = Fs.fake()
+  let out = sys.out
+  out.print_line("${fs.list_dir(p(""))} ${fs.exists(p(""))} ${fs.metadata(p("."))}")
+  out.print_line(
+    "${fs.append_text(p("log"), "a")} ${fs.append_text(p("./log"), "b")} ${fs.read_text(p("/log"))}",
+  )
+  out.print_line(
+    "${fs.create_dir_all(p("d//e/./f"))} ${fs.create_dir_all(p("d"))} ${fs.create_dir_all(p("log/x"))}",
+  )
+  out.print_line(
+    "${fs.write_text(p("d"), "x")} ${fs.write_text(p(""), "x")} ${fs.write_text(p("no/x"), "x")}",
+  )
+  out.print_line(
+    "${fs.read_text(p("d"))} ${fs.read_bytes(p("d"))} ${fs.remove_file(p("d"))} ${fs.list_dir(p("log"))}",
+  )
+  out.print_line(
+    "${fs.rename(p("nope"), p("d/x"))} ${fs.rename(p("log"), p("no/x"))} ${fs.rename(p("log"), p("log"))}",
+  )
+  out.print_line(
+    "${fs.rename(p("log"), p("d/e/f"))} ${fs.metadata(p("d/e/f"))} ${fs.read_text(p("d/e/f"))} ${fs.list_dir(p("d/e"))}",
+  )
+  let ro = fs.read_only()
+  let sub = fs.under(p("d/e"))
+  let _a = sub.write_text(p("new"), "from sub")
+  out.print_line(
+    "${ro.read_text(p("d/e/new"))} ${sub.list_dir(p(""))} ${sub.under(p("f")).metadata(p(""))}",
+  )
+  out.print_line(
+    "${sub.under(p("missing")).exists(p(""))} ${sub.under(p("missing")).list_dir(p(""))}",
+  )
+  var i = 0
+  while i < 500 {
+    let _w = fs.write_text(p("d/n${i}"), "${i}")
+    if i % 2 == 0 { let _r = fs.remove_file(p("d/n${i}")) }
+    i += 1
+  }
+  let names = fs.list_dir(p("d")).or([])
+  out.print_line(
+    "${names.len()} ${names.take(4)} ${fs.read_text(p("d/n499"))} ${fs.exists(p("d/n498"))}",
+  )
+}

@@ -1,0 +1,19 @@
+// `std.log` with a real clock and with a fake one shared between copies of a logger.
+// expect-output: true
+// expect-output: 1970-01-01T00:00:00Z INFO a
+// expect-output: 1970-01-01T00:01:00Z ERROR b
+import std.log.{Logger, LogLevel}
+import std.time.{Clock}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let real = Logger.new(sys.out, level: LogError).with_clock(sys.clock)
+  real.info("hidden")?
+  sys.out.print_line("${real.enabled(LogError)}")?
+  let c = Clock.fake(0)
+  let a = Logger.new(sys.out, level: LogInfo).with_clock(c)
+  let b = a
+  a.info("a")?
+  c.advance(1.minutes)
+  b.error("b")?
+  Ok(())
+}

@@ -1,0 +1,10 @@
+// `exit` ends the program at once, with its output written.
+// expect-output: before
+// expect-exit: 3
+import std.process.{Process}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("before")
+  sys.process.exit(3)
+  sys.out.print_line("after")
+}
