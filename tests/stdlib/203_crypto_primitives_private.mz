@@ -1,0 +1,10 @@
+// The block functions behind std.crypto are not methods of Bytes outside that module.
+// expect-error: M0105
+// expect-error: M0105
+import std.crypto.{Sha256}
+
+fn main(sys: System) -> Unit {
+  var state = Bytes.zeros(32)
+  state.sha256(Bytes.zeros(64), 0)
+  let n = state.crc32(0)
+}

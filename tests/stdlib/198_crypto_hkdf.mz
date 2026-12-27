@@ -1,0 +1,50 @@
+// HKDF-SHA-256: test cases A.1 to A.3 of RFC 5869 (PRK, OKM, one call), then the length limits;
+// the digest of the longest output is from Python hashlib.
+// expect-output: 077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5
+// expect-output: 3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865
+// expect-output: true
+// expect-output: 06a6b88c5853361a06104c9ceb35b45cef760014904671014a193f40c15fc244
+// expect-output: b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87
+// expect-output: true
+// expect-output: 19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04
+// expect-output: 8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8
+// expect-output: true
+// expect-output: 0
+// expect-output: 32
+// expect-output: 33
+// expect-output: eefb353c6740aae892c4a7a48657c7ce514f5a8115b39cb05d3f85c6dfec8df6
+import std.crypto.{Hkdf, Sha256}
+import std.encoding.{Hex}
+
+fn span(lo: Int, hi: Int) -> Bytes {
+  var out = Bytes.empty()
+  for i in lo..<hi {
+    out.push(i)
+  }
+  out
+}
+
+fn show(sys: System, salt: Bytes, ikm: Bytes, info: Bytes, length: Int) {
+  let prk = Hkdf.extract_sha256(salt, ikm: ikm)
+  let okm = Hkdf.expand_sha256(prk, info: info, length: length)
+  sys.out.print_line(Hex.encode(prk))
+  sys.out.print_line(Hex.encode(okm))
+  sys.out.print_line("${Hkdf.sha256(salt, ikm: ikm, info: info, length: length) == okm}")
+}
+
+fn main(sys: System) -> Unit {
+  let ikm = match Hex.decode("0b".repeat(22)) {
+    Ok(b) => b
+    Err(_) => Bytes.empty()
+  }
+  show(sys, salt: span(0, hi: 13), ikm: ikm, info: span(240, hi: 250), length: 42)
+  show(sys, salt: span(96, hi: 176), ikm: span(0, hi: 80), info: span(176, hi: 256), length: 82)
+  show(sys, salt: Bytes.empty(), ikm: ikm, info: Bytes.empty(), length: 42)
+  let salt = Bytes.from_text("salt")
+  let key = Bytes.from_text("key")
+  let info = Bytes.from_text("info")
+  for n in [0, 32, 33] {
+    sys.out.print_line("${Hkdf.sha256(salt, ikm: key, info: info, length: n).len()}")
+  }
+  sys.out.print_line(Hex.encode(Sha256.hash(Hkdf.sha256(salt, ikm: key, info: info, length: 8160))))
+}

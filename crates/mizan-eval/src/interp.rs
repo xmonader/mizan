@@ -142,6 +142,8 @@ mod stdlib;
 
 #[path = "bytes.rs"]
 mod bytes;
+#[path = "crypto.rs"]
+mod crypto;
 
 #[path = "netcall.rs"]
 mod netcall;
@@ -1626,6 +1628,9 @@ impl<'a> Interp<'a> {
 
     // ===== built-in methods =====
     fn builtin_mut(&mut self, m: &str, place: &Place<'a>, args: Vec<Value<'a>>, span: Span) -> R<'a, Value<'a>> {
+        if m.starts_with("crypto_") {
+            return self.crypto_mut(m, place, args, span);
+        }
         if m.starts_with("bytes_") {
             return self.bytes_mut(m, place, args, span);
         }

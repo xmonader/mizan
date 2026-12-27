@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("os.c"));
+pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("os.c"), include_str!("crypto.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
@@ -49,6 +49,8 @@ pub const BUILTINS: &[&str] = &[
     "bytes_len", "bytes_is_empty", "bytes_get", "bytes_slice", "bytes_take", "bytes_skip", "bytes_concat",
     "bytes_index_of", "bytes_starts_with", "bytes_ends_with", "bytes_to_list", "bytes_to_text",
     "bytes_u16_le", "bytes_u16_be", "bytes_u32_le", "bytes_u32_be", "bytes_i64_le", "bytes_i64_be",
+    // std.crypto (crypto.c)
+    "crypto_crc32", "crypto_ct_eq",
     // OS capabilities (os.c)
     "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_int_in", "rng_float", "rng_shuffle",
     "rng_choice", "env_get", "env_vars", "process_run", "process_exit", "fs_read_text", "fs_read_bytes", "fs_exists",
@@ -151,7 +153,8 @@ pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes"
     "secure_fake", "bytes_empty", "bytes_from_list", "bytes_from_text", "bytes_zeros"];
 pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove",
     "bytes_push", "bytes_append", "bytes_push_u16_le", "bytes_push_u16_be", "bytes_push_u32_le", "bytes_push_u32_be",
-    "bytes_push_i64_le", "bytes_push_i64_be"];
+    "bytes_push_i64_le", "bytes_push_i64_be",
+    "crypto_sha1", "crypto_sha256", "crypto_sha512"];
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.
 pub fn compile(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Result<String, Vec<Diagnostic>> {

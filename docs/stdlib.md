@@ -192,6 +192,8 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.csv` | `Csv.parse(text) -> Result[List[List[String]], CsvError]`, `Csv.parse_with(text, opts:)`, `Csv.parse_maps(text)` and `parse_maps_with(text, opts:)` (first row = names, `List[Map[String, String]]`; duplicate names and width mismatches are errors), `Csv.stringify(rows)` and `stringify_with(rows, opts:)`; `CsvOptions { delimiter, same_width }` (delimiter one character other than `"`, LF, CR; panics otherwise); `CsvError { message, line, column }` (1-based line and column of the character that caused it). RFC 4180: quoted fields, `""`, CRLF or LF, a missing final newline, a leading BOM. Empty text has no rows; a blank line is a row of one empty field. Writing quotes a field only when it holds the delimiter, a quote or a line break, or when it is the only field and empty; rows end with CRLF; a row with no fields cannot be written (panics). Linear in the text | both |
 | `std.path` | methods on `Path` (`import std.path.{Path}` loads them): `join(other)`, `parent() -> Option[Path]`, `file_name()`, `stem()`, `extension()` (`Option[String]`), `with_extension(ext)`, `components() -> List[String]`, `is_absolute()`, `normalize()`, `relative_to(base) -> Option[Path]`; lexical POSIX, see the table below | both |
 | `std.compress` | `Deflate`, `Zlib`, `Gzip`: `compress`, `compress_with`, `decompress(data, max_size:)` over `Bytes`; `Gzip.header`; see below | interpreter, C, LLVM |
+| `std.encoding` | `Hex`, `Base64`, `Base64Url`, `Percent`, `EncodingError { message, offset }`; see below | both |
+| `std.crypto` | `Sha256`, `Sha512`, `Sha1`, `Hmac`, `Hkdf`, `Crc32`, `Crypto.constant_time_eq`; see below. Not independently audited | both |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
 | `std.heap` | `Heap[T]`: a binary heap ordered by a `before` predicate the caller gives (smallest or largest first, or by key); see below | both |
 | `std.deque` | `Deque[T]`: a double-ended queue on a ring buffer; see below | both |
@@ -207,7 +209,8 @@ under test takes them unchanged, in `test` blocks or in `main`.
 
 ## Not yet
 
-TLS 1.2, `unicode` normalization, `crypto`, the
+TLS 1.2, `unicode` normalization, ciphers,
+signatures, password hashing and key exchange (DESIGN.md wants an audited library for those), the
 `Spawn` capability, Unicode classes in regexes, word boundaries,
 backreferences (never: they need backtracking). Of the Mizan-written modules, parts of `std.bigint`,
 `std.time` and `std.decimal` are proved (see "What is proved" below); the others are not.
@@ -505,3 +508,64 @@ DEFLATE (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952) over whole `Bytes` value
   about 5 MB/s (`CompressDefault`) and decompressed 20 to 35 MB/s; the C backend about 2.5 MB/s
   (5 for `CompressFast`) and 15 MB/s. The interpreter is far slower: about 0.05 MB/s compressing and
   0.2 MB/s decompressing.
+
+## std.encoding (*Mizan*, both backends)
+
+| Function | Description |
+| --- | --- |
+| `Hex.encode(b)`, `Hex.decode(s)` | two lower-case digits per byte; decoding takes either case and nothing else (no `0x`, spaces or separators) |
+| `Base64.encode(b)`, `Base64.decode(s)` | RFC 4648 section 4, with `=` padding, which `decode` requires |
+| `Base64.encode_nopad(b)`, `Base64.decode_nopad(s)` | the same without padding, which `decode_nopad` rejects |
+| `Base64Url.encode`, `decode`, `encode_nopad`, `decode_nopad` | the same with the URL and file name alphabet (`-` and `_`, section 5) |
+| `Percent.encode(s)` | one URL component: every byte of the UTF-8 except letters, digits, `-`, `.`, `_`, `~` becomes `%XX` (upper case) |
+| `Percent.decode(s)` | undoes any `%XX` in either case; other characters pass through, and `+` stays `+` (this is not form decoding) |
+
+The decoders return a `Result`: `Base64.decode` and `Hex.decode` give `Result[Bytes, EncodingError]`,
+`Percent.decode` gives `Result[String, EncodingError]`. `EncodingError.offset` is a byte offset from 0
+into the UTF-8 of the input. Base64 decoding is strict: no whitespace or line breaks, padding exactly as
+required, and the unused bits of the last character must be zero (so each byte string has one encoding).
+
+| Message | `offset` |
+| --- | --- |
+| `invalid hex character`, `invalid base64 character` | the character |
+| `odd number of hex digits` | the end of the input |
+| `missing padding` | the end of the input |
+| `unexpected padding` | the first `=` that should not be there |
+| `data after padding` | the first character after the `=`s |
+| `invalid length` (one character left over) | the first `=`, or the end of the input |
+| `non-zero trailing bits` | the last character before the padding |
+| `malformed percent escape` | the `%` |
+| `invalid UTF-8` | where the text of the first bad sequence starts in the input |
+
+## std.crypto (*Mizan* over built-in compression functions, both backends)
+
+**This code has not been independently audited.** It computes hashes and message authentication codes;
+there are no ciphers, signatures, password hashes, key exchange or random numbers.
+
+| Function | Description |
+| --- | --- |
+| `Sha256.hash(b)`, `Sha512.hash(b)` | the digest as `Bytes` (32 and 64 bytes), FIPS 180-4 |
+| `Sha1.hash(b)` | 20 bytes. **For old formats only, not secure**: collisions can be made on purpose |
+| `Sha256.new()`, `h.update(b)`, `h.finish()` (also `Sha512`, `Sha1`) | incremental hashing |
+| `Hmac.sha256(key, data:)`, `Hmac.sha512(key, data:)` | HMAC (RFC 2104); any key length |
+| `Hkdf.sha256(salt, ikm:, info:, length:)` | HKDF-SHA-256 (RFC 5869); `length` is in `0..=8160`, else a contract panic; an empty salt means 32 zero bytes |
+| `Hkdf.extract_sha256(salt, ikm:)`, `Hkdf.expand_sha256(prk, info:, length:)` | the two steps |
+| `Crc32.checksum(b)`, `Crc32.update(crc, data:)` | the CRC-32 of zip, gzip and PNG. A checksum against accidents, **not cryptographic** |
+| `Crypto.constant_time_eq(a, b:)` | `a == b` in a time that does not depend on the contents; use it to check a MAC or a token |
+
+A hash in progress is a value. `update` does not change `h`: it returns the hash with the bytes added,
+so write `h = h.update(b)` (a bare `h.update(b)` is accepted and does nothing). `finish` can be called
+at any point and does not end the hash.
+
+```
+var h = Sha256.new()
+for chunk in chunks {
+  h = h.update(chunk)
+}
+let digest = h.finish()
+```
+
+`constant_time_eq` returns at once when the lengths differ: lengths are not secret. In native builds the
+comparison reads every byte through `volatile`; the x86-64 assembly of gcc 13 and clang 18 at `-O2` and
+`-O3` has no branch on the contents. Nothing wipes keys or digests from memory, and the interpreter and
+wasm builds were not inspected for timing. HMAC and HKDF are written in Mizan on the hash functions.

@@ -441,6 +441,8 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.heap", include_str!("std/heap.mz")),
     ("std.deque", include_str!("std/deque.mz")),
     ("std.compress", include_str!("std/compress.mz")),
+    ("std.encoding", include_str!("std/encoding.mz")),
+    ("std.crypto", include_str!("std/crypto.mz")),
 ];
 
 /// Parse the Mizan-written std modules that `mods` import, directly or through each other.

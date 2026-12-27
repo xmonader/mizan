@@ -1,0 +1,8 @@
+// HKDF gives at most 255 digests.
+// expect-panic: precondition failed: `0 <= length and length <= 8160`
+import std.crypto.{Hkdf}
+
+fn main(sys: System) -> Unit {
+  let k = Bytes.from_text("k")
+  sys.out.print_line("${Hkdf.sha256(k, ikm: k, info: k, length: 8161).len()}")
+}

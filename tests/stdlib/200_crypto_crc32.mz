@@ -1,0 +1,38 @@
+// CRC-32 (zip, gzip, PNG). 3421780262 = 0xCBF43926 is the standard check value of "123456789";
+// the other values are from Python zlib.
+// expect-output: 3421780262
+// expect-output: 0
+// expect-output: 3904355907
+// expect-output: 420107693
+// expect-output: 4285311755
+// expect-output: 2965430058
+// expect-output: 3421780262
+// expect-output: true
+import std.crypto.{Crc32}
+
+fn main(sys: System) -> Unit {
+  let check = Bytes.from_text("123456789")
+  sys.out.print_line("${Crc32.checksum(check)}")
+  sys.out.print_line("${Crc32.checksum(Bytes.empty())}")
+  sys.out.print_line("${Crc32.checksum(Bytes.from_text("a"))}")
+  sys.out.print_line("${Crc32.checksum(Bytes.zeros(32))}")
+  var ones = Bytes.empty()
+  for _ in 0..<32 {
+    ones.push(255)
+  }
+  sys.out.print_line("${Crc32.checksum(ones)}")
+  var all = Bytes.empty()
+  for i in 0..<768 {
+    all.push(i % 256)
+  }
+  sys.out.print_line("${Crc32.checksum(all)}")
+  sys.out.print_line("${Crc32.update(Crc32.checksum(check.take(4)), data: check.skip(4))}")
+  // Every split, so every alignment of the eight-bytes-at-a-time loop.
+  var ok = true
+  for i in 0..<41 {
+    ok = ok and Crc32.update(Crc32.checksum(all.take(i)), data: all.slice(i, 100)) == Crc32.checksum(
+      all.take(100),
+    )
+  }
+  sys.out.print_line("${ok}")
+}

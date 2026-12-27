@@ -1,0 +1,50 @@
+// URL percent-encoding of one component (RFC 3986): only the unreserved characters stay.
+// expect-output:
+// expect-output: abc-._~XYZ019
+// expect-output: a%20b%2Bc
+// expect-output: %2F%3F%23%5B%5D%40%21%24%26%27%28%29%2A%2C%3B%3D%3A
+// expect-output: 100%25
+// expect-output: %C3%A9%E2%82%AC%F0%9F%98%80
+// expect-output: round trips: true
+// expect-output: Ok("a b+c")
+// expect-output: Ok("é€")
+// expect-output: Ok("é/?")
+// expect-output: Ok("%25")
+// expect-output: Err(EncodingError(message: "malformed percent escape", offset: 0))
+// expect-output: Err(EncodingError(message: "malformed percent escape", offset: 2))
+// expect-output: Err(EncodingError(message: "malformed percent escape", offset: 0))
+// expect-output: Err(EncodingError(message: "malformed percent escape", offset: 0))
+// expect-output: Err(EncodingError(message: "malformed percent escape", offset: 1))
+// expect-output: Err(EncodingError(message: "invalid UTF-8", offset: 0))
+// expect-output: Err(EncodingError(message: "invalid UTF-8", offset: 2))
+// expect-output: Err(EncodingError(message: "invalid UTF-8", offset: 5))
+// expect-output: Err(EncodingError(message: "invalid UTF-8", offset: 6))
+// expect-output: Err(EncodingError(message: "invalid UTF-8", offset: 1))
+import std.encoding.{Percent}
+
+fn main(sys: System) -> Unit {
+  var ok = true
+  for s in ["", "abc-._~XYZ019", "a b+c", "/?#[]@!\$&'()*,;=:", "100%", "é€😀"] {
+    let e = Percent.encode(s)
+    sys.out.print_line(e)
+    ok = ok and Percent.decode(e) == Ok(s)
+  }
+  sys.out.print_line("round trips: ${ok}")
+  for s in ["a%20b+c", "%c3%A9%E2%82%AC", "é/?", "%2525"] {
+    sys.out.print_line("${Percent.decode(s)}")
+  }
+  for s in [
+    "%",
+    "ab%2",
+    "%zz",
+    "%2g",
+    "a%%41",
+    "%FF",
+    "ab%C3",
+    "%41é%80x",
+    "%C3%A9%ED%A0%80",
+    "x%C0%AF",
+  ] {
+    sys.out.print_line("${Percent.decode(s)}")
+  }
+}
