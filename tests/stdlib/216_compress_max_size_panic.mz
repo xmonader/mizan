@@ -1,0 +1,7 @@
+// expect-panic: max_size >= 0
+import std.compress.{Gzip}
+
+fn main(sys: System) -> Unit {
+  let r = Gzip.decompress(Bytes.empty(), max_size: -1)
+  sys.out.print_line("${r}")
+}

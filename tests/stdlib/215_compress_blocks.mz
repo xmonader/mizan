@@ -1,0 +1,37 @@
+// expect-output: mixed: 52768 -> 33094 true
+// expect-output: far: 65536 -> 33095 true
+// expect-output: stored only: 70000 -> 70043 true
+// Data long enough for several blocks of different kinds (the compressor starts a block every 16384
+// symbols), and matches at the largest distance. The sizes were checked against Python's `zlib`.
+import std.compress.{Deflate, Gzip, CompressLevel}
+
+fn noise(n: Int, seed: Int, top: Int) -> Bytes {
+  var x = seed
+  var out = Bytes.empty()
+  for i in 0..<n {
+    x = x * 48271 % 2147483647
+    out.push(x / 1000 % top)
+  }
+  out
+}
+
+fn check(name: String, d: Bytes) -> String {
+  let c = Gzip.compress(d)
+  match Gzip.decompress(c, max_size: d.len()) {
+    Ok(x) => "${name}: ${d.len()} -> ${c.len()} ${x == d}"
+    Err(e) => "${name}: ${e.message}"
+  }
+}
+
+fn main(sys: System) -> Unit {
+  // Incompressible (stored), then skewed (own code), then repeated 32 KiB back.
+  var d = noise(20000, seed: 7, top: 256)
+  d.append(noise(30000, seed: 11, top: 6))
+  d.append(d.slice(d.len() - 32768, d.len() - 30000))
+  sys.out.print_line(check("mixed", d: d))
+  let far = noise(32768, seed: 3, top: 256)
+  var twice = far
+  twice.append(far)
+  sys.out.print_line(check("far", d: twice))
+  sys.out.print_line(check("stored only", d: noise(70000, seed: 5, top: 256)))
+}

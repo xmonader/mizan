@@ -1,0 +1,185 @@
+// expect-output: stored: Ok("stored")
+// expect-output: fixed: Ok("to be or not to be, that is the question; to be sure, or not to be")
+// expect-output: level 9: Ok("to be or not to be, that is the question; to be sure, or not to be")
+// expect-output: flush: Ok("abcabcabc")
+// expect-output: dynamic: 400 bytes, sum 37525, adler ok
+// expect-output: flags: Ok("header flags")
+// expect-output: Ok(GzipHeader(name: Some("néme.txt"), comment: Some("a comment"), extra: Some(Bytes(65 78 00 01)), mtime: 1700000000))
+// expect-output: members: Ok("first,second")
+// expect-output: Ok(GzipHeader(name: None, comment: None, extra: None, mtime: 0))
+// Streams made by zlib 1.3 through Python's `zlib` and `gzip` modules; the gzip header with every
+// field was assembled by hand (RFC 1952) and checked with `gzip.decompress`.
+import std.compress.{Deflate, Zlib, Gzip, CompressError}
+
+fn b(xs: List[Int]) -> Bytes {
+  match Bytes.from_list(xs) {
+    Ok(x) => x
+    Err(e) => Bytes.empty()
+  }
+}
+
+fn text(r: Result[Bytes, CompressError]) -> Result[String, String] {
+  match r {
+    Ok(d) => d.to_text()
+    Err(e) => Err(e.message)
+  }
+}
+
+fn dynamic(c: Bytes) -> String {
+  match Deflate.decompress(c, max_size: 1000) {
+    Ok(d) => {
+      var sum = 0
+      for x in d {
+        sum += x
+      }
+      let again = Zlib.decompress(Zlib.compress(d), max_size: 1000)
+      "${d.len()} bytes, sum ${sum}, adler ${if again == Ok(d) { "ok" } else { "bad" }}"
+    }
+    Err(e) => e.message
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  out.print_line(
+    "stored: ${text(Zlib.decompress(b([120, 1, 1, 6, 0, 249, 255, 115, 116, 111, 114, 101, 100, 9, 60, 2, 146]), max_size: 100))}",
+  )
+  out.print_line(
+    "fixed: ${text(Deflate.decompress(b([43, 201, 87, 72, 74, 85, 200, 47, 82, 200, 203, 47, 81, 40, 1, 113, 116, 20, 74, 50, 18, 75, 20, 50, 139, 129, 116, 170, 66, 97, 105, 106, 113, 73, 102, 126, 158, 53, 68, 82, 161, 184, 180, 8, 168, 2, 89, 61, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "level 9: ${text(Zlib.decompress(b([120, 218, 43, 201, 87, 72, 74, 85, 200, 47, 82, 200, 203, 47, 81, 40, 1, 113, 116, 20, 74, 50, 18, 75, 20, 50, 139, 129, 116, 170, 66, 97, 105, 106, 113, 73, 102, 126, 158, 53, 68, 82, 161, 184, 180, 8, 168, 2, 89, 61, 0, 245, 44, 22, 165]), max_size: 100))}",
+  )
+  out.print_line(
+    "flush: ${text(Deflate.decompress(b([74, 76, 74, 6, 0, 0, 0, 255, 255, 75, 4, 35, 0]), max_size: 100))}",
+  )
+  out.print_line(
+    "dynamic: ${dynamic(b([53, 80, 129, 13, 192, 32, 12, 122, 133, 215, 10, 252, 127, 195, 160, 117, 206, 24, 75, 87, 64, 52, 38, 108, 113, 136, 209, 204, 144, 221, 185, 121, 56, 3, 14, 48, 163, 244, 187, 208, 35, 63, 232, 239, 147, 135, 4, 144, 204, 109, 186, 12, 46, 238, 146, 129, 164, 130, 187, 164, 72, 43, 171, 188, 50, 176, 3, 129, 42, 63, 29, 175, 78, 125, 216, 59, 145, 58, 192, 186, 107, 71, 153, 219, 122, 132, 39, 222, 173, 146, 218, 252, 33, 222, 216, 211, 206, 3, 64, 199, 96, 181, 93, 39, 40, 123, 56, 82, 99, 167, 251, 32, 236, 88, 73, 188, 14, 143, 200, 17, 139, 47, 65, 53, 32, 66, 117, 149, 75, 19, 72, 161, 77, 225, 66, 233, 215, 183, 106, 211, 219, 24, 121, 17, 92, 174, 167, 148, 126, 233, 71, 239, 69, 191, 254, 29, 252, 0]))}",
+  )
+  let flags = b(
+    [
+      31,
+      139,
+      8,
+      31,
+      0,
+      241,
+      83,
+      101,
+      0,
+      3,
+      4,
+      0,
+      101,
+      120,
+      0,
+      1,
+      110,
+      233,
+      109,
+      101,
+      46,
+      116,
+      120,
+      116,
+      0,
+      97,
+      32,
+      99,
+      111,
+      109,
+      109,
+      101,
+      110,
+      116,
+      0,
+      40,
+      163,
+      203,
+      72,
+      77,
+      76,
+      73,
+      45,
+      82,
+      72,
+      203,
+      73,
+      76,
+      47,
+      6,
+      0,
+      73,
+      133,
+      213,
+      98,
+      12,
+      0,
+      0,
+      0,
+    ],
+  )
+  out.print_line("flags: ${text(Gzip.decompress(flags, max_size: 100))}")
+  out.print_line("${Gzip.header(flags)}")
+  let two = b(
+    [
+      31,
+      139,
+      8,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2,
+      3,
+      75,
+      203,
+      44,
+      42,
+      46,
+      209,
+      1,
+      0,
+      215,
+      54,
+      71,
+      21,
+      6,
+      0,
+      0,
+      0,
+      31,
+      139,
+      8,
+      0,
+      0,
+      0,
+      0,
+      0,
+      2,
+      3,
+      43,
+      78,
+      77,
+      206,
+      207,
+      75,
+      1,
+      0,
+      105,
+      17,
+      31,
+      182,
+      6,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+    ],
+  )
+  out.print_line("members: ${text(Gzip.decompress(two, max_size: 100))}")
+  out.print_line("${Gzip.header(two)}")
+}

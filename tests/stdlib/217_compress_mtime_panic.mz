@@ -1,0 +1,7 @@
+// expect-panic: mtime >= 0 and mtime <= 4294967295
+import std.compress.{Gzip, CompressLevel}
+
+fn main(sys: System) -> Unit {
+  let c = Gzip.compress_with(Bytes.empty(), level: CompressDefault, mtime: 4294967296)
+  sys.out.print_line("${c}")
+}

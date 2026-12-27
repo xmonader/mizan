@@ -1,0 +1,1337 @@
+// std.compress: DEFLATE (RFC 1951), zlib (RFC 1950) and gzip (RFC 1952) over whole `Bytes` values.
+//
+// Decompression treats its input as hostile: every bad input is an `Err` with the offset of the
+// input byte where it was noticed, and the caller bounds the output size. Compression finds matches
+// with hash chains of bounded length and writes each block stored, with the fixed code or with its
+// own code, whichever is smallest. The same input and settings give the same bytes.
+//
+// The inner loops keep their state in local variables, because a call per byte is costly.
+module std.compress
+
+// `offset` is a byte offset into the compressed input.
+pub record CompressError {
+  message: String
+  offset: Int
+}
+
+// `CompressFast` searches little and takes the first match; `CompressDefault` is close to the
+// sizes of `gzip -6`.
+pub enum CompressLevel {
+  CompressFast
+  CompressDefault
+}
+
+// The header fields of the first member of a gzip file. `name` and `comment` are ISO 8859-1.
+// `mtime` is in seconds since 1970, 0 when unknown.
+pub record GzipHeader {
+  name: Option[String]
+  comment: Option[String]
+  extra: Option[Bytes]
+  mtime: Int
+}
+
+// Namespaces for the functions below (`Gzip.compress(data)`).
+pub record Deflate {}
+
+pub record Zlib {}
+
+pub record Gzip {}
+
+// ---- shared tables and checksums ----
+
+const CZ_LEN_BASE: List[Int] = [
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  13,
+  15,
+  17,
+  19,
+  23,
+  27,
+  31,
+  35,
+  43,
+  51,
+  59,
+  67,
+  83,
+  99,
+  115,
+  131,
+  163,
+  195,
+  227,
+  258,
+]
+
+const CZ_LEN_EXTRA: List[Int] = [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  1,
+  1,
+  1,
+  1,
+  2,
+  2,
+  2,
+  2,
+  3,
+  3,
+  3,
+  3,
+  4,
+  4,
+  4,
+  4,
+  5,
+  5,
+  5,
+  5,
+  0,
+]
+
+const CZ_DIST_BASE: List[Int] = [
+  1,
+  2,
+  3,
+  4,
+  5,
+  7,
+  9,
+  13,
+  17,
+  25,
+  33,
+  49,
+  65,
+  97,
+  129,
+  193,
+  257,
+  385,
+  513,
+  769,
+  1025,
+  1537,
+  2049,
+  3073,
+  4097,
+  6145,
+  8193,
+  12289,
+  16385,
+  24577,
+]
+
+const CZ_DIST_EXTRA: List[Int] = [
+  0,
+  0,
+  0,
+  0,
+  1,
+  1,
+  2,
+  2,
+  3,
+  3,
+  4,
+  4,
+  5,
+  5,
+  6,
+  6,
+  7,
+  7,
+  8,
+  8,
+  9,
+  9,
+  10,
+  10,
+  11,
+  11,
+  12,
+  12,
+  13,
+  13,
+]
+
+// The order in which the lengths of the code-length code are stored.
+const CZ_ORDER: List[Int] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+fn cz_zeros(n: Int) -> List[Int] {
+  var xs: List[Int] = []
+  for i in 0..<n {
+    xs.push(0)
+  }
+  xs
+}
+
+// The table for CRC-32 (polynomial 0xEDB88320, as in RFC 1952 section 8): the effect of each byte.
+fn cz_crc_table() -> List[Int] {
+  var table: List[Int] = []
+  for n in 0..<256 {
+    var c = n
+    for k in 0..<8 {
+      c = if c.bit_and(1) == 1 { c.shift_right(1).bit_xor(3988292384) } else { c.shift_right(1) }
+    }
+    table.push(c)
+  }
+  table
+}
+
+// The CRC-32 of `data[lo..<hi]`.
+fn cz_crc32(data: Bytes, lo: Int, hi: Int, table: List[Int]) -> Int {
+  var crc = 4294967295
+  var i = lo
+  while i < hi {
+    crc = table[crc.bit_xor(data[i]).bit_and(255)].bit_xor(crc.shift_right(8))
+    i += 1
+  }
+  crc.bit_xor(4294967295)
+}
+
+// Adler-32 (RFC 1950 section 9). 5552 bytes is the most that can be added before reducing.
+fn cz_adler32(data: Bytes) -> Int {
+  let n = data.len()
+  var a = 1
+  var b = 0
+  var i = 0
+  while i < n {
+    let stop = if n - i > 5552 { i + 5552 } else { n }
+    while i < stop {
+      a += data[i]
+      b += a
+      i += 1
+    }
+    a = a % 65521
+    b = b % 65521
+  }
+  b * 65536 + a
+}
+
+// The `len` low bits of `code` in reverse order: Huffman codes are sent from their top bit.
+fn cz_reverse(code: Int, len: Int) -> Int {
+  var c = code
+  var r = 0
+  for i in 0..<len {
+    r = r * 2 + c.bit_and(1)
+    c = c.shift_right(1)
+  }
+  r
+}
+
+// ---- decompression ----
+
+// A Huffman code. `fast` maps the next 9 input bits to `symbol * 16 + length` for codes of at most
+// 9 bits (0 otherwise); longer codes are found with `count` (codes per length) and `symbols`
+// (in code order).
+record CzHuff {
+  fast: List[Int]
+  count: List[Int]
+  symbols: List[Int]
+}
+
+record CzFixed {
+  lit: CzHuff
+  dist: CzHuff
+}
+
+record CzInflated {
+  out: Bytes
+  end: Int
+}
+
+// The code with lengths `lens[lo..<lo + n]`. It must be complete, except that it may have a single
+// code of one bit, and a distance code may have none (the rules zlib applies).
+fn cz_huff(lens: List[Int], lo: Int, n: Int, is_clen: Bool, is_dist: Bool) -> Result[CzHuff, String] {
+  var count = cz_zeros(16)
+  var i = 0
+  while i < n {
+    count[lens[lo + i]] += 1
+    i += 1
+  }
+  var left = 1
+  var longest = 0
+  for len in 1..=15 {
+    left = left * 2 - count[len]
+    if left < 0 { return Err("over-subscribed Huffman code") }
+    if count[len] > 0 { longest = len }
+  }
+  let none = longest == 0 and is_dist
+  if left > 0 and not none and (is_clen or longest != 1) { return Err("incomplete Huffman code") }
+  var offs = cz_zeros(16)
+  var next = cz_zeros(16)
+  var total = 0
+  var code = 0
+  for len in 1..=15 {
+    offs[len] = total
+    total += count[len]
+    code = (code + (if len == 1 { 0 } else { count[len - 1] })) * 2
+    next[len] = code
+  }
+  var symbols = cz_zeros(total)
+  var fast = cz_zeros(512)
+  var s = 0
+  while s < n {
+    let len = lens[lo + s]
+    if len > 0 {
+      symbols[offs[len]] = s
+      offs[len] += 1
+      if len <= 9 {
+        var j = cz_reverse(next[len], len: len)
+        let step = 1.shift_left(len)
+        while j < 512 {
+          fast[j] = s * 16 + len
+          j += step
+        }
+      }
+      next[len] += 1
+    }
+    s += 1
+  }
+  Ok(CzHuff(fast: fast, count: count, symbols: symbols))
+}
+
+// A code longer than the fast table: `symbol * 16 + length`, or -1 when no code matches.
+fn cz_slow(h: CzHuff, bits: Int) -> Int {
+  var code = 0
+  var first = 0
+  var index = 0
+  var rest = bits
+  for len in 1..=15 {
+    code += rest.bit_and(1)
+    rest = rest.shift_right(1)
+    let count = h.count[len]
+    if code - first < count { return h.symbols[index + code - first] * 16 + len }
+    index += count
+    first = (first + count) * 2
+    code *= 2
+  }
+  -1
+}
+
+fn cz_fixed() -> Result[CzFixed, String] {
+  var lens: List[Int] = []
+  for i in 0..<288 {
+    lens.push(if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 })
+  }
+  for i in 0..<32 {
+    lens.push(5)
+  }
+  let lit = cz_huff(lens, lo: 0, n: 288, is_clen: false, is_dist: false)?
+  let dist = cz_huff(lens, lo: 288, n: 32, is_clen: false, is_dist: true)?
+  Ok(CzFixed(lit: lit, dist: dist))
+}
+
+fn cz_bad(offset: Int, message: String) -> CompressError = CompressError(
+  message: message,
+  offset: offset,
+)
+
+fn cz_truncated(offset: Int) -> CompressError = CompressError(
+  message: "unexpected end of input",
+  offset: offset,
+)
+
+fn cz_too_large(offset: Int) -> CompressError = CompressError(
+  message: "decompressed data is larger than max_size",
+  offset: offset,
+)
+
+// The DEFLATE stream that starts at byte `start`: its contents, at most `limit` bytes, and the
+// offset of the first byte after it. Bits are taken from the low end of `acc`, which holds `have`
+// of them; `have` goes negative when a code reaches past the end of the input.
+fn cz_inflate(data: Bytes, start: Int, limit: Int, fixed: CzFixed) -> Result[CzInflated, CompressError] {
+  let n = data.len()
+  var pos = start
+  var acc = 0
+  var have = 0
+  var out = Bytes.empty()
+  var size = 0
+  var last = false
+  while not last {
+    while have < 48 and pos < n {
+      acc = acc.bit_or(data[pos].shift_left(have))
+      have += 8
+      pos += 1
+    }
+    let at = pos - have / 8
+    if have < 3 { return Err(cz_truncated(n)) }
+    last = acc.bit_and(1) == 1
+    let kind = acc.shift_right(1).bit_and(3)
+    acc = acc.shift_right(3)
+    have -= 3
+    if kind == 3 { return Err(cz_bad(at, message: "invalid block type")) }
+    if kind == 0 {
+      // Stored: go back to the next byte boundary.
+      pos -= have / 8
+      acc = 0
+      have = 0
+      if n - pos < 4 { return Err(cz_truncated(n)) }
+      let len = data[pos] + data[pos + 1] * 256
+      let nlen = data[pos + 2] + data[pos + 3] * 256
+      if len + nlen != 65535 {
+        return Err(cz_bad(pos, message: "stored block length does not match its complement"))
+      }
+      pos += 4
+      if n - pos < len { return Err(cz_truncated(n)) }
+      if len > limit - size { return Err(cz_too_large(pos)) }
+      out.append(data.slice(pos, pos + len))
+      size += len
+      pos += len
+      continue
+    }
+    var lit = fixed.lit
+    var dist = fixed.dist
+    if kind == 2 {
+      if have < 14 { return Err(cz_truncated(n)) }
+      let nlit = acc.bit_and(31) + 257
+      let ndist = acc.shift_right(5).bit_and(31) + 1
+      let nclen = acc.shift_right(10).bit_and(15) + 4
+      acc = acc.shift_right(14)
+      have -= 14
+      if nlit > 286 or ndist > 30 {
+        return Err(cz_bad(at, message: "too many literal or distance codes"))
+      }
+      let order = CZ_ORDER
+      var clens = cz_zeros(19)
+      var i = 0
+      while i < nclen {
+        while have < 48 and pos < n {
+          acc = acc.bit_or(data[pos].shift_left(have))
+          have += 8
+          pos += 1
+        }
+        if have < 3 { return Err(cz_truncated(n)) }
+        clens[order[i]] = acc.bit_and(7)
+        acc = acc.shift_right(3)
+        have -= 3
+        i += 1
+      }
+      let clen = match cz_huff(clens, lo: 0, n: 19, is_clen: true, is_dist: false) {
+        Ok(h) => h
+        Err(e) => return Err(cz_bad(at, message: "code lengths: ${e}"))
+      }
+      let cfast = clen.fast
+      var lens = cz_zeros(nlit + ndist)
+      var k = 0
+      while k < nlit + ndist {
+        while have < 48 and pos < n {
+          acc = acc.bit_or(data[pos].shift_left(have))
+          have += 8
+          pos += 1
+        }
+        let here = pos - have / 8
+        // Code-length codes have at most 7 bits, so `fast` has them all.
+        let e = cfast[acc.bit_and(511)]
+        let used = e.bit_and(15)
+        acc = acc.shift_right(used)
+        have -= used
+        let s = e.shift_right(4)
+        var value = s
+        var times = 1
+        if s >= 16 {
+          let bits = if s == 16 { 2 } else if s == 17 { 3 } else { 7 }
+          times = acc.bit_and(1.shift_left(bits) - 1) + (if s == 18 { 11 } else { 3 })
+          acc = acc.shift_right(bits)
+          have -= bits
+          value = 0
+          if s == 16 {
+            if k == 0 {
+              return Err(cz_bad(here, message: "repeated code length with no previous one"))
+            }
+            value = lens[k - 1]
+          }
+        }
+        if have < 0 { return Err(cz_truncated(n)) }
+        if times > nlit + ndist - k {
+          return Err(cz_bad(here, message: "code lengths run past their count"))
+        }
+        while times > 0 {
+          lens[k] = value
+          k += 1
+          times -= 1
+        }
+      }
+      if lens[256] == 0 { return Err(cz_bad(at, message: "no code for the end of the block")) }
+      lit = match cz_huff(lens, lo: 0, n: nlit, is_clen: false, is_dist: false) {
+        Ok(h) => h
+        Err(e) => return Err(cz_bad(at, message: "literal/length codes: ${e}"))
+      }
+      dist = match cz_huff(lens, lo: nlit, n: ndist, is_clen: false, is_dist: true) {
+        Ok(h) => h
+        Err(e) => return Err(cz_bad(at, message: "distance codes: ${e}"))
+      }
+    }
+    let lfast = lit.fast
+    let dfast = dist.fast
+    let len_base = CZ_LEN_BASE
+    let len_extra = CZ_LEN_EXTRA
+    let dist_base = CZ_DIST_BASE
+    let dist_extra = CZ_DIST_EXTRA
+    while true {
+      // One refill covers a length code, a distance code and their extra bits (48 bits).
+      while have < 48 and pos < n {
+        acc = acc.bit_or(data[pos].shift_left(have))
+        have += 8
+        pos += 1
+      }
+      var e = lfast[acc.bit_and(511)]
+      if e == 0 { e = cz_slow(lit, bits: acc) }
+      if e < 0 {
+        if have < 15 { return Err(cz_truncated(n)) }
+        return Err(cz_bad(pos - have / 8, message: "invalid literal/length code"))
+      }
+      var used = e.bit_and(15)
+      acc = acc.shift_right(used)
+      have -= used
+      if have < 0 { return Err(cz_truncated(n)) }
+      let s = e.shift_right(4)
+      if s < 256 {
+        if size >= limit { return Err(cz_too_large(pos - have / 8)) }
+        out.push(s)
+        size += 1
+        continue
+      }
+      if s == 256 { break }
+      if s > 285 { return Err(cz_bad(pos - have / 8, message: "invalid literal/length code")) }
+      var extra = len_extra[s - 257]
+      let len = len_base[s - 257] + acc.bit_and(1.shift_left(extra) - 1)
+      acc = acc.shift_right(extra)
+      have -= extra
+      var d = dfast[acc.bit_and(511)]
+      if d == 0 { d = cz_slow(dist, bits: acc) }
+      if d < 0 {
+        if have < 15 { return Err(cz_truncated(n)) }
+        return Err(cz_bad(pos - have / 8, message: "invalid distance code"))
+      }
+      used = d.bit_and(15)
+      acc = acc.shift_right(used)
+      have -= used
+      let ds = d.shift_right(4)
+      if ds > 29 { return Err(cz_bad(pos - have / 8, message: "invalid distance code")) }
+      extra = dist_extra[ds]
+      let back = dist_base[ds] + acc.bit_and(1.shift_left(extra) - 1)
+      acc = acc.shift_right(extra)
+      have -= extra
+      if have < 0 { return Err(cz_truncated(n)) }
+      if back > size {
+        return Err(cz_bad(pos - have / 8, message: "distance reaches before the start of the data"))
+      }
+      if len > limit - size { return Err(cz_too_large(pos - have / 8)) }
+      var from = size - back
+      let stop = from + len
+      while from < stop {
+        out.push(out[from])
+        from += 1
+      }
+      size += len
+    }
+  }
+  Ok(CzInflated(out: out, end: pos - have / 8))
+}
+
+fn cz_tables() -> Result[CzFixed, CompressError] {
+  match cz_fixed() {
+    Ok(f) => Ok(f)
+    Err(e) => Err(cz_bad(0, message: e))
+  }
+}
+
+fn cz_be32(data: Bytes, i: Int) -> Int = data[i] * 16777216 + data[i + 1] * 65536 + data[i + 2] * 256 + data[i + 3]
+
+fn cz_le32(data: Bytes, i: Int) -> Int = data[i + 3] * 16777216 + data[i + 2] * 65536 + data[i + 1] * 256 + data[i]
+
+fn cz_raw_decompress(data: Bytes, max_size: Int) -> Result[Bytes, CompressError] {
+  let fixed = cz_tables()?
+  let r = cz_inflate(data, start: 0, limit: max_size, fixed: fixed)?
+  if r.end != data.len() { return Err(cz_bad(r.end, message: "data after the end of the stream")) }
+  Ok(r.out)
+}
+
+fn cz_zlib_decompress(data: Bytes, max_size: Int) -> Result[Bytes, CompressError] {
+  let n = data.len()
+  if n < 2 { return Err(cz_truncated(n)) }
+  let cmf = data[0]
+  let flg = data[1]
+  if (cmf * 256 + flg) % 31 != 0 {
+    return Err(cz_bad(0, message: "not a zlib stream: header check failed"))
+  }
+  if cmf.bit_and(15) != 8 or cmf.shift_right(4) > 7 {
+    return Err(cz_bad(0, message: "unknown compression method"))
+  }
+  if flg.bit_and(32) != 0 { return Err(cz_bad(1, message: "a preset dictionary is not supported")) }
+  let fixed = cz_tables()?
+  let r = cz_inflate(data, start: 2, limit: max_size, fixed: fixed)?
+  if n - r.end < 4 { return Err(cz_truncated(n)) }
+  if cz_be32(data, i: r.end) != cz_adler32(r.out) {
+    return Err(cz_bad(r.end, message: "Adler-32 does not match"))
+  }
+  if r.end + 4 != n { return Err(cz_bad(r.end + 4, message: "data after the end of the stream")) }
+  Ok(r.out)
+}
+
+record CzMember {
+  header: GzipHeader
+  body: Int
+}
+
+// The offset of the zero byte that ends the string at `from`.
+fn cz_string_end(data: Bytes, from: Int) -> Result[Int, CompressError] {
+  var i = from
+  while i < data.len() {
+    if data[i] == 0 { return Ok(i) }
+    i += 1
+  }
+  Err(cz_truncated(data.len()))
+}
+
+fn cz_latin1(data: Bytes, lo: Int, hi: Int) -> String = String.from_codes(
+  data.slice(lo, hi).to_list(),
+)
+
+// The member header at `start`, and where its compressed data begins.
+fn cz_member(data: Bytes, start: Int, table: List[Int]) -> Result[CzMember, CompressError] {
+  let n = data.len()
+  if n - start < 2 { return Err(cz_truncated(n)) }
+  if data[start] != 31 or data[start + 1] != 139 {
+    return Err(cz_bad(start, message: "not a gzip file: bad magic number"))
+  }
+  if n - start < 10 { return Err(cz_truncated(n)) }
+  if data[start + 2] != 8 { return Err(cz_bad(start + 2, message: "unknown compression method")) }
+  let flags = data[start + 3]
+  if flags.bit_and(224) != 0 {
+    return Err(cz_bad(start + 3, message: "reserved header flags are set"))
+  }
+  let mtime = cz_le32(data, i: start + 4)
+  var p = start + 10
+  var extra: Option[Bytes] = None
+  var name: Option[String] = None
+  var comment: Option[String] = None
+  if flags.bit_and(4) != 0 {
+    if n - p < 2 { return Err(cz_truncated(n)) }
+    let len = data[p] + data[p + 1] * 256
+    p += 2
+    if n - p < len { return Err(cz_truncated(n)) }
+    extra = Some(data.slice(p, p + len))
+    p += len
+  }
+  if flags.bit_and(8) != 0 {
+    let end = cz_string_end(data, from: p)?
+    name = Some(cz_latin1(data, lo: p, hi: end))
+    p = end + 1
+  }
+  if flags.bit_and(16) != 0 {
+    let end = cz_string_end(data, from: p)?
+    comment = Some(cz_latin1(data, lo: p, hi: end))
+    p = end + 1
+  }
+  if flags.bit_and(2) != 0 {
+    if n - p < 2 { return Err(cz_truncated(n)) }
+    if data[p] + data[p + 1] * 256 != cz_crc32(data, lo: start, hi: p, table: table).bit_and(65535) {
+      return Err(cz_bad(p, message: "header CRC does not match"))
+    }
+    p += 2
+  }
+  Ok(
+    CzMember(header: GzipHeader(name: name, comment: comment, extra: extra, mtime: mtime), body: p),
+  )
+}
+
+// Whether only zero bytes follow `from` (padding that `gzip` also ignores).
+fn cz_all_zero(data: Bytes, from: Int) -> Bool {
+  var i = from
+  while i < data.len() {
+    if data[i] != 0 { return false }
+    i += 1
+  }
+  true
+}
+
+// Every member, one after another; `max_size` bounds their total.
+fn cz_gzip_decompress(data: Bytes, max_size: Int) -> Result[Bytes, CompressError] {
+  let n = data.len()
+  let fixed = cz_tables()?
+  let table = cz_crc_table()
+  var out = Bytes.empty()
+  var pos = 0
+  var first = true
+  while first or pos < n and not (data[pos] == 0 and cz_all_zero(data, from: pos)) {
+    let m = cz_member(data, start: pos, table: table)?
+    let r = cz_inflate(data, start: m.body, limit: max_size - out.len(), fixed: fixed)?
+    if n - r.end < 8 { return Err(cz_truncated(n)) }
+    if cz_le32(data, i: r.end) != cz_crc32(r.out, lo: 0, hi: r.out.len(), table: table) {
+      return Err(cz_bad(r.end, message: "CRC-32 does not match"))
+    }
+    if cz_le32(data, i: r.end + 4) != r.out.len() % 4294967296 {
+      return Err(cz_bad(r.end + 4, message: "length does not match"))
+    }
+    if first { out = r.out } else { out.append(r.out) }
+    first = false
+    pos = r.end + 8
+  }
+  Ok(out)
+}
+
+// ---- compression ----
+
+// Lengths of an optimal Huffman code for `freq`, then limited to `limit` bits. At least two
+// symbols get a code, so that the code is complete.
+fn cz_lengths(freq: List[Int], limit: Int) -> List[Int] {
+  let n = freq.len()
+  var keys: List[Int] = []
+  for s in 0..<n {
+    if freq[s] > 0 { keys.push(freq[s] * 1024 + s) }
+  }
+  var spare = 0
+  while keys.len() < 2 {
+    if freq[spare] == 0 { keys.push(1024 + spare) }
+    spare += 1
+  }
+  let sorted = keys.sort()
+  let leaves = sorted.len()
+  // Leaves in order of weight, then the inner nodes, which are made in order of weight too.
+  var weight: List[Int] = []
+  for k in sorted {
+    weight.push(k / 1024)
+  }
+  var parent = cz_zeros(leaves * 2 - 1)
+  var leaf = 0
+  var inner = leaves
+  while weight.len() < leaves * 2 - 1 {
+    var sum = 0
+    for t in 0..<2 {
+      var pick = leaf
+      if leaf >= leaves or inner < weight.len() and weight[inner] < weight[leaf] {
+        pick = inner
+        inner += 1
+      } else {
+        leaf += 1
+      }
+      sum += weight[pick]
+      parent[pick] = weight.len()
+    }
+    weight.push(sum)
+  }
+  var depth = cz_zeros(leaves * 2 - 1)
+  var count = cz_zeros(limit + 1)
+  var i = leaves * 2 - 3
+  while i >= 0 {
+    depth[i] = depth[parent[i]] + 1
+    if i < leaves { count[if depth[i] > limit { limit } else { depth[i] }] += 1 }
+    i -= 1
+  }
+  // Clamping may leave more codes than fit: lengthen shorter codes until they do.
+  var total = 0
+  for len in 1..=limit {
+    total += count[len] * 1.shift_left(limit - len)
+  }
+  while total > 1.shift_left(limit) {
+    count[limit] -= 1
+    var len = limit - 1
+    while count[len] == 0 {
+      len -= 1
+    }
+    count[len] -= 1
+    count[len + 1] += 2
+    total -= 1
+  }
+  var lens = cz_zeros(n)
+  var k = 0
+  var len = limit
+  while len > 0 {
+    for t in 0..<count[len] {
+      lens[sorted[k] % 1024] = len
+      k += 1
+    }
+    len -= 1
+  }
+  lens
+}
+
+// The canonical codes for `lens`, bits reversed for writing.
+fn cz_codes(lens: List[Int]) -> List[Int] {
+  var count = cz_zeros(16)
+  for l in lens {
+    count[l] += 1
+  }
+  count[0] = 0
+  var next = cz_zeros(16)
+  var code = 0
+  for len in 1..=15 {
+    code = (code + count[len - 1]) * 2
+    next[len] = code
+  }
+  var codes = cz_zeros(lens.len())
+  for s in 0..<lens.len() {
+    let l = lens[s]
+    if l > 0 {
+      codes[s] = cz_reverse(next[l], len: l)
+      next[l] += 1
+    }
+  }
+  codes
+}
+
+// Code lengths as symbols of the code-length code: `symbol + extra * 32`.
+fn cz_runs(lens: List[Int]) -> List[Int] {
+  var runs: List[Int] = []
+  let n = lens.len()
+  var i = 0
+  while i < n {
+    let v = lens[i]
+    var j = i + 1
+    while j < n and lens[j] == v {
+      j += 1
+    }
+    var left = j - i
+    if v == 0 {
+      while left >= 11 {
+        let t = if left > 138 { 138 } else { left }
+        runs.push(18 + (t - 11) * 32)
+        left -= t
+      }
+      if left >= 3 {
+        runs.push(17 + (left - 3) * 32)
+        left = 0
+      }
+    } else {
+      runs.push(v)
+      left -= 1
+      while left >= 3 {
+        let t = if left > 6 { 6 } else { left }
+        runs.push(16 + (t - 3) * 32)
+        left -= t
+      }
+    }
+    while left > 0 {
+      runs.push(v)
+      left -= 1
+    }
+    i = j
+  }
+  runs
+}
+
+// Where `len` (3..258) and `distance - 1` fall in the RFC's tables.
+record CzCodeOf {
+  len: List[Int]
+  dist: List[Int]
+}
+
+fn cz_code_of() -> CzCodeOf {
+  let len_base = CZ_LEN_BASE
+  let dist_base = CZ_DIST_BASE
+  var len = cz_zeros(259)
+  var c = 0
+  for l in 3..=258 {
+    if c < 28 and l >= len_base[c + 1] { c += 1 }
+    len[l] = c
+  }
+  // Distances up to 256 by themselves, longer ones by their high bits.
+  var dist = cz_zeros(512)
+  c = 0
+  for i in 0..<512 {
+    let d = if i < 256 { i + 1 } else { (i - 256) * 128 + 1 }
+    if i == 256 { c = 0 }
+    while c < 29 and d >= dist_base[c + 1] {
+      c += 1
+    }
+    dist[i] = c
+  }
+  CzCodeOf(len: len, dist: dist)
+}
+
+fn cz_dist_code(table: List[Int], back: Int) -> Int = if back <= 256 {
+  table[back - 1]
+} else {
+  table[256 + (back - 1).shift_right(7)]
+}
+
+// Whole bytes written by a block, and the bits left over for the next one.
+record CzChunk {
+  out: Bytes
+  acc: Int
+  have: Int
+}
+
+// One block for `data[lo..<hi]`, whose tokens are `toks[0..<ntok]` (a literal byte, or
+// `distance * 512 + length`), written in the smallest of the three forms.
+fn cz_block(
+  data: Bytes,
+  lo: Int,
+  hi: Int,
+  toks: List[Int],
+  ntok: Int,
+  lfreq: List[Int],
+  dfreq: List[Int],
+  codes: CzCodeOf,
+  acc0: Int,
+  have0: Int,
+  last: Bool,
+) -> CzChunk {
+  let len_base = CZ_LEN_BASE
+  let len_extra = CZ_LEN_EXTRA
+  let dist_base = CZ_DIST_BASE
+  let dist_extra = CZ_DIST_EXTRA
+  let order = CZ_ORDER
+  var lit_freq = lfreq
+  lit_freq[256] += 1
+  var lit_lens = cz_lengths(lit_freq, limit: 15)
+  var dist_lens = cz_lengths(dfreq, limit: 15)
+  var nlit = 286
+  while nlit > 257 and lit_lens[nlit - 1] == 0 {
+    nlit -= 1
+  }
+  var ndist = 30
+  while ndist > 1 and dist_lens[ndist - 1] == 0 {
+    ndist -= 1
+  }
+  var all: List[Int] = []
+  for i in 0..<nlit {
+    all.push(lit_lens[i])
+  }
+  for i in 0..<ndist {
+    all.push(dist_lens[i])
+  }
+  let runs = cz_runs(all)
+  var clfreq = cz_zeros(19)
+  for r in runs {
+    clfreq[r.bit_and(31)] += 1
+  }
+  let cl_lens = cz_lengths(clfreq, limit: 7)
+  var nclen = 19
+  while nclen > 4 and cl_lens[order[nclen - 1]] == 0 {
+    nclen -= 1
+  }
+  // The sizes in bits of the three forms.
+  var own = 17 + 3 * nclen
+  for s in 0..<19 {
+    own += clfreq[s] * (cl_lens[s] + (if s == 16 {
+      2
+    } else if s == 17 {
+      3
+    } else if s == 18 {
+      7
+    } else {
+      0
+    }))
+  }
+  var plain = 3
+  for s in 0..<286 {
+    let extra = if s > 256 { len_extra[s - 257] } else { 0 }
+    let fixed_len = if s < 144 { 8 } else if s < 256 { 9 } else if s < 280 { 7 } else { 8 }
+    own += lit_freq[s] * (lit_lens[s] + extra)
+    plain += lit_freq[s] * (fixed_len + extra)
+  }
+  for s in 0..<30 {
+    own += dfreq[s] * (dist_lens[s] + dist_extra[s])
+    plain += dfreq[s] * (5 + dist_extra[s])
+  }
+  let chunks = if hi == lo { 1 } else { (hi - lo + 65534) / 65535 }
+  let stored = (hi - lo) * 8 + chunks * 40
+
+  var out = Bytes.empty()
+  var acc = acc0
+  var have = have0
+  if stored < own and stored < plain {
+    var from = lo
+    for c in 0..<chunks {
+      let len = if hi - from > 65535 { 65535 } else { hi - from }
+      // BFINAL, BTYPE 00, then padding to a byte boundary.
+      if last and c == chunks - 1 { acc = acc.bit_or(1.shift_left(have)) }
+      have += 3
+      while have > 0 {
+        out.push(acc.bit_and(255))
+        acc = acc.shift_right(8)
+        have -= 8
+      }
+      have = 0
+      out.push_u16_le(len)
+      out.push_u16_le(65535 - len)
+      out.append(data.slice(from, from + len))
+      from += len
+    }
+    return CzChunk(out: out, acc: 0, have: 0)
+  }
+
+  // Header items are `bits * 32 + count`.
+  var head: List[Int] = []
+  let kind = if own < plain { 2 } else { 1 }
+  head.push(((if last { 1 } else { 0 }) + kind * 2) * 32 + 3)
+  var lit_codes: List[Int] = []
+  var dist_codes: List[Int] = []
+  if kind == 2 {
+    let cl_codes = cz_codes(cl_lens)
+    head.push((nlit - 257 + (ndist - 1) * 32 + (nclen - 4) * 1024) * 32 + 14)
+    for i in 0..<nclen {
+      head.push(cl_lens[order[i]] * 32 + 3)
+    }
+    for r in runs {
+      let s = r.bit_and(31)
+      let extra = if s == 16 { 2 } else if s == 17 { 3 } else if s == 18 { 7 } else { 0 }
+      head.push(
+        (cl_codes[s] + r.shift_right(5) * 1.shift_left(cl_lens[s])) * 32 + cl_lens[s] + extra,
+      )
+    }
+  } else {
+    lit_lens = []
+    for i in 0..<288 {
+      lit_lens.push(if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 })
+    }
+    dist_lens = []
+    for i in 0..<30 {
+      dist_lens.push(5)
+    }
+  }
+  lit_codes = cz_codes(lit_lens)
+  dist_codes = cz_codes(dist_lens)
+  for item in head {
+    acc = acc.bit_or(item.shift_right(5).shift_left(have))
+    have += item.bit_and(31)
+    while have >= 8 {
+      out.push(acc.bit_and(255))
+      acc = acc.shift_right(8)
+      have -= 8
+    }
+  }
+  let len_of = codes.len
+  let dist_of = codes.dist
+  var i = 0
+  while i < ntok {
+    let t = toks[i]
+    if t < 512 {
+      acc = acc.bit_or(lit_codes[t].shift_left(have))
+      have += lit_lens[t]
+    } else {
+      let len = t.bit_and(511)
+      let back = t.shift_right(9)
+      let c = len_of[len]
+      acc = acc.bit_or(lit_codes[257 + c].shift_left(have))
+      have += lit_lens[257 + c]
+      acc = acc.bit_or((len - len_base[c]).shift_left(have))
+      have += len_extra[c]
+      while have >= 8 {
+        out.push(acc.bit_and(255))
+        acc = acc.shift_right(8)
+        have -= 8
+      }
+      let d = cz_dist_code(dist_of, back: back)
+      acc = acc.bit_or(dist_codes[d].shift_left(have))
+      have += dist_lens[d]
+      acc = acc.bit_or((back - dist_base[d]).shift_left(have))
+      have += dist_extra[d]
+    }
+    while have >= 8 {
+      out.push(acc.bit_and(255))
+      acc = acc.shift_right(8)
+      have -= 8
+    }
+    i += 1
+  }
+  acc = acc.bit_or(lit_codes[256].shift_left(have))
+  have += lit_lens[256]
+  while have >= 8 {
+    out.push(acc.bit_and(255))
+    acc = acc.shift_right(8)
+    have -= 8
+  }
+  if last and have > 0 {
+    out.push(acc.bit_and(255))
+    acc = 0
+    have = 0
+  }
+  CzChunk(out: out, acc: acc, have: have)
+}
+
+// The longest match for `pos` that is longer than `over`, among at most `chain` earlier positions
+// starting at `cand`: `distance * 512 + length`, or 0.
+fn cz_longest(data: Bytes, prev: List[Int], cand: Int, pos: Int, over: Int, chain: Int, nice: Int) -> Int {
+  let rest = data.len() - pos
+  let most = if rest > 258 { 258 } else { rest }
+  var best = over
+  var found = 0
+  if best >= most { return 0 }
+  // The loop runs once per earlier position, so what does not change in it is computed here.
+  let floor = if pos > 32768 { pos - 32768 } else { 0 }
+  var wanted = data[pos + best]
+  var c = cand
+  var tries = chain
+  while c >= floor and tries > 0 {
+    // Only a candidate that agrees at the end of the best match so far can be longer.
+    if data[c + best] == wanted {
+      var len = 0
+      while len < most and data[c + len] == data[pos + len] {
+        len += 1
+      }
+      if len > best {
+        best = len
+        found = (pos - c) * 512 + len
+        if len >= nice or len >= most { break }
+        wanted = data[pos + best]
+      }
+    }
+    let older = prev[c.bit_and(32767)]
+    if older >= c { break }
+    c = older
+    tries -= 1
+  }
+  found
+}
+
+// `out` followed by the DEFLATE stream for `data`.
+fn cz_deflate(data: Bytes, level: CompressLevel, start: Bytes) -> Bytes {
+  // As in zlib: the chain length, the match length that ends a search, and the longest match
+  // after which the next position is still searched (lazy matching).
+  var chain = 128
+  var nice = 128
+  var lazy = 16
+  var greedy = false
+  match level {
+    CompressFast => {
+      chain = 8
+      nice = 32
+      greedy = true
+    }
+    CompressDefault => {}
+  }
+  let n = data.len()
+  let codes = cz_code_of()
+  let len_of = codes.len
+  let dist_of = codes.dist
+  // `head[h]` is the last position whose next three bytes hash to `h`; `prev` links each
+  // position to the one before it with the same hash, within the 32 KiB window.
+  var head: List[Int] = []
+  for i in 0..<32768 {
+    head.push(-1)
+  }
+  var prev = head
+  var toks = cz_zeros(16384)
+  var ntok = 0
+  var lfreq = cz_zeros(286)
+  var dfreq = cz_zeros(30)
+  var out = start
+  var acc = 0
+  var have = 0
+  var block = 0
+  var done = 0
+  var pos = 0
+  // The match found at `pos - 1`, and whether that position still waits to be written.
+  var held = 0
+  var waiting = false
+  while done < n {
+    var here = 0
+    if pos + 2 < n {
+      let h = data[pos].shift_left(10).bit_xor(data[pos + 1].shift_left(5)).bit_xor(data[pos + 2]).bit_and(
+        32767,
+      )
+      let cand = head[h]
+      prev[pos.bit_and(32767)] = cand
+      head[h] = pos
+      let held_len = held.bit_and(511)
+      if cand >= 0 and held_len < lazy {
+        let over = if held_len > 2 { held_len } else { 2 }
+        let tries = if held_len >= 8 { chain / 4 } else { chain }
+        here = cz_longest(
+          data,
+          prev: prev,
+          cand: cand,
+          pos: pos,
+          over: over,
+          chain: tries,
+          nice: nice,
+        )
+        // A three-byte match far away costs more than three literals.
+        if here.bit_and(511) == 3 and here.shift_right(9) > 4096 { here = 0 }
+      }
+    }
+    var tok = -1
+    var take = 0
+    if greedy {
+      if here != 0 { take = here } else { tok = data[pos] }
+    } else if held != 0 and here == 0 {
+      take = held
+      pos -= 1
+    } else if waiting {
+      tok = data[pos - 1]
+    }
+    if take != 0 {
+      let len = take.bit_and(511)
+      tok = take
+      // Enter the positions inside the match (the fast level only for short ones).
+      var p = if greedy { pos + 1 } else { pos + 2 }
+      let stop = pos + len
+      if not greedy or len <= 16 {
+        while p < stop and p + 2 < n {
+          let h = data[p].shift_left(10).bit_xor(data[p + 1].shift_left(5)).bit_xor(data[p + 2]).bit_and(
+            32767,
+          )
+          prev[p.bit_and(32767)] = head[h]
+          head[h] = p
+          p += 1
+        }
+      }
+      pos = stop
+      held = 0
+      waiting = false
+      let c = len_of[len]
+      lfreq[257 + c] += 1
+      dfreq[cz_dist_code(dist_of, back: take.shift_right(9))] += 1
+      done += len
+    } else {
+      if not greedy {
+        held = here
+        waiting = true
+      }
+      pos += 1
+      if tok >= 0 {
+        lfreq[tok] += 1
+        done += 1
+      }
+    }
+    if tok >= 0 {
+      toks[ntok] = tok
+      ntok += 1
+      if ntok == 16384 and done < n {
+        let chunk = cz_block(
+          data,
+          lo: block,
+          hi: done,
+          toks: toks,
+          ntok: ntok,
+          lfreq: lfreq,
+          dfreq: dfreq,
+          codes: codes,
+          acc0: acc,
+          have0: have,
+          last: false,
+        )
+        out.append(chunk.out)
+        acc = chunk.acc
+        have = chunk.have
+        block = done
+        ntok = 0
+        lfreq = cz_zeros(286)
+        dfreq = cz_zeros(30)
+      }
+    }
+  }
+  let chunk = cz_block(
+    data,
+    lo: block,
+    hi: done,
+    toks: toks,
+    ntok: ntok,
+    lfreq: lfreq,
+    dfreq: dfreq,
+    codes: codes,
+    acc0: acc,
+    have0: have,
+    last: true,
+  )
+  out.append(chunk.out)
+  out
+}
+
+fn cz_zlib_compress(data: Bytes, level: CompressLevel) -> Bytes {
+  var head = Bytes.empty()
+  head.push(120)
+  match level {
+    CompressFast => head.push(1)
+    CompressDefault => head.push(156)
+  }
+  var out = cz_deflate(data, level: level, start: head)
+  out.push_u32_be(cz_adler32(data))
+  out
+}
+
+fn cz_gzip_compress(data: Bytes, level: CompressLevel, mtime: Int) -> Bytes {
+  var head = Bytes.empty()
+  head.push(31)
+  head.push(139)
+  head.push(8)
+  head.push(0)
+  head.push_u32_le(mtime)
+  match level {
+    CompressFast => head.push(4)
+    CompressDefault => head.push(0)
+  }
+  // Operating system: unknown.
+  head.push(255)
+  var out = cz_deflate(data, level: level, start: head)
+  out.push_u32_le(cz_crc32(data, lo: 0, hi: data.len(), table: cz_crc_table()))
+  out.push_u32_le(data.len() % 4294967296)
+  out
+}
+
+// ---- the public functions ----
+
+impl Deflate {
+  fn compress(data: Bytes) -> Bytes = cz_deflate(data, level: CompressDefault, start: Bytes.empty())
+
+  fn compress_with(data: Bytes, level: CompressLevel) -> Bytes = cz_deflate(
+    data,
+    level: level,
+    start: Bytes.empty(),
+  )
+
+  // `Err` when the output would pass `max_size` bytes, or anything follows the stream.
+  fn decompress(data: Bytes, max_size: Int) -> Result[Bytes, CompressError]
+    requires max_size >= 0
+  {
+    cz_raw_decompress(data, max_size: max_size)
+  }
+}
+
+impl Zlib {
+  fn compress(data: Bytes) -> Bytes = cz_zlib_compress(data, level: CompressDefault)
+
+  fn compress_with(data: Bytes, level: CompressLevel) -> Bytes = cz_zlib_compress(
+    data,
+    level: level,
+  )
+
+  fn decompress(data: Bytes, max_size: Int) -> Result[Bytes, CompressError]
+    requires max_size >= 0
+  {
+    cz_zlib_decompress(data, max_size: max_size)
+  }
+}
+
+impl Gzip {
+  // Modification time 0, no name.
+  fn compress(data: Bytes) -> Bytes = cz_gzip_compress(data, level: CompressDefault, mtime: 0)
+
+  fn compress_with(data: Bytes, level: CompressLevel, mtime: Int) -> Bytes
+    requires mtime >= 0 and mtime <= 4294967295
+  {
+    cz_gzip_compress(data, level: level, mtime: mtime)
+  }
+
+  // All members, joined. Zero bytes after the last one are ignored.
+  fn decompress(data: Bytes, max_size: Int) -> Result[Bytes, CompressError]
+    requires max_size >= 0
+  {
+    cz_gzip_decompress(data, max_size: max_size)
+  }
+
+  // The header of the first member; the compressed data is not looked at.
+  fn header(data: Bytes) -> Result[GzipHeader, CompressError] {
+    let m = cz_member(data, start: 0, table: cz_crc_table())?
+    Ok(m.header)
+  }
+}

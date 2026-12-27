@@ -1,0 +1,50 @@
+// expect-output: compressed to 132 bytes
+// expect-output: ok 100000
+// expect-output: decompressed data is larger than max_size
+// expect-output: decompressed data is larger than max_size
+// expect-output: ok 200000
+// expect-output: decompressed data is larger than max_size
+// expect-output: decompressed data is larger than max_size
+// expect-output: ok 3
+// expect-output: decompressed data is larger than max_size
+// expect-output: ok 5
+// expect-output: decompressed data is larger than max_size
+// expect-output: ok 0
+// `max_size` bounds what decompression may produce, over all members of a gzip file, whether the
+// data comes from literals, matches or stored blocks: a small stream cannot fill memory.
+import std.compress.{Deflate, Zlib, Gzip, CompressError}
+
+fn said(r: Result[Bytes, CompressError]) -> String {
+  match r {
+    Ok(d) => "ok ${d.len()}"
+    Err(e) => e.message
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let zeros = Bytes.zeros(100000)
+  let bomb = Gzip.compress(zeros)
+  out.print_line("compressed to ${bomb.len()} bytes")
+  out.print_line(said(Gzip.decompress(bomb, max_size: 100000)))
+  out.print_line(said(Gzip.decompress(bomb, max_size: 99999)))
+  out.print_line(said(Gzip.decompress(bomb, max_size: 0)))
+  var two = bomb
+  two.append(bomb)
+  out.print_line(said(Gzip.decompress(two, max_size: 200000)))
+  out.print_line(said(Gzip.decompress(two, max_size: 199999)))
+  out.print_line(said(Zlib.decompress(Zlib.compress(zeros), max_size: 50)))
+  let abc = Bytes.from_text("abc")
+  out.print_line(said(Deflate.decompress(Deflate.compress(abc), max_size: 3)))
+  out.print_line(said(Deflate.decompress(Deflate.compress(abc), max_size: 2)))
+  // A stored block of five bytes.
+  let stored = Bytes.from_text("12345")
+  var block = Bytes.empty()
+  block.push(1)
+  block.push_u16_le(5)
+  block.push_u16_le(65530)
+  block.append(stored)
+  out.print_line(said(Deflate.decompress(block, max_size: 5)))
+  out.print_line(said(Deflate.decompress(block, max_size: 4)))
+  out.print_line(said(Deflate.decompress(Deflate.compress(Bytes.empty()), max_size: 0)))
+}
