@@ -57,7 +57,7 @@ impl HtConn {
     HtTls(t: t) => t.read_line_max(n)
   }
 
-  fn read_exact(self, n: Int) -> Result[List[Int], NetError] = match self {
+  fn read_exact(self, n: Int) -> Result[Bytes, NetError] = match self {
     HtPlain(c: c) => c.read_exact(n)
     HtTls(t: t) => t.read_exact(n)
   }
@@ -176,10 +176,16 @@ fn ht_token(s: String) -> Bool {
   true
 }
 
+// The text of `b`; invalid UTF-8 becomes U+FFFD.
+fn ht_text(b: Bytes) -> String = match b.to_text() {
+  Ok(s) => s
+  Err(_) => String.from_utf8(b.to_list())
+}
+
 // Percent-decoding (and `+` as a space in queries), as UTF-8.
 fn ht_decode(s: String, plus: Bool) -> String {
-  let b = s.to_utf8()
-  var out: List[Int] = []
+  let b = Bytes.from_text(s)
+  var out = Bytes.empty()
   var i = 0
   while i < b.len() {
     let c = b[i]
@@ -191,7 +197,7 @@ fn ht_decode(s: String, plus: Bool) -> String {
       i += 1
     }
   }
-  String.from_utf8(out)
+  ht_text(out)
 }
 
 fn ht_query(s: String) -> Map[String, String] {
@@ -231,7 +237,7 @@ fn ht_headers(c: HtConn, start: Int, limit: Int) -> Result[Map[String, String], 
   var used = start
   while true {
     let line = ht_line(c, budget: limit - used)?
-    used += line.to_utf8().len() + 2
+    used += Bytes.from_text(line).len() + 2
     if used > limit { return Err(ht_fail(431, message: "request header section too large")) }
     if line.is_empty() { return Ok(h) }
     let i = line.find(":").or(-1)
@@ -249,13 +255,13 @@ fn ht_headers(c: HtConn, start: Int, limit: Int) -> Result[Map[String, String], 
   Ok(h)
 }
 
-fn ht_bytes(c: HtConn, n: Int) -> Result[List[Int], HtFail] = match c.read_exact(n) {
+fn ht_bytes(c: HtConn, n: Int) -> Result[Bytes, HtFail] = match c.read_exact(n) {
   Ok(b) => Ok(b)
   Err(e) => Err(ht_fail(400, message: e.message()))
 }
 
 fn ht_chunked(c: HtConn, max: Int) -> Result[String, HtFail] {
-  var body: List[Int] = []
+  var body = Bytes.empty()
   while true {
     let line = ht_line(c, budget: 1024)?
     let semi = line.find(";").or(line.len())
@@ -264,17 +270,17 @@ fn ht_chunked(c: HtConn, max: Int) -> Result[String, HtFail] {
     if size == 0 {
       while true {
         let t = ht_line(c, budget: 8192)?
-        if t.is_empty() { return Ok(String.from_utf8(body)) }
+        if t.is_empty() { return Ok(ht_text(body)) }
       }
     }
     if body.len() + size > max {
       return Err(ht_fail(413, message: "body larger than ${max} bytes"))
     }
-    body = body.concat(ht_bytes(c, n: size)?)
+    body.append(ht_bytes(c, n: size)?)
     let end = ht_line(c, budget: 2)?
     if not end.is_empty() { return Err(ht_fail(400, message: "chunk not followed by CRLF")) }
   }
-  Ok(String.from_utf8(body))
+  Ok(ht_text(body))
 }
 
 fn ht_rest(c: HtConn, max: Int) -> Result[String, HtFail] = match c.read_rest(max) {
@@ -290,7 +296,7 @@ fn ht_body(c: HtConn, headers: Map[String, String], max: Int, until_close: Bool)
       let n = ht_uint(v.trim())
       if n < 0 { return Err(ht_fail(400, message: "bad Content-Length `" + v + "`")) }
       if n > max { return Err(ht_fail(413, message: "body larger than ${max} bytes")) }
-      Ok(String.from_utf8(ht_bytes(c, n: n)?))
+      Ok(ht_text(ht_bytes(c, n: n)?))
     }
     None => if until_close { ht_rest(c, max: max) } else { Ok("") }
   }
@@ -305,7 +311,7 @@ fn ht_read_request(c: HtConn, limits: HttpLimits) -> Result[Request, HtFail] {
   if not ht_token(method) or not target.starts_with("/") or not parts[2].starts_with("HTTP/1.") {
     return Err(ht_fail(400, message: "malformed request line"))
   }
-  let headers = ht_headers(c, start: first.to_utf8().len() + 2, limit: limits.max_header_bytes)?
+  let headers = ht_headers(c, start: Bytes.from_text(first).len() + 2, limit: limits.max_header_bytes)?
   let body = ht_body(c, headers: headers, max: limits.max_body_bytes, until_close: false)?
   let q = target.find("?").or(-1)
   let path = if q < 0 { target } else { target.slice(0, q) }
@@ -332,7 +338,7 @@ fn ht_response_head(r: Response) -> String {
       head = head + k + ": " + r.headers.get(k).or("") + "\r\n"
     }
   }
-  head + "content-length: ${r.body.to_utf8().len()}\r\nconnection: close\r\n\r\n"
+  head + "content-length: ${Bytes.from_text(r.body).len()}\r\nconnection: close\r\n\r\n"
 }
 
 fn ht_accept(l: TcpListener) -> Result[HtConn, HttpError] = match l.accept() {
@@ -479,7 +485,7 @@ fn ht_read_response(c: HtConn, method: String) -> Result[Response, HtFail] {
   if status < 100 or status > 999 {
     return Err(ht_fail(0, message: "malformed status line `" + first + "`"))
   }
-  let headers = ht_headers(c, start: first.to_utf8().len() + 2, limit: limit)?
+  let headers = ht_headers(c, start: Bytes.from_text(first).len() + 2, limit: limit)?
   let body = if method == "HEAD" or status == 204 or status == 304 {
     ""
   } else {
@@ -530,7 +536,7 @@ pub fn http_request_with(
     }
   }
   if not body.is_empty() or method == "POST" or method == "PUT" or method == "PATCH" {
-    head = head + "content-length: ${body.to_utf8().len()}\r\n"
+    head = head + "content-length: ${Bytes.from_text(body).len()}\r\n"
   }
   ht_sent(c.write_text(head + "\r\n" + body))?
   let r = ht_read_response(c, method: method)

@@ -82,8 +82,8 @@ must finish within 30 s.
 
 ### `TlsStream` and `TlsListener`
 
-`TlsStream` reads and writes like a `TcpStream` (docs/net.md) and uses `NetError`: `read(n)`,
-`read_exact(n)`, `read_line()`, `read_line_max(n)`, `read_rest(max)`, `write(bytes)`,
+`TlsStream` reads and writes like a `TcpStream` (docs/net.md), bytes as `Bytes`, and uses `NetError`: `read(n)`,
+`read_exact(n)`, `read_line()`, `read_line_max(n)`, `read_rest(max)`, `write(data: Bytes)`,
 `write_text(s)`, `peer_addr()`, `local_addr()`, `set_timeout(d)`, `clear_timeout()`. Besides:
 
 | Method | Result |
@@ -126,7 +126,7 @@ a record that fails authentication (tampering in transit) is
 `NetOther("tls: a TLS record failed authentication (bad_record_mac)")`, a fatal alert from the
 peer is `NetOther("tls: the peer sent the alert ...")`, and a connection that ends without
 close_notify is `NetOther("tls: the connection closed without a TLS close_notify (the data may
-be truncated)")`. The peer's close_notify is the end of the stream (`read` returns `[]`,
+be truncated)")`. The peer's close_notify is the end of the stream (`read` returns empty `Bytes`,
 `read_line` returns `None`). A stream that failed stays failed.
 
 ### HTTPS in `std.http`

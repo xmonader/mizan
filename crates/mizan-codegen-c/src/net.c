@@ -197,28 +197,13 @@ static int64_t mz_net_count(V v, const char *site) {
     if (n < 0) mz_panicf(site, "byte count %lld is negative", (long long)n);
     return n;
 }
-static char *mz_net_bytes(V l, int64_t *len, const char *site) {
-    int64_t n = l.t == T_LIST ? VEC(l)->len : 0;
-    char *p = mz_alloc((size_t)(n ? n : 1));
-    for (int64_t i = 0; i < n; i++) {
-        int64_t x = VEC(l)->a[i].u.i;
-        if (x < 0 || x > 255) { free(p); mz_panicf(site, "byte %lld is out of range 0..=255", (long long)x); }
-        p[i] = (char)x;
-    }
-    *len = n;
-    return p;
+/* The bytes of a `Bytes` argument, not copied: the caller holds the value while the task is
+ * parked. Never NULL, since the TLS engine takes it as a slice. */
+static const char *mz_net_data(V v, int64_t *len) {
+    *len = BYT(v)->len;
+    return BYT(v)->p ? (const char *)BYT(v)->p : "";
 }
-static V mz_net_list(const char *p, int64_t n) {
-    MzVec *o = mz_vec_new(n);
-    for (int64_t i = 0; i < n; i++) mz_vec_push(o, mz_int((unsigned char)p[i]));
-    return mz_obj(T_LIST, o);
-}
-static V mz_net_text(const char *p, int64_t n) {
-    V l = mz_net_list(p, n);
-    V s = mz_s_str_from_utf8(l, MZ_UNIT, NULL);
-    mz_drop(l);
-    return s;
-}
+static V mz_net_text(const char *p, int64_t n) { return mz_utf8_lossy((const unsigned char *)p, n); }
 static int64_t mz_dur_arg(V v) { return (v.t == T_DUR || v.t == T_INT) && v.u.i > 0 ? v.u.i : 0; }
 
 /* The retry state of one blocking operation. */
@@ -624,12 +609,21 @@ BI(tcp_shutdown) {
 #endif
     return MZ_UNIT;
 }
-static V mz_take_list(MzNet *n, int64_t k) {
-    int64_t got;
-    char *p = mz_buf_take(n, k, &got);
-    V l = mz_net_list(p, got);
-    free(p);
-    return l;
+/* Up to `k` buffered bytes as `Bytes`. A large read of the whole buffer takes the buffer itself,
+ * so those bytes are held once. */
+static V mz_take_bytes(MzNet *n, int64_t k) {
+    if (k > n->blen) k = n->blen;
+    if (k == n->blen && k >= 65536) {
+        MzBytes *b = mz_bytes_new(k, 0);
+        b->p = mz_realloc(n->buf, (size_t)k);
+        b->cap = k;
+        n->buf = NULL; n->blen = n->bcap = 0;
+        return mz_obj(T_BYTES, b);
+    }
+    V v = mz_bytes_from(n->buf, k);
+    if (k) memmove(n->buf, n->buf + k, (size_t)(n->blen - k));
+    n->blen -= k;
+    return v;
 }
 BI(tcp_read) {
     UNUSED;
@@ -638,7 +632,7 @@ BI(tcp_read) {
     MzPoll p = mz_poll_for(n);
     V e;
     if (n->blen == 0 && mz_fill(n, &p, site, &e) < 0) return e;
-    return mz_ok(mz_take_list(n, k));
+    return mz_ok(mz_take_bytes(n, k));
 }
 BI(tcp_read_exact) {
     UNUSED;
@@ -651,7 +645,7 @@ BI(tcp_read_exact) {
         if (got < 0) return e;
         if (got == 0) return mz_net_closed();
     }
-    return mz_ok(mz_take_list(n, k));
+    return mz_ok(mz_take_bytes(n, k));
 }
 static V mz_read_line(MzNet *n, int64_t max, const char *site) {
     MzPoll p = mz_poll_for(n);
@@ -712,10 +706,8 @@ static V mz_tcp_write(V r, const char *data, int64_t len, const char *site) {
 BI(tcp_write) {
     UNUSED;
     int64_t len;
-    char *d = mz_net_bytes(a0, &len, site);
-    V v = mz_tcp_write(r, d, len, site);
-    free(d);
-    return v;
+    const char *d = mz_net_data(a0, &len);
+    return mz_tcp_write(r, d, len, site);
 }
 BI(tcp_write_text) { UNUSED; return mz_tcp_write(r, STR(a0)->s, STR(a0)->len, site); }
 
@@ -754,10 +746,8 @@ static V mz_udp_send(V r, const char *data, int64_t len, V to, const char *site)
 BI(udp_send_to) {
     UNUSED;
     int64_t len;
-    char *d = mz_net_bytes(a0, &len, site);
-    V v = mz_udp_send(r, d, len, a1, site);
-    free(d);
-    return v;
+    const char *d = mz_net_data(a0, &len);
+    return mz_udp_send(r, d, len, a1, site);
 }
 BI(udp_send_text_to) { UNUSED; return mz_udp_send(r, STR(a0)->s, STR(a0)->len, a1, site); }
 BI(udp_recv_from) {
@@ -775,7 +765,7 @@ BI(udp_recv_from) {
         if (k >= 0) {
             char *from = mz_sockaddr_text((struct sockaddr *)&ss);
             if (!mz_net_desc[NE_DATAGRAM]) mz_panic(site, "internal error: std.net is not loaded");
-            V f[3] = {mz_cstr(from), mz_net_list(buf, k), mz_net_text(buf, k)};
+            V f[3] = {mz_cstr(from), mz_bytes_from(buf, k), mz_net_text(buf, k)};
             free(from); free(buf);
             return mz_ok(mz_agg(T_REC, mz_net_desc[NE_DATAGRAM], f));
         }

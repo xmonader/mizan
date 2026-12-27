@@ -97,8 +97,6 @@ Limits:
 
 - A byte cannot be passed as an `inout` argument (`M0305`): copy it to a `var` and store it back.
 - `@total` and `@proved` code cannot use `Bytes` (`M0910`).
-- `std.net` and `std.tls` still take and return `List[Int]`; convert with `to_list` and
-  `Bytes.from_list`.
 
 ### Map and Set
 

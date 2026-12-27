@@ -162,13 +162,13 @@ fn serve(l: TcpListener) -> Result[Int, NetError] {
 fn client(net: Net, port: Int) -> Result[String, NetError] {
   let c = net.connect("127.0.0.1:${port}")?
   c.write_text("hello\r\nworld\n")?
-  c.write([98, 121, 101, 10])?
+  c.write(Bytes.from_text("bye\n"))?
   c.shutdown()
   var got = ""
   while true {
     let chunk = c.read(3)?
     if chunk.is_empty() { return Ok(got) }
-    got = got + String.from_utf8(chunk)
+    got = got + String.from_utf8(chunk.to_list())
   }
   Ok(got)
 }
@@ -208,9 +208,9 @@ fn run(net: Net) -> Result[String, NetError] {
   b.set_timeout(5.seconds)
   a.send_text_to("ping", "127.0.0.1:${b.port()}")?
   let d = b.recv_from(1500)?
-  b.send_to([112, 111, 110, 103], d.from)?
+  b.send_to(Bytes.from_text("pong"), d.from)?
   let e = a.recv_from(1500)?
-  Ok(d.text + " " + e.text + " ${e.data} " + (if e.from == b.local_addr() { "from b" } else { "from ?" }))
+  Ok(d.text + " " + e.text + " ${e.data.to_list()} " + (if e.from == b.local_addr() { "from b" } else { "from ?" }))
 }
 
 fn main(sys: System) -> Unit {

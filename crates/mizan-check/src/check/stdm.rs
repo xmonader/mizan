@@ -179,7 +179,7 @@ impl<'a> Ck<'a> {
             (Named(s, _), _) if matches!(s.as_str(), "Net" | "TcpListener" | "TcpStream" | "UdpSocket" | "TlsStream" | "TlsListener") => {
                 let r = |t: Ty| Ty::result(t, Ty::named("NetError"));
                 let tr = |t: Ty| Ty::result(t, Ty::named("TlsError"));
-                let bytes = || Ty::list(Int);
+                let bytes = || Ty::named("Bytes");
                 // A TLS stream reads and writes like a TCP stream (same built-ins, NetError).
                 let s = if s == "TlsStream" && matches!(name, "read" | "read_exact" | "read_line" | "read_line_max" | "read_rest" | "write" | "write_text" | "peer_addr") { "TcpStream" } else { s.as_str() };
                 match (s, name) {

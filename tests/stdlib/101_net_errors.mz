@@ -53,7 +53,7 @@ fn udp(net: Net) -> Result[String, NetError] {
     Ok(_) => "sent?"
     Err(e) => e.message()
   }
-  let bad = match w.send_to([1], "nowhere") {
+  let bad = match w.send_to(Bytes.zeros(1), "nowhere") {
     Ok(_) => "sent?"
     Err(e) => e.code()
   }

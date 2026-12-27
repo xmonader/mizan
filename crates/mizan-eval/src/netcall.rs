@@ -57,8 +57,16 @@ fn dur_ms(v: &Value) -> u64 {
     }
 }
 
-fn bytes<'a>(b: &[u8]) -> Value<'a> {
-    Value::List(Rc::new(b.iter().map(|x| Value::Int(i64::from(*x))).collect()))
+fn bytes<'a>(b: Vec<u8>) -> Value<'a> {
+    Value::Bytes(Rc::new(b))
+}
+
+/// The buffer of a `Bytes` argument, shared, not copied.
+fn bytes_arg(v: &Value) -> Rc<Vec<u8>> {
+    match v {
+        Value::Bytes(b) => b.clone(),
+        _ => Rc::default(),
+    }
 }
 
 pub(super) fn wrap<'a>(obj: Obj) -> Value<'a> {
@@ -102,18 +110,6 @@ impl<'a> Interp<'a> {
         let until = p.deadline.map_or(now + step, |d| d.min(now + step));
         self.block_on(format!("wait for {what} (I/O)"), Vec::new(), Some(until), span)?;
         Ok(true)
-    }
-
-    fn bytes_arg(&self, v: &Value<'a>, span: Span) -> R<'a, Vec<u8>> {
-        let mut out = Vec::new();
-        for x in list_of(v).iter() {
-            let n = int(x);
-            if !(0..=255).contains(&n) {
-                return self.panic(span, format!("byte {n} is out of range 0..=255"));
-            }
-            out.push(n as u8);
-        }
-        Ok(out)
     }
 
     fn count_arg(&self, v: &Value<'a>, span: Span) -> R<'a, usize> {
@@ -217,7 +213,7 @@ impl<'a> Interp<'a> {
                         return Ok(Some(e));
                     }
                 }
-                ok(bytes(&Self::take(o, n)))
+                ok(bytes(Self::take(o, n)))
             }
             (Obj::Stream(..) | Obj::Tls(..), "tcp_read_exact") => {
                 let n = self.count_arg(a0, span)?;
@@ -229,7 +225,7 @@ impl<'a> Interp<'a> {
                         Err(e) => return Ok(Some(e)),
                     }
                 }
-                ok(bytes(&Self::take(o, n)))
+                ok(bytes(Self::take(o, n)))
             }
             (Obj::Stream(..) | Obj::Tls(..), "tcp_read_line" | "tcp_read_line_max") => {
                 let max = if m == "tcp_read_line" { 65536 } else { self.count_arg(a0, span)? };
@@ -255,14 +251,14 @@ impl<'a> Interp<'a> {
                 ok(text(&Self::take(o, usize::MAX)))
             }
             (Obj::Stream(..) | Obj::Tls(..), "tcp_write" | "tcp_write_text") => {
-                let data = if m == "tcp_write" { self.bytes_arg(a0, span)? } else { str_of(a0).as_bytes().to_vec() };
+                let data = if m == "tcp_write" { bytes_arg(a0) } else { Rc::new(str_of(a0).as_bytes().to_vec()) };
                 match self.write_all(o, &data, span)? {
                     Ok(()) => ok(Value::Unit),
                     Err(e) => e,
                 }
             }
             (Obj::Udp(_, p), "udp_send_to" | "udp_send_text_to") => {
-                let data = if m == "udp_send_to" { self.bytes_arg(a0, span)? } else { str_of(a0).as_bytes().to_vec() };
+                let data = if m == "udp_send_to" { bytes_arg(a0) } else { Rc::new(str_of(a0).as_bytes().to_vec()) };
                 let to = str_of(a1);
                 let Some((h, port)) = split_addr(&to) else { return Ok(Some(bad_addr(&to))) };
                 if !p.allows(&h, port) {
@@ -355,7 +351,9 @@ impl<'a> Interp<'a> {
     fn take(o: &NetObj, n: usize) -> Vec<u8> {
         let (Obj::Stream(_, b) | Obj::Tls(_, b)) = &o.obj else { return Vec::new() };
         let mut b = b.borrow_mut();
-        let n = n.min(b.len());
+        if n >= b.len() {
+            return std::mem::take(&mut *b);
+        }
         b.drain(..n).collect()
     }
 
@@ -480,7 +478,7 @@ impl<'a> Interp<'a> {
             match r {
                 Ok((k, from)) => {
                     let d = &buf[..k];
-                    let fields = vec![(Rc::from("from"), string(from.to_string())), (Rc::from("data"), bytes(d)), (Rc::from("text"), text(d))];
+                    let fields = vec![(Rc::from("from"), string(from.to_string())), (Rc::from("data"), bytes(d.to_vec())), (Rc::from("text"), text(d))];
                     return Ok(ok(Value::Record(Rc::new(Rec { name: "Datagram".into(), fields }))));
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
