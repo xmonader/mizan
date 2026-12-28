@@ -1307,7 +1307,7 @@ impl<'a> Gen<'a> {
             let mut ok = true;
             for (i, p) in d.params.iter().enumerate() {
                 if p.inout {
-                    self.unsup("M1010", p.span, &format!("the `inout` parameter `{}` of an exported function (it cannot cross the C ABI); that", p.name));
+                    self.unsup("M1010", p.span, &format!("`inout` parameters (`{}`) of exported functions", p.name));
                     ok = false;
                     continue;
                 }

@@ -167,6 +167,11 @@ fn exported_functions_link_into_a_c_program() {
         let o = Command::new(&exe).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout), "add(40, 2) = 42\nnorm(3, 4) = 5.0\nis_even(7) = 0, is_even(8) = 1\nfib(50) = 12586269025\nadd_bytes(200, 100) = 44\nwiden(4000000000) = 16000000000\n", "{f:?}");
     }
+    // A C caller could not lend a Mizan variable.
+    for b in ["c", "llvm"] {
+        let (c, _, err) = mizan(&["build", "--lib", "--backend", b, ffi("export_inout.mz").to_str().unwrap(), "-o", tmp("export_inout").join("x").to_str().unwrap()]);
+        assert!(c != 0 && err.contains("error[M1010]") && err.contains("`inout` parameters (`n`) of exported functions"), "{b}: {err}");
+    }
     // The interpreter ignores `@export`.
     let (c, out, _) = mizan(&["run", ffi("export").to_str().unwrap()]);
     assert_eq!((c, out.as_str()), (0, "5 true 55\n"));

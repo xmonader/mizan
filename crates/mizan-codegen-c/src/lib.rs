@@ -1338,7 +1338,7 @@ impl<'a> Gen<'a> {
             let mut args = Vec::new();
             for (i, p) in d.params.iter().enumerate() {
                 if p.inout {
-                    self.unsup("M1010", p.span, &format!("the `inout` parameter `{}` of an exported function (it cannot cross the C ABI); that", p.name));
+                    self.unsup("M1010", p.span, &format!("`inout` parameters (`{}`) of exported functions", p.name));
                     continue;
                 }
                 let Some((ct, wrap, _)) = export_type(p.ty.as_ref()).filter(|t| t.0 != "void") else {
