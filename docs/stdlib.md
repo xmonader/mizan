@@ -373,8 +373,8 @@ language, so the comparison is always given.
 | Function | Description | Cost |
 | --- | --- | --- |
 | `Heap.empty(before:)`, `Heap.from_list(xs, before:)` | empty heap; a heap of `xs` (the list is not changed) | O(1); O(n) |
-| `Heap.push(inout h, x:)` | add an element | O(log n) |
-| `Heap.pop(inout h) -> Option[T]` | remove the element that comes out first | O(log n) |
+| `h.push(x)` | add an element | O(log n) |
+| `h.pop() -> Option[T]` | remove the element that comes out first | O(log n) |
 | `h.peek() -> Option[T]`, `h.len()`, `h.is_empty()` | the first element, without removing it; size | O(1) |
 | `h.into_sorted() -> List[T]` | all elements in pop order; `h` is not changed | O(n log n) |
 
@@ -384,14 +384,14 @@ where nothing is stored). The buffer doubles when full (at least 8 slots).
 | Function | Description | Cost |
 | --- | --- | --- |
 | `Deque.empty()`, `Deque.from_list(xs)` | empty deque; a deque of `xs` in order | O(1); O(n) |
-| `Deque.push_back(inout d, x:)`, `Deque.push_front(inout d, x:)` | add at one end | amortized O(1) |
-| `Deque.pop_back(inout d) -> Option[T]`, `Deque.pop_front(inout d) -> Option[T]` | remove at one end | O(1) |
+| `d.push_back(x)`, `d.push_front(x)` | add at one end | amortized O(1) |
+| `d.pop_back() -> Option[T]`, `d.pop_front() -> Option[T]` | remove at one end | O(1) |
 | `d.front()`, `d.back()`, `d.get(i) -> Option[T]` | read at an end or at position `i` from the front (`None` out of range) | O(1) |
 | `d.len()`, `d.is_empty()` | size | O(1) |
 | `d.to_list() -> List[T]` | elements from front to back | O(capacity), at most about twice the peak length |
 
-Both types are values: after `var b = a`, changing `b` leaves `a` unchanged. The mutating functions
-take `inout` parameters, because a method's receiver cannot be `inout`.
+Both types are values: after `var b = a`, changing `b` leaves `a` unchanged. `push` and `pop`
+are `inout self` methods, so `h` and `d` must be variables (or a field or element of one).
 
 Measured on the native backend (`mizan build`, 100 000, 200 000 and 400 000 pushes followed by the same
 number of pops, minimum of five runs; the machine was shared, so absolute times are rough):
@@ -420,12 +420,6 @@ number of pushes followed by pops:
 
 Limits:
 
-- `inout self` is rejected (`M0208`), so the modules take the container as an `inout` parameter
-  (`Heap.push(inout h, x: 3)`).
-- In the interpreter an `inout` call still copies the value at its first write, so n such calls take
-  O(n^2), when the function has an `ensures` clause (the value before the call is kept for `old`), when
-  the variable holds a resource (the caller keeps it, to drop it if the call panics), or when it is a
-  field of actor state.
 - The `before` closure is kept in the record and is called through a local (`let f = h.before; f(a, b)`).
 
 ## std.toml (*Mizan*, both backends)

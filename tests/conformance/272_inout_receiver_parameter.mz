@@ -1,5 +1,5 @@
-// The alternative to `inout self`: the receiver is a named `inout` parameter, called through the
-// type. `sink self` still takes the receiver.
+// A mutating function of a type with a named `inout` parameter instead of `inout self`, called
+// through the type. `sink self` still takes the receiver.
 // expect-output: [1, 3]
 // expect-output: [1, 3, 4]
 // expect-output: [5, 9]
