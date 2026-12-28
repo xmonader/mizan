@@ -1100,27 +1100,55 @@ fn slow_clients_are_cut_off_and_do_not_block_others() {
     }
 }
 
-const PANIC: &str = r#"import std.http.{Request, Response, HttpServer}
+const PANIC: &str = r#"import std.http.{Request, Response, HttpServer, HttpHeaders, HttpExchange, HttpStreamHandler}
 
 fn say(out: Out, s: String) {
   let _ = out.print_line(s)
 }
 
-fn main(sys: System) -> Unit {
-  let (tx, rx) = channel[Int](capacity: 1)
-  let handler: fn(Request) -> Response = fn(req) => {
-    if req.path == "/boom" {
-      let none: List[Int] = []
-      let v = none[3]
+fn pick(xs: List[Int], i: Int) -> Int = xs[i]
+
+record Pieces {}
+
+impl HttpStreamHandler for Pieces {
+  fn handle(self, inout exchange: HttpExchange) {
+    let path = exchange.request.path
+    if path == "/before" {
+      let v = pick([1], i: 3)
     }
-    if req.path == "/block" {
-      let v = rx.recv()
+    let _ = exchange.start(200, headers: HttpHeaders.empty())
+    let _ = exchange.write(Bytes.from_text("first"))
+    if path == "/after" {
+      let v = pick([1], i: 3)
     }
-    Response.text(200, body: "fine")
+    let _ = exchange.finish()
   }
-  let server = HttpServer.newSETTINGS
+}
+
+fn plain(req: Request) -> Response {
+  let (tx, rx) = channel[Int](capacity: 1)
+  if req.path == "/boom" {
+    let v = pick([1], i: 3)
+  }
+  if req.path == "/block" {
+    let n = scope(deadline: none) { s =>
+      let t = s.spawn(fn() {
+        select {
+          after 30.millis => {}
+        }
+        tx.send(7)
+      })
+      rx.recv().or(0)
+    }
+    return Response.text(200, body: "waited for ${n}")
+  }
+  Response.text(200, body: "fine")
+}
+
+fn main(sys: System) -> Unit {
+  let server = HttpServer.new().with_max_connections(2).with_max_requests(6)
   match sys.net.listen("127.0.0.1:PORT") {
-    Ok(l) => match server.serve(l, handler: handler) {
+    Ok(l) => match server.SERVE {
       Ok(_) => say(sys.out, s: "served")
       Err(e) => say(sys.out, s: e.message())
     }
@@ -1130,31 +1158,114 @@ fn main(sys: System) -> Unit {
 "#;
 
 #[test]
-fn a_panic_in_a_handler_ends_the_server_unless_it_isolates_calls() {
-    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+fn a_panic_in_a_handler_ends_only_its_connection() {
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n");
     for (b, schedule) in backends().into_iter().flat_map(|b| [(b, "parallel"), (b, "deterministic")]) {
-        for isolated in [false, true] {
+        for serve in ["serve(l, handler: plain)", "serve_stream(l, handler: Pieces())"] {
             let port = free_port();
-            let settings = if isolated { "().with_max_requests(5).with_max_connections(2).with_panic_isolation()" } else { "()" };
-            let p = write_prog(&format!("panic_{b:?}_{schedule}_{isolated}"), &PANIC.replace("PORT", &port.to_string()).replace("SETTINGS", settings));
+            let streams = serve.contains("stream");
+            let p = write_prog(&format!("panic_{b:?}_{schedule}_{streams}"), &PANIC.replace("PORT", &port.to_string()).replace("SERVE", serve));
             let mut c = command(b, &p);
             let child = c.env("MIZAN_SCHEDULE", schedule).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-            assert!(exchange(port, get("/").as_bytes()).ends_with("fine"), "{b:?} {schedule} {isolated}");
-            if isolated {
-                for path in ["/boom", "/block", "/boom"] {
-                    let got = exchange(port, get(path).as_bytes());
-                    assert!(got.starts_with("HTTP/1.1 500 ") && got.contains("\r\nconnection: close\r\n"), "{b:?} {schedule} {path}: {got}");
+            let end = "Connection: close\r\n";
+            let ask = |path: &str| exchange(port, get(path).replacen("Host: x\r\n", &format!("Host: x\r\n{end}"), 1).as_bytes());
+            let paths = if streams { ["/", "/before", "/after", "/before", "/after", "/"] } else { ["/", "/boom", "/block", "/boom", "/boom", "/"] };
+            for path in paths {
+                // A failing call ends a connection the client would keep.
+                let got = if path == "/" || path == "/block" { ask(path) } else { exchange(port, get(path).as_bytes()) };
+                let what = format!("{b:?} {schedule} {path}: {got}");
+                assert!(!got.contains("out of bounds"), "{what}");
+                match path {
+                    "/boom" | "/before" => assert!(got.starts_with("HTTP/1.1 500 ") && got.contains("\r\nconnection: close\r\n") && got.ends_with("\r\n\r\nthe handler failed\n"), "{what}"),
+                    "/after" => assert!(got.starts_with("HTTP/1.1 200 ") && got.ends_with("\r\n5\r\nfirst\r\n"), "{what}"),
+                    "/block" => assert!(got.ends_with("waited for 7"), "{what}"),
+                    _ if streams => assert!(got.ends_with("\r\n5\r\nfirst\r\n0\r\n\r\n"), "{what}"),
+                    _ => assert!(got.ends_with("fine"), "{what}"),
                 }
-                assert!(exchange(port, get("/").as_bytes()).ends_with("fine"), "{b:?} {schedule}");
-                assert_eq!(finish(child).trim(), "served", "{b:?} {schedule}");
-            } else {
-                // Closed without an answer; the program ends with the panic.
-                assert_eq!(exchange(port, get("/boom").as_bytes()), "", "{b:?} {schedule}");
-                let o = child.wait_with_output().unwrap();
-                let err = String::from_utf8_lossy(&o.stderr);
-                assert!(!o.status.success() && err.contains("index 3 is out of bounds"), "{b:?} {schedule}: {err}");
-                assert!(o.stdout.is_empty(), "{b:?} {schedule}");
             }
+            let o = child.wait_with_output().unwrap();
+            let err = String::from_utf8_lossy(&o.stderr);
+            assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "served", "{b:?} {schedule}: {err}");
+            let panics = if streams { 4 } else { 3 };
+            assert_eq!(err.matches("panic: index 3 is out of bounds for a list of length 1\n").count(), panics, "{b:?} {schedule}: {err}");
+            assert_eq!(err.matches("  = contained in task #").count(), panics, "{b:?} {schedule}: {err}");
+        }
+    }
+}
+
+const STOP: &str = r#"import std.http.{Request, Response, HttpServer}
+
+fn say(out: Out, s: String) {
+  let _ = out.print_line(s)
+}
+
+fn main(sys: System) -> Unit {
+  let (stop, stopped) = channel[Bool](capacity: 1)
+  let (never, silent) = channel[Bool](capacity: 1)
+  let handler: fn(Request) -> Response = fn(req) => {
+    match req.path {
+      "/stop" => stop.send(true)
+      "/slow" => {
+        select {
+          after 700.millis => {}
+        }
+      }
+      "/stuck" => {
+        let _ = silent.recv()
+      }
+      _ => ()
+    }
+    Response.text(200, body: "done " + req.path)
+  }
+  let server = HttpServer.new().with_idle_timeout(20.seconds).with_stop(stopped, limit: LIMIT)
+  match sys.net.listen("127.0.0.1:PORT") {
+    Ok(l) => match server.serve(l, handler: handler) {
+      Ok(_) => say(sys.out, s: "stopped")
+      Err(e) => say(sys.out, s: e.message())
+    }
+    Err(e) => say(sys.out, s: e.message())
+  }
+}
+"#;
+
+/// A stopped server closes idle connections, lets requests in progress end within the limit,
+/// cancels the others and returns.
+#[test]
+fn a_running_server_stops_cleanly() {
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+    for (b, schedule) in backends().into_iter().flat_map(|b| [(b, "parallel"), (b, "deterministic")]) {
+        for (path, limit) in [("/slow", "15.seconds"), ("/stuck", "500.millis")] {
+            let port = free_port();
+            let p = write_prog(&format!("stop_{b:?}_{schedule}_{}", &path[1..]), &STOP.replace("PORT", &port.to_string()).replace("LIMIT", limit));
+            let mut c = command(b, &p);
+            let child = c.env("MIZAN_SCHEDULE", schedule).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            assert!(exchange(port, PLAIN.as_bytes()).ends_with("done /"), "{b:?} {schedule}");
+            // One connection kept idle after a request, one that never sent any.
+            let idle = {
+                let req = get("/first");
+                std::thread::spawn(move || exchange(port, req.as_bytes()))
+            };
+            let silent = std::thread::spawn(move || exchange(port, b""));
+            let busy = {
+                let req = get(path);
+                std::thread::spawn(move || exchange(port, req.as_bytes()))
+            };
+            std::thread::sleep(Duration::from_millis(300));
+            let start = Instant::now();
+            let last = exchange(port, get("/stop").as_bytes());
+            assert!(last.ends_with("done /stop"), "{b:?} {schedule}: {last}");
+            let (idle, silent, busy) = (idle.join().unwrap(), silent.join().unwrap(), busy.join().unwrap());
+            let what = format!("{b:?} {schedule} {path}: {busy}");
+            assert!(idle.ends_with("done /first") && silent.is_empty(), "{what} {idle} {silent}");
+            if path == "/slow" {
+                assert!(busy.ends_with("done /slow"), "{what}");
+            } else {
+                assert!(busy.starts_with("HTTP/1.1 500 "), "{what}");
+            }
+            let o = child.wait_with_output().unwrap();
+            let (out, err) = (String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            assert!(o.status.success() && out.trim() == "stopped" && err.is_empty(), "{what}: {out}{err}");
+            assert!(start.elapsed() < Duration::from_secs(8), "{what}: {:?}", start.elapsed());
         }
     }
 }
