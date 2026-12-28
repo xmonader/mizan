@@ -1,0 +1,118 @@
+// Contained tasks that change maps of many leaves, tuples, strings, lists and bytes in place, on
+// their own values and on values that came from outside, then finish or panic half way. What
+// crosses stays right for the tasks that still have it.
+record Item {
+  id: Int
+  name: String
+  pair: (Int, List[Int])
+}
+
+record Box {
+  m: Map[Int, String]
+  item: Item
+  b: Bytes
+}
+
+const TABLE: Map[Int, (Int, String)] = table(400)
+
+const NAMES: List[(String, Int)] = [("a".repeat(3), 1), ("b".repeat(3), 2)]
+
+fn table(n: Int) -> Map[Int, (Int, String)] {
+  var m: Map[Int, (Int, String)] = Map.empty()
+  for i in 0..<n {
+    m[i] = (i, "t${i}")
+  }
+  m
+}
+
+fn numbers(n: Int) -> Map[Int, String] {
+  var m: Map[Int, String] = Map.empty()
+  for i in 0..<n {
+    m[i * 7 % n] = "n${i}"
+  }
+  m
+}
+
+fn box(n: Int) -> Box = Box(
+  m: numbers(n),
+  item: Item(id: n, name: "box", pair: (n, [n, n + 1])),
+  b: Bytes.zeros(3),
+)
+
+fn odd(n: Int) -> Result[Int, String] = if n % 2 == 1 { Ok(n) } else { Err("even ${n}") }
+
+fn held(n: Int) -> Result[Int, String] = Ok(("k${n}" + "x").len() + [n, n].len() * odd(n)?)
+
+fn pick(xs: List[Int], i: Int) -> Int = xs[i]
+
+fn change(b: Box, k: Int, stop: Int) -> Box {
+  var c = b
+  for i in 0..<300 {
+    c.m[i] = "c${i + k}"
+    c.m.remove(i * 3)
+    c.item.name += "+"
+    c.item.pair.0 += 1
+    c.item.pair.1.push(i)
+    c.b.push(i % 256)
+    c.item = c.item with { id: i }
+    if held(i).is_err() and i == stop { let _ = pick(c.item.pair.1, i: 100000) }
+  }
+  c
+}
+
+fn size(b: Box) -> String = "${b.m.len()} ${b.item.name.len()} ${b.item.pair.0} ${b.item.pair.1.len()} ${b.b.len()} ${b.item.id}"
+
+fn first(k: Int, stop: Int) -> Int {
+  var t = TABLE
+  var ns = NAMES
+  t[k] = (k, "mine")
+  ns[0].0 += "!"
+  ns[1].1 += k
+  let got = pick([1, 2, 3], i: stop)
+  t.len() + ns[0].0.len() + ns[1].1 + got
+}
+
+fn main(sys: System) {
+  let out = sys.out
+  let base = box(500)
+  scope(deadline: none) { s =>
+    // The constants are first used in a task whose panic is contained.
+    let a = s.spawn_isolated(fn() => first(5, stop: 9))
+    out.print_line("${a.join().is_err()}")
+    let b = s.spawn_isolated(fn() => first(1000, stop: 1))
+    out.print_line("${b.join()}")
+    out.print_line("${TABLE.len()} ${TABLE[5]} ${NAMES}")
+    let (tx, rx) = channel[Box](capacity: 4)
+    let ts = (0..<6).to_list().map(
+      fn(k) => s.spawn_isolated(fn() {
+        let mine = change(base, k: k, stop: if k % 2 == 0 { 1000 } else { 50 * k })
+        let sent = tx.try_send(mine).is_ok()
+        let more = change(mine, k: k + 1, stop: if k == 4 { 250 } else { 1000 })
+        (k, size(mine), more)
+      }),
+    )
+    for t in ts {
+      match t.join() {
+        Ok(r) => {
+          var mine = r.2
+          mine.m[9999] = "last"
+          mine.item.pair.1.push(1)
+          out.print_line("${r.0} ${r.1} | ${size(r.2)} | ${size(mine)}")
+        }
+        Err(p) => { out.print_line(p.message) }
+      }
+    }
+    for i in 0..<3 {
+      match rx.recv() {
+        Some(x) => {
+          var y = x
+          y.m.remove(1)
+          y.item.name += "?"
+          out.print_line("${size(x)} | ${size(y)}")
+        }
+        None => {}
+      }
+    }
+  }
+  out.print_line(size(base))
+}

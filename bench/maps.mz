@@ -1,0 +1,33 @@
+// Benchmark: maps and sets: 30 000 inserts in scattered order, lookups, counting by string key,
+// removal, iteration and set membership.
+fn main(sys: System) {
+  let n = 30000
+  var m: Map[Int, Int] = Map.empty()
+  for i in 0..<n {
+    m[i * 7919 % 1000003] = i
+  }
+  var hits = 0
+  for i in 0..<1000000 {
+    match m.get(i) {
+      Some(v) => { hits += v % 2 }
+      None => {}
+    }
+  }
+  var counts: Map[String, Int] = Map.empty()
+  for i in 0..<300000 {
+    let k = "key${i * 31 % 5000}"
+    counts[k] = counts.get_or(k, 0) + 1
+  }
+  var seen: Set[Int] = Set.empty()
+  for i in 0..<n {
+    let fresh = seen.insert(i * i % 65537)
+  }
+  var sum = 0
+  for (k, v) in m {
+    if k % 2 == 0 { sum += v }
+  }
+  for i in 0..<n / 2 {
+    m.remove(i * 7919 % 1000003)
+  }
+  sys.out.print_line("${m.len()} ${hits} ${counts.len()} ${counts["key31"]} ${seen.len()} ${sum}")
+}

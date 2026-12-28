@@ -1,0 +1,54 @@
+// Benchmark: record field reads and updates: an n-body-like integer simulation in a list of records,
+// `with` copies, and small record results.
+record Body {
+  x: Int
+  y: Int
+  vx: Int
+  vy: Int
+}
+
+record State {
+  bodies: List[Body]
+  ticks: Int
+}
+
+record Pair {
+  lo: Int
+  hi: Int
+}
+
+fn order(a: Int, b: Int) -> Pair = if a < b { Pair(lo: a, hi: b) } else { Pair(lo: b, hi: a) }
+
+fn step(inout s: State) {
+  var i = 0
+  while i < s.bodies.len() {
+    let b = s.bodies[i]
+    let p = order(b.x, b: b.y)
+    s.bodies[i].x += b.vx
+    s.bodies[i].y += b.vy
+    if p.hi > 1000 { s.bodies[i].vx = -b.vx }
+    if p.lo < -1000 { s.bodies[i].vy = -b.vy }
+    i += 1
+  }
+  s.ticks += 1
+}
+
+fn main(sys: System) {
+  var bodies: List[Body] = []
+  for i in 0..<100 {
+    bodies.push(Body(x: i, y: -i, vx: i % 7 - 3, vy: i % 5 - 2))
+  }
+  var s = State(bodies: bodies, ticks: 0)
+  for t in 0..<20000 {
+    step(inout s)
+  }
+  var acc = Pair(lo: 0, hi: 0)
+  for i in 0..<2000000 {
+    acc = acc with { lo: acc.lo + i % 3, hi: acc.hi + 1 }
+  }
+  var total = 0
+  for b in s.bodies {
+    total += b.x * 3 + b.y
+  }
+  sys.out.print_line("${total} ${s.ticks} ${acc.lo} ${acc.hi}")
+}

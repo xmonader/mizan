@@ -1,0 +1,154 @@
+// `inout` places of scalars and strings, `inout self`, reads before a change, dynamic calls that
+// a `?` leaves half-evaluated, and resources replaced in fields and elements.
+record Counter {
+  n: Int
+  ratio: Float64
+  lit: Bool
+  small: UInt8
+  text: String
+}
+
+trait Feed {
+  fn feed(inout self, a: List[Int], b: Int) -> Int
+  fn show(self, a: String, b: Int) -> String
+}
+
+impl Feed for Counter {
+  fn feed(inout self, a: List[Int], b: Int) -> Int {
+    self.n += a.len() + b
+    self.text += "${b}"
+    self.n
+  }
+  fn show(self, a: String, b: Int) -> String = "${a}${self.n}${b}"
+}
+
+impl Counter {
+  fn tick(inout self, by: Int) -> Int {
+    self.n += by
+    self.ratio = self.ratio * 2.0
+    self.lit = not self.lit
+    self.small += 1
+    self.text += "t"
+    self.n
+  }
+}
+
+resource record Res {
+  id: Int
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${id}")
+  }
+}
+
+fn bump(inout n: Int) -> Int {
+  n += 1
+  n
+}
+
+fn halve(inout x: Float64) -> Float64 {
+  x = x / 2.0
+  x
+}
+
+fn flip(inout b: Bool) -> Bool {
+  b = not b
+  b
+}
+
+fn wide(inout b: UInt8) -> UInt8 {
+  b += 3
+  b
+}
+
+fn grow(inout s: String) -> String {
+  s += "+"
+  s + "!"
+}
+
+fn both(inout a: Int, inout b: Int) {
+  a += b
+  b = a * 2
+}
+
+fn odd(n: Int) -> Result[Int, String] = if n % 2 == 1 { Ok(n) } else { Err("even ${n}") }
+
+fn dynamic(d: dyn Feed, n: Int) -> Result[String, String] {
+  Ok(d.show("${n}" + "x", b: odd(n)?))
+}
+
+fn change(inout d: dyn Feed, n: Int) -> Result[Int, String] {
+  Ok(d.feed([n, n], b: odd(n)?))
+}
+
+fn at(inout xs: List[String], i: Int, n: Int) -> Result[Unit, String] {
+  xs[xs[i].len()] = "v" + "${odd(n)?}"
+  xs[i] += "${odd(n + 2)?}"
+  Ok(())
+}
+
+fn main(sys: System) {
+  let out = sys.out
+  var n = 10
+  n += bump(inout n)
+  n = n + bump(inout n) * n
+  var x = 8.0
+  x += halve(inout x)
+  var b = true
+  let c = flip(inout b) or b
+  var u: UInt8 = 200
+  u += wide(inout u) / 4
+  var s = "s"
+  s += grow(inout s)
+  s = s + grow(inout s)
+  out.print_line("${n} ${x} ${b} ${c} ${u} ${s}")
+  var k = Counter(n: 1, ratio: 0.5, lit: false, small: 7, text: "k")
+  let old = k
+  k.n += k.tick(by: k.n + 1)
+  k.text += grow(inout k.text)
+  k.ratio += halve(inout k.ratio)
+  k.small += wide(inout k.small)
+  let f = flip(inout k.lit)
+  both(inout k.n, b: inout n)
+  out.print_line("${old} ${k} ${f} ${n}")
+  var ks = [k, k, old]
+  var i = 0
+  ks[i].n += ks[i + 1].tick(by: bump(inout i))
+  let t = ks[i].tick(
+    by: {
+      i += 1
+      i
+    },
+  )
+  out.print_line("${ks[0].n} ${ks[1].n} ${ks[2].n} ${i} ${t} ${k.n}")
+  var grid = [[1, 2], [3, 4]]
+  let before = grid
+  grid[0][1] += bump(inout grid[0][1])
+  let row = grid[1]
+  grid[1][0] += bump(inout i)
+  out.print_line("${before} ${grid} ${row}")
+  var by: Map[String, Int] = Map.empty()
+  by["a"] = 1
+  by["a"] += bump(inout i)
+  let got = bump(inout by["a"])
+  out.print_line("${by} ${got}")
+  // Early exits.
+  var d: dyn Feed = k
+  let e = d
+  for j in 1..<4 {
+    out.print_line("${dynamic(d, n: j)} ${change(inout d, n: j)}")
+  }
+  out.print_line(e.show("e", b: 0))
+  var xs = ["", "b", "cc"]
+  for j in 0..<3 {
+    let r = at(inout xs, i: j % 2, n: j)
+    out.print_line("${r} ${xs}")
+  }
+  // Resources: the new value is stored, then the old one drops.
+  var rs = [Res(id: 1, out: out), Res(id: 2, out: out)]
+  rs[1] = Res(id: 3, out: out)
+  var r = Res(id: 4, out: out)
+  r = Res(id: 5, out: out)
+  rs[0] = r
+  out.print_line("end")
+}

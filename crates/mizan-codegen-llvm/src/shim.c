@@ -21,6 +21,8 @@ void mzl_sb_done(void *b, V *o) { *o = sb_done((MzSB *)b); free(b); }
 void mzl_vec_from(V *o, int t, V *xs, int64_t n) { *o = mz_vec_from(t, xs, n); }
 void mzl_neg(V *o, V *a, const char *s) { *o = mz_neg(*a, s); }
 void mzl_arith(V *o, int op, V *a, V *b, const char *s) { *o = mz_arith(op, *a, *b, s); }
+void mzl_append(V *p, V *b) { *p = mz_append(*p, *b); }
+MZ_NORET void mzl_panic(const char *s, const char *m) { mz_panic(s, m); }
 MZ_NORET void mzl_ovf(int op, int64_t x, int64_t y, const char *s) { mz_panicf(s, "integer overflow: %lld %s %lld", (long long)x, mz_opsym[op], (long long)y); }
 MZ_NORET void mzl_divzero(int op, int64_t x, const char *s) { mz_panicf(s, "division by zero: %lld %s 0", (long long)x, mz_opsym[op]); }
 int mzl_eq(V *a, V *b) { return mz_eq(*a, *b); }
@@ -36,11 +38,36 @@ V *mzl_mut_field(V *p, int fid, const char *s) { return mz_mut_field(p, fid, s);
 V *mzl_mut_tup(V *p, int64_t i, const char *s) { return mz_mut_tup(p, i, s); }
 V *mzl_mut_index(V *p, V *k, const char *s) { return mz_mut_index(p, *k, s); }
 void mzl_set_index(V *p, V *k, V *val, const char *s) { mz_set_index(p, *k, *val, s); }
+/* Elements and places of statically known type (see the C backend). */
+V *mzl_list_at(V *r, int64_t i, const char *s) { return mz_list_at(*r, i, s); }
+V *mzl_list_ref(V *p, int64_t i, const char *s) { return mz_list_ref(p, i, s); }
+void mzl_list_push(V *p, V *x) { mz_list_push(p, *x); }
+int64_t mzl_list_len(V *r) { return VEC(*r)->len; }
+V *mzl_vec_fld(V *v, int64_t i) { return &VEC(*v)->a[i]; }
+V *mzl_vec_ref(V *p, int64_t i) { return &mz_vec_own(p)->a[i]; }
+V *mzl_agg_ref(V *p, int64_t i) { return &mz_agg_own(p)->f[i]; }
+int64_t mzl_byte_at(V *r, int64_t i, const char *s) { return mz_byte_at(*r, i, s); }
+void mzl_byte_set(V *p, int64_t i, int64_t x, const char *s) { mz_byte_set(p, i, x, s); }
+void mzl_byte_push(V *p, int64_t x, const char *s) { mz_byte_push(p, x, s); }
+int64_t mzl_bytes_len(V *r) { return BYT(*r)->len; }
+int64_t mzl_byte(V *r, int64_t i) { return BYT(*r)->p[i]; }
+int64_t mzl_map_len(V *r) { return MAP(*r)->len; }
+int64_t mzl_str_len0(V *r) { return STR(*r)->len; }
+int64_t mzl_ishl(int64_t x, int64_t n, const char *s) { return mz_ishl(x, n, s); }
+int64_t mzl_ishr(int64_t x, int64_t n, const char *s) { return mz_ishr(x, n, s); }
+void mzl_shift(V *o, V *r, V *n, const char *s, int left) { *o = mz_shift(*r, *n, s, left); }
+int mzl_streq(V *a, V *b) { return mz_streq(*a, *b); }
+/* A loop over the entries of a map: `c` is the position, `h` holds the map. */
+void mzl_cur(MzCur *c, V *h) { *c = mz_cur(MAP(*h)); }
+int mzl_step(MzCur *c, V **k, V **v) { return mz_step(c, k, v); }
+/* The one object of a variant without fields. */
+void mzl_variant0(V *o, const MzDesc *d) { *o = mz_agg(T_VAR, d, NULL); o->u.o->rc = -1; }
 void mzl_recheck(V *p, const char *s) { mz_recheck(*p, s); }
 void mzl_call(V *o, V *f, V *args, const char *s) { *o = mz_call(*f, args, s); }
 int mzl_try_good(V *v, const char *s) { return mz_try_good(*v, s); }
 void mzl_unwrap0(V *o, V *v) { *o = mz_dup(AGG(*v)->f[0]); mz_drop(*v); }
 void mzl_with_copy(V *o, V *v, const char *s) { *o = mz_with_copy(*v, s); }
+void mzl_with_own(V *o, V *v, const char *s) { *o = mz_with_own(*v, s); }
 void mzl_with_field(V *r, int fid, V *val) { mz_with_field(r, fid, *val); }
 void mzl_with_key(V *r, V *k, V *val) { mz_with_key(r, *k, *val); }
 void mzl_iter_list(V *o, V *v, const char *s) { *o = mz_iter_list(*v, s); }

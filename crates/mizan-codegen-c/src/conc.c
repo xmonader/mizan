@@ -124,6 +124,13 @@ void __tsan_switch_to_fiber(void *fiber, unsigned flags);
 #define MZ_FIBER_TO(f) ((void)(f))
 #define MZ_FIBER_FREE(f) ((void)(f))
 #endif
+#if defined(__SANITIZE_ADDRESS__)
+#define MZ_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define MZ_ASAN 1
+#endif
+#endif
 /* 1: parallel unless MIZAN_SCHEDULE says otherwise; `mizan build --schedule deterministic` sets 0. */
 #ifndef MZ_SCHED_DEFAULT
 #define MZ_SCHED_DEFAULT 1
@@ -135,14 +142,31 @@ static void mz_ss_switch(void); /* wasm_tasks.c: tasks are continuations */
 #ifdef MZ_THREADS
 /* A suspended context: a saved stack pointer (the assembly routine) or a `ucontext_t`. */
 #ifdef MZ_ASMCTX
-typedef void *MzCtx;
+typedef void *MzRawCtx;
 #else
-typedef ucontext_t MzCtx;
+typedef ucontext_t MzRawCtx;
+#endif
+#ifdef MZ_ASAN
+/* AddressSanitizer is told of every switch and of the stack it goes to. Without that, the frames a
+ * caught panic leaves by `longjmp` stay poisoned on a task's stack (it clears them within the
+ * stack it knows, the thread's), and later frames there are reported as overflows. */
+typedef struct { MzRawCtx c; const void *lo; size_t size; void *fake; } MzCtx;
+void __sanitizer_start_switch_fiber(void **fake_save, const void *lo, size_t size);
+void __sanitizer_finish_switch_fiber(void *fake, const void **old_lo, size_t *old_size);
+static _Thread_local MzCtx *mz_asan_from; /* the context the running one was switched from */
+static void mz_asan_arrive(void *fake) { __sanitizer_finish_switch_fiber(fake, &mz_asan_from->lo, &mz_asan_from->size); }
+#define MZ_RAW(x) (&(x)->c)
+#else
+typedef MzRawCtx MzCtx;
+#define MZ_RAW(x) (x)
 #endif
 static void mz_task_main(int id);
 static void mz_w0_main(void);
 /* Where a new context starts: task `id`, or worker 0's scheduler for -1. */
 static void mz_ctx_entry(intptr_t id) {
+#ifdef MZ_ASAN
+    mz_asan_arrive(NULL);
+#endif
     if (id < 0) mz_w0_main();
     else mz_task_main((int)id);
 }
@@ -152,21 +176,32 @@ static void mz_ctx_entry_uc(int id) { mz_ctx_entry(id); }
 /* Make `*c` a context that runs `mz_ctx_entry(id)` on `stack`; it never returns. */
 static void mz_ctx_make(MzCtx *c, char *stack, size_t size, int id) {
 #ifdef MZ_ASMCTX
-    *c = mz_ctx_init(stack, size, mz_ctx_entry, id);
+    *MZ_RAW(c) = mz_ctx_init(stack, size, mz_ctx_entry, id);
 #else
-    getcontext(c);
-    c->uc_stack.ss_sp = stack;
-    c->uc_stack.ss_size = size;
-    c->uc_link = NULL;
-    makecontext(c, (void (*)(void))mz_ctx_entry_uc, 1, id);
+    ucontext_t *u = MZ_RAW(c);
+    getcontext(u);
+    u->uc_stack.ss_sp = stack;
+    u->uc_stack.ss_size = size;
+    u->uc_link = NULL;
+    makecontext(u, (void (*)(void))mz_ctx_entry_uc, 1, id);
+#endif
+#ifdef MZ_ASAN
+    c->lo = stack; c->size = size; c->fake = NULL;
 #endif
 }
 /* Save the running context in `*save` and resume `*load`. */
 static void mz_ctx_swap(MzCtx *save, MzCtx *load) {
+#ifdef MZ_ASAN
+    mz_asan_from = save;
+    __sanitizer_start_switch_fiber(&save->fake, load->lo, load->size);
+#endif
 #ifdef MZ_ASMCTX
-    mz_ctx_swap_v1(save, *load);
+    mz_ctx_swap_v1(MZ_RAW(save), *MZ_RAW(load));
 #else
-    swapcontext(save, load);
+    swapcontext(MZ_RAW(save), MZ_RAW(load));
+#endif
+#ifdef MZ_ASAN
+    mz_asan_arrive(save->fake);
 #endif
 }
 #endif
@@ -191,6 +226,7 @@ typedef struct MzTask {
     int nkeys;
     int64_t until; /* monotonic ns, or -1 */
     V fn, result;
+    V *held; /* what a task cancelled before it started drops (mz_unstarted) */
     char *panic; /* rendered panic text; of an isolated task only one that is not contained */
     MzRegion *reg, *cur; /* its region; the running one while the task is switched out */
     const char *site;
@@ -336,8 +372,8 @@ static void mz_detach1(void *p) { if (MZ_TRACKED(p)) mz_unlink(MZ_BLK(p)); }
 static void mz_detach(V v) {
     mz_detach1(v.u.o);
     switch (v.t) {
-    case T_LIST: case T_TUPLE: case T_ARGS: mz_detach1(VEC(v)->a); break;
-    case T_MAP: mz_detach1(MAP(v)->k); mz_detach1(MAP(v)->v); break;
+    case T_LIST: case T_TUPLE: case T_ARGS: if (VEC(v)->a != MZ_INLINE_A(VEC(v))) mz_detach1(VEC(v)->a); break;
+    case T_MAP: mz_detach1(MAP(v)->t); for (int64_t i = 0; i < MAP(v)->nl; i++) mz_detach1(MAP(v)->t[i].l); break;
     case T_BYTES: mz_detach1(BYT(v)->p); break;
     default: break;
     }
@@ -357,7 +393,7 @@ static void mz_share(V v) {
     if (mz_reg) { mz_detach(v); mz_led(v, rc); }
     switch (v.t) {
     case T_LIST: case T_TUPLE: case T_ARGS: for (int64_t i = 0; i < VEC(v)->len; i++) mz_share_child(VEC(v)->a[i]); break;
-    case T_MAP: for (int64_t i = 0; i < MAP(v)->len; i++) { mz_share_child(MAP(v)->k[i]); mz_share_child(MAP(v)->v[i]); } break;
+    case T_MAP: { MzCur c = mz_cur(MAP(v)); V *k, *x; while (mz_step(&c, &k, &x)) { mz_share_child(*k); mz_share_child(*x); } break; }
     case T_REC: case T_VAR: for (int i = 0; i < AGG(v)->d->n; i++) mz_share_child(AGG(v)->f[i]); break;
     case T_DYN: mz_share_child(DYN(v)->v); break;
     case T_FUNC: for (int i = 0; i < ((MzFn *)o)->n; i++) mz_share_child(((MzFn *)o)->env[i]); break;
@@ -382,7 +418,7 @@ static void mz_freeze(V v) { /* uncounted from now on, as a literal is */
     o->rc = -1;
     switch (v.t) {
     case T_LIST: case T_TUPLE: for (int64_t i = 0; i < VEC(v)->len; i++) mz_freeze(VEC(v)->a[i]); break;
-    case T_MAP: for (int64_t i = 0; i < MAP(v)->len; i++) { mz_freeze(MAP(v)->k[i]); mz_freeze(MAP(v)->v[i]); } break;
+    case T_MAP: { MzCur c = mz_cur(MAP(v)); V *k, *x; while (mz_step(&c, &k, &x)) { mz_freeze(*k); mz_freeze(*x); } break; }
     case T_REC: case T_VAR: for (int i = 0; i < AGG(v)->d->n; i++) mz_freeze(AGG(v)->f[i]); break;
     case T_DYN: mz_freeze(DYN(v)->v); break;
     case T_FUNC: for (int i = 0; i < ((MzFn *)o)->n; i++) mz_freeze(((MzFn *)o)->env[i]); break;
@@ -427,7 +463,7 @@ static void mz_task_reap(MzTask *t) {
     memmove(mz_tk + i, mz_tk + i + 1, (size_t)(mz_ntk - i - 1) * sizeof *mz_tk);
     mz_ntk--;
     mz_drop_own(t->result);
-    free(t->name); free(t->panic); free(t->turns); mz_stack_free(t->stack); free(t);
+    free(t->name); free(t->panic); free(t->turns); free(t->held); mz_stack_free(t->stack); free(t);
 }
 static void mz_task_unref(MzTask *t) { t->refs--; mz_task_reap(t); }
 static int64_t mz_par_threads(void) {
@@ -805,7 +841,7 @@ static MZ_NORET void mz_task_end(MzTask *t, V r, char *panic) {
 static MZ_NORET void mz_unstarted(MzTask *t, int why) {
     MzFn *f = t->fn.t == T_FUNC ? (MzFn *)t->fn.u.o : NULL;
     if (f && f->n) {
-        V *held = mz_alloc(sizeof(V) * (size_t)f->n);
+        V *held = t->held = mz_galloc(sizeof(V) * (size_t)f->n);
         for (int i = 0; i < f->n; i++) { held[i] = f->env[i]; mz_own(&held[i], t->site); }
     }
     mz_block_panic(why == 1 ? MZ_CANCELLED : MZ_STOPPED, t->site);
@@ -1457,9 +1493,9 @@ static V mz_deep(V v) {
         return mz_obj(v.t, o);
     }
     case T_MAP: {
-        MzMap *s = MAP(v), *m = mz_map_new(s->len);
-        for (int64_t i = 0; i < s->len; i++) { m->k[i] = mz_deep(s->k[i]); m->v[i] = mz_deep(s->v[i]); }
-        m->len = s->len;
+        MzMap *m = mz_map_new();
+        MzCur c = mz_cur(MAP(v)); V *k, *x;
+        while (mz_step(&c, &k, &x)) mz_map_add_last(m, mz_deep(*k), mz_deep(*x));
         return mz_obj(T_MAP, m);
     }
     case T_REC: case T_VAR: {

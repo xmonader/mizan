@@ -1,0 +1,106 @@
+// Maps and sets large enough to need many of the native runtime's leaves, driven by a random mix of
+// insertions, removals and updates, with snapshots that must not change. The interpreter's ordered
+// map is the reference: iteration order, lookups, equality and order between maps must be its own.
+fn digest(m: Map[Int, String]) -> String {
+  var h = 7
+  var last = -1
+  var ordered = true
+  for (k, v) in m {
+    ordered = ordered and k > last
+    last = k
+    h = (h * 31 + k * 7 + v.len()) % 1000000007
+  }
+  "${m.len()} ${h} ${ordered}"
+}
+
+fn sum_entries(m: Map[Int, String]) -> Int = m.fold(
+  0,
+  fn(a, k, v) => (a * 3 + k + v.len()) % 1000003,
+)
+
+fn main(sys: System) {
+  let out = sys.out
+  var m: Map[Int, String] = Map.empty()
+  var snaps: List[Map[Int, String]] = []
+  var x = 1
+  for step in 0..<12000 {
+    x = (x * 1103515245 + 12345) % 2147483648
+    let k = x / 65536 % 3000
+    let phase = step / 3000
+    let kind = x / 256 % 10
+    if kind < (if phase % 2 == 0 { 8 } else { 2 }) {
+      m[k] = "v${step % 97}"
+    } else if m.contains_key(k) {
+      let gone = m.remove(k).or("?")
+      if gone == "?" { out.print_line("lost ${k}") }
+    }
+    if step % 1500 == 1499 {
+      snaps.push(m)
+      out.print_line("${step}: ${digest(m)} ${m.get(k)} ${m.get(k + 1).is_some()}")
+    }
+  }
+  for s in snaps {
+    out.print_line(
+      "${digest(s)} ${sum_entries(s)} ${s == m} ${[s, m].to_set().to_list()[0] == s} ${s.keys().len()} ${s.values().len()}",
+    )
+  }
+  // In order, in reverse order, then emptied from the front, the back and the middle.
+  var up: Set[Int] = Set.empty()
+  var down: Set[Int] = Set.empty()
+  for i in 0..<1000 {
+    let a = up.insert(i)
+    let b = down.insert(999 - i)
+    let c = up.insert(i / 2)
+    if not a or not b or c { out.print_line("bad insert ${i}") }
+  }
+  out.print_line(
+    "${up == down} ${up.union(down).len()} ${up.difference(down).len()} ${up.is_subset(down)}",
+  )
+  let odd = up.to_list().filter(fn(i) => i % 2 == 1).to_set()
+  out.print_line(
+    "${odd.len()} ${up.intersection(odd) == odd} ${up.difference(odd).to_list().take(5)}",
+  )
+  for i in 0..<400 {
+    let a = up.remove(i)
+    let b = down.remove(999 - i)
+    let c = down.remove(300 + i / 4)
+    if not a or not b or c != (i % 4 == 0) { out.print_line("bad remove ${i}") }
+  }
+  out.print_line(
+    "${up.to_list().first()} ${down.to_list().last()} ${up.len()} ${down.len()} ${down.contains(350)}",
+  )
+  for i in 400..<1000 {
+    let a = up.remove(1399 - i)
+  }
+  out.print_line("${up} ${up.is_empty()}")
+  // String and compound keys; values that are containers and are changed in place.
+  var by: Map[String, List[Int]] = Map.empty()
+  var pairs: Map[(Int, String), Int] = Map.empty()
+  for i in 0..<900 {
+    let name = "k${i * 37 % 200}"
+    if not by.contains_key(name) { by[name] = [] }
+    by[name].push(i)
+    pairs[(i % 30, name)] = i
+  }
+  let copy = by
+  by["k0"][0] = -1
+  by["k199"].push(5)
+  out.print_line(
+    "${by.len()} ${by["k0"]} ${copy["k0"]} ${by["k199"].len()} ${copy["k199"].len()} ${pairs.len()}",
+  )
+  var shown = 0
+  for (key, v) in pairs {
+    if shown < 4 { out.print_line("${key} ${v}") }
+    shown += 1
+  }
+  // A loop reads the map it started with.
+  for (k, v) in by {
+    by[k] = v.concat([1])
+    let gone = by.remove("k${v.len()}")
+  }
+  out.print_line("${by.len()} ${copy.len()} ${shown}")
+  let merged = m.merged(snaps[0])
+  out.print_line(digest(merged))
+  out.print_line("${Map.from([(3, "c"), (1, "a"), (3, "d")])}")
+  out.print_line("${m[5000]}")
+}

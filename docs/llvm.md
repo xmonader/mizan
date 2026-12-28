@@ -28,8 +28,10 @@ It needs `clang`, `opt` and `llvm-link` (LLVM 18 is what it is tested with); `MI
   arithmetic uses `llvm.sadd/ssub/smul.with.overflow.i64`; division checks zero and `MIN / -1`; on failure
   the IR calls the runtime's panic with the interpreter's message. Float comparisons reproduce the
   runtime's total order (NaN compares false, `-0.0 < 0.0`). Everything else (strings, lists, maps,
-  records, variants, closures, `Unit`, refinement and `distinct` types, `Duration`) stays boxed and is
-  manipulated only through the bridge. Function signatures are specialised the same way, so `fib(n: Int)
+  records, variants, closures, `Unit`, `Duration`, variables of refinement and `distinct` types) stays boxed and is
+  manipulated only through the bridge. Where the static type of a list, `Bytes`, record or tuple is known, the bridge
+  function is a bounds check or a uniqueness test and an address, which `opt` inlines, and a scalar
+  element or field is loaded into an unboxed value. No check is dropped. Function signatures are specialised the same way, so `fib(n: Int)
   -> Int` is `i64 (i64, ptr site)` with no boxing at all.
 - **Pipeline.** `-O0`: clang compiles the `.ll` and the runtime unit separately and links them. `-O1` and
   above: the runtime unit is lowered to IR by clang, `llvm-link`ed with the program, optimised as one module
@@ -69,8 +71,9 @@ It needs `clang`, `opt` and `llvm-link` (LLVM 18 is what it is tested with); `MI
 | an exported function whose parameters or result are boxed in this backend | `M1306` |
 | resource types (`resource record`, docs/resources.md): moves, drops at every exit, stores into fields and elements, generic functions over resources, drops on panic and cancellation, in the C backend's order | supported (same runtime owner stack as the C backend) |
 | anything the checker left unresolved, unexpanded macros, assignment to a non-place | `M1300` |
-| unboxed `Duration`, unboxed scalars inside lists/records/closure environments | not done: boxed |
-| `inout` parameters and `self` of non-scalar type, lambda parameters | always boxed |
+| unboxed `Duration`, unboxed storage of scalars inside lists/records/closure environments | not done: tagged in memory, unboxed when read |
+| `inout` parameters and `self` of non-scalar type | always boxed |
+| scalar parameters and captures of lambdas | unboxed inside the lambda, tagged across the call |
 | AArch64 Linux | tested under qemu-user ([platforms.md](platforms.md)) |
 | macOS | untested (needs Homebrew LLVM for `opt` and `llvm-link`) |
 | Windows | refused: the bridge's by-value `V` does not fit the Windows x64 convention |
@@ -87,7 +90,7 @@ binary, and requires stdout, stderr and exit status to equal `mizan run` exactly
 rejects must be rejected with an `M1300`-range diagnostic. It is skipped with a note when clang, opt or
 llvm-link is missing. It prints its counts and every rejected program. Now:
 
-- **205 programs compiled and matched the interpreter at -O0 and -O2, 0 mismatches**, including
+- **357 programs compiled and matched the interpreter at -O0 and -O2, 0 mismatches**, including
   every concurrent program (tasks, actors, channels, `select`, deadlines, deadlock report, `par_map`),
   every `dyn Trait` program, every runnable resource program (`tests/conformance` 180-190 and 250-259:
   moves, drops, stores into fields and elements, generic functions over resources, drops on panic and
@@ -97,7 +100,7 @@ llvm-link is missing. It prints its counts and every rejected program. Now:
   rejected.
 - **2 rejected**, with `M1300` that the C backend compiles: `162_generic_impls.mz` (a method of a generic impl)
   and `164_from_in_try.mz` (an error conversion through `From` in `?`).
-- 55 programs are not run: they expect a compile error or are `mizan test` programs.
+- 77 programs are not run: they expect a compile error or are `mizan test` programs.
 
 The differential test runs every binary with `MIZAN_SCHEDULE=deterministic`. At v0.7 the counts were
 134 matched and 20 rejected.
@@ -109,30 +112,15 @@ an LLVM executable too.
 
 ## Benchmarks
 
-Measured on the development machine (4 cores, x86-64 Linux, clang/LLVM 18.1.3, GCC 13.3 for the C
-backend; `mizan` built with `cargo build --release`). Wall time of the whole process, three runs each,
-same machine, same session. C backend: `mizan build --release` (gcc `-O2`). LLVM: `--backend llvm -O2`
-and `-O0`. Programs are in `bench/`; all four builds print the same output as `mizan run`.
+docs/native.md has the table of `bench/` for both backends, measured in one session with
+`bench/run.sh`. Reading it:
 
-| Program | `mizan run` | C backend `-O2` | LLVM `-O2` | LLVM `-O0` |
-|---|---|---|---|---|
-| `bench/fib.mz`: `fib(30)`, naive recursion, 1.3 M checked calls | 1.96 / 1.96 / 2.66 s | 0.029 / 0.033 / 0.036 s | 0.024 / 0.024 / 0.020 s | 0.059 / 0.048 / 0.051 s |
-| `bench/loops.mz`: 1 M `push`, `for` with map updates, `take`/`map`/`with` pipeline | 2.47 / 2.45 / 2.42 s | 0.357 / 0.344 / 0.248 s | 0.177 / 0.165 / 0.178 s | 0.876 / 0.952 / 0.951 s |
-| `bench/par_map.mz`: `par_map` over 1 M elements, 200 iterations each (4 threads) | 82.7 / 79.2 / 85.8 s | 0.415 / 0.428 / 0.427 s | 0.458 / 0.397 / 0.374 s | 1.120 / 1.074 / 1.093 s |
-| `bench/par_map.mz` with `MIZAN_THREADS=1` | (sequential anyway) | 1.062 / 1.068 / 1.206 s | 1.155 / 1.145 / 1.156 s | |
-
-Reading them honestly:
-
-- **fib**: unboxed `i64` parameters and results, overflow intrinsics and the inlined call-depth check
-  make LLVM `-O2` about 1.3x faster than the C backend (whose values stay tagged) and ~90x faster than the
-  interpreter.
-- **loops**: ~1.8x over the C backend: the loop counters and arithmetic are unboxed, and whole-module
-  optimisation inlines the bridge and the runtime's small helpers into the loops. The rest is the
-  runtime's own work (map updates in its sorted-vector map, copy on write), identical in both backends.
-- **par_map**: a tie. The worker `mix` is unboxed in LLVM, but the time is dominated by the runtime's
-  boxed result list and its thread pool, which are the same C code in both backends; with one thread
-  LLVM is ~8% slower (the closure trampoline boxes every element twice).
-- The interpreter runs `par_map` sequentially (docs/parallel.md), hence its 80 s.
+- **Most programs**: within a tenth or so of each other, about the noise of the machine. Both backends
+  hold scalars of known type unboxed, and `opt` and gcc inline the same bounds checks and uniqueness tests.
+- **records**: LLVM is a little faster; **loops**: the C backend is faster by about a quarter, where the
+  time is the runtime's own work, compiled by gcc there and by clang here.
+- **`bench/par_map.mz`** (1 M elements, 200 iterations each) with `MIZAN_THREADS=1`: 0.76 s of user time in C and 0.90 s
+  here. The interpreter runs `par_map` sequentially (docs/parallel.md).
 - `-O0` is the IR exactly as emitted: every value goes through an `alloca` and every bridge call is a
   real call. It exists for debugging the generated IR.
 
@@ -142,9 +130,9 @@ Reading them honestly:
   with the C backend.
 - `--lib` exports whose parameters are boxed in this backend (`M1306`; none of the exportable
   types is boxed today).
-- Unboxed `Duration`, unboxed elements in lists, records and closure environments, unboxed `self` and
-  lambda parameters; tagged values cross every runtime call.
+- Unboxed `Duration`; untagged storage of scalars in lists, records and closure environments; variables of
+  refinement and `distinct` types; tagged values cross function values and most runtime calls.
 - Escape analysis to avoid reference counting on temporaries; the IR mirrors the C backend's ownership
-  rules (counts only ever err upward, so a temporary live at an early `return` may be freed late).
+  rules (counts only ever err upward).
 - Debug info (`!dbg`), a test run on macOS, and Windows (the `{i64, i64}` callback ABI is the System V
   and AArch64 lowering of `V`; Windows is refused).

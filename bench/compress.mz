@@ -1,0 +1,21 @@
+// Benchmark: `std.compress` on about 4 MB of generated text, both ways.
+import std.compress.{Deflate}
+
+fn main(sys: System) {
+  let words = "the of and to in is was he for it with as his on be at by had not are but from or have an they which one you were all her she there would their we him been has when who will no more if out so up said what its about than into them can only other time new some could these two may first then do any like my now over such our man me even most made after also did many off before must well back through years where much your way down should because long each just state those people too mr how little good world make very year still see own work men day get here between both under never day same another know while last might us great old off come since against go came right used take three".split(
+    " ",
+  )
+  var out = Bytes.empty()
+  var x = 12345
+  while out.len() < 4000000 {
+    x = (x * 1103515245 + 12345) % 2147483648
+    out.append(Bytes.from_text(words[x / 65536 % words.len()]))
+    out.push(if x % 13 == 0 { 10 } else { 32 })
+  }
+  let c = Deflate.compress(out)
+  let ok = match Deflate.decompress(c, max_size: 5000000) {
+    Ok(d) => d == out
+    Err(e) => false
+  }
+  sys.out.print_line("${out.len()} ${c.len()} ${ok}")
+}

@@ -1,0 +1,18 @@
+// Benchmark: building strings: interpolation, appending to a variable, splitting and joining.
+fn main(sys: System) {
+  var text = ""
+  for i in 0..<60000 {
+    text = text + "word${i % 1000} "
+  }
+  let words = text.split(" ")
+  var longest = 0
+  for w in words {
+    if w.starts_with("word9") and w.len() > longest { longest = w.len() }
+  }
+  var lines: List[String] = []
+  for i in 0..<300000 {
+    lines.push("${i}: ${i * i}")
+  }
+  let all = lines.join("\n")
+  sys.out.print_line("${words.len()} ${longest} ${all.len()}")
+}

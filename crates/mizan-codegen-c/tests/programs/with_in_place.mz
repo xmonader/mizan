@@ -1,0 +1,78 @@
+// `x = x with { ... }` changes the record itself when nothing else refers to it: every value is
+// computed from the old one, and copies, borrows and invariants behave as in a fresh record.
+record P {
+  x: Int
+  y: Int
+  tag: String
+}
+
+record Range2 {
+  lo: Int
+  hi: Int
+
+  invariant lo <= hi
+}
+
+record Outer {
+  p: P
+  names: List[String]
+}
+
+fn shift(inout p: P, by: Int) {
+  p = p with { x: p.x + by, y: p.x }
+}
+
+fn make(n: Int) -> P = P(x: n, y: n * 2, tag: "m${n}")
+
+fn check(n: Int) -> Result[Int, String] = if n > 2 { Err("big ${n}") } else { Ok(n) }
+
+fn climb(inout p: P) -> Result[Unit, String] {
+  for i in 0..<5 {
+    p = p with { x: check(i)?, tag: p.tag + "${i}" }
+  }
+  Ok(())
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let out = sys.out
+  var p = P(x: 1, y: 2, tag: "t")
+  let first = p
+  p = p with { x: p.y, y: p.x }
+  p = p with { x: p.y, y: p.x, tag: p.tag + p.tag }
+  let second = p
+  shift(inout p, by: 10)
+  out.print_line("${first} ${second} ${p}")
+  out.print_line("${make(3) with { y: 0 }} ${make(4) with { tag: "z" } with { x: -1 }}")
+  let r = climb(inout p)
+  out.print_line("${r} ${p}")
+  var o = Outer(p: p, names: ["a"])
+  let was = o
+  o = o with { p: o.p with { x: 0 }, names: o.names.concat(o.names) }
+  o = o with { names: was.names }
+  out.print_line("${was} ${o}")
+  let _ = match o.names {
+    ns => {
+      o = o with { names: [] }
+      out.print_line("${ns} ${o.names}")
+    }
+  }
+  var m: Map[String, Int] = Map.empty()
+  let empty = m
+  for i in 0..<200 {
+    m = m with { ["k${i % 50}"]: i + m.len() }
+  }
+  let kept = m
+  m = m with { ["k0"]: m["k1"], ["k1"]: m["k0"] }
+  out.print_line("${empty} ${kept["k0"]} ${kept["k1"]} ${m["k0"]} ${m["k1"]} ${m.len()}")
+  var pairs = [(1, "a"), (2, "b")]
+  let same = pairs
+  pairs[0].1 = "c"
+  let t = pairs[1]
+  pairs[1].0 += 5
+  out.print_line("${pairs} ${same} ${t}")
+  var r2 = Range2(lo: 1, hi: 2)
+  r2 = r2 with { lo: 5, hi: 9 }
+  out.print_line("${r2}")
+  r2 = r2 with { lo: r2.hi + 1 }
+  Ok(())
+}

@@ -506,6 +506,8 @@ struct Place {
     id: NodeId,
     root: String,
     segs: Vec<PSeg>,
+    /// The static type of the root and of the place after each segment, where known.
+    tys: Vec<Option<Ty>>,
 }
 
 enum Slot {
@@ -513,8 +515,23 @@ enum Slot {
     Place(Place),
 }
 
+/// The C signature of a function instance: the parameters (and the result) whose static type is a
+/// scalar cross as plain C values, the others as `V`.
+#[derive(Clone, Default)]
+struct Sig {
+    params: Vec<Option<Ty>>,
+    ret: Option<Ty>,
+}
+
 /// A function instance waiting to be compiled: declaration, type arguments, C name.
 type Job<'a> = (&'a FnDecl, Vec<(String, Ty)>, String);
+
+/// What a loop hands to its body: an element, or the key and value of a map entry (expressions of
+/// type `V`).
+enum Elem {
+    Val(String),
+    Entry(String, String),
+}
 
 /// What a scope of owned resources is, for the jumps that leave it.
 #[derive(Clone, Copy, PartialEq)]
@@ -524,6 +541,8 @@ enum RK {
     Loop,
     /// A function, closure or `scope` body: `return` and `?` drop the scopes inside it.
     Boundary,
+    /// Temporaries that an expression holds while a later part of it runs.
+    Temp,
 }
 
 #[derive(Default)]
@@ -540,6 +559,8 @@ struct Fx {
     in_old: bool,
     /// Where `return` and `?` go inside a `scope` body: (result variable, label).
     ret: Option<(String, String)>,
+    /// C variables that hold a scalar of this type: they are never reference counted.
+    scalars: HashMap<String, Ty>,
 }
 
 struct Gen<'a> {
@@ -570,6 +591,7 @@ struct Gen<'a> {
     bodies: String,
     init: String,
     insts: HashMap<String, String>,
+    sigs: HashMap<String, Sig>,
     queue: Vec<Job<'a>>,
     fvs: HashMap<String, String>,
     refines: HashMap<String, String>,
@@ -681,6 +703,40 @@ fn is_scalar(t: &Ty) -> bool {
     matches!(t, Ty::Int | Ty::Sized(_) | Ty::Float | Ty::Bool | Ty::Unit | Ty::Duration | Ty::Never)
 }
 
+/// The C type a scalar crosses a call as.
+fn c_scalar(t: &Ty) -> &'static str {
+    if *t == Ty::Float {
+        "double"
+    } else {
+        "int64_t"
+    }
+}
+
+/// The payload of `v`, an expression of type `V` that holds a scalar of type `t`.
+fn payload(t: &Ty, v: &str) -> String {
+    if *t == Ty::Float {
+        format!("{v}.u.f")
+    } else {
+        format!("{v}.u.i")
+    }
+}
+
+/// A `V` of scalar type `t` made from its payload: the C compiler sees a constant tag.
+fn boxed(t: &Ty, x: &str) -> String {
+    match t {
+        Ty::Int => format!("mz_int({x})"),
+        Ty::Float => format!("mz_float({x})"),
+        Ty::Bool => format!("mz_sized(T_BOOL, {x})"),
+        Ty::Sized(k) => format!("mz_sized({}, {x})", int_tag(Some(*k))),
+        _ => format!("mz_dur({x})"),
+    }
+}
+
+/// The scalars held unboxed: their payload is all that is read of them.
+fn unboxed(t: &Ty) -> bool {
+    matches!(t, Ty::Int | Ty::Sized(_) | Ty::Float | Ty::Bool | Ty::Duration)
+}
+
 /// The interpreter's `free_idents`: names whose values a failed contract reports.
 fn free_idents(e: &Expr, out: &mut Vec<String>) {
     let push = |n: &str, out: &mut Vec<String>| {
@@ -752,6 +808,7 @@ impl<'a> Gen<'a> {
             bodies: String::new(),
             init: String::new(),
             insts: HashMap::new(),
+            sigs: HashMap::new(),
             queue: Vec::new(),
             fvs: HashMap::new(),
             refines: HashMap::new(),
@@ -904,6 +961,10 @@ impl<'a> Gen<'a> {
             inv.unwrap_or("NULL"),
             drop.unwrap_or("NULL")
         );
+        if ename.is_some() && fields.is_empty() {
+            // The one (immortal) value of a variant without fields.
+            let _ = writeln!(self.descs_c, "static MzAgg {var}_v = {{{{-1}}, &{var}}};");
+        }
     }
 
     fn site(&mut self, span: Span) -> String {
@@ -976,6 +1037,15 @@ impl<'a> Gen<'a> {
         c
     }
 
+    /// A variable that holds a scalar of type `t`: nothing to release when its scope ends.
+    fn new_scalar(&mut self, name: &str, t: Ty) -> String {
+        let c = format!("l{}_{}", self.next(), ident(name));
+        let _ = writeln!(self.fx.decls, "    V {c} = {};", boxed(&t, "0"));
+        self.fx.env.push((name.to_string(), c.clone()));
+        self.fx.scalars.insert(c.clone(), t);
+        c
+    }
+
     fn lookup(&self, n: &str) -> Option<String> {
         self.fx.env.iter().rev().find(|(k, _)| k == n).map(|(_, c)| c.clone())
     }
@@ -985,7 +1055,105 @@ impl<'a> Gen<'a> {
     }
 
     fn scalar(&self, e: &Expr) -> bool {
-        self.info.ann.types.get(&e.id).map(|t| is_scalar(&self.ty_now(t))).unwrap_or(false)
+        self.info.ann.types.get(&e.id).map(|t| is_scalar(&self.resolve(self.ty_now(t)))).unwrap_or(false)
+    }
+
+    /// `t` with refinement and `distinct` types replaced by the type that represents them. (What is
+    /// inside a refinement of a generic type may name that alias's own parameters.)
+    fn resolve(&self, mut t: Ty) -> Ty {
+        for _ in 0..32 {
+            match &t {
+                Ty::Named(n, _) => match self.info.refined.get(n) {
+                    Some(b) => t = b.clone(),
+                    None => break,
+                },
+                _ => break,
+            }
+        }
+        t
+    }
+
+    /// The type of the value `expr` gives for `e`, as represented at run time.
+    fn ety(&self, e: &Expr) -> Option<Ty> {
+        if self.info.ann.dyn_coerce.contains_key(&e.id) {
+            return None;
+        }
+        self.info.ann.types.get(&e.id).map(|t| self.resolve(self.ty_now(t)))
+    }
+
+    /// Like `ety`, for scalars held unboxed.
+    fn sty(&self, e: &Expr) -> Option<Ty> {
+        self.ety(e).filter(unboxed)
+    }
+
+    /// The scalar type a binding pattern binds, if it does.
+    fn pat_sty(&self, p: &Pattern) -> Option<Ty> {
+        self.info.ann.types.get(&p.id).map(|t| self.resolve(self.ty_now(t))).filter(unboxed)
+    }
+
+    /// The condition `v` (the value of `e`) as a C truth value.
+    fn truth(&self, e: &Expr, v: &str) -> String {
+        if self.ety(e) == Some(Ty::Bool) {
+            format!("({v}.u.i != 0)")
+        } else {
+            format!("mz_truth({v})")
+        }
+    }
+
+    /// `access` (an expression of type `V`), with a constant tag when its type `t` is a scalar.
+    fn retag(t: Option<&Ty>, access: String) -> String {
+        match t {
+            Some(t) if unboxed(t) => boxed(t, &payload(t, &access)),
+            _ => access,
+        }
+    }
+
+    /// The position of field `name` when values of type `t` are records that have it.
+    fn field_pos(&self, t: Option<&Ty>, name: &str) -> Option<usize> {
+        let Some(Ty::Named(n, _)) = t else { return None };
+        self.records.get(n.as_str())?.fields.iter().position(|f| f.name == name)
+    }
+
+    /// May a value of type `t` be a record with invariants (so that `mz_recheck` has work)?
+    fn has_inv(&self, t: Option<&Ty>) -> bool {
+        match t {
+            Some(Ty::Named(n, _)) => self.records.get(n.as_str()).is_none_or(|r| !r.invariants.is_empty()),
+            Some(Ty::Param(_)) | None => true,
+            Some(_) => false,
+        }
+    }
+
+    /// An operator applied to `a` and `b` (expressions of type `V`), both of type `t` when known.
+    fn arith(op: BinOp, t: Option<&Ty>, a: &str, b: &str, site: &str) -> String {
+        let o = Self::opcode(op);
+        match t {
+            Some(Ty::Int) => format!("mz_int(mz_iop({o}, {a}.u.i, {b}.u.i, {site}))"),
+            Some(Ty::Float) => format!("mz_float(mz_fop({o}, {a}.u.f, {b}.u.f))"),
+            Some(Ty::Sized(k)) => format!("mz_sz_{}({o}, {a}, {b}, {site})", int_tag(Some(*k))),
+            _ => format!("mz_arith({o}, {a}, {b}, {site})"),
+        }
+    }
+
+    /// A comparison of `a` and `b`, both of type `t` when known, as a C truth value.
+    fn compare(op: BinOp, t: Option<&Ty>, a: &str, b: &str) -> String {
+        let (n, c) = match op {
+            BinOp::Eq => (0, "=="),
+            BinOp::Ne => (0, "!="),
+            BinOp::Lt => (0, "<"),
+            BinOp::Le => (1, "<="),
+            BinOp::Gt => (2, ">"),
+            _ => (3, ">="),
+        };
+        let eq = matches!(op, BinOp::Eq | BinOp::Ne);
+        match t {
+            Some(Ty::Sized(IntKind::U64)) => format!("(uint64_t){a}.u.i {c} (uint64_t){b}.u.i"),
+            Some(Ty::Int | Ty::Sized(_) | Ty::Bool | Ty::Duration) => format!("{a}.u.i {c} {b}.u.i"),
+            Some(Ty::Float) if eq => format!("{a}.u.f {c} {b}.u.f"),
+            Some(Ty::Float) => format!("mz_fcmp({n}, {a}.u.f, {b}.u.f)"),
+            Some(Ty::Str) if eq => format!("{}mz_streq({a}, {b})", if op == BinOp::Ne { "!" } else { "" }),
+            _ if eq => format!("{}mz_eq({a}, {b})", if op == BinOp::Ne { "!" } else { "" }),
+            _ => format!("mz_cmpop({n}, {a}, {b})"),
+        }
     }
 
     fn res(&self, id: NodeId) -> Option<&'a Res> {
@@ -1019,7 +1187,7 @@ impl<'a> Gen<'a> {
     fn pin(&mut self, v: CV) -> CV {
         match v.k {
             K::Bor => self.own(v),
-            K::Imm if v.c.starts_with('l') || v.c.starts_with('a') || v.c.starts_with('(') => {
+            K::Imm if ["l", "a", "(", "f[", "AGG("].iter().any(|p| v.c.starts_with(p)) => {
                 let t = self.tmp();
                 self.emit(&format!("{t} = {};", v.c));
                 imm(t)
@@ -1054,14 +1222,25 @@ impl<'a> Gen<'a> {
         self.info.ann.has_mut(e)
     }
 
+    /// `v` waits for the rest of its expression: a `?` or a jump there releases it. Undone by
+    /// taking the entry off `fx.rs`.
+    fn hold(&mut self, v: &CV) {
+        let os = if v.k == K::Own { vec![v.c.clone()] } else { Vec::new() };
+        self.fx.rs.push((RK::Temp, os));
+    }
+
     /// Evaluate in order; a borrowed value is copied when a later sibling may assign.
     fn eval_list(&mut self, xs: &[&'a Expr]) -> Vec<CV> {
         let mut out = Vec::with_capacity(xs.len());
+        let mark = self.fx.rs.len();
         for (i, x) in xs.iter().enumerate() {
             let v = self.expr(x);
             let later = xs[i + 1..].iter().any(|y| self.has_mut(y));
-            out.push(if later { self.pin(v) } else { v });
+            let v = if later { self.pin(v) } else { v };
+            self.hold(&v);
+            out.push(v);
         }
+        self.fx.rs.truncate(mark);
         out
     }
 
@@ -1137,7 +1316,11 @@ impl<'a> Gen<'a> {
             if *k == to && to == RK::Loop {
                 break;
             }
-            s += &Self::drop_code(os);
+            if *k == RK::Temp {
+                os.iter().for_each(|t| s += &format!("mz_drop({t}); "));
+            } else {
+                s += &Self::drop_code(os);
+            }
             if *k == to {
                 break;
             }
@@ -1190,7 +1373,7 @@ impl<'a> Gen<'a> {
         self.compile_droppers();
         let c = self.inst(main, Vec::new());
         let site = self.site(main.name_span);
-        let arg = if main.params.is_empty() { String::new() } else { "mz_cap(CAP_SYSTEM), ".into() };
+        let arg: Vec<String> = if main.params.is_empty() { Vec::new() } else { vec!["mz_cap(CAP_SYSTEM)".into()] };
         while let Some((d, tyenv, cname)) = self.queue.pop() {
             self.compile_fn(d, tyenv, &cname);
         }
@@ -1198,7 +1381,7 @@ impl<'a> Gen<'a> {
         for (i, s) in self.kstrs_v.clone().iter().enumerate() {
             let _ = writeln!(self.bodies, "    mz_k[{i}] = mz_str_imm({}, {});", cstr(s), s.len());
         }
-        let _ = writeln!(self.bodies, "}}\nstatic void mz_program(void) {{\n    mz_init();\n    mz_main_result({c}({arg}{site}));\n}}");
+        let _ = writeln!(self.bodies, "}}\nstatic void mz_program(void) {{\n    mz_init();\n    mz_main_result({});\n}}", self.call_expr(&c, &arg, &site));
     }
 
     fn finish(self) -> String {
@@ -1221,10 +1404,65 @@ impl<'a> Gen<'a> {
         o
     }
 
-    fn sig(d: &FnDecl, c: &str) -> String {
-        let mut ps: Vec<String> = d.params.iter().enumerate().map(|(i, p)| if p.inout { format!("V *a{i}") } else { format!("V a{i}") }).collect();
+    fn sig(d: &FnDecl, c: &str, s: &Sig) -> String {
+        let mut ps: Vec<String> = (d.params.iter().enumerate())
+            .map(|(i, p)| match s.params.get(i) {
+                Some(Some(t)) => format!("{} x{i}", c_scalar(t)),
+                _ if p.inout => format!("V *a{i}"),
+                _ => format!("V a{i}"),
+            })
+            .collect();
         ps.push("const char *site".into());
-        format!("static V {c}({})", ps.join(", "))
+        format!("static {} {c}({})", s.ret.as_ref().map_or("V", c_scalar), ps.join(", "))
+    }
+
+    /// The scalar type written as `t` in a signature.
+    fn sig_ty(&self, t: Option<&TypeExpr>, tyenv: &[(String, Ty)]) -> Option<Ty> {
+        let TypeKind::Named(n, a) = &t?.kind else { return None };
+        if !a.is_empty() {
+            return None;
+        }
+        let t = match tyenv.iter().rev().find(|(k, _)| k == n) {
+            Some((_, t)) => t.clone(),
+            None => match n.as_str() {
+                "Int" => Ty::Int,
+                "Float64" => Ty::Float,
+                "Bool" => Ty::Bool,
+                _ => IntKind::from_name(n).map_or_else(|| Ty::Named(n.clone(), Vec::new()), Ty::Sized),
+            },
+        };
+        Some(self.resolve(t)).filter(unboxed)
+    }
+
+    fn sig_of(&self, d: &FnDecl, tyenv: &[(String, Ty)]) -> Sig {
+        let param = |p: &Param| {
+            if p.inout {
+                None
+            } else if p.ty.is_none() && p.name == "self" {
+                tyenv.iter().find(|(k, _)| k == "Self").map(|(_, t)| self.resolve(t.clone())).filter(unboxed)
+            } else {
+                self.sig_ty(p.ty.as_ref(), tyenv)
+            }
+        };
+        Sig { params: d.params.iter().map(param).collect(), ret: self.sig_ty(d.ret.as_ref(), tyenv) }
+    }
+
+    /// A call of the compiled instance `c` with arguments of type `V` (and `V *` for `inout`
+    /// ones), as an expression of type `V`.
+    fn call_expr(&self, c: &str, args: &[String], site: &str) -> String {
+        let sig = self.sigs.get(c).cloned().unwrap_or_default();
+        let mut xs: Vec<String> = (args.iter().enumerate())
+            .map(|(i, a)| match sig.params.get(i) {
+                Some(Some(t)) => payload(t, a),
+                _ => a.clone(),
+            })
+            .collect();
+        xs.push(site.to_string());
+        let call = format!("{c}({})", xs.join(", "));
+        match &sig.ret {
+            Some(t) => boxed(t, &call),
+            None => call,
+        }
     }
 
     fn inst(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>) -> String {
@@ -1233,7 +1471,9 @@ impl<'a> Gen<'a> {
             return c.clone();
         }
         let c = format!("f{}_{}", self.next(), ident(&d.name));
-        let _ = writeln!(self.protos, "{};", Self::sig(d, &c));
+        let sig = self.sig_of(d, &tyenv);
+        let _ = writeln!(self.protos, "{};", Self::sig(d, &c, &sig));
+        self.sigs.insert(c.clone(), sig);
         self.insts.insert(key, c.clone());
         self.queue.push((d, tyenv, c.clone()));
         c
@@ -1271,9 +1511,14 @@ impl<'a> Gen<'a> {
         let saved = std::mem::replace(&mut self.fx, Fx { tyenv, ..Fx::default() });
         self.rs_push(RK::Boundary);
         let mut sinks = Vec::new();
+        let sig = self.sigs.get(cname).cloned().unwrap_or_default();
         for (i, p) in d.params.iter().enumerate() {
             if p.inout {
                 self.fx.env.push((p.name.clone(), format!("(*a{i})")));
+            } else if let Some(Some(t)) = sig.params.get(i) {
+                let _ = writeln!(self.fx.decls, "    V a{i} = {};", boxed(t, &format!("x{i}")));
+                self.fx.env.push((p.name.clone(), format!("a{i}")));
+                self.fx.scalars.insert(format!("a{i}"), t.clone());
             } else {
                 self.fx.env.push((p.name.clone(), format!("a{i}")));
                 self.fx.owned.push(format!("a{i}"));
@@ -1288,7 +1533,8 @@ impl<'a> Gen<'a> {
         }
         for req in &d.requires {
             let c = self.expr(req);
-            self.emit(&format!("if (!mz_truth({})) {{", c.c));
+            let ok = self.truth(req, &c.c);
+            self.emit(&format!("if (!{ok}) {{"));
             let note = cstr(&format!("the caller of `{}` must ensure it (declared at {})", d.name, self.sm.location(req.span)));
             self.contract("precondition failed:", req, "site", Some(&note));
             self.emit("}");
@@ -1314,7 +1560,8 @@ impl<'a> Gen<'a> {
             for en in &d.ensures {
                 let c = self.expr(en);
                 let site = self.site(en.span);
-                self.emit(&format!("if (!mz_truth({})) {{", c.c));
+                let ok = self.truth(en, &c.c);
+                self.emit(&format!("if (!{ok}) {{"));
                 let note = cstr(&format!("`{}` broke its own guarantee", d.name));
                 self.contract("postcondition failed:", en, &site, Some(&note));
                 self.emit("}");
@@ -1323,7 +1570,8 @@ impl<'a> Gen<'a> {
         }
         self.emit("mz_depth--;");
         let drops = self.drops();
-        let _ = write!(self.bodies, "{} {{\n    V ret = MZ_UNIT;\n{}{}{drops}    return ret;\n}}\n", Self::sig(d, cname), self.fx.decls, self.fx.body);
+        let ret = sig.ret.as_ref().map_or("ret".into(), |t| payload(t, "ret"));
+        let _ = write!(self.bodies, "{} {{\n    V ret = MZ_UNIT;\n{}{}{drops}    return {ret};\n}}\n", Self::sig(d, cname, &sig), self.fx.decls, self.fx.body);
         self.fx = saved;
     }
 
@@ -1380,11 +1628,11 @@ impl<'a> Gen<'a> {
             };
             let c = self.inst(d, Vec::new());
             let site = self.site(d.name_span);
-            args.push(site);
+            let call = self.call_expr(&c, &args, &site);
             let proto = format!("{rt} {}({})", d.name, if ps.is_empty() { "void".to_string() } else { ps.join(", ") });
             let _ = writeln!(header, "{proto};");
             let ret = if rt == "void" { "mz_drop(r);".to_string() } else { format!("{rt} x = {unwrap}; mz_drop(r); return x;") };
-            let _ = writeln!(wrappers, "{proto} {{\n    mz_lib_init();\n    V r = {c}({});\n    {ret}\n}}", args.join(", "));
+            let _ = writeln!(wrappers, "{proto} {{\n    mz_lib_init();\n    V r = {call};\n    {ret}\n}}");
         }
         while let Some((d, tyenv, cname)) = self.queue.pop() {
             self.compile_fn(d, tyenv, &cname);
@@ -1488,8 +1736,7 @@ impl<'a> Gen<'a> {
                 args.push(format!("a[{j}]"));
             }
         }
-        args.push("site".into());
-        let _ = writeln!(b, "    V r = {cname}({});", args.join(", "));
+        let _ = writeln!(b, "    V r = {};", self.call_expr(cname, &args, "site"));
         for (j, _) in d.params.iter().enumerate().filter(|(_, p)| p.inout) {
             let _ = writeln!(b, "    mz_drop(io{j});");
         }
@@ -1553,10 +1800,11 @@ impl<'a> Gen<'a> {
     }
 
     fn nullary(&mut self, enum_name: &str, variant: &str, span: Span) -> CV {
+        if (enum_name, variant) == ("Option", "None") {
+            return imm("mz_none()");
+        }
         let Some(d) = self.desc(enum_name, variant, span) else { return imm("MZ_UNIT") };
-        let t = self.tmp();
-        self.emit(&format!("{t} = mz_agg(T_VAR, {d}, NULL);"));
-        CV { c: t, k: K::Own }
+        imm(format!("mz_obj(T_VAR, {d}_v)"))
     }
 
     // ===== expressions =====
@@ -1628,7 +1876,11 @@ impl<'a> Gen<'a> {
                 let v = self.expr(x);
                 let t = self.tmp();
                 match op {
-                    UnOp::Not => self.emit(&format!("{t} = mz_bool(!mz_truth({}));", v.c)),
+                    UnOp::Not => {
+                        let b = self.truth(x, &v.c);
+                        self.emit(&format!("{t} = mz_bool(!{b});"));
+                    }
+                    UnOp::Neg if self.sty(x) == Some(Ty::Float) => self.emit(&format!("{t} = mz_float(-{}.u.f);", v.c)),
                     UnOp::Neg => {
                         let site = self.site(e.span);
                         self.emit(&format!("{t} = mz_neg({}, {site});", v.c));
@@ -1640,11 +1892,13 @@ impl<'a> Gen<'a> {
             ExprKind::Binary(op @ (BinOp::And | BinOp::Or), l, r) => {
                 let t = self.tmp();
                 let a = self.expr(l);
-                self.emit(&format!("{t} = mz_bool(mz_truth({}));", a.c));
+                let c = self.truth(l, &a.c);
+                self.emit(&format!("{t} = mz_bool({c});"));
                 self.rel(&a);
-                self.emit(&format!("if ({}mz_truth({t})) {{", if *op == BinOp::And { "" } else { "!" }));
+                self.emit(&format!("if ({}{t}.u.i) {{", if *op == BinOp::And { "" } else { "!" }));
                 let b = self.expr(r);
-                self.emit(&format!("{t} = mz_bool(mz_truth({}));", b.c));
+                let c = self.truth(r, &b.c);
+                self.emit(&format!("{t} = mz_bool({c});"));
                 self.rel(&b);
                 self.emit("}");
                 imm(t)
@@ -1654,14 +1908,17 @@ impl<'a> Gen<'a> {
                 let (a, b) = (&vals[0].c, &vals[1].c);
                 let t = self.tmp();
                 let site = self.site(e.span);
-                let (code, cmp) = match op {
-                    BinOp::Eq => (format!("mz_bool(mz_eq({a}, {b}))"), true),
-                    BinOp::Ne => (format!("mz_bool(!mz_eq({a}, {b}))"), true),
-                    BinOp::Lt => (format!("mz_bool(mz_cmpop(0, {a}, {b}))"), true),
-                    BinOp::Le => (format!("mz_bool(mz_cmpop(1, {a}, {b}))"), true),
-                    BinOp::Gt => (format!("mz_bool(mz_cmpop(2, {a}, {b}))"), true),
-                    BinOp::Ge => (format!("mz_bool(mz_cmpop(3, {a}, {b}))"), true),
-                    _ => (format!("mz_arith({}, {a}, {b}, {site})", Self::opcode(*op)), false),
+                let ty = self.ety(l).filter(|t| Some(t) == self.ety(r).as_ref());
+                if *op == BinOp::Add && ty == Some(Ty::Str) && vals[0].k == K::Own {
+                    self.emit(&format!("{t} = mz_append({a}, {b});"));
+                    self.rel(&vals[1]);
+                    return CV { c: t, k: K::Own };
+                }
+                let cmp = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
+                let code = if cmp {
+                    format!("mz_bool({})", Self::compare(*op, ty.as_ref(), a, b))
+                } else {
+                    Self::arith(*op, ty.as_ref(), a, b, &site)
                 };
                 self.emit(&format!("{t} = {code};"));
                 self.rel(&vals[0]);
@@ -1688,12 +1945,14 @@ impl<'a> Gen<'a> {
             ExprKind::Index { recv, index } => {
                 let vals = self.eval_list(&[&**recv, &**index]);
                 let site = self.site(e.span);
+                let (r, k) = (&vals[0].c, &vals[1].c);
                 let access = if self.info.elided_bounds.contains(&e.id) {
                     // `--elide-proved-checks`: a list read whose bounds check was proved.
-                    format!("VEC({})->a[mz_toi({})]", vals[0].c, vals[1].c)
+                    format!("VEC({r})->a[{k}.u.i]")
                 } else {
-                    format!("mz_index({}, {}, {site})", vals[0].c, vals[1].c)
+                    Self::index_code(self.ety(recv).as_ref(), r, k, &site)
                 };
+                let access = Self::retag(self.sty(e).as_ref(), access);
                 let v = self.borrow_from(e, vals[0].clone(), access);
                 self.rel(&vals[1]);
                 v
@@ -1719,7 +1978,7 @@ impl<'a> Gen<'a> {
                 let site = self.site(e.span);
                 let r = self.ret_to(&v.c);
                 let fix = match conv {
-                    Some(c) => format!("{{ V ex = mz_dup(AGG({0})->f[0]); mz_drop({0}); {0} = mz_err({c}(ex, {site})); }} ", v.c),
+                    Some(c) => format!("{{ V ex = mz_dup(AGG({0})->f[0]); mz_drop({0}); {0} = mz_err({1}); }} ", v.c, self.call_expr(&c, &["ex".into()], &site)),
                     None => String::new(),
                 };
                 self.emit(&format!(
@@ -1732,8 +1991,9 @@ impl<'a> Gen<'a> {
                 let v = self.expr(recv);
                 let t = self.tmp();
                 let site = self.site(e.span);
-                self.emit(&format!("{t} = mz_with_copy({}, {site});", v.c));
-                self.rel(&v);
+                let f = if v.k == K::Own { "mz_with_own" } else { "mz_with_copy" };
+                self.emit(&format!("{t} = {f}({}, {site});", v.c));
+                self.hold(&CV { c: t.clone(), k: K::Own });
                 for u in updates {
                     match u {
                         Update::Field(f, _, x) => {
@@ -1749,13 +2009,15 @@ impl<'a> Gen<'a> {
                         }
                     }
                 }
+                self.fx.rs.pop();
                 self.emit(&format!("mz_recheck({t}, {site});"));
                 CV { c: t, k: K::Own }
             }
             ExprKind::If { cond, then, els } => {
                 let c = self.expr(cond);
                 let t = self.tmp();
-                self.emit(&format!("if (mz_truth({})) {{", c.c));
+                let b = self.truth(cond, &c.c);
+                self.emit(&format!("if ({b}) {{"));
                 let v = self.expr(then);
                 let tv = self.take(&v);
                 self.emit(&format!("{t} = {tv};\n}} else {{"));
@@ -1772,7 +2034,7 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Match { scrut, arms } => self.match_expr(e, scrut, arms),
             ExprKind::Block(stmts) => self.block(stmts),
-            ExprKind::Lambda { params, body, .. } => self.lambda(params, body),
+            ExprKind::Lambda { params, body, .. } => self.lambda(e, params, body),
             ExprKind::While { cond, invariants, decreases, body } => {
                 self.fx.loops.push(None);
                 let (dp, dh) = (format!("dp{}", self.next()), format!("dh{}", self.next()));
@@ -1785,13 +2047,15 @@ impl<'a> Gen<'a> {
                 for inv in invariants {
                     let c = self.expr(inv);
                     let site = self.site(inv.span);
-                    self.emit(&format!("if (!mz_truth({})) {{", c.c));
+                    let ok = self.truth(inv, &c.c);
+                    self.emit(&format!("if (!{ok}) {{"));
                     self.contract("loop invariant failed:", inv, &site, None);
                     self.emit("}");
                     self.rel(&c);
                 }
                 let c = self.expr(cond);
-                self.emit(&format!("if (!mz_truth({})) break;", c.c));
+                let b = self.truth(cond, &c.c);
+                self.emit(&format!("if (!{b}) break;"));
                 self.rel(&c);
                 if let Some(d) = decreases {
                     let m = self.expr(d);
@@ -1815,8 +2079,18 @@ impl<'a> Gen<'a> {
                 imm("MZ_UNIT")
             }
             ExprKind::For { pat, iter, body } => {
-                self.for_loop(iter, &mut |g, x| {
-                    g.bind_pat(pat, x);
+                let pair = match &pat.kind {
+                    PatKind::Tuple(ps) if ps.len() == 2 => Some(ps),
+                    _ => None,
+                };
+                self.for_loop(iter, pair.is_some(), &mut |g, x, _| {
+                    match (pair, x) {
+                        (Some(ps), Elem::Entry(k, v)) => {
+                            g.bind_pat(&ps[0], k);
+                            g.bind_pat(&ps[1], v);
+                        }
+                        (_, Elem::Val(x) | Elem::Entry(x, _)) => g.bind_pat(pat, x),
+                    }
                     let v = g.expr(body);
                     g.rel(&v);
                 });
@@ -1876,11 +2150,18 @@ impl<'a> Gen<'a> {
                 let f = *forall as i32;
                 self.emit(&format!("{t} = mz_bool({f});"));
                 let name = var.0.clone();
-                self.for_loop(iter, &mut |g, x| {
-                    let l = g.new_local(&name);
-                    g.emit(&format!("mz_drop({l}); {l} = mz_dup({x});"));
+                self.for_loop(iter, false, &mut |g, x, st| {
+                    let (Elem::Val(x) | Elem::Entry(x, _)) = x;
+                    if let Some(st) = st {
+                        let l = g.new_scalar(&name, st.clone());
+                        g.emit(&format!("{l} = {x};"));
+                    } else {
+                        let l = g.new_local(&name);
+                        g.emit(&format!("mz_drop({l}); {l} = mz_dup({x});"));
+                    }
                     let b = g.expr(body);
-                    g.emit(&format!("if (mz_truth({}) != {f}) {{ {t} = mz_bool({}); break; }}", b.c, 1 - f));
+                    let c = g.truth(body, &b.c);
+                    g.emit(&format!("if ({c} != {f}) {{ {t} = mz_bool({}); break; }}", 1 - f));
                     g.rel(&b);
                 });
                 imm(t)
@@ -2100,8 +2381,11 @@ impl<'a> Gen<'a> {
             .unwrap_or_default();
         let rv = self.expr(recv);
         let rv = self.pin(rv);
+        let mark = self.fx.rs.len();
+        self.hold(&rv);
         let xs: Vec<&'a Expr> = margs.iter().map(|a| &a.value).collect();
         let vals = self.eval_list(&xs);
+        self.fx.rs.truncate(mark);
         let mut slots = vec!["MZ_UNIT".to_string(); params.len().max(margs.len())];
         for (i, (a, v)) in margs.iter().zip(vals.iter()).enumerate() {
             let pi = match &a.name {
@@ -2135,34 +2419,81 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Iterate a range, list or map; `each` compiles the body with the element's C expression.
-    fn for_loop(&mut self, iter: &'a Expr, each: &mut dyn FnMut(&mut Self, &str)) {
-        let it = self.expr(iter);
+    /// Iterate a range, list or map; `each` compiles the body with the element's C expression and
+    /// its type when that is a scalar. With `pair`, the entries of a map come as key and value.
+    fn for_loop(&mut self, iter: &'a Expr, pair: bool, each: &mut dyn FnMut(&mut Self, &Elem, Option<&Ty>)) {
         let site = self.site(iter.span);
-        let is_range = matches!(self.info.ann.types.get(&iter.id).map(|t| self.ty_now(t)), Some(Ty::Range));
-        let x = self.tmp();
+        let ty = self.ety(iter);
         let k = format!("k{}", self.next());
-        let held = if is_range {
-            let (lo, hi) = (format!("lo{}", self.next()), format!("hi{}", self.next()));
-            let _ = writeln!(self.fx.decls, "    int64_t {k} = 0, {lo} = 0, {hi} = 0;");
-            self.emit(&format!("if ({0}.t != T_RANGE) mz_panic({site}, \"internal error: not iterable\");\n{lo} = RNG({0})->lo; {hi} = RNG({0})->hi;", it.c));
-            self.rel(&it);
-            self.emit(&format!("for ({k} = {lo}; {k} < {hi}; {k}++) {{\n{x} = mz_int({k});"));
-            None
-        } else {
-            let h = self.tmp();
-            self.fx.owned.push(h.clone());
-            let _ = writeln!(self.fx.decls, "    int64_t {k} = 0;");
-            self.emit(&format!("{h} = mz_iter_list({}, {site});", it.c));
-            self.rel(&it);
-            self.emit(&format!("for ({k} = 0; {k} < mz_iter_len({h}); {k}++) {{\n{x} = mz_iter_at({h}, {k});"));
-            Some(h)
+        let (lo, hi) = (format!("lo{}", self.next()), format!("hi{}", self.next()));
+        let mut held = None;
+        let elem = match (&iter.kind, &ty) {
+            (ExprKind::Range { lo: a, hi: b, inclusive }, Some(Ty::Range)) => {
+                // The bounds are read directly: no range value is made.
+                let vals = self.eval_list(&[&**a, &**b]);
+                let x = self.tmp();
+                let _ = writeln!(self.fx.decls, "    int64_t {k} = 0, {lo} = 0, {hi} = 0;");
+                self.emit(&format!("{lo} = {}.u.i; {hi} = {}.u.i;", vals[0].c, vals[1].c));
+                if *inclusive {
+                    self.emit(&format!("if ({hi} == INT64_MAX) mz_panic({site}, \"integer overflow in range bound\");\n{hi}++;"));
+                }
+                self.emit(&format!("for ({k} = {lo}; {k} < {hi}; {k}++) {{\n{x} = mz_int({k});"));
+                (Elem::Val(x), Some(Ty::Int))
+            }
+            (_, Some(Ty::Range)) => {
+                let it = self.expr(iter);
+                let x = self.tmp();
+                let _ = writeln!(self.fx.decls, "    int64_t {k} = 0, {lo} = 0, {hi} = 0;");
+                self.emit(&format!("if ({0}.t != T_RANGE) mz_panic({site}, \"internal error: not iterable\");\n{lo} = RNG({0})->lo; {hi} = RNG({0})->hi;", it.c));
+                self.rel(&it);
+                self.emit(&format!("for ({k} = {lo}; {k} < {hi}; {k}++) {{\n{x} = mz_int({k});"));
+                (Elem::Val(x), Some(Ty::Int))
+            }
+            (_, Some(Ty::Map(..))) if pair => {
+                // Entries are read in place; the loop holds the map, so a change copies it.
+                let it = self.expr(iter);
+                let h = self.tmp();
+                self.fx.owned.push(h.clone());
+                let (kp, vp) = (self.ptmp(), self.ptmp());
+                let _ = writeln!(self.fx.decls, "    MzCur {k} = {{0}};");
+                let ti = self.take(&it);
+                self.emit(&format!("{{ V hv = {ti}; mz_drop({h}); {h} = hv; }}\n{k} = mz_cur(MAP({h}));\nwhile (mz_step(&{k}, &{kp}, &{vp})) {{"));
+                held = Some(h);
+                (Elem::Entry(format!("(*{kp})"), format!("(*{vp})")), None)
+            }
+            _ => {
+                let it = self.expr(iter);
+                let x = self.tmp();
+                let h = self.tmp();
+                self.fx.owned.push(h.clone());
+                let _ = writeln!(self.fx.decls, "    int64_t {k} = 0;");
+                self.emit(&format!("mz_drop({h}); {h} = mz_iter_list({}, {site});", it.c));
+                self.rel(&it);
+                held = Some(h.clone());
+                match &ty {
+                    Some(Ty::List(t)) => {
+                        let st = Some(self.resolve((**t).clone())).filter(unboxed);
+                        let access = Self::retag(st.as_ref(), format!("VEC({h})->a[{k}]"));
+                        self.emit(&format!("for ({k} = 0; {k} < VEC({h})->len; {k}++) {{\n{x} = {access};"));
+                        (Elem::Val(x), st)
+                    }
+                    Some(Ty::Named(n, _)) if n == "Bytes" => {
+                        self.emit(&format!("for ({k} = 0; {k} < BYT({h})->len; {k}++) {{\n{x} = mz_int(BYT({h})->p[{k}]);"));
+                        (Elem::Val(x), Some(Ty::Int))
+                    }
+                    _ => {
+                        self.emit(&format!("for ({k} = 0; {k} < mz_iter_len({h}); {k}++) {{\n{x} = mz_iter_at({h}, {k});"));
+                        (Elem::Val(x), None)
+                    }
+                }
+            }
         };
+        let (x, st) = elem;
         self.fx.loops.push(None);
         let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
         self.rs_push(RK::Loop);
         self.rs_push(RK::Block);
-        each(self, &x);
+        each(self, &x, st.as_ref());
         self.rs_pop();
         self.fx.rs.pop();
         self.cleanup(mark, smark);
@@ -2209,7 +2540,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn lambda(&mut self, params: &'a [Param], body: &'a Expr) -> CV {
+    fn lambda(&mut self, e: &'a Expr, params: &'a [Param], body: &'a Expr) -> CV {
         let mut names: Vec<String> = Vec::new();
         visit(body, &mut |x| {
             if let ExprKind::Ident(n) = &x.kind {
@@ -2219,6 +2550,11 @@ impl<'a> Gen<'a> {
             }
         });
         let captured: Vec<(String, String)> = names.into_iter().filter_map(|n| self.lookup(&n).map(|c| (n, c))).collect();
+        let cap_ty: Vec<Option<Ty>> = captured.iter().map(|(_, c)| self.fx.scalars.get(c).cloned()).collect();
+        let par_ty: Vec<Option<Ty>> = match self.ety(e) {
+            Some(Ty::Fn(ps, _)) => ps.into_iter().map(|t| Some(self.resolve(t)).filter(unboxed)).collect(),
+            _ => Vec::new(),
+        };
         let name = format!("lam{}", self.next());
         let tyenv = self.fx.tyenv.clone();
         let caps: Vec<String> = self.own_res().move_caps.get(&body.id).cloned().unwrap_or_default();
@@ -2226,6 +2562,11 @@ impl<'a> Gen<'a> {
         self.rs_push(RK::Boundary);
         self.emit("    mz_enter(site);");
         for (i, (n, _)) in captured.iter().enumerate() {
+            if let Some(t) = &cap_ty[i] {
+                let l = self.new_scalar(n, t.clone());
+                self.emit(&format!("{l} = {};", Self::retag(Some(t), format!("self->env[{i}]"))));
+                continue;
+            }
             let l = self.new_local(n);
             self.emit(&format!("{l} = mz_dup(self->env[{i}]);"));
             if caps.contains(n) {
@@ -2233,6 +2574,11 @@ impl<'a> Gen<'a> {
             }
         }
         for (i, p) in params.iter().enumerate() {
+            if let Some(Some(t)) = par_ty.get(i) {
+                let l = self.new_scalar(&p.name, t.clone());
+                self.emit(&format!("{l} = {};", Self::retag(Some(t), format!("a[{i}]"))));
+                continue;
+            }
             let l = self.new_local(&p.name);
             self.emit(&format!("{l} = a[{i}];"));
         }
@@ -2296,6 +2642,11 @@ impl<'a> Gen<'a> {
                             self.emit(&format!("mz_rdrop({}, site);", v.c));
                             self.rel(&v);
                         } else if let PatKind::Bind(n) = &pat.kind {
+                            if let Some(t) = self.sty(x) {
+                                let l = self.new_scalar(n, t.clone());
+                                self.emit(&format!("{l} = {};", v.c));
+                                continue;
+                            }
                             let tv = self.take(&v);
                             let l = self.new_local(n);
                             self.emit(&format!("mz_drop({l}); {l} = {tv};"));
@@ -2321,7 +2672,8 @@ impl<'a> Gen<'a> {
                 StmtKind::Assert(x) => {
                     let c = self.expr(x);
                     let site = self.site(x.span);
-                    self.emit(&format!("if (!mz_truth({})) {{", c.c));
+                    let ok = self.truth(x, &c.c);
+                    self.emit(&format!("if (!{ok}) {{"));
                     self.contract("assertion failed:", x, &site, None);
                     self.emit("}");
                     self.rel(&c);
@@ -2336,6 +2688,11 @@ impl<'a> Gen<'a> {
     fn bind_pat(&mut self, p: &Pattern, src: &str) {
         match &p.kind {
             PatKind::Bind(n) => {
+                if let Some(t) = self.pat_sty(p) {
+                    let l = self.new_scalar(n, t.clone());
+                    self.emit(&format!("{l} = {};", Self::retag(Some(&t), src.to_string())));
+                    return;
+                }
                 let l = self.new_local(n);
                 self.emit(&format!("mz_drop({l}); {l} = mz_dup({src});"));
                 if self.own_res().owners.contains(&p.id) {
@@ -2394,9 +2751,13 @@ impl<'a> Gen<'a> {
     }
 
     fn match_expr(&mut self, e: &'a Expr, scrut: &'a Expr, arms: &'a [Arm]) -> CV {
-        let s = self.expr(scrut);
+        let mut s = self.expr(scrut);
         if s.k == K::Own {
-            self.fx.owned.push(s.c.clone());
+            // Released at the end of the match, or later when a jump leaves the arm.
+            let h = self.tmp();
+            self.emit(&format!("mz_drop({h}); {h} = {};", s.c));
+            self.fx.owned.push(h.clone());
+            s.c = h;
         }
         let t = self.tmp();
         let end = self.label();
@@ -2414,7 +2775,8 @@ impl<'a> Gen<'a> {
                 // A failed guard hands the value on to the next arm: forget the bindings' owners.
                 let n = self.fx.rs.last().map(|(_, os)| os.len()).unwrap_or(0);
                 let un = if n > 0 { format!("mz_disown({n}); ") } else { String::new() };
-                self.emit(&format!("if (!mz_truth({})) {{ {un}goto {next}; }}", gv.c));
+                let ok = self.truth(g, &gv.c);
+                self.emit(&format!("if (!{ok}) {{ {un}goto {next}; }}"));
             }
             let v = self.statement(&arm.body);
             let tv = self.take(&v);
@@ -2435,7 +2797,10 @@ impl<'a> Gen<'a> {
     fn place(&mut self, e: &'a Expr, own_keys: bool) -> Option<Place> {
         match &e.kind {
             ExprKind::Ident(n) => match self.lookup(n) {
-                Some(root) => Some(Place { id: e.id, root, segs: Vec::new() }),
+                Some(root) => {
+                    let t = self.fx.scalars.get(&root).cloned().or_else(|| self.ety(e));
+                    Some(Place { id: e.id, root, segs: Vec::new(), tys: vec![t] })
+                }
                 None => {
                     self.unsup("M1009", e.span, &format!("assignment to `{n}`"));
                     None
@@ -2452,6 +2817,7 @@ impl<'a> Gen<'a> {
                             p.segs.push(PSeg::Field(fid));
                         }
                     }
+                    p.tys.push(self.ety(e));
                 }
                 Some(p)
             }
@@ -2459,8 +2825,10 @@ impl<'a> Gen<'a> {
                 let mut p = self.place(recv, own_keys)?;
                 p.id = e.id;
                 let k = self.expr(index);
-                let k = if own_keys { self.own(k) } else { k };
+                let k = if own_keys { self.pin(k) } else { k };
+                self.hold(&k);
                 p.segs.push(PSeg::Key(k));
+                p.tys.push(self.ety(e));
                 Some(p)
             }
             _ => {
@@ -2475,18 +2843,37 @@ impl<'a> Gen<'a> {
         let p0 = self.ptmp();
         self.emit(&format!("{p0} = &{};", pl.root));
         let mut ps = vec![p0];
-        for seg in &pl.segs[..upto] {
+        for (seg, t) in pl.segs[..upto].iter().zip(&pl.tys) {
             let prev = ps.last().unwrap().clone();
             let p = self.ptmp();
-            let code = match seg {
-                PSeg::Field(fid) => format!("{p} = mz_mut_field({prev}, {fid}, {site});"),
-                PSeg::Tup(i) => format!("{p} = mz_mut_tup({prev}, {i}, {site});"),
-                PSeg::Key(k) => format!("{p} = mz_mut_index({prev}, {}, {site});", k.c),
-            };
-            self.emit(&code);
+            let code = self.seg_ref(seg, t.as_ref(), &prev, site);
+            self.emit(&format!("{p} = {code};"));
             ps.push(p);
         }
         ps
+    }
+
+    /// A pointer to the child `seg` of the place `*prev` (of type `t`), made unique.
+    fn seg_ref(&self, seg: &PSeg, t: Option<&Ty>, prev: &str, site: &str) -> String {
+        match (seg, t) {
+            (PSeg::Field(fid), _) => match self.field_pos(t, &self.fnames[*fid]) {
+                Some(i) => format!("&mz_agg_own({prev})->f[{i}]"),
+                None => format!("mz_mut_field({prev}, {fid}, {site})"),
+            },
+            (PSeg::Tup(i), Some(Ty::Tuple(_))) => format!("&mz_vec_own({prev})->a[{i}]"),
+            (PSeg::Tup(i), _) => format!("mz_mut_tup({prev}, {i}, {site})"),
+            (PSeg::Key(k), Some(Ty::List(_))) => format!("mz_list_ref({prev}, {}.u.i, {site})", k.c),
+            (PSeg::Key(k), _) => format!("mz_mut_index({prev}, {}, {site})", k.c),
+        }
+    }
+
+    /// `r[k]` for a receiver of type `t`.
+    fn index_code(t: Option<&Ty>, r: &str, k: &str, site: &str) -> String {
+        match t {
+            Some(Ty::List(_)) => format!("(*mz_list_at({r}, {k}.u.i, {site}))"),
+            Some(Ty::Named(n, _)) if n == "Bytes" => format!("mz_int(mz_byte_at({r}, {k}.u.i, {site}))"),
+            _ => format!("mz_index({r}, {k}, {site})"),
+        }
     }
 
     /// After a change of `pl`: check the invariants of the records around it and the refinements
@@ -2502,7 +2889,7 @@ impl<'a> Gen<'a> {
             self.emit(&format!("mz_own(&{t}, site);"));
         }
         for k in (0..=n).rev() {
-            if k < n {
+            if k < n && self.has_inv(pl.tys[k].as_ref()) {
                 self.emit(&format!("mz_recheck(*{}, {site});", ps[k]));
             }
             for (_, t) in parts.iter().filter(|(d, _)| *d == k) {
@@ -2527,9 +2914,96 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The strings that `target = value` appends to the string variable `target`, when `value` is
+    /// `target + a + b ...` and evaluating them cannot change it.
+    fn appended(&self, target: &'a Expr, value: &'a Expr) -> Option<Vec<&'a Expr>> {
+        let ExprKind::Ident(name) = &target.kind else { return None };
+        let (mut e, mut out) = (value, Vec::new());
+        while let ExprKind::Binary(BinOp::Add, l, r) = &e.kind {
+            if !self.is_str(l) || !self.is_str(r) || self.info.ann.narrow.contains_key(&e.id) || self.has_mut(r) {
+                return None;
+            }
+            out.push(&**r);
+            e = l;
+        }
+        let same = matches!(&e.kind, ExprKind::Ident(n) if n == name) && !self.info.ann.narrow.contains_key(&e.id);
+        (same && !out.is_empty() && self.is_str(e)).then(|| out.into_iter().rev().collect())
+    }
+
+    /// The updates of `target = target with { ... }`, when they can be made in place: nothing can
+    /// observe the target half changed.
+    fn with_in_place(&self, target: &'a Expr, value: &'a Expr) -> Option<&'a [Update]> {
+        let (ExprKind::Ident(name), ExprKind::With { recv, updates }) = (&target.kind, &value.kind) else { return None };
+        let t = self.ety(recv);
+        let ok = matches!(&recv.kind, ExprKind::Ident(n) if n == name)
+            && match &t {
+                Some(Ty::Map(..)) => true,
+                Some(Ty::Named(n, _)) => self.records.contains_key(n.as_str()) && !self.has_inv(t.as_ref()),
+                _ => false,
+            }
+            && ![recv.id, value.id].iter().any(|i| self.info.ann.narrow.contains_key(i) || self.info.ann.dyn_coerce.contains_key(i))
+            && !self.own_res().moves.contains(&recv.id)
+            && !self.own_res().drop_old.contains(&target.id)
+            && !self.has_mut(value);
+        ok.then_some(updates)
+    }
+
+    fn is_str(&self, e: &Expr) -> bool {
+        self.ety(e) == Some(Ty::Str)
+    }
+
     fn assign(&mut self, span: Span, target: &'a Expr, op: Option<BinOp>, value: &'a Expr) {
+        let mark = self.fx.rs.len();
+        self.assign_place(span, target, op, value);
+        self.fx.rs.truncate(mark);
+    }
+
+    fn assign_place(&mut self, span: Span, target: &'a Expr, op: Option<BinOp>, value: &'a Expr) {
         let Some(pl) = self.place(target, self.has_mut(value)) else { return };
         let tsite = self.site(target.span);
+        if let (None, Some(xs)) = (op, self.appended(target, value)) {
+            // Owned, so that a borrow of the target itself is not changed with it.
+            let vals: Vec<CV> = self.eval_list(&xs).into_iter().map(|v| self.own(v)).collect();
+            for v in &vals {
+                self.emit(&format!("{0} = mz_append({0}, {1});", pl.root, v.c));
+                self.rel(v);
+            }
+            return;
+        }
+        if let (None, Some(us)) = (op, self.with_in_place(target, value)) {
+            // Every new value first, then the changes.
+            let ty = match &value.kind {
+                ExprKind::With { recv, .. } => self.ety(recv),
+                _ => None,
+            };
+            let xs: Vec<&'a Expr> = us.iter().flat_map(|u| match u {
+                Update::Field(_, _, x) => vec![x],
+                Update::Key(k, x) => vec![k, x],
+            }).collect();
+            let vals = self.eval_list(&xs);
+            let mut vals = vals.iter().map(|v| self.take(v)).collect::<Vec<_>>().into_iter().map(|c| {
+                let t = self.tmp();
+                self.emit(&format!("{t} = {c};"));
+                t
+            }).collect::<Vec<_>>().into_iter();
+            for u in us {
+                let v = vals.next().unwrap();
+                match u {
+                    Update::Field(f, _, _) => {
+                        let fid = self.fid(f);
+                        match self.field_pos(ty.as_ref(), f) {
+                            Some(i) => self.emit(&format!("{{ V *s = &mz_agg_own(&{})->f[{i}]; mz_drop(*s); *s = {v}; }}", pl.root)),
+                            None => self.emit(&format!("mz_with_field(&{}, {fid}, {v});", pl.root)),
+                        }
+                    }
+                    Update::Key(..) => {
+                        let x = vals.next().unwrap();
+                        self.emit(&format!("mz_with_key(&{}, {v}, {x});", pl.root));
+                    }
+                }
+            }
+            return;
+        }
         let nv = match op {
             None => {
                 let v = self.expr(value);
@@ -2540,14 +3014,19 @@ impl<'a> Gen<'a> {
             }
             Some(op) => {
                 let mut cur = pl.root.clone();
-                for seg in &pl.segs {
+                for (i, seg) in pl.segs.iter().enumerate() {
                     let t = self.tmp();
+                    let ty = pl.tys[i].as_ref();
                     let code = match seg {
-                        PSeg::Field(fid) => format!("{t} = mz_field({cur}, {fid}, {tsite});"),
-                        PSeg::Tup(i) => format!("{t} = mz_tup({cur}, {i}, {tsite});"),
-                        PSeg::Key(k) => format!("{t} = mz_index({cur}, {}, {tsite});", k.c),
+                        PSeg::Field(fid) => match self.field_pos(ty, &self.fnames[*fid]) {
+                            Some(i) => format!("AGG({cur})->f[{i}]"),
+                            None => format!("mz_field({cur}, {fid}, {tsite})"),
+                        },
+                        PSeg::Tup(i) => format!("mz_tup({cur}, {i}, {tsite})"),
+                        PSeg::Key(k) => Self::index_code(ty, &cur, &k.c, &tsite),
                     };
-                    self.emit(&code);
+                    let code = Self::retag(pl.tys[i + 1].as_ref(), code);
+                    self.emit(&format!("{t} = {code};"));
                     cur = t;
                 }
                 // The value may change the target (`n += bump(inout n)`): the old one was read first.
@@ -2556,11 +3035,23 @@ impl<'a> Gen<'a> {
                     let t = self.tmp();
                     self.emit(&format!("{t} = mz_dup({cur});"));
                     cur = t;
+                    self.hold(&CV { c: cur.clone(), k: K::Own });
                 }
                 let rv = self.expr(value);
+                if op == BinOp::Add && self.is_str(value) && !kept {
+                    let rv = self.own(rv);
+                    let ps = self.chain(&pl, pl.segs.len(), &tsite);
+                    let p = ps.last().unwrap();
+                    self.emit(&format!("*{p} = mz_append(*{p}, {});", rv.c));
+                    self.rel(&rv);
+                    self.recheck(&pl, &ps, None, &tsite);
+                    self.rel_keys(&pl);
+                    return;
+                }
                 let t = self.tmp();
                 let ssite = self.site(span);
-                self.emit(&format!("{t} = mz_arith({}, {cur}, {}, {ssite});", Self::opcode(op), rv.c));
+                let ty = self.ety(value).filter(|t| pl.tys.last().unwrap().as_ref() == Some(t));
+                self.emit(&format!("{t} = {};", Self::arith(op, ty.as_ref(), &cur, &rv.c, &ssite)));
                 self.rel(&rv);
                 if kept {
                     self.emit(&format!("mz_drop({cur});"));
@@ -2575,6 +3066,8 @@ impl<'a> Gen<'a> {
                 // The new value is in place before the old one drops: a `drop` block that panics
                 // leaves each of them to be dropped once (docs/resources.md).
                 self.emit(&format!("{{ V o = {0}; {0} = {nv}; mz_rdrop(o, site); mz_drop(o); }}", pl.root));
+            } else if self.fx.scalars.contains_key(&pl.root) {
+                self.emit(&format!("{} = {nv};", pl.root));
             } else {
                 self.emit(&format!("mz_drop({0}); {0} = {nv};", pl.root));
             }
@@ -2583,13 +3076,20 @@ impl<'a> Gen<'a> {
         }
         let ps = self.chain(&pl, n - 1, &tsite);
         let last = ps.last().unwrap().clone();
-        let code = match &pl.segs[n - 1] {
-            PSeg::Key(k) if drop_old => format!("{{ V *s = mz_mut_index({last}, {}, {tsite}); V o = *s; *s = {nv}; mz_rdrop(o, site); mz_drop(o); }}", k.c),
-            PSeg::Field(fid) if drop_old => format!("{{ V *s = mz_mut_field({last}, {fid}, {tsite}); V o = *s; *s = {nv}; mz_rdrop(o, site); mz_drop(o); }}"),
-            PSeg::Tup(i) if drop_old => format!("{{ V *s = mz_mut_tup({last}, {i}, {tsite}); V o = *s; *s = {nv}; mz_rdrop(o, site); mz_drop(o); }}"),
-            PSeg::Key(k) => format!("mz_set_index({last}, {}, {nv}, {tsite});", k.c),
-            PSeg::Field(fid) => format!("{{ V *s = mz_mut_field({last}, {fid}, {tsite}); mz_drop(*s); *s = {nv}; }}"),
-            PSeg::Tup(i) => format!("{{ V *s = mz_mut_tup({last}, {i}, {tsite}); mz_drop(*s); *s = {nv}; }}"),
+        let holds_scalar = pl.tys[n].as_ref().is_some_and(unboxed);
+        let code = match (&pl.segs[n - 1], pl.tys[n - 1].as_ref()) {
+            (PSeg::Key(k), Some(Ty::Named(b, _))) if b == "Bytes" => format!("mz_byte_set({last}, {}.u.i, {nv}.u.i, {tsite});", k.c),
+            (PSeg::Key(k), t) if !drop_old && !matches!(t, Some(Ty::List(_))) => format!("mz_set_index({last}, {}, {nv}, {tsite});", k.c),
+            (seg, t) => {
+                let s = self.seg_ref(seg, t, &last, &tsite);
+                if drop_old {
+                    // A resource element: stored first, then the old one drops, as above.
+                    format!("{{ V *s = {s}; V o = *s; *s = {nv}; mz_rdrop(o, site); mz_drop(o); }}")
+                } else {
+                    let old = if holds_scalar { "" } else { "mz_drop(*s); " };
+                    format!("{{ V *s = {s}; {old}*s = {nv}; }}")
+                }
+            }
         };
         self.emit(&code);
         let whole = self.info.ann.recheck.get(&pl.id).is_some_and(|v| v.iter().any(|(d, _)| *d == n));
@@ -2639,9 +3139,9 @@ impl<'a> Gen<'a> {
         let k = format!("k_{c}");
         if self.consts.insert(k.clone()) {
             let _ = writeln!(self.globals, "static V v{k}; static int s{k};");
-            let sig = Self::sig(d, &k);
+            let sig = Self::sig(d, &k, &Sig::default());
             let _ = writeln!(self.protos, "{sig};");
-            let _ = write!(self.bodies, "{sig} {{\n    if (mz_const_ready(&s{k})) return mz_dup(v{k});\n    return mz_const_keep(&v{k}, &s{k}, {c}(site));\n}}\n");
+            let _ = write!(self.bodies, "{sig} {{\n    if (mz_const_ready(&s{k})) return mz_dup(v{k});\n    return mz_const_keep(&v{k}, &s{k}, {});\n}}\n", self.call_expr(c, &[], "site"));
         }
         k
     }
@@ -2650,7 +3150,10 @@ impl<'a> Gen<'a> {
     fn call_value(&mut self, e: &'a Expr, f: CV, args: &'a [Arg]) -> CV {
         let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
         let f = if xs.iter().any(|x| self.has_mut(x)) { self.pin(f) } else { f };
+        let mark = self.fx.rs.len();
+        self.hold(&f);
         let vals = self.eval_list(&xs);
+        self.fx.rs.truncate(mark);
         let t = self.tmp();
         let site = self.site(e.span);
         if vals.is_empty() {
@@ -2671,6 +3174,7 @@ impl<'a> Gen<'a> {
     fn call_decl(&mut self, e: &'a Expr, d: &'a FnDecl, cname: &str, recv: Option<&'a Expr>, args: &'a [Arg]) -> CV {
         let offset = usize::from(recv.is_some());
         let mut self_slot = None;
+        let mark = self.fx.rs.len();
         if let Some(r) = recv {
             let later = args.iter().any(|a| a.inout || self.has_mut(&a.value));
             self_slot = Some(if self.info.ann.inout_self.contains(&e.id) {
@@ -2680,7 +3184,9 @@ impl<'a> Gen<'a> {
                 }
             } else {
                 let sv = self.expr(r);
-                Slot::Val(if later { self.pin(sv) } else { sv })
+                let sv = if later { self.pin(sv) } else { sv };
+                self.hold(&sv);
+                Slot::Val(sv)
             });
         }
         let params = &d.params[offset..];
@@ -2698,9 +3204,12 @@ impl<'a> Gen<'a> {
                 }
             } else {
                 let v = self.expr(&a.value);
-                slots[pi] = Some(Slot::Val(if later { self.pin(v) } else { v }));
+                let v = if later { self.pin(v) } else { v };
+                self.hold(&v);
+                slots[pi] = Some(Slot::Val(v));
             }
         }
+        self.fx.rs.truncate(mark);
         let site = self.site(e.span);
         let mut argv = Vec::new();
         let mut after = Vec::new();
@@ -2738,9 +3247,8 @@ impl<'a> Gen<'a> {
                 (false, _) => argv.push("MZ_UNIT".into()),
             }
         }
-        argv.push(site.clone());
         let t = self.tmp();
-        self.emit(&format!("{t} = {cname}({});", argv.join(", ")));
+        self.emit(&format!("{t} = {};", self.call_expr(cname, &argv, &site)));
         for (pl, ps) in places {
             self.recheck(&pl, &ps, Some((e, &t)), &site);
             self.rel_keys(&pl);
@@ -2749,6 +3257,46 @@ impl<'a> Gen<'a> {
             self.emit(&a);
         }
         self.result(e, t)
+    }
+
+    /// Built-ins on receivers of known type that need no call into the runtime.
+    fn inline_builtin(m: &str, tys: &[Option<Ty>], vals: &[CV], site: &str) -> Option<String> {
+        let r = &vals[0].c;
+        let a = vals.get(1).map(|v| v.c.as_str()).unwrap_or("");
+        let same = tys.len() < 2 || tys[0] == tys[1];
+        Some(match (m, tys[0].as_ref()?) {
+            ("len", Ty::List(_)) => format!("mz_int(VEC({r})->len)"),
+            ("len", Ty::Map(..)) => format!("mz_int(MAP({r})->len)"),
+            ("set_len", _) => format!("mz_int(MAP({r})->len)"),
+            ("bytes_len", _) => format!("mz_int(BYT({r})->len)"),
+            ("is_empty", Ty::List(_)) => format!("mz_bool(VEC({r})->len == 0)"),
+            ("is_empty", Ty::Map(..)) => format!("mz_bool(MAP({r})->len == 0)"),
+            ("is_empty", Ty::Str) => format!("mz_bool(STR({r})->len == 0)"),
+            ("bytes_is_empty", _) => format!("mz_bool(BYT({r})->len == 0)"),
+            ("bit_and", Ty::Int) if same => format!("mz_int({r}.u.i & {a}.u.i)"),
+            ("bit_or", Ty::Int) if same => format!("mz_int({r}.u.i | {a}.u.i)"),
+            ("bit_xor", Ty::Int) if same => format!("mz_int({r}.u.i ^ {a}.u.i)"),
+            ("bit_not", Ty::Int) => format!("mz_int(~{r}.u.i)"),
+            ("wrapping_add", Ty::Int) if same => format!("mz_int(mz_iop(OP_ADDW, {r}.u.i, {a}.u.i, {site}))"),
+            ("wrapping_sub", Ty::Int) if same => format!("mz_int(mz_iop(OP_SUBW, {r}.u.i, {a}.u.i, {site}))"),
+            ("wrapping_mul", Ty::Int) if same => format!("mz_int(mz_iop(OP_MULW, {r}.u.i, {a}.u.i, {site}))"),
+            ("shift_left", Ty::Int) => format!("mz_int(mz_ishl({r}.u.i, {a}.u.i, {site}))"),
+            ("shift_right", Ty::Int) => format!("mz_int(mz_ishr({r}.u.i, {a}.u.i, {site}))"),
+            ("bit_and" | "bit_or" | "bit_xor", Ty::Sized(_)) if same => {
+                let o = match m {
+                    "bit_and" => "&",
+                    "bit_or" => "|",
+                    _ => "^",
+                };
+                format!("mz_bits({r}, (uint64_t){r}.u.i {o} (uint64_t){a}.u.i)")
+            }
+            ("shift_left", Ty::Sized(_)) => format!("mz_shift({r}, {a}, {site}, 1)"),
+            ("shift_right", Ty::Sized(_)) => format!("mz_shift({r}, {a}, {site}, 0)"),
+            ("min", Ty::Int) if same => format!("mz_int({r}.u.i < {a}.u.i ? {r}.u.i : {a}.u.i)"),
+            ("max", Ty::Int) if same => format!("mz_int({r}.u.i > {a}.u.i ? {r}.u.i : {a}.u.i)"),
+            ("to_float", Ty::Int) => format!("mz_float((double){r}.u.i)"),
+            _ => return None,
+        })
     }
 
     fn method_like(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], is_static: bool) -> CV {
@@ -2803,7 +3351,9 @@ impl<'a> Gen<'a> {
                 let a0 = vals.get(1).map(|v| v.c.clone()).unwrap_or_else(|| "MZ_UNIT".into());
                 let a1 = vals.get(2).map(|v| v.c.clone()).unwrap_or_else(|| "MZ_UNIT".into());
                 let t = self.tmp();
-                self.emit(&format!("{t} = mz_b_{m}({}, {a0}, {a1}, {site});", vals[0].c));
+                let tys: Vec<Option<Ty>> = xs.iter().map(|x| self.ety(x)).collect();
+                let code = Self::inline_builtin(m, &tys, &vals, &site).unwrap_or_else(|| format!("mz_b_{m}({}, {a0}, {a1}, {site})", vals[0].c));
+                self.emit(&format!("{t} = {code};"));
                 for v in &vals {
                     self.rel(v);
                 }
@@ -2814,9 +3364,11 @@ impl<'a> Gen<'a> {
                     return self.unsup("M1004", e.span, &format!("the built-in method `{m}`"));
                 }
                 let later = args.iter().any(|a| self.has_mut(&a.value));
+                let mark = self.fx.rs.len();
                 let Some(pl) = self.place(recv, later) else { return imm("MZ_UNIT") };
                 let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
                 let vals = self.eval_list(&xs);
+                self.fx.rs.truncate(mark);
                 let n = pl.segs.len();
                 // Taken before the place is made unique, as in `call_decl`.
                 let vals: Vec<CV> = vals.into_iter().map(|v| if n > 0 { self.own(v) } else { v }).collect();
@@ -2826,7 +3378,12 @@ impl<'a> Gen<'a> {
                 }
                 let ps = self.chain(&pl, n, &site);
                 let t = self.tmp();
-                self.emit(&format!("{t} = mz_bm_{m}({}, {}, {site});", ps[n], cargs.join(", ")));
+                let code = match (m.as_str(), pl.tys[n].as_ref()) {
+                    ("push", Some(Ty::List(_))) => format!("mz_list_push({}, {});", ps[n], cargs[0]),
+                    ("bytes_push", Some(Ty::Named(..))) => format!("mz_byte_push({}, {}.u.i, {site});", ps[n], cargs[0]),
+                    _ => format!("{t} = mz_bm_{m}({}, {}, {site});", ps[n], cargs.join(", ")),
+                };
+                self.emit(&code);
                 self.recheck(&pl, &ps, Some((e, &t)), &site);
                 self.rel_keys(&pl);
                 self.result(e, t)
@@ -2930,7 +3487,9 @@ impl<'a> Gen<'a> {
         } else {
             self.emit(&format!("{{ V fs[] = {{{}}}; {t} = mz_agg(T_REC, &{desc}, fs); }}", vals.join(", ")));
         }
-        self.emit(&format!("mz_recheck({t}, {site});"));
+        if !decl.invariants.is_empty() {
+            self.emit(&format!("mz_recheck({t}, {site});"));
+        }
         CV { c: t, k: K::Own }
     }
 
@@ -2968,12 +3527,11 @@ impl<'a> Gen<'a> {
         let Some(desc) = self.desc(enum_name, variant, e.span) else { return imm("MZ_UNIT") };
         let names = self.variants.get(&(enum_name.to_string(), variant.to_string())).cloned().unwrap_or_default();
         let vals = self.ordered(args, &names);
-        let t = self.tmp();
         if vals.is_empty() {
-            self.emit(&format!("{t} = mz_agg(T_VAR, {desc}, NULL);"));
-        } else {
-            self.emit(&format!("{{ V fs[] = {{{}}}; {t} = mz_agg(T_VAR, {desc}, fs); }}", vals.join(", ")));
+            return imm(format!("mz_obj(T_VAR, {desc}_v)"));
         }
+        let t = self.tmp();
+        self.emit(&format!("{{ V fs[] = {{{}}}; {t} = mz_agg(T_VAR, {desc}, fs); }}", vals.join(", ")));
         CV { c: t, k: K::Own }
     }
 
@@ -3034,8 +3592,12 @@ impl<'a> Gen<'a> {
         let site = self.site(e.span);
         let access = match name.parse::<usize>() {
             Ok(i) => format!("mz_tup({}, {i}, {site})", v.c),
-            Err(_) => format!("mz_field({}, {}, {site})", v.c, self.fid(name)),
+            Err(_) => match self.field_pos(self.ety(recv).as_ref(), name) {
+                Some(i) => format!("AGG({})->f[{i}]", v.c),
+                None => format!("mz_field({}, {}, {site})", v.c, self.fid(name)),
+            },
         };
+        let access = Self::retag(self.sty(e).as_ref(), access);
         self.borrow_from(e, v, access)
     }
 }
