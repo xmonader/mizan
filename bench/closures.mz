@@ -1,0 +1,19 @@
+// Benchmark: closures and pipelines over a list of 200 000 elements, and `Option` chains.
+fn compose(f: fn(Int) -> Int, g: fn(Int) -> Int) -> fn(Int) -> Int = fn(x) => g(f(x))
+
+fn half(n: Int) -> Option[Int] = if n % 2 == 0 { Some(n / 2) } else { None }
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let xs = (0..<200000).to_list()
+  var total = 0
+  for r in 0..<10 {
+    let f = compose(fn(x) => x + r, g: fn(x) => x * 3)
+    total += xs.map(f).filter(fn(x) => x % 2 == 0).fold(0, fn(a, x) => (a + x) % 1000003)
+  }
+  var found = 0
+  for x in xs {
+    found += half(x).and_then(half).or(1)
+  }
+  let sorted = xs.map(fn(x) => x * 7919 % 200003).sort_by(fn(x) => -x)
+  sys.out.print_line("${total} ${found} ${sorted[0]} ${sorted[199999]}")
+}

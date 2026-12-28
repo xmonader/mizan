@@ -1,0 +1,73 @@
+// Benchmark: list indexing and in-place updates: a sieve of 2 000 000, a 120 x 120 matrix product
+// over nested lists, and an insertion sort of 3 000 elements through an `inout` parameter.
+fn sieve(n: Int) -> Int {
+  var composite: List[Bool] = []
+  for i in 0..<n {
+    composite.push(false)
+  }
+  var count = 0
+  var i = 2
+  while i < n {
+    if not composite[i] {
+      count += 1
+      var j = i * i
+      while j < n {
+        composite[j] = true
+        j += i
+      }
+    }
+    i += 1
+  }
+  count
+}
+
+fn matrix(n: Int, seed: Int) -> List[List[Int]] {
+  var m: List[List[Int]] = []
+  for i in 0..<n {
+    var row: List[Int] = []
+    for j in 0..<n {
+      row.push((i * seed + j) % 10)
+    }
+    m.push(row)
+  }
+  m
+}
+
+fn product(a: List[List[Int]], b: List[List[Int]], n: Int) -> List[List[Int]] {
+  var c = matrix(n, seed: 0)
+  for i in 0..<n {
+    for j in 0..<n {
+      var t = 0
+      for k in 0..<n {
+        t += a[i][k] * b[k][j]
+      }
+      c[i][j] = t
+    }
+  }
+  c
+}
+
+fn insertion_sort(inout xs: List[Int]) {
+  var i = 1
+  while i < xs.len() {
+    var j = i
+    while j > 0 and xs[j - 1] > xs[j] {
+      let t = xs[j]
+      xs[j] = xs[j - 1]
+      xs[j - 1] = t
+      j -= 1
+    }
+    i += 1
+  }
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let n = 120
+  let c = product(matrix(n, seed: 3), b: matrix(n, seed: 7), n: n)
+  var xs: List[Int] = []
+  for i in 0..<3000 {
+    xs.push(i * 7919 % 3001)
+  }
+  insertion_sort(inout xs)
+  sys.out.print_line("${sieve(2000000)} ${c[17][23]} ${xs[0]} ${xs[1500]} ${xs[2999]}")
+}

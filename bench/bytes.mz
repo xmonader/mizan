@@ -1,0 +1,42 @@
+// Benchmark: reading and pushing `Bytes`: 20 rounds over 1 MB of a byte-wise transform, a histogram
+// and an Adler-32 sum.
+fn transform(data: Bytes, key: Int) -> Bytes {
+  var out = Bytes.empty()
+  var i = 0
+  while i < data.len() {
+    out.push(data[i].bit_xor(key))
+    i += 1
+  }
+  out
+}
+
+fn adler(data: Bytes) -> Int {
+  var a = 1
+  var b = 0
+  for x in data {
+    a = (a + x) % 65521
+    b = (b + a) % 65521
+  }
+  b * 65536 + a
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  var data = Bytes.empty()
+  for i in 0..<1000000 {
+    data.push(i * 31 % 251)
+  }
+  var hist: List[Int] = []
+  for i in 0..<256 {
+    hist.push(0)
+  }
+  var sum = 0
+  for r in 0..<20 {
+    data = transform(data, key: r)
+    data[r] = 255
+    for x in data {
+      hist[x] += 1
+    }
+    sum = (sum + adler(data)) % 1000003
+  }
+  sys.out.print_line("${data.len()} ${hist[0]} ${hist[255]} ${sum}")
+}

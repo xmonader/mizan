@@ -1,0 +1,48 @@
+// Benchmark: checked integer arithmetic in nested loops: the longest Collatz chain below 300 000,
+// a sieve-free prime count by trial division, and 32-bit xorshift on `UInt32`.
+fn collatz(start: Int) -> Int {
+  var n = start
+  var steps = 0
+  while n != 1 {
+    n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+    steps += 1
+  }
+  steps
+}
+
+fn is_prime(n: Int) -> Bool {
+  if n < 2 { return false }
+  var d = 2
+  while d * d <= n {
+    if n % d == 0 { return false }
+    d += 1
+  }
+  true
+}
+
+fn xorshift(rounds: Int) -> UInt32 {
+  var x: UInt32 = 2463534242
+  for i in 0..<rounds {
+    x = x.bit_xor(x.shift_left(13))
+    x = x.bit_xor(x.shift_right(17))
+    x = x.bit_xor(x.shift_left(5))
+  }
+  x
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  var best = 0
+  var at = 0
+  for i in 1..<300000 {
+    let s = collatz(i)
+    if s > best {
+      best = s
+      at = i
+    }
+  }
+  var primes = 0
+  for i in 0..<200000 {
+    if is_prime(i) { primes += 1 }
+  }
+  sys.out.print_line("${at} ${best} ${primes} ${xorshift(5000000)}")
+}
