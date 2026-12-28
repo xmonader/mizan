@@ -34,7 +34,7 @@ fn work(j: Job) -> Int {
 // Without the directories of the path, which depend on where the program is checked.
 fn tail(s: String) -> String = s.split("/").last().or("")
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) {
   scope(deadline: none) { s =>
     var ts = []
     for i in 0..<5 {

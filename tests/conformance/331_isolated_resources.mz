@@ -34,7 +34,7 @@ actor Counter {
 
 fn pick(xs: List[Int], i: Int) -> Int = xs[i]
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) {
   let (tx, rx) = channel[List[Int]](capacity: 4)
   scope(deadline: none) { s =>
     let c = s.start(Counter())
