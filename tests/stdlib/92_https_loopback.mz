@@ -3,8 +3,8 @@
 // expect-output: 201 posted 11 bytes
 // expect-output: bad URL `ftp://x/` (expected http:// or https://host[:port]/path)
 // expect-output: served
-// HTTPS: `https_serve_on` and `HttpClient` over loopback (docs/tls.md).
-import std.http.{Request, Response, HttpError, HttpLimits, HttpClient, HttpCall, http_get, https_serve_on}
+// HTTPS: `HttpServer.serve_tls` and `HttpClient` over loopback (docs/tls.md).
+import std.http.{Request, Response, HttpError, HttpServer, HttpClient, HttpCall, http_get}
 import std.tls.{TlsClientConfig, TlsServerConfig}
 
 // A test CA and a certificate for localhost / 127.0.0.1 (P-256, valid until 2046). The key is
@@ -67,12 +67,7 @@ fn main(sys: System) -> Result[Unit, String] {
   let base = "https://127.0.0.1:${l.port()}"
   scope(deadline: 30.seconds) { s =>
     let server = s.spawn(
-      fn() => https_serve_on(
-        l,
-        handler: handle,
-        max_requests: Some(2),
-        limits: HttpLimits.standard(),
-      ),
+      fn() => HttpServer.new().with_max_requests(2).serve_tls(l, handler: handle),
     )
     let tls = TlsClientConfig.trusting(ca_pem())
     // The system trust store does not hold the test CA. The server skips the failed

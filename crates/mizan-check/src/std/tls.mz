@@ -44,20 +44,49 @@ impl TlsError {
 // How a client checks the server. `ca_pem: None` trusts the system store
 // (/etc/ssl/certs/ca-certificates.crt or $SSL_CERT_FILE); `Some(pem)` trusts only the CA
 // certificates in `pem`. `server_name: None` uses the host of the address you connect to.
+// `handshake_timeout` bounds connecting and the handshake together; `None` is 30 s for each.
 pub record TlsClientConfig {
   ca_pem: Option[String]
   server_name: Option[String]
   alpn: List[String]
+  handshake_timeout: Option[Duration]
 }
 
 impl TlsClientConfig {
-  fn system() -> TlsClientConfig = TlsClientConfig(ca_pem: None, server_name: None, alpn: [])
+  fn system() -> TlsClientConfig = TlsClientConfig(
+    ca_pem: None,
+    server_name: None,
+    alpn: [],
+    handshake_timeout: None,
+  )
 
-  fn trusting(ca_pem: String) -> TlsClientConfig = TlsClientConfig(ca_pem: Some(ca_pem), server_name: None, alpn: [])
+  fn trusting(ca_pem: String) -> TlsClientConfig = TlsClientConfig(
+    ca_pem: Some(ca_pem),
+    server_name: None,
+    alpn: [],
+    handshake_timeout: None,
+  )
 
-  fn with_server_name(self, name: String) -> TlsClientConfig = TlsClientConfig(ca_pem: self.ca_pem, server_name: Some(name), alpn: self.alpn)
+  fn with_server_name(self, name: String) -> TlsClientConfig = TlsClientConfig(
+    ca_pem: self.ca_pem,
+    server_name: Some(name),
+    alpn: self.alpn,
+    handshake_timeout: self.handshake_timeout,
+  )
 
-  fn with_alpn(self, protocols: List[String]) -> TlsClientConfig = TlsClientConfig(ca_pem: self.ca_pem, server_name: self.server_name, alpn: protocols)
+  fn with_alpn(self, protocols: List[String]) -> TlsClientConfig = TlsClientConfig(
+    ca_pem: self.ca_pem,
+    server_name: self.server_name,
+    alpn: protocols,
+    handshake_timeout: self.handshake_timeout,
+  )
+
+  fn with_handshake_timeout(self, d: Duration) -> TlsClientConfig = TlsClientConfig(
+    ca_pem: self.ca_pem,
+    server_name: self.server_name,
+    alpn: self.alpn,
+    handshake_timeout: Some(d),
+  )
 }
 
 // A server's certificate chain (its own certificate first, then intermediates) and private
@@ -69,7 +98,15 @@ pub record TlsServerConfig {
 }
 
 impl TlsServerConfig {
-  fn new(cert_chain_pem: String, key_pem: String) -> TlsServerConfig = TlsServerConfig(cert_chain_pem: cert_chain_pem, key_pem: key_pem, alpn: [])
+  fn new(cert_chain_pem: String, key_pem: String) -> TlsServerConfig = TlsServerConfig(
+    cert_chain_pem: cert_chain_pem,
+    key_pem: key_pem,
+    alpn: [],
+  )
 
-  fn with_alpn(self, protocols: List[String]) -> TlsServerConfig = TlsServerConfig(cert_chain_pem: self.cert_chain_pem, key_pem: self.key_pem, alpn: protocols)
+  fn with_alpn(self, protocols: List[String]) -> TlsServerConfig = TlsServerConfig(
+    cert_chain_pem: self.cert_chain_pem,
+    key_pem: self.key_pem,
+    alpn: protocols,
+  )
 }

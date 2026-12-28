@@ -42,7 +42,7 @@ pub const BUILTINS: &[&str] = &[
     "set_intersection", "set_difference", "set_is_subset",
     // networking (net.c)
     "str_to_utf8", "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_udp",
-    "sock_set_timeout", "sock_clear_timeout", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
+    "sock_set_timeout", "sock_clear_timeout", "sock_set_deadline", "sock_clear_deadline", "sock_time_left", "net_monotonic", "tlsl_accept_tcp", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
     "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
     "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",
     // Bytes (std.c)
@@ -82,7 +82,7 @@ pub const NET_DESC_KEYS: [&str; 14] = [
 ];
 /// TLS built-ins (tls.c). They need the `mizan-tls` static library, which `build.rs` builds on
 /// Unix; without it they are rejected with `M1004`.
-pub const TLS_BUILTINS: &[&str] = &["net_tls_connect", "net_tls_connect_with", "net_tls_listen", "tlsl_accept", "tls_alpn", "tls_server_name", "tls_version", "tls_cipher_suite"];
+pub const TLS_BUILTINS: &[&str] = &["net_tls_connect", "net_tls_connect_with", "net_tls_listen", "tlsl_accept", "tlsl_upgrade", "tls_alpn", "tls_server_name", "tls_version", "tls_cipher_suite"];
 /// The `mizan-tls` static library (docs/tls.md, "Backends"); empty when it could not be built.
 const TLS_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libmizan_tls_c.a"));
 

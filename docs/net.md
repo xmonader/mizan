@@ -31,6 +31,7 @@ fn fetch_banner(net: Net) -> Result[Option[String], NetError] {
 | `net.connect_timeout("host:port", d)` | same with timeout `d` |
 | `net.listen("addr:port")` | `Result[TcpListener, NetError]` (port 0 picks a free port) |
 | `net.udp("addr:port")` | `Result[UdpSocket, NetError]` |
+| `net.monotonic()` | a `Duration` since an arbitrary fixed point, for measuring time |
 | `net.tls_connect("host:port")`, `net.tls_connect_with(addr, config)` | `Result[TlsStream, TlsError]` ([tls.md](tls.md)) |
 | `net.tls_listen("addr:port", config)` | `Result[TlsListener, TlsError]` ([tls.md](tls.md)) |
 
@@ -50,7 +51,12 @@ port you connect to, bind (`listen`, `udp`) or send a datagram to. A refused cal
 | `TcpListener` | `accept() -> Result[TcpStream, NetError]`, `port()`, `local_addr()` |
 | `TcpStream` | `read(n) -> Result[Bytes, NetError]` (up to `n` bytes, empty at end of stream), `read_exact(n)` (`NetClosed` if the stream ends first), `read_line() -> Result[Option[String], NetError]` (strips `\n` / `\r\n`, `None` at end of stream, 64 KiB limit), `read_line_max(n)` (`NetTooLarge` past `n` bytes including the newline), `read_rest(max) -> Result[String, NetError]` (to end of stream), `write(data: Bytes)`, `write_text(s)` (UTF-8), `shutdown()` (closes the write half), `peer_addr()`, `local_addr()` |
 | `UdpSocket` | `send_to(data: Bytes, "host:port") -> Result[Int, NetError]`, `send_text_to(s, addr)`, `recv_from(max) -> Result[Datagram, NetError]` with `Datagram { from, data: Bytes, text }`, `port()`, `local_addr()` |
-| all three | `set_timeout(d)`, `clear_timeout()` (each blocking call fails with `NetTimeout` after `d`; default: wait for ever), `close()` |
+| all three | `set_timeout(d)`, `clear_timeout()` (each blocking call fails with `NetTimeout` after `d`; default: wait for ever), `set_deadline(d)`, `clear_deadline()`, `time_left() -> Option[Duration]`, `close()` |
+
+A **timeout** applies to each call by itself, so a peer that sends one byte now and then never
+trips it. A **deadline** ends everything done on the socket `d` from now: once it has passed,
+reads, writes and accepts fail with `NetTimeout`, even while bytes are waiting. `time_left` is
+what remains of it (`None` when there is none).
 
 Sockets are reference-counted resources: the OS socket closes when the last copy of the value is
 dropped, or at once on `close()` (later calls return `NetClosed`).
@@ -72,7 +78,7 @@ handshake) runs on a helper OS thread that the task polls the same way. Cancelli
 cancels its tasks' I/O waits at their next retry. An actor handler cannot block, so it cannot
 do socket I/O. Interleavings that depend on network timing are, of course, not deterministic.
 
-The scope's `deadline` is not passed down to sockets yet: use `set_timeout` or
+The scope's `deadline` is not passed down to sockets yet: use `set_deadline`, `set_timeout` or
 `connect_timeout`.
 
 ## `std.http`
@@ -135,10 +141,13 @@ fn search(net: Net, term: String) -> Result[String, HttpError] {
 - `HttpCall.new(method, url:)`, `HttpCall.get(url)`, `HttpCall.post(url)`, then `with_query(name,
   value:)` (percent-encoded, added to the URL's own query), `with_header`, `with_added_header`,
   `with_headers`, `with_body(bytes, content_type:)`, `with_text`, `with_json`.
-- `HttpClient.new()`: 30 s timeout for connecting and for each read and write, 64 KiB of
-  response headers, 64 MiB of body, no redirects, decompression on. Change with `with_timeout`,
-  `with_max_header`, `with_max_body`, `follow_redirects(n)`, `without_decompression`,
-  `with_tls`. The timeout is per operation, not for the whole exchange.
+- `HttpClient.new()`: a `timeout` of 30 s for connecting and for each read and write, a
+  `deadline` of 5 minutes for the whole call, 64 KiB of response headers, 64 MiB of body, no
+  redirects, decompression on. Change with `with_timeout`, `with_deadline`, `with_max_header`,
+  `with_max_body`, `follow_redirects(n)`, `without_decompression`, `with_tls`.
+- The deadline covers connecting, TLS handshakes, every redirect and the body, however slowly
+  the bytes come; past it the call fails with `HttpNet(NetTimeout)`, or `HttpTls` during a
+  handshake. It applies to a streamed download or upload too: raise it for large ones.
 - URLs are `http://` or `https://host[:port][/path][?query]`, printable ASCII without spaces or
   user info (`HttpBadUrl`); the fragment is dropped.
 - One connection per request (`connection: close`). `content-length`, `connection` and
@@ -153,10 +162,16 @@ fn search(net: Net, term: String) -> Result[String, HttpError] {
   `max_body_bytes` bounds both the received and the decompressed bytes. Other codings are left
   as they are, header included.
 - **Streaming a download.** `client.open(net, call:)` returns an `HttpDownload { status,
-  headers, .. }` as soon as the headers are in, and `http_read(inout d)` gives the body in pieces
-  of at most 64 KiB (`None` at the end), so it is never in memory as a whole. Nothing is
+  headers, .. }` as soon as the headers are in, and `d.read()` gives the body in pieces of at
+  most 64 KiB (`None` at the end), so it is never in memory as a whole. Nothing is
   decompressed; `max_body_bytes` still applies (raise it for large downloads). A body cut short
-  is an error, on that call and every later one.
+  is an error, on that call and every later one. `d.response()` collects the rest.
+- **Streaming an upload.** `client.upload(net, call:)` sends the head (the call's own `body` is
+  not used); `up.write(bytes)` sends a chunk and `up.finish()` ends the body and returns the
+  `HttpDownload`. A server that refuses early and closes makes `write` fail; `finish` still
+  returns its answer if it arrived. Redirects are not followed. The answer is read only after
+  the body is sent, so do not use it for a server that sends a large response while it is still
+  reading the request: both sides would block until a timeout.
 - `HttpError` = `HttpNet(error)`, `HttpTls(error)`, `HttpBadUrl(url)`, `HttpBadRequest`,
   `HttpBadResponse`, `HttpTooLarge(what, limit)`, `HttpRedirect`, `HttpBadEncoding`,
   `HttpBadText`, `HttpBadJson`; `code()` (`http.too_large`, ...) and `message()`.
@@ -164,21 +179,84 @@ fn search(net: Net, term: String) -> Result[String, HttpError] {
 ### Server
 
 - `http_serve(net, addr:, handler: fn(Request) -> Response, max_requests: Option[Int])` binds
-  and serves; `http_serve_on(listener, handler:, max_requests:, limits: HttpLimits)` serves on a
-  listener you bound (bind port 0 and read `port()` in tests). `https_serve` and
-  `https_serve_on` do the same over TLS.
-- `HttpLimits.standard()`: 8 KiB for the request line plus headers, 1 MiB of body, 30 s per
-  read or write, 5 s idle between requests, 100 requests per connection. `with_max_body`,
-  `with_max_header`, `with_timeouts(read, idle:)`.
+  and serves; `https_serve(net, addr:, tls:, handler:, max_requests:)` does so over TLS.
+- `HttpServer.new()` holds the settings and serves a listener you bound (bind port 0 and read
+  `port()` in tests): `serve(listener, handler:)`, `serve_tls(tls_listener, handler:)`,
+  `serve_stream(listener, handler:)`, `serve_stream_tls(tls_listener, handler:)`. The server
+  sets the listener's timeout.
+
+| Setting (`with_...`) | Default | Bounds |
+| --- | --- | --- |
+| `header_timeout` | 10 s | reading a request line and headers, and before that the TLS handshake |
+| `body_timeout` | 60 s | the time spent waiting for a request body, all reads together |
+| `io_timeout` | 30 s | each write (of at most 1 MiB) |
+| `idle_timeout` | 5 s | the wait for the next request on a kept connection |
+| `max_header` | 8 KiB | request line plus headers |
+| `max_body` | 1 MiB | request body |
+| `max_requests_per_connection` | 100 | |
+| `max_connections` | 64 | connections served at once |
+| `max_requests` | none | the call returns after this many requests |
+
+A request that does not arrive in time is answered 408 and the connection closed; a connection
+that sends nothing is closed without an answer.
+
+**Concurrency.** Each call runs `max_connections` tasks and serves that many connections at
+once; further ones wait in the OS backlog until one is free. A slow client therefore holds one
+slot, for no longer than the limits above. Handlers on different connections run at the same
+time under the parallel schedule. With `max_requests`, the call returns once that many requests
+have been read (refused ones included) and the connections in progress have ended, which for a
+silent or idle one is at most its header or idle timeout.
+
+**A panic in a handler** (an index out of range, a failed contract) cannot be caught in a task:
+it closes that connection without an answer, ends the server and then the program, on both
+schedules; requests in progress on other connections are cut off.
+
+`with_panic_isolation()` runs each plain handler call inside an actor. A panic is then answered
+500 with `connection: close` and the server goes on. In exchange the handler must not block: no
+socket I/O, channel operations, `join` or `ask` (these fail the same way, with 500). The panic
+message is not reported, and each failed call leaves a small amount of memory behind until the
+server returns. It has no effect on `serve_stream`.
+
+**Streaming.** A streaming handler implements `HttpStreamHandler`:
+
+```mizan
+import std.http.{HttpStreamHandler, HttpExchange, HttpHeaders}
+
+record Echo {}
+
+impl HttpStreamHandler for Echo {
+  fn handle(self, inout exchange: HttpExchange) {
+    if exchange.start(200, headers: HttpHeaders.empty()).is_err() { return }
+    while true {
+      match exchange.read() {
+        Ok(o) => match o {
+          Some(piece) => { let _ = exchange.write(piece) }
+          None => break
+        }
+        Err(_) => return
+      }
+    }
+    let _ = exchange.finish()
+  }
+}
+```
+
+- `exchange.request` is the request with an empty body; `read()` gives the body in pieces of at
+  most 64 KiB (`None` at the end) and `body()` the rest of it whole. `100 Continue` is sent at
+  the first read. `max_body` still applies.
+- `respond(response)` answers at once. `start(status, headers:)`, `write(bytes)`, `finish()`
+  send a chunked response (to an HTTP/1.0 client, one that ends with the connection).
+- A handler that does not answer gives 500, or 408 / 413 / 400 if reading failed. A response
+  started and not finished is cut off so that the client sees it is incomplete. A request body
+  left unread ends the connection.
+
+The same settings and limits apply to both kinds of handler.
+
 - Connections are kept alive (HTTP/1.1, or HTTP/1.0 with `connection: keep-alive`); pipelined
   requests are answered in order; `Expect: 100-continue` is honoured. A handler closes the
   connection with a `connection: close` header.
 - `content-length` is computed (the handler's own is ignored). `HEAD` gets the headers without
   the body; 204 and 304 get no body (and 204 no `content-length`).
-- **One connection at a time per `http_serve_on`.** A slow or idle client makes others wait, up
-  to the timeouts. Spawn `http_serve_on` several times on one listener, in a `scope`, to serve
-  that many at once; `max_requests` then counts per call. A scope needs a deadline, and there is
-  no total time limit per request.
 - `HttpRouter.new()`, `.get/.post/.put/.delete(pattern, handler:)`, `.route(method, pattern:,
   handler:)`, `.handle(req)`. A segment `:name` matches one non-empty segment, a last segment
   `*name` the rest; `req.param(name)`. Segments are decoded one by one, so `%2F` does not split
@@ -200,19 +278,15 @@ the limits is 431 or 413, a request that stops half way 408, another HTTP versio
 
 ### Not expressible yet
 
-Streaming a request body (either side) or a server's response body. A handler is a plain
-`fn(Request) -> Response`, so a streamed response needs a body source that keeps state between
-pieces: a closure captures by value and cannot assign to what it captured, so it needs either a
-trait object with an `inout self` method (`next() -> Option[Bytes]`) held in the record, or a
-handler that is given a writer. Streaming compression and decompression also need an
-incremental interface in `std.compress`, which works on whole `Bytes` values.
+Compression of a streamed body needs an incremental interface in `std.compress`, which works on
+whole `Bytes` values.
 
 ## Supported and not yet
 
 | Feature | Status |
 | --- | --- |
 | `Net` capability on `sys.net`, `only(host)`, `only_port(p)`, coded `NetDenied` | done |
-| TCP client and server, timeouts, line reads, close on drop | done |
+| TCP client and server, timeouts, deadlines, line reads, close on drop | done |
 | UDP `bind`, `send_to`, `recv_from` | done |
 | Cooperative blocking in the task scheduler (all tasks on I/O is not a deadlock) | done |
 | HTTP/1.1 client: Content-Length, chunked, read-to-close bodies | done |
@@ -224,10 +298,11 @@ incremental interface in `std.compress`, which works on whole `Bytes` values.
 | Named-argument form `only(host:)` from DESIGN.md | not yet (positional) |
 | TLS 1.3 client and server, HTTPS client and server | done ([tls.md](tls.md)); not TLS 1.2, resumption or client certificates |
 | HTTP keep-alive, pipelining, `Expect: 100-continue` | done on the server; the client opens one connection per request |
-| Concurrent connections in one `http_serve` call | not yet: spawn several `http_serve_on` on one listener |
-| Redirects, `gzip` and `deflate` response decoding, streamed downloads | done in the client |
-| Cookie jar, multipart, server-side compression, streamed uploads and responses | not yet |
+| Concurrent connections in one server call, with a limit; deadlines against slow clients | done |
+| Redirects, `gzip` and `deflate` response decoding, streamed downloads and uploads | done in the client |
+| Streamed request and response bodies | done in the server |
+| Cookie jar, multipart, server-side compression, stopping a running server | not yet |
 | `http.get(...)` qualified calls (single files import `http_get` and friends by name) | not yet |
-| IPv6 literals | partly: `[::1]:port` is parsed, not tested |
+| IPv6 literals (`[::1]:port`, `http://[::1]:port/`) | done |
 | C and LLVM backends | done on Unix (`src/net.c`, `src/tls.c` in `mizan-codegen-c`); `crates/mizan-cli/tests/net.rs` runs every program in the interpreter and as C and LLVM executables |
 | wasm32-wasi | not possible with WASI preview1 (no `connect`, `bind`, name resolution or UDP): `M1205` |
