@@ -8,19 +8,17 @@ import std.deque.{Deque}
 fn main(sys: System) -> Unit {
   var d = Deque.empty()
   sys.out.print_line(
-    "${d.is_empty()} ${d.len()} ${d.front()} ${d.back()} ${d.get(0)} ${Deque.pop_front(inout d)} ${Deque.pop_back(inout d)} ${d.to_list()}",
+    "${d.is_empty()} ${d.len()} ${d.front()} ${d.back()} ${d.get(0)} ${d.pop_front()} ${d.pop_back()} ${d.to_list()}",
   )
-  Deque.push_back(inout d, x: 2)
-  Deque.push_front(inout d, x: 1)
-  Deque.push_back(inout d, x: 3)
-  Deque.push_front(inout d, x: 0)
+  d.push_back(2)
+  d.push_front(1)
+  d.push_back(3)
+  d.push_front(0)
   sys.out.print_line(
     "${d.to_list()} ${d.len()} ${d.front()} ${d.back()} ${d.get(2)} ${d.get(4)} ${d.get(-1)}",
   )
+  sys.out.print_line("${d.pop_front()} ${d.pop_back()} ${d.to_list()} ${d.len()}")
   sys.out.print_line(
-    "${Deque.pop_front(inout d)} ${Deque.pop_back(inout d)} ${d.to_list()} ${d.len()}",
-  )
-  sys.out.print_line(
-    "${d.to_list()} ${Deque.pop_back(inout d)} ${Deque.pop_front(inout d)} ${Deque.pop_front(inout d)} ${d.is_empty()}",
+    "${d.to_list()} ${d.pop_back()} ${d.pop_front()} ${d.pop_front()} ${d.is_empty()}",
   )
 }
