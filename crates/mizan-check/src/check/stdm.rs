@@ -263,7 +263,7 @@ impl<'a> Ck<'a> {
                     ("TcpStream", "read" | "read_exact") => pure(vec![Int], r(bytes()), &format!("tcp_{name}")),
                     ("TcpStream", "read_line") => pure(vec![], r(Ty::option(Str)), "tcp_read_line"),
                     ("TcpStream", "read_line_max") => pure(vec![Int], r(Ty::option(Str)), "tcp_read_line_max"),
-                    ("TcpStream", "read_rest") => pure(vec![Int], r(Str), "tcp_read_rest"),
+                    ("TcpStream", "read_rest") => pure(vec![Int], r(Ty::named("Bytes")), "tcp_read_rest"),
                     ("TcpStream", "write") => pure(vec![bytes()], r(Unit), "tcp_write"),
                     ("TcpStream", "write_text") => pure(vec![Str], r(Unit), "tcp_write_text"),
                     ("TcpStream", "shutdown") => pure(vec![], Unit, "tcp_shutdown"),

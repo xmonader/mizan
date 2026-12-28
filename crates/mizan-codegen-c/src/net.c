@@ -680,7 +680,7 @@ BI(tcp_read_rest) {
     }
     int64_t got;
     char *all = mz_buf_take(n, n->blen, &got);
-    V s = mz_net_text(all, got);
+    V s = mz_bytes_from(all, got);
     free(all);
     return mz_ok(s);
 }

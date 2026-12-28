@@ -248,7 +248,7 @@ impl<'a> Interp<'a> {
                         Err(e) => return Ok(Some(e)),
                     }
                 }
-                ok(text(&Self::take(o, usize::MAX)))
+                ok(Value::Bytes(Rc::new(Self::take(o, usize::MAX))))
             }
             (Obj::Stream(..) | Obj::Tls(..), "tcp_write" | "tcp_write_text") => {
                 let data = if m == "tcp_write" { bytes_arg(a0) } else { Rc::new(str_of(a0).as_bytes().to_vec()) };
