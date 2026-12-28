@@ -179,6 +179,7 @@ static V mz_b_clock_sleep(V r, V a0, V a1, const char *site) {
     int64_t ms = mz_dur_arg(a0);
     if (mz_is_clock(r)) { mz_clock_add(OSO(r), ms); return MZ_UNIT; }
     /* the whole thread sleeps, as the interpreter does */
+    mz_out_flush(0); /* what was printed is seen before a wait */
     struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000};
     while (nanosleep(&ts, &ts) && errno == EINTR) {}
     return MZ_UNIT;
@@ -1000,6 +1001,7 @@ unlock:
     pthread_mutex_unlock(&spawning);
 #endif
     if (err) return err;
+    mz_out_flush(0);
     struct pollfd pf[2] = {{o[0], POLLIN, 0}, {e[0], POLLIN, 0}};
     char *buf = mz_alloc(65536);
     for (int live = 2; live;) {

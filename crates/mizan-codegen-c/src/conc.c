@@ -505,6 +505,7 @@ static void mz_wloop(MzWorker *w) {
         if (id >= 0) { mz_nready--; mz_run_task(w, id); continue; }
         if (!mz_nrun && !mz_nready && !mz_ntimed && mz_deadlock_wake()) continue;
         w->sleeping = 1;
+        mz_out_flush(0); /* what was printed is seen before a wait */
         int64_t u = mz_earliest();
         if (u >= 0) {
             struct timespec ts = {(time_t)(u / 1000000000), (long)(u % 1000000000)};
@@ -601,6 +602,7 @@ static void mz_next(void) {
         if (u >= 0) {
             int64_t d = u - now;
             struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
+            mz_out_flush(0); /* what was printed is seen before a wait */
             nanosleep(&ts, NULL);
             continue;
         }
@@ -983,12 +985,12 @@ static void mz_hcall(void *p) {
 }
 static int mz_ss_try(void (*fn)(void *), void *arg, MzCatch *c);
 #endif
-/* Run message `m`'s handler on a copy of the fields; on success the copy becomes the state.
- * Returns 1 and the handler's value in `*out`, or 0 with the failure in `a->failed`. */
+/* Run message `m`'s handler on the fields, which it changes in place: they leave the actor while
+ * it runs. A handler or invariant that panics fails the actor, and a failed actor has no state
+ * (nothing reads it again). Returns 1 and the handler's value in `*out`, or 0 with the failure in `a->failed`. */
 static int mz_handle(MzActor *a, MzMsg m, V *out) {
-    int nf = a->d->nf;
-    V *volatile fields = mz_alloc(sizeof(V) * (size_t)(nf ? nf : 1));
-    for (int i = 0; i < nf; i++) fields[i] = mz_dup(a->f[i]);
+    V *volatile fields = a->f;
+    a->f = NULL;
     int saved = mz_hdepth;
     MzCatch c;
     mz_catch_push(&c);
@@ -1005,8 +1007,6 @@ static int mz_handle(MzActor *a, MzMsg m, V *out) {
         if (a->d->inv) a->d->inv(fields, m.site);
 #endif
         mz_catch_pop(&c);
-        for (int i = 0; i < nf; i++) mz_drop(a->f[i]);
-        free(a->f);
         a->f = fields;
         *out = v;
         return 1;
@@ -1197,7 +1197,7 @@ static void mz_conc_free(V v) {
     case T_RECV: mz_lock(); mz_chan_unref(CHAN(v)); mz_unlock(); free(v.u.o); break;
     case T_ACTOR: {
         MzActor *a = (MzActor *)v.u.o;
-        for (int i = 0; i < a->d->nf; i++) mz_drop(a->f[i]);
+        for (int i = 0; a->f && i < a->d->nf; i++) mz_drop(a->f[i]);
         mz_drop(a->reply);
         free(a->f); free(a->q); free(a->failed); free(a);
         break;

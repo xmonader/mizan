@@ -1,49 +1,292 @@
-// std.http: a small HTTP/1.1 client and server written on std.net and std.tls (docs/net.md,
-// docs/tls.md). No keep-alive: every exchange uses one connection, closed after the response.
+// std.http: an HTTP/1.1 client and server on std.net and std.tls (docs/net.md, docs/tls.md).
+// Bodies are `Bytes`. Header names and values cannot carry CR, LF or NUL onto the wire, and the
+// parsers are strict about everything that decides where a message ends.
 module std.http
 
-import std.net.{Net, TcpListener, TcpStream, NetError}
+import std.compress.{Deflate, Zlib, Gzip, CompressError}
+import std.encoding.{Percent}
+import std.json.{Json}
+import std.net.{Net, NetError, TcpListener, TcpStream}
 import std.tls.{TlsError, TlsClientConfig, TlsServerConfig, TlsListener, TlsStream}
 
-// Header names are stored lower-case; `header(name)` looks one up case-insensitively.
+pub enum HttpError {
+  HttpNet(error: NetError)
+  HttpTls(error: TlsError)
+  HttpBadUrl(url: String)
+  // The request cannot be sent: a bad method or header.
+  HttpBadRequest(message: String)
+  // The server's answer is not valid HTTP/1.1, or was cut short.
+  HttpBadResponse(message: String)
+  // More than `limit` bytes of headers or body.
+  HttpTooLarge(what: String, limit: Int)
+  // A redirect that is not followed: too many, or from https to http.
+  HttpRedirect(message: String)
+  // A compressed body that does not decompress.
+  HttpBadEncoding(message: String)
+  // A body that is not UTF-8, read as text.
+  HttpBadText(message: String)
+  // A body that is not JSON, read as JSON.
+  HttpBadJson(message: String)
+}
+
+impl HttpError {
+  // A stable code for each kind of error, e.g. `http.too_large`.
+  fn code(self) -> String = match self {
+    HttpNet(..) => "http.net"
+    HttpTls(..) => "http.tls"
+    HttpBadUrl(..) => "http.bad_url"
+    HttpBadRequest(..) => "http.bad_request"
+    HttpBadResponse(..) => "http.bad_response"
+    HttpTooLarge(..) => "http.too_large"
+    HttpRedirect(..) => "http.redirect"
+    HttpBadEncoding(..) => "http.bad_encoding"
+    HttpBadText(..) => "http.bad_text"
+    HttpBadJson(..) => "http.bad_json"
+  }
+
+  fn message(self) -> String = match self {
+    HttpNet(error: e) => e.message()
+    HttpTls(error: e) => e.message()
+    HttpBadUrl(url: u) => "bad URL `" + u + "` (expected http:// or https://host[:port]/path)"
+    HttpBadRequest(message: m) => "bad request: " + m
+    HttpBadResponse(message: m) => "bad response: " + m
+    HttpTooLarge(what: w, limit: n) => w + " larger than ${n} bytes"
+    HttpRedirect(message: m) => "redirect refused: " + m
+    HttpBadEncoding(message: m) => "bad content encoding: " + m
+    HttpBadText(message: m) => "the body is not text: " + m
+    HttpBadJson(message: m) => "the body is not JSON: " + m
+  }
+}
+
+// ---- headers ----
+
+// Header fields in order, repeats kept. Names compare without regard to ASCII case.
+pub record HttpHeaders {
+  items: List[(String, String)]
+}
+
+// RFC 9110 `tchar`.
+fn ht_tchar(c: Int) -> Bool {
+  if c >= 97 and c <= 122 or c >= 65 and c <= 90 or c >= 48 and c <= 57 { return true }
+  c == 33 or c >= 35 and c <= 39 or c == 42 or c == 43 or c == 45 or c == 46 or c == 94 or c == 95 or c == 96 or c == 124 or c == 126
+}
+
+fn ht_token(s: String) -> Bool {
+  let cs = s.codes()
+  if cs.is_empty() { return false }
+  for c in cs {
+    if not ht_tchar(c) { return false }
+  }
+  true
+}
+
+// No control characters but the tab: in particular no CR, LF or NUL.
+fn ht_field_value(s: String) -> Bool {
+  for c in s.codes() {
+    if c < 32 and c != 9 or c == 127 { return false }
+  }
+  true
+}
+
+impl HttpHeaders {
+  fn empty() -> HttpHeaders = HttpHeaders(items: [])
+
+  fn valid_name(name: String) -> Bool = ht_token(name)
+
+  fn valid_value(value: String) -> Bool = ht_field_value(value)
+
+  // The first value of `name`.
+  fn get(self, name: String) -> Option[String] {
+    let want = name.to_lower()
+    for h in self.items {
+      if h.0.to_lower() == want { return Some(h.1) }
+    }
+    None
+  }
+
+  // Every value of `name`, in order (several `Set-Cookie`, for instance).
+  fn get_all(self, name: String) -> List[String] {
+    let want = name.to_lower()
+    var out: List[String] = []
+    for h in self.items {
+      if h.0.to_lower() == want { out.push(h.1) }
+    }
+    out
+  }
+
+  fn has(self, name: String) -> Bool = self.get(name) != None
+
+  fn len(self) -> Int = self.items.len()
+
+  // Without any field called `name`.
+  fn without(self, name: String) -> HttpHeaders {
+    let want = name.to_lower()
+    var out: List[(String, String)] = []
+    for h in self.items {
+      if h.0.to_lower() != want { out.push(h) }
+    }
+    HttpHeaders(items: out)
+  }
+
+  // One more field, after those already there.
+  fn with_added(self, name: String, value: String) -> HttpHeaders
+    requires HttpHeaders.valid_name(name)
+    requires HttpHeaders.valid_value(value)
+  {
+    var out = self.items
+    out.push((name, value))
+    HttpHeaders(items: out)
+  }
+
+  // `value` as the only field called `name`.
+  fn with_field(self, name: String, value: String) -> HttpHeaders
+    requires HttpHeaders.valid_name(name)
+    requires HttpHeaders.valid_value(value)
+  = self.without(name).with_added(name, value: value)
+
+  // `with_added` for a name or value that comes from outside: an error instead of a panic.
+  fn try_with_added(self, name: String, value: String) -> Result[HttpHeaders, HttpError] {
+    if not ht_token(name) { return Err(HttpBadRequest(message: "invalid header name")) }
+    if not ht_field_value(value) {
+      return Err(HttpBadRequest(message: "invalid value for header " + name))
+    }
+    Ok(self.with_added(name, value: value))
+  }
+
+  fn try_with_field(self, name: String, value: String) -> Result[HttpHeaders, HttpError] = self.without(
+    name,
+  ).try_with_added(
+    name,
+    value: value,
+  )
+}
+
+// Whether the comma-separated values of `name` contain `token`.
+fn ht_has_token(h: HttpHeaders, name: String, token: String) -> Bool {
+  for v in h.get_all(name) {
+    for part in v.split(",") {
+      if part.trim().to_lower() == token { return true }
+    }
+  }
+  false
+}
+
+// ---- requests and responses ----
+
+// A request as a server's handler sees it. `path` is percent-decoded; `target` is what was sent.
+// `params` holds what a router matched.
 pub record Request {
   method: String
   path: String
-  query: Map[String, String]
-  headers: Map[String, String]
-  body: String
+  target: String
+  query: List[(String, String)]
+  params: Map[String, String]
+  headers: HttpHeaders
+  body: Bytes
 }
 
 pub record Response {
   status: Int
-  headers: Map[String, String]
-  body: String
+  headers: HttpHeaders
+  body: Bytes
 }
 
-pub enum HttpError {
-  HttpNet(error: NetError)
-  HttpBadUrl(url: String)
-  HttpBadResponse(message: String)
-  HttpTls(error: TlsError)
+fn ht_body_text(b: Bytes) -> Result[String, HttpError] = match b.to_text() {
+  Ok(s) => Ok(s)
+  Err(m) => Err(HttpBadText(message: m))
 }
 
-// Limits on what a server reads: the request line and headers together, and the body.
-pub record HttpLimits {
-  max_header_bytes: Int
-  max_body_bytes: Int
+fn ht_body_json(b: Bytes) -> Result[Json, HttpError] {
+  match Json.parse(ht_body_text(b)?) {
+    Ok(v) => Ok(v)
+    Err(e) => Err(HttpBadJson(message: e.message + " at character ${e.offset}"))
+  }
 }
 
-record HtFail {
-  status: Int
-  message: String
+fn ht_typed(status: Int, content_type: String, body: Bytes) -> Response = Response(
+  status: status,
+  headers: HttpHeaders(items: [("content-type", content_type)]),
+  body: body,
+)
+
+impl Request {
+  fn header(self, name: String) -> Option[String] = self.headers.get(name)
+
+  // The first query parameter called `name`.
+  fn query_param(self, name: String) -> Option[String] {
+    for p in self.query {
+      if p.0 == name { return Some(p.1) }
+    }
+    None
+  }
+
+  fn query_all(self, name: String) -> List[String] {
+    var out: List[String] = []
+    for p in self.query {
+      if p.0 == name { out.push(p.1) }
+    }
+    out
+  }
+
+  // The value a router pattern matched for `:name` or `*name`.
+  fn param(self, name: String) -> Option[String] = self.params.get(name)
+
+  fn body_text(self) -> Result[String, HttpError] = ht_body_text(self.body)
+
+  fn body_json(self) -> Result[Json, HttpError] = ht_body_json(self.body)
 }
 
-record HtUrl {
-  host: String
-  port: Int
-  target: String
-  tls: Bool
+impl Response {
+  // `text/plain; charset=utf-8`.
+  fn text(status: Int, body: String) -> Response = ht_typed(
+    status,
+    content_type: "text/plain; charset=utf-8",
+    body: Bytes.from_text(body),
+  )
+
+  // `application/json`.
+  fn json(status: Int, body: Json) -> Response = ht_typed(
+    status,
+    content_type: "application/json",
+    body: Bytes.from_text(body.stringify()),
+  )
+
+  // `application/octet-stream`; `with_header("content-type", ...)` to say more.
+  fn bytes(status: Int, body: Bytes) -> Response = ht_typed(
+    status,
+    content_type: "application/octet-stream",
+    body: body,
+  )
+
+  // No body and no content type.
+  fn empty(status: Int) -> Response = Response(
+    status: status,
+    headers: HttpHeaders.empty(),
+    body: Bytes.empty(),
+  )
+
+  fn header(self, name: String) -> Option[String] = self.headers.get(name)
+
+  // Replaces every field called `name`. Panics on an invalid name or value.
+  fn with_header(self, name: String, value: String) -> Response = Response(
+    status: self.status,
+    headers: self.headers.with_field(name, value: value),
+    body: self.body,
+  )
+
+  // Keeps the fields called `name` and adds one (cookies).
+  fn with_added_header(self, name: String, value: String) -> Response = Response(
+    status: self.status,
+    headers: self.headers.with_added(name, value: value),
+    body: self.body,
+  )
+
+  fn body_text(self) -> Result[String, HttpError] = ht_body_text(self.body)
+
+  fn body_json(self) -> Result[Json, HttpError] = ht_body_json(self.body)
 }
+
+// ---- reading messages ----
 
 // A connection in the clear or over TLS; both read and write the same way.
 enum HtConn {
@@ -52,24 +295,19 @@ enum HtConn {
 }
 
 impl HtConn {
-  fn read_line_max(self, n: Int) -> Result[Option[String], NetError] = match self {
-    HtPlain(c: c) => c.read_line_max(n)
-    HtTls(t: t) => t.read_line_max(n)
+  fn read(self, n: Int) -> Result[Bytes, NetError] = match self {
+    HtPlain(c: c) => c.read(n)
+    HtTls(t: t) => t.read(n)
   }
 
-  fn read_exact(self, n: Int) -> Result[Bytes, NetError] = match self {
-    HtPlain(c: c) => c.read_exact(n)
-    HtTls(t: t) => t.read_exact(n)
+  fn write(self, data: Bytes) -> Result[Unit, NetError] = match self {
+    HtPlain(c: c) => c.write(data)
+    HtTls(t: t) => t.write(data)
   }
 
-  fn read_rest(self, max: Int) -> Result[String, NetError] = match self {
-    HtPlain(c: c) => c.read_rest(max)
-    HtTls(t: t) => t.read_rest(max)
-  }
-
-  fn write_text(self, text: String) -> Result[Unit, NetError] = match self {
-    HtPlain(c: c) => c.write_text(text)
-    HtTls(t: t) => t.write_text(text)
+  fn set_timeout(self, d: Duration) -> Unit = match self {
+    HtPlain(c: c) => c.set_timeout(d)
+    HtTls(t: t) => t.set_timeout(d)
   }
 
   fn shutdown(self) -> Unit = match self {
@@ -83,57 +321,121 @@ impl HtConn {
   }
 }
 
-impl HttpLimits {
-  fn standard() -> HttpLimits = HttpLimits(max_header_bytes: 8192, max_body_bytes: 1048576)
+// What went wrong while reading a message. `status` is what a server answers.
+enum HtErr {
+  // The stream ended where a line was to start.
+  HtEof
+  HtSyntax(status: Int, message: String)
+  HtLong(what: String, limit: Int)
+  HtIo(error: NetError)
 }
 
-impl Request {
-  fn header(self, name: String) -> Option[String] = self.headers.get(name.to_lower())
+// A connection and what has been read from it but not yet used (from `pos` on).
+record HtReader {
+  conn: HtConn
+  buf: Bytes
+  pos: Int
 }
 
-impl Response {
-  fn text(status: Int, body: String) -> Response {
-    var h: Map[String, String] = Map.empty()
-    h["content-type"] = "text/plain; charset=utf-8"
-    Response(status: status, headers: h, body: body)
+fn ht_reader(c: HtConn) -> HtReader = HtReader(conn: c, buf: Bytes.empty(), pos: 0)
+
+// Read more into the buffer; `false` at the end of the stream.
+fn ht_fill(inout r: HtReader) -> Result[Bool, HtErr] {
+  let chunk = match r.conn.read(16384) {
+    Ok(b) => b
+    Err(e) => return Err(HtIo(error: e))
   }
-
-  fn with_header(self, name: String, value: String) -> Response {
-    var h = self.headers
-    h[name.to_lower()] = value
-    Response(status: self.status, headers: h, body: self.body)
+  if chunk.is_empty() { return Ok(false) }
+  if r.pos > 0 {
+    r.buf = r.buf.skip(r.pos)
+    r.pos = 0
   }
-
-  fn header(self, name: String) -> Option[String] = self.headers.get(name.to_lower())
+  r.buf.append(chunk)
+  Ok(true)
 }
 
-impl HttpError {
-  fn message(self) -> String = match self {
-    HttpNet(error: e) => e.message()
-    HttpBadUrl(url: u) => "bad URL `" + u + "` (expected http:// or https://host[:port]/path)"
-    HttpBadResponse(message: m) => "bad response: " + m
-    HttpTls(error: e) => e.message()
+fn ht_bad(message: String) -> HtErr = HtSyntax(status: 400, message: message)
+
+// The next line without its CRLF, at most `budget` bytes with it. A bare LF is an error.
+fn ht_line(inout r: HtReader, budget: Int) -> Result[Bytes, HtErr] {
+  var seen = 0
+  while true {
+    let len = r.buf.len()
+    var i = r.pos + seen
+    while i < len {
+      if r.buf[i] == 10 { break }
+      i += 1
+    }
+    if i < len {
+      if i - r.pos + 1 > budget { return Err(HtLong(what: "line", limit: budget)) }
+      if i == r.pos or r.buf[i - 1] != 13 { return Err(ht_bad("line not ended by CRLF")) }
+      let line = r.buf.slice(r.pos, i - 1)
+      r.pos = i + 1
+      return Ok(line)
+    }
+    seen = len - r.pos
+    if seen >= budget { return Err(HtLong(what: "line", limit: budget)) }
+    if not ht_fill(inout r)? {
+      if seen == 0 { return Err(HtEof) }
+      return Err(ht_bad("connection closed in the middle of a line"))
+    }
   }
+  Err(HtEof)
 }
 
-fn ht_fail(status: Int, message: String) -> HtFail = HtFail(status: status, message: message)
+// Bytes as text: UTF-8 when it is, else one character per byte (the obs-text of old headers).
+fn ht_chars(b: Bytes) -> String = match b.to_text() {
+  Ok(s) => s
+  Err(_) => String.from_codes(b.to_list())
+}
 
-fn ht_reason(status: Int) -> String {
-  if status == 200 { return "OK" }
-  if status == 201 { return "Created" }
-  if status == 204 { return "No Content" }
-  if status == 301 { return "Moved Permanently" }
-  if status == 302 { return "Found" }
-  if status == 304 { return "Not Modified" }
-  if status == 400 { return "Bad Request" }
-  if status == 403 { return "Forbidden" }
-  if status == 404 { return "Not Found" }
-  if status == 405 { return "Method Not Allowed" }
-  if status == 413 { return "Content Too Large" }
-  if status == 431 { return "Request Header Fields Too Large" }
-  if status == 500 { return "Internal Server Error" }
-  if status == 501 { return "Not Implemented" }
-  "Status"
+// One `name: value` line: no whitespace before the colon, no folding, no control characters.
+fn ht_field(line: Bytes) -> Result[(String, String), HtErr] {
+  let n = line.len()
+  if line[0] == 32 or line[0] == 9 { return Err(ht_bad("folded header line")) }
+  var colon = 0
+  while colon < n {
+    if line[colon] == 58 { break }
+    if not ht_tchar(line[colon]) { return Err(ht_bad("malformed header name")) }
+    colon += 1
+  }
+  if colon == 0 or colon == n { return Err(ht_bad("malformed header line")) }
+  var lo = colon + 1
+  var hi = n
+  while lo < hi {
+    if line[lo] != 32 and line[lo] != 9 { break }
+    lo += 1
+  }
+  while hi > lo {
+    if line[hi - 1] != 32 and line[hi - 1] != 9 { break }
+    hi -= 1
+  }
+  var i = lo
+  while i < hi {
+    let c = line[i]
+    if c < 32 and c != 9 or c == 127 { return Err(ht_bad("control character in a header")) }
+    i += 1
+  }
+  Ok((ht_chars(line.take(colon)).to_lower(), ht_chars(line.slice(lo, hi))))
+}
+
+// Header lines up to the blank line. `used` counts the bytes of the section against `limit`.
+fn ht_fields(inout r: HtReader, inout used: Int, limit: Int) -> Result[HttpHeaders, HtErr] {
+  var out: List[(String, String)] = []
+  while true {
+    let line = match ht_line(inout r, budget: limit - used) {
+      Ok(l) => l
+      Err(e) => match e {
+        HtEof => return Err(ht_bad("connection closed in the middle of the headers"))
+        HtLong(..) => return Err(HtLong(what: "header section", limit: limit))
+        _ => return Err(e)
+      }
+    }
+    used += line.len() + 2
+    if line.is_empty() { return Ok(HttpHeaders(items: out)) }
+    out.push(ht_field(line)?)
+  }
+  Ok(HttpHeaders(items: out))
 }
 
 // A decimal number made of digits only, or -1.
@@ -155,247 +457,489 @@ fn ht_hexdigit(c: Int) -> Int {
   -1
 }
 
-fn ht_hex(s: String) -> Int {
-  let cs = s.codes()
-  if cs.is_empty() or cs.len() > 12 { return -1 }
-  var n = 0
-  for c in cs {
-    let d = ht_hexdigit(c)
-    if d < 0 { return -1 }
-    n = n * 16 + d
+// The size on a chunk-size line: hex digits, then optionally `;` and an extension; -1 if not.
+fn ht_chunk_size(line: Bytes) -> Int {
+  let n = line.len()
+  var i = 0
+  var size = 0
+  while i < n {
+    let d = ht_hexdigit(line[i])
+    if d < 0 { break }
+    size = size * 16 + d
+    i += 1
+    if i > 12 { return -1 }
   }
-  n
+  if i == 0 { return -1 }
+  if i == n { return size }
+  while i < n {
+    if line[i] != 32 and line[i] != 9 { break }
+    i += 1
+  }
+  if i == n or line[i] != 59 { return -1 }
+  while i < n {
+    let c = line[i]
+    if c < 32 and c != 9 or c == 127 { return -1 }
+    i += 1
+  }
+  size
 }
 
-fn ht_token(s: String) -> Bool {
-  let cs = s.codes()
-  if cs.is_empty() { return false }
-  for c in cs {
-    if c < 65 or c > 90 { return false }
+// How a body ends: after `left` more bytes, at the last chunk, or with the connection.
+enum HtFraming {
+  HtNoBody
+  HtLength
+  HtChunked
+  HtClose
+}
+
+// A body being read. `left` counts what remains of the length or of the current chunk.
+record HtBody {
+  framing: HtFraming
+  left: Int
+  total: Int
+  limit: Int
+  done: Bool
+}
+
+fn ht_no_body() -> HtBody = HtBody(framing: HtNoBody, left: 0, total: 0, limit: 0, done: true)
+
+fn ht_too_large(limit: Int) -> HtErr = HtLong(what: "body", limit: limit)
+
+// The framing that the headers of a message give it (RFC 9112 section 6). Anything two parsers
+// could read differently is refused: a Content-Length with a Transfer-Encoding, more than one
+// Content-Length, a Content-Length that is not digits, and any coding but `chunked`.
+fn ht_framing(headers: HttpHeaders, http10: Bool, limit: Int, otherwise: HtFraming) -> Result[HtBody, HtErr] {
+  let te = headers.get_all("transfer-encoding")
+  let cl = headers.get_all("content-length")
+  if not te.is_empty() {
+    if not cl.is_empty() { return Err(ht_bad("both Content-Length and Transfer-Encoding")) }
+    if http10 { return Err(ht_bad("Transfer-Encoding in an HTTP/1.0 message")) }
+    if te.len() > 1 { return Err(ht_bad("more than one Transfer-Encoding")) }
+    if te[0].to_lower() != "chunked" {
+      return Err(HtSyntax(status: 501, message: "unsupported Transfer-Encoding `" + te[0] + "`"))
+    }
+    return Ok(HtBody(framing: HtChunked, left: 0, total: 0, limit: limit, done: false))
+  }
+  if not cl.is_empty() {
+    if cl.len() > 1 { return Err(ht_bad("more than one Content-Length")) }
+    let n = ht_uint(cl[0])
+    if n < 0 { return Err(ht_bad("bad Content-Length `" + cl[0] + "`")) }
+    if n > limit { return Err(ht_too_large(limit)) }
+    return Ok(HtBody(framing: HtLength, left: n, total: n, limit: limit, done: n == 0))
+  }
+  let done = otherwise == HtNoBody
+  Ok(HtBody(framing: otherwise, left: 0, total: 0, limit: limit, done: done))
+}
+
+const HT_PIECE: Int = 65536
+
+// At most `max` bytes, from the buffer first; empty at the end of the stream.
+fn ht_some(inout r: HtReader, max: Int) -> Result[Bytes, HtErr] {
+  let have = r.buf.len() - r.pos
+  if have > 0 {
+    let n = if have < max { have } else { max }
+    let out = r.buf.slice(r.pos, r.pos + n)
+    r.pos += n
+    return Ok(out)
+  }
+  match r.conn.read(if max < HT_PIECE { max } else { HT_PIECE }) {
+    Ok(b) => Ok(b)
+    Err(e) => Err(HtIo(error: e))
+  }
+}
+
+fn ht_line_in_body(inout r: HtReader, budget: Int) -> Result[Bytes, HtErr] {
+  match ht_line(inout r, budget: budget) {
+    Ok(l) => Ok(l)
+    Err(e) => match e {
+      HtEof => Err(ht_bad("connection closed in the middle of the body"))
+      HtLong(..) => Err(ht_bad("chunk line too long"))
+      _ => Err(e)
+    }
+  }
+}
+
+// The next piece of the body, `None` at its end. Trailers are checked and dropped.
+fn ht_next(inout r: HtReader, inout b: HtBody) -> Result[Option[Bytes], HtErr] {
+  if b.done { return Ok(None) }
+  if b.framing == HtClose {
+    let got = ht_some(inout r, max: HT_PIECE)?
+    if got.is_empty() {
+      b.done = true
+      return Ok(None)
+    }
+    b.total += got.len()
+    if b.total > b.limit { return Err(ht_too_large(b.limit)) }
+    return Ok(Some(got))
+  }
+  if b.framing == HtChunked and b.left == 0 {
+    let line = ht_line_in_body(inout r, budget: 1024)?
+    let size = ht_chunk_size(line)
+    if size < 0 { return Err(ht_bad("bad chunk size `" + ht_chars(line) + "`")) }
+    if size == 0 {
+      var used = 0
+      let _trailers = ht_fields(inout r, used: inout used, limit: 8192)?
+      b.done = true
+      return Ok(None)
+    }
+    if size > b.limit - b.total { return Err(ht_too_large(b.limit)) }
+    b.total += size
+    b.left = size
+  }
+  let got = ht_some(inout r, max: b.left)?
+  if got.is_empty() { return Err(ht_bad("connection closed in the middle of the body")) }
+  b.left -= got.len()
+  if b.left == 0 {
+    if b.framing == HtLength {
+      b.done = true
+    } else {
+      let end = ht_line_in_body(inout r, budget: 2)?
+      if not end.is_empty() { return Err(ht_bad("chunk not followed by CRLF")) }
+    }
+  }
+  Ok(Some(got))
+}
+
+fn ht_whole(inout r: HtReader, inout b: HtBody) -> Result[Bytes, HtErr] {
+  var out = Bytes.empty()
+  while true {
+    match ht_next(inout r, b: inout b)? {
+      Some(piece) => out.append(piece)
+      None => break
+    }
+  }
+  Ok(out)
+}
+
+// ---- server ----
+
+// What a server reads and how long it waits. `read_timeout` bounds each read of a request and
+// each write; `idle_timeout` the wait for the next request on a kept connection.
+pub record HttpLimits {
+  max_header_bytes: Int
+  max_body_bytes: Int
+  read_timeout: Duration
+  idle_timeout: Duration
+  max_requests_per_connection: Int
+}
+
+impl HttpLimits {
+  fn standard() -> HttpLimits = HttpLimits(
+    max_header_bytes: 8192,
+    max_body_bytes: 1048576,
+    read_timeout: 30.seconds,
+    idle_timeout: 5.seconds,
+    max_requests_per_connection: 100,
+  )
+
+  fn with_max_body(self, n: Int) -> HttpLimits = HttpLimits(
+    max_header_bytes: self.max_header_bytes,
+    max_body_bytes: n,
+    read_timeout: self.read_timeout,
+    idle_timeout: self.idle_timeout,
+    max_requests_per_connection: self.max_requests_per_connection,
+  )
+
+  fn with_max_header(self, n: Int) -> HttpLimits = HttpLimits(
+    max_header_bytes: n,
+    max_body_bytes: self.max_body_bytes,
+    read_timeout: self.read_timeout,
+    idle_timeout: self.idle_timeout,
+    max_requests_per_connection: self.max_requests_per_connection,
+  )
+
+  fn with_timeouts(self, read: Duration, idle: Duration) -> HttpLimits = HttpLimits(
+    max_header_bytes: self.max_header_bytes,
+    max_body_bytes: self.max_body_bytes,
+    read_timeout: read,
+    idle_timeout: idle,
+    max_requests_per_connection: self.max_requests_per_connection,
+  )
+}
+
+fn ht_reason(status: Int) -> String {
+  if status == 200 { return "OK" }
+  if status == 201 { return "Created" }
+  if status == 202 { return "Accepted" }
+  if status == 204 { return "No Content" }
+  if status == 206 { return "Partial Content" }
+  if status == 301 { return "Moved Permanently" }
+  if status == 302 { return "Found" }
+  if status == 303 { return "See Other" }
+  if status == 304 { return "Not Modified" }
+  if status == 307 { return "Temporary Redirect" }
+  if status == 308 { return "Permanent Redirect" }
+  if status == 400 { return "Bad Request" }
+  if status == 401 { return "Unauthorized" }
+  if status == 403 { return "Forbidden" }
+  if status == 404 { return "Not Found" }
+  if status == 405 { return "Method Not Allowed" }
+  if status == 408 { return "Request Timeout" }
+  if status == 409 { return "Conflict" }
+  if status == 413 { return "Content Too Large" }
+  if status == 415 { return "Unsupported Media Type" }
+  if status == 422 { return "Unprocessable Content" }
+  if status == 429 { return "Too Many Requests" }
+  if status == 431 { return "Request Header Fields Too Large" }
+  if status == 500 { return "Internal Server Error" }
+  if status == 501 { return "Not Implemented" }
+  if status == 503 { return "Service Unavailable" }
+  if status == 505 { return "HTTP Version Not Supported" }
+  "Status"
+}
+
+// `+` is a space in a query; a bad escape or bytes that are not UTF-8 are an error.
+fn ht_decode_query(s: String) -> Result[String, HtErr] = match Percent.decode(s.replace("+", " ")) {
+  Ok(t) => Ok(t)
+  Err(e) => Err(ht_bad("bad query: " + e.message))
+}
+
+fn ht_query(s: String) -> Result[List[(String, String)], HtErr] {
+  var out: List[(String, String)] = []
+  for pair in s.split("&") {
+    if not pair.is_empty() {
+      let i = pair.find("=").or(-1)
+      let name = if i < 0 { pair } else { pair.slice(0, i) }
+      let value = if i < 0 { "" } else { pair.slice(i + 1, pair.len()) }
+      out.push((ht_decode_query(name)?, ht_decode_query(value)?))
+    }
+  }
+  Ok(out)
+}
+
+// Printable ASCII, the space included: what a request line may hold.
+fn ht_visible(line: Bytes) -> Bool {
+  for c in line {
+    if c < 32 or c > 126 { return false }
   }
   true
 }
 
-// The text of `b`; invalid UTF-8 becomes U+FFFD.
-fn ht_text(b: Bytes) -> String = match b.to_text() {
-  Ok(s) => s
-  Err(_) => String.from_utf8(b.to_list())
+record HtRequest {
+  request: Request
+  keep: Bool
 }
 
-// Percent-decoding (and `+` as a space in queries), as UTF-8.
-fn ht_decode(s: String, plus: Bool) -> String {
-  let b = Bytes.from_text(s)
-  var out = Bytes.empty()
-  var i = 0
-  while i < b.len() {
-    let c = b[i]
-    if c == 37 and i + 2 < b.len() and ht_hexdigit(b[i + 1]) >= 0 and ht_hexdigit(b[i + 2]) >= 0 {
-      out.push(ht_hexdigit(b[i + 1]) * 16 + ht_hexdigit(b[i + 2]))
-      i += 3
-    } else {
-      if plus and c == 43 { out.push(32) } else { out.push(c) }
-      i += 1
+fn ht_read_request(inout r: HtReader, limits: HttpLimits) -> Result[HtRequest, HtErr] {
+  let limit = limits.max_header_bytes
+  let first = match ht_line(inout r, budget: limit) {
+    Ok(l) => l
+    Err(e) => match e {
+      HtLong(..) => return Err(HtLong(what: "header section", limit: limit))
+      _ => return Err(e)
     }
   }
-  ht_text(out)
-}
-
-fn ht_query(s: String) -> Map[String, String] {
-  var m: Map[String, String] = Map.empty()
-  for pair in s.split("&") {
-    if not pair.is_empty() {
-      let i = pair.find("=").or(-1)
-      if i < 0 {
-        m[ht_decode(pair, plus: true)] = ""
-      } else {
-        m[ht_decode(pair.slice(0, i), plus: true)] = ht_decode(
-          pair.slice(i + 1, pair.len()),
-          plus: true,
-        )
-      }
-    }
-  }
-  m
-}
-
-fn ht_line(c: HtConn, budget: Int) -> Result[String, HtFail] {
-  if budget <= 0 { return Err(ht_fail(431, message: "request header section too large")) }
-  match c.read_line_max(budget) {
-    Ok(o) => match o {
-      Some(l) => Ok(l)
-      None => Err(ht_fail(400, message: "connection closed in the middle of the message"))
-    }
-    Err(e) => Err(
-      ht_fail(if e.code() == "net.too_large" { 431 } else { 400 }, message: e.message()),
-    )
-  }
-}
-
-// Header lines up to the blank line; `start` bytes of the section are already used.
-fn ht_headers(c: HtConn, start: Int, limit: Int) -> Result[Map[String, String], HtFail] {
-  var h: Map[String, String] = Map.empty()
-  var used = start
-  while true {
-    let line = ht_line(c, budget: limit - used)?
-    used += Bytes.from_text(line).len() + 2
-    if used > limit { return Err(ht_fail(431, message: "request header section too large")) }
-    if line.is_empty() { return Ok(h) }
-    let i = line.find(":").or(-1)
-    if i <= 0 { return Err(ht_fail(400, message: "malformed header line")) }
-    let name = line.slice(0, i).to_lower()
-    if name.contains(" ") or name.contains("\t") {
-      return Err(ht_fail(400, message: "malformed header name"))
-    }
-    let value = line.slice(i + 1, line.len()).trim()
-    h[name] = match h.get(name) {
-      Some(p) => p + ", " + value
-      None => value
-    }
-  }
-  Ok(h)
-}
-
-fn ht_bytes(c: HtConn, n: Int) -> Result[Bytes, HtFail] = match c.read_exact(n) {
-  Ok(b) => Ok(b)
-  Err(e) => Err(ht_fail(400, message: e.message()))
-}
-
-fn ht_chunked(c: HtConn, max: Int) -> Result[String, HtFail] {
-  var body = Bytes.empty()
-  while true {
-    let line = ht_line(c, budget: 1024)?
-    let semi = line.find(";").or(line.len())
-    let size = ht_hex(line.slice(0, semi).trim())
-    if size < 0 { return Err(ht_fail(400, message: "bad chunk size `" + line + "`")) }
-    if size == 0 {
-      while true {
-        let t = ht_line(c, budget: 8192)?
-        if t.is_empty() { return Ok(ht_text(body)) }
-      }
-    }
-    if body.len() + size > max {
-      return Err(ht_fail(413, message: "body larger than ${max} bytes"))
-    }
-    body.append(ht_bytes(c, n: size)?)
-    let end = ht_line(c, budget: 2)?
-    if not end.is_empty() { return Err(ht_fail(400, message: "chunk not followed by CRLF")) }
-  }
-  Ok(ht_text(body))
-}
-
-fn ht_rest(c: HtConn, max: Int) -> Result[String, HtFail] = match c.read_rest(max) {
-  Ok(s) => Ok(s)
-  Err(e) => Err(ht_fail(if e.code() == "net.too_large" { 413 } else { 400 }, message: e.message()))
-}
-
-fn ht_body(c: HtConn, headers: Map[String, String], max: Int, until_close: Bool) -> Result[String, HtFail] {
-  let te = headers.get("transfer-encoding").or("").to_lower()
-  if te.contains("chunked") { return ht_chunked(c, max: max) }
-  match headers.get("content-length") {
-    Some(v) => {
-      let n = ht_uint(v.trim())
-      if n < 0 { return Err(ht_fail(400, message: "bad Content-Length `" + v + "`")) }
-      if n > max { return Err(ht_fail(413, message: "body larger than ${max} bytes")) }
-      Ok(ht_text(ht_bytes(c, n: n)?))
-    }
-    None => if until_close { ht_rest(c, max: max) } else { Ok("") }
-  }
-}
-
-fn ht_read_request(c: HtConn, limits: HttpLimits) -> Result[Request, HtFail] {
-  let first = ht_line(c, budget: limits.max_header_bytes)?
-  let parts = first.split(" ")
-  if parts.len() != 3 { return Err(ht_fail(400, message: "malformed request line")) }
+  if not ht_visible(first) { return Err(ht_bad("malformed request line")) }
+  let parts = ht_chars(first).split(" ")
+  if parts.len() != 3 { return Err(ht_bad("malformed request line")) }
   let method = parts[0]
   let target = parts[1]
-  if not ht_token(method) or not target.starts_with("/") or not parts[2].starts_with("HTTP/1.") {
-    return Err(ht_fail(400, message: "malformed request line"))
+  let version = parts[2]
+  if not ht_token(method) or not target.starts_with("/") {
+    return Err(ht_bad("malformed request line"))
   }
-  let headers = ht_headers(c, start: Bytes.from_text(first).len() + 2, limit: limits.max_header_bytes)?
-  let body = ht_body(c, headers: headers, max: limits.max_body_bytes, until_close: false)?
+  if version != "HTTP/1.1" and version != "HTTP/1.0" {
+    let status = if version.starts_with("HTTP/") { 505 } else { 400 }
+    return Err(HtSyntax(status: status, message: "unsupported version"))
+  }
+  let http10 = version == "HTTP/1.0"
+  var used = first.len() + 2
+  let headers = ht_fields(inout r, used: inout used, limit: limit)?
+  let hosts = headers.get_all("host").len()
+  if hosts > 1 or hosts == 0 and not http10 { return Err(ht_bad("expected one Host header")) }
+  var body = ht_framing(headers, http10: http10, limit: limits.max_body_bytes, otherwise: HtNoBody)?
   let q = target.find("?").or(-1)
-  let path = if q < 0 { target } else { target.slice(0, q) }
-  let query: Map[String, String] = if q < 0 {
-    Map.empty()
+  let raw_path = if q < 0 { target } else { target.slice(0, q) }
+  let path = match Percent.decode(raw_path) {
+    Ok(p) => p
+    Err(e) => return Err(ht_bad("bad path: " + e.message))
+  }
+  let query = if q < 0 { [] } else { ht_query(target.slice(q + 1, target.len()))? }
+  if not body.done and not http10 and ht_has_token(headers, name: "expect", token: "100-continue") {
+    match r.conn.write(Bytes.from_text("HTTP/1.1 100 Continue\r\n\r\n")) {
+      Ok(_) => ()
+      Err(e) => return Err(HtIo(error: e))
+    }
+  }
+  let data = ht_whole(inout r, b: inout body)?
+  let keep = if http10 {
+    ht_has_token(headers, name: "connection", token: "keep-alive")
   } else {
-    ht_query(target.slice(q + 1, target.len()))
+    not ht_has_token(headers, name: "connection", token: "close")
   }
   Ok(
-    Request(
-      method: method,
-      path: ht_decode(path, plus: false),
-      query: query,
-      headers: headers,
-      body: body,
+    HtRequest(
+      request: Request(
+        method: method,
+        path: path,
+        target: target,
+        query: query,
+        params: Map.empty(),
+        headers: headers,
+        body: data,
+      ),
+      keep: keep,
     ),
   )
 }
 
-fn ht_response_head(r: Response) -> String {
-  var head = "HTTP/1.1 ${r.status} " + ht_reason(r.status) + "\r\n"
-  for k in r.headers.keys() {
-    if k != "content-length" and k != "connection" and k != "transfer-encoding" {
-      head = head + k + ": " + r.headers.get(k).or("") + "\r\n"
+fn ht_owned_header(name: String) -> Bool {
+  let n = name.to_lower()
+  n == "content-length" or n == "transfer-encoding" or n == "connection"
+}
+
+// Head and body in one write when small, so a kept connection does not wait on delayed ACKs.
+fn ht_send(c: HtConn, head: String, body: Bytes) -> Result[Unit, NetError] {
+  var out = Bytes.from_text(head)
+  if body.len() > HT_PIECE {
+    c.write(out)?
+    return c.write(body)
+  }
+  out.append(body)
+  c.write(out)
+}
+
+// A response the handler built wrongly (a status outside 200..=999, or a header that was put
+// into the record directly and could split the message) becomes a 500.
+fn ht_checked(resp: Response) -> Response {
+  if resp.status < 200 or resp.status > 999 {
+    return Response.text(500, body: "the handler gave an invalid status\n")
+  }
+  for h in resp.headers.items {
+    if not ht_token(h.0) or not ht_field_value(h.1) {
+      return Response.text(500, body: "the handler gave an invalid header\n")
     }
   }
-  head + "content-length: ${Bytes.from_text(r.body).len()}\r\nconnection: close\r\n\r\n"
+  resp
 }
 
-fn ht_accept(l: TcpListener) -> Result[HtConn, HttpError] = match l.accept() {
-  Ok(c) => Ok(HtPlain(c: c))
-  Err(e) => Err(HttpNet(error: e))
+// Write `resp` as the answer to a `method` request. `connection` is the header to add, if any.
+fn ht_respond(c: HtConn, method: String, resp: Response, connection: String) -> Result[Unit, NetError] {
+  var head = "HTTP/1.1 ${resp.status} " + ht_reason(resp.status) + "\r\n"
+  var parts: List[String] = []
+  for h in resp.headers.items {
+    if not ht_owned_header(h.0) { parts.push(h.0 + ": " + h.1 + "\r\n") }
+  }
+  let bodiless = resp.status == 204 or resp.status == 304
+  let body = if bodiless or resp.status == 205 { Bytes.empty() } else { resp.body }
+  if not bodiless { parts.push("content-length: ${body.len()}\r\n") }
+  if not connection.is_empty() { parts.push("connection: " + connection + "\r\n") }
+  head = head + parts.join("") + "\r\n"
+  ht_send(c, head: head, body: if method == "HEAD" { Bytes.empty() } else { body })
 }
 
-fn ht_listen(net: Net, addr: String) -> Result[TcpListener, HttpError] = match net.listen(addr) {
-  Ok(l) => Ok(l)
-  Err(e) => Err(HttpNet(error: e))
-}
-
-fn ht_connect(net: Net, u: HtUrl, tls: TlsClientConfig) -> Result[HtConn, HttpError] {
-  let addr = u.host + ":${u.port}"
-  if u.tls {
-    match net.tls_connect_with(addr, tls) {
-      Ok(t) => Ok(HtTls(t: t))
-      Err(e) => Err(HttpTls(error: e))
+// Stop writing, then read what the client is still sending, within bounds, so that closing
+// does not reset the connection before it has the answer.
+fn ht_drain(c: HtConn) {
+  c.shutdown()
+  c.set_timeout(1.seconds)
+  var left = 256
+  while left > 0 {
+    match c.read(HT_PIECE) {
+      Ok(b) => if b.is_empty() { break }
+      Err(_) => break
     }
-  } else {
-    match net.connect(addr) {
-      Ok(c) => Ok(HtPlain(c: c))
-      Err(e) => Err(HttpNet(error: e))
+    left -= 1
+  }
+}
+
+// The answer to a request that could not be read; `None` when there is nobody to answer.
+fn ht_refusal(e: HtErr) -> Option[Response] {
+  match e {
+    HtEof => None
+    HtSyntax(status: s, message: m) => Some(Response.text(s, body: m + "\n"))
+    HtLong(what: w, limit: n) => Some(
+      Response.text(if w == "body" { 413 } else { 431 }, body: w + " larger than ${n} bytes\n"),
+    )
+    HtIo(error: e) => if e.code() == "net.timeout" {
+      Some(Response.text(408, body: e.message() + "\n"))
+    } else {
+      None
     }
   }
 }
 
-fn ht_sent(r: Result[Unit, NetError]) -> Result[Unit, HttpError] = match r {
-  Ok(u) => Ok(u)
-  Err(e) => Err(HttpNet(error: e))
-}
-
-// Answer one request on `c` and close it. Write errors (the client went away) are ignored.
-fn ht_answer(c: HtConn, handler: fn(Request) -> Response, limits: HttpLimits) {
-  let resp = match ht_read_request(c, limits: limits) {
-    Ok(req) => handler(req)
-    Err(f) => Response.text(f.status, body: f.message + "\n")
+// Serve the requests of one connection, at most `budget` of them when it is not negative.
+// Returns how many were answered. Write errors (the client went away) end the connection.
+fn ht_connection(c: HtConn, handler: fn(Request) -> Response, limits: HttpLimits, budget: Int) -> Int {
+  var r = ht_reader(c)
+  var served = 0
+  while budget < 0 or served < budget {
+    // Nothing is owed to a client that sends nothing.
+    if r.pos >= r.buf.len() {
+      c.set_timeout(if served == 0 { limits.read_timeout } else { limits.idle_timeout })
+      match ht_fill(inout r) {
+        Ok(more) => if not more { break }
+        Err(_) => break
+      }
+    }
+    c.set_timeout(limits.read_timeout)
+    match ht_read_request(inout r, limits: limits) {
+      Ok(got) => {
+        let req = got.request
+        let method = req.method
+        let resp = ht_checked(handler(req))
+        served += 1
+        let last = not got.keep or served >= limits.max_requests_per_connection or served == budget or ht_has_token(
+          resp.headers,
+          name: "connection",
+          token: "close",
+        )
+        let connection = if last {
+          "close"
+        } else if req.header("connection") != None {
+          "keep-alive"
+        } else {
+          ""
+        }
+        match ht_respond(c, method: method, resp: resp, connection: connection) {
+          Ok(_) => if last {
+            // Pipelined requests that will not be served: closing on them unread would
+            // reset the connection before the client has its answers.
+            if r.pos < r.buf.len() { ht_drain(c) }
+            break
+          }
+          Err(_) => break
+        }
+      }
+      Err(e) => {
+        match ht_refusal(e) {
+          Some(resp) => {
+            let _sent = ht_respond(c, method: "", resp: resp, connection: "close")
+            served += 1
+            ht_drain(c)
+          }
+          None => ()
+        }
+        break
+      }
+    }
   }
-  let sent = c.write_text(ht_response_head(resp) + resp.body)
   c.shutdown()
   c.close()
+  served
 }
 
 // Serve on an already bound listener (bind to port 0 and read `port()` to pick a free port).
-// `max_requests: None` serves for ever; `Some(n)` returns after n requests.
+// `max_requests: None` serves for ever; `Some(n)` returns after n requests. Connections are
+// served one at a time; spawn this several times on one listener to serve several at once.
 pub fn http_serve_on(
   l: TcpListener,
   handler: fn(Request) -> Response,
   max_requests: Option[Int],
   limits: HttpLimits,
 ) -> Result[Unit, HttpError] {
-  let n = max_requests.or(-1)
-  var served = 0
-  while n < 0 or served < n {
-    let c = ht_accept(l)?
-    ht_answer(c, handler: handler, limits: limits)
-    served += 1
+  var left = match max_requests {
+    Some(n) => if n < 0 { 0 } else { n }
+    None => -1
+  }
+  while left != 0 {
+    let c = match l.accept() {
+      Ok(c) => c
+      Err(e) => return Err(HttpNet(error: e))
+    }
+    let n = ht_connection(HtPlain(c: c), handler: handler, limits: limits, budget: left)
+    if left > 0 { left -= n }
   }
   Ok(())
 }
@@ -406,7 +950,10 @@ pub fn http_serve(
   handler: fn(Request) -> Response,
   max_requests: Option[Int],
 ) -> Result[Unit, HttpError] {
-  let l = ht_listen(net, addr: addr)?
+  let l = match net.listen(addr) {
+    Ok(l) => l
+    Err(e) => return Err(HttpNet(error: e))
+  }
   let r = http_serve_on(
     l,
     handler: handler,
@@ -424,13 +971,15 @@ pub fn https_serve_on(
   max_requests: Option[Int],
   limits: HttpLimits,
 ) -> Result[Unit, HttpError] {
-  let n = max_requests.or(-1)
-  var served = 0
-  while n < 0 or served < n {
+  var left = match max_requests {
+    Some(n) => if n < 0 { 0 } else { n }
+    None => -1
+  }
+  while left != 0 {
     match l.accept() {
       Ok(t) => {
-        ht_answer(HtTls(t: t), handler: handler, limits: limits)
-        served += 1
+        let n = ht_connection(HtTls(t: t), handler: handler, limits: limits, budget: left)
+        if left > 0 { left -= n }
       }
       Err(e) => if e.code() != "tls.client_failed" { return Err(HttpTls(error: e)) }
     }
@@ -459,107 +1008,642 @@ pub fn https_serve(
   r
 }
 
-fn ht_parse_url(url: String) -> Result[HtUrl, HttpError] {
-  let tls = url.starts_with("https://")
-  if not tls and not url.starts_with("http://") { return Err(HttpBadUrl(url: url)) }
-  let rest = url.slice(if tls { 8 } else { 7 }, url.len())
-  let slash = rest.find("/").or(rest.len())
-  let hostport = rest.slice(0, slash)
-  let target = if slash < rest.len() { rest.slice(slash, rest.len()) } else { "/" }
-  if hostport.is_empty() { return Err(HttpBadUrl(url: url)) }
-  let colon = hostport.find(":").or(-1)
-  let host = if colon < 0 { hostport } else { hostport.slice(0, colon) }
-  let port = if colon < 0 { if tls { 443 } else { 80 } } else { ht_uint(hostport.slice(colon + 1, hostport.len())) }
-  if host.is_empty() or port < 1 or port > 65535 { return Err(HttpBadUrl(url: url)) }
-  Ok(HtUrl(host: host, port: port, target: target, tls: tls))
+// ---- router ----
+
+pub record HttpRoute {
+  method: String
+  pattern: List[String]
+  handler: fn(Request) -> Response
 }
 
-fn ht_read_response(c: HtConn, method: String) -> Result[Response, HtFail] {
-  let limit = 65536
-  let first = ht_line(c, budget: limit)?
-  let parts = first.split(" ")
-  if parts.len() < 2 or not parts[0].starts_with("HTTP/1.") {
-    return Err(ht_fail(0, message: "malformed status line `" + first + "`"))
-  }
-  let status = ht_uint(parts[1])
-  if status < 100 or status > 999 {
-    return Err(ht_fail(0, message: "malformed status line `" + first + "`"))
-  }
-  let headers = ht_headers(c, start: Bytes.from_text(first).len() + 2, limit: limit)?
-  let body = if method == "HEAD" or status == 204 or status == 304 {
-    ""
-  } else {
-    ht_body(c, headers: headers, max: 67108864, until_close: true)?
-  }
-  Ok(Response(status: status, headers: headers, body: body))
+// Method and path patterns. A segment `:name` matches one non-empty segment, a last segment
+// `*name` the rest of the path. Each segment is percent-decoded on its own, so `%2F` does not
+// split one. Routes are tried in the order they were added.
+pub record HttpRouter {
+  routes: List[HttpRoute]
 }
 
-// One request on a fresh connection. `headers` are sent as given; Host, Connection and
-// (when there is a body or the method is POST, PUT or PATCH) Content-Length are added.
-// `https://` URLs check the server against the system trust store.
-pub fn http_request(
-  net: Net,
-  method: String,
-  url: String,
-  headers: Map[String, String],
-  body: String,
-) -> Result[Response, HttpError] = http_request_with(
-  net,
-  method: method,
-  url: url,
-  headers: headers,
-  body: body,
-  tls: TlsClientConfig.system().with_alpn(["http/1.1"]),
-)
+// `/`, then segments; `:name` and `*name` have distinct non-empty names and `*name` is last.
+fn ht_pattern_ok(pattern: String) -> Bool {
+  if not pattern.starts_with("/") { return false }
+  let parts = pattern.split("/")
+  var names: Set[String] = Set.empty()
+  for i in 0..<parts.len() {
+    let p = parts[i]
+    if p.starts_with(":") or p.starts_with("*") {
+      let name = p.slice(1, p.len())
+      if name.is_empty() or names.contains(name) { return false }
+      names.insert(name)
+    }
+    if p.starts_with("*") and i + 1 != parts.len() { return false }
+  }
+  true
+}
 
-// Like `http_request`; `https://` URLs use `tls` (for example a private CA).
-pub fn http_request_with(
-  net: Net,
-  method: String,
-  url: String,
-  headers: Map[String, String],
-  body: String,
-  tls: TlsClientConfig,
-) -> Result[Response, HttpError] {
-  let u = ht_parse_url(url)?
-  let c = ht_connect(net, u: u, tls: tls)?
-  let default_port = if u.tls { 443 } else { 80 }
-  var head = method + " " + u.target + " HTTP/1.1\r\nhost: " + u.host + (if u.port == default_port {
-    ""
-  } else {
-    ":${u.port}"
-  }) + "\r\nconnection: close\r\n"
-  for k in headers.keys() {
-    let lk = k.to_lower()
-    if lk != "host" and lk != "connection" and lk != "content-length" {
-      head = head + k + ": " + headers.get(k).or("") + "\r\n"
+fn ht_segment(s: String) -> String = match Percent.decode(s) {
+  Ok(t) => t
+  Err(_) => s
+}
+
+// The parameters of `path` (still encoded) when it matches `pattern`.
+fn ht_match(pattern: List[String], path: List[String]) -> Option[Map[String, String]] {
+  var params: Map[String, String] = Map.empty()
+  for i in 0..<pattern.len() {
+    let p = pattern[i]
+    if p.starts_with("*") {
+      if i >= path.len() { return None }
+      var rest: List[String] = []
+      for j in i..<path.len() {
+        rest.push(ht_segment(path[j]))
+      }
+      params[p.slice(1, p.len())] = rest.join("/")
+      return Some(params)
+    }
+    if i >= path.len() { return None }
+    let s = ht_segment(path[i])
+    if p.starts_with(":") {
+      if s.is_empty() { return None }
+      params[p.slice(1, p.len())] = s
+    } else if p != s {
+      return None
     }
   }
-  if not body.is_empty() or method == "POST" or method == "PUT" or method == "PATCH" {
-    head = head + "content-length: ${Bytes.from_text(body).len()}\r\n"
+  if pattern.len() != path.len() { return None }
+  Some(params)
+}
+
+impl HttpRouter {
+  fn new() -> HttpRouter = HttpRouter(routes: [])
+
+  fn route(self, method: String, pattern: String, handler: fn(Request) -> Response) -> HttpRouter
+    requires HttpHeaders.valid_name(method)
+    requires HttpRouter.valid_pattern(pattern)
+  {
+    var out = self.routes
+    out.push(HttpRoute(method: method, pattern: pattern.split("/"), handler: handler))
+    HttpRouter(routes: out)
   }
-  ht_sent(c.write_text(head + "\r\n" + body))?
-  let r = ht_read_response(c, method: method)
-  c.close()
-  match r {
-    Ok(resp) => Ok(resp)
-    Err(f) => Err(HttpBadResponse(message: f.message))
+
+  fn valid_pattern(pattern: String) -> Bool = ht_pattern_ok(pattern)
+
+  fn get(self, pattern: String, handler: fn(Request) -> Response) -> HttpRouter = self.route(
+    "GET",
+    pattern: pattern,
+    handler: handler,
+  )
+
+  fn post(self, pattern: String, handler: fn(Request) -> Response) -> HttpRouter = self.route(
+    "POST",
+    pattern: pattern,
+    handler: handler,
+  )
+
+  fn put(self, pattern: String, handler: fn(Request) -> Response) -> HttpRouter = self.route(
+    "PUT",
+    pattern: pattern,
+    handler: handler,
+  )
+
+  fn delete(self, pattern: String, handler: fn(Request) -> Response) -> HttpRouter = self.route(
+    "DELETE",
+    pattern: pattern,
+    handler: handler,
+  )
+
+  // The answer of the first route for the method and path; a `HEAD` request without a route of
+  // its own takes the `GET` one. 404 when no pattern matches the path, 405 with `Allow` when
+  // one does for another method.
+  fn handle(self, req: Request) -> Response {
+    let q = req.target.find("?").or(-1)
+    let path = (if q < 0 { req.target } else { req.target.slice(0, q) }).split("/")
+    var allow: List[String] = []
+    var fallback: Option[(Int, Map[String, String])] = None
+    for i in 0..<self.routes.len() {
+      let route = self.routes[i]
+      match ht_match(route.pattern, path: path) {
+        Some(params) => {
+          if route.method == req.method { return ht_call(route, req: req, params: params) }
+          if req.method == "HEAD" and route.method == "GET" and fallback == None {
+            fallback = Some((i, params))
+          }
+          if not allow.contains(route.method) { allow.push(route.method) }
+        }
+        None => ()
+      }
+    }
+    match fallback {
+      Some(f) => return ht_call(self.routes[f.0], req: req, params: f.1)
+      None => ()
+    }
+    if allow.is_empty() { return Response.text(404, body: "not found\n") }
+    if allow.contains("GET") and not allow.contains("HEAD") { allow.push("HEAD") }
+    Response.text(405, body: "method not allowed\n").with_header("allow", value: allow.join(", "))
   }
 }
 
-pub fn http_get(net: Net, url: String) -> Result[Response, HttpError] = http_request(
+fn ht_call(route: HttpRoute, req: Request, params: Map[String, String]) -> Response {
+  let handler = route.handler
+  handler(
+    Request(
+      method: req.method,
+      path: req.path,
+      target: req.target,
+      query: req.query,
+      params: params,
+      headers: req.headers,
+      body: req.body,
+    ),
+  )
+}
+
+// ---- client ----
+
+// A request to send. `query` is added to the URL's own query, percent-encoded.
+pub record HttpCall {
+  method: String
+  url: String
+  query: List[(String, String)]
+  headers: HttpHeaders
+  body: Bytes
+}
+
+impl HttpCall {
+  fn new(method: String, url: String) -> HttpCall = HttpCall(
+    method: method,
+    url: url,
+    query: [],
+    headers: HttpHeaders.empty(),
+    body: Bytes.empty(),
+  )
+
+  fn get(url: String) -> HttpCall = HttpCall.new("GET", url: url)
+
+  fn post(url: String) -> HttpCall = HttpCall.new("POST", url: url)
+
+  fn with_query(self, name: String, value: String) -> HttpCall {
+    var q = self.query
+    q.push((name, value))
+    HttpCall(method: self.method, url: self.url, query: q, headers: self.headers, body: self.body)
+  }
+
+  fn with_headers(self, headers: HttpHeaders) -> HttpCall = HttpCall(
+    method: self.method,
+    url: self.url,
+    query: self.query,
+    headers: headers,
+    body: self.body,
+  )
+
+  fn with_header(self, name: String, value: String) -> HttpCall = self.with_headers(
+    self.headers.with_field(name, value: value),
+  )
+
+  fn with_added_header(self, name: String, value: String) -> HttpCall = self.with_headers(
+    self.headers.with_added(name, value: value),
+  )
+
+  fn with_body(self, body: Bytes, content_type: String) -> HttpCall = HttpCall(
+    method: self.method,
+    url: self.url,
+    query: self.query,
+    headers: self.headers.with_field("content-type", value: content_type),
+    body: body,
+  )
+
+  fn with_text(self, body: String) -> HttpCall = self.with_body(
+    Bytes.from_text(body),
+    content_type: "text/plain; charset=utf-8",
+  )
+
+  fn with_json(self, body: Json) -> HttpCall = self.with_body(
+    Bytes.from_text(body.stringify()),
+    content_type: "application/json",
+  )
+}
+
+// How requests are sent. `timeout` bounds connecting and each read and write (a TLS handshake
+// has its own 30 s). `max_body_bytes` bounds the body as received and as decompressed.
+// `max_redirects: 0` returns a redirect as it is.
+pub record HttpClient {
+  timeout: Duration
+  max_header_bytes: Int
+  max_body_bytes: Int
+  max_redirects: Int
+  decompress: Bool
+  tls: TlsClientConfig
+}
+
+impl HttpClient {
+  fn new() -> HttpClient = HttpClient(
+    timeout: 30.seconds,
+    max_header_bytes: 65536,
+    max_body_bytes: 67108864,
+    max_redirects: 0,
+    decompress: true,
+    tls: TlsClientConfig.system().with_alpn(["http/1.1"]),
+  )
+
+  fn with_timeout(self, d: Duration) -> HttpClient = HttpClient(
+    timeout: d,
+    max_header_bytes: self.max_header_bytes,
+    max_body_bytes: self.max_body_bytes,
+    max_redirects: self.max_redirects,
+    decompress: self.decompress,
+    tls: self.tls,
+  )
+
+  fn with_max_header(self, n: Int) -> HttpClient = HttpClient(
+    timeout: self.timeout,
+    max_header_bytes: n,
+    max_body_bytes: self.max_body_bytes,
+    max_redirects: self.max_redirects,
+    decompress: self.decompress,
+    tls: self.tls,
+  )
+
+  fn with_max_body(self, n: Int) -> HttpClient
+    requires n >= 0
+  = HttpClient(
+    timeout: self.timeout,
+    max_header_bytes: self.max_header_bytes,
+    max_body_bytes: n,
+    max_redirects: self.max_redirects,
+    decompress: self.decompress,
+    tls: self.tls,
+  )
+
+  fn follow_redirects(self, max: Int) -> HttpClient = HttpClient(
+    timeout: self.timeout,
+    max_header_bytes: self.max_header_bytes,
+    max_body_bytes: self.max_body_bytes,
+    max_redirects: max,
+    decompress: self.decompress,
+    tls: self.tls,
+  )
+
+  // Ask for no compression and hand over bodies as they come.
+  fn without_decompression(self) -> HttpClient = HttpClient(
+    timeout: self.timeout,
+    max_header_bytes: self.max_header_bytes,
+    max_body_bytes: self.max_body_bytes,
+    max_redirects: self.max_redirects,
+    decompress: false,
+    tls: self.tls,
+  )
+
+  // For `https://` URLs, for example a private CA.
+  fn with_tls(self, tls: TlsClientConfig) -> HttpClient = HttpClient(
+    timeout: self.timeout,
+    max_header_bytes: self.max_header_bytes,
+    max_body_bytes: self.max_body_bytes,
+    max_redirects: self.max_redirects,
+    decompress: self.decompress,
+    tls: tls,
+  )
+
+  // Send `call` on a fresh connection and read the whole answer.
+  fn send(self, net: Net, call: HttpCall) -> Result[Response, HttpError] {
+    var d = ht_open(self, net: net, call: call, decompress: self.decompress)?
+    var body = Bytes.empty()
+    while true {
+      match http_read(inout d)? {
+        Some(piece) => body.append(piece)
+        None => break
+      }
+    }
+    if not self.decompress or body.is_empty() {
+      return Ok(Response(status: d.status, headers: d.headers, body: body))
+    }
+    ht_decompressed(d.status, headers: d.headers, body: body, max: self.max_body_bytes)
+  }
+
+  // Send `call` and return once the headers are in; `http_read` then gives the body piece by
+  // piece, so it never has to be in memory as a whole. Nothing is decompressed.
+  fn open(self, net: Net, call: HttpCall) -> Result[HttpDownload, HttpError] = ht_open(
+    self,
+    net: net,
+    call: call,
+    decompress: false,
+  )
+}
+
+pub fn http_get(net: Net, url: String) -> Result[Response, HttpError] = HttpClient.new().send(
   net,
-  method: "GET",
-  url: url,
-  headers: Map.empty(),
-  body: "",
+  call: HttpCall.get(url),
 )
 
-pub fn http_get_with(net: Net, url: String, tls: TlsClientConfig) -> Result[Response, HttpError] = http_request_with(
+pub fn http_post(net: Net, url: String, body: Bytes, content_type: String) -> Result[Response, HttpError] = HttpClient.new().send(
   net,
-  method: "GET",
-  url: url,
-  headers: Map.empty(),
-  body: "",
-  tls: tls,
+  call: HttpCall.post(url).with_body(body, content_type: content_type),
 )
+
+record HtUrl {
+  tls: Bool
+  host: String
+  port: Int
+  // The path, starting with `/`.
+  path: String
+  // Empty, or starting with `?`.
+  query: String
+}
+
+// `host[:port]`, the port left out when it is the scheme's own.
+fn ht_authority(u: HtUrl) -> String {
+  let default_port = if u.tls { 443 } else { 80 }
+  u.host + (if u.port == default_port { "" } else { ":${u.port}" })
+}
+
+fn ht_origin(u: HtUrl) -> String = (if u.tls { "https://" } else { "http://" }) + ht_authority(u)
+
+fn ht_parse_url(url: String) -> Result[HtUrl, HttpError] {
+  let bad = HttpBadUrl(url: url)
+  for c in url.codes() {
+    if c <= 32 or c >= 127 { return Err(bad) }
+  }
+  let scheme = url.slice(0, url.find("://").or(0)).to_lower()
+  if scheme != "http" and scheme != "https" { return Err(bad) }
+  let tls = scheme == "https"
+  var rest = url.slice(scheme.len() + 3, url.len())
+  rest = rest.slice(0, rest.find("#").or(rest.len()))
+  let q = rest.find("?").or(rest.len())
+  let query = rest.slice(q, rest.len())
+  let before = rest.slice(0, q)
+  let slash = before.find("/").or(before.len())
+  let authority = before.slice(0, slash)
+  let path = if slash < before.len() { before.slice(slash, before.len()) } else { "/" }
+  if authority.contains("@") { return Err(bad) }
+  // A `[...]` IPv6 host holds colons of its own.
+  let close = if authority.starts_with("[") { authority.find("]").or(-1) } else { 0 }
+  if close < 0 { return Err(bad) }
+  let after = authority.slice(close, authority.len())
+  let colon = after.find(":").or(-1)
+  let host = if colon < 0 { authority } else { authority.slice(0, close + colon) }
+  let port = if colon < 0 {
+    if tls { 443 } else { 80 }
+  } else {
+    ht_uint(after.slice(colon + 1, after.len()))
+  }
+  if host.is_empty() or port < 1 or port > 65535 { return Err(bad) }
+  Ok(HtUrl(tls: tls, host: host, port: port, path: path, query: query))
+}
+
+// Remove `.` and `..` segments (RFC 3986 section 5.2.4) from an absolute path.
+fn ht_dots(path: String) -> String {
+  let parts = path.split("/")
+  var out: List[String] = []
+  for i in 1..<parts.len() {
+    let p = parts[i]
+    if p == "." or p == ".." {
+      if p == ".." and not out.is_empty() { out.pop() }
+      if i + 1 == parts.len() { out.push("") }
+    } else {
+      out.push(p)
+    }
+  }
+  "/" + out.join("/")
+}
+
+// Where the `Location` of a redirect from `base` leads.
+fn ht_resolve(base: HtUrl, location: String) -> Result[HtUrl, HttpError] {
+  let target = location.slice(0, location.find("#").or(location.len()))
+  if target.is_empty() { return Ok(base) }
+  let colon = target.find(":").or(-1)
+  let absolute = colon > 0 and not target.slice(0, colon).contains("/") and not target.slice(
+    0,
+    colon,
+  ).contains(
+    "?",
+  )
+  let url = if absolute {
+    target
+  } else if target.starts_with("//") {
+    (if base.tls { "https:" } else { "http:" }) + target
+  } else if target.starts_with("/") {
+    ht_origin(base) + target
+  } else if target.starts_with("?") {
+    ht_origin(base) + base.path + target
+  } else {
+    let parts = base.path.split("/")
+    ht_origin(base) + parts.take(parts.len() - 1).join("/") + "/" + target
+  }
+  let u = ht_parse_url(url)?
+  Ok(HtUrl(tls: u.tls, host: u.host, port: u.port, path: ht_dots(u.path), query: u.query))
+}
+
+fn ht_net(e: HtErr) -> HttpError = match e {
+  HtEof => HttpBadResponse(message: "connection closed before the response")
+  HtSyntax(status: _, message: m) => HttpBadResponse(message: m)
+  HtLong(what: w, limit: n) => HttpTooLarge(what: w, limit: n)
+  HtIo(error: x) => HttpNet(error: x)
+}
+
+fn ht_connect(client: HttpClient, net: Net, u: HtUrl) -> Result[HtConn, HttpError] {
+  let addr = u.host + ":${u.port}"
+  let c = if u.tls {
+    match net.tls_connect_with(addr, client.tls) {
+      Ok(t) => HtTls(t: t)
+      Err(e) => return Err(HttpTls(error: e))
+    }
+  } else {
+    match net.connect_timeout(addr, client.timeout) {
+      Ok(c) => HtPlain(c: c)
+      Err(e) => return Err(HttpNet(error: e))
+    }
+  }
+  c.set_timeout(client.timeout)
+  Ok(c)
+}
+
+// A response whose body is still on the connection.
+pub record HttpDownload {
+  status: Int
+  headers: HttpHeaders
+  reader: HtReader
+  body: HtBody
+  // Why reading stopped, once it has failed.
+  failed: Option[HttpError]
+}
+
+// The next piece of the body (at most 64 KiB), `None` at its end. A body that is cut short,
+// badly framed or larger than the client allows is an error, again on every later call.
+pub fn http_read(inout d: HttpDownload) -> Result[Option[Bytes], HttpError] {
+  match d.failed {
+    Some(e) => return Err(e)
+    None => ()
+  }
+  var reader = d.reader
+  var body = d.body
+  let got = ht_next(inout reader, b: inout body)
+  d.reader = reader
+  d.body = body
+  if d.body.done { d.reader.conn.close() }
+  match got {
+    Ok(piece) => Ok(piece)
+    Err(e) => {
+      d.failed = Some(ht_net(e))
+      d.reader.conn.close()
+      Err(ht_net(e))
+    }
+  }
+}
+
+// Read the status line and headers, past any interim (1xx) responses.
+fn ht_read_head(client: HttpClient, c: HtConn, method: String) -> Result[HttpDownload, HtErr] {
+  var r = ht_reader(c)
+  var used = 0
+  let limit = client.max_header_bytes
+  while true {
+    let line = match ht_line(inout r, budget: limit - used) {
+      Ok(l) => l
+      Err(e) => match e {
+        HtLong(..) => return Err(HtLong(what: "header section", limit: limit))
+        _ => return Err(e)
+      }
+    }
+    used += line.len() + 2
+    let text = ht_chars(line)
+    let parts = text.split(" ")
+    let version = parts.get(0).or("")
+    let code = parts.get(1).or("")
+    let status = if code.len() == 3 { ht_uint(code) } else { -1 }
+    if version != "HTTP/1.1" and version != "HTTP/1.0" or status < 100 {
+      return Err(ht_bad("malformed status line `" + text + "`"))
+    }
+    let headers = ht_fields(inout r, used: inout used, limit: limit)?
+    if status >= 200 or status == 101 {
+      let bodiless = method == "HEAD" or status == 204 or status == 304 or status == 101
+      let body = if bodiless {
+        ht_no_body()
+      } else {
+        ht_framing(
+          headers,
+          http10: version == "HTTP/1.0",
+          limit: client.max_body_bytes,
+          otherwise: HtClose,
+        )?
+      }
+      return Ok(HttpDownload(status: status, headers: headers, reader: r, body: body, failed: None))
+    }
+  }
+  Err(HtEof)
+}
+
+// One request and the head of its response, without following redirects.
+fn ht_exchange(client: HttpClient, net: Net, u: HtUrl, call: HttpCall, decompress: Bool) -> Result[HttpDownload, HttpError] {
+  var parts: List[String] = []
+  parts.push(call.method + " " + u.path + u.query + " HTTP/1.1\r\n")
+  if not call.headers.has("host") { parts.push("host: " + ht_authority(u) + "\r\n") }
+  for h in call.headers.items {
+    if not ht_owned_header(h.0) {
+      if not ht_token(h.0) or not ht_field_value(h.1) {
+        return Err(HttpBadRequest(message: "invalid header"))
+      }
+      parts.push(h.0 + ": " + h.1 + "\r\n")
+    }
+  }
+  if decompress and not call.headers.has("accept-encoding") {
+    parts.push("accept-encoding: gzip, deflate\r\n")
+  }
+  let method = call.method
+  if not call.body.is_empty() or method == "POST" or method == "PUT" or method == "PATCH" {
+    parts.push("content-length: ${call.body.len()}\r\n")
+  }
+  parts.push("connection: close\r\n\r\n")
+  let c = ht_connect(client, net: net, u: u)?
+  // A server may answer and close before it has read everything: read its answer first.
+  let sent = ht_send(c, head: parts.join(""), body: call.body)
+  match ht_read_head(client, c: c, method: method) {
+    Ok(d) => {
+      if d.body.done { c.close() }
+      Ok(d)
+    }
+    Err(e) => {
+      c.close()
+      match sent {
+        Ok(_) => Err(ht_net(e))
+        Err(x) => Err(HttpNet(error: x))
+      }
+    }
+  }
+}
+
+fn ht_redirect_status(status: Int) -> Bool = status == 301 or status == 302 or status == 303 or status == 307 or status == 308
+
+fn ht_open(client: HttpClient, net: Net, call: HttpCall, decompress: Bool) -> Result[HttpDownload, HttpError] {
+  if not ht_token(call.method) { return Err(HttpBadRequest(message: "invalid method")) }
+  var u = ht_parse_url(call.url)?
+  if not call.query.is_empty() {
+    var pairs: List[String] = []
+    if u.query.len() > 1 { pairs.push(u.query.slice(1, u.query.len())) }
+    for p in call.query {
+      pairs.push(Percent.encode(p.0) + "=" + Percent.encode(p.1))
+    }
+    u = HtUrl(tls: u.tls, host: u.host, port: u.port, path: u.path, query: "?" + pairs.join("&"))
+  }
+  var method = call.method
+  var headers = call.headers
+  var body = call.body
+  var hops = 0
+  while true {
+    let next = HttpCall(method: method, url: call.url, query: [], headers: headers, body: body)
+    let d = ht_exchange(client, net: net, u: u, call: next, decompress: decompress)?
+    let location = d.headers.get("location")
+    if client.max_redirects <= 0 or not ht_redirect_status(d.status) or location == None {
+      return Ok(d)
+    }
+    d.reader.conn.close()
+    if hops == client.max_redirects {
+      return Err(HttpRedirect(message: "more than ${client.max_redirects} redirects"))
+    }
+    hops += 1
+    let to = ht_resolve(u, location: location.or(""))?
+    if u.tls and not to.tls { return Err(HttpRedirect(message: "from https to " + ht_origin(to))) }
+    if to.tls != u.tls or to.host.to_lower() != u.host.to_lower() or to.port != u.port {
+      // Another origin gets no credentials of this one.
+      headers = headers.without("authorization").without("proxy-authorization").without("cookie").without(
+        "host",
+      )
+    }
+    if d.status == 303 and method != "HEAD" and method != "GET" or (d.status == 301 or d.status == 302) and method == "POST" {
+      method = "GET"
+      body = Bytes.empty()
+      headers = headers.without("content-type").without("content-encoding")
+    }
+    u = to
+  }
+  Err(HttpRedirect(message: "unreachable"))
+}
+
+fn ht_decompress_error(e: CompressError, max: Int) -> HttpError = if e.message == "decompressed data is larger than max_size" {
+  HttpTooLarge(what: "decompressed body", limit: max)
+} else {
+  HttpBadEncoding(message: e.message + " at byte ${e.offset}")
+}
+
+// Undo a `gzip` or `deflate` content encoding; any other stays as it came, header and all.
+fn ht_decompressed(status: Int, headers: HttpHeaders, body: Bytes, max: Int) -> Result[Response, HttpError] {
+  let codings = headers.get_all("content-encoding")
+  let coding = if codings.len() == 1 { codings[0].to_lower() } else { "" }
+  let out = if coding == "gzip" or coding == "x-gzip" {
+    Gzip.decompress(body, max_size: max)
+  } else if coding == "deflate" {
+    // `deflate` means a zlib stream; some servers send the raw DEFLATE inside it.
+    if body.len() >= 2 and body[0].bit_and(15) == 8 and (body[0] * 256 + body[1]) % 31 == 0 {
+      Zlib.decompress(body, max_size: max)
+    } else {
+      Deflate.decompress(body, max_size: max)
+    }
+  } else {
+    return Ok(Response(status: status, headers: headers, body: body))
+  }
+  match out {
+    Ok(plain) => Ok(
+      Response(
+        status: status,
+        headers: headers.without("content-encoding").without("content-length"),
+        body: plain,
+      ),
+    )
+    Err(e) => Err(ht_decompress_error(e, max: max))
+  }
+}

@@ -220,6 +220,9 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
     if ck.diags.is_empty() {
         crate::affine::run(modules, &mut out, &mut ck.diags);
     }
+    if ck.diags.is_empty() {
+        crate::exclusive::run(modules, &out, &mut ck.diags);
+    }
     (out, ck.diags)
 }
 
@@ -832,19 +835,6 @@ impl<'a> Ck<'a> {
                         self.err("M0202", p.span, "`self` must be the first parameter");
                     }
                     has_self = true;
-                    if p.inout {
-                        // No backend writes a changed receiver back, so reject it rather than lose changes.
-                        // In a trait declaration the type is `Self`, called through an implementing type.
-                        let (ty, via) = match self_ty {
-                            Some(Ty::Named(n, _)) => (n.clone(), n.clone()),
-                            _ => ("Self".to_string(), "T".to_string()),
-                        };
-                        self.err(
-                            "M0208",
-                            p.span,
-                            format!("`self` cannot be `inout`, changes to it would be lost; declare `inout b: {ty}` instead and call it as `{via}.{}(inout b, ...)`", f.name),
-                        );
-                    }
                     match self_ty {
                         Some(t) => t.clone(),
                         None => {
@@ -1027,7 +1017,7 @@ impl<'a> Ck<'a> {
                 self.assoc_scope.truncate(scope_len);
                 if let Some(src) = from_src {
                     let ok = methods.len() == 1
-                        && methods.get("from").is_some_and(|(s, _)| !s.has_self && s.params.len() == 1 && s.params[0].ty == src && s.ret == target && s.generics.is_empty());
+                        && methods.get("from").is_some_and(|(s, _)| !s.has_self && s.params.len() == 1 && !s.params[0].inout && s.params[0].ty == src && s.ret == target && s.generics.is_empty());
                     if !ok {
                         self.err("M0711", im.span, format!("`impl From[{src}] for {target}` must define exactly `fn from(x: {src}) -> {target}`"));
                     } else if !igenerics.is_empty() {
@@ -1050,7 +1040,10 @@ impl<'a> Ck<'a> {
                                 let inout_differs = ts.params.iter().zip(&is.params).any(|(a, b)| a.inout != b.inout);
                                 if !assoc_missing && (want != got || inout_differs || ts.ret.subst(&map) != is.ret || ts.has_self != is.has_self || !is.generics.is_empty()) {
                                     let (span, ws) = (f.name_span, Ty::func(want, ts.ret.subst(&map)));
-                                    self.err("M0701", span, format!("method `{mn}` does not match trait `{tn}`: expected `{ws}`"));
+                                    let which = ts.params.iter().zip(&is.params).find(|(a, b)| a.inout != b.inout).map(|(a, _)| {
+                                        format!(", where `{}` is {}`inout`", a.name, if a.inout { "" } else { "not " })
+                                    });
+                                    self.err("M0701", span, format!("method `{mn}` does not match trait `{tn}`: expected `{ws}`{}", which.unwrap_or_default()));
                                 }
                             }
                         }
@@ -1153,6 +1146,9 @@ impl<'a> Ck<'a> {
                 let mut handlers = BTreeMap::new();
                 for h in &a.handlers {
                     let s = self.sig_of(h, None, &[]);
+                    for p in h.params.iter().filter(|p| p.inout) {
+                        self.err("M0208", p.span, format!("parameter `{}` of an actor handler cannot be `inout`: a message carries a copy, so the sender would never see the change; return the new value and `ask` for it", p.name));
+                    }
                     if handlers.insert(h.name.clone(), s).is_some() {
                         self.err("M0104", h.name_span, format!("handler `{}` is declared twice", h.name));
                     }
@@ -1439,7 +1435,7 @@ impl<'a> Ck<'a> {
 
     fn check_main(&mut self) {
         if let Some((sig, f)) = self.fns.get("main") {
-            let params_ok = sig.params.is_empty() || (sig.params.len() == 1 && sig.params[0].ty == Ty::named("System"));
+            let params_ok = sig.params.is_empty() || (sig.params.len() == 1 && !sig.params[0].inout && sig.params[0].ty == Ty::named("System"));
             let ret_ok = match &sig.ret {
                 Ty::Unit => true,
                 Ty::Result(t, _) => **t == Ty::Unit,
@@ -1463,6 +1459,11 @@ impl<'a> Ck<'a> {
         for t in ann.narrow.values_mut() {
             *t = z(self, t);
         }
+        ann.recheck.retain(|_, parts| {
+            parts.iter_mut().for_each(|(_, t)| *t = z(self, t));
+            parts.retain(|(_, t)| matches!(t, Ty::Param(_)) || self.is_refined(t));
+            !parts.is_empty()
+        });
         for (_, t) in ann.dyn_coerce.values_mut() {
             *t = z(self, t);
         }
@@ -1612,15 +1613,23 @@ impl<'a> Ck<'a> {
         self.cx.frames.len() - 1
     }
 
-    fn check_mutable_place(&mut self, e: &Expr) {
+    /// `method`: the name of the mutating method whose receiver `e` is.
+    fn check_mutable_place(&mut self, e: &Expr, method: Option<&str>) {
         match place_root(e) {
-            None => self.err("M0205", e.span, "this expression cannot be assigned to or mutated"),
+            None => match method {
+                Some(m) => self.err("M0205", e.span, format!("`{m}` changes its receiver, and this value is a temporary, so the change would be lost; store it in a `var` first")),
+                None => self.err("M0205", e.span, "this expression cannot be assigned to or mutated"),
+            },
             Some((name, sp)) => match self.lookup(name) {
                 None => self.err("M0101", sp, format!("unknown name `{name}`")),
                 Some(i) => {
                     let l = &self.cx.locals[i];
-                    if l.frame < self.cur_frame() {
+                    if self.cx.in_contract && i < self.cx.contract_start {
+                        self.err("M0501", sp, format!("contracts cannot change `{name}`: they only read the program's values"));
+                    } else if l.frame < self.cur_frame() {
                         self.err("M0207", sp, format!("cannot mutate `{name}` from inside a closure: closures capture variables by value"));
+                    } else if !l.mutable && name == "self" {
+                        self.err("M0205", sp, "cannot mutate `self`: it is only read here; a method that changes its receiver declares it as `inout self`");
                     } else if !l.mutable {
                         self.err("M0205", sp, format!("cannot mutate `{name}`: it is immutable (bound with `let` or a parameter); declare it with `var`"));
                     }
@@ -2411,12 +2420,12 @@ impl<'a> Ck<'a> {
         self.pending_drop.push((t.clone(), changes, x.span));
     }
 
-    /// Is `x` a call of a mutating built-in or with an `inout` argument, on every path?
+    /// Is `x` a call of a mutating built-in or an `inout self` method, or with an `inout` argument, on every path?
     fn changes_in_place(&self, x: &Expr) -> bool {
         let done = |s: &Self, b: &Expr| s.changes_in_place(b) || s.tys.iter().rev().find(|(id, _)| *id == b.id).is_some_and(|(_, t)| matches!(s.resolve(t), Ty::Never | Ty::Unit));
         match &x.kind {
             ExprKind::Call { args, .. } => args.iter().any(|a| a.inout),
-            ExprKind::MethodCall { args, .. } => args.iter().any(|a| a.inout) || matches!(self.ann.res.get(&x.id), Some(Res::BuiltinMut(_))),
+            ExprKind::MethodCall { args, .. } => args.iter().any(|a| a.inout) || self.ann.inout_self.contains(&x.id) || matches!(self.ann.res.get(&x.id), Some(Res::BuiltinMut(_))),
             ExprKind::Block(ss) => matches!(ss.last().map(|s| &s.kind), Some(StmtKind::Expr(l)) if done(self, l)),
             ExprKind::If { then, els, .. } => done(self, then) && els.as_ref().is_some_and(|e| done(self, e)),
             ExprKind::Match { arms, .. } => arms.iter().all(|a| done(self, &a.body)),
@@ -2517,8 +2526,12 @@ impl<'a> Ck<'a> {
                 let l = &self.cx.locals[i];
                 (l.mutable, l.frame, l.ty.clone(), l.init)
             };
-            if frame < self.cur_frame() {
+            if self.cx.in_contract && i < self.cx.contract_start {
+                self.err("M0501", target.span, format!("contracts cannot change `{n}`: they only read the program's values"));
+            } else if frame < self.cur_frame() {
                 self.err("M0207", target.span, format!("cannot assign to `{n}` from inside a closure: closures capture variables by value"));
+            } else if !mutable && n == "self" {
+                self.err("M0205", target.span, "cannot assign to `self`: it is only read here; a method that changes its receiver declares it as `inout self`");
             } else if !mutable {
                 self.err("M0205", target.span, format!("cannot assign to `{n}`: it is immutable (bound with `let` or a parameter); declare it with `var`"));
             }
@@ -2543,8 +2556,9 @@ impl<'a> Ck<'a> {
             self.infer(value, None);
             return;
         }
-        self.check_mutable_place(target);
+        self.check_mutable_place(target, None);
         let tt = self.infer(target, None);
+        self.recheck(target, false);
         match op {
             None => {
                 self.check(value, Some(&tt));
@@ -2580,6 +2594,7 @@ impl<'a> Ck<'a> {
             if self.cx.in_contract && !sig.pure_ {
                 self.err("M0501", e.span, format!("contracts may only use pure functions, but `{name}` takes a capability"));
             }
+            self.no_inout_value(name, &sig, e.span);
             let (targs, map) = self.instantiate(&sig.generics, None, e.span);
             let ps = sig.params.iter().map(|p| p.ty.subst(&map)).collect();
             self.ann.res.insert(e.id, Res::Fn { name: name.to_string(), targs });
@@ -2622,6 +2637,14 @@ impl<'a> Ck<'a> {
         Ty::Error
     }
 
+    /// A function with `inout` parameters is not a value: the type `fn(T) -> R` does not say that
+    /// the argument changes, so the change would be lost.
+    fn no_inout_value(&mut self, name: &str, sig: &Sig, span: Span) {
+        if let Some(p) = sig.params.iter().find(|p| p.inout) {
+            self.err("M0208", span, format!("`{name}` cannot be used as a function value: its parameter `{}` is `inout`, and a function value cannot change its arguments; call it directly", p.name));
+        }
+    }
+
     /// Fresh type variables for generics; bounds are checked when the function body is done.
     fn instantiate(&mut self, generics: &[(String, Vec<String>)], self_ty: Option<&Ty>, span: Span) -> (Vec<Ty>, Vec<(String, Ty)>) {
         let mut targs = Vec::new();
@@ -2647,9 +2670,8 @@ impl<'a> Ck<'a> {
         matches!(a.kind, ExprKind::Int(_)) && matches!(self.resolve(p), Ty::Var(_))
     }
 
-    fn check_args(&mut self, params: &[PSig], args: &'a [Arg], fname: &str, span: Span) {
+    fn check_args(&mut self, params: &[PSig], args: &'a [Arg], fname: &str, method: bool, span: Span) {
         let mut filled = vec![false; params.len()];
-        let mut inout_roots: Vec<String> = Vec::new();
         let mut later: Vec<(&'a Expr, Ty)> = Vec::new();
         for (i, a) in args.iter().enumerate() {
             let pi = match &a.name {
@@ -2686,25 +2708,9 @@ impl<'a> Ck<'a> {
                 if !a.inout {
                     self.err("M0208", a.value.span, format!("parameter `{}` is `inout`; pass the variable as `inout {}`", p.name, p.name));
                 }
-                if let Some((root, _)) = place_root(&a.value) {
-                    if inout_roots.iter().any(|r| r == root) {
-                        self.err("M0208", a.value.span, format!("`{root}` is passed as `inout` more than once; inout arguments must not alias"));
-                    }
-                    inout_roots.push(root.to_string());
-                }
-                self.check_mutable_place(&a.value);
-                let t = self.infer(&a.value, None);
-                if let ExprKind::Index { recv, .. } = &a.value.kind {
-                    // A byte is stored in one byte, not as a value an `inout` parameter can alias.
-                    let rt = self.tys.iter().rev().find(|(id, _)| *id == recv.id).map_or(Ty::Error, |(_, t)| t.clone());
-                    if matches!(self.root(&rt), Ty::Named(n, _) if n == "Bytes") {
-                        self.err("M0305", a.value.span, "a byte of `Bytes` cannot be passed `inout`; copy it to a `var` and store it back");
-                    }
-                }
-                if !self.unify(&t, &p.ty) {
-                    let (zt, zp) = (self.zonk(&t), self.zonk(&p.ty));
-                    self.err("M0300", a.value.span, format!("inout argument must have exactly type `{zp}`, found `{zt}`"));
-                }
+                self.check_mutable_place(&a.value, None);
+                self.infer(&a.value, None);
+                self.inout_place(&a.value, &p.ty, method);
             } else {
                 if a.inout {
                     self.err("M0208", a.value.span, format!("parameter `{}` of `{fname}` is not `inout`", p.name));
@@ -2822,7 +2828,7 @@ impl<'a> Ck<'a> {
                 let (r, x) = (sig.ret.subst(&map), self.root(x));
                 self.trial(|s| s.unify(&r, &x));
             }
-            self.check_args(&ps, args, name, e.span);
+            self.check_args(&ps, args, name, false, e.span);
             for (g, bounds) in &sig.generics {
                 let Some((_, v)) = map.iter().find(|(n, _)| n == g).cloned() else { continue };
                 for b in bounds {
@@ -3046,19 +3052,19 @@ impl<'a> Ck<'a> {
             }
             Ty::Param(p) => {
                 if let Some((tr, sig)) = self.bound_method(p, name) {
-                    return self.call_method(e, sig, Some(tr), rt.clone(), name, args, true);
+                    return self.call_method(e, sig, Some(tr), rt.clone(), name, args, Some(recv));
                 }
             }
             Ty::Dyn(tr) => {
                 if let Some(sig) = self.traits.get(tr).and_then(|t| t.methods.get(name)).cloned() {
-                    return self.call_method(e, sig, Some(tr.clone()), rt.clone(), name, args, true);
+                    return self.call_method(e, sig, Some(tr.clone()), rt.clone(), name, args, Some(recv));
                 }
             }
             _ => {}
         }
         if let Some(key) = self.type_key(&rt) {
             if let Some((tr, sig)) = self.find_method(&key, name, e.span) {
-                return self.call_method(e, sig, tr, rt.clone(), name, args, true);
+                return self.call_method(e, sig, tr, rt.clone(), name, args, Some(recv));
             }
         }
         if let Some(t) = self.builtin_method(e, &rt, recv, name, args) {
@@ -3082,7 +3088,8 @@ impl<'a> Ck<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn call_method(&mut self, e: &'a Expr, sig: Sig, tr: Option<String>, self_ty: Ty, name: &str, args: &'a [Arg], on_value: bool) -> Ty {
+    fn call_method(&mut self, e: &'a Expr, sig: Sig, tr: Option<String>, self_ty: Ty, name: &str, args: &'a [Arg], recv: Option<&'a Expr>) -> Ty {
+        let on_value = recv.is_some();
         if self.cx.in_contract && !sig.pure_ {
             self.err("M0501", e.span, format!("contracts may only call pure functions, but `{name}` takes a capability"));
         }
@@ -3096,10 +3103,73 @@ impl<'a> Ck<'a> {
         if on_value && sig.has_self && sig.params[0].sink {
             self.ann.sink_args.insert(e.id);
         }
+        if let Some(r) = recv.filter(|_| sig.has_self && sig.params[0].inout) {
+            self.ann.inout_self.insert(e.id);
+            self.check_mutable_place(r, Some(name));
+            self.inout_place(r, &self_ty, true);
+        }
         let ps = if on_value && sig.has_self { &ps[1..] } else { &ps[..] };
-        self.check_args(ps, args, name, e.span);
+        self.check_args(ps, args, name, true, e.span);
         self.ann.res.insert(e.id, Res::Method { self_ty, trait_name: tr, name: name.to_string(), targs });
         sig.ret.subst(&map)
+    }
+
+    /// The type inferred for `e`, which was checked before.
+    fn known_ty(&self, e: &Expr) -> Ty {
+        self.tys.iter().rev().find(|(id, _)| *id == e.id).map_or(Ty::Error, |(_, t)| t.clone())
+    }
+
+    /// A byte is stored in one byte, not as a value an `inout` parameter can alias.
+    fn byte_place(&mut self, e: &Expr) {
+        if let ExprKind::Index { recv, .. } = &e.kind {
+            let rt = self.known_ty(recv);
+            if matches!(self.root(&rt), Ty::Named(n, _) if n == "Bytes") {
+                self.err("M0305", e.span, "a byte of `Bytes` cannot be passed `inout`; copy it to a `var` and store it back");
+            }
+        }
+    }
+
+    /// Lend the place `e`, whose type was inferred, to an `inout` parameter (or `inout self`) of
+    /// type `want`. A place of a refinement type may go where a type it refines is expected: the
+    /// callee knows nothing of the refinement, so it is checked again after the call. A callee
+    /// that declares the refinement keeps it itself; a method found through a type parameter
+    /// (`method`) may be one of the base type.
+    fn inout_place(&mut self, e: &Expr, want: &Ty, method: bool) {
+        self.byte_place(e);
+        let t = self.known_ty(e);
+        let mut part = t.clone();
+        let mut widened = false;
+        while !self.trial(|s| s.unify(&part, want)) {
+            let Some(b) = self.refined_base(&part) else {
+                let (zt, zw) = (self.zonk(&t), self.zonk(want));
+                self.err("M0300", e.span, format!("inout argument must have type `{zw}` or a refinement of it, found `{zt}`"));
+                return;
+            };
+            part = b;
+            widened = true;
+        }
+        let whole = widened || method && matches!(self.resolve(&t), Ty::Param(_));
+        self.recheck(e, whole);
+    }
+
+    /// Record the parts of the changed place `e` whose type can be a refinement, for the checks
+    /// after the change: the parts around it and, with `whole`, the place itself (a value stored
+    /// whole was checked against the place's type already). `finish` drops the other types.
+    fn recheck(&mut self, e: &Expr, whole: bool) {
+        let mut nodes = vec![e];
+        while let ExprKind::Field { recv, .. } | ExprKind::Index { recv, .. } = &nodes[nodes.len() - 1].kind {
+            nodes.push(recv);
+        }
+        let step = |s: &Self, x: &Expr| usize::from(!matches!(x.kind, ExprKind::Ident(_)) && s.ann.res.get(&x.id) != Some(&Res::Unwrap));
+        let mut depth: usize = nodes.iter().map(|x| step(self, x)).sum();
+        let mut parts = Vec::new();
+        for (i, x) in nodes.iter().enumerate() {
+            if i > 0 || whole {
+                parts.push((depth, self.known_ty(x)));
+            }
+            depth -= step(self, x);
+        }
+        self.ann.recheck.insert(e.id, parts);
     }
 
     fn actor_msg(&mut self, e: &'a Expr, actor: String, is_ask: bool, args: &'a [Arg]) -> Ty {
@@ -3123,7 +3193,7 @@ impl<'a> Ck<'a> {
             self.err("M0105", callee.span, format!("actor `{actor}` has no handler `{h}`"));
             return Ty::Error;
         };
-        self.check_args(&sig.params, margs, h, e.span);
+        self.check_args(&sig.params, margs, h, false, e.span);
         if is_ask {
             self.ann.res.insert(e.id, Res::Ask(h.clone()));
             Ty::result(sig.ret.clone(), Ty::named("AskError"))
@@ -3243,7 +3313,7 @@ impl<'a> Ck<'a> {
             },
         };
         if let Some((tr, sig)) = found {
-            return self.call_method(e, sig, tr, self_ty, name, args, false);
+            return self.call_method(e, sig, tr, self_ty, name, args, None);
         }
         self.err("M0105", tspan.to(e.span), format!("type `{tn}` has no function `{name}`"));
         for a in args {
@@ -3376,6 +3446,7 @@ impl<'a> Ck<'a> {
             if self.cx.in_contract && !sig.pure_ {
                 self.err("M0501", e.span, format!("contracts may only use pure functions, but `{name}` takes a capability"));
             }
+            self.no_inout_value(name, &sig, e.span);
             let (targs, map) = self.instantiate(&sig.generics, Some(&self_ty), e.span);
             let ps = sig.params.iter().map(|p| p.ty.subst(&map)).collect();
             self.ann.res.insert(e.id, Res::Method { self_ty, trait_name: tr, name: name.to_string(), targs });
@@ -3674,7 +3745,8 @@ impl<'a> Ck<'a> {
             self.check(&a.value, Some(p));
         }
         if mutating {
-            self.check_mutable_place(recv);
+            self.check_mutable_place(recv, Some(name));
+            self.recheck(recv, true);
             self.ann.res.insert(e.id, Res::BuiltinMut(res_name));
         } else {
             self.ann.res.insert(e.id, Res::Builtin(res_name));

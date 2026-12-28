@@ -1,0 +1,188 @@
+// A value of a refinement type that changes in place is checked again after the change, and so is
+// every part around the changed place, whatever made the change. A failure panics at the change;
+// here each actor handler makes one and reports the panic.
+// expect-output: pop: refinement violated: [] does not satisfy `it.len() > 0` required by NonEmpty
+// expect-output: field: refinement violated: [] does not satisfy `it.len() > 0` required by NonEmpty
+// expect-output: element: refinement violated: [] does not satisfy `it.len() > 0` required by NonEmpty
+// expect-output: remove: refinement violated: {} does not satisfy `it.contains_key("a")` required by Keyed
+// expect-output: store: refinement violated: [9, 5] does not satisfy `it.len() < 2 or it[0] <= it[1]` required by Sorted
+// expect-output: compound: refinement violated: [6, 5] does not satisfy `it.len() < 2 or it[0] <= it[1]` required by Sorted
+// expect-output: inout: refinement violated: 10 does not satisfy `it < 10` required by Digit
+// expect-output: element inout: refinement violated: [11, 5] does not satisfy `it.len() < 2 or it[0] <= it[1]` required by Sorted
+// expect-output: method: refinement violated: Box(items: [1, 2, 3], n: 0) does not satisfy `it.items.len() < 3` required by Few
+// expect-output: inner push: refinement violated: Box(items: [1, 2, 4], n: 0) does not satisfy `it.items.len() < 3` required by Few
+// expect-output: inner store: refinement violated: Box(items: [1, 2], n: -1) does not satisfy `it.n >= 0` required by Counted
+// expect-output: generic: refinement violated: Box(items: [1, 2, 7], n: 0) does not satisfy `it.items.len() < 3` required by Few
+// expect-output: distinct: refinement violated: -1 does not satisfy `it.value > 0` required by PosId
+// expect-output: state: refinement violated: [] does not satisfy `it.len() > 0` required by NonEmpty
+// expect-output: kept: [2] Box(items: [1], n: 3) 9
+module main
+
+type Sorted = List[Int] where it.len() < 2 or it[0] <= it[1]
+
+type Keyed = Map[String, Int] where it.contains_key("a")
+
+type Percent = Int range 0..=100
+
+type Digit = Percent where it < 10
+
+type Few = Box where it.items.len() < 3
+
+type Counted = Few where it.n >= 0
+
+type Id = distinct Int
+
+type PosId = Id where it.value > 0
+
+record Box {
+  items: List[Int]
+  n: Int
+}
+
+impl Box {
+  fn add(inout self, x: Int) {
+    self.items.push(x)
+  }
+}
+
+trait Fill {
+  fn fill(inout self) -> Unit
+}
+
+impl Fill for Box {
+  fn fill(inout self) -> Unit {
+    self.items.push(7)
+  }
+}
+
+record Holder {
+  xs: NonEmpty[Int]
+  few: Few
+}
+
+fn fill_any[T: Fill](inout x: T) {
+  x.fill()
+}
+
+fn inc(inout x: Int) {
+  x += 1
+}
+
+fn some[T](r: Result[T, String]) -> T = match r {
+  Ok(x) => x
+  Err(_) => some(r)
+}
+
+fn few(xs: List[Int]) -> Few = some(Few.check(Box(items: xs, n: 0)))
+
+fn one() -> NonEmpty[Int] = some(NonEmpty.check([1]))
+
+fn sorted() -> Sorted = some(Sorted.check([1, 5]))
+
+actor Try {
+  var state: NonEmpty[Int] = one()
+
+  on run(k: String) -> String {
+    if k == "pop" {
+      var xs: NonEmpty[Int] = one()
+      xs.pop()
+    }
+    if k == "field" {
+      var h = Holder(xs: one(), few: few([]))
+      h.xs.pop()
+    }
+    if k == "element" {
+      var xs: List[NonEmpty[Int]] = [one(), one()]
+      xs[1].pop()
+    }
+    if k == "remove" {
+      var m: Map[String, Int] = Map.empty()
+      m.insert("a", 1)
+      var keyed: Keyed = some(Keyed.check(m))
+      keyed.remove("a")
+    }
+    if k == "store" {
+      var xs: Sorted = sorted()
+      xs[0] = 9
+    }
+    if k == "compound" {
+      var xs: Sorted = sorted()
+      xs[0] += 5
+    }
+    if k == "inout" {
+      var d: Digit = some(Digit.check(9))
+      inc(inout d)
+    }
+    if k == "element inout" {
+      var xs: Sorted = sorted()
+      add(inout xs[0], n: 10)
+    }
+    if k == "method" {
+      var f: Few = few([1, 2])
+      f.add(3)
+    }
+    if k == "inner push" {
+      var h = Holder(xs: one(), few: few([1, 2]))
+      h.few.items.push(4)
+    }
+    if k == "inner store" {
+      var c: Counted = some(Counted.check(few([1, 2])))
+      c.n -= 1
+    }
+    if k == "generic" {
+      var f: Few = few([1, 2])
+      fill_any(inout f)
+    }
+    if k == "distinct" {
+      var p: PosId = some(PosId.check(Id.from(1)))
+      p.value -= 2
+    }
+    if k == "state" { state.pop() }
+    "no panic"
+  }
+}
+
+fn add(inout x: Int, n: Int) {
+  x += n
+}
+
+fn main(sys: System) {
+  let ks = [
+    "pop",
+    "field",
+    "element",
+    "remove",
+    "store",
+    "compound",
+    "inout",
+    "element inout",
+    "method",
+    "inner push",
+    "inner store",
+    "generic",
+    "distinct",
+    "state",
+  ]
+  for k in ks {
+    let got = scope(deadline: none) { s =>
+      let a = s.start(Try())
+      match a.ask(run(k: k)) {
+        Ok(t) => t
+        Err(Failed(message: m)) => m.split(" (in handler")[0]
+      }
+    }
+    sys.out.print_line("${k}: ${got}")
+  }
+
+  // Changes that keep the refinements go through.
+  var xs: NonEmpty[Int] = one()
+  xs.push(3)
+  xs.pop()
+  xs[0] = 2
+  var f: Few = few([])
+  f.add(1)
+  f.n = 3
+  var d: Digit = some(Digit.check(8))
+  inc(inout d)
+  sys.out.print_line("kept: ${xs} ${f} ${d}")
+}

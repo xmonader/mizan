@@ -574,6 +574,7 @@ impl<'a> Interp<'a> {
             ("clock_ticks", Cap::Clock) => Value::Duration(self.std.borrow_mut().start.get_or_insert_with(std::time::Instant::now).elapsed().as_millis() as i64),
             ("clock_ticks", Cap::FakeClock(i)) => Value::Duration(self.std.borrow().clocks[i]),
             ("clock_sleep", Cap::Clock) => {
+                let _ = self.out.flush();
                 std::thread::sleep(std::time::Duration::from_millis(dur(a0).max(0) as u64));
                 Value::Unit
             }
@@ -665,6 +666,7 @@ impl<'a> Interp<'a> {
             ("process_run", Cap::Process) => {
                 let cmd = str_of(a0);
                 let args: Vec<String> = list_of(a1).iter().map(|x| str_of(x).to_string()).collect();
+                let _ = self.out.flush();
                 match std::process::Command::new(&*cmd).args(&args).output() {
                     Ok(o) => ok(rec(
                         "ProcessOutput",

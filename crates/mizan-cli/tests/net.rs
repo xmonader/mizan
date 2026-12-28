@@ -2,138 +2,13 @@
 //! 127.0.0.1 port 0 or a port picked by the test, so tests can run in parallel. Each program
 //! runs in the interpreter and, when the tools are installed, as a native executable from the
 //! C backend and from the LLVM backend; all of them must print the same thing.
+#[path = "support/loopback.rs"]
+mod loopback;
+
+use loopback::{backends, check, command, exchange, finish, free_port, out, run, spawn, write_prog, Backend};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
-
-fn write_prog(name: &str, src: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("mizan-net-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let p = dir.join(format!("{name}.mz"));
-    std::fs::write(&p, src).unwrap();
-    p
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Backend {
-    Interp,
-    C,
-    Llvm,
-}
-
-/// The interpreter, then each native backend whose tools are installed.
-fn backends() -> Vec<Backend> {
-    let ok = |t: &str| Command::new(t).arg("--version").output().is_ok_and(|o| o.status.success());
-    let mut v = vec![Backend::Interp];
-    if ok("cc") {
-        v.push(Backend::C);
-    }
-    if ok("clang") && ok("opt") && ok("llvm-link") {
-        v.push(Backend::Llvm);
-    }
-    v
-}
-
-/// A command that runs the program `p` on `b` (building it first for a native backend).
-fn command(b: Backend, p: &Path) -> Command {
-    let mizan = env!("CARGO_BIN_EXE_mizan");
-    if b == Backend::Interp {
-        let mut c = Command::new(mizan);
-        c.arg("run").arg(p);
-        return c;
-    }
-    let exe = p.with_extension(format!("{b:?}.bin"));
-    let o = Command::new(mizan).arg("build").args(["--backend", if b == Backend::C { "c" } else { "llvm" }]).arg(p).arg("-o").arg(&exe).output().expect("run mizan build");
-    assert!(o.status.success(), "{b:?} build of {} failed: {}", p.display(), String::from_utf8_lossy(&o.stderr));
-    Command::new(exe)
-}
-
-fn out(mut c: Command) -> (i32, String, String) {
-    let o = c.output().expect("run program");
-    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
-}
-
-/// Run the program on every backend; they must agree. Returns the interpreter's result.
-fn run(name: &str, src: &str) -> (i32, String, String) {
-    let p = write_prog(name, src);
-    let mut first: Option<(i32, String, String)> = None;
-    for b in backends() {
-        let (code, o, e) = out(command(b, &p));
-        let got = (code, o, strip_warnings(&e));
-        match &first {
-            None => first = Some(got),
-            Some(want) => assert_eq!(&got, want, "{name}: the {b:?} backend differs from the interpreter"),
-        }
-    }
-    first.unwrap()
-}
-
-/// `stderr` without the warnings `mizan run` prints while checking.
-fn strip_warnings(stderr: &str) -> String {
-    let mut out = String::new();
-    let mut in_warning = false;
-    for l in stderr.lines() {
-        if l.starts_with("warning[") {
-            in_warning = true;
-            continue;
-        }
-        let t = l.trim_start();
-        let part = t.starts_with("--> ") || t.starts_with('|') || t.starts_with("= ") || t.split_once(" |").is_some_and(|(n, _)| n.chars().all(|c| c.is_ascii_digit()));
-        if in_warning && part {
-            continue;
-        }
-        in_warning = false;
-        out.push_str(l);
-        out.push('\n');
-    }
-    out
-}
-
-fn check(name: &str, src: &str) -> (i32, String) {
-    let p = write_prog(name, src);
-    let o = Command::new(env!("CARGO_BIN_EXE_mizan")).arg("check").arg(&p).output().expect("run mizan");
-    (o.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
-}
-
-fn spawn(b: Backend, name: &str, src: &str) -> Child {
-    let p = write_prog(name, src);
-    command(b, &p).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("run program")
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
-/// Connect to a server that a Mizan program is starting, retrying for a few seconds.
-fn connect(port: u16) -> TcpStream {
-    let start = Instant::now();
-    loop {
-        match TcpStream::connect(("127.0.0.1", port)) {
-            Ok(s) => {
-                s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-                return s;
-            }
-            Err(e) if start.elapsed() > Duration::from_secs(10) => panic!("connect: {e}"),
-            Err(_) => std::thread::sleep(Duration::from_millis(20)),
-        }
-    }
-}
-
-fn exchange(port: u16, raw: &[u8]) -> String {
-    let mut s = connect(port);
-    s.write_all(raw).unwrap();
-    let mut out = Vec::new();
-    let _ = s.read_to_end(&mut out);
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn finish(c: Child) -> String {
-    let o = c.wait_with_output().unwrap();
-    assert!(o.status.success(), "server failed: {}", String::from_utf8_lossy(&o.stderr));
-    String::from_utf8_lossy(&o.stdout).into_owned()
-}
+use std::net::TcpListener;
+use std::process::Command;
 
 #[test]
 fn tcp_echo_between_two_tasks() {
@@ -224,12 +99,16 @@ fn main(sys: System) -> Unit {
     assert_eq!(out.trim(), "ping pong [112, 111, 110, 103] from b", "exit {code}: {err}");
 }
 
-const HTTP_PAIR: &str = r#"import std.http.{Request, Response, HttpError, HttpLimits, http_get, http_request, http_serve_on}
+const HTTP_PAIR: &str = r#"import std.http.{Request, Response, HttpError, HttpLimits, HttpClient, HttpCall, http_get, http_serve_on}
 import std.net.{Net, NetError, TcpListener}
 
 fn hello(req: Request) -> Response {
-  let who = req.query.get("name").or("?")
-  Response.text(200, body: req.method + " " + req.path + " " + who + " [" + req.body + "] " + req.header("X-TEST").or("-")).with_header("X-Served-By", value: "mizan")
+  let who = req.query_param("name").or("?")
+  let body = match req.body_text() {
+    Ok(t) => t
+    Err(e) => e.message()
+  }
+  Response.text(200, body: req.method + " " + req.path + " " + who + " [" + body + "] " + req.header("X-TEST").or("-")).with_header("X-Served-By", value: "mizan")
 }
 
 fn run(net: Net, l: TcpListener) -> Result[String, HttpError] {
@@ -237,11 +116,10 @@ fn run(net: Net, l: TcpListener) -> Result[String, HttpError] {
   scope(deadline: 10.seconds) { s =>
     let srv = s.spawn(fn() => http_serve_on(l, handler: hello, max_requests: Some(2), limits: HttpLimits.standard()))
     let a = http_get(net, url: "http://127.0.0.1:${port}/greet?name=x%20y&z")?
-    var h: Map[String, String] = Map.empty()
-    h["x-test"] = "yes"
-    let b = http_request(net, method: "POST", url: "http://127.0.0.1:${port}/p%C3%A9", headers: h, body: "héllo")?
+    let call = HttpCall.post("http://127.0.0.1:${port}/p%C3%A9").with_header("x-test", value: "yes")
+    let b = HttpClient.new().send(net, call: call.with_text("héllo"))?
     srv.join()?
-    Ok("${a.status} ${a.body} | ${b.status} ${b.body} ${b.header("Content-Length")} ${b.header("x-served-by")}")
+    Ok("${a.status} ${a.body_text()?} | ${b.status} ${b.body_text()?} ${b.header("Content-Length")} ${b.header("x-served-by")}")
   }
 }
 
@@ -298,7 +176,10 @@ fn chunked_on(b: Backend) {
 import std.net.{Net}
 
 fn fetch(net: Net, url: String) -> String = match http_get(net, url: url) {
-  Ok(r) => "${r.status} <" + r.body + "> ${r.header("x-trailer")}"
+  Ok(r) => "${r.status} <" + match r.body_text() {
+    Ok(t) => t
+    Err(e) => e.message()
+  } + "> ${r.header("x-trailer")}"
   Err(e) => "error: " + e.message()
 }
 
@@ -430,4 +311,48 @@ fn wasm_target_rejects_net() {
     let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert!(!o.status.success() && text.contains("M1205"), "{text}");
     assert!(!out_bin.exists());
+}
+
+/// A server that prints the port it was given and then waits: the line must reach a pipe before
+/// the program ends, or nobody could connect.
+#[test]
+fn output_is_seen_before_a_wait() {
+    const SRC: &str = r#"module announce
+import std.net.{NetError}
+pub fn main(sys: System) -> Unit {
+  match sys.net.listen("127.0.0.1:0") {
+    Ok(l) => {
+      sys.out.print_line("${l.port()}")
+      match l.accept() {
+        Ok(c) => { sys.out.print_line("connected") }
+        Err(e) => { sys.out.print_line(e.message()) }
+      }
+    }
+    Err(e) => { sys.out.print_line(e.message()) }
+  }
+}
+"#;
+    let p = write_prog("announce", SRC);
+    for b in backends() {
+        let mut child = command(b, &p).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        // Read on another thread: without the flush the line never comes.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Read};
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            tx.send(line).unwrap();
+            let mut rest = String::new();
+            out.read_to_string(&mut rest).unwrap();
+            let _ = tx.send(rest);
+        });
+        let Ok(line) = rx.recv_timeout(std::time::Duration::from_secs(20)) else {
+            let _ = child.kill();
+            panic!("{b:?}: the port was not printed before accept()");
+        };
+        let _c = std::net::TcpStream::connect(("127.0.0.1", line.trim().parse::<u16>().unwrap())).unwrap();
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap(), "connected\n", "{b:?}");
+        assert!(child.wait().unwrap().success(), "{b:?}");
+    }
 }

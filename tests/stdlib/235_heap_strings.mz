@@ -10,6 +10,6 @@ fn shorter(a: String, b: String) -> Bool {
 fn main(sys: System) -> Unit {
   var words = Heap.from_list(["pear", "fig", "banana", "kiwi", "apple", "date"], before: shorter)
   sys.out.print_line("${words.into_sorted()}")
-  Heap.push(inout words, x: "")
+  words.push("")
   sys.out.print_line("${words.peek()} ${words.len()}")
 }

@@ -1,0 +1,44 @@
+// When the check after a change panics, the changed value stays in place: its owner drops it,
+// once, and the `drop` block sees it. A resource the call returned has no owner yet; it drops too.
+// expect-output: open
+// expect-output: drop result
+// expect-output: drop log []
+// expect-output: drop first
+// expect-panic: refinement violated: [] does not satisfy `it.len() > 0` required by NonEmpty
+module main
+
+resource record File {
+  name: String
+  out: Out
+  drop {
+    out.print_line("drop ${name}")
+  }
+}
+
+resource record Log {
+  lines: NonEmpty[Int]
+  out: Out
+  drop {
+    out.print_line("drop log ${lines}")
+  }
+}
+
+fn take(inout lines: List[Int], out: Out) -> File {
+  lines.pop()
+  File(name: "result", out: out)
+}
+
+fn run(lines: NonEmpty[Int], out: Out) {
+  let first = File(name: "first", out: out)
+  var log = Log(lines: lines, out: out)
+  out.print_line("open")
+  let got = take(inout log.lines, out: out)
+  out.print_line("not reached ${got.name}")
+}
+
+fn main(sys: System) {
+  match NonEmpty.check([1]) {
+    Ok(xs) => run(xs, out: sys.out)
+    Err(_) => {}
+  }
+}

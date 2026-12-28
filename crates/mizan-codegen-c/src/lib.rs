@@ -501,6 +501,8 @@ enum PSeg {
 }
 
 struct Place {
+    /// The place expression (the key of `Annotations::recheck`).
+    id: NodeId,
     root: String,
     segs: Vec<PSeg>,
 }
@@ -1045,18 +1047,7 @@ impl<'a> Gen<'a> {
     }
 
     fn has_mut(&self, e: &Expr) -> bool {
-        let mut found = false;
-        let res = &self.info.ann.res;
-        visit(e, &mut |x| match &x.kind {
-            ExprKind::Block(ss) if ss.iter().any(|s| matches!(s.kind, StmtKind::Assign { .. })) => found = true,
-            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. }
-                if matches!(res.get(&x.id), Some(Res::BuiltinMut(_))) || args.iter().any(|a| a.inout) =>
-            {
-                found = true
-            }
-            _ => {}
-        });
-        found
+        self.info.ann.has_mut(e)
     }
 
     /// Evaluate in order; a borrowed value is copied when a later sibling may assign.
@@ -1299,11 +1290,10 @@ impl<'a> Gen<'a> {
             self.emit("}");
             self.rel(&c);
         }
-        if !d.ensures.is_empty() {
-            for (i, p) in d.params.iter().enumerate().filter(|(_, p)| p.inout) {
-                let l = self.new_local(&format!("old${}", p.name));
-                self.emit(&format!("{l} = mz_dup((*a{i}));"));
-            }
+        let old = self.info.ann.old_params(d);
+        for (i, p) in d.params.iter().enumerate().filter(|(_, p)| old.contains(&p.name)) {
+            let l = self.new_local(&format!("old${}", p.name));
+            self.emit(&format!("{l} = mz_dup((*a{i}));"));
         }
         let t = if d.foreign.is_some() {
             self.foreign_body(d)
@@ -1369,6 +1359,10 @@ impl<'a> Gen<'a> {
             let mut ps = Vec::new();
             let mut args = Vec::new();
             for (i, p) in d.params.iter().enumerate() {
+                if p.inout {
+                    self.unsup("M1010", p.span, &format!("`inout` parameters (`{}`) of exported functions", p.name));
+                    continue;
+                }
                 let Some((ct, wrap, _)) = export_type(p.ty.as_ref()).filter(|t| t.0 != "void") else {
                     self.unsup("M1010", p.span, &format!("the type of exported parameter `{}` (only Int, Float64, Bool and the sized integers cross the C ABI); that", p.name));
                     continue;
@@ -2429,7 +2423,7 @@ impl<'a> Gen<'a> {
     fn place(&mut self, e: &'a Expr, own_keys: bool) -> Option<Place> {
         match &e.kind {
             ExprKind::Ident(n) => match self.lookup(n) {
-                Some(root) => Some(Place { root, segs: Vec::new() }),
+                Some(root) => Some(Place { id: e.id, root, segs: Vec::new() }),
                 None => {
                     self.unsup("M1009", e.span, &format!("assignment to `{n}`"));
                     None
@@ -2437,6 +2431,7 @@ impl<'a> Gen<'a> {
             },
             ExprKind::Field { recv, name, .. } => {
                 let mut p = self.place(recv, own_keys)?;
+                p.id = e.id;
                 if self.res(e.id) != Some(&Res::Unwrap) {
                     match name.parse::<usize>() {
                         Ok(i) => p.segs.push(PSeg::Tup(i)),
@@ -2450,6 +2445,7 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Index { recv, index } => {
                 let mut p = self.place(recv, own_keys)?;
+                p.id = e.id;
                 let k = self.expr(index);
                 let k = if own_keys { self.own(k) } else { k };
                 p.segs.push(PSeg::Key(k));
@@ -2479,6 +2475,36 @@ impl<'a> Gen<'a> {
             ps.push(p);
         }
         ps
+    }
+
+    /// After a change of `pl`: check the invariants of the records around it and the refinements
+    /// of its parts (`Annotations::recheck`), innermost first. `ps` points to the parts of the
+    /// place, from its variable; `result` is the unowned value of the call that changed it.
+    fn recheck(&mut self, pl: &Place, ps: &[String], result: Option<(&'a Expr, &str)>, site: &str) {
+        let n = pl.segs.len();
+        let info = self.info;
+        let parts = info.ann.recheck.get(&pl.id).map_or(&[][..], |v| v);
+        // A resource that nobody owns yet drops when a check panics.
+        let owned = result.filter(|(e, _)| (n > 0 || !parts.is_empty()) && self.own_res().results.contains(&e.id));
+        if let Some((_, t)) = owned {
+            self.emit(&format!("mz_own(&{t}, site);"));
+        }
+        for k in (0..=n).rev() {
+            if k < n {
+                self.emit(&format!("mz_recheck(*{}, {site});", ps[k]));
+            }
+            for (_, t) in parts.iter().filter(|(d, _)| *d == k) {
+                let Ty::Named(alias, targs) = self.ty_now(t) else { continue };
+                if !info.refined.contains_key(&alias) {
+                    continue;
+                }
+                let rf = self.refine(&alias, &targs);
+                self.emit(&format!("{{ V m; if (!{rf}(*{}, &m)) mz_panic_refine({site}, m); }}", ps[k]));
+            }
+        }
+        if owned.is_some() {
+            self.emit("mz_disown(1);");
+        }
     }
 
     fn rel_keys(&mut self, pl: &Place) {
@@ -2512,38 +2538,51 @@ impl<'a> Gen<'a> {
                     self.emit(&code);
                     cur = t;
                 }
+                // The value may change the target (`n += bump(inout n)`): the old one was read first.
+                let kept = self.has_mut(value);
+                if kept {
+                    let t = self.tmp();
+                    self.emit(&format!("{t} = mz_dup({cur});"));
+                    cur = t;
+                }
                 let rv = self.expr(value);
                 let t = self.tmp();
                 let ssite = self.site(span);
                 self.emit(&format!("{t} = mz_arith({}, {cur}, {}, {ssite});", Self::opcode(op), rv.c));
                 self.rel(&rv);
+                if kept {
+                    self.emit(&format!("mz_drop({cur});"));
+                }
                 t
             }
         };
         let n = pl.segs.len();
+        let drop_old = self.own_res().drop_old.contains(&target.id);
         if n == 0 {
-            if self.own_res().drop_old.contains(&target.id) {
-                self.emit(&format!("mz_rdrop({}, site);", pl.root));
+            if drop_old {
+                // The new value is in place before the old one drops: a `drop` block that panics
+                // leaves each of them to be dropped once (docs/resources.md).
+                self.emit(&format!("{{ V o = {0}; {0} = {nv}; mz_rdrop(o, site); mz_drop(o); }}", pl.root));
+            } else {
+                self.emit(&format!("mz_drop({0}); {0} = {nv};", pl.root));
             }
-            self.emit(&format!("mz_drop({0}); {0} = {nv};", pl.root));
+            self.recheck(&pl, &[format!("(&{})", pl.root)], None, &tsite);
             return;
         }
         let ps = self.chain(&pl, n - 1, &tsite);
         let last = ps.last().unwrap().clone();
-        let drop_old = self.own_res().drop_old.contains(&target.id);
         let code = match &pl.segs[n - 1] {
-            // A resource element: the old one drops first (docs/resources.md).
-            PSeg::Key(k) if drop_old => format!("{{ V *s = mz_mut_index({last}, {}, {tsite}); mz_rdrop(*s, site); mz_drop(*s); *s = {nv}; }}", k.c),
-            PSeg::Field(fid) if drop_old => format!("{{ V *s = mz_mut_field({last}, {fid}, {tsite}); mz_rdrop(*s, site); mz_drop(*s); *s = {nv}; }}"),
-            PSeg::Tup(i) if drop_old => format!("{{ V *s = mz_mut_tup({last}, {i}, {tsite}); mz_rdrop(*s, site); mz_drop(*s); *s = {nv}; }}"),
+            PSeg::Key(k) if drop_old => format!("{{ V *s = mz_mut_index({last}, {}, {tsite}); V o = *s; *s = {nv}; mz_rdrop(o, site); mz_drop(o); }}", k.c),
+            PSeg::Field(fid) if drop_old => format!("{{ V *s = mz_mut_field({last}, {fid}, {tsite}); V o = *s; *s = {nv}; mz_rdrop(o, site); mz_drop(o); }}"),
+            PSeg::Tup(i) if drop_old => format!("{{ V *s = mz_mut_tup({last}, {i}, {tsite}); V o = *s; *s = {nv}; mz_rdrop(o, site); mz_drop(o); }}"),
             PSeg::Key(k) => format!("mz_set_index({last}, {}, {nv}, {tsite});", k.c),
             PSeg::Field(fid) => format!("{{ V *s = mz_mut_field({last}, {fid}, {tsite}); mz_drop(*s); *s = {nv}; }}"),
             PSeg::Tup(i) => format!("{{ V *s = mz_mut_tup({last}, {i}, {tsite}); mz_drop(*s); *s = {nv}; }}"),
         };
         self.emit(&code);
-        for p in ps.iter().rev() {
-            self.emit(&format!("mz_recheck(*{p}, {tsite});"));
-        }
+        let whole = self.info.ann.recheck.get(&pl.id).is_some_and(|v| v.iter().any(|(d, _)| *d == n));
+        let ps = if whole { self.chain(&pl, n, &tsite) } else { ps };
+        self.recheck(&pl, &ps, None, &tsite);
         self.rel_keys(&pl);
     }
 
@@ -2613,9 +2652,25 @@ impl<'a> Gen<'a> {
     }
 
     /// Call a compiled function instance with the interpreter's argument rules: written order,
-    /// named arguments placed by name, `inout` arguments written back (with invariant rechecks).
-    fn call_decl(&mut self, e: &'a Expr, d: &'a FnDecl, cname: &str, self_val: Option<CV>, args: &'a [Arg]) -> CV {
-        let offset = usize::from(self_val.is_some());
+    /// named arguments placed by name. `inout` arguments (and an `inout self` receiver) are
+    /// passed as pointers to their places, which are looked up after every argument has been
+    /// evaluated; the invariants of the records around them are rechecked after the call.
+    /// `recv`: the receiver of a method call.
+    fn call_decl(&mut self, e: &'a Expr, d: &'a FnDecl, cname: &str, recv: Option<&'a Expr>, args: &'a [Arg]) -> CV {
+        let offset = usize::from(recv.is_some());
+        let mut self_slot = None;
+        if let Some(r) = recv {
+            let later = args.iter().any(|a| a.inout || self.has_mut(&a.value));
+            self_slot = Some(if self.info.ann.inout_self.contains(&e.id) {
+                match self.place(r, later) {
+                    Some(p) => Slot::Place(p),
+                    None => return imm("MZ_UNIT"),
+                }
+            } else {
+                let sv = self.expr(r);
+                Slot::Val(if later { self.pin(sv) } else { sv })
+            });
+        }
         let params = &d.params[offset..];
         let mut slots: Vec<Option<Slot>> = (0..params.len().max(args.len())).map(|_| None).collect();
         for (i, a) in args.iter().enumerate() {
@@ -2637,19 +2692,19 @@ impl<'a> Gen<'a> {
         let site = self.site(e.span);
         let mut argv = Vec::new();
         let mut after = Vec::new();
-        if let Some(sv) = &self_val {
-            let tv = self.take(sv);
-            if d.params[0].inout {
-                let t = self.tmp();
-                self.emit(&format!("{t} = {tv};"));
-                argv.push(format!("&{t}"));
-                after.push(format!("mz_drop({t}); {t} = MZ_UNIT;"));
-            } else {
-                argv.push(tv);
+        let mut places = Vec::new();
+        let mut slots: Vec<Option<Slot>> = self_slot.into_iter().map(Some).chain(slots).collect();
+        if d.params.iter().any(|p| p.inout) {
+            // Take the other arguments before the places are made unique: a value that shares
+            // storage with a place must count as a reference to it by then.
+            for s in slots.iter_mut() {
+                *s = match s.take() {
+                    Some(Slot::Val(v)) => Some(Slot::Val(self.own(v))),
+                    x => x,
+                };
             }
         }
-        let mut places = Vec::new();
-        for (j, p) in params.iter().enumerate() {
+        for (j, p) in d.params.iter().enumerate() {
             let slot = slots.get_mut(j).and_then(|s| s.take());
             match (p.inout, slot) {
                 (true, Some(Slot::Place(pl))) => {
@@ -2675,10 +2730,7 @@ impl<'a> Gen<'a> {
         let t = self.tmp();
         self.emit(&format!("{t} = {cname}({});", argv.join(", ")));
         for (pl, ps) in places {
-            let n = pl.segs.len();
-            for p in ps[..n].iter().rev() {
-                self.emit(&format!("mz_recheck(*{p}, {site});"));
-            }
+            self.recheck(&pl, &ps, Some((e, &t)), &site);
             self.rel_keys(&pl);
         }
         for a in after {
@@ -2753,18 +2805,17 @@ impl<'a> Gen<'a> {
                 let Some(pl) = self.place(recv, later) else { return imm("MZ_UNIT") };
                 let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
                 let vals = self.eval_list(&xs);
-                let taken: Vec<String> = vals.iter().map(|v| self.take(v)).collect();
-                let mut cargs = taken.clone();
+                let n = pl.segs.len();
+                // Taken before the place is made unique, as in `call_decl`.
+                let vals: Vec<CV> = vals.into_iter().map(|v| if n > 0 { self.own(v) } else { v }).collect();
+                let mut cargs: Vec<String> = vals.iter().map(|v| self.take(v)).collect();
                 while cargs.len() < 2 {
                     cargs.push("MZ_UNIT".into());
                 }
-                let n = pl.segs.len();
                 let ps = self.chain(&pl, n, &site);
                 let t = self.tmp();
                 self.emit(&format!("{t} = mz_bm_{m}({}, {}, {site});", ps[n], cargs.join(", ")));
-                for p in ps[..n].iter().rev() {
-                    self.emit(&format!("mz_recheck(*{p}, {site});"));
-                }
+                self.recheck(&pl, &ps, Some((e, &t)), &site);
                 self.rel_keys(&pl);
                 self.result(e, t)
             }
@@ -2783,10 +2834,7 @@ impl<'a> Gen<'a> {
                 if is_static || !has_self {
                     self.call_decl(e, d, &c, None, args)
                 } else {
-                    let sv = self.expr(recv);
-                    let later = args.iter().any(|a| a.inout || self.has_mut(&a.value));
-                    let sv = if later { self.pin(sv) } else { sv };
-                    self.call_decl(e, d, &c, Some(sv), args)
+                    self.call_decl(e, d, &c, Some(recv), args)
                 }
             }
             Res::Variant { enum_name, variant } => self.construct_variant(e, enum_name, variant, args),

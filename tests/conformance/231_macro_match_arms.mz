@@ -15,7 +15,7 @@ macro fn lookup(x: Expr, default: Expr, table: Tokens) -> Expr {
     keys.push(parse_expr(inout c))
     if not expect_text(inout c, text: "=>") { return fail("expected `=>` after a key") }
     vals.push(parse_expr(inout c))
-    let _ = expect_text(inout c, text: ",")
+    expect_text(inout c, text: ",")
     skip_newlines(inout c)
   }
   quote {

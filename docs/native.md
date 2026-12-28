@@ -30,8 +30,8 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
 - **Same checks, same messages.** Checked `Int` arithmetic (`__builtin_*_overflow` on GCC/Clang,
   portable checks elsewhere), division by zero, list bounds, missing map keys, `requires` (blaming the
   caller), `ensures`, record invariants (on construction, `with`, field writes, mutating methods and
-  `inout` write-back), loop invariants and `decreases`, `assert`, refinement narrowing, exhaustive
-  `match`, the call depth limit of 10 000. Panic text, `where x = ...` notes and the source snippet are
+  `inout` write-back), loop invariants and `decreases`, `assert`, refinement narrowing
+  and the refinements around an in-place change, exhaustive `match`, the call depth limit of 10 000. Panic text, `where x = ...` notes and the source snippet are
   the interpreter's, byte for byte (source locations are rendered at compile time), and the exit status
   is 1. `main` returning `Err(e)` prints `error: main returned Err(e)` and exits 1.
 - **Same output.** Value display (including floats as Rust prints them), map order (maps are sorted
@@ -111,7 +111,8 @@ said otherwise.
   of a `Sender` closes the channel (reference counting decides, as `Rc` does in the interpreter; the
   counts of channel ends, tasks, scopes and actors are atomic).
 - **Actors** compile to one C function per handler that takes the fields as places; a message runs
-  on a copy of the fields, which replaces them only when the handler and the invariant succeed. A
+  on the fields in place; a handler or an invariant that panics fails the actor, whose fields are then
+  never read again. A
   panic marks the actor failed with `message (in handler `h` at file:line:col)`.
 
 ## Networking

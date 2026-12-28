@@ -39,37 +39,37 @@ impl[T] Deque[T] {
     count: xs.len(),
   )
 
-  fn push_back(inout d: Deque[T], x: T) {
-    if d.count == d.slots.len() { dq_grow(inout d) }
-    let i = dq_at(d, i: d.count)
-    d.slots[i] = Some(x)
-    d.count += 1
+  fn push_back(inout self, x: T) {
+    if self.count == self.slots.len() { dq_grow(inout self) }
+    let i = dq_at(self, i: self.count)
+    self.slots[i] = Some(x)
+    self.count += 1
   }
 
-  fn push_front(inout d: Deque[T], x: T) {
-    if d.count == d.slots.len() { dq_grow(inout d) }
-    d.head = (d.head + d.slots.len() - 1) % d.slots.len()
-    d.slots[d.head] = Some(x)
-    d.count += 1
+  fn push_front(inout self, x: T) {
+    if self.count == self.slots.len() { dq_grow(inout self) }
+    self.head = (self.head + self.slots.len() - 1) % self.slots.len()
+    self.slots[self.head] = Some(x)
+    self.count += 1
   }
 
   // Remove and return the back element, or `None` when empty. O(1).
-  fn pop_back(inout d: Deque[T]) -> Option[T] {
-    if d.count == 0 { return None }
-    let i = dq_at(d, i: d.count - 1)
-    let x = d.slots[i]
-    d.slots[i] = None
-    d.count -= 1
+  fn pop_back(inout self) -> Option[T] {
+    if self.count == 0 { return None }
+    let i = dq_at(self, i: self.count - 1)
+    let x = self.slots[i]
+    self.slots[i] = None
+    self.count -= 1
     x
   }
 
   // Remove and return the front element, or `None` when empty. O(1).
-  fn pop_front(inout d: Deque[T]) -> Option[T] {
-    if d.count == 0 { return None }
-    let x = d.slots[d.head]
-    d.slots[d.head] = None
-    d.head = (d.head + 1) % d.slots.len()
-    d.count -= 1
+  fn pop_front(inout self) -> Option[T] {
+    if self.count == 0 { return None }
+    let x = self.slots[self.head]
+    self.slots[self.head] = None
+    self.head = (self.head + 1) % self.slots.len()
+    self.count -= 1
     x
   }
 

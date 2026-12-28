@@ -18,6 +18,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__)
+#include <unistd.h>
+#endif
 #if defined(__unix__) || defined(__APPLE__)
 #include <pthread.h>
 #define MZ_THREADS 1
@@ -336,7 +339,8 @@ static V mz_fn_imm(MzFnPtr fn) { V v = mz_closure(fn, 0, NULL); v.u.o->rc = -1; 
 /* ---------- `dyn Trait` values (docs/dyn.md) ----------
  * A box holding a value and the vtable of its type's impl of the trait: one generic function
  * pointer per trait method, in declaration order, each cast back to its exact type at the call.
- * The box is never written after it is made (methods take `self` by value), so copies share it. */
+ * Copies share the box; an `inout self` method changes the value inside after making the box
+ * unique (`mz_mut_dyn`). */
 typedef V (*MzAnyFn)(void);
 typedef struct MzVt { const char *tname; const MzAnyFn *m; } MzVt;
 typedef struct { MzObj h; const MzVt *vt; V v; } MzDyn;
@@ -348,6 +352,16 @@ static V mz_dyn(const MzVt *vt, V x) {
 }
 /* The value inside an owned `dyn` value, owned; the box is released. */
 static V mz_undyn(V d) { V x = mz_dup(DYN(d)->v); mz_drop(d); return x; }
+/* The place of the value inside `*p`, whose box is made unique first. */
+static V *mz_mut_dyn(V *p) {
+    MzDyn *d = DYN(*p);
+    if (!mz_uniq(&d->h)) {
+        V c = mz_dyn(d->vt, mz_dup(d->v));
+        mz_drop(*p);
+        *p = c;
+    }
+    return &DYN(*p)->v;
+}
 
 static void mz_free(V v) {
     switch (v.t) {
@@ -1837,7 +1851,12 @@ static void *mz_thread(void *p) { (void)p; mz_program(); return NULL; }
 #ifndef MZ_LIB
 int main(int argc, char **argv) {
     static char outbuf[1 << 16];
+    /* a terminal shows each line at once; elsewhere output is flushed before a wait and at the end */
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__)
+    setvbuf(stdout, outbuf, isatty(1) ? _IOLBF : _IOFBF, sizeof outbuf);
+#else
     setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
+#endif
     MzVec *a = mz_vec_new(argc);
     for (int i = 1; i < argc; i++) mz_vec_push(a, mz_cstr(argv[i]));
     a->h.rc = -1;

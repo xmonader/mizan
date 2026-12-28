@@ -144,6 +144,13 @@ let q = Percent.check(user_input)?          // run-time narrowing returns Result
 
 A refined value widens to its base type for free. Narrowing happens only through flow facts the compiler can prove (`if x >= 0 and x <= 100 { let p: Percent = x }`) or an explicit `check`, never a silent cast.
 
+**Changing a refined value in place.** Where a new value is written to a place of a refinement type, it is checked like any narrowing, at compile time: `xs = []` or `n += 2` on an `Even` is `M0302`. A change inside a value (`xs.pop()`, `r.xs[i] = 4`, `r.n -= 1`, `f(inout xs)`, an `inout self` method) makes the value first and is checked after it: from the changed place outward to its variable, the invariant of every record and the refinement of every part must hold, or the program panics at the change (`refinement violated: [] does not satisfy ...`). So a refined place may be lent to an `inout` parameter, or be the receiver of an `inout self` method, of its base type. A callee that names the refinement itself keeps it itself, and the call is not checked again.
+
+- *What is checked.* Only the parts on the path to the change. Changing `rows[3]` checks `rows[3]` and `rows`, never the other rows.
+- *Cost.* One evaluation of each predicate on the path per change. A predicate such as `it.len() > 0` keeps `push` and `pop` constant time; one that reads the whole list makes every `push` linear. Build such a value in a `var` of the base type and `check` it once.
+- *When the check fails.* The changed value stays where it is and the panic unwinds. No code after the change runs; only `drop` blocks of the resources around it can still read the value. A resource returned by the call that made the change has no owner yet, and drops first.
+- *Proof.* In `@proved` code the same condition is an obligation (`M0904`), and `--elide-proved-checks` omits the check only where it was proved.
+
 ### Errors
 
 ```mizan
@@ -361,8 +368,9 @@ Mizan uses mutable value semantics: assignment and argument passing behave as co
 **How it works**
 
 - Every value has exactly one logical owner. `let b = a` gives `b` its own logical copy; physically both share one buffer with a count of 2 until one is mutated.
-- Mutation goes through `var` locals and `inout` parameters. The law of exclusivity forbids passing the same variable as two `inout` arguments, or as `inout` plus a read, checked statically.
-- A method's receiver cannot be `inout` (`M0208`, in inherent impls, trait impls and trait declarations): no backend writes a changed `self` back. A method that changes its value takes it as a named parameter, `fn add(inout b: Box, x: Int)`, called as `Box.add(inout b, x: 3)`.
+- Mutation goes through `var` locals and `inout` parameters. A method that changes its value declares its receiver `inout self`: `fn add(inout self, x: Int)`, called as `b.add(3)` with no marker, like the built-in `xs.push(3)`. It works in inherent impls, traits (also default methods), generic bounds and `dyn` values. The receiver, like an `inout` argument, must be a place the caller may change: a `var`, an `inout` parameter, or a field or element of one. A `let`, a temporary (`M0205`) or a captured variable (`M0207`) is an error.
+- The law of exclusivity is checked statically (`M0208`). A call evaluates its arguments first, in written order, and with them the indices in its places (`xs[i].add(1)`); only then does it borrow the places it changes, for the length of the call. So an argument may read a variable the call changes, and sees the value from before the call: `d.push(d.len())` is fine. Rejected are: the same variable in two places of one call, also through different fields or elements (`swap(inout p.x, b: inout p.y)`), and an argument or index that itself changes, assigns or moves a variable the call changes (`xs.push(xs.pop().or(0))`). For a variable that holds a resource, whose reads are borrows and not copies, passing it as another argument of the call is rejected too.
+- An actor handler cannot take `inout` parameters (a message carries copies), a function with one is not a function value, and a contract cannot change a variable from outside the contract (`M0501`).
 - The compiler inserts precise increments and decrements (Perceus), drops values at their last use, and reuses a uniquely owned buffer in place. `counts[word] = ...` in a loop mutates one map, not a copy per iteration.
 - Values cannot contain references, so cycles cannot form and reference counting is complete. Graph-shaped data uses `Arena[T]` with typed `Id[T]` handles; a stale id fails a check instead of reading freed memory.
 - Resource types (files, sockets, capabilities) are affine and dropped deterministically at scope end.
@@ -506,7 +514,7 @@ Release builds keep run-time checks in Checked modules. Turning them off is a se
 > `assert`, loop invariant and measure, `requires`/`ensures` and record-invariant checks of functions whose every
 > obligation is proved in the proof cache for exactly that source (checked by SHA-256), and never an unproved one
 > ([verify.md](verify.md#running-proved-code-without-its-checks---elide-proved-checks)); division, negation and the
-> checks inside built-in functions stay. The same applies to "elided where proved" in the table above. The older
+> checks inside built-in functions stay, and so does every check in a function that a `drop` block can run. The same applies to "elided where proved" in the table above. The older
 > `--trust-proofs` drops only `ensures` checks. There is no `--unchecked` flag.
 
 **Specification language**

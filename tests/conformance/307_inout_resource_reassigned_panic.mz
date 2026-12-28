@@ -1,0 +1,58 @@
+// A resource passed `inout` (or an `inout self` receiver) and replaced before the call panics:
+// the old one dropped at the assignment, the new one drops once, by its owner.
+// expect-output: drop old
+// expect-output: caught b
+// expect-output: drop a
+// expect-output: drop c
+// expect-output: drop b
+// expect-output: --
+// expect-output: drop old
+// expect-output: drop kept
+// expect-output: drop new
+// expect-panic: index 9 is out of bounds
+module main
+
+resource record File {
+  name: String
+  out: Out
+  drop {
+    out.print_line("drop ${name}")
+  }
+}
+
+record Pair {
+  f: File
+  n: Int
+}
+
+impl File {
+  fn reopen(inout self, name: String, at: Int) -> Int {
+    self = File(name: name, out: self.out)
+    let xs = [1]
+    xs[at]
+  }
+}
+
+impl File {
+  fn reopen_badly(inout self) {
+    let kept = File(name: "kept", out: self.out)
+    self.reopen("new", at: 9)
+  }
+}
+
+impl Pair {
+  fn reopen(inout self, name: String, at: Int) -> Int = self.f.reopen(name, at: at)
+}
+
+fn main(sys: System) {
+  {
+    var p = Pair(f: File(name: "old", out: sys.out), n: 0)
+    p.reopen("b", at: 0)
+    sys.out.print_line("caught ${p.f.name}")
+    var fs = [File(name: "a", out: sys.out)]
+    fs[0].reopen("c", at: 0)
+  }
+  sys.out.print_line("--")
+  var f = File(name: "old", out: sys.out)
+  f.reopen_badly()
+}

@@ -567,6 +567,12 @@ pub fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     children!(&e.kind, go);
 }
 
+/// Call `f` on the direct children of `e`.
+pub fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    let mut go = |x: &Expr| f(x);
+    children!(&e.kind, go);
+}
+
 /// Like [`visit`], with mutable access; `f` runs on a node before its children.
 pub fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
     f(e);

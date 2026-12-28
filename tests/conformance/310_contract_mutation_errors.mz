@@ -1,0 +1,41 @@
+// Contracts only read: a mutating method, a mutating built-in, an `inout` argument or an
+// assignment on a variable from outside the contract is an error, in `requires`, `ensures`,
+// `assert` and loop invariants. A `var` of the contract itself may change.
+// expect-error: M0501
+// expect-error: M0501
+// expect-error: M0501
+// expect-error: M0501
+// expect-error: M0501
+module main
+
+record Stack {
+  items: List[Int]
+}
+
+impl Stack {
+  fn pop(inout self) -> Int = self.items.pop().or(0)
+}
+
+fn drain(inout s: Stack) -> Int = s.pop()
+
+fn work(inout s: Stack)
+  requires s.pop() > 0
+  requires s.items.pop() == None
+  requires drain(inout s) == 1
+  ensures {
+    var t = s
+    t.pop() >= 0
+  }
+{
+  assert s.pop() == 2
+  while s.items.len() > 0
+    invariant s.pop() > 0
+  {
+    s.pop()
+  }
+}
+
+fn main() {
+  var s = Stack(items: [1])
+  work(inout s)
+}

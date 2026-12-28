@@ -3,6 +3,7 @@
 //! executes and attaches resolution information (`Annotations`) for the interpreter.
 mod check;
 mod affine;
+mod exclusive;
 pub mod desugar;
 pub mod api;
 pub mod ffi;
@@ -19,7 +20,7 @@ pub mod exhaust;
 pub mod core_ir;
 pub mod types;
 
-use mizan_syntax::ast::{Module, NodeId};
+use mizan_syntax::ast::{visit, Expr, ExprKind, FnDecl, Module, NodeId, StmtKind};
 use mizan_syntax::{Diagnostic, SourceMap};
 use std::collections::{HashMap, HashSet};
 pub use desugar::{is_const, is_literal_const};
@@ -126,11 +127,76 @@ pub struct Annotations {
     /// Expressions coerced to `dyn Trait` (docs/dyn.md): the trait and the expression's own
     /// (concrete) type. The backends box the value with that type's implementation of the trait.
     pub dyn_coerce: HashMap<NodeId, (String, Ty)>,
+    /// Method calls `place.m(...)` whose `m` takes `inout self`, so the call changes `place`
+    /// (keyed by the call node). Like the built-in `Res::BuiltinMut` methods.
+    pub inout_self: HashSet<NodeId>,
+    /// Places changed in place whose change can break a refinement (docs/DESIGN.md, "Changing a
+    /// refined value in place"), keyed by the place expression: an assignment target, an
+    /// `inout` argument or the receiver of a mutating method. Each entry is a part of the place,
+    /// innermost first, as the number of field and index steps from its variable, with its type,
+    /// which is a refinement or a type parameter that may stand for one. Every backend checks
+    /// these again after the change, together with the invariants of the records on the way.
+    pub recheck: HashMap<NodeId, Vec<(usize, Ty)>>,
     /// Arguments passed to a `sink` parameter, and method calls whose `self` is `sink`
     /// (keyed by the call node).
     pub sink_args: HashSet<NodeId>,
     /// Affine resources (docs/resources.md), filled by the ownership pass.
     pub own: Ownership,
+}
+
+impl Annotations {
+    /// The receiver of a call that changes it in place: a mutating built-in (`xs.push(1)`) or an
+    /// `inout self` method. In the `|>` form the receiver is the first argument. A call written
+    /// `T.m(inout x)` has no receiver: `x` is an ordinary `inout` argument.
+    pub fn mut_recv<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
+        if !self.inout_self.contains(&e.id) && !matches!(self.res.get(&e.id), Some(Res::BuiltinMut(_))) {
+            return None;
+        }
+        match &e.kind {
+            ExprKind::MethodCall { recv, .. } => Some(recv),
+            ExprKind::Call { args, .. } => args.first().map(|a| &a.value),
+            _ => None,
+        }
+    }
+
+    /// Does evaluating `e` change a variable in place (an assignment, a mutating method or an
+    /// `inout` argument)?
+    pub fn has_mut(&self, e: &Expr) -> bool {
+        let mut found = false;
+        visit(e, &mut |x| match &x.kind {
+            ExprKind::Block(ss) if ss.iter().any(|s| matches!(s.kind, StmtKind::Assign { .. })) => found = true,
+            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } if self.mut_recv(x).is_some() || args.iter().any(|a| a.inout) => found = true,
+            _ => {}
+        });
+        found
+    }
+
+    /// The names of `f`'s `inout` parameters that some `old(...)` in its contracts or body reads:
+    /// the only ones whose value at entry must be kept.
+    pub fn old_params(&self, f: &FnDecl) -> HashSet<String> {
+        let mut out = HashSet::new();
+        if !f.params.iter().any(|p| p.inout) {
+            return out;
+        }
+        for e in f.ensures.iter().chain(&f.body) {
+            visit(e, &mut |x| {
+                if matches!(self.res.get(&x.id), Some(Res::Builtin(b)) if b == "old") {
+                    if let ExprKind::Call { args, .. } = &x.kind {
+                        args.iter().for_each(|a| {
+                            visit(&a.value, &mut |y| {
+                                if let ExprKind::Ident(n) = &y.kind {
+                                    if f.params.iter().any(|p| p.inout && p.name == *n) {
+                                        out.insert(n.clone());
+                                    }
+                                }
+                            })
+                        });
+                    }
+                }
+            });
+        }
+        out
+    }
 }
 
 /// Where resource values move and drop. Empty for programs without resource types.
@@ -149,11 +215,11 @@ pub struct Ownership {
     pub drop_old: HashSet<NodeId>,
     /// Bodies of lambdas given to `spawn` that move resources in: the captured names.
     pub move_caps: HashMap<NodeId, Vec<String>>,
+    /// Calls that change places and return a resource: it drops when a check after the call
+    /// panics, before anyone owns it.
+    pub results: HashSet<NodeId>,
     /// Resource record names with a `drop` block.
     pub droppers: HashSet<String>,
-    /// `inout` arguments whose variable holds a resource: the caller's place keeps its value
-    /// during the call, so that it can still drop it if the call panics.
-    pub inout_resources: HashSet<NodeId>,
 }
 
 /// One trait law to property-test against one impl.

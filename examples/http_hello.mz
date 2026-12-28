@@ -1,23 +1,31 @@
 // An HTTP server that answers a few requests, then stops; and a client in the same program.
 // Run it with `mizan run examples/http_hello.mz`, or build it with `mizan build` (docs/net.md).
-import std.http.{Request, Response, HttpError, HttpLimits, http_get, http_serve_on}
+import std.http.{Request, Response, HttpError, HttpLimits, HttpRouter, http_get, http_serve_on}
 import std.net.{Net, NetError, TcpListener}
 
 fn hello(req: Request) -> Response {
-  let name = req.query.get("name").or("world")
+  let name = req.query_param("name").or("world")
   Response.text(200, body: "hello, " + name + "\n")
 }
 
+fn router() -> HttpRouter = HttpRouter.new().get("/hello", handler: hello)
+
 fn demo(net: Net, l: TcpListener, n: Int) -> Result[List[String], HttpError] {
   let base = "http://127.0.0.1:${l.port()}/hello"
+  let routes = router()
   scope(deadline: 10.seconds) { s =>
     let server = s.spawn(
-      fn() => http_serve_on(l, handler: hello, max_requests: Some(n), limits: HttpLimits.standard()),
+      fn() => http_serve_on(
+        l,
+        handler: fn(req) => routes.handle(req),
+        max_requests: Some(n),
+        limits: HttpLimits.standard(),
+      ),
     )
     var lines: List[String] = []
     for i in 0..<n {
       let r = http_get(net, url: base + "?name=client%20${i}")?
-      lines.push("${r.status} " + r.body.trim())
+      lines.push("${r.status} " + r.body_text()?.trim())
     }
     server.join()?
     Ok(lines)

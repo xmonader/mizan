@@ -18,7 +18,7 @@ macro fn routes(body: Tokens) -> Expr {
       return fail("expected an HTTP method such as GET, found `" + peek_text(c) + "`")
     }
     let m = str_lit(peek_text(c))
-    let _ = take_tok(inout c)
+    take_tok(inout c)
     if peek_kind(c) != "str" { return fail("expected a path string after the method") }
     let p = take_tok(inout c)
     if not expect_text(inout c, text: "=>") { return fail("expected `=>` after the path") }

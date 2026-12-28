@@ -1,0 +1,7 @@
+module export_inout
+
+@export("C")
+pub fn bump(inout n: Int) -> Int {
+  n += 1
+  n
+}

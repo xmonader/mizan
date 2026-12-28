@@ -33,7 +33,7 @@
   all. `let _ = ...` drops a value on purpose. The rule has two parts:
   1. A statement's value must be `Unit` (or never come back, as `return` does).
   2. A call that changes something in place may drop what it returns, because it has done its work: the
-     mutating built-ins (`xs.pop()`, `s.insert(x)`, `m.remove(k)`) and any call with an `inout` argument.
+     mutating built-ins (`xs.pop()`, `s.insert(x)`, `m.remove(k)`), `inout self` methods and any call with an `inout` argument.
      A `Result` is the exception to this exception: an error is never dropped silently.
 
   The last expression of a block whose value is not wanted (the body of a loop or of a function that

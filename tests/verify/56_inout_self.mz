@@ -1,0 +1,112 @@
+// `inout self`: `old(self)` is the receiver at entry, a call may change a field or an element of
+// a variable, and the invariants of the records around it are obligations after the call. A
+// trait's `ensures` relates the receiver before and after as well.
+// expect-proved: 28
+// expect-run: 7 4
+module mutating @proved
+
+record Stack {
+  items: List[Int]
+}
+
+impl Stack {
+  fn push(inout self, x: Int)
+    ensures self.items.len() == old(self).items.len() + 1
+    ensures self.items[self.items.len() - 1] == x
+  {
+    self.items.push(x)
+  }
+
+  fn push_twice(inout self, x: Int)
+    ensures self.items.len() == old(self).items.len() + 2
+  {
+    self.push(x)
+    self.push(x)
+  }
+
+  fn size(self) -> Int
+    ensures result == old(self).items.len()
+  = self.items.len()
+}
+
+record Counter {
+  n: Int
+}
+
+trait Grow {
+  fn size(self) -> Int
+  fn grow(inout self, by: Int) -> Int
+    requires by >= 0 and by < 10
+    ensures self.size() == old(self).size() + by
+}
+
+impl Grow for Counter {
+  fn size(self) -> Int = self.n
+  fn grow(inout self, by: Int) -> Int
+    requires self.n >= 0 and self.n < 1000
+    ensures self.n == old(self).n + by
+  {
+    self.n += by
+    by
+  }
+}
+
+record Shelf {
+  top: Stack
+  count: Counter
+  invariant count.n <= 5
+}
+
+fn stock(inout s: Shelf)
+  ensures s.top.items.len() == old(s).top.items.len() + 1
+  ensures s.count.n == old(s).count.n
+{
+  s.top.push(3)
+}
+
+fn second(inout xs: List[Stack])
+  requires xs.len() > 1
+  ensures xs.len() == old(xs).len()
+  ensures xs[1].items.len() == old(xs)[1].items.len() + 1
+  ensures xs[0] == old(xs)[0]
+{
+  xs[1].push(4)
+}
+
+// The size read before the call is not the size after it.
+fn before(inout s: Stack)
+  ensures s.items[s.items.len() - 1] == old(s).items.len()
+{
+  s.push(s.size())
+}
+
+fn grown() -> Int
+  ensures result == 7
+{
+  var c = Counter(n: 3)
+  c.grow(4)
+  c.n
+}
+
+fn bump(inout n: Int) -> Int
+  requires n < 1000
+  ensures n == old(n) + 1
+  ensures result == n
+{
+  n += 1
+  n
+}
+
+// The left operand was read before `bump` changed the variable.
+fn order() -> Int
+  ensures result == 4
+{
+  var n = 1
+  n += bump(inout n)
+  let k = n
+  k + bump(inout n) - 3
+}
+
+fn main(sys: System) {
+  sys.out.print_line("${grown()} ${order()}")
+}

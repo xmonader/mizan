@@ -1,0 +1,44 @@
+// Contracts of `inout self` methods: `old(self)` is the receiver before the call, also in an
+// `assert` in the body of a method without `ensures`.
+// expect-output: [1] 0
+// expect-panic: postcondition failed: `self.items.len() == old(self).items.len() + 1`
+// expect-stderr: where self = Stack(items: [1, 2, 2])
+module main
+
+record Stack {
+  items: List[Int]
+}
+
+impl Stack {
+  fn push(inout self, x: Int, times: Int)
+    ensures self.items.len() == old(self).items.len() + 1
+  {
+    for i in 0..<times {
+      self.items.push(x)
+    }
+  }
+
+  fn drop_last(inout self) -> Int
+    requires self.items.len() > 0
+    ensures old(self).items.len() == self.items.len() + 1
+  {
+    self.items.pop()
+    self.items.len()
+  }
+
+  fn shrink(inout self) {
+    self.items.pop()
+    assert old(self).items.len() == self.items.len() + 1
+  }
+}
+
+fn main(sys: System) {
+  var s = Stack(items: [])
+  s.push(1, times: 1)
+  var t = s
+  let n = t.drop_last()
+  t.push(5, times: 1)
+  t.shrink()
+  sys.out.print_line("${s.items} ${n}")
+  s.push(2, times: 2)
+}

@@ -23,7 +23,7 @@ fn banner(net: Net) -> Result[String, TlsError] {
 ```
 
 ```mizan
-import std.http.{Response, HttpError, http_get, http_get_with}
+import std.http.{Response, HttpError, HttpClient, HttpCall, http_get}
 import std.tls.{TlsClientConfig}
 import std.net.{Net}
 
@@ -32,7 +32,7 @@ fn fetch(net: Net, ca_pem: String) -> Result[Response, HttpError] {
   let r = http_get(net, url: "https://example.com/")?
   // ... or against your own CA (for a private PKI or tests).
   let tls = TlsClientConfig.trusting(ca_pem).with_server_name("api.internal")
-  http_get_with(net, url: "https://10.0.0.5:8443/health", tls: tls)
+  HttpClient.new().with_tls(tls).send(net, call: HttpCall.get("https://10.0.0.5:8443/health"))
 }
 ```
 
@@ -131,15 +131,16 @@ be truncated)")`. The peer's close_notify is the end of the stream (`read` retur
 
 ### HTTPS in `std.http`
 
-- `http_get` and `http_request` accept `https://host[:port]/path?query` (port 443 by default)
-  and check the server against the system trust store, offering ALPN `http/1.1`.
-- `http_get_with(net, url:, tls:)` and `http_request_with(net, method:, url:, headers:, body:,
-  tls:)` use your `TlsClientConfig` for `https://` URLs.
+- `http_get`, `http_post` and `HttpClient` accept `https://host[:port]/path?query` (port 443 by
+  default) and check the server against the system trust store, offering ALPN `http/1.1`.
+  `HttpClient.new().with_tls(config)` uses your `TlsClientConfig`, for every redirect too. The
+  TLS connect and handshake have their own 30 s limits; the client's `timeout` applies after them.
+- A redirect from `https://` to `http://` is refused (`HttpRedirect`).
 - `https_serve(net, addr:, tls: TlsServerConfig, handler:, max_requests:)` and
   `https_serve_on(listener: TlsListener, handler:, max_requests:, limits:)` serve like
   `http_serve` and `http_serve_on`. A client whose handshake fails is skipped and not counted in
   `max_requests`.
-- `HttpError` has a new variant `HttpTls(error: TlsError)`.
+- A TLS failure is `HttpTls(error: TlsError)`.
 
 ## What is checked
 

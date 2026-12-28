@@ -9,10 +9,10 @@
 //! interprets integers mathematically.
 use crate::prog::{q, FnInfo, Prog};
 use crate::smt::T;
-use mizan_check::{ConvMode, IntKind, Res, Ty};
+use mizan_check::{Annotations, ConvMode, IntKind, Res, Ty};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, Span};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -87,6 +87,8 @@ pub enum Site {
     Index(NodeId),
     /// An implicit narrowing (an `ann.narrow` node).
     Narrow(NodeId),
+    /// The refinements of a place changed in place (an `ann.recheck` node).
+    Place(NodeId),
     /// `assert e` (keyed by `e`).
     Assert(NodeId),
     /// A `while` loop's invariants and measure.
@@ -171,6 +173,8 @@ pub struct Lw<'p, 'a> {
     loops: u32,
     /// IR variables holding a closure created in this function, with its body.
     known: HashMap<String, Closure>,
+    /// Reads that take a copy, since the expression around them changes the variable (`held`).
+    held: HashSet<NodeId>,
     /// What `Self` stands for (in a trait contract or law lowered for one impl or call).
     pub self_sub: Option<Ty>,
     relies: Vec<String>,
@@ -238,6 +242,78 @@ fn float_op(op: BinOp, a: T, b: T) -> T {
     }
 }
 
+/// The variable a place starts at.
+fn root(place: &Expr) -> Option<&str> {
+    match &place.kind {
+        ExprKind::Ident(n) => Some(n),
+        ExprKind::Field { recv, .. } | ExprKind::Index { recv, .. } => root(recv),
+        _ => None,
+    }
+}
+
+/// The names of the variables that evaluating `e` changes in place (shadowing is ignored, which
+/// only adds names).
+fn changed(ann: &Annotations, e: &Expr, out: &mut HashSet<String>) {
+    visit(e, &mut |x| {
+        let mut add = |p: &Expr| out.extend(root(p).map(String::from));
+        match &x.kind {
+            ExprKind::Block(ss) => ss.iter().for_each(|s| {
+                if let StmtKind::Assign { target, .. } = &s.kind {
+                    add(target);
+                }
+            }),
+            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } => {
+                args.iter().filter(|a| a.inout).for_each(|a| add(&a.value));
+                ann.mut_recv(x).into_iter().for_each(add);
+            }
+            _ => {}
+        }
+    });
+}
+
+/// The reads of variables in `body` whose value is still needed when something evaluated later in
+/// the same expression changes the variable (`n + bump(inout n)`): they read a copy.
+fn held(ann: &Annotations, body: &Expr) -> HashSet<NodeId> {
+    let mut out = HashSet::new();
+    let mut hold = |e: &Expr, names: &HashSet<String>| {
+        visit(e, &mut |x| {
+            if matches!(&x.kind, ExprKind::Ident(n) if names.contains(n)) {
+                out.insert(x.id);
+            }
+        })
+    };
+    visit(body, &mut |e| match &e.kind {
+        // Statements and the parts of loops and conditions do not hold values across each other.
+        ExprKind::Block(ss) => {
+            for s in ss {
+                if let StmtKind::Assign { target, op: Some(_), value } = &s.kind {
+                    let mut names = HashSet::new();
+                    changed(ann, value, &mut names);
+                    hold(target, &names);
+                }
+            }
+        }
+        ExprKind::While { .. } | ExprKind::For { .. } | ExprKind::If { .. } | ExprKind::Lambda { .. } => {}
+        _ => {
+            let mut parts = Vec::new();
+            each_child(e, &mut |c| {
+                let mut names = HashSet::new();
+                changed(ann, c, &mut names);
+                parts.push(names);
+            });
+            let mut i = 0;
+            each_child(e, &mut |c| {
+                i += 1;
+                let later: HashSet<String> = parts[i..].iter().flatten().cloned().collect();
+                if !later.is_empty() {
+                    hold(c, &later);
+                }
+            });
+        }
+    });
+    out
+}
+
 fn has_return(stmts: &[S]) -> bool {
     stmts.iter().any(|s| match s {
         S::Return(..) => true,
@@ -276,6 +352,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             math: false,
             loops: 0,
             known: HashMap::new(),
+            held: HashSet::new(),
             self_sub: None,
             relies: Vec::new(),
             sites: Vec::new(),
@@ -306,16 +383,18 @@ impl<'p, 'a> Lw<'p, 'a> {
     }
 
     /// The clauses (`ensures` when `result` is given, else `requires`) of trait method `sig`,
-    /// with its parameters (positionally, `self` first) bound to `vals` and `Self` read as `st`.
-    fn trait_clauses(&mut self, sig: &FnDecl, st: &Ty, vals: &[T], result: Option<&T>) -> R<Vec<(Span, T)>> {
+    /// with its parameters (positionally, `self` first) bound to `vals`, `old(...)` of them to
+    /// `entry`, and `Self` read as `st`.
+    fn trait_clauses(&mut self, sig: &FnDecl, st: &Ty, vals: &[T], entry: &[T], result: Option<&T>) -> R<Vec<(Span, T)>> {
         let clauses = if result.is_some() { &sig.ensures } else { &sig.requires };
         if clauses.is_empty() {
             return Ok(Vec::new());
         }
         let prev = self.self_sub.replace(st.clone());
         self.push();
-        for (pr, v) in sig.params.iter().zip(vals) {
+        for ((pr, v), old) in sig.params.iter().zip(vals).zip(entry) {
             self.bind(&pr.name, v.clone());
+            self.bind(&format!("old!{}", pr.name), old.clone());
         }
         if let Some(r) = result {
             self.bind("result", r.clone());
@@ -640,6 +719,17 @@ impl<'p, 'a> Lw<'p, 'a> {
         Ok(slots)
     }
 
+    /// The field values of a constructor call.
+    fn fields(&mut self, args: &[Arg], slots: &[Option<&Arg>], e: &Expr, code: bool) -> R<Vec<T>> {
+        if slots.iter().any(|s| s.is_none()) {
+            return self.unsup(e.span, "a constructor with missing fields is");
+        }
+        if code {
+            return Ok(self.args(None, args, slots, e)?.into_iter().map(|(_, v)| v).collect());
+        }
+        slots.iter().flatten().map(|a| self.pure(&a.value)).collect()
+    }
+
     fn construct(&mut self, e: &Expr, args: &[Arg], code: bool) -> R<T> {
         match self.res(e.id) {
             Some(Res::Record(name)) => {
@@ -647,11 +737,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 self.sort(&self.ty(e), e.span)?;
                 let names: Vec<String> = r.fields.iter().map(|f| f.name.clone()).collect();
                 let slots = self.arrange(&names, args, 0, e.span)?;
-                let mut vals = Vec::new();
-                for s in slots {
-                    let Some(a) = s else { return self.unsup(e.span, "a constructor with missing fields is") };
-                    vals.push(if code { self.expr(&a.value)? } else { self.pure(&a.value)? });
-                }
+                let vals = self.fields(args, &slots, e, code)?;
                 if code {
                     self.record_invariants(name, &vals, e.span)?;
                     self.sites.push(Site::Construct(name.clone(), e.id));
@@ -663,11 +749,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 let Some((_, fts)) = self.variant_fields(variant, &ety) else { return self.unsup(e.span, "this constructor is") };
                 let names: Vec<String> = fts.iter().map(|(n, _)| n.clone()).collect();
                 let slots = self.arrange(&names, args, 0, e.span)?;
-                let mut vals = Vec::new();
-                for s in slots {
-                    let Some(a) = s else { return self.unsup(e.span, "a constructor with missing fields is") };
-                    vals.push(if code { self.expr(&a.value)? } else { self.pure(&a.value)? });
-                }
+                let vals = self.fields(args, &slots, e, code)?;
                 self.ctor(enum_name, variant, vals, e)
             }
             _ => self.unsup(e.span, "this call is"),
@@ -1052,7 +1134,14 @@ impl<'p, 'a> Lw<'p, 'a> {
 
     // ----- code mode -----
     pub fn expr(&mut self, e: &Expr) -> R<T> {
-        let t = self.expr_kind(e)?;
+        let mut t = self.expr_kind(e)?;
+        if let (true, T::Var(ir)) = (self.held.contains(&e.id), &t) {
+            // The left side of `n += ...` has no type of its own.
+            let ty = self.tys.get(ir).cloned().unwrap_or_else(|| self.ty(e));
+            let c = self.temp(&ty, e.span)?;
+            self.emit(S::Assign(c.clone(), t));
+            t = T::var(c);
+        }
         if let Some(target) = self.p.info.ann.narrow.get(&e.id) {
             let f = self.facts(target, &t, e.span)?;
             let msg = format!("`{}` may not satisfy refinement `{target}`", self.snip(e.span));
@@ -1104,16 +1193,8 @@ impl<'p, 'a> Lw<'p, 'a> {
         let names: Vec<String> = sig.params.iter().map(|p| p.name.clone()).collect();
         let off = usize::from(recv.is_some());
         let slots = self.arrange(&names, args, off, e.span)?;
-        let mut vals = Vec::new();
-        for (j, sl) in slots.iter().enumerate() {
-            let ae = match (j, recv, sl) {
-                (0, Some(r), _) => r,
-                (_, _, Some(a)) => &a.value,
-                _ => return self.unsup(e.span, "a call with missing arguments is"),
-            };
-            vals.push(self.expr(ae)?);
-        }
-        for (sp, t) in self.trait_clauses(sig, &st, &vals, None)? {
+        let vals = self.args(recv, args, &slots, e)?.into_iter().map(|(_, v)| v).collect::<Vec<T>>();
+        for (sp, t) in self.trait_clauses(sig, &st, &vals, &vals, None)? {
             let msg = format!("precondition of `{tr}.{name}` may not hold: requires `{}`", self.snip(sp));
             self.check(Kind::Precondition, e.span, msg, t);
         }
@@ -1131,7 +1212,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                     self.relies.push(format!("{prefix}.{name}"));
                 }
             }
-            for (_, t) in self.trait_clauses(sig, &st, &vals, Some(&T::var(&r)))? {
+            for (_, t) in self.trait_clauses(sig, &st, &vals, &vals, Some(&T::var(&r)))? {
                 self.emit(S::Assume(t));
             }
         }
@@ -1247,9 +1328,24 @@ impl<'p, 'a> Lw<'p, 'a> {
                 Some(Res::BuiltinMut(b)) if b == "push" && list_elem(&self.p.root(&self.ty(recv))).is_some() => {
                     let r = self.expr(recv)?;
                     let v = self.expr(&args[0].value)?;
+                    self.stable_place(recv, e)?;
                     let nv = T::app("seq.++", vec![r, T::app("seq.unit", vec![v])]);
-                    self.assign_place(recv, nv)?;
+                    self.change_place(recv, nv, true, e.span)?;
                     Ok(T::unit())
+                }
+                Some(Res::BuiltinMut(b)) if b == "pop" && list_elem(&self.p.root(&self.ty(recv))).is_some() => {
+                    self.stable_place(recv, e)?;
+                    let r = self.expr(recv)?;
+                    let ty = self.ty(e);
+                    let s = self.sort(&ty, e.span)?;
+                    let last = T::app("-", vec![T::app("seq.len", vec![r.clone()]), T::int(1)]);
+                    let some = T::le(T::int(0), last.clone());
+                    let out = self.temp(&ty, e.span)?;
+                    let val = T::app(format!("(as Some {s})"), vec![T::app("seq.nth", vec![r.clone(), last.clone()])]);
+                    self.emit(S::Assign(out.clone(), T::app("ite", vec![some.clone(), val, T::Atom(format!("(as None {s})"))])));
+                    let nv = T::app("ite", vec![some, T::app("seq.extract", vec![r.clone(), T::int(0), last]), r]);
+                    self.change_place(recv, nv, true, e.span)?;
+                    Ok(T::var(out))
                 }
                 Some(Res::Builtin(b)) => self.builtin(b, name, recv, args, e, true),
                 Some(r @ Res::Method { trait_name: None, .. }) => {
@@ -1480,6 +1576,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                         _ => return self.unsup(pat.span, "destructuring `let` is"),
                     },
                     StmtKind::Assign { target, op, value } => {
+                        self.stable_place(target, value)?;
                         let v = match op {
                             None => self.expr(value)?,
                             Some(o) => {
@@ -1503,7 +1600,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                                 }
                             }
                         }
-                        self.assign_place(target, v)?;
+                        self.change_place(target, v, false, target.span)?;
                     }
                     StmtKind::Expr(x) => {
                         let v = self.expr(x)?;
@@ -1525,7 +1622,46 @@ impl<'p, 'a> Lw<'p, 'a> {
         r
     }
 
-    fn assign_place(&mut self, target: &Expr, v: T) -> R<()> {
+    /// The place `target` was changed to `v` by the statement or call at `at`: the refinements
+    /// of its parts must hold again, and with `whole` the one of the place itself, as in
+    /// `Annotations::recheck`.
+    fn change_place(&mut self, target: &Expr, v: T, whole: bool, at: Span) -> R<()> {
+        if self.p.info.ann.recheck.contains_key(&target.id) {
+            self.sites.push(Site::Place(target.id));
+        }
+        self.assign_place(target, v, whole, at)
+    }
+
+    /// The predicates of the refinement chain of `t` for `x` (`facts` without those of its base).
+    fn refined_facts(&mut self, t: &Ty, x: &T) -> R<T> {
+        let mut out = Vec::new();
+        let mut t = t.clone();
+        while let Some((_, base, lo, hi, pred)) = self.p.refinement(&t) {
+            out.extend(lo.map(|l| T::le(T::int(l), x.clone())));
+            out.extend(hi.map(|h| T::le(x.clone(), T::int(h))));
+            if let Some(pr) = pred {
+                self.push();
+                self.bind("it", x.clone());
+                let r = self.pure(pr);
+                self.pop();
+                out.push(r?);
+            }
+            t = base;
+        }
+        Ok(T::and(out))
+    }
+
+    fn assign_place(&mut self, target: &Expr, v: T, whole: bool, at: Span) -> R<()> {
+        let tt = self.ty(target);
+        let mut v = v;
+        if whole && self.p.refinement(&tt).is_some() {
+            let n = self.temp(&tt, at)?;
+            self.emit(S::Assign(n.clone(), v));
+            v = T::var(n);
+            let f = self.refined_facts(&tt, &v)?;
+            let msg = format!("this change may break refinement `{tt}` of `{}`", self.snip(target.span));
+            self.check(Kind::Refinement, at, msg, f);
+        }
         match &target.kind {
             ExprKind::Ident(n) => match self.lookup(n) {
                 Some(T::Var(ir)) if !ir.starts_with("old!") => {
@@ -1542,7 +1678,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 let Some(i) = r.fields.iter().position(|f| f.name == *name) else { return self.unsup(target.span, "this field is") };
                 vals[i] = v;
                 self.record_invariants(&r.name, &vals, target.span)?;
-                self.assign_place(recv, T::app(q(&format!("{}.new", r.name)), vals))
+                self.assign_place(recv, T::app(q(&format!("{}.new", r.name)), vals), true, at)
             }
             ExprKind::Index { recv, index } => {
                 let rt = self.ty(recv);
@@ -1556,7 +1692,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                         "Map.mk",
                         vec![T::app("store", vec![arr, k, T::app(format!("(as Some (Option {vs}))"), vec![v])]), T::app("ite", vec![present, size.clone(), T::app("+", vec![size, T::int(1)])])],
                     );
-                    return self.assign_place(recv, new);
+                    return self.assign_place(recv, new, true, at);
                 }
                 if list_elem(&self.p.root(&rt)).is_none() {
                     return self.unsup(target.span, format!("assigning into `{rt}` is"));
@@ -1575,9 +1711,54 @@ impl<'p, 'a> Lw<'p, 'a> {
                 let g = T::and(vec![T::le(T::int(0), kv.clone()), T::lt(kv.clone(), len), T::app("distinct", vec![kv.clone(), i])]);
                 let same = T::eq(T::app("seq.nth", vec![nv.clone(), kv.clone()]), T::app("seq.nth", vec![r, kv]));
                 self.emit(S::Assume(T::Quant(true, vec![k], Box::new(T::imp(g, same)))));
-                self.assign_place(recv, nv)
+                self.assign_place(recv, nv, true, at)
             }
             _ => self.unsup(target.span, "assigning to this is"),
+        }
+    }
+
+    /// The arguments of a call by parameter, evaluated in written order (the receiver first).
+    fn args<'e>(&mut self, recv: Option<&'e Expr>, args: &'e [Arg], slots: &[Option<&'e Arg>], e: &Expr) -> R<Vec<(&'e Expr, T)>> {
+        let mut out: Vec<Option<(&'e Expr, T)>> = slots.iter().map(|_| None).collect();
+        if let Some(r) = recv {
+            out[0] = Some((r, self.expr(r)?));
+        }
+        for a in args {
+            let v = self.expr(&a.value)?;
+            if let Some(j) = slots.iter().position(|s| s.is_some_and(|s| std::ptr::eq(s, a))) {
+                out[j] = Some((&a.value, v));
+            }
+        }
+        match out.into_iter().collect() {
+            Some(v) => Ok(v),
+            None => self.unsup(e.span, "a call with missing arguments is"),
+        }
+    }
+
+    /// `assign_place` reads the indices of `place` again when `by` stores into it, so nothing
+    /// that `by` evaluates or changes may give them another value.
+    fn stable_place(&mut self, place: &Expr, by: &Expr) -> R<()> {
+        let ann = &self.p.info.ann;
+        let mut names = HashSet::new();
+        changed(ann, by, &mut names);
+        if let Some(n) = root(place) {
+            // Its own store happens after the indices are read.
+            names.remove(n);
+        }
+        let mut p = place;
+        loop {
+            match &p.kind {
+                ExprKind::Field { recv, .. } => p = recv,
+                ExprKind::Index { recv, index } => {
+                    let mut bad = ann.has_mut(index);
+                    visit(index, &mut |x| bad |= matches!(&x.kind, ExprKind::Ident(n) if names.contains(n)));
+                    if bad {
+                        return self.unsup_hint(index.span, "an index that the same statement changes is", "compute the index first: `let i = ...`");
+                    }
+                    p = recv;
+                }
+                _ => return Ok(()),
+            }
         }
     }
 
@@ -1601,14 +1782,10 @@ impl<'p, 'a> Lw<'p, 'a> {
         let slots = self.arrange(&names, args, off, e.span)?;
         let mut vals = Vec::new();
         let mut places: Vec<(usize, &Expr)> = Vec::new();
-        for (j, s) in slots.iter().enumerate() {
-            let ae = match (j, recv, s) {
-                (0, Some(r), _) => r,
-                (_, _, Some(a)) => &a.value,
-                _ => return self.unsup(e.span, "a call with missing arguments is"),
-            };
-            vals.push(self.expr(ae)?);
+        for (j, (ae, v)) in self.args(recv, args, &slots, e)?.into_iter().enumerate() {
+            vals.push(v);
             if fi.params[j].2 {
+                self.stable_place(ae, e)?;
                 places.push((j, ae));
             }
         }
@@ -1636,6 +1813,7 @@ impl<'p, 'a> Lw<'p, 'a> {
         self.push();
         for (pn, v) in names.iter().zip(&vals) {
             self.bind(pn, v.clone());
+            self.bind(&format!("old!{pn}"), v.clone());
         }
         let mut reqs = Vec::new();
         for r in &fi.decl.requires {
@@ -1649,7 +1827,7 @@ impl<'p, 'a> Lw<'p, 'a> {
         }
         self.pop();
         if let (Some((tn, sig)), Some(st)) = (&fi.trait_sig, &fi.self_ty) {
-            for (sp, t) in self.trait_clauses(sig, st, &vals, None)? {
+            for (sp, t) in self.trait_clauses(sig, st, &vals, &vals, None)? {
                 let msg = format!("precondition of `{tn}.{}` may not hold: requires `{}`", sig.name, self.snip(sp));
                 self.check(Kind::Precondition, e.span, msg, t);
             }
@@ -1671,15 +1849,13 @@ impl<'p, 'a> Lw<'p, 'a> {
         let mut new_vals = vals.clone();
         let mut writes = Vec::new();
         for (j, ae) in &places {
-            let ExprKind::Ident(n) = &ae.kind else { return self.unsup(ae.span, "inout arguments other than variables are") };
-            let Some(T::Var(ir)) = self.lookup(n) else { return self.unsup(ae.span, "this inout argument is") };
             let pt = if generic { self.ty(ae) } else { fi.params[*j].1.clone() };
             let nv = self.temp(&pt, ae.span)?;
             self.emit(S::Havoc(nv.clone()));
             let f = self.facts(&pt, &T::var(&nv), ae.span)?;
             self.emit(S::Assume(f));
             new_vals[*j] = T::var(&nv);
-            writes.push((ir, T::var(nv)));
+            writes.push((*ae, T::var(nv)));
         }
         let rty = if generic { self.ty(e) } else { fi.ret.clone() };
         let rf = self.facts(&rty, &res, e.span)?;
@@ -1687,9 +1863,7 @@ impl<'p, 'a> Lw<'p, 'a> {
         self.push();
         for (j, pn) in names.iter().enumerate() {
             self.bind(pn, new_vals[j].clone());
-            if fi.params[j].2 {
-                self.bind(&format!("old!{pn}"), vals[j].clone());
-            }
+            self.bind(&format!("old!{pn}"), vals[j].clone());
         }
         self.bind("result", res.clone());
         let mut ens = Vec::new();
@@ -1710,12 +1884,13 @@ impl<'p, 'a> Lw<'p, 'a> {
             if !sig.ensures.is_empty() {
                 self.relies.push(fi.key.clone());
             }
-            for (_, t) in self.trait_clauses(sig, st, &new_vals, Some(&res))? {
+            for (_, t) in self.trait_clauses(sig, st, &new_vals, &vals, Some(&res))? {
                 self.emit(S::Assume(t));
             }
         }
-        for (ir, v) in writes {
-            self.emit(S::Assign(ir, v));
+        // Storing into a field or an element checks the invariants of the records around it.
+        for (place, v) in writes {
+            self.change_place(place, v, true, e.span)?;
         }
         Ok(res)
     }
@@ -1988,6 +2163,7 @@ impl<'p, 'a> Lw<'p, 'a> {
         let vs = self.sort(&v, e.span)?;
         let r = self.expr(recv)?;
         let k = self.expr(&args[0].value)?;
+        self.stable_place(recv, e)?;
         let arr = T::app("Map.arr", vec![r.clone()]);
         let size = T::app("Map.size", vec![r]);
         let cell = T::app("select", vec![arr.clone(), k.clone()]);
@@ -1998,7 +2174,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 "Map.mk",
                 vec![T::app("store", vec![arr, k, T::app(format!("(as Some (Option {vs}))"), vec![nv])]), T::app("ite", vec![present, size.clone(), T::app("+", vec![size, T::int(1)])])],
             );
-            self.assign_place(recv, new)?;
+            self.change_place(recv, new, true, e.span)?;
             return Ok(T::unit());
         }
         let old = self.temp(&Ty::option(v.clone()), e.span)?;
@@ -2009,7 +2185,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             "Map.mk",
             vec![T::app("store", vec![arr, k, T::Atom(format!("(as None (Option {vs}))"))]), T::app("ite", vec![present, T::app("-", vec![size.clone(), T::int(1)]), size])],
         );
-        self.assign_place(recv, new)?;
+        self.change_place(recv, new, true, e.span)?;
         Ok(T::var(old))
     }
 
@@ -2475,7 +2651,7 @@ impl<'p, 'a> Lw<'p, 'a> {
         }
         let pvals: Vec<T> = params.iter().map(|(_, ir, _)| T::var(ir)).collect();
         if let (Some((_, sig)), Some(st)) = (&fi.trait_sig, &fi.self_ty) {
-            for (_, t) in self.trait_clauses(sig, st, &pvals, None)? {
+            for (_, t) in self.trait_clauses(sig, st, &pvals, &pvals, None)? {
                 pre.push(t);
             }
         }
@@ -2502,13 +2678,15 @@ impl<'p, 'a> Lw<'p, 'a> {
             }
             self.pop();
             if let (Some((tn, sig)), Some(st)) = (&fi.trait_sig, &fi.self_ty) {
-                for (sp, t) in self.trait_clauses(sig, st, &pvals, Some(&T::var("result")))? {
+                let entry: Vec<T> = params.iter().map(|(_, ir, _)| T::var(if inout.contains(ir) { format!("old!{ir}") } else { ir.clone() })).collect();
+                for (sp, t) in self.trait_clauses(sig, st, &pvals, &entry, Some(&T::var("result")))? {
                     let msg = format!("the impl of `{tn}.{}` for `{st}` may not satisfy the trait's `ensures {}`", sig.name, self.snip(sp));
                     posts.push((Ob { kind: Kind::Postcondition, span: d.name_span, msg }, t));
                 }
             }
         }
         let Some(b) = &d.body else { return self.unsup(d.name_span, "functions without a body are") };
+        self.held = held(&self.p.info.ann, b);
         let v = self.expr(b)?;
         if !matches!(self.ty(b), Ty::Never) {
             self.emit(S::Return(v, b.span));

@@ -17,7 +17,7 @@ verified through the trait's contracts and laws.
 | --- | --- | --- |
 | `Int`, `Bool`, `Unit` | yes | SMT `Int` with explicit i64 obligations, `Bool`, a one-value datatype |
 | `Int8` .. `UInt64` | yes | SMT `Int` with the type's bounds as facts and overflow obligations at its width; saturating, wrapping, conversions exact; bit operations and shifts through bit vectors ([integers.md](integers.md)) |
-| `List[T]` | yes | `(Seq T)`: literals, `len`, `is_empty`, `push`, `xs[i]`, `xs[i] = v` |
+| `List[T]` | yes | `(Seq T)`: literals, `len`, `is_empty`, `push`, `pop`, `xs[i]`, `xs[i] = v` |
 | `Option[T]`, `Result[T, E]` | yes | parametric datatypes; `is_some`, `is_none`, `is_ok`, `is_err` |
 | `String` | yes | SMT strings (Unicode code points, as `len` and `slice` count them at run time) |
 | string literals and patterns | yes | `"..."` and `match s { "a" => ... }` |
@@ -91,6 +91,19 @@ equations with the sort-qualified constructor (`x = (as None (Option Int))`, `x 
 rather than recognizers, because Z3 5.5 binds a parametric recognizer to the first instantiation it sees in
 a query. A generic function has no SMT function symbol: a call's result is a fresh constant constrained by the
 callee's `ensures`, so a generic function's body is never unfolded into a contract.
+
+### `inout` parameters and `inout self`
+
+A call that changes places evaluates its arguments, proves the callee's `requires`, then gives each place a
+fresh value of its type constrained by the callee's `ensures`, where `old(p)` is the value before the call. The
+place can be a variable or a field or element of one (`s.top.push(3)`, `xs[1].push(4)`): the new value is
+stored back like an assignment, so the index must be in range and the invariants of the records around it are
+obligations. So are the refinements of the changed place and of the parts around it (M0904, "this change may
+break refinement `NonEmpty[Int]` of `r.xs`"), for built-in methods and assignments to a field or element too;
+they are never assumed. Inside the callee `old(self)` is the receiver at entry, in the clauses of the trait it
+implements too. An operand that was read before a later one changes the variable (`n + bump(inout n)`) keeps
+the value it had. Rejected with M0910: a mutating trait method on a type parameter or a `dyn` value, and an
+index that the same statement or call changes.
 
 ### Lambdas
 
@@ -267,7 +280,10 @@ Which functions. The granularity is the function. A function's checks are omitte
 - its `requires` hold at run time: either they are checked (and mention no ghost function), or every call of the
   function in the program is a proved call from a function whose checks are omitted (then its `requires` checks go
   too; `main`, `@export` functions and functions used as values always keep them). This is a greatest fixed
-  point over the call graph, sound by induction on the call stack, which always starts outside proved code.
+  point over the call graph, sound by induction on the call stack, which always starts outside proved code;
+- no `drop` block can run it. After a failed check a `drop` block can read a value that breaks its refinement or
+  invariant, which the proof assumed. A `drop` block that calls a function value, or a method on a type parameter
+  or `dyn` value, could run any function, so then nothing in the program is omitted.
 
 What goes, in such a function:
 
@@ -276,6 +292,7 @@ What goes, in such a function:
 | `+ - *` overflow on `Int`, compound assignments too | the operator becomes `+%`, `-%`, `*%`, which agree when nothing overflows |
 | list read bounds `xs[i]` | the C and LLVM backends read the element directly (`CheckOutput::elided_bounds`); the interpreter's Rust indexing stays |
 | implicit narrowing to a refinement | no refinement check |
+| the refinements of a place changed in place | no check after the change; the invariants of the records around it are still checked |
 | `assert e` | becomes `assert true` |
 | `while` loop invariants and measure | removed |
 | `ensures` (`@proved` functions) | removed |
@@ -353,6 +370,13 @@ Every program in `tests/verify` is run by `cargo test -p mizan-cli --test verify
 | `53_for_loops.mz` | prove (46) | range and list `for`, `break`, `continue`, `while true` with `break` |
 | `54_for_invariant_fails.mz` | fail M0908 | a leading `assert` that is not preserved |
 | `55_try.mz` | prove (7) | `?` on `Option` and `Result` |
+| `56_inout_self.mz` | prove (28) | `inout self` methods, `old(self)`, field and element places, a trait impl, reads before a change |
+| `57_inout_self_fails.mz` | fail M0906 | a mutating method that breaks its `ensures` |
+| `58_inout_self_invariant_fails.mz` | fail M0907 | a call that breaks the invariant of the record around its receiver |
+| `59_inout_self_trait_fails.mz` | fail M0906 | `old(self)` in a trait's `ensures` |
+| `60_inout_index_changes_fails.mz` | fail M0910 | a call that changes the index of one of its places |
+| `61_refined_change.mz` | prove (18) | places of refinement types changed in place: guarded `pop`, field, element, `inout self` and `inout` of the base type |
+| `62_refined_change_fails.mz` | fail M0904 | the same changes without the guard |
 | `21_unsupported_float.mz`, `22_unsupported_loop.mz` | fail M0910 | what is still rejected (`==` on records of floats, `loop`) |
 | `v08_01_floats.mz` | prove (10) | float arithmetic, comparisons with NaN and signed zeros, `to_int`, `clamp`, `max`, `round`, a float refinement |
 | `v08_02_float_postcondition_fails.mz` | fail M0906 | `x / 2.0 * 2.0 == x` fails for a subnormal |

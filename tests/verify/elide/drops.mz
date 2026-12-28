@@ -1,0 +1,30 @@
+// Used by `elide_keeps_checks_that_drop_blocks_run` in crates/mizan-cli/tests/verify.rs. `trim`
+// keeps its list non-empty, so its check after `pop` can go. `main` is not proved and breaks the
+// refinement of `l.xs`; the `drop` block then runs `first`, whose proof assumed it.
+module elide_drops
+
+resource record Log {
+  xs: NonEmpty[Int]
+  out: Out
+  drop {
+    out.print_line("first ${first(xs)}")
+  }
+}
+
+@proved fn first(xs: NonEmpty[Int]) -> Int = xs[0]
+
+@proved fn second(xs: NonEmpty[Int]) -> Int = xs[0]
+
+@proved fn trim(inout xs: NonEmpty[Int]) -> Int {
+  if xs.len() > 1 { xs.pop() }
+  xs.len()
+}
+
+@proved fn one() -> NonEmpty[Int] = [7]
+
+fn main(sys: System) {
+  var l = Log(xs: one(), out: sys.out)
+  let k = trim(inout l.xs) + second(l.xs)
+  sys.out.print_line("${k}")
+  l.xs.pop()
+}

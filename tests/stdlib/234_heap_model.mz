@@ -20,12 +20,12 @@ fn main(sys: System) -> Unit {
     let r = seed / 65536 % 100
     if r < 55 {
       let v = seed / 256 % 2001 - 1000
-      Heap.push(inout h, x: v)
+      h.push(v)
       model.push(v)
       model = model.sort()
       pushes += 1
     } else {
-      match Heap.pop(inout h) {
+      match h.pop() {
         Some(x) => {
           if model.len() == 0 or model[0] != x { mismatches += 1 }
           checksum = (checksum * 31 + x + 1000) % 1000000007

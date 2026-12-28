@@ -55,6 +55,25 @@ fn a_failed_write_ends_the_program_with_an_error() {
     }
 }
 
+/// Output is flushed before a wait, where nobody can be told that it failed. That failure is kept.
+#[test]
+fn a_write_that_fails_before_a_wait_is_reported() {
+    let waits = [
+        ("sleep", "  sys.clock.sleep(1.millis)\n"),
+        ("tasks", "  scope(deadline: none) { s =>\n    let (tx, rx) = channel[Int](capacity: 1)\n    s.spawn(fn() {\n      sys.clock.sleep(1.millis)\n      let _ = tx.send(1)\n    })\n    let _ = rx.recv()\n  }\n"),
+        ("run", "  let _ = sys.process.run(\"true\", [])\n"),
+    ];
+    for (name, wait) in waits {
+        for (end, code, err) in [("", 1, "error: cannot write to standard output: No space left on device (os error 28)\n"), ("  match sys.out.flush() {\n    Ok(_) => ()\n    Err(_) => sys.process.exit(3)\n  }\n", 3, "")] {
+            let src = format!("fn main(sys: System) -> Unit {{\n  sys.out.print_line(\"lost\")\n{wait}{end}}}\n");
+            for (how, mut cmd) in programs(&format!("wait_{name}{code}"), &src) {
+                let o = cmd.stdout(full()).output().unwrap();
+                assert_eq!((o.status.code(), &*String::from_utf8_lossy(&o.stderr)), (Some(code), err), "{how}, {name}");
+            }
+        }
+    }
+}
+
 #[test]
 fn flush_returns_the_failure() {
     // The second program fails while printing, long before `flush`.
