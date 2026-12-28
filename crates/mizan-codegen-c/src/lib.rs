@@ -36,7 +36,7 @@ pub const BUILTINS: &[&str] = &[
     "deduped", "zip", "enumerate", "flat_map", "list_find", "index_where", "count", "chunks", "windows", "list_slice",
     "list_sum", "list_checked_sum", "list_sum_float", "list_min", "list_max", "index_of", "compare", "hash",
     // concurrency (conc.c)
-    "spawn", "map_result", "start", "send", "try_send", "close", "recv", "par_map",
+    "spawn", "spawn_isolated", "cancel", "map_result", "start", "send", "try_send", "close", "recv", "par_map",
     // sets (maps with unit values) and more map operations (std.c)
     "to_set", "map_get_or", "map_merged", "set_contains", "set_len", "set_is_empty", "set_to_list", "set_union",
     "set_intersection", "set_difference", "set_is_subset",
@@ -418,7 +418,7 @@ fn wasm_rejected_builtin(m: &str) -> Option<(&'static str, &'static str)> {
 
 /// Built-ins of structured concurrency: a wasm module that uses them switches stacks.
 fn wasm_task_builtin(m: &str) -> bool {
-    matches!(m, "spawn" | "map_result" | "start" | "send" | "try_send" | "close" | "recv" | "par_map")
+    matches!(m, "spawn" | "spawn_isolated" | "cancel" | "map_result" | "start" | "send" | "try_send" | "close" | "recv" | "par_map")
 }
 
 /// The freestanding libc subset a wasm build links (see `src/wasm/`).
@@ -846,6 +846,9 @@ impl<'a> Gen<'a> {
         }
         if let Some(d) = g.descs.get("V:AskError.Failed") {
             g.init += &format!("    mz_askfail_desc = &{d};\n");
+        }
+        if let Some(d) = g.descs.get("R:TaskPanic") {
+            g.init += &format!("    mz_taskpanic_desc = &{d};\n");
         }
         for (i, (name, ename, fields)) in OS_DESCS.iter().enumerate() {
             let var = format!("D_os_{i}");
@@ -1928,7 +1931,7 @@ impl<'a> Gen<'a> {
         self.emit(&format!("{{ MzScope *volatile sc{k} = mz_scope_begin({dl});\nMzCatch cc{k};"));
         let mark = self.fx.env.len();
         let l = self.new_local(param);
-        self.emit(&format!("mz_drop({l}); sc{k}->h.rc++; {l} = mz_obj(T_SCOPE, sc{k});"));
+        self.emit(&format!("mz_drop({l}); {l} = mz_dup(mz_obj(T_SCOPE, sc{k}));"));
         let wasm_catch = if self.wasm { format!("\nmz_catch_scope(&cc{k}, sc{k}, {site});") } else { String::new() };
         self.emit(&format!("mz_catch_push(&cc{k});{wasm_catch}\nif (setjmp(cc{k}.jb) == 0) {{"));
         let saved = self.fx.ret.replace((t.clone(), lbl.clone()));

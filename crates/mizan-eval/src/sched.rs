@@ -21,7 +21,7 @@
 //! the baton, and the baton is handed over through the mutex below, which orders every access of
 //! one thread before every access of the next; that is what makes sharing them across these
 //! threads sound.
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -40,14 +40,16 @@ pub struct Wait {
 struct Task {
     name: String,
     wait: Option<Wait>,
-    done: bool,
-    cancelled: bool,
+    /// Why its blocking operations fail, once it was cancelled.
+    cancelled: Option<&'static str>,
 }
 
 struct St {
     running: usize,
     ready: VecDeque<usize>,
-    tasks: Vec<Task>,
+    /// The unfinished tasks, by id.
+    tasks: BTreeMap<usize, Task>,
+    next_task: usize,
     deadlock: Option<String>,
     next_chan: u64,
 }
@@ -59,11 +61,18 @@ pub struct Sched {
 
 /// Error text returned to a task whose scope was cancelled.
 pub const CANCELLED: &str = "task cancelled: another task of its scope failed";
+/// The same after `s.cancel()`.
+pub const STOPPED: &str = "task cancelled: its scope was cancelled";
+
+/// Does a panic with this message say that some task was cancelled?
+pub fn is_cancel(message: &str) -> bool {
+    message == CANCELLED || message == STOPPED
+}
 
 impl Sched {
     pub fn new() -> Arc<Sched> {
-        let main = Task { name: "main".into(), wait: None, done: false, cancelled: false };
-        let st = St { running: 0, ready: VecDeque::new(), tasks: vec![main], deadlock: None, next_chan: 1 };
+        let main = Task { name: "main".into(), wait: None, cancelled: None };
+        let st = St { running: 0, ready: VecDeque::new(), tasks: BTreeMap::from([(0, main)]), next_task: 1, deadlock: None, next_chan: 1 };
         Arc::new(Sched { st: Mutex::new(st), cv: Condvar::new() })
     }
 
@@ -80,13 +89,14 @@ impl Sched {
     /// Register a task; it runs when it is given the baton (see [`Sched::start`]).
     pub fn add(&self, name: impl FnOnce(usize) -> String) -> usize {
         let mut g = self.lock();
-        let id = g.tasks.len();
-        g.tasks.push(Task { name: name(id), wait: None, done: false, cancelled: false });
+        let id = g.next_task;
+        g.next_task += 1;
+        g.tasks.insert(id, Task { name: name(id), wait: None, cancelled: None });
         id
     }
 
     pub fn name(&self, id: usize) -> String {
-        self.lock().tasks[id].name.clone()
+        self.lock().tasks.get(&id).map(|t| t.name.clone()).unwrap_or_default()
     }
 
     fn wait_turn<'g>(&self, mut g: MutexGuard<'g, St>, me: usize) -> MutexGuard<'g, St> {
@@ -100,10 +110,22 @@ impl Sched {
         if let Some(d) = &g.deadlock {
             return Err(d.clone());
         }
-        if g.tasks[me].cancelled {
-            return Err(CANCELLED.into());
+        g.tasks.get(&me).and_then(|t| t.cancelled).map_or(Ok(()), |c| Err(c.into()))
+    }
+
+    /// Why `id` was cancelled, if it was.
+    pub fn cancelled(&self, id: usize) -> Option<&'static str> {
+        self.lock().tasks.get(&id).and_then(|t| t.cancelled)
+    }
+
+    pub fn deadlocked(&self) -> bool {
+        self.lock().deadlock.is_some()
+    }
+
+    fn set_wait(g: &mut St, me: usize, w: Wait) {
+        if let Some(t) = g.tasks.get_mut(&me) {
+            t.wait = Some(w);
         }
-        Ok(())
     }
 
     /// Called first by a task's thread: wait until the task is given the baton.
@@ -122,9 +144,9 @@ impl Sched {
     }
 
     fn wake_in(g: &mut St, key: u64) {
-        for i in 0..g.tasks.len() {
-            if g.tasks[i].wait.as_ref().is_some_and(|w| w.keys.contains(&key)) {
-                g.tasks[i].wait = None;
+        for (&i, t) in &mut g.tasks {
+            if t.wait.as_ref().is_some_and(|w| w.keys.contains(&key)) {
+                t.wait = None;
                 g.ready.push_back(i);
             }
         }
@@ -140,17 +162,17 @@ impl Sched {
     pub fn block(&self, me: usize, w: Wait) -> Result<(), String> {
         let mut g = self.lock();
         Self::outcome(&g, me)?;
-        g.tasks[me].wait = Some(w);
+        Self::set_wait(&mut g, me, w);
         let g = self.next(g);
         let g = self.wait_turn(g, me);
         Self::outcome(&g, me)
     }
 
-    /// Like [`Sched::block`], but ignores deadlock and cancellation: used to wait for the tasks
+    /// Like [`Sched::block`], but it reports neither deadlock nor cancellation (which wake it): used to wait for the tasks
     /// of a scope, which must always finish before the scope does.
     pub fn block_always(&self, me: usize, w: Wait) {
         let mut g = self.lock();
-        g.tasks[me].wait = Some(w);
+        Self::set_wait(&mut g, me, w);
         let g = self.next(g);
         drop(self.wait_turn(g, me));
     }
@@ -163,20 +185,20 @@ impl Sched {
     /// `me` has finished: wake its joiners and hand the baton on.
     pub fn finish(&self, me: usize) {
         let mut g = self.lock();
-        g.tasks[me].done = true;
+        g.tasks.remove(&me);
         Self::wake_in(&mut g, TASK_KEY + me as u64);
         drop(self.next(g));
     }
 
-    /// Cancel unfinished tasks: their current and future blocking operations fail.
-    pub fn cancel(&self, ids: &[usize]) {
+    /// Cancel unfinished tasks: their current and future blocking operations fail, with `why`.
+    pub fn cancel(&self, ids: &[usize], why: &'static str) {
         let mut g = self.lock();
+        let g = &mut *g;
         for &i in ids {
-            if !g.tasks[i].done {
-                g.tasks[i].cancelled = true;
-                if g.tasks[i].wait.take().is_some() {
-                    g.ready.push_back(i);
-                }
+            let Some(t) = g.tasks.get_mut(&i).filter(|t| t.cancelled.is_none()) else { continue };
+            t.cancelled = Some(why);
+            if t.wait.take().is_some() {
+                g.ready.push_back(i);
             }
         }
     }
@@ -185,10 +207,11 @@ impl Sched {
     fn next<'g>(&self, mut g: MutexGuard<'g, St>) -> MutexGuard<'g, St> {
         loop {
             let now = Instant::now();
-            for i in 0..g.tasks.len() {
-                if g.tasks[i].wait.as_ref().and_then(|w| w.until).is_some_and(|u| u <= now) {
-                    g.tasks[i].wait = None;
-                    g.ready.push_back(i);
+            let st = &mut *g;
+            for (&i, t) in &mut st.tasks {
+                if t.wait.as_ref().and_then(|w| w.until).is_some_and(|u| u <= now) {
+                    t.wait = None;
+                    st.ready.push_back(i);
                 }
             }
             if let Some(n) = g.ready.pop_front() {
@@ -196,24 +219,23 @@ impl Sched {
                 self.cv.notify_all();
                 return g;
             }
-            if let Some(u) = g.tasks.iter().filter_map(|t| t.wait.as_ref().and_then(|w| w.until)).min() {
+            if let Some(u) = g.tasks.values().filter_map(|t| t.wait.as_ref().and_then(|w| w.until)).min() {
                 let d = u.saturating_duration_since(now);
                 g = self.cv.wait_timeout(g, d).map(|r| r.0).unwrap_or_else(|e| e.into_inner().0);
                 continue;
             }
-            let waiting: Vec<usize> = (0..g.tasks.len()).filter(|&i| g.tasks[i].wait.is_some()).collect();
-            if waiting.is_empty() {
+            let mut msg = String::from("deadlock: every task is blocked");
+            let st = &mut *g;
+            for (&i, t) in &mut st.tasks {
+                if let Some(w) = t.wait.take() {
+                    msg += &format!("\n{} waits to {}", t.name, w.what);
+                    st.ready.push_back(i);
+                }
+            }
+            if st.ready.is_empty() {
                 return g;
             }
-            let mut msg = String::from("deadlock: every task is blocked");
-            for &i in &waiting {
-                msg += &format!("\n{} waits to {}", g.tasks[i].name, g.tasks[i].wait.as_ref().map(|w| w.what.as_str()).unwrap_or(""));
-            }
-            g.deadlock.get_or_insert(msg);
-            for i in waiting {
-                g.tasks[i].wait = None;
-                g.ready.push_back(i);
-            }
+            st.deadlock.get_or_insert(msg);
         }
     }
 }

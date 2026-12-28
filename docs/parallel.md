@@ -115,8 +115,10 @@ reaches as **shared** (`mz_share`): its reference count gets a high flag bit and
 changed with atomic operations. Every other object belongs to one task and keeps a plain count, so
 code that shares nothing runs as before. Copy on write stays correct: an object is changed in place
 only when its count (without the flag) is 1, read with acquire ordering, which is the rule of Rust's
-`Arc::get_mut`. Channel ends, tasks, scopes and actors are shared from birth. The deterministic
-schedule marks nothing.
+`Arc::get_mut`. Channel ends, tasks, scopes, actors and
+sockets are shared from birth. An object that is down to one reference is plain again before it is
+changed in place, so a shared object never holds an unshared one. The deterministic schedule marks
+values too, because regions (above) need to know.
 
 The alternatives were measured on the development machine (4 cores, GCC 13; other builds were
 running, so wall times are noisy):
@@ -150,7 +152,89 @@ scheduler), now fixed.
 - `parallel_stress` (`crates/mizan-cli/tests/parallel/stress.mz`): 16 producers, 4 workers selecting
   with `closed` and `after` arms, an actor whose total is checked against main's, and 20 tasks
   cancelled by a sibling's panic; 30 runs per backend give the interpreter's output.
+- `isolated_tasks_on_both_schedules`: programs 330-336 (contained panics, `s.cancel()`, joining a
+  cancelled task, deadlock) and `isolated.mz` (400 isolated tasks, half of which panic while they
+  change values shared through a channel and an actor), in both backends and schedules; the C build
+  runs under AddressSanitizer. Several of them run under ThreadSanitizer too.
+- `contained_panics_leak_nothing`: see "Memory" above.
 - `schedule_flag_and_variable`: `--schedule deterministic` and `MIZAN_SCHEDULE`.
+
+## Contained panics: `s.spawn_isolated`
+
+A panic in a task cancels its siblings and ends the scope. That is the right default, but a server
+must not end because one request had a bad index. `s.spawn_isolated(f)` starts a task whose panic
+stays in it:
+
+```mizan
+fn total(xs: List[Int]) -> Int = xs[0] + xs[1]
+
+fn report(out: Out, xs: List[Int]) {
+  scope(deadline: 5.seconds) { s =>
+    let t = s.spawn_isolated(fn() => total(xs))
+    match t.join() {
+      Ok(n) => { let _ = out.print_line("total ${n}") }
+      Err(p) => { let _ = out.print_line("failed: ${p.message} at ${p.location}") }
+    }
+  }
+}
+```
+
+`f` returns `T`, and the task is a `Task[Result[T, TaskPanic]]`. The prelude has
+`record TaskPanic { message: String, location: String, notes: List[String] }`: the panic's
+message, its `file:line:col`, and its `=` notes.
+
+- **Never lost.** A contained panic is written to stderr when it happens, whether or not anyone
+  joins the task: the usual text and the line
+  `= contained in task #1 (spawned at f.mz:9:13)`, which is not in `notes`. The program's exit
+  status is not affected. The scope goes on, and so do the siblings.
+- **What is inside is contained too.** Scopes the task opens cancel their tasks and raise the panic
+  in it, as always; the deadline of such a scope, and a panic of a `par_map` worker, end the
+  isolated task and no more. A `drop` block that panics while it unwinds is a note on the first panic.
+- **Cancellation is not a panic.** The task is cancelled with its scope like any other. A task that
+  ends because it was cancelled is not reported, and `join` on it raises the cancellation instead of
+  giving `Err`. The end of a scope passes the cancellation of its own task on to the tasks it waits
+  for.
+- **A deadlock is not contained**, because it concerns every task: it ends the program as before.
+- **Values.** A task works on its own values, so a panic can leave none of them half changed for
+  someone else. What is shared stays usable: a value sent to a channel before the panic is there,
+  the channel is closed if the task held its last sender, and a socket is open as long as someone
+  else holds it. A panic in an actor's handler belongs to the actor, not to the task that sent the
+  message, also when the actor was started by an isolated task (docs/DESIGN.md).
+- **Still fatal**: running out of memory (exit status 1) and running out of the C stack in native
+  programs (the call-depth limit of 10 000 is an ordinary panic and is contained).
+
+`s.cancel()` cancels the unfinished tasks of a scope from its body: their blocked and later blocking
+operations fail with `task cancelled: its scope was cancelled`. A task spawned afterwards never
+starts, and the resources given to it drop. The scope itself has not failed: it waits for its tasks
+and gives its value, unless a task panicked for another reason.
+
+### Memory
+
+A native panic jumps out of C frames with `longjmp`, so the references those frames held are not
+dropped one by one. That does not matter when the program ends. A server may see millions of
+contained panics, so an isolated task, and every task and `par_map` worker below one, has a
+**region** (`runtime.c`): a list of the memory blocks only this task owns, and a count of the
+references it holds to values shared with other tasks. When the task ends, by a panic or not, the
+region drops those references and frees those blocks. A value that crosses to another task leaves
+the region. The bookkeeping costs 24 bytes for each block and a hash table update for each change of a
+shared value's reference count, in these tasks only; elsewhere an allocation pays for one test.
+Finished tasks are forgotten once nobody can join them, in both kinds of task.
+
+`contained_panics_leak_nothing` runs `crates/mizan-cli/tests/parallel/contained.mz`, whose tasks
+hold a resource, records with shared strings, an actor with state, a channel, a blocked task and an
+isolated task that panics as well. Peak memory of an earlier program of this kind (20 map entries,
+40 records and an inner task for each panic), 4 threads:
+
+| Backend, schedule | 1 000 panics | 1 000 000 panics |
+|---|---|---|
+| C, deterministic | 2.1 MiB | 2.3 MiB |
+| C, parallel | 2.1 MiB | 2.9 MiB |
+| LLVM, deterministic | 2.1 MiB | 2.3 MiB |
+| LLVM, parallel | 2.1 MiB | 3.1 MiB |
+
+What still leaks: a handler that panics in an actor that was *not* started by an isolated task loses
+the values that handler and the actor's state held, once for each actor, since a failed actor runs
+nothing more.
 
 ## `s.par_map(xs, f)`
 

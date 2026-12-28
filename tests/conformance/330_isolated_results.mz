@@ -1,0 +1,55 @@
+// A task started with `spawn_isolated` contains its panic: `join` gives a `Result` whose `Err`
+// says what happened and where. Each panic is also written to stderr, and the scope goes on.
+// expect-output: ok 14
+// expect-output: panicked: precondition failed: `n % 2 == 0` at 330_isolated_results.mz:31:28 notes ["where n = 1", "the caller of `half` must ensure it"]
+// expect-output: ok 17
+// expect-output: panicked: index 3 is out of bounds for a list of length 3 at 330_isolated_results.mz:30:13 notes []
+// expect-output: panicked: index 4 is out of bounds for a list of length 3 at 330_isolated_results.mz:30:13 notes []
+// expect-output: still here
+// expect-stderr: panic: precondition failed: `n % 2 == 0`
+// expect-stderr: = contained in task #2
+// expect-stderr: panic: index 3 is out of bounds for a list of length 3
+// expect-stderr: = contained in task #4
+// expect-stderr: panic: index 4 is out of bounds for a list of length 3
+// expect-stderr: = contained in task #5
+module main
+
+record Job {
+  id: Int
+  tags: List[String]
+}
+
+fn half(n: Int) -> Int
+  requires n % 2 == 0
+{
+  n / 2
+}
+
+fn work(j: Job) -> Int {
+  let text = "job ${j.id}" + j.tags.join("-")
+  let tag = j.tags[j.id]
+  text.len() + tag.len() + half(j.id)
+}
+
+// Without the directories of the path, which depend on where the program is checked.
+fn tail(s: String) -> String = s.split("/").last().or("")
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  scope(deadline: none) { s =>
+    var ts = []
+    for i in 0..<5 {
+      ts.push(s.spawn_isolated(fn() => work(Job(id: i, tags: ["a", "bb", "ccc"]))))
+    }
+    for t in ts {
+      match t.join() {
+        Ok(n) => { let _ = sys.out.print_line("ok ${n}") }
+        Err(p) => {
+          let _ = sys.out.print_line(
+            "panicked: ${p.message} at ${tail(p.location)} notes ${p.notes.map(fn(n) => n.split(" (")[0])}",
+          )
+        }
+      }
+    }
+  }
+  sys.out.print_line("still here")
+}

@@ -45,6 +45,12 @@ enum AskError {
 record Full {
   capacity: Int
 }
+
+record TaskPanic {
+  message: String
+  location: String
+  notes: List[String]
+}
 "#;
 
 /// What a name, call or member access resolved to. Types may mention type parameters of

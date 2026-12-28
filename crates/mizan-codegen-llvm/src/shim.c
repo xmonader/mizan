@@ -14,7 +14,7 @@ void mzl_disown(int64_t k) { mz_disown(k); }
 void mzl_enter(const char *s) { mz_enter(s); }
 void mzl_leave(void) { mz_depth--; }
 void mzl_kstr(V *o, const char *s, int64_t n) { *o = mz_str_imm(s, n); }
-void *mzl_sb_new(void) { MzSB *b = malloc(sizeof *b); sb_init(b); return b; }
+void *mzl_sb_new(void) { MzSB *b = mz_alloc(sizeof *b); sb_init(b); return b; }
 void mzl_sb_put(void *b, const char *s, int64_t n) { sb_put((MzSB *)b, s, (size_t)n); }
 void mzl_sb_show(void *b, V *v) { sb_show((MzSB *)b, *v, 1); }
 void mzl_sb_done(void *b, V *o) { *o = sb_done((MzSB *)b); free(b); }
@@ -94,7 +94,7 @@ const char *mzl_fmt_nodec(int64_t p, int64_t mv) { snprintf(mzl_nb, sizeof mzl_n
 void mzl_main_result(V *r) { mz_main_result(*r); }
 int64_t mzl_ms(V *v) { return mz_ms(*v); }
 void *mzl_scope_begin(int64_t dl) { return mz_scope_begin(dl); }
-void mzl_scope_obj(V *o, void *sc) { ((MzScope *)sc)->h.rc++; *o = mz_obj(T_SCOPE, sc); }
+void mzl_scope_obj(V *o, void *sc) { *o = mz_dup(mz_obj(T_SCOPE, sc)); }
 void mzl_catch_push(void *c) { mz_catch_push((MzCatch *)c); }
 void mzl_catch_pop(void *c) { mz_catch_pop((MzCatch *)c); }
 void mzl_scope_end(V *o, void *sc, V *v, int caught, const char *s) { *o = mz_scope_end((MzScope *)sc, *v, caught ? mz_caught : NULL, s); }

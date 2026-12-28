@@ -1,0 +1,64 @@
+// `s.cancel()`: blocked tasks unwind, tasks inside them too; a task spawned later never starts,
+// and what it was given drops. The scope still returns its value.
+// expect-output: waiting with a
+// expect-output: drop b
+// expect-output: drop inner
+// expect-output: drop inner2
+// expect-output: drop a
+// expect-output: scope gave 42
+module main
+
+resource record Guard {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+fn say(out: Out, s: String) {
+  let _ = out.print_line(s)
+}
+
+fn pick(xs: List[Int], i: Int) -> Int = xs[i]
+
+fn show(r: Result[Int, TaskPanic]) -> String = match r {
+  Ok(n) => "ok ${n}"
+  Err(p) => "contained ${p.message}"
+}
+
+fn main(sys: System) -> Unit {
+  let (tx, rx) = channel[Int](capacity: 1)
+  let (ready, started) = channel[Int](capacity: 2)
+  let n = scope(deadline: none) { s =>
+    let a = Guard(name: "a", out: sys.out)
+    let t = s.spawn_isolated(fn() {
+      say(sys.out, s: "waiting with ${a.name}")
+      let r = scope(deadline: none) { inner =>
+        let u = inner.spawn(fn() {
+          let g = Guard(name: "inner", out: sys.out)
+          ready.send(1)
+          rx.recv().or(0)
+        })
+        let v = inner.spawn_isolated(fn() {
+          let g = Guard(name: "inner2", out: sys.out)
+          ready.send(1)
+          rx.recv().or(0)
+        })
+        7
+      }
+      say(sys.out, s: "never ${r}")
+      r
+    })
+    let k = started.recv().or(0) + started.recv().or(0)
+    s.cancel()
+    let b = Guard(name: "b", out: sys.out)
+    let w = s.spawn(fn() {
+      say(sys.out, s: "never ${b.name}")
+      1
+    })
+    s.cancel()
+    40 + k
+  }
+  say(sys.out, s: "scope gave ${n}")
+}

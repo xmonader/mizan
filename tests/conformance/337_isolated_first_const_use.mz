@@ -1,0 +1,51 @@
+// A constant is evaluated once, at its first use. When that is in an isolated task that then
+// panics, the constant outlives the task: later uses read the same value.
+// expect-output: contained index 9 is out of bounds for a list of length 1
+// expect-output: contained index 9 is out of bounds for a list of length 1
+// expect-output: ["alpha", "beta", "alpha"] {"k": [1, 2, 3]} Row(name: "row", cells: [["a"], ["b"]])
+// expect-output: 3000
+module main
+
+record Row {
+  name: String
+  cells: List[List[String]]
+}
+
+const WORDS: List[String] = ["al" + "pha", "be" + "ta", "al" + "pha"]
+
+const TABLE: Map[String, List[Int]] = Map.from([("k", [3, 1, 2].sorted())])
+
+const ROW: Row = Row(name: "r" + "ow", cells: [["a"], ["b"]])
+
+const LATE: List[Int] = (0..<1000).to_list()
+
+fn touch(i: Int) -> Int {
+  let n = WORDS.len() + TABLE.len() + ROW.cells.len()
+  var copy = WORDS
+  copy.push("mine ${n}")
+  [n][i]
+}
+
+fn show(r: Result[Int, TaskPanic]) -> String = match r {
+  Ok(n) => "ok ${n}"
+  Err(p) => "contained ${p.message}"
+}
+
+fn main(sys: System) -> Unit {
+  scope(deadline: 10.seconds) { s =>
+    for _ in 0..<2 {
+      let t = s.spawn_isolated(fn() => touch(9))
+      sys.out.print_line(show(t.join()))
+    }
+    sys.out.print_line("${WORDS} ${TABLE} ${ROW}")
+    var ts = []
+    for i in 0..<3 {
+      ts.push(s.spawn_isolated(fn() => LATE.len() + LATE[0]))
+    }
+    var sum = 0
+    for t in ts {
+      sum += t.join().or(0)
+    }
+    sys.out.print_line("${sum}")
+  }
+}
