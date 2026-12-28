@@ -1,0 +1,41 @@
+// expect-output: [8] 33 10
+// expect-output: Some(20) None
+// expect-output: Ok(5) 10
+// A parameter or an actor field may have the name of a constant; there, the name means the parameter
+// or the field.
+const N: Int = 10
+
+const F: fn(Int) -> Int = fn(x) => x
+
+fn g(N: Int, F: fn(Int) -> Int) -> Int
+  requires N < 100
+= F(N) + ({
+  N
+})
+
+type Op = fn(List[Int]) -> Option[Int]
+
+// A function type may have a name, and the function may loop and return early.
+const FIRST_BIG: Op = fn(xs) {
+  for x in xs {
+    if x > N { return Some(x) }
+  }
+  None
+}
+
+actor Counter {
+  var N: Int = 1
+  on add(by: Int) -> Int {
+    N += by
+    N
+  }
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${[7].map(fn(N) => N + 1)} ${g(3, F: fn(x) => x * N)} ${N}")
+  sys.out.print_line("${FIRST_BIG([1, 20, 30])} ${FIRST_BIG([])}")
+  scope(deadline: none) { s =>
+    let c = s.start(Counter())
+    sys.out.print_line("${c.ask(add(4))} ${N}")
+  }
+}

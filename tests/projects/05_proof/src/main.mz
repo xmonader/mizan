@@ -8,6 +8,6 @@ fn to_percent(x: Int) -> Percent
   clamp(x, lo: 0, hi: 100)
 }
 
-pub fn main(sys: System) -> Result[Unit, IoError] {
+pub fn main(sys: System) -> Unit {
   sys.out.print_line("${to_percent(250)}")
 }

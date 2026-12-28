@@ -10,7 +10,7 @@ import std.csv.{Csv, CsvOptions}
 // Line breaks shown as text: `|` ends a row (CRLF), `<LF>` and `<CR>` are the bare characters.
 fn show(s: String) -> String = s.replace("\r\n", "|").replace("\n", "<LF>").replace("\r", "<CR>")
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   sys.out.print_line(show(Csv.stringify([["plain", "two words", "9"]])))
   sys.out.print_line(show(Csv.stringify([["a,b", "say \"hi\"", "x\ny", "cr\rhere"]])))
   sys.out.print_line(show(Csv.stringify([["", "", ""], ["x", ""]])))
@@ -18,5 +18,4 @@ fn main(sys: System) -> Result[Unit, String] {
   sys.out.print_line(show(Csv.stringify([])) + "end")
   let tsv = CsvOptions(delimiter: "\t", same_width: false)
   sys.out.print_line(show(Csv.stringify_with([["a,b", "c\td", "e"]], opts: tsv)))
-  Ok(())
 }

@@ -13,7 +13,7 @@ resource record Handle {
   name: String
   out: Out
   drop {
-    let _ = out.print_line("drop ${name}")
+    out.print_line("drop ${name}")
   }
 }
 
@@ -32,11 +32,11 @@ fn main(sys: System) -> Unit {
     let worker = s.spawn(fn() {
       let w1 = open(sys.out, name: "w1")
       let w2 = open(sys.out, name: "w2")
-      let _ = sys.out.print_line("worker waits")
+      sys.out.print_line("worker waits")
       rx.recv()
     })
     let failing = s.spawn(fn() {
-      let _ = sys.out.print_line("failing task starts")
+      sys.out.print_line("failing task starts")
       overflow(open(sys.out, name: "f1"), n: 1)
     })
     failing.join()

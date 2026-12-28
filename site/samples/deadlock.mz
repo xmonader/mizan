@@ -1,6 +1,6 @@
 module main
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let (tx, rx) = channel[Int](capacity: 1)
   let n = scope(deadline: 5.seconds) { s =>
     let t = s.spawn(fn() => rx.recv())

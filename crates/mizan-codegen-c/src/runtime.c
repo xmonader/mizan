@@ -38,7 +38,7 @@ enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_M
        file systems (os.c) */
     T_OS };
 enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD, CAP_CLOCK, CAP_ENV, CAP_PROCESS, CAP_RANDOM };
-enum { VID_SOME, VID_NONE, VID_OK, VID_ERR };
+enum { VID_NONE, VID_SOME, VID_ERR, VID_OK };
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW, OP_ADDS, OP_SUBS, OP_MULS };
 #define MZ_ISSIZED(t) ((t) >= T_I8 && (t) <= T_U64)
 #define MZ_ISINT(t) ((t) == T_INT || MZ_ISSIZED(t))
@@ -711,6 +711,8 @@ static int mz_cmp(V a, V b) {
         case T_I8: case T_I16: case T_I32: case T_I64: case T_U8: case T_U16: case T_U32: return mz_c3(a.u.i, b.u.i);
         case T_U64: { uint64_t x = (uint64_t)a.u.i, y = (uint64_t)b.u.i; return x < y ? -1 : x > y; }
         case T_FLOAT: {
+            /* Every NaN is the same and comes last: its sign depends on how it was computed. */
+            if (a.u.f != a.u.f || b.u.f != b.u.f) return (a.u.f != a.u.f) - (b.u.f != b.u.f);
             int64_t x, y;
             memcpy(&x, &a.u.f, 8); memcpy(&y, &b.u.f, 8);
             x ^= (int64_t)(((uint64_t)(x >> 63)) >> 1);
@@ -748,7 +750,8 @@ static int mz_cmp(V a, V b) {
         }
         case T_VAR: {
             int c = mz_strcmp3(AGG(a)->d->ename, AGG(b)->d->ename);
-            if (!c) c = mz_strcmp3(AGG(a)->d->name, AGG(b)->d->name);
+            /* variant ids follow the declaration; None < Some and Err < Ok */
+            if (!c) c = mz_c3(AGG(a)->d->vid, AGG(b)->d->vid);
             return c ? c : mz_cmp_seq(AGG(a)->f, AGG(a)->d->n, AGG(b)->f, AGG(b)->d->n);
         }
         case T_DYN: {
@@ -792,24 +795,76 @@ static int mz_eq(V a, V b) {
     }
     return mz_cmp(a, b) == 0 && mz_rank(a) == mz_rank(b);
 }
+/* `order_key` of the types that define one (`impl Ord`), registered before the program starts. */
+typedef struct { const char *type; MzFnPtr key; } MzOrderKey;
+static MzOrderKey *mz_order_keys;
+static int mz_n_order_keys;
+static void mz_order_key(const char *type, MzFnPtr key) {
+    mz_order_keys = mz_realloc(mz_order_keys, (size_t)(mz_n_order_keys + 1) * sizeof(MzOrderKey));
+    mz_order_keys[mz_n_order_keys++] = (MzOrderKey){type, key};
+}
+/* v (borrowed) with every value whose type defines an `order_key` replaced by its key, so that
+ * mz_cmp gives the order of v's type; owned. The interpreter's `order_form`. */
+static V mz_order_form(V v, const char *site) {
+    if (!mz_n_order_keys) return mz_dup(v);
+    switch (v.t) {
+    case T_LIST: case T_TUPLE: {
+        MzVec *o = mz_vec_new(VEC(v)->len);
+        for (int64_t i = 0; i < VEC(v)->len; i++) mz_vec_push(o, mz_order_form(VEC(v)->a[i], site));
+        return mz_obj(v.t, o);
+    }
+    case T_MAP: {
+        MzVec *o = mz_vec_new(MAP(v)->len * 2);
+        for (int64_t i = 0; i < MAP(v)->len; i++) { mz_vec_push(o, mz_order_form(MAP(v)->k[i], site)); mz_vec_push(o, mz_order_form(MAP(v)->v[i], site)); }
+        return mz_obj(T_LIST, o);
+    }
+    case T_REC: case T_VAR: {
+        const MzDesc *d = AGG(v)->d;
+        const char *n = d->ename ? d->ename : d->name;
+        for (int i = 0; i < mz_n_order_keys; i++) {
+            if (strcmp(mz_order_keys[i].type, n)) continue;
+            V args[1] = {mz_dup(v)};
+            V k = mz_order_keys[i].key(NULL, args, site), f = mz_order_form(k, site);
+            mz_drop(k);
+            return f;
+        }
+        V c = mz_agg(v.t, d, AGG(v)->f);
+        for (int i = 0; i < d->n; i++) AGG(c)->f[i] = mz_order_form(AGG(v)->f[i], site);
+        return c;
+    }
+    default: return mz_dup(v);
+    }
+}
+/* the order of the type of a and b */
+static int mz_order(V a, V b, const char *site) {
+    if (!mz_n_order_keys) return mz_cmp(a, b);
+    V x = mz_order_form(a, site), y = mz_order_form(b, site);
+    int c = mz_cmp(x, y);
+    mz_drop(x); mz_drop(y);
+    return c;
+}
 static int mz_cmpop(int op, V a, V b) {
     if (a.t == T_INT && b.t == T_INT) {
         switch (op) { case 0: return a.u.i < b.u.i; case 1: return a.u.i <= b.u.i; case 2: return a.u.i > b.u.i; default: return a.u.i >= b.u.i; }
     }
     if (a.t == T_FLOAT && b.t == T_FLOAT && (isnan(a.u.f) || isnan(b.u.f))) return 0;
-    int o = mz_cmp(a, b);
+    int o = mz_order(a, b, "");
     switch (op) { case 0: return o < 0; case 1: return o <= 0; case 2: return o > 0; default: return o >= 0; }
 }
 
 /* ---------- maps ---------- */
 static int64_t mz_map_find(MzMap *m, V k) {
     int64_t lo = 0, hi = m->len;
+    int keyed = mz_n_order_keys > 0;
+    if (keyed) k = mz_order_form(k, "");
     while (lo < hi) {
         int64_t mid = lo + (hi - lo) / 2;
-        int c = mz_cmp(m->k[mid], k);
-        if (c == 0) return mid;
+        int c;
+        if (keyed) { V x = mz_order_form(m->k[mid], ""); c = mz_cmp(x, k); mz_drop(x); } else c = mz_cmp(m->k[mid], k);
+        if (c == 0) { lo = -mid - 1; break; }
         if (c < 0) lo = mid + 1; else hi = mid;
     }
+    if (keyed) mz_drop(k);
     return -lo - 1;
 }
 /* m unique; k and v owned */
@@ -1527,29 +1582,48 @@ static void mz_msort(MzKV *a, MzKV *tmp, int64_t n) {
     while (j < n) tmp[k++] = a[j++];
     memcpy(a, tmp, (size_t)n * sizeof(MzKV));
 }
-static V mz_sorted(V r, V f, int by, const char *site) {
+/* Write the elements of `r` to `to` in order; the references are not counted again. Finding the
+ * keys may panic, before anything is written. */
+static void mz_sort_to(V r, V f, int by, V *to, const char *site) {
     int64_t n = VEC(r)->len;
     MzKV *kv = mz_alloc((size_t)n * sizeof(MzKV)), *tmp = mz_alloc((size_t)n * sizeof(MzKV));
     for (int64_t i = 0; i < n; i++) {
         kv[i].val = VEC(r)->a[i];
         if (by) { V args[1] = {mz_dup(kv[i].val)}; kv[i].key = mz_call(f, args, site); } else kv[i].key = kv[i].val;
+        if (mz_n_order_keys) { V k = mz_order_form(kv[i].key, site); if (by) mz_drop(kv[i].key); kv[i].key = k; }
     }
     mz_msort(kv, tmp, n);
-    MzVec *o = mz_vec_new(n);
-    for (int64_t i = 0; i < n; i++) { mz_vec_push(o, mz_dup(kv[i].val)); if (by) mz_drop(kv[i].key); }
+    for (int64_t i = 0; i < n; i++) { to[i] = kv[i].val; if (by || mz_n_order_keys) mz_drop(kv[i].key); }
     free(kv); free(tmp);
+}
+static V mz_sorted(V r, V f, int by, const char *site) {
+    int64_t n = VEC(r)->len;
+    MzVec *o = mz_vec_new(n);
+    mz_sort_to(r, f, by, o->a, site);
+    for (int64_t i = 0; i < n; i++) mz_dup(o->a[i]);
+    o->len = n;
     return mz_obj(T_LIST, o);
 }
-BI(sort) { UNUSED; if (r.t == T_LIST) return mz_sorted(r, MZ_UNIT, 0, site); mz_nomethod("sort", r, site); }
-BI(sort_by) { UNUSED; if (r.t == T_LIST) return mz_sorted(r, a0, 1, site); mz_nomethod("sort_by", r, site); }
+BI(compare) { UNUSED; return mz_int(mz_order(r, a0, site)); }
+/* FNV-1a (64 bit) of the value's text */
+BI(hash) {
+    UNUSED;
+    MzSB b; sb_init(&b); sb_show(&b, r, 1);
+    uint64_t h = 0xcbf29ce484222325u;
+    for (size_t i = 0; i < b.n; i++) h = (h ^ (unsigned char)b.p[i]) * 0x100000001b3u;
+    free(b.p);
+    return mz_int((int64_t)h);
+}
+BI(sorted) { UNUSED; if (r.t == T_LIST) return mz_sorted(r, MZ_UNIT, 0, site); mz_nomethod("sorted", r, site); }
+BI(sorted_by) { UNUSED; if (r.t == T_LIST) return mz_sorted(r, a0, 1, site); mz_nomethod("sorted_by", r, site); }
 static V mz_slice(V r, int64_t from, int64_t to) {
     MzVec *o = mz_vec_new(to - from);
     for (int64_t i = from; i < to; i++) mz_vec_push(o, mz_dup(VEC(r)->a[i]));
     return mz_obj(T_LIST, o);
 }
-BI(reverse) {
+BI(reversed) {
     UNUSED;
-    if (r.t != T_LIST) mz_nomethod("reverse", r, site);
+    if (r.t != T_LIST) mz_nomethod("reversed", r, site);
     MzVec *o = mz_vec_new(VEC(r)->len);
     for (int64_t i = VEC(r)->len - 1; i >= 0; i--) mz_vec_push(o, mz_dup(VEC(r)->a[i]));
     return mz_obj(T_LIST, o);
@@ -1588,17 +1662,38 @@ BI(join) {
     return sb_done(&b);
 }
 BI(to_list) { UNUSED; if (r.t == T_RANGE) return mz_iter_list(r, site); mz_nomethod("to_list", r, site); }
-static V mz_print(V r, V a0, int nl, const char *site) {
-    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod(nl ? "print_line" : "print", r, site);
+/* Printing is buffered and never fails itself: the errno of the first failed write is kept until
+ * `sys.out.flush()` returns it. If the program never asks, mz_out_end reports it. */
+static int mz_out_errno, mz_out_told;
+static void mz_out_lock(void) {
 #ifdef MZ_THREADS
     flockfile(stdout); /* a line printed by one task is never split by another's */
 #endif
-    if (a0.t == T_STR) fwrite(STR(a0)->s, 1, (size_t)STR(a0)->len, stdout);
-    if (nl) fputc('\n', stdout);
+}
+static void mz_out_unlock(void) {
 #ifdef MZ_THREADS
     funlockfile(stdout);
 #endif
-    return mz_ok(MZ_UNIT);
+}
+static V mz_print(V r, V a0, int nl, const char *site) {
+    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod(nl ? "print_line" : "print", r, site);
+    mz_out_lock();
+    int bad = 0;
+    if (a0.t == T_STR) bad = fwrite(STR(a0)->s, 1, (size_t)STR(a0)->len, stdout) < (size_t)STR(a0)->len;
+    if (nl) bad |= fputc('\n', stdout) == EOF;
+    if (bad && !mz_out_errno) mz_out_errno = errno ? errno : EIO;
+    mz_out_unlock();
+    return MZ_UNIT;
+}
+/* Write what is buffered; the errno of this or an earlier write, or 0. */
+static int mz_out_flush(int tell) {
+    mz_out_lock();
+    if (fflush(stdout) != 0 && !mz_out_errno) mz_out_errno = errno ? errno : EIO;
+    int e = mz_out_errno;
+    if (tell && e) { mz_out_errno = 0; mz_out_told = 1; clearerr(stdout); }
+    if (!tell && mz_out_told) e = 0;
+    mz_out_unlock();
+    return e;
 }
 BI(print_line) { UNUSED; return mz_print(r, a0, 1, site); }
 BI(print) { UNUSED; return mz_print(r, a0, 0, site); }
@@ -1608,7 +1703,6 @@ BI(print) { UNUSED; return mz_print(r, a0, 0, site); }
 #else
 #define MZ_OS_CAPS 1
 static V mz_os_read_only(V r);
-static V mz_os_read_text(V r, V a0);
 #endif
 BI(read_only) {
     UNUSED;
@@ -1618,35 +1712,23 @@ BI(read_only) {
 #endif
     mz_nomethod("read_only", r, site);
 }
-static V mz_io_error(const char *msg) { V m = mz_cstr(msg); return mz_agg(T_REC, mz_ioerror_desc, &m); }
-BI(read_text) {
+static V mz_io_error(const char *msg);
+BI(flush) {
     UNUSED;
-#if MZ_OS_CAPS
-    if (r.t == T_OS || (r.t == T_CAP && r.u.i == CAP_FSREAD)) return mz_os_read_text(r, a0);
-    mz_nomethod("read_text", r, site);
-#else
-    if (!(r.t == T_CAP && r.u.i == CAP_FSREAD)) mz_nomethod("read_text", r, site);
-    char *path = a0.t == T_STR ? STR(a0)->s : "";
-    char msg[1024];
-    FILE *f = fopen(path, "rb");
-    if (!f) { snprintf(msg, sizeof msg, "%s: %s (os error %d)", path, strerror(errno), errno); return mz_err(mz_io_error(msg)); }
-    MzSB b; sb_init(&b);
-    char buf[65536]; size_t k;
-    while ((k = fread(buf, 1, sizeof buf, f)) > 0) sb_put(&b, buf, k);
-    if (ferror(f)) {
-        int e = errno; fclose(f); free(b.p);
-        snprintf(msg, sizeof msg, "%s: %s (os error %d)", path, strerror(e), e);
-        return mz_err(mz_io_error(msg));
-    }
-    fclose(f);
-    if (!mz_utf8_valid((const unsigned char *)b.p, (int64_t)b.n)) {
-        free(b.p);
-        snprintf(msg, sizeof msg, "%s: stream did not contain valid UTF-8", path);
-        return mz_err(mz_io_error(msg));
-    }
-    return mz_ok(sb_done(&b));
-#endif
+    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod("flush", r, site);
+    int e = mz_out_flush(1);
+    char why[128];
+    if (e) snprintf(why, sizeof why, "%s (os error %d)", strerror(e), e);
+    return e ? mz_err(mz_io_error(why)) : mz_ok(MZ_UNIT);
 }
+/* The exit code of a program that would end with `code`. */
+static int mz_out_end(int code) {
+    int e = mz_out_flush(0);
+    if (!e || code != 0) return code;
+    fprintf(stderr, "error: cannot write to standard output: %s (os error %d)\n", strerror(e), e);
+    return 1;
+}
+static V mz_io_error(const char *msg) { V m = mz_cstr(msg); return mz_agg(T_REC, mz_ioerror_desc, &m); }
 BI(flag) {
     UNUSED;
     if (r.t != T_ARGS) mz_nomethod("flag", r, site);
@@ -1770,8 +1852,7 @@ int main(int argc, char **argv) {
 #else
     mz_program();
 #endif
-    fflush(stdout);
-    return mz_exit_code;
+    return mz_out_end(mz_exit_code);
 }
 #endif
 static V mz_s_ptr_null(V a0, V a1, const char *site) { (void)a0; (void)a1; (void)site; return mz_int(0); }

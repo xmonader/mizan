@@ -26,7 +26,7 @@ macro fn fn_of(ts: Tokens) -> Type {
   var args: List[Code] = []
   while not at_end(c) {
     args.push(parse_expr(inout c))
-    let _ = expect_text(inout c, text: ",")
+    expect_text(inout c, text: ",")
   }
   let ret = args.pop()
   match ret {

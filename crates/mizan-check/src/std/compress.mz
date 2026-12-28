@@ -620,7 +620,7 @@ fn cz_member(data: Bytes, start: Int) -> Result[CzMember, CompressError] {
   }
   if flags.bit_and(2) != 0 {
     if n - p < 2 { return Err(cz_truncated(n)) }
-    if data[p] + data[p + 1] * 256 != Crc32.checksum(data.slice(start, p)).bit_and(65535) {
+    if data[p] + data[p + 1] * 256 != Crc32.hash(data.slice(start, p)).bit_and(65535) {
       return Err(cz_bad(p, message: "header CRC does not match"))
     }
     p += 2
@@ -651,7 +651,7 @@ fn cz_gzip_decompress(data: Bytes, max_size: Int) -> Result[Bytes, CompressError
     let m = cz_member(data, start: pos)?
     let r = cz_inflate(data, start: m.body, limit: max_size - out.len(), fixed: fixed)?
     if n - r.end < 8 { return Err(cz_truncated(n)) }
-    if cz_le32(data, i: r.end) != Crc32.checksum(r.out) {
+    if cz_le32(data, i: r.end) != Crc32.hash(r.out) {
       return Err(cz_bad(r.end, message: "CRC-32 does not match"))
     }
     if cz_le32(data, i: r.end + 4) != r.out.len() % 4294967296 {
@@ -679,7 +679,7 @@ fn cz_lengths(freq: List[Int], limit: Int) -> List[Int] {
     if freq[spare] == 0 { keys.push(1024 + spare) }
     spare += 1
   }
-  let sorted = keys.sort()
+  let sorted = keys.sorted()
   let leaves = sorted.len()
   // Leaves in order of weight, then the inner nodes, which are made in order of weight too.
   var weight: List[Int] = []
@@ -1250,7 +1250,7 @@ fn cz_gzip_compress(data: Bytes, level: CompressLevel, mtime: Int) -> Bytes {
   // Operating system: unknown.
   head.push(255)
   var out = cz_deflate(data, level: level, start: head)
-  out.push_u32_le(Crc32.checksum(data))
+  out.push_u32_le(Crc32.hash(data))
   out.push_u32_le(data.len() % 4294967296)
   out
 }

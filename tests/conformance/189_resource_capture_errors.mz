@@ -14,8 +14,8 @@ fn close(sink h: Handle) -> Unit {}
 fn main(sys: System) -> Unit {
   let j = Handle(name: "j")
   scope(deadline: 5.seconds) { s =>
-    let t = s.spawn(fn() { let _ = sys.out.print_line(j.name) })
-    let u = s.spawn(fn() { let _ = sys.out.print_line(j.name) })
+    let t = s.spawn(fn() { sys.out.print_line(j.name) })
+    let u = s.spawn(fn() { sys.out.print_line(j.name) })
     t.join()
     u.join()
   }

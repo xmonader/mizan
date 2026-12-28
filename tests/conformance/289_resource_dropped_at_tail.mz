@@ -1,0 +1,31 @@
+// expect-output: drop c
+// expect-output: after f
+// expect-output: drop b
+// expect-output: end
+// expect-output: drop a
+resource record Box {
+  out: Out
+  name: String
+  drop {
+    self.out.print_line("drop ${self.name}")
+  }
+}
+
+// The last expression of a block without a value is a statement: a resource it returns drops at once.
+fn f(inout xs: List[Box]) -> Unit {
+  xs.pop()
+}
+
+fn main(sys: System) -> Unit {
+  var xs = [
+    Box(out: sys.out, name: "a"),
+    Box(out: sys.out, name: "b"),
+    Box(out: sys.out, name: "c"),
+  ]
+  f(inout xs)
+  sys.out.print_line("after f")
+  while xs.len() > 1 {
+    xs.pop()
+  }
+  sys.out.print_line("end")
+}

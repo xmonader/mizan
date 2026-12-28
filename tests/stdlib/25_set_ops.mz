@@ -1,7 +1,7 @@
 // expect-output: true false 2 true false [1, 3]
 // expect-output: [1, 2, 3, 5] [1] [3] true false
 // expect-output: true false [1] false [1, 3]
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   var s: Set[Int] = Set.empty()
   let a = s.insert(3)
   let b = s.insert(3)
@@ -14,5 +14,4 @@ fn main(sys: System) -> Result[Unit, String] {
   let c = s.remove(3)
   let d = s.remove(3)
   sys.out.print_line("${c} ${d} ${s.to_list()} ${s.is_empty()} ${[3, 1, 3].to_set().to_list()}")
-  Ok(())
 }

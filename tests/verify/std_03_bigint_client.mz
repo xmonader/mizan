@@ -1,7 +1,7 @@
 // Verified code over std.bigint: the proved contracts chain through `add`, `mul`, `neg` and
 // `compare`, given well-formed arguments. The count includes the std module's own obligations.
 // (`BigInt.from` cannot be called here: verified code cannot call a method without `self`.)
-// expect-proved: 382
+// expect-proved: 381
 // expect-run: 1010 -1 Some(-2522)
 module bigint_client
 

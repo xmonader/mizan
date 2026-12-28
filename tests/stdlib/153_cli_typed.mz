@@ -7,7 +7,7 @@
 // expect-output: report.txt true false
 import std.cli.{CliSpec, CliError}
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let spec = CliSpec.new("t", about: "").option("count", short: "c", help: "").option(
     "rate",
     short: "",
@@ -37,16 +37,16 @@ fn main(sys: System) -> Result[Unit, IoError] {
     Ok(m) => {
       sys.out.print_line(
         "${m.get_int("count")} ${m.get_float("rate")} ${m.get_int("seed")} ${m.get_int("size")}",
-      )?
+      )
       match m.get_int("limit") {
         Ok(_) => ()
-        Err(e) => sys.out.print_line(e.message())?
+        Err(e) => sys.out.print_line(e.message())
       }
       match m.get_float("limit") {
         Ok(_) => ()
-        Err(e) => sys.out.print_line(e.message())?
+        Err(e) => sys.out.print_line(e.message())
       }
-      sys.out.print_line("${m.get_all("worker")} ${m.get_int("worker")}")?
+      sys.out.print_line("${m.get_all("worker")} ${m.get_int("worker")}")
       sys.out.print_line("${m.value("file")} ${m.has("count")} ${m.has("size")}")
     }
     Err(e) => sys.out.print_line(e.message())

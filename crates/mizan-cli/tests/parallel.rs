@@ -20,7 +20,7 @@ fn mix(x: Int) -> Int {
   h
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let xs = (0..=9999).to_list()
   let ys = scope(deadline: none) { s =>
     s.par_map(xs, fn(x) => (x, mix(x), "v${x % 7}"))
@@ -305,6 +305,8 @@ fn thread_sanitizer_finds_no_race() {
         root().join("tests/conformance/266_parallel_nested_scopes.mz"),
         root().join("tests/conformance/267_parallel_shared_data.mz"),
         root().join("tests/conformance/269_parallel_ask_many.mz"),
+        root().join("tests/conformance/297_parallel_const.mz"),
+        root().join("tests/conformance/299_const_not_changed.mz"),
         root().join("tests/stdlib/113_os_tasks.mz"),
         root().join("tests/stdlib/135_bytes_tasks.mz"),
     ];

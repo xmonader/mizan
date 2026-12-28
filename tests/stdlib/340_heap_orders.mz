@@ -1,0 +1,59 @@
+// expect-output: [-1.0, -0.0, 0.0, 2.5, inf, NaN] [NaN, inf, 2.5, 0.0, -0.0, -1.0]
+// expect-output: true
+// expect-output: ["c", "a", "b"] ["b", "a", "c"]
+// expect-output: Some(Job(name: "a", due: 2))
+// expect-output: Heap(items: [0, 1, 2, 3], max_first: false) Heap(items: [1, 3, 2], max_first: false) false true
+// expect-output: [6, 6]
+// std.heap: the order is that of `sort`, so it is total for Float64 too, follows `order_key` and tuples,
+// and `max` turns it round. A heap holds no function, so it can be displayed, compared, kept in a
+// constant and given to a task.
+import std.heap.{Heap}
+
+@derive(Eq)
+record Job {
+  name: String
+  due: Int
+}
+
+impl Ord for Job {
+  fn order_key(self) -> (Int, String) = (self.due, self.name)
+}
+
+const START: Heap[Int] = Heap.from([3, 1, 2])
+
+fn drain[T: Ord](h: Heap[T]) -> List[T] {
+  var rest = h
+  var out: List[T] = []
+  while not rest.is_empty() {
+    match rest.pop() {
+      Some(x) => out.push(x)
+      None => {}
+    }
+  }
+  out
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let fs = [2.5, 0.0 / 0.0, -0.0, 0.0, -1.0, 1.0 / 0.0]
+  out.print_line("${drain(Heap.from(fs))} ${drain(Heap.from_max(fs))}")
+  out.print_line("${drain(Heap.from(fs)).map(fn(x) => "${x}") == fs.sorted().map(fn(x) => "${x}")}")
+
+  let jobs = [Job(name: "b", due: 2), Job(name: "c", due: 1), Job(name: "a", due: 2)]
+  out.print_line(
+    "${drain(Heap.from(jobs)).map(fn(j) => j.name)} ${Heap.from_max(jobs).sorted().map(fn(j) => j.name)}",
+  )
+  var by_name = Heap.empty()
+  for j in jobs {
+    by_name.push((j.name, j))
+  }
+  out.print_line("${by_name.pop().map(fn(e) => e.1)}")
+
+  var h = START
+  h.push(0)
+  out.print_line("${h} ${START} ${h == START} ${START == Heap.from([3, 1, 2])}")
+  let sums = scope(deadline: none) { s =>
+    s.par_map([h, START], fn(x) => x.sorted().sum())
+  }
+  out.print_line("${sums}")
+}

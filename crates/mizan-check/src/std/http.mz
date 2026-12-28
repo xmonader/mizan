@@ -1816,7 +1816,7 @@ impl HttpClient {
     if not ht_token(call.method) { return Err(HttpBadRequest(message: "invalid method")) }
     let u = ht_target(call)?
     let head = ht_request_head(u, call: call, decompress: false)?
-    let c = ht_connect(self, net: net, u: u, end: net.monotonic().plus(self.deadline))?
+    let c = ht_connect(self, net: net, u: u, end: net.monotonic().add(self.deadline))?
     match c.write(Bytes.from_text(head + "transfer-encoding: chunked\r\n\r\n")) {
       Ok(_) => ()
       Err(e) => return Err(HttpNet(error: e))
@@ -1934,7 +1934,7 @@ fn ht_dots(path: String) -> String {
   for i in 1..<parts.len() {
     let p = parts[i]
     if p == "." or p == ".." {
-      if p == ".." and not out.is_empty() { let _ = out.pop() }
+      if p == ".." and not out.is_empty() { out.pop() }
       if i + 1 == parts.len() { out.push("") }
     } else {
       out.push(p)
@@ -1979,7 +1979,7 @@ fn ht_net(e: HtErr) -> HttpError = match e {
 
 // What is left of a call's deadline, at most `cap`.
 fn ht_time(net: Net, end: Duration, cap: Duration) -> Result[Duration, HttpError] {
-  let left = end.minus(net.monotonic())
+  let left = end.sub(net.monotonic())
   if left.to_millis() <= 0 { return Err(HttpNet(error: NetTimeout(op: "the request"))) }
   Ok(if left.to_millis() < cap.to_millis() { left } else { cap })
 }
@@ -2000,7 +2000,7 @@ fn ht_connect(client: HttpClient, net: Net, u: HtUrl, end: Duration) -> Result[H
     }
   }
   c.set_timeout(client.timeout)
-  c.set_deadline(end.minus(net.monotonic()))
+  c.set_deadline(end.sub(net.monotonic()))
   Ok(c)
 }
 
@@ -2169,7 +2169,7 @@ fn ht_target(call: HttpCall) -> Result[HtUrl, HttpError] {
 fn ht_open(client: HttpClient, net: Net, call: HttpCall, decompress: Bool) -> Result[HttpDownload, HttpError] {
   if not ht_token(call.method) { return Err(HttpBadRequest(message: "invalid method")) }
   var u = ht_target(call)?
-  let end = net.monotonic().plus(client.deadline)
+  let end = net.monotonic().add(client.deadline)
   var method = call.method
   var headers = call.headers
   var body = call.body

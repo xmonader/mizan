@@ -49,7 +49,7 @@ port you connect to, bind (`listen`, `udp`) or send a datagram to. A refused cal
 | Type | Methods |
 | --- | --- |
 | `TcpListener` | `accept() -> Result[TcpStream, NetError]`, `port()`, `local_addr()` |
-| `TcpStream` | `read(n) -> Result[Bytes, NetError]` (up to `n` bytes, empty at end of stream), `read_exact(n)` (`NetClosed` if the stream ends first), `read_line() -> Result[Option[String], NetError]` (strips `\n` / `\r\n`, `None` at end of stream, 64 KiB limit), `read_line_max(n)` (`NetTooLarge` past `n` bytes including the newline), `read_rest(max) -> Result[String, NetError]` (to end of stream), `write(data: Bytes)`, `write_text(s)` (UTF-8), `shutdown()` (closes the write half), `peer_addr()`, `local_addr()` |
+| `TcpStream` | `read(n) -> Result[Bytes, NetError]` (up to `n` bytes, empty at end of stream), `read_exact(n)` (`NetClosed` if the stream ends first), `read_line() -> Result[Option[String], NetError]` (strips `\n` / `\r\n`, `None` at end of stream, 64 KiB limit), `read_line_max(n)` (`NetTooLarge` past `n` bytes including the newline), `read_rest(max) -> Result[Bytes, NetError]` (to end of stream), `write(data: Bytes)`, `write_text(s)` (UTF-8), `shutdown()` (closes the write half), `peer_addr()`, `local_addr()` |
 | `UdpSocket` | `send_to(data: Bytes, "host:port") -> Result[Int, NetError]`, `send_text_to(s, addr)`, `recv_from(max) -> Result[Datagram, NetError]` with `Datagram { from, data: Bytes, text }`, `port()`, `local_addr()` |
 | all three | `set_timeout(d)`, `clear_timeout()` (each blocking call fails with `NetTimeout` after `d`; default: wait for ever), `set_deadline(d)`, `clear_deadline()`, `time_left() -> Option[Duration]`, `close()` |
 
@@ -61,11 +61,11 @@ what remains of it (`None` when there is none).
 Sockets are reference-counted resources: the OS socket closes when the last copy of the value is
 dropped, or at once on `close()` (later calls return `NetClosed`).
 
-Data on the wire is `Bytes` ([stdlib.md](stdlib.md)): `read`, `read_exact`, `write`, `send_to` and
-`Datagram.data` take or return it, with zero bytes and invalid UTF-8 kept as they are. `b.to_text()`
+Data on the wire is `Bytes` ([stdlib.md](stdlib.md)): `read`, `read_exact`, `read_rest`, `write`,
+`send_to` and `Datagram.data` take or return it, with zero bytes and invalid UTF-8 kept as they are. `b.to_text()`
 decodes strictly, `Bytes.from_text(s)` encodes, and `Bytes.from_list` and `to_list` convert to and
-from `List[Int]`. `read_line`, `read_rest` and `Datagram.text` are text: invalid sequences become
-U+FFFD.
+from `List[Int]`. `read_line` and `Datagram.text` are text: invalid sequences become U+FFFD, as with
+`b.to_text_lossy()`.
 
 ## Blocking I/O and the scheduler
 

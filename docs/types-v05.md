@@ -9,23 +9,45 @@
   after macro expansion, so the checker, interpreter, C backend and verifier all see plain impls.
   Test: `tests/conformance/150_trait_defaults.mz`.
 - **Top-level constants.** `const NAME: Type = expr` (also `pub const`). Names are
-  `SCREAMING_CASE`. A constant is the nullary function `fn NAME() -> Type = expr`, and every bare
-  use of `NAME` becomes `NAME()`; `mizan fmt` prints such a function back as `const`. A constant
-  takes no capabilities, so it is pure. Its initializer may not loop, start tasks, or return early
-  (M0131), and constants may not refer to themselves directly or through others (M0130).
-  Tests: `151_consts.mz`, `152_const_cycle.mz`.
-- **Must-use for `Result` (W0101).** A `Result` computed in statement position and dropped is a
-  warning: `this Result[...] is dropped; handle it with ? or match, or write let _ = ...`. Writes
-  through `Out` (`sys.out.print_line(...)`) are exempt. Warnings do not fail a check: they are in
-  `CheckOutput::warnings`, printed by `mizan check`/`run`/`test`/`prove` as `warning[W0101]` (JSON
-  severity `"warning"`), and `Diagnostic::is_warning` tells them apart (`W` codes). The native
-  differential test ignores them, since an executable reports nothing at run time.
-  Test: `153_must_use.mz`.
+  `SCREAMING_CASE`. A constant can have any type that is plain data or a function (not a capability, a
+  channel, an actor or a resource, M0131) and can be used wherever a value can. A constant takes no
+  capabilities, so it is pure. Its initializer may not loop, start tasks, or return early (M0131; a
+  function it calls or holds may), and constants may not refer to themselves directly or through others
+  (M0130). A constant that holds a function is called as `NAME(x)`.
+  - It is evaluated once, at its first use, in `mizan run` and in native programs, and every use then
+    shares the value: a constant table costs nothing in a loop. Copies are values, so changing one does
+    not change the constant. An initializer that panics does so again at every use.
+  - With the parallel schedule two tasks can both evaluate a constant at the same moment; one of the two
+    equal values is kept. Each `par_map` worker of `mizan run` evaluates the constants it uses.
+  - Inside the compiler a constant is the nullary function `fn NAME() -> Type = expr`, and every bare use
+    of `NAME` becomes `NAME()`; `mizan fmt` prints such a function back as `const`. A parameter or
+    an actor field with the name of a constant hides it.
+  Tests: `151_consts.mz`, `152_const_cycle.mz`, `292_const_types.mz` to `297_parallel_const.mz`.
+- **Calling a function stored in a field.** `r.f(x)` calls the function in field `f` of record `r`; `(r.f)(x)`
+  is the same. Methods come first, and a record with a field declared as a function type cannot have a
+  method of that name (M0104), so there is never a choice to make. A generic field (`get: T`) that
+  happens to hold a function can be called too. Arguments are positional, and contracts cannot call
+  function values (M0501). Tests: `290_field_call.mz`, `291_field_call_errors.mz`.
+- **Values must be used (M0211).** A statement that computes a value and does nothing with it is an
+  error: `xs.sorted()` returns a new list, `h.finish()` a digest, and dropping either does nothing at
+  all. `let _ = ...` drops a value on purpose. The rule has two parts:
+  1. A statement's value must be `Unit` (or never come back, as `return` does).
+  2. A call that changes something in place may drop what it returns, because it has done its work: the
+     mutating built-ins (`xs.pop()`, `s.insert(x)`, `m.remove(k)`), `inout self` methods, and any call
+     with an `inout` argument.
+     A `Result` is the exception to this exception: an error is never dropped silently.
+
+  The last expression of a block whose value is not wanted (the body of a loop or of a function that
+  returns `Unit`, a branch of a statement `if` or `match`) is a statement too, so the branches need not agree on a
+  type: `if full { xs.pop() } else { xs.push(1) }`. A `Task[Unit]` may be
+  dropped, since its scope waits for it and reports its failure. The REPL prints values instead.
+  Printing returns `Unit`, see [stdlib.md](stdlib.md#output).
+  Tests: `153_must_use.mz`, `287_must_use_errors.mz`, `288_must_use.mz`.
 
 ## Native backend
 
 - Set (`Set.empty`, `Set.from`, `insert`, `remove`, `contains`, `len`, `is_empty`, `to_list`,
-  `union`, `intersection`, `difference`, `is_subset`), `Map.from`, `get_or`, `merge`, `update`, and
+  `union`, `intersection`, `difference`, `is_subset`), `Map.from`, `get_or`, `merged`, `merge`, `update`, and
   list `insert`, `remove`, `to_set` now compile natively (C runtime `std.c`; a set is a sorted map
   whose values are `Unit`, as in the interpreter). `tests/stdlib/22`-`25` match the interpreter.
 - Native differential at the time: 104 programs compiled and matched the interpreter, 0 mismatches
@@ -102,6 +124,6 @@ v0.7: see [dyn.md](dyn.md) and [resources.md](resources.md).
   and full `UInt64` were open at v0.6 and are done after v0.7: see [integers.md](integers.md).
 - Generic `From` impls, `From` in `?` inside `@proved` code; specialization (an impl for `List[Int]`
   beside `List[T]` is rejected as overlap); orphan rule per package rather than std vs program.
-- Compile-time evaluation of constants (they are pure and evaluated on use).
+- Compile-time evaluation of constants (they are evaluated at their first use).
 - REPL: completion of record fields and methods after `.`; values that hold closures may misbehave
   after a later `import` shifts node ids.

@@ -22,6 +22,6 @@ fn main(sys: System) -> Result[Unit, AskError] {
     counter.send(add(k: b.join()))
     Ok(counter.ask(get())?)
   })?
-  let _ = sys.out.print_line("3*3 + 4*4 = ${total}")
+  sys.out.print_line("3*3 + 4*4 = ${total}")
   Ok(())
 }

@@ -3,7 +3,7 @@
 // expect-output: Ok(()) Ok(()) Ok("ab")
 // expect-output: Ok(()) Ok(()) Err(FsExists(path: "log/x"))
 // expect-output: Err(FsOther(path: "d", message: "is a directory")) Err(FsOther(path: "", message: "is a directory")) Err(FsNotFound(path: "no/x"))
-// expect-output: Err(IoError(message: "d: not found")) Err(FsNotFound(path: "d")) Err(FsNotFound(path: "d")) Err(FsNotFound(path: "log"))
+// expect-output: Err(FsNotFound(path: "d")) Err(FsNotFound(path: "d")) Err(FsNotFound(path: "d")) Err(FsNotFound(path: "log"))
 // expect-output: Err(FsNotFound(path: "nope")) Err(FsNotFound(path: "no/x")) Ok(())
 // expect-output: Ok(()) Ok(FileInfo(size: 2, is_dir: false)) Ok("ab") Ok(["f"])
 // expect-output: Ok("from sub") Ok(["f", "new"]) Ok(FileInfo(size: 2, is_dir: false))

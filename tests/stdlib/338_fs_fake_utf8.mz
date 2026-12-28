@@ -1,0 +1,13 @@
+// expect-output: Err(FsOther(path: "a", message: "stream did not contain valid UTF-8")) Ok("a�")
+// expect-output: Ok("é")
+// A fake file system refuses invalid UTF-8 in `read_text`, as the real one does.
+import std.fs.{Fs, FsError, Path}
+
+fn main(sys: System) -> Unit {
+  let fs = Fs.fake()
+  let p = Path.from("a")
+  let _ = fs.write_bytes(p, Bytes.from_list([97, 255]).or(Bytes.empty()))
+  sys.out.print_line("${fs.read_text(p)} ${fs.read_bytes(p).map(fn(b) => b.to_text_lossy())}")
+  let _ = fs.write_text(p, "é")
+  sys.out.print_line("${fs.read_text(p)}")
+}

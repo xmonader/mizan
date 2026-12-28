@@ -7,13 +7,83 @@ interpreter-only item is rejected by `mizan build` with `M1004`; it is never com
 Modules marked *Mizan* are written in Mizan (`mizan-check/src/std/*.mz`) and are loaded only when a
 program imports them; they run on both backends whenever the built-ins they use do.
 
+## Rules of the library
+
+One rule for each question, so that a name tells what it does. Code in a package does well to follow them too.
+
+- **In place or a new value.** A verb changes the receiver, which must be a `var`: `push`, `pop`, `insert`,
+  `remove`, `append`, `sort`, `sort_by`, `reverse`, `dedup`, `merge`, `update`. A participle or a noun leaves it alone and
+  returns a new value: `sorted`, `sorted_by`, `reversed`, `deduped`, `merged`, `shuffled`, `concat`, `union`, `take`,
+  `slice`. Where both are useful, both exist. Numbers and text have no parts to change, so their verbs
+  return a value: `add`, `round`, `trim`, `replace`, as do the queries `map`, `filter` and `fold`. A
+  verb on a temporary value is an error (`M0205`), and so is a new value that nobody uses (`M0211`).
+- **Making a value.** `T.empty()` has nothing in it. `T.from(x)` converts from the usual source and cannot
+  fail. `T.from_text(x)`, `T.from_codes(x)` and so on name the source when there are several.
+  `T.parse(text)` returns a `Result`, and its opposite is `to_string()` for a number and `stringify()` for a
+  document. `T.new(..)` starts something that is built up or configured: a hash, a logger, a command line.
+- **What can go wrong.** A wrong call panics: an index out of range (`xs[i]`, `insert`, `remove`, `slice`), a negative
+  count, an overflow. Asking for what may be absent returns an `Option`: `get`, `find`, `pop`, `min`. What
+  depends on input or on the world outside the program returns a `Result`. Arithmetic that panics has a
+  `checked_` form with an `Option`: `pow` and `checked_pow`, `sum` and `checked_sum`.
+- **Searching.** `index_of(x)` and `index_where(f)` give a position, `find` gives the thing found,
+  `contains` a `Bool`. The one exception is `find` on `String`, which gives a position.
+- **Order.** Sorting, `min`, `max`, `Heap`, `Map` and `Set` use `Ord`. Another order is given by a key (`sort_by(f)`,
+  `order_key`, a tuple with the key first), never by a comparison function, so it is always total.
+- **Errors.** An error that is a record has a field `message`; an error that is an enum has a method
+  `message()`. A capability uses one error type for all its operations.
+- **Bytes and text.** What is read from outside is `Bytes`, unless the name says text or line. Turning
+  bytes into text is strict (`to_text`) unless the name says `lossy`.
+- **Methods, one name each.** What works on a value is a method of its type. There are no free functions
+  that repeat a method and no second names.
+
 Built-in methods take positional arguments; functions written in Mizan follow the named-argument rule
-(`re.replace_all(text, replacement: "$1")`). Positions and lengths of strings count characters
+(`re.replace(text, replacement: "$1")`). Positions and lengths of strings count characters
 (Unicode scalar values). Every failure that is a caller error (bad index, negative count, overflow) is a
 panic with the message shown; every failure that depends on the outside world is a `Result`.
 
 The whole suite is `tests/stdlib/*.mz` (every program there is run by `cargo test` through the conformance harness
 and by the native differential test: every program that compiles natively matches the interpreter).
+
+## Comparing values
+
+Three traits are built in. They can be bounds (`fn top[T: Ord](xs: List[T])`, `record Heap[T: Ord]`,
+`impl[T: Ord] ...`), and cannot be redeclared (`M0104`). Using an operation on a type that lacks its trait
+is an error (`M0305`, or `M0701` for a missing bound) that says which part of the type is in the way.
+
+| Trait | Gives | Which types have it |
+| --- | --- | --- |
+| `Eq` | `==`, `!=`, `contains`, `index_of`, `dedup`, `deduped` | every type that holds no function, `dyn`, task or capability; a type parameter needs the bound |
+| `Ord` (implies `Eq`) | `<` `<=` `>` `>=`, `a.compare(b)` (-1, 0, 1), `sort`, `sorted`, the keys of `sort_by` and `sorted_by`, `min`, `max`, `binary_search`, `Map` keys, `Set` elements | numbers, `Bool`, `String`, `Bytes`, `Duration`; `List`, `Option`, `Result`, tuples, `Map`, `Set` and `distinct` types whose parts have it; records and enums that ask for it |
+| `Hash` (implies `Eq`) | `x.hash() -> Int`, stable across runs and backends; equal values hash equal | the same, except `Float64` (`0.0 == -0.0`, but they are different values) |
+
+A record or enum asks with `@derive(Ord)` or `@derive(Hash)`, which is `impl Ord for T {}` (write that for
+a generic type: `impl[A: Ord] Ord for Pair[A] {}`). The order is then structural: fields from first to
+last, variants in the order they are declared, `None` before any `Some`, `Err` before any `Ok`, and a
+shorter list before a longer one it begins.
+
+For another order, give a key:
+
+```mizan
+impl Ord for Job {
+  fn order_key(self) -> (Int, String) = (-self.priority, self.name)
+}
+```
+
+Jobs are then ordered by that key everywhere: `<`, `compare`, `sort`, `min`, `Map` and `Set`, also inside
+lists, tuples and other records. There is no way to write the comparison itself: ordering by a key is
+always a total order, so no program can break `sort` or `Map`. The key is any `Ord` type that does not
+hold the type itself, and `order_key` has no precondition; it is called for each comparison of a `Map`
+lookup, so keep it cheap. Generic types cannot have one.
+
+- `==` always compares contents. Two values with equal keys and different contents are not `==`, but they
+  are one `Map` key (the first stays, with the last value) and one `Set` element.
+- `<`, `<=`, `>`, `>=` and `==` on `Float64` are false when either side is NaN, in generic code too.
+  `compare`, `sort`, `min`, `max` and `Map` use a total order: `-0.0` before `0.0`, NaN after every
+  number and every NaN the same. Generic code that must cope with NaN should use `compare`.
+- A type with `Ord` cannot also have its own method `compare`, nor one with `Hash` its own `hash` (`M0104`).
+- There is no trait for text: `"${x}"` works for every type.
+- `@proved` code can compare integers, floats and strings; ordering other types, and `Map` keys with an
+  `order_key`, are rejected (`M0910`).
 
 ## Core (no import needed)
 
@@ -28,7 +98,7 @@ and by the native differential test: every program that compiles natively matche
 | `n.to_char() -> String`, `String.from_codes(xs)` | code point to text; panics on a surrogate or out-of-range value | both |
 | `s.repeat(n)` | `n` copies; panics when `n < 0` or the result passes 2^30 bytes | both |
 | `s.pad_left(width, fill)`, `s.pad_right(width, fill)` | pad to `width` characters with a one-character `fill` | both |
-| `s.to_upper()`, `s.to_lower()` (also `uppercase`, `lowercase`) | full Unicode case mapping (`ß` to `SS`, final sigma) | both |
+| `s.to_upper()`, `s.to_lower()` | full Unicode case mapping (`ß` to `SS`, final sigma) | both |
 | `xs.join(sep)` on `List[String]` | join | both |
 | `Int.parse(s) -> Result[Int, String]` | decimal integer | both |
 | `Float64.parse(s) -> Result[Float64, String]` | `[+-]digits[.digits][e[+-]digits]`; no `inf`/`nan` | both |
@@ -43,14 +113,15 @@ Rust uses the full Case_Ignorable property, so exotic punctuation next to a fina
 
 | Function | Description | Backends |
 | --- | --- | --- |
-| `sort_by_key(f)` (= `sort_by`), `sort`, `reverse` | stable sorts | both |
+| `sort()`, `sort_by(f)`, `reverse()`, `dedup()`, `append(ys)` on a `var` | change the list in place; the sorts are stable, `f` gives the key to sort by, `dedup` keeps the first of equal neighbours | both |
+| `sorted()`, `sorted_by(f)`, `reversed()`, `deduped()`, `concat(ys)` | the same as a new list; `xs` is not changed | both |
 | `binary_search(x) -> Result[Int, Int]` | `Ok(index)` or `Err(insertion point)` on a sorted list | both |
-| `dedup()` | drop consecutive equal elements | both |
 | `zip(ys)`, `enumerate()` | pairs (shortest length), `(index, x)` pairs | both |
-| `flat_map(f)`, `find(f) -> Option[T]`, `position(f) -> Option[Int]`, `count(f)`, `any(f)`, `all(f)` | higher-order queries | both |
+| `flat_map(f)`, `find(f) -> Option[T]`, `index_where(f) -> Option[Int]`, `count(f)`, `any(f)`, `all(f)` | higher-order queries | both |
 | `chunks(n)`, `windows(n)` | groups; panic when `n <= 0` | both |
-| `slice(lo, hi)`, `index_of(x)`, `concat(ys)`, `take`, `skip` | sublists | both |
-| `sum() -> Option[T]` | Int: `None` on overflow, `Some(0)` when empty; Float64: plain sum | both |
+| `slice(lo, hi)`, `index_of(x)`, `take`, `skip` | sublists | both |
+| `sum() -> T` on Int and Float64 lists | 0 when empty; panics on Int overflow | both |
+| `checked_sum() -> Option[Int]` | `None` on overflow | both |
 | `min()`, `max() -> Option[T]` | first smallest / largest; `None` when empty | both |
 | `xs.insert(i, x)`, `xs.remove(i) -> T` on a `var` | in place; panic outside `0..=len` / `0..<len` | both |
 | `to_set() -> Set[T]` | | both |
@@ -75,6 +146,7 @@ code that the wasm target builds from.
 | `starts_with(p)`, `ends_with(p)` | prefix and suffix tests |
 | `to_list() -> List[Int]`, `for x in b` | the bytes as `Int`s |
 | `to_text() -> Result[String, String]` | strict UTF-8; `Err("invalid UTF-8 at byte offset n")`, `n` the start of the first bad sequence |
+| `to_text_lossy() -> String` | each invalid sequence becomes U+FFFD |
 | `u16_le(i)`, `u16_be(i)`, `u32_le(i)`, `u32_be(i)`, `i64_le(i)`, `i64_be(i)` `-> Option[Int]` | the integer at bytes `i..` in little or big endian; `None` unless all of it lies inside `b` |
 
 On a `var` (or a field or element of one):
@@ -103,7 +175,8 @@ Limits:
 | Function | Description | Backends |
 | --- | --- | --- |
 | `Map.from(pairs)` | later pairs win | both |
-| `m.get_or(k, default)`, `m.merge(other)` (other wins) | | both |
+| `m.get_or(k, default)`, `m.merged(other)` | a new map; where both have a key, `other` wins | both |
+| `m.merge(other)` on a `var` | the same, in place | both |
 | `m.update(k, default, f)` on a `var` | `m[k] = f(m.get_or(k, default))` | both |
 | `get`, `insert`, `remove`, `contains_key`, `keys`, `values`, `entries`, `fold`, `len` | as before | both |
 | `Set.empty()`, `Set.from(xs)`; type `Set[T]` (`import std.collections.{Set}` optional) | ordered set | both |
@@ -121,7 +194,7 @@ Limits:
 | `wrapping_add`, `wrapping_sub`, `wrapping_mul` | two's-complement arithmetic, for hashes and generators; on a sized integer at its width | both |
 | `T.from`, `T.narrow`, `T.try_from`, `T.wrapping_from`, `T.saturating_from`, `T.parse`, `T.MIN`, `T.MAX` | integer conversions and limits for `Int` and `Int8` .. `UInt64` ([integers.md](integers.md)) | both |
 | `floor`, `ceil`, `round`, `sqrt`, `pow(y)`, `clamp`, `is_nan`, `to_int` on Float64 | | both |
-| `d.to_millis()`, `d.plus(e)`, `d.minus(e)` on Duration; `n.seconds`, `n.millis`, `n.minutes` | checked | both |
+| `d.to_millis()`, `d.add(e)`, `d.sub(e)` on Duration; `n.seconds`, `n.millis`, `n.minutes` | checked | both |
 
 ## Capabilities
 
@@ -130,18 +203,36 @@ and contracts cannot use one (`M0501`).
 
 | Capability | Functions | Backends |
 | --- | --- | --- |
+| `Out` (`sys.out`) | `print_line(s)`, `print(s)`, `flush() -> Result[Unit, IoError]`; see [Output](#output) | all |
 | `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)`, `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
-| `Rng` (`sys.rng` seeded from the time, `Rng.seeded(n)` deterministic PCG32; fast and predictable, **not for secrets**: use `SecureRandom`) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffle(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
+| `Rng` (`sys.rng` seeded from the time, `Rng.seeded(n)` deterministic PCG32; fast and predictable, **not for secrets**: use `SecureRandom`) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffled(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `SecureRandom` (`sys.random`; `SecureRandom.fake(seed)` is predictable, for tests) | `bytes(n) -> Bytes`, `int_in(lo, hi)` (inclusive, unbiased), `token_hex(n)` (`n` random bytes as `2n` hex digits); see below | interpreter; C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
-| `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text` (`IoError`), `read_bytes -> Bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `under(path)`; on `Fs` also `write_text`, `append_text`, `write_bytes(path, data: Bytes)`, `append_bytes`, `create_dir_all`, `remove_file`, `rename`, `read_only()`; errors are `FsError` | interpreter, C and LLVM backends on Unix (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
+| `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text`, `read_bytes -> Bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `under(path)`; on `Fs` also `write_text`, `append_text`, `write_bytes(path, data: Bytes)`, `append_bytes`, `create_dir_all`, `remove_file`, `rename`, `read_only()`; errors are `FsError` | interpreter, C and LLVM backends on Unix (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
 | `Env` (`sys.env`, `Env.fake(pairs)`) | `get(name) -> Option[String]`, `vars()` (sorted) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Net` (`sys.net`) | `only(host)`, `only_port(p)`, `connect`, `listen`, `udp`, `tls_connect`, `tls_connect_with`, `tls_listen`; sockets and `std.http` are described in [net.md](net.md), TLS and HTTPS in [tls.md](tls.md) | interpreter, C and LLVM backends on Unix (`net.c`, `tls.c`); not wasm (`M1205`) |
 | `Process` (`sys.process`) | `run(cmd, args) -> Result[ProcessOutput, IoError]` (status, stdout, stderr), `exit(code)` | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 
 `read_bytes`, `write_bytes` and `append_bytes` keep every byte as it is, zero bytes and invalid UTF-8
-included (`read_text` refuses invalid UTF-8 on the real file system and replaces it on `Fs.fake()`).
+included (`read_text` refuses invalid UTF-8 with `FsOther`).
 `write_bytes` replaces the file and `append_bytes` creates it when missing, like the text forms. A
 native `read_bytes` reads straight into the value, so it holds a large file once.
+
+### Output
+
+`sys.out` is an `Out`. `print_line(s)` and `print(s)` return `Unit`: printing is buffered, so a print
+cannot know whether its text will reach the file or terminal. A failed write is not lost:
+
+- `sys.out.flush() -> Result[Unit, IoError]` writes what is buffered and returns the first failure since
+  the last `flush`, of this or an earlier write.
+- A program that never got such an `Err` from `flush` and would exit with 0 prints `error: cannot write
+  to standard output: ...` and exits with 1 instead (also through `sys.process.exit(0)`).
+- When nobody reads the output any more (`mizan run x.mz | head -1`), the program stops, with SIGPIPE as
+  a native program and with exit code 141 under `mizan run`.
+
+All backends agree (`crates/mizan-cli/tests/output.rs`, on Linux); wasm runs the same C code but is not
+tested for failing writes.
+
+### File systems
 
 `fs.under(path)` returns a capability of the same kind rooted at `path`. Every path given to it is
 relative to that root; absolute paths and `..` components are refused with `FsEscapes(path)`, and on the
@@ -181,21 +272,21 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 
 | Module | Items | Backends |
 | --- | --- | --- |
-| `std.fs` | `FsError` (`FsNotFound`, `FsDenied`, `FsExists`, `FsEscapes`, `FsOther(path, message)`), `FileInfo { size, is_dir }` | types only |
+| `std.fs` | `FsError` (`FsNotFound`, `FsDenied`, `FsExists`, `FsEscapes`, `FsOther(path, message)`) with `message()`, `FileInfo { size, is_dir }` | both |
 | `std.process` | `ProcessOutput { status, stdout, stderr }` | types only |
-| `std.time` | `Instant { unix_millis }` with `plus`, `minus`, `since`, `to_datetime`, `format_iso`; `DateTime` (UTC civil time) with `from_unix_millis`, `from_unix_seconds`, `to_unix_millis`, `to_unix_seconds`, `to_instant`, `date`, `format_iso` (`2026-12-20T18:40:00Z`, `.mmm` when non-zero), `parse_iso` (date, or date-time with `Z` or `+hh:mm`, fractions to milliseconds); `Date` with `from_days`, `days_since_epoch`, `add_days`, `weekday` (1 = Monday), `is_leap_year`, `days_in_month`, `format_iso`, `parse_iso` | both |
-| `std.json` | `Json` = `JsonNull`, `JsonBool(b)`, `JsonInt(n)`, `JsonNum(n: Float64)`, `JsonStr(s)`, `JsonArr(items)`, `JsonObj(fields: List[(String, Json)])` (ordered); `Json.parse(text) -> Result[Json, JsonError { message, offset }]` (RFC 8259: escapes, surrogate pairs, no leading zeros, depth limit 500; integers that overflow become `JsonNum`); `stringify()`, `pretty()` (2-space indent); `get(key)`, `at(i)`, `as_str`, `as_int`, `as_float`, `as_bool`, `as_list`, `is_null` | both |
-| `std.toml` | `Toml` = `TomlStr(s)`, `TomlInt(n)`, `TomlFloat(x)`, `TomlBool(b)`, `TomlOffsetDateTime(date, time, offset_minutes)`, `TomlLocalDateTime(date, time)`, `TomlLocalDate(date)`, `TomlLocalTime(time)`, `TomlArr(items)`, `TomlTable(fields: List[(String, Toml)])` (ordered); `Toml.parse(text) -> Result[Toml, TomlError { message, line, column }]`, `stringify()`, `get(key)`, `at(i)`, `lookup(path)`, `as_str`, `as_int`, `as_float`, `as_bool`, `as_list`, `as_table`, `as_date`, `as_time`, `offset_minutes`; see below | both |
+| `std.time` | `Instant { unix_millis }` with `add`, `sub`, `since`, `to_datetime`, `format_iso`; `DateTime` (UTC civil time) with `from_unix_millis`, `from_unix_seconds`, `to_unix_millis`, `to_unix_seconds`, `to_instant`, `date`, `format_iso` (`2026-12-20T18:40:00Z`, `.mmm` when non-zero), `parse_iso` (date, or date-time with `Z` or `+hh:mm`, fractions to milliseconds); `Date` with `from_days`, `days_since_epoch`, `add_days`, `weekday` (1 = Monday), `is_leap_year`, `days_in_month`, `format_iso`, `parse_iso` | both |
+| `std.json` | `Json` = `JsonNull`, `JsonBool(b)`, `JsonInt(n)`, `JsonNum(n: Float64)`, `JsonStr(s)`, `JsonArr(items)`, `JsonObj(fields: List[(String, Json)])` (ordered); `Json.parse(text) -> Result[Json, JsonError { message, offset }]` (RFC 8259: escapes, surrogate pairs, no leading zeros, depth limit 500; integers that overflow become `JsonNum`); `stringify()`, `pretty()` (2-space indent); `get(key)`, `at(i)`, `as_string`, `as_int`, `as_float`, `as_bool`, `as_list`, `is_null` | both |
+| `std.toml` | `Toml` = `TomlStr(s)`, `TomlInt(n)`, `TomlFloat(x)`, `TomlBool(b)`, `TomlOffsetDateTime(date, time, offset_minutes)`, `TomlLocalDateTime(date, time)`, `TomlLocalDate(date)`, `TomlLocalTime(time)`, `TomlArr(items)`, `TomlTable(fields: List[(String, Toml)])` (ordered); `Toml.parse(text) -> Result[Toml, TomlError { message, line, column }]`, `stringify()`, `get(key)`, `at(i)`, `lookup(path)`, `as_string`, `as_int`, `as_float`, `as_bool`, `as_list`, `as_table`, `as_date`, `as_time`, `offset_minutes`; see below | both |
 | `std.cli` | declarative argument parsing: `CliSpec`, `CliMatches`, `CliError`; see below | both |
-| `std.regex` | `Regex.compile(pattern) -> Result[Regex, RegexError { message, offset }]`; `is_match`, `find -> Option[Match { start, end, text }]`, `find_all`, `captures -> Option[List[Option[String]]]` (group 0 first), `replace_all(text, replacement:)` with `$0`..`$9` and `$$`, `split`. Syntax: literals, `.`, `[a-z]`, `[^...]`, `\d \w \s \D \W \S`, `^`, `$`, groups `(...)`, `(?:...)`, `|`, `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (up to 1000), lazy `?` suffix. Matching is a Pike VM: time is O(pattern x text), no backtracking (`(a?){30}a{30}` on 30 `a`s is instant) | both |
-| `std.log` | `LogLevel` (`LogDebug`, `LogInfo`, `LogWarn`, `LogError`); `Logger.new(out, level:)`, `with_clock(clock)` (adds ISO timestamps), `debug`, `info`, `warn`, `error`, `log(level, message:)`, `enabled(level)` | interpreter, C and LLVM; not wasm (`M1004`, through `Clock`) |
+| `std.regex` | `Regex.compile(pattern) -> Result[Regex, RegexError { message, offset }]`; `is_match`, `find -> Option[Match { start, end, text }]`, `find_all`, `captures -> Option[List[Option[String]]]` (group 0 first), `replace(text, replacement:)` with `$0`..`$9` and `$$`, `split`. Syntax: literals, `.`, `[a-z]`, `[^...]`, `\d \w \s \D \W \S`, `^`, `$`, groups `(...)`, `(?:...)`, `|`, `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (up to 1000), lazy `?` suffix. Matching is a Pike VM: time is O(pattern x text), no backtracking (`(a?){30}a{30}` on 30 `a`s is instant) | both |
+| `std.log` | `LogLevel` (`LogDebug`, `LogInfo`, `LogWarn`, `LogError`); `Logger.new(out, level:)`, `with_clock(clock)` (adds ISO timestamps), `debug`, `info`, `warn`, `error`, `log(level, message:)`, `is_enabled(level)` | interpreter, C and LLVM; not wasm (`M1004`, through `Clock`) |
 | `std.csv` | `Csv.parse(text) -> Result[List[List[String]], CsvError]`, `Csv.parse_with(text, opts:)`, `Csv.parse_maps(text)` and `parse_maps_with(text, opts:)` (first row = names, `List[Map[String, String]]`; duplicate names and width mismatches are errors), `Csv.stringify(rows)` and `stringify_with(rows, opts:)`; `CsvOptions { delimiter, same_width }` (delimiter one character other than `"`, LF, CR; panics otherwise); `CsvError { message, line, column }` (1-based line and column of the character that caused it). RFC 4180: quoted fields, `""`, CRLF or LF, a missing final newline, a leading BOM. Empty text has no rows; a blank line is a row of one empty field. Writing quotes a field only when it holds the delimiter, a quote or a line break, or when it is the only field and empty; rows end with CRLF; a row with no fields cannot be written (panics). Linear in the text | both |
 | `std.path` | methods on `Path` (`import std.path.{Path}` loads them): `join(other)`, `parent() -> Option[Path]`, `file_name()`, `stem()`, `extension()` (`Option[String]`), `with_extension(ext)`, `components() -> List[String]`, `is_absolute()`, `normalize()`, `relative_to(base) -> Option[Path]`; lexical POSIX, see the table below | both |
 | `std.compress` | `Deflate`, `Zlib`, `Gzip`: `compress`, `compress_with`, `decompress(data, max_size:)` over `Bytes`; `Gzip.header`; see below | interpreter, C, LLVM |
 | `std.encoding` | `Hex`, `Base64`, `Base64Url`, `Percent`, `EncodingError { message, offset }`; see below | both |
 | `std.crypto` | `Sha256`, `Sha512`, `Sha1`, `Hmac`, `Hkdf`, `Crc32`, `Crypto.constant_time_eq`; see below. Not independently audited | both |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
-| `std.heap` | `Heap[T]`: a binary heap ordered by a `before` predicate the caller gives (smallest or largest first, or by key); see below | both |
+| `std.heap` | `Heap[T: Ord]`: a binary heap of any `Ord` type, smallest or largest first; see below | both |
 | `std.deque` | `Deque[T]`: a double-ended queue on a ring buffer; see below | both |
 
 Other import tables: `std.time.{Clock, Duration}`, `std.rand.{Rng, SecureRandom}`, `std.env.{Env}`,
@@ -259,7 +350,7 @@ product is below 10^18 and column sums keep their high and low halves apart, so 
 | `divmod(d) -> Result[(BigInt, BigInt), String]` | truncated like `Int` (`-7 divmod 2` is `(-3, -1)`); `Err("division by zero")` |
 | `divmod_nonzero(d) -> (BigInt, BigInt)` | the same with `requires` a nonzero divisor |
 | `pow(e)` | `requires e >= 0`; square and multiply |
-| `compare(o) -> Int` (-1/0/1), `eq(o)`, `is_zero()` | |
+| `compare(o) -> Int` (-1/0/1), `is_zero()` | `Ord` gives the same order: `<`, `sort`, `Map` keys |
 
 `import std.decimal.{Decimal, Rounding}` gives exact decimals: a `BigInt` unscaled value and a
 `scale` in `0..=38` (value = unscaled / 10^scale). `Rounding` is `HalfEven`, `HalfUp`, `Down`
@@ -267,13 +358,13 @@ product is below 10^18 and column sums keep their high and low halves apart, so 
 
 | Function | Description |
 | --- | --- |
-| `Decimal.parse("12.340") -> Result[Decimal, String]`, `Decimal.from_int(x)` | `[+-][digits][.digits][(e|E)[+-]digits]`, at least one digit, e.g. `.5`, `1.2e5`, `1.25E-3`; more than 38 digits after the point, or an exponent above 1000, is an error |
+| `Decimal.parse("12.340") -> Result[Decimal, String]`, `Decimal.from(x)` | `[+-][digits][.digits][(e|E)[+-]digits]`, at least one digit, e.g. `.5`, `1.2e5`, `1.25E-3`; more than 38 digits after the point, or an exponent above 1000, is an error |
 | `to_string()` | keeps the scale (`"12.340"`) |
 | `add`, `sub`, `neg` | exact, at the larger scale |
 | `mul(o) -> Result[Decimal, String]` | exact; the scales add, and a sum above 38 is an error |
 | `div(o, scale:, mode:) -> Result[Decimal, String]` | rounded to `scale` (`requires 0..=38`); `Err` on division by zero |
 | `round(scale, mode:)` | to any scale `0..=38`; growing the scale is exact |
-| `compare(o)`, `eq(o)`, `is_zero()` | by value: `1.5` equals `1.50` |
+| `compare(o)`, `is_zero()` | by value: `1.5` and `1.50` compare as 0, although `==`, which compares the contents, tells them apart |
 
 ## What is proved
 
@@ -358,32 +449,40 @@ Not annotated: `Instant`'s methods, `parse_iso` (it uses `chars()` and `codes()`
 | `eq` (requires `decimal_wf`) | `@total` | |
 | `is_zero` | `@proved` | true exactly when the unscaled value has no limbs |
 
-No numeric correctness is proved for decimals. Not annotated: `parse` (`codes()`), `from_int` (calls
+No numeric correctness is proved for decimals. Not annotated: `parse` (`codes()`), `from` (calls
 `BigInt.from`, which verified code cannot), `to_string` (`pad_left`), `div` and `round` (their
 rounding helper takes apart a tuple).
 
 ## std.heap and std.deque (*Mizan*, both backends)
 
-`import std.heap.{Heap}` gives a binary heap. The caller orders the elements with `before`:
-`before(a, b)` is true when `a` must come out first. `fn(a: Int, b: Int) => a < b` pops the smallest
-first, `a > b` the largest first, and comparing a key (`fn(a: Job, b: Job) => a.due < b.due`) orders by
-that key. Elements that compare equal come out in no fixed order. There is no `Ord` bound in the
-language, so the comparison is always given.
+`import std.heap.{Heap}` gives a binary heap (a priority queue) of any `Ord` type: `Heap[T: Ord]`. The
+smallest element comes out first, or the largest in a heap from `empty_max` or `from_max`. The order is the
+one `sort` uses. For another order, either give the element type an [`order_key`](#comparing-values), or
+store tuples whose first item is the key: `h.push((job.due, job))`. Elements that compare equal come out in
+no fixed order; add a number to the key when it matters.
 
 | Function | Description | Cost |
 | --- | --- | --- |
-| `Heap.empty(before:)`, `Heap.from_list(xs, before:)` | empty heap; a heap of `xs` (the list is not changed) | O(1); O(n) |
+| `Heap.empty()`, `Heap.from(xs)` | an empty heap, a heap of the elements of `xs`; smallest first | O(1); O(n) |
+| `Heap.empty_max()`, `Heap.from_max(xs)` | the same, largest first | O(1); O(n) |
 | `h.push(x)` | add an element | O(log n) |
 | `h.pop() -> Option[T]` | remove the element that comes out first | O(log n) |
 | `h.peek() -> Option[T]`, `h.len()`, `h.is_empty()` | the first element, without removing it; size | O(1) |
-| `h.into_sorted() -> List[T]` | all elements in pop order; `h` is not changed | O(n log n) |
+| `h.sorted() -> List[T]` | all elements in pop order; `h` is not changed | O(n log n) |
+
+A heap takes no comparison function. An order made of a key is always total, so a wrong comparison cannot
+break the heap, and a heap without a function in it is a plain value: it can be displayed, kept in a
+constant and given to a task. A comparison function would not be faster: 400 000 pushes and pops took
+0.75 s with the order of the type and 0.72 s with a function (C backend, `--release`), 0.60 s and 0.63 s with
+LLVM. `==` on heaps and deques compares how the elements are stored; compare `sorted()` or `to_list()` to
+compare the elements.
 
 `import std.deque.{Deque}` gives a double-ended queue on a ring buffer (the slots hold `Option[T]`, `None`
 where nothing is stored). The buffer doubles when full (at least 8 slots).
 
 | Function | Description | Cost |
 | --- | --- | --- |
-| `Deque.empty()`, `Deque.from_list(xs)` | empty deque; a deque of `xs` in order | O(1); O(n) |
+| `Deque.empty()`, `Deque.from(xs)` | empty deque; a deque of `xs` in order | O(1); O(n) |
 | `d.push_back(x)`, `d.push_front(x)` | add at one end | amortized O(1) |
 | `d.pop_back() -> Option[T]`, `d.pop_front() -> Option[T]` | remove at one end | O(1) |
 | `d.front()`, `d.back()`, `d.get(i) -> Option[T]` | read at an end or at position `i` from the front (`None` out of range) | O(1) |
@@ -398,29 +497,25 @@ number of pops, minimum of five runs; the machine was shared, so absolute times 
 
 | Operations | Heap | Deque |
 | --- | --- | --- |
-| 100 000 push + pop | 0.31 s | 0.07 s |
-| 200 000 | 0.67 s | 0.15 s |
-| 400 000 | 1.49 s | 0.31 s |
+| 100 000 push + pop | 0.36 s | 0.07 s |
+| 200 000 | 0.77 s | 0.15 s |
+| 400 000 | 1.69 s | 0.32 s |
 
 Doubling the count roughly doubles the time (the heap adds a log factor): no copy of the storage happens
 per operation, as long as the value is not shared when it is written. A copy taken with `var b = a` costs
 one copy of the storage at the first write to `b`.
 
 The interpreter (`mizan run`) also updates the storage in place, so doubling the count roughly doubles
-the time. Measured with a release build (user time, one run, the machine was shared and busy), the same
+the time. Measured with a release build (user time, best of three, the machine was shared and busy), the same
 number of pushes followed by pops:
 
 | Operations | Heap | Deque (`push_back`, `pop_front`) |
 | --- | --- | --- |
-| 10 000 push + pop | 0.83 s | 0.18 s |
-| 20 000 | 1.75 s | 0.35 s |
-| 40 000 | 3.93 s | 0.73 s |
+| 10 000 push + pop | 0.81 s | 0.19 s |
+| 20 000 | 1.83 s | 0.37 s |
+| 40 000 | 3.72 s | 0.72 s |
 
-`Heap.from_list` took 0.07 s, 0.21 s and 0.27 s for 10 000, 20 000 and 40 000 elements.
-
-Limits:
-
-- The `before` closure is kept in the record and is called through a local (`let f = h.before; f(a, b)`).
+`Heap.from` took 0.07 s, 0.15 s and 0.32 s for 10 000, 20 000 and 40 000 elements, making the list included.
 
 ## std.toml (*Mizan*, both backends)
 
@@ -550,17 +645,16 @@ there are no ciphers, signatures, password hashes, key exchange or random number
 | `Hmac.sha256(key, data:)`, `Hmac.sha512(key, data:)` | HMAC (RFC 2104); any key length |
 | `Hkdf.sha256(salt, ikm:, info:, length:)` | HKDF-SHA-256 (RFC 5869); `length` is in `0..=8160`, else a contract panic; an empty salt means 32 zero bytes |
 | `Hkdf.extract_sha256(salt, ikm:)`, `Hkdf.expand_sha256(prk, info:, length:)` | the two steps |
-| `Crc32.checksum(b)`, `Crc32.update(crc, data:)` | the CRC-32 of zip, gzip and PNG. A checksum against accidents, **not cryptographic** |
+| `Crc32.hash(b)`, `Crc32.new()`, `c.update(b)`, `c.finish()` | as above, but the result is an `Int`: the CRC-32 of zip, gzip and PNG. A checksum against accidents, **not cryptographic** |
 | `Crypto.constant_time_eq(a, b:)` | `a == b` in a time that does not depend on the contents; use it to check a MAC or a token |
 
-A hash in progress is a value. `update` does not change `h`: it returns the hash with the bytes added,
-so write `h = h.update(b)` (a bare `h.update(b)` is accepted and does nothing). `finish` can be called
-at any point and does not end the hash.
+`update` adds bytes to the hash in place, so the hash is a `var`. `finish` can be called at any point and
+does not end the hash. A hash in progress is a value: a copy of it goes its own way.
 
 ```
 var h = Sha256.new()
 for chunk in chunks {
-  h = h.update(chunk)
+  h.update(chunk)
 }
 let digest = h.finish()
 ```

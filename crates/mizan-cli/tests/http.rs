@@ -87,7 +87,7 @@ import std.json.{Json}
 import std.net.{Net, TcpListener}
 
 fn say(out: Out, s: String) {
-  let _ = out.print_line(s)
+  out.print_line(s)
 }
 
 fn user(req: Request) -> Response = Response.text(200, body: "user " + req.param("id").or("?") + " q=" + req.query_all("q").join(",") + " " + req.path)
@@ -206,7 +206,7 @@ const CLIENT: &str = r#"import std.http.{Response, HttpError, HttpHeaders, HttpC
 import std.net.{Net}
 
 fn say(out: Out, s: String) {
-  let _ = out.print_line(s)
+  out.print_line(s)
 }
 
 fn show(r: Result[Response, HttpError]) -> String = match r {
@@ -305,7 +305,7 @@ const INJECT: &str = r#"import std.http.{Request, Response, HttpError, HttpHeade
 import std.net.{Net, TcpListener}
 
 fn say(out: Out, s: String) {
-  let _ = out.print_line(s)
+  out.print_line(s)
 }
 
 fn hello(req: Request) -> Response {
@@ -421,7 +421,7 @@ import std.net.{{Net}}
 fn echo(req: Request) -> Response = Response.text(200, body: req.method + " " + req.path + " ${{req.body.len()}}")
 
 fn say(out: Out, s: String) {{
-  let _ = out.print_line(s)
+  out.print_line(s)
 }}
 
 fn main(sys: System) -> Unit {{
@@ -542,7 +542,7 @@ const KEEP: &str = r#"import std.http.{Request, Response, HttpError, HttpServer}
 import std.net.{Net, TcpListener}
 
 fn say(out: Out, s: String) {
-  let _ = out.print_line(s)
+  out.print_line(s)
 }
 
 fn handle(req: Request) -> Response = if req.path == "/204" {
@@ -657,7 +657,7 @@ const REDIRECT: &str = r#"import std.http.{Response, HttpError, HttpClient, Http
 import std.net.{Net}
 
 fn say(out: Out, s: String) {
-  let _ = out.print_line(s)
+  out.print_line(s)
 }
 
 fn show(r: Result[Response, HttpError]) -> String = match r {
@@ -755,7 +755,7 @@ const GZIP: &str = r#"import std.http.{Response, HttpError, HttpClient, HttpCall
 import std.net.{Net}
 
 fn say(out: Out, s: String) {
-  let _ = out.print_line(s)
+  out.print_line(s)
 }
 
 fn show(r: Result[Response, HttpError]) -> String = match r {
@@ -853,7 +853,7 @@ const BINARY_CLIENT: &str = r#"import std.http.{Response, HttpError, HttpClient,
 import std.net.{Net}
 
 fn say(out: Out, s: String) {
-  let _ = out.print_line(s)
+  out.print_line(s)
 }
 
 fn pattern() -> Bytes {
@@ -934,7 +934,7 @@ const BINARY_SERVER: &str = r#"import std.http.{Request, Response, HttpServer}
 import std.net.{Net}
 
 fn say(out: Out, s: String) {
-  let _ = out.print_line(s)
+  out.print_line(s)
 }
 
 fn echo(req: Request) -> Response = Response.bytes(200, body: req.body)
@@ -1175,7 +1175,7 @@ fn show(out: Out, net: Net, client: HttpClient, url: String) {
       _ => e.code()
     }
   }
-  let ms = net.monotonic().minus(start).to_millis()
+  let ms = net.monotonic().sub(start).to_millis()
   say(out, s: what + (if ms >= 900 and ms < 6000 { " in time" } else { " after ${ms} ms" }))
 }
 

@@ -1,0 +1,9 @@
+// expect-output: [2, 3] 0s
+// `none` in `scope(deadline: none)` is the keyword, also where a variable has that name.
+fn main(sys: System) -> Unit {
+  let none = 0.seconds
+  let xs = scope(deadline: none) { s =>
+    s.par_map([1, 2], fn(x) => x + 1)
+  }
+  sys.out.print_line("${xs} ${none}")
+}

@@ -21,7 +21,7 @@ fn work(seed: Int) -> Int {
   acc
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let totals = scope(deadline: 30.seconds) { s =>
     var ts = []
     for k in 0..<8 {
@@ -35,7 +35,7 @@ fn main(sys: System) -> Result[Unit, IoError] {
   }
   var sum = 0
   for (k, v) in totals.enumerate() {
-    sys.out.print_line("${k} ${v}")?
+    sys.out.print_line("${k} ${v}")
     sum += v
   }
   sys.out.print_line("total ${sum}")

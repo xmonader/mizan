@@ -855,6 +855,9 @@ impl<'p, 'a> Lw<'p, 'a> {
                 return self.unsup(span, format!("`{}` on `{rt}` (function or `dyn` values) is", op.symbol()));
             }
         }
+        if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) && !matches!(rt, Ty::Int | Ty::Sized(_)) {
+            return self.unsup(span, format!("`{}` on `{rt}` is", op.symbol()));
+        }
         let k = self.sized(aty);
         self.binop(op, a, b, code, span, k)
     }
@@ -1298,7 +1301,10 @@ impl<'p, 'a> Lw<'p, 'a> {
                         self.call_user(&key, None, args, e)
                     }
                 }
-                Some(Res::Closure) => self.call_value(callee, args, e),
+                Some(Res::Closure) => {
+                    let f = self.expr(callee)?;
+                    self.call_value(f, args, e)
+                }
                 Some(Res::Method { self_ty, trait_name: Some(tr), name, .. }) => {
                     let piped = self.p.info.ann.piped_method.contains(&e.id) && !args.is_empty();
                     if piped {
@@ -1313,6 +1319,11 @@ impl<'p, 'a> Lw<'p, 'a> {
             ExprKind::MethodCall { recv, name, args, .. } => match self.res(e.id) {
                 Some(Res::MapEmpty) => self.map_empty(e),
                 Some(Res::IntConv { to, mode }) => self.int_conv(*to, *mode, &args[0].value, e, true),
+                Some(Res::Closure) => {
+                    let rn = self.record_of(&self.ty(recv), e.span)?.name.clone();
+                    let x = self.expr(recv)?;
+                    self.call_value(T::app(q(&format!("{rn}.{name}")), vec![x]), args, e)
+                }
                 Some(Res::BuiltinMut(b)) if (b == "insert" || b == "remove") && map_kv(&self.p.root(&self.ty(recv))).is_some() => self.map_mut(b, recv, args, e),
                 Some(Res::BuiltinMut(b)) if b == "push" && list_elem(&self.p.root(&self.ty(recv))).is_some() => {
                     let r = self.expr(recv)?;
@@ -1760,6 +1771,10 @@ impl<'p, 'a> Lw<'p, 'a> {
             let float = |t: &Ty| self.p.contains(t, &|t| matches!(t, Ty::Float));
             if float(&self.ty(e)) || recv.into_iter().chain(args.iter().map(|a| &a.value)).any(|a| float(&self.ty(a))) {
                 return self.unsup_hint(e.span, format!("instantiating the generic function `{}` with a type that contains Float64 is", fi.decl.name), "its proof reads `==` on type parameters as identity, which IEEE equality is not");
+            }
+            let keyed = |t: &Ty| self.p.contains(t, &|t| self.p.has_order_key(t));
+            if keyed(&self.ty(e)) || recv.into_iter().chain(args.iter().map(|a| &a.value)).any(|a| keyed(&self.ty(a))) {
+                return self.unsup_hint(e.span, format!("instantiating the generic function `{}` with a type that defines an `order_key` is", fi.decl.name), "its proof reads map keys of a type parameter as distinct when they differ");
             }
         }
         let names: Vec<String> = fi.params.iter().map(|p| p.0.clone()).collect();
@@ -2413,8 +2428,7 @@ impl<'p, 'a> Lw<'p, 'a> {
     /// with `let` in this function) gives the body read as a pure expression; any other call is
     /// opaque: a fresh result of the call's type (two calls may differ, since the function may
     /// perform effects).
-    fn call_value(&mut self, callee: &Expr, args: &[Arg], e: &Expr) -> R<T> {
-        let fv = self.expr(callee)?;
+    fn call_value(&mut self, fv: T, args: &[Arg], e: &Expr) -> R<T> {
         let mut vals = Vec::new();
         for a in args {
             if a.name.is_some() || a.inout {

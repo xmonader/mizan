@@ -1,0 +1,100 @@
+// expect-output: [1, 1, 2, 3, 3, 3] [1, 3, 3, 2, 1, 3] [3, 1, 2, 3, 1] [3, 3, 3, 2, 1, 1] [3, 1, 2, 3, 3, 1, 9] [3, 1, 2, 3, 3, 1]
+// expect-output: [1, 3, 3, 2, 1, 3]
+// expect-output: [1, 3, 2, 1, 3]
+// expect-output: [1, 3, 2, 1, 3, 1, 3, 2, 1, 3]
+// expect-output: [1, 1, 1, 1, 2, 2, 3, 3, 3, 3] [3, 1, 2, 3, 3, 1]
+// expect-output: [3, 3, 3, 3, 2, 2, 1, 1, 1, 1]
+// expect-output: [1, 2, 3]
+// expect-output: []
+// expect-output: ["x", "y", "b", "a"] {"k": [1, 2, 7, 8]}
+// expect-output: ["a", "b", "x", "y"] ["b", "x", "a", "y"] {"k": [2, 1]}
+// expect-output: {"a": 1, "b": 5, "c": 6} {"a": 1, "b": 2}
+// expect-output: {"a": 1, "b": 5, "c": 6} {"a": 1, "b": 2}
+// expect-output: [1, 2, 3] [[1, 1, 2, 3], [3, 2, 1, 1]] [3, 1, 2, 1]
+// expect-output: [-1.0, -0.0, 0.0, 2.5]
+// Each verb changes the list or map in place; its participle returns a new value and leaves the old one.
+// Sorts are stable, copies made before a change keep the old contents, and appending a list to itself works.
+record Card {
+  rank: Int
+  name: String
+}
+
+record Hand {
+  cards: List[Card]
+  notes: Map[String, List[Int]]
+}
+
+const DECK: List[Int] = [3, 1, 2, 1]
+
+fn tidy(inout xs: List[Int]) -> Unit {
+  xs.sort()
+  xs.dedup()
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  var xs = [3, 1, 2, 3, 3, 1]
+  let old = xs
+  out.print_line(
+    "${xs.sorted()} ${xs.reversed()} ${xs.deduped()} ${xs.sorted_by(fn(x) => -x)} ${xs.concat([9])} ${xs}",
+  )
+  xs.reverse()
+  out.print_line("${xs}")
+  xs.dedup()
+  out.print_line("${xs}")
+  xs.append(xs)
+  out.print_line("${xs}")
+  xs.append([])
+  xs.sort()
+  out.print_line("${xs} ${old}")
+  xs.sort_by(fn(x) => -x)
+  out.print_line("${xs}")
+  tidy(inout xs)
+  out.print_line("${xs}")
+
+  var empty: List[Int] = []
+  empty.sort()
+  empty.reverse()
+  empty.dedup()
+  empty.append(empty)
+  out.print_line("${empty}")
+
+  let hand = Hand(
+    cards: [
+      Card(rank: 2, name: "b"),
+      Card(rank: 1, name: "x"),
+      Card(rank: 2, name: "a"),
+      Card(rank: 1, name: "y"),
+    ],
+    notes: Map.from([("k", [2, 1])]),
+  )
+  var h = hand
+  h.cards.sort_by(fn(c) => c.rank)
+  h.notes["k"].sort()
+  h.notes["k"].append([7, 8])
+  out.print_line("${h.cards.map(fn(c) => c.name)} ${h.notes}")
+  h.cards.sort_by(fn(c) => (-c.rank, c.name))
+  out.print_line("${h.cards.map(fn(c) => c.name)} ${hand.cards.map(fn(c) => c.name)} ${hand.notes}")
+
+  var m = Map.from([("a", 1), ("b", 2)])
+  let before = m
+  out.print_line("${m.merged(Map.from([("b", 5), ("c", 6)]))} ${m}")
+  m.merge(Map.from([("b", 5), ("c", 6)]))
+  m.merge(m)
+  out.print_line("${m} ${before}")
+
+  var d = DECK
+  tidy(inout d)
+  let halves = scope(deadline: none) { s =>
+    s.par_map([1, -1], fn(k) {
+      var mine = DECK
+      mine.sort_by(fn(x) => x * k)
+      mine
+    })
+  }
+  out.print_line("${d} ${halves} ${DECK}")
+
+  var fs = [2.5, -0.0, 0.0, -1.0]
+  fs.sort()
+  out.print_line("${fs}")
+}

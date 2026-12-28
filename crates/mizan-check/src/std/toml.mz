@@ -1016,7 +1016,7 @@ impl Toml {
     Some(v)
   }
 
-  fn as_str(self) -> Option[String] {
+  fn as_string(self) -> Option[String] {
     match self {
       TomlStr(s: s) => Some(s)
       _ => None

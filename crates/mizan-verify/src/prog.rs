@@ -392,6 +392,9 @@ impl<'a> Prog<'a> {
             }
             Ty::Str => "String".into(),
             Ty::Float => FP.into(),
+            Ty::Map(k, _) if self.contains(k, &|t| self.has_order_key(t)) => {
+                return Err(format!("map keys of type `{k}` (ordered by an `order_key`, so keys that differ can be the same entry)"))
+            }
             Ty::Map(k, v) => format!("(Map {} {})", self.sort(k)?, self.sort(v)?),
             Ty::Tuple(_) => return Err("tuples".into()),
             Ty::Fn(..) => "FnVal".into(),
@@ -399,6 +402,11 @@ impl<'a> Prog<'a> {
             Ty::Param(p) => q(&format!("tp.{p}")),
             other => return Err(format!("values of type `{other}`")),
         })
+    }
+
+    /// Does `t` define its own order (`impl Ord` with an `order_key`)?
+    pub fn has_order_key(&self, t: &Ty) -> bool {
+        matches!(t, Ty::Named(n, _) if self.info.order_keys.contains(n))
     }
 
     /// Calls to this function can be written as an SMT function application. A function that

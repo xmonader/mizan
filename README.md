@@ -75,8 +75,6 @@ returning `Err`.
 ```mizan
 module tour
 
-import std.text.{words, lowercase}
-
 type Percent = Int range 0..=100 // checked at compile time for literals
 
 type Even = Int where it % 2 == 0 // checked by Even.check(x), which returns a Result
@@ -133,8 +131,8 @@ actor Counter {
 
 fn count(text: String) -> Map[String, Int] { // no capability: pure
   var m: Map[String, Int] = Map.empty()
-  for w in words(text) {
-    m[lowercase(w)] = m.get(lowercase(w)).or(0) + 1
+  for w in text.words() {
+    m[w.to_lower()] = m.get(w.to_lower()).or(0) + 1
   }
   m
 }
@@ -142,7 +140,7 @@ fn count(text: String) -> Map[String, Int] { // no capability: pure
 pub fn main(sys: System) -> Result[Unit, AskError] {
   let p: Percent = 42
   let c = clamp(250, lo: 0, hi: 100) // arguments after the first are named
-  let evens = [5, 2, 8, 1] |> filter(fn(x) => Even.check(x).is_ok()) |> sort()
+  let evens = [5, 2, 8, 1] |> filter(fn(x) => Even.check(x).is_ok()) |> sorted()
   sys.out.print_line("${p} ${c} ${evens} ${area(Circle(radius: 1.0))} ${concat_all([1, 2, 3])}")
   sys.out.print_line("${count("a b A")}")
 
@@ -235,7 +233,7 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 | M0470 | `par_map` function that is not plain data (docs/parallel.md) | M0480-M0488 | resource ownership (docs/resources.md) |
 | M0706 | overlapping impls | M0707 | orphan impl |
 | M0708-M0710 | associated type missing, unknown or mismatched | M0711 | malformed `From` impl |
-| W0101 | `Result` dropped in statement position (a warning) | | |
+| M0211 | value of a statement not used (`let _ = ...` drops it) | | |
 
 ## Projects and modules
 
@@ -298,7 +296,7 @@ that the repository's own files are formatted.
 ```mizan
 module main
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let (tx, rx) = channel[Int](capacity: 2)     // bounded; capacity >= 1 (M0605); no unbounded variant
   let total = scope(deadline: 5.seconds) { s =>
     let _ = s.spawn(fn() {
@@ -568,9 +566,9 @@ change re-checks the file or project),
   (other than impls of methods with a contract and `@proved(laws)` impls) are reported and not proved. Lemmas are called with the
   usual argument rule (`sorted_slice(xs, lo: 1, hi: 3)`).
 - **Library surface.** `sys.args` is an `Args` value (`flag`, `positional`, `all`, `len`, `Args.from`) as
-  wordfreq needs; `read_text(path: Path) -> Result[String, IoError]`; `print_line` returns
-  `Result[Unit, IoError]` as in the hello-world example. `Fs.Read` is spelled `FsRead`; `Array` is `List`.
-  `Path` is `distinct String`; `Nat`, `Positive`, `NonEmpty[T]`, `IoError`, `AskError` and `abs` come from a
+  wordfreq needs; `read_text(path: Path) -> Result[String, FsError]`; `print` and `print_line` return
+  `Unit`: a write that fails ends the program with exit code 1, and `sys.out.flush()` returns the error to handle it. `Fs.Read` is spelled `FsRead`; `Array` is `List`.
+  `Path` is `distinct String`; `Nat`, `Positive`, `NonEmpty[T]`, `IoError` and `AskError` come from a
   prelude written in Mizan.
 - **Names.** Variant names are unique per program (constructors are unqualified; `Shape.Circle` also
   works). In patterns an uppercase name is a variant and a lowercase name is a binding. A variant field

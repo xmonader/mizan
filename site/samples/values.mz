@@ -6,12 +6,12 @@ fn add_bonus(scores: List[Int]) -> List[Int] {
   out
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let a = [1, 2, 3]
   var b = a
   b.push(4)
   let c = add_bonus(a)
-  sys.out.print_line("a = ${a}")?
-  sys.out.print_line("b = ${b}")?
+  sys.out.print_line("a = ${a}")
+  sys.out.print_line("b = ${b}")
   sys.out.print_line("c = ${c}")
 }

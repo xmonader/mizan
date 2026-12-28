@@ -301,45 +301,21 @@ fn __derive_show(d: Decl) -> Code {
   }
 }
 
+// The built-in traits `Hash` and `Ord` are structural when their impl is empty (docs/stdlib.md).
 fn __derive_hash(d: Decl) -> Code {
   let t = ident(d.name)
-  quote {
-    impl $t {
-      fn hash(self) -> Int = "${self}".hash()
-    }
-  }
+  quote { impl Hash for $t {} }
 }
 
-// The sized integer types (docs/integers.md): ordered with `<`, written as JSON numbers.
+// The sized integer types (docs/integers.md): written as JSON numbers.
 fn __sized(name: String) -> Bool = ["Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"].contains(name)
-
-fn __cmp_one(x: Code, y: Code, t: TypeRef, rest: Code) -> Code {
-  if t.name == "Int" or t.name == "Float64" or t.name == "String" or t.name == "Bytes" or __sized(t.name) {
-    return quote { if $x < $y { -1 } else if $x > $y { 1 } else { $rest } }
-  }
-  if t.name == "Bool" {
-    return quote { if $x == $y { $rest } else if $x { 1 } else { -1 } }
-  }
-  quote { { let c = $x.compare($y); if c != 0 { c } else { $rest } } }
-}
 
 fn __derive_ord(d: Decl) -> Code {
   let t = ident(d.name)
   if d.kind == "record" {
-    var body = int_lit(0)
-    for f in d.fields.reverse() {
-      let n = unhygienic(ident(f.name))
-      body = __cmp_one(quote { self.$n }, y: quote { other.$n }, t: f.tref, rest: body)
-    }
-    return quote {
-      impl $t {
-        fn compare(self, other: $t) -> Int = $body
-        fn lt(self, other: $t) -> Bool = self.compare(other) < 0
-      }
-    }
+    return quote { impl Ord for $t {} }
   }
   var idx: List[Code] = []
-  var pairs: List[Code] = []
   var i = 0
   for v in d.variants {
     let vn = ident(v.name)
@@ -348,44 +324,16 @@ fn __derive_ord(d: Decl) -> Code {
       idx.push(quote { $vn => $k })
     } else {
       idx.push(quote { $vn(..) => $k })
-      var body = int_lit(0)
-      for f in v.fields.reverse() {
-        body = __cmp_one(ident("a_" + f.name), y: ident("b_" + f.name), t: f.tref, rest: body)
-      }
-      var pa: List[Code] = []
-      var pb: List[Code] = []
-      for f in v.fields {
-        let n = unhygienic(ident(f.name))
-        let an = ident("a_" + f.name)
-        let bn = ident("b_" + f.name)
-        pa.push(quote { $n: $an })
-        pb.push(quote { $n: $bn })
-      }
-      let pas = sep_by(pa, sep: ",")
-      let pbs = sep_by(pb, sep: ",")
-      pairs.push(quote { ($vn($pas), $vn($pbs)) => $body })
     }
     i += 1
   }
   let ia = on_lines(idx)
-  let ps = on_lines(pairs)
   quote {
+    impl Ord for $t {}
     impl $t {
       fn variant_index(self) -> Int = match self {
         $ia
       }
-      fn compare(self, other: $t) -> Int {
-        let i = self.variant_index()
-        let j = other.variant_index()
-        if i != j {
-          return if i < j { -1 } else { 1 }
-        }
-        match (self, other) {
-          $ps
-          _ => 0
-        }
-      }
-      fn lt(self, other: $t) -> Bool = self.compare(other) < 0
     }
   }
 }

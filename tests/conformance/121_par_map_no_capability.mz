@@ -3,7 +3,7 @@
 fn main(sys: System) -> Unit {
   let r = scope(deadline: none) { s =>
     s.par_map([1, 2, 3], fn(x) {
-      let _ = sys.out.print_line("${x}")
+      sys.out.print_line("${x}")
       x
     })
   }

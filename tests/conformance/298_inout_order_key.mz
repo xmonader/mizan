@@ -1,0 +1,73 @@
+// expect-output: {Name(text: "A", tag: 1): 32}
+// expect-output: {Name(text: "A", tag: 1): Hits(n: 5)}
+// expect-output: 5 6
+// expect-output: {Name(text: "A", tag: 1): {Name(text: "B", tag: 1): [7, 1, 2]}}
+// expect-output: {Name(text: "A", tag: 1): [1, 2, 3]}
+// expect-panic: refinement violated: [1, 2, 3, 4] does not satisfy `it.len() <= 3` required by Short
+// A map key with an `order_key` finds the same entry however the place is changed: through an
+// `inout` argument, an `inout self` receiver, a `dyn` receiver, a built-in or an assignment.
+record Name {
+  text: String
+  tag: Int
+}
+
+impl Ord for Name {
+  fn order_key(self) -> String = self.text.to_lower()
+}
+
+type Small = Int range 0..=100
+
+type Short = List[Int] where it.len() <= 3
+
+trait Counter {
+  fn bump(inout self, by: Int) -> Int
+}
+
+record Hits {
+  n: Int
+  invariant n >= 0
+}
+
+impl Counter for Hits {
+  fn bump(inout self, by: Int) -> Int {
+    self.n += by
+    self.n
+  }
+}
+
+fn n(text: String, tag: Int) -> Name = Name(text: text, tag: tag)
+
+fn add(inout x: Int, by: Int) -> Unit {
+  x += by
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  var ints = Map.from([(n("A", tag: 1), 1)])
+  add(inout ints[n("a", tag: 2)], by: 5)
+  ints[n("a", tag: 3)] += 10
+  ints[n("a", tag: 4)] = ints[n("A", tag: 5)] * 2
+  out.print_line("${ints}")
+  var hits = Map.from([(n("A", tag: 1), Hits(n: 1))])
+  hits[n("a", tag: 2)].bump(3)
+  hits[n("a", tag: 2)].n += 1
+  out.print_line("${hits}")
+  var dyns: Map[Name, dyn Counter] = Map.from([(n("A", tag: 1), Hits(n: 1))])
+  out.print_line("${dyns[n("a", tag: 2)].bump(4)} ${dyns[n("a", tag: 2)].bump(1)}")
+  var deep: Map[Name, Map[Name, List[Int]]] = Map.from(
+    [(n("A", tag: 1), Map.from([(n("B", tag: 1), [3, 1, 2])]))],
+  )
+  deep[n("a", tag: 2)][n("b", tag: 2)].push(9)
+  deep[n("a", tag: 2)][n("b", tag: 2)][0] = 7
+  deep[n("a", tag: 2)][n("b", tag: 2)].pop()
+  out.print_line("${deep}")
+  let short = match Short.check([1, 2]) {
+    Ok(x) => x
+    Err(e) => return out.print_line(e)
+  }
+  var refined: Map[Name, Short] = Map.empty()
+  refined[n("A", tag: 1)] = short
+  refined[n("a", tag: 2)].push(3)
+  out.print_line("${refined}")
+  refined[n("a", tag: 2)].push(4)
+}

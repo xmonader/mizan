@@ -10,7 +10,7 @@ resource record File {
   fd: Int
   out: Out
   drop {
-    let _ = out.print_line("closing ${path}")
+    out.print_line("closing ${path}")
   }
 }
 

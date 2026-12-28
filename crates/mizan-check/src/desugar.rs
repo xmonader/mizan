@@ -7,7 +7,9 @@
 //! - **Top-level constants.** `const LIMIT: Int = 10` parses as the nullary function
 //!   `fn LIMIT() -> Int = 10`; here every bare use `LIMIT` becomes the call `LIMIT()`. A
 //!   constant takes no capabilities, so it is pure; its initializer may not loop, start tasks or
-//!   return early, and constants may not refer to themselves (M0130, M0131).
+//!   return early, and constants may not refer to themselves (M0130, M0131). `NAME()` means the
+//!   same, unless the constant holds a function, which is then called. The interpreter and the
+//!   native backends keep the value of the first use.
 use mizan_syntax::ast::*;
 use mizan_syntax::Diagnostic;
 use std::collections::{HashMap, HashSet};
@@ -20,6 +22,18 @@ pub fn is_const_name(n: &str) -> bool {
 /// A constant: a nullary, non-generic, expression-bodied function with a `SCREAMING_CASE` name.
 pub fn is_const(f: &FnDecl) -> bool {
     f.params.is_empty() && f.generics.is_empty() && f.ret.is_some() && f.expr_body && f.kind == FnKind::Normal && is_const_name(&f.name)
+}
+
+/// A constant whose initializer is a literal: as cheap to write out as to keep.
+pub fn is_literal_const(f: &FnDecl) -> bool {
+    fn lit(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+            ExprKind::Unary(UnOp::Neg, x) => lit(x),
+            _ => false,
+        }
+    }
+    is_const(f) && f.body.as_ref().is_some_and(lit)
 }
 
 /// The counter holds the last id given out, as in the parser.
@@ -75,6 +89,48 @@ fn consts_in(e: &Expr, consts: &HashSet<String>, out: &mut Vec<String>) {
     });
 }
 
+/// Uses of a parameter or an actor field that has the name of a constant: they mean the parameter
+/// or the field.
+fn shadowed(it: &mut Item, names: &HashSet<String>) -> HashSet<NodeId> {
+    let mut out = HashSet::new();
+    let mut mark = |params: &[&str], e: &Expr| {
+        if params.iter().any(|p| names.contains(*p)) {
+            visit(e, &mut |x: &Expr| {
+                if matches!(&x.kind, ExprKind::Ident(n) if params.contains(&n.as_str())) {
+                    out.insert(x.id);
+                }
+            });
+        }
+    };
+    let fns: &[FnDecl] = match &it.kind {
+        ItemKind::Fn(f) => std::slice::from_ref(f),
+        ItemKind::Impl(im) => &im.methods,
+        ItemKind::Trait(t) => &t.methods,
+        ItemKind::Actor(a) => &a.handlers,
+        _ => &[],
+    };
+    for f in fns {
+        f.requires.iter().chain(&f.ensures).chain(&f.decreases).chain(&f.body).for_each(|e| mark(&param_names(&f.params), e));
+    }
+    if let ItemKind::Actor(a) = &it.kind {
+        let fields: Vec<&str> = a.fields.iter().map(|f| f.name.as_str()).collect();
+        let handlers = a.handlers.iter().flat_map(|h| h.requires.iter().chain(&h.ensures).chain(&h.decreases).chain(&h.body));
+        a.invariants.iter().chain(handlers).for_each(|e| mark(&fields, e));
+    }
+    item_exprs_mut(it, &mut |e: &mut Expr| {
+        visit(e, &mut |x: &Expr| {
+            if let ExprKind::Lambda { params, body, .. } = &x.kind {
+                mark(&param_names(params), body);
+            }
+        });
+    });
+    out
+}
+
+fn param_names(params: &[Param]) -> Vec<&str> {
+    params.iter().map(|p| p.name.as_str()).collect()
+}
+
 /// Desugar `mods` in place; `next_id` gives fresh node ids.
 pub fn desugar(mods: &mut [Module], next_id: &mut u32) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
@@ -126,6 +182,25 @@ pub fn desugar(mods: &mut [Module], next_id: &mut u32) -> Vec<Diagnostic> {
         return diags;
     }
     let names: HashSet<String> = consts.keys().cloned().collect();
+    let mut aliases: HashMap<&str, &TypeExpr> = HashMap::new();
+    for it in mods.iter().flat_map(|m| &m.items) {
+        if let ItemKind::Alias(AliasDecl { name, kind: AliasKind::Plain(t), .. }) = &it.kind {
+            aliases.insert(name, t);
+        }
+    }
+    let holds_function = |f: &&FnDecl| {
+        let mut t = f.ret.as_ref();
+        // An alias chain is no longer than the number of aliases, unless it is a cycle (an error).
+        for _ in 0..=aliases.len() {
+            match t.map(|t| &t.kind) {
+                Some(TypeKind::Fn(..)) => return true,
+                Some(TypeKind::Named(n, _)) => t = aliases.get(n.as_str()).copied(),
+                _ => return false,
+            }
+        }
+        false
+    };
+    let functions: HashSet<String> = consts.values().copied().filter(holds_function).map(|f| f.name.clone()).collect();
     let mut edges: HashMap<&str, Vec<String>> = HashMap::new();
     let mut sorted: Vec<&&FnDecl> = consts.values().collect();
     sorted.sort_by_key(|f| f.span.start);
@@ -135,8 +210,15 @@ pub fn desugar(mods: &mut [Module], next_id: &mut u32) -> Vec<Diagnostic> {
         consts_in(body, &names, &mut refs);
         edges.insert(&f.name, refs);
         let mut bad = None;
+        // What a function literal does happens when it is called, not in the initializer.
+        let mut later: HashSet<NodeId> = HashSet::new();
         visit(body, &mut |x: &Expr| {
-            if bad.is_none() {
+            if let ExprKind::Lambda { body, .. } = &x.kind {
+                visit(body, &mut |y: &Expr| {
+                    later.insert(y.id);
+                });
+            }
+            if bad.is_none() && !later.contains(&x.id) {
                 bad = match &x.kind {
                     ExprKind::While { .. } | ExprKind::For { .. } | ExprKind::Loop(_) => Some("a loop"),
                     ExprKind::Scope { .. } | ExprKind::Select { .. } | ExprKind::Channel { .. } => Some("concurrency"),
@@ -178,14 +260,16 @@ pub fn desugar(mods: &mut [Module], next_id: &mut u32) -> Vec<Diagnostic> {
     if !diags.is_empty() {
         return diags;
     }
-    // `NAME` becomes `NAME()`, except where it is already the callee of a call.
+    // `NAME` becomes `NAME()`, except where it is already the callee of a call and holds no function.
     for m in mods.iter_mut() {
         for it in &mut m.items {
-            let mut callees: HashSet<NodeId> = HashSet::new();
+            let mut callees = shadowed(it, &names);
             item_exprs_mut(it, &mut |e: &mut Expr| {
                 visit_mut(e, &mut |x: &mut Expr| {
                     if let ExprKind::Call { callee, .. } = &x.kind {
-                        callees.insert(callee.id);
+                        if !matches!(&callee.kind, ExprKind::Ident(n) if functions.contains(n)) {
+                            callees.insert(callee.id);
+                        }
                         return;
                     }
                     let ExprKind::Ident(n) = &x.kind else { return };

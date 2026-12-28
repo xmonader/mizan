@@ -1,6 +1,6 @@
 // expect-output: Hello, world
 module hello
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   sys.out.print_line("Hello, world")
 }

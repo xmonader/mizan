@@ -3,7 +3,7 @@
 // expect-output: 1625500
 module main
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let total = scope(deadline: 30.seconds) { s =>
     let (tx, rx) = channel[Int](capacity: 4)
     for p in 0..<4 {

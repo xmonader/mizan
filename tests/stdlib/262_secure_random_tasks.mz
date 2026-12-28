@@ -15,7 +15,7 @@ fn draw(r: SecureRandom) -> List[Int] {
 
 fn token(r: SecureRandom) -> Int = r.token_hex(8).len()
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   let shared = SecureRandom.fake(3)
   let os = sys.random
   let got = scope(deadline: 30.seconds) { s =>
@@ -30,6 +30,5 @@ fn main(sys: System) -> Result[Unit, String] {
   }
   let (all, e, f) = got
   let want = SecureRandom.fake(3).bytes(4000).to_list()
-  let _a = sys.out.print_line("${all.sort() == want.sort()} ${all.len()} ${e} ${f}")
-  Ok(())
+  let _a = sys.out.print_line("${all.sorted() == want.sorted()} ${all.len()} ${e} ${f}")
 }

@@ -1,0 +1,37 @@
+// expect-output: [341827501, 341827501, 341827499, 341827495, 341827489, 341827481, 341827471, 341827459, 341827445, 341827429, 341827411, 341827391, 341827369, 341827345, 341827319, 341827291]
+// expect-output: (16, "s4") 8994001
+// Tasks reach constants for the first time at the same moment.
+fn squares(n: Int) -> List[(Int, String)] {
+  var out: List[(Int, String)] = []
+  for i in 0..<n {
+    out.push((i * i, "s${i}"))
+  }
+  out
+}
+
+const SQUARES: List[(Int, String)] = squares(3000)
+
+const LAST: Int = SQUARES[2999].0
+
+const BY_NAME: Map[String, Int] = Map.from(SQUARES.map(fn(p) => (p.1, p.0)))
+
+const PICK: fn(Int) -> String = fn(i) => SQUARES[i].1
+
+fn work(k: Int) -> Int {
+  var own = SQUARES
+  own[k] = (k, PICK(k))
+  var total = LAST
+  for i in 0..<1000 {
+    total += own[i].0 + BY_NAME["s${i}"] - SQUARES[i].0
+  }
+  total
+}
+
+fn main(sys: System) -> Unit {
+  let sums = scope(deadline: none) { s =>
+    let tasks = (0..<16).to_list().map(fn(k) => s.spawn(fn() => work(k)))
+    tasks.map(fn(t) => t.join())
+  }
+  sys.out.print_line("${sums}")
+  sys.out.print_line("${SQUARES[4]} ${LAST}")
+}

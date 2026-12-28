@@ -68,7 +68,7 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
 | `select` (fair rotation, `after` and `closed` arms) | supported |
 | actors: `start`, `send`, `ask`, run-to-completion handlers, invariants, failures | supported |
 | `s.par_map(xs, f)` (real parallelism on OS threads, see `docs/parallel.md`) | supported |
-| networking: `sys.net`, `only`/`only_port`, TCP and UDP sockets, `String.from_utf8`/`to_utf8`, `std.http` (docs/net.md) | supported on Unix (same results and error texts as `mizan run`) |
+| networking: `sys.net`, `only`/`only_port`, TCP and UDP sockets, `std.http` (docs/net.md) | supported on Unix (same results and error texts as `mizan run`) |
 | TLS 1.3 and `https://` (`std.tls`, docs/tls.md) | supported on Unix: the interpreter's TLS engine, linked as a static library |
 | `foreign "C"` functions and `mizan build --lib` (docs/ffi.md) | supported |
 | a built-in method the runtime lacks | `M1004` |

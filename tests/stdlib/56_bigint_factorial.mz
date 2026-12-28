@@ -1,7 +1,7 @@
 // expect-output: 265252859812191058636308480000000
 import std.bigint.{BigInt}
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   var f = BigInt.from(1)
   var i = 2
   while i <= 30 {
@@ -9,5 +9,4 @@ fn main(sys: System) -> Result[Unit, String] {
     i += 1
   }
   sys.out.print_line(f.to_string())
-  Ok(())
 }

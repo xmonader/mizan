@@ -9,8 +9,8 @@
 // expect-output: [225, 128, 65, 128, 191] -> 4 "�A��" [239, 191, 189, 65, 239, 191, 189, 239, 191, 189]
 // expect-output: [] -> 0 "" []
 // expect-output: [97, 195, 169, 226, 130, 172, 240, 159, 152, 128]
-// `String.from_utf8` replaces each invalid sequence with U+FFFD as Rust's from_utf8_lossy does,
-// and `to_utf8` gives the bytes; the same on every backend (wasm included).
+// `to_text_lossy` replaces each invalid sequence with U+FFFD as Rust's from_utf8_lossy does,
+// and `Bytes.from_text` gives the bytes; the same on every backend (wasm included).
 fn main(sys: System) -> Unit {
   let cases = [
     [104, 195, 169, 108, 108, 111],
@@ -25,8 +25,9 @@ fn main(sys: System) -> Unit {
     [],
   ]
   for c in cases {
-    let s = String.from_utf8(c)
-    sys.out.print_line("${c} -> ${s.len()} \"" + s + "\" ${s.to_utf8()}")
+    let b = Bytes.from_list(c).or(Bytes.empty())
+    let s = b.to_text_lossy()
+    sys.out.print_line("${c} -> ${s.len()} \"" + s + "\" ${Bytes.from_text(s).to_list()}")
   }
-  sys.out.print_line("${"aé€😀".to_utf8()}")
+  sys.out.print_line("${Bytes.from_text("aé€😀").to_list()}")
 }

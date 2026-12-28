@@ -1,0 +1,30 @@
+// expect-error: M0105
+// expect-error: M0202
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-stderr: error[M0701]: type `T` does not implement trait `Ord`
+// expect-stderr: error[M0701]: type `T` does not implement trait `Ord`
+// expect-stderr: error[M0202]: `empty` has no parameter named `before`
+// expect-stderr: error[M0105]: no method `into_sorted` on type `Heap[Int]`
+// expect-stderr: error[M0701]: type `fn(Int) -> Int` does not implement trait `Ord`
+// expect-stderr: error[M0701]: type `fn(Int) -> Int` does not implement trait `Ord`
+// The elements of a heap need an order.
+import std.heap.{Heap}
+
+record Point {
+  x: Int
+}
+
+fn hold[T](x: T) -> Heap[T] {
+  var h = Heap.empty()
+  h.push(x)
+  h
+}
+
+fn main(sys: System) -> Unit {
+  let fs = Heap.from([fn(x: Int) => x])
+  let old = Heap.empty(before: fn(a: Int, b: Int) => a < b)
+  sys.out.print_line("${fs.len()} ${old.len()} ${Heap.from([1]).into_sorted()} ${hold(1).len()}")
+}

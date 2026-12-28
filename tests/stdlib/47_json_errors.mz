@@ -13,7 +13,7 @@
 // expect-output: Err(JsonError(message: "invalid escape", offset: 1))
 import std.json.{Json, JsonError}
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   sys.out.print_line("${Json.parse("[1,]")}")
   sys.out.print_line("${Json.parse("01")}")
   sys.out.print_line("${Json.parse("\"abc")}")
@@ -27,5 +27,4 @@ fn main(sys: System) -> Result[Unit, String] {
   sys.out.print_line("${Json.parse("-")}")
   sys.out.print_line("${Json.parse("{1: 2}")}")
   sys.out.print_line("${Json.parse("\"\\x\"")}")
-  Ok(())
 }

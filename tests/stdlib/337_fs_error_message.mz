@@ -1,0 +1,31 @@
+// expect-output: none: not found
+// expect-output: ../a: path escapes the root
+// expect-output: read x
+// expect-output: /: Is a directory (os error 21)
+// expect-output: p: permission denied
+// expect-output: p: already exists
+// expect-output: p: disk full
+// Every file operation gives a `FsError`, `read_text` included, and `message()` says what went wrong.
+import std.fs.{Fs, FsError, Path}
+
+fn main(sys: System) -> Unit {
+  let fs = Fs.fake()
+  let _ = fs.write_text(Path.from("in/a"), "x")
+  let _ = fs.create_dir_all(Path.from("in"))
+  let _ = fs.write_text(Path.from("in/a"), "x")
+  let box = fs.under(Path.from("in")).read_only()
+  for r in [
+    fs.read_text(Path.from("none")),
+    box.read_text(Path.from("../a")),
+    box.read_text(Path.from("a")),
+    sys.fs.read_text(Path.from("/")),
+  ] {
+    match r {
+      Ok(text) => sys.out.print_line("read ${text}")
+      Err(e) => sys.out.print_line(e.message())
+    }
+  }
+  for e in [FsDenied(path: "p"), FsExists(path: "p"), FsOther(path: "p", message: "disk full")] {
+    sys.out.print_line(e.message())
+  }
+}

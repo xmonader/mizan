@@ -78,10 +78,10 @@ fn fetch(sys: System, ca: String, url: String) -> String {
 fn main(sys: System) -> Unit {
   match sys.fs.read_text(Path.from("CA")) {
     Ok(ca) => {
-      let _ = sys.out.print_line(fetch(sys, ca: ca, url: "https://127.0.0.1:PORT/"))
+      sys.out.print_line(fetch(sys, ca: ca, url: "https://127.0.0.1:PORT/"))
     }
     Err(e) => {
-      let _ = sys.out.print_line(e.message)
+      sys.out.print_line(e.message())
     }
   }
 }
@@ -132,13 +132,13 @@ import std.fs.{Path}
 fn hello(req: Request) -> Response = Response.text(200, body: "hello " + req.path + " from mizan")
 
 fn main(sys: System) -> Result[Unit, String] {
-  let cert = sys.fs.read_text(Path.from("CERT")).map_err(fn(e) => e.message)?
-  let key = sys.fs.read_text(Path.from("KEY")).map_err(fn(e) => e.message)?
+  let cert = sys.fs.read_text(Path.from("CERT")).map_err(fn(e) => e.message())?
+  let key = sys.fs.read_text(Path.from("KEY")).map_err(fn(e) => e.message())?
   let tls = TlsServerConfig.new(cert, key_pem: key).with_alpn(["http/1.1"])
   let l = sys.net.tls_listen("127.0.0.1:PORT", tls).map_err(fn(e) => e.message())?
-  sys.out.print_line("listening").map_err(fn(e) => e.message)?
+  sys.out.print_line("listening")
   HttpServer.new().with_max_requests(N).serve_tls(l, handler: hello).map_err(fn(e) => e.message())?
-  sys.out.print_line("done").map_err(fn(e) => e.message)?
+  sys.out.print_line("done")
   Ok(())
 }
 "#;
@@ -185,14 +185,14 @@ const TAMPER: &str = r#"import std.tls.{TlsClientConfig}
 import std.fs.{Path}
 
 fn main(sys: System) -> Result[Unit, String] {
-  let ca = sys.fs.read_text(Path.from("ca.pem")).map_err(fn(e) => e.message)?
+  let ca = sys.fs.read_text(Path.from("ca.pem")).map_err(fn(e) => e.message())?
   let c = sys.net.tls_connect_with("127.0.0.1:PORT", TlsClientConfig.trusting(ca).with_server_name("localhost")).map_err(fn(e) => e.message())?
   // The proxy in the test tampers with the first bytes from the server after a pause.
   sys.clock.sleep(400.millis)
   c.write_text("GET / HTTP/1.0\r\n\r\n").map_err(fn(e) => e.message())?
   match c.read_rest(1000000) {
-    Ok(body) => sys.out.print_line("read ${body.len()} bytes").map_err(fn(e) => e.message)?
-    Err(e) => sys.out.print_line("error: " + e.message()).map_err(fn(e) => e.message)?
+    Ok(body) => sys.out.print_line("read ${body.len()} bytes")
+    Err(e) => sys.out.print_line("error: " + e.message())
   }
   Ok(())
 }
@@ -274,7 +274,7 @@ fn get(sys: System, client: HttpClient, url: String) -> String {
 }
 
 fn say(out: Out, s: String) {
-  let _ = out.print_line(s)
+  out.print_line(s)
 }
 
 fn run(sys: System, l: TlsListener, ca: String) {
@@ -289,9 +289,9 @@ fn run(sys: System, l: TlsListener, ca: String) {
 }
 
 fn main(sys: System) -> Result[Unit, String] {
-  let ca = sys.fs.read_text(Path.from("ca.pem")).map_err(fn(e) => e.message)?
-  let cert = sys.fs.read_text(Path.from("ec.pem")).map_err(fn(e) => e.message)?
-  let key = sys.fs.read_text(Path.from("ec.key")).map_err(fn(e) => e.message)?
+  let ca = sys.fs.read_text(Path.from("ca.pem")).map_err(fn(e) => e.message())?
+  let cert = sys.fs.read_text(Path.from("ec.pem")).map_err(fn(e) => e.message())?
+  let key = sys.fs.read_text(Path.from("ec.key")).map_err(fn(e) => e.message())?
   let l = sys.net.tls_listen("127.0.0.1:0", TlsServerConfig.new(cert, key_pem: key)).map_err(fn(e) => e.message())?
   run(sys, l: l, ca: ca)
   Ok(())

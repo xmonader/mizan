@@ -821,7 +821,7 @@ mod tests {
     fn statements_run_once_and_keep_state() {
         let mut s = Session::default();
         assert_eq!(s.submit("var n = 1"), "");
-        assert_eq!(s.submit("sys.out.print_line(\"hi\")"), "hi\n= Ok(()) : Result[Unit, IoError]\n");
+        assert_eq!(s.submit("sys.out.print_line(\"hi\")"), "hi\n");
         assert_eq!(s.submit("n += 41"), "");
         // `hi` is not printed again: the earlier statements do not re-run.
         assert_eq!(s.submit("n"), "= 42 : Int\n");

@@ -12,12 +12,11 @@ fn grade(score: Percent) -> Grade = match score {
   s => Fail(missing: 50 - s)
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   for raw in [72, 31, 140] {
     match Percent.check(raw) {
-      Ok(p) => sys.out.print_line("${raw}: ${grade(p)}")?
-      Err(e) => sys.out.print_line("${raw}: rejected (${e})")?
+      Ok(p) => sys.out.print_line("${raw}: ${grade(p)}")
+      Err(e) => sys.out.print_line("${raw}: rejected (${e})")
     }
   }
-  Ok(())
 }

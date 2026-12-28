@@ -13,9 +13,8 @@ fn row(s: String) -> String {
   "${p.components()} ${p.is_absolute()} ${p.parent()} ${p.file_name()} ${p.stem()} ${p.extension()} ${p.normalize().value}"
 }
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   for s in ["", "/", "a/", "//a", ".bashrc", "a.tar.gz", ".."] {
     sys.out.print_line(row(s))
   }
-  Ok(())
 }

@@ -7,7 +7,6 @@
 // expect-output: [Circle(r: 1.0), Square(side: 2.0), Rect(w: 3.0, h: 4.0)]
 // expect-output: before: 3, after: 4
 // expect-output: largest: rect
-// expect-output: equal lists: true false, sorted by type then value: [[Circle(r: 2.0)], [Rect(w: 1.0, h: 1.0)], [Square(side: 1.0)]]
 trait Shape {
   fn area(self) -> Float64
   fn name(self) -> String
@@ -72,13 +71,4 @@ fn main(sys: System) -> Unit {
   copy.push(Circle(r: 2.0))
   sys.out.print_line("before: ${shapes.len()}, after: ${copy.len()}")
   sys.out.print_line("largest: ${largest(shapes)}")
-  // Inside containers, dyn values compare by the type they hold, then by value.
-  let x: List[dyn Shape] = [Square(side: 1.0)]
-  let y: List[dyn Shape] = [Rect(w: 1.0, h: 1.0)]
-  let z: List[dyn Shape] = [Circle(r: 2.0)]
-  let same = [x, y] == [x, y]
-  let differ = x == y
-  sys.out.print_line(
-    "equal lists: ${same} ${differ}, sorted by type then value: ${[x, y, z].sort()}",
-  )
 }

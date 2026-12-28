@@ -18,7 +18,7 @@ fn keep[T](x: T) -> T = x
 
 fn first[T](xs: List[T]) -> T = xs[0]
 
-fn backwards[T](xs: List[T]) -> List[T] = xs.reverse()
+fn backwards[T](xs: List[T]) -> List[T] = xs.reversed()
 
 fn later[T](sink x: T) -> Int {
   let f = fn() => x

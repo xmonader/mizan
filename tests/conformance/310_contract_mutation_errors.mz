@@ -31,7 +31,7 @@ fn work(inout s: Stack)
   while s.items.len() > 0
     invariant s.pop() > 0
   {
-    let _ = s.pop()
+    s.pop()
   }
 }
 

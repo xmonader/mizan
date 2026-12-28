@@ -63,6 +63,7 @@ impl<'a> Ck<'a> {
                     "starts_with" | "ends_with" => pure(vec![bytes()], Bool, &res),
                     "to_list" => pure(vec![], Ty::list(Int), &res),
                     "to_text" => pure(vec![], Ty::result(Str, Str), &res),
+                    "to_text_lossy" => pure(vec![], Str, &res),
                     "u16_le" | "u16_be" | "u32_le" | "u32_be" | "i64_le" | "i64_be" => pure(vec![Int], Ty::option(Int), &res),
                     "push" | "push_u16_le" | "push_u16_be" | "push_u32_le" | "push_u32_be" | "push_i64_le" | "push_i64_be" => change(vec![Int]),
                     "append" => change(vec![bytes()]),
@@ -70,7 +71,6 @@ impl<'a> Ck<'a> {
                 }
             }
             (Named(p, _), "is_null") if p == "Ptr" => pure(vec![], Bool, "ptr_is_null"),
-            (Str, "to_utf8") => pure(vec![], Ty::list(Int), "str_to_utf8"),
             (Str, "find") => pure(vec![Str], Ty::option(Int), "str_find"),
             (Str, "replace") => pure(vec![Str, Str], Str, "replace"),
             (Str, "slice") => pure(vec![Int, Int], Str, "str_slice"),
@@ -100,14 +100,32 @@ impl<'a> Ck<'a> {
             (Float, "format") => pure(vec![Int], Str, "format_float"),
             (Float, "is_nan") => pure(vec![], Bool, "is_nan"),
             (Duration, "to_millis") => pure(vec![], Int, "to_millis"),
-            (Duration, "plus") => pure(vec![Duration], Duration, "dur_plus"),
-            (Duration, "minus") => pure(vec![Duration], Duration, "dur_minus"),
-            (List(t), "sort_by_key") => {
-                let k = self.fresh();
-                pure(vec![f(vec![(**t).clone()], k)], List(t.clone()), "sort_by")
+            (Duration, "add") => pure(vec![Duration], Duration, "dur_add"),
+            (Duration, "sub") => pure(vec![Duration], Duration, "dur_sub"),
+            // A verb changes the list in place; its participle leaves it alone and returns a new one.
+            (List(t), "sort" | "sorted" | "reverse" | "reversed" | "dedup" | "deduped" | "sort_by" | "sorted_by") => {
+                let mut ps = vec![];
+                match name {
+                    "sort" | "sorted" => self.need(t, "Ord", &format!("`.{name}()`"), e.span),
+                    "dedup" | "deduped" => self.need(t, "Eq", &format!("`.{name}()`"), e.span),
+                    "sort_by" | "sorted_by" => {
+                        let k = self.fresh();
+                        self.need(&k, "Ord", &format!("the key of `.{name}()`"), e.span);
+                        ps.push(f(vec![(**t).clone()], k));
+                    }
+                    _ => {}
+                }
+                if matches!(name, "sorted" | "reversed" | "deduped" | "sorted_by") {
+                    pure(ps, List(t.clone()), name)
+                } else {
+                    Some((ps, Unit, true, format!("list_{name}")))
+                }
             }
-            (List(t), "binary_search") => pure(vec![(**t).clone()], Ty::result(Int, Int), "binary_search"),
-            (List(t), "dedup") => pure(vec![], List(t.clone()), "dedup"),
+            (List(t), "append") => Some((vec![List(t.clone())], Unit, true, n("list_append"))),
+            (List(t), "binary_search") => {
+                self.need(t, "Ord", "`.binary_search()`", e.span);
+                pure(vec![(**t).clone()], Ty::result(Int, Int), "binary_search")
+            }
             (List(t), "zip") => {
                 let u = self.fresh();
                 pure(vec![Ty::list(u.clone())], Ty::list(Tuple(vec![(**t).clone(), u])), "zip")
@@ -118,12 +136,18 @@ impl<'a> Ck<'a> {
                 pure(vec![f(vec![(**t).clone()], Ty::list(u.clone()))], Ty::list(u), "flat_map")
             }
             (List(t), "find") => pure(vec![f(vec![(**t).clone()], Bool)], Ty::Option(t.clone()), "list_find"),
-            (List(t), "position") => pure(vec![f(vec![(**t).clone()], Bool)], Ty::option(Int), "position"),
+            (List(t), "index_where") => pure(vec![f(vec![(**t).clone()], Bool)], Ty::option(Int), "index_where"),
             (List(t), "count") => pure(vec![f(vec![(**t).clone()], Bool)], Int, "count"),
             (List(t), "chunks" | "windows") => pure(vec![Int], Ty::list(List(t.clone())), name),
             (List(t), "slice") => pure(vec![Int, Int], List(t.clone()), "list_slice"),
-            (List(t), "index_of") => pure(vec![(**t).clone()], Ty::option(Int), "index_of"),
-            (List(t), "min" | "max") => pure(vec![], Ty::Option(t.clone()), if name == "min" { "list_min" } else { "list_max" }),
+            (List(t), "index_of") => {
+                self.need(t, "Eq", "`.index_of()`", e.span);
+                pure(vec![(**t).clone()], Ty::option(Int), "index_of")
+            }
+            (List(t), "min" | "max") => {
+                self.need(t, "Ord", &format!("`.{name}()`"), e.span);
+                pure(vec![], Ty::Option(t.clone()), if name == "min" { "list_min" } else { "list_max" })
+            }
             (List(t), "sum") => {
                 let et = self.resolve(t);
                 let res = match et {
@@ -135,13 +159,21 @@ impl<'a> Ck<'a> {
                         "list_sum"
                     }
                 };
-                pure(vec![], Ty::Option(t.clone()), res)
+                pure(vec![], (**t).clone(), res)
             }
-            (List(t), "to_set") => pure(vec![], set((**t).clone()), "to_set"),
+            (List(t), "checked_sum") if matches!(self.resolve(t), Int | Var(_) | Error) => {
+                self.unify(t, &Int);
+                pure(vec![], Ty::option(Int), "list_checked_sum")
+            }
+            (List(t), "to_set") => {
+                self.need(t, "Ord", "a `Set` element", e.span);
+                pure(vec![], set((**t).clone()), "to_set")
+            }
             (List(t), "insert") => Some((vec![Int, (**t).clone()], Unit, true, n("list_insert"))),
             (List(t), "remove") => Some((vec![Int], (**t).clone(), true, n("list_remove"))),
             (Map(k, v), "get_or") => pure(vec![(**k).clone(), (**v).clone()], (**v).clone(), "map_get_or"),
-            (Map(k, v), "merge") => pure(vec![Map(k.clone(), v.clone())], Map(k.clone(), v.clone()), "map_merge"),
+            (Map(k, v), "merge") => Some((vec![Map(k.clone(), v.clone())], Unit, true, n("map_merge"))),
+            (Map(k, v), "merged") => pure(vec![Map(k.clone(), v.clone())], Map(k.clone(), v.clone()), "map_merged"),
             (Map(k, v), "update") => Some((vec![(**k).clone(), (**v).clone(), f(vec![(**v).clone()], (**v).clone())], Unit, true, n("map_update"))),
             (Named(s, a), _) if s == "Set" => {
                 let t = a.first().cloned().unwrap_or(Error);
@@ -166,9 +198,9 @@ impl<'a> Ck<'a> {
                 "int_in" => pure(vec![Int, Int], Int, "rng_int_in"),
                 "float" => pure(vec![], Float, "rng_float"),
                 "next_u32" => pure(vec![], Int, "rng_next"),
-                "shuffle" => {
+                "shuffled" => {
                     let u = self.fresh();
-                    pure(vec![Ty::list(u.clone())], Ty::list(u), "rng_shuffle")
+                    pure(vec![Ty::list(u.clone())], Ty::list(u), "rng_shuffled")
                 }
                 "choice" => {
                     let u = self.fresh();
@@ -241,7 +273,7 @@ impl<'a> Ck<'a> {
                     ("TcpStream", "read" | "read_exact") => pure(vec![Int], r(bytes()), &format!("tcp_{name}")),
                     ("TcpStream", "read_line") => pure(vec![], r(Ty::option(Str)), "tcp_read_line"),
                     ("TcpStream", "read_line_max") => pure(vec![Int], r(Ty::option(Str)), "tcp_read_line_max"),
-                    ("TcpStream", "read_rest") => pure(vec![Int], r(Str), "tcp_read_rest"),
+                    ("TcpStream", "read_rest") => pure(vec![Int], r(Ty::named("Bytes")), "tcp_read_rest"),
                     ("TcpStream", "write") => pure(vec![bytes()], r(Unit), "tcp_write"),
                     ("TcpStream", "write_text") => pure(vec![Str], r(Unit), "tcp_write_text"),
                     ("TcpStream", "shutdown") => pure(vec![], Unit, "tcp_shutdown"),
@@ -256,7 +288,7 @@ impl<'a> Ck<'a> {
                 let me = Ty::named(s);
                 let write = s == "Fs";
                 match name {
-                    "read_text" => pure(vec![path()], Ty::result(Str, Ty::named("IoError")), "fs_read_text"),
+                    "read_text" => pure(vec![path()], Ty::result(Str, Ty::named("FsError")), "fs_read_text"),
                     "read_bytes" => pure(vec![path()], fserr(Ty::named("Bytes")), "fs_read_bytes"),
                     "exists" => pure(vec![path()], Bool, "fs_exists"),
                     "list_dir" => pure(vec![path()], fserr(Ty::list(Str)), "fs_list_dir"),
@@ -283,14 +315,15 @@ impl<'a> Ck<'a> {
         let (ps, ret, res): (Vec<Ty>, Ty, &str) = match (tn, name) {
             ("Float64", "parse") => (vec![Ty::Str], Ty::result(Ty::Float, Ty::Str), "parse_float"),
             ("Bool", "parse") => (vec![Ty::Str], Ty::result(Ty::Bool, Ty::Str), "parse_bool"),
-            ("String", "from_utf8") => (vec![Ty::list(Ty::Int)], Ty::Str, "str_from_utf8"),
             ("String", "from_codes") => (vec![Ty::list(Ty::Int)], Ty::Str, "from_codes"),
             ("Bytes", "empty") => (vec![], Ty::named("Bytes"), "bytes_empty"),
             ("Bytes", "from_list") => (vec![Ty::list(Ty::Int)], Ty::result(Ty::named("Bytes"), Ty::Str), "bytes_from_list"),
             ("Bytes", "from_text") => (vec![Ty::Str], Ty::named("Bytes"), "bytes_from_text"),
             ("Bytes", "zeros") => (vec![Ty::Int], Ty::named("Bytes"), "bytes_zeros"),
             ("Set", "empty") => {
-                let t = set(self.fresh());
+                let u = self.fresh();
+                self.need(&u, "Ord", "a `Set` element", e.span);
+                let t = set(u);
                 if let Some(x) = exp {
                     let x = self.root(x);
                     self.trial(|s| s.unify(&t, &x));
@@ -299,6 +332,7 @@ impl<'a> Ck<'a> {
             }
             ("Set", "from") => {
                 let u = self.fresh();
+                self.need(&u, "Ord", "a `Set` element", e.span);
                 let t = set(u.clone());
                 if let Some(x) = exp {
                     let x = self.root(x);
@@ -308,6 +342,7 @@ impl<'a> Ck<'a> {
             }
             ("Map", "from") => {
                 let (k, v) = (self.fresh(), self.fresh());
+                self.need(&k, "Ord", "a `Map` key", e.span);
                 let t = Ty::Map(Box::new(k.clone()), Box::new(v.clone()));
                 if let Some(x) = exp {
                     let x = self.root(x);

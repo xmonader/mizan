@@ -2,6 +2,6 @@ module main
 
 import fmtkit.lists.{squares, first}
 
-pub fn main(sys: System) -> Result[Unit, IoError] {
+pub fn main(sys: System) -> Unit {
   sys.out.print_line("${squares!(first(), 2, 3)}")
 }

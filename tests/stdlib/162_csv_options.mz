@@ -7,7 +7,7 @@
 // Options: a tab (TSV) or another delimiter, and rows that must all have the same width.
 import std.csv.{Csv, CsvOptions}
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   let tsv = CsvOptions(delimiter: "\t", same_width: false)
   sys.out.print_line("${Csv.parse_with("a\tb,c\t\"d\te\"\n1\t\t3\n", opts: tsv)}")
   sys.out.print_line(
@@ -20,5 +20,4 @@ fn main(sys: System) -> Result[Unit, String] {
     "${Csv.parse_with("a,b\n1\n", opts: CsvOptions(delimiter: "\t", same_width: true))}",
   )
   sys.out.print_line("${Csv.parse_with("", opts: strict)}")
-  Ok(())
 }

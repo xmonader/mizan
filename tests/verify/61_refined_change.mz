@@ -28,7 +28,7 @@ impl Box {
 fn shrink(inout xs: NonEmpty[Int]) -> Int
   ensures xs.len() <= old(xs).len()
 {
-  if xs.len() > 1 { let _ = xs.pop() }
+  if xs.len() > 1 { xs.pop() }
   xs[0]
 }
 
@@ -42,14 +42,14 @@ fn last(inout xs: List[Int]) -> Option[Int]
 fn nested(inout r: R)
   requires r.xs.len() > 2
 {
-  let _ = r.xs.pop()
+  r.xs.pop()
   r.xs[0] = 4
 }
 
 fn elem(inout r: List[NonEmpty[Int]])
   requires r.len() > 0 and r[0].len() > 2
 {
-  let _ = r[0].pop()
+  r[0].pop()
 }
 
 fn few(inout f: Few)

@@ -23,7 +23,7 @@ resource record Handle {
   name: String
   out: Out
   drop {
-    let _ = out.print_line("drop ${name}")
+    out.print_line("drop ${name}")
   }
 }
 
@@ -32,7 +32,7 @@ resource record Conn {
   log: Handle
   out: Out
   drop {
-    let _ = out.print_line("drop conn")
+    out.print_line("drop conn")
   }
 }
 
@@ -50,14 +50,14 @@ fn main(sys: System) -> Unit {
   }
   {
     let p = Pair(left: open(sys.out, name: "left"), right: open(sys.out, name: "right"))
-    let _ = sys.out.print_line("pair ends")
+    sys.out.print_line("pair ends")
   }
   {
     var xs: List[Handle] = []
     for i in 0..<3 {
       xs.push(open(sys.out, name: "l${i}"))
     }
-    let _ = sys.out.print_line("list ends")
+    sys.out.print_line("list ends")
   }
   {
     var ys = [open(sys.out, name: "kept0"), open(sys.out, name: "kept1"), open(sys.out, name: "l2")]

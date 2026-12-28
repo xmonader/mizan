@@ -11,7 +11,7 @@ fn same(rows: List[List[String]], opts: CsvOptions) -> Bool {
   }
 }
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   let comma = CsvOptions(delimiter: ",", same_width: false)
   let tab = CsvOptions(delimiter: "\t", same_width: false)
   let cases: List[List[List[String]]] = [
@@ -32,5 +32,4 @@ fn main(sys: System) -> Result[Unit, String] {
   }
   sys.out.print_line("${ok} of ${cases.len() * 2} round trips match")
   sys.out.print_line("${same([[""]], opts: comma)} ${same([["", "", ""]], opts: tab)}")
-  Ok(())
 }

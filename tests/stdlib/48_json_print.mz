@@ -14,7 +14,7 @@
 // expect-output: Ok(true) Some("Zoë \"Z\"\n") Some(2.5) Some(1) None true Some(4) Some(true)
 import std.json.{Json, JsonError}
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   let v = JsonObj(
     fields: [
       ("name", JsonStr(s: "Zoë \"Z\"\n")),
@@ -28,7 +28,6 @@ fn main(sys: System) -> Result[Unit, String] {
   sys.out.print_line(v.pretty())
   let back = Json.parse(v.stringify())
   sys.out.print_line(
-    "${back.map(fn(b) => b.stringify() == v.stringify())} ${v.get("name").and_then(fn(n) => n.as_str())} ${v.get("tags").and_then(fn(t) => t.at(1)).and_then(fn(x) => x.as_float())} ${v.get("tags").and_then(fn(t) => t.at(0)).and_then(fn(x) => x.as_int())} ${v.get("nope")} ${JsonNull.is_null()} ${v.get("tags").and_then(fn(t) => t.as_list()).map(fn(l) => l.len())} ${JsonBool(b: true).as_bool()}",
+    "${back.map(fn(b) => b.stringify() == v.stringify())} ${v.get("name").and_then(fn(n) => n.as_string())} ${v.get("tags").and_then(fn(t) => t.at(1)).and_then(fn(x) => x.as_float())} ${v.get("tags").and_then(fn(t) => t.at(0)).and_then(fn(x) => x.as_int())} ${v.get("nope")} ${JsonNull.is_null()} ${v.get("tags").and_then(fn(t) => t.as_list()).map(fn(l) => l.len())} ${JsonBool(b: true).as_bool()}",
   )
-  Ok(())
 }

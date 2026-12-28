@@ -1,0 +1,77 @@
+// expect-output: drop b
+// expect-output: drop a
+// expect-output: [1, 1, 2, 3, 4] {} 4
+// expect-output: written
+// What a statement may drop: `Unit`, the result of an in-place change, a task without a result.
+fn grow(inout xs: List[Int]) -> Int {
+  xs.push(xs.len())
+  xs.len()
+}
+
+fn clear_one(inout xs: List[Int]) -> Unit {
+  xs.pop()
+}
+
+record Tower {
+  n: Int
+}
+
+impl Tower {
+  fn next(inout self) -> Int {
+    self.n += 1
+    self.n
+  }
+}
+
+resource record Box {
+  out: Out
+  name: String
+  drop {
+    self.out.print_line("drop ${self.name}")
+  }
+}
+
+fn main(sys: System) -> Unit {
+  var xs = [3, 1, 2]
+  var seen = Set.from([1])
+  var tall = Tower(n: 1)
+  var shelf = [Box(out: sys.out, name: "a"), Box(out: sys.out, name: "b")]
+  tall.next()
+  tall.next()
+  xs.pop()
+  xs.remove(0)
+  seen.insert(4)
+  seen.remove(1)
+  grow(inout xs)
+  if xs.len() > 1 { grow(inout xs) } else { return }
+  match xs.len() {
+    0 => sys.out.print_line("empty")
+    _ => clear_one(inout xs)
+  }
+  for i in 0..<3 {
+    grow(inout xs)
+  }
+  let _ = xs.sorted()
+  scope(deadline: 5.seconds) { s =>
+    s.spawn(fn() => ())
+    ()
+  }
+  if xs.len() > 90 { xs.push(7) } else if xs.len() > 80 { xs.pop() } else { seen.remove(4) }
+  match xs.len() {
+    0 => xs.pop()
+    1 => seen.insert(1)
+    2 => { xs.push(1) }
+    _ => tall.next()
+  }
+  if xs.len() > 0 { shelf.pop() } else { () }
+  match shelf.len() {
+    1 => shelf.pop()
+    _ => sys.out.print_line("never")
+  }
+  sys.out.print("${xs} ")
+  sys.out.print_line("${seen} ${tall.n}")
+  match sys.out.flush() {
+    Ok(_) => sys.out.print_line("written")
+    Err(e) => sys.out.print_line(e.message)
+  }
+}

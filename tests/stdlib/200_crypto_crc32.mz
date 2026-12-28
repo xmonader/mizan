@@ -12,27 +12,31 @@ import std.crypto.{Crc32}
 
 fn main(sys: System) -> Unit {
   let check = Bytes.from_text("123456789")
-  sys.out.print_line("${Crc32.checksum(check)}")
-  sys.out.print_line("${Crc32.checksum(Bytes.empty())}")
-  sys.out.print_line("${Crc32.checksum(Bytes.from_text("a"))}")
-  sys.out.print_line("${Crc32.checksum(Bytes.zeros(32))}")
+  sys.out.print_line("${Crc32.hash(check)}")
+  sys.out.print_line("${Crc32.hash(Bytes.empty())}")
+  sys.out.print_line("${Crc32.hash(Bytes.from_text("a"))}")
+  sys.out.print_line("${Crc32.hash(Bytes.zeros(32))}")
   var ones = Bytes.empty()
   for _ in 0..<32 {
     ones.push(255)
   }
-  sys.out.print_line("${Crc32.checksum(ones)}")
+  sys.out.print_line("${Crc32.hash(ones)}")
   var all = Bytes.empty()
   for i in 0..<768 {
     all.push(i % 256)
   }
-  sys.out.print_line("${Crc32.checksum(all)}")
-  sys.out.print_line("${Crc32.update(Crc32.checksum(check.take(4)), data: check.skip(4))}")
+  sys.out.print_line("${Crc32.hash(all)}")
+  var crc = Crc32.new()
+  crc.update(check.take(4))
+  crc.update(check.skip(4))
+  sys.out.print_line("${crc.finish()}")
   // Every split, so every alignment of the eight-bytes-at-a-time loop.
   var ok = true
   for i in 0..<41 {
-    ok = ok and Crc32.update(Crc32.checksum(all.take(i)), data: all.slice(i, 100)) == Crc32.checksum(
-      all.take(100),
-    )
+    var c = Crc32.new()
+    c.update(all.take(i))
+    c.update(all.slice(i, 100))
+    ok = ok and c.finish() == Crc32.hash(all.take(100))
   }
   sys.out.print_line("${ok}")
 }

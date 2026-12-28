@@ -24,15 +24,46 @@ impl<T> AssertSend<T> {
     }
 }
 
-/// An output sink shared by the tasks of a program, so their lines interleave in order.
-struct SharedOut(Rc<RefCell<Box<dyn Write>>>);
+/// The output of a program, shared by its tasks so their lines interleave in order. Printing is
+/// buffered and never fails itself: the first failed write is kept until `sys.out.flush()` returns
+/// it. If the program never asks, `Interp::end_output` reports it.
+#[derive(Clone)]
+pub(crate) struct SharedOut(Rc<RefCell<Sink>>);
 
-impl Write for SharedOut {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        self.0.borrow_mut().write(b)
+struct Sink {
+    to: Box<dyn Write>,
+    failed: Option<String>,
+    /// Has `flush` returned a failure to the program?
+    told: bool,
+}
+
+impl SharedOut {
+    fn new(to: Box<dyn Write>) -> Self {
+        SharedOut(Rc::new(RefCell::new(Sink { to, failed: None, told: false })))
     }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.0.borrow_mut().flush()
+
+    fn note(s: &mut Sink, r: std::io::Result<()>) {
+        if let Err(e) = r {
+            // As a native program, which SIGPIPE ends: nobody reads the output any more.
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                std::process::exit(141);
+            }
+            s.failed.get_or_insert(e.to_string());
+        }
+    }
+
+    fn print(&self, text: &str, newline: bool) {
+        let s = &mut *self.0.borrow_mut();
+        let r = s.to.write_all(text.as_bytes()).and_then(|()| if newline { s.to.write_all(b"\n") } else { Ok(()) });
+        Self::note(s, r);
+    }
+
+    /// Write what is buffered; the failure of this or an earlier write.
+    pub(crate) fn flush(&self) -> Option<String> {
+        let s = &mut *self.0.borrow_mut();
+        let r = s.to.flush();
+        Self::note(s, r);
+        s.failed.clone()
     }
 }
 
@@ -78,7 +109,8 @@ pub type R<'a, T> = Result<T, Ctrl<'a>>;
 #[derive(Clone)]
 enum Seg<'a> {
     Field(Rc<str>),
-    Index(Value<'a>),
+    /// An index or map key; `norm_place` adds the key's order form before the place is used.
+    Index(Key<'a>),
 }
 
 struct Place<'a> {
@@ -119,7 +151,12 @@ pub struct Interp<'a> {
     records: HashMap<&'a str, &'a RecordDecl>,
     aliases: HashMap<&'a str, &'a AliasDecl>,
     actors: HashMap<&'a str, &'a ActorDecl>,
-    variants: HashMap<&'a str, (&'a str, Vec<Rc<str>>)>,
+    /// Enum, position and field names of each variant.
+    variants: HashMap<&'a str, (&'a str, usize, Vec<Rc<str>>)>,
+    /// Values of the constants used so far, shared by the tasks of the program.
+    consts: Rc<RefCell<HashMap<&'a str, Value<'a>>>>,
+    /// Does any type define its order with an `order_key`?
+    order_keys: bool,
     laws: HashMap<(String, String), &'a Law>,
     /// Trait declarations, for the parameter names of methods called on `dyn` values.
     traits: HashMap<&'a str, &'a TraitDecl>,
@@ -134,12 +171,11 @@ pub struct Interp<'a> {
     in_old: bool,
     /// Memo of `old_params`, by the declaration's address.
     old_uses: HashMap<usize, Rc<[usize]>>,
-    out: Box<dyn Write>,
+    out: SharedOut,
     args: Vec<String>,
     sched: Arc<Sched>,
     /// This interpreter's task (0 is `main`).
     me: usize,
-    shared_out: Option<Rc<RefCell<Box<dyn Write>>>>,
     /// Rotating first arm of each `select`, for fairness.
     select_turn: HashMap<NodeId, usize>,
     /// Fake and seeded capabilities, shared by the tasks of the program (one runs at a time).
@@ -253,9 +289,9 @@ fn deep<'a>(v: &Value<'a>) -> Value<'a> {
         Value::Bytes(b) => Value::Bytes(Rc::new((**b).clone())),
         Value::List(l) => Value::List(Rc::new(l.iter().map(deep).collect())),
         Value::Tuple(l) => Value::Tuple(Rc::new(l.iter().map(deep).collect())),
-        Value::Map(m) => Value::Map(Rc::new(m.iter().map(|(k, x)| (Key(deep(&k.0)), deep(x))).collect())),
+        Value::Map(m) => Value::Map(Rc::new(m.iter().map(|(k, x)| (Key(deep(&k.0), k.1.as_ref().map(|f| Box::new(deep(f)))), deep(x))).collect())),
         Value::Record(r) => Value::Record(Rc::new(Rec { name: Rc::from(&*r.name), fields: fields(&r.fields) })),
-        Value::Variant(x) => Value::Variant(Rc::new(Var { enum_name: Rc::from(&*x.enum_name), name: Rc::from(&*x.name), fields: fields(&x.fields) })),
+        Value::Variant(x) => Value::Variant(Rc::new(Var { idx: x.idx, enum_name: Rc::from(&*x.enum_name), name: Rc::from(&*x.name), fields: fields(&x.fields) })),
         Value::Args(a) => Value::Args(Rc::new((**a).clone())),
         Value::ActorInit(n) => Value::ActorInit(Rc::from(&**n)),
         Value::Dyn(d) => Value::Dyn(Rc::new(DynVal { ty: d.ty.clone(), val: deep(&d.val) })),
@@ -291,13 +327,13 @@ fn child<'v, 'a>(cur: &'v Value<'a>, seg: &Seg<'a>) -> Result<&'v Value<'a>, Str
         (Value::Record(r), Seg::Field(f)) => r.fields.iter().find(|(n, _)| n == f).map(|(_, v)| v).ok_or_else(|| format!("no field `{f}`")),
         (Value::Tuple(t), Seg::Field(f)) => f.parse::<usize>().ok().and_then(|i| t.get(i)).ok_or_else(|| format!("no tuple field `{f}`")),
         (Value::List(l), Seg::Index(k)) => {
-            let i = int(k);
+            let i = int(&k.0);
             if i < 0 || i as usize >= l.len() {
                 return Err(format!("index {i} is out of bounds for a list of length {}", l.len()));
             }
             Ok(&l[i as usize])
         }
-        (Value::Map(m), Seg::Index(k)) => m.get(&Key(k.clone())).ok_or_else(|| format!("key {} not found in map", show(k, false))),
+        (Value::Map(m), Seg::Index(k)) => m.get(k).ok_or_else(|| format!("key {} not found in map", show(&k.0, false))),
         _ => Err("invalid place".into()),
     }
 }
@@ -312,15 +348,15 @@ fn child_mut<'v, 'a>(cur: &'v mut Value<'a>, seg: &Seg<'a>) -> Result<&'v mut Va
             Rc::make_mut(t).get_mut(i).ok_or_else(|| format!("no tuple field `{f}`"))
         }
         (Value::List(l), Seg::Index(k)) => {
-            let (i, len) = (int(k), l.len());
+            let (i, len) = (int(&k.0), l.len());
             if i < 0 || i as usize >= len {
                 return Err(format!("index {i} is out of bounds for a list of length {len}"));
             }
             Ok(&mut Rc::make_mut(l)[i as usize])
         }
         (Value::Map(m), Seg::Index(k)) => {
-            let shown = show(k, false);
-            Rc::make_mut(m).get_mut(&Key(k.clone())).ok_or_else(|| format!("key {shown} not found in map"))
+            let shown = show(&k.0, false);
+            Rc::make_mut(m).get_mut(k).ok_or_else(|| format!("key {shown} not found in map"))
         }
         _ => Err("invalid place".into()),
     }
@@ -364,6 +400,8 @@ impl<'a> Interp<'a> {
             aliases: HashMap::new(),
             actors: HashMap::new(),
             variants: HashMap::new(),
+            consts: Default::default(),
+            order_keys: false,
             laws: HashMap::new(),
             traits: HashMap::new(),
             tests: Vec::new(),
@@ -375,11 +413,10 @@ impl<'a> Interp<'a> {
             handler_depth: 0,
             in_old: false,
             old_uses: HashMap::new(),
-            out,
+            out: SharedOut::new(out),
             args,
             sched: Sched::new(),
             me: 0,
-            shared_out: None,
             select_turn: HashMap::new(),
             owned: Vec::new(),
             std: Default::default(),
@@ -400,8 +437,8 @@ impl<'a> Interp<'a> {
                         it.actors.insert(&a.name, a);
                     }
                     ItemKind::Enum(e) => {
-                        for v in &e.variants {
-                            it.variants.insert(&v.name, (&e.name, v.fields.iter().map(|f| Rc::from(f.name.as_str())).collect()));
+                        for (i, v) in e.variants.iter().enumerate() {
+                            it.variants.insert(&v.name, (&e.name, i, v.fields.iter().map(|f| Rc::from(f.name.as_str())).collect()));
                         }
                     }
                     ItemKind::Trait(t) => {
@@ -421,6 +458,7 @@ impl<'a> Interp<'a> {
                             _ => continue,
                         };
                         let tn = mizan_check::impl_trait_key(im);
+                        it.order_keys |= tn == "Ord" && !im.methods.is_empty();
                         let e = it.impls.entry((tn, key)).or_default();
                         for f in &im.methods {
                             e.insert(&f.name, f);
@@ -437,6 +475,12 @@ impl<'a> Interp<'a> {
 
     pub fn flush(&mut self) {
         let _ = self.out.flush();
+    }
+
+    /// Flush the output when the program ends; the failure it was never told about.
+    pub fn end_output(&mut self) -> Option<String> {
+        let failed = self.out.flush();
+        failed.filter(|_| !self.out.0.borrow().told)
     }
 
     // ===== helpers =====
@@ -727,8 +771,11 @@ impl<'a> Interp<'a> {
     /// between: the callee has its own environment, and the checker keeps the places of one call
     /// in different variables. `dyn_recv`: the receiver's place holds a `dyn` value, and the
     /// callee takes the value inside.
-    fn call_inout(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, mut vals: Vec<Value<'a>>, places: Vec<InOut<'a>>, dyn_recv: bool, e: &'a Expr) -> R<'a, Value<'a>> {
+    fn call_inout(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, mut vals: Vec<Value<'a>>, mut places: Vec<InOut<'a>>, dyn_recv: bool, e: &'a Expr) -> R<'a, Value<'a>> {
         let span = e.span;
+        for io in &mut places {
+            self.norm_place(&mut io.place, span)?;
+        }
         for io in &places {
             if let Err(m) = nav(&self.env[io.place.slot].1, &io.place.path) {
                 return self.panic(span, m);
@@ -764,6 +811,14 @@ impl<'a> Interp<'a> {
 
     fn call_user(&mut self, name: &str, targs: &[Ty], args: &'a [Arg], e: &'a Expr) -> R<'a, Value<'a>> {
         let d = self.fns[name];
+        if mizan_check::is_const(d) {
+            if let Some(v) = self.consts.borrow().get(name) {
+                return Ok(v.clone());
+            }
+            let v = self.call_decl(d, Vec::new(), Vec::new(), Vec::new(), e.span, &mut Vec::new())?;
+            self.consts.borrow_mut().insert(d.name.as_str(), v.clone());
+            return Ok(v);
+        }
         let tyenv = self.generic_env(d, targs, None);
         let (vals, places) = self.eval_args(&d.params, args)?;
         self.call_inout(d, tyenv, vals, places, false, e)
@@ -772,10 +827,11 @@ impl<'a> Interp<'a> {
     /// Call method `name` of trait `tr` on the `dyn` value that is argument 0: the impl of the
     /// concrete type behind it. The arguments were placed by the trait's parameter names, which
     /// the checker used.
-    fn call_dyn(&mut self, tr: &str, name: &str, targs: &[Ty], mut vals: Vec<Value<'a>>, places: Vec<InOut<'a>>, e: &'a Expr) -> R<'a, Value<'a>> {
+    fn call_dyn(&mut self, tr: &str, name: &str, targs: &[Ty], mut vals: Vec<Value<'a>>, mut places: Vec<InOut<'a>>, e: &'a Expr) -> R<'a, Value<'a>> {
         let span = e.span;
         let lent = places.first().is_some_and(|p| p.param == 0);
         let st = if lent {
+            self.norm_place(&mut places[0].place, span)?;
             match nav(&self.env[places[0].place.slot].1, &places[0].place.path) {
                 Ok(Value::Dyn(b)) => b.ty.clone(),
                 Ok(_) => return self.panic(span, "internal error: not a dyn value"),
@@ -969,7 +1025,7 @@ impl<'a> Interp<'a> {
             let f = if vname == "Err" { "error" } else { "value" };
             return Ok(variant(enum_name, vname, vec![(f.into(), v)]));
         }
-        let names = self.variants.get(vname).map(|v| v.1.clone()).unwrap_or_default();
+        let (idx, names) = self.variants.get(vname).map(|v| (v.1, v.2.clone())).unwrap_or_default();
         let mut vals: Vec<Option<Value<'a>>> = vec![None; names.len()];
         for a in args {
             let n = a.name.as_ref().map(|n| n.0.as_str()).unwrap_or("");
@@ -977,7 +1033,103 @@ impl<'a> Interp<'a> {
             vals[i] = Some(self.eval(&a.value)?);
         }
         let fields = names.into_iter().zip(vals).map(|(n, v)| (n, v.unwrap_or(Value::Unit))).collect();
-        Ok(variant(enum_name, vname, fields))
+        Ok(variant_at(enum_name, vname, idx, fields))
+    }
+
+    /// The value of a variant without fields.
+    fn unit_variant(&self, enum_name: &str, vname: &str) -> Value<'a> {
+        match self.variants.get(vname) {
+            Some((e, idx, _)) if *e == enum_name => variant_at(enum_name, vname, *idx, vec![]),
+            _ => variant(enum_name, vname, vec![]),
+        }
+    }
+
+    // ===== order =====
+    /// `v` with every value whose type defines an `order_key` replaced by its key, so that
+    /// `cmp_values` gives the order of `v`'s type. The C runtime's `mz_order_form` does the same at
+    /// the same points, so a key that panics does so at the same moment in every backend.
+    fn order_form(&mut self, v: &Value<'a>, span: Span) -> R<'a, Value<'a>> {
+        if !self.order_keys {
+            return Ok(v.clone());
+        }
+        Ok(match v {
+            Value::List(l) => Value::List(Rc::new(l.iter().map(|x| self.order_form(x, span)).collect::<R<'a, _>>()?)),
+            Value::Tuple(l) => Value::Tuple(Rc::new(l.iter().map(|x| self.order_form(x, span)).collect::<R<'a, _>>()?)),
+            Value::Map(m) => {
+                let mut out = Vec::with_capacity(m.len() * 2);
+                for (k, x) in m.iter() {
+                    out.push(self.order_form(&k.0, span)?);
+                    out.push(self.order_form(x, span)?);
+                }
+                Value::List(Rc::new(out))
+            }
+            Value::Record(r) => {
+                if let Some(k) = self.order_key(&r.name, v, span)? {
+                    return Ok(k);
+                }
+                let mut r = (**r).clone();
+                for f in &mut r.fields {
+                    f.1 = self.order_form(&f.1, span)?;
+                }
+                Value::Record(Rc::new(r))
+            }
+            Value::Variant(x) => {
+                if let Some(k) = self.order_key(&x.enum_name, v, span)? {
+                    return Ok(k);
+                }
+                let mut x = (**x).clone();
+                for f in &mut x.fields {
+                    f.1 = self.order_form(&f.1, span)?;
+                }
+                Value::Variant(Rc::new(x))
+            }
+            _ => v.clone(),
+        })
+    }
+
+    fn order_key(&mut self, ty: &str, v: &Value<'a>, span: Span) -> R<'a, Option<Value<'a>>> {
+        let Some(d) = self.impls.get(&("Ord".to_string(), ty.to_string())).and_then(|m| m.get("order_key")).copied() else { return Ok(None) };
+        let tyenv = self.generic_env(d, &[], Some(&Ty::named(ty)));
+        let k = self.call_decl(d, tyenv, Vec::new(), vec![v.clone()], span, &mut Vec::new())?;
+        self.order_form(&k, span).map(Some)
+    }
+
+    /// `v` as a map key.
+    fn key(&mut self, v: Value<'a>, span: Span) -> R<'a, Key<'a>> {
+        let form = if self.order_keys { Some(Box::new(self.order_form(&v, span)?)) } else { None };
+        Ok(Key(v, form))
+    }
+
+    /// A map holding `items`; of equal keys, the first key and the last value stay.
+    fn map_of(&mut self, items: Vec<(Value<'a>, Value<'a>)>, span: Span) -> R<'a, Value<'a>> {
+        let mut m = BTreeMap::new();
+        for (k, v) in items {
+            m.insert(self.key(k, span)?, v);
+        }
+        Ok(Value::Map(Rc::new(m)))
+    }
+
+    fn compare(&mut self, a: &Value<'a>, b: &Value<'a>, span: Span) -> R<'a, std::cmp::Ordering> {
+        if !self.order_keys {
+            return Ok(cmp_values(a, b));
+        }
+        let (a, b) = (self.order_form(a, span)?, self.order_form(b, span)?);
+        Ok(cmp_values(&a, &b))
+    }
+
+    /// Give the map keys in the path of `p` their order forms. Done once per place, when the
+    /// operands have been evaluated and before the place is read or changed.
+    fn norm_place(&mut self, p: &mut Place<'a>, span: Span) -> R<'a, ()> {
+        if self.order_keys {
+            for s in &mut p.path {
+                if let Seg::Index(k) = s {
+                    if k.1.is_none() {
+                        *k = self.key(k.0.clone(), span)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     // ===== places =====
@@ -999,18 +1151,18 @@ impl<'a> Interp<'a> {
                 let mut p = self.eval_place(recv)?;
                 let k = self.eval(index)?;
                 p.id = e.id;
-                p.path.push(Seg::Index(k));
+                p.path.push(Seg::Index(Key(k, None)));
                 Ok(p)
             }
             _ => self.panic(e.span, "internal error: not a place"),
         }
     }
 
-    fn place_get(&self, p: &Place<'a>, span: Span) -> R<'a, Value<'a>> {
+    fn place_get(&mut self, p: &Place<'a>, span: Span) -> R<'a, Value<'a>> {
         // A byte of `Bytes` is not a stored `Value`, so `nav` cannot borrow it.
         if let Some((Seg::Index(k), parent)) = p.path.split_last() {
             if let Ok(Value::Bytes(b)) = nav(&self.env[p.slot].1, parent) {
-                return self.byte_at(b, int(k), span);
+                return self.byte_at(b, int(&k.0), span);
             }
         }
         match nav(&self.env[p.slot].1, &p.path) {
@@ -1070,10 +1222,10 @@ impl<'a> Interp<'a> {
             let par = nav_mut(&mut self.env[p.slot].1, parent)?;
             match (par, last) {
                 (Value::Map(m), Seg::Index(k)) => {
-                    Rc::make_mut(m).insert(Key(k.clone()), v);
+                    Rc::make_mut(m).insert(k.clone(), v);
                     Ok(())
                 }
-                (Value::Bytes(b), Seg::Index(k)) => bytes::set_byte(b, int(k), int(&v)),
+                (Value::Bytes(b), Seg::Index(k)) => bytes::set_byte(b, int(&k.0), int(&v)),
                 (par, seg) => {
                     *child_mut(par, seg)? = v;
                     Ok(())
@@ -1147,7 +1299,7 @@ impl<'a> Interp<'a> {
                         let targs = targs.iter().map(|t| self.ty_now(t)).collect();
                         Ok(Value::Func(Rc::new(Func::User { name: name.clone(), targs })))
                     }
-                    Some(Res::Variant { enum_name, variant: v }) => Ok(variant(enum_name, v, vec![])),
+                    Some(Res::Variant { enum_name, variant: v }) => Ok(self.unit_variant(enum_name, v)),
                     _ => self.panic(e.span, format!("internal error: unbound name `{n}`")),
                 }
             }
@@ -1216,7 +1368,7 @@ impl<'a> Interp<'a> {
                 if let Value::Bytes(b) = &r {
                     return self.byte_at(b, int(&k), e.span);
                 }
-                match child(&r, &Seg::Index(k)) {
+                match child(&r, &Seg::Index(self.key(k, e.span)?)) {
                     Ok(v) => Ok(v.clone()),
                     Err(m) => self.panic(e.span, m),
                 }
@@ -1267,7 +1419,7 @@ impl<'a> Interp<'a> {
                             if let Update::Key(k, x) = u {
                                 let k = self.eval(k)?;
                                 let x = self.eval(x)?;
-                                m2.insert(Key(k), x);
+                                m2.insert(self.key(k, e.span)?, x);
                             }
                         }
                         Ok(Value::Map(Rc::new(m2)))
@@ -1301,7 +1453,7 @@ impl<'a> Interp<'a> {
                             None => true,
                         };
                         if pass {
-                            let r = self.eval(&arm.body);
+                            let r = self.statement(&arm.body);
                             return self.leave(mark, r);
                         }
                     }
@@ -1445,15 +1597,23 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// `x` as a statement: a resource nobody wants drops at once.
+    fn statement(&mut self, x: &'a Expr) -> R<'a, Value<'a>> {
+        let v = self.eval(x)?;
+        if !self.info.ann.own.drop_now.contains(&x.id) {
+            return Ok(v);
+        }
+        self.drop_value(v)?;
+        Ok(Value::Unit)
+    }
+
     fn block(&mut self, stmts: &'a [Stmt]) -> R<'a, Value<'a>> {
         let mut last = Value::Unit;
         for (i, s) in stmts.iter().enumerate() {
             match &s.kind {
                 StmtKind::Expr(x) => {
-                    let v = self.eval(x)?;
-                    if self.info.ann.own.drop_now.contains(&x.id) {
-                        self.drop_value(v)?;
-                    } else if i + 1 == stmts.len() {
+                    let v = self.statement(x)?;
+                    if i + 1 == stmts.len() {
                         last = v;
                     }
                 }
@@ -1474,15 +1634,17 @@ impl<'a> Interp<'a> {
                     }
                 },
                 StmtKind::Assign { target, op, value } => {
-                    let place = self.eval_place(target)?;
+                    let mut place = self.eval_place(target)?;
                     let nv = match op {
                         None => self.eval(value)?,
                         Some(op) => {
+                            self.norm_place(&mut place, target.span)?;
                             let cur = self.place_get(&place, target.span)?;
                             let rv = self.eval(value)?;
                             self.arith(*op, cur, rv, s.span)?
                         }
                     };
+                    self.norm_place(&mut place, target.span)?;
                     if self.info.ann.own.drop_old.contains(&target.id) {
                         // The new value is in place before the old one drops, so a `drop` block
                         // that panics leaves each of them to be dropped once; a failing bounds
@@ -1507,14 +1669,14 @@ impl<'a> Interp<'a> {
         Ok(last)
     }
 
-    fn arith(&self, op: BinOp, a: Value<'a>, b: Value<'a>, span: Span) -> R<'a, Value<'a>> {
+    fn arith(&mut self, op: BinOp, a: Value<'a>, b: Value<'a>, span: Span) -> R<'a, Value<'a>> {
         use BinOp::*;
         let sym = op.symbol();
         match op {
             Eq => return Ok(Value::Bool(values_eq(&a, &b))),
             Ne => return Ok(Value::Bool(!values_eq(&a, &b))),
             Lt | Le | Gt | Ge => {
-                let o = cmp_values(&a, &b);
+                let o = self.compare(&a, &b, span)?;
                 let nan = matches!((&a, &b), (Value::Float(x), Value::Float(y)) if x.is_nan() || y.is_nan());
                 let r = !nan
                     && match op {
@@ -1628,6 +1790,20 @@ impl<'a> Interp<'a> {
     fn method_like(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], is_static: bool) -> R<'a, Value<'a>> {
         let res = self.res(e.id);
         match res {
+            // A function in a field: `r.f(x)`.
+            Some(Res::Closure) => {
+                let r = self.eval(recv)?;
+                let ExprKind::MethodCall { name, .. } = &e.kind else { return self.panic(e.span, "internal error: not a field call") };
+                let f = match child(&r, &Seg::Field(name.as_str().into())) {
+                    Ok(f) => f.clone(),
+                    Err(m) => return self.panic(e.span, format!("internal error: {m}")),
+                };
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.eval(&a.value)?);
+                }
+                self.call_value(&f, vals, e.span)
+            }
             Some(Res::StaticBuiltin(m)) => {
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
@@ -1644,11 +1820,12 @@ impl<'a> Interp<'a> {
                 self.builtin(m, r, vals, e.span)
             }
             Some(Res::BuiltinMut(m)) => {
-                let place = self.eval_place(recv)?;
+                let mut place = self.eval_place(recv)?;
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
                     vals.push(self.eval(&a.value)?);
                 }
+                self.norm_place(&mut place, e.span)?;
                 let r = self.builtin_mut(m, &place, vals, e.span)?;
                 self.recheck_call(e.id, &[&place], r, e.span)
             }
@@ -1718,7 +1895,7 @@ impl<'a> Interp<'a> {
                 let targs = targs.iter().map(|t| self.ty_now(t)).collect();
                 return Ok(Value::Func(Rc::new(Func::Method { self_ty: st, trait_name: trait_name.clone(), name: name.clone(), targs })));
             }
-            Some(Res::Variant { enum_name, variant: v }) => return Ok(variant(enum_name, v, vec![])),
+            Some(Res::Variant { enum_name, variant: v }) => return Ok(self.unit_variant(enum_name, v)),
             Some(r @ (Res::Check { .. } | Res::Parse { .. } | Res::From)) => {
                 let r = match r {
                     Res::Check { alias, targs } => Res::Check { alias: alias.clone(), targs: targs.iter().map(|t| self.ty_now(t)).collect() },
@@ -1753,6 +1930,10 @@ impl<'a> Interp<'a> {
         if let Some(r) = self.std_builtin_mut(m, place, &args, span) {
             return r;
         }
+        let k = match m {
+            "insert" | "remove" => self.key(args.first().cloned().unwrap_or(Value::Unit), span)?,
+            _ => Key(Value::Unit, None),
+        };
         let target = match nav_mut(&mut self.env[place.slot].1, &place.path) {
             Ok(t) => t,
             Err(msg) => return self.panic(span, msg),
@@ -1768,16 +1949,15 @@ impl<'a> Interp<'a> {
                 None => none(),
             },
             ("remove", Value::Map(mp)) => {
-                let k = args.next().unwrap_or(Value::Unit);
-                match Rc::make_mut(mp).remove(&Key(k)) {
+                match Rc::make_mut(mp).remove(&k) {
                     Some(v) => some(v),
                     None => none(),
                 }
             }
             ("insert", Value::Map(mp)) => {
-                let k = args.next().unwrap_or(Value::Unit);
+                args.next();
                 let v = args.next().unwrap_or(Value::Unit);
-                Rc::make_mut(mp).insert(Key(k), v);
+                Rc::make_mut(mp).insert(k, v);
                 Value::Unit
             }
             _ => return self.panic(span, format!("internal error: bad mutating method `{m}`")),
@@ -1796,6 +1976,7 @@ impl<'a> Interp<'a> {
             None => none(),
         };
         let out = match (&recv, m) {
+            (_, "compare") => Value::Int(self.compare(&recv, &a0, span)? as i64),
             (Value::Str(s), "len") => Value::Int(s.chars().count() as i64),
             (Value::Str(s), "is_empty") => Value::Bool(s.is_empty()),
             (Value::Str(s), "split") => strs(s.split(&*str_of(&a0)).collect()),
@@ -1803,10 +1984,11 @@ impl<'a> Interp<'a> {
                 let cs: Vec<String> = s.chars().map(String::from).collect();
                 strs(cs.iter().map(|c| c.as_str()).collect())
             }
-            (Value::Str(s), "hash") => {
+            // The hash of a value is the hash of its text, `"${v}"`.
+            (_, "hash") => {
                 // FNV-1a, 64 bit: deterministic across runs and platforms.
                 let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-                for b in s.bytes() {
+                for b in show(&recv, true).bytes() {
                     h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
                 }
                 Value::Int(h as i64)
@@ -1850,8 +2032,8 @@ impl<'a> Interp<'a> {
             (Value::Map(mp), _) => match m {
                 "len" => Value::Int(mp.len() as i64),
                 "is_empty" => Value::Bool(mp.is_empty()),
-                "get" => opt(mp.get(&Key(a0)).cloned()),
-                "contains_key" => Value::Bool(mp.contains_key(&Key(a0))),
+                "get" => opt(mp.get(&self.key(a0, span)?).cloned()),
+                "contains_key" => Value::Bool(mp.contains_key(&self.key(a0, span)?)),
                 "entries" => Value::List(Rc::new(mp.iter().map(|(k, v)| Value::Tuple(Rc::new(vec![k.0.clone(), v.clone()]))).collect())),
                 "keys" => Value::List(Rc::new(mp.keys().map(|k| k.0.clone()).collect())),
                 "values" => Value::List(Rc::new(mp.values().cloned().collect())),
@@ -1926,19 +2108,23 @@ impl<'a> Interp<'a> {
                 self.chan_recv(&c, span)?
             }
             (Value::Cap(Cap::Out), "print_line" | "print") => {
-                let s = str_of(&a0);
-                let r = if m == "print_line" { writeln!(self.out, "{s}") } else { write!(self.out, "{s}") };
-                match r {
-                    Ok(()) => ok(Value::Unit),
-                    Err(e) => err(io_error(e.to_string())),
-                }
+                self.out.print(&str_of(&a0), m == "print_line");
+                Value::Unit
             }
+            (Value::Cap(Cap::Out), "flush") => match self.out.flush() {
+                None => ok(Value::Unit),
+                Some(e) => {
+                    let mut s = self.out.0.borrow_mut();
+                    (s.failed, s.told) = (None, true);
+                    err(io_error(e))
+                }
+            },
             (Value::Cap(Cap::Fs), "read_only") => Value::Cap(Cap::FsRead),
             (Value::Cap(Cap::FsRead), "read_text") => {
                 let p = str_of(&a0);
                 match std::fs::read_to_string(&*p) {
                     Ok(t) => ok(string(t)),
-                    Err(e) => err(io_error(format!("{p}: {e}"))),
+                    Err(e) => stdlib::io_fs(&p, &e),
                 }
             }
             (Value::Args(a), _) => match m {
@@ -2029,20 +2215,29 @@ impl<'a> Interp<'a> {
                 }
                 acc
             }
-            "sort" => {
+            "sorted" => {
                 let mut v = l.to_vec();
-                v.sort_by(cmp_values);
-                mk(v)
-            }
-            "sort_by" => {
-                let mut keyed = Vec::with_capacity(l.len());
-                for x in l.iter() {
-                    keyed.push((self.call_value(&a0, vec![x.clone()], span)?, x.clone()));
+                if !self.order_keys {
+                    v.sort_by(cmp_values);
+                    return Ok(mk(v));
+                }
+                let mut keyed = Vec::with_capacity(v.len());
+                for x in v {
+                    keyed.push((self.order_form(&x, span)?, x));
                 }
                 keyed.sort_by(|a, b| cmp_values(&a.0, &b.0));
                 mk(keyed.into_iter().map(|(_, x)| x).collect())
             }
-            "reverse" => mk(l.iter().rev().cloned().collect()),
+            "sorted_by" => {
+                let mut keyed = Vec::with_capacity(l.len());
+                for x in l.iter() {
+                    let k = self.call_value(&a0, vec![x.clone()], span)?;
+                    keyed.push((self.order_form(&k, span)?, x.clone()));
+                }
+                keyed.sort_by(|a, b| cmp_values(&a.0, &b.0));
+                mk(keyed.into_iter().map(|(_, x)| x).collect())
+            }
+            "reversed" => mk(l.iter().rev().cloned().collect()),
             "take" => mk(l.iter().take(int(&a0).max(0) as usize).cloned().collect()),
             "skip" => mk(l.iter().skip(int(&a0).max(0) as usize).cloned().collect()),
             "concat" => mk(l.iter().chain(list_of(&a0).iter()).cloned().collect()),
@@ -2222,7 +2417,9 @@ impl<'a> Interp<'a> {
             records: self.records.clone(),
             aliases: self.aliases.clone(),
             actors: self.actors.clone(),
-            variants: self.variants.iter().map(|(k, (e, fs))| (*k, (*e, fs.iter().map(|f| Rc::from(&**f)).collect()))).collect(),
+            variants: self.variants.iter().map(|(k, (e, i, fs))| (*k, (*e, *i, fs.iter().map(|f| Rc::from(&**f)).collect()))).collect(),
+            consts: Default::default(),
+            order_keys: self.order_keys,
             laws: self.laws.clone(),
             traits: self.traits.clone(),
             tests: Vec::new(),
@@ -2234,11 +2431,10 @@ impl<'a> Interp<'a> {
             handler_depth: 0,
             in_old: false,
             old_uses: HashMap::new(),
-            out: Box::new(std::io::sink()),
+            out: SharedOut::new(Box::new(std::io::sink())),
             args: self.args.clone(),
             sched: Sched::new(),
             me: 0,
-            shared_out: None,
             select_turn: HashMap::new(),
             owned: Vec::new(),
             std: Default::default(),
@@ -2246,16 +2442,6 @@ impl<'a> Interp<'a> {
     }
 
     fn child(&mut self, id: usize) -> Interp<'a> {
-        let shared = match &self.shared_out {
-            Some(s) => s.clone(),
-            None => {
-                let inner = std::mem::replace(&mut self.out, Box::new(std::io::sink()));
-                let s = Rc::new(RefCell::new(inner));
-                self.out = Box::new(SharedOut(s.clone()));
-                self.shared_out = Some(s.clone());
-                s
-            }
-        };
         Interp {
             fns: self.fns.clone(),
             impls: self.impls.clone(),
@@ -2264,6 +2450,8 @@ impl<'a> Interp<'a> {
             aliases: self.aliases.clone(),
             actors: self.actors.clone(),
             variants: self.variants.clone(),
+            consts: self.consts.clone(),
+            order_keys: self.order_keys,
             laws: self.laws.clone(),
             traits: self.traits.clone(),
             tests: Vec::new(),
@@ -2275,11 +2463,10 @@ impl<'a> Interp<'a> {
             handler_depth: 0,
             in_old: false,
             old_uses: HashMap::new(),
-            out: Box::new(SharedOut(shared.clone())),
+            out: self.out.clone(),
             args: self.args.clone(),
             sched: self.sched.clone(),
             me: id,
-            shared_out: Some(shared),
             select_turn: HashMap::new(),
             owned: Vec::new(),
             std: self.std.clone(),

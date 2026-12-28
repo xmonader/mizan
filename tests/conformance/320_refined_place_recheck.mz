@@ -85,21 +85,21 @@ actor Try {
   on run(k: String) -> String {
     if k == "pop" {
       var xs: NonEmpty[Int] = one()
-      let _ = xs.pop()
+      xs.pop()
     }
     if k == "field" {
       var h = Holder(xs: one(), few: few([]))
-      let _ = h.xs.pop()
+      h.xs.pop()
     }
     if k == "element" {
       var xs: List[NonEmpty[Int]] = [one(), one()]
-      let _ = xs[1].pop()
+      xs[1].pop()
     }
     if k == "remove" {
       var m: Map[String, Int] = Map.empty()
       m.insert("a", 1)
       var keyed: Keyed = some(Keyed.check(m))
-      let _ = keyed.remove("a")
+      keyed.remove("a")
     }
     if k == "store" {
       var xs: Sorted = sorted()
@@ -137,7 +137,7 @@ actor Try {
       var p: PosId = some(PosId.check(Id.from(1)))
       p.value -= 2
     }
-    if k == "state" { let _ = state.pop() }
+    if k == "state" { state.pop() }
     "no panic"
   }
 }
@@ -177,7 +177,7 @@ fn main(sys: System) {
   // Changes that keep the refinements go through.
   var xs: NonEmpty[Int] = one()
   xs.push(3)
-  let _ = xs.pop()
+  xs.pop()
   xs[0] = 2
   var f: Few = few([])
   f.add(1)

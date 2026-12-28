@@ -1,7 +1,6 @@
 // expect-panic: remove index 1 is out of range for length 1
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   var xs = [1]
   let r = xs.remove(1)
   sys.out.print_line("${r}")
-  Ok(())
 }

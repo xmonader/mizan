@@ -19,7 +19,7 @@ fn count_after_remove(m: Map[String, Int], item: String) -> Int
   ensures result == m.len() - 1
 {
   var c = m
-  let _ = c.remove(item)
+  c.remove(item)
   c.len()
 }
 

@@ -533,10 +533,6 @@ impl BigInt {
     if self.negative { -c } else { c }
   }
 
-  @proved fn eq(self, other: BigInt) -> Bool
-    ensures bi_equality(result, x: self, y: other)
-  = self.compare(other) == 0
-
   @proved fn add(self, other: BigInt) -> BigInt
     requires bigint_wf(self) and bigint_wf(other)
     ensures bigint_wf(result)
@@ -664,10 +660,17 @@ ghost fn bi_compared(c: Int, x: BigInt, y: BigInt) -> Bool = if x.negative != y.
   bi_ordered(if x.negative { -c } else { c }, a: x.limbs, b: y.limbs)
 }
 
-ghost fn bi_equality(r: Bool, x: BigInt, y: BigInt) -> Bool = r == (x.negative == y.negative and bi_same(
-  x.limbs,
-  b: y.limbs,
-))
+// The order of `compare` as a sort key: signed length, then signed limbs from the top.
+impl Ord for BigInt {
+  fn order_key(self) -> List[Int] {
+    let sign = if self.negative { -1 } else { 1 }
+    var key = [sign * self.limbs.len()]
+    for i in 0..<self.limbs.len() {
+      key.push(sign * self.limbs[self.limbs.len() - 1 - i])
+    }
+    key
+  }
+}
 
 // What is proved about a sum or difference besides the invariant: how long it can be.
 ghost fn bi_sum_shape(r: BigInt, x: BigInt, y: BigInt) -> Bool = r.limbs.len() <= bi_max_len(

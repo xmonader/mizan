@@ -1,5 +1,4 @@
 // expect-panic: repeat count -1 is negative
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   sys.out.print_line("ab".repeat(-1))
-  Ok(())
 }

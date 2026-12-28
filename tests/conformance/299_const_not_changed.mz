@@ -1,0 +1,63 @@
+// expect-output: [307, 307, 307, 307, 307, 307, 307, 307] ["x!", "y", "z"] ["x", "y"]
+// expect-output: Bag(xs: [1, 2], names: {"a": [1]}) [Bag(xs: [1, 2], names: {"a": [1]}), Bag(xs: [1, 2], names: {"a": [1]})]
+// A constant keeps its value when copies of it are changed in place, in any way and in any task.
+record Bag {
+  xs: List[Int]
+  names: Map[String, List[Int]]
+}
+
+impl Bag {
+  fn put(inout self, x: Int) -> Int {
+    self.xs.push(x)
+    self.names["a"].push(x)
+    self.xs.len()
+  }
+}
+
+trait Grow {
+  fn grow(inout self) -> Unit
+}
+
+impl Grow for Bag {
+  fn grow(inout self) -> Unit {
+    self.put(0)
+  }
+}
+
+const BAG: Bag = Bag(xs: [1, 2], names: Map.from([("a", [1])]))
+
+const BAGS: List[Bag] = [BAG, BAG]
+
+const WORDS: List[String] = ["x", "y"]
+
+fn fill(inout b: Bag) -> Unit {
+  b.put(7)
+  b.xs[0] = 70
+  b.names.remove("a")
+}
+
+fn work(k: Int) -> Int {
+  var b = BAG
+  var all = BAGS
+  for i in 0..<200 {
+    b.put(i + k)
+    all[i % 2].put(i)
+  }
+  fill(inout b)
+  fill(inout all[1])
+  b.xs.len() + all[0].xs.len() + BAG.xs.len()
+}
+
+fn main(sys: System) -> Unit {
+  var d: dyn Grow = BAG
+  d.grow()
+  var w = WORDS
+  w[0] += "!"
+  w.push("z")
+  let sums = scope(deadline: none) { s =>
+    let tasks = (0..<8).to_list().map(fn(k) => s.spawn(fn() => work(k)))
+    tasks.map(fn(t) => t.join())
+  }
+  sys.out.print_line("${sums} ${w} ${WORDS}")
+  sys.out.print_line("${BAG} ${BAGS}")
+}

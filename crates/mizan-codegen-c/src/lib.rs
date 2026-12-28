@@ -27,32 +27,32 @@ pub const BUILTINS: &[&str] = &[
     "len", "is_empty", "split", "words", "lines", "lowercase", "uppercase", "trim", "to_string", "contains",
     "starts_with", "ends_with", "abs", "min", "max", "to_float", "sqrt", "floor", "ceil", "round", "to_int", "get",
     "contains_key", "entries", "keys", "values", "fold", "is_some", "is_ok", "is_none", "is_err", "or", "ok", "ok_or",
-    "and_then", "map_err", "map", "first", "last", "filter", "any", "all", "sort", "sort_by", "reverse", "take", "skip",
-    "concat", "indices", "join", "to_list", "print_line", "print", "read_only", "read_text", "flag", "positional",
+    "and_then", "map_err", "map", "first", "last", "filter", "any", "all", "sorted", "sorted_by", "reversed", "take", "skip",
+    "concat", "indices", "join", "to_list", "print_line", "print", "flush", "read_only", "read_text", "flag", "positional",
     // std (std.c)
     "chars", "codes", "to_char", "str_find", "replace", "str_slice", "repeat", "pad_left", "pad_right", "format_float",
     "pow", "checked_pow", "gcd", "isqrt", "clamp", "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",
-    "shift_right", "bit_not", "wrapping_add", "wrapping_sub", "wrapping_mul", "to_millis", "dur_plus", "dur_minus", "binary_search",
-    "dedup", "zip", "enumerate", "flat_map", "list_find", "position", "count", "chunks", "windows", "list_slice",
-    "list_sum", "list_sum_float", "list_min", "list_max", "index_of",
+    "shift_right", "bit_not", "wrapping_add", "wrapping_sub", "wrapping_mul", "to_millis", "dur_add", "dur_sub", "binary_search",
+    "deduped", "zip", "enumerate", "flat_map", "list_find", "index_where", "count", "chunks", "windows", "list_slice",
+    "list_sum", "list_checked_sum", "list_sum_float", "list_min", "list_max", "index_of", "compare", "hash",
     // concurrency (conc.c)
     "spawn", "map_result", "start", "send", "try_send", "close", "recv", "par_map",
     // sets (maps with unit values) and more map operations (std.c)
-    "to_set", "map_get_or", "map_merge", "set_contains", "set_len", "set_is_empty", "set_to_list", "set_union",
+    "to_set", "map_get_or", "map_merged", "set_contains", "set_len", "set_is_empty", "set_to_list", "set_union",
     "set_intersection", "set_difference", "set_is_subset",
     // networking (net.c)
-    "str_to_utf8", "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_udp",
+    "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_udp",
     "sock_set_timeout", "sock_clear_timeout", "sock_set_deadline", "sock_clear_deadline", "sock_time_left", "net_monotonic", "tlsl_accept_tcp", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
     "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
     "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",
     // Bytes (std.c)
     "bytes_len", "bytes_is_empty", "bytes_get", "bytes_slice", "bytes_take", "bytes_skip", "bytes_concat",
-    "bytes_index_of", "bytes_starts_with", "bytes_ends_with", "bytes_to_list", "bytes_to_text",
+    "bytes_index_of", "bytes_starts_with", "bytes_ends_with", "bytes_to_list", "bytes_to_text", "bytes_to_text_lossy",
     "bytes_u16_le", "bytes_u16_be", "bytes_u32_le", "bytes_u32_be", "bytes_i64_le", "bytes_i64_be",
     // std.crypto (crypto.c)
     "crypto_crc32", "crypto_ct_eq",
     // OS capabilities (os.c)
-    "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_int_in", "rng_float", "rng_shuffle",
+    "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_int_in", "rng_float", "rng_shuffled",
     "rng_choice", "env_get", "env_vars", "process_run", "process_exit", "fs_read_text", "fs_read_bytes", "fs_exists",
     "fs_list_dir", "fs_metadata", "fs_under", "fs_write_text", "fs_append_text", "fs_create_dir_all", "fs_remove_file",
     "fs_rename", "fs_write_bytes", "fs_append_bytes",
@@ -146,12 +146,13 @@ pub fn tls_link_args() -> Result<Vec<String>, String> {
 }
 /// Whether the wasm target rejects the built-in `m` as networking (`M1205`).
 pub fn wasm_net_builtin(m: &str) -> bool {
-    m != "str_to_utf8" && ["net_", "sock_", "tcp_", "tcpl_", "udp_", "tls_", "tlsl_"].iter().any(|p| m.starts_with(p))
+    ["net_", "sock_", "tcp_", "tcpl_", "udp_", "tls_", "tlsl_"].iter().any(|p| m.starts_with(p))
 }
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
-pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "str_from_utf8", "clock_fake", "rng_seeded", "env_fake", "fs_fake",
+pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "clock_fake", "rng_seeded", "env_fake", "fs_fake",
     "secure_fake", "bytes_empty", "bytes_from_list", "bytes_from_text", "bytes_zeros"];
-pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove",
+pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "list_sort", "list_sort_by",
+    "list_reverse", "list_dedup", "list_append", "map_update", "map_merge", "set_insert", "set_remove",
     "bytes_push", "bytes_append", "bytes_push_u16_le", "bytes_push_u16_be", "bytes_push_u32_le", "bytes_push_u32_be",
     "bytes_push_i64_le", "bytes_push_i64_be",
     "crypto_sha1", "crypto_sha256", "crypto_sha512"];
@@ -554,6 +555,8 @@ struct Gen<'a> {
     fids: HashMap<String, usize>,
     fnames: Vec<String>,
     vids: HashMap<String, usize>,
+    /// Constants with a function that keeps their value (`kept_const`).
+    consts: std::collections::HashSet<String>,
     sites: HashMap<Span, String>,
     sites_c: String,
     kstrs: HashMap<String, usize>,
@@ -735,6 +738,7 @@ impl<'a> Gen<'a> {
             fids: HashMap::new(),
             fnames: Vec::new(),
             vids: HashMap::new(),
+            consts: Default::default(),
             sites: HashMap::new(),
             sites_c: String::new(),
             kstrs: HashMap::new(),
@@ -764,7 +768,7 @@ impl<'a> Gen<'a> {
         };
         g.fid("value");
         g.fid("error");
-        for v in ["Some", "None", "Ok", "Err"] {
+        for v in ["None", "Some", "Err", "Ok"] {
             g.vid(v);
         }
         let mut enums = Vec::new();
@@ -1027,8 +1031,13 @@ impl<'a> Gen<'a> {
 
     /// A child of `parent` read through `access` (a C expression over `parent`'s variable).
     fn borrow_from(&mut self, e: &Expr, parent: CV, access: String) -> CV {
-        let t = self.tmp();
         let sc = self.scalar(e);
+        self.child_of(sc, parent, access)
+    }
+
+    /// `borrow_from` for a child that is a scalar or not.
+    fn child_of(&mut self, sc: bool, parent: CV, access: String) -> CV {
+        let t = self.tmp();
         if parent.k == K::Own {
             self.emit(&format!("{t} = mz_dup({access}); mz_drop({});", parent.c));
             CV { c: t, k: if sc { K::Imm } else { K::Own } }
@@ -1152,7 +1161,19 @@ impl<'a> Gen<'a> {
         self.fx = saved;
     }
 
+    /// Register every `order_key` (`impl Ord for T`) with the runtime, which orders values by it.
+    fn order_keys(&mut self) {
+        let mut ks: Vec<(String, &'a FnDecl)> = self.impls.iter().filter(|((t, _), _)| t == "Ord").filter_map(|((_, k), m)| m.get("order_key").map(|f| (k.clone(), *f))).collect();
+        ks.sort_by(|a, b| a.0.cmp(&b.0));
+        for (ty, f) in ks {
+            let c = self.inst(f, vec![("Self".into(), Ty::named(&ty))]);
+            self.fn_value(f, &c);
+            let _ = writeln!(self.init, "    mz_order_key({}, tr_{c});", cstr(&ty));
+        }
+    }
+
     fn compile_droppers(&mut self) {
+        self.order_keys();
         for (r, c) in std::mem::take(&mut self.droppers) {
             self.compile_dropper(r, &c);
         }
@@ -1891,7 +1912,7 @@ impl<'a> Gen<'a> {
     fn scope_expr(&mut self, e: &'a Expr, deadline: Option<&'a Expr>, param: &str, body: &'a Expr) -> CV {
         let site = self.site(e.span);
         let dl = match deadline {
-            Some(Expr { kind: ExprKind::Ident(n), .. }) if n == "none" && self.lookup(n).is_none() => "-1".to_string(),
+            Some(Expr { kind: ExprKind::Ident(n), .. }) if n == "none" => "-1".to_string(),
             Some(x) => {
                 let v = self.expr(x);
                 let t = self.tmp();
@@ -2240,6 +2261,17 @@ impl<'a> Gen<'a> {
         CV { c: t, k: K::Own }
     }
 
+    /// `x` as a statement: a resource nobody wants drops at once.
+    fn statement(&mut self, x: &'a Expr) -> CV {
+        let v = self.expr(x);
+        if !self.own_res().drop_now.contains(&x.id) {
+            return v;
+        }
+        self.emit(&format!("mz_rdrop({}, site);", v.c));
+        self.rel(&v);
+        imm("MZ_UNIT")
+    }
+
     fn block(&mut self, stmts: &'a [Stmt]) -> CV {
         let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
         self.rs_push(RK::Block);
@@ -2247,11 +2279,8 @@ impl<'a> Gen<'a> {
         for (i, s) in stmts.iter().enumerate() {
             match &s.kind {
                 StmtKind::Expr(x) => {
-                    let v = self.expr(x);
-                    if self.own_res().drop_now.contains(&x.id) {
-                        self.emit(&format!("mz_rdrop({}, site);", v.c));
-                        self.rel(&v);
-                    } else if i + 1 == stmts.len() {
+                    let v = self.statement(x);
+                    if i + 1 == stmts.len() {
                         last = self.pin(v);
                     } else {
                         self.rel(&v);
@@ -2384,7 +2413,7 @@ impl<'a> Gen<'a> {
                 let un = if n > 0 { format!("mz_disown({n}); ") } else { String::new() };
                 self.emit(&format!("if (!mz_truth({})) {{ {un}goto {next}; }}", gv.c));
             }
-            let v = self.expr(&arm.body);
+            let v = self.statement(&arm.body);
             let tv = self.take(&v);
             self.emit(&format!("{t} = {tv};"));
             self.rs_pop();
@@ -2582,7 +2611,13 @@ impl<'a> Gen<'a> {
                 let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1009", e.span, "this call") };
                 let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
                 let tyenv = self.generic_env(d, &targs, None);
-                let c = self.inst(d, tyenv);
+                if mizan_check::is_literal_const(d) {
+                    return self.expr(d.body.as_ref().expect("a constant has a body"));
+                }
+                let mut c = self.inst(d, tyenv);
+                if mizan_check::is_const(d) {
+                    c = self.kept_const(d, &c);
+                }
                 self.call_decl(e, d, &c, None, args)
             }
             Some(Res::Record(n)) => self.construct_record(e, n, args),
@@ -2590,21 +2625,39 @@ impl<'a> Gen<'a> {
             Some(Res::ActorNew(n)) => self.actor_new(n, e.span),
             Some(Res::Method { .. }) => self.method_like(e, callee, args, true),
             _ => {
-                let mut xs: Vec<&'a Expr> = vec![callee];
-                xs.extend(args.iter().map(|a| &a.value));
-                let vals = self.eval_list(&xs);
-                let t = self.tmp();
-                let site = self.site(e.span);
-                if vals.len() == 1 {
-                    self.emit(&format!("{t} = mz_call({}, NULL, {site});", vals[0].c));
-                } else {
-                    let taken: Vec<String> = vals[1..].iter().map(|v| self.take(v)).collect();
-                    self.emit(&format!("{{ V av[] = {{{}}}; {t} = mz_call({}, av, {site}); }}", taken.join(", "), vals[0].c));
-                }
-                self.rel(&vals[0]);
-                self.result(e, t)
+                let f = self.expr(callee);
+                self.call_value(e, f, args)
             }
         }
+    }
+
+    /// The function that returns constant `d` (compiled as `c`), evaluating it only once.
+    fn kept_const(&mut self, d: &'a FnDecl, c: &str) -> String {
+        let k = format!("k_{c}");
+        if self.consts.insert(k.clone()) {
+            let _ = writeln!(self.globals, "static V v{k}; static int s{k};");
+            let sig = Self::sig(d, &k);
+            let _ = writeln!(self.protos, "{sig};");
+            let _ = write!(self.bodies, "{sig} {{\n    if (mz_const_ready(&s{k})) return mz_dup(v{k});\n    return mz_const_keep(&v{k}, &s{k}, {c}(site));\n}}\n");
+        }
+        k
+    }
+
+    /// Call the function value `f`.
+    fn call_value(&mut self, e: &'a Expr, f: CV, args: &'a [Arg]) -> CV {
+        let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
+        let f = if xs.iter().any(|x| self.has_mut(x)) { self.pin(f) } else { f };
+        let vals = self.eval_list(&xs);
+        let t = self.tmp();
+        let site = self.site(e.span);
+        if vals.is_empty() {
+            self.emit(&format!("{t} = mz_call({}, NULL, {site});", f.c));
+        } else {
+            let taken: Vec<String> = vals.iter().map(|v| self.take(v)).collect();
+            self.emit(&format!("{{ V av[] = {{{}}}; {t} = mz_call({}, av, {site}); }}", taken.join(", "), f.c));
+        }
+        self.rel(&f);
+        self.result(e, t)
     }
 
     /// Call a compiled function instance with the interpreter's argument rules: written order,
@@ -2711,6 +2764,14 @@ impl<'a> Gen<'a> {
         }
         let site = self.site(e.span);
         match res {
+            // A function in a field: `r.f(x)`.
+            Res::Closure => {
+                let ExprKind::MethodCall { name, .. } = &e.kind else { return self.unsup("M1009", e.span, "this call") };
+                let r = self.expr(recv);
+                let access = format!("mz_field({}, {}, {site})", r.c, self.fid(name));
+                let f = self.child_of(false, r, access);
+                self.call_value(e, f, args)
+            }
             Res::StaticBuiltin(m) => {
                 if !STATIC_BUILTINS.contains(&m.as_str()) || (cfg!(windows) && os_capability(m.as_str()).is_some()) {
                     return self.unsup("M1004", e.span, &format!("the built-in function `{m}`"));

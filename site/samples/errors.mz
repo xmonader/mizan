@@ -16,11 +16,11 @@ fn port(cfg: Map[String, String]) -> Result[Int, ConfigError] {
   Ok(n)
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   var cfg: Map[String, String] = Map.empty()
-  sys.out.print_line("${port(cfg)}")?
+  sys.out.print_line("${port(cfg)}")
   cfg["port"] = "80x"
-  sys.out.print_line("${port(cfg)}")?
+  sys.out.print_line("${port(cfg)}")
   cfg["port"] = "8080"
   sys.out.print_line("${port(cfg)}")
 }

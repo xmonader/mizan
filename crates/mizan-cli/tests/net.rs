@@ -43,7 +43,7 @@ fn client(net: Net, port: Int) -> Result[String, NetError] {
   while true {
     let chunk = c.read(3)?
     if chunk.is_empty() { return Ok(got) }
-    got = got + String.from_utf8(chunk.to_list())
+    got = got + chunk.to_text_lossy()
   }
   Ok(got)
 }
@@ -81,9 +81,9 @@ fn run(net: Net) -> Result[String, NetError] {
   let b = net.udp("127.0.0.1:0")?
   a.set_timeout(5.seconds)
   b.set_timeout(5.seconds)
-  a.send_text_to("ping", "127.0.0.1:${b.port()}")?
+  let _ = a.send_text_to("ping", "127.0.0.1:${b.port()}")?
   let d = b.recv_from(1500)?
-  b.send_to(Bytes.from_text("pong"), d.from)?
+  let _ = b.send_to(Bytes.from_text("pong"), d.from)?
   let e = a.recv_from(1500)?
   Ok(d.text + " " + e.text + " ${e.data.to_list()} " + (if e.from == b.local_addr() { "from b" } else { "from ?" }))
 }
@@ -322,13 +322,13 @@ import std.net.{NetError}
 pub fn main(sys: System) -> Unit {
   match sys.net.listen("127.0.0.1:0") {
     Ok(l) => {
-      let _ = sys.out.print_line("${l.port()}")
+      sys.out.print_line("${l.port()}")
       match l.accept() {
-        Ok(c) => { let _ = sys.out.print_line("connected") }
-        Err(e) => { let _ = sys.out.print_line(e.message()) }
+        Ok(c) => { sys.out.print_line("connected") }
+        Err(e) => { sys.out.print_line(e.message()) }
       }
     }
-    Err(e) => { let _ = sys.out.print_line(e.message()) }
+    Err(e) => { sys.out.print_line(e.message()) }
   }
 }
 "#;

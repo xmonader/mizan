@@ -22,15 +22,14 @@ fn grade(p: Percent) -> String {
   }
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   for s in [Circle(r: 1.0), Rect(w: 2.0, h: 3.5)] {
-    sys.out.print_line("area = ${area(s)}")?
+    sys.out.print_line("area = ${area(s)}")
   }
   for n in [95, 80, 60, 10] {
     match Percent.check(n) {
-      Ok(p) => sys.out.print_line("${n} -> ${grade(p)}")?
-      Err(e) => sys.out.print_line(e)?
+      Ok(p) => sys.out.print_line("${n} -> ${grade(p)}")
+      Err(e) => sys.out.print_line(e)
     }
   }
-  Ok(())
 }

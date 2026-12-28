@@ -3,11 +3,11 @@
 // expect-output: Some(-2) Some(3) Some(3) 4
 // expect-output: Some(-10) [-10, 3, 5, 7, 8] 5
 // expect-output: Some(-10) false
-// std.heap: smallest first. Peek, pop, len and into_sorted on a small heap, then on an empty one.
+// std.heap: smallest first. Peek, pop, len and sorted on a small heap, then on an empty one.
 import std.heap.{Heap}
 
 fn main(sys: System) -> Unit {
-  var h = Heap.empty(before: fn(a: Int, b: Int) => a < b)
+  var h = Heap.empty()
   sys.out.print_line("${h.is_empty()} ${h.len()} ${h.peek()} ${h.pop()}")
   for x in [5, 3, 8, 3, -2, 7] {
     h.push(x)
@@ -15,6 +15,6 @@ fn main(sys: System) -> Unit {
   sys.out.print_line("${h.len()} ${h.is_empty()} ${h.peek()}")
   sys.out.print_line("${h.pop()} ${h.pop()} ${h.peek()} ${h.len()}")
   h.push(-10)
-  sys.out.print_line("${h.peek()} ${h.into_sorted()} ${h.len()}")
+  sys.out.print_line("${h.peek()} ${h.sorted()} ${h.len()}")
   sys.out.print_line("${h.pop()} ${h.is_empty()}")
 }

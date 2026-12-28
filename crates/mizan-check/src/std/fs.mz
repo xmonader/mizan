@@ -13,3 +13,14 @@ pub record FileInfo {
   size: Int
   is_dir: Bool
 }
+
+impl FsError {
+  // The path and what went wrong with it.
+  fn message(self) -> String = match self {
+    FsNotFound(path: path) => "${path}: not found"
+    FsDenied(path: path) => "${path}: permission denied"
+    FsExists(path: path) => "${path}: already exists"
+    FsEscapes(path: path) => "${path}: path escapes the root"
+    FsOther(path: path, message: message) => "${path}: ${message}"
+  }
+}

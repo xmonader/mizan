@@ -16,7 +16,7 @@ fn fact(n: Int) -> BigInt
 
 fn main(sys: System) -> Result[Unit, String] {
   let price = Decimal.parse("19.99")?
-  let qty = Decimal.from_int(3)
+  let qty = Decimal.from(3)
   let subtotal = price.mul(qty)?
   let tax = subtotal.mul(Decimal.parse("0.14")?)?.round(2, mode: HalfEven)
   sys.out.print_line(

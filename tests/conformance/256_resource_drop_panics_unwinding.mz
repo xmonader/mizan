@@ -10,7 +10,7 @@ resource record Handle {
   name: String
   out: Out
   drop {
-    let _ = out.print_line("drop ${name}")
+    out.print_line("drop ${name}")
     if name == "bad" {
       let zero = name.len() - 3
       let _ = 1 / zero
