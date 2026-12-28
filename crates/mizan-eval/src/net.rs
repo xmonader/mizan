@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What a `Net` capability may reach. Hosts are compared as written (ASCII case-insensitive),
 /// not after name resolution.
@@ -108,13 +108,15 @@ pub struct NetObj {
     pub obj: Obj,
     /// Applies to each blocking operation on the socket; `None` waits for ever.
     pub timeout: Cell<Option<Duration>>,
+    /// No operation on the socket may go on after this, whatever `timeout` says.
+    pub deadline: Cell<Option<Instant>>,
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 impl NetObj {
     pub fn new(obj: Obj) -> NetObj {
-        NetObj { id: NEXT.fetch_add(1, Ordering::Relaxed), obj, timeout: Cell::new(None) }
+        NetObj { id: NEXT.fetch_add(1, Ordering::Relaxed), obj, timeout: Cell::new(None), deadline: Cell::new(None) }
     }
 
     pub fn show(&self) -> String {

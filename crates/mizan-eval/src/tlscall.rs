@@ -35,6 +35,9 @@ impl<'a> Io for TaskIo<'_, 'a> {
 
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, IoFail<'a>> {
         loop {
+            if self.poll.expired() {
+                return Err(IoFail::Net(timed_out(self.what)));
+            }
             match (&*self.s).read(buf) {
                 Ok(n) => return Ok(n),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => match self.it.io_pause(self.what, self.poll, self.span) {
@@ -51,6 +54,9 @@ impl<'a> Io for TaskIo<'_, 'a> {
     fn write_all(&mut self, data: &[u8]) -> Result<(), IoFail<'a>> {
         let mut at = 0;
         while at < data.len() {
+            if self.poll.expired() {
+                return Err(IoFail::Net(timed_out(self.what)));
+            }
             match (&*self.s).write(&data[at..]) {
                 Ok(0) => return Err(IoFail::Net(closed())),
                 Ok(n) => at += n,
@@ -163,22 +169,34 @@ impl<'a> Interp<'a> {
                     Ok(s) => s,
                     Err(e) => return Ok(Some(tls_err("TlsNet", vec![("error", inner(e))]))),
                 };
-                let peer = tcp.peer_addr().map(|a| a.to_string()).unwrap_or_default();
                 let _ = tcp.set_nonblocking(true);
                 let _ = tcp.set_nodelay(true);
                 let cfg = cfg.clone();
-                let mut poll = Poll { tries: 0, deadline: Some(Instant::now() + HANDSHAKE) };
-                let r = {
-                    let mut io = TaskIo { it: self, s: &tcp, poll: &mut poll, span, what: "TLS handshake" };
-                    mizan_tls::accept(&mut io, &cfg)
-                };
-                let failed = |m: String| tls_err("TlsClientFailed", vec![("peer", string(peer.clone())), ("message", string(m))]);
-                match r {
-                    Ok(sess) => ok(wrap(Obj::Tls(RefCell::new(Some(Box::new(TlsConn { tcp, sess }))), RefCell::new(Vec::new())))),
-                    Err(TErr::Io(IoFail::Ctrl(c))) => return Err(c),
-                    Err(TErr::Io(IoFail::Net(v))) => failed(net_message(&inner(v))),
-                    Err(TErr::Tls(t)) => failed(t.to_string()),
+                self.tls_server(tcp, &cfg, Poll::until(Instant::now() + HANDSHAKE), span)?
+            }
+            (Obj::TlsListener(l, _), "tlsl_accept_tcp") => match self.accept_tcp(l, o, span)? {
+                Ok(s) => ok(super::netcall::stream(s)),
+                Err(e) => e,
+            },
+            // The server side of TLS on a connection that is already open, which it takes over.
+            (Obj::TlsListener(_, cfg), "tlsl_upgrade") => {
+                let Value::Net(c) = a0 else { return Ok(None) };
+                let Obj::Stream(s, buf) = &c.obj else { return Ok(None) };
+                if !buf.borrow().is_empty() {
+                    return Ok(Some(config_err("the stream has been read from already")));
                 }
+                let Some(tcp) = s.borrow_mut().take() else { return Ok(Some(tls_err("TlsNet", vec![("error", inner(closed()))]))) };
+                let end = c.deadline.get().unwrap_or_else(|| Instant::now() + HANDSHAKE);
+                let cfg = cfg.clone();
+                let v = self.tls_server(tcp, &cfg, Poll::until(end), span)?;
+                // The new stream keeps the old one's timeout and deadline.
+                if let Value::Variant(x) = &v {
+                    if let Some((_, Value::Net(n))) = x.fields.first() {
+                        n.timeout.set(c.timeout.get());
+                        n.deadline.set(c.deadline.get());
+                    }
+                }
+                v
             }
             (Obj::TlsListener(l, _), "sock_close") => {
                 l.borrow_mut().take();
@@ -220,6 +238,22 @@ impl<'a> Interp<'a> {
         Ok(Some(v))
     }
 
+    /// The server handshake on `tcp`; a `Result[TlsStream, TlsError]`.
+    fn tls_server(&mut self, tcp: TcpStream, cfg: &ServerConfig, mut poll: Poll, span: Span) -> R<'a, Value<'a>> {
+        let peer = tcp.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+        let r = {
+            let mut io = TaskIo { it: self, s: &tcp, poll: &mut poll, span, what: "TLS handshake" };
+            mizan_tls::accept(&mut io, cfg)
+        };
+        let failed = |m: String| tls_err("TlsClientFailed", vec![("peer", string(peer.clone())), ("message", string(m))]);
+        Ok(match r {
+            Ok(sess) => ok(wrap(Obj::Tls(RefCell::new(Some(Box::new(TlsConn { tcp, sess }))), RefCell::new(Vec::new())))),
+            Err(TErr::Io(IoFail::Ctrl(c))) => return Err(c),
+            Err(TErr::Io(IoFail::Net(v))) => failed(net_message(&inner(v))),
+            Err(TErr::Tls(t)) => failed(t.to_string()),
+        })
+    }
+
     fn tls_connect(&mut self, p: &Policy, addr: &str, cfg: Option<&Value<'a>>, span: Span) -> R<'a, Value<'a>> {
         let Some((host, _)) = split_addr(addr) else { return Ok(tls_err("TlsNet", vec![("error", inner(super::netcall::bad_addr(addr)))])) };
         let name = cfg.and_then(|c| opt_str(field(c, "server_name"))).unwrap_or(host);
@@ -235,13 +269,22 @@ impl<'a> Interp<'a> {
         };
         let mut client = ClientConfig::new(trust);
         client.alpn = str_list(cfg.and_then(|c| field(c, "alpn")));
-        let tcp = match self.connect_tcp(p, addr, HANDSHAKE, span)? {
+        // `handshake_timeout` bounds connecting and the handshake together.
+        let limit = match cfg.and_then(|c| field(c, "handshake_timeout")) {
+            Some(Value::Variant(x)) if &*x.name == "Some" => match x.fields[0].1 {
+                Value::Duration(ms) => Some(Duration::from_millis(ms.max(1) as u64)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let end = limit.and_then(|d| Instant::now().checked_add(d));
+        let tcp = match self.connect_tcp(p, addr, limit.unwrap_or(HANDSHAKE), span)? {
             Ok(s) => s,
             Err(e) => return Ok(tls_err("TlsNet", vec![("error", inner(e))])),
         };
         let _ = tcp.set_nonblocking(true);
         let _ = tcp.set_nodelay(true);
-        let mut poll = Poll { tries: 0, deadline: Some(Instant::now() + HANDSHAKE) };
+        let mut poll = Poll::until(end.unwrap_or_else(|| Instant::now() + HANDSHAKE));
         let r = {
             let mut io = TaskIo { it: self, s: &tcp, poll: &mut poll, span, what: "TLS handshake" };
             mizan_tls::connect(&mut io, &client, &name)
