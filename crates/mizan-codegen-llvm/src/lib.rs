@@ -3643,7 +3643,7 @@ impl<'a> Gen<'a> {
         if code == 1 {
             // The bounds as 64 bits, in the signedness of the source.
             let unsigned = matches!(from, Some(k) if !k.signed());
-            let (lo, hi) = to.map_or((i64::MIN as i128, i64::MAX as i128), |k| (k.min() as i128, k.max() as i128));
+            let (lo, hi) = to.map_or((i64::MIN as i128, i64::MAX as i128), |k| (k.min(), k.max()));
             let mut ok = "true".to_string();
             if unsigned {
                 if hi < u64::MAX as i128 {
