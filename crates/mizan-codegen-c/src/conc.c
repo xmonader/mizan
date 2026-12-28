@@ -123,6 +123,13 @@ void __tsan_switch_to_fiber(void *fiber, unsigned flags);
 #define MZ_FIBER_TO(f) ((void)(f))
 #define MZ_FIBER_FREE(f) ((void)(f))
 #endif
+#if defined(__SANITIZE_ADDRESS__)
+#define MZ_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define MZ_ASAN 1
+#endif
+#endif
 /* 1: parallel unless MIZAN_SCHEDULE says otherwise; `mizan build --schedule deterministic` sets 0. */
 #ifndef MZ_SCHED_DEFAULT
 #define MZ_SCHED_DEFAULT 1
@@ -134,14 +141,31 @@ static void mz_ss_switch(void); /* wasm_tasks.c: tasks are continuations */
 #ifdef MZ_THREADS
 /* A suspended context: a saved stack pointer (the assembly routine) or a `ucontext_t`. */
 #ifdef MZ_ASMCTX
-typedef void *MzCtx;
+typedef void *MzRawCtx;
 #else
-typedef ucontext_t MzCtx;
+typedef ucontext_t MzRawCtx;
+#endif
+#ifdef MZ_ASAN
+/* AddressSanitizer is told of every switch and of the stack it goes to. Without that, the frames a
+ * caught panic leaves by `longjmp` stay poisoned on a task's stack (it clears them within the
+ * stack it knows, the thread's), and later frames there are reported as overflows. */
+typedef struct { MzRawCtx c; const void *lo; size_t size; void *fake; } MzCtx;
+void __sanitizer_start_switch_fiber(void **fake_save, const void *lo, size_t size);
+void __sanitizer_finish_switch_fiber(void *fake, const void **old_lo, size_t *old_size);
+static _Thread_local MzCtx *mz_asan_from; /* the context the running one was switched from */
+static void mz_asan_arrive(void *fake) { __sanitizer_finish_switch_fiber(fake, &mz_asan_from->lo, &mz_asan_from->size); }
+#define MZ_RAW(x) (&(x)->c)
+#else
+typedef MzRawCtx MzCtx;
+#define MZ_RAW(x) (x)
 #endif
 static void mz_task_main(int id);
 static void mz_w0_main(void);
 /* Where a new context starts: task `id`, or worker 0's scheduler for -1. */
 static void mz_ctx_entry(intptr_t id) {
+#ifdef MZ_ASAN
+    mz_asan_arrive(NULL);
+#endif
     if (id < 0) mz_w0_main();
     else mz_task_main((int)id);
 }
@@ -151,21 +175,32 @@ static void mz_ctx_entry_uc(int id) { mz_ctx_entry(id); }
 /* Make `*c` a context that runs `mz_ctx_entry(id)` on `stack`; it never returns. */
 static void mz_ctx_make(MzCtx *c, char *stack, size_t size, int id) {
 #ifdef MZ_ASMCTX
-    *c = mz_ctx_init(stack, size, mz_ctx_entry, id);
+    *MZ_RAW(c) = mz_ctx_init(stack, size, mz_ctx_entry, id);
 #else
-    getcontext(c);
-    c->uc_stack.ss_sp = stack;
-    c->uc_stack.ss_size = size;
-    c->uc_link = NULL;
-    makecontext(c, (void (*)(void))mz_ctx_entry_uc, 1, id);
+    ucontext_t *u = MZ_RAW(c);
+    getcontext(u);
+    u->uc_stack.ss_sp = stack;
+    u->uc_stack.ss_size = size;
+    u->uc_link = NULL;
+    makecontext(u, (void (*)(void))mz_ctx_entry_uc, 1, id);
+#endif
+#ifdef MZ_ASAN
+    c->lo = stack; c->size = size; c->fake = NULL;
 #endif
 }
 /* Save the running context in `*save` and resume `*load`. */
 static void mz_ctx_swap(MzCtx *save, MzCtx *load) {
+#ifdef MZ_ASAN
+    mz_asan_from = save;
+    __sanitizer_start_switch_fiber(&save->fake, load->lo, load->size);
+#endif
 #ifdef MZ_ASMCTX
-    mz_ctx_swap_v1(save, *load);
+    mz_ctx_swap_v1(MZ_RAW(save), *MZ_RAW(load));
 #else
-    swapcontext(save, load);
+    swapcontext(MZ_RAW(save), MZ_RAW(load));
+#endif
+#ifdef MZ_ASAN
+    mz_asan_arrive(save->fake);
 #endif
 }
 #endif
