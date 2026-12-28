@@ -1269,18 +1269,7 @@ impl<'a> Gen<'a> {
     }
 
     fn has_mut(&self, e: &Expr) -> bool {
-        let mut found = false;
-        let res = &self.info.ann.res;
-        visit(e, &mut |x| match &x.kind {
-            ExprKind::Block(ss) if ss.iter().any(|s| matches!(s.kind, StmtKind::Assign { .. })) => found = true,
-            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. }
-                if matches!(res.get(&x.id), Some(Res::BuiltinMut(_))) || args.iter().any(|a| a.inout) =>
-            {
-                found = true
-            }
-            _ => {}
-        });
-        found
+        self.info.ann.has_mut(e)
     }
 
     /// `v` waits for the rest of its expression: a `?` or a jump there releases it. Undone by
@@ -1391,6 +1380,11 @@ impl<'a> Gen<'a> {
             let mut cps = Vec::new();
             let mut ok = true;
             for (i, p) in d.params.iter().enumerate() {
+                if p.inout {
+                    self.unsup("M1010", p.span, &format!("`inout` parameters (`{}`) of exported functions", p.name));
+                    ok = false;
+                    continue;
+                }
                 match mizan_codegen_c::export_type(p.ty.as_ref()).filter(|t| t.0 != "void") {
                     Some((ct, _, _)) => cps.push(format!("{ct} p{i}")),
                     None => {
@@ -1576,11 +1570,10 @@ impl<'a> Gen<'a> {
             self.check_contract(&c, "precondition failed:", req, "%site", Some(&note));
             self.rel(&c);
         }
-        if !d.ensures.is_empty() {
-            for (i, p) in d.params.iter().enumerate().filter(|(_, p)| p.inout) {
-                let l = self.new_local(&format!("old${}", p.name), Rep::P);
-                self.dup_into(&l.ptr, &Val::P(format!("%a{i}"), K::Bor));
-            }
+        let old = self.info.ann.old_params(d);
+        for (i, p) in d.params.iter().enumerate().filter(|(_, p)| old.contains(&p.name)) {
+            let l = self.new_local(&format!("old${}", p.name), Rep::P);
+            self.dup_into(&l.ptr, &Val::P(format!("%a{i}"), K::Bor));
         }
         if d.foreign.is_some() {
             self.foreign_call(d, &rs);
@@ -3164,6 +3157,7 @@ impl<'a> Gen<'a> {
                 let mut p = self.place(recv, own_keys)?;
                 let k = self.expr(index);
                 let k = if own_keys { self.own(k) } else { k };
+                self.hold(&k);
                 p.segs.push(PSeg::Key(k));
                 p.tys.push(self.ety(e));
                 Some(p)
@@ -3340,6 +3334,12 @@ impl<'a> Gen<'a> {
     }
 
     fn assign(&mut self, span: Span, target: &'a Expr, op: Option<BinOp>, value: &'a Expr) {
+        let mark = self.fx.rs.len();
+        self.assign_place(span, target, op, value);
+        self.fx.rs.truncate(mark);
+    }
+
+    fn assign_place(&mut self, span: Span, target: &'a Expr, op: Option<BinOp>, value: &'a Expr) {
         let Some(pl) = self.place(target, self.has_mut(value)) else { return };
         let tsite = self.site(target.span);
         if let (None, Some(xs)) = (op, self.appended(target, value)) {
@@ -3413,8 +3413,16 @@ impl<'a> Gen<'a> {
                     let cur = self.bref(&cv);
                     cv = self.seg_get(seg, pl.tys[i].as_ref(), pl.tys[i + 1].as_ref(), &cur, &tsite);
                 }
+                // The value may change the target (`n += bump(inout n)`): the old one was read first.
+                let kept = self.has_mut(value);
+                if kept {
+                    cv = self.own(cv);
+                    self.hold(&cv);
+                } else if let Val::P(p, _) = cv {
+                    cv = Val::P(p, K::Bor);
+                }
                 let rv = self.expr(value);
-                if op == BinOp::Add && self.is_str(value) && !self.has_mut(value) {
+                if op == BinOp::Add && self.is_str(value) && !kept {
                     let rv = self.own(rv);
                     let b = self.bref(&rv);
                     let ps = self.chain(&pl, pl.segs.len(), &tsite);
@@ -3427,6 +3435,7 @@ impl<'a> Gen<'a> {
                 let ssite = self.site(span);
                 let r = self.binop(op, &cv, &rv, &ssite, K::Own);
                 self.rel(&rv);
+                self.rel(&cv);
                 r
             }
         };
@@ -3438,12 +3447,13 @@ impl<'a> Gen<'a> {
         };
         let drop_old = self.own_res().drop_old.contains(&target.id);
         if n == 0 {
-            if drop_old {
-                self.emit(&format!("call void @mzl_rdrop(ptr {}, ptr %site)", pl.root.ptr));
-            }
             let nv = self.bref(&nv);
-            self.drop_p(&pl.root.ptr);
-            self.copy(&nv, &pl.root.ptr);
+            if drop_old {
+                self.replace_resource(&pl.root.ptr, &nv);
+            } else {
+                self.drop_p(&pl.root.ptr);
+                self.copy(&nv, &pl.root.ptr);
+            }
             return;
         }
         let ps = self.chain(&pl, n - 1, &tsite);
@@ -3459,19 +3469,29 @@ impl<'a> Gen<'a> {
             }
             (seg, t) => {
                 let s = self.seg_ref(seg, t, &last, &tsite);
-                if drop_old {
-                    // A resource element: the old one drops first (docs/resources.md).
-                    self.emit(&format!("call void @mzl_rdrop(ptr {s}, ptr %site)"));
-                }
-                if pl.tys[n].as_ref().is_none_or(|t| !is_scalar(t)) {
-                    self.drop_p(&s);
-                }
                 let nv = self.bref(&nv);
-                self.copy(&nv, &s);
+                if drop_old {
+                    self.replace_resource(&s, &nv);
+                } else {
+                    if pl.tys[n].as_ref().is_none_or(|t| !is_scalar(t)) {
+                        self.drop_p(&s);
+                    }
+                    self.copy(&nv, &s);
+                }
             }
         }
         self.rechecks(&pl, &ps, &tsite);
         self.rel_keys(&pl);
+    }
+
+    /// Store `nv` at `dst`, then drop the resource it held. The new value is in place before the
+    /// old one drops: a `drop` block that panics leaves each of them to be dropped once.
+    fn replace_resource(&mut self, dst: &str, nv: &str) {
+        let old = self.tmpv();
+        self.copy(dst, &old);
+        self.copy(nv, dst);
+        self.emit(&format!("call void @mzl_rdrop(ptr {old}, ptr %site)"));
+        self.drop_p(&old);
     }
 
     // ===== calls =====
@@ -3523,16 +3543,31 @@ impl<'a> Gen<'a> {
     }
 
     /// Call a compiled function instance with the interpreter's argument rules: written order,
-    /// named arguments placed by name, `inout` arguments written back (with invariant rechecks).
-    fn call_decl(&mut self, e: &'a Expr, d: &'a FnDecl, cname: &str, self_val: Option<Val>, args: &'a [Arg]) -> Val {
+    /// named arguments placed by name. `inout` arguments (and an `inout self` receiver) are
+    /// passed as pointers to their places, which are looked up after every argument has been
+    /// evaluated; the invariants of the records around them are rechecked after the call.
+    /// `recv`: the receiver of a method call.
+    fn call_decl(&mut self, e: &'a Expr, d: &'a FnDecl, cname: &str, recv: Option<&'a Expr>, args: &'a [Arg]) -> Val {
         let sig = self.sigs[cname].clone();
-        let offset = usize::from(self_val.is_some());
+        let offset = usize::from(recv.is_some());
+        let mut self_slot = None;
+        let mark = self.fx.rs.len();
+        if let Some(r) = recv {
+            let later = args.iter().any(|a| a.inout || self.has_mut(&a.value));
+            self_slot = Some(if self.info.ann.inout_self.contains(&e.id) {
+                match self.place(r, later) {
+                    Some(p) => ArgSlot::Place(p),
+                    None => return self.unit(),
+                }
+            } else {
+                let sv = self.expr(r);
+                let sv = if later { self.own(sv) } else { sv };
+                self.hold(&sv);
+                ArgSlot::Val(sv)
+            });
+        }
         let params = &d.params[offset..];
         let mut slots: Vec<Option<ArgSlot>> = (0..params.len().max(args.len())).map(|_| None).collect();
-        let mark = self.fx.rs.len();
-        if let Some(sv) = &self_val {
-            self.hold(sv);
-        }
         for (i, a) in args.iter().enumerate() {
             let pi = match &a.name {
                 Some((n, _)) => params.iter().position(|p| p.name == *n).unwrap_or(i),
@@ -3556,21 +3591,20 @@ impl<'a> Gen<'a> {
         let mut argv = Vec::new();
         let mut after: Vec<String> = Vec::new();
         let mut writeback: Vec<(String, Slot)> = Vec::new();
-        if let Some(sv) = &self_val {
-            if d.params[0].inout {
-                let tv = self.take(sv);
-                let t = self.tmpv();
-                self.copy(&tv, &t);
-                argv.push(format!("ptr {t}"));
-                after.push(t);
-            } else {
-                let a = self.arg(sv, sig.params[0]);
-                argv.push(a);
+        let mut places = Vec::new();
+        let mut slots: Vec<Option<ArgSlot>> = self_slot.into_iter().map(Some).chain(slots).collect();
+        if d.params.iter().any(|p| p.inout) {
+            // Take the other arguments before the places are made unique: a value that shares
+            // storage with a place must count as a reference to it by then.
+            for s in slots.iter_mut() {
+                *s = match s.take() {
+                    Some(ArgSlot::Val(v)) => Some(ArgSlot::Val(self.own(v))),
+                    x => x,
+                };
             }
         }
-        let mut places = Vec::new();
-        for (j, p) in params.iter().enumerate() {
-            let rep = sig.params[j + offset];
+        for (j, p) in d.params.iter().enumerate() {
+            let rep = sig.params[j];
             let slot = slots.get_mut(j).and_then(|s| s.take());
             match (p.inout, slot) {
                 (true, Some(ArgSlot::Place(pl))) => {
@@ -3768,12 +3802,14 @@ impl<'a> Gen<'a> {
                     return self.unsup("M1304", e.span, &format!("the built-in method `{m}`"));
                 }
                 let later = args.iter().any(|a| self.has_mut(&a.value));
+                let mark = self.fx.rs.len();
                 let Some(pl) = self.place(recv, later) else { return self.unit() };
                 if pl.root.rep != Rep::P {
                     return self.unsup("M1300", e.span, &format!("`{m}` on an unboxed variable"));
                 }
                 let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
                 let vals = self.eval_list(&xs);
+                self.fx.rs.truncate(mark);
                 match (m.as_str(), pl.tys.last().unwrap()) {
                     ("push", Some(Ty::List(_))) => {
                         let x = self.take(&vals[0]);
@@ -3831,10 +3867,7 @@ impl<'a> Gen<'a> {
                 if is_static || !has_self {
                     self.call_decl(e, d, &c, None, args)
                 } else {
-                    let sv = self.expr(recv);
-                    let later = args.iter().any(|a| a.inout || self.has_mut(&a.value));
-                    let sv = if later { self.own(sv) } else { sv };
-                    self.call_decl(e, d, &c, Some(sv), args)
+                    self.call_decl(e, d, &c, Some(recv), args)
                 }
             }
             Res::Variant { enum_name, variant } => self.construct_variant(e, enum_name, variant, args),

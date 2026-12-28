@@ -178,7 +178,6 @@ fn merge_own(into: &mut Ownership, o: Ownership) {
     into.drop_now.extend(o.drop_now);
     into.drop_old.extend(o.drop_old);
     into.droppers.extend(o.droppers);
-    into.inout_resources.extend(o.inout_resources);
     for (k, v) in o.move_caps {
         let e = into.move_caps.entry(k).or_default();
         for n in v {
@@ -186,14 +185,6 @@ fn merge_own(into: &mut Ownership, o: Ownership) {
                 e.push(n);
             }
         }
-    }
-}
-
-/// The variable a place starts at: `xs` in `xs[i].name`.
-fn root_expr(e: &Expr) -> &Expr {
-    match &e.kind {
-        ExprKind::Field { recv, .. } | ExprKind::Index { recv, .. } => root_expr(recv),
-        _ => e,
     }
 }
 
@@ -793,17 +784,27 @@ impl<'a> Ax<'a> {
     }
 
     /// Arguments of a user function or method: `sink` parameters take the value, the others
-    /// borrow it. A local may not be both moved into and borrowed by the same call.
-    fn args(&mut self, recv: Option<(&'a Expr, bool)>, args: &'a [Arg]) {
+    /// borrow it. A local may not be both moved into and borrowed by the same call, nor borrowed
+    /// by a call that changes it: the callee could drop the resource while it still reads it.
+    /// `inout_self`: the receiver is changed by the call.
+    fn args(&mut self, recv: Option<(&'a Expr, bool)>, args: &'a [Arg], inout_self: bool) {
+        let mut changed: Vec<u32> = args.iter().filter(|a| a.inout).filter_map(|a| self.root_key(&a.value)).collect();
+        if let Some((r, _)) = recv.filter(|_| inout_self) {
+            changed.extend(self.root_key(r));
+        }
+        let reads = recv.iter().filter(|(_, sink)| !inout_self && !sink).map(|(r, _)| *r).chain(args.iter().filter(|a| !a.inout && !self.ann.sink_args.contains(&a.value.id)).map(|a| &a.value));
+        for x in reads.collect::<Vec<_>>() {
+            if self.affine(&self.ty(x.id)) && self.root_key(x).is_some_and(|k| changed.contains(&k)) {
+                let n = root_name(x).unwrap_or_default();
+                self.err("M0208", x.span, format!("`{n}` holds a resource, and this call both changes `{n}` and borrows it here"));
+            }
+        }
         let mut borrowed = HashSet::new();
         let mut items: Vec<(&'a Expr, Cx)> = Vec::new();
         if let Some((r, sink)) = recv {
             items.push((r, if sink { Cx::Move } else { Cx::Borrow }));
         }
         for a in args {
-            if a.inout && self.affine(&self.ty(root_expr(&a.value).id)) {
-                self.own.inout_resources.insert(a.value.id);
-            }
             let sink = !a.inout && self.ann.sink_args.contains(&a.value.id);
             items.push((&a.value, if sink { Cx::Move } else { Cx::Borrow }));
         }
@@ -837,13 +838,13 @@ impl<'a> Ax<'a> {
                 let (name, targs) = (name.clone(), targs.clone());
                 let d = self.fns.get(name.as_str()).map(|d| (*d, None));
                 self.check_targs(d, &name, &targs, e.span);
-                self.args(None, args);
+                self.args(None, args, false);
             }
             Some(Res::Method { self_ty, trait_name, name, targs }) => {
                 let (name, targs) = (name.clone(), targs.clone());
                 let d = self.method_decl(self_ty, trait_name, &name);
                 self.check_targs(d, &name, &targs, e.span);
-                self.args(None, args);
+                self.args(None, args, false);
             }
             Some(Res::Builtin(b)) if b == "old" => args.iter().for_each(|a| self.expr(&a.value, Cx::Borrow)),
             Some(Res::Builtin(m) | Res::BuiltinMut(m)) => {
@@ -870,10 +871,10 @@ impl<'a> Ax<'a> {
                 self.check_targs(d, &name, &targs, e.span);
                 let is_static = matches!(&recv.kind, ExprKind::Ident(n) if self.lookup(n).is_none());
                 if is_static {
-                    self.args(None, args);
+                    self.args(None, args, false);
                 } else {
                     let sink = self.ann.sink_args.contains(&e.id);
-                    self.args(Some((recv, sink)), args);
+                    self.args(Some((recv, sink)), args, self.ann.inout_self.contains(&e.id));
                 }
             }
             Some(Res::Builtin(m) | Res::BuiltinMut(m)) => {

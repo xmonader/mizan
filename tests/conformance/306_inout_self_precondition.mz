@@ -1,0 +1,22 @@
+// A failed precondition of an `inout self` method shows the receiver before the call.
+// expect-panic: precondition failed: `self.items.len() > 0`
+// expect-stderr: where self = Stack(items: [])
+module main
+
+record Stack {
+  items: List[Int]
+}
+
+impl Stack {
+  fn pop(inout self) -> Int
+    requires self.items.len() > 0
+  {
+    self.items.pop().or(0)
+  }
+}
+
+fn main() {
+  var s = Stack(items: [1])
+  let _ = s.pop()
+  let _ = s.pop()
+}

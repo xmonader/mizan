@@ -291,3 +291,44 @@ fn hover_shows_dyn_types() {
     let h = result(&msgs, 3).at(&["contents", "value"]).unwrap().as_str().unwrap();
     assert!(h.contains("fn total(shapes: List[dyn Shape]) -> Float64"), "{h}");
 }
+
+const STACK: &str = "module m
+
+record Stack {
+  items: List[Int]
+}
+
+impl Stack {
+  fn put(inout self, x: Int) {
+    self.items.push(x)
+  }
+}
+
+fn main() {
+  var s = Stack(items: [])
+  s.put(1)
+  let t = s
+  t.put(2)
+}
+";
+
+#[test]
+fn inout_self_methods_hover_and_diagnostics() {
+    let uri = "file:///nonexistent/mizan-lsp/m.mz";
+    let fixed = STACK.replace("  t.put(2)\n", "");
+    let input = init()
+        + &open(uri, STACK)
+        + &change(uri, &fixed)
+        + &at(1, "textDocument/hover", uri, 14, 5)
+        + &at(2, "textDocument/definition", uri, 14, 5)
+        + &end();
+    let (_, msgs) = session(&input);
+    let ds = diagnostics(&msgs, uri);
+    assert_eq!(ds[0].len(), 1);
+    assert_eq!(ds[0][0].get("code").unwrap().as_str(), Some("M0205"));
+    assert_eq!(num(&ds[0][0], &["range", "start", "line"]), 16);
+    assert!(ds[1].is_empty());
+    let h = result(&msgs, 1).at(&["contents", "value"]).unwrap().as_str().unwrap();
+    assert!(h.contains("fn put(inout self, x: Int)"), "{h}");
+    assert_eq!(num(result(&msgs, 2), &["range", "start", "line"]), 7);
+}

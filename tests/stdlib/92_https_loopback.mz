@@ -3,8 +3,8 @@
 // expect-output: 201 posted 11 bytes
 // expect-output: bad URL `ftp://x/` (expected http:// or https://host[:port]/path)
 // expect-output: served
-// HTTPS: `https_serve_on` and `http_request_with` over loopback (docs/tls.md).
-import std.http.{Request, Response, HttpError, HttpLimits, http_get, http_get_with, http_request_with, https_serve_on}
+// HTTPS: `https_serve_on` and `HttpClient` over loopback (docs/tls.md).
+import std.http.{Request, Response, HttpError, HttpLimits, HttpClient, HttpCall, http_get, https_serve_on}
 import std.tls.{TlsClientConfig, TlsServerConfig}
 
 // A test CA and a certificate for localhost / 127.0.0.1 (P-256, valid until 2046). The key is
@@ -54,9 +54,9 @@ fn key_pem() -> String = [
 )
 
 fn handle(req: Request) -> Response = if req.method == "POST" {
-  Response.text(201, body: "posted ${req.body.to_utf8().len()} bytes")
+  Response.text(201, body: "posted ${req.body.len()} bytes")
 } else {
-  Response.text(200, body: "hello " + req.query.get("name").or("you") + " over https")
+  Response.text(200, body: "hello " + req.query_param("name").or("you") + " over https")
 }
 
 fn main(sys: System) -> Result[Unit, String] {
@@ -82,21 +82,17 @@ fn main(sys: System) -> Result[Unit, String] {
       Err(e) => "refused: " + e.message()
     }
     sys.out.print_line(line)
-    let r = http_get_with(net, url: base + "/greet?name=mizan", tls: tls).map_err(
+    let client = HttpClient.new().with_tls(tls)
+    let r = client.send(net, call: HttpCall.get(base + "/greet?name=mizan")).map_err(
       fn(e) => e.message(),
     )?
-    sys.out.print_line("${r.status} " + r.body)
-    let p = http_request_with(
-      net,
-      method: "POST",
-      url: base + "/upload",
-      headers: Map.empty(),
-      body: "hello world",
-      tls: tls,
-    ).map_err(
+    let greeting = r.body_text().map_err(fn(e) => e.message())?
+    sys.out.print_line("${r.status} " + greeting)
+    let p = client.send(net, call: HttpCall.post(base + "/upload").with_text("hello world")).map_err(
       fn(e) => e.message(),
     )?
-    sys.out.print_line("${p.status} " + p.body)
+    let answer = p.body_text().map_err(fn(e) => e.message())?
+    sys.out.print_line("${p.status} " + answer)
     let bad = match http_get(net, url: "ftp://x/") {
       Ok(_) => "fetched"
       Err(e) => e.message()

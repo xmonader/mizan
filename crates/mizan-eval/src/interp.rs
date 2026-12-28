@@ -86,13 +86,11 @@ struct Place<'a> {
     path: Vec<Seg<'a>>,
 }
 
-/// The caller's side of one `inout` argument.
+/// The caller's side of one `inout` argument (or of an `inout self` receiver).
 struct InOut<'a> {
     /// Index of the parameter it is passed to.
     param: usize,
     place: Place<'a>,
-    /// May the place be emptied while the call runs (see `hand_over`)?
-    movable: bool,
 }
 
 pub struct TestReport {
@@ -132,6 +130,8 @@ pub struct Interp<'a> {
     handler_depth: usize,
     /// Evaluating the argument of `old(...)` in a postcondition.
     in_old: bool,
+    /// Memo of `old_params`, by the declaration's address.
+    old_uses: HashMap<usize, Rc<[usize]>>,
     out: Box<dyn Write>,
     args: Vec<String>,
     sched: Arc<Sched>,
@@ -372,6 +372,7 @@ impl<'a> Interp<'a> {
             depth: 0,
             handler_depth: 0,
             in_old: false,
+            old_uses: HashMap::new(),
             out,
             args,
             sched: Sched::new(),
@@ -582,6 +583,8 @@ impl<'a> Interp<'a> {
         None
     }
 
+    /// Call `d`. `finals` receives, also when the call panics, the values left in the variables
+    /// of `prefix` (actor state) and then in the `inout` parameters, in order.
     fn call_decl(
         &mut self,
         d: &'a FnDecl,
@@ -589,16 +592,22 @@ impl<'a> Interp<'a> {
         prefix: Env<'a>,
         vals: Vec<Value<'a>>,
         call_span: Span,
-    ) -> R<'a, (Value<'a>, Vec<Value<'a>>)> {
+        finals: &mut Vec<Value<'a>>,
+    ) -> R<'a, Value<'a>> {
         if self.depth >= MAX_DEPTH {
+            finals.extend(prefix.into_iter().map(|(_, v)| v));
+            finals.extend(d.params.iter().zip(vals).filter(|(p, _)| p.inout).map(|(_, v)| v));
             return self.panic(call_span, format!("call depth limit of {MAX_DEPTH} exceeded (unbounded recursion?)"));
         }
         let mut env = prefix;
+        let np = env.len();
         for (p, v) in d.params.iter().zip(vals) {
             env.push((Rc::from(p.name.as_str()), v));
         }
         let n = env.len();
+        let old = self.old_params(d);
         let saved_ty = std::mem::replace(&mut self.tyenv, tyenv);
+        let saved_old = std::mem::replace(&mut self.in_old, false);
         self.depth += 1;
         let r = self.with_env(env, |s| {
             for (i, p) in d.params.iter().enumerate() {
@@ -607,7 +616,7 @@ impl<'a> Interp<'a> {
                 }
             }
             // Owned `sink` parameters drop when the call ends, also when it panics.
-            let r = (|| -> R<'a, (Value<'a>, Vec<Value<'a>>)> {
+            let r = (|| -> R<'a, Value<'a>> {
             for req in &d.requires {
                 if !s.eval_bool(req)? {
                     let mut c = s.contract_failure("precondition failed:", req, call_span);
@@ -617,11 +626,9 @@ impl<'a> Interp<'a> {
                     return Err(c);
                 }
             }
-            if !d.ensures.is_empty() {
-                for (i, p) in d.params.iter().enumerate().filter(|(_, p)| p.inout) {
-                    let v = s.env[n - d.params.len() + i].1.clone();
-                    s.env.push((Rc::from(format!("old${}", p.name).as_str()), v));
-                }
+            for &i in old.iter() {
+                let v = s.env[np + i].1.clone();
+                s.env.push((Rc::from(format!("old${}", d.params[i].name).as_str()), v));
             }
             let v = if d.foreign.is_some() {
                 let args: Vec<Value<'a>> = s.env[n - d.params.len()..n].iter().map(|(_, v)| v.clone()).collect();
@@ -649,15 +656,15 @@ impl<'a> Interp<'a> {
                 }
                 s.env.pop();
             }
-            let finals = s.env[..n].iter().map(|(_, v)| v.clone()).collect();
-            Ok((v, finals))
+            Ok(v)
             })();
-            match r {
-                Ok(x) => s.leave(0, Ok(x)),
-                Err(c) => s.leave(0, Err(c)),
+            for i in (0..n).filter(|&i| i < np || d.params[i - np].inout) {
+                finals.push(std::mem::replace(&mut s.env[i].1, Value::Unit));
             }
+            s.leave(0, r)
         });
         self.depth -= 1;
+        self.in_old = saved_old;
         self.tyenv = saved_ty;
         r
     }
@@ -677,7 +684,22 @@ impl<'a> Interp<'a> {
         env
     }
 
-    /// Evaluate arguments in written order and arrange them in parameter order.
+    /// The parameters of `d` whose value at entry some `old(...)` needs.
+    fn old_params(&mut self, d: &'a FnDecl) -> Rc<[usize]> {
+        if !d.params.iter().any(|p| p.inout) {
+            return Rc::new([]);
+        }
+        let ann = &self.info.ann;
+        let e = self.old_uses.entry(d as *const FnDecl as usize).or_insert_with(|| {
+            let names = ann.old_params(d);
+            (0..d.params.len()).filter(|&i| names.contains(&d.params[i].name)).collect()
+        });
+        e.clone()
+    }
+
+    /// Evaluate arguments in written order and arrange them in parameter order. The value of an
+    /// `inout` argument is only read by `call_inout`, when all of them have been evaluated; until
+    /// then its slot holds `Unit`.
     fn eval_args(&mut self, params: &'a [Param], args: &'a [Arg]) -> R<'a, (Vec<Value<'a>>, Vec<InOut<'a>>)> {
         let mut slots: Vec<Option<Value<'a>>> = vec![None; params.len().max(args.len())];
         let mut places = Vec::new();
@@ -687,48 +709,98 @@ impl<'a> Interp<'a> {
                 None => i,
             };
             if a.inout {
-                let pl = self.eval_place(&a.value)?;
-                let v = self.place_get(&pl, a.value.span)?;
-                let movable = !self.info.ann.own.inout_resources.contains(&a.value.id);
-                places.push(InOut { param: pi, place: pl, movable });
-                slots[pi] = Some(v);
+                places.push(InOut { param: pi, place: self.eval_place(&a.value)? });
             } else {
                 slots[pi] = Some(self.eval(&a.value)?);
             }
         }
+        places.sort_by_key(|p| p.param);
         Ok((slots.into_iter().map(|s| s.unwrap_or(Value::Unit)).collect(), places))
     }
 
-    /// Empty the places of the `inout` arguments, after every argument has been evaluated and
-    /// right before the call, so that the callee holds the only reference to each value and can
-    /// write to it in place. `write_back` fills them again. Until then nothing reads them: the
-    /// callee has its own environment, and a panic never resumes the caller. A place that holds
-    /// a resource is left alone, because the caller drops it while a panic unwinds.
-    fn hand_over(&mut self, places: &[InOut<'a>]) {
-        for io in places.iter().filter(|io| io.movable) {
-            // A later argument may have removed the element; `write_back` then reports it.
-            if let Ok(v) = nav_mut(&mut self.env[io.place.slot].1, &io.place.path) {
-                *v = Value::Unit;
+    /// Call `d` with `places` lent to its `inout` parameters (`vals` holds the other arguments).
+    /// Each value is moved out of its place for the call, so that the callee holds the only
+    /// reference to it and changes it in place, and moved back when the call returns or panics:
+    /// whoever owns a resource then drops the value the callee left. Nothing reads the places in
+    /// between: the callee has its own environment, and the checker keeps the places of one call
+    /// in different variables. `dyn_recv`: the receiver's place holds a `dyn` value, and the
+    /// callee takes the value inside.
+    fn call_inout(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, mut vals: Vec<Value<'a>>, places: Vec<InOut<'a>>, dyn_recv: bool, span: Span) -> R<'a, Value<'a>> {
+        for io in &places {
+            if let Err(m) = nav(&self.env[io.place.slot].1, &io.place.path) {
+                return self.panic(span, m);
             }
         }
-    }
-
-    fn write_back(&mut self, places: Vec<InOut<'a>>, finals: &[Value<'a>], offset: usize, span: Span) -> R<'a, ()> {
-        for io in places {
-            let v = finals[offset + io.param].clone();
-            self.place_set(&io.place, v, span)?;
+        let mut dyn_ty = None;
+        for io in &places {
+            let Ok(at) = nav_mut(&mut self.env[io.place.slot].1, &io.place.path) else { continue };
+            let mut v = std::mem::replace(at, Value::Unit);
+            if let (true, 0, Value::Dyn(b)) = (dyn_recv, io.param, &v) {
+                let b = b.clone();
+                drop(v);
+                let b = Rc::try_unwrap(b).unwrap_or_else(|b| DynVal { ty: b.ty.clone(), val: b.val.clone() });
+                dyn_ty = Some(b.ty);
+                v = b.val;
+            }
+            vals[io.param] = v;
         }
-        Ok(())
+        let mut finals = Vec::new();
+        let r = self.call_decl(d, tyenv, Vec::new(), vals, span, &mut finals);
+        for (io, v) in places.iter().zip(finals) {
+            let v = match dyn_ty.take() {
+                Some(ty) if io.param == 0 => Value::Dyn(Rc::new(DynVal { ty, val: v })),
+                _ => v,
+            };
+            if let Ok(at) = nav_mut(&mut self.env[io.place.slot].1, &io.place.path) {
+                *at = v;
+            }
+        }
+        let v = r?;
+        for io in &places {
+            self.recheck_path(&io.place, span)?;
+        }
+        Ok(v)
     }
 
     fn call_user(&mut self, name: &str, targs: &[Ty], args: &'a [Arg], span: Span) -> R<'a, Value<'a>> {
         let d = self.fns[name];
         let tyenv = self.generic_env(d, targs, None);
         let (vals, places) = self.eval_args(&d.params, args)?;
-        self.hand_over(&places);
-        let (v, finals) = self.call_decl(d, tyenv, Vec::new(), vals, span)?;
-        self.write_back(places, &finals, 0, span)?;
-        Ok(v)
+        self.call_inout(d, tyenv, vals, places, false, span)
+    }
+
+    /// Call method `name` of trait `tr` on the `dyn` value that is argument 0: the impl of the
+    /// concrete type behind it. The arguments were placed by the trait's parameter names, which
+    /// the checker used.
+    fn call_dyn(&mut self, tr: &str, name: &str, targs: &[Ty], mut vals: Vec<Value<'a>>, places: Vec<InOut<'a>>, span: Span) -> R<'a, Value<'a>> {
+        let lent = places.first().is_some_and(|p| p.param == 0);
+        let st = if lent {
+            match nav(&self.env[places[0].place.slot].1, &places[0].place.path) {
+                Ok(Value::Dyn(b)) => b.ty.clone(),
+                Ok(_) => return self.panic(span, "internal error: not a dyn value"),
+                Err(m) => return self.panic(span, m),
+            }
+        } else {
+            let (st, inner) = self.undyn(std::mem::replace(&mut vals[0], Value::Unit), span)?;
+            vals[0] = inner;
+            st
+        };
+        let d = self.method_decl(&st, &Some(tr.to_string()), name, span)?;
+        let tyenv = self.generic_env(d, targs, Some(&st));
+        self.call_inout(d, tyenv, vals, places, lent, span)
+    }
+
+    /// Evaluate the receiver and the arguments of a method call and arrange them in parameter
+    /// order, the receiver first.
+    fn eval_method_args(&mut self, e: &'a Expr, params: &'a [Param], recv: &'a Expr, args: &'a [Arg]) -> R<'a, (Vec<Value<'a>>, Vec<InOut<'a>>)> {
+        let lent = self.info.ann.inout_self.contains(&e.id);
+        let place = if lent { Some(InOut { param: 0, place: self.eval_place(recv)? }) } else { None };
+        let sv = if lent { Value::Unit } else { self.eval(recv)? };
+        let (mut vals, mut places) = self.eval_args(&params[1..], args)?;
+        places.iter_mut().for_each(|p| p.param += 1);
+        vals.insert(0, sv);
+        places.splice(0..0, place);
+        Ok((vals, places))
     }
 
     fn trait_method(&self, tr: &str, name: &str, span: Span) -> R<'a, &'a FnDecl> {
@@ -752,7 +824,7 @@ impl<'a> Interp<'a> {
             Func::User { name, targs } => {
                 let d = self.fns[name.as_str()];
                 let tyenv = self.generic_env(d, targs, None);
-                Ok(self.call_decl(d, tyenv, Vec::new(), vals, span)?.0)
+                self.call_decl(d, tyenv, Vec::new(), vals, span, &mut Vec::new())
             }
             Func::Method { self_ty: Ty::Dyn(_), trait_name, name, targs } => {
                 let mut vals = vals;
@@ -760,12 +832,12 @@ impl<'a> Interp<'a> {
                 vals.insert(0, inner);
                 let d = self.method_decl(&st, trait_name, name, span)?;
                 let tyenv = self.generic_env(d, targs, Some(&st));
-                Ok(self.call_decl(d, tyenv, Vec::new(), vals, span)?.0)
+                self.call_decl(d, tyenv, Vec::new(), vals, span, &mut Vec::new())
             }
             Func::Method { self_ty, trait_name, name, targs } => {
                 let d = self.method_decl(self_ty, trait_name, name, span)?;
                 let tyenv = self.generic_env(d, targs, Some(self_ty));
-                Ok(self.call_decl(d, tyenv, Vec::new(), vals, span)?.0)
+                self.call_decl(d, tyenv, Vec::new(), vals, span, &mut Vec::new())
             }
             Func::Closure { params, body, env, tyenv } => {
                 if self.depth >= MAX_DEPTH {
@@ -1125,7 +1197,7 @@ impl<'a> Interp<'a> {
                                 // `impl From[E1] for E2`: convert the error before returning it.
                                 let d = self.method_decl(self_ty, trait_name, name, e.span)?;
                                 let tyenv = self.generic_env(d, targs, Some(self_ty));
-                                let (c, _) = self.call_decl(d, tyenv, Vec::new(), vec![x.fields[0].1.clone()], e.span)?;
+                                let c = self.call_decl(d, tyenv, Vec::new(), vec![x.fields[0].1.clone()], e.span, &mut Vec::new())?;
                                 let mut x2 = (**x).clone();
                                 x2.fields[0].1 = c;
                                 return Err(Ctrl::Return(Value::Variant(Rc::new(x2))));
@@ -1377,10 +1449,16 @@ impl<'a> Interp<'a> {
                         }
                     };
                     if self.info.ann.own.drop_old.contains(&target.id) {
-                        // The old value drops first; a field or element keeps its old value
-                        // until the store, so a failing bounds check drops nothing.
-                        let old = if place.path.is_empty() { std::mem::replace(&mut self.env[place.slot].1, Value::Unit) } else { self.place_get(&place, target.span)? };
+                        // The new value is in place before the old one drops, so a `drop` block
+                        // that panics leaves each of them to be dropped once; a failing bounds
+                        // check drops nothing.
+                        let old = match nav_mut(&mut self.env[place.slot].1, &place.path) {
+                            Ok(at) => std::mem::replace(at, nv),
+                            Err(m) => return self.panic(target.span, m),
+                        };
                         self.drop_value(old)?;
+                        self.recheck_path(&place, target.span)?;
+                        continue;
                     }
                     self.place_set(&place, nv, target.span)?;
                 }
@@ -1540,40 +1618,17 @@ impl<'a> Interp<'a> {
                 self.recheck_path(&place, e.span)?;
                 Ok(r)
             }
-            Some(Res::Method { self_ty, trait_name: Some(tr), name, targs }) if !is_static && matches!(self.ty_now(self_ty), Ty::Dyn(_)) => {
-                // Dynamic dispatch: the impl of the concrete type behind the `dyn` value. Arguments
-                // are placed by the trait's parameter names, which the checker used.
-                let sv = self.eval(recv)?;
-                let (st, inner) = self.undyn(sv, e.span)?;
+            Some(Res::Method { self_ty, trait_name: Some(tr), name, targs }) if matches!(self.ty_now(self_ty), Ty::Dyn(_)) => {
                 let tm = self.trait_method(tr, name, e.span)?;
-                let d = self.method_decl(&st, &Some(tr.clone()), name, e.span)?;
-                let tyenv = self.generic_env(d, targs, Some(&st));
-                let (mut vals, places) = self.eval_args(&tm.params[1..], args)?;
-                vals.insert(0, inner);
-                self.hand_over(&places);
-                let (v, finals) = self.call_decl(d, tyenv, Vec::new(), vals, e.span)?;
-                self.write_back(places, &finals, 1, e.span)?;
-                Ok(v)
+                let (vals, places) = if is_static { self.eval_args(&tm.params, args)? } else { self.eval_method_args(e, &tm.params, recv, args)? };
+                self.call_dyn(tr, name, targs, vals, places, e.span)
             }
             Some(Res::Method { self_ty, trait_name, name, targs }) => {
                 let d = self.method_decl(self_ty, trait_name, name, e.span)?;
                 let tyenv = self.generic_env(d, targs, Some(self_ty));
                 let has_self = d.params.first().is_some_and(|p| p.name == "self" && p.ty.is_none());
-                if is_static || !has_self {
-                    let (vals, places) = self.eval_args(&d.params, args)?;
-                    self.hand_over(&places);
-                    let (v, finals) = self.call_decl(d, tyenv, Vec::new(), vals, e.span)?;
-                    self.write_back(places, &finals, 0, e.span)?;
-                    Ok(v)
-                } else {
-                    let sv = self.eval(recv)?;
-                    let (mut vals, places) = self.eval_args(&d.params[1..], args)?;
-                    vals.insert(0, sv);
-                    self.hand_over(&places);
-                    let (v, finals) = self.call_decl(d, tyenv, Vec::new(), vals, e.span)?;
-                    self.write_back(places, &finals, 1, e.span)?;
-                    Ok(v)
-                }
+                let (vals, places) = if is_static || !has_self { self.eval_args(&d.params, args)? } else { self.eval_method_args(e, &d.params, recv, args)? };
+                self.call_inout(d, tyenv, vals, places, false, e.span)
             }
             Some(Res::Variant { enum_name, variant }) => self.construct_variant(enum_name, variant, args),
             Some(r @ (Res::Check { .. } | Res::Parse { .. } | Res::From | Res::MapEmpty | Res::ListEmpty | Res::ArgsFrom | Res::IntConv { .. } | Res::IntParse(_))) => {
@@ -2144,6 +2199,7 @@ impl<'a> Interp<'a> {
             depth: 0,
             handler_depth: 0,
             in_old: false,
+            old_uses: HashMap::new(),
             out: Box::new(std::io::sink()),
             args: self.args.clone(),
             sched: Sched::new(),
@@ -2184,6 +2240,7 @@ impl<'a> Interp<'a> {
             depth: 0,
             handler_depth: 0,
             in_old: false,
+            old_uses: HashMap::new(),
             out: Box::new(SharedOut(shared.clone())),
             args: self.args.clone(),
             sched: self.sched.clone(),
@@ -2206,6 +2263,8 @@ impl<'a> Interp<'a> {
         if self.handler_depth > 0 {
             return self.panic(span, format!("an actor handler cannot block: it would {what}"));
         }
+        // What was printed is seen before a wait.
+        let _ = self.out.flush();
         self.sched.block(self.me, Wait { what, keys, until }).map_err(|m| self.block_panic(m, span))
     }
 
@@ -2292,6 +2351,7 @@ impl<'a> Interp<'a> {
             }
             let names: Vec<String> = left.iter().map(|i| format!("#{i}")).collect();
             let what = format!("leave the scope at {loc} (tasks {} have not finished)", names.join(", "));
+            let _ = self.out.flush();
             self.sched.block_always(self.me, Wait { what, keys: left.iter().map(|i| TASK_KEY + *i as u64).collect(), until: None });
         }
         let mut first_panic = None;
@@ -2512,18 +2572,20 @@ impl<'a> Interp<'a> {
                     break;
                 }
                 match a.queue.pop_front() {
-                    Some(m) => (m, a.fields.clone(), a.name.clone()),
+                    Some(m) => (m, std::mem::take(&mut a.fields), a.name.clone()),
                     None => break,
                 }
             };
             let decl = self.actors[&*name];
             let hd = decl.handlers.iter().find(|x| x.name == msg.handler).expect("handler");
-            let nf = fields.len();
+            // The handler gets the only reference to each field, so it changes them in place. The
+            // fields of an actor that failed are never read again.
+            let mut finals = Vec::new();
             self.handler_depth += 1;
-            let r = self.call_decl(hd, Vec::new(), fields, msg.args, msg.span);
+            let r = self.call_decl(hd, Vec::new(), fields, msg.args, msg.span, &mut finals);
             self.handler_depth -= 1;
-            let r = r.and_then(|(v, finals)| {
-                let nfields: Env<'a> = decl.fields.iter().zip(finals.into_iter().take(nf)).map(|(f, v)| (Rc::from(f.name.as_str()), v)).collect();
+            let r = r.and_then(|v| {
+                let nfields: Env<'a> = decl.fields.iter().zip(finals).map(|(f, v)| (Rc::from(f.name.as_str()), v)).collect();
                 self.actor_invariant(decl, &nfields, msg.span)?;
                 Ok((v, nfields))
             });
@@ -2552,10 +2614,10 @@ impl<'a> Interp<'a> {
         };
         self.sched = Sched::new();
         let vals = if d.params.is_empty() { Vec::new() } else { vec![Value::Cap(Cap::System)] };
-        let r = self.call_decl(d, Vec::new(), Vec::new(), vals, d.name_span);
+        let r = self.call_decl(d, Vec::new(), Vec::new(), vals, d.name_span, &mut Vec::new());
         self.flush();
         match r {
-            Ok((Value::Variant(x), _)) if &*x.name == "Err" => Ok(Some(show(&x.fields[0].1, false))),
+            Ok(Value::Variant(x)) if &*x.name == "Err" => Ok(Some(show(&x.fields[0].1, false))),
             Ok(_) => Ok(None),
             Err(Ctrl::Panic(p)) => Err(*p),
             Err(_) => Ok(None),
@@ -2569,10 +2631,10 @@ impl<'a> Interp<'a> {
             return Err(Panic { message: format!("no function `{name}`"), span: Span::default(), notes: Vec::new() });
         };
         self.sched = Sched::new();
-        let r = self.call_decl(d, Vec::new(), Vec::new(), Vec::new(), d.name_span);
+        let r = self.call_decl(d, Vec::new(), Vec::new(), Vec::new(), d.name_span, &mut Vec::new());
         self.flush();
         match r {
-            Ok((v, _)) | Err(Ctrl::Return(v)) => Ok(v),
+            Ok(v) | Err(Ctrl::Return(v)) => Ok(v),
             Err(Ctrl::Panic(p)) => Err(*p),
             Err(_) => Err(Panic { message: "`break` or `continue` outside a loop".into(), span: d.name_span, notes: Vec::new() }),
         }

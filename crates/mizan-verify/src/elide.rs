@@ -189,11 +189,10 @@ pub fn plan(mods: &[Module], info: &CheckOutput, sm: &SourceMap, cache_dir: Path
                 for a in args.iter().filter(|a| a.inout) {
                     place(&a.value, &mut mutated);
                 }
+                info.ann.mut_recv(e).into_iter().for_each(|r| place(r, &mut mutated));
             }
-            ExprKind::MethodCall { recv, args, .. } => {
-                if matches!(info.ann.res.get(&e.id), Some(Res::BuiltinMut(_))) {
-                    place(recv, &mut mutated);
-                }
+            ExprKind::MethodCall { args, .. } => {
+                info.ann.mut_recv(e).into_iter().for_each(|r| place(r, &mut mutated));
                 for a in args.iter().filter(|a| a.inout) {
                     place(&a.value, &mut mutated);
                 }

@@ -14,16 +14,12 @@ fn main(sys: System) -> Unit {
   sys.out.print_line("${h.len()} ${h.peek()} ${h.into_sorted()}")
 
   var one = Heap.from_list([42], before: fn(a: Int, b: Int) => a < b)
-  sys.out.print_line(
-    "${one.peek()} ${Heap.pop(inout one)} ${Heap.pop(inout one)} ${one.is_empty()}",
-  )
+  sys.out.print_line("${one.peek()} ${one.pop()} ${one.pop()} ${one.is_empty()}")
 
   let none: List[Int] = []
   var empty = Heap.from_list(none, before: fn(a: Int, b: Int) => a < b)
-  sys.out.print_line(
-    "${empty.len()} ${empty.peek()} ${Heap.pop(inout empty)} ${empty.into_sorted()}",
-  )
+  sys.out.print_line("${empty.len()} ${empty.peek()} ${empty.pop()} ${empty.into_sorted()}")
 
   var top = Heap.from_list([5, 1, 4], before: fn(a: Int, b: Int) => a > b)
-  sys.out.print_line("${Heap.pop(inout top)} ${top.into_sorted()}")
+  sys.out.print_line("${top.pop()} ${top.into_sorted()}")
 }

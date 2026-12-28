@@ -1,0 +1,78 @@
+// `inout self` in tasks and actors: a task changes its own copy and an actor changes its state in
+// place across messages.
+// expect-output: [1, 2, 3] [1]
+// expect-output: Ok(3) Ok([5, 6, 7])
+// expect-output: 45
+// expect-output: 1 None
+module main
+
+record Stack {
+  items: List[Int]
+}
+
+impl Stack {
+  fn push(inout self, x: Int) {
+    self.items.push(x)
+  }
+  fn pop(inout self) -> Option[Int] = self.items.pop()
+  fn size(self) -> Int = self.items.len()
+}
+
+actor Keeper {
+  var stack: Stack = Stack(items: [])
+  var last: Int = 0
+
+  on add(x: Int) -> Int {
+    stack.push(x)
+    last = x
+    stack.size()
+  }
+
+  on all() -> List[Int] = stack.items
+}
+
+fn work(n: Int) -> Int {
+  var s = Stack(items: [])
+  for i in 0..<n {
+    s.push(i)
+  }
+  var total = 0
+  while s.size() > 0
+    decreases s.size()
+  {
+    total += s.pop().or(0)
+  }
+  total
+}
+
+fn main(sys: System) {
+  let base = Stack(items: [1])
+  let got = scope(deadline: none) { s =>
+    let t = s.spawn(fn() {
+      var mine = base
+      mine.push(2)
+      mine.push(3)
+      mine.items
+    })
+    t.join()
+  }
+  sys.out.print_line("${got} ${base.items}")
+
+  let asked = scope(deadline: none) { s =>
+    let k = s.start(Keeper())
+    k.send(add(x: 5))
+    k.send(add(x: 6))
+    let n = k.ask(add(x: 7))
+    "${n} ${k.ask(all())}"
+  }
+  sys.out.print_line(asked)
+
+  let sums = scope(deadline: none) { s =>
+    s.par_map([1, 10, 1], work)
+  }
+  sys.out.print_line("${sums[1]}")
+
+  var e = Stack(items: [1])
+  let first = e.pop()
+  sys.out.print_line("${first.or(0)} ${e.pop()}")
+}

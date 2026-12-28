@@ -3,7 +3,7 @@ mod pkg;
 
 use mizan_eval::{Interp, LawOutcome};
 use mizan_syntax::SourceMap;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, IsTerminal, Write};
 use std::process::ExitCode;
 
 mod audit;
@@ -207,7 +207,8 @@ fn real_main() -> u8 {
         elide_proved(&mods, &mut info, &sm, &mut erased, cmd == "test");
     }
     let mods = erased;
-    let out: Box<dyn Write> = Box::new(BufWriter::new(std::io::stdout()));
+    // A terminal shows each line at once; elsewhere output is flushed before a wait and at the end.
+    let out: Box<dyn Write> = if std::io::stdout().is_terminal() { Box::new(std::io::stdout()) } else { Box::new(BufWriter::new(std::io::stdout())) };
     match cmd.as_str() {
         "check" => {
             println!("{file}: ok");

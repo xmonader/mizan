@@ -1,0 +1,87 @@
+// `inout self` in a trait: impls, a default method that calls another one, a generic bound,
+// `T.m(inout x)`, and `dyn` values, whose box is changed in place while copies keep the old value.
+// expect-output: 3 6 Tally(total: 6)
+// expect-output: 1 3 Log(lines: ["1", "2"])
+// expect-output: 18 11 Tally(total: 21)
+// expect-output: Tally(total: 28) Tally(total: 21)
+// expect-output: [Tally(total: 22), Log(lines: ["1", "2", "1", "5"])] 27
+// expect-output: 30 Tally(total: 35)
+// expect-output: Pair(left: Log(lines: ["3"]), n: 3)
+module main
+
+trait Sink {
+  fn put(inout self, n: Int) -> Int
+  fn put_twice(inout self, n: Int) -> Int {
+    let a = self.put(n)
+    a + self.put(n + 1)
+  }
+}
+
+record Tally {
+  total: Int
+}
+
+impl Sink for Tally {
+  fn put(inout self, n: Int) -> Int {
+    self.total += n
+    self.total
+  }
+}
+
+record Log {
+  lines: List[String]
+}
+
+impl Sink for Log {
+  fn put(inout self, n: Int) -> Int {
+    self.lines.push("${n}")
+    self.lines.len()
+  }
+}
+
+record Pair {
+  left: dyn Sink
+  n: Int
+}
+
+impl Pair {
+  fn feed(inout self) {
+    let _ = self.left.put(self.n)
+  }
+}
+
+fn fill[T: Sink](inout x: T, n: Int) -> Int {
+  let a = x.put(n)
+  a + T.put(inout x, n: n)
+}
+
+fn main(sys: System) {
+  var t = Tally(total: 0)
+  let a = t.put(3)
+  sys.out.print_line("${a} ${t.put(3)} ${t}")
+  var l = Log(lines: [])
+  let b = l.put(1)
+  sys.out.print_line("${b} ${b + l.put(2)} ${l}")
+
+  let c = t.put(1) + t.put(4)
+  sys.out.print_line("${c} ${t.total} ${Tally(total: t.total + 10)}")
+
+  var d: dyn Sink = Tally(total: 21)
+  let kept = d
+  let _ = d.put_twice(3)
+  sys.out.print_line("${d} ${kept}")
+
+  var many: List[dyn Sink] = [kept, l]
+  let _ = many[0].put(1)
+  let n = fill(inout many[1], n: 1) + many[0].put(0) - 4
+  many[1] = Log(lines: ["1", "2", "1", "5"])
+  sys.out.print_line("${many} ${n + 2}")
+
+  var e = kept
+  let m = fill(inout e, n: 7)
+  sys.out.print_line("${m - 33} ${e}")
+
+  var p = Pair(left: Log(lines: []), n: 3)
+  p.feed()
+  sys.out.print_line("${p}")
+}

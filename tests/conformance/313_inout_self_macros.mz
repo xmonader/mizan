@@ -1,0 +1,65 @@
+// Macros and `inout self`: a quote that calls a mutating method on its argument, and an
+// attribute that generates such a method.
+// expect-output: [1, 1, 2] 3
+// expect-output: 7
+// expect-output: 6
+module main
+
+record Acc {
+  total: Int
+}
+
+impl Acc {
+  fn put(inout self, x: Int) {
+    self.total += x
+  }
+}
+
+macro fn put_twice(target: Expr, x: Expr) -> Expr {
+  quote {
+    {
+      $target.put($x)
+      $target.put($x)
+    }
+  }
+}
+
+// `@bumpable` adds a mutating method to a record with a field `n`.
+macro fn bumpable(r: Record) -> Items {
+  let t = ident(r.name)
+  quote {
+    impl $t {
+      fn bump(inout self) {
+        self.n += 1
+      }
+    }
+  }
+}
+
+@bumpable
+record Clicks {
+  n: Int
+}
+
+record Stack {
+  items: List[Int]
+}
+
+impl Stack {
+  fn put(inout self, x: Int) {
+    self.items.push(x)
+  }
+}
+
+fn main(sys: System) {
+  var s = Stack(items: [])
+  put_twice!(s, 1)
+  s.put(2)
+  sys.out.print_line("${s.items} ${s.items.len()}")
+  var a = Acc(total: 1)
+  put_twice!(a, 3)
+  sys.out.print_line("${a.total}")
+  var c = Clicks(n: 5)
+  c.bump()
+  sys.out.print_line("${c.n}")
+}

@@ -92,6 +92,17 @@ rather than recognizers, because Z3 5.5 binds a parametric recognizer to the fir
 a query. A generic function has no SMT function symbol: a call's result is a fresh constant constrained by the
 callee's `ensures`, so a generic function's body is never unfolded into a contract.
 
+### `inout` parameters and `inout self`
+
+A call that changes places evaluates its arguments, proves the callee's `requires`, then gives each place a
+fresh value of its type constrained by the callee's `ensures`, where `old(p)` is the value before the call. The
+place can be a variable or a field or element of one (`s.top.push(3)`, `xs[1].push(4)`): the new value is
+stored back like an assignment, so the index must be in range and the invariants of the records around it are
+obligations. Inside the callee `old(self)` is the receiver at entry, in the clauses of the trait it
+implements too. An operand that was read before a later one changes the variable (`n + bump(inout n)`) keeps
+the value it had. Rejected with M0910: a mutating trait method on a type parameter or a `dyn` value, and an
+index that the same statement or call changes.
+
 ### Lambdas
 
 `xs.map(f)`, `xs.filter(f)`, `xs.any(f)`, `xs.all(f)` and `xs.fold(init, f)`, where `f` is a lambda literal
@@ -353,6 +364,11 @@ Every program in `tests/verify` is run by `cargo test -p mizan-cli --test verify
 | `53_for_loops.mz` | prove (46) | range and list `for`, `break`, `continue`, `while true` with `break` |
 | `54_for_invariant_fails.mz` | fail M0908 | a leading `assert` that is not preserved |
 | `55_try.mz` | prove (7) | `?` on `Option` and `Result` |
+| `56_inout_self.mz` | prove (28) | `inout self` methods, `old(self)`, field and element places, a trait impl, reads before a change |
+| `57_inout_self_fails.mz` | fail M0906 | a mutating method that breaks its `ensures` |
+| `58_inout_self_invariant_fails.mz` | fail M0907 | a call that breaks the invariant of the record around its receiver |
+| `59_inout_self_trait_fails.mz` | fail M0906 | `old(self)` in a trait's `ensures` |
+| `60_inout_index_changes_fails.mz` | fail M0910 | a call that changes the index of one of its places |
 | `21_unsupported_float.mz`, `22_unsupported_loop.mz` | fail M0910 | what is still rejected (`==` on records of floats, `loop`) |
 | `v08_01_floats.mz` | prove (10) | float arithmetic, comparisons with NaN and signed zeros, `to_int`, `clamp`, `max`, `round`, a float refinement |
 | `v08_02_float_postcondition_fails.mz` | fail M0906 | `x / 2.0 * 2.0 == x` fails for a subnormal |

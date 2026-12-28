@@ -561,7 +561,7 @@ c = [1, 2, 3, 100]</code></pre><!-- /out -->
         <!-- out:inout.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run inout.mz</span>
 Point(x: 1, y: 2) Point(x: 11, y: 2) 2 1</code></pre><!-- /out -->
       </figure>
-      <p>The same variable cannot be passed as two <code>inout</code> arguments, so two names never refer to the same mutable place. Closures capture by value, and assigning to a captured variable is a compile error.</p>
+      <p>The same variable cannot be passed as two <code>inout</code> arguments, so two names never refer to the same mutable place. A method that changes its value takes <code>inout self</code> and is called as <code>p.nudge(10)</code>, with no marker, like <code>xs.push(1)</code>. Closures capture by value, and assigning to a captured variable is a compile error.</p>
       <figure class="sample">
         <figcaption class="bar">inout_alias.mz, line 11</figcaption>
         <!-- code:inout_alias.mz#L11-L11 --><pre class="code" data-lang="mizan" tabindex="0"><code>  <span class="c-fn">swap</span>(<span class="c-kw">inout</span> x, b: <span class="c-kw">inout</span> x)</code></pre><!-- /code -->

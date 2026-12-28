@@ -1,0 +1,56 @@
+// The law of exclusivity: a call may not change a variable twice, nor change it in one of its own
+// arguments or indices. This covers `inout` arguments, `inout self` receivers and the mutating
+// built-ins, assignments inside block arguments, and moves of a resource.
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0208
+module main
+
+record Box {
+  items: List[Int]
+}
+
+impl Box {
+  fn add(inout self, x: Int) {
+    self.items.push(x)
+  }
+  fn pop(inout self) -> Int = self.items.pop().or(0)
+  fn take_from(inout self, inout from: List[Int]) {
+    self.add(from.pop().or(0))
+  }
+}
+
+fn add(inout a: List[Int], x: Int) {
+  a.push(x)
+}
+
+fn main() {
+  var a = [1, 2]
+  var b = Box(items: a)
+  var bs = [b, b]
+  add(inout a, x: a.pop().or(0))
+  a.push(a.pop().or(0))
+  b.add(b.pop())
+  b.take_from(inout b.items)
+  bs[bs.pop().or(b).items.len() - 2].add(1)
+  add(
+    inout a,
+    x: {
+      a = []
+      1
+    },
+  )
+  b |> take_from(inout b.items)
+  add(
+    inout a,
+    x: match a.last() {
+      Some(v) => v
+      None => b.items.pop().or(a.pop().or(0))
+    },
+  )
+}
