@@ -13,6 +13,7 @@
 //! - `+ - *` on `Int` (and compound assignments) become the wrapping operators, which agree
 //!   with the checked ones when there is no overflow;
 //! - implicit narrowings lose their refinement check (`ann.narrow` entries are dropped);
+//! - places changed in place lose the refinement checks after the change (`ann.recheck`);
 //! - `assert e` becomes `assert true`; a `while` loop loses its invariants and measure;
 //! - `ensures` of `@proved` functions are cleared, and `requires` when every call is proved;
 //! - a record type's invariants are cleared when every construction and `with` of the type in
@@ -37,6 +38,7 @@ pub struct Plan {
     pub arith: HashSet<NodeId>,
     pub index: HashSet<NodeId>,
     pub narrow: HashSet<NodeId>,
+    pub places: HashSet<NodeId>,
     pub asserts: HashSet<NodeId>,
     pub loops: HashSet<NodeId>,
     /// Name spans of functions whose `requires` / `ensures` are cleared.
@@ -54,7 +56,7 @@ impl Plan {
             self.fns.len(),
             self.arith.len(),
             self.index.len(),
-            self.narrow.len(),
+            self.narrow.len() + self.places.len(),
             self.asserts.len(),
             self.loops.len(),
             self.requires.len(),
@@ -288,6 +290,9 @@ pub fn plan(mods: &[Module], info: &CheckOutput, sm: &SourceMap, cache_dir: Path
                 Site::Narrow(id) => {
                     plan.narrow.insert(*id);
                 }
+                Site::Place(id) => {
+                    plan.places.insert(*id);
+                }
                 Site::Assert(id) => {
                     plan.asserts.insert(*id);
                 }
@@ -372,5 +377,6 @@ pub fn apply(plan: &Plan, mods: &mut [Module], info: &mut CheckOutput) {
         }
     }
     info.ann.narrow.retain(|id, _| !plan.narrow.contains(id));
+    info.ann.recheck.retain(|id, _| !plan.places.contains(id));
     info.elided_bounds = plan.index.clone();
 }
