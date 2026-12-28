@@ -1,0 +1,111 @@
+// Maps of many entries whose keys are ordered by an `order_key`, and constants of every kind in
+// loops and as the start of values that change in place.
+record Job {
+  name: String
+  due: Int
+}
+
+impl Ord for Job {
+  fn order_key(self) -> Int = -self.due
+}
+
+const LIMIT: Int = 7 * 100
+
+const HALF: Float64 = 1.0 / 2.0
+
+const STEP: UInt8 = 3
+
+const ON: Bool = LIMIT > 5
+
+const WORD: String = "w".repeat(3)
+
+const PAIR: (Int, String) = (LIMIT + 1, WORD)
+
+const TABLE: Map[Int, String] = numbers(LIMIT)
+
+const JOBS: Map[Job, Int] = jobs(LIMIT)
+
+const ADD: fn(Int) -> Int = adder(LIMIT)
+
+fn adder(k: Int) -> fn(Int) -> Int = fn(n) => n + k
+
+fn numbers(n: Int) -> Map[Int, String] {
+  var m: Map[Int, String] = Map.empty()
+  for i in 0..<n {
+    m[i * 7919 % n] = "n${i}"
+  }
+  m
+}
+
+fn job(i: Int) -> Job = Job(name: "j${i}", due: i)
+
+fn jobs(n: Int) -> Map[Job, Int] {
+  var m: Map[Job, Int] = Map.empty()
+  for i in 0..<n {
+    m.insert(job(i * 7919 % n), i)
+  }
+  m
+}
+
+record Hook {
+  run: fn(Int) -> Int
+  name: String
+}
+
+fn odd(n: Int) -> Result[Int, String] = if n % 2 == 1 { Ok(n) } else { Err("even ${n}") }
+
+// The function value is held while its argument leaves the call.
+fn call(k: Int, n: Int) -> Result[Int, String] = Ok(adder(k)(odd(n)?))
+
+fn field(k: Int, n: Int) -> Result[Int, String] = Ok(
+  Hook(run: adder(k), name: "h${k}").run(odd(n)?),
+)
+
+fn main(sys: System) {
+  let out = sys.out
+  var m = JOBS
+  var kept: List[Int] = []
+  for i in 0..<LIMIT {
+    if i % 3 == 0 {
+      if m.remove(Job(name: "other", due: i)).is_none() { out.print_line("missing ${i}") }
+    } else {
+      kept.push(i)
+      m[Job(name: "other", due: i)] += 1
+    }
+  }
+  let dues = m.keys().map(fn(j) => j.due)
+  out.print_line("${m.len()} ${dues == kept.reversed()} ${JOBS.len()} ${m == JOBS}")
+  out.print_line("${m.get(job(4))} ${m.get(job(3))} ${m.contains_key(job(LIMIT))} ${m.keys()[0]}")
+  m.merge(JOBS)
+  out.print_line("${m.len()} ${m == JOBS} ${m.entries()[1]}")
+  let s = JOBS.keys().to_set()
+  let few = [job(5), job(9), job(5), job(5000)].to_set()
+  out.print_line(
+    "${s.len()} ${few} ${s.intersection(few)} ${few.difference(s)} ${s.union(few).len()}",
+  )
+  var t = TABLE
+  t[3] += "!"
+  t.remove(4)
+  out.print_line("${t[3]} ${TABLE[3]} ${t.len()} ${TABLE.len()}")
+  var n = LIMIT
+  var x = HALF
+  var b = STEP
+  var w = WORD
+  var p = PAIR
+  var lit = ON
+  for i in 0..<20 {
+    n += LIMIT + i
+    x += HALF
+    b += STEP
+    w += WORD
+    p.0 += LIMIT
+    p.1 += WORD
+    lit = lit != ON
+  }
+  out.print_line("${n} ${x} ${b} ${w} ${p} ${lit}")
+  out.print_line("${LIMIT} ${HALF} ${STEP} ${WORD} ${PAIR} ${ON} ${ADD(1)}")
+  out.print_line("${call(1, n: 3)} ${call(1, n: 2)} ${field(2, n: 3)} ${field(2, n: 2)}")
+  var fs = [2.5, 0.0 / 0.0, -1.0, 0.0, -0.0]
+  fs.sort()
+  out.print_line("${fs} ${fs.max()} ${fs[4] < 1.0} ${fs[4] >= 1.0} ${fs[4] == fs[4]}")
+}
