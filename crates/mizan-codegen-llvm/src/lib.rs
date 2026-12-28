@@ -335,6 +335,8 @@ enum RK {
     Loop,
     /// A function, closure or `scope` body: `return` and `?` drop the scopes inside it.
     Boundary,
+    /// Temporaries that an expression holds while a later part of it runs.
+    Temp,
 }
 
 #[derive(Default)]
@@ -1281,13 +1283,27 @@ impl<'a> Gen<'a> {
         found
     }
 
+    /// `v` waits for the rest of its expression: a `?` or a jump there releases it. Undone by
+    /// taking the entry off `fx.rs`.
+    fn hold(&mut self, v: &Val) {
+        let os = match v {
+            Val::P(p, K::Own) => vec![p.clone()],
+            _ => Vec::new(),
+        };
+        self.fx.rs.push((RK::Temp, os));
+    }
+
     fn eval_list(&mut self, xs: &[&'a Expr]) -> Vec<Val> {
         let mut out = Vec::with_capacity(xs.len());
+        let mark = self.fx.rs.len();
         for (i, x) in xs.iter().enumerate() {
             let v = self.expr(x);
             let later = xs[i + 1..].iter().any(|y| self.has_mut(y));
-            out.push(if later { self.own(v) } else { v });
+            let v = if later { self.own(v) } else { v };
+            self.hold(&v);
+            out.push(v);
         }
+        self.fx.rs.truncate(mark);
         out
     }
 
@@ -1728,13 +1744,17 @@ impl<'a> Gen<'a> {
             if *k == to && to == RK::Loop {
                 break;
             }
-            all.push(os.clone());
+            all.push((*k, os.clone()));
             if *k == to {
                 break;
             }
         }
-        for os in all {
-            self.drop_owners(&os);
+        for (k, os) in all {
+            if k == RK::Temp {
+                os.iter().for_each(|t| self.drop_p(t));
+            } else {
+                self.drop_owners(&os);
+            }
         }
     }
 
@@ -2130,6 +2150,7 @@ impl<'a> Gen<'a> {
                 let t = self.tmpv();
                 let f = if matches!(v, Val::P(_, K::Own)) { "mzl_with_own" } else { "mzl_with_copy" };
                 self.emit(&format!("call void @{f}(ptr {t}, ptr {p}, ptr {site})"));
+                self.hold(&Val::P(t.clone(), K::Own));
                 for u in updates {
                     match u {
                         Update::Field(f, _, x) => {
@@ -2145,6 +2166,7 @@ impl<'a> Gen<'a> {
                         }
                     }
                 }
+                self.fx.rs.pop();
                 self.emit(&format!("call void @mzl_recheck(ptr {t}, ptr {site})"));
                 Val::P(t, K::Own)
             }
@@ -3322,7 +3344,7 @@ impl<'a> Gen<'a> {
         let tsite = self.site(target.span);
         if let (None, Some(xs)) = (op, self.appended(target, value)) {
             // Owned, so that a borrow of the target itself is not changed with it.
-            let vals: Vec<Val> = xs.into_iter().map(|x| self.expr(x)).collect::<Vec<_>>().into_iter().map(|v| self.own(v)).collect();
+            let vals: Vec<Val> = self.eval_list(&xs).into_iter().map(|v| self.own(v)).collect();
             for v in &vals {
                 let b = self.bref(v);
                 self.emit(&format!("call void @mzl_append(ptr {}, ptr {b})", pl.root.ptr));
@@ -3336,11 +3358,11 @@ impl<'a> Gen<'a> {
                 ExprKind::With { recv, .. } => self.ety(recv),
                 _ => None,
             };
-            let xs = us.iter().flat_map(|u| match u {
+            let xs: Vec<&'a Expr> = us.iter().flat_map(|u| match u {
                 Update::Field(_, _, x) => vec![x],
                 Update::Key(k, x) => vec![k, x],
-            });
-            let vals: Vec<Val> = xs.map(|x| self.expr(x)).collect();
+            }).collect();
+            let vals = self.eval_list(&xs);
             let mut vals = vals.iter().map(|v| self.take(v)).collect::<Vec<_>>().into_iter();
             for u in us {
                 let v = vals.next().unwrap();
@@ -3507,6 +3529,10 @@ impl<'a> Gen<'a> {
         let offset = usize::from(self_val.is_some());
         let params = &d.params[offset..];
         let mut slots: Vec<Option<ArgSlot>> = (0..params.len().max(args.len())).map(|_| None).collect();
+        let mark = self.fx.rs.len();
+        if let Some(sv) = &self_val {
+            self.hold(sv);
+        }
         for (i, a) in args.iter().enumerate() {
             let pi = match &a.name {
                 Some((n, _)) => params.iter().position(|p| p.name == *n).unwrap_or(i),
@@ -3520,9 +3546,12 @@ impl<'a> Gen<'a> {
                 }
             } else {
                 let v = self.expr(&a.value);
-                slots[pi] = Some(ArgSlot::Val(if later { self.own(v) } else { v }));
+                let v = if later { self.own(v) } else { v };
+                self.hold(&v);
+                slots[pi] = Some(ArgSlot::Val(v));
             }
         }
+        self.fx.rs.truncate(mark);
         let site = self.site(e.span);
         let mut argv = Vec::new();
         let mut after: Vec<String> = Vec::new();
