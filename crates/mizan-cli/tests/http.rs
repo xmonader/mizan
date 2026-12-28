@@ -1415,3 +1415,48 @@ fn streamed_bodies_work_with_python_and_curl_and_http10() {
         assert_eq!(finish(child).trim(), "served", "{b:?}");
     }
 }
+
+#[test]
+fn ipv6_loopback_urls_and_host_headers() {
+    if TcpListener::bind("[::1]:0").is_err() {
+        eprintln!("skipped: no IPv6 loopback");
+        return;
+    }
+    let src = r#"import std.http.{Request, Response, HttpError, HttpServer, HttpClient, HttpCall, http_get}
+
+fn say(out: Out, s: String) {
+  let _ = out.print_line(s)
+}
+
+fn hello(req: Request) -> Response {
+  let host = req.header("host").or("")
+  let port = host.find("]:").or(-1)
+  Response.text(200, body: (if port > 0 { host.slice(0, port + 1) } else { host }) + " " + req.path)
+}
+
+fn show(out: Out, r: Result[Response, HttpError]) {
+  match r {
+    Ok(x) => say(out, s: "${x.status} ${x.body_text()}")
+    Err(e) => say(out, s: e.code())
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let net = sys.net.only("::1")
+  match net.listen("[::1]:0") {
+    Ok(l) => scope(deadline: 30.seconds) { s =>
+      let srv = s.spawn(fn() => HttpServer.new().with_max_requests(1).serve(l, handler: hello))
+      show(sys.out, r: http_get(net, url: "http://[::1]:${l.port()}/six"))
+      let _ = srv.join()
+      for bad in ["http://[::1]x:80/", "http://[::1]80/", "http://[::1/", "http://::1/"] {
+        show(sys.out, r: http_get(net, url: bad))
+      }
+    }
+    Err(e) => say(sys.out, s: e.message())
+  }
+}
+"#;
+    let (code, out, err) = run("ipv6", src);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "200 Ok(\"[::1] /six\")\n".to_string() + &"http.bad_url\n".repeat(4));
+}

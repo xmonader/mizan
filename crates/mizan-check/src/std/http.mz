@@ -1915,6 +1915,14 @@ fn ht_parse_url(url: String) -> Result[HtUrl, HttpError] {
   let close = if authority.starts_with("[") { authority.find("]").or(-1) } else { 0 }
   if close < 0 { return Err(bad) }
   let after = authority.slice(close, authority.len())
+  if authority.starts_with("[") and after != "]" and not after.starts_with("]:") { return Err(bad) }
+  let colon = after.find(":").or(-1)
+  let host = if colon < 0 { authority } else { authority.slice(0, close + colon) }
+  let port = if colon < 0 {
+    if tls { 443 } else { 80 }
+  } else {
+    ht_uint(after.slice(colon + 1, after.len()))
+  }
   if host.is_empty() or port < 1 or port > 65535 { return Err(bad) }
   Ok(HtUrl(tls: tls, host: host, port: port, path: path, query: query))
 }

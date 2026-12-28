@@ -303,6 +303,6 @@ whole `Bytes` values.
 | Streamed request and response bodies | done in the server |
 | Cookie jar, multipart, server-side compression, stopping a running server | not yet |
 | `http.get(...)` qualified calls (single files import `http_get` and friends by name) | not yet |
-| IPv6 literals | partly: `[::1]:port` is parsed, not tested |
+| IPv6 literals (`[::1]:port`, `http://[::1]:port/`) | done |
 | C and LLVM backends | done on Unix (`src/net.c`, `src/tls.c` in `mizan-codegen-c`); `crates/mizan-cli/tests/net.rs` runs every program in the interpreter and as C and LLVM executables |
 | wasm32-wasi | not possible with WASI preview1 (no `connect`, `bind`, name resolution or UDP): `M1205` |
