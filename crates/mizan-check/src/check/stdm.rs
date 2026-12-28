@@ -278,7 +278,7 @@ impl<'a> Ck<'a> {
                 let me = Ty::named(s);
                 let write = s == "Fs";
                 match name {
-                    "read_text" => pure(vec![path()], Ty::result(Str, Ty::named("IoError")), "fs_read_text"),
+                    "read_text" => pure(vec![path()], Ty::result(Str, Ty::named("FsError")), "fs_read_text"),
                     "read_bytes" => pure(vec![path()], fserr(Ty::named("Bytes")), "fs_read_bytes"),
                     "exists" => pure(vec![path()], Bool, "fs_exists"),
                     "list_dir" => pure(vec![path()], fserr(Ty::list(Str)), "fs_list_dir"),

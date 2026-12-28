@@ -680,7 +680,7 @@ close db</code></pre><!-- /out -->
 }</code></pre><!-- /code -->
         <!-- out:caps.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run caps.mz</span>
 SALAAM!
-Err(IoError(message: "../secret.txt: path escapes the root"))
+Err(FsEscapes(path: "../secret.txt"))
 [1, 1, 2] [1, 1, 2]</code></pre><!-- /out -->
       </figure>
       <p><code>Fs.fake()</code>, <code>Clock.fake(ms)</code>, <code>Rng.seeded(n)</code> and <code>Env.fake(pairs)</code> have the same types as the real capabilities, so code under test takes them unchanged. Packages declare which capability kinds their API uses, and a dependent must approve them (see <a href="start.html#packages">packages</a>).</p>

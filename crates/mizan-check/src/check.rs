@@ -3662,7 +3662,7 @@ impl<'a> Ck<'a> {
             (Named(n, _), "print_line" | "print") if n == "Out" => (vec![Str], Unit),
             (Named(n, _), "flush") if n == "Out" => (vec![], Ty::result(Unit, named("IoError"))),
             (Named(n, _), "read_only") if n == "Fs" => (vec![], named("FsRead")),
-            (Named(n, _), "read_text") if n == "FsRead" => (vec![named("Path")], Ty::result(Str, named("IoError"))),
+            (Named(n, _), "read_text") if n == "FsRead" => (vec![named("Path")], Ty::result(Str, named("FsError"))),
             (Named(n, _), "flag") if n == "Args" => (vec![Str], Ty::option(Str)),
             (Named(n, _), "positional" | "all") if n == "Args" => (vec![], Ty::list(Str)),
             (Named(n, _), "len") if n == "Args" => (vec![], Int),

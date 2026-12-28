@@ -86,7 +86,7 @@ fn fs_err<'a>(kind: &str, path: &str, msg: Option<String>) -> Value<'a> {
     err(variant("FsError", kind, f))
 }
 
-fn io_fs<'a>(path: &str, e: &std::io::Error) -> Value<'a> {
+pub(super) fn io_fs<'a>(path: &str, e: &std::io::Error) -> Value<'a> {
     use std::io::ErrorKind::*;
     match e.kind() {
         NotFound => fs_err("FsNotFound", path, None),
@@ -766,7 +766,6 @@ impl<'a> Interp<'a> {
             Err(e) => {
                 return Ok(match m {
                     "fs_exists" => Value::Bool(false),
-                    "read_text" | "fs_read_text" => err(io_error(format!("{p}: path escapes the root"))),
                     "fs_under" => return self.panic(span, format!("`under({p})` escapes the root")),
                     _ => e,
                 })
@@ -797,7 +796,7 @@ impl<'a> Interp<'a> {
             Target::Real(pb) => match m {
                 "read_text" | "fs_read_text" => match std::fs::read_to_string(&pb) {
                     Ok(s) => ok(string(s)),
-                    Err(e) => err(io_error(format!("{p}: {e}"))),
+                    Err(e) => io_fs(&p, &e),
                 },
                 "fs_read_bytes" => match std::fs::read(&pb) {
                     Ok(b) => ok(Value::Bytes(Rc::new(b))),
@@ -850,7 +849,7 @@ impl<'a> Interp<'a> {
                 match m {
                     "read_text" | "fs_read_text" => match st.files.get(&k) {
                         Some(b) => ok(string(String::from_utf8_lossy(b).into_owned())),
-                        None => err(io_error(format!("{p}: not found"))),
+                        None => fs_err("FsNotFound", &p, None),
                     },
                     "fs_read_bytes" => match st.files.get(&k) {
                         Some(b) => ok(Value::Bytes(Rc::new(b.clone()))),

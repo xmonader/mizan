@@ -107,11 +107,11 @@ wasmtime run --dir . app.wasm notes.txt          # relative paths under the curr
 wasmtime run --dir /data app.wasm /data/x.txt    # absolute paths under /data
 ```
 
-WASI error numbers are mapped to the Linux ones, so `read_text` errors read as they do natively
-(`notes.txt: No such file or directory (os error 2)`, `Is a directory (os error 21)`). Two
+WASI error numbers are mapped to the Linux ones, so `read_text` gives the `FsError` it gives natively
+(`FsNotFound(path: "notes.txt")`, `FsOther` with `Is a directory (os error 21)`). Two
 differences remain, both from the WASI sandbox: a path that no preopened directory covers fails
-with `Capabilities insufficient (os error 76)`, and a path that climbs out of its preopen with
-`..` fails with `Operation not permitted (os error 1)`, where the interpreter would read the file.
+with `FsOther` and `Capabilities insufficient (os error 76)`, and a path that climbs out of its preopen
+with `..` fails with `FsDenied`, where the interpreter would read the file.
 The `std.fs` operations of the `Fs` capability beyond `read_text` (`read_bytes`, `exists`,
 `list_dir`, `metadata`, `under`, writes, fakes) are rejected with `M1004`; native builds have them.
 

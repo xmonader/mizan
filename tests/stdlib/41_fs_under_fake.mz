@@ -1,4 +1,4 @@
-// expect-output: Ok("ok") Err(IoError(message: "../secret.txt: path escapes the root")) Err(FsEscapes(path: "in/../../secret.txt")) false Ok(["ok.txt"])
+// expect-output: Ok("ok") Err(FsEscapes(path: "../secret.txt")) Err(FsEscapes(path: "in/../../secret.txt")) false Ok(["ok.txt"])
 // expect-output: Ok("s")
 import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
 

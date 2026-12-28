@@ -1,4 +1,4 @@
-// expect-output: Ok("hello") Err(IoError(message: "link/secret.txt: path escapes the root")) Err(IoError(message: "../secret.txt: path escapes the root")) Err(IoError(message: "/etc/hostname: path escapes the root"))
+// expect-output: Ok("hello") Err(FsEscapes(path: "link/secret.txt")) Err(FsEscapes(path: "../secret.txt")) Err(FsEscapes(path: "/etc/hostname"))
 // expect-output: Err(FsEscapes(path: "link/evil.txt")) Ok(()) Ok(["link", "new.txt", "note.txt"]) false
 import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
 import std.process.{Process, ProcessOutput}

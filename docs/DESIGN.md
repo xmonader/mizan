@@ -286,7 +286,7 @@ A word-frequency CLI that reads files in parallel and prints the top N.
 module wordfreq
 
 import std.cli.{Args}
-import std.fs.{Fs, Path}
+import std.fs.{Fs, FsError, Path}
 
 type TopN = Nat range 1..=1000
 
@@ -297,7 +297,7 @@ record Options {
 
 enum AppError {
   Usage(message: String)
-  Read(path: Path, cause: IoError)
+  Read(path: Path, cause: FsError)
 }
 
 fn parse_args(args: Args) -> Result[Options, AppError] {

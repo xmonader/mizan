@@ -2124,7 +2124,7 @@ impl<'a> Interp<'a> {
                 let p = str_of(&a0);
                 match std::fs::read_to_string(&*p) {
                     Ok(t) => ok(string(t)),
-                    Err(e) => err(io_error(format!("{p}: {e}"))),
+                    Err(e) => stdlib::io_fs(&p, &e),
                 }
             }
             (Value::Args(a), _) => match m {

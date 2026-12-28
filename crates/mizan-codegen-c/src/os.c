@@ -5,13 +5,48 @@
  * with state (a fake clock, a generator, a fake environment, a narrowed or fake file system) is
  * a counted `T_OS` object, so copies share the state and it is freed with the last copy. State
  * that changes has its own mutex: tasks of the parallel schedule may share a capability.
- * Error texts follow Rust's `std::io::Error` display, as in net.c. None of this exists on
- * wasm32-wasi, where the compiler rejects these built-ins (M1004). */
+ * Error texts follow Rust's `std::io::Error` display, as in net.c. On wasm32-wasi
+ * only `FsRead.read_text` exists; the compiler rejects the other built-ins (M1004). */
 
 /* The records and `FsError` variants built here, in `OS_DESCS` order (lib.rs); set by the
  * generated program's init. */
 enum { OSD_INSTANT, OSD_FILEINFO, OSD_OUTPUT, OSD_NOTFOUND, OSD_DENIED, OSD_EXISTS, OSD_ESCAPES, OSD_OTHER, OSD_N };
 static const MzDesc *mz_os_desc[OSD_N];
+
+/* ----- length-carrying byte strings (paths may contain NUL, which no system call may see) ----- */
+typedef struct { char *p; size_t n; } MzS;
+static MzS mz_s_of(const char *p, size_t n) {
+    MzS s; s.p = mz_alloc(n + 1); if (n) memcpy(s.p, p, n); s.p[n] = 0; s.n = n;
+    return s;
+}
+static MzS mz_s_val(V v) { return v.t == T_STR ? mz_s_of(STR(v)->s, (size_t)STR(v)->len) : mz_s_of("", 0); }
+static int mz_has_nul(const char *p, size_t n) { return n && memchr(p, 0, n) != NULL; }
+
+/* ----- records and errors, built from the descriptors ----- */
+
+static V mz_fs_err(int k, const MzS *path, const char *msg) {
+    V f[2] = {mz_str(path->p, (int64_t)path->n), MZ_UNIT};
+    if (msg) f[1] = mz_cstr(msg);
+    return mz_err(mz_agg(T_VAR, mz_os_desc[k], f));
+}
+#if !MZ_OS_CAPS
+static char *mz_os_err(int e) {
+    char *m = mz_alloc(128);
+    snprintf(m, 128, "%s (os error %d)", strerror(e), e);
+    return m;
+}
+#endif
+#define MZ_NUL_PATH "file name contained an unexpected NUL byte"
+/* `io_fs`: the FsError of the OS error `e`. */
+static V mz_fs_errno(const MzS *path, int e) {
+    if (e == ENOENT) return mz_fs_err(OSD_NOTFOUND, path, NULL);
+    if (e == EACCES || e == EPERM) return mz_fs_err(OSD_DENIED, path, NULL);
+    if (e == EEXIST) return mz_fs_err(OSD_EXISTS, path, NULL);
+    char *m = mz_os_err(e);
+    V v = mz_fs_err(OSD_OTHER, path, m);
+    free(m);
+    return v;
+}
 
 #if MZ_OS_CAPS
 
@@ -42,14 +77,6 @@ extern char **environ;
 extern int pipe2(int[2], int);
 #endif
 
-/* ----- length-carrying byte strings (paths may contain NUL, which no system call may see) ----- */
-typedef struct { char *p; size_t n; } MzS;
-static MzS mz_s_of(const char *p, size_t n) {
-    MzS s; s.p = mz_alloc(n + 1); if (n) memcpy(s.p, p, n); s.p[n] = 0; s.n = n;
-    return s;
-}
-static MzS mz_s_val(V v) { return v.t == T_STR ? mz_s_of(STR(v)->s, (size_t)STR(v)->len) : mz_s_of("", 0); }
-static int mz_has_nul(const char *p, size_t n) { return n && memchr(p, 0, n) != NULL; }
 static int mz_s_cmp(const char *a, size_t an, const char *b, size_t bn) {
     int c = memcmp(a, b, an < bn ? an : bn);
     return c ? (c < 0 ? -1 : 1) : (an < bn ? -1 : an > bn);
@@ -113,24 +140,6 @@ static void mz_os_show(MzSB *b, V v) {
     sb_i64(b, o->id); sb_puts(b, ")>");
 }
 
-/* ----- records and errors, built from the descriptors ----- */
-
-static V mz_fs_err(int k, const MzS *path, const char *msg) {
-    V f[2] = {mz_str(path->p, (int64_t)path->n), MZ_UNIT};
-    if (msg) f[1] = mz_cstr(msg);
-    return mz_err(mz_agg(T_VAR, mz_os_desc[k], f));
-}
-#define MZ_NUL_PATH "file name contained an unexpected NUL byte"
-/* `io_fs`: the FsError of the OS error `e`. */
-static V mz_fs_errno(const MzS *path, int e) {
-    if (e == ENOENT) return mz_fs_err(OSD_NOTFOUND, path, NULL);
-    if (e == EACCES || e == EPERM) return mz_fs_err(OSD_DENIED, path, NULL);
-    if (e == EEXIST) return mz_fs_err(OSD_EXISTS, path, NULL);
-    char *m = mz_os_err(e);
-    V v = mz_fs_err(OSD_OTHER, path, m);
-    free(m);
-    return v;
-}
 /* `Err(IoError("{what}: {msg}"))`; `what` may contain NUL. */
 static V mz_io_fail(const MzS *what, const char *msg) {
     MzSB b; sb_init(&b);
@@ -656,15 +665,15 @@ static int mz_spill(const char *p, int flags, const char *data, size_t n) {
     close(fd);
     return e;
 }
-/* `read_to_string`: `Err(IoError("{shown}: ..."))` on failure. */
+/* `read_to_string`; the `FsError` names the path `shown`. */
 static V mz_read_text_at(const MzS *path, const MzS *shown) {
-    if (mz_has_nul(path->p, path->n)) return mz_io_fail(shown, MZ_NUL_PATH);
+    if (mz_has_nul(path->p, path->n)) return mz_fs_err(OSD_OTHER, shown, MZ_NUL_PATH);
     MzSB b;
     int e = mz_slurp(path->p, &b);
-    if (e) return mz_io_errno(shown, e);
+    if (e) return mz_fs_errno(shown, e);
     if (!mz_utf8_valid((const unsigned char *)b.p, (int64_t)b.n)) {
         free(b.p);
-        return mz_io_fail(shown, "stream did not contain valid UTF-8");
+        return mz_fs_err(OSD_OTHER, shown, "stream did not contain valid UTF-8");
     }
     return mz_ok(sb_done(&b));
 }
@@ -735,7 +744,7 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
     int file = e && e->file, dir = e && e->dir;
     switch (op) {
     case FS_READ_TEXT:
-        out = file ? mz_ok(mz_utf8_lossy((const unsigned char *)e->data, (int64_t)e->len)) : mz_io_fail(p, "not found");
+        out = file ? mz_ok(mz_utf8_lossy((const unsigned char *)e->data, (int64_t)e->len)) : mz_fs_err(OSD_NOTFOUND, p, NULL);
         break;
     case FS_READ_BYTES:
         out = file ? mz_ok(mz_bytes_from(e->data, (int64_t)e->len)) : mz_fs_err(OSD_NOTFOUND, p, NULL);
@@ -815,7 +824,6 @@ static V mz_fs_op(int op, V r, V a0, V a1) {
     V out;
     if (!mz_fs_target(r, &p, &t)) {
         if (op == FS_EXISTS) out = mz_bool(0);
-        else if (op == FS_READ_TEXT) out = mz_io_fail(&p, "path escapes the root");
         else out = mz_fs_err(OSD_ESCAPES, &p, NULL);
         free(p.p);
         return out;
@@ -881,8 +889,10 @@ MZ_FS(fs_remove_file, FS_REMOVE_FILE)
 MZ_FS(fs_rename, FS_RENAME)
 
 /* `read_text` on a `FsRead`: the unnarrowed one, or a narrowed or fake one. */
-static V mz_os_read_text(V r, V a0) {
+BI(read_text) {
+    UNUSED;
     if (r.t == T_OS) return mz_fs_op(FS_READ_TEXT, r, a0, MZ_UNIT);
+    if (!(r.t == T_CAP && r.u.i == CAP_FSREAD)) mz_nomethod("read_text", r, site);
     MzS p = mz_s_val(a0);
     V out = mz_read_text_at(&p, &p);
     free(p.p);
@@ -1075,6 +1085,26 @@ static V mz_sys_rng(void) {
 }
 
 #else
+/* The one file operation of this target. */
+BI(read_text) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_FSREAD)) mz_nomethod("read_text", r, site);
+    MzS p = mz_s_val(a0);
+    MzSB b; sb_init(&b);
+    FILE *f = mz_has_nul(p.p, p.n) ? NULL : fopen(p.p, "rb");
+    int e = f ? 0 : errno;
+    char buf[65536]; size_t k;
+    while (f && (k = fread(buf, 1, sizeof buf, f)) > 0) sb_put(&b, buf, k);
+    if (f && ferror(f)) e = errno;
+    if (f) fclose(f);
+    V out;
+    if (mz_has_nul(p.p, p.n)) out = mz_fs_err(OSD_OTHER, &p, MZ_NUL_PATH);
+    else if (e) out = mz_fs_errno(&p, e);
+    else if (!mz_utf8_valid((const unsigned char *)b.p, (int64_t)b.n)) out = mz_fs_err(OSD_OTHER, &p, "stream did not contain valid UTF-8");
+    else { free(p.p); return mz_ok(sb_done(&b)); }
+    free(p.p); free(b.p);
+    return out;
+}
 /* No such capability on this target (the compiler rejects it): nothing here is ever reached. */
 static void mz_os_free(V v) { free(v.u.o); }
 static void mz_os_show(MzSB *b, V v) { (void)v; sb_puts(b, "<capability>"); }

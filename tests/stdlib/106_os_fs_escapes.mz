@@ -1,14 +1,14 @@
 // `under` is a security boundary: every way out of the root is refused, and links that stay
 // inside are followed.
-// expect-output: absolute: false Err(FsEscapes(path: "/etc/passwd")) Err(IoError(message: "/etc/passwd: path escapes the root"))
+// expect-output: absolute: false Err(FsEscapes(path: "/etc/passwd")) Err(FsEscapes(path: "/etc/passwd"))
 // expect-output: dotdot: Err(FsEscapes(path: "..")) Err(FsEscapes(path: "../secret")) Err(FsEscapes(path: "in/../../secret")) Err(FsEscapes(path: "in/.."))
-// expect-output: dir link out: Err(IoError(message: "out/secret: path escapes the root")) Err(FsEscapes(path: "out/new")) Err(FsEscapes(path: "out")) Err(FsEscapes(path: "out/a/b/c")) false
+// expect-output: dir link out: Err(FsEscapes(path: "out/secret")) Err(FsEscapes(path: "out/new")) Err(FsEscapes(path: "out")) Err(FsEscapes(path: "out/a/b/c")) false
 // expect-output: file link out: Err(FsEscapes(path: "leak")) Err(FsEscapes(path: "leak")) Err(FsEscapes(path: "leak")) Err(FsEscapes(path: "leak"))
 // expect-output: dangling: Err(FsEscapes(path: "dangle")) Err(FsEscapes(path: "dangle/x")) false
 // expect-output: sibling: Err(FsEscapes(path: "twin/secret")) chain: Err(FsEscapes(path: "hop/secret"))
 // expect-output: rename: Err(FsEscapes(path: "../moved")) Err(FsEscapes(path: "out/moved")) Err(FsEscapes(path: "out/secret"))
 // expect-output: inside: Ok("in") Ok("in") Ok(()) Ok("new")
-// expect-output: narrowed: Err(IoError(message: "../ok: path escapes the root")) Ok("in") Err(FsEscapes(path: "up/ok"))
+// expect-output: narrowed: Err(FsEscapes(path: "../ok")) Ok("in") Err(FsEscapes(path: "up/ok"))
 // expect-output: linked root: Ok("in") Err(FsEscapes(path: "leak"))
 // expect-output: missing root: Ok(()) Err(FsEscapes(path: "x"))
 // expect-output: nul: Err(FsEscapes(path: "out/x")) false

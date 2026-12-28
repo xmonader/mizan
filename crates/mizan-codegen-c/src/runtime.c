@@ -1703,7 +1703,6 @@ BI(print) { UNUSED; return mz_print(r, a0, 0, site); }
 #else
 #define MZ_OS_CAPS 1
 static V mz_os_read_only(V r);
-static V mz_os_read_text(V r, V a0);
 #endif
 BI(read_only) {
     UNUSED;
@@ -1730,34 +1729,6 @@ static int mz_out_end(int code) {
     return 1;
 }
 static V mz_io_error(const char *msg) { V m = mz_cstr(msg); return mz_agg(T_REC, mz_ioerror_desc, &m); }
-BI(read_text) {
-    UNUSED;
-#if MZ_OS_CAPS
-    if (r.t == T_OS || (r.t == T_CAP && r.u.i == CAP_FSREAD)) return mz_os_read_text(r, a0);
-    mz_nomethod("read_text", r, site);
-#else
-    if (!(r.t == T_CAP && r.u.i == CAP_FSREAD)) mz_nomethod("read_text", r, site);
-    char *path = a0.t == T_STR ? STR(a0)->s : "";
-    char msg[1024];
-    FILE *f = fopen(path, "rb");
-    if (!f) { snprintf(msg, sizeof msg, "%s: %s (os error %d)", path, strerror(errno), errno); return mz_err(mz_io_error(msg)); }
-    MzSB b; sb_init(&b);
-    char buf[65536]; size_t k;
-    while ((k = fread(buf, 1, sizeof buf, f)) > 0) sb_put(&b, buf, k);
-    if (ferror(f)) {
-        int e = errno; fclose(f); free(b.p);
-        snprintf(msg, sizeof msg, "%s: %s (os error %d)", path, strerror(e), e);
-        return mz_err(mz_io_error(msg));
-    }
-    fclose(f);
-    if (!mz_utf8_valid((const unsigned char *)b.p, (int64_t)b.n)) {
-        free(b.p);
-        snprintf(msg, sizeof msg, "%s: stream did not contain valid UTF-8", path);
-        return mz_err(mz_io_error(msg));
-    }
-    return mz_ok(sb_done(&b));
-#endif
-}
 BI(flag) {
     UNUSED;
     if (r.t != T_ARGS) mz_nomethod("flag", r, site);
