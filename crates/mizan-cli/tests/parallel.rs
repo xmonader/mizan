@@ -269,6 +269,116 @@ fn parallel_stress() {
     }
 }
 
+/// Programs 330-336 (contained panics and `s.cancel()`) meet their `expect-*` lines in both
+/// schedules, with the lines of stdout in any order in the parallel one. The C build runs under
+/// AddressSanitizer where the compiler has it, with the runtime's own check that no task drops a
+/// shared value more often than it held it.
+#[test]
+fn isolated_tasks_on_both_schedules() {
+    if !has_cc() {
+        eprintln!("no C compiler: skipped");
+        return;
+    }
+    let d = tmp("isolated");
+    let dir = root().join("tests/conformance");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with("33")).collect();
+    files.retain(|p| p.file_name().unwrap().to_str().is_some_and(|n| n.contains("_isolated_") || n.contains("_scope_cancel")));
+    files.sort();
+    files.push(root().join("crates/mizan-cli/tests/parallel/isolated.mz"));
+    assert_eq!(files.len(), 8, "{files:?}");
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let probe = d.join("probe.c");
+    std::fs::write(&probe, "int main(void) { return 0; }\n").unwrap();
+    let asan = Command::new(&cc).arg("-fsanitize=address").arg("-o").arg(d.join("probe")).arg(&probe).output().is_ok_and(|o| o.status.success())
+        && Command::new(d.join("probe")).output().is_ok_and(|o| o.status.success());
+    if !asan {
+        eprintln!("`{cc} -fsanitize=address` is not available: the C build runs without it");
+    }
+    for f in &files {
+        let want = expectations(&std::fs::read_to_string(f).unwrap());
+        let stem = f.file_stem().unwrap().to_str().unwrap();
+        for be in ["c", "llvm"] {
+            if be == "llvm" && !has_llvm() {
+                continue;
+            }
+            let exe = d.join(format!("{stem}-{be}"));
+            if be == "c" {
+                let c = d.join(format!("{stem}.c"));
+                build_with(f, &c, &["--emit-c"]);
+                let mut cmd = Command::new(&cc);
+                // small task stacks: AddressSanitizer marks all of one when it is made and freed
+                cmd.args(["-std=c11", "-O1", "-g", "-DMZ_REGION_CHECK", "-DMZ_TASK_STACK=1048576"]);
+                if asan {
+                    cmd.arg("-fsanitize=address");
+                }
+                let o = cmd.arg("-o").arg(&exe).arg(&c).args(["-lm", "-lpthread"]).output().unwrap();
+                assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+            } else {
+                build_with(f, &exe, &["--release", "--backend", be]);
+            }
+            for i in 0..4 {
+                let (sched, t) = if i == 0 { ("deterministic", "4") } else { ("parallel", THREADS[i]) };
+                let (code, so, se) = run_sched(&exe, sched, t);
+                let mut lines: Vec<&str> = so.lines().collect();
+                let mut out: Vec<&str> = want.out.iter().map(String::as_str).collect();
+                if i > 0 {
+                    lines.sort();
+                    out.sort();
+                }
+                let ok = code == want.exit
+                    && lines == out
+                    && want.panics.iter().all(|p| se.contains(&format!("panic: {p}")))
+                    && want.stderr.iter().all(|p| se.contains(p.as_str()))
+                    && !se.contains("ERROR: ")
+                    && !se.contains("region: ");
+                assert!(ok, "{stem} ({be}, {sched}, {t} threads): exit {code}\n{so}{se}");
+            }
+        }
+    }
+}
+
+/// `n` contained panics in tasks holding real data: the most memory the program ever held.
+fn contained_peak(exe: &Path, sched: &str, n: usize) -> i64 {
+    let o = Command::new(exe).arg(n.to_string()).env("MIZAN_SCHEDULE", sched).env("MIZAN_THREADS", "4").stderr(std::process::Stdio::null()).output().unwrap();
+    let so = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(so.starts_with(&format!("{n} contained, ")), "{sched}: {so}");
+    so.lines().nth(1).unwrap().parse().unwrap()
+}
+
+fn contained_memory(counts: [usize; 2]) {
+    if !has_cc() || !cfg!(target_os = "linux") {
+        eprintln!("no C compiler, or not Linux: skipped");
+        return;
+    }
+    let d = tmp(&format!("contained-{}", counts[1]));
+    let src = root().join("crates/mizan-cli/tests/parallel/contained.mz");
+    for be in ["c", "llvm"] {
+        if be == "llvm" && !has_llvm() {
+            continue;
+        }
+        let exe = d.join(format!("contained-{be}"));
+        build_with(&src, &exe, &["--release", "--backend", be]);
+        for sched in ["deterministic", "parallel"] {
+            let [a, b] = counts.map(|n| contained_peak(&exe, sched, n));
+            eprintln!("{be}, {sched}: {a} KiB after {} contained panics, {b} KiB after {}", counts[0], counts[1]);
+            assert!(b - a < 4096, "{be}, {sched}: {a} KiB, then {b} KiB");
+        }
+    }
+}
+
+/// A contained panic leaks nothing: 200 bytes for each would show here.
+#[test]
+fn contained_panics_leak_nothing() {
+    contained_memory([1_000, 20_000]);
+}
+
+/// The same with a million (about ten minutes).
+#[test]
+#[ignore]
+fn a_million_contained_panics_leak_nothing() {
+    contained_memory([1_000, 1_000_000]);
+}
+
 /// Runs a ThreadSanitizer program. Its shadow memory clashes with the wide address space
 /// randomization of recent Linux kernels ("unexpected memory mapping" on some runs), so
 /// `setarch -R` turns that off for the program where it can.
@@ -305,6 +415,11 @@ fn thread_sanitizer_finds_no_race() {
         root().join("tests/conformance/266_parallel_nested_scopes.mz"),
         root().join("tests/conformance/267_parallel_shared_data.mz"),
         root().join("tests/conformance/269_parallel_ask_many.mz"),
+        root().join("crates/mizan-cli/tests/parallel/isolated.mz"),
+        root().join("tests/conformance/331_isolated_resources.mz"),
+        root().join("tests/conformance/332_scope_cancel.mz"),
+        root().join("tests/conformance/335_isolated_siblings.mz"),
+        root().join("tests/conformance/336_isolated_inside.mz"),
         root().join("tests/stdlib/113_os_tasks.mz"),
         root().join("tests/stdlib/135_bytes_tasks.mz"),
     ];

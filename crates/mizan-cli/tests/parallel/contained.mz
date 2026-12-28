@@ -1,0 +1,100 @@
+// Contained panics (`s.spawn_isolated`), as many as the first argument says, in tasks that hold
+// resources, records shared with others, an actor, a channel, a blocked task and an isolated task
+// that panics too. Prints the count and the most memory the program ever held (Linux, in KiB).
+module main
+
+resource record Guard {
+  xs: List[Int]
+  out: Sender[Int]
+  drop {
+    let _ = out.try_send(xs.len())
+  }
+}
+
+actor Store {
+  var m: Map[String, List[Int]] = Map.empty()
+  on put(k: String, v: List[Int]) {
+    m[k] = v
+  }
+  on at(k: String, i: Int) -> Int {
+    m[k][i]
+  }
+}
+
+record Item {
+  id: Int
+  name: String
+  tags: List[String]
+}
+
+fn items(tags: List[String]) -> List[Item] = (0..<10).to_list().map(
+  fn(i) => Item(id: i, name: "item ${i}", tags: tags),
+)
+
+fn pick(xs: List[Int], i: Int) -> Int = xs[i]
+
+fn bump(b: Bytes, by: Int) -> Int {
+  var c = b
+  for i in 0..<by {
+    c.push(65)
+  }
+  c.len()
+}
+
+fn work(i: Int, data: List[List[Int]], b: Bytes, out: Sender[Int]) -> Int {
+  let g = Guard(xs: [i, i, i], out: out)
+  var mine = data
+  mine[1].push(i)
+  let own = items(["tag ${i}", "another"]).map(fn(x) => x with { name: x.name + "!" })
+  let k = own[i % 10].id + bump(b, by: 20) + Bytes.zeros(100).len()
+  scope(deadline: none) { s =>
+    let st = s.start(Store())
+    st.send(put(k: "a", v: mine[1]))
+    let bad = st.ask(at(k: "a", i: 1000))
+    let (tx, rx) = channel[List[Int]](capacity: 2)
+    let blocked = s.spawn(fn() => rx.recv().or([]).len())
+    let inner = s.spawn_isolated(fn() {
+      let h = Guard(xs: [i], out: out)
+      tx.try_send(mine[0]).is_ok()
+      pick(mine[0], i: 77)
+    })
+    match inner.join() {
+      Ok(n) => n
+      Err(p) => { k + mine[0][3] }
+    }
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let arg = sys.args.positional().get(0).or("10")
+  let n = match Int.parse(arg) {
+    Ok(k) => k
+    Err(_) => 0
+  }
+  let data = [[1, 2, 3], [4, 5, 6]]
+  let b = Bytes.from_text("shared bytes")
+  let (tx, rx) = channel[Int](capacity: 4)
+  let (bad, sum) = scope(deadline: none) { s =>
+    var bad = 0
+    var sum = 0
+    for i in 0..<n {
+      let t = s.spawn_isolated(fn() => work(i, data: data, b: b, out: tx))
+      match t.join() {
+        Ok(_) => {}
+        Err(p) => {
+          bad += 1
+          sum += p.message.len()
+        }
+      }
+      sum += rx.recv().or(0) * 10
+      sum += rx.recv().or(0) * 100
+    }
+    (bad, sum)
+  }
+  let peak = match sys.fs.read_text(Path.from("/proc/self/status")) {
+    Ok(s) => s.split("\n").filter(fn(l) => l.starts_with("VmHWM:")).join("").split(" ")
+    Err(_) => []
+  }
+  sys.out.print_line("${bad} contained, sum ${sum} ${data}")
+  sys.out.print_line(peak.filter(fn(w) => Int.parse(w).is_ok()).join(""))
+}

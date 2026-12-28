@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use crate::sched::{Sched, Wait, CANCELLED, TASK_KEY};
+use crate::sched::{is_cancel, Sched, Wait, CANCELLED, STOPPED, TASK_KEY};
 use std::sync::Arc;
 
 /// Lets values move to the thread of a task. Sound because only the thread holding the
@@ -2059,7 +2059,7 @@ impl<'a> Interp<'a> {
             Some(x) => Some(Duration::from_millis(int_or_dur(&self.eval(x)?).max(0) as u64)),
             None => None,
         };
-        let st = Rc::new(RefCell::new(ScopeState { deadline: d, start: Instant::now(), closed: false, actors: Vec::new(), tasks: Vec::new() }));
+        let st = Rc::new(RefCell::new(ScopeState { deadline: d, start: Instant::now(), closed: false, actors: Vec::new(), tasks: Vec::new(), trim_at: 8, cancelled: false }));
         let mark = self.env.len();
         self.env.push((param.into(), Value::Scope(st.clone())));
         let r = match self.eval(body) {
@@ -2093,9 +2093,18 @@ impl<'a> Interp<'a> {
     }
 
     fn scope_method(&mut self, m: &str, st: Rc<RefCell<ScopeState<'a>>>, a0: Value<'a>, a1: Value<'a>, span: Span) -> R<'a, Value<'a>> {
+        if m == "cancel" {
+            let ids: Vec<usize> = {
+                let mut s = st.borrow_mut();
+                s.cancelled = true;
+                s.tasks.iter().map(|t| t.0).collect()
+            };
+            self.sched.cancel(&ids, STOPPED);
+            return Ok(Value::Unit);
+        }
         self.deadline_check(&st, span)?;
         let r = match m {
-            "spawn" => self.spawn_task(a0, &st, span)?,
+            "spawn" | "spawn_isolated" => self.spawn_task(a0, &st, m == "spawn_isolated", span)?,
             "par_map" => self.par_map(a0, a1, span)?,
             "map" | "map_result" => {
                 let items = list_of(&a0);
@@ -2302,24 +2311,84 @@ impl<'a> Interp<'a> {
         self.sched.block(self.me, Wait { what, keys, until }).map_err(|m| self.block_panic(m, span))
     }
 
+    /// The end of a task whose scope was cancelled before the task could start: `f` does not run,
+    /// and the resources it was given drop.
+    fn unstarted(&mut self, f: &Value<'a>, why: &str, span: Span) -> R<'a, Value<'a>> {
+        let r = Err(self.block_panic(why.into(), span));
+        let Value::Func(func) = f else { return r };
+        let Func::Closure { body, env, .. } = &**func else { return r };
+        let caps = match self.info.ann.own.move_caps.get(&body.id) {
+            Some(ns) => ns.iter().filter_map(|n| env.iter().rposition(|(k, _)| &**k == n.as_str())).collect(),
+            None => Vec::new(),
+        };
+        self.with_env(env.clone(), |s| {
+            s.owned = caps;
+            s.leave(0, r)
+        })
+    }
+
+    /// The panic `p` of an isolated task: written to stderr, and its `TaskPanic`. Both come from
+    /// the rendered text, as in the native runtime (`mz_task_panic`).
+    fn contain(&mut self, p: &Panic, id: usize) -> Value<'a> {
+        let text = p.render(self.sm);
+        let _ = self.out.flush();
+        eprint!("{text}  = contained in {}\n", self.sched.name(id));
+        let (message, rest) = text.strip_prefix("panic: ").unwrap_or(&text).split_once("\n  --> ").unwrap_or((&text, ""));
+        let mut lines = rest.lines();
+        let location = lines.next().unwrap_or("");
+        let notes = lines.filter_map(|l| l.strip_prefix("  = ")).map(string).collect();
+        let fields = vec![("message".into(), string(message)), ("location".into(), string(location)), ("notes".into(), Value::List(Rc::new(notes)))];
+        Value::Record(Rc::new(Rec { name: "TaskPanic".into(), fields }))
+    }
+
     /// Start a task for `f` in scope `st` and run it until it blocks or finishes.
-    fn spawn_task(&mut self, f: Value<'a>, st: &Rc<RefCell<ScopeState<'a>>>, span: Span) -> R<'a, Value<'a>> {
+    fn spawn_task(&mut self, f: Value<'a>, st: &Rc<RefCell<ScopeState<'a>>>, isolated: bool, span: Span) -> R<'a, Value<'a>> {
+        // A scope that spawns for as long as the program runs holds only the tasks that matter.
+        let full = st.borrow().tasks.len() >= st.borrow().trim_at;
+        if full {
+            let mut s = st.borrow_mut();
+            let all = std::mem::take(&mut s.tasks);
+            let (done, left): (Vec<_>, Vec<_>) = all.into_iter().partition(|t| matches!(t.1.borrow().result, Some(Ok(_))));
+            s.tasks = left;
+            s.trim_at = s.trim_at.max(s.tasks.len() * 2);
+            drop(s);
+            let done: Vec<TaskEntry<'a>> = done;
+            for (_, _, h) in done {
+                let _ = h.join();
+            }
+        }
         let loc = self.sm.location(span);
         let id = self.sched.add(|i| format!("task #{i} (spawned at {loc})"));
-        let slot = Rc::new(RefCell::new(TaskSlot { id, result: None }));
+        let slot = Rc::new(RefCell::new(TaskSlot { id, result: None, cancelled: false }));
+        if st.borrow().cancelled {
+            self.sched.cancel(&[id], STOPPED);
+        }
         let child = self.child(id);
         let sched = self.sched.clone();
         let state = AssertSend((child, f, slot.clone()));
         let job: Box<dyn FnOnce() + Send + 'a> = Box::new(move || {
             let (mut child, f, slot) = state.into_inner();
             sched.first_turn(id);
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| child.call_value(&f, Vec::new(), span)));
-            let res = match r {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match sched.cancelled(id) {
+                Some(why) => child.unstarted(&f, why, span),
+                None => child.call_value(&f, Vec::new(), span),
+            }));
+            let mut res = match r {
                 Ok(Ok(v)) | Ok(Err(Ctrl::Return(v))) => Ok(v),
                 Ok(Err(Ctrl::Panic(p))) => Err(*p),
                 Ok(Err(_)) => Ok(Value::Unit),
                 Err(_) => Err(Panic { message: "internal error: the interpreter failed inside a task".into(), span, notes: Vec::new() }),
             };
+            if let Err(p) = &res {
+                let cancelled = is_cancel(&p.message) && sched.cancelled(id).is_some();
+                slot.borrow_mut().cancelled = cancelled;
+                // A deadlock concerns the whole program, and no task contains its own cancellation.
+                if isolated && !cancelled && !(sched.deadlocked() && p.message.starts_with("deadlock:")) {
+                    res = Ok(err(child.contain(p, id)));
+                }
+            } else if isolated {
+                res = res.map(ok);
+            }
             slot.borrow_mut().result = Some(res);
             drop(child);
             drop(f);
@@ -2336,8 +2405,8 @@ impl<'a> Interp<'a> {
         };
         st.borrow_mut().tasks.push((id, slot.clone(), h));
         self.sched.start(self.me, id).map_err(|m| self.block_panic(m, span))?;
-        let failed = match &slot.borrow().result {
-            Some(Err(p)) => Some(p.clone()),
+        let failed = match &*slot.borrow() {
+            TaskSlot { result: Some(Err(p)), cancelled: false, .. } => Some(p.clone()),
             _ => None,
         };
         if let Some(p) = failed {
@@ -2373,13 +2442,18 @@ impl<'a> Interp<'a> {
         let pending = |ts: &[TaskEntry<'a>]| -> Vec<usize> {
             ts.iter().filter(|t| t.1.borrow().result.is_none()).map(|t| t.0).collect()
         };
-        let failed = r.is_err() || tasks.iter().any(|t| matches!(t.1.borrow().result, Some(Err(_))));
-        if failed {
-            self.sched.cancel(&pending(&tasks));
-        }
+        let failed = r.is_err() || tasks.iter().any(|t| matches!(&*t.1.borrow(), TaskSlot { result: Some(Err(_)), cancelled: false, .. }));
         let loc = self.sm.location(span);
+        // The cancellation of this task itself reaches the tasks below it, also while it waits.
+        let (mut stopped, mut cut) = (false, false);
         loop {
             let left = pending(&tasks);
+            let mine = self.sched.cancelled(self.me);
+            if let (false, Some(why)) = (stopped, if failed { Some(CANCELLED) } else { mine }) {
+                stopped = true;
+                cut = mine.is_some() && !left.is_empty();
+                self.sched.cancel(&left, why);
+            }
             if left.is_empty() {
                 break;
             }
@@ -2391,15 +2465,19 @@ impl<'a> Interp<'a> {
         let mut first_panic = None;
         for (_, slot, h) in tasks {
             let _ = h.join();
-            if let Some(Err(p)) = &slot.borrow().result {
-                if first_panic.is_none() && p.message != CANCELLED {
-                    first_panic = Some(p.clone());
-                }
+            if let TaskSlot { result: Some(Err(p)), cancelled: false, .. } = &*slot.borrow() {
+                first_panic.get_or_insert_with(|| p.clone());
             }
         }
+        // A body that failed only because it was cancelled reports a task's own panic instead.
+        let r = match (r, &first_panic) {
+            (Err(Ctrl::Panic(b)), Some(p)) if is_cancel(&b.message) => Err(Ctrl::Panic(Box::new(p.clone()))),
+            (r, _) => r,
+        };
         let v = r?;
         if let Err(m) = self.sched.check(self.me) {
-            if m != CANCELLED {
+            // A scope cut short by this task's cancellation has no value.
+            if self.sched.deadlocked() || cut && first_panic.is_none() {
                 return Err(self.block_panic(m, span));
             }
         }

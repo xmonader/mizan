@@ -45,6 +45,12 @@ record Full {
   capacity: Int
 }
 
+record TaskPanic {
+  message: String
+  location: String
+  notes: List[String]
+}
+
 fn abs(x: Int) -> Int = if x < 0 { -x } else { x }
 "#;
 

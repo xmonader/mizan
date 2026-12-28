@@ -1,0 +1,69 @@
+// Many isolated tasks at once, half of which panic while they hold values shared with others.
+// expect-output: (162238, 50)
+module main
+
+record Msg {
+  id: Int
+  path: List[List[Int]]
+  names: Map[String, List[Int]]
+}
+
+actor Log {
+  var seen: Map[Int, List[Int]] = Map.empty()
+
+  on note(m: Msg) {
+    seen[m.id % 50] = m.path[0]
+  }
+  on size() -> Int {
+    seen.len()
+  }
+}
+
+fn grow(m: Msg, k: Int) -> Msg {
+  var p = m.path
+  p[0].push(k)
+  p.push([k])
+  var ns = m.names
+  ns["k${k}"] = p[0]
+  Msg(id: m.id, path: p, names: ns)
+}
+
+fn step(m: Msg, k: Int, out: Sender[Msg], log: Log) -> Int {
+  let a = grow(m, k: k)
+  log.send(note(m: a))
+  out.send(a)
+  let b = grow(grow(a, k: k + 1), k: k + 2)
+  b.path[0].len() + b.path[k % 12].len()
+}
+
+fn main(sys: System) -> Result[Unit, AskError] {
+  let (tx, rx) = channel[Msg](capacity: 1000)
+  let base = Msg(id: 0, path: [[1, 2, 3], [4]], names: Map.empty())
+  let r = scope(deadline: none) { s =>
+    let log = s.start(Log())
+    var total = 0
+    for round in 0..<20 {
+      var ts = []
+      for i in 0..<20 {
+        let m = if i % 3 == 0 or round == 0 { base } else { rx.recv().or(base) }
+        let mine = Msg(id: round * 20 + i, path: m.path.take(4), names: m.names)
+        ts.push(s.spawn_isolated(fn() => step(mine, k: i, out: tx, log: log)))
+      }
+      for t in ts {
+        match t.join() {
+          Ok(_) => { total += 1 }
+          Err(p) => { total += 1000 }
+        }
+      }
+    }
+    let n = log_size(log)
+    (total, n)
+  }
+  sys.out.print_line("${r}")
+  Ok(())
+}
+
+fn log_size(log: Log) -> Int = match log.ask(size()) {
+  Ok(n) => n
+  Err(_) => -1
+}
