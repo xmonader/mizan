@@ -7,6 +7,35 @@ interpreter-only item is rejected by `mizan build` with `M1004`; it is never com
 Modules marked *Mizan* are written in Mizan (`mizan-check/src/std/*.mz`) and are loaded only when a
 program imports them; they run on both backends whenever the built-ins they use do.
 
+## Rules of the library
+
+One rule for each question, so that a name tells what it does. Code in a package does well to follow them too.
+
+- **In place or a new value.** A verb changes the receiver, which must be a `var`: `push`, `pop`, `insert`,
+  `remove`, `append`, `sort`, `sort_by`, `reverse`, `dedup`, `merge`, `update`. A participle or a noun leaves it alone and
+  returns a new value: `sorted`, `sorted_by`, `reversed`, `deduped`, `merged`, `shuffled`, `concat`, `union`, `take`,
+  `slice`. Where both are useful, both exist. Numbers and text have no parts to change, so their verbs
+  return a value: `add`, `round`, `trim`, `replace`, as do the queries `map`, `filter` and `fold`. A
+  verb on a temporary value is an error (`M0205`), and so is a new value that nobody uses (`M0211`).
+- **Making a value.** `T.empty()` has nothing in it. `T.from(x)` converts from the usual source and cannot
+  fail. `T.from_text(x)`, `T.from_codes(x)` and so on name the source when there are several.
+  `T.parse(text)` returns a `Result`, and its opposite is `to_string()` for a number and `stringify()` for a
+  document. `T.new(..)` starts something that is built up or configured: a hash, a logger, a command line.
+- **What can go wrong.** A wrong call panics: an index out of range (`xs[i]`, `insert`, `remove`, `slice`), a negative
+  count, an overflow. Asking for what may be absent returns an `Option`: `get`, `find`, `pop`, `min`. What
+  depends on input or on the world outside the program returns a `Result`. Arithmetic that panics has a
+  `checked_` form with an `Option`: `pow` and `checked_pow`, `sum` and `checked_sum`.
+- **Searching.** `index_of(x)` and `index_where(f)` give a position, `find` gives the thing found,
+  `contains` a `Bool`. The one exception is `find` on `String`, which gives a position.
+- **Order.** Sorting, `min`, `max`, `Heap`, `Map` and `Set` use `Ord`. Another order is given by a key (`sort_by(f)`,
+  `order_key`, a tuple with the key first), never by a comparison function, so it is always total.
+- **Errors.** An error that is a record has a field `message`; an error that is an enum has a method
+  `message()`. A capability uses one error type for all its operations.
+- **Bytes and text.** What is read from outside is `Bytes`, unless the name says text or line. Turning
+  bytes into text is strict (`to_text`) unless the name says `lossy`.
+- **Methods, one name each.** What works on a value is a method of its type. There are no free functions
+  that repeat a method and no second names.
+
 Built-in methods take positional arguments; functions written in Mizan follow the named-argument rule
 (`re.replace(text, replacement: "$1")`). Positions and lengths of strings count characters
 (Unicode scalar values). Every failure that is a caller error (bad index, negative count, overflow) is a
