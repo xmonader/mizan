@@ -29,7 +29,7 @@
   happens to hold a function can be called too. Arguments are positional, and contracts cannot call
   function values (M0501). Tests: `290_field_call.mz`, `291_field_call_errors.mz`.
 - **Values must be used (M0211).** A statement that computes a value and does nothing with it is an
-  error: `xs.sorted()` returns a new list, `h.update(b)` a new hash, and dropping either does nothing at
+  error: `xs.sorted()` returns a new list, `h.finish()` a digest, and dropping either does nothing at
   all. `let _ = ...` drops a value on purpose. The rule has two parts:
   1. A statement's value must be `Unit` (or never come back, as `return` does).
   2. A call that changes something in place may drop what it returns, because it has done its work: the

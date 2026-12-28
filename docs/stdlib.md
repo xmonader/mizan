@@ -609,17 +609,16 @@ there are no ciphers, signatures, password hashes, key exchange or random number
 | `Hmac.sha256(key, data:)`, `Hmac.sha512(key, data:)` | HMAC (RFC 2104); any key length |
 | `Hkdf.sha256(salt, ikm:, info:, length:)` | HKDF-SHA-256 (RFC 5869); `length` is in `0..=8160`, else a contract panic; an empty salt means 32 zero bytes |
 | `Hkdf.extract_sha256(salt, ikm:)`, `Hkdf.expand_sha256(prk, info:, length:)` | the two steps |
-| `Crc32.checksum(b)`, `Crc32.update(crc, data:)` | the CRC-32 of zip, gzip and PNG. A checksum against accidents, **not cryptographic** |
+| `Crc32.hash(b)`, `Crc32.new()`, `c.update(b)`, `c.finish()` | as above, but the result is an `Int`: the CRC-32 of zip, gzip and PNG. A checksum against accidents, **not cryptographic** |
 | `Crypto.constant_time_eq(a, b:)` | `a == b` in a time that does not depend on the contents; use it to check a MAC or a token |
 
-A hash in progress is a value. `update` does not change `h`: it returns the hash with the bytes added,
-so write `h = h.update(b)` (a bare `h.update(b)` is accepted and does nothing). `finish` can be called
-at any point and does not end the hash.
+`update` adds bytes to the hash in place, so the hash is a `var`. `finish` can be called at any point and
+does not end the hash. A hash in progress is a value: a copy of it goes its own way.
 
 ```
 var h = Sha256.new()
 for chunk in chunks {
-  h = h.update(chunk)
+  h.update(chunk)
 }
 let digest = h.finish()
 ```
