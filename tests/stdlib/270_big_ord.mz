@@ -13,7 +13,7 @@ fn big(s: String) -> BigInt = match BigInt.parse(s) {
 
 fn dec(s: String) -> Decimal = match Decimal.parse(s) {
   Ok(d) => d
-  Err(_) => Decimal.from_int(0)
+  Err(_) => Decimal.from(0)
 }
 
 fn agree(ns: List[BigInt]) -> Bool = ns.all(

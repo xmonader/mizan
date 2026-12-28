@@ -33,7 +33,7 @@ impl[T] Deque[T] {
   fn empty() -> Deque[T] = Deque(slots: [], head: 0, count: 0)
 
   // A deque holding `xs` in order, built in O(n).
-  fn from_list(xs: List[T]) -> Deque[T] = Deque(
+  fn from(xs: List[T]) -> Deque[T] = Deque(
     slots: xs.map(fn(x) => Some(x)),
     head: 0,
     count: xs.len(),

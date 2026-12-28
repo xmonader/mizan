@@ -39,21 +39,7 @@ static V mz_utf8_lossy(const unsigned char *s, int64_t n) {
     }
     return sb_done(&b);
 }
-static V mz_s_str_from_utf8(V a0, V a1, const char *site) {
-    (void)a1; (void)site;
-    int64_t n = a0.t == T_LIST ? VEC(a0)->len : 0;
-    unsigned char *s = mz_alloc((size_t)(n ? n : 1));
-    for (int64_t i = 0; i < n; i++) s[i] = (unsigned char)VEC(a0)->a[i].u.i;
-    V v = mz_utf8_lossy(s, n);
-    free(s);
-    return v;
-}
-static V mz_b_str_to_utf8(V r, V a0, V a1, const char *site) {
-    (void)a0; (void)a1; (void)site;
-    MzVec *o = mz_vec_new(STR(r)->len);
-    for (int64_t i = 0; i < STR(r)->len; i++) mz_vec_push(o, mz_int((unsigned char)STR(r)->s[i]));
-    return mz_obj(T_LIST, o);
-}
+BI(bytes_to_text_lossy) { UNUSED; if (r.t != T_BYTES) mz_nomethod("to_text_lossy", r, site); return mz_utf8_lossy(BYT(r)->p, BYT(r)->len); }
 
 /* The NetError variants and the Datagram record, set by the generated program's init. */
 enum { NE_DENIED, NE_REFUSED, NE_TIMEOUT, NE_BADADDR, NE_TOOLARGE, NE_CLOSED, NE_OTHER, NE_DATAGRAM, NE_N };

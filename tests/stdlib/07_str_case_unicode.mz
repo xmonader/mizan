@@ -4,5 +4,5 @@
 fn main(sys: System) -> Unit {
   sys.out.print_line("straße ǅ héllo".to_upper())
   sys.out.print_line("ΟΔΟΣ ΣΑ İ ÀÉ".to_lower())
-  sys.out.print_line("MiXeD".lowercase() + " " + "MiXeD".uppercase())
+  sys.out.print_line("MiXeD".to_lower() + " " + "MiXeD".to_upper())
 }

@@ -1,8 +1,6 @@
 // The language tour from README.md; kept in sync by the `tour_example` test.
 module tour
 
-import std.text.{words, lowercase}
-
 type Percent = Int range 0..=100 // checked at compile time for literals
 
 type Even = Int where it % 2 == 0 // checked by Even.check(x), which returns a Result
@@ -59,8 +57,8 @@ actor Counter {
 
 fn count(text: String) -> Map[String, Int] { // no capability: pure
   var m: Map[String, Int] = Map.empty()
-  for w in words(text) {
-    m[lowercase(w)] = m.get(lowercase(w)).or(0) + 1
+  for w in text.words() {
+    m[w.to_lower()] = m.get(w.to_lower()).or(0) + 1
   }
   m
 }

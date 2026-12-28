@@ -43,7 +43,7 @@ impl Logger {
     clock: Some(clock),
   )
 
-  fn enabled(self, level: LogLevel) -> Bool = lg_rank(level) >= self.min
+  fn is_enabled(self, level: LogLevel) -> Bool = lg_rank(level) >= self.min
 
   fn log(self, level: LogLevel, message: String) -> Unit {
     if lg_rank(level) < self.min { return }

@@ -30,7 +30,7 @@ fn main(sys: System) -> Unit {
         "${s.get("ratio").map(fn(v) => v.as_int())} ${s.get("ratio").map(fn(v) => v.as_float())}",
       )
       sys.out.print_line(
-        "${s.get("up").map(fn(v) => v.as_bool())} ${s.get("up").map(fn(v) => v.as_str())}",
+        "${s.get("up").map(fn(v) => v.as_bool())} ${s.get("up").map(fn(v) => v.as_string())}",
       )
       sys.out.print_line(
         "${s.get("ports").map(fn(v) => v.as_list().map(fn(xs) => xs.len()))} ${s.get("ports").map(fn(v) => v.at(1))}",

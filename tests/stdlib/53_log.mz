@@ -16,5 +16,5 @@ fn main(sys: System) -> Unit {
   lg.debug("start")
   c.advance(1500.millis)
   lg.info("tick")
-  sys.out.print_line("${plain.enabled(LogInfo)} ${lg.enabled(LogDebug)}")
+  sys.out.print_line("${plain.is_enabled(LogInfo)} ${lg.is_enabled(LogDebug)}")
 }

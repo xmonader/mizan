@@ -503,7 +503,7 @@ impl Regex {
   }
 
   // `$0`..`$9` in the replacement insert groups, `$$` inserts `$`.
-  fn replace_all(self, text: String, replacement: String) -> String {
+  fn replace(self, text: String, replacement: String) -> String {
     let cs = text.codes()
     var out = ""
     var last = 0

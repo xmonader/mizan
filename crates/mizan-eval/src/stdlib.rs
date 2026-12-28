@@ -231,17 +231,6 @@ impl<'a> Interp<'a> {
                 self.std.borrow_mut().fake_random.push(pcg_seed(int(&a0) as u64, FAKE_RANDOM_STREAM));
                 Value::Cap(Cap::FakeSecureRandom(self.std.borrow().fake_random.len() - 1))
             }
-            "str_from_utf8" => {
-                let mut b = Vec::new();
-                for x in list_of(&a0).iter() {
-                    let n = int(x);
-                    if !(0..=255).contains(&n) {
-                        return self.panic(span, format!("byte {n} is out of range 0..=255"));
-                    }
-                    b.push(n as u8);
-                }
-                string(String::from_utf8_lossy(&b).into_owned())
-            }
             "fs_fake" => {
                 self.std.borrow_mut().stores.push(Store::default());
                 let store = self.std.borrow().stores.len() - 1;
@@ -294,7 +283,6 @@ impl<'a> Interp<'a> {
     fn std_str(&mut self, m: &str, s: &Rc<str>, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> Opt<'a> {
         let n = s.chars().count() as i64;
         Ok(Some(match m {
-            "str_to_utf8" => mk(s.bytes().map(|b| Value::Int(i64::from(b))).collect()),
             "str_find" => match s.find(&*str_of(a0)) {
                 Some(b) => some(Value::Int(s[..b].chars().count() as i64)),
                 None => none(),
@@ -447,7 +435,7 @@ impl<'a> Interp<'a> {
         let o = dur(a0);
         Ok(Some(match m {
             "to_millis" => Value::Int(d),
-            "dur_plus" | "dur_minus" => match if m == "dur_plus" { d.checked_add(o) } else { d.checked_sub(o) } {
+            "dur_add" | "dur_sub" => match if m == "dur_add" { d.checked_add(o) } else { d.checked_sub(o) } {
                 Some(v) => Value::Duration(v),
                 None => return self.panic(span, "duration overflow"),
             },
@@ -490,13 +478,13 @@ impl<'a> Interp<'a> {
                 }
                 mk(out)
             }
-            "list_find" | "position" | "count" => {
+            "list_find" | "index_where" | "count" => {
                 let mut c = 0;
                 for (i, x) in l.iter().enumerate() {
                     if truthy(&self.call_value(&a0, vec![x.clone()], span)?) {
                         match m {
                             "list_find" => return Ok(Some(some(x.clone()))),
-                            "position" => return Ok(Some(some(Value::Int(i as i64)))),
+                            "index_where" => return Ok(Some(some(Value::Int(i as i64)))),
                             _ => c += 1,
                         }
                     }
@@ -537,17 +525,12 @@ impl<'a> Interp<'a> {
                     None => none(),
                 }
             }
-            "list_sum" => {
-                let mut acc = 0i64;
-                for x in l.iter() {
-                    match acc.checked_add(int(x)) {
-                        Some(v) => acc = v,
-                        None => return Ok(Some(none())),
-                    }
-                }
-                some(Value::Int(acc))
-            }
-            "list_sum_float" => some(Value::Float(l.iter().fold(0.0, |a, x| a + flt(x)))),
+            "list_sum" | "list_checked_sum" => match (l.iter().try_fold(0i64, |a, x| a.checked_add(int(x))), m == "list_sum") {
+                (Some(v), true) => Value::Int(v),
+                (None, true) => return self.panic(span, "integer overflow: the sum of the list"),
+                (v, false) => v.map_or(none(), |v| some(Value::Int(v))),
+            },
+            "list_sum_float" => Value::Float(l.iter().fold(0.0, |a, x| a + flt(x))),
             "to_set" => self.map_of(l.iter().map(|x| (x.clone(), Value::Unit)).collect(), span)?,
             "list_slice" => {
                 let (lo, hi) = (int(&a0), int(a1));

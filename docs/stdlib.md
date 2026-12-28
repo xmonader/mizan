@@ -8,7 +8,7 @@ Modules marked *Mizan* are written in Mizan (`mizan-check/src/std/*.mz`) and are
 program imports them; they run on both backends whenever the built-ins they use do.
 
 Built-in methods take positional arguments; functions written in Mizan follow the named-argument rule
-(`re.replace_all(text, replacement: "$1")`). Positions and lengths of strings count characters
+(`re.replace(text, replacement: "$1")`). Positions and lengths of strings count characters
 (Unicode scalar values). Every failure that is a caller error (bad index, negative count, overflow) is a
 panic with the message shown; every failure that depends on the outside world is a `Result`.
 
@@ -69,7 +69,7 @@ lookup, so keep it cheap. Generic types cannot have one.
 | `n.to_char() -> String`, `String.from_codes(xs)` | code point to text; panics on a surrogate or out-of-range value | both |
 | `s.repeat(n)` | `n` copies; panics when `n < 0` or the result passes 2^30 bytes | both |
 | `s.pad_left(width, fill)`, `s.pad_right(width, fill)` | pad to `width` characters with a one-character `fill` | both |
-| `s.to_upper()`, `s.to_lower()` (also `uppercase`, `lowercase`) | full Unicode case mapping (`ß` to `SS`, final sigma) | both |
+| `s.to_upper()`, `s.to_lower()` | full Unicode case mapping (`ß` to `SS`, final sigma) | both |
 | `xs.join(sep)` on `List[String]` | join | both |
 | `Int.parse(s) -> Result[Int, String]` | decimal integer | both |
 | `Float64.parse(s) -> Result[Float64, String]` | `[+-]digits[.digits][e[+-]digits]`; no `inf`/`nan` | both |
@@ -88,10 +88,11 @@ Rust uses the full Case_Ignorable property, so exotic punctuation next to a fina
 | `sorted()`, `sorted_by(f)`, `reversed()`, `deduped()`, `concat(ys)` | the same as a new list; `xs` is not changed | both |
 | `binary_search(x) -> Result[Int, Int]` | `Ok(index)` or `Err(insertion point)` on a sorted list | both |
 | `zip(ys)`, `enumerate()` | pairs (shortest length), `(index, x)` pairs | both |
-| `flat_map(f)`, `find(f) -> Option[T]`, `position(f) -> Option[Int]`, `count(f)`, `any(f)`, `all(f)` | higher-order queries | both |
+| `flat_map(f)`, `find(f) -> Option[T]`, `index_where(f) -> Option[Int]`, `count(f)`, `any(f)`, `all(f)` | higher-order queries | both |
 | `chunks(n)`, `windows(n)` | groups; panic when `n <= 0` | both |
 | `slice(lo, hi)`, `index_of(x)`, `take`, `skip` | sublists | both |
-| `sum() -> Option[T]` | Int: `None` on overflow, `Some(0)` when empty; Float64: plain sum | both |
+| `sum() -> T` on Int and Float64 lists | 0 when empty; panics on Int overflow | both |
+| `checked_sum() -> Option[Int]` | `None` on overflow | both |
 | `min()`, `max() -> Option[T]` | first smallest / largest; `None` when empty | both |
 | `xs.insert(i, x)`, `xs.remove(i) -> T` on a `var` | in place; panic outside `0..=len` / `0..<len` | both |
 | `to_set() -> Set[T]` | | both |
@@ -116,6 +117,7 @@ code that the wasm target builds from.
 | `starts_with(p)`, `ends_with(p)` | prefix and suffix tests |
 | `to_list() -> List[Int]`, `for x in b` | the bytes as `Int`s |
 | `to_text() -> Result[String, String]` | strict UTF-8; `Err("invalid UTF-8 at byte offset n")`, `n` the start of the first bad sequence |
+| `to_text_lossy() -> String` | each invalid sequence becomes U+FFFD |
 | `u16_le(i)`, `u16_be(i)`, `u32_le(i)`, `u32_be(i)`, `i64_le(i)`, `i64_be(i)` `-> Option[Int]` | the integer at bytes `i..` in little or big endian; `None` unless all of it lies inside `b` |
 
 On a `var` (or a field or element of one):
@@ -163,7 +165,7 @@ Limits:
 | `wrapping_add`, `wrapping_sub`, `wrapping_mul` | two's-complement arithmetic, for hashes and generators; on a sized integer at its width | both |
 | `T.from`, `T.narrow`, `T.try_from`, `T.wrapping_from`, `T.saturating_from`, `T.parse`, `T.MIN`, `T.MAX` | integer conversions and limits for `Int` and `Int8` .. `UInt64` ([integers.md](integers.md)) | both |
 | `floor`, `ceil`, `round`, `sqrt`, `pow(y)`, `clamp`, `is_nan`, `to_int` on Float64 | | both |
-| `d.to_millis()`, `d.plus(e)`, `d.minus(e)` on Duration; `n.seconds`, `n.millis`, `n.minutes` | checked | both |
+| `d.to_millis()`, `d.add(e)`, `d.sub(e)` on Duration; `n.seconds`, `n.millis`, `n.minutes` | checked | both |
 
 ## Capabilities
 
@@ -243,12 +245,12 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | --- | --- | --- |
 | `std.fs` | `FsError` (`FsNotFound`, `FsDenied`, `FsExists`, `FsEscapes`, `FsOther(path, message)`), `FileInfo { size, is_dir }` | types only |
 | `std.process` | `ProcessOutput { status, stdout, stderr }` | types only |
-| `std.time` | `Instant { unix_millis }` with `plus`, `minus`, `since`, `to_datetime`, `format_iso`; `DateTime` (UTC civil time) with `from_unix_millis`, `from_unix_seconds`, `to_unix_millis`, `to_unix_seconds`, `to_instant`, `date`, `format_iso` (`2026-12-20T18:40:00Z`, `.mmm` when non-zero), `parse_iso` (date, or date-time with `Z` or `+hh:mm`, fractions to milliseconds); `Date` with `from_days`, `days_since_epoch`, `add_days`, `weekday` (1 = Monday), `is_leap_year`, `days_in_month`, `format_iso`, `parse_iso` | both |
-| `std.json` | `Json` = `JsonNull`, `JsonBool(b)`, `JsonInt(n)`, `JsonNum(n: Float64)`, `JsonStr(s)`, `JsonArr(items)`, `JsonObj(fields: List[(String, Json)])` (ordered); `Json.parse(text) -> Result[Json, JsonError { message, offset }]` (RFC 8259: escapes, surrogate pairs, no leading zeros, depth limit 500; integers that overflow become `JsonNum`); `stringify()`, `pretty()` (2-space indent); `get(key)`, `at(i)`, `as_str`, `as_int`, `as_float`, `as_bool`, `as_list`, `is_null` | both |
-| `std.toml` | `Toml` = `TomlStr(s)`, `TomlInt(n)`, `TomlFloat(x)`, `TomlBool(b)`, `TomlOffsetDateTime(date, time, offset_minutes)`, `TomlLocalDateTime(date, time)`, `TomlLocalDate(date)`, `TomlLocalTime(time)`, `TomlArr(items)`, `TomlTable(fields: List[(String, Toml)])` (ordered); `Toml.parse(text) -> Result[Toml, TomlError { message, line, column }]`, `stringify()`, `get(key)`, `at(i)`, `lookup(path)`, `as_str`, `as_int`, `as_float`, `as_bool`, `as_list`, `as_table`, `as_date`, `as_time`, `offset_minutes`; see below | both |
+| `std.time` | `Instant { unix_millis }` with `add`, `sub`, `since`, `to_datetime`, `format_iso`; `DateTime` (UTC civil time) with `from_unix_millis`, `from_unix_seconds`, `to_unix_millis`, `to_unix_seconds`, `to_instant`, `date`, `format_iso` (`2026-12-20T18:40:00Z`, `.mmm` when non-zero), `parse_iso` (date, or date-time with `Z` or `+hh:mm`, fractions to milliseconds); `Date` with `from_days`, `days_since_epoch`, `add_days`, `weekday` (1 = Monday), `is_leap_year`, `days_in_month`, `format_iso`, `parse_iso` | both |
+| `std.json` | `Json` = `JsonNull`, `JsonBool(b)`, `JsonInt(n)`, `JsonNum(n: Float64)`, `JsonStr(s)`, `JsonArr(items)`, `JsonObj(fields: List[(String, Json)])` (ordered); `Json.parse(text) -> Result[Json, JsonError { message, offset }]` (RFC 8259: escapes, surrogate pairs, no leading zeros, depth limit 500; integers that overflow become `JsonNum`); `stringify()`, `pretty()` (2-space indent); `get(key)`, `at(i)`, `as_string`, `as_int`, `as_float`, `as_bool`, `as_list`, `is_null` | both |
+| `std.toml` | `Toml` = `TomlStr(s)`, `TomlInt(n)`, `TomlFloat(x)`, `TomlBool(b)`, `TomlOffsetDateTime(date, time, offset_minutes)`, `TomlLocalDateTime(date, time)`, `TomlLocalDate(date)`, `TomlLocalTime(time)`, `TomlArr(items)`, `TomlTable(fields: List[(String, Toml)])` (ordered); `Toml.parse(text) -> Result[Toml, TomlError { message, line, column }]`, `stringify()`, `get(key)`, `at(i)`, `lookup(path)`, `as_string`, `as_int`, `as_float`, `as_bool`, `as_list`, `as_table`, `as_date`, `as_time`, `offset_minutes`; see below | both |
 | `std.cli` | declarative argument parsing: `CliSpec`, `CliMatches`, `CliError`; see below | both |
-| `std.regex` | `Regex.compile(pattern) -> Result[Regex, RegexError { message, offset }]`; `is_match`, `find -> Option[Match { start, end, text }]`, `find_all`, `captures -> Option[List[Option[String]]]` (group 0 first), `replace_all(text, replacement:)` with `$0`..`$9` and `$$`, `split`. Syntax: literals, `.`, `[a-z]`, `[^...]`, `\d \w \s \D \W \S`, `^`, `$`, groups `(...)`, `(?:...)`, `|`, `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (up to 1000), lazy `?` suffix. Matching is a Pike VM: time is O(pattern x text), no backtracking (`(a?){30}a{30}` on 30 `a`s is instant) | both |
-| `std.log` | `LogLevel` (`LogDebug`, `LogInfo`, `LogWarn`, `LogError`); `Logger.new(out, level:)`, `with_clock(clock)` (adds ISO timestamps), `debug`, `info`, `warn`, `error`, `log(level, message:)`, `enabled(level)` | interpreter, C and LLVM; not wasm (`M1004`, through `Clock`) |
+| `std.regex` | `Regex.compile(pattern) -> Result[Regex, RegexError { message, offset }]`; `is_match`, `find -> Option[Match { start, end, text }]`, `find_all`, `captures -> Option[List[Option[String]]]` (group 0 first), `replace(text, replacement:)` with `$0`..`$9` and `$$`, `split`. Syntax: literals, `.`, `[a-z]`, `[^...]`, `\d \w \s \D \W \S`, `^`, `$`, groups `(...)`, `(?:...)`, `|`, `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}` (up to 1000), lazy `?` suffix. Matching is a Pike VM: time is O(pattern x text), no backtracking (`(a?){30}a{30}` on 30 `a`s is instant) | both |
+| `std.log` | `LogLevel` (`LogDebug`, `LogInfo`, `LogWarn`, `LogError`); `Logger.new(out, level:)`, `with_clock(clock)` (adds ISO timestamps), `debug`, `info`, `warn`, `error`, `log(level, message:)`, `is_enabled(level)` | interpreter, C and LLVM; not wasm (`M1004`, through `Clock`) |
 | `std.csv` | `Csv.parse(text) -> Result[List[List[String]], CsvError]`, `Csv.parse_with(text, opts:)`, `Csv.parse_maps(text)` and `parse_maps_with(text, opts:)` (first row = names, `List[Map[String, String]]`; duplicate names and width mismatches are errors), `Csv.stringify(rows)` and `stringify_with(rows, opts:)`; `CsvOptions { delimiter, same_width }` (delimiter one character other than `"`, LF, CR; panics otherwise); `CsvError { message, line, column }` (1-based line and column of the character that caused it). RFC 4180: quoted fields, `""`, CRLF or LF, a missing final newline, a leading BOM. Empty text has no rows; a blank line is a row of one empty field. Writing quotes a field only when it holds the delimiter, a quote or a line break, or when it is the only field and empty; rows end with CRLF; a row with no fields cannot be written (panics). Linear in the text | both |
 | `std.path` | methods on `Path` (`import std.path.{Path}` loads them): `join(other)`, `parent() -> Option[Path]`, `file_name()`, `stem()`, `extension()` (`Option[String]`), `with_extension(ext)`, `components() -> List[String]`, `is_absolute()`, `normalize()`, `relative_to(base) -> Option[Path]`; lexical POSIX, see the table below | both |
 | `std.compress` | `Deflate`, `Zlib`, `Gzip`: `compress`, `compress_with`, `decompress(data, max_size:)` over `Bytes`; `Gzip.header`; see below | interpreter, C, LLVM |
@@ -319,7 +321,7 @@ product is below 10^18 and column sums keep their high and low halves apart, so 
 | `divmod(d) -> Result[(BigInt, BigInt), String]` | truncated like `Int` (`-7 divmod 2` is `(-3, -1)`); `Err("division by zero")` |
 | `divmod_nonzero(d) -> (BigInt, BigInt)` | the same with `requires` a nonzero divisor |
 | `pow(e)` | `requires e >= 0`; square and multiply |
-| `compare(o) -> Int` (-1/0/1), `eq(o)`, `is_zero()` | `Ord` gives the same order: `<`, `sort`, `Map` keys |
+| `compare(o) -> Int` (-1/0/1), `is_zero()` | `Ord` gives the same order: `<`, `sort`, `Map` keys |
 
 `import std.decimal.{Decimal, Rounding}` gives exact decimals: a `BigInt` unscaled value and a
 `scale` in `0..=38` (value = unscaled / 10^scale). `Rounding` is `HalfEven`, `HalfUp`, `Down`
@@ -327,13 +329,13 @@ product is below 10^18 and column sums keep their high and low halves apart, so 
 
 | Function | Description |
 | --- | --- |
-| `Decimal.parse("12.340") -> Result[Decimal, String]`, `Decimal.from_int(x)` | `[+-][digits][.digits][(e|E)[+-]digits]`, at least one digit, e.g. `.5`, `1.2e5`, `1.25E-3`; more than 38 digits after the point, or an exponent above 1000, is an error |
+| `Decimal.parse("12.340") -> Result[Decimal, String]`, `Decimal.from(x)` | `[+-][digits][.digits][(e|E)[+-]digits]`, at least one digit, e.g. `.5`, `1.2e5`, `1.25E-3`; more than 38 digits after the point, or an exponent above 1000, is an error |
 | `to_string()` | keeps the scale (`"12.340"`) |
 | `add`, `sub`, `neg` | exact, at the larger scale |
 | `mul(o) -> Result[Decimal, String]` | exact; the scales add, and a sum above 38 is an error |
 | `div(o, scale:, mode:) -> Result[Decimal, String]` | rounded to `scale` (`requires 0..=38`); `Err` on division by zero |
 | `round(scale, mode:)` | to any scale `0..=38`; growing the scale is exact |
-| `compare(o)`, `eq(o)`, `is_zero()` | by value: `1.5` equals `1.50` |
+| `compare(o)`, `is_zero()` | by value: `1.5` and `1.50` compare as 0, although `==`, which compares the contents, tells them apart |
 
 ## What is proved
 
@@ -418,7 +420,7 @@ Not annotated: `Instant`'s methods, `parse_iso` (it uses `chars()` and `codes()`
 | `eq` (requires `decimal_wf`) | `@total` | |
 | `is_zero` | `@proved` | true exactly when the unscaled value has no limbs |
 
-No numeric correctness is proved for decimals. Not annotated: `parse` (`codes()`), `from_int` (calls
+No numeric correctness is proved for decimals. Not annotated: `parse` (`codes()`), `from` (calls
 `BigInt.from`, which verified code cannot), `to_string` (`pad_left`), `div` and `round` (their
 rounding helper takes apart a tuple).
 
@@ -451,7 +453,7 @@ where nothing is stored). The buffer doubles when full (at least 8 slots).
 
 | Function | Description | Cost |
 | --- | --- | --- |
-| `Deque.empty()`, `Deque.from_list(xs)` | empty deque; a deque of `xs` in order | O(1); O(n) |
+| `Deque.empty()`, `Deque.from(xs)` | empty deque; a deque of `xs` in order | O(1); O(n) |
 | `d.push_back(x)`, `d.push_front(x)` | add at one end | amortized O(1) |
 | `d.pop_back() -> Option[T]`, `d.pop_front() -> Option[T]` | remove at one end | O(1) |
 | `d.front()`, `d.back()`, `d.get(i) -> Option[T]` | read at an end or at position `i` from the front (`None` out of range) | O(1) |

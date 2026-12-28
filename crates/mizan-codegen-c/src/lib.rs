@@ -32,22 +32,22 @@ pub const BUILTINS: &[&str] = &[
     // std (std.c)
     "chars", "codes", "to_char", "str_find", "replace", "str_slice", "repeat", "pad_left", "pad_right", "format_float",
     "pow", "checked_pow", "gcd", "isqrt", "clamp", "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",
-    "shift_right", "bit_not", "wrapping_add", "wrapping_sub", "wrapping_mul", "to_millis", "dur_plus", "dur_minus", "binary_search",
-    "deduped", "zip", "enumerate", "flat_map", "list_find", "position", "count", "chunks", "windows", "list_slice",
-    "list_sum", "list_sum_float", "list_min", "list_max", "index_of", "compare", "hash",
+    "shift_right", "bit_not", "wrapping_add", "wrapping_sub", "wrapping_mul", "to_millis", "dur_add", "dur_sub", "binary_search",
+    "deduped", "zip", "enumerate", "flat_map", "list_find", "index_where", "count", "chunks", "windows", "list_slice",
+    "list_sum", "list_checked_sum", "list_sum_float", "list_min", "list_max", "index_of", "compare", "hash",
     // concurrency (conc.c)
     "spawn", "map_result", "start", "send", "try_send", "close", "recv", "par_map",
     // sets (maps with unit values) and more map operations (std.c)
     "to_set", "map_get_or", "map_merged", "set_contains", "set_len", "set_is_empty", "set_to_list", "set_union",
     "set_intersection", "set_difference", "set_is_subset",
     // networking (net.c)
-    "str_to_utf8", "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_udp",
+    "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_udp",
     "sock_set_timeout", "sock_clear_timeout", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
     "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
     "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",
     // Bytes (std.c)
     "bytes_len", "bytes_is_empty", "bytes_get", "bytes_slice", "bytes_take", "bytes_skip", "bytes_concat",
-    "bytes_index_of", "bytes_starts_with", "bytes_ends_with", "bytes_to_list", "bytes_to_text",
+    "bytes_index_of", "bytes_starts_with", "bytes_ends_with", "bytes_to_list", "bytes_to_text", "bytes_to_text_lossy",
     "bytes_u16_le", "bytes_u16_be", "bytes_u32_le", "bytes_u32_be", "bytes_i64_le", "bytes_i64_be",
     // std.crypto (crypto.c)
     "crypto_crc32", "crypto_ct_eq",
@@ -146,10 +146,10 @@ pub fn tls_link_args() -> Result<Vec<String>, String> {
 }
 /// Whether the wasm target rejects the built-in `m` as networking (`M1205`).
 pub fn wasm_net_builtin(m: &str) -> bool {
-    m != "str_to_utf8" && ["net_", "sock_", "tcp_", "tcpl_", "udp_", "tls_", "tlsl_"].iter().any(|p| m.starts_with(p))
+    ["net_", "sock_", "tcp_", "tcpl_", "udp_", "tls_", "tlsl_"].iter().any(|p| m.starts_with(p))
 }
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
-pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "str_from_utf8", "clock_fake", "rng_seeded", "env_fake", "fs_fake",
+pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "clock_fake", "rng_seeded", "env_fake", "fs_fake",
     "secure_fake", "bytes_empty", "bytes_from_list", "bytes_from_text", "bytes_zeros"];
 pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "list_sort", "list_sort_by",
     "list_reverse", "list_dedup", "list_append", "map_update", "map_merge", "set_insert", "set_remove",

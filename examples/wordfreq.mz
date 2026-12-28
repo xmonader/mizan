@@ -6,7 +6,6 @@ module wordfreq
 
 import std.cli.{Args}
 import std.fs.{Fs, Path}
-import std.text.{words, lowercase}
 
 type TopN = Nat range 1..=1000
 
@@ -32,8 +31,8 @@ fn parse_args(args: Args) -> Result[Options, AppError] {
 
 fn count(text: String) -> Map[String, Int] {
   var m: Map[String, Int] = Map.empty()
-  for w in words(text) {
-    let k = lowercase(w)
+  for w in text.words() {
+    let k = w.to_lower()
     m[k] = m.get(k).or(0) + 1
   }
   m

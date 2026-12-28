@@ -43,7 +43,7 @@ fn client(net: Net, port: Int) -> Result[String, NetError] {
   while true {
     let chunk = c.read(3)?
     if chunk.is_empty() { return Ok(got) }
-    got = got + String.from_utf8(chunk.to_list())
+    got = got + chunk.to_text_lossy()
   }
   Ok(got)
 }

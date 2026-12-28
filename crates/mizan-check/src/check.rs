@@ -109,7 +109,6 @@ pub(crate) struct Ck<'a> {
     fns: HashMap<String, (Sig, &'a FnDecl)>,
     traits: HashMap<String, TraitInfo<'a>>,
     impls: BTreeMap<(String, String), ImplInfo<'a>>,
-    std_fns: HashSet<String>,
     /// The source file of `std.crypto`, the one place its primitive methods can be named.
     crypto_file: Option<u16>,
     ann: Annotations,
@@ -177,7 +176,6 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         fns: HashMap::new(),
         traits: HashMap::new(),
         impls: BTreeMap::new(),
-        std_fns: HashSet::new(),
         crypto_file: modules
             .iter()
             .find(|m| m.name.as_ref().is_some_and(|n| n[..] == ["std", "crypto"]))
@@ -538,7 +536,6 @@ impl<'a> Ck<'a> {
         for imp in &m.imports {
             let path = imp.path.join(".");
             let table: &[&str] = match path.as_str() {
-                "std.text" => &["words", "lines", "lowercase", "uppercase", "trim", "split", "contains", "starts_with", "ends_with"],
                 "std.fs" => &["Fs", "FsRead", "Path"],
                 "std.path" => &["Path"],
                 "std.cli" => &["Args"],
@@ -568,8 +565,6 @@ impl<'a> Ck<'a> {
             for (n, sp) in &imp.names {
                 if !table.contains(&n.as_str()) && !self.std_items.get(&path).is_some_and(|v| v.contains(n)) {
                     self.err("M0103", *sp, format!("module `{path}` has no item `{n}`"));
-                } else if path == "std.text" {
-                    self.std_fns.insert(n.clone());
                 }
             }
         }
@@ -2649,10 +2644,6 @@ impl<'a> Ck<'a> {
             self.ann.res.insert(e.id, Res::Variant { enum_name: en, variant: name.to_string() });
             return t;
         }
-        if self.std_fns.contains(name) {
-            self.err("M0203", e.span, format!("`{name}` must be called; pass `fn(x) => {name}(x)` to use it as a value"));
-            return Ty::Error;
-        }
         if self.is_type_name(name) {
             self.err("M0101", e.span, format!("`{name}` is a type, not a value"));
             return Ty::Error;
@@ -2899,7 +2890,7 @@ impl<'a> Ck<'a> {
             }
             _ => {}
         }
-        if self.std_fns.contains(name) || piped {
+        if piped {
             if args.is_empty() {
                 self.err("M0202", e.span, format!("`{name}` needs a receiver argument"));
                 return Ty::Error;
@@ -3568,7 +3559,7 @@ impl<'a> Ck<'a> {
             (Str, "chars") => (vec![], Ty::list(Str)),
             (Str, "hash") => (vec![], Int),
             (Str, "words") | (Str, "lines") => (vec![], Ty::list(Str)),
-            (Str, "lowercase" | "uppercase" | "trim" | "to_string") => (vec![], Str),
+            (Str, "trim" | "to_string") => (vec![], Str),
             (Str, "contains" | "starts_with" | "ends_with") => (vec![Str], Bool),
             (Int, "abs") => (vec![], Int),
             (Int, "min" | "max") => (vec![Int], Int),
@@ -3605,7 +3596,6 @@ impl<'a> Ck<'a> {
             }
             (List(t), "take" | "skip") => (vec![Int], List(t.clone())),
             (List(t), "concat") => (vec![List(t.clone())], List(t.clone())),
-            (List(_), "indices") => (vec![], Range),
             (List(t), "join") => {
                 if !self.unify(t, &Str) {
                     self.err("M0305", e.span, "`join` needs a List[String]");

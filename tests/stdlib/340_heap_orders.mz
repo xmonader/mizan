@@ -3,7 +3,7 @@
 // expect-output: ["c", "a", "b"] ["b", "a", "c"]
 // expect-output: Some(Job(name: "a", due: 2))
 // expect-output: Heap(items: [0, 1, 2, 3], max_first: false) Heap(items: [1, 3, 2], max_first: false) false true
-// expect-output: [Some(6), Some(6)]
+// expect-output: [6, 6]
 // std.heap: the order is that of `sort`, so it is total for Float64 too, follows `order_key` and tuples,
 // and `max` turns it round. A heap holds no function, so it can be displayed, compared, kept in a
 // constant and given to a task.

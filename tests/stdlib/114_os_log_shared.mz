@@ -8,7 +8,7 @@ import std.time.{Clock}
 fn main(sys: System) -> Unit {
   let real = Logger.new(sys.out, level: LogError).with_clock(sys.clock)
   real.info("hidden")
-  sys.out.print_line("${real.enabled(LogError)}")
+  sys.out.print_line("${real.is_enabled(LogError)}")
   let c = Clock.fake(0)
   let a = Logger.new(sys.out, level: LogInfo).with_clock(c)
   let b = a

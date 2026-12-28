@@ -227,8 +227,8 @@ BI(wrapping_add) { UNUSED; return mz_bits(r, (uint64_t)r.u.i + (uint64_t)a0.u.i)
 BI(wrapping_sub) { UNUSED; return mz_bits(r, (uint64_t)r.u.i - (uint64_t)a0.u.i); }
 BI(wrapping_mul) { UNUSED; return mz_bits(r, (uint64_t)r.u.i * (uint64_t)a0.u.i); }
 BI(to_millis) { UNUSED; return mz_int(r.u.i); }
-BI(dur_plus) { UNUSED; int64_t v; if (__builtin_add_overflow(r.u.i, a0.u.i, &v)) mz_panicf(site, "duration overflow"); return mz_dur(v); }
-BI(dur_minus) { UNUSED; int64_t v; if (__builtin_sub_overflow(r.u.i, a0.u.i, &v)) mz_panicf(site, "duration overflow"); return mz_dur(v); }
+BI(dur_add) { UNUSED; int64_t v; if (__builtin_add_overflow(r.u.i, a0.u.i, &v)) mz_panicf(site, "duration overflow"); return mz_dur(v); }
+BI(dur_sub) { UNUSED; int64_t v; if (__builtin_sub_overflow(r.u.i, a0.u.i, &v)) mz_panicf(site, "duration overflow"); return mz_dur(v); }
 
 #define LIST_RECV(what) NEED(r.t == T_LIST, what); MzVec *L = VEC(r)
 BI(binary_search) {
@@ -280,8 +280,8 @@ BI(list_find) {
     for (int64_t i = 0; i < L->len; i++) { V args[1] = {mz_dup(L->a[i])}; V b = mz_call(a0, args, site); if (b.u.i) return mz_some(mz_dup(L->a[i])); }
     return mz_none();
 }
-BI(position) {
-    UNUSED; LIST_RECV("position");
+BI(index_where) {
+    UNUSED; LIST_RECV("index_where");
     for (int64_t i = 0; i < L->len; i++) { V args[1] = {mz_dup(L->a[i])}; V b = mz_call(a0, args, site); if (b.u.i) return mz_some(mz_int(i)); }
     return mz_none();
 }
@@ -330,17 +330,27 @@ static V mz_extreme(V r, int want, const char *site) {
 }
 BI(list_min) { UNUSED; NEED(r.t == T_LIST, "min"); return mz_extreme(r, -1, site); }
 BI(list_max) { UNUSED; NEED(r.t == T_LIST, "max"); return mz_extreme(r, 1, site); }
+static int mz_sum(MzVec *l, int64_t *acc) {
+    *acc = 0;
+    for (int64_t i = 0; i < l->len; i++) if (__builtin_add_overflow(*acc, mz_toi(l->a[i]), acc)) return 0;
+    return 1;
+}
 BI(list_sum) {
     UNUSED; LIST_RECV("sum");
-    int64_t acc = 0;
-    for (int64_t i = 0; i < L->len; i++) if (__builtin_add_overflow(acc, mz_toi(L->a[i]), &acc)) return mz_none();
-    return mz_some(mz_int(acc));
+    int64_t acc;
+    if (!mz_sum(L, &acc)) mz_panic(site, "integer overflow: the sum of the list");
+    return mz_int(acc);
+}
+BI(list_checked_sum) {
+    UNUSED; LIST_RECV("checked_sum");
+    int64_t acc;
+    return mz_sum(L, &acc) ? mz_some(mz_int(acc)) : mz_none();
 }
 BI(list_sum_float) {
     UNUSED; LIST_RECV("sum");
     double acc = 0.0;
     for (int64_t i = 0; i < L->len; i++) acc += L->a[i].u.f;
-    return mz_some(mz_float(acc));
+    return mz_float(acc);
 }
 
 /* Static functions of built-in types (`mz_s_<name>`). */

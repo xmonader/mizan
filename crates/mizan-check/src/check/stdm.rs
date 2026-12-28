@@ -62,6 +62,7 @@ impl<'a> Ck<'a> {
                     "starts_with" | "ends_with" => pure(vec![bytes()], Bool, &res),
                     "to_list" => pure(vec![], Ty::list(Int), &res),
                     "to_text" => pure(vec![], Ty::result(Str, Str), &res),
+                    "to_text_lossy" => pure(vec![], Str, &res),
                     "u16_le" | "u16_be" | "u32_le" | "u32_be" | "i64_le" | "i64_be" => pure(vec![Int], Ty::option(Int), &res),
                     "push" | "push_u16_le" | "push_u16_be" | "push_u32_le" | "push_u32_be" | "push_i64_le" | "push_i64_be" => change(vec![Int]),
                     "append" => change(vec![bytes()]),
@@ -69,7 +70,6 @@ impl<'a> Ck<'a> {
                 }
             }
             (Named(p, _), "is_null") if p == "Ptr" => pure(vec![], Bool, "ptr_is_null"),
-            (Str, "to_utf8") => pure(vec![], Ty::list(Int), "str_to_utf8"),
             (Str, "find") => pure(vec![Str], Ty::option(Int), "str_find"),
             (Str, "replace") => pure(vec![Str, Str], Str, "replace"),
             (Str, "slice") => pure(vec![Int, Int], Str, "str_slice"),
@@ -99,8 +99,8 @@ impl<'a> Ck<'a> {
             (Float, "format") => pure(vec![Int], Str, "format_float"),
             (Float, "is_nan") => pure(vec![], Bool, "is_nan"),
             (Duration, "to_millis") => pure(vec![], Int, "to_millis"),
-            (Duration, "plus") => pure(vec![Duration], Duration, "dur_plus"),
-            (Duration, "minus") => pure(vec![Duration], Duration, "dur_minus"),
+            (Duration, "add") => pure(vec![Duration], Duration, "dur_add"),
+            (Duration, "sub") => pure(vec![Duration], Duration, "dur_sub"),
             // A verb changes the list in place; its participle leaves it alone and returns a new one.
             (List(t), "sort" | "sorted" | "reverse" | "reversed" | "dedup" | "deduped" | "sort_by" | "sorted_by") => {
                 let mut ps = vec![];
@@ -135,7 +135,7 @@ impl<'a> Ck<'a> {
                 pure(vec![f(vec![(**t).clone()], Ty::list(u.clone()))], Ty::list(u), "flat_map")
             }
             (List(t), "find") => pure(vec![f(vec![(**t).clone()], Bool)], Ty::Option(t.clone()), "list_find"),
-            (List(t), "position") => pure(vec![f(vec![(**t).clone()], Bool)], Ty::option(Int), "position"),
+            (List(t), "index_where") => pure(vec![f(vec![(**t).clone()], Bool)], Ty::option(Int), "index_where"),
             (List(t), "count") => pure(vec![f(vec![(**t).clone()], Bool)], Int, "count"),
             (List(t), "chunks" | "windows") => pure(vec![Int], Ty::list(List(t.clone())), name),
             (List(t), "slice") => pure(vec![Int, Int], List(t.clone()), "list_slice"),
@@ -158,7 +158,11 @@ impl<'a> Ck<'a> {
                         "list_sum"
                     }
                 };
-                pure(vec![], Ty::Option(t.clone()), res)
+                pure(vec![], (**t).clone(), res)
+            }
+            (List(t), "checked_sum") if matches!(self.resolve(t), Int | Var(_) | Error) => {
+                self.unify(t, &Int);
+                pure(vec![], Ty::option(Int), "list_checked_sum")
             }
             (List(t), "to_set") => {
                 self.need(t, "Ord", "a `Set` element", e.span);
@@ -301,7 +305,6 @@ impl<'a> Ck<'a> {
         let (ps, ret, res): (Vec<Ty>, Ty, &str) = match (tn, name) {
             ("Float64", "parse") => (vec![Ty::Str], Ty::result(Ty::Float, Ty::Str), "parse_float"),
             ("Bool", "parse") => (vec![Ty::Str], Ty::result(Ty::Bool, Ty::Str), "parse_bool"),
-            ("String", "from_utf8") => (vec![Ty::list(Ty::Int)], Ty::Str, "str_from_utf8"),
             ("String", "from_codes") => (vec![Ty::list(Ty::Int)], Ty::Str, "from_codes"),
             ("Bytes", "empty") => (vec![], Ty::named("Bytes"), "bytes_empty"),
             ("Bytes", "from_list") => (vec![Ty::list(Ty::Int)], Ty::result(Ty::named("Bytes"), Ty::Str), "bytes_from_list"),

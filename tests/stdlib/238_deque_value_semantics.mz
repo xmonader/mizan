@@ -7,7 +7,7 @@
 import std.deque.{Deque}
 
 fn main(sys: System) -> Unit {
-  var a = Deque.from_list([1, 2, 3])
+  var a = Deque.from([1, 2, 3])
   var b = a
   b.push_front(0)
   b.push_back(4)

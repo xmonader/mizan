@@ -1,8 +1,7 @@
 // expect-fail: M0910
 // expect-stderr: method `.sort()` is not supported
 // The verifier does not model sorting in place, so it must not believe the list is unchanged.
-@proved
-fn first(a: Int, b: Int) -> Int
+@proved fn first(a: Int, b: Int) -> Int
   requires a > b
   ensures result == a
 {

@@ -45,8 +45,6 @@ enum AskError {
 record Full {
   capacity: Int
 }
-
-fn abs(x: Int) -> Int = if x < 0 { -x } else { x }
 "#;
 
 /// What a name, call or member access resolved to. Types may mention type parameters of

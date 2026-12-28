@@ -1,0 +1,8 @@
+// expect-output: None
+// expect-panic: integer overflow: the sum of the list
+// `sum` panics on overflow like `+`; `checked_sum` gives `None`.
+fn main(sys: System) -> Unit {
+  let xs = [9223372036854775807, 1]
+  sys.out.print_line("${xs.checked_sum()}")
+  sys.out.print_line("${xs.sum()}")
+}

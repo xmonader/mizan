@@ -9,7 +9,7 @@ fn main(sys: System) -> Result[Unit, String] {
   sys.out.print_line(a.sub(b).to_string())
   let x = BigInt.parse("1000000000000000000000000000000")?
   let y = BigInt.parse("1000000000000000000000000000001")?
-  sys.out.print_line("${x.sub(y).to_string()} ${x.compare(y)} ${x.sub(y).add(y).eq(x)}")
+  sys.out.print_line("${x.sub(y).to_string()} ${x.compare(y)} ${x.sub(y).add(y) == x}")
   let z = a.sub(a)
   sys.out.print_line("${z.to_string()} ${z.neg().negative}")
   Ok(())

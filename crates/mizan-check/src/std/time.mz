@@ -355,9 +355,9 @@ fn tm_parse(text: String) -> Result[DateTime, String] {
 }
 
 impl Instant {
-  fn plus(self, d: Duration) -> Instant = Instant(unix_millis: self.unix_millis + d.to_millis())
+  fn add(self, d: Duration) -> Instant = Instant(unix_millis: self.unix_millis + d.to_millis())
 
-  fn minus(self, d: Duration) -> Instant = Instant(unix_millis: self.unix_millis - d.to_millis())
+  fn sub(self, d: Duration) -> Instant = Instant(unix_millis: self.unix_millis - d.to_millis())
 
   fn since(self, earlier: Instant) -> Duration = (self.unix_millis - earlier.unix_millis).millis
 

@@ -5,5 +5,5 @@ pub record Pt {
 }
 
 impl Pt {
-  fn norm(self) -> Int = abs(self.x)
+  fn norm(self) -> Int = self.x.abs()
 }
