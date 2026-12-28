@@ -23,7 +23,22 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
 - **Same value model as the interpreter.** A value is a 16-byte tagged word. Strings, lists, tuples,
   maps, records, variants, ranges and closures are heap objects with a reference count. Every mutation
   goes through a helper that copies a shared object first (copy on write, in place when the count is 1),
-  so `var b = a; b.push(1)` never changes `a`. Literals and function values are immortal objects.
+  so `var b = a; b.push(1)` never changes `a`. Literals, function values and variants without fields
+  are immortal objects.
+- **Scalars of known type are unboxed.** Where the static type (after monomorphization, and with
+  refinement and `distinct` types resolved) is `Int`, `Float64`, `Bool`, a sized integer or `Duration`,
+  the generated C reads and writes the payload of the value only and never counts references; the C
+  compiler then keeps such variables in registers. Parameters and results of those types are passed as
+  `int64_t` and `double`. List and `Bytes` indexing, pushes, record fields and tuple items use the static type too: one bounds
+  check, one uniqueness test, a constant offset. No check is dropped. Elements stay 16-byte tagged
+  words in memory, and values cross function values and `dyn` calls tagged.
+- **Updates in place.** Besides `inout`, field and index updates and `push`: `s = s + a + b` and
+  `place += text` grow a string nothing else refers to (with spare room, so a loop that appends is
+  linear), and `x = x with { ... }` changes a record without invariants, or a map, once every new value
+  is computed.
+- **Maps and sets** are sorted sequences of entries under the interpreter's total order, cut into
+  leaves of at most 128: a lookup is two binary searches, an insertion or removal moves part of one leaf (and, when a leaf
+  splits or empties, part of the list of leaves). A `for (k, v) in m` loop reads the entries in place.
 - **Generics are monomorphized.** Each function or method is compiled once per distinct substitution of
   its type parameters, so trait-static calls such as `T.empty()` and refinement checks of generic aliases
   are resolved at compile time.
@@ -34,8 +49,7 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
   `match`, the call depth limit of 10 000. Panic text, `where x = ...` notes and the source snippet are
   the interpreter's, byte for byte (source locations are rendered at compile time), and the exit status
   is 1. `main` returning `Err(e)` prints `error: main returned Err(e)` and exits 1.
-- **Same output.** Value display (including floats as Rust prints them), map order (maps are sorted
-  vectors under the interpreter's total order), stable sorting, string splitting/trimming with Unicode
+- **Same output.** Value display (including floats as Rust prints them), map order (the interpreter's total order), stable sorting, string splitting/trimming with Unicode
   whitespace, argument parsing (`flag`, `positional`) and `read_text` errors follow the interpreter.
 - **Same schedule, when asked.** Native programs run tasks in parallel by default (below). With
   `MIZAN_SCHEDULE=deterministic`, or when built with `--schedule deterministic`, tasks are coroutines
@@ -76,10 +90,11 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
 | `mizan test` blocks and trait-law property tests | not compiled: use `mizan test` |
 | `lowercase` / `uppercase` | supported: full Unicode case mapping, as in the interpreter |
 
-Known differences that cannot change output of a correct program: a temporary that is live when
-`return`, `break`, `continue` or `?` leaves an expression early may be freed late or not at all (memory,
-not behaviour; reference counts only ever err upward, which can cost an extra copy but never shares a
-mutation). On non-Unix systems the program runs on the main thread's default stack.
+Known differences that cannot change output of a correct program: when `return`, `break`, `continue`
+or `?` leaves an expression, the values it had computed are released, but a few (the arguments of a
+`dyn` call, an owned key of an assignment) may not be, and a panic caught by a scope releases only
+resources (memory, not behaviour; reference counts only ever err upward, which can cost an extra copy
+but never shares a mutation). On non-Unix systems the program runs on the main thread's default stack.
 
 ## Concurrency
 
@@ -160,7 +175,7 @@ printing a capability shows (`<Rng(1)>`) follow the order in which tasks created
 It is skipped with a note when no C compiler is found. It prints its counts and every rejected
 program. The binaries run with `MIZAN_SCHEDULE=deterministic`. Now:
 
-- **207 programs compiled and matched the interpreter, 0 mismatches**, including every concurrent
+- **311 programs compiled and matched the interpreter, 0 mismatches**, including every concurrent
   program (tasks, `map_result`, task panics, actors and their invariants and failures, deadlines,
   `select`, the deadlock report, cancellation, `par_map`), every resource program (drops on panic
   and cancellation among them), the networking programs
@@ -168,7 +183,7 @@ program. The binaries run with `MIZAN_SCHEDULE=deterministic`. Now:
   UTF-8), the capability programs (`tests/stdlib/35`-`45`, `53`, `103`-`114`) and the TLS programs (`tests/stdlib/90`-`92`, a TLS 1.3 server and client and HTTPS in
   one program, `tests/conformance/201`).
 - none is rejected as unsupported.
-- 55 programs are not run: they expect a compile error or are `mizan test` programs.
+- 61 programs are not run: they expect a compile error or are `mizan test` programs.
 
 `crates/mizan-cli/tests/net.rs` runs each of its programs (TCP echo between tasks, UDP, HTTP
 client and server in one program, chunked bodies from a Rust server, 400/413/431 from a Mizan
@@ -177,16 +192,24 @@ output from all three.
 
 ## Benchmarks
 
-Measured on the development machine (4 cores, GCC 13.3, `mizan` built with `cargo build --release`,
-native binaries with `--release`), wall time of the whole process, three runs each:
+The programs in `bench/`, built and timed by `bench/run.sh`: user CPU time of the whole process, the
+smallest of three runs on a loaded 12-core x86-64 machine (GCC 13.3, LLVM 18.1.3). `mizan run`
+takes 2.0 s for `fib` and 1.8 s for `loops`.
 
-| Program | `mizan run` | native | speed-up |
-|---|---|---|---|
-| `fib(30)` (naive recursion, 1.3 M checked calls) | 0.89 / 1.05 / 1.24 s | 0.012 / 0.012 / 0.013 s | ~80x |
-| loop-heavy: 1 M `push`, a `for` over the list with map updates, a `map`/`with` pipeline | 0.94 / 0.97 / 1.00 s | 0.050 / 0.050 / 0.072 s | ~18x |
+| Program | C backend `--release` | LLVM `-O2` |
+|---|---|---|
+| `ints`: Collatz chains, primes by trial division, xorshift on `UInt32` | 195 ms | 197 ms |
+| `lists`: a sieve of 2 000 000, a 120 x 120 matrix product, an insertion sort | 72 ms | 81 ms |
+| `bytes`: reading, writing and pushing `Bytes` | 190 ms | 168 ms |
+| `records`: fields of records in a list, `with` | 229 ms | 218 ms |
+| `strings`: interpolation, 60 000 appends, `split`, `join` | 135 ms | 141 ms |
+| `maps`: insert, look up, update, remove, iterate, 30 000 keys | 247 ms | 320 ms |
+| `closures`: pipelines over 200 000 elements, `Option` chains | 128 ms | 140 ms |
+| `compress`: `std.compress` over 4 MB | 1375 ms | 1062 ms |
+| `loops`: 1 M `push`, `for` with map updates, a `map`/`with` pipeline | 83 ms | 98 ms |
+| `fib`: `fib(30)`, 1.3 M checked calls | 6 ms | 7 ms |
 
-The loop program keeps every check (overflow, bounds, copy on write); its time is dominated by the
-million map updates through the sorted-vector map.
+Every check stays on: overflow, bounds, contracts, copy on write.
 
 ## Not done yet
 
@@ -198,6 +221,7 @@ million map updates through the sorted-vector map.
 - The scope's `deadline` is not passed down to socket operations (as in the interpreter).
 - A task's stack is 64 MiB (the main program's is 1 GiB): recursion close to the 10 000-call limit
   inside a task with very large frames could overflow it.
-- Unboxed, per-type layouts: values stay uniformly tagged even where the static type is known (arithmetic
-  on known `Int`s skips reference counting but still checks tags).
-- A hash map; `Map` is a sorted vector (O(log n) lookup, O(n) insertion).
+- Per-type layouts in memory: list elements, record fields and captured values stay 16-byte tagged words,
+  also where the static type is a scalar.
+- A pattern or loop variable that holds a string, list, record or other object counts a reference
+  even where a borrow would do; building `Some(x)`, a tuple or a record allocates.
