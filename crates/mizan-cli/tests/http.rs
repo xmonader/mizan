@@ -9,6 +9,7 @@ use loopback::{backends, command, connect, exchange, finish, free_port, out, run
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 fn installed(tool: &str) -> bool {
     let ok = Command::new(tool).arg("--version").output().is_ok_and(|o| o.status.success());
@@ -81,7 +82,7 @@ fn listener() -> (TcpListener, u16) {
 
 // ---- a server and a client in one program ----
 
-const HTTP_PAIR: &str = r#"import std.http.{Request, Response, HttpError, HttpLimits, HttpHeaders, HttpRouter, HttpClient, HttpCall, HttpDownload, http_get, http_post, http_read, http_serve_on}
+const HTTP_PAIR: &str = r#"import std.http.{Request, Response, HttpError, HttpServer, HttpHeaders, HttpRouter, HttpClient, HttpCall, HttpDownload, http_get, http_post}
 import std.json.{Json}
 import std.net.{Net, TcpListener}
 
@@ -125,7 +126,7 @@ fn streamed(net: Net, url: String, data: Bytes) -> Result[String, HttpError] {
   var got = Bytes.empty()
   var pieces = 0
   while true {
-    match http_read(inout d)? {
+    match d.read()? {
       Some(p) => {
         pieces += 1
         got.append(p)
@@ -133,7 +134,7 @@ fn streamed(net: Net, url: String, data: Bytes) -> Result[String, HttpError] {
       None => break
     }
   }
-  let after = http_read(inout d)?
+  let after = d.read()?
   Ok("${d.status} ${got == data} ${got.len()} ${pieces > 1} ${after == None}")
 }
 
@@ -145,7 +146,7 @@ fn run(out: Out, net: Net, l: TcpListener) -> Result[Unit, HttpError] {
     big.append(big)
   }
   scope(deadline: 120.seconds) { s =>
-    let srv = s.spawn(fn() => http_serve_on(l, handler: fn(req) => r.handle(req), max_requests: Some(11), limits: HttpLimits.standard()))
+    let srv = s.spawn(fn() => HttpServer.new().with_max_requests(11).serve(l, handler: fn(req) => r.handle(req)))
     say(out, s: show(http_get(net, url: base + "/users/a%2Fb%20c?q=x+y&q=%26%3D#frag")))
     say(out, s: show(HttpClient.new().send(net, call: HttpCall.get(base + "/users/7?q=1").with_query("q", value: "a b&c=d/é"))))
     say(out, s: show(http_get(net, url: base + "/files/a/b%20c/")))
@@ -201,7 +202,7 @@ fn server_router_and_client_in_one_program() {
 
 // ---- the client against hand-written responses ----
 
-const CLIENT: &str = r#"import std.http.{Response, HttpError, HttpHeaders, HttpClient, HttpCall, http_get, http_read}
+const CLIENT: &str = r#"import std.http.{Response, HttpError, HttpHeaders, HttpClient, HttpCall, http_get}
 import std.net.{Net}
 
 fn say(out: Out, s: String) {
@@ -221,7 +222,7 @@ fn stream(net: Net, url: String) -> String {
   var out = ""
   var errors = 0
   while errors < 2 {
-    match http_read(inout d) {
+    match d.read() {
       Ok(o) => match o {
         Some(p) => { out = out + "${p} " }
         None => break
@@ -300,7 +301,7 @@ fn client_parses_responses_strictly() {
 
 // ---- header injection ----
 
-const INJECT: &str = r#"import std.http.{Request, Response, HttpError, HttpHeaders, HttpClient, HttpCall, HttpLimits, http_get, http_serve_on}
+const INJECT: &str = r#"import std.http.{Request, Response, HttpError, HttpHeaders, HttpClient, HttpCall, HttpServer, http_get}
 import std.net.{Net, TcpListener}
 
 fn say(out: Out, s: String) {
@@ -340,7 +341,7 @@ fn tried(name: String, value: String) -> String = match HttpHeaders.empty().try_
 fn run(out: Out, net: Net, l: TcpListener) {
   let base = "http://127.0.0.1:${l.port()}"
   scope(deadline: 20.seconds) { s =>
-    let srv = s.spawn(fn() => http_serve_on(l, handler: hello, max_requests: Some(3), limits: HttpLimits.standard()))
+    let srv = s.spawn(fn() => HttpServer.new().with_max_requests(3).serve(l, handler: hello))
     say(out, s: show(http_get(net, url: base + "/?next=a%0D%0Ax-evil:%201")))
     say(out, s: show(http_get(net, url: base + "/try?next=a%0D%0Ax-evil:%201")))
     say(out, s: show(http_get(net, url: base + "/status")))
@@ -414,7 +415,7 @@ fn main(sys: System) -> Unit {
 
 fn server_src(port: u16, n: usize) -> String {
     format!(
-        r#"import std.http.{{Request, Response, HttpLimits, http_serve_on}}
+        r#"import std.http.{{Request, Response, HttpServer}}
 import std.net.{{Net}}
 
 fn echo(req: Request) -> Response = Response.text(200, body: req.method + " " + req.path + " ${{req.body.len()}}")
@@ -426,7 +427,7 @@ fn say(out: Out, s: String) {{
 fn main(sys: System) -> Unit {{
   let out = sys.out
   match sys.net.listen("127.0.0.1:{port}") {{
-    Ok(l) => match http_serve_on(l, handler: echo, max_requests: Some({n}), limits: HttpLimits.standard().with_max_body(1000)) {{
+    Ok(l) => match HttpServer.new().with_max_requests({n}).with_max_body(1000).serve(l, handler: echo) {{
       Ok(u) => say(out, s: "served")
       Err(e) => say(out, s: "error: " + e.message())
     }}
@@ -535,9 +536,9 @@ fn server_refuses_ambiguous_requests() {
     }
 }
 
-// ---- keep-alive, HEAD, 204 and 304, several workers ----
+// ---- keep-alive, HEAD, 204 and 304, held connections ----
 
-const KEEP: &str = r#"import std.http.{Request, Response, HttpError, HttpLimits, http_serve_on}
+const KEEP: &str = r#"import std.http.{Request, Response, HttpError, HttpServer}
 import std.net.{Net, TcpListener}
 
 fn say(out: Out, s: String) {
@@ -554,12 +555,11 @@ fn handle(req: Request) -> Response = if req.path == "/204" {
   Response.text(200, body: "at " + req.path).with_header("content-length", value: "999")
 }
 
-fn serve(l: TcpListener, n: Int) -> Result[Unit, HttpError] = http_serve_on(l, handler: handle, max_requests: Some(n), limits: HttpLimits(max_header_bytes: 8192, max_body_bytes: 100, read_timeout: 2.seconds, idle_timeout: 300.millis, max_requests_per_connection: 8))
+fn serve(l: TcpListener, n: Int) -> Result[Unit, HttpError] = HttpServer.new().with_max_requests(n).with_max_body(100).with_header_timeout(2.seconds).with_io_timeout(2.seconds).with_idle_timeout(300.millis).with_max_requests_per_connection(8).serve(l, handler: handle)
 
 fn run(out: Out, l: TcpListener) {
   scope(deadline: 60.seconds) { s =>
     let first = s.spawn(fn() => serve(l, n: COUNT))
-    WORKERS
     match first.join() {
       Ok(_) => say(out, s: "served")
       Err(e) => say(out, s: e.message())
@@ -587,7 +587,7 @@ fn server_keeps_connections_and_sends_no_body_where_none_belongs() {
     let ok = |body: &str, conn: &str| format!("HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\n{conn}\r\n{body}", body.len());
     for b in backends() {
         let port = free_port();
-        let src = KEEP.replace("PORT", &port.to_string()).replace("COUNT", "19").replace("    WORKERS\n", "");
+        let src = KEEP.replace("PORT", &port.to_string()).replace("COUNT", "19");
         let child = spawn(b, &format!("keep_{b:?}"), &src);
         // Five requests written at once on one connection, answered in order.
         let all = [
@@ -633,19 +633,15 @@ fn server_keeps_connections_and_sends_no_body_where_none_belongs() {
 /// The same listener served by two tasks: an idle connection held by one does not stop the
 /// other.
 #[test]
-fn several_workers_share_a_listener() {
+fn a_held_connection_does_not_block_another() {
     for b in backends() {
         let port = free_port();
-        let src = KEEP
-            .replace("PORT", &port.to_string())
-            .replace("COUNT", "1")
-            .replace("idle_timeout: 300.millis", "idle_timeout: 20.seconds")
-            .replace("    WORKERS\n", "    let second = s.spawn(fn() => serve(l, n: 1))\n");
-        let child = spawn(b, &format!("workers_{b:?}"), &src);
+        let src = KEEP.replace("PORT", &port.to_string()).replace("COUNT", "2").replace("idle_timeout(300.millis)", "idle_timeout(20.seconds)");
+        let child = spawn(b, &format!("held_{b:?}"), &src);
         // The first connection sends half a request and waits while the second is answered.
         let mut held = connect(port);
         held.write_all(b"GET /held HTTP/1.1\r\n").unwrap();
-        let other = talk(port, "GET /other HTTP/1.1\r\nHost: x\r\n\r\n");
+        let other = talk(port, "GET /other HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
         assert!(other.ends_with("at /other"), "{b:?} {other}");
         held.write_all(b"Host: x\r\n\r\n").unwrap();
         let mut got = String::new();
@@ -934,7 +930,7 @@ fn binary_bodies_against_a_python_server() {
     }
 }
 
-const BINARY_SERVER: &str = r#"import std.http.{Request, Response, HttpLimits, http_serve_on}
+const BINARY_SERVER: &str = r#"import std.http.{Request, Response, HttpServer}
 import std.net.{Net}
 
 fn say(out: Out, s: String) {
@@ -946,7 +942,7 @@ fn echo(req: Request) -> Response = Response.bytes(200, body: req.body)
 fn main(sys: System) -> Unit {
   let out = sys.out
   match sys.net.listen("127.0.0.1:PORT") {
-    Ok(l) => match http_serve_on(l, handler: echo, max_requests: Some(COUNT), limits: HttpLimits.standard().with_max_body(8388608)) {
+    Ok(l) => match HttpServer.new().with_max_requests(COUNT).with_max_body(8388608).serve(l, handler: echo) {
       Ok(u) => say(out, s: "served")
       Err(e) => say(out, s: e.message())
     }
@@ -1008,6 +1004,413 @@ fn binary_bodies_from_python_and_curl_clients() {
             // curl asks before it sends a large body.
             let head = String::from_utf8_lossy(&o.stderr);
             assert!(head.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n"), "{b:?} {head}");
+        }
+        assert_eq!(finish(child).trim(), "served", "{b:?}");
+    }
+}
+
+// ---- deadlines, concurrency, panics, streaming, IPv6 ----
+
+/// Send `pre`, then `piece` again and again, until the server closes. Returns what it sent back
+/// and how long the connection lasted.
+fn drip(port: u16, pre: &[u8], piece: &[u8]) -> (String, Duration) {
+    let mut s = connect(port);
+    let start = Instant::now();
+    s.write_all(pre).unwrap();
+    s.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    while start.elapsed() < Duration::from_secs(20) {
+        match s.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                let _ = s.write_all(piece);
+            }
+            Err(_) => break,
+        }
+    }
+    (String::from_utf8_lossy(&got).into_owned(), start.elapsed())
+}
+
+const PLAIN: &str = "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+
+const SLOW: &str = r#"import std.http.{Request, Response, HttpServer}
+
+fn say(out: Out, s: String) {
+  let _ = out.print_line(s)
+}
+
+fn hello(req: Request) -> Response = Response.text(200, body: "got ${req.body.len()}")
+
+fn main(sys: System) -> Unit {
+  let server = HttpServer.new().with_header_timeout(1.seconds).with_body_timeout(1.seconds).with_max_connections(4).with_max_requests(COUNT)
+  match sys.net.listen("127.0.0.1:PORT") {
+    Ok(l) => match server.serve(l, handler: hello) {
+      Ok(_) => say(sys.out, s: "served")
+      Err(e) => say(sys.out, s: e.message())
+    }
+    Err(e) => say(sys.out, s: e.message())
+  }
+}
+"#;
+
+#[test]
+fn slow_clients_are_cut_off_and_do_not_block_others() {
+    for (b, schedule) in backends().into_iter().flat_map(|b| [(b, "parallel"), (b, "deterministic")]) {
+        let port = free_port();
+        let p = write_prog(&format!("slow_{b:?}_{schedule}"), &SLOW.replace("PORT", &port.to_string()).replace("COUNT", "17"));
+        let mut c = command(b, &p);
+        let child = c.env("MIZAN_SCHEDULE", schedule).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let bounded = |t: Duration| t >= Duration::from_millis(900) && t < Duration::from_secs(8);
+        // A request line and headers that never end, then bodies that never end.
+        for (pre, piece) in [
+            ("GET / HTTP/1.1\r\nHost: x\r\nX: ", "a"),
+            ("G", "a"),
+            ("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n", "a"),
+            ("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nffff\r\n", "a"),
+        ] {
+            let (got, t) = drip(port, pre.as_bytes(), piece.as_bytes());
+            assert!(got.starts_with("HTTP/1.1 408 ") && bounded(t), "{b:?} {schedule} {pre:?}: {t:?} {got}");
+        }
+        // Nothing at all: closed without an answer, and not counted against the budget.
+        let (got, t) = drip(port, b"", b"");
+        assert!(got.is_empty() && bounded(t), "{b:?} {schedule}: {t:?} {got}");
+        // Three of the four slots held: the fourth is served at once.
+        let slow = |n: usize| (0..n).map(|_| std::thread::spawn(move || drip(port, b"GET / HTTP/1.1\r\nX: ", b"a"))).collect::<Vec<_>>();
+        let held = slow(3);
+        std::thread::sleep(Duration::from_millis(200));
+        let start = Instant::now();
+        assert!(exchange(port, PLAIN.as_bytes()).ends_with("got 0"), "{b:?} {schedule}");
+        assert!(start.elapsed() < Duration::from_millis(600), "{b:?} {schedule}: {:?}", start.elapsed());
+        for h in held {
+            assert!(h.join().unwrap().0.starts_with("HTTP/1.1 408 "), "{b:?} {schedule}");
+        }
+        // All four held: the next one waits for a slot, which the header deadline frees.
+        let held = slow(8);
+        std::thread::sleep(Duration::from_millis(200));
+        let start = Instant::now();
+        assert!(exchange(port, PLAIN.as_bytes()).ends_with("got 0"), "{b:?} {schedule}");
+        let waited = start.elapsed();
+        assert!(waited > Duration::from_millis(400) && waited < Duration::from_secs(8), "{b:?} {schedule}: {waited:?}");
+        for h in held {
+            assert!(h.join().unwrap().0.starts_with("HTTP/1.1 408 "), "{b:?} {schedule}");
+        }
+        assert_eq!(finish(child).trim(), "served", "{b:?} {schedule}");
+    }
+}
+
+const PANIC: &str = r#"import std.http.{Request, Response, HttpServer}
+
+fn say(out: Out, s: String) {
+  let _ = out.print_line(s)
+}
+
+fn main(sys: System) -> Unit {
+  let (tx, rx) = channel[Int](capacity: 1)
+  let handler: fn(Request) -> Response = fn(req) => {
+    if req.path == "/boom" {
+      let none: List[Int] = []
+      let v = none[3]
+    }
+    if req.path == "/block" {
+      let v = rx.recv()
+    }
+    Response.text(200, body: "fine")
+  }
+  let server = HttpServer.newSETTINGS
+  match sys.net.listen("127.0.0.1:PORT") {
+    Ok(l) => match server.serve(l, handler: handler) {
+      Ok(_) => say(sys.out, s: "served")
+      Err(e) => say(sys.out, s: e.message())
+    }
+    Err(e) => say(sys.out, s: e.message())
+  }
+}
+"#;
+
+#[test]
+fn a_panic_in_a_handler_ends_the_server_unless_it_isolates_calls() {
+    let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    for (b, schedule) in backends().into_iter().flat_map(|b| [(b, "parallel"), (b, "deterministic")]) {
+        for isolated in [false, true] {
+            let port = free_port();
+            let settings = if isolated { "().with_max_requests(5).with_max_connections(2).with_panic_isolation()" } else { "()" };
+            let p = write_prog(&format!("panic_{b:?}_{schedule}_{isolated}"), &PANIC.replace("PORT", &port.to_string()).replace("SETTINGS", settings));
+            let mut c = command(b, &p);
+            let child = c.env("MIZAN_SCHEDULE", schedule).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            assert!(exchange(port, get("/").as_bytes()).ends_with("fine"), "{b:?} {schedule} {isolated}");
+            if isolated {
+                for path in ["/boom", "/block", "/boom"] {
+                    let got = exchange(port, get(path).as_bytes());
+                    assert!(got.starts_with("HTTP/1.1 500 ") && got.contains("\r\nconnection: close\r\n"), "{b:?} {schedule} {path}: {got}");
+                }
+                assert!(exchange(port, get("/").as_bytes()).ends_with("fine"), "{b:?} {schedule}");
+                assert_eq!(finish(child).trim(), "served", "{b:?} {schedule}");
+            } else {
+                // Closed without an answer; the program ends with the panic.
+                assert_eq!(exchange(port, get("/boom").as_bytes()), "", "{b:?} {schedule}");
+                let o = child.wait_with_output().unwrap();
+                let err = String::from_utf8_lossy(&o.stderr);
+                assert!(!o.status.success() && err.contains("index 3 is out of bounds"), "{b:?} {schedule}: {err}");
+                assert!(o.stdout.is_empty(), "{b:?} {schedule}");
+            }
+        }
+    }
+}
+
+const CLIENT_DEADLINE: &str = r#"import std.http.{Response, HttpError, HttpClient, HttpCall}
+
+fn say(out: Out, s: String) {
+  let _ = out.print_line(s)
+}
+
+fn show(out: Out, net: Net, client: HttpClient, url: String) {
+  let start = net.monotonic()
+  let what = match client.send(net, call: HttpCall.get(url)) {
+    Ok(r) => "ok ${r.status}"
+    Err(e) => match e {
+      HttpNet(error: x) => x.code()
+      HttpTls(error: x) => x.code()
+      _ => e.code()
+    }
+  }
+  let ms = net.monotonic().minus(start).to_millis()
+  say(out, s: what + (if ms >= 900 and ms < 6000 { " in time" } else { " after ${ms} ms" }))
+}
+
+fn main(sys: System) -> Unit {
+  let c = HttpClient.new().with_deadline(1.seconds).with_timeout(10.seconds).follow_redirects(1000)
+  show(sys.out, net: sys.net, client: c, url: "http://127.0.0.1:HEADERS/")
+  show(sys.out, net: sys.net, client: c, url: "http://127.0.0.1:BODY/")
+  show(sys.out, net: sys.net, client: c, url: "http://127.0.0.1:CHUNKS/")
+  show(sys.out, net: sys.net, client: c, url: "http://127.0.0.1:CLOSE/")
+  show(sys.out, net: sys.net, client: c, url: "http://127.0.0.1:LOOP/")
+  show(sys.out, net: sys.net, client: c, url: "https://127.0.0.1:SILENT/")
+  show(sys.out, net: sys.net, client: c, url: "https://127.0.0.1:HELLO/")
+}
+"#;
+
+#[test]
+fn a_client_call_ends_at_its_deadline() {
+    // Each server answers every connection with `head`, then `piece` every 100 ms.
+    fn server(head: &'static str, piece: &'static str, end: bool) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { return };
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let _ = s.read(&mut buf);
+                    if end {
+                        // Slow enough that only a deadline over all the hops stops the client.
+                        std::thread::sleep(Duration::from_millis(100));
+                        let _ = s.write_all(head.as_bytes());
+                        return;
+                    }
+                    let _ = s.write_all(head.as_bytes());
+                    for _ in 0..200 {
+                        std::thread::sleep(Duration::from_millis(100));
+                        if s.write_all(piece.as_bytes()).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+    let src = CLIENT_DEADLINE
+        .replace("HEADERS", &server("HTTP/1.1 200 OK\r\nX: ", "a", false).to_string())
+        .replace("BODY", &server("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n", "a", false).to_string())
+        .replace("CHUNKS", &server("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", "1\r\na\r\n", false).to_string())
+        .replace("CLOSE", &server("HTTP/1.1 200 OK\r\n\r\n", "a", false).to_string())
+        .replace("LOOP", &server("HTTP/1.1 302 Found\r\nLocation: /again\r\nContent-Length: 0\r\n\r\n", "", true).to_string())
+        .replace("SILENT", &server("", "", false).to_string())
+        .replace("HELLO", &server("\u{16}\u{3}\u{3}\u{2}\u{0}", "\u{0}", false).to_string());
+    let (code, out, err) = run("client_deadline", &src);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, "net.timeout in time\n".repeat(5) + &"tls.net in time\n".repeat(2));
+}
+
+const STREAM: &str = r#"import std.http.{Request, Response, HttpError, HttpServer, HttpHeaders, HttpExchange, HttpStreamHandler, HttpClient, HttpCall, HttpDownload, HttpUpload}
+
+fn say(out: Out, s: String) {
+  let _ = out.print_line(s)
+}
+
+record Streams {}
+
+impl HttpStreamHandler for Streams {
+  fn handle(self, inout exchange: HttpExchange) {
+    let path = exchange.request.path
+    if path == "/echo" {
+      match exchange.start(200, headers: HttpHeaders.empty().with_field("x-kind", value: "echo")) {
+        Ok(_) => ()
+        Err(_) => return
+      }
+      while true {
+        match exchange.read() {
+          Ok(o) => match o {
+            Some(p) => { let _ = exchange.write(p) }
+            None => break
+          }
+          Err(_) => return
+        }
+      }
+      let _ = exchange.finish()
+    } else if path == "/count" {
+      var n = 0
+      var sum = 0
+      while true {
+        match exchange.read() {
+          Ok(o) => match o {
+            Some(p) => {
+              n += p.len()
+              for i in 0..<p.len() {
+                sum += p[i]
+              }
+            }
+            None => break
+          }
+          Err(_) => return
+        }
+      }
+      let _ = exchange.respond(Response.text(200, body: "${n} ${sum}"))
+    } else if path == "/cut" {
+      let _ = exchange.start(200, headers: HttpHeaders.empty())
+      let _ = exchange.write(Bytes.from_text("part"))
+    } else if path == "/early" {
+      let _ = exchange.respond(Response.text(403, body: "no"))
+    }
+  }
+}
+
+fn show(out: Out, r: Result[Response, HttpError]) {
+  match r {
+    Ok(x) => say(out, s: "${x.status} ${x.body.len()} ${x.header("x-kind").or("-")}")
+    Err(e) => say(out, s: e.code())
+  }
+}
+
+// Upload `count` copies of all byte values, then read the answer.
+fn upload(out: Out, net: Net, url: String, count: Int) -> Result[Unit, HttpError] {
+  var all: List[Int] = []
+  for i in 0..<256 {
+    all.push(i)
+  }
+  let piece = match Bytes.from_list(all) {
+    Ok(b) => b
+    Err(_) => Bytes.empty()
+  }
+  var up = HttpClient.new().upload(net, call: HttpCall.new("PUT", url: url))?
+  for i in 0..<count {
+    match up.write(piece) {
+      Ok(_) => ()
+      Err(_) => break
+    }
+  }
+  var d = up.finish()?
+  let r = d.response()?
+  say(out, s: "upload ${r.status} " + r.body_text()?)
+  say(out, s: "again ${up.finish().is_err()} ${up.write(piece).is_err()}")
+  Ok(())
+}
+
+fn client(out: Out, net: Net, base: String) {
+  show(out, r: HttpClient.new().send(net, call: HttpCall.post(base + "/echo").with_text("whole")))
+  show(out, r: HttpClient.new().send(net, call: HttpCall.get(base + "/echo")))
+  match upload(out, net: net, url: base + "/count", count: 8000) {
+    Ok(_) => ()
+    Err(e) => say(out, s: e.message())
+  }
+  show(out, r: HttpClient.new().send(net, call: HttpCall.get(base + "/cut")))
+  show(out, r: HttpClient.new().send(net, call: HttpCall.get(base + "/early")))
+  show(out, r: HttpClient.new().send(net, call: HttpCall.get(base + "/nothing")))
+  match upload(out, net: net, url: base + "/early", count: 4) {
+    Ok(_) => ()
+    Err(e) => say(out, s: e.message())
+  }
+}
+
+fn main(sys: System) -> Unit {
+  match sys.net.listen("ADDR") {
+    Ok(l) => scope(deadline: 60.seconds) { s =>
+      let server = HttpServer.new().with_max_body(8388608).with_max_requests(COUNT)
+      let srv = s.spawn(fn() => server.serve_stream(l, handler: Streams()))
+      CLIENT
+      match srv.join() {
+        Ok(_) => say(sys.out, s: "served")
+        Err(e) => say(sys.out, s: e.message())
+      }
+    }
+    Err(e) => say(sys.out, s: e.message())
+  }
+}
+"#;
+
+const STREAM_WANT: &str = "200 5 echo
+200 0 echo
+upload 200 2048000 261120000
+again true true
+http.bad_response
+403 2 -
+500 29 -
+upload 403 no
+again true true
+";
+
+#[test]
+fn bodies_stream_both_ways() {
+    let src = STREAM.replace("ADDR", "127.0.0.1:0").replace("COUNT", "7").replace("CLIENT", "client(sys.out, net: sys.net, base: \"http://127.0.0.1:${l.port()}\")");
+    let (code, out, err) = run("stream", &src);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, format!("{STREAM_WANT}served\n"));
+}
+
+#[test]
+fn streamed_bodies_work_with_python_and_curl_and_http10() {
+    let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8 ^ (i >> 13) as u8).collect();
+    for b in backends() {
+        let port = free_port();
+        let src = STREAM.replace("ADDR", &format!("127.0.0.1:{port}")).replace("COUNT", "6").replace("      CLIENT\n", "");
+        let src = if installed("curl") { src } else { src.replace("with_max_requests(6)", "with_max_requests(4)") };
+        let child = spawn(b, &format!("stream_peers_{b:?}"), &src);
+        // HEAD has the head of the streamed answer and no body.
+        let head = exchange(port, b"HEAD /echo HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+        assert!(head.contains("transfer-encoding: chunked\r\n") && head.ends_with("\r\n\r\n"), "{b:?}: {head}");
+        // HTTP/1.0 gets no chunks: the body ends where the connection does.
+        let old = exchange(port, b"POST /echo HTTP/1.0\r\nContent-Length: 4\r\n\r\nabcd");
+        assert!(!old.contains("chunked") && old.ends_with("\r\n\r\nabcd"), "{b:?}: {old}");
+        // A response the handler never finished has no last chunk.
+        let cut = exchange(port, b"GET /cut HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(cut.ends_with("\r\n\r\n4\r\npart\r\n"), "{b:?}: {cut}");
+        // `100 Continue` comes when the handler first reads.
+        let mut s = connect(port);
+        s.write_all(b"POST /echo HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nContent-Length: 2\r\nConnection: close\r\n\r\n").unwrap();
+        let mut first = [0u8; 25];
+        s.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"HTTP/1.1 100 Continue\r\n\r\n", "{b:?}");
+        s.write_all(b"ok").unwrap();
+        let mut rest = String::new();
+        s.read_to_string(&mut rest).unwrap();
+        assert!(rest.ends_with("\r\n\r\n2\r\nok\r\n0\r\n\r\n"), "{b:?}: {rest}");
+        if installed("curl") {
+            // curl reads while it sends, so it can take an echo of any size.
+            let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mizan-stream-{}-{b:?}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("data"), &data).unwrap();
+            for chunked in [true, false] {
+                let mut c = Command::new("curl");
+                c.args(["-sS", "--max-time", "60", "--data-binary", &format!("@{}", dir.join("data").display())]);
+                if chunked {
+                    c.args(["-H", "Transfer-Encoding: chunked"]);
+                }
+                let o = c.arg(format!("http://127.0.0.1:{port}/echo")).output().unwrap();
+                assert!(o.status.success(), "{b:?}: {}", String::from_utf8_lossy(&o.stderr));
+                assert!(o.stdout == data, "{b:?} chunked={chunked}: {} bytes came back", o.stdout.len());
+            }
         }
         assert_eq!(finish(child).trim(), "served", "{b:?}");
     }

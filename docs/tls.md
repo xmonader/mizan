@@ -52,13 +52,14 @@ self-made certificate, trust the CA that signed it with `TlsClientConfig.trustin
 The `Net` policy (`only(host)`, `only_port(p)`) applies exactly as for `connect` and `listen`, and
 is checked first: a denied call returns `Err(TlsNet(error: NetDenied(..)))` without touching the
 network or the configuration. The TCP connection has a 30 s connect timeout, and the handshake
-must finish within 30 s.
+must finish within 30 s. A client's `handshake_timeout` replaces both with one limit on the two
+together.
 
 ### Configuration (records in `std.tls`)
 
 | Record | Fields | Helpers |
 | --- | --- | --- |
-| `TlsClientConfig` | `ca_pem: Option[String]`, `server_name: Option[String]`, `alpn: List[String]` | `TlsClientConfig.system()`, `TlsClientConfig.trusting(ca_pem)`, `.with_server_name(name)`, `.with_alpn(protocols)` |
+| `TlsClientConfig` | `ca_pem: Option[String]`, `server_name: Option[String]`, `alpn: List[String]`, `handshake_timeout: Option[Duration]` | `TlsClientConfig.system()`, `TlsClientConfig.trusting(ca_pem)`, `.with_server_name(name)`, `.with_alpn(protocols)`, `.with_handshake_timeout(d)` |
 | `TlsServerConfig` | `cert_chain_pem: String`, `key_pem: String`, `alpn: List[String]` | `TlsServerConfig.new(cert_chain_pem, key_pem:)`, `.with_alpn(protocols)` |
 
 - `ca_pem: None` uses the system trust store: the file named by `$SSL_CERT_FILE`, else the first of
@@ -84,7 +85,8 @@ must finish within 30 s.
 
 `TlsStream` reads and writes like a `TcpStream` (docs/net.md), bytes as `Bytes`, and uses `NetError`: `read(n)`,
 `read_exact(n)`, `read_line()`, `read_line_max(n)`, `read_rest(max)`, `write(data: Bytes)`,
-`write_text(s)`, `peer_addr()`, `local_addr()`, `set_timeout(d)`, `clear_timeout()`. Besides:
+`write_text(s)`, `peer_addr()`, `local_addr()`, `set_timeout(d)`, `clear_timeout()`, `set_deadline(d)`, `clear_deadline()`,
+`time_left()`. Besides:
 
 | Method | Result |
 | --- | --- |
@@ -100,6 +102,13 @@ must finish within 30 s.
 connects but its handshake fails (it does not trust us, it speaks another protocol, it goes
 silent), `accept` returns `Err(TlsClientFailed(peer:, message:))` and the listener stays usable;
 servers normally log that and accept again.
+
+`accept` does the handshake itself, so one slow client delays the next. A server that serves
+connections in several tasks takes the two steps apart: `accept_tcp() -> Result[TcpStream,
+NetError]`, then in the task that serves it `upgrade(stream) -> Result[TlsStream, TlsError]`.
+`upgrade` takes the connection over (the `TcpStream` is closed afterwards) and keeps its timeout
+and deadline; the handshake must end by that deadline, or within 30 s if it has none. Nothing
+may have been read from the stream before (`TlsConfig` if it has).
 
 ### Errors
 
@@ -134,12 +143,13 @@ be truncated)")`. The peer's close_notify is the end of the stream (`read` retur
 - `http_get`, `http_post` and `HttpClient` accept `https://host[:port]/path?query` (port 443 by
   default) and check the server against the system trust store, offering ALPN `http/1.1`.
   `HttpClient.new().with_tls(config)` uses your `TlsClientConfig`, for every redirect too. The
-  TLS connect and handshake have their own 30 s limits; the client's `timeout` applies after them.
+  client's `timeout` bounds connecting and the handshake (it replaces the configuration's
+  `handshake_timeout`), and its `deadline` covers them.
 - A redirect from `https://` to `http://` is refused (`HttpRedirect`).
-- `https_serve(net, addr:, tls: TlsServerConfig, handler:, max_requests:)` and
-  `https_serve_on(listener: TlsListener, handler:, max_requests:, limits:)` serve like
-  `http_serve` and `http_serve_on`. A client whose handshake fails is skipped and not counted in
-  `max_requests`.
+- `https_serve(net, addr:, tls: TlsServerConfig, handler:, max_requests:)`, or
+  `HttpServer.serve_tls(listener, handler:)` and `serve_stream_tls` ([net.md](net.md)). The
+  handshake runs in the task that serves the connection and must end within `header_timeout`.
+  A client whose handshake fails is skipped and not counted in `max_requests`.
 - A TLS failure is `HttpTls(error: TlsError)`.
 
 ## What is checked
