@@ -244,8 +244,14 @@ static void mz_vec_push(MzVec *v, V x) {
     if (v->len == v->cap) { v->cap = v->cap ? v->cap * 2 : 4; v->a = mz_realloc(v->a, (size_t)v->cap * sizeof(V)); }
     v->a[v->len++] = x;
 }
+/* The items of a tuple (its length never changes) sit right behind its header. */
+#define MZ_INLINE_A(v) ((V *)((v) + 1))
 static V mz_vec_from(int t, V *xs, int64_t n) {
-    MzVec *v = mz_vec_new(n);
+    MzVec *v;
+    if (t == T_TUPLE) {
+        v = mz_alloc(sizeof(MzVec) + (size_t)n * sizeof(V));
+        v->h.rc = 1; v->cap = n; v->a = MZ_INLINE_A(v);
+    } else v = mz_vec_new(n);
     if (n) memcpy(v->a, xs, (size_t)n * sizeof(V));
     v->len = n;
     return mz_obj(t, v);
@@ -470,7 +476,8 @@ static void mz_free(V v) {
     case T_LIST: case T_TUPLE: case T_ARGS: {
         MzVec *o = VEC(v);
         for (int64_t i = 0; i < o->len; i++) mz_drop(o->a[i]);
-        free(o->a); free(o); break;
+        if (o->a != MZ_INLINE_A(o)) free(o->a);
+        free(o); break;
     }
     case T_MAP: {
         MzMap *m = MAP(v);
@@ -1370,6 +1377,13 @@ static V mz_with_copy(V v, const char *site) {
     if (c.t == T_REC) { if (!mz_uniq(&AGG(c)->h)) mz_agg_uniq(&c); return c; }
     if (c.t == T_MAP) { if (!mz_uniq(&MAP(c)->h)) mz_map_uniq(&c); return c; }
     mz_panic(site, "internal error: bad `with` receiver");
+}
+/* The same for a receiver the expression owns: changed in place when nothing else refers to it. */
+static V mz_with_own(V v, const char *site) {
+    if (v.t == T_REC) mz_agg_uniq(&v);
+    else if (v.t == T_MAP) mz_map_uniq(&v);
+    else mz_panic(site, "internal error: bad `with` receiver");
+    return v;
 }
 static void mz_with_field(V *r, int fid, V val) {
     if (r->t == T_REC) {

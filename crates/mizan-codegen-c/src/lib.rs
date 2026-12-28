@@ -1956,8 +1956,8 @@ impl<'a> Gen<'a> {
                 let v = self.expr(recv);
                 let t = self.tmp();
                 let site = self.site(e.span);
-                self.emit(&format!("{t} = mz_with_copy({}, {site});", v.c));
-                self.rel(&v);
+                let f = if v.k == K::Own { "mz_with_own" } else { "mz_with_copy" };
+                self.emit(&format!("{t} = {f}({}, {site});", v.c));
                 for u in updates {
                     match u {
                         Update::Field(f, _, x) => {
@@ -2858,6 +2858,24 @@ impl<'a> Gen<'a> {
         (same && !out.is_empty() && self.is_str(e)).then(|| out.into_iter().rev().collect())
     }
 
+    /// The updates of `target = target with { ... }`, when they can be made in place: nothing can
+    /// observe the target half changed.
+    fn with_in_place(&self, target: &'a Expr, value: &'a Expr) -> Option<&'a [Update]> {
+        let (ExprKind::Ident(name), ExprKind::With { recv, updates }) = (&target.kind, &value.kind) else { return None };
+        let t = self.ety(recv);
+        let ok = matches!(&recv.kind, ExprKind::Ident(n) if n == name)
+            && match &t {
+                Some(Ty::Map(..)) => true,
+                Some(Ty::Named(n, _)) => self.records.contains_key(n.as_str()) && !self.has_inv(t.as_ref()),
+                _ => false,
+            }
+            && ![recv.id, value.id].iter().any(|i| self.info.ann.narrow.contains_key(i) || self.info.ann.dyn_coerce.contains_key(i))
+            && !self.own_res().moves.contains(&recv.id)
+            && !self.own_res().drop_old.contains(&target.id)
+            && !self.has_mut(value);
+        ok.then_some(updates)
+    }
+
     fn is_str(&self, e: &Expr) -> bool {
         self.ety(e) == Some(Ty::Str)
     }
@@ -2871,6 +2889,40 @@ impl<'a> Gen<'a> {
             for v in &vals {
                 self.emit(&format!("{0} = mz_append({0}, {1});", pl.root, v.c));
                 self.rel(v);
+            }
+            return;
+        }
+        if let (None, Some(us)) = (op, self.with_in_place(target, value)) {
+            // Every new value first, then the changes.
+            let ty = match &value.kind {
+                ExprKind::With { recv, .. } => self.ety(recv),
+                _ => None,
+            };
+            let xs = us.iter().flat_map(|u| match u {
+                Update::Field(_, _, x) => vec![x],
+                Update::Key(k, x) => vec![k, x],
+            });
+            let vals: Vec<CV> = xs.map(|x| self.expr(x)).collect();
+            let mut vals = vals.iter().map(|v| self.take(v)).collect::<Vec<_>>().into_iter().map(|c| {
+                let t = self.tmp();
+                self.emit(&format!("{t} = {c};"));
+                t
+            }).collect::<Vec<_>>().into_iter();
+            for u in us {
+                let v = vals.next().unwrap();
+                match u {
+                    Update::Field(f, _, _) => {
+                        let fid = self.fid(f);
+                        match self.field_pos(ty.as_ref(), f) {
+                            Some(i) => self.emit(&format!("{{ V *s = &mz_agg_own(&{})->f[{i}]; mz_drop(*s); *s = {v}; }}", pl.root)),
+                            None => self.emit(&format!("mz_with_field(&{}, {fid}, {v});", pl.root)),
+                        }
+                    }
+                    Update::Key(..) => {
+                        let x = vals.next().unwrap();
+                        self.emit(&format!("mz_with_key(&{}, {v}, {x});", pl.root));
+                    }
+                }
             }
             return;
         }

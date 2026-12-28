@@ -67,6 +67,7 @@ void mzl_call(V *o, V *f, V *args, const char *s) { *o = mz_call(*f, args, s); }
 int mzl_try_good(V *v, const char *s) { return mz_try_good(*v, s); }
 void mzl_unwrap0(V *o, V *v) { *o = mz_dup(AGG(*v)->f[0]); mz_drop(*v); }
 void mzl_with_copy(V *o, V *v, const char *s) { *o = mz_with_copy(*v, s); }
+void mzl_with_own(V *o, V *v, const char *s) { *o = mz_with_own(*v, s); }
 void mzl_with_field(V *r, int fid, V *val) { mz_with_field(r, fid, *val); }
 void mzl_with_key(V *r, V *k, V *val) { mz_with_key(r, *k, *val); }
 void mzl_iter_list(V *o, V *v, const char *s) { *o = mz_iter_list(*v, s); }
