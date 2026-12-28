@@ -86,7 +86,8 @@ How it works (`crates/mizan-codegen-c/src/wasm_tasks.c` and `src/wasm_ss.rs`):
   actor handler runs on a continuation of its own, which a panic abandons, so the actor is marked
   failed and the sender goes on. Before a catcher handles a panic, the resources owned by the
   frames it leaves are dropped, innermost first, as natively (docs/resources.md). Other objects
-  held by abandoned frames leak, as natively.
+  held by abandoned frames leak, as natively, except in an isolated task and the tasks below it,
+  whose region frees it (docs/parallel.md; built, but not measured on wasm).
 - **`par_map`** runs its function sequentially, in order, on the caller's stack (there are no
   threads); its result and the panic it raises are those of the native and interpreted runs.
 

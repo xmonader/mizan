@@ -430,6 +430,7 @@ fn build_report(db: Db, net: Net.Client) -> Result[Report, ReportError] {
 
 - A task can be spawned only through a scope handle, and the scope does not return until all its tasks finish.
 - If one task fails or panics, the scope cancels its siblings and returns the first error. Errors are never lost.
+- `s.spawn_isolated(f)` contains a panic instead: `join` gives `Result[T, TaskPanic]`, the siblings go on, and the panic is written to stderr whether or not the task is joined. Its cancellation is not contained (docs/parallel.md).
 - Every scope states a deadline. `deadline: none` is allowed but must be written, so an unbounded wait is a visible decision.
 - Cancellation is cooperative and checked at every suspension point; `defer` and resource drops run on cancellation.
 - Closures given to `spawn` capture by value. They can hold capabilities and immutable data, never a `var` of the parent.
@@ -483,7 +484,7 @@ Channels are typed, bounded (no unbounded variant exists) and closed when the la
 | --- | --- |
 | Data races | No shared mutable memory; values cross tasks by copy or unique transfer |
 | Orphaned or leaked tasks | Tasks exist only inside scopes or supervisors |
-| Silently lost task errors | Scope propagates the first failure and cancels siblings |
+| Silently lost task errors | Scope propagates the first failure and cancels siblings; a contained panic (`spawn_isolated`) is always written to stderr |
 | Actor-to-actor deadlock | Handlers cannot block or wait |
 | Reentrancy interleaving (Swift actor bug) | Handlers never suspend |
 | Invariant broken between messages | Actor invariant checked after every handler |

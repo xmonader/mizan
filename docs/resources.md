@@ -112,7 +112,8 @@ Taking a resource out of a container is explicit: `xs.pop()`, `match`, `rx.recv(
 A panic unwinds: every scope and call it leaves drops the resources it still owns, innermost first
 and last declared first, exactly as a `return` through those scopes would. This includes `sink`
 parameters of the calls it leaves and a value a blocked `send` was handing over. Unwinding stops
-where the panic is caught: at the task boundary (a task's panic is reported to its scope), at a
+where the panic is caught: at the task boundary (a task's panic is reported to its scope, or is the
+result of a task started with `spawn_isolated`), at a
 `scope` body (the scope cancels its tasks, waits for them, then re-raises), at a test, or at the top
 of `main`, where the program then prints the panic and exits with status 1. A panic is never caught
 inside the task that raised it (docs/DESIGN.md), so after the drops the remaining code of those
@@ -136,7 +137,7 @@ panic, so the output is the same as elsewhere.
 ## Closures and tasks
 
 A closure copies what it captures, so a closure that captures a resource is `M0483`, except a
-closure passed to `spawn`: it moves the named resources into the task, which drops them when it
+closure passed to `spawn` or `spawn_isolated`: it moves the named resources into the task, which drops them when it
 ends. A second task naming the same resource, or a use after the spawn, is `M0480`. A borrowed
 binding (a parameter without `sink`) cannot move into a task (`M0481`).
 
@@ -144,7 +145,8 @@ Cancellation: when a scope fails (a task or the body panicked, or the deadline p
 operation), it cancels its unfinished tasks. A cancelled task fails at its next blocking point
 (`recv`, a `send` to a full channel, `select`, `join`); that failure unwinds the task like a panic,
 so the resources it owns drop there, once, last declared first, before the scope re-raises the first
-failure. A task that never blocks again runs to its end and drops normally.
+failure. A task that never blocks again runs to its end and drops normally. A task cancelled before
+it started does not run, but the resources moved into it drop (`332_*`).
 `tests/conformance/254_*`, `255_*` and `259_*` show a failing sibling, a deadline and channel
 traffic.
 
