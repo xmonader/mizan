@@ -69,7 +69,11 @@ fn has_llvm() -> bool {
 
 /// Exit code, stdout and stderr of one run in the given schedule and thread count.
 fn run_sched(exe: &Path, sched: &str, threads: &str) -> (i32, String, String) {
-    let o = Command::new(exe).env("MIZAN_SCHEDULE", sched).env("MIZAN_THREADS", threads).output().unwrap();
+    run_sched_env(exe, sched, threads, &[])
+}
+
+fn run_sched_env(exe: &Path, sched: &str, threads: &str, env: &[(&str, &str)]) -> (i32, String, String) {
+    let o = Command::new(exe).env("MIZAN_SCHEDULE", sched).env("MIZAN_THREADS", threads).envs(env.iter().copied()).output().unwrap();
     (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
 }
 
@@ -316,8 +320,10 @@ fn isolated_tasks_on_both_schedules() {
             } else {
                 build_with(f, &exe, &["--release", "--backend", be]);
             }
+            // memory live when a panic ends the program is not freed (docs/resources.md): only leaks go unchecked there
+            let env: &[(&str, &str)] = if want.panics.is_empty() { &[] } else { &[("ASAN_OPTIONS", "detect_leaks=0")] };
             for (sched, t) in [("deterministic", "4"), ("parallel", "2"), ("parallel", "3"), ("parallel", "8")] {
-                let (code, so, se) = run_sched(&exe, sched, t);
+                let (code, so, se) = run_sched_env(&exe, sched, t, env);
                 let mut lines: Vec<&str> = so.lines().collect();
                 let mut out: Vec<&str> = want.out.iter().map(String::as_str).collect();
                 if sched == "parallel" {
