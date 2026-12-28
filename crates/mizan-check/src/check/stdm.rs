@@ -20,6 +20,7 @@ pub(super) fn std_item_names(modules: &[Module]) -> HashMap<String, Vec<String>>
             ItemKind::Record(r) => Some(r.name.clone()),
             ItemKind::Enum(e) => Some(e.name.clone()),
             ItemKind::Alias(a) => Some(a.name.clone()),
+            ItemKind::Trait(t) => Some(t.name.clone()),
             ItemKind::Fn(f) => Some(f.name.clone()),
             _ => None,
         });
