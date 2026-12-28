@@ -206,9 +206,9 @@ fn run(net: Net) -> Result[String, NetError] {
   let b = net.udp("127.0.0.1:0")?
   a.set_timeout(5.seconds)
   b.set_timeout(5.seconds)
-  a.send_text_to("ping", "127.0.0.1:${b.port()}")?
+  let _ = a.send_text_to("ping", "127.0.0.1:${b.port()}")?
   let d = b.recv_from(1500)?
-  b.send_to(Bytes.from_text("pong"), d.from)?
+  let _ = b.send_to(Bytes.from_text("pong"), d.from)?
   let e = a.recv_from(1500)?
   Ok(d.text + " " + e.text + " ${e.data.to_list()} " + (if e.from == b.local_addr() { "from b" } else { "from ?" }))
 }
