@@ -111,7 +111,8 @@ said otherwise.
   of a `Sender` closes the channel (reference counting decides, as `Rc` does in the interpreter; the
   counts of channel ends, tasks, scopes and actors are atomic).
 - **Actors** compile to one C function per handler that takes the fields as places; a message runs
-  on a copy of the fields, which replaces them only when the handler and the invariant succeed. A
+  on the fields in place; a handler or an invariant that panics fails the actor, whose fields are then
+  never read again. A
   panic marks the actor failed with `message (in handler `h` at file:line:col)`.
 
 ## Networking
