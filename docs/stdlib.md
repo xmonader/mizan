@@ -91,7 +91,7 @@ lookup, so keep it cheap. Generic types cannot have one.
 
 | Function | Description | Backends |
 | --- | --- | --- |
-| `s.find(sub) -> Option[Int]` | character index of the first occurrence (`Some(0)` for `""`) | both |
+| `s.index_of(sub) -> Option[Int]` | character index of the first occurrence (`Some(0)` for `""`) | both |
 | `s.replace(from, to) -> String` | replace every occurrence; an empty `from` leaves `s` unchanged | both |
 | `s.slice(lo, hi) -> String` | characters `lo..<hi`; panics `slice lo..<hi is out of range for length n` | both |
 | `s.chars() -> List[String]`, `s.codes() -> List[Int]` | characters, code points | both |

@@ -670,7 +670,7 @@ fn ht_query(s: String) -> Result[List[(String, String)], HtErr] {
   var out: List[(String, String)] = []
   for pair in s.split("&") {
     if not pair.is_empty() {
-      let i = pair.find("=").or(-1)
+      let i = pair.index_of("=").or(-1)
       let name = if i < 0 { pair } else { pair.slice(0, i) }
       let value = if i < 0 { "" } else { pair.slice(i + 1, pair.len()) }
       out.push((ht_decode_query(name)?, ht_decode_query(value)?))
@@ -723,7 +723,7 @@ fn ht_read_head(inout r: HtReader, max_header: Int, max_body: Int) -> Result[HtH
   let hosts = headers.get_all("host").len()
   if hosts > 1 or hosts == 0 and not http10 { return Err(ht_bad("expected one Host header")) }
   let body = ht_framing(headers, http10: http10, limit: max_body, otherwise: HtNoBody)?
-  let q = target.find("?").or(-1)
+  let q = target.index_of("?").or(-1)
   let raw_path = if q < 0 { target } else { target.slice(0, q) }
   let path = match Percent.decode(raw_path) {
     Ok(p) => p
@@ -1590,7 +1590,7 @@ impl HttpRouter {
   // its own takes the `GET` one. 404 when no pattern matches the path, 405 with `Allow` when
   // one does for another method.
   fn handle(self, req: Request) -> Response {
-    let q = req.target.find("?").or(-1)
+    let q = req.target.index_of("?").or(-1)
     let path = (if q < 0 { req.target } else { req.target.slice(0, q) }).split("/")
     var allow: List[String] = []
     var fallback: Option[(Int, Map[String, String])] = None
@@ -1845,24 +1845,24 @@ fn ht_parse_url(url: String) -> Result[HtUrl, HttpError] {
   for c in url.codes() {
     if c <= 32 or c >= 127 { return Err(bad) }
   }
-  let scheme = url.slice(0, url.find("://").or(0)).to_lower()
+  let scheme = url.slice(0, url.index_of("://").or(0)).to_lower()
   if scheme != "http" and scheme != "https" { return Err(bad) }
   let tls = scheme == "https"
   var rest = url.slice(scheme.len() + 3, url.len())
-  rest = rest.slice(0, rest.find("#").or(rest.len()))
-  let q = rest.find("?").or(rest.len())
+  rest = rest.slice(0, rest.index_of("#").or(rest.len()))
+  let q = rest.index_of("?").or(rest.len())
   let query = rest.slice(q, rest.len())
   let before = rest.slice(0, q)
-  let slash = before.find("/").or(before.len())
+  let slash = before.index_of("/").or(before.len())
   let authority = before.slice(0, slash)
   let path = if slash < before.len() { before.slice(slash, before.len()) } else { "/" }
   if authority.contains("@") { return Err(bad) }
   // A `[...]` IPv6 host holds colons of its own.
-  let close = if authority.starts_with("[") { authority.find("]").or(-1) } else { 0 }
+  let close = if authority.starts_with("[") { authority.index_of("]").or(-1) } else { 0 }
   if close < 0 { return Err(bad) }
   let after = authority.slice(close, authority.len())
   if authority.starts_with("[") and after != "]" and not after.starts_with("]:") { return Err(bad) }
-  let colon = after.find(":").or(-1)
+  let colon = after.index_of(":").or(-1)
   let host = if colon < 0 { authority } else { authority.slice(0, close + colon) }
   let port = if colon < 0 {
     if tls { 443 } else { 80 }
@@ -1891,9 +1891,9 @@ fn ht_dots(path: String) -> String {
 
 // Where the `Location` of a redirect from `base` leads.
 fn ht_resolve(base: HtUrl, location: String) -> Result[HtUrl, HttpError] {
-  let target = location.slice(0, location.find("#").or(location.len()))
+  let target = location.slice(0, location.index_of("#").or(location.len()))
   if target.is_empty() { return Ok(base) }
-  let colon = target.find(":").or(-1)
+  let colon = target.index_of(":").or(-1)
   let absolute = colon > 0 and not target.slice(0, colon).contains("/") and not target.slice(
     0,
     colon,

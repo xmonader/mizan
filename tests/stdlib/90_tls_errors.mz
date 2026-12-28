@@ -31,5 +31,5 @@ fn main(sys: System) -> Unit {
   let t = TlsClientConfig.trusting("PEM").with_server_name("localhost").with_alpn(["http/1.1"])
   sys.out.print_line("trusting ${t.ca_pem.is_some()} ${t.server_name} ${t.alpn}")
   let v = TlsServerConfig.new("CHAIN", key_pem: "KEY").with_alpn(["h2", "http/1.1"])
-  sys.out.print_line("server ${v.cert_chain_pem.find("X").or(0)} ${v.alpn}")
+  sys.out.print_line("server ${v.cert_chain_pem.index_of("X").or(0)} ${v.alpn}")
 }

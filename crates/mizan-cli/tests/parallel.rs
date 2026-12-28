@@ -269,7 +269,7 @@ fn parallel_stress() {
     }
 }
 
-/// Programs 330-336 (contained panics and `s.cancel()`) meet their `expect-*` lines in both
+/// Programs 330-337 (contained panics and `s.cancel()`) meet their `expect-*` lines in both
 /// schedules, with the lines of stdout in any order in the parallel one. The C build runs under
 /// AddressSanitizer where the compiler has it, with the runtime's own check that no task drops a
 /// shared value more often than it held it.
@@ -285,7 +285,7 @@ fn isolated_tasks_on_both_schedules() {
     files.retain(|p| p.file_name().unwrap().to_str().is_some_and(|n| n.contains("_isolated_") || n.contains("_scope_cancel")));
     files.sort();
     files.push(root().join("crates/mizan-cli/tests/parallel/isolated.mz"));
-    assert_eq!(files.len(), 8, "{files:?}");
+    assert_eq!(files.len(), 9, "{files:?}");
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let probe = d.join("probe.c");
     std::fs::write(&probe, "int main(void) { return 0; }\n").unwrap();
