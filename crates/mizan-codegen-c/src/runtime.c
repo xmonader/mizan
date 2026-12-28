@@ -174,8 +174,18 @@ static inline void mz_drop(V v) {
         else if (MZ_RC_DEC(v.u.o) == MZ_SHARED) mz_free(v);
     }
 }
-/* Only this reference points to `o`, so it may be changed in place. */
-static inline int mz_uniq(MzObj *o) { int64_t rc = MZ_RC_ACQ(o); return rc == 1 || rc == MZ_SHARED + 1; }
+/* Only this reference points to `o`, so it may be changed in place. An object that was shared and
+ * is down to one reference belongs to one task again: it goes back to a plain count, so that what
+ * is stored into it now is marked when it crosses next (`mz_share` stops at shared objects). */
+static inline int mz_uniq(MzObj *o) {
+    int64_t rc = MZ_RC_ACQ(o);
+    if (rc == 1) return 1;
+    if (rc != MZ_SHARED + 1) return 0;
+    o->rc = 1;
+    return 1;
+}
+/* Small operations on operands of statically known type, inlined into the generated code. */
+#define MZ_INLINE static inline __attribute__((always_inline, unused))
 
 static void *mz_alloc(size_t n) {
     void *p = malloc(n ? n : 1);
@@ -389,8 +399,10 @@ static const MzDesc MZ_D_SOME = {"Some", "Option", VID_SOME, 1, mz_fid_value, mz
 static const MzDesc MZ_D_NONE = {"None", "Option", VID_NONE, 0, NULL, NULL, NULL};
 static const MzDesc MZ_D_OK = {"Ok", "Result", VID_OK, 1, mz_fid_value, mz_fn_value, NULL};
 static const MzDesc MZ_D_ERR = {"Err", "Result", VID_ERR, 1, mz_fid_error, mz_fn_error, NULL};
+/* `None` and every enum variant without fields is one immortal object. */
+static MzAgg mz_none_o = {{-1}, &MZ_D_NONE};
 static V mz_some(V x) { return mz_agg(T_VAR, &MZ_D_SOME, &x); }
-static V mz_none(void) { return mz_agg(T_VAR, &MZ_D_NONE, NULL); }
+static V mz_none(void) { return mz_obj(T_VAR, &mz_none_o); }
 static V mz_ok(V x) { return mz_agg(T_VAR, &MZ_D_OK, &x); }
 static V mz_err(V x) { return mz_agg(T_VAR, &MZ_D_ERR, &x); }
 /* Run the `drop` blocks of the resources inside `v` (docs/resources.md): a record's own block,
@@ -664,7 +676,7 @@ static MZ_NORET void mz_panic_refine(const char *site, V msg) {
     sb_puts(&b, "panic: refinement violated: "); sb_put(&b, STR(msg)->s, (size_t)STR(msg)->len); sb_ch(&b, '\n'); sb_puts(&b, site);
     mz_die(&b);
 }
-static void mz_enter(const char *site) {
+MZ_INLINE void mz_enter(const char *site) {
     if (mz_depth >= 10000) mz_panic(site, "call depth limit of 10000 exceeded (unbounded recursion?)");
     mz_depth++;
 }
@@ -838,7 +850,7 @@ static const char *mz_sz_text(V v, char *buf) {
     return buf;
 }
 /* x reduced modulo 2^bits of tag t, as stored */
-static int64_t mz_sz_wrap(int t, uint64_t x) {
+MZ_INLINE int64_t mz_sz_wrap(int t, uint64_t x) {
     switch (t) {
     case T_I8: return (int8_t)(uint8_t)x;
     case T_I16: return (int16_t)(uint16_t)x;
@@ -858,7 +870,7 @@ static MZ_NORET void mz_sz_div0(int op, V a, const char *site) {
     mz_panicf(site, "division by zero: %s %s 0", mz_sz_text(a, x), mz_opsym[op]);
 }
 #define MZ_SZ_SIGNED(CT, T, LO, HI) \
-    static V mz_sz_##T(int op, V a, V b, const char *site) { \
+    MZ_INLINE V mz_sz_##T(int op, V a, V b, const char *site) { \
         CT x = (CT)a.u.i, y = (CT)b.u.i, r = 0; \
         int ovf = 0; \
         switch (op) { \
@@ -873,7 +885,7 @@ static MZ_NORET void mz_sz_div0(int op, V a, const char *site) {
         return mz_sized(T, (int64_t)r); \
     }
 #define MZ_SZ_UNSIGNED(CT, T, HI) \
-    static V mz_sz_##T(int op, V a, V b, const char *site) { \
+    MZ_INLINE V mz_sz_##T(int op, V a, V b, const char *site) { \
         CT x = (CT)a.u.i, y = (CT)b.u.i, r = 0; \
         int ovf = 0; \
         switch (op) { \
@@ -935,6 +947,60 @@ static V mz_int_conv(V v, int to, int mode, const char *site) {
     V m = mz_range_msg(v, to);
     if (mode == 2) return mz_err(m);
     mz_panicf(site, "%s", STR(m)->s);
+}
+static MZ_NORET void mz_ovf(int op, int64_t x, int64_t y, const char *site) { mz_panicf(site, "integer overflow: %lld %s %lld", (long long)x, mz_opsym[op], (long long)y); }
+static MZ_NORET void mz_div0(int op, int64_t x, const char *site) { mz_panicf(site, "division by zero: %lld %s 0", (long long)x, mz_opsym[op]); }
+/* `Int`, `Float64` operators on unboxed operands; `op` is a constant in the generated code */
+MZ_INLINE int64_t mz_iop(int op, int64_t x, int64_t y, const char *site) {
+    int64_t r = 0;
+    int ovf = 0;
+    switch (op) {
+    case OP_ADD: ovf = __builtin_add_overflow(x, y, &r); break;
+    case OP_SUB: ovf = __builtin_sub_overflow(x, y, &r); break;
+    case OP_MUL: ovf = __builtin_mul_overflow(x, y, &r); break;
+    case OP_DIV: case OP_REM:
+        if (y == 0) mz_div0(op, x, site);
+        if (y == -1) {
+            if (x == INT64_MIN) ovf = 1;
+            else r = op == OP_DIV ? -x : 0;
+        } else r = op == OP_DIV ? x / y : x % y;
+        break;
+    case OP_ADDW: r = (int64_t)((uint64_t)x + (uint64_t)y); break;
+    case OP_SUBW: r = (int64_t)((uint64_t)x - (uint64_t)y); break;
+    case OP_MULW: r = (int64_t)((uint64_t)x * (uint64_t)y); break;
+    case OP_ADDS: if (__builtin_add_overflow(x, y, &r)) r = y > 0 ? INT64_MAX : INT64_MIN; break;
+    case OP_SUBS: if (__builtin_sub_overflow(x, y, &r)) r = y < 0 ? INT64_MAX : INT64_MIN; break;
+    default: if (__builtin_mul_overflow(x, y, &r)) r = (x < 0) != (y < 0) ? INT64_MIN : INT64_MAX; break;
+    }
+    if (ovf) mz_ovf(op, x, y, site);
+    return r;
+}
+MZ_INLINE double mz_fop(int op, double x, double y) {
+    switch (op) {
+    case OP_ADD: return x + y;
+    case OP_SUB: return x - y;
+    case OP_MUL: return x * y;
+    case OP_DIV: return x / y;
+    case OP_REM: return fmod(x, y);
+    default: return NAN;
+    }
+}
+/* `mz_cmpop` on floats: false with a NaN, else the total order (-0.0 < 0.0) */
+MZ_INLINE int mz_fcmp(int op, double x, double y) {
+    int o;
+    if (x < y) o = -1;
+    else if (x > y) o = 1;
+    else if (x == y) o = (signbit(y) != 0) - (signbit(x) != 0);
+    else return 0;
+    switch (op) { case 0: return o < 0; case 1: return o <= 0; case 2: return o > 0; default: return o >= 0; }
+}
+MZ_INLINE int64_t mz_ishl(int64_t x, int64_t k, const char *site) {
+    if (k < 0 || k > 63) mz_panicf(site, "shift amount %lld is out of range 0..63", (long long)k);
+    return (int64_t)((uint64_t)x << k);
+}
+MZ_INLINE int64_t mz_ishr(int64_t x, int64_t k, const char *site) {
+    if (k < 0 || k > 63) mz_panicf(site, "shift amount %lld is out of range 0..63", (long long)k);
+    return (int64_t)((uint64_t)x >> k);
 }
 static inline V mz_arith(int op, V a, V b, const char *site) {
     if (a.t == T_INT && b.t == T_INT) {
@@ -1088,6 +1154,47 @@ static void mz_set_index(V *p, V k, V val, const char *site) {
     V *s = mz_mut_index(p, k, site);
     mz_drop(*s);
     *s = val;
+}
+/* Places and elements of statically known type. The copy of a shared object is a call that takes
+ * and gives the value, so a local's address never escapes and it can stay in registers. */
+static V mz_vec_own_slow(V v) { mz_vec_uniq(&v); return v; }
+static V mz_agg_own_slow(V v) { mz_agg_uniq(&v); return v; }
+MZ_INLINE MzVec *mz_vec_own(V *p) { if (MZ_RC_LOAD(p->u.o) != 1) *p = mz_vec_own_slow(*p); return VEC(*p); }
+MZ_INLINE MzAgg *mz_agg_own(V *p) { if (MZ_RC_LOAD(p->u.o) != 1) *p = mz_agg_own_slow(*p); return AGG(*p); }
+static MZ_NORET void mz_list_oob(int64_t i, int64_t n, const char *site) { mz_panicf(site, "index %lld is out of bounds for a list of length %lld", (long long)i, (long long)n); }
+static MZ_NORET void mz_bytes_oob(int64_t i, int64_t n, const char *site) { mz_panicf(site, "index %lld is out of bounds for Bytes of length %lld", (long long)i, (long long)n); }
+static MZ_NORET void mz_bad_byte(int64_t x, const char *site) { mz_panicf(site, "byte %lld is out of range 0..=255", (long long)x); }
+MZ_INLINE V *mz_list_at(V r, int64_t i, const char *site) {
+    if ((uint64_t)i >= (uint64_t)VEC(r)->len) mz_list_oob(i, VEC(r)->len, site);
+    return &VEC(r)->a[i];
+}
+MZ_INLINE V *mz_list_ref(V *p, int64_t i, const char *site) {
+    if ((uint64_t)i >= (uint64_t)VEC(*p)->len) mz_list_oob(i, VEC(*p)->len, site);
+    return &mz_vec_own(p)->a[i];
+}
+MZ_INLINE int64_t mz_byte_at(V r, int64_t i, const char *site) {
+    if ((uint64_t)i >= (uint64_t)BYT(r)->len) mz_bytes_oob(i, BYT(r)->len, site);
+    return BYT(r)->p[i];
+}
+static V mz_bytes_grow_slow(V v, int64_t extra) { mz_bytes_grow(&v, extra); return v; }
+MZ_INLINE void mz_byte_set(V *p, int64_t i, int64_t x, const char *site) {
+    if ((uint64_t)i >= (uint64_t)BYT(*p)->len) mz_bytes_oob(i, BYT(*p)->len, site);
+    if ((uint64_t)x > 255) mz_bad_byte(x, site);
+    if (MZ_RC_LOAD(p->u.o) != 1) *p = mz_bytes_grow_slow(*p, 0);
+    BYT(*p)->p[i] = (unsigned char)x;
+}
+MZ_INLINE void mz_byte_push(V *p, int64_t x, const char *site) {
+    if ((uint64_t)x > 255) mz_bad_byte(x, site);
+    MzBytes *o = BYT(*p);
+    if (MZ_RC_LOAD(&o->h) == 1 && o->len < o->cap) o->len++;
+    else { *p = mz_bytes_grow_slow(*p, 1); o = BYT(*p); }
+    o->p[o->len - 1] = (unsigned char)x;
+}
+static V mz_list_push_slow(V v, V x) { mz_vec_push(mz_vec_uniq(&v), x); return v; }
+MZ_INLINE void mz_list_push(V *p, V x) {
+    MzVec *o = VEC(*p);
+    if (MZ_RC_LOAD(&o->h) == 1 && o->len < o->cap) o->a[o->len++] = x;
+    else *p = mz_list_push_slow(*p, x);
 }
 static void mz_recheck(V v, const char *site) {
     if (v.t == T_REC && AGG(v)->d->inv) AGG(v)->d->inv(v, site);

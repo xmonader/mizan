@@ -22,7 +22,7 @@ impl<'a> Gen<'a> {
             };
             let env = self.generic_env(d, &[], Some(t));
             let c = self.inst(d, env);
-            entries.push(format!("(MzAnyFn){c}"));
+            entries.push(format!("(MzAnyFn){}", self.boxed_entry(m, &c)));
         }
         if entries.is_empty() {
             entries.push("(MzAnyFn)0".into());
@@ -32,6 +32,24 @@ impl<'a> Gen<'a> {
         let _ = writeln!(self.globals, "static const MzVt {name} = {{{}, {name}_m}};", cstr(&t.to_string()));
         self.vtables.insert(key, name.clone());
         name
+    }
+
+    /// The function a vtable holds for the instance `c` of trait method `m`: one that takes and
+    /// gives `V`s, as the dispatch thunk expects, whatever crosses unboxed in `c`.
+    fn boxed_entry(&mut self, m: &FnDecl, c: &str) -> String {
+        if !self.sigs.get(c).is_some_and(|s| s.ret.is_some() || s.params.iter().any(Option::is_some)) {
+            return c.to_string();
+        }
+        let w = format!("vb_{c}");
+        if self.fvs.contains_key(&w) {
+            return w;
+        }
+        let args: Vec<String> = (0..m.params.len()).map(|i| format!("a{i}")).collect();
+        let sig = Self::sig(m, &w, &Sig::default());
+        let _ = writeln!(self.protos, "{sig};");
+        let _ = writeln!(self.bodies, "{sig} {{ return {}; }}", self.call_expr(c, &args, "site"));
+        self.fvs.insert(w.clone(), String::new());
+        w
     }
 
     /// Box the value of `e` (its concrete type is in the checker's `dyn_coerce`) as `dyn Trait`.
@@ -54,7 +72,7 @@ impl<'a> Gen<'a> {
             return Some((m, c.clone()));
         }
         let c = format!("dt{}_{}_{}", self.next(), ident(tr), ident(name));
-        let sig = Self::sig(m, &c);
+        let sig = Self::sig(m, &c, &Sig::default());
         let mut ps: Vec<&str> = m.params.iter().map(|p| if p.inout { "V *" } else { "V" }).collect();
         ps.push("const char *");
         let mut args: Vec<String> = (0..m.params.len()).map(|i| if i == 0 { "mz_undyn(a0)".into() } else { format!("a{i}") }).collect();

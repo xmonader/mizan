@@ -1,0 +1,146 @@
+// Values whose static type is a scalar are held unboxed by the native backends. This program mixes
+// them with everything that still needs a boxed value: generics, closures, `dyn`, `inout`, refinement
+// types, containers, and siblings that change a variable after it was read.
+type Small = Int where 0 <= it and it <= 100
+
+type Meters = distinct Int
+
+record Cell {
+  n: Int
+
+  tag: String
+
+  pair: (Int, Bool)
+
+  items: List[Int]
+}
+
+trait Describe {
+  fn describe(self, times: Int) -> String
+  fn size(self) -> Int
+}
+
+impl Describe for Int {
+  fn describe(self, times: Int) -> String = "int ${self * times}"
+  fn size(self) -> Int = self + 1
+}
+
+impl Describe for Cell {
+  fn describe(self, times: Int) -> String = "${self.tag}*${times}"
+  fn size(self) -> Int = self.items.len()
+}
+
+fn same[T](x: T) -> T = x
+
+fn twice[T](x: T, f: fn(T) -> T) -> T = f(f(x))
+
+fn half(s: Small) -> Result[Small, String] = Small.check(s / 2)
+
+fn far(m: Meters) -> Int = m.value + 1
+
+fn bump(inout n: Int, by: Int) -> Int {
+  let old = n
+  n += by
+  old
+}
+
+fn grow(inout c: Cell) {
+  c.n += 1
+  c.pair.0 = c.pair.0 * 2
+  c.pair.1 = not c.pair.1
+  c.items[0] -= 5
+  c.items.push(c.n)
+}
+
+fn neg_zero() -> Float64 = -0.0
+
+fn wide(a: Int, b: Float64, c: Bool, d: UInt8, e: Int, f: String, g: Int, h: Int) -> String = "${a} ${b} ${c} ${d} ${e} ${f} ${g} ${h}"
+
+fn first_big(xs: List[Int], limit: Int) -> Int {
+  for x in xs {
+    if x > limit { return x }
+  }
+  -1
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let out = sys.out
+  out.print_line(
+    "${same(3) + same(4)} ${same("s")} ${twice(5, f: fn(x: Int) => x * x)} ${twice("a", f: fn(x: String) => x + "b")}",
+  )
+  let _ = match Small.check(81) {
+    Ok(s) => out.print_line("${s} ${half(s)} ${s + 1}")
+    Err(e) => out.print_line(e)
+  }
+  out.print_line(
+    "${far(Meters.from(9))} ${wide(1, b: 2.5, c: true, d: 200, e: -5, f: "f", g: 7, h: 8)}",
+  )
+  let ds: List[dyn Describe] = [7, Cell(n: 1, tag: "c", pair: (1, true), items: [1, 2])]
+  for d in ds {
+    out.print_line("${d.describe(3)} ${d.size()}")
+  }
+  // A variable read before a sibling changes it keeps the value it had.
+  var n = 10
+  out.print_line("${n + bump(inout n, by: 5) + n} ${n}")
+  var xs = [1, 2, 3]
+  let ys = xs
+  xs[n - 15] += bump(inout xs[1], by: 40)
+  out.print_line("${xs} ${ys}")
+  // Copies share until one is changed, at every level.
+  var c = Cell(n: 1, tag: "t", pair: (3, false), items: [10, 20])
+  let before = c
+  grow(inout c)
+  grow(inout c)
+  out.print_line("${before} ${c}")
+  // Shadowing: the closure sees the outer `k` of one type and binds its own of another.
+  let k = 4
+  let f = fn(x: Int) {
+    let r = x + k
+    let k = "k${r}"
+    k
+  }
+  out.print_line("${f(1)} ${[1, 2, 3].map(fn(v) => v * k)}")
+  // Floats: NaN compares false with everything, and zeros have the total order of `<`.
+  let nan = 0.0 / 0.0
+  let z = neg_zero()
+  out.print_line(
+    "${nan < 1.0} ${nan >= 1.0} ${nan == nan} ${nan != nan} ${z < 0.0} ${z == 0.0} ${0.0 <= z} ${-z}",
+  )
+  // Unsigned and narrow integers.
+  let big: UInt64 = 18446744073709551615
+  let one: UInt64 = 1
+  let b: UInt8 = 250
+  out.print_line(
+    "${big > one} ${big / 10} ${b +% 10} ${b +| 10} ${b.shift_left(1)} ${b.bit_xor(255)} ${big.shift_right(60)}",
+  )
+  out.print_line(
+    "${(-7) / 2} ${(-7) % 2} ${7 / -1} ${(-9).shift_right(1)} ${1.shift_left(63)} ${5.bit_not()}",
+  )
+  // The list a loop reads is the one it started with, and a match reads the value it matched.
+  var zs = [1, 2, 3]
+  var total = 0
+  for z in zs {
+    zs.push(z * 10)
+    zs[0] = 100
+    total += z
+  }
+  var o = Some([1, 2])
+  let _ = match o {
+    Some(v) => {
+      o = None
+      total += v.len()
+      out.print_line("${v} ${o}")
+    }
+    None => out.print_line("none")
+  }
+  out.print_line("${zs} ${total} ${first_big(zs, limit: 25)} ${first_big(zs, limit: 1000)}")
+  let all = forall i in 0..<3 { zs[i] > 0 }
+  out.print_line(
+    "${all} ${exists i in 0..=2 { zs[i] == 3 }} ${(1..=0).to_list()} ${"a" == "a"} ${"a" != "ab"}",
+  )
+  let last = 9223372036854775807
+  for i in 0..=last {
+    out.print_line("${i}")
+  }
+  Ok(())
+}

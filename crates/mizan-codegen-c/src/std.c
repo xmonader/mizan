@@ -203,12 +203,12 @@ BI(clamp) {
 BI(powf) { UNUSED; return mz_float(pow(r.u.f, a0.u.f)); }
 BI(is_nan) { UNUSED; return mz_bool(isnan(r.u.f)); }
 /* On a sized integer the result keeps the receiver's type, reduced to its width. */
-static V mz_bits(V r, uint64_t x) { return MZ_ISSIZED(r.t) ? mz_sized(r.t, mz_sz_wrap(r.t, x)) : mz_int((int64_t)x); }
+MZ_INLINE V mz_bits(V r, uint64_t x) { return MZ_ISSIZED(r.t) ? mz_sized(r.t, mz_sz_wrap(r.t, x)) : mz_int((int64_t)x); }
 BI(bit_and) { UNUSED; return mz_bits(r, (uint64_t)r.u.i & (uint64_t)a0.u.i); }
 BI(bit_or) { UNUSED; return mz_bits(r, (uint64_t)r.u.i | (uint64_t)a0.u.i); }
 BI(bit_xor) { UNUSED; return mz_bits(r, (uint64_t)r.u.i ^ (uint64_t)a0.u.i); }
 BI(bit_not) { UNUSED; return mz_bits(r, ~(uint64_t)r.u.i); }
-static V mz_shift(V r, V a0, const char *site, int left) {
+MZ_INLINE V mz_shift(V r, V a0, const char *site, int left) {
     int64_t k = mz_toi(a0);
     if (MZ_ISSIZED(r.t)) {
         int bits = mz_szbits[MZ_SZK(r.t)];
