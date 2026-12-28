@@ -223,7 +223,9 @@ fn resource_drops_in_parallel_schedule() {
             let exe = d.join(format!("{}-{be}", f.file_stem().unwrap().to_str().unwrap()));
             let o = Command::new(env!("CARGO_BIN_EXE_mizan")).arg("build").arg(name).args(["--backend", be, "-o"]).arg(&exe).current_dir(&dir).output().unwrap();
             assert!(o.status.success(), "build failed: {}", String::from_utf8_lossy(&o.stderr));
-            for i in 0..8 {
+            // 254: a task that a worker has taken runs, whenever its sibling fails
+            let runs = if name.starts_with("254") { 200 } else { 8 };
+            for i in 0..runs {
                 let t = THREADS[i % THREADS.len()];
                 let (code, so, se) = run_sched(&exe, "parallel", t);
                 let lines: Vec<&str> = so.lines().collect();

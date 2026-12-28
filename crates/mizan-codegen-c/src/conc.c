@@ -242,6 +242,7 @@ typedef struct MzTask {
     int64_t nturns;
     /* parallel schedule: started by worker `worker` (-1 before), lock depth while parked */
     int started, worker, lockn;
+    int unstarted; /* parallel schedule: `cancelled` when a worker took it, which decides whether it runs */
     void *fiber;
     int cont; /* wasm: its continuation + 1 (wasm_tasks.c) */
     struct MzScope *scope;
@@ -567,7 +568,7 @@ static void mz_task_main(int id);
 static void mz_run_task(MzWorker *w, int id) {
     MzTask *t = mz_task(id);
     if (!t->started) {
-        t->started = 1; t->worker = w->id;
+        t->started = 1; t->worker = w->id; t->unstarted = t->cancelled;
         t->stack = mz_stack_new();
         mz_ctx_make(&t->ctx, t->stack, MZ_TASK_STACK, id);
         t->fiber = MZ_FIBER_NEW();
@@ -870,9 +871,11 @@ static void mz_task_main(int id) {
     c.kind = MZ_CK_TASK; c.arg = id;
 #endif
     if (!setjmp(c.jb)) {
-        mz_lock();
+#ifdef MZ_THREADS
+        int why = mz_par > 0 ? t->unstarted : t->cancelled;
+#else
         int why = t->cancelled;
-        mz_unlock();
+#endif
         if (why) mz_unstarted(t, why);
         r = mz_call(t->fn, NULL, t->site);
         mz_catch_pop(&c);
