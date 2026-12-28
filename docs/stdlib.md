@@ -209,7 +209,7 @@ under test takes them unchanged, in `test` blocks or in `main`.
 
 ## Not yet
 
-Binary bodies in `std.http` (they are `String`, so bytes that are not UTF-8 are lost), TLS 1.2,
+Streamed request and server response bodies in `std.http` ([net.md](net.md)), TLS 1.2,
 `unicode` normalization, ciphers, signatures, password hashing and key exchange (DESIGN.md wants an audited library for those), the
 `Spawn` capability, Unicode classes in regexes, word boundaries,
 backreferences (never: they need backtracking). Of the Mizan-written modules, parts of `std.bigint`,
