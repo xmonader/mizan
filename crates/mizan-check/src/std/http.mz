@@ -1326,7 +1326,7 @@ fn ht_connection[H: HttpStreamHandler](server: HttpServer, c: HtConn, handler: H
     var waited = 0.millis
     var got = r.pos < r.buf.len()
     while not got and waited < limit and left() {
-      let rest = limit.minus(waited)
+      let rest = limit.sub(waited)
       let step = if rest < 250.millis { rest } else { 250.millis }
       c.set_timeout(step)
       match r.fill() {
@@ -1336,14 +1336,14 @@ fn ht_connection[H: HttpStreamHandler](server: HttpServer, c: HtConn, handler: H
         }
         Err(HtIo(error: e)) => {
           if e.code() != "net.timeout" { break }
-          waited = waited.plus(step)
+          waited = waited.add(step)
         }
         Err(_) => break
       }
     }
     if not got { break }
     c.set_timeout(server.io_timeout)
-    c.set_deadline(if served == 0 { limit.minus(waited) } else { server.header_timeout })
+    c.set_deadline(if served == 0 { limit.sub(waited) } else { server.header_timeout })
     if not claim() { break }
     served += 1
     let last = served >= server.max_requests_per_connection

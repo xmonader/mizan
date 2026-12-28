@@ -55,7 +55,7 @@ fn work(i: Int, data: List[List[Int]], b: Bytes, out: Sender[Int]) -> Int {
     let blocked = s.spawn(fn() => rx.recv().or([]).len())
     let inner = s.spawn_isolated(fn() {
       let h = Guard(xs: [i], out: out)
-      tx.try_send(mine[0]).is_ok()
+      let _ = tx.try_send(mine[0])
       pick(mine[0], i: 77)
     })
     match inner.join() {

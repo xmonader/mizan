@@ -34,7 +34,7 @@ fn work(j: Job) -> Int {
 // Without the directories of the path, which depend on where the program is checked.
 fn tail(s: String) -> String = s.split("/").last().or("")
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   scope(deadline: none) { s =>
     var ts = []
     for i in 0..<5 {
@@ -42,9 +42,9 @@ fn main(sys: System) -> Result[Unit, IoError] {
     }
     for t in ts {
       match t.join() {
-        Ok(n) => { let _ = sys.out.print_line("ok ${n}") }
+        Ok(n) => { sys.out.print_line("ok ${n}") }
         Err(p) => {
-          let _ = sys.out.print_line(
+          sys.out.print_line(
             "panicked: ${p.message} at ${tail(p.location)} notes ${p.notes.map(fn(n) => n.split(" (")[0])}",
           )
         }
