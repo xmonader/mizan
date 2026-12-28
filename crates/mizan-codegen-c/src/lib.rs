@@ -34,7 +34,7 @@ pub const BUILTINS: &[&str] = &[
     "pow", "checked_pow", "gcd", "isqrt", "clamp", "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",
     "shift_right", "bit_not", "wrapping_add", "wrapping_sub", "wrapping_mul", "to_millis", "dur_plus", "dur_minus", "binary_search",
     "dedup", "zip", "enumerate", "flat_map", "list_find", "position", "count", "chunks", "windows", "list_slice",
-    "list_sum", "list_sum_float", "list_min", "list_max", "index_of",
+    "list_sum", "list_sum_float", "list_min", "list_max", "index_of", "compare", "hash",
     // concurrency (conc.c)
     "spawn", "map_result", "start", "send", "try_send", "close", "recv", "par_map",
     // sets (maps with unit values) and more map operations (std.c)
@@ -762,7 +762,7 @@ impl<'a> Gen<'a> {
         };
         g.fid("value");
         g.fid("error");
-        for v in ["Some", "None", "Ok", "Err"] {
+        for v in ["None", "Some", "Err", "Ok"] {
             g.vid(v);
         }
         let mut enums = Vec::new();
@@ -1161,7 +1161,19 @@ impl<'a> Gen<'a> {
         self.fx = saved;
     }
 
+    /// Register every `order_key` (`impl Ord for T`) with the runtime, which orders values by it.
+    fn order_keys(&mut self) {
+        let mut ks: Vec<(String, &'a FnDecl)> = self.impls.iter().filter(|((t, _), _)| t == "Ord").filter_map(|((_, k), m)| m.get("order_key").map(|f| (k.clone(), *f))).collect();
+        ks.sort_by(|a, b| a.0.cmp(&b.0));
+        for (ty, f) in ks {
+            let c = self.inst(f, vec![("Self".into(), Ty::named(&ty))]);
+            self.fn_value(f, &c);
+            let _ = writeln!(self.init, "    mz_order_key({}, tr_{c});", cstr(&ty));
+        }
+    }
+
     fn compile_droppers(&mut self) {
+        self.order_keys();
         for (r, c) in std::mem::take(&mut self.droppers) {
             self.compile_dropper(r, &c);
         }

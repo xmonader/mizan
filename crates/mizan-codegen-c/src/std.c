@@ -234,17 +234,21 @@ BI(dur_minus) { UNUSED; int64_t v; if (__builtin_sub_overflow(r.u.i, a0.u.i, &v)
 BI(binary_search) {
     UNUSED; LIST_RECV("binary_search");
     int64_t lo = 0, hi = L->len;
+    V want = mz_order_form(a0, site);
     while (lo < hi) {
         int64_t mid = lo + (hi - lo) / 2;
-        int c = mz_cmp(L->a[mid], a0);
-        if (c < 0) lo = mid + 1; else if (c > 0) hi = mid; else return mz_ok(mz_int(mid));
+        V x = mz_order_form(L->a[mid], site);
+        int c = mz_cmp(x, want);
+        mz_drop(x);
+        if (c < 0) lo = mid + 1; else if (c > 0) hi = mid; else { mz_drop(want); return mz_ok(mz_int(mid)); }
     }
+    mz_drop(want);
     return mz_err(mz_int(lo));
 }
 BI(dedup) {
     UNUSED; LIST_RECV("dedup");
     MzVec *o = mz_vec_new(L->len);
-    for (int64_t i = 0; i < L->len; i++) if (!o->len || mz_cmp(o->a[o->len - 1], L->a[i]) != 0) mz_vec_push(o, mz_dup(L->a[i]));
+    for (int64_t i = 0; i < L->len; i++) if (!o->len || !mz_eq(o->a[o->len - 1], L->a[i])) mz_vec_push(o, mz_dup(L->a[i]));
     return mz_obj(T_LIST, o);
 }
 BI(zip) {
@@ -311,16 +315,21 @@ BI(list_slice) {
 }
 BI(index_of) {
     UNUSED; LIST_RECV("index_of");
-    for (int64_t i = 0; i < L->len; i++) if (mz_cmp(L->a[i], a0) == 0) return mz_some(mz_int(i));
+    for (int64_t i = 0; i < L->len; i++) if (mz_eq(L->a[i], a0)) return mz_some(mz_int(i));
     return mz_none();
 }
-static V mz_extreme(V r, int want) {
+static V mz_extreme(V r, int want, const char *site) {
     MzVec *L = VEC(r); int64_t best = -1;
-    for (int64_t i = 0; i < L->len; i++) if (best < 0 || mz_cmp(L->a[i], L->a[best]) == want) best = i;
+    V bf = MZ_UNIT; /* the best element's order form */
+    for (int64_t i = 0; i < L->len; i++) {
+        V f = mz_order_form(L->a[i], site);
+        if (best < 0 || mz_cmp(f, bf) == want) { best = i; mz_drop(bf); bf = f; } else mz_drop(f);
+    }
+    mz_drop(bf);
     return best < 0 ? mz_none() : mz_some(mz_dup(L->a[best]));
 }
-BI(list_min) { UNUSED; NEED(r.t == T_LIST, "min"); return mz_extreme(r, -1); }
-BI(list_max) { UNUSED; NEED(r.t == T_LIST, "max"); return mz_extreme(r, 1); }
+BI(list_min) { UNUSED; NEED(r.t == T_LIST, "min"); return mz_extreme(r, -1, site); }
+BI(list_max) { UNUSED; NEED(r.t == T_LIST, "max"); return mz_extreme(r, 1, site); }
 BI(list_sum) {
     UNUSED; LIST_RECV("sum");
     int64_t acc = 0;

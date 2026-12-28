@@ -95,7 +95,7 @@ Sized values work everywhere other values do: record fields, lists, map keys and
 (ordered by value), `match` patterns with literals and ranges (checked against the type's range,
 M0301), generics, trait impls (`impl Show for UInt16`), `dyn Trait`, closures, string
 interpolation. Trait law tests generate sized values (the limits, zero and small values).
-`@derive(Ord)` compares sized fields directly and `@derive(Json)` writes them as numbers and reads
+`@derive(Ord)` accepts sized fields and `@derive(Json)` writes them as numbers and reads
 them back with `T.try_from` (an out-of-range number is an `Err`).
 
 ## Backends

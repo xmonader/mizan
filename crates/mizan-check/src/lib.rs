@@ -174,6 +174,8 @@ pub struct CheckOutput {
     /// Field types of non-generic records, for value generation.
     pub records: HashMap<String, Vec<(String, Ty)>>,
     pub laws: Vec<LawCase>,
+    /// Types whose `impl Ord` gives an `order_key`.
+    pub order_keys: HashSet<String>,
     /// Warnings (`W` codes): reported, but the program still checks.
     pub warnings: Vec<Diagnostic>,
     /// List reads `xs[i]` whose bounds check `mizan prove` discharged and that

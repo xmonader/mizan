@@ -103,10 +103,17 @@ impl<'a> Ck<'a> {
             (Duration, "minus") => pure(vec![Duration], Duration, "dur_minus"),
             (List(t), "sort_by_key") => {
                 let k = self.fresh();
+                self.need(&k, "Ord", "the key of `.sort_by_key()`", e.span);
                 pure(vec![f(vec![(**t).clone()], k)], List(t.clone()), "sort_by")
             }
-            (List(t), "binary_search") => pure(vec![(**t).clone()], Ty::result(Int, Int), "binary_search"),
-            (List(t), "dedup") => pure(vec![], List(t.clone()), "dedup"),
+            (List(t), "binary_search") => {
+                self.need(t, "Ord", "`.binary_search()`", e.span);
+                pure(vec![(**t).clone()], Ty::result(Int, Int), "binary_search")
+            }
+            (List(t), "dedup") => {
+                self.need(t, "Eq", "`.dedup()`", e.span);
+                pure(vec![], List(t.clone()), "dedup")
+            }
             (List(t), "zip") => {
                 let u = self.fresh();
                 pure(vec![Ty::list(u.clone())], Ty::list(Tuple(vec![(**t).clone(), u])), "zip")
@@ -121,8 +128,14 @@ impl<'a> Ck<'a> {
             (List(t), "count") => pure(vec![f(vec![(**t).clone()], Bool)], Int, "count"),
             (List(t), "chunks" | "windows") => pure(vec![Int], Ty::list(List(t.clone())), name),
             (List(t), "slice") => pure(vec![Int, Int], List(t.clone()), "list_slice"),
-            (List(t), "index_of") => pure(vec![(**t).clone()], Ty::option(Int), "index_of"),
-            (List(t), "min" | "max") => pure(vec![], Ty::Option(t.clone()), if name == "min" { "list_min" } else { "list_max" }),
+            (List(t), "index_of") => {
+                self.need(t, "Eq", "`.index_of()`", e.span);
+                pure(vec![(**t).clone()], Ty::option(Int), "index_of")
+            }
+            (List(t), "min" | "max") => {
+                self.need(t, "Ord", &format!("`.{name}()`"), e.span);
+                pure(vec![], Ty::Option(t.clone()), if name == "min" { "list_min" } else { "list_max" })
+            }
             (List(t), "sum") => {
                 let et = self.resolve(t);
                 let res = match et {
@@ -136,7 +149,10 @@ impl<'a> Ck<'a> {
                 };
                 pure(vec![], Ty::Option(t.clone()), res)
             }
-            (List(t), "to_set") => pure(vec![], set((**t).clone()), "to_set"),
+            (List(t), "to_set") => {
+                self.need(t, "Ord", "a `Set` element", e.span);
+                pure(vec![], set((**t).clone()), "to_set")
+            }
             (List(t), "insert") => Some((vec![Int, (**t).clone()], Unit, true, n("list_insert"))),
             (List(t), "remove") => Some((vec![Int], (**t).clone(), true, n("list_remove"))),
             (Map(k, v), "get_or") => pure(vec![(**k).clone(), (**v).clone()], (**v).clone(), "map_get_or"),
@@ -280,7 +296,9 @@ impl<'a> Ck<'a> {
             ("Bytes", "from_text") => (vec![Ty::Str], Ty::named("Bytes"), "bytes_from_text"),
             ("Bytes", "zeros") => (vec![Ty::Int], Ty::named("Bytes"), "bytes_zeros"),
             ("Set", "empty") => {
-                let t = set(self.fresh());
+                let u = self.fresh();
+                self.need(&u, "Ord", "a `Set` element", e.span);
+                let t = set(u);
                 if let Some(x) = exp {
                     let x = self.root(x);
                     self.trial(|s| s.unify(&t, &x));
@@ -289,6 +307,7 @@ impl<'a> Ck<'a> {
             }
             ("Set", "from") => {
                 let u = self.fresh();
+                self.need(&u, "Ord", "a `Set` element", e.span);
                 let t = set(u.clone());
                 if let Some(x) = exp {
                     let x = self.root(x);
@@ -298,6 +317,7 @@ impl<'a> Ck<'a> {
             }
             ("Map", "from") => {
                 let (k, v) = (self.fresh(), self.fresh());
+                self.need(&k, "Ord", "a `Map` key", e.span);
                 let t = Ty::Map(Box::new(k.clone()), Box::new(v.clone()));
                 if let Some(x) = exp {
                     let x = self.root(x);

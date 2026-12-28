@@ -1,0 +1,104 @@
+// expect-output: Some(9) Some("b") Some(High) None
+// expect-output: true true false false false true -1
+// expect-output: false true false true true false 0
+// expect-output: false false true true false true 1
+// expect-output: false false true true false true 1
+// expect-output: true true false false false true -1
+// expect-output: true true false false false true -1
+// expect-output: true true false false false true -1
+// expect-output: [Low, Mid(n: 1), Mid(n: 2), High, High] Some(Low) Some(High) Ok(2) Some(1) [Low, Mid(n: 1), Mid(n: 2), High] true {Low: (), Mid(n: 1): (), Mid(n: 2): (), High: ()}
+// expect-output: [1, 3, 3] Some(1) Some(3) Err(1) None [1, 3] false {1: (), 3: ()}
+// expect-output: {Low: 1, Mid(n: 1): 1, Mid(n: 2): 1, High: 2}
+// expect-output: true [Card(level: Low, name: "y"), Card(level: Mid(n: 1), name: "x")] 1 true false
+// expect-output: [Pair(a: 1, b: "b"), Pair(a: 1, b: "z"), Pair(a: 2, b: "a")] true false
+// expect-output: true [2, 3]
+// expect-output: -1792535898324117685 -2824379837767349302 -7066447051677456355
+// `T: Eq`, `T: Ord` and `T: Hash`: what generic code may do with a `T`.
+fn largest[T: Ord](xs: List[T]) -> Option[T] {
+  var best: Option[T] = None
+  for x in xs {
+    best = match best {
+      None => Some(x)
+      Some(b) => if b < x { Some(x) } else { Some(b) }
+    }
+  }
+  best
+}
+
+fn all_ops[T: Ord](a: T, b: T) -> String = "${a < b} ${a <= b} ${a > b} ${a >= b} ${a == b} ${a != b} ${a.compare(b)}"
+
+fn tools[T: Ord](xs: List[T], x: T) -> String {
+  let s = xs.sort()
+  "${s} ${xs.min()} ${xs.max()} ${s.binary_search(x)} ${xs.index_of(x)} ${s.dedup()} ${xs.contains(x)} ${xs.to_set()}"
+}
+
+fn count_by[K: Ord](xs: List[K]) -> Map[K, Int] {
+  var m: Map[K, Int] = Map.empty()
+  for x in xs {
+    m.insert(x, m.get_or(x, 0) + 1)
+  }
+  m
+}
+
+fn same_hash[T: Hash](a: T, b: T) -> Bool = a.hash() == b.hash() and a == b
+
+record Sorted[T: Ord] {
+  items: List[T]
+}
+
+impl[T: Ord] Sorted[T] {
+  fn from(xs: List[T]) -> Sorted[T] = Sorted(items: xs.sort())
+  fn has(self, x: T) -> Bool = self.items.binary_search(x).is_ok()
+}
+
+// Variants are ordered as declared, not by name.
+@derive(Ord, Hash)
+enum Level {
+  Low
+  Mid(n: Int)
+  High
+}
+
+@derive(Ord, Hash)
+record Card {
+  level: Level
+  name: String
+}
+
+record Pair[A, B] {
+  a: A
+  b: B
+}
+
+impl[A: Ord, B: Ord] Ord for Pair[A, B] {}
+
+type Meters = distinct Int
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let levels = [High, Mid(n: 2), Low, Mid(n: 1), High]
+  let _ = out.print_line(
+    "${largest([3, 9, 4])} ${largest(["b", "a"])} ${largest(levels)} ${largest[Int]([])}",
+  )
+  let _ = out.print_line(all_ops(1, b: 2))
+  let _ = out.print_line(all_ops(Low, b: Low))
+  let _ = out.print_line(all_ops(High, b: Mid(n: 7)))
+  let _ = out.print_line(all_ops((1, "b"), b: (1, "a")))
+  let _ = out.print_line(all_ops([1, 2], b: [1, 2, 0]))
+  let _ = out.print_line(all_ops(None, b: Some(1)))
+  let _ = out.print_line(all_ops(false, b: true))
+  let _ = out.print_line(tools(levels, x: Mid(n: 2)))
+  let _ = out.print_line(tools([3, 1, 3], x: 2))
+  let _ = out.print_line("${count_by(levels)}")
+  let c = Card(level: Mid(n: 1), name: "x")
+  let d = Card(level: Low, name: "y")
+  let _ = out.print_line(
+    "${c > d} ${[c, d].sort()} ${c.compare(d)} ${same_hash(c, b: c)} ${same_hash(c, b: d)}",
+  )
+  let s = Sorted.from([Pair(a: 2, b: "a"), Pair(a: 1, b: "z"), Pair(a: 1, b: "b")])
+  let _ = out.print_line("${s.items} ${s.has(Pair(a: 1, b: "z"))} ${s.has(Pair(a: 3, b: ""))}")
+  let _ = out.print_line(
+    "${Meters.from(3) < Meters.from(4)} ${[Meters.from(3), Meters.from(2)].sort()}",
+  )
+  let _ = out.print_line("${"abc".hash()} ${(1, "a").hash()} ${High.hash()}")
+}

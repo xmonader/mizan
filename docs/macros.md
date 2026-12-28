@@ -239,14 +239,14 @@ Names ending in `__` and digits are reserved for hygiene; passing one to a macro
 - `assert_eq!(a, b)` and `assert_ne!(a, b)` expand to an `assert` over two hygienic locals; a
   failure shows the use (`assertion failed: `assert_eq!(add(1, b: 2), 4)``) and both values.
 - `@derive(Eq, Show, Hash, Ord, Json)` on a non-generic record or enum, written as Mizan macros in
-  `syntax.mz`. Each adds an inherent `impl`:
+  `syntax.mz`. Each adds an `impl`:
 
 | Derive | Methods |
 |---|---|
 | `Eq` | `eq(self, other: T) -> Bool`, `ne` (structural) |
 | `Show` | `show(self) -> String` (the same text as `"${x}"`) |
-| `Hash` | `hash(self) -> Int`: FNV-1a of the shown value, stable across runs; equal values hash equal |
-| `Ord` | `compare(self, other: T) -> Int` (-1, 0, 1), `lt`; fields in order (Int, the sized integers, Float64, String, Bool compared directly, other fields by their own `compare`); enums by variant order, then fields; `variant_index` for enums |
+| `Hash` | `impl Hash for T {}`: `hash(self) -> Int`, FNV-1a of the shown value, stable across runs; equal values hash equal |
+| `Ord` | `impl Ord for T {}`: `<`, `compare`, `sort`, `Map` keys and the rest of [comparing values](stdlib.md#comparing-values), by fields in order, enums by variant order, then fields; also `variant_index` for enums |
 | `Json` | `to_json(self) -> String`, `T.from_json(s: String) -> Result[T, String]`, `T.from_json_value(j: JsonValue)` |
 
 JSON: records are objects in field order, unit variants are strings (`"Dot"`), other variants are

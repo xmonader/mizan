@@ -1,0 +1,32 @@
+// expect-output: true true false false false -1 | true
+// expect-output: false false false false false 1 | false false
+// expect-output: false false false false false 0 | false
+// expect-output: true true false false true -1 | true true
+// expect-output: false false true true false 1
+// expect-output: false false true true false 1
+// expect-output: [-0.0, 0.0, 1.0, 2.0, NaN] Some(-0.0) Some(NaN)
+// expect-output: 1 2 None Some(2)
+// Floats: every operator with a NaN operand is false in generic code too, except `!=`. `compare` and
+// everything built on it use a total order: `-0.0` before `0.0`, NaN after every number.
+fn ops[T: Ord](a: T, b: T) -> String = "${a < b} ${a <= b} ${a > b} ${a >= b} ${a == b} ${a.compare(b)}"
+
+@derive(Ord)
+record Point {
+  x: Float64
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let nan = (0.0 - 1.0).sqrt().abs()
+  let _ = out.print_line("${ops(1.0, b: 2.0)} | ${1.0 < 2.0}")
+  let _ = out.print_line("${ops(nan, b: 1.0)} | ${nan < 1.0} ${nan >= 1.0}")
+  let _ = out.print_line("${ops(nan, b: nan)} | ${nan == nan}")
+  let _ = out.print_line("${ops(-0.0, b: 0.0)} | ${-0.0 < 0.0} ${-0.0 == 0.0}")
+  let _ = out.print_line("${ops([nan], b: [1.0])}")
+  let _ = out.print_line("${ops(Point(x: nan), b: Point(x: 1.0))}")
+  let xs = [2.0, nan, 0.0, -0.0, 1.0]
+  let _ = out.print_line("${xs.sort()} ${xs.min()} ${xs.max()}")
+  let _ = out.print_line(
+    "${[0.0, -0.0].dedup().len()} ${[nan, nan].dedup().len()} ${xs.index_of(nan)} ${xs.index_of(-0.0)}",
+  )
+}

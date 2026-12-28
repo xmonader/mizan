@@ -1,0 +1,107 @@
+// expect-error: M0104
+// expect-error: M0104
+// expect-error: M0105
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-error: M0701
+// expect-stderr: error[M0104]: trait `Ord` is already defined (it is built in)
+// expect-stderr: error[M0701]: `Eq` cannot be implemented: `==` compares every type by its contents (name another comparison differently)
+// expect-stderr: error[M0701]: `compare` is not a method of trait `Ord`; `impl Ord` defines the order with `fn order_key(self) -> K`, or by the fields when it is empty
+// expect-stderr: error[M0701]: a generic type cannot define `order_key`; leave the impl empty to order it by its fields
+// expect-stderr: error[M0701]: `order_key` cannot have a precondition: `sort` and `Map` call it on every value
+// expect-stderr: error[M0701]: `Ord` can be implemented only for a record or an enum; `Int` has the `Ord` of its parts
+// expect-stderr: error[M0701]: the key of `C` cannot hold a `C`: ordering it might never finish
+// expect-stderr: error[M0701]: `D` cannot implement `Ord`: its field `a` has type `A`, which does not
+// expect-stderr: error[M0701]: `E` cannot implement `Hash`: its field `f` has type `Float64`, which does not
+// expect-stderr: error[M0701]: `G[T]` cannot implement `Ord`
+// expect-stderr: error[M0104]: `H` implements `Ord`, which already gives it `compare`
+// expect-stderr: error[M0701]: `J` cannot implement `Ord`
+// expect-stderr: error[M0105]: no method `k` on type `J`
+trait Ord {
+  fn before(self) -> Bool
+}
+
+record A {
+  x: Int
+}
+
+impl Eq for A {}
+
+record B {
+  x: Int
+}
+
+impl Ord for B {
+  fn compare(self, other: B) -> Int = 0
+}
+
+record C {
+  x: Int
+}
+
+impl Ord for C {
+  fn order_key(self) -> C = self
+}
+
+record D {
+  a: A
+}
+
+impl Ord for D {}
+
+@derive(Hash)
+record E {
+  f: Float64
+}
+
+record F[T] {
+  x: T
+}
+
+impl[T: Ord] Ord for F[T] {
+  fn order_key(self) -> T = self.x
+}
+
+record G[T] {
+  x: T
+}
+
+impl[T] Ord for G[T] {}
+
+@derive(Ord)
+record H {
+  x: Int
+}
+
+impl H {
+  fn compare(self, other: H) -> Int = other.x - self.x
+}
+
+record I {
+  x: Int
+}
+
+impl Ord for I {
+  fn order_key(self) -> Int
+    requires self.x > 0
+  = self.x
+}
+
+record J {
+  k: fn(Int) -> Int
+}
+
+impl Ord for J {
+  fn order_key(self) -> Int = self.k(1)
+}
+
+impl Ord for Int {}
+
+fn main(sys: System) -> Unit = ()

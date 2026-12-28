@@ -61,6 +61,8 @@ pub struct Rec<'a> {
 
 #[derive(Clone)]
 pub struct Var<'a> {
+    /// Position of the variant in its enum's declaration, which orders values.
+    pub idx: usize,
     pub enum_name: Rc<str>,
     pub name: Rc<str>,
     pub fields: Vec<(Rc<str>, Value<'a>)>,
@@ -158,13 +160,20 @@ pub struct ActorInst<'a> {
     pub reply: Option<Value<'a>>,
 }
 
-/// A map key: values ordered by `cmp_values`.
+/// A map key and, in programs with an `order_key`, the form of it that orders it
+/// (`Interp::order_form`). Keys compare by that form with `cmp_values`.
 #[derive(Clone)]
-pub struct Key<'a>(pub Value<'a>);
+pub struct Key<'a>(pub Value<'a>, pub Option<Box<Value<'a>>>);
+
+impl<'a> Key<'a> {
+    fn form(&self) -> &Value<'a> {
+        self.1.as_deref().unwrap_or(&self.0)
+    }
+}
 
 impl PartialEq for Key<'_> {
     fn eq(&self, o: &Self) -> bool {
-        cmp_values(&self.0, &o.0) == Ordering::Equal
+        self.cmp(o) == Ordering::Equal
     }
 }
 impl Eq for Key<'_> {}
@@ -175,7 +184,7 @@ impl PartialOrd for Key<'_> {
 }
 impl Ord for Key<'_> {
     fn cmp(&self, o: &Self) -> Ordering {
-        cmp_values(&self.0, &o.0)
+        cmp_values(self.form(), o.form())
     }
 }
 
@@ -209,7 +218,9 @@ fn cmp_seq<'v, 'a: 'v>(a: impl Iterator<Item = &'v Value<'a>>, b: impl Iterator<
     a.len().cmp(&b.len())
 }
 
-/// A total order on values (used by sort and map keys).
+/// The total order on values: records by their fields in order, enums by the position of the
+/// variant and then its fields, floats with `total_cmp`. Values whose type gives an `order_key`
+/// are replaced by it before they get here (`Interp::order_form`).
 pub fn cmp_values<'a>(a: &Value<'a>, b: &Value<'a>) -> Ordering {
     match (a, b) {
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
@@ -233,7 +244,7 @@ pub fn cmp_values<'a>(a: &Value<'a>, b: &Value<'a>) -> Ordering {
         (Value::Variant(x), Value::Variant(y)) => x
             .enum_name
             .cmp(&y.enum_name)
-            .then_with(|| x.name.cmp(&y.name))
+            .then_with(|| x.idx.cmp(&y.idx))
             .then_with(|| cmp_seq(x.fields.iter().map(|f| &f.1), y.fields.iter().map(|f| &f.1))),
         _ => rank(a).cmp(&rank(b)),
     }
@@ -247,7 +258,7 @@ pub fn values_eq<'a>(a: &Value<'a>, b: &Value<'a>) -> bool {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| values_eq(p, q))
         }
         (Value::Map(x), Value::Map(y)) => {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|((k1, v1), (k2, v2))| k1 == k2 && values_eq(v1, v2))
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|((k1, v1), (k2, v2))| cmp_values(&k1.0, &k2.0) == Ordering::Equal && values_eq(v1, v2))
         }
         (Value::Record(x), Value::Record(y)) => {
             x.name == y.name && x.fields.iter().zip(y.fields.iter()).all(|(p, q)| values_eq(&p.1, &q.1))
@@ -359,7 +370,11 @@ pub fn show(v: &Value, top: bool) -> String {
 }
 
 pub fn variant<'a>(enum_name: &str, name: &str, fields: Vec<(Rc<str>, Value<'a>)>) -> Value<'a> {
-    Value::Variant(Rc::new(Var { enum_name: enum_name.into(), name: name.into(), fields }))
+    variant_at(enum_name, name, usize::from(matches!(name, "Some" | "Ok")), fields)
+}
+/// A variant declared at position `idx` of its enum.
+pub fn variant_at<'a>(enum_name: &str, name: &str, idx: usize, fields: Vec<(Rc<str>, Value<'a>)>) -> Value<'a> {
+    Value::Variant(Rc::new(Var { idx, enum_name: enum_name.into(), name: name.into(), fields }))
 }
 pub fn some(v: Value) -> Value {
     variant("Option", "Some", vec![("value".into(), v)])

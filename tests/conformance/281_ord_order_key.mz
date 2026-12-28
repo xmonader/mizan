@@ -1,0 +1,86 @@
+// expect-output: false true true true false 0 1
+// expect-output: [Job(name: "b", due: 1), Job(name: "a", due: 3), Job(name: "c", due: 3)] Some(Job(name: "b", due: 1)) Some(Job(name: "a", due: 3))
+// expect-output: [Job(name: "b", due: 1), Job(name: "a", due: 3), Job(name: "c", due: 3)] [Job(name: "b", due: 1), Job(name: "a", due: 3), Job(name: "c", due: 3)]
+// expect-output: Ok(1) Some(2) false [Job(name: "a", due: 3), Job(name: "c", due: 3)]
+// expect-output: {Job(name: "b", due: 1): "b", Job(name: "a", due: 3): "last"} Some("last") last true -
+// expect-output: {Job(name: "b", due: 1): "set", Job(name: "a", due: 3): "with"} Some("last") {Job(name: "b", due: 1): "set"}
+// expect-output: {Job(name: "a", due: 3): 2} {Job(name: "b", due: 1): "set", Job(name: "a", due: 3): "merged"}
+// expect-output: {Job(name: "b", due: 1): (), Job(name: "c", due: 3): ()} false true true {Job(name: "b", due: 1): ()}
+// expect-output: {Job(name: "b", due: 1): (), Job(name: "a", due: 3): ()} {Job(name: "a", due: 3): ()}
+// expect-output: [Exact(n: 2), Exact(n: 5), Big(by: 9), Big(by: 1), Small]
+// expect-output: [Slot(job: Job(name: "c", due: 3), size: None), Slot(job: Job(name: "c", due: 3), size: Some(Exact(n: 1))), Slot(job: Job(name: "a", due: 3), size: Some(Small))] [(Job(name: "c", due: 3), 1), (Job(name: "a", due: 3), 2)] [[Job(name: "b", due: 1)], [Job(name: "a", due: 3)], [Job(name: "c", due: 3), Job(name: "b", due: 1)]]
+// An `order_key` defines the order of a type everywhere: `<`, `sort`, `min`, `Map` and `Set`,
+// also inside other values. `==` still compares contents.
+
+record Job {
+  name: String
+  due: Int
+}
+
+impl Ord for Job {
+  fn order_key(self) -> Int = self.due
+}
+
+enum Size {
+  Small
+  Big(by: Int)
+  Exact(n: Int)
+}
+
+impl Ord for Size {
+  fn order_key(self) -> (Int, Int) = match self {
+    Exact(n: n) => (0, n)
+    Big(by: b) => (1, -b)
+    Small => (2, 0)
+  }
+}
+
+@derive(Ord)
+record Slot {
+  job: Job
+  size: Option[Size]
+}
+
+fn job(name: String, due: Int) -> Job = Job(name: name, due: due)
+
+fn less[T: Ord](a: T, b: T) -> Bool = a < b
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let a = job("a", due: 3)
+  let b = job("b", due: 1)
+  let c = job("c", due: 3)
+  let js = [a, b, c]
+  let _ = out.print_line(
+    "${a < b} ${less(b, b: a)} ${a <= c} ${a >= c} ${a == c} ${a.compare(c)} ${a.compare(b)}",
+  )
+  let _ = out.print_line("${js.sort()} ${js.min()} ${js.max()}")
+  let _ = out.print_line("${js.sort_by(fn(j) => j)} ${js.sort_by(fn(j) => (j, j.name))}")
+  let _ = out.print_line(
+    "${[b, a].binary_search(c)} ${js.index_of(c)} ${js.contains(job("b", due: 9))} ${[a, c, c].dedup()}",
+  )
+  // Of two equal keys the first stays, with the last value.
+  var m = Map.empty()
+  m.insert(a, "first")
+  m.insert(b, "b")
+  m.insert(c, "last")
+  let _ = out.print_line(
+    "${m} ${m.get(c)} ${m[c]} ${m.contains_key(job("", due: 1))} ${m.get_or(job("", due: 7), "-")}",
+  )
+  m[job("z", due: 1)] = "set"
+  let m2 = m with { [a]: "with" }
+  let _ = out.print_line("${m2} ${m.remove(c)} ${m}")
+  let _ = out.print_line("${Map.from([(a, 1), (c, 2)])} ${m2.merge(Map.from([(c, "merged")]))}")
+  var s = Set.from([c, a, b])
+  let _ = out.print_line("${s} ${s.insert(job("q", due: 3))} ${s.contains(a)} ${s.remove(a)} ${s}")
+  let _ = out.print_line(
+    "${Set.from([a]).union(Set.from([c, b]))} ${Set.from([a]).intersection(Set.from([c]))}",
+  )
+  let _ = out.print_line("${[Small, Big(by: 1), Exact(n: 5), Big(by: 9), Exact(n: 2)].sort()}")
+  let slots = [
+    Slot(job: a, size: Some(Small)),
+    Slot(job: c, size: Some(Exact(n: 1))),
+    Slot(job: c, size: None),
+  ]
+  let _ = out.print_line("${slots.sort()} ${[(a, 2), (c, 1)].sort()} ${[[a], [c, b], [b]].sort()}")
+}

@@ -1,0 +1,14 @@
+// expect-output: [R(n: 5), R(n: 1)]
+// expect-panic: division by zero: 10 / 0
+record R {
+  n: Int
+}
+
+impl Ord for R {
+  fn order_key(self) -> Int = 10 / self.n
+}
+
+fn main(sys: System) -> Unit {
+  let _ = sys.out.print_line("${[R(n: 1), R(n: 5)].sort()}")
+  let _ = sys.out.print_line("${[R(n: 1), R(n: 0)].sort()}")
+}

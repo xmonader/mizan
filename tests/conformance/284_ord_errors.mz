@@ -1,0 +1,75 @@
+// expect-error: M0105
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0305
+// expect-error: M0701
+// expect-error: M0701
+// expect-stderr: error[M0305]: `<` needs `Ord`, which `T` does not implement
+// expect-stderr: error[M0305]: `==` needs `Eq`, which `T` does not implement
+// expect-stderr: error[M0305]: `.sort()` needs `Ord`, which `T` does not implement
+// expect-stderr: error[M0305]: `.contains()` needs `Eq`, which `T` does not implement
+// expect-stderr: error[M0305]: `.compare()` needs `Ord`, which `T` does not implement
+// expect-stderr: error[M0305]: a `Map` key needs `Ord`, which `K` does not implement
+// expect-stderr: error[M0105]: no method `hash` on type `Float64`
+// expect-stderr: error[M0305]: `<` needs `Ord`, which `Shade` does not implement
+// expect-stderr: error[M0305]: `.sort()` needs `Ord`, which `Plain` does not implement
+// expect-stderr: error[M0305]: a `Set` element needs `Ord`, which `Shade` does not implement
+// expect-stderr: error[M0305]: `==` needs `Eq`, which `Call` does not implement
+// expect-stderr: error[M0305]: `.index_of()` needs `Eq`, which `fn(Int) -> Int` does not implement
+// expect-stderr: error[M0305]: `<=` needs `Ord`, which `(Int, Plain)` does not implement
+// expect-stderr: error[M0305]: `==` needs `Eq`, which `List[System]` does not implement
+// expect-stderr: error[M0701]: type `Plain` does not implement trait `Ord`
+// expect-stderr: error[M0701]: type `Plain` does not implement trait `Ord`
+enum Shade {
+  Dark
+  Light
+}
+
+record Plain {
+  n: Int
+}
+
+record Call {
+  f: fn(Int) -> Int
+}
+
+record Boxed[T: Ord] {
+  x: T
+}
+
+fn less[T](a: T, b: T) -> Bool = a < b
+
+fn same[T](a: T, b: T) -> Bool = a == b
+
+fn sorted[T](xs: List[T]) -> List[T] = xs.sort()
+
+fn has[T](xs: List[T], x: T) -> Bool = xs.contains(x)
+
+fn cmp[T](a: T, b: T) -> Int = a.compare(b)
+
+fn table[K]() -> Map[K, Int] = Map.empty()
+
+fn top[T: Ord](xs: List[T]) -> Option[T] = xs.max()
+
+fn main(sys: System) -> Unit {
+  let a = Dark < Light
+  let b = [Plain(n: 1)].sort()
+  let c = Set.from([Dark])
+  let d = top([Plain(n: 2)])
+  let e = Boxed(x: Plain(n: 1))
+  let f = Call(f: fn(x) => x) == Call(f: fn(x) => x)
+  let g = [fn(x: Int) => x].index_of(fn(x) => x)
+  let h = (1, Plain(n: 1)) <= (1, Plain(n: 2))
+  let i = [sys] == [sys]
+  let j = 1.5.hash()
+}

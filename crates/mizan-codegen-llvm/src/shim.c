@@ -63,6 +63,7 @@ void mzl_some(V *o, V *x) { *o = mz_some(*x); }
 void mzl_ok(V *o, V *x) { *o = mz_ok(*x); }
 void mzl_err(V *o, V *x) { *o = mz_err(*x); }
 void mzl_closure(V *o, MzFnPtr fn, int n, V *env) { *o = mz_closure(fn, n, env); }
+void mzl_order_key(const char *type, MzFnPtr key) { mz_order_key(type, key); }
 void mzl_fn_imm(V *o, MzFnPtr fn) { *o = mz_fn_imm(fn); }
 V *mzl_env(MzFn *self, int i) { return &self->env[i]; }
 MZ_NORET void mzl_contract(const char *site, const char *msg, int n, const char *const *names, V *vals, const char *extra) { mz_contract(site, msg, n, names, vals, extra); }

@@ -46,10 +46,9 @@ where `dyn Trait` is written:
 | M0723 | the trait has no associated types (and `dyn Source[Item = Int]` is not syntax) |
 
 Default methods are fine: they run with `self` the value inside the `dyn`, and an impl's override is
-the one dispatched to. Other parameters may be `inout`. An unknown trait is M0102. `==` and ordering
-operators on `dyn` values are rejected (M0305); inside containers (`==` on `List[dyn Shape]`), two
-`dyn` values are equal when they hold the same type and equal values, and order by type name, then
-value. `impl ... for dyn Trait` is not allowed (M0704).
+the one dispatched to. Other parameters may be `inout`. An unknown trait is M0102. `dyn` values have
+neither `Eq` nor `Ord`: `==`, `<`, `sort` and `Map` keys reject them, and everything that holds one,
+such as `List[dyn Shape]` (M0305). `impl ... for dyn Trait` is not allowed (M0704).
 
 ## Semantics
 

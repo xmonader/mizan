@@ -49,6 +49,7 @@ struct ImplInfo<'a> {
 }
 
 mod dynobj;
+mod order;
 mod stdm;
 
 const BUILTIN_TYPES: &[&str] = &[
@@ -113,6 +114,8 @@ pub(crate) struct Ck<'a> {
     crypto_file: Option<u16>,
     ann: Annotations,
     pending: Vec<(Ty, String, Span)>,
+    /// Uses of an operator, method or map key that need a built-in trait: (type, trait, use, span).
+    pending_need: Vec<(Ty, &'static str, String, Span)>,
     law_params: HashMap<(String, String), Vec<(String, Ty)>>,
     alias_depth: u32,
     cx: Cx,
@@ -166,7 +169,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         warnings: Vec::new(),
         subst: Vec::new(),
         decls: HashMap::new(),
-        trait_names: HashSet::new(),
+        trait_names: order::BUILTIN_TRAITS.iter().map(|t| t.to_string()).collect(),
         types: HashMap::new(),
         variants: HashMap::new(),
         fns: HashMap::new(),
@@ -180,6 +183,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
             .map(|it| it.span.file),
         ann: Annotations::default(),
         pending: Vec::new(),
+        pending_need: Vec::new(),
         law_params: HashMap::new(),
         alias_depth: 0,
         cx: Cx::default(),
@@ -203,6 +207,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
     ck.collect_types(modules);
     ck.collect_fns(modules);
     ck.collect_traits_impls(modules);
+    ck.check_builtin_impls(modules);
     ck.collect_actors(modules);
     ck.check_bodies(modules);
     ck.check_main();
@@ -358,6 +363,9 @@ impl<'a> Ck<'a> {
         } else if self.is_refined(&e) && self.trial(|s| s.coerce(&a, &re)) {
             if self.cx.proved {
                 if let Some(id) = self.narrow_at {
+                    if let Ty::Named(n, args) = &e {
+                        self.need_bounds(n, args, span);
+                    }
                     self.ann.narrow.insert(id, e.clone());
                     return true;
                 }
@@ -570,7 +578,8 @@ impl<'a> Ck<'a> {
                     ItemKind::Actor(a) => &a.name,
                     ItemKind::Trait(t) => {
                         if !self.trait_names.insert(t.name.clone()) {
-                            self.err("M0104", it.span, format!("trait `{}` is already defined", t.name));
+                            let why = if order::is_builtin_trait(&t.name) { " (it is built in)" } else { "" };
+                            self.err("M0104", it.span, format!("trait `{}` is already defined{why}", t.name));
                         }
                         continue;
                     }
@@ -593,6 +602,26 @@ impl<'a> Ck<'a> {
             _ => return Vec::new(),
         };
         gs.iter().map(|g| g.name.clone()).collect()
+    }
+
+    /// The type parameters of a record, enum or alias with their bounds.
+    fn decl_bounds(&self, n: &str) -> Vec<(String, Vec<String>)> {
+        let gs = match self.decls.get(n).map(|i| &i.kind) {
+            Some(ItemKind::Record(r)) => &r.generics,
+            Some(ItemKind::Enum(e)) => &e.generics,
+            Some(ItemKind::Alias(a)) => &a.generics,
+            _ => return Vec::new(),
+        };
+        gs.iter().map(|g| (g.name.clone(), g.bounds.iter().map(|(b, _)| b.clone()).collect())).collect()
+    }
+
+    /// Building a value of `n[args]` needs the bounds that `n` declares on its parameters.
+    fn need_bounds(&mut self, n: &str, args: &[Ty], span: Span) {
+        for ((_, bs), t) in self.decl_bounds(n).into_iter().zip(args) {
+            for b in bs {
+                self.pending.push((t.clone(), b, span));
+            }
+        }
     }
 
     fn resolve_te(&mut self, te: &TypeExpr, gn: &[String], self_ty: Option<&Ty>) -> Ty {
@@ -705,6 +734,17 @@ impl<'a> Ck<'a> {
     fn collect_types(&mut self, modules: &'a [Module]) {
         for m in modules {
             for it in &m.items {
+                let gs: &[Generic] = match &it.kind {
+                    ItemKind::Record(r) => &r.generics,
+                    ItemKind::Enum(e) => &e.generics,
+                    ItemKind::Alias(a) => &a.generics,
+                    _ => &[],
+                };
+                for (b, sp) in gs.iter().flat_map(|g| &g.bounds) {
+                    if !self.trait_names.contains(b) {
+                        self.err("M0102", *sp, format!("unknown trait `{b}`"));
+                    }
+                }
                 match &it.kind {
                     ItemKind::Record(r) => {
                         let gs: Vec<String> = r.generics.iter().map(|g| g.name.clone()).collect();
@@ -927,6 +967,10 @@ impl<'a> Ck<'a> {
                         self.err("M0707", im.target.span, format!("orphan impl: {what} for `{target}`; an impl must be in the program that declares the trait or the type"));
                         continue;
                     }
+                }
+                if let Some((tn, _)) = im.trait_name.as_ref().filter(|(tn, _)| order::is_builtin_trait(tn)) {
+                    self.builtin_trait_impl(im, tn, target, key, igenerics, &gn);
+                    continue;
                 }
                 if let Some((tn, sp)) = &im.trait_name {
                     if !is_from && !self.traits.contains_key(tn) {
@@ -1155,7 +1199,7 @@ impl<'a> Ck<'a> {
                     ItemKind::Record(r) => {
                         if let Some(TDef::Record { generics, fields, .. }) = self.types.get(&r.name).cloned() {
                             if let Some(body) = &r.drop {
-                                let gs: Vec<(String, Vec<String>)> = generics.iter().map(|g| (g.clone(), Vec::new())).collect();
+                                let gs = self.decl_bounds(&r.name);
                                 let self_ty = Ty::Named(r.name.clone(), generics.iter().map(|g| Ty::Param(g.clone())).collect());
                                 self.new_cx(gs, Some(self_ty.clone()), Ty::Unit);
                                 self.push_local("self", self_ty, false, true);
@@ -1168,7 +1212,7 @@ impl<'a> Ck<'a> {
                             if r.invariants.is_empty() {
                                 continue;
                             }
-                            self.new_cx(generics.iter().map(|g| (g.clone(), Vec::new())).collect(), None, Ty::Unit);
+                            self.new_cx(self.decl_bounds(&r.name), None, Ty::Unit);
                             for (n, t) in &fields {
                                 self.push_local(n, t.clone(), false, true);
                             }
@@ -1179,7 +1223,7 @@ impl<'a> Ck<'a> {
                         }
                     }
                     ItemKind::Alias(a) => {
-                        if let Some(TDef::Refined { generics, base, lo, hi, pred }) = self.types.get(&a.name).cloned() {
+                        if let Some(TDef::Refined { base, lo, hi, pred, .. }) = self.types.get(&a.name).cloned() {
                             if (lo.is_some() || hi.is_some()) && self.root(&base) != Ty::Int {
                                 self.err("M0300", a.span, format!("`range` refines `Int` (and its refinements) only, but the base of `{}` is `{base}`; range refinements of the sized integer types are not supported yet", a.name));
                             }
@@ -1189,7 +1233,7 @@ impl<'a> Ck<'a> {
                                 }
                             }
                             if let Some(p) = pred {
-                                self.new_cx(generics.iter().map(|g| (g.clone(), Vec::new())).collect(), None, Ty::Unit);
+                                self.new_cx(self.decl_bounds(&a.name), None, Ty::Unit);
                                 self.push_local("it", base.clone(), false, true);
                                 self.contract(|s| s.check(p, Some(&Ty::Bool)));
                                 self.flush_pending();
@@ -1201,7 +1245,7 @@ impl<'a> Ck<'a> {
                         // against them and uses them at dynamic and generic calls.
                         for m in t.methods.iter().filter(|m| !m.requires.is_empty() || !m.ensures.is_empty()) {
                             let Some(sig) = self.traits.get(&t.name).and_then(|ti| ti.methods.get(&m.name)).cloned() else { continue };
-                            let mut gens = vec![("Self".to_string(), vec![t.name.clone()])];
+                            let mut gens = vec![("Self".to_string(), vec![t.name.clone(), "Eq".into()])];
                             gens.extend(sig.generics.iter().cloned());
                             self.new_cx(gens, Some(Ty::Param("Self".into())), sig.ret.clone());
                             self.cx.trait_ctx = Some(t.name.clone());
@@ -1218,7 +1262,8 @@ impl<'a> Ck<'a> {
                             self.flush_pending();
                         }
                         for law in &t.laws {
-                            self.new_cx(vec![("Self".into(), vec![t.name.clone()])], Some(Ty::Param("Self".into())), Ty::Bool);
+                            // Laws run on plain data only, so `Self` can be compared there.
+                            self.new_cx(vec![("Self".into(), vec![t.name.clone(), "Eq".into()])], Some(Ty::Param("Self".into())), Ty::Bool);
                             self.cx.trait_ctx = Some(t.name.clone());
                             let mut ps = Vec::new();
                             for p in &law.params {
@@ -1329,6 +1374,9 @@ impl<'a> Ck<'a> {
     }
 
     fn satisfies(&self, t: &Ty, tr: &str) -> bool {
+        if order::is_builtin_trait(tr) {
+            return self.why_not(t, tr).is_none();
+        }
         match self.resolve(t) {
             Ty::Error | Ty::Var(_) | Ty::Never => true,
             Ty::Param(p) => self.cx.generics.iter().any(|(n, bs)| *n == p && bs.iter().any(|b| b == tr)),
@@ -1351,10 +1399,15 @@ impl<'a> Ck<'a> {
     }
 
     fn flush_pending(&mut self) {
+        self.flush_needs();
         for (t, tr, sp) in std::mem::take(&mut self.pending) {
             let z = self.zonk(&t);
             if !self.satisfies(&z, &tr) {
-                self.err("M0701", sp, format!("type `{z}` does not implement trait `{tr}`"));
+                let d = Diagnostic::new("M0701", sp, format!("type `{z}` does not implement trait `{tr}`"));
+                self.diags.push(match self.why_not(&z, &tr) {
+                    Some(why) => d.with_note(why),
+                    None => d,
+                });
             }
         }
         for (t, tr, an, want, sp) in std::mem::take(&mut self.pending_assoc) {
@@ -1416,6 +1469,7 @@ impl<'a> Ck<'a> {
             }
         }
         let mut out = CheckOutput { ann, ..CheckOutput::default() };
+        out.order_keys = self.impls.iter().filter(|((t, _), i)| t == "Ord" && i.methods.contains_key("order_key")).map(|((_, k), _)| k.clone()).collect();
         for (n, d) in &self.types {
             match d {
                 TDef::Refined { base, .. } => {
@@ -2110,14 +2164,6 @@ impl<'a> Ck<'a> {
         }
     }
 
-    fn is_ordered(&self, t: &Ty) -> bool {
-        match self.resolve(t) {
-            Ty::Int | Ty::Sized(_) | Ty::Float | Ty::Str | Ty::Duration => true,
-            Ty::Named(n, _) if n == "Bytes" => true,
-            other => self.distinct_base(&other).is_some_and(|b| self.is_ordered(&self.root(&b))),
-        }
-    }
-
     fn binary(&mut self, op: BinOp, l: &'a Expr, r: &'a Expr, span: Span, exp: Option<&Ty>) -> Ty {
         use BinOp::*;
         if matches!(op, And | Or) {
@@ -2164,20 +2210,18 @@ impl<'a> Ck<'a> {
         let (zl, zr) = (self.zonk(&l), self.zonk(&r));
         match op {
             Eq | Ne => {
-                if matches!(l, Ty::Fn(..)) {
-                    self.err("M0305", span, "functions cannot be compared");
-                } else if matches!(l, Ty::Dyn(_)) {
-                    self.err("M0305", span, format!("`{zl}` values cannot be compared: they may hold values of different types"));
-                } else if !same {
+                if !same {
                     self.mix_error(&zl, &zr, sym, span);
+                } else {
+                    self.need(&l, "Eq", &format!("`{sym}`"), span);
                 }
                 Ty::Bool
             }
             Lt | Le | Gt | Ge => {
                 if !same {
                     self.mix_error(&zl, &zr, sym, span);
-                } else if !self.is_ordered(&l) {
-                    self.err("M0305", span, format!("`{sym}` is not defined for `{zl}`"));
+                } else {
+                    self.need(&l, "Ord", &format!("`{sym}`"), span);
                 }
                 Ty::Bool
             }
@@ -2530,6 +2574,7 @@ impl<'a> Ck<'a> {
                 return Ty::Error;
             }
             let vs: Vec<Ty> = generics.iter().map(|_| self.fresh()).collect();
+            self.need_bounds(&en, &vs, e.span);
             let t = Ty::Named(en.clone(), vs);
             if let Some(x) = exp {
                 self.trial(|s| s.unify(&t, x));
@@ -2778,6 +2823,9 @@ impl<'a> Ck<'a> {
                 let map: Vec<(String, Ty)> = generics.into_iter().zip(vs).collect();
                 let fs: Vec<(String, Ty)> = fields.iter().map(|(n, t)| (n.clone(), t.subst(&map))).collect();
                 self.named_fields(name, &fs, args, e.span);
+                if let Ty::Named(_, vs) = &t {
+                    self.need_bounds(name, vs, e.span);
+                }
                 self.ann.res.insert(e.id, Res::Record(name.clone()));
                 return t;
             }
@@ -2851,6 +2899,9 @@ impl<'a> Ck<'a> {
         let map: Vec<(String, Ty)> = generics.into_iter().zip(vs).collect();
         let fs: Vec<(String, Ty)> = fields.iter().map(|(n, t)| (n.clone(), t.subst(&map))).collect();
         self.named_fields(vname, &fs, args, e.span);
+        if let Ty::Named(_, vs) = &t {
+            self.need_bounds(en, vs, e.span);
+        }
         self.ann.res.insert(e.id, Res::Variant { enum_name: en.to_string(), variant: vname.to_string() });
         t
     }
@@ -2958,6 +3009,9 @@ impl<'a> Ck<'a> {
             }
         }
         if let Some(t) = self.builtin_method(e, &rt, recv, name, args) {
+            return t;
+        }
+        if let Some(t) = self.order_method(e, &rt, name, args) {
             return t;
         }
         if let Some(b) = self.refined_base(&rt) {
@@ -3101,6 +3155,9 @@ impl<'a> Ck<'a> {
                     let x = self.root(x);
                     self.trial(|s| s.unify(&self_ty, &x));
                 }
+                if let Ty::Map(k, _) = &self_ty {
+                    self.need(k, "Ord", "a `Map` key", e.span);
+                }
                 let res = if tn == "Map" { Res::MapEmpty } else { Res::ListEmpty };
                 return plain(self, vec![], self_ty, res);
             }
@@ -3112,6 +3169,9 @@ impl<'a> Ck<'a> {
             }
         }
         if let Some((ps, ret, res)) = self.alias_static(tn, &self_ty, name) {
+            if let Ty::Named(_, vs) = &self_ty {
+                self.need_bounds(tn, vs, e.span);
+            }
             return plain(self, ps, ret, res);
         }
         if let Some(Some(TDef::Enum { .. })) = Some(self.types.get(tn)) {
@@ -3240,6 +3300,9 @@ impl<'a> Ck<'a> {
             return Ty::func(vec![Ty::Str], Ty::result(Ty::Int, Ty::Str));
         }
         if let Some((ps, ret, res)) = self.alias_static(tn, &self_ty, name) {
+            if let Ty::Named(_, vs) = &self_ty {
+                self.need_bounds(tn, vs, e.span);
+            }
             self.ann.res.insert(e.id, res);
             return Ty::Fn(ps, Box::new(ret));
         }
@@ -3375,7 +3438,10 @@ impl<'a> Ck<'a> {
             }
             (List(t), "get") => (vec![Int], Ty::Option(t.clone())),
             (List(t), "first" | "last") => (vec![], Ty::Option(t.clone())),
-            (List(t), "contains") => (vec![(**t).clone()], Bool),
+            (List(t), "contains") => {
+                self.need(t, "Eq", "`.contains()`", e.span);
+                (vec![(**t).clone()], Bool)
+            }
             (List(t), "map") => {
                 let u = self.fresh();
                 (vec![f(vec![(**t).clone()], u.clone())], Ty::list(u))
@@ -3386,9 +3452,15 @@ impl<'a> Ck<'a> {
                 let u = self.fresh();
                 (vec![u.clone(), f(vec![u.clone(), (**t).clone()], u.clone())], u)
             }
-            (List(t), "sort" | "reverse") => (vec![], List(t.clone())),
+            (List(t), "sort" | "reverse") => {
+                if name == "sort" {
+                    self.need(t, "Ord", "`.sort()`", e.span);
+                }
+                (vec![], List(t.clone()))
+            }
             (List(t), "sort_by") => {
                 let k = self.fresh();
+                self.need(&k, "Ord", "the key of `.sort_by()`", e.span);
                 (vec![f(vec![(**t).clone()], k)], List(t.clone()))
             }
             (List(t), "take" | "skip") => (vec![Int], List(t.clone())),

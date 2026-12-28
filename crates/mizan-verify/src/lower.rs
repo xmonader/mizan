@@ -773,6 +773,9 @@ impl<'p, 'a> Lw<'p, 'a> {
                 return self.unsup(span, format!("`{}` on `{rt}` (function or `dyn` values) is", op.symbol()));
             }
         }
+        if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) && !matches!(rt, Ty::Int | Ty::Sized(_)) {
+            return self.unsup(span, format!("`{}` on `{rt}` is", op.symbol()));
+        }
         let k = self.sized(aty);
         self.binop(op, a, b, code, span, k)
     }
@@ -1579,6 +1582,10 @@ impl<'p, 'a> Lw<'p, 'a> {
             let float = |t: &Ty| self.p.contains(t, &|t| matches!(t, Ty::Float));
             if float(&self.ty(e)) || recv.into_iter().chain(args.iter().map(|a| &a.value)).any(|a| float(&self.ty(a))) {
                 return self.unsup_hint(e.span, format!("instantiating the generic function `{}` with a type that contains Float64 is", fi.decl.name), "its proof reads `==` on type parameters as identity, which IEEE equality is not");
+            }
+            let keyed = |t: &Ty| self.p.contains(t, &|t| self.p.has_order_key(t));
+            if keyed(&self.ty(e)) || recv.into_iter().chain(args.iter().map(|a| &a.value)).any(|a| keyed(&self.ty(a))) {
+                return self.unsup_hint(e.span, format!("instantiating the generic function `{}` with a type that defines an `order_key` is", fi.decl.name), "its proof reads map keys of a type parameter as distinct when they differ");
             }
         }
         let names: Vec<String> = fi.params.iter().map(|p| p.0.clone()).collect();

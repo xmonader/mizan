@@ -15,6 +15,47 @@ panic with the message shown; every failure that depends on the outside world is
 The whole suite is `tests/stdlib/*.mz` (every program there is run by `cargo test` through the conformance harness
 and by the native differential test: every program that compiles natively matches the interpreter).
 
+## Comparing values
+
+Three traits are built in. They can be bounds (`fn top[T: Ord](xs: List[T])`, `record Heap[T: Ord]`,
+`impl[T: Ord] ...`), and cannot be redeclared (`M0104`). Using an operation on a type that lacks its trait
+is an error (`M0305`, or `M0701` for a missing bound) that says which part of the type is in the way.
+
+| Trait | Gives | Which types have it |
+| --- | --- | --- |
+| `Eq` | `==`, `!=`, `contains`, `index_of`, `dedup` | every type that holds no function, `dyn`, task or capability; a type parameter needs the bound |
+| `Ord` (implies `Eq`) | `<` `<=` `>` `>=`, `a.compare(b)` (-1, 0, 1), `sort`, `sort_by` keys, `min`, `max`, `binary_search`, `Map` keys, `Set` elements | numbers, `Bool`, `String`, `Bytes`, `Duration`; `List`, `Option`, `Result`, tuples, `Map`, `Set` and `distinct` types whose parts have it; records and enums that ask for it |
+| `Hash` (implies `Eq`) | `x.hash() -> Int`, stable across runs and backends; equal values hash equal | the same, except `Float64` (`0.0 == -0.0`, but they are different values) |
+
+A record or enum asks with `@derive(Ord)` or `@derive(Hash)`, which is `impl Ord for T {}` (write that for
+a generic type: `impl[A: Ord] Ord for Pair[A] {}`). The order is then structural: fields from first to
+last, variants in the order they are declared, `None` before any `Some`, `Err` before any `Ok`, and a
+shorter list before a longer one it begins.
+
+For another order, give a key:
+
+```mizan
+impl Ord for Job {
+  fn order_key(self) -> (Int, String) = (-self.priority, self.name)
+}
+```
+
+Jobs are then ordered by that key everywhere: `<`, `compare`, `sort`, `min`, `Map` and `Set`, also inside
+lists, tuples and other records. There is no way to write the comparison itself: ordering by a key is
+always a total order, so no program can break `sort` or `Map`. The key is any `Ord` type that does not
+hold the type itself, and `order_key` has no precondition; it is called for each comparison of a `Map`
+lookup, so keep it cheap. Generic types cannot have one.
+
+- `==` always compares contents. Two values with equal keys and different contents are not `==`, but they
+  are one `Map` key (the first stays, with the last value) and one `Set` element.
+- `<`, `<=`, `>`, `>=` and `==` on `Float64` are false when either side is NaN, in generic code too.
+  `compare`, `sort`, `min`, `max` and `Map` use a total order: `-0.0` before `0.0`, NaN after every
+  number. Generic code that must cope with NaN should use `compare`.
+- A type with `Ord` cannot also have its own method `compare`, nor one with `Hash` its own `hash` (`M0104`).
+- There is no trait for text: `"${x}"` works for every type.
+- `@proved` code can compare integers, floats and strings; ordering other types, and `Map` keys with an
+  `order_key`, are rejected (`M0910`).
+
 ## Core (no import needed)
 
 ### String
@@ -259,7 +300,7 @@ product is below 10^18 and column sums keep their high and low halves apart, so 
 | `divmod(d) -> Result[(BigInt, BigInt), String]` | truncated like `Int` (`-7 divmod 2` is `(-3, -1)`); `Err("division by zero")` |
 | `divmod_nonzero(d) -> (BigInt, BigInt)` | the same with `requires` a nonzero divisor |
 | `pow(e)` | `requires e >= 0`; square and multiply |
-| `compare(o) -> Int` (-1/0/1), `eq(o)`, `is_zero()` | |
+| `compare(o) -> Int` (-1/0/1), `eq(o)`, `is_zero()` | `Ord` gives the same order: `<`, `sort`, `Map` keys |
 
 `import std.decimal.{Decimal, Rounding}` gives exact decimals: a `BigInt` unscaled value and a
 `scale` in `0..=38` (value = unscaled / 10^scale). `Rounding` is `HalfEven`, `HalfUp`, `Down`
@@ -367,8 +408,7 @@ rounding helper takes apart a tuple).
 `import std.heap.{Heap}` gives a binary heap. The caller orders the elements with `before`:
 `before(a, b)` is true when `a` must come out first. `fn(a: Int, b: Int) => a < b` pops the smallest
 first, `a > b` the largest first, and comparing a key (`fn(a: Job, b: Job) => a.due < b.due`) orders by
-that key. Elements that compare equal come out in no fixed order. There is no `Ord` bound in the
-language, so the comparison is always given.
+that key. Elements that compare equal come out in no fixed order.
 
 | Function | Description | Cost |
 | --- | --- | --- |
