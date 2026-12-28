@@ -1,0 +1,297 @@
+// Refinements and invariants are checked again after the changes that native code makes without
+// the generic runtime calls: unboxed scalars passed `inout`, typed pushes and stores, appends to
+// strings and `with` in place. Each change is made once within the predicate and once breaking it.
+type Digit = Int where it < 10
+
+type Ratio = Float64 where it <= 1.0
+
+type Off = Bool where not it
+
+type Low = UInt8 where it < 100
+
+type Word = String where it.len() < 5
+
+type Short = List[Int] where it.len() < 4
+
+type Small = List[Int] where it.len() == 0 or it[0] < 10
+
+type Head = Bytes where it.len() < 4 and (it.len() == 0 or it[0] < 100)
+
+type Id = distinct Int
+
+type Key = Id where it.value < 10
+
+type Name = distinct String
+
+type Tag = Name where it.value.len() < 5
+
+type Tame = Item where it.n < 10 and it.text.len() < 5
+
+type Calm = Outer where it.item.n < 20
+
+type Pair = (Int, String) where it.0 < 10
+
+type Table = Map[String, Item] where it.len() < 9 and it["a"].n < 10
+
+record Item {
+  n: Int
+  text: String
+}
+
+record Outer {
+  item: Item
+  xs: List[Int]
+  invariant item.n < 30
+  invariant xs.len() < 4
+}
+
+record Deep {
+  outer: Calm
+  word: Word
+  head: Head
+}
+
+fn add(inout n: Int, by: Int) -> Int {
+  n += by
+  n
+}
+
+fn scale(inout x: Float64, by: Float64) {
+  x = x * by
+}
+
+fn set(inout b: Bool, to: Bool) {
+  b = to
+}
+
+fn low(inout b: UInt8, by: UInt8) {
+  b += by
+}
+
+fn append(inout s: String, t: String) {
+  s += t
+}
+
+fn push[T](inout xs: List[T], x: T) {
+  xs.push(x)
+}
+
+fn both(inout a: Int, inout b: Int, by: Int) {
+  a += by
+  b += by
+}
+
+fn sure[T](r: Result[T, String]) -> T = match r {
+  Ok(x) => x
+  Err(_) => sure(r)
+}
+
+fn item(n: Int) -> Item = Item(n: n, text: "t")
+
+fn calm() -> Calm = sure(Calm.check(Outer(item: item(1), xs: [1])))
+
+fn deep() -> Deep = Deep(
+  outer: calm(),
+  word: sure(Word.check("w")),
+  head: sure(Head.check(sure(Bytes.from_list([1])))),
+)
+
+actor Try {
+  on run(k: String, big: Bool) -> String {
+    let by = if big { 9 } else { 1 }
+    if k == "int" {
+      var d: Digit = sure(Digit.check(5))
+      let r = add(inout d, by: by)
+      return "${d} ${r}"
+    }
+    if k == "two ints" {
+      var d: Digit = sure(Digit.check(3))
+      var e: Digit = sure(Digit.check(4))
+      both(inout d, b: inout e, by: by)
+      return "${d} ${e}"
+    }
+    if k == "float" {
+      var x: Ratio = sure(Ratio.check(0.5))
+      scale(inout x, by: by.to_float())
+      return "${x}"
+    }
+    if k == "bool" {
+      var b: Off = sure(Off.check(false))
+      set(inout b, to: big)
+      return "${b}"
+    }
+    if k == "uint8" {
+      var b: Low = sure(Low.check(90))
+      low(inout b, by: if big { 20 } else { 2 })
+      return "${b}"
+    }
+    if k == "string" {
+      var s: Word = sure(Word.check("abc"))
+      append(inout s, t: if big { "defg" } else { "d" })
+      return s
+    }
+    if k == "push" {
+      var xs: Short = sure(Short.check([1, 2]))
+      xs.push(3)
+      if big { xs.push(4) }
+      return "${xs}"
+    }
+    if k == "generic push" {
+      var xs: Short = sure(Short.check([1, 2]))
+      push(inout xs, x: 3)
+      if big { push(inout xs, x: 4) }
+      return "${xs}"
+    }
+    if k == "store" {
+      var xs: Small = sure(Small.check([1, 2]))
+      xs[1] = 50
+      xs[0] = by + 4
+      return "${xs}"
+    }
+    if k == "add to element" {
+      var xs: Small = sure(Small.check([1, 2]))
+      xs[1] += 50
+      xs[0] += by
+      return "${xs}"
+    }
+    if k == "byte push" {
+      var b: Head = deep().head
+      b.push(200)
+      b.push(200)
+      if big { b.push(200) }
+      return "${b.len()}"
+    }
+    if k == "byte store" {
+      var b: Head = deep().head
+      b[0] = if big { 150 } else { 50 }
+      return "${b[0]}"
+    }
+    if k == "distinct int" {
+      var p: Key = sure(Key.check(Id.from(3)))
+      p.value += by
+      return "${p.value}"
+    }
+    if k == "distinct string" {
+      var p: Tag = sure(Tag.check(Name.from("abc")))
+      p.value += if big { "defg" } else { "d" }
+      return p.value
+    }
+    if k == "field" {
+      var t: Tame = sure(Tame.check(item(3)))
+      t.n = by + 3
+      return "${t}"
+    }
+    if k == "field append" {
+      var t: Tame = sure(Tame.check(item(3)))
+      t.text += if big { "more" } else { "m" }
+      return "${t}"
+    }
+    if k == "tuple" {
+      var t: Pair = sure(Pair.check((3, "p")))
+      t.1 += "q"
+      t.0 += by
+      return "${t}"
+    }
+    if k == "map entry" {
+      var m: Map[String, Item] = Map.empty()
+      m["a"] = item(3)
+      m["b"] = item(3)
+      var t: Table = sure(Table.check(m))
+      t["b"].n += 50
+      t["a"].n += by
+      return "${t}"
+    }
+    if k == "nested" {
+      var d = deep()
+      d.outer.item.n += by * 3
+      return "${d.outer}"
+    }
+    if k == "nested invariant" {
+      var d = deep()
+      d.outer.item.n += by * 4
+      return "${d.outer}"
+    }
+    if k == "nested push" {
+      var d = deep()
+      d.outer.xs.push(2)
+      d.outer.xs.push(3)
+      if big { d.outer.xs.push(4) }
+      return "${d.outer}"
+    }
+    if k == "nested append" {
+      var d = deep()
+      append(inout d.word, t: if big { "ords" } else { "o" })
+      return d.word
+    }
+    if k == "elements" {
+      var ds: List[Digit] = [sure(Digit.check(1)), sure(Digit.check(2))]
+      let old = ds
+      let r = add(inout ds[1], by: by)
+      return "${old} ${ds} ${r}"
+    }
+    if k == "elements of a tuple" {
+      var t: (Digit, List[Short]) = (sure(Digit.check(1)), [sure(Short.check([1, 2, 3]))])
+      let _ = add(inout t.0, by: 1)
+      if big { t.1[0].push(4) }
+      return "${t}"
+    }
+    if k == "with" {
+      var t: Tame = sure(Tame.check(item(3)))
+      let u = t
+      t = sure(Tame.check(t with { n: by }))
+      var o = Outer(item: item(1), xs: [])
+      o = o with { xs: [1, 2, 3], item: item(by * 4) }
+      return "${t} ${u} ${o}"
+    }
+    if k == "shared" {
+      var xs: Short = sure(Short.check([1, 2, 3]))
+      let ys = xs
+      if big { xs.push(4) } else { let _ = xs.pop() }
+      return "${xs} ${ys}"
+    }
+    "?"
+  }
+}
+
+fn main(sys: System) {
+  let ks = [
+    "int",
+    "two ints",
+    "float",
+    "bool",
+    "uint8",
+    "string",
+    "push",
+    "generic push",
+    "store",
+    "add to element",
+    "byte push",
+    "byte store",
+    "distinct int",
+    "distinct string",
+    "field",
+    "field append",
+    "tuple",
+    "map entry",
+    "nested",
+    "nested invariant",
+    "nested push",
+    "nested append",
+    "elements",
+    "elements of a tuple",
+    "with",
+    "shared",
+  ]
+  for k in ks {
+    for big in [false, true] {
+      let got = scope(deadline: none) { s =>
+        let a = s.start(Try())
+        match a.ask(run(k: k, big: big)) {
+          Ok(t) => t
+          Err(Failed(message: m)) => m
+        }
+      }
+      let _ = sys.out.print_line("${k}: ${got}")
+    }
+  }
+}
