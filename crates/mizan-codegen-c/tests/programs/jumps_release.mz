@@ -1,0 +1,61 @@
+// Jumps out of matches, loops and half-evaluated expressions, which release what they held.
+record R {
+  a: Int
+  s: String
+}
+
+enum E {
+  A
+  B(x: Int, s: String)
+}
+
+fn pick(i: Int) -> E = if i % 3 == 0 { E.A } else { E.B(x: i, s: "s${i}") }
+
+fn res(i: Int) -> Result[String, String] = if i % 5 == 0 { Err("e${i}") } else { Ok("o${i}") }
+
+fn go(i: Int) -> Result[Int, String] {
+  let a = res(i)? + res(i + 1)?
+  Ok(a.len())
+}
+
+fn once(inout acc: Int, xs: List[Int]) {
+  var m: Map[Int, String] = Map.empty()
+  var r = R(a: 0, s: "")
+  var b = Bytes.empty()
+  for i in 0..<200 {
+    match pick(i) {
+      A => { continue }
+      B(x: x, s: s) => {
+        for (k, v) in m {
+          if k == 5 { break }
+          if v.len() > 9 { continue }
+          acc += k % 2
+        }
+        m[x] = s + "!"
+        r = r with { s: r.s + s, a: x }
+        b.push(x % 256)
+      }
+    }
+    for y in xs.map(fn(v) => v + i) {
+      if y > i { continue }
+      for c in [(y, "q${y}"), (i, "z")] {
+        acc += c.1.len()
+      }
+    }
+    if i % 7 == 0 { let gone = m.remove(i - 1) }
+    match go(i) {
+      Ok(n) => { acc += n }
+      Err(e) => { acc += e.len() }
+    }
+  }
+  acc += r.s.len() + b.len() + m.len()
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  var acc = 0
+  let n = 20
+  for i in 0..<n {
+    once(inout acc, xs: [1, 2, 3])
+  }
+  sys.out.print_line("${acc}")
+}

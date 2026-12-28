@@ -1,0 +1,38 @@
+// A list that crossed to a task, was changed in place by its only owner, and crosses again: the
+// item added in between is shared by the tasks too (ThreadSanitizer runs this program).
+fn send(sent: List[String]) -> Int = scope(deadline: none) { s =>
+  s.spawn(fn() => sent.len()).join()
+}
+
+fn read(ys: List[String]) -> Int = scope(deadline: none) { s =>
+  var ts = []
+  for k in 0..<4 {
+    ts.push(
+      s.spawn(fn() {
+        var c = 0
+        for i in 0..<3000 {
+          let copy = ys[ys.len() - 1]
+          c += copy.len()
+        }
+        c
+      }),
+    )
+  }
+  var c = 0
+  for t in ts {
+    c += t.join()
+  }
+  c
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  var xs = ["a"]
+  var total = 0
+  for round in 0..<20 {
+    let n = send(xs)
+    xs.push("new ${round}")
+    let r = read(xs)
+    total += r + n
+  }
+  sys.out.print_line("${total}")
+}
