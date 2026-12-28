@@ -18,7 +18,27 @@ the README.
   - Parts of `std.bigint`, `std.time` and `std.decimal` are proved; docs/stdlib.md lists what is and is not.
 - Breaking: `Fs.read_bytes` and the sockets of `std.net` and `std.tls` carry `Bytes` instead of `List[Int]`
   (`to_list()` and `Bytes.from_list` convert).
-- Breaking: `inout self` is rejected (`M0208`). It was accepted and the changes were silently lost.
+- Breaking: methods can take `inout self` and change their receiver, called without a marker (`d.push_back(1)`).
+  One call cannot reach the same value twice (`M0208`). `Heap` and `Deque` work this way.
+- Breaking: verbs of the library change a `var` in place (`sort`, `reverse`, `dedup`, `append`, `merge`) and
+  participles return a new value (`sorted`, `reversed`, `deduped`, `concat`, `merged`). Second names are gone:
+  `Duration` has `add` and `sub`, `String.find` is `index_of`, `read_rest` gives `Bytes`, `sum` returns a number and
+  `checked_sum` an `Option`. The rules are in [docs/stdlib.md](docs/stdlib.md).
+- Breaking: `Eq`, `Ord` and `Hash` are built-in traits, needed as bounds on type parameters that are compared,
+  sorted, hashed or used as `Map` keys. `impl Ord` can give an `order_key`; `Heap` follows `Ord` and takes no function.
+- Breaking: an unused value is an error (`M0211`, was the warning `W0101`). `print` and `print_line` return `Unit`; a
+  failed write ends the program with exit code 1, and `sys.out.flush()` returns the error.
+- Breaking: `std.http` is rewritten over `Bytes`: a router, a header type, keep-alive, redirects, gzip, concurrent
+  connections, deadlines for whole requests and calls, streamed bodies and strict parsing. A handler that
+  panics ends only its connection, and `HttpServer.with_stop` stops a running server.
+- `s.spawn_isolated(f)` contains a panic: `join` gives `Result[T, TaskPanic]` and the siblings go on. `s.cancel()`
+  cancels a scope's tasks.
+- A refinement or invariant is checked again after every change in place, so `pop` can no longer empty a `NonEmpty`.
+- A constant can hold any plain value or function and is evaluated once. `r.f(x)` calls a function stored in a field.
+- Native programs are faster: numbers are unboxed, strings, records and maps change in place, and maps and sets
+  no longer copy everything on an insertion ([docs/native.md](docs/native.md) has the measurements).
+- Printed output is seen before a program waits, and line by line on a terminal.
+- Fixed: native programs leaked the values an expression had computed when `?`, `return` or `break` left it.
 - The interpreter no longer copies an `inout` argument on each call (except for a function with `ensures`, a
   variable holding a resource, and actor state).
 - Fixed: in C and LLVM builds a `while` with `decreases` inside another loop could panic with "measure did

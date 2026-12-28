@@ -129,7 +129,7 @@ fn search(net: Net, term: String) -> Result[String, HttpError] {
   on a name that is not a token or a value with a control character other than tab (CR, LF and
   NUL included). For names or values that come from outside, such as a query parameter echoed
   into `Location`, use `try_with_field` / `try_with_added`, which return `Result`: a panic in a
-  handler stops the program. A header put into the record directly is checked again when the
+  handler ends that connection. A header put into the record directly is checked again when the
   message is written: the client returns `HttpBadRequest`, the server answers 500.
 - Received header names are lower-cased. A value that is not UTF-8 is read one character per
   byte.

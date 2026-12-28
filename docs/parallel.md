@@ -152,7 +152,7 @@ scheduler), now fixed.
 - `parallel_stress` (`crates/mizan-cli/tests/parallel/stress.mz`): 16 producers, 4 workers selecting
   with `closed` and `after` arms, an actor whose total is checked against main's, and 20 tasks
   cancelled by a sibling's panic; 30 runs per backend give the interpreter's output.
-- `isolated_tasks_on_both_schedules`: programs 330-336 (contained panics, `s.cancel()`, joining a
+- `isolated_tasks_on_both_schedules`: programs 330-337 (contained panics, `s.cancel()`, joining a
   cancelled task, deadlock) and `isolated.mz` (400 isolated tasks, half of which panic while they
   change values shared through a channel and an actor), in both backends and schedules; the C build
   runs under AddressSanitizer. Several of them run under ThreadSanitizer too.

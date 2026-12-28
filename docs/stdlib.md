@@ -26,7 +26,7 @@ One rule for each question, so that a name tells what it does. Code in a package
   depends on input or on the world outside the program returns a `Result`. Arithmetic that panics has a
   `checked_` form with an `Option`: `pow` and `checked_pow`, `sum` and `checked_sum`.
 - **Searching.** `index_of(x)` and `index_where(f)` give a position, `find` gives the thing found,
-  `contains` a `Bool`. The one exception is `find` on `String`, which gives a position.
+  `contains` a `Bool`.
 - **Order.** Sorting, `min`, `max`, `Heap`, `Map` and `Set` use `Ord`. Another order is given by a key (`sort_by(f)`,
   `order_key`, a tuple with the key first), never by a comparison function, so it is always total.
 - **Errors.** An error that is a record has a field `message`; an error that is an enum has a method
