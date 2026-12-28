@@ -2507,7 +2507,7 @@ impl<'a> Gen<'a> {
     fn scope_expr(&mut self, e: &'a Expr, deadline: Option<&'a Expr>, param: &str, body: &'a Expr) -> Val {
         let site = self.site(e.span);
         let dl = match deadline {
-            Some(Expr { kind: ExprKind::Ident(n), .. }) if n == "none" && self.lookup(n).is_none() => "-1".to_string(),
+            Some(Expr { kind: ExprKind::Ident(n), .. }) if n == "none" => "-1".to_string(),
             Some(x) => {
                 let v = self.expr(x);
                 let p = self.bref(&v);
