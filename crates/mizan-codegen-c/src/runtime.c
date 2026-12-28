@@ -992,7 +992,7 @@ MZ_INLINE int mz_key_order(V a, V k, int keyed) {
     mz_drop(x);
     return c;
 }
-static int mz_map_seek_by(const MzMap *m, V k, int keyed, int64_t *i, int *j) {
+MZ_INLINE int mz_map_seek_by(const MzMap *m, V k, int keyed, int64_t *i, int *j) {
     int64_t lo = 0, hi = m->nl;
     while (lo < hi) {
         int64_t mid = lo + (hi - lo) / 2;
