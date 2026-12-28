@@ -1,0 +1,30 @@
+// A call that changes a resource may not borrow it or move it in another argument: the method
+// could drop it while the argument is still read.
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0480
+module main
+
+resource record File {
+  name: String
+}
+
+impl File {
+  fn absorb(inout self, other: File) {
+    self = File(name: other.name)
+  }
+  fn swallow(inout self, sink other: File) {
+    self = other
+  }
+}
+
+fn both(inout a: File, b: File) {
+  a.absorb(b)
+}
+
+fn main() {
+  var a = File(name: "a")
+  a.absorb(a)
+  both(inout a, b: a)
+  a.swallow(a)
+}

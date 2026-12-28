@@ -57,12 +57,15 @@ impl<'a> Gen<'a> {
         let sig = Self::sig(m, &c);
         let mut ps: Vec<&str> = m.params.iter().map(|p| if p.inout { "V *" } else { "V" }).collect();
         ps.push("const char *");
-        let mut args: Vec<String> = (0..m.params.len()).map(|i| if i == 0 { "mz_undyn(a0)".into() } else { format!("a{i}") }).collect();
+        // An `inout self` receiver is the value inside the caller's box, changed in place.
+        let lent = m.params[0].inout;
+        let (undyn, a0) = if lent { ("mz_mut_dyn(a0)", "*a0") } else { ("mz_undyn(a0)", "a0") };
+        let mut args: Vec<String> = (0..m.params.len()).map(|i| if i == 0 { undyn.into() } else { format!("a{i}") }).collect();
         args.push("site".into());
         let _ = writeln!(self.protos, "{sig};");
         let _ = writeln!(
             self.bodies,
-            "{sig} {{\n    MzAnyFn fp = DYN(a0)->vt->m[{idx}];\n    return ((V (*)({}))fp)({});\n}}",
+            "{sig} {{\n    MzAnyFn fp = DYN({a0})->vt->m[{idx}];\n    return ((V (*)({}))fp)({});\n}}",
             ps.join(", "),
             args.join(", ")
         );
@@ -75,13 +78,7 @@ impl<'a> Gen<'a> {
         let Some((d, c)) = self.dyn_thunk(tr, name) else {
             return self.unsup("M1009", e.span, &format!("the method `{name}` of `dyn {tr}`"));
         };
-        if is_static {
-            return self.call_decl(e, d, &c, None, args);
-        }
-        let sv = self.expr(recv);
-        let later = args.iter().any(|a| a.inout || self.has_mut(&a.value));
-        let sv = if later { self.pin(sv) } else { sv };
-        self.call_decl(e, d, &c, Some(sv), args)
+        self.call_decl(e, d, &c, if is_static { None } else { Some(recv) }, args)
     }
 
     /// `T.m` as a function value, with `T` a `dyn` type.

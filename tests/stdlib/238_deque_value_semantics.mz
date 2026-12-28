@@ -9,26 +9,26 @@ import std.deque.{Deque}
 fn main(sys: System) -> Unit {
   var a = Deque.from_list([1, 2, 3])
   var b = a
-  Deque.push_front(inout b, x: 0)
-  Deque.push_back(inout b, x: 4)
+  b.push_front(0)
+  b.push_back(4)
   sys.out.print_line("${a.to_list()} ${b.to_list()}")
-  let p = Deque.pop_front(inout a)
-  let q = Deque.pop_back(inout a)
+  let p = a.pop_front()
+  let q = a.pop_back()
   sys.out.print_line("${p} ${q} ${a.to_list()} ${b.to_list()}")
 
   var c = Deque.empty()
   var i = 0
   while i < 10 {
-    Deque.push_back(inout c, x: i)
+    c.push_back(i)
     i += 1
   }
   var snapshot = c
   var e = snapshot
-  let _ = Deque.pop_front(inout e)
-  Deque.push_back(inout c, x: 99)
+  let _ = e.pop_front()
+  c.push_back(99)
   sys.out.print_line(
     "${snapshot.len()} ${snapshot.front()} ${snapshot.back()} ${c.back()} ${e.front()} ${e.len()}",
   )
-  let _ = Deque.pop_back(inout snapshot)
+  let _ = snapshot.pop_back()
   sys.out.print_line("${snapshot.len()} ${c.len()} ${e.len()} ${e.back()}")
 }

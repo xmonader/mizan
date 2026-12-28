@@ -8,13 +8,13 @@ import std.heap.{Heap}
 
 fn main(sys: System) -> Unit {
   var h = Heap.empty(before: fn(a: Int, b: Int) => a < b)
-  sys.out.print_line("${h.is_empty()} ${h.len()} ${h.peek()} ${Heap.pop(inout h)}")
+  sys.out.print_line("${h.is_empty()} ${h.len()} ${h.peek()} ${h.pop()}")
   for x in [5, 3, 8, 3, -2, 7] {
-    Heap.push(inout h, x: x)
+    h.push(x)
   }
   sys.out.print_line("${h.len()} ${h.is_empty()} ${h.peek()}")
-  sys.out.print_line("${Heap.pop(inout h)} ${Heap.pop(inout h)} ${h.peek()} ${h.len()}")
-  Heap.push(inout h, x: -10)
+  sys.out.print_line("${h.pop()} ${h.pop()} ${h.peek()} ${h.len()}")
+  h.push(-10)
   sys.out.print_line("${h.peek()} ${h.into_sorted()} ${h.len()}")
-  sys.out.print_line("${Heap.pop(inout h)} ${h.is_empty()}")
+  sys.out.print_line("${h.pop()} ${h.is_empty()}")
 }

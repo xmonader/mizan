@@ -14,16 +14,16 @@ record Job {
 fn main(sys: System) -> Unit {
   var big = Heap.empty(before: fn(a: Int, b: Int) => a > b)
   for x in [4, 9, 1, 9, 6] {
-    Heap.push(inout big, x: x)
+    big.push(x)
   }
   sys.out.print_line("${big.peek()} ${big.into_sorted()}")
 
   var jobs = Heap.empty(before: fn(a: Job, b: Job) => a.due < b.due)
-  Heap.push(inout jobs, x: Job(name: "report", due: 30))
-  Heap.push(inout jobs, x: Job(name: "invoice", due: 10))
-  Heap.push(inout jobs, x: Job(name: "backup", due: 20))
+  jobs.push(Job(name: "report", due: 30))
+  jobs.push(Job(name: "invoice", due: 10))
+  jobs.push(Job(name: "backup", due: 20))
   sys.out.print_line("${jobs.peek()}")
-  let first = Heap.pop(inout jobs)
+  let first = jobs.pop()
   sys.out.print_line("first: ${first.map(fn(j) => j.name)}")
   let rest = jobs.into_sorted()
   sys.out.print_line("${rest.map(fn(j) => j.name)}")

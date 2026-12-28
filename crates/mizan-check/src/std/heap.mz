@@ -76,14 +76,14 @@ impl[T] Heap[T] {
   }
 
   // Add `x`: O(log n) comparisons, amortized O(1) moves, the list is updated in place.
-  fn push(inout h: Heap[T], x: T) {
-    h.items.push(x)
-    hp_up(inout h, start: h.items.len() - 1)
+  fn push(inout self, x: T) {
+    self.items.push(x)
+    hp_up(inout self, start: self.items.len() - 1)
   }
 
   // Remove and return the element that comes out first, or `None` when empty. O(log n).
-  fn pop(inout h: Heap[T]) -> Option[T] {
-    if h.items.len() == 0 { None } else { Some(hp_take(inout h)) }
+  fn pop(inout self) -> Option[T] {
+    if self.items.len() == 0 { None } else { Some(hp_take(inout self)) }
   }
 
   // The element that comes out first, without removing it. O(1).

@@ -1,0 +1,21 @@
+// Moving a resource away inside the arguments of a call that changes it is an error.
+// expect-error: M0208
+module main
+
+resource record File {
+  name: String
+}
+
+impl File {
+  fn resize(inout self, n: Int) {
+    self.name = "${n}"
+  }
+}
+
+fn size(sink f: File) -> Int = f.name.len()
+
+fn main() {
+  var b = File(name: "b")
+  b.resize(b.name.len())
+  b.resize(size(b))
+}

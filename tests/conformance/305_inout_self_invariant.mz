@@ -1,0 +1,29 @@
+// The invariants of the records around a receiver are checked again after the call, on the value
+// the method leaves; inside a method they are checked at each store to a field.
+// expect-output: [1, 2] 2
+// expect-panic: invariant of `Small` violated: `box.n <= 2`
+module main
+
+record Box {
+  items: List[Int]
+  n: Int
+}
+
+impl Box {
+  fn add(inout self, x: Int) {
+    self.items.push(x)
+    self.n += 1
+  }
+}
+
+record Small {
+  box: Box
+  invariant box.n <= 2
+}
+
+fn main(sys: System) {
+  var s = Small(box: Box(items: [1], n: 1))
+  s.box.add(2)
+  sys.out.print_line("${s.box.items} ${s.box.n}")
+  s.box.add(3)
+}

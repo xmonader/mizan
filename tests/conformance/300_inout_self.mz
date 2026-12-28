@@ -1,0 +1,101 @@
+// `inout self`: a method changes its receiver in place, called as `b.add(1)` with no marker. The
+// receiver can be a variable, a field, a list element, a map value or an `inout` parameter, also
+// through `self` in another such method, and copies taken before keep the old value.
+// expect-output: [1, 3, 4, 5] 4 [1] 4
+// expect-output: [3, 2, 1]
+// expect-output: [1, 1] [[1, 2], [1]] [1, 9]
+// expect-output: [1]
+// expect-output: [] 0
+// expect-output: [7, 8, 9] 2
+// expect-output: 6 5 [6, 2]
+module main
+
+record Box {
+  items: List[Int]
+  n: Int
+}
+
+impl Box {
+  fn of(items: List[Int]) -> Box = Box(items: items, n: items.len())
+  fn add(inout self, x: Int) {
+    self.items.push(x)
+    self.n += 1
+  }
+  fn add_two(inout self, x: Int) -> Int {
+    self.add(x)
+    self.add(x + 1)
+    self.n
+  }
+  fn countdown(inout self, k: Int) {
+    if k > 0 {
+      self.add(k)
+      self.countdown(k - 1)
+    }
+  }
+  fn clear(inout self) {
+    self = Box.of([])
+  }
+  fn len(self) -> Int = self.items.len()
+}
+
+record Shelf {
+  first: Box
+  rest: List[Box]
+  named: Map[String, Box]
+}
+
+impl Shelf {
+  fn stock(inout self) {
+    self.first.add(self.first.len())
+    self.rest[self.rest.len() - 2].add(self.rest.len())
+    self.named["k"].add(9)
+  }
+}
+
+trait Bump {
+  fn bump(inout self) -> Int
+}
+
+impl Bump for Int {
+  fn bump(inout self) -> Int {
+    self += 1
+    self
+  }
+}
+
+fn through(inout b: Box) {
+  b.add(8)
+  Box.add(inout b, x: 9)
+}
+
+fn main(sys: System) {
+  var b = Box.of([1])
+  let before = b
+  b.add(b.len() + 2)
+  let n = b.add_two(4)
+  sys.out.print_line("${b.items} ${b.n} ${before.items} ${n}")
+
+  var c = Box.of([])
+  c.countdown(3)
+  sys.out.print_line("${c.items}")
+
+  let one = Box.of([1])
+  var s = Shelf(first: one, rest: [one, one], named: Map.empty())
+  s.named.insert("k", one)
+  s.stock()
+  sys.out.print_line("${s.first.items} ${s.rest.map(fn(x) => x.items)} ${s.named["k"].items}")
+  sys.out.print_line("${one.items}")
+
+  b.clear()
+  sys.out.print_line("${b.items} ${b.len()}")
+
+  var p = Box.of([7])
+  through(inout p)
+  sys.out.print_line("${p.items} ${p.items[1] - 6}")
+
+  var k = 4
+  var ks = [5, 2]
+  let r = k.bump()
+  let q = ks[0].bump()
+  sys.out.print_line("${q} ${r} ${ks}")
+}

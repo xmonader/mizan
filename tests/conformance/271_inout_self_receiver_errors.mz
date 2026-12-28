@@ -1,0 +1,52 @@
+// The receiver of an `inout self` method must be a place the caller may change: not a `let`, a
+// plain parameter or `self`, a temporary, a captured variable, or a value of a refinement type
+// that the change could break. An `inout` function is not a function value.
+// expect-error: M0205
+// expect-error: M0205
+// expect-error: M0205
+// expect-error: M0205
+// expect-error: M0205
+// expect-error: M0207
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0300
+module main
+
+record Box {
+  items: List[Int]
+}
+
+type Few = Box where it.items.len() < 9
+
+impl Box {
+  fn add(inout self, x: Int) {
+    self.items.push(x)
+  }
+  fn read(self) {
+    self.add(1)
+  }
+  fn copy(self) -> Box = self
+}
+
+fn grow(inout b: Box) {
+  b.add(1)
+}
+
+fn param(b: Box) {
+  b.add(1)
+}
+
+fn refined(inout f: Few) {
+  f.add(1)
+}
+
+fn main(sys: System) {
+  let a = Box(items: [1])
+  a.add(1)
+  a.copy().add(1)
+  Box(items: []).add(1)
+  var v = a
+  let f = fn(x: Int) => v.add(x)
+  let g = Box.add
+  let h = grow
+}

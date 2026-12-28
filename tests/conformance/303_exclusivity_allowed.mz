@@ -1,0 +1,73 @@
+// Arguments and indices are evaluated, in written order, before a call borrows the places it
+// changes: they may read those variables, and the callee sees the values from before the call.
+// A name that only shadows a changed variable is another variable.
+// expect-output: [1, 2, 2]
+// expect-output: 1 [1, 2, 2] [2, 2, 2]
+// expect-output: Tree(name: "a", kids: [Tree(name: "b", kids: [Tree(name: "a", kids: [Tree(name: "b", kids: [])])])])
+// expect-output: [[1, 1, 2], [1]]
+// expect-output: 3 5 [5]
+// expect-output: [4, 9, 4]
+module main
+
+fn add(inout a: List[Int], x: Int) {
+  a.push(x)
+}
+
+fn bump_first(inout e: Int, all: List[Int], out: Out) {
+  e += 1
+  let _ = out.print_line("${all[0]} ${all} ${[e, 2, 2]}")
+}
+
+fn bump(inout n: Int) -> Int {
+  n += 1
+  n
+}
+
+fn later(inout n: Int) -> Int = n * 10 + bump(inout n) - 10 * (n - 1) + 1
+
+record Tree {
+  name: String
+  kids: List[Tree]
+}
+
+impl Tree {
+  fn graft(inout self, t: Tree) {
+    self.kids.push(t)
+  }
+}
+
+fn main(sys: System) {
+  var a = [1, 2]
+  add(inout a, x: a.len())
+  sys.out.print_line("${a}")
+  bump_first(inout a[0], all: a, out: sys.out)
+
+  var t = Tree(name: "a", kids: [Tree(name: "b", kids: [])])
+  t.kids[t.kids.len() - 1].graft(t)
+  sys.out.print_line("${t}")
+
+  var xs = [[1], [1]]
+  xs[0].push(xs.len() - 1)
+  xs[xs[1][0] - 1].push(xs[0].len())
+  sys.out.print_line("${xs}")
+
+  var n = 1
+  n += bump(inout n)
+  var k = 1
+  k = k + bump(inout k) + bump(inout k) - 1
+  sys.out.print_line("${n} ${k} ${[later(inout n)]}")
+
+  add(
+    inout a,
+    x: {
+      var a = [9]
+      a.pop().or(0)
+    },
+  )
+  let f = fn(x: Int) {
+    var a = [x]
+    a.pop().or(0)
+  }
+  add(inout a, x: f(a[0]))
+  sys.out.print_line("${[a[0] + 2, a[3], a[4] + 2]}")
+}

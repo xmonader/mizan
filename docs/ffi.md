@@ -37,7 +37,7 @@ pub fn no_such_var(ffi: Foreign) -> Bool = getenv("MIZAN_UNSET").is_null()
 | A function that calls a foreign function needs a parameter of type `Foreign` | M0128 |
 | Foreign signatures: parameters of C types only, result a C type or `Unit`, at most 6 integer/pointer and 8 `CDouble` parameters, no `inout` | M0129 |
 | A trusted package implicitly `uses = ["Foreign"]`, so each package depending on it must approve it with `allow = ["Foreign"]` | M0122 |
-| `@export("C")` only on `pub`, non-generic functions over `Int`, `Float64`, `Bool`, the sized integers (and `Unit` result) | M1010 |
+| `@export("C")` only on `pub`, non-generic functions over `Int`, `Float64`, `Bool`, the sized integers (and `Unit` result), no `inout` parameters | M1010 |
 
 ## Types
 

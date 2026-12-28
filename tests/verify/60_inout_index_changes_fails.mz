@@ -1,0 +1,15 @@
+// The verifier rejects a call whose place has an index that the same call changes.
+// expect-fail: M0910
+// expect-stderr: an index that the same statement changes is not supported
+module mutindex @proved
+
+fn both(inout x: Int, inout i: Int) {
+  x = 1
+  i = 1
+}
+
+fn run(inout xs: List[Int], inout n: Int)
+  requires n == 0 and xs.len() == 2
+{
+  both(inout xs[n], i: inout n)
+}

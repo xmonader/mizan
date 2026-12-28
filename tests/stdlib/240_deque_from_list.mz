@@ -15,12 +15,12 @@ fn main(sys: System) -> Unit {
   let tasks = [Chore(name: "a", cost: 3), Chore(name: "b", cost: 1)]
   var d = Deque.from_list(tasks)
   sys.out.print_line("${d.len()} ${d.get(1)} ${d.get(2)} ${d.get(-1)}")
-  Deque.push_front(inout d, x: Chore(name: "z", cost: 0))
+  d.push_front(Chore(name: "z", cost: 0))
   sys.out.print_line("${d.to_list().map(fn(t) => t.name)} ${tasks.len()}")
 
   let none: List[Int] = []
   var e = Deque.from_list(none)
-  sys.out.print_line("${e.is_empty()} ${e.to_list()} ${e.front()} ${Deque.pop_back(inout e)}")
-  Deque.push_back(inout e, x: 5)
+  sys.out.print_line("${e.is_empty()} ${e.to_list()} ${e.front()} ${e.pop_back()}")
+  e.push_back(5)
   sys.out.print_line("${e.to_list()} ${e.back()} ${e.get(0)}")
 }
