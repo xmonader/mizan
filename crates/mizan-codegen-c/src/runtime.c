@@ -239,11 +239,12 @@ static void *mz_try_alloc(size_t n) {
     b->next->prev = b; b->prev->next = b;
     return (char *)b + MZ_HDR;
 }
-static inline void *mz_alloc(size_t n) {
+static void *mz_region_alloc(size_t n) {
     void *p = mz_try_alloc(n);
     if (!p) mz_oom();
     return p;
 }
+static inline void *mz_alloc(size_t n) { return mz_reg ? mz_region_alloc(n) : mz_galloc(n); }
 static void mz_unlink(MzBlk *b) { b->prev->next = b->next; b->next->prev = b->prev; b->prev = b->next = b; }
 static inline void mz_release(void *p) {
     if (MZ_TRACKED(p)) { mz_unlink(MZ_BLK(p)); p = MZ_BLK(p); }
