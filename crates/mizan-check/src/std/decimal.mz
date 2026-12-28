@@ -278,6 +278,11 @@ impl Decimal {
   = self.compare(other) == 0
 }
 
+// The order of `compare`: by value, whatever the scale, so 1.5 and 1.50 are one `Map` key.
+impl Ord for Decimal {
+  fn order_key(self) -> BigInt = dc_rescale(self, scale: dc_max_scale())
+}
+
 ghost fn dc_larger(a: Int, b: Int) -> Int = if a > b { a } else { b }
 
 // A well-formed result at the given scale.
