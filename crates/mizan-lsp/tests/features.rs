@@ -74,7 +74,7 @@ fn completion_and_symbols() {
     let dot = labels(1);
     assert_eq!(dot, vec!["x", "y", "norm"], "{dot:?}");
     let all = labels(2);
-    for want in ["p", "sys", "Point", "Shape", "Circle", "main", "abs", "while"] {
+    for want in ["p", "sys", "Point", "Shape", "Circle", "main", "AskError", "while"] {
         assert!(all.iter().any(|l| l == want), "{want} missing from {all:?}");
     }
     assert!(!all.iter().any(|l| l == "q"), "q is not in scope yet");
