@@ -3087,7 +3087,7 @@ impl<'a> Gen<'a> {
                 self.drop_p(&pl.root.ptr);
                 self.copy(&nv, &pl.root.ptr);
             }
-            self.recheck(&pl, &[pl.root.ptr.clone()], None, &tsite);
+            self.recheck(&pl, std::slice::from_ref(&pl.root.ptr), None, &tsite);
             return;
         }
         let ps = self.chain(&pl, n - 1, &tsite);
