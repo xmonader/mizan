@@ -1,0 +1,68 @@
+// expect-output: 9999854 9999854 1428550.571 6 true
+// expect-output: [("z", []), ("b", [3]), ("c", [])] [("a", [1, 2]), ("b", [3])]
+// expect-output: [110049, 110146, 110203, 110220, 110298, 110336, 110334, 110393] [("a", [1, 2]), ("b", [3])]
+// expect-output: 2549
+// expect-panic: division by zero: 1 / 0
+// A constant is evaluated once, at its first use. A copy that changes does not change it, tasks can
+// share it, and an initializer that panics does so at every use.
+fn build(n: Int) -> List[Int] {
+  var xs: List[Int] = []
+  for i in 0..<n {
+    xs.push(i * i % 101)
+  }
+  xs
+}
+
+const TABLE: List[Int] = build(200_000)
+
+const NESTED: List[(String, List[Int])] = [("a", [1, 2]), ("b", [3])]
+
+const TOTAL: Int = TABLE.fold(0, fn(a, x) => a + x)
+
+const RATIO: Float64 = TOTAL.to_float() / 7.0
+
+const TINY: UInt8 = UInt8.from(3) * 2
+
+const BIG: Bool = TOTAL > 1000
+
+const NEVER: Int = 1 / (TABLE.len() - 200_000)
+
+fn sum_all() -> Int {
+  var total = 0
+  for i in 0..<200_000 {
+    total += TABLE[i] + TOTAL % 2
+  }
+  total
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${sum_all()} ${TOTAL} ${RATIO.format(3)} ${TINY} ${BIG}")
+  var mine = NESTED
+  mine[0] = ("z", [])
+  mine.push(("c", []))
+  sys.out.print_line("${mine} ${NESTED}")
+  let sums = scope(deadline: none) { s =>
+    let tasks = (0..<8).to_list().map(
+      fn(k) => s.spawn(fn() {
+        var own = NESTED
+        own.push(("t${k}", [k]))
+        var n = 0
+        for i in 0..<2000 {
+          n += TABLE[i + k] + NESTED.len() + own.len()
+        }
+        n
+      }),
+    )
+    tasks.map(fn(t) => t.join())
+  }
+  sys.out.print_line("${sums} ${NESTED}")
+  let par = scope(deadline: none) { s =>
+    s.par_map((0..<50).to_list(), fn(i) => TABLE[i] + NESTED[0].1[1])
+  }
+  sys.out.print_line("${par.fold(0, fn(a, x) => a + x)}")
+  let failed = scope(deadline: none) { s =>
+    let r = s.spawn(fn() => ())
+    TOTAL
+  }
+  sys.out.print_line("${failed == TOTAL} ${NEVER}")
+}

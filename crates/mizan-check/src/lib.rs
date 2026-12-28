@@ -22,6 +22,7 @@ pub mod types;
 use mizan_syntax::ast::{Module, NodeId};
 use mizan_syntax::{Diagnostic, SourceMap};
 use std::collections::{HashMap, HashSet};
+pub use desugar::{is_const, is_literal_const};
 pub use types::{IntKind, Ty};
 
 /// Items every program sees. Written in Mizan itself.

@@ -153,6 +153,8 @@ pub struct Interp<'a> {
     actors: HashMap<&'a str, &'a ActorDecl>,
     /// Enum, position and field names of each variant.
     variants: HashMap<&'a str, (&'a str, usize, Vec<Rc<str>>)>,
+    /// Values of the constants used so far, shared by the tasks of the program.
+    consts: Rc<RefCell<HashMap<&'a str, Value<'a>>>>,
     /// Does any type define its order with an `order_key`?
     order_keys: bool,
     laws: HashMap<(String, String), &'a Law>,
@@ -396,6 +398,7 @@ impl<'a> Interp<'a> {
             aliases: HashMap::new(),
             actors: HashMap::new(),
             variants: HashMap::new(),
+            consts: Default::default(),
             order_keys: false,
             laws: HashMap::new(),
             traits: HashMap::new(),
@@ -765,6 +768,14 @@ impl<'a> Interp<'a> {
 
     fn call_user(&mut self, name: &str, targs: &[Ty], args: &'a [Arg], span: Span) -> R<'a, Value<'a>> {
         let d = self.fns[name];
+        if mizan_check::is_const(d) {
+            if let Some(v) = self.consts.borrow().get(name) {
+                return Ok(v.clone());
+            }
+            let (v, _) = self.call_decl(d, Vec::new(), Vec::new(), Vec::new(), span)?;
+            self.consts.borrow_mut().insert(d.name.as_str(), v.clone());
+            return Ok(v);
+        }
         let tyenv = self.generic_env(d, targs, None);
         let (vals, places) = self.eval_args(&d.params, args)?;
         self.hand_over(&places);
@@ -2308,6 +2319,7 @@ impl<'a> Interp<'a> {
             aliases: self.aliases.clone(),
             actors: self.actors.clone(),
             variants: self.variants.iter().map(|(k, (e, i, fs))| (*k, (*e, *i, fs.iter().map(|f| Rc::from(&**f)).collect()))).collect(),
+            consts: Default::default(),
             order_keys: self.order_keys,
             laws: self.laws.clone(),
             traits: self.traits.clone(),
@@ -2338,6 +2350,7 @@ impl<'a> Interp<'a> {
             aliases: self.aliases.clone(),
             actors: self.actors.clone(),
             variants: self.variants.clone(),
+            consts: self.consts.clone(),
             order_keys: self.order_keys,
             laws: self.laws.clone(),
             traits: self.traits.clone(),

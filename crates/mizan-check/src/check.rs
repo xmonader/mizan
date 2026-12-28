@@ -1348,6 +1348,9 @@ impl<'a> Ck<'a> {
 
     fn check_fn_inner(&mut self, f: &'a FnDecl, sig: &Sig, self_ty: Option<Ty>, actor_fields: Option<&[(String, Ty)]>) {
         self.new_cx(sig.generics.clone(), self_ty, sig.ret.clone());
+        if crate::desugar::is_const(f) && self.contains_cap(&sig.ret) {
+            self.err("M0131", f.name_span, format!("constant `{}` has type `{}`, which is not plain data; every use shares one value", f.name, sig.ret));
+        }
         if let Some(fields) = actor_fields {
             self.cx.in_handler = true;
             for (n, t) in fields {

@@ -544,6 +544,8 @@ declare void @mzl_err(ptr, ptr)
 declare void @mzl_closure(ptr, ptr, i32, ptr)
 declare void @mzl_fn_imm(ptr, ptr)
 declare void @mzl_order_key(ptr, ptr)
+declare void @mzl_const_keep(ptr, ptr, ptr)
+declare i32 @mzl_const_claim(ptr)
 declare ptr @mzl_env(ptr, i32)
 declare void @mzl_contract(ptr, ptr, i32, ptr, ptr, ptr) #1
 declare void @mzl_panic_v(ptr, ptr, ptr) #1
@@ -3119,7 +3121,13 @@ impl<'a> Gen<'a> {
                 let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1300", e.span, "this call") };
                 let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
                 let tyenv = self.generic_env(d, &targs, None);
-                let c = self.inst(d, tyenv);
+                if mizan_check::is_literal_const(d) {
+                    return self.expr(d.body.as_ref().expect("a constant has a body"));
+                }
+                let mut c = self.inst(d, tyenv);
+                if mizan_check::is_const(d) {
+                    c = self.kept_const(&c);
+                }
                 self.call_decl(e, d, &c, None, args)
             }
             Some(Res::Record(n)) => self.construct_record(e, n, args),
@@ -3131,6 +3139,33 @@ impl<'a> Gen<'a> {
                 self.call_value(e, f, args)
             }
         }
+    }
+
+    /// The function that returns the constant compiled as `c`, evaluating it only once.
+    fn kept_const(&mut self, c: &str) -> String {
+        let k = format!("k_{c}");
+        if self.sigs.contains_key(&k) {
+            return k;
+        }
+        let sig = self.sigs[c].clone();
+        let enter = format!("entry:\n  %s = load atomic i32, ptr @s{k} acquire, align 4\n  %ready = icmp eq i32 %s, 2\n  br i1 %ready, label %hit, label %miss\n");
+        let _ = writeln!(self.globals, "@s{k} = internal global i32 0, align 4");
+        if sig.ret == Rep::P {
+            let _ = writeln!(self.globals, "@v{k} = internal global %V zeroinitializer");
+            let _ = write!(
+                self.bodies,
+                "define internal void @{k}(ptr %ret, ptr %site) {{\n{enter}hit:\n  %v = load %V, ptr @v{k}\n  store %V %v, ptr %ret\n  call void @mzl_dup(ptr %ret)\n  ret void\nmiss:\n  call void @{c}(ptr %ret, ptr %site)\n  call void @mzl_const_keep(ptr @v{k}, ptr @s{k}, ptr %ret)\n  ret void\n}}\n"
+            );
+        } else {
+            let t = sig.ret.ll();
+            let _ = writeln!(self.globals, "@v{k} = internal global {t} zeroinitializer");
+            let _ = write!(
+                self.bodies,
+                "define internal {t} @{k}(ptr %site) {{\n{enter}hit:\n  %v = load {t}, ptr @v{k}\n  ret {t} %v\nmiss:\n  %r = call {t} @{c}(ptr %site)\n  %w = call i32 @mzl_const_claim(ptr @s{k})\n  %first = icmp ne i32 %w, 0\n  br i1 %first, label %keep, label %out\nkeep:\n  store {t} %r, ptr @v{k}\n  store atomic i32 2, ptr @s{k} release, align 4\n  br label %out\nout:\n  ret {t} %r\n}}\n"
+            );
+        }
+        self.sigs.insert(k.clone(), sig);
+        k
     }
 
     /// Call the function value `fv`.

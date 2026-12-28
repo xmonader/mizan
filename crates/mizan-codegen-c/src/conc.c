@@ -324,6 +324,35 @@ static void mz_share(V v) {
 /* Prepare `v` to cross to another task: nothing in the deterministic schedule (one thread). */
 static void mz_cross(V v) { if (mz_par > 0) mz_share(v); }
 
+/* ---------- constants ----------
+ * A constant is evaluated at its first use and kept in a static `V`. `state` is 0 before that, 2
+ * once the value may be read. Two tasks may both evaluate it: the first to finish keeps its value
+ * for all, the other uses its own once. Nobody waits, so an initializer can do anything. */
+static void mz_freeze(V v) { /* uncounted from now on, as a literal is */
+    if (!ISHEAP(v)) return;
+    MzObj *o = v.u.o;
+    int64_t rc = MZ_RC_LOAD(o);
+    if (rc < 0 || rc >= MZ_SHARED) return;
+    o->rc = -1;
+    switch (v.t) {
+    case T_LIST: case T_TUPLE: for (int64_t i = 0; i < VEC(v)->len; i++) mz_freeze(VEC(v)->a[i]); break;
+    case T_MAP: for (int64_t i = 0; i < MAP(v)->len; i++) { mz_freeze(MAP(v)->k[i]); mz_freeze(MAP(v)->v[i]); } break;
+    case T_REC: case T_VAR: for (int i = 0; i < AGG(v)->d->n; i++) mz_freeze(AGG(v)->f[i]); break;
+    case T_DYN: mz_freeze(DYN(v)->v); break;
+    case T_FUNC: for (int i = 0; i < ((MzFn *)o)->n; i++) mz_freeze(((MzFn *)o)->env[i]); break;
+    default: break;
+    }
+}
+static inline int mz_const_ready(int *state) { return __atomic_load_n(state, __ATOMIC_ACQUIRE) == 2; }
+static V mz_const_keep(V *c, int *state, V v) {
+    int none = 0;
+    if (!__atomic_compare_exchange_n(state, &none, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return v;
+    mz_freeze(v);
+    *c = v;
+    __atomic_store_n(state, 2, __ATOMIC_RELEASE);
+    return mz_dup(v);
+}
+
 static int mz_task_new(char *name) {
     if (mz_ntk == mz_captk) {
         mz_captk = mz_captk ? mz_captk * 2 : 16;

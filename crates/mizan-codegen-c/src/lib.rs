@@ -552,6 +552,8 @@ struct Gen<'a> {
     fids: HashMap<String, usize>,
     fnames: Vec<String>,
     vids: HashMap<String, usize>,
+    /// Constants with a function that keeps their value (`kept_const`).
+    consts: std::collections::HashSet<String>,
     sites: HashMap<Span, String>,
     sites_c: String,
     kstrs: HashMap<String, usize>,
@@ -733,6 +735,7 @@ impl<'a> Gen<'a> {
             fids: HashMap::new(),
             fnames: Vec::new(),
             vids: HashMap::new(),
+            consts: Default::default(),
             sites: HashMap::new(),
             sites_c: String::new(),
             kstrs: HashMap::new(),
@@ -2560,7 +2563,13 @@ impl<'a> Gen<'a> {
                 let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1009", e.span, "this call") };
                 let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
                 let tyenv = self.generic_env(d, &targs, None);
-                let c = self.inst(d, tyenv);
+                if mizan_check::is_literal_const(d) {
+                    return self.expr(d.body.as_ref().expect("a constant has a body"));
+                }
+                let mut c = self.inst(d, tyenv);
+                if mizan_check::is_const(d) {
+                    c = self.kept_const(d, &c);
+                }
                 self.call_decl(e, d, &c, None, args)
             }
             Some(Res::Record(n)) => self.construct_record(e, n, args),
@@ -2572,6 +2581,18 @@ impl<'a> Gen<'a> {
                 self.call_value(e, f, args)
             }
         }
+    }
+
+    /// The function that returns constant `d` (compiled as `c`), evaluating it only once.
+    fn kept_const(&mut self, d: &'a FnDecl, c: &str) -> String {
+        let k = format!("k_{c}");
+        if self.consts.insert(k.clone()) {
+            let _ = writeln!(self.globals, "static V v{k}; static int s{k};");
+            let sig = Self::sig(d, &k);
+            let _ = writeln!(self.protos, "{sig};");
+            let _ = write!(self.bodies, "{sig} {{\n    if (mz_const_ready(&s{k})) return mz_dup(v{k});\n    return mz_const_keep(&v{k}, &s{k}, {c}(site));\n}}\n");
+        }
+        k
     }
 
     /// Call the function value `f`.

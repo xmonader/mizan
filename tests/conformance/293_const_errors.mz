@@ -1,0 +1,23 @@
+// expect-error: M0131
+// expect-error: M0131
+// expect-error: M0202
+// expect-error: M0211
+// expect-error: M0300
+// expect-stderr: error[M0131]: constant `CLOCK` has type `Clock`, which is not plain data; every use shares one value
+// expect-stderr: error[M0131]: constant `CLOCKS` has type `List[Clock]`, which is not plain data; every use shares one value
+// expect-stderr: error[M0300]: type mismatch: expected `Int`, found `String`
+// expect-stderr: error[M0202]: this function takes 1 argument(s), found 2
+// expect-stderr: error[M0211]: this `Int` is not used; use it, or write `let _ = ...` to drop it on purpose
+// A constant holds plain data: every use shares one value.
+import std.time.{Clock}
+
+const CLOCK: Clock = Clock.fake(0)
+
+const CLOCKS: List[Clock] = []
+
+const F: fn(Int) -> Int = fn(x) => x
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${F("a")}")
+  F(1, 2)
+}

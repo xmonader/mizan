@@ -1,0 +1,21 @@
+// expect-error: M0131
+// expect-error: M0131
+// expect-error: M0484
+// expect-stderr: error[M0131]: constant `FILE` is a resource, which has one owner; a constant is shared by every use
+// expect-stderr: error[M0131]: constant `FILES` is a resource, which has one owner; a constant is shared by every use
+// expect-stderr: error[M0484]: this is a temporary resource of type `Option[File]`; bind it with `let` before borrowing it, so it has an owner that drops it
+// A resource has one owner, so it cannot be a constant, also inside another value.
+resource record File {
+  n: Int
+  drop {
+    ()
+  }
+}
+
+const FILE: File = File(n: 0)
+
+const FILES: Option[File] = Some(File(n: 1))
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${FILES.is_some()}")
+}
