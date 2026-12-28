@@ -2,7 +2,7 @@
 // expect-error: M0604
 module main
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let (tx, rx) = channel[Int](capacity: 1)
   tx.send(1)
   select {

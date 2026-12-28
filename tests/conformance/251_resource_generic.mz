@@ -27,7 +27,7 @@ resource record Handle {
   name: String
   out: Out
   drop {
-    let _ = out.print_line("drop ${name}")
+    out.print_line("drop ${name}")
   }
 }
 
@@ -57,7 +57,7 @@ fn count_down[T](inout xs: List[T]) -> Int {
 }
 
 fn consume[T](sink x: T, out: Out) -> Unit {
-  let _ = out.print_line("consume drops")
+  out.print_line("consume drops")
 }
 
 fn describe[T: Show](x: T) -> String = x.show()
@@ -71,11 +71,11 @@ fn take_last[T](inout xs: List[T]) -> Option[T] = xs.pop()
 fn pick[T](sink o: Option[T], sink fallback: T, out: Out) -> T {
   match o {
     Some(x) => {
-      let _ = out.print_line("pick some")
+      out.print_line("pick some")
       x
     }
     None => {
-      let _ = out.print_line("pick none")
+      out.print_line("pick none")
       fallback
     }
   }
@@ -94,7 +94,7 @@ fn main(sys: System) -> Unit {
   push_one(inout hs, x: open(sys.out, name: "b"))
   push_one(inout hs, x: open(sys.out, name: "c"))
   match take_last(inout hs) {
-    Some(h) => { let _ = sys.out.print_line("popped ${h.name}") }
+    Some(h) => { sys.out.print_line("popped ${h.name}") }
     None => {}
   }
   let s = pick(

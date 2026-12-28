@@ -11,6 +11,10 @@ impl<'a> Ck<'a> {
             self.err("M0102", span, format!("unknown trait `{tr}` in `dyn {tr}`"));
             return Ty::Error;
         }
+        if order::is_builtin_trait(tr) {
+            self.err("M0721", span, format!("trait `{tr}` cannot be used as `dyn {tr}`: it relates two values of one type, and the type behind a `dyn` value is not known"));
+            return Ty::Error;
+        }
         self.dyn_uses.push((tr.to_string(), span));
         Ty::Dyn(tr.to_string())
     }

@@ -33,7 +33,7 @@ fn step(inout s: State) {
   s.ticks += 1
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) {
   var bodies: List[Body] = []
   for i in 0..<100 {
     bodies.push(Body(x: i, y: -i, vx: i % 7 - 3, vy: i % 5 - 2))

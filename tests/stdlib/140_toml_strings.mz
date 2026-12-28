@@ -20,7 +20,7 @@ fn show(doc: String) -> String {
   }
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let docs = [
     "str = \"I'm a string. \\\"You can quote me\\\". Name\\tJos\\u00E9\\nLocation\\tSF.\"",
     "str1 = \"\"\"\nRoses are red\nViolets are blue\"\"\"",
@@ -36,7 +36,6 @@ fn main(sys: System) -> Result[Unit, IoError] {
     "crlf = \"\"\"a\r\nb\"\"\"\r\nk = 1\r\n",
   ]
   for doc in docs {
-    sys.out.print_line(show(doc))?
+    sys.out.print_line(show(doc))
   }
-  Ok(())
 }

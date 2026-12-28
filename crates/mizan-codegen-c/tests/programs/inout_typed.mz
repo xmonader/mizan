@@ -87,7 +87,7 @@ fn at(inout xs: List[String], i: Int, n: Int) -> Result[Unit, String] {
   Ok(())
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) {
   let out = sys.out
   var n = 10
   n += bump(inout n)
@@ -101,7 +101,7 @@ fn main(sys: System) -> Result[Unit, IoError] {
   var s = "s"
   s += grow(inout s)
   s = s + grow(inout s)
-  out.print_line("${n} ${x} ${b} ${c} ${u} ${s}")?
+  out.print_line("${n} ${x} ${b} ${c} ${u} ${s}")
   var k = Counter(n: 1, ratio: 0.5, lit: false, small: 7, text: "k")
   let old = k
   k.n += k.tick(by: k.n + 1)
@@ -110,7 +110,7 @@ fn main(sys: System) -> Result[Unit, IoError] {
   k.small += wide(inout k.small)
   let f = flip(inout k.lit)
   both(inout k.n, b: inout n)
-  out.print_line("${old} ${k} ${f} ${n}")?
+  out.print_line("${old} ${k} ${f} ${n}")
   var ks = [k, k, old]
   var i = 0
   ks[i].n += ks[i + 1].tick(by: bump(inout i))
@@ -120,29 +120,29 @@ fn main(sys: System) -> Result[Unit, IoError] {
       i
     },
   )
-  out.print_line("${ks[0].n} ${ks[1].n} ${ks[2].n} ${i} ${t} ${k.n}")?
+  out.print_line("${ks[0].n} ${ks[1].n} ${ks[2].n} ${i} ${t} ${k.n}")
   var grid = [[1, 2], [3, 4]]
   let before = grid
   grid[0][1] += bump(inout grid[0][1])
   let row = grid[1]
   grid[1][0] += bump(inout i)
-  out.print_line("${before} ${grid} ${row}")?
+  out.print_line("${before} ${grid} ${row}")
   var by: Map[String, Int] = Map.empty()
   by["a"] = 1
   by["a"] += bump(inout i)
   let got = bump(inout by["a"])
-  out.print_line("${by} ${got}")?
+  out.print_line("${by} ${got}")
   // Early exits.
   var d: dyn Feed = k
   let e = d
   for j in 1..<4 {
-    out.print_line("${dynamic(d, n: j)} ${change(inout d, n: j)}")?
+    out.print_line("${dynamic(d, n: j)} ${change(inout d, n: j)}")
   }
-  out.print_line(e.show("e", b: 0))?
+  out.print_line(e.show("e", b: 0))
   var xs = ["", "b", "cc"]
   for j in 0..<3 {
     let r = at(inout xs, i: j % 2, n: j)
-    out.print_line("${r} ${xs}")?
+    out.print_line("${r} ${xs}")
   }
   // Resources: the new value is stored, then the old one drops.
   var rs = [Res(id: 1, out: out), Res(id: 2, out: out)]
@@ -150,6 +150,5 @@ fn main(sys: System) -> Result[Unit, IoError] {
   var r = Res(id: 4, out: out)
   r = Res(id: 5, out: out)
   rs[0] = r
-  out.print_line("end")?
-  Ok(())
+  out.print_line("end")
 }

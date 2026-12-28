@@ -10,7 +10,7 @@ pub enum Rounding {
   Up
 }
 
-// `to_string` keeps the scale ("12.340"); `compare` and `eq` are numeric (1.5 equals 1.50).
+// `to_string` keeps the scale ("12.340"); `compare` is numeric (1.5 equals 1.50).
 pub record Decimal {
   unscaled: BigInt
   scale: Int
@@ -134,7 +134,7 @@ fn dc_div_round(n: BigInt, d: BigInt, mode: Rounding) -> BigInt {
 }
 
 impl Decimal {
-  fn from_int(x: Int) -> Decimal = Decimal(unscaled: BigInt.from(x), scale: 0)
+  fn from(x: Int) -> Decimal = Decimal(unscaled: BigInt.from(x), scale: 0)
 
   // `[+-]digits[.digits]`, at most 38 digits after the point.
   fn parse(text: String) -> Result[Decimal, String] {
@@ -272,10 +272,11 @@ impl Decimal {
     let s = if self.scale > other.scale { self.scale } else { other.scale }
     dc_rescale(self, scale: s).compare(dc_rescale(other, scale: s))
   }
+}
 
-  @total fn eq(self, other: Decimal) -> Bool
-    requires decimal_wf(self) and decimal_wf(other)
-  = self.compare(other) == 0
+// The order of `compare`: by value, whatever the scale, so 1.5 and 1.50 are one `Map` key.
+impl Ord for Decimal {
+  fn order_key(self) -> BigInt = dc_rescale(self, scale: dc_max_scale())
 }
 
 ghost fn dc_larger(a: Int, b: Int) -> Int = if a > b { a } else { b }

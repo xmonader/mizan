@@ -17,7 +17,7 @@ fn main(sys: System) -> Result[Unit, String] {
         )
       }
     }
-    Err(e) => { let _ = sys.out.print_line("${e}") }
+    Err(e) => { sys.out.print_line("${e}") }
   }
   sys.out.print_line("${Csv.parse_maps("")} ${Csv.parse_maps("a,b\n")}")
   sys.out.print_line("${Csv.parse_maps("a,b,a\n1,2,3\n")}")

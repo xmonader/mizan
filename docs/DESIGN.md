@@ -46,7 +46,7 @@ Braces delimit blocks, newlines end statements, and indentation means nothing. A
 ```mizan
 module hello
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   sys.out.print_line("Hello, world")
 }
 ```
@@ -198,7 +198,7 @@ Laws are part of the trait. `mizan test` checks them by property testing for eve
 let adults = people
   |> filter(fn(p) => p.age >= 18)
   |> map(fn(p) => p.name)
-  |> sort()
+  |> sorted()
 
 var counts: Map[String, Nat] = Map.empty()
 for word in words {
@@ -226,13 +226,13 @@ One file is one module. Imports are explicit names only; there are no glob impor
 ```mizan
 fn sum(xs: Array[Int]) -> Int
   requires xs.len() <= 1_000_000
-  requires forall i in xs.indices { abs(xs[i]) <= 1_000_000 }
+  requires forall i in xs.indices { xs[i].abs() <= 1_000_000 }
 {
   var acc = 0
   var i = 0
   while i < xs.len()
     invariant 0 <= i and i <= xs.len()
-    invariant abs(acc) <= i * 1_000_000
+    invariant acc.abs() <= i * 1_000_000
     decreases xs.len() - i
   {
     acc += xs[i]
@@ -286,8 +286,7 @@ A word-frequency CLI that reads files in parallel and prints the top N.
 module wordfreq
 
 import std.cli.{Args}
-import std.fs.{Fs, Path}
-import std.text.{words, lowercase}
+import std.fs.{Fs, FsError, Path}
 
 type TopN = Nat range 1..=1000
 
@@ -298,7 +297,7 @@ record Options {
 
 enum AppError {
   Usage(message: String)
-  Read(path: Path, cause: IoError)
+  Read(path: Path, cause: FsError)
 }
 
 fn parse_args(args: Args) -> Result[Options, AppError] {
@@ -313,8 +312,8 @@ fn parse_args(args: Args) -> Result[Options, AppError] {
 
 fn count(text: String) -> Map[String, Nat] {
   var m: Map[String, Nat] = Map.empty()
-  for w in words(text) {
-    let k = lowercase(w)
+  for w in text.words() {
+    let k = w.to_lower()
     m[k] = m.get(k).or(0) + 1
   }
   m
@@ -335,7 +334,7 @@ pub fn main(sys: System) -> Result[Unit, AppError] {
   }?
 
   let totals = per_file.fold(Map.empty(), merge)
-  for (word, n) in totals.entries().sort_by(fn(e) => -e.1).take(opts.top) {
+  for (word, n) in totals.entries().sorted_by(fn(e) => -e.1).take(opts.top) {
     sys.out.print_line("${n}\t${word}")
   }
   Ok(())

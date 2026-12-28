@@ -6,11 +6,11 @@ resource record Handle {
   name: String
   out: Out
   drop {
-    let _ = sys_unused(out)
+    say(out)
   }
 }
 
-fn sys_unused(out: Out) -> Result[Unit, IoError] = out.print_line("drop runs")
+fn say(out: Out) -> Unit = out.print_line("drop runs")
 
 fn positive(n: Int) -> Int
   requires n > 0

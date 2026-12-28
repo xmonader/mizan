@@ -61,7 +61,7 @@ fn insertion_sort(inout xs: List[Int]) {
   }
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) {
   let n = 120
   let c = product(matrix(n, seed: 3), b: matrix(n, seed: 7), n: n)
   var xs: List[Int] = []

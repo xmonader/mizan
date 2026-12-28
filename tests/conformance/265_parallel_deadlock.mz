@@ -6,7 +6,7 @@
 // expect-stderr: task #2 (spawned at 265_parallel_deadlock.mz:14:13) waits to receive from channel #2
 module main
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let (tx1, rx1) = channel[Int](capacity: 1)
   let (tx2, rx2) = channel[Int](capacity: 1)
   let n = scope(deadline: 30.seconds) { s =>

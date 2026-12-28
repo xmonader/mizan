@@ -227,24 +227,28 @@ BI(wrapping_add) { UNUSED; return mz_bits(r, (uint64_t)r.u.i + (uint64_t)a0.u.i)
 BI(wrapping_sub) { UNUSED; return mz_bits(r, (uint64_t)r.u.i - (uint64_t)a0.u.i); }
 BI(wrapping_mul) { UNUSED; return mz_bits(r, (uint64_t)r.u.i * (uint64_t)a0.u.i); }
 BI(to_millis) { UNUSED; return mz_int(r.u.i); }
-BI(dur_plus) { UNUSED; int64_t v; if (__builtin_add_overflow(r.u.i, a0.u.i, &v)) mz_panicf(site, "duration overflow"); return mz_dur(v); }
-BI(dur_minus) { UNUSED; int64_t v; if (__builtin_sub_overflow(r.u.i, a0.u.i, &v)) mz_panicf(site, "duration overflow"); return mz_dur(v); }
+BI(dur_add) { UNUSED; int64_t v; if (__builtin_add_overflow(r.u.i, a0.u.i, &v)) mz_panicf(site, "duration overflow"); return mz_dur(v); }
+BI(dur_sub) { UNUSED; int64_t v; if (__builtin_sub_overflow(r.u.i, a0.u.i, &v)) mz_panicf(site, "duration overflow"); return mz_dur(v); }
 
 #define LIST_RECV(what) NEED(r.t == T_LIST, what); MzVec *L = VEC(r)
 BI(binary_search) {
     UNUSED; LIST_RECV("binary_search");
     int64_t lo = 0, hi = L->len;
+    V want = mz_order_form(a0, site);
     while (lo < hi) {
         int64_t mid = lo + (hi - lo) / 2;
-        int c = mz_cmp(L->a[mid], a0);
-        if (c < 0) lo = mid + 1; else if (c > 0) hi = mid; else return mz_ok(mz_int(mid));
+        V x = mz_order_form(L->a[mid], site);
+        int c = mz_cmp(x, want);
+        mz_drop(x);
+        if (c < 0) lo = mid + 1; else if (c > 0) hi = mid; else { mz_drop(want); return mz_ok(mz_int(mid)); }
     }
+    mz_drop(want);
     return mz_err(mz_int(lo));
 }
-BI(dedup) {
-    UNUSED; LIST_RECV("dedup");
+BI(deduped) {
+    UNUSED; LIST_RECV("deduped");
     MzVec *o = mz_vec_new(L->len);
-    for (int64_t i = 0; i < L->len; i++) if (!o->len || mz_cmp(o->a[o->len - 1], L->a[i]) != 0) mz_vec_push(o, mz_dup(L->a[i]));
+    for (int64_t i = 0; i < L->len; i++) if (!o->len || !mz_eq(o->a[o->len - 1], L->a[i])) mz_vec_push(o, mz_dup(L->a[i]));
     return mz_obj(T_LIST, o);
 }
 BI(zip) {
@@ -276,8 +280,8 @@ BI(list_find) {
     for (int64_t i = 0; i < L->len; i++) { V args[1] = {mz_dup(L->a[i])}; V b = mz_call(a0, args, site); if (b.u.i) return mz_some(mz_dup(L->a[i])); }
     return mz_none();
 }
-BI(position) {
-    UNUSED; LIST_RECV("position");
+BI(index_where) {
+    UNUSED; LIST_RECV("index_where");
     for (int64_t i = 0; i < L->len; i++) { V args[1] = {mz_dup(L->a[i])}; V b = mz_call(a0, args, site); if (b.u.i) return mz_some(mz_int(i)); }
     return mz_none();
 }
@@ -311,27 +315,42 @@ BI(list_slice) {
 }
 BI(index_of) {
     UNUSED; LIST_RECV("index_of");
-    for (int64_t i = 0; i < L->len; i++) if (mz_cmp(L->a[i], a0) == 0) return mz_some(mz_int(i));
+    for (int64_t i = 0; i < L->len; i++) if (mz_eq(L->a[i], a0)) return mz_some(mz_int(i));
     return mz_none();
 }
-static V mz_extreme(V r, int want) {
+static V mz_extreme(V r, int want, const char *site) {
     MzVec *L = VEC(r); int64_t best = -1;
-    for (int64_t i = 0; i < L->len; i++) if (best < 0 || mz_cmp(L->a[i], L->a[best]) == want) best = i;
+    V bf = MZ_UNIT; /* the best element's order form */
+    for (int64_t i = 0; i < L->len; i++) {
+        V f = mz_order_form(L->a[i], site);
+        if (best < 0 || mz_cmp(f, bf) == want) { best = i; mz_drop(bf); bf = f; } else mz_drop(f);
+    }
+    mz_drop(bf);
     return best < 0 ? mz_none() : mz_some(mz_dup(L->a[best]));
 }
-BI(list_min) { UNUSED; NEED(r.t == T_LIST, "min"); return mz_extreme(r, -1); }
-BI(list_max) { UNUSED; NEED(r.t == T_LIST, "max"); return mz_extreme(r, 1); }
+BI(list_min) { UNUSED; NEED(r.t == T_LIST, "min"); return mz_extreme(r, -1, site); }
+BI(list_max) { UNUSED; NEED(r.t == T_LIST, "max"); return mz_extreme(r, 1, site); }
+static int mz_sum(MzVec *l, int64_t *acc) {
+    *acc = 0;
+    for (int64_t i = 0; i < l->len; i++) if (__builtin_add_overflow(*acc, mz_toi(l->a[i]), acc)) return 0;
+    return 1;
+}
 BI(list_sum) {
     UNUSED; LIST_RECV("sum");
-    int64_t acc = 0;
-    for (int64_t i = 0; i < L->len; i++) if (__builtin_add_overflow(acc, mz_toi(L->a[i]), &acc)) return mz_none();
-    return mz_some(mz_int(acc));
+    int64_t acc;
+    if (!mz_sum(L, &acc)) mz_panic(site, "integer overflow: the sum of the list");
+    return mz_int(acc);
+}
+BI(list_checked_sum) {
+    UNUSED; LIST_RECV("checked_sum");
+    int64_t acc;
+    return mz_sum(L, &acc) ? mz_some(mz_int(acc)) : mz_none();
 }
 BI(list_sum_float) {
     UNUSED; LIST_RECV("sum");
     double acc = 0.0;
     for (int64_t i = 0; i < L->len; i++) acc += L->a[i].u.f;
-    return mz_some(mz_float(acc));
+    return mz_float(acc);
 }
 
 /* Static functions of built-in types (`mz_s_<name>`). */
@@ -403,9 +422,9 @@ BI(map_get_or) {
     V *v = mz_map_find(MAP(r), a0);
     return mz_dup(v ? *v : a1);
 }
-BI(map_merge) {
+BI(map_merged) {
     UNUSED;
-    if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("merge", r, site);
+    if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("merged", r, site);
     V out = mz_obj(T_MAP, mz_map_copy(MAP(r)));
     MzCur c = mz_cur(MAP(a0)); V *k, *v;
     while (mz_step(&c, &k, &v)) mz_map_put(MAP(out), mz_dup(*k), mz_dup(*v));
@@ -475,6 +494,49 @@ static V mz_bm_list_insert(V *p, V a0, V a1, const char *site) {
     mz_vec_push(o, a1);
     memmove(o->a + i + 1, o->a + i, (size_t)(n - i) * sizeof(V));
     o->a[i] = a1;
+    return MZ_UNIT;
+}
+static V mz_bm_list_sort(V *p, V a0, V a1, const char *site) {
+    mz_drop(a0); mz_drop(a1);
+    MzVec *o = mz_vec_uniq(p);
+    mz_sort_to(*p, MZ_UNIT, 0, o->a, site);
+    return MZ_UNIT;
+}
+static V mz_bm_list_sort_by(V *p, V a0, V a1, const char *site) {
+    mz_drop(a1);
+    MzVec *o = mz_vec_uniq(p);
+    mz_sort_to(*p, a0, 1, o->a, site);
+    mz_drop(a0);
+    return MZ_UNIT;
+}
+static V mz_bm_list_reverse(V *p, V a0, V a1, const char *site) {
+    (void)site; mz_drop(a0); mz_drop(a1);
+    MzVec *o = mz_vec_uniq(p);
+    for (int64_t i = 0, j = o->len - 1; i < j; i++, j--) { V t = o->a[i]; o->a[i] = o->a[j]; o->a[j] = t; }
+    return MZ_UNIT;
+}
+static V mz_bm_list_dedup(V *p, V a0, V a1, const char *site) {
+    (void)site; mz_drop(a0); mz_drop(a1);
+    MzVec *o = mz_vec_uniq(p);
+    int64_t n = 0;
+    for (int64_t i = 0; i < o->len; i++) if (n && mz_eq(o->a[n - 1], o->a[i])) mz_drop(o->a[i]); else o->a[n++] = o->a[i];
+    o->len = n;
+    return MZ_UNIT;
+}
+/* `a0` holds its own reference, so `xs.append(xs)` copies before it writes. */
+static V mz_bm_list_append(V *p, V a0, V a1, const char *site) {
+    (void)site; mz_drop(a1);
+    MzVec *o = mz_vec_uniq(p);
+    for (int64_t i = 0, n = VEC(a0)->len; i < n; i++) mz_vec_push(o, mz_dup(VEC(a0)->a[i]));
+    mz_drop(a0);
+    return MZ_UNIT;
+}
+static V mz_bm_map_merge(V *p, V a0, V a1, const char *site) {
+    (void)site; mz_drop(a1);
+    MzMap *m = mz_map_uniq(p);
+    MzCur c = mz_cur(MAP(a0)); V *k, *v;
+    while (mz_step(&c, &k, &v)) mz_map_put(m, mz_dup(*k), mz_dup(*v));
+    mz_drop(a0);
     return MZ_UNIT;
 }
 static V mz_bm_list_remove(V *p, V a0, V a1, const char *site) {

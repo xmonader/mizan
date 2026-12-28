@@ -1,0 +1,24 @@
+// expect-error: M0101
+// expect-error: M0101
+// expect-error: M0105
+// expect-error: M0105
+// expect-error: M0105
+// expect-error: M0105
+// expect-error: M0105
+// expect-error: M0105
+// expect-stderr: error[M0105]: no method `lowercase` on type `String`
+// expect-stderr: error[M0105]: no method `to_utf8` on type `String`
+// expect-stderr: error[M0105]: type `String` has no function `from_utf8`
+// expect-stderr: error[M0101]: unknown function `lowercase`
+// expect-stderr: error[M0105]: no method `position` on type `List[Int]`
+// expect-stderr: error[M0105]: no method `indices` on type `List[Int]`
+// expect-stderr: error[M0101]: unknown function `abs`
+// expect-stderr: error[M0105]: no method `checked_sum` on type `List[Float64]`
+// There is one name for each thing: no free functions for methods, and no second spelling.
+fn main(sys: System) -> Unit {
+  let s = "Ab"
+  sys.out.print_line("${s.lowercase()} ${s.to_utf8()} ${String.from_utf8([65])} ${lowercase(s)}")
+  sys.out.print_line(
+    "${[1].position(fn(x) => x == 1)} ${[1].indices()} ${abs(-1)} ${[1.5].checked_sum()}",
+  )
+}

@@ -12,22 +12,22 @@ enum Maybe[T] {
   Just(value: T)
 }
 
-fn swap[A, B](p: Pair[A, B]) -> Pair[B, A]
+fn swap[A: Eq, B: Eq](p: Pair[A, B]) -> Pair[B, A]
   ensures result.first == p.second and result.second == p.first
 = Pair(first: p.second, second: p.first)
 
-fn pick[T](c: Bool, a: T, b: T) -> T
+fn pick[T: Eq](c: Bool, a: T, b: T) -> T
   ensures result == (if c { a } else { b })
 = if c { a } else { b }
 
-fn or_else[T](m: Maybe[T], d: T) -> T
+fn or_else[T: Eq](m: Maybe[T], d: T) -> T
   ensures result == d or m == Just(value: result)
 = match m {
   Nothing => d
   Just(value: v) => v
 }
 
-fn none_or[T](d: T) -> T
+fn none_or[T: Eq](d: T) -> T
   ensures result == d
 = or_else(Nothing, d: d)
 

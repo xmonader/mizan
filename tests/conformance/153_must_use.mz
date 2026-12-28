@@ -1,6 +1,5 @@
-// A Result dropped in statement position is reported (W0101) but the program still runs.
-// expect-output: done
-// expect-stderr: warning[W0101]
+// expect-error: M0211
+// A value computed in statement position and dropped is an error; `let _ = ...` drops on purpose.
 fn parse(s: String) -> Result[Int, String] = Int.parse(s)
 
 fn main(sys: System) -> Unit {

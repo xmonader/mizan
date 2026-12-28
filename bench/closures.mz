@@ -3,7 +3,7 @@ fn compose(f: fn(Int) -> Int, g: fn(Int) -> Int) -> fn(Int) -> Int = fn(x) => g(
 
 fn half(n: Int) -> Option[Int] = if n % 2 == 0 { Some(n / 2) } else { None }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) {
   let xs = (0..<200000).to_list()
   var total = 0
   for r in 0..<10 {
@@ -14,6 +14,6 @@ fn main(sys: System) -> Result[Unit, IoError] {
   for x in xs {
     found += half(x).and_then(half).or(1)
   }
-  let sorted = xs.map(fn(x) => x * 7919 % 200003).sort_by(fn(x) => -x)
+  let sorted = xs.map(fn(x) => x * 7919 % 200003).sorted_by(fn(x) => -x)
   sys.out.print_line("${total} ${found} ${sorted[0]} ${sorted[199999]}")
 }

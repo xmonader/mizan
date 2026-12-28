@@ -3,8 +3,8 @@
 // expect-output: Ok(()) Ok(()) Ok("one twö") Ok([111, 110, 101, 32, 116, 119, 195, 182])
 // expect-output: Ok(()) Ok(FileInfo(size: 1, is_dir: false)) Ok(["b", "f"])
 // expect-output: Ok(true) true false false
-// expect-output: Err(IoError(message: "D/zz: No such file or directory (os error 2)"))
-// expect-output: Err(IoError(message: "D: Is a directory (os error 21)"))
+// expect-output: Err(FsNotFound(path: "D/zz"))
+// expect-output: Err(FsOther(path: "D", message: "Is a directory (os error 21)"))
 // expect-output: Err(FsNotFound(path: "D/zz"))
 // expect-output: Err(FsOther(path: "D", message: "Is a directory (os error 21)"))
 // expect-output: Err(FsOther(path: "D/a/f", message: "Not a directory (os error 20)"))
@@ -19,9 +19,9 @@
 // expect-output: Err(FsOther(path: "D/a", message: "Is a directory (os error 21)"))
 // expect-output: Err(FsNotFound(path: "D/zz"))
 // expect-output: Err(FsOther(path: "D/a/f", message: "Is a directory (os error 21)"))
-// expect-output: Err(IoError(message: "D/zz: No such file or directory (os error 2)"))
-// expect-output: false Err(FsOther(path: "D/a0b", message: "file name contained an unexpected NUL byte")) Err(IoError(message: "D/a0b: file name contained an unexpected NUL byte"))
-// expect-output: Err(IoError(message: "D/bin: stream did not contain valid UTF-8")) Ok([97, 255, 98]) Ok(["a", "bin", "n�"])
+// expect-output: Err(FsNotFound(path: "D/zz"))
+// expect-output: false Err(FsOther(path: "D/a0b", message: "file name contained an unexpected NUL byte")) Err(FsOther(path: "D/a0b", message: "file name contained an unexpected NUL byte"))
+// expect-output: Err(FsOther(path: "D/bin", message: "stream did not contain valid UTF-8")) Ok([97, 255, 98]) Ok(["a", "bin", "n�"])
 // expect-output: Ok(()) false Ok("x") Ok(()) false
 import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
 import std.process.{Process, ProcessOutput}

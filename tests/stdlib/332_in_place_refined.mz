@@ -1,0 +1,14 @@
+// expect-output: [2, 3, 1]
+// expect-panic: refinement violated: [2, 3, 1, 4] does not satisfy `it.len() <= 3` required by Short
+// A refined list is checked again after a change in place.
+type Short = List[Int] where it.len() <= 3
+
+fn main(sys: System) -> Result[Unit, String] {
+  var xs: Short = Short.check([3, 1])?
+  xs.sort()
+  xs.append([2])
+  xs.reverse()
+  sys.out.print_line("${xs}")
+  xs.append([4])
+  Ok(sys.out.print_line("${xs}"))
+}

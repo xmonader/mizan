@@ -5,15 +5,14 @@
 import std.log.{Logger, LogLevel}
 import std.time.{Clock}
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let real = Logger.new(sys.out, level: LogError).with_clock(sys.clock)
-  real.info("hidden")?
-  sys.out.print_line("${real.enabled(LogError)}")?
+  real.info("hidden")
+  sys.out.print_line("${real.is_enabled(LogError)}")
   let c = Clock.fake(0)
   let a = Logger.new(sys.out, level: LogInfo).with_clock(c)
   let b = a
-  a.info("a")?
+  a.info("a")
   c.advance(1.minutes)
-  b.error("b")?
-  Ok(())
+  b.error("b")
 }

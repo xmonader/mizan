@@ -43,7 +43,7 @@ fn malformed_input_keeps_serving() {
     assert_eq!(num(response(&msgs, 2), &["error", "code"]), -32601);
     assert_eq!(num(response(&msgs, 3), &["error", "code"]), -32602);
     let hover = result(&msgs, 4).at(&["contents", "value"]).unwrap().as_str().unwrap();
-    assert!(hover.contains("pub fn main(sys: System) -> Result[Unit, IoError]"), "{hover}");
+    assert!(hover.contains("pub fn main(sys: System) -> Unit"), "{hover}");
 }
 
 #[test]

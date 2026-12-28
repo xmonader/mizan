@@ -11,7 +11,7 @@ resource record File {
   name: String
   out: Out
   drop {
-    let _ = out.print_line("drop ${name}")
+    out.print_line("drop ${name}")
   }
 }
 

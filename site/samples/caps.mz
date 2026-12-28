@@ -14,14 +14,14 @@ fn load_greeting(fs: FsRead) -> String = match fs.read_text(Path.from("greeting.
 
 fn roll(rng: Rng) -> List[Int] = [rng.int_in(1, 6), rng.int_in(1, 6), rng.int_in(1, 6)]
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let fs = Fs.fake()
   let _a = fs.create_dir_all(Path.from("app"))
   let _b = fs.write_text(Path.from("app/greeting.txt"), "salaam\n")
   let _c = fs.write_text(Path.from("secret.txt"), "hunter2")
 
   let app = fs.under(Path.from("app")).read_only()
-  sys.out.print_line(load_greeting(app))?
-  sys.out.print_line("${app.read_text(Path.from("../secret.txt"))}")?
+  sys.out.print_line(load_greeting(app))
+  sys.out.print_line("${app.read_text(Path.from("../secret.txt"))}")
   sys.out.print_line("${roll(Rng.seeded(7))} ${roll(Rng.seeded(7))}")
 }

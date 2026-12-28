@@ -37,5 +37,5 @@ fn main(sys: System) -> Unit {
   let w = Wrap(value: Handle(name: "w"))
   var xs = [Handle(name: "x")]
   let names = xs.map(fn(x) => 1)
-  let ys = xs.reverse()
+  let ys = xs.reversed()
 }

@@ -12,7 +12,7 @@ fn main(sys: System) -> Unit {
     Person(name: "bo", age: 12),
     Person(name: "ann", age: 18),
   ]
-  let adults = people |> filter(fn(p) => p.age >= 18) |> map(fn(p) => p.name) |> sort()
+  let adults = people |> filter(fn(p) => p.age >= 18) |> map(fn(p) => p.name) |> sorted()
   sys.out.print_line("${adults}")
   var counts: Map[String, Int] = Map.empty()
   for word in ["a", "b", "a"] {

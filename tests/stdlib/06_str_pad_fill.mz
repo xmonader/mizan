@@ -1,5 +1,4 @@
 // expect-panic: pad fill must be one character
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   sys.out.print_line("a".pad_left(3, "ab"))
-  Ok(())
 }

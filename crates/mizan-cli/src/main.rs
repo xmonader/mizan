@@ -228,7 +228,13 @@ fn real_main() -> u8 {
             }
             let mut it = Interp::new(&mods, &info, &sm, out, args);
             match it.run_main() {
-                Ok(None) => 0,
+                Ok(None) => match it.end_output() {
+                    None => 0,
+                    Some(e) => {
+                        eprintln!("error: cannot write to standard output: {e}");
+                        1
+                    }
+                },
                 Ok(Some(e)) => {
                     eprintln!("error: main returned Err({e})");
                     1
@@ -410,7 +416,7 @@ fn new_project(name: &str) -> u8 {
     };
     let authors = author.map(|a| format!("authors = [\"{a}\"]\n")).unwrap_or_default();
     let manifest = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n{authors}license = \"Apache-2.0\"\n");
-    let main = "module main\n\npub fn main(sys: System) -> Result[Unit, IoError] {\n  sys.out.print_line(\"hello from NAME\")\n}\n".replace("NAME", name);
+    let main = "module main\n\npub fn main(sys: System) -> Unit {\n  sys.out.print_line(\"hello from NAME\")\n}\n".replace("NAME", name);
     let r = std::fs::create_dir_all(dir.join("src"))
         .and_then(|_| std::fs::write(dir.join("mizan.toml"), manifest))
         .and_then(|_| std::fs::write(dir.join("src").join("main.mz"), main))

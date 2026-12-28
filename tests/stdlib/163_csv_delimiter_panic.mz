@@ -1,9 +1,8 @@
 // expect-panic: precondition failed: `cv_good_delim(opts.delimiter)`
 import std.csv.{Csv, CsvOptions}
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   sys.out.print_line(
     "${Csv.parse_with("a\"b", opts: CsvOptions(delimiter: "\"", same_width: false))}",
   )
-  Ok(())
 }

@@ -111,7 +111,7 @@ pub fn uri_of(p: &Path) -> String {
     format!("file://{}", p.display())
 }
 
-pub const MAIN: &str = "pub fn main(sys: System) -> Result[Unit, IoError] {\n  sys.out.print_line(\"hi\")\n}\n";
+pub const MAIN: &str = "pub fn main(sys: System) -> Unit {\n  sys.out.print_line(\"hi\")\n}\n";
 
 
 pub fn project(name: &str) -> (PathBuf, String, String, String, String) {
@@ -119,7 +119,7 @@ pub fn project(name: &str) -> (PathBuf, String, String, String, String) {
     std::fs::create_dir_all(d.join("src")).unwrap();
     std::fs::write(d.join("mizan.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nauthors = [\"xmonader <xmonader@gmail.com>\"]\nlicense = \"Apache-2.0\"\n").unwrap();
     let util = "module util\n\npub record Point {\n  x: Int\n  y: Int\n}\n\npub fn add(a: Int, b: Int) -> Int = a + b\n";
-    let main = "module main\n\nimport util.{Point, add}\n\npub fn main(sys: System) -> Result[Unit, IoError] {\n  let p = Point(x: 1, y: 2)\n  let s = add(p.x, b: p.y)\n  sys.out.print_line(\"${add(s, b: 1)}\")\n}\n";
+    let main = "module main\n\nimport util.{Point, add}\n\npub fn main(sys: System) -> Unit {\n  let p = Point(x: 1, y: 2)\n  let s = add(p.x, b: p.y)\n  sys.out.print_line(\"${add(s, b: 1)}\")\n}\n";
     std::fs::write(d.join("src/util.mz"), util).unwrap();
     std::fs::write(d.join("src/main.mz"), main).unwrap();
     let (mu, uu) = (uri_of(&d.join("src/main.mz")), uri_of(&d.join("src/util.mz")));

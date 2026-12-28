@@ -15,7 +15,7 @@ actor Counter {
 
 fn square(x: Int) -> Int = x * x
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let (tx, rx) = channel[Int](capacity: 2)
   let (wtx, wrx) = channel[String](capacity: 1)
   let (log, inner, total) = scope(deadline: 5.seconds) { s =>
@@ -53,7 +53,7 @@ fn main(sys: System) -> Result[Unit, IoError] {
     }
     (log, inner, c.ask(get()))
   }
-  sys.out.print_line("${log}")?
-  sys.out.print_line("${inner}")?
+  sys.out.print_line("${log}")
+  sys.out.print_line("${inner}")
   sys.out.print_line("${total}")
 }

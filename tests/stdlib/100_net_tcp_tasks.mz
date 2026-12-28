@@ -18,7 +18,7 @@ fn serve(l: TcpListener) -> Result[String, NetError] {
   c.write_text("got " + first + "\n")?
   c.write(four)?
   c.shutdown()
-  Ok(first + " ${four.to_list()} " + long + " [" + rest.replace("\n", "|") + "]")
+  Ok(first + " ${four.to_list()} " + long + " [" + rest.to_text_lossy().replace("\n", "|") + "]")
 }
 
 fn client(net: Net, port: Int) -> Result[String, NetError] {

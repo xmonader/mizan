@@ -30,13 +30,13 @@ fn largest[T: Shape](xs: List[T]) -> String {
   best.name()
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let squares = [Square(side: 1.0), Square(side: 3.0)]
-  sys.out.print_line("static: ${largest(squares)}")?
+  sys.out.print_line("static: ${largest(squares)}")
 
   let mixed: List[dyn Shape] = [Circle(r: 1.0), Square(side: 2.0)]
   for s in mixed {
-    sys.out.print_line("${s.name()}: ${s.area()}")?
+    sys.out.print_line("${s.name()}: ${s.area()}")
   }
   sys.out.print_line("dynamic: ${largest(mixed)}")
 }

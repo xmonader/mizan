@@ -15,7 +15,7 @@ macro fn lookup(x: Expr, default: Expr, table: Tokens) -> Expr {
     keys.push(parse_expr(inout c))
     if not expect_text(inout c, text: "=>") { return fail("expected `=>` after a key") }
     vals.push(parse_expr(inout c))
-    let _ = expect_text(inout c, text: ",")
+    expect_text(inout c, text: ",")
     skip_newlines(inout c)
   }
   quote {
@@ -36,7 +36,7 @@ macro fn numbered(e: Enum) -> Items {
   for v in e.variants {
     vs.push(ident(v.name))
     ns.push(int_lit(i))
-    labels.push(str_lit(v.name.lowercase()))
+    labels.push(str_lit(v.name.to_lower()))
     i += 1
   }
   let count = int_lit(i)

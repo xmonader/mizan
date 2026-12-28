@@ -34,7 +34,7 @@ fn main(sys: System) -> Unit {
     }
     var all: List[Int] = []
     for t in ts {
-      all = all.concat(t.join())
+      all.append(t.join())
     }
     all
   }
@@ -44,6 +44,6 @@ fn main(sys: System) -> Unit {
     want.push(one.next_u32())
   }
   sys.out.print_line(
-    "${got.sort() == want.sort()} ${r.next_u32() == one.next_u32()} ${c.now().unix_millis} ${fs.read_text(Path.from("log")).or("").len()} ${fs.list_dir(Path.from("d")).or([]).len()} ${got.len() == 4000}",
+    "${got.sorted() == want.sorted()} ${r.next_u32() == one.next_u32()} ${c.now().unix_millis} ${fs.read_text(Path.from("log")).or("").len()} ${fs.list_dir(Path.from("d")).or([]).len()} ${got.len() == 4000}",
   )
 }

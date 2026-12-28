@@ -46,7 +46,7 @@ record Pair {
 
 impl Pair {
   fn feed(inout self) {
-    let _ = self.left.put(self.n)
+    self.left.put(self.n)
   }
 }
 
@@ -68,11 +68,11 @@ fn main(sys: System) {
 
   var d: dyn Sink = Tally(total: 21)
   let kept = d
-  let _ = d.put_twice(3)
+  d.put_twice(3)
   sys.out.print_line("${d} ${kept}")
 
   var many: List[dyn Sink] = [kept, l]
-  let _ = many[0].put(1)
+  many[0].put(1)
   let n = fill(inout many[1], n: 1) + many[0].put(0) - 4
   many[1] = Log(lines: ["1", "2", "1", "5"])
   sys.out.print_line("${many} ${n + 2}")

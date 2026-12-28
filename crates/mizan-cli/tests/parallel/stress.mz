@@ -98,11 +98,11 @@ fn cancel_round() -> String {
   "${r}"
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   var all = []
   for r in 0..<3 {
     all.push(round(r))
   }
-  sys.out.print_line("${all}")?
+  sys.out.print_line("${all}")
   sys.out.print_line(cancel_round())
 }

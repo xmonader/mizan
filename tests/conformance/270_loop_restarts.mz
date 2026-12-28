@@ -53,9 +53,9 @@ fn all_seen(xs: List[Int]) -> Int {
   hits
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
-  sys.out.print_line("${grow(4).len()} ${grow(3)}")?
-  sys.out.print_line("${pairs([1, 2, 3])}")?
-  sys.out.print_line("${steps(2)}")?
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${grow(4).len()} ${grow(3)}")
+  sys.out.print_line("${pairs([1, 2, 3])}")
+  sys.out.print_line("${steps(2)}")
   sys.out.print_line("${all_seen([4, 5, 6])}")
 }

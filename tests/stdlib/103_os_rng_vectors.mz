@@ -34,7 +34,7 @@ fn main(sys: System) -> Unit {
   )
   let none: List[String] = []
   sys.out.print_line(
-    "${n.shuffle(none)} ${n.shuffle(["a"])} ${n.shuffle(["a", "b", "c", "d", "e"])}",
+    "${n.shuffled(none)} ${n.shuffled(["a"])} ${n.shuffled(["a", "b", "c", "d", "e"])}",
   )
   sys.out.print_line("${n.choice(none)} ${n.choice(["x", "y", "z"])} ${n.choice([[1], [2]])}")
   var sum = 0
@@ -44,5 +44,5 @@ fn main(sys: System) -> Unit {
     sum += big.int_in(0, 999)
     i += 1
   }
-  sys.out.print_line("${sum} ${Rng.seeded(3).shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9])}")
+  sys.out.print_line("${sum} ${Rng.seeded(3).shuffled([1, 2, 3, 4, 5, 6, 7, 8, 9])}")
 }

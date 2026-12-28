@@ -129,7 +129,7 @@ fn wordfreq_example() {
     assert!(se.contains("Usage(message: \"--top must be 1..1000\")"), "{se}");
     let (code, _, se) = mizan(&["run", "wordfreq.mz", "missing.txt"], &ex);
     assert_eq!(code, 1);
-    assert!(se.contains("Read(path: \"missing.txt\", cause: IoError(message: \"missing.txt:"), "{se}");
+    assert!(se.contains("Read(path: \"missing.txt\", cause: FsNotFound(path: \"missing.txt\")"), "{se}");
     let (code, _, se) = mizan(&["run", "wordfreq.mz"], &ex);
     assert_eq!(code, 1);
     assert!(se.contains("give at least one file"), "{se}");

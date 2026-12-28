@@ -1,7 +1,6 @@
 // expect-panic: precondition failed: `not ext.contains("/")`
 import std.path.{Path}
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   sys.out.print_line(Path.from("a.txt").with_extension("x/y").value)
-  Ok(())
 }

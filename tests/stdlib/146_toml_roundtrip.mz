@@ -35,7 +35,7 @@ fn roundtrip(v: Toml) -> Bool {
   }
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let date = TomlDate(year: 7, month: 1, day: 2)
   let time = TomlTime(hour: 3, minute: 4, second: 5, nanosecond: 600)
   // Tables before plain keys must stay before them.
@@ -80,9 +80,9 @@ fn main(sys: System) -> Result[Unit, IoError] {
       ),
     ],
   )
-  sys.out.print_line(v.stringify())?
-  sys.out.print_line("${roundtrip(v)}")?
-  sys.out.print_line("${roundtrip(TomlTable(fields: []))} [${TomlTable(fields: []).stringify()}]")?
+  sys.out.print_line(v.stringify())
+  sys.out.print_line("${roundtrip(v)}")
+  sys.out.print_line("${roundtrip(TomlTable(fields: []))} [${TomlTable(fields: []).stringify()}]")
   // A value that is not a table is written in one line.
   sys.out.print_line(
     TomlArr(items: [TomlStr(s: "a"), TomlTable(fields: [("k", TomlInt(n: 1))])]).stringify(),

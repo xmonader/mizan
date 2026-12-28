@@ -1,7 +1,7 @@
 module main
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let big = 9_223_372_036_854_775_000
-  sys.out.print_line("${big +% 1000}")?
+  sys.out.print_line("${big +% 1000}")
   sys.out.print_line("${big + 1000}")
 }

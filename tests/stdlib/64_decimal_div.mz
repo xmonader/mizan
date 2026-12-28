@@ -17,7 +17,7 @@ fn q(a: String, b: String, scale: Int) -> String {
   }
 }
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   sys.out.print_line(
     q("1", b: "3", scale: 10) + " " + q("2", b: "3", scale: 10) + " " + q("-1", b: "8", scale: 2) + " " + q(
       "10",
@@ -26,5 +26,4 @@ fn main(sys: System) -> Result[Unit, String] {
     ) + " " + q("1.000", b: "0.4", scale: 2),
   )
   sys.out.print_line(q("1", b: "0.00", scale: 2))
-  Ok(())
 }

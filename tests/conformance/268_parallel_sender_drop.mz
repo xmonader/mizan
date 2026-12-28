@@ -3,7 +3,7 @@
 // expect-output: 300 600
 module main
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let r = scope(deadline: 30.seconds) { s =>
     let rx = {
       let (tx, rx) = channel[Int](capacity: 2)

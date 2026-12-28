@@ -30,7 +30,7 @@ fn xorshift(rounds: Int) -> UInt32 {
   x
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) {
   var best = 0
   var at = 0
   for i in 1..<300000 {

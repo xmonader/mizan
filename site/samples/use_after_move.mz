@@ -6,7 +6,7 @@ resource record Conn {
 
 fn finish(sink c: Conn) -> Unit {}
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let c = Conn(name: "db")
   finish(c)
   sys.out.print_line(c.name)

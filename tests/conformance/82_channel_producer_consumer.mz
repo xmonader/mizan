@@ -13,13 +13,13 @@
 // expect-output: total = 15
 module main
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let (tx, rx) = channel[Int](capacity: 2)
   scope(deadline: 5.seconds) { s =>
     let _ = s.spawn(fn() {
       for i in 1..=5 {
         tx.send(i)
-        let _ = sys.out.print_line("sent ${i}")
+        sys.out.print_line("sent ${i}")
       }
       tx.close()
     })
@@ -30,7 +30,7 @@ fn main(sys: System) -> Result[Unit, IoError] {
         match rx.recv() {
           Some(v) => {
             total += v
-            let _ = sys.out.print_line("got ${v}")
+            sys.out.print_line("got ${v}")
           }
           None => { open = false }
         }

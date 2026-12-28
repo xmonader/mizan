@@ -195,7 +195,7 @@ fn copy_package(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     if !to.join("src/main.mz").is_file() {
         std::fs::create_dir_all(to.join("src"))?;
-        std::fs::write(to.join("src/main.mz"), "module main\n\npub fn main(sys: System) -> Result[Unit, IoError] {\n  sys.out.print_line(\"\")\n}\n")?;
+        std::fs::write(to.join("src/main.mz"), "module main\n\npub fn main(sys: System) -> Unit {\n  sys.out.print_line(\"\")\n}\n")?;
     }
     Ok(())
 }

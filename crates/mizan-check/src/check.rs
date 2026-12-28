@@ -49,6 +49,7 @@ struct ImplInfo<'a> {
 }
 
 mod dynobj;
+mod order;
 mod stdm;
 
 const BUILTIN_TYPES: &[&str] = &[
@@ -108,11 +109,14 @@ pub(crate) struct Ck<'a> {
     fns: HashMap<String, (Sig, &'a FnDecl)>,
     traits: HashMap<String, TraitInfo<'a>>,
     impls: BTreeMap<(String, String), ImplInfo<'a>>,
-    std_fns: HashSet<String>,
     /// The source file of `std.crypto`, the one place its primitive methods can be named.
     crypto_file: Option<u16>,
     ann: Annotations,
     pending: Vec<(Ty, String, Span)>,
+    /// Uses of an operator, method or map key that need a built-in trait: (type, trait, use, span).
+    pending_need: Vec<(Ty, &'static str, String, Span)>,
+    /// Dropped statement values: type, "the call changed something in place", place.
+    pending_drop: Vec<(Ty, bool, Span)>,
     law_params: HashMap<(String, String), Vec<(String, Ty)>>,
     alias_depth: u32,
     cx: Cx,
@@ -166,13 +170,12 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         warnings: Vec::new(),
         subst: Vec::new(),
         decls: HashMap::new(),
-        trait_names: HashSet::new(),
+        trait_names: order::BUILTIN_TRAITS.iter().map(|t| t.to_string()).collect(),
         types: HashMap::new(),
         variants: HashMap::new(),
         fns: HashMap::new(),
         traits: HashMap::new(),
         impls: BTreeMap::new(),
-        std_fns: HashSet::new(),
         crypto_file: modules
             .iter()
             .find(|m| m.name.as_ref().is_some_and(|n| n[..] == ["std", "crypto"]))
@@ -180,6 +183,8 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
             .map(|it| it.span.file),
         ann: Annotations::default(),
         pending: Vec::new(),
+        pending_need: Vec::new(),
+        pending_drop: Vec::new(),
         law_params: HashMap::new(),
         alias_depth: 0,
         cx: Cx::default(),
@@ -203,6 +208,8 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
     ck.collect_types(modules);
     ck.collect_fns(modules);
     ck.collect_traits_impls(modules);
+    ck.check_builtin_impls(modules);
+    ck.check_callable_fields();
     ck.collect_actors(modules);
     ck.check_bodies(modules);
     ck.check_main();
@@ -361,6 +368,9 @@ impl<'a> Ck<'a> {
         } else if self.is_refined(&e) && self.trial(|s| s.coerce(&a, &re)) {
             if self.cx.proved {
                 if let Some(id) = self.narrow_at {
+                    if let Ty::Named(n, args) = &e {
+                        self.need_bounds(n, args, span);
+                    }
                     self.ann.narrow.insert(id, e.clone());
                     return true;
                 }
@@ -526,7 +536,6 @@ impl<'a> Ck<'a> {
         for imp in &m.imports {
             let path = imp.path.join(".");
             let table: &[&str] = match path.as_str() {
-                "std.text" => &["words", "lines", "lowercase", "uppercase", "trim", "split", "contains", "starts_with", "ends_with"],
                 "std.fs" => &["Fs", "FsRead", "Path"],
                 "std.path" => &["Path"],
                 "std.cli" => &["Args"],
@@ -556,8 +565,6 @@ impl<'a> Ck<'a> {
             for (n, sp) in &imp.names {
                 if !table.contains(&n.as_str()) && !self.std_items.get(&path).is_some_and(|v| v.contains(n)) {
                     self.err("M0103", *sp, format!("module `{path}` has no item `{n}`"));
-                } else if path == "std.text" {
-                    self.std_fns.insert(n.clone());
                 }
             }
         }
@@ -573,7 +580,8 @@ impl<'a> Ck<'a> {
                     ItemKind::Actor(a) => &a.name,
                     ItemKind::Trait(t) => {
                         if !self.trait_names.insert(t.name.clone()) {
-                            self.err("M0104", it.span, format!("trait `{}` is already defined", t.name));
+                            let why = if order::is_builtin_trait(&t.name) { " (it is built in)" } else { "" };
+                            self.err("M0104", it.span, format!("trait `{}` is already defined{why}", t.name));
                         }
                         continue;
                     }
@@ -596,6 +604,26 @@ impl<'a> Ck<'a> {
             _ => return Vec::new(),
         };
         gs.iter().map(|g| g.name.clone()).collect()
+    }
+
+    /// The type parameters of a record, enum or alias with their bounds.
+    fn decl_bounds(&self, n: &str) -> Vec<(String, Vec<String>)> {
+        let gs = match self.decls.get(n).map(|i| &i.kind) {
+            Some(ItemKind::Record(r)) => &r.generics,
+            Some(ItemKind::Enum(e)) => &e.generics,
+            Some(ItemKind::Alias(a)) => &a.generics,
+            _ => return Vec::new(),
+        };
+        gs.iter().map(|g| (g.name.clone(), g.bounds.iter().map(|(b, _)| b.clone()).collect())).collect()
+    }
+
+    /// Building a value of `n[args]` needs the bounds that `n` declares on its parameters.
+    fn need_bounds(&mut self, n: &str, args: &[Ty], span: Span) {
+        for ((_, bs), t) in self.decl_bounds(n).into_iter().zip(args) {
+            for b in bs {
+                self.pending.push((t.clone(), b, span));
+            }
+        }
     }
 
     fn resolve_te(&mut self, te: &TypeExpr, gn: &[String], self_ty: Option<&Ty>) -> Ty {
@@ -708,6 +736,17 @@ impl<'a> Ck<'a> {
     fn collect_types(&mut self, modules: &'a [Module]) {
         for m in modules {
             for it in &m.items {
+                let gs: &[Generic] = match &it.kind {
+                    ItemKind::Record(r) => &r.generics,
+                    ItemKind::Enum(e) => &e.generics,
+                    ItemKind::Alias(a) => &a.generics,
+                    _ => &[],
+                };
+                for (b, sp) in gs.iter().flat_map(|g| &g.bounds) {
+                    if !self.trait_names.contains(b) {
+                        self.err("M0102", *sp, format!("unknown trait `{b}`"));
+                    }
+                }
                 match &it.kind {
                     ItemKind::Record(r) => {
                         let gs: Vec<String> = r.generics.iter().map(|g| g.name.clone()).collect();
@@ -917,6 +956,10 @@ impl<'a> Ck<'a> {
                         self.err("M0707", im.target.span, format!("orphan impl: {what} for `{target}`; an impl must be in the program that declares the trait or the type"));
                         continue;
                     }
+                }
+                if let Some((tn, _)) = im.trait_name.as_ref().filter(|(tn, _)| order::is_builtin_trait(tn)) {
+                    self.builtin_trait_impl(im, tn, target, key, igenerics, &gn);
+                    continue;
                 }
                 if let Some((tn, sp)) = &im.trait_name {
                     if !is_from && !self.traits.contains_key(tn) {
@@ -1151,7 +1194,7 @@ impl<'a> Ck<'a> {
                     ItemKind::Record(r) => {
                         if let Some(TDef::Record { generics, fields, .. }) = self.types.get(&r.name).cloned() {
                             if let Some(body) = &r.drop {
-                                let gs: Vec<(String, Vec<String>)> = generics.iter().map(|g| (g.clone(), Vec::new())).collect();
+                                let gs = self.decl_bounds(&r.name);
                                 let self_ty = Ty::Named(r.name.clone(), generics.iter().map(|g| Ty::Param(g.clone())).collect());
                                 self.new_cx(gs, Some(self_ty.clone()), Ty::Unit);
                                 self.push_local("self", self_ty, false, true);
@@ -1164,7 +1207,7 @@ impl<'a> Ck<'a> {
                             if r.invariants.is_empty() {
                                 continue;
                             }
-                            self.new_cx(generics.iter().map(|g| (g.clone(), Vec::new())).collect(), None, Ty::Unit);
+                            self.new_cx(self.decl_bounds(&r.name), None, Ty::Unit);
                             for (n, t) in &fields {
                                 self.push_local(n, t.clone(), false, true);
                             }
@@ -1175,7 +1218,7 @@ impl<'a> Ck<'a> {
                         }
                     }
                     ItemKind::Alias(a) => {
-                        if let Some(TDef::Refined { generics, base, lo, hi, pred }) = self.types.get(&a.name).cloned() {
+                        if let Some(TDef::Refined { base, lo, hi, pred, .. }) = self.types.get(&a.name).cloned() {
                             if (lo.is_some() || hi.is_some()) && self.root(&base) != Ty::Int {
                                 self.err("M0300", a.span, format!("`range` refines `Int` (and its refinements) only, but the base of `{}` is `{base}`; range refinements of the sized integer types are not supported yet", a.name));
                             }
@@ -1185,7 +1228,7 @@ impl<'a> Ck<'a> {
                                 }
                             }
                             if let Some(p) = pred {
-                                self.new_cx(generics.iter().map(|g| (g.clone(), Vec::new())).collect(), None, Ty::Unit);
+                                self.new_cx(self.decl_bounds(&a.name), None, Ty::Unit);
                                 self.push_local("it", base.clone(), false, true);
                                 self.contract(|s| s.check(p, Some(&Ty::Bool)));
                                 self.flush_pending();
@@ -1197,7 +1240,7 @@ impl<'a> Ck<'a> {
                         // against them and uses them at dynamic and generic calls.
                         for m in t.methods.iter().filter(|m| !m.requires.is_empty() || !m.ensures.is_empty()) {
                             let Some(sig) = self.traits.get(&t.name).and_then(|ti| ti.methods.get(&m.name)).cloned() else { continue };
-                            let mut gens = vec![("Self".to_string(), vec![t.name.clone()])];
+                            let mut gens = vec![("Self".to_string(), vec![t.name.clone(), "Eq".into()])];
                             gens.extend(sig.generics.iter().cloned());
                             self.new_cx(gens, Some(Ty::Param("Self".into())), sig.ret.clone());
                             self.cx.trait_ctx = Some(t.name.clone());
@@ -1214,7 +1257,8 @@ impl<'a> Ck<'a> {
                             self.flush_pending();
                         }
                         for law in &t.laws {
-                            self.new_cx(vec![("Self".into(), vec![t.name.clone()])], Some(Ty::Param("Self".into())), Ty::Bool);
+                            // Laws run on plain data only, so `Self` can be compared there.
+                            self.new_cx(vec![("Self".into(), vec![t.name.clone(), "Eq".into()])], Some(Ty::Param("Self".into())), Ty::Bool);
                             self.cx.trait_ctx = Some(t.name.clone());
                             let mut ps = Vec::new();
                             for p in &law.params {
@@ -1295,6 +1339,9 @@ impl<'a> Ck<'a> {
 
     fn check_fn_inner(&mut self, f: &'a FnDecl, sig: &Sig, self_ty: Option<Ty>, actor_fields: Option<&[(String, Ty)]>) {
         self.new_cx(sig.generics.clone(), self_ty, sig.ret.clone());
+        if crate::desugar::is_const(f) && self.contains_cap(&sig.ret) {
+            self.err("M0131", f.name_span, format!("constant `{}` has type `{}`, which is not plain data; every use shares one value", f.name, sig.ret));
+        }
         if let Some(fields) = actor_fields {
             self.cx.in_handler = true;
             for (n, t) in fields {
@@ -1325,6 +1372,9 @@ impl<'a> Ck<'a> {
     }
 
     fn satisfies(&self, t: &Ty, tr: &str) -> bool {
+        if order::is_builtin_trait(tr) {
+            return self.why_not(t, tr).is_none();
+        }
         match self.resolve(t) {
             Ty::Error | Ty::Var(_) | Ty::Never => true,
             Ty::Param(p) => self.cx.generics.iter().any(|(n, bs)| *n == p && bs.iter().any(|b| b == tr)),
@@ -1347,10 +1397,16 @@ impl<'a> Ck<'a> {
     }
 
     fn flush_pending(&mut self) {
+        self.flush_needs();
+        self.flush_drops();
         for (t, tr, sp) in std::mem::take(&mut self.pending) {
             let z = self.zonk(&t);
             if !self.satisfies(&z, &tr) {
-                self.err("M0701", sp, format!("type `{z}` does not implement trait `{tr}`"));
+                let d = Diagnostic::new("M0701", sp, format!("type `{z}` does not implement trait `{tr}`"));
+                self.diags.push(match self.why_not(&z, &tr) {
+                    Some(why) => d.with_note(why),
+                    None => d,
+                });
             }
         }
         for (t, tr, an, want, sp) in std::mem::take(&mut self.pending_assoc) {
@@ -1417,6 +1473,7 @@ impl<'a> Ck<'a> {
             }
         }
         let mut out = CheckOutput { ann, ..CheckOutput::default() };
+        out.order_keys = self.impls.iter().filter(|((t, _), i)| t == "Ord" && i.methods.contains_key("order_key")).map(|((_, k), _)| k.clone()).collect();
         for (n, d) in &self.types {
             match d {
                 TDef::Refined { base, .. } => {
@@ -1555,7 +1612,19 @@ impl<'a> Ck<'a> {
     fn check_mutable_place(&mut self, e: &Expr, method: Option<&str>) {
         match place_root(e) {
             None => match method {
-                Some(m) => self.err("M0205", e.span, format!("`{m}` changes its receiver, and this value is a temporary, so the change would be lost; store it in a `var` first")),
+                Some(m) => {
+                    let copy = match m {
+                        "sort" => "sorted",
+                        "sort_by" => "sorted_by",
+                        "reverse" => "reversed",
+                        "dedup" => "deduped",
+                        "merge" => "merged",
+                        "append" => "concat",
+                        _ => "",
+                    };
+                    let or = if copy.is_empty() { String::new() } else { format!(", or use `{copy}`, which returns a new value") };
+                    self.err("M0205", e.span, format!("`{m}` changes its receiver, and this value is a temporary, so the change would be lost; store it in a `var` first{or}"))
+                }
                 None => self.err("M0205", e.span, "this expression cannot be assigned to or mutated"),
             },
             Some((name, sp)) => match self.lookup(name) {
@@ -1842,16 +1911,10 @@ impl<'a> Ck<'a> {
                     }
                     Some(els) => {
                         let s0 = self.init_snapshot();
-                        let t1 = match exp {
-                            Some(x) => self.check(then, Some(x)),
-                            None => self.infer(then, None),
-                        };
+                        let t1 = self.branch(then, exp);
                         let s1 = (self.init_snapshot(), self.resolve(&t1) == Ty::Never);
                         self.init_restore(&s0);
-                        let t2 = match exp {
-                            Some(x) => self.check(els, Some(x)),
-                            None => self.infer(els, None),
-                        };
+                        let t2 = self.branch(els, exp);
                         let s2 = (self.init_snapshot(), self.resolve(&t2) == Ty::Never);
                         self.init_merge(&[s1, s2], &s0);
                         match exp {
@@ -2119,14 +2182,6 @@ impl<'a> Ck<'a> {
         }
     }
 
-    fn is_ordered(&self, t: &Ty) -> bool {
-        match self.resolve(t) {
-            Ty::Int | Ty::Sized(_) | Ty::Float | Ty::Str | Ty::Duration => true,
-            Ty::Named(n, _) if n == "Bytes" => true,
-            other => self.distinct_base(&other).is_some_and(|b| self.is_ordered(&self.root(&b))),
-        }
-    }
-
     fn binary(&mut self, op: BinOp, l: &'a Expr, r: &'a Expr, span: Span, exp: Option<&Ty>) -> Ty {
         use BinOp::*;
         if matches!(op, And | Or) {
@@ -2173,20 +2228,18 @@ impl<'a> Ck<'a> {
         let (zl, zr) = (self.zonk(&l), self.zonk(&r));
         match op {
             Eq | Ne => {
-                if matches!(l, Ty::Fn(..)) {
-                    self.err("M0305", span, "functions cannot be compared");
-                } else if matches!(l, Ty::Dyn(_)) {
-                    self.err("M0305", span, format!("`{zl}` values cannot be compared: they may hold values of different types"));
-                } else if !same {
+                if !same {
                     self.mix_error(&zl, &zr, sym, span);
+                } else {
+                    self.need(&l, "Eq", &format!("`{sym}`"), span);
                 }
                 Ty::Bool
             }
             Lt | Le | Gt | Ge => {
                 if !same {
                     self.mix_error(&zl, &zr, sym, span);
-                } else if !self.is_ordered(&l) {
-                    self.err("M0305", span, format!("`{sym}` is not defined for `{zl}`"));
+                } else {
+                    self.need(&l, "Ord", &format!("`{sym}`"), span);
                 }
                 Ty::Bool
             }
@@ -2326,10 +2379,7 @@ impl<'a> Ck<'a> {
             let last = i + 1 == stmts.len();
             match &s.kind {
                 StmtKind::Expr(x) if last => {
-                    let t = if unit_ctx { self.infer(x, None) } else { self.infer(x, exp) };
-                    if unit_ctx {
-                        self.must_use(x, &t);
-                    }
+                    let t = if unit_ctx { self.statement(x) } else { self.infer(x, exp) };
                     ty = if self.resolve(&t) == Ty::Never {
                         Ty::Never
                     } else if unit_ctx {
@@ -2339,8 +2389,7 @@ impl<'a> Ck<'a> {
                     };
                 }
                 StmtKind::Expr(x) => {
-                    let t = self.infer(x, None);
-                    self.must_use(x, &t);
+                    let t = self.statement(x);
                     if self.resolve(&t) == Ty::Never {
                         diverged = true;
                     }
@@ -2360,21 +2409,63 @@ impl<'a> Ck<'a> {
         }
     }
 
-    /// W0101: a `Result` computed in statement position and dropped hides its error. Writing
-    /// through `Out` (`sys.out.print_line(...)`) is exempt, as is `let _ = ...`.
-    fn must_use(&mut self, x: &Expr, t: &Ty) {
-        let t = self.resolve(t);
-        if !matches!(t, Ty::Result(..)) {
-            return;
+    /// An expression whose value nobody wants. So are the last expression of a block, and the
+    /// branches of an `if` or `match`, which need not agree on a type.
+    fn statement(&mut self, x: &'a Expr) -> Ty {
+        if matches!(x.kind, ExprKind::If { els: Some(_), .. } | ExprKind::Match { .. } | ExprKind::Block(_)) {
+            return self.infer(x, Some(&Ty::Unit));
         }
-        if let ExprKind::MethodCall { recv, .. } = &x.kind {
-            let rt = self.tys.iter().rev().find(|(id, _)| *id == recv.id).map(|(_, t)| self.resolve(t));
-            if rt.is_some_and(|r| matches!(self.head(&r).as_str(), "Out" | "System")) {
-                return;
+        let t = self.infer(x, None);
+        self.must_use(x, &t);
+        t
+    }
+
+    /// A branch of an `if` or `match` of type `exp`; where that is `Unit`, a statement.
+    fn branch(&mut self, x: &'a Expr, exp: Option<&Ty>) -> Ty {
+        match exp {
+            Some(t) if self.resolve(t) == Ty::Unit && !matches!(x.kind, ExprKind::Block(_)) => {
+                let t = self.statement(x);
+                if self.resolve(&t) == Ty::Never {
+                    Ty::Never
+                } else {
+                    Ty::Unit
+                }
             }
+            Some(t) => self.check(x, Some(t)),
+            None => self.infer(x, None),
         }
-        let d = Diagnostic::new("W0101", x.span, format!("this `{}` is dropped; handle it with `?` or `match`, or write `let _ = ...`", self.zonk(&t)));
-        self.warnings.push(d);
+    }
+
+    /// M0211: the value of a statement must be used, unless it is `Unit`. Dropping what a call
+    /// returns is fine when the call changed something in place (`xs.pop()`), since it has done its
+    /// work; a `Result` is never dropped silently. Decided by `flush_drops`, once types are known.
+    fn must_use(&mut self, x: &Expr, t: &Ty) {
+        let changes = self.changes_in_place(x);
+        self.pending_drop.push((t.clone(), changes, x.span));
+    }
+
+    /// Is `x` a call of a mutating built-in or an `inout self` method, or with an `inout` argument?
+    fn changes_in_place(&self, x: &Expr) -> bool {
+        match &x.kind {
+            ExprKind::Call { args, .. } => args.iter().any(|a| a.inout),
+            ExprKind::MethodCall { args, .. } => args.iter().any(|a| a.inout) || self.ann.inout_self.contains(&x.id) || matches!(self.ann.res.get(&x.id), Some(Res::BuiltinMut(_))),
+            _ => false,
+        }
+    }
+
+    fn flush_drops(&mut self) {
+        for (t, changes, span) in std::mem::take(&mut self.pending_drop) {
+            let z = self.zonk(&t);
+            let hint = match &z {
+                Ty::Unit | Ty::Never | Ty::Error | Ty::Var(_) => continue,
+                // The scope waits for the task and reports its failure.
+                Ty::Task(r) if matches!(**r, Ty::Unit | Ty::Never) => continue,
+                Ty::Result(..) => "handle it with `?` or `match`, or write `let _ = ...` to ignore the error",
+                _ if changes => continue,
+                _ => "use it, or write `let _ = ...` to drop it on purpose",
+            };
+            self.err("M0211", span, format!("this `{z}` is not used; {hint}"));
+        }
     }
 
     fn let_stmt(&mut self, s: &'a Stmt, pat: &'a Pattern, te: Option<&TypeExpr>, value: Option<&'a Expr>, mutable: bool) {
@@ -2545,16 +2636,13 @@ impl<'a> Ck<'a> {
                 return Ty::Error;
             }
             let vs: Vec<Ty> = generics.iter().map(|_| self.fresh()).collect();
+            self.need_bounds(&en, &vs, e.span);
             let t = Ty::Named(en.clone(), vs);
             if let Some(x) = exp {
                 self.trial(|s| s.unify(&t, x));
             }
             self.ann.res.insert(e.id, Res::Variant { enum_name: en, variant: name.to_string() });
             return t;
-        }
-        if self.std_fns.contains(name) {
-            self.err("M0203", e.span, format!("`{name}` must be called; pass `fn(x) => {name}(x)` to use it as a value"));
-            return Ty::Error;
         }
         if self.is_type_name(name) {
             self.err("M0101", e.span, format!("`{name}` is a type, not a value"));
@@ -2784,6 +2872,9 @@ impl<'a> Ck<'a> {
                 let map: Vec<(String, Ty)> = generics.into_iter().zip(vs).collect();
                 let fs: Vec<(String, Ty)> = fields.iter().map(|(n, t)| (n.clone(), t.subst(&map))).collect();
                 self.named_fields(name, &fs, args, e.span);
+                if let Ty::Named(_, vs) = &t {
+                    self.need_bounds(name, vs, e.span);
+                }
                 self.ann.res.insert(e.id, Res::Record(name.clone()));
                 return t;
             }
@@ -2799,7 +2890,7 @@ impl<'a> Ck<'a> {
             }
             _ => {}
         }
-        if self.std_fns.contains(name) || piped {
+        if piped {
             if args.is_empty() {
                 self.err("M0202", e.span, format!("`{name}` needs a receiver argument"));
                 return Ty::Error;
@@ -2857,6 +2948,9 @@ impl<'a> Ck<'a> {
         let map: Vec<(String, Ty)> = generics.into_iter().zip(vs).collect();
         let fs: Vec<(String, Ty)> = fields.iter().map(|(n, t)| (n.clone(), t.subst(&map))).collect();
         self.named_fields(vname, &fs, args, e.span);
+        if let Ty::Named(_, vs) = &t {
+            self.need_bounds(en, vs, e.span);
+        }
         self.ann.res.insert(e.id, Res::Variant { enum_name: en.to_string(), variant: vname.to_string() });
         t
     }
@@ -2927,6 +3021,32 @@ impl<'a> Ck<'a> {
         bounds.into_iter().find_map(|b| self.traits.get(&b).and_then(|t| t.methods.get(name).cloned()).map(|s| (b, s)))
     }
 
+    /// The type of field `name` of the record type `t`.
+    fn record_field(&self, t: &Ty, name: &str) -> Option<Ty> {
+        let Ty::Named(n, args) = t else { return None };
+        let Some(TDef::Record { generics, fields }) = self.types.get(n) else { return None };
+        let (_, ft) = fields.iter().find(|(f, _)| f == name)?;
+        let map: Vec<(String, Ty)> = generics.iter().cloned().zip(args.iter().cloned()).collect();
+        Some(ft.subst(&map))
+    }
+
+    /// `r.f(x)` calls the function in field `f`, so no method may have that name too.
+    fn check_callable_fields(&mut self) {
+        let mut both = Vec::new();
+        for ((_, key), i) in &self.impls {
+            let Some(TDef::Record { fields, .. }) = self.types.get(key) else { continue };
+            for (f, _) in fields.iter().filter(|(_, t)| matches!(t, Ty::Fn(..))) {
+                if let Some((_, d)) = i.methods.get(f) {
+                    both.push((d.name_span, format!("`{key}` has a method `{f}` and a field `{f}` that holds a function: `.{f}(...)` could mean either; rename one")));
+                }
+            }
+        }
+        both.sort_by_key(|(s, _)| (s.file, s.start));
+        for (s, m) in both {
+            self.err("M0104", s, m);
+        }
+    }
+
     fn method(&mut self, e: &'a Expr, rt: Ty, recv: &'a Expr, name: &str, args: &'a [Arg]) -> Ty {
         let rt = self.resolve(&rt);
         match &rt {
@@ -2965,6 +3085,12 @@ impl<'a> Ck<'a> {
         }
         if let Some(t) = self.builtin_method(e, &rt, recv, name, args) {
             return t;
+        }
+        if let Some(t) = self.order_method(e, &rt, name, args) {
+            return t;
+        }
+        if let Some(ft) = self.record_field(&rt, name).filter(|t| matches!(self.resolve(t), Ty::Fn(..))) {
+            return self.call_value(e, ft, args);
         }
         if let Some(b) = self.refined_base(&rt) {
             return self.method(e, b, recv, name, args);
@@ -3171,6 +3297,9 @@ impl<'a> Ck<'a> {
                     let x = self.root(x);
                     self.trial(|s| s.unify(&self_ty, &x));
                 }
+                if let Ty::Map(k, _) = &self_ty {
+                    self.need(k, "Ord", "a `Map` key", e.span);
+                }
                 let res = if tn == "Map" { Res::MapEmpty } else { Res::ListEmpty };
                 return plain(self, vec![], self_ty, res);
             }
@@ -3182,6 +3311,9 @@ impl<'a> Ck<'a> {
             }
         }
         if let Some((ps, ret, res)) = self.alias_static(tn, &self_ty, name) {
+            if let Ty::Named(_, vs) = &self_ty {
+                self.need_bounds(tn, vs, e.span);
+            }
             return plain(self, ps, ret, res);
         }
         if let Some(Some(TDef::Enum { .. })) = Some(self.types.get(tn)) {
@@ -3310,6 +3442,9 @@ impl<'a> Ck<'a> {
             return Ty::func(vec![Ty::Str], Ty::result(Ty::Int, Ty::Str));
         }
         if let Some((ps, ret, res)) = self.alias_static(tn, &self_ty, name) {
+            if let Ty::Named(_, vs) = &self_ty {
+                self.need_bounds(tn, vs, e.span);
+            }
             self.ann.res.insert(e.id, res);
             return Ty::Fn(ps, Box::new(ret));
         }
@@ -3375,11 +3510,10 @@ impl<'a> Ck<'a> {
                 }
                 return t;
             }
-            Ty::Named(n, args) => match self.types.get(n).cloned() {
-                Some(TDef::Record { generics, fields, .. }) => {
-                    if let Some((_, ft)) = fields.iter().find(|(f, _)| f == name) {
-                        let map: Vec<(String, Ty)> = generics.into_iter().zip(args.iter().cloned()).collect();
-                        return ft.subst(&map);
+            Ty::Named(n, _) => match self.types.get(n).cloned() {
+                Some(TDef::Record { .. }) => {
+                    if let Some(t) = self.record_field(&rt, name) {
+                        return t;
                     }
                 }
                 Some(TDef::Distinct { base }) if name == "value" => {
@@ -3425,7 +3559,7 @@ impl<'a> Ck<'a> {
             (Str, "chars") => (vec![], Ty::list(Str)),
             (Str, "hash") => (vec![], Int),
             (Str, "words") | (Str, "lines") => (vec![], Ty::list(Str)),
-            (Str, "lowercase" | "uppercase" | "trim" | "to_string") => (vec![], Str),
+            (Str, "trim" | "to_string") => (vec![], Str),
             (Str, "contains" | "starts_with" | "ends_with") => (vec![Str], Bool),
             (Int, "abs") => (vec![], Int),
             (Int, "min" | "max") => (vec![Int], Int),
@@ -3446,7 +3580,10 @@ impl<'a> Ck<'a> {
             }
             (List(t), "get") => (vec![Int], Ty::Option(t.clone())),
             (List(t), "first" | "last") => (vec![], Ty::Option(t.clone())),
-            (List(t), "contains") => (vec![(**t).clone()], Bool),
+            (List(t), "contains") => {
+                self.need(t, "Eq", "`.contains()`", e.span);
+                (vec![(**t).clone()], Bool)
+            }
             (List(t), "map") => {
                 let u = self.fresh();
                 (vec![f(vec![(**t).clone()], u.clone())], Ty::list(u))
@@ -3457,14 +3594,8 @@ impl<'a> Ck<'a> {
                 let u = self.fresh();
                 (vec![u.clone(), f(vec![u.clone(), (**t).clone()], u.clone())], u)
             }
-            (List(t), "sort" | "reverse") => (vec![], List(t.clone())),
-            (List(t), "sort_by") => {
-                let k = self.fresh();
-                (vec![f(vec![(**t).clone()], k)], List(t.clone()))
-            }
             (List(t), "take" | "skip") => (vec![Int], List(t.clone())),
             (List(t), "concat") => (vec![List(t.clone())], List(t.clone())),
-            (List(_), "indices") => (vec![], Range),
             (List(t), "join") => {
                 if !self.unify(t, &Str) {
                     self.err("M0305", e.span, "`join` needs a List[String]");
@@ -3528,9 +3659,10 @@ impl<'a> Ck<'a> {
             (Named(n, a), "try_send") if n == "Sender" => (vec![a.first().cloned().unwrap_or(Ty::Error)], Ty::result(Unit, named("Full"))),
             (Named(n, _), "close") if n == "Sender" => (vec![], Unit),
             (Named(n, a), "recv") if n == "Receiver" => (vec![], Ty::option(a.first().cloned().unwrap_or(Ty::Error))),
-            (Named(n, _), "print_line" | "print") if n == "Out" => (vec![Str], Ty::result(Unit, named("IoError"))),
+            (Named(n, _), "print_line" | "print") if n == "Out" => (vec![Str], Unit),
+            (Named(n, _), "flush") if n == "Out" => (vec![], Ty::result(Unit, named("IoError"))),
             (Named(n, _), "read_only") if n == "Fs" => (vec![], named("FsRead")),
-            (Named(n, _), "read_text") if n == "FsRead" => (vec![named("Path")], Ty::result(Str, named("IoError"))),
+            (Named(n, _), "read_text") if n == "FsRead" => (vec![named("Path")], Ty::result(Str, named("FsError"))),
             (Named(n, _), "flag") if n == "Args" => (vec![Str], Ty::option(Str)),
             (Named(n, _), "positional" | "all") if n == "Args" => (vec![], Ty::list(Str)),
             (Named(n, _), "len") if n == "Args" => (vec![], Int),
@@ -3639,10 +3771,7 @@ impl<'a> Ck<'a> {
             if let Some(g) = &arm.guard {
                 self.check(g, Some(&Ty::Bool));
             }
-            let t = match exp {
-                Some(x) => self.check(&arm.body, Some(x)),
-                None => self.infer(&arm.body, None),
-            };
+            let t = self.branch(&arm.body, exp);
             states.push((self.init_snapshot()[..s0.len()].to_vec(), self.resolve(&t) == Ty::Never));
             tys.push((t, arm.body.span));
             self.cx.locals.truncate(mark);

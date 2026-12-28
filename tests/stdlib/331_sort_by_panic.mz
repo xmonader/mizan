@@ -1,0 +1,7 @@
+// expect-panic: division by zero: 6 / 0
+// A key function that panics ends the program; nothing is sorted by half.
+fn main(sys: System) -> Unit {
+  var xs = [3, 0, 2]
+  xs.sort_by(fn(x) => 6 / x)
+  sys.out.print_line("${xs}")
+}

@@ -20,7 +20,7 @@ fn adler(data: Bytes) -> Int {
   b * 65536 + a
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) {
   var data = Bytes.empty()
   for i in 0..<1000000 {
     data.push(i * 31 % 251)

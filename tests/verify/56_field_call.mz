@@ -1,0 +1,16 @@
+// expect-fail: M0906
+// Nothing is known about what a function stored in a field returns.
+module v @proved
+
+record Step {
+  run: fn(Int) -> Int
+  n: Int
+}
+
+fn go(h: Step, x: Int) -> Int
+  ensures h.n == old(h.n)
+= h.run(x)
+
+fn same(h: Step, x: Int) -> Int
+  ensures result == x
+= h.run(x)

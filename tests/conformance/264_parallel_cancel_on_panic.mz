@@ -4,9 +4,9 @@
 // expect-stderr: 264_parallel_cancel_on_panic.mz:16:
 module main
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let (tx, rx) = channel[Int](capacity: 1)
-  (scope(deadline: 30.seconds) { s =>
+  scope(deadline: 30.seconds) { s =>
     let waiter = s.spawn(fn() => rx.recv())
     let bad = s.spawn(fn() {
       var d = 3
@@ -16,7 +16,6 @@ fn main(sys: System) -> Result[Unit, IoError] {
       100 / d
     })
     sys.out.print_line("${waiter.join()} ${bad.join()}")
-  })?
+  }
   tx.close()
-  Ok(())
 }

@@ -72,12 +72,12 @@ fn ask(n: Int) -> Result[Int, String] {
   }
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) {
   var acc = 0
   let n = 20
   for i in 0..<n {
     once(inout acc, xs: [1, 2, 3])
   }
-  sys.out.print_line("${acc}")?
+  sys.out.print_line("${acc}")
   sys.out.print_line("${ask(1)} ${ask(4)} ${ask(5)}")
 }

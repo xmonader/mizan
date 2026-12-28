@@ -18,7 +18,7 @@ fn main(sys: System) -> Result[Unit, String] {
   let a = BigInt.from(2).pow(200).add(BigInt.from(12345))
   let b = BigInt.from(3).pow(50)
   let (q, r) = a.divmod(b)?
-  sys.out.print_line("${q.mul(b).add(r).eq(a)} ${r.compare(b) < 0}")
+  sys.out.print_line("${q.mul(b).add(r) == a} ${r.compare(b) < 0}")
   sys.out.print_line(show(BigInt.from(1).divmod(BigInt.from(0))))
   Ok(())
 }

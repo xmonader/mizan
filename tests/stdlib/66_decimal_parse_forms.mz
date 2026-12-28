@@ -10,11 +10,10 @@ fn show(t: String) -> String {
   }
 }
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   sys.out.print_line(
     "${show(".5")} ${show("-.25")} ${show("1.2e5")} ${show("1.25E-3")} ${show("15e-1")}",
   )
   sys.out.print_line("${show(".")} ${show("1e")} ${show("5.")}")
   sys.out.print_line(show("1e-39"))
-  Ok(())
 }

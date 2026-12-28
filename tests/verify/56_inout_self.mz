@@ -84,7 +84,7 @@ fn grown() -> Int
   ensures result == 7
 {
   var c = Counter(n: 3)
-  let _ = c.grow(4)
+  c.grow(4)
   c.n
 }
 

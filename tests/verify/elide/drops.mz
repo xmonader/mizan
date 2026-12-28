@@ -7,7 +7,7 @@ resource record Log {
   xs: NonEmpty[Int]
   out: Out
   drop {
-    let _ = out.print_line("first ${first(xs)}")
+    out.print_line("first ${first(xs)}")
   }
 }
 
@@ -16,7 +16,7 @@ resource record Log {
 @proved fn second(xs: NonEmpty[Int]) -> Int = xs[0]
 
 @proved fn trim(inout xs: NonEmpty[Int]) -> Int {
-  if xs.len() > 1 { let _ = xs.pop() }
+  if xs.len() > 1 { xs.pop() }
   xs.len()
 }
 
@@ -26,5 +26,5 @@ fn main(sys: System) {
   var l = Log(xs: one(), out: sys.out)
   let k = trim(inout l.xs) + second(l.xs)
   sys.out.print_line("${k}")
-  let _ = l.xs.pop()
+  l.xs.pop()
 }

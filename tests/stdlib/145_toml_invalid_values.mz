@@ -57,7 +57,7 @@ fn show(doc: String) -> String {
   }
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let docs = [
     "str5 = \"\"\"Here are three quotation marks: \"\"\".\"\"\"",
     "apos15 = '''Here are fifteen apostrophes: ''''''''''''''''''",
@@ -110,7 +110,6 @@ fn main(sys: System) -> Result[Unit, IoError] {
     "x = 1\ny = 2\n  z = @",
   ]
   for doc in docs {
-    sys.out.print_line(show(doc))?
+    sys.out.print_line(show(doc))
   }
-  Ok(())
 }

@@ -22,12 +22,12 @@ impl Stack {
     requires self.items.len() > 0
     ensures old(self).items.len() == self.items.len() + 1
   {
-    let _ = self.items.pop()
+    self.items.pop()
     self.items.len()
   }
 
   fn shrink(inout self) {
-    let _ = self.items.pop()
+    self.items.pop()
     assert old(self).items.len() == self.items.len() + 1
   }
 }

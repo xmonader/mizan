@@ -155,6 +155,7 @@ impl<'a> Interp<'a> {
                 Ok(s) => ok(string(s)),
                 Err(e) => err(string(format!("invalid UTF-8 at byte offset {}", e.valid_up_to()))),
             },
+            "to_text_lossy" => string(String::from_utf8_lossy(b)),
             _ => match layout(m) {
                 Some((_, w, big)) => opt(read(b, int(a0), w, big)),
                 None => return Ok(None),

@@ -7,6 +7,6 @@ pub record Rect {
 
 pub fn area(r: Rect) -> Int = r.w * r.h
 
-pub fn draw(out: Out, r: Rect) -> Result[Unit, IoError] {
+pub fn draw(out: Out, r: Rect) -> Unit {
   out.print_line("[${r.w} x ${r.h}]")
 }

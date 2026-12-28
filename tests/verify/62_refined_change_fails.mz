@@ -21,17 +21,17 @@ record R {
 }
 
 fn pop_any(inout xs: NonEmpty[Int]) {
-  let _ = xs.pop()
+  xs.pop()
 }
 
 fn field(inout r: R) {
-  let _ = r.xs.pop()
+  r.xs.pop()
 }
 
 fn element(inout ys: List[NonEmpty[Int]])
   requires ys.len() > 0
 {
-  let _ = ys[0].pop()
+  ys[0].pop()
 }
 
 fn store(inout v: Sorted)

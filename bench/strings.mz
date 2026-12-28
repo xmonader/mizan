@@ -1,5 +1,5 @@
 // Benchmark: building strings: interpolation, appending to a variable, splitting and joining.
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) {
   var text = ""
   for i in 0..<60000 {
     text = text + "word${i % 1000} "

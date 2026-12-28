@@ -17,6 +17,6 @@ impl Stack {
 
 fn main() {
   var s = Stack(items: [1])
-  let _ = s.pop()
-  let _ = s.pop()
+  s.pop()
+  s.pop()
 }

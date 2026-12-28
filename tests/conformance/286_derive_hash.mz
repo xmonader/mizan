@@ -1,0 +1,46 @@
+// expect-output: 1275484607863805430 -583667274915235299 true
+// expect-output: -3750763034362895579 -1792535898324117685 -2254253813811924480 true -2390923766264792042
+// expect-output: 571532774284038691 562962081143836971 6583304908937478053 567769145981429338 -2824379837767349302 -5808607450688807326
+// expect-output: 3493031015456030631 -2911786821739142711 2062867421443636526 5881617360615242626
+// `.hash()` is FNV-1a (64 bit) of the value's text, the same in every backend.
+@derive(Hash, Ord)
+enum Shape {
+  Dot
+  Named(name: String)
+}
+
+@derive(Hash)
+record Key {
+  id: Int
+  parts: List[Option[String]]
+  shape: Shape
+  by: Map[Shape, Bytes]
+}
+
+record Box[T] {
+  item: T
+}
+
+impl[T: Hash] Hash for Box[T] {}
+
+fn mix[T: Hash](xs: List[T]) -> Int = xs.fold(7, fn(h, x) => h *% 31 +% x.hash())
+
+fn main(sys: System) -> Unit {
+  let a = Key(
+    id: 1,
+    parts: [Some("x\n\"q\""), None],
+    shape: Named(name: "é"),
+    by: Map.from([(Dot, Bytes.from_text("hi"))]),
+  )
+  let b = a with { id: 2 }
+  sys.out.print_line("${a.hash()} ${b.hash()} ${a.hash() == (b with {id: 1}).hash()}")
+  sys.out.print_line(
+    "${"".hash()} ${"abc".hash()} ${Dot.hash()} ${Dot.hash() == "Dot".hash()} ${Named(name: "é").hash()}",
+  )
+  sys.out.print_line(
+    "${42.hash()} ${(-1).hash()} ${true.hash()} ${().hash()} ${(1, "a").hash()} ${UInt8.from(3).hash()}",
+  )
+  sys.out.print_line(
+    "${Box(item: 3).hash()} ${Box(item: [Dot]).hash()} ${mix([a, b])} ${mix([1, 2, 3])}",
+  )
+}

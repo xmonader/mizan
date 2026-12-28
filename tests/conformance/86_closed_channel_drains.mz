@@ -3,12 +3,11 @@
 // expect-panic: send on closed channel #1
 module main
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let (tx, rx) = channel[Int](capacity: 4)
   tx.send(1)
   tx.send(2)
   tx.close()
-  sys.out.print_line("${rx.recv()} ${rx.recv()} ${rx.recv()} ${rx.recv()}")?
+  sys.out.print_line("${rx.recv()} ${rx.recv()} ${rx.recv()} ${rx.recv()}")
   tx.send(3)
-  Ok(())
 }

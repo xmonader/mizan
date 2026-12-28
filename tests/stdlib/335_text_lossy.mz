@@ -1,0 +1,12 @@
+// expect-output: Err("invalid UTF-8 at byte offset 3") [97, 233, 65533, 0, 98] Ok("é")
+// expect-output: 63s 2500ms Some(1)
+// `to_text` is strict; `to_text_lossy` replaces what is not UTF-8 and never fails.
+fn main(sys: System) -> Unit {
+  let b = Bytes.from_text("aé").concat(Bytes.from_list([255, 0, 98]).or(Bytes.empty()))
+  sys.out.print_line(
+    "${b.to_text()} ${b.to_text_lossy().codes()} ${Bytes.from_text("é").to_text()}",
+  )
+  sys.out.print_line(
+    "${3.seconds.add(1.minutes)} ${3.seconds.sub(500.millis)} ${[4, 5].index_where(fn(x) => x > 4)}",
+  )
+}

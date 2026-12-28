@@ -34,7 +34,7 @@
 // expect-output: -h asks for help
 import std.cli.{CliSpec, CliError}
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let add = CliSpec.new("add", about: "Add a task").option_or(
     "priority",
     short: "p",
@@ -64,20 +64,19 @@ fn main(sys: System) -> Result[Unit, IoError] {
   ).command(
     CliSpec.new("list", about: "Show the tasks"),
   )
-  sys.out.print_line(spec.help())?
+  sys.out.print_line(spec.help())
   match spec.parse(["add", "--help", "--nonsense"]) {
     Ok(_) => ()
-    Err(e) => sys.out.print_line(e.message())?
+    Err(e) => sys.out.print_line(e.message())
   }
   let own = CliSpec.new("x", about: "").flag("help", short: "", help: "Mine")
-  sys.out.print_line(own.help())?
-  sys.out.print_line("${own.parse(["--help"]).map(fn(m) => m.has("help"))}")?
+  sys.out.print_line(own.help())
+  sys.out.print_line("${own.parse(["--help"]).map(fn(m) => m.has("help"))}")
   match own.parse(["-h"]) {
     Ok(_) => ()
     Err(e) => match e {
-      CliHelp(..) => sys.out.print_line("-h asks for help")?
+      CliHelp(..) => sys.out.print_line("-h asks for help")
       CliInvalid(..) => ()
     }
   }
-  Ok(())
 }

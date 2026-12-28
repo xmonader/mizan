@@ -1,0 +1,111 @@
+// expect-output: 13 7 8 [11, 12] {"a": [1, 2], "b": [10]} {} None 10 B1(n: 3)
+// expect-output: 50 200 12 1 5ms () 9 -5 10 2
+// expect-output: {"a": [9], "b": [10], "c": []} {"a": [1, 2], "b": [10]} [] P(x: 4, y: 10) 10 9
+// expect-output: ten
+// expect-output: ab13 Small(n: 10)
+// expect-output: Ok(20)
+// A constant can have any plain type and stand anywhere a value can.
+import std.bigint.{BigInt}
+
+type Percent = Int range 0..=100
+
+record P {
+  x: Int
+  y: Int
+}
+
+enum E {
+  A1
+  B1(n: Int)
+}
+
+const LIMIT: Int = 10
+
+const NEG: Int = -5
+
+const INC: fn(Int) -> Int = fn(x) => x + LIMIT
+
+const THUNK: fn() -> Int = fn() => 7
+
+const TABLE: Map[String, List[Int]] = Map.from([("a", [1, 2]), ("b", [LIMIT])])
+
+const EMPTY: Map[String, Int] = Map.empty()
+
+const NONE: Option[Int] = None
+
+const ORIGIN: P = P(x: 0, y: LIMIT)
+
+const EN: E = B1(n: 3)
+
+const PCT: Percent = 50
+
+const BYTE: UInt8 = 200
+
+const BIG: BigInt = BigInt.from(12)
+
+const PAIR: (Int, String) = (1, "x")
+
+const DUR: Duration = 5.millis
+
+const UNIT: Unit = ()
+
+const DBL: fn(Int) -> Int = twice
+
+const BLK: Int = {
+  let a = 3
+  a * a
+}
+
+fn twice(x: Int) -> Int = x * 2
+
+record Small {
+  n: Int
+  invariant n <= LIMIT
+}
+
+trait Lim {
+  fn lim(self) -> Int = LIMIT
+}
+
+impl Lim for P {}
+
+actor Counter {
+  var n: Int = LIMIT
+  on get() -> Int = n + LIMIT
+}
+
+fn f(x: Int) -> Int
+  requires x < LIMIT
+  ensures result <= LIMIT
+= x
+
+test "t" {
+  assert LIMIT == 10
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(
+    "${INC(3)} ${THUNK()} ${DBL(4)} ${[1, 2].map(INC)} ${TABLE} ${EMPTY} ${NONE} ${ORIGIN.y} ${EN}",
+  )
+  sys.out.print_line(
+    "${PCT} ${BYTE} ${BIG.to_string()} ${PAIR.0} ${DUR} ${UNIT} ${BLK} ${NEG} ${LIMIT.to_string()} ${TABLE["a"][1]}",
+  )
+  var t = TABLE
+  t.insert("c", [])
+  t["a"] = [9]
+  sys.out.print_line(
+    "${t} ${TABLE} ${TABLE.get_or("z", [])} ${ORIGIN with {x: 4}} ${ORIGIN.lim()} ${f(LIMIT - 1)}",
+  )
+  match LIMIT {
+    10 => sys.out.print_line("ten")
+    _ => ()
+  }
+  for k in TABLE.keys() {
+    sys.out.print(k)
+  }
+  sys.out.print_line("${3 |> INC()} ${Small(n: LIMIT)}")
+  scope(deadline: none) { s =>
+    let c = s.start(Counter())
+    sys.out.print_line("${c.ask(get())}")
+  }
+}

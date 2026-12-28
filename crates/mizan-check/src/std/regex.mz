@@ -206,7 +206,7 @@ fn rx_class(inout p: RxP) -> Result[RxNode, RegexError] {
           if neg {
             return Err(rx_err(p, message: "negated classes inside `[...]` are not supported"))
           }
-          ranges = ranges.concat(rs)
+          ranges.append(rs)
           is_set = true
         }
         RxLit(c: x) => { lo = x }
@@ -503,7 +503,7 @@ impl Regex {
   }
 
   // `$0`..`$9` in the replacement insert groups, `$$` inserts `$`.
-  fn replace_all(self, text: String, replacement: String) -> String {
+  fn replace(self, text: String, replacement: String) -> String {
     let cs = text.codes()
     var out = ""
     var last = 0

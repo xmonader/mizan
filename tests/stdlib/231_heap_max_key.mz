@@ -2,8 +2,7 @@
 // expect-output: Some(Job(name: "invoice", due: 10))
 // expect-output: first: Some("invoice")
 // expect-output: ["backup", "report"]
-// std.heap: largest first with `a > b`, and ordering by a key with a record element type.
-// Equal keys come out in no fixed order, so the key test uses distinct keys.
+// std.heap: largest first with `empty_max`, and records that are ordered by their `order_key`.
 import std.heap.{Heap}
 
 record Job {
@@ -11,20 +10,24 @@ record Job {
   due: Int
 }
 
+impl Ord for Job {
+  fn order_key(self) -> Int = self.due
+}
+
 fn main(sys: System) -> Unit {
-  var big = Heap.empty(before: fn(a: Int, b: Int) => a > b)
+  var big = Heap.empty_max()
   for x in [4, 9, 1, 9, 6] {
     big.push(x)
   }
-  sys.out.print_line("${big.peek()} ${big.into_sorted()}")
+  sys.out.print_line("${big.peek()} ${big.sorted()}")
 
-  var jobs = Heap.empty(before: fn(a: Job, b: Job) => a.due < b.due)
+  var jobs = Heap.empty()
   jobs.push(Job(name: "report", due: 30))
   jobs.push(Job(name: "invoice", due: 10))
   jobs.push(Job(name: "backup", due: 20))
   sys.out.print_line("${jobs.peek()}")
   let first = jobs.pop()
   sys.out.print_line("first: ${first.map(fn(j) => j.name)}")
-  let rest = jobs.into_sorted()
+  let rest = jobs.sorted()
   sys.out.print_line("${rest.map(fn(j) => j.name)}")
 }

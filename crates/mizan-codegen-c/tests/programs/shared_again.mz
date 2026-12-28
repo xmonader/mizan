@@ -25,7 +25,7 @@ fn read(ys: List[String]) -> Int = scope(deadline: none) { s =>
   c
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) {
   var xs = ["a"]
   var total = 0
   for round in 0..<20 {

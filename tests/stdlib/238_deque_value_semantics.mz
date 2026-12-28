@@ -7,7 +7,7 @@
 import std.deque.{Deque}
 
 fn main(sys: System) -> Unit {
-  var a = Deque.from_list([1, 2, 3])
+  var a = Deque.from([1, 2, 3])
   var b = a
   b.push_front(0)
   b.push_back(4)
@@ -24,11 +24,11 @@ fn main(sys: System) -> Unit {
   }
   var snapshot = c
   var e = snapshot
-  let _ = e.pop_front()
+  e.pop_front()
   c.push_back(99)
   sys.out.print_line(
     "${snapshot.len()} ${snapshot.front()} ${snapshot.back()} ${c.back()} ${e.front()} ${e.len()}",
   )
-  let _ = snapshot.pop_back()
+  snapshot.pop_back()
   sys.out.print_line("${snapshot.len()} ${c.len()} ${e.len()} ${e.back()}")
 }

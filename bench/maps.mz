@@ -1,6 +1,6 @@
 // Benchmark: maps and sets: 30 000 inserts in scattered order, lookups, counting by string key,
 // removal, iteration and set membership.
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) {
   let n = 30000
   var m: Map[Int, Int] = Map.empty()
   for i in 0..<n {

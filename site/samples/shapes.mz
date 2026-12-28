@@ -19,10 +19,10 @@ fn describe(n: Int) -> String = match n {
   _ => "large"
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let shapes = [Circle(radius: 1.0), Rect(w: 2.0, h: 3.0), Triangle(base: 4.0, height: 1.5)]
   for s in shapes {
-    sys.out.print_line("${s} -> ${area(s)}")?
+    sys.out.print_line("${s} -> ${area(s)}")
   }
   sys.out.print_line("${[0, 7, -3, 42].map(describe)}")
 }

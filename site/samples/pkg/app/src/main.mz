@@ -2,8 +2,8 @@ module main
 
 import geo.shapes.{Rect, area, draw}
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let r = Rect(w: 3, h: 4)
-  draw(sys.out, r: r)?
+  draw(sys.out, r: r)
   sys.out.print_line("area = ${area(r)}")
 }

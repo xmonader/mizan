@@ -14,7 +14,7 @@
 // join, with_extension and relative_to on Path: the cases the docs state, and the ones next to them.
 import std.path.{Path}
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   sys.out.print_line(
     "${Path.from("a").join("b").value} ${Path.from("a/").join("b").value} ${Path.from("a").join("/b").value}",
   )
@@ -42,5 +42,4 @@ fn main(sys: System) -> Result[Unit, String] {
   )
   sys.out.print_line("${Path.from("../a").relative_to(Path.from("..")).map(fn(p) => p.value)}")
   sys.out.print_line("${Path.from("a").relative_to(Path.from("../a")).map(fn(p) => p.value)}")
-  Ok(())
 }

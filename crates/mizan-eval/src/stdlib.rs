@@ -86,7 +86,7 @@ fn fs_err<'a>(kind: &str, path: &str, msg: Option<String>) -> Value<'a> {
     err(variant("FsError", kind, f))
 }
 
-fn io_fs<'a>(path: &str, e: &std::io::Error) -> Value<'a> {
+pub(super) fn io_fs<'a>(path: &str, e: &std::io::Error) -> Value<'a> {
     use std::io::ErrorKind::*;
     match e.kind() {
         NotFound => fs_err("FsNotFound", path, None),
@@ -164,10 +164,6 @@ fn pcg_seed(seed: u64, seq: u64) -> (u64, u64) {
     st
 }
 
-fn cmp_eq<'a>(a: &Value<'a>, b: &Value<'a>) -> bool {
-    cmp_values(a, b) == std::cmp::Ordering::Equal
-}
-
 impl<'a> Interp<'a> {
     /// `sys.clock`, `sys.rng`, `sys.env`, `sys.process`.
     pub(super) fn sys_field(&mut self, b: &str) -> Value<'a> {
@@ -218,15 +214,10 @@ impl<'a> Interp<'a> {
             }
             "set_empty" => Value::Map(Rc::new(BTreeMap::new())),
             "ptr_null" => Value::Int(0),
-            "set_from" => Value::Map(Rc::new(list_of(&a0).iter().map(|x| (Key(x.clone()), Value::Unit)).collect())),
+            "set_from" => self.map_of(list_of(&a0).iter().map(|x| (x.clone(), Value::Unit)).collect(), span)?,
             "map_from" => {
-                let mut mp = BTreeMap::new();
-                for p in list_of(&a0).iter() {
-                    if let Value::Tuple(t) = p {
-                        mp.insert(Key(t[0].clone()), t[1].clone());
-                    }
-                }
-                Value::Map(Rc::new(mp))
+                let pairs = list_of(&a0).iter().filter_map(|p| if let Value::Tuple(t) = p { Some((t[0].clone(), t[1].clone())) } else { None }).collect();
+                self.map_of(pairs, span)?
             }
             "clock_fake" => {
                 self.std.borrow_mut().clocks.push(int(&a0));
@@ -239,17 +230,6 @@ impl<'a> Interp<'a> {
             "secure_fake" => {
                 self.std.borrow_mut().fake_random.push(pcg_seed(int(&a0) as u64, FAKE_RANDOM_STREAM));
                 Value::Cap(Cap::FakeSecureRandom(self.std.borrow().fake_random.len() - 1))
-            }
-            "str_from_utf8" => {
-                let mut b = Vec::new();
-                for x in list_of(&a0).iter() {
-                    let n = int(x);
-                    if !(0..=255).contains(&n) {
-                        return self.panic(span, format!("byte {n} is out of range 0..=255"));
-                    }
-                    b.push(n as u8);
-                }
-                string(String::from_utf8_lossy(&b).into_owned())
             }
             "fs_fake" => {
                 self.std.borrow_mut().stores.push(Store::default());
@@ -285,7 +265,10 @@ impl<'a> Interp<'a> {
             Value::Float(f) => self.std_float(m, *f, &a0, &a1, span),
             Value::Duration(d) => self.std_dur(m, *d, &a0, span),
             Value::List(l) => self.std_list(m, l.clone(), a0, &a1, span),
-            Value::Map(mp) => Ok(std_map(m, mp, &a0, &a1)),
+            Value::Map(mp) => {
+                let k = if matches!(m, "map_get_or" | "set_contains") { self.key(a0.clone(), span) } else { Ok(Key(Value::Unit, None)) };
+                k.map(|k| std_map(m, mp, &a0, &k, &a1))
+            }
             Value::Cap(c) => self.std_cap(m, *c, &a0, &a1, span),
             Value::Net(o) => self.net_method(m, o, &a0, &a1, span),
             _ => Ok(None),
@@ -300,7 +283,6 @@ impl<'a> Interp<'a> {
     fn std_str(&mut self, m: &str, s: &Rc<str>, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> Opt<'a> {
         let n = s.chars().count() as i64;
         Ok(Some(match m {
-            "str_to_utf8" => mk(s.bytes().map(|b| Value::Int(i64::from(b))).collect()),
             "str_find" => match s.find(&*str_of(a0)) {
                 Some(b) => some(Value::Int(s[..b].chars().count() as i64)),
                 None => none(),
@@ -453,7 +435,7 @@ impl<'a> Interp<'a> {
         let o = dur(a0);
         Ok(Some(match m {
             "to_millis" => Value::Int(d),
-            "dur_plus" | "dur_minus" => match if m == "dur_plus" { d.checked_add(o) } else { d.checked_sub(o) } {
+            "dur_add" | "dur_sub" => match if m == "dur_add" { d.checked_add(o) } else { d.checked_sub(o) } {
                 Some(v) => Value::Duration(v),
                 None => return self.panic(span, "duration overflow"),
             },
@@ -466,9 +448,10 @@ impl<'a> Interp<'a> {
         Ok(Some(match m {
             "binary_search" => {
                 let (mut lo, mut hi) = (0usize, l.len());
+                let want = self.order_form(&a0, span)?;
                 while lo < hi {
                     let mid = lo + (hi - lo) / 2;
-                    match cmp_values(&l[mid], &a0) {
+                    match cmp_values(&self.order_form(&l[mid], span)?, &want) {
                         std::cmp::Ordering::Less => lo = mid + 1,
                         std::cmp::Ordering::Greater => hi = mid,
                         std::cmp::Ordering::Equal => return Ok(Some(ok(Value::Int(mid as i64)))),
@@ -476,10 +459,10 @@ impl<'a> Interp<'a> {
                 }
                 err(Value::Int(lo as i64))
             }
-            "dedup" => {
+            "deduped" => {
                 let mut out: Vec<Value<'a>> = Vec::new();
                 for x in l.iter() {
-                    if !out.last().is_some_and(|p| cmp_eq(p, x)) {
+                    if !out.last().is_some_and(|p| values_eq(p, x)) {
                         out.push(x.clone());
                     }
                 }
@@ -495,13 +478,13 @@ impl<'a> Interp<'a> {
                 }
                 mk(out)
             }
-            "list_find" | "position" | "count" => {
+            "list_find" | "index_where" | "count" => {
                 let mut c = 0;
                 for (i, x) in l.iter().enumerate() {
                     if truthy(&self.call_value(&a0, vec![x.clone()], span)?) {
                         match m {
                             "list_find" => return Ok(Some(some(x.clone()))),
-                            "position" => return Ok(Some(some(Value::Int(i as i64)))),
+                            "index_where" => return Ok(Some(some(Value::Int(i as i64)))),
                             _ => c += 1,
                         }
                     }
@@ -524,35 +507,31 @@ impl<'a> Interp<'a> {
                     mk(l.windows(k).map(|c| mk(c.to_vec())).collect())
                 }
             }
-            "index_of" => match l.iter().position(|x| cmp_eq(x, &a0)) {
+            "index_of" => match l.iter().position(|x| values_eq(x, &a0)) {
                 Some(i) => some(Value::Int(i as i64)),
                 None => none(),
             },
             "list_min" | "list_max" => {
                 let want = if m == "list_min" { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
-                let mut best: Option<&Value<'a>> = None;
+                let mut best: Option<(Value<'a>, &Value<'a>)> = None;
                 for x in l.iter() {
-                    if best.is_none_or(|b| cmp_values(x, b) == want) {
-                        best = Some(x);
+                    let f = self.order_form(x, span)?;
+                    if best.as_ref().is_none_or(|(b, _)| cmp_values(&f, b) == want) {
+                        best = Some((f, x));
                     }
                 }
                 match best {
-                    Some(b) => some(b.clone()),
+                    Some((_, b)) => some(b.clone()),
                     None => none(),
                 }
             }
-            "list_sum" => {
-                let mut acc = 0i64;
-                for x in l.iter() {
-                    match acc.checked_add(int(x)) {
-                        Some(v) => acc = v,
-                        None => return Ok(Some(none())),
-                    }
-                }
-                some(Value::Int(acc))
-            }
-            "list_sum_float" => some(Value::Float(l.iter().fold(0.0, |a, x| a + flt(x)))),
-            "to_set" => Value::Map(Rc::new(l.iter().map(|x| (Key(x.clone()), Value::Unit)).collect())),
+            "list_sum" | "list_checked_sum" => match (l.iter().try_fold(0i64, |a, x| a.checked_add(int(x))), m == "list_sum") {
+                (Some(v), true) => Value::Int(v),
+                (None, true) => return self.panic(span, "integer overflow: the sum of the list"),
+                (v, false) => v.map_or(none(), |v| some(Value::Int(v))),
+            },
+            "list_sum_float" => Value::Float(l.iter().fold(0.0, |a, x| a + flt(x))),
+            "to_set" => self.map_of(l.iter().map(|x| (x.clone(), Value::Unit)).collect(), span)?,
             "list_slice" => {
                 let (lo, hi) = (int(&a0), int(a1));
                 if lo < 0 || hi < lo || hi > len {
@@ -600,7 +579,7 @@ impl<'a> Interp<'a> {
                 let x = self.rng_u64(i) >> 11;
                 Value::Float(x as f64 / (1u64 << 53) as f64)
             }
-            ("rng_shuffle", Cap::Rng(i)) => {
+            ("rng_shuffled", Cap::Rng(i)) => {
                 let mut v = list_of(a0).to_vec();
                 for k in (1..v.len()).rev() {
                     let j = self.rng_in(i, 0, k as i64) as usize;
@@ -684,8 +663,13 @@ impl<'a> Interp<'a> {
                 }
             }
             ("process_exit", Cap::Process) => {
-                let _ = self.out.flush();
-                std::process::exit(int(a0) as i32)
+                let failed = self.end_output();
+                let mut code = int(a0) as i32;
+                if let Some(e) = failed.filter(|_| code == 0) {
+                    eprintln!("error: cannot write to standard output: {e}");
+                    code = 1;
+                }
+                std::process::exit(code)
             }
             _ => return Ok(None),
         }))
@@ -782,7 +766,6 @@ impl<'a> Interp<'a> {
             Err(e) => {
                 return Ok(match m {
                     "fs_exists" => Value::Bool(false),
-                    "read_text" | "fs_read_text" => err(io_error(format!("{p}: path escapes the root"))),
                     "fs_under" => return self.panic(span, format!("`under({p})` escapes the root")),
                     _ => e,
                 })
@@ -813,7 +796,7 @@ impl<'a> Interp<'a> {
             Target::Real(pb) => match m {
                 "read_text" | "fs_read_text" => match std::fs::read_to_string(&pb) {
                     Ok(s) => ok(string(s)),
-                    Err(e) => err(io_error(format!("{p}: {e}"))),
+                    Err(e) => io_fs(&p, &e),
                 },
                 "fs_read_bytes" => match std::fs::read(&pb) {
                     Ok(b) => ok(Value::Bytes(Rc::new(b))),
@@ -865,8 +848,11 @@ impl<'a> Interp<'a> {
                 let parent_ok = |st: &Store, k: &str| k.rsplit_once('/').is_none_or(|(par, _)| st.dirs.contains(par));
                 match m {
                     "read_text" | "fs_read_text" => match st.files.get(&k) {
-                        Some(b) => ok(string(String::from_utf8_lossy(b).into_owned())),
-                        None => err(io_error(format!("{p}: not found"))),
+                        Some(b) => match std::str::from_utf8(b) {
+                            Ok(s) => ok(string(s)),
+                            Err(_) => fs_err("FsOther", &p, Some("stream did not contain valid UTF-8".into())),
+                        },
+                        None => fs_err("FsNotFound", &p, None),
                     },
                     "fs_read_bytes" => match st.files.get(&k) {
                         Some(b) => ok(Value::Bytes(Rc::new(b.clone()))),
@@ -954,14 +940,36 @@ impl<'a> Interp<'a> {
     }
 
     pub(super) fn std_builtin_mut(&mut self, m: &str, place: &Place<'a>, args: &[Value<'a>], span: Span) -> Option<R<'a, Value<'a>>> {
-        if !matches!(m, "list_insert" | "list_remove" | "map_update" | "set_insert" | "set_remove") {
+        if !matches!(m, "map_update" | "map_merge" | "set_insert" | "set_remove") && !m.starts_with("list_") {
             return None;
+        }
+        if m == "list_sort_by" || m == "list_sort" && self.order_keys {
+            // Finding the keys runs the program's code, which can panic: the list changes after it.
+            let old = match nav(&self.env[place.slot].1, &place.path) {
+                Ok(v) => v.clone(),
+                Err(e) => return Some(self.panic(span, e)),
+            };
+            let new = match self.builtin(if m == "list_sort" { "sorted" } else { "sorted_by" }, old, args.to_vec(), span) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            if let Ok(at) = nav_mut(&mut self.env[place.slot].1, &place.path) {
+                *at = new;
+            }
+            return Some(Ok(Value::Unit));
         }
         let a0 = args.first().cloned().unwrap_or(Value::Unit);
         let a1 = args.get(1).cloned().unwrap_or(Value::Unit);
+        let key = match m {
+            "map_update" | "set_insert" | "set_remove" => match self.key(a0.clone(), span) {
+                Ok(k) => k,
+                Err(e) => return Some(Err(e)),
+            },
+            _ => Key(Value::Unit, None),
+        };
         if m == "map_update" {
             let old = match nav_mut(&mut self.env[place.slot].1, &place.path) {
-                Ok(Value::Map(mp)) => mp.get(&Key(a0.clone())).cloned().unwrap_or(a1),
+                Ok(Value::Map(mp)) => mp.get(&key).cloned().unwrap_or(a1),
                 _ => return Some(self.panic(span, "internal error: bad map_update")),
             };
             let f = args.get(2).cloned().unwrap_or(Value::Unit);
@@ -970,7 +978,7 @@ impl<'a> Interp<'a> {
                 Err(e) => return Some(Err(e)),
             };
             if let Ok(Value::Map(mp)) = nav_mut(&mut self.env[place.slot].1, &place.path) {
-                Rc::make_mut(mp).insert(Key(a0), nv);
+                Rc::make_mut(mp).insert(key, nv);
             }
             return Some(Ok(Value::Unit));
         }
@@ -984,6 +992,25 @@ impl<'a> Interp<'a> {
                     Ok(Value::Unit)
                 }
             }
+            ("list_sort" | "list_reverse" | "list_dedup" | "list_append", Ok(Value::List(l))) => {
+                let l = Rc::make_mut(l);
+                match m {
+                    "list_sort" => l.sort_by(cmp_values),
+                    "list_reverse" => l.reverse(),
+                    "list_dedup" => l.dedup_by(|x, kept| values_eq(kept, x)),
+                    _ => l.extend(list_of(&a0).iter().cloned()),
+                }
+                Ok(Value::Unit)
+            }
+            ("map_merge", Ok(Value::Map(mp))) => {
+                if let Value::Map(o) = &a0 {
+                    let mp = Rc::make_mut(mp);
+                    for (k, v) in o.iter() {
+                        mp.insert(k.clone(), v.clone());
+                    }
+                }
+                Ok(Value::Unit)
+            }
             ("list_remove", Ok(Value::List(l))) => {
                 let (i, n) = (int(&a0), l.len() as i64);
                 if i < 0 || i >= n {
@@ -992,8 +1019,8 @@ impl<'a> Interp<'a> {
                     Ok(Rc::make_mut(l).remove(i as usize))
                 }
             }
-            ("set_insert", Ok(Value::Map(mp))) => Ok(Value::Bool(Rc::make_mut(mp).insert(Key(a0), Value::Unit).is_none())),
-            ("set_remove", Ok(Value::Map(mp))) => Ok(Value::Bool(Rc::make_mut(mp).remove(&Key(a0)).is_some())),
+            ("set_insert", Ok(Value::Map(mp))) => Ok(Value::Bool(Rc::make_mut(mp).insert(key, Value::Unit).is_none())),
+            ("set_remove", Ok(Value::Map(mp))) => Ok(Value::Bool(Rc::make_mut(mp).remove(&key).is_some())),
             (_, Err(e)) => Err(e),
             _ => Err(format!("internal error: bad mutating method `{m}`")),
         };
@@ -1004,22 +1031,29 @@ impl<'a> Interp<'a> {
     }
 }
 
-fn std_map<'a>(m: &str, mp: &Rc<BTreeMap<Key<'a>, Value<'a>>>, a0: &Value<'a>, a1: &Value<'a>) -> Option<Value<'a>> {
+fn std_map<'a>(m: &str, mp: &Rc<BTreeMap<Key<'a>, Value<'a>>>, a0: &Value<'a>, key: &Key<'a>, a1: &Value<'a>) -> Option<Value<'a>> {
     let other = || match a0 {
         Value::Map(o) => o.clone(),
         _ => Rc::new(BTreeMap::new()),
     };
-    let keys = |it: Vec<&Key<'a>>| Value::Map(Rc::new(it.into_iter().map(|k| (k.clone(), Value::Unit)).collect()));
+    let keys = |it: Vec<&Key<'a>>| {
+        let mut out = BTreeMap::new();
+        for k in it {
+            // Of two equal keys the first stays, which `collect` does not promise.
+            out.entry(k.clone()).or_insert(Value::Unit);
+        }
+        Value::Map(Rc::new(out))
+    };
     Some(match m {
-        "map_get_or" => return Some(mp.get(&Key(a0.clone())).cloned().unwrap_or_else(|| a1.clone())),
-        "map_merge" => {
+        "map_get_or" => return Some(mp.get(key).cloned().unwrap_or_else(|| a1.clone())),
+        "map_merged" => {
             let mut out = (**mp).clone();
             for (k, v) in other().iter() {
                 out.insert(k.clone(), v.clone());
             }
             Value::Map(Rc::new(out))
         }
-        "set_contains" => Value::Bool(mp.contains_key(&Key(a0.clone()))),
+        "set_contains" => Value::Bool(mp.contains_key(key)),
         "set_len" => Value::Int(mp.len() as i64),
         "set_is_empty" => Value::Bool(mp.is_empty()),
         "set_to_list" => mk(mp.keys().map(|k| k.0.clone()).collect()),
