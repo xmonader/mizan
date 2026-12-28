@@ -1,0 +1,16 @@
+// A mutating method must keep its own `ensures`, which compares with the receiver at entry.
+// expect-fail: M0906
+// expect-stderr: postcondition of `reset` may not hold: ensures `self.n == old(self).n`
+module mutfail @proved
+
+record Counter {
+  n: Int
+}
+
+impl Counter {
+  fn reset(inout self)
+    ensures self.n == old(self).n
+  {
+    self.n = 0
+  }
+}

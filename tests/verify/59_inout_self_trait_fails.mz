@@ -1,0 +1,21 @@
+// `old(self)` in a trait's `ensures` is the receiver at entry: an impl that changes it fails.
+// expect-fail: M0906
+// expect-stderr: may not satisfy the trait's `ensures self.get() == old(self).get()`
+module muttrait @proved
+
+trait Keep {
+  fn get(self) -> Int
+  fn touch(inout self) -> Unit
+    ensures self.get() == old(self).get()
+}
+
+record Counter {
+  n: Int
+}
+
+impl Keep for Counter {
+  fn get(self) -> Int = self.n
+  fn touch(inout self) -> Unit {
+    self.n = 9
+  }
+}

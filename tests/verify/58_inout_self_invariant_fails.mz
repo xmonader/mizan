@@ -1,0 +1,26 @@
+// The invariant of a record is an obligation after a method changed one of its fields in place.
+// expect-fail: M0907
+// expect-stderr: invariant of `Small` may not hold: `count.n < 5`
+module mutinv @proved
+
+record Counter {
+  n: Int
+}
+
+record Small {
+  count: Counter
+  invariant count.n < 5
+}
+
+impl Counter {
+  fn inc(inout self)
+    requires self.n < 1000
+    ensures self.n == old(self).n + 1
+  {
+    self.n += 1
+  }
+}
+
+fn inc_small(inout s: Small) {
+  s.count.inc()
+}
