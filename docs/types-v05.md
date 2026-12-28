@@ -14,6 +14,11 @@
   takes no capabilities, so it is pure. Its initializer may not loop, start tasks, or return early
   (M0131), and constants may not refer to themselves directly or through others (M0130).
   Tests: `151_consts.mz`, `152_const_cycle.mz`.
+- **Calling a function stored in a field.** `r.f(x)` calls the function in field `f` of record `r`; `(r.f)(x)`
+  is the same. Methods come first, and a record with a field declared as a function type cannot have a
+  method of that name (M0104), so there is never a choice to make. A generic field (`get: T`) that
+  happens to hold a function can be called too. Arguments are positional, and contracts cannot call
+  function values (M0501). Tests: `290_field_call.mz`, `291_field_call_errors.mz`.
 - **Values must be used (M0211).** A statement that computes a value and does nothing with it is an
   error: `xs.sort()` returns a new list, `h.update(b)` a new hash, and dropping either does nothing at
   all. `let _ = ...` drops a value on purpose. The rule has two parts:

@@ -1,6 +1,5 @@
 // expect-error: M0104
 // expect-error: M0104
-// expect-error: M0105
 // expect-error: M0701
 // expect-error: M0701
 // expect-error: M0701
@@ -23,7 +22,6 @@
 // expect-stderr: error[M0701]: `G[T]` cannot implement `Ord`
 // expect-stderr: error[M0104]: `H` implements `Ord`, which already gives it `compare`
 // expect-stderr: error[M0701]: `J` cannot implement `Ord`
-// expect-stderr: error[M0105]: no method `k` on type `J`
 trait Ord {
   fn before(self) -> Bool
 }

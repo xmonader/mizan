@@ -1220,7 +1220,10 @@ impl<'p, 'a> Lw<'p, 'a> {
                         self.call_user(&key, None, args, e)
                     }
                 }
-                Some(Res::Closure) => self.call_value(callee, args, e),
+                Some(Res::Closure) => {
+                    let f = self.expr(callee)?;
+                    self.call_value(f, args, e)
+                }
                 Some(Res::Method { self_ty, trait_name: Some(tr), name, .. }) => {
                     let piped = self.p.info.ann.piped_method.contains(&e.id) && !args.is_empty();
                     if piped {
@@ -1235,6 +1238,11 @@ impl<'p, 'a> Lw<'p, 'a> {
             ExprKind::MethodCall { recv, name, args, .. } => match self.res(e.id) {
                 Some(Res::MapEmpty) => self.map_empty(e),
                 Some(Res::IntConv { to, mode }) => self.int_conv(*to, *mode, &args[0].value, e, true),
+                Some(Res::Closure) => {
+                    let rn = self.record_of(&self.ty(recv), e.span)?.name.clone();
+                    let x = self.expr(recv)?;
+                    self.call_value(T::app(q(&format!("{rn}.{name}")), vec![x]), args, e)
+                }
                 Some(Res::BuiltinMut(b)) if (b == "insert" || b == "remove") && map_kv(&self.p.root(&self.ty(recv))).is_some() => self.map_mut(b, recv, args, e),
                 Some(Res::BuiltinMut(b)) if b == "push" && list_elem(&self.p.root(&self.ty(recv))).is_some() => {
                     let r = self.expr(recv)?;
@@ -2244,8 +2252,7 @@ impl<'p, 'a> Lw<'p, 'a> {
     /// with `let` in this function) gives the body read as a pure expression; any other call is
     /// opaque: a fresh result of the call's type (two calls may differ, since the function may
     /// perform effects).
-    fn call_value(&mut self, callee: &Expr, args: &[Arg], e: &Expr) -> R<T> {
-        let fv = self.expr(callee)?;
+    fn call_value(&mut self, fv: T, args: &[Arg], e: &Expr) -> R<T> {
         let mut vals = Vec::new();
         for a in args {
             if a.name.is_some() || a.inout {

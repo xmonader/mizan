@@ -1,0 +1,84 @@
+// expect-output: true false 3 9
+// expect-output: h is done
+// expect-output: temporary is done
+// expect-output: true
+// expect-output: h is done
+// expect-output: 15 false
+// expect-output: 3
+// expect-output: 42 Some("a")
+// expect-output: false [1, 1]
+// expect-output: false true
+// expect-panic: division by zero: 10 / 0
+// A function stored in a field is called as `r.f(x)`.
+record Hooks {
+  name: String
+  before: fn(Int, Int) -> Bool
+  done: fn() -> Unit
+}
+
+record Box[T] {
+  get: T
+}
+
+record Nest {
+  hooks: Hooks
+  make: fn(Int) -> fn(Int) -> Int
+}
+
+impl Hooks {
+  fn sorted(self, a: Int, b: Int) -> String = if self.before(a, b) {
+    "${a} ${b}"
+  } else {
+    "${b} ${a}"
+  }
+}
+
+fn hooks(sys: System, name: String) -> Hooks = Hooks(
+  name: name,
+  before: fn(a, b) => a < b,
+  done: fn() => sys.out.print_line("${name} is done"),
+)
+
+fn push_one(inout xs: List[Int]) -> Int {
+  xs.push(1)
+  xs.len()
+}
+
+fn first_by[T](xs: List[T], h: Box[fn(T, T) -> Bool]) -> Option[T] {
+  var best: Option[T] = None
+  for x in xs {
+    best = match best {
+      None => Some(x)
+      Some(b) => if h.get(x, b) { Some(x) } else { Some(b) }
+    }
+  }
+  best
+}
+
+fn main(sys: System) -> Unit {
+  var h = hooks(sys, name: "h")
+  sys.out.print_line("${h.before(1, 2)} ${(h.before)(2, 1)} ${h.sorted(9, b: 3)}")
+  h.done()
+  hooks(sys, name: "temporary").done()
+  sys.out.print_line("${hooks(sys, name: "t").before(4, 5)}")
+  let n = Nest(hooks: h, make: fn(k) => fn(x) => x * k)
+  n.hooks.done()
+  sys.out.print_line("${n.make(3)(5)} ${[h][0].before(0, 0)}")
+  let b = Box(get: fn(x: Int) => x + 1)
+  sys.out.print_line("${2 |> b.get()}")
+  sys.out.print_line("${b.get(41)} ${first_by(["b", "a", "c"], h: Box(get: fn(x, y) => x < y))}")
+  // The field is read before the arguments run.
+  var xs: List[Int] = []
+  h.before = fn(a, b) => a > b
+  sys.out.print_line("${h.before(push_one(inout xs), push_one(inout xs))} ${xs}")
+  let s = h.before(
+    {
+      h.before = fn(a, b) => true
+      1
+    },
+    2,
+  )
+  sys.out.print_line("${s} ${h.before(1, 2)}")
+  let fail = Box(get: fn(x: Int) => 10 / x)
+  sys.out.print_line("${fail.get(0)}")
+}

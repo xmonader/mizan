@@ -211,6 +211,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
     ck.collect_fns(modules);
     ck.collect_traits_impls(modules);
     ck.check_builtin_impls(modules);
+    ck.check_callable_fields();
     ck.collect_actors(modules);
     ck.check_bodies(modules);
     ck.check_main();
@@ -2995,6 +2996,32 @@ impl<'a> Ck<'a> {
         bounds.into_iter().find_map(|b| self.traits.get(&b).and_then(|t| t.methods.get(name).cloned()).map(|s| (b, s)))
     }
 
+    /// The type of field `name` of the record type `t`.
+    fn record_field(&self, t: &Ty, name: &str) -> Option<Ty> {
+        let Ty::Named(n, args) = t else { return None };
+        let Some(TDef::Record { generics, fields }) = self.types.get(n) else { return None };
+        let (_, ft) = fields.iter().find(|(f, _)| f == name)?;
+        let map: Vec<(String, Ty)> = generics.iter().cloned().zip(args.iter().cloned()).collect();
+        Some(ft.subst(&map))
+    }
+
+    /// `r.f(x)` calls the function in field `f`, so no method may have that name too.
+    fn check_callable_fields(&mut self) {
+        let mut both = Vec::new();
+        for ((_, key), i) in &self.impls {
+            let Some(TDef::Record { fields, .. }) = self.types.get(key) else { continue };
+            for (f, _) in fields.iter().filter(|(_, t)| matches!(t, Ty::Fn(..))) {
+                if let Some((_, d)) = i.methods.get(f) {
+                    both.push((d.name_span, format!("`{key}` has a method `{f}` and a field `{f}` that holds a function: `.{f}(...)` could mean either; rename one")));
+                }
+            }
+        }
+        both.sort_by_key(|(s, _)| (s.file, s.start));
+        for (s, m) in both {
+            self.err("M0104", s, m);
+        }
+    }
+
     fn method(&mut self, e: &'a Expr, rt: Ty, recv: &'a Expr, name: &str, args: &'a [Arg]) -> Ty {
         let rt = self.resolve(&rt);
         match &rt {
@@ -3036,6 +3063,9 @@ impl<'a> Ck<'a> {
         }
         if let Some(t) = self.order_method(e, &rt, name, args) {
             return t;
+        }
+        if let Some(ft) = self.record_field(&rt, name).filter(|t| matches!(self.resolve(t), Ty::Fn(..))) {
+            return self.call_value(e, ft, args);
         }
         if let Some(b) = self.refined_base(&rt) {
             return self.method(e, b, recv, name, args);
@@ -3390,11 +3420,10 @@ impl<'a> Ck<'a> {
                 }
                 return t;
             }
-            Ty::Named(n, args) => match self.types.get(n).cloned() {
-                Some(TDef::Record { generics, fields, .. }) => {
-                    if let Some((_, ft)) = fields.iter().find(|(f, _)| f == name) {
-                        let map: Vec<(String, Ty)> = generics.into_iter().zip(args.iter().cloned()).collect();
-                        return ft.subst(&map);
+            Ty::Named(n, _) => match self.types.get(n).cloned() {
+                Some(TDef::Record { .. }) => {
+                    if let Some(t) = self.record_field(&rt, name) {
+                        return t;
                     }
                 }
                 Some(TDef::Distinct { base }) if name == "value" => {

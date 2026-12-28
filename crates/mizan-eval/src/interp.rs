@@ -1656,6 +1656,20 @@ impl<'a> Interp<'a> {
     fn method_like(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], is_static: bool) -> R<'a, Value<'a>> {
         let res = self.res(e.id);
         match res {
+            // A function in a field: `r.f(x)`.
+            Some(Res::Closure) => {
+                let r = self.eval(recv)?;
+                let ExprKind::MethodCall { name, .. } = &e.kind else { return self.panic(e.span, "internal error: not a field call") };
+                let f = match child(&r, &Seg::Field(name.as_str().into())) {
+                    Ok(f) => f.clone(),
+                    Err(m) => return self.panic(e.span, format!("internal error: {m}")),
+                };
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(self.eval(&a.value)?);
+                }
+                self.call_value(&f, vals, e.span)
+            }
             Some(Res::StaticBuiltin(m)) => {
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {

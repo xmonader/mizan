@@ -2470,6 +2470,11 @@ impl<'a> Gen<'a> {
     /// A child (through runtime accessor result `t`, a non-owning copy) of `parent`.
     fn borrow_from(&mut self, e: &Expr, parent: &Val, t: String) -> Val {
         let sc = self.scalar(e);
+        self.child_of(sc, parent, t)
+    }
+
+    /// `borrow_from` for a child that is a scalar or not.
+    fn child_of(&mut self, sc: bool, parent: &Val, t: String) -> Val {
         if matches!(parent, Val::P(_, K::Own)) {
             self.emit(&format!("call void @mzl_dup(ptr {t})"));
             self.rel(parent);
@@ -3122,28 +3127,33 @@ impl<'a> Gen<'a> {
             Some(Res::ActorNew(n)) => self.actor_new(n, e.span),
             Some(Res::Method { .. }) => self.method_like(e, callee, args, true),
             _ => {
-                let mut xs: Vec<&'a Expr> = vec![callee];
-                xs.extend(args.iter().map(|a| &a.value));
-                let vals = self.eval_list(&xs);
-                let site = self.site(e.span);
-                let f = self.bref(&vals[0]);
-                let t = self.tmpv();
-                if vals.len() == 1 {
-                    self.emit(&format!("call void @mzl_call(ptr {t}, ptr {f}, ptr null, ptr {site})"));
-                } else {
-                    let n = vals.len() - 1;
-                    let taken: Vec<String> = vals[1..].iter().map(|v| self.take(v)).collect();
-                    let arr = self.array(n);
-                    for (i, tv) in taken.iter().enumerate() {
-                        let p = self.elem(&arr, n, i);
-                        self.copy(tv, &p);
-                    }
-                    self.emit(&format!("call void @mzl_call(ptr {t}, ptr {f}, ptr {arr}, ptr {site})"));
-                }
-                self.rel(&vals[0]);
-                Val::P(t, self.kind_of(e))
+                let f = self.expr(callee);
+                self.call_value(e, f, args)
             }
         }
+    }
+
+    /// Call the function value `fv`.
+    fn call_value(&mut self, e: &'a Expr, fv: Val, args: &'a [Arg]) -> Val {
+        let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
+        let fv = if xs.iter().any(|x| self.has_mut(x)) { self.own(fv) } else { fv };
+        let vals = self.eval_list(&xs);
+        let site = self.site(e.span);
+        let f = self.bref(&fv);
+        let t = self.tmpv();
+        if vals.is_empty() {
+            self.emit(&format!("call void @mzl_call(ptr {t}, ptr {f}, ptr null, ptr {site})"));
+        } else {
+            let taken: Vec<String> = vals.iter().map(|v| self.take(v)).collect();
+            let arr = self.array(vals.len());
+            for (i, tv) in taken.iter().enumerate() {
+                let p = self.elem(&arr, vals.len(), i);
+                self.copy(tv, &p);
+            }
+            self.emit(&format!("call void @mzl_call(ptr {t}, ptr {f}, ptr {arr}, ptr {site})"));
+        }
+        self.rel(&fv);
+        Val::P(t, self.kind_of(e))
     }
 
     /// Call a compiled function instance with the interpreter's argument rules: written order,
@@ -3255,6 +3265,15 @@ impl<'a> Gen<'a> {
         let Some(res) = self.res(e.id) else { return self.unsup("M1300", e.span, "this call") };
         let site = self.site(e.span);
         match res {
+            // A function in a field: `r.f(x)`.
+            Res::Closure => {
+                let ExprKind::MethodCall { name, .. } = &e.kind else { return self.unsup("M1300", e.span, "this call") };
+                let r = self.expr(recv);
+                let (fid, p, t) = (self.fid(name), self.bref(&r), self.tmpv());
+                self.emit(&format!("call void @mzl_field(ptr {t}, ptr {p}, i32 {fid}, ptr {site})"));
+                let f = self.child_of(false, &r, t);
+                self.call_value(e, f, args)
+            }
             Res::StaticBuiltin(m) => {
                 if !STATIC_BUILTINS.contains(&m.as_str()) {
                     return self.unsup("M1304", e.span, &format!("the built-in function `{m}`"));

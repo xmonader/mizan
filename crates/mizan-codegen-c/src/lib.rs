@@ -1025,8 +1025,13 @@ impl<'a> Gen<'a> {
 
     /// A child of `parent` read through `access` (a C expression over `parent`'s variable).
     fn borrow_from(&mut self, e: &Expr, parent: CV, access: String) -> CV {
-        let t = self.tmp();
         let sc = self.scalar(e);
+        self.child_of(sc, parent, access)
+    }
+
+    /// `borrow_from` for a child that is a scalar or not.
+    fn child_of(&mut self, sc: bool, parent: CV, access: String) -> CV {
+        let t = self.tmp();
         if parent.k == K::Own {
             self.emit(&format!("{t} = mz_dup({access}); mz_drop({});", parent.c));
             CV { c: t, k: if sc { K::Imm } else { K::Own } }
@@ -2563,21 +2568,27 @@ impl<'a> Gen<'a> {
             Some(Res::ActorNew(n)) => self.actor_new(n, e.span),
             Some(Res::Method { .. }) => self.method_like(e, callee, args, true),
             _ => {
-                let mut xs: Vec<&'a Expr> = vec![callee];
-                xs.extend(args.iter().map(|a| &a.value));
-                let vals = self.eval_list(&xs);
-                let t = self.tmp();
-                let site = self.site(e.span);
-                if vals.len() == 1 {
-                    self.emit(&format!("{t} = mz_call({}, NULL, {site});", vals[0].c));
-                } else {
-                    let taken: Vec<String> = vals[1..].iter().map(|v| self.take(v)).collect();
-                    self.emit(&format!("{{ V av[] = {{{}}}; {t} = mz_call({}, av, {site}); }}", taken.join(", "), vals[0].c));
-                }
-                self.rel(&vals[0]);
-                self.result(e, t)
+                let f = self.expr(callee);
+                self.call_value(e, f, args)
             }
         }
+    }
+
+    /// Call the function value `f`.
+    fn call_value(&mut self, e: &'a Expr, f: CV, args: &'a [Arg]) -> CV {
+        let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
+        let f = if xs.iter().any(|x| self.has_mut(x)) { self.pin(f) } else { f };
+        let vals = self.eval_list(&xs);
+        let t = self.tmp();
+        let site = self.site(e.span);
+        if vals.is_empty() {
+            self.emit(&format!("{t} = mz_call({}, NULL, {site});", f.c));
+        } else {
+            let taken: Vec<String> = vals.iter().map(|v| self.take(v)).collect();
+            self.emit(&format!("{{ V av[] = {{{}}}; {t} = mz_call({}, av, {site}); }}", taken.join(", "), f.c));
+        }
+        self.rel(&f);
+        self.result(e, t)
     }
 
     /// Call a compiled function instance with the interpreter's argument rules: written order,
@@ -2671,6 +2682,14 @@ impl<'a> Gen<'a> {
         }
         let site = self.site(e.span);
         match res {
+            // A function in a field: `r.f(x)`.
+            Res::Closure => {
+                let ExprKind::MethodCall { name, .. } = &e.kind else { return self.unsup("M1009", e.span, "this call") };
+                let r = self.expr(recv);
+                let access = format!("mz_field({}, {}, {site})", r.c, self.fid(name));
+                let f = self.child_of(false, r, access);
+                self.call_value(e, f, args)
+            }
             Res::StaticBuiltin(m) => {
                 if !STATIC_BUILTINS.contains(&m.as_str()) || (cfg!(windows) && os_capability(m.as_str()).is_some()) {
                     return self.unsup("M1004", e.span, &format!("the built-in function `{m}`"));
