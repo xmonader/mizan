@@ -45,7 +45,7 @@ extern int pipe2(int[2], int);
 /* ----- length-carrying byte strings (paths may contain NUL, which no system call may see) ----- */
 typedef struct { char *p; size_t n; } MzS;
 static MzS mz_s_of(const char *p, size_t n) {
-    MzS s; s.p = mz_alloc(n + 1); if (n) memcpy(s.p, p, n); s.p[n] = 0; s.n = n;
+    MzS s; s.p = mz_galloc(n + 1); if (n) memcpy(s.p, p, n); s.p[n] = 0; s.n = n;
     return s;
 }
 static MzS mz_s_val(V v) { return v.t == T_STR ? mz_s_of(STR(v)->s, (size_t)STR(v)->len) : mz_s_of("", 0); }
@@ -77,11 +77,12 @@ static int64_t mz_nclock, mz_nrng, mz_nenv, mz_nroot, mz_nfake_random;
 
 /* `counter` NULL: the caller sets `id`. */
 static MzOs *mz_os_new(int kind, int64_t *counter) {
-    MzOs *o = mz_alloc(sizeof *o);
+    MzOs *o = mz_galloc(sizeof *o);
     memset(o, 0, sizeof *o);
-    o->h.rc = 1; o->kind = kind;
+    o->h.rc = MZ_SHARED + 1; o->kind = kind;
     if (counter) o->id = __atomic_fetch_add(counter, 1, __ATOMIC_RELAXED);
     pthread_mutex_init(&o->mu, NULL);
+    mz_got(mz_obj(T_OS, o));
     return o;
 }
 static void mz_store_release(MzStore *s) {
@@ -306,7 +307,7 @@ static void mz_random_fill(V r, unsigned char *p, int64_t n, const char *site) {
 /* A buffer of `n * per` bytes for `what`, never NULL; panics on a length that cannot be had. */
 static unsigned char *mz_random_buffer(int64_t n, int64_t per, const char *what, const char *site) {
     if (n < 0) mz_panicf(site, "SecureRandom.%s: length %lld is negative", what, (long long)n);
-    unsigned char *p = n <= PTRDIFF_MAX / per ? malloc(n ? (size_t)(n * per) : 1) : NULL;
+    unsigned char *p = n <= PTRDIFF_MAX / per ? mz_try_alloc((size_t)(n * per)) : NULL;
     if (!p) mz_panicf(site, "SecureRandom.%s: cannot allocate %lld bytes", what, (long long)n);
     return p;
 }
@@ -367,7 +368,7 @@ static V mz_s_env_fake(V a0, V a1, const char *site) {
     (void)a1; (void)site;
     MzOs *o = mz_os_new(OK_ENV, &mz_nenv);
     o->nenv = VEC(a0)->len;
-    o->env = mz_alloc((size_t)o->nenv * sizeof *o->env);
+    o->env = mz_galloc((size_t)o->nenv * sizeof *o->env);
     for (int64_t i = 0; i < o->nenv; i++) {
         MzVec *p = VEC(VEC(a0)->a[i]);
         o->env[i].k = mz_s_val(p->a[0]);
@@ -394,12 +395,12 @@ static V mz_b_env_vars(V r, V a0, V a1, const char *site) {
     MzPair *p; int64_t n = 0;
     if (r.t == T_OS) {
         MzOs *o = OSO(r);
-        p = mz_alloc((size_t)o->nenv * sizeof *p);
+        p = mz_galloc((size_t)o->nenv * sizeof *p);
         for (; n < o->nenv; n++) { p[n].k = mz_s_of(o->env[n].k.p, o->env[n].k.n); p[n].v = mz_s_of(o->env[n].v.p, o->env[n].v.n); }
     } else {
         int64_t all = 0;
         while (mz_environ[all]) all++;
-        p = mz_alloc((size_t)all * sizeof *p);
+        p = mz_galloc((size_t)all * sizeof *p);
         for (int64_t i = 0; i < all; i++) {
             const char *e = mz_environ[i];
             /* as Rust: a name may begin with `=`; an entry without one later is skipped */
@@ -441,7 +442,7 @@ static MzEnt *mz_ent(MzStore *s, const char *k, size_t n, int make) {
         size_t live = 0, cap = 16;
         for (size_t j = 0; j < s->cap; j++) if (s->t[j] && (s->t[j]->file || s->t[j]->dir)) live++;
         while ((live + 1) * 4 > cap) cap *= 2;
-        MzEnt **t = mz_alloc(cap * sizeof *t);
+        MzEnt **t = mz_galloc(cap * sizeof *t);
         memset(t, 0, cap * sizeof *t);
         s->used = 0;
         for (size_t j = 0; j < s->cap; j++) {
@@ -456,7 +457,7 @@ static MzEnt *mz_ent(MzStore *s, const char *k, size_t n, int make) {
         s->t = t; s->cap = cap;
         for (i = h & (cap - 1); s->t[i]; i = (i + 1) & (cap - 1)) {}
     }
-    MzEnt *e = mz_alloc(sizeof *e);
+    MzEnt *e = mz_galloc(sizeof *e);
     memset(e, 0, sizeof *e);
     MzS key = mz_s_of(k, n);
     e->k = key.p; e->kn = n; e->h = h;
@@ -467,7 +468,7 @@ static void mz_ent_append(MzEnt *e, const char *p, size_t n) {
     if (e->len + n > e->cap) {
         size_t cap = e->cap ? e->cap : 16;
         while (e->len + n > cap) cap *= 2;
-        e->data = mz_realloc(e->data, cap);
+        e->data = mz_grealloc(e->data, cap);
         e->cap = cap;
     }
     if (n) memcpy(e->data + e->len, p, n);
@@ -596,7 +597,7 @@ static int mz_slurp(const char *p, MzSB *b) {
     int fd = mz_open(p, O_RDONLY);
     if (fd < 0) return errno;
     sb_init(b);
-    char *buf = mz_alloc(65536);
+    char *buf = mz_galloc(65536);
     int e = 0;
     for (;;) {
         ssize_t k = read(fd, buf, 65536);
@@ -672,7 +673,7 @@ static int mz_isdir(const char *p) { struct stat st; return stat(p, &st) == 0 &&
 /* Rust's `create_dir_all`; an errno on failure. */
 static int mz_mkdirs(const char *path, size_t n) {
     if (!n) return 0;
-    char *p = mz_alloc(n + 1);
+    char *p = mz_galloc(n + 1);
     memcpy(p, path, n + 1);
     /* climb while the parent is missing, remembering each path to create on the way down */
     size_t *todo = NULL, ntodo = 0, cap = 0, k = n;
@@ -685,9 +686,9 @@ static int mz_mkdirs(const char *path, size_t n) {
         p[k] = save;
         if (!r) break;
         if (r != ENOENT) { e = r; break; }
-        if (ntodo == cap) { cap = cap ? cap * 2 : 16; todo = mz_realloc(todo, cap * sizeof *todo); }
+        if (ntodo == cap) { cap = cap ? cap * 2 : 16; todo = mz_grealloc(todo, cap * sizeof *todo); }
         todo[ntodo++] = k;
-        char *q = mz_alloc(k + 1);
+        char *q = mz_galloc(k + 1);
         memcpy(q, p, k); q[k] = 0;
         size_t qn = k;
         int up = mz_path_pop(q, &qn);
@@ -714,7 +715,7 @@ static V mz_list_dir_at(const char *p, const MzS *shown) {
     struct dirent *e;
     while ((e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        if (n == cap) { cap = cap ? cap * 2 : 16; names = mz_realloc(names, cap * sizeof *names); }
+        if (n == cap) { cap = cap ? cap * 2 : 16; names = mz_grealloc(names, cap * sizeof *names); }
         /* `to_string_lossy` */
         V s = mz_utf8_lossy((const unsigned char *)e->d_name, (int64_t)strlen(e->d_name));
         names[n++] = mz_s_val(s);
@@ -749,7 +750,7 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
             if (!x || (!x->file && !x->dir) || x->kn <= pre) continue;
             if (pre && (memcmp(x->k, k->p, k->n) || x->k[k->n] != '/')) continue;
             if (memchr(x->k + pre, '/', x->kn - pre)) continue;
-            if (n == cap) { cap = cap ? cap * 2 : 16; names = mz_realloc(names, cap * sizeof *names); }
+            if (n == cap) { cap = cap ? cap * 2 : 16; names = mz_grealloc(names, cap * sizeof *names); }
             names[n].p = x->k + pre; names[n].n = x->kn - pre; n++;
         }
         out = mz_names_list(names, n, 0);
@@ -902,7 +903,7 @@ static V mz_os_read_only(V r) {
 }
 static V mz_s_fs_fake(V a0, V a1, const char *site) {
     (void)a0; (void)a1; (void)site;
-    MzStore *s = mz_alloc(sizeof *s);
+    MzStore *s = mz_galloc(sizeof *s);
     memset(s, 0, sizeof *s);
     s->rc = 1;
     pthread_mutex_init(&s->mu, NULL);
@@ -933,7 +934,7 @@ static V mz_b_fs_under(V r, V a0, V a1, const char *site) {
         if (t.n && t.p[0] == '/') sb_put(&abs, t.p, t.n);
         else {
             for (size_t n = 4096;; n *= 2) {
-                cwd = mz_realloc(cwd, n);
+                cwd = mz_grealloc(cwd, n);
                 if (getcwd(cwd, n)) break;
                 if (errno != ERANGE) { free(cwd); cwd = NULL; break; }
             }
@@ -1003,7 +1004,7 @@ unlock:
     if (err) return err;
     fflush(stdout);
     struct pollfd pf[2] = {{o[0], POLLIN, 0}, {e[0], POLLIN, 0}};
-    char *buf = mz_alloc(65536);
+    char *buf = mz_galloc(65536);
     for (int live = 2; live;) {
         if (poll(pf, 2, -1) < 0) { if (errno == EINTR) continue; err = errno; break; }
         for (int i = 0; i < 2; i++) {
@@ -1033,7 +1034,7 @@ static V mz_b_process_run(V r, V a0, V a1, const char *site) {
     if (nul) {
         result = mz_io_fail(&cmd, "nul byte found in provided data");
     } else {
-        char **argv = mz_alloc((size_t)(n + 2) * sizeof *argv);
+        char **argv = mz_galloc((size_t)(n + 2) * sizeof *argv);
         argv[0] = cmd.p;
         for (int64_t i = 0; i < n; i++) argv[i + 1] = STR(VEC(a1)->a[i])->s;
         argv[n + 1] = NULL;

@@ -536,7 +536,11 @@ static V mz_s_bytes_zeros(V a0, V a1, const char *site) {
     int64_t n = mz_toi(a0);
     if (n < 0) mz_panicf(site, "Bytes.zeros: length %lld is negative", (long long)n);
     unsigned char *p = NULL;
-    if (n && ((uint64_t)n > (uint64_t)PTRDIFF_MAX || !(p = calloc((size_t)n, 1)))) mz_panicf(site, "Bytes.zeros: cannot allocate %lld bytes", (long long)n);
+    if (n && (uint64_t)n <= (uint64_t)PTRDIFF_MAX) {
+        if (mz_reg) { p = mz_try_alloc((size_t)n); if (p) memset(p, 0, (size_t)n); }
+        else p = calloc((size_t)n, 1);
+    }
+    if (n && !p) mz_panicf(site, "Bytes.zeros: cannot allocate %lld bytes", (long long)n);
     MzBytes *b = mz_bytes_new(n, 0);
     b->p = p; b->cap = n;
     return mz_obj(T_BYTES, b);

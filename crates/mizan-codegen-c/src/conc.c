@@ -27,7 +27,8 @@
  *
  * Panics inside tasks, scope bodies and actor handlers are caught with `setjmp`/`longjmp`
  * (`MzCatch`); a caught panic is its rendered text, re-raised unchanged where the interpreter
- * re-raises it. Objects left live by a caught panic are leaked, never freed twice. On wasm32-wasi
+ * re-raises it. What the frames it left still held is released at the end of a task with a region
+ * (runtime.c, "regions"), and leaks elsewhere, where the panic ends the program. On wasm32-wasi
  * tasks are WebAssembly continuations and panics are handled without unwinding (wasm_tasks.c). */
 #ifdef MZ_THREADS
 /* Task contexts. On x86-64 and AArch64 (Linux, macOS, the BSDs) a task switch is the small
@@ -172,18 +173,26 @@ static void mz_ctx_swap(MzCtx *save, MzCtx *load) {
 
 #define MZ_TASK_KEY ((int64_t)1 << 40)
 #define MZ_ACTOR_KEY ((int64_t)1 << 41)
+#ifndef MZ_TASK_STACK
 #define MZ_TASK_STACK ((size_t)64 << 20)
+#endif
 static const char MZ_CANCELLED[] = "task cancelled: another task of its scope failed";
+static const char MZ_STOPPED[] = "task cancelled: its scope was cancelled";
 
 typedef struct MzTask {
+    int id;
+    int refs; /* the scope's list, and the `Task` value until its last copy drops */
     char *name;
-    int waiting, done, cancelled, has_result;
+    int waiting, done, has_result;
+    int cancelled; /* 1 because a sibling failed, 2 by `s.cancel()` */
+    int isolated;
     char *what;
     int64_t *keys;
     int nkeys;
     int64_t until; /* monotonic ns, or -1 */
     V fn, result;
-    char *panic; /* rendered panic text */
+    char *panic; /* rendered panic text; of an isolated task only one that is not contained */
+    MzRegion *reg, *cur; /* its region; the running one while the task is switched out */
     const char *site;
 #ifdef MZ_THREADS
     MzCtx ctx; /* while the task is switched out */
@@ -198,6 +207,7 @@ typedef struct MzTask {
     /* parallel schedule: started by worker `worker` (-1 before), lock depth while parked */
     int started, worker, lockn;
     void *fiber;
+    int cont; /* wasm: its continuation + 1 (wasm_tasks.c) */
     struct MzScope *scope;
 } MzTask;
 static void mz_fail_siblings(MzTask *t);
@@ -206,7 +216,7 @@ typedef struct { int *a; int head, len, cap; } MzRing;
 static void mz_ring_grow(MzRing *r) {
     if (r->len < r->cap) return;
     int nc = r->cap ? r->cap * 2 : 16;
-    int *q = mz_alloc((size_t)nc * sizeof *q);
+    int *q = mz_galloc((size_t)nc * sizeof *q);
     for (int i = 0; i < r->len; i++) q[i] = r->a[(r->head + i) % r->cap];
     free(r->a); r->a = q; r->cap = nc; r->head = 0;
 }
@@ -214,8 +224,8 @@ static void mz_ring_back(MzRing *r, int i) { mz_ring_grow(r); r->a[(r->head + r-
 static void mz_ring_front(MzRing *r, int i) { mz_ring_grow(r); r->head = (r->head + r->cap - 1) % r->cap; r->a[r->head] = i; r->len++; }
 static int mz_ring_pop(MzRing *r) { int i = r->a[r->head]; r->head = (r->head + 1) % r->cap; r->len--; return i; }
 
-static MzTask **mz_tk;
-static int mz_ntk, mz_captk;
+static MzTask **mz_tk; /* the tasks that still matter to someone, by id */
+static int mz_ntk, mz_captk, mz_next_task;
 static _Thread_local int mz_run_id;
 static MzRing mz_rq;
 static char *mz_deadlock;
@@ -256,41 +266,55 @@ static int64_t mz_now_ns(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
-static char *mz_dupstr(const char *s) { size_t n = strlen(s) + 1; char *p = mz_alloc(n); memcpy(p, s, n); return p; }
+static char *mz_dupstr(const char *s) { size_t n = strlen(s) + 1; char *p = mz_galloc(n); memcpy(p, s, n); return p; }
 static char *mz_fmt(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
     int n = vsnprintf(NULL, 0, fmt, ap);
     va_end(ap);
-    char *p = mz_alloc((size_t)n + 1);
+    char *p = mz_galloc((size_t)n + 1);
     va_start(ap, fmt); vsnprintf(p, (size_t)n + 1, fmt, ap); va_end(ap);
     return p;
 }
-/* `f.mz:3:7` from a rendered site (`  --> f.mz:3:7\n...`). */
+/* Where the location starts in a rendered panic, after its message; or in a rendered site. */
+static const char *mz_loc_at(const char *text) {
+    const char *p = strncmp(text, "  --> ", 6) ? strstr(text, "\n  --> ") : text;
+    return p && *p == '\n' ? p + 1 : p;
+}
+/* `f.mz:3:7` from a rendered site (`  --> f.mz:3:7\n...`) or panic. */
 static char *mz_loc(const char *site) {
-    const char *p = strstr(site, "--> ");
+    const char *p = mz_loc_at(site);
     if (!p) return mz_dupstr("");
-    p += 4;
+    p += 6;
     const char *e = strchr(p, '\n');
     size_t n = e ? (size_t)(e - p) : strlen(p);
-    char *s = mz_alloc(n + 1); memcpy(s, p, n); s[n] = 0;
+    char *s = mz_galloc(n + 1); memcpy(s, p, n); s[n] = 0;
     return s;
 }
-/* The message line of a rendered panic. */
+/* The message of a rendered panic. */
 static char *mz_panic_msg(const char *text) {
     const char *p = text;
     if (!strncmp(p, "panic: ", 7)) p += 7;
-    const char *e = strchr(p, '\n');
+    const char *l = mz_loc_at(p), *e = l && l > p ? l - 1 : strchr(p, '\n');
     size_t n = e ? (size_t)(e - p) : strlen(p);
-    char *s = mz_alloc(n + 1); memcpy(s, p, n); s[n] = 0;
+    char *s = mz_galloc(n + 1); memcpy(s, p, n); s[n] = 0;
     return s;
 }
+/* A text builder outside any region, for texts another task may free. */
+static void sb_ginit(MzSB *b) { b->cap = 32; b->n = 0; b->p = mz_galloc(32); }
+/* Panic with a message this frees. */
+static MZ_NORET void mz_panic_own(const char *site, char *msg) {
+    MzSB b; sb_ginit(&b);
+    sb_puts(&b, "panic: "); sb_puts(&b, msg); sb_ch(&b, '\n'); sb_puts(&b, site);
+    free(msg);
+    mz_die(&b);
+}
 static MZ_NORET void mz_rethrow(const char *text) {
-    MzSB b; sb_init(&b); sb_puts(&b, text);
+    MzSB b; sb_ginit(&b); sb_puts(&b, text);
     mz_die(&b);
 }
 /* A failed blocking operation as a panic: the first line is the message, the rest are notes. */
 static MZ_NORET void mz_block_panic(const char *msg, const char *site) {
-    MzSB b; sb_init(&b);
+    MzSB b; sb_ginit(&b);
     const char *nl = strchr(msg, '\n');
     sb_puts(&b, "panic: ");
     sb_put(&b, msg, nl ? (size_t)(nl - msg) : strlen(msg));
@@ -303,38 +327,77 @@ static MZ_NORET void mz_block_panic(const char *msg, const char *site) {
     mz_die(&b);
 }
 
-/* Mark `v` and everything it reaches as shared, before it crosses to another task in the
- * parallel schedule. Only the task that owns an unshared object can reach it, so the plain
- * writes here race with nothing; an object already shared has shared children. */
+/* The C stack of a task. */
+static char *mz_stack_new(void) { return mz_galloc(MZ_TASK_STACK); }
+static void mz_stack_free(char *p) { free(p); }
+
+/* `v` and its buffers leave the running region's list (an object made elsewhere is on none). */
+static void mz_detach1(void *p) { if (MZ_TRACKED(p)) mz_unlink(MZ_BLK(p)); }
+static void mz_detach(V v) {
+    mz_detach1(v.u.o);
+    switch (v.t) {
+    case T_LIST: case T_TUPLE: case T_ARGS: mz_detach1(VEC(v)->a); break;
+    case T_MAP: mz_detach1(MAP(v)->k); mz_detach1(MAP(v)->v); break;
+    case T_BYTES: mz_detach1(BYT(v)->p); break;
+    default: break;
+    }
+}
+static void mz_share(V v);
+/* `c` is a child of an object that was just shared: the reference is that object's from now on. */
+static void mz_share_child(V c) { mz_share(c); mz_give(c); }
+/* Mark `v` and everything it reaches as shared, before it crosses to another task. Only the task
+ * that owns an unshared object can reach it, so the plain writes here race with nothing; an
+ * object already shared has shared children. */
 static void mz_share(V v) {
     if (!ISHEAP(v)) return;
     MzObj *o = v.u.o;
     int64_t rc = MZ_RC_LOAD(o);
     if (rc < 0 || rc >= MZ_SHARED) return;
     o->rc = rc + MZ_SHARED;
+    if (mz_reg) { mz_detach(v); mz_led(v, rc); }
     switch (v.t) {
-    case T_LIST: case T_TUPLE: case T_ARGS: for (int64_t i = 0; i < VEC(v)->len; i++) mz_share(VEC(v)->a[i]); break;
-    case T_MAP: for (int64_t i = 0; i < MAP(v)->len; i++) { mz_share(MAP(v)->k[i]); mz_share(MAP(v)->v[i]); } break;
-    case T_REC: case T_VAR: for (int i = 0; i < AGG(v)->d->n; i++) mz_share(AGG(v)->f[i]); break;
-    case T_DYN: mz_share(DYN(v)->v); break;
-    case T_FUNC: for (int i = 0; i < ((MzFn *)o)->n; i++) mz_share(((MzFn *)o)->env[i]); break;
+    case T_LIST: case T_TUPLE: case T_ARGS: for (int64_t i = 0; i < VEC(v)->len; i++) mz_share_child(VEC(v)->a[i]); break;
+    case T_MAP: for (int64_t i = 0; i < MAP(v)->len; i++) { mz_share_child(MAP(v)->k[i]); mz_share_child(MAP(v)->v[i]); } break;
+    case T_REC: case T_VAR: for (int i = 0; i < AGG(v)->d->n; i++) mz_share_child(AGG(v)->f[i]); break;
+    case T_DYN: mz_share_child(DYN(v)->v); break;
+    case T_FUNC: for (int i = 0; i < ((MzFn *)o)->n; i++) mz_share_child(((MzFn *)o)->env[i]); break;
     default: break;
     }
 }
-/* Prepare `v` to cross to another task: nothing in the deterministic schedule (one thread). */
-static void mz_cross(V v) { if (mz_par > 0) mz_share(v); }
+/* Prepare `v` to cross to another task (in both schedules: a region needs to know). */
+static void mz_cross(V v) { mz_share(v); }
 
-static int mz_task_new(char *name) {
+/* The task `id`, or NULL once it is forgotten. */
+static MzTask *mz_task(int id) {
+    int lo = 0, hi = mz_ntk;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (mz_tk[mid]->id < id) lo = mid + 1; else hi = mid;
+    }
+    return lo < mz_ntk && mz_tk[lo]->id == id ? mz_tk[lo] : NULL;
+}
+static MzTask *mz_task_new(char *name) {
     if (mz_ntk == mz_captk) {
         mz_captk = mz_captk ? mz_captk * 2 : 16;
-        mz_tk = mz_realloc(mz_tk, (size_t)mz_captk * sizeof *mz_tk);
+        mz_tk = mz_grealloc(mz_tk, (size_t)mz_captk * sizeof *mz_tk);
     }
-    MzTask *t = mz_alloc(sizeof *t);
+    MzTask *t = mz_galloc(sizeof *t);
     memset(t, 0, sizeof *t);
-    t->name = name; t->until = -1; t->fn = MZ_UNIT; t->result = MZ_UNIT; t->worker = -1;
-    mz_tk[mz_ntk] = t;
-    return mz_ntk++;
+    t->id = mz_next_task++; t->name = name; t->until = -1; t->fn = MZ_UNIT; t->result = MZ_UNIT; t->worker = -1;
+    mz_tk[mz_ntk++] = t;
+    return t;
 }
+/* Forget `t` once it has finished, left its stack and nobody refers to it (the lock is held). */
+static void mz_task_reap(MzTask *t) {
+    if (t->refs || !t->done || (mz_par > 0 && t->stack)) return;
+    int i = 0, hi = mz_ntk;
+    while (i < hi) { int mid = i + (hi - i) / 2; if (mz_tk[mid]->id < t->id) i = mid + 1; else hi = mid; }
+    memmove(mz_tk + i, mz_tk + i + 1, (size_t)(mz_ntk - i - 1) * sizeof *mz_tk);
+    mz_ntk--;
+    mz_drop_own(t->result);
+    free(t->name); free(t->panic); free(t->turns); mz_stack_free(t->stack); free(t);
+}
+static void mz_task_unref(MzTask *t) { t->refs--; mz_task_reap(t); }
 static int64_t mz_par_threads(void) {
     const char *e = getenv("MIZAN_THREADS");
     long n = e ? strtol(e, NULL, 10) : 0;
@@ -351,7 +414,7 @@ static int64_t mz_par_threads(void) {
 static void mz_ready(int i) {
 #ifdef MZ_THREADS
     if (mz_par > 0) {
-        MzWorker *w = mz_wk[mz_tk[i]->worker];
+        MzWorker *w = mz_wk[mz_task(i)->worker];
         mz_ring_back(&w->rq, i);
         mz_nready++;
         if (w->sleeping) { w->sleeping = 0; pthread_cond_signal(&w->cv); }
@@ -363,10 +426,10 @@ static void mz_ready(int i) {
 static void mz_switch(int to) {
     int me = mz_run_id;
     if (to == me) return;
-    MzTask *a = mz_tk[me], *b = mz_tk[to];
-    a->catch_top = mz_catch_top; a->depth = mz_depth; a->hdepth = mz_hdepth; a->ds = mz_ds;
+    MzTask *a = mz_task(me), *b = mz_task(to);
+    a->catch_top = mz_catch_top; a->depth = mz_depth; a->hdepth = mz_hdepth; a->ds = mz_ds; a->cur = mz_reg;
     mz_run_id = to;
-    mz_catch_top = b->catch_top; mz_depth = b->depth; mz_hdepth = b->hdepth; mz_ds = b->ds;
+    mz_catch_top = b->catch_top; mz_depth = b->depth; mz_hdepth = b->hdepth; mz_ds = b->ds; mz_reg = b->cur;
 #ifdef MZ_THREADS
     mz_ctx_swap(&a->ctx, &b->ctx);
 #elif defined(MZ_WASM_TASKS)
@@ -382,17 +445,18 @@ static void mz_wake(int64_t key) {
         MzTask *t = mz_tk[i];
         if (!t->waiting) continue;
         for (int k = 0; k < t->nkeys; k++)
-            if (t->keys[k] == key) { mz_clear_wait(t); mz_ready(i); break; }
+            if (t->keys[k] == key) { mz_clear_wait(t); mz_ready(t->id); break; }
     }
 }
 static const char *mz_outcome(int me) {
     if (mz_deadlock) return mz_deadlock;
-    if (mz_tk[me]->cancelled) return MZ_CANCELLED;
+    int c = mz_task(me)->cancelled;
+    if (c) return c == 1 ? MZ_CANCELLED : MZ_STOPPED;
     return NULL;
 }
 static void mz_expire(int64_t now) {
     for (int i = 0; i < mz_ntk && mz_ntimed; i++)
-        if (mz_tk[i]->waiting && mz_tk[i]->until >= 0 && mz_tk[i]->until <= now) { mz_clear_wait(mz_tk[i]); mz_ready(i); }
+        if (mz_tk[i]->waiting && mz_tk[i]->until >= 0 && mz_tk[i]->until <= now) { mz_clear_wait(mz_tk[i]); mz_ready(mz_tk[i]->id); }
 }
 static int64_t mz_earliest(void) {
     int64_t u = -1;
@@ -404,13 +468,13 @@ static int64_t mz_earliest(void) {
  * report. Returns 0 when no task waits. */
 static int mz_deadlock_wake(void) {
     int any = 0;
-    MzSB b; sb_init(&b); sb_puts(&b, "deadlock: every task is blocked");
+    MzSB b; sb_ginit(&b); sb_puts(&b, "deadlock: every task is blocked");
     for (int i = 0; i < mz_ntk; i++)
         if (mz_tk[i]->waiting) { any = 1; sb_ch(&b, '\n'); sb_puts(&b, mz_tk[i]->name); sb_puts(&b, " waits to "); sb_puts(&b, mz_tk[i]->what); }
     if (!any) { free(b.p); return 0; }
     if (!mz_deadlock) mz_deadlock = sb_cstr(&b); else free(b.p);
     for (int i = 0; i < mz_ntk; i++)
-        if (mz_tk[i]->waiting) { mz_clear_wait(mz_tk[i]); mz_ready(i); }
+        if (mz_tk[i]->waiting) { mz_clear_wait(mz_tk[i]); mz_ready(mz_tk[i]->id); }
     return 1;
 }
 
@@ -420,23 +484,23 @@ static int mz_deadlock_wake(void) {
  * it is still switching out. */
 static void mz_park(void) {
     int me = mz_run_id;
-    MzTask *t = mz_tk[me];
+    MzTask *t = mz_task(me);
     MzWorker *w = mz_w;
-    t->catch_top = mz_catch_top; t->depth = mz_depth; t->hdepth = mz_hdepth; t->lockn = mz_lockn; t->ds = mz_ds;
+    t->catch_top = mz_catch_top; t->depth = mz_depth; t->hdepth = mz_hdepth; t->lockn = mz_lockn; t->ds = mz_ds; t->cur = mz_reg;
     mz_lockn = 0;
     pthread_mutex_unlock(&mz_lk);
     MZ_FIBER_TO(w->fiber);
     mz_ctx_swap(&t->ctx, &w->sched);
     pthread_mutex_lock(&mz_lk);
-    mz_lockn = t->lockn; mz_catch_top = t->catch_top; mz_depth = t->depth; mz_hdepth = t->hdepth; mz_ds = t->ds; mz_run_id = me;
+    mz_lockn = t->lockn; mz_catch_top = t->catch_top; mz_depth = t->depth; mz_hdepth = t->hdepth; mz_ds = t->ds; mz_reg = t->cur; mz_run_id = me;
 }
 static void mz_task_main(int id);
 /* Run task `id` on worker `w` until it parks (the lock is held before and after). */
 static void mz_run_task(MzWorker *w, int id) {
-    MzTask *t = mz_tk[id];
+    MzTask *t = mz_task(id);
     if (!t->started) {
         t->started = 1; t->worker = w->id;
-        t->stack = mz_alloc(MZ_TASK_STACK);
+        t->stack = mz_stack_new();
         mz_ctx_make(&t->ctx, t->stack, MZ_TASK_STACK, id);
         t->fiber = MZ_FIBER_NEW();
     }
@@ -447,20 +511,29 @@ static void mz_run_task(MzWorker *w, int id) {
     mz_ctx_swap(&w->sched, &t->ctx);
     pthread_mutex_lock(&mz_lk);
     mz_nrun--;
-    if (t->done && t->stack) { free(t->stack); t->stack = NULL; MZ_FIBER_FREE(t->fiber); t->fiber = NULL; }
+    mz_reg = NULL; /* the scheduler itself is in no region */
+    if (t->done && t->stack) {
+        mz_stack_free(t->stack); t->stack = NULL;
+        MZ_FIBER_FREE(t->fiber); t->fiber = NULL;
+        mz_lockn = 1; /* dropping its result may close channels */
+        mz_task_reap(t);
+        mz_lockn = 0;
+    }
 }
 /* A task cancelled before any worker started it finishes without running (the lock is held;
  * dropping its function may close channels, so the drop runs as if under `mz_lock`). */
+static int mz_holds_nothing(MzTask *t);
 static void mz_skip_task(int id) {
-    MzTask *t = mz_tk[id];
-    MzSB b; sb_init(&b);
-    sb_puts(&b, "panic: "); sb_puts(&b, MZ_CANCELLED); sb_ch(&b, '\n'); sb_puts(&b, t->site);
+    MzTask *t = mz_task(id);
+    MzSB b; sb_ginit(&b);
+    sb_puts(&b, "panic: "); sb_puts(&b, t->cancelled == 1 ? MZ_CANCELLED : MZ_STOPPED); sb_ch(&b, '\n'); sb_puts(&b, t->site);
     t->panic = sb_cstr(&b);
     t->has_result = 1; t->started = 1;
     V f = t->fn; t->fn = MZ_UNIT;
     mz_lockn = 1;
     mz_drop(f);
     mz_lockn = 0;
+    if (t->reg) { mz_region_end(t->reg); t->reg = NULL; }
     t->done = 1;
     mz_wake(MZ_TASK_KEY + id);
 }
@@ -472,7 +545,7 @@ static void mz_wloop(MzWorker *w) {
         int id = -1;
         if (w->rq.len) id = mz_ring_pop(&w->rq);
         else if (mz_nq.len) id = mz_ring_pop(&mz_nq);
-        if (id >= 0 && !mz_tk[id]->started && mz_tk[id]->cancelled) { mz_nready--; mz_skip_task(id); continue; }
+        if (id >= 0 && !mz_task(id)->started && mz_task(id)->cancelled && mz_holds_nothing(mz_task(id))) { mz_nready--; mz_skip_task(id); continue; }
         if (id >= 0) { mz_nready--; mz_run_task(w, id); continue; }
         if (!mz_nrun && !mz_nready && !mz_ntimed && mz_deadlock_wake()) continue;
         w->sleeping = 1;
@@ -505,12 +578,12 @@ static void *mz_wthread(void *p) {
 static void mz_par_init(void) {
     int n = (int)mz_par_threads();
     if (n > 1024) n = 1024;
-    mz_wk = mz_alloc(sizeof *mz_wk * (size_t)n);
+    mz_wk = mz_galloc(sizeof *mz_wk * (size_t)n);
     pthread_condattr_t ca;
     pthread_condattr_init(&ca);
     pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
     for (int k = 0; k < n; k++) {
-        MzWorker *w = mz_alloc(sizeof *w);
+        MzWorker *w = mz_galloc(sizeof *w);
         memset(w, 0, sizeof *w);
         w->id = k;
         pthread_cond_init(&w->cv, &ca);
@@ -520,7 +593,7 @@ static void mz_par_init(void) {
     mz_nwk = n;
     MzWorker *w0 = mz_wk[0];
     size_t ss = (size_t)1 << 20;
-    w0->sstack = mz_alloc(ss);
+    w0->sstack = mz_galloc(ss);
     mz_ctx_make(&w0->sched, w0->sstack, ss, -1);
     w0->fiber = MZ_FIBER_NEW();
     mz_w = w0;
@@ -596,10 +669,10 @@ static const char *mz_start(int child) {
     return mz_outcome(me);
 }
 static void mz_set_wait(char *what, int64_t *keys, int n, int64_t until) {
-    MzTask *t = mz_tk[mz_run_id];
+    MzTask *t = mz_task(mz_run_id);
     t->waiting = 1; t->what = what; t->nkeys = n; t->until = until;
     if (until >= 0) mz_ntimed++;
-    t->keys = mz_alloc(sizeof(int64_t) * (size_t)(n ? n : 1));
+    t->keys = mz_galloc(sizeof(int64_t) * (size_t)(n ? n : 1));
     if (n) memcpy(t->keys, keys, sizeof(int64_t) * (size_t)n);
 }
 static const char *mz_block(char *what, int64_t *keys, int n, int64_t until) {
@@ -612,61 +685,140 @@ static const char *mz_block(char *what, int64_t *keys, int n, int64_t until) {
 }
 static void mz_block_on(char *what, int64_t *keys, int n, int64_t until, const char *site) {
     if (mz_hdepth > 0) {
-        MzSB b; sb_init(&b);
+        MzSB b; sb_ginit(&b);
         sb_puts(&b, "panic: an actor handler cannot block: it would "); sb_puts(&b, what); sb_ch(&b, '\n'); sb_puts(&b, site);
+        free(what);
         mz_die(&b);
     }
     const char *e = mz_block(what, keys, n, until);
     if (e) mz_block_panic(e, site);
 }
-static void mz_cancel(int id) {
-    MzTask *t = mz_tk[id];
-    if (t->done) return;
-    t->cancelled = 1;
-    if (t->waiting) { mz_clear_wait(t); mz_ready(id); }
+/* Cancel `t`: the operation it is blocked in fails, and every later one. A task that waits at the
+ * end of a scope of its own cancels that scope's tasks when it wakes (`mz_scope_end`). */
+static void mz_cancel(MzTask *t, int why) {
+    if (t->has_result || t->cancelled) return;
+    t->cancelled = why;
+    if (t->waiting) { mz_clear_wait(t); mz_ready(t->id); }
 }
-static MZ_NORET void mz_finish(int me) {
-    mz_tk[me]->done = 1;
-    mz_wake(MZ_TASK_KEY + me);
+static MZ_NORET void mz_finish(MzTask *t) {
+    t->done = 1;
+    mz_wake(MZ_TASK_KEY + t->id);
     mz_next();
     abort();
 }
+/* A rendered panic that says some task was cancelled. */
+static int mz_is_cancel(const char *text) {
+    char *m = mz_panic_msg(text);
+    int c = !strcmp(m, MZ_CANCELLED) || !strcmp(m, MZ_STOPPED);
+    free(m);
+    return c;
+}
+/* Did `t` end with the panic `text` because it was cancelled? Any other panic is a failure. */
+static int mz_was_cancelled(MzTask *t, const char *text) { return t->cancelled && mz_is_cancel(text); }
+/* The panic `text` of the isolated task `t` is contained, unless it is the task's cancellation
+ * or a deadlock, which concerns the whole program. */
+static int mz_contained(MzTask *t, const char *text) {
+    if (mz_was_cancelled(t, text)) return 0;
+    return !(mz_deadlock && !strncmp(text, "panic: deadlock:", 16));
+}
+static const MzDesc *mz_taskpanic_desc;
+/* The `TaskPanic` of a rendered panic. */
+static V mz_task_panic(const char *text) {
+    char *m = mz_panic_msg(text), *loc = mz_loc(text);
+    MzVec *notes = mz_vec_new(0);
+    const char *at = mz_loc_at(text);
+    for (const char *p = at ? strchr(at, '\n') : NULL; p && p[1]; p = strchr(p + 1, '\n')) {
+        if (strncmp(p + 1, "  = ", 4)) continue;
+        const char *s = p + 5, *e = strchr(s, '\n');
+        mz_vec_push(notes, mz_str(s, e ? (int64_t)(e - s) : (int64_t)strlen(s)));
+    }
+    V f[3] = {mz_cstr(m), mz_cstr(loc), mz_obj(T_LIST, notes)};
+    free(m); free(loc);
+    return mz_agg(T_REC, mz_taskpanic_desc, f);
+}
+/* The end of the running task `t`, whose function returned `r` or panicked with `panic`: release
+ * what it held, record its result and finish it. */
+static MZ_NORET void mz_task_end(MzTask *t, V r, char *panic) {
+    if (!panic) {
+        if (t->isolated) r = mz_ok(r);
+        mz_cross(r);
+        mz_give(r);
+    }
+    V f = t->fn; t->fn = MZ_UNIT; mz_drop(f);
+    mz_reg = NULL;
+    if (t->reg) { mz_region_end(t->reg); t->reg = NULL; }
+    free(mz_ds.a); mz_ds = (MzDS){0};
+    mz_lock();
+    int contained = panic && t->isolated && mz_contained(t, panic);
+    mz_unlock();
+    if (contained) {
+        /* never lost: reported when it happens, joined or not */
+        MzSB b; sb_ginit(&b);
+        sb_puts(&b, panic); sb_puts(&b, "  = contained in "); sb_puts(&b, t->name); sb_ch(&b, '\n');
+        fflush(stdout);
+        fwrite(b.p, 1, b.n, stderr);
+        free(b.p);
+        r = mz_err(mz_task_panic(panic));
+        mz_cross(r);
+        free(panic); panic = NULL;
+    }
+    mz_lock();
+    t->result = panic ? MZ_UNIT : r; t->panic = panic;
+    t->has_result = 1;
+    if (panic && mz_par > 0) mz_fail_siblings(t);
+    mz_finish(t);
+}
+/* `t` was cancelled before its function ran: it fails at once, and what the function was given to
+ * own drops with that failure. Only a closure passed to a spawn holds resources, and it owns them. */
+static MZ_NORET void mz_unstarted(MzTask *t, int why) {
+    MzFn *f = t->fn.t == T_FUNC ? (MzFn *)t->fn.u.o : NULL;
+    if (f && f->n) {
+        V *held = mz_alloc(sizeof(V) * (size_t)f->n);
+        for (int i = 0; i < f->n; i++) { held[i] = f->env[i]; mz_own(&held[i], t->site); }
+    }
+    mz_block_panic(why == 1 ? MZ_CANCELLED : MZ_STOPPED, t->site);
+}
+/* Can such a task be finished without a stack to run drops on? */
+static int mz_holds_nothing(MzTask *t) {
+    MzFn *f = t->fn.t == T_FUNC ? (MzFn *)t->fn.u.o : NULL;
+    for (int i = 0; f && i < f->n; i++) {
+        int k = f->env[i].t;
+        if (k == T_REC || k == T_VAR || k == T_TUPLE || k == T_LIST) return 0;
+    }
+    return 1;
+}
 static void mz_task_main(int id) {
     mz_lock();
-    MzTask *t = mz_tk[id];
+    MzTask *volatile t = mz_task(id);
     mz_unlock();
     /* a task starts with empty per-task state: in the parallel schedule its worker's thread
      * still holds the state of the task that parked last (each task saves its own on parking) */
-    mz_depth = 0; mz_catch_top = NULL; mz_hdepth = 0; mz_ds = (MzDS){0};
+    mz_depth = 0; mz_catch_top = NULL; mz_hdepth = 0; mz_ds = (MzDS){0}; mz_reg = t->reg;
+    mz_got(t->fn);
     MzCatch c;
-    char *volatile panic = NULL;
     V volatile r = MZ_UNIT;
     mz_catch_push(&c);
 #ifdef __wasm__
     c.kind = MZ_CK_TASK; c.arg = id;
 #endif
     if (!setjmp(c.jb)) {
+        mz_lock();
+        int why = t->cancelled;
+        mz_unlock();
+        if (why) mz_unstarted(t, why);
         r = mz_call(t->fn, NULL, t->site);
         mz_catch_pop(&c);
-        mz_cross(r);
-    } else {
-        panic = mz_caught;
+        mz_task_end(t, r, NULL);
     }
-    V f = t->fn; t->fn = MZ_UNIT; mz_drop(f);
-    free(mz_ds.a); mz_ds = (MzDS){0};
-    mz_lock();
-    t->result = r; t->panic = panic;
-    t->has_result = 1;
-    if (panic && mz_par > 0) mz_fail_siblings(t);
-    mz_finish(id);
+    mz_task_end(t, MZ_UNIT, mz_caught);
 }
 static int64_t *mz_turn(int64_t sel) {
     mz_lock();
-    MzTask *t = mz_tk[mz_run_id];
+    MzTask *t = mz_task(mz_run_id);
     mz_unlock();
     if (sel >= t->nturns) {
         int64_t n = sel + 16;
-        t->turns = mz_realloc(t->turns, (size_t)n * sizeof(int64_t));
+        t->turns = mz_grealloc(t->turns, (size_t)n * sizeof(int64_t));
         for (int64_t i = t->nturns; i < n; i++) t->turns[i] = 0;
         t->nturns = n;
     }
@@ -676,23 +828,24 @@ static int64_t mz_ms(V v) { int64_t m = (v.t == T_INT || v.t == T_DUR) ? v.u.i :
 
 /* ---------- scopes and tasks ---------- */
 typedef struct MzActor MzActor;
-typedef struct MzScope { MzObj h; int64_t dl_ms, start; int closed, nt, capt, na, capa, failed; int *tasks; MzActor **actors; } MzScope;
-typedef struct { MzObj h; int id; } MzTaskV;
+typedef struct MzScope { MzObj h; int64_t dl_ms, start; int closed, nt, capt, na, capa, failed; MzTask **tasks; MzActor **actors; } MzScope;
+typedef struct { MzObj h; MzTask *t; } MzTaskV;
 #define SCOPE(v) ((MzScope *)(v).u.o)
 
 static MzScope *mz_scope_begin(int64_t dl_ms) {
     mz_sched_init();
-    MzScope *s = mz_alloc(sizeof *s);
+    MzScope *s = mz_galloc(sizeof *s);
     memset(s, 0, sizeof *s);
     s->h.rc = MZ_SHARED + 1; s->dl_ms = dl_ms; s->start = mz_now_ns();
+    mz_got(mz_obj(T_SCOPE, s));
     return s;
 }
 static void mz_dur_text(MzSB *b, int64_t ms) {
     if (ms % 1000 == 0) { sb_i64(b, ms / 1000); sb_ch(b, 's'); } else { sb_i64(b, ms); sb_puts(b, "ms"); }
 }
 static MZ_NORET void mz_deadline_panic(MzScope *s, const char *site) {
-    MzSB m; sb_init(&m); sb_puts(&m, "scope deadline of "); mz_dur_text(&m, s->dl_ms); sb_puts(&m, " exceeded");
-    mz_panic(site, sb_cstr(&m));
+    MzSB m; sb_ginit(&m); sb_puts(&m, "scope deadline of "); mz_dur_text(&m, s->dl_ms); sb_puts(&m, " exceeded");
+    mz_panic_own(site, sb_cstr(&m));
 }
 static int mz_expired(MzScope *s) { return s->dl_ms >= 0 && mz_now_ns() - s->start > s->dl_ms * 1000000; }
 static void mz_scope_check(MzScope *s, const char *site) {
@@ -700,57 +853,80 @@ static void mz_scope_check(MzScope *s, const char *site) {
     if (mz_expired(s)) mz_deadline_panic(s, site);
 }
 
-static V mz_b_spawn(V r, V f, V a1, const char *site) {
-    (void)a1;
+/* Drop the scope's references to tasks whose end needs no more attention, so that a scope which
+ * spawns for as long as the program runs holds only the live ones. */
+static void mz_scope_trim(MzScope *sc) {
+    int k = 0;
+    for (int i = 0; i < sc->nt; i++) {
+        MzTask *t = sc->tasks[i];
+        if (t->done && !t->panic && !(mz_par > 0 && t->stack)) mz_task_unref(t);
+        else sc->tasks[k++] = t;
+    }
+    sc->nt = k;
+}
+static V mz_c_spawn(V r, V f, const char *site, int isolated) {
     MzScope *sc = SCOPE(r);
     mz_cross(f);
     mz_lock();
     mz_scope_check(sc, site);
+    if (sc->nt == sc->capt) {
+        mz_scope_trim(sc);
+        if (sc->nt * 2 >= sc->capt) { sc->capt = sc->capt ? sc->capt * 2 : 8; sc->tasks = mz_grealloc(sc->tasks, (size_t)sc->capt * sizeof *sc->tasks); }
+    }
     char *loc = mz_loc(site);
-    int id = mz_task_new(mz_fmt("task #%d (spawned at %s)", mz_ntk, loc));
+    MzTask *t = mz_task_new(mz_fmt("task #%d (spawned at %s)", mz_next_task, loc));
     free(loc);
-    MzTask *t = mz_tk[id];
-    t->fn = mz_dup(f); t->site = site; t->scope = sc;
-    if (sc->failed) t->cancelled = 1; /* parallel: a sibling has already failed */
+    t->fn = mz_dup(f); mz_give(f); /* the task's reference */
+    t->site = site; t->scope = sc; t->isolated = isolated;
+    /* a task below an isolated one ends with its panic, so it has a region too */
+    if (isolated || mz_reg) t->reg = mz_region_new();
+    t->cancelled = sc->failed; /* the scope was cancelled, or (parallel) a sibling has failed */
 #ifdef MZ_THREADS
     if (mz_par <= 0) {
-        t->stack = mz_alloc(MZ_TASK_STACK);
-        mz_ctx_make(&t->ctx, t->stack, MZ_TASK_STACK, id);
+        t->stack = mz_stack_new();
+        mz_ctx_make(&t->ctx, t->stack, MZ_TASK_STACK, t->id);
     }
 #elif defined(MZ_WASM_TASKS)
     /* its continuation is made when it first runs (wasm_tasks.c) */
 #else
     mz_panic(site, "tasks need a Unix system in native programs");
 #endif
-    if (sc->nt == sc->capt) { sc->capt = sc->capt ? sc->capt * 2 : 8; sc->tasks = mz_realloc(sc->tasks, (size_t)sc->capt * sizeof(int)); }
-    sc->tasks[sc->nt++] = id;
-    const char *e = mz_start(id);
+    sc->tasks[sc->nt++] = t;
+    MzTaskV *tv = mz_galloc(sizeof *tv);
+    tv->h.rc = MZ_SHARED + 1; tv->t = t;
+    t->refs = 2;
+    V v = mz_got(mz_obj(T_TASK, tv));
+    const char *e = mz_start(t->id);
     if (e) mz_block_panic(e, site);
-    if (mz_par <= 0 && t->panic) mz_rethrow(t->panic);
-    MzTaskV *tv = mz_alloc(sizeof *tv);
-    tv->h.rc = MZ_SHARED + 1; tv->id = id;
+    if (mz_par <= 0 && t->panic && !mz_was_cancelled(t, t->panic)) mz_rethrow(t->panic);
     mz_scope_check(sc, site);
     mz_unlock();
-    return mz_obj(T_TASK, tv);
+    return v;
 }
-static int mz_is_cancel(const char *text) {
-    char *m = mz_panic_msg(text);
-    int c = !strcmp(m, MZ_CANCELLED);
-    free(m);
-    return c;
+static V mz_b_spawn(V r, V f, V a1, const char *site) { (void)a1; return mz_c_spawn(r, f, site, 0); }
+static V mz_b_spawn_isolated(V r, V f, V a1, const char *site) { (void)a1; return mz_c_spawn(r, f, site, 1); }
+/* `s.cancel()`: the operation every unfinished task of the scope blocks in fails, and a
+ * task spawned later is cancelled before it starts. */
+static V mz_b_cancel(V r, V a0, V a1, const char *site) {
+    (void)a0; (void)a1; (void)site;
+    MzScope *sc = SCOPE(r);
+    mz_lock();
+    if (!sc->failed) sc->failed = 2;
+    for (int i = 0; i < sc->nt; i++) mz_cancel(sc->tasks[i], 2);
+    mz_unlock();
+    return MZ_UNIT;
 }
 /* Parallel schedule: a task that panicked cancels its unfinished siblings at once (the lock is
  * held), so tasks waiting for it fail instead of waiting for the end of the scope. */
 static void mz_fail_siblings(MzTask *t) {
     MzScope *sc = t->scope;
-    if (!sc || mz_is_cancel(t->panic)) return;
+    if (!sc || mz_was_cancelled(t, t->panic)) return;
     sc->failed = 1;
-    for (int i = 0; i < sc->nt; i++) if (!mz_tk[sc->tasks[i]]->has_result) mz_cancel(sc->tasks[i]);
+    for (int i = 0; i < sc->nt; i++) mz_cancel(sc->tasks[i], 1);
 }
 static V mz_c_join(V r, const char *site) {
-    int id = ((MzTaskV *)r.u.o)->id;
+    MzTask *t = ((MzTaskV *)r.u.o)->t;
     mz_lock();
-    MzTask *t = mz_tk[id];
     for (;;) {
         if (t->has_result) {
             if (t->panic) mz_rethrow(t->panic);
@@ -758,7 +934,7 @@ static V mz_c_join(V r, const char *site) {
             mz_unlock();
             return v;
         }
-        int64_t k = MZ_TASK_KEY + id;
+        int64_t k = MZ_TASK_KEY + t->id;
         mz_block_on(mz_fmt("join %s", t->name), &k, 1, -1, site);
     }
 }
@@ -801,16 +977,17 @@ static V mz_channel(V capv, const char *csite, const char *site) {
     int64_t cap = capv.t == T_INT ? capv.u.i : 0;
     if (cap < 1) mz_panicf(csite, "channel capacity must be at least 1, got %lld", (long long)cap);
     mz_sched_init();
-    MzChan *c = mz_alloc(sizeof *c);
+    MzChan *c = mz_galloc(sizeof *c);
     memset(c, 0, sizeof *c);
     mz_lock();
     c->id = mz_next_chan++;
     mz_unlock();
     c->rc = 2; c->cap = cap; c->origin = mz_loc(site);
-    c->buf = mz_alloc(sizeof(V) * (size_t)(cap < 1024 ? cap : 1024));
-    if (cap > 1024) c->buf = mz_realloc(c->buf, sizeof(V) * (size_t)cap);
-    MzEnd *tx = mz_alloc(sizeof *tx), *rx = mz_alloc(sizeof *rx);
+    c->buf = mz_galloc(sizeof(V) * (size_t)(cap < 1024 ? cap : 1024));
+    if (cap > 1024) c->buf = mz_grealloc(c->buf, sizeof(V) * (size_t)cap);
+    MzEnd *tx = mz_galloc(sizeof *tx), *rx = mz_galloc(sizeof *rx);
     tx->h.rc = MZ_SHARED + 1; tx->c = c; rx->h.rc = MZ_SHARED + 1; rx->c = c;
+    mz_got(mz_obj(T_SEND, tx)); mz_got(mz_obj(T_RECV, rx));
     return mz_tuple2(mz_obj(T_SEND, tx), mz_obj(T_RECV, rx));
 }
 static V mz_chsend(V r, V v, int try_send, const char *site) {
@@ -827,6 +1004,7 @@ static V mz_chsend(V r, V v, int try_send, const char *site) {
         if (c->len < c->cap) {
             if (owns) mz_disown(1);
             c->buf[(c->head + c->len++) % c->cap] = mz_dup(v);
+            mz_give(v);
             mz_wake(c->id);
             mz_unlock();
             return try_send ? mz_ok(MZ_UNIT) : MZ_UNIT;
@@ -852,7 +1030,7 @@ static V mz_b_close(V r, V a0, V a1, const char *site) {
 static V mz_chpop(MzChan *c) {
     V v = c->buf[c->head];
     c->head = (c->head + 1) % c->cap; c->len--;
-    return v;
+    return mz_got(v);
 }
 static V mz_b_recv(V r, V a0, V a1, const char *site) {
     (void)a0; (void)a1;
@@ -885,7 +1063,7 @@ static int mz_select(V *chs, int n, int64_t *turn, int64_t after_ms, int closed_
         if (!no && closed_arm >= 0) { mz_unlock(); free(open); return closed_arm; }
         if (deadline >= 0 && mz_now_ns() >= deadline) { mz_unlock(); free(open); return after_arm; }
         if (!no && deadline < 0) mz_panic(site, "every channel of this `select` is closed and it has no `closed` arm");
-        MzSB b; sb_init(&b);
+        MzSB b; sb_ginit(&b);
         if (!no) sb_puts(&b, "wait for the `after` arm of a select");
         else {
             sb_puts(&b, "select on channel(s) ");
@@ -908,7 +1086,7 @@ typedef struct {
 } MzActorDesc;
 /* The reply slot of an `ask` in the parallel schedule. */
 typedef struct { int done, failed; V v; } MzReply;
-typedef struct { int h; V *args; const char *site; int reply; MzReply *rep; } MzMsg;
+typedef struct { int h, n; V *args; const char *site; int reply; MzReply *rep; } MzMsg;
 struct MzActor {
     MzObj h;
     const MzActorDesc *d;
@@ -918,12 +1096,13 @@ struct MzActor {
     char *failed;
     V reply;
     int64_t id;
+    MzRegion *reg; /* of its state and handlers, when a contained task started it */
 };
 static const MzActorDesc **mz_actor_tab;
 static int mz_nactor;
 static const MzDesc *mz_askfail_desc;
 static void mz_actor_reg(int k, const MzActorDesc *d) {
-    if (k >= mz_nactor) { mz_actor_tab = mz_realloc(mz_actor_tab, sizeof *mz_actor_tab * (size_t)(k + 1)); mz_nactor = k + 1; }
+    if (k >= mz_nactor) { mz_actor_tab = mz_grealloc(mz_actor_tab, sizeof *mz_actor_tab * (size_t)(k + 1)); mz_nactor = k + 1; }
     mz_actor_tab[k] = d;
 }
 static V mz_b_start(V r, V a0, V a1, const char *site) {
@@ -931,20 +1110,25 @@ static V mz_b_start(V r, V a0, V a1, const char *site) {
     MzScope *sc = SCOPE(r);
     mz_scope_check(sc, site);
     const MzActorDesc *d = mz_actor_tab[a0.u.i];
-    V *f = mz_alloc(sizeof(V) * (size_t)(d->nf ? d->nf : 1));
+    MzActor *a = mz_galloc(sizeof *a);
+    memset(a, 0, sizeof *a);
+    a->h.rc = MZ_SHARED + 1; a->d = d; a->reply = MZ_UNIT;
+    V v = mz_got(mz_obj(T_ACTOR, a));
+    V *f = a->f = mz_galloc(sizeof(V) * (size_t)(d->nf ? d->nf : 1));
     for (int i = 0; i < d->nf; i++) f[i] = MZ_UNIT;
+    MzRegion *mine = mz_reg;
+    if (mine) mz_reg = a->reg = mz_region_new();
     d->init(f);
     if (d->inv) d->inv(f, site);
-    MzActor *a = mz_alloc(sizeof *a);
-    memset(a, 0, sizeof *a);
-    a->h.rc = MZ_SHARED + 2; a->d = d; a->f = f; a->reply = MZ_UNIT;
+    mz_reg = mine;
     mz_lock();
     a->id = mz_next_actor++;
-    if (sc->na == sc->capa) { sc->capa = sc->capa ? sc->capa * 2 : 4; sc->actors = mz_realloc(sc->actors, sizeof(MzActor *) * (size_t)sc->capa); }
+    if (sc->na == sc->capa) { sc->capa = sc->capa ? sc->capa * 2 : 4; sc->actors = mz_grealloc(sc->actors, sizeof(MzActor *) * (size_t)sc->capa); }
+    MZ_RC_INC(&a->h);
     sc->actors[sc->na++] = a;
     mz_unlock();
     mz_scope_check(sc, site);
-    return mz_obj(T_ACTOR, a);
+    return v;
 }
 #ifdef MZ_WASM_TASKS
 typedef struct { MzActor *a; MzMsg *m; V *fields; int saved; V v; } MzHCall;
@@ -957,12 +1141,16 @@ static void mz_hcall(void *p) {
 static int mz_ss_try(void (*fn)(void *), void *arg, MzCatch *c);
 #endif
 /* Run message `m`'s handler on the fields, which it changes in place: they leave the actor while
- * it runs. A handler or invariant that panics fails the actor, and a failed actor has no state
- * (nothing reads it again). Returns 1 and the handler's value in `*out`, or 0 with the failure in `a->failed`. */
+ * it runs, in the actor's region. A handler or invariant that panics fails the actor, and a failed
+ * actor has no state (nothing reads it again). Returns 1 and the handler's value in `*out`, or 0
+ * with the failure in `a->failed`. */
 static int mz_handle(MzActor *a, MzMsg m, V *out) {
     V *volatile fields = a->f;
     a->f = NULL;
     int saved = mz_hdepth;
+    MzRegion *mine = mz_reg;
+    mz_reg = a->reg;
+    for (int i = 0; i < m.n; i++) mz_got(m.args[i]);
     MzCatch c;
     mz_catch_push(&c);
     mz_hdepth = saved + 1;
@@ -979,11 +1167,17 @@ static int mz_handle(MzActor *a, MzMsg m, V *out) {
 #endif
         mz_catch_pop(&c);
         a->f = fields;
-        *out = v;
+        if (m.reply) { mz_cross(v); mz_give(v); *out = v; } else mz_drop(v);
+        mz_reg = mine;
         return 1;
     }
     mz_hdepth = saved;
+    free(fields);
+    mz_reg = NULL;
+    if (a->reg) { mz_region_end(a->reg); a->reg = NULL; }
+    mz_reg = mine;
     char *msg = mz_panic_msg(mz_caught), *loc = mz_loc(mz_caught);
+    free(mz_caught);
     char *failed = mz_fmt("%s (in handler `%s` at %s)", msg, a->d->hn[m.h], loc);
     free(msg); free(loc);
     mz_lock();
@@ -996,7 +1190,9 @@ static void mz_drain(MzActor *a) {
     for (;;) {
         if (a->failed) {
             while (a->qn) {
-                MzMsg m = a->q[a->qh]; a->qh = (a->qh + 1) % a->qcap; a->qn--; free(m.args);
+                MzMsg m = a->q[a->qh]; a->qh = (a->qh + 1) % a->qcap; a->qn--;
+                for (int i = 0; i < m.n; i++) mz_drop_own(m.args[i]);
+                free(m.args);
                 if (m.rep) { m.rep->failed = 1; m.rep->done = 1; }
             }
             if (mz_par > 0) mz_wake(MZ_ACTOR_KEY + a->id);
@@ -1009,12 +1205,10 @@ static void mz_drain(MzActor *a) {
         /* the parallel schedule runs handlers without the lock; the running flag keeps them one at a time */
         mz_unlock();
         int ok = mz_handle(a, m, &v);
-        if (ok && m.rep) mz_cross(v);
         mz_lock();
         if (ok) {
             if (m.rep) { m.rep->v = v; m.rep->done = 1; mz_wake(MZ_ACTOR_KEY + a->id); }
-            else if (m.reply) { mz_drop(a->reply); a->reply = v; a->has_reply = 1; }
-            else mz_drop(v);
+            else if (m.reply) { mz_drop_own(a->reply); a->reply = v; a->has_reply = 1; }
         } else if (m.rep) { m.rep->failed = 1; m.rep->done = 1; mz_wake(MZ_ACTOR_KEY + a->id); }
         free(m.args);
     }
@@ -1031,12 +1225,12 @@ static V mz_actor_msg(V r, const char *h, V *args, int n, const char *site, int 
     while (hi < a->d->nh && strcmp(a->d->hn[hi], h)) hi++;
     MzMsg m;
     MzReply rep = {0, 0, MZ_UNIT};
-    m.h = hi; m.site = site; m.reply = ask; m.rep = ask && mz_par > 0 ? &rep : NULL;
-    m.args = mz_alloc(sizeof(V) * (size_t)(n ? n : 1));
-    for (int i = 0; i < n; i++) m.args[i] = args[i];
+    m.h = hi; m.n = n; m.site = site; m.reply = ask; m.rep = ask && mz_par > 0 ? &rep : NULL;
+    m.args = mz_galloc(sizeof(V) * (size_t)(n ? n : 1));
+    for (int i = 0; i < n; i++) { m.args[i] = args[i]; mz_give(args[i]); }
     if (a->qn == a->qcap) {
         int nc = a->qcap ? a->qcap * 2 : 4;
-        MzMsg *q = mz_alloc(sizeof(MzMsg) * (size_t)nc);
+        MzMsg *q = mz_galloc(sizeof(MzMsg) * (size_t)nc);
         for (int i = 0; i < a->qn; i++) q[i] = a->q[(a->qh + i) % a->qcap];
         free(a->q); a->q = q; a->qh = 0; a->qcap = nc;
     }
@@ -1062,7 +1256,7 @@ static V mz_actor_msg(V r, const char *h, V *args, int n, const char *site, int 
             return mz_err(mz_agg(T_VAR, mz_askfail_desc, &s));
         }
         mz_unlock();
-        return mz_ok(rep.v);
+        return mz_ok(mz_got(rep.v));
     }
     mz_drain(a);
     if (a->failed) {
@@ -1072,34 +1266,48 @@ static V mz_actor_msg(V r, const char *h, V *args, int n, const char *site, int 
     }
     V v = a->has_reply ? a->reply : MZ_UNIT;
     a->reply = MZ_UNIT; a->has_reply = 0;
-    return mz_ok(v);
+    return mz_ok(mz_got(v));
 }
 
 /* ---------- the end of a scope ---------- */
-static V mz_scope_end(MzScope *sc, V v, const char *body_panic, const char *site) {
-    const char *dl_err = NULL, *first = NULL;
+/* Whether a task of the scope failed it. */
+static int mz_scope_failed(MzScope *sc) {
+    for (int i = 0; i < sc->nt; i++) {
+        MzTask *t = sc->tasks[i];
+        if (t->has_result && t->panic && !mz_was_cancelled(t, t->panic)) return 1;
+    }
+    return 0;
+}
+/* End the scope with the body's value `v`, or with its panic `body_panic` (which this frees). */
+static V mz_scope_end(MzScope *sc, V v, char *body_panic, const char *site) {
+    const char *dl_err = NULL;
+    char *first = NULL;
     mz_lock();
     if (sc->nt) {
-        int me = mz_run_id;
-        int failed = body_panic != NULL;
-        for (int i = 0; i < sc->nt; i++) if (mz_tk[sc->tasks[i]]->has_result && mz_tk[sc->tasks[i]]->panic) failed = 1;
-        if (failed)
-            for (int i = 0; i < sc->nt; i++) if (!mz_tk[sc->tasks[i]]->has_result) mz_cancel(sc->tasks[i]);
+        int me = mz_run_id, stopped = 0, cut = 0;
+        int failed = body_panic || mz_scope_failed(sc);
         char *loc = mz_loc(site);
         for (;;) {
-            /* in parallel a task may fail while the scope waits: cancel its siblings then */
-            if (mz_par > 0 && !failed) {
-                for (int i = 0; i < sc->nt; i++) if (mz_tk[sc->tasks[i]]->has_result && mz_tk[sc->tasks[i]]->panic) failed = 1;
-                if (failed)
-                    for (int i = 0; i < sc->nt; i++) if (!mz_tk[sc->tasks[i]]->has_result) mz_cancel(sc->tasks[i]);
+            /* A failed body or task cancels the others; in parallel a task may fail while the
+             * scope waits. The cancellation of this task itself reaches the tasks below it. */
+            if (!stopped) {
+                if (mz_par > 0 && !failed) failed = mz_scope_failed(sc);
+                int why = failed ? 1 : mz_task(me)->cancelled;
+                if (why) {
+                    stopped = 1;
+                    for (int i = 0; i < sc->nt; i++) {
+                        if (!sc->tasks[i]->has_result && mz_task(me)->cancelled) cut = 1;
+                        mz_cancel(sc->tasks[i], why);
+                    }
+                }
             }
             int nl = 0;
-            int64_t *keys = mz_alloc(sizeof(int64_t) * (size_t)sc->nt);
-            MzSB b; sb_init(&b);
+            int64_t *keys = mz_galloc(sizeof(int64_t) * (size_t)sc->nt);
+            MzSB b; sb_ginit(&b);
             sb_puts(&b, "leave the scope at "); sb_puts(&b, loc); sb_puts(&b, " (tasks ");
             for (int i = 0; i < sc->nt; i++) {
-                int id = sc->tasks[i];
-                if (mz_tk[id]->has_result) continue;
+                int id = sc->tasks[i]->id;
+                if (sc->tasks[i]->has_result) continue;
                 if (nl) sb_puts(&b, ", ");
                 sb_ch(&b, '#'); sb_i64(&b, id);
                 keys[nl++] = MZ_TASK_KEY + id;
@@ -1112,38 +1320,44 @@ static V mz_scope_end(MzScope *sc, V v, const char *body_panic, const char *site
         }
         free(loc);
         for (int i = 0; i < sc->nt; i++) {
-            MzTask *t = mz_tk[sc->tasks[i]];
-            if (mz_par <= 0) { free(t->stack); t->stack = NULL; }
-            if (t->panic && !first && !mz_is_cancel(t->panic)) first = t->panic;
+            MzTask *t = sc->tasks[i];
+            if (t->panic && !first && !mz_was_cancelled(t, t->panic)) first = mz_dupstr(t->panic);
+            t->scope = NULL;
+            mz_task_unref(t);
         }
         sc->nt = 0;
         if (!body_panic) {
             const char *e = mz_outcome(me);
-            if (e && strcmp(e, MZ_CANCELLED)) dl_err = e;
+            /* a scope cut short by this task's cancellation has no value */
+            if (e && (mz_deadlock || (cut && !first))) dl_err = e;
         }
     }
     int expired = mz_expired(sc);
     __atomic_store_n(&sc->closed, 1, __ATOMIC_RELEASE);
-    const char *failure = NULL, *fname = NULL;
+    char *failure = NULL;
     for (int i = 0; i < sc->na; i++) {
         MzActor *a = sc->actors[i];
         a->stopped = 1;
-        if (a->failed && !a->observed && !failure) { failure = mz_dupstr(a->failed); fname = a->d->name; }
+        if (a->failed && !a->observed && !failure) failure = mz_fmt("actor `%s` failed: %s", a->d->name, a->failed);
     }
-    for (int i = 0; i < sc->na; i++) mz_drop(mz_obj(T_ACTOR, sc->actors[i]));
+    for (int i = 0; i < sc->na; i++) mz_drop_own(mz_obj(T_ACTOR, sc->actors[i]));
     sc->na = 0;
-    /* parallel: a body that failed only because a task's failure cancelled or starved it
-     * reports that task's panic, the cause */
-    if (body_panic && first && mz_par > 0) {
+    /* a body that failed only because it was cancelled or, in parallel, because a task's failure
+     * starved it reports that task's panic, the cause */
+    if (body_panic && first) {
         char *m = mz_panic_msg(body_panic), *fm = mz_panic_msg(first);
-        int derived = !strcmp(m, MZ_CANCELLED) || (!strncmp(m, "deadlock:", 9) && strncmp(fm, "deadlock:", 9));
+        if (mz_is_cancel(body_panic) || (mz_par > 0 && !strncmp(m, "deadlock:", 9) && strncmp(fm, "deadlock:", 9))) { free(body_panic); body_panic = NULL; }
         free(m); free(fm);
-        if (derived) mz_rethrow(first);
     }
-    if (body_panic) mz_rethrow(body_panic);
-    if (dl_err) mz_block_panic(dl_err, site);
-    if (first) mz_rethrow(first);
-    if (failure) { char *m = mz_fmt("actor `%s` failed: %s", fname, failure); mz_panic(site, m); }
+    char *text = body_panic ? body_panic : dl_err ? NULL : first;
+    if (text) {
+        MzSB b; sb_ginit(&b); sb_puts(&b, text);
+        free(body_panic); free(first); free(failure);
+        mz_die(&b);
+    }
+    free(first);
+    if (dl_err) { free(failure); mz_block_panic(dl_err, site); }
+    if (failure) mz_panic_own(site, failure);
     if (expired) mz_deadline_panic(sc, site);
     mz_unlock();
     mz_drop(mz_obj(T_SCOPE, sc));
@@ -1154,7 +1368,7 @@ static V mz_scope_end(MzScope *sc, V v, const char *body_panic, const char *site
 static void mz_conc_free(V v) {
     switch (v.t) {
     case T_SCOPE: { MzScope *s = SCOPE(v); free(s->tasks); free(s->actors); free(s); break; }
-    case T_TASK: free(v.u.o); break;
+    case T_TASK: mz_lock(); mz_task_unref(((MzTaskV *)v.u.o)->t); mz_unlock(); free(v.u.o); break;
     case T_SEND: {
         MzChan *c = CHAN(v);
         mz_lock();
@@ -1168,7 +1382,8 @@ static void mz_conc_free(V v) {
     case T_RECV: mz_lock(); mz_chan_unref(CHAN(v)); mz_unlock(); free(v.u.o); break;
     case T_ACTOR: {
         MzActor *a = (MzActor *)v.u.o;
-        for (int i = 0; a->f && i < a->d->nf; i++) mz_drop(a->f[i]);
+        if (a->reg) mz_region_end(a->reg);
+        else for (int i = 0; a->f && i < a->d->nf; i++) mz_drop(a->f[i]);
         mz_drop(a->reply);
         free(a->f); free(a->q); free(a->failed); free(a);
         break;
@@ -1217,7 +1432,7 @@ static V mz_deep(V v) {
     }
     case T_REC: case T_VAR: {
         MzAgg *a = AGG(v);
-        V *f = mz_alloc(sizeof(V) * (size_t)(a->d->n ? a->d->n : 1));
+        V *f = mz_galloc(sizeof(V) * (size_t)(a->d->n ? a->d->n : 1));
         for (int i = 0; i < a->d->n; i++) f[i] = mz_deep(a->f[i]);
         V r = mz_agg(v.t, a->d, f);
         free(f);
@@ -1226,7 +1441,7 @@ static V mz_deep(V v) {
     case T_DYN: return mz_dyn(DYN(v)->vt, mz_deep(DYN(v)->v));
     case T_FUNC: {
         MzFn *p = (MzFn *)v.u.o;
-        V *e = mz_alloc(sizeof(V) * (size_t)(p->n ? p->n : 1));
+        V *e = mz_galloc(sizeof(V) * (size_t)(p->n ? p->n : 1));
         for (int i = 0; i < p->n; i++) e[i] = mz_deep(p->env[i]);
         V r = mz_closure(p->fn, p->n, e);
         free(e);
@@ -1235,8 +1450,11 @@ static V mz_deep(V v) {
     default: return mz_dup(v);
     }
 }
-typedef struct { V f; V *xs; V *out; int64_t n; const char *site; char *panic; } MzPar;
+typedef struct { V f; V *xs; V *out; int64_t n; const char *site; char *panic; MzRegion *reg; } MzPar;
+/* Under a contained task each worker has a region of its own, which starts with its copies. */
 static void mz_par_run(MzPar *w) {
+    MzRegion *mine = mz_reg;
+    mz_reg = w->reg;
     MzCatch c;
     volatile int64_t i = 0;
     mz_catch_push(&c);
@@ -1247,13 +1465,18 @@ static void mz_par_run(MzPar *w) {
         for (; i < w->n; i++) {
             V a[1] = {w->xs[i]};
             w->xs[i] = MZ_UNIT;
-            w->out[i] = mz_call(w->f, a, w->site);
+            V v = mz_call(w->f, a, w->site);
+            if (w->reg) { mz_cross(v); mz_give(v); }
+            w->out[i] = v;
         }
         mz_catch_pop(&c);
     } else {
         w->panic = mz_caught;
         for (int64_t j = i; j < w->n; j++) w->out[j] = MZ_UNIT;
     }
+    mz_reg = NULL;
+    if (w->reg) mz_region_end(w->reg);
+    mz_reg = mine;
 }
 #ifdef MZ_THREADS
 static void *mz_par_thread(void *p) {
@@ -1274,20 +1497,24 @@ static V mz_b_par_map(V r, V xs, V f, const char *site) {
         if (nt > n) nt = n;
         int64_t chunk = (n + nt - 1) / nt;
         nt = (n + chunk - 1) / chunk;
-        MzPar *ws = mz_alloc(sizeof(MzPar) * (size_t)nt);
-        V *out = mz_alloc(sizeof(V) * (size_t)n);
+        MzPar *ws = mz_galloc(sizeof(MzPar) * (size_t)nt);
+        V *out = mz_galloc(sizeof(V) * (size_t)n);
         for (int64_t k = 0; k < nt; k++) {
             int64_t lo = k * chunk, m = n - lo < chunk ? n - lo : chunk;
+            MzRegion *mine = mz_reg;
+            if (mine) mz_reg = mz_region_new();
+            ws[k].reg = mz_reg;
             ws[k].f = mz_deep(f);
-            ws[k].xs = mz_alloc(sizeof(V) * (size_t)m);
+            ws[k].xs = mz_galloc(sizeof(V) * (size_t)m);
             for (int64_t i = 0; i < m; i++) ws[k].xs[i] = mz_deep(VEC(xs)->a[lo + i]);
+            mz_reg = mine;
             ws[k].out = out + lo; ws[k].n = m; ws[k].site = site; ws[k].panic = NULL;
         }
         int ran = 0;
 #ifdef MZ_THREADS
         if (nt > 1) {
-            pthread_t *th = mz_alloc(sizeof(pthread_t) * (size_t)nt);
-            char *ok = mz_alloc((size_t)nt);
+            pthread_t *th = mz_galloc(sizeof(pthread_t) * (size_t)nt);
+            char *ok = mz_galloc((size_t)nt);
             pthread_attr_t at;
             pthread_attr_init(&at);
             pthread_attr_setstacksize(&at, (size_t)256 << 20);
@@ -1302,15 +1529,23 @@ static V mz_b_par_map(V r, V xs, V f, const char *site) {
         }
 #endif
         if (!ran) { int64_t d = mz_depth; mz_depth = 0; mz_par_run(&ws[0]); mz_depth = d; }
-        const char *panic = NULL;
-        for (int64_t k = 0; k < nt && !panic; k++) panic = ws[k].panic;
+        char *panic = NULL;
         for (int64_t k = 0; k < nt; k++) {
-            mz_drop(ws[k].f);
-            for (int64_t i = 0; i < ws[k].n; i++) mz_drop(ws[k].xs[i]);
+            if (!ws[k].reg) {
+                mz_drop(ws[k].f);
+                for (int64_t i = 0; i < ws[k].n; i++) mz_drop(ws[k].xs[i]);
+            }
             free(ws[k].xs);
+            if (!panic) panic = ws[k].panic; else free(ws[k].panic);
         }
-        if (panic) mz_rethrow(panic);
-        for (int64_t i = 0; i < n; i++) mz_vec_push(o, out[i]);
+        if (panic) {
+            for (int64_t i = 0; i < n; i++) mz_drop_own(out[i]);
+            free(out); free(ws);
+            MzSB b; sb_ginit(&b); sb_puts(&b, panic);
+            free(panic);
+            mz_die(&b);
+        }
+        for (int64_t i = 0; i < n; i++) mz_vec_push(o, mz_got(out[i]));
         free(out); free(ws);
     }
     V l = mz_obj(T_LIST, o);

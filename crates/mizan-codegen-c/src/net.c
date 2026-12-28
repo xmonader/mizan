@@ -105,9 +105,10 @@ static void mz_tls_free(MzNet *n);
 static int mz_tls_close_blocked(MzNet *n);
 
 static MzNet *mz_net_new(int kind, int fd) {
-    MzNet *n = mz_alloc(sizeof *n);
+    MzNet *n = mz_galloc(sizeof *n);
     memset(n, 0, sizeof *n);
-    n->h.rc = 1; n->id = __atomic_fetch_add(&mz_net_next, 1, __ATOMIC_RELAXED); n->kind = kind; n->fd = fd; n->pport = -1; n->timeout_ms = -1; n->until_ns = -1;
+    n->h.rc = MZ_SHARED + 1; n->id = __atomic_fetch_add(&mz_net_next, 1, __ATOMIC_RELAXED); n->kind = kind; n->fd = fd; n->pport = -1; n->timeout_ms = -1; n->until_ns = -1;
+    mz_got(mz_obj(T_NET, n));
     return n;
 }
 static void mz_net_close(MzNet *n) {
@@ -164,7 +165,7 @@ static int mz_split_addr(const char *a, char **host, int *port) {
     size_t hn = (size_t)(c - a);
     if (hn >= 2 && h[0] == '[' && h[hn - 1] == ']') { h++; hn -= 2; }
     if (!hn) return 0;
-    *host = mz_alloc(hn + 1); memcpy(*host, h, hn); (*host)[hn] = 0;
+    *host = mz_galloc(hn + 1); memcpy(*host, h, hn); (*host)[hn] = 0;
     *port = (int)v;
     return 1;
 }
@@ -350,7 +351,7 @@ static int mz_connect_tcp(MzNet *p, const char *addr, int64_t limit_ms, const ch
     int ok = mz_net_allows(p, host, port);
     free(host);
     if (!ok) { *out = mz_net_denied(addr, p); return -1; }
-    MzConn *c = mz_alloc(sizeof *c);
+    MzConn *c = mz_galloc(sizeof *c);
     memset(c, 0, sizeof *c);
     c->addr = mz_dupstr(addr); c->limit_ms = limit_ms; c->fd = -1;
     pthread_t th;
@@ -448,7 +449,7 @@ static int mz_fd_port(int fd) {
 static void mz_buf_add(MzNet *n, const char *p, int64_t k) {
     if (n->blen + k > n->bcap) {
         while (n->blen + k > n->bcap) n->bcap = n->bcap ? n->bcap * 2 : 8192;
-        n->buf = mz_realloc(n->buf, (size_t)n->bcap);
+        n->buf = mz_grealloc(n->buf, (size_t)n->bcap);
     }
     memcpy(n->buf + n->blen, p, (size_t)k);
     n->blen += k;
@@ -644,9 +645,9 @@ BI(tcp_shutdown) {
  * so those bytes are held once. */
 static V mz_take_bytes(MzNet *n, int64_t k) {
     if (k > n->blen) k = n->blen;
-    if (k == n->blen && k >= 65536) {
+    if (k == n->blen && k >= 65536 && !mz_reg) {
         MzBytes *b = mz_bytes_new(k, 0);
-        b->p = mz_realloc(n->buf, (size_t)k);
+        b->p = mz_grealloc(n->buf, (size_t)k);
         b->cap = k;
         n->buf = NULL; n->blen = n->bcap = 0;
         return mz_obj(T_BYTES, b);
@@ -761,8 +762,13 @@ static V mz_udp_send(V r, const char *data, int64_t len, V to, const char *site)
         ssize_t k = sendto(n->fd, data, (size_t)len, 0, res->ai_addr, res->ai_addrlen);
         if (k >= 0) { freeaddrinfo(res); return mz_ok(mz_int(k)); }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if (!mz_io_pause("send a UDP datagram", &p, site)) { freeaddrinfo(res); return mz_net_timeout("send_to"); }
-            continue;
+            const char *fail = NULL;
+            if (mz_hdepth > 0) freeaddrinfo(res); /* a handler cannot wait: the next call panics */
+            int w = mz_io_pause_r("send a UDP datagram", &p, site, &fail);
+            if (w > 0) continue;
+            freeaddrinfo(res);
+            if (w < 0) mz_block_panic(fail, site);
+            return mz_net_timeout("send_to");
         }
         if (errno == EINTR) continue;
         int e = errno;

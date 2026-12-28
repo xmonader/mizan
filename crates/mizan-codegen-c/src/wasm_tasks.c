@@ -37,8 +37,6 @@ static MzSS *mz_ss;
 static int mz_nss, mz_capss;
 static int mz_ss_inside; /* resumes in progress on the current stack */
 static int mz_ss_cur;    /* the continuation being resumed (read by its entry) */
-static int *mz_ss_task;  /* task id -> continuation, or -1 */
-static int mz_ss_ntask;
 #define MZ_SS_STACK (((size_t)8 << 20) - 64)
 
 __attribute__((export_name("mz_ss_entry"))) void mz_ss_entry(void) {
@@ -49,12 +47,12 @@ static int mz_ss_alloc(void (*fn)(void *), void *arg) {
     int k = 0;
     while (k < mz_nss && mz_ss[k].used) k++;
     if (k == mz_nss) {
-        if (mz_nss == mz_capss) { mz_capss = mz_capss ? mz_capss * 2 : 16; mz_ss = mz_realloc(mz_ss, sizeof(MzSS) * (size_t)mz_capss); }
+        if (mz_nss == mz_capss) { mz_capss = mz_capss ? mz_capss * 2 : 16; mz_ss = mz_grealloc(mz_ss, sizeof(MzSS) * (size_t)mz_capss); }
         mz_nss++;
     }
     MzSS *s = &mz_ss[k];
     s->used = 1; s->panicked = 0; s->fn = fn; s->arg = arg;
-    s->stack = mz_alloc(MZ_SS_STACK);
+    s->stack = mz_galloc(MZ_SS_STACK);
     s->sp = (int)(((uintptr_t)s->stack + MZ_SS_STACK) & ~(uintptr_t)15);
     mz_ss_new(k);
     return k;
@@ -83,14 +81,12 @@ static void mz_ss_task_entry(void *p) { mz_task_main((int)(intptr_t)p); }
 static void mz_ss_hub(int me) {
     while (mz_run_id != me) {
         int id = mz_run_id;
-        if (id >= mz_ss_ntask) {
-            mz_ss_task = mz_realloc(mz_ss_task, sizeof(int) * (size_t)(id + 16));
-            for (int i = mz_ss_ntask; i < id + 16; i++) mz_ss_task[i] = -1;
-            mz_ss_ntask = id + 16;
-        }
-        if (mz_ss_task[id] < 0) mz_ss_task[id] = mz_ss_alloc(mz_ss_task_entry, (void *)(intptr_t)id);
-        mz_ss_run(mz_ss_task[id]);
-        if (mz_tk[id]->done) { mz_ss_release(mz_ss_task[id]); mz_ss_task[id] = -1; }
+        MzTask *t = mz_task(id);
+        if (!t->cont) t->cont = mz_ss_alloc(mz_ss_task_entry, (void *)(intptr_t)id) + 1;
+        int k = t->cont - 1;
+        mz_ss_run(k);
+        /* a task that finished handed the baton on; nothing else has run since */
+        if (t->done) mz_ss_release(k);
     }
 }
 /* `mz_switch` has handed the baton to `mz_run_id`. */
@@ -120,11 +116,7 @@ static MZ_NORET void mz_ss_unwind(MzCatch *c, char *text) {
         mz_scope_end((MzScope *)c->scope, MZ_UNIT, text, c->site); /* raises it again */
         break;
     case MZ_CK_TASK: {
-        MzTask *t = mz_tk[c->arg];
-        t->panic = text;
-        t->has_result = 1;
-        V f = t->fn; t->fn = MZ_UNIT; mz_drop(f);
-        mz_finish(c->arg);
+        mz_task_end(mz_task(c->arg), MZ_UNIT, text);
     }
     case MZ_CK_TRY:
         mz_caught = text;
