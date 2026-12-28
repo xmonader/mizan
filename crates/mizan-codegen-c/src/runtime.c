@@ -42,7 +42,7 @@ enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW, OP_ADD
 
 typedef struct MzObj { int64_t rc; } MzObj;
 typedef struct V { int32_t t; union { int64_t i; double f; MzObj *o; } u; } V;
-typedef struct { MzObj h; int64_t len; char s[]; } MzStr;
+typedef struct { MzObj h; int64_t len, cap; char s[]; } MzStr; /* cap: room for text, without the final 0 */
 typedef struct { MzObj h; int64_t len, cap; V *a; } MzVec;
 typedef struct { MzObj h; int64_t len, cap; unsigned char *p; } MzBytes; /* p is NULL while cap is 0 */
 /* A map (and a set: a map to Unit) is a sorted sequence of entries cut into leaves of at most
@@ -225,7 +225,7 @@ static char *sb_cstr(MzSB *b) { sb_ch(b, 0); b->n--; return b->p; }
 
 static MzStr *mz_str_alloc(int64_t n) {
     MzStr *s = mz_alloc(sizeof(MzStr) + (size_t)n + 1);
-    s->h.rc = 1; s->len = n; s->s[n] = 0;
+    s->h.rc = 1; s->len = s->cap = n; s->s[n] = 0;
     return s;
 }
 static V mz_str(const char *p, int64_t n) { MzStr *s = mz_str_alloc(n); if (n) memcpy(s->s, p, (size_t)n); return mz_obj(T_STR, s); }
@@ -960,6 +960,25 @@ static V mz_concat(V a, V b) {
     MzStr *s = mz_str_alloc(x->len + y->len);
     memcpy(s->s, x->s, (size_t)x->len); memcpy(s->s + x->len, y->s, (size_t)y->len);
     return mz_obj(T_STR, s);
+}
+/* a + b, taking over `a`: text only `a` refers to grows in place, to twice its size when it is
+ * full, so a loop that appends copies each byte a constant number of times. */
+static V mz_append(V a, V b) {
+    MzStr *x = STR(a), *y = STR(b);
+    int64_t n = x->len, need = n + y->len;
+    if (x != y && mz_uniq(&x->h)) {
+        if (need > x->cap) {
+            x->cap = need > 2 * n ? need : 2 * n;
+            x = mz_realloc(x, mz_size(x->cap, 1) + sizeof(MzStr) + 1);
+            a.u.o = &x->h;
+        }
+        memcpy(x->s + n, y->s, (size_t)y->len);
+        x->s[need] = 0; x->len = need;
+        return a;
+    }
+    V r = mz_concat(a, b);
+    mz_drop(a);
+    return r;
 }
 /* ---------- sized integers (docs/integers.md) ----------
    Arithmetic runs on the C fixed-width type of the operands' tag, with the compiler's overflow

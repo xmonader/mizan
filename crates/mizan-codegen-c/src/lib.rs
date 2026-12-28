@@ -1874,6 +1874,11 @@ impl<'a> Gen<'a> {
                 let t = self.tmp();
                 let site = self.site(e.span);
                 let ty = self.ety(l).filter(|t| Some(t) == self.ety(r).as_ref());
+                if *op == BinOp::Add && ty == Some(Ty::Str) && vals[0].k == K::Own {
+                    self.emit(&format!("{t} = mz_append({a}, {b});"));
+                    self.rel(&vals[1]);
+                    return CV { c: t, k: K::Own };
+                }
                 let cmp = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
                 let code = if cmp {
                     format!("mz_bool({})", Self::compare(*op, ty.as_ref(), a, b))
@@ -2837,9 +2842,38 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The strings that `target = value` appends to the string variable `target`, when `value` is
+    /// `target + a + b ...` and evaluating them cannot change it.
+    fn appended(&self, target: &'a Expr, value: &'a Expr) -> Option<Vec<&'a Expr>> {
+        let ExprKind::Ident(name) = &target.kind else { return None };
+        let (mut e, mut out) = (value, Vec::new());
+        while let ExprKind::Binary(BinOp::Add, l, r) = &e.kind {
+            if !self.is_str(l) || !self.is_str(r) || self.info.ann.narrow.contains_key(&e.id) || self.has_mut(r) {
+                return None;
+            }
+            out.push(&**r);
+            e = l;
+        }
+        let same = matches!(&e.kind, ExprKind::Ident(n) if n == name) && !self.info.ann.narrow.contains_key(&e.id);
+        (same && !out.is_empty() && self.is_str(e)).then(|| out.into_iter().rev().collect())
+    }
+
+    fn is_str(&self, e: &Expr) -> bool {
+        self.ety(e) == Some(Ty::Str)
+    }
+
     fn assign(&mut self, span: Span, target: &'a Expr, op: Option<BinOp>, value: &'a Expr) {
         let Some(pl) = self.place(target, self.has_mut(value)) else { return };
         let tsite = self.site(target.span);
+        if let (None, Some(xs)) = (op, self.appended(target, value)) {
+            // Owned, so that a borrow of the target itself is not changed with it.
+            let vals: Vec<CV> = xs.into_iter().map(|x| self.expr(x)).collect::<Vec<_>>().into_iter().map(|v| self.own(v)).collect();
+            for v in &vals {
+                self.emit(&format!("{0} = mz_append({0}, {1});", pl.root, v.c));
+                self.rel(v);
+            }
+            return;
+        }
         let nv = match op {
             None => {
                 let v = self.expr(value);
@@ -2866,6 +2900,16 @@ impl<'a> Gen<'a> {
                     cur = t;
                 }
                 let rv = self.expr(value);
+                if op == BinOp::Add && self.is_str(value) && !self.has_mut(value) {
+                    let rv = self.own(rv);
+                    let ps = self.chain(&pl, pl.segs.len(), &tsite);
+                    let p = ps.last().unwrap();
+                    self.emit(&format!("*{p} = mz_append(*{p}, {});", rv.c));
+                    self.rel(&rv);
+                    self.rechecks(&pl, &ps[..pl.segs.len()], &tsite);
+                    self.rel_keys(&pl);
+                    return;
+                }
                 let t = self.tmp();
                 let ssite = self.site(span);
                 let ty = self.ety(value).filter(|t| pl.tys.last().unwrap().as_ref() == Some(t));

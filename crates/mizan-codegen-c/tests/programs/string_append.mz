@@ -1,0 +1,82 @@
+// Appending to a string grows it in place when nothing else refers to it, and never changes a copy.
+record Log {
+  text: String
+  parts: List[String]
+}
+
+type Short = String where it.len() <= 6
+
+fn add(inout s: String, t: String) -> Int {
+  s += t
+  s.len()
+}
+
+fn twice(s: String) -> String = s + s
+
+fn fails(s: String) -> Result[String, String] = if s.len() > 3 {
+  Err("too long: " + s)
+} else {
+  Ok(s)
+}
+
+fn grow(inout s: String) -> Result[Unit, String] {
+  s = s + "a" + fails("bcde")? + "z"
+  Ok(())
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let out = sys.out
+  var a = "ab"
+  let first = a
+  a = a + "cd"
+  let second = a
+  a = a + a + "-" + a
+  a += a
+  out.print_line("${first} ${second} ${a}")
+  // The variable is read before the operands, and operands see it unchanged.
+  a = a + "${a.len()}" + twice(a.slice(0, 2)) + "é"
+  out.print_line(a)
+  var n = 0
+  a = "x"
+  for i in 0..<300 {
+    let before = a
+    a = a + "${i}," + before.slice(0, 1)
+    n += before.len()
+  }
+  out.print_line("${n} ${a.len()} ${a.slice(1380, 1391)}")
+  // Places inside records, lists and maps; copies keep their text.
+  var log = Log(text: "", parts: ["p", "q"])
+  var by: Map[String, String] = Map.empty()
+  by["k"] = "v"
+  let old = log
+  let was = by
+  for i in 0..<5 {
+    log.text += "${i}" + log.text
+    log.parts[1] += log.parts[0] + log.text.slice(0, 1)
+    by["k"] += log.parts[1]
+  }
+  out.print_line("${old} ${log} ${was} ${by}")
+  // Through `inout`, closures and pieces that were already part of a string.
+  let len = add(inout a, t: "tail")
+  let f = fn(t: String) => a + t + a.slice(0, 1)
+  a = a + "!"
+  out.print_line("${len} ${f("?").len()} ${a.len()} ${f("?").ends_with("tail?x")}")
+  let r = grow(inout a)
+  out.print_line("${r} ${a.len()}")
+  let parts = "one,two".split(",")
+  var w = parts[0]
+  w += parts[1]
+  w = w + w
+  out.print_line("${w} ${parts} ${twice(w) + w == w + twice(w)}")
+  let _ = match w {
+    s => {
+      w = w + "+"
+      out.print_line("${s} ${w}")
+    }
+  }
+  let _ = match Short.check("abc") {
+    Ok(short) => out.print_line("${short} ${short + "defg"}")
+    Err(e) => out.print_line("${e}")
+  }
+  Ok(())
+}

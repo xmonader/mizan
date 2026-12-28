@@ -509,6 +509,7 @@ declare void @mzl_sb_done(ptr, ptr)
 declare void @mzl_vec_from(ptr, i32, ptr, i64)
 declare void @mzl_neg(ptr, ptr, ptr)
 declare void @mzl_arith(ptr, i32, ptr, ptr, ptr)
+declare void @mzl_append(ptr, ptr)
 declare void @mzl_ovf(i32, i64, i64, ptr) #1
 declare void @mzl_divzero(i32, i64, ptr) #1
 declare i32 @mzl_eq(ptr, ptr)
@@ -929,6 +930,29 @@ impl<'a> Gen<'a> {
     // ===== values =====
     fn ty_now(&self, t: &Ty) -> Ty {
         t.subst(&self.fx.tyenv)
+    }
+
+    /// The type of the value `expr` gives for `e`, with refinement and `distinct` types replaced by
+    /// the type that represents them.
+    fn ety(&self, e: &Expr) -> Option<Ty> {
+        if self.info.ann.dyn_coerce.contains_key(&e.id) {
+            return None;
+        }
+        let mut t = self.ty_now(self.info.ann.types.get(&e.id)?);
+        for _ in 0..32 {
+            match &t {
+                Ty::Named(n, _) => match self.info.refined.get(n) {
+                    Some(b) => t = b.clone(),
+                    None => break,
+                },
+                _ => break,
+            }
+        }
+        Some(t)
+    }
+
+    fn is_str(&self, e: &Expr) -> bool {
+        self.ety(e) == Some(Ty::Str)
     }
 
     fn rep_ty(&self, t: &Ty) -> Rep {
@@ -1987,6 +2011,12 @@ impl<'a> Gen<'a> {
                 let vals = self.eval_list(&[&**l, &**r]);
                 let site = self.site(e.span);
                 let k = self.kind_of(e);
+                if let (BinOp::Add, Val::P(a, K::Own), true) = (op, &vals[0], self.is_str(l) && self.is_str(r)) {
+                    let b = self.bref(&vals[1]);
+                    self.emit(&format!("call void @mzl_append(ptr {a}, ptr {b})"));
+                    self.rel(&vals[1]);
+                    return vals[0].clone();
+                }
                 let res = self.binop(*op, &vals[0], &vals[1], &site, k);
                 self.rel(&vals[0]);
                 self.rel(&vals[1]);
@@ -2985,9 +3015,35 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// The strings that `target = value` appends to the string variable `target`, when `value` is
+    /// `target + a + b ...` and evaluating them cannot change it.
+    fn appended(&self, target: &'a Expr, value: &'a Expr) -> Option<Vec<&'a Expr>> {
+        let ExprKind::Ident(name) = &target.kind else { return None };
+        let (mut e, mut out) = (value, Vec::new());
+        while let ExprKind::Binary(BinOp::Add, l, r) = &e.kind {
+            if !self.is_str(l) || !self.is_str(r) || self.info.ann.narrow.contains_key(&e.id) || self.has_mut(r) {
+                return None;
+            }
+            out.push(&**r);
+            e = l;
+        }
+        let same = matches!(&e.kind, ExprKind::Ident(n) if n == name) && !self.info.ann.narrow.contains_key(&e.id);
+        (same && !out.is_empty() && self.is_str(e)).then(|| out.into_iter().rev().collect())
+    }
+
     fn assign(&mut self, span: Span, target: &'a Expr, op: Option<BinOp>, value: &'a Expr) {
         let Some(pl) = self.place(target, self.has_mut(value)) else { return };
         let tsite = self.site(target.span);
+        if let (None, Some(xs)) = (op, self.appended(target, value)) {
+            // Owned, so that a borrow of the target itself is not changed with it.
+            let vals: Vec<Val> = xs.into_iter().map(|x| self.expr(x)).collect::<Vec<_>>().into_iter().map(|v| self.own(v)).collect();
+            for v in &vals {
+                let b = self.bref(v);
+                self.emit(&format!("call void @mzl_append(ptr {}, ptr {b})", pl.root.ptr));
+                self.rel(v);
+            }
+            return;
+        }
         if pl.segs.is_empty() && pl.root.rep != Rep::P {
             let nv = match op {
                 None => self.expr(value),
@@ -3023,6 +3079,18 @@ impl<'a> Gen<'a> {
                     cur = t;
                 }
                 let rv = self.expr(value);
+                if op == BinOp::Add && self.is_str(value) && !self.has_mut(value) {
+                    let rv = self.own(rv);
+                    let b = self.bref(&rv);
+                    let ps = self.chain(&pl, pl.segs.len(), &tsite);
+                    self.emit(&format!("call void @mzl_append(ptr {}, ptr {b})", ps.last().unwrap()));
+                    self.rel(&rv);
+                    for p in ps[..pl.segs.len()].iter().rev() {
+                        self.emit(&format!("call void @mzl_recheck(ptr {p}, ptr {tsite})"));
+                    }
+                    self.rel_keys(&pl);
+                    return;
+                }
                 let ssite = self.site(span);
                 let r = self.binop(op, &Val::P(cur, K::Bor), &rv, &ssite, K::Own);
                 self.rel(&rv);
