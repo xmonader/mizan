@@ -31,7 +31,7 @@ fn show(spec: CliSpec, line: String) -> String {
   }
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let spec = CliSpec.new("cp", about: "Copy").flag("verbose", short: "v", help: "").flag(
     "quiet",
     short: "q",
@@ -72,7 +72,7 @@ fn main(sys: System) -> Result[Unit, IoError] {
     "a --verbose",
   ]
   for line in lines {
-    sys.out.print_line(show(spec, line: line))?
+    sys.out.print_line(show(spec, line: line))
   }
   let tool = CliSpec.new("tool", about: "").flag("verbose", short: "v", help: "").command(
     CliSpec.new("remote", about: "").command(
@@ -90,12 +90,11 @@ fn main(sys: System) -> Result[Unit, IoError] {
       Some((a, r)) => match r.command() {
         Some((b, s)) => sys.out.print_line(
           "${m.count("verbose")} ${a} ${b} ${s.count("verbose")} ${s.value("url")}",
-        )?
+        )
         None => ()
       }
       None => ()
     }
-    Err(e) => sys.out.print_line(e.message())?
+    Err(e) => sys.out.print_line(e.message())
   }
-  Ok(())
 }

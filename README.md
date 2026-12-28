@@ -235,7 +235,7 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 | M0470 | `par_map` function that is not plain data (docs/parallel.md) | M0480-M0488 | resource ownership (docs/resources.md) |
 | M0706 | overlapping impls | M0707 | orphan impl |
 | M0708-M0710 | associated type missing, unknown or mismatched | M0711 | malformed `From` impl |
-| W0101 | `Result` dropped in statement position (a warning) | | |
+| M0211 | value of a statement not used (`let _ = ...` drops it) | | |
 
 ## Projects and modules
 

@@ -3,7 +3,7 @@
 // expect-output: 5 messages
 module main
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let (atx, arx) = channel[String](capacity: 1)
   let (btx, brx) = channel[String](capacity: 1)
   scope(deadline: 5.seconds) { s =>
@@ -28,7 +28,7 @@ fn main(sys: System) -> Result[Unit, IoError] {
         closed => { open = false }
       }
     }
-    sys.out.print_line("${got}")?
+    sys.out.print_line("${got}")
     sys.out.print_line("${got.len()} messages")
   }
 }

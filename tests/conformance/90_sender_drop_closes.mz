@@ -2,7 +2,7 @@
 // expect-output: Some(1) None
 module main
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let rx = {
     let (tx, rx) = channel[Int](capacity: 2)
     tx.send(1)

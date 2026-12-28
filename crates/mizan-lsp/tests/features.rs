@@ -13,7 +13,7 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
 
 type Percent = Int range 0..=100
 
-pub fn main(sys: System) -> Result[Unit, IoError] {
+pub fn main(sys: System) -> Unit {
   let v = clamp(5, lo: 0, hi: 3)
   let p: Percent = 50
   sys.out.print_line(\"${v} ${p}\")
@@ -51,7 +51,7 @@ enum Shape {
   Square(side: Int)
 }
 
-pub fn main(sys: System) -> Result[Unit, IoError] {
+pub fn main(sys: System) -> Unit {
   let p = Point(x: 1, y: 2)
   let q = p.
   sys.out.print_line(\"${q}\")
@@ -94,7 +94,7 @@ fn completion_and_symbols() {
 #[test]
 fn formatting_matches_mizan_fmt() {
     let uri = "file:///nonexistent/mizan-lsp/f.mz";
-    let src = "module f\nfn  add( a:Int,b : Int )->Int=a+b\n\n\n\npub fn main(sys: System) -> Result[Unit, IoError] { sys.out.print_line(\"${add(1, b: 2)}\") }\n";
+    let src = "module f\nfn  add( a:Int,b : Int )->Int=a+b\n\n\n\npub fn main(sys: System) -> Unit { sys.out.print_line(\"${add(1, b: 2)}\") }\n";
     let broken = "module f\nfn add( {\n";
     let input = init() + &open(uri, src) + &req(1, "textDocument/formatting", Json::obj([("textDocument", doc(uri)), ("options", Json::obj([("tabSize", 2i64.into()), ("insertSpaces", true.into())]))])) + &change(uri, broken) + &req(2, "textDocument/formatting", Json::obj([("textDocument", doc(uri))])) + &end();
     let (_, msgs) = session(&input);
@@ -155,7 +155,7 @@ record Point {
   y: Int
 }
 
-pub fn main(sys: System) -> Result[Unit, IoError] {
+pub fn main(sys: System) -> Unit {
   let p = Point(x: 1, y: 2)
   let c = clamp(p.x, lo: 0, hi: 9)
   sys.out.print_line(\"${c}\")
@@ -271,7 +271,7 @@ impl Shape for Sq {
 
 fn total(shapes: List[dyn Shape]) -> Float64 = shapes.map(fn(s) => s.area()).fold(0.0, fn(a, b) => a + b)
 
-pub fn main(sys: System) -> Result[Unit, IoError] {
+pub fn main(sys: System) -> Unit {
   let one: dyn Shape = Sq(side: 2.0)
   let two = Sq(side: 1.0) as dyn Shape
   sys.out.print_line(\"${total([one, two])}\")

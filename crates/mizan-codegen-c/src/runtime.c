@@ -1638,17 +1638,38 @@ BI(join) {
     return sb_done(&b);
 }
 BI(to_list) { UNUSED; if (r.t == T_RANGE) return mz_iter_list(r, site); mz_nomethod("to_list", r, site); }
-static V mz_print(V r, V a0, int nl, const char *site) {
-    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod(nl ? "print_line" : "print", r, site);
+/* Printing is buffered and never fails itself: the errno of the first failed write is kept until
+ * `sys.out.flush()` returns it. If the program never asks, mz_out_end reports it. */
+static int mz_out_errno, mz_out_told;
+static void mz_out_lock(void) {
 #ifdef MZ_THREADS
     flockfile(stdout); /* a line printed by one task is never split by another's */
 #endif
-    if (a0.t == T_STR) fwrite(STR(a0)->s, 1, (size_t)STR(a0)->len, stdout);
-    if (nl) fputc('\n', stdout);
+}
+static void mz_out_unlock(void) {
 #ifdef MZ_THREADS
     funlockfile(stdout);
 #endif
-    return mz_ok(MZ_UNIT);
+}
+static V mz_print(V r, V a0, int nl, const char *site) {
+    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod(nl ? "print_line" : "print", r, site);
+    mz_out_lock();
+    int bad = 0;
+    if (a0.t == T_STR) bad = fwrite(STR(a0)->s, 1, (size_t)STR(a0)->len, stdout) < (size_t)STR(a0)->len;
+    if (nl) bad |= fputc('\n', stdout) == EOF;
+    if (bad && !mz_out_errno) mz_out_errno = errno ? errno : EIO;
+    mz_out_unlock();
+    return MZ_UNIT;
+}
+/* Write what is buffered; the errno of this or an earlier write, or 0. */
+static int mz_out_flush(int tell) {
+    mz_out_lock();
+    if (fflush(stdout) != 0 && !mz_out_errno) mz_out_errno = errno ? errno : EIO;
+    int e = mz_out_errno;
+    if (tell && e) { mz_out_errno = 0; mz_out_told = 1; clearerr(stdout); }
+    if (!tell && mz_out_told) e = 0;
+    mz_out_unlock();
+    return e;
 }
 BI(print_line) { UNUSED; return mz_print(r, a0, 1, site); }
 BI(print) { UNUSED; return mz_print(r, a0, 0, site); }
@@ -1667,6 +1688,22 @@ BI(read_only) {
     if (r.t == T_OS) return mz_os_read_only(r);
 #endif
     mz_nomethod("read_only", r, site);
+}
+static V mz_io_error(const char *msg);
+BI(flush) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod("flush", r, site);
+    int e = mz_out_flush(1);
+    char why[128];
+    if (e) snprintf(why, sizeof why, "%s (os error %d)", strerror(e), e);
+    return e ? mz_err(mz_io_error(why)) : mz_ok(MZ_UNIT);
+}
+/* The exit code of a program that would end with `code`. */
+static int mz_out_end(int code) {
+    int e = mz_out_flush(0);
+    if (!e || code != 0) return code;
+    fprintf(stderr, "error: cannot write to standard output: %s (os error %d)\n", strerror(e), e);
+    return 1;
 }
 static V mz_io_error(const char *msg) { V m = mz_cstr(msg); return mz_agg(T_REC, mz_ioerror_desc, &m); }
 BI(read_text) {
@@ -1815,8 +1852,7 @@ int main(int argc, char **argv) {
 #else
     mz_program();
 #endif
-    fflush(stdout);
-    return mz_exit_code;
+    return mz_out_end(mz_exit_code);
 }
 #endif
 static V mz_s_ptr_null(V a0, V a1, const char *site) { (void)a0; (void)a1; (void)site; return mz_int(0); }

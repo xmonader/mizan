@@ -46,7 +46,7 @@ Braces delimit blocks, newlines end statements, and indentation means nothing. A
 ```mizan
 module hello
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   sys.out.print_line("Hello, world")
 }
 ```

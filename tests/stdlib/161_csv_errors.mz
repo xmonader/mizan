@@ -10,7 +10,7 @@
 // Errors from the parser carry the 1-based line and column of the character that caused them.
 import std.csv.{Csv, CsvError}
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   sys.out.print_line("${Csv.parse("\"a")}")
   sys.out.print_line("${Csv.parse("x\n\"ab\"c,d\n")}")
   sys.out.print_line("${Csv.parse("a\"b,c")}")
@@ -20,5 +20,4 @@ fn main(sys: System) -> Result[Unit, String] {
   sys.out.print_line("${Csv.parse("\"a\"\r\rb")}")
   sys.out.print_line("${Csv.parse("\"\"\"")}")
   sys.out.print_line("${Csv.parse("1\n\"x\ny\"z\n")}")
-  Ok(())
 }

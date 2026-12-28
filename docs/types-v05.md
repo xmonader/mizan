@@ -14,13 +14,19 @@
   takes no capabilities, so it is pure. Its initializer may not loop, start tasks, or return early
   (M0131), and constants may not refer to themselves directly or through others (M0130).
   Tests: `151_consts.mz`, `152_const_cycle.mz`.
-- **Must-use for `Result` (W0101).** A `Result` computed in statement position and dropped is a
-  warning: `this Result[...] is dropped; handle it with ? or match, or write let _ = ...`. Writes
-  through `Out` (`sys.out.print_line(...)`) are exempt. Warnings do not fail a check: they are in
-  `CheckOutput::warnings`, printed by `mizan check`/`run`/`test`/`prove` as `warning[W0101]` (JSON
-  severity `"warning"`), and `Diagnostic::is_warning` tells them apart (`W` codes). The native
-  differential test ignores them, since an executable reports nothing at run time.
-  Test: `153_must_use.mz`.
+- **Values must be used (M0211).** A statement that computes a value and does nothing with it is an
+  error: `xs.sort()` returns a new list, `h.update(b)` a new hash, and dropping either does nothing at
+  all. `let _ = ...` drops a value on purpose. The rule has two parts:
+  1. A statement's value must be `Unit` (or never come back, as `return` does).
+  2. A call that changes something in place may drop what it returns, because it has done its work: the
+     mutating built-ins (`xs.pop()`, `s.insert(x)`, `m.remove(k)`) and any call with an `inout` argument.
+     A `Result` is the exception to this exception: an error is never dropped silently.
+
+  The last expression of a block whose value is not wanted (the body of a loop or of a function that
+  returns `Unit`, a branch of a statement `if` or `match`) is a statement too. A `Task[Unit]` may be
+  dropped, since its scope waits for it and reports its failure. The REPL prints values instead.
+  Printing returns `Unit`, see [stdlib.md](stdlib.md#output).
+  Tests: `153_must_use.mz`, `287_must_use_errors.mz`, `288_must_use.mz`.
 
 ## Native backend
 

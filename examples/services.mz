@@ -106,7 +106,7 @@ fn main(sys: System) -> Result[Unit, String] {
     Ok(m) => m
     Err(e) => match e {
       CliHelp(text: t) => {
-        let _ = sys.out.print_line(t.trim())
+        sys.out.print_line(t.trim())
         return Ok(())
       }
       CliInvalid(message: m) => return Err(m + " (try --help)")
@@ -126,6 +126,6 @@ fn main(sys: System) -> Result[Unit, String] {
     Err(e) => return Err("${path}:${e.line}:${e.column}: ${e.message}")
   }
   let out = render(args, doc: doc, command: command)?
-  let _ = sys.out.print_line(out)
+  sys.out.print_line(out)
   Ok(())
 }

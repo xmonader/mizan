@@ -27,8 +27,8 @@ fn describe(r: Result[pair_of!(Int), String]) -> String = match r {
   Err(e) => "error: ${e}"
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
-  sys.out.print_line("${list_of!(1, 2, 3)}")?
-  sys.out.print_line(describe(Ok((0, 5))))?
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${list_of!(1, 2, 3)}")
+  sys.out.print_line(describe(Ok((0, 5))))
   sys.out.print_line(describe(Ok((1, 2))))
 }

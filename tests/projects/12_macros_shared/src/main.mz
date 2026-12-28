@@ -10,10 +10,10 @@ fn describe(r: Result[pair_of!(Int), String]) -> String = match r {
   Err(e) => "error: ${e}"
 }
 
-pub fn main(sys: System) -> Result[Unit, IoError] {
+pub fn main(sys: System) -> Unit {
   let xs = list_of!(1, 2, 3, doubled(2))
-  sys.out.print_line("${xs} total ${total(xs)}")?
-  sys.out.print_line(describe(Ok(swap((5, 0)))))?
-  sys.out.print_line(describe(Ok((1, 2))))?
+  sys.out.print_line("${xs} total ${total(xs)}")
+  sys.out.print_line(describe(Ok(swap((5, 0)))))
+  sys.out.print_line(describe(Ok((1, 2))))
   sys.out.print_line(describe(Err("none")))
 }

@@ -19,8 +19,8 @@ impl Monoid for String {
 
 fn concat_all[T: Monoid](xs: List[T]) -> T = xs.fold(T.empty(), T.combine)
 
-fn main(sys: System) -> Result[Unit, IoError] {
-  sys.out.print_line("${concat_all([1, 2, 3, 4])}")?
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${concat_all([1, 2, 3, 4])}")
   sys.out.print_line(concat_all(["mi", "z", "an"]))
 }
 

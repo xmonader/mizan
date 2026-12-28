@@ -3,7 +3,7 @@
 // expect-output: 5
 import std.rand.{Rng}
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   let r = Rng.seeded(42)
   let q = Rng.seeded(42)
   var ok = true
@@ -26,5 +26,4 @@ fn main(sys: System) -> Result[Unit, String] {
     "${Rng.seeded(1).shuffle([1, 2, 3, 4, 5, 6])} ${Rng.seeded(1).int_in(0, 1000000)}",
   )
   sys.out.print_line("${sys.rng.int_in(5, 5)}")
-  Ok(())
 }

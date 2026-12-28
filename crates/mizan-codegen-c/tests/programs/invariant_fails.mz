@@ -3,14 +3,16 @@ record Account {
   limit: Int
   invariant balance >= -limit
 }
+
 fn withdraw(inout a: Account, amount: Int)
   requires amount > 0
 {
   a.balance -= amount
 }
+
 fn main(sys: System) -> Unit {
   var a = Account(balance: 5, limit: 10)
   withdraw(inout a, amount: 4)
-  let _ = sys.out.print_line("${a.balance}")
+  sys.out.print_line("${a.balance}")
   withdraw(inout a, amount: 20)
 }

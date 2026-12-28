@@ -1056,8 +1056,7 @@ static V mz_b_process_exit(V r, V a0, V a1, const char *site) {
     static int exiting;
     /* `exit` is not thread-safe: a second task that gets here waits for the process to end */
     if (__atomic_exchange_n(&exiting, 1, __ATOMIC_ACQ_REL)) for (;;) pause();
-    fflush(stdout);
-    exit((int)a0.u.i);
+    exit(mz_out_end((int)a0.u.i));
 }
 
 /* ----- `sys` ----- */

@@ -77,28 +77,26 @@ type Meters = distinct Int
 fn main(sys: System) -> Unit {
   let out = sys.out
   let levels = [High, Mid(n: 2), Low, Mid(n: 1), High]
-  let _ = out.print_line(
+  out.print_line(
     "${largest([3, 9, 4])} ${largest(["b", "a"])} ${largest(levels)} ${largest[Int]([])}",
   )
-  let _ = out.print_line(all_ops(1, b: 2))
-  let _ = out.print_line(all_ops(Low, b: Low))
-  let _ = out.print_line(all_ops(High, b: Mid(n: 7)))
-  let _ = out.print_line(all_ops((1, "b"), b: (1, "a")))
-  let _ = out.print_line(all_ops([1, 2], b: [1, 2, 0]))
-  let _ = out.print_line(all_ops(None, b: Some(1)))
-  let _ = out.print_line(all_ops(false, b: true))
-  let _ = out.print_line(tools(levels, x: Mid(n: 2)))
-  let _ = out.print_line(tools([3, 1, 3], x: 2))
-  let _ = out.print_line("${count_by(levels)}")
+  out.print_line(all_ops(1, b: 2))
+  out.print_line(all_ops(Low, b: Low))
+  out.print_line(all_ops(High, b: Mid(n: 7)))
+  out.print_line(all_ops((1, "b"), b: (1, "a")))
+  out.print_line(all_ops([1, 2], b: [1, 2, 0]))
+  out.print_line(all_ops(None, b: Some(1)))
+  out.print_line(all_ops(false, b: true))
+  out.print_line(tools(levels, x: Mid(n: 2)))
+  out.print_line(tools([3, 1, 3], x: 2))
+  out.print_line("${count_by(levels)}")
   let c = Card(level: Mid(n: 1), name: "x")
   let d = Card(level: Low, name: "y")
-  let _ = out.print_line(
+  out.print_line(
     "${c > d} ${[c, d].sort()} ${c.compare(d)} ${same_hash(c, b: c)} ${same_hash(c, b: d)}",
   )
   let s = Sorted.from([Pair(a: 2, b: "a"), Pair(a: 1, b: "z"), Pair(a: 1, b: "b")])
-  let _ = out.print_line("${s.items} ${s.has(Pair(a: 1, b: "z"))} ${s.has(Pair(a: 3, b: ""))}")
-  let _ = out.print_line(
-    "${Meters.from(3) < Meters.from(4)} ${[Meters.from(3), Meters.from(2)].sort()}",
-  )
-  let _ = out.print_line("${"abc".hash()} ${(1, "a").hash()} ${High.hash()}")
+  out.print_line("${s.items} ${s.has(Pair(a: 1, b: "z"))} ${s.has(Pair(a: 3, b: ""))}")
+  out.print_line("${Meters.from(3) < Meters.from(4)} ${[Meters.from(3), Meters.from(2)].sort()}")
+  out.print_line("${"abc".hash()} ${(1, "a").hash()} ${High.hash()}")
 }

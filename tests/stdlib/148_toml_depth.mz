@@ -8,19 +8,19 @@
 // expect-output: 2:7 TOML is nested too deeply
 import std.toml.{Toml}
 
-fn show(sys: System, text: String) -> Result[Unit, IoError] {
+fn show(sys: System, text: String) -> Unit {
   match Toml.parse(text) {
     Ok(v) => sys.out.print_line("ok ${Toml.parse(v.stringify()).map(fn(w) => w == v)}")
     Err(e) => sys.out.print_line("${e.line}:${e.column} ${e.message}")
   }
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
-  show(sys, text: "a = " + "[".repeat(499) + "]".repeat(499))?
-  show(sys, text: "a = " + "[".repeat(100000))?
-  show(sys, text: "a = " + "{a=".repeat(100000))?
-  show(sys, text: "a" + ".a".repeat(499) + " = 1")?
-  show(sys, text: "a" + ".a".repeat(100000) + " = 1")?
-  show(sys, text: "[a" + ".a".repeat(499) + "]")?
+fn main(sys: System) -> Unit {
+  show(sys, text: "a = " + "[".repeat(499) + "]".repeat(499))
+  show(sys, text: "a = " + "[".repeat(100000))
+  show(sys, text: "a = " + "{a=".repeat(100000))
+  show(sys, text: "a" + ".a".repeat(499) + " = 1")
+  show(sys, text: "a" + ".a".repeat(100000) + " = 1")
+  show(sys, text: "[a" + ".a".repeat(499) + "]")
   show(sys, text: "[a" + ".a".repeat(499) + "]\nb.c = 1")
 }

@@ -3,7 +3,7 @@
 import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
 import std.process.{Process, ProcessOutput}
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   let dir = "/tmp/mizan-std-" + "${sys.rng.int_in(0, 1000000000)}"
   let _a = sys.fs.create_dir_all(Path.from(dir + "/box"))
   let _b = sys.fs.write_text(Path.from(dir + "/secret.txt"), "top secret")
@@ -17,5 +17,4 @@ fn main(sys: System) -> Result[Unit, String] {
     "${box.write_text(Path.from("link/evil.txt"), "x")} ${box.write_text(Path.from("new.txt"), "n")} ${box.list_dir(Path.from("."))} ${sys.fs.exists(Path.from(dir + "/evil.txt"))}",
   )
   let _e = sys.process.run("rm", ["-rf", dir])
-  Ok(())
 }

@@ -678,8 +678,13 @@ impl<'a> Interp<'a> {
                 }
             }
             ("process_exit", Cap::Process) => {
-                let _ = self.out.flush();
-                std::process::exit(int(a0) as i32)
+                let failed = self.end_output();
+                let mut code = int(a0) as i32;
+                if let Some(e) = failed.filter(|_| code == 0) {
+                    eprintln!("error: cannot write to standard output: {e}");
+                    code = 1;
+                }
+                std::process::exit(code)
             }
             _ => return Ok(None),
         }))

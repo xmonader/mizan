@@ -171,6 +171,7 @@ and contracts cannot use one (`M0501`).
 
 | Capability | Functions | Backends |
 | --- | --- | --- |
+| `Out` (`sys.out`) | `print_line(s)`, `print(s)`, `flush() -> Result[Unit, IoError]`; see [Output](#output) | all |
 | `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)`, `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Rng` (`sys.rng` seeded from the time, `Rng.seeded(n)` deterministic PCG32; fast and predictable, **not for secrets**: use `SecureRandom`) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffle(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `SecureRandom` (`sys.random`; `SecureRandom.fake(seed)` is predictable, for tests) | `bytes(n) -> Bytes`, `int_in(lo, hi)` (inclusive, unbiased), `token_hex(n)` (`n` random bytes as `2n` hex digits); see below | interpreter; C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
@@ -183,6 +184,23 @@ and contracts cannot use one (`M0501`).
 included (`read_text` refuses invalid UTF-8 on the real file system and replaces it on `Fs.fake()`).
 `write_bytes` replaces the file and `append_bytes` creates it when missing, like the text forms. A
 native `read_bytes` reads straight into the value, so it holds a large file once.
+
+### Output
+
+`sys.out` is an `Out`. `print_line(s)` and `print(s)` return `Unit`: printing is buffered, so a print
+cannot know whether its text will reach the file or terminal. A failed write is not lost:
+
+- `sys.out.flush() -> Result[Unit, IoError]` writes what is buffered and returns the first failure since
+  the last `flush`, of this or an earlier write.
+- A program that never got such an `Err` from `flush` and would exit with 0 prints `error: cannot write
+  to standard output: ...` and exits with 1 instead (also through `sys.process.exit(0)`).
+- When nobody reads the output any more (`mizan run x.mz | head -1`), the program stops, with SIGPIPE as
+  a native program and with exit code 141 under `mizan run`.
+
+All backends agree (`crates/mizan-cli/tests/output.rs`, on Linux); wasm runs the same C code but is not
+tested for failing writes.
+
+### File systems
 
 `fs.under(path)` returns a capability of the same kind rooted at `path`. Every path given to it is
 relative to that root; absolute paths and `..` components are refused with `FsEscapes(path)`, and on the

@@ -1,5 +1,4 @@
 // expect-panic: shift amount 64 is out of range 0..63
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   sys.out.print_line("${1.shift_left(64)}")
-  Ok(())
 }

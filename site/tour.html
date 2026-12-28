@@ -77,14 +77,14 @@
   <span class="c-kw">invariant</span> balance <span class="c-op">&gt;=</span> <span class="c-op">-</span>limit
 }
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> p <span class="c-op">=</span> <span class="c-ty">Point</span>(x: <span class="c-num">1.0</span>, y: <span class="c-num">2.0</span>)
   <span class="c-kw">let</span> q <span class="c-op">=</span> p <span class="c-kw">with</span> { y: <span class="c-num">5.0</span> }
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>p<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>q<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>p<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>q<span class="c-int">}</span><span class="c-str">"</span>)
 
   <span class="c-kw">let</span> a <span class="c-op">=</span> <span class="c-ty">Account</span>(owner: <span class="c-str">"noor"</span>, balance: <span class="c-num">10</span>, limit: <span class="c-num">50</span>)
   <span class="c-kw">let</span> b <span class="c-op">=</span> a <span class="c-kw">with</span> { balance: a.balance <span class="c-op">-</span> <span class="c-num">40</span> }
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>b.owner<span class="c-int">}</span><span class="c-str"> has </span><span class="c-int">${</span>b.balance<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>b.owner<span class="c-int">}</span><span class="c-str"> has </span><span class="c-int">${</span>b.balance<span class="c-int">}</span><span class="c-str">"</span>)
   <span class="c-kw">let</span> c <span class="c-op">=</span> b <span class="c-kw">with</span> { balance: b.balance <span class="c-op">-</span> <span class="c-num">40</span> }
   sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"unreachable: </span><span class="c-int">${</span>c.balance<span class="c-int">}</span><span class="c-str">"</span>)
 }</code></pre><!-- /code -->
@@ -98,7 +98,7 @@ noor has -30
 <span class="t-gut">   |</span><span class="t-err">           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^</span>
 <span class="t-note">  = where balance = -70, limit = 50</span></code></pre><!-- /out -->
       </figure>
-      <p>Every program starts at <code>main(sys: System)</code>. <code>print_line</code> returns <code>Result[Unit, IoError]</code>, and <code>?</code> passes an error up. When a check fails the program stops with a panic that names the rule, the location and the values involved. Panics end the task; they cannot be caught inside it.</p>
+      <p>Every program starts at <code>main(sys: System)</code>. <code>print_line</code> writes a line; a value that a statement computes and does not use is an error, so nothing is dropped by accident. When a check fails the program stops with a panic that names the rule, the location and the values involved. Panics end the task; they cannot be caught inside it.</p>
     </section>
 
     <section id="enums" aria-labelledby="enums-h">
@@ -127,10 +127,10 @@ noor has -30
   _ <span class="c-op">=&gt;</span> <span class="c-str">"large"</span>
 }
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> shapes <span class="c-op">=</span> [<span class="c-ty">Circle</span>(radius: <span class="c-num">1.0</span>), <span class="c-ty">Rect</span>(w: <span class="c-num">2.0</span>, h: <span class="c-num">3.0</span>), <span class="c-ty">Triangle</span>(base: <span class="c-num">4.0</span>, height: <span class="c-num">1.5</span>)]
   <span class="c-kw">for</span> s <span class="c-kw">in</span> shapes {
-    sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>s<span class="c-int">}</span><span class="c-str"> -&gt; </span><span class="c-int">${</span><span class="c-fn">area</span>(s)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+    sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>s<span class="c-int">}</span><span class="c-str"> -&gt; </span><span class="c-int">${</span><span class="c-fn">area</span>(s)<span class="c-int">}</span><span class="c-str">"</span>)
   }
   sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>[<span class="c-num">0</span>, <span class="c-num">7</span>, <span class="c-op">-</span><span class="c-num">3</span>, <span class="c-num">42</span>].<span class="c-fn">map</span>(describe)<span class="c-int">}</span><span class="c-str">"</span>)
 }</code></pre><!-- /code -->
@@ -156,7 +156,7 @@ Triangle(base: 4.0, height: 1.5) -&gt; 3.0
   <span class="c-ty">Green</span> <span class="c-op">=&gt;</span> <span class="c-ty">Amber</span>
 }
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">next</span>(<span class="c-ty">Red</span>)<span class="c-int">}</span><span class="c-str">"</span>)
 }</code></pre><!-- /code -->
         <!-- out:nonexhaustive.check --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan check nonexhaustive.mz</span>
@@ -186,14 +186,14 @@ Triangle(base: 4.0, height: 1.5) -&gt; 3.0
 
 <span class="c-kw">fn</span> <span class="c-fn">speed</span>(d: <span class="c-ty">Meters</span>, t: <span class="c-ty">Seconds</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Float64</span> <span class="c-op">=</span> d.value <span class="c-op">/</span> t.value
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> p: <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-num">42</span>
   <span class="c-kw">let</span> wide: <span class="c-ty">Int</span> <span class="c-op">=</span> p <span class="c-op">+</span> <span class="c-num">1</span>
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"p = </span><span class="c-int">${</span>p<span class="c-int">}</span><span class="c-str">, widened = </span><span class="c-int">${</span>wide<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"p = </span><span class="c-int">${</span>p<span class="c-int">}</span><span class="c-str">, widened = </span><span class="c-int">${</span>wide<span class="c-int">}</span><span class="c-str">"</span>)
 
   <span class="c-kw">let</span> evens <span class="c-op">=</span> [<span class="c-num">3</span>, <span class="c-num">8</span>, <span class="c-num">10</span>, <span class="c-num">7</span>] <span class="c-op">|&gt;</span> <span class="c-fn">filter</span>(<span class="c-kw">fn</span>(<span class="c-fn">x</span>) <span class="c-op">=&gt;</span> <span class="c-ty">Even</span>.<span class="c-fn">check</span>(x).<span class="c-fn">is_ok</span>())
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"evens = </span><span class="c-int">${</span>evens<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-ty">Even</span>.<span class="c-fn">check</span>(<span class="c-num">7</span>)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"evens = </span><span class="c-int">${</span>evens<span class="c-int">}</span><span class="c-str">"</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-ty">Even</span>.<span class="c-fn">check</span>(<span class="c-num">7</span>)<span class="c-int">}</span><span class="c-str">"</span>)
 
   <span class="c-kw">let</span> d <span class="c-op">=</span> <span class="c-ty">Meters</span>.<span class="c-fn">from</span>(<span class="c-num">100.0</span>)
   <span class="c-kw">let</span> t <span class="c-op">=</span> <span class="c-ty">Seconds</span>.<span class="c-fn">from</span>(<span class="c-num">9.58</span>)
@@ -214,14 +214,13 @@ speed = 10.438413361169102</code></pre><!-- /out -->
 
 <span class="c-kw">type</span> <span class="c-ty">Meters</span> <span class="c-op">=</span> <span class="c-kw">distinct</span> <span class="c-ty">Float64</span>
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> p: <span class="c-ty">Percent</span> <span class="c-op">=</span> <span class="c-num">120</span>
   <span class="c-kw">let</span> n: <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-num">7</span>
   <span class="c-kw">let</span> q: <span class="c-ty">Percent</span> <span class="c-op">=</span> n
   <span class="c-kw">let</span> m <span class="c-op">=</span> <span class="c-ty">Meters</span>.<span class="c-fn">from</span>(<span class="c-num">3.0</span>)
   <span class="c-kw">let</span> total <span class="c-op">=</span> m <span class="c-op">+</span> <span class="c-num">1.0</span>
   <span class="c-kw">let</span> mixed <span class="c-op">=</span> n <span class="c-op">+</span> <span class="c-num">2.5</span>
-  <span class="c-ty">Ok</span>(())
 }</code></pre><!-- /code -->
         <!-- out:refine_errors.check --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan check refine_errors.mz</span>
 <span class="t-err">error[M0301]:</span> integer literal 120 is outside the range of `Percent` (0..=100)
@@ -329,9 +328,9 @@ speed = 10.438413361169102</code></pre><!-- /out -->
   <span class="c-kw">if</span> x <span class="c-op">&lt;</span> lo { lo } <span class="c-kw">else</span> <span class="c-kw">if</span> x <span class="c-op">&gt;</span> hi { hi } <span class="c-kw">else</span> { x }
 }
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">clamp</span>(<span class="c-num">250</span>, lo: <span class="c-num">0</span>, hi: <span class="c-num">100</span>)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">clamp</span>(<span class="c-op">-</span><span class="c-num">4</span>, lo: <span class="c-num">0</span>, hi: <span class="c-num">100</span>)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">clamp</span>(<span class="c-num">250</span>, lo: <span class="c-num">0</span>, hi: <span class="c-num">100</span>)<span class="c-int">}</span><span class="c-str">"</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">clamp</span>(<span class="c-op">-</span><span class="c-num">4</span>, lo: <span class="c-num">0</span>, hi: <span class="c-num">100</span>)<span class="c-int">}</span><span class="c-str">"</span>)
   sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">clamp</span>(<span class="c-num">5</span>, lo: <span class="c-num">10</span>, hi: <span class="c-num">1</span>)<span class="c-int">}</span><span class="c-str">"</span>)
 }</code></pre><!-- /code -->
         <!-- out:contracts.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run contracts.mz</span>
@@ -350,9 +349,9 @@ speed = 10.438413361169102</code></pre><!-- /out -->
         <figcaption class="bar">overflow.mz</figcaption>
         <!-- code:overflow.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> big <span class="c-op">=</span> <span class="c-num">9_223_372_036_854_775_000</span>
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>big <span class="c-op">+%</span> <span class="c-num">1000</span><span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>big <span class="c-op">+%</span> <span class="c-num">1000</span><span class="c-int">}</span><span class="c-str">"</span>)
   sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>big <span class="c-op">+</span> <span class="c-num">1000</span><span class="c-int">}</span><span class="c-str">"</span>)
 }</code></pre><!-- /code -->
         <!-- out:overflow.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run overflow.mz</span>
@@ -388,11 +387,11 @@ speed = 10.438413361169102</code></pre><!-- /out -->
   <span class="c-ty">Ok</span>(n)
 }
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">var</span> cfg: <span class="c-ty">Map</span>[<span class="c-ty">String</span>, <span class="c-ty">String</span>] <span class="c-op">=</span> <span class="c-ty">Map</span>.<span class="c-fn">empty</span>()
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">port</span>(cfg)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">port</span>(cfg)<span class="c-int">}</span><span class="c-str">"</span>)
   cfg[<span class="c-str">"port"</span>] <span class="c-op">=</span> <span class="c-str">"80x"</span>
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">port</span>(cfg)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">port</span>(cfg)<span class="c-int">}</span><span class="c-str">"</span>)
   cfg[<span class="c-str">"port"</span>] <span class="c-op">=</span> <span class="c-str">"8080"</span>
   sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">port</span>(cfg)<span class="c-int">}</span><span class="c-str">"</span>)
 }</code></pre><!-- /code -->
@@ -401,7 +400,7 @@ Err(Missing(key: "port"))
 Err(NotANumber(key: "port", text: "80x"))
 Ok(8080)</code></pre><!-- /out -->
       </figure>
-      <p>When <code>main</code> returns <code>Err</code>, the program prints it and exits with status 1. A <code>Result</code> that is computed and then dropped without being handled draws warning W0101.</p>
+      <p>When <code>main</code> returns <code>Err</code>, the program prints it and exits with status 1. A <code>Result</code> that is computed and then dropped without being handled is an error (M0211).</p>
     </section>
 
     <section id="traits" aria-labelledby="traits-h">
@@ -441,13 +440,13 @@ Ok(8080)</code></pre><!-- /out -->
   best.<span class="c-fn">name</span>()
 }
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> squares <span class="c-op">=</span> [<span class="c-ty">Square</span>(side: <span class="c-num">1.0</span>), <span class="c-ty">Square</span>(side: <span class="c-num">3.0</span>)]
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"static: </span><span class="c-int">${</span><span class="c-fn">largest</span>(squares)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"static: </span><span class="c-int">${</span><span class="c-fn">largest</span>(squares)<span class="c-int">}</span><span class="c-str">"</span>)
 
   <span class="c-kw">let</span> mixed: <span class="c-ty">List</span>[<span class="c-kw">dyn</span> <span class="c-ty">Shape</span>] <span class="c-op">=</span> [<span class="c-ty">Circle</span>(r: <span class="c-num">1.0</span>), <span class="c-ty">Square</span>(side: <span class="c-num">2.0</span>)]
   <span class="c-kw">for</span> s <span class="c-kw">in</span> mixed {
-    sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>s.<span class="c-fn">name</span>()<span class="c-int">}</span><span class="c-str">: </span><span class="c-int">${</span>s.<span class="c-fn">area</span>()<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+    sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>s.<span class="c-fn">name</span>()<span class="c-int">}</span><span class="c-str">: </span><span class="c-int">${</span>s.<span class="c-fn">area</span>()<span class="c-int">}</span><span class="c-str">"</span>)
   }
   sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"dynamic: </span><span class="c-int">${</span><span class="c-fn">largest</span>(mixed)<span class="c-int">}</span><span class="c-str">"</span>)
 }</code></pre><!-- /code -->
@@ -486,8 +485,8 @@ dynamic: shape</code></pre><!-- /out -->
 
 <span class="c-kw">fn</span> <span class="c-fn">concat_all</span>[<span class="c-ty">T</span>: <span class="c-ty">Monoid</span>](xs: <span class="c-ty">List</span>[<span class="c-ty">T</span>]) <span class="c-op">-&gt;</span> <span class="c-ty">T</span> <span class="c-op">=</span> xs.<span class="c-fn">fold</span>(<span class="c-ty">T</span>.<span class="c-fn">empty</span>(), <span class="c-ty">T</span>.combine)
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">concat_all</span>([<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>, <span class="c-num">4</span>])<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">concat_all</span>([<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>, <span class="c-num">4</span>])<span class="c-int">}</span><span class="c-str">"</span>)
   sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">concat_all</span>([<span class="c-str">"mi"</span>, <span class="c-str">"z"</span>, <span class="c-str">"an"</span>]))
 }
 
@@ -515,13 +514,13 @@ mizan</code></pre><!-- /out -->
   out
 }
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> a <span class="c-op">=</span> [<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>]
   <span class="c-kw">var</span> b <span class="c-op">=</span> a
   b.<span class="c-fn">push</span>(<span class="c-num">4</span>)
   <span class="c-kw">let</span> c <span class="c-op">=</span> <span class="c-fn">add_bonus</span>(a)
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"a = </span><span class="c-int">${</span>a<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"b = </span><span class="c-int">${</span>b<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"a = </span><span class="c-int">${</span>a<span class="c-int">}</span><span class="c-str">"</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"b = </span><span class="c-int">${</span>b<span class="c-int">}</span><span class="c-str">"</span>)
   sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"c = </span><span class="c-int">${</span>c<span class="c-int">}</span><span class="c-str">"</span>)
 }</code></pre><!-- /code -->
         <!-- out:values.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run values.mz</span>
@@ -549,7 +548,7 @@ c = [1, 2, 3, 100]</code></pre><!-- /out -->
   b <span class="c-op">=</span> t
 }
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">var</span> p <span class="c-op">=</span> <span class="c-ty">Point</span>(x: <span class="c-num">1</span>, y: <span class="c-num">2</span>)
   <span class="c-kw">let</span> before <span class="c-op">=</span> p
   <span class="c-fn">nudge</span>(<span class="c-kw">inout</span> p, dx: <span class="c-num">10</span>)
@@ -586,12 +585,12 @@ Point(x: 1, y: 2) Point(x: 11, y: 2) 2 1</code></pre><!-- /out -->
   name: <span class="c-ty">String</span>
   out: <span class="c-ty">Out</span>
   <span class="c-kw">drop</span> {
-    <span class="c-kw">let</span> _ <span class="c-op">=</span> out.<span class="c-fn">print_line</span>(<span class="c-str">"close </span><span class="c-int">${</span>name<span class="c-int">}</span><span class="c-str">"</span>)
+    out.<span class="c-fn">print_line</span>(<span class="c-str">"close </span><span class="c-int">${</span>name<span class="c-int">}</span><span class="c-str">"</span>)
   }
 }
 
 <span class="c-kw">fn</span> <span class="c-fn">open</span>(out: <span class="c-ty">Out</span>, name: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Conn</span> {
-  <span class="c-kw">let</span> _ <span class="c-op">=</span> out.<span class="c-fn">print_line</span>(<span class="c-str">"open </span><span class="c-int">${</span>name<span class="c-int">}</span><span class="c-str">"</span>)
+  out.<span class="c-fn">print_line</span>(<span class="c-str">"open </span><span class="c-int">${</span>name<span class="c-int">}</span><span class="c-str">"</span>)
   <span class="c-ty">Conn</span>(name: name, out: out)
 }
 
@@ -599,11 +598,11 @@ Point(x: 1, y: 2) Point(x: 11, y: 2) 2 1</code></pre><!-- /out -->
 
 <span class="c-kw">fn</span> <span class="c-fn">finish</span>(<span class="c-kw">sink</span> c: <span class="c-ty">Conn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> db <span class="c-op">=</span> <span class="c-fn">open</span>(sys.out, name: <span class="c-str">"db"</span>)
   {
     <span class="c-kw">let</span> cache <span class="c-op">=</span> <span class="c-fn">open</span>(sys.out, name: <span class="c-str">"cache"</span>)
-    sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">ping</span>(cache))<span class="c-op">?</span>
+    sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">ping</span>(cache))
   }
   <span class="c-kw">let</span> log <span class="c-op">=</span> <span class="c-fn">open</span>(sys.out, name: <span class="c-str">"log"</span>)
   <span class="c-fn">finish</span>(log)
@@ -630,7 +629,7 @@ close db</code></pre><!-- /out -->
 
 <span class="c-kw">fn</span> <span class="c-fn">finish</span>(<span class="c-kw">sink</span> c: <span class="c-ty">Conn</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {}
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> c <span class="c-op">=</span> <span class="c-ty">Conn</span>(name: <span class="c-str">"db"</span>)
   <span class="c-fn">finish</span>(c)
   sys.out.<span class="c-fn">print_line</span>(c.name)
@@ -668,15 +667,15 @@ close db</code></pre><!-- /out -->
 
 <span class="c-kw">fn</span> <span class="c-fn">roll</span>(rng: <span class="c-ty">Rng</span>) <span class="c-op">-&gt;</span> <span class="c-ty">List</span>[<span class="c-ty">Int</span>] <span class="c-op">=</span> [rng.<span class="c-fn">int_in</span>(<span class="c-num">1</span>, <span class="c-num">6</span>), rng.<span class="c-fn">int_in</span>(<span class="c-num">1</span>, <span class="c-num">6</span>), rng.<span class="c-fn">int_in</span>(<span class="c-num">1</span>, <span class="c-num">6</span>)]
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> fs <span class="c-op">=</span> <span class="c-ty">Fs</span>.<span class="c-fn">fake</span>()
   <span class="c-kw">let</span> _a <span class="c-op">=</span> fs.<span class="c-fn">create_dir_all</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"app"</span>))
   <span class="c-kw">let</span> _b <span class="c-op">=</span> fs.<span class="c-fn">write_text</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"app/greeting.txt"</span>), <span class="c-str">"salaam</span><span class="c-esc">\n</span><span class="c-str">"</span>)
   <span class="c-kw">let</span> _c <span class="c-op">=</span> fs.<span class="c-fn">write_text</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"secret.txt"</span>), <span class="c-str">"hunter2"</span>)
 
   <span class="c-kw">let</span> app <span class="c-op">=</span> fs.<span class="c-fn">under</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"app"</span>)).<span class="c-fn">read_only</span>()
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">load_greeting</span>(app))<span class="c-op">?</span>
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>app.<span class="c-fn">read_text</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"../secret.txt"</span>))<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">load_greeting</span>(app))
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>app.<span class="c-fn">read_text</span>(<span class="c-ty">Path</span>.<span class="c-fn">from</span>(<span class="c-str">"../secret.txt"</span>))<span class="c-int">}</span><span class="c-str">"</span>)
   sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-fn">roll</span>(<span class="c-ty">Rng</span>.<span class="c-fn">seeded</span>(<span class="c-num">7</span>))<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span><span class="c-fn">roll</span>(<span class="c-ty">Rng</span>.<span class="c-fn">seeded</span>(<span class="c-num">7</span>))<span class="c-int">}</span><span class="c-str">"</span>)
 }</code></pre><!-- /code -->
         <!-- out:caps.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run caps.mz</span>
@@ -716,7 +715,7 @@ Err(IoError(message: "../secret.txt: path escapes the root"))
     counter.<span class="c-fn">send</span>(<span class="c-fn">add</span>(k: b.<span class="c-fn">join</span>()))
     <span class="c-ty">Ok</span>(counter.<span class="c-fn">ask</span>(<span class="c-fn">get</span>())<span class="c-op">?</span>)
   })<span class="c-op">?</span>
-  <span class="c-kw">let</span> _ <span class="c-op">=</span> sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"3*3 + 4*4 = </span><span class="c-int">${</span>total<span class="c-int">}</span><span class="c-str">"</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"3*3 + 4*4 = </span><span class="c-int">${</span>total<span class="c-int">}</span><span class="c-str">"</span>)
   <span class="c-ty">Ok</span>(())
 }</code></pre><!-- /code -->
         <!-- out:concurrency.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run concurrency.mz</span>
@@ -727,7 +726,7 @@ Err(IoError(message: "../secret.txt: path escapes the root"))
         <figcaption class="bar">deadlock.mz</figcaption>
         <!-- code:deadlock.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> (tx, rx) <span class="c-op">=</span> <span class="c-kw">channel</span>[<span class="c-ty">Int</span>](capacity: <span class="c-num">1</span>)
   <span class="c-kw">let</span> n <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
     <span class="c-kw">let</span> t <span class="c-op">=</span> s.<span class="c-fn">spawn</span>(<span class="c-kw">fn</span>() <span class="c-op">=&gt;</span> <span class="c-fn">rx</span>.<span class="c-fn">recv</span>())
@@ -758,7 +757,7 @@ Err(IoError(message: "../secret.txt: path escapes the root"))
   h
 }
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> xs <span class="c-op">=</span> (<span class="c-num">1</span><span class="c-op">..=</span><span class="c-num">8</span>).<span class="c-fn">to_list</span>()
   <span class="c-kw">let</span> ys <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
     s.<span class="c-fn">par_map</span>(xs, mix)
@@ -773,10 +772,10 @@ Err(IoError(message: "../secret.txt: path escapes the root"))
         <figcaption class="bar">par_map_impure.mz</figcaption>
         <!-- code:par_map_impure.mz --><pre class="code" data-lang="mizan" tabindex="0"><code><span class="c-kw">module</span> main
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> ys <span class="c-op">=</span> <span class="c-kw">scope</span>(deadline: <span class="c-num">5</span>.seconds) { s <span class="c-op">=&gt;</span>
     s.<span class="c-fn">par_map</span>([<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>], <span class="c-kw">fn</span>(<span class="c-fn">x</span>) {
-      <span class="c-kw">let</span> _ <span class="c-op">=</span> sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>x<span class="c-int">}</span><span class="c-str">"</span>)
+      sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>x<span class="c-int">}</span><span class="c-str">"</span>)
       x <span class="c-op">*</span> <span class="c-num">2</span>
     })
   }
@@ -815,7 +814,7 @@ Err(IoError(message: "../secret.txt: path escapes the root"))
 
 <span class="c-kw">fn</span> <span class="c-fn">parse_port</span>(s: <span class="c-ty">String</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Int</span>, <span class="c-ty">String</span>] <span class="c-op">=</span> <span class="c-ty">Int</span>.<span class="c-fn">parse</span>(s)
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> r <span class="c-op">=</span> <span class="c-at">retry!</span>(<span class="c-num">3</span>, <span class="c-fn">parse_port</span>(<span class="c-str">"80x"</span>))
   sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>r<span class="c-int">}</span><span class="c-str">"</span>)
 }</code></pre><!-- /code -->
@@ -830,7 +829,7 @@ module main
 
 fn parse_port(s: String) -&gt; Result[Int, String] = Int.parse(s)
 
-fn main(sys: System) -&gt; Result[Unit, IoError] {
+fn main(sys: System) -&gt; Unit {
   let r = {
     var attempt__1 = 1
     var result__1 = parse_port("80x")
@@ -875,9 +874,9 @@ fn main(sys: System) -&gt; Result[Unit, IoError] {
   <span class="c-ty">Err</span>(e) <span class="c-op">=&gt;</span> <span class="c-str">"error: </span><span class="c-int">${</span>e<span class="c-int">}</span><span class="c-str">"</span>
 }
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-at">list_of!</span>(<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">describe</span>(<span class="c-ty">Ok</span>((<span class="c-num">0</span>, <span class="c-num">5</span>))))<span class="c-op">?</span>
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-at">list_of!</span>(<span class="c-num">1</span>, <span class="c-num">2</span>, <span class="c-num">3</span>)<span class="c-int">}</span><span class="c-str">"</span>)
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">describe</span>(<span class="c-ty">Ok</span>((<span class="c-num">0</span>, <span class="c-num">5</span>))))
   sys.out.<span class="c-fn">print_line</span>(<span class="c-fn">describe</span>(<span class="c-ty">Ok</span>((<span class="c-num">1</span>, <span class="c-num">2</span>))))
 }</code></pre><!-- /code -->
         <!-- out:macro_rep.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run macro_rep.mz</span>
@@ -896,9 +895,9 @@ fn describe(r: Result[(Int, Int), String]) -&gt; String = match r {
   Err(e) =&gt; "error: ${e}"
 }
 
-fn main(sys: System) -&gt; Result[Unit, IoError] {
-  sys.out.print_line("${[1 * 1, 2 * 2, 3 * 3]}")?
-  sys.out.print_line(describe(Ok((0, 5))))?
+fn main(sys: System) -&gt; Unit {
+  sys.out.print_line("${[1 * 1, 2 * 2, 3 * 3]}")
+  sys.out.print_line(describe(Ok((0, 5))))
   sys.out.print_line(describe(Ok((1, 2))))
 }</code></pre><!-- /out -->
       </figure>
@@ -913,12 +912,12 @@ fn main(sys: System) -&gt; Result[Unit, IoError] {
   minor: <span class="c-ty">Int</span>
 }
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   <span class="c-kw">let</span> a <span class="c-op">=</span> <span class="c-ty">Version</span>(major: <span class="c-num">0</span>, minor: <span class="c-num">7</span>)
   <span class="c-kw">let</span> b <span class="c-op">=</span> <span class="c-ty">Version</span>(major: <span class="c-num">0</span>, minor: <span class="c-num">6</span>)
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>a.<span class="c-fn">compare</span>(b)<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>a.<span class="c-fn">eq</span>(b)<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>a.<span class="c-fn">lt</span>(b)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
-  sys.out.<span class="c-fn">print_line</span>(a.<span class="c-fn">to_json</span>())<span class="c-op">?</span>
-  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-ty">Version</span>.<span class="c-fn">from_json</span>(<span class="c-str">"{</span><span class="c-esc">\"</span><span class="c-str">minor</span><span class="c-esc">\"</span><span class="c-str">: 1, </span><span class="c-esc">\"</span><span class="c-str">major</span><span class="c-esc">\"</span><span class="c-str">: 2}"</span>)<span class="c-int">}</span><span class="c-str">"</span>)<span class="c-op">?</span>
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span>a.<span class="c-fn">compare</span>(b)<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>a.<span class="c-fn">eq</span>(b)<span class="c-int">}</span><span class="c-str"> </span><span class="c-int">${</span>a <span class="c-op">&lt;</span> b<span class="c-int">}</span><span class="c-str">"</span>)
+  sys.out.<span class="c-fn">print_line</span>(a.<span class="c-fn">to_json</span>())
+  sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-ty">Version</span>.<span class="c-fn">from_json</span>(<span class="c-str">"{</span><span class="c-esc">\"</span><span class="c-str">minor</span><span class="c-esc">\"</span><span class="c-str">: 1, </span><span class="c-esc">\"</span><span class="c-str">major</span><span class="c-esc">\"</span><span class="c-str">: 2}"</span>)<span class="c-int">}</span><span class="c-str">"</span>)
   sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-ty">Version</span>.<span class="c-fn">from_json</span>(<span class="c-str">"{</span><span class="c-esc">\"</span><span class="c-str">major</span><span class="c-esc">\"</span><span class="c-str">: 2}"</span>)<span class="c-int">}</span><span class="c-str">"</span>)
 }</code></pre><!-- /code -->
         <!-- out:derive.run --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan run derive.mz</span>
@@ -958,7 +957,7 @@ law Monoid.associative for String <span class="t-ok">... ok</span> (200 cases)
   <span class="c-kw">fn</span> <span class="c-fn">combine</span>(<span class="c-con">self</span>, other: <span class="c-ty">Int</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Int</span> <span class="c-op">=</span> <span class="c-con">self</span> <span class="c-op">-</span> other
 }
 
-<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Result</span>[<span class="c-ty">Unit</span>, <span class="c-ty">IoError</span>] {
+<span class="c-kw">fn</span> <span class="c-fn">main</span>(sys: <span class="c-ty">System</span>) <span class="c-op">-&gt;</span> <span class="c-ty">Unit</span> {
   sys.out.<span class="c-fn">print_line</span>(<span class="c-str">"</span><span class="c-int">${</span><span class="c-num">3</span>.<span class="c-fn">combine</span>(<span class="c-num">1</span>)<span class="c-int">}</span><span class="c-str">"</span>)
 }</code></pre><!-- /code -->
         <!-- out:law_fails.test --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan test law_fails.mz</span>

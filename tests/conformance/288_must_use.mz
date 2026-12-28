@@ -1,0 +1,40 @@
+// expect-output: [1, 1, 2, 3, 4] {4: ()}
+// expect-output: written
+// What a statement may drop: `Unit`, the result of an in-place change, a task without a result.
+fn grow(inout xs: List[Int]) -> Int {
+  xs.push(xs.len())
+  xs.len()
+}
+
+fn clear_one(inout xs: List[Int]) -> Unit {
+  xs.pop()
+}
+
+fn main(sys: System) -> Unit {
+  var xs = [3, 1, 2]
+  var seen = Set.from([1])
+  xs.pop()
+  xs.remove(0)
+  seen.insert(4)
+  seen.remove(1)
+  grow(inout xs)
+  if xs.len() > 1 { grow(inout xs) } else { return }
+  match xs.len() {
+    0 => sys.out.print_line("empty")
+    _ => clear_one(inout xs)
+  }
+  for i in 0..<3 {
+    grow(inout xs)
+  }
+  let _ = xs.sort()
+  scope(deadline: 5.seconds) { s =>
+    s.spawn(fn() => ())
+    ()
+  }
+  sys.out.print("${xs} ")
+  sys.out.print_line("${seen}")
+  match sys.out.flush() {
+    Ok(_) => sys.out.print_line("written")
+    Err(e) => sys.out.print_line(e.message)
+  }
+}

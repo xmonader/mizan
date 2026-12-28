@@ -12,7 +12,7 @@ fn mix(x: Int) -> Int {
   h
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let xs = (0..=999999).to_list()
   let parts = 16
   let each = xs.len() / parts

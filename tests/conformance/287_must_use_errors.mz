@@ -1,0 +1,67 @@
+// expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
+// expect-stderr: error[M0211]: this `List[Int]` is not used; use it, or write `let _ = ...` to drop it on purpose
+// expect-stderr: error[M0211]: this `List[Int]` is not used; use it, or write `let _ = ...` to drop it on purpose
+// expect-stderr: error[M0211]: this `Result[Int, String]` is not used; handle it with `?` or `match`, or write `let _ = ...` to ignore the error
+// expect-stderr: error[M0211]: this `Int` is not used; use it, or write `let _ = ...` to drop it on purpose
+// expect-stderr: error[M0211]: this `String` is not used; use it, or write `let _ = ...` to drop it on purpose
+// expect-stderr: error[M0211]: this `Option[Int]` is not used; use it, or write `let _ = ...` to drop it on purpose
+// expect-stderr: error[M0211]: this `Int` is not used; use it, or write `let _ = ...` to drop it on purpose
+// expect-stderr: error[M0211]: this `String` is not used; use it, or write `let _ = ...` to drop it on purpose
+// expect-stderr: error[M0211]: this `Task[Int]` is not used; use it, or write `let _ = ...` to drop it on purpose
+// expect-stderr: error[M0211]: this `Task[Result[Int, String]]` is not used; use it, or write `let _ = ...` to drop it on purpose
+// expect-stderr: error[M0211]: this `Int` is not used; use it, or write `let _ = ...` to drop it on purpose
+// expect-stderr: error[M0211]: this `List[Int]` is not used; use it, or write `let _ = ...` to drop it on purpose
+// expect-stderr: error[M0211]: this `Result[Unit, IoError]` is not used; handle it with `?` or `match`, or write `let _ = ...` to ignore the error
+// Every value a statement computes must be used, except what an in-place change returns.
+fn grow(inout xs: List[Int]) -> Int {
+  xs.push(0)
+  xs.len()
+}
+
+fn risky(inout xs: List[Int]) -> Result[Int, String] {
+  xs.push(0)
+  Err("no")
+}
+
+fn last_value(xs: List[Int]) -> Unit {
+  xs.sort()
+}
+
+fn pick[T](x: T) -> T = x
+
+fn main(sys: System) -> Unit {
+  var xs = [3, 1, 2]
+  xs.sort()
+  risky(inout xs)
+  1 + 1
+  "text"
+  if xs.len() > 1 { xs.pop() } else { xs.first() }
+  match xs.len() {
+    0 => 0
+    _ => grow(inout xs)
+  }
+  for x in xs {
+    x.to_string()
+  }
+  scope(deadline: 1.seconds) { s =>
+    s.spawn(fn() => 5)
+    s.spawn(fn() => Int.parse("x"))
+    ()
+  }
+  let f = fn(n: Int) { n * 2 }
+  f(1)
+  pick(xs)
+  sys.out.flush()
+}

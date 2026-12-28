@@ -3,18 +3,18 @@ module main
 import shop.model.{Item, Order}
 import shop.store.{Store}
 
-pub fn main(sys: System) -> Result[Unit, IoError] {
+pub fn main(sys: System) -> Unit {
   var s = Store(
     items: [Item(name: "apple", price: 150, qty: 5), Item(name: "pear", price: 100, qty: 2)],
   )
   match s.apply(Restock(name: "apple", qty: 2)) {
     Ok(next) => { s = next }
-    Err(e) => sys.out.print_line("rejected: ${e}")?
+    Err(e) => sys.out.print_line("rejected: ${e}")
   }
-  sys.out.print_line("stock: apple=${s.qty_of("apple")} pear=${s.qty_of("pear")}")?
+  sys.out.print_line("stock: apple=${s.qty_of("apple")} pear=${s.qty_of("pear")}")
   match s.apply(Sell(name: "pear", qty: 5)) {
     Ok(next) => { s = next }
-    Err(e) => sys.out.print_line("rejected: ${e}")?
+    Err(e) => sys.out.print_line("rejected: ${e}")
   }
   sys.out.print_line("value: ${s.value() - 100}")
 }

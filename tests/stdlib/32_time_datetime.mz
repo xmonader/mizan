@@ -5,7 +5,7 @@
 // expect-output: 1766256000 Date(year: 1969, month: 12, day: 31)
 import std.time.{Clock, Instant, DateTime, Date}
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   sys.out.print_line(DateTime.from_unix_seconds(0).format_iso())
   sys.out.print_line(DateTime.from_unix_seconds(951782400).format_iso())
   sys.out.print_line(DateTime.from_unix_millis(-1).format_iso())
@@ -13,5 +13,4 @@ fn main(sys: System) -> Result[Unit, String] {
   sys.out.print_line(
     "${DateTime.from_unix_seconds(1766256000).to_unix_seconds()} ${DateTime.from_unix_seconds(-86400).date()}",
   )
-  Ok(())
 }

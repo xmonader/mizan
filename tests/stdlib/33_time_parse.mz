@@ -7,7 +7,7 @@
 // expect-output: Err("invalid ISO-8601 date `2026-1-01`: expected YYYY-MM-DD")
 import std.time.{Clock, Instant, DateTime, Date}
 
-fn main(sys: System) -> Result[Unit, String] {
+fn main(sys: System) -> Unit {
   sys.out.print_line("${DateTime.parse_iso("2024-02-29T12:30:00.5+02:00")}")
   sys.out.print_line(
     "${DateTime.parse_iso("2026-12-20T18:40:00Z").map(fn(d) => d.to_unix_seconds())}",
@@ -17,5 +17,4 @@ fn main(sys: System) -> Result[Unit, String] {
   sys.out.print_line("${DateTime.parse_iso("2026-01-01T10:00:00")}")
   sys.out.print_line("${DateTime.parse_iso("2026-01-01T24:00:00Z")}")
   sys.out.print_line("${Date.parse_iso("2026-1-01")}")
-  Ok(())
 }

@@ -24,15 +24,46 @@ impl<T> AssertSend<T> {
     }
 }
 
-/// An output sink shared by the tasks of a program, so their lines interleave in order.
-struct SharedOut(Rc<RefCell<Box<dyn Write>>>);
+/// The output of a program, shared by its tasks so their lines interleave in order. Printing is
+/// buffered and never fails itself: the first failed write is kept until `sys.out.flush()` returns
+/// it. If the program never asks, `Interp::end_output` reports it.
+#[derive(Clone)]
+pub(crate) struct SharedOut(Rc<RefCell<Sink>>);
 
-impl Write for SharedOut {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        self.0.borrow_mut().write(b)
+struct Sink {
+    to: Box<dyn Write>,
+    failed: Option<String>,
+    /// Has `flush` returned a failure to the program?
+    told: bool,
+}
+
+impl SharedOut {
+    fn new(to: Box<dyn Write>) -> Self {
+        SharedOut(Rc::new(RefCell::new(Sink { to, failed: None, told: false })))
     }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.0.borrow_mut().flush()
+
+    fn note(s: &mut Sink, r: std::io::Result<()>) {
+        if let Err(e) = r {
+            // As a native program, which SIGPIPE ends: nobody reads the output any more.
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                std::process::exit(141);
+            }
+            s.failed.get_or_insert(e.to_string());
+        }
+    }
+
+    fn print(&self, text: &str, newline: bool) {
+        let s = &mut *self.0.borrow_mut();
+        let r = s.to.write_all(text.as_bytes()).and_then(|()| if newline { s.to.write_all(b"\n") } else { Ok(()) });
+        Self::note(s, r);
+    }
+
+    /// Write what is buffered; the failure of this or an earlier write.
+    pub(crate) fn flush(&self) -> Option<String> {
+        let s = &mut *self.0.borrow_mut();
+        let r = s.to.flush();
+        Self::note(s, r);
+        s.failed.clone()
     }
 }
 
@@ -136,12 +167,11 @@ pub struct Interp<'a> {
     handler_depth: usize,
     /// Evaluating the argument of `old(...)` in a postcondition.
     in_old: bool,
-    out: Box<dyn Write>,
+    out: SharedOut,
     args: Vec<String>,
     sched: Arc<Sched>,
     /// This interpreter's task (0 is `main`).
     me: usize,
-    shared_out: Option<Rc<RefCell<Box<dyn Write>>>>,
     /// Rotating first arm of each `select`, for fairness.
     select_turn: HashMap<NodeId, usize>,
     /// Fake and seeded capabilities, shared by the tasks of the program (one runs at a time).
@@ -377,11 +407,10 @@ impl<'a> Interp<'a> {
             depth: 0,
             handler_depth: 0,
             in_old: false,
-            out,
+            out: SharedOut::new(out),
             args,
             sched: Sched::new(),
             me: 0,
-            shared_out: None,
             select_turn: HashMap::new(),
             owned: Vec::new(),
             std: Default::default(),
@@ -440,6 +469,12 @@ impl<'a> Interp<'a> {
 
     pub fn flush(&mut self) {
         let _ = self.out.flush();
+    }
+
+    /// Flush the output when the program ends; the failure it was never told about.
+    pub fn end_output(&mut self) -> Option<String> {
+        let failed = self.out.flush();
+        failed.filter(|_| !self.out.0.borrow().told)
     }
 
     // ===== helpers =====
@@ -1949,13 +1984,17 @@ impl<'a> Interp<'a> {
                 self.chan_recv(&c, span)?
             }
             (Value::Cap(Cap::Out), "print_line" | "print") => {
-                let s = str_of(&a0);
-                let r = if m == "print_line" { writeln!(self.out, "{s}") } else { write!(self.out, "{s}") };
-                match r {
-                    Ok(()) => ok(Value::Unit),
-                    Err(e) => err(io_error(e.to_string())),
-                }
+                self.out.print(&str_of(&a0), m == "print_line");
+                Value::Unit
             }
+            (Value::Cap(Cap::Out), "flush") => match self.out.flush() {
+                None => ok(Value::Unit),
+                Some(e) => {
+                    let mut s = self.out.0.borrow_mut();
+                    (s.failed, s.told) = (None, true);
+                    err(io_error(e))
+                }
+            },
             (Value::Cap(Cap::Fs), "read_only") => Value::Cap(Cap::FsRead),
             (Value::Cap(Cap::FsRead), "read_text") => {
                 let p = str_of(&a0);
@@ -2266,11 +2305,10 @@ impl<'a> Interp<'a> {
             depth: 0,
             handler_depth: 0,
             in_old: false,
-            out: Box::new(std::io::sink()),
+            out: SharedOut::new(Box::new(std::io::sink())),
             args: self.args.clone(),
             sched: Sched::new(),
             me: 0,
-            shared_out: None,
             select_turn: HashMap::new(),
             owned: Vec::new(),
             std: Default::default(),
@@ -2278,16 +2316,6 @@ impl<'a> Interp<'a> {
     }
 
     fn child(&mut self, id: usize) -> Interp<'a> {
-        let shared = match &self.shared_out {
-            Some(s) => s.clone(),
-            None => {
-                let inner = std::mem::replace(&mut self.out, Box::new(std::io::sink()));
-                let s = Rc::new(RefCell::new(inner));
-                self.out = Box::new(SharedOut(s.clone()));
-                self.shared_out = Some(s.clone());
-                s
-            }
-        };
         Interp {
             fns: self.fns.clone(),
             impls: self.impls.clone(),
@@ -2307,11 +2335,10 @@ impl<'a> Interp<'a> {
             depth: 0,
             handler_depth: 0,
             in_old: false,
-            out: Box::new(SharedOut(shared.clone())),
+            out: self.out.clone(),
             args: self.args.clone(),
             sched: self.sched.clone(),
             me: id,
-            shared_out: Some(shared),
             select_turn: HashMap::new(),
             owned: Vec::new(),
             std: self.std.clone(),

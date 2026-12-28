@@ -116,6 +116,8 @@ pub(crate) struct Ck<'a> {
     pending: Vec<(Ty, String, Span)>,
     /// Uses of an operator, method or map key that need a built-in trait: (type, trait, use, span).
     pending_need: Vec<(Ty, &'static str, String, Span)>,
+    /// Dropped statement values: type, "the call changed something in place", place.
+    pending_drop: Vec<(Ty, bool, Span)>,
     law_params: HashMap<(String, String), Vec<(String, Ty)>>,
     alias_depth: u32,
     cx: Cx,
@@ -184,6 +186,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         ann: Annotations::default(),
         pending: Vec::new(),
         pending_need: Vec::new(),
+        pending_drop: Vec::new(),
         law_params: HashMap::new(),
         alias_depth: 0,
         cx: Cx::default(),
@@ -1400,6 +1403,7 @@ impl<'a> Ck<'a> {
 
     fn flush_pending(&mut self) {
         self.flush_needs();
+        self.flush_drops();
         for (t, tr, sp) in std::mem::take(&mut self.pending) {
             let z = self.zonk(&t);
             if !self.satisfies(&z, &tr) {
@@ -2395,21 +2399,40 @@ impl<'a> Ck<'a> {
         }
     }
 
-    /// W0101: a `Result` computed in statement position and dropped hides its error. Writing
-    /// through `Out` (`sys.out.print_line(...)`) is exempt, as is `let _ = ...`.
+    /// M0211: the value of a statement must be used, unless it is `Unit`. Dropping what a call
+    /// returns is fine when the call changed something in place (`xs.pop()`), since it has done its
+    /// work; a `Result` is never dropped silently. Decided by `flush_drops`, once types are known.
     fn must_use(&mut self, x: &Expr, t: &Ty) {
-        let t = self.resolve(t);
-        if !matches!(t, Ty::Result(..)) {
-            return;
+        let changes = self.changes_in_place(x);
+        self.pending_drop.push((t.clone(), changes, x.span));
+    }
+
+    /// Is `x` a call of a mutating built-in or with an `inout` argument, on every path?
+    fn changes_in_place(&self, x: &Expr) -> bool {
+        let done = |s: &Self, b: &Expr| s.changes_in_place(b) || s.tys.iter().rev().find(|(id, _)| *id == b.id).is_some_and(|(_, t)| matches!(s.resolve(t), Ty::Never | Ty::Unit));
+        match &x.kind {
+            ExprKind::Call { args, .. } => args.iter().any(|a| a.inout),
+            ExprKind::MethodCall { args, .. } => args.iter().any(|a| a.inout) || matches!(self.ann.res.get(&x.id), Some(Res::BuiltinMut(_))),
+            ExprKind::Block(ss) => matches!(ss.last().map(|s| &s.kind), Some(StmtKind::Expr(l)) if done(self, l)),
+            ExprKind::If { then, els, .. } => done(self, then) && els.as_ref().is_some_and(|e| done(self, e)),
+            ExprKind::Match { arms, .. } => arms.iter().all(|a| done(self, &a.body)),
+            _ => false,
         }
-        if let ExprKind::MethodCall { recv, .. } = &x.kind {
-            let rt = self.tys.iter().rev().find(|(id, _)| *id == recv.id).map(|(_, t)| self.resolve(t));
-            if rt.is_some_and(|r| matches!(self.head(&r).as_str(), "Out" | "System")) {
-                return;
-            }
+    }
+
+    fn flush_drops(&mut self) {
+        for (t, changes, span) in std::mem::take(&mut self.pending_drop) {
+            let z = self.zonk(&t);
+            let hint = match &z {
+                Ty::Unit | Ty::Never | Ty::Error | Ty::Var(_) => continue,
+                // The scope waits for the task and reports its failure.
+                Ty::Task(r) if matches!(**r, Ty::Unit | Ty::Never) => continue,
+                Ty::Result(..) => "handle it with `?` or `match`, or write `let _ = ...` to ignore the error",
+                _ if changes => continue,
+                _ => "use it, or write `let _ = ...` to drop it on purpose",
+            };
+            self.err("M0211", span, format!("this `{z}` is not used; {hint}"));
         }
-        let d = Diagnostic::new("W0101", x.span, format!("this `{}` is dropped; handle it with `?` or `match`, or write `let _ = ...`", self.zonk(&t)));
-        self.warnings.push(d);
     }
 
     fn let_stmt(&mut self, s: &'a Stmt, pat: &'a Pattern, te: Option<&TypeExpr>, value: Option<&'a Expr>, mutable: bool) {
@@ -3529,7 +3552,8 @@ impl<'a> Ck<'a> {
             (Named(n, a), "try_send") if n == "Sender" => (vec![a.first().cloned().unwrap_or(Ty::Error)], Ty::result(Unit, named("Full"))),
             (Named(n, _), "close") if n == "Sender" => (vec![], Unit),
             (Named(n, a), "recv") if n == "Receiver" => (vec![], Ty::option(a.first().cloned().unwrap_or(Ty::Error))),
-            (Named(n, _), "print_line" | "print") if n == "Out" => (vec![Str], Ty::result(Unit, named("IoError"))),
+            (Named(n, _), "print_line" | "print") if n == "Out" => (vec![Str], Unit),
+            (Named(n, _), "flush") if n == "Out" => (vec![], Ty::result(Unit, named("IoError"))),
             (Named(n, _), "read_only") if n == "Fs" => (vec![], named("FsRead")),
             (Named(n, _), "read_text") if n == "FsRead" => (vec![named("Path")], Ty::result(Str, named("IoError"))),
             (Named(n, _), "flag") if n == "Args" => (vec![Str], Ty::option(Str)),

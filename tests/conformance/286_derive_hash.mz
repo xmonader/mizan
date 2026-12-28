@@ -33,14 +33,14 @@ fn main(sys: System) -> Unit {
     by: Map.from([(Dot, Bytes.from_text("hi"))]),
   )
   let b = a with { id: 2 }
-  let _ = sys.out.print_line("${a.hash()} ${b.hash()} ${a.hash() == (b with {id: 1}).hash()}")
-  let _ = sys.out.print_line(
+  sys.out.print_line("${a.hash()} ${b.hash()} ${a.hash() == (b with {id: 1}).hash()}")
+  sys.out.print_line(
     "${"".hash()} ${"abc".hash()} ${Dot.hash()} ${Dot.hash() == "Dot".hash()} ${Named(name: "é").hash()}",
   )
-  let _ = sys.out.print_line(
+  sys.out.print_line(
     "${42.hash()} ${(-1).hash()} ${true.hash()} ${().hash()} ${(1, "a").hash()} ${UInt8.from(3).hash()}",
   )
-  let _ = sys.out.print_line(
+  sys.out.print_line(
     "${Box(item: 3).hash()} ${Box(item: [Dot]).hash()} ${mix([a, b])} ${mix([1, 2, 3])}",
   )
 }

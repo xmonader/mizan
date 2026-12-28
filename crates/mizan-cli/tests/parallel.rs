@@ -20,7 +20,7 @@ fn mix(x: Int) -> Int {
   h
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let xs = (0..=9999).to_list()
   let ys = scope(deadline: none) { s =>
     s.par_map(xs, fn(x) => (x, mix(x), "v${x % 7}"))

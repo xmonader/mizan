@@ -37,7 +37,7 @@ fn show(spec: CliSpec, line: String) -> String {
   }
 }
 
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let build = CliSpec.new("build", about: "").flag("release", short: "r", help: "").option(
     "target",
     short: "t",
@@ -81,7 +81,6 @@ fn main(sys: System) -> Result[Unit, IoError] {
     "build -rh",
   ]
   for line in lines {
-    sys.out.print_line(show(spec, line: line))?
+    sys.out.print_line(show(spec, line: line))
   }
-  Ok(())
 }

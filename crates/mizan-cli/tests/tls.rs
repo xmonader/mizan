@@ -74,10 +74,10 @@ fn fetch(sys: System, ca: String, url: String) -> String {
 fn main(sys: System) -> Unit {
   match sys.fs.read_text(Path.from("CA")) {
     Ok(ca) => {
-      let _ = sys.out.print_line(fetch(sys, ca: ca, url: "https://127.0.0.1:PORT/"))
+      sys.out.print_line(fetch(sys, ca: ca, url: "https://127.0.0.1:PORT/"))
     }
     Err(e) => {
-      let _ = sys.out.print_line(e.message)
+      sys.out.print_line(e.message)
     }
   }
 }
@@ -132,9 +132,9 @@ fn main(sys: System) -> Result[Unit, String] {
   let key = sys.fs.read_text(Path.from("KEY")).map_err(fn(e) => e.message)?
   let tls = TlsServerConfig.new(cert, key_pem: key).with_alpn(["http/1.1"])
   let l = sys.net.tls_listen("127.0.0.1:PORT", tls).map_err(fn(e) => e.message())?
-  sys.out.print_line("listening").map_err(fn(e) => e.message)?
+  sys.out.print_line("listening")
   https_serve_on(l, handler: hello, max_requests: Some(N), limits: HttpLimits.standard()).map_err(fn(e) => e.message())?
-  sys.out.print_line("done").map_err(fn(e) => e.message)?
+  sys.out.print_line("done")
   Ok(())
 }
 "#;
@@ -187,8 +187,8 @@ fn main(sys: System) -> Result[Unit, String] {
   sys.clock.sleep(400.millis)
   c.write_text("GET / HTTP/1.0\r\n\r\n").map_err(fn(e) => e.message())?
   match c.read_rest(1000000) {
-    Ok(body) => sys.out.print_line("read ${body.len()} bytes").map_err(fn(e) => e.message)?
-    Err(e) => sys.out.print_line("error: " + e.message()).map_err(fn(e) => e.message)?
+    Ok(body) => sys.out.print_line("read ${body.len()} bytes")
+    Err(e) => sys.out.print_line("error: " + e.message())
   }
   Ok(())
 }

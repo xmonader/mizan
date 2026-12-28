@@ -32,7 +32,7 @@ fn area(s: Shape) -> Float64 {
   }
 }
 fn first_show[T: Show](xs: List[T]) -> String = xs.map(fn(x) => x.show()).join(", ")
-fn main(sys: System) -> Result[Unit, IoError] {
+fn main(sys: System) -> Unit {
   let p: Percent = 42
   let q = Percent.check(7 * 3)
   let xs = [3, 1, 2] |> sort() |> map(fn(x) => x * 2)

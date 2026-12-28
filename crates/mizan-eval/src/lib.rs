@@ -85,7 +85,7 @@ fn main(sys: System) -> Unit {
   var p = P(x: 1)
   var q = p
   q.x = 9
-  let _ = sys.out.print_line("${a} ${b} ${p.x} ${q.x}")
+  sys.out.print_line("${a} ${b} ${p.x} ${q.x}")
 }
 "#);
         assert_eq!(o, "[1, 2] [1, 2, 3] 1 9\n");
@@ -108,7 +108,7 @@ fn main() -> Unit { let _ = clamp(1, lo: 5, hi: 3) }
     fn overflow_and_bounds() {
         assert!(panics("fn main() -> Unit { let x = 9223372036854775807\n let _ = x + 1 }\n").contains("integer overflow"));
         assert!(panics("fn main() -> Unit { let xs = [1]\n let _ = xs[3] }\n").contains("out of bounds"));
-        assert_eq!(out("fn main(sys: System) -> Unit { let _ = sys.out.print_line(\"${9223372036854775807 +% 1}\") }\n"), "-9223372036854775808\n");
+        assert_eq!(out("fn main(sys: System) -> Unit { sys.out.print_line(\"${9223372036854775807 +% 1}\") }\n"), "-9223372036854775808\n");
     }
 
     #[test]
@@ -128,7 +128,7 @@ fn main(sys: System) -> Unit {
     let t = s.spawn(fn() => 40)
     t.join() + c.ask(get()).or(0)
   }
-  let _ = sys.out.print_line("${total}")
+  sys.out.print_line("${total}")
 }
 "#);
         assert_eq!(o, "45\n");

@@ -4,6 +4,6 @@ import bounds.{clamp}
 
 fn bad(x: Int) -> Int = clamp(x, lo: 10, hi: 0)
 
-pub fn main(sys: System) -> Result[Unit, IoError] {
+pub fn main(sys: System) -> Unit {
   sys.out.print_line("${bad(1)}")
 }

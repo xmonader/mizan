@@ -18,15 +18,15 @@ record Point {
 fn main(sys: System) -> Unit {
   let out = sys.out
   let nan = (0.0 - 1.0).sqrt().abs()
-  let _ = out.print_line("${ops(1.0, b: 2.0)} | ${1.0 < 2.0}")
-  let _ = out.print_line("${ops(nan, b: 1.0)} | ${nan < 1.0} ${nan >= 1.0}")
-  let _ = out.print_line("${ops(nan, b: nan)} | ${nan == nan}")
-  let _ = out.print_line("${ops(-0.0, b: 0.0)} | ${-0.0 < 0.0} ${-0.0 == 0.0}")
-  let _ = out.print_line("${ops([nan], b: [1.0])}")
-  let _ = out.print_line("${ops(Point(x: nan), b: Point(x: 1.0))}")
+  out.print_line("${ops(1.0, b: 2.0)} | ${1.0 < 2.0}")
+  out.print_line("${ops(nan, b: 1.0)} | ${nan < 1.0} ${nan >= 1.0}")
+  out.print_line("${ops(nan, b: nan)} | ${nan == nan}")
+  out.print_line("${ops(-0.0, b: 0.0)} | ${-0.0 < 0.0} ${-0.0 == 0.0}")
+  out.print_line("${ops([nan], b: [1.0])}")
+  out.print_line("${ops(Point(x: nan), b: Point(x: 1.0))}")
   let xs = [2.0, nan, 0.0, -0.0, 1.0]
-  let _ = out.print_line("${xs.sort()} ${xs.min()} ${xs.max()}")
-  let _ = out.print_line(
+  out.print_line("${xs.sort()} ${xs.min()} ${xs.max()}")
+  out.print_line(
     "${[0.0, -0.0].dedup().len()} ${[nan, nan].dedup().len()} ${xs.index_of(nan)} ${xs.index_of(-0.0)}",
   )
 }

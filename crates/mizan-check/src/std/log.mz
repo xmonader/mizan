@@ -45,8 +45,8 @@ impl Logger {
 
   fn enabled(self, level: LogLevel) -> Bool = lg_rank(level) >= self.min
 
-  fn log(self, level: LogLevel, message: String) -> Result[Unit, IoError] {
-    if lg_rank(level) < self.min { return Ok(()) }
+  fn log(self, level: LogLevel, message: String) -> Unit {
+    if lg_rank(level) < self.min { return }
     let line = match self.clock {
       Some(c) => c.now().format_iso() + " " + lg_name(level) + " " + message
       None => lg_name(level) + " " + message
@@ -54,11 +54,11 @@ impl Logger {
     self.out.print_line(line)
   }
 
-  fn debug(self, message: String) -> Result[Unit, IoError] = self.log(LogDebug, message: message)
+  fn debug(self, message: String) -> Unit = self.log(LogDebug, message: message)
 
-  fn info(self, message: String) -> Result[Unit, IoError] = self.log(LogInfo, message: message)
+  fn info(self, message: String) -> Unit = self.log(LogInfo, message: message)
 
-  fn warn(self, message: String) -> Result[Unit, IoError] = self.log(LogWarn, message: message)
+  fn warn(self, message: String) -> Unit = self.log(LogWarn, message: message)
 
-  fn error(self, message: String) -> Result[Unit, IoError] = self.log(LogError, message: message)
+  fn error(self, message: String) -> Unit = self.log(LogError, message: message)
 }
