@@ -54,13 +54,17 @@ fn output(mut c: Command) -> (String, String) {
     (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
 }
 
-const CLIENT: &str = r#"import std.http.{Response, HttpError, http_get_with}
+const CLIENT: &str = r#"import std.http.{Response, HttpError, HttpClient, HttpCall}
 import std.tls.{TlsError, TlsClientConfig}
 import std.fs.{Path}
 
 fn fetch(sys: System, ca: String, url: String) -> String {
-  match http_get_with(sys.net.only("127.0.0.1"), url: url, tls: TlsClientConfig.trusting(ca).with_server_name("NAME")) {
-    Ok(r) => "${r.status} " + (if r.body.contains("TLSv1.3") { "tls13" } else { r.body })
+  let client = HttpClient.new().with_tls(TlsClientConfig.trusting(ca).with_server_name("NAME"))
+  match client.send(sys.net.only("127.0.0.1"), call: HttpCall.get(url)) {
+    Ok(r) => "${r.status} " + match r.body_text() {
+      Ok(t) => if t.contains("TLSv1.3") { "tls13" } else { t }
+      Err(e) => e.message()
+    }
     Err(e) => match e {
       HttpTls(error: t) => match t {
         TlsCertificate(kind: k, detail: _) => "certificate " + k
@@ -245,4 +249,58 @@ fn mizan_client_detects_a_tampered_record() {
     let (out, err) = output(mizan_run(&p, "tamper", &TAMPER.replace("PORT", &pport.to_string())));
     assert!(out.contains("error: tls: a TLS record failed authentication (bad_record_mac)"), "{out}{err}");
     t.join().unwrap();
+}
+
+const DOWNGRADE: &str = r#"import std.http.{Request, Response, HttpError, HttpClient, HttpCall, HttpLimits, https_serve_on}
+import std.tls.{TlsClientConfig, TlsServerConfig, TlsListener}
+import std.fs.{Path}
+
+fn redirect(req: Request) -> Response = if req.path == "/here" {
+  Response.text(200, body: "arrived " + req.header("authorization").or("-"))
+} else {
+  let to = if req.path == "/down" { "http://127.0.0.1:1/plain" } else { "/here" }
+  Response.empty(302).with_header("location", value: to)
+}
+
+fn get(sys: System, client: HttpClient, url: String) -> String {
+  let call = HttpCall.get(url).with_header("Authorization", value: "Bearer t")
+  match client.send(sys.net, call: call) {
+    Ok(r) => match r.body_text() {
+      Ok(t) => "${r.status} " + t
+      Err(e) => e.message()
+    }
+    Err(e) => e.code() + ": " + e.message()
+  }
+}
+
+fn say(out: Out, s: String) {
+  let _ = out.print_line(s)
+}
+
+fn run(sys: System, l: TlsListener, ca: String) {
+  let base = "https://127.0.0.1:${l.port()}"
+  let client = HttpClient.new().follow_redirects(5).with_tls(TlsClientConfig.trusting(ca))
+  scope(deadline: 30.seconds) { s =>
+    let srv = s.spawn(fn() => https_serve_on(l, handler: redirect, max_requests: Some(3), limits: HttpLimits.standard()))
+    say(sys.out, s: get(sys, client: client, url: base + "/down"))
+    say(sys.out, s: get(sys, client: client, url: base + "/up"))
+    let _ = srv.join()
+  }
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  let ca = sys.fs.read_text(Path.from("ca.pem")).map_err(fn(e) => e.message)?
+  let cert = sys.fs.read_text(Path.from("ec.pem")).map_err(fn(e) => e.message)?
+  let key = sys.fs.read_text(Path.from("ec.key")).map_err(fn(e) => e.message)?
+  let l = sys.net.tls_listen("127.0.0.1:0", TlsServerConfig.new(cert, key_pem: key)).map_err(fn(e) => e.message())?
+  run(sys, l: l, ca: ca)
+  Ok(())
+}
+"#;
+
+#[test]
+fn https_redirect_never_falls_back_to_http() {
+    let Some(p) = Pki::new("down") else { return };
+    let (out, err) = output(mizan_run(&p, "downgrade", DOWNGRADE));
+    assert_eq!(out, "http.redirect: redirect refused: from https to http://127.0.0.1:1\n200 arrived Bearer t\n", "{err}");
 }
