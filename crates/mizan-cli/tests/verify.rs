@@ -217,8 +217,9 @@ fn trust_proofs_uses_the_proof_cache() {
 
 /// The body of the C function generated for Mizan function `name` in `c` (from `--emit-c`).
 fn c_body<'c>(c: &'c str, name: &str) -> &'c str {
-    let pat = format!("_{name}(V");
-    let start = c.lines().position(|l| l.starts_with("static V f") && l.contains(&pat) && l.ends_with('{')).unwrap_or_else(|| panic!("no C function for `{name}`"));
+    let pat = format!("_{name}(");
+    // A scalar result is an `int64_t` or `double`, anything else a `V`.
+    let start = c.lines().position(|l| ["static V f", "static int64_t f", "static double f"].iter().any(|p| l.starts_with(p)) && l.contains(&pat) && l.ends_with('{')).unwrap_or_else(|| panic!("no C function for `{name}`"));
     let off: usize = c.lines().take(start).map(|l| l.len() + 1).sum();
     let rest = &c[off..];
     // Bodies are not indented: the function ends where the next top-level definition starts.
@@ -277,31 +278,32 @@ fn elide_proved_checks_in_emitted_code() {
     // Nothing proved yet: every check stays.
     let (c, ll, err) = emit(&["--elide-proved-checks"]);
     assert!(err.contains("omitted in 0 proved function(s)"), "{err}");
-    assert!(c_body(&c, "sum_prefix").contains("mz_arith(OP_ADD,"), "{}", c_body(&c, "sum_prefix"));
+    assert!(c_body(&c, "sum_prefix").contains("mz_iop(OP_ADD,"), "{}", c_body(&c, "sum_prefix"));
     assert!(ll_body(&ll, "sum_prefix").contains("with.overflow"));
+    assert!(c_body(&c, "sum_prefix").contains("mz_list_at(") && ll_body(&ll, "sum_prefix").contains("@mzl_list_at("));
     let (code, out, err) = mizan(&["prove", "e.mz"], &dir, &[]);
     assert_eq!(code, 1, "{out}{err}");
     assert!(err.contains("error[M0901]") && err.contains("in `unproved`"), "{err}");
     let (c, ll, err) = emit(&["--elide-proved-checks"]);
     assert!(err.contains("omitted in 3 proved function(s)"), "{err}");
     let (sp, un) = (c_body(&c, "sum_prefix"), c_body(&c, "unproved"));
-    for gone in ["mz_arith(OP_ADD,", "mz_index(", "loop invariant failed", "decreases", "precondition failed", "postcondition failed", "mz_assert"] {
+    for gone in ["mz_iop(OP_ADD,", "mz_arith(OP_ADD,", "mz_list_at(", "mz_index(", "loop invariant failed", "decreases", "precondition failed", "postcondition failed", "mz_assert"] {
         assert!(!sp.contains(gone), "`{gone}` left in the proved function:\n{sp}");
     }
-    assert!(sp.contains("mz_arith(OP_ADDW,") && sp.contains("VEC("), "{sp}");
-    assert!(un.contains("mz_arith(OP_ADD,"), "{un}");
+    assert!(sp.contains("mz_iop(OP_ADDW,") && sp.contains("VEC("), "{sp}");
+    assert!(un.contains("mz_iop(OP_ADD,"), "{un}");
     // `small` is called only from proved code? No: from `main`, so its `requires` stays, but its
     // refinement narrowing and its arithmetic go.
     let sm = c_body(&c, "small");
-    assert!(sm.contains("precondition failed") && !sm.contains("mz_panic_refine") && !sm.contains("mz_arith(OP_MUL,"), "{sm}");
+    assert!(sm.contains("precondition failed") && !sm.contains("mz_panic_refine") && !sm.contains("mz_iop(OP_MUL,") && !sm.contains("mz_arith(OP_MUL,"), "{sm}");
     // `sum_prefix` is called only from the proved `count`, so its `requires` goes too.
     let (lsp, lun) = (ll_body(&ll, "sum_prefix"), ll_body(&ll, "unproved"));
-    assert!(!lsp.contains("with.overflow") && !lsp.contains("@mzl_index(") && lsp.contains("@mzl_index_nc("), "{lsp}");
+    assert!(!lsp.contains("with.overflow") && !lsp.contains("@mzl_index(") && !lsp.contains("@mzl_list_at(") && lsp.contains("@mzl_index_nc("), "{lsp}");
     assert!(lun.contains("with.overflow"), "{lun}");
     // The default build is unchanged.
     let (c, ll, err) = emit(&[]);
     assert!(!err.contains("--elide-proved-checks"), "{err}");
-    assert!(c_body(&c, "sum_prefix").contains("mz_arith(OP_ADD,") && ll_body(&ll, "sum_prefix").contains("with.overflow"));
+    assert!(c_body(&c, "sum_prefix").contains("mz_iop(OP_ADD,") && ll_body(&ll, "sum_prefix").contains("with.overflow"));
     // Same output from the interpreter and both backends.
     for args in [vec!["run", "e.mz"], vec!["run", "e.mz", "--elide-proved-checks"]] {
         let (code, out, err) = mizan(&args, &dir, &[]);
