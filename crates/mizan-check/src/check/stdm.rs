@@ -71,7 +71,7 @@ impl<'a> Ck<'a> {
                 }
             }
             (Named(p, _), "is_null") if p == "Ptr" => pure(vec![], Bool, "ptr_is_null"),
-            (Str, "find") => pure(vec![Str], Ty::option(Int), "str_find"),
+            (Str, "index_of") => pure(vec![Str], Ty::option(Int), "str_find"),
             (Str, "replace") => pure(vec![Str, Str], Str, "replace"),
             (Str, "slice") => pure(vec![Int, Int], Str, "str_slice"),
             (Str, "repeat") => pure(vec![Int], Str, "repeat"),

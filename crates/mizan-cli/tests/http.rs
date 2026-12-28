@@ -1541,7 +1541,7 @@ fn say(out: Out, s: String) {
 
 fn hello(req: Request) -> Response {
   let host = req.header("host").or("")
-  let port = host.find("]:").or(-1)
+  let port = host.index_of("]:").or(-1)
   Response.text(200, body: (if port > 0 { host.slice(0, port + 1) } else { host }) + " " + req.path)
 }
 
