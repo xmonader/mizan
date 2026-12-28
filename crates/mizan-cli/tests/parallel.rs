@@ -415,6 +415,7 @@ fn thread_sanitizer_finds_no_race() {
         root().join("tests/conformance/267_parallel_shared_data.mz"),
         root().join("tests/conformance/269_parallel_ask_many.mz"),
         root().join("crates/mizan-codegen-c/tests/programs/shared_again.mz"),
+        root().join("crates/mizan-codegen-c/tests/programs/isolated_fast_paths.mz"),
         root().join("tests/conformance/297_parallel_const.mz"),
         root().join("tests/conformance/299_const_not_changed.mz"),
         root().join("crates/mizan-cli/tests/parallel/isolated.mz"),
