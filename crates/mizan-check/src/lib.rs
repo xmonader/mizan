@@ -134,6 +134,9 @@ pub struct Annotations {
     /// Method calls `place.m(...)` whose `m` takes `inout self`, so the call changes `place`
     /// (keyed by the call node). Like the built-in `Res::BuiltinMut` methods.
     pub inout_self: HashSet<NodeId>,
+    /// Statements, and last expressions of a block or an arm that is `Unit`, that give another
+    /// value, such as `m.remove(k)`. The value is released, and the block or arm gives `()`.
+    pub unwanted: HashSet<NodeId>,
     /// Places changed in place whose change can break a refinement (docs/DESIGN.md, "Changing a
     /// refined value in place"), keyed by the place expression: an assignment target, an
     /// `inout` argument or the receiver of a mutating method. Each entry is a part of the place,

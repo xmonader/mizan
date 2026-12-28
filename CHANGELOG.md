@@ -38,6 +38,8 @@ the README.
 - Native programs are faster: numbers are unboxed, strings, records and maps change in place, and maps and sets
   no longer copy everything on an insertion ([docs/native.md](docs/native.md) has the measurements).
 - Printed output is seen before a program waits, and line by line on a terminal.
+- Fixed: a `Unit` block that ended in a call such as `m.remove(k)` gave that call's value instead of `()`; the
+  predicate quoted in a refinement message could lose a parenthesis.
 - Fixed: native programs leaked the values an expression had computed when `?`, `return` or `break` left it.
 - The interpreter no longer copies an `inout` argument on each call (except for a function with `ensures`, a
   variable holding a resource, and actor state).

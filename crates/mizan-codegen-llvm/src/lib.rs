@@ -2938,11 +2938,14 @@ impl<'a> Gen<'a> {
     /// `x` as a statement: a resource nobody wants drops at once.
     fn statement(&mut self, x: &'a Expr) -> Val {
         let v = self.expr(x);
-        if !self.own_res().drop_now.contains(&x.id) {
+        let owned = self.own_res().drop_now.contains(&x.id);
+        if !owned && !self.info.ann.unwanted.contains(&x.id) {
             return v;
         }
-        let p = self.bref(&v);
-        self.emit(&format!("call void @mzl_rdrop(ptr {p}, ptr %site)"));
+        if owned {
+            let p = self.bref(&v);
+            self.emit(&format!("call void @mzl_rdrop(ptr {p}, ptr %site)"));
+        }
         self.rel(&v);
         self.unit()
     }

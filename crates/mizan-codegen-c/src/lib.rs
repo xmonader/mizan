@@ -2613,10 +2613,13 @@ impl<'a> Gen<'a> {
     /// `x` as a statement: a resource nobody wants drops at once.
     fn statement(&mut self, x: &'a Expr) -> CV {
         let v = self.expr(x);
-        if !self.own_res().drop_now.contains(&x.id) {
+        let owned = self.own_res().drop_now.contains(&x.id);
+        if !owned && !self.info.ann.unwanted.contains(&x.id) {
             return v;
         }
-        self.emit(&format!("mz_rdrop({}, site);", v.c));
+        if owned {
+            self.emit(&format!("mz_rdrop({}, site);", v.c));
+        }
         self.rel(&v);
         imm("MZ_UNIT")
     }

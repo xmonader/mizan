@@ -1,0 +1,43 @@
+// A `Unit` function, block or arm that ends in a call which changes something and also returns a
+// value gives `()`: the value is dropped.
+// expect-output: () () () ()
+// expect-output: () ()
+// expect-output: {"e": [5]} [1]
+module main
+
+enum Op {
+  Take(key: String)
+  Pop
+  Nothing
+}
+
+fn take(inout m: Map[String, List[Int]], key: String) -> Unit {
+  m.remove(key)
+}
+
+fn apply(inout m: Map[String, List[Int]], inout xs: List[Int], op: Op) -> Unit {
+  match op {
+    Take(key: k) => m.remove(k)
+    Pop => xs.pop()
+    Nothing => {}
+  }
+}
+
+fn either(inout m: Map[String, List[Int]], inout xs: List[Int], left: Bool) -> Unit {
+  if left { m.remove("d") } else { xs.pop() }
+}
+
+fn main(sys: System) -> Unit {
+  var m = Map.from([("a", [1]), ("b", [2]), ("c", [3]), ("d", [4]), ("e", [5])])
+  var xs = [1, 2, 3]
+  let a = take(inout m, key: "a")
+  let b = apply(inout m, xs: inout xs, op: Take(key: "b"))
+  let c = apply(inout m, xs: inout xs, op: Pop)
+  let d = apply(inout m, xs: inout xs, op: Nothing)
+  sys.out.print_line("${a} ${b} ${c} ${d}")
+  let e = either(inout m, xs: inout xs, left: true)
+  let f = either(inout m, xs: inout xs, left: false)
+  sys.out.print_line("${e} ${f}")
+  take(inout m, key: "c")
+  sys.out.print_line("${m} ${xs}")
+}

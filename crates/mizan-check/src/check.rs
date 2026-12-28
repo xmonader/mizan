@@ -116,7 +116,7 @@ pub(crate) struct Ck<'a> {
     /// Uses of an operator, method or map key that need a built-in trait: (type, trait, use, span).
     pending_need: Vec<(Ty, &'static str, String, Span)>,
     /// Dropped statement values: type, "the call changed something in place", place.
-    pending_drop: Vec<(Ty, bool, Span)>,
+    pending_drop: Vec<(Ty, bool, NodeId, Span)>,
     law_params: HashMap<(String, String), Vec<(String, Ty)>>,
     alias_depth: u32,
     cx: Cx,
@@ -2441,7 +2441,7 @@ impl<'a> Ck<'a> {
     /// work; a `Result` is never dropped silently. Decided by `flush_drops`, once types are known.
     fn must_use(&mut self, x: &Expr, t: &Ty) {
         let changes = self.changes_in_place(x);
-        self.pending_drop.push((t.clone(), changes, x.span));
+        self.pending_drop.push((t.clone(), changes, x.id, x.span));
     }
 
     /// Is `x` a call of a mutating built-in or an `inout self` method, or with an `inout` argument?
@@ -2454,8 +2454,11 @@ impl<'a> Ck<'a> {
     }
 
     fn flush_drops(&mut self) {
-        for (t, changes, span) in std::mem::take(&mut self.pending_drop) {
+        for (t, changes, id, span) in std::mem::take(&mut self.pending_drop) {
             let z = self.zonk(&t);
+            if !matches!(z, Ty::Unit | Ty::Never | Ty::Error) {
+                self.ann.unwanted.insert(id);
+            }
             let hint = match &z {
                 Ty::Unit | Ty::Never | Ty::Error | Ty::Var(_) => continue,
                 // The scope waits for the task and reports its failure.

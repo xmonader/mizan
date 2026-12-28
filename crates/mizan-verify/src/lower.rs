@@ -1604,7 +1604,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                     }
                     StmtKind::Expr(x) => {
                         let v = self.expr(x)?;
-                        if i + 1 == stmts.len() {
+                        if i + 1 == stmts.len() && !self.p.info.ann.unwanted.contains(&x.id) {
                             last = v;
                         }
                     }

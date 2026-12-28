@@ -1600,11 +1600,11 @@ impl<'a> Interp<'a> {
     /// `x` as a statement: a resource nobody wants drops at once.
     fn statement(&mut self, x: &'a Expr) -> R<'a, Value<'a>> {
         let v = self.eval(x)?;
-        if !self.info.ann.own.drop_now.contains(&x.id) {
-            return Ok(v);
+        if self.info.ann.own.drop_now.contains(&x.id) {
+            self.drop_value(v)?;
+            return Ok(Value::Unit);
         }
-        self.drop_value(v)?;
-        Ok(Value::Unit)
+        Ok(if self.info.ann.unwanted.contains(&x.id) { Value::Unit } else { v })
     }
 
     fn block(&mut self, stmts: &'a [Stmt]) -> R<'a, Value<'a>> {
