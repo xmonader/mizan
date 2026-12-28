@@ -1,0 +1,13 @@
+// A message quotes the whole predicate, also where it begins or ends with a parenthesis.
+// expect-output: Err("70 does not satisfy `it < 10 and (it > 0 or it == -5)` required by Small")
+// expect-output: Err("70 does not satisfy `(it + 1) * 2 < 10` required by Half")
+module main
+
+type Small = Int where it < 10 and (it > 0 or it == -5)
+
+type Half = Int where (it + 1) * 2 < 10
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${Small.check(70)}")
+  sys.out.print_line("${Half.check(70)}")
+}

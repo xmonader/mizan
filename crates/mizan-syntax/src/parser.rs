@@ -1653,9 +1653,11 @@ impl Parser {
                 if self.eat(&Tok::RParen) {
                     return Ok(self.mk(ExprKind::Unit, start.to(self.prev_span())));
                 }
-                let first = self.expr()?;
+                let mut first = self.expr()?;
                 self.skip_nl();
                 if self.eat(&Tok::RParen) {
+                    // what is quoted in messages, alone or as part of a larger expression
+                    first.span = start.to(self.prev_span());
                     return Ok(first);
                 }
                 let mut items = vec![first];
