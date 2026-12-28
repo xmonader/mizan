@@ -36,6 +36,7 @@ static char *mz_os_err(int e) {
     return m;
 }
 #endif
+#define MZ_NOT_UTF8 "stream did not contain valid UTF-8"
 #define MZ_NUL_PATH "file name contained an unexpected NUL byte"
 /* `io_fs`: the FsError of the OS error `e`. */
 static V mz_fs_errno(const MzS *path, int e) {
@@ -673,7 +674,7 @@ static V mz_read_text_at(const MzS *path, const MzS *shown) {
     if (e) return mz_fs_errno(shown, e);
     if (!mz_utf8_valid((const unsigned char *)b.p, (int64_t)b.n)) {
         free(b.p);
-        return mz_fs_err(OSD_OTHER, shown, "stream did not contain valid UTF-8");
+        return mz_fs_err(OSD_OTHER, shown, MZ_NOT_UTF8);
     }
     return mz_ok(sb_done(&b));
 }
@@ -744,7 +745,9 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
     int file = e && e->file, dir = e && e->dir;
     switch (op) {
     case FS_READ_TEXT:
-        out = file ? mz_ok(mz_utf8_lossy((const unsigned char *)e->data, (int64_t)e->len)) : mz_fs_err(OSD_NOTFOUND, p, NULL);
+        if (!file) out = mz_fs_err(OSD_NOTFOUND, p, NULL);
+        else if (!mz_utf8_valid((const unsigned char *)e->data, (int64_t)e->len)) out = mz_fs_err(OSD_OTHER, p, MZ_NOT_UTF8);
+        else out = mz_ok(mz_str(e->data, (int64_t)e->len));
         break;
     case FS_READ_BYTES:
         out = file ? mz_ok(mz_bytes_from(e->data, (int64_t)e->len)) : mz_fs_err(OSD_NOTFOUND, p, NULL);
@@ -1100,7 +1103,7 @@ BI(read_text) {
     V out;
     if (mz_has_nul(p.p, p.n)) out = mz_fs_err(OSD_OTHER, &p, MZ_NUL_PATH);
     else if (e) out = mz_fs_errno(&p, e);
-    else if (!mz_utf8_valid((const unsigned char *)b.p, (int64_t)b.n)) out = mz_fs_err(OSD_OTHER, &p, "stream did not contain valid UTF-8");
+    else if (!mz_utf8_valid((const unsigned char *)b.p, (int64_t)b.n)) out = mz_fs_err(OSD_OTHER, &p, MZ_NOT_UTF8);
     else { free(p.p); return mz_ok(sb_done(&b)); }
     free(p.p); free(b.p);
     return out;

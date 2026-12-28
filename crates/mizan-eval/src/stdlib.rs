@@ -848,7 +848,10 @@ impl<'a> Interp<'a> {
                 let parent_ok = |st: &Store, k: &str| k.rsplit_once('/').is_none_or(|(par, _)| st.dirs.contains(par));
                 match m {
                     "read_text" | "fs_read_text" => match st.files.get(&k) {
-                        Some(b) => ok(string(String::from_utf8_lossy(b).into_owned())),
+                        Some(b) => match std::str::from_utf8(b) {
+                            Ok(s) => ok(string(s)),
+                            Err(_) => fs_err("FsOther", &p, Some("stream did not contain valid UTF-8".into())),
+                        },
                         None => fs_err("FsNotFound", &p, None),
                     },
                     "fs_read_bytes" => match st.files.get(&k) {

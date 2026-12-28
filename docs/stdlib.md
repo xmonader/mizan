@@ -184,7 +184,7 @@ and contracts cannot use one (`M0501`).
 | `Process` (`sys.process`) | `run(cmd, args) -> Result[ProcessOutput, IoError]` (status, stdout, stderr), `exit(code)` | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 
 `read_bytes`, `write_bytes` and `append_bytes` keep every byte as it is, zero bytes and invalid UTF-8
-included (`read_text` refuses invalid UTF-8 on the real file system and replaces it on `Fs.fake()`).
+included (`read_text` refuses invalid UTF-8 with `FsOther`).
 `write_bytes` replaces the file and `append_bytes` creates it when missing, like the text forms. A
 native `read_bytes` reads straight into the value, so it holds a large file once.
 
