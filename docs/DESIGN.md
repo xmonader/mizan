@@ -310,8 +310,8 @@ fn parse_args(args: Args) -> Result[Options, AppError] {
   Ok(Options(top: top, files: files))
 }
 
-fn count(text: String) -> Map[String, Nat] {
-  var m: Map[String, Nat] = Map.empty()
+fn count(text: String) -> Map[String, Int] {
+  var m: Map[String, Int] = Map.empty()
   for w in text.words() {
     let k = w.to_lower()
     m[k] = m.get(k).or(0) + 1
@@ -319,7 +319,7 @@ fn count(text: String) -> Map[String, Nat] {
   m
 }
 
-fn merge(a: Map[String, Nat], b: Map[String, Nat]) -> Map[String, Nat] =
+fn merge(a: Map[String, Int], b: Map[String, Int]) -> Map[String, Int] =
   b.fold(a, fn(acc, k, v) => acc with { [k]: acc.get(k).or(0) + v })
 
 pub fn main(sys: System) -> Result[Unit, AppError] {
