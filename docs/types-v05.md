@@ -29,7 +29,7 @@
   happens to hold a function can be called too. Arguments are positional, and contracts cannot call
   function values (M0501). Tests: `290_field_call.mz`, `291_field_call_errors.mz`.
 - **Values must be used (M0211).** A statement that computes a value and does nothing with it is an
-  error: `xs.sort()` returns a new list, `h.update(b)` a new hash, and dropping either does nothing at
+  error: `xs.sorted()` returns a new list, `h.update(b)` a new hash, and dropping either does nothing at
   all. `let _ = ...` drops a value on purpose. The rule has two parts:
   1. A statement's value must be `Unit` (or never come back, as `return` does).
   2. A call that changes something in place may drop what it returns, because it has done its work: the
@@ -47,7 +47,7 @@
 ## Native backend
 
 - Set (`Set.empty`, `Set.from`, `insert`, `remove`, `contains`, `len`, `is_empty`, `to_list`,
-  `union`, `intersection`, `difference`, `is_subset`), `Map.from`, `get_or`, `merge`, `update`, and
+  `union`, `intersection`, `difference`, `is_subset`), `Map.from`, `get_or`, `merged`, `merge`, `update`, and
   list `insert`, `remove`, `to_set` now compile natively (C runtime `std.c`; a set is a sorted map
   whose values are `Unit`, as in the interpreter). `tests/stdlib/22`-`25` match the interpreter.
 - Native differential at the time: 104 programs compiled and matched the interpreter, 0 mismatches

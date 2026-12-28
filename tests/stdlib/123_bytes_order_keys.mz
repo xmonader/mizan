@@ -32,9 +32,9 @@ fn main(sys: System) -> Unit {
     "${x == x} ${x == y} ${x != y} ${x < y} ${y < z} ${z < x} ${x <= x} ${z > y} ${z >= z}",
   )
   sys.out.print_line("${Bytes.empty() < x} ${Bytes.empty() == Bytes.zeros(0)}")
-  sys.out.print_line("${[z, y, Bytes.empty(), x].sort()}")
+  sys.out.print_line("${[z, y, Bytes.empty(), x].sorted()}")
   sys.out.print_line(
-    "${[z, y, x].min()} ${[z, y, x].max()} ${[y, x].index_of(x)} ${[x, x, y].dedup()} ${[x].contains(b([1, 2]))}",
+    "${[z, y, x].min()} ${[z, y, x].max()} ${[y, x].index_of(x)} ${[x, x, y].deduped()} ${[x].contains(b([1, 2]))}",
   )
   var m = Map.empty()
   m.insert(z, 1)

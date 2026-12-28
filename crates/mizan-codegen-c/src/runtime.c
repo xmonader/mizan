@@ -1580,7 +1580,9 @@ static void mz_msort(MzKV *a, MzKV *tmp, int64_t n) {
     while (j < n) tmp[k++] = a[j++];
     memcpy(a, tmp, (size_t)n * sizeof(MzKV));
 }
-static V mz_sorted(V r, V f, int by, const char *site) {
+/* Write the elements of `r` to `to` in order; the references are not counted again. Finding the
+ * keys may panic, before anything is written. */
+static void mz_sort_to(V r, V f, int by, V *to, const char *site) {
     int64_t n = VEC(r)->len;
     MzKV *kv = mz_alloc((size_t)n * sizeof(MzKV)), *tmp = mz_alloc((size_t)n * sizeof(MzKV));
     for (int64_t i = 0; i < n; i++) {
@@ -1589,9 +1591,15 @@ static V mz_sorted(V r, V f, int by, const char *site) {
         if (mz_n_order_keys) { V k = mz_order_form(kv[i].key, site); if (by) mz_drop(kv[i].key); kv[i].key = k; }
     }
     mz_msort(kv, tmp, n);
-    MzVec *o = mz_vec_new(n);
-    for (int64_t i = 0; i < n; i++) { mz_vec_push(o, mz_dup(kv[i].val)); if (by || mz_n_order_keys) mz_drop(kv[i].key); }
+    for (int64_t i = 0; i < n; i++) { to[i] = kv[i].val; if (by || mz_n_order_keys) mz_drop(kv[i].key); }
     free(kv); free(tmp);
+}
+static V mz_sorted(V r, V f, int by, const char *site) {
+    int64_t n = VEC(r)->len;
+    MzVec *o = mz_vec_new(n);
+    mz_sort_to(r, f, by, o->a, site);
+    for (int64_t i = 0; i < n; i++) mz_dup(o->a[i]);
+    o->len = n;
     return mz_obj(T_LIST, o);
 }
 BI(compare) { UNUSED; return mz_int(mz_order(r, a0, site)); }
@@ -1604,16 +1612,16 @@ BI(hash) {
     free(b.p);
     return mz_int((int64_t)h);
 }
-BI(sort) { UNUSED; if (r.t == T_LIST) return mz_sorted(r, MZ_UNIT, 0, site); mz_nomethod("sort", r, site); }
-BI(sort_by) { UNUSED; if (r.t == T_LIST) return mz_sorted(r, a0, 1, site); mz_nomethod("sort_by", r, site); }
+BI(sorted) { UNUSED; if (r.t == T_LIST) return mz_sorted(r, MZ_UNIT, 0, site); mz_nomethod("sorted", r, site); }
+BI(sorted_by) { UNUSED; if (r.t == T_LIST) return mz_sorted(r, a0, 1, site); mz_nomethod("sorted_by", r, site); }
 static V mz_slice(V r, int64_t from, int64_t to) {
     MzVec *o = mz_vec_new(to - from);
     for (int64_t i = from; i < to; i++) mz_vec_push(o, mz_dup(VEC(r)->a[i]));
     return mz_obj(T_LIST, o);
 }
-BI(reverse) {
+BI(reversed) {
     UNUSED;
-    if (r.t != T_LIST) mz_nomethod("reverse", r, site);
+    if (r.t != T_LIST) mz_nomethod("reversed", r, site);
     MzVec *o = mz_vec_new(VEC(r)->len);
     for (int64_t i = VEC(r)->len - 1; i >= 0; i--) mz_vec_push(o, mz_dup(VEC(r)->a[i]));
     return mz_obj(T_LIST, o);

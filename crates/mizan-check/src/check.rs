@@ -1617,7 +1617,19 @@ impl<'a> Ck<'a> {
     fn check_mutable_place(&mut self, e: &Expr, method: Option<&str>) {
         match place_root(e) {
             None => match method {
-                Some(m) => self.err("M0205", e.span, format!("`{m}` changes its receiver, and this value is a temporary, so the change would be lost; store it in a `var` first")),
+                Some(m) => {
+                    let copy = match m {
+                        "sort" => "sorted",
+                        "sort_by" => "sorted_by",
+                        "reverse" => "reversed",
+                        "dedup" => "deduped",
+                        "merge" => "merged",
+                        "append" => "concat",
+                        _ => "",
+                    };
+                    let or = if copy.is_empty() { String::new() } else { format!(", or use `{copy}`, which returns a new value") };
+                    self.err("M0205", e.span, format!("`{m}` changes its receiver, and this value is a temporary, so the change would be lost; store it in a `var` first{or}"))
+                }
                 None => self.err("M0205", e.span, "this expression cannot be assigned to or mutated"),
             },
             Some((name, sp)) => match self.lookup(name) {
@@ -3590,17 +3602,6 @@ impl<'a> Ck<'a> {
             (List(t), "fold") => {
                 let u = self.fresh();
                 (vec![u.clone(), f(vec![u.clone(), (**t).clone()], u.clone())], u)
-            }
-            (List(t), "sort" | "reverse") => {
-                if name == "sort" {
-                    self.need(t, "Ord", "`.sort()`", e.span);
-                }
-                (vec![], List(t.clone()))
-            }
-            (List(t), "sort_by") => {
-                let k = self.fresh();
-                self.need(&k, "Ord", "the key of `.sort_by()`", e.span);
-                (vec![f(vec![(**t).clone()], k)], List(t.clone()))
             }
             (List(t), "take" | "skip") => (vec![Int], List(t.clone())),
             (List(t), "concat") => (vec![List(t.clone())], List(t.clone())),

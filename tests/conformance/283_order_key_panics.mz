@@ -9,6 +9,6 @@ impl Ord for R {
 }
 
 fn main(sys: System) -> Unit {
-  sys.out.print_line("${[R(n: 1), R(n: 5)].sort()}")
-  sys.out.print_line("${[R(n: 1), R(n: 0)].sort()}")
+  sys.out.print_line("${[R(n: 1), R(n: 5)].sorted()}")
+  sys.out.print_line("${[R(n: 1), R(n: 0)].sorted()}")
 }

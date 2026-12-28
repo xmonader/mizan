@@ -4,13 +4,13 @@
 fn main(sys: System) -> Unit {
   var xs = [3, 1, 2]
   xs.push(4)
-  let sorted = xs.sort()
+  let sorted = xs.sorted()
   sys.out.print_line("${xs.len() - 1} ${sorted} ${xs.get(2)} ${xs.get(10)}")
-  let sq = [1, 2, 3].map(fn(x) => x * x).reverse()
+  let sq = [1, 2, 3].map(fn(x) => x * x).reversed()
   sys.out.print_line(
     "${sq} ${sq.fold(0, fn(a, x) => a + x)} ${sq.any(fn(x) => x > 5)} ${sq.all(fn(x) => x > 5)}",
   )
   sys.out.print_line(
-    "${sorted.take(2)} ${sorted.filter(fn(x) => x == 3)} ${["a", "b"].sort_by(fn(s) => s == "a")}",
+    "${sorted.take(2)} ${sorted.filter(fn(x) => x == 3)} ${["a", "b"].sorted_by(fn(s) => s == "a")}",
   )
 }

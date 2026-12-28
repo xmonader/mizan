@@ -51,7 +51,7 @@ fn main(sys: System) -> Unit {
   for i in 0..<3 {
     grow(inout xs)
   }
-  let _ = xs.sort()
+  let _ = xs.sorted()
   scope(deadline: 5.seconds) { s =>
     s.spawn(fn() => ())
     ()

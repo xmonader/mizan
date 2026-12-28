@@ -68,7 +68,7 @@ fn count(text: String) -> Map[String, Int] { // no capability: pure
 pub fn main(sys: System) -> Result[Unit, AskError] {
   let p: Percent = 42
   let c = clamp(250, lo: 0, hi: 100) // arguments after the first are named
-  let evens = [5, 2, 8, 1] |> filter(fn(x) => Even.check(x).is_ok()) |> sort()
+  let evens = [5, 2, 8, 1] |> filter(fn(x) => Even.check(x).is_ok()) |> sorted()
   sys.out.print_line("${p} ${c} ${evens} ${area(Circle(radius: 1.0))} ${concat_all([1, 2, 3])}")
   sys.out.print_line("${count("a b A")}")
 

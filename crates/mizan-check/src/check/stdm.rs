@@ -101,18 +101,29 @@ impl<'a> Ck<'a> {
             (Duration, "to_millis") => pure(vec![], Int, "to_millis"),
             (Duration, "plus") => pure(vec![Duration], Duration, "dur_plus"),
             (Duration, "minus") => pure(vec![Duration], Duration, "dur_minus"),
-            (List(t), "sort_by_key") => {
-                let k = self.fresh();
-                self.need(&k, "Ord", "the key of `.sort_by_key()`", e.span);
-                pure(vec![f(vec![(**t).clone()], k)], List(t.clone()), "sort_by")
+            // A verb changes the list in place; its participle leaves it alone and returns a new one.
+            (List(t), "sort" | "sorted" | "reverse" | "reversed" | "dedup" | "deduped" | "sort_by" | "sorted_by") => {
+                let mut ps = vec![];
+                match name {
+                    "sort" | "sorted" => self.need(t, "Ord", &format!("`.{name}()`"), e.span),
+                    "dedup" | "deduped" => self.need(t, "Eq", &format!("`.{name}()`"), e.span),
+                    "sort_by" | "sorted_by" => {
+                        let k = self.fresh();
+                        self.need(&k, "Ord", &format!("the key of `.{name}()`"), e.span);
+                        ps.push(f(vec![(**t).clone()], k));
+                    }
+                    _ => {}
+                }
+                if matches!(name, "sorted" | "reversed" | "deduped" | "sorted_by") {
+                    pure(ps, List(t.clone()), name)
+                } else {
+                    Some((ps, Unit, true, format!("list_{name}")))
+                }
             }
+            (List(t), "append") => Some((vec![List(t.clone())], Unit, true, n("list_append"))),
             (List(t), "binary_search") => {
                 self.need(t, "Ord", "`.binary_search()`", e.span);
                 pure(vec![(**t).clone()], Ty::result(Int, Int), "binary_search")
-            }
-            (List(t), "dedup") => {
-                self.need(t, "Eq", "`.dedup()`", e.span);
-                pure(vec![], List(t.clone()), "dedup")
             }
             (List(t), "zip") => {
                 let u = self.fresh();
@@ -156,7 +167,8 @@ impl<'a> Ck<'a> {
             (List(t), "insert") => Some((vec![Int, (**t).clone()], Unit, true, n("list_insert"))),
             (List(t), "remove") => Some((vec![Int], (**t).clone(), true, n("list_remove"))),
             (Map(k, v), "get_or") => pure(vec![(**k).clone(), (**v).clone()], (**v).clone(), "map_get_or"),
-            (Map(k, v), "merge") => pure(vec![Map(k.clone(), v.clone())], Map(k.clone(), v.clone()), "map_merge"),
+            (Map(k, v), "merge") => Some((vec![Map(k.clone(), v.clone())], Unit, true, n("map_merge"))),
+            (Map(k, v), "merged") => pure(vec![Map(k.clone(), v.clone())], Map(k.clone(), v.clone()), "map_merged"),
             (Map(k, v), "update") => Some((vec![(**k).clone(), (**v).clone(), f(vec![(**v).clone()], (**v).clone())], Unit, true, n("map_update"))),
             (Named(s, a), _) if s == "Set" => {
                 let t = a.first().cloned().unwrap_or(Error);
@@ -181,9 +193,9 @@ impl<'a> Ck<'a> {
                 "int_in" => pure(vec![Int, Int], Int, "rng_int_in"),
                 "float" => pure(vec![], Float, "rng_float"),
                 "next_u32" => pure(vec![], Int, "rng_next"),
-                "shuffle" => {
+                "shuffled" => {
                     let u = self.fresh();
-                    pure(vec![Ty::list(u.clone())], Ty::list(u), "rng_shuffle")
+                    pure(vec![Ty::list(u.clone())], Ty::list(u), "rng_shuffled")
                 }
                 "choice" => {
                     let u = self.fresh();

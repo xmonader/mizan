@@ -2215,7 +2215,7 @@ impl<'a> Interp<'a> {
                 }
                 acc
             }
-            "sort" => {
+            "sorted" => {
                 let mut v = l.to_vec();
                 if !self.order_keys {
                     v.sort_by(cmp_values);
@@ -2228,7 +2228,7 @@ impl<'a> Interp<'a> {
                 keyed.sort_by(|a, b| cmp_values(&a.0, &b.0));
                 mk(keyed.into_iter().map(|(_, x)| x).collect())
             }
-            "sort_by" => {
+            "sorted_by" => {
                 let mut keyed = Vec::with_capacity(l.len());
                 for x in l.iter() {
                     let k = self.call_value(&a0, vec![x.clone()], span)?;
@@ -2237,7 +2237,7 @@ impl<'a> Interp<'a> {
                 keyed.sort_by(|a, b| cmp_values(&a.0, &b.0));
                 mk(keyed.into_iter().map(|(_, x)| x).collect())
             }
-            "reverse" => mk(l.iter().rev().cloned().collect()),
+            "reversed" => mk(l.iter().rev().cloned().collect()),
             "take" => mk(l.iter().take(int(&a0).max(0) as usize).cloned().collect()),
             "skip" => mk(l.iter().skip(int(&a0).max(0) as usize).cloned().collect()),
             "concat" => mk(l.iter().chain(list_of(&a0).iter()).cloned().collect()),

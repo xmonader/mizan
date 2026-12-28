@@ -16,13 +16,13 @@
 // expect-error: M0701
 // expect-stderr: error[M0305]: `<` needs `Ord`, which `T` does not implement
 // expect-stderr: error[M0305]: `==` needs `Eq`, which `T` does not implement
-// expect-stderr: error[M0305]: `.sort()` needs `Ord`, which `T` does not implement
+// expect-stderr: error[M0305]: `.sorted()` needs `Ord`, which `T` does not implement
 // expect-stderr: error[M0305]: `.contains()` needs `Eq`, which `T` does not implement
 // expect-stderr: error[M0305]: `.compare()` needs `Ord`, which `T` does not implement
 // expect-stderr: error[M0305]: a `Map` key needs `Ord`, which `K` does not implement
 // expect-stderr: error[M0105]: no method `hash` on type `Float64`
 // expect-stderr: error[M0305]: `<` needs `Ord`, which `Shade` does not implement
-// expect-stderr: error[M0305]: `.sort()` needs `Ord`, which `Plain` does not implement
+// expect-stderr: error[M0305]: `.sorted()` needs `Ord`, which `Plain` does not implement
 // expect-stderr: error[M0305]: a `Set` element needs `Ord`, which `Shade` does not implement
 // expect-stderr: error[M0305]: `==` needs `Eq`, which `Call` does not implement
 // expect-stderr: error[M0305]: `.index_of()` needs `Eq`, which `fn(Int) -> Int` does not implement
@@ -51,7 +51,7 @@ fn less[T](a: T, b: T) -> Bool = a < b
 
 fn same[T](a: T, b: T) -> Bool = a == b
 
-fn sorted[T](xs: List[T]) -> List[T] = xs.sort()
+fn sorted[T](xs: List[T]) -> List[T] = xs.sorted()
 
 fn has[T](xs: List[T], x: T) -> Bool = xs.contains(x)
 
@@ -63,7 +63,7 @@ fn top[T: Ord](xs: List[T]) -> Option[T] = xs.max()
 
 fn main(sys: System) -> Unit {
   let a = Dark < Light
-  let b = [Plain(n: 1)].sort()
+  let b = [Plain(n: 1)].sorted()
   let c = Set.from([Dark])
   let d = top([Plain(n: 2)])
   let e = Boxed(x: Plain(n: 1))

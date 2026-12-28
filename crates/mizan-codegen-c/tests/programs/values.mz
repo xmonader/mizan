@@ -96,13 +96,13 @@ fn main(sys: System) -> Unit {
   for w in words {
     counts[w] = counts.get(w).or(0) + 1
   }
-  let top = counts.entries().sort_by(fn(e) => -e.1).take(2)
+  let top = counts.entries().sorted_by(fn(e) => -e.1).take(2)
   sys.out.print_line("${counts} ${top} ${counts.keys().join("|")}")
   sys.out.print_line(
     "${parse_all(["1", "2"])} ${parse_all(["1", "x"])} ${"a,b,,c".split(",")} ${"  pad ".trim()}|",
   )
   sys.out.print_line(
-    "${[3, 1, 2].sort().reverse()} ${[1, 2, 3, 4].filter(fn(x) => x % 2 == 0)} ${1.5.floor()} ${7 / 2} ${-7 % 3} ${2.0 / 3.0}",
+    "${[3, 1, 2].sorted().reversed()} ${[1, 2, 3, 4].filter(fn(x) => x % 2 == 0)} ${1.5.floor()} ${7 / 2} ${-7 % 3} ${2.0 / 3.0}",
   )
   var n = 0
   let r = loop {

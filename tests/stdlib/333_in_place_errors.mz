@@ -1,0 +1,27 @@
+// expect-error: M0105
+// expect-error: M0205
+// expect-error: M0205
+// expect-error: M0205
+// expect-error: M0205
+// expect-error: M0211
+// expect-error: M0300
+// expect-stderr: error[M0205]: cannot mutate `xs`: it is immutable (bound with `let` or a parameter); declare it with `var`
+// expect-stderr: error[M0205]: `reverse` changes its receiver, and this value is a temporary, so the change would be lost; store it in a `var` first, or use `reversed`, which returns a new value
+// expect-stderr: error[M0205]: `dedup` changes its receiver, and this value is a temporary, so the change would be lost; store it in a `var` first, or use `deduped`, which returns a new value
+// expect-stderr: error[M0300]: type mismatch: expected `List[Int]`, found `Unit`
+// expect-stderr: error[M0105]: no method `sort_by_key` on type `List[Int]`
+// expect-stderr: error[M0205]: `merge` changes its receiver, and this value is a temporary, so the change would be lost; store it in a `var` first, or use `merged`, which returns a new value
+// expect-stderr: error[M0211]: this `List[Int]` is not used; use it, or write `let _ = ...` to drop it on purpose
+// The verbs need a `var`, and a new value that is not used is an error.
+fn main(sys: System) -> Unit {
+  let xs = [2, 1]
+  xs.sort()
+  [2, 1].reverse()
+  [2, 1].dedup()
+  var ys = [2, 1]
+  ys.sorted()
+  let n: List[Int] = ys.sort()
+  let _ = ys.sort_by_key(fn(y) => y)
+  Map.from([(1, 2)]).merge(Map.empty())
+  sys.out.print_line("${xs} ${ys} ${n}")
+}

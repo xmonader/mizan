@@ -27,18 +27,18 @@ pub const BUILTINS: &[&str] = &[
     "len", "is_empty", "split", "words", "lines", "lowercase", "uppercase", "trim", "to_string", "contains",
     "starts_with", "ends_with", "abs", "min", "max", "to_float", "sqrt", "floor", "ceil", "round", "to_int", "get",
     "contains_key", "entries", "keys", "values", "fold", "is_some", "is_ok", "is_none", "is_err", "or", "ok", "ok_or",
-    "and_then", "map_err", "map", "first", "last", "filter", "any", "all", "sort", "sort_by", "reverse", "take", "skip",
+    "and_then", "map_err", "map", "first", "last", "filter", "any", "all", "sorted", "sorted_by", "reversed", "take", "skip",
     "concat", "indices", "join", "to_list", "print_line", "print", "flush", "read_only", "read_text", "flag", "positional",
     // std (std.c)
     "chars", "codes", "to_char", "str_find", "replace", "str_slice", "repeat", "pad_left", "pad_right", "format_float",
     "pow", "checked_pow", "gcd", "isqrt", "clamp", "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",
     "shift_right", "bit_not", "wrapping_add", "wrapping_sub", "wrapping_mul", "to_millis", "dur_plus", "dur_minus", "binary_search",
-    "dedup", "zip", "enumerate", "flat_map", "list_find", "position", "count", "chunks", "windows", "list_slice",
+    "deduped", "zip", "enumerate", "flat_map", "list_find", "position", "count", "chunks", "windows", "list_slice",
     "list_sum", "list_sum_float", "list_min", "list_max", "index_of", "compare", "hash",
     // concurrency (conc.c)
     "spawn", "map_result", "start", "send", "try_send", "close", "recv", "par_map",
     // sets (maps with unit values) and more map operations (std.c)
-    "to_set", "map_get_or", "map_merge", "set_contains", "set_len", "set_is_empty", "set_to_list", "set_union",
+    "to_set", "map_get_or", "map_merged", "set_contains", "set_len", "set_is_empty", "set_to_list", "set_union",
     "set_intersection", "set_difference", "set_is_subset",
     // networking (net.c)
     "str_to_utf8", "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_udp",
@@ -52,7 +52,7 @@ pub const BUILTINS: &[&str] = &[
     // std.crypto (crypto.c)
     "crypto_crc32", "crypto_ct_eq",
     // OS capabilities (os.c)
-    "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_int_in", "rng_float", "rng_shuffle",
+    "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_int_in", "rng_float", "rng_shuffled",
     "rng_choice", "env_get", "env_vars", "process_run", "process_exit", "fs_read_text", "fs_read_bytes", "fs_exists",
     "fs_list_dir", "fs_metadata", "fs_under", "fs_write_text", "fs_append_text", "fs_create_dir_all", "fs_remove_file",
     "fs_rename", "fs_write_bytes", "fs_append_bytes",
@@ -151,7 +151,8 @@ pub fn wasm_net_builtin(m: &str) -> bool {
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
 pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "str_from_utf8", "clock_fake", "rng_seeded", "env_fake", "fs_fake",
     "secure_fake", "bytes_empty", "bytes_from_list", "bytes_from_text", "bytes_zeros"];
-pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "map_update", "set_insert", "set_remove",
+pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "list_sort", "list_sort_by",
+    "list_reverse", "list_dedup", "list_append", "map_update", "map_merge", "set_insert", "set_remove",
     "bytes_push", "bytes_append", "bytes_push_u16_le", "bytes_push_u16_be", "bytes_push_u32_le", "bytes_push_u32_be",
     "bytes_push_i64_le", "bytes_push_i64_be",
     "crypto_sha1", "crypto_sha256", "crypto_sha512"];

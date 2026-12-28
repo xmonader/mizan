@@ -30,10 +30,10 @@ fn main(sys: System) -> Unit {
     big("0"),
     big("-4"),
   ]
-  out.print_line("${ns.sort().map(fn(n) => n.to_string())} ${big("10") > big("9")}")
+  out.print_line("${ns.sorted().map(fn(n) => n.to_string())} ${big("10") > big("9")}")
   let ds = [dec("1.50"), dec("-2"), dec("1.5"), dec("1.25"), dec("10")]
   out.print_line(
-    "${ds.sort().map(fn(d) => d.to_string())} ${ds.to_set().len()} ${dec("1.5") <= dec("1.50")}",
+    "${ds.sorted().map(fn(d) => d.to_string())} ${ds.to_set().len()} ${dec("1.5") <= dec("1.50")}",
   )
   out.print_line("${agree(ns)} ${ns.max() == Some(big("9000000000000"))}")
   let prices = Map.from(

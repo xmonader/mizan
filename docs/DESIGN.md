@@ -198,7 +198,7 @@ Laws are part of the trait. `mizan test` checks them by property testing for eve
 let adults = people
   |> filter(fn(p) => p.age >= 18)
   |> map(fn(p) => p.name)
-  |> sort()
+  |> sorted()
 
 var counts: Map[String, Nat] = Map.empty()
 for word in words {
@@ -335,7 +335,7 @@ pub fn main(sys: System) -> Result[Unit, AppError] {
   }?
 
   let totals = per_file.fold(Map.empty(), merge)
-  for (word, n) in totals.entries().sort_by(fn(e) => -e.1).take(opts.top) {
+  for (word, n) in totals.entries().sorted_by(fn(e) => -e.1).take(opts.top) {
     sys.out.print_line("${n}\t${word}")
   }
   Ok(())

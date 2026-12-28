@@ -92,6 +92,6 @@ fn main(sys: System) -> Unit {
   acc += 200
   acc -= 1
   sys.out.print_line(
-    "${fnv([104, 105])} ${is.sort()} ${is.fold(0, fn(s: Int32, v: Int32) -> Int32 => s + v)} ${acc}",
+    "${fnv([104, 105])} ${is.sorted()} ${is.fold(0, fn(s: Int32, v: Int32) -> Int32 => s + v)} ${acc}",
   )
 }

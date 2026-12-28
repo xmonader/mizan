@@ -56,7 +56,7 @@ pub fn main(sys: System) -> Result[Unit, AppError] {
   })?
 
   let totals = per_file.fold(Map.empty(), merge)
-  for (word, n) in totals.entries().sort_by(fn(e) => -e.1).take(opts.top) {
+  for (word, n) in totals.entries().sorted_by(fn(e) => -e.1).take(opts.top) {
     sys.out.print_line("${n}\t${word}")
   }
   Ok(())

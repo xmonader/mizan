@@ -256,7 +256,7 @@ static V mz_b_rng_float(V r, V a0, V a1, const char *site) {
     pthread_mutex_unlock(&o->mu);
     return mz_float((double)x / (double)(1ULL << 53));
 }
-static V mz_b_rng_shuffle(V r, V a0, V a1, const char *site) {
+static V mz_b_rng_shuffled(V r, V a0, V a1, const char *site) {
     (void)a1; (void)site;
     MzOs *o = OSO(r);
     int64_t n = VEC(a0)->len;

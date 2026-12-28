@@ -30,5 +30,5 @@ fn main(sys: System) -> Unit {
   }
   let (all, e, f) = got
   let want = SecureRandom.fake(3).bytes(4000).to_list()
-  let _a = sys.out.print_line("${all.sort() == want.sort()} ${all.len()} ${e} ${f}")
+  let _a = sys.out.print_line("${all.sorted() == want.sorted()} ${all.len()} ${e} ${f}")
 }

@@ -22,7 +22,7 @@ fn main(sys: System) -> Unit {
       let v = seed / 256 % 2001 - 1000
       h.push(v)
       model.push(v)
-      model = model.sort()
+      model.sort()
       pushes += 1
     } else {
       match h.pop() {

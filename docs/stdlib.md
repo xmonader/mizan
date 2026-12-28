@@ -23,8 +23,8 @@ is an error (`M0305`, or `M0701` for a missing bound) that says which part of th
 
 | Trait | Gives | Which types have it |
 | --- | --- | --- |
-| `Eq` | `==`, `!=`, `contains`, `index_of`, `dedup` | every type that holds no function, `dyn`, task or capability; a type parameter needs the bound |
-| `Ord` (implies `Eq`) | `<` `<=` `>` `>=`, `a.compare(b)` (-1, 0, 1), `sort`, `sort_by` keys, `min`, `max`, `binary_search`, `Map` keys, `Set` elements | numbers, `Bool`, `String`, `Bytes`, `Duration`; `List`, `Option`, `Result`, tuples, `Map`, `Set` and `distinct` types whose parts have it; records and enums that ask for it |
+| `Eq` | `==`, `!=`, `contains`, `index_of`, `dedup`, `deduped` | every type that holds no function, `dyn`, task or capability; a type parameter needs the bound |
+| `Ord` (implies `Eq`) | `<` `<=` `>` `>=`, `a.compare(b)` (-1, 0, 1), `sort`, `sorted`, the keys of `sort_by` and `sorted_by`, `min`, `max`, `binary_search`, `Map` keys, `Set` elements | numbers, `Bool`, `String`, `Bytes`, `Duration`; `List`, `Option`, `Result`, tuples, `Map`, `Set` and `distinct` types whose parts have it; records and enums that ask for it |
 | `Hash` (implies `Eq`) | `x.hash() -> Int`, stable across runs and backends; equal values hash equal | the same, except `Float64` (`0.0 == -0.0`, but they are different values) |
 
 A record or enum asks with `@derive(Ord)` or `@derive(Hash)`, which is `impl Ord for T {}` (write that for
@@ -84,13 +84,13 @@ Rust uses the full Case_Ignorable property, so exotic punctuation next to a fina
 
 | Function | Description | Backends |
 | --- | --- | --- |
-| `sort_by_key(f)` (= `sort_by`), `sort`, `reverse` | stable sorts | both |
+| `sort()`, `sort_by(f)`, `reverse()`, `dedup()`, `append(ys)` on a `var` | change the list in place; the sorts are stable, `f` gives the key to sort by, `dedup` keeps the first of equal neighbours | both |
+| `sorted()`, `sorted_by(f)`, `reversed()`, `deduped()`, `concat(ys)` | the same as a new list; `xs` is not changed | both |
 | `binary_search(x) -> Result[Int, Int]` | `Ok(index)` or `Err(insertion point)` on a sorted list | both |
-| `dedup()` | drop consecutive equal elements | both |
 | `zip(ys)`, `enumerate()` | pairs (shortest length), `(index, x)` pairs | both |
 | `flat_map(f)`, `find(f) -> Option[T]`, `position(f) -> Option[Int]`, `count(f)`, `any(f)`, `all(f)` | higher-order queries | both |
 | `chunks(n)`, `windows(n)` | groups; panic when `n <= 0` | both |
-| `slice(lo, hi)`, `index_of(x)`, `concat(ys)`, `take`, `skip` | sublists | both |
+| `slice(lo, hi)`, `index_of(x)`, `take`, `skip` | sublists | both |
 | `sum() -> Option[T]` | Int: `None` on overflow, `Some(0)` when empty; Float64: plain sum | both |
 | `min()`, `max() -> Option[T]` | first smallest / largest; `None` when empty | both |
 | `xs.insert(i, x)`, `xs.remove(i) -> T` on a `var` | in place; panic outside `0..=len` / `0..<len` | both |
@@ -144,7 +144,8 @@ Limits:
 | Function | Description | Backends |
 | --- | --- | --- |
 | `Map.from(pairs)` | later pairs win | both |
-| `m.get_or(k, default)`, `m.merge(other)` (other wins) | | both |
+| `m.get_or(k, default)`, `m.merged(other)` | a new map; where both have a key, `other` wins | both |
+| `m.merge(other)` on a `var` | the same, in place | both |
 | `m.update(k, default, f)` on a `var` | `m[k] = f(m.get_or(k, default))` | both |
 | `get`, `insert`, `remove`, `contains_key`, `keys`, `values`, `entries`, `fold`, `len` | as before | both |
 | `Set.empty()`, `Set.from(xs)`; type `Set[T]` (`import std.collections.{Set}` optional) | ordered set | both |
@@ -173,7 +174,7 @@ and contracts cannot use one (`M0501`).
 | --- | --- | --- |
 | `Out` (`sys.out`) | `print_line(s)`, `print(s)`, `flush() -> Result[Unit, IoError]`; see [Output](#output) | all |
 | `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)`, `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
-| `Rng` (`sys.rng` seeded from the time, `Rng.seeded(n)` deterministic PCG32; fast and predictable, **not for secrets**: use `SecureRandom`) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffle(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
+| `Rng` (`sys.rng` seeded from the time, `Rng.seeded(n)` deterministic PCG32; fast and predictable, **not for secrets**: use `SecureRandom`) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffled(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `SecureRandom` (`sys.random`; `SecureRandom.fake(seed)` is predictable, for tests) | `bytes(n) -> Bytes`, `int_in(lo, hi)` (inclusive, unbiased), `token_hex(n)` (`n` random bytes as `2n` hex digits); see below | interpreter; C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text` (`IoError`), `read_bytes -> Bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `under(path)`; on `Fs` also `write_text`, `append_text`, `write_bytes(path, data: Bytes)`, `append_bytes`, `create_dir_all`, `remove_file`, `rename`, `read_only()`; errors are `FsError` | interpreter, C and LLVM backends on Unix (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
 | `Env` (`sys.env`, `Env.fake(pairs)`) | `get(name) -> Option[String]`, `vars()` (sorted) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |

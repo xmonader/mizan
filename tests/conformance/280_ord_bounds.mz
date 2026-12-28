@@ -28,8 +28,8 @@ fn largest[T: Ord](xs: List[T]) -> Option[T] {
 fn all_ops[T: Ord](a: T, b: T) -> String = "${a < b} ${a <= b} ${a > b} ${a >= b} ${a == b} ${a != b} ${a.compare(b)}"
 
 fn tools[T: Ord](xs: List[T], x: T) -> String {
-  let s = xs.sort()
-  "${s} ${xs.min()} ${xs.max()} ${s.binary_search(x)} ${xs.index_of(x)} ${s.dedup()} ${xs.contains(x)} ${xs.to_set()}"
+  let s = xs.sorted()
+  "${s} ${xs.min()} ${xs.max()} ${s.binary_search(x)} ${xs.index_of(x)} ${s.deduped()} ${xs.contains(x)} ${xs.to_set()}"
 }
 
 fn count_by[K: Ord](xs: List[K]) -> Map[K, Int] {
@@ -47,7 +47,7 @@ record Sorted[T: Ord] {
 }
 
 impl[T: Ord] Sorted[T] {
-  fn from(xs: List[T]) -> Sorted[T] = Sorted(items: xs.sort())
+  fn from(xs: List[T]) -> Sorted[T] = Sorted(items: xs.sorted())
   fn has(self, x: T) -> Bool = self.items.binary_search(x).is_ok()
 }
 
@@ -93,10 +93,10 @@ fn main(sys: System) -> Unit {
   let c = Card(level: Mid(n: 1), name: "x")
   let d = Card(level: Low, name: "y")
   out.print_line(
-    "${c > d} ${[c, d].sort()} ${c.compare(d)} ${same_hash(c, b: c)} ${same_hash(c, b: d)}",
+    "${c > d} ${[c, d].sorted()} ${c.compare(d)} ${same_hash(c, b: c)} ${same_hash(c, b: d)}",
   )
   let s = Sorted.from([Pair(a: 2, b: "a"), Pair(a: 1, b: "z"), Pair(a: 1, b: "b")])
   out.print_line("${s.items} ${s.has(Pair(a: 1, b: "z"))} ${s.has(Pair(a: 3, b: ""))}")
-  out.print_line("${Meters.from(3) < Meters.from(4)} ${[Meters.from(3), Meters.from(2)].sort()}")
+  out.print_line("${Meters.from(3) < Meters.from(4)} ${[Meters.from(3), Meters.from(2)].sorted()}")
   out.print_line("${"abc".hash()} ${(1, "a").hash()} ${High.hash()}")
 }

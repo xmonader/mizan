@@ -54,10 +54,10 @@ fn main(sys: System) -> Unit {
   out.print_line(
     "${a < b} ${less(b, b: a)} ${a <= c} ${a >= c} ${a == c} ${a.compare(c)} ${a.compare(b)}",
   )
-  out.print_line("${js.sort()} ${js.min()} ${js.max()}")
-  out.print_line("${js.sort_by(fn(j) => j)} ${js.sort_by(fn(j) => (j, j.name))}")
+  out.print_line("${js.sorted()} ${js.min()} ${js.max()}")
+  out.print_line("${js.sorted_by(fn(j) => j)} ${js.sorted_by(fn(j) => (j, j.name))}")
   out.print_line(
-    "${[b, a].binary_search(c)} ${js.index_of(c)} ${js.contains(job("b", due: 9))} ${[a, c, c].dedup()}",
+    "${[b, a].binary_search(c)} ${js.index_of(c)} ${js.contains(job("b", due: 9))} ${[a, c, c].deduped()}",
   )
   // Of two equal keys the first stays, with the last value.
   var m = Map.empty()
@@ -70,17 +70,17 @@ fn main(sys: System) -> Unit {
   m[job("z", due: 1)] = "set"
   let m2 = m with { [a]: "with" }
   out.print_line("${m2} ${m.remove(c)} ${m}")
-  out.print_line("${Map.from([(a, 1), (c, 2)])} ${m2.merge(Map.from([(c, "merged")]))}")
+  out.print_line("${Map.from([(a, 1), (c, 2)])} ${m2.merged(Map.from([(c, "merged")]))}")
   var s = Set.from([c, a, b])
   out.print_line("${s} ${s.insert(job("q", due: 3))} ${s.contains(a)} ${s.remove(a)} ${s}")
   out.print_line(
     "${Set.from([a]).union(Set.from([c, b]))} ${Set.from([a]).intersection(Set.from([c]))}",
   )
-  out.print_line("${[Small, Big(by: 1), Exact(n: 5), Big(by: 9), Exact(n: 2)].sort()}")
+  out.print_line("${[Small, Big(by: 1), Exact(n: 5), Big(by: 9), Exact(n: 2)].sorted()}")
   let slots = [
     Slot(job: a, size: Some(Small)),
     Slot(job: c, size: Some(Exact(n: 1))),
     Slot(job: c, size: None),
   ]
-  out.print_line("${slots.sort()} ${[(a, 2), (c, 1)].sort()} ${[[a], [c, b], [b]].sort()}")
+  out.print_line("${slots.sorted()} ${[(a, 2), (c, 1)].sorted()} ${[[a], [c, b], [b]].sorted()}")
 }

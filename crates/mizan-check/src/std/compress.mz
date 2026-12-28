@@ -679,7 +679,7 @@ fn cz_lengths(freq: List[Int], limit: Int) -> List[Int] {
     if freq[spare] == 0 { keys.push(1024 + spare) }
     spare += 1
   }
-  let sorted = keys.sort()
+  let sorted = keys.sorted()
   let leaves = sorted.len()
   // Leaves in order of weight, then the inner nodes, which are made in order of weight too.
   var weight: List[Int] = []

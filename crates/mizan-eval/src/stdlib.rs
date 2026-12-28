@@ -471,7 +471,7 @@ impl<'a> Interp<'a> {
                 }
                 err(Value::Int(lo as i64))
             }
-            "dedup" => {
+            "deduped" => {
                 let mut out: Vec<Value<'a>> = Vec::new();
                 for x in l.iter() {
                     if !out.last().is_some_and(|p| values_eq(p, x)) {
@@ -596,7 +596,7 @@ impl<'a> Interp<'a> {
                 let x = self.rng_u64(i) >> 11;
                 Value::Float(x as f64 / (1u64 << 53) as f64)
             }
-            ("rng_shuffle", Cap::Rng(i)) => {
+            ("rng_shuffled", Cap::Rng(i)) => {
                 let mut v = list_of(a0).to_vec();
                 for k in (1..v.len()).rev() {
                     let j = self.rng_in(i, 0, k as i64) as usize;
@@ -955,8 +955,23 @@ impl<'a> Interp<'a> {
     }
 
     pub(super) fn std_builtin_mut(&mut self, m: &str, place: &Place<'a>, args: &[Value<'a>], span: Span) -> Option<R<'a, Value<'a>>> {
-        if !matches!(m, "list_insert" | "list_remove" | "map_update" | "set_insert" | "set_remove") {
+        if !matches!(m, "map_update" | "map_merge" | "set_insert" | "set_remove") && !m.starts_with("list_") {
             return None;
+        }
+        if m == "list_sort_by" || m == "list_sort" && self.order_keys {
+            // Finding the keys runs the program's code, which can panic: the list changes after it.
+            let old = match nav(&self.env[place.slot].1, &place.path) {
+                Ok(v) => v.clone(),
+                Err(e) => return Some(self.panic(span, e)),
+            };
+            let new = match self.builtin(if m == "list_sort" { "sorted" } else { "sorted_by" }, old, args.to_vec(), span) {
+                Ok(v) => v,
+                Err(e) => return Some(Err(e)),
+            };
+            if let Ok(at) = nav_mut(&mut self.env[place.slot].1, &place.path) {
+                *at = new;
+            }
+            return Some(Ok(Value::Unit));
         }
         let a0 = args.first().cloned().unwrap_or(Value::Unit);
         let a1 = args.get(1).cloned().unwrap_or(Value::Unit);
@@ -991,6 +1006,25 @@ impl<'a> Interp<'a> {
                     Rc::make_mut(l).insert(i as usize, a1);
                     Ok(Value::Unit)
                 }
+            }
+            ("list_sort" | "list_reverse" | "list_dedup" | "list_append", Ok(Value::List(l))) => {
+                let l = Rc::make_mut(l);
+                match m {
+                    "list_sort" => l.sort_by(cmp_values),
+                    "list_reverse" => l.reverse(),
+                    "list_dedup" => l.dedup_by(|x, kept| values_eq(kept, x)),
+                    _ => l.extend(list_of(&a0).iter().cloned()),
+                }
+                Ok(Value::Unit)
+            }
+            ("map_merge", Ok(Value::Map(mp))) => {
+                if let Value::Map(o) = &a0 {
+                    let mp = Rc::make_mut(mp);
+                    for (k, v) in o.iter() {
+                        mp.insert(k.clone(), v.clone());
+                    }
+                }
+                Ok(Value::Unit)
             }
             ("list_remove", Ok(Value::List(l))) => {
                 let (i, n) = (int(&a0), l.len() as i64);
@@ -1027,7 +1061,7 @@ fn std_map<'a>(m: &str, mp: &Rc<BTreeMap<Key<'a>, Value<'a>>>, a0: &Value<'a>, k
     };
     Some(match m {
         "map_get_or" => return Some(mp.get(key).cloned().unwrap_or_else(|| a1.clone())),
-        "map_merge" => {
+        "map_merged" => {
             let mut out = (**mp).clone();
             for (k, v) in other().iter() {
                 out.insert(k.clone(), v.clone());

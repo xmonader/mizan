@@ -245,8 +245,8 @@ BI(binary_search) {
     mz_drop(want);
     return mz_err(mz_int(lo));
 }
-BI(dedup) {
-    UNUSED; LIST_RECV("dedup");
+BI(deduped) {
+    UNUSED; LIST_RECV("deduped");
     MzVec *o = mz_vec_new(L->len);
     for (int64_t i = 0; i < L->len; i++) if (!o->len || !mz_eq(o->a[o->len - 1], L->a[i])) mz_vec_push(o, mz_dup(L->a[i]));
     return mz_obj(T_LIST, o);
@@ -418,9 +418,9 @@ BI(map_get_or) {
     int64_t i = mz_map_find(MAP(r), a0);
     return mz_dup(i < 0 ? a1 : MAP(r)->v[i]);
 }
-BI(map_merge) {
+BI(map_merged) {
     UNUSED;
-    if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("merge", r, site);
+    if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("merged", r, site);
     V out = mz_map_copy(r);
     for (int64_t i = 0; i < MAP(a0)->len; i++) mz_map_put(MAP(out), mz_dup(MAP(a0)->k[i]), mz_dup(MAP(a0)->v[i]));
     return out;
@@ -485,6 +485,48 @@ static V mz_bm_list_insert(V *p, V a0, V a1, const char *site) {
     mz_vec_push(o, a1);
     memmove(o->a + i + 1, o->a + i, (size_t)(n - i) * sizeof(V));
     o->a[i] = a1;
+    return MZ_UNIT;
+}
+static V mz_bm_list_sort(V *p, V a0, V a1, const char *site) {
+    mz_drop(a0); mz_drop(a1);
+    MzVec *o = mz_vec_uniq(p);
+    mz_sort_to(*p, MZ_UNIT, 0, o->a, site);
+    return MZ_UNIT;
+}
+static V mz_bm_list_sort_by(V *p, V a0, V a1, const char *site) {
+    mz_drop(a1);
+    MzVec *o = mz_vec_uniq(p);
+    mz_sort_to(*p, a0, 1, o->a, site);
+    mz_drop(a0);
+    return MZ_UNIT;
+}
+static V mz_bm_list_reverse(V *p, V a0, V a1, const char *site) {
+    (void)site; mz_drop(a0); mz_drop(a1);
+    MzVec *o = mz_vec_uniq(p);
+    for (int64_t i = 0, j = o->len - 1; i < j; i++, j--) { V t = o->a[i]; o->a[i] = o->a[j]; o->a[j] = t; }
+    return MZ_UNIT;
+}
+static V mz_bm_list_dedup(V *p, V a0, V a1, const char *site) {
+    (void)site; mz_drop(a0); mz_drop(a1);
+    MzVec *o = mz_vec_uniq(p);
+    int64_t n = 0;
+    for (int64_t i = 0; i < o->len; i++) if (n && mz_eq(o->a[n - 1], o->a[i])) mz_drop(o->a[i]); else o->a[n++] = o->a[i];
+    o->len = n;
+    return MZ_UNIT;
+}
+/* `a0` holds its own reference, so `xs.append(xs)` copies before it writes. */
+static V mz_bm_list_append(V *p, V a0, V a1, const char *site) {
+    (void)site; mz_drop(a1);
+    MzVec *o = mz_vec_uniq(p);
+    for (int64_t i = 0, n = VEC(a0)->len; i < n; i++) mz_vec_push(o, mz_dup(VEC(a0)->a[i]));
+    mz_drop(a0);
+    return MZ_UNIT;
+}
+static V mz_bm_map_merge(V *p, V a0, V a1, const char *site) {
+    (void)site; mz_drop(a1);
+    MzMap *m = mz_map_uniq(p);
+    for (int64_t i = 0; i < MAP(a0)->len; i++) mz_map_put(m, mz_dup(MAP(a0)->k[i]), mz_dup(MAP(a0)->v[i]));
+    mz_drop(a0);
     return MZ_UNIT;
 }
 static V mz_bm_list_remove(V *p, V a0, V a1, const char *site) {
