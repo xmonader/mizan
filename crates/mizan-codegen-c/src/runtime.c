@@ -18,6 +18,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__)
+#include <unistd.h>
+#endif
 #if defined(__unix__) || defined(__APPLE__)
 #include <pthread.h>
 #define MZ_THREADS 1
@@ -1747,7 +1750,12 @@ static void *mz_thread(void *p) { (void)p; mz_program(); return NULL; }
 #ifndef MZ_LIB
 int main(int argc, char **argv) {
     static char outbuf[1 << 16];
+    /* a terminal shows each line at once; elsewhere output is flushed before a wait and at the end */
+#if (defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__)
+    setvbuf(stdout, outbuf, isatty(1) ? _IOLBF : _IOFBF, sizeof outbuf);
+#else
     setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
+#endif
     MzVec *a = mz_vec_new(argc);
     for (int i = 1; i < argc; i++) mz_vec_push(a, mz_cstr(argv[i]));
     a->h.rc = -1;

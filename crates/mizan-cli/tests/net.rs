@@ -312,3 +312,47 @@ fn wasm_target_rejects_net() {
     assert!(!o.status.success() && text.contains("M1205"), "{text}");
     assert!(!out_bin.exists());
 }
+
+/// A server that prints the port it was given and then waits: the line must reach a pipe before
+/// the program ends, or nobody could connect.
+#[test]
+fn output_is_seen_before_a_wait() {
+    const SRC: &str = r#"module announce
+import std.net.{NetError}
+pub fn main(sys: System) -> Unit {
+  match sys.net.listen("127.0.0.1:0") {
+    Ok(l) => {
+      let _ = sys.out.print_line("${l.port()}")
+      match l.accept() {
+        Ok(c) => { let _ = sys.out.print_line("connected") }
+        Err(e) => { let _ = sys.out.print_line(e.message()) }
+      }
+    }
+    Err(e) => { let _ = sys.out.print_line(e.message()) }
+  }
+}
+"#;
+    let p = write_prog("announce", SRC);
+    for b in backends() {
+        let mut child = command(b, &p).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        // Read on another thread: without the flush the line never comes.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Read};
+            let mut line = String::new();
+            out.read_line(&mut line).unwrap();
+            tx.send(line).unwrap();
+            let mut rest = String::new();
+            out.read_to_string(&mut rest).unwrap();
+            let _ = tx.send(rest);
+        });
+        let Ok(line) = rx.recv_timeout(std::time::Duration::from_secs(20)) else {
+            let _ = child.kill();
+            panic!("{b:?}: the port was not printed before accept()");
+        };
+        let _c = std::net::TcpStream::connect(("127.0.0.1", line.trim().parse::<u16>().unwrap())).unwrap();
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap(), "connected\n", "{b:?}");
+        assert!(child.wait().unwrap().success(), "{b:?}");
+    }
+}

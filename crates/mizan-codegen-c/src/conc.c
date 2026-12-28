@@ -476,6 +476,7 @@ static void mz_wloop(MzWorker *w) {
         if (id >= 0) { mz_nready--; mz_run_task(w, id); continue; }
         if (!mz_nrun && !mz_nready && !mz_ntimed && mz_deadlock_wake()) continue;
         w->sleeping = 1;
+        fflush(stdout); /* what was printed is seen before a wait */
         int64_t u = mz_earliest();
         if (u >= 0) {
             struct timespec ts = {(time_t)(u / 1000000000), (long)(u % 1000000000)};
@@ -572,6 +573,7 @@ static void mz_next(void) {
         if (u >= 0) {
             int64_t d = u - now;
             struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
+            fflush(stdout); /* what was printed is seen before a wait */
             nanosleep(&ts, NULL);
             continue;
         }

@@ -2263,6 +2263,8 @@ impl<'a> Interp<'a> {
         if self.handler_depth > 0 {
             return self.panic(span, format!("an actor handler cannot block: it would {what}"));
         }
+        // What was printed is seen before a wait.
+        let _ = self.out.flush();
         self.sched.block(self.me, Wait { what, keys, until }).map_err(|m| self.block_panic(m, span))
     }
 
@@ -2349,6 +2351,7 @@ impl<'a> Interp<'a> {
             }
             let names: Vec<String> = left.iter().map(|i| format!("#{i}")).collect();
             let what = format!("leave the scope at {loc} (tasks {} have not finished)", names.join(", "));
+            let _ = self.out.flush();
             self.sched.block_always(self.me, Wait { what, keys: left.iter().map(|i| TASK_KEY + *i as u64).collect(), until: None });
         }
         let mut first_panic = None;
