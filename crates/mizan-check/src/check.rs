@@ -1398,6 +1398,11 @@ impl<'a> Ck<'a> {
         for t in ann.narrow.values_mut() {
             *t = z(self, t);
         }
+        ann.recheck.retain(|_, parts| {
+            parts.iter_mut().for_each(|(_, t)| *t = z(self, t));
+            parts.retain(|(_, t)| matches!(t, Ty::Param(_)) || self.is_refined(t));
+            !parts.is_empty()
+        });
         for (_, t) in ann.dyn_coerce.values_mut() {
             *t = z(self, t);
         }
@@ -2482,6 +2487,7 @@ impl<'a> Ck<'a> {
         }
         self.check_mutable_place(target, None);
         let tt = self.infer(target, None);
+        self.recheck(target, false);
         match op {
             None => {
                 self.check(value, Some(&tt));
@@ -2592,7 +2598,7 @@ impl<'a> Ck<'a> {
         matches!(a.kind, ExprKind::Int(_)) && matches!(self.resolve(p), Ty::Var(_))
     }
 
-    fn check_args(&mut self, params: &[PSig], args: &'a [Arg], fname: &str, span: Span) {
+    fn check_args(&mut self, params: &[PSig], args: &'a [Arg], fname: &str, method: bool, span: Span) {
         let mut filled = vec![false; params.len()];
         let mut later: Vec<(&'a Expr, Ty)> = Vec::new();
         for (i, a) in args.iter().enumerate() {
@@ -2631,12 +2637,8 @@ impl<'a> Ck<'a> {
                     self.err("M0208", a.value.span, format!("parameter `{}` is `inout`; pass the variable as `inout {}`", p.name, p.name));
                 }
                 self.check_mutable_place(&a.value, None);
-                let t = self.infer(&a.value, None);
-                self.byte_place(&a.value);
-                if !self.unify(&t, &p.ty) {
-                    let (zt, zp) = (self.zonk(&t), self.zonk(&p.ty));
-                    self.err("M0300", a.value.span, format!("inout argument must have exactly type `{zp}`, found `{zt}`"));
-                }
+                self.infer(&a.value, None);
+                self.inout_place(&a.value, &p.ty, method);
             } else {
                 if a.inout {
                     self.err("M0208", a.value.span, format!("parameter `{}` of `{fname}` is not `inout`", p.name));
@@ -2754,7 +2756,7 @@ impl<'a> Ck<'a> {
                 let (r, x) = (sig.ret.subst(&map), self.root(x));
                 self.trial(|s| s.unify(&r, &x));
             }
-            self.check_args(&ps, args, name, e.span);
+            self.check_args(&ps, args, name, false, e.span);
             for (g, bounds) in &sig.generics {
                 let Some((_, v)) = map.iter().find(|(n, _)| n == g).cloned() else { continue };
                 for b in bounds {
@@ -2994,10 +2996,10 @@ impl<'a> Ck<'a> {
         if let Some(r) = recv.filter(|_| sig.has_self && sig.params[0].inout) {
             self.ann.inout_self.insert(e.id);
             self.check_mutable_place(r, Some(name));
-            self.inout_place_type(r, &self_ty);
+            self.inout_place(r, &self_ty, true);
         }
         let ps = if on_value && sig.has_self { &ps[1..] } else { &ps[..] };
-        self.check_args(ps, args, name, e.span);
+        self.check_args(ps, args, name, true, e.span);
         self.ann.res.insert(e.id, Res::Method { self_ty, trait_name: tr, name: name.to_string(), targs });
         sig.ret.subst(&map)
     }
@@ -3017,15 +3019,47 @@ impl<'a> Ck<'a> {
         }
     }
 
-    /// An `inout self` method stores a value of its own type back, so a receiver of a refinement
-    /// of that type could end up breaking the refinement.
-    fn inout_place_type(&mut self, recv: &Expr, self_ty: &Ty) {
-        self.byte_place(recv);
-        let t = self.known_ty(recv);
-        if !self.unify(&t, self_ty) {
-            let (zt, zs) = (self.zonk(&t), self.zonk(self_ty));
-            self.err("M0300", recv.span, format!("this method changes a `{zs}` in place, but the receiver has the refinement type `{zt}`, which the change could break; copy it into a `var` of type `{zs}`, change that, and check it again"));
+    /// Lend the place `e`, whose type was inferred, to an `inout` parameter (or `inout self`) of
+    /// type `want`. A place of a refinement type may go where a type it refines is expected: the
+    /// callee knows nothing of the refinement, so it is checked again after the call. A callee
+    /// that declares the refinement keeps it itself; a method found through a type parameter
+    /// (`method`) may be one of the base type.
+    fn inout_place(&mut self, e: &Expr, want: &Ty, method: bool) {
+        self.byte_place(e);
+        let t = self.known_ty(e);
+        let mut part = t.clone();
+        let mut widened = false;
+        while !self.trial(|s| s.unify(&part, want)) {
+            let Some(b) = self.refined_base(&part) else {
+                let (zt, zw) = (self.zonk(&t), self.zonk(want));
+                self.err("M0300", e.span, format!("inout argument must have type `{zw}` or a refinement of it, found `{zt}`"));
+                return;
+            };
+            part = b;
+            widened = true;
         }
+        let whole = widened || method && matches!(self.resolve(&t), Ty::Param(_));
+        self.recheck(e, whole);
+    }
+
+    /// Record the parts of the changed place `e` whose type can be a refinement, for the checks
+    /// after the change: the parts around it and, with `whole`, the place itself (a value stored
+    /// whole was checked against the place's type already). `finish` drops the other types.
+    fn recheck(&mut self, e: &Expr, whole: bool) {
+        let mut nodes = vec![e];
+        while let ExprKind::Field { recv, .. } | ExprKind::Index { recv, .. } = &nodes[nodes.len() - 1].kind {
+            nodes.push(recv);
+        }
+        let step = |s: &Self, x: &Expr| usize::from(!matches!(x.kind, ExprKind::Ident(_)) && s.ann.res.get(&x.id) != Some(&Res::Unwrap));
+        let mut depth: usize = nodes.iter().map(|x| step(self, x)).sum();
+        let mut parts = Vec::new();
+        for (i, x) in nodes.iter().enumerate() {
+            if i > 0 || whole {
+                parts.push((depth, self.known_ty(x)));
+            }
+            depth -= step(self, x);
+        }
+        self.ann.recheck.insert(e.id, parts);
     }
 
     fn actor_msg(&mut self, e: &'a Expr, actor: String, is_ask: bool, args: &'a [Arg]) -> Ty {
@@ -3049,7 +3083,7 @@ impl<'a> Ck<'a> {
             self.err("M0105", callee.span, format!("actor `{actor}` has no handler `{h}`"));
             return Ty::Error;
         };
-        self.check_args(&sig.params, margs, h, e.span);
+        self.check_args(&sig.params, margs, h, false, e.span);
         if is_ask {
             self.ann.res.insert(e.id, Res::Ask(h.clone()));
             Ty::result(sig.ret.clone(), Ty::named("AskError"))
@@ -3584,6 +3618,7 @@ impl<'a> Ck<'a> {
         }
         if mutating {
             self.check_mutable_place(recv, Some(name));
+            self.recheck(recv, true);
             self.ann.res.insert(e.id, Res::BuiltinMut(res_name));
         } else {
             self.ann.res.insert(e.id, Res::Builtin(res_name));

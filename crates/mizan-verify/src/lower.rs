@@ -87,6 +87,8 @@ pub enum Site {
     Index(NodeId),
     /// An implicit narrowing (an `ann.narrow` node).
     Narrow(NodeId),
+    /// The refinements of a place changed in place (an `ann.recheck` node).
+    Place(NodeId),
     /// `assert e` (keyed by `e`).
     Assert(NodeId),
     /// A `while` loop's invariants and measure.
@@ -1317,8 +1319,22 @@ impl<'p, 'a> Lw<'p, 'a> {
                     let v = self.expr(&args[0].value)?;
                     self.stable_place(recv, e)?;
                     let nv = T::app("seq.++", vec![r, T::app("seq.unit", vec![v])]);
-                    self.assign_place(recv, nv)?;
+                    self.change_place(recv, nv, true, e.span)?;
                     Ok(T::unit())
+                }
+                Some(Res::BuiltinMut(b)) if b == "pop" && list_elem(&self.p.root(&self.ty(recv))).is_some() => {
+                    self.stable_place(recv, e)?;
+                    let r = self.expr(recv)?;
+                    let ty = self.ty(e);
+                    let s = self.sort(&ty, e.span)?;
+                    let last = T::app("-", vec![T::app("seq.len", vec![r.clone()]), T::int(1)]);
+                    let some = T::le(T::int(0), last.clone());
+                    let out = self.temp(&ty, e.span)?;
+                    let val = T::app(format!("(as Some {s})"), vec![T::app("seq.nth", vec![r.clone(), last.clone()])]);
+                    self.emit(S::Assign(out.clone(), T::app("ite", vec![some.clone(), val, T::Atom(format!("(as None {s})"))])));
+                    let nv = T::app("ite", vec![some, T::app("seq.extract", vec![r.clone(), T::int(0), last]), r]);
+                    self.change_place(recv, nv, true, e.span)?;
+                    Ok(T::var(out))
                 }
                 Some(Res::Builtin(b)) => self.builtin(b, name, recv, args, e, true),
                 Some(r @ Res::Method { trait_name: None, .. }) => {
@@ -1573,7 +1589,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                                 }
                             }
                         }
-                        self.assign_place(target, v)?;
+                        self.change_place(target, v, false, target.span)?;
                     }
                     StmtKind::Expr(x) => {
                         let v = self.expr(x)?;
@@ -1595,7 +1611,46 @@ impl<'p, 'a> Lw<'p, 'a> {
         r
     }
 
-    fn assign_place(&mut self, target: &Expr, v: T) -> R<()> {
+    /// The place `target` was changed to `v` by the statement or call at `at`: the refinements
+    /// of its parts must hold again, and with `whole` the one of the place itself, as in
+    /// `Annotations::recheck`.
+    fn change_place(&mut self, target: &Expr, v: T, whole: bool, at: Span) -> R<()> {
+        if self.p.info.ann.recheck.contains_key(&target.id) {
+            self.sites.push(Site::Place(target.id));
+        }
+        self.assign_place(target, v, whole, at)
+    }
+
+    /// The predicates of the refinement chain of `t` for `x` (`facts` without those of its base).
+    fn refined_facts(&mut self, t: &Ty, x: &T) -> R<T> {
+        let mut out = Vec::new();
+        let mut t = t.clone();
+        while let Some((_, base, lo, hi, pred)) = self.p.refinement(&t) {
+            out.extend(lo.map(|l| T::le(T::int(l), x.clone())));
+            out.extend(hi.map(|h| T::le(x.clone(), T::int(h))));
+            if let Some(pr) = pred {
+                self.push();
+                self.bind("it", x.clone());
+                let r = self.pure(pr);
+                self.pop();
+                out.push(r?);
+            }
+            t = base;
+        }
+        Ok(T::and(out))
+    }
+
+    fn assign_place(&mut self, target: &Expr, v: T, whole: bool, at: Span) -> R<()> {
+        let tt = self.ty(target);
+        let mut v = v;
+        if whole && self.p.refinement(&tt).is_some() {
+            let n = self.temp(&tt, at)?;
+            self.emit(S::Assign(n.clone(), v));
+            v = T::var(n);
+            let f = self.refined_facts(&tt, &v)?;
+            let msg = format!("this change may break refinement `{tt}` of `{}`", self.snip(target.span));
+            self.check(Kind::Refinement, at, msg, f);
+        }
         match &target.kind {
             ExprKind::Ident(n) => match self.lookup(n) {
                 Some(T::Var(ir)) if !ir.starts_with("old!") => {
@@ -1612,7 +1667,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 let Some(i) = r.fields.iter().position(|f| f.name == *name) else { return self.unsup(target.span, "this field is") };
                 vals[i] = v;
                 self.record_invariants(&r.name, &vals, target.span)?;
-                self.assign_place(recv, T::app(q(&format!("{}.new", r.name)), vals))
+                self.assign_place(recv, T::app(q(&format!("{}.new", r.name)), vals), true, at)
             }
             ExprKind::Index { recv, index } => {
                 let rt = self.ty(recv);
@@ -1626,7 +1681,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                         "Map.mk",
                         vec![T::app("store", vec![arr, k, T::app(format!("(as Some (Option {vs}))"), vec![v])]), T::app("ite", vec![present, size.clone(), T::app("+", vec![size, T::int(1)])])],
                     );
-                    return self.assign_place(recv, new);
+                    return self.assign_place(recv, new, true, at);
                 }
                 if list_elem(&self.p.root(&rt)).is_none() {
                     return self.unsup(target.span, format!("assigning into `{rt}` is"));
@@ -1645,7 +1700,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 let g = T::and(vec![T::le(T::int(0), kv.clone()), T::lt(kv.clone(), len), T::app("distinct", vec![kv.clone(), i])]);
                 let same = T::eq(T::app("seq.nth", vec![nv.clone(), kv.clone()]), T::app("seq.nth", vec![r, kv]));
                 self.emit(S::Assume(T::Quant(true, vec![k], Box::new(T::imp(g, same)))));
-                self.assign_place(recv, nv)
+                self.assign_place(recv, nv, true, at)
             }
             _ => self.unsup(target.span, "assigning to this is"),
         }
@@ -1820,7 +1875,7 @@ impl<'p, 'a> Lw<'p, 'a> {
         }
         // Storing into a field or an element checks the invariants of the records around it.
         for (place, v) in writes {
-            self.assign_place(place, v)?;
+            self.change_place(place, v, true, e.span)?;
         }
         Ok(res)
     }
@@ -2104,7 +2159,7 @@ impl<'p, 'a> Lw<'p, 'a> {
                 "Map.mk",
                 vec![T::app("store", vec![arr, k, T::app(format!("(as Some (Option {vs}))"), vec![nv])]), T::app("ite", vec![present, size.clone(), T::app("+", vec![size, T::int(1)])])],
             );
-            self.assign_place(recv, new)?;
+            self.change_place(recv, new, true, e.span)?;
             return Ok(T::unit());
         }
         let old = self.temp(&Ty::option(v.clone()), e.span)?;
@@ -2115,7 +2170,7 @@ impl<'p, 'a> Lw<'p, 'a> {
             "Map.mk",
             vec![T::app("store", vec![arr, k, T::Atom(format!("(as None (Option {vs}))"))]), T::app("ite", vec![present, T::app("-", vec![size.clone(), T::int(1)]), size])],
         );
-        self.assign_place(recv, new)?;
+        self.change_place(recv, new, true, e.span)?;
         Ok(T::var(old))
     }
 

@@ -1,0 +1,24 @@
+// A new value written to a place of a refinement type is checked at compile time, also with a
+// compound assignment: only a change inside the value is checked at run time.
+// expect-error: M0302
+// expect-error: M0302
+// expect-error: M0302
+// expect-error: M0302
+// expect-error: M0300
+module main
+
+type Even = Int where it % 2 == 0
+
+fn text(inout s: String) {
+  s += "!"
+}
+
+fn change(inout n: Even, inout ns: List[Even], inout xs: NonEmpty[Int]) {
+  n += 2
+  ns[0] = 4
+  ns.push(6)
+  xs = []
+  text(inout n)
+}
+
+fn main() {}

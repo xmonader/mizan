@@ -125,7 +125,7 @@ fn mizan_https_client_rejects_bad_certificates() {
     assert!(client(&p, port, "localhost", "junk.pem").starts_with("tls.config"), "{}", client(&p, port, "localhost", "junk.pem"));
 }
 
-const SERVER: &str = r#"import std.http.{Request, Response, HttpLimits, https_serve_on}
+const SERVER: &str = r#"import std.http.{Request, Response, HttpServer}
 import std.tls.{TlsServerConfig}
 import std.fs.{Path}
 
@@ -137,7 +137,7 @@ fn main(sys: System) -> Result[Unit, String] {
   let tls = TlsServerConfig.new(cert, key_pem: key).with_alpn(["http/1.1"])
   let l = sys.net.tls_listen("127.0.0.1:PORT", tls).map_err(fn(e) => e.message())?
   sys.out.print_line("listening").map_err(fn(e) => e.message)?
-  https_serve_on(l, handler: hello, max_requests: Some(N), limits: HttpLimits.standard()).map_err(fn(e) => e.message())?
+  HttpServer.new().with_max_requests(N).serve_tls(l, handler: hello).map_err(fn(e) => e.message())?
   sys.out.print_line("done").map_err(fn(e) => e.message)?
   Ok(())
 }
@@ -157,7 +157,7 @@ fn s_client_against_mizan_https_server() {
     let Some(p) = Pki::new("srv") else { return };
     for (cert, key) in [("ec.pem", "ec.key"), ("rsa-chain.pem", "rsa.key")] {
         let port = free_port();
-        let src = SERVER.replace("PORT", &port.to_string()).replace("CERT", cert).replace("KEY", key).replace("Some(N)", "Some(2)");
+        let src = SERVER.replace("PORT", &port.to_string()).replace("CERT", cert).replace("KEY", key).replace("requests(N)", "requests(2)");
         let mut cmd = mizan_run(&p, "server", &src);
         let child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let mut srv = Kill(child);
@@ -251,7 +251,7 @@ fn mizan_client_detects_a_tampered_record() {
     t.join().unwrap();
 }
 
-const DOWNGRADE: &str = r#"import std.http.{Request, Response, HttpError, HttpClient, HttpCall, HttpLimits, https_serve_on}
+const DOWNGRADE: &str = r#"import std.http.{Request, Response, HttpError, HttpClient, HttpCall, HttpServer}
 import std.tls.{TlsClientConfig, TlsServerConfig, TlsListener}
 import std.fs.{Path}
 
@@ -281,7 +281,7 @@ fn run(sys: System, l: TlsListener, ca: String) {
   let base = "https://127.0.0.1:${l.port()}"
   let client = HttpClient.new().follow_redirects(5).with_tls(TlsClientConfig.trusting(ca))
   scope(deadline: 30.seconds) { s =>
-    let srv = s.spawn(fn() => https_serve_on(l, handler: redirect, max_requests: Some(3), limits: HttpLimits.standard()))
+    let srv = s.spawn(fn() => HttpServer.new().with_max_requests(3).serve_tls(l, handler: redirect))
     say(sys.out, s: get(sys, client: client, url: base + "/down"))
     say(sys.out, s: get(sys, client: client, url: base + "/up"))
     let _ = srv.join()
@@ -303,4 +303,51 @@ fn https_redirect_never_falls_back_to_http() {
     let Some(p) = Pki::new("down") else { return };
     let (out, err) = output(mizan_run(&p, "downgrade", DOWNGRADE));
     assert_eq!(out, "http.redirect: redirect refused: from https to http://127.0.0.1:1\n200 arrived Bearer t\n", "{err}");
+}
+
+#[test]
+fn https_server_cuts_off_slow_handshakes_without_blocking_others() {
+    let Some(p) = Pki::new("slow") else { return };
+    let port = free_port();
+    let src = SERVER
+        .replace("PORT", &port.to_string())
+        .replace("CERT", "ec.pem")
+        .replace("KEY", "ec.key")
+        .replace("with_max_requests(N)", "with_max_requests(2).with_max_connections(3).with_header_timeout(2.seconds).with_idle_timeout(100.millis)");
+    let server = Kill(mizan_run(&p, "slow_server", &src).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    wait_port(port);
+    // Nothing at all, and a ClientHello that stops halfway and then drips.
+    let slow = |first: &'static [u8], piece: &'static [u8]| {
+        std::thread::spawn(move || {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let start = Instant::now();
+            s.write_all(first).unwrap();
+            s.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+            let mut buf = [0u8; 512];
+            while start.elapsed() < Duration::from_secs(15) {
+                match s.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                        let _ = s.write_all(piece);
+                    }
+                    Err(_) => break,
+                }
+            }
+            start.elapsed()
+        })
+    };
+    let held = [slow(b"", b""), slow(b"\x16\x03\x01\x02\x00\x01", b"\x00")];
+    std::thread::sleep(Duration::from_millis(200));
+    let start = Instant::now();
+    let got = s_client(&p, port, &[]);
+    assert!(got.contains("hello /hi from mizan"), "{got}");
+    assert!(start.elapsed() < Duration::from_millis(1500), "{:?}", start.elapsed());
+    for h in held {
+        let t = h.join().unwrap();
+        assert!(t > Duration::from_millis(1500) && t < Duration::from_secs(8), "{t:?}");
+    }
+    let got = s_client(&p, port, &[]);
+    assert!(got.contains("hello /hi from mizan"), "{got}");
+    drop(server);
 }

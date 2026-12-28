@@ -42,7 +42,7 @@ pub const BUILTINS: &[&str] = &[
     "set_intersection", "set_difference", "set_is_subset",
     // networking (net.c)
     "str_to_utf8", "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_udp",
-    "sock_set_timeout", "sock_clear_timeout", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
+    "sock_set_timeout", "sock_clear_timeout", "sock_set_deadline", "sock_clear_deadline", "sock_time_left", "net_monotonic", "tlsl_accept_tcp", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
     "tcp_peer_addr", "tcp_shutdown", "tcp_read", "tcp_read_exact", "tcp_read_line", "tcp_read_line_max",
     "tcp_read_rest", "tcp_write", "tcp_write_text", "udp_send_to", "udp_send_text_to", "udp_recv_from",
     // Bytes (std.c)
@@ -82,7 +82,7 @@ pub const NET_DESC_KEYS: [&str; 14] = [
 ];
 /// TLS built-ins (tls.c). They need the `mizan-tls` static library, which `build.rs` builds on
 /// Unix; without it they are rejected with `M1004`.
-pub const TLS_BUILTINS: &[&str] = &["net_tls_connect", "net_tls_connect_with", "net_tls_listen", "tlsl_accept", "tls_alpn", "tls_server_name", "tls_version", "tls_cipher_suite"];
+pub const TLS_BUILTINS: &[&str] = &["net_tls_connect", "net_tls_connect_with", "net_tls_listen", "tlsl_accept", "tlsl_upgrade", "tls_alpn", "tls_server_name", "tls_version", "tls_cipher_suite"];
 /// The `mizan-tls` static library (docs/tls.md, "Backends"); empty when it could not be built.
 const TLS_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libmizan_tls_c.a"));
 
@@ -501,6 +501,8 @@ enum PSeg {
 }
 
 struct Place {
+    /// The place expression (the key of `Annotations::recheck`).
+    id: NodeId,
     root: String,
     segs: Vec<PSeg>,
     /// The static type of the root and of the place after each segment, where known.
@@ -2762,7 +2764,7 @@ impl<'a> Gen<'a> {
             ExprKind::Ident(n) => match self.lookup(n) {
                 Some(root) => {
                     let t = self.fx.scalars.get(&root).cloned().or_else(|| self.ety(e));
-                    Some(Place { root, segs: Vec::new(), tys: vec![t] })
+                    Some(Place { id: e.id, root, segs: Vec::new(), tys: vec![t] })
                 }
                 None => {
                     self.unsup("M1009", e.span, &format!("assignment to `{n}`"));
@@ -2771,6 +2773,7 @@ impl<'a> Gen<'a> {
             },
             ExprKind::Field { recv, name, .. } => {
                 let mut p = self.place(recv, own_keys)?;
+                p.id = e.id;
                 if self.res(e.id) != Some(&Res::Unwrap) {
                     match name.parse::<usize>() {
                         Ok(i) => p.segs.push(PSeg::Tup(i)),
@@ -2785,6 +2788,7 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Index { recv, index } => {
                 let mut p = self.place(recv, own_keys)?;
+                p.id = e.id;
                 let k = self.expr(index);
                 let k = if own_keys { self.pin(k) } else { k };
                 self.hold(&k);
@@ -2837,12 +2841,33 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Recheck the invariants of the records a change went through, innermost first.
-    fn rechecks(&mut self, pl: &Place, ps: &[String], site: &str) {
-        for (p, t) in ps.iter().zip(&pl.tys).rev() {
-            if self.has_inv(t.as_ref()) {
-                self.emit(&format!("mz_recheck(*{p}, {site});"));
+    /// After a change of `pl`: check the invariants of the records around it and the refinements
+    /// of its parts (`Annotations::recheck`), innermost first. `ps` points to the parts of the
+    /// place, from its variable; `result` is the unowned value of the call that changed it.
+    fn recheck(&mut self, pl: &Place, ps: &[String], result: Option<(&'a Expr, &str)>, site: &str) {
+        let n = pl.segs.len();
+        let info = self.info;
+        let parts = info.ann.recheck.get(&pl.id).map_or(&[][..], |v| v);
+        // A resource that nobody owns yet drops when a check panics.
+        let owned = result.filter(|(e, _)| (n > 0 || !parts.is_empty()) && self.own_res().results.contains(&e.id));
+        if let Some((_, t)) = owned {
+            self.emit(&format!("mz_own(&{t}, site);"));
+        }
+        for k in (0..=n).rev() {
+            if k < n && self.has_inv(pl.tys[k].as_ref()) {
+                self.emit(&format!("mz_recheck(*{}, {site});", ps[k]));
             }
+            for (_, t) in parts.iter().filter(|(d, _)| *d == k) {
+                let Ty::Named(alias, targs) = self.ty_now(t) else { continue };
+                if !info.refined.contains_key(&alias) {
+                    continue;
+                }
+                let rf = self.refine(&alias, &targs);
+                self.emit(&format!("{{ V m; if (!{rf}(*{}, &m)) mz_panic_refine({site}, m); }}", ps[k]));
+            }
+        }
+        if owned.is_some() {
+            self.emit("mz_disown(1);");
         }
     }
 
@@ -2984,7 +3009,7 @@ impl<'a> Gen<'a> {
                     let p = ps.last().unwrap();
                     self.emit(&format!("*{p} = mz_append(*{p}, {});", rv.c));
                     self.rel(&rv);
-                    self.rechecks(&pl, &ps[..pl.segs.len()], &tsite);
+                    self.recheck(&pl, &ps, None, &tsite);
                     self.rel_keys(&pl);
                     return;
                 }
@@ -3011,6 +3036,7 @@ impl<'a> Gen<'a> {
             } else {
                 self.emit(&format!("mz_drop({0}); {0} = {nv};", pl.root));
             }
+            self.recheck(&pl, &[format!("(&{})", pl.root)], None, &tsite);
             return;
         }
         let ps = self.chain(&pl, n - 1, &tsite);
@@ -3031,7 +3057,9 @@ impl<'a> Gen<'a> {
             }
         };
         self.emit(&code);
-        self.rechecks(&pl, &ps, &tsite);
+        let whole = self.info.ann.recheck.get(&pl.id).is_some_and(|v| v.iter().any(|(d, _)| *d == n));
+        let ps = if whole { self.chain(&pl, n, &tsite) } else { ps };
+        self.recheck(&pl, &ps, None, &tsite);
         self.rel_keys(&pl);
     }
 
@@ -3160,8 +3188,7 @@ impl<'a> Gen<'a> {
         let t = self.tmp();
         self.emit(&format!("{t} = {};", self.call_expr(cname, &argv, &site)));
         for (pl, ps) in places {
-            let n = pl.segs.len();
-            self.rechecks(&pl, &ps[..n], &site);
+            self.recheck(&pl, &ps, Some((e, &t)), &site);
             self.rel_keys(&pl);
         }
         for a in after {
@@ -3287,7 +3314,7 @@ impl<'a> Gen<'a> {
                     _ => format!("{t} = mz_bm_{m}({}, {}, {site});", ps[n], cargs.join(", ")),
                 };
                 self.emit(&code);
-                self.rechecks(&pl, &ps[..n], &site);
+                self.recheck(&pl, &ps, Some((e, &t)), &site);
                 self.rel_keys(&pl);
                 self.result(e, t)
             }

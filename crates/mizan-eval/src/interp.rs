@@ -82,6 +82,8 @@ enum Seg<'a> {
 }
 
 struct Place<'a> {
+    /// The place expression (the key of `Annotations::recheck`).
+    id: NodeId,
     slot: usize,
     path: Vec<Seg<'a>>,
 }
@@ -725,7 +727,8 @@ impl<'a> Interp<'a> {
     /// between: the callee has its own environment, and the checker keeps the places of one call
     /// in different variables. `dyn_recv`: the receiver's place holds a `dyn` value, and the
     /// callee takes the value inside.
-    fn call_inout(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, mut vals: Vec<Value<'a>>, places: Vec<InOut<'a>>, dyn_recv: bool, span: Span) -> R<'a, Value<'a>> {
+    fn call_inout(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, mut vals: Vec<Value<'a>>, places: Vec<InOut<'a>>, dyn_recv: bool, e: &'a Expr) -> R<'a, Value<'a>> {
+        let span = e.span;
         for io in &places {
             if let Err(m) = nav(&self.env[io.place.slot].1, &io.place.path) {
                 return self.panic(span, m);
@@ -755,24 +758,22 @@ impl<'a> Interp<'a> {
                 *at = v;
             }
         }
-        let v = r?;
-        for io in &places {
-            self.recheck_path(&io.place, span)?;
-        }
-        Ok(v)
+        let places: Vec<&Place<'a>> = places.iter().map(|io| &io.place).collect();
+        self.recheck_call(e.id, &places, r?, span)
     }
 
-    fn call_user(&mut self, name: &str, targs: &[Ty], args: &'a [Arg], span: Span) -> R<'a, Value<'a>> {
+    fn call_user(&mut self, name: &str, targs: &[Ty], args: &'a [Arg], e: &'a Expr) -> R<'a, Value<'a>> {
         let d = self.fns[name];
         let tyenv = self.generic_env(d, targs, None);
         let (vals, places) = self.eval_args(&d.params, args)?;
-        self.call_inout(d, tyenv, vals, places, false, span)
+        self.call_inout(d, tyenv, vals, places, false, e)
     }
 
     /// Call method `name` of trait `tr` on the `dyn` value that is argument 0: the impl of the
     /// concrete type behind it. The arguments were placed by the trait's parameter names, which
     /// the checker used.
-    fn call_dyn(&mut self, tr: &str, name: &str, targs: &[Ty], mut vals: Vec<Value<'a>>, places: Vec<InOut<'a>>, span: Span) -> R<'a, Value<'a>> {
+    fn call_dyn(&mut self, tr: &str, name: &str, targs: &[Ty], mut vals: Vec<Value<'a>>, places: Vec<InOut<'a>>, e: &'a Expr) -> R<'a, Value<'a>> {
+        let span = e.span;
         let lent = places.first().is_some_and(|p| p.param == 0);
         let st = if lent {
             match nav(&self.env[places[0].place.slot].1, &places[0].place.path) {
@@ -787,7 +788,7 @@ impl<'a> Interp<'a> {
         };
         let d = self.method_decl(&st, &Some(tr.to_string()), name, span)?;
         let tyenv = self.generic_env(d, targs, Some(&st));
-        self.call_inout(d, tyenv, vals, places, lent, span)
+        self.call_inout(d, tyenv, vals, places, lent, e)
     }
 
     /// Evaluate the receiver and the arguments of a method call and arrange them in parameter
@@ -983,11 +984,12 @@ impl<'a> Interp<'a> {
     fn eval_place(&mut self, e: &'a Expr) -> R<'a, Place<'a>> {
         match &e.kind {
             ExprKind::Ident(n) => match self.lookup(n) {
-                Some(slot) => Ok(Place { slot, path: Vec::new() }),
+                Some(slot) => Ok(Place { id: e.id, slot, path: Vec::new() }),
                 None => self.panic(e.span, format!("internal error: unbound variable `{n}`")),
             },
             ExprKind::Field { recv, name, .. } => {
                 let mut p = self.eval_place(recv)?;
+                p.id = e.id;
                 if self.res(e.id) != Some(&Res::Unwrap) {
                     p.path.push(Seg::Field(name.as_str().into()));
                 }
@@ -996,6 +998,7 @@ impl<'a> Interp<'a> {
             ExprKind::Index { recv, index } => {
                 let mut p = self.eval_place(recv)?;
                 let k = self.eval(index)?;
+                p.id = e.id;
                 p.path.push(Seg::Index(k));
                 Ok(p)
             }
@@ -1016,20 +1019,52 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// After a change of the place `p`: check the invariants of the records around it and the
+    /// refinements of its parts (`Annotations::recheck`), innermost first.
     fn recheck_path(&mut self, p: &Place<'a>, span: Span) -> R<'a, ()> {
-        for k in (0..p.path.len()).rev() {
-            let v = nav(&self.env[p.slot].1, &p.path[..k]).ok().cloned();
-            if let Some(Value::Record(r)) = v {
-                self.check_invariants(&r, span)?;
+        let info = self.info;
+        let parts = if info.ann.recheck.is_empty() { None } else { info.ann.recheck.get(&p.id) }.map_or(&[][..], |v| v);
+        for k in (0..=p.path.len()).rev() {
+            if k < p.path.len() {
+                let v = nav(&self.env[p.slot].1, &p.path[..k]).ok().cloned();
+                if let Some(Value::Record(r)) = v {
+                    self.check_invariants(&r, span)?;
+                }
+            }
+            for (_, t) in parts.iter().filter(|(d, _)| *d == k) {
+                let Ty::Named(alias, targs) = self.ty_now(t) else { continue };
+                if !info.refined.contains_key(&alias) {
+                    continue;
+                }
+                let Ok(v) = nav(&self.env[p.slot].1, &p.path[..k]).cloned() else { continue };
+                if let Err(m) = self.refine_ok(&alias, &targs, &v, span)? {
+                    return self.panic(span, format!("refinement violated: {m}"));
+                }
             }
         }
         Ok(())
     }
 
+    /// The checks after the call `e` changed `places` and returned `v`. When one panics, nobody
+    /// owns the result yet, so a resource in it drops here, first.
+    fn recheck_call(&mut self, id: NodeId, places: &[&Place<'a>], v: Value<'a>, span: Span) -> R<'a, Value<'a>> {
+        for p in places {
+            if let Err(c) = self.recheck_path(p, span) {
+                let mark = self.env.len();
+                if self.info.ann.own.results.contains(&id) {
+                    self.env.push((Rc::from("result"), v));
+                    self.owned.push(mark);
+                }
+                return self.leave(mark, Err(c));
+            }
+        }
+        Ok(v)
+    }
+
     fn place_set(&mut self, p: &Place<'a>, v: Value<'a>, span: Span) -> R<'a, ()> {
         let Some((last, parent)) = p.path.split_last() else {
             self.env[p.slot].1 = v;
-            return Ok(());
+            return self.recheck_path(p, span);
         };
         let r: Result<(), String> = (|| {
             let par = nav_mut(&mut self.env[p.slot].1, parent)?;
@@ -1568,7 +1603,7 @@ impl<'a> Interp<'a> {
             return self.method_like(e, &args[0].value, &args[1..], false);
         }
         match self.res(e.id) {
-            Some(Res::Fn { name, targs }) => self.call_user(name, targs, args, e.span),
+            Some(Res::Fn { name, targs }) => self.call_user(name, targs, args, e),
             Some(Res::Record(n)) => self.construct_record(n, args, e.span),
             Some(Res::Variant { enum_name, variant }) => self.construct_variant(enum_name, variant, args),
             Some(Res::ActorNew(n)) => Ok(Value::ActorInit(n.as_str().into())),
@@ -1615,20 +1650,19 @@ impl<'a> Interp<'a> {
                     vals.push(self.eval(&a.value)?);
                 }
                 let r = self.builtin_mut(m, &place, vals, e.span)?;
-                self.recheck_path(&place, e.span)?;
-                Ok(r)
+                self.recheck_call(e.id, &[&place], r, e.span)
             }
             Some(Res::Method { self_ty, trait_name: Some(tr), name, targs }) if matches!(self.ty_now(self_ty), Ty::Dyn(_)) => {
                 let tm = self.trait_method(tr, name, e.span)?;
                 let (vals, places) = if is_static { self.eval_args(&tm.params, args)? } else { self.eval_method_args(e, &tm.params, recv, args)? };
-                self.call_dyn(tr, name, targs, vals, places, e.span)
+                self.call_dyn(tr, name, targs, vals, places, e)
             }
             Some(Res::Method { self_ty, trait_name, name, targs }) => {
                 let d = self.method_decl(self_ty, trait_name, name, e.span)?;
                 let tyenv = self.generic_env(d, targs, Some(self_ty));
                 let has_self = d.params.first().is_some_and(|p| p.name == "self" && p.ty.is_none());
                 let (vals, places) = if is_static || !has_self { self.eval_args(&d.params, args)? } else { self.eval_method_args(e, &d.params, recv, args)? };
-                self.call_inout(d, tyenv, vals, places, false, e.span)
+                self.call_inout(d, tyenv, vals, places, false, e)
             }
             Some(Res::Variant { enum_name, variant }) => self.construct_variant(enum_name, variant, args),
             Some(r @ (Res::Check { .. } | Res::Parse { .. } | Res::From | Res::MapEmpty | Res::ListEmpty | Res::ArgsFrom | Res::IntConv { .. } | Res::IntParse(_))) => {

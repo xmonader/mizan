@@ -95,6 +95,7 @@ typedef struct MzNet {
     char *buf;
     int64_t blen, bcap;
     int64_t timeout_ms; /* -1: wait for ever */
+    int64_t until_ns;   /* the deadline: no operation goes on after it (-1: none) */
     void *tls;          /* a TLS session or server configuration (tls.c) */
     int busy;           /* a TLS call is running on it (another task is parked inside) */
 } MzNet;
@@ -106,7 +107,7 @@ static int mz_tls_close_blocked(MzNet *n);
 static MzNet *mz_net_new(int kind, int fd) {
     MzNet *n = mz_alloc(sizeof *n);
     memset(n, 0, sizeof *n);
-    n->h.rc = 1; n->id = __atomic_fetch_add(&mz_net_next, 1, __ATOMIC_RELAXED); n->kind = kind; n->fd = fd; n->pport = -1; n->timeout_ms = -1;
+    n->h.rc = 1; n->id = __atomic_fetch_add(&mz_net_next, 1, __ATOMIC_RELAXED); n->kind = kind; n->fd = fd; n->pport = -1; n->timeout_ms = -1; n->until_ns = -1;
     return n;
 }
 static void mz_net_close(MzNet *n) {
@@ -207,10 +208,18 @@ static V mz_net_text(const char *p, int64_t n) { return mz_utf8_lossy((const uns
 static int64_t mz_dur_arg(V v) { return (v.t == T_DUR || v.t == T_INT) && v.u.i > 0 ? v.u.i : 0; }
 
 /* The retry state of one blocking operation. */
-typedef struct { int tries; int64_t deadline; } MzPoll;
+/* `hard` is the socket's deadline: it ends an operation even while the socket has data. */
+typedef struct { int tries; int64_t deadline, hard; } MzPoll;
 static MzPoll mz_poll_for(MzNet *n) {
-    MzPoll p = {0, n->timeout_ms >= 0 ? mz_now_ns() + n->timeout_ms * 1000000 : -1};
+    MzPoll p = {0, n->timeout_ms >= 0 ? mz_now_ns() + n->timeout_ms * 1000000 : -1, n->until_ns};
+    if (p.hard >= 0 && (p.deadline < 0 || p.hard < p.deadline)) p.deadline = p.hard;
     return p;
+}
+static int mz_past(const MzPoll *p) { return p->hard >= 0 && mz_now_ns() >= p->hard; }
+/* `now + ms`, or -1 (never) if that does not fit. */
+static int64_t mz_after_ms(int64_t ms) {
+    int64_t now = mz_now_ns();
+    return ms > (INT64_MAX - now) / 1000000 ? -1 : now + ms * 1000000;
 }
 /* Park this task briefly; 0 once the operation's timeout has passed. A cancellation or a
  * deadlock report comes back in `*fail` (when given) instead of panicking, for callers that
@@ -357,13 +366,21 @@ static int mz_connect_tcp(MzNet *p, const char *addr, int64_t limit_ms, const ch
         return -1;
     }
     pthread_attr_destroy(&at);
-    MzPoll poll = {0, -1};
+    /* the limit bounds the whole of it, name resolution included */
+    MzPoll poll = {0, mz_after_ms(limit_ms), -1};
     char *what = mz_fmt("connect to %s", addr);
     while (__atomic_load_n(&c->state, __ATOMIC_ACQUIRE) == 0) {
         /* an actor handler cannot block: this panics (the thread then frees `c` itself) */
         if (mz_hdepth > 0) { mz_conn_abandon(c); mz_io_pause(what, &poll, site); }
         const char *e = NULL;
-        if (mz_io_pause_r(what, &poll, site, &e) < 0) {
+        int r = mz_io_pause_r(what, &poll, site, &e);
+        if (!r) {
+            free(what);
+            mz_conn_abandon(c);
+            *out = mz_net_timeout(addr);
+            return -1;
+        }
+        if (r < 0) {
             free(what);
             mz_conn_abandon(c);
             if (fail) { *fail = e; return -1; }
@@ -399,6 +416,7 @@ static int mz_accept_fd(MzNet *n, const char *site, V *out, const char **fail) {
     MzPoll p = mz_poll_for(n);
     for (;;) {
         if (n->fd < 0) { *out = mz_net_closed(); return -1; }
+        if (mz_past(&p)) { *out = mz_net_timeout("accept"); return -1; }
         int fd = accept(n->fd, NULL, NULL);
         if (fd >= 0) { mz_fd_setup(fd, 1); return fd; }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -455,6 +473,7 @@ static int64_t mz_fill(MzNet *n, MzPoll *p, const char *site, V *out) {
     char tmp[8192];
     for (;;) {
         if (n->fd < 0) { *out = mz_net_closed(); return -1; }
+        if (mz_past(p)) { *out = mz_net_timeout("read"); return -1; }
         ssize_t k = recv(n->fd, tmp, sizeof tmp, 0);
         if (k >= 0) { mz_buf_add(n, tmp, k); return k; }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -478,6 +497,7 @@ static int mz_write_all(MzNet *n, const char *data, int64_t len, const char *sit
     int64_t at = 0;
     while (at < len) {
         if (n->fd < 0) { *out = mz_net_closed(); return -1; }
+        if (mz_past(&p)) { *out = mz_net_timeout("write"); return -1; }
         ssize_t k = send(n->fd, data + at, (size_t)(len - at), MSG_NOSIGNAL);
         if (k == 0) { *out = mz_net_closed(); return -1; }
         if (k > 0) { at += k; continue; }
@@ -558,6 +578,16 @@ BI(net_udp) { UNUSED; return mz_net_bind(r, a0, NK_UDP, site); }
 /* ----- every socket ----- */
 BI(sock_set_timeout) { UNUSED; NET(r)->timeout_ms = mz_dur_arg(a0); return MZ_UNIT; }
 BI(sock_clear_timeout) { UNUSED; NET(r)->timeout_ms = -1; return MZ_UNIT; }
+BI(sock_set_deadline) { UNUSED; NET(r)->until_ns = mz_after_ms(mz_dur_arg(a0)); return MZ_UNIT; }
+BI(sock_clear_deadline) { UNUSED; NET(r)->until_ns = -1; return MZ_UNIT; }
+BI(sock_time_left) {
+    UNUSED;
+    int64_t until = NET(r)->until_ns;
+    if (until < 0) return mz_none();
+    int64_t left = until - mz_now_ns();
+    return mz_some((V){.t = T_DUR, .u.i = left > 0 ? (left + 999999) / 1000000 : 0});
+}
+BI(net_monotonic) { UNUSED; return (V){.t = T_DUR, .u.i = mz_now_ns() / 1000000}; }
 BI(sock_close) { UNUSED; if (NET(r)->kind != NK_CAP && !mz_tls_close_blocked(NET(r))) mz_net_close(NET(r)); return MZ_UNIT; }
 BI(sock_local_addr) {
     UNUSED;
@@ -589,6 +619,7 @@ BI(tcpl_accept) {
     return mz_net_closed();
 #endif
 }
+BI(tlsl_accept_tcp) { return mz_b_tcpl_accept(r, a0, a1, site); }
 BI(tcp_peer_addr) {
     UNUSED;
 #ifdef MZ_NET

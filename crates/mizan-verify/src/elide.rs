@@ -7,12 +7,13 @@
 //! proof assumes without a run-time check is proved too (trait-contract impls, lemmas, ghost
 //! functions, callees with ghost `ensures`), when it is not generic, and when its `requires`
 //! hold at run time (they are checked, or every call of the function is a proved call from such
-//! a function). The plan is applied to the checked AST, so the interpreter and every backend
+//! a function), and when no `drop` block can run it (`run_by_drops`). The plan is applied to the checked AST, so the interpreter and every backend
 //! omit the same checks:
 //!
 //! - `+ - *` on `Int` (and compound assignments) become the wrapping operators, which agree
 //!   with the checked ones when there is no overflow;
 //! - implicit narrowings lose their refinement check (`ann.narrow` entries are dropped);
+//! - places changed in place lose the refinement checks after the change (`ann.recheck`);
 //! - `assert e` becomes `assert true`; a `while` loop loses its invariants and measure;
 //! - `ensures` of `@proved` functions are cleared, and `requires` when every call is proved;
 //! - a record type's invariants are cleared when every construction and `with` of the type in
@@ -37,6 +38,7 @@ pub struct Plan {
     pub arith: HashSet<NodeId>,
     pub index: HashSet<NodeId>,
     pub narrow: HashSet<NodeId>,
+    pub places: HashSet<NodeId>,
     pub asserts: HashSet<NodeId>,
     pub loops: HashSet<NodeId>,
     /// Name spans of functions whose `requires` / `ensures` are cleared.
@@ -54,7 +56,7 @@ impl Plan {
             self.fns.len(),
             self.arith.len(),
             self.index.len(),
-            self.narrow.len(),
+            self.narrow.len() + self.places.len(),
             self.asserts.len(),
             self.loops.len(),
             self.requires.len(),
@@ -84,7 +86,7 @@ fn each_expr(mods: &[Module], f: &mut dyn FnMut(&Expr)) {
                 t.laws.iter().for_each(|l| walk(&l.body, f));
             }
             ItemKind::Test(t) => walk(&t.body, f),
-            ItemKind::Record(r) => r.invariants.iter().for_each(|e| walk(e, f)),
+            ItemKind::Record(r) => r.invariants.iter().chain(&r.drop).for_each(|e| walk(e, f)),
             ItemKind::Alias(a) => {
                 if let AliasKind::Refined { pred: Some(p), .. } = &a.kind {
                     walk(p, f);
@@ -104,6 +106,40 @@ fn each_expr(mods: &[Module], f: &mut dyn FnMut(&Expr)) {
             item(it, f);
         }
     }
+}
+
+/// The functions that a `drop` block can run, by key; `None` when a call cannot be resolved
+/// (through a function value, a type parameter or `dyn`). A panic runs `drop` blocks after a
+/// failed check, on values that may break the refinement or invariant their type promises, which
+/// is what the proof of a function assumes about its parameters.
+fn run_by_drops(mods: &[Module], info: &CheckOutput, p: &Prog) -> Option<HashSet<String>> {
+    fn drops<'a>(it: &'a Item, out: &mut Vec<&'a Expr>) {
+        match &it.kind {
+            ItemKind::Record(r) => out.extend(&r.drop),
+            ItemKind::Attr { item, .. } => drops(item, out),
+            _ => {}
+        }
+    }
+    let mut todo = Vec::new();
+    mods.iter().flat_map(|m| &m.items).for_each(|it| drops(it, &mut todo));
+    let mut seen = HashSet::new();
+    let mut known = true;
+    while let Some(e) = todo.pop() {
+        visit(e, &mut |x| match info.ann.res.get(&x.id) {
+            Some(Res::Closure) => known = false,
+            Some(r @ (Res::Fn { .. } | Res::Method { .. })) => match Prog::callee_key(r).and_then(|k| p.fns.get(&k)) {
+                Some(f) => {
+                    if seen.insert(f.key.clone()) {
+                        let d = f.decl;
+                        todo.extend(d.requires.iter().chain(&d.ensures).chain(&d.body));
+                    }
+                }
+                None => known = false,
+            },
+            _ => {}
+        });
+    }
+    known.then_some(seen)
 }
 
 /// Compute what `--elide-proved-checks` omits, from the proof cache in `cache_dir`.
@@ -151,8 +187,12 @@ pub fn plan(mods: &[Module], info: &CheckOutput, sm: &SourceMap, cache_dir: Path
             break;
         }
     }
+    let dropping = run_by_drops(mods, info, &p);
     let base = |k: &str| -> bool {
         let Some(fi) = p.fns.get(k) else { return false };
+        if dropping.as_ref().is_none_or(|d| d.contains(k)) {
+            return false;
+        }
         fully.get(k).copied().unwrap_or(false)
             && fi.user
             && fi.decl.kind == FnKind::Normal
@@ -288,6 +328,9 @@ pub fn plan(mods: &[Module], info: &CheckOutput, sm: &SourceMap, cache_dir: Path
                 Site::Narrow(id) => {
                     plan.narrow.insert(*id);
                 }
+                Site::Place(id) => {
+                    plan.places.insert(*id);
+                }
                 Site::Assert(id) => {
                     plan.asserts.insert(*id);
                 }
@@ -372,5 +415,6 @@ pub fn apply(plan: &Plan, mods: &mut [Module], info: &mut CheckOutput) {
         }
     }
     info.ann.narrow.retain(|id, _| !plan.narrow.contains(id));
+    info.ann.recheck.retain(|id, _| !plan.places.contains(id));
     info.elided_bounds = plan.index.clone();
 }

@@ -100,6 +100,9 @@ Taking a resource out of a container is explicit: `xs.pop()`, `match`, `rx.recv(
 - A resource lent to a call as an `inout` argument or an `inout self` receiver stays its owner's: the
   owner drops whatever value the call left there, also when the call panics after replacing it. The
   same call cannot also borrow that resource in another argument (`M0208`).
+- When a refinement or invariant check after such a call (or after `pop`) panics, a resource the call
+  returned drops first, then the owners unwind as usual; the `drop` block of a record around the change
+  sees the changed value (`tests/conformance/322_*`).
 - Nested: a resource's own `drop` block runs first, then its fields last to first. List elements drop
   first to last; `Option`/`Result` drop their payload.
 - A `for` loop over a list of resources borrows each element; the list drops with its owner.

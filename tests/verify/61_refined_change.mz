@@ -1,0 +1,79 @@
+// A place of a refinement type that changes in place: that the refinement still holds is an
+// obligation after the change, and here each one is proved. `pop` on a list is modelled.
+// expect-proved: 18
+// expect-run: 1 [1]
+module refined_change @proved
+
+type Small = Int range 0..=9
+
+type Few = Box where it.items.len() < 3
+
+record Box {
+  items: List[Int]
+}
+
+record R {
+  xs: NonEmpty[Int]
+  k: Int
+}
+
+impl Box {
+  fn add(inout self, x: Int)
+    ensures self.items.len() == old(self).items.len() + 1
+  {
+    self.items.push(x)
+  }
+}
+
+fn shrink(inout xs: NonEmpty[Int]) -> Int
+  ensures xs.len() <= old(xs).len()
+{
+  if xs.len() > 1 { let _ = xs.pop() }
+  xs[0]
+}
+
+fn last(inout xs: List[Int]) -> Option[Int]
+  ensures old(xs).len() > 0 or result == None
+  ensures old(xs).len() == 0 or result == Some(old(xs)[old(xs).len() - 1]) and xs.len() == old(xs).len() - 1
+{
+  xs.pop()
+}
+
+fn nested(inout r: R)
+  requires r.xs.len() > 2
+{
+  let _ = r.xs.pop()
+  r.xs[0] = 4
+}
+
+fn elem(inout r: List[NonEmpty[Int]])
+  requires r.len() > 0 and r[0].len() > 2
+{
+  let _ = r[0].pop()
+}
+
+fn few(inout f: Few)
+  requires f.items.len() < 2
+{
+  f.add(3)
+}
+
+fn inc(inout x: Int)
+  requires x < 1000
+  ensures x == old(x) + 1
+{
+  x += 1
+}
+
+fn small(inout s: Small)
+  requires s < 9
+{
+  inc(inout s)
+}
+
+fn start() -> NonEmpty[Int] = [1, 2]
+
+fn main(sys: System) {
+  var xs: NonEmpty[Int] = start()
+  sys.out.print_line("${shrink(inout xs)} ${xs}")
+}

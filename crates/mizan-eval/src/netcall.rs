@@ -73,7 +73,7 @@ pub(super) fn wrap<'a>(obj: Obj) -> Value<'a> {
     Value::Net(Rc::new(NetObj::new(obj)))
 }
 
-fn stream<'a>(s: TcpStream) -> Value<'a> {
+pub(super) fn stream<'a>(s: TcpStream) -> Value<'a> {
     let _ = s.set_nonblocking(true);
     let _ = s.set_nodelay(true);
     wrap(Obj::Stream(RefCell::new(Some(s)), RefCell::new(Vec::new())))
@@ -87,11 +87,23 @@ fn text<'a>(b: &[u8]) -> Value<'a> {
 pub(super) struct Poll {
     pub(super) tries: u32,
     pub(super) deadline: Option<Instant>,
+    /// The socket's deadline: it ends an operation even while the socket has data.
+    pub(super) hard: Option<Instant>,
 }
 
 impl Poll {
     pub(super) fn new(o: &NetObj) -> Poll {
-        Poll { tries: 0, deadline: o.timeout.get().map(|d| Instant::now() + d) }
+        let hard = o.deadline.get();
+        let op = o.timeout.get().map(|d| Instant::now() + d);
+        Poll { tries: 0, deadline: [op, hard].into_iter().flatten().min(), hard }
+    }
+
+    pub(super) fn until(end: Instant) -> Poll {
+        Poll { tries: 0, deadline: Some(end), hard: Some(end) }
+    }
+
+    pub(super) fn expired(&self) -> bool {
+        self.hard.is_some_and(|d| Instant::now() >= d)
     }
 }
 
@@ -166,6 +178,25 @@ impl<'a> Interp<'a> {
             (_, "sock_clear_timeout") => {
                 o.timeout.set(None);
                 Value::Unit
+            }
+            (_, "sock_set_deadline") => {
+                o.deadline.set(Instant::now().checked_add(Duration::from_millis(dur_ms(a0))));
+                Value::Unit
+            }
+            (_, "sock_clear_deadline") => {
+                o.deadline.set(None);
+                Value::Unit
+            }
+            (_, "sock_time_left") => match o.deadline.get() {
+                Some(d) => {
+                    let left = d.saturating_duration_since(Instant::now());
+                    some(Value::Duration(left.as_micros().div_ceil(1000) as i64))
+                }
+                None => none(),
+            },
+            (Obj::Cap(_), "net_monotonic") => {
+                static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+                Value::Duration(START.get_or_init(Instant::now).elapsed().as_millis() as i64)
             }
             (Obj::Listener(l), "sock_close") => {
                 l.borrow_mut().take();
@@ -303,13 +334,16 @@ impl<'a> Interp<'a> {
             })();
             let _ = tx.send(r);
         });
-        let mut poll = Poll { tries: 0, deadline: None };
+        // The limit bounds the whole of it, name resolution included.
+        let mut poll = Poll { tries: 0, deadline: Instant::now().checked_add(limit), hard: None };
         loop {
             match rx.try_recv() {
                 Ok(Ok(s)) => return Ok(Ok(s)),
                 Ok(Err(e)) => return Ok(Err(io_err(addr, &e))),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    self.io_pause(&format!("connect to {addr}"), &mut poll, span)?;
+                    if !self.io_pause(&format!("connect to {addr}"), &mut poll, span)? {
+                        return Ok(Err(timed_out(addr)));
+                    }
                 }
                 Err(_) => return Ok(Err(other(format!("{addr}: the connecting thread failed")))),
             }
@@ -324,6 +358,9 @@ impl<'a> Interp<'a> {
     pub(super) fn accept_tcp(&mut self, l: &RefCell<Option<TcpListener>>, o: &NetObj, span: Span) -> Step<'a, TcpStream> {
         let mut p = Poll::new(o);
         loop {
+            if p.expired() {
+                return Ok(Err(timed_out("accept")));
+            }
             let r = match l.borrow().as_ref() {
                 None => return Ok(Err(closed())),
                 Some(x) => x.accept(),
@@ -365,6 +402,9 @@ impl<'a> Interp<'a> {
         let Obj::Stream(s, buf) = &o.obj else { return Ok(Err(closed())) };
         let mut tmp = [0u8; 8192];
         loop {
+            if p.expired() {
+                return Ok(Err(timed_out("read")));
+            }
             let r = match s.borrow_mut().as_mut() {
                 None => return Ok(Err(closed())),
                 Some(x) => x.read(&mut tmp),
@@ -426,6 +466,9 @@ impl<'a> Interp<'a> {
         let mut p = Poll::new(o);
         let mut at = 0;
         while at < data.len() {
+            if p.expired() {
+                return Ok(Err(timed_out("write")));
+            }
             let r = match s.borrow_mut().as_mut() {
                 None => return Ok(Err(closed())),
                 Some(x) => x.write(&data[at..]),

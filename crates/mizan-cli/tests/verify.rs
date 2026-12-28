@@ -246,11 +246,11 @@ fn ll_body<'c>(ll: &'c str, name: &str) -> &'c str {
     &rest[..end]
 }
 
-fn elide_dir(tag: &str) -> PathBuf {
+fn elide_dir(tag: &str, program: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("mizan-elide-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::copy(root().join("tests/verify/elide/checks.mz"), dir.join("e.mz")).unwrap();
+    std::fs::copy(root().join("tests/verify/elide").join(program), dir.join("e.mz")).unwrap();
     dir
 }
 
@@ -263,7 +263,7 @@ fn elide_proved_checks_in_emitted_code() {
         eprintln!("note: no SMT solver found; skipping");
         return;
     }
-    let dir = elide_dir("ir");
+    let dir = elide_dir("ir", "checks.mz");
     let emit = |extra: &[&str]| -> (String, String, String) {
         let mut a = vec!["build", "e.mz", "--emit-c", "-o", "e.c"];
         a.extend_from_slice(extra);
@@ -326,7 +326,7 @@ fn elide_proved_checks_needs_hash_checked_proofs_of_this_source() {
         eprintln!("note: no SMT solver found; skipping");
         return;
     }
-    let dir = elide_dir("hash");
+    let dir = elide_dir("hash", "checks.mz");
     let (code, _, err) = mizan(&["prove", "e.mz"], &dir, &[]);
     assert_eq!(code, 1, "{err}");
     let (_, _, err) = mizan(&["run", "e.mz", "--elide-proved-checks"], &dir, &[]);
@@ -345,5 +345,49 @@ fn elide_proved_checks_needs_hash_checked_proofs_of_this_source() {
     assert!(err.contains("omitted in 0 proved function(s)"), "{err}");
     let (code, out, err) = mizan(&["run", "e.mz", "--elide-proved-checks"], &dir, &[]);
     assert_eq!((code, out.as_str()), (0, "6 8 5\n"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The refinement check after an in-place change goes only where it was proved, and a function
+/// that a `drop` block runs keeps its checks: the block can see a value whose check just failed.
+#[test]
+fn elide_keeps_checks_that_drop_blocks_run() {
+    if !solver_available() {
+        eprintln!("note: no SMT solver found; skipping");
+        return;
+    }
+    let dir = elide_dir("drops", "drops.mz");
+    let emit = |name: &str| -> String {
+        let (code, _, err) = mizan(&["build", "e.mz", "--elide-proved-checks", name, "-o", "e.out"], &dir, &[]);
+        assert_eq!(code, 0, "{err}");
+        std::fs::read_to_string(dir.join("e.out")).unwrap()
+    };
+    assert!(c_body(&emit("--emit-c"), "trim").contains("mz_panic_refine"));
+    assert!(ll_body(&emit("--emit-llvm"), "trim").contains("@mzl_panic_refine"));
+    let (code, out, err) = mizan(&["prove", "e.mz"], &dir, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    let (c, ll) = (emit("--emit-c"), emit("--emit-llvm"));
+    assert!(!c_body(&c, "trim").contains("mz_panic_refine") && !ll_body(&ll, "trim").contains("@mzl_panic_refine"));
+    assert!(c_body(&c, "main").contains("mz_panic_refine") && ll_body(&ll, "main").contains("@mzl_panic_refine"));
+    for gone in ["mz_index(", "mz_list_at("] {
+        assert!(!c_body(&c, "second").contains(gone), "{gone}");
+    }
+    for gone in ["@mzl_index(", "@mzl_list_at("] {
+        assert!(!ll_body(&ll, "second").contains(gone), "{gone}");
+    }
+    assert!(c_body(&c, "first").contains("mz_list_at(") && ll_body(&ll, "first").contains("@mzl_list_at("));
+    let check = |what: &str, code: i32, out: &str, err: &str| {
+        assert_eq!((code, out), (1, "8\n"), "{what}: {err}");
+        assert!(err.contains("refinement violated: [] does not satisfy `it.len() > 0` required by NonEmpty"), "{what}: {err}");
+        assert!(err.contains("a `drop` block panicked: index 0 is out of bounds for a list of length 0"), "{what}: {err}");
+    };
+    let (code, out, err) = mizan(&["run", "e.mz", "--elide-proved-checks"], &dir, &[]);
+    check("run", code, &out, &err);
+    for be in ["c", "llvm"] {
+        let (code, _, err) = mizan(&["build", "e.mz", "--backend", be, "--elide-proved-checks", "-o", "e.bin"], &dir, &[]);
+        assert_eq!(code, 0, "{err}");
+        let o = Command::new(dir.join("e.bin")).output().unwrap();
+        check(be, o.status.code().unwrap_or(-1), &String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

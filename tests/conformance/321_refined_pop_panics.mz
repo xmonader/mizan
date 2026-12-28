@@ -1,0 +1,24 @@
+// The panic points at the call that changed the value.
+// expect-output: [4]
+// expect-panic: refinement violated: [] does not satisfy `it.len() > 0` required by NonEmpty
+// expect-stderr: 321_refined_pop_panics.mz:12:11
+// expect-stderr: let _ = xs.pop()
+module main
+
+fn drain(inout xs: NonEmpty[Int], out: Out) {
+  let _ = xs.pop()
+  let _ = out.print_line("${xs}")
+  let _ = 0
+  let _ = xs.pop()
+  let _ = out.print_line("not reached")
+}
+
+fn main(sys: System) {
+  match NonEmpty.check([4, 5]) {
+    Ok(xs) => {
+      var ys: NonEmpty[Int] = xs
+      drain(inout ys, out: sys.out)
+    }
+    Err(_) => {}
+  }
+}

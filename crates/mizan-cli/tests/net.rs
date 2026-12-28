@@ -99,7 +99,7 @@ fn main(sys: System) -> Unit {
     assert_eq!(out.trim(), "ping pong [112, 111, 110, 103] from b", "exit {code}: {err}");
 }
 
-const HTTP_PAIR: &str = r#"import std.http.{Request, Response, HttpError, HttpLimits, HttpClient, HttpCall, http_get, http_serve_on}
+const HTTP_PAIR: &str = r#"import std.http.{Request, Response, HttpError, HttpServer, HttpClient, HttpCall, http_get}
 import std.net.{Net, NetError, TcpListener}
 
 fn hello(req: Request) -> Response {
@@ -114,7 +114,7 @@ fn hello(req: Request) -> Response {
 fn run(net: Net, l: TcpListener) -> Result[String, HttpError] {
   let port = l.port()
   scope(deadline: 10.seconds) { s =>
-    let srv = s.spawn(fn() => http_serve_on(l, handler: hello, max_requests: Some(2), limits: HttpLimits.standard()))
+    let srv = s.spawn(fn() => HttpServer.new().with_max_requests(2).serve(l, handler: hello))
     let a = http_get(net, url: "http://127.0.0.1:${port}/greet?name=x%20y&z")?
     let call = HttpCall.post("http://127.0.0.1:${port}/p%C3%A9").with_header("x-test", value: "yes")
     let b = HttpClient.new().send(net, call: call.with_text("héllo"))?

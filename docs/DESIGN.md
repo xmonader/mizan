@@ -144,6 +144,13 @@ let q = Percent.check(user_input)?          // run-time narrowing returns Result
 
 A refined value widens to its base type for free. Narrowing happens only through flow facts the compiler can prove (`if x >= 0 and x <= 100 { let p: Percent = x }`) or an explicit `check`, never a silent cast.
 
+**Changing a refined value in place.** Where a new value is written to a place of a refinement type, it is checked like any narrowing, at compile time: `xs = []` or `n += 2` on an `Even` is `M0302`. A change inside a value (`xs.pop()`, `r.xs[i] = 4`, `r.n -= 1`, `f(inout xs)`, an `inout self` method) makes the value first and is checked after it: from the changed place outward to its variable, the invariant of every record and the refinement of every part must hold, or the program panics at the change (`refinement violated: [] does not satisfy ...`). So a refined place may be lent to an `inout` parameter, or be the receiver of an `inout self` method, of its base type. A callee that names the refinement itself keeps it itself, and the call is not checked again.
+
+- *What is checked.* Only the parts on the path to the change. Changing `rows[3]` checks `rows[3]` and `rows`, never the other rows.
+- *Cost.* One evaluation of each predicate on the path per change. A predicate such as `it.len() > 0` keeps `push` and `pop` constant time; one that reads the whole list makes every `push` linear. Build such a value in a `var` of the base type and `check` it once.
+- *When the check fails.* The changed value stays where it is and the panic unwinds. No code after the change runs; only `drop` blocks of the resources around it can still read the value. A resource returned by the call that made the change has no owner yet, and drops first.
+- *Proof.* In `@proved` code the same condition is an obligation (`M0904`), and `--elide-proved-checks` omits the check only where it was proved.
+
 ### Errors
 
 ```mizan
@@ -507,7 +514,7 @@ Release builds keep run-time checks in Checked modules. Turning them off is a se
 > `assert`, loop invariant and measure, `requires`/`ensures` and record-invariant checks of functions whose every
 > obligation is proved in the proof cache for exactly that source (checked by SHA-256), and never an unproved one
 > ([verify.md](verify.md#running-proved-code-without-its-checks---elide-proved-checks)); division, negation and the
-> checks inside built-in functions stay. The same applies to "elided where proved" in the table above. The older
+> checks inside built-in functions stay, and so does every check in a function that a `drop` block can run. The same applies to "elided where proved" in the table above. The older
 > `--trust-proofs` drops only `ensures` checks. There is no `--unchecked` flag.
 
 **Specification language**

@@ -833,6 +833,7 @@ impl<'a> Ax<'a> {
                 return self.method_on(e, &first.value, rest);
             }
         }
+        self.result(e, args);
         match self.ann.res.get(&e.id) {
             Some(Res::Fn { name, targs }) => {
                 let (name, targs) = (name.clone(), targs.clone());
@@ -859,11 +860,19 @@ impl<'a> Ax<'a> {
         }
     }
 
+    /// Note a call that changes places and returns a resource.
+    fn result(&mut self, e: &'a Expr, args: &'a [Arg]) {
+        if (self.ann.mut_recv(e).is_some() || args.iter().any(|a| a.inout)) && self.affine(&self.ty(e.id)) {
+            self.own.results.insert(e.id);
+        }
+    }
+
     fn method(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg]) {
         self.method_on(e, recv, args)
     }
 
     fn method_on(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg]) {
+        self.result(e, args);
         match self.ann.res.get(&e.id) {
             Some(Res::Method { self_ty, trait_name, name, targs }) => {
                 let (name, targs) = (name.clone(), targs.clone());

@@ -1,6 +1,6 @@
 // An HTTP server that answers a few requests, then stops; and a client in the same program.
 // Run it with `mizan run examples/http_hello.mz`, or build it with `mizan build` (docs/net.md).
-import std.http.{Request, Response, HttpError, HttpLimits, HttpRouter, http_get, http_serve_on}
+import std.http.{Request, Response, HttpError, HttpServer, HttpRouter, http_get}
 import std.net.{Net, NetError, TcpListener}
 
 fn hello(req: Request) -> Response {
@@ -15,12 +15,7 @@ fn demo(net: Net, l: TcpListener, n: Int) -> Result[List[String], HttpError] {
   let routes = router()
   scope(deadline: 10.seconds) { s =>
     let server = s.spawn(
-      fn() => http_serve_on(
-        l,
-        handler: fn(req) => routes.handle(req),
-        max_requests: Some(n),
-        limits: HttpLimits.standard(),
-      ),
+      fn() => HttpServer.new().with_max_requests(n).serve(l, handler: fn(req) => routes.handle(req)),
     )
     var lines: List[String] = []
     for i in 0..<n {

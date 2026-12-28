@@ -1,0 +1,60 @@
+// A change that may break the refinement of the changed place, or of a part around it, fails to
+// prove. Nothing is assumed: `run` checks the same at run time.
+// expect-fail: M0904
+// expect-stderr: this change may break refinement `NonEmpty[Int]` of `xs`
+// expect-counterexample: xs = [
+// expect-stderr: this change may break refinement `NonEmpty[Int]` of `r.xs`
+// expect-stderr: this change may break refinement `NonEmpty[Int]` of `ys[0]`
+// expect-stderr: this change may break refinement `Small` of `s`
+// expect-counterexample: s = 9
+// expect-stderr: this change may break refinement `Sorted` of `v`
+// expect-run-panic: refinement violated: [] does not satisfy `it.len() > 0` required by NonEmpty
+module refined_change_fails @proved
+
+type Small = Int range 0..=9
+
+type Sorted = List[Int] where it.len() < 2 or it[0] <= it[1]
+
+record R {
+  xs: NonEmpty[Int]
+  k: Int
+}
+
+fn pop_any(inout xs: NonEmpty[Int]) {
+  let _ = xs.pop()
+}
+
+fn field(inout r: R) {
+  let _ = r.xs.pop()
+}
+
+fn element(inout ys: List[NonEmpty[Int]])
+  requires ys.len() > 0
+{
+  let _ = ys[0].pop()
+}
+
+fn store(inout v: Sorted)
+  requires v.len() > 0
+{
+  v[0] = 3
+}
+
+fn inc(inout x: Int)
+  requires x < 1000
+  ensures x == old(x) + 1
+{
+  x += 1
+}
+
+fn small(inout s: Small) {
+  inc(inout s)
+}
+
+fn one() -> NonEmpty[Int] = [1]
+
+fn main(sys: System) {
+  var xs: NonEmpty[Int] = one()
+  pop_any(inout xs)
+  sys.out.print_line("not reached ${xs}")
+}
