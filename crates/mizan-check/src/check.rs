@@ -1904,16 +1904,10 @@ impl<'a> Ck<'a> {
                     }
                     Some(els) => {
                         let s0 = self.init_snapshot();
-                        let t1 = match exp {
-                            Some(x) => self.check(then, Some(x)),
-                            None => self.infer(then, None),
-                        };
+                        let t1 = self.branch(then, exp);
                         let s1 = (self.init_snapshot(), self.resolve(&t1) == Ty::Never);
                         self.init_restore(&s0);
-                        let t2 = match exp {
-                            Some(x) => self.check(els, Some(x)),
-                            None => self.infer(els, None),
-                        };
+                        let t2 = self.branch(els, exp);
                         let s2 = (self.init_snapshot(), self.resolve(&t2) == Ty::Never);
                         self.init_merge(&[s1, s2], &s0);
                         match exp {
@@ -2378,10 +2372,7 @@ impl<'a> Ck<'a> {
             let last = i + 1 == stmts.len();
             match &s.kind {
                 StmtKind::Expr(x) if last => {
-                    let t = if unit_ctx { self.infer(x, None) } else { self.infer(x, exp) };
-                    if unit_ctx {
-                        self.must_use(x, &t);
-                    }
+                    let t = if unit_ctx { self.statement(x) } else { self.infer(x, exp) };
                     ty = if self.resolve(&t) == Ty::Never {
                         Ty::Never
                     } else if unit_ctx {
@@ -2391,8 +2382,7 @@ impl<'a> Ck<'a> {
                     };
                 }
                 StmtKind::Expr(x) => {
-                    let t = self.infer(x, None);
-                    self.must_use(x, &t);
+                    let t = self.statement(x);
                     if self.resolve(&t) == Ty::Never {
                         diverged = true;
                     }
@@ -2412,6 +2402,33 @@ impl<'a> Ck<'a> {
         }
     }
 
+    /// An expression whose value nobody wants. So are the last expression of a block, and the
+    /// branches of an `if` or `match`, which need not agree on a type.
+    fn statement(&mut self, x: &'a Expr) -> Ty {
+        if matches!(x.kind, ExprKind::If { els: Some(_), .. } | ExprKind::Match { .. } | ExprKind::Block(_)) {
+            return self.infer(x, Some(&Ty::Unit));
+        }
+        let t = self.infer(x, None);
+        self.must_use(x, &t);
+        t
+    }
+
+    /// A branch of an `if` or `match` of type `exp`; where that is `Unit`, a statement.
+    fn branch(&mut self, x: &'a Expr, exp: Option<&Ty>) -> Ty {
+        match exp {
+            Some(t) if self.resolve(t) == Ty::Unit && !matches!(x.kind, ExprKind::Block(_)) => {
+                let t = self.statement(x);
+                if self.resolve(&t) == Ty::Never {
+                    Ty::Never
+                } else {
+                    Ty::Unit
+                }
+            }
+            Some(t) => self.check(x, Some(t)),
+            None => self.infer(x, None),
+        }
+    }
+
     /// M0211: the value of a statement must be used, unless it is `Unit`. Dropping what a call
     /// returns is fine when the call changed something in place (`xs.pop()`), since it has done its
     /// work; a `Result` is never dropped silently. Decided by `flush_drops`, once types are known.
@@ -2420,15 +2437,11 @@ impl<'a> Ck<'a> {
         self.pending_drop.push((t.clone(), changes, x.span));
     }
 
-    /// Is `x` a call of a mutating built-in or an `inout self` method, or with an `inout` argument, on every path?
+    /// Is `x` a call of a mutating built-in or an `inout self` method, or with an `inout` argument?
     fn changes_in_place(&self, x: &Expr) -> bool {
-        let done = |s: &Self, b: &Expr| s.changes_in_place(b) || s.tys.iter().rev().find(|(id, _)| *id == b.id).is_some_and(|(_, t)| matches!(s.resolve(t), Ty::Never | Ty::Unit));
         match &x.kind {
             ExprKind::Call { args, .. } => args.iter().any(|a| a.inout),
             ExprKind::MethodCall { args, .. } => args.iter().any(|a| a.inout) || self.ann.inout_self.contains(&x.id) || matches!(self.ann.res.get(&x.id), Some(Res::BuiltinMut(_))),
-            ExprKind::Block(ss) => matches!(ss.last().map(|s| &s.kind), Some(StmtKind::Expr(l)) if done(self, l)),
-            ExprKind::If { then, els, .. } => done(self, then) && els.as_ref().is_some_and(|e| done(self, e)),
-            ExprKind::Match { arms, .. } => arms.iter().all(|a| done(self, &a.body)),
             _ => false,
         }
     }
@@ -3767,10 +3780,7 @@ impl<'a> Ck<'a> {
             if let Some(g) = &arm.guard {
                 self.check(g, Some(&Ty::Bool));
             }
-            let t = match exp {
-                Some(x) => self.check(&arm.body, Some(x)),
-                None => self.infer(&arm.body, None),
-            };
+            let t = self.branch(&arm.body, exp);
             states.push((self.init_snapshot()[..s0.len()].to_vec(), self.resolve(&t) == Ty::Never));
             tys.push((t, arm.body.span));
             self.cx.locals.truncate(mark);

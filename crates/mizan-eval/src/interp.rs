@@ -1453,7 +1453,7 @@ impl<'a> Interp<'a> {
                             None => true,
                         };
                         if pass {
-                            let r = self.eval(&arm.body);
+                            let r = self.statement(&arm.body);
                             return self.leave(mark, r);
                         }
                     }
@@ -1597,15 +1597,23 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// `x` as a statement: a resource nobody wants drops at once.
+    fn statement(&mut self, x: &'a Expr) -> R<'a, Value<'a>> {
+        let v = self.eval(x)?;
+        if !self.info.ann.own.drop_now.contains(&x.id) {
+            return Ok(v);
+        }
+        self.drop_value(v)?;
+        Ok(Value::Unit)
+    }
+
     fn block(&mut self, stmts: &'a [Stmt]) -> R<'a, Value<'a>> {
         let mut last = Value::Unit;
         for (i, s) in stmts.iter().enumerate() {
             match &s.kind {
                 StmtKind::Expr(x) => {
-                    let v = self.eval(x)?;
-                    if self.info.ann.own.drop_now.contains(&x.id) {
-                        self.drop_value(v)?;
-                    } else if i + 1 == stmts.len() {
+                    let v = self.statement(x)?;
+                    if i + 1 == stmts.len() {
                         last = v;
                     }
                 }

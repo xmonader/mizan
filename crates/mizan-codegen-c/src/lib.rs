@@ -2260,6 +2260,17 @@ impl<'a> Gen<'a> {
         CV { c: t, k: K::Own }
     }
 
+    /// `x` as a statement: a resource nobody wants drops at once.
+    fn statement(&mut self, x: &'a Expr) -> CV {
+        let v = self.expr(x);
+        if !self.own_res().drop_now.contains(&x.id) {
+            return v;
+        }
+        self.emit(&format!("mz_rdrop({}, site);", v.c));
+        self.rel(&v);
+        imm("MZ_UNIT")
+    }
+
     fn block(&mut self, stmts: &'a [Stmt]) -> CV {
         let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
         self.rs_push(RK::Block);
@@ -2267,11 +2278,8 @@ impl<'a> Gen<'a> {
         for (i, s) in stmts.iter().enumerate() {
             match &s.kind {
                 StmtKind::Expr(x) => {
-                    let v = self.expr(x);
-                    if self.own_res().drop_now.contains(&x.id) {
-                        self.emit(&format!("mz_rdrop({}, site);", v.c));
-                        self.rel(&v);
-                    } else if i + 1 == stmts.len() {
+                    let v = self.statement(x);
+                    if i + 1 == stmts.len() {
                         last = self.pin(v);
                     } else {
                         self.rel(&v);
@@ -2404,7 +2412,7 @@ impl<'a> Gen<'a> {
                 let un = if n > 0 { format!("mz_disown({n}); ") } else { String::new() };
                 self.emit(&format!("if (!mz_truth({})) {{ {un}goto {next}; }}", gv.c));
             }
-            let v = self.expr(&arm.body);
+            let v = self.statement(&arm.body);
             let tv = self.take(&v);
             self.emit(&format!("{t} = {tv};"));
             self.rs_pop();

@@ -664,8 +664,13 @@ impl<'a> Ax<'a> {
                 let s2 = std::mem::take(&mut self.st);
                 self.merge(vec![s1, s2]);
             }
-            ExprKind::Match { scrut, arms } => self.match_expr(scrut, arms, cx),
-            ExprKind::Block(stmts) => self.block(stmts, cx),
+            ExprKind::Match { scrut, arms } => self.match_expr(e, scrut, arms, cx),
+            ExprKind::Block(stmts) => {
+                self.block(stmts, cx);
+                if let Some(StmtKind::Expr(x)) = stmts.last().map(|s| &s.kind) {
+                    self.unwanted(e, x);
+                }
+            }
             ExprKind::Lambda { params, body, .. } => self.lambda(e, params, body, false),
             ExprKind::While { cond, invariants, decreases, body } => {
                 self.run_loop(false, &mut |s| {
@@ -951,7 +956,7 @@ impl<'a> Ax<'a> {
         }
     }
 
-    fn match_expr(&mut self, scrut: &'a Expr, arms: &'a [Arm], cx: Cx) {
+    fn match_expr(&mut self, e: &'a Expr, scrut: &'a Expr, arms: &'a [Arm], cx: Cx) {
         let st = self.ty(scrut.id);
         let moving = self.affine(&st) && (arms.iter().any(|a| self.binds_affine(&a.pat)) || !self.is_place(scrut));
         self.expr(scrut, if moving { Cx::Move } else { Cx::Borrow });
@@ -968,10 +973,19 @@ impl<'a> Ax<'a> {
                 self.expr(g, Cx::Borrow);
             }
             self.expr(&a.body, cx);
+            self.unwanted(e, &a.body);
             self.binds.truncate(mark);
             outs.push(std::mem::take(&mut self.st));
         }
         self.merge(outs);
+    }
+
+    /// `x` gives the value of the block or match `e`. When `e` is `Unit`, `x` is a statement, and a
+    /// resource it returns (`xs.pop()`) drops at once.
+    fn unwanted(&mut self, e: &Expr, x: &Expr) {
+        if self.ty(e.id) == Ty::Unit && self.affine(&self.ty(x.id)) {
+            self.own.drop_now.insert(x.id);
+        }
     }
 
     fn block(&mut self, stmts: &'a [Stmt], cx: Cx) {

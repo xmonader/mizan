@@ -11,6 +11,10 @@
 // expect-error: M0211
 // expect-error: M0211
 // expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
+// expect-error: M0211
 // expect-stderr: error[M0211]: this `List[Int]` is not used; use it, or write `let _ = ...` to drop it on purpose
 // expect-stderr: error[M0211]: this `List[Int]` is not used; use it, or write `let _ = ...` to drop it on purpose
 // expect-stderr: error[M0211]: this `Result[Int, String]` is not used; handle it with `?` or `match`, or write `let _ = ...` to ignore the error
@@ -23,6 +27,10 @@
 // expect-stderr: error[M0211]: this `Task[Result[Int, String]]` is not used; use it, or write `let _ = ...` to drop it on purpose
 // expect-stderr: error[M0211]: this `Int` is not used; use it, or write `let _ = ...` to drop it on purpose
 // expect-stderr: error[M0211]: this `List[Int]` is not used; use it, or write `let _ = ...` to drop it on purpose
+// expect-stderr: error[M0211]: this `Result[Int, String]` is not used; handle it with `?` or `match`, or write `let _ = ...` to ignore the error
+// expect-stderr: error[M0211]: this `Int` is not used; use it, or write `let _ = ...` to drop it on purpose
+// expect-stderr: error[M0211]: this `Result[Int, String]` is not used; handle it with `?` or `match`, or write `let _ = ...` to ignore the error
+// expect-stderr: error[M0211]: this `Int` is not used; use it, or write `let _ = ...` to drop it on purpose
 // expect-stderr: error[M0211]: this `Result[Unit, IoError]` is not used; handle it with `?` or `match`, or write `let _ = ...` to ignore the error
 // Every value a statement computes must be used, except what an in-place change returns.
 fn grow(inout xs: List[Int]) -> Int {
@@ -40,6 +48,19 @@ fn last_value(xs: List[Int]) -> Unit {
 }
 
 fn pick[T](x: T) -> T = x
+
+record Reader {
+  n: Int
+}
+
+impl Reader {
+  fn read(inout self) -> Result[Int, String] {
+    self.n += 1
+    Ok(self.n)
+  }
+
+  fn left(self) -> Int = self.n
+}
 
 fn main(sys: System) -> Unit {
   var xs = [3, 1, 2]
@@ -63,5 +84,9 @@ fn main(sys: System) -> Unit {
   let f = fn(n: Int) { n * 2 }
   f(1)
   pick(xs)
+  var r = Reader(n: 0)
+  r.read()
+  r.left()
+  if r.n > 0 { r.read() } else if r.n < 0 { r.left() } else { xs.pop() }
   sys.out.flush()
 }

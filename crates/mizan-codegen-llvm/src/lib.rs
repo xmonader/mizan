@@ -2727,6 +2727,18 @@ impl<'a> Gen<'a> {
         Val::P(t, K::Own)
     }
 
+    /// `x` as a statement: a resource nobody wants drops at once.
+    fn statement(&mut self, x: &'a Expr) -> Val {
+        let v = self.expr(x);
+        if !self.own_res().drop_now.contains(&x.id) {
+            return v;
+        }
+        let p = self.bref(&v);
+        self.emit(&format!("call void @mzl_rdrop(ptr {p}, ptr %site)"));
+        self.rel(&v);
+        self.unit()
+    }
+
     fn block(&mut self, stmts: &'a [Stmt]) -> Val {
         let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
         self.rs_push(RK::Block);
@@ -2734,12 +2746,8 @@ impl<'a> Gen<'a> {
         for (i, s) in stmts.iter().enumerate() {
             match &s.kind {
                 StmtKind::Expr(x) => {
-                    let v = self.expr(x);
-                    if self.own_res().drop_now.contains(&x.id) {
-                        let p = self.bref(&v);
-                        self.emit(&format!("call void @mzl_rdrop(ptr {p}, ptr %site)"));
-                        self.rel(&v);
-                    } else if i + 1 == stmts.len() {
+                    let v = self.statement(x);
+                    if i + 1 == stmts.len() {
                         last = self.own(v);
                     } else {
                         self.rel(&v);
@@ -2925,7 +2933,7 @@ impl<'a> Gen<'a> {
                 }
                 self.lbl(&ok);
             }
-            let v = self.expr(&arm.body);
+            let v = self.statement(&arm.body);
             self.store_into(&t, &v);
             self.rs_pop();
             self.cleanup(mark, smark);

@@ -33,11 +33,13 @@
   all. `let _ = ...` drops a value on purpose. The rule has two parts:
   1. A statement's value must be `Unit` (or never come back, as `return` does).
   2. A call that changes something in place may drop what it returns, because it has done its work: the
-     mutating built-ins (`xs.pop()`, `s.insert(x)`, `m.remove(k)`), `inout self` methods and any call with an `inout` argument.
+     mutating built-ins (`xs.pop()`, `s.insert(x)`, `m.remove(k)`), `inout self` methods, and any call
+     with an `inout` argument.
      A `Result` is the exception to this exception: an error is never dropped silently.
 
   The last expression of a block whose value is not wanted (the body of a loop or of a function that
-  returns `Unit`, a branch of a statement `if` or `match`) is a statement too. A `Task[Unit]` may be
+  returns `Unit`, a branch of a statement `if` or `match`) is a statement too, so the branches need not agree on a
+  type: `if full { xs.pop() } else { xs.push(1) }`. A `Task[Unit]` may be
   dropped, since its scope waits for it and reports its failure. The REPL prints values instead.
   Printing returns `Unit`, see [stdlib.md](stdlib.md#output).
   Tests: `153_must_use.mz`, `287_must_use_errors.mz`, `288_must_use.mz`.

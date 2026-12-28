@@ -15,7 +15,7 @@ macro fn list_of(args: Tokens) -> Expr {
   skip_newlines(inout c)
   while not at_end(c) {
     xs.push(parse_expr(inout c))
-    let _ = expect_text(inout c, text: ",")
+    expect_text(inout c, text: ",")
     skip_newlines(inout c)
   }
   quote { [$( $xs ),*] }
@@ -27,7 +27,7 @@ macro fn sum_of(args: Tokens) -> Expr {
   var xs: List[Code] = []
   while not at_end(c) {
     xs.push(parse_expr(inout c))
-    let _ = expect_text(inout c, text: ",")
+    expect_text(inout c, text: ",")
   }
   quote { 0 + $( $xs * $xs )++ }
 }
@@ -41,7 +41,7 @@ macro fn scaled(k: Expr, args: Tokens) -> Expr {
     xs.push(parse_expr(inout c))
     if not expect_text(inout c, text: "=>") { return fail("expected `=>`") }
     ys.push(parse_expr(inout c))
-    let _ = expect_text(inout c, text: ",")
+    expect_text(inout c, text: ",")
   }
   quote { [$( $xs * $k + $ys ),*] }
 }
@@ -53,12 +53,12 @@ macro fn matrix(args: Tokens) -> Expr {
   var row: List[Code] = []
   while not at_end(c) {
     if peek_text(c) == "=>" {
-      let _ = take_tok(inout c)
+      take_tok(inout c)
       rows.push(row)
       row = []
     } else {
       row.push(parse_expr(inout c))
-      let _ = expect_text(inout c, text: ",")
+      expect_text(inout c, text: ",")
     }
   }
   rows.push(row)
@@ -71,7 +71,7 @@ macro fn names(args: Tokens) -> Expr {
   var xs: List[Code] = []
   while not at_end(c) {
     xs.push(take_tok(inout c))
-    let _ = expect_text(inout c, text: ",")
+    expect_text(inout c, text: ",")
   }
   quote { [$( (stringify($xs), ${int_lit(text_of(xs).len())}) ),*] }
 }
@@ -82,7 +82,7 @@ macro fn count_up(args: Tokens) -> Expr {
   var xs: List[Code] = []
   while not at_end(c) {
     xs.push(parse_expr(inout c))
-    let _ = expect_text(inout c, text: ",")
+    expect_text(inout c, text: ",")
   }
   quote {
     {
