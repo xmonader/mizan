@@ -226,6 +226,7 @@ typedef struct MzTask {
     int nkeys;
     int64_t until; /* monotonic ns, or -1 */
     V fn, result;
+    V *held; /* what a task cancelled before it started drops (mz_unstarted) */
     char *panic; /* rendered panic text; of an isolated task only one that is not contained */
     MzRegion *reg, *cur; /* its region; the running one while the task is switched out */
     const char *site;
@@ -462,7 +463,7 @@ static void mz_task_reap(MzTask *t) {
     memmove(mz_tk + i, mz_tk + i + 1, (size_t)(mz_ntk - i - 1) * sizeof *mz_tk);
     mz_ntk--;
     mz_drop_own(t->result);
-    free(t->name); free(t->panic); free(t->turns); mz_stack_free(t->stack); free(t);
+    free(t->name); free(t->panic); free(t->turns); free(t->held); mz_stack_free(t->stack); free(t);
 }
 static void mz_task_unref(MzTask *t) { t->refs--; mz_task_reap(t); }
 static int64_t mz_par_threads(void) {
@@ -840,7 +841,7 @@ static MZ_NORET void mz_task_end(MzTask *t, V r, char *panic) {
 static MZ_NORET void mz_unstarted(MzTask *t, int why) {
     MzFn *f = t->fn.t == T_FUNC ? (MzFn *)t->fn.u.o : NULL;
     if (f && f->n) {
-        V *held = mz_alloc(sizeof(V) * (size_t)f->n);
+        V *held = t->held = mz_galloc(sizeof(V) * (size_t)f->n);
         for (int i = 0; i < f->n; i++) { held[i] = f->env[i]; mz_own(&held[i], t->site); }
     }
     mz_block_panic(why == 1 ? MZ_CANCELLED : MZ_STOPPED, t->site);
