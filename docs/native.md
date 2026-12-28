@@ -91,10 +91,9 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
 | `lowercase` / `uppercase` | supported: full Unicode case mapping, as in the interpreter |
 
 Known differences that cannot change output of a correct program: when `return`, `break`, `continue`
-or `?` leaves an expression, the values it had computed are released, but a few (the arguments of a
-`dyn` call, an owned key of an assignment) may not be, and a panic caught by a scope releases only
-resources (memory, not behaviour; reference counts only ever err upward, which can cost an extra copy
-but never shares a mutation). On non-Unix systems the program runs on the main thread's default stack.
+or `?` leaves an expression, the values it had computed are released, but a panic caught by a scope
+releases only resources (memory, not behaviour; reference counts only ever err upward, which can cost
+an extra copy but never shares a mutation). On non-Unix systems the program runs on the main thread's default stack.
 
 ## Concurrency
 
