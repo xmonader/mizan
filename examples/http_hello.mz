@@ -15,7 +15,12 @@ fn demo(net: Net, l: TcpListener, n: Int) -> Result[List[String], HttpError] {
   let routes = router()
   scope(deadline: 10.seconds) { s =>
     let server = s.spawn(
-      fn() => http_serve_on(l, handler: fn(req) => routes.handle(req), max_requests: Some(n), limits: HttpLimits.standard()),
+      fn() => http_serve_on(
+        l,
+        handler: fn(req) => routes.handle(req),
+        max_requests: Some(n),
+        limits: HttpLimits.standard(),
+      ),
     )
     var lines: List[String] = []
     for i in 0..<n {
