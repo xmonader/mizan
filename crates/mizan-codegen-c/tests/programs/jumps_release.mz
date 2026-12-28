@@ -51,11 +51,33 @@ fn once(inout acc: Int, xs: List[Int]) {
   acc += r.s.len() + b.len() + m.len()
 }
 
+actor Keep {
+  var text: String = ""
+
+  on set(s: String, k: Int) -> Int {
+    text = text + s
+    text.len() + k
+  }
+}
+
+// The actor and the first argument are held when the second leaves the message.
+fn ask(n: Int) -> Result[Int, String] {
+  scope(deadline: none) { s =>
+    let a = s.start(Keep())
+    let _ = a.ask(set(s: "s${n}", k: 1))
+    match a.ask(set(s: "t${n}", k: go(n)?)) {
+      Ok(k) => Ok(k)
+      Err(_) => Ok(0)
+    }
+  }
+}
+
 fn main(sys: System) -> Result[Unit, IoError] {
   var acc = 0
   let n = 20
   for i in 0..<n {
     once(inout acc, xs: [1, 2, 3])
   }
-  sys.out.print_line("${acc}")
+  sys.out.print_line("${acc}")?
+  sys.out.print_line("${ask(1)} ${ask(4)} ${ask(5)}")
 }

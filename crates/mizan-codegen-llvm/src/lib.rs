@@ -4268,8 +4268,11 @@ impl<'a> Gen<'a> {
         let params: Vec<String> = self.actors.values().flat_map(|a| a.handlers.iter()).find(|x| x.name == h).map(|x| x.params.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
         let rv = self.expr(recv);
         let rv = self.own(rv);
+        let mark = self.fx.rs.len();
+        self.hold(&rv);
         let xs: Vec<&'a Expr> = margs.iter().map(|a| &a.value).collect();
         let vals = self.eval_list(&xs);
+        self.fx.rs.truncate(mark);
         let mut slots = vec!["@UNIT".to_string(); params.len().max(margs.len())];
         for (i, (a, v)) in margs.iter().zip(vals.iter()).enumerate() {
             let pi = match &a.name {

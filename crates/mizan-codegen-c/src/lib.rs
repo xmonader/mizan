@@ -2357,8 +2357,11 @@ impl<'a> Gen<'a> {
             .unwrap_or_default();
         let rv = self.expr(recv);
         let rv = self.pin(rv);
+        let mark = self.fx.rs.len();
+        self.hold(&rv);
         let xs: Vec<&'a Expr> = margs.iter().map(|a| &a.value).collect();
         let vals = self.eval_list(&xs);
+        self.fx.rs.truncate(mark);
         let mut slots = vec!["MZ_UNIT".to_string(); params.len().max(margs.len())];
         for (i, (a, v)) in margs.iter().zip(vals.iter()).enumerate() {
             let pi = match &a.name {
