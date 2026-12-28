@@ -129,6 +129,13 @@ pub struct Annotations {
     /// Method calls `place.m(...)` whose `m` takes `inout self`, so the call changes `place`
     /// (keyed by the call node). Like the built-in `Res::BuiltinMut` methods.
     pub inout_self: HashSet<NodeId>,
+    /// Places changed in place whose change can break a refinement (docs/DESIGN.md, "Changing a
+    /// refined value in place"), keyed by the place expression: an assignment target, an
+    /// `inout` argument or the receiver of a mutating method. Each entry is a part of the place,
+    /// innermost first, as the number of field and index steps from its variable, with its type,
+    /// which is a refinement or a type parameter that may stand for one. Every backend checks
+    /// these again after the change, together with the invariants of the records on the way.
+    pub recheck: HashMap<NodeId, Vec<(usize, Ty)>>,
     /// Arguments passed to a `sink` parameter, and method calls whose `self` is `sink`
     /// (keyed by the call node).
     pub sink_args: HashSet<NodeId>,
@@ -207,6 +214,9 @@ pub struct Ownership {
     pub drop_old: HashSet<NodeId>,
     /// Bodies of lambdas given to `spawn` that move resources in: the captured names.
     pub move_caps: HashMap<NodeId, Vec<String>>,
+    /// Calls that change places and return a resource: it drops when a check after the call
+    /// panics, before anyone owns it.
+    pub results: HashSet<NodeId>,
     /// Resource record names with a `drop` block.
     pub droppers: HashSet<String>,
 }

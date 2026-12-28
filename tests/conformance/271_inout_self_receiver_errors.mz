@@ -1,6 +1,6 @@
 // The receiver of an `inout self` method must be a place the caller may change: not a `let`, a
-// plain parameter or `self`, a temporary, a captured variable, or a value of a refinement type
-// that the change could break. An `inout` function is not a function value.
+// plain parameter or `self`, a temporary or a captured variable. An `inout` function is not a
+// function value.
 // expect-error: M0205
 // expect-error: M0205
 // expect-error: M0205
@@ -9,14 +9,11 @@
 // expect-error: M0207
 // expect-error: M0208
 // expect-error: M0208
-// expect-error: M0300
 module main
 
 record Box {
   items: List[Int]
 }
-
-type Few = Box where it.items.len() < 9
 
 impl Box {
   fn add(inout self, x: Int) {
@@ -34,10 +31,6 @@ fn grow(inout b: Box) {
 
 fn param(b: Box) {
   b.add(1)
-}
-
-fn refined(inout f: Few) {
-  f.add(1)
 }
 
 fn main(sys: System) {

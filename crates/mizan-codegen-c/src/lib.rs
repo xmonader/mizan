@@ -501,6 +501,8 @@ enum PSeg {
 }
 
 struct Place {
+    /// The place expression (the key of `Annotations::recheck`).
+    id: NodeId,
     root: String,
     segs: Vec<PSeg>,
 }
@@ -2401,7 +2403,7 @@ impl<'a> Gen<'a> {
     fn place(&mut self, e: &'a Expr, own_keys: bool) -> Option<Place> {
         match &e.kind {
             ExprKind::Ident(n) => match self.lookup(n) {
-                Some(root) => Some(Place { root, segs: Vec::new() }),
+                Some(root) => Some(Place { id: e.id, root, segs: Vec::new() }),
                 None => {
                     self.unsup("M1009", e.span, &format!("assignment to `{n}`"));
                     None
@@ -2409,6 +2411,7 @@ impl<'a> Gen<'a> {
             },
             ExprKind::Field { recv, name, .. } => {
                 let mut p = self.place(recv, own_keys)?;
+                p.id = e.id;
                 if self.res(e.id) != Some(&Res::Unwrap) {
                     match name.parse::<usize>() {
                         Ok(i) => p.segs.push(PSeg::Tup(i)),
@@ -2422,6 +2425,7 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Index { recv, index } => {
                 let mut p = self.place(recv, own_keys)?;
+                p.id = e.id;
                 let k = self.expr(index);
                 let k = if own_keys { self.own(k) } else { k };
                 p.segs.push(PSeg::Key(k));
@@ -2451,6 +2455,36 @@ impl<'a> Gen<'a> {
             ps.push(p);
         }
         ps
+    }
+
+    /// After a change of `pl`: check the invariants of the records around it and the refinements
+    /// of its parts (`Annotations::recheck`), innermost first. `ps` points to the parts of the
+    /// place, from its variable; `result` is the unowned value of the call that changed it.
+    fn recheck(&mut self, pl: &Place, ps: &[String], result: Option<(&'a Expr, &str)>, site: &str) {
+        let n = pl.segs.len();
+        let info = self.info;
+        let parts = info.ann.recheck.get(&pl.id).map_or(&[][..], |v| v);
+        // A resource that nobody owns yet drops when a check panics.
+        let owned = result.filter(|(e, _)| (n > 0 || !parts.is_empty()) && self.own_res().results.contains(&e.id));
+        if let Some((_, t)) = owned {
+            self.emit(&format!("mz_own(&{t}, site);"));
+        }
+        for k in (0..=n).rev() {
+            if k < n {
+                self.emit(&format!("mz_recheck(*{}, {site});", ps[k]));
+            }
+            for (_, t) in parts.iter().filter(|(d, _)| *d == k) {
+                let Ty::Named(alias, targs) = self.ty_now(t) else { continue };
+                if !info.refined.contains_key(&alias) {
+                    continue;
+                }
+                let rf = self.refine(&alias, &targs);
+                self.emit(&format!("{{ V m; if (!{rf}(*{}, &m)) mz_panic_refine({site}, m); }}", ps[k]));
+            }
+        }
+        if owned.is_some() {
+            self.emit("mz_disown(1);");
+        }
     }
 
     fn rel_keys(&mut self, pl: &Place) {
@@ -2512,6 +2546,7 @@ impl<'a> Gen<'a> {
             } else {
                 self.emit(&format!("mz_drop({0}); {0} = {nv};", pl.root));
             }
+            self.recheck(&pl, &[format!("(&{})", pl.root)], None, &tsite);
             return;
         }
         let ps = self.chain(&pl, n - 1, &tsite);
@@ -2525,9 +2560,9 @@ impl<'a> Gen<'a> {
             PSeg::Tup(i) => format!("{{ V *s = mz_mut_tup({last}, {i}, {tsite}); mz_drop(*s); *s = {nv}; }}"),
         };
         self.emit(&code);
-        for p in ps.iter().rev() {
-            self.emit(&format!("mz_recheck(*{p}, {tsite});"));
-        }
+        let whole = self.info.ann.recheck.get(&pl.id).is_some_and(|v| v.iter().any(|(d, _)| *d == n));
+        let ps = if whole { self.chain(&pl, n, &tsite) } else { ps };
+        self.recheck(&pl, &ps, None, &tsite);
         self.rel_keys(&pl);
     }
 
@@ -2651,10 +2686,7 @@ impl<'a> Gen<'a> {
         let t = self.tmp();
         self.emit(&format!("{t} = {cname}({});", argv.join(", ")));
         for (pl, ps) in places {
-            let n = pl.segs.len();
-            for p in ps[..n].iter().rev() {
-                self.emit(&format!("mz_recheck(*{p}, {site});"));
-            }
+            self.recheck(&pl, &ps, Some((e, &t)), &site);
             self.rel_keys(&pl);
         }
         for a in after {
@@ -2731,9 +2763,7 @@ impl<'a> Gen<'a> {
                 let ps = self.chain(&pl, n, &site);
                 let t = self.tmp();
                 self.emit(&format!("{t} = mz_bm_{m}({}, {}, {site});", ps[n], cargs.join(", ")));
-                for p in ps[..n].iter().rev() {
-                    self.emit(&format!("mz_recheck(*{p}, {site});"));
-                }
+                self.recheck(&pl, &ps, Some((e, &t)), &site);
                 self.rel_keys(&pl);
                 self.result(e, t)
             }
