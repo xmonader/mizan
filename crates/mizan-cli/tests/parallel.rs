@@ -316,12 +316,11 @@ fn isolated_tasks_on_both_schedules() {
             } else {
                 build_with(f, &exe, &["--release", "--backend", be]);
             }
-            for i in 0..4 {
-                let (sched, t) = if i == 0 { ("deterministic", "4") } else { ("parallel", THREADS[i]) };
+            for (sched, t) in [("deterministic", "4"), ("parallel", "2"), ("parallel", "3"), ("parallel", "8")] {
                 let (code, so, se) = run_sched(&exe, sched, t);
                 let mut lines: Vec<&str> = so.lines().collect();
                 let mut out: Vec<&str> = want.out.iter().map(String::as_str).collect();
-                if i > 0 {
+                if sched == "parallel" {
                     lines.sort();
                     out.sort();
                 }

@@ -2332,7 +2332,7 @@ impl<'a> Interp<'a> {
     fn contain(&mut self, p: &Panic, id: usize) -> Value<'a> {
         let text = p.render(self.sm);
         let _ = self.out.flush();
-        eprint!("{text}  = contained in {}\n", self.sched.name(id));
+        eprintln!("{text}  = contained in {}", self.sched.name(id));
         let (message, rest) = text.strip_prefix("panic: ").unwrap_or(&text).split_once("\n  --> ").unwrap_or((&text, ""));
         let mut lines = rest.lines();
         let location = lines.next().unwrap_or("");
