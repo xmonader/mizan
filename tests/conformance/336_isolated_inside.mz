@@ -1,0 +1,112 @@
+// What an isolated task may do before it panics: a `drop` block that panics too, a scope whose
+// deadline passes, `par_map` workers that panic, an actor whose handler fails.
+// expect-output: index 3 is out of bounds for a list of length 1 ["while unwinding, a `drop` block panicked: index 9 is out of bounds for a list of length 1"]
+// expect-output: contained scope deadline of 20ms exceeded
+// expect-output: contained index 4 is out of bounds for a list of length 4
+// expect-output: ok 7
+// expect-output: at 3
+// expect-output: index 5 is out of bounds for a list of length 3 (in handler `at`
+// expect-output: contained index 1 is out of bounds for a list of length 1
+// expect-output: end
+// expect-stderr: panic: index 3 is out of bounds for a list of length 1
+// expect-stderr: = contained in task #1
+// expect-stderr: panic: scope deadline of 20ms exceeded
+// expect-stderr: = contained in task #2
+// expect-stderr: panic: index 4 is out of bounds for a list of length 4
+// expect-stderr: = contained in task #4
+// expect-stderr: panic: index 1 is out of bounds for a list of length 1
+// expect-stderr: = contained in task #6
+module main
+
+resource record Bad {
+  xs: List[Int]
+  drop {
+    let _ = xs[9]
+  }
+}
+
+actor Store {
+  var m: Map[String, List[Int]] = Map.empty()
+  on put(k: String, v: List[Int]) {
+    m[k] = v
+  }
+  on at(k: String, i: Int) -> Int {
+    m[k][i]
+  }
+}
+
+resource record Guard {
+  name: String
+  out: Out
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+fn say(out: Out, s: String) {
+  let _ = out.print_line(s)
+}
+
+fn pick(xs: List[Int], i: Int) -> Int = xs[i]
+
+fn show(r: Result[Int, TaskPanic]) -> String = match r {
+  Ok(n) => "ok ${n}"
+  Err(p) => "contained ${p.message}"
+}
+
+fn sq(x: Int) -> Int = [0, 1, 4, 9][x]
+
+fn main(sys: System) -> Unit {
+  scope(deadline: none) { s =>
+    let a = s.spawn_isolated(fn() {
+      let b = Bad(xs: [1])
+      pick([1], i: 3)
+    })
+    match a.join() {
+      Err(p) => say(sys.out, s: "${p.message} ${p.notes.map(fn(x) => x.split(" (at ")[0])}")
+      Ok(n) => say(sys.out, s: "${n}")
+    }
+    let d = s.spawn_isolated(fn() {
+      let (tx, rx) = channel[Int](capacity: 1)
+      let one = tx
+      scope(deadline: 20.millis) { i =>
+        let _ = i.spawn(fn() {
+          select {
+            v from rx => 1
+            after 60.millis => 2
+          }
+        })
+        3
+      }
+    })
+    say(sys.out, s: show(d.join()))
+    let e = s.spawn_isolated(fn() {
+      let xs = s.par_map([0, 1, 2, 3], sq)
+      let ys = s.par_map([1, 2, 3, 4], sq)
+      ys.len()
+    })
+    say(sys.out, s: show(e.join()))
+    let f = s.spawn_isolated(
+      fn() => s.par_map(["a", "b", "cc"], fn(x) => x + "!").map(fn(x) => x.len()).fold(
+        0,
+        fn(a, b) => a + b,
+      ),
+    )
+    say(sys.out, s: show(f.join()))
+    let h = s.spawn_isolated(fn() {
+      let st = s.start(Store())
+      st.send(put(k: "a", v: [1, 2, 3]))
+      match st.ask(at(k: "a", i: 2)) {
+        Ok(n) => say(sys.out, s: "at ${n}")
+        Err(Failed(message: m)) => say(sys.out, s: m.split(" at ")[0])
+      }
+      match st.ask(at(k: "a", i: 5)) {
+        Ok(n) => say(sys.out, s: "at ${n}")
+        Err(Failed(message: m)) => say(sys.out, s: m.split(" at ")[0])
+      }
+      pick([1], i: 1)
+    })
+    say(sys.out, s: show(h.join()))
+  }
+  say(sys.out, s: "end")
+}

@@ -184,7 +184,10 @@ fn preamble(p: &Prog) -> Preamble {
     if !p.dts.is_empty() {
         let mut heads = Vec::new();
         let mut bodies = Vec::new();
-        for n in &p.dts {
+        // Z3 4.x refuses `(Seq String)` in a plain datatype that follows a parametric one.
+        let mut dts: Vec<_> = p.dts.iter().collect();
+        dts.sort_by_key(|n| !p.generics_of(n).is_empty());
+        for n in dts {
             let gens = p.generics_of(n);
             heads.push(format!("({} {})", q(n), gens.len()));
             let field = |pre: &str, f: &mizan_syntax::ast::Field| format!("({} {})", q(&format!("{pre}.{}", f.name)), p.sort(&p.field_ty(n, &f.ty, &[])).unwrap());

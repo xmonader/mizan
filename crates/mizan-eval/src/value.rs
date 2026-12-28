@@ -100,6 +100,8 @@ pub enum Cap {
 pub struct TaskSlot<'a> {
     pub id: usize,
     pub result: Option<Result<Value<'a>, crate::interp::Panic>>,
+    /// Its panic only says that it was cancelled.
+    pub cancelled: bool,
 }
 
 /// A bounded channel. Its buffer holds values; `closed` is set by `close()` or when the last
@@ -140,6 +142,10 @@ pub struct ScopeState<'a> {
     pub actors: Vec<Rc<RefCell<ActorInst<'a>>>>,
     /// Tasks spawned in this scope, in spawn order, with their threads.
     pub tasks: Vec<TaskEntry<'a>>,
+    /// Forget finished tasks when `tasks` reaches this length.
+    pub trim_at: usize,
+    /// `s.cancel()` was called: a task spawned now never starts.
+    pub cancelled: bool,
 }
 
 pub struct Msg<'a> {

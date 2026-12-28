@@ -196,26 +196,47 @@ fn search(net: Net, term: String) -> Result[String, HttpError] {
 | `max_requests_per_connection` | 100 | |
 | `max_connections` | 64 | connections served at once |
 | `max_requests` | none | the call returns after this many requests |
+| `stop(signal, limit:)` | none | see "Stopping" |
 
 A request that does not arrive in time is answered 408 and the connection closed; a connection
 that sends nothing is closed without an answer.
 
-**Concurrency.** Each call runs `max_connections` tasks and serves that many connections at
-once; further ones wait in the OS backlog until one is free. A slow client therefore holds one
+**Concurrency.** Each connection is served by a task of its own, `max_connections` at once;
+further ones wait in the OS backlog until one has ended. A slow client therefore holds one
 slot, for no longer than the limits above. Handlers on different connections run at the same
 time under the parallel schedule. With `max_requests`, the call returns once that many requests
-have been read (refused ones included) and the connections in progress have ended, which for a
-silent or idle one is at most its header or idle timeout.
+have been read (refused ones included) and the connections in progress have ended; silent and
+idle ones are closed.
 
-**A panic in a handler** (an index out of range, a failed contract) cannot be caught in a task:
-it closes that connection without an answer, ends the server and then the program, on both
-schedules; requests in progress on other connections are cut off.
+**A panic in a handler** (an index out of range, a failed contract) ends that connection and
+nothing else: the connection's task is started with `s.spawn_isolated`
+([parallel.md](parallel.md#contained-panics-sspawn_isolated)). If no response has begun, the client
+gets a 500 with `connection: close` and the body `the handler failed`; if one has, the connection
+closes in the middle of it, which a client sees as a cut-short body (an HTTP/1.0 client, whose
+streamed body has no end mark, cannot tell). The panic itself, with its location, goes to the
+server's stderr and never to the client. This holds for `serve` and `serve_stream` alike, and
+handlers may block: sockets, channels, `join`, `ask`. What ends the program all the same is listed
+in parallel.md: running out of memory or of stack, and a deadlock of the whole program.
 
-`with_panic_isolation()` runs each plain handler call inside an actor. A panic is then answered
-500 with `connection: close` and the server goes on. In exchange the handler must not block: no
-socket I/O, channel operations, `join` or `ask` (these fail the same way, with 500). The panic
-message is not reported, and each failed call leaves a small amount of memory behind until the
-server returns. It has no effect on `serve_stream`.
+**Stopping.** `with_stop(signal, limit: 10.seconds)` takes a `Receiver[Bool]`; when it receives a
+value or its last sender is dropped, the server stops:
+
+```mizan
+import std.http.{HttpServer, HttpError, Request, Response}
+
+fn run(l: TcpListener, stop: Receiver[Bool]) -> Result[Unit, HttpError] {
+  let server = HttpServer.new().with_stop(stop, limit: 10.seconds)
+  server.serve(l, handler: fn(req) => Response.text(200, body: "hello"))
+}
+```
+
+- It accepts no more connections and closes those waiting for a request (within a quarter of a
+  second). The listener stays open: close it yourself.
+- Requests in progress get up to `limit` to end; their connections then close.
+- After that the remaining handlers are cancelled: the operation a handler is blocked in, or the
+  next one that blocks, fails, its resources drop, and a client that has had nothing gets a 500.
+  A handler that only computes cannot be interrupted, and the server waits for it.
+- Then `serve` returns `Ok(())`.
 
 **Streaming.** A streaming handler implements `HttpStreamHandler`:
 

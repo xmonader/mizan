@@ -899,6 +899,8 @@ pub record HttpExchange {
   // The connection ends with this exchange.
   last: Bool
   reply: HtReply
+  // Holds a value once a response has begun (`HtCall`).
+  begun: Sender[Bool]
 }
 
 impl HttpExchange {
@@ -976,6 +978,7 @@ impl HttpExchange {
       self.last = true
     }
     self.reply = HtSent
+    let _first = self.begun.try_send(true)
     let r = ht_respond(
       self.reader.conn,
       method: self.request.method,
@@ -1006,6 +1009,7 @@ impl HttpExchange {
     let connection = self.connection_header()
     if not connection.is_empty() { head = head + "connection: " + connection + "\r\n" }
     self.reply = HtStreaming
+    let _first = self.begun.try_send(true)
     let r = self.reader.conn.write(Bytes.from_text(head + "\r\n"))
     self.sent(r)
   }
@@ -1059,30 +1063,6 @@ impl HttpStreamHandler for HtWhole {
   }
 }
 
-// The same, with the handler run where its panic can be caught: `None` if it panicked.
-record HtGuarded {
-  call: fn(Request) -> Option[Response]
-}
-
-impl HttpStreamHandler for HtGuarded {
-  fn handle(self, inout exchange: HttpExchange) {
-    match exchange.body() {
-      Ok(body) => {
-        let call = self.call
-        let resp = match call(exchange.request with { body: body }) {
-          Some(r) => r
-          None => Response.text(500, body: "the handler failed\n").with_header(
-            "connection",
-            value: "close",
-          )
-        }
-        let _sent = exchange.respond(resp)
-      }
-      Err(_) => ()
-    }
-  }
-}
-
 // ---- server ----
 
 // How a server behaves. `header_timeout` bounds reading a request's line and headers (and the
@@ -1100,7 +1080,13 @@ pub record HttpServer {
   max_connections: Int
   // Return after this many requests; `None` serves for ever.
   max_requests: Option[Int]
-  isolate_panics: Bool
+  stop: Option[HttpStop]
+}
+
+// See `HttpServer.with_stop`.
+pub record HttpStop {
+  signal: Receiver[Bool]
+  limit: Duration
 }
 
 impl HttpServer {
@@ -1114,7 +1100,7 @@ impl HttpServer {
     max_requests_per_connection: 100,
     max_connections: 64,
     max_requests: None,
-    isolate_panics: false,
+    stop: None,
   )
 
   fn with_max_header(self, n: Int) -> HttpServer = self with { max_header_bytes: n }
@@ -1143,28 +1129,22 @@ impl HttpServer {
     requires n >= 0
   = self with { max_requests: Some(n) }
 
-  // Run each plain handler call inside an actor, so that a panic in it answers 500 and the
-  // server goes on. Such a handler may not block: no sockets, channels, `join` or `ask`.
-  fn with_panic_isolation(self) -> HttpServer = self with { isolate_panics: true }
+  // Stop when `signal` receives a value or closes: accept no more connections, close those that
+  // wait for a request, and give the requests in progress up to `limit` to end. Then `serve`
+  // returns. A handler that still runs is cancelled: the operation it is blocked in, or the next
+  // one that blocks, fails. One that only computes is waited for.
+  fn with_stop(self, signal: Receiver[Bool], limit: Duration) -> HttpServer = self with {
+    stop: Some(HttpStop(signal: signal, limit: limit)),
+  }
 
   // Serve on an already bound listener (bind to port 0 and read `port()` to pick a free port).
   // The listener's timeout is the server's to set.
   fn serve(self, l: TcpListener, handler: fn(Request) -> Response) -> Result[Unit, HttpError] {
-    ht_run(
-      self,
-      l: HtTcp(l: l),
-      handler: HtWhole(f: handler),
-      isolated: ht_isolate(self, f: handler),
-    )
+    ht_run(self, l: HtTcp(l: l), handler: HtWhole(f: handler))
   }
 
   fn serve_tls(self, l: TlsListener, handler: fn(Request) -> Response) -> Result[Unit, HttpError] {
-    ht_run(
-      self,
-      l: HtSecure(l: l),
-      handler: HtWhole(f: handler),
-      isolated: ht_isolate(self, f: handler),
-    )
+    ht_run(self, l: HtSecure(l: l), handler: HtWhole(f: handler))
   }
 
   // Like `serve`, with a handler that streams.
@@ -1172,21 +1152,13 @@ impl HttpServer {
     self,
     l: HtTcp(l: l),
     handler: handler,
-    isolated: None,
   )
 
   fn serve_stream_tls[H: HttpStreamHandler](self, l: TlsListener, handler: H) -> Result[Unit, HttpError] = ht_run(
     self,
     l: HtSecure(l: l),
     handler: handler,
-    isolated: None,
   )
-}
-
-fn ht_isolate(server: HttpServer, f: fn(Request) -> Response) -> Option[fn(Request) -> Response] = if server.isolate_panics {
-  Some(f)
-} else {
-  None
 }
 
 enum HtListener {
@@ -1249,31 +1221,31 @@ record HtBudget {
   left: fn() -> Bool
 }
 
-// Runs the handler of an isolating server; a panic fails the actor, not the server.
-actor HtIsolate {
-  var handler: Option[fn(Request) -> Response] = None
-
-  on ht_use(f: fn(Request) -> Response) {
-    handler = Some(f)
-  }
-
-  on ht_call(req: Request) -> Response {
-    match handler {
-      Some(f) => f(req)
-      None => Response.empty(500)
-    }
-  }
-
-  on ht_alive() -> Bool {
-    true
+// One accepted connection. It ends with its task, also when a panic unwinds it or the task never
+// starts, and the server is told that there is room for another.
+resource record HtGuard {
+  tcp: TcpStream
+  gone: Sender[Bool]
+  drop {
+    tcp.close()
+    gone.send(true)
   }
 }
 
-// Tells the server that a worker has ended, also when a panic unwinds it.
-resource record HtGuard {
-  gone: Sender[Bool]
+// One handler call. If a panic ends it before anything was sent, the client gets a 500; a
+// response already begun is cut short, which the client can tell. The panic itself is on
+// stderr (docs/parallel.md) and never goes to the client.
+resource record HtCall {
+  conn: HtConn
+  method: String
+  begun: Sender[Bool]
   drop {
-    gone.send(true)
+    if begun.try_send(true).is_ok() {
+      conn.clear_deadline()
+      let resp = Response.text(500, body: "the handler failed\n")
+      let _sent = ht_respond(conn, method: method, resp: resp, connection: "close")
+      ht_drain(conn)
+    }
   }
 }
 
@@ -1289,6 +1261,8 @@ fn ht_one[H: HttpStreamHandler](
   match ht_read_head(inout r, max_header: server.max_header_bytes, max_body: server.max_body_bytes) {
     Ok(head) => {
       c.clear_deadline()
+      let (begun, _held) = channel[Bool](capacity: 1)
+      let _call = HtCall(conn: c, method: head.request.method, begun: begun)
       // Looked up now: the budget may have been spent while the head was arriving.
       var x = HttpExchange(
         request: head.request,
@@ -1300,6 +1274,7 @@ fn ht_one[H: HttpStreamHandler](
         http10: head.http10,
         last: last or not head.keep or not left(),
         reply: HtWaiting,
+        begun: begun,
       )
       handler.handle(inout x)
       r = x.reader
@@ -1311,7 +1286,7 @@ fn ht_one[H: HttpStreamHandler](
         x.last = true
         match answer {
           Some(resp) => { let _sent = x.respond(resp) }
-          None => ()
+          None => { let _none = begun.try_send(true) }
         }
       }
       // A body nobody read, a response cut short or a failed write all end the connection.
@@ -1345,21 +1320,30 @@ fn ht_connection[H: HttpStreamHandler](server: HttpServer, c: HtConn, handler: H
   var served = 0
   c.set_timeout(server.io_timeout)
   while true {
-    // Nothing is owed to a client that sends nothing.
-    if r.pos >= r.buf.len() {
-      if served == 0 {
-        c.set_deadline(server.header_timeout)
-      } else {
-        c.set_timeout(server.idle_timeout)
-      }
-      let more = r.fill()
-      c.set_timeout(server.io_timeout)
-      match more {
-        Ok(got) => if not got { break }
+    // Nothing is owed to a client that sends nothing, so this wait ends early when the server
+    // stops. The first request's header time counts from the connection.
+    let limit = if served == 0 { server.header_timeout } else { server.idle_timeout }
+    var waited = 0.millis
+    var got = r.pos < r.buf.len()
+    while not got and waited < limit and left() {
+      let rest = limit.minus(waited)
+      let step = if rest < 250.millis { rest } else { 250.millis }
+      c.set_timeout(step)
+      match r.fill() {
+        Ok(more) => {
+          if not more { break }
+          got = true
+        }
+        Err(HtIo(error: e)) => {
+          if e.code() != "net.timeout" { break }
+          waited = waited.plus(step)
+        }
         Err(_) => break
       }
     }
-    if served > 0 or r.pos >= r.buf.len() { c.set_deadline(server.header_timeout) }
+    if not got { break }
+    c.set_timeout(server.io_timeout)
+    c.set_deadline(if served == 0 { limit.minus(waited) } else { server.header_timeout })
     if not claim() { break }
     served += 1
     let last = served >= server.max_requests_per_connection
@@ -1369,69 +1353,23 @@ fn ht_connection[H: HttpStreamHandler](server: HttpServer, c: HtConn, handler: H
   c.close()
 }
 
-fn ht_worker[H: HttpStreamHandler](
+// Serve one accepted connection, in a task of its own.
+fn ht_serve[H: HttpStreamHandler](
   server: HttpServer,
   l: HtListener,
+  tcp: TcpStream,
   handler: H,
-  isolated: Option[fn(Request) -> Response],
-  jobs: Receiver[TcpStream],
-  ready: Sender[Bool],
-  gone: Sender[Bool],
   budget: HtBudget,
 ) {
-  let guard = HtGuard(gone: gone)
-  var open = true
-  while open {
-    match isolated {
-      None => {
-        ready.send(true)
-        match jobs.recv() {
-          Some(tcp) => match l.open(tcp, server: server) {
-            Some(c) => ht_connection(server, c: c, handler: handler, budget: budget)
-            None => tcp.close()
-          }
-          None => { open = false }
-        }
-      }
-      Some(f) => {
-        // One actor serves until a handler call fails it; then the scope ends and another
-        // scope starts a fresh one.
-        open = scope(deadline: none) { s =>
-          let isolate = s.start(HtIsolate())
-          isolate.send(ht_use(f))
-          let call: fn(Request) -> Option[Response] = fn(req) => match isolate.ask(ht_call(req)) {
-            Ok(resp) => Some(resp)
-            Err(_) => None
-          }
-          let guarded = HtGuarded(call: call)
-          var more = true
-          var alive = true
-          while more and alive {
-            ready.send(true)
-            match jobs.recv() {
-              Some(tcp) => match l.open(tcp, server: server) {
-                Some(c) => ht_connection(server, c: c, handler: guarded, budget: budget)
-                None => tcp.close()
-              }
-              None => { more = false }
-            }
-            alive = isolate.ask(ht_alive()).is_ok()
-          }
-          more
-        }
-      }
-    }
+  match l.open(tcp, server: server) {
+    Some(c) => ht_connection(server, c: c, handler: handler, budget: budget)
+    None => ()
   }
 }
 
-// Accept connections and hand each to an idle worker, until the request budget is spent.
-fn ht_run[H: HttpStreamHandler](
-  server: HttpServer,
-  l: HtListener,
-  handler: H,
-  isolated: Option[fn(Request) -> Response],
-) -> Result[Unit, HttpError] {
-  let workers = server.max_connections
+// Accept connections and serve each in an isolated task, until the request budget is spent or
+// the server is told to stop.
+fn ht_run[H: HttpStreamHandler](server: HttpServer, l: HtListener, handler: H) -> Result[Unit, HttpError] {
   // How long the accept loop waits before it looks whether it is done.
   l.set_timeout(20.millis)
   let failure = scope(deadline: none) { s =>
@@ -1449,55 +1387,63 @@ fn ht_run[H: HttpStreamHandler](
       left: fn() => state.ask(ht_left()).or(false),
     )
     let left = budget.left
-    let (jobs_tx, jobs_rx) = channel[TcpStream](capacity: workers)
-    let (ready_tx, ready_rx) = channel[Bool](capacity: workers)
-    let (gone_tx, gone_rx) = channel[Bool](capacity: workers)
-    if left() {
-      for i in 0..<workers {
-        let _task = s.spawn(
-          fn() => ht_worker(
-            server,
-            l: l,
-            handler: handler,
-            isolated: isolated,
-            jobs: jobs_rx,
-            ready: ready_tx,
-            gone: gone_tx,
-            budget: budget,
-          ),
-        )
+    // Room for every connection, so that telling the server of one's end never waits.
+    let (gone_tx, gone_rx) = channel[Bool](capacity: server.max_connections)
+    let (late_tx, late_rx) = channel[Bool](capacity: 1)
+    match server.stop {
+      Some(stop) => {
+        let _watch = s.spawn(fn() {
+          let _told = stop.signal.recv()
+          state.send(ht_budget(0))
+          select {
+            after stop.limit => {}
+          }
+          late_tx.send(true)
+        })
       }
+      None => ()
     }
     var failed: Option[NetError] = None
-    var idle = false
+    var open = 0
     var running = true
     while running and left() {
-      // A worker that ends while the server accepts has panicked: stop, and let the scope
-      // raise it.
-      select {
-        _ from gone_rx => { running = false }
-        _ from ready_rx => { idle = true }
-        after 20.millis => {}
-      }
-      while idle and running and left() {
+      if open >= server.max_connections {
+        select {
+          _ from gone_rx => { open -= 1 }
+          after 20.millis => {}
+        }
+      } else {
         match l.accept() {
-          Ok(c) => {
-            jobs_tx.send(c)
-            idle = false
+          Ok(tcp) => {
+            open += 1
+            let guard = HtGuard(tcp: tcp, gone: gone_tx)
+            let _task = s.spawn_isolated(
+              fn() => ht_serve(server, l: l, tcp: guard.tcp, handler: handler, budget: budget),
+            )
           }
           Err(e) => if e.code() != "net.timeout" {
             failed = Some(e)
             running = false
-          } else {
-            select {
-              _ from gone_rx => { running = false }
-              after 0.millis => {}
-            }
+          }
+        }
+        var more = true
+        while more {
+          select {
+            _ from gone_rx => { open -= 1 }
+            after 0.millis => { more = false }
           }
         }
       }
     }
-    jobs_tx.close()
+    // The requests in progress end by themselves, or when the time to stop is over.
+    while open > 0 {
+      select {
+        _ from gone_rx => { open -= 1 }
+        _ from late_rx => { open = 0 }
+        closed => { open = 0 }
+      }
+    }
+    s.cancel()
     failed
   }
   match failure {

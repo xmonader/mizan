@@ -86,10 +86,12 @@ static _Thread_local int64_t mz_depth;
 typedef struct { V *slot; const char *site; } MzOwn;
 typedef struct { MzOwn *a; int64_t n, cap; } MzDS;
 static _Thread_local MzDS mz_ds;
+typedef struct MzRegion MzRegion;
 typedef struct MzCatch {
     jmp_buf jb;
     struct MzCatch *prev;
     int64_t depth, ds;
+    MzRegion *reg;
 #ifdef __wasm__
     /* wasm cannot jump: what a panic does instead (wasm_tasks.c) */
     int kind, arg;
@@ -99,13 +101,15 @@ typedef struct MzCatch {
 } MzCatch;
 static _Thread_local MzCatch *mz_catch_top;
 static _Thread_local char *mz_caught;
+/* The region of the running task (below); NULL for a task whose panic is not contained. */
+static _Thread_local MzRegion *mz_reg;
 #ifdef __wasm__
 enum { MZ_CK_JUMP, MZ_CK_SCOPE, MZ_CK_TASK, MZ_CK_TRY, MZ_CK_PAR };
-static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; c->ds = mz_ds.n; c->kind = MZ_CK_JUMP; mz_catch_top = c; }
+static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; c->ds = mz_ds.n; c->reg = mz_reg; c->kind = MZ_CK_JUMP; mz_catch_top = c; }
 /* The catcher of a scope body: a panic in the body ends the scope, then goes on outwards. */
 static void mz_catch_scope(MzCatch *c, void *scope, const char *site) { c->kind = MZ_CK_SCOPE; c->scope = scope; c->site = site; }
 #else
-static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; c->ds = mz_ds.n; mz_catch_top = c; }
+static void mz_catch_push(MzCatch *c) { c->prev = mz_catch_top; c->depth = mz_depth; c->ds = mz_ds.n; c->reg = mz_reg; mz_catch_top = c; }
 #endif
 static void mz_catch_pop(MzCatch *c) { mz_catch_top = c->prev; }
 static V mz_c_smap(V r, V xs, V f, const char *site, int res);
@@ -170,10 +174,12 @@ static inline int64_t mz_toi(V v) { return v.t == T_INT ? v.u.i : 0; }
 #define MZ_RC_DEC(o) (--(o)->rc)
 #define MZ_RC_ACQ(o) ((o)->rc)
 #endif
+static void mz_dup_shared(V v);
+static void mz_drop_shared(V v);
 static inline V mz_dup(V v) {
     if (ISHEAP(v)) {
         int64_t rc = MZ_RC_LOAD(v.u.o);
-        if (rc > 0) { if (rc < MZ_SHARED) v.u.o->rc = rc + 1; else MZ_RC_INC(v.u.o); }
+        if (rc > 0) { if (rc < MZ_SHARED) v.u.o->rc = rc + 1; else mz_dup_shared(v); }
     }
     return v;
 }
@@ -183,31 +189,167 @@ static inline void mz_drop(V v) {
         int64_t rc = MZ_RC_LOAD(v.u.o);
         if (rc <= 0) return;
         if (rc < MZ_SHARED) { v.u.o->rc = rc - 1; if (rc == 1) mz_free(v); }
-        else if (MZ_RC_DEC(v.u.o) == MZ_SHARED) mz_free(v);
+        else mz_drop_shared(v);
     }
 }
-/* Only this reference points to `o`, so it may be changed in place. An object that was shared and
- * is down to one reference belongs to one task again: it goes back to a plain count, so that what
- * is stored into it now is marked when it crosses next (`mz_share` stops at shared objects). */
+/* Only this reference points to `o`, so it may be changed in place. An object that was shared
+ * and has one reference left goes back to its task: a changed object can hold unshared values,
+ * and a shared one never does (`mz_share`). In a region it is copied instead, because the region
+ * cannot free the memory of an object made elsewhere. */
 static inline int mz_uniq(MzObj *o) {
     int64_t rc = MZ_RC_ACQ(o);
     if (rc == 1) return 1;
-    if (rc != MZ_SHARED + 1) return 0;
+    if (rc != MZ_SHARED + 1 || mz_reg) return 0;
     o->rc = 1;
     return 1;
 }
 /* Small operations on operands of statically known type, inlined into the generated code. */
 #define MZ_INLINE static inline __attribute__((always_inline, unused))
 
-static void *mz_alloc(size_t n) {
+/* ---------- memory, and the regions of contained tasks (docs/parallel.md) ----------
+ *
+ * A panic leaves C frames by `longjmp`, so the references they held are never dropped. For a
+ * panic that ends the program that does not matter. A task whose panic is contained
+ * (`s.spawn_isolated`, and every task below one) therefore has a region, which knows what to
+ * release when its frames are gone:
+ *
+ * - every block the task allocated and still owns alone, on a doubly linked list. Such a block
+ *   has a header of `MZ_HDR` bytes, so its address is 8 modulo 16, where those of `malloc` are
+ *   multiples of 16: that is how `free` and `realloc` tell the two apart.
+ * - how many references to each *shared* object the task holds, in its frames and in its own
+ *   objects together (the ledger). References inside shared objects belong to those objects.
+ *
+ * An object that crosses to another task leaves the list and enters the ledger (`mz_share`);
+ * `mz_give` and `mz_got` move a reference out of and into the running task. At the end of the
+ * task the region drops the references of the ledger and frees the blocks of the list. A task
+ * without a region pays one test per allocation. State of the runtime itself, which outlives
+ * tasks or is freed by others, comes from `mz_galloc` and is never in a region. */
+typedef struct MzBlk { struct MzBlk *prev, *next; } MzBlk;
+#define MZ_HDR 24
+#define MZ_TRACKED(p) (((uintptr_t)(p) & 15) == 8)
+#define MZ_BLK(p) ((MzBlk *)((char *)(p) - MZ_HDR))
+typedef struct { MzObj *o; int64_t n; int t; } MzLed;
+struct MzRegion {
+    MzBlk head;
+    MzLed *e;    /* in the order the task first held them */
+    int32_t *ix; /* hash index into `e`: 0 empty, else position + 1 */
+    int64_t n, cap;
+};
+static void mz_oom(void) { fflush(stdout); fputs("panic: out of memory\n", stderr); exit(1); }
+static void *mz_galloc(size_t n) {
     void *p = malloc(n ? n : 1);
-    if (!p) { fflush(stdout); fputs("panic: out of memory\n", stderr); exit(1); }
+    if (!p) mz_oom();
     return p;
 }
-static void *mz_realloc(void *q, size_t n) {
-    void *p = realloc(q, n ? n : 1);
-    if (!p) { fflush(stdout); fputs("panic: out of memory\n", stderr); exit(1); }
+/* NULL when the memory cannot be had. */
+static void *mz_try_alloc(size_t n) {
+    if (!mz_reg) return malloc(n ? n : 1);
+    MzBlk *b = n <= PTRDIFF_MAX - MZ_HDR ? malloc(n + MZ_HDR) : NULL;
+    if (!b) return NULL;
+    b->prev = &mz_reg->head; b->next = mz_reg->head.next;
+    b->next->prev = b; b->prev->next = b;
+    return (char *)b + MZ_HDR;
+}
+static void *mz_region_alloc(size_t n) {
+    void *p = mz_try_alloc(n);
+    if (!p) mz_oom();
     return p;
+}
+static inline void *mz_alloc(size_t n) { return mz_reg ? mz_region_alloc(n) : mz_galloc(n); }
+static void mz_unlink(MzBlk *b) { b->prev->next = b->next; b->next->prev = b->prev; b->prev = b->next = b; }
+static inline void mz_release(void *p) {
+    if (MZ_TRACKED(p)) { mz_unlink(MZ_BLK(p)); p = MZ_BLK(p); }
+    free(p);
+}
+/* A block stays in the region it is in, or in none. */
+static void *mz_realloc(void *q, size_t n) {
+    if (!q) return mz_alloc(n);
+    if (MZ_TRACKED(q)) {
+        if (n > PTRDIFF_MAX - MZ_HDR) mz_oom();
+        MzBlk *b = MZ_BLK(q);
+        int alone = b->next == b;
+        b = realloc(b, n + MZ_HDR);
+        if (!b) mz_oom();
+        if (alone) b->prev = b->next = b;
+        else { b->prev->next = b; b->next->prev = b; }
+        return (char *)b + MZ_HDR;
+    }
+    void *p = realloc(q, n ? n : 1);
+    if (!p) mz_oom();
+    return p;
+}
+static void *mz_grealloc(void *q, size_t n) { return q ? mz_realloc(q, n) : mz_galloc(n); }
+#define free(p) mz_release(p)
+
+static MzRegion *mz_region_new(void) {
+    MzRegion *r = mz_galloc(sizeof *r);
+    memset(r, 0, sizeof *r);
+    r->head.prev = r->head.next = &r->head;
+    return r;
+}
+static uint64_t mz_led_hash(MzObj *o) { uint64_t h = ((uint64_t)(uintptr_t)o >> 3) * 0x9E3779B97F4A7C15u; return h ^ (h >> 32); }
+/* The running task holds `d` more references to the shared object of `v`. */
+static void mz_led(V v, int64_t d) {
+    MzRegion *r = mz_reg;
+    if (r->cap) {
+        uint64_t m = (uint64_t)r->cap * 2 - 1;
+        for (uint64_t i = mz_led_hash(v.u.o) & m; r->ix[i]; i = (i + 1) & m) {
+            MzLed *e = &r->e[r->ix[i] - 1];
+            /* an entry without references may name an object freed since: its address is reused */
+            if (e->o == v.u.o) { e->n += d; e->t = v.t; return; }
+        }
+    }
+    if (r->n == r->cap) {
+        int64_t live = 0;
+        for (int64_t i = 0; i < r->n; i++) if (r->e[i].n) r->e[live++] = r->e[i];
+        r->n = live;
+        if (live * 2 >= r->cap) {
+            r->cap = r->cap ? r->cap * 2 : 16;
+            if (r->cap > INT32_MAX / 4) mz_oom();
+            r->e = mz_grealloc(r->e, (size_t)r->cap * sizeof *r->e);
+            r->ix = mz_grealloc(r->ix, (size_t)r->cap * 2 * sizeof *r->ix);
+        }
+        memset(r->ix, 0, (size_t)r->cap * 2 * sizeof *r->ix);
+        uint64_t m = (uint64_t)r->cap * 2 - 1;
+        for (int64_t k = 0; k < r->n; k++) {
+            uint64_t i = mz_led_hash(r->e[k].o) & m;
+            while (r->ix[i]) i = (i + 1) & m;
+            r->ix[i] = (int32_t)(k + 1);
+        }
+    }
+    uint64_t m = (uint64_t)r->cap * 2 - 1, i = mz_led_hash(v.u.o) & m;
+    while (r->ix[i]) i = (i + 1) & m;
+    r->e[r->n] = (MzLed){v.u.o, d, v.t};
+    r->ix[i] = (int32_t)++r->n;
+}
+static inline int mz_is_shared(V v) { return ISHEAP(v) && MZ_RC_LOAD(v.u.o) >= MZ_SHARED; }
+/* A reference to a shared object leaves the running task (into a channel, a message, a result),
+ * or comes to it. */
+static void mz_give(V v) { if (mz_reg && mz_is_shared(v)) mz_led(v, -1); }
+static V mz_got(V v) { if (mz_reg && mz_is_shared(v)) mz_led(v, 1); return v; }
+static void mz_dup_shared(V v) { MZ_RC_INC(v.u.o); if (mz_reg) mz_led(v, 1); }
+/* The children of a shared object are its own, not the running task's. */
+static void mz_drop_shared(V v) {
+    MzRegion *r = mz_reg;
+    if (r) mz_led(v, -1);
+    if (MZ_RC_DEC(v.u.o) == MZ_SHARED) { mz_reg = NULL; mz_free(v); mz_reg = r; }
+}
+/* Drop a reference that belongs to the runtime, not to the running task. */
+static void mz_drop_own(V v) { MzRegion *r = mz_reg; mz_reg = NULL; mz_drop(v); mz_reg = r; }
+/* Release what the task of `r` still held; its frames are gone (or done), and `r` is not the
+ * running region any more. */
+static void mz_region_end(MzRegion *r) {
+    MzRegion *cur = mz_reg;
+    mz_reg = NULL;
+    for (int64_t i = 0; i < r->n; i++) {
+#ifdef MZ_REGION_CHECK
+        if (r->e[i].n < 0) { fprintf(stderr, "region: %lld references to a value of type %d\n", (long long)r->e[i].n, r->e[i].t); abort(); }
+#endif
+        for (int64_t k = r->e[i].n; k > 0; k--) { V v; v.t = r->e[i].t; v.u.o = r->e[i].o; mz_drop(v); }
+    }
+    while (r->head.next != &r->head) { MzBlk *b = r->head.next; free((char *)b + MZ_HDR); }
+    free(r->e); free(r->ix); free(r);
+    mz_reg = cur;
 }
 
 /* ---------- string builder ---------- */
@@ -225,6 +367,13 @@ static void sb_puts(MzSB *b, const char *s) { sb_put(b, s, strlen(s)); }
 static void sb_ch(MzSB *b, char c) { sb_put(b, &c, 1); }
 static void sb_i64(MzSB *b, int64_t i) { char t[32]; int k = snprintf(t, sizeof t, "%lld", (long long)i); sb_put(b, t, (size_t)k); }
 static char *sb_cstr(MzSB *b) { sb_ch(b, 0); b->n--; return b->p; }
+/* The text of `b` outside any region, and `b` freed. */
+static char *mz_sb_keep(MzSB *b) {
+    char *p = mz_galloc(b->n + 1);
+    memcpy(p, b->p, b->n); p[b->n] = 0;
+    free(b->p);
+    return p;
+}
 
 static MzStr *mz_str_alloc(int64_t n) {
     MzStr *s = mz_alloc(sizeof(MzStr) + (size_t)n + 1);
@@ -552,7 +701,7 @@ static void mz_rdrop(V v, const char *site) {
 static void mz_own(V *slot, const char *site) {
     if (mz_ds.n == mz_ds.cap) {
         mz_ds.cap = mz_ds.cap ? mz_ds.cap * 2 : 64;
-        mz_ds.a = mz_realloc(mz_ds.a, (size_t)mz_ds.cap * sizeof *mz_ds.a);
+        mz_ds.a = mz_grealloc(mz_ds.a, (size_t)mz_ds.cap * sizeof *mz_ds.a);
     }
     mz_ds.a[mz_ds.n].slot = slot; mz_ds.a[mz_ds.n].site = site; mz_ds.n++;
 }
@@ -754,19 +903,21 @@ static MZ_NORET void mz_die(MzSB *b) {
        own. */
     while (mz_catch_top && mz_catch_top->kind != MZ_CK_JUMP) {
         MzCatch *c = mz_catch_top;
+        mz_reg = c->reg;
         mz_unwind(c->ds, b);
         mz_catch_top = c->prev;
         mz_depth = c->depth;
         if (c->kind == MZ_CK_PAR) continue;
-        mz_ss_unwind(c, sb_cstr(b));
+        mz_ss_unwind(c, mz_sb_keep(b));
     }
 #endif
     if (mz_catch_top) {
         MzCatch *c = mz_catch_top;
+        mz_reg = c->reg;
         mz_unwind(c->ds, b);
         mz_catch_top = c->prev;
         mz_depth = c->depth;
-        mz_caught = sb_cstr(b);
+        mz_caught = mz_sb_keep(b);
         longjmp(c->jb, 1);
     }
     mz_unwind(0, b);
@@ -2123,7 +2274,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
 #endif
     MzVec *a = mz_vec_new(argc);
-    for (int i = 1; i < argc; i++) mz_vec_push(a, mz_cstr(argv[i]));
+    for (int i = 1; i < argc; i++) mz_vec_push(a, mz_str_imm(argv[i], (int64_t)strlen(argv[i])));
     a->h.rc = -1;
     mz_args_v = mz_obj(T_ARGS, a);
 #ifdef MZ_THREADS

@@ -1,0 +1,74 @@
+// What a contained panic leaves behind: resources of the task, of a task inside it and one moved
+// into it drop once, innermost first; a channel, an actor and stdout go on working.
+// expect-output: drop deep
+// expect-output: drop own
+// expect-output: drop moved
+// expect-output: contained: index 7 is out of bounds for a list of length 2
+// expect-output: [1, 2, 3] [4]
+// expect-output: count 111
+// expect-output: done
+// expect-stderr: panic: index 7 is out of bounds for a list of length 2
+// expect-stderr: = contained in task #1
+module main
+
+resource record Guard {
+  name: String
+  out: Out
+
+  drop {
+    let _ = out.print_line("drop ${name}")
+  }
+}
+
+actor Counter {
+  var n: Int = 0
+
+  on add(k: Int) {
+    n = n + k
+  }
+
+  on get() -> Int {
+    n
+  }
+}
+
+fn pick(xs: List[Int], i: Int) -> Int = xs[i]
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let (tx, rx) = channel[List[Int]](capacity: 4)
+  scope(deadline: none) { s =>
+    let c = s.start(Counter())
+    let g = Guard(name: "moved", out: sys.out)
+    let t = s.spawn_isolated(fn() {
+      let own = Guard(name: "own", out: sys.out)
+      c.send(add(k: 1))
+      tx.send([1, 2, 3])
+      let r = scope(deadline: none) { inner =>
+        let u = inner.spawn(fn() {
+          let deep = Guard(name: "deep", out: sys.out)
+          c.send(add(k: 10))
+          pick([1, 2], i: 7)
+        })
+        let _ = sys.out.print_line("not reached ${u.join()}")
+        1
+      }
+      let _ = sys.out.print_line(g.name)
+      r
+    })
+    match t.join() {
+      Ok(n) => { let _ = sys.out.print_line("ok ${n}") }
+      Err(p) => { let _ = sys.out.print_line("contained: ${p.message}") }
+    }
+    tx.send([4])
+    match (rx.recv(), rx.recv()) {
+      (Some(a), Some(b)) => { let _ = sys.out.print_line("${a} ${b}") }
+      _ => {}
+    }
+    c.send(add(k: 100))
+    match c.ask(get()) {
+      Ok(n) => { let _ = sys.out.print_line("count ${n}") }
+      Err(e) => { let _ = sys.out.print_line("${e}") }
+    }
+  }
+  sys.out.print_line("done")
+}

@@ -735,7 +735,7 @@ impl<'a> Gen<'a> {
                 g.descs.insert(format!("V:{}.{}", e.name, v.name), k);
             }
         }
-        for (key, var) in [("R:IoError", "mz_ioerror_desc"), ("R:Full", "mz_full_desc"), ("V:AskError.Failed", "mz_askfail_desc")] {
+        for (key, var) in [("R:IoError", "mz_ioerror_desc"), ("R:Full", "mz_full_desc"), ("V:AskError.Failed", "mz_askfail_desc"), ("R:TaskPanic", "mz_taskpanic_desc")] {
             if let Some(k) = g.descs.get(key) {
                 let _ = writeln!(g.c_init, "    {var} = {};", g.desc_names[*k]);
             }

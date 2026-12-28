@@ -540,7 +540,7 @@ impl<'a> Ck<'a> {
                 "std.path" => &["Path"],
                 "std.cli" => &["Args"],
                 "std.io" => &["Out", "IoError", "System"],
-                "std.concurrent" => &["Scope", "Task", "AskError", "Duration"],
+                "std.concurrent" => &["Scope", "Task", "AskError", "TaskPanic", "Duration"],
                 "std.time" => &["Clock", "Duration"],
                 "std.rand" => &["Rng", "SecureRandom"],
                 "std.env" => &["Env"],
@@ -3670,6 +3670,12 @@ impl<'a> Ck<'a> {
                 let t = self.fresh();
                 (vec![f(vec![], t.clone())], Task(Box::new(t)))
             }
+            // A task whose panic is a value for whoever joins it (docs/parallel.md).
+            (Named(n, _), "spawn_isolated") if n == "Scope" => {
+                let t = self.fresh();
+                (vec![f(vec![], t.clone())], Task(Box::new(Ty::result(t, named("TaskPanic")))))
+            }
+            (Named(n, _), "cancel") if n == "Scope" => (vec![], Unit),
             (Named(n, _), "map") if n == "Scope" => {
                 if args.len() != 2 || args.iter().any(|a| a.name.is_some()) {
                     self.err("M0202", e.span, "`s.map` takes a list and a function");
