@@ -1,0 +1,20 @@
+// A message carries copies, so a handler cannot change its sender's variable.
+// expect-error: M0208
+module main
+
+actor Counter {
+  var n: Int = 0
+
+  on add(inout into: List[Int], x: Int) {
+    n += x
+    into.push(n)
+  }
+}
+
+fn main() {
+  scope(deadline: none) { s =>
+    var xs = [1]
+    let c = s.start(Counter())
+    c.send(add(inout xs, x: 2))
+  }
+}

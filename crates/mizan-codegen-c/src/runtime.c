@@ -336,7 +336,8 @@ static V mz_fn_imm(MzFnPtr fn) { V v = mz_closure(fn, 0, NULL); v.u.o->rc = -1; 
 /* ---------- `dyn Trait` values (docs/dyn.md) ----------
  * A box holding a value and the vtable of its type's impl of the trait: one generic function
  * pointer per trait method, in declaration order, each cast back to its exact type at the call.
- * The box is never written after it is made (methods take `self` by value), so copies share it. */
+ * Copies share the box; an `inout self` method changes the value inside after making the box
+ * unique (`mz_mut_dyn`). */
 typedef V (*MzAnyFn)(void);
 typedef struct MzVt { const char *tname; const MzAnyFn *m; } MzVt;
 typedef struct { MzObj h; const MzVt *vt; V v; } MzDyn;
@@ -348,6 +349,16 @@ static V mz_dyn(const MzVt *vt, V x) {
 }
 /* The value inside an owned `dyn` value, owned; the box is released. */
 static V mz_undyn(V d) { V x = mz_dup(DYN(d)->v); mz_drop(d); return x; }
+/* The place of the value inside `*p`, whose box is made unique first. */
+static V *mz_mut_dyn(V *p) {
+    MzDyn *d = DYN(*p);
+    if (!mz_uniq(&d->h)) {
+        V c = mz_dyn(d->vt, mz_dup(d->v));
+        mz_drop(*p);
+        *p = c;
+    }
+    return &DYN(*p)->v;
+}
 
 static void mz_free(V v) {
     switch (v.t) {

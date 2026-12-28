@@ -9,6 +9,7 @@ impl<'a> Gen<'a> {
     fn dyn_shims(&mut self) {
         self.shim("mzl_dyn", "void mzl_dyn(V *o, const MzVt *vt, V *x) { *o = mz_dyn(vt, *x); }".into(), "declare void @mzl_dyn(ptr, ptr, ptr)".into());
         self.shim("mzl_undyn", "void mzl_undyn(V *o, V *d) { *o = mz_undyn(*d); }".into(), "declare void @mzl_undyn(ptr, ptr)".into());
+        self.shim("mzl_mut_dyn", "V *mzl_mut_dyn(V *p) { return mz_mut_dyn(p); }".into(), "declare ptr @mzl_mut_dyn(ptr)".into());
         self.shim("mzl_dyn_fn", "void *mzl_dyn_fn(V *d, int i) { return (void *)DYN(*d)->vt->m[i]; }".into(), "declare ptr @mzl_dyn_fn(ptr, i32)".into());
     }
 
@@ -107,8 +108,14 @@ impl<'a> Gen<'a> {
         self.sigs.insert(c.clone(), Sig { params: vec![Rep::P; n], ret: Rep::P });
         let saved = std::mem::take(&mut self.fx);
         let fp = self.ins(&format!("call ptr @mzl_dyn_fn(ptr %a0, i32 {idx})"));
-        let recv = self.tmpv();
-        self.emit(&format!("call void @mzl_undyn(ptr {recv}, ptr %a0)"));
+        // An `inout self` receiver is the value inside the caller's box, changed in place.
+        let recv = if m.params[0].inout {
+            self.ins("call ptr @mzl_mut_dyn(ptr %a0)")
+        } else {
+            let r = self.tmpv();
+            self.emit(&format!("call void @mzl_undyn(ptr {r}, ptr %a0)"));
+            r
+        };
         let argv = format!("%argv{}", self.next());
         let _ = writeln!(self.fx.decls, "  {argv} = alloca [{n} x ptr], align 8");
         for j in 0..n {
@@ -130,13 +137,7 @@ impl<'a> Gen<'a> {
         let Some((d, c)) = self.dyn_thunk(tr, name) else {
             return self.unsup("M1300", e.span, &format!("the method `{name}` of `dyn {tr}`"));
         };
-        if is_static {
-            return self.call_decl(e, d, &c, None, args);
-        }
-        let sv = self.expr(recv);
-        let later = args.iter().any(|a| a.inout || self.has_mut(&a.value));
-        let sv = if later { self.own(sv) } else { sv };
-        self.call_decl(e, d, &c, Some(sv), args)
+        self.call_decl(e, d, &c, if is_static { None } else { Some(recv) }, args)
     }
 
     /// `T.m` as a function value, with `T` a `dyn` type.
