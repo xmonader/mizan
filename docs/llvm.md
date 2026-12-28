@@ -90,7 +90,7 @@ binary, and requires stdout, stderr and exit status to equal `mizan run` exactly
 rejects must be rejected with an `M1300`-range diagnostic. It is skipped with a note when clang, opt or
 llvm-link is missing. It prints its counts and every rejected program. Now:
 
-- **309 programs compiled and matched the interpreter at -O0 and -O2, 0 mismatches**, including
+- **357 programs compiled and matched the interpreter at -O0 and -O2, 0 mismatches**, including
   every concurrent program (tasks, actors, channels, `select`, deadlines, deadlock report, `par_map`),
   every `dyn Trait` program, every runnable resource program (`tests/conformance` 180-190 and 250-259:
   moves, drops, stores into fields and elements, generic functions over resources, drops on panic and
@@ -100,7 +100,7 @@ llvm-link is missing. It prints its counts and every rejected program. Now:
   rejected.
 - **2 rejected**, with `M1300` that the C backend compiles: `162_generic_impls.mz` (a method of a generic impl)
   and `164_from_in_try.mz` (an error conversion through `From` in `?`).
-- 61 programs are not run: they expect a compile error or are `mizan test` programs.
+- 77 programs are not run: they expect a compile error or are `mizan test` programs.
 
 The differential test runs every binary with `MIZAN_SCHEDULE=deterministic`. At v0.7 the counts were
 134 matched and 20 rejected.
@@ -115,12 +115,10 @@ an LLVM executable too.
 docs/native.md has the table of `bench/` for both backends, measured in one session with
 `bench/run.sh`. Reading it:
 
-- **fib, ints, lists, closures, strings**: a tie, within the noise of the machine. Both backends hold
-  scalars of known type unboxed, and `opt` and gcc inline the same bounds checks and uniqueness tests.
-- **bytes, compress**: LLVM is faster, by about a fifth in `compress`, though it executes as many instructions
-  as the C backend's program.
-- **maps, loops**: the C backend is faster; the time is the runtime's own work, compiled by gcc there
-  and by clang here.
+- **Most programs**: within a tenth or so of each other, about the noise of the machine. Both backends
+  hold scalars of known type unboxed, and `opt` and gcc inline the same bounds checks and uniqueness tests.
+- **records**: LLVM is a little faster; **loops**: the C backend is faster by about a quarter, where the
+  time is the runtime's own work, compiled by gcc there and by clang here.
 - **`bench/par_map.mz`** (1 M elements, 200 iterations each) with `MIZAN_THREADS=1`: 0.76 s of user time in C and 0.90 s
   here. The interpreter runs `par_map` sequentially (docs/parallel.md).
 - `-O0` is the IR exactly as emitted: every value goes through an `alloca` and every bridge call is a

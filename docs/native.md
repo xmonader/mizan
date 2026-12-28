@@ -175,7 +175,7 @@ printing a capability shows (`<Rng(1)>`) follow the order in which tasks created
 It is skipped with a note when no C compiler is found. It prints its counts and every rejected
 program. The binaries run with `MIZAN_SCHEDULE=deterministic`. Now:
 
-- **311 programs compiled and matched the interpreter, 0 mismatches**, including every concurrent
+- **359 programs compiled and matched the interpreter, 0 mismatches**, including every concurrent
   program (tasks, `map_result`, task panics, actors and their invariants and failures, deadlines,
   `select`, the deadlock report, cancellation, `par_map`), every resource program (drops on panic
   and cancellation among them), the networking programs
@@ -183,7 +183,7 @@ program. The binaries run with `MIZAN_SCHEDULE=deterministic`. Now:
   UTF-8), the capability programs (`tests/stdlib/35`-`45`, `53`, `103`-`114`) and the TLS programs (`tests/stdlib/90`-`92`, a TLS 1.3 server and client and HTTPS in
   one program, `tests/conformance/201`).
 - none is rejected as unsupported.
-- 61 programs are not run: they expect a compile error or are `mizan test` programs.
+- 77 programs are not run: they expect a compile error or are `mizan test` programs.
 
 `crates/mizan-cli/tests/net.rs` runs each of its programs (TCP echo between tasks, UDP, HTTP
 client and server in one program, chunked bodies from a Rust server, 400/413/431 from a Mizan
@@ -193,21 +193,21 @@ output from all three.
 ## Benchmarks
 
 The programs in `bench/`, built and timed by `bench/run.sh`: user CPU time of the whole process, the
-smallest of three runs on a loaded 12-core x86-64 machine (GCC 13.3, LLVM 18.1.3). `mizan run`
+smallest of five runs on a shared 12-core x86-64 machine (GCC 13.3, LLVM 18.1.3). `mizan run`
 takes 2.0 s for `fib` and 1.8 s for `loops`.
 
 | Program | C backend `--release` | LLVM `-O2` |
 |---|---|---|
-| `ints`: Collatz chains, primes by trial division, xorshift on `UInt32` | 195 ms | 197 ms |
-| `lists`: a sieve of 2 000 000, a 120 x 120 matrix product, an insertion sort | 72 ms | 81 ms |
-| `bytes`: reading, writing and pushing `Bytes` | 190 ms | 168 ms |
-| `records`: fields of records in a list, `with` | 229 ms | 218 ms |
-| `strings`: interpolation, 60 000 appends, `split`, `join` | 135 ms | 141 ms |
-| `maps`: insert, look up, update, remove, iterate, 30 000 keys | 247 ms | 320 ms |
-| `closures`: pipelines over 200 000 elements, `Option` chains | 128 ms | 140 ms |
-| `compress`: `std.compress` over 4 MB | 1375 ms | 1062 ms |
-| `loops`: 1 M `push`, `for` with map updates, a `map`/`with` pipeline | 83 ms | 98 ms |
-| `fib`: `fib(30)`, 1.3 M checked calls | 6 ms | 7 ms |
+| `ints`: Collatz chains, primes by trial division, xorshift on `UInt32` | 137 ms | 133 ms |
+| `lists`: a sieve of 2 000 000, a 120 x 120 matrix product, an insertion sort | 40 ms | 36 ms |
+| `bytes`: reading, writing and pushing `Bytes` | 125 ms | 136 ms |
+| `records`: fields of records in a list, `with` | 139 ms | 121 ms |
+| `strings`: interpolation, 60 000 appends, `split`, `join` | 69 ms | 70 ms |
+| `maps`: insert, look up, update, remove, iterate, 30 000 keys | 161 ms | 168 ms |
+| `closures`: pipelines over 200 000 elements, `Option` chains | 66 ms | 69 ms |
+| `compress`: `std.compress` over 4 MB | 767 ms | 763 ms |
+| `loops`: 1 M `push`, `for` with map updates, a `map`/`with` pipeline | 70 ms | 94 ms |
+| `fib`: `fib(30)`, 1.3 M checked calls | 4 ms | 5 ms |
 
 Every check stays on: overflow, bounds, contracts, copy on write.
 
