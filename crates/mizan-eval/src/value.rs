@@ -219,13 +219,15 @@ fn cmp_seq<'v, 'a: 'v>(a: impl Iterator<Item = &'v Value<'a>>, b: impl Iterator<
 }
 
 /// The total order on values: records by their fields in order, enums by the position of the
-/// variant and then its fields, floats with `total_cmp`. Values whose type gives an `order_key`
+/// variant and then its fields, floats with `total_cmp` except that every NaN is the same and
+/// comes last (its sign depends on how it was computed). Values whose type gives an `order_key`
 /// are replaced by it before they get here (`Interp::order_form`).
 pub fn cmp_values<'a>(a: &Value<'a>, b: &Value<'a>) -> Ordering {
     match (a, b) {
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
         (Value::Int(x), Value::Int(y)) => x.cmp(y),
         (Value::Sized(k, x), Value::Sized(_, y)) => sized_get(*k, *x).cmp(&sized_get(*k, *y)),
+        (Value::Float(x), Value::Float(y)) if x.is_nan() || y.is_nan() => x.is_nan().cmp(&y.is_nan()),
         (Value::Float(x), Value::Float(y)) => x.total_cmp(y),
         (Value::Str(x), Value::Str(y)) => x.cmp(y),
         (Value::Bytes(x), Value::Bytes(y)) => x.cmp(y),

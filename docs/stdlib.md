@@ -50,7 +50,7 @@ lookup, so keep it cheap. Generic types cannot have one.
   are one `Map` key (the first stays, with the last value) and one `Set` element.
 - `<`, `<=`, `>`, `>=` and `==` on `Float64` are false when either side is NaN, in generic code too.
   `compare`, `sort`, `min`, `max` and `Map` use a total order: `-0.0` before `0.0`, NaN after every
-  number. Generic code that must cope with NaN should use `compare`.
+  number and every NaN the same. Generic code that must cope with NaN should use `compare`.
 - A type with `Ord` cannot also have its own method `compare`, nor one with `Hash` its own `hash` (`M0104`).
 - There is no trait for text: `"${x}"` works for every type.
 - `@proved` code can compare integers, floats and strings; ordering other types, and `Map` keys with an

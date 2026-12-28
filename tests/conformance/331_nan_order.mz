@@ -1,0 +1,21 @@
+// expect-output: [(1, -1, 0), (1, -1, 0), (1, -1, 0), (1, -1, 0), (1, -1, 0), (1, -1, 0), (1, -1, 0)]
+// expect-output: [-1.0, inf, NaN, NaN, NaN, NaN, NaN, NaN, NaN] Some(2.0) Some(NaN)
+// expect-output: {NaN: 7}
+// The sign of a NaN depends on how it was computed. The order does not see it: every NaN comes after
+// every number, and all of them are one `Map` key.
+fn div(a: Float64, b: Float64) -> Float64 = a / b
+
+fn main(sys: System) -> Unit {
+  let a = 0.0 / 0.0
+  let b = div(0.0, b: 0.0)
+  let nans = [a, b, a.abs(), b.abs(), -a, -b, 0.0 - a.abs()]
+  sys.out.print_line("${nans.map(fn(x) => (x.compare(1.0), (1.0).compare(x), x.compare(a)))}")
+  sys.out.print_line(
+    "${nans.concat([1.0 / 0.0, -1.0]).sorted()} ${[b, 2.0].min()} ${[2.0, b].max()}",
+  )
+  var m: Map[Float64, Int] = Map.empty()
+  for x in nans {
+    m[x] = m.get_or(x, 0) + 1
+  }
+  sys.out.print_line("${m}")
+}

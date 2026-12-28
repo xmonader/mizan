@@ -711,6 +711,8 @@ static int mz_cmp(V a, V b) {
         case T_I8: case T_I16: case T_I32: case T_I64: case T_U8: case T_U16: case T_U32: return mz_c3(a.u.i, b.u.i);
         case T_U64: { uint64_t x = (uint64_t)a.u.i, y = (uint64_t)b.u.i; return x < y ? -1 : x > y; }
         case T_FLOAT: {
+            /* Every NaN is the same and comes last: its sign depends on how it was computed. */
+            if (a.u.f != a.u.f || b.u.f != b.u.f) return (a.u.f != a.u.f) - (b.u.f != b.u.f);
             int64_t x, y;
             memcpy(&x, &a.u.f, 8); memcpy(&y, &b.u.f, 8);
             x ^= (int64_t)(((uint64_t)(x >> 63)) >> 1);
