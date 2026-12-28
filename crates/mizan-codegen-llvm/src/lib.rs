@@ -297,6 +297,14 @@ enum PSeg {
 struct Place {
     root: Slot,
     segs: Vec<PSeg>,
+    /// The type of the root and of the place after each segment, where known.
+    tys: Vec<Option<Ty>>,
+}
+
+/// What a loop hands to its body: an element, or the key and value of a map entry.
+enum Elem {
+    Val(Val),
+    Entry(Val, Val),
 }
 
 enum ArgSlot {
@@ -369,6 +377,8 @@ struct Gen<'a> {
     globals: String,
     kstrs: HashMap<String, usize>,
     kstrs_v: Vec<String>,
+    /// Variants without fields used: `@E{n}` holds the one object of each.
+    variant0: BTreeSet<usize>,
     init: String,
     bodies: String,
     insts: HashMap<String, String>,
@@ -509,6 +519,7 @@ declare void @mzl_sb_done(ptr, ptr)
 declare void @mzl_vec_from(ptr, i32, ptr, i64)
 declare void @mzl_neg(ptr, ptr, ptr)
 declare void @mzl_arith(ptr, i32, ptr, ptr, ptr)
+declare void @mzl_panic(ptr, ptr) #1
 declare void @mzl_append(ptr, ptr)
 declare void @mzl_ovf(i32, i64, i64, ptr) #1
 declare void @mzl_divzero(i32, i64, ptr) #1
@@ -524,6 +535,27 @@ declare ptr @mzl_mut_field(ptr, i32, ptr)
 declare ptr @mzl_mut_tup(ptr, i64, ptr)
 declare ptr @mzl_mut_index(ptr, ptr, ptr)
 declare void @mzl_set_index(ptr, ptr, ptr, ptr)
+declare ptr @mzl_list_at(ptr, i64, ptr)
+declare ptr @mzl_list_ref(ptr, i64, ptr)
+declare void @mzl_list_push(ptr, ptr)
+declare i64 @mzl_list_len(ptr)
+declare ptr @mzl_vec_fld(ptr, i64)
+declare ptr @mzl_vec_ref(ptr, i64)
+declare ptr @mzl_agg_ref(ptr, i64)
+declare i64 @mzl_byte_at(ptr, i64, ptr)
+declare void @mzl_byte_set(ptr, i64, i64, ptr)
+declare void @mzl_byte_push(ptr, i64, ptr)
+declare i64 @mzl_bytes_len(ptr)
+declare i64 @mzl_byte(ptr, i64)
+declare i64 @mzl_map_len(ptr)
+declare i64 @mzl_str_len0(ptr)
+declare i64 @mzl_ishl(i64, i64, ptr)
+declare i64 @mzl_ishr(i64, i64, ptr)
+declare void @mzl_shift(ptr, ptr, ptr, ptr, i32)
+declare i32 @mzl_streq(ptr, ptr)
+declare void @mzl_cur(ptr, ptr)
+declare i32 @mzl_step(ptr, ptr, ptr)
+declare void @mzl_variant0(ptr, ptr)
 declare void @mzl_recheck(ptr, ptr)
 declare void @mzl_call(ptr, ptr, ptr, ptr)
 declare i32 @mzl_try_good(ptr, ptr)
@@ -610,6 +642,7 @@ impl<'a> Gen<'a> {
             globals: String::new(),
             kstrs: HashMap::new(),
             kstrs_v: Vec::new(),
+            variant0: BTreeSet::new(),
             init: String::new(),
             bodies: String::new(),
             insts: HashMap::new(),
@@ -1858,8 +1891,15 @@ impl<'a> Gen<'a> {
     }
 
     fn nullary(&mut self, enum_name: &str, variant: &str, span: Span) -> Val {
-        let Some(d) = self.desc(enum_name, variant, span) else { return Val::P("@UNIT".into(), K::Imm) };
-        self.agg(11, &d, &[])
+        let Some(k) = self.descs.get(&format!("V:{enum_name}.{variant}")).copied() else {
+            return self.unsup("M1300", span, &format!("the variant `{variant}`"));
+        };
+        if !self.variant0.contains(&k) {
+            self.variant0.insert(k);
+            let _ = writeln!(self.globals, "@E{k} = internal global %V zeroinitializer");
+            let _ = writeln!(self.init, "  %e{k} = call ptr @mzl_desc(i32 {k})\n  call void @mzl_variant0(ptr @E{k}, ptr %e{k})");
+        }
+        Val::P(format!("@E{k}"), K::Bor)
     }
 
     // ===== expressions =====
@@ -2017,6 +2057,14 @@ impl<'a> Gen<'a> {
                     self.rel(&vals[1]);
                     return vals[0].clone();
                 }
+                if matches!(op, BinOp::Eq | BinOp::Ne) && self.is_str(l) && self.is_str(r) {
+                    let (a, b) = (self.bref(&vals[0]), self.bref(&vals[1]));
+                    let c = self.ins(&format!("call i32 @mzl_streq(ptr {a}, ptr {b})"));
+                    let c = self.ins(&format!("icmp {} i32 {c}, 0", if *op == BinOp::Eq { "ne" } else { "eq" }));
+                    self.rel(&vals[0]);
+                    self.rel(&vals[1]);
+                    return Val::B(c);
+                }
                 let res = self.binop(*op, &vals[0], &vals[1], &site, k);
                 self.rel(&vals[0]);
                 self.rel(&vals[1]);
@@ -2039,14 +2087,18 @@ impl<'a> Gen<'a> {
             ExprKind::Index { recv, index } => {
                 let vals = self.eval_list(&[&**recv, &**index]);
                 let site = self.site(e.span);
+                if !self.info.elided_bounds.contains(&e.id) {
+                    let r = self.bref(&vals[0]);
+                    let (t, child) = (self.ety(recv), self.ety(e));
+                    let v = self.seg_get(&PSeg::Key(vals[1].clone()), t.as_ref(), child.as_ref(), &r, &site);
+                    let v = self.child_of(e, &vals[0], v);
+                    self.rel(&vals[1]);
+                    return v;
+                }
                 let (r, k) = (self.bref(&vals[0]), self.bref(&vals[1]));
                 let t = self.tmpv();
-                if self.info.elided_bounds.contains(&e.id) {
-                    // `--elide-proved-checks`: the bounds check was proved (docs/verify.md).
-                    self.emit(&format!("call void @mzl_index_nc(ptr {t}, ptr {r}, ptr {k})"));
-                } else {
-                    self.emit(&format!("call void @mzl_index(ptr {t}, ptr {r}, ptr {k}, ptr {site})"));
-                }
+                // `--elide-proved-checks`: the bounds check was proved (docs/verify.md).
+                self.emit(&format!("call void @mzl_index_nc(ptr {t}, ptr {r}, ptr {k})"));
                 let v = self.borrow_from(e, &vals[0], t);
                 self.rel(&vals[1]);
                 v
@@ -2068,7 +2120,7 @@ impl<'a> Gen<'a> {
                 self.lbl(&good);
                 let t = self.tmpv();
                 self.emit(&format!("call void @mzl_unwrap0(ptr {t}, ptr {p})"));
-                Val::P(t, self.kind_of(e))
+                self.result(e, t)
             }
             ExprKind::With { recv, updates } => {
                 let v = self.expr(recv);
@@ -2123,7 +2175,7 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Match { scrut, arms } => self.match_expr(e, scrut, arms),
             ExprKind::Block(stmts) => self.block(stmts),
-            ExprKind::Lambda { params, body, .. } => self.lambda(params, body),
+            ExprKind::Lambda { params, body, .. } => self.lambda(e, params, body),
             ExprKind::While { cond, invariants, decreases, body } => {
                 let (top, end) = (self.label(), self.label());
                 self.fx.loops.push(Lp { brk: end.clone(), cont: top.clone(), val: None });
@@ -2183,8 +2235,18 @@ impl<'a> Gen<'a> {
                 self.unit()
             }
             ExprKind::For { pat, iter, body } => {
-                self.for_loop(iter, &mut |g, x| {
-                    g.bind_pat(pat, &x);
+                let pair = match &pat.kind {
+                    PatKind::Tuple(ps) if ps.len() == 2 => Some(ps),
+                    _ => None,
+                };
+                self.for_loop(iter, pair.is_some(), &mut |g, x| {
+                    match (pair, &x) {
+                        (Some(ps), Elem::Entry(k, v)) => {
+                            g.bind_pat(&ps[0], k);
+                            g.bind_pat(&ps[1], v);
+                        }
+                        (_, Elem::Val(x) | Elem::Entry(x, _)) => g.bind_pat(pat, x),
+                    }
                     let v = g.expr(body);
                     g.rel(&v);
                 });
@@ -2248,10 +2310,20 @@ impl<'a> Gen<'a> {
                 let f = *forall;
                 self.emit(&format!("store i1 {f}, ptr {s}"));
                 let name = var.0.clone();
-                self.for_loop(iter, &mut |g, x| {
-                    let l = g.new_local(&name, Rep::P);
-                    g.drop_p(&l.ptr);
-                    g.dup_into(&l.ptr, &x);
+                self.for_loop(iter, false, &mut |g, x| {
+                    let (Elem::Val(x) | Elem::Entry(x, _)) = x;
+                    let rep = match &x {
+                        Val::I(_) => Rep::I,
+                        Val::S(k, _) => Rep::S(*k),
+                        Val::F(_) => Rep::F,
+                        Val::B(_) => Rep::B,
+                        Val::P(..) => Rep::P,
+                    };
+                    let l = g.new_local(&name, rep);
+                    if rep == Rep::P {
+                        g.drop_p(&l.ptr);
+                    }
+                    g.store_into(&l, &x);
                     let b = g.expr(body);
                     let tb = g.truth(&b);
                     let differs = g.ins(&format!("icmp ne i1 {tb}, {f}"));
@@ -2566,60 +2638,128 @@ impl<'a> Gen<'a> {
     }
 
     /// Iterate a range, list or map; `each` compiles the body with the element.
-    fn for_loop(&mut self, iter: &'a Expr, each: &mut dyn FnMut(&mut Self, Val)) {
-        let it = self.expr(iter);
-        let site = self.site(iter.span);
-        let ity = self.info.ann.types.get(&iter.id).map(|t| self.ty_now(t));
-        let is_range = matches!(ity, Some(Ty::Range));
+    /// A `for` over `iter`; with `pair`, the entries of a map come as key and value.
+    fn for_loop(&mut self, iter: &'a Expr, pair: bool, each: &mut dyn FnMut(&mut Self, Elem)) {
+        let ity = self.ety(iter);
         let (top, body, cont, end) = (self.label(), self.label(), self.label(), self.label());
         let k = self.slot(Rep::I);
-        let held = if is_range {
-            let (lo, hi) = (self.slot(Rep::I), self.slot(Rep::I));
-            let p = self.bref(&it);
-            self.emit(&format!("call void @mzl_range_lohi(ptr {p}, ptr {lo}, ptr {hi}, ptr {site})"));
-            self.rel(&it);
-            let l0 = self.ins(&format!("load i64, ptr {lo}"));
-            self.emit(&format!("store i64 {l0}, ptr {k}"));
-            self.lbl(&top);
-            let kv = self.ins(&format!("load i64, ptr {k}"));
-            let h = self.ins(&format!("load i64, ptr {hi}"));
-            let c = self.ins(&format!("icmp slt i64 {kv}, {h}"));
-            self.cbr(&c, &body, &end);
-            self.lbl(&body);
-            self.fx.loops.push(Lp { brk: end.clone(), cont: cont.clone(), val: None });
-            let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
-            self.rs_push(RK::Loop);
-            self.rs_push(RK::Block);
-            each(self, Val::I(kv));
-            self.rs_pop();
-            self.fx.rs.pop();
-            self.cleanup(mark, smark);
-            None
-        } else {
-            let h = self.tmpv();
-            self.fx.owned.push(h.clone());
-            let p = self.bref(&it);
-            self.emit(&format!("call void @mzl_iter_list(ptr {h}, ptr {p}, ptr {site})"));
-            self.rel(&it);
-            // Slots are zeroed once, at function entry; this loop may start again inside another.
-            self.emit(&format!("store i64 0, ptr {k}"));
-            self.lbl(&top);
-            let kv = self.ins(&format!("load i64, ptr {k}"));
-            let n = self.ins(&format!("call i64 @mzl_len(ptr {h})"));
-            let c = self.ins(&format!("icmp slt i64 {kv}, {n}"));
-            self.cbr(&c, &body, &end);
-            self.lbl(&body);
-            let x = self.ins(&format!("call ptr @mzl_elem(ptr {h}, i64 {kv})"));
-            self.fx.loops.push(Lp { brk: end.clone(), cont: cont.clone(), val: None });
-            let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
-            self.rs_push(RK::Loop);
-            self.rs_push(RK::Block);
-            each(self, Val::P(x, K::Bor));
-            self.rs_pop();
-            self.fx.rs.pop();
-            self.cleanup(mark, smark);
-            Some(h)
+        let mut held = None;
+        // Slots are zeroed once, at function entry; a loop may start again inside another, also
+        // after a jump that left it early.
+        let hold = |g: &mut Self, it: &Val| {
+            let h = g.tmpv();
+            g.fx.owned.push(h.clone());
+            let t = g.take(it);
+            g.drop_p(&h);
+            g.copy(&t, &h);
+            h
         };
+        let test = |g: &mut Self, n: &str| {
+            let kv = g.ins(&format!("load i64, ptr {k}"));
+            let c = g.ins(&format!("icmp slt i64 {kv}, {n}"));
+            g.cbr(&c, &body, &end);
+            g.lbl(&body);
+            kv
+        };
+        let x = match (&iter.kind, &ity) {
+            (ExprKind::Range { lo, hi, inclusive }, Some(Ty::Range)) => {
+                // The bounds are read directly: no range value is made.
+                let vals = self.eval_list(&[&**lo, &**hi]);
+                let (l, mut h) = (self.unbox_i(&vals[0]), self.unbox_i(&vals[1]));
+                if *inclusive {
+                    let ok = self.ins(&format!("icmp ne i64 {h}, 9223372036854775807"));
+                    let good = self.guard(&ok);
+                    let (site, m) = (self.site(iter.span), self.cs("integer overflow in range bound"));
+                    self.emit(&format!("call void @mzl_panic(ptr {site}, ptr {m})"));
+                    self.resume(&good);
+                    h = self.ins(&format!("add i64 {h}, 1"));
+                }
+                self.emit(&format!("store i64 {l}, ptr {k}"));
+                self.lbl(&top);
+                Elem::Val(Val::I(test(self, &h)))
+            }
+            (_, Some(Ty::Range)) => {
+                let (lo, hi) = (self.slot(Rep::I), self.slot(Rep::I));
+                let it = self.expr(iter);
+                let site = self.site(iter.span);
+                let p = self.bref(&it);
+                self.emit(&format!("call void @mzl_range_lohi(ptr {p}, ptr {lo}, ptr {hi}, ptr {site})"));
+                self.rel(&it);
+                let l0 = self.ins(&format!("load i64, ptr {lo}"));
+                self.emit(&format!("store i64 {l0}, ptr {k}"));
+                self.lbl(&top);
+                let h = self.ins(&format!("load i64, ptr {hi}"));
+                Elem::Val(Val::I(test(self, &h)))
+            }
+            (_, Some(Ty::Map(..))) if pair => {
+                // Entries are read in place; the loop holds the map, so a change copies it.
+                let it = self.expr(iter);
+                let h = hold(self, &it);
+                let c = format!("%cur{}", self.next());
+                let (kp, vp) = (format!("{c}k"), format!("{c}v"));
+                let _ = writeln!(self.fx.decls, "  {c} = alloca [3 x i64], align 8\n  {kp} = alloca ptr, align 8\n  {vp} = alloca ptr, align 8");
+                self.emit(&format!("call void @mzl_cur(ptr {c}, ptr {h})"));
+                self.lbl(&top);
+                let more = self.ins(&format!("call i32 @mzl_step(ptr {c}, ptr {kp}, ptr {vp})"));
+                let more = self.ins(&format!("icmp ne i32 {more}, 0"));
+                self.cbr(&more, &body, &end);
+                self.lbl(&body);
+                let (a, b) = (self.ins(&format!("load ptr, ptr {kp}")), self.ins(&format!("load ptr, ptr {vp}")));
+                held = Some(h);
+                Elem::Entry(Val::P(a, K::Bor), Val::P(b, K::Bor))
+            }
+            _ => {
+                let it = self.expr(iter);
+                let elem = match &ity {
+                    Some(Ty::List(t)) => Some(t.subst(&self.fx.tyenv)),
+                    _ => None,
+                };
+                let bytes = matches!(&ity, Some(Ty::Named(b, _)) if b == "Bytes");
+                let h = if elem.is_some() || bytes {
+                    hold(self, &it)
+                } else {
+                    let h = self.tmpv();
+                    self.fx.owned.push(h.clone());
+                    self.drop_p(&h);
+                    let p = self.bref(&it);
+                    let site = self.site(iter.span);
+                    self.emit(&format!("call void @mzl_iter_list(ptr {h}, ptr {p}, ptr {site})"));
+                    self.rel(&it);
+                    h
+                };
+                self.emit(&format!("store i64 0, ptr {k}"));
+                self.lbl(&top);
+                let len = if elem.is_some() {
+                    "mzl_list_len"
+                } else if bytes {
+                    "mzl_bytes_len"
+                } else {
+                    "mzl_len"
+                };
+                let n = self.ins(&format!("call i64 @{len}(ptr {h})"));
+                let kv = test(self, &n);
+                let x = if bytes {
+                    Val::I(self.ins(&format!("call i64 @mzl_byte(ptr {h}, i64 {kv})")))
+                } else {
+                    let f = if elem.is_some() { "mzl_vec_fld" } else { "mzl_elem" };
+                    let q = self.ins(&format!("call ptr @{f}(ptr {h}, i64 {kv})"));
+                    match elem.map(|t| self.rep_ty(&t)) {
+                        None | Some(Rep::P) => Val::P(q, K::Bor),
+                        Some(rep) => self.payload(&q, rep),
+                    }
+                };
+                held = Some(h);
+                Elem::Val(x)
+            }
+        };
+        self.fx.loops.push(Lp { brk: end.clone(), cont: cont.clone(), val: None });
+        let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
+        self.rs_push(RK::Loop);
+        self.rs_push(RK::Block);
+        each(self, x);
+        self.rs_pop();
+        self.fx.rs.pop();
+        self.cleanup(mark, smark);
         self.fx.loops.pop();
         self.lbl(&cont);
         let kv = self.ins(&format!("load i64, ptr {k}"));
@@ -2671,7 +2811,7 @@ impl<'a> Gen<'a> {
         }
     }
 
-    fn lambda(&mut self, params: &'a [Param], body: &'a Expr) -> Val {
+    fn lambda(&mut self, e: &'a Expr, params: &'a [Param], body: &'a Expr) -> Val {
         let mut names: Vec<String> = Vec::new();
         visit(body, &mut |x| {
             if let ExprKind::Ident(n) = &x.kind {
@@ -2681,6 +2821,10 @@ impl<'a> Gen<'a> {
             }
         });
         let captured: Vec<(String, Slot)> = names.into_iter().filter_map(|n| self.lookup(&n).map(|c| (n, c))).collect();
+        let par_rep: Vec<Rep> = match self.ety(e) {
+            Some(Ty::Fn(ps, _)) => ps.iter().map(|t| self.rep_ty(t)).collect(),
+            _ => Vec::new(),
+        };
         let name = format!("lam{}", self.next());
         let tyenv = self.fx.tyenv.clone();
         let caps: Vec<String> = self.own_res().move_caps.get(&body.id).cloned().unwrap_or_default();
@@ -2689,9 +2833,14 @@ impl<'a> Gen<'a> {
         self.fx.ret_slot = Some(rs.clone());
         self.rs_push(RK::Boundary);
         self.emit("call void @mzl_enter(ptr %site)");
-        for (i, (n, _)) in captured.iter().enumerate() {
-            let l = self.new_local(n, Rep::P);
+        for (i, (n, c)) in captured.iter().enumerate() {
+            let l = self.new_local(n, c.rep);
             let p = self.ins(&format!("call ptr @mzl_env(ptr %self, i32 {i})"));
+            if c.rep != Rep::P {
+                let v = self.payload(&p, c.rep);
+                self.store_into(&l, &v);
+                continue;
+            }
             self.copy(&p, &l.ptr);
             self.emit(&format!("call void @mzl_dup(ptr {})", l.ptr));
             if caps.contains(n) {
@@ -2699,8 +2848,14 @@ impl<'a> Gen<'a> {
             }
         }
         for (i, p) in params.iter().enumerate() {
-            let l = self.new_local(&p.name, Rep::P);
+            let rep = par_rep.get(i).copied().unwrap_or(Rep::P);
+            let l = self.new_local(&p.name, rep);
             let a = self.ins(&format!("getelementptr inbounds %V, ptr %a, i64 {i}"));
+            if rep != Rep::P {
+                let v = self.payload(&a, rep);
+                self.store_into(&l, &v);
+                continue;
+            }
             self.copy(&a, &l.ptr);
         }
         let v = self.expr(body);
@@ -2902,10 +3057,15 @@ impl<'a> Gen<'a> {
 
     fn match_expr(&mut self, e: &'a Expr, scrut: &'a Expr, arms: &'a [Arm]) -> Val {
         let s = self.expr(scrut);
-        let sp = self.bref(&s);
+        let mut sp = self.bref(&s);
         let owned = matches!(s, Val::P(_, K::Own));
         if owned {
-            self.fx.owned.push(sp.clone());
+            // Released at the end of the match, or later when a jump leaves the arm.
+            let h = self.tmpv();
+            self.drop_p(&h);
+            self.copy(&sp, &h);
+            self.fx.owned.push(h.clone());
+            sp = h;
         }
         let rep = self.rep_e(e);
         let t = Slot { ptr: self.slot(rep), rep };
@@ -2957,7 +3117,7 @@ impl<'a> Gen<'a> {
     fn place(&mut self, e: &'a Expr, own_keys: bool) -> Option<Place> {
         match &e.kind {
             ExprKind::Ident(n) => match self.lookup(n) {
-                Some(root) => Some(Place { root, segs: Vec::new() }),
+                Some(root) => Some(Place { root, segs: Vec::new(), tys: vec![self.ety(e)] }),
                 None => {
                     self.unsup("M1300", e.span, &format!("assignment to `{n}`"));
                     None
@@ -2973,6 +3133,7 @@ impl<'a> Gen<'a> {
                             p.segs.push(PSeg::Field(fid));
                         }
                     }
+                    p.tys.push(self.ety(e));
                 }
                 Some(p)
             }
@@ -2981,6 +3142,7 @@ impl<'a> Gen<'a> {
                 let k = self.expr(index);
                 let k = if own_keys { self.own(k) } else { k };
                 p.segs.push(PSeg::Key(k));
+                p.tys.push(self.ety(e));
                 Some(p)
             }
             _ => {
@@ -2992,19 +3154,124 @@ impl<'a> Gen<'a> {
 
     fn chain(&mut self, pl: &Place, upto: usize, site: &str) -> Vec<String> {
         let mut ps = vec![pl.root.ptr.clone()];
-        for seg in &pl.segs[..upto] {
+        for (seg, t) in pl.segs[..upto].iter().zip(&pl.tys) {
             let prev = ps.last().unwrap().clone();
-            let p = match seg {
-                PSeg::Field(fid) => self.ins(&format!("call ptr @mzl_mut_field(ptr {prev}, i32 {fid}, ptr {site})")),
-                PSeg::Tup(i) => self.ins(&format!("call ptr @mzl_mut_tup(ptr {prev}, i64 {i}, ptr {site})")),
-                PSeg::Key(k) => {
-                    let kp = self.bref(k);
-                    self.ins(&format!("call ptr @mzl_mut_index(ptr {prev}, ptr {kp}, ptr {site})"))
-                }
-            };
+            let p = self.seg_ref(seg, t.as_ref(), &prev, site);
             ps.push(p);
         }
         ps
+    }
+
+    /// A pointer to the child `seg` of the place `prev` (of type `t`), made unique.
+    fn seg_ref(&mut self, seg: &PSeg, t: Option<&Ty>, prev: &str, site: &str) -> String {
+        match (seg, t) {
+            (PSeg::Field(fid), _) => match self.field_pos(t, &self.fnames[*fid]) {
+                Some(i) => self.ins(&format!("call ptr @mzl_agg_ref(ptr {prev}, i64 {i})")),
+                None => self.ins(&format!("call ptr @mzl_mut_field(ptr {prev}, i32 {fid}, ptr {site})")),
+            },
+            (PSeg::Tup(i), Some(Ty::Tuple(_))) => self.ins(&format!("call ptr @mzl_vec_ref(ptr {prev}, i64 {i})")),
+            (PSeg::Tup(i), _) => self.ins(&format!("call ptr @mzl_mut_tup(ptr {prev}, i64 {i}, ptr {site})")),
+            (PSeg::Key(k), Some(Ty::List(_))) => {
+                let i = self.unbox_i(k);
+                self.ins(&format!("call ptr @mzl_list_ref(ptr {prev}, i64 {i}, ptr {site})"))
+            }
+            (PSeg::Key(k), _) => {
+                let kp = self.bref(k);
+                self.ins(&format!("call ptr @mzl_mut_index(ptr {prev}, ptr {kp}, ptr {site})"))
+            }
+        }
+    }
+
+    /// The child `seg` of the value at `r` (of type `t`), as a borrow or an unboxed scalar.
+    fn seg_get(&mut self, seg: &PSeg, t: Option<&Ty>, child: Option<&Ty>, r: &str, site: &str) -> Val {
+        let q = match (seg, t) {
+            (PSeg::Field(fid), _) => match self.field_pos(t, &self.fnames[*fid]) {
+                Some(i) => self.ins(&format!("call ptr @mzl_fld(ptr {r}, i64 {i})")),
+                None => {
+                    let t = self.tmpv();
+                    self.emit(&format!("call void @mzl_field(ptr {t}, ptr {r}, i32 {fid}, ptr {site})"));
+                    return Val::P(t, K::Bor);
+                }
+            },
+            (PSeg::Tup(i), Some(Ty::Tuple(_))) => self.ins(&format!("call ptr @mzl_vec_fld(ptr {r}, i64 {i})")),
+            (PSeg::Tup(i), _) => {
+                let t = self.tmpv();
+                self.emit(&format!("call void @mzl_tup(ptr {t}, ptr {r}, i64 {i}, ptr {site})"));
+                return Val::P(t, K::Bor);
+            }
+            (PSeg::Key(k), Some(Ty::List(_))) => {
+                let i = self.unbox_i(k);
+                self.ins(&format!("call ptr @mzl_list_at(ptr {r}, i64 {i}, ptr {site})"))
+            }
+            (PSeg::Key(k), Some(Ty::Named(b, _))) if b == "Bytes" => {
+                let i = self.unbox_i(k);
+                return Val::I(self.ins(&format!("call i64 @mzl_byte_at(ptr {r}, i64 {i}, ptr {site})")));
+            }
+            (PSeg::Key(k), _) => {
+                let kp = self.bref(k);
+                let t = self.tmpv();
+                self.emit(&format!("call void @mzl_index(ptr {t}, ptr {r}, ptr {kp}, ptr {site})"));
+                return Val::P(t, K::Bor);
+            }
+        };
+        self.read_at(child, &q)
+    }
+
+    /// The value at `q` (inside an object), of type `t`.
+    fn read_at(&mut self, t: Option<&Ty>, q: &str) -> Val {
+        match t.map(|t| self.rep_ty(t)) {
+            None | Some(Rep::P) => {
+                let t = self.tmpv();
+                self.copy(q, &t);
+                Val::P(t, K::Bor)
+            }
+            Some(rep) => self.payload(q, rep),
+        }
+    }
+
+    /// The scalar in the `%V` at `q`, known to have representation `rep`.
+    fn payload(&mut self, q: &str, rep: Rep) -> Val {
+        if rep == Rep::B {
+            let q = self.pay(q);
+            let x = self.ins(&format!("load i64, ptr {q}"));
+            return Val::B(self.ins(&format!("icmp ne i64 {x}, 0")));
+        }
+        self.conv(&Val::P(q.to_string(), K::Imm), rep)
+    }
+
+    /// A child read with `seg_get` from `parent`, which is released if it was a temporary.
+    fn child_of(&mut self, e: &Expr, parent: &Val, v: Val) -> Val {
+        match v {
+            Val::P(t, _) => self.borrow_from(e, parent, t),
+            v => {
+                self.rel(parent);
+                v
+            }
+        }
+    }
+
+    /// The position of field `name` when values of type `t` are records that have it.
+    fn field_pos(&self, t: Option<&Ty>, name: &str) -> Option<usize> {
+        let Some(Ty::Named(n, _)) = t else { return None };
+        self.records.get(n.as_str())?.fields.iter().position(|f| f.name == name)
+    }
+
+    /// May a value of type `t` be a record with invariants?
+    fn has_inv(&self, t: Option<&Ty>) -> bool {
+        match t {
+            Some(Ty::Named(n, _)) => self.records.get(n.as_str()).is_none_or(|r| !r.invariants.is_empty()),
+            Some(Ty::Param(_)) | None => true,
+            Some(_) => false,
+        }
+    }
+
+    /// Check the invariants of the records on the way to a changed place, innermost first.
+    fn rechecks(&mut self, pl: &Place, ps: &[String], site: &str) {
+        for (p, t) in ps.iter().take(pl.segs.len()).zip(&pl.tys).rev() {
+            if self.has_inv(t.as_ref()) {
+                self.emit(&format!("call void @mzl_recheck(ptr {p}, ptr {site})"));
+            }
+        }
     }
 
     fn rel_keys(&mut self, pl: &Place) {
@@ -3062,21 +3329,13 @@ impl<'a> Gen<'a> {
         let nv = match op {
             None => {
                 let v = self.expr(value);
-                self.take(&v)
+                self.own(v)
             }
             Some(op) => {
-                let mut cur = pl.root.ptr.clone();
-                for seg in &pl.segs {
-                    let t = self.tmpv();
-                    match seg {
-                        PSeg::Field(fid) => self.emit(&format!("call void @mzl_field(ptr {t}, ptr {cur}, i32 {fid}, ptr {tsite})")),
-                        PSeg::Tup(i) => self.emit(&format!("call void @mzl_tup(ptr {t}, ptr {cur}, i64 {i}, ptr {tsite})")),
-                        PSeg::Key(k) => {
-                            let kp = self.bref(k);
-                            self.emit(&format!("call void @mzl_index(ptr {t}, ptr {cur}, ptr {kp}, ptr {tsite})"));
-                        }
-                    }
-                    cur = t;
+                let mut cv = Val::P(pl.root.ptr.clone(), K::Bor);
+                for (i, seg) in pl.segs.iter().enumerate() {
+                    let cur = self.bref(&cv);
+                    cv = self.seg_get(seg, pl.tys[i].as_ref(), pl.tys[i + 1].as_ref(), &cur, &tsite);
                 }
                 let rv = self.expr(value);
                 if op == BinOp::Add && self.is_str(value) && !self.has_mut(value) {
@@ -3085,69 +3344,57 @@ impl<'a> Gen<'a> {
                     let ps = self.chain(&pl, pl.segs.len(), &tsite);
                     self.emit(&format!("call void @mzl_append(ptr {}, ptr {b})", ps.last().unwrap()));
                     self.rel(&rv);
-                    for p in ps[..pl.segs.len()].iter().rev() {
-                        self.emit(&format!("call void @mzl_recheck(ptr {p}, ptr {tsite})"));
-                    }
+                    self.rechecks(&pl, &ps, &tsite);
                     self.rel_keys(&pl);
                     return;
                 }
                 let ssite = self.site(span);
-                let r = self.binop(op, &Val::P(cur, K::Bor), &rv, &ssite, K::Own);
+                let r = self.binop(op, &cv, &rv, &ssite, K::Own);
                 self.rel(&rv);
-                self.take(&r)
+                r
             }
         };
         let n = pl.segs.len();
+        let nv = match (&nv, pl.tys[n - n.min(1)].as_ref()) {
+            // One byte: stored from its number.
+            (Val::I(_), Some(Ty::Named(b, _))) if n > 0 && b == "Bytes" => nv,
+            _ => Val::P(self.take(&nv), K::Own),
+        };
         let drop_old = self.own_res().drop_old.contains(&target.id);
         if n == 0 {
             if drop_old {
                 self.emit(&format!("call void @mzl_rdrop(ptr {}, ptr %site)", pl.root.ptr));
             }
+            let nv = self.bref(&nv);
             self.drop_p(&pl.root.ptr);
             self.copy(&nv, &pl.root.ptr);
             return;
         }
         let ps = self.chain(&pl, n - 1, &tsite);
         let last = ps.last().unwrap().clone();
-        match &pl.segs[n - 1] {
-            // A resource element: the old one drops first (docs/resources.md).
-            PSeg::Key(k) if drop_old => {
-                let kp = self.bref(k);
-                let s = self.ins(&format!("call ptr @mzl_mut_index(ptr {last}, ptr {kp}, ptr {tsite})"));
-                self.emit(&format!("call void @mzl_rdrop(ptr {s}, ptr %site)"));
-                self.drop_p(&s);
-                self.copy(&nv, &s);
+        match (&pl.segs[n - 1], pl.tys[n - 1].as_ref()) {
+            (PSeg::Key(k), Some(Ty::Named(b, _))) if b == "Bytes" => {
+                let (i, x) = (self.unbox_i(k), self.unbox_i(&nv));
+                self.emit(&format!("call void @mzl_byte_set(ptr {last}, i64 {i}, i64 {x}, ptr {tsite})"));
             }
-            PSeg::Field(fid) if drop_old => {
-                let s = self.ins(&format!("call ptr @mzl_mut_field(ptr {last}, i32 {fid}, ptr {tsite})"));
-                self.emit(&format!("call void @mzl_rdrop(ptr {s}, ptr %site)"));
-                self.drop_p(&s);
-                self.copy(&nv, &s);
-            }
-            PSeg::Tup(i) if drop_old => {
-                let s = self.ins(&format!("call ptr @mzl_mut_tup(ptr {last}, i64 {i}, ptr {tsite})"));
-                self.emit(&format!("call void @mzl_rdrop(ptr {s}, ptr %site)"));
-                self.drop_p(&s);
-                self.copy(&nv, &s);
-            }
-            PSeg::Key(k) => {
-                let kp = self.bref(k);
+            (PSeg::Key(k), t) if !drop_old && !matches!(t, Some(Ty::List(_))) => {
+                let (kp, nv) = (self.bref(k), self.bref(&nv));
                 self.emit(&format!("call void @mzl_set_index(ptr {last}, ptr {kp}, ptr {nv}, ptr {tsite})"));
             }
-            PSeg::Field(fid) => {
-                let s = self.ins(&format!("call ptr @mzl_mut_field(ptr {last}, i32 {fid}, ptr {tsite})"));
-                self.drop_p(&s);
-                self.copy(&nv, &s);
-            }
-            PSeg::Tup(i) => {
-                let s = self.ins(&format!("call ptr @mzl_mut_tup(ptr {last}, i64 {i}, ptr {tsite})"));
-                self.drop_p(&s);
+            (seg, t) => {
+                let s = self.seg_ref(seg, t, &last, &tsite);
+                if drop_old {
+                    // A resource element: the old one drops first (docs/resources.md).
+                    self.emit(&format!("call void @mzl_rdrop(ptr {s}, ptr %site)"));
+                }
+                if pl.tys[n].as_ref().is_none_or(|t| !is_scalar(t)) {
+                    self.drop_p(&s);
+                }
+                let nv = self.bref(&nv);
                 self.copy(&nv, &s);
             }
         }
-        for p in ps.iter().rev() {
-            self.emit(&format!("call void @mzl_recheck(ptr {p}, ptr {tsite})"));
-        }
+        self.rechecks(&pl, &ps, &tsite);
         self.rel_keys(&pl);
     }
 
@@ -3194,7 +3441,7 @@ impl<'a> Gen<'a> {
                     self.emit(&format!("call void @mzl_call(ptr {t}, ptr {f}, ptr {arr}, ptr {site})"));
                 }
                 self.rel(&vals[0]);
-                Val::P(t, self.kind_of(e))
+                self.result(e, t)
             }
         }
     }
@@ -3287,10 +3534,7 @@ impl<'a> Gen<'a> {
             val_of(sig.ret, r)
         };
         for (pl, ps) in places {
-            let n = pl.segs.len();
-            for p in ps[..n].iter().rev() {
-                self.emit(&format!("call void @mzl_recheck(ptr {p}, ptr {site})"));
-            }
+            self.rechecks(&pl, &ps, &site);
             self.rel_keys(&pl);
         }
         for (t, root) in writeback {
@@ -3302,6 +3546,88 @@ impl<'a> Gen<'a> {
             self.set_unit(&t);
         }
         res
+    }
+
+    /// A checked or truncating conversion between integers without a call where it succeeds.
+    fn int_conv(&mut self, x: &Val, to: Option<IntKind>, mode: ConvMode, site: &str) -> Option<Val> {
+        let (from, wide) = match x {
+            Val::I(x) => (None, x.clone()),
+            Val::S(k, x) if k.bits() == 64 => (Some(*k), x.clone()),
+            Val::S(k, y) => (Some(*k), self.ins(&format!("{} {} {y} to i64", if k.signed() { "sext" } else { "zext" }, iw(*k)))),
+            _ => return None,
+        };
+        let code = conv_code(mode);
+        if code == 1 {
+            // The bounds as 64 bits, in the signedness of the source.
+            let unsigned = matches!(from, Some(k) if !k.signed());
+            let (lo, hi) = to.map_or((i64::MIN as i128, i64::MAX as i128), |k| (k.min() as i128, k.max() as i128));
+            let mut ok = "true".to_string();
+            if unsigned {
+                if hi < u64::MAX as i128 {
+                    ok = self.ins(&format!("icmp ule i64 {wide}, {hi}"));
+                }
+            } else {
+                let a = self.ins(&format!("icmp sge i64 {wide}, {lo}"));
+                let b = self.ins(&format!("icmp sle i64 {wide}, {}", hi.min(i64::MAX as i128)));
+                ok = self.ins(&format!("and i1 {a}, {b}"));
+            }
+            let good = self.guard(&ok);
+            let (p, t) = (self.bref(x), self.tmpv());
+            self.emit(&format!("call void @mzl_int_conv(ptr {t}, ptr {p}, i32 {}, i32 1, ptr {site})", to.map_or(2, sized_tag)));
+            self.resume(&good);
+        } else if code != 0 && code != 3 {
+            return None;
+        }
+        Some(match to {
+            None => Val::I(wide),
+            Some(k) if k.bits() == 64 => Val::S(k, wide),
+            Some(k) => Val::S(k, self.ins(&format!("trunc i64 {wide} to {}", iw(k)))),
+        })
+    }
+
+    /// The value at `t` that a call for `e` gave: a scalar is read out.
+    fn result(&mut self, e: &Expr, t: String) -> Val {
+        match self.rep_e(e) {
+            Rep::P => Val::P(t, self.kind_of(e)),
+            rep => self.payload(&t, rep),
+        }
+    }
+
+    /// A built-in method as a few instructions, for the types that allow it.
+    fn inline_builtin(&mut self, m: &str, tys: &[Option<Ty>], vals: &[Val], site: &str) -> Option<Val> {
+        let len = match (m, tys[0].as_ref()?) {
+            ("len" | "is_empty", Ty::List(_)) => "mzl_list_len",
+            ("len" | "is_empty", Ty::Map(..)) | ("set_len", _) => "mzl_map_len",
+            ("is_empty", Ty::Str) => "mzl_str_len0",
+            ("bytes_len" | "bytes_is_empty", _) => "mzl_bytes_len",
+            _ => "",
+        };
+        if !len.is_empty() {
+            let r = self.bref(&vals[0]);
+            let n = self.ins(&format!("call i64 @{len}(ptr {r})"));
+            return Some(if m.ends_with("is_empty") { Val::B(self.ins(&format!("icmp eq i64 {n}, 0"))) } else { Val::I(n) });
+        }
+        match (m, &vals[0], vals.get(1)) {
+            ("bit_and" | "bit_or" | "bit_xor", Val::I(x), Some(Val::I(y))) => Some(Val::I(self.ins(&format!("{} i64 {x}, {y}", &m[4..])))),
+            ("bit_and" | "bit_or" | "bit_xor", Val::S(k, x), Some(Val::S(j, y))) if k == j => {
+                Some(Val::S(*k, self.ins(&format!("{} {} {x}, {y}", &m[4..], iw(*k)))))
+            }
+            ("bit_not", Val::I(x), None) => Some(Val::I(self.ins(&format!("xor i64 {x}, -1")))),
+            ("shift_left", Val::I(x), Some(Val::I(n))) => Some(Val::I(self.ins(&format!("call i64 @mzl_ishl(i64 {x}, i64 {n}, ptr {site})")))),
+            ("shift_right", Val::I(x), Some(Val::I(n))) => Some(Val::I(self.ins(&format!("call i64 @mzl_ishr(i64 {x}, i64 {n}, ptr {site})")))),
+            ("shift_left" | "shift_right", Val::S(k, _), Some(Val::I(_))) => {
+                let (r, n, t) = (self.bref(&vals[0]), self.bref(&vals[1]), self.tmpv());
+                self.emit(&format!("call void @mzl_shift(ptr {t}, ptr {r}, ptr {n}, ptr {site}, i32 {})", (m == "shift_left") as i32));
+                Some(self.payload(&t, Rep::S(*k)))
+            }
+            ("wrapping_add" | "wrapping_sub" | "wrapping_mul", Val::I(x), Some(Val::I(y))) => Some(Val::I(self.ins(&format!("{} i64 {x}, {y}", &m[9..])))),
+            ("min" | "max", Val::I(x), Some(Val::I(y))) => {
+                let c = self.ins(&format!("icmp {} i64 {x}, {y}", if m == "min" { "slt" } else { "sgt" }));
+                Some(Val::I(self.ins(&format!("select i1 {c}, i64 {x}, i64 {y}"))))
+            }
+            ("to_float", Val::I(x), None) => Some(Val::F(self.ins(&format!("sitofp i64 {x} to double")))),
+            _ => None,
+        }
     }
 
     fn method_like(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], is_static: bool) -> Val {
@@ -3323,7 +3649,7 @@ impl<'a> Gen<'a> {
                 for v in &vals {
                     self.rel(v);
                 }
-                Val::P(t, self.kind_of(e))
+                self.result(e, t)
             }
             Res::Builtin(m) => {
                 if !mizan_codegen_c::has_builtin(m) {
@@ -3335,6 +3661,13 @@ impl<'a> Gen<'a> {
                 let mut xs: Vec<&'a Expr> = vec![recv];
                 xs.extend(args.iter().map(|a| &a.value));
                 let vals = self.eval_list(&xs);
+                let tys: Vec<Option<Ty>> = xs.iter().map(|x| self.ety(x)).collect();
+                if let Some(v) = self.inline_builtin(m, &tys, &vals, &site) {
+                    for v in &vals {
+                        self.rel(v);
+                    }
+                    return v;
+                }
                 let r = self.bref(&vals[0]);
                 let a0 = vals.get(1).map(|v| self.bref(v)).unwrap_or_else(|| "@UNIT".into());
                 let a1 = vals.get(2).map(|v| self.bref(v)).unwrap_or_else(|| "@UNIT".into());
@@ -3345,7 +3678,7 @@ impl<'a> Gen<'a> {
                 for v in &vals {
                     self.rel(v);
                 }
-                Val::P(t, self.kind_of(e))
+                self.result(e, t)
             }
             Res::BuiltinMut(m) => {
                 if !BUILTINS_MUT.contains(&m.as_str()) {
@@ -3358,6 +3691,25 @@ impl<'a> Gen<'a> {
                 }
                 let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
                 let vals = self.eval_list(&xs);
+                match (m.as_str(), pl.tys.last().unwrap()) {
+                    ("push", Some(Ty::List(_))) => {
+                        let x = self.take(&vals[0]);
+                        let ps = self.chain(&pl, pl.segs.len(), &site);
+                        self.emit(&format!("call void @mzl_list_push(ptr {}, ptr {x})", ps.last().unwrap()));
+                        self.rechecks(&pl, &ps, &site);
+                        self.rel_keys(&pl);
+                        return self.unit();
+                    }
+                    ("bytes_push", Some(Ty::Named(..))) => {
+                        let x = self.unbox_i(&vals[0]);
+                        let ps = self.chain(&pl, pl.segs.len(), &site);
+                        self.emit(&format!("call void @mzl_byte_push(ptr {}, i64 {x}, ptr {site})", ps.last().unwrap()));
+                        self.rechecks(&pl, &ps, &site);
+                        self.rel_keys(&pl);
+                        return self.unit();
+                    }
+                    _ => {}
+                }
                 let mut cargs: Vec<String> = vals.iter().map(|v| self.take(v)).collect();
                 while cargs.len() < 2 {
                     cargs.push("@UNIT".into());
@@ -3377,11 +3729,9 @@ impl<'a> Gen<'a> {
                 let t = self.tmpv();
                 let cargs: Vec<String> = cargs.iter().map(|c| format!("ptr {c}")).collect();
                 self.emit(&format!("call void @{f}(ptr {t}, ptr {}, {}, ptr {site})", ps[n], cargs.join(", ")));
-                for p in ps[..n].iter().rev() {
-                    self.emit(&format!("call void @mzl_recheck(ptr {p}, ptr {site})"));
-                }
+                self.rechecks(&pl, &ps, &site);
                 self.rel_keys(&pl);
-                Val::P(t, self.kind_of(e))
+                self.result(e, t)
             }
             Res::Method { self_ty, trait_name, name, targs } => {
                 let st = self.ty_now(self_ty);
@@ -3467,13 +3817,20 @@ impl<'a> Gen<'a> {
             }
             Res::IntConv { to, mode } => {
                 let x = self.expr(&args[0].value);
+                let site = self.site(e.span);
+                if let Some(v) = self.int_conv(&x, *to, *mode, &site) {
+                    return v;
+                }
                 let p = self.bref(&x);
                 let t = self.tmpv();
-                let site = self.site(e.span);
                 let tag = to.map_or(2, sized_tag);
                 self.emit(&format!("call void @mzl_int_conv(ptr {t}, ptr {p}, i32 {tag}, i32 {}, ptr {site})", conv_code(*mode)));
                 self.rel(&x);
-                Val::P(t, if *mode == ConvMode::Try { K::Own } else { K::Imm })
+                if *mode == ConvMode::Try {
+                    Val::P(t, K::Own)
+                } else {
+                    self.payload(&t, to.map_or(Rep::I, Rep::S))
+                }
             }
             Res::IntParse(k) => {
                 let s = self.expr(&args[0].value);
@@ -3880,14 +4237,12 @@ impl<'a> Gen<'a> {
         let v = self.expr(recv);
         let site = self.site(e.span);
         let p = self.bref(&v);
-        let t = self.tmpv();
-        match name.parse::<usize>() {
-            Ok(i) => self.emit(&format!("call void @mzl_tup(ptr {t}, ptr {p}, i64 {i}, ptr {site})")),
-            Err(_) => {
-                let fid = self.fid(name);
-                self.emit(&format!("call void @mzl_field(ptr {t}, ptr {p}, i32 {fid}, ptr {site})"));
-            }
-        }
-        self.borrow_from(e, &v, t)
+        let seg = match name.parse::<usize>() {
+            Ok(i) => PSeg::Tup(i),
+            Err(_) => PSeg::Field(self.fid(name)),
+        };
+        let (t, child) = (self.ety(recv), self.ety(e));
+        let x = self.seg_get(&seg, t.as_ref(), child.as_ref(), &p, &site);
+        self.child_of(e, &v, x)
     }
 }
