@@ -45,7 +45,16 @@ typedef struct V { int32_t t; union { int64_t i; double f; MzObj *o; } u; } V;
 typedef struct { MzObj h; int64_t len; char s[]; } MzStr;
 typedef struct { MzObj h; int64_t len, cap; V *a; } MzVec;
 typedef struct { MzObj h; int64_t len, cap; unsigned char *p; } MzBytes; /* p is NULL while cap is 0 */
-typedef struct { MzObj h; int64_t len, cap; V *k, *v; } MzMap;
+/* A map (and a set: a map to Unit) is a sorted sequence of entries cut into leaves of at most
+ * MZ_LEAF, none of them empty. The top level holds each leaf with a copy of its first key, so a
+ * lookup is two binary searches, and an insertion moves part of one leaf, and part of the top
+ * level when that leaf splits. */
+#define MZ_LEAF 128
+typedef struct { int n, cap; V a[]; } MzLeaf; /* the keys, then from a[cap] the values */
+typedef struct { V key; MzLeaf *l; } MzTop;
+typedef struct { MzObj h; int64_t len, nl, cap; MzTop *t; } MzMap;
+/* A position in a map; `mz_step` steps through the entries in key order. */
+typedef struct { const MzMap *m; int64_t i; int j; } MzCur;
 typedef struct MzDesc {
     const char *name;  /* record or variant name */
     const char *ename; /* enum name, NULL for records */
@@ -294,20 +303,116 @@ static MzVec *mz_vec_uniq(V *p) {
     p->u.o = &c->h;
     return c;
 }
-static MzMap *mz_map_new(int64_t cap) {
+static MzMap *mz_map_new(void) {
     MzMap *m = mz_alloc(sizeof(MzMap));
-    m->h.rc = 1; m->len = 0; m->cap = cap > 0 ? cap : 0;
-    m->k = m->cap ? mz_alloc((size_t)m->cap * sizeof(V)) : NULL;
-    m->v = m->cap ? mz_alloc((size_t)m->cap * sizeof(V)) : NULL;
+    m->h.rc = 1; m->len = m->nl = m->cap = 0; m->t = NULL;
     return m;
 }
-static V mz_map_empty(void) { return mz_obj(T_MAP, mz_map_new(0)); }
+static V mz_map_empty(void) { return mz_obj(T_MAP, mz_map_new()); }
+MZ_INLINE MzCur mz_cur(const MzMap *m) { return (MzCur){m, 0, 0}; }
+MZ_INLINE int mz_step(MzCur *c, V **k, V **v) {
+    if (c->i >= c->m->nl) return 0;
+    MzLeaf *l = c->m->t[c->i].l;
+    *k = &l->a[c->j]; *v = &l->a[l->cap + c->j];
+    if (++c->j == l->n) { c->j = 0; c->i++; }
+    return 1;
+}
+static MzLeaf *mz_leaf_new(int cap) {
+    MzLeaf *l = mz_alloc(sizeof(MzLeaf) + 2 * (size_t)cap * sizeof(V));
+    l->n = 0; l->cap = cap;
+    return l;
+}
+/* Room for one more leaf at position `i` of the top level. */
+static void mz_top_open(MzMap *m, int64_t i) {
+    if (m->nl == m->cap) { m->cap = m->cap ? m->cap * 2 : 1; m->t = mz_realloc(m->t, mz_size(m->cap, sizeof(MzTop))); }
+    memmove(m->t + i + 1, m->t + i, (size_t)(m->nl - i) * sizeof(MzTop));
+    m->nl++;
+}
+/* Insert an entry at position `j` of leaf `i` (`i` is 0 in an empty map); k and v owned. */
+static void mz_map_put_at(MzMap *m, int64_t i, int j, V k, V v) {
+    m->len++;
+    if (!m->nl) { mz_top_open(m, 0); m->t[0].l = mz_leaf_new(4); }
+    MzLeaf *l = m->t[i].l;
+    if (l->n == l->cap) {
+        if (l->cap < MZ_LEAF) {
+            int cap = l->cap * 2 < MZ_LEAF ? l->cap * 2 : MZ_LEAF;
+            MzLeaf *g = mz_leaf_new(cap);
+            memcpy(g->a, l->a, (size_t)l->n * sizeof(V));
+            memcpy(g->a + cap, l->a + l->cap, (size_t)l->n * sizeof(V));
+            g->n = l->n;
+            free(l);
+            m->t[i].l = l = g;
+        } else {
+            /* Split in half; after the last entry of the map, start a new leaf, so that keys
+             * that come in order fill theirs. */
+            int keep = i == m->nl - 1 && j == l->n ? l->n : l->n / 2, more = l->n - keep;
+            MzLeaf *g = mz_leaf_new(MZ_LEAF);
+            memcpy(g->a, l->a + keep, (size_t)more * sizeof(V));
+            memcpy(g->a + MZ_LEAF, l->a + l->cap + keep, (size_t)more * sizeof(V));
+            g->n = more; l->n = keep;
+            mz_top_open(m, i + 1);
+            m->t[i + 1].l = g;
+            if (more) m->t[i + 1].key = g->a[0];
+            if (j > keep || !more) { i++; j -= keep; l = g; }
+        }
+    }
+    V *ks = l->a, *vs = l->a + l->cap;
+    memmove(ks + j + 1, ks + j, (size_t)(l->n - j) * sizeof(V));
+    memmove(vs + j + 1, vs + j, (size_t)(l->n - j) * sizeof(V));
+    ks[j] = k; vs[j] = v; l->n++;
+    if (j == 0) m->t[i].key = k;
+}
+/* Add an entry whose key is above every key of `m`. */
+static void mz_map_add_last(MzMap *m, V k, V v) {
+    int64_t i = m->nl ? m->nl - 1 : 0;
+    mz_map_put_at(m, i, m->nl ? m->t[i].l->n : 0, k, v);
+}
+/* Take out the entry at `j` of leaf `i`, whose key and value the caller now owns. */
+static void mz_map_cut(MzMap *m, int64_t i, int j) {
+    MzLeaf *l = m->t[i].l;
+    V *ks = l->a, *vs = l->a + l->cap;
+    memmove(ks + j, ks + j + 1, (size_t)(l->n - j - 1) * sizeof(V));
+    memmove(vs + j, vs + j + 1, (size_t)(l->n - j - 1) * sizeof(V));
+    l->n--; m->len--;
+    if (l->n && j == 0) m->t[i].key = ks[0];
+    /* Join two neighbours that are half a leaf together, so removals leave no trail of small leaves. */
+    int64_t a = i + 1 < m->nl ? i : i - 1;
+    int gone = l->n == 0;
+    if (!gone && a >= 0 && m->t[a].l->n + m->t[a + 1].l->n <= MZ_LEAF / 2) {
+        MzLeaf *x = m->t[a].l, *y = m->t[a + 1].l, *g = mz_leaf_new(MZ_LEAF);
+        memcpy(g->a, x->a, (size_t)x->n * sizeof(V));
+        memcpy(g->a + x->n, y->a, (size_t)y->n * sizeof(V));
+        memcpy(g->a + MZ_LEAF, x->a + x->cap, (size_t)x->n * sizeof(V));
+        memcpy(g->a + MZ_LEAF + x->n, y->a + y->cap, (size_t)y->n * sizeof(V));
+        g->n = x->n + y->n;
+        free(x);
+        m->t[a].l = g;
+        i = a + 1; gone = 1;
+    }
+    if (gone) {
+        free(m->t[i].l);
+        memmove(m->t + i, m->t + i + 1, (size_t)(m->nl - i - 1) * sizeof(MzTop));
+        m->nl--;
+    }
+}
+static MzMap *mz_map_copy(const MzMap *o) {
+    MzMap *c = mz_map_new();
+    if (!o->nl) return c;
+    c->len = o->len; c->nl = c->cap = o->nl;
+    c->t = mz_alloc((size_t)o->nl * sizeof(MzTop));
+    for (int64_t i = 0; i < o->nl; i++) {
+        const MzLeaf *l = o->t[i].l;
+        MzLeaf *g = mz_leaf_new(l->cap);
+        for (int j = 0; j < l->n; j++) { g->a[j] = mz_dup(l->a[j]); g->a[g->cap + j] = mz_dup(l->a[l->cap + j]); }
+        g->n = l->n;
+        c->t[i].l = g; c->t[i].key = g->a[0];
+    }
+    return c;
+}
 static MzMap *mz_map_uniq(V *p) {
     MzMap *o = MAP(*p);
     if (mz_uniq(&o->h)) return o;
-    MzMap *c = mz_map_new(o->len);
-    for (int64_t i = 0; i < o->len; i++) { c->k[i] = mz_dup(o->k[i]); c->v[i] = mz_dup(o->v[i]); }
-    c->len = o->len;
+    MzMap *c = mz_map_copy(o);
     mz_drop(*p);
     p->u.o = &c->h;
     return c;
@@ -369,8 +474,12 @@ static void mz_free(V v) {
     }
     case T_MAP: {
         MzMap *m = MAP(v);
-        for (int64_t i = 0; i < m->len; i++) { mz_drop(m->k[i]); mz_drop(m->v[i]); }
-        free(m->k); free(m->v); free(m); break;
+        for (int64_t i = 0; i < m->nl; i++) {
+            MzLeaf *l = m->t[i].l;
+            for (int j = 0; j < l->n; j++) { mz_drop(l->a[j]); mz_drop(l->a[l->cap + j]); }
+            free(l);
+        }
+        free(m->t); free(m); break;
     }
     case T_REC: case T_VAR: {
         MzAgg *a = AGG(v);
@@ -497,9 +606,9 @@ static void sb_show(MzSB *b, V v, int top) {
         break;
     }
     case T_MAP: {
-        MzMap *m = MAP(v);
+        MzCur c = mz_cur(MAP(v)); V *k, *x; int first = 1;
         sb_ch(b, '{');
-        for (int64_t i = 0; i < m->len; i++) { if (i) sb_puts(b, ", "); sb_show(b, m->k[i], 0); sb_puts(b, ": "); sb_show(b, m->v[i], 0); }
+        for (; mz_step(&c, &k, &x); first = 0) { if (!first) sb_puts(b, ", "); sb_show(b, *k, 0); sb_puts(b, ": "); sb_show(b, *x, 0); }
         sb_ch(b, '}');
         break;
     }
@@ -732,13 +841,13 @@ static int mz_cmp(V a, V b) {
         }
         case T_TUPLE: case T_LIST: return mz_cmp_seq(VEC(a)->a, VEC(a)->len, VEC(b)->a, VEC(b)->len);
         case T_MAP: {
-            MzMap *x = MAP(a), *y = MAP(b);
-            int64_t n = x->len < y->len ? x->len : y->len;
-            for (int64_t i = 0; i < n; i++) {
-                int c = mz_cmp(x->k[i], y->k[i]); if (c) return c;
-                c = mz_cmp(x->v[i], y->v[i]); if (c) return c;
+            MzCur x = mz_cur(MAP(a)), y = mz_cur(MAP(b));
+            V *k, *v, *l, *w;
+            while (mz_step(&x, &k, &v) && mz_step(&y, &l, &w)) {
+                int c = mz_cmp(*k, *l); if (c) return c;
+                c = mz_cmp(*v, *w); if (c) return c;
             }
-            return mz_c3(x->len, y->len);
+            return mz_c3(MAP(a)->len, MAP(b)->len);
         }
         case T_REC: {
             int c = mz_strcmp3(AGG(a)->d->name, AGG(b)->d->name);
@@ -771,9 +880,10 @@ static int mz_eq(V a, V b) {
             return 1;
         }
         case T_MAP: {
-            MzMap *x = MAP(a), *y = MAP(b);
-            if (x->len != y->len) return 0;
-            for (int64_t i = 0; i < x->len; i++) if (mz_cmp(x->k[i], y->k[i]) || !mz_eq(x->v[i], y->v[i])) return 0;
+            if (MAP(a)->len != MAP(b)->len) return 0;
+            MzCur x = mz_cur(MAP(a)), y = mz_cur(MAP(b));
+            V *k, *v, *l, *w;
+            while (mz_step(&x, &k, &v) && mz_step(&y, &l, &w)) if (mz_cmp(*k, *l) || !mz_eq(*v, *w)) return 0;
             return 1;
         }
         case T_REC: case T_VAR: {
@@ -800,29 +910,47 @@ static int mz_cmpop(int op, V a, V b) {
 }
 
 /* ---------- maps ---------- */
-static int64_t mz_map_find(MzMap *m, V k) {
-    int64_t lo = 0, hi = m->len;
+MZ_INLINE int mz_key_cmp(V a, V b) { return a.t == T_INT && b.t == T_INT ? (a.u.i > b.u.i) - (a.u.i < b.u.i) : mz_cmp(a, b); }
+/* Where key `k` is (1), or where it would go (0): position `j` of leaf `i`. */
+static int mz_map_seek(const MzMap *m, V k, int64_t *i, int *j) {
+    int64_t lo = 0, hi = m->nl;
     while (lo < hi) {
         int64_t mid = lo + (hi - lo) / 2;
-        int c = mz_cmp(m->k[mid], k);
-        if (c == 0) return mid;
+        int c = mz_key_cmp(m->t[mid].key, k);
+        if (c == 0) { *i = mid; *j = 0; return 1; }
         if (c < 0) lo = mid + 1; else hi = mid;
     }
-    return -lo - 1;
+    /* The last leaf that starts below `k` (or the first one). */
+    *i = lo ? lo - 1 : 0; *j = 0;
+    if (!lo) return 0;
+    const MzLeaf *l = m->t[*i].l;
+    int a = 1, b = l->n;
+    while (a < b) {
+        int mid = a + (b - a) / 2, c = mz_key_cmp(l->a[mid], k);
+        if (c == 0) { *j = mid; return 1; }
+        if (c < 0) a = mid + 1; else b = mid;
+    }
+    *j = a;
+    return 0;
+}
+/* The value of key `k`, or NULL. */
+static V *mz_map_find(const MzMap *m, V k) {
+    int64_t i; int j;
+    if (!mz_map_seek(m, k, &i, &j)) return NULL;
+    MzLeaf *l = m->t[i].l;
+    return &l->a[l->cap + j];
 }
 /* m unique; k and v owned */
 static void mz_map_put(MzMap *m, V k, V v) {
-    int64_t i = mz_map_find(m, k);
-    if (i >= 0) { mz_drop(k); mz_drop(m->v[i]); m->v[i] = v; return; }
-    i = -i - 1;
-    if (m->len == m->cap) {
-        m->cap = m->cap ? m->cap * 2 : 4;
-        m->k = mz_realloc(m->k, (size_t)m->cap * sizeof(V));
-        m->v = mz_realloc(m->v, (size_t)m->cap * sizeof(V));
+    int64_t i; int j;
+    if (mz_map_seek(m, k, &i, &j)) {
+        MzLeaf *l = m->t[i].l;
+        V old = l->a[l->cap + j];
+        l->a[l->cap + j] = v;
+        mz_drop(k); mz_drop(old);
+        return;
     }
-    memmove(m->k + i + 1, m->k + i, (size_t)(m->len - i) * sizeof(V));
-    memmove(m->v + i + 1, m->v + i, (size_t)(m->len - i) * sizeof(V));
-    m->k[i] = k; m->v[i] = v; m->len++;
+    mz_map_put_at(m, i, j, k, v);
 }
 
 /* ---------- arithmetic ---------- */
@@ -1103,12 +1231,12 @@ static V mz_index(V r, V k, const char *site) {
     }
     if (r.t == T_BYTES) return mz_int(BYT(r)->p[mz_bytes_at(r, k, site)]);
     if (r.t == T_MAP) {
-        int64_t i = mz_map_find(MAP(r), k);
-        if (i < 0) {
+        V *v = mz_map_find(MAP(r), k);
+        if (!v) {
             MzSB b; sb_init(&b); sb_puts(&b, "key "); sb_show(&b, k, 0); sb_puts(&b, " not found in map");
             mz_panic(site, sb_cstr(&b));
         }
-        return MAP(r)->v[i];
+        return *v;
     }
     mz_panic(site, "invalid place");
 }
@@ -1132,12 +1260,13 @@ static V *mz_mut_index(V *p, V k, const char *site) {
         return &mz_vec_uniq(p)->a[i];
     }
     if (p->t == T_MAP) {
-        int64_t i = mz_map_find(MAP(*p), k);
-        if (i < 0) {
+        mz_map_uniq(p);
+        V *v = mz_map_find(MAP(*p), k);
+        if (!v) {
             MzSB b; sb_init(&b); sb_puts(&b, "key "); sb_show(&b, k, 0); sb_puts(&b, " not found in map");
             mz_panic(site, sb_cstr(&b));
         }
-        return &mz_map_uniq(p)->v[i];
+        return v;
     }
     mz_panic(site, "invalid place");
 }
@@ -1244,9 +1373,9 @@ static V mz_iter_list(V v, const char *site) {
         return mz_obj(T_LIST, o);
     }
     if (v.t == T_MAP) {
-        MzMap *m = MAP(v);
-        MzVec *o = mz_vec_new(m->len);
-        for (int64_t i = 0; i < m->len; i++) mz_vec_push(o, mz_tuple2(mz_dup(m->k[i]), mz_dup(m->v[i])));
+        MzVec *o = mz_vec_new(MAP(v)->len);
+        MzCur c = mz_cur(MAP(v)); V *k, *x;
+        while (mz_step(&c, &k, &x)) mz_vec_push(o, mz_tuple2(mz_dup(*k), mz_dup(*x)));
         return mz_obj(T_LIST, o);
     }
     mz_panic(site, "internal error: not iterable");
@@ -1510,23 +1639,25 @@ BI(to_int) {
 BI(get) {
     UNUSED;
     if (r.t == T_LIST) { int64_t i = mz_toi(a0); return i < 0 || i >= VEC(r)->len ? mz_none() : mz_some(mz_dup(VEC(r)->a[i])); }
-    if (r.t == T_MAP) { int64_t i = mz_map_find(MAP(r), a0); return i < 0 ? mz_none() : mz_some(mz_dup(MAP(r)->v[i])); }
+    if (r.t == T_MAP) { V *v = mz_map_find(MAP(r), a0); return v ? mz_some(mz_dup(*v)) : mz_none(); }
     mz_nomethod("get", r, site);
 }
-BI(contains_key) { UNUSED; if (r.t == T_MAP) return mz_bool(mz_map_find(MAP(r), a0) >= 0); mz_nomethod("contains_key", r, site); }
+BI(contains_key) { UNUSED; if (r.t == T_MAP) return mz_bool(mz_map_find(MAP(r), a0) != NULL); mz_nomethod("contains_key", r, site); }
 BI(entries) { UNUSED; if (r.t == T_MAP) return mz_iter_list(r, site); mz_nomethod("entries", r, site); }
 BI(keys) {
     UNUSED;
     if (r.t != T_MAP) mz_nomethod("keys", r, site);
     MzVec *o = mz_vec_new(MAP(r)->len);
-    for (int64_t i = 0; i < MAP(r)->len; i++) mz_vec_push(o, mz_dup(MAP(r)->k[i]));
+    MzCur c = mz_cur(MAP(r)); V *k, *v;
+    while (mz_step(&c, &k, &v)) mz_vec_push(o, mz_dup(*k));
     return mz_obj(T_LIST, o);
 }
 BI(values) {
     UNUSED;
     if (r.t != T_MAP) mz_nomethod("values", r, site);
     MzVec *o = mz_vec_new(MAP(r)->len);
-    for (int64_t i = 0; i < MAP(r)->len; i++) mz_vec_push(o, mz_dup(MAP(r)->v[i]));
+    MzCur c = mz_cur(MAP(r)); V *k, *v;
+    while (mz_step(&c, &k, &v)) mz_vec_push(o, mz_dup(*v));
     return mz_obj(T_LIST, o);
 }
 BI(fold) {
@@ -1536,7 +1667,8 @@ BI(fold) {
         return acc;
     }
     if (r.t == T_MAP) {
-        for (int64_t i = 0; i < MAP(r)->len; i++) { V args[3] = {acc, mz_dup(MAP(r)->k[i]), mz_dup(MAP(r)->v[i])}; acc = mz_call(a1, args, site); }
+        MzCur c = mz_cur(MAP(r)); V *k, *v;
+        while (mz_step(&c, &k, &v)) { V args[3] = {acc, mz_dup(*k), mz_dup(*v)}; acc = mz_call(a1, args, site); }
         return acc;
     }
     mz_nomethod("fold", r, site);
@@ -1788,15 +1920,15 @@ static V mz_bm_pop(V *p, V a0, V a1, const char *site) {
 static V mz_bm_remove(V *p, V a0, V a1, const char *site) {
     mz_drop(a1);
     if (p->t != T_MAP) mz_panic(site, "internal error: bad mutating method `remove`");
-    int64_t i = mz_map_find(MAP(*p), a0);
+    int64_t i; int j;
+    int found = mz_map_seek(MAP(*p), a0, &i, &j);
     mz_drop(a0);
-    if (i < 0) return mz_none();
-    MzMap *m = mz_map_uniq(p);
-    V v = m->v[i];
-    mz_drop(m->k[i]);
-    memmove(m->k + i, m->k + i + 1, (size_t)(m->len - i - 1) * sizeof(V));
-    memmove(m->v + i, m->v + i + 1, (size_t)(m->len - i - 1) * sizeof(V));
-    m->len--;
+    if (!found) return mz_none();
+    MzMap *m = mz_map_uniq(p); /* a copy has the same leaves */
+    MzLeaf *l = m->t[i].l;
+    V k = l->a[j], v = l->a[l->cap + j];
+    mz_map_cut(m, i, j);
+    mz_drop(k);
     return mz_some(v);
 }
 static V mz_bm_insert(V *p, V a0, V a1, const char *site) {

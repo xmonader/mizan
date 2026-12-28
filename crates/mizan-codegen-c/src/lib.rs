@@ -523,6 +523,13 @@ struct Sig {
 /// A function instance waiting to be compiled: declaration, type arguments, C name.
 type Job<'a> = (&'a FnDecl, Vec<(String, Ty)>, String);
 
+/// What a loop hands to its body: an element, or the key and value of a map entry (expressions of
+/// type `V`).
+enum Elem {
+    Val(String),
+    Entry(String, String),
+}
+
 /// What a scope of owned resources is, for the jumps that leave it.
 #[derive(Clone, Copy, PartialEq)]
 enum RK {
@@ -2030,8 +2037,18 @@ impl<'a> Gen<'a> {
                 imm("MZ_UNIT")
             }
             ExprKind::For { pat, iter, body } => {
-                self.for_loop(iter, &mut |g, x, _| {
-                    g.bind_pat(pat, x);
+                let pair = match &pat.kind {
+                    PatKind::Tuple(ps) if ps.len() == 2 => Some(ps),
+                    _ => None,
+                };
+                self.for_loop(iter, pair.is_some(), &mut |g, x, _| {
+                    match (pair, x) {
+                        (Some(ps), Elem::Entry(k, v)) => {
+                            g.bind_pat(&ps[0], k);
+                            g.bind_pat(&ps[1], v);
+                        }
+                        (_, Elem::Val(x) | Elem::Entry(x, _)) => g.bind_pat(pat, x),
+                    }
                     let v = g.expr(body);
                     g.rel(&v);
                 });
@@ -2091,7 +2108,8 @@ impl<'a> Gen<'a> {
                 let f = *forall as i32;
                 self.emit(&format!("{t} = mz_bool({f});"));
                 let name = var.0.clone();
-                self.for_loop(iter, &mut |g, x, st| {
+                self.for_loop(iter, false, &mut |g, x, st| {
+                    let (Elem::Val(x) | Elem::Entry(x, _)) = x;
                     if let Some(st) = st {
                         let l = g.new_scalar(&name, st.clone());
                         g.emit(&format!("{l} = {x};"));
@@ -2357,8 +2375,8 @@ impl<'a> Gen<'a> {
     }
 
     /// Iterate a range, list or map; `each` compiles the body with the element's C expression and
-    /// its type when that is a scalar.
-    fn for_loop(&mut self, iter: &'a Expr, each: &mut dyn FnMut(&mut Self, &str, Option<&Ty>)) {
+    /// its type when that is a scalar. With `pair`, the entries of a map come as key and value.
+    fn for_loop(&mut self, iter: &'a Expr, pair: bool, each: &mut dyn FnMut(&mut Self, &Elem, Option<&Ty>)) {
         let site = self.site(iter.span);
         let ty = self.ety(iter);
         let k = format!("k{}", self.next());
@@ -2375,7 +2393,7 @@ impl<'a> Gen<'a> {
                     self.emit(&format!("if ({hi} == INT64_MAX) mz_panic({site}, \"integer overflow in range bound\");\n{hi}++;"));
                 }
                 self.emit(&format!("for ({k} = {lo}; {k} < {hi}; {k}++) {{\n{x} = mz_int({k});"));
-                (x, Some(Ty::Int))
+                (Elem::Val(x), Some(Ty::Int))
             }
             (_, Some(Ty::Range)) => {
                 let it = self.expr(iter);
@@ -2384,7 +2402,19 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("if ({0}.t != T_RANGE) mz_panic({site}, \"internal error: not iterable\");\n{lo} = RNG({0})->lo; {hi} = RNG({0})->hi;", it.c));
                 self.rel(&it);
                 self.emit(&format!("for ({k} = {lo}; {k} < {hi}; {k}++) {{\n{x} = mz_int({k});"));
-                (x, Some(Ty::Int))
+                (Elem::Val(x), Some(Ty::Int))
+            }
+            (_, Some(Ty::Map(..))) if pair => {
+                // Entries are read in place; the loop holds the map, so a change copies it.
+                let it = self.expr(iter);
+                let h = self.tmp();
+                self.fx.owned.push(h.clone());
+                let (kp, vp) = (self.ptmp(), self.ptmp());
+                let _ = writeln!(self.fx.decls, "    MzCur {k} = {{0}};");
+                let ti = self.take(&it);
+                self.emit(&format!("{{ V hv = {ti}; mz_drop({h}); {h} = hv; }}\n{k} = mz_cur(MAP({h}));\nwhile (mz_step(&{k}, &{kp}, &{vp})) {{"));
+                held = Some(h);
+                (Elem::Entry(format!("(*{kp})"), format!("(*{vp})")), None)
             }
             _ => {
                 let it = self.expr(iter);
@@ -2400,15 +2430,15 @@ impl<'a> Gen<'a> {
                         let st = Some(self.resolve((**t).clone())).filter(unboxed);
                         let access = Self::retag(st.as_ref(), format!("VEC({h})->a[{k}]"));
                         self.emit(&format!("for ({k} = 0; {k} < VEC({h})->len; {k}++) {{\n{x} = {access};"));
-                        (x, st)
+                        (Elem::Val(x), st)
                     }
                     Some(Ty::Named(n, _)) if n == "Bytes" => {
                         self.emit(&format!("for ({k} = 0; {k} < BYT({h})->len; {k}++) {{\n{x} = mz_int(BYT({h})->p[{k}]);"));
-                        (x, Some(Ty::Int))
+                        (Elem::Val(x), Some(Ty::Int))
                     }
                     _ => {
                         self.emit(&format!("for ({k} = 0; {k} < mz_iter_len({h}); {k}++) {{\n{x} = mz_iter_at({h}, {k});"));
-                        (x, None)
+                        (Elem::Val(x), None)
                     }
                 }
             }

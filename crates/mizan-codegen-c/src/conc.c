@@ -314,7 +314,7 @@ static void mz_share(V v) {
     o->rc = rc + MZ_SHARED;
     switch (v.t) {
     case T_LIST: case T_TUPLE: case T_ARGS: for (int64_t i = 0; i < VEC(v)->len; i++) mz_share(VEC(v)->a[i]); break;
-    case T_MAP: for (int64_t i = 0; i < MAP(v)->len; i++) { mz_share(MAP(v)->k[i]); mz_share(MAP(v)->v[i]); } break;
+    case T_MAP: { MzCur c = mz_cur(MAP(v)); V *k, *x; while (mz_step(&c, &k, &x)) { mz_share(*k); mz_share(*x); } break; }
     case T_REC: case T_VAR: for (int i = 0; i < AGG(v)->d->n; i++) mz_share(AGG(v)->f[i]); break;
     case T_DYN: mz_share(DYN(v)->v); break;
     case T_FUNC: for (int i = 0; i < ((MzFn *)o)->n; i++) mz_share(((MzFn *)o)->env[i]); break;
@@ -1210,9 +1210,9 @@ static V mz_deep(V v) {
         return mz_obj(v.t, o);
     }
     case T_MAP: {
-        MzMap *s = MAP(v), *m = mz_map_new(s->len);
-        for (int64_t i = 0; i < s->len; i++) { m->k[i] = mz_deep(s->k[i]); m->v[i] = mz_deep(s->v[i]); }
-        m->len = s->len;
+        MzMap *m = mz_map_new();
+        MzCur c = mz_cur(MAP(v)); V *k, *x;
+        while (mz_step(&c, &k, &x)) mz_map_add_last(m, mz_deep(*k), mz_deep(*x));
         return mz_obj(T_MAP, m);
     }
     case T_REC: case T_VAR: {
