@@ -7,14 +7,14 @@
 import std.heap.{Heap}
 
 fn main(sys: System) -> Unit {
-  var a = Heap.from_list([3, 1, 2], before: fn(x: Int, y: Int) => x < y)
+  var a = Heap.from([3, 1, 2])
   var b = a
   b.push(0)
   sys.out.print_line("${a.len()} ${a.peek()} ${b.len()} ${b.peek()}")
   let p = a.pop()
-  sys.out.print_line("${p} ${a.len()} ${b.len()} ${b.into_sorted()}")
+  sys.out.print_line("${p} ${a.len()} ${b.len()} ${b.sorted()}")
   a.push(9)
-  sys.out.print_line("${a.into_sorted()} ${b.len()}")
+  sys.out.print_line("${a.sorted()} ${b.len()}")
   let c = b
   var d = c
   d.pop()

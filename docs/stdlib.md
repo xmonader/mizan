@@ -255,7 +255,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.encoding` | `Hex`, `Base64`, `Base64Url`, `Percent`, `EncodingError { message, offset }`; see below | both |
 | `std.crypto` | `Sha256`, `Sha512`, `Sha1`, `Hmac`, `Hkdf`, `Crc32`, `Crypto.constant_time_eq`; see below. Not independently audited | both |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
-| `std.heap` | `Heap[T]`: a binary heap ordered by a `before` predicate the caller gives (smallest or largest first, or by key); see below | both |
+| `std.heap` | `Heap[T: Ord]`: a binary heap of any `Ord` type, smallest or largest first; see below | both |
 | `std.deque` | `Deque[T]`: a double-ended queue on a ring buffer; see below | both |
 
 Other import tables: `std.time.{Clock, Duration}`, `std.rand.{Rng, SecureRandom}`, `std.env.{Env}`,
@@ -424,18 +424,27 @@ rounding helper takes apart a tuple).
 
 ## std.heap and std.deque (*Mizan*, both backends)
 
-`import std.heap.{Heap}` gives a binary heap. The caller orders the elements with `before`:
-`before(a, b)` is true when `a` must come out first. `fn(a: Int, b: Int) => a < b` pops the smallest
-first, `a > b` the largest first, and comparing a key (`fn(a: Job, b: Job) => a.due < b.due`) orders by
-that key. Elements that compare equal come out in no fixed order.
+`import std.heap.{Heap}` gives a binary heap (a priority queue) of any `Ord` type: `Heap[T: Ord]`. The
+smallest element comes out first, or the largest in a heap from `empty_max` or `from_max`. The order is the
+one `sort` uses. For another order, either give the element type an [`order_key`](#comparing-values), or
+store tuples whose first item is the key: `h.push((job.due, job))`. Elements that compare equal come out in
+no fixed order; add a number to the key when it matters.
 
 | Function | Description | Cost |
 | --- | --- | --- |
-| `Heap.empty(before:)`, `Heap.from_list(xs, before:)` | empty heap; a heap of `xs` (the list is not changed) | O(1); O(n) |
+| `Heap.empty()`, `Heap.from(xs)` | an empty heap, a heap of the elements of `xs`; smallest first | O(1); O(n) |
+| `Heap.empty_max()`, `Heap.from_max(xs)` | the same, largest first | O(1); O(n) |
 | `h.push(x)` | add an element | O(log n) |
 | `h.pop() -> Option[T]` | remove the element that comes out first | O(log n) |
 | `h.peek() -> Option[T]`, `h.len()`, `h.is_empty()` | the first element, without removing it; size | O(1) |
-| `h.into_sorted() -> List[T]` | all elements in pop order; `h` is not changed | O(n log n) |
+| `h.sorted() -> List[T]` | all elements in pop order; `h` is not changed | O(n log n) |
+
+A heap takes no comparison function. An order made of a key is always total, so a wrong comparison cannot
+break the heap, and a heap without a function in it is a plain value: it can be displayed, kept in a
+constant and given to a task. A comparison function would not be faster: 400 000 pushes and pops took
+0.75 s with the order of the type and 0.72 s with a function (C backend, `--release`), 0.60 s and 0.63 s with
+LLVM. `==` on heaps and deques compares how the elements are stored; compare `sorted()` or `to_list()` to
+compare the elements.
 
 `import std.deque.{Deque}` gives a double-ended queue on a ring buffer (the slots hold `Option[T]`, `None`
 where nothing is stored). The buffer doubles when full (at least 8 slots).
@@ -457,29 +466,25 @@ number of pops, minimum of five runs; the machine was shared, so absolute times 
 
 | Operations | Heap | Deque |
 | --- | --- | --- |
-| 100 000 push + pop | 0.31 s | 0.07 s |
-| 200 000 | 0.67 s | 0.15 s |
-| 400 000 | 1.49 s | 0.31 s |
+| 100 000 push + pop | 0.36 s | 0.07 s |
+| 200 000 | 0.77 s | 0.15 s |
+| 400 000 | 1.69 s | 0.32 s |
 
 Doubling the count roughly doubles the time (the heap adds a log factor): no copy of the storage happens
 per operation, as long as the value is not shared when it is written. A copy taken with `var b = a` costs
 one copy of the storage at the first write to `b`.
 
 The interpreter (`mizan run`) also updates the storage in place, so doubling the count roughly doubles
-the time. Measured with a release build (user time, one run, the machine was shared and busy), the same
+the time. Measured with a release build (user time, best of three, the machine was shared and busy), the same
 number of pushes followed by pops:
 
 | Operations | Heap | Deque (`push_back`, `pop_front`) |
 | --- | --- | --- |
-| 10 000 push + pop | 0.83 s | 0.18 s |
-| 20 000 | 1.75 s | 0.35 s |
-| 40 000 | 3.93 s | 0.73 s |
+| 10 000 push + pop | 0.81 s | 0.19 s |
+| 20 000 | 1.83 s | 0.37 s |
+| 40 000 | 3.72 s | 0.72 s |
 
-`Heap.from_list` took 0.07 s, 0.21 s and 0.27 s for 10 000, 20 000 and 40 000 elements.
-
-Limits:
-
-- The `before` closure is kept in the record and is called through a local (`let f = h.before; f(a, b)`).
+`Heap.from` took 0.07 s, 0.15 s and 0.32 s for 10 000, 20 000 and 40 000 elements, making the list included.
 
 ## std.toml (*Mizan*, both backends)
 

@@ -7,7 +7,7 @@ import std.heap.{Heap}
 fn lcg(x: Int) -> Int = (x * 1103515245 + 12345) % 2147483648
 
 fn main(sys: System) -> Unit {
-  var h = Heap.empty(before: fn(a: Int, b: Int) => a < b)
+  var h = Heap.empty()
   var model: List[Int] = []
   var seed = 7
   var pushes = 0
@@ -39,7 +39,7 @@ fn main(sys: System) -> Unit {
     if h.peek() != model.min() { mismatches += 1 }
     i += 1
   }
-  if h.into_sorted() != model { mismatches += 1 }
+  if h.sorted() != model { mismatches += 1 }
   sys.out.print_line(
     "pushes=${pushes} pops=${pops} left=${model.len()} mismatches=${mismatches} checksum=${checksum}",
   )

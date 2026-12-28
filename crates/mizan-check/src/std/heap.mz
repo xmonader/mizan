@@ -1,22 +1,27 @@
-// std.heap: a binary heap over any element type. The caller chooses the order with a `before`
-// predicate: `before(a, b)` is true when `a` must come out before `b`. `fn(a: Int, b: Int) => a < b`
-// pops the smallest first, `a > b` the largest first, and a comparison of keys orders by the key.
+// std.heap: a binary heap, also called a priority queue. The smallest element comes out first in a heap
+// from `Heap.empty()` or `Heap.from(xs)`, the largest in one from `Heap.empty_max()` or
+// `Heap.from_max(xs)`. For any other order give the element type an `order_key`, or store tuples whose
+// first item is the key, as in `h.push((job.due, job))`.
 module std.heap
 
 // The elements in heap order (`items[0]` is the next one out).
-pub record Heap[T] {
+pub record Heap[T: Ord] {
   items: List[T]
-  before: fn(T, T) -> Bool
+  max_first: Bool
 }
 
+// What `a.compare(b)` is multiplied by, so that a negative product means `a` comes out before `b`.
+// `compare` is a total order for every `Ord` type, also for Float64, where `<` is not.
+fn hp_sign[T: Ord](h: Heap[T]) -> Int = if h.max_first { -1 } else { 1 }
+
 // Move the element at `start` toward the root while it must come out before its parent.
-fn hp_up[T](inout h: Heap[T], start: Int) {
-  let before = h.before
+fn hp_up[T: Ord](inout h: Heap[T], start: Int) {
+  let sign = hp_sign(h)
   var i = start
   var more = true
   while more and i > 0 {
     let parent = (i - 1) / 2
-    if before(h.items[i], h.items[parent]) {
+    if h.items[i].compare(h.items[parent]) * sign < 0 {
       let t = h.items[i]
       h.items[i] = h.items[parent]
       h.items[parent] = t
@@ -28,8 +33,8 @@ fn hp_up[T](inout h: Heap[T], start: Int) {
 }
 
 // Move the element at `start` down until neither child must come out before it.
-fn hp_down[T](inout h: Heap[T], start: Int) {
-  let before = h.before
+fn hp_down[T: Ord](inout h: Heap[T], start: Int) {
+  let sign = hp_sign(h)
   let n = h.items.len()
   var i = start
   var more = true
@@ -37,8 +42,8 @@ fn hp_down[T](inout h: Heap[T], start: Int) {
     let l = 2 * i + 1
     let r = l + 1
     var best = i
-    if l < n and before(h.items[l], h.items[best]) { best = l }
-    if r < n and before(h.items[r], h.items[best]) { best = r }
+    if l < n and h.items[l].compare(h.items[best]) * sign < 0 { best = l }
+    if r < n and h.items[r].compare(h.items[best]) * sign < 0 { best = r }
     if best == i {
       more = false
     } else {
@@ -51,7 +56,7 @@ fn hp_down[T](inout h: Heap[T], start: Int) {
 }
 
 // Remove and return the top element; the heap must not be empty.
-fn hp_take[T](inout h: Heap[T]) -> T {
+fn hp_take[T: Ord](inout h: Heap[T]) -> T {
   let n = h.items.len()
   let top = h.items[0]
   if n > 1 { h.items[0] = h.items[n - 1] }
@@ -60,20 +65,29 @@ fn hp_take[T](inout h: Heap[T]) -> T {
   top
 }
 
-impl[T] Heap[T] {
-  // An empty heap; `before` decides the order (see the module comment).
-  fn empty(before: fn(T, T) -> Bool) -> Heap[T] = Heap(items: [], before: before)
-
-  // A heap of the elements of `xs`, built in O(n) by sifting down from the middle.
-  fn from_list(xs: List[T], before: fn(T, T) -> Bool) -> Heap[T] {
-    var h = Heap(items: xs, before: before)
-    var i = xs.len() / 2
-    while i > 0 {
-      i -= 1
-      hp_down(inout h, start: i)
-    }
-    h
+// Every element that has children sifts down, from the middle of the list to its start.
+fn hp_build[T: Ord](xs: List[T], max: Bool) -> Heap[T] {
+  var h = Heap(items: xs, max_first: max)
+  var i = xs.len() / 2
+  while i > 0 {
+    i -= 1
+    hp_down(inout h, start: i)
   }
+  h
+}
+
+impl[T: Ord] Heap[T] {
+  // An empty heap that gives the smallest element first.
+  fn empty() -> Heap[T] = Heap(items: [], max_first: false)
+
+  // An empty heap that gives the largest element first.
+  fn empty_max() -> Heap[T] = Heap(items: [], max_first: true)
+
+  // A heap of the elements of `xs`, smallest first, built in O(n).
+  fn from(xs: List[T]) -> Heap[T] = hp_build(xs, max: false)
+
+  // A heap of the elements of `xs`, largest first, built in O(n).
+  fn from_max(xs: List[T]) -> Heap[T] = hp_build(xs, max: true)
 
   // Add `x`: O(log n) comparisons, amortized O(1) moves, the list is updated in place.
   fn push(inout self, x: T) {
@@ -93,8 +107,8 @@ impl[T] Heap[T] {
 
   fn is_empty(self) -> Bool = self.items.len() == 0
 
-  // All elements in pop order. O(n log n); `self` is not changed.
-  fn into_sorted(self) -> List[T] {
+  // All elements in the order `pop` gives them. O(n log n); `self` is not changed.
+  fn sorted(self) -> List[T] {
     var h = self
     var out: List[T] = []
     while h.items.len() > 0 {
