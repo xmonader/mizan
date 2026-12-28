@@ -28,6 +28,7 @@ int setvbuf(FILE *f, char *buf, int mode, size_t size);
 FILE *fopen(const char *path, const char *mode);
 int fclose(FILE *f);
 int ferror(FILE *f);
+void clearerr(FILE *f);
 int snprintf(char *buf, size_t cap, const char *fmt, ...);
 int vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap);
 int sprintf(char *buf, const char *fmt, ...);
@@ -100,6 +101,9 @@ extern int errno;
 #define EACCES 13
 #define EISDIR 21
 #define EINVAL 22
+#define EFBIG 27
+#define ENOSPC 28
+#define EPIPE 32
 #define ERANGE 34
 #define ENOSYS 38
 #define EPERM 1

@@ -152,6 +152,9 @@ char *strerror(int e) {
     case ENOTDIR: return "Not a directory";
     case ENAMETOOLONG: return "File name too long";
     case ELOOP: return "Too many levels of symbolic links";
+    case EFBIG: return "File too large";
+    case ENOSPC: return "No space left on device";
+    case EPIPE: return "Broken pipe";
     case ENOTCAPABLE: return "Capabilities insufficient";
     default: return "Unknown error";
     }
@@ -225,35 +228,40 @@ int nanosleep(const struct timespec *req, struct timespec *rem) {
 }
 
 /* ---------- stdio ---------- */
-static void raw_write(int fd, const char *p, size_t n) {
+static int wasi_errno(int e);
+/* Write all of `p`; on failure mark `f`, set errno and return EOF. */
+static int raw_write(FILE *f, const char *p, size_t n) {
     while (n) {
         struct { const char *b; size_t l; } iov = {p, n};
         int32_t w = 0;
-        if (mz_wasi_fd_write(fd, &iov, 1, &w) != 0 || w <= 0) return;
+        int32_t e = mz_wasi_fd_write(f->fd, &iov, 1, &w);
+        if (e != 0 || w <= 0) { errno = e ? wasi_errno(e) : EIO; f->err = 1; return EOF; }
         p += w;
         n -= (size_t)w;
     }
+    return 0;
 }
 int fflush(FILE *f) {
-    if (!f) { fflush(stdout); return fflush(stderr); }
-    if (f->len) { raw_write(f->fd, f->buf, f->len); f->len = 0; }
-    return 0;
+    if (!f) { int bad = fflush(stdout); return fflush(stderr) | bad; }
+    size_t n = f->len;
+    f->len = 0;
+    return n ? raw_write(f, f->buf, n) : 0;
 }
 size_t fwrite(const void *p, size_t size, size_t n, FILE *f) {
     size_t t = size * n;
-    if (f->unbuffered || !f->buf) { raw_write(f->fd, p, t); return n; }
+    if (f->unbuffered || !f->buf) return raw_write(f, p, t) ? 0 : n;
     if (f->len + t > f->cap) {
-        fflush(f);
-        if (t >= f->cap) { raw_write(f->fd, p, t); return n; }
+        if (fflush(f)) return 0;
+        if (t >= f->cap) return raw_write(f, p, t) ? 0 : n;
     }
     memcpy(f->buf + f->len, p, t);
     f->len += t;
     return n;
 }
-int fputc(int c, FILE *f) { char ch = (char)c; fwrite(&ch, 1, 1, f); return (unsigned char)c; }
+int fputc(int c, FILE *f) { char ch = (char)c; return fwrite(&ch, 1, 1, f) == 1 ? (unsigned char)c : EOF; }
 int putc(int c, FILE *f) { return fputc(c, f); }
 int putchar(int c) { return fputc(c, stdout); }
-int fputs(const char *s, FILE *f) { fwrite(s, 1, strlen(s), f); return 0; }
+int fputs(const char *s, FILE *f) { size_t n = strlen(s); return fwrite(s, 1, n, f) == n ? 0 : EOF; }
 int puts(const char *s) { fputs(s, stdout); return fputc('\n', stdout) < 0 ? EOF : 0; }
 int setvbuf(FILE *f, char *buf, int mode, size_t size) {
     fflush(f);
@@ -272,15 +280,18 @@ static int wasi_errno(int e) {
     switch (e) {
     case 2: return EACCES;
     case 8: return EBADF;
+    case 22: return EFBIG;
     case 28: return EINVAL;
     case 29: return EIO;
     case 31: return EISDIR;
     case 32: return ELOOP;
     case 37: return ENAMETOOLONG;
     case 44: return ENOENT;
+    case 51: return ENOSPC;
     case 52: return ENOSYS;
     case 54: return ENOTDIR;
     case 63: return EPERM;
+    case 64: return EPIPE;
     case 76: return ENOTCAPABLE;
     default: return EIO;
     }
@@ -373,6 +384,7 @@ int fclose(FILE *f) {
     return 0;
 }
 int ferror(FILE *f) { return f ? f->err : 0; }
+void clearerr(FILE *f) { f->err = 0; }
 
 /* ---------- big integers (for exact float <-> text) ---------- */
 #define BIG_LIMBS 330
