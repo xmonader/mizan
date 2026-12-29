@@ -321,6 +321,8 @@ static V mz_b_secure_token_hex(V r, V a0, V a1, const char *site) {
     free(hex);
     return s;
 }
+
+/* ----- Env ----- */
 static int mz_pair_cmp(const void *a, const void *b) {
     const MzPair *x = a, *y = b;
     int c = mz_s_cmp(x->k.p, x->k.n, y->k.p, y->k.n);
