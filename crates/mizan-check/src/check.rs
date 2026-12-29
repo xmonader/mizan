@@ -111,6 +111,8 @@ pub(crate) struct Ck<'a> {
     impls: BTreeMap<(String, String), ImplInfo<'a>>,
     /// The source file of `std.crypto`, the one place its primitive methods can be named.
     crypto_file: Option<u16>,
+    /// The source file of the built-ins written in Mizan.
+    core_file: Option<u16>,
     ann: Annotations,
     pending: Vec<(Ty, String, Span)>,
     /// Uses of an operator, method or map key that need a built-in trait: (type, trait, use, span).
@@ -179,6 +181,11 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         crypto_file: modules
             .iter()
             .find(|m| m.name.as_ref().is_some_and(|n| n[..] == ["std", "crypto"]))
+            .and_then(|m| m.items.first())
+            .map(|it| it.span.file),
+        core_file: modules
+            .iter()
+            .find(|m| m.name.as_ref().is_some_and(|n| n[..] == ["prelude", "core"]))
             .and_then(|m| m.items.first())
             .map(|it| it.span.file),
         ann: Annotations::default(),
@@ -1471,6 +1478,9 @@ impl<'a> Ck<'a> {
                 }
                 _ => {}
             }
+        }
+        for (_, targs) in ann.core_calls.values_mut() {
+            *targs = targs.iter().map(|t| z(self, t)).collect();
         }
         let mut out = CheckOutput { ann, ..CheckOutput::default() };
         out.order_keys = self.impls.iter().filter(|((t, _), i)| t == "Ord" && i.methods.contains_key("order_key")).map(|((_, k), _)| k.clone()).collect();
@@ -3081,7 +3091,9 @@ impl<'a> Ck<'a> {
             }
             _ => {}
         }
-        if let Some(key) = self.type_key(&rt) {
+        // Inside the built-ins written in Mizan a method means the built-in one, so that no
+        // trait of the program changes what they do.
+        if let Some(key) = self.type_key(&rt).filter(|_| Some(e.span.file) != self.core_file) {
             if let Some((tr, sig)) = self.find_method(&key, name, e.span) {
                 return self.call_method(e, sig, tr, rt.clone(), name, args, Some(recv));
             }
@@ -3757,6 +3769,8 @@ impl<'a> Ck<'a> {
         for (a, p) in later {
             self.check(&a.value, Some(p));
         }
+        let actual: Vec<Ty> = std::iter::once(rt.clone()).chain(params.iter().cloned()).collect();
+        self.core_call(e, &res_name, &actual, &ret);
         if mutating {
             self.check_mutable_place(recv, Some(name));
             self.recheck(recv, true);
@@ -3765,6 +3779,23 @@ impl<'a> Ck<'a> {
             self.ann.res.insert(e.id, Res::Builtin(res_name));
         }
         Some(ret)
+    }
+
+    /// If the built-in that `e` calls (resolved to `res`) is written in Mizan, record the
+    /// function and the type arguments that give its parameters the types `actual` (the
+    /// receiver's first) and its result `ret`.
+    pub(super) fn core_call(&mut self, e: &'a Expr, res: &str, actual: &[Ty], ret: &Ty) {
+        // `clamp` on a float has its own rules (NaN, the message).
+        let float = matches!(actual.first().map(|t| self.resolve(t)), Some(Ty::Float));
+        let name = if res == "clamp" && float { format!("{}float_clamp", crate::CORE_PREFIX) } else { format!("{}{res}", crate::CORE_PREFIX) };
+        let Some((sig, _)) = self.fns.get(&name).cloned() else { return };
+        let targs: Vec<Ty> = sig.generics.iter().map(|_| self.fresh()).collect();
+        let map: Vec<(String, Ty)> = sig.generics.iter().zip(&targs).map(|((g, _), t)| (g.clone(), t.clone())).collect();
+        for (p, a) in sig.params.iter().zip(actual) {
+            self.unify(&p.ty.subst(&map), a);
+        }
+        self.unify(&sig.ret.subst(&map), ret);
+        self.ann.core_calls.insert(e.id, (name, targs));
     }
 
     // ===== patterns =====

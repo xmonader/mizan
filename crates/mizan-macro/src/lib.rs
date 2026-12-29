@@ -1335,7 +1335,9 @@ pub fn expand_module(file: u16, src: &str, m: &mut Module, next_id: &mut u32, im
     }
     sm.add("<std.syntax>", SYNTAX_LIB);
     let (pm, _) = mizan_syntax::parse_file(0, mizan_check::PRELUDE, next_id);
-    let mods = vec![pm, lib];
+    let core = sm.add("<std.core>", mizan_check::CORE);
+    let (core, _) = mizan_check::core_module(core, next_id);
+    let mods = vec![pm, lib, core];
     let (info, cd) = mizan_check::check(&mods);
     if !cd.is_empty() {
         return cd

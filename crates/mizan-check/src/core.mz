@@ -1,0 +1,8 @@
+// The built-in methods and static functions that are written in Mizan (docs/stdlib.md).
+// Every program gets this module without importing it. A function here is the body of the
+// built-in of the same name (`check/stdm.rs` types it): `fn pow(x: Int, e: Int)` is `x.pow(e)`.
+// A panic or a failed check inside these functions is reported at the caller's line.
+//
+// Only call methods here, never free functions: a program may declare a function of any name.
+// Inside this module a method always means the built-in one, not one of the program's traits.
+module prelude.core

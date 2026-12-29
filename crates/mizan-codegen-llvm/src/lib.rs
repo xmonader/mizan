@@ -353,6 +353,8 @@ struct Fx {
     loops: Vec<Lp>,
     tyenv: Vec<(String, Ty)>,
     in_old: bool,
+    /// Compiling a built-in written in Mizan.
+    core: bool,
     ret: Option<(Slot, String)>,
     ret_slot: Option<Slot>,
     dead: bool,
@@ -821,6 +823,10 @@ impl<'a> Gen<'a> {
     }
 
     fn site(&mut self, span: Span) -> String {
+        // A built-in written in Mizan reports its caller's line.
+        if self.fx.core {
+            return "%site".into();
+        }
         if let Some(s) = self.sites.get(&span) {
             return s.clone();
         }
@@ -1550,7 +1556,8 @@ impl<'a> Gen<'a> {
 
     fn compile_fn(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, cname: &str) {
         let sig = self.sigs[cname].clone();
-        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, ..Fx::default() });
+        let core = d.name.starts_with(mizan_check::CORE_PREFIX);
+        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, core, ..Fx::default() });
         let mut ps = Vec::new();
         if sig.ret == Rep::P {
             ps.push("ptr %out".to_string());
@@ -1579,7 +1586,9 @@ impl<'a> Gen<'a> {
         ps.push("ptr %site".into());
         let rs = Slot { ptr: self.slot(sig.ret), rep: sig.ret };
         self.fx.ret_slot = Some(rs.clone());
-        self.emit("call void @mzl_enter(ptr %site)");
+        if !core {
+            self.emit("call void @mzl_enter(ptr %site)");
+        }
         for s in sinks {
             self.add_owner(&s);
         }
@@ -1613,7 +1622,9 @@ impl<'a> Gen<'a> {
                 self.rel(&c);
             }
         }
-        self.emit("call void @mzl_leave()");
+        if !core {
+            self.emit("call void @mzl_leave()");
+        }
         self.drops();
         if sig.ret == Rep::P {
             self.copy(&rs.ptr, "%out");
@@ -3672,7 +3683,7 @@ impl<'a> Gen<'a> {
         let mark = self.fx.rs.len();
         if let Some(r) = recv {
             let later = args.iter().any(|a| a.inout || self.has_mut(&a.value));
-            self_slot = Some(if self.info.ann.inout_self.contains(&e.id) {
+            self_slot = Some(if d.params.first().is_some_and(|p| p.inout) || self.info.ann.inout_self.contains(&e.id) {
                 match self.place(r, later) {
                     Some(p) => ArgSlot::Place(p),
                     None => return self.unit(),
@@ -3872,6 +3883,14 @@ impl<'a> Gen<'a> {
 
     fn method_like(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], is_static: bool) -> Val {
         let Some(res) = self.res(e.id) else { return self.unsup("M1300", e.span, "this call") };
+        if let Some((name, targs)) = self.info.ann.core_calls.get(&e.id) {
+            let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1300", e.span, "this call") };
+            let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
+            let tyenv = self.generic_env(d, &targs, None);
+            let c = self.inst(d, tyenv);
+            let recv = (!matches!(res, Res::StaticBuiltin(_))).then_some(recv);
+            return self.call_decl(e, d, &c, recv, args);
+        }
         let site = self.site(e.span);
         match res {
             // A function in a field: `r.f(x)`.

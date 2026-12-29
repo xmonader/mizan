@@ -53,6 +53,25 @@ record TaskPanic {
 }
 "#;
 
+/// Built-in methods and static functions written in Mizan. Every program includes this module
+/// after the modules it imports; no import names it. Its functions are renamed `core::name`,
+/// which no program can write.
+pub const CORE: &str = include_str!("core.mz");
+
+/// The prefix of the names of the functions of [`CORE`].
+pub const CORE_PREFIX: &str = "core::";
+
+/// Parse [`CORE`] as the source file `file`.
+pub fn core_module(file: u16, next_id: &mut u32) -> (Module, Vec<Diagnostic>) {
+    let (mut m, diags) = mizan_syntax::parse_file(file, CORE, next_id);
+    for it in &mut m.items {
+        if let mizan_syntax::ast::ItemKind::Fn(f) = &mut it.kind {
+            f.name = format!("{CORE_PREFIX}{}", f.name);
+        }
+    }
+    (m, diags)
+}
+
 /// What a name, call or member access resolved to. Types may mention type parameters of
 /// the enclosing generic function; the interpreter substitutes them at run time.
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +139,10 @@ impl ConvMode {
 #[derive(Default, Debug, Clone)]
 pub struct Annotations {
     pub res: HashMap<NodeId, Res>,
+    /// Calls of built-ins that are written in Mizan ([`CORE`]): the function and its type
+    /// arguments. `res` still names the built-in, which is what the verifier models; the
+    /// interpreter and the backends call the function instead.
+    pub core_calls: HashMap<NodeId, (String, Vec<Ty>)>,
     /// Call nodes whose first argument is the receiver of a method (from `|>` or a std
     /// function such as `words(text)`).
     pub piped_method: HashSet<NodeId>,
@@ -540,6 +563,10 @@ pub fn std_modules(sm: &mut SourceMap, mods: &[Module], next_id: &mut u32) -> (V
         want.extend(m.imports.iter().map(|i| i.path.join(".")));
         out.push(m);
     }
+    let f = sm.add("<std.core>", CORE);
+    let (m, d) = core_module(f, next_id);
+    diags.extend(d);
+    out.push(m);
     (out, diags)
 }
 

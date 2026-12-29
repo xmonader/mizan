@@ -654,7 +654,9 @@ impl<'a> Interp<'a> {
         let old = self.old_params(d);
         let saved_ty = std::mem::replace(&mut self.tyenv, tyenv);
         let saved_old = std::mem::replace(&mut self.in_old, false);
-        self.depth += 1;
+        // A built-in written in Mizan does not count towards the call depth.
+        let core = d.name.starts_with(mizan_check::CORE_PREFIX);
+        self.depth += usize::from(!core);
         let r = self.with_env(env, |s| {
             for (i, p) in d.params.iter().enumerate() {
                 if p.sink && s.info.ann.own.owner_params.contains(&p.span) {
@@ -709,10 +711,17 @@ impl<'a> Interp<'a> {
             }
             s.leave(0, r)
         });
-        self.depth -= 1;
+        self.depth -= usize::from(!core);
         self.in_old = saved_old;
         self.tyenv = saved_ty;
-        r
+        match r {
+            // A panic inside a built-in written in Mizan is the caller's.
+            Err(Ctrl::Panic(mut p)) if core && d.body.as_ref().is_some_and(|b| b.span.file == p.span.file) => {
+                p.span = call_span;
+                Err(Ctrl::Panic(p))
+            }
+            r => r,
+        }
     }
 
     fn generic_env(&self, d: &FnDecl, targs: &[Ty], self_ty: Option<&Ty>) -> Vec<(String, Ty)> {
@@ -850,7 +859,7 @@ impl<'a> Interp<'a> {
     /// Evaluate the receiver and the arguments of a method call and arrange them in parameter
     /// order, the receiver first.
     fn eval_method_args(&mut self, e: &'a Expr, params: &'a [Param], recv: &'a Expr, args: &'a [Arg]) -> R<'a, (Vec<Value<'a>>, Vec<InOut<'a>>)> {
-        let lent = self.info.ann.inout_self.contains(&e.id);
+        let lent = params.first().is_some_and(|p| p.inout) || self.info.ann.inout_self.contains(&e.id);
         let place = if lent { Some(InOut { param: 0, place: self.eval_place(recv)? }) } else { None };
         let sv = if lent { Value::Unit } else { self.eval(recv)? };
         let (mut vals, mut places) = self.eval_args(&params[1..], args)?;
@@ -1789,6 +1798,16 @@ impl<'a> Interp<'a> {
     /// Dispatch on the checker's resolution of a method-like node.
     fn method_like(&mut self, e: &'a Expr, recv: &'a Expr, args: &'a [Arg], is_static: bool) -> R<'a, Value<'a>> {
         let res = self.res(e.id);
+        if let Some((name, targs)) = self.info.ann.core_calls.get(&e.id) {
+            let d = self.fns[name.as_str()];
+            let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
+            let tyenv = self.generic_env(d, &targs, None);
+            let (vals, places) = match res {
+                Some(Res::StaticBuiltin(_)) => self.eval_args(&d.params, args)?,
+                _ => self.eval_method_args(e, &d.params, recv, args)?,
+            };
+            return self.call_inout(d, tyenv, vals, places, false, e);
+        }
         match res {
             // A function in a field: `r.f(x)`.
             Some(Res::Closure) => {

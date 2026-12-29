@@ -251,6 +251,9 @@ impl<'a> Interp<'a> {
 
     /// A std built-in method, or `None` when `m` is one of the core built-ins.
     pub(super) fn std_builtin(&mut self, m: &str, recv: &Value<'a>, args: &[Value<'a>], span: Span) -> Option<R<'a, Value<'a>>> {
+        if m == "core_panic" {
+            return Some(self.panic(span, str_of(recv).to_string()));
+        }
         if m == "ptr_is_null" {
             return Some(Ok(Value::Bool(matches!(recv, Value::Int(0)))));
         }

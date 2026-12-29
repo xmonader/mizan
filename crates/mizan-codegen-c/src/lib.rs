@@ -23,7 +23,7 @@ pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unica
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
-    "ptr_is_null",
+    "ptr_is_null", "core_panic",
     "len", "is_empty", "split", "words", "lines", "lowercase", "uppercase", "trim", "to_string", "contains",
     "starts_with", "ends_with", "abs", "min", "max", "to_float", "sqrt", "floor", "ceil", "round", "to_int", "get",
     "contains_key", "entries", "keys", "values", "fold", "is_some", "is_ok", "is_none", "is_err", "or", "ok", "ok_or",
@@ -557,6 +557,8 @@ struct Fx {
     loops: Vec<Option<String>>,
     tyenv: Vec<(String, Ty)>,
     in_old: bool,
+    /// Compiling a built-in written in Mizan.
+    core: bool,
     /// Where `return` and `?` go inside a `scope` body: (result variable, label).
     ret: Option<(String, String)>,
     /// C variables that hold a scalar of this type: they are never reference counted.
@@ -968,6 +970,10 @@ impl<'a> Gen<'a> {
     }
 
     fn site(&mut self, span: Span) -> String {
+        // A built-in written in Mizan reports its caller's line.
+        if self.fx.core {
+            return "site".into();
+        }
         if let Some(s) = self.sites.get(&span) {
             return s.clone();
         }
@@ -1508,7 +1514,8 @@ impl<'a> Gen<'a> {
     }
 
     fn compile_fn(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, cname: &str) {
-        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, ..Fx::default() });
+        let core = d.name.starts_with(mizan_check::CORE_PREFIX);
+        let saved = std::mem::replace(&mut self.fx, Fx { tyenv, core, ..Fx::default() });
         self.rs_push(RK::Boundary);
         let mut sinks = Vec::new();
         let sig = self.sigs.get(cname).cloned().unwrap_or_default();
@@ -1527,7 +1534,9 @@ impl<'a> Gen<'a> {
                 }
             }
         }
-        self.emit("    mz_enter(site);");
+        if !core {
+            self.emit("    mz_enter(site);");
+        }
         for a in sinks {
             self.add_owner(&a);
         }
@@ -1568,7 +1577,9 @@ impl<'a> Gen<'a> {
                 self.rel(&c);
             }
         }
-        self.emit("mz_depth--;");
+        if !core {
+            self.emit("mz_depth--;");
+        }
         let drops = self.drops();
         let ret = sig.ret.as_ref().map_or("ret".into(), |t| payload(t, "ret"));
         let _ = write!(self.bodies, "{} {{\n    V ret = MZ_UNIT;\n{}{}{drops}    return {ret};\n}}\n", Self::sig(d, cname, &sig), self.fx.decls, self.fx.body);
@@ -3180,7 +3191,7 @@ impl<'a> Gen<'a> {
         let mark = self.fx.rs.len();
         if let Some(r) = recv {
             let later = args.iter().any(|a| a.inout || self.has_mut(&a.value));
-            self_slot = Some(if self.info.ann.inout_self.contains(&e.id) {
+            self_slot = Some(if d.params.first().is_some_and(|p| p.inout) || self.info.ann.inout_self.contains(&e.id) {
                 match self.place(r, later) {
                     Some(p) => Slot::Place(p),
                     None => return imm("MZ_UNIT"),
@@ -3315,6 +3326,14 @@ impl<'a> Gen<'a> {
             if let Some((code, what)) = name.as_deref().and_then(wasm_rejected_builtin) {
                 return self.wasm_unsup(code, e.span, what);
             }
+        }
+        if let Some((name, targs)) = self.info.ann.core_calls.get(&e.id) {
+            let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1009", e.span, "this call") };
+            let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
+            let tyenv = self.generic_env(d, &targs, None);
+            let c = self.inst(d, tyenv);
+            let recv = (!matches!(res, Res::StaticBuiltin(_))).then_some(recv);
+            return self.call_decl(e, d, &c, recv, args);
         }
         let site = self.site(e.span);
         match res {

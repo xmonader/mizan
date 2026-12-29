@@ -568,8 +568,10 @@ fn expand(path: &str) -> u8 {
         eprintln!("{} error(s)", diags.len());
         return 1;
     }
-    let many = mods.len() > 2;
-    for m in mods.iter().skip(1) {
+    // Neither the prelude nor the built-ins written in Mizan are part of the program.
+    let shown: Vec<_> = mods.iter().skip(1).filter(|m| !m.name.as_ref().is_some_and(|n| n[..] == ["prelude", "core"])).collect();
+    let many = shown.len() > 1;
+    for m in shown {
         if many {
             println!("// ---- {}", m.name.as_ref().map(|n| n.join(".")).unwrap_or_default());
         }

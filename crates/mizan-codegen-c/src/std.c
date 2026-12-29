@@ -72,6 +72,7 @@ static V mz_ucase_str(V r, int up) {
 }
 
 #define NEED(c, what) if (!(c)) mz_panicf(site, "internal error: bad receiver for `%s`", what)
+BI(core_panic) { UNUSED; NEED(r.t == T_STR, "core_panic"); mz_panic(site, STR(r)->s); }
 BI(chars) {
     UNUSED; NEED(r.t == T_STR, "chars");
     MzVec *o = mz_vec_new(0); const char *s = STR(r)->s; int64_t n = STR(r)->len, i = 0;

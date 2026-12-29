@@ -39,6 +39,8 @@ impl<'a> Ck<'a> {
         let fserr = |t: Ty| Ty::result(t, Ty::named("FsError"));
         let pure = |ps: Vec<Ty>, r: Ty, res: &str| Some((ps, r, false, n(res)));
         match (rt, name) {
+            // `message.core_panic()`: how the built-ins written in Mizan stop with their message.
+            (Str, "core_panic") if Some(e.span.file) == self.core_file => pure(vec![], Never, "core_panic"),
             // Primitives behind std.crypto; only that module can name them.
             (Named(s, _), _) if s == "Bytes" && Some(e.span.file) == self.crypto_file && matches!(name, "sha1" | "sha256" | "sha512" | "crc32" | "ct_eq") => {
                 let res = format!("crypto_{name}");
@@ -372,6 +374,7 @@ impl<'a> Ck<'a> {
         for (a, p) in args.iter().zip(ps.iter()) {
             self.check(&a.value, Some(p));
         }
+        self.core_call(e, res, &ps, &ret);
         if self.cx.in_contract && matches!(tn, "Clock" | "Rng" | "SecureRandom" | "Fs" | "Env") {
             self.err("M0501", e.span, "contracts cannot use capabilities");
         }
