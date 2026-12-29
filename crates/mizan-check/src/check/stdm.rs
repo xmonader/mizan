@@ -212,6 +212,17 @@ impl<'a> Ck<'a> {
                 }
                 _ => None,
             },
+            (Named(s, _), _) if s == "In" => {
+                let io = |t: Ty| Ty::result(t, Ty::named("IoError"));
+                match name {
+                    "read_line" => pure(vec![], io(Ty::option(Str)), "in_read_line"),
+                    "read_text" => pure(vec![], io(Str), "in_read_text"),
+                    "read_bytes" => pure(vec![], io(Ty::named("Bytes")), "in_read_bytes"),
+                    // The primitive of the three, which are written in Mizan.
+                    "take" if Some(e.span.file) == self.core_file => pure(vec![Bool], io(Ty::named("Bytes")), "in_take"),
+                    _ => None,
+                }
+            }
             (Named(s, _), _) if s == "SecureRandom" => match name {
                 "bytes" => pure(vec![Int], Ty::named("Bytes"), "secure_bytes"),
                 "int_in" => pure(vec![Int, Int], Int, "secure_int_in"),
@@ -377,7 +388,7 @@ impl<'a> Ck<'a> {
             self.check(&a.value, Some(p));
         }
         self.core_call(e, res, &ps, &ret);
-        if self.cx.in_contract && matches!(tn, "Clock" | "Rng" | "SecureRandom" | "Fs" | "Env") {
+        if self.cx.in_contract && matches!(tn, "In" | "Clock" | "Rng" | "SecureRandom" | "Fs" | "Env") {
             self.err("M0501", e.span, "contracts cannot use capabilities");
         }
         self.ann.res.insert(e.id, Res::StaticBuiltin(n(res)));

@@ -255,6 +255,7 @@ impl Session {
         let sm: &'static SourceMap = Box::leak(Box::new(sm));
         let buf = SharedBuf::default();
         let mut it = Interp::new(mods, info, sm, Box::new(buf.clone()), Vec::new());
+        it.without_stdin();
         let (r, env) = it.run_main_from(self.ran, self.env.clone());
         drop(it);
         let out = buf.text();

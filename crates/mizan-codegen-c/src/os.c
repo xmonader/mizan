@@ -1018,7 +1018,69 @@ static V mz_b_process_exit(V r, V a0, V a1, const char *site) {
     exit(mz_out_end((int)a0.u.i));
 }
 
+/* ----- standard input (`sys.stdin`) ----- */
+/* What has been read from descriptor 0 and not taken yet: `p[at..n]`. One for the process.
+ * `seen` is how far a newline has been looked for. */
+static struct { pthread_mutex_t mu; unsigned char *p; size_t at, seen, n, cap; } mz_in = {PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0, 0, 0};
+
+/* `In.take(line)`: the next line with its newline, or all that is left, as `Bytes`; empty at the
+ * end of the input. The reading and the taking are under one lock, and the task parks with what
+ * it has read left in the buffer, so two readers never get parts of one line. */
+BI(in_take) {
+    UNUSED;
+    if (!(r.t == T_CAP && r.u.i == CAP_IN)) mz_nomethod("take", r, site);
+    int line = a0.u.i != 0;
+    MzPoll wait = {0, -1, -1};
+    for (;;) {
+        pthread_mutex_lock(&mz_in.mu);
+        size_t end = 0;
+        int have = 0, err = 0, got = 0;
+        if (line && mz_in.n > mz_in.seen) {
+            unsigned char *nl = memchr(mz_in.p + mz_in.seen, '\n', mz_in.n - mz_in.seen);
+            if (nl) { end = (size_t)(nl - mz_in.p) + 1; have = 1; }
+            else mz_in.seen = mz_in.n;
+        }
+        if (!have) {
+            struct pollfd f = {0, POLLIN, 0};
+            if (poll(&f, 1, 0) > 0) {
+                if (mz_in.cap - mz_in.n < 4096) {
+                    /* drop what has been taken, then grow if that is not room enough */
+                    if (mz_in.at) {
+                        memmove(mz_in.p, mz_in.p + mz_in.at, mz_in.n - mz_in.at);
+                        mz_in.n -= mz_in.at; mz_in.seen -= mz_in.at; mz_in.at = 0;
+                    }
+                    if (mz_in.cap - mz_in.n < mz_in.cap / 2 + 4096) {
+                        size_t cap = mz_in.cap * 2 + 65536;
+                        unsigned char *p = realloc(mz_in.p, cap);
+                        if (!p) { pthread_mutex_unlock(&mz_in.mu); mz_panic(site, "out of memory reading standard input"); }
+                        mz_in.p = p; mz_in.cap = cap;
+                    }
+                }
+                ssize_t k = read(0, mz_in.p + mz_in.n, mz_in.cap - mz_in.n);
+                if (k > 0) { mz_in.n += (size_t)k; got = 1; }
+                /* a closed descriptor is the end of the input, as in the interpreter */
+                else if (k == 0 || errno == EBADF) { end = mz_in.n; have = 1; }
+                else if (errno != EAGAIN && errno != EINTR) err = errno;
+            }
+        }
+        V out = MZ_UNIT;
+        if (have) {
+            out = mz_bytes_from(mz_in.p ? mz_in.p + mz_in.at : NULL, (int64_t)(end - mz_in.at));
+            mz_in.at = mz_in.seen = end;
+            if (mz_in.at == mz_in.n) mz_in.at = mz_in.seen = mz_in.n = 0;
+        }
+        pthread_mutex_unlock(&mz_in.mu);
+        if (have) return mz_ok(out);
+        if (err) { MzS what = {(char *)"standard input", 14}; return mz_io_errno(&what, err); }
+        if (got) { wait.tries = 0; continue; }
+        /* about to wait: a prompt that is still buffered has to be seen first */
+        mz_out_flush(0);
+        mz_io_pause("standard input", &wait, site);
+    }
+}
+
 /* ----- `sys` ----- */
+static V mz_sys_stdin(void) { return mz_cap(CAP_IN); }
 static V mz_sys_clock(void) { return mz_cap(CAP_CLOCK); }
 static V mz_sys_env(void) { return mz_cap(CAP_ENV); }
 static V mz_sys_process(void) { return mz_cap(CAP_PROCESS); }

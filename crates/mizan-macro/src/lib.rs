@@ -76,7 +76,7 @@ impl Kind {
     }
 }
 
-const CAPS: &[&str] = &["System", "Out", "Fs", "FsRead", "Args"];
+const CAPS: &[&str] = &["System", "Out", "In", "Fs", "FsRead", "Args"];
 
 #[derive(Clone)]
 struct Sig {

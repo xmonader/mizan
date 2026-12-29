@@ -20,6 +20,8 @@ pub(super) struct StdState {
     roots: Vec<(Option<usize>, String)>,
     envs: Vec<Vec<(String, String)>>,
     start: Option<std::time::Instant>,
+    /// The program's standard input is empty (the REPL reads its own input from the real one).
+    pub(super) no_stdin: bool,
 }
 
 #[derive(Default)]
@@ -150,6 +152,7 @@ impl<'a> Interp<'a> {
     /// `sys.clock`, `sys.rng`, `sys.env`, `sys.process`.
     pub(super) fn sys_field(&mut self, b: &str) -> Value<'a> {
         match b {
+            "sys_stdin" => Value::Cap(Cap::In),
             "sys_clock" => Value::Cap(Cap::Clock),
             "sys_foreign" => Value::Unit,
             "sys_rng" => {
@@ -419,6 +422,7 @@ impl<'a> Interp<'a> {
             return self.fs_op(m, c, a0, a1, span).map(Some);
         }
         Ok(Some(match (m, c) {
+            ("in_take", Cap::In) => self.stdin_take(matches!(a0, Value::Bool(true)), span)?,
             ("read_only", Cap::FsAt { id, .. }) => Value::Cap(Cap::FsAt { write: false, id }),
             ("clock_now", Cap::Clock) => {
                 let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);

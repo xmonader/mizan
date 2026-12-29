@@ -94,6 +94,8 @@ pub enum Cap {
     /// `usize::MAX` is the real environment.
     Env(usize),
     Process,
+    /// `sys.stdin`.
+    In,
 }
 
 /// The outcome of a spawned task, filled in when it finishes.

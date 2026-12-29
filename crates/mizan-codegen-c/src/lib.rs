@@ -51,7 +51,7 @@ pub const BUILTINS: &[&str] = &[
     // std.crypto (crypto.c)
     "crypto_crc32", "crypto_ct_eq",
     // OS capabilities (os.c)
-    "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_next_u64",
+    "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_next_u64", "in_take",
     "env_get", "env_vars", "process_run", "process_exit", "fs_read_text", "fs_read_bytes", "fs_exists",
     "fs_list_dir", "fs_metadata", "fs_under", "fs_write_text", "fs_append_text", "fs_create_dir_all", "fs_remove_file",
     "fs_rename", "fs_write_bytes", "fs_append_bytes",
@@ -107,6 +107,7 @@ pub fn has_builtin(m: &str) -> bool {
 /// (`M1004`) and wasm32-wasi.
 pub fn os_capability(m: &str) -> Option<&'static str> {
     [
+        ("in_", "standard input (`sys.stdin`)"),
         ("clock_", "the `Clock` capability"),
         ("rng_", "the `Rng` capability"),
         ("secure_", "the `SecureRandom` capability"),
@@ -3592,7 +3593,7 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("{t} = mz_net_sys();"));
                 return CV { c: t, k: K::Own };
             }
-            Some(Res::Builtin(b)) if matches!(b.as_str(), "sys_clock" | "sys_rng" | "sys_random" | "sys_env" | "sys_process") => {
+            Some(Res::Builtin(b)) if matches!(b.as_str(), "sys_stdin" | "sys_clock" | "sys_rng" | "sys_random" | "sys_env" | "sys_process") => {
                 if self.wasm {
                     return self.wasm_unsup("M1004", e.span, &format!("the capability `sys.{}`", &b[4..]));
                 }

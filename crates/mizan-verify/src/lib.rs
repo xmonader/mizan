@@ -502,7 +502,7 @@ fn counterexample(model: &str, show: &[(String, String)], p: &Prog) -> Option<St
 pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options) -> Outcome {
     let p = Prog::new(mods, info, sm);
     let mut out = Outcome::default();
-    const CAPS: &[&str] = &["System", "Out", "Fs", "FsRead", "Args"];
+    const CAPS: &[&str] = &["System", "Out", "In", "Fs", "FsRead", "Args"];
     let mut keys = Vec::new();
     for f in p.fns.values().filter(|f| f.user && f.level.is_some()) {
         let cap = f.params.iter().any(|(_, t, _)| matches!(t, mizan_check::Ty::Named(n, _) if CAPS.contains(&n.as_str())));

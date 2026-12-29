@@ -446,3 +446,32 @@ fn secure_int_in(r: SecureRandom, lo: Int, hi: Int) -> Int {
   }
   lo +% Int.wrapping_from(x)
 }
+
+// ===== Standard input =====
+//
+// `take` is the primitive: it gives the next line with its `\n` (`line`) or everything that is
+// left, waiting for it without holding up other tasks, and nothing at the end of the input.
+// What it has read and not given stays for the next call, so the three methods can be mixed.
+
+fn h_stdin_text(raw: Bytes) -> Result[String, IoError] {
+  match raw.to_text() {
+    Ok(t) => Ok(t)
+    Err(m) => Err(IoError(message: "standard input: ${m}"))
+  }
+}
+
+// A line ends at `\n` or `\r\n`, as on a `TcpStream`; a `\r` elsewhere is part of the line.
+fn in_read_line(input: In) -> Result[Option[String], IoError] {
+  let raw = input.take(true)?
+  if raw.is_empty() { return Ok(None) }
+  var n = raw.len()
+  if raw[n - 1] == 10 {
+    n -= 1
+    if n > 0 and raw[n - 1] == 13 { n -= 1 }
+  }
+  Ok(Some(h_stdin_text(raw.slice(0, n))?))
+}
+
+fn in_read_bytes(input: In) -> Result[Bytes, IoError] = input.take(false)
+
+fn in_read_text(input: In) -> Result[String, IoError] = h_stdin_text(input.take(false)?)

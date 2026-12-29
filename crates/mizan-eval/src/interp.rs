@@ -194,6 +194,8 @@ mod crypto;
 
 #[path = "netcall.rs"]
 mod netcall;
+#[path = "stdin.rs"]
+mod stdin;
 #[path = "tlscall.rs"]
 mod tlscall;
 
