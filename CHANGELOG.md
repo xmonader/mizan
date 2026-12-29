@@ -11,7 +11,8 @@ the README.
 - Much of the built-in library is written in Mizan instead of twice, in C and in Rust: the `Int`, `String`,
   `List`, `Map`, `Set` and `Bytes` helpers, the draws of `Rng` and `SecureRandom.int_in`. Results, panic
   messages and reported locations are unchanged, and a seed gives the same draws. Native programs run some
-  of these helpers up to about 1.3x slower, and `mizan run` runs them more slowly than before.
+  of these helpers up to about 1.3x slower. `mizan run` interprets them, which makes a program that spends
+  its time in them much slower there: often 5x to 50x, and more for a loop such as `checked_sum`.
 - A larger standard library ([docs/stdlib.md](docs/stdlib.md)):
   - `Bytes`, a compact byte string in every backend, with slicing, searching and fixed-width integers.
   - `std.toml` (TOML 1.0), `std.csv` (RFC 4180), `std.cli` (declarative arguments with help and suggestions),
