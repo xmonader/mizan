@@ -127,21 +127,6 @@ BI(repeat) {
     for (int64_t i = 0; i < k; i++) sb_put(&b, STR(r)->s, (size_t)n);
     return sb_done(&b);
 }
-static V mz_pad(V r, V a0, V a1, const char *site, int left) {
-    NEED(r.t == T_STR && a1.t == T_STR, "pad");
-    int64_t w = mz_toi(a0);
-    if (mz_u8_count(STR(a1)->s, STR(a1)->len) != 1) mz_panicf(site, "pad fill must be one character");
-    int64_t n = mz_u8_count(STR(r)->s, STR(r)->len);
-    if (n >= w) return mz_dup(r);
-    if (w > (INT64_C(1) << 30)) mz_panicf(site, "pad width is too large");
-    MzSB b; sb_init(&b);
-    if (!left) sb_put(&b, STR(r)->s, (size_t)STR(r)->len);
-    for (int64_t i = n; i < w; i++) sb_put(&b, STR(a1)->s, (size_t)STR(a1)->len);
-    if (left) sb_put(&b, STR(r)->s, (size_t)STR(r)->len);
-    return sb_done(&b);
-}
-BI(pad_left) { return mz_pad(r, a0, a1, site, 1); }
-BI(pad_right) { return mz_pad(r, a0, a1, site, 0); }
 BI(format_float) {
     UNUSED; NEED(r.t == T_FLOAT, "format");
     int64_t p = mz_toi(a0);
@@ -152,54 +137,6 @@ BI(format_float) {
     char buf[400];
     int k = snprintf(buf, sizeof buf, "%.*f", (int)p, f);
     return mz_str(buf, k);
-}
-static int mz_ipow(int64_t b, int64_t e, int64_t *out) {
-    int64_t r = 1;
-    while (e > 0) {
-        if (e & 1) { if (__builtin_mul_overflow(r, b, &r)) return 0; }
-        e >>= 1;
-        if (e > 0 && __builtin_mul_overflow(b, b, &b)) return 0;
-    }
-    *out = r; return 1;
-}
-BI(pow) {
-    UNUSED; NEED(r.t == T_INT, "pow");
-    int64_t e = mz_toi(a0), v;
-    if (e < 0) mz_panicf(site, "negative exponent: %lld.pow(%lld)", (long long)r.u.i, (long long)e);
-    if (!mz_ipow(r.u.i, e, &v)) mz_panicf(site, "integer overflow: %lld.pow(%lld)", (long long)r.u.i, (long long)e);
-    return mz_int(v);
-}
-BI(checked_pow) { UNUSED; int64_t e = mz_toi(a0), v; return e >= 0 && mz_ipow(r.u.i, e, &v) ? mz_some(mz_int(v)) : mz_none(); }
-BI(gcd) {
-    UNUSED;
-    uint64_t a = r.u.i < 0 ? -(uint64_t)r.u.i : (uint64_t)r.u.i, b = mz_toi(a0) < 0 ? -(uint64_t)mz_toi(a0) : (uint64_t)mz_toi(a0);
-    while (b) { uint64_t t = a % b; a = b; b = t; }
-    if (a > (uint64_t)INT64_MAX) mz_panicf(site, "integer overflow: gcd");
-    return mz_int((int64_t)a);
-}
-BI(isqrt) {
-    UNUSED; int64_t x = r.u.i;
-    if (x < 0) mz_panicf(site, "isqrt of a negative number: %lld", (long long)x);
-    int64_t s = (int64_t)sqrt((double)x);
-    while ((__int128)s * s > x) s--;
-    while ((__int128)(s + 1) * (s + 1) <= x) s++;
-    return mz_int(s);
-}
-BI(clamp) {
-    UNUSED;
-    if (r.t == T_FLOAT) {
-        double lo = a0.u.f, hi = a1.u.f, f = r.u.f;
-        if (!(lo <= hi)) mz_panicf(site, "clamp: the lower bound is above the upper bound");
-        return mz_float(f < lo ? lo : f > hi ? hi : f);
-    }
-    if (MZ_ISSIZED(r.t)) {
-        char x[24], y[24];
-        if (mz_cmp(a0, a1) > 0) mz_panicf(site, "clamp: the lower bound %s is above the upper bound %s", mz_sz_text(a0, x), mz_sz_text(a1, y));
-        return mz_cmp(r, a0) < 0 ? a0 : mz_cmp(r, a1) > 0 ? a1 : r;
-    }
-    int64_t lo = mz_toi(a0), hi = mz_toi(a1), x = r.u.i;
-    if (lo > hi) mz_panicf(site, "clamp: the lower bound %lld is above the upper bound %lld", (long long)lo, (long long)hi);
-    return mz_int(x < lo ? lo : x > hi ? hi : x);
 }
 BI(powf) { UNUSED; return mz_float(pow(r.u.f, a0.u.f)); }
 BI(is_nan) { UNUSED; return mz_bool(isnan(r.u.f)); }
@@ -246,66 +183,6 @@ BI(binary_search) {
     mz_drop(want);
     return mz_err(mz_int(lo));
 }
-BI(deduped) {
-    UNUSED; LIST_RECV("deduped");
-    MzVec *o = mz_vec_new(L->len);
-    for (int64_t i = 0; i < L->len; i++) if (!o->len || !mz_eq(o->a[o->len - 1], L->a[i])) mz_vec_push(o, mz_dup(L->a[i]));
-    return mz_obj(T_LIST, o);
-}
-BI(zip) {
-    UNUSED; LIST_RECV("zip"); NEED(a0.t == T_LIST, "zip");
-    int64_t n = L->len < VEC(a0)->len ? L->len : VEC(a0)->len;
-    MzVec *o = mz_vec_new(n);
-    for (int64_t i = 0; i < n; i++) mz_vec_push(o, mz_tuple2(mz_dup(L->a[i]), mz_dup(VEC(a0)->a[i])));
-    return mz_obj(T_LIST, o);
-}
-BI(enumerate) {
-    UNUSED; LIST_RECV("enumerate");
-    MzVec *o = mz_vec_new(L->len);
-    for (int64_t i = 0; i < L->len; i++) mz_vec_push(o, mz_tuple2(mz_int(i), mz_dup(L->a[i])));
-    return mz_obj(T_LIST, o);
-}
-BI(flat_map) {
-    UNUSED; LIST_RECV("flat_map");
-    MzVec *o = mz_vec_new(0);
-    for (int64_t i = 0; i < L->len; i++) {
-        V args[1] = {mz_dup(L->a[i])};
-        V x = mz_call(a0, args, site);
-        for (int64_t j = 0; j < VEC(x)->len; j++) mz_vec_push(o, mz_dup(VEC(x)->a[j]));
-        mz_drop(x);
-    }
-    return mz_obj(T_LIST, o);
-}
-BI(list_find) {
-    UNUSED; LIST_RECV("find");
-    for (int64_t i = 0; i < L->len; i++) { V args[1] = {mz_dup(L->a[i])}; V b = mz_call(a0, args, site); if (b.u.i) return mz_some(mz_dup(L->a[i])); }
-    return mz_none();
-}
-BI(index_where) {
-    UNUSED; LIST_RECV("index_where");
-    for (int64_t i = 0; i < L->len; i++) { V args[1] = {mz_dup(L->a[i])}; V b = mz_call(a0, args, site); if (b.u.i) return mz_some(mz_int(i)); }
-    return mz_none();
-}
-BI(count) {
-    UNUSED; LIST_RECV("count");
-    int64_t c = 0;
-    for (int64_t i = 0; i < L->len; i++) { V args[1] = {mz_dup(L->a[i])}; V b = mz_call(a0, args, site); if (b.u.i) c++; }
-    return mz_int(c);
-}
-static V mz_groups(V r, V a0, const char *site, int win) {
-    MzVec *L = VEC(r); int64_t k = mz_toi(a0);
-    if (k <= 0) mz_panicf(site, "%s size must be positive, found %lld", win ? "windows" : "chunks", (long long)k);
-    MzVec *o = mz_vec_new(0);
-    for (int64_t i = 0; win ? i + k <= L->len : i < L->len; i += win ? 1 : k) {
-        int64_t end = i + k < L->len ? i + k : L->len;
-        MzVec *g = mz_vec_new(end - i);
-        for (int64_t j = i; j < end; j++) mz_vec_push(g, mz_dup(L->a[j]));
-        mz_vec_push(o, mz_obj(T_LIST, g));
-    }
-    return mz_obj(T_LIST, o);
-}
-BI(chunks) { (void)a1; NEED(r.t == T_LIST, "chunks"); return mz_groups(r, a0, site, 0); }
-BI(windows) { (void)a1; NEED(r.t == T_LIST, "windows"); return mz_groups(r, a0, site, 1); }
 BI(list_slice) {
     UNUSED; LIST_RECV("slice");
     int64_t lo = mz_toi(a0), hi = mz_toi(a1);
@@ -341,11 +218,6 @@ BI(list_sum) {
     int64_t acc;
     if (!mz_sum(L, &acc)) mz_panic(site, "integer overflow: the sum of the list");
     return mz_int(acc);
-}
-BI(list_checked_sum) {
-    UNUSED; LIST_RECV("checked_sum");
-    int64_t acc;
-    return mz_sum(L, &acc) ? mz_some(mz_int(acc)) : mz_none();
 }
 BI(list_sum_float) {
     UNUSED; LIST_RECV("sum");
@@ -417,20 +289,6 @@ static V mz_s_map_from(V a0, V a1, const char *site) {
     return r;
 }
 BI(to_set) { UNUSED; if (r.t != T_LIST) mz_nomethod("to_set", r, site); return mz_set_of_list(r); }
-BI(map_get_or) {
-    UNUSED;
-    if (r.t != T_MAP) mz_nomethod("get_or", r, site);
-    V *v = mz_map_find(MAP(r), a0);
-    return mz_dup(v ? *v : a1);
-}
-BI(map_merged) {
-    UNUSED;
-    if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("merged", r, site);
-    V out = mz_obj(T_MAP, mz_map_copy(MAP(r)));
-    MzCur c = mz_cur(MAP(a0)); V *k, *v;
-    while (mz_step(&c, &k, &v)) mz_map_put(MAP(out), mz_dup(*k), mz_dup(*v));
-    return out;
-}
 BI(set_contains) { UNUSED; if (r.t != T_MAP) mz_nomethod("contains", r, site); return mz_bool(mz_map_find(MAP(r), a0) != NULL); }
 BI(set_len) { UNUSED; if (r.t != T_MAP) mz_nomethod("len", r, site); return (V){T_INT, {.i = MAP(r)->len}}; }
 BI(set_is_empty) { UNUSED; if (r.t != T_MAP) mz_nomethod("is_empty", r, site); return mz_bool(MAP(r)->len == 0); }
@@ -451,24 +309,8 @@ static V mz_set_filter(V r, V s, int keep) {
         if ((mz_map_find(MAP(s), *k) != NULL) == keep) mz_map_add_last(m, mz_dup(*k), MZ_UNIT);
     return out;
 }
-BI(set_union) {
-    UNUSED;
-    if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("union", r, site);
-    V out = mz_obj(T_MAP, mz_map_copy(MAP(r)));
-    MzCur c = mz_cur(MAP(a0)); V *k, *v;
-    while (mz_step(&c, &k, &v)) mz_map_put(MAP(out), mz_dup(*k), MZ_UNIT);
-    return out;
-}
 BI(set_intersection) { UNUSED; if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("intersection", r, site); return mz_set_filter(r, a0, 1); }
 BI(set_difference) { UNUSED; if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("difference", r, site); return mz_set_filter(r, a0, 0); }
-BI(set_is_subset) {
-    UNUSED;
-    if (r.t != T_MAP || a0.t != T_MAP) mz_nomethod("is_subset", r, site);
-    MzCur c = mz_cur(MAP(r)); V *k, *v;
-    while (mz_step(&c, &k, &v))
-        if (!mz_map_find(MAP(a0), *k)) return mz_bool(0);
-    return mz_bool(1);
-}
 static V mz_bm_set_insert(V *p, V a0, V a1, const char *site) {
     mz_drop(a1);
     if (p->t != T_MAP) mz_panic(site, "internal error: bad mutating method `insert`");
@@ -516,27 +358,11 @@ static V mz_bm_list_reverse(V *p, V a0, V a1, const char *site) {
     for (int64_t i = 0, j = o->len - 1; i < j; i++, j--) { V t = o->a[i]; o->a[i] = o->a[j]; o->a[j] = t; }
     return MZ_UNIT;
 }
-static V mz_bm_list_dedup(V *p, V a0, V a1, const char *site) {
-    (void)site; mz_drop(a0); mz_drop(a1);
-    MzVec *o = mz_vec_uniq(p);
-    int64_t n = 0;
-    for (int64_t i = 0; i < o->len; i++) if (n && mz_eq(o->a[n - 1], o->a[i])) mz_drop(o->a[i]); else o->a[n++] = o->a[i];
-    o->len = n;
-    return MZ_UNIT;
-}
 /* `a0` holds its own reference, so `xs.append(xs)` copies before it writes. */
 static V mz_bm_list_append(V *p, V a0, V a1, const char *site) {
     (void)site; mz_drop(a1);
     MzVec *o = mz_vec_uniq(p);
     for (int64_t i = 0, n = VEC(a0)->len; i < n; i++) mz_vec_push(o, mz_dup(VEC(a0)->a[i]));
-    mz_drop(a0);
-    return MZ_UNIT;
-}
-static V mz_bm_map_merge(V *p, V a0, V a1, const char *site) {
-    (void)site; mz_drop(a1);
-    MzMap *m = mz_map_uniq(p);
-    MzCur c = mz_cur(MAP(a0)); V *k, *v;
-    while (mz_step(&c, &k, &v)) mz_map_put(m, mz_dup(*k), mz_dup(*v));
     mz_drop(a0);
     return MZ_UNIT;
 }
@@ -680,22 +506,6 @@ BI(bytes_to_text) {
     snprintf(msg, sizeof msg, "invalid UTF-8 at byte offset %lld", (long long)k);
     return mz_err(mz_cstr(msg));
 }
-/* The `w`-byte integer at `i`, or None when it does not fit inside the bytes. */
-static V mz_bytes_read(V r, V at, int w, int big, const char *site) {
-    BYTES_RECV("read");
-    int64_t i = mz_toi(at);
-    if (i < 0 || i > B->len - w) return mz_none();
-    uint64_t x = 0;
-    for (int k = 0; k < w; k++) x = (x << 8) | B->p[i + (big ? k : w - 1 - k)];
-    return mz_some(mz_int((int64_t)x));
-}
-BI(bytes_u16_le) { (void)a1; return mz_bytes_read(r, a0, 2, 0, site); }
-BI(bytes_u16_be) { (void)a1; return mz_bytes_read(r, a0, 2, 1, site); }
-BI(bytes_u32_le) { (void)a1; return mz_bytes_read(r, a0, 4, 0, site); }
-BI(bytes_u32_be) { (void)a1; return mz_bytes_read(r, a0, 4, 1, site); }
-BI(bytes_i64_le) { (void)a1; return mz_bytes_read(r, a0, 8, 0, site); }
-BI(bytes_i64_be) { (void)a1; return mz_bytes_read(r, a0, 8, 1, site); }
-
 /* mutating: `p` is the variable, the arguments are owned */
 static V mz_bm_bytes_push(V *p, V a0, V a1, const char *site) {
     mz_drop(a1);
@@ -714,20 +524,3 @@ static V mz_bm_bytes_append(V *p, V a0, V a1, const char *site) {
     mz_drop(a0);
     return MZ_UNIT;
 }
-/* `max` is the largest value of an unsigned width, or -1 when every Int fits (i64). */
-static V mz_bytes_push_int(V *p, V v, int w, int big, int64_t max, const char *ty, const char *site) {
-    if (p->t != T_BYTES) mz_panic(site, "internal error: bad mutating method `push`");
-    int64_t x = mz_toi(v);
-    if (max >= 0 && (x < 0 || x > max)) mz_panicf(site, "value %lld is out of range for %s (0..=%lld)", (long long)x, ty, (long long)max);
-    unsigned char *to = mz_bytes_grow(p, w);
-    for (int k = 0; k < w; k++) to[big ? w - 1 - k : k] = (unsigned char)((uint64_t)x >> (8 * k));
-    return MZ_UNIT;
-}
-#define MZ_BYTES_PUSH(name, w, big, max, ty) \
-    static V mz_bm_bytes_push_##name(V *p, V a0, V a1, const char *site) { mz_drop(a1); return mz_bytes_push_int(p, a0, w, big, max, ty, site); }
-MZ_BYTES_PUSH(u16_le, 2, 0, 65535, "u16")
-MZ_BYTES_PUSH(u16_be, 2, 1, 65535, "u16")
-MZ_BYTES_PUSH(u32_le, 4, 0, 4294967295LL, "u32")
-MZ_BYTES_PUSH(u32_be, 4, 1, 4294967295LL, "u32")
-MZ_BYTES_PUSH(i64_le, 8, 0, -1, "i64")
-MZ_BYTES_PUSH(i64_be, 8, 1, -1, "i64")

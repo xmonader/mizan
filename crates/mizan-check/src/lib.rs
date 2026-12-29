@@ -67,6 +67,16 @@ pub fn core_module(file: u16, next_id: &mut u32) -> (Module, Vec<Diagnostic>) {
     for it in &mut m.items {
         if let mizan_syntax::ast::ItemKind::Fn(f) = &mut it.kind {
             f.name = format!("{CORE_PREFIX}{}", f.name);
+            // Calls of the helpers, which are renamed with the rest.
+            if let Some(body) = &mut f.body {
+                mizan_syntax::ast::visit_mut(body, &mut |x| {
+                    if let ExprKind::Ident(n) = &mut x.kind {
+                        if n.starts_with("h_") {
+                            *n = format!("{CORE_PREFIX}{n}");
+                        }
+                    }
+                });
+            }
         }
     }
     (m, diags)

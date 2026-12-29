@@ -1,0 +1,234 @@
+// expect-output: user pow 2 10 5 7
+// expect-output: 7 3 2
+// expect-output: Some(1) Some(1) Some(-27) Some(4611686018427387904) None Some(-9223372036854775808) None None Some(1) Some(-1) None Some(9223372030926249001) Some(-9223372036854775808) None Some(0)
+// expect-output: 6 6 0 5 2 1 1 1 9223372036854775807
+// expect-output: isqrt 0 0
+// expect-output: isqrt 1 1
+// expect-output: isqrt 2 1
+// expect-output: isqrt 3 1
+// expect-output: isqrt 4 2
+// expect-output: isqrt 15 3
+// expect-output: isqrt 16 4
+// expect-output: isqrt 17 4
+// expect-output: isqrt 1000000 1000
+// expect-output: isqrt 4503599761588224 67108864
+// expect-output: isqrt 4503599761588223 67108864
+// expect-output: isqrt 9223372030926249001 3037000499
+// expect-output: isqrt 9223372030926249000 3037000498
+// expect-output: isqrt 9223372036854775807 3037000499
+// expect-output: isqrt 9223372036854775806 3037000499
+// expect-output: 3 1 2 2.0 0.0 -0.0
+// expect-output: NaN
+// expect-output: 5 -3 3
+// expect-output: [...ab] [abééé] [héé] [] [漢漢漢] [a]
+// expect-output: [(3, "a"), (1, "b")] [] [(0, 3), (1, 1), (2, 2), (3, 2), (4, 5)] []
+// expect-output: [3, 3, 1, 1, 2, 2, 2, 2, 5, 5] ["3", "1", "2", "2", "5"] []
+// expect-output: [[3, 1], [2, 2], [5]] [[3, 1, 2, 2, 5]] [[3, 1, 2, 2, 5]] [] [[3, 1], [1, 2], [2, 2], [2, 5]] [[3, 1, 2, 2, 5]] [] []
+// expect-output: Some(3) None Some(2) None 2
+// expect-output: bs 0 Err(0)
+// expect-output: bs 1 Ok(0)
+// expect-output: bs 2 Err(1)
+// expect-output: bs 3 Ok(1)
+// expect-output: bs 4 Err(2)
+// expect-output: bs 5 Ok(2)
+// expect-output: bs 6 Err(3)
+// expect-output: bs 7 Ok(3)
+// expect-output: bs 8 Err(4)
+// expect-output: bs 9 Ok(4)
+// expect-output: bs 10 Err(5)
+// expect-output: Err(0) Ok(1) Err(1)
+// expect-output: Some(-0.0) Some(NaN) [1.0, NaN, -0.0, 2.0] [NaN, NaN] [0.0] Ok(4) Ok(1)
+// expect-output: Some(1) Some(5) None None Some("a") Some((1, "b"))
+// expect-output: [3, 1, 2, 5] [] [1] Some(13) None None Some(-2) Some(0) None
+// expect-output: [1, 2, 1] [1, 1, 2, 2, 2, 1]
+// expect-output: [[1], [1]]
+// expect-output: Some(Job(pri: 9, name: "b")) Some(Job(pri: 1, name: "a")) Ok(1) 4
+// expect-output: 1 7 {"a": 1, "b": 20, "c": 30} {"a": 1, "b": 2, "c": 30} {"a": 1, "b": 2}
+// expect-output: {"a": 1, "b": 20, "c": 30} {"a": 1, "b": 2}
+// expect-output: {"a": 1, "b": 20, "c": 30}
+// expect-output: {1: (), 2: (), 3: (), 4: ()} {3: ()} {1: (), 2: ()} {4: ()} false true true {1: (), 2: (), 3: ()}
+// expect-output: Bytes(02 01 01 02 ff ff ff ff 01 02 03 04 fe ff ff ff ff ff ff ff 80 00 00 00 00 00 00 00 ff ff)
+// expect-output: None None None None None None
+// expect-output: Some(258) Some(513) Some(33620226) Some(33620226) Some(-4261347070) Some(144397775449096191)
+// expect-output: Some(513) Some(258) Some(4294902273) Some(16973823) Some(144678138029212161) Some(72902018967994626)
+// expect-output: Some(65535) Some(65535) Some(4294967295) Some(4294967295) Some(289077008695033855) Some(-4278058236)
+// expect-output: Some(513) Some(258) Some(67305985) Some(16909060) Some(-8522628607) Some(72623863984291839)
+// expect-output: Some(65534) Some(65279) Some(4294967294) Some(4278190079) Some(-2) Some(-72057594037927937)
+// expect-output: Some(128) Some(32768) Some(128) Some(2147483648) Some(128) Some(-9223372036854775808)
+// expect-output: Some(0) Some(0) Some(0) Some(0) Some(-281474976710656) Some(65535)
+// expect-output: Some(0) Some(0) Some(4294901760) Some(65535) None None
+// expect-output: Some(65535) Some(65535) None None None None
+// expect-output: None None None None None None
+// expect-output: None None None None None None
+// expect-output: None None None None None None
+// expect-output: None None None None None None
+// expect-output: None user pow 12 2
+// The built-ins written in Mizan (crates/mizan-check/src/core.mz), and `-0.0`, NaN, `order_key`
+// and a program trait with the name of a built-in.
+record Job {
+  pri: Int
+  name: String
+}
+
+impl Ord for Job {
+  fn order_key(self) -> (Int, String) = (-self.pri, self.name)
+}
+
+type Small = Int where it >= 0 and it < 1000
+
+trait Odd {
+  fn pow(self, e: Int) -> String
+  fn count(self) -> Int
+}
+
+impl Odd for Int {
+  fn pow(self, e: Int) -> String = "user pow ${self} ${e}"
+  fn count(self) -> Int = self
+}
+
+fn p(sys: System, s: String) -> Unit {
+  sys.out.print_line(s)
+}
+
+fn main(sys: System) -> Unit {
+  p(sys, s: "${2.pow(10)} ${5.count()} ${Int.MAX.gcd(7)}")
+  match Small.check(7) {
+    Ok(small) => p(sys, s: "${small.gcd(21)} ${small.clamp(0, 3)} ${small.isqrt()}")
+    Err(_) => p(sys, s: "no")
+  }
+  p(
+    sys,
+    s: "${3.checked_pow(0)} ${0.checked_pow(0)} ${(-3).checked_pow(3)} ${2.checked_pow(62)} ${2.checked_pow(63)} ${(-2).checked_pow(63)} ${(-2).checked_pow(64)} ${2.checked_pow(-1)} ${1.checked_pow(Int.MAX)} ${(-1).checked_pow(Int.MAX)} ${3037000500.checked_pow(2)} ${3037000499.checked_pow(2)} ${Int.MIN.checked_pow(1)} ${Int.MIN.checked_pow(2)} ${0.checked_pow(5)}",
+  )
+  p(
+    sys,
+    s: "${12.gcd(18)} ${(-12).gcd(18)} ${0.gcd(0)} ${0.gcd(-5)} ${Int.MIN.gcd(6)} ${7.gcd(Int.MIN)} ${Int.MIN.gcd(-1)} ${(-1).gcd(Int.MIN)} ${Int.MAX.gcd(Int.MAX)}",
+  )
+  for x in [
+    0,
+    1,
+    2,
+    3,
+    4,
+    15,
+    16,
+    17,
+    1_000_000,
+    4503599761588224,
+    4503599761588223,
+    9223372030926249001,
+    9223372030926249000,
+    Int.MAX,
+    Int.MAX - 1,
+  ] {
+    p(sys, s: "isqrt ${x} ${x.isqrt()}")
+  }
+  p(
+    sys,
+    s: "${5.clamp(1, 3)} ${0.clamp(1, 3)} ${2.clamp(2, 2)} ${2.5.clamp(1.0, 2.0)} ${(0.0).clamp(-0.0, 1.0)} ${(-0.0).clamp(0.0, 1.0)}",
+  )
+  let nan = 0.0 / 0.0
+  p(sys, s: "${nan.clamp(1.0, 2.0)}")
+  let u: UInt64 = UInt64.MAX
+  let i8: Int8 = -128
+  p(sys, s: "${u.clamp(0, 5)} ${i8.clamp(-3, 3)} ${u.min(3)}")
+  p(
+    sys,
+    s: "[${"ab".pad_left(5, ".")}] [${"ab".pad_right(5, "é")}] [${"héé".pad_left(2, "x")}] [${"".pad_left(0, "x")}] [${"".pad_right(3, "漢")}] [${"a".pad_left(-4, "z")}]",
+  )
+  let xs = [3, 1, 2, 2, 5]
+  let e: List[Int] = []
+  p(sys, s: "${xs.zip(["a", "b"])} ${e.zip(xs)} ${xs.enumerate()} ${e.enumerate()}")
+  p(
+    sys,
+    s: "${xs.flat_map(fn(x) => [x, x])} ${xs.flat_map(fn(x) => ["${x}"])} ${e.flat_map(fn(x) => [x])}",
+  )
+  p(
+    sys,
+    s: "${xs.chunks(2)} ${xs.chunks(5)} ${xs.chunks(9)} ${e.chunks(1)} ${xs.windows(2)} ${xs.windows(5)} ${xs.windows(6)} ${e.windows(1)}",
+  )
+  p(
+    sys,
+    s: "${xs.find(fn(x) => x > 2)} ${xs.find(fn(x) => x > 9)} ${xs.index_where(fn(x) => x == 2)} ${e.index_where(fn(x) => true)} ${xs.count(fn(x) => x == 2)}",
+  )
+  let s = [1, 3, 5, 7, 9]
+  for k in 0..<11 {
+    p(sys, s: "bs ${k} ${s.binary_search(k)}")
+  }
+  p(sys, s: "${e.binary_search(1)} ${[2, 2, 2].binary_search(2)} ${["a", "c"].binary_search("b")}")
+  let fs = [1.0, nan, -0.0, 0.0, 2.0]
+  p(
+    sys,
+    s: "${fs.min()} ${fs.max()} ${fs.deduped()} ${[nan, nan].deduped()} ${[0.0, -0.0].deduped()} ${fs.sorted().binary_search(nan)} ${[-0.0, 0.0].binary_search(0.0)}",
+  )
+  p(
+    sys,
+    s: "${xs.min()} ${xs.max()} ${e.min()} ${e.max()} ${["b", "a", "b"].min()} ${[(1, "b"), (1, "a")].max()}",
+  )
+  p(
+    sys,
+    s: "${xs.deduped()} ${e.deduped()} ${[1, 1, 1].deduped()} ${xs.checked_sum()} ${[Int.MAX, 1].checked_sum()} ${[Int.MIN, -1].checked_sum()} ${[Int.MAX, Int.MIN, -1].checked_sum()} ${e.checked_sum()} ${[Int.MAX, 1, -5].checked_sum()}",
+  )
+  var d = [1, 1, 2, 2, 2, 1]
+  let d0 = d
+  d.dedup()
+  p(sys, s: "${d} ${d0}")
+  var nest = [[1, 1], [1]]
+  nest[0].dedup()
+  p(sys, s: "${nest}")
+  let jobs = [
+    Job(pri: 1, name: "a"),
+    Job(pri: 9, name: "z"),
+    Job(pri: 9, name: "b"),
+    Job(pri: 1, name: "a"),
+  ]
+  p(
+    sys,
+    s: "${jobs.min()} ${jobs.max()} ${jobs.sorted().binary_search(Job(pri: 9, name: "z"))} ${jobs.deduped().len()}",
+  )
+  let m: Map[String, Int] = Map.from([("a", 1), ("b", 2)])
+  let n: Map[String, Int] = Map.from([("b", 20), ("c", 30)])
+  p(sys, s: "${m.get_or("a", 0)} ${m.get_or("z", 7)} ${m.merged(n)} ${n.merged(m)} ${m}")
+  var mm = m
+  mm.merge(n)
+  p(sys, s: "${mm} ${m}")
+  mm.merge(mm)
+  p(sys, s: "${mm}")
+  let a = Set.from([1, 2, 3])
+  let b = Set.from([3, 4])
+  p(
+    sys,
+    s: "${a.union(b)} ${a.intersection(b)} ${a.difference(b)} ${b.difference(a)} ${a.is_subset(b)} ${a.intersection(b).is_subset(a)} ${Set.from(e).is_subset(a)} ${a}",
+  )
+  var by = Bytes.from_text("")
+  by.push_u16_le(258)
+  by.push_u16_be(258)
+  by.push_u32_le(4294967295)
+  by.push_u32_be(16909060)
+  by.push_i64_le(-2)
+  by.push_i64_be(Int.MIN)
+  by.push_u16_le(65535)
+  p(sys, s: "${by}")
+  for at in [
+    -1,
+    0,
+    2,
+    4,
+    8,
+    12,
+    20,
+    by.len() - 8,
+    by.len() - 4,
+    by.len() - 2,
+    by.len() - 1,
+    by.len(),
+    Int.MAX,
+    Int.MIN,
+  ] {
+    p(
+      sys,
+      s: "${by.u16_le(at)} ${by.u16_be(at)} ${by.u32_le(at)} ${by.u32_be(at)} ${by.i64_le(at)} ${by.i64_be(at)}",
+    )
+  }
+  p(sys, s: "${Bytes.empty().u16_le(0)} ${12 |> pow(2)}")
+}

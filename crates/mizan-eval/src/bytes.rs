@@ -69,27 +69,6 @@ fn find(hay: &[u8], sub: &[u8]) -> Option<usize> {
     None
 }
 
-/// The `w`-byte integer at `i`, or `None` when it does not fit inside `b`.
-fn read(b: &[u8], i: i64, w: usize, big: bool) -> Option<i64> {
-    let at = usize::try_from(i).ok()?;
-    let s = b.get(at..at.checked_add(w)?)?;
-    let step = |acc: u64, x: &u8| (acc << 8) | u64::from(*x);
-    let v = if big { s.iter().fold(0, step) } else { s.iter().rev().fold(0, step) };
-    Some(v as i64)
-}
-
-/// The width and byte order named by a `u16_le` .. `i64_be` suffix.
-fn layout(kind: &str) -> Option<(&str, usize, bool)> {
-    let (ty, order) = kind.split_once('_')?;
-    let w = match ty {
-        "u16" => 2,
-        "u32" => 4,
-        "i64" => 8,
-        _ => return None,
-    };
-    Some((ty, w, order == "be"))
-}
-
 impl<'a> Interp<'a> {
     pub(super) fn byte_at(&self, b: &[u8], i: i64, span: Span) -> R<'a, Value<'a>> {
         match usize::try_from(i).ok().and_then(|k| b.get(k)) {
@@ -136,7 +115,7 @@ impl<'a> Interp<'a> {
         Ok(Some(match m {
             "len" => Value::Int(n),
             "is_empty" => Value::Bool(n == 0),
-            "get" => opt(read(b, int(a0), 1, false)),
+            "get" => opt(usize::try_from(int(a0)).ok().and_then(|i| b.get(i)).map(|x| i64::from(*x))),
             "slice" => {
                 let (lo, hi) = (int(a0), int(a1));
                 if lo < 0 || hi < lo || hi > n {
@@ -156,14 +135,11 @@ impl<'a> Interp<'a> {
                 Err(e) => err(string(format!("invalid UTF-8 at byte offset {}", e.valid_up_to()))),
             },
             "to_text_lossy" => string(String::from_utf8_lossy(b)),
-            _ => match layout(m) {
-                Some((_, w, big)) => opt(read(b, int(a0), w, big)),
-                None => return Ok(None),
-            },
+            _ => return Ok(None),
         }))
     }
 
-    /// `push`, `append` and `push_u16_le` .. `push_i64_be`.
+    /// `push` and `append`.
     pub(super) fn bytes_mut(&mut self, m: &str, place: &Place<'a>, args: Vec<Value<'a>>, span: Span) -> R<'a, Value<'a>> {
         let a0 = args.into_iter().next().unwrap_or(Value::Unit);
         let res = match nav_mut(&mut self.env[place.slot].1, &place.path) {
@@ -173,30 +149,7 @@ impl<'a> Interp<'a> {
                     Rc::make_mut(b).extend_from_slice(raw(&a0));
                     Ok(())
                 }
-                m => match m.strip_prefix("push_").and_then(layout) {
-                    Some((ty, w, big)) => {
-                        let v = int(&a0);
-                        let max = match ty {
-                            "u16" => Some(i64::from(u16::MAX)),
-                            "u32" => Some(i64::from(u32::MAX)),
-                            _ => None,
-                        };
-                        match max {
-                            Some(max) if v < 0 || v > max => Err(format!("value {v} is out of range for {ty} (0..={max})")),
-                            _ => {
-                                let le = v.to_le_bytes();
-                                let out = Rc::make_mut(b);
-                                if big {
-                                    out.extend(le[..w].iter().rev());
-                                } else {
-                                    out.extend_from_slice(&le[..w]);
-                                }
-                                Ok(())
-                            }
-                        }
-                    }
-                    None => Err(format!("internal error: bad mutating method `{m}`")),
-                },
+                m => Err(format!("internal error: bad mutating method `{m}`")),
             },
             Ok(_) => Err(format!("internal error: bad mutating method `{m}`")),
             Err(msg) => Err(msg),

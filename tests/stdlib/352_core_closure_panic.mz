@@ -1,0 +1,6 @@
+// expect-panic: chunks size must be positive, found 0
+// expect-stderr: 352_core_closure_panic.mz:5:47
+// A panic inside a built-in written in Mizan is reported at the call.
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${[1].flat_map(fn(x) => [x].chunks(0))}")
+}

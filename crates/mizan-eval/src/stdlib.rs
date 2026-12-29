@@ -65,10 +65,6 @@ fn dur(v: &Value) -> i64 {
     }
 }
 
-fn truthy(v: &Value) -> bool {
-    matches!(v, Value::Bool(true))
-}
-
 /// What a file write stores: the UTF-8 of a `String`, or the `Bytes` themselves.
 fn file_data<'v>(v: &'v Value) -> &'v [u8] {
     match v {
@@ -129,20 +125,6 @@ fn valid_float(s: &str) -> bool {
         }
     }
     i == b.len()
-}
-
-fn ipow(b: i64, e: i64) -> Option<i64> {
-    let (mut r, mut b, mut e) = (1i64, b, e);
-    while e > 0 {
-        if e & 1 == 1 {
-            r = r.checked_mul(b)?;
-        }
-        e >>= 1;
-        if e > 0 {
-            b = b.checked_mul(b)?;
-        }
-    }
-    Some(r)
 }
 
 fn scalar(n: i64) -> Option<char> {
@@ -263,14 +245,14 @@ impl<'a> Interp<'a> {
             Value::Bytes(b) if m.starts_with("crypto_") => self.crypto_method(m, b, &a0, span),
             Value::Bytes(b) => self.bytes_method(m, b, &a0, &a1, span),
             Value::Str(s) => self.std_str(m, s, &a0, &a1, span),
-            Value::Int(n) => self.std_int(m, *n, &a0, &a1, span),
-            Value::Sized(k, b) => self.std_sized(m, *k, sized_get(*k, *b), &a0, &a1, span),
-            Value::Float(f) => self.std_float(m, *f, &a0, &a1, span),
+            Value::Int(n) => self.std_int(m, *n, &a0, span),
+            Value::Sized(k, b) => self.std_sized(m, *k, sized_get(*k, *b), &a0, span),
+            Value::Float(f) => self.std_float(m, *f, &a0, span),
             Value::Duration(d) => self.std_dur(m, *d, &a0, span),
             Value::List(l) => self.std_list(m, l.clone(), a0, &a1, span),
             Value::Map(mp) => {
-                let k = if matches!(m, "map_get_or" | "set_contains") { self.key(a0.clone(), span) } else { Ok(Key(Value::Unit, None)) };
-                k.map(|k| std_map(m, mp, &a0, &k, &a1))
+                let k = if m == "set_contains" { self.key(a0.clone(), span) } else { Ok(Key(Value::Unit, None)) };
+                k.map(|k| std_map(m, mp, &a0, &k))
             }
             Value::Cap(c) => self.std_cap(m, *c, &a0, &a1, span),
             Value::Net(o) => self.net_method(m, o, &a0, &a1, span),
@@ -315,76 +297,18 @@ impl<'a> Interp<'a> {
                 }
                 string(s.repeat(k as usize))
             }
-            "pad_left" | "pad_right" => {
-                let (w, fill) = (int(a0), str_of(a1));
-                if fill.chars().count() != 1 {
-                    return self.panic(span, "pad fill must be one character");
-                }
-                if n >= w {
-                    Value::Str(s.clone())
-                } else {
-                    if w > 1 << 30 {
-                        return self.panic(span, "pad width is too large");
-                    }
-                    let pad = fill.repeat((w - n) as usize);
-                    string(if m == "pad_left" { pad + s } else { s.to_string() + &pad })
-                }
-            }
             "codes" => mk(s.chars().map(|c| Value::Int(c as i64)).collect()),
             _ => return Ok(None),
         }))
     }
 
-    fn std_int(&mut self, m: &str, x: i64, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> Opt<'a> {
+    fn std_int(&mut self, m: &str, x: i64, a0: &Value<'a>, span: Span) -> Opt<'a> {
         let y = int(a0);
         Ok(Some(Value::Int(match m {
             "to_char" => match scalar(x) {
                 Some(c) => return Ok(Some(string(c.to_string()))),
                 None => return self.panic(span, format!("{x} is not a Unicode scalar value")),
             },
-            "pow" => {
-                if y < 0 {
-                    return self.panic(span, format!("negative exponent: {x}.pow({y})"));
-                }
-                match ipow(x, y) {
-                    Some(v) => v,
-                    None => return self.panic(span, format!("integer overflow: {x}.pow({y})")),
-                }
-            }
-            "checked_pow" => return Ok(Some(match ipow(x, y).filter(|_| y >= 0) {
-                Some(v) => some(Value::Int(v)),
-                None => none(),
-            })),
-            "gcd" => {
-                let (mut a, mut b) = (x.unsigned_abs(), y.unsigned_abs());
-                while b != 0 {
-                    (a, b) = (b, a % b);
-                }
-                if a > i64::MAX as u64 {
-                    return self.panic(span, "integer overflow: gcd");
-                }
-                a as i64
-            }
-            "isqrt" => {
-                if x < 0 {
-                    return self.panic(span, format!("isqrt of a negative number: {x}"));
-                }
-                let mut r = (x as f64).sqrt() as i64;
-                while i128::from(r) * i128::from(r) > i128::from(x) {
-                    r -= 1;
-                }
-                while i128::from(r + 1) * i128::from(r + 1) <= i128::from(x) {
-                    r += 1;
-                }
-                r
-            }
-            "clamp" => {
-                let hi = int(a1);
-                if y > hi {
-                    return self.panic(span, format!("clamp: the lower bound {y} is above the upper bound {hi}"));
-                }
-                x.clamp(y, hi)
-            }
             "bit_and" => x & y,
             "bit_or" => x | y,
             "bit_xor" => x ^ y,
@@ -406,15 +330,8 @@ impl<'a> Interp<'a> {
         })))
     }
 
-    fn std_float(&mut self, m: &str, f: f64, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> Opt<'a> {
+    fn std_float(&mut self, m: &str, f: f64, a0: &Value<'a>, span: Span) -> Opt<'a> {
         Ok(Some(match m {
-            "clamp" => {
-                let (lo, hi) = (flt(a0), flt(a1));
-                if lo.is_nan() || hi.is_nan() || lo > hi {
-                    return self.panic(span, "clamp: the lower bound is above the upper bound");
-                }
-                Value::Float(if f < lo { lo } else if f > hi { hi } else { f })
-            }
             "powf" => Value::Float(f.powf(flt(a0))),
             "is_nan" => Value::Bool(f.is_nan()),
             "format_float" => {
@@ -462,54 +379,6 @@ impl<'a> Interp<'a> {
                 }
                 err(Value::Int(lo as i64))
             }
-            "deduped" => {
-                let mut out: Vec<Value<'a>> = Vec::new();
-                for x in l.iter() {
-                    if !out.last().is_some_and(|p| values_eq(p, x)) {
-                        out.push(x.clone());
-                    }
-                }
-                mk(out)
-            }
-            "zip" => mk(l.iter().zip(list_of(&a0).iter()).map(|(a, b)| pair(a.clone(), b.clone())).collect()),
-            "enumerate" => mk(l.iter().enumerate().map(|(i, x)| pair(Value::Int(i as i64), x.clone())).collect()),
-            "flat_map" => {
-                let mut out = Vec::new();
-                for x in l.iter() {
-                    let r = self.call_value(&a0, vec![x.clone()], span)?;
-                    out.extend(list_of(&r).iter().cloned());
-                }
-                mk(out)
-            }
-            "list_find" | "index_where" | "count" => {
-                let mut c = 0;
-                for (i, x) in l.iter().enumerate() {
-                    if truthy(&self.call_value(&a0, vec![x.clone()], span)?) {
-                        match m {
-                            "list_find" => return Ok(Some(some(x.clone()))),
-                            "index_where" => return Ok(Some(some(Value::Int(i as i64)))),
-                            _ => c += 1,
-                        }
-                    }
-                }
-                if m == "count" {
-                    Value::Int(c)
-                } else {
-                    none()
-                }
-            }
-            "chunks" | "windows" => {
-                let k = int(&a0);
-                if k <= 0 {
-                    return self.panic(span, format!("{m} size must be positive, found {k}"));
-                }
-                let k = k as usize;
-                if m == "chunks" {
-                    mk(l.chunks(k).map(|c| mk(c.to_vec())).collect())
-                } else {
-                    mk(l.windows(k).map(|c| mk(c.to_vec())).collect())
-                }
-            }
             "index_of" => match l.iter().position(|x| values_eq(x, &a0)) {
                 Some(i) => some(Value::Int(i as i64)),
                 None => none(),
@@ -528,10 +397,9 @@ impl<'a> Interp<'a> {
                     None => none(),
                 }
             }
-            "list_sum" | "list_checked_sum" => match (l.iter().try_fold(0i64, |a, x| a.checked_add(int(x))), m == "list_sum") {
-                (Some(v), true) => Value::Int(v),
-                (None, true) => return self.panic(span, "integer overflow: the sum of the list"),
-                (v, false) => v.map_or(none(), |v| some(Value::Int(v))),
+            "list_sum" => match l.iter().try_fold(0i64, |a, x| a.checked_add(int(x))) {
+                Some(v) => Value::Int(v),
+                None => return self.panic(span, "integer overflow: the sum of the list"),
             },
             "list_sum_float" => Value::Float(l.iter().fold(0.0, |a, x| a + flt(x))),
             "to_set" => self.map_of(l.iter().map(|x| (x.clone(), Value::Unit)).collect(), span)?,
@@ -943,7 +811,7 @@ impl<'a> Interp<'a> {
     }
 
     pub(super) fn std_builtin_mut(&mut self, m: &str, place: &Place<'a>, args: &[Value<'a>], span: Span) -> Option<R<'a, Value<'a>>> {
-        if !matches!(m, "map_update" | "map_merge" | "set_insert" | "set_remove") && !m.starts_with("list_") {
+        if !matches!(m, "map_update" | "set_insert" | "set_remove") && !m.starts_with("list_") {
             return None;
         }
         if m == "list_sort_by" || m == "list_sort" && self.order_keys {
@@ -995,22 +863,12 @@ impl<'a> Interp<'a> {
                     Ok(Value::Unit)
                 }
             }
-            ("list_sort" | "list_reverse" | "list_dedup" | "list_append", Ok(Value::List(l))) => {
+            ("list_sort" | "list_reverse" | "list_append", Ok(Value::List(l))) => {
                 let l = Rc::make_mut(l);
                 match m {
                     "list_sort" => l.sort_by(cmp_values),
                     "list_reverse" => l.reverse(),
-                    "list_dedup" => l.dedup_by(|x, kept| values_eq(kept, x)),
                     _ => l.extend(list_of(&a0).iter().cloned()),
-                }
-                Ok(Value::Unit)
-            }
-            ("map_merge", Ok(Value::Map(mp))) => {
-                if let Value::Map(o) = &a0 {
-                    let mp = Rc::make_mut(mp);
-                    for (k, v) in o.iter() {
-                        mp.insert(k.clone(), v.clone());
-                    }
                 }
                 Ok(Value::Unit)
             }
@@ -1034,7 +892,7 @@ impl<'a> Interp<'a> {
     }
 }
 
-fn std_map<'a>(m: &str, mp: &Rc<BTreeMap<Key<'a>, Value<'a>>>, a0: &Value<'a>, key: &Key<'a>, a1: &Value<'a>) -> Option<Value<'a>> {
+fn std_map<'a>(m: &str, mp: &Rc<BTreeMap<Key<'a>, Value<'a>>>, a0: &Value<'a>, key: &Key<'a>) -> Option<Value<'a>> {
     let other = || match a0 {
         Value::Map(o) => o.clone(),
         _ => Rc::new(BTreeMap::new()),
@@ -1048,22 +906,10 @@ fn std_map<'a>(m: &str, mp: &Rc<BTreeMap<Key<'a>, Value<'a>>>, a0: &Value<'a>, k
         Value::Map(Rc::new(out))
     };
     Some(match m {
-        "map_get_or" => return Some(mp.get(key).cloned().unwrap_or_else(|| a1.clone())),
-        "map_merged" => {
-            let mut out = (**mp).clone();
-            for (k, v) in other().iter() {
-                out.insert(k.clone(), v.clone());
-            }
-            Value::Map(Rc::new(out))
-        }
         "set_contains" => Value::Bool(mp.contains_key(key)),
         "set_len" => Value::Int(mp.len() as i64),
         "set_is_empty" => Value::Bool(mp.is_empty()),
         "set_to_list" => mk(mp.keys().map(|k| k.0.clone()).collect()),
-        "set_union" => {
-            let o = other();
-            keys(mp.keys().chain(o.keys()).collect())
-        }
         "set_intersection" => {
             let o = other();
             keys(mp.keys().filter(|k| o.contains_key(k)).collect())
@@ -1071,10 +917,6 @@ fn std_map<'a>(m: &str, mp: &Rc<BTreeMap<Key<'a>, Value<'a>>>, a0: &Value<'a>, k
         "set_difference" => {
             let o = other();
             keys(mp.keys().filter(|k| !o.contains_key(k)).collect())
-        }
-        "set_is_subset" => {
-            let o = other();
-            Value::Bool(mp.keys().all(|k| o.contains_key(k)))
         }
         _ => return None,
     })

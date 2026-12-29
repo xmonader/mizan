@@ -30,16 +30,16 @@ pub const BUILTINS: &[&str] = &[
     "and_then", "map_err", "map", "first", "last", "filter", "any", "all", "sorted", "sorted_by", "reversed", "take", "skip",
     "concat", "indices", "join", "to_list", "print_line", "print", "flush", "read_only", "read_text", "flag", "positional",
     // std (std.c)
-    "chars", "codes", "to_char", "str_find", "replace", "str_slice", "repeat", "pad_left", "pad_right", "format_float",
-    "pow", "checked_pow", "gcd", "isqrt", "clamp", "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",
+    "chars", "codes", "to_char", "str_find", "replace", "str_slice", "repeat", "format_float",
+    "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",
     "shift_right", "bit_not", "wrapping_add", "wrapping_sub", "wrapping_mul", "to_millis", "dur_add", "dur_sub", "binary_search",
-    "deduped", "zip", "enumerate", "flat_map", "list_find", "index_where", "count", "chunks", "windows", "list_slice",
-    "list_sum", "list_checked_sum", "list_sum_float", "list_min", "list_max", "index_of", "compare", "hash",
+    "list_slice",
+    "list_sum", "list_sum_float", "list_min", "list_max", "index_of", "compare", "hash",
     // concurrency (conc.c)
     "spawn", "spawn_isolated", "cancel", "map_result", "start", "send", "try_send", "close", "recv", "par_map",
     // sets (maps with unit values) and more map operations (std.c)
-    "to_set", "map_get_or", "map_merged", "set_contains", "set_len", "set_is_empty", "set_to_list", "set_union",
-    "set_intersection", "set_difference", "set_is_subset",
+    "to_set", "set_contains", "set_len", "set_is_empty", "set_to_list", 
+    "set_intersection", "set_difference", 
     // networking (net.c)
     "net_only", "net_only_port", "net_connect", "net_connect_timeout", "net_listen", "net_udp",
     "sock_set_timeout", "sock_clear_timeout", "sock_set_deadline", "sock_clear_deadline", "sock_time_left", "net_monotonic", "tlsl_accept_tcp", "sock_close", "sock_local_addr", "sock_port", "tcpl_accept",
@@ -48,7 +48,6 @@ pub const BUILTINS: &[&str] = &[
     // Bytes (std.c)
     "bytes_len", "bytes_is_empty", "bytes_get", "bytes_slice", "bytes_take", "bytes_skip", "bytes_concat",
     "bytes_index_of", "bytes_starts_with", "bytes_ends_with", "bytes_to_list", "bytes_to_text", "bytes_to_text_lossy",
-    "bytes_u16_le", "bytes_u16_be", "bytes_u32_le", "bytes_u32_be", "bytes_i64_le", "bytes_i64_be",
     // std.crypto (crypto.c)
     "crypto_crc32", "crypto_ct_eq",
     // OS capabilities (os.c)
@@ -152,9 +151,8 @@ pub fn wasm_net_builtin(m: &str) -> bool {
 pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "clock_fake", "rng_seeded", "env_fake", "fs_fake",
     "secure_fake", "bytes_empty", "bytes_from_list", "bytes_from_text", "bytes_zeros"];
 pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "list_sort", "list_sort_by",
-    "list_reverse", "list_dedup", "list_append", "map_update", "map_merge", "set_insert", "set_remove",
-    "bytes_push", "bytes_append", "bytes_push_u16_le", "bytes_push_u16_be", "bytes_push_u32_le", "bytes_push_u32_be",
-    "bytes_push_i64_le", "bytes_push_i64_be",
+    "list_reverse", "list_append", "map_update", "set_insert", "set_remove",
+    "bytes_push", "bytes_append", 
     "crypto_sha1", "crypto_sha256", "crypto_sha512"];
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.

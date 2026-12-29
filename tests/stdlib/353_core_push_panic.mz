@@ -1,0 +1,7 @@
+// expect-panic: value 65536 is out of range for u16 (0..=65535)
+// expect-stderr: 353_core_push_panic.mz:6:3
+// A panic inside a built-in written in Mizan is reported at the call.
+fn main(sys: System) -> Unit {
+  var b = Bytes.empty()
+  b.push_u16_le(65536)
+}

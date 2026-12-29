@@ -3,6 +3,376 @@
 // built-in of the same name (`check/stdm.rs` types it): `fn pow(x: Int, e: Int)` is `x.pow(e)`.
 // A panic or a failed check inside these functions is reported at the caller's line.
 //
-// Only call methods here, never free functions: a program may declare a function of any name.
+// Only call methods here, or helpers of this module whose names start with `h_`: a program may
+// declare a function of any name.
 // Inside this module a method always means the built-in one, not one of the program's traits.
 module prelude.core
+
+// ===== Int and Float64 =====
+
+// Whether `a * b` is an Int, for large numbers.
+fn h_fits_large(a: Int, b: Int) -> Bool {
+  if a == 0 { true } else if a == -1 { b != Int.MIN } else { (a *% b) / a == b }
+}
+
+// Whether `a * b` is an Int.
+fn h_fits(a: Int, b: Int) -> Bool {
+  // Two numbers of 32 bits have a product of 63.
+  (a +% 2147483648).bit_or(b +% 2147483648).shift_right(32) == 0 or h_fits_large(a, b: b)
+}
+
+// Apart from `pow`, which stays small enough to inline.
+fn h_pow_overflow(base: Int, e: Int) {
+  "integer overflow: ${base}.pow(${e})".core_panic()
+}
+
+fn pow(base: Int, e: Int) -> Int {
+  if e < 0 { "negative exponent: ${base}.pow(${e})".core_panic() }
+  var r = 1
+  var b = base
+  var k = e
+  while k > 0 {
+    if k.bit_and(1) == 1 {
+      if not h_fits(r, b: b) { h_pow_overflow(base, e: e) }
+      r = r *% b
+    }
+    k = k.shift_right(1)
+    if k > 0 {
+      if not h_fits(b, b: b) { h_pow_overflow(base, e: e) }
+      b = b *% b
+    }
+  }
+  r
+}
+
+fn checked_pow(base: Int, e: Int) -> Option[Int] {
+  if e < 0 { return None }
+  var r = 1
+  var b = base
+  var k = e
+  while k > 0 {
+    if k.bit_and(1) == 1 {
+      if not h_fits(r, b: b) { return None }
+      r = r *% b
+    }
+    k = k.shift_right(1)
+    if k > 0 {
+      if not h_fits(b, b: b) { return None }
+      b = b *% b
+    }
+  }
+  Some(r)
+}
+
+fn gcd(x: Int, y: Int) -> Int {
+  // Worked on the values below zero: the magnitude of `Int.MIN` is not an Int.
+  var a = if x > 0 { -x } else { x }
+  var b = if y > 0 { -y } else { y }
+  while b != 0 {
+    // `Int.MIN % -1` overflows.
+    let t = if b == -1 { 0 } else { a % b }
+    a = b
+    b = t
+  }
+  if a == Int.MIN { "integer overflow: gcd".core_panic() }
+  -a
+}
+
+fn isqrt(x: Int) -> Int {
+  if x < 0 { "isqrt of a negative number: ${x}".core_panic() }
+  // The float root is at most one off. 3037000499 is the largest number with an Int square.
+  var s = x.to_float().sqrt().to_int().min(3037000499)
+  while s * s > x { s -= 1 }
+  while s < 3037000499 and (s + 1) * (s + 1) <= x { s += 1 }
+  s
+}
+
+fn clamp[T: Ord](x: T, lo: T, hi: T) -> T {
+  if lo > hi { "clamp: the lower bound ${lo} is above the upper bound ${hi}".core_panic() }
+  if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+// A NaN bound is rejected, a NaN value is returned.
+fn float_clamp(x: Float64, lo: Float64, hi: Float64) -> Float64 {
+  if not (lo < hi or lo == hi) { "clamp: the lower bound is above the upper bound".core_panic() }
+  // `-0.0 < 0.0` and `-0.0 == 0.0`: equal values stay as they are.
+  if x < lo and x != lo { lo } else if x > hi and x != hi { hi } else { x }
+}
+
+// ===== String =====
+
+// The fill that brings `s` to `width` characters.
+fn h_padding(s: String, width: Int, fill: String) -> String {
+  if fill.len() != 1 { "pad fill must be one character".core_panic() }
+  let n = s.len()
+  if n >= width { return "" }
+  if width > 1073741824 { "pad width is too large".core_panic() }
+  fill.repeat(width - n)
+}
+
+fn pad_left(s: String, width: Int, fill: String) -> String {
+  let pad = h_padding(s, width: width, fill: fill)
+  "${pad}${s}"
+}
+
+fn pad_right(s: String, width: Int, fill: String) -> String {
+  let pad = h_padding(s, width: width, fill: fill)
+  "${s}${pad}"
+}
+
+// ===== List =====
+
+fn zip[T, U](xs: List[T], ys: List[U]) -> List[(T, U)] {
+  var out: List[(T, U)] = []
+  for i in 0..<xs.len().min(ys.len()) {
+    out.push((xs[i], ys[i]))
+  }
+  out
+}
+
+fn enumerate[T](xs: List[T]) -> List[(Int, T)] {
+  var out: List[(Int, T)] = []
+  var i = 0
+  for x in xs {
+    out.push((i, x))
+    i += 1
+  }
+  out
+}
+
+fn flat_map[T, U](xs: List[T], f: fn(T) -> List[U]) -> List[U] {
+  var out: List[U] = []
+  for x in xs {
+    out.append(f(x))
+  }
+  out
+}
+
+fn list_find[T](xs: List[T], f: fn(T) -> Bool) -> Option[T] {
+  for x in xs {
+    if f(x) { return Some(x) }
+  }
+  None
+}
+
+fn index_where[T](xs: List[T], f: fn(T) -> Bool) -> Option[Int] {
+  var i = 0
+  for x in xs {
+    if f(x) { return Some(i) }
+    i += 1
+  }
+  None
+}
+
+fn count[T](xs: List[T], f: fn(T) -> Bool) -> Int {
+  var n = 0
+  for x in xs {
+    if f(x) { n += 1 }
+  }
+  n
+}
+
+fn chunks[T](xs: List[T], n: Int) -> List[List[T]] {
+  if n <= 0 { "chunks size must be positive, found ${n}".core_panic() }
+  var out: List[List[T]] = []
+  var i = 0
+  while i < xs.len() {
+    let k = n.min(xs.len() - i)
+    out.push(xs.slice(i, i + k))
+    i += k
+  }
+  out
+}
+
+fn windows[T](xs: List[T], n: Int) -> List[List[T]] {
+  if n <= 0 { "windows size must be positive, found ${n}".core_panic() }
+  var out: List[List[T]] = []
+  var i = 0
+  while n <= xs.len() - i {
+    out.push(xs.slice(i, i + n))
+    i += 1
+  }
+  out
+}
+
+fn deduped[T: Eq](xs: List[T]) -> List[T] {
+  var out: List[T] = []
+  for x in xs {
+    if out.is_empty() or out[out.len() - 1] != x { out.push(x) }
+  }
+  out
+}
+
+fn list_dedup[T: Eq](inout xs: List[T]) {
+  xs = xs.deduped()
+}
+
+fn list_checked_sum(xs: List[Int]) -> Option[Int] {
+  var acc = 0
+  for x in xs {
+    let s = acc +% x
+    // It overflowed when the sum has another sign than both terms.
+    if acc.bit_xor(s).bit_and(x.bit_xor(s)) < 0 { return None }
+    acc = s
+  }
+  Some(acc)
+}
+
+// ===== Map and Set =====
+
+fn map_get_or[K: Ord, V](m: Map[K, V], k: K, other: V) -> V {
+  match m.get(k) {
+    Some(v) => v
+    None => other
+  }
+}
+
+fn map_merge[K: Ord, V](inout m: Map[K, V], other: Map[K, V]) {
+  for (k, v) in other {
+    m[k] = v
+  }
+}
+
+fn map_merged[K: Ord, V](m: Map[K, V], other: Map[K, V]) -> Map[K, V] {
+  var out = m
+  out.merge(other)
+  out
+}
+
+fn set_union[T: Ord](a: Set[T], b: Set[T]) -> Set[T] {
+  var out = a
+  for x in b.to_list() {
+    out.insert(x)
+  }
+  out
+}
+
+fn set_is_subset[T: Ord](a: Set[T], b: Set[T]) -> Bool {
+  for x in a.to_list() {
+    if not b.contains(x) { return false }
+  }
+  true
+}
+
+// ===== Bytes =====
+
+// Each read is None unless all of the integer lies inside the bytes.
+
+fn bytes_u16_le(b: Bytes, at: Int) -> Option[Int] {
+  if at < 0 or at > b.len() - 2 { None } else {
+    Some(b[at].bit_or(b[at + 1].shift_left(8)))
+  }
+}
+
+fn bytes_u16_be(b: Bytes, at: Int) -> Option[Int] {
+  if at < 0 or at > b.len() - 2 { None } else {
+    Some(b[at].shift_left(8).bit_or(b[at + 1]))
+  }
+}
+
+fn bytes_u32_le(b: Bytes, at: Int) -> Option[Int] {
+  if at < 0 or at > b.len() - 4 { None } else {
+    Some(
+      b[at]
+        .bit_or(b[at + 1].shift_left(8))
+        .bit_or(b[at + 2].shift_left(16))
+        .bit_or(b[at + 3].shift_left(24)),
+    )
+  }
+}
+
+fn bytes_u32_be(b: Bytes, at: Int) -> Option[Int] {
+  if at < 0 or at > b.len() - 4 { None } else {
+    Some(
+      b[at].shift_left(24)
+        .bit_or(b[at + 1].shift_left(16))
+        .bit_or(b[at + 2].shift_left(8))
+        .bit_or(b[at + 3]),
+    )
+  }
+}
+
+fn bytes_i64_le(b: Bytes, at: Int) -> Option[Int] {
+  if at < 0 or at > b.len() - 8 { None } else {
+    Some(
+      b[at]
+        .bit_or(b[at + 1].shift_left(8))
+        .bit_or(b[at + 2].shift_left(16))
+        .bit_or(b[at + 3].shift_left(24))
+        .bit_or(b[at + 4].shift_left(32))
+        .bit_or(b[at + 5].shift_left(40))
+        .bit_or(b[at + 6].shift_left(48))
+        .bit_or(b[at + 7].shift_left(56)),
+    )
+  }
+}
+
+fn bytes_i64_be(b: Bytes, at: Int) -> Option[Int] {
+  if at < 0 or at > b.len() - 8 { None } else {
+    Some(
+      b[at].shift_left(56)
+        .bit_or(b[at + 1].shift_left(48))
+        .bit_or(b[at + 2].shift_left(40))
+        .bit_or(b[at + 3].shift_left(32))
+        .bit_or(b[at + 4].shift_left(24))
+        .bit_or(b[at + 5].shift_left(16))
+        .bit_or(b[at + 6].shift_left(8))
+        .bit_or(b[at + 7]),
+    )
+  }
+}
+
+// Each push appends the low bytes of `v`.
+fn h_unsigned(v: Int, max: Int, name: String) {
+  "value ${v} is out of range for ${name} (0..=${max})".core_panic()
+}
+
+fn bytes_push_u16_le(inout b: Bytes, v: Int) {
+  if v < 0 or v > 65535 { h_unsigned(v, max: 65535, name: "u16") }
+  b.push(v.bit_and(255))
+  b.push(v.shift_right(8).bit_and(255))
+}
+
+fn bytes_push_u16_be(inout b: Bytes, v: Int) {
+  if v < 0 or v > 65535 { h_unsigned(v, max: 65535, name: "u16") }
+  b.push(v.shift_right(8).bit_and(255))
+  b.push(v.bit_and(255))
+}
+
+fn bytes_push_u32_le(inout b: Bytes, v: Int) {
+  if v < 0 or v > 4294967295 { h_unsigned(v, max: 4294967295, name: "u32") }
+  b.push(v.bit_and(255))
+  b.push(v.shift_right(8).bit_and(255))
+  b.push(v.shift_right(16).bit_and(255))
+  b.push(v.shift_right(24).bit_and(255))
+}
+
+fn bytes_push_u32_be(inout b: Bytes, v: Int) {
+  if v < 0 or v > 4294967295 { h_unsigned(v, max: 4294967295, name: "u32") }
+  b.push(v.shift_right(24).bit_and(255))
+  b.push(v.shift_right(16).bit_and(255))
+  b.push(v.shift_right(8).bit_and(255))
+  b.push(v.bit_and(255))
+}
+
+fn bytes_push_i64_le(inout b: Bytes, v: Int) {
+  b.push(v.bit_and(255))
+  b.push(v.shift_right(8).bit_and(255))
+  b.push(v.shift_right(16).bit_and(255))
+  b.push(v.shift_right(24).bit_and(255))
+  b.push(v.shift_right(32).bit_and(255))
+  b.push(v.shift_right(40).bit_and(255))
+  b.push(v.shift_right(48).bit_and(255))
+  b.push(v.shift_right(56).bit_and(255))
+}
+
+fn bytes_push_i64_be(inout b: Bytes, v: Int) {
+  b.push(v.shift_right(56).bit_and(255))
+  b.push(v.shift_right(48).bit_and(255))
+  b.push(v.shift_right(40).bit_and(255))
+  b.push(v.shift_right(32).bit_and(255))
+  b.push(v.shift_right(24).bit_and(255))
+  b.push(v.shift_right(16).bit_and(255))
+  b.push(v.shift_right(8).bit_and(255))
+  b.push(v.bit_and(255))
+}

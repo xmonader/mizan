@@ -99,7 +99,7 @@ impl<'a> Interp<'a> {
     }
 
     /// Methods of the sized integer types; `None` for a name that is not one of them.
-    pub(super) fn std_sized(&mut self, m: &str, k: IntKind, x: i128, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> R<'a, Option<Value<'a>>> {
+    pub(super) fn std_sized(&mut self, m: &str, k: IntKind, x: i128, a0: &Value<'a>, span: Span) -> R<'a, Option<Value<'a>>> {
         let y = int_parts(a0).map_or(0, |p| p.1);
         let bits = i128::from(k.bits());
         // Two's complement bit pattern of `v` at this width, as an unsigned number.
@@ -109,13 +109,6 @@ impl<'a> Interp<'a> {
             "abs" => return self.panic(span, format!("integer overflow: abs({x}) ({})", k.name())),
             "min" => sized(k, x.min(y)),
             "max" => sized(k, x.max(y)),
-            "clamp" => {
-                let hi = int_parts(a1).map_or(0, |p| p.1);
-                if y > hi {
-                    return self.panic(span, format!("clamp: the lower bound {y} is above the upper bound {hi}"));
-                }
-                sized(k, x.clamp(y, hi))
-            }
             "to_float" => Value::Float(x as f64),
             "to_string" => string(x.to_string()),
             "wrapping_add" => sized(k, k.wrap(x + y)),

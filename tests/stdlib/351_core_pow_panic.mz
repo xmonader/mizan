@@ -1,0 +1,6 @@
+// expect-panic: integer overflow: 2.pow(63)
+// expect-stderr: 351_core_pow_panic.mz:5:25
+// A panic inside a built-in written in Mizan is reported at the call.
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${2.pow(63)}")
+}
