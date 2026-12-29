@@ -260,7 +260,7 @@ crossing threads is plain data:
 - Every name a `fn` literal captures from the enclosing code has a plain type.
 - The element type and the result type are plain.
 
-A type is plain unless it is (or contains) a capability (`System`, `Out`, `Fs`, `FsRead`, `Clock`,
+A type is plain unless it is (or contains) a capability (`System`, `Out`, `In`, `Fs`, `FsRead`, `Clock`,
 `Rng`, `Env`, `Process`, `Args`), a `Scope`, a `Task`, a channel end (`Sender`, `Receiver`), an actor,
 or a function value (whose captures the checker cannot see). Anything else is rejected with `M0470`:
 

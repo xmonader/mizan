@@ -30,7 +30,7 @@ uses = ["Out"]
   (letters, digits, `_`), since it is the first segment of its module paths.
 - `[capabilities] uses` lists the capability kinds the package's public API accepts. `allow` in a
   dependency entry lists the kinds the depending package approves for that dependency. Kinds:
-  `System`, `Out`, `Fs` (also covers `FsRead`), `Args`, `Net`, `Clock`, `Rng`, `SecureRandom`, `Spawn`, `Foreign`.
+  `System`, `Out`, `In`, `Fs` (also covers `FsRead`), `Args`, `Net`, `Clock`, `Rng`, `SecureRandom`, `Spawn`, `Foreign`.
   `Spawn` has no standard-library type yet; it can be declared and approved already.
 - Unknown tables and keys are errors (M0114), as before.
 

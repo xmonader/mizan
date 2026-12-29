@@ -5,6 +5,13 @@ the README.
 
 ## Unreleased
 
+- Standard input: `sys.stdin` (`In`) with `read_line`, `read_text` and `read_bytes`, in the interpreter and
+  in C and LLVM builds on Unix ([docs/stdlib.md](docs/stdlib.md#input)). `In` is a new capability kind for
+  packages. Breaking: `In` is now a built-in type name.
+- Much of the built-in library is written in Mizan instead of twice, in C and in Rust: the `Int`, `String`,
+  `List`, `Map`, `Set` and `Bytes` helpers, the draws of `Rng` and `SecureRandom.int_in`. Results, panic
+  messages and reported locations are unchanged, and a seed gives the same draws. Native programs run some
+  of these helpers up to about 1.3x slower, and `mizan run` runs them more slowly than before.
 - A larger standard library ([docs/stdlib.md](docs/stdlib.md)):
   - `Bytes`, a compact byte string in every backend, with slicing, searching and fixed-width integers.
   - `std.toml` (TOML 1.0), `std.csv` (RFC 4180), `std.cli` (declarative arguments with help and suggestions),

@@ -197,7 +197,7 @@ result are expanded in turn. Name resolution and type checking run afterwards on
 program, exactly as on hand-written code.
 
 - **Pure.** A macro's parameters are syntax kinds only, so no capability can reach it; a
-  parameter, `let` or lambda typed `System`, `Out`, `Fs`, `FsRead` or `Args`, or a use of `sys`,
+  parameter, `let` or lambda typed `System`, `Out`, `In`, `Fs`, `FsRead` or `Args`, or a use of `sys`,
   is M1103. Macros print nothing, read nothing and see no clock.
 - **Deterministic.** The interpreter is deterministic and gensym numbers count up per module in
   source order, so the same program always expands to the same code.
