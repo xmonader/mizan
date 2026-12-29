@@ -226,17 +226,18 @@ static V mz_rng_new(uint64_t seed) {
     mz_pcg_seed(o, seed, 54);
     return mz_obj(T_OS, o);
 }
-static uint64_t mz_rng_u64(MzOs *o) {
-    uint64_t hi = mz_pcg_step(o);
-    return (hi << 32) | mz_pcg_step(o);
-}
-/* Uniform in `lo..=hi` by rejection sampling; the generator's mutex is held. */
-static int64_t mz_rng_in(MzOs *o, int64_t lo, int64_t hi) {
-    uint64_t w = (uint64_t)hi - (uint64_t)lo + 1;
-    if (w == 0) return (int64_t)mz_rng_u64(o); /* the whole range of Int */
-    uint64_t lim = (UINT64_MAX / w) * w, x;
-    do x = mz_rng_u64(o); while (x >= lim);
-    return (int64_t)((uint64_t)lo + x % w);
+/* The next `words` (1 or 2) outputs of a `sys.rng`, the first one highest, as one step that no
+ * other task can come between. The state is one word, so this needs no mutex. */
+MZ_INLINE uint64_t mz_rng_draw(MzOs *o, int words) {
+    uint64_t seen = __atomic_load_n(&o->st, __ATOMIC_RELAXED), x;
+    MzOs next;
+    next.inc = o->inc;
+    do {
+        next.st = seen;
+        x = mz_pcg_step(&next);
+        if (words == 2) x = (x << 32) | mz_pcg_step(&next);
+    } while (!__atomic_compare_exchange_n(&o->st, &seen, next.st, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    return x;
 }
 static V mz_s_rng_seeded(V a0, V a1, const char *site) {
     (void)a1; (void)site;
@@ -244,52 +245,11 @@ static V mz_s_rng_seeded(V a0, V a1, const char *site) {
 }
 static V mz_b_rng_next(V r, V a0, V a1, const char *site) {
     (void)a0; (void)a1; (void)site;
-    MzOs *o = OSO(r);
-    pthread_mutex_lock(&o->mu);
-    uint32_t x = mz_pcg_step(o);
-    pthread_mutex_unlock(&o->mu);
-    return mz_int((int64_t)x);
+    return mz_int((int64_t)mz_rng_draw(OSO(r), 1));
 }
-static V mz_b_rng_int_in(V r, V a0, V a1, const char *site) {
-    MzOs *o = OSO(r);
-    int64_t lo = a0.u.i, hi = a1.u.i;
-    if (lo > hi) mz_panicf(site, "int_in: the lower bound %lld is above the upper bound %lld", (long long)lo, (long long)hi);
-    pthread_mutex_lock(&o->mu);
-    int64_t x = mz_rng_in(o, lo, hi);
-    pthread_mutex_unlock(&o->mu);
-    return mz_int(x);
-}
-static V mz_b_rng_float(V r, V a0, V a1, const char *site) {
+static V mz_b_rng_next_u64(V r, V a0, V a1, const char *site) {
     (void)a0; (void)a1; (void)site;
-    MzOs *o = OSO(r);
-    pthread_mutex_lock(&o->mu);
-    uint64_t x = mz_rng_u64(o) >> 11;
-    pthread_mutex_unlock(&o->mu);
-    return mz_float((double)x / (double)(1ULL << 53));
-}
-static V mz_b_rng_shuffled(V r, V a0, V a1, const char *site) {
-    (void)a1; (void)site;
-    MzOs *o = OSO(r);
-    int64_t n = VEC(a0)->len;
-    MzVec *out = mz_vec_new(n);
-    for (int64_t i = 0; i < n; i++) mz_vec_push(out, mz_dup(VEC(a0)->a[i]));
-    pthread_mutex_lock(&o->mu);
-    for (int64_t k = n - 1; k >= 1; k--) {
-        int64_t j = mz_rng_in(o, 0, k);
-        V t = out->a[k]; out->a[k] = out->a[j]; out->a[j] = t;
-    }
-    pthread_mutex_unlock(&o->mu);
-    return mz_obj(T_LIST, out);
-}
-static V mz_b_rng_choice(V r, V a0, V a1, const char *site) {
-    (void)a1; (void)site;
-    MzOs *o = OSO(r);
-    int64_t n = VEC(a0)->len;
-    if (!n) return mz_none();
-    pthread_mutex_lock(&o->mu);
-    int64_t j = mz_rng_in(o, 0, n - 1);
-    pthread_mutex_unlock(&o->mu);
-    return mz_some(mz_dup(VEC(a0)->a[j]));
+    return mz_int((int64_t)mz_rng_draw(OSO(r), 2));
 }
 
 /* ----- SecureRandom: the operating system's source, or `SecureRandom.fake` (PCG32) ----- */
@@ -352,23 +312,6 @@ static V mz_b_secure_token_hex(V r, V a0, V a1, const char *site) {
     free(hex);
     return s;
 }
-static V mz_b_secure_int_in(V r, V a0, V a1, const char *site) {
-    int64_t lo = a0.u.i, hi = a1.u.i;
-    if (lo > hi) mz_panicf(site, "int_in: the lower bound %lld is above the upper bound %lld", (long long)lo, (long long)hi);
-    uint64_t w = (uint64_t)hi - (uint64_t)lo + 1, x; /* 0: the whole range of Int */
-    for (;;) {
-        unsigned char b[8];
-        mz_random_fill(r, b, 8, site);
-        x = 0;
-        for (int i = 0; i < 8; i++) x = x << 8 | b[i];
-        if (!w) break;
-        /* rejection sampling: only whole blocks of `w` values are used */
-        if (x < (UINT64_MAX / w) * w) { x %= w; break; }
-    }
-    return mz_int((int64_t)((uint64_t)lo + x));
-}
-
-/* ----- Env ----- */
 static int mz_pair_cmp(const void *a, const void *b) {
     const MzPair *x = a, *y = b;
     int c = mz_s_cmp(x->k.p, x->k.n, y->k.p, y->k.n);

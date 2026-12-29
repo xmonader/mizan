@@ -51,11 +51,11 @@ pub const BUILTINS: &[&str] = &[
     // std.crypto (crypto.c)
     "crypto_crc32", "crypto_ct_eq",
     // OS capabilities (os.c)
-    "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_int_in", "rng_float", "rng_shuffled",
-    "rng_choice", "env_get", "env_vars", "process_run", "process_exit", "fs_read_text", "fs_read_bytes", "fs_exists",
+    "clock_now", "clock_ticks", "clock_sleep", "clock_advance", "rng_next", "rng_next_u64",
+    "env_get", "env_vars", "process_run", "process_exit", "fs_read_text", "fs_read_bytes", "fs_exists",
     "fs_list_dir", "fs_metadata", "fs_under", "fs_write_text", "fs_append_text", "fs_create_dir_all", "fs_remove_file",
     "fs_rename", "fs_write_bytes", "fs_append_bytes",
-    "secure_bytes", "secure_int_in", "secure_token_hex",
+    "secure_bytes", "secure_token_hex",
 ];
 /// The records and `FsError` variants os.c builds, in `mz_os_desc` order: (name, enum,
 /// fields). The shapes are those of `std.time`, `std.fs` and `std.process`; they are emitted
@@ -88,6 +88,14 @@ const TLS_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libmizan_tl
 /// Can native programs use TLS in this build of `mizan`?
 pub fn tls_available() -> bool {
     !TLS_ARCHIVE.is_empty()
+}
+
+/// Does `d` borrow its parameter `p` instead of owning it? A built-in written in Mizan only
+/// calls methods on an `Rng` or `SecureRandom` it is given, so the caller keeps its reference:
+/// the generator is shared between tasks, and counting it would cost two atomic operations a
+/// call.
+pub fn borrows_param(d: &FnDecl, p: &Param) -> bool {
+    d.name.starts_with(mizan_check::CORE_PREFIX) && matches!(&p.ty, Some(t) if matches!(&t.kind, TypeKind::Named(n, _) if n == "Rng" || n == "SecureRandom"))
 }
 
 /// Is `m` a built-in this backend can compile (`mz_b_<m>` in the runtime)?
@@ -1526,7 +1534,9 @@ impl<'a> Gen<'a> {
                 self.fx.scalars.insert(format!("a{i}"), t.clone());
             } else {
                 self.fx.env.push((p.name.clone(), format!("a{i}")));
-                self.fx.owned.push(format!("a{i}"));
+                if !borrows_param(d, p) {
+                    self.fx.owned.push(format!("a{i}"));
+                }
                 if p.sink && self.own_res().owner_params.contains(&p.span) {
                     sinks.push(format!("a{i}"));
                 }
@@ -3225,6 +3235,7 @@ impl<'a> Gen<'a> {
         let site = self.site(e.span);
         let mut argv = Vec::new();
         let mut after = Vec::new();
+        let mut lent = Vec::new();
         let mut places = Vec::new();
         let mut slots: Vec<Option<Slot>> = self_slot.into_iter().map(Some).chain(slots).collect();
         if d.params.iter().any(|p| p.inout) {
@@ -3255,12 +3266,19 @@ impl<'a> Gen<'a> {
                     argv.push(format!("&{t}"));
                     after.push(format!("mz_drop({t}); {t} = MZ_UNIT;"));
                 }
+                (false, Some(Slot::Val(v))) if borrows_param(d, p) => {
+                    argv.push(v.c.clone());
+                    lent.push(v);
+                }
                 (false, Some(Slot::Val(v))) => argv.push(self.take(&v)),
                 (false, _) => argv.push("MZ_UNIT".into()),
             }
         }
         let t = self.tmp();
         self.emit(&format!("{t} = {};", self.call_expr(cname, &argv, &site)));
+        for v in &lent {
+            self.rel(v);
+        }
         for (pl, ps) in places {
             self.recheck(&pl, &ps, Some((e, &t)), &site);
             self.rel_keys(&pl);
@@ -3325,7 +3343,10 @@ impl<'a> Gen<'a> {
                 return self.wasm_unsup(code, e.span, what);
             }
         }
-        if let Some((name, targs)) = self.info.ann.core_calls.get(&e.id) {
+        // A built-in written in Mizan over an OS capability is rejected as that built-in where
+        // the capability does not exist.
+        let missing = matches!(res, Res::Builtin(m) if cfg!(windows) && os_capability(m).is_some());
+        if let Some((name, targs)) = self.info.ann.core_calls.get(&e.id).filter(|_| !missing) {
             let Some(d) = self.fns.get(name.as_str()).copied() else { return self.unsup("M1009", e.span, "this call") };
             let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
             let tyenv = self.generic_env(d, &targs, None);

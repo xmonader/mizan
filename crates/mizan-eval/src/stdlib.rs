@@ -439,34 +439,7 @@ impl<'a> Interp<'a> {
             }
             ("clock_advance", _) => return self.panic(span, "`advance` needs a fake clock (`Clock.fake`)"),
             ("rng_next", Cap::Rng(i)) => Value::Int(i64::from(pcg_step(&mut self.std.borrow_mut().rngs[i]))),
-            ("rng_int_in", Cap::Rng(i)) => {
-                let (lo, hi) = (int(a0), int(a1));
-                if lo > hi {
-                    return self.panic(span, format!("int_in: the lower bound {lo} is above the upper bound {hi}"));
-                }
-                Value::Int(self.rng_in(i, lo, hi))
-            }
-            ("rng_float", Cap::Rng(i)) => {
-                let x = self.rng_u64(i) >> 11;
-                Value::Float(x as f64 / (1u64 << 53) as f64)
-            }
-            ("rng_shuffled", Cap::Rng(i)) => {
-                let mut v = list_of(a0).to_vec();
-                for k in (1..v.len()).rev() {
-                    let j = self.rng_in(i, 0, k as i64) as usize;
-                    v.swap(k, j);
-                }
-                mk(v)
-            }
-            ("rng_choice", Cap::Rng(i)) => {
-                let v = list_of(a0);
-                if v.is_empty() {
-                    none()
-                } else {
-                    let j = self.rng_in(i, 0, v.len() as i64 - 1) as usize;
-                    some(v[j].clone())
-                }
-            }
+            ("rng_next_u64", Cap::Rng(i)) => Value::Int(self.rng_u64(i) as i64),
             ("secure_bytes", _) => {
                 let n = int(a0);
                 Value::Bytes(Rc::new(self.random_bytes(c, n, "bytes", span)?))
@@ -483,26 +456,6 @@ impl<'a> Interp<'a> {
                     let _ = write!(s, "{x:02x}");
                 }
                 string(s)
-            }
-            ("secure_int_in", _) => {
-                let (lo, hi) = (int(a0), int(a1));
-                if lo > hi {
-                    return self.panic(span, format!("int_in: the lower bound {lo} is above the upper bound {hi}"));
-                }
-                // The number of values less one: `u64::MAX` is the whole range of `Int`.
-                let width = hi.wrapping_sub(lo) as u64;
-                let x = loop {
-                    let mut b = [0u8; 8];
-                    self.random_fill(c, &mut b, span)?;
-                    let x = u64::from_be_bytes(b);
-                    match width.checked_add(1) {
-                        None => break x,
-                        // rejection sampling: only whole blocks of `w` values are used
-                        Some(w) if x < (u64::MAX / w) * w => break x % w,
-                        Some(_) => {}
-                    }
-                };
-                Value::Int(lo.wrapping_add(x as i64))
             }
             ("env_get", Cap::Env(i)) => {
                 let k = str_of(a0);
@@ -574,22 +527,6 @@ impl<'a> Interp<'a> {
         let std = &mut *self.std.borrow_mut();
         let st = &mut std.rngs[i];
         (u64::from(pcg_step(st)) << 32) | u64::from(pcg_step(st))
-    }
-
-    /// Uniform in `lo..=hi` by rejection sampling.
-    fn rng_in(&mut self, i: usize, lo: i64, hi: i64) -> i64 {
-        let width = (i128::from(hi) - i128::from(lo) + 1) as u128;
-        if width > u128::from(u64::MAX) {
-            return self.rng_u64(i) as i64;
-        }
-        let w = width as u64;
-        let lim = (u64::MAX / w) * w;
-        loop {
-            let x = self.rng_u64(i);
-            if x < lim {
-                return (i128::from(lo) + i128::from(x % w)) as i64;
-            }
-        }
     }
 
     fn fs_target(&self, c: Cap, p: &str) -> Result<Target, Value<'a>> {

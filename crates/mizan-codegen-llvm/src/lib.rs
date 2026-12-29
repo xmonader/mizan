@@ -1572,7 +1572,9 @@ impl<'a> Gen<'a> {
             } else if r == Rep::P {
                 let s = self.tmpv();
                 self.copy(&format!("%a{i}"), &s);
-                self.fx.owned.push(s.clone());
+                if !mizan_codegen_c::borrows_param(d, p) {
+                    self.fx.owned.push(s.clone());
+                }
                 if p.sink && self.own_res().owner_params.contains(&p.span) {
                     sinks.push(s.clone());
                 }
@@ -3721,6 +3723,7 @@ impl<'a> Gen<'a> {
         let mut after: Vec<String> = Vec::new();
         let mut writeback: Vec<(String, Slot)> = Vec::new();
         let mut places = Vec::new();
+        let mut lent = Vec::new();
         let mut slots: Vec<Option<ArgSlot>> = self_slot.into_iter().map(Some).chain(slots).collect();
         if d.params.iter().any(|p| p.inout) {
             // Take the other arguments before the places are made unique: a value that shares
@@ -3760,6 +3763,11 @@ impl<'a> Gen<'a> {
                     argv.push(format!("ptr {t}"));
                     after.push(t);
                 }
+                (false, Some(ArgSlot::Val(v))) if mizan_codegen_c::borrows_param(d, p) => {
+                    let a = self.bref(&v);
+                    argv.push(format!("ptr {a}"));
+                    lent.push(v);
+                }
                 (false, Some(ArgSlot::Val(v))) => {
                     let a = self.arg(&v, rep);
                     argv.push(a);
@@ -3780,6 +3788,9 @@ impl<'a> Gen<'a> {
             let r = self.ins(&format!("call {} @{cname}({})", sig.ret.ll(), argv.join(", ")));
             val_of(sig.ret, r)
         };
+        for v in &lent {
+            self.rel(v);
+        }
         // Store every value first, then check the places in parameter order.
         for (t, root) in &writeback {
             let v = Val::P(t.clone(), K::Imm);

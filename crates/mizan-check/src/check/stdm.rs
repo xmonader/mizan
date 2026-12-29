@@ -200,6 +200,8 @@ impl<'a> Ck<'a> {
                 "int_in" => pure(vec![Int, Int], Int, "rng_int_in"),
                 "float" => pure(vec![], Float, "rng_float"),
                 "next_u32" => pure(vec![], Int, "rng_next"),
+                // Primitives of the built-ins written in Mizan; only they can name them.
+                "next_u64" if Some(e.span.file) == self.core_file => pure(vec![], Int, "rng_next_u64"),
                 "shuffled" => {
                     let u = self.fresh();
                     pure(vec![Ty::list(u.clone())], Ty::list(u), "rng_shuffled")
