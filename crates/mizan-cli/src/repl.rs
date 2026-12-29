@@ -137,6 +137,15 @@ fn relocate(text: &str, at: &At) -> String {
 fn render_at(sm: &SourceMap, head: &str, span: Span, notes: &[String], at: &At) -> String {
     let mut s = format!("{}\n", relocate(head, at));
     let n = at.input.lines().count().max(1);
+    let mut span = span;
+    // The span of a whole input expression starts at the `(` that `bind` puts on the line before.
+    if span.line != 0 && span.line as usize + 1 == at.line && line_of(&sm.file(span.file).text, span.end as usize) >= at.line {
+        let shift = at.input.len() - at.input.trim_start().len();
+        let line_start = at.input[..shift].rfind('\n').map_or(0, |i| i + 1);
+        span.line = (at.line + line_of(at.input, shift) - 1) as u32;
+        span.col = (at.input[line_start..shift].chars().count() + 1) as u32;
+        span.end = span.start + at.input.trim().len() as u32;
+    }
     let l = span.line as usize;
     if span.line != 0 && l >= at.line && l < at.line + n {
         let rel = l - at.line + 1;
@@ -843,6 +852,7 @@ mod tests {
         assert!(d.contains("2 |   a"), "{d}");
         let p = s.submit("[1][5]");
         assert!(p.contains("panic") && p.contains("<input>:1:"), "{p}");
+        assert!(p.contains("1 | [1][5]") && p.contains("^^^^^^"), "{p}");
         // A note naming a location of an earlier input does not leak generated-program lines.
         s.submit("fn pos(x: Int) -> Int\n  requires x > 0\n= x");
         let c = s.submit("pos(-1)");
