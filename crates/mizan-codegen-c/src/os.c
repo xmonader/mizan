@@ -281,6 +281,15 @@ static unsigned char *mz_random_buffer(int64_t n, int64_t per, const char *what,
     if (!p) mz_panicf(site, "SecureRandom.%s: cannot allocate %lld bytes", what, (long long)n);
     return p;
 }
+/* Eight random bytes as one number, the first one highest. */
+static V mz_b_secure_next_u64(V r, V a0, V a1, const char *site) {
+    (void)a0; (void)a1;
+    unsigned char p[8];
+    mz_random_fill(r, p, 8, site);
+    uint64_t x = 0;
+    for (int i = 0; i < 8; i++) x = x << 8 | p[i];
+    return mz_int((int64_t)x);
+}
 static V mz_s_secure_fake(V a0, V a1, const char *site) {
     (void)a1; (void)site;
     MzOs *o = mz_os_new(OK_RANDOM, &mz_nfake_random);

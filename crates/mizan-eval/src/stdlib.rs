@@ -444,6 +444,10 @@ impl<'a> Interp<'a> {
             ("clock_advance", _) => return self.panic(span, "`advance` needs a fake clock (`Clock.fake`)"),
             ("rng_next", Cap::Rng(i)) => Value::Int(i64::from(pcg_step(&mut self.std.borrow_mut().rngs[i]))),
             ("rng_next_u64", Cap::Rng(i)) => Value::Int(self.rng_u64(i) as i64),
+            ("secure_next_u64", _) => {
+                let b = self.random_bytes(c, 8, "int_in", span)?;
+                Value::Int(b.iter().fold(0u64, |x, b| x << 8 | u64::from(*b)) as i64)
+            }
             ("secure_bytes", _) => {
                 let n = int(a0);
                 Value::Bytes(Rc::new(self.random_bytes(c, n, "bytes", span)?))

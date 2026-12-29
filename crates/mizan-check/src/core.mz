@@ -380,7 +380,8 @@ fn bytes_push_i64_be(inout b: Bytes, v: Int) {
 // ===== Rng and SecureRandom =====
 //
 // The generators are primitives: PCG32 behind `Rng` (`next_u32`, and `next_u64`, two steps
-// that no other task can come between) and the bytes of `SecureRandom`. A seed gives the same
+// that no other task can come between) and behind `SecureRandom` its bytes and `next_u64`,
+// eight of them, the first one highest. A seed gives the same
 // values in every version and backend, so these draws must not change.
 
 // The largest multiple of `w` that is a UInt64: draws at or above it are thrown away, so that
@@ -427,21 +428,12 @@ fn rng_choice[T](r: Rng, xs: List[T]) -> Option[T] {
   if xs.is_empty() { None } else { Some(xs[r.int_in(0, xs.len() - 1)]) }
 }
 
-// Eight bytes, the first one highest.
-fn h_secure_u64(r: SecureRandom) -> UInt64 {
-  var x = 0
-  for b in r.bytes(8) {
-    x = x.shift_left(8).bit_or(b)
-  }
-  UInt64.wrapping_from(x)
-}
-
 fn secure_int_in(r: SecureRandom, lo: Int, hi: Int) -> Int {
   let w = h_width(lo, hi: hi)
-  var x = h_secure_u64(r)
+  var x = UInt64.wrapping_from(r.next_u64())
   if w != 0 {
     let limit = h_limit(w)
-    while x >= limit { x = h_secure_u64(r) }
+    while x >= limit { x = UInt64.wrapping_from(r.next_u64()) }
     x = x % w
   }
   lo +% Int.wrapping_from(x)

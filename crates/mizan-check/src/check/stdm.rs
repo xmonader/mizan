@@ -225,6 +225,7 @@ impl<'a> Ck<'a> {
             }
             (Named(s, _), _) if s == "SecureRandom" => match name {
                 "bytes" => pure(vec![Int], Ty::named("Bytes"), "secure_bytes"),
+                "next_u64" if Some(e.span.file) == self.core_file => pure(vec![], Int, "secure_next_u64"),
                 "int_in" => pure(vec![Int, Int], Int, "secure_int_in"),
                 "token_hex" => pure(vec![Int], Str, "secure_token_hex"),
                 _ => None,
