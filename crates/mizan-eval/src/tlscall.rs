@@ -9,7 +9,7 @@ use crate::net::{split_addr, NetObj, Obj, Policy, TlsConn};
 use mizan_tls::verify::TrustStore;
 use mizan_tls::{ClientConfig, Error as TErr, Io, ServerConfig, TlsError as TE};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, TcpStream};
 
 type O<'a> = R<'a, Option<Value<'a>>>;
 
@@ -191,7 +191,7 @@ impl<'a> Interp<'a> {
                     Ok(c) => c,
                     Err(e) => return Ok(Some(config_err(e))),
                 };
-                match TcpListener::bind(&*a) {
+                match super::netcall::listen_default(&a) {
                     Ok(l) => {
                         let _ = l.set_nonblocking(true);
                         ok(wrap(Obj::TlsListener(RefCell::new(Some(l)), std::sync::Arc::new(cfg))))

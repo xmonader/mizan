@@ -434,7 +434,10 @@ static int mz_connect_tcp(MzNet *p, const char *addr, int64_t limit_ms, const ch
     return fd;
 }
 /* `TcpListener::bind` / `UdpSocket::bind`: -1 with errno or a custom message in `*err`. */
-static int mz_bind(const char *addr, int socktype, char **err, int *eno) {
+/* How many connections a listener holds that nothing has accepted yet, unless the program says
+ * otherwise. The system may hold fewer (`somaxconn`). */
+#define MZ_BACKLOG 1024
+static int mz_bind(const char *addr, int socktype, int backlog, char **err, int *eno) {
     struct addrinfo *res = mz_resolve(addr, socktype, err, eno);
     if (!res) return -1;
     int fd = -1;
@@ -443,7 +446,7 @@ static int mz_bind(const char *addr, int socktype, char **err, int *eno) {
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) { *eno = errno; free(*err); *err = NULL; continue; }
         if (socktype == SOCK_STREAM) { int one = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one); }
-        if (bind(fd, ai->ai_addr, ai->ai_addrlen) == 0 && (socktype != SOCK_STREAM || listen(fd, 128) == 0)) break;
+        if (bind(fd, ai->ai_addr, ai->ai_addrlen) == 0 && (socktype != SOCK_STREAM || listen(fd, backlog) == 0)) break;
         *eno = errno; free(*err); *err = NULL;
         close(fd); fd = -1;
     }
@@ -600,7 +603,8 @@ static V mz_net_connect(V r, V a0, int64_t limit_ms, const char *site) {
 }
 BI(net_connect) { UNUSED; return mz_net_connect(r, a0, 30000, site); }
 BI(net_connect_timeout) { UNUSED; int64_t d = mz_dur_arg(a1); return mz_net_connect(r, a0, d < 1 ? 1 : d, site); }
-static V mz_net_bind(V r, V a0, int kind, const char *site) {
+static V mz_net_bind(V r, V a0, int kind, int64_t backlog, const char *site) {
+    if (backlog < 1) mz_panicf(site, "backlog %lld is not positive", (long long)backlog);
     const char *a = a0.t == T_STR ? STR(a0)->s : "";
     char *host; int port;
     if (!mz_split_addr(a, &host, &port)) return mz_net_errs(NE_BADADDR, a);
@@ -609,7 +613,7 @@ static V mz_net_bind(V r, V a0, int kind, const char *site) {
     if (!ok) return mz_net_denied(a, NET(r));
 #ifdef MZ_NET
     char *err; int eno;
-    int fd = mz_bind(a, kind == NK_UDP ? SOCK_DGRAM : SOCK_STREAM, &err, &eno);
+    int fd = mz_bind(a, kind == NK_UDP ? SOCK_DGRAM : SOCK_STREAM, backlog > INT32_MAX ? INT32_MAX : (int)backlog, &err, &eno);
     if (fd < 0) { V e = mz_net_io_err(a, eno, err); free(err); return e; }
     MzNet *n = mz_net_new(kind, fd);
     if (kind == NK_UDP) { MzNet *p = NET(r); n->phost = p->phost ? mz_dupstr(p->phost) : NULL; n->pport = p->pport; n->pnothing = p->pnothing; }
@@ -619,8 +623,9 @@ static V mz_net_bind(V r, V a0, int kind, const char *site) {
     mz_panic(site, "networking needs a Unix system in native programs");
 #endif
 }
-BI(net_listen) { UNUSED; return mz_net_bind(r, a0, NK_LISTEN, site); }
-BI(net_udp) { UNUSED; return mz_net_bind(r, a0, NK_UDP, site); }
+BI(net_listen) { UNUSED; return mz_net_bind(r, a0, NK_LISTEN, MZ_BACKLOG, site); }
+BI(net_listen_backlog) { return mz_net_bind(r, a0, NK_LISTEN, a1.u.i, site); }
+BI(net_udp) { UNUSED; return mz_net_bind(r, a0, NK_UDP, MZ_BACKLOG, site); }
 
 /* ----- every socket ----- */
 BI(sock_set_timeout) { UNUSED; NET(r)->timeout_ms = mz_dur_arg(a0); return MZ_UNIT; }

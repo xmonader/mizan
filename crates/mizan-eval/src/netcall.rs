@@ -15,6 +15,36 @@ use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 
 type O<'a> = R<'a, Option<Value<'a>>>;
 
+/// How many connections a listener holds that nothing has accepted yet, unless the program says
+/// otherwise. The system may hold fewer (`somaxconn`).
+const BACKLOG: i64 = 1024;
+
+/// A listening socket with the given backlog.
+pub(super) fn listen(addr: &str, backlog: i64) -> std::io::Result<TcpListener> {
+    let l = TcpListener::bind(addr)?;
+    // The standard library chooses its own backlog; `listen` on a listening socket changes it.
+    // Windows keeps the first.
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn listen(fd: i32, backlog: i32) -> i32;
+        }
+        // SAFETY: `l` owns a listening socket; the call takes no memory.
+        if unsafe { listen(l.as_raw_fd(), backlog.min(i64::from(i32::MAX)) as i32) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = backlog;
+    Ok(l)
+}
+
+/// The listener of `net.listen` and `net.tls_listen`.
+pub(super) fn listen_default(addr: &str) -> std::io::Result<TcpListener> {
+    listen(addr, BACKLOG)
+}
+
 fn net_err<'a>(kind: &str, field: &str, v: Value<'a>) -> Value<'a> {
     err(variant("NetError", kind, vec![(Rc::from(field), v)]))
 }
@@ -157,14 +187,18 @@ impl<'a> Interp<'a> {
                 let d = Duration::from_millis(dur_ms(a1).max(1));
                 self.connect(p, &str_of(a0), d, span)?
             }
-            (Obj::Cap(p), "net_listen" | "net_udp") => {
+            (Obj::Cap(p), "net_listen" | "net_listen_backlog" | "net_udp") => {
+                let backlog = if m == "net_listen_backlog" { int(a1) } else { BACKLOG };
+                if backlog < 1 {
+                    return self.panic(span, format!("backlog {backlog} is not positive"));
+                }
                 let a = str_of(a0);
                 let Some((h, port)) = split_addr(&a) else { return Ok(Some(bad_addr(&a))) };
                 if !p.allows(&h, port) {
                     return Ok(Some(denied(&a, p)));
                 }
-                if m == "net_listen" {
-                    match TcpListener::bind(&*a) {
+                if m != "net_udp" {
+                    match listen(&a, backlog) {
                         Ok(l) => {
                             let _ = l.set_nonblocking(true);
                             ok(wrap(Obj::Listener(RefCell::new(Some(l)))))

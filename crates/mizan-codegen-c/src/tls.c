@@ -267,7 +267,7 @@ BI(net_tls_listen) {
     free(alpn);
     if (!cfg) { V v = mz_tls_config(e.a); mz_tls_errfree(&e); return v; }
     char *err; int eno;
-    int fd = mz_bind(a, SOCK_STREAM, &err, &eno);
+    int fd = mz_bind(a, SOCK_STREAM, MZ_BACKLOG, &err, &eno);
     if (fd < 0) { mzt_server_free(cfg); V v = mz_tls_net(mz_net_io_err(a, eno, err)); free(err); return v; }
     MzNet *n = mz_net_new(NK_TLSLISTEN, fd);
     n->tls = cfg;

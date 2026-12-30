@@ -1,0 +1,38 @@
+// `listen_backlog` sets how many connections wait to be accepted; `listen` holds them without
+// anyone accepting.
+// expect-output: 100 connected, 100 accepted
+// expect-output: 1 waits
+import std.net.{Net, NetError, TcpListener}
+
+fn fill(net: Net, l: TcpListener, n: Int) -> Result[Unit, NetError] {
+  var clients = []
+  for _ in 0..<n {
+    clients.push(net.connect_timeout("127.0.0.1:${l.port()}", 5.seconds)?)
+  }
+  Ok(())
+}
+
+fn run(sys: System) -> Result[Unit, NetError] {
+  let l = sys.net.listen("127.0.0.1:0")?
+  var clients = []
+  for _ in 0..<100 {
+    clients.push(sys.net.connect_timeout("127.0.0.1:${l.port()}", 5.seconds)?)
+  }
+  var accepted = 0
+  for _ in 0..<100 {
+    let _ = l.accept()?
+    accepted += 1
+  }
+  sys.out.print_line("${clients.len()} connected, ${accepted} accepted")
+  let small = sys.net.listen_backlog("127.0.0.1:0", 1)?
+  fill(sys.net, l: small, n: 1)?
+  sys.out.print_line("1 waits")
+  Ok(())
+}
+
+fn main(sys: System) -> Unit {
+  match run(sys) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line("${e}")
+  }
+}

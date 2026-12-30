@@ -290,6 +290,7 @@ impl<'a> Ck<'a> {
                     ("Net", "connect_timeout") => pure(vec![Str, Duration], r(Ty::named("TcpStream")), "net_connect_timeout"),
                     ("Net", "monotonic") => pure(vec![], Duration, "net_monotonic"),
                     ("Net", "listen") => pure(vec![Str], r(Ty::named("TcpListener")), "net_listen"),
+                    ("Net", "listen_backlog") => pure(vec![Str, Int], r(Ty::named("TcpListener")), "net_listen_backlog"),
                     ("Net", "udp") => pure(vec![Str], r(Ty::named("UdpSocket")), "net_udp"),
                     ("Net", _) => None,
                     (_, "set_timeout") => pure(vec![Duration], Unit, "sock_set_timeout"),

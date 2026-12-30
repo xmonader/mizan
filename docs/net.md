@@ -34,6 +34,7 @@ fn fetch_banner(net: Net) -> Result[Option[String], NetError] {
 | `net.monotonic()` | a `Duration` since an arbitrary fixed point, for measuring time |
 | `net.tls_connect("host:port")`, `net.tls_connect_with(addr, config)` | `Result[TlsStream, TlsError]` ([tls.md](tls.md)) |
 | `net.tls_upgrade(stream, server_name, config)` | `Result[TlsStream, TlsError]`: TLS on an open stream ([tls.md](tls.md)) |
+| `net.listen_backlog("addr:port", n)` | as `listen`, with room for `n` connections that nothing has accepted yet (`listen` and `tls_listen` have room for 1024; the system may hold fewer, and Windows keeps its own) |
 | `net.tls_listen("addr:port", config)` | `Result[TlsListener, TlsError]` ([tls.md](tls.md)) |
 
 Narrowing composes: `only("a").only("b")` reaches nothing. The policy applies to the host and
