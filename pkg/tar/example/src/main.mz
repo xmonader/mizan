@@ -1,0 +1,24 @@
+// Pack two files into a `.tar.gz` and unpack it into a fake file system: `mizan run pkg/tar/example`.
+module main
+
+import tar.archive.{TarArchive, TarWriter, TarError, TarLimits}
+
+fn demo(fs: Fs, out: Out) -> Result[Unit, TarError] {
+  var w = TarWriter.new()
+  w.add("src/a.txt", data: Bytes.from_text("alpha"))?
+  w.add("src/b.txt", data: Bytes.from_text("beta"))?
+  let packed = w.finish_gz()
+  for e in TarArchive.open_gz(packed, max_size: 1000000)?.entries {
+    out.print_line("${e.name}: ${e.size} bytes")
+  }
+  let n = TarArchive.extract_gz(packed, fs: fs, dest: "unpacked", limits: TarLimits.default())?
+  out.print_line("${n} files extracted")
+  Ok(())
+}
+
+fn main(sys: System) {
+  match demo(Fs.fake(), out: sys.out) {
+    Ok(_) => ()
+    Err(e) => sys.out.print_line(e.message)
+  }
+}

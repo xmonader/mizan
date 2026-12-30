@@ -1,0 +1,363 @@
+// The tests of pkg/tar: `mizan pkg lock pkg/tar/tests && mizan run pkg/tar/tests`.
+//
+// MIZAN_TAR_DIR=<folder> lists every `.tar` and `.tar.gz` in the folder and writes their files into
+// `mizan.tar.gz` there, to check against other tools. MIZAN_BENCH=1 reports speed.
+module main
+
+import check.{Checks}
+import fixtures.{gnu_tgz, pax_tgz, ustar_tgz}
+import tar.archive.{TarArchive, TarWriter, TarEntry, TarKind, TarError, TarLimits}
+import std.crypto.{Crc32}
+import std.compress.{Gzip, CompressError}
+import std.rand.{Rng}
+import std.path.{Path}
+import std.fs.{FsError}
+
+fn b(s: String) -> Bytes = Bytes.from_text(s)
+
+fn limits() -> TarLimits = TarLimits.default()
+
+fn kind(k: TarKind) -> String = match k {
+  TarFile => "f"
+  TarFolder => "d"
+  TarSymlink => "l"
+  TarHardlink => "h"
+  TarSpecial => "s"
+}
+
+fn describe(t: TarArchive) -> String = t.entries.map(
+  fn(e) => "${kind(e.kind)} ${e.name} ${e.size} ${e.link}".trim(),
+).join(
+  ", ",
+)
+
+fn listing(data: Bytes) -> String = match TarArchive.open(data) {
+  Ok(t) => describe(t)
+  Err(e) => "!" + e.message
+}
+
+fn long_name() -> String = "d/" + "n".repeat(120)
+
+fn sample() -> Bytes {
+  var w = TarWriter.new()
+  let _ = w.add_folder("d")
+  let _ = w.add_with("d/hello.txt", data: b("hello\n"), mode: 384, mtime: 1700000000)
+  let _ = w.add("d/é.txt", data: b("accent"))
+  let _ = w.add(long_name(), data: b("long".repeat(200)))
+  w.finish()
+}
+
+fn reading(inout t: Checks) -> Unit {
+  let data = sample()
+  let want = "d d/ 0, f d/hello.txt 6, f d/é.txt 6, f ${long_name()} 800"
+  t.eq(listing(data), want: want, what: "written and read")
+  t.eq(data.len() % 512, want: 0, what: "blocks")
+  match TarArchive.open(data) {
+    Ok(a) => {
+      match a.entry("d/hello.txt") {
+        Some(e) => {
+          t.eq((e.mode, e.mtime), want: (384, 1700000000), what: "mode and time")
+          t.eq(a.read(e), want: b("hello\n"), what: "content")
+        }
+        None => t.that(false, what: "entry")
+      }
+      t.eq(a.entry(long_name()).map(fn(e) => a.read(e).len()), want: Some(800), what: "pax name")
+    }
+    Err(e) => t.that(false, what: e.message)
+  }
+  var w = TarWriter.new()
+  let _ = w.add_symlink("s", target: "t".repeat(150))
+  t.eq(listing(w.finish()), want: "l s 0 " + "t".repeat(150), what: "a long link target")
+  t.eq(listing(TarWriter.new().finish()), want: "", what: "empty archive")
+  match TarArchive.open_gz(sample_gz(), max_size: 100000) {
+    Ok(a) => t.eq(describe(a), want: want, what: "gzip")
+    Err(e) => t.that(false, what: e.message)
+  }
+  t.that(TarArchive.open_gz(sample_gz(), max_size: 1000).is_err(), what: "max_size")
+}
+
+fn sample_gz() -> Bytes = Gzip.compress(sample())
+
+// What GNU tar wrote, in its own format and in pax.
+fn from_gnu(inout t: Checks) -> Unit {
+  let want = "d d/ 0, f d/hard 6, f d/hello.txt 0, f ${long_name()} 4, l d/sl 0 hello.txt, f d/é.txt 6"
+  for archive in [("gnu", gnu_tgz()), ("pax", pax_tgz())] {
+    match TarArchive.open_gz(archive.1, max_size: 100000) {
+      Ok(a) => {
+        let got = describe(a).replace("h d/hello.txt 0 d/hard", "f d/hello.txt 0")
+        t.eq(got, want: want, what: archive.0)
+        match a.entry("d/hard") {
+          Some(e) => {
+            t.eq(
+              (e.mtime, e.uid, e.user, e.group),
+              want: (1700000000, 1000, "me", "us"),
+              what: "${archive.0} owner",
+            )
+            t.eq(a.read(e), want: b("hello\n"), what: "${archive.0} content")
+          }
+          None => t.that(false, what: "${archive.0} entry")
+        }
+      }
+      Err(e) => t.that(false, what: "${archive.0}: ${e.message}")
+    }
+  }
+  match TarArchive.open_gz(ustar_tgz(), max_size: 100000) {
+    Ok(a) => t.eq(describe(a), want: "f d/hello.txt 6, f d/é.txt 6", what: "ustar")
+    Err(e) => t.that(false, what: e.message)
+  }
+}
+
+fn extracted(data: Bytes, fs: Fs, limits: TarLimits) -> String {
+  match TarArchive.open(data) {
+    Ok(a) => match a.extract(fs, dest: "out", limits: limits) {
+      Ok(n) => "${n} files"
+      Err(e) => "!" + e.message
+    }
+    Err(e) => "!open: " + e.message
+  }
+}
+
+fn refuses(inout t: Checks, data: Bytes, want: String, limits: TarLimits) -> Unit {
+  let fs = Fs.fake()
+  let got = extracted(data, fs: fs, limits: limits)
+  t.that(got.starts_with("!") and got.contains(want), what: "${got}, want ${want}")
+  t.that(
+    not fs.exists(Path.from("out")) and not fs.exists(Path.from("evil")),
+    what: "nothing written for ${want}",
+  )
+}
+
+// An archive with one entry whose name the writer would refuse: the header is rewritten.
+fn renamed(name: String) -> Bytes {
+  var w = TarWriter.new()
+  let _ = w.add("x".repeat(name.len()), data: b("x"))
+  var data = w.finish()
+  let bytes = b(name)
+  for i in 0..<bytes.len() {
+    data[i] = bytes[i]
+  }
+  var sum = 0
+  for i in 0..<512 {
+    sum += if i >= 148 and i < 156 { 32 } else { data[i] }
+  }
+  var v = sum
+  for i in 0..<6 {
+    data[153 - i] = 48 + v % 8
+    v = v / 8
+  }
+  data
+}
+
+fn safety(inout t: Checks) -> Unit {
+  let fs = Fs.fake()
+  t.eq(extracted(sample(), fs: fs, limits: limits()), want: "3 files", what: "extract")
+  t.eq(fs.read_text(Path.from("out/d/hello.txt")).or("?"), want: "hello\n", what: "content")
+  t.that(
+    extracted(sample(), fs: fs, limits: limits()).contains("exists already"),
+    what: "no overwriting",
+  )
+  t.eq(
+    extracted(sample(), fs: fs, limits: limits() with { overwrite: true }),
+    want: "3 files",
+    what: "overwrite",
+  )
+  t.eq(
+    extracted(renamed("ok"), fs: Fs.fake(), limits: limits()),
+    want: "1 files",
+    what: "the rewritten header",
+  )
+  for name in ["../evil", "a/../../evil", "/evil", "a\\evil", "c:/evil"] {
+    refuses(inout t, data: renamed(name), want: "unsafe name", limits: limits())
+    var w = TarWriter.new()
+    t.that(w.add(name, data: b("x")).is_err(), what: "the writer refuses ${name}")
+  }
+  var link = TarWriter.new()
+  let _ = link.add("a", data: b("x"))
+  let _ = link.add_symlink("dir", target: "/etc")
+  let _ = link.add("dir/passwd", data: b("x"))
+  refuses(inout t, data: link.finish(), want: "symbolic link", limits: limits())
+  // With links left out, `dir` is an ordinary folder.
+  let skipped = Fs.fake()
+  t.eq(
+    extracted(link.finish(), fs: skipped, limits: limits() with { skip_links: true }),
+    want: "2 files",
+    what: "skipped links",
+  )
+  match TarArchive.open_gz(gnu_tgz(), max_size: 100000) {
+    Ok(a) => refuses(
+      inout t,
+      data: Gzip.decompress(gnu_tgz(), max_size: 100000).map_err(fn(e) => e.message).or(
+        Bytes.empty(),
+      ),
+      want: "link",
+      limits: limits(),
+    )
+    Err(e) => t.that(false, what: e.message)
+  }
+  refuses(
+    inout t,
+    data: sample(),
+    want: "larger than allowed",
+    limits: limits() with { max_file_size: 100 },
+  )
+  refuses(
+    inout t,
+    data: sample(),
+    want: "larger than allowed",
+    limits: limits() with { max_total_size: 500 },
+  )
+  refuses(
+    inout t,
+    data: sample(),
+    want: "too many entries",
+    limits: limits() with { max_entries: 2 },
+  )
+  var twice = TarWriter.new()
+  let _ = twice.add("a", data: b("x"))
+  let _ = twice.add("./a", data: b("y"))
+  refuses(inout t, data: twice.finish(), want: "twice", limits: limits())
+  var clash = TarWriter.new()
+  let _ = clash.add("a", data: b("x"))
+  let _ = clash.add("a/b", data: b("y"))
+  refuses(inout t, data: clash.finish(), want: "both a file and a folder", limits: limits())
+  var zeros = TarWriter.new()
+  let _ = zeros.add("z", data: Bytes.zeros(3000000))
+  let got = TarArchive.extract_gz(zeros.finish_gz(), fs: Fs.fake(), dest: "out", limits: limits())
+  t.that(got.is_err(), what: "a gzip bomb")
+  t.eq(
+    TarArchive.extract_gz(sample_gz(), fs: Fs.fake(), dest: "out", limits: limits()).or(0),
+    want: 3,
+    what: "extract_gz",
+  )
+}
+
+fn damaged(inout t: Checks) -> Unit {
+  let data = sample()
+  var sum = data
+  sum[0] = 90
+  t.eq(listing(sum), want: "!bad header checksum", what: "checksum")
+  t.that(listing(data.take(700)).starts_with("!"), what: "cut in a file")
+  t.that(listing(data.take(1224)).starts_with("!"), what: "cut in a header")
+  for n in 0..<40 {
+    let _ = listing(data.take(n * 101))
+  }
+}
+
+// Random edits, with the checksum of the first header repaired so that the fields are reached.
+fn mutate(inout t: Checks, rounds: Int) -> Unit {
+  var seeds = [sample()]
+  for gz in [gnu_tgz(), pax_tgz()] {
+    match Gzip.decompress(gz, max_size: 100000) {
+      Ok(plain) => seeds.push(plain)
+      Err(_) => ()
+    }
+  }
+  var rng = Rng.seeded(9)
+  var opened = 0
+  for i in 0..<rounds {
+    var data = seeds[i % seeds.len()].take(6144)
+    let header = rng.int_in(0, data.len() / 512 - 1) * 512
+    for _ in 0..<rng.int_in(1, 4) {
+      let at = if rng.int_in(0, 1) == 0 {
+        header + rng.int_in(0, 511)
+      } else {
+        rng.int_in(0, data.len() - 1)
+      }
+      let values = [0, 32, 55, 56, 128, 255, rng.int_in(0, 255)]
+      data[at] = values[rng.int_in(0, values.len() - 1)]
+    }
+    var sum = 0
+    for k in 0..<512 {
+      sum += if k >= 148 and k < 156 { 32 } else { data[header + k] }
+    }
+    for k in 0..<6 {
+      data[header + 153 - k] = 48 + sum % 8
+      sum = sum / 8
+    }
+    match TarArchive.open(data) {
+      Ok(a) => {
+        opened += 1
+        let _ = a.extract(Fs.fake(), dest: "out", limits: limits())
+      }
+      Err(_) => ()
+    }
+  }
+  t.that(opened > rounds / 20, what: "only ${opened} of ${rounds} opened")
+}
+
+fn interop(sys: System, dir: String) -> Unit {
+  let fs = sys.fs.under(Path.from(dir))
+  var w = TarWriter.new()
+  match fs.list_dir(Path.from(".")) {
+    Ok(names) => for name in names {
+      if name.starts_with("mizan") or not (name.ends_with(".tar") or name.ends_with(".tgz")) {
+        continue
+      }
+      match fs.read_bytes(Path.from(name)) {
+        Ok(data) => {
+          let opened = if name.ends_with(".tgz") {
+            TarArchive.open_gz(data, max_size: 100000000)
+          } else {
+            TarArchive.open(data)
+          }
+          match opened {
+            Ok(a) => for e in a.entries {
+              sys.out.print_line(
+                "${name} ${kind(e.kind)} ${e.name} ${e.size} ${e.mode} ${e.mtime} ${Crc32.hash(a.read(e))}",
+              )
+              let inside = "${name}/${e.name}"
+              let added = match e.kind {
+                TarFile => w.add_with(inside, data: a.read(e), mode: e.mode, mtime: e.mtime)
+                TarFolder => w.add_folder(inside)
+                TarSymlink => w.add_symlink(inside, target: e.link)
+                _ => Ok(())
+              }
+              match added {
+                Ok(_) => ()
+                Err(err) => sys.out.print_line(err.message)
+              }
+            }
+            Err(err) => sys.out.print_line("${name}: ${err.message}")
+          }
+        }
+        Err(err) => sys.out.print_line(err.message())
+      }
+    }
+    Err(e) => sys.out.print_line(e.message())
+  }
+  let wrote = fs.write_bytes(Path.from("mizan.tar.gz"), w.finish_gz())
+}
+
+fn bench(sys: System) -> Unit {
+  var w = TarWriter.new()
+  for i in 0..<20000 {
+    let _ = w.add("folder/file${i}", data: b("content of file ${i}\n"))
+  }
+  let data = w.finish()
+  let start = sys.clock.ticks()
+  let ok = TarArchive.open(data).is_ok()
+  let ms = sys.clock.ticks().sub(start).to_millis().max(1)
+  sys.out.print_line(
+    "parsed ${data.len()} bytes, 20000 entries (${ok}) in ${ms} ms: ${data.len() / 1000 / ms} MB/s",
+  )
+}
+
+fn main(sys: System) {
+  match sys.env.get("MIZAN_TAR_DIR") {
+    Some(dir) => {
+      interop(sys, dir: dir)
+      return
+    }
+    None => ()
+  }
+  var t = Checks.new(sys.out)
+  reading(inout t)
+  from_gnu(inout t)
+  safety(inout t)
+  damaged(inout t)
+  t.done("tar")
+  var m = Checks.new(sys.out)
+  mutate(inout m, rounds: 4000)
+  m.done("mutations")
+  if sys.env.get("MIZAN_BENCH").is_some() { bench(sys) }
+}

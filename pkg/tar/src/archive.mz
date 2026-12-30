@@ -1,0 +1,574 @@
+// Tar archives over `Bytes`: reading ustar, pax and GNU long names, writing ustar with pax where
+// needed, `.tar.gz` through std.compress, and safe extraction.
+module archive
+
+import std.compress.{Gzip, CompressError}
+import std.fs.{FsError}
+import std.path.{Path}
+
+// `offset` is the position of the header in the tar data.
+pub record TarError {
+  message: String
+  offset: Int
+}
+
+pub enum TarKind {
+  TarFile
+  TarFolder
+  TarSymlink
+  TarHardlink
+  // Devices, pipes and whatever else: listed, never extracted.
+  TarSpecial
+}
+
+pub record TarEntry {
+  name: String
+  kind: TarKind
+  size: Int
+  // Permission bits.
+  mode: Int
+  // Seconds since 1970.
+  mtime: Int
+  uid: Int
+  gid: Int
+  user: String
+  group: String
+  // The target of a link.
+  link: String
+  // Where the content starts.
+  data_at: Int
+}
+
+pub record TarArchive {
+  data: Bytes
+  entries: List[TarEntry]
+}
+
+// `max_ratio` is checked against the compressed size by `extract_gz` once the data passes 1 MiB.
+pub record TarLimits {
+  max_entries: Int
+  max_file_size: Int
+  max_total_size: Int
+  max_ratio: Int
+  overwrite: Bool
+  // Leave links out instead of failing on them.
+  skip_links: Bool
+}
+
+pub record TarWriter {
+  out: Bytes
+}
+
+// What pax and GNU headers say about the entry that follows.
+record Extra {
+  name: Option[String]
+  link: Option[String]
+  size: Option[Int]
+  mtime: Option[Int]
+  uid: Option[Int]
+  gid: Option[Int]
+  user: Option[String]
+  group: Option[String]
+}
+
+fn no_extra() -> Extra = Extra(
+  name: None,
+  link: None,
+  size: None,
+  mtime: None,
+  uid: None,
+  gid: None,
+  user: None,
+  group: None,
+)
+
+fn fail(message: String, at: Int) -> TarError = TarError(message: message, offset: at)
+
+// The bytes of a field up to its first NUL.
+fn field(data: Bytes, at: Int, width: Int) -> Bytes {
+  var end = at
+  while end < at + width and data[end] != 0 {
+    end += 1
+  }
+  data.slice(at, end)
+}
+
+fn text(data: Bytes, at: Int, width: Int) -> String = field(data, at: at, width: width).to_text_lossy()
+
+// An octal field, or the base-256 form that GNU and others use for large values.
+fn number(data: Bytes, at: Int, width: Int) -> Result[Int, TarError] {
+  if data[at] >= 128 {
+    if data[at] != 128 { return Err(fail("a number is negative or out of range", at: at)) }
+    var v = 0
+    for i in 1..<width {
+      v = v * 256 + data[at + i]
+      if v > 1099511627776 { return Err(fail("a number is out of range", at: at)) }
+    }
+    return Ok(v)
+  }
+  var i = at
+  while i < at + width and data[i] == 32 {
+    i += 1
+  }
+  var v = 0
+  while i < at + width and data[i] >= 48 and data[i] <= 55 {
+    v = v * 8 + data[i] - 48
+    i += 1
+  }
+  if i < at + width and data[i] != 0 and data[i] != 32 {
+    return Err(fail("damaged number", at: at))
+  }
+  Ok(v)
+}
+
+fn is_zero_block(data: Bytes, at: Int) -> Bool {
+  for i in at..<at + 512 {
+    if data[i] != 0 { return false }
+  }
+  true
+}
+
+// The sum of the header's bytes with the checksum field read as spaces, unsigned and signed.
+fn checksums(data: Bytes, at: Int) -> (Int, Int) {
+  var unsigned = 0
+  var signed = 0
+  for i in 0..<512 {
+    let c = if i >= 148 and i < 156 { 32 } else { data[at + i] }
+    unsigned += c
+    signed += if c >= 128 { c - 256 } else { c }
+  }
+  (unsigned, signed)
+}
+
+// A decimal number of a pax record; a fraction is dropped.
+fn pax_number(value: String, at: Int) -> Result[Int, TarError] {
+  let whole = match value.index_of(".") {
+    Some(i) => value.slice(0, i)
+    None => value
+  }
+  match Int.parse(whole) {
+    Ok(n) => {
+      if n < 0 or n > 1099511627776 { return Err(fail("a pax number is out of range", at: at)) }
+      Ok(n)
+    }
+    Err(_) => Err(fail("damaged pax number", at: at))
+  }
+}
+
+// Records of the form `length key=value\n`, the length counting the whole record.
+fn pax(body: Bytes, into: Extra, at: Int) -> Result[Extra, TarError] {
+  var extra = into
+  var p = 0
+  while p < body.len() {
+    var length = 0
+    var q = p
+    while q < body.len() and body[q] >= 48 and body[q] <= 57 and length <= body.len() {
+      length = length * 10 + body[q] - 48
+      q += 1
+    }
+    let end = p + length
+    if q >= body.len() or body[q] != 32 or length == 0 or end > body.len() or end <= q + 1 or body[end - 1] != 10 {
+      return Err(fail("damaged pax record", at: at))
+    }
+    var eq = q + 1
+    while eq < end - 1 and body[eq] != 61 {
+      eq += 1
+    }
+    if eq >= end - 1 { return Err(fail("damaged pax record", at: at)) }
+    let key = body.slice(q + 1, eq).to_text_lossy()
+    let value = body.slice(eq + 1, end - 1).to_text_lossy()
+    p = end
+    if key == "path" {
+      extra.name = Some(value)
+    } else if key == "linkpath" {
+      extra.link = Some(value)
+    } else if key == "size" {
+      extra.size = Some(pax_number(value, at: at)?)
+    } else if key == "mtime" {
+      extra.mtime = Some(pax_number(value, at: at)?)
+    } else if key == "uid" {
+      extra.uid = Some(pax_number(value, at: at)?)
+    } else if key == "gid" {
+      extra.gid = Some(pax_number(value, at: at)?)
+    } else if key == "uname" {
+      extra.user = Some(value)
+    } else if key == "gname" {
+      extra.group = Some(value)
+    } else if key.starts_with(
+      "GNU.sparse",
+    ) {
+      return Err(fail("sparse files are not read", at: at))
+    }
+  }
+  Ok(extra)
+}
+
+fn padded(size: Int) -> Int = (size + 511) / 512 * 512
+
+fn parse(data: Bytes) -> Result[List[TarEntry], TarError] {
+  var entries: List[TarEntry] = []
+  var global = no_extra()
+  var next = no_extra()
+  var pending = false
+  var at = 0
+  while at < data.len() {
+    if data.len() - at < 512 { return Err(fail("the archive is cut short", at: at)) }
+    if is_zero_block(data, at: at) { break }
+    let sums = checksums(data, at: at)
+    let stored = number(data, at: at + 148, width: 8)?
+    if stored != sums.0 and stored != sums.1 { return Err(fail("bad header checksum", at: at)) }
+    let flag = data[at + 156]
+    var size = number(data, at: at + 124, width: 12)?
+    let meta = flag == 120 or flag == 103 or flag == 76 or flag == 75
+    if not meta { size = next.size.or(global.size.or(size)) }
+    let body = at + 512
+    if size > data.len() - body or padded(size) > data.len() - body {
+      return Err(fail("the archive is cut short", at: at))
+    }
+    if meta {
+      if size > 1048576 { return Err(fail("an extended header is too large", at: at)) }
+      if flag == 120 {
+        next = pax(data.slice(body, body + size), into: next, at: at)?
+      } else if flag == 103 {
+        global = pax(data.slice(body, body + size), into: global, at: at)?
+      } else {
+        let value = field(data, at: body, width: size).to_text_lossy()
+        if flag == 76 { next.name = Some(value) } else { next.link = Some(value) }
+      }
+      pending = flag != 103
+      at = body + padded(size)
+      continue
+    }
+    var name = text(data, at: at, width: 100)
+    // The prefix field belongs to the POSIX magic only: GNU keeps times there.
+    if data.slice(at + 257, at + 263) == Bytes.from_text("ustar" + 0.to_char()) {
+      let prefix = text(data, at: at + 345, width: 155)
+      if prefix != "" { name = prefix + "/" + name }
+    }
+    name = next.name.or(global.name.or(name))
+    let kind = if flag == 48 or flag == 0 or flag == 55 {
+      if name.ends_with("/") { TarFolder } else { TarFile }
+    } else if flag == 53 {
+      TarFolder
+    } else if flag == 50 {
+      TarSymlink
+    } else if flag == 49 {
+      TarHardlink
+    } else if flag == 83 {
+      return Err(fail("sparse files are not read", at: at))
+    } else {
+      TarSpecial
+    }
+    entries.push(
+      TarEntry(
+        name: name,
+        kind: kind,
+        size: size,
+        mode: number(data, at: at + 100, width: 8)?.bit_and(4095),
+        mtime: match next.mtime {
+          Some(t) => t
+          None => number(data, at: at + 136, width: 12)?
+        },
+        uid: match next.uid {
+          Some(n) => n
+          None => number(data, at: at + 108, width: 8)?
+        },
+        gid: match next.gid {
+          Some(n) => n
+          None => number(data, at: at + 116, width: 8)?
+        },
+        user: next.user.or(global.user.or(text(data, at: at + 265, width: 32))),
+        group: next.group.or(global.group.or(text(data, at: at + 297, width: 32))),
+        link: next.link.or(global.link.or(text(data, at: at + 157, width: 100))),
+        data_at: body,
+      ),
+    )
+    next = no_extra()
+    pending = false
+    at = body + padded(size)
+  }
+  if pending { return Err(fail("an extended header has no entry", at: at)) }
+  Ok(entries)
+}
+
+// ---- writing ----
+
+fn put_text(inout block: Bytes, at: Int, value: Bytes, width: Int) -> Unit {
+  for i in 0..<value.len().min(width) {
+    block[at + i] = value[i]
+  }
+}
+
+// `width - 1` octal digits and a NUL.
+fn put_octal(inout block: Bytes, at: Int, value: Int, width: Int) -> Unit {
+  var v = value
+  var i = width - 2
+  while i >= 0 {
+    block[at + i] = 48 + v % 8
+    v = v / 8
+    i -= 1
+  }
+}
+
+fn header(name: Bytes, flag: Int, size: Int, mode: Int, mtime: Int, link: Bytes) -> Bytes {
+  var block = Bytes.zeros(512)
+  put_text(inout block, at: 0, value: name, width: 100)
+  put_octal(inout block, at: 100, value: mode, width: 8)
+  put_octal(inout block, at: 108, value: 0, width: 8)
+  put_octal(inout block, at: 116, value: 0, width: 8)
+  put_octal(inout block, at: 124, value: size, width: 12)
+  put_octal(inout block, at: 136, value: mtime, width: 12)
+  block[156] = flag
+  put_text(inout block, at: 157, value: link, width: 100)
+  put_text(inout block, at: 257, value: Bytes.from_text("ustar" + 0.to_char() + "00"), width: 8)
+  for i in 148..<156 {
+    block[i] = 32
+  }
+  put_octal(inout block, at: 148, value: checksums(block, at: 0).0, width: 7)
+  block[154] = 0
+  block
+}
+
+fn record_of(key: String, value: String) -> Bytes {
+  let rest = Bytes.from_text(" ${key}=${value}\n")
+  // The length counts its own digits.
+  var length = rest.len() + 1
+  while length != rest.len() + "${length}".len() {
+    length = rest.len() + "${length}".len()
+  }
+  Bytes.from_text("${length}").concat(rest)
+}
+
+fn pad(inout out: Bytes) -> Unit {
+  let spare = padded(out.len()) - out.len()
+  out.append(Bytes.zeros(spare))
+}
+
+fn write(
+  inout w: TarWriter,
+  name: String,
+  flag: Int,
+  data: Bytes,
+  mode: Int,
+  mtime: Int,
+  link: String,
+) -> Result[Unit, TarError] {
+  let _ = safe_parts(name)?
+  if name.contains(0.to_char()) or link.contains(0.to_char()) {
+    return Err(fail("a NUL in a name", at: 0))
+  }
+  if mtime < 0 or mtime > 8589934591 or data.len() > 8589934591 {
+    return Err(fail("a time or size is out of range", at: 0))
+  }
+  let raw = Bytes.from_text(name)
+  let target = Bytes.from_text(link)
+  var records = Bytes.empty()
+  if raw.len() > 100 or raw.len() != name.len() { records.append(record_of("path", value: name)) }
+  if target.len() > 100 or target.len() != link.len() {
+    records.append(record_of("linkpath", value: link))
+  }
+  if not records.is_empty() {
+    w.out.append(
+      header(
+        Bytes.from_text("PaxHeader"),
+        flag: 120,
+        size: records.len(),
+        mode: 420,
+        mtime: mtime,
+        link: Bytes.empty(),
+      ),
+    )
+    w.out.append(records)
+    pad(inout w.out)
+  }
+  w.out.append(header(raw, flag: flag, size: data.len(), mode: mode, mtime: mtime, link: target))
+  w.out.append(data)
+  pad(inout w.out)
+  Ok(())
+}
+
+// ---- extraction ----
+
+// The components of a name that stays inside the folder it is extracted to.
+fn safe_parts(name: String) -> Result[List[String], TarError] {
+  let unsafe_name = fail("unsafe name `${name}`", at: 0)
+  if name == "" or name.starts_with("/") or name.contains("\\") or name.contains(0.to_char()) {
+    return Err(unsafe_name)
+  }
+  var parts: List[String] = []
+  for part in name.split("/") {
+    if part == ".." { return Err(unsafe_name) }
+    if part != "" and part != "." { parts.push(part) }
+  }
+  if not parts.is_empty() and parts[0].len() >= 2 and parts[0].slice(1, 2) == ":" {
+    return Err(unsafe_name)
+  }
+  Ok(parts)
+}
+
+fn disk(r: Result[Unit, FsError]) -> Result[Unit, TarError] = match r {
+  Ok(_) => Ok(())
+  Err(e) => Err(fail(e.message(), at: 0))
+}
+
+impl TarLimits {
+  pub fn default() -> TarLimits = TarLimits(
+    max_entries: 10000,
+    max_file_size: 268435456,
+    max_total_size: 1073741824,
+    max_ratio: 200,
+    overwrite: false,
+    skip_links: false,
+  )
+}
+
+impl TarArchive {
+  pub fn open(data: Bytes) -> Result[TarArchive, TarError] = Ok(
+    TarArchive(data: data, entries: parse(data)?),
+  )
+
+  // A gzip-compressed archive of at most `max_size` bytes once decompressed.
+  pub fn open_gz(data: Bytes, max_size: Int) -> Result[TarArchive, TarError]
+    requires max_size >= 0
+  {
+    match Gzip.decompress(data, max_size: max_size) {
+      Ok(plain) => TarArchive.open(plain)
+      Err(e) => Err(fail("gzip: " + e.message, at: e.offset))
+    }
+  }
+
+  pub fn entry(self, name: String) -> Option[TarEntry] = self.entries.find(fn(e) => e.name == name)
+
+  pub fn read(self, entry: TarEntry) -> Bytes = self.data.slice(
+    entry.data_at,
+    entry.data_at + entry.size,
+  )
+
+  // Write every entry below `dest`. All entries are checked before anything is written. The number
+  // of files written is returned.
+  pub fn extract(self, fs: Fs, dest: String, limits: TarLimits) -> Result[Int, TarError] {
+    if self.entries.len() > limits.max_entries { return Err(fail("too many entries", at: 0)) }
+    var total = 0
+    var files: Set[String] = Set.empty()
+    var folders: Set[String] = Set.empty()
+    var work: List[(String, TarEntry)] = []
+    for e in self.entries {
+      let parts = safe_parts(e.name)?
+      match e.kind {
+        TarSymlink => {
+          if limits.skip_links { continue }
+          return Err(fail("`${e.name}` is a symbolic link", at: e.data_at))
+        }
+        TarHardlink => {
+          if limits.skip_links { continue }
+          return Err(fail("`${e.name}` is a hard link", at: e.data_at))
+        }
+        TarSpecial => return Err(fail("`${e.name}` is a special file", at: e.data_at))
+        TarFile => ()
+        TarFolder => ()
+      }
+      let is_folder = e.kind == TarFolder
+      // `./` stands for the folder itself.
+      if parts.is_empty() {
+        if is_folder { continue }
+        return Err(fail("unsafe name `${e.name}`", at: e.data_at))
+      }
+      if e.size > limits.max_file_size or e.size > limits.max_total_size - total {
+        return Err(fail("the content is larger than allowed", at: e.data_at))
+      }
+      total += e.size
+      var path = ""
+      for i in 0..<parts.len() - 1 {
+        path = if i == 0 { parts[0] } else { path + "/" + parts[i] }
+        folders.insert(path)
+      }
+      let target = parts.join("/")
+      if is_folder {
+        folders.insert(target)
+      } else if not files.insert(target) {
+        return Err(fail("`${target}` appears twice", at: e.data_at))
+      }
+      work.push((target, e))
+    }
+    for f in folders.to_list() {
+      if files.contains(f) { return Err(fail("`${f}` is both a file and a folder", at: 0)) }
+    }
+    disk(fs.create_dir_all(Path.from(dest)))?
+    let root = fs.under(Path.from(dest))
+    var written = 0
+    for (name, e) in work {
+      let target = Path.from(name)
+      if e.kind == TarFolder {
+        disk(root.create_dir_all(target))?
+        continue
+      }
+      let parts = name.split("/")
+      if parts.len() > 1 {
+        disk(root.create_dir_all(Path.from(parts.slice(0, parts.len() - 1).join("/"))))?
+      }
+      if not limits.overwrite and root.exists(target) {
+        return Err(fail("`${name}` exists already", at: e.data_at))
+      }
+      disk(root.write_bytes(target, self.read(e)))?
+      written += 1
+    }
+    Ok(written)
+  }
+
+  // Decompress and extract a `.tar.gz`, within the limits.
+  pub fn extract_gz(data: Bytes, fs: Fs, dest: String, limits: TarLimits) -> Result[Int, TarError] {
+    // Room for the content, a header per entry and the end of the archive.
+    let room = limits.max_total_size + limits.max_entries * 1536 + 10240
+    let ratio = (data.len() * limits.max_ratio.max(1)).max(1048576)
+    let archive = TarArchive.open_gz(data, max_size: room.min(ratio))?
+    archive.extract(fs, dest: dest, limits: limits)
+  }
+}
+
+impl TarWriter {
+  pub fn new() -> TarWriter = TarWriter(out: Bytes.empty())
+
+  // A file with mode 644 and time 0.
+  pub fn add(inout self, name: String, data: Bytes) -> Result[Unit, TarError] = self.add_with(
+    name,
+    data: data,
+    mode: 420,
+    mtime: 0,
+  )
+
+  pub fn add_with(inout self, name: String, data: Bytes, mode: Int, mtime: Int) -> Result[Unit, TarError]
+    requires mode >= 0 and mode <= 4095
+  {
+    if name.ends_with("/") { return Err(fail("a file name cannot end with `/`", at: 0)) }
+    write(inout self, name: name, flag: 48, data: data, mode: mode, mtime: mtime, link: "")
+  }
+
+  pub fn add_folder(inout self, name: String) -> Result[Unit, TarError] = write(
+    inout self,
+    name: if name.ends_with("/") { name } else { name + "/" },
+    flag: 53,
+    data: Bytes.empty(),
+    mode: 493,
+    mtime: 0,
+    link: "",
+  )
+
+  pub fn add_symlink(inout self, name: String, target: String) -> Result[Unit, TarError] = write(
+    inout self,
+    name: name,
+    flag: 50,
+    data: Bytes.empty(),
+    mode: 511,
+    mtime: 0,
+    link: target,
+  )
+
+  // The archive, ended by two empty blocks. The writer can still be added to afterwards.
+  pub fn finish(self) -> Bytes {
+    var out = self.out
+    out.append(Bytes.zeros(1024))
+    out
+  }
+
+  pub fn finish_gz(self) -> Bytes = Gzip.compress(self.finish())
+}

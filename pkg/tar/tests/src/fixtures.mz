@@ -1,0 +1,46 @@
+// Archives of one folder written by GNU tar, gzip compressed, as hexadecimal.
+module fixtures
+
+import std.encoding.{Hex}
+
+fn unhex(parts: List[String]) -> Bytes = match Hex.decode(parts.join("")) {
+  Ok(b) => b
+  Err(_) => Bytes.empty()
+}
+
+pub fn gnu_tgz() -> Bytes = unhex(
+  [
+    "1f8b0800000000000203edd7416e83301005d059f7143e019ec163bced01b8040aa8a94a412254ca957a8e5e",
+    "aca652a58645501776daf0dfc612b062fc3fb8b5941c47c1fb6595e0f9e7fa8d447da921b0f2723d8854643c",
+    "65f0769a9bc9187aedb69ea37bd4da6333b5e9e75fa95e997fb59e7ff08e0c63fec91dbbbe1f1f08762ae67f",
+    "d901c57c9e6f98ff55ff4bc92ee65f7294d3cef35fd8c23ed6e3f0543f0f2fe9e7ff35ebd51a3783bbd80b1c",
+    "bffeac64ea9cfd3f8de3d5046cddffb7f91f6e04ddbb97f96ff7bf5ef6bf53d10aff7f39f4b1fa91823de7ff",
+    "d4ffb9f3bf8893f8fd2fd3ff9ae2fc6f3fde13bfe1df9fff853da3ffb3680e876e9809000000000000000000",
+    "eed02752be639500280000",
+  ],
+)
+
+pub fn pax_tgz() -> Bytes = unhex(
+  [
+    "1f8b0800000000000203ed99416ec2301444bde6143901fc6f7fc764c1becb5e212251a914a022a9c4957a8e",
+    "5eac492ad410a05154d9a864dec6124602f199194f3c5f3ca7c7a73ccdf243b9c89417a8261669d79afe4ae4",
+    "b462b15a9c23695e6712b12a3aaa00bc97557aa8bf8a9a263a89d2ea759bafd825cbd890b6c9dc68e7849632",
+    "ab37d7979bdc6c9a99020f40b6f0ff19adc4ad6d567696baeb8973fd93631babc886d4ff361f7adf83cebfe3",
+    "ff9bf490799aff38ff67ad63f83ffc1ff8d7bf27d15fd7ff0dff8ffbe73f62a3220aa9ff89faff262f8a3db4",
+    "3c61fd77f3bff933ccab6375effcd7da30f21ff90f02e4bf1fd18fca7feaeb9f5c9dff1ce27082fef7e3ff3b",
+    "3f0cf97f6d37e7f3378685e0ff2160a3a3b7b4daac325fd31f64f66b0619ba9241bc6c36b54508fd5dfffe07",
+    "3cecffd2d3bfe8ba12a2ff05a0d8ef5ea002f4bf36ffcbc2f7f9ef46ff33fde73f4e3be4ffddfbdff5ec4dda",
+    "ec75c8dec7d0bf27d1f7f43feafe8fd9585191f65f4dd1ffbafefff9e1e5c71ef27f66e9cfdf59dcff85e97f",
+    "ee54ffbe878f323635fff724fa51cfff2eeeffaca0ff05215daff35d051d0000000000000000000000000000",
+    "00000000000000000000ff892f4f9f715f00500000",
+  ],
+)
+
+pub fn ustar_tgz() -> Bytes = unhex(
+  [
+    "1f8b0800000000000203edd3410ac2400c85e1ac3d8527b0896466ce53da0117554147f04a9ec38b398a0b77",
+    "42a185eaff6d1e842c02e1f5cd2e0fc37153ae45a6a255747fa6a5a09ff916c53c6c3d2575ad7333b5286b95",
+    "195ccea53dd553f6f9db9efca2d7f757823fd537f7dba4e51fd57f0d4eff67d1765d3e147a00000000000000",
+    "0000000000b0540f18fb202d00280000",
+  ],
+)
