@@ -658,6 +658,7 @@ fn ht_reason(status: Int) -> String {
   if status == 415 { return "Unsupported Media Type" }
   if status == 416 { return "Range Not Satisfiable" }
   if status == 422 { return "Unprocessable Content" }
+  if status == 426 { return "Upgrade Required" }
   if status == 429 { return "Too Many Requests" }
   if status == 431 { return "Request Header Fields Too Large" }
   if status == 500 { return "Internal Server Error" }
