@@ -18,7 +18,7 @@ pub enum Tok {
     // punctuation
     LParen, RParen, LBracket, RBracket, LBrace, RBrace, Comma, Colon, Dot, DotDot, DotDotEq,
     DotDotLt, Arrow, FatArrow, Eq, EqEq, NotEq, Lt, Le, Gt, Ge, Plus, Minus, Star, Slash, Percent,
-    PlusWrap, MinusWrap, StarWrap, PlusSat, MinusSat, StarSat, PlusEq, MinusEq, StarEq, Pipe, Question, At, Bang, Dollar, Newline, Eof,
+    PlusWrap, MinusWrap, StarWrap, PlusSat, MinusSat, StarSat, PlusEq, MinusEq, StarEq, SlashEq, PercentEq, Pipe, Question, At, Bang, Dollar, Newline, Eof,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,7 +69,7 @@ pub fn describe(t: &Tok) -> String {
         Tok::Plus => "+", Tok::Minus => "-", Tok::Star => "*", Tok::Slash => "/",
         Tok::Percent => "%", Tok::PlusWrap => "+%", Tok::MinusWrap => "-%", Tok::StarWrap => "*%",
         Tok::PlusSat => "+|", Tok::MinusSat => "-|", Tok::StarSat => "*|",
-        Tok::PlusEq => "+=", Tok::MinusEq => "-=", Tok::StarEq => "*=", Tok::Pipe => "|>",
+        Tok::PlusEq => "+=", Tok::MinusEq => "-=", Tok::StarEq => "*=", Tok::SlashEq => "/=", Tok::PercentEq => "%=", Tok::Pipe => "|>",
         Tok::Question => "?",
         Tok::At => "@", Tok::Bang => "!", Tok::Dollar => "$",
         _ => "token",
@@ -84,7 +84,7 @@ pub fn continues_line(t: &Tok) -> bool {
         t,
         Plus | Minus | Star | Slash | Percent | PlusWrap | MinusWrap | StarWrap | PlusSat | MinusSat | StarSat | EqEq | NotEq
             | Lt | Le | Gt | Ge | And | Or | Not | Comma | LParen | LBracket | LBrace | FatArrow
-            | Arrow | Eq | Pipe | Dot | DotDotEq | DotDotLt | PlusEq | MinusEq | StarEq | Newline
+            | Arrow | Eq | Pipe | Dot | DotDotEq | DotDotLt | PlusEq | MinusEq | StarEq | SlashEq | PercentEq | Newline
     )
 }
 
@@ -210,7 +210,8 @@ impl Lexer {
                 '\n' => {
                     let sp = self.here();
                     self.bump();
-                    if !nested {
+                    // Inside braces of an interpolation, as in a `match`, lines end things.
+                    if !nested || depth > 0 {
                         self.push_newline(&mut out, sp);
                     }
                     continue;
@@ -271,7 +272,9 @@ impl Lexer {
                         '*' if n == '%' => two(self, Tok::StarWrap),
                         '*' if n == '|' && self.peek(1) != '>' => two(self, Tok::StarSat),
                         '*' => Tok::Star,
+                        '/' if n == '=' => two(self, Tok::SlashEq),
                         '/' => Tok::Slash,
+                        '%' if n == '=' => two(self, Tok::PercentEq),
                         '%' => Tok::Percent,
                         '=' if n == '=' => two(self, Tok::EqEq),
                         '=' if n == '>' => two(self, Tok::FatArrow),
@@ -325,6 +328,24 @@ impl Lexer {
         out
     }
 
+    /// The `{1F600}` of `\u{1F600}`.
+    fn unicode_escape(&mut self) -> Option<char> {
+        if self.peek(0) != '{' {
+            return None;
+        }
+        self.bump();
+        let mut hex = String::new();
+        while self.peek(0).is_ascii_hexdigit() {
+            hex.push(self.bump());
+        }
+        if self.peek(0) != '}' {
+            return None;
+        }
+        self.bump();
+        let digits = Some(&hex).filter(|h| (1..=6).contains(&h.len()))?;
+        char::from_u32(u32::from_str_radix(digits, 16).ok()?)
+    }
+
     fn string(&mut self) -> Tok {
         let start = self.here();
         self.bump();
@@ -354,6 +375,13 @@ impl Lexer {
                         '\\' => buf.push('\\'),
                         '"' => buf.push('"'),
                         '$' => buf.push('$'),
+                        'u' => match self.unicode_escape() {
+                            Some(c) => buf.push(c),
+                            None => {
+                                let sp = self.finish(esc_start);
+                                self.err("M0002", sp, "`\\u{...}` takes 1 to 6 hexadecimal digits that name a character");
+                            }
+                        },
                         _ => {
                             let sp = self.finish(esc_start);
                             self.err("M0002", sp, format!("unknown escape `\\{e}`"));

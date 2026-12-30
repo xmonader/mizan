@@ -1,0 +1,33 @@
+// `/=` and `%=`, an assignment as the body of an arm, a `match` on several lines inside an
+// interpolation, and `\u{...}` in strings.
+// expect-output: 14 2 4.5 fourteen
+// expect-output: [45] Hé😀 3 1
+fn main(sys: System) {
+  var a = 100
+  var b = 17
+  var f = 9.0
+  var xs = [50]
+  a /= 7
+  b %= 5
+  f /= 2.0
+  xs[0] /= 4
+  xs[0] %= 7
+  var seen = 0
+  match Some(a) {
+    Some(v) => { seen = v }
+    None => { seen -= 1 }
+  }
+  match xs.len() {
+    1 => { xs[0] += 40 }
+    _ => { xs[0] /= 0 }
+  }
+  let text = "${a} ${b} ${f} ${match seen {
+    14 => {
+      let word = "fourteen"
+      word
+    }
+    _ => "other"
+  }}"
+  sys.out.print_line(text)
+  sys.out.print_line("${xs} \u{48}\u{e9}\u{1F600} ${"a\u{0}b".len()} ${"\0".len()}")
+}

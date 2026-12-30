@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- `/=` and `%=`; a `match` or `select` arm body can be one assignment without braces; a `match`
+  on several lines inside `"${...}"`; `\u{...}` in string literals.
 - `ln`, `exp` and `log10` on Float64, bit-identical in the interpreter, C, LLVM and wasm.
 - **Breaking:** record fields are private to their package unless marked `pub` (M0140). The packages
   under `pkg/` mark the fields their users need. `mizan pkg diff-api` compares only `pub` fields.

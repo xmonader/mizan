@@ -205,9 +205,12 @@ fn escape(s: &str) -> String {
         match c {
             '\n' => o.push_str("\\n"),
             '\t' => o.push_str("\\t"),
+            '\r' => o.push_str("\\r"),
+            '\0' => o.push_str("\\0"),
             '\\' => o.push_str("\\\\"),
             '"' => o.push_str("\\\""),
             '$' => o.push_str("\\$"),
+            c if c.is_control() => o.push_str(&format!("\\u{{{:X}}}", u32::from(c))),
             c => o.push(c),
         }
     }
@@ -774,6 +777,8 @@ impl Fmt<'_> {
                     None => "=",
                     Some(BinOp::Add) => "+=",
                     Some(BinOp::Sub) => "-=",
+                    Some(BinOp::Div) => "/=",
+                    Some(BinOp::Rem) => "%=",
                     Some(_) => "*=",
                 };
                 let h = format!("{t} {o} ");

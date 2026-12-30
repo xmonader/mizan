@@ -1092,14 +1092,7 @@ impl Parser {
             }
             _ => {
                 let e = self.expr()?;
-                let op = match self.peek() {
-                    Tok::Eq => Some(None),
-                    Tok::PlusEq => Some(Some(BinOp::Add)),
-                    Tok::MinusEq => Some(Some(BinOp::Sub)),
-                    Tok::StarEq => Some(Some(BinOp::Mul)),
-                    _ => None,
-                };
-                match op {
+                match self.assign_op() {
                     Some(op) => {
                         self.bump();
                         self.skip_nl();
@@ -1111,6 +1104,32 @@ impl Parser {
             }
         };
         Ok(Stmt { kind, span: start.to(self.prev_span()) })
+    }
+
+    /// `=` or a compound assignment at the next token, with its operator.
+    fn assign_op(&self) -> Option<Option<BinOp>> {
+        match self.peek() {
+            Tok::Eq => Some(None),
+            Tok::PlusEq => Some(Some(BinOp::Add)),
+            Tok::MinusEq => Some(Some(BinOp::Sub)),
+            Tok::StarEq => Some(Some(BinOp::Mul)),
+            Tok::SlashEq => Some(Some(BinOp::Div)),
+            Tok::PercentEq => Some(Some(BinOp::Rem)),
+            _ => None,
+        }
+    }
+
+    /// The body of a `match` or `select` arm: an expression, or one assignment.
+    fn arm_body(&mut self) -> P<Expr> {
+        let start = self.span();
+        let e = self.expr()?;
+        let Some(op) = self.assign_op() else { return Ok(e) };
+        self.bump();
+        self.skip_nl();
+        let value = self.expr()?;
+        let span = start.to(self.prev_span());
+        let stmt = Stmt { kind: StmtKind::Assign { target: e, op, value }, span };
+        Ok(self.mk(ExprKind::Block(vec![stmt]), span))
     }
 
     // ----- patterns -----
@@ -1632,7 +1651,7 @@ impl Parser {
                     };
                     self.expect(&Tok::FatArrow)?;
                     self.skip_nl();
-                    let body = self.expr()?;
+                    let body = self.arm_body()?;
                     let span = astart.to(body.span);
                     arms.push(SelectArm { kind, body, span });
                     if !self.eat(&Tok::Comma) && !matches!(self.peek(), Tok::Newline | Tok::RBrace) {
@@ -1711,7 +1730,7 @@ impl Parser {
                     let guard = if self.eat(&Tok::If) { Some(self.expr()?) } else { None };
                     self.expect(&Tok::FatArrow)?;
                     self.skip_nl();
-                    let body = self.expr()?;
+                    let body = self.arm_body()?;
                     let span = pat.span.to(body.span);
                     arms.push(Arm { pat, guard, body, span });
                     if !self.eat(&Tok::Comma) && !matches!(self.peek(), Tok::Newline | Tok::RBrace) {
