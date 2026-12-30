@@ -159,7 +159,7 @@ fn windows_native_builds() {
     }
     let tmp = std::env::temp_dir().join(format!("mizan-native-windows-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();
-    for name in ["tests/conformance/01_hello.mz", "examples/inventory.mz"] {
+    for name in ["tests/conformance/01_hello.mz", "tests/conformance/02_bindings.mz", "examples/invoice.mz"] {
         match check(&root().join(name), &tmp) {
             Outcome::Match => {}
             Outcome::Fail(m) => panic!("{name}: {m}"),
@@ -168,7 +168,7 @@ fn windows_native_builds() {
         }
     }
     let refused = [
-        ("tasks", "module tasks\n\nfn main(sys: System) -> Unit {\n  scope() { s =>\n    let t = s.spawn(fn() => 1)\n    sys.out.print_line(\"${t.join()}\")\n  }\n}\n"),
+        ("tasks", "module tasks\n\nfn main(sys: System) -> Unit {\n  scope(deadline: none) { s =>\n    let t = s.spawn(fn() => 1)\n    sys.out.print_line(\"${t.join()}\")\n  }\n}\n"),
         ("net", "module net\n\nfn main(sys: System) -> Unit {\n  sys.out.print_line(\"${sys.net.listen(\"127.0.0.1:0\").is_ok()}\")\n}\n"),
     ];
     for (name, src) in refused {
