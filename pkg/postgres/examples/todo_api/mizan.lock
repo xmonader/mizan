@@ -1,0 +1,16 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "postgres"
+version = "0.1.0"
+source = "path+../.."
+hash = "sha256:110d100bdcce7866d7dd09ff4f4a39a89ef022582f9a3446f18303dea6f184cd"
+dependencies = ["sql"]
+
+[[package]]
+name = "sql"
+version = "0.1.0"
+source = "path+../../../sql"
+hash = "sha256:2398b1b4f5a7c02ae4ab72465eae221565e97c72e45362b5932a3b2c949af1d5"
+dependencies = []

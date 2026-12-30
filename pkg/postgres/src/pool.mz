@@ -1,0 +1,100 @@
+// postgres.pool: a fixed number of connections shared between tasks.
+module pool
+
+import sql.error.{SqlError, SqlKind}
+import client.{PgConnection}
+import config.{PgConfig}
+import std.net.{Net}
+
+// Copies share the same connections, so a pool can be captured by closures and tasks.
+pub record PgPool {
+  net: Net
+  random: SecureRandom
+  config: PgConfig
+  size: Int
+  // How long `acquire` waits for a free connection.
+  wait: Duration
+  put: Sender[Option[PgConnection]]
+  take: Receiver[Option[PgConnection]]
+}
+
+// A connection on loan: use `lease.conn`. It goes back to the pool when the lease goes out of
+// scope, also by `return`, `?` or a panic. A connection that broke, or was left in a
+// transaction or a stream, is closed instead and another is opened later.
+pub resource record PgLease {
+  conn: PgConnection
+  put: Sender[Option[PgConnection]]
+  drop {
+    if self.conn.is_idle() {
+      self.put.send(Some(self.conn))
+    } else {
+      self.conn.drop_socket()
+      self.put.send(None)
+    }
+  }
+}
+
+impl PgPool {
+  // Connections are opened when first needed.
+  pub fn new(net: Net, random: SecureRandom, config: PgConfig, size: Int) -> PgPool
+    requires size >= 1 and size <= 10_000
+  {
+    let (put, take) = channel[Option[PgConnection]](capacity: size)
+    for _ in 0..<size {
+      put.send(None)
+    }
+    PgPool(
+      net: net,
+      random: random,
+      config: config,
+      size: size,
+      wait: 30.seconds,
+      put: put,
+      take: take,
+    )
+  }
+
+  pub fn with_wait(self, d: Duration) -> PgPool = self with { wait: d }
+
+  fn slot(self) -> Result[Option[PgConnection], SqlError] {
+    let limit = self.wait
+    select {
+      s from self.take => Ok(s)
+      closed => Err(SqlError.usage("the pool is closed"))
+      after limit => Err(
+        SqlError.new(SqlUnreachable, message: "no connection of the pool became free in time"),
+      )
+    }
+  }
+
+  pub fn acquire(self) -> Result[PgLease, SqlError] {
+    match self.slot()? {
+      Some(c) => Ok(PgLease(conn: c, put: self.put))
+      None => match PgConnection.open(self.net, random: self.random, config: self.config) {
+        Ok(c) => Ok(PgLease(conn: c, put: self.put))
+        Err(e) => {
+          self.put.send(None)
+          Err(e)
+        }
+      }
+    }
+  }
+
+  // Waits for the connections on loan to come back, up to `wait` for each, and closes them
+  // all. The pool cannot be used afterwards.
+  pub fn close(self) -> Unit {
+    for _ in 0..<self.size {
+      match self.slot() {
+        Ok(slot) => match slot {
+          Some(c) => {
+            var last = c
+            last.close()
+          }
+          None => {}
+        }
+        Err(_) => break
+      }
+    }
+    self.put.close()
+  }
+}

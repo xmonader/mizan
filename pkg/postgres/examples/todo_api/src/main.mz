@@ -1,0 +1,199 @@
+// A JSON API over one table.
+//
+//   DATABASE_URL=postgres://user:password@127.0.0.1:5432/database mizan run .
+//
+//   curl -d '{"title":"write docs"}' http://127.0.0.1:8080/todos
+//   curl http://127.0.0.1:8080/todos
+//   curl -X PUT -d '{"done":true}' http://127.0.0.1:8080/todos/1
+//   curl -X DELETE http://127.0.0.1:8080/todos/1
+//
+// PORT sets another port.
+module main
+
+import postgres.config.{PgConfig}
+import postgres.pool.{PgPool}
+import sql.db.{Database, Migration, migrate}
+import sql.error.{SqlError}
+import sql.value.{Value, Row, ToSql}
+import std.http.{Request, Response, HttpRouter, http_serve}
+import std.json.{Json}
+
+fn migrations() -> List[Migration] = [
+  Migration(
+    version: 1,
+    name: "create todos",
+    statements: [
+      "CREATE TABLE todos (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, done BOOLEAN NOT NULL DEFAULT FALSE)",
+    ],
+  ),
+]
+
+fn failure(status: Int, message: String) -> Response = Response.json(
+  status,
+  body: JsonObj(fields: [("error", JsonStr(s: message))]),
+)
+
+// What a client is told. The text of a database error stays here: it can show the schema.
+fn database_failure(e: SqlError) -> Response = if e.is_retryable() {
+  failure(503, message: "try again")
+} else if e.sqlstate.starts_with("22") {
+  // The data was refused, e.g. a NUL character in a text.
+  failure(400, message: "invalid value")
+} else {
+  failure(500, message: "database error " + e.sqlstate)
+}
+
+fn todo(row: Row) -> Result[Json, SqlError] = Ok(
+  JsonObj(
+    fields: [
+      ("id", JsonInt(n: row.int("id")?)),
+      ("title", JsonStr(s: row.text("title")?)),
+      ("done", JsonBool(b: row.bool("done")?)),
+    ],
+  ),
+)
+
+fn one(found: Option[Row], status: Int) -> Result[Response, SqlError] = match found {
+  Some(row) => Ok(Response.json(status, body: todo(row)?))
+  None => Ok(failure(404, message: "no such todo"))
+}
+
+fn id_of(req: Request) -> Option[Int] = match Int.parse(req.param("id").or("")) {
+  Ok(n) => Some(n)
+  Err(_) => None
+}
+
+fn field(req: Request, name: String) -> Option[Json] = match req.body_json() {
+  Ok(body) => body.get(name)
+  Err(_) => None
+}
+
+fn list(pool: PgPool) -> Result[Response, SqlError] {
+  var lease = pool.acquire()?
+  let rows = lease.conn.query(
+    "SELECT id, title, done FROM todos ORDER BY id LIMIT 1000",
+    params: [],
+  )?
+  var items: List[Json] = []
+  for row in rows.all() {
+    items.push(todo(row)?)
+  }
+  Ok(Response.json(200, body: JsonArr(items: items)))
+}
+
+fn show(pool: PgPool, id: Int) -> Result[Response, SqlError] {
+  var lease = pool.acquire()?
+  one(
+    lease.conn.query_opt("SELECT id, title, done FROM todos WHERE id = $1", params: [id.to_sql()])?,
+    status: 200,
+  )
+}
+
+fn create(pool: PgPool, title: String) -> Result[Response, SqlError] {
+  var lease = pool.acquire()?
+  let row = lease.conn.query_one(
+    "INSERT INTO todos (title) VALUES ($1) RETURNING id, title, done",
+    params: [title.to_sql()],
+  )?
+  one(Some(row), status: 201)
+}
+
+fn update(pool: PgPool, id: Int, done: Bool) -> Result[Response, SqlError] {
+  var lease = pool.acquire()?
+  let row = lease.conn.query_opt(
+    "UPDATE todos SET done = $2 WHERE id = $1 RETURNING id, title, done",
+    params: [id.to_sql(), done.to_sql()],
+  )?
+  one(row, status: 200)
+}
+
+fn delete(pool: PgPool, id: Int) -> Result[Response, SqlError] {
+  var lease = pool.acquire()?
+  let changed = lease.conn.execute("DELETE FROM todos WHERE id = $1", params: [id.to_sql()])?
+  Ok(if changed == 0 { failure(404, message: "no such todo") } else { Response.empty(204) })
+}
+
+fn respond(result: Result[Response, SqlError]) -> Response = match result {
+  Ok(response) => response
+  Err(e) => database_failure(e)
+}
+
+fn get_one(pool: PgPool, req: Request) -> Response = match id_of(req) {
+  Some(id) => respond(show(pool, id: id))
+  None => failure(400, message: "the id is not a number")
+}
+
+fn post(pool: PgPool, req: Request) -> Response = match field(req, name: "title") {
+  Some(value) => match value.as_string() {
+    Some(title) => respond(create(pool, title: title))
+    None => failure(400, message: "`title` must be a string")
+  }
+  None => failure(400, message: "a JSON body with `title` is needed")
+}
+
+fn put(pool: PgPool, req: Request) -> Response {
+  let done = match field(req, name: "done") {
+    Some(value) => value.as_bool()
+    None => None
+  }
+  match (id_of(req), done) {
+    (Some(id), Some(d)) => respond(update(pool, id: id, done: d))
+    _ => failure(400, message: "a numeric id and a JSON body with the boolean `done` are needed")
+  }
+}
+
+fn remove(pool: PgPool, req: Request) -> Response = match id_of(req) {
+  Some(id) => respond(delete(pool, id: id))
+  None => failure(400, message: "the id is not a number")
+}
+
+fn set_up(pool: PgPool) -> Result[Unit, SqlError] {
+  var lease = pool.acquire()?
+  let _ = migrate(inout lease.conn, migrations: migrations())?
+  Ok(())
+}
+
+fn main(sys: System) {
+  let config = match PgConfig.parse(sys.env.get("DATABASE_URL").or("")) {
+    Ok(c) => c
+    Err(e) => {
+      sys.out.print_line("DATABASE_URL: " + e.message)
+      sys.process.exit(2)
+      return
+    }
+  }
+  let port = sys.env.get("PORT").or("8080")
+  let pool = PgPool.new(sys.net, random: sys.random, config: config, size: 8)
+  match set_up(pool) {
+    Ok(_) => {}
+    Err(e) => {
+      sys.out.print_line(e.message_text())
+      sys.process.exit(1)
+    }
+  }
+  let router = HttpRouter.new().get("/todos", handler: fn(req) => respond(list(pool))).get(
+    "/todos/:id",
+    handler: fn(req) => get_one(pool, req: req),
+  ).post(
+    "/todos",
+    handler: fn(req) => post(pool, req: req),
+  ).put(
+    "/todos/:id",
+    handler: fn(req) => put(pool, req: req),
+  ).delete(
+    "/todos/:id",
+    handler: fn(req) => remove(pool, req: req),
+  )
+  let address = "127.0.0.1:" + port
+  sys.out.print_line("listening on http://" + address)
+  let _ = sys.out.flush()
+  match http_serve(
+    sys.net.only("127.0.0.1"),
+    addr: address,
+    handler: fn(req) => router.handle(req),
+    max_requests: None,
+  ) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line(e.message())
+  }
+}

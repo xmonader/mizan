@@ -1,0 +1,314 @@
+// postgres.wire: the messages of the PostgreSQL frontend/backend protocol 3.0.
+module wire
+
+// A message is a tag byte, a length that counts itself, and the body.
+pub fn wr_message(tag: Int, body: Bytes) -> Bytes {
+  var out = Bytes.empty()
+  out.push(tag)
+  out.push_u32_be(body.len() + 4)
+  out.append(body)
+  out
+}
+
+fn wr_cstring(inout out: Bytes, s: String) {
+  out.append(Bytes.from_text(s))
+  out.push(0)
+}
+
+// The first message has no tag. The protocol version is 3.0 (196608).
+pub fn wr_startup(params: List[(String, String)]) -> Bytes {
+  var body = Bytes.empty()
+  body.push_u32_be(196608)
+  for (name, value) in params {
+    wr_cstring(inout body, s: name)
+    wr_cstring(inout body, s: value)
+  }
+  body.push(0)
+  var out = Bytes.empty()
+  out.push_u32_be(body.len() + 4)
+  out.append(body)
+  out
+}
+
+pub fn wr_sasl_initial(mechanism: String, data: Bytes) -> Bytes {
+  var body = Bytes.empty()
+  wr_cstring(inout body, s: mechanism)
+  body.push_u32_be(data.len())
+  body.append(data)
+  wr_message(112, body: body)
+}
+
+pub fn wr_sasl_response(data: Bytes) -> Bytes = wr_message(112, body: data)
+
+pub fn wr_parse(name: String, statement: String, types: List[Int]) -> Bytes {
+  var body = Bytes.empty()
+  wr_cstring(inout body, s: name)
+  wr_cstring(inout body, s: statement)
+  body.push_u16_be(types.len())
+  for t in types {
+    body.push_u32_be(t)
+  }
+  wr_message(80, body: body)
+}
+
+// One parameter: its format (0 text, 1 binary) and its value, `None` for NULL. Results are
+// asked for as text.
+pub record WireParam {
+  format: Int
+  value: Option[Bytes]
+}
+
+pub fn wr_bind(portal: String, statement: String, params: List[WireParam]) -> Bytes {
+  var body = Bytes.empty()
+  wr_cstring(inout body, s: portal)
+  wr_cstring(inout body, s: statement)
+  body.push_u16_be(params.len())
+  for p in params {
+    body.push_u16_be(p.format)
+  }
+  body.push_u16_be(params.len())
+  for p in params {
+    match p.value {
+      Some(v) => {
+        body.push_u32_be(v.len())
+        body.append(v)
+      }
+      None => body.push_u32_be(4294967295)
+    }
+  }
+  body.push_u16_be(0)
+  wr_message(66, body: body)
+}
+
+fn wr_named(tag: Int, kind: String, name: String) -> Bytes {
+  var body = Bytes.from_text(kind)
+  wr_cstring(inout body, s: name)
+  wr_message(tag, body: body)
+}
+
+pub fn wr_describe_portal(portal: String) -> Bytes = wr_named(68, kind: "P", name: portal)
+
+pub fn wr_close_statement(name: String) -> Bytes = wr_named(67, kind: "S", name: name)
+
+pub fn wr_close_portal(name: String) -> Bytes = wr_named(67, kind: "P", name: name)
+
+// `max_rows` 0 is no limit.
+pub fn wr_execute(portal: String, max_rows: Int) -> Bytes {
+  var body = Bytes.empty()
+  wr_cstring(inout body, s: portal)
+  body.push_u32_be(max_rows)
+  wr_message(69, body: body)
+}
+
+pub fn wr_sync() -> Bytes = wr_message(83, body: Bytes.empty())
+
+pub fn wr_flush() -> Bytes = wr_message(72, body: Bytes.empty())
+
+pub fn wr_terminate() -> Bytes = wr_message(88, body: Bytes.empty())
+
+pub fn wr_copy_fail(reason: String) -> Bytes {
+  var body = Bytes.empty()
+  wr_cstring(inout body, s: reason)
+  wr_message(102, body: body)
+}
+
+pub record WireMessage {
+  tag: Int
+  body: Bytes
+  // Where the next message starts.
+  next: Int
+}
+
+// The message that starts at `at`, `None` when it is not all there yet. A length below 4 or
+// above `max` is an error, so a bad server cannot make the client wait for or hold gigabytes.
+pub fn wr_next(buffer: Bytes, at: Int, max: Int) -> Result[Option[WireMessage], String] {
+  if buffer.len() - at < 5 { return Ok(None) }
+  let length = buffer.u32_be(at + 1).or(0)
+  if length < 4 or length - 4 > max { return Err("a message of ${length} bytes from the server") }
+  let end = at + 1 + length
+  if buffer.len() < end { return Ok(None) }
+  Ok(Some(WireMessage(tag: buffer[at], body: buffer.slice(at + 5, end), next: end)))
+}
+
+fn wr_short() -> String = "a message from the server is cut short"
+
+// The next C string of `body` at `at`, and where the one after it starts.
+pub fn wr_read_cstring(body: Bytes, at: Int) -> Result[(String, Int), String] {
+  var end = at
+  while end < body.len() and body[end] != 0 {
+    end += 1
+  }
+  if end >= body.len() { return Err(wr_short()) }
+  Ok((body.slice(at, end).to_text_lossy(), end + 1))
+}
+
+pub record WireError {
+  severity: String
+  sqlstate: String
+  message: String
+  detail: String
+}
+
+// The fields of an ErrorResponse or NoticeResponse.
+pub fn wr_error(body: Bytes) -> WireError {
+  var severity = ""
+  var sqlstate = ""
+  var message = ""
+  var detail = ""
+  var at = 0
+  while at < body.len() and body[at] != 0 {
+    let field = body[at]
+    var end = at + 1
+    while end < body.len() and body[end] != 0 {
+      end += 1
+    }
+    let text = body.slice(at + 1, end).to_text_lossy()
+    // 'S' 'V' 'C' 'M' 'D'
+    if field == 86 or field == 83 and severity == "" {
+      severity = text
+    } else if field == 67 {
+      sqlstate = text
+    } else if field == 77 {
+      message = text
+    } else if field == 68 {
+      detail = text
+    }
+    at = end + 1
+  }
+  WireError(severity: severity, sqlstate: sqlstate, message: message, detail: detail)
+}
+
+pub record WireColumns {
+  names: List[String]
+  types: List[Int]
+}
+
+pub fn wr_row_description(body: Bytes) -> Result[WireColumns, String] {
+  let count = match body.u16_be(0) {
+    Some(n) => n
+    None => return Err(wr_short())
+  }
+  var names: List[String] = []
+  var types: List[Int] = []
+  var at = 2
+  for _ in 0..<count {
+    let (name, after) = wr_read_cstring(body, at: at)?
+    // table oid (4), column (2), type oid (4), size (2), modifier (4), format (2)
+    if after + 18 > body.len() { return Err(wr_short()) }
+    names.push(name)
+    types.push(body.u32_be(after + 6).or(0))
+    at = after + 18
+  }
+  Ok(WireColumns(names: names, types: types))
+}
+
+// The fields of a DataRow, `None` for NULL.
+pub fn wr_data_row(body: Bytes) -> Result[List[Option[Bytes]], String] {
+  let count = match body.u16_be(0) {
+    Some(n) => n
+    None => return Err(wr_short())
+  }
+  var fields: List[Option[Bytes]] = []
+  var at = 2
+  for _ in 0..<count {
+    let length = match body.u32_be(at) {
+      Some(n) => n
+      None => return Err(wr_short())
+    }
+    at += 4
+    if length == 4294967295 {
+      fields.push(None)
+    } else {
+      if length > body.len() - at { return Err(wr_short()) }
+      fields.push(Some(body.slice(at, at + length)))
+      at += length
+    }
+  }
+  Ok(fields)
+}
+
+// Bytes written by PostgreSQL 17.11, recorded from a session.
+fn wr_recorded(hex: String) -> Bytes {
+  let cs = hex.codes()
+  var out = Bytes.empty()
+  var i = 0
+  while i < cs.len() {
+    let high = if cs[i] >= 97 { cs[i] - 87 } else { cs[i] - 48 }
+    let low = if cs[i + 1] >= 97 { cs[i + 1] - 87 } else { cs[i + 1] - 48 }
+    out.push(high * 16 + low)
+    i += 2
+  }
+  out
+}
+
+fn wr_body(hex: String) -> Bytes = match wr_next(wr_recorded(hex), at: 0, max: 1000) {
+  Ok(found) => match found {
+    Some(m) => m.body
+    None => Bytes.empty()
+  }
+  Err(_) => Bytes.empty()
+}
+
+test "row description and data row from a server" {
+  let description = wr_body(
+    "540000002e00026e00000000000000000000170004ffffffff0000740000000000000000000019ffffffffffff0000",
+  )
+  assert wr_row_description(description) == Ok(WireColumns(names: ["n", "t"], types: [23, 25]))
+  let row = wr_body("44000000100002000000023432ffffffff")
+  assert wr_data_row(row) == Ok([Some(Bytes.from_text("42")), None])
+}
+
+test "error response from a server" {
+  let e = wr_error(
+    wr_body(
+      "450000005d534552524f5200564552524f5200433432363031004d73796e746178206572726f72206174206f72206e656172202253454c45432200503100467363616e2e6c004c3132343400527363616e6e65725f79796572726f720000",
+    ),
+  )
+  assert e.severity == "ERROR"
+  assert e.sqlstate == "42601"
+  assert e.message == "syntax error at or near \"SELEC\""
+}
+
+test "messages arrive in pieces and lengths are checked" {
+  let ready = wr_recorded("5a0000000549")
+  assert wr_next(ready, at: 0, max: 100) == Ok(
+    Some(WireMessage(tag: 90, body: wr_recorded("49"), next: 6)),
+  )
+  for n in 0..<6 {
+    assert wr_next(ready.take(n), at: 0, max: 100) == Ok(None)
+  }
+  // shorter than the length itself, and far too long
+  assert wr_next(wr_recorded("5a0000000349"), at: 0, max: 100).is_err()
+  assert wr_next(wr_recorded("447fffffff00"), at: 0, max: 100).is_err()
+}
+
+test "cut and lying bodies are errors" {
+  let description = wr_body(
+    "540000002e00026e00000000000000000000170004ffffffff0000740000000000000000000019ffffffffffff0000",
+  )
+  for n in 0..<description.len() {
+    assert wr_row_description(description.take(n)).is_err()
+  }
+  let row = wr_body("44000000100002000000023432ffffffff")
+  for n in 0..<row.len() {
+    assert wr_data_row(row.take(n)).is_err()
+  }
+  assert wr_data_row(wr_recorded("000100ffffff41")).is_err()
+}
+
+test "frontend messages" {
+  assert wr_sync() == wr_recorded("5300000004")
+  assert wr_startup([("user", "a")]) == wr_recorded("00000010000300007573657200610000")
+  assert wr_parse("s", statement: "x", types: [17]) == wr_recorded(
+    "500000000e730078000001" + "00000011",
+  )
+  let params = [
+    WireParam(format: 0, value: Some(Bytes.from_text("7"))),
+    WireParam(format: 1, value: None),
+  ]
+  assert wr_bind("", statement: "s", params: params) == wr_recorded(
+    "420000001a00" + "7300" + "000200000001" + "0002" + "0000000137" + "ffffffff" + "0000",
+  )
+  assert wr_execute("", max_rows: 10) == wr_recorded("4500000009000000000a")
+  assert wr_describe_portal("") == wr_recorded("44000000065000")
+}

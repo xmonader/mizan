@@ -1,0 +1,177 @@
+// postgres.scram: SCRAM-SHA-256 (RFC 5802, RFC 7677), the client's side.
+module scram
+
+import std.crypto.{Sha256, Hmac, Crypto}
+import std.encoding.{Base64}
+
+// PBKDF2 with HMAC-SHA-256 and one output block of 32 bytes (RFC 8018). The two keyed hashes
+// are made once and copied for every round.
+pub fn pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Int) -> Bytes
+  requires iterations >= 1
+{
+  var key = password
+  if key.len() > 64 { key = Sha256.hash(key) }
+  var ipad = Bytes.empty()
+  var opad = Bytes.empty()
+  for i in 0..<64 {
+    let k = if i < key.len() { key[i] } else { 0 }
+    ipad.push(k.bit_xor(54))
+    opad.push(k.bit_xor(92))
+  }
+  var inner = Sha256.new()
+  inner.update(ipad)
+  var outer = Sha256.new()
+  outer.update(opad)
+  var block = salt
+  block.push_u32_be(1)
+  var u = block
+  var sum = Bytes.zeros(32)
+  for _ in 0..<iterations {
+    var first = inner
+    first.update(u)
+    var second = outer
+    second.update(first.finish())
+    u = second.finish()
+    for i in 0..<32 {
+      sum[i] = sum[i].bit_xor(u[i])
+    }
+  }
+  sum
+}
+
+// What the client keeps between its two messages.
+pub record ScramStart {
+  message: String
+  bare: String
+  nonce: String
+}
+
+// `nonce` must be fresh random printable text without commas. `n,,` says that the channel is
+// not bound.
+pub fn scram_first(user: String, nonce: String) -> ScramStart {
+  let bare = "n=" + user.replace("=", "=3D").replace(",", "=2C") + ",r=" + nonce
+  ScramStart(message: "n,," + bare, bare: bare, nonce: nonce)
+}
+
+pub record ScramFinal {
+  message: String
+  // What the server's answer must prove it knows.
+  server_signature: Bytes
+}
+
+fn sc_attribute(part: String, name: String) -> Result[String, String] {
+  if not part.starts_with(name + "=") {
+    return Err("expected `${name}=` in the SCRAM message of the server")
+  }
+  Ok(part.slice(2, part.len()))
+}
+
+// The answer to the server-first message. `max_iterations` bounds the work a server can ask.
+pub fn scram_final(start: ScramStart, password: String, server_first: String, max_iterations: Int) -> Result[ScramFinal, String] {
+  let parts = server_first.split(",")
+  if parts.len() < 3 { return Err("the SCRAM message of the server is cut short") }
+  let nonce = sc_attribute(parts[0], name: "r")?
+  let salt = match Base64.decode(sc_attribute(parts[1], name: "s")?) {
+    Ok(s) => s
+    Err(e) => return Err("the SCRAM salt is not base64")
+  }
+  let iterations = match Int.parse(sc_attribute(parts[2], name: "i")?) {
+    Ok(n) => n
+    Err(_) => return Err("the SCRAM iteration count is not a number")
+  }
+  if not nonce.starts_with(start.nonce) or nonce.len() == start.nonce.len() {
+    return Err("the server did not extend our SCRAM nonce")
+  }
+  if iterations < 1 or iterations > max_iterations {
+    return Err("SCRAM iteration count ${iterations} is out of range")
+  }
+  let salted = pbkdf2_sha256(Bytes.from_text(password), salt: salt, iterations: iterations)
+  let client_key = Hmac.sha256(salted, data: Bytes.from_text("Client Key"))
+  let stored_key = Sha256.hash(client_key)
+  // "biws" is base64 of "n,,".
+  let without_proof = "c=biws,r=" + nonce
+  let auth = Bytes.from_text(start.bare + "," + server_first + "," + without_proof)
+  let signature = Hmac.sha256(stored_key, data: auth)
+  var proof = Bytes.empty()
+  for i in 0..<32 {
+    proof.push(client_key[i].bit_xor(signature[i]))
+  }
+  let server_key = Hmac.sha256(salted, data: Bytes.from_text("Server Key"))
+  Ok(
+    ScramFinal(
+      message: without_proof + ",p=" + Base64.encode(proof),
+      server_signature: Hmac.sha256(server_key, data: auth),
+    ),
+  )
+}
+
+// Checks the server-final message: it proves that the server knows the password too.
+pub fn scram_verify(final: ScramFinal, server_final: String) -> Result[Unit, String] {
+  if server_final.starts_with("e=") {
+    return Err("SCRAM error from the server: " + server_final.slice(2, server_final.len()))
+  }
+  let first = server_final.split(",")[0]
+  let signature = match Base64.decode(sc_attribute(first, name: "v")?) {
+    Ok(s) => s
+    Err(_) => return Err("the SCRAM server signature is not base64")
+  }
+  if not Crypto.constant_time_eq(signature, b: final.server_signature) {
+    return Err("the server signature is wrong: the server does not know the password")
+  }
+  Ok(())
+}
+
+// RFC 7914 section 11 gives the first vector; Python's hashlib gave the second (a password
+// longer than the hash's block).
+test "PBKDF2-HMAC-SHA-256" {
+  let a = pbkdf2_sha256(Bytes.from_text("passwd"), salt: Bytes.from_text("salt"), iterations: 1)
+  assert Base64.encode(a) == "VawEblbjCJ/sFpHCJUS2BflBhSFt3gRl5oudV8INrLw="
+  let b = pbkdf2_sha256(
+    Bytes.from_text("x".repeat(100)),
+    salt: Bytes.from_text("NaCl"),
+    iterations: 2,
+  )
+  assert Base64.encode(b) == "Y9Uyk2R+XqAUBYDn0DDegnfw0vXjWIrRzwVC4VjgymA="
+}
+
+fn sc_server_first() -> String = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096"
+
+test "RFC 7677 exchange" {
+  let first = scram_first("user", nonce: "rOprNGfwEbeRWgbNEkqO")
+  assert first.message == "n,,n=user,r=rOprNGfwEbeRWgbNEkqO"
+  match scram_final(
+    first,
+    password: "pencil",
+    server_first: sc_server_first(),
+    max_iterations: 10000,
+  ) {
+    Ok(reply) => {
+      assert reply.message == "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ="
+      assert scram_verify(reply, server_final: "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=") == Ok(
+        (),
+      )
+      assert scram_verify(reply, server_final: "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G5=").is_err()
+      assert scram_verify(reply, server_final: "e=other-error").is_err()
+      assert scram_verify(reply, server_final: "").is_err()
+    }
+    Err(_) => { assert false }
+  }
+}
+
+test "a server-first message that cannot be trusted" {
+  let first = scram_first("a=b,c", nonce: "abc")
+  assert first.bare == "n=a=3Db=2Cc,r=abc"
+  for bad in [
+    "",
+    "r=abcd,s=AA==",
+    "r=xyzw,s=AA==,i=1",
+    "r=abc,s=AA==,i=1",
+    "r=abcd,s=!!,i=1",
+    "r=abcd,s=AA==,i=0",
+    "r=abcd,s=AA==,i=99999999",
+    "r=abcd,s=AA==,i=x",
+    "m=1,r=abcd,s=AA==",
+  ] {
+    assert scram_final(first, password: "p", server_first: bad, max_iterations: 10000).is_err()
+  }
+}

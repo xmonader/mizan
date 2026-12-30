@@ -1,0 +1,637 @@
+// The tests of `postgres` over real sockets. The first part plays a server itself, on the
+// loopback interface, to see what the client does with answers a real one does not give. The
+// rest needs PostgreSQL: set MIZAN_TEST_POSTGRES to a URL such as
+// postgres://user:password@127.0.0.1:5432/database, with rights to create tables and to
+// terminate its own sessions. Without it that part is skipped with a message.
+module main
+
+import postgres.client.{PgConnection}
+import postgres.config.{PgConfig}
+import postgres.pool.{PgPool}
+import postgres.wire.{wr_message}
+import sql.db.{Database, Transaction, Migration, transaction, retrying_transaction, migrate, Isolation}
+import sql.error.{SqlError, SqlKind}
+import sql.value.{Value, Row, Rows, ToSql}
+import std.decimal.{Decimal}
+import std.json.{Json}
+import std.net.{Net}
+import std.time.{Instant}
+
+record Checks {
+  out: Out
+  count: Int
+  failed: Int
+}
+
+impl Checks {
+  fn that(inout self, name: String, ok: Bool) {
+    self.count += 1
+    if not ok {
+      self.failed += 1
+      self.out.print_line("FAIL " + name)
+    }
+  }
+}
+
+fn state[T](r: Result[T, SqlError]) -> String = match r {
+  Ok(_) => "ok"
+  Err(e) => if e.sqlstate == "" { e.code() } else { e.sqlstate }
+}
+
+// Inserts two rows, then ends as `ending` says.
+record Insert {
+  ending: String
+}
+
+impl Transaction for Insert {
+  type Db = PgConnection
+  type Output = Int
+
+  fn run(self, inout db: PgConnection) -> Result[Int, SqlError] {
+    let n = db.execute(
+      "INSERT INTO mizan_test_t VALUES ($1), ($2)",
+      params: [1.to_sql(), 2.to_sql()],
+    )?
+    if self.ending == "err" { return Err(SqlError.usage("changed my mind")) }
+    if self.ending == "swallow" { let _ = db.execute("SELECT 1/0", params: []) }
+    if self.ending == "panic" {
+      let empty: List[Int] = []
+      return Ok(empty[1])
+    }
+    Ok(n)
+  }
+}
+
+fn count(inout db: PgConnection) -> Int = match db.query_one(
+  "SELECT count(*) AS n FROM mizan_test_t",
+  params: [],
+) {
+  Ok(row) => row.int("n").or(-1)
+  Err(_) => -1
+}
+
+fn values(inout t: Checks, inout db: PgConnection) -> Result[Unit, SqlError] {
+  var all = Bytes.empty()
+  for i in 0..<256 {
+    all.push(i)
+  }
+  let text = "h" + 233.to_char() + "llo \" ' \\ $1 ; -- \n\ttail"
+  let big = 9_223_372_036_854_775_807
+  let row = db.query_one(
+    "SELECT $1::int8 AS i, $2::int8 AS low, $3::bool AS b, $4::float8 AS f, $5::text AS s, $6::bytea AS y, $7::numeric AS d, $8::timestamptz AS at, $9::jsonb AS j, $10::text AS n",
+    params: [
+      big.to_sql(),
+      (-big - 1).to_sql(),
+      true.to_sql(),
+      0.1.to_sql(),
+      text.to_sql(),
+      all.to_sql(),
+      Value.decimal(Decimal.parse("-12345678901234567890.000100").or(Decimal.from(0))),
+      Value.timestamp_micros(-1),
+      Value.json(Json.parse("{\"a\":[1,null]}").or(JsonNull)),
+      Value.null(),
+    ],
+  )?
+  t.that("int8 max", ok: row.int("i")? == big)
+  t.that("int8 min", ok: row.int("low")? == -big - 1)
+  t.that("bool", ok: row.bool("b")?)
+  t.that("float", ok: row.float("f")? == 0.1)
+  t.that("text", ok: row.text("s")? == text)
+  t.that("bytes", ok: row.bytes("y")? == all)
+  t.that("numeric", ok: row.decimal("d")?.to_string() == "-12345678901234567890.000100")
+  t.that("timestamp before 1970", ok: row.timestamp_micros("at")? == -1)
+  t.that("timestamp as Instant", ok: row.timestamp("at")?.unix_millis == -1)
+  t.that("json", ok: row.json("j")?.get("a").is_some())
+  t.that("null", ok: row.opt_text("n")? == None)
+  t.that("wrong type", ok: state(row.int("s")) == "sql.usage")
+  t.that("unknown column", ok: state(row.int("zz")) == "sql.usage")
+  let odd = db.query_one(
+    "SELECT 'NaN'::float8 AS a, '-Infinity'::float8 AS b, 1e300::float8 AS c, 'NaN'::numeric AS d, 'infinity'::timestamptz AS e, '2024-02-29 23:59:59.999999+05:30'::timestamptz AS f, 7::int2 AS g, '{1,2}'::int[] AS h, ''::bytea AS i, '2024-02-29 12:00:00'::timestamp AS j",
+    params: [],
+  )?
+  t.that("NaN", ok: odd.float("a")?.is_nan())
+  t.that("-Infinity", ok: odd.float("b")? < -1.0e308)
+  t.that("1e300", ok: odd.float("c")? == 1.0e300)
+  t.that("numeric NaN is text", ok: odd.text("d")? == "NaN")
+  t.that("infinity is text", ok: odd.text("e")? == "infinity")
+  t.that("offset", ok: odd.timestamp_micros("f")? == 1709231399999999)
+  t.that("int2", ok: odd.int("g")? == 7)
+  t.that("array is text", ok: odd.text("h")? == "{1,2}")
+  t.that("empty bytes", ok: odd.bytes("i")?.is_empty())
+  t.that("timestamp without zone", ok: odd.timestamp_micros("j")? == 1709208000000000)
+  let back = db.query_one(
+    "SELECT $1::float8 AS a, $2::float8 AS b",
+    params: [odd.get("a")?, odd.get("b")?],
+  )?
+  t.that(
+    "NaN and -Infinity as parameters",
+    ok: back.float("a")?.is_nan() and back.float("b")? < -1.0e308,
+  )
+  Ok(())
+}
+
+fn errors(inout t: Checks, inout db: PgConnection) -> Result[Unit, SqlError] {
+  t.that("syntax error", ok: state(db.query("SELEC 1", params: [])) == "42601")
+  t.that("after a syntax error", ok: db.query_one("SELECT 1 AS n", params: [])?.int("n")? == 1)
+  t.that(
+    "error while running",
+    ok: state(db.query("SELECT 1 / $1::int", params: [0.to_sql()])) == "22012",
+  )
+  t.that(
+    "same statement again",
+    ok: db.query_one("SELECT 1 / $1::int AS q", params: [1.to_sql()])?.int("q")? == 1,
+  )
+  t.that("bad parameter", ok: state(db.query("SELECT $1::int", params: ["x".to_sql()])) == "22P02")
+  t.that("too few parameters", ok: state(db.query("SELECT $1::int", params: [])) == "08P01")
+  t.that("two statements", ok: state(db.query("SELECT 1; SELECT 2", params: [])) == "42601")
+  t.that("empty statement", ok: db.query("", params: [])?.len() == 0)
+  t.that(
+    "NUL in a statement",
+    ok: state(db.query("SELECT 1" + 0.to_char(), params: [])) == "sql.usage",
+  )
+  t.that("COPY out", ok: state(db.execute("COPY (SELECT 1) TO STDOUT", params: [])) == "sql.usage")
+  t.that("COPY in", ok: state(db.execute("COPY mizan_test_t FROM STDIN", params: [])) != "ok")
+  t.that("after COPY", ok: db.query_one("SELECT 2 AS n", params: [])?.int("n")? == 2)
+  t.that(
+    "query_one of none",
+    ok: state(db.query_one("SELECT 1 WHERE false", params: [])) == "sql.usage",
+  )
+  t.that("query_opt of none", ok: db.query_opt("SELECT 1 WHERE false", params: [])?.is_none())
+  t.that(
+    "duplicate names",
+    ok: state(db.query_one("SELECT 1 AS a, 2 AS a", params: [])?.int("a")) == "sql.usage",
+  )
+  Ok(())
+}
+
+fn statements(inout t: Checks, inout db: PgConnection) -> Result[Unit, SqlError] {
+  var sum = 0
+  for round in 0..<2 {
+    for i in 0..<200 {
+      sum += db.query_one("SELECT ${i} + $1::int AS n", params: [round.to_sql()])?.int("n")?
+    }
+  }
+  t.that("more statements than the cache holds", ok: sum == 40000)
+  let held = db.query_one("SELECT count(*) AS n FROM pg_prepared_statements", params: [])?.int("n")?
+  t.that("the cache is bounded", ok: held <= 128)
+  let _ = db.execute("DEALLOCATE ALL", params: [])?
+  t.that(
+    "a lost prepared statement",
+    ok: state(db.query("SELECT 199 + $1::int AS n", params: [1.to_sql()])) == "26000",
+  )
+  t.that(
+    "is prepared again",
+    ok: db.query("SELECT 199 + $1::int AS n", params: [1.to_sql()])?.len() == 1,
+  )
+  let _ = db.execute("CREATE TEMP TABLE mizan_test_shape (a int)", params: [])?
+  let _ = db.query("SELECT * FROM mizan_test_shape", params: [])?
+  let _ = db.execute("ALTER TABLE mizan_test_shape ADD b int", params: [])?
+  t.that(
+    "a changed result type",
+    ok: state(db.query("SELECT * FROM mizan_test_shape", params: [])) == "0A000",
+  )
+  t.that(
+    "is prepared anew",
+    ok: db.query("SELECT * FROM mizan_test_shape", params: [])?.columns.len() == 2,
+  )
+  Ok(())
+}
+
+fn transactions(
+  inout t: Checks,
+  inout db: PgConnection,
+  config: PgConfig,
+  net: Net,
+  random: SecureRandom,
+) -> Result[Unit, SqlError] {
+  let _ = db.execute("DROP TABLE IF EXISTS mizan_test_t", params: [])?
+  let _ = db.execute("CREATE TABLE mizan_test_t (n int NOT NULL)", params: [])?
+  t.that(
+    "commit",
+    ok: transaction(inout db, work: Insert(ending: "ok"))? == 2 and count(inout db) == 2,
+  )
+  t.that(
+    "an Err rolls back",
+    ok: state(transaction(inout db, work: Insert(ending: "err"))) == "sql.usage" and count(inout db) == 2,
+  )
+  t.that(
+    "a swallowed error does not commit",
+    ok: state(transaction(inout db, work: Insert(ending: "swallow"))) == "25P02" and count(inout db) == 2,
+  )
+  t.that("idle again", ok: db.is_idle())
+  var other = PgConnection.open(net, random: random, config: config)?
+  let panicked = scope(deadline: 30.seconds) { s =>
+    let task = s.spawn_isolated(fn() {
+      var own = other
+      transaction(inout own, work: Insert(ending: "panic")).is_ok()
+    })
+    task.join().is_err()
+  }
+  t.that("the panic is reported", ok: panicked)
+  t.that("a panic rolls back", ok: count(inout db) == 2)
+  t.that(
+    "and gives the connection up",
+    ok: state(other.query("SELECT 1", params: [])) == "sql.lost",
+  )
+  t.that("affected rows", ok: db.execute("UPDATE mizan_test_t SET n = n + 1", params: [])? == 2)
+  t.that(
+    "retried work commits",
+    ok: retrying_transaction(
+      inout db,
+      work: Insert(ending: "ok"),
+      isolation: Serializable,
+      attempts: 3,
+    )? == 2,
+  )
+  t.that(
+    "an unknown column is not retried",
+    ok: state(db.query("SELECT nope", params: [])) == "42703",
+  )
+  let _ = db.execute("DROP TABLE mizan_test_t", params: [])?
+  Ok(())
+}
+
+fn migrations(inout t: Checks, inout db: PgConnection) -> Result[Unit, SqlError] {
+  let _ = db.execute("DROP TABLE IF EXISTS mizan_migrations, mizan_test_m", params: [])?
+  let first = Migration(
+    version: 1,
+    name: "create",
+    statements: ["CREATE TABLE mizan_test_m (n int)"],
+  )
+  let second = Migration(
+    version: 2,
+    name: "fill",
+    statements: ["INSERT INTO mizan_test_m VALUES (1)", "ALTER TABLE mizan_test_m ADD s text"],
+  )
+  let bad = Migration(
+    version: 3,
+    name: "bad",
+    statements: ["INSERT INTO mizan_test_m VALUES (2)", "SELEC"],
+  )
+  t.that("first run", ok: migrate(inout db, migrations: [first])? == [1])
+  t.that("second run", ok: migrate(inout db, migrations: [first, second])? == [2])
+  t.that("nothing to do", ok: migrate(inout db, migrations: [first, second])?.is_empty())
+  t.that(
+    "a failing step",
+    ok: state(migrate(inout db, migrations: [first, second, bad])) == "42601",
+  )
+  t.that(
+    "leaves nothing behind",
+    ok: db.query_one("SELECT count(*) AS n FROM mizan_test_m", params: [])?.int("n")? == 1,
+  )
+  let changed = Migration(
+    version: 1,
+    name: "create",
+    statements: ["CREATE TABLE mizan_test_m (n bigint)"],
+  )
+  t.that(
+    "a changed step",
+    ok: state(migrate(inout db, migrations: [changed, second])) == "sql.migration",
+  )
+  t.that(
+    "an unknown applied step",
+    ok: state(migrate(inout db, migrations: [first])) == "sql.migration",
+  )
+  let _ = db.execute("DROP TABLE mizan_migrations, mizan_test_m", params: [])?
+  Ok(())
+}
+
+fn streams(inout t: Checks, inout db: PgConnection) -> Result[Unit, SqlError] {
+  db.start_stream(
+    "SELECT g AS n FROM generate_series(1, $1::int) g",
+    params: [2500.to_sql()],
+    batch: 1000,
+  )?
+  var sizes: List[Int] = []
+  var sum = 0
+  while true {
+    match db.next_batch()? {
+      Some(rows) => {
+        sizes.push(rows.len())
+        for r in rows.all() {
+          sum += r.int("n")?
+        }
+      }
+      None => break
+    }
+  }
+  t.that("batches", ok: sizes == [1000, 1000, 500] and sum == 3126250)
+  db.start_stream("SELECT g FROM generate_series(1, 100) g", params: [], batch: 10)?
+  t.that("busy while streaming", ok: state(db.query("SELECT 1", params: [])) == "sql.usage")
+  t.that("first batch", ok: db.next_batch()?.is_some())
+  db.end_stream()?
+  t.that("after giving a stream up", ok: db.query("SELECT 1", params: [])?.len() == 1)
+  db.start_stream("SELECT g FROM generate_series(1, 100) g", params: [], batch: 10)?
+  db.end_stream()?
+  t.that("given up before the first batch", ok: db.query("SELECT 1", params: [])?.len() == 1)
+  db.start_stream("SELECT 100 / (50 - g) FROM generate_series(1, 100) g", params: [], batch: 20)?
+  t.that("rows before an error", ok: db.next_batch()?.is_some() and db.next_batch()?.is_some())
+  t.that("an error in a stream", ok: state(db.next_batch()) == "22012")
+  t.that("after it", ok: db.is_idle() and db.query("SELECT 1", params: [])?.len() == 1)
+  db.start_stream("SELEC", params: [], batch: 1)?
+  t.that("a bad statement", ok: state(db.next_batch()) == "42601" and db.is_idle())
+  db.start_stream("SELECT 1 WHERE false", params: [], batch: 5)?
+  t.that("an empty stream", ok: db.next_batch()?.is_none() and db.is_idle())
+  Ok(())
+}
+
+fn failures(inout t: Checks, net: Net, random: SecureRandom, config: PgConfig) -> Result[Unit, SqlError] {
+  t.that(
+    "wrong password",
+    ok: state(PgConnection.open(net, random: random, config: config.with_password("wrong"))) == "28P01",
+  )
+  t.that(
+    "no password",
+    ok: state(PgConnection.open(net, random: random, config: config.with_password(""))) == "sql.auth",
+  )
+  t.that(
+    "unknown database",
+    ok: state(
+      PgConnection.open(net, random: random, config: config.with_database("mizan_test_none")),
+    ) == "3D000",
+  )
+  t.that(
+    "nobody listens",
+    ok: state(PgConnection.open(net, random: random, config: config.with_port(1))) == "sql.unreachable",
+  )
+
+  var slow = PgConnection.open(
+    net,
+    random: random,
+    config: config.with_statement_timeout(100.millis),
+  )?
+  t.that("statement_timeout", ok: state(slow.query("SELECT pg_sleep(5)", params: [])) == "57014")
+  t.that("usable after it", ok: slow.query("SELECT 1", params: [])?.len() == 1)
+  slow.close()
+  t.that("closed", ok: state(slow.query("SELECT 1", params: [])) == "sql.lost")
+
+  var impatient = PgConnection.open(net, random: random, config: config.with_io_timeout(100.millis))?
+  t.that(
+    "no answer in time",
+    ok: state(impatient.query("SELECT pg_sleep(0.5)", params: [])) == "sql.timeout",
+  )
+  t.that(
+    "is not reused",
+    ok: not impatient.is_usable() and state(impatient.query("SELECT 1", params: [])) == "sql.lost",
+  )
+
+  var victim = PgConnection.open(net, random: random, config: config)?
+  var killer = PgConnection.open(net, random: random, config: config)?
+  let pid = victim.query_one("SELECT pg_backend_pid() AS p", params: [])?.int("p")?
+  let _ = killer.query("SELECT pg_terminate_backend($1)", params: [pid.to_sql()])?
+  t.that(
+    "a terminated session",
+    ok: ["57P01", "sql.lost"].contains(state(victim.query("SELECT 1", params: []))),
+  )
+  t.that("stays broken", ok: not victim.is_usable())
+  killer.close()
+  Ok(())
+}
+
+// One request's work on a pooled connection; panics on 3.
+fn pooled(pool: PgPool, n: Int) -> Result[Int, SqlError] {
+  var lease = pool.acquire()?
+  if n == 3 {
+    transaction(inout lease.conn, work: Insert(ending: "panic"))
+  } else {
+    let row = lease.conn.query_one("SELECT $1::int * 2 AS n, pg_sleep(0.01)", params: [n.to_sql()])?
+    row.int("n")
+  }
+}
+
+fn pools(inout t: Checks, inout db: PgConnection, net: Net, random: SecureRandom, config: PgConfig) -> Result[Unit, SqlError] {
+  let _ = db.execute("CREATE TABLE IF NOT EXISTS mizan_test_t (n int NOT NULL)", params: [])?
+  let pool = PgPool.new(
+    net,
+    random: random,
+    config: config.with_application_name("mizan_test_pooled"),
+    size: 3,
+  ).with_wait(
+    5.seconds,
+  )
+  let results = scope(deadline: 30.seconds) { s =>
+    var tasks: List[Task[Result[Result[Int, SqlError], TaskPanic]]] = []
+    for n in 0..<20 {
+      tasks.push(s.spawn_isolated(fn() => pooled(pool, n: n)))
+    }
+    var sum = 0
+    var panics = 0
+    for task in tasks {
+      match task.join() {
+        Ok(r) => { sum += r.or(-1000) }
+        Err(_) => { panics += 1 }
+      }
+    }
+    (sum, panics)
+  }
+  t.that("twenty tasks on three connections", ok: results == (374, 1))
+  t.that("the panic rolled back", ok: count(inout db) == 0)
+  var held = 0
+  {
+    var lease = pool.acquire()?
+    let _ = lease.conn.execute("BEGIN", params: [])?
+  }
+  for _ in 0..<3 {
+    var lease = pool.acquire()?
+    if lease.conn.is_idle() { held += 1 }
+  }
+  t.that("a connection left in a transaction is replaced", ok: held == 3)
+  let sessions = db.query_one(
+    "SELECT count(*) AS n FROM pg_stat_activity WHERE application_name = 'mizan_test_pooled'",
+    params: [],
+  )?.int(
+    "n",
+  )?
+  t.that("no more sessions than the pool holds", ok: sessions <= 3)
+  pool.close()
+  match pool.acquire() {
+    Ok(lease) => t.that("a closed pool", ok: false)
+    Err(e) => t.that("a closed pool", ok: e.code() == "sql.usage")
+  }
+  let _ = db.execute("DROP TABLE mizan_test_t", params: [])?
+  Ok(())
+}
+
+// Reads one message of the client, or the startup message, which has no tag.
+fn read_client(c: TcpStream, tagged: Bool) -> Bytes {
+  let head = c.read_exact(if tagged { 5 } else { 4 }).or(Bytes.empty())
+  let length = head.u32_be(if tagged { 1 } else { 0 }).or(4)
+  c.read_exact(length - 4).or(Bytes.empty())
+}
+
+fn request(code: Int, data: String) -> Bytes {
+  var body = Bytes.empty()
+  body.push_u32_be(code)
+  body.append(Bytes.from_text(data))
+  wr_message(82, body: body)
+}
+
+fn ready() -> Bytes {
+  var body = Bytes.empty()
+  body.push(73)
+  wr_message(90, body: body)
+}
+
+// What the fake server does after the startup message.
+fn serve(listener: TcpListener, mode: String) {
+  let c = match listener.accept() {
+    Ok(c) => c
+    Err(_) => return
+  }
+  let _ = read_client(c, tagged: false)
+  if mode == "cleartext" {
+    let _ = c.write(request(3, data: ""))
+  } else if mode == "md5" {
+    let _ = c.write(request(5, data: "salt"))
+  } else if mode == "trust" {
+    let _ = c.write(request(0, data: "").concat(ready()))
+  } else if mode == "huge" {
+    var head = Bytes.from_text("R")
+    head.push_u32_be(2_000_000_000)
+    let _ = c.write(head)
+  } else if mode == "cut" {
+    let _ = c.write(request(0, data: "").take(6))
+  } else if mode == "silent" {
+    let _ = c.read(1)
+  } else if mode == "other" {
+    let _ = c.write(request(7, data: ""))
+  } else {
+    // SCRAM with a wrong or a missing proof of the server.
+    let _ = c.write(request(10, data: "SCRAM-SHA-256" + 0.to_char() + 0.to_char()))
+    let initial = read_client(c, tagged: true)
+    let text = initial.to_text_lossy()
+    let nonce = text.split(",r=")[1]
+    let _ = c.write(request(11, data: "r=" + nonce + "xyz,s=c2FsdA==,i=16"))
+    let _ = read_client(c, tagged: true)
+    if mode == "badproof" {
+      let _ = c.write(
+        request(12, data: "v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").concat(
+          request(0, data: ""),
+        ).concat(
+          ready(),
+        ),
+      )
+    } else {
+      let _ = c.write(request(0, data: "").concat(ready()))
+    }
+  }
+  // Until the client has seen it and closed.
+  let _ = c.read(1)
+}
+
+// The code and the message of connecting to the fake server.
+fn against(net: Net, random: SecureRandom, mode: String, password: String) -> String {
+  match net.listen("127.0.0.1:0") {
+    Err(e) => e.message()
+    Ok(listener) => scope(deadline: 20.seconds) { s =>
+      let server = s.spawn(fn() => serve(listener, mode: mode))
+      let config = PgConfig.new("127.0.0.1", user: "u").with_port(listener.port()).with_password(
+        password,
+      ).with_connect_timeout(
+        1.seconds,
+      )
+      let result = match PgConnection.open(net, random: random, config: config) {
+        Ok(c) => {
+          c.drop_socket()
+          "connected"
+        }
+        Err(e) => e.code() + " " + e.message
+      }
+      server.join()
+      result
+    }
+  }
+}
+
+fn refusals(inout t: Checks, net: Net, random: SecureRandom) {
+  let cleartext = against(net, random: random, mode: "cleartext", password: "p")
+  t.that(
+    "cleartext is refused",
+    ok: cleartext.starts_with("sql.auth") and cleartext.contains("clear text"),
+  )
+  let md5 = against(net, random: random, mode: "md5", password: "p")
+  t.that("MD5 is refused", ok: md5.starts_with("sql.auth") and md5.contains("MD5"))
+  t.that(
+    "trust with a password is refused",
+    ok: against(net, random: random, mode: "trust", password: "p").starts_with("sql.auth"),
+  )
+  t.that(
+    "trust without one",
+    ok: against(net, random: random, mode: "trust", password: "") == "connected",
+  )
+  t.that(
+    "another method",
+    ok: against(net, random: random, mode: "other", password: "p").starts_with("sql.auth"),
+  )
+  let proof = against(net, random: random, mode: "badproof", password: "p")
+  t.that(
+    "a wrong server signature",
+    ok: proof.starts_with("sql.auth") and proof.contains("signature"),
+  )
+  let none = against(net, random: random, mode: "noproof", password: "p")
+  t.that(
+    "no server signature",
+    ok: none.starts_with("sql.auth") and none.contains("without proving"),
+  )
+  t.that(
+    "a message of 2 GB",
+    ok: against(net, random: random, mode: "huge", password: "").starts_with("sql.protocol"),
+  )
+  t.that(
+    "a connection cut in a message",
+    ok: against(net, random: random, mode: "cut", password: "").starts_with("sql.unreachable"),
+  )
+  t.that(
+    "a silent server",
+    ok: against(net, random: random, mode: "silent", password: "").starts_with("sql.unreachable"),
+  )
+  let tls = match PgConnection.open(
+    net,
+    random: random,
+    config: PgConfig.new("db.invalid", user: "u"),
+  ) {
+    Ok(_) => "connected"
+    Err(e) => e.message
+  }
+  t.that("TLS says it is not supported", ok: tls.contains("TLS is not supported yet"))
+}
+
+fn run(inout t: Checks, net: Net, random: SecureRandom, config: PgConfig) -> Result[Unit, SqlError] {
+  var db = PgConnection.open(net, random: random, config: config)?
+  values(inout t, db: inout db)?
+  errors(inout t, db: inout db)?
+  statements(inout t, db: inout db)?
+  transactions(inout t, db: inout db, config: config, net: net, random: random)?
+  migrations(inout t, db: inout db)?
+  streams(inout t, db: inout db)?
+  failures(inout t, net: net, random: random, config: config)?
+  pools(inout t, db: inout db, net: net, random: random, config: config)?
+  db.close()
+  Ok(())
+}
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, count: 0, failed: 0)
+  refusals(inout t, net: sys.net.only("127.0.0.1"), random: sys.random)
+  // The last check of `refusals` is refused before it connects, so the narrowed `Net` is enough.
+  let url = sys.env.get("MIZAN_TEST_POSTGRES").or("")
+  if url == "" {
+    sys.out.print_line(
+      "server tests skipped: set MIZAN_TEST_POSTGRES to the URL of a PostgreSQL server",
+    )
+  } else {
+    let done = match PgConfig.parse(url) {
+      Ok(config) => run(inout t, net: sys.net, random: sys.random, config: config)
+      Err(e) => Err(e)
+    }
+    match done {
+      Ok(_) => {}
+      Err(e) => {
+        sys.out.print_line("stopped after ${t.count} checks: " + e.message_text())
+        sys.process.exit(1)
+      }
+    }
+  }
+  sys.out.print_line("${t.count} checks, ${t.failed} failed")
+  if t.failed > 0 { sys.process.exit(1) }
+}

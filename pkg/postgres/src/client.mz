@@ -1,0 +1,679 @@
+// postgres.client: one connection.
+module client
+
+import sql.error.{SqlError, SqlKind}
+import sql.value.{Value, Rows, Row}
+import sql.db.{Database, Isolation}
+import config.{PgConfig, PgTls}
+import scram.{scram_first, scram_final, scram_verify, ScramStart, ScramFinal}
+import types.{pt_encode, pt_decode}
+import wire.{WireMessage, WireParam, WireColumns, wr_next, wr_startup, wr_sasl_initial, wr_sasl_response, wr_parse, wr_bind, wr_describe_portal, wr_execute, wr_sync, wr_flush, wr_terminate, wr_close_statement, wr_close_portal, wr_copy_fail, wr_error, wr_row_description, wr_data_row, wr_read_cstring}
+import std.net.{Net, NetError}
+import std.encoding.{Base64}
+
+enum PgState {
+  PgReady
+  // A request is out. Seen by the next call only when a panic cut the exchange short.
+  PgBusy
+  PgStreaming
+  PgBroken
+}
+
+record PgStreamState {
+  columns: WireColumns
+  batch: Int
+  // Whether an Execute is out whose rows have not been read.
+  asked: Bool
+  done: Bool
+}
+
+// A connection. It is one conversation with the server, so do not copy it: pass it `inout`.
+pub record PgConnection {
+  stream: TcpStream
+  buffer: Bytes
+  at: Int
+  state: PgState
+  // 'I' idle, 'T' in a transaction, 'E' in a failed one.
+  status: Int
+  io_timeout: Duration
+  max_message: Int
+  max_result: Int
+  // Statement text to the name it is prepared under, and the texts in the order prepared.
+  prepared: Map[String, String]
+  order: List[String]
+  serial: Int
+  // Names to close with the next request.
+  stale: List[String]
+  streaming: Option[PgStreamState]
+  server_version: String
+}
+
+fn pg_protocol(message: String) -> SqlError = SqlError.new(SqlProtocol, message: message)
+
+fn pg_net_error(e: NetError) -> SqlError = match e {
+  NetTimeout(..) => SqlError.new(SqlTimeout, message: "the server did not answer in time")
+  _ => SqlError.new(SqlLost, message: "the connection failed: " + e.message())
+}
+
+fn pg_server_error(body: Bytes) -> SqlError {
+  let e = wr_error(body)
+  SqlError.server(e.sqlstate, message: e.message, detail: e.detail)
+}
+
+fn pg_unreachable(message: String) -> SqlError = SqlError.new(SqlUnreachable, message: message)
+
+fn pg_auth(message: String) -> SqlError = SqlError.new(SqlAuth, message: message)
+
+fn pg_open(net: Net, config: PgConfig) -> Result[TcpStream, SqlError] {
+  let host = if config.host.contains(":") { "[" + config.host + "]" } else { config.host }
+  let address = "${host}:${config.port}"
+  match config.tls {
+    PgNoTls => match net.connect_timeout(address, config.connect_timeout) {
+      Ok(s) => Ok(s)
+      Err(e) => Err(pg_unreachable("cannot connect to " + address + ": " + e.message()))
+    }
+    PgRequireTls => Err(
+      SqlError.usage(
+        "TLS is not supported yet: to connect to " + address + " without encryption, use sslmode=disable",
+      ),
+    )
+  }
+}
+
+impl PgConnection {
+  // Connects and authenticates. `random` makes the SCRAM nonce.
+  pub fn open(net: Net, random: SecureRandom, config: PgConfig) -> Result[PgConnection, SqlError] {
+    for text in [config.user, config.database, config.application_name] {
+      if text.contains(0.to_char()) {
+        return Err(SqlError.usage("a NUL character in the configuration"))
+      }
+    }
+    let stream = pg_open(net, config: config)?
+    stream.set_deadline(config.connect_timeout)
+    var c = PgConnection(
+      stream: stream,
+      buffer: Bytes.empty(),
+      at: 0,
+      state: PgBusy,
+      status: 73,
+      io_timeout: config.io_timeout,
+      max_message: config.max_message,
+      max_result: config.max_result,
+      prepared: Map.from([]),
+      order: [],
+      serial: 0,
+      stale: [],
+      streaming: None,
+      server_version: "",
+    )
+    match c.start(random, config: config) {
+      Ok(_) => {}
+      Err(e) => {
+        stream.close()
+        // Nothing of the caller's was sent, so a lost connection can be tried again.
+        return match e.kind {
+          SqlLost => Err(pg_unreachable(e.message))
+          SqlTimeout => Err(pg_unreachable(e.message))
+          _ => Err(e)
+        }
+      }
+    }
+    stream.clear_deadline()
+    stream.set_timeout(config.io_timeout)
+    Ok(c)
+  }
+
+  // Whether a new request can be made on this connection.
+  pub fn is_usable(self) -> Bool = match self.state {
+    PgReady => true
+    _ => false
+  }
+
+  // Whether a pool may give it to someone else.
+  pub fn is_idle(self) -> Bool = self.is_usable() and self.status == 73
+
+  pub fn server_version(self) -> String = self.server_version
+
+  // Says goodbye and closes the socket.
+  pub fn close(inout self) -> Unit {
+    if self.is_usable() { let _ = self.stream.write(wr_terminate()) }
+    self.fail()
+  }
+
+  // Closes the socket without a message.
+  pub fn drop_socket(self) -> Unit = self.stream.close()
+
+  fn fail(inout self) {
+    self.state = PgBroken
+    self.stream.close()
+  }
+
+  fn lost(inout self, e: SqlError) -> SqlError {
+    self.fail()
+    e
+  }
+
+  fn send(inout self, data: Bytes) -> Result[Unit, SqlError] {
+    match self.stream.write(data) {
+      Ok(_) => Ok(())
+      Err(e) => Err(self.lost(pg_net_error(e)))
+    }
+  }
+
+  fn receive(inout self) -> Result[WireMessage, SqlError] {
+    while true {
+      match wr_next(self.buffer, at: self.at, max: self.max_message) {
+        Ok(found) => match found {
+          Some(m) => {
+            self.at = m.next
+            return Ok(m)
+          }
+          None => {}
+        }
+        Err(text) => return Err(self.lost(pg_protocol(text)))
+      }
+      if self.at > 0 {
+        self.buffer = self.buffer.skip(self.at)
+        self.at = 0
+      }
+      match self.stream.read(65536) {
+        Ok(chunk) => {
+          if chunk.is_empty() {
+            return Err(
+              self.lost(SqlError.new(SqlLost, message: "the server closed the connection")),
+            )
+          }
+          self.buffer.append(chunk)
+        }
+        Err(e) => return Err(self.lost(pg_net_error(e)))
+      }
+    }
+    Err(pg_protocol("unreachable"))
+  }
+
+  fn start(inout self, random: SecureRandom, config: PgConfig) -> Result[Unit, SqlError] {
+    var params = [
+      ("user", config.user),
+      ("database", config.database),
+      ("application_name", config.application_name),
+      ("client_encoding", "UTF8"),
+      ("DateStyle", "ISO"),
+      ("extra_float_digits", "3"),
+    ]
+    match config.statement_timeout {
+      Some(d) => params.push(("statement_timeout", "${d.to_millis()}"))
+      None => {}
+    }
+    self.send(wr_startup(params))?
+    var scram: Option[ScramStart] = None
+    var proof: Option[ScramFinal] = None
+    var verified = false
+    var authenticated = false
+    while true {
+      let m = self.receive()?
+      if m.tag == 82 {
+        // 'R'
+        let code = m.body.u32_be(0).or(-1)
+        let data = m.body.skip(4)
+        if authenticated { return Err(pg_protocol("a second authentication request")) }
+        if code == 0 {
+          if scram.is_some() and not verified {
+            return Err(pg_auth("the server ended SCRAM without proving that it knows the password"))
+          }
+          if scram.is_none() and config.password != "" {
+            return Err(
+              pg_auth(
+                "the server did not ask for the password; refusing to go on (remove the password to connect without authentication)",
+              ),
+            )
+          }
+          authenticated = true
+        } else if code == 3 {
+          return Err(
+            pg_auth(
+              "the server asks for the password in clear text; only SCRAM-SHA-256 is supported",
+            ),
+          )
+        } else if code == 5 {
+          return Err(
+            pg_auth(
+              "the server asks for MD5 authentication, which is not supported: set password_encryption to scram-sha-256",
+            ),
+          )
+        } else if code == 10 {
+          if config.password == "" {
+            return Err(pg_auth("the server asks for a password and none is configured"))
+          }
+          if scram.is_some() { return Err(pg_protocol("SCRAM started twice")) }
+          if not data.to_text_lossy().split(0.to_char()).contains("SCRAM-SHA-256") {
+            return Err(pg_auth("the server offers no authentication method that is supported"))
+          }
+          let first = scram_first("", nonce: Base64.encode(random.bytes(18)))
+          scram = Some(first)
+          self.send(wr_sasl_initial("SCRAM-SHA-256", data: Bytes.from_text(first.message)))?
+        } else if code == 11 {
+          let first = match scram {
+            Some(f) => f
+            None => return Err(pg_protocol("SCRAM continued before it started"))
+          }
+          if proof.is_some() { return Err(pg_protocol("SCRAM continued twice")) }
+          let reply = match scram_final(
+            first,
+            password: config.password,
+            server_first: data.to_text_lossy(),
+            max_iterations: 1_000_000,
+          ) {
+            Ok(r) => r
+            Err(text) => return Err(pg_auth(text))
+          }
+          proof = Some(reply)
+          self.send(wr_sasl_response(Bytes.from_text(reply.message)))?
+        } else if code == 12 {
+          let reply = match proof {
+            Some(p) => p
+            None => return Err(pg_protocol("SCRAM ended before it started"))
+          }
+          match scram_verify(reply, server_final: data.to_text_lossy()) {
+            Ok(_) => { verified = true }
+            Err(text) => return Err(pg_auth(text))
+          }
+        } else {
+          return Err(pg_auth("the server asks for an unsupported authentication method (${code})"))
+        }
+      } else if m.tag == 69 {
+        return Err(pg_server_error(m.body))
+      } else if m.tag == 83 {
+        self.parameter(m.body)
+      } else if m.tag == 90 {
+        if not authenticated { return Err(pg_protocol("ready before authentication")) }
+        self.status = m.body.get(0).or(73)
+        self.state = PgReady
+        return Ok(())
+      } else if m.tag != 75 and m.tag != 78 and m.tag != 118 {
+        // Not BackendKeyData, NoticeResponse or NegotiateProtocolVersion.
+        return Err(self.unexpected(m.tag))
+      }
+    }
+    Ok(())
+  }
+
+  fn parameter(inout self, body: Bytes) {
+    match wr_read_cstring(body, at: 0) {
+      Ok(pair) => {
+        if pair.0 == "server_version" {
+          match wr_read_cstring(body, at: pair.1) {
+            Ok(value) => { self.server_version = value.0 }
+            Err(_) => {}
+          }
+        }
+      }
+      Err(_) => {}
+    }
+  }
+
+  fn unexpected(inout self, tag: Int) -> SqlError = self.lost(
+    pg_protocol("unexpected message `" + tag.to_char() + "` from the server"),
+  )
+
+  fn check_ready(self) -> Result[Unit, SqlError] = match self.state {
+    PgReady => Ok(())
+    PgStreaming => Err(
+      SqlError.usage("a result is being streamed on this connection: call end_stream first"),
+    )
+    _ => Err(SqlError.new(SqlLost, message: "the connection is broken and cannot be used again"))
+  }
+
+  fn encode(self, statement: String, params: List[Value]) -> Result[(List[Int], List[WireParam]), SqlError] {
+    if statement.contains(0.to_char()) {
+      return Err(SqlError.usage("a NUL character in the statement"))
+    }
+    if params.len() > 65535 { return Err(SqlError.usage("more than 65535 parameters")) }
+    var oids: List[Int] = []
+    var values: List[WireParam] = []
+    var size = statement.len()
+    for p in params {
+      match pt_encode(p) {
+        Ok(pair) => {
+          oids.push(pair.0)
+          values.push(pair.1)
+          match pair.1.value {
+            Some(v) => { size += v.len() }
+            None => {}
+          }
+        }
+        Err(text) => return Err(SqlError.usage(text))
+      }
+    }
+    if size > 536_870_912 {
+      return Err(SqlError.usage("the statement and its parameters are over 512 MiB"))
+    }
+    Ok((oids, values))
+  }
+
+  // Runs one statement through the extended query protocol.
+  fn run(inout self, statement: String, params: List[Value], keep: Bool) -> Result[(Rows, String), SqlError] {
+    self.check_ready()?
+    let (oids, values) = self.encode(statement, params: params)?
+    var request = Bytes.empty()
+    for name in self.stale {
+      request.append(wr_close_statement(name))
+    }
+    self.stale = []
+    // The declared types are part of what was prepared.
+    let key = if oids.any(fn(o) => o != 0) { "${oids} " + statement } else { " " + statement }
+    var name = ""
+    var fresh = false
+    match self.prepared.get(key) {
+      Some(n) => { name = n }
+      None => {
+        fresh = true
+        self.serial += 1
+        name = "m${self.serial}"
+        if self.order.len() >= 128 {
+          let oldest = self.order.remove(0)
+          match self.prepared.remove(oldest) {
+            Some(n) => request.append(wr_close_statement(n))
+            None => {}
+          }
+        }
+        request.append(wr_parse(name, statement: statement, types: oids))
+      }
+    }
+    request.append(wr_bind("", statement: name, params: values))
+    request.append(wr_describe_portal(""))
+    request.append(wr_execute("", max_rows: 0))
+    request.append(wr_sync())
+    self.state = PgBusy
+    self.send(request)?
+    var columns = WireColumns(names: [], types: [])
+    var items: List[List[Value]] = []
+    var size = 0
+    var tag = ""
+    var parsed = false
+    var failure: Option[SqlError] = None
+    while true {
+      let m = self.receive()?
+      let t = m.tag
+      if t == 68 {
+        // 'D'
+        if keep and failure.is_none() {
+          size += m.body.len()
+          if size > self.max_result {
+            failure = Some(
+              SqlError.new(
+                SqlProtocol,
+                message: "the result is larger than ${self.max_result} bytes: use a stream",
+              ),
+            )
+            items = []
+          } else {
+            match self.row(m.body, columns: columns) {
+              Ok(row) => items.push(row)
+              Err(e) => { failure = Some(e) }
+            }
+          }
+        }
+      } else if t == 49 {
+        parsed = true
+      } else if t == 84 {
+        match wr_row_description(m.body) {
+          Ok(c) => { columns = c }
+          Err(text) => return Err(self.lost(pg_protocol(text)))
+        }
+      } else if t == 67 {
+        tag = match wr_read_cstring(m.body, at: 0) {
+          Ok(pair) => pair.0
+          Err(_) => ""
+        }
+      } else if t == 69 {
+        let e = wr_error(m.body)
+        let error = pg_server_error(m.body)
+        // After a fatal error the server closes; no ReadyForQuery follows.
+        if e.severity == "FATAL" or e.severity == "PANIC" { return Err(self.lost(error)) }
+        if failure.is_none() { failure = Some(error) }
+      } else if t == 90 {
+        self.status = m.body.get(0).or(69)
+        self.state = PgReady
+        break
+      } else if t == 71 {
+        // CopyInResponse: refuse. The Sync sent above is ignored during a copy.
+        self.send(wr_copy_fail("COPY is not supported").concat(wr_sync()))?
+        failure = Some(SqlError.usage("COPY is not supported"))
+      } else if t == 72 {
+        failure = Some(SqlError.usage("COPY is not supported"))
+      } else if t == 100 or t == 99 {
+        // Data of a refused COPY TO.
+      } else if t == 83 {
+        self.parameter(m.body)
+      } else if t != 50 and t != 51 and t != 110 and t != 73 and t != 78 and t != 65 {
+        return Err(self.unexpected(t))
+      }
+    }
+    if fresh and parsed {
+      self.prepared.insert(key, name)
+      self.order.push(key)
+    }
+    match failure {
+      Some(e) => {
+        // The prepared statement is gone, or its result type changed: prepare again next time.
+        if e.sqlstate == "26000" or e.sqlstate == "0A000" { self.forget(key) }
+        Err(e)
+      }
+      None => Ok((Rows(columns: columns.names, items: items), tag))
+    }
+  }
+
+  fn forget(inout self, key: String) {
+    match self.prepared.remove(key) {
+      Some(name) => {
+        self.stale.push(name)
+        match self.order.index_of(key) {
+          Some(i) => { let _ = self.order.remove(i) }
+          None => {}
+        }
+      }
+      None => {}
+    }
+  }
+
+  fn row(self, body: Bytes, columns: WireColumns) -> Result[List[Value], SqlError] {
+    let fields = match wr_data_row(body) {
+      Ok(f) => f
+      Err(text) => return Err(pg_protocol(text))
+    }
+    if fields.len() != columns.types.len() {
+      return Err(
+        pg_protocol("a row with ${fields.len()} fields for ${columns.types.len()} columns"),
+      )
+    }
+    var values: List[Value] = []
+    for i in fields.indices {
+      match fields[i] {
+        None => values.push(SqlNull)
+        Some(data) => match pt_decode(columns.types[i], data: data) {
+          Ok(v) => values.push(v)
+          Err(text) => return Err(pg_protocol("column `" + columns.names[i] + "`: " + text))
+        }
+      }
+    }
+    Ok(values)
+  }
+
+  // Starts reading the rows of a statement `batch` at a time, for results too large to hold.
+  // Until `end_stream`, or `next_batch` has given `None` or an error, the connection does
+  // nothing else.
+  pub fn start_stream(inout self, statement: String, params: List[Value], batch: Int) -> Result[Unit, SqlError]
+    requires batch >= 1 and batch <= 1_000_000
+  {
+    self.check_ready()?
+    let (oids, values) = self.encode(statement, params: params)?
+    var request = wr_parse("", statement: statement, types: oids)
+    request.append(wr_bind("", statement: "", params: values))
+    request.append(wr_describe_portal(""))
+    request.append(wr_execute("", max_rows: batch))
+    request.append(wr_flush())
+    self.state = PgBusy
+    self.send(request)?
+    self.streaming = Some(
+      PgStreamState(
+        columns: WireColumns(names: [], types: []),
+        batch: batch,
+        asked: true,
+        done: false,
+      ),
+    )
+    self.state = PgStreaming
+    Ok(())
+  }
+
+  // The next rows, at most `batch` of them; `None` after the last.
+  pub fn next_batch(inout self) -> Result[Option[Rows], SqlError] {
+    var stream = match self.streaming {
+      Some(s) => s
+      None => return Ok(None)
+    }
+    match self.state {
+      PgStreaming => {}
+      _ => return Err(
+        SqlError.new(SqlLost, message: "the connection is broken and cannot be used again"),
+      )
+    }
+    if not stream.asked { self.send(wr_execute("", max_rows: stream.batch).concat(wr_flush()))? }
+    var items: List[List[Value]] = []
+    var failure: Option[SqlError] = None
+    var finished = false
+    while true {
+      let m = self.receive()?
+      let t = m.tag
+      if t == 68 {
+        if items.len() >= stream.batch {
+          return Err(self.lost(pg_protocol("more rows than asked for")))
+        }
+        if failure.is_none() {
+          match self.row(m.body, columns: stream.columns) {
+            Ok(row) => items.push(row)
+            Err(e) => { failure = Some(e) }
+          }
+        }
+      } else if t == 115 {
+        // PortalSuspended: there may be more.
+        break
+      } else if t == 84 {
+        match wr_row_description(m.body) {
+          Ok(c) => { stream.columns = c }
+          Err(text) => return Err(self.lost(pg_protocol(text)))
+        }
+      } else if t == 67 or t == 73 {
+        finished = true
+        break
+      } else if t == 69 {
+        failure = Some(pg_server_error(m.body))
+        finished = true
+        break
+      } else if t != 49 and t != 50 and t != 110 and t != 78 and t != 65 and t != 83 {
+        return Err(self.unexpected(t))
+      }
+    }
+    stream.asked = false
+    let columns = stream.columns.names
+    self.streaming = Some(stream)
+    if finished or failure.is_some() { self.finish_stream(wr_sync())? }
+    match failure {
+      Some(e) => Err(e)
+      None => if items.is_empty() {
+        Ok(None)
+      } else {
+        Ok(Some(Rows(columns: columns, items: items)))
+      }
+    }
+  }
+
+  // Gives up the rows not read yet.
+  pub fn end_stream(inout self) -> Result[Unit, SqlError] {
+    match self.state {
+      PgStreaming => self.finish_stream(wr_close_portal("").concat(wr_sync()))
+      _ => Ok(())
+    }
+  }
+
+  // Sends `request`, which ends with Sync, and reads up to ReadyForQuery.
+  fn finish_stream(inout self, request: Bytes) -> Result[Unit, SqlError] {
+    self.state = PgBusy
+    self.streaming = None
+    self.send(request)?
+    var failure: Option[SqlError] = None
+    while true {
+      let m = self.receive()?
+      if m.tag == 90 {
+        self.status = m.body.get(0).or(69)
+        self.state = PgReady
+        break
+      }
+      if m.tag == 69 { if failure.is_none() { failure = Some(pg_server_error(m.body)) } }
+    }
+    match failure {
+      Some(e) => Err(e)
+      None => Ok(())
+    }
+  }
+
+  fn command(inout self, statement: String) -> Result[String, SqlError] {
+    let (_, tag) = self.run(statement, params: [], keep: false)?
+    Ok(tag)
+  }
+}
+
+impl Database for PgConnection {
+  fn execute(inout self, statement: String, params: List[Value]) -> Result[Int, SqlError] {
+    let (_, tag) = self.run(statement, params: params, keep: false)?
+    let words = tag.split(" ")
+    if not ["INSERT", "UPDATE", "DELETE", "MERGE"].contains(words[0]) { return Ok(0) }
+    match Int.parse(words[words.len() - 1]) {
+      Ok(n) => Ok(n)
+      Err(_) => Err(pg_protocol("command tag `" + tag + "`"))
+    }
+  }
+
+  fn query(inout self, statement: String, params: List[Value]) -> Result[Rows, SqlError] {
+    let (rows, _) = self.run(statement, params: params, keep: true)?
+    Ok(rows)
+  }
+
+  fn begin(inout self, isolation: Isolation) -> Result[Unit, SqlError] {
+    let statement = match isolation {
+      DefaultIsolation => "BEGIN"
+      ReadCommitted => "BEGIN ISOLATION LEVEL READ COMMITTED"
+      RepeatableRead => "BEGIN ISOLATION LEVEL REPEATABLE READ"
+      Serializable => "BEGIN ISOLATION LEVEL SERIALIZABLE"
+    }
+    let _ = self.command(statement)?
+    Ok(())
+  }
+
+  fn commit(inout self) -> Result[Unit, SqlError] {
+    let tag = self.command("COMMIT")?
+    // PostgreSQL answers COMMIT of a failed transaction by rolling it back, without an error.
+    if tag == "ROLLBACK" {
+      return Err(
+        SqlError.server(
+          "25P02",
+          message: "the transaction had failed and was rolled back",
+          detail: "",
+        ),
+      )
+    }
+    Ok(())
+  }
+
+  fn rollback(inout self) -> Result[Unit, SqlError] {
+    let _ = self.command("ROLLBACK")?
+    Ok(())
+  }
+
+  fn in_transaction(self) -> Bool = self.status != 73
+
+  fn aborter(self) -> fn() -> Unit {
+    let stream = self.stream
+    fn() => stream.close()
+  }
+}

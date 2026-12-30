@@ -1,0 +1,251 @@
+// postgres.types: parameters to the server and values from it, mostly in the text format.
+module types
+
+import sql.value.{Value}
+import wire.{WireParam}
+import std.decimal.{Decimal}
+
+// The days from 1970-01-01 to a date of the proleptic Gregorian calendar.
+fn pt_days(year: Int, month: Int, day: Int) -> Int {
+  let y = if month <= 2 { year - 1 } else { year }
+  let era = (if y >= 0 { y } else { y - 399 }) / 400
+  let yoe = y - era * 400
+  let mp = if month > 2 { month - 3 } else { month + 9 }
+  let doy = (153 * mp + 2) / 5 + day - 1
+  let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + doe - 719468
+}
+
+// The year, month and day of a day number.
+fn pt_civil(days: Int) -> (Int, Int, Int) {
+  let z = days + 719468
+  let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let day = doy - (153 * mp + 2) / 5 + 1
+  let month = if mp < 10 { mp + 3 } else { mp - 9 }
+  let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+  (year, month, day)
+}
+
+fn pt_two(n: Int) -> String = if n < 10 { "0${n}" } else { "${n}" }
+
+// Floor division, for times before 1970.
+fn pt_floor(a: Int, b: Int) -> Int = if a % b < 0 { a / b - 1 } else { a / b }
+
+// `2026-12-30 11:22:33.000004+00`, for years 1 to 9999.
+pub fn pt_format_timestamp(micros: Int) -> Result[String, String] {
+  let day_micros = 86_400_000_000
+  let days = pt_floor(micros, b: day_micros)
+  let rest = micros - days * day_micros
+  let (year, month, day) = pt_civil(days)
+  if year < 1 or year > 9999 {
+    return Err("a timestamp in year ${year} is out of the supported range 1..9999")
+  }
+  let seconds = rest / 1_000_000
+  let fraction = rest % 1_000_000
+  let y = "${year}".pad_left(4, "0")
+  var s = y + "-" + pt_two(month) + "-" + pt_two(day) + " " + pt_two(seconds / 3600) + ":" + pt_two(
+    seconds / 60 % 60,
+  ) + ":" + pt_two(seconds % 60)
+  if fraction != 0 { s = s + "." + "${fraction}".pad_left(6, "0") }
+  Ok(s + "+00")
+}
+
+// The digits of `cs` from `at` on, at most nine of them, and where they end.
+fn pt_number(cs: List[Int], at: Int) -> (Int, Int) {
+  var n = 0
+  var i = at
+  while i < cs.len() and i - at < 9 and cs[i] >= 48 and cs[i] <= 57 {
+    n = n * 10 + cs[i] - 48
+    i += 1
+  }
+  (n, i)
+}
+
+// The text of a `timestamp` or `timestamptz` column with `DateStyle` ISO, as microseconds. A
+// text without an offset is taken as UTC. `None` for `infinity`, BC years and other forms.
+pub fn pt_parse_timestamp(text: String) -> Option[Int] {
+  let cs = text.codes()
+  let n = cs.len()
+  let (year, a) = pt_number(cs, at: 0)
+  if a < 4 or a > 6 or a >= n or cs[a] != 45 { return None }
+  if a + 15 > n { return None }
+  if cs[a + 3] != 45 or cs[a + 6] != 32 or cs[a + 9] != 58 or cs[a + 12] != 58 { return None }
+  let (month, b) = pt_number(cs, at: a + 1)
+  let (day, c) = pt_number(cs, at: a + 4)
+  let (hour, d) = pt_number(cs, at: a + 7)
+  let (minute, e) = pt_number(cs, at: a + 10)
+  let (second, f) = pt_number(cs, at: a + 13)
+  if b != a + 3 or c != a + 6 or d != a + 9 or e != a + 12 or f != a + 15 { return None }
+  var at = f
+  var fraction = 0
+  if at < n and cs[at] == 46 {
+    let (digits, end) = pt_number(cs, at: at + 1)
+    if end == at + 1 or end > at + 7 { return None }
+    fraction = digits
+    for _ in end..<at + 7 {
+      fraction *= 10
+    }
+    at = end
+  }
+  var offset = 0
+  if at < n and (cs[at] == 43 or cs[at] == 45) {
+    let sign = if cs[at] == 43 { 1 } else { -1 }
+    var scale = 3600
+    at += 1
+    while true {
+      let (part, end) = pt_number(cs, at: at)
+      if end != at + 2 or scale == 0 { return None }
+      offset += sign * part * scale
+      scale = scale / 60
+      at = end
+      if at >= n or cs[at] != 58 { break }
+      at += 1
+    }
+  }
+  if at != n { return None }
+  if month < 1 or month > 12 or day < 1 or day > 31 or hour > 24 { return None }
+  let seconds = pt_days(year, month: month, day: day) * 86400 + hour * 3600 + minute * 60 + second - offset
+  Some(seconds * 1_000_000 + fraction)
+}
+
+fn pt_hex_digit(c: Int) -> Int = if c >= 48 and c <= 57 {
+  c - 48
+} else if c >= 97 and c <= 102 {
+  c - 87
+} else if c >= 65 and c <= 70 {
+  c - 55
+} else {
+  -1
+}
+
+// `\x0aff`, the form `bytea_output` gives since PostgreSQL 9.0.
+fn pt_parse_bytea(data: Bytes) -> Result[Bytes, String] {
+  if data.len() < 2 or data.len() % 2 != 0 or data[0] != 92 or data[1] != 120 {
+    return Err("a bytea value that is not in the hex form")
+  }
+  var out = Bytes.empty()
+  var i = 2
+  while i < data.len() {
+    let high = pt_hex_digit(data[i])
+    let low = pt_hex_digit(data[i + 1])
+    if high < 0 or low < 0 { return Err("a bytea value that is not in the hex form") }
+    out.push(high * 16 + low)
+    i += 2
+  }
+  Ok(out)
+}
+
+// The type OID to declare (0 lets the server infer it from the statement), and the value.
+pub fn pt_encode(v: Value) -> Result[(Int, WireParam), String] {
+  var oid = 0
+  var format = 0
+  let data: Option[Bytes] = match v {
+    SqlNull => None
+    SqlBool(b: b) => Some(Bytes.from_text(if b { "t" } else { "f" }))
+    SqlInt(n: n) => Some(Bytes.from_text("${n}"))
+    SqlFloat(x: x) => Some(Bytes.from_text("${x}"))
+    SqlDecimal(d: d) => Some(Bytes.from_text(d.to_string()))
+    SqlText(s: s) => Some(Bytes.from_text(s))
+    SqlBytes(data: b) => {
+      oid = 17
+      format = 1
+      Some(b)
+    }
+    SqlTimestamp(micros: t) => Some(Bytes.from_text(pt_format_timestamp(t)?))
+    SqlJson(text: s) => Some(Bytes.from_text(s))
+  }
+  Ok((oid, WireParam(format: format, value: data)))
+}
+
+fn pt_float(s: String) -> Result[Float64, String] {
+  let zero = 0.0
+  if s == "NaN" { return Ok(zero / zero) }
+  if s == "Infinity" { return Ok(1.0 / zero) }
+  if s == "-Infinity" { return Ok(-1.0 / zero) }
+  Float64.parse(s)
+}
+
+// A field of a row, given the OID of its column's type. Types without a variant of `Value`
+// come back as `SqlText`.
+pub fn pt_decode(oid: Int, data: Bytes) -> Result[Value, String] {
+  if oid == 17 { return Ok(SqlBytes(data: pt_parse_bytea(data)?)) }
+  let s = data.to_text()?
+  // int8, int2, int4, oid
+  if oid == 20 or oid == 21 or oid == 23 or oid == 26 { return Ok(SqlInt(n: Int.parse(s)?)) }
+  if oid == 16 { return Ok(SqlBool(b: s == "t")) }
+  if oid == 700 or oid == 701 { return Ok(SqlFloat(x: pt_float(s)?)) }
+  if oid == 1700 {
+    // NaN, Infinity and values beyond `Decimal` stay text.
+    return match Decimal.parse(s) {
+      Ok(d) => Ok(SqlDecimal(d: d))
+      Err(_) => Ok(SqlText(s: s))
+    }
+  }
+  if oid == 114 or oid == 3802 { return Ok(SqlJson(text: s)) }
+  if oid == 1114 or oid == 1184 {
+    return match pt_parse_timestamp(s) {
+      Some(t) => Ok(SqlTimestamp(micros: t))
+      None => Ok(SqlText(s: s))
+    }
+  }
+  Ok(SqlText(s: s))
+}
+
+// The expected numbers are Python's `datetime`.
+test "timestamps" {
+  let cases = [
+    ("2026-12-30 11:22:33.000004+00", 1798629753000004),
+    ("1969-12-31 23:59:59.999999+00", -1),
+    ("0001-01-01 00:00:00+00", -62135596800000000),
+    ("9999-12-31 23:59:59.999999+00", 253402300799999999),
+  ]
+  for (text, micros) in cases {
+    assert pt_parse_timestamp(text) == Some(micros)
+    assert pt_format_timestamp(micros) == Ok(text)
+  }
+  assert pt_parse_timestamp("2000-02-29 12:00:00.5+05:30") == Some(951805800500000)
+  assert pt_parse_timestamp("1900-03-01 00:00:00-08") == Some(-2203862400000000)
+  for bad in [
+    "",
+    "infinity",
+    "0044-03-15 12:00:00+00 BC",
+    "2026-13-01 00:00:00",
+    "2026-01-01",
+    "2026-01-01 00:00:00.+00",
+    "2026-01-01 00:00:00+0",
+  ] {
+    assert pt_parse_timestamp(bad) == None
+  }
+  assert pt_format_timestamp(253402300800000000).is_err()
+}
+
+fn pt_text(oid: Int, s: String) -> Result[Value, String] = pt_decode(oid, data: Bytes.from_text(s))
+
+test "values from their text" {
+  assert pt_text(20, s: "-9223372036854775808") == Ok(SqlInt(n: -9_223_372_036_854_775_807 - 1))
+  assert pt_text(16, s: "t") == Ok(SqlBool(b: true))
+  assert pt_text(701, s: "1e+300") == Ok(SqlFloat(x: 1.0e300))
+  assert pt_text(17, s: "\\x00ff41") == Ok(
+    SqlBytes(data: Bytes.from_list([0, 255, 65]).or(Bytes.empty())),
+  )
+  assert pt_text(1700, s: "NaN") == Ok(SqlText(s: "NaN"))
+  assert pt_text(1184, s: "infinity") == Ok(SqlText(s: "infinity"))
+  assert pt_text(9999, s: "{1,2}") == Ok(SqlText(s: "{1,2}"))
+  assert pt_text(20, s: "9223372036854775808").is_err()
+  assert pt_text(17, s: "\\x0").is_err()
+  assert pt_text(17, s: "\\xzz").is_err()
+}
+
+test "parameters" {
+  assert pt_encode(SqlNull) == Ok((0, WireParam(format: 0, value: None)))
+  assert pt_encode(SqlInt(n: -5)) == Ok(
+    (0, WireParam(format: 0, value: Some(Bytes.from_text("-5")))),
+  )
+  assert pt_encode(SqlBytes(data: Bytes.zeros(2))) == Ok(
+    (17, WireParam(format: 1, value: Some(Bytes.zeros(2)))),
+  )
+}

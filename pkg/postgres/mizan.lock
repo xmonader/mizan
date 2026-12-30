@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "sql"
+version = "0.1.0"
+source = "path+../sql"
+hash = "sha256:2398b1b4f5a7c02ae4ab72465eae221565e97c72e45362b5932a3b2c949af1d5"
+dependencies = []

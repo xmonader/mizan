@@ -1,0 +1,267 @@
+// postgres.config: where to connect and how.
+module config
+
+import sql.error.{SqlError}
+import std.encoding.{Percent}
+
+// TLS is not supported yet: std.tls cannot turn an open TCP connection into a TLS one, which
+// PostgreSQL's negotiation (`SSLRequest`) needs. So nothing is sent in clear text to another
+// machine unless the program says that this is what it wants.
+pub enum PgTls {
+  // No encryption: for a server on the same machine or a private network.
+  PgNoTls
+  // Encryption is wanted: connecting fails with an error that says it is not supported yet.
+  PgRequireTls
+}
+
+pub record PgConfig {
+  host: String
+  port: Int
+  user: String
+  // Empty: none.
+  password: String
+  database: String
+  tls: PgTls
+  application_name: String
+  // For connecting and authentication together.
+  connect_timeout: Duration
+  // How long one read or write may wait. A statement that gives no sign of life for this long
+  // fails with `SqlTimeout` and the connection is dropped.
+  io_timeout: Duration
+  // Passed to the server, which then cancels longer statements (SQLSTATE 57014).
+  statement_timeout: Option[Duration]
+  // The largest message accepted from the server, and the most data one `query` collects.
+  max_message: Int
+  max_result: Int
+}
+
+fn cf_loopback(host: String) -> Bool = host == "localhost" or host == "::1" or host.starts_with(
+  "127.",
+)
+
+fn cf_decode(s: String) -> Result[String, SqlError] {
+  let bad = SqlError.usage("bad percent escape in the database URL")
+  match Percent.decode(s) {
+    Ok(t) => Ok(t)
+    Err(_) => Err(bad)
+  }
+}
+
+impl PgConfig {
+  // Port 5432; database named like the user. For a `host` other than this machine, `tls` is
+  // `PgRequireTls`: say `with_tls(PgNoTls)` to connect unencrypted.
+  pub fn new(host: String, user: String) -> PgConfig = PgConfig(
+    host: host,
+    port: 5432,
+    user: user,
+    password: "",
+    database: user,
+    tls: if cf_loopback(host) { PgNoTls } else { PgRequireTls },
+    application_name: "mizan",
+    connect_timeout: 10.seconds,
+    io_timeout: 30.seconds,
+    statement_timeout: None,
+    max_message: 67_108_864,
+    max_result: 268_435_456,
+  )
+
+  pub fn with_port(self, port: Int) -> PgConfig = self with { port: port }
+
+  pub fn with_password(self, password: String) -> PgConfig = self with { password: password }
+
+  pub fn with_database(self, database: String) -> PgConfig = self with { database: database }
+
+  pub fn with_application_name(self, name: String) -> PgConfig = self with {
+    application_name: name,
+  }
+
+  pub fn with_tls(self, tls: PgTls) -> PgConfig = self with { tls: tls }
+
+  pub fn with_connect_timeout(self, d: Duration) -> PgConfig = self with { connect_timeout: d }
+
+  pub fn with_io_timeout(self, d: Duration) -> PgConfig = self with { io_timeout: d }
+
+  pub fn with_statement_timeout(self, d: Duration) -> PgConfig = self with {
+    statement_timeout: Some(d),
+  }
+
+  // `postgres://user:password@host:port/database?sslmode=...`, percent-encoded where needed.
+  // Parameters: `sslmode` (`disable`, or `require` and `verify-full`, which are refused when
+  // connecting), `application_name`, `connect_timeout` (seconds), `user`, `password`,
+  // `dbname`. Others are refused.
+  pub fn parse(url: String) -> Result[PgConfig, SqlError] {
+    var rest = url
+    if rest.starts_with("postgres://") {
+      rest = rest.slice(11, rest.len())
+    } else if rest.starts_with("postgresql://") {
+      rest = rest.slice(13, rest.len())
+    } else {
+      return Err(SqlError.usage("a database URL starts with postgres://"))
+    }
+    var query = ""
+    match rest.index_of("?") {
+      Some(i) => {
+        query = rest.slice(i + 1, rest.len())
+        rest = rest.slice(0, i)
+      }
+      None => {}
+    }
+    var database = ""
+    match rest.index_of("/") {
+      Some(i) => {
+        database = cf_decode(rest.slice(i + 1, rest.len()))?
+        rest = rest.slice(0, i)
+      }
+      None => {}
+    }
+    var user = ""
+    var password = ""
+    // The last `@` ends the user part.
+    let at_parts = rest.split("@")
+    if at_parts.len() > 1 {
+      let userinfo = at_parts.take(at_parts.len() - 1).join("@")
+      rest = at_parts[at_parts.len() - 1]
+      match userinfo.index_of(":") {
+        Some(i) => {
+          user = cf_decode(userinfo.slice(0, i))?
+          password = cf_decode(userinfo.slice(i + 1, userinfo.len()))?
+        }
+        None => { user = cf_decode(userinfo)? }
+      }
+    }
+    var host = rest
+    var port_text = ""
+    if rest.starts_with("[") {
+      let close = match rest.index_of("]") {
+        Some(i) => i
+        None => return Err(SqlError.usage("`[` without `]` in the database URL"))
+      }
+      host = rest.slice(1, close)
+      let after = rest.slice(close + 1, rest.len())
+      if after != "" {
+        if not after.starts_with(":") { return Err(SqlError.usage("bad port in the database URL")) }
+        port_text = after.slice(1, after.len())
+      }
+    } else {
+      match rest.index_of(":") {
+        Some(i) => {
+          host = rest.slice(0, i)
+          port_text = rest.slice(i + 1, rest.len())
+        }
+        None => {}
+      }
+    }
+    var port = 5432
+    if port_text != "" {
+      port = match Int.parse(port_text) {
+        Ok(n) => n
+        Err(_) => 0
+      }
+      if port < 1 or port > 65535 { return Err(SqlError.usage("bad port in the database URL")) }
+    }
+    host = cf_decode(host)?
+    var sslmode = ""
+    var application_name = "mizan"
+    var timeout = 10
+    for pair in query.split("&") {
+      if pair == "" { continue }
+      let i = match pair.index_of("=") {
+        Some(i) => i
+        None => return Err(SqlError.usage("a URL parameter without `=`"))
+      }
+      let key = cf_decode(pair.slice(0, i))?
+      let value = cf_decode(pair.slice(i + 1, pair.len()))?
+      if key == "sslmode" {
+        sslmode = value
+      } else if key == "application_name" {
+        application_name = value
+      } else if key == "connect_timeout" {
+        timeout = match Int.parse(value) {
+          Ok(n) => n
+          Err(_) => 0
+        }
+        if timeout < 1 or timeout > 3600 {
+          return Err(SqlError.usage("connect_timeout must be 1..3600 seconds"))
+        }
+      } else if key == "user" {
+        user = value
+      } else if key == "password" {
+        password = value
+      } else if key == "dbname" {
+        database = value
+      } else {
+        return Err(SqlError.usage("unsupported URL parameter `" + key + "`"))
+      }
+    }
+    if host == "" { host = "localhost" }
+    if user == "" { return Err(SqlError.usage("the database URL names no user")) }
+    var c = PgConfig.new(host, user: user).with_port(port).with_password(password)
+    if database != "" { c = c.with_database(database) }
+    if sslmode == "disable" {
+      c = c.with_tls(PgNoTls)
+    } else if sslmode == "require" or sslmode == "verify-full" {
+      c = c.with_tls(PgRequireTls)
+    } else if sslmode != "" {
+      return Err(
+        SqlError.usage(
+          "unsupported sslmode `" + sslmode + "` (use disable, require or verify-full)",
+        ),
+      )
+    }
+    Ok(
+      PgConfig(
+        host: c.host,
+        port: c.port,
+        user: c.user,
+        password: c.password,
+        database: c.database,
+        tls: c.tls,
+        application_name: application_name,
+        connect_timeout: timeout.seconds,
+        io_timeout: c.io_timeout,
+        statement_timeout: c.statement_timeout,
+        max_message: c.max_message,
+        max_result: c.max_result,
+      ),
+    )
+  }
+}
+
+test "database URLs" {
+  match PgConfig.parse(
+    "postgres://al%40ce:p%3A%40ss@word@db.example:6000/sh%2Fop?sslmode=disable&connect_timeout=3&application_name=a+b",
+  ) {
+    Ok(c) => {
+      assert c.user == "al@ce" and c.password == "p:@ss@word" and c.host == "db.example" and c.port == 6000
+      assert c.database == "sh/op" and c.application_name == "a+b" and c.connect_timeout == 3.seconds
+      assert c.tls == PgNoTls
+    }
+    Err(_) => { assert false }
+  }
+  match PgConfig.parse("postgresql://bob@[::1]:5433") {
+    Ok(c) => {
+      assert c.host == "::1" and c.port == 5433 and c.database == "bob" and c.password == "" and c.tls == PgNoTls
+    }
+    Err(_) => { assert false }
+  }
+  // Nothing goes unencrypted to another machine unless the URL says so.
+  match PgConfig.parse("postgres://bob@db.example") {
+    Ok(c) => { assert c.tls == PgRequireTls and c.port == 5432 }
+    Err(_) => { assert false }
+  }
+  for bad in [
+    "",
+    "mysql://a@b",
+    "postgres://localhost",
+    "postgres://a@h:0",
+    "postgres://a@h:x",
+    "postgres://a@h:70000",
+    "postgres://a@[::1",
+    "postgres://a@h?sslmode=prefer",
+    "postgres://a@h?nope=1",
+    "postgres://a@h?sslmode",
+    "postgres://a%zz@h",
+  ] {
+    assert PgConfig.parse(bad).is_err()
+  }
+}
