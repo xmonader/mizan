@@ -15,8 +15,8 @@
 // expect-output: parse 1:1 `end` outside a block
 // expect-output: parse 2:3 `else` outside a block
 // expect-output: parse 1:10 expected `in`
-// expect-output: parse 1:21 `elif` after `else`
-// expect-output: parse 1:18 `elif` after `else`
+// expect-output: parse 1:21 expected `end`, found `elif`
+// expect-output: parse 1:18 expected `end`, found `elif`
 // expect-output: parse 1:12 expected the name of a template in quotes
 // expect-output: parse 1:1 there is no template named `x`
 // expect-output: parse 1:321 blocks are nested too deeply

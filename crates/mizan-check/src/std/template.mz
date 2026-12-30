@@ -174,7 +174,9 @@ fn tm_lex_tag(inout p: TmSrc, open: Int, close: Int) -> Result[List[TmTok], Temp
         p.pos += 1
       }
       // `a.0.1` is a path, not a number with a fraction.
-      if not after_dot and tm_is(p.cs, at: p.pos, c: 46) and p.pos + 1 < p.cs.len() and tm_digit(p.cs[p.pos + 1]) {
+      if not after_dot and tm_is(p.cs, at: p.pos, c: 46) and p.pos + 1 < p.cs.len() and tm_digit(
+        p.cs[p.pos + 1],
+      ) {
         p.pos += 1
         while p.pos < p.cs.len() and tm_digit(p.cs[p.pos]) {
           p.pos += 1
@@ -276,9 +278,7 @@ fn tm_filter(p: TmSrc, inout t: TmTag) -> Result[TmFilter, TemplateError] {
   let name = tm_name(p, t: inout t)?
   var arg: Option[Json] = None
   if tm_eat(inout t, kind: 3, text: "(") {
-    if t.i >= t.toks.len() {
-      return Err(tm_error(p, at: t.open, message: "expected a literal"))
-    }
+    if t.i >= t.toks.len() { return Err(tm_error(p, at: t.open, message: "expected a literal")) }
     let tok = t.toks[t.i]
     arg = tm_literal(p, tok: tok)?
     if arg.is_none() { return Err(tm_error(p, at: tok.at, message: "expected a literal")) }
@@ -345,7 +345,9 @@ fn tm_expr(p: TmSrc, inout t: TmTag) -> Result[TmExpr, TemplateError] {
 }
 
 fn tm_done(p: TmSrc, t: TmTag) -> Result[Unit, TemplateError] {
-  if t.i < t.toks.len() { return Err(tm_error(p, at: tm_here(t), message: "unexpected text in the tag")) }
+  if t.i < t.toks.len() {
+    return Err(tm_error(p, at: tm_here(t), message: "unexpected text in the tag"))
+  }
   Ok(())
 }
 
@@ -429,7 +431,9 @@ fn tm_block(inout p: TmSrc, depth: Int) -> Result[TmBlock, TemplateError] {
     }
     if word == "include" {
       if t.i >= t.toks.len() or t.toks[t.i].kind != 1 {
-        return Err(tm_error(p, at: tm_here(t), message: "expected the name of a template in quotes"))
+        return Err(
+          tm_error(p, at: tm_here(t), message: "expected the name of a template in quotes"),
+        )
       }
       let name = t.toks[t.i].text
       t.i += 1
@@ -456,7 +460,9 @@ fn tm_close(p: TmSrc, block: TmBlock, open: Int) -> Result[Unit, TemplateError] 
   match block.stop {
     None => Err(tm_error(p, at: open, message: "this block has no `{% end %}`"))
     Some(s) => {
-      if s.word != "end" { return Err(tm_error(p, at: s.tag.open, message: "expected `end`, found `${s.word}`")) }
+      if s.word != "end" {
+        return Err(tm_error(p, at: s.tag.open, message: "expected `end`, found `${s.word}`"))
+      }
       tm_done(p, t: s.tag)
     }
   }
@@ -514,9 +520,7 @@ fn tm_for(inout p: TmSrc, t: TmTag, depth: Int) -> Result[TmNode, TemplateError]
   var other: List[TmNode] = []
   var has_else = false
   match block.stop {
-    Some(s) => {
-      has_else = s.word == "else"
-    }
+    Some(s) => { has_else = s.word == "else" }
     None => ()
   }
   if has_else {
@@ -530,7 +534,17 @@ fn tm_for(inout p: TmSrc, t: TmTag, depth: Int) -> Result[TmNode, TemplateError]
   } else {
     tm_close(p, block: block, open: t.open)?
   }
-  Ok(TmFor(key: key, item: item, over: over, body: block.nodes, other: other, line: line, column: column))
+  Ok(
+    TmFor(
+      key: key,
+      item: item,
+      over: over,
+      body: block.nodes,
+      other: other,
+      line: line,
+      column: column,
+    ),
+  )
 }
 
 // One source, with the include tags in it.
@@ -563,7 +577,9 @@ fn tm_resolve(inout load: TmLoad, used: List[TmNode], from: String, level: Int) 
   for node in used {
     match node {
       TmInclude(name: name, line: line, column: column) => {
-        let fail = fn(message: String) => Err(TemplateError(message: message, template: from, line: line, column: column))
+        let fail = fn(message: String) => Err(
+          TemplateError(message: message, template: from, line: line, column: column),
+        )
         var h = load.height.get_or(name, 0)
         if h == 0 {
           if load.open.contains_key(name) { return fail("`${name}` includes itself") }
@@ -648,9 +664,7 @@ fn tm_lookup(run: TmRun, path: List[String]) -> Option[Json] {
   if found.is_none() { found = run.data.get(path[0]) }
   for k in 1..<path.len() {
     match found {
-      Some(v) => {
-        found = tm_member(v, name: path[k])
-      }
+      Some(v) => { found = tm_member(v, name: path[k]) }
       None => return None
     }
   }
@@ -682,9 +696,7 @@ fn tm_shown(run: TmRun, atom: TmAtom) -> String = match atom {
 fn tm_apply(run: TmRun, f: TmFilter, value: Json) -> Result[Json, TemplateError] {
   let wrong = fn(what: String) => Err(tm_fail(run, message: "`${f.name}` needs ${what}"))
   if f.name == "json" { return Ok(JsonStr(s: value.stringify())) }
-  if f.name == "default" {
-    return Ok(if value.is_null() { tm_or_null(f.arg) } else { value })
-  }
+  if f.name == "default" { return Ok(if value.is_null() { tm_or_null(f.arg) } else { value }) }
   if f.name == "length" {
     return match value {
       JsonArr(items: xs) => Ok(JsonInt(n: xs.len()))
@@ -806,11 +818,22 @@ fn tm_eval(run: TmRun, e: TmExpr) -> Result[Option[Json], TemplateError] {
 fn tm_required(run: TmRun, e: TmExpr) -> Result[Json, TemplateError] {
   match tm_eval(run, e: e)? {
     Some(v) => Ok(v)
-    None => Err(tm_fail(run, message: "${tm_shown(run, atom: e.any[0][0].left.atom)} is not defined"))
+    None => Err(
+      tm_fail(run, message: "${tm_shown(run, atom: e.any[0][0].left.atom)} is not defined"),
+    )
   }
 }
 
-fn tm_escape(s: String) -> String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+fn tm_escape(s: String) -> String = s.replace("&", "&amp;").replace("<", "&lt;").replace(
+  ">",
+  "&gt;",
+).replace(
+  "\"",
+  "&quot;",
+).replace(
+  "'",
+  "&#39;",
+)
 
 fn tm_render(t: Template, inout run: TmRun, nodes: List[TmNode]) -> Result[Unit, TemplateError] {
   for node in nodes {
@@ -823,7 +846,9 @@ fn tm_render(t: Template, inout run: TmRun, nodes: List[TmNode]) -> Result[Unit,
         let v = tm_required(run, e: e)?
         match tm_scalar(v) {
           Some(s) => tm_emit(inout run, text: if t.html and not raw { tm_escape(s) } else { s })?
-          None => return Err(tm_fail(run, message: "a list or an object cannot be written; use `json` or `join`"))
+          None => return Err(
+            tm_fail(run, message: "a list or an object cannot be written; use `json` or `join`"),
+          )
         }
       }
       TmIf(arms: arms, other: other) => {
@@ -854,7 +879,9 @@ fn tm_render(t: Template, inout run: TmRun, nodes: List[TmNode]) -> Result[Unit,
             items = xs
           }
           JsonObj(fields: fs) => {
-            if key.is_empty() { return Err(tm_fail(run, message: "an object needs `for key, value in`")) }
+            if key.is_empty() {
+              return Err(tm_fail(run, message: "an object needs `for key, value in`"))
+            }
             for f in fs {
               keys.push(JsonStr(s: f.0))
               items.push(f.1)
