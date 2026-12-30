@@ -1,0 +1,72 @@
+// std.url: what is refused, with the position of the character that is wrong.
+// expect-output: http://a b => 8 character that must be percent-encoded
+// expect-output: http://a/b<NL>c => 10 control character
+// expect-output: http://a/%2 => 9 `%` is not followed by two hex digits
+// expect-output: http://a/%zz => 9 `%` is not followed by two hex digits
+// expect-output: http://a:x/ => 9 port is not a number
+// expect-output: http://a:65536/ => 9 port is above 65535
+// expect-output: http://a:99999999999999999999/ => 9 port is above 65535
+// expect-output: http://a:-1/ => 9 port is not a number
+// expect-output: http:///p => 7 empty host
+// expect-output: http://u@/ => 9 empty host
+// expect-output: http://a@b@c/ => 10 character that must be percent-encoded
+// expect-output: http://[::1/ => 7 `[` without `]`
+// expect-output: http://[::1]x/ => 12 text after `]`
+// expect-output: http://[1:2:3:4:5:6:7]/ => 8 not an IPv6 address
+// expect-output: http://[1::2::3]/ => 8 not an IPv6 address
+// expect-output: http://[::256.0.0.1]/ => 8 not an IPv6 address
+// expect-output: 1ab:c => 0 not a scheme before `:`
+// expect-output: :c => 0 empty scheme
+// expect-output: /a{b => 2 character that must be percent-encoded
+// expect-output: /é => 1 character that must be percent-encoded
+// expect-output: ipv6 ok 8 of 8
+// expect-output: new: ok ok bad bad bad
+import std.url.{Url}
+
+fn main(sys: System) -> Unit {
+  let inputs = [
+    "http://a b",
+    "http://a/b\nc",
+    "http://a/%2",
+    "http://a/%zz",
+    "http://a:x/",
+    "http://a:65536/",
+    "http://a:99999999999999999999/",
+    "http://a:-1/",
+    "http:///p",
+    "http://u@/",
+    "http://a@b@c/",
+    "http://[::1/",
+    "http://[::1]x/",
+    "http://[1:2:3:4:5:6:7]/",
+    "http://[1::2::3]/",
+    "http://[::256.0.0.1]/",
+    "1ab:c",
+    ":c",
+    "/a{b",
+    "/é",
+  ]
+  for s in inputs {
+    let shown = s.replace("\n", "<NL>")
+    match Url.parse(s) {
+      Ok(u) => sys.out.print_line("${shown} => accepted")
+      Err(e) => sys.out.print_line("${shown} => ${e.offset} ${e.message}")
+    }
+  }
+  let good = [
+    "::",
+    "::1",
+    "1::",
+    "1:2:3:4:5:6:7:8",
+    "1:2:3:4:5:6:7::",
+    "::ffff:192.0.2.1",
+    "fe80::1:2",
+    "1:2:3:4:5:6:1.2.3.4",
+  ]
+  let n = good.count(fn(h) => Url.parse("http://[" + h + "]/").is_ok())
+  sys.out.print_line("ipv6 ok ${n} of ${good.len()}")
+  let made = ["example.com", "::1", "a/b", "a:80", "u@h"].map(
+    fn(h) => if Url.new("http", host: h).is_ok() { "ok" } else { "bad" },
+  )
+  sys.out.print_line("new: ${made.join(" ")}")
+}

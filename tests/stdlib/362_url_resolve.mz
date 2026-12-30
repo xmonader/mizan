@@ -1,0 +1,77 @@
+// std.url: the reference resolution examples of RFC 3986 sections 5.4.1 and 5.4.2.
+// expect-output: 42 of 42
+// expect-output: http://h/x urn:b mid/6 a/b
+import std.url.{Url}
+
+fn resolved(base: String, reference: String) -> String {
+  match (Url.parse(base), Url.parse(reference)) {
+    (Ok(b), Ok(r)) => b.resolve(r).stringify()
+    _ => "parse error"
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let table = [
+    ("g:h", "g:h"),
+    ("g", "http://a/b/c/g"),
+    ("./g", "http://a/b/c/g"),
+    ("g/", "http://a/b/c/g/"),
+    ("/g", "http://a/g"),
+    ("//g", "http://g"),
+    ("?y", "http://a/b/c/d;p?y"),
+    ("g?y", "http://a/b/c/g?y"),
+    ("#s", "http://a/b/c/d;p?q#s"),
+    ("g#s", "http://a/b/c/g#s"),
+    ("g?y#s", "http://a/b/c/g?y#s"),
+    (";x", "http://a/b/c/;x"),
+    ("g;x", "http://a/b/c/g;x"),
+    ("g;x?y#s", "http://a/b/c/g;x?y#s"),
+    ("", "http://a/b/c/d;p?q"),
+    (".", "http://a/b/c/"),
+    ("./", "http://a/b/c/"),
+    ("..", "http://a/b/"),
+    ("../", "http://a/b/"),
+    ("../g", "http://a/b/g"),
+    ("../..", "http://a/"),
+    ("../../", "http://a/"),
+    ("../../g", "http://a/g"),
+    ("../../../g", "http://a/g"),
+    ("../../../../g", "http://a/g"),
+    ("/./g", "http://a/g"),
+    ("/../g", "http://a/g"),
+    ("g.", "http://a/b/c/g."),
+    (".g", "http://a/b/c/.g"),
+    ("g..", "http://a/b/c/g.."),
+    ("..g", "http://a/b/c/..g"),
+    ("./../g", "http://a/b/g"),
+    ("./g/.", "http://a/b/c/g/"),
+    ("g/./h", "http://a/b/c/g/h"),
+    ("g/../h", "http://a/b/c/h"),
+    ("g;x=1/./y", "http://a/b/c/g;x=1/y"),
+    ("g;x=1/../y", "http://a/b/c/y"),
+    ("g?y/./x", "http://a/b/c/g?y/./x"),
+    ("g?y/../x", "http://a/b/c/g?y/../x"),
+    ("g#s/./x", "http://a/b/c/g#s/./x"),
+    ("g#s/../x", "http://a/b/c/g#s/../x"),
+    ("http:g", "http:g"),
+  ]
+  var right = 0
+  for row in table {
+    let got = resolved("http://a/b/c/d;p?q", reference: row.0)
+    if got == row.1 {
+      right += 1
+    } else {
+      sys.out.print_line("${row.0}: ${got}, expected ${row.1}")
+    }
+  }
+  sys.out.print_line("${right} of ${table.len()}")
+  sys.out.print_line(
+    "${resolved("http://h", reference: "x")} ${resolved("urn:a", reference: "b")} ${resolved("mid:x", reference: "mid/content=5/../6")} ${resolved("x:a/b", reference: "")}".replace(
+      "mid:",
+      "",
+    ).replace(
+      "x:",
+      "",
+    ),
+  )
+}

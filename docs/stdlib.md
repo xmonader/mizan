@@ -715,3 +715,41 @@ fn main(sys: System) -> Unit {
   )
 }
 ```
+
+## std.url (*Mizan*, all backends)
+
+URLs and relative references (RFC 3986). `Url.parse(text) -> Result[Url, UrlError { message, offset }]`
+is strict: spaces, control characters, non-ASCII text and a `%` without two hex digits are errors, as
+are a port that is not a number up to 65535 and, for `http`, `https`, `ws` and `wss`, an empty host. A
+`Url` has `scheme` (lower case; empty in a relative reference), `userinfo`, `host` (an IPv6 address
+without brackets), `port`, `path`, `query` and `fragment`, percent-encoded as written.
+
+- `Url.new(scheme, host:)`, `with_port(n)` and `with_path(text)` build one; `stringify()` prints it.
+- `base.resolve(reference)` follows RFC 3986 section 5; `base` must have a scheme.
+- `get(name)`, `get_all(name)` and `query_pairs()` read the query in order; `set(name, value:)`,
+  `add(name, value:)` and `remove(name)` change it. As in HTML forms and in the `std.http` server,
+  `+` is read as a space. `get` and `get_all` pass over parameters that do not decode to UTF-8;
+  `query_pairs` returns an error for them.
+- `port_or_default()`, `authority()`, `path_segments()`, `is_absolute()`.
+
+Not there: non-ASCII host names (IDNA), IPv6 zone identifiers and `IPvFuture`. `std.http` still reads
+its URLs itself.
+
+```mizan
+import std.url.{Url}
+
+fn main(sys: System) -> Unit {
+  match Url.parse("https://example.com/docs/a?page=2") {
+    Ok(base) => {
+      var u = base
+      u.set("page", value: "3")
+      sys.out.print_line(u.stringify())
+      match Url.parse("../b c".replace(" ", "%20")) {
+        Ok(r) => sys.out.print_line(u.resolve(r).stringify())
+        Err(e) => sys.out.print_line(e.message)
+      }
+    }
+    Err(e) => sys.out.print_line(e.message)
+  }
+}
+```

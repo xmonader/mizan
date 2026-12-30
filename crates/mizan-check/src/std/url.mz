@@ -1,2 +1,499 @@
-// std.url: URL parsing, building and resolving.
+// std.url: URLs and relative references (RFC 3986): parsing, building, resolving against a base,
+// and query parameters. Parsing is strict: only the characters the RFC allows, so spaces, control
+// characters and non-ASCII text must be percent-encoded. Every operation is linear.
 module std.url
+
+import std.encoding.{Percent}
+
+pub record UrlError {
+  message: String
+  // The character of the text that is wrong, counting from 0.
+  offset: Int
+}
+
+// The parts as they stand in the text, percent-encoded. `scheme` is lower case, and empty in a
+// relative reference. `host` is `None` without an `//` authority; an IPv6 host is stored without
+// its brackets. `None` and `Some("")` differ: `a?` has an empty query, `a` has none.
+pub record Url {
+  scheme: String
+  userinfo: Option[String]
+  host: Option[String]
+  port: Option[Int]
+  path: String
+  query: Option[String]
+  fragment: Option[String]
+}
+
+fn ur_err(message: String, offset: Int) -> UrlError = UrlError(message: message, offset: offset)
+
+fn ur_alpha(c: Int) -> Bool = c >= 65 and c <= 90 or c >= 97 and c <= 122
+
+fn ur_digit(c: Int) -> Bool = c >= 48 and c <= 57
+
+fn ur_hex(c: Int) -> Bool = ur_digit(c) or c >= 65 and c <= 70 or c >= 97 and c <= 102
+
+// unreserved / sub-delims: ! $ & ' ( ) * + , ; =
+fn ur_plain(c: Int) -> Bool {
+  if ur_alpha(c) or ur_digit(c) { return true }
+  c == 45 or c == 46 or c == 95 or c == 126 or c == 33 or c == 36 or c >= 38 and c <= 44 or c == 59 or c == 61
+}
+
+// What a component may hold besides `%XX`. Kinds: 0 reg-name, 1 userinfo, 2 path, 3 query and fragment.
+fn ur_allowed(c: Int, kind: Int) -> Bool {
+  if ur_plain(c) { return true }
+  if kind == 1 { return c == 58 }
+  if kind == 2 { return c == 58 or c == 64 or c == 47 }
+  kind == 3 and (c == 58 or c == 64 or c == 47 or c == 63)
+}
+
+// The first character of `cs[lo..<hi]` that does not fit a component of this kind.
+fn ur_check(cs: List[Int], lo: Int, hi: Int, kind: Int) -> Result[Unit, UrlError] {
+  var i = lo
+  while i < hi {
+    let c = cs[i]
+    if c == 37 {
+      if i + 2 >= hi or not ur_hex(cs[i + 1]) or not ur_hex(cs[i + 2]) {
+        return Err(ur_err("`%` is not followed by two hex digits", offset: i))
+      }
+      i += 3
+    } else if ur_allowed(c, kind: kind) {
+      i += 1
+    } else if c < 32 or c >= 127 and c < 160 {
+      return Err(ur_err("control character", offset: i))
+    } else {
+      return Err(ur_err("character that must be percent-encoded", offset: i))
+    }
+  }
+  Ok(())
+}
+
+// Index of the first of `a`, `b` or `c` in `cs[lo..<hi]`, or `hi`.
+fn ur_find(cs: List[Int], lo: Int, hi: Int, a: Int, b: Int, c: Int) -> Int {
+  var i = lo
+  while i < hi and cs[i] != a and cs[i] != b and cs[i] != c {
+    i += 1
+  }
+  i
+}
+
+fn ur_text(cs: List[Int], lo: Int, hi: Int) -> String = String.from_codes(cs.slice(lo, hi))
+
+// Four decimal numbers up to 255, without leading zeros.
+fn ur_ipv4(s: String) -> Bool {
+  let parts = s.split(".")
+  if parts.len() != 4 { return false }
+  for p in parts {
+    let cs = p.codes()
+    if cs.is_empty() or cs.len() > 3 or not cs.all(ur_digit) { return false }
+    if cs.len() > 1 and cs[0] == 48 { return false }
+    if cs.len() == 3 and p.compare("255") > 0 { return false }
+  }
+  true
+}
+
+// The number of 16-bit groups in `a:b:c` (an IPv4 address at the end counts two), or -1.
+fn ur_groups(s: String, last: Bool) -> Int {
+  if s.is_empty() { return 0 }
+  let parts = s.split(":")
+  var n = 0
+  var i = 0
+  while i < parts.len() {
+    let p = parts[i]
+    if last and i == parts.len() - 1 and p.contains(".") {
+      if not ur_ipv4(p) { return -1 }
+      n += 2
+    } else {
+      let cs = p.codes()
+      if cs.is_empty() or cs.len() > 4 or not cs.all(ur_hex) { return -1 }
+      n += 1
+    }
+    i += 1
+  }
+  n
+}
+
+fn ur_ipv6(s: String) -> Bool {
+  if s.len() > 45 { return false }
+  let halves = s.split("::")
+  if halves.len() == 1 { return ur_groups(s, last: true) == 8 }
+  if halves.len() != 2 { return false }
+  let a = ur_groups(halves[0], last: false)
+  let b = ur_groups(halves[1], last: true)
+  a >= 0 and b >= 0 and a + b <= 7
+}
+
+fn ur_needs_host(scheme: String) -> Bool = scheme == "http" or scheme == "https" or scheme == "ws" or scheme == "wss"
+
+// The digits after the `:` of an authority; none at all means no port.
+fn ur_port(cs: List[Int], lo: Int, hi: Int) -> Result[Option[Int], UrlError] {
+  var n = 0
+  var i = lo
+  while i < hi {
+    if not ur_digit(cs[i]) { return Err(ur_err("port is not a number", offset: i)) }
+    n = n * 10 + cs[i] - 48
+    if n > 65535 { return Err(ur_err("port is above 65535", offset: lo)) }
+    i += 1
+  }
+  Ok(if lo == hi { None } else { Some(n) })
+}
+
+// The authority `cs[lo..<hi]` put into `u`.
+fn ur_authority(cs: List[Int], lo: Int, hi: Int, u: Url) -> Result[Url, UrlError] {
+  var out = u
+  var start = lo
+  let at = ur_find(cs, lo: lo, hi: hi, a: 64, b: 64, c: 64)
+  if at < hi {
+    ur_check(cs, lo: lo, hi: at, kind: 1)?
+    out.userinfo = Some(ur_text(cs, lo: lo, hi: at))
+    start = at + 1
+  }
+  var colon = hi
+  if start < hi and cs[start] == 91 {
+    let close = ur_find(cs, lo: start, hi: hi, a: 93, b: 93, c: 93)
+    if close == hi { return Err(ur_err("`[` without `]`", offset: start)) }
+    let host = ur_text(cs, lo: start + 1, hi: close)
+    if not ur_ipv6(host) { return Err(ur_err("not an IPv6 address", offset: start + 1)) }
+    out.host = Some(host)
+    colon = close + 1
+    if colon < hi and cs[colon] != 58 { return Err(ur_err("text after `]`", offset: colon)) }
+  } else {
+    colon = ur_find(cs, lo: start, hi: hi, a: 58, b: 58, c: 58)
+    ur_check(cs, lo: start, hi: colon, kind: 0)?
+    out.host = Some(ur_text(cs, lo: start, hi: colon))
+  }
+  if colon < hi { out.port = ur_port(cs, lo: colon + 1, hi: hi)? }
+  if ur_needs_host(out.scheme) and out.host == Some("") {
+    return Err(ur_err("empty host", offset: start))
+  }
+  Ok(out)
+}
+
+fn ur_parse(text: String) -> Result[Url, UrlError] {
+  let cs = text.codes()
+  let n = cs.len()
+  var u = Url(
+    scheme: "",
+    userinfo: None,
+    host: None,
+    port: None,
+    path: "",
+    query: None,
+    fragment: None,
+  )
+  let hash = ur_find(cs, lo: 0, hi: n, a: 35, b: 35, c: 35)
+  if hash < n {
+    ur_check(cs, lo: hash + 1, hi: n, kind: 3)?
+    u.fragment = Some(ur_text(cs, lo: hash + 1, hi: n))
+  }
+  let q = ur_find(cs, lo: 0, hi: hash, a: 63, b: 63, c: 63)
+  if q < hash {
+    ur_check(cs, lo: q + 1, hi: hash, kind: 3)?
+    u.query = Some(ur_text(cs, lo: q + 1, hi: hash))
+  }
+  var i = 0
+  let colon = ur_find(cs, lo: 0, hi: q, a: 58, b: 47, c: 47)
+  if colon < q and cs[colon] == 58 {
+    var j = 0
+    while j < colon {
+      let c = cs[j]
+      let fits = ur_alpha(c) or j > 0 and (ur_digit(c) or c == 43 or c == 45 or c == 46)
+      if not fits { return Err(ur_err("not a scheme before `:`", offset: j)) }
+      j += 1
+    }
+    if colon == 0 { return Err(ur_err("empty scheme", offset: 0)) }
+    u.scheme = ur_text(cs, lo: 0, hi: colon).to_lower()
+    i = colon + 1
+  }
+  if i + 1 < q and cs[i] == 47 and cs[i + 1] == 47 {
+    let end = ur_find(cs, lo: i + 2, hi: q, a: 47, b: 47, c: 47)
+    u = ur_authority(cs, lo: i + 2, hi: end, u: u)?
+    i = end
+  }
+  ur_check(cs, lo: i, hi: q, kind: 2)?
+  u.path = ur_text(cs, lo: i, hi: q)
+  Ok(u)
+}
+
+fn ur_upper_hex(n: Int) -> Int = if n < 10 { 48 + n } else { 55 + n }
+
+// `s` with every character that the component cannot hold percent-encoded. With `keep`, a `%`
+// that starts a valid escape stays; without, every `%` is encoded.
+fn ur_escape(s: String, kind: Int, keep: Bool) -> String {
+  let b = Bytes.from_text(s)
+  let n = b.len()
+  var out: List[Int] = []
+  var i = 0
+  while i < n {
+    let c = b[i]
+    let escape = keep and c == 37 and i + 2 < n and ur_hex(b[i + 1]) and ur_hex(b[i + 2])
+    if escape or ur_allowed(c, kind: kind) {
+      out.push(c)
+    } else {
+      out.push(37)
+      out.push(ur_upper_hex(c / 16))
+      out.push(ur_upper_hex(c % 16))
+    }
+    i += 1
+  }
+  String.from_codes(out)
+}
+
+// The `.` and `..` segments removed (RFC 3986 section 5.2.4).
+fn ur_dots(path: String) -> String {
+  if path.is_empty() { return "" }
+  var parts = path.split("/")
+  var rooted = path.starts_with("/")
+  var first = if rooted { 1 } else { 0 }
+  while not rooted and first < parts.len() and (parts[first] == "." or parts[first] == "..") {
+    first += 1
+  }
+  var out: List[String] = []
+  var i = first
+  while i < parts.len() {
+    let p = parts[i]
+    if p == "." or p == ".." {
+      if p == ".." and not out.is_empty() {
+        out.pop()
+        // removing the first segment of a relative path leaves what follows it rooted
+        if out.is_empty() { rooted = true }
+      }
+      if i + 1 == parts.len() and (rooted or not out.is_empty()) { out.push("") }
+    } else {
+      out.push(p)
+    }
+    i += 1
+  }
+  (if rooted { "/" } else { "" }) + out.join("/")
+}
+
+// RFC 3986 section 5.2.2; `base` has a scheme.
+fn ur_resolve(base: Url, r: Url) -> Url {
+  if not r.scheme.is_empty() { return r with { path: ur_dots(r.path) } }
+  if r.host != None { return r with { scheme: base.scheme, path: ur_dots(r.path) } }
+  var out = base with { fragment: r.fragment }
+  if r.path.is_empty() {
+    if r.query != None { out.query = r.query }
+    return out
+  }
+  out.query = r.query
+  if r.path.starts_with("/") {
+    out.path = ur_dots(r.path)
+  } else if base.host != None and base.path.is_empty() {
+    out.path = ur_dots("/" + r.path)
+  } else {
+    let parts = base.path.split("/")
+    var dir = parts.take(parts.len() - 1).join("/")
+    if parts.len() > 1 { dir = dir + "/" }
+    out.path = ur_dots(dir + r.path)
+  }
+  out
+}
+
+// The text of a URL. A component holding what it may not (only possible when its field was set
+// by hand) is percent-encoded, so the text never gains a delimiter or a control character.
+fn ur_stringify(u: Url) -> String {
+  var parts: List[String] = []
+  if not u.scheme.is_empty() { parts.push(u.scheme + ":") }
+  var path = ur_escape(u.path, kind: 2, keep: true)
+  match u.host {
+    Some(_) => {
+      parts.push("//")
+      match u.userinfo {
+        Some(info) => parts.push(ur_escape(info, kind: 1, keep: true) + "@")
+        None => {}
+      }
+      parts.push(ur_authority_text(u))
+      if not path.is_empty() and not path.starts_with("/") { path = "/" + path }
+    }
+    None => {
+      // Without an authority a path must not look like one, nor its first segment like a scheme.
+      if path.starts_with("//") {
+        path = "/." + path
+      } else if u.scheme.is_empty() {
+        let segment = path.slice(0, path.index_of("/").or(path.len()))
+        if segment.contains(":") { path = "./" + path }
+      }
+    }
+  }
+  parts.push(path)
+  match u.query {
+    Some(q) => parts.push("?" + ur_escape(q, kind: 3, keep: true))
+    None => {}
+  }
+  match u.fragment {
+    Some(f) => parts.push("#" + ur_escape(f, kind: 3, keep: true))
+    None => {}
+  }
+  parts.join("")
+}
+
+// `host[:port]`, an IPv6 host in brackets.
+fn ur_authority_text(u: Url) -> String {
+  let host = u.host.or("")
+  let h = if host.contains(":") and ur_ipv6(host) {
+    "[" + host + "]"
+  } else {
+    ur_escape(host, kind: 0, keep: true)
+  }
+  match u.port {
+    Some(p) => h + ":${p}"
+    None => h
+  }
+}
+
+// A name or value of a query: `+` is a space, and `%XX` a byte of UTF-8.
+fn ur_form_decode(s: String) -> Result[String, UrlError] = match Percent.decode(s.replace("+", " ")) {
+  Ok(t) => Ok(t)
+  Err(e) => Err(ur_err("bad query: " + e.message, offset: e.offset))
+}
+
+// The raw `name=value` pieces of a query; empty pieces are not pairs.
+fn ur_pieces(query: Option[String]) -> List[String] = query.or("").split("&").filter(
+  fn(p) => not p.is_empty(),
+)
+
+fn ur_pair(piece: String) -> Result[(String, String), UrlError] {
+  let i = piece.index_of("=").or(piece.len())
+  let value = if i < piece.len() { piece.slice(i + 1, piece.len()) } else { "" }
+  Ok((ur_form_decode(piece.slice(0, i))?, ur_form_decode(value)?))
+}
+
+fn ur_named(piece: String, name: String) -> Bool = match ur_pair(piece) {
+  Ok(p) => p.0 == name
+  Err(_) => false
+}
+
+fn ur_encode_pair(name: String, value: String) -> String = Percent.encode(name) + "=" + Percent.encode(
+  value,
+)
+
+impl Url {
+  // A URL or a relative reference.
+  fn parse(text: String) -> Result[Url, UrlError] = ur_parse(text)
+
+  // `scheme://host` with an empty path, to build on with `with_port`, `with_path` and `add`.
+  // `host` is a name or an IPv6 address without brackets.
+  fn new(scheme: String, host: String) -> Result[Url, UrlError] {
+    let name = if host.contains(":") { "[" + host + "]" } else { host }
+    let u = ur_parse(scheme + "://" + name)?
+    if u.host != Some(host) or u.userinfo != None or u.port != None or not u.path.is_empty() or u.query != None or u.fragment != None {
+      return Err(ur_err("not a host", offset: 0))
+    }
+    Ok(u)
+  }
+
+  // The text of the URL.
+  fn stringify(self) -> String = ur_stringify(self)
+
+  fn with_port(self, port: Int) -> Url
+    requires port >= 0 and port <= 65535
+  {
+    self with { port: Some(port) }
+  }
+
+  // The path replaced by `path`, which is plain text: `/` separates segments, and everything a
+  // path cannot hold, `%` included, is percent-encoded.
+  fn with_path(self, path: String) -> Url {
+    let p = ur_escape(path, kind: 2, keep: false)
+    let rooted = self.host == None or p.is_empty() or p.starts_with("/")
+    self with { path: if rooted { p } else { "/" + p } }
+  }
+
+  // The path's segments, percent-decoded one by one, so that `%2F` does not separate them. The
+  // leading `/` gives no segment; a trailing one gives a last empty segment.
+  fn path_segments(self) -> Result[List[String], UrlError] {
+    var out: List[String] = []
+    if self.path.is_empty() or self.path == "/" { return Ok(out) }
+    let parts = self.path.split("/")
+    for p in parts.skip(if self.path.starts_with("/") { 1 } else { 0 }) {
+      match Percent.decode(p) {
+        Ok(t) => out.push(t)
+        Err(e) => return Err(ur_err("bad path: " + e.message, offset: e.offset))
+      }
+    }
+    Ok(out)
+  }
+
+  fn is_absolute(self) -> Bool = not self.scheme.is_empty()
+
+  // The port written in the URL, else the scheme's own (http, https, ws, wss, ftp).
+  fn port_or_default(self) -> Option[Int] {
+    if self.port != None { return self.port }
+    let s = self.scheme
+    if s == "http" or s == "ws" { return Some(80) }
+    if s == "https" or s == "wss" { return Some(443) }
+    if s == "ftp" { return Some(21) }
+    None
+  }
+
+  // `host[:port]` as it stands in the URL; empty without a host.
+  fn authority(self) -> String = ur_authority_text(self)
+
+  // The URL that `reference` means when it is found in this one, which must have a scheme.
+  fn resolve(self, reference: Url) -> Url
+    requires not self.scheme.is_empty()
+  {
+    ur_resolve(self, r: reference)
+  }
+
+  // The query parameters in order, decoded as forms are (`+` is a space). `a` has the value "".
+  fn query_pairs(self) -> Result[List[(String, String)], UrlError] {
+    var out: List[(String, String)] = []
+    for piece in ur_pieces(self.query) {
+      out.push(ur_pair(piece)?)
+    }
+    Ok(out)
+  }
+
+  // The value of the first parameter called `name`. Parameters that do not decode are passed over.
+  fn get(self, name: String) -> Option[String] {
+    for piece in ur_pieces(self.query) {
+      match ur_pair(piece) {
+        Ok(p) => if p.0 == name { return Some(p.1) }
+        Err(_) => {}
+      }
+    }
+    None
+  }
+
+  fn get_all(self, name: String) -> List[String] {
+    var out: List[String] = []
+    for piece in ur_pieces(self.query) {
+      match ur_pair(piece) {
+        Ok(p) => if p.0 == name { out.push(p.1) }
+        Err(_) => {}
+      }
+    }
+    out
+  }
+
+  // One more parameter at the end.
+  fn add(inout self, name: String, value: String) {
+    var pieces = ur_pieces(self.query)
+    pieces.push(ur_encode_pair(name, value: value))
+    self.query = Some(pieces.join("&"))
+  }
+
+  // The first parameter called `name` gets the value and the others go; without one it is added.
+  // The other parameters keep their text.
+  fn set(inout self, name: String, value: String) {
+    var out: List[String] = []
+    var done = false
+    for piece in ur_pieces(self.query) {
+      if not ur_named(piece, name: name) {
+        out.push(piece)
+      } else if not done {
+        out.push(ur_encode_pair(name, value: value))
+        done = true
+      }
+    }
+    if not done { out.push(ur_encode_pair(name, value: value)) }
+    self.query = Some(out.join("&"))
+  }
+
+  // Every parameter called `name` goes; a query left with nothing goes too.
+  fn remove(inout self, name: String) {
+    let out = ur_pieces(self.query).filter(fn(p) => not ur_named(p, name: name))
+    self.query = if out.is_empty() { None } else { Some(out.join("&")) }
+  }
+}

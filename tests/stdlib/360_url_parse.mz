@@ -1,0 +1,70 @@
+// std.url: the parts of URLs and relative references, and their text again.
+// expect-output: http|-|example.com|-|/a/b|q=1|frag
+// expect-output: https|user:pw|::1|8443|/|-|-
+// expect-output: mailto|-|-|-|John.Doe@example.com|-|-
+// expect-output: urn|-|-|-|oasis:names:specification:docbook:dtd:xml:4.1.2|-|-
+// expect-output: file|-||-|/etc/hosts|-|-
+// expect-output: -|-|-|-|../g|a?b|c/d?e
+// expect-output: -|-|host|0|/p%20q|-|-
+// expect-output: ftp|anonymous|ftp.is.co.za|-|/rfc/rfc1808.txt|-|-
+// expect-output: http|-|h|-||-|-
+// expect-output: http|-|h|-|||
+// expect-output: -|-|-|-||-|-
+// expect-output: ldap|-|2001:db8::7|-|/c=GB|objectClass?one|-
+// expect-output: ok
+// expect-output: Some(80) Some(443) Some(9) None
+// expect-output: [::1]:8443 true false
+import std.url.{Url}
+
+fn text(o: Option[String]) -> String = o.or("-")
+
+fn show(u: Url) -> String {
+  let scheme = if u.scheme.is_empty() { "-" } else { u.scheme }
+  let port = u.port.map(fn(p) => "${p}").or("-")
+  "${scheme}|${text(u.userinfo)}|${text(u.host)}|${port}|${u.path}|${text(u.query)}|${text(u.fragment)}"
+}
+
+fn main(sys: System) -> Unit {
+  let inputs = [
+    "HTTP://example.com/a/b?q=1#frag",
+    "https://user:pw@[::1]:8443/",
+    "mailto:John.Doe@example.com",
+    "urn:oasis:names:specification:docbook:dtd:xml:4.1.2",
+    "file:///etc/hosts",
+    "../g?a?b#c/d?e",
+    "//host:0/p%20q",
+    "ftp://anonymous@ftp.is.co.za/rfc/rfc1808.txt",
+    "http://h:",
+    "http://h?#",
+    "",
+    "ldap://[2001:db8::7]/c=GB?objectClass?one",
+  ]
+  var same = "ok"
+  for s in inputs {
+    match Url.parse(s) {
+      Ok(u) => {
+        sys.out.print_line(show(u))
+        // the text comes back, but for the case of the scheme and an empty port
+        let back = u.stringify()
+        if back != s and s != "http://h:" and not s.starts_with("HTTP:") {
+          same = "differs: ${s} ${back}"
+        }
+        if Url.parse(back) != Ok(u) { same = "not stable: ${s}" }
+      }
+      Err(e) => sys.out.print_line("${s}: ${e.message}")
+    }
+  }
+  sys.out.print_line(same)
+  match (Url.parse("http://a"), Url.parse("wss://a"), Url.parse("https://a:9"), Url.parse("x:a")) {
+    (Ok(a), Ok(b), Ok(c), Ok(d)) => sys.out.print_line(
+      "${a.port_or_default()} ${b.port_or_default()} ${c.port_or_default()} ${d.port_or_default()}",
+    )
+    _ => sys.out.print_line("bad")
+  }
+  match Url.parse("https://[::1]:8443/x") {
+    Ok(u) => sys.out.print_line(
+      "${u.authority()} ${u.is_absolute()} ${Url.parse("x").map(fn(r) => r.is_absolute()).map_err(fn(e) => e.message) != Ok(false)}",
+    )
+    Err(e) => sys.out.print_line(e.message)
+  }
+}

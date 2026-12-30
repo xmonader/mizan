@@ -1,0 +1,69 @@
+// std.url: query parameters in order, and building a URL from parts.
+// expect-output: Ok([("a", "1"), ("b", "x y"), ("a", "2"), ("flag", ""), ("é", "&=")])
+// expect-output: Some("1") ["1", "2"] None Some("")
+// expect-output: http://h/?a=1&b=x+y&a=2&flag&%C3%A9=%26%3D&n=a%20%2B%26b
+// expect-output: http://h/?a=9&b=x+y&flag&%C3%A9=%26%3D&n=a%20%2B%26b
+// expect-output: http://h/?b=x+y&flag&%C3%A9=%26%3D&n=a%20%2B%26b&z=
+// expect-output: http://h/ Some("a +&b")
+// expect-output: Err(UrlError(message: "bad query: invalid UTF-8", offset: 0)) Some("ok") []
+// expect-output: https://[2001:db8::1]:444/a%20b/c%25d%3F%23?q=%2F
+// expect-output: Ok(["a b", "c%d?#"]) Ok(["a/b", ""])
+// expect-output: http://h/a%0D%0Ab?x%20y#%23
+// expect-output: ./a:b /.//x
+import std.url.{Url, UrlError}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  match Url.parse("http://h/?a=1&b=x+y&a=2&&flag&%C3%A9=%26%3D") {
+    Ok(parsed) => {
+      var u = parsed
+      out.print_line("${u.query_pairs()}")
+      out.print_line("${u.get("a")} ${u.get_all("a")} ${u.get("z")} ${u.get("flag")}")
+      u.add("n", value: "a +&b")
+      out.print_line(u.stringify())
+      u.set("a", value: "9")
+      out.print_line(u.stringify())
+      u.remove("a")
+      u.set("z", value: "")
+      out.print_line(u.stringify())
+      let n = u.get("n")
+      u.remove("b")
+      u.remove("flag")
+      u.remove("é")
+      u.remove("n")
+      u.remove("z")
+      out.print_line("${u.stringify()} ${n}")
+    }
+    Err(e) => out.print_line(e.message)
+  }
+  match Url.parse("?k=%FF&m=ok") {
+    Ok(u) => out.print_line("${u.query_pairs()} ${u.get("m")} ${u.get_all("k")}")
+    Err(e) => out.print_line(e.message)
+  }
+  match Url.new("https", host: "2001:db8::1") {
+    Ok(made) => {
+      var u = made.with_port(444).with_path("a b/c%d?#")
+      u.add("q", value: "/")
+      out.print_line(u.stringify())
+      let other = Url.parse("/a%2Fb/")
+      out.print_line(
+        "${u.path_segments()} ${other.map(fn(o) => o.path_segments().map_err(fn(e) => e.message).or([])).map_err(fn(e) => e.message)}",
+      )
+    }
+    Err(e) => out.print_line(e.message)
+  }
+  // fields set by hand cannot add delimiters or control characters
+  match Url.parse("http://h") {
+    Ok(u) => {
+      let odd = u with { path: "a\r\nb", query: Some("x y"), fragment: Some("#") }
+      out.print_line(odd.stringify())
+    }
+    Err(e) => out.print_line(e.message)
+  }
+  match Url.parse("") {
+    Ok(u) => out.print_line(
+      "${(u with { path: "a:b" }).stringify()} ${(u with { path: "//x" }).stringify()}",
+    )
+    Err(e) => out.print_line(e.message)
+  }
+}
