@@ -1,0 +1,133 @@
+// monkey [--engine=vm|eval] [file.monkey]; without a file, a line-based REPL.
+module main
+
+import compiler.{Instr}
+import std.fs.{FsError}
+import std.path.{Path}
+import eval.{evaluate}
+import lexer.{ParseError, where_text}
+import parser.{Program, empty_program, parse}
+import value.{RunError, Runtime, Value, inspect, new_runtime}
+import vm.{execute}
+
+pub enum Engine {
+  UseVm
+  UseEval
+}
+
+// Everything that lives from one REPL line to the next.
+pub record Session {
+  engine: Engine
+  prog: Program
+  rt: Runtime
+  code: List[List[Instr]]
+}
+
+pub fn new_session(engine: Engine, echo: Option[Out]) -> Session = Session(
+  engine: engine,
+  prog: empty_program(),
+  rt: new_runtime(echo),
+  code: [],
+)
+
+pub enum Outcome {
+  Done(value: Value)
+  BadSyntax(error: ParseError)
+  Crashed(error: RunError)
+}
+
+impl Session {
+  pub fn run(inout self, text: String) -> Outcome {
+    var prog = self.prog
+    let stmts = match parse(text, prog: inout prog) {
+      Ok(s) => s
+      Err(e) => return BadSyntax(error: e)
+    }
+    self.prog = prog
+    var code = self.code
+    self.code = []
+    let result = match self.engine {
+      UseVm => execute(self.prog, stmts: stmts, rt: inout self.rt, code: inout code)
+      UseEval => evaluate(self.prog, stmts: stmts, rt: inout self.rt)
+    }
+    self.code = code
+    match result {
+      Ok(v) => Done(value: v)
+      Err(e) => Crashed(error: e)
+    }
+  }
+}
+
+pub fn describe(o: Outcome) -> String = match o {
+  Done(value: v) => inspect(v)
+  BadSyntax(error: e) => "syntax error at ${e.message()}"
+  Crashed(error: e) => "error at ${where_text(e.at)}: ${e.message}"
+}
+
+// Runs a whole program and returns what it printed, then its value or error.
+pub fn transcript(text: String, engine: Engine) -> String {
+  var s = new_session(engine, echo: None)
+  let last = describe(s.run(text))
+  var lines = s.rt.lines
+  lines.push(last)
+  lines.join("\n")
+}
+
+fn repl(sys: System, engine: Engine) -> Result[Unit, IoError] {
+  var s = new_session(engine, echo: Some(sys.out))
+  var pending = ""
+  loop {
+    sys.out.print(if pending == "" { ">> " } else { ".. " })
+    let line = match sys.stdin.read_line()? {
+      Some(l) => l
+      None => break
+    }
+    pending += line + "\n"
+    let outcome = s.run(pending)
+    match outcome {
+      // An unfinished line is continued; an empty line gives up on it.
+      BadSyntax(error: e) => if e.incomplete and line != "" { continue }
+      _ => ()
+    }
+    pending = ""
+    if outcome != Done(value: VNull) { sys.out.print_line(describe(outcome)) }
+  }
+  sys.out.print_line("")
+  Ok(())
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  var engine = UseVm
+  var path: Option[String] = None
+  for a in sys.args.all() {
+    if a == "--engine=eval" {
+      engine = UseEval
+    } else if a == "--engine=vm" {
+      engine = UseVm
+    } else {
+      path = Some(a)
+    }
+  }
+  let file = match path {
+    Some(p) => p
+    None => return repl(sys, engine: engine)
+  }
+  let text = match sys.fs.read_text(Path.from(file)) {
+    Ok(t) => t
+    Err(e) => {
+      sys.out.print_line("cannot read ${file}: ${e.message()}")
+      sys.process.exit(2)
+      return Ok(())
+    }
+  }
+  var s = new_session(engine, echo: Some(sys.out))
+  let outcome = s.run(text)
+  match outcome {
+    Done(value: v) => if v != VNull { sys.out.print_line(inspect(v)) }
+    _ => {
+      sys.out.print_line(describe(outcome))
+      sys.process.exit(1)
+    }
+  }
+  Ok(())
+}

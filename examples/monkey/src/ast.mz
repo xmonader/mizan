@@ -1,0 +1,71 @@
+// The syntax tree. Names are already resolved: the parser knows every scope, so both engines
+// work from slot numbers.
+module ast
+
+// The operators. `Not` and `Neg` are the prefix ones.
+pub enum Op {
+  Add
+  Sub
+  Mul
+  Div
+  Lt
+  Gt
+  Same
+  Differ
+  Not
+  Neg
+}
+
+pub fn op_text(op: Op) -> String = match op {
+  Add => "+"
+  Sub => "-"
+  Mul => "*"
+  Div => "/"
+  Lt => "<"
+  Gt => ">"
+  Same => "=="
+  Differ => "!="
+  Not => "!"
+  Neg => "-"
+}
+
+pub enum Expr {
+  EInt(n: Int)
+  EStr(s: String)
+  EBool(b: Bool)
+  ELocal(slot: Int, name: String, at: Int)
+  EFree(slot: Int, name: String, at: Int)
+  EGlobal(slot: Int, name: String, at: Int)
+  EBuiltin(id: Int)
+  ESelf
+  EUnary(op: Op, x: Expr, at: Int)
+  EBinary(op: Op, l: Expr, r: Expr, at: Int)
+  EIf(cond: Expr, then: List[Stmt], other: List[Stmt])
+  EArray(items: List[Expr])
+  EHash(pairs: List[(Expr, Expr)], at: Int)
+  EIndex(x: Expr, index: Expr, at: Int)
+  ECall(f: Expr, args: List[Expr], at: Int)
+  EFn(id: Int)
+}
+
+pub enum Stmt {
+  SLetLocal(slot: Int, value: Expr)
+  SLetGlobal(slot: Int, value: Expr)
+  SReturn(value: Expr)
+  SExpr(value: Expr)
+}
+
+// Where a closure takes a captured value from, in the function that creates it.
+pub enum Capture {
+  FromLocal(slot: Int)
+  FromFree(slot: Int)
+  FromSelf
+}
+
+pub record FnInfo {
+  params: Int
+  // Parameters and `let`s together.
+  locals: Int
+  captures: List[Capture]
+  body: List[Stmt]
+}

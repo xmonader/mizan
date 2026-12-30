@@ -1,0 +1,314 @@
+// A Pratt parser that resolves names as it goes.
+module parser
+
+import ast.{Capture, Expr, FnInfo, Op, Stmt}
+import lexer.{ParseError, Tok, Token, tokenize}
+import value.{builtin_id}
+
+// The names of one function body.
+record FnScope {
+  self_name: String
+  locals: Map[String, Int]
+  free: List[String]
+  free_at: Map[String, Int]
+  captures: List[Capture]
+}
+
+// What a program has defined so far. A REPL keeps one and extends it line by line.
+pub record Program {
+  fns: List[FnInfo]
+  globals: List[String]
+  global_slot: Map[String, Int]
+}
+
+record Parser {
+  toks: List[Token]
+  pos: Int
+  // Height of the tree being built; bounded so that no later pass recurses too far.
+  depth: Int
+  scopes: List[FnScope]
+  prog: Program
+}
+
+const MAX_DEPTH: Int = 600
+
+pub fn empty_program() -> Program = Program(fns: [], globals: [], global_slot: Map.empty())
+
+fn new_fn_scope(self_name: String) -> FnScope = FnScope(
+  self_name: self_name,
+  locals: Map.empty(),
+  free: [],
+  free_at: Map.empty(),
+  captures: [],
+)
+
+impl Parser {
+  fn peek(self) -> Tok = self.toks[self.pos].tok
+
+  fn at(self) -> Int = self.toks[self.pos].at
+
+  fn advance(inout self) {
+    if self.pos + 1 < self.toks.len() { self.pos += 1 }
+  }
+
+  fn fail[T](self, message: String) -> Result[T, ParseError] {
+    let incomplete = self.peek() == TEnd
+    Err(ParseError(message: message, at: self.at(), incomplete: incomplete))
+  }
+
+  fn is_sym(self, s: String) -> Bool = self.peek() == TSym(s: s)
+
+  fn eat(inout self, s: String) -> Bool {
+    if not self.is_sym(s) { return false }
+    self.advance()
+    true
+  }
+
+  fn expect(inout self, s: String) -> Result[Unit, ParseError] {
+    if self.eat(s) { return Ok(()) }
+    self.fail("expected `${s}`")
+  }
+
+  fn deeper(inout self) -> Result[Unit, ParseError] {
+    self.depth += 1
+    if self.depth > MAX_DEPTH { return self.fail("expression is nested too deeply") }
+    Ok(())
+  }
+
+  fn global(inout self, name: String) -> Int {
+    match self.prog.global_slot.get(name) {
+      Some(slot) => slot
+      None => {
+        let slot = self.prog.globals.len()
+        self.prog.globals.push(name)
+        self.prog.global_slot[name] = slot
+        slot
+      }
+    }
+  }
+
+  // Looks `name` up in scope `level`, capturing it from outer functions on the way.
+  fn resolve(inout self, name: String, level: Int, at: Int) -> Expr {
+    if level < 0 {
+      if not self.prog.global_slot.contains_key(name) {
+        match builtin_id(name) {
+          Some(id) => return EBuiltin(id: id)
+          None => ()
+        }
+      }
+      return EGlobal(slot: self.global(name), name: name, at: at)
+    }
+    match self.scopes[level].locals.get(name) {
+      Some(slot) => return ELocal(slot: slot, name: name, at: at)
+      None => ()
+    }
+    if self.scopes[level].self_name == name { return ESelf }
+    match self.scopes[level].free_at.get(name) {
+      Some(slot) => return EFree(slot: slot, name: name, at: at)
+      None => ()
+    }
+    let capture = match self.resolve(name, level: level - 1, at: at) {
+      ELocal(slot: s, name: _, at: _) => FromLocal(slot: s)
+      EFree(slot: s, name: _, at: _) => FromFree(slot: s)
+      ESelf => FromSelf
+      other => return other // globals and builtins are not captured
+    }
+    let slot = self.scopes[level].free.len()
+    self.scopes[level].free.push(name)
+    self.scopes[level].free_at[name] = slot
+    self.scopes[level].captures.push(capture)
+    EFree(slot: slot, name: name, at: at)
+  }
+
+  fn statement(inout self) -> Result[Stmt, ParseError] {
+    if self.eat("let") {
+      let name = match self.peek() {
+        TIdent(name: n) => n
+        _ => return self.fail("expected a name after `let`")
+      }
+      self.advance()
+      self.expect("=")?
+      let value = if self.is_sym("fn") { self.function(name)? } else { self.expr(0)? }
+      self.eat(";")
+      if self.scopes.is_empty() { return Ok(SLetGlobal(slot: self.global(name), value: value)) }
+      let top = self.scopes.len() - 1
+      let slot = self.scopes[top].locals.get_or(name, self.scopes[top].locals.len())
+      self.scopes[top].locals[name] = slot
+      return Ok(SLetLocal(slot: slot, value: value))
+    }
+    if self.eat("return") {
+      let value = self.expr(0)?
+      self.eat(";")
+      return Ok(SReturn(value: value))
+    }
+    let value = self.expr(0)?
+    self.eat(";")
+    Ok(SExpr(value: value))
+  }
+
+  fn block(inout self) -> Result[List[Stmt], ParseError] {
+    self.expect("{")?
+    var stmts: List[Stmt] = []
+    while not self.is_sym("}") {
+      if self.peek() == TEnd { return self.fail("expected `}`") }
+      stmts.push(self.statement()?)
+    }
+    self.advance()
+    Ok(stmts)
+  }
+
+  fn function(inout self, self_name: String) -> Result[Expr, ParseError] {
+    self.expect("fn")?
+    self.expect("(")?
+    var scope_now = new_fn_scope(self_name)
+    var params = 0
+    while not self.eat(")") {
+      match self.peek() {
+        TIdent(name: n) => {
+          if scope_now.locals.contains_key(n) { return self.fail("parameter `${n}` is repeated") }
+          scope_now.locals[n] = params
+          params += 1
+          self.advance()
+        }
+        _ => return self.fail("expected a parameter name")
+      }
+      if not self.is_sym(")") { self.expect(",")? }
+    }
+    self.deeper()?
+    self.scopes.push(scope_now)
+    let body = self.block()
+    let done = self.scopes.pop().or(new_fn_scope(""))
+    self.depth -= 1
+    let id = self.prog.fns.len()
+    self.prog.fns.push(
+      FnInfo(params: params, locals: done.locals.len(), captures: done.captures, body: body?),
+    )
+    Ok(EFn(id: id))
+  }
+
+  fn list_until(inout self, close: String) -> Result[List[Expr], ParseError] {
+    var items: List[Expr] = []
+    while not self.eat(close) {
+      items.push(self.expr(0)?)
+      if not self.is_sym(close) { self.expect(",")? }
+    }
+    Ok(items)
+  }
+
+  fn prefix(inout self) -> Result[Expr, ParseError] {
+    let at = self.at()
+    match self.peek() {
+      TInt(n: n) => {
+        self.advance()
+        Ok(EInt(n: n))
+      }
+      TStr(s: s) => {
+        self.advance()
+        Ok(EStr(s: s))
+      }
+      TIdent(name: n) => {
+        self.advance()
+        Ok(self.resolve(n, level: self.scopes.len() - 1, at: at))
+      }
+      TSym(s: s) => self.prefix_sym(s, at: at)
+      TEnd => self.fail("unexpected end of input")
+    }
+  }
+
+  fn prefix_sym(inout self, s: String, at: Int) -> Result[Expr, ParseError] {
+    if s == "fn" { return self.function("") }
+    if s != "true" and s != "false" and s != "!" and s != "-" and s != "(" and s != "[" and s != "{" and s != "if" {
+      return self.fail("unexpected `${s}`")
+    }
+    self.advance()
+    match s {
+      "true" => Ok(EBool(b: true))
+      "false" => Ok(EBool(b: false))
+      "(" => {
+        let inner = self.expr(0)?
+        self.expect(")")?
+        Ok(inner)
+      }
+      "[" => Ok(EArray(items: self.list_until("]")?))
+      "{" => {
+        var pairs: List[(Expr, Expr)] = []
+        while not self.eat("}") {
+          let key = self.expr(0)?
+          self.expect(":")?
+          pairs.push((key, self.expr(0)?))
+          if not self.is_sym("}") { self.expect(",")? }
+        }
+        Ok(EHash(pairs: pairs, at: at))
+      }
+      "if" => {
+        self.expect("(")?
+        let cond = self.expr(0)?
+        self.expect(")")?
+        let then = self.block()?
+        var other: List[Stmt] = []
+        if self.eat("else") { other = self.block()? }
+        Ok(EIf(cond: cond, then: then, other: other))
+      }
+      _ => Ok(EUnary(op: if s == "!" { Not } else { Neg }, x: self.expr(6)?, at: at))
+    }
+  }
+
+  // Precedence climbing: parses operators that bind tighter than `min`.
+  fn expr(inout self, min: Int) -> Result[Expr, ParseError] {
+    let before = self.depth
+    self.deeper()?
+    var left = self.prefix()?
+    loop {
+      let op = match self.peek() {
+        TSym(s: s) => s
+        _ => break
+      }
+      let power = binding(op)
+      if power <= min { break }
+      let at = self.at()
+      self.advance()
+      self.deeper()?
+      if op == "(" {
+        left = ECall(f: left, args: self.list_until(")")?, at: at)
+      } else if op == "[" {
+        let index = self.expr(0)?
+        self.expect("]")?
+        left = EIndex(x: left, index: index, at: at)
+      } else {
+        left = EBinary(op: operator(op), l: left, r: self.expr(power)?, at: at)
+      }
+    }
+    self.depth = before
+    Ok(left)
+  }
+}
+
+fn operator(s: String) -> Op {
+  if s == "+" { return Add }
+  if s == "-" { return Sub }
+  if s == "*" { return Mul }
+  if s == "/" { return Div }
+  if s == "<" { return Lt }
+  if s == ">" { return Gt }
+  if s == "==" { Same } else { Differ }
+}
+
+fn binding(op: String) -> Int {
+  if op == "==" or op == "!=" { return 2 }
+  if op == "<" or op == ">" { return 3 }
+  if op == "+" or op == "-" { return 4 }
+  if op == "*" or op == "/" { return 5 }
+  if op == "(" { return 7 }
+  if op == "[" { 8 } else { 0 }
+}
+
+// Parses `text` as a continuation of `prog`; the new functions and globals are added to it.
+pub fn parse(text: String, inout prog: Program) -> Result[List[Stmt], ParseError] {
+  var p = Parser(toks: tokenize(text)?, pos: 0, depth: 0, scopes: [], prog: prog)
+  var stmts: List[Stmt] = []
+  while p.peek() != TEnd {
+    stmts.push(p.statement()?)
+  }
+  prog = p.prog
+  Ok(stmts)
+}

@@ -1,0 +1,131 @@
+// Compiles the syntax tree to instructions for a stack machine.
+module compiler
+
+import ast.{Expr, FnInfo, Op, Stmt}
+import parser.{Program}
+
+pub enum Instr {
+  IInt(n: Int)
+  IStr(s: String)
+  IBool(b: Bool)
+  INull
+  ILocal(slot: Int, name: String, at: Int)
+  IFree(slot: Int, name: String, at: Int)
+  IGlobal(slot: Int, name: String, at: Int)
+  IBuiltin(id: Int)
+  ISelf
+  ISetLocal(slot: Int)
+  ISetGlobal(slot: Int)
+  IUnary(op: Op, at: Int)
+  IBinary(op: Op, at: Int)
+  IJumpIfFalse(target: Int)
+  IJump(target: Int)
+  IArray(count: Int)
+  IHash(count: Int, at: Int)
+  IIndex(at: Int)
+  IClosure(id: Int)
+  ICall(args: Int, at: Int)
+  IReturn
+  IPop
+}
+
+fn compile_expr(e: Expr, inout out: List[Instr]) {
+  match e {
+    EInt(n: n) => out.push(IInt(n: n))
+    EStr(s: s) => out.push(IStr(s: s))
+    EBool(b: b) => out.push(IBool(b: b))
+    ELocal(slot: s, name: n, at: at) => out.push(ILocal(slot: s, name: n, at: at))
+    EFree(slot: s, name: n, at: at) => out.push(IFree(slot: s, name: n, at: at))
+    EGlobal(slot: s, name: n, at: at) => out.push(IGlobal(slot: s, name: n, at: at))
+    EBuiltin(id: id) => out.push(IBuiltin(id: id))
+    ESelf => out.push(ISelf)
+    EFn(id: id) => out.push(IClosure(id: id))
+    EUnary(op: op, x: x, at: at) => {
+      compile_expr(x, out: inout out)
+      out.push(IUnary(op: op, at: at))
+    }
+    EBinary(op: op, l: l, r: r, at: at) => {
+      compile_expr(l, out: inout out)
+      compile_expr(r, out: inout out)
+      out.push(IBinary(op: op, at: at))
+    }
+    EIndex(x: x, index: i, at: at) => {
+      compile_expr(x, out: inout out)
+      compile_expr(i, out: inout out)
+      out.push(IIndex(at: at))
+    }
+    EArray(items: items) => {
+      for x in items {
+        compile_expr(x, out: inout out)
+      }
+      out.push(IArray(count: items.len()))
+    }
+    EHash(pairs: pairs, at: at) => {
+      for (k, v) in pairs {
+        compile_expr(k, out: inout out)
+        compile_expr(v, out: inout out)
+      }
+      out.push(IHash(count: pairs.len(), at: at))
+    }
+    ECall(f: f, args: args, at: at) => {
+      compile_expr(f, out: inout out)
+      for x in args {
+        compile_expr(x, out: inout out)
+      }
+      out.push(ICall(args: args.len(), at: at))
+    }
+    EIf(cond: cond, then: then, other: other) => {
+      compile_expr(cond, out: inout out)
+      let skip_then = out.len()
+      out.push(IJumpIfFalse(target: 0))
+      compile_block(then, out: inout out)
+      let skip_other = out.len()
+      out.push(IJump(target: 0))
+      out[skip_then] = IJumpIfFalse(target: out.len())
+      compile_block(other, out: inout out)
+      out[skip_other] = IJump(target: out.len())
+    }
+  }
+}
+
+// Leaves exactly one value on the stack: that of the last statement, or null.
+fn compile_block(stmts: List[Stmt], inout out: List[Instr]) {
+  var has_value = false
+  for s in stmts {
+    if has_value { out.push(IPop) }
+    has_value = false
+    match s {
+      SExpr(value: e) => {
+        compile_expr(e, out: inout out)
+        has_value = true
+      }
+      SLetLocal(slot: slot, value: e) => {
+        compile_expr(e, out: inout out)
+        out.push(ISetLocal(slot: slot))
+      }
+      SLetGlobal(slot: slot, value: e) => {
+        compile_expr(e, out: inout out)
+        out.push(ISetGlobal(slot: slot))
+      }
+      SReturn(value: e) => {
+        compile_expr(e, out: inout out)
+        out.push(IReturn)
+      }
+    }
+  }
+  if not has_value { out.push(INull) }
+}
+
+pub fn compile_body(stmts: List[Stmt]) -> List[Instr] {
+  var out: List[Instr] = []
+  compile_block(stmts, out: inout out)
+  out.push(IReturn)
+  out
+}
+
+// Compiles the functions of `prog` that `code` does not have yet.
+pub fn compile_functions(prog: Program, inout code: List[List[Instr]]) -> Unit {
+  while code.len() < prog.fns.len() {
+    code.push(compile_body(prog.fns[code.len()].body))
+  }
+}

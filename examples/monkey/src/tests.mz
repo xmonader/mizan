@@ -1,0 +1,137 @@
+// Tests: expected results, and random programs on which both engines must agree.
+module tests
+
+import main.{Engine, transcript}
+
+fn both(source: String) -> String {
+  let a = transcript(source, engine: UseVm)
+  let b = transcript(source, engine: UseEval)
+  if a == b { a } else { "DIFFER on ${source}\nvm: ${a}\neval: ${b}" }
+}
+
+test "values and operators" {
+  assert both("1 + 2 * 3 - 4 / 2") == "5"
+  assert both("!(1 > 2) == true") == "true"
+  assert both("\"mon\" + \"key\"") == "monkey"
+  assert both("[1, 2, 3][1] + {\"a\": 5}[\"a\"]") == "7"
+  assert both("if (false) { 10 }") == "null"
+}
+
+test "closures and recursion" {
+  assert both("let n = fn(x) { fn(y) { x + y } }; n(2)(3)") == "5"
+  assert both("let f = fn(n) { if (n < 2) { n } else { f(n - 1) + f(n - 2) } }; f(15)") == "610"
+  assert both("let w = fn() { let d = fn(x) { if (x == 0) { 7 } else { d(x - 1) } }; d(3) }; w()") == "7"
+  assert both("let a = fn() { b() }; let b = fn() { 4 }; a()") == "4"
+  assert both("puts(1); return 2; puts(3)") == "1\n2"
+}
+
+test "errors have positions" {
+  assert both("1 + true") == "error at 1:3: type mismatch: INTEGER + BOOLEAN"
+  assert both("let x = 1;\n  y") == "error at 2:3: identifier not found: y"
+  assert both("let f = fn(n) { f(n + 1) }; f(0)") == "error at 1:18: stack overflow"
+  assert both("let = 1") == "syntax error at 1:5: expected a name after `let`"
+}
+
+// A generator of small programs. Expressions are integers by construction, apart from a few
+// deliberate type errors, which both engines must report alike. Names in scope are integers.
+record Gen {
+  rng: Rng
+  names: List[String]
+  next: Int
+}
+
+impl Gen {
+  fn pick(inout self, n: Int) -> Int = self.rng.int_in(0, n - 1)
+
+  fn name(inout self) -> String {
+    if self.names.is_empty() { return "${self.pick(9)}" }
+    self.names[self.pick(self.names.len())]
+  }
+
+  fn fresh(inout self) -> String {
+    self.next += 1
+    let letters = "abcdefghijklmnopqrstuvwxyz".chars()
+    "v" + letters[self.next / 26 % 26] + letters[self.next % 26]
+  }
+
+  fn cond(inout self, depth: Int) -> String {
+    let ops = ["<", ">", "==", "!="]
+    let c = "${self.int(depth)} ${ops[self.pick(4)]} ${self.int(depth)}"
+    if self.pick(5) == 0 { "!(${c})" } else { c }
+  }
+
+  fn int(inout self, depth: Int) -> String {
+    if self.pick(600) == 0 {
+      let odd = ["true", "\"s\"", "[1]", "nope", "first([])"]
+      return odd[self.pick(odd.len())]
+    }
+    if depth <= 0 { return if self.pick(2) == 0 { "${self.pick(100)}" } else { self.name() } }
+    let d = depth - 1
+    let k = self.pick(10)
+    if k < 3 {
+      let ops = ["+", "+", "-", "*", "/"]
+      return "(${self.int(d)} ${ops[self.pick(ops.len())]} ${self.int(d)})"
+    }
+    if k == 3 { return "if (${self.cond(d)}) { ${self.block(d)} } else { ${self.block(d)} }" }
+    if k == 4 { return "[${self.int(d)}, ${self.int(d)}][${self.pick(2)}]" }
+    if k == 5 { return "{1: ${self.int(d)}, \"k\": ${self.int(d)}}[\"k\"]" }
+    if k == 6 { return "len(push(rest([${self.int(d)}, 2]), \"ab\" + \"c\"))" }
+    if k == 7 {
+      // An immediately applied closure over whatever is in scope.
+      let p = self.fresh()
+      let saved = self.names
+      self.names.push(p)
+      let body = self.block(d)
+      self.names = saved
+      return "fn(${p}) { ${body} }(${self.int(d)})"
+    }
+    if k == 8 {
+      let f = self.fresh()
+      let n = self.fresh()
+      let base = self.int(d)
+      return "fn() { let ${f} = fn(${n}) { if (${n} < 1) { ${base} } else { ${n} + ${f}(${n} - 1) } }; ${f}(${self.pick(5)}) }()"
+    }
+    "-${self.int(d)}"
+  }
+
+  fn block(inout self, depth: Int) -> String {
+    let saved = self.names
+    var out = ""
+    if self.pick(3) == 0 {
+      let v = self.fresh()
+      out += "let ${v} = ${self.int(depth)}; "
+      self.names.push(v)
+    }
+    if self.pick(8) == 0 { out += "return ${self.int(depth)}; " }
+    out += self.int(depth)
+    self.names = saved
+    out
+  }
+
+  fn program(inout self) -> String {
+    self.names = []
+    var out = ""
+    for _ in 0..<4 {
+      let v = self.fresh()
+      let value = self.int(3)
+      out += "let ${v} = ${value};\n"
+      self.names.push(v)
+    }
+    out + "puts(${self.name()}, ${self.name()});\n" + self.int(3)
+  }
+}
+
+test "both engines agree on random programs" {
+  var g = Gen(rng: Rng.seeded(7), names: [], next: 0)
+  var failures = 0
+  var errors = 0
+  for _ in 0..<600 {
+    let out = both(g.program())
+    if out.starts_with("DIFFER") { failures += 1 }
+    if out.contains("error at") { errors += 1 }
+  }
+  assert failures == 0
+  // Most programs must get through, or the test says little.
+  assert errors < 400
+  assert errors > 20
+}

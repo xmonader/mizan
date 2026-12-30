@@ -1,0 +1,255 @@
+// Run-time values and the operations both engines share.
+module value
+
+import ast.{Op, op_text}
+
+@derive(Ord)
+pub enum Key {
+  KInt(n: Int)
+  KBool(b: Bool)
+  KStr(s: String)
+}
+
+pub enum Value {
+  VNull
+  VInt(n: Int)
+  VBool(b: Bool)
+  VStr(s: String)
+  VArray(items: List[Value])
+  VHash(map: Map[Key, Value])
+  // Captured values are copied into the closure when it is made.
+  VFn(id: Int, free: List[Value])
+  VBuiltin(id: Int)
+  // A slot that no `let` has filled yet.
+  VUnset
+}
+
+pub record RunError {
+  message: String
+  at: Int
+}
+
+// The machine state shared by the evaluator and the VM.
+pub record Runtime {
+  globals: List[Value]
+  // Where `puts` writes; without it the lines are collected in `lines`.
+  echo: Option[Out]
+  lines: List[String]
+}
+
+const MAX_SIZE: Int = 4_000_000
+
+pub fn new_runtime(echo: Option[Out]) -> Runtime = Runtime(globals: [], echo: echo, lines: [])
+
+pub fn builtin_id(name: String) -> Option[Int] = match name {
+  "len" => Some(0)
+  "puts" => Some(1)
+  "first" => Some(2)
+  "last" => Some(3)
+  "rest" => Some(4)
+  "push" => Some(5)
+  _ => None
+}
+
+fn builtin_name(id: Int) -> String = ["len", "puts", "first", "last", "rest", "push"][id]
+
+pub fn type_name(v: Value) -> String = match v {
+  VNull => "NULL"
+  VInt(n: _) => "INTEGER"
+  VBool(b: _) => "BOOLEAN"
+  VStr(s: _) => "STRING"
+  VArray(items: _) => "ARRAY"
+  VHash(map: _) => "HASH"
+  VFn(id: _, free: _) => "FUNCTION"
+  VBuiltin(id: _) => "BUILTIN"
+  VUnset => "UNSET"
+}
+
+pub fn is_unset(v: Value) -> Bool = match v {
+  VUnset => true
+  _ => false
+}
+
+pub fn truthy(v: Value) -> Bool = match v {
+  VNull => false
+  VBool(b: b) => b
+  _ => true
+}
+
+// Nesting and length are bounded: shared arrays can describe an enormous text.
+fn show(v: Value, depth: Int, inout out: String) {
+  if out.len() > 100_000 { return }
+  if depth > 40 {
+    out += "..."
+    return
+  }
+  match v {
+    VNull => { out += "null" }
+    VInt(n: n) => { out += "${n}" }
+    VBool(b: b) => { out += "${b}" }
+    VStr(s: s) => { out += s }
+    VArray(items: items) => {
+      out += "["
+      var first = true
+      for x in items {
+        if not first { out += ", " }
+        first = false
+        show(x, depth: depth + 1, out: inout out)
+        if out.len() > 100_000 { return }
+      }
+      out += "]"
+    }
+    VHash(map: map) => {
+      out += "{"
+      var first = true
+      for (k, x) in map {
+        if not first { out += ", " }
+        first = false
+        match k {
+          KInt(n: n) => { out += "${n}" }
+          KBool(b: b) => { out += "${b}" }
+          KStr(s: s) => { out += s }
+        }
+        out += ": "
+        show(x, depth: depth + 1, out: inout out)
+        if out.len() > 100_000 { return }
+      }
+      out += "}"
+    }
+    VFn(id: _, free: _) => { out += "<function>" }
+    VBuiltin(id: id) => { out += "<builtin ${builtin_name(id)}>" }
+    VUnset => { out += "<unset>" }
+  }
+}
+
+pub fn inspect(v: Value) -> String {
+  var out = ""
+  show(v, depth: 0, out: inout out)
+  out
+}
+
+pub fn unary(op: Op, x: Value, at: Int) -> Result[Value, RunError] {
+  if op == Not { return Ok(VBool(b: not truthy(x))) }
+  match x {
+    VInt(n: n) => Ok(VInt(n: 0.wrapping_sub(n)))
+    _ => Err(RunError(message: "unknown operator: -${type_name(x)}", at: at))
+  }
+}
+
+fn int_binary(op: Op, a: Int, b: Int, at: Int) -> Result[Value, RunError] = match op {
+  Add => Ok(VInt(n: a.wrapping_add(b)))
+  Sub => Ok(VInt(n: a.wrapping_sub(b)))
+  Lt => Ok(VBool(b: a < b))
+  Gt => Ok(VBool(b: a > b))
+  Mul => Ok(VInt(n: a.wrapping_mul(b)))
+  Same => Ok(VBool(b: a == b))
+  Differ => Ok(VBool(b: a != b))
+  _ => if b == 0 {
+    Err(RunError(message: "division by zero", at: at))
+  } else if b == -1 {
+    Ok(VInt(n: 0.wrapping_sub(a)))
+  } else {
+    Ok(VInt(n: a / b))
+  }
+}
+
+// Equality and, for strings, concatenation of two values of one simple type.
+fn same_type(op: Op, equal: Bool, l: Value, r: Value, at: Int) -> Result[Value, RunError] {
+  if op == Same { return Ok(VBool(b: equal)) }
+  if op == Differ { return Ok(VBool(b: not equal)) }
+  mismatch(op, l: l, r: r, at: at)
+}
+
+fn mismatch(op: Op, l: Value, r: Value, at: Int) -> Result[Value, RunError] {
+  let lt = type_name(l)
+  let rt = type_name(r)
+  let what = if lt != rt { "type mismatch" } else { "unknown operator" }
+  Err(RunError(message: "${what}: ${lt} ${op_text(op)} ${rt}", at: at))
+}
+
+// The matches are nested because `match (l, r)` would allocate a tuple for every operation.
+pub fn binary(op: Op, l: Value, r: Value, at: Int) -> Result[Value, RunError] {
+  match l {
+    VInt(n: a) => match r {
+      VInt(n: b) => int_binary(op, a: a, b: b, at: at)
+      _ => mismatch(op, l: l, r: r, at: at)
+    }
+    VStr(s: a) => match r {
+      VStr(s: b) => {
+        if op != Add { return same_type(op, equal: a == b, l: l, r: r, at: at) }
+        if a.len() + b.len() > MAX_SIZE {
+          return Err(RunError(message: "string is too long", at: at))
+        }
+        Ok(VStr(s: a + b))
+      }
+      _ => mismatch(op, l: l, r: r, at: at)
+    }
+    VBool(b: a) => match r {
+      VBool(b: b) => same_type(op, equal: a == b, l: l, r: r, at: at)
+      _ => mismatch(op, l: l, r: r, at: at)
+    }
+    VNull => match r {
+      VNull => same_type(op, equal: true, l: l, r: r, at: at)
+      _ => mismatch(op, l: l, r: r, at: at)
+    }
+    _ => mismatch(op, l: l, r: r, at: at)
+  }
+}
+
+pub fn index(x: Value, i: Value, at: Int) -> Result[Value, RunError] {
+  match (x, i) {
+    (VArray(items: items), VInt(n: n)) => {
+      if n < 0 or n >= items.len() { return Ok(VNull) }
+      Ok(items[n])
+    }
+    (VHash(map: map), _) => Ok(map.get(to_key(i, at: at)?).or(VNull))
+    _ => Err(RunError(message: "index operator not supported: ${type_name(x)}", at: at))
+  }
+}
+
+pub fn to_key(v: Value, at: Int) -> Result[Key, RunError] = match v {
+  VInt(n: n) => Ok(KInt(n: n))
+  VBool(b: b) => Ok(KBool(b: b))
+  VStr(s: s) => Ok(KStr(s: s))
+  _ => Err(RunError(message: "unusable as hash key: ${type_name(v)}", at: at))
+}
+
+pub fn call_builtin(id: Int, args: List[Value], inout rt: Runtime, at: Int) -> Result[Value, RunError] {
+  if id == 1 {
+    for a in args {
+      let text = inspect(a)
+      match rt.echo {
+        Some(out) => out.print_line(text)
+        None => if rt.lines.len() < 100_000 { rt.lines.push(text) }
+      }
+    }
+    return Ok(VNull)
+  }
+  let want = if id == 5 { 2 } else { 1 }
+  if args.len() != want {
+    return Err(
+      RunError(message: "wrong number of arguments: want=${want}, got=${args.len()}", at: at),
+    )
+  }
+  match (id, args[0]) {
+    (0, VStr(s: s)) => Ok(VInt(n: s.len()))
+    (0, VArray(items: items)) => Ok(VInt(n: items.len()))
+    (2, VArray(items: items)) => Ok(items.get(0).or(VNull))
+    (3, VArray(items: items)) => Ok(items.get(items.len() - 1).or(VNull))
+    (4, VArray(items: items)) => Ok(
+      if items.is_empty() { VNull } else { VArray(items: items.skip(1)) },
+    )
+    (5, VArray(items: items)) => {
+      if items.len() >= MAX_SIZE { return Err(RunError(message: "array is too long", at: at)) }
+      var longer = items
+      longer.push(args[1])
+      Ok(VArray(items: longer))
+    }
+    (_, other) => Err(
+      RunError(
+        message: "argument to `${builtin_name(id)}` not supported, got ${type_name(other)}",
+        at: at,
+      ),
+    )
+  }
+}

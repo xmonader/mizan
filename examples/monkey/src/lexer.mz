@@ -1,0 +1,112 @@
+// The Monkey tokenizer.
+module lexer
+
+pub enum Tok {
+  TInt(n: Int)
+  TStr(s: String)
+  TIdent(name: String)
+  // Punctuation and keywords.
+  TSym(s: String)
+  TEnd
+}
+
+// A token and where it starts, packed as line * 1_000_000 + column.
+pub record Token {
+  tok: Tok
+  at: Int
+}
+
+pub record ParseError {
+  message: String
+  at: Int
+  // The input ended too early: a REPL can ask for more.
+  incomplete: Bool
+}
+
+pub fn where_text(at: Int) -> String = "${at / 1_000_000}:${at % 1_000_000}"
+
+impl ParseError {
+  pub fn message(self) -> String = "${where_text(self.at)}: ${self.message}"
+}
+
+fn is_letter(c: Int) -> Bool = c >= 97 and c <= 122 or c >= 65 and c <= 90 or c == 95
+
+fn is_digit(c: Int) -> Bool = c >= 48 and c <= 57
+
+pub fn tokenize(text: String) -> Result[List[Token], ParseError] {
+  let cs = text.codes()
+  var toks: List[Token] = []
+  var i = 0
+  var line = 1
+  var start = 0 // index where the current line starts
+  while i < cs.len() {
+    let c = cs[i]
+    let at = line * 1_000_000 + i - start + 1
+    if c == 10 {
+      line += 1
+      i += 1
+      start = i
+    } else if c == 32 or c == 9 or c == 13 {
+      i += 1
+    } else if c == 47 and i + 1 < cs.len() and cs[i + 1] == 47 {
+      while i < cs.len() and cs[i] != 10 {
+        i += 1
+      }
+    } else if is_digit(c) {
+      let from = i
+      while i < cs.len() and is_digit(cs[i]) {
+        i += 1
+      }
+      match Int.parse(String.from_codes(cs.slice(from, i))) {
+        Ok(n) => toks.push(Token(tok: TInt(n: n), at: at))
+        Err(_) => return Err(ParseError(message: "integer is too large", at: at, incomplete: false))
+      }
+    } else if is_letter(c) {
+      let from = i
+      while i < cs.len() and (is_letter(cs[i]) or is_digit(cs[i])) {
+        i += 1
+      }
+      let word = String.from_codes(cs.slice(from, i))
+      let reserved = ["let", "fn", "if", "else", "return", "true", "false"].contains(word)
+      toks.push(Token(tok: if reserved { TSym(s: word) } else { TIdent(name: word) }, at: at))
+    } else if c == 34 {
+      i += 1
+      var body: List[Int] = []
+      loop {
+        if i >= cs.len() {
+          return Err(ParseError(message: "unterminated string", at: at, incomplete: true))
+        }
+        var d = cs[i]
+        i += 1
+        if d == 34 { break }
+        if d == 10 {
+          line += 1
+          start = i
+        }
+        if d == 92 and i < cs.len() {
+          d = cs[i]
+          i += 1
+          if d == 110 {
+            d = 10
+          } else if d == 116 {
+            d = 9
+          } else if d != 34 and d != 92 {
+            return Err(ParseError(message: "unknown escape in string", at: at, incomplete: false))
+          }
+        }
+        body.push(d)
+      }
+      toks.push(Token(tok: TStr(s: String.from_codes(body)), at: at))
+    } else {
+      var s = c.to_char()
+      if (c == 61 or c == 33) and i + 1 < cs.len() and cs[i + 1] == 61 { s = s + "=" }
+      if not "=!==+-*/<>(){}[],;:".contains(s) {
+        return Err(ParseError(message: "unexpected character `${s}`", at: at, incomplete: false))
+      }
+      toks.push(Token(tok: TSym(s: s), at: at))
+      i += s.len()
+    }
+  }
+  toks.push(Token(tok: TEnd, at: line * 1_000_000 + i - start + 1))
+  Ok(toks)
+}

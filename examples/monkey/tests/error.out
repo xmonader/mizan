@@ -1,0 +1,2 @@
+before
+error at 3:5: type mismatch: INTEGER + STRING

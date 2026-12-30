@@ -1,0 +1,191 @@
+// The tree-walking evaluator.
+module eval
+
+import ast.{Capture, Expr, FnInfo, Stmt}
+import parser.{Program}
+import value.{Key, RunError, Runtime, Value, binary, call_builtin, index, is_unset, to_key, truthy, type_name, unary}
+
+// Why evaluation stopped early. `?` carries both through every level.
+enum Stop {
+  Halted(error: RunError)
+  Returned(value: Value)
+}
+
+// One function activation.
+record Frame {
+  fns: List[FnInfo]
+  locals: List[Value]
+  free: List[Value]
+  me: Value
+  // Nesting of `eval` calls; a Mizan program may only recurse 10_000 deep.
+  depth: Int
+}
+
+const MAX_NESTING: Int = 3_000
+
+fn lift[T](r: Result[T, RunError]) -> Result[T, Stop] = match r {
+  Ok(v) => Ok(v)
+  Err(e) => Err(Halted(error: e))
+}
+
+fn fail[T](message: String, at: Int) -> Result[T, Stop] = Err(
+  Halted(error: RunError(message: message, at: at)),
+)
+
+fn known(v: Value, name: String, at: Int) -> Result[Value, Stop] {
+  if is_unset(v) { return fail("identifier not found: ${name}", at: at) }
+  Ok(v)
+}
+
+fn eval_expr(e: Expr, inout rt: Runtime, inout f: Frame) -> Result[Value, Stop] {
+  match e {
+    EInt(n: n) => Ok(VInt(n: n))
+    ELocal(slot: s, name: name, at: at) => known(f.locals[s], name: name, at: at)
+    EGlobal(slot: s, name: name, at: at) => known(rt.globals[s], name: name, at: at)
+    EFree(slot: s, name: name, at: at) => known(f.free[s], name: name, at: at)
+    ESelf => Ok(f.me)
+    EBuiltin(id: id) => Ok(VBuiltin(id: id))
+    EStr(s: s) => Ok(VStr(s: s))
+    EBool(b: b) => Ok(VBool(b: b))
+    EFn(id: id) => Ok(closure(id, f: f))
+    _ => {
+      f.depth += 1
+      let v = eval_compound(e, rt: inout rt, f: inout f)
+      f.depth -= 1
+      v
+    }
+  }
+}
+
+fn closure(id: Int, f: Frame) -> Value {
+  var free: List[Value] = []
+  for c in f.fns[id].captures {
+    match c {
+      FromLocal(slot: s) => free.push(f.locals[s])
+      FromFree(slot: s) => free.push(f.free[s])
+      FromSelf => free.push(f.me)
+    }
+  }
+  VFn(id: id, free: free)
+}
+
+fn eval_compound(e: Expr, inout rt: Runtime, inout f: Frame) -> Result[Value, Stop] {
+  if f.depth > MAX_NESTING { return fail("stack overflow", at: position(e)) }
+  match e {
+    EBinary(op: op, l: l, r: r, at: at) => {
+      let a = eval_expr(l, rt: inout rt, f: inout f)?
+      let b = eval_expr(r, rt: inout rt, f: inout f)?
+      lift(binary(op, l: a, r: b, at: at))
+    }
+    ECall(f: callee, args: args, at: at) => {
+      let target = eval_expr(callee, rt: inout rt, f: inout f)?
+      var values = eval_list(args, rt: inout rt, f: inout f)?
+      apply(target, args: values, rt: inout rt, f: inout f, at: at)
+    }
+    EIf(cond: cond, then: then, other: other) => {
+      let c = eval_expr(cond, rt: inout rt, f: inout f)?
+      if truthy(c) {
+        eval_block(then, rt: inout rt, f: inout f)
+      } else {
+        eval_block(other, rt: inout rt, f: inout f)
+      }
+    }
+    EUnary(op: op, x: x, at: at) => {
+      let v = eval_expr(x, rt: inout rt, f: inout f)?
+      lift(unary(op, x: v, at: at))
+    }
+    EIndex(x: x, index: i, at: at) => {
+      let a = eval_expr(x, rt: inout rt, f: inout f)?
+      let b = eval_expr(i, rt: inout rt, f: inout f)?
+      lift(index(a, i: b, at: at))
+    }
+    EArray(items: items) => Ok(VArray(items: eval_list(items, rt: inout rt, f: inout f)?))
+    EHash(pairs: pairs, at: at) => {
+      var map: Map[Key, Value] = Map.empty()
+      for (k, v) in pairs {
+        let key = eval_expr(k, rt: inout rt, f: inout f)?
+        let value = eval_expr(v, rt: inout rt, f: inout f)?
+        map[lift(to_key(key, at: at))?] = value
+      }
+      Ok(VHash(map: map))
+    }
+    _ => eval_expr(e, rt: inout rt, f: inout f)
+  }
+}
+
+fn position(e: Expr) -> Int = match e {
+  EBinary(op: _, l: _, r: _, at: at) => at
+  ECall(f: _, args: _, at: at) => at
+  EUnary(op: _, x: _, at: at) => at
+  EIndex(x: _, index: _, at: at) => at
+  EHash(pairs: _, at: at) => at
+  _ => 0
+}
+
+fn eval_list(items: List[Expr], inout rt: Runtime, inout f: Frame) -> Result[List[Value], Stop] {
+  var out: List[Value] = []
+  for x in items {
+    out.push(eval_expr(x, rt: inout rt, f: inout f)?)
+  }
+  Ok(out)
+}
+
+fn apply(target: Value, args: List[Value], inout rt: Runtime, inout f: Frame, at: Int) -> Result[Value, Stop] {
+  match target {
+    VFn(id: id, free: free) => {
+      let info = f.fns[id]
+      if args.len() != info.params {
+        return fail("wrong number of arguments: want=${info.params}, got=${args.len()}", at: at)
+      }
+      if f.depth > MAX_NESTING { return fail("stack overflow", at: at) }
+      var locals = args
+      while locals.len() < info.locals {
+        locals.push(VUnset)
+      }
+      var inner = Frame(fns: f.fns, locals: locals, free: free, me: target, depth: f.depth + 1)
+      match eval_block(info.body, rt: inout rt, f: inout inner) {
+        Err(Returned(value: v)) => Ok(v)
+        other => other
+      }
+    }
+    VBuiltin(id: id) => lift(call_builtin(id, args: args, rt: inout rt, at: at))
+    _ => fail("not a function: ${type_name(target)}", at: at)
+  }
+}
+
+// The value of a block is that of its last statement when it is an expression.
+fn eval_block(stmts: List[Stmt], inout rt: Runtime, inout f: Frame) -> Result[Value, Stop] {
+  var last = VNull
+  for s in stmts {
+    match s {
+      SExpr(value: e) => { last = eval_expr(e, rt: inout rt, f: inout f)? }
+      SLetLocal(slot: slot, value: e) => {
+        let v = eval_expr(e, rt: inout rt, f: inout f)?
+        f.locals[slot] = v
+        last = VNull
+      }
+      SLetGlobal(slot: slot, value: e) => {
+        let v = eval_expr(e, rt: inout rt, f: inout f)?
+        rt.globals[slot] = v
+        last = VNull
+      }
+      SReturn(value: e) => {
+        let v = eval_expr(e, rt: inout rt, f: inout f)?
+        return Err(Returned(value: v))
+      }
+    }
+  }
+  Ok(last)
+}
+
+pub fn evaluate(prog: Program, stmts: List[Stmt], inout rt: Runtime) -> Result[Value, RunError] {
+  while rt.globals.len() < prog.globals.len() {
+    rt.globals.push(VUnset)
+  }
+  var f = Frame(fns: prog.fns, locals: [], free: [], me: VNull, depth: 0)
+  match eval_block(stmts, rt: inout rt, f: inout f) {
+    Ok(v) => Ok(v)
+    Err(Returned(value: v)) => Ok(v)
+    Err(Halted(error: e)) => Err(e)
+  }
+}

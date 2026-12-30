@@ -1,0 +1,212 @@
+// The stack machine. Calls do not use the Mizan stack, so Monkey code can recurse deeply.
+module vm
+
+import ast.{Capture, FnInfo, Stmt}
+import compiler.{Instr, compile_body, compile_functions}
+import parser.{Program}
+import value.{Key, RunError, Runtime, Value, binary, call_builtin, index, is_unset, to_key, truthy, type_name, unary}
+
+// What a caller needs back when a function returns.
+record Saved {
+  code: List[Instr]
+  pc: Int
+  base: Int
+  free: List[Value]
+  me: Value
+}
+
+record Machine {
+  stack: List[Value]
+  frames: List[Saved]
+  code: List[Instr]
+  pc: Int
+  // The stack index of local slot 0.
+  base: Int
+  free: List[Value]
+  me: Value
+}
+
+const MAX_FRAMES: Int = 100_000
+
+fn trap[T](message: String, at: Int) -> Result[T, RunError] = Err(
+  RunError(message: message, at: at),
+)
+
+impl Machine {
+  fn push(inout self, v: Value) {
+    self.stack.push(v)
+  }
+
+  // Reading and then dropping is cheaper than `pop().or(..)`, which builds an `Option`.
+  fn pop(inout self) -> Value {
+    let v = self.stack[self.stack.len() - 1]
+    self.stack.pop()
+    v
+  }
+
+  fn load(inout self, v: Value, name: String, at: Int) -> Result[Unit, RunError] {
+    if is_unset(v) { return trap("identifier not found: ${name}", at: at) }
+    self.stack.push(v)
+    Ok(())
+  }
+
+  fn take(inout self, count: Int) -> List[Value] {
+    let from = self.stack.len() - count
+    var items: List[Value] = []
+    var i = from
+    while i < self.stack.len() {
+      items.push(self.stack[i])
+      i += 1
+    }
+    self.drop_to(from)
+    items
+  }
+
+  fn drop_to(inout self, len: Int) {
+    while self.stack.len() > len {
+      self.stack.pop()
+    }
+  }
+
+  fn call(
+    inout self,
+    argc: Int,
+    fns: List[FnInfo],
+    code: List[List[Instr]],
+    inout rt: Runtime,
+    at: Int,
+  ) -> Result[Unit, RunError] {
+    let slot = self.stack.len() - argc - 1
+    let target = self.stack[slot]
+    match target {
+      VFn(id: id, free: free) => {
+        let info = fns[id]
+        if argc != info.params {
+          return trap("wrong number of arguments: want=${info.params}, got=${argc}", at: at)
+        }
+        if self.frames.len() >= MAX_FRAMES { return trap("stack overflow", at: at) }
+        self.frames.push(
+          Saved(code: self.code, pc: self.pc, base: self.base, free: self.free, me: self.me),
+        )
+        self.code = code[id]
+        self.pc = 0
+        self.base = slot + 1
+        self.free = free
+        self.me = target
+        var missing = info.locals - argc
+        while missing > 0 {
+          self.stack.push(VUnset)
+          missing -= 1
+        }
+        Ok(())
+      }
+      VBuiltin(id: id) => {
+        let args = self.take(argc)
+        self.stack.pop()
+        self.push(call_builtin(id, args: args, rt: inout rt, at: at)?)
+        Ok(())
+      }
+      _ => trap("not a function: ${type_name(target)}", at: at)
+    }
+  }
+
+  fn closure(inout self, id: Int, fns: List[FnInfo]) {
+    var free: List[Value] = []
+    for c in fns[id].captures {
+      match c {
+        FromLocal(slot: s) => free.push(self.stack[self.base + s])
+        FromFree(slot: s) => free.push(self.free[s])
+        FromSelf => free.push(self.me)
+      }
+    }
+    self.stack.push(VFn(id: id, free: free))
+  }
+
+  fn hash(inout self, count: Int, at: Int) -> Result[Unit, RunError] {
+    let items = self.take(count * 2)
+    var map: Map[Key, Value] = Map.empty()
+    var i = 0
+    while i < items.len() {
+      map[to_key(items[i], at: at)?] = items[i + 1]
+      i += 2
+    }
+    self.push(VHash(map: map))
+    Ok(())
+  }
+}
+
+pub fn execute(prog: Program, stmts: List[Stmt], inout rt: Runtime, inout code: List[List[Instr]]) -> Result[Value, RunError] {
+  compile_functions(prog, code: inout code)
+  while rt.globals.len() < prog.globals.len() {
+    rt.globals.push(VUnset)
+  }
+  let fns = prog.fns
+  var m = Machine(
+    stack: [],
+    frames: [],
+    code: compile_body(stmts),
+    pc: 0,
+    base: 0,
+    free: [],
+    me: VNull,
+  )
+  loop {
+    let instr = m.code[m.pc]
+    m.pc += 1
+    match instr {
+      ILocal(slot: s, name: name, at: at) => m.load(m.stack[m.base + s], name: name, at: at)?
+      IInt(n: n) => m.push(VInt(n: n))
+      IBinary(op: op, at: at) => {
+        let r = m.pop()
+        let l = m.pop()
+        m.push(binary(op, l: l, r: r, at: at)?)
+      }
+      IJumpIfFalse(target: t) => if not truthy(m.pop()) { m.pc = t }
+      IJump(target: t) => { m.pc = t }
+      ICall(args: n, at: at) => m.call(n, fns: fns, code: code, rt: inout rt, at: at)?
+      IReturn => {
+        let result = m.pop()
+        match m.frames.pop() {
+          None => return Ok(result)
+          Some(saved) => {
+            m.drop_to(m.base - 1)
+            m.code = saved.code
+            m.pc = saved.pc
+            m.base = saved.base
+            m.free = saved.free
+            m.me = saved.me
+            m.push(result)
+          }
+        }
+      }
+      IGlobal(slot: s, name: name, at: at) => m.load(rt.globals[s], name: name, at: at)?
+      IFree(slot: s, name: name, at: at) => m.load(m.free[s], name: name, at: at)?
+      ISelf => m.push(m.me)
+      IStr(s: s) => m.push(VStr(s: s))
+      IBool(b: b) => m.push(VBool(b: b))
+      INull => m.push(VNull)
+      IBuiltin(id: id) => m.push(VBuiltin(id: id))
+      ISetLocal(slot: s) => {
+        let v = m.pop()
+        m.stack[m.base + s] = v
+      }
+      ISetGlobal(slot: s) => { rt.globals[s] = m.pop() }
+      IUnary(op: op, at: at) => {
+        let x = m.pop()
+        m.push(unary(op, x: x, at: at)?)
+      }
+      IArray(count: n) => {
+        let items = m.take(n)
+        m.push(VArray(items: items))
+      }
+      IHash(count: n, at: at) => m.hash(n, at: at)?
+      IIndex(at: at) => {
+        let i = m.pop()
+        let x = m.pop()
+        m.push(index(x, i: i, at: at)?)
+      }
+      IClosure(id: id) => m.closure(id, fns: fns)
+      IPop => m.pop()
+    }
+  }
+}
