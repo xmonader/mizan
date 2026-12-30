@@ -325,7 +325,7 @@ fn tom_scalar(inout p: TomCur) -> Result[Toml, TomFail] {
   let word = String.from_codes(t)
   if word == "true" { return Ok(TomlBool(b: true)) }
   if word == "false" { return Ok(TomlBool(b: false)) }
-  let parsed = if t.len() > 4 and tom_is_digit(t[0]) and t[4] == 45 {
+  let parsed = if t.len() > 4 and tom_field(t, at: 0, count: 4) >= 0 and t[4] == 45 {
     tom_datetime(t)
   } else if t.len() > 2 and tom_is_digit(t[0]) and t[2] == 58 {
     tom_local_time(t)
