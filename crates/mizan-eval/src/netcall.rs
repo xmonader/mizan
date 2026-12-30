@@ -530,7 +530,9 @@ impl<'a> Interp<'a> {
     fn udp_recv(&mut self, o: &NetObj, n: usize, span: Span) -> R<'a, Value<'a>> {
         let Obj::Udp(u, _) = &o.obj else { return Ok(closed()) };
         let mut p = Poll::new(o);
-        let mut buf = vec![0u8; n];
+        // Windows fails a receive that is shorter than the datagram (`WSAEMSGSIZE`) where Unix
+        // truncates it, so there the buffer holds any datagram and the excess is cut off here.
+        let mut buf = vec![0u8; if cfg!(windows) { n.max(1 << 16) } else { n }];
         loop {
             let (r, fd) = match u.borrow().as_ref() {
                 None => return Ok(closed()),
@@ -538,7 +540,7 @@ impl<'a> Interp<'a> {
             };
             match r {
                 Ok((k, from)) => {
-                    let d = &buf[..k];
+                    let d = &buf[..k.min(n)];
                     let fields = vec![(Rc::from("from"), string(from.to_string())), (Rc::from("data"), bytes(d.to_vec())), (Rc::from("text"), text(d))];
                     return Ok(ok(Value::Record(Rc::new(Rec { name: "Datagram".into(), fields }))));
                 }
@@ -548,6 +550,9 @@ impl<'a> Interp<'a> {
                     }
                 }
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                // Windows reports an ICMP "port unreachable" for an earlier send on the next
+                // receive; Unix does not for an unconnected socket.
+                Err(e) if cfg!(windows) && e.kind() == ErrorKind::ConnectionReset => {}
                 Err(e) => return Ok(io_err("recv_from", &e)),
             }
         }
