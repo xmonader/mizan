@@ -1,0 +1,235 @@
+// sql.db: what a database connection does, transactions and migrations.
+module db
+
+import error.{SqlError, SqlKind}
+import value.{Value, Row, Rows}
+import std.crypto.{Sha256}
+import std.encoding.{Hex}
+
+pub enum Isolation {
+  // Whatever the database does when not told.
+  DefaultIsolation
+  ReadCommitted
+  RepeatableRead
+  Serializable
+}
+
+// A connection to a database. Statements are constant text with `$1`, `$2`, ... for the
+// parameters, in order; values are never written into the text.
+pub trait Database {
+  // Runs a statement and gives the number of rows it changed (0 where that means nothing).
+  fn execute(inout self, statement: String, params: List[Value]) -> Result[Int, SqlError]
+
+  // Runs a statement and gives all its rows.
+  fn query(inout self, statement: String, params: List[Value]) -> Result[Rows, SqlError]
+
+  fn begin(inout self, isolation: Isolation) -> Result[Unit, SqlError]
+
+  // An `Err` means the transaction did not commit, except for `SqlLost` and `SqlTimeout`,
+  // where that is not known.
+  fn commit(inout self) -> Result[Unit, SqlError]
+
+  fn rollback(inout self) -> Result[Unit, SqlError]
+
+  fn in_transaction(self) -> Bool
+
+  // A function that gives the connection up, so that an open transaction cannot commit. It is
+  // for code that leaves a transaction in a way it cannot run statements in: a panic.
+  fn aborter(self) -> fn() -> Unit
+
+  // The one row of the result: an error when there is none or more than one.
+  fn query_one(inout self, statement: String, params: List[Value]) -> Result[Row, SqlError] {
+    let rows = self.query(statement, params: params)?
+    if rows.len() != 1 { return Err(SqlError.usage("expected one row, got ${rows.len()}")) }
+    Ok(rows.row(0))
+  }
+
+  // The row, if there is one; an error when there are several.
+  fn query_opt(inout self, statement: String, params: List[Value]) -> Result[Option[Row], SqlError] {
+    let rows = self.query(statement, params: params)?
+    if rows.len() > 1 { return Err(SqlError.usage("expected at most one row, got ${rows.len()}")) }
+    if rows.len() == 0 { return Ok(None) }
+    Ok(Some(rows.row(0)))
+  }
+}
+
+// The work of a transaction: a record holds what it needs, `run` does it. (A closure cannot do
+// this, because a function type cannot take the connection as `inout`.)
+pub trait Transaction {
+  type Db
+  type Output
+  fn run(self, inout db: Self.Db) -> Result[Self.Output, SqlError]
+}
+
+// Closes the connection if a panic goes through a transaction.
+resource record SqGuard {
+  armed: Bool
+  abort: fn() -> Unit
+  drop {
+    if self.armed { self.abort() }
+  }
+}
+
+// Runs `work` in a transaction: commits when it returns `Ok`, rolls back when it returns `Err`,
+// and gives the connection up when it panics, which rolls back on the server. Transactions do
+// not nest.
+pub fn transaction[D: Database, T: Transaction[Db = D]](inout db: D, work: T) -> Result[T.Output, SqlError] = transaction_with(
+  inout db,
+  work: work,
+  isolation: DefaultIsolation,
+)
+
+pub fn transaction_with[D: Database, T: Transaction[Db = D]](
+  inout db: D,
+  work: T,
+  isolation: Isolation,
+) -> Result[T.Output, SqlError] {
+  if db.in_transaction() { return Err(SqlError.usage("a transaction is already open")) }
+  db.begin(isolation)?
+  var guard = SqGuard(armed: true, abort: db.aborter())
+  let result = work.run(inout db)
+  guard.armed = false
+  sq_end(inout db, result: result)
+}
+
+// `transaction_with`, run again up to `attempts` times in all while the error is one that
+// running again can cure (`SqlError.is_retryable`). `work` must be safe to run twice: what it
+// does outside the database is done again.
+pub fn retrying_transaction[D: Database, T: Transaction[Db = D]](
+  inout db: D,
+  work: T,
+  isolation: Isolation,
+  attempts: Int,
+) -> Result[T.Output, SqlError] {
+  var left = attempts
+  while true {
+    left -= 1
+    match transaction_with(inout db, work: work, isolation: isolation) {
+      Ok(value) => return Ok(value)
+      Err(e) => { if left <= 0 or not e.is_retryable() { return Err(e) } }
+    }
+  }
+  Err(SqlError.usage("unreachable"))
+}
+
+// One step of the schema. `statements` run in order, in one transaction with the record of the
+// step.
+pub record Migration {
+  version: Int
+  name: String
+  statements: List[String]
+}
+
+impl Migration {
+  pub fn checksum(self) -> String {
+    var h = Sha256.new()
+    for s in self.statements {
+      h.update(Bytes.from_text("${s.len()}:"))
+      h.update(Bytes.from_text(s))
+    }
+    Hex.encode(h.finish())
+  }
+}
+
+// One migration in its own transaction. The record goes in first: a second program migrating at
+// the same time waits there on the primary key and then fails, so no step runs twice.
+fn sq_statements[D: Database](inout db: D, step: Migration) -> Result[Unit, SqlError] {
+  let _ = db.execute(
+    "INSERT INTO mizan_migrations (version, name, checksum) VALUES ($1, $2, $3)",
+    params: [SqlInt(n: step.version), SqlText(s: step.name), SqlText(s: step.checksum())],
+  )?
+  for s in step.statements {
+    let _ = db.execute(s, params: [])?
+  }
+  Ok(())
+}
+
+fn sq_apply[D: Database](inout db: D, step: Migration) -> Result[Unit, SqlError] {
+  if db.in_transaction() { return Err(SqlError.usage("a transaction is already open")) }
+  db.begin(DefaultIsolation)?
+  var guard = SqGuard(armed: true, abort: db.aborter())
+  let done = sq_statements(inout db, step: step)
+  guard.armed = false
+  sq_end(inout db, result: done)
+}
+
+// Commits after `Ok`, rolls back after `Err`.
+fn sq_end[D: Database, T](inout db: D, result: Result[T, SqlError]) -> Result[T, SqlError] {
+  match result {
+    Ok(value) => {
+      db.commit()?
+      Ok(value)
+    }
+    Err(e) => {
+      // The first error is the one to report; a connection that cannot roll back is unusable.
+      let rolled = db.rollback()
+      if rolled.is_err() { db.aborter()() }
+      Err(e)
+    }
+  }
+}
+
+fn sq_fail(message: String) -> SqlError = SqlError.new(SqlMigration, message: message)
+
+// The versions recorded as applied, with their checksums.
+fn sq_applied[D: Database](inout db: D) -> Result[Map[Int, String], SqlError] {
+  let rows = db.query("SELECT version, checksum FROM mizan_migrations ORDER BY version", params: [])?
+  var seen: Map[Int, String] = Map.from([])
+  for r in rows.all() {
+    seen.insert(r.int("version")?, r.text("checksum")?)
+  }
+  Ok(seen)
+}
+
+// Brings the schema up to date: runs, in order, each migration that is not yet recorded in the
+// table `mizan_migrations`, and returns the versions it ran. Versions must be positive and
+// strictly increasing. It refuses a migration that changed since it ran, a new one older than
+// one already applied, and a database that has versions the list does not.
+pub fn migrate[D: Database](inout db: D, migrations: List[Migration]) -> Result[List[Int], SqlError] {
+  var last = 0
+  for m in migrations {
+    if m.version <= last {
+      return Err(
+        sq_fail("migration versions must be positive and increasing: ${m.version} after ${last}"),
+      )
+    }
+    last = m.version
+  }
+  let create = "CREATE TABLE IF NOT EXISTS mizan_migrations (version BIGINT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL)"
+  // Two programs creating it at once can make one of them fail; the table is there by then.
+  if db.execute(create, params: []).is_err() { let _ = db.execute(create, params: [])? }
+  var seen = sq_applied(inout db)?
+  var newest = 0
+  for v in seen.keys() {
+    if not migrations.any(fn(m) => m.version == v) {
+      return Err(sq_fail("the database has migration ${v}, which this program does not know"))
+    }
+    if v > newest { newest = v }
+  }
+  var ran: List[Int] = []
+  for m in migrations {
+    match seen.get(m.version) {
+      Some(sum) => {
+        if sum != m.checksum() {
+          return Err(sq_fail("migration ${m.version} (${m.name}) changed after it was applied"))
+        }
+      }
+      None => {
+        if m.version < newest {
+          return Err(
+            sq_fail("migration ${m.version} (${m.name}) is older than ${newest}, which is applied"),
+          )
+        }
+        match sq_apply(inout db, step: m) {
+          Ok(_) => ran.push(m.version)
+          Err(e) => {
+            // Another program may have applied it meanwhile.
+            let now = sq_applied(inout db)?
+            if now.get(m.version) != Some(m.checksum()) { return Err(e) }
+          }
+        }
+      }
+    }
+  }
+  Ok(ran)
+}

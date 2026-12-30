@@ -1,0 +1,286 @@
+// sql.value: values, rows and typed access to them.
+module value
+
+import error.{SqlError}
+import std.decimal.{Decimal}
+import std.json.{Json}
+import std.time.{Instant}
+
+// One SQL value. A timestamp is microseconds since 1970-01-01T00:00:00Z; a date, a UUID, an
+// array and any other type a database package has no variant for is `SqlText` in the text form
+// of the database.
+pub enum Value {
+  SqlNull
+  SqlBool(b: Bool)
+  SqlInt(n: Int)
+  SqlFloat(x: Float64)
+  SqlDecimal(d: Decimal)
+  SqlText(s: String)
+  SqlBytes(data: Bytes)
+  SqlTimestamp(micros: Int)
+  SqlJson(text: String)
+}
+
+impl Value {
+  pub fn null() -> Value = SqlNull
+
+  pub fn opt_bool(b: Option[Bool]) -> Value = match b {
+    Some(x) => SqlBool(b: x)
+    None => SqlNull
+  }
+
+  pub fn opt_int(n: Option[Int]) -> Value = match n {
+    Some(x) => SqlInt(n: x)
+    None => SqlNull
+  }
+
+  pub fn opt_float(n: Option[Float64]) -> Value = match n {
+    Some(x) => SqlFloat(x: x)
+    None => SqlNull
+  }
+
+  pub fn opt_text(s: Option[String]) -> Value = match s {
+    Some(x) => SqlText(s: x)
+    None => SqlNull
+  }
+
+  pub fn bool(b: Bool) -> Value = SqlBool(b: b)
+
+  pub fn int(n: Int) -> Value = SqlInt(n: n)
+
+  pub fn float(x: Float64) -> Value = SqlFloat(x: x)
+
+  pub fn decimal(d: Decimal) -> Value = SqlDecimal(d: d)
+
+  pub fn text(s: String) -> Value = SqlText(s: s)
+
+  pub fn bytes(data: Bytes) -> Value = SqlBytes(data: data)
+
+  pub fn timestamp(at: Instant) -> Value = SqlTimestamp(micros: at.unix_millis * 1000)
+
+  pub fn timestamp_micros(micros: Int) -> Value = SqlTimestamp(micros: micros)
+
+  pub fn json(doc: Json) -> Value = SqlJson(text: doc.stringify())
+
+  pub fn is_null(self) -> Bool = match self {
+    SqlNull => true
+    _ => false
+  }
+
+  pub fn kind_name(self) -> String = match self {
+    SqlNull => "null"
+    SqlBool(..) => "bool"
+    SqlInt(..) => "int"
+    SqlFloat(..) => "float"
+    SqlDecimal(..) => "decimal"
+    SqlText(..) => "text"
+    SqlBytes(..) => "bytes"
+    SqlTimestamp(..) => "timestamp"
+    SqlJson(..) => "json"
+  }
+}
+
+fn sv_mismatch(column: String, want: String, v: Value) -> SqlError = SqlError.usage(
+  "column `" + column + "` is " + v.kind_name() + ", not " + want,
+)
+
+// One row of a result. Each typed method fails on a column that is absent or ambiguous, on a
+// value of another type and on NULL; the `opt_` forms give `None` for NULL.
+pub record Row {
+  columns: List[String]
+  values: List[Value]
+}
+
+impl Row {
+  pub fn index(self, name: String) -> Result[Int, SqlError] {
+    var found = -1
+    for i in self.columns.indices {
+      if self.columns[i] == name {
+        if found >= 0 { return Err(SqlError.usage("column name `" + name + "` is ambiguous")) }
+        found = i
+      }
+    }
+    if found < 0 { return Err(SqlError.usage("no column `" + name + "`")) }
+    Ok(found)
+  }
+
+  pub fn get(self, name: String) -> Result[Value, SqlError] {
+    let i = self.index(name)?
+    Ok(self.values[i])
+  }
+
+  pub fn get_at(self, i: Int) -> Result[Value, SqlError] {
+    if i < 0 or i >= self.values.len() {
+      return Err(SqlError.usage("no column ${i}: the row has ${self.values.len()}"))
+    }
+    Ok(self.values[i])
+  }
+
+  pub fn is_null(self, name: String) -> Result[Bool, SqlError] = Ok(self.get(name)?.is_null())
+
+  pub fn bool(self, name: String) -> Result[Bool, SqlError] {
+    let v = self.get(name)?
+    match v {
+      SqlBool(b: b) => Ok(b)
+      _ => Err(sv_mismatch(name, want: "bool", v: v))
+    }
+  }
+
+  pub fn int(self, name: String) -> Result[Int, SqlError] {
+    let v = self.get(name)?
+    match v {
+      SqlInt(n: n) => Ok(n)
+      _ => Err(sv_mismatch(name, want: "int", v: v))
+    }
+  }
+
+  // Also takes an int.
+  pub fn float(self, name: String) -> Result[Float64, SqlError] {
+    let v = self.get(name)?
+    match v {
+      SqlFloat(x: x) => Ok(x)
+      SqlInt(n: n) => Ok(n.to_float())
+      _ => Err(sv_mismatch(name, want: "float", v: v))
+    }
+  }
+
+  // Also takes an int.
+  pub fn decimal(self, name: String) -> Result[Decimal, SqlError] {
+    let v = self.get(name)?
+    match v {
+      SqlDecimal(d: d) => Ok(d)
+      SqlInt(n: n) => Ok(Decimal.from(n))
+      _ => Err(sv_mismatch(name, want: "decimal", v: v))
+    }
+  }
+
+  pub fn text(self, name: String) -> Result[String, SqlError] {
+    let v = self.get(name)?
+    match v {
+      SqlText(s: s) => Ok(s)
+      _ => Err(sv_mismatch(name, want: "text", v: v))
+    }
+  }
+
+  pub fn bytes(self, name: String) -> Result[Bytes, SqlError] {
+    let v = self.get(name)?
+    match v {
+      SqlBytes(data: b) => Ok(b)
+      _ => Err(sv_mismatch(name, want: "bytes", v: v))
+    }
+  }
+
+  pub fn timestamp_micros(self, name: String) -> Result[Int, SqlError] {
+    let v = self.get(name)?
+    match v {
+      SqlTimestamp(micros: t) => Ok(t)
+      _ => Err(sv_mismatch(name, want: "timestamp", v: v))
+    }
+  }
+
+  // An `Instant` holds milliseconds: the microseconds below are cut off (toward the past).
+  pub fn timestamp(self, name: String) -> Result[Instant, SqlError] {
+    let t = self.timestamp_micros(name)?
+    var ms = t / 1000
+    if t % 1000 < 0 { ms -= 1 }
+    Ok(Instant(unix_millis: ms))
+  }
+
+  pub fn json(self, name: String) -> Result[Json, SqlError] {
+    let v = self.get(name)?
+    match v {
+      SqlJson(text: s) => match Json.parse(s) {
+        Ok(j) => Ok(j)
+        Err(e) => Err(SqlError.usage("column `" + name + "`: " + e.message))
+      }
+      _ => Err(sv_mismatch(name, want: "json", v: v))
+    }
+  }
+
+  pub fn opt_bool(self, name: String) -> Result[Option[Bool], SqlError] {
+    if self.is_null(name)? { return Ok(None) }
+    Ok(Some(self.bool(name)?))
+  }
+
+  pub fn opt_int(self, name: String) -> Result[Option[Int], SqlError] {
+    if self.is_null(name)? { return Ok(None) }
+    Ok(Some(self.int(name)?))
+  }
+
+  pub fn opt_float(self, name: String) -> Result[Option[Float64], SqlError] {
+    if self.is_null(name)? { return Ok(None) }
+    Ok(Some(self.float(name)?))
+  }
+
+  pub fn opt_decimal(self, name: String) -> Result[Option[Decimal], SqlError] {
+    if self.is_null(name)? { return Ok(None) }
+    Ok(Some(self.decimal(name)?))
+  }
+
+  pub fn opt_text(self, name: String) -> Result[Option[String], SqlError] {
+    if self.is_null(name)? { return Ok(None) }
+    Ok(Some(self.text(name)?))
+  }
+
+  pub fn opt_bytes(self, name: String) -> Result[Option[Bytes], SqlError] {
+    if self.is_null(name)? { return Ok(None) }
+    Ok(Some(self.bytes(name)?))
+  }
+
+  pub fn opt_timestamp(self, name: String) -> Result[Option[Instant], SqlError] {
+    if self.is_null(name)? { return Ok(None) }
+    Ok(Some(self.timestamp(name)?))
+  }
+
+  pub fn opt_json(self, name: String) -> Result[Option[Json], SqlError] {
+    if self.is_null(name)? { return Ok(None) }
+    Ok(Some(self.json(name)?))
+  }
+}
+
+// The rows of one result, in the order the database gave them.
+pub record Rows {
+  columns: List[String]
+  items: List[List[Value]]
+}
+
+impl Rows {
+  pub fn empty() -> Rows = Rows(columns: [], items: [])
+
+  pub fn len(self) -> Int = self.items.len()
+
+  pub fn is_empty(self) -> Bool = self.items.is_empty()
+
+  // Row `i`; panics when there is none, as indexing a list does.
+  pub fn row(self, i: Int) -> Row = Row(columns: self.columns, values: self.items[i])
+
+  pub fn all(self) -> List[Row] = self.items.map(
+    fn(values) => Row(columns: self.columns, values: values),
+  )
+}
+
+// Turns a Mizan value into a parameter: `[name.to_sql(), age.to_sql()]`. For an `Option`, where
+// `None` is NULL, use `Value.opt_int`, `Value.opt_text` and so on.
+pub trait ToSql {
+  fn to_sql(self) -> Value
+}
+
+impl ToSql for Int {
+  fn to_sql(self) -> Value = SqlInt(n: self)
+}
+
+impl ToSql for Bool {
+  fn to_sql(self) -> Value = SqlBool(b: self)
+}
+
+impl ToSql for Float64 {
+  fn to_sql(self) -> Value = SqlFloat(x: self)
+}
+
+impl ToSql for String {
+  fn to_sql(self) -> Value = SqlText(s: self)
+}
+
+impl ToSql for Bytes {
+  fn to_sql(self) -> Value = SqlBytes(data: self)
+}

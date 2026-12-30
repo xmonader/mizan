@@ -1,0 +1,193 @@
+// sql.check: tests of transactions and migrations against a database kept in memory, which
+// records what it is asked to do.
+module check
+
+import db.{Database, Transaction, Migration, transaction, retrying_transaction, migrate, Isolation}
+import error.{SqlError, SqlKind}
+import value.{Value, Row, Rows, ToSql}
+import std.json.{Json}
+
+record Fake {
+  log: List[String]
+  open: Bool
+  applied: List[(Int, String)]
+  // How many were recorded when the transaction began.
+  mark: Int
+  // Commits that fail with a serialization error before one succeeds.
+  conflicts: Int
+}
+
+fn fake() -> Fake = Fake(log: [], open: false, applied: [], mark: 0, conflicts: 0)
+
+impl Database for Fake {
+  fn execute(inout self, statement: String, params: List[Value]) -> Result[Int, SqlError] {
+    self.log.push(statement)
+    if statement == "boom" { return Err(SqlError.server("42601", message: "boom", detail: "")) }
+    if statement.starts_with("INSERT INTO mizan_migrations") {
+      match (params[0], params[2]) {
+        (SqlInt(n: n), SqlText(s: s)) => self.applied.push((n, s))
+        _ => {}
+      }
+    }
+    Ok(1)
+  }
+
+  fn query(inout self, statement: String, params: List[Value]) -> Result[Rows, SqlError] {
+    Ok(
+      Rows(
+        columns: ["version", "checksum"],
+        items: self.applied.map(fn(a) => [SqlInt(n: a.0), SqlText(s: a.1)]),
+      ),
+    )
+  }
+
+  fn begin(inout self, isolation: Isolation) -> Result[Unit, SqlError] {
+    self.log.push("begin")
+    self.open = true
+    self.mark = self.applied.len()
+    Ok(())
+  }
+
+  fn commit(inout self) -> Result[Unit, SqlError] {
+    self.open = false
+    if self.conflicts > 0 {
+      self.conflicts -= 1
+      return Err(SqlError.server("40001", message: "conflict", detail: ""))
+    }
+    self.log.push("commit")
+    Ok(())
+  }
+
+  fn rollback(inout self) -> Result[Unit, SqlError] {
+    self.log.push("rollback")
+    self.open = false
+    self.applied = self.applied.take(self.mark)
+    Ok(())
+  }
+
+  fn in_transaction(self) -> Bool = self.open
+
+  fn aborter(self) -> fn() -> Unit = fn() => ()
+}
+
+record Say {
+  statement: String
+}
+
+impl Transaction for Say {
+  type Db = Fake
+  type Output = Int
+
+  fn run(self, inout db: Fake) -> Result[Int, SqlError] = db.execute(self.statement, params: [])
+}
+
+test "a transaction commits or rolls back" {
+  var d = fake()
+  let r1 = transaction(inout d, work: Say(statement: "a"))
+  assert r1.is_ok()
+  assert d.log == ["begin", "a", "commit"]
+  d.log = []
+  let r2 = transaction(inout d, work: Say(statement: "boom"))
+  assert r2.is_err()
+  assert d.log == ["begin", "boom", "rollback"]
+  d.open = true
+  d.log = []
+  let r3 = transaction(inout d, work: Say(statement: "a"))
+  assert r3.is_err()
+  assert d.log.is_empty()
+}
+
+test "only what running again can cure is retried" {
+  var d = fake()
+  d.conflicts = 2
+  let r4 = retrying_transaction(
+    inout d,
+    work: Say(statement: "a"),
+    isolation: Serializable,
+    attempts: 3,
+  )
+  assert r4.is_ok()
+  assert d.log == ["begin", "a", "begin", "a", "begin", "a", "commit"]
+  d.conflicts = 2
+  let r5 = retrying_transaction(
+    inout d,
+    work: Say(statement: "a"),
+    isolation: Serializable,
+    attempts: 2,
+  )
+  assert r5.is_err()
+  d.log = []
+  d.conflicts = 0
+  let r6 = retrying_transaction(
+    inout d,
+    work: Say(statement: "boom"),
+    isolation: Serializable,
+    attempts: 5,
+  )
+  assert r6.is_err()
+  assert d.log == ["begin", "boom", "rollback"]
+}
+
+test "migrations run once, in order" {
+  var d = fake()
+  let one = Migration(version: 1, name: "one", statements: ["a"])
+  let two = Migration(version: 2, name: "two", statements: ["b", "c"])
+  let r7 = migrate(inout d, migrations: [one])
+  assert r7.or([]) == [1]
+  let r8 = migrate(inout d, migrations: [one, two])
+  assert r8.or([]) == [2]
+  d.log = []
+  let r9 = migrate(inout d, migrations: [one, two])
+  assert r9.is_ok()
+  assert d.log.len() == 1
+  let bad = Migration(version: 3, name: "bad", statements: ["boom"])
+  let r10 = migrate(inout d, migrations: [one, two, bad])
+  assert r10.is_err()
+  assert d.log.contains("rollback")
+  let r11 = migrate(inout d, migrations: [two, one])
+  assert r11.is_err()
+  let r12 = migrate(inout d, migrations: [Migration(version: 0, name: "zero", statements: [])])
+  assert r12.is_err()
+  let r13 = migrate(inout d, migrations: [one])
+  assert r13.is_err()
+  let r14 = migrate(
+    inout d,
+    migrations: [Migration(version: 1, name: "one", statements: ["changed"]), two],
+  )
+  assert r14.is_err()
+}
+
+test "rows by name and position" {
+  let row = Row(
+    columns: ["a", "b", "a", "j"],
+    values: [SqlInt(n: 1), SqlNull, SqlInt(n: 2), SqlJson(text: "[1]")],
+  )
+  assert row.int("b").is_err()
+  assert row.int("a").is_err()
+  assert row.int("c").is_err()
+  assert row.opt_int("b") == Ok(None)
+  assert row.get_at(2) == Ok(SqlInt(n: 2))
+  assert row.get_at(4).is_err()
+  assert row.get_at(-1).is_err()
+  assert row.text("j").is_err()
+  assert row.json("j").is_ok()
+  let at = Row(columns: ["t"], values: [SqlTimestamp(micros: -1)]).timestamp("t")
+  assert at.map(fn(i) => i.unix_millis) == Ok(-1)
+}
+
+test "what can be retried" {
+  assert SqlError.server("40P01", message: "", detail: "").is_retryable()
+  assert SqlError.new(SqlUnreachable, message: "").is_retryable()
+  assert not SqlError.new(SqlLost, message: "").is_retryable()
+  assert not SqlError.server("23505", message: "", detail: "").is_retryable()
+}
+
+test "parameters from values" {
+  assert [1.to_sql(), "a".to_sql(), Value.opt_int(None), Value.opt_bool(Some(true))] == [
+    SqlInt(n: 1),
+    SqlText(s: "a"),
+    SqlNull,
+    SqlBool(b: true),
+  ]
+  assert Value.opt_text(Some("x")) == SqlText(s: "x") and Value.opt_float(None) == SqlNull
+}

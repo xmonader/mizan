@@ -1,0 +1,76 @@
+// sql.error: the error of every database package.
+module error
+
+pub enum SqlKind {
+  // No connection could be made. Nothing was sent.
+  SqlUnreachable
+  // The connection failed with a statement in flight: whether it ran is not known.
+  SqlLost
+  // No answer in time. As with `SqlLost`, the statement may still run.
+  SqlTimeout
+  // The other side broke the protocol, or sent more than a limit allows.
+  SqlProtocol
+  // Authentication failed or cannot be done safely.
+  SqlAuth
+  // The database refused the statement; `sqlstate` says why.
+  SqlServer
+  // The program asked for something that cannot be done, e.g. a column that does not exist.
+  SqlUsage
+  // The migrations given do not fit what the database records.
+  SqlMigration
+}
+
+// `sqlstate` is the five-character SQLSTATE of the SQL standard, empty when the error did not
+// come from a database.
+pub record SqlError {
+  kind: SqlKind
+  sqlstate: String
+  message: String
+  detail: String
+}
+
+impl SqlError {
+  pub fn new(kind: SqlKind, message: String) -> SqlError = SqlError(
+    kind: kind,
+    sqlstate: "",
+    message: message,
+    detail: "",
+  )
+
+  pub fn usage(message: String) -> SqlError = SqlError.new(SqlUsage, message: message)
+
+  pub fn server(sqlstate: String, message: String, detail: String) -> SqlError = SqlError(
+    kind: SqlServer,
+    sqlstate: sqlstate,
+    message: message,
+    detail: detail,
+  )
+
+  pub fn code(self) -> String = match self.kind {
+    SqlUnreachable => "sql.unreachable"
+    SqlLost => "sql.lost"
+    SqlTimeout => "sql.timeout"
+    SqlProtocol => "sql.protocol"
+    SqlAuth => "sql.auth"
+    SqlServer => "sql.server"
+    SqlUsage => "sql.usage"
+    SqlMigration => "sql.migration"
+  }
+
+  // Whether running the whole transaction again can succeed: nothing of it took effect and the
+  // cause passes. That is a serialization failure (40001), a deadlock (40P01), a lock not
+  // available (55P03), a server that cannot take connections now (53300, 57P03) and a server
+  // that could not be reached. A lost connection is not: the transaction may have committed.
+  pub fn is_retryable(self) -> Bool = match self.kind {
+    SqlUnreachable => true
+    SqlServer => ["40001", "40P01", "55P03", "53300", "57P03"].contains(self.sqlstate)
+    _ => false
+  }
+
+  pub fn message_text(self) -> String {
+    var s = self.message
+    if self.sqlstate != "" { s = s + " (SQLSTATE " + self.sqlstate + ")" }
+    if self.detail != "" { s = s + ": " + self.detail }
+    s
+  }
+}
