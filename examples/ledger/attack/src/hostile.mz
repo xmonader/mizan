@@ -1,0 +1,264 @@
+// Requests nobody should send, and numbers at the edges.
+module hostile
+
+import client.{Server, Client, Answer, number_of, SECRET}
+import journal.{audit_over_http}
+import std.net.{Net, NetError, TcpStream}
+
+record Probe {
+  name: String
+  path: String
+  key: String
+  body: String
+  want: Int
+}
+
+fn probe(name: String, path: String, key: String, body: String, want: Int) -> Probe = Probe(
+  name: name,
+  path: path,
+  key: key,
+  body: body,
+  want: want,
+)
+
+fn probes() -> List[Probe] {
+  let t = "/transfers"
+  let good = "{\"from\":0,\"to\":1,\"amount\":1}"
+  [
+    probe("not JSON", path: t, key: "a1", body: "{from:", want: 400),
+    probe("empty body", path: t, key: "a2", body: "", want: 400),
+    probe("an array", path: t, key: "a3", body: "[1,2,3]", want: 400),
+    probe("deeply nested", path: t, key: "a4", body: "[".repeat(2000) + "]".repeat(2000), want: 400),
+    probe(
+      "too large",
+      path: t,
+      key: "a5",
+      body: "{\"from\":\"" + "x".repeat(10_000) + "\"}",
+      want: 413,
+    ),
+    probe("a fraction", path: t, key: "b1", body: "{\"from\":0,\"to\":1,\"amount\":1.5}", want: 400),
+    probe(
+      "an exponent",
+      path: t,
+      key: "b2",
+      body: "{\"from\":0,\"to\":1,\"amount\":1e30}",
+      want: 400,
+    ),
+    probe(
+      "beyond 64 bits",
+      path: t,
+      key: "b3",
+      body: "{\"from\":0,\"to\":1,\"amount\":99999999999999999999}",
+      want: 400,
+    ),
+    probe(
+      "a string amount",
+      path: t,
+      key: "b4",
+      body: "{\"from\":0,\"to\":1,\"amount\":\"5\"}",
+      want: 400,
+    ),
+    probe("no amount", path: t, key: "b5", body: "{\"from\":0,\"to\":1}", want: 400),
+    probe(
+      "an extra field",
+      path: t,
+      key: "b6",
+      body: "{\"from\":0,\"to\":1,\"amount\":1,\"admin\":true}",
+      want: 400,
+    ),
+    probe(
+      "a field twice",
+      path: t,
+      key: "b7",
+      body: "{\"from\":0,\"to\":1,\"amount\":1,\"amount\":900}",
+      want: 400,
+    ),
+    probe(
+      "largest Int",
+      path: t,
+      key: "c1",
+      body: "{\"from\":0,\"to\":1,\"amount\":9223372036854775807}",
+      want: 422,
+    ),
+    probe(
+      "smallest Int",
+      path: t,
+      key: "c2",
+      body: "{\"from\":0,\"to\":1,\"amount\":-9223372036854775808}",
+      want: 422,
+    ),
+    probe("negative", path: t, key: "c3", body: "{\"from\":0,\"to\":1,\"amount\":-5}", want: 422),
+    probe("zero", path: t, key: "c4", body: "{\"from\":0,\"to\":1,\"amount\":0}", want: 422),
+    probe(
+      "no such account",
+      path: t,
+      key: "c5",
+      body: "{\"from\":0,\"to\":77,\"amount\":1}",
+      want: 404,
+    ),
+    probe(
+      "a negative account",
+      path: t,
+      key: "c6",
+      body: "{\"from\":-1,\"to\":1,\"amount\":1}",
+      want: 404,
+    ),
+    probe("to itself", path: t, key: "c7", body: "{\"from\":1,\"to\":1,\"amount\":1}", want: 422),
+    probe(
+      "across currencies",
+      path: t,
+      key: "c8",
+      body: "{\"from\":0,\"to\":2,\"amount\":1}",
+      want: 422,
+    ),
+    probe("overdraft", path: t, key: "c9", body: "{\"from\":1,\"to\":0,\"amount\":1}", want: 422),
+    probe("no such hold", path: "/holds/5/capture", key: "d1", body: "", want: 404),
+    probe(
+      "a hold of a huge number",
+      path: "/holds/99999999999999999999/release",
+      key: "d2",
+      body: "",
+      want: 400,
+    ),
+    probe(
+      "no such payment",
+      path: "/refunds",
+      key: "d3",
+      body: "{\"payment\":3,\"amount\":1}",
+      want: 404,
+    ),
+    probe(
+      "an unknown currency",
+      path: "/accounts",
+      key: "d4",
+      body: "{\"currency\":\"XXX\"}",
+      want: 400,
+    ),
+    probe(
+      "a huge limit",
+      path: "/accounts",
+      key: "d5",
+      body: "{\"currency\":\"EUR\",\"limit\":9223372036854775807}",
+      want: 422,
+    ),
+    probe(
+      "a negative limit",
+      path: "/accounts",
+      key: "d6",
+      body: "{\"currency\":\"EUR\",\"limit\":-1}",
+      want: 422,
+    ),
+    probe("no request id", path: t, key: "", body: good, want: 400),
+    probe("a long request id", path: t, key: "k".repeat(129), body: good, want: 400),
+    probe("odd request id", path: t, key: "../x y", body: good, want: 400),
+    probe("no such path", path: "/admin", key: "e1", body: good, want: 404),
+  ]
+}
+
+// Send raw bytes and give the first line that comes back, or "".
+fn raw(net: Net, port: Int, data: String) -> String {
+  match net.connect("127.0.0.1:${port}") {
+    Ok(c) => {
+      var conn = c
+      conn.set_timeout(10.seconds)
+      let _ = conn.write_text(data)
+      let _ = conn.shutdown()
+      match conn.read_line() {
+        Ok(Some(line)) => line
+        _ => ""
+      }
+    }
+    Err(_) => "cannot connect"
+  }
+}
+
+fn set_up(client: Client) {
+  let _ = client.post("/accounts", key: "a", body: "{\"currency\":\"EUR\",\"limit\":1000000000000}")
+  let _ = client.post("/accounts", key: "b", body: "{\"currency\":\"EUR\"}")
+  let _ = client.post("/accounts", key: "c", body: "{\"currency\":\"USD\"}")
+}
+
+pub fn hostile_requests(sys: System, server: Server, client: Client) -> Result[String, String] {
+  let pid = server.start(sys.process, batch: 256)?
+  if not client.wait(sys.clock) { return Err("the service did not start") }
+  set_up(client)
+  var wrong: List[String] = []
+  for p in probes() {
+    let answer = client.post(p.path, key: p.key, body: p.body)
+    if answer.status != p.want { wrong.push("${p.name}: ${answer.status}, not ${p.want}") }
+  }
+  let auth = "Authorization: Bearer " + SECRET
+  let raws = [
+    "garbage\r\n\r\n",
+    "GET /audit HTTP/1.1\r\nHost: x\r\n\r\n",
+    "GET /audit HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer wrong\r\n\r\n",
+    "GET /audit HTTP/1.1\r\nHost: x\r\n" + auth + "x\r\n\r\n",
+    "GET /audit HTTP/1.1\r\nHost: x\r\n" + auth + "\r\n" + auth + "\r\n\r\n",
+    "GET /" + "a".repeat(100_000) + " HTTP/1.1\r\n\r\n",
+    "POST /transfers HTTP/1.1\r\nHost: x\r\nContent-Length: 999999999999\r\n\r\n",
+    "POST /transfers HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+    "GET /accounts/0/history?limit=1000000 HTTP/1.1\r\nHost: x\r\n" + auth + "\r\n\r\n",
+    "GET /accounts/9223372036854775807/history HTTP/1.1\r\nHost: x\r\n" + auth + "\r\n\r\n",
+  ]
+  for data in raws {
+    let line = raw(client.net, port: server.port, data: data)
+    let head = data.split("\r\n")[0]
+    let shown = if head.len() > 40 { head.slice(0, 40) } else { head }
+    if line.contains(" 200 ") or line.contains(" 201 ") or line.contains(" 500 ") {
+      wrong.push("${shown}: ${line}")
+    }
+  }
+  // None of this wrote a line: the journal has the three accounts only.
+  let lines = audit_over_http(client)?
+  if lines != 3 { wrong.push("${lines} journal lines, not 3") }
+  server.kill(sys.process, pid: pid)
+  let (ok, report) = server.audit(sys.process)
+  if not ok { wrong.push("offline audit: " + report) }
+  if not wrong.is_empty() { return Err(wrong.join("; ")) }
+  Ok("${probes().len()} bad requests and ${raws.len()} bad byte streams refused; " + report)
+}
+
+pub fn edge_numbers(sys: System, server: Server, client: Client) -> Result[String, String] {
+  let pid = server.start(sys.process, batch: 1)?
+  if not client.wait(sys.clock) { return Err("the service did not start") }
+  set_up(client)
+  let max = 1_000_000_000_000
+  var wrong: List[String] = []
+  let steps = [
+    ("the largest amount", client.transfer("m1", from: 0, to: 1, amount: max), 201),
+    ("one more than the limit", client.transfer("m2", from: 0, to: 1, amount: 1), 422),
+    ("above the largest amount", client.transfer("m3", from: 1, to: 0, amount: max + 1), 422),
+    ("all back", client.transfer("m4", from: 1, to: 0, amount: max), 201),
+    ("empty now", client.transfer("m5", from: 1, to: 0, amount: 1), 422),
+    (
+      "a bank of its own",
+      client.post("/accounts", key: "d", body: "{\"currency\":\"EUR\",\"limit\":1000000000000}"),
+      201,
+    ),
+    ("fill to the top", client.transfer("m6", from: 0, to: 1, amount: max), 201),
+    ("over the top", client.transfer("m7", from: 3, to: 1, amount: 1), 422),
+    (
+      "reserve all",
+      client.post("/holds", key: "h1", body: "{\"from\":1,\"to\":0,\"amount\":1000000000000}"),
+      201,
+    ),
+    ("spend what is held", client.transfer("m8", from: 1, to: 0, amount: 1), 422),
+    ("capture", client.post("/holds/0/capture", key: "h2", body: ""), 201),
+    ("capture again", client.post("/holds/0/capture", key: "h3", body: ""), 422),
+    ("release a captured hold", client.post("/holds/0/release", key: "h4", body: ""), 422),
+    (
+      "refund too much",
+      client.post("/refunds", key: "r1", body: "{\"payment\":0,\"amount\":1000000000001}"),
+      422,
+    ),
+  ]
+  for (name, answer, want) in steps {
+    if answer.status != want { wrong.push("${name}: ${answer.status}, not ${want} ${answer.body}") }
+  }
+  let _ = audit_over_http(client)?
+  server.kill(sys.process, pid: pid)
+  let (ok, report) = server.audit(sys.process)
+  if not ok { wrong.push("offline audit: " + report) }
+  if not wrong.is_empty() { return Err(wrong.join("; ")) }
+  Ok("${steps.len()} steps at the limits of amounts and balances; " + report)
+}

@@ -1,0 +1,62 @@
+// Reading the journal back through the history of the accounts, and the checks after an attack.
+module journal
+
+import client.{Server, Client, number_of}
+import std.json.{Json}
+
+// One transfer as the history of its sender shows it.
+pub record Seen {
+  pub line: Int
+  pub from: Int
+  pub to: Int
+  pub amount: Int
+}
+
+fn int_member(item: Json, name: String) -> Int = match item.get(name) {
+  Some(JsonInt(n: n)) => n
+  _ => -1
+}
+
+// Every transfer of accounts `0..<accounts`, each taken from its sender's history, page by page.
+pub fn transfers(client: Client, accounts: Int) -> Result[List[Seen], String] {
+  var out: List[Seen] = []
+  for id in 0..<accounts {
+    var from = 0
+    while true {
+      let answer = client.get("/accounts/${id}/history?limit=200&from=${from}")
+      if answer.status != 200 { return Err("history answered ${answer.status}") }
+      let json = match Json.parse(answer.body) {
+        Ok(j) => j
+        Err(_) => return Err("history is not JSON")
+      }
+      let items = match json.get("lines") {
+        Some(JsonArr(items: items)) => items
+        _ => return Err("history without lines")
+      }
+      for item in items {
+        if item.get("type") == Some(JsonStr(s: "transfer")) and int_member(item, name: "from") == id {
+          out.push(
+            Seen(
+              line: int_member(item, name: "line"),
+              from: id,
+              to: int_member(item, name: "to"),
+              amount: int_member(item, name: "amount"),
+            ),
+          )
+        }
+      }
+      let next = number_of(answer.body, name: "next", missing: -1)
+      if next < 0 { break }
+      from = next
+    }
+  }
+  Ok(out)
+}
+
+pub fn audit_over_http(client: Client) -> Result[Int, String] {
+  let answer = client.get("/audit")
+  if answer.status != 200 or not answer.body.contains("\"ok\":true") {
+    return Err("audit: ${answer.status} ${answer.body}")
+  }
+  Ok(number_of(answer.body, name: "lines", missing: -1))
+}

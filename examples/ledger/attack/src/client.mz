@@ -1,0 +1,114 @@
+// A test client of the ledger and the running of its server.
+module client
+
+import std.http.{HttpClient, HttpCall, Response}
+import std.json.{Json}
+import std.net.{Net}
+import std.process.{Process}
+
+pub const SECRET: String = "attack-test-secret-0123456789"
+
+pub record Server {
+  pub binary: String
+  pub dir: String
+  pub port: Int
+}
+
+pub record Client {
+  pub net: Net
+  pub base: String
+}
+
+// Status 0: no answer (the server is down or closed the connection).
+pub record Answer {
+  pub status: Int
+  pub body: String
+}
+
+impl Server {
+  pub fn store(self) -> String = self.dir + "/attack.db"
+
+  // Start the service in the background and give its process id.
+  pub fn start(self, process: Process, batch: Int) -> Result[String, String] {
+    let script = "LEDGER_KEYS=attack:" + SECRET + " \"$0\" serve $1 \"$2\" $3 > \"$4\" 2>&1 & echo $!"
+    match process.run(
+      "sh",
+      [
+        "-c",
+        script,
+        self.binary,
+        "${self.port}",
+        self.store(),
+        "${batch}",
+        self.dir + "/server.log",
+      ],
+    ) {
+      Ok(done) => Ok(done.stdout.trim())
+      Err(_) => Err("cannot start the service")
+    }
+  }
+
+  pub fn kill(self, process: Process, pid: String) -> Unit {
+    let _ = process.run(
+      "sh",
+      ["-c", "kill -9 $0; while kill -0 $0 2>/dev/null; do sleep 0.01; done", pid],
+    )
+  }
+
+  // The offline audit of the store, with what it printed.
+  pub fn audit(self, process: Process) -> (Bool, String) {
+    match process.run(self.binary, ["audit", self.store()]) {
+      Ok(done) => (done.status == 0, done.stdout.trim())
+      Err(_) => (false, "cannot run the audit")
+    }
+  }
+}
+
+impl Client {
+  fn answer(self, call: HttpCall) -> Answer {
+    let authorized = call.with_header("authorization", value: "Bearer " + SECRET)
+    match HttpClient.new().with_timeout(30.seconds).send(self.net, call: authorized) {
+      Ok(r) => Answer(status: r.status, body: r.body_text().or(""))
+      Err(_) => Answer(status: 0, body: "")
+    }
+  }
+
+  pub fn get(self, path: String) -> Answer = self.answer(HttpCall.get(self.base + path))
+
+  pub fn post(self, path: String, key: String, body: String) -> Answer {
+    let call = HttpCall.post(self.base + path).with_body(
+      Bytes.from_text(body),
+      content_type: "application/json",
+    ).with_header(
+      "idempotency-key",
+      value: key,
+    )
+    self.answer(call)
+  }
+
+  // Wait until the service answers.
+  pub fn wait(self, clock: Clock) -> Bool {
+    for _ in 0..<2000 {
+      if self.get("/accounts/0").status != 0 { return true }
+      clock.sleep(10.millis)
+    }
+    false
+  }
+
+  pub fn transfer(self, key: String, from: Int, to: Int, amount: Int) -> Answer = self.post(
+    "/transfers",
+    key: key,
+    body: "{\"from\":${from},\"to\":${to},\"amount\":${amount}}",
+  )
+}
+
+// A whole number member of a JSON object, or `missing`.
+pub fn number_of(text: String, name: String, missing: Int) -> Int {
+  match Json.parse(text) {
+    Ok(json) => match json.get(name) {
+      Some(JsonInt(n: n)) => n
+      _ => missing
+    }
+    Err(_) => missing
+  }
+}

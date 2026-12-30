@@ -1,0 +1,60 @@
+// Attacks on the ledger service. Build both, then run:
+//
+//     mizan build examples/ledger --release -o /some/dir/ledger
+//     mizan build examples/ledger/attack --release -o /some/dir/attack
+//     /some/dir/attack /some/dir/ledger /some/dir [PORT]
+//
+// After every attack the audit must pass, offline and over HTTP, and every transfer the service
+// confirmed must be in the journal exactly once. Exit code 1 if anything does not hold.
+module main
+
+import client.{Server, Client, Answer, number_of}
+import load.{concurrent_load, killed_load, overdraw_race}
+import hostile.{hostile_requests, edge_numbers}
+import tamper.{tampered_store}
+import std.path.{Path}
+import std.fs.{FsError}
+
+fn main(sys: System) {
+  let args = sys.args.all()
+  if args.len() < 2 {
+    sys.out.print_line("usage: attack LEDGER_BINARY DIR [PORT]")
+    sys.process.exit(2)
+  }
+  let port = if args.len() > 2 { Int.parse(args[2]).or(18_473) } else { 18_473 }
+  let server = Server(binary: args[0], dir: args[1], port: port)
+  let net = sys.net.only("127.0.0.1")
+  let client = Client(net: net, base: "http://127.0.0.1:${port}")
+  var failures: List[String] = []
+  let attacks = [
+    "concurrent load",
+    "overdraw race",
+    "hostile requests",
+    "edge numbers",
+    "kill -9 under load",
+    "changed store",
+  ]
+  for name in attacks {
+    let _ = sys.fs.remove_file(Path.from(server.store()))
+    sys.out.print_line("== ${name}")
+    let _ = sys.out.flush()
+    let found = match name {
+      "concurrent load" => concurrent_load(sys, server: server, client: client)
+      "overdraw race" => overdraw_race(sys, server: server, client: client)
+      "hostile requests" => hostile_requests(sys, server: server, client: client)
+      "edge numbers" => edge_numbers(sys, server: server, client: client)
+      "changed store" => tampered_store(sys, server: server, client: client)
+      _ => killed_load(sys, server: server, client: client)
+    }
+    match found {
+      Ok(report) => sys.out.print_line("   ok: " + report)
+      Err(why) => {
+        sys.out.print_line("   FAILED: " + why)
+        failures.push(name)
+      }
+    }
+    let _ = sys.out.flush()
+  }
+  let _ = sys.fs.remove_file(Path.from(server.store()))
+  if not failures.is_empty() { sys.process.exit(1) }
+}

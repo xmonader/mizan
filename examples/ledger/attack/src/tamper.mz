@@ -1,0 +1,52 @@
+// The audit must also fail when it should: change a stored balance, then a journal line, behind
+// the service's back.
+module tamper
+
+import client.{Server, Client}
+import kv.db.{Kv}
+import kv.tx.{Tx, KvOptions, Bucket}
+import std.path.{Path}
+
+// Add one to the last byte of the value at `key`, or take one if it is 255.
+fn change_byte(fs: Fs, store: String, bucket: String, key: Int, at: Int) -> Result[Unit, String] {
+  let db = match Kv.open(fs, path: Path.from(store), options: KvOptions.default()) {
+    Ok(db) => db
+    Err(e) => return Err(e.message())
+  }
+  var tx = match db.begin_write() {
+    Ok(tx) => tx
+    Err(e) => return Err(e.message())
+  }
+  var k = Bytes.empty()
+  k.push_i64_be(key)
+  let found = tx.get(Bucket.named(bucket), key: k).map_err(fn(e) => e.message())?
+  var value = match found {
+    Some(v) => v
+    None => return Err("nothing to change in ${bucket}")
+  }
+  value[at] = if value[at] == 255 { 254 } else { value[at] + 1 }
+  tx.put(Bucket.named(bucket), key: k, value: value).map_err(fn(e) => e.message())?
+  tx.commit().map_err(fn(e) => e.message())
+}
+
+pub fn tampered_store(sys: System, server: Server, client: Client) -> Result[String, String] {
+  let pid = server.start(sys.process, batch: 256)?
+  if not client.wait(sys.clock) { return Err("the service did not start") }
+  let _ = client.post("/accounts", key: "a", body: "{\"currency\":\"EUR\",\"limit\":1000}")
+  let _ = client.post("/accounts", key: "b", body: "{\"currency\":\"EUR\"}")
+  let _ = client.transfer("t", from: 0, to: 1, amount: 70)
+  server.kill(sys.process, pid: pid)
+  // Bytes 9..17 of an account row are the balance; 17..25 of a journal line the amount.
+  change_byte(sys.fs, store: server.store(), bucket: "accounts", key: 1, at: 16)?
+  let (passed, report) = server.audit(sys.process)
+  if passed { return Err("a changed balance was not noticed") }
+  change_byte(sys.fs, store: server.store(), bucket: "accounts", key: 1, at: 16)?
+  change_byte(sys.fs, store: server.store(), bucket: "journal", key: 2, at: 24)?
+  let (passed_again, _) = server.audit(sys.process)
+  if passed_again { return Err("a changed journal line was not noticed") }
+  // And the service refuses to start on such a store.
+  let _ = server.start(sys.process, batch: 256)?
+  sys.clock.sleep(500.millis)
+  if client.get("/accounts/0").status != 0 { return Err("the service started on a changed store") }
+  Ok("a changed balance and a changed journal line are both reported: " + report.split("\n")[1])
+}

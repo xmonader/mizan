@@ -1,0 +1,8 @@
+[package]
+name = "attack"
+version = "0.1.0"
+authors = ["xmonader"]
+license = "Apache-2.0"
+
+[dependencies]
+kv = { path = "../../../pkg/kv", allow = ["Fs"] }
