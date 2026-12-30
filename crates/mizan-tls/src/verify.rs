@@ -108,14 +108,18 @@ impl TrustStore {
 
     /// The system trust store: `$SSL_CERT_FILE` if set, else the first of the usual bundle
     /// paths that exists (Debian/Ubuntu/Alpine, Fedora/RHEL, macOS and the BSDs, openSUSE,
-    /// Homebrew's OpenSSL). Loaded once per process. Windows has no such file: set
-    /// `SSL_CERT_FILE` there.
+    /// Homebrew's OpenSSL). On Windows, which has no such file, the certificates of the `ROOT`
+    /// system store. Loaded once per process.
     pub fn system() -> Result<Arc<TrustStore>, String> {
         static S: OnceLock<Result<Arc<TrustStore>, String>> = OnceLock::new();
         S.get_or_init(|| {
             let mut paths: Vec<String> = Vec::new();
             if let Ok(p) = std::env::var("SSL_CERT_FILE") {
                 paths.push(p);
+            }
+            #[cfg(windows)]
+            if paths.is_empty() {
+                return windows_roots().map(Arc::new);
             }
             for p in [
                 "/etc/ssl/certs/ca-certificates.crt",
@@ -425,4 +429,52 @@ pub fn hash_of(alg: SigAlg) -> Option<HashAlg> {
         SigAlg::RsaPkcs1(h) | SigAlg::RsaPss(h) | SigAlg::Ecdsa(h) => Some(h),
         SigAlg::Unsupported => None,
     }
+}
+
+/// The trusted roots of the Windows system store. Certificates that cannot be parsed are
+/// skipped. Windows adds some roots only when one of its own programs first needs them.
+#[cfg(windows)]
+fn windows_roots() -> Result<TrustStore, String> {
+    #[repr(C)]
+    struct CertContext {
+        encoding: u32,
+        encoded: *const u8,
+        len: u32,
+        info: *const std::ffi::c_void,
+        store: *mut std::ffi::c_void,
+    }
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CertOpenSystemStoreW(provider: usize, name: *const u16) -> *mut std::ffi::c_void;
+        fn CertEnumCertificatesInStore(store: *mut std::ffi::c_void, previous: *const CertContext) -> *const CertContext;
+        fn CertCloseStore(store: *mut std::ffi::c_void, flags: u32) -> i32;
+    }
+    let name: Vec<u16> = "ROOT\0".encode_utf16().collect();
+    // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call.
+    let store = unsafe { CertOpenSystemStoreW(0, name.as_ptr()) };
+    if store.is_null() {
+        return Err("cannot open the Windows root certificate store".into());
+    }
+    let mut anchors = Vec::new();
+    let mut at: *const CertContext = std::ptr::null();
+    loop {
+        // SAFETY: `store` is open, and `at` is null or the context the last call returned, which
+        // this call frees.
+        at = unsafe { CertEnumCertificatesInStore(store, at) };
+        if at.is_null() {
+            break;
+        }
+        // SAFETY: a non-null context holds `len` bytes of certificate at `encoded`, valid until
+        // the next call.
+        let der = unsafe { std::slice::from_raw_parts((*at).encoded, (*at).len as usize) };
+        if let Ok(c) = Cert::parse(der) {
+            anchors.push(c);
+        }
+    }
+    // SAFETY: `store` is open and no context of it is held.
+    unsafe { CertCloseStore(store, 0) };
+    if anchors.is_empty() {
+        return Err("the Windows root certificate store holds no usable certificate".into());
+    }
+    Ok(TrustStore { anchors })
 }

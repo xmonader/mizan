@@ -68,8 +68,10 @@ together.
   (macOS, the BSDs), `/etc/ssl/ca-bundle.pem`, `/usr/local/share/certs/ca-root-nss.crt` (FreeBSD)
   and Homebrew's `/opt/homebrew/etc/openssl@3/cert.pem` or `/usr/local/etc/openssl@3/cert.pem`
   that exists. The macOS keychain is not read, so certificates added only to it are not trusted;
-  Windows has no bundle file, so set `SSL_CERT_FILE` there. It is read once per process; certificates in it that
-  cannot be parsed are skipped. Reading it needs no `Fs` capability (it is part of what `Net`
+  Windows has no bundle file: without `SSL_CERT_FILE` the certificates of its `ROOT` system
+  store are trusted (Windows fills that store on demand, so a rarely used authority can be
+  missing). The store is read once per process; certificates in it that cannot be parsed are
+  skipped. Reading it needs no `Fs` capability (it is part of what `Net`
   grants). `ca_pem: Some(pem)` trusts exactly the CA certificates in `pem` (every `CERTIFICATE`
   block; a block that does not parse is a `TlsConfig` error). Read the bundle with
   `sys.fs.read_text(...)`.
