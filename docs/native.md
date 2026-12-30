@@ -29,8 +29,8 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
   tag word is the tag of the field's value, the 8-byte half is that value's payload, and the bits
   above name the variant. `Some(x)`, `Ok(x)`, `Err(e)` and variants such as `VInt(n: Int)` or
   `Name(text: String)` are built without allocating, and the reference of such a value is the
-  reference of its field. A variant whose field is itself of this form (`Some(Some(1))`) and variants
-  with two or more fields are objects; every reader takes both forms, and no program can tell them
+  reference of its field. Two of them nest without an object (`Ok(VInt(1))`); a third level and
+  variants with two or more fields are objects; every reader takes both forms, and no program can tell them
   apart.
 - **Small objects.** Records, variants, tuples, lists, strings, closures and `dyn` boxes of up to
   256 bytes are taken from, and returned to, per-thread lists of free blocks by size. Each block is

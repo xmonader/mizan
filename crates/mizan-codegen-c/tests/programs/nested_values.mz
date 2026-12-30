@@ -1,0 +1,116 @@
+// Two variants with one field nest without an object (`runtime.c`, `MZ_INL`); a third level is one.
+@derive(Eq, Ord, Hash)
+enum Atom {
+  Num(n: Int)
+  Word(w: String)
+  Nothing
+}
+
+@derive(Eq, Ord, Hash)
+enum Wrap {
+  Boxed(a: Atom)
+}
+
+record Cell {
+  v: Result[Atom, Option[String]]
+}
+
+trait Label {
+  fn label(self) -> String
+}
+
+impl Label for Atom {
+  fn label(self) -> String = "atom ${self}"
+}
+
+impl Label for Wrap {
+  fn label(self) -> String = "wrap ${self}"
+}
+
+enum Failure {
+  Bad(why: String)
+}
+
+fn three(x: String) -> Option[Option[Option[String]]] = Some(Some(Some(x)))
+
+fn describe(r: Result[Atom, Option[String]]) -> String = match r {
+  Ok(Num(n: n)) => "num ${n}"
+  Ok(Word(w: w)) => "word ${w}"
+  Ok(Nothing) => "nothing"
+  Err(Some(e)) => "error ${e}"
+  Err(None) => "error"
+}
+
+fn step(n: Int) -> Result[Atom, Failure] = if n % 7 == 3 { Err(Bad(why: "at ${n}")) } else { Ok(Num(n: n)) }
+
+fn total(n: Int) -> Result[Int, Failure] {
+  var sum = 0
+  for i in 0..<n {
+    let a = step(i)?
+    sum = sum + match a {
+      Num(n: v) => v
+      _ => 0
+    }
+  }
+  Ok(sum)
+}
+
+fn boom(xs: List[Result[Atom, Option[String]]], i: Int) -> Int {
+  var mine = xs
+  mine.push(Ok(Word(w: "iso" + "${i}")))
+  if i % 2 == 0 {
+    return [1, 2][mine.len()]
+  }
+  mine.len()
+}
+
+fn main(sys: System) {
+  let out = sys.out
+  let rs: List[Result[Atom, Option[String]]] = [
+    Ok(Num(n: 9223372036854775807)),
+    Ok(Num(n: -9223372036854775807 - 1)),
+    Ok(Word(w: "he" + "llo")),
+    Ok(Nothing),
+    Err(Some("e" + "f")),
+    Err(None),
+  ]
+  for r in rs {
+    out.print_line("${r} ${describe(r)} ${r.is_ok()} ${r == rs[2]} ${r.ok()}")
+  }
+  let ws = [Boxed(a: Word(w: "b" + "c")), Boxed(a: Num(n: 2)), Boxed(a: Nothing), Boxed(a: Num(n: 1))]
+  out.print_line("${ws.sorted()} ${ws}")
+  var seen: Map[Wrap, Int] = Map.from([])
+  for w in ws {
+    seen[w] = seen.get(w).or(0) + 1
+  }
+  out.print_line("${seen} ${seen.get(Boxed(a: Word(w: "bc")))}")
+  var opts = [Some(Ok(1)), Some(Err("x" + "y")), None, Some(Ok(2))]
+  opts[0] = opts[1]
+  out.print_line("${opts} ${opts[0] == opts[1]}")
+  let t = three("d" + "e")
+  match t {
+    Some(Some(Some(s))) => out.print_line("${s} ${t} ${t == three("de")}")
+    _ => out.print_line("?")
+  }
+  var c = Cell(v: Ok(Word(w: "c" + "d")))
+  let old = c
+  c.v = Err(Some("z" + "z"))
+  out.print_line("${old.v} ${c.v} ${old == c}")
+  out.print_line("${total(3)} ${total(10)}")
+  let words: List[dyn Label] = [Word(w: "p" + "q"), Boxed(a: Num(n: 5)), Nothing]
+  for w in words {
+    out.print_line(w.label())
+  }
+  let deep: List[Result[Option[Float64], Result[String, Int]]] = [Ok(Some(1.5)), Err(Ok("r" + "s")), Err(Err(3))]
+  out.print_line("${deep}")
+  let _ = scope(deadline: none) { s =>
+    let tasks = [0, 1, 2, 3].map(fn(i) => s.spawn_isolated(fn() => boom(rs, i: i)))
+    for task in tasks {
+      out.print_line("${task.join()}")
+    }
+    let a = s.spawn(fn() => describe(rs[2]))
+    out.print_line("${a.join()}")
+    out.print_line("${s.par_map(["a", "b"], fn(x) => Some(Word(w: x + x)))}")
+  }
+  out.print_line("${rs}")
+}

@@ -132,12 +132,13 @@ static void mz_program(void);
 #endif
 
 #define MZ_UNIT ((V){T_UNIT, {.i = 0}})
-/* A variant with one field whose value is not itself of this form needs no object: the low byte of
- * `t` is the tag of that value, `u` is its payload, and the bits above name the variant in
- * `mz_dtab` (so `t` is above 255). Everything that only counts references sees the value itself:
- * the reference of such a variant is the reference of its field. Everything that asks what a value
- * is uses `MZ_KIND`, and reads variants with `mz_vd` and `mz_vf`. The same variant may also be an
- * object on the heap (a nested one, for example), so every reader takes both. */
+/* A variant with one field needs no object: the low byte of `t` is the tag of the field's value,
+ * `u` is its payload, and the bits above name the variant in `mz_dtab` (so `t` is above 255). Two
+ * such variants can nest (`Ok(VInt(n))`): bits 8..19 name the inner one and the bits from 20 up
+ * the outer one. Everything that only counts references sees the innermost value itself: the
+ * reference of such a variant is the reference of its field. Everything that asks what a value is
+ * uses `MZ_KIND`, and reads variants with `mz_vd` and `mz_vf`. The same variant may also be an
+ * object on the heap (a third level, for example), so every reader takes both. */
 #define MZ_HEAP_TAGS (((2u << T_DYN) - (1u << T_STR)) | (1u << T_NET) | (1u << T_BYTES) | (1u << T_OS))
 #define ISHEAP(v) ((MZ_HEAP_TAGS >> ((v).t & 31)) & 1)
 #define MZ_INL(v) ((v).t > 255)
@@ -660,7 +661,11 @@ static V mz_box(int t, const MzDesc *d, const V *f) {
 }
 /* A record or variant of `d` with the fields `f`, which it takes. */
 static inline V mz_agg(int t, const MzDesc *d, const V *f) {
-    if (d->ix && f[0].t <= 255) { V v = f[0]; v.t |= d->ix << 8; return v; }
+    if (d->ix && d->ix < 2048) {
+        int t = f[0].t;
+        if (t <= 255) { V v = f[0]; v.t = t | d->ix << 8; return v; }
+        if (t < 1 << 20) { V v = f[0]; v.t = t | d->ix << 20; return v; }
+    }
     return mz_box(t, d, f);
 }
 static MzAgg *mz_agg_uniq(V *p) {
@@ -771,10 +776,12 @@ static const MzDesc MZ_D_NONE = {"None", "Option", VID_NONE, 0, NULL, NULL, NULL
 static const MzDesc MZ_D_OK = {"Ok", "Result", VID_OK, 1, mz_fid_value, mz_fn_value, NULL, NULL, 2};
 static const MzDesc MZ_D_ERR = {"Err", "Result", VID_ERR, 1, mz_fid_error, mz_fn_error, NULL, NULL, 3};
 /* The descriptor, the number of fields and field `i` (borrowed) of a variant of either form. */
-static inline const MzDesc *mz_vd(V v) { return MZ_INL(v) ? mz_dtab[v.t >> 8] : AGG(v)->d; }
-static inline V mz_vf(V v, int i) { if (!MZ_INL(v)) return AGG(v)->f[i]; v.t &= 255; return v; }
+static inline const MzDesc *mz_vd(V v) { return MZ_INL(v) ? mz_dtab[v.t >> 20 ? v.t >> 20 : v.t >> 8] : AGG(v)->d; }
+/* The tag of the field of a variant without an object. */
+static inline int mz_inner_t(int t) { return t >> 20 ? t & 0xfffff : t & 255; }
+static inline V mz_vf(V v, int i) { if (!MZ_INL(v)) return AGG(v)->f[i]; v.t = mz_inner_t(v.t); return v; }
 /* The fields of a record or variant, `one` holding the field of a variant without an object. */
-static inline const V *mz_vfs(V v, V *one) { if (!MZ_INL(v)) return AGG(v)->f; *one = v; one->t &= 255; return one; }
+static inline const V *mz_vfs(V v, V *one) { if (!MZ_INL(v)) return AGG(v)->f; *one = v; one->t = mz_inner_t(v.t); return one; }
 /* `None` and every enum variant without fields is one immortal object. */
 static MzAgg mz_none_o = {{-1}, &MZ_D_NONE};
 static V mz_some(V x) { return mz_agg(T_VAR, &MZ_D_SOME, &x); }
