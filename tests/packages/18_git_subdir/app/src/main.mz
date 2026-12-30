@@ -1,0 +1,9 @@
+module main
+
+import pg.client.{all_from}
+import sql.query.{quoted}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(all_from("users"))
+  sys.out.print_line(quoted("ok"))
+}

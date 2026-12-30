@@ -2,8 +2,10 @@
 //! manifests.
 //!
 //! A dependency is a package directory (`mizan.toml` plus `src/`) named by `path` (relative to
-//! the depending package) or by `git` and a commit id `rev`. Git dependencies are checked out
-//! with the system `git` into `.mizan-cache/git/` of the root project. Each package name maps to
+//! the depending package) or by `git` and a commit id `rev`, with `dir` for a package in a folder
+//! of the repository. Git dependencies are checked out with the system `git` into
+//! `.mizan-cache/git/` of the root project; a `path` dependency of a git package stays inside that
+//! checkout and counts as a git dependency at the same commit. Each package name maps to
 //! exactly one source in a build. `mizan.lock` records every dependency with its source, resolved
 //! commit and the SHA-256 of its normalized source tree (`mizan.toml` and `src/**/*.mz`, line
 //! endings normalized to LF); `run`, `check`, `test` and `prove` refuse to build when a
@@ -31,7 +33,8 @@ pub struct Package {
     pub name: String,
     pub version: String,
     pub dir: PathBuf,
-    /// `root`, `path+<dir relative to the root>`, `git+<url>` or `vendor`.
+    /// `root`, `path+<dir relative to the root>`, `git+<url>` (with `#dir=<folder>` for a package
+    /// below the repository root) or `vendor`.
     pub source: String,
     /// Resolved commit of a git dependency.
     pub rev: Option<String>,
@@ -48,8 +51,21 @@ pub struct Package {
     pub checksum: Option<String>,
     /// `ed25519:<hex>` owner key that signed this version (registry dependencies only).
     pub key: Option<String>,
-    /// What makes two requirements the same package: canonical directory or git url and commit.
+    /// What makes two requirements the same package: canonical directory, or git url, commit and
+    /// folder.
     id: String,
+    /// The checkout a git package comes from.
+    tree: Option<GitTree>,
+}
+
+/// A repository checked out at one commit.
+#[derive(Debug, Clone)]
+struct GitTree {
+    url: String,
+    /// Full commit id.
+    rev: String,
+    /// Canonical directory of the checkout.
+    checkout: PathBuf,
 }
 
 impl Package {
@@ -151,10 +167,10 @@ fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
 }
 
 /// Check out `url` at `rev` under `<root>/.mizan-cache/git/`; returns the directory and the full
-/// commit id.
-fn checkout(root: &Path, name: &str, url: &str, rev: &str) -> Result<(PathBuf, String), String> {
+/// commit id. Packages from one repository and commit share the directory.
+fn checkout(root: &Path, url: &str, rev: &str) -> Result<(PathBuf, String), String> {
     let id = &sha256::hex(&sha256::digest(url.as_bytes()))[..16];
-    let dir = root.join(".mizan-cache").join("git").join(format!("{name}-{id}-{rev}"));
+    let dir = root.join(".mizan-cache").join("git").join(format!("{id}-{rev}"));
     if dir.join(".git").exists() {
         if let Ok(head) = git(&["rev-parse", "HEAD"], Some(&dir)) {
             if head.starts_with(rev) {
@@ -178,6 +194,43 @@ fn checkout(root: &Path, name: &str, url: &str, rev: &str) -> Result<(PathBuf, S
     }
     std::fs::rename(&tmp, &dir).map_err(|e| format!("cannot move checkout into `{}`: {e}", dir.display()))?;
     Ok((dir, head))
+}
+
+/// Whether the canonical path `target` is in the working tree of `checkout`.
+fn in_tree(checkout: &Path, target: &Path) -> bool {
+    target.strip_prefix(checkout).is_ok_and(|r| r.components().all(|c| !c.as_os_str().eq_ignore_ascii_case(".git")))
+}
+
+/// Refuse a symbolic link at or below `path` that leads out of the checkout or to a directory.
+fn confined(checkout: &Path, path: &Path) -> Result<(), String> {
+    let Ok(meta) = path.symlink_metadata() else { return Ok(()) };
+    if meta.is_symlink() {
+        if !path.canonicalize().is_ok_and(|t| in_tree(checkout, &t) && t.is_file()) {
+            return Err(format!("`{}` is a symbolic link that leaves the repository or names a directory", relative(checkout, path)));
+        }
+    } else if meta.is_dir() {
+        let rd = std::fs::read_dir(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+        for entry in rd {
+            confined(checkout, &entry.map_err(|e| format!("cannot read `{}`: {e}", path.display()))?.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// The package of `tree` at `target`, a path that has not been checked yet: it must exist and stay
+/// inside the checkout, symbolic links followed. `asked` is how the manifest wrote it.
+fn git_package(tree: &GitTree, target: &Path, asked: &str) -> Result<Located, String> {
+    let GitTree { url, rev, checkout } = tree;
+    let dir = target.canonicalize().map_err(|_| format!("`{asked}` does not exist in `{url}` at `{rev}`"))?;
+    if !in_tree(checkout, &dir) {
+        return Err(format!("`{asked}` leaves the repository `{url}`"));
+    }
+    confined(checkout, &dir.join("mizan.toml"))?;
+    confined(checkout, &dir.join("src"))?;
+    let sub = relative(checkout, &dir);
+    let source = if sub == "." { format!("git+{url}") } else { format!("git+{url}#dir={sub}") };
+    let id = format!("{source}@{rev}");
+    Ok((dir, source, Some(rev.clone()), id, (None, None)))
 }
 
 /// Files that make up a package's content: `mizan.toml` and `src/**/*.mz`, as `/` paths.
@@ -401,6 +454,7 @@ impl Resolver<'_> {
                 );
                 continue;
             }
+            let mut tree = None;
             let located = if let Some(v) = &self.vendor {
                 let dir = v.join(&dep.name);
                 if !dir.join("mizan.toml").is_file() {
@@ -410,6 +464,19 @@ impl Resolver<'_> {
                 (dir, "vendor".to_string(), None, format!("vendor:{}", dep.name), (None, None))
             } else {
                 match &dep.source {
+                    DepSource::Path(p) if pkg.tree.is_some() => {
+                        tree = pkg.tree.clone();
+                        match git_package(pkg.tree.as_ref().expect("a git package"), &pkg.dir.join(p), p) {
+                            Ok(x) => x,
+                            Err(e) => {
+                                self.diags.push(
+                                    Diagnostic::new("M0115", sp, format!("dependency `{}` of the git package `{}`: {e}", dep.name, pkg.name))
+                                        .with_note("a `path` dependency of a git package must name a folder of the same repository"),
+                                );
+                                continue;
+                            }
+                        }
+                    }
                     DepSource::Path(p) => match pkg.dir.join(p).canonicalize() {
                         Ok(dir) => {
                             let src = format!("path+{}", relative(&self.root, &dir));
@@ -421,16 +488,23 @@ impl Resolver<'_> {
                             continue;
                         }
                     },
-                    DepSource::Git { url, rev } => match checkout(&self.root, &dep.name, url, rev) {
-                        Ok((dir, full)) => {
-                            let id = format!("git+{url}@{full}");
-                            (dir, format!("git+{url}"), Some(full), id, (None, None))
+                    DepSource::Git { url, rev, dir: folder } => {
+                        let found = checkout(&self.root, url, rev).and_then(|(co, full)| {
+                            let co = co.canonicalize().map_err(|e| format!("cannot open `{}`: {e}", co.display()))?;
+                            let t = GitTree { url: url.clone(), rev: full, checkout: co };
+                            let asked = folder.as_deref().unwrap_or(".");
+                            let found = git_package(&t, &t.checkout.join(asked), asked)?;
+                            tree = Some(t);
+                            Ok(found)
+                        });
+                        match found {
+                            Ok(x) => x,
+                            Err(e) => {
+                                self.diags.push(Diagnostic::new("M0116", sp, format!("dependency `{}`: {e}", dep.name)));
+                                continue;
+                            }
                         }
-                        Err(e) => {
-                            self.diags.push(Diagnostic::new("M0116", sp, format!("dependency `{}`: {e}", dep.name)));
-                            continue;
-                        }
-                    },
+                    }
                     DepSource::Registry { url, req } => match self.registry(&pkg.name, &dep.name, url, req, sp) {
                         Some(x) => x,
                         None => continue,
@@ -479,6 +553,7 @@ impl Resolver<'_> {
                 checksum,
                 key,
                 id,
+                tree,
             };
             self.visit(child);
         }
@@ -520,6 +595,7 @@ pub fn resolve_opts(sm: &mut SourceMap, dir: &Path, mode: Mode, opts: Opts) -> R
         checksum: None,
         key: None,
         id: root.display().to_string(),
+        tree: None,
     };
     let (lock, lock_regs) = std::fs::read_to_string(root.join("mizan.lock")).ok().and_then(|t| parse_lock_full(&t).ok()).unwrap_or_default();
     let mut sh = Shared::default();
@@ -772,7 +848,11 @@ pub fn add_dependency(text: &str, name: &str, entry: &str) -> String {
 pub fn dependency_entry(source: &DepSource, allow: &[String]) -> String {
     let mut parts = match source {
         DepSource::Path(p) => vec![format!("path = {}", quote(p))],
-        DepSource::Git { url, rev } => vec![format!("git = {}", quote(url)), format!("rev = {}", quote(rev))],
+        DepSource::Git { url, rev, dir } => {
+            let mut v = vec![format!("git = {}", quote(url)), format!("rev = {}", quote(rev))];
+            v.extend(dir.iter().map(|d| format!("dir = {}", quote(d))));
+            v
+        }
         DepSource::Registry { url, req } => vec![format!("registry = {}", quote(url)), format!("version = {}", quote(req))],
     };
     if !allow.is_empty() {

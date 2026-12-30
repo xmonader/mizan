@@ -1,0 +1,5 @@
+module lib
+
+pub fn secret() -> Int {
+  7
+}

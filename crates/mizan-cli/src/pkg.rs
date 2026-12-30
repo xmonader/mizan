@@ -343,13 +343,13 @@ pub fn registry_main(args: &[String]) -> u8 {
 }
 
 fn add(args: &[String]) -> u8 {
-    let usage = "usage: mizan pkg add <name> (--path P | --git URL --rev R | --registry URL --version REQ) [--allow K,..] [dir]";
+    let usage = "usage: mizan pkg add <name> (--path P | --git URL --rev R [--dir D] | --registry URL --version REQ) [--allow K,..] [dir]";
     let Some(name) = args.first() else {
         eprintln!("{usage}");
         return 1;
     };
     let (mut path, mut git, mut rev, mut allow, mut dir) = (None, None, None, Vec::new(), ".".to_string());
-    let (mut reg, mut version) = (None, None);
+    let (mut reg, mut version, mut folder) = (None, None, None);
     let mut i = 1;
     while i < args.len() {
         let val = args.get(i + 1).cloned();
@@ -357,6 +357,7 @@ fn add(args: &[String]) -> u8 {
             ("--path", Some(v)) => path = Some(v),
             ("--git", Some(v)) => git = Some(v),
             ("--rev", Some(v)) => rev = Some(v),
+            ("--dir", Some(v)) => folder = Some(v),
             ("--registry", Some(v)) => reg = Some(v),
             ("--version", Some(v)) => version = Some(v),
             ("--allow", Some(v)) => allow = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
@@ -373,9 +374,9 @@ fn add(args: &[String]) -> u8 {
         i += 2;
     }
     let source = match (path, git, rev, reg, version) {
-        (Some(p), None, None, None, None) => DepSource::Path(p),
-        (None, Some(url), Some(rev), None, None) => DepSource::Git { url, rev },
-        (None, None, None, Some(url), Some(req)) => DepSource::Registry { url, req },
+        (Some(p), None, None, None, None) if folder.is_none() => DepSource::Path(p),
+        (None, Some(url), Some(rev), None, None) => DepSource::Git { url, rev, dir: folder },
+        (None, None, None, Some(url), Some(req)) if folder.is_none() => DepSource::Registry { url, req },
         _ => {
             eprintln!("{usage}");
             return 1;

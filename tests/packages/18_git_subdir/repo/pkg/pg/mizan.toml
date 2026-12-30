@@ -1,0 +1,6 @@
+[package]
+name = "pg"
+version = "0.2.0"
+
+[dependencies]
+sql = { path = "../sql" }

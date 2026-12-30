@@ -8,6 +8,7 @@
 //!   write <path> <text>         replace a file (`\n` is a newline)
 //!   append <path> <text>        append to a file (`\n` is a newline)
 //!   remove <path>               delete a file or directory
+//!   link <path> <target>        make <path> a symbolic link to <target>
 //!   git <dir>                   make <dir> a git repository with one commit; `$REV` is its id
 //!   serve <dir>                 start `mizan registry serve --root <dir>` on a free 127.0.0.1 port
 //!                               (on the same port when restarted); `$REG` is its URL
@@ -148,6 +149,12 @@ fn run_script(name: &str, src: &Path) -> Result<(), String> {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             let text = if line.starts_with("append ") { std::fs::read_to_string(&path).unwrap_or_default() + &s } else { s };
             std::fs::write(&path, text).unwrap();
+        } else if let Some(rest) = line.strip_prefix("link ") {
+            let (p, target) = rest.split_once(' ').ok_or("link <path> <target>")?;
+            let path = t.join(p);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, &path).unwrap();
         } else if let Some(p) = line.strip_prefix("remove ") {
             let path = t.join(p);
             if path.is_dir() {

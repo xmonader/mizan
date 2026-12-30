@@ -1,0 +1,155 @@
+# Packages in folders of one git repository: `dir`, path dependencies between them, and no way out
+# of the checkout through `..` or a symbolic link.
+link repo/pkg/out $T/outside
+link repo/pkg/alias sql
+write repo/pkg/leak/mizan.toml [package]\nname = "leak"\nversion = "0.1.0"\n
+link repo/pkg/leak/src/lib.mz $T/outside/src/lib.mz
+write repo/pkg/linksrc/mizan.toml [package]\nname = "linksrc"\nversion = "0.1.0"\n
+link repo/pkg/linksrc/src $T/outside/src
+write repo/pkg/vialink/mizan.toml [package]\nname = "vialink"\nversion = "0.1.0"\n\n[dependencies]\noutside = { path = "../out" }\n
+write repo/pkg/absolute/mizan.toml [package]\nname = "absolute"\nversion = "0.1.0"\n\n[dependencies]\noutside = { path = "$T/outside" }\n
+git repo
+
+# Two packages from one repository; `pg` reaches `sql` by path and both mean the same package.
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\npg = { git = "$T/repo", rev = "$REV", dir = "pkg/pg" }\nsql = { git = "$T/repo", rev = "$REV", dir = "pkg/sql" }\n
+$ pkg lock app
+file app/mizan.lock ~ source = "git+$T/repo#dir=pkg/pg"
+file app/mizan.lock ~ source = "git+$T/repo#dir=pkg/sql"
+file app/mizan.lock ~ rev = "$REV"
+# The hash covers the package's folder only (computed independently).
+file app/mizan.lock ~ hash = "sha256:4f6603841e360cd5aa52c30de2dd2e2bfb027a69ff6a6423c037d542b6264eaa"
+file app/mizan.lock ~ hash = "sha256:38fde489c6cf73b49e410e7fb2679dee273214fc684a27f859dd4cec1e6e38c4"
+$ run app
+out ~ select * from [users]
+out ~ [ok]
+$ pkg tree app
+out ~ pg 0.2.0 (git+$T/repo#dir=pkg/pg@$REV)
+out ~ sql 0.3.0 (git+$T/repo#dir=pkg/sql@$REV)
+# A symbolic link that stays in the repository names the folder it points at.
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\npg = { git = "$T/repo", rev = "$REV", dir = "pkg/pg" }\nsql = { git = "$T/repo", rev = "$REV", dir = "pkg/alias" }\n
+$ check app
+# The lock records the folder: another one is out of date.
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsql = { git = "$T/repo", rev = "$REV", dir = "pkg/sql" }\n
+$ check app
+exit 1
+err ~ error[M0119]
+
+# `pg` alone: its path dependency is locked as a git dependency at the same commit, with no
+# cache path in the lock.
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\npg = { git = "$T/repo", rev = "$REV", dir = "pkg/pg" }\n
+$ pkg lock app
+file app/mizan.lock ~ source = "git+$T/repo#dir=pkg/sql"
+$ run app
+exit 1
+err ~ error[M0115]
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\npg = { git = "$T/repo", rev = "$REV", dir = "pkg/pg" }\nsql = { git = "$T/repo", rev = "$REV", dir = "pkg/sql" }\n
+$ pkg lock app
+$ pkg vendor app
+out ~ vendored 2 package(s)
+$ run app
+out ~ select * from [users]
+append app/vendor/sql/src/query.mz \npub fn more() -> Int {\n  2\n}\n
+$ check app
+exit 1
+err ~ error[M0120]
+remove app/vendor
+
+# `pkg add --dir`.
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n
+$ pkg add sql --git $T/repo --rev $REV --dir pkg/sql app
+file app/mizan.toml ~ sql = { git = "$T/repo", rev = "$REV", dir = "pkg/sql" }
+out ~ added sql 0.3.0 (git+$T/repo#dir=pkg/sql@$REV)
+
+# Refused in the manifest.
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsql = { git = "$T/repo", rev = "$REV", dir = "../outside" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0114]
+err ~ `dir` must be a folder inside the repository
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsql = { git = "$T/repo", rev = "$REV", dir = "pkg/../../outside" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0114]
+err ~ `dir` must be a folder inside the repository
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsql = { git = "$T/repo", rev = "$REV", dir = "/etc" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0114]
+err ~ `dir` must be a folder inside the repository
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsql = { git = "$T/repo", rev = "$REV", dir = "pkg//sql" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0114]
+err ~ `dir` must be a folder inside the repository
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsql = { git = "$T/repo", rev = "$REV", dir = "pkg/sql/" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0114]
+err ~ `dir` must be a folder inside the repository
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsql = { git = "$T/repo", rev = "$REV", dir = "." }\n
+$ pkg lock app
+exit 1
+err ~ error[M0114]
+err ~ `dir` must be a folder inside the repository
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsql = { git = "$T/repo", rev = "$REV", dir = ".git/x" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0114]
+err ~ `dir` must be a folder inside the repository
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsql = { path = "../repo/pkg/sql", dir = "pkg/sql" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0114]
+err ~ `dir` goes with `git`
+# No such folder, or not a package.
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsql = { git = "$T/repo", rev = "$REV", dir = "pkg/none" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0116]
+err ~ does not exist
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\npkg = { git = "$T/repo", rev = "$REV", dir = "pkg" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0115]
+err ~ has no `mizan.toml`
+# Out of the checkout through a symbolic link.
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\noutside = { git = "$T/repo", rev = "$REV", dir = "pkg/out" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0116]
+err ~ leaves the repository
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nleak = { git = "$T/repo", rev = "$REV", dir = "pkg/leak" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0116]
+err ~ symbolic link that leaves the repository
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nlinksrc = { git = "$T/repo", rev = "$REV", dir = "pkg/linksrc" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0116]
+err ~ symbolic link that leaves the repository
+# Out of the repository through a `path` dependency.
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nbad = { git = "$T/repo", rev = "$REV", dir = "pkg/bad" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0115]
+err ~ of the git package `bad`
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nvialink = { git = "$T/repo", rev = "$REV", dir = "pkg/vialink" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0115]
+err ~ leaves the repository
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nabsolute = { git = "$T/repo", rev = "$REV", dir = "pkg/absolute" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0115]
+err ~ leaves the repository
+# Two folders cannot supply one package name.
+write two/pkg/a/mizan.toml [package]\nname = "sql"\nversion = "1.0.0"\n
+write two/pkg/b/mizan.toml [package]\nname = "sql"\nversion = "1.0.0"\n
+write two/pkg/c/mizan.toml [package]\nname = "c"\nversion = "1.0.0"\n\n[dependencies]\nsql = { path = "../b" }\n
+git two
+write app/mizan.toml [package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nsql = { git = "$T/two", rev = "$REV", dir = "pkg/a" }\nc = { git = "$T/two", rev = "$REV", dir = "pkg/c" }\n
+$ pkg lock app
+exit 1
+err ~ error[M0118]

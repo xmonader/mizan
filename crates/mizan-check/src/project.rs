@@ -33,8 +33,9 @@ pub const CAPABILITY_KINDS: &[&str] = &["System", "Out", "In", "Fs", "Args", "Ne
 pub enum DepSource {
     /// A directory, relative to the depending package.
     Path(String),
-    /// A git repository (absolute path or URL) at a commit id.
-    Git { url: String, rev: String },
+    /// A git repository (absolute path or URL) at a commit id; `dir` is the package's folder
+    /// inside the repository when it is not the root.
+    Git { url: String, rev: String, dir: Option<String> },
     /// A package registry (`http://` URL) and a version requirement such as `^1.2`.
     Registry { url: String, req: String },
 }
@@ -263,19 +264,29 @@ pub fn parse_manifest(file: u16, text: &str) -> Result<Manifest, Diagnostic> {
                 }
                 let Val::Table(fields) = val else { return Err(err(i, format!("dependency `{k}` must be an inline table such as `{{ path = \"../{k}\" }}`"))) };
                 let (mut path, mut git, mut rev, mut allow, mut registry, mut version) = (None, None, None, Vec::new(), None, None);
+                let mut dir: Option<String> = None;
                 for (fk, fv) in fields {
                     match (fk.as_str(), fv) {
                         ("path", Val::Str(s)) if path.is_none() => path = Some(s),
                         ("git", Val::Str(s)) if git.is_none() => git = Some(s),
                         ("rev", Val::Str(s)) if rev.is_none() => rev = Some(s),
+                        ("dir", Val::Str(s)) if dir.is_none() => dir = Some(s),
                         ("allow", Val::Arr(a)) => allow = a,
                         ("registry", Val::Str(s)) if registry.is_none() => registry = Some(s),
                         ("version", Val::Str(s)) if version.is_none() => version = Some(s),
-                        ("path" | "git" | "rev" | "allow" | "registry" | "version", _) => return Err(err(i, format!("dependency `{k}`: `{fk}` is repeated or has the wrong type"))),
-                        _ => return Err(err(i, format!("unknown key `{fk}` in dependency `{k}` (expected path, git, rev, registry, version, allow)"))),
+                        ("path" | "git" | "rev" | "dir" | "allow" | "registry" | "version", _) => return Err(err(i, format!("dependency `{k}`: `{fk}` is repeated or has the wrong type"))),
+                        _ => return Err(err(i, format!("unknown key `{fk}` in dependency `{k}` (expected path, git, rev, dir, registry, version, allow)"))),
                     }
                 }
                 check_kinds(&allow).map_err(|e| err(i, format!("dependency `{k}`: {e}")))?;
+                if let Some(d) = &dir {
+                    if git.is_none() {
+                        return Err(err(i, format!("dependency `{k}`: `dir` goes with `git`")));
+                    }
+                    if !is_repo_dir(d) {
+                        return Err(err(i, format!("dependency `{k}`: `dir` must be a folder inside the repository, written as `a/b` without `.`, `..`, `.git` or a leading or trailing `/`, not `{d}`")));
+                    }
+                }
                 let source = match (path, git, rev, registry, version) {
                     (None, None, None, Some(url), Some(req)) => {
                         if !url.starts_with("http://") {
@@ -294,7 +305,10 @@ pub fn parse_manifest(file: u16, text: &str) -> Result<Manifest, Diagnostic> {
                         if !(7..=40).contains(&rev.len()) || !rev.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
                             return Err(err(i, format!("dependency `{k}`: `rev` must be a commit id (7 to 40 lowercase hex digits), not `{rev}`; branches and tags move, so they are not accepted")));
                         }
-                        DepSource::Git { url, rev }
+                        if url.contains("#dir=") {
+                            return Err(err(i, format!("dependency `{k}`: a `git` URL cannot contain `#dir=`; name the folder with `dir = \"...\"`")));
+                        }
+                        DepSource::Git { url, rev, dir }
                     }
                     (None, Some(_), None, None, None) => return Err(err(i, format!("dependency `{k}`: a `git` dependency needs `rev = \"<commit>\"`"))),
                     (None, None, _, None, None) => return Err(err(i, format!("dependency `{k}` needs `path`, `git` or `registry`"))),
@@ -312,6 +326,11 @@ pub fn parse_manifest(file: u16, text: &str) -> Result<Manifest, Diagnostic> {
         return Err(Diagnostic::new("M0114", line_span(file, text, 0), format!("`mizan.toml` must set `{missing}` in `[package]`")));
     }
     Ok(m)
+}
+
+/// Whether `dir` names a folder below a repository root, in the one accepted spelling.
+fn is_repo_dir(dir: &str) -> bool {
+    !dir.contains(['\\', ':']) && dir.split('/').all(|p| !matches!(p, "" | "." | "..") && !p.eq_ignore_ascii_case(".git"))
 }
 
 /// `MAJOR.MINOR.PATCH` as numbers.
@@ -759,6 +778,8 @@ struct Vis<'p> {
     out: &'p CheckOutput,
     cur: usize,
     visible: HashSet<&'p str>,
+    /// Type parameters in scope: they hide items of the same name.
+    generics: Vec<String>,
     reported: HashSet<String>,
     diags: Vec<Diagnostic>,
 }
@@ -779,6 +800,9 @@ impl<'p> Vis<'p> {
     fn ty(&mut self, t: &TypeExpr) {
         match &t.kind {
             TypeKind::Named(n, args) => {
+                if self.generics.contains(n) {
+                    return;
+                }
                 self.need(n, &format!("`{n}`"), t.span);
                 for a in args {
                     self.ty(a);
@@ -874,6 +898,8 @@ impl<'p> Vis<'p> {
     }
 
     fn func(&mut self, f: &FnDecl) {
+        let outer = self.generics.len();
+        self.generics.extend(f.generics.iter().map(|g| g.name.clone()));
         self.params(&f.params);
         if let Some(r) = &f.ret {
             self.ty(r);
@@ -881,6 +907,7 @@ impl<'p> Vis<'p> {
         for e in f.requires.iter().chain(&f.ensures).chain(&f.decreases).chain(&f.body) {
             self.expr(e);
         }
+        self.generics.truncate(outer);
     }
 }
 
@@ -894,9 +921,12 @@ pub fn visibility(p: &Project, out: &CheckOutput) -> Vec<Diagnostic> {
         out,
         cur: 0,
         visible: HashSet::new(),
+        generics: Vec::new(),
         reported: HashSet::new(),
         diags: Vec::new(),
     };
+    // The library is written without `pub` on methods, and is not the user's to fix.
+    let library = |i: usize| p.names[i].starts_with("std.") || p.names[i].starts_with("prelude");
     for (i, m) in p.modules.iter().enumerate() {
         for it in &m.items {
             if let Some(n) = item_name(it) {
@@ -911,7 +941,7 @@ pub fn visibility(p: &Project, out: &CheckOutput) -> Vec<Diagnostic> {
                 ItemKind::Impl(im) if im.trait_name.is_none() => {
                     if let TypeKind::Named(t, _) = &im.target.kind {
                         for f in &im.methods {
-                            v.methods.insert((t.as_str(), f.name.as_str()), (i, f.is_pub));
+                            v.methods.insert((t.as_str(), f.name.as_str()), (i, f.is_pub || library(i)));
                         }
                     }
                 }
@@ -919,7 +949,7 @@ pub fn visibility(p: &Project, out: &CheckOutput) -> Vec<Diagnostic> {
             }
         }
     }
-    for (i, m) in p.modules.iter().enumerate().skip(1) {
+    for (i, m) in p.modules.iter().enumerate().filter(|(i, _)| !library(*i)) {
         v.cur = i;
         v.reported.clear();
         v.visible = m.items.iter().filter_map(item_name).collect();
@@ -927,6 +957,14 @@ pub fn visibility(p: &Project, out: &CheckOutput) -> Vec<Diagnostic> {
             v.visible.extend(imp.names.iter().map(|(n, _)| n.as_str()));
         }
         for it in &m.items {
+            let generics = match &it.kind {
+                ItemKind::Record(r) => &r.generics[..],
+                ItemKind::Enum(e) => &e.generics,
+                ItemKind::Alias(a) => &a.generics,
+                ItemKind::Impl(im) => &im.generics,
+                _ => &[],
+            };
+            v.generics = generics.iter().map(|g| g.name.clone()).collect();
             match &it.kind {
                 ItemKind::Macro(_) | ItemKind::MacroItems(_) | ItemKind::Attr { .. } => {}
                 ItemKind::Fn(f) => v.func(f),

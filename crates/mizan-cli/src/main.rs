@@ -38,7 +38,7 @@ const USAGE: &str = "usage:
   mizan pkg lock [dir] [--accept-new-key] resolve dependencies and write mizan.lock (keeps locked versions)
   mizan pkg update [dir] [--accept-new-key]
                                           re-resolve registry dependencies to the newest versions that fit
-  mizan pkg add <name> (--path P | --git URL --rev R | --registry URL --version REQ) [--allow K,..] [dir]
+  mizan pkg add <name> (--path P | --git URL --rev R [--dir D] | --registry URL --version REQ) [--allow K,..] [dir]
                                           add a dependency to mizan.toml and relock
   mizan pkg tree [dir]                    print the dependency tree
   mizan pkg vendor [dir]                  copy dependencies into vendor/ (builds then use them)

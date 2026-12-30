@@ -19,6 +19,7 @@ license = "Apache-2.0"
 geo = { path = "../geo" }
 store = { path = "../store", allow = ["Fs"] }
 money = { git = "/srv/git/money", rev = "3f9c2a1d7be0" }
+redis = { git = "https://example.org/mizan.git", rev = "3f9c2a1d7be0", dir = "pkg/redis" }
 
 [capabilities]
 uses = ["Out"]
@@ -26,6 +27,8 @@ uses = ["Out"]
 
 - `path` is relative to the depending package. `git` is an absolute path or a URL and needs
   `rev`, a commit id of 7 to 40 lowercase hex digits; branches and tags are refused because they move.
+- `dir` goes with `git` and names the package's folder when it is not the repository root: `a/b`
+  with `/` separators, without `.`, `..`, `.git`, `\`, `:` or a leading or trailing `/` (M0114).
 - A dependency's name must equal the `name` in its own manifest and be a lowercase identifier
   (letters, digits, `_`), since it is the first segment of its module paths.
 - `[capabilities] uses` lists the capability kinds the package's public API accepts. `allow` in a
@@ -59,6 +62,27 @@ import it is rewritten. Local bindings and generic parameters that shadow the na
 Diagnostics about such an item show the internal name, for example `geo::Point`. A module that
 defines a name and also imports the same name from another package is M0123.
 
+## Packages in a folder of a repository
+
+One repository can hold several packages, each named with its own `dir`; they share one checkout
+per commit. The tree hash covers the package's folder only.
+
+A `path` dependency of a git package, such as `sql = { path = "../sql" }` in `pkg/postgres`, is
+resolved inside the same checkout. It is a git dependency at the same repository and commit, so it
+is the same package as a direct `{ git = ..., rev = ..., dir = "pkg/sql" }` entry. (Spell the
+URL the same way in every entry: two spellings are two sources, M0118.)
+
+Nothing of a git package may lie outside its checkout. These are refused:
+
+- a `dir` that does not exist, or that a symbolic link leads out of the checkout (M0116);
+- a `path` dependency that leads out of the repository, by `..`, an absolute path or a symbolic
+  link (M0115);
+- in `mizan.toml` or `src/`, a symbolic link that leads out of the checkout or to a directory
+  (M0115 for a `path` dependency, M0116 otherwise).
+
+A symbolic link that stays inside the checkout may name a package folder; the lockfile records the
+folder it points at.
+
 ## Lockfile
 
 `mizan pkg lock` writes `mizan.lock`:
@@ -76,7 +100,7 @@ dependencies = ["util"]
 ```
 
 Entries are sorted by name; `source` is `path+<dir relative to the root>` or `git+<url>` with
-`rev` the full commit id. `hash` is SHA-256 over the package's normalized source tree: the files
+`rev` the full commit id, followed by `#dir=<folder>` for a package below the repository root. `hash` is SHA-256 over the package's normalized source tree: the files
 `mizan.toml` and `src/**/*.mz` in sorted `/`-separated path order, each as
 `path NUL length NUL content` with CRLF normalized to LF. SHA-256 is implemented in
 `crates/mizan-check/src/sha256.rs` and tested against the FIPS 180-4 vectors.
@@ -97,13 +121,13 @@ The language server loads projects the same way, so it reports these as well.
 | --- | --- |
 | `mizan pkg lock [dir]` | Resolve the declared sources and write `mizan.lock` |
 | `mizan pkg add <name> --path P [--allow K,..] [dir]` | Add a path dependency to `[dependencies]`, then relock; the manifest is restored if resolution fails |
-| `mizan pkg add <name> --git URL --rev R [--allow K,..] [dir]` | The same for a git dependency |
+| `mizan pkg add <name> --git URL --rev R [--dir D] [--allow K,..] [dir]` | The same for a git dependency; `--dir` is its folder in the repository |
 | `mizan pkg tree [dir]` | Print the dependency tree with versions and sources (`(*)` marks a package shown before) |
 | `mizan pkg vendor [dir]` | Relock, then copy each dependency's package files to `vendor/<name>/` |
 | `mizan pkg diff-api <old-dir> <new-dir>` | List public API changes as `breaking:` or `compatible:` and the bump semver requires |
 | `mizan pkg check-version <old-dir> <new-dir>` | Fail with M0124 unless the new manifest's version bump fits the change |
 
-Git dependencies are checked out into `.mizan-cache/git/<name>-<url hash>-<rev>/` of the root
+Git dependencies are checked out into `.mizan-cache/git/<url hash>-<rev>/` of the root
 (listed in the `.gitignore` that `mizan new` writes) and reused while their `HEAD` is the pinned
 commit. Uncommitted changes in the source repository never reach the build.
 
@@ -184,7 +208,7 @@ addition; for `0.x` versions, minor for a breaking change and patch for an addit
 
 | Area | Supported | Not yet |
 | --- | --- | --- |
-| Sources | Path dependencies; git at a pinned commit through the system `git` (tested with local repositories); registry dependencies with version ranges, Ed25519-signed packages, a transparency log and `mizan pkg publish` (see [registry.md](registry.md)) | HTTPS registries, private mirrors, organisations and namespaces |
+| Sources | Path dependencies; git at a pinned commit, from the root or a folder of the repository, through the system `git` (tested with local repositories); registry dependencies with version ranges, Ed25519-signed packages, a transparency log and `mizan pkg publish` (see [registry.md](registry.md)) | HTTPS registries, private mirrors, organisations and namespaces |
 | Graph | Transitive dependencies, cycle detection, one version per name with a coded conflict | Several versions of one package in a build; features or optional dependencies; dev-dependencies |
 | Lockfile | Deterministic `mizan.lock` with sources, commits and SHA-256 tree hashes, verified on every build and by the language server | Hashes of non-`.mz` assets; offline verification of git history |
 | Vendoring | `mizan pkg vendor`; builds from `vendor/` checked against the lock | Partial vendoring |

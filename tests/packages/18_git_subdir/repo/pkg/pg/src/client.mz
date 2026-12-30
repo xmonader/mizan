@@ -1,0 +1,7 @@
+module client
+
+import sql.query.{quoted}
+
+pub fn all_from(table: String) -> String {
+  "select * from " + quoted(table)
+}
