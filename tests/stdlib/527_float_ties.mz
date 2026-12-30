@@ -1,0 +1,16 @@
+// The shortest text of a Float64 that lies halfway between two candidates ends in an even digit,
+// on every backend.
+// expect-output: 998970465715747.2 -998970465715747.2 19317415481.976562 4101422804.4257812
+// expect-output: 183506877128505.62 0.3 1000000000000000100 5e-324 true
+// expect-output: 0.1 1.5 2.5 1000000.0 1000000000000000 123456789012345680
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  out.print_line(
+    "${998970465715747.25} ${-998970465715747.25} ${19317415481.9765625} ${4101422804.42578125}",
+  )
+  let tiny = Float64.parse("5e-324").or(0.0)
+  out.print_line(
+    "${183506877128505.625} ${0.3} ${1000000000000000128.0} 5e-324 ${Float64.parse("${tiny}").or(0.0) == tiny}",
+  )
+  out.print_line("${0.1} ${1.5} ${2.5} ${1.0e6} ${1.0e15} ${123456789012345678.0}")
+}

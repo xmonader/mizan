@@ -299,9 +299,29 @@ pub fn values_eq<'a>(a: &Value<'a>, b: &Value<'a>) -> bool {
 pub fn fmt_float(f: f64) -> String {
     if f.is_finite() && f.fract() == 0.0 && f.abs() < 1e15 {
         format!("{f:.1}")
-    } else {
+    } else if !f.is_finite() {
         format!("{f}")
+    } else {
+        shortest(f)
     }
+}
+
+/// The fewest digits that read back as `f`, in plain notation. Halfway between two such numbers
+/// the even digit wins, as in the native runtime (`sb_float`); Rust's own `Display` rounds up.
+fn shortest(f: f64) -> String {
+    let digits = |s: &str| s.bytes().take_while(|b| *b != b'e').filter(u8::is_ascii_digit).count();
+    let short = format!("{f:e}");
+    let from = digits(&short);
+    let e = (from..=17).map(|n| format!("{f:.*e}", n - 1)).find(|s| s.parse() == Ok(f)).unwrap_or(short.clone());
+    if e == short {
+        return format!("{f}");
+    }
+    let (m, exp) = e.split_once('e').expect("an exponent");
+    let after = digits(&e) as i64 - 1 - exp.parse::<i64>().expect("a number");
+    if after > 0 {
+        return format!("{f:.*}", after as usize);
+    }
+    m.chars().filter(|c| *c != '.').chain(std::iter::repeat_n('0', -after as usize)).collect()
 }
 
 fn quote(s: &str) -> String {
