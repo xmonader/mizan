@@ -368,7 +368,8 @@ fn rx_run(re: Regex, cs: List[Int], from: Int) -> Option[List[Int]] {
   )
   var matched: Option[List[Int]] = None
   var pos = from
-  while not clist.is_empty() {
+  // Without a match, a later position may start one even when no thread is left (`$`).
+  while matched.is_none() or not clist.is_empty() {
     gen += 1
     var nlist: List[RxThread] = []
     var k = 0
