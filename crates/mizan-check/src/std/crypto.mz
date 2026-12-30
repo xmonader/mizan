@@ -1,6 +1,7 @@
 // std.crypto: SHA-256, SHA-512, SHA-1, HMAC (RFC 2104), HKDF (RFC 5869), CRC-32 and
 // constant-time comparison. This code has not been independently audited. There are no ciphers,
-// signatures, password hashes, key exchange or random numbers here (docs/DESIGN.md).
+// signatures, key exchange or random numbers here (docs/DESIGN.md); password hashes are in
+// std.password.
 // The block functions are built in; buffering, padding, HMAC and HKDF are below.
 module std.crypto
 

@@ -309,6 +309,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.compress` | `Deflate`, `Zlib`, `Gzip`: `compress`, `compress_with`, `decompress(data, max_size:)` over `Bytes`; `Gzip.header`; see below | interpreter, C, LLVM |
 | `std.encoding` | `Hex`, `Base64`, `Base64Url`, `Percent`, `EncodingError { message, offset }`; see below | both |
 | `std.crypto` | `Sha256`, `Sha512`, `Sha1`, `Hmac`, `Hkdf`, `Crc32`, `Crypto.constant_time_eq`; see below. Not independently audited | both |
+| `std.password` | `Password.hash`, `verify`, `needs_rehash`; `Argon2`, `PasswordError`; see below. Not independently audited | interpreter, C, LLVM; not wasm (`M1004`, through `SecureRandom`) |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
 | `std.heap` | `Heap[T: Ord]`: a binary heap of any `Ord` type, smallest or largest first; see below | both |
 | `std.deque` | `Deque[T]`: a double-ended queue on a ring buffer; see below | both |
@@ -700,7 +701,8 @@ required, and the unused bits of the last character must be zero (so each byte s
 ## std.crypto (*Mizan* over built-in compression functions, both backends)
 
 **This code has not been independently audited.** It computes hashes and message authentication codes;
-there are no ciphers, signatures, password hashes, key exchange or random numbers.
+there are no ciphers, signatures, key exchange or random numbers (password hashes are in
+[`std.password`](#stdpassword-mizan-all-backends-with-securerandom)).
 
 | Function | Description |
 | --- | --- |
@@ -728,6 +730,44 @@ let digest = h.finish()
 comparison reads every byte through `volatile`; the x86-64 assembly of gcc 13 and clang 18 at `-O2` and
 `-O3` has no branch on the contents. Nothing wipes keys or digests from memory, and the interpreter and
 wasm builds were not inspected for timing. HMAC and HKDF are written in Mizan on the hash functions.
+
+## std.password (*Mizan*, all backends with `SecureRandom`)
+
+**This code has not been independently audited.** Password hashing with Argon2id (RFC 9106),
+stored as PHC strings: `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>`, which other Argon2
+libraries read and write.
+
+```
+import std.password.{Password}
+
+let stored = Password.hash(password, random: sys.random)      // String
+match Password.verify(attempt, hash: stored) {                 // Result[Bool, PasswordError]
+  Ok(true) => { if Password.needs_rehash(stored) { /* store a new hash of `attempt` */ } }
+  Ok(false) => { /* wrong password */ }
+  Err(e) => { /* the stored hash is unreadable: log e.message() */ }
+}
+```
+
+| Function | Description |
+| --- | --- |
+| `Password.hash(password, random:)` | a new hash: 16 random bytes of salt, 32 bytes of hash, 19 MiB of memory, 2 passes, 1 lane (the OWASP recommendation) |
+| `Password.hash_with(password, params:, random:)` | the same with another `Argon2(memory_kib:, passes:, lanes:)`; invalid `params` are a contract panic |
+| `Password.verify(password, hash:)` | `Ok(true)` or `Ok(false)`, compared in constant time; `Err` for a string that is not an argon2id version 19 hash (`password.malformed`) or that asks for too much work (`password.too_costly`) |
+| `Password.needs_rehash(hash)` | the hash is unreadable, or weaker than what `hash` makes now |
+| `Argon2.recommended()`, `a.is_valid()` | the default cost; are these parameters within bounds? |
+| `a.derive(password, salt:, secret:, data:, length:)` | raw Argon2id over `Bytes`, for key derivation; `secret` and `data` may be empty |
+
+Parameters read from a stored hash are bounded before anything is allocated: 1 to 16 lanes, at
+most 256 MiB, at most 16 passes, memory times passes at most 512 MiB; a salt of 8 to 64 bytes, a
+hash of 16 to 64 bytes, a string of at most 256 bytes.
+
+**Speed** (one hash at the recommended cost, x86-64): about 0.3 s in a `--release` C build, 0.5 to
+1 s in an LLVM or default C build, about 1 to 2 s under `mizan run` and `mizan test`, which run the
+memory-filling loop as compiled code and the rest as usual. In native builds with the default
+(parallel) schedule other tasks go on while one hashes; under the interpreter and
+`--schedule deterministic` they wait. Lanes are computed one after another. Nothing wipes
+passwords or derived keys from memory. A server should limit login attempts
+(`pkg/ratelimit`), also because each one costs 19 MiB and this much time.
 
 ## std.text (*Mizan*, both backends)
 

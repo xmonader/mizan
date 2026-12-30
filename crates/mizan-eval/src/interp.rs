@@ -191,6 +191,8 @@ mod stdlib;
 mod bytes;
 #[path = "crypto.rs"]
 mod crypto;
+#[path = "password.rs"]
+mod password;
 
 #[path = "netcall.rs"]
 mod netcall;
@@ -680,7 +682,22 @@ impl<'a> Interp<'a> {
                 let v = s.env[np + i].1.clone();
                 s.env.push((Rc::from(format!("old${}", d.params[i].name).as_str()), v));
             }
-            let v = if d.foreign.is_some() {
+            // `std.password`'s memory loop runs as compiled code (password.rs).
+            let v = if d.name.ends_with("pw_fill") && s.sm.location(d.span).starts_with("<std.password>") {
+                let count = |v: &Value<'a>| match v {
+                    Value::Int(n) => *n,
+                    _ => 0,
+                };
+                let (passes, lanes) = (count(&s.env[n - 2].1), count(&s.env[n - 1].1));
+                let done = match &mut s.env[n - 3].1 {
+                    Value::List(words) => password::fill_list(Rc::make_mut(words).as_mut_slice(), passes, lanes),
+                    _ => false,
+                };
+                if !done {
+                    return s.panic(call_span, "internal error: bad call of `pw_fill`".to_string());
+                }
+                Value::Unit
+            } else if d.foreign.is_some() {
                 let args: Vec<Value<'a>> = s.env[n - d.params.len()..n].iter().map(|(_, v)| v.clone()).collect();
                 match crate::ffi::call(d, &args) {
                     Ok(v) => v,
