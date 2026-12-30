@@ -555,6 +555,14 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.compress", include_str!("std/compress.mz")),
     ("std.encoding", include_str!("std/encoding.mz")),
     ("std.crypto", include_str!("std/crypto.mz")),
+    ("std.url", include_str!("std/url.mz")),
+    ("std.uuid", include_str!("std/uuid.mz")),
+    ("std.text", include_str!("std/text.mz")),
+    ("std.template", include_str!("std/template.mz")),
+    ("std.timezone", include_str!("std/timezone.mz")),
+    ("std.glob", include_str!("std/glob.mz")),
+    ("std.semver", include_str!("std/semver.mz")),
+    ("std.random", include_str!("std/random.mz")),
 ];
 
 /// Parse the Mizan-written std modules that `mods` import, directly or through each other.

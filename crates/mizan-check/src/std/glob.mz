@@ -1,0 +1,2 @@
+// std.glob: file name patterns.
+module std.glob
