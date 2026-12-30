@@ -1,0 +1,128 @@
+// The tests of pkg/ratelimit, on a fake clock: `mizan run pkg/ratelimit/tests` (after
+// `mizan pkg lock`).
+module main
+
+import check.{Checks}
+import ratelimit.limiter.{RateLimiter, RateDecision, token_bucket, sliding_window}
+import std.http.{Request, Response, HttpHeaders}
+import std.time.{Clock}
+
+fn show(d: RateDecision) -> String = "${d.allowed} ${d.remaining} ${d.retry_after.to_millis()}"
+
+fn hammer(l: RateLimiter) -> Int {
+  var passed = 0
+  for _ in 0..<1000 {
+    if l.allow("k").allowed { passed += 1 }
+  }
+  passed
+}
+
+// How many of `n` requests of `key` pass now.
+fn burst(l: RateLimiter, key: String, n: Int) -> Int {
+  var passed = 0
+  for _ in 0..<n {
+    if l.allow(key).allowed { passed += 1 }
+  }
+  passed
+}
+
+fn checks(out: Out, tasks: Scope) -> Checks {
+  var t = Checks(out: out, passed: 0, failed: 0)
+  let clock = Clock.fake(0)
+  // 3 at once, one more every 100 ms.
+  let b = token_bucket(tasks, clock: clock, capacity: 3, refill: 1, per: 100.millis)
+  t.eq(show(b.allow("a")), want: "true 2 0", what: "first")
+  t.eq(burst(b, key: "a", n: 5), want: 2, what: "burst")
+  t.eq(show(b.allow("a")), want: "false 0 100", what: "refused")
+  t.eq(show(b.allow("b")), want: "true 2 0", what: "keys are separate")
+  clock.advance(99.millis)
+  t.eq(show(b.allow("a")), want: "false 0 1", what: "not yet")
+  clock.advance(1.millis)
+  t.eq(show(b.allow("a")), want: "true 0 0", what: "one back")
+  clock.advance(100.minutes)
+  t.eq(burst(b, key: "a", n: 10), want: 3, what: "never more than the capacity")
+  t.eq(show(b.allow_cost("c", cost: 4)), want: "false 3 300", what: "more than fits")
+  t.eq(show(b.allow_cost("c", cost: 3)), want: "true 0 0", what: "all at once")
+  t.eq(show(b.allow_cost("c", cost: 2)), want: "false 0 200", what: "two")
+
+  // 10 in any second.
+  let clock2 = Clock.fake(0)
+  let w = sliding_window(tasks, clock: clock2, limit: 10, window: 1.seconds)
+  t.eq(burst(w, key: "a", n: 20), want: 10, what: "window")
+  t.eq(show(w.allow("a")), want: "false 0 1100", what: "full window")
+  clock2.advance(1099.millis)
+  t.eq(show(w.allow("a")), want: "false 0 1", what: "just before")
+  clock2.advance(1.millis)
+  t.eq(show(w.allow("a")), want: "true 0 0", what: "just after")
+  // Half a window later half of the 10 earlier count, and 1 of this window.
+  clock2.advance(400.millis)
+  t.eq(burst(w, key: "a", n: 20), want: 4, what: "sliding")
+  t.eq(show(w.allow("a")), want: "false 0 100", what: "waits for the slide")
+  clock2.advance(100.millis)
+  t.eq(show(w.allow("a")), want: "true 0 0", what: "slid")
+  clock2.advance(10.minutes)
+  t.eq(burst(w, key: "a", n: 20), want: 10, what: "long ago is forgotten")
+  t.eq(show(w.allow_cost("z", cost: 11)), want: "false 10 1000", what: "over the limit")
+
+  // Under concurrency exactly the limit passes.
+  let shared = token_bucket(tasks, clock: clock, capacity: 500, refill: 1, per: 60.minutes)
+  let total = scope(deadline: 30.seconds) { s =>
+    let workers = [
+      s.spawn(fn() => hammer(shared)),
+      s.spawn(fn() => hammer(shared)),
+      s.spawn(fn() => hammer(shared)),
+    ]
+    var sum = 0
+    for w in workers {
+      sum += w.join()
+    }
+    sum
+  }
+  t.eq(total, want: 500, what: "from tasks")
+
+  // Memory is bounded; the quietest go first.
+  let clock3 = Clock.fake(0)
+  let few = token_bucket(tasks, clock: clock3, capacity: 1, refill: 1, per: 60.minutes).with_max_keys(
+    20,
+  )
+  t.that(few.allow("first").allowed, what: "first")
+  clock3.advance(1.millis)
+  t.that(few.allow("busy").allowed, what: "busy")
+  for i in 0..<100 {
+    clock3.advance(1.millis)
+    let _ = few.allow("k${i}")
+    let _ = few.allow("busy")
+  }
+  t.that(few.len() <= 20, what: "bounded: ${few.len()}")
+  t.that(not few.allow("busy").allowed, what: "a key in use is kept")
+  t.that(few.allow("first").allowed, what: "a quiet key is forgotten")
+  let long = "x".repeat(100000)
+  t.that(few.allow(long).allowed and not few.allow(long).allowed, what: "long key")
+  t.that(few.allow(long + "y").allowed, what: "another long key")
+
+  // The middleware.
+  let clock4 = Clock.fake(0)
+  let per_path = token_bucket(tasks, clock: clock4, capacity: 1, refill: 1, per: 2500.millis)
+  let handler = per_path.limit(fn(req) => req.path)(fn(req) => Response.text(200, body: "ok"))
+  let req = Request(
+    method: "GET",
+    path: "/p",
+    target: "/p",
+    query: [],
+    params: Map.empty(),
+    headers: HttpHeaders.empty(),
+    body: Bytes.empty(),
+  )
+  t.eq(handler(req).status, want: 200, what: "passes")
+  let over = handler(req)
+  t.eq(over.status, want: 429, what: "429")
+  t.eq(over.header("retry-after"), want: Some("3"), what: "retry-after")
+  t
+}
+
+fn main(sys: System) {
+  let t = scope(deadline: 60.seconds) { s =>
+    checks(sys.out, tasks: s)
+  }
+  t.done("ratelimit")
+}

@@ -1,0 +1,228 @@
+// ratelimit.limiter: token buckets and sliding windows, one per key, shared by the tasks of a
+// program, in bounded memory.
+module limiter
+
+import std.crypto.{Sha256}
+import std.encoding.{Hex}
+import std.http.{Request, Response}
+import std.json.{Json}
+import std.time.{Clock}
+
+// What the limiter says about one request.
+pub record RateDecision {
+  allowed: Bool
+  // How many more would be allowed right now.
+  remaining: Int
+  // When refused: how long until the same cost would pass.
+  retry_after: Duration
+}
+
+pub enum RateRule {
+  // At most `capacity` at once; `refill` tokens come back every `per_ms`.
+  TokenBucket(capacity: Int, refill: Int, per_ms: Int)
+  // At most `limit` in any `window_ms`, counted as in the current fixed window plus the part of
+  // the previous one that still overlaps (an estimate, exact when the previous window was even).
+  SlidingWindow(limit: Int, window_ms: Int)
+}
+
+// A bucket: `a` tokens times `per_ms`, refilled up to `b`. A window: `a` in window `b`, `c` in
+// the one before. `seen` is when the key was last used.
+record RlEntry {
+  a: Int
+  b: Int
+  c: Int
+  seen: Int
+}
+
+record RlStep {
+  entry: RlEntry
+  decision: RateDecision
+}
+
+fn rl_div_up(a: Int, b: Int) -> Int = (a + b - 1) / b
+
+// Take `cost` at time `now` (milliseconds, never going back). Pure.
+fn rl_take(rule: RateRule, old: Option[RlEntry], now: Int, cost: Int) -> RlStep {
+  match rule {
+    TokenBucket(capacity: capacity, refill: refill, per_ms: per_ms) => {
+      let full = capacity * per_ms
+      var level = full
+      match old {
+        Some(e) => {
+          // More time than fills the bucket adds nothing (and could overflow).
+          let elapsed = (now - e.seen).clamp(0, rl_div_up(full, b: refill))
+          level = (e.a + elapsed * refill).min(full)
+        }
+        None => ()
+      }
+      let price = cost * per_ms
+      let allowed = cost <= capacity and level >= price
+      if allowed { level -= price }
+      let wait = if allowed {
+        0
+      } else if cost > capacity {
+        rl_div_up(full, b: refill)
+      } else {
+        rl_div_up(price - level, b: refill)
+      }
+      RlStep(
+        entry: RlEntry(a: level, b: 0, c: 0, seen: now),
+        decision: RateDecision(
+          allowed: allowed,
+          remaining: level / per_ms,
+          retry_after: wait.millis,
+        ),
+      )
+    }
+    SlidingWindow(limit: limit, window_ms: window) => {
+      let index = now / window
+      let into = now - index * window
+      var current = 0
+      var before = 0
+      match old {
+        Some(e) => if e.b == index {
+          current = e.a
+          before = e.c
+        } else if e.b == index - 1 {
+          before = e.a
+        }
+        None => ()
+      }
+      // Everything times `window`, to stay in whole numbers.
+      let used = current * window + before * (window - into)
+      let allowed = cost <= limit and used + cost * window <= limit * window
+      var wait = 0
+      if allowed {
+        current += cost
+      } else if cost > limit {
+        wait = window
+      } else if current + cost <= limit {
+        // Enough of the previous window has to slide out.
+        let at = window - (limit - cost - current) * window / before
+        wait = at - into
+      } else {
+        // Not in this window; in the next, `current` is the one sliding out.
+        let at = window - (limit - cost) * window / current
+        wait = window - into + at.max(0)
+      }
+      let left = (limit * window - current * window - before * (window - into)) / window
+      RlStep(
+        entry: RlEntry(a: current, b: index, c: before, seen: now),
+        decision: RateDecision(allowed: allowed, remaining: left.max(0), retry_after: wait.millis),
+      )
+    }
+  }
+}
+
+actor RlStore {
+  var keys: Map[String, RlEntry] = Map.empty()
+
+  on rl_hit(rule: RateRule, key: String, now: Int, cost: Int, max_keys: Int) -> RateDecision {
+    let old = keys.get(key)
+    if old.is_none() and keys.len() >= max_keys {
+      // Drop the tenth that has been quiet longest, so that the sorting is paid once for many
+      // new keys.
+      var ages: List[(Int, String)] = []
+      for e in keys.entries() {
+        ages.push((e.1.seen, e.0))
+      }
+      ages.sort()
+      for i in 0..<(max_keys / 10).max(1) {
+        keys.remove(ages[i].1)
+      }
+    }
+    let step = rl_take(rule, old: old, now: now, cost: cost)
+    keys[key] = step.entry
+    step.decision
+  }
+
+  on rl_size() -> Int {
+    keys.len()
+  }
+}
+
+// One rule applied to each key on its own.
+//
+// At most `max_keys` keys are remembered. When there is no room, the ones unused longest are
+// forgotten, and a forgotten key starts afresh: choose `max_keys` well above the number of
+// clients you expect, or a flood of new keys lets old ones off.
+pub record RateLimiter {
+  store: RlStore
+  clock: Clock
+  rule: RateRule
+  max_keys: Int
+}
+
+fn rl_rule_ok(rule: RateRule) -> Bool = match rule {
+  TokenBucket(capacity: c, refill: r, per_ms: p) => c >= 1 and c <= 1000000 and r >= 1 and r <= 1000000 and p >= 1 and p <= 604800000
+  SlidingWindow(limit: l, window_ms: w) => l >= 1 and l <= 1000000 and w >= 1 and w <= 604800000
+}
+
+// A limiter that lives in `tasks`. Bursts of `capacity`, and `refill` more every `per`.
+pub fn token_bucket(tasks: Scope, clock: Clock, capacity: Int, refill: Int, per: Duration) -> RateLimiter = rate_limiter(
+  tasks,
+  clock: clock,
+  rule: TokenBucket(capacity: capacity, refill: refill, per_ms: per.to_millis()),
+)
+
+// At most `limit` in any `window`.
+pub fn sliding_window(tasks: Scope, clock: Clock, limit: Int, window: Duration) -> RateLimiter = rate_limiter(
+  tasks,
+  clock: clock,
+  rule: SlidingWindow(limit: limit, window_ms: window.to_millis()),
+)
+
+pub fn rate_limiter(tasks: Scope, clock: Clock, rule: RateRule) -> RateLimiter
+  requires rl_rule_ok(rule)
+= RateLimiter(store: tasks.start(RlStore()), clock: clock, rule: rule, max_keys: 10000)
+
+impl RateLimiter {
+  pub fn with_max_keys(self, max_keys: Int) -> RateLimiter
+    requires max_keys >= 1 and max_keys <= 1000000
+  = self with { max_keys: max_keys }
+
+  // Count one request of `key`, or say that it is one too many.
+  pub fn allow(self, key: String) -> RateDecision = self.allow_cost(key, cost: 1)
+
+  // The same for a request that counts `cost` times. A refused one is not counted.
+  pub fn allow_cost(self, key: String, cost: Int) -> RateDecision
+    requires cost >= 0 and cost <= 1000000
+  {
+    // A key from a client can be long; what is kept is not.
+    let short = if key.len() > 100 {
+      "#" + Hex.encode(Sha256.hash(Bytes.from_text(key)))
+    } else {
+      key
+    }
+    let now = self.clock.ticks().to_millis()
+    match self.store.ask(
+      rl_hit(self.rule, key: short, now: now, cost: cost, max_keys: self.max_keys),
+    ) {
+      Ok(d) => d
+      // No answer, no passage.
+      Err(_) => RateDecision(allowed: false, remaining: 0, retry_after: 1.seconds)
+    }
+  }
+
+  // The number of keys remembered.
+  pub fn len(self) -> Int = self.store.ask(rl_size()).or(0)
+
+  // A middleware (of pkg/web's type): 429 with `retry-after` for requests over the limit of
+  // their `key`, such as the client's address or account.
+  pub fn limit(self, key: fn(Request) -> String) -> fn(fn(Request) -> Response) -> fn(Request) -> Response = fn(
+    next,
+  ) => fn(
+    req,
+  ) {
+    let d = self.allow(key(req))
+    if d.allowed {
+      next(req)
+    } else {
+      let seconds = rl_div_up(d.retry_after.to_millis(), b: 1000).max(1)
+      Response.json(429, body: JsonObj(fields: [("error", JsonStr(s: "too many requests"))])).with_header(
+        "retry-after",
+        value: "${seconds}",
+      )
+    }
+  }
+}
