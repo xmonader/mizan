@@ -363,6 +363,11 @@ FILE *fopen(const char *path, const char *mode) {
     if (mz_wasi_fd_fdstat_get(fd, &st) == 0 && st.filetype == 3) f->isdir = 1;
     return f;
 }
+/* As wasi-libc: a character device that cannot seek. */
+int isatty(int fd) {
+    struct { uint8_t filetype; uint8_t pad[7]; uint64_t rights[2]; } st;
+    return mz_wasi_fd_fdstat_get(fd, &st) == 0 && st.filetype == 2 && !(st.rights[0] & ((1 << 2) | (1 << 5)));
+}
 size_t fread(void *p, size_t size, size_t n, FILE *f) {
     size_t want = size * n, got = 0;
     if (!want || f->err) return 0;

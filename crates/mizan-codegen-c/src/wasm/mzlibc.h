@@ -29,6 +29,7 @@ FILE *fopen(const char *path, const char *mode);
 int fclose(FILE *f);
 int ferror(FILE *f);
 void clearerr(FILE *f);
+int isatty(int fd); /* unistd.h has it elsewhere */
 int snprintf(char *buf, size_t cap, const char *fmt, ...);
 int vsnprintf(char *buf, size_t cap, const char *fmt, va_list ap);
 int sprintf(char *buf, const char *fmt, ...);

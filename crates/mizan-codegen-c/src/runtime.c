@@ -2426,14 +2426,16 @@ BI(out_write_bytes) {
     mz_write(r, (const char *)BYT(a0)->p, (size_t)BYT(a0)->len, 0);
     return MZ_UNIT;
 }
+#if defined(_WIN32)
+#include <io.h>
+#define mz_isatty _isatty
+#else
+#define mz_isatty isatty
+#endif
 BI(out_is_terminal) {
     UNUSED;
     if (!mz_is_out(r)) mz_nomethod("is_terminal", r, site);
-#if defined(__unix__) || defined(__APPLE__) || defined(__wasm__)
-    return mz_bool(isatty(r.u.i == CAP_OUT ? 1 : 2));
-#else
-    return mz_bool(0);
-#endif
+    return mz_bool(mz_isatty(r.u.i == CAP_OUT ? 1 : 2) != 0);
 }
 /* the OS capabilities (os.c) exist on Unix only */
 #if !((defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__))
