@@ -1,0 +1,97 @@
+// expect-output: --- old
+// expect-output: +++ new
+// expect-output: @@ -1,4 +1,4 @@
+// expect-output:  one
+// expect-output: -two
+// expect-output: +2
+// expect-output:  three
+// expect-output:  four
+// expect-output: @@ -7,4 +7,4 @@
+// expect-output:  seven
+// expect-output:  eight
+// expect-output: -nine
+// expect-output:  ten
+// expect-output: +eleven
+// expect-output: --
+// expect-output: --- old
+// expect-output: +++ new
+// expect-output: @@ -1,2 +1,2 @@
+// expect-output:  a
+// expect-output: -b
+// expect-output: +b
+// expect-output: \ No newline at end of file
+// expect-output: --
+// expect-output: --- old
+// expect-output: +++ new
+// expect-output: @@ -0,0 +1,2 @@
+// expect-output: +x
+// expect-output: +y
+// expect-output: --
+// expect-output: --- old
+// expect-output: +++ new
+// expect-output: @@ -1 +0,0 @@
+// expect-output: -x
+// expect-output: --
+// expect-output: --- old
+// expect-output: +++ new
+// expect-output: @@ -2 +1,0 @@
+// expect-output: -b
+// expect-output: --
+// expect-output: --
+// expect-output: DiffDelete(line: "a")
+// expect-output: DiffKeep(line: "b")
+// expect-output: DiffKeep(line: "c")
+// expect-output: DiffInsert(line: "d")
+// expect-output: 6002 2
+// std.text: line diffs and the unified format (the output is that of GNU `diff -u`).
+import std.text.{Text, DiffLine}
+
+fn show(sys: System, before: String, after: String, context: Int) {
+  let d = Text.unified_diff(
+    before,
+    after: after,
+    before_name: "old",
+    after_name: "new",
+    context: context,
+  )
+  for line in d.lines() {
+    sys.out.print_line(line)
+  }
+  sys.out.print_line("--")
+}
+
+fn is_keep(line: DiffLine) -> Bool {
+  match line {
+    DiffKeep(line: _) => true
+    _ => false
+  }
+}
+
+fn main(sys: System) -> Unit {
+  show(
+    sys,
+    before: "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n",
+    after: "one\n2\nthree\nfour\nfive\nsix\nseven\neight\nten\neleven\n",
+    context: 2,
+  )
+  show(sys, before: "a\nb\n", after: "a\nb", context: 3)
+  show(sys, before: "", after: "x\ny\n", context: 3)
+  show(sys, before: "x\n", after: "", context: 3)
+  show(sys, before: "a\nb\nc\n", after: "a\nc\n", context: 0)
+  show(sys, before: "same\n", after: "same\n", context: 3)
+  for step in Text.diff(["a", "b", "c"], after: ["b", "c", "d"]) {
+    sys.out.print_line("${step}")
+  }
+  // Too many differences to search: the middle is replaced whole.
+  var before: List[String] = ["head"]
+  var after: List[String] = ["head"]
+  for i in 0..<3000 {
+    before.push("a${i}")
+    after.push(if i == 1500 { "a1500" } else { "b${i}" })
+  }
+  before.push("tail")
+  after.push("tail")
+  let big = Text.diff(before, after: after)
+  let kept = big.count(fn(l) => is_keep(l))
+  sys.out.print_line("${big.len()} ${kept}")
+}

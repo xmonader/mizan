@@ -1,0 +1,52 @@
+// expect-output: parse_http_response2_go|parse-http-response2-go|parseHttpResponse2Go|ParseHttpResponse2Go|Parse Http Response2 Go
+// expect-output: xml_http_request|xml-http-request|xmlHttpRequest|XmlHttpRequest|Xml Http Request
+// expect-output: already_snake_case|already-snake-case|alreadySnakeCase|AlreadySnakeCase|Already Snake Case
+// expect-output: été_indien|été-indien|étéIndien|ÉtéIndien|Été Indien
+// expect-output: a|a|a|A|A
+// expect-output: ||||
+// expect-output: ["don", "t", "STOP", "ab12", "CD"]
+// expect-output: [hello-world]
+// expect-output: [creme-brulee-a-la-carte]
+// expect-output: [strasse-aero]
+// expect-output: [dont-stop]
+// expect-output: []
+// expect-output: [unicode-2026]
+// expect-output: [cafe]
+// expect-output: Some(3) None Some(3) Some(0) Some(2)
+// expect-output: Some(1) Some(2)
+// std.text: case conversions, slugs and edit distance.
+import std.text.{Text}
+
+fn main(sys: System) -> Unit {
+  for s in [
+    "parseHTTPResponse2Go",
+    "XML_http-request",
+    "  already snake_case  ",
+    "ÉtéIndien",
+    "a",
+    "",
+  ] {
+    sys.out.print_line(
+      "${Text.snake_case(s)}|${Text.kebab_case(s)}|${Text.camel_case(s)}|${Text.pascal_case(s)}|${Text.title_case(s)}",
+    )
+  }
+  sys.out.print_line("${Text.case_words("don't STOP — ab12CD")}")
+  for s in [
+    "Hello, World!",
+    "Crème Brûlée à la carte",
+    "Straße & Ærø",
+    "don't stop",
+    "  --  ",
+    "Ünïcode 東京 2026",
+    "Cafe" + 769.to_char(),
+  ] {
+    sys.out.print_line("[${Text.slug(s)}]")
+  }
+  sys.out.print_line(
+    "${Text.distance("kitten", b: "sitting", max: 3)} ${Text.distance("kitten", b: "sitting", max: 2)} ${Text.distance("", b: "abc", max: 3)} ${Text.distance("same", b: "same", max: 0)} ${Text.distance("flaw", b: "lawn", max: 100)}",
+  )
+  let long = "ab".repeat(100000)
+  sys.out.print_line(
+    "${Text.distance(long, b: "x" + long, max: 5)} ${Text.distance(long, b: "ba".repeat(100000), max: 5)}",
+  )
+}

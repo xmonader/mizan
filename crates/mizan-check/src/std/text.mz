@@ -1,2 +1,538 @@
-// std.text: wrapping, splitting and comparing text.
+// std.text: word wrap, indentation, truncation, case conversions, slugs, edit distance and line
+// diffs. Widths and positions count characters (Unicode scalar values), not display columns.
 module std.text
+
+// One line of a diff between two lists of lines.
+pub enum DiffLine {
+  DiffKeep(line: String)
+  DiffDelete(line: String)
+  DiffInsert(line: String)
+}
+
+// Namespace for the functions below (`Text.slug(title)`).
+pub record Text {}
+
+fn tx_is_space(c: Int) -> Bool = c == 32 or c >= 9 and c <= 13
+
+// The number of spaces and tabs at the start of the line.
+fn tx_margin(cs: List[Int]) -> Int {
+  var i = 0
+  while i < cs.len() and (cs[i] == 32 or cs[i] == 9) {
+    i += 1
+  }
+  i
+}
+
+fn tx_blank(line: String) -> Bool = line.codes().all(fn(c) => tx_is_space(c))
+
+fn tx_wrap(s: String, width: Int) -> List[String] {
+  var out: List[String] = []
+  for line in s.split("\n") {
+    var row: List[String] = []
+    var used = 0
+    for word in line.words() {
+      var n = word.len()
+      if used > 0 and used + 1 + n > width {
+        out.push(row.join(" "))
+        row = []
+        used = 0
+      }
+      var rest = word
+      if n > width {
+        // A word longer than a line is cut into pieces; the last piece starts the next row.
+        let cs = word.codes()
+        var at = 0
+        while n - at > width {
+          out.push(String.from_codes(cs.slice(at, at + width)))
+          at += width
+        }
+        rest = String.from_codes(cs.slice(at, n))
+        n -= at
+      }
+      used = if used == 0 { n } else { used + 1 + n }
+      row.push(rest)
+    }
+    out.push(row.join(" "))
+  }
+  out
+}
+
+// Whether the character belongs to a word, as opposed to separating words.
+fn tx_word_char(c: Int) -> Bool {
+  if c < 128 { return c >= 48 and c <= 57 or c >= 65 and c <= 90 or c >= 97 and c <= 122 }
+  if c < 192 { return c == 170 or c == 181 or c == 186 }
+  if c == 215 or c == 247 { return false }
+  if c >= 8192 and c <= 8303 or c >= 12288 and c <= 12351 { return false }
+  true
+}
+
+fn tx_digit(c: Int) -> Bool = c >= 48 and c <= 57
+
+fn tx_is_upper(ch: String) -> Bool = ch.to_lower() != ch
+
+fn tx_is_lower(ch: String) -> Bool = ch.to_upper() != ch
+
+// The words of an identifier or a phrase: split at separators, before a capital that follows a
+// lower-case letter or a digit, and before the last capital of a run that a lower-case letter
+// follows (`HTTPServer2Go` is `HTTP`, `Server2`, `Go`).
+fn tx_words(s: String) -> List[String] {
+  let cs = s.codes()
+  let chars = s.chars()
+  var out: List[String] = []
+  var word: List[Int] = []
+  var i = 0
+  while i < cs.len() {
+    let c = cs[i]
+    if not tx_word_char(c) {
+      if not word.is_empty() { out.push(String.from_codes(word)) }
+      word = []
+    } else {
+      if not word.is_empty() and tx_is_upper(chars[i]) {
+        let prev = chars[i - 1]
+        let after_lower = tx_is_lower(prev) or tx_digit(cs[i - 1])
+        let ends_run = tx_is_upper(prev) and i + 1 < cs.len() and tx_is_lower(chars[i + 1])
+        if after_lower or ends_run {
+          out.push(String.from_codes(word))
+          word = []
+        }
+      }
+      word.push(c)
+    }
+    i += 1
+  }
+  if not word.is_empty() { out.push(String.from_codes(word)) }
+  out
+}
+
+fn tx_capital(word: String) -> String {
+  let cs = word.codes()
+  if cs.is_empty() { return "" }
+  cs[0].to_char().to_upper() + String.from_codes(cs.slice(1, cs.len())).to_lower()
+}
+
+// What the letters U+00C0 to U+017F become in a slug (a space separates words).
+fn tx_folds() -> List[String] = "a,a,a,a,a,a,ae,c,e,e,e,e,i,i,i,i,d,n,o,o,o,o,o, ,o,u,u,u,u,y,th,ss,a,a,a,a,a,a,ae,c,e,e,e,e,i,i,i,i,d,n,o,o,o,o,o, ,o,u,u,u,u,y,th,y,a,a,a,a,a,a,c,c,c,c,c,c,c,c,d,d,d,d,e,e,e,e,e,e,e,e,e,e,g,g,g,g,g,g,g,g,h,h,h,h,i,i,i,i,i,i,i,i,i,i,ij,ij,j,j,k,k, ,l,l,l,l,l,l,l,l,l,l,n,n,n,n,n,n,n,n,n,o,o,o,o,o,o,oe,oe,r,r,r,r,r,r,s,s,s,s,s,s,s,s,t,t,t,t,t,t,u,u,u,u,u,u,u,u,u,u,u,u,w,w,y,y,y,z,z,z,z,z,z,s".split(
+  ",",
+)
+
+fn tx_slug(s: String) -> String {
+  let folds = tx_folds()
+  var parts: List[String] = []
+  var word: List[String] = []
+  for c in s.codes() {
+    var piece = " "
+    if c < 128 {
+      if tx_word_char(c) { piece = c.to_char().to_lower() }
+    } else if c >= 192 and c <= 383 {
+      piece = folds[c - 192]
+    } else if c == 7838 {
+      piece = "ss"
+    }
+    // Apostrophes and combining accents join what is around them.
+    if c == 39 or c == 8217 or c >= 768 and c <= 879 { continue }
+    if piece != " " {
+      word.push(piece)
+    } else if not word.is_empty() {
+      parts.push(word.join(""))
+      word = []
+    }
+  }
+  if not word.is_empty() { parts.push(word.join("")) }
+  parts.join("-")
+}
+
+// Levenshtein distance when it is at most `max`: only the cells within `max` of the diagonal
+// are computed.
+fn tx_distance(a: List[Int], b: List[Int], max: Int) -> Option[Int] {
+  var lo = 0
+  while lo < a.len() and lo < b.len() and a[lo] == b[lo] {
+    lo += 1
+  }
+  var ha = a.len()
+  var hb = b.len()
+  while ha > lo and hb > lo and a[ha - 1] == b[hb - 1] {
+    ha -= 1
+    hb -= 1
+  }
+  let n = ha - lo
+  let m = hb - lo
+  if (n - m).abs() > max { return None }
+  if n == 0 or m == 0 { return Some(n.max(m)) }
+  let k = max.min(n.max(m))
+  let far = k + 1
+  var row: List[Int] = []
+  for j in 0..<m + 1 {
+    row.push(j.min(far))
+  }
+  for i in 1..<n + 1 {
+    let first = 1.max(i - k)
+    let last = m.min(i + k)
+    var diag = row[first - 1]
+    row[first - 1] = if first == 1 { i.min(far) } else { far }
+    var best = row[first - 1]
+    for j in first..<last + 1 {
+      let up = row[j]
+      let cost = if a[lo + i - 1] == b[lo + j - 1] { 0 } else { 1 }
+      let v = (diag + cost).min(up + 1).min(row[j - 1] + 1).min(far)
+      row[j] = v
+      diag = up
+      best = best.min(v)
+    }
+    if best > k { return None }
+  }
+  if row[m] > max { None } else { Some(row[m]) }
+}
+
+// Each distinct line gets a number, so that the search compares numbers.
+fn tx_number(lines: List[String], inout ids: Map[String, Int]) -> List[Int] {
+  var out: List[Int] = []
+  for line in lines {
+    match ids.get(line) {
+      Some(id) => out.push(id)
+      None => {
+        let id = ids.len()
+        ids.insert(line, id)
+        out.push(id)
+      }
+    }
+  }
+  out
+}
+
+// The shortest edit script (Myers 1986) from `a` to `b` as steps: 0 keeps a line, 1 deletes one
+// of `a`, 2 inserts one of `b`. `None` when it needs more than `max_edits` edits or more than
+// `budget` comparisons of equal lines.
+fn tx_myers(a: List[Int], b: List[Int], max_edits: Int, budget: Int) -> Option[List[Int]] {
+  let n = a.len()
+  let m = b.len()
+  let limit = max_edits.min(n + m)
+  let off = limit + 1
+  var v: List[Int] = []
+  for _i in 0..<2 * limit + 3 {
+    v.push(0)
+  }
+  var trace: List[List[Int]] = []
+  var work = 0
+  var found = -1
+  var d = 0
+  while found < 0 and d <= limit {
+    var k = -d
+    while k <= d {
+      var x = 0
+      if k == -d or k != d and v[off + k - 1] < v[off + k + 1] {
+        x = v[off + k + 1]
+      } else {
+        x = v[off + k - 1] + 1
+      }
+      var y = x - k
+      while x < n and y < m and a[x] == b[y] {
+        x += 1
+        y += 1
+        work += 1
+      }
+      v[off + k] = x
+      if x >= n and y >= m {
+        found = d
+        break
+      }
+      k += 2
+    }
+    if work > budget { return None }
+    trace.push(v.slice(off - d, off + d + 1))
+    d += 1
+  }
+  if found < 0 { return None }
+  var steps: List[Int] = []
+  var x = n
+  var y = m
+  var e = found
+  while e > 0 {
+    let prev = trace[e - 1]
+    let mid = e - 1
+    let k = x - y
+    let down = k == -e or k != e and prev[mid + k - 1] < prev[mid + k + 1]
+    let pk = if down { k + 1 } else { k - 1 }
+    let px = prev[mid + pk]
+    let py = px - pk
+    let sx = if down { px } else { px + 1 }
+    while x > sx {
+      steps.push(0)
+      x -= 1
+      y -= 1
+    }
+    steps.push(if down { 2 } else { 1 })
+    x = px
+    y = py
+    e -= 1
+  }
+  while x > 0 {
+    steps.push(0)
+    x -= 1
+    y -= 1
+  }
+  steps.reverse()
+  Some(steps)
+}
+
+// The diff of two lists of lines, the deletions of each change before its insertions.
+fn tx_diff(before: List[String], after: List[String]) -> List[DiffLine] {
+  var lo = 0
+  while lo < before.len() and lo < after.len() and before[lo] == after[lo] {
+    lo += 1
+  }
+  var ha = before.len()
+  var hb = after.len()
+  while ha > lo and hb > lo and before[ha - 1] == after[hb - 1] {
+    ha -= 1
+    hb -= 1
+  }
+  var ids: Map[String, Int] = Map.empty()
+  let a = tx_number(before.slice(lo, ha), ids: inout ids)
+  let b = tx_number(after.slice(lo, hb), ids: inout ids)
+  var steps: List[Int] = []
+  match tx_myers(a, b: b, max_edits: 2000, budget: 20_000_000) {
+    Some(s) => { steps = s }
+    None => {
+      // Too far apart to search: replace the whole middle, which is still a correct diff.
+      for _i in 0..<a.len() {
+        steps.push(1)
+      }
+      for _i in 0..<b.len() {
+        steps.push(2)
+      }
+    }
+  }
+  var out: List[DiffLine] = []
+  for i in 0..<lo {
+    out.push(DiffKeep(line: before[i]))
+  }
+  var i = lo
+  var j = lo
+  var added: List[DiffLine] = []
+  for step in steps {
+    if step == 0 {
+      out.append(added)
+      added = []
+      out.push(DiffKeep(line: before[i]))
+      i += 1
+      j += 1
+    } else if step == 1 {
+      out.push(DiffDelete(line: before[i]))
+      i += 1
+    } else {
+      added.push(DiffInsert(line: after[j]))
+      j += 1
+    }
+  }
+  out.append(added)
+  for t in ha..<before.len() {
+    out.push(DiffKeep(line: before[t]))
+  }
+  out
+}
+
+// The lines of a text, each with its line break, so that a missing final newline is a difference.
+fn tx_full_lines(s: String) -> List[String] {
+  let parts = s.split("\n")
+  var out: List[String] = []
+  for i in 0..<parts.len() - 1 {
+    out.push(parts[i] + "\n")
+  }
+  if not parts.is_empty() and not parts[parts.len() - 1].is_empty() {
+    out.push(parts[parts.len() - 1])
+  }
+  out
+}
+
+fn tx_range(start: Int, count: Int) -> String {
+  if count == 1 { return "${start + 1}" }
+  let first = if count == 0 { start } else { start + 1 }
+  "${first},${count}"
+}
+
+fn tx_unified(ops: List[DiffLine], before_name: String, after_name: String, context: Int) -> String {
+  var changes: List[Int] = []
+  for i in 0..<ops.len() {
+    match ops[i] {
+      DiffKeep(line: _) => ()
+      _ => changes.push(i)
+    }
+  }
+  if changes.is_empty() { return "" }
+  let ctx = context.min(ops.len())
+  var out: List[String] = ["--- ", before_name, "\n+++ ", after_name, "\n"]
+  var c = 0
+  var at = 0
+  var line_a = 0
+  var line_b = 0
+  while c < changes.len() {
+    let first = 0.max(changes[c] - ctx)
+    var last = changes[c]
+    while c < changes.len() and changes[c] - last <= 2 * ctx + 1 {
+      last = changes[c]
+      c += 1
+    }
+    let end = ops.len().min(last + ctx + 1)
+    // Lines skipped between hunks are kept lines, one of each side.
+    line_a += first - at
+    line_b += first - at
+    var na = 0
+    var nb = 0
+    var body: List[String] = []
+    for i in first..<end {
+      var mark = " "
+      var text = ""
+      match ops[i] {
+        DiffKeep(line: s) => {
+          text = s
+          na += 1
+          nb += 1
+        }
+        DiffDelete(line: s) => {
+          mark = "-"
+          text = s
+          na += 1
+        }
+        DiffInsert(line: s) => {
+          mark = "+"
+          text = s
+          nb += 1
+        }
+      }
+      body.push(mark)
+      body.push(text)
+      if not text.ends_with("\n") { body.push("\n\\ No newline at end of file\n") }
+    }
+    out.push("@@ -" + tx_range(line_a, count: na) + " +" + tx_range(line_b, count: nb) + " @@\n")
+    out.append(body)
+    line_a += na
+    line_b += nb
+    at = end
+  }
+  out.join("")
+}
+
+impl Text {
+  // Greedy word wrap. Each line of the text is wrapped by itself and runs of white space
+  // become one space; a word longer than `width` is cut.
+  fn wrap(s: String, width: Int) -> List[String]
+    requires width >= 1
+  {
+    tx_wrap(s, width: width)
+  }
+
+  // Puts `prefix` before every line that is not blank.
+  fn indent(s: String, prefix: String) -> String {
+    s.split("\n").map(fn(l) => if tx_blank(l) { l } else { prefix + l }).join("\n")
+  }
+
+  // Removes the longest run of spaces and tabs that starts every line that is not blank. Blank
+  // lines become empty.
+  fn dedent(s: String) -> String {
+    let lines = s.split("\n")
+    var common: List[Int] = []
+    var seen = false
+    for line in lines {
+      if tx_blank(line) { continue }
+      let cs = line.codes()
+      let margin = cs.slice(0, tx_margin(cs))
+      if not seen {
+        common = margin
+        seen = true
+      } else {
+        var k = 0
+        while k < common.len() and k < margin.len() and common[k] == margin[k] {
+          k += 1
+        }
+        common = common.slice(0, k)
+      }
+    }
+    let cut = common.len()
+    var out: List[String] = []
+    for line in lines {
+      if tx_blank(line) {
+        out.push("")
+      } else {
+        let cs = line.codes()
+        out.push(String.from_codes(cs.slice(cut, cs.len())))
+      }
+    }
+    out.join("\n")
+  }
+
+  // At most `width` characters: a longer string is cut and ends with `…`.
+  fn truncate(s: String, width: Int) -> String
+    requires width >= 0
+  {
+    if s.len() <= width { return s }
+    if width == 0 { return "" }
+    s.slice(0, width - 1) + "…"
+  }
+
+  // The longest string every one of them starts with; `""` for an empty list.
+  fn common_prefix(strings: List[String]) -> String {
+    if strings.is_empty() { return "" }
+    var common = strings[0].codes()
+    for s in strings {
+      let cs = s.codes()
+      var k = 0
+      while k < common.len() and k < cs.len() and common[k] == cs[k] {
+        k += 1
+      }
+      common = common.slice(0, k)
+    }
+    String.from_codes(common)
+  }
+
+  // The words of an identifier or a phrase, the split the case conversions use.
+  fn case_words(s: String) -> List[String] = tx_words(s)
+
+  fn snake_case(s: String) -> String = tx_words(s).map(fn(w) => w.to_lower()).join("_")
+
+  fn kebab_case(s: String) -> String = tx_words(s).map(fn(w) => w.to_lower()).join("-")
+
+  fn pascal_case(s: String) -> String = tx_words(s).map(fn(w) => tx_capital(w)).join("")
+
+  fn camel_case(s: String) -> String {
+    var parts: List[String] = []
+    for w in tx_words(s) {
+      parts.push(if parts.is_empty() { w.to_lower() } else { tx_capital(w) })
+    }
+    parts.join("")
+  }
+
+  fn title_case(s: String) -> String = tx_words(s).map(fn(w) => tx_capital(w)).join(" ")
+
+  // Lower-case ASCII letters and digits joined by `-`, for URLs and file names. Latin letters
+  // with accents lose them; every other character separates words.
+  fn slug(s: String) -> String = tx_slug(s)
+
+  // The number of characters to insert, delete or replace to turn `a` into `b`, or `None` if
+  // it is more than `max`. The time is O(length x max).
+  fn distance(a: String, b: String, max: Int) -> Option[Int]
+    requires max >= 0
+  {
+    tx_distance(a.codes(), b: b.codes(), max: max)
+  }
+
+  // A shortest diff of two lists of lines. Past 2000 edits (or a very large amount of work) the
+  // part between the common start and end is shown as deleted and inserted whole.
+  fn diff(before: List[String], after: List[String]) -> List[DiffLine] {
+    tx_diff(before, after: after)
+  }
+
+  // The unified format of `diff -u` and `patch`, with `context` unchanged lines around each
+  // change. Equal texts give `""`.
+  fn unified_diff(
+    before: String,
+    after: String,
+    before_name: String,
+    after_name: String,
+    context: Int,
+  ) -> String
+    requires context >= 0
+  {
+    let ops = tx_diff(tx_full_lines(before), after: tx_full_lines(after))
+    tx_unified(ops, before_name: before_name, after_name: after_name, context: context)
+  }
+}

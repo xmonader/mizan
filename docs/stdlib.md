@@ -685,3 +685,33 @@ let digest = h.finish()
 comparison reads every byte through `volatile`; the x86-64 assembly of gcc 13 and clang 18 at `-O2` and
 `-O3` has no branch on the contents. Nothing wipes keys or digests from memory, and the interpreter and
 wasm builds were not inspected for timing. HMAC and HKDF are written in Mizan on the hash functions.
+
+## std.text (*Mizan*, both backends)
+
+Widths and positions count characters (Unicode scalar values), not display columns.
+
+| Function | Description |
+| --- | --- |
+| `Text.wrap(s, width:) -> List[String]` | greedy word wrap; each line of `s` by itself, white space becomes one space, a word longer than `width >= 1` is cut |
+| `Text.indent(s, prefix:)`, `Text.dedent(s)` | prefix every line that is not blank; remove the spaces and tabs all such lines start with |
+| `Text.truncate(s, width:)` | at most `width` characters; a longer string ends with `…` |
+| `Text.common_prefix(strings)` | |
+| `Text.snake_case`, `kebab_case`, `camel_case`, `pascal_case`, `title_case` | built on `Text.case_words(s)`: split at separators, `aB`, `2B` and `HTTPServer` |
+| `Text.slug(s)` | lower-case ASCII letters and digits joined by `-`; accents of U+00C0..U+017F are removed (`ß` is `ss`), apostrophes vanish, everything else separates, so text in other scripts is dropped |
+| `Text.distance(a, b:, max:) -> Option[Int]` | Levenshtein distance, or `None` above `max`; O(length x max) |
+| `Text.diff(before, after:) -> List[DiffLine]` | diff of two lists of lines: `DiffKeep`, `DiffDelete`, `DiffInsert` |
+| `Text.unified_diff(before, after:, before_name:, after_name:, context:)` | the format of `diff -u`, which `patch` applies; `""` when the texts are equal |
+
+A diff is a shortest one (Myers). The search stops after 2000 edits or 20 million matching lines; the
+part between the common start and end is then shown as deleted and inserted whole.
+
+```mizan
+import std.text.{Text}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(Text.slug("Crème Brûlée, à la carte!"))
+  sys.out.print(
+    Text.unified_diff("a\nb\n", after: "a\nc\n", before_name: "old", after_name: "new", context: 3),
+  )
+}
+```

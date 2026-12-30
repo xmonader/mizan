@@ -1,0 +1,31 @@
+// expect-output: [the quick]
+// expect-output: [brown fox]
+// expect-output: [jumps over]
+// expect-output: [the lazy]
+// expect-output: [dog]
+// expect-output: ["a", "abc", "def", "gh", "ij", "", "k"]
+// expect-output: [""] ["héllo", "wörld"]
+// expect-output: ["> a", "", ">   b", " ", ""]
+// expect-output: ["a", "  b", "", "c"]
+// expect-output: ["  a", "b"] ["\ta", "  b"]
+// expect-output: hello hel… … []
+// expect-output: inter [] [] solo
+// std.text: wrapping, indentation, truncation and common prefixes, with their edge cases.
+import std.text.{Text}
+
+fn main(sys: System) -> Unit {
+  for row in Text.wrap("the quick  brown fox jumps over the lazy dog", width: 10) {
+    sys.out.print_line("[${row}]")
+  }
+  sys.out.print_line("${Text.wrap("a abcdefgh ij\n\nk", width: 3)}")
+  sys.out.print_line("${Text.wrap("", width: 1)} ${Text.wrap("héllo wörld", width: 5)}")
+  sys.out.print_line("${Text.indent("a\n\n  b\n \n", prefix: "> ").split("\n")}")
+  sys.out.print_line("${Text.dedent("    a\n      b\n  \n    c").split("\n")}")
+  sys.out.print_line("${Text.dedent("  a\nb").split("\n")} ${Text.dedent("\ta\n  b").split("\n")}")
+  sys.out.print_line(
+    "${Text.truncate("hello", width: 5)} ${Text.truncate("hello", width: 4)} ${Text.truncate("hello", width: 1)} [${Text.truncate("hello", width: 0)}]",
+  )
+  sys.out.print_line(
+    "${Text.common_prefix(["interval", "interpret", "internal"])} [${Text.common_prefix([])}] [${Text.common_prefix(["a", "b"])}] ${Text.common_prefix(["solo"])}",
+  )
+}
