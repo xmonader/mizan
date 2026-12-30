@@ -162,7 +162,8 @@ fn ur_authority(cs: List[Int], lo: Int, hi: Int, u: Url) -> Result[Url, UrlError
     out.host = Some(ur_text(cs, lo: start, hi: colon))
   }
   if colon < hi { out.port = ur_port(cs, lo: colon + 1, hi: hi)? }
-  if ur_needs_host(out.scheme) and out.host == Some("") {
+  // `//` alone would resolve against an http URL to one without a host.
+  if (out.scheme.is_empty() or ur_needs_host(out.scheme)) and out.host == Some("") {
     return Err(ur_err("empty host", offset: start))
   }
   Ok(out)
