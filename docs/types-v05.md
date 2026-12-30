@@ -107,8 +107,7 @@
   checked 64-bit `Int`, and the result narrows back only through `T.try_from(x) -> Result[T,
   String]` (a run-time range check) or a proof in `@proved` code (M0302 otherwise). `T.from(x)`
   widens and is accepted only when the argument's range fits (M0302 when it may not). Both
-  backends. Limits: `UInt64` covers 0..2^63-1 and `Int64` stops at -2^63+1 (`Int` is 64-bit
-  signed). Tests: `167_sized_ints.mz`, `168_sized_int_errors.mz`.
+  backends. Tests: `167_sized_ints.mz`, `168_sized_int_errors.mz`.
 - **LSP code actions** (`textDocument/codeAction`, kind `quickfix`), computed from the current
   diagnostics in the requested range: import a missing name from the std module or project module
   that exports it (M0101/M0102, inserted after the last `import` or the `module` line); add the arms
