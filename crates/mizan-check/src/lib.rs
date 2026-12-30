@@ -619,6 +619,7 @@ pub const STD_SOURCES: &[(&str, &str)] = &[
     ("std.net", include_str!("std/net.mz")),
     ("std.tls", include_str!("std/tls.mz")),
     ("std.http", include_str!("std/http.mz")),
+    ("std.multipart", include_str!("std/multipart.mz")),
     ("std.csv", include_str!("std/csv.mz")),
     ("std.path", include_str!("std/path.mz")),
     ("std.heap", include_str!("std/heap.mz")),

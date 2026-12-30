@@ -1,0 +1,436 @@
+// std.multipart: `multipart/form-data` (RFC 7578), the body of a form with files. Reading it is
+// streamed: the body is fed in as it comes and taken out as events, so that a file of any size
+// passes through without being held. Writing builds the whole body in memory.
+module std.multipart
+
+import std.crypto.{Sha256}
+import std.http.{HttpHeaders, HttpError}
+
+pub enum MultipartError {
+  // The body or the `content-type` is not `multipart/form-data` as it must be written.
+  MultipartBad(message: String)
+  // A limit of `MultipartLimits` was passed: `what` names it.
+  MultipartTooLarge(what: String, limit: Int)
+}
+
+impl MultipartError {
+  fn message(self) -> String = match self {
+    MultipartBad(message: m) => m
+    MultipartTooLarge(what: w, limit: n) => "multipart: more than ${n} ${w}"
+  }
+}
+
+// What one body may hold. `max_header_bytes` is for the headers of one part, `max_part_bytes`
+// for its data and `max_total_bytes` for everything, delimiters included.
+pub record MultipartLimits {
+  max_parts: Int
+  max_header_bytes: Int
+  max_part_bytes: Int
+  max_total_bytes: Int
+}
+
+impl MultipartLimits {
+  fn new() -> MultipartLimits = MultipartLimits(
+    max_parts: 100,
+    max_header_bytes: 8192,
+    max_part_bytes: 10485760,
+    max_total_bytes: 67108864,
+  )
+}
+
+// The head of one part. `filename` and `content_type` are what the client says: a file name is
+// not a path to write to.
+pub record MultipartPart {
+  name: String
+  filename: Option[String]
+  content_type: Option[String]
+  headers: HttpHeaders
+}
+
+// What a reader found next. `MultipartStart`, any number of `MultipartData` and `MultipartEnd`
+// make one part. `MultipartMore` asks for `feed`, or `close` when there is no more.
+pub enum MultipartEvent {
+  MultipartStart(part: MultipartPart)
+  MultipartData(data: Bytes)
+  MultipartEnd
+  MultipartMore
+  MultipartDone
+}
+
+enum MpState {
+  MpPreamble
+  MpDelimited
+  MpHeaders
+  MpBody
+  MpDone
+}
+
+pub record MultipartReader {
+  // CR LF `--` and the boundary.
+  delimiter: Bytes
+  limits: MultipartLimits
+  buffer: Bytes
+  state: MpState
+  parts: Int
+  part_bytes: Int
+  total: Int
+  closed: Bool
+}
+
+fn mp_bad(message: String) -> MultipartError = MultipartBad(message: "multipart: " + message)
+
+// The parameters of a header value such as `form-data; name="a"; filename="b"`, names in lower
+// case. A value in quotes may hold `;`, and `\"` and `\\` stand for `"` and `\`.
+fn mp_parameters(value: String) -> Result[Map[String, String], MultipartError] {
+  var out: Map[String, String] = Map.empty()
+  let cs = value.chars()
+  var i = 0
+  while i < cs.len() and cs[i] != ";" {
+    i += 1
+  }
+  while i < cs.len() {
+    // At a `;`.
+    i += 1
+    var name: List[String] = []
+    while i < cs.len() and cs[i] != "=" and cs[i] != ";" {
+      name.push(cs[i])
+      i += 1
+    }
+    if i >= cs.len() or cs[i] == ";" { continue }
+    i += 1
+    var text: List[String] = []
+    if i < cs.len() and cs[i] == "\"" {
+      i += 1
+      while i < cs.len() and cs[i] != "\"" {
+        if cs[i] == "\\" and i + 1 < cs.len() and (cs[i + 1] == "\"" or cs[i + 1] == "\\") {
+          i += 1
+        }
+        text.push(cs[i])
+        i += 1
+      }
+      if i >= cs.len() { return Err(mp_bad("a quoted value does not end")) }
+      i += 1
+      while i < cs.len() and cs[i] != ";" {
+        i += 1
+      }
+    } else {
+      while i < cs.len() and cs[i] != ";" {
+        text.push(cs[i])
+        i += 1
+      }
+    }
+    let key = name.join("").trim().to_lower()
+    // Two values for one name can be read two ways.
+    if out.contains_key(key) { return Err(mp_bad("the parameter `" + key + "` is repeated")) }
+    out.insert(key, text.join("").trim())
+  }
+  Ok(out)
+}
+
+fn mp_boundary_ok(b: String) -> Bool {
+  if b.is_empty() or b.len() > 70 or b.ends_with(" ") { return false }
+  for c in b.codes() {
+    if c < 32 or c >= 127 { return false }
+  }
+  true
+}
+
+fn mp_part(block: Bytes) -> Result[MultipartPart, MultipartError] {
+  let text = match block.to_text() {
+    Ok(t) => t
+    Err(_) => return Err(mp_bad("a part's headers are not UTF-8"))
+  }
+  var headers = HttpHeaders.empty()
+  for line in text.split("\r\n") {
+    if line.is_empty() { continue }
+    let colon = line.index_of(":").or(-1)
+    if colon < 0 { return Err(mp_bad("a header line without `:`")) }
+    headers = match headers.try_with_added(
+      line.slice(0, colon),
+      value: line.slice(colon + 1, line.len()).trim(),
+    ) {
+      Ok(h) => h
+      Err(_) => return Err(mp_bad("a malformed header"))
+    }
+  }
+  let dispositions = headers.get_all("content-disposition")
+  if dispositions.len() != 1 { return Err(mp_bad("a part needs one content-disposition")) }
+  let kind = dispositions[0].split(";").get(0).or("").trim().to_lower()
+  if kind != "form-data" { return Err(mp_bad("a part that is not form-data")) }
+  let parameters = mp_parameters(dispositions[0])?
+  let name = match parameters.get("name") {
+    Some(n) => n
+    None => return Err(mp_bad("a part without a name"))
+  }
+  Ok(
+    MultipartPart(
+      name: name,
+      filename: parameters.get("filename"),
+      content_type: headers.get("content-type"),
+      headers: headers,
+    ),
+  )
+}
+
+impl MultipartReader {
+  // A reader for a body with this `content-type`.
+  fn new(content_type: String, limits: MultipartLimits) -> Result[MultipartReader, MultipartError] {
+    if content_type.split(";").get(0).or("").trim().to_lower() != "multipart/form-data" {
+      return Err(mp_bad("the content type is not multipart/form-data"))
+    }
+    let boundary = mp_parameters(content_type)?.get("boundary").or("")
+    if not mp_boundary_ok(boundary) { return Err(mp_bad("no usable boundary")) }
+    // The first delimiter may open the body, without the line break before it.
+    Ok(
+      MultipartReader(
+        delimiter: Bytes.from_text("\r\n--" + boundary),
+        limits: limits,
+        buffer: Bytes.from_text("\r\n"),
+        state: MpPreamble,
+        parts: 0,
+        part_bytes: 0,
+        total: 0,
+        closed: false,
+      ),
+    )
+  }
+
+  // More of the body. Take the events out with `next` before feeding more, or the reader holds
+  // what it is fed.
+  fn feed(inout self, data: Bytes) -> Result[Unit, MultipartError] {
+    if data.len() > self.limits.max_total_bytes - self.total {
+      return Err(MultipartTooLarge(what: "bytes in all", limit: self.limits.max_total_bytes))
+    }
+    self.total += data.len()
+    // What follows the last delimiter is ignored.
+    if self.state != MpDone { self.buffer.append(data) }
+    Ok(())
+  }
+
+  // The body has ended.
+  fn close(inout self) {
+    self.closed = true
+  }
+
+  fn drop_front(inout self, n: Int) {
+    self.buffer = self.buffer.slice(n, self.buffer.len())
+  }
+
+  fn more(self) -> Result[MultipartEvent, MultipartError] {
+    if self.closed { return Err(mp_bad("the body ends before its last delimiter")) }
+    Ok(MultipartMore)
+  }
+
+  fn data(inout self, n: Int) -> Result[MultipartEvent, MultipartError] {
+    if n > self.limits.max_part_bytes - self.part_bytes {
+      return Err(MultipartTooLarge(what: "bytes in one part", limit: self.limits.max_part_bytes))
+    }
+    self.part_bytes += n
+    let piece = self.buffer.slice(0, n)
+    self.drop_front(n)
+    Ok(MultipartData(data: piece))
+  }
+
+  // The next thing in what has been fed. After an error the reader is of no more use.
+  fn next(inout self) -> Result[MultipartEvent, MultipartError] {
+    while true {
+      match self.state {
+        MpPreamble => {
+          match self.buffer.index_of(self.delimiter) {
+            Some(at) => {
+              self.drop_front(at + self.delimiter.len())
+              self.state = MpDelimited
+            }
+            None => {
+              // All but what could be the start of a delimiter is preamble.
+              let spare = self.buffer.len() - (self.delimiter.len() - 1)
+              if spare > 0 { self.drop_front(spare) }
+              return self.more()
+            }
+          }
+        }
+        MpDelimited => {
+          if self.buffer.starts_with(Bytes.from_text("--")) {
+            self.state = MpDone
+            self.buffer = Bytes.empty()
+          } else {
+            // Blanks may follow the boundary, then the line ends.
+            var at = 0
+            while at < self.buffer.len() and (self.buffer[at] == 32 or self.buffer[at] == 9) {
+              at += 1
+            }
+            if at > self.limits.max_header_bytes { return Err(mp_bad("an endless delimiter line")) }
+            if self.buffer.len() < at + 2 or self.buffer.len() < 2 { return self.more() }
+            if self.buffer[at] != 13 or self.buffer[at + 1] != 10 {
+              return Err(mp_bad("the boundary is followed by something else"))
+            }
+            // The line break stays, so that a part without headers ends them too.
+            self.drop_front(at)
+            self.state = MpHeaders
+          }
+        }
+        MpHeaders => {
+          match self.buffer.index_of(Bytes.from_text("\r\n\r\n")) {
+            Some(at) => {
+              if at > self.limits.max_header_bytes {
+                return Err(
+                  MultipartTooLarge(
+                    what: "bytes of part headers",
+                    limit: self.limits.max_header_bytes,
+                  ),
+                )
+              }
+              if self.parts >= self.limits.max_parts {
+                return Err(MultipartTooLarge(what: "parts", limit: self.limits.max_parts))
+              }
+              let block = if at >= 2 { self.buffer.slice(2, at) } else { Bytes.empty() }
+              let part = mp_part(block)?
+              self.drop_front(at + 4)
+              self.parts += 1
+              self.part_bytes = 0
+              self.state = MpBody
+              return Ok(MultipartStart(part: part))
+            }
+            None => {
+              if self.buffer.len() > self.limits.max_header_bytes + 4 {
+                return Err(
+                  MultipartTooLarge(
+                    what: "bytes of part headers",
+                    limit: self.limits.max_header_bytes,
+                  ),
+                )
+              }
+              return self.more()
+            }
+          }
+        }
+        MpBody => {
+          match self.buffer.index_of(self.delimiter) {
+            Some(at) => {
+              if at > 0 { return self.data(at) }
+              self.drop_front(self.delimiter.len())
+              self.state = MpDelimited
+              return Ok(MultipartEnd)
+            }
+            None => {
+              let ready = self.buffer.len() - (self.delimiter.len() - 1)
+              if ready > 0 { return self.data(ready) }
+              return self.more()
+            }
+          }
+        }
+        MpDone => return Ok(MultipartDone)
+      }
+    }
+    Ok(MultipartDone)
+  }
+}
+
+// A whole body at once: the parts and their data.
+pub fn multipart_parse(content_type: String, body: Bytes, limits: MultipartLimits) -> Result[List[(MultipartPart, Bytes)], MultipartError] {
+  var reader = MultipartReader.new(content_type, limits: limits)?
+  reader.feed(body)?
+  reader.close()
+  var out: List[(MultipartPart, Bytes)] = []
+  var part: Option[MultipartPart] = None
+  var data = Bytes.empty()
+  while true {
+    match reader.next()? {
+      MultipartStart(part: p) => {
+        part = Some(p)
+        data = Bytes.empty()
+      }
+      MultipartData(data: piece) => data.append(piece)
+      MultipartEnd => match part {
+        Some(p) => out.push((p, data))
+        None => ()
+      }
+      MultipartMore => ()
+      MultipartDone => break
+    }
+  }
+  Ok(out)
+}
+
+// ---- writing ----
+
+record MpField {
+  name: String
+  filename: Option[String]
+  content_type: Option[String]
+  data: Bytes
+}
+
+// A form to send: `field` and `file` add parts, `body` and `content_type` are what a request
+// carries.
+pub record MultipartForm {
+  fields: List[MpField]
+}
+
+// A name inside quotes, as browsers write it: what would end the quotes or the line is
+// percent-encoded.
+fn mp_quoted(s: String) -> String = s.replace("\r", "%0D").replace("\n", "%0A").replace("\"", "%22")
+
+impl MultipartForm {
+  fn new() -> MultipartForm = MultipartForm(fields: [])
+
+  fn field(self, name: String, value: String) -> MultipartForm {
+    var fields = self.fields
+    fields.push(
+      MpField(name: name, filename: None, content_type: None, data: Bytes.from_text(value)),
+    )
+    MultipartForm(fields: fields)
+  }
+
+  fn file(self, name: String, filename: String, content_type: String, data: Bytes) -> MultipartForm
+    requires HttpHeaders.valid_value(content_type)
+  {
+    var fields = self.fields
+    fields.push(
+      MpField(name: name, filename: Some(filename), content_type: Some(content_type), data: data),
+    )
+    MultipartForm(fields: fields)
+  }
+
+  // Taken from a hash of everything the form holds, so that no part can contain it: to know
+  // it, a part would have to hold a hash of itself.
+  fn boundary(self) -> String {
+    var h = Sha256.new()
+    for f in self.fields {
+      let head = "${f.name.len()}:${f.name}${f.filename.or("")}${f.data.len()}:"
+      h.update(Bytes.from_text(head))
+      h.update(f.data)
+    }
+    let digest = h.finish()
+    var out = "mizan-"
+    let hex = "0123456789abcdef"
+    for i in 0..<20 {
+      let b = digest[i]
+      out = out + hex.slice(b / 16, b / 16 + 1) + hex.slice(b % 16, b % 16 + 1)
+    }
+    out
+  }
+
+  fn content_type(self) -> String = "multipart/form-data; boundary=" + self.boundary()
+
+  fn body(self) -> Bytes {
+    let boundary = self.boundary()
+    var out = Bytes.empty()
+    for f in self.fields {
+      var head = "--" + boundary + "\r\ncontent-disposition: form-data; name=\"" + mp_quoted(f.name) + "\""
+      match f.filename {
+        Some(n) => { head = head + "; filename=\"" + mp_quoted(n) + "\"" }
+        None => ()
+      }
+      match f.content_type {
+        Some(t) => { head = head + "\r\ncontent-type: " + t }
+        None => ()
+      }
+      out.append(Bytes.from_text(head + "\r\n\r\n"))
+      out.append(f.data)
+      out.append(Bytes.from_text("\r\n"))
+    }
+    out.append(Bytes.from_text("--" + boundary + "--\r\n"))
+    out
+  }
+}

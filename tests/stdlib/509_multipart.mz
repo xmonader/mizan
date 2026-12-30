@@ -1,0 +1,237 @@
+// `multipart/form-data`: round trips, a body fed byte by byte, limits and hostile input, and an
+// upload over `std.http` read piece by piece.
+// expect-output: title= value "he said "hi"" -
+// expect-output: upload=image/png data a.png 300
+// expect-output: fed a byte at a time: the same
+// expect-output: quoted: name=a"b filename=Some("x%0D%0Ay;z")
+// expect-output: empty form: 0 parts
+// expect-output: preamble and padding: a=1
+// expect-output: multipart: the content type is not multipart/form-data
+// expect-output: multipart: no usable boundary
+// expect-output: multipart: the body ends before its last delimiter
+// expect-output: multipart: the boundary is followed by something else
+// expect-output: multipart: a part needs one content-disposition
+// expect-output: multipart: a part without a name
+// expect-output: multipart: the parameter `name` is repeated
+// expect-output: multipart: a malformed header
+// expect-output: multipart: more than 2 parts
+// expect-output: multipart: more than 64 bytes of part headers
+// expect-output: multipart: more than 64 bytes of part headers
+// expect-output: multipart: more than 10 bytes in one part
+// expect-output: multipart: more than 100 bytes in all
+// expect-output: 200 big: 200000 bytes in several pieces; note: ok
+import std.net.{Net}
+import std.http.{Request, Response, HttpError, HttpServer, HttpClient, HttpCall, HttpExchange, HttpStreamHandler}
+import std.multipart.{MultipartForm, MultipartReader, MultipartLimits, MultipartError, MultipartPart, MultipartEvent, multipart_parse}
+
+const TYPE: String = "multipart/form-data; boundary=b"
+
+fn raw(body: String, limits: MultipartLimits, out: Out) {
+  match multipart_parse(TYPE, body: Bytes.from_text(body), limits: limits) {
+    Ok(parts) => {
+      var shown: List[String] = []
+      for p in parts {
+        shown.push("${p.0.name}=${p.1.to_text().or("?")}")
+      }
+      out.print_line(shown.join(" "))
+    }
+    Err(e) => out.print_line(e.message())
+  }
+}
+
+fn bytewise(content_type: String, body: Bytes) -> Result[List[(String, Bytes)], MultipartError] {
+  var reader = MultipartReader.new(content_type, limits: MultipartLimits.new())?
+  var out: List[(String, Bytes)] = []
+  var name = ""
+  var data = Bytes.empty()
+  var at = 0
+  while true {
+    match reader.next()? {
+      MultipartStart(part: p) => {
+        name = p.name
+        data = Bytes.empty()
+      }
+      MultipartData(data: d) => data.append(d)
+      MultipartEnd => out.push((name, data))
+      MultipartMore => if at < body.len() {
+        reader.feed(body.slice(at, at + 1))?
+        at += 1
+      } else {
+        reader.close()
+      }
+      MultipartDone => break
+    }
+  }
+  Ok(out)
+}
+
+fn basics(out: Out) -> Result[Unit, MultipartError] {
+  var file: List[Int] = []
+  for i in 0..<300 {
+    file.push(i % 256)
+  }
+  let form = MultipartForm.new().field("title", value: "he said \"hi\"").file(
+    "upload",
+    filename: "a.png",
+    content_type: "image/png",
+    data: Bytes.from_list(file).or(Bytes.empty()),
+  )
+  let parts = multipart_parse(form.content_type(), body: form.body(), limits: MultipartLimits.new())?
+  out.print_line("${parts[0].0.name}= value \"${parts[0].1.to_text().or("?")}\" -")
+  let u = parts[1].0
+  out.print_line("${u.name}=${u.content_type.or("")} data ${u.filename.or("")} ${parts[1].1.len()}")
+  let again = bytewise(form.content_type(), body: form.body())?
+  let same = again.len() == 2 and again[0].1 == parts[0].1 and again[1].1 == parts[1].1 and again[1].0 == "upload"
+  out.print_line("fed a byte at a time: ${if same { "the same" } else { "different" }}")
+  let odd = MultipartForm.new().file(
+    "a\"b",
+    filename: "x\r\ny;z",
+    content_type: "text/plain",
+    data: Bytes.empty(),
+  )
+  let p = multipart_parse(odd.content_type(), body: odd.body(), limits: MultipartLimits.new())?[0].0
+  out.print_line("quoted: name=${p.name.replace("%22", "\"")} filename=${p.filename}")
+  let none = MultipartForm.new()
+  let n = multipart_parse(none.content_type(), body: none.body(), limits: MultipartLimits.new())?.len()
+  out.print_line("empty form: ${n} parts")
+  Ok(())
+}
+
+fn hostile(out: Out) {
+  let limits = MultipartLimits.new()
+  let head = "content-disposition: form-data; name=\"a\""
+  out.print("preamble and padding: ")
+  raw("ignored\r\n--b  \r\n${head}\r\n\r\n1\r\n--b--\r\nignored", limits: limits, out: out)
+  for t in ["text/plain; boundary=b", "multipart/form-data; boundary="] {
+    match MultipartReader.new(t, limits: limits) {
+      Ok(_) => out.print_line("accepted")
+      Err(e) => out.print_line(e.message())
+    }
+  }
+  raw("--b\r\n${head}\r\n\r\ncut off", limits: limits, out: out)
+  raw("--bx\r\n${head}\r\n\r\n1\r\n--b--", limits: limits, out: out)
+  raw("--b\r\n\r\n1\r\n--b--", limits: limits, out: out)
+  raw("--b\r\ncontent-disposition: form-data\r\n\r\n1\r\n--b--", limits: limits, out: out)
+  raw("--b\r\n${head}; name=\"c\"\r\n\r\n1\r\n--b--", limits: limits, out: out)
+  raw("--b\r\n${head}\r\nbad header: x\r\n\r\n1\r\n--b--", limits: limits, out: out)
+  let one = "--b\r\n${head}\r\n\r\n1\r\n"
+  raw(one + one + one + "--b--", limits: limits with { max_parts: 2 }, out: out)
+  let small = limits with { max_header_bytes: 64 }
+  raw("--b\r\n${head}; x=\"${"y".repeat(100)}\"\r\n\r\n1\r\n--b--", limits: small, out: out)
+  raw("--b\r\n${"y".repeat(1000)}", limits: small, out: out)
+  raw(
+    "--b\r\n${head}\r\n\r\n${"y".repeat(11)}\r\n--b--",
+    limits: limits with { max_part_bytes: 10 },
+    out: out,
+  )
+  raw("x".repeat(101), limits: limits with { max_total_bytes: 100 }, out: out)
+}
+
+record Upload {}
+
+fn take(inout exchange: HttpExchange) -> Result[String, String] {
+  var reader = match MultipartReader.new(
+    exchange.request.header("content-type").or(""),
+    limits: MultipartLimits.new(),
+  ) {
+    Ok(r) => r
+    Err(e) => return Err(e.message())
+  }
+  var name = ""
+  var size = 0
+  var pieces = 0
+  var text = Bytes.empty()
+  var found: List[String] = []
+  while true {
+    let event = match reader.next() {
+      Ok(e) => e
+      Err(e) => return Err(e.message())
+    }
+    match event {
+      MultipartStart(part: p) => {
+        name = p.name
+        size = 0
+        pieces = 0
+        text = Bytes.empty()
+      }
+      MultipartData(data: d) => {
+        size += d.len()
+        pieces += 1
+        if name == "note" { text.append(d) }
+      }
+      MultipartEnd => found.push(
+        if name == "note" {
+          "note: ${text.to_text().or("?")}"
+        } else {
+          "${name}: ${size} bytes in ${if pieces > 1 { "several pieces" } else { "one piece" }}"
+        },
+      )
+      MultipartMore => {
+        let got = match exchange.read() {
+          Ok(g) => g
+          Err(e) => return Err(e.message())
+        }
+        match got {
+          Some(piece) => match reader.feed(piece) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message())
+          }
+          None => reader.close()
+        }
+      }
+      MultipartDone => break
+    }
+  }
+  Ok(found.join("; "))
+}
+
+impl HttpStreamHandler for Upload {
+  fn handle(self, inout exchange: HttpExchange) {
+    let answer = match take(inout exchange) {
+      Ok(s) => Response.text(200, body: s)
+      Err(m) => Response.text(400, body: m)
+    }
+    let _ = exchange.respond(answer)
+  }
+}
+
+fn upload(out: Out) -> Result[Unit, HttpError] {
+  let net = Net.fake()
+  let listener = match net.listen("127.0.0.1:80") {
+    Ok(l) => l
+    Err(e) => return Err(HttpNet(error: e))
+  }
+  let form = MultipartForm.new().file(
+    "big",
+    filename: "b.bin",
+    content_type: "application/octet-stream",
+    data: Bytes.zeros(200000),
+  ).field(
+    "note",
+    value: "ok",
+  )
+  scope(deadline: 20.seconds) { s =>
+    let server = s.spawn(fn() {
+      HttpServer.new().with_max_requests(1).serve_stream(listener, handler: Upload())
+    })
+    let call = HttpCall.post("http://127.0.0.1/up").with_body(
+      form.body(),
+      content_type: form.content_type(),
+    )
+    let r = HttpClient.new().send(net, call: call)?
+    out.print_line("${r.status} ${r.body_text()?}")
+    server.join()
+  }
+}
+
+fn main(sys: System) -> Unit {
+  match basics(sys.out) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line(e.message())
+  }
+  hostile(sys.out)
+  match upload(sys.out) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line(e.message())
+  }
+}

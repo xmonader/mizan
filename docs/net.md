@@ -87,6 +87,38 @@ connect, an accept, a read, a write, in the scope's body or in its tasks) panics
 deadline of 5s exceeded`, the scope's own panic. The earliest deadline of the scopes around it
 counts. A socket's `set_timeout` and `set_deadline`, when earlier, still return `NetTimeout`.
 
+## Multipart forms
+
+`std.multipart` reads and writes `multipart/form-data`. A `MultipartReader` is fed the body as
+it arrives and gives events, so that an upload of any size passes through without being held:
+
+```mizan
+var reader = MultipartReader.new(exchange.request.header("content-type").or(""), limits: MultipartLimits.new())?
+while true {
+  match reader.next()? {
+    MultipartStart(part: p) => ...   // p.name, p.filename, p.content_type, p.headers
+    MultipartData(data: d) => ...    // a piece of the current part
+    MultipartEnd => ...
+    MultipartMore => match exchange.read()? {
+      Some(piece) => reader.feed(piece)?
+      None => reader.close()
+    }
+    MultipartDone => break
+  }
+}
+```
+
+`multipart_parse(content_type, body:, limits:)` does the same for a `Request.body` already in
+memory. `MultipartLimits` bounds the number of parts (100), the headers of one part (8 KiB), its
+data (10 MiB) and the whole body (64 MiB); passing one is `MultipartTooLarge`. The parser is
+strict: a body that ends before its last delimiter, a part without exactly one
+`content-disposition: form-data` with a `name`, and a repeated parameter are errors.
+`filename*` is not read (RFC 7578). A file name is what the client says: do not use it as a path.
+
+`MultipartForm.new().field("title", value: t).file("upload", filename: "a.png", content_type: "image/png", data: d)`
+builds a body: `call.with_body(form.body(), content_type: form.content_type())`. The boundary
+comes from a hash of the form, so no part can contain it.
+
 ## Cookies
 
 A `CookieJar` keeps what servers set and sends it back where it belongs (RFC 6265). It reads the
@@ -401,7 +433,7 @@ whole `Bytes` values.
 | HTTP/1.1 client: Content-Length, chunked, read-to-close bodies | done |
 | HTTP/1.1 server: router, keep-alive, strict parsing, 400 / 408 / 413 / 431 / 501 / 505, `max_requests` | done |
 | Tests over real loopback sockets (`crates/mizan-cli/tests/net.rs`) | done |
-| `Net.fake()` (in-memory network for tests) | not yet: tests use loopback |
+| `Net.fake()` (in-memory network for tests) | done: no UDP, no `tls_listen` |
 | Scope deadline applied to socket operations | done |
 | Narrowing by resolved address or CIDR; `client()` / `server()` split | not yet |
 | Named-argument form `only(host:)` from DESIGN.md | not yet (positional) |
@@ -410,7 +442,7 @@ whole `Bytes` values.
 | Concurrent connections in one server call, with a limit; deadlines against slow clients | done |
 | Redirects, `gzip` and `deflate` response decoding, streamed downloads and uploads | done in the client |
 | Streamed request and response bodies | done in the server |
-| Cookie jar | done |
+| Cookie jar, multipart forms | done |
 | Server-side compression | not yet |
 | `http.get(...)` qualified calls (single files import `http_get` and friends by name) | not yet |
 | IPv6 literals (`[::1]:port`, `http://[::1]:port/`) | done |
