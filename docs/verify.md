@@ -105,6 +105,13 @@ implements too. An operand that was read before a later one changes the variable
 the value it had. Rejected with M0910: a mutating trait method on a type parameter or a `dyn` value, and an
 index that the same statement or call changes.
 
+At run time a contract's `old(...)` costs what it keeps. A scalar that cannot panic (a parameter's
+field, length or emptiness, and comparisons of these, such as `old(x.items.len())`) is computed when the
+function is entered. Anything else, an index or arithmetic included, is computed where it is read, from a
+copy of the `inout` parameter taken at entry: the first change to a list or record that the copy shares
+copies it whole, so in a function called in a loop keep `old(...)` to the scalars the clause needs
+(`old(x.items.len()) + 1`, not `old(x.items.len() + 1)`).
+
 ### Lambdas
 
 `xs.map(f)`, `xs.filter(f)`, `xs.any(f)`, `xs.all(f)` and `xs.fold(init, f)`, where `f` is a lambda literal

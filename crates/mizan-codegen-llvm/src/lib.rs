@@ -1658,10 +1658,17 @@ impl<'a> Gen<'a> {
             self.check_contract(&c, "precondition failed:", req, "%site", Some(&note));
             self.rel(&c);
         }
-        let old = self.info.ann.old_params(d);
-        for (i, p) in d.params.iter().enumerate().filter(|(_, p)| old.contains(&p.name)) {
+        let old = self.info.old_plan(d, &|n| self.records.contains_key(n));
+        for (i, p) in d.params.iter().enumerate().filter(|(_, p)| old.copies.contains(p.name.as_str())) {
             let l = self.new_local(&format!("old${}", p.name), Rep::P);
             self.dup_into(&l.ptr, &Val::P(format!("%a{i}"), K::Bor));
+        }
+        for call in old.values {
+            if let ExprKind::Call { args, .. } = &call.kind {
+                let v = self.expr(&args[0].value);
+                let l = self.new_local(&format!("old@{:?}", call.id), Rep::P);
+                self.store_into(&l, &v);
+            }
         }
         if d.foreign.is_some() {
             self.foreign_call(d, &rs);
@@ -3774,6 +3781,9 @@ impl<'a> Gen<'a> {
     // ===== calls =====
     fn call(&mut self, e: &'a Expr, callee: &'a Expr, args: &'a [Arg]) -> Val {
         if matches!(self.res(e.id), Some(Res::Builtin(b)) if b == "old") {
+            if let Some(s) = self.lookup(&format!("old@{:?}", e.id)) {
+                return self.slot_val(&s, K::Imm); // computed at entry
+            }
             let prev = std::mem::replace(&mut self.fx.in_old, true);
             let v = self.expr(&args[0].value);
             self.fx.in_old = prev;

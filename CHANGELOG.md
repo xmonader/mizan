@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- `old(x.len())` and other scalar `old(...)`s that cannot panic are computed at entry, without
+  copying `x`: such a postcondition no longer makes a loop of calls quadratic.
 - Default values: `fn f(a: Int, sep: String = ",")` and `record R { n: Int = 3 }`. A default value is a
   constant, never a capability; in a trait the declaration gives it (M0132,
   [docs/DESIGN.md](docs/DESIGN.md#default-values)). `mizan pkg diff-api` counts a new parameter or field with

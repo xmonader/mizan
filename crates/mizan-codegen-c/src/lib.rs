@@ -1635,10 +1635,18 @@ impl<'a> Gen<'a> {
             self.emit("}");
             self.rel(&c);
         }
-        let old = self.info.ann.old_params(d);
-        for (i, p) in d.params.iter().enumerate().filter(|(_, p)| old.contains(&p.name)) {
+        let old = self.info.old_plan(d, &|n| self.records.contains_key(n));
+        for (i, p) in d.params.iter().enumerate().filter(|(_, p)| old.copies.contains(p.name.as_str())) {
             let l = self.new_local(&format!("old${}", p.name));
             self.emit(&format!("{l} = mz_dup((*a{i}));"));
+        }
+        for call in old.values {
+            if let ExprKind::Call { args, .. } = &call.kind {
+                let v = self.expr(&args[0].value);
+                let t = self.take(&v);
+                let l = self.new_local(&format!("old@{:?}", call.id));
+                self.emit(&format!("{l} = {t};"));
+            }
         }
         let t = if d.foreign.is_some() {
             self.foreign_body(d)
@@ -3324,6 +3332,9 @@ impl<'a> Gen<'a> {
     // ===== calls =====
     fn call(&mut self, e: &'a Expr, callee: &'a Expr, args: &'a [Arg]) -> CV {
         if matches!(self.res(e.id), Some(Res::Builtin(b)) if b == "old") {
+            if let Some(c) = self.lookup(&format!("old@{:?}", e.id)) {
+                return CV { c, k: K::Imm }; // computed at entry
+            }
             let prev = std::mem::replace(&mut self.fx.in_old, true);
             let v = self.expr(&args[0].value);
             self.fx.in_old = prev;

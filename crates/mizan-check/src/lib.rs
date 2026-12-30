@@ -20,7 +20,7 @@ pub mod exhaust;
 pub mod core_ir;
 pub mod types;
 
-use mizan_syntax::ast::{item_exprs_mut, visit, visit_mut, Arg, Expr, ExprKind, FnDecl, Module, NodeId, StmtKind};
+use mizan_syntax::ast::{each_child, item_exprs_mut, visit, visit_mut, Arg, BinOp, Expr, ExprKind, FnDecl, Module, NodeId, StmtKind};
 use mizan_syntax::{Diagnostic, SourceMap};
 use std::collections::{HashMap, HashSet};
 pub use desugar::{is_const, is_default, is_literal_const};
@@ -214,33 +214,6 @@ impl Annotations {
         });
         found
     }
-
-    /// The names of `f`'s `inout` parameters that some `old(...)` in its contracts or body reads:
-    /// the only ones whose value at entry must be kept.
-    pub fn old_params(&self, f: &FnDecl) -> HashSet<String> {
-        let mut out = HashSet::new();
-        if !f.params.iter().any(|p| p.inout) {
-            return out;
-        }
-        for e in f.ensures.iter().chain(&f.body) {
-            visit(e, &mut |x| {
-                if matches!(self.res.get(&x.id), Some(Res::Builtin(b)) if b == "old") {
-                    if let ExprKind::Call { args, .. } = &x.kind {
-                        args.iter().for_each(|a| {
-                            visit(&a.value, &mut |y| {
-                                if let ExprKind::Ident(n) = &y.kind {
-                                    if f.params.iter().any(|p| p.inout && p.name == *n) {
-                                        out.insert(n.clone());
-                                    }
-                                }
-                            })
-                        });
-                    }
-                }
-            });
-        }
-        out
-    }
 }
 
 /// Where resource values move and drop. Empty for programs without resource types.
@@ -295,6 +268,95 @@ pub struct CheckOutput {
     /// List reads `xs[i]` whose bounds check `mizan prove` discharged and that
     /// `--elide-proved-checks` asked the native backends to omit. Empty otherwise.
     pub elided_bounds: HashSet<NodeId>,
+}
+
+/// What a function keeps from its entry for the `old(...)`s of its contracts and body.
+#[derive(Default)]
+pub struct OldPlan<'a> {
+    /// The `inout` parameters of which a copy is kept, to evaluate `old(...)` later.
+    pub copies: HashSet<&'a str>,
+    /// `old(...)` calls whose value is computed at entry instead: scalars that cannot panic, so
+    /// that computing them early changes nothing and no copy is needed. A copy of a list or
+    /// record would make the next change to it copy it whole.
+    pub values: Vec<&'a Expr>,
+}
+
+impl CheckOutput {
+    /// `is_record` tells the names of record types.
+    pub fn old_plan<'a>(&self, f: &'a FnDecl, is_record: &dyn Fn(&str) -> bool) -> OldPlan<'a> {
+        let mut plan = OldPlan::default();
+        let inout: HashSet<&str> = f.params.iter().filter(|p| p.inout).map(|p| p.name.as_str()).collect();
+        if !inout.is_empty() {
+            for e in f.ensures.iter().chain(&f.body) {
+                self.old_uses(e, false, &inout, is_record, &mut plan);
+            }
+        }
+        plan
+    }
+
+    fn old_uses<'a>(&self, e: &'a Expr, in_lambda: bool, inout: &HashSet<&'a str>, is_record: &dyn Fn(&str) -> bool, plan: &mut OldPlan<'a>) {
+        if matches!(self.ann.res.get(&e.id), Some(Res::Builtin(b)) if b == "old") {
+            if let ExprKind::Call { args, .. } = &e.kind {
+                let arg = &args[0].value;
+                // A closure does not see the values of the function around it.
+                if !in_lambda && self.scalar(arg) && self.cannot_panic(arg, inout, is_record) {
+                    plan.values.push(e);
+                } else {
+                    visit(arg, &mut |x| {
+                        if let ExprKind::Ident(n) = &x.kind {
+                            if let Some(&p) = inout.get(n.as_str()) {
+                                plan.copies.insert(p);
+                            }
+                        }
+                    });
+                }
+                return;
+            }
+        }
+        let in_lambda = in_lambda || matches!(e.kind, ExprKind::Lambda { .. });
+        each_child(e, &mut |x| self.old_uses(x, in_lambda, inout, is_record, plan));
+    }
+
+    /// The type of `e`, with a refinement alias read as its base type.
+    fn base_type(&self, e: &Expr) -> Option<&Ty> {
+        match self.ann.types.get(&e.id)? {
+            Ty::Named(n, _) if self.refined.contains_key(n) => self.refined.get(n),
+            t => Some(t),
+        }
+    }
+
+    fn scalar(&self, e: &Expr) -> bool {
+        matches!(self.base_type(e), Some(Ty::Int | Ty::Sized(_) | Ty::Float | Ty::Bool | Ty::Duration))
+    }
+
+    /// Is evaluating `e` sure to succeed, without any effect? Reading parameters, fields and
+    /// lengths, and comparing them: not arithmetic (overflow), indexing or calls.
+    fn cannot_panic(&self, e: &Expr, inout: &HashSet<&str>, is_record: &dyn Fn(&str) -> bool) -> bool {
+        // A narrowed or coerced value is checked where it is read.
+        if self.ann.narrow.contains_key(&e.id) || self.ann.dyn_coerce.contains_key(&e.id) {
+            return false;
+        }
+        let ok = |x: &Expr| self.cannot_panic(x, inout, is_record);
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) => true,
+            ExprKind::Ident(n) => inout.contains(n.as_str()),
+            ExprKind::Field { recv, .. } => {
+                // A field of an enum value is there only in some variants.
+                let has_it = match self.base_type(recv) {
+                    Some(Ty::Named(n, _)) => is_record(n),
+                    Some(Ty::Tuple(_)) => true,
+                    _ => false,
+                };
+                has_it && self.ann.res.get(&e.id) != Some(&Res::Unwrap) && ok(recv)
+            }
+            ExprKind::MethodCall { recv, args, .. } => {
+                let length = matches!(self.ann.res.get(&e.id), Some(Res::Builtin(m)) if matches!(m.as_str(), "len" | "is_empty" | "set_len" | "set_is_empty"));
+                length && args.is_empty() && ok(recv)
+            }
+            ExprKind::Binary(BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or, l, r) => ok(l) && ok(r),
+            _ => false,
+        }
+    }
 }
 
 /// Written form of a type expression, used in impl keys.

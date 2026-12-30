@@ -600,8 +600,8 @@ pub fn visit(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 }
 
 /// Call `f` on the direct children of `e`.
-pub fn each_child(e: &Expr, f: &mut dyn FnMut(&Expr)) {
-    let mut go = |x: &Expr| f(x);
+pub fn each_child<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
+    let mut go = |x: &'a Expr| f(x);
     children!(&e.kind, go);
 }
 

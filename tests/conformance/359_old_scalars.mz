@@ -1,0 +1,63 @@
+// expect-output: 40 39 40
+// expect-output: [7, 8] 2 (3, 4)
+// expect-panic: postcondition
+// `old(...)` of a length, a field or a comparison is computed at entry; anything else that could
+// panic (an index, arithmetic) is computed where it is read, from a copy. Both mean the same.
+module main
+
+record Ledger {
+  journal: List[Int]
+  total: Int
+  last: (Int, Int)
+}
+
+fn add(inout l: Ledger, n: Int)
+  ensures l.journal.len() == old(l.journal.len()) + 1
+  ensures l.total == old(l.total) + n
+  ensures old(l.journal.len()) == 0 or l.journal[0] == old(l.journal[0])
+  ensures old(l.journal.is_empty()) or old(l.journal.len() > 0)
+{
+  l.journal.push(n)
+  l.total += n
+}
+
+impl Ledger {
+  fn swap(inout self)
+    ensures self.last.0 == old(self.last.1) and self.last.1 == old(self.last.0)
+    ensures old(self.total) == self.total
+  {
+    self.last = (self.last.1, self.last.0)
+  }
+}
+
+fn fill(inout xs: List[Int], n: Int)
+  ensures xs.len() == old(xs.len()) + n
+{
+  var i = 0
+  while i < n
+    invariant xs.len() == old(xs.len()) + i
+  {
+    xs.push(7 + i)
+    i += 1
+  }
+}
+
+fn broken(inout l: Ledger)
+  ensures l.total == old(l.total)
+{
+  l.total += 1
+}
+
+fn main(sys: System) {
+  var l = Ledger(journal: [], total: 0, last: (4, 3))
+  for i in 0..<40 {
+    add(inout l, n: 1)
+  }
+  l.total -= 1
+  sys.out.print_line("${l.journal.len()} ${l.total} ${l.journal.len()}")
+  var xs: List[Int] = []
+  fill(inout xs, n: 2)
+  l.swap()
+  sys.out.print_line("${xs} ${xs.len()} ${l.last}")
+  broken(inout l)
+}

@@ -149,6 +149,13 @@ pub struct LawReport {
     pub outcome: LawOutcome,
 }
 
+/// `OldPlan`, with the parameters by position.
+#[derive(Default)]
+struct OldKept<'a> {
+    copies: Vec<usize>,
+    values: Vec<&'a Expr>,
+}
+
 pub struct Interp<'a> {
     fns: HashMap<&'a str, &'a FnDecl>,
     impls: HashMap<(String, String), HashMap<&'a str, &'a FnDecl>>,
@@ -178,7 +185,7 @@ pub struct Interp<'a> {
     /// Evaluating the argument of `old(...)` in a postcondition.
     in_old: bool,
     /// Memo of `old_params`, by the declaration's address.
-    old_uses: HashMap<usize, Rc<[usize]>>,
+    old_uses: HashMap<usize, Rc<OldKept<'a>>>,
     out: SharedOut,
     /// `sys.err`: written through at once, after what `out` has buffered.
     errout: SharedOut,
@@ -674,7 +681,7 @@ impl<'a> Interp<'a> {
             env.push((Rc::from(p.name.as_str()), v));
         }
         let n = env.len();
-        let old = self.old_params(d);
+        let old = self.old_kept(d);
         let saved_ty = std::mem::replace(&mut self.tyenv, tyenv);
         let saved_old = std::mem::replace(&mut self.in_old, false);
         // A built-in written in Mizan does not count towards the call depth.
@@ -697,9 +704,15 @@ impl<'a> Interp<'a> {
                     return Err(c);
                 }
             }
-            for &i in old.iter() {
+            for &i in &old.copies {
                 let v = s.env[np + i].1.clone();
                 s.env.push((Rc::from(format!("old${}", d.params[i].name).as_str()), v));
+            }
+            for &call in &old.values {
+                if let ExprKind::Call { args, .. } = &call.kind {
+                    let v = s.eval(&args[0].value)?;
+                    s.env.push((Rc::from(format!("old@{:?}", call.id).as_str()), v));
+                }
             }
             // `std.password`'s memory loop runs as compiled code (password.rs).
             let v = if d.name.ends_with("pw_fill") && s.sm.location(d.span).starts_with("<std.password>") {
@@ -777,15 +790,16 @@ impl<'a> Interp<'a> {
         env
     }
 
-    /// The parameters of `d` whose value at entry some `old(...)` needs.
-    fn old_params(&mut self, d: &'a FnDecl) -> Rc<[usize]> {
+    /// What the `old(...)`s of `d` need from its entry.
+    fn old_kept(&mut self, d: &'a FnDecl) -> Rc<OldKept<'a>> {
         if !d.params.iter().any(|p| p.inout) {
-            return Rc::new([]);
+            return Rc::default();
         }
-        let ann = &self.info.ann;
+        let (info, records) = (self.info, &self.records);
         let e = self.old_uses.entry(d as *const FnDecl as usize).or_insert_with(|| {
-            let names = ann.old_params(d);
-            (0..d.params.len()).filter(|&i| names.contains(&d.params[i].name)).collect()
+            let plan = info.old_plan(d, &|n| records.contains_key(n));
+            let copies = (0..d.params.len()).filter(|&i| plan.copies.contains(d.params[i].name.as_str())).collect();
+            Rc::new(OldKept { copies, values: plan.values })
         });
         e.clone()
     }
@@ -1443,6 +1457,9 @@ impl<'a> Interp<'a> {
                 Ok(Value::Range(a, b.max(a)))
             }
             ExprKind::Call { args, .. } if matches!(self.res(e.id), Some(Res::Builtin(b)) if b == "old") => {
+                if let Some(i) = self.lookup(&format!("old@{:?}", e.id)) {
+                    return Ok(self.env[i].1.clone()); // computed at entry
+                }
                 let prev = std::mem::replace(&mut self.in_old, true);
                 let r = self.eval(&args[0].value);
                 self.in_old = prev;
