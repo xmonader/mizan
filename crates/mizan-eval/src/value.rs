@@ -1,5 +1,6 @@
 //! Run-time values. Aggregates are reference counted and copied on write
 //! (`Rc::make_mut`), so assignment is a logical copy: value semantics without deep copies.
+pub use crate::text::Text;
 use mizan_check::{IntKind, Res, Ty};
 use mizan_syntax::ast::{Expr, Param};
 use mizan_syntax::Span;
@@ -20,7 +21,7 @@ pub enum Value<'a> {
     Sized(IntKind, i64),
     Float(f64),
     Bool(bool),
-    Str(Rc<str>),
+    Str(Text),
     /// `Bytes`: one byte per element, copied on write like `List`.
     Bytes(Rc<Vec<u8>>),
     List(Rc<Vec<Value<'a>>>),
@@ -408,7 +409,7 @@ pub fn ok(v: Value) -> Value {
 pub fn err(v: Value) -> Value {
     variant("Result", "Err", vec![("error".into(), v)])
 }
-pub fn string<'a>(s: impl Into<Rc<str>>) -> Value<'a> {
+pub fn string<'a>(s: impl Into<Text>) -> Value<'a> {
     Value::Str(s.into())
 }
 pub fn io_error<'a>(msg: String) -> Value<'a> {

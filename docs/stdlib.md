@@ -109,6 +109,30 @@ lookup, so keep it cheap. Generic types cannot have one.
 | `x.format(precision) -> String` on `Float64` | fixed decimals, 0..30, correctly rounded; `NaN`, `inf`, `-inf` | both |
 | `len`, `is_empty`, `split`, `words`, `lines`, `trim`, `contains`, `starts_with`, `ends_with` | as before | both |
 
+#### Cost of the string operations
+
+`n` is the length of the string, `k` the length of the result. A `String` is UTF-8, and positions
+count code points. A long string (512 bytes or more in native and wasm builds, 1024 in the
+interpreter) keeps an index of its positions: it is built by the first operation that needs it, in
+one pass, and kept up to date by appending. It takes under 4% of the text's size; shorter strings
+have none and are scanned, which takes bounded time. So the usual loops are linear, in every
+backend.
+
+| Operation | Time |
+| --- | --- |
+| `s.len()`, `is_empty` | constant (`len`: O(n) the first time) |
+| `s.slice(lo, hi)` | O(k) for ASCII text, O(k + log n) otherwise |
+| `t += x`, `t = t + x + y` on a variable nothing else holds | amortised O(length added) |
+| `a + b`, interpolation | O(length of the result) |
+| `==`, `<`, `starts_with`, `ends_with` | O(length compared) |
+| `contains`, `index_of`, `split`, `replace` | O(n) for ordinary text; native builds search naively, O(n * m) at worst for a pattern of length `m` |
+| `chars`, `codes`, `words`, `lines`, `trim`, `to_upper`, `to_lower`, `repeat` | O(n + k) |
+
+There is no indexing and no iteration over a `String` itself: walk `s.codes()` or `s.chars()`
+(`chars` allocates a string per character; `codes` is several times cheaper), or take slices.
+`t = t + x` copies `t` when something else still holds its old value, and so does
+`r.field = r.field + x` in native builds: write `r.field += x`.
+
 Final sigma in the C backend treats `' . : ^ \``, a few spacing marks and U+0300..U+036F as case-ignorable;
 Rust uses the full Case_Ignorable property, so exotic punctuation next to a final `Σ` could differ.
 

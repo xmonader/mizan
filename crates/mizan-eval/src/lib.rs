@@ -13,6 +13,7 @@ mod iowait;
 mod signals;
 pub mod net;
 pub mod sched;
+mod text;
 pub mod value;
 
 pub use interp::{Interp, LawOutcome, LawReport, Panic, TestReport};

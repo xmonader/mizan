@@ -457,10 +457,123 @@ static char *mz_sb_keep(MzSB *b) {
     return p;
 }
 
+/* ---------- character positions ----------
+ * A position in a `String` counts code points. A string whose capacity is MZ_IX_MIN bytes or more
+ * has an index after its text, in the same block: the number of code points (plus 1; 0 while the
+ * index is not built), and for every MZ_IX_STEP bytes the number of code points that start before
+ * them. It is built by the first call that needs a position, and kept right by `mz_append`, the
+ * only change made to a string in place. Immortal strings are read by several threads: each would
+ * build the same index, and the count is published last. A shorter string has no index and is
+ * scanned, which takes bounded time. */
+#define MZ_IX_MIN 512
+#define MZ_IX_STEP 256
+typedef struct { uint64_t n; uint32_t at[]; } MzIx;
+static inline int mz_has_ix(int64_t cap) { return cap >= MZ_IX_MIN && (uint64_t)cap < UINT32_MAX; }
+static inline size_t mz_ix_off(int64_t cap) { return (sizeof(MzStr) + (size_t)cap + 1 + 7) & ~(size_t)7; }
+/* The size of the block of a string of capacity `cap`. */
+static inline size_t mz_str_size(int64_t cap) {
+    return mz_has_ix(cap) ? mz_ix_off(cap) + sizeof(MzIx) + (size_t)(cap / MZ_IX_STEP) * sizeof(uint32_t) : sizeof(MzStr) + (size_t)cap + 1;
+}
+static inline MzIx *mz_ix(MzStr *s) { return (MzIx *)((char *)s + mz_ix_off(s->cap)); }
+/* The code points that start in `n` bytes: the bytes that are not 10xxxxxx, eight at a time. */
+static int64_t mz_u8_count(const char *s, int64_t n) {
+    int64_t i = 0, c = n;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t x; memcpy(&x, s + i, 8);
+        uint64_t m = x & ~(x << 1) & UINT64_C(0x8080808080808080);
+        c -= (int64_t)(((m >> 7) * UINT64_C(0x0101010101010101)) >> 56);
+    }
+    for (; i < n; i++) c -= ((unsigned char)s[i] & 0xC0) == 0x80;
+    return c;
+}
+/* The code points of `s`; builds the index of a long string. */
+static int64_t mz_str_count(MzStr *s) {
+    if (!mz_has_ix(s->cap)) return mz_u8_count(s->s, s->len);
+    MzIx *x = mz_ix(s);
+    uint64_t built = __atomic_load_n(&x->n, __ATOMIC_ACQUIRE);
+    if (built) return (int64_t)built - 1;
+    int64_t c = 0, i = 0;
+    for (; i + MZ_IX_STEP <= s->len; i += MZ_IX_STEP) {
+        c += mz_u8_count(s->s + i, MZ_IX_STEP);
+        __atomic_store_n(&x->at[i / MZ_IX_STEP], (uint32_t)c, __ATOMIC_RELAXED);
+    }
+    c += mz_u8_count(s->s + i, s->len - i);
+    __atomic_store_n(&x->n, (uint64_t)c + 1, __ATOMIC_RELEASE);
+    return c;
+}
+/* The byte offset of code point `k`, `0 <= k <= n`, where `n` is `mz_str_count(s)`. */
+static int64_t mz_str_offset(MzStr *s, int64_t k, int64_t n) {
+    if (n == s->len) return k; /* ASCII */
+    if (k >= n) return s->len;
+    int64_t i = 0, have = 0;
+    if (mz_has_ix(s->cap)) {
+        MzIx *x = mz_ix(s);
+        int64_t lo = 0, hi = s->len / MZ_IX_STEP; /* the last step with at most `k` before it */
+        while (lo < hi) {
+            int64_t m = (lo + hi + 1) / 2;
+            if (__atomic_load_n(&x->at[m - 1], __ATOMIC_RELAXED) <= (uint64_t)k) lo = m; else hi = m - 1;
+        }
+        if (lo) { i = lo * MZ_IX_STEP; have = __atomic_load_n(&x->at[lo - 1], __ATOMIC_RELAXED); }
+    }
+    for (; i + 8 <= s->len; i += 8) { /* whole words first */
+        int64_t c = mz_u8_count(s->s + i, 8);
+        if (have + c > k) break;
+        have += c;
+    }
+    for (; i < s->len; i++)
+        if (((unsigned char)s->s[i] & 0xC0) != 0x80 && have++ == k) return i;
+    return s->len;
+}
+/* The code points before byte `off`, from the index when there is one already. */
+static int64_t mz_str_position(MzStr *s, int64_t off) {
+    if (mz_has_ix(s->cap)) {
+        MzIx *x = mz_ix(s);
+        uint64_t built = __atomic_load_n(&x->n, __ATOMIC_ACQUIRE);
+        if (built) {
+            if ((int64_t)built - 1 == s->len) return off;
+            int64_t j = off / MZ_IX_STEP;
+            int64_t before = j ? __atomic_load_n(&x->at[j - 1], __ATOMIC_RELAXED) : 0;
+            return before + mz_u8_count(s->s + j * MZ_IX_STEP, off - j * MZ_IX_STEP);
+        }
+    }
+    return mz_u8_count(s->s, off);
+}
+
 static MzStr *mz_str_alloc(int64_t n) {
-    MzStr *s = mz_small(sizeof(MzStr) + (size_t)n + 1);
+    MzStr *s = mz_small(mz_str_size(n));
     s->h.rc = 1; s->len = s->cap = n; s->s[n] = 0;
+    if (mz_has_ix(n)) mz_ix(s)->n = 0;
     return s;
+}
+static size_t mz_size(int64_t n, size_t unit);
+/* Room for `cap` bytes in the text of `s`, which only the caller refers to; an index stays. */
+static MzStr *mz_str_grow(MzStr *s, int64_t cap) {
+    int64_t old = s->cap, steps = s->len / MZ_IX_STEP;
+    mz_size(cap, 1); /* refuses a capacity whose block size would overflow */
+    s = mz_realloc(s, mz_round(mz_str_size(cap)));
+    s->cap = cap;
+    if (mz_has_ix(cap)) {
+        MzIx *x = mz_ix(s);
+        if (mz_has_ix(old)) memmove(x, (char *)s + mz_ix_off(old), sizeof(MzIx) + (size_t)steps * sizeof(uint32_t));
+        else x->n = 0;
+    }
+    return s;
+}
+/* `n` bytes more in `s`, which has room for them and which only the caller refers to. */
+static void mz_str_extend(MzStr *s, const char *p, int64_t n) {
+    int64_t old = s->len, need = old + n;
+    memcpy(s->s + old, p, (size_t)n);
+    s->s[need] = 0; s->len = need;
+    if (!mz_has_ix(s->cap)) return;
+    MzIx *x = mz_ix(s);
+    if (!x->n) return;
+    int64_t c = (int64_t)x->n - 1, i = old;
+    for (int64_t j = old / MZ_IX_STEP + 1; j <= need / MZ_IX_STEP; j++) {
+        c += mz_u8_count(s->s + i, j * MZ_IX_STEP - i);
+        i = j * MZ_IX_STEP;
+        x->at[j - 1] = (uint32_t)c;
+    }
+    x->n = (uint64_t)(c + mz_u8_count(s->s + i, need - i)) + 1;
 }
 static V mz_str(const char *p, int64_t n) { MzStr *s = mz_str_alloc(n); if (n) memcpy(s->s, p, (size_t)n); return mz_obj(T_STR, s); }
 static V mz_cstr(const char *p) { return mz_str(p, (int64_t)strlen(p)); }
@@ -733,7 +846,7 @@ static V *mz_mut_dyn(V *p) {
 static void mz_free(V v) {
     v.t &= 255;
     switch (v.t) {
-    case T_STR: mz_small_free(v.u.o, sizeof(MzStr) + (size_t)STR(v)->cap + 1); break;
+    case T_STR: mz_small_free(v.u.o, mz_str_size(STR(v)->cap)); break;
     case T_RANGE: free(v.u.o); break;
     case T_LIST: case T_TUPLE: case T_ARGS: {
         MzVec *o = VEC(v);
@@ -1349,12 +1462,10 @@ static V mz_append(V a, V b) {
     int64_t n = x->len, need = n + y->len;
     if (x != y && mz_uniq(&x->h)) {
         if (need > x->cap) {
-            x->cap = need > 2 * n ? need : 2 * n;
-            x = mz_realloc(x, mz_round(mz_size(x->cap, 1) + sizeof(MzStr) + 1));
+            x = mz_str_grow(x, need > 2 * n ? need : 2 * n);
             a.u.o = &x->h;
         }
-        memcpy(x->s + n, y->s, (size_t)y->len);
-        x->s[need] = 0; x->len = need;
+        mz_str_extend(x, y->s, y->len);
         return a;
     }
     V r = mz_concat(a, b);
@@ -1906,7 +2017,7 @@ static V mz_strs_push(MzVec *o, const char *p, int64_t n) { mz_vec_push(o, mz_st
 BI(len) {
     UNUSED;
     switch (r.t) {
-    case T_STR: { int64_t c = 0; for (int64_t i = 0; i < STR(r)->len; i++) if (((unsigned char)STR(r)->s[i] & 0xC0) != 0x80) c++; return mz_int(c); }
+    case T_STR: return mz_int(mz_str_count(STR(r)));
     case T_LIST: case T_ARGS: return mz_int(VEC(r)->len);
     case T_MAP: return mz_int(MAP(r)->len);
     case T_RANGE: return mz_int(RNG(r)->hi - RNG(r)->lo);

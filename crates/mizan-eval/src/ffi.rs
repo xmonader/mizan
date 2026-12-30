@@ -8,13 +8,12 @@
 //! read from rax (integer class) or xmm0 (`double`). Variadic C functions are not supported.
 // Where the trampolines are not built (see `call`), some of what they use is unused.
 #![cfg_attr(not(all(unix, any(target_arch = "x86_64", target_arch = "aarch64"))), allow(unused_imports, dead_code))]
-use crate::value::Value;
+use crate::value::{string, Value};
 use mizan_check::IntKind;
 use mizan_syntax::ast::{FnDecl, TypeExpr, TypeKind};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::rc::Rc;
 
 #[cfg(unix)]
 extern "C" {
@@ -228,7 +227,7 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
                 // SAFETY: a non-null CStr result is a NUL-terminated string owned by C.
                 let s = unsafe { CStr::from_ptr(r as *const c_char) };
                 let s = s.to_str().map_err(|_| format!("foreign function `{}` returned a CStr that is not valid UTF-8", d.name))?;
-                Value::Str(Rc::from(s))
+                string(s)
             }
             CKind::Unit | CKind::Double => Value::Unit,
         })

@@ -298,11 +298,10 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn std_str(&mut self, m: &str, s: &Rc<str>, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> Opt<'a> {
-        let n = s.chars().count() as i64;
+    fn std_str(&mut self, m: &str, s: &Text, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> Opt<'a> {
         Ok(Some(match m {
             "str_find" => match s.find(&*str_of(a0)) {
-                Some(b) => some(Value::Int(s[..b].chars().count() as i64)),
+                Some(b) => some(Value::Int(s.position(b) as i64)),
                 None => none(),
             },
             "replace" => {
@@ -314,11 +313,11 @@ impl<'a> Interp<'a> {
                 }
             }
             "str_slice" => {
-                let (lo, hi) = (int(a0), int(a1));
+                let (lo, hi, n) = (int(a0), int(a1), s.char_count() as i64);
                 if lo < 0 || hi < lo || hi > n {
                     return self.panic(span, format!("slice {lo}..<{hi} is out of range for length {n}"));
                 }
-                string(s.chars().skip(lo as usize).take((hi - lo) as usize).collect::<String>())
+                string(&s[s.offset(lo as usize)..s.offset(hi as usize)])
             }
             "repeat" => {
                 let k = int(a0);

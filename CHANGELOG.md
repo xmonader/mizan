@@ -5,6 +5,9 @@ the README.
 
 ## Unreleased
 
+- `s.len()` on a long `String` no longer scans it each time, and `slice` no longer scans from the
+  start: loops over a string by position are linear in every backend, and so is appending to a
+  `String` in the interpreter.
 - A method result passed to a generic `sink` parameter no longer moves the receiver.
 - `std.http`: a full server closes the connection that has waited longest for a request to make
   room for a new client. 300 half-open connections against a limit of 256 delayed an ordinary

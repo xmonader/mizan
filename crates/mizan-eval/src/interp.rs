@@ -297,7 +297,7 @@ fn deep<'a>(v: &Value<'a>) -> Value<'a> {
         fs.iter().map(|(n, x)| (Rc::from(&**n), deep(x))).collect()
     }
     match v {
-        Value::Str(s) => Value::Str(Rc::from(&**s)),
+        Value::Str(s) => string(&**s),
         Value::Bytes(b) => Value::Bytes(Rc::new((**b).clone())),
         Value::List(l) => Value::List(Rc::new(l.iter().map(deep).collect())),
         Value::Tuple(l) => Value::Tuple(Rc::new(l.iter().map(deep).collect())),
@@ -327,10 +327,10 @@ fn list_of<'a>(v: &Value<'a>) -> Rc<Vec<Value<'a>>> {
     }
 }
 
-fn str_of<'a>(v: &Value<'a>) -> Rc<str> {
+fn str_of<'a>(v: &Value<'a>) -> Text {
     match v {
         Value::Str(s) => s.clone(),
-        _ => "".into(),
+        _ => Text::from(""),
     }
 }
 
@@ -1720,6 +1720,9 @@ impl<'a> Interp<'a> {
                     }
                 },
                 StmtKind::Assign { target, op, value } => {
+                    if op.is_none() && self.append_in_place(target, value)? {
+                        continue;
+                    }
                     let mut place = self.eval_place(target)?;
                     let nv = match op {
                         None => self.eval(value)?,
@@ -1727,7 +1730,16 @@ impl<'a> Interp<'a> {
                             self.norm_place(&mut place, target.span)?;
                             let cur = self.place_get(&place, target.span)?;
                             let rv = self.eval(value)?;
-                            self.arith(*op, cur, rv, s.span)?
+                            match (*op, cur, rv) {
+                                (BinOp::Add, Value::Str(cur), Value::Str(more)) => {
+                                    let Some(mut cur) = self.append_to(&place, cur, std::slice::from_ref(&more), target.span)? else {
+                                        continue;
+                                    };
+                                    cur.append(&more);
+                                    Value::Str(cur)
+                                }
+                                (op, cur, rv) => self.arith(op, cur, rv, s.span)?,
+                            }
                         }
                     };
                     self.norm_place(&mut place, target.span)?;
@@ -1753,6 +1765,51 @@ impl<'a> Interp<'a> {
             }
         }
         Ok(last)
+    }
+
+    /// `x = x + a + b` on a `String` variable: `a` and `b` are added to `x` in place, as the
+    /// native backends do. False when the statement is something else.
+    fn append_in_place(&mut self, target: &'a Expr, value: &'a Expr) -> R<'a, bool> {
+        let ExprKind::Ident(name) = &target.kind else { return Ok(false) };
+        let (mut e, mut parts) = (value, Vec::new());
+        let ann = &self.info.ann;
+        while let ExprKind::Binary(BinOp::Add, l, r) = &e.kind {
+            if ann.narrow.contains_key(&e.id) || ann.dyn_coerce.contains_key(&e.id) {
+                return Ok(false);
+            }
+            parts.push(&**r);
+            e = l;
+        }
+        if parts.is_empty() || !matches!(&e.kind, ExprKind::Ident(n) if n == name) || ann.narrow.contains_key(&e.id) {
+            return Ok(false);
+        }
+        let Some(slot) = self.lookup(name) else { return Ok(false) };
+        let Value::Str(cur) = &self.env[slot].1 else { return Ok(false) };
+        let cur = cur.clone();
+        let mut more = Vec::with_capacity(parts.len());
+        for p in parts.into_iter().rev() {
+            more.push(str_of(&self.eval(p)?));
+        }
+        let place = Place { id: target.id, slot, path: Vec::new() };
+        if let Some(mut s) = self.append_to(&place, cur, &more, target.span)? {
+            // A part changed the variable: the value from before is what is added to.
+            more.iter().for_each(|m| s.append(m));
+            self.place_set(&place, Value::Str(s), target.span)?;
+        }
+        Ok(true)
+    }
+
+    /// Append to the text at `place` if it is still `cur`, which was read before the parts;
+    /// `cur` comes back when it is not.
+    fn append_to(&mut self, place: &Place<'a>, cur: Text, more: &[Text], span: Span) -> R<'a, Option<Text>> {
+        let at = match nav_mut(&mut self.env[place.slot].1, &place.path) {
+            Ok(Value::Str(at)) if at.same(&cur) => at,
+            _ => return Ok(Some(cur)),
+        };
+        drop(cur); // so that the place holds the only reference
+        more.iter().for_each(|m| at.append(m));
+        self.recheck_path(place, span)?;
+        Ok(None)
     }
 
     fn arith(&mut self, op: BinOp, a: Value<'a>, b: Value<'a>, span: Span) -> R<'a, Value<'a>> {
@@ -1804,7 +1861,10 @@ impl<'a> Interp<'a> {
                 Rem => x % y,
                 _ => f64::NAN,
             })),
-            (Value::Str(x), Value::Str(y)) => Ok(string(format!("{x}{y}"))),
+            (Value::Str(mut x), Value::Str(y)) => {
+                x.append(&y);
+                Ok(Value::Str(x))
+            }
             _ => self.panic(span, "internal error: bad operands"),
         }
     }
@@ -1821,7 +1881,7 @@ impl<'a> Interp<'a> {
             (PatKind::Range(a, b), Value::Int(x)) => a <= x && x <= b,
             (PatKind::Int(n), Value::Sized(k, x)) => i128::from(*n) == sized_get(*k, *x),
             (PatKind::Range(a, b), Value::Sized(k, x)) => (i128::from(*a)..=i128::from(*b)).contains(&sized_get(*k, *x)),
-            (PatKind::Str(s), Value::Str(x)) => **s == **x,
+            (PatKind::Str(s), Value::Str(x)) => s.as_str() == &**x,
             (PatKind::Bool(b), Value::Bool(x)) => b == x,
             (PatKind::Tuple(ps), Value::Tuple(xs)) => ps.iter().zip(xs.iter()).all(|(p, x)| self.match_pat(p, x)),
             (PatKind::Variant { name, fields, positional, .. }, Value::Variant(x)) => {
@@ -2066,7 +2126,7 @@ impl<'a> Interp<'a> {
         };
         let out = match (&recv, m) {
             (_, "compare") => Value::Int(self.compare(&recv, &a0, span)? as i64),
-            (Value::Str(s), "len") => Value::Int(s.chars().count() as i64),
+            (Value::Str(s), "len") => Value::Int(s.char_count() as i64),
             (Value::Str(s), "is_empty") => Value::Bool(s.is_empty()),
             (Value::Str(s), "split") => strs(s.split(&*str_of(&a0)).collect()),
             (Value::Str(s), "chars") => {

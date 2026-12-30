@@ -1,0 +1,118 @@
+// expect-output: grown 2589 4227 2317 5/5 25
+// expect-output: fields 1400 1400 1400 1400
+// expect-output: shared 600 1200 601
+// expect-output: literal 528 é€😀a é€😀a 264
+// expect-output: self 2048 é€ é€
+// expect-output: tasks [1500, 1500, 1500, 1500] 6000
+// Positions in a `String` count code points. Long strings keep an index of them, which `len`,
+// `slice` and `index_of` use and which appending in place keeps right: compared here with the
+// code points of the same text, from `codes()`.
+module main
+
+record Log {
+  text: String
+}
+
+impl Log {
+  fn add(inout self, more: String) {
+    self.text += more
+  }
+}
+
+fn add(inout s: String, more: String) {
+  s += more
+}
+
+/// How many of these agree with the code points of `s`: the length, a slice at the start, in the
+/// middle and at the end, and the position of the last character.
+fn agrees(s: String) -> Int {
+  let cs = s.codes()
+  let n = s.len()
+  var good = 0
+  if n == cs.len() { good += 1 }
+  for (lo, hi) in [(0, 9), (n / 2 - 3, n / 2 + 4), (n - 7, n)] {
+    if s.slice(lo, hi) == String.from_codes(cs.slice(lo, hi)) { good += 1 }
+  }
+  if s.index_of("!").or(-1) == cs.index_of("!".codes()[0]).or(-1) { good += 1 }
+  good
+}
+
+fn chars_of(s: String) -> Int = s.len()
+
+fn walk(s: String) -> Int {
+  var i = 0
+  var n = 0
+  while i < s.len() {
+    if s.slice(i, i + 1) != " " { n += 1 }
+    i += 1
+  }
+  n
+}
+
+fn main(sys: System) {
+  // grown one piece at a time, asked for its length after each
+  let pieces = ["a", "é", "€", "😀", " ", "bcdefghij"]
+  var s = ""
+  var want = 0
+  var checks = 0
+  for i in 0..<1500 {
+    let p = pieces[(i * 7 + i / 11) % 6]
+    s += p
+    want += p.len()
+    if s.len() != want { checks -= 1000 }
+    if i % 300 == 299 { checks += agrees(s) }
+  }
+  s += "!"
+  sys.out.print_line(
+    "grown ${s.len()} ${Bytes.from_text(s).len()} ${walk(s)} ${agrees(s)}/5 ${checks}",
+  )
+
+  var a = Log(text: "")
+  var b = Log(text: "")
+  var c = ""
+  var d = ""
+  for i in 0..<700 {
+    a.add("ü-")
+    b.text = b.text + "ü" + "-"
+    add(inout c, more: "ü-")
+    d = d + "ü" + "-"
+    if a.text.len() != 2 * i + 2 or c.len() != 2 * i + 2 { sys.out.print_line("wrong at ${i}") }
+  }
+  sys.out.print_line("fields ${a.text.len()} ${b.text.len()} ${c.len()} ${d.len()}")
+
+  // a copy taken before an append keeps its own text and positions
+  var t = "ø".repeat(600)
+  let before = t.len()
+  let copy = t
+  t += t
+  var u = copy
+  u += "x"
+  sys.out.print_line("shared ${before} ${t.len()} ${u.len()}")
+
+  let lit = "é€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀aé€😀a"
+  var grown = lit
+  grown += lit
+  sys.out.print_line(
+    "literal ${grown.len()} ${grown.slice(260, 264)} ${lit.slice(0, 4)} ${lit.len()}",
+  )
+
+  var twice = "é€"
+  var size = 2
+  for i in 0..<10 {
+    twice += twice
+    size *= 2
+    if twice.len() != size { sys.out.print_line("wrong doubling ${i}") }
+  }
+  sys.out.print_line("self ${twice.len()} ${twice.slice(1022, 1024)} ${twice.slice(2046, 2048)}")
+
+  // threads that read one long literal at the same time
+  let shared = scope(deadline: none) { sc =>
+    sc.par_map([lit, lit, lit, lit], chars_of)
+  }
+  let long = "ab€ ".repeat(500)
+  let walked = scope(deadline: none) { sc =>
+    sc.par_map([long, long, long, long], walk)
+  }
+  sys.out.print_line("tasks ${walked} ${walked[0] * 4}")
+  if shared != [264, 264, 264, 264] { sys.out.print_line("wrong ${shared}") }
+}

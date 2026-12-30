@@ -19,8 +19,6 @@ static void sb_u8(MzSB *b, uint32_t c) {
     else { t[0] = (char)(0xF0 | (c >> 18)); t[1] = (char)(0x80 | ((c >> 12) & 0x3F)); t[2] = (char)(0x80 | ((c >> 6) & 0x3F)); t[3] = (char)(0x80 | (c & 0x3F)); n = 4; }
     sb_put(b, t, n);
 }
-static int64_t mz_u8_count(const char *s, int64_t n) { int64_t c = 0; for (int64_t i = 0; i < n; i++) if (((unsigned char)s[i] & 0xC0) != 0x80) c++; return c; }
-static int64_t mz_u8_off(const char *s, int64_t n, int64_t k) { int64_t i = 0; while (k > 0 && i < n) { mz_u8_next(s, n, &i); k--; } return i; }
 static uint32_t *mz_u8_decode(V r, int64_t *cnt) {
     const char *s = STR(r)->s; int64_t n = STR(r)->len, i = 0, k = 0;
     uint32_t *cs = malloc(sizeof(uint32_t) * (size_t)(n + 1));
@@ -94,7 +92,7 @@ BI(str_find) {
     UNUSED; NEED(r.t == T_STR && a0.t == T_STR, "find");
     int64_t sn = STR(a0)->len;
     const char *p = mz_memmem(STR(r)->s, STR(r)->len, sn ? STR(a0)->s : "", sn);
-    return p ? mz_some(mz_int(mz_u8_count(STR(r)->s, p - STR(r)->s))) : mz_none();
+    return p ? mz_some(mz_int(mz_str_position(STR(r), p - STR(r)->s))) : mz_none();
 }
 BI(replace) {
     UNUSED; NEED(r.t == T_STR && a0.t == T_STR && a1.t == T_STR, "replace");
@@ -113,9 +111,9 @@ BI(replace) {
 }
 BI(str_slice) {
     UNUSED; NEED(r.t == T_STR, "slice");
-    int64_t lo = mz_toi(a0), hi = mz_toi(a1), n = mz_u8_count(STR(r)->s, STR(r)->len);
+    int64_t lo = mz_toi(a0), hi = mz_toi(a1), n = mz_str_count(STR(r));
     if (lo < 0 || hi < lo || hi > n) mz_panicf(site, "slice %lld..<%lld is out of range for length %lld", (long long)lo, (long long)hi, (long long)n);
-    int64_t a = mz_u8_off(STR(r)->s, STR(r)->len, lo), z = mz_u8_off(STR(r)->s, STR(r)->len, hi);
+    int64_t a = mz_str_offset(STR(r), lo, n), z = mz_str_offset(STR(r), hi, n);
     return mz_str(STR(r)->s + a, z - a);
 }
 BI(repeat) {
