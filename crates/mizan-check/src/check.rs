@@ -132,6 +132,8 @@ pub(crate) struct Ck<'a> {
     std_items: HashMap<String, Vec<String>>,
     /// Explicit type arguments of the call being checked (`f[Int](x)`).
     explicit_targs: Option<(Vec<Ty>, Span)>,
+    /// The type parameter each fresh variable stands for, for the error when nothing fixes it.
+    var_params: HashMap<u32, String>,
     /// Associated types in scope (`Self.Item`, `T.Item` under `T: Iter[Item = Int]`).
     assoc_scope: Vec<(String, Ty)>,
     /// `impl From[A] for B`: (A, B, trait key).
@@ -208,6 +210,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         user_modules,
         std_items: stdm::std_item_names(modules),
         explicit_targs: None,
+        var_params: HashMap::new(),
         assoc_scope: Vec::new(),
         from_impls: Vec::new(),
         pending_assoc: Vec::new(),
@@ -1108,7 +1111,13 @@ impl<'a> Ck<'a> {
                 for (g, bounds) in &gens {
                     let v = match b.iter().find(|(n, _)| n == g) {
                         Some((_, t)) => t.clone(),
-                        None => self.fresh(),
+                        None => {
+                            let v = self.fresh();
+                            if let Ty::Var(n) = v {
+                                self.var_params.insert(n, g.clone());
+                            }
+                            v
+                        }
                     };
                     for bd in bounds {
                         self.pending.push((v.clone(), bd.clone(), span));
@@ -1413,16 +1422,6 @@ impl<'a> Ck<'a> {
     fn flush_pending(&mut self) {
         self.flush_needs();
         self.flush_drops();
-        for (t, tr, sp) in std::mem::take(&mut self.pending) {
-            let z = self.zonk(&t);
-            if !self.satisfies(&z, &tr) {
-                let d = Diagnostic::new("M0701", sp, format!("type `{z}` does not implement trait `{tr}`"));
-                self.diags.push(match self.why_not(&z, &tr) {
-                    Some(why) => d.with_note(why),
-                    None => d,
-                });
-            }
-        }
         for (t, tr, an, want, sp) in std::mem::take(&mut self.pending_assoc) {
             let z = self.zonk(&t);
             let got = match &z {
@@ -1430,8 +1429,7 @@ impl<'a> Ck<'a> {
                     let k = format!("{p}.{an}");
                     Some(self.assoc_scope.iter().rev().find(|(n, _)| *n == k).map(|(_, t)| t.clone()).unwrap_or(Ty::Param(k)))
                 }
-                Ty::Var(_) | Ty::Error => None,
-                _ => self.impl_for(&tr, &z).and_then(|i| i.assoc.iter().find(|(n, _)| *n == an).map(|(_, t)| t.clone())),
+                _ => self.assoc_of(&tr, &z, &an),
             };
             if let Some(g) = got {
                 if !self.trial(|s| s.unify(&g, &want)) {
@@ -1440,6 +1438,45 @@ impl<'a> Ck<'a> {
                 }
             }
         }
+        for (t, tr, sp) in std::mem::take(&mut self.pending) {
+            let z = self.zonk(&t);
+            // Nothing fixed the type parameter: it would be `Unit`, which the bound rules out.
+            if let Ty::Var(v) = z {
+                if !self.satisfies(&Ty::Unit, &tr) {
+                    if let Some(name) = self.var_params.remove(&v) {
+                        let d = Diagnostic::new("M0109", sp, format!("cannot infer the type parameter `{name}`, which must implement `{tr}`"));
+                        self.diags.push(d.with_note("give the type: `f[Type](...)` for a function, or annotate the value that should fix it, as in `let x: Wrapper[Type] = ...`"));
+                    }
+                    continue;
+                }
+            }
+            if !self.satisfies(&z, &tr) {
+                let d = Diagnostic::new("M0701", sp, format!("type `{z}` does not implement trait `{tr}`"));
+                self.diags.push(match self.why_not(&z, &tr) {
+                    Some(why) => d.with_note(why),
+                    None => d,
+                });
+            }
+        }
+    }
+
+    /// The associated type `an` of trait `tr` for the concrete type `t`, with the parameters of a
+    /// generic impl taken from `t` (variables in it included, so unifying it solves them).
+    fn assoc_of(&mut self, tr: &str, t: &Ty, an: &str) -> Option<Ty> {
+        if matches!(t, Ty::Var(_) | Ty::Error) {
+            return None;
+        }
+        let info = self.impl_for(tr, t)?;
+        let at = info.assoc.iter().find(|(n, _)| n == an)?.1.clone();
+        let (pat, gens) = (info.self_ty.clone(), info.generics.clone());
+        let mut map = Vec::new();
+        bind_params(&pat, t, &mut map);
+        for (g, _) in &gens {
+            if !map.iter().any(|(n, _)| n == g) {
+                map.push((g.clone(), self.fresh()));
+            }
+        }
+        Some(at.subst(&map))
     }
 
     fn check_main(&mut self) {
@@ -2694,6 +2731,9 @@ impl<'a> Ck<'a> {
         }
         for (g, bounds) in generics {
             let v = self.fresh();
+            if let Ty::Var(n) = v {
+                self.var_params.insert(n, g.clone());
+            }
             for b in bounds {
                 self.pending.push((v.clone(), b.clone(), span));
             }
@@ -2869,6 +2909,15 @@ impl<'a> Ck<'a> {
                 self.trial(|s| s.unify(&r, &x));
             }
             self.check_args(&ps, args, name, false, e.span);
+            // `T: Trait[Item = U]`: once `T` is known, its `Item` says what `U` is.
+            for (g, tr, an, t) in &sig.assoc_eq {
+                let Some((_, v)) = map.iter().find(|(n, _)| n == g).cloned() else { continue };
+                let v = self.zonk(&v);
+                if let Some(got) = self.assoc_of(tr, &v, an) {
+                    let want = t.subst(&map);
+                    self.trial(|s| s.unify(&got, &want));
+                }
+            }
             for (g, bounds) in &sig.generics {
                 let Some((_, v)) = map.iter().find(|(n, _)| n == g).cloned() else { continue };
                 for b in bounds {

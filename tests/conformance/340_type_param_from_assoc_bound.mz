@@ -1,0 +1,51 @@
+// A type parameter that only an associated-type bound fixes: `migrate` passes `Apply` with
+// nothing that says what `D` is but `T: Transaction[Db = D]`.
+// expect-output: Ok(2) Fake(n: 2)
+// expect-output: Ok(3) Fake(n: 3)
+trait Database {
+  fn execute(inout self, q: String) -> Result[Int, String]
+}
+
+trait Transaction {
+  type Db
+  type Output
+  fn run(self, inout db: Self.Db) -> Result[Self.Output, String]
+}
+
+fn transaction[D: Database, T: Transaction[Db = D]](inout db: D, work: T) -> Result[T.Output, String] = work.run(inout db)
+
+record Apply[D] {
+  sql: String
+  sample: Option[D]
+}
+
+impl[D: Database] Transaction for Apply[D] {
+  type Db = D
+  type Output = Int
+  fn run(self, inout db: D) -> Result[Int, String] = db.execute(self.sql)
+}
+
+fn migrate[E: Database](inout db: E) -> Result[Int, String] {
+  let _ = db.execute("create")?
+  transaction(inout db, work: Apply(sql: "x", sample: None))
+}
+
+record Fake {
+  n: Int
+}
+
+impl Database for Fake {
+  fn execute(inout self, q: String) -> Result[Int, String] {
+    self.n += 1
+    Ok(self.n)
+  }
+}
+
+fn main(sys: System) {
+  var f = Fake(n: 0)
+  let r = migrate(inout f)
+  sys.out.print_line("${r} ${f}")
+  // The same with no enclosing generic function.
+  let again = transaction(inout f, work: Apply(sql: "y", sample: None))
+  sys.out.print_line("${again} ${f}")
+}

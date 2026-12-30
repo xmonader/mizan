@@ -98,6 +98,9 @@
 - **Explicit type arguments.** `f[Int](x)`, `f[List[String]]()`, `size[String, Int](m)`. Parsed as
   type arguments when the bracket holds CamelCase type names and is followed by `(`; otherwise it
   is an index. Wrong count or use on a non-generic function: M0108. Tests: `165`, `166`.
+- **Parameters nothing infers.** An associated-type bound (`T: Transaction[Db = D]`) infers `D`
+  from the `Db` of the type found for `T`. A parameter that stays unknown and has a bound is M0109;
+  without a bound it has no way to matter and is `Unit`. Tests: `340`, `341`.
 - **Sized integers** (superseded after v0.7: they are now machine types, see
   [integers.md](integers.md)). `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64` were
   prelude range refinements of `Int`. Literals are range-checked (M0301); arithmetic runs in

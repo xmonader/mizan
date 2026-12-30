@@ -5,6 +5,9 @@ the README.
 
 ## Unreleased
 
+- A type parameter is now inferred from associated-type bounds (`T: Transaction[Db = D]`), also
+  through a generic impl. One with a bound that nothing infers is an error (M0109); before, it
+  silently became `Unit` and the program could panic when run.
 - Open files: `std.file` has `File`, a resource closed when its owner drops it, with `read_at`,
   `write_at`, `len`, `set_len`, `sync`, `sync_data` and advisory shared and exclusive locks;
   `Fs.sync_dir` makes new and renamed files durable, `Fs.fake()` has the same and `crash()` loses

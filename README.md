@@ -217,6 +217,7 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 | M0106 | public function without return type | M0501 | impure call in a contract, invariant, predicate or law |
 | M0107 | type cannot be inferred | M0601 | `ask` inside an actor handler |
 | M0108 | wrong number of type arguments | M0602 | scope without a deadline |
+| M0109 | type parameter with a bound that nothing infers |  |  |
 | M0201 | positional argument after the first | M0603 | scope handle, task or actor escaping its scope |
 | M0202 | missing, unknown or duplicate argument/field | M0701 | trait not implemented / impl mismatch |
 | M0203 | not callable | M0702 | duplicate impl |

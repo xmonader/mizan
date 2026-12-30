@@ -1,0 +1,24 @@
+// A type parameter that must implement a trait and that nothing infers is an error, not `Unit`.
+// expect-error: M0109
+// expect-error: M0109
+trait Named {
+  fn name() -> String
+}
+
+record Box[T] {
+  items: List[T]
+}
+
+fn count[T: Named](xs: List[T]) -> Int = xs.len()
+
+fn hello[T: Named]() -> String = T.name()
+
+fn main(sys: System) -> Unit {
+  let a = count([])
+  let b = hello()
+  // Built-in traits that `Unit` has leave nothing to ask.
+  let c = same([])
+  sys.out.print_line("${a} ${b} ${c}")
+}
+
+fn same[T: Eq](xs: List[T]) -> Bool = xs == xs
