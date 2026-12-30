@@ -240,6 +240,9 @@ typedef struct MzTask {
     int64_t *keys;
     int nkeys;
     int64_t until; /* monotonic ns, or -1 */
+    /* deterministic schedule: asleep until `until`, woken in the order of `(vd, seq)` */
+    int sleeping;
+    int64_t vd, seq;
     int io_fd;     /* the descriptor it waits for, or -1 */
     short io_events;
     uint64_t io_gen; /* tells one wait from the next */
@@ -305,6 +308,7 @@ static void mz_unlock(void) { if (mz_par > 0 && --mz_lockn == 0) pthread_mutex_u
 static void mz_unlock_all(void) { if (mz_lockn) { mz_lockn = 0; pthread_mutex_unlock(&mz_lk); } }
 typedef struct MzWorker {
     int id, sleeping; /* idle: on `cv`, or in `poll` if it is `mz_poller` */
+    int yielded;
     pthread_cond_t cv;
     MzRing rq;      /* tasks started here and ready again */
     MzCtx sched;
@@ -580,14 +584,40 @@ static const char *mz_outcome(int me) {
     if (c) return c == 1 ? MZ_CANCELLED : MZ_STOPPED;
     return NULL;
 }
+/* Sleeping tasks are woken in the order of the logical times they asked for (`vd`, then `seq`),
+ * one at a time, so that the order in which they run does not depend on the speed of the machine.
+ * `mz_slept` is the time of the last one woken, `mz_woken` one that has not run yet, or -1. */
+static int64_t mz_slept, mz_sleep_seq;
+static int mz_woken = -1;
+static MzTask *mz_first_sleeper(void) {
+    MzTask *s = NULL;
+    for (int i = 0; i < mz_ntk; i++) {
+        MzTask *t = mz_tk[i];
+        if (t->sleeping && t->waiting && (!s || t->vd < s->vd || (t->vd == s->vd && t->seq < s->seq))) s = t;
+    }
+    return s;
+}
 static void mz_expire(int64_t now) {
+    if (mz_sleep_seq && mz_woken < 0) {
+        MzTask *s = mz_first_sleeper();
+        if (s && s->until <= now) {
+            mz_slept = s->vd;
+            mz_woken = s->id;
+            mz_clear_wait(s);
+            mz_ready(s->id);
+        }
+    }
     for (int i = 0; i < mz_ntk && mz_ntimed; i++)
-        if (mz_tk[i]->waiting && mz_tk[i]->until >= 0 && mz_tk[i]->until <= now) { mz_clear_wait(mz_tk[i]); mz_ready(mz_tk[i]->id); }
+        if (!mz_tk[i]->sleeping && mz_tk[i]->waiting && mz_tk[i]->until >= 0 && mz_tk[i]->until <= now) { mz_clear_wait(mz_tk[i]); mz_ready(mz_tk[i]->id); }
 }
 static int64_t mz_earliest(void) {
     int64_t u = -1;
+    if (mz_sleep_seq && mz_woken < 0) {
+        MzTask *s = mz_first_sleeper();
+        if (s) u = s->until;
+    }
     for (int i = 0; i < mz_ntk && mz_ntimed; i++)
-        if (mz_tk[i]->waiting && mz_tk[i]->until >= 0 && (u < 0 || mz_tk[i]->until < u)) u = mz_tk[i]->until;
+        if (!mz_tk[i]->sleeping && mz_tk[i]->waiting && mz_tk[i]->until >= 0 && (u < 0 || mz_tk[i]->until < u)) u = mz_tk[i]->until;
     return u;
 }
 /* Nothing can run and nothing waits for a timeout: wake every waiting task with the deadlock
@@ -845,8 +875,9 @@ static void mz_wloop(MzWorker *w) {
         if (mz_nio && !mz_poller && (w->rq.len || mz_nq.len) && mz_io_due(mz_now_ns())) mz_io_poll(0);
 #endif
         int id = -1;
-        if (w->rq.len) id = mz_ring_pop(&w->rq);
+        if (w->rq.len && !(w->yielded && mz_nq.len)) id = mz_ring_pop(&w->rq);
         else if (mz_nq.len) id = mz_ring_pop(&mz_nq);
+        w->yielded = 0;
         if (id >= 0 && !mz_task(id)->started && mz_task(id)->cancelled && mz_holds_nothing(mz_task(id))) { mz_nready--; mz_skip_task(id); continue; }
         if (id >= 0) {
             mz_nready--;
@@ -976,7 +1007,12 @@ static void mz_next(void) {
 #ifdef MZ_IOWAIT
         if (mz_nio && mz_rq.len && mz_io_due(now)) mz_io_poll(0);
 #endif
-        if (mz_rq.len) { mz_switch(mz_ring_pop(&mz_rq)); return; }
+        if (mz_rq.len) {
+            int to = mz_ring_pop(&mz_rq);
+            if (to == mz_woken) mz_woken = -1;
+            mz_switch(to);
+            return;
+        }
         int64_t u = mz_earliest();
 #ifdef MZ_IOWAIT
         if (mz_nio) {
@@ -1049,6 +1085,38 @@ static void mz_block_on(char *what, int64_t *keys, int n, int64_t until, const c
     }
     const char *e = mz_block(what, keys, n, until);
     if (e) mz_block_panic(e, site);
+}
+/* `clock.sleep` while other tasks run. */
+static void mz_task_sleep(int64_t ms, const char *site) {
+    mz_lock();
+    int64_t now = mz_now_ns();
+    int64_t until = ms > (INT64_MAX - now) / 1000000 ? INT64_MAX : now + ms * 1000000;
+    MzTask *t = mz_task(mz_run_id);
+    if (mz_par <= 0) {
+        t->sleeping = 1;
+        t->vd = ms > INT64_MAX - mz_slept ? INT64_MAX : mz_slept + ms;
+        t->seq = mz_sleep_seq++;
+    }
+    const char *e = mz_block(mz_dupstr("sleep"), NULL, 0, until);
+    t->sleeping = 0;
+    if (e) mz_block_panic(e, site);
+    mz_unlock();
+}
+/* Let the tasks that are ready run, then go on. */
+static void mz_task_yield(const char *site) {
+    mz_lock();
+    const char *e = mz_outcome(mz_run_id);
+    if (!e) {
+        mz_ready(mz_run_id);
+#ifdef MZ_THREADS
+        /* this worker takes a task nobody has started before it resumes this one */
+        if (mz_par > 0) { mz_w->yielded = 1; mz_wake_one(); }
+#endif
+        mz_next();
+        e = mz_outcome(mz_run_id);
+    }
+    if (e) mz_block_panic(e, site);
+    mz_unlock();
 }
 /* Cancel `t`: the operation it is blocked in fails, and every later one. A task that waits at the
  * end of a scope of its own cancels that scope's tasks when it wakes (`mz_scope_end`). */

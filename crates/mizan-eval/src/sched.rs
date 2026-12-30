@@ -63,6 +63,14 @@ struct St {
     /// Switches to go before the descriptors are looked at again, and when they last were.
     io_round: usize,
     io_last: Instant,
+    /// Sleeping tasks, woken in the order of `(logical time, sequence)`, so that the order in
+    /// which they run depends on what they asked for and not on the speed of the machine.
+    sleepers: BTreeMap<(u64, u64), (usize, Instant)>,
+    /// The logical time, in milliseconds: that of the sleeper woken last.
+    slept: u64,
+    sleep_seq: u64,
+    /// A woken sleeper that has not run yet: the next one waits for it.
+    woken: Option<usize>,
 }
 
 pub struct Sched {
@@ -83,7 +91,7 @@ pub fn is_cancel(message: &str) -> bool {
 impl Sched {
     pub fn new() -> Arc<Sched> {
         let main = Task { name: "main".into(), wait: None, cancelled: None };
-        let st = St { running: 0, ready: VecDeque::new(), tasks: BTreeMap::from([(0, main)]), next_task: 1, deadlock: None, next_chan: 1, io_round: 0, io_last: Instant::now() };
+        let st = St { running: 0, ready: VecDeque::new(), tasks: BTreeMap::from([(0, main)]), next_task: 1, deadlock: None, next_chan: 1, io_round: 0, io_last: Instant::now(), sleepers: BTreeMap::new(), slept: 0, sleep_seq: 0, woken: None };
         Arc::new(Sched { st: Mutex::new(st), cv: Condvar::new() })
     }
 
@@ -179,6 +187,50 @@ impl Sched {
         Self::outcome(&g, me)
     }
 
+    /// Block `me` for `ms` milliseconds while other tasks run.
+    pub fn sleep(&self, me: usize, ms: u64) -> Result<(), String> {
+        let mut g = self.lock();
+        Self::outcome(&g, me)?;
+        let at = Instant::now().checked_add(Duration::from_millis(ms)).unwrap_or_else(|| Instant::now() + Duration::from_secs(1 << 30));
+        let key = (g.slept.saturating_add(ms), g.sleep_seq);
+        g.sleep_seq += 1;
+        g.sleepers.insert(key, (me, at));
+        Self::set_wait(&mut g, me, Wait { what: "sleep".into(), keys: Vec::new(), until: None, io: None });
+        let g = self.next(g);
+        let mut g = self.wait_turn(g, me);
+        g.sleepers.remove(&key);
+        Self::outcome(&g, me)
+    }
+
+    /// Let the tasks that are ready run, then go on.
+    pub fn yield_now(&self, me: usize) -> Result<(), String> {
+        let mut g = self.lock();
+        Self::outcome(&g, me)?;
+        g.ready.push_back(me);
+        let g = self.next(g);
+        let g = self.wait_turn(g, me);
+        Self::outcome(&g, me)
+    }
+
+    /// Wake the first sleeper if its time has come.
+    fn wake_sleeper(st: &mut St, now: Instant) {
+        while st.woken.is_none() {
+            let Some((&key, &(id, at))) = st.sleepers.first_key_value() else { return };
+            // Cancelled: it is ready already, and only has to run.
+            let asleep = st.tasks.get(&id).is_some_and(|t| t.wait.is_some());
+            if asleep && at > now {
+                return;
+            }
+            st.sleepers.remove(&key);
+            if let Some(t) = st.tasks.get_mut(&id).filter(|_| asleep) {
+                t.wait = None;
+                st.slept = key.0;
+                st.ready.push_back(id);
+                st.woken = Some(id);
+            }
+        }
+    }
+
     /// Like [`Sched::block`], but it reports neither deadlock nor cancellation (which wake it): used to wait for the tasks
     /// of a scope, which must always finish before the scope does.
     pub fn block_always(&self, me: usize, w: Wait) {
@@ -251,6 +303,7 @@ impl Sched {
                     st.ready.push_back(i);
                 }
             }
+            Self::wake_sleeper(st, now);
             let waiting_io = st.tasks.values().filter(|t| t.wait.as_ref().is_some_and(|w| w.io.is_some())).count();
             if waiting_io > 0 && !st.ready.is_empty() {
                 if st.io_round > 0 {
@@ -260,11 +313,15 @@ impl Sched {
                 }
             }
             if let Some(n) = g.ready.pop_front() {
+                if g.woken == Some(n) {
+                    g.woken = None;
+                }
                 g.running = n;
                 self.cv.notify_all();
                 return g;
             }
-            let earliest = g.tasks.values().filter_map(|t| t.wait.as_ref().and_then(|w| w.until)).min();
+            let sleeper = g.sleepers.first_key_value().map(|(_, &(_, at))| at);
+            let earliest = g.tasks.values().filter_map(|t| t.wait.as_ref().and_then(|w| w.until)).chain(sleeper).min();
             if waiting_io > 0 {
                 Self::poll(&mut g, earliest.map(|u| u.saturating_duration_since(now)));
                 continue;

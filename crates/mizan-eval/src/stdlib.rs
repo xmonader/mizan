@@ -478,7 +478,19 @@ impl<'a> Interp<'a> {
             ("clock_ticks", Cap::FakeClock(i)) => Value::Duration(self.std.borrow().clocks[i]),
             ("clock_sleep", Cap::Clock) => {
                 let _ = self.out.flush();
-                std::thread::sleep(std::time::Duration::from_millis(dur(a0).max(0) as u64));
+                let ms = dur(a0).max(0) as u64;
+                // An actor handler cannot block: there the whole thread sleeps.
+                if self.handler_depth > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                } else {
+                    self.sched.sleep(self.me, ms).map_err(|m| self.block_panic(m, span))?;
+                }
+                Value::Unit
+            }
+            ("clock_yield", Cap::Clock | Cap::FakeClock(_)) => {
+                if self.handler_depth == 0 {
+                    self.sched.yield_now(self.me).map_err(|m| self.block_panic(m, span))?;
+                }
                 Value::Unit
             }
             ("clock_sleep" | "clock_advance", Cap::FakeClock(i)) => {

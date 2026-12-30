@@ -198,6 +198,7 @@ impl<'a> Ck<'a> {
             (Named(s, _), _) if s == "Clock" => match name {
                 "now" => pure(vec![], Ty::named("Instant"), "clock_now"),
                 "ticks" => pure(vec![], Duration, "clock_ticks"),
+                "yield_now" => pure(vec![], Unit, "clock_yield"),
                 "sleep" | "advance" => pure(vec![Duration], Unit, &format!("clock_{name}")),
                 _ => None,
             },

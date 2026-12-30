@@ -202,13 +202,19 @@ static V mz_b_clock_ticks(V r, V a0, V a1, const char *site) {
     return mz_dur(now > start ? (now - start) / 1000000 : 0);
 }
 static V mz_b_clock_sleep(V r, V a0, V a1, const char *site) {
-    (void)a1; (void)site;
+    (void)a1;
     int64_t ms = mz_dur_arg(a0);
     if (mz_is_clock(r)) { mz_clock_add(OSO(r), ms); return MZ_UNIT; }
-    /* the whole thread sleeps, as the interpreter does */
     mz_out_flush(0); /* what was printed is seen before a wait */
+    if (mz_sched_ready && !mz_hdepth) { mz_task_sleep(ms < 0 ? 0 : ms, site); return MZ_UNIT; }
+    /* no task to run meanwhile, or an actor handler, which cannot block: the thread sleeps */
     struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000};
     while (nanosleep(&ts, &ts) && errno == EINTR) {}
+    return MZ_UNIT;
+}
+static V mz_b_clock_yield(V r, V a0, V a1, const char *site) {
+    (void)r; (void)a0; (void)a1;
+    if (mz_sched_ready && !mz_hdepth) mz_task_yield(site);
     return MZ_UNIT;
 }
 static V mz_b_clock_advance(V r, V a0, V a1, const char *site) {

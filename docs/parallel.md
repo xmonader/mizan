@@ -159,6 +159,24 @@ scheduler), now fixed.
 - `contained_panics_leak_nothing`: see "Memory" above.
 - `schedule_flag_and_variable`: `--schedule deterministic` and `MIZAN_SCHEDULE`.
 
+## Sleeping and yielding
+
+`clock.sleep(d)` on the real clock stops only the task that calls it: the others run meanwhile, so
+twenty tasks that sleep 100 ms take about 100 ms. `clock.yield_now()` lets the tasks that are ready
+run and then goes on. A cancelled task fails at both, as at any operation that waits. An actor handler
+cannot block, so there `sleep` stops its whole thread and `yield_now` does nothing. A fake clock's
+`sleep` moves its time and does not switch tasks; `yield_now` on it does.
+
+In the deterministic schedule sleeping tasks wake one at a time in the order of logical times: a sleep
+of `d` ends at the time of the sleeper woken last plus `d`, so which of two sleepers runs first follows
+from the durations asked for, not from the speed of the machine. How they interleave with tasks that
+never wait (a loop around `yield_now`) does depend on real time, as with `select ... after`.
+
+There is no preemption, and the compiler inserts no yields into loops or calls: a task that computes
+for long must call `yield_now` itself if others are to run. Automatic yields would have to count the
+same way in every backend to keep the deterministic schedule, and a check in every loop gets in the way
+of the C compiler's optimisations.
+
 ## Contained panics: `s.spawn_isolated`
 
 A panic in a task cancels its siblings and ends the scope. That is the right default, but a server
@@ -335,7 +353,7 @@ The interpreter's single-threaded speed is unchanged: only `par_map` changed the
 ## Not done
 
 - Tasks do not move between workers once started (see "M:N threads"), and there is no work
-  stealing or preemption: a CPU-bound task keeps its worker until it blocks or ends.
+  stealing or preemption: a CPU-bound task keeps its worker until it blocks, yields or ends.
 - Spawned tasks in the interpreter keep the deterministic schedule. Running them in parallel would
   need thread-safe values throughout the interpreter (`Arc` and locks instead of `Rc` and `RefCell`
   for scopes, channels, actors and the shared output, and a copy or a share of every closure

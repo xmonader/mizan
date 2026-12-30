@@ -1,0 +1,88 @@
+// A sleeping task does not stop the others, sleepers wake in the order of their times, and
+// `yield_now` lets the ready tasks run.
+// expect-output: main goes on
+// expect-output: c woke
+// expect-output: b woke
+// expect-output: a woke
+// expect-output: b again
+// expect-output: ["x1", "y1", "x2", "y2", "x3", "y3"]
+// expect-output: together: true
+// expect-output: cancelled
+// expect-output: saw it after true
+// expect-output: fake true
+import std.time.{Clock}
+
+fn steps(clock: Clock, out: Sender[String], name: String) {
+  for i in 1..<4 {
+    out.send("${name}${i}")
+    clock.yield_now()
+  }
+}
+
+fn nap(sys: System, name: String, ms: Int) {
+  sys.clock.sleep(ms.millis)
+  sys.out.print_line("${name} woke")
+}
+
+fn main(sys: System) -> Unit {
+  let clock = sys.clock
+  scope(deadline: none) { s =>
+    let _a = s.spawn(fn() => nap(sys, name: "a", ms: 90))
+    let _b = s.spawn(fn() {
+      nap(sys, name: "b", ms: 60)
+      clock.sleep(60.millis)
+      sys.out.print_line("b again")
+    })
+    let _c = s.spawn(fn() => nap(sys, name: "c", ms: 30))
+    sys.out.print_line("main goes on")
+  }
+  let (tx, rx) = channel[String](capacity: 64)
+  scope(deadline: none) { s =>
+    let _x = s.spawn(fn() => steps(clock, out: tx, name: "x"))
+    let _y = s.spawn(fn() => steps(clock, out: tx, name: "y"))
+  }
+  var order: List[String] = []
+  for _ in 0..<6 {
+    order.push(rx.recv().or(""))
+  }
+  sys.out.print_line("${order}")
+  // Twenty sleeps of 100 ms take about as long as one.
+  let before = clock.ticks()
+  scope(deadline: none) { s =>
+    for _ in 0..<20 {
+      let _task = s.spawn(fn() => clock.sleep(100.millis))
+    }
+  }
+  sys.out.print_line("together: ${clock.ticks().sub(before).to_millis() < 1500}")
+  scope(deadline: none) { s =>
+    let _long = s.spawn(fn() {
+      clock.sleep(10.minutes)
+      sys.out.print_line("not reached")
+    })
+    s.cancel()
+  }
+  sys.out.print_line("cancelled")
+  // A task that only yields still sees what a sleeping task does.
+  let (done_tx, done_rx) = channel[Bool](capacity: 1)
+  scope(deadline: none) { s =>
+    let _later = s.spawn(fn() {
+      clock.sleep(20.millis)
+      done_tx.send(true)
+    })
+    var turns = 0
+    var seen = false
+    while not seen {
+      select {
+        _ from done_rx => { seen = true }
+        after 0.millis => {}
+      }
+      clock.yield_now()
+      turns += 1
+    }
+    sys.out.print_line("saw it after ${turns > 1}")
+  }
+  let fake = Clock.fake(0)
+  fake.yield_now()
+  fake.sleep(60.minutes)
+  sys.out.print_line("fake ${fake.ticks().to_millis() == 3600000}")
+}
