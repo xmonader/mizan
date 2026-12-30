@@ -1,0 +1,134 @@
+// A small tool for the stores of pkg/kv.
+module main
+
+import kv.db.{Kv}
+import kv.tx.{Tx, KvOptions, Bucket}
+import kv.cursor.{Cursor, KvRange}
+import kv.check.{KvStats}
+import kv.error.{KvError}
+import std.path.{Path}
+
+const USAGE: List[String] = [
+  "usage: kvtool [-b BUCKET] FILE COMMAND",
+  "",
+  "  get KEY              print a value",
+  "  put KEY VALUE        set a value, making the store and the bucket if needed",
+  "  delete KEY           remove a value",
+  "  list [PREFIX]        the keys and values of the bucket; a nested bucket ends in `/`",
+  "  check                verify every page",
+  "  stats                count what the store holds",
+  "  compact NEW          write a copy without free space to NEW",
+  "",
+  "BUCKET is a path such as `users/admins`; without -b it is the root.",
+]
+
+fn bucket_of(path: String) -> Bucket {
+  var b = Bucket.root()
+  for name in path.split("/") {
+    if not name.is_empty() { b = b.child(Bytes.from_text(name)) }
+  }
+  b
+}
+
+fn options() -> KvOptions = KvOptions.default()
+
+fn read_only(fs: Fs, file: String) -> Result[Kv, KvError] = Kv.open_read(
+  fs.read_only(),
+  path: Path.from(file),
+  options: options(),
+)
+
+// `false` when what was asked for is not there.
+fn command(fs: Fs, out: Out, file: String, bucket: Bucket, words: List[String]) -> Result[Bool, KvError] {
+  let name = words[0]
+  if name == "get" and words.len() == 2 {
+    let db = read_only(fs, file: file)?
+    var tx = db.begin()?
+    match tx.get(bucket, key: Bytes.from_text(words[1]))? {
+      Some(v) => out.print_line(v.to_text_lossy())
+      None => return Ok(false)
+    }
+  } else if name == "put" and words.len() == 3 {
+    let db = Kv.open(fs, path: Path.from(file), options: options())?
+    var tx = db.begin_write()?
+    tx.create_bucket(bucket)?
+    tx.put(bucket, key: Bytes.from_text(words[1]), value: Bytes.from_text(words[2]))?
+    tx.commit()?
+  } else if name == "delete" and words.len() == 2 {
+    if not fs.exists(Path.from(file)) { return Err(KvIo(message: "${file}: not found")) }
+    let db = Kv.open(fs, path: Path.from(file), options: options())?
+    var tx = db.begin_write()?
+    if not tx.delete(bucket, key: Bytes.from_text(words[1]))? { return Ok(false) }
+    tx.commit()?
+  } else if name == "list" and words.len() <= 2 {
+    let db = read_only(fs, file: file)?
+    var tx = db.begin()?
+    var bounds = KvRange.all()
+    if words.len() == 2 { bounds = KvRange.prefix(Bytes.from_text(words[1])) }
+    var c = Cursor.within(bucket, bounds: bounds)
+    while true {
+      match c.next(inout tx)? {
+        Some(e) => match e.value {
+          Some(v) => out.print_line("${e.key.to_text_lossy()}\t${v.to_text_lossy()}")
+          None => out.print_line("${e.key.to_text_lossy()}/")
+        }
+        None => break
+      }
+    }
+  } else if name == "check" and words.len() == 1 {
+    let db = read_only(fs, file: file)?
+    let report = db.check()?
+    for p in report.problems {
+      out.print_line(p)
+    }
+    if report.ok() { out.print_line("ok") }
+    return Ok(report.ok())
+  } else if name == "stats" and words.len() == 1 {
+    let db = read_only(fs, file: file)?
+    let s = db.stats()?
+    out.print_line("transaction   ${s.txid}")
+    out.print_line("page size     ${s.page_size}")
+    out.print_line("file pages    ${s.pages}")
+    out.print_line("free pages    ${s.free_pages}")
+    out.print_line("buckets       ${s.buckets}")
+    out.print_line("keys          ${s.keys}")
+    out.print_line("tree height   ${s.depth}")
+    out.print_line("branch pages  ${s.branch_pages}")
+    out.print_line("leaf pages    ${s.leaf_pages}")
+    out.print_line("large values  ${s.overflow_pages} pages")
+    out.print_line("free list     ${s.freelist_pages} pages")
+  } else if name == "compact" and words.len() == 2 {
+    let db = read_only(fs, file: file)?
+    db.compact(fs, to: Path.from(words[1]))?
+  } else {
+    return Err(KvLimit(message: USAGE.join("\n")))
+  }
+  Ok(true)
+}
+
+fn main(sys: System) {
+  var args = sys.args.all()
+  var bucket = Bucket.root()
+  if args.len() >= 2 and args[0] == "-b" {
+    bucket = bucket_of(args[1])
+    args = args.slice(2, args.len())
+  }
+  if args.len() < 2 {
+    sys.out.print_line(USAGE.join("\n"))
+    sys.process.exit(2)
+  }
+  match command(
+    sys.fs,
+    out: sys.out,
+    file: args[0],
+    bucket: bucket,
+    words: args.slice(1, args.len()),
+  ) {
+    Ok(true) => ()
+    Ok(false) => sys.process.exit(1)
+    Err(e) => {
+      sys.out.print_line("kvtool: ${e.message()}")
+      sys.process.exit(2)
+    }
+  }
+}

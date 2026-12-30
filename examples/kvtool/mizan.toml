@@ -1,0 +1,7 @@
+[package]
+name = "kvtool"
+version = "0.1.0"
+license = "Apache-2.0"
+
+[dependencies]
+kv = { path = "../../pkg/kv", allow = ["Fs"] }

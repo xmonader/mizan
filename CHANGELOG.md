@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- `pkg/kv`, an embedded, transactional, ordered key-value store in one file (a copy-on-write
+  B+tree, one writer and many readers, checksums throughout), and `examples/kvtool` over it.
 - A trait's default method is checked with the imports of the trait's module. `unwrap_or` on an
   Option or a Result suggests `.or(x)`.
 - A library package needs no `src/main.mz`.
