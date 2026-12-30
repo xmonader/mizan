@@ -1,0 +1,243 @@
+// `hyper` times programs, in the manner of `hyperfine`:
+//
+//     hyper --runs 20 'sleep 0.1' 'sleep 0.2'
+module main
+
+import bench.stats.{median, mad, median_interval, outliers}
+import bench.harness.{aligned, time_text}
+import std.cli.{CliSpec, CliMatches, CliError}
+import std.json.{Json}
+import std.time.{Clock}
+import std.process.{Process}
+
+fn spec() -> CliSpec = CliSpec.new("hyper", about: "Time commands and compare them").option_or(
+  "runs",
+  short: "r",
+  help: "Timed runs of each command",
+  default_value: "10",
+).option_or(
+  "warmup",
+  short: "w",
+  help: "Runs before timing",
+  default_value: "1",
+).flag(
+  "shell",
+  short: "S",
+  help: "Run each command with /bin/sh -c",
+).flag(
+  "ignore-failure",
+  short: "i",
+  help: "Time commands that exit with another status than 0",
+).flag(
+  "json",
+  short: "",
+  help: "Print JSON",
+).positional(
+  "command",
+  help: "A command and its arguments, as one argument",
+).trailing(
+  "more",
+  help: "Further commands",
+)
+
+// The words of a command line: white space separates, `'..'`, `".."` and `\x` keep what they hold.
+// Nothing else of a shell is understood; `--shell` uses a real one.
+pub fn words(line: String) -> Result[List[String], String] {
+  var out: List[String] = []
+  var word: List[String] = []
+  var started = false
+  var quote = ""
+  let cs = line.chars()
+  var i = 0
+  while i < cs.len() {
+    let c = cs[i]
+    if quote == "'" {
+      if c == quote { quote = "" } else { word.push(c) }
+    } else if c == "\\" and i + 1 < cs.len() {
+      i += 1
+      word.push(cs[i])
+      started = true
+    } else if quote == "\"" {
+      if c == quote { quote = "" } else { word.push(c) }
+    } else if c == "'" or c == "\"" {
+      quote = c
+      started = true
+    } else if c == " " or c == "\t" or c == "\n" {
+      if started {
+        out.push(word.join(""))
+        word = []
+        started = false
+      }
+    } else {
+      word.push(c)
+      started = true
+    }
+    i += 1
+  }
+  if not quote.is_empty() { return Err("unbalanced quote in `${line}`") }
+  if started { out.push(word.join("")) }
+  if out.is_empty() { return Err("empty command") }
+  Ok(out)
+}
+
+record Timed {
+  command: String
+  // Milliseconds of each run.
+  times: List[Float64]
+  median: Float64
+  failures: Int
+}
+
+// One run: the milliseconds it took and its exit status.
+fn once(process: Process, clock: Clock, argv: List[String]) -> Result[(Int, Int), String] {
+  let start = clock.ticks()
+  match process.run(argv[0], argv.skip(1)) {
+    Ok(o) => Ok((clock.ticks().sub(start).to_millis(), o.status))
+    Err(e) => Err("cannot run ${argv[0]}: ${e.message}")
+  }
+}
+
+fn measure(
+  process: Process,
+  clock: Clock,
+  command: String,
+  argv: List[String],
+  runs: Int,
+  warmup: Int,
+  ignore: Bool,
+) -> Result[Timed, String] {
+  var times: List[Float64] = []
+  var failures = 0
+  for k in 0..<warmup + runs {
+    let (ms, status) = once(process, clock: clock, argv: argv)?
+    if status != 0 {
+      if not ignore { return Err("`${command}` exited with status ${status}; -i times it anyway") }
+      failures += 1
+    }
+    if k >= warmup { times.push(ms.to_float()) }
+  }
+  Ok(Timed(command: command, times: times, median: median(times), failures: failures))
+}
+
+// The clock counts milliseconds, so a smaller value is only "less than one".
+fn ms_text(ms: Float64) -> String = if ms < 1.0 { "< 1 ms" } else { time_text(ms * 1.0e6) }
+
+fn report(results: List[Timed]) -> String {
+  var rows = [["command", "median", "spread", "min .. max", "note"]]
+  for r in results {
+    let low = r.times.min().or(0.0)
+    let high = r.times.max().or(0.0)
+    var notes: List[String] = []
+    let (mild, severe) = outliers(r.times)
+    if mild + severe > 0 { notes.push("${mild + severe} outliers") }
+    if r.median < 10.0 { notes.push("too short for a 1 ms clock") }
+    if r.failures > 0 { notes.push("${r.failures} failed runs") }
+    rows.push(
+      [
+        r.command,
+        ms_text(r.median),
+        "± " + ms_text(mad(r.times)),
+        "${ms_text(low)} .. ${ms_text(high)}",
+        notes.join(", "),
+      ],
+    )
+  }
+  var text = aligned(rows)
+  if results.len() > 1 {
+    let by_time = results.sorted_by(fn(r) => r.median)
+    let best = by_time[0]
+    if best.median <= 0.0 {
+      text += "\nThe fastest command is below the clock's resolution: no ratios.\n"
+    } else {
+      text += "\n`${best.command}` is the fastest\n"
+      for other in by_time.skip(1) {
+        // A range from the two 95% intervals of the medians.
+        let (bl, bh) = median_interval(best.times)
+        let (ol, oh) = median_interval(other.times)
+        let spread = if bl > 0.0 {
+          " (${(ol / bh).format(2)} .. ${(oh / bl).format(2)})"
+        } else {
+          ""
+        }
+        text += "  ${(other.median / best.median).format(2)} times faster than `${other.command}`${spread}\n"
+      }
+    }
+  }
+  text
+}
+
+fn report_json(results: List[Timed]) -> String {
+  let items = results.map(
+    fn(r) => JsonObj(
+      fields: [
+        ("command", JsonStr(s: r.command)),
+        ("median_ms", JsonNum(n: r.median)),
+        ("mad_ms", JsonNum(n: mad(r.times))),
+        ("min_ms", JsonNum(n: r.times.min().or(0.0))),
+        ("max_ms", JsonNum(n: r.times.max().or(0.0))),
+        ("failures", JsonInt(n: r.failures)),
+        ("times_ms", JsonArr(items: r.times.map(fn(t) => JsonNum(n: t)))),
+      ],
+    ),
+  )
+  JsonObj(fields: [("results", JsonArr(items: items))]).pretty() + "\n"
+}
+
+fn count(m: CliMatches, name: String, least: Int) -> Result[Int, String] {
+  match m.get_int(name) {
+    Ok(Some(n)) => if n >= least and n <= 100_000 {
+      Ok(n)
+    } else {
+      Err("--${name} must be ${least}..100000")
+    }
+    Ok(None) => Ok(least)
+    Err(e) => Err(e.message())
+  }
+}
+
+fn run(sys: System) -> Result[Unit, String] {
+  let m = match spec().parse(sys.args.all()) {
+    Ok(m) => m
+    Err(CliHelp(text: text)) => {
+      sys.out.print_line(text)
+      return Ok(())
+    }
+    Err(e) => return Err(e.message())
+  }
+  let runs = count(m, name: "runs", least: 1)?
+  let warmup = count(m, name: "warmup", least: 0)?
+  var results: List[Timed] = []
+  for command in [m.value("command")].concat(m.rest()) {
+    let argv = if m.has("shell") { ["/bin/sh", "-c", command] } else { words(command)? }
+    results.push(
+      measure(
+        sys.process,
+        clock: sys.clock,
+        command: command,
+        argv: argv,
+        runs: runs,
+        warmup: warmup,
+        ignore: m.has("ignore-failure"),
+      )?,
+    )
+  }
+  sys.out.print(if m.has("json") { report_json(results) } else { report(results) })
+  Ok(())
+}
+
+fn main(sys: System) {
+  match run(sys) {
+    Ok(_) => ()
+    Err(e) => {
+      sys.out.print_line("hyper: ${e}")
+      sys.process.exit(1)
+    }
+  }
+}
+
+test "command words" {
+  assert words("a  b\tc") == Ok(["a", "b", "c"])
+  assert words("sh -c 'echo \"x y\"' \"\" a\\ b") == Ok(["sh", "-c", "echo \"x y\"", "", "a b"])
+  assert words("  ").is_err()
+  assert words("'open").is_err()
+}

@@ -1,0 +1,7 @@
+[package]
+name = "hyper"
+version = "0.1.0"
+license = "Apache-2.0"
+
+[dependencies]
+bench = { path = "../../pkg/bench", allow = ["Clock", "Fs"] }
