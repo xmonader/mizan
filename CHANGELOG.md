@@ -5,6 +5,9 @@ the README.
 
 ## Unreleased
 
+- `std.http`: a full server closes the connection that has waited longest for a request to make
+  room for a new client. 300 half-open connections against a limit of 256 delayed an ordinary
+  request by 10 s before and 0.2 s now.
 - `std.secret`: `Secret[T]` displays as `***`, also in panic and contract messages and in derived
   JSON. **Breaking:** `RedisConfig.password` is an `Option[Secret[String]]` (use
   `with_password`); the Postgres password, web session keys, jwt HMAC keys and the TLS server key

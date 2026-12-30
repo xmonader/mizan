@@ -348,6 +348,18 @@ enum HtErr {
   HtSyntax(status: Int, message: String)
   HtLong(what: String, limit: Int)
   HtIo(error: NetError)
+  // The server is full and closes this connection for another.
+  HtShed
+}
+
+// A server connection's place among those whose request has not arrived, the ones that are
+// closed to make room when the server is full.
+record HtQueue {
+  join: fn() -> Int
+  chosen: fn(Int) -> Bool
+  leave: fn(Int) -> Unit
+  // How long one read may bring nothing.
+  patience: Duration
 }
 
 // A connection and what has been read from it but not yet used (from `pos` on).
@@ -355,9 +367,21 @@ record HtReader {
   conn: HtConn
   buf: Bytes
   pos: Int
+  // `Some` while a server waits for a request's head; `ticket` is its place, 0 when it has none.
+  queue: Option[HtQueue]
+  ticket: Int
 }
 
-fn ht_reader(c: HtConn) -> HtReader = HtReader(conn: c, buf: Bytes.empty(), pos: 0)
+fn ht_reader(c: HtConn) -> HtReader = HtReader(
+  conn: c,
+  buf: Bytes.empty(),
+  pos: 0,
+  queue: None,
+  ticket: 0,
+)
+
+// How often a connection that waits looks whether it is to be closed.
+const HT_STEP: Duration = 100.millis
 
 fn ht_bad(message: String) -> HtErr = HtSyntax(status: 400, message: message)
 
@@ -494,12 +518,71 @@ const HT_PIECE: Int = 65536
 
 // Reading lines, header sections and bodies off the connection.
 impl HtReader {
+  // Take a place in the queue, or, having one, say whether the server wants it back.
+  fn turned_away(inout self) -> Bool {
+    match self.queue {
+      Some(q) => {
+        if self.ticket == 0 {
+          let join = q.join
+          self.ticket = join()
+          false
+        } else {
+          let chosen = q.chosen
+          chosen(self.ticket)
+        }
+      }
+      None => false
+    }
+  }
+
+  // The head has arrived, or never will.
+  fn settle(inout self) {
+    match self.queue {
+      Some(q) => {
+        if self.ticket != 0 {
+          let leave = q.leave
+          leave(self.ticket)
+          self.ticket = 0
+        }
+        self.conn.set_timeout(q.patience)
+        self.queue = None
+      }
+      None => ()
+    }
+  }
+
+  // Read some bytes. While a head is awaited, in steps, so that the wait can be cut short.
+  fn receive(inout self) -> Result[Bytes, HtErr] {
+    let patience = match self.queue {
+      Some(q) => q.patience
+      None => return match self.conn.read(16384) {
+        Ok(b) => Ok(b)
+        Err(e) => Err(HtIo(error: e))
+      }
+    }
+    var stalled = 0.millis
+    while true {
+      if self.turned_away() { return Err(HtShed) }
+      match self.conn.read(16384) {
+        Ok(b) => return Ok(b)
+        Err(e) => {
+          stalled = stalled.add(HT_STEP)
+          let in_time = match self.conn.time_left() {
+            Some(d) => d > 0.millis
+            None => true
+          }
+          if e.code() != "net.timeout" or stalled >= patience or not in_time {
+            return Err(HtIo(error: e))
+          }
+        }
+      }
+    }
+    Err(HtEof)
+  }
+
   // Read more into the buffer; `false` at the end of the stream.
   fn fill(inout self) -> Result[Bool, HtErr] {
-    let chunk = match self.conn.read(16384) {
-      Ok(b) => b
-      Err(e) => return Err(HtIo(error: e))
-    }
+    let chunk = self.receive()?
     if chunk.is_empty() { return Ok(false) }
     if self.pos > 0 {
       self.buf = self.buf.skip(self.pos)
@@ -869,6 +952,7 @@ fn ht_drain(c: HtConn) {
 fn ht_refusal(e: HtErr) -> Option[Response] {
   match e {
     HtEof => None
+    HtShed => Some(Response.text(408, body: "the server is busy and the request had not arrived\n"))
     HtSyntax(status: s, message: m) => Some(Response.text(s, body: m + "\n"))
     HtLong(what: w, limit: n) => Some(
       Response.text(if w == "body" { 413 } else { 431 }, body: w + " larger than ${n} bytes\n"),
@@ -1148,7 +1232,10 @@ impl HttpStreamHandler for HtWhole {
 // How a server behaves. `header_timeout` bounds reading a request's line and headers (and the
 // TLS handshake), `body_timeout` reading its body, however slowly the bytes come;
 // `io_timeout` each write, and `idle_timeout` the wait for the next request on a kept
-// connection. At most `max_connections` are served at once; the others wait to be accepted.
+// connection. At most `max_connections` are served at once. When that many are open and another
+// client arrives, the connection that has waited longest for a request (its head not yet
+// complete, or idle between requests) is closed to make room; if every connection has a request
+// in progress, the others wait.
 pub record HttpServer {
   max_header_bytes: Int
   max_body_bytes: Int
@@ -1274,6 +1361,34 @@ impl HtListener {
 actor HtState {
   // Requests still to be served; negative: no limit.
   var budget: Int = -1
+  // The connections that wait for a request's head, by ticket, so the oldest come first;
+  // `true` for those that are to close.
+  var waiting: Map[Int, Bool] = Map.empty()
+  var tickets: Int = 0
+
+  on ht_join() -> Int {
+    tickets += 1
+    waiting.insert(tickets, false)
+    tickets
+  }
+
+  on ht_chosen(ticket: Int) -> Bool {
+    waiting.get(ticket) == Some(true)
+  }
+
+  on ht_leave(ticket: Int) {
+    let _ = waiting.remove(ticket)
+  }
+
+  // Have `n` of them close, the oldest first; those already told count.
+  on ht_shed(n: Int) {
+    var told = 0
+    for ticket in waiting.keys() {
+      if told >= n { break }
+      waiting.insert(ticket, true)
+      told += 1
+    }
+  }
 
   on ht_budget(n: Int) {
     budget = n
@@ -1338,7 +1453,13 @@ fn ht_one[H: HttpStreamHandler](
   left: fn() -> Bool,
 ) -> Bool {
   let c = r.conn
-  match ht_read_head(inout r, max_header: server.max_header_bytes, max_body: server.max_body_bytes) {
+  let read = ht_read_head(
+    inout r,
+    max_header: server.max_header_bytes,
+    max_body: server.max_body_bytes,
+  )
+  r.settle()
+  match read {
     Ok(head) => {
       c.clear_deadline()
       let (begun, _held) = channel[Bool](capacity: 1)
@@ -1383,7 +1504,8 @@ fn ht_one[H: HttpStreamHandler](
         Some(resp) => {
           c.clear_deadline()
           let _sent = ht_respond(c, method: "", resp: resp, connection: "close")
-          ht_drain(c)
+          // A connection closed to make room must not keep its place while it drains.
+          if e != HtShed { ht_drain(c) }
         }
         None => ()
       }
@@ -1393,7 +1515,13 @@ fn ht_one[H: HttpStreamHandler](
 }
 
 // Serve the requests of one connection.
-fn ht_connection[H: HttpStreamHandler](server: HttpServer, c: HtConn, handler: H, budget: HtBudget) {
+fn ht_connection[H: HttpStreamHandler](
+  server: HttpServer,
+  c: HtConn,
+  handler: H,
+  budget: HtBudget,
+  queue: HtQueue,
+) {
   let claim = budget.claim
   let left = budget.left
   var r = ht_reader(c)
@@ -1405,30 +1533,34 @@ fn ht_connection[H: HttpStreamHandler](server: HttpServer, c: HtConn, handler: H
     let limit = if served == 0 { server.header_timeout } else { server.idle_timeout }
     var waited = 0.millis
     var got = r.pos < r.buf.len()
+    r.queue = Some(queue)
     while not got and waited < limit and left() {
       let rest = limit.sub(waited)
-      let step = if rest < 250.millis { rest } else { 250.millis }
+      let step = if rest < HT_STEP { rest } else { HT_STEP }
       c.set_timeout(step)
-      match r.fill() {
-        Ok(more) => {
-          if not more { break }
+      match c.read(16384) {
+        Ok(chunk) => {
+          if chunk.is_empty() { break }
+          r.buf = r.buf.skip(r.pos)
+          r.pos = 0
+          r.buf.append(chunk)
           got = true
         }
-        Err(HtIo(error: e)) => {
-          if e.code() != "net.timeout" { break }
+        Err(e) => {
+          if e.code() != "net.timeout" or r.turned_away() { break }
           waited = waited.add(step)
         }
-        Err(_) => break
       }
     }
     if not got { break }
-    c.set_timeout(server.io_timeout)
+    c.set_timeout(HT_STEP)
     c.set_deadline(if served == 0 { limit.sub(waited) } else { server.header_timeout })
     if not claim() { break }
     served += 1
     let last = served >= server.max_requests_per_connection
     if not ht_one(server, r: inout r, handler: handler, last: last, left: left) { break }
   }
+  r.settle()
   c.shutdown()
   c.close()
 }
@@ -1440,12 +1572,16 @@ fn ht_serve[H: HttpStreamHandler](
   tcp: TcpStream,
   handler: H,
   budget: HtBudget,
+  queue: HtQueue,
 ) {
   match l.open(tcp, server: server) {
-    Some(c) => ht_connection(server, c: c, handler: handler, budget: budget)
+    Some(c) => ht_connection(server, c: c, handler: handler, budget: budget, queue: queue)
     None => ()
   }
 }
+
+// The most connections accepted while the server is full.
+const HT_SPARE: Int = 32
 
 // Accept connections and serve each in an isolated task, until the request budget is spent or
 // the server is told to stop.
@@ -1467,6 +1603,12 @@ fn ht_run[H: HttpStreamHandler](server: HttpServer, l: HtListener, handler: H) -
       left: fn() => state.ask(ht_left()).or(false),
     )
     let left = budget.left
+    let queue = HtQueue(
+      join: fn() => state.ask(ht_join()).or(0),
+      chosen: fn(ticket) => state.ask(ht_chosen(ticket)).or(false),
+      leave: fn(ticket) => state.send(ht_leave(ticket)),
+      patience: server.io_timeout,
+    )
     // Room for every connection, so that telling the server of one's end never waits.
     let (gone_tx, gone_rx) = channel[Bool](capacity: server.max_connections)
     let (late_tx, late_rx) = channel[Bool](capacity: 1)
@@ -1486,34 +1628,53 @@ fn ht_run[H: HttpStreamHandler](server: HttpServer, l: HtListener, handler: H) -
     var failed: Option[NetError] = None
     var open = 0
     var running = true
+    // Accepted while the server was full. Each asks a connection that waits for a request to
+    // make room, and is served when one has.
+    var queued: List[TcpStream] = []
+    let spare = server.max_connections.min(HT_SPARE)
     while running and left() {
-      if open >= server.max_connections {
-        select {
-          _ from gone_rx => { open -= 1 }
-          after 20.millis => {}
-        }
-      } else {
+      while open < server.max_connections and not queued.is_empty() {
+        let tcp = queued[0]
+        queued = queued.skip(1)
+        open += 1
+        let guard = HtGuard(tcp: tcp, gone: gone_tx)
+        let _task = s.spawn_isolated(
+          fn() => ht_serve(
+            server,
+            l: l,
+            tcp: guard.tcp,
+            handler: handler,
+            budget: budget,
+            queue: queue,
+          ),
+        )
+      }
+      if queued.len() < spare {
         match l.accept() {
-          Ok(tcp) => {
-            open += 1
-            let guard = HtGuard(tcp: tcp, gone: gone_tx)
-            let _task = s.spawn_isolated(
-              fn() => ht_serve(server, l: l, tcp: guard.tcp, handler: handler, budget: budget),
-            )
-          }
+          Ok(tcp) => queued.push(tcp)
           Err(e) => if e.code() != "net.timeout" {
             failed = Some(e)
             running = false
           }
         }
-        var more = true
-        while more {
-          select {
-            _ from gone_rx => { open -= 1 }
-            after 0.millis => { more = false }
-          }
+      } else {
+        select {
+          _ from gone_rx => { open -= 1 }
+          after 20.millis => {}
         }
       }
+      var more = true
+      while more {
+        select {
+          _ from gone_rx => { open -= 1 }
+          after 0.millis => { more = false }
+        }
+      }
+      let short = queued.len() - (server.max_connections - open)
+      if short > 0 { state.send(ht_shed(short)) }
+    }
+    for tcp in queued {
+      tcp.close()
     }
     // The requests in progress end by themselves, or when the time to stop is over.
     while open > 0 {
@@ -1699,13 +1860,13 @@ impl HttpRouter {
 
 fn ht_call(route: HttpRoute, req: Request, params: Map[String, String]) -> Response {
   let handler = route.handler
+  // What the caller put there (the server itself puts nothing) stays, under the route's.
   handler(
     Request(
       method: req.method,
       path: req.path,
       target: req.target,
       query: req.query,
-      // What the caller put there (the server itself puts nothing) stays, under the route's.
       params: req.params.merged(params),
       headers: req.headers,
       body: req.body,
@@ -2002,6 +2163,8 @@ fn ht_net(e: HtErr) -> HttpError = match e {
   HtSyntax(status: _, message: m) => HttpBadResponse(message: m)
   HtLong(what: w, limit: n) => HttpTooLarge(what: w, limit: n)
   HtIo(error: x) => HttpNet(error: x)
+  // Only a server closes a connection to make room.
+  HtShed => HttpNet(error: NetClosed)
 }
 
 // What is left of a call's deadline, at most `cap`.

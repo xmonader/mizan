@@ -204,9 +204,25 @@ fn search(net: Net, term: String) -> Result[String, HttpError] {
 A request that does not arrive in time is answered 408 and the connection closed; a connection
 that sends nothing is closed without an answer.
 
-**Concurrency.** Each connection is served by a task of its own, `max_connections` at once;
-further ones wait in the OS backlog until one has ended. A slow client therefore holds one
-slot, for no longer than the limits above. Handlers on different connections run at the same
+**Concurrency.** Each connection is served by a task of its own, `max_connections` at once.
+
+**A full server.** When all slots are taken and another client arrives, the server closes the
+connection that has waited longest for a request: one that has sent nothing, or part of a request
+line and headers, or is idle between requests. Such a connection is answered 408 if it had sent
+part of a head, and otherwise just closed. So half-open connections delay other clients by
+fractions of a second, not by `header_timeout`. Up to 32 clients (or `max_connections`, if less)
+are accepted while they wait for room; more stay in the OS backlog. What this does not cover:
+
+- A connection whose head has arrived is never closed for another. A client that sends a slow
+  body, or reads its response slowly, holds its slot up to `body_timeout` and `io_timeout`.
+- Over TLS, a connection in its handshake is not closed: silent ones hold their slots for
+  `header_timeout`.
+- There is no limit per client address. A client that reconnects as fast as it is closed still
+  takes turns with everybody else, and can get a slow client's unfinished head closed. A public
+  server should have a proxy in front.
+- With `max_requests`, a head that was closed for room counts like a refused request.
+
+Handlers on different connections run at the same
 time under the parallel schedule. With `max_requests`, the call returns once that many requests
 have been read (refused ones included) and the connections in progress have ended; silent and
 idle ones are closed.

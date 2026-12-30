@@ -1086,17 +1086,95 @@ fn slow_clients_are_cut_off_and_do_not_block_others() {
         for h in held {
             assert!(h.join().unwrap().0.starts_with("HTTP/1.1 408 "), "{b:?} {schedule}");
         }
-        // All four held: the next one waits for a slot, which the header deadline frees.
+        // All four held and four more behind: the oldest is closed to make room for the next.
         let held = slow(8);
         std::thread::sleep(Duration::from_millis(200));
         let start = Instant::now();
         assert!(exchange(port, PLAIN.as_bytes()).ends_with("got 0"), "{b:?} {schedule}");
         let waited = start.elapsed();
-        assert!(waited > Duration::from_millis(400) && waited < Duration::from_secs(8), "{b:?} {schedule}: {waited:?}");
+        assert!(waited < Duration::from_millis(900), "{b:?} {schedule}: {waited:?}");
         for h in held {
             assert!(h.join().unwrap().0.starts_with("HTTP/1.1 408 "), "{b:?} {schedule}");
         }
         assert_eq!(finish(child).trim(), "served", "{b:?} {schedule}");
+    }
+}
+
+/// Read one response with a `got N` body from a connection that stays open.
+fn one_response(s: &mut std::net::TcpStream, wait: Duration) -> String {
+    s.set_read_timeout(Some(wait)).unwrap();
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !String::from_utf8_lossy(&got).contains("\r\n\r\ngot ") {
+        match s.read(&mut buf) {
+            Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
+    String::from_utf8_lossy(&got).into_owned()
+}
+
+#[test]
+fn a_full_server_makes_room_for_new_clients() {
+    let server = SLOW.replace("seconds).with_body_timeout(1.seconds)", "seconds).with_body_timeout(30.seconds).with_idle_timeout(30.seconds)");
+    let server = server.replace("with_header_timeout(1.seconds)", "with_header_timeout(30.seconds)").replace(".with_max_requests(COUNT)", "");
+    for (b, schedule) in backends().into_iter().flat_map(|b| [(b, "parallel"), (b, "deterministic")]) {
+        let port = free_port();
+        let p = write_prog(&format!("full_{b:?}_{schedule}"), &server.replace("PORT", &port.to_string()));
+        let mut c = command(b, &p);
+        let mut child = c.env("MIZAN_SCHEDULE", schedule).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let ordinary = |what: &str| {
+            let start = Instant::now();
+            assert!(exchange(port, PLAIN.as_bytes()).ends_with("got 0"), "{b:?} {schedule} {what}");
+            assert!(start.elapsed() < Duration::from_secs(3), "{b:?} {schedule} {what}: {:?}", start.elapsed());
+        };
+        ordinary("start");
+        // Far more half-open connections than slots, silent ones and unfinished heads.
+        let held: Vec<_> = (0..24)
+            .map(|i| {
+                let mut s = connect(port);
+                if i % 2 == 0 {
+                    s.write_all(b"GET / HTTP/1.1\r\nX: ").unwrap();
+                }
+                s
+            })
+            .collect();
+        ordinary("half-open");
+        drop(held);
+        // Every slot held by a kept connection that is idle.
+        let keep = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+        let idle: Vec<_> = (0..4)
+            .map(|_| {
+                let mut s = connect(port);
+                s.write_all(keep).unwrap();
+                assert!(one_response(&mut s, Duration::from_secs(10)).ends_with("got 0"), "{b:?} {schedule}");
+                s
+            })
+            .collect();
+        ordinary("idle");
+        drop(idle);
+        // Requests whose heads have arrived are never closed: the next client waits for one.
+        let mut busy: Vec<_> = (0..4)
+            .map(|_| {
+                let mut s = connect(port);
+                s.write_all(b"POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 2\r\n\r\na").unwrap();
+                s
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(500));
+        let mut next = connect(port);
+        next.write_all(PLAIN.as_bytes()).unwrap();
+        assert_eq!(one_response(&mut next, Duration::from_millis(700)), "", "{b:?} {schedule}");
+        busy[0].write_all(b"b").unwrap();
+        assert!(one_response(&mut next, Duration::from_secs(10)).ends_with("got 0"), "{b:?} {schedule}");
+        for (i, mut s) in busy.into_iter().enumerate() {
+            if i > 0 {
+                s.write_all(b"b").unwrap();
+            }
+            assert!(one_response(&mut s, Duration::from_secs(10)).ends_with("got 2"), "{b:?} {schedule}");
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }
 
