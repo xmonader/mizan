@@ -904,7 +904,16 @@ static void mz_wloop(MzWorker *w) {
 #endif
         if (u >= 0) {
             struct timespec ts = {(time_t)(u / 1000000000), (long)(u % 1000000000)};
+#ifdef __APPLE__
+            /* No condition variable on the monotonic clock there: wait for the time that is left. */
+            int64_t left = u - mz_now_ns();
+            if (left < 0) left = 0;
+            ts.tv_sec = (time_t)(left / 1000000000);
+            ts.tv_nsec = (long)(left % 1000000000);
+            pthread_cond_timedwait_relative_np(&w->cv, &mz_lk, &ts);
+#else
             pthread_cond_timedwait(&w->cv, &mz_lk, &ts);
+#endif
         } else {
             pthread_cond_wait(&w->cv, &mz_lk);
         }
@@ -944,7 +953,9 @@ static void mz_par_init(void) {
 #endif
     pthread_condattr_t ca;
     pthread_condattr_init(&ca);
+#ifndef __APPLE__
     pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+#endif
     for (int k = 0; k < n; k++) {
         MzWorker *w = mz_galloc(sizeof *w);
         memset(w, 0, sizeof *w);

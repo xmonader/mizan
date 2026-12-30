@@ -29,7 +29,7 @@ static V mz_fs_err(int k, const MzS *path, const char *msg) {
     if (msg) f[1] = mz_cstr(msg);
     return mz_err(mz_agg(T_VAR, mz_os_desc[k], f));
 }
-#if !MZ_OS_CAPS
+#ifndef MZ_HAS_OS_ERR /* net.c has it, where there is a net.c */
 static char *mz_os_err(int e) {
     char *m = mz_alloc(128);
     snprintf(m, 128, "%s (os error %d)", strerror(e), e);

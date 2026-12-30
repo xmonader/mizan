@@ -194,6 +194,7 @@ static V mz_net_denied(const char *target, MzNet *p) {
 }
 static V mz_net_timeout(const char *op) { return mz_net_errs(NE_TIMEOUT, op); }
 /* Rust's `io::Error` display for an OS error. */
+#define MZ_HAS_OS_ERR 1
 static char *mz_os_err(int e) { return mz_fmt("%s (os error %d)", strerror(e), e); }
 /* `io_err(target, e)`: refused and timed out are their own variants. */
 static V mz_net_io_err(const char *target, int e, const char *custom) {
