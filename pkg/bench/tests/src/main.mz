@@ -1,0 +1,117 @@
+// `mizan run pkg/bench/tests`: the statistics against values worked out by hand, and the harness
+// on a fake clock, where the body says how long it takes. `BENCH=1` also times real code.
+module main
+
+import bench.harness.{Bench, Settings, Throughput, black_box, time_text, parse_saved, DEFAULT_SETTINGS}
+import bench.stats.{median, mad, median_interval, outliers, compare, Estimate, Change}
+import std.time.{Clock, Duration}
+import std.path.{Path}
+
+fn check(out: Out, name: String, ok: Bool) {
+  out.print_line("${if ok { "ok  " } else { "FAIL" }} ${name}")
+}
+
+fn kind(old: Estimate, new: Estimate) -> String {
+  match compare(old, new: new, threshold: 0.05) {
+    Faster(..) => "Faster"
+    Slower(..) => "Slower"
+    Same(..) => "Same"
+  }
+}
+
+fn statistics(out: Out) {
+  check(out, name: "median odd", ok: median([3.0, 1.0, 2.0]) == 2.0)
+  check(out, name: "median even", ok: median([4.0, 1.0, 2.0, 3.0]) == 2.5)
+  check(out, name: "median of none", ok: median([]) == 0.0)
+  // |x - 3| = 2 1 0 1 97
+  check(out, name: "mad", ok: mad([1.0, 2.0, 3.0, 4.0, 100.0]) == 1.0)
+  // Quartiles 2 and 4, fences -1 and 7, severe beyond 10.
+  check(out, name: "outliers", ok: outliers([1.0, 2.0, 3.0, 4.0, 100.0]) == (0, 1))
+  check(out, name: "mild outlier", ok: outliers([1.0, 2.0, 3.0, 4.0, 8.0]) == (1, 0))
+  let (low, high) = median_interval([10.0, 11.0, 12.0, 10.0, 11.0, 12.0, 11.0, 10.0, 12.0, 11.0])
+  check(out, name: "interval", ok: low >= 10.0 and low <= 11.0 and high >= 11.0 and high <= 12.0)
+
+  let old = Estimate(median: 100.0, low: 99.0, high: 101.0, resolution: 0.02)
+  let same = Estimate(median: 103.0, low: 102.0, high: 104.0, resolution: 0.02)
+  let slow = Estimate(median: 120.0, low: 118.0, high: 122.0, resolution: 0.02)
+  let fast = Estimate(median: 50.0, low: 49.0, high: 51.0, resolution: 0.02)
+  let wide = Estimate(median: 120.0, low: 90.0, high: 150.0, resolution: 0.02)
+  let coarse = Estimate(median: 120.0, low: 119.0, high: 121.0, resolution: 0.25)
+  check(out, name: "3% is noise", ok: kind(old, new: same) == "Same")
+  check(out, name: "20% is slower", ok: kind(old, new: slow) == "Slower")
+  check(out, name: "half is faster", ok: kind(old, new: fast) == "Faster")
+  check(out, name: "overlapping intervals are noise", ok: kind(old, new: wide) == "Same")
+  check(out, name: "a coarse clock is noise", ok: kind(old, new: coarse) == "Same")
+}
+
+fn harness(out: Out) {
+  let clock = Clock.fake(0)
+  var b = Bench.new(clock)
+  // 3 ms a call.
+  b.run("three", body: fn() => clock.advance(3.millis))
+  b.run_per("copy", per: BytesPerCall(bytes: 5_000_000), body: fn() => clock.advance(5.millis))
+  match b.get("three") {
+    Some(m) => {
+      check(out, name: "median of a known body", ok: m.median == 3.0e6)
+      check(out, name: "no spread", ok: m.mad == 0.0 and m.low == m.high)
+      check(out, name: "batch for 40 ms", ok: m.batch == 13)
+      check(out, name: "25 samples", ok: m.samples.len() == 25)
+    }
+    None => check(out, name: "measured", ok: false)
+  }
+  match b.get("copy") {
+    Some(m) => check(out, name: "rate", ok: m.rate() == Some(1.0e9))
+    None => check(out, name: "measured", ok: false)
+  }
+  out.print(b.table())
+
+  let fs = Fs.fake()
+  let path = Path.from("base.json")
+  match b.save(fs, path: path) {
+    Ok(_) => ()
+    Err(e) => out.print_line(e.message())
+  }
+  var later = Bench.new(clock)
+  later.run("three", body: fn() => clock.advance(3.millis))
+  later.run("copy", body: fn() => clock.advance(10.millis))
+  later.run("extra", body: fn() => clock.advance(1.millis))
+  match later.compared(fs.read_only(), path: path) {
+    Ok(t) => out.print(t)
+    Err(e) => out.print_line(e.message())
+  }
+  check(out, name: "a bad file is an error", ok: parse_saved("{\"benchmarks\": [{}]}").is_err())
+  check(out, name: "not JSON", ok: parse_saved("x").is_err())
+  check(out, name: "json parses back", ok: parse_saved(b.json()).map(fn(m) => m.len()).or(0) == 2)
+  check(
+    out,
+    name: "times",
+    ok: [time_text(1.5), time_text(1234.0), time_text(2.5e6), time_text(3.0e9)] == [
+      "1.50 ns",
+      "1.23 us",
+      "2.50 ms",
+      "3.00 s",
+    ],
+  )
+  check(out, name: "black_box gives its value", ok: black_box([1, 2]) == [1, 2])
+}
+
+fn sum(n: Int) -> Int {
+  var s = 0
+  for i in 0..<n {
+    s += i
+  }
+  s
+}
+
+fn main(sys: System) {
+  statistics(sys.out)
+  harness(sys.out)
+  if sys.env.get("BENCH") == Some("1") {
+    var b = Bench.new(sys.clock)
+    let small = black_box(1_000)
+    let large = black_box(10_000)
+    b.run("sum of 1000", body: fn() => sum(small))
+    b.run("sum of 10000", body: fn() => sum(large))
+    sys.out.print(b.table())
+  }
+}

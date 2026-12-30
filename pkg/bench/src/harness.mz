@@ -1,0 +1,381 @@
+// Micro-benchmarks. Each is a closure that returns what it computed:
+//
+//     var b = Bench.new(sys.clock)
+//     let n = black_box(1000)
+//     b.run("sum", body: fn() => sum(n))
+//     sys.out.print(b.table())
+//
+// The closure runs in batches long enough for the millisecond clock; the time of one call is the
+// batch's time divided by its size, and the median over the batches is reported.
+module harness
+
+import stats.{median, mad, median_interval, outliers, compare, Estimate, Change}
+import std.time.{Clock, Duration}
+import std.json.{Json}
+import std.path.{Path}
+import std.fs.{FsError}
+
+// `x`, but the compiler cannot know that: it goes through a channel, which is memory that other
+// code may change. Use it on inputs that would otherwise be constants. It costs about 0.3
+// microseconds, so call it outside the closure being measured.
+pub fn black_box[T](x: T) -> T {
+  let (tx, rx) = channel[T](capacity: 1)
+  let _ = tx.send(x)
+  match rx.recv() {
+    Some(v) => v
+    None => x
+  }
+}
+
+// What one call of the body processes, to report a rate.
+pub enum Throughput {
+  NoThroughput
+  BytesPerCall(bytes: Int)
+  ItemsPerCall(items: Int)
+}
+
+pub record Settings {
+  // Batches timed.
+  samples: Int
+  // How long one batch should take. The clock counts milliseconds, so the error of a batch is
+  // one part in this many.
+  sample_time: Duration
+  // Run this long before measuring.
+  warmup: Duration
+  // The smallest relative difference `compare` calls a change.
+  threshold: Float64
+}
+
+pub const DEFAULT_SETTINGS: Settings = Settings(
+  samples: 25,
+  sample_time: 40.millis,
+  warmup: 200.millis,
+  threshold: 0.05,
+)
+
+// The most calls in one batch.
+const MAX_BATCH: Int = 1_000_000_000
+
+pub record Measurement {
+  name: String
+  // Calls in a batch, about.
+  batch: Int
+  // Nanoseconds for one call, one value for each batch.
+  samples: List[Float64]
+  median: Float64
+  mad: Float64
+  // A 95% bootstrap interval of the median.
+  low: Float64
+  high: Float64
+  mild_outliers: Int
+  severe_outliers: Int
+  // The clock's millisecond relative to the length of a batch.
+  resolution: Float64
+  per: Throughput
+}
+
+impl Measurement {
+  pub fn estimate(self) -> Estimate = Estimate(
+    median: self.median,
+    low: self.low,
+    high: self.high,
+    resolution: self.resolution,
+  )
+
+  // Bytes or items a second, when the benchmark says what a call processes.
+  pub fn rate(self) -> Option[Float64] {
+    let n = match self.per {
+      NoThroughput => return None
+      BytesPerCall(bytes: n) => n
+      ItemsPerCall(items: n) => n
+    }
+    if self.median <= 0.0 { None } else { Some(n.to_float() * 1.0e9 / self.median) }
+  }
+}
+
+pub enum BenchError {
+  BenchFs(cause: FsError)
+  BenchFormat(detail: String)
+}
+
+impl BenchError {
+  pub fn message(self) -> String {
+    match self {
+      BenchFs(cause: e) => e.message()
+      BenchFormat(detail: d) => "not a saved benchmark: ${d}"
+    }
+  }
+}
+
+pub record Bench {
+  clock: Clock
+  settings: Settings
+  results: List[Measurement]
+}
+
+// Calls `body` `n` times and returns the milliseconds they took.
+fn time_batch[T](clock: Clock, body: fn() -> T, n: Int) -> Int {
+  let start = clock.ticks()
+  var i = 0
+  while i < n {
+    let _ = body()
+    i += 1
+  }
+  clock.ticks().sub(start).to_millis()
+}
+
+impl Bench {
+  pub fn new(clock: Clock) -> Bench = Bench(clock: clock, settings: DEFAULT_SETTINGS, results: [])
+
+  pub fn run[T](inout self, name: String, body: fn() -> T) -> Unit {
+    self.run_per(name, per: NoThroughput, body: body)
+  }
+
+  // Measure `body`, which processes `per` in each call.
+  pub fn run_per[T](inout self, name: String, per: Throughput, body: fn() -> T) -> Unit {
+    let s = self.settings
+    let want = s.sample_time.to_millis().max(1)
+    // Out of the compiler's sight, so that every call is made and its result computed.
+    let hidden = black_box(body)
+    let warm = self.clock.ticks()
+    var n = 1
+    // Find the batch size, which also warms up.
+    while true {
+      let took = time_batch(self.clock, body: hidden, n: n)
+      let warmed = self.clock.ticks().sub(warm) >= s.warmup
+      if took >= want / 2 and warmed or n >= MAX_BATCH {
+        n = (n.to_float() * want.to_float() / took.max(1).to_float()).round().to_int().clamp(
+          1,
+          MAX_BATCH,
+        )
+        break
+      }
+      if took < want / 2 {
+        let grow = if took == 0 { 10 } else { (want / took).clamp(2, 10) }
+        n = (n * grow).min(MAX_BATCH)
+      }
+    }
+    // Batches of slightly different sizes, so that the clock's steps do not fall the same way in
+    // every one.
+    var samples: List[Float64] = []
+    var total = 0
+    for k in 0..<s.samples.max(1) {
+      let size = (n + n / 100 * (k * 7 % 11 - 5)).max(1)
+      let took = time_batch(self.clock, body: hidden, n: size)
+      total += took
+      samples.push(took.to_float() * 1.0e6 / size.to_float())
+    }
+    let (low, high) = median_interval(samples)
+    let (mild, severe) = outliers(samples)
+    let mean_batch = total.to_float() / samples.len().to_float()
+    self.results.push(
+      Measurement(
+        name: name,
+        batch: n,
+        samples: samples,
+        median: median(samples),
+        mad: mad(samples),
+        low: low,
+        high: high,
+        mild_outliers: mild,
+        severe_outliers: severe,
+        resolution: 1.0 / mean_batch.max(1.0),
+        per: per,
+      ),
+    )
+  }
+
+  pub fn get(self, name: String) -> Option[Measurement] = self.results.find(fn(m) => m.name == name)
+
+  // One line for each benchmark.
+  pub fn table(self) -> String {
+    var rows = [["benchmark", "median", "spread", "95% interval", "rate", "note"]]
+    for m in self.results {
+      let rate = match m.rate() {
+        None => ""
+        Some(r) => match m.per {
+          BytesPerCall(..) => "${scaled(r)}B/s"
+          _ => "${scaled(r)}items/s"
+        }
+      }
+      var notes: List[String] = []
+      let odd = m.mild_outliers + m.severe_outliers
+      if odd > 0 { notes.push("${odd} outliers (${m.severe_outliers} severe)") }
+      if m.resolution > 0.05 { notes.push("short batches: clock error ${percent(m.resolution)}") }
+      rows.push(
+        [
+          m.name,
+          time_text(m.median),
+          "± " + time_text(m.mad),
+          "${time_text(m.low)} .. ${time_text(m.high)}",
+          rate,
+          notes.join(", "),
+        ],
+      )
+    }
+    aligned(rows)
+  }
+
+  pub fn json(self) -> String {
+    let items = self.results.map(fn(m) => measurement_json(m))
+    JsonObj(fields: [("benchmarks", JsonArr(items: items))]).pretty() + "\n"
+  }
+
+  // Write the results, to compare a later run with.
+  pub fn save(self, fs: Fs, path: Path) -> Result[Unit, BenchError] {
+    match fs.write_text(path, self.json()) {
+      Ok(_) => Ok(())
+      Err(e) => Err(BenchFs(cause: e))
+    }
+  }
+
+  // A line for each benchmark that the saved run at `path` also has, and whether it changed.
+  pub fn compared(self, fs: FsRead, path: Path) -> Result[String, BenchError] {
+    let text = match fs.read_text(path) {
+      Ok(t) => t
+      Err(e) => return Err(BenchFs(cause: e))
+    }
+    let old = parse_saved(text)?
+    var rows = [["benchmark", "before", "now", "change"]]
+    for m in self.results {
+      match old.get(m.name) {
+        None => rows.push([m.name, "", time_text(m.median), "new"])
+        Some(before) => {
+          let verdict = match compare(before, new: m.estimate(), threshold: self.settings.threshold) {
+            Faster(by: by) => "${percent(by)} faster"
+            Slower(by: by) => "${percent(by)} SLOWER"
+            Same(by: by) => "no change (${if by < 0.0 { "-" } else { "+" }}${percent(by.abs())}, within noise)"
+          }
+          rows.push([m.name, time_text(before.median), time_text(m.median), verdict])
+        }
+      }
+    }
+    Ok(aligned(rows))
+  }
+}
+
+fn measurement_json(m: Measurement) -> Json {
+  var fields = [
+    ("name", JsonStr(s: m.name)),
+    ("batch", JsonInt(n: m.batch)),
+    ("median_ns", JsonNum(n: m.median)),
+    ("mad_ns", JsonNum(n: m.mad)),
+    ("low_ns", JsonNum(n: m.low)),
+    ("high_ns", JsonNum(n: m.high)),
+    ("resolution", JsonNum(n: m.resolution)),
+    ("mild_outliers", JsonInt(n: m.mild_outliers)),
+    ("severe_outliers", JsonInt(n: m.severe_outliers)),
+    ("samples_ns", JsonArr(items: m.samples.map(fn(x) => JsonNum(n: x)))),
+  ]
+  match m.rate() {
+    Some(r) => fields.push(("per_second", JsonNum(n: r)))
+    None => ()
+  }
+  JsonObj(fields: fields)
+}
+
+fn number(j: Json, key: String) -> Result[Float64, BenchError] {
+  match j.get(key) {
+    Some(v) => match v.as_float() {
+      Some(x) => Ok(x)
+      None => Err(BenchFormat(detail: "`${key}` is not a number"))
+    }
+    None => Err(BenchFormat(detail: "no `${key}`"))
+  }
+}
+
+// The estimates of a saved run by name.
+pub fn parse_saved(text: String) -> Result[Map[String, Estimate], BenchError] {
+  let doc = match Json.parse(text) {
+    Ok(d) => d
+    Err(e) => return Err(BenchFormat(detail: e.message))
+  }
+  let items = match doc.get("benchmarks") {
+    Some(b) => b.as_list()
+    None => None
+  }
+  let list = match items {
+    Some(l) => l
+    None => return Err(BenchFormat(detail: "no list `benchmarks`"))
+  }
+  var out: Map[String, Estimate] = Map.from([])
+  for item in list {
+    let name = match item.get("name") {
+      Some(n) => n.as_string()
+      None => None
+    }
+    match name {
+      Some(name) => out.insert(
+        name,
+        Estimate(
+          median: number(item, key: "median_ns")?,
+          low: number(item, key: "low_ns")?,
+          high: number(item, key: "high_ns")?,
+          resolution: number(item, key: "resolution")?,
+        ),
+      )
+      None => return Err(BenchFormat(detail: "a benchmark without a name"))
+    }
+  }
+  Ok(out)
+}
+
+// Three significant digits or so.
+fn short(x: Float64) -> String = if x >= 99.95 {
+  x.format(0)
+} else if x >= 9.995 {
+  x.format(1)
+} else {
+  x.format(2)
+}
+
+pub fn time_text(ns: Float64) -> String {
+  if ns >= 1.0e9 {
+    short(ns / 1.0e9) + " s"
+  } else if ns >= 1.0e6 {
+    short(ns / 1.0e6) + " ms"
+  } else if ns >= 1.0e3 {
+    short(ns / 1.0e3) + " us"
+  } else {
+    short(ns) + " ns"
+  }
+}
+
+// `12.3 M` for 12 300 000, to put before a unit.
+fn scaled(x: Float64) -> String {
+  if x >= 1.0e9 {
+    short(x / 1.0e9) + " G"
+  } else if x >= 1.0e6 {
+    short(x / 1.0e6) + " M"
+  } else if x >= 1.0e3 {
+    short(x / 1.0e3) + " k"
+  } else {
+    short(x) + " "
+  }
+}
+
+fn percent(x: Float64) -> String = (x * 100.0).format(1) + "%"
+
+// Columns padded to their widest cell.
+pub fn aligned(rows: List[List[String]]) -> String {
+  var widths: List[Int] = []
+  for row in rows {
+    var i = 0
+    for cell in row {
+      if i == widths.len() { widths.push(0) }
+      widths[i] = widths[i].max(cell.len())
+      i += 1
+    }
+  }
+  var out: List[String] = []
+  for row in rows {
+    var cells: List[String] = []
+    var i = 0
+    for cell in row {
+      cells.push(cell.pad_right(widths[i], " "))
+      i += 1
+    }
+    out.push(cells.join("  ").trim())
+  }
+  out.join("\n") + "\n"
+}

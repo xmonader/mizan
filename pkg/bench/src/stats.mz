@@ -1,0 +1,98 @@
+// Statistics of timing samples: median, spread, outliers and whether two runs differ.
+module stats
+
+import std.random.{Random}
+import std.rand.{Rng}
+
+// The median of the values; 0 when there are none.
+pub fn median(xs: List[Float64]) -> Float64 {
+  if xs.is_empty() { return 0.0 }
+  let s = xs.sorted()
+  let n = s.len()
+  if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
+}
+
+// The median absolute deviation: the typical distance from the median.
+pub fn mad(xs: List[Float64]) -> Float64 {
+  let m = median(xs)
+  median(xs.map(fn(x) => (x - m).abs()))
+}
+
+// A 95% percentile bootstrap interval of the median, from 1000 resamples. The same samples give
+// the same interval.
+pub fn median_interval(xs: List[Float64]) -> (Float64, Float64) {
+  if xs.len() < 2 {
+    let m = median(xs)
+    return (m, m)
+  }
+  let rng = Rng.seeded(0x5eed)
+  var medians: List[Float64] = []
+  for _ in 0..<1000 {
+    var resample: List[Float64] = []
+    for _ in 0..<xs.len() {
+      resample.push(xs[rng.int_in(0, xs.len() - 1)])
+    }
+    medians.push(median(resample))
+  }
+  medians.sort()
+  (medians[25], medians[974])
+}
+
+fn quantile(sorted: List[Float64], q: Float64) -> Float64 {
+  let at = q * (sorted.len() - 1).to_float()
+  let i = at.floor().to_int()
+  if i + 1 >= sorted.len() { return sorted[sorted.len() - 1] }
+  sorted[i] + (sorted[i + 1] - sorted[i]) * (at - i.to_float())
+}
+
+// How many samples lie outside Tukey's fences: (mild, severe), more than 1.5 and more than 3
+// interquartile ranges beyond the quartiles.
+pub fn outliers(xs: List[Float64]) -> (Int, Int) {
+  if xs.len() < 4 { return (0, 0) }
+  let s = xs.sorted()
+  let q1 = quantile(s, q: 0.25)
+  let q3 = quantile(s, q: 0.75)
+  let spread = q3 - q1
+  var mild = 0
+  var severe = 0
+  for x in s {
+    let beyond = (q1 - x).max(x - q3)
+    if beyond > 3.0 * spread { severe += 1 } else if beyond > 1.5 * spread { mild += 1 }
+  }
+  (mild, severe)
+}
+
+// A run as far as comparing it goes: the median, its interval and the clock's error relative to
+// the sample length.
+pub record Estimate {
+  median: Float64
+  low: Float64
+  high: Float64
+  resolution: Float64
+}
+
+pub enum Change {
+  Faster(by: Float64)
+  Slower(by: Float64)
+  // The difference is within the noise.
+  Same(by: Float64)
+}
+
+// `new` against `old`, times per iteration. A change is called only when the medians differ by
+// more than `threshold` and more than the clock's error (both relative), and the two intervals,
+// each widened by that error, do not overlap.
+pub fn compare(old: Estimate, new: Estimate, threshold: Float64) -> Change
+  requires threshold >= 0.0
+{
+  if old.median <= 0.0 { return Same(by: 0.0) }
+  let by = new.median / old.median - 1.0
+  let floor = threshold.max(old.resolution).max(new.resolution)
+  let apart = new.low * (1.0 - new.resolution) > old.high * (1.0 + old.resolution) or new.high * (1.0 + new.resolution) < old.low * (1.0 - old.resolution)
+  if by.abs() <= floor or not apart {
+    Same(by: by)
+  } else if by < 0.0 {
+    Faster(by: -by)
+  } else {
+    Slower(by: by)
+  }
+}
