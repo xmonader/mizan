@@ -862,3 +862,52 @@ fn main(sys: System) -> Unit {
   sys.out.print_line("${Random.normal(rng, mean: 0.0, std_dev: 1.0)}")
 }
 ```
+
+## std.template (*Mizan*, both backends)
+
+Text templates over `std.json` values. A template is parsed once (`Result[Template, TemplateError]`)
+and rendered any number of times with `t.render(data) -> Result[String, TemplateError]`. Templates only
+read the data: they cannot call functions, assign, or reach files.
+
+| Function | Description |
+| --- | --- |
+| `Template.parse(text)` | plain text: `{{ }}` writes values as they are |
+| `Template.parse_html(text)` | `{{ }}` escapes `& < > " '` |
+| `Template.parse_with(text, includes:, html:)` | `includes` is a `Map[String, String]` of the templates `{% include %}` can name; all are parsed at once |
+
+| Syntax | Meaning |
+| --- | --- |
+| `{{ user.name }}`, `{{ xs.0 }}`, `{{ 'lit' }}` | a field, a list element, a literal (strings, numbers, `true`, `false`, `null`) |
+| `{{ x \| upper \| default('-') }}` | filters: `upper`, `lower`, `trim`, `length`, `join(sep)`, `default(v)` (for missing or null), `json`, `urlencode` (one URL component) |
+| `{{ x \| raw }}` | no escaping in an HTML template; only as the last filter |
+| `{% if a == 1 and not b %} {% elif c or d %} {% else %} {% end %}` | `==`, `!=`, `not`, `and`, `or`, without parentheses. `false`, `null`, `0`, `""`, `[]`, `{}` and missing values are false |
+| `{% for x in xs %} {% else %} {% end %}` | a list; `else` when it is empty or null. `for i, x in xs` adds the index |
+| `{% for key, value in obj %}` | an object, in its order |
+| `loop.index`, `loop.number`, `loop.first`, `loop.last` | inside `for`: from 0, from 1 |
+| `{% include "name" %}` | sees the same data and loop variables |
+| `{# comment #}` | |
+| `{%-`, `-%}` (also with `{{` and `{#`) | remove the white space before or after the tag |
+
+Writing a value that is missing, a list or an object is an error. `TemplateError` has `message`,
+`template` (the include, or `""`), `line` and `column`. Limits: blocks nest 32 deep, includes 16 (and
+cannot recurse), a rendering takes at most 1,000,000 steps and writes at most 10,000,000 characters.
+
+**What HTML mode protects.** Escaping makes a value safe as **text between tags** and inside a
+**quoted attribute**. It does **not** make it safe inside `<script>` or `<style>`, in an unquoted
+attribute, in an event handler (`onclick="..."`), as a whole URL (`href="{{ u }}"` accepts
+`javascript:`), or in a tag or attribute name. Do not put untrusted data there. `raw` writes exactly
+what the data holds.
+
+```mizan
+import std.template.{Template}
+import std.json.{Json}
+
+fn main(sys: System) -> Unit {
+  let page = "<ul>{% for n in names %}<li title=\"{{ n }}\">{{ n | upper }}</li>{% end %}</ul>"
+  let data = JsonObj(fields: [("names", JsonArr(items: [JsonStr(s: "a<b")]))])
+  match Template.parse_html(page) {
+    Ok(t) => sys.out.print_line("${t.render(data)}")
+    Err(e) => sys.out.print_line("${e.line}:${e.column} ${e.message}")
+  }
+}
+```

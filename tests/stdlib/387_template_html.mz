@@ -1,0 +1,85 @@
+// expect-output: <p title="&lt;a href=&#39;x&#39;&gt;&amp;&quot;&lt;/a&gt;">&lt;a href=&#39;x&#39;&gt;&amp;&quot;&lt;/a&gt; <a href='x'>&"</a> &lt;A HREF=&#39;X&#39;&gt;&amp;&quot;&lt;/A&gt; &lt;</p>
+// expect-output: <p title="x">x x X &lt;</p>
+// expect-output: <a href='x'>&"</a>
+// expect-output: x
+// expect-output: <ul><li>1 &lt;1&gt;</li><li>2 2</li></ul><ul><li>1 &lt;1&gt;</li><li>2 2</li></ul>
+// expect-output: <ul></ul><ul></ul>
+// expect-output: [broken] 2:1 `nope` is not defined
+// expect-output: [broken] 2:1 `nope` is not defined
+// expect-output: [bad] 2:3 expected a value
+// expect-output: [b] 1:1 `a` includes itself
+// expect-output: [t15] 1:1 includes are nested too deeply
+// expect-output: [t20] 1:1 the template does too much work
+// expect-output: [t20] 1:1 the template does too much work
+// expect-output: [t9] 1:1 includes are nested too deeply
+// std.template: HTML mode escapes, `raw` does not, includes resolve from a map.
+import std.template.{Template, TemplateError}
+import std.json.{Json}
+
+fn show(sys: System, r: Result[Template, TemplateError], data: Json) {
+  match r {
+    Ok(t) => {
+      // One parsed template renders any number of times.
+      for d in [data, JsonObj(fields: [("title", JsonStr(s: "x")), ("items", JsonArr(items: []))])] {
+        match t.render(d) {
+          Ok(text) => sys.out.print_line(text)
+          Err(e) => sys.out.print_line("[${e.template}] ${e.line}:${e.column} ${e.message}")
+        }
+      }
+    }
+    Err(e) => sys.out.print_line("[${e.template}] ${e.line}:${e.column} ${e.message}")
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let nasty = "<a href='x'>&\"</a>"
+  let data = JsonObj(
+    fields: [
+      ("title", JsonStr(s: nasty)),
+      ("items", JsonArr(items: [JsonStr(s: "<1>"), JsonInt(n: 2)])),
+    ],
+  )
+  show(
+    sys,
+    r: Template.parse_html(
+      "<p title=\"{{ title }}\">{{ title }} {{ title | raw }} {{ title | upper }} {{ '<' }}</p>",
+    ),
+    data: data,
+  )
+  show(sys, r: Template.parse("{{ title }}"), data: data)
+
+  var parts: Map[String, String] = Map.empty()
+  parts.insert("list", "<ul>{% for it in items %}{% include \"item\" %}{% end %}</ul>")
+  parts.insert("item", "<li>{{ loop.number }} {{ it }}</li>")
+  parts.insert("broken", "\n{{ nope }}")
+  parts.insert("bad", "\n  {% if %}")
+  parts.insert("a", "{% include 'b' %}")
+  parts.insert("b", "{% include 'a' %}")
+  show(
+    sys,
+    r: Template.parse_with("{% include 'list' %}{% include 'list' %}", includes: parts, html: true),
+    data: data,
+  )
+  show(
+    sys,
+    r: Template.parse_with("{% include 'broken' %}", includes: parts, html: true),
+    data: data,
+  )
+  show(sys, r: Template.parse_with("{% include 'bad' %}", includes: parts, html: true), data: data)
+  show(sys, r: Template.parse_with("{% include 'a' %}", includes: parts, html: true), data: data)
+
+  // A chain of 16 includes is the longest; each of them may name the next one many times.
+  var chain: Map[String, String] = Map.empty()
+  for i in 0..<20 {
+    chain.insert("t${i}", "{% include 't${i + 1}' %}".repeat(3))
+  }
+  chain.insert("t20", ".")
+  show(sys, r: Template.parse_with("{% include 't0' %}", includes: chain, html: false), data: data)
+  show(sys, r: Template.parse_with("{% include 't5' %}", includes: chain, html: false), data: data)
+  // Deep first, then reached again from closer to the top: the depth still counts.
+  show(
+    sys,
+    r: Template.parse_with("{% include 't10' %}{% include 't4' %}", includes: chain, html: false),
+    data: data,
+  )
+}

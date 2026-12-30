@@ -1,0 +1,102 @@
+// expect-output: parse 2:3 unterminated tag
+// expect-output: parse 1:1 expected a value
+// expect-output: parse 1:6 unexpected text in the tag
+// expect-output: parse 1:1 expected a name after `.`
+// expect-output: parse 1:8 unknown filter `nope`
+// expect-output: parse 1:8 filter `join` needs an argument
+// expect-output: parse 1:8 filter `upper` takes no argument
+// expect-output: parse 1:13 expected a literal
+// expect-output: parse 1:8 `raw` can only be the last filter of `{{ }}`
+// expect-output: parse 1:4 unterminated string
+// expect-output: parse 1:6 unexpected `+` in a tag
+// expect-output: parse 1:1 unterminated comment
+// expect-output: parse 1:1 unknown tag `wat`
+// expect-output: parse 1:1 this block has no `{% end %}`
+// expect-output: parse 1:1 `end` outside a block
+// expect-output: parse 2:3 `else` outside a block
+// expect-output: parse 1:10 expected `in`
+// expect-output: parse 1:21 `elif` after `else`
+// expect-output: parse 1:18 `elif` after `else`
+// expect-output: parse 1:12 expected the name of a template in quotes
+// expect-output: parse 1:1 there is no template named `x`
+// expect-output: parse 1:321 blocks are nested too deeply
+// expect-output: render 2:5 `missing` is not defined
+// expect-output: render 1:1 a list or an object cannot be written; use `json` or `join`
+// expect-output: render 1:1 a list or an object cannot be written; use `json` or `join`
+// expect-output: render 1:1 `missing` is not defined
+// expect-output: render 1:1 `upper` needs a plain value
+// expect-output: render 1:1 `join` needs a list
+// expect-output: render 1:1 `missing` is not defined
+// expect-output: render 1:1 an object needs `for key, value in`
+// expect-output: render 1:1 `for` needs a list or an object
+// expect-output: ok []
+// expect-output: the template does too much work
+// std.template: errors of parsing and rendering carry a line and a column.
+import std.template.{Template}
+import std.json.{Json}
+
+fn show(sys: System, source: String) {
+  match Template.parse(source) {
+    Ok(t) => match t.render(
+      JsonObj(fields: [("xs", JsonArr(items: [JsonInt(n: 1)])), ("o", JsonObj(fields: []))]),
+    ) {
+      Ok(text) => sys.out.print_line("ok [${text}]")
+      Err(e) => sys.out.print_line("render ${e.line}:${e.column} ${e.message}")
+    }
+    Err(e) => sys.out.print_line("parse ${e.line}:${e.column} ${e.message}")
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let bad = [
+    "a\nb {{ x",
+    "{{ }}",
+    "{{ a b }}",
+    "{{ a. }}",
+    "{{ a | nope }}",
+    "{{ a | join }}",
+    "{{ a | upper(1) }}",
+    "{{ a | join(b) }}",
+    "{{ a | raw | upper }}",
+    "{{ 'x }}",
+    "{{ a + 1 }}",
+    "{# open",
+    "{% wat %}",
+    "{% if a %}",
+    "{% end %}",
+    "x\n  {% else %}",
+    "{% for x of xs %}{% end %}",
+    "{% if a %}{% else %}{% elif b %}{% end %}",
+    "{% for x in xs %}{% elif b %}{% end %}",
+    "{% include x %}",
+    "{% include 'x' %}",
+    "{% if a %}".repeat(40),
+    "one\ntwo {{ missing }}",
+    "{{ xs }}",
+    "{{ o }}",
+    "{{ missing | upper }}",
+    "{{ xs | upper }}",
+    "{{ o | join(',') }}",
+    "{% for x in missing %}{% end %}",
+    "{% for x in o %}{% end %}",
+    "{% for x in 3 %}{% end %}",
+  ]
+  for source in bad {
+    show(sys, source: source)
+  }
+  // Nested loops multiply: rendering stops after a million steps.
+  let loops = "{% for a in xs %}".repeat(30) + "{% end %}".repeat(30)
+  show(sys, source: loops)
+  var many: List[Json] = []
+  for i in 0..<200 {
+    many.push(JsonInt(n: i))
+  }
+  let nested = "{% for a in m %}{% for b in m %}{% for c in m %}{% end %}{% end %}{% end %}"
+  match Template.parse(nested) {
+    Ok(t) => match t.render(JsonObj(fields: [("m", JsonArr(items: many))])) {
+      Ok(_) => sys.out.print_line("rendered")
+      Err(e) => sys.out.print_line(e.message)
+    }
+    Err(e) => sys.out.print_line(e.message)
+  }
+}
