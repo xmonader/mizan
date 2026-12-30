@@ -276,6 +276,10 @@ impl Fmt<'_> {
     fn blank_before(&self, pos: usize) -> bool {
         let pos = pos.min(self.src.len());
         let Some(ls) = self.src[..pos].rfind('\n') else { return false };
+        // `record P { x: Int, y: Int }`: `y` follows another member on its line.
+        if self.src[ls..pos].contains(['{', '}', ',', ';']) {
+            return false;
+        }
         let prev_start = self.src[..ls].rfind('\n').map(|k| k + 1).unwrap_or(0);
         self.src[prev_start..ls].trim().is_empty()
     }
@@ -1287,6 +1291,11 @@ mod tests {
         assert!(out.contains("[\n  \"aaaaaaaaaaaaaaaaaaaa\",\n"), "{out}");
         assert_eq!(format(&out).unwrap(), out);
         assert_eq!(fp(src), fp(&out));
+    }
+    #[test]
+    fn fields_on_one_line_get_no_blank_line() {
+        let out = format("fn f() -> Int = 1\n\nrecord P { x: Int, y: Int }\n").unwrap();
+        assert!(out.ends_with("record P {\n  x: Int\n  y: Int\n}\n"), "{out}");
     }
     #[test]
     fn or_patterns() {
