@@ -207,7 +207,7 @@ and contracts cannot use one (`M0501`).
 
 | Capability | Functions | Backends |
 | --- | --- | --- |
-| `Out` (`sys.out`) | `print_line(s)`, `print(s)`, `flush() -> Result[Unit, IoError]`; see [Output](#output) | all |
+| `Out` (`sys.out`, `sys.err`) | `print_line(s)`, `print(s)`, `write_bytes(data)`, `flush() -> Result[Unit, IoError]`, `is_terminal()`; see [Output](#output) | all |
 | `In` (`sys.stdin`) | `read_line() -> Result[Option[String], IoError]`, `read_text() -> Result[String, IoError]`, `read_bytes() -> Result[Bytes, IoError]`; see [Input](#input) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)`, `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Rng` (`sys.rng` seeded from the time, `Rng.seeded(n)` deterministic PCG32; fast and predictable, **not for secrets**: use `SecureRandom`) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffled(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
@@ -224,7 +224,15 @@ native `read_bytes` reads straight into the value, so it holds a large file once
 
 ### Output
 
-`sys.out` is an `Out`. `print_line(s)` and `print(s)` return `Unit`: printing is buffered, so a print
+`sys.out` (standard output) and `sys.err` (standard error) are each an `Out`, so what takes one, such as
+`Logger.new`, takes either. `write_bytes(data)` writes `Bytes` as they are, and `is_terminal()` says
+whether the output is a terminal (to choose colours or progress lines).
+
+Nothing written to `sys.err` waits in a buffer. Each write to it comes after all that the program has
+printed to `sys.out` before, so both into one file or pipe keep their order, also before a panic. A
+failed write to it is returned by `sys.err.flush()` and is otherwise ignored.
+
+On `sys.out`, `print_line(s)` and `print(s)` return `Unit`: printing is buffered, so a print
 cannot know whether its text will reach the file or terminal. A failed write is not lost:
 
 - `sys.out.flush() -> Result[Unit, IoError]` writes what is buffered and returns the first failure since

@@ -1,0 +1,18 @@
+// `sys.err` writes to standard error; `write_bytes` and `is_terminal` on both outputs.
+// expect-output: one
+// expect-output: two bytes
+// expect-output: false false <Out> <ErrOut> Ok(())
+// expect-stderr: warning: three
+// expect-stderr: four five
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let err = sys.err
+  out.print_line("one")
+  err.print_line("warning: three")
+  err.print("four ")
+  err.write_bytes(Bytes.from_text("five\n"))
+  out.write_bytes(Bytes.from_text("two bytes\n"))
+  out.write_bytes(Bytes.empty())
+  out.print_line("${out.is_terminal()} ${err.is_terminal()} ${out} ${err} ${err.flush()}")
+}

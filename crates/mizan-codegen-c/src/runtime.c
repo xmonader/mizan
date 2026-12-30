@@ -37,7 +37,7 @@ enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_M
     /* capabilities with state: fake clocks, generators, fake environments, narrowed and fake
        file systems (os.c) */
     T_OS };
-enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD, CAP_CLOCK, CAP_ENV, CAP_PROCESS, CAP_RANDOM, CAP_IN };
+enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD, CAP_CLOCK, CAP_ENV, CAP_PROCESS, CAP_RANDOM, CAP_IN, CAP_ERR };
 enum { VID_NONE, VID_SOME, VID_ERR, VID_OK };
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW, OP_ADDS, OP_SUBS, OP_MULS };
 #define MZ_ISSIZED(t) ((t) >= T_I8 && (t) <= T_U64)
@@ -934,7 +934,7 @@ static void sb_show(MzSB *b, V v, int top) {
     case T_DUR: if (v.u.i % 1000 == 0) { sb_i64(b, v.u.i / 1000); sb_ch(b, 's'); } else { sb_i64(b, v.u.i); sb_puts(b, "ms"); } break;
     case T_CAP: {
         /* as the interpreter's `Debug` output; the real environment's index is usize::MAX */
-        static const char *const n[] = {"<System>", "<Out>", "<Fs>", "<FsRead>", "<Clock>", "<Env(18446744073709551615)>", "<Process>", "<SecureRandom>"};
+        static const char *const n[] = {"<System>", "<Out>", "<Fs>", "<FsRead>", "<Clock>", "<Env(18446744073709551615)>", "<Process>", "<SecureRandom>", "<In>", "<ErrOut>"};
         sb_puts(b, n[v.u.i]); break;
     }
     case T_ARGS: {
@@ -1604,6 +1604,7 @@ static V mz_field(V r, int fid, const char *site) {
     } else if (r.t == T_CAP && r.u.i == CAP_SYSTEM) {
         const char *n = mz_fnames[fid];
         if (!strcmp(n, "out")) return mz_cap(CAP_OUT);
+        if (!strcmp(n, "err")) return mz_cap(CAP_ERR);
         if (!strcmp(n, "fs")) return mz_cap(CAP_FS);
         return mz_args_v;
     }
@@ -2264,14 +2265,36 @@ static void mz_out_unlock(void) {
     funlockfile(stdout);
 #endif
 }
-static V mz_print(V r, V a0, int nl, const char *site) {
-    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod(nl ? "print_line" : "print", r, site);
+/* `sys.err` is written through at once, after what `sys.out` has buffered. */
+static int mz_err_errno;
+static void mz_write(V r, const char *p, size_t n, int nl) {
     mz_out_lock();
-    int bad = 0;
-    if (a0.t == T_STR) bad = fwrite(STR(a0)->s, 1, (size_t)STR(a0)->len, stdout) < (size_t)STR(a0)->len;
-    if (nl) bad |= fputc('\n', stdout) == EOF;
-    if (bad && !mz_out_errno) mz_out_errno = errno ? errno : EIO;
+    if (r.u.i == CAP_OUT) {
+        int bad = n && fwrite(p, 1, n, stdout) < n;
+        if (nl) bad |= fputc('\n', stdout) == EOF;
+        if (bad && !mz_out_errno) mz_out_errno = errno ? errno : EIO;
+    } else {
+        if (fflush(stdout) != 0 && !mz_out_errno) mz_out_errno = errno ? errno : EIO;
+        /* a short line is one write, so that other processes do not split it */
+        char line[1024];
+        int bad;
+        if (nl && n < sizeof line) {
+            memcpy(line, p, n); line[n] = '\n';
+            bad = fwrite(line, 1, n + 1, stderr) < n + 1;
+        } else {
+            bad = n && fwrite(p, 1, n, stderr) < n;
+            if (nl) bad |= fputc('\n', stderr) == EOF;
+        }
+        bad |= fflush(stderr) != 0;
+        if (bad && !mz_err_errno) mz_err_errno = errno ? errno : EIO;
+    }
     mz_out_unlock();
+}
+static int mz_is_out(V r) { return r.t == T_CAP && (r.u.i == CAP_OUT || r.u.i == CAP_ERR); }
+static V mz_print(V r, V a0, int nl, const char *site) {
+    if (!mz_is_out(r)) mz_nomethod(nl ? "print_line" : "print", r, site);
+    if (a0.t == T_STR) mz_write(r, STR(a0)->s, (size_t)STR(a0)->len, nl);
+    else mz_write(r, "", 0, nl);
     return MZ_UNIT;
 }
 /* Write what is buffered; the errno of this or an earlier write, or 0. */
@@ -2286,6 +2309,21 @@ static int mz_out_flush(int tell) {
 }
 BI(print_line) { UNUSED; return mz_print(r, a0, 1, site); }
 BI(print) { UNUSED; return mz_print(r, a0, 0, site); }
+BI(out_write_bytes) {
+    UNUSED;
+    if (!mz_is_out(r) || a0.t != T_BYTES) mz_nomethod("write_bytes", r, site);
+    mz_write(r, (const char *)BYT(a0)->p, (size_t)BYT(a0)->len, 0);
+    return MZ_UNIT;
+}
+BI(out_is_terminal) {
+    UNUSED;
+    if (!mz_is_out(r)) mz_nomethod("is_terminal", r, site);
+#if defined(__unix__) || defined(__APPLE__) || defined(__wasm__)
+    return mz_bool(isatty(r.u.i == CAP_OUT ? 1 : 2));
+#else
+    return mz_bool(0);
+#endif
+}
 /* the OS capabilities (os.c) exist on Unix only */
 #if !((defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__))
 #define MZ_OS_CAPS 0
@@ -2304,8 +2342,16 @@ BI(read_only) {
 static V mz_io_error(const char *msg);
 BI(flush) {
     UNUSED;
-    if (!(r.t == T_CAP && r.u.i == CAP_OUT)) mz_nomethod("flush", r, site);
-    int e = mz_out_flush(1);
+    if (!mz_is_out(r)) mz_nomethod("flush", r, site);
+    int e;
+    if (r.u.i == CAP_OUT) e = mz_out_flush(1);
+    else {
+        mz_out_lock();
+        e = mz_err_errno;
+        mz_err_errno = 0;
+        if (e) clearerr(stderr);
+        mz_out_unlock();
+    }
     char why[128];
     if (e) snprintf(why, sizeof why, "%s (os error %d)", strerror(e), e);
     return e ? mz_err(mz_io_error(why)) : mz_ok(MZ_UNIT);

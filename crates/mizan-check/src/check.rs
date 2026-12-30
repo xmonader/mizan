@@ -3592,7 +3592,7 @@ impl<'a> Ck<'a> {
             }
             Ty::Named(n, _) if n == "System" => {
                 let t = match name {
-                    "out" => Ty::named("Out"),
+                    "out" | "err" => Ty::named("Out"),
                     "fs" => Ty::named("Fs"),
                     "args" => Ty::named("Args"),
                     "stdin" => {
@@ -3615,7 +3615,7 @@ impl<'a> Ck<'a> {
                         })
                     }
                     _ => {
-                        self.err("M0105", e.span, format!("`System` has no field `{name}` (it has `out`, `stdin`, `fs`, `args`, `clock`, `rng`, `random`, `env`, `process` and `net`)"));
+                        self.err("M0105", e.span, format!("`System` has no field `{name}` (it has `out`, `err`, `stdin`, `fs`, `args`, `clock`, `rng`, `random`, `env`, `process` and `net`)"));
                         return Ty::Error;
                     }
                 };

@@ -58,6 +58,12 @@ impl SharedOut {
         Self::note(s, r);
     }
 
+    fn write(&self, data: &[u8]) {
+        let s = &mut *self.0.borrow_mut();
+        let r = s.to.write_all(data);
+        Self::note(s, r);
+    }
+
     /// Write what is buffered; the failure of this or an earlier write.
     pub(crate) fn flush(&self) -> Option<String> {
         let s = &mut *self.0.borrow_mut();
@@ -172,6 +178,8 @@ pub struct Interp<'a> {
     /// Memo of `old_params`, by the declaration's address.
     old_uses: HashMap<usize, Rc<[usize]>>,
     out: SharedOut,
+    /// `sys.err`: written through at once, after what `out` has buffered.
+    errout: SharedOut,
     args: Vec<String>,
     sched: Arc<Sched>,
     /// This interpreter's task (0 is `main`).
@@ -418,6 +426,7 @@ impl<'a> Interp<'a> {
             in_old: false,
             old_uses: HashMap::new(),
             out: SharedOut::new(out),
+            errout: SharedOut::new(Box::new(std::io::stderr())),
             args,
             sched: Sched::new(),
             me: 0,
@@ -479,6 +488,13 @@ impl<'a> Interp<'a> {
 
     pub fn flush(&mut self) {
         let _ = self.out.flush();
+    }
+
+    /// Write to standard error, after everything printed to standard output before.
+    pub(crate) fn write_err(&self, data: &[u8]) {
+        let _ = self.out.flush();
+        self.errout.write(data);
+        let _ = self.errout.flush();
     }
 
     /// Flush the output when the program ends; the failure it was never told about.
@@ -1981,6 +1997,7 @@ impl<'a> Interp<'a> {
         match &v {
             Value::Cap(Cap::System) => Ok(match name {
                 "out" => Value::Cap(Cap::Out),
+                "err" => Value::Cap(Cap::ErrOut),
                 "fs" => Value::Cap(Cap::Fs),
                 _ => Value::Args(Rc::new(self.args.clone())),
             }),
@@ -2183,14 +2200,25 @@ impl<'a> Interp<'a> {
                 self.out.print(&str_of(&a0), m == "print_line");
                 Value::Unit
             }
-            (Value::Cap(Cap::Out), "flush") => match self.out.flush() {
-                None => ok(Value::Unit),
-                Some(e) => {
-                    let mut s = self.out.0.borrow_mut();
-                    (s.failed, s.told) = (None, true);
-                    err(io_error(e))
+            (Value::Cap(Cap::ErrOut), "print_line" | "print") => {
+                let mut text = str_of(&a0).to_string();
+                if m == "print_line" {
+                    text.push('\n');
                 }
-            },
+                self.write_err(text.as_bytes());
+                Value::Unit
+            }
+            (Value::Cap(c @ (Cap::Out | Cap::ErrOut)), "flush") => {
+                let sink = if matches!(c, Cap::Out) { &self.out } else { &self.errout };
+                match sink.flush() {
+                    None => ok(Value::Unit),
+                    Some(e) => {
+                        let mut s = sink.0.borrow_mut();
+                        (s.failed, s.told) = (None, true);
+                        err(io_error(e))
+                    }
+                }
+            }
             (Value::Cap(Cap::Fs), "read_only") => Value::Cap(Cap::FsRead),
             (Value::Cap(Cap::FsRead), "read_text") => {
                 let p = str_of(&a0);
@@ -2513,6 +2541,7 @@ impl<'a> Interp<'a> {
             in_old: false,
             old_uses: HashMap::new(),
             out: SharedOut::new(Box::new(std::io::sink())),
+            errout: SharedOut::new(Box::new(std::io::sink())),
             args: self.args.clone(),
             sched: Sched::new(),
             me: 0,
@@ -2545,6 +2574,7 @@ impl<'a> Interp<'a> {
             in_old: false,
             old_uses: HashMap::new(),
             out: self.out.clone(),
+            errout: self.errout.clone(),
             args: self.args.clone(),
             sched: self.sched.clone(),
             me: id,

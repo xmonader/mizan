@@ -80,6 +80,8 @@ pub enum Func<'a> {
 pub enum Cap {
     System,
     Out,
+    /// `sys.err`, standard error.
+    ErrOut,
     Fs,
     FsRead,
     /// A file system narrowed with `under` or made by `Fs.fake()` (index into the std state).

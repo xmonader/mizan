@@ -444,6 +444,18 @@ impl<'a> Interp<'a> {
             return self.fs_op(m, c, a0, a1, span).map(Some);
         }
         Ok(Some(match (m, c) {
+            ("out_write_bytes", Cap::Out) => {
+                self.out.write(file_data(&a0));
+                Value::Unit
+            }
+            ("out_write_bytes", Cap::ErrOut) => {
+                self.write_err(file_data(&a0));
+                Value::Unit
+            }
+            ("out_is_terminal", Cap::Out | Cap::ErrOut) => {
+                use std::io::IsTerminal;
+                Value::Bool(if matches!(c, Cap::Out) { std::io::stdout().is_terminal() } else { std::io::stderr().is_terminal() })
+            }
             ("in_take", Cap::In) => self.stdin_take(matches!(a0, Value::Bool(true)), span)?,
             ("read_only", Cap::FsAt { id, .. }) => Value::Cap(Cap::FsAt { write: false, id }),
             ("clock_now", Cap::Clock) => {

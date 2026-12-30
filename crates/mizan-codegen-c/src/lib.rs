@@ -37,7 +37,7 @@ pub const BUILTINS: &[&str] = &[
     "starts_with", "ends_with", "abs", "min", "max", "to_float", "sqrt", "floor", "ceil", "round", "to_int", "get",
     "contains_key", "entries", "keys", "values", "fold", "is_some", "is_ok", "is_none", "is_err", "or", "ok", "ok_or",
     "and_then", "map_err", "map", "first", "last", "filter", "any", "all", "sorted", "sorted_by", "reversed", "take", "skip",
-    "concat", "indices", "join", "to_list", "print_line", "print", "flush", "read_only", "read_text", "flag", "positional",
+    "concat", "indices", "join", "to_list", "print_line", "print", "out_write_bytes", "out_is_terminal", "flush", "read_only", "read_text", "flag", "positional",
     // std (std.c)
     "chars", "codes", "to_char", "str_find", "replace", "str_slice", "repeat", "format_float",
     "powf", "is_nan", "bit_and", "bit_or", "bit_xor", "shift_left",

@@ -73,6 +73,8 @@ impl<'a> Ck<'a> {
                     _ => None,
                 }
             }
+            (Named(o, _), "write_bytes") if o == "Out" => pure(vec![Ty::named("Bytes")], Unit, "out_write_bytes"),
+            (Named(o, _), "is_terminal") if o == "Out" => pure(vec![], Bool, "out_is_terminal"),
             (Named(p, _), "is_null") if p == "Ptr" => pure(vec![], Bool, "ptr_is_null"),
             (Str, "index_of") => pure(vec![Str], Ty::option(Int), "str_find"),
             (Str, "replace") => pure(vec![Str, Str], Str, "replace"),

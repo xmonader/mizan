@@ -105,3 +105,26 @@ fn a_closed_pipe_stops_the_program() {
         assert!(s.signal() == Some(13) || s.code() == Some(141), "{how}: {s}");
     }
 }
+
+/// Standard output and standard error into one pipe keep the order of the program, up to a panic.
+#[test]
+fn errors_stay_in_order_with_output_and_panics() {
+    let src = "fn main(sys: System) -> Unit {\n  for i in 0..<3 {\n    sys.out.print_line(\"out ${i}\")\n    sys.err.print_line(\"err ${i}\")\n  }\n  sys.out.print(\"last \")\n  sys.err.print_line(\"words\")\n  sys.out.print_line(\"before the panic\")\n  let xs = [1]\n  let _ = xs[3]\n}\n";
+    for (how, mut cmd) in programs("order", src) {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("output").join(format!("order_{how}.txt"));
+        let file = std::fs::File::create(&path).unwrap();
+        cmd.stdout(file.try_clone().unwrap()).stderr(file).status().unwrap();
+        let got = std::fs::read_to_string(&path).unwrap();
+        let want = "out 0\nerr 0\nout 1\nerr 1\nout 2\nerr 2\nlast words\nbefore the panic\npanic: ";
+        assert!(got.starts_with(want), "{how}: {got}");
+    }
+}
+
+#[test]
+fn a_failed_write_to_standard_error_is_told_by_flush() {
+    let src = "fn main(sys: System) -> Unit {\n  sys.err.print_line(\"lost\")\n  match sys.err.flush() {\n    Ok(_) => sys.process.exit(3)\n    Err(_) => sys.out.print_line(\"told\")\n  }\n}\n";
+    for (how, mut cmd) in programs("err_full", src) {
+        let o = cmd.stderr(full()).output().unwrap();
+        assert_eq!((o.status.code(), &*String::from_utf8_lossy(&o.stdout)), (Some(0), "told\n"), "{how}");
+    }
+}
