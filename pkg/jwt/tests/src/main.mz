@@ -3,6 +3,7 @@
 module main
 
 import check.{Checks}
+import public_keys.{run_public_keys}
 import jwt.token.{JwtAlg, JwtError, JwtVerifier, jwt_sign}
 import std.crypto.{Hmac}
 import std.encoding.{Base64Url}
@@ -187,5 +188,6 @@ fn main(sys: System) {
     want: "ok -",
     what: "rotation",
   )
+  run_public_keys(inout t)
   t.done("jwt")
 }

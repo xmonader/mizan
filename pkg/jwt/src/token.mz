@@ -1,11 +1,12 @@
-// jwt.token: JSON Web Tokens signed with HMAC (RFC 7519, the compact form of RFC 7515).
+// jwt.token: JSON Web Tokens (RFC 7519, the compact form of RFC 7515). HS256 and HS512 are
+// signed and verified; RS256, ES256 and EdDSA are verified only. Not independently audited.
 //
-// The verifier fixes the algorithm and the keys. What the token says about itself is only
-// compared with them, never used to choose anything, so `none`, an algorithm swap and a `kid`
-// that points somewhere have nothing to act on.
+// The verifier fixes the algorithm and the keys. What the token says about itself is compared
+// with them, never used to choose an algorithm, so `none` and an algorithm swap have nothing to
+// act on. A `kid` only picks among the keys the verifier already has.
 module token
 
-import std.crypto.{Hmac, Crypto}
+import std.crypto.{Hmac, Crypto, PublicKey, KeyKind, SignatureAlgorithm}
 import std.encoding.{Base64Url}
 import std.json.{Json}
 import std.time.{Instant}
@@ -13,6 +14,12 @@ import std.time.{Instant}
 pub enum JwtAlg {
   HS256
   HS512
+  // RSA PKCS#1 v1.5 with SHA-256
+  RS256
+  // ECDSA on P-256 with SHA-256
+  ES256
+  // Ed25519
+  EdDSA
 }
 
 pub enum JwtError {
@@ -30,6 +37,10 @@ pub enum JwtError {
   JwtTooLarge(limit: Int)
   // A key shorter than the hash output (RFC 7518 section 3.2), or no key.
   JwtBadKey(need: Int)
+  // A public key or a key set that cannot be used.
+  JwtBadKeySet(why: String)
+  // No key of the set has the token's `kid`, or the token names none and there are several.
+  JwtUnknownKey
 }
 
 impl JwtError {
@@ -45,6 +56,8 @@ impl JwtError {
     JwtMissing(..) => "jwt.missing_claim"
     JwtTooLarge(..) => "jwt.too_large"
     JwtBadKey(..) => "jwt.bad_key"
+    JwtBadKeySet(..) => "jwt.bad_key"
+    JwtUnknownKey => "jwt.unknown_key"
   }
 
   pub fn message(self) -> String = match self {
@@ -58,27 +71,148 @@ impl JwtError {
     JwtMissing(claim: c) => "the token has no `" + c + "` claim"
     JwtTooLarge(limit: n) => "the token is longer than ${n} characters"
     JwtBadKey(need: n) => "the key must have at least ${n} bytes"
+    JwtBadKeySet(why: w) => "the keys cannot be used: " + w
+    JwtUnknownKey => "no key for this token"
   }
 }
 
 fn jw_name(alg: JwtAlg) -> String = match alg {
   HS256 => "HS256"
   HS512 => "HS512"
+  RS256 => "RS256"
+  ES256 => "ES256"
+  EdDSA => "EdDSA"
 }
 
+// The least length of an HMAC key; 0 for the algorithms with public keys.
 fn jw_key_size(alg: JwtAlg) -> Int = match alg {
   HS256 => 32
   HS512 => 64
+  _ => 0
 }
 
 fn jw_mac(alg: JwtAlg, key: Bytes, data: Bytes) -> Bytes = match alg {
   HS256 => Hmac.sha256(key, data: data)
   HS512 => Hmac.sha512(key, data: data)
+  _ => Bytes.empty()
+}
+
+// One public key of a set, with what its JWK said about it.
+record JwKey {
+  kid: Option[String]
+  alg: Option[String]
+  key: PublicKey
+}
+
+// The public keys a verifier accepts, told apart by `kid`.
+pub record JwtKeySet {
+  keys: List[JwKey]
+}
+
+fn jw_text(j: Json, name: String) -> Option[String] = j.get(name).and_then(fn(v) => v.as_string())
+
+// Is this JWK for checking signatures? Keys for encryption are left out of a set.
+fn jw_for_signing(j: Json) -> Bool {
+  let use_is_sig = match jw_text(j, name: "use") {
+    Some(u) => u == "sig"
+    None => true
+  }
+  let may_verify = match j.get("key_ops") {
+    Some(JsonArr(items: ops)) => ops.contains(JsonStr(s: "verify"))
+    _ => true
+  }
+  use_is_sig and may_verify
+}
+
+impl JwtKeySet {
+  pub fn new() -> JwtKeySet = JwtKeySet(keys: [])
+
+  // Another key, for tokens whose header has this `kid`.
+  pub fn with_key(self, key: PublicKey, kid: Option[String]) -> JwtKeySet {
+    var keys = self.keys
+    keys.push(JwKey(kid: kid, alg: None, key: key))
+    self with { keys: keys }
+  }
+
+  pub fn len(self) -> Int = self.keys.len()
+
+  // A JSON Web Key Set (`{"keys": [...]}`, RFC 7517). Encryption keys and keys of other types
+  // are left out; a malformed or weak signature key, a repeated `kid` or an empty result is an
+  // error.
+  pub fn from_jwks(text: String) -> Result[JwtKeySet, JwtError] {
+    if text.len() > 65536 { return Err(JwtBadKeySet(why: "longer than 64 KiB")) }
+    let items = match Json.parse(text) {
+      Ok(j) => match j.get("keys") {
+        Some(JsonArr(items: items)) => items
+        _ => return Err(JwtBadKeySet(why: "no `keys` array"))
+      }
+      Err(_) => return Err(JwtBadKeySet(why: "not JSON"))
+    }
+    if items.len() > 32 { return Err(JwtBadKeySet(why: "more than 32 keys")) }
+    var keys: List[JwKey] = []
+    var seen: Set[String] = Set.empty()
+    for item in items {
+      let kty = jw_text(item, name: "kty").or("")
+      let crv = jw_text(item, name: "crv").or("")
+      let known = kty == "RSA" or kty == "EC" and crv == "P-256" or kty == "OKP" and crv == "Ed25519"
+      if not known or not jw_for_signing(item) { continue }
+      let key = match PublicKey.from_jwk(item) {
+        Ok(k) => k
+        Err(e) => return Err(JwtBadKeySet(why: e.message()))
+      }
+      let kid = jw_text(item, name: "kid")
+      match kid {
+        Some(k) => if not seen.insert(k) { return Err(JwtBadKeySet(why: "a `kid` appears twice")) }
+        None => ()
+      }
+      keys.push(JwKey(kid: kid, alg: jw_text(item, name: "alg"), key: key))
+    }
+    if keys.is_empty() { return Err(JwtBadKeySet(why: "no signature key that can be used")) }
+    Ok(JwtKeySet(keys: keys))
+  }
+}
+
+fn jw_kind(alg: JwtAlg) -> Option[(KeyKind, SignatureAlgorithm)] = match alg {
+  RS256 => Some((RsaKey, RsaPkcs1Sha256))
+  ES256 => Some((EcP256Key, EcdsaP256Sha256Raw))
+  EdDSA => Some((Ed25519Key, Ed25519Signature))
+  _ => None
+}
+
+// Check `signature` with the keys of `set` that are for `alg` and that the token's `kid` picks.
+fn jw_check_public(set: JwtKeySet, alg: JwtAlg, kid: Option[String], data: Bytes, signature: Bytes) -> Result[Unit, JwtError] {
+  let (kind, how) = match jw_kind(alg) {
+    Some(p) => p
+    None => return Err(JwtBadKeySet(why: "HMAC algorithms take no public key"))
+  }
+  var usable: List[PublicKey] = []
+  var others = 0
+  for k in set.keys {
+    let right_alg = match k.alg {
+      Some(a) => a == jw_name(alg)
+      None => true
+    }
+    if k.key.kind() != kind or not right_alg { continue }
+    others += 1
+    match (kid, k.kid) {
+      (Some(want), Some(have)) => if want == have { usable.push(k.key) }
+      // A key without a `kid` serves any token, a token without one only a single key.
+      (Some(_), None) => usable.push(k.key)
+      (None, _) => usable.push(k.key)
+    }
+  }
+  if others == 0 { return Err(JwtBadKeySet(why: "no key for " + jw_name(alg))) }
+  if usable.is_empty() or kid == None and usable.len() > 1 { return Err(JwtUnknownKey) }
+  for key in usable {
+    if key.verify(how, message: data, signature: signature) { return Ok(()) }
+  }
+  Err(JwtSignature)
 }
 
 // A token with `claims`, which must be a JSON object. Put `exp` in it: a verifier asks for one
 // unless told not to.
 pub fn jwt_sign(claims: Json, key: Bytes, alg: JwtAlg) -> Result[String, JwtError] {
+  if jw_key_size(alg) == 0 { return Err(JwtAlgorithm(found: "signing with " + jw_name(alg))) }
   if key.len() < jw_key_size(alg) { return Err(JwtBadKey(need: jw_key_size(alg))) }
   match claims {
     JsonObj(..) => ()
@@ -96,6 +230,9 @@ pub record JwtVerifier {
   alg: JwtAlg
   // Any of these may have signed: the old keys during a rotation.
   keys: List[Bytes]
+  // Set for RS256, ES256 and EdDSA. A function, so that a program that only uses HMAC does
+  // not link the code for public keys.
+  public: Option[fn(Option[String], Bytes, Bytes) -> Result[Unit, JwtError]]
   issuer: Option[String]
   audience: Option[String]
   // How far the clocks of issuer and verifier may differ.
@@ -108,6 +245,7 @@ impl JwtVerifier {
   pub fn new(alg: JwtAlg, key: Bytes) -> JwtVerifier = JwtVerifier(
     alg: alg,
     keys: [key],
+    public: None,
     issuer: None,
     audience: None,
     leeway: 0.millis,
@@ -115,7 +253,24 @@ impl JwtVerifier {
     max_length: 8192,
   )
 
-  // Another key that is also accepted.
+  // For RS256, ES256 and EdDSA, with the public keys that may have signed.
+  pub fn public(alg: JwtAlg, keys: JwtKeySet) -> JwtVerifier = JwtVerifier.new(
+    alg,
+    key: Bytes.empty(),
+  ) with {
+    keys: [],
+    public: Some(
+      fn(kid, data, signature) => jw_check_public(
+        keys,
+        alg: alg,
+        kid: kid,
+        data: data,
+        signature: signature,
+      ),
+    ),
+  }
+
+  // Another HMAC key that is also accepted.
   pub fn with_key(self, key: Bytes) -> JwtVerifier {
     var keys = self.keys
     keys.push(key)
@@ -139,6 +294,12 @@ impl JwtVerifier {
   // The claims of `token` at time `now` (`sys.clock.now()`).
   pub fn verify(self, token: String, now: Instant) -> Result[Json, JwtError] {
     if token.len() > self.max_length { return Err(JwtTooLarge(limit: self.max_length)) }
+    if jw_key_size(self.alg) == 0 and (self.public.is_none() or not self.keys.is_empty()) {
+      return Err(JwtBadKeySet(why: jw_name(self.alg) + " takes public keys: `JwtVerifier.public`"))
+    }
+    if jw_key_size(self.alg) > 0 and self.public.is_some() {
+      return Err(JwtBadKeySet(why: "HMAC algorithms take no public key"))
+    }
     for k in self.keys {
       if k.len() < jw_key_size(self.alg) { return Err(JwtBadKey(need: jw_key_size(self.alg))) }
     }
@@ -154,13 +315,25 @@ impl JwtVerifier {
     if header.get("crit") != None { return Err(JwtAlgorithm(found: "crit")) }
     let signature = jw_decode(parts[2], what: "signature")?
     let signed = Bytes.from_text(parts[0] + "." + parts[1])
-    var good = false
-    for k in self.keys {
-      if Crypto.constant_time_eq(jw_mac(self.alg, key: k, data: signed), b: signature) {
-        good = true
+    match self.public {
+      Some(check) => {
+        let kid = match header.get("kid") {
+          Some(JsonStr(s: k)) => Some(k)
+          None => None
+          _ => return Err(JwtMalformed(why: "`kid` is not a string"))
+        }
+        check(kid, signed, signature)?
+      }
+      None => {
+        var good = false
+        for k in self.keys {
+          if Crypto.constant_time_eq(jw_mac(self.alg, key: k, data: signed), b: signature) {
+            good = true
+          }
+        }
+        if not good { return Err(JwtSignature) }
       }
     }
-    if not good { return Err(JwtSignature) }
     // Only now are the claims the issuer's words.
     let claims = jw_object(parts[1], what: "claims")?
     self.check(claims, now: now)?

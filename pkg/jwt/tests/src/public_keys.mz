@@ -1,0 +1,129 @@
+// RS256, ES256 and EdDSA with key sets. The keys, the key set and the tokens were made with
+// Python's `cryptography` 51 (OpenSSL).
+module public_keys
+
+import check.{Checks}
+import jwt.token.{JwtAlg, JwtError, JwtKeySet, JwtVerifier, jwt_sign}
+import std.crypto.{PublicKey, KeyError}
+import std.encoding.{Base64Url}
+import std.json.{Json}
+import std.time.{Instant}
+
+const JWKS: String = "{\"keys\": [{\"kty\": \"RSA\", \"n\": \"wFeYfHXXYhwWPUkvtj9C52kjeNYnNE9YKCVJ6Vsu9WJaamsIYpdMZHIekoCkrJdUmJMx6WOASlN5TYx92VnwWnwmNhdkOyLMRvVHwXtn0VUyGiSpoNT1A0ATKk-TDdbm7KwqYU58gQZT7tA6J8hiHRO6hrwecLc8P-eM8VlLoJViwK_4ZWVJ4GGqRGMWJZl_K-0HoXYo_tqeHrIg8Ghfre5OW9c7qV4zMJTG4JzgHXUAewVdgatMnODyGZrx2pgbDacXbPJmqkotjdtxtey2Yh-cHCR675BeMQ_7-vQBUuy0_mu9GotrK8sn1qSTOEcVIqzlzVrCClMvo5Cdwr00Fw\", \"e\": \"AQAB\", \"kid\": \"r1\", \"use\": \"sig\", \"alg\": \"RS256\"}, {\"kty\": \"RSA\", \"n\": \"ub7wHwWKvD-kiU4CLocuCA4aHeAjjgckLDLIRYDXbZGN0O__Ze1jMCuXGrB1pzxtEXHt-NfjbWtYyG9-YBBVAkyH5EdYfiWjWf3QySn6DObPSPJOrpNVaE3bhpWH6Pomhc3FFy0hjj7Mei6YSCPrYWghiDQoxjEER0aKjUe3_Qq63nTQd-uE8VkoInziLG51n7eBSZ9pohWHBr2ffvoQvCGjwzC3QZvIdAz88pWnVLqBv-l77l7O8FJay3xQN0fUCdrqOy3N8hwKM5vP3xUWUF1TkqHii76LaJwZzFXcaq0D8gOH_XTOJAxgF2bJgGTv8mTH7RmilgheQONj4rhfyQ\", \"e\": \"AQAB\", \"kid\": \"r2\"}, {\"kty\": \"EC\", \"crv\": \"P-256\", \"x\": \"2FdX_85KvWj_5r_rsaZiPhRYyXYfD5MjKnuupabB3PY\", \"y\": \"b3HqtS0h40idwAh2q2ZuN5NLrAZxZql2y4QuwtuPems\", \"kid\": \"e1\", \"alg\": \"ES256\"}, {\"kty\": \"OKP\", \"crv\": \"Ed25519\", \"x\": \"v9nxCDmCO9BA5R3DStVOGLCdzBwlCRc16e0UR2VNiaE\", \"kid\": \"d1\"}, {\"kty\": \"RSA\", \"n\": \"wFeYfHXXYhwWPUkvtj9C52kjeNYnNE9YKCVJ6Vsu9WJaamsIYpdMZHIekoCkrJdUmJMx6WOASlN5TYx92VnwWnwmNhdkOyLMRvVHwXtn0VUyGiSpoNT1A0ATKk-TDdbm7KwqYU58gQZT7tA6J8hiHRO6hrwecLc8P-eM8VlLoJViwK_4ZWVJ4GGqRGMWJZl_K-0HoXYo_tqeHrIg8Ghfre5OW9c7qV4zMJTG4JzgHXUAewVdgatMnODyGZrx2pgbDacXbPJmqkotjdtxtey2Yh-cHCR675BeMQ_7-vQBUuy0_mu9GotrK8sn1qSTOEcVIqzlzVrCClMvo5Cdwr00Fw\", \"e\": \"AQAB\", \"kid\": \"enc\", \"use\": \"enc\"}, {\"kty\": \"oct\", \"kid\": \"h\", \"k\": \"eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHg\"}]}"
+
+const PEM: String = "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwFeYfHXXYhwWPUkvtj9C\n52kjeNYnNE9YKCVJ6Vsu9WJaamsIYpdMZHIekoCkrJdUmJMx6WOASlN5TYx92Vnw\nWnwmNhdkOyLMRvVHwXtn0VUyGiSpoNT1A0ATKk+TDdbm7KwqYU58gQZT7tA6J8hi\nHRO6hrwecLc8P+eM8VlLoJViwK/4ZWVJ4GGqRGMWJZl/K+0HoXYo/tqeHrIg8Ghf\nre5OW9c7qV4zMJTG4JzgHXUAewVdgatMnODyGZrx2pgbDacXbPJmqkotjdtxtey2\nYh+cHCR675BeMQ/7+vQBUuy0/mu9GotrK8sn1qSTOEcVIqzlzVrCClMvo5Cdwr00\nFwIDAQAB\n-----END PUBLIC KEY-----\n"
+
+const RS: String = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InIxIn0.eyJzdWIiOiJhbGljZSIsImV4cCI6MjAwMDAwMDAwMH0.NcXeic0ElxphqwDJJh_6XTERGCy6wKdl0hrFLsm8duXfjqfY2wbMA0ROeRh7P195OWM8HMBKL1uRHSbYsVazG3MjO3fn7GXJD_mnX6rdaRsWGxbHzAqkEb-9UaI0h_nz3Vsh1anT5kspmU3-IZDu18eObHybaK2SEJ5h9oIFtgLRkS8KK41PhwGEM-aW-SRfhTufBR3mSb5M4KrhgHdezmF6oAhXmvgrRohqgz183ohSWSAiuC0RnL-FAQz0HmxYsk-vKC93NL2_3a9d1teaW3jZNB4ZEJhCzEQ7KhK4AhSfy2ztRvw2qBi_OH-ZvxNsO4vGKKTZpPyF37eA2vPb6A"
+
+const RS2: String = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InIyIn0.eyJzdWIiOiJhbGljZSIsImV4cCI6MjAwMDAwMDAwMH0.afMT5EF2kDOJxDaCGtJ4mnWxtIm7JupFFUi9dSXOXRrvV-VErLJAxJrVXMRdEvU3AOfYFjgTcYH6YlQ6zCmod-CFR56KElJ1kzxsB3XA9KEqjeanVN2kCjmnoU1EJsi8S8N7v54Nx5otZCIw4oXSpWP5iHcV5WbkVvW5sEbu4W6YR3LIQKvpPSt6nKrM8Dwv7ZOLJYNe5GN6ldIEB4f0uKNQSWPWrs2J7TOFHbUUKp3dQtKtnFYsZ6Uoh_Gqic_Qe9JmJApJ_2risIT_FUReEBx3A1ycdYIwIfqXMK2n4zbu_a1HpQDEtQqRX6_EiQzoJeuH9kWxh1qWDPMhu8VVEA"
+
+const RSNOKID: String = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSIsImV4cCI6MjAwMDAwMDAwMH0.IKG_zZos-atx52hiEfUb4o7ZL2SUNneS9BKZLncIVHYh5HHdnI0KiHEXdr9Qp9T7yH4UBD0lgQDhAx95oUUvTleVBQgu1jgu0Gyg540-tc0ZPm4Yl-j6D3b6yeGLE9Wp9yoTw5eZGzycYtJpqYYaGJaMpOQoMpUhek3u7WmXdz_I_O3QlmYv39S_jNKjc0rhOEwwEZqtIpmRy8y6WdRaGL6MVZD4KkswhHFgC0IaIpdtZkz2zWHMPn9ZA5eULIuDBv3alDeCNMKbyHnHBJGW8isMelLrNXmGPfi2SZeOJq1WQK28pqSO57eumy3oF37TX_av32wPR4p0zWNPPLE9Kg"
+
+const RSWRONGKID: String = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InIyIn0.eyJzdWIiOiJhbGljZSIsImV4cCI6MjAwMDAwMDAwMH0.fDAGcfZPrxg4I5M_Cmkbbpv1z0kiOaaVAGz1TTgyOMsXFZy6qOkPbBUCoEQ_4f8hsEQVHNbHR23Aro4xHrTdXQFqx9Qm6TcccckTi7SHT_GuEM9clRC94LM1oxU_H7TtvL3fZVKK6L39kaW9IDtuUO8jqEU6a23B6CDO3zEmabJcgai4nEQ5hldfZ7aOxCKDv__uy1esvQd1X_-fRBpOTuZYW498KbJK7vqvgezZy73qJBQHu4qN4c5QQDK65IefWw96ltbmKRQ8yP-uT2g7JqqkzXbbAi5XuUQM-6MAc-me8YuBIQChm4hULFw1tMyoD6zijXFPbl0Q3Q2QjuDVIA"
+
+const RSUNKNOWN: String = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6Inp6In0.eyJzdWIiOiJhbGljZSIsImV4cCI6MjAwMDAwMDAwMH0.XmYrsqXgid-S3QoweSiVjXuibg3BnqXYnC3MRjcFR_8EY9JS4DK4Z_yXr-O2nwgQ6ZJhJ6lJlUQsMT3ojHRqV9AhzMCRcDm-BZ9pvOmb6qbOmqLRBS0-gOsl4Yb4NyzISehGMm5tAXw9ngA60UkWdZR2qTNncPH16Shk8Mdlnx_9NkOXfra4Mepc3_ZySiIoUMD8feIqRTpVIrOPK92q5mqNkfYt9-vn__Tf8ohVRl3H7pG2xiuuMi0iw4_RslrSg_GinF1kivA3xCxBUslsEty3UPK6Ek975cnxBecBdheAHax9LR3i5cIhHrLhlyE-lew4YmfISxeaOFNjulx3uA"
+
+const ES: String = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6ImUxIn0.eyJzdWIiOiJhbGljZSIsImV4cCI6MjAwMDAwMDAwMH0.n_c2STbzf4QcWvxqScIMUmkJuNRgcjNst5hwcZgxgRrdpOA7AP1WR3wFOIohfJ8HGal_SxOYSbgGX352AXnx0Q"
+
+const ESNOKID: String = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSIsImV4cCI6MjAwMDAwMDAwMH0.fa-QFR-nhkOizGAz3-zXUEwUHkVqXE5dXOsYTDKEnsN-PXJvASopi0cxgQHc-n6gI0fBavj66E6d8SHN-RrnSQ"
+
+const ED: String = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImQxIn0.eyJzdWIiOiJhbGljZSIsImV4cCI6MjAwMDAwMDAwMH0._8iJdqBnGNzsIg-v0ttwXyR850_T7ptAbc4ZhlfVDdP6JghxKXguABfGbukrkLVIdQNc2uWFQ_nI0zJuYkacDg"
+
+const CONFUSED: String = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InIxIn0.eyJzdWIiOiJhbGljZSIsImV4cCI6MjAwMDAwMDAwMH0.cAU3B5UUKsNLzflYDhOWTIeM2b12NZfpJsb8TDcwpsk"
+
+const EXPIRED: String = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCIsImtpZCI6InIxIn0.eyJleHAiOjF9.QDbIzEtHT2vz5JLj44eNwKZAjiVrZRtq4Pp-PVl6Sz-rXr1-EYJhZjgCdTyBI0qrTMuHq2_f-0A_tNpBKAPKfO7yAc1XzuoBtaHt4jhB2bt5nxxXnPLvKDAiWXVS_k_6gvcXw59lw8e3uDt5aPErTNMs3Jaa9BSWKdOcQaCznpQ6J2tJMlthmZZ27pEEA14HkDApWkN8UV7Ny9ffCayEPJecfMe_5UoH41dfhgsSg33SIGZywziNOJAcxSHwlE7OTQv1Gzo-46Ux4VrYqNVFMYAp8Av2PpN5ChmzNAlacoNVxb_cvVQiv9p81rfbzvi2tTz8uZOGyXalI9byEj5kzw"
+
+const WEAK: String = "{\"keys\": [{\"kty\": \"RSA\", \"n\": \"qWmloPcfQ86lA_jy0VO1221b5yZkjX8fFz_ZAQXH2cWp0IeT2a8SUbSSkZc2d1wfimacL9WhuPjjF0CqG0aiswdYWPa-06buijqxIe_uhfTYDzaN16ca3xdttANtfXDumjc_pSGidFzFk8ZVVAOZ1mMJHnBX5I5mqyOyeMD-YN0\", \"e\": \"AQAB\", \"kid\": \"w\"}]}"
+
+const DUP: String = "{\"keys\": [{\"kty\": \"RSA\", \"n\": \"wFeYfHXXYhwWPUkvtj9C52kjeNYnNE9YKCVJ6Vsu9WJaamsIYpdMZHIekoCkrJdUmJMx6WOASlN5TYx92VnwWnwmNhdkOyLMRvVHwXtn0VUyGiSpoNT1A0ATKk-TDdbm7KwqYU58gQZT7tA6J8hiHRO6hrwecLc8P-eM8VlLoJViwK_4ZWVJ4GGqRGMWJZl_K-0HoXYo_tqeHrIg8Ghfre5OW9c7qV4zMJTG4JzgHXUAewVdgatMnODyGZrx2pgbDacXbPJmqkotjdtxtey2Yh-cHCR675BeMQ_7-vQBUuy0_mu9GotrK8sn1qSTOEcVIqzlzVrCClMvo5Cdwr00Fw\", \"e\": \"AQAB\", \"kid\": \"a\"}, {\"kty\": \"EC\", \"crv\": \"P-256\", \"x\": \"2FdX_85KvWj_5r_rsaZiPhRYyXYfD5MjKnuupabB3PY\", \"y\": \"b3HqtS0h40idwAh2q2ZuN5NLrAZxZql2y4QuwtuPems\", \"kid\": \"a\"}]}"
+
+const ENCONLY: String = "{\"keys\": [{\"kty\": \"RSA\", \"n\": \"wFeYfHXXYhwWPUkvtj9C52kjeNYnNE9YKCVJ6Vsu9WJaamsIYpdMZHIekoCkrJdUmJMx6WOASlN5TYx92VnwWnwmNhdkOyLMRvVHwXtn0VUyGiSpoNT1A0ATKk-TDdbm7KwqYU58gQZT7tA6J8hiHRO6hrwecLc8P-eM8VlLoJViwK_4ZWVJ4GGqRGMWJZl_K-0HoXYo_tqeHrIg8Ghfre5OW9c7qV4zMJTG4JzgHXUAewVdgatMnODyGZrx2pgbDacXbPJmqkotjdtxtey2Yh-cHCR675BeMQ_7-vQBUuy0_mu9GotrK8sn1qSTOEcVIqzlzVrCClMvo5Cdwr00Fw\", \"e\": \"AQAB\", \"use\": \"enc\"}]}"
+
+fn got(v: JwtVerifier, token: String) -> String = match v.verify(
+  token,
+  now: Clock.fake(1800000000000).now(),
+) {
+  Ok(claims) => "ok " + claims.get("sub").and_then(fn(s) => s.as_string()).or("-")
+  Err(e) => e.code()
+}
+
+fn refused(text: String) -> String = match JwtKeySet.from_jwks(text) {
+  Ok(s) => "accepted ${s.len()} keys"
+  Err(e) => e.code()
+}
+
+// `token` with the first character of its signature changed.
+fn tampered(token: String) -> String {
+  let parts = token.split(".")
+  let first = if parts[2].starts_with("A") { "B" } else { "A" }
+  "${parts[0]}.${parts[1]}.${first}${parts[2].slice(1, parts[2].len())}"
+}
+
+fn with_keys(inout t: Checks, set: JwtKeySet) {
+  t.eq(set.len(), want: 4, what: "the encryption and HMAC keys are left out")
+  let rs = JwtVerifier.public(RS256, keys: set)
+  let es = JwtVerifier.public(ES256, keys: set)
+  let ed = JwtVerifier.public(EdDSA, keys: set)
+  t.eq(got(rs, token: RS), want: "ok alice", what: "RS256, kid r1")
+  t.eq(got(rs, token: RS2), want: "ok alice", what: "RS256, kid r2")
+  t.eq(got(es, token: ES), want: "ok alice", what: "ES256")
+  t.eq(got(es, token: ESNOKID), want: "ok alice", what: "one ES256 key needs no kid")
+  t.eq(got(ed, token: ED), want: "ok alice", what: "EdDSA")
+  t.eq(got(rs, token: RSNOKID), want: "jwt.unknown_key", what: "two RS256 keys and no kid")
+  t.eq(got(rs, token: RSUNKNOWN), want: "jwt.unknown_key", what: "unknown kid")
+  t.eq(got(rs, token: RSWRONGKID), want: "jwt.signature", what: "the kid of another key")
+  t.eq(got(rs, token: tampered(RS)), want: "jwt.signature", what: "RS256 tampered")
+  t.eq(got(es, token: tampered(ES)), want: "jwt.signature", what: "ES256 tampered")
+  t.eq(got(ed, token: tampered(ED)), want: "jwt.signature", what: "EdDSA tampered")
+  t.eq(got(rs, token: EXPIRED), want: "jwt.expired", what: "claims are still checked")
+  // The algorithm is the verifier's.
+  t.eq(got(rs, token: ES), want: "jwt.algorithm", what: "ES256 token at an RS256 verifier")
+  t.eq(got(es, token: ED), want: "jwt.algorithm", what: "EdDSA token at an ES256 verifier")
+  t.eq(got(rs, token: CONFUSED), want: "jwt.algorithm", what: "HS256 keyed with the public key")
+  let hs = JwtVerifier.new(HS256, key: Bytes.from_text(PEM))
+  t.eq(got(hs, token: RS), want: "jwt.algorithm", what: "RS256 token at an HS256 verifier")
+  t.eq(
+    got(JwtVerifier.new(RS256, key: Bytes.from_text(PEM)), token: RS),
+    want: "jwt.bad_key",
+    what: "RS256 without public keys",
+  )
+  t.eq(
+    got(rs.with_key(Bytes.from_text(PEM)), token: RS),
+    want: "jwt.bad_key",
+    what: "an HMAC key on a public verifier",
+  )
+  t.eq(
+    got(JwtVerifier.public(HS256, keys: set), token: CONFUSED),
+    want: "jwt.bad_key",
+    what: "HMAC with public keys",
+  )
+  t.that(
+    jwt_sign(JsonObj(fields: []), key: Bytes.zeros(64), alg: RS256).is_err(),
+    what: "no RS256 signing",
+  )
+}
+
+pub fn run_public_keys(inout t: Checks) -> Unit {
+  match JwtKeySet.from_jwks(JWKS) {
+    Ok(set) => with_keys(inout t, set: set)
+    Err(e) => t.that(false, what: e.message())
+  }
+  // One key from PEM, without a kid: the token's kid is not needed to find it.
+  match PublicKey.from_pem(PEM) {
+    Ok(key) => {
+      let v = JwtVerifier.public(RS256, keys: JwtKeySet.new().with_key(key, kid: None))
+      t.eq(got(v, token: RS), want: "ok alice", what: "PEM key, token with kid")
+      t.eq(got(v, token: RSNOKID), want: "ok alice", what: "PEM key, token without kid")
+      t.eq(
+        got(JwtVerifier.public(ES256, keys: JwtKeySet.new().with_key(key, kid: None)), token: ES),
+        want: "jwt.bad_key",
+        what: "an RSA key for ES256",
+      )
+    }
+    Err(e) => t.that(false, what: e.message())
+  }
+  t.eq(refused(WEAK), want: "jwt.bad_key", what: "a 1024-bit key")
+  t.eq(refused(DUP), want: "jwt.bad_key", what: "a kid twice")
+  t.eq(refused(ENCONLY), want: "jwt.bad_key", what: "no signature key")
+  t.eq(refused("{}"), want: "jwt.bad_key", what: "no keys")
+}
