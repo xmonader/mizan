@@ -95,10 +95,10 @@ pub fn build_static_lib(p: &Program, out: &Path, opt: u8, exports: &[String]) ->
         let mut objs = vec![o1.clone()];
         if opt == 0 {
             run(Command::new(&clang).args(["-c", "-O0", "-w", "-o"]).arg(&o1).arg(&ll), &clang)?;
-            run(Command::new(&clang).args(["-c", "-O0", "-w", "-std=c11", "-o"]).arg(&o2).arg(&c), &clang)?;
+            run(Command::new(&clang).args(["-c", "-O0", "-w", "-std=c11", "-ffp-contract=off", "-o"]).arg(&o2).arg(&c), &clang)?;
             objs.push(o2.clone());
         } else {
-            run(Command::new(&clang).args(["-S", "-emit-llvm", &o, "-w", "-std=c11", "-o"]).arg(&rt).arg(&c), &clang)?;
+            run(Command::new(&clang).args(["-S", "-emit-llvm", &o, "-w", "-std=c11", "-ffp-contract=off", "-o"]).arg(&rt).arg(&c), &clang)?;
             run(Command::new(&link).arg(&ll).arg(&rt).arg("-o").arg(&bc), &link)?;
             let keep = format!("-internalize-public-api-list={}", exports.join(","));
             run(Command::new(&optt).arg(format!("-passes=internalize,default<O{opt}>")).arg(&keep).arg(&bc).arg("-o").arg(&bc), &optt)?;
@@ -183,9 +183,9 @@ pub fn build_executable(p: &Program, out: &Path, opt: u8, libs: &[String]) -> Re
     let mut fin = Command::new(&clang);
     let r = (|| {
         if opt == 0 {
-            fin.arg("-O0").arg("-w").arg("-std=c11").arg("-o").arg(out).arg(&ll).arg(&c);
+            fin.arg("-O0").arg("-w").arg("-std=c11").arg("-ffp-contract=off").arg("-o").arg(out).arg(&ll).arg(&c);
         } else {
-            run(Command::new(&clang).args(["-S", "-emit-llvm", &o, "-w", "-std=c11", "-o"]).arg(&rt).arg(&c), &clang)?;
+            run(Command::new(&clang).args(["-S", "-emit-llvm", &o, "-w", "-std=c11", "-ffp-contract=off", "-o"]).arg(&rt).arg(&c), &clang)?;
             run(Command::new(&link).arg(&ll).arg(&rt).arg("-o").arg(&bc), &link)?;
             run(Command::new(&optt).arg(&o).arg(&bc).arg("-o").arg(&bc), &optt)?;
             fin.arg(&o).arg("-o").arg(out).arg(&bc);

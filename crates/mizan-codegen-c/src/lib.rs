@@ -364,7 +364,7 @@ pub fn build_static_lib(c: &str, out: &Path, cc: &str, release: bool) -> Result<
     let c_path = out.with_extension("mz.c");
     let o_path = out.with_extension("mz.o");
     std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
-    let r = Command::new(cc).arg("-std=c11").arg(if release { "-O2" } else { "-O1" }).arg("-c").arg("-o").arg(&o_path).arg(&c_path).output();
+    let r = Command::new(cc).arg("-std=c11").arg("-ffp-contract=off").arg(if release { "-O2" } else { "-O1" }).arg("-c").arg("-o").arg(&o_path).arg(&c_path).output();
     let _ = std::fs::remove_file(&c_path);
     let o = r.map_err(|e| format!("cannot run the C compiler `{cc}`: {e}"))?;
     if !o.status.success() {
@@ -390,7 +390,7 @@ pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs:
     let c_path = out.with_extension("mz.c");
     std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
     let mut cmd = Command::new(cc);
-    cmd.arg("-std=c11").arg(if release { "-O2" } else { "-O1" }).arg("-o").arg(out).arg(&c_path);
+    cmd.arg("-std=c11").arg("-ffp-contract=off").arg(if release { "-O2" } else { "-O1" }).arg("-o").arg(out).arg(&c_path);
     if uses_tls(c) {
         cmd.args(tls_link_args()?);
     }
@@ -455,7 +455,7 @@ pub fn build_wasm(c: &str, out: &Path, clang: &str, release: bool) -> Result<(),
         write(&dir.join("prog.c"), c)?;
         write(&dir.join("libc.c"), WASM_LIBC_C)?;
         let mut cmd = Command::new(clang);
-        cmd.arg("--target=wasm32-wasi").arg("-std=c11").arg(if release { "-O2" } else { "-O1" });
+        cmd.arg("--target=wasm32-wasi").arg("-std=c11").arg("-ffp-contract=off").arg(if release { "-O2" } else { "-O1" });
         cmd.args(["-nostdlib", "-ffreestanding", "-fno-exceptions", "-w"]).arg("-isystem").arg(&inc);
         cmd.args(["-Wl,-z,stack-size=33554432", "-Wl,--gc-sections"]);
         if release {
