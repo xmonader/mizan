@@ -1,0 +1,276 @@
+// web.form: `application/x-www-form-urlencoded` and `multipart/form-data` (RFC 7578) bodies,
+// within limits.
+module form
+
+import reply.{WebError, media_type}
+import std.encoding.{Percent}
+import std.http.{Request}
+
+pub record FormLimits {
+  // Fields and files together.
+  max_parts: Int
+  // The value of one field that is not a file.
+  max_field_bytes: Int
+  max_file_bytes: Int
+}
+
+impl FormLimits {
+  pub fn new() -> FormLimits = FormLimits(
+    max_parts: 100,
+    max_field_bytes: 65536,
+    max_file_bytes: 1048576,
+  )
+}
+
+pub record FormFile {
+  field: String
+  // As the client named it: not a safe path (`safe_file_name`).
+  filename: String
+  // What the client says it is.
+  content_type: String
+  data: Bytes
+}
+
+pub record Form {
+  fields: List[(String, String)]
+  files: List[FormFile]
+}
+
+impl Form {
+  pub fn get(self, name: String) -> Option[String] {
+    for f in self.fields {
+      if f.0 == name { return Some(f.1) }
+    }
+    None
+  }
+
+  pub fn get_all(self, name: String) -> List[String] {
+    var out: List[String] = []
+    for f in self.fields {
+      if f.0 == name { out.push(f.1) }
+    }
+    out
+  }
+
+  pub fn file(self, name: String) -> Option[FormFile] = self.files.find(fn(f) => f.field == name)
+
+  // The field, or a 400 that names it.
+  pub fn require(self, name: String) -> Result[String, WebError] = match self.get(name) {
+    Some(v) => Ok(v)
+    None => Err(WebError.bad("form field `" + name + "` is required"))
+  }
+}
+
+// The last component of a file name, with only letters, digits, `.`, `_` and `-`, not starting
+// with a dot, at most 100 characters; `file` when nothing is left.
+pub fn safe_file_name(name: String) -> String {
+  let parts = name.replace("\\", "/").split("/")
+  let last = parts[parts.len() - 1]
+  var out: List[Int] = []
+  for c in last.codes() {
+    let word = c >= 97 and c <= 122 or c >= 65 and c <= 90 or c >= 48 and c <= 57
+    let fine = word or c == 95 or c == 45 or c == 46 and not out.is_empty()
+    if out.len() < 100 { if fine { out.push(c) } else if not out.is_empty() { out.push(95) } }
+  }
+  if out.is_empty() { "file" } else { String.from_codes(out) }
+}
+
+// The fields of the body: 415 for another content type, 400 for a malformed body, 413 over a
+// limit.
+pub fn parse_form(req: Request, limits: FormLimits) -> Result[Form, WebError] {
+  let kind = media_type(req)
+  if kind == "application/x-www-form-urlencoded" { return urlencoded(req.body, limits: limits) }
+  if kind == "multipart/form-data" {
+    let boundary = match parameter(req.header("content-type").or(""), name: "boundary") {
+      Some(b) => b
+      None => return Err(WebError.bad("multipart without a boundary"))
+    }
+    if boundary.is_empty() or boundary.len() > 70 { return Err(WebError.bad("bad boundary")) }
+    return multipart(req.body, boundary: boundary, limits: limits)
+  }
+  Err(WebError(status: 415, message: "expected a form"))
+}
+
+fn too_large(what: String) -> WebError = WebError(status: 413, message: what)
+
+fn form_decode(s: String) -> Result[String, WebError] = match Percent.decode(s.replace("+", " ")) {
+  Ok(t) => Ok(t)
+  Err(_) => Err(WebError.bad("bad percent encoding in the form"))
+}
+
+fn urlencoded(body: Bytes, limits: FormLimits) -> Result[Form, WebError] {
+  let text = match body.to_text() {
+    Ok(t) => t
+    Err(_) => return Err(WebError.bad("the form is not UTF-8"))
+  }
+  var fields: List[(String, String)] = []
+  for pair in text.split("&") {
+    if not pair.is_empty() {
+      if fields.len() >= limits.max_parts { return Err(too_large("too many form fields")) }
+      // Encoded text is at most three times as long as what it stands for.
+      if pair.len() > 3 * limits.max_field_bytes + 600 {
+        return Err(too_large("a form field is too large"))
+      }
+      let i = pair.index_of("=").or(pair.len())
+      let name = form_decode(pair.slice(0, i))?
+      let value = if i == pair.len() { "" } else { form_decode(pair.slice(i + 1, pair.len()))? }
+      if Bytes.from_text(value).len() > limits.max_field_bytes {
+        return Err(too_large("a form field is too large"))
+      }
+      fields.push((name, value))
+    }
+  }
+  Ok(Form(fields: fields, files: []))
+}
+
+// The value of `; name=value` in a header, quoted or not.
+pub fn parameter(header: String, name: String) -> Option[String] {
+  let cs = header.codes()
+  let n = cs.len()
+  var i = 0
+  // Past the value proper.
+  while i < n {
+    if cs[i] == 59 { break }
+    i += 1
+  }
+  while i < n {
+    // At a `;`.
+    i += 1
+    var key: List[Int] = []
+    while i < n {
+      if cs[i] == 61 or cs[i] == 59 { break }
+      key.push(cs[i])
+      i += 1
+    }
+    var value: List[Int] = []
+    if i < n {
+      if cs[i] == 61 {
+        i += 1
+        if i < n and cs[i] == 34 {
+          i += 1
+          while i < n {
+            if cs[i] == 34 { break }
+            if cs[i] == 92 and i + 1 < n { i += 1 }
+            value.push(cs[i])
+            i += 1
+          }
+          if i == n { return None }
+          while i < n {
+            if cs[i] == 59 { break }
+            i += 1
+          }
+        } else {
+          while i < n {
+            if cs[i] == 59 { break }
+            value.push(cs[i])
+            i += 1
+          }
+        }
+      }
+    }
+    if String.from_codes(key).trim().to_lower() == name {
+      return Some(String.from_codes(value).trim())
+    }
+  }
+  None
+}
+
+// Where `what` next begins in `b` at or after `from`, or -1. `what` is short.
+fn find(b: Bytes, what: Bytes, from: Int) -> Int {
+  let n = b.len()
+  let m = what.len()
+  let first = what[0]
+  var i = from
+  while i + m <= n {
+    if b[i] == first {
+      var j = 1
+      while j < m {
+        if b[i + j] != what[j] { break }
+        j += 1
+      }
+      if j == m { return i }
+    }
+    i += 1
+  }
+  -1
+}
+
+const MAX_PART_HEADERS: Int = 4096
+
+fn multipart(body: Bytes, boundary: String, limits: FormLimits) -> Result[Form, WebError] {
+  let bad = WebError.bad("malformed multipart body")
+  let opening = Bytes.from_text("--" + boundary)
+  let delimiter = Bytes.from_text("\r\n--" + boundary)
+  let blank = Bytes.from_text("\r\n\r\n")
+  var fields: List[(String, String)] = []
+  var files: List[FormFile] = []
+  // The first delimiter, at the start or after a preamble.
+  var at = if body.starts_with(opening) {
+    opening.len()
+  } else {
+    let i = find(body, what: delimiter, from: 0)
+    if i < 0 { return Err(bad) }
+    i + delimiter.len()
+  }
+  while true {
+    if at + 2 > body.len() { return Err(bad) }
+    // `--` closes the body.
+    if body[at] == 45 and body[at + 1] == 45 { return Ok(Form(fields: fields, files: files)) }
+    if body[at] != 13 or body[at + 1] != 10 { return Err(bad) }
+    at += 2
+    if fields.len() + files.len() >= limits.max_parts { return Err(too_large("too many parts")) }
+    // The headers of the part end at the first blank line.
+    let head_end = find(body, what: blank, from: at)
+    if head_end < 0 { return Err(bad) }
+    if head_end - at > MAX_PART_HEADERS { return Err(too_large("part headers too large")) }
+    let head = match body.slice(at, head_end).to_text() {
+      Ok(t) => t
+      Err(_) => return Err(bad)
+    }
+    var disposition = ""
+    var content_type = "text/plain"
+    for line in head.split("\r\n") {
+      let colon = line.index_of(":").or(-1)
+      if colon < 0 { return Err(bad) }
+      let name = line.slice(0, colon).to_lower()
+      let value = line.slice(colon + 1, line.len()).trim()
+      if name == "content-disposition" {
+        if not disposition.is_empty() { return Err(bad) }
+        disposition = value
+      }
+      if name == "content-type" { content_type = value }
+    }
+    if disposition.split(";")[0].trim().to_lower() != "form-data" { return Err(bad) }
+    let name = match parameter(disposition, name: "name") {
+      Some(v) => v
+      None => return Err(bad)
+    }
+    let start = head_end + 4
+    let end = find(body, what: delimiter, from: start)
+    if end < 0 { return Err(bad) }
+    match parameter(disposition, name: "filename") {
+      Some(filename) => {
+        if end - start > limits.max_file_bytes { return Err(too_large("a file is too large")) }
+        files.push(
+          FormFile(
+            field: name,
+            filename: filename,
+            content_type: content_type,
+            data: body.slice(start, end),
+          ),
+        )
+      }
+      None => {
+        if end - start > limits.max_field_bytes {
+          return Err(too_large("a form field is too large"))
+        }
+        match body.slice(start, end).to_text() {
+          Ok(value) => fields.push((name, value))
+          Err(_) => return Err(WebError.bad("a form field is not UTF-8"))
+        }
+      }
+    }
+    at = end + delimiter.len()
+  }
+  Err(bad)
+}

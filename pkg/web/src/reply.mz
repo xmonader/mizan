@@ -1,0 +1,90 @@
+// web.reply: errors that become answers, and JSON in and out.
+module reply
+
+import std.http.{Request, Response}
+import std.json.{Json}
+
+// What to tell the client: a status and a message that is safe for it to see.
+pub record WebError {
+  status: Int
+  message: String
+}
+
+impl WebError {
+  pub fn bad(message: String) -> WebError = WebError(status: 400, message: message)
+
+  // `{"error": message}` with the status.
+  pub fn response(self) -> Response = Response.json(
+    self.status,
+    body: JsonObj(fields: [("error", JsonStr(s: self.message))]),
+  )
+}
+
+// The response of a handler written with `?`:
+// `router.get("/x", handler: fn(req) => reply(x(req)))`.
+pub fn reply(result: Result[Response, WebError]) -> Response = match result {
+  Ok(r) => r
+  Err(e) => e.response()
+}
+
+// The media type of the request, in lower case, without its parameters.
+pub fn media_type(req: Request) -> String {
+  let value = req.header("content-type").or("")
+  value.split(";")[0].trim().to_lower()
+}
+
+// The body as JSON: 415 unless it is declared as JSON (which no cross-site form can do), 400
+// when it is not.
+pub fn read_json(req: Request) -> Result[Json, WebError] {
+  let kind = media_type(req)
+  if kind != "application/json" and not kind.ends_with("+json") {
+    return Err(WebError(status: 415, message: "expected application/json"))
+  }
+  match req.body_json() {
+    Ok(v) => Ok(v)
+    Err(e) => Err(WebError.bad(e.message()))
+  }
+}
+
+// A string member of a JSON object, at most `max` characters.
+pub fn json_string(body: Json, name: String, max: Int) -> Result[String, WebError] {
+  match body.get(name) {
+    Some(JsonStr(s: s)) => if s.len() > max {
+      Err(WebError.bad("`" + name + "` is longer than ${max} characters"))
+    } else {
+      Ok(s)
+    }
+    _ => Err(WebError.bad("`" + name + "` must be a string"))
+  }
+}
+
+pub fn json_int(body: Json, name: String) -> Result[Int, WebError] {
+  match body.get(name) {
+    Some(JsonInt(n: n)) => Ok(n)
+    _ => Err(WebError.bad("`" + name + "` must be an integer"))
+  }
+}
+
+// 303 to `location`. A location with a line break or another control character is a 400, not a
+// second header.
+pub fn see_other(location: String) -> Response {
+  let empty = Response.empty(303)
+  match empty.headers.try_with_field("location", value: location) {
+    Ok(headers) => Response(status: 303, headers: headers, body: Bytes.empty())
+    Err(_) => WebError.bad("invalid redirect target").response()
+  }
+}
+
+// Whether `target` is a path on this site, fit for a redirect taken from a request.
+pub fn is_local_path(target: String) -> Bool = target.starts_with("/") and not target.starts_with(
+  "//",
+) and not target.contains("\\") and no_controls(
+  target,
+)
+
+fn no_controls(s: String) -> Bool {
+  for c in s.codes() {
+    if c < 32 or c == 127 { return false }
+  }
+  true
+}

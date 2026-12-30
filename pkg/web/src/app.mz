@@ -1,0 +1,49 @@
+// web.app: handlers, middleware and the adapter that serves them.
+module app
+
+import std.http.{Request, Response, HttpStreamHandler, HttpExchange}
+
+pub type Handler = fn(Request) -> Response
+
+// Takes the next handler and gives a handler around it.
+pub type Middleware = fn(Handler) -> Handler
+
+// `handler` inside every layer; the first of `layers` is the outermost.
+pub fn wrap(handler: Handler, layers: List[Middleware]) -> Handler {
+  var out = handler
+  for layer in layers.reversed() {
+    out = layer(out)
+  }
+  out
+}
+
+// What `HttpServer.serve_stream` takes: like `serve`, and `client_ip` works.
+pub record App {
+  handler: Handler
+}
+
+impl HttpStreamHandler for App {
+  fn handle(self, inout exchange: HttpExchange) {
+    match exchange.body() {
+      Ok(body) => {
+        var req = exchange.request
+        req.body = body
+        // `params` never comes from the client, so this cannot be forged.
+        req.params["@peer"] = exchange.peer_addr()
+        let handler = self.handler
+        let _sent = exchange.respond(handler(req))
+      }
+      // The server answers 408 or 413.
+      Err(_) => ()
+    }
+  }
+}
+
+// The address of the other end without its port; `""` when not served through `App`. Behind a
+// reverse proxy this is the proxy's.
+pub fn client_ip(req: Request) -> String {
+  let peer = req.params.get("@peer").or("")
+  let parts = peer.split(":")
+  if parts.len() < 2 { return peer }
+  parts.take(parts.len() - 1).join(":")
+}

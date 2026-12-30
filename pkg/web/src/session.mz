@@ -1,0 +1,205 @@
+// web.session: sessions kept in a signed cookie, and CSRF protection for them.
+//
+// The data travels with the client: it can be read there (do not put secrets in it) but not
+// changed. Nothing is stored on the server, so a session cannot be revoked before it expires:
+// keep `ttl` short, or keep a list of revoked ids.
+module session
+
+import app.{Handler, Middleware}
+import cookie.{Cookie, CookieSigner, SameSite, cookie_values, set_cookie}
+import form.{parse_form, FormLimits, Form}
+import reply.{WebError}
+import std.crypto.{Hmac, Crypto}
+import std.encoding.{Hex}
+import std.http.{Request, Response}
+import std.json.{Json}
+import std.time.{Clock, Instant}
+
+pub record Session {
+  // Random, new with every `start`: give a fresh session at login.
+  id: String
+  data: Map[String, String]
+  // Seconds since 1970.
+  expires: Int
+}
+
+impl Session {
+  pub fn get(self, name: String) -> Option[String] = self.data.get(name)
+
+  pub fn with_value(self, name: String, value: String) -> Session {
+    var data = self.data
+    data[name] = value
+    Session(id: self.id, data: data, expires: self.expires)
+  }
+}
+
+pub record Sessions {
+  signer: CookieSigner
+  clock: Clock
+  random: SecureRandom
+  ttl: Duration
+  cookie: String
+  secure: Bool
+  same_site: SameSite
+}
+
+impl Sessions {
+  // Sessions of 12 hours in a cookie `__Host-session` (`Secure; HttpOnly; SameSite=Lax`), which
+  // a browser takes only over HTTPS (or from localhost).
+  pub fn new(key: Bytes, clock: Clock, random: SecureRandom) -> Sessions
+    requires key.len() >= 32
+  = Sessions(
+    signer: CookieSigner.new(key),
+    clock: clock,
+    random: random,
+    ttl: 720.minutes,
+    cookie: "__Host-session",
+    secure: true,
+    same_site: SameSiteLax,
+  )
+
+  pub fn with_ttl(self, ttl: Duration) -> Sessions {
+    var out = self
+    out.ttl = ttl
+    out
+  }
+
+  // For a site served over plain HTTP, such as a test on the loopback.
+  pub fn insecure(self) -> Sessions {
+    var out = self
+    out.secure = false
+    out.cookie = "session"
+    out
+  }
+
+  fn now(self) -> Int = self.clock.now().unix_millis / 1000
+
+  // A new, empty session.
+  pub fn start(self) -> Session = Session(
+    id: self.random.token_hex(16),
+    data: Map.empty(),
+    expires: self.now() + self.ttl.to_millis() / 1000,
+  )
+
+  // The session of the request: one with a good signature that has not expired.
+  pub fn load(self, req: Request) -> Option[Session] {
+    for sealed in cookie_values(req, name: self.cookie) {
+      match self.signer.open(self.cookie, sealed: sealed) {
+        Some(bytes) => match decode_session(bytes) {
+          Some(s) => if s.expires > self.now() { return Some(s) }
+          None => ()
+        }
+        None => ()
+      }
+    }
+    None
+  }
+
+  // `resp` setting the cookie to `session`. A session that would not fit in a cookie is a 500.
+  pub fn save(self, resp: Response, session: Session) -> Response {
+    var fields: List[(String, Json)] = []
+    for e in session.data.entries() {
+      fields.push((e.0, JsonStr(s: e.1)))
+    }
+    let payload = JsonObj(
+      fields: [
+        ("i", JsonStr(s: session.id)),
+        ("e", JsonInt(n: session.expires)),
+        ("d", JsonObj(fields: fields)),
+      ],
+    )
+    let sealed = self.signer.seal(self.cookie, value: Bytes.from_text(payload.stringify()))
+    if sealed.len() > 4000 {
+      return WebError(status: 500, message: "the session is too large").response()
+    }
+    var c = Cookie.new(self.cookie, value: sealed)
+    c.secure = self.secure
+    c.same_site = self.same_site
+    let left = session.expires - self.now()
+    c.max_age = Some(if left > 0 { left } else { 0 })
+    set_cookie(resp, cookie: c)
+  }
+
+  // `resp` removing the cookie. A copy of it kept elsewhere stays good until it expires.
+  pub fn clear(self, resp: Response) -> Response {
+    var c = Cookie.new(self.cookie, value: "")
+    c.secure = self.secure
+    c.same_site = self.same_site
+    c.max_age = Some(0)
+    set_cookie(resp, cookie: c)
+  }
+
+  // The token a page sends back with requests that change something: in the header
+  // `x-csrf-token` or the form field `_csrf`. It belongs to this session only.
+  pub fn csrf_token(self, session: Session) -> String = Hex.encode(
+    Hmac.sha256(self.signer.keys[0], data: Bytes.from_text("csrf=" + session.id)),
+  )
+
+  fn csrf_ok(self, req: Request, session: Session) -> Bool {
+    var given = req.header("x-csrf-token").or("")
+    if given.is_empty() {
+      match parse_form(req, limits: FormLimits.new()) {
+        Ok(f) => { given = f.get("_csrf").or("") }
+        Err(_) => ()
+      }
+    }
+    Crypto.constant_time_eq(Bytes.from_text(given), b: Bytes.from_text(self.csrf_token(session)))
+  }
+
+  // Refuses (403) requests with methods other than GET, HEAD, OPTIONS and TRACE that another
+  // site could have made a browser send: those the browser marks as cross-site or that carry a
+  // foreign `Origin`, and those with a session but without its token.
+  pub fn csrf(self) -> Middleware = fn(next) => fn(req) => if self.forged(req) {
+    WebError(status: 403, message: "cross-site request refused").response()
+  } else {
+    next(req)
+  }
+
+  fn forged(self, req: Request) -> Bool {
+    let m = req.method
+    if m == "GET" or m == "HEAD" or m == "OPTIONS" or m == "TRACE" { return false }
+    if req.header("sec-fetch-site").or("") == "cross-site" { return true }
+    let host = req.header("host").or("").to_lower()
+    match req.header("origin") {
+      Some(o) => {
+        let origin = o.to_lower()
+        if origin != "http://" + host and origin != "https://" + host { return true }
+      }
+      None => ()
+    }
+    match self.load(req) {
+      Some(s) => not self.csrf_ok(req, session: s)
+      None => false
+    }
+  }
+}
+
+fn decode_session(bytes: Bytes) -> Option[Session] {
+  let text = match bytes.to_text() {
+    Ok(t) => t
+    Err(_) => return None
+  }
+  let json = match Json.parse(text) {
+    Ok(v) => v
+    Err(_) => return None
+  }
+  let id = match json.get("i") {
+    Some(JsonStr(s: s)) => s
+    _ => return None
+  }
+  let expires = match json.get("e") {
+    Some(JsonInt(n: n)) => n
+    _ => return None
+  }
+  var data: Map[String, String] = Map.empty()
+  match json.get("d") {
+    Some(JsonObj(fields: fields)) => for f in fields {
+      match f.1 {
+        JsonStr(s: s) => { data[f.0] = s }
+        _ => return None
+      }
+    }
+    _ => return None
+  }
+  Some(Session(id: id, data: data, expires: expires))
+}

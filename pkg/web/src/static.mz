@@ -1,0 +1,214 @@
+// web.static: files from one directory, with entity tags, byte ranges and content types.
+//
+// Give it a capability narrowed to that directory: `sys.fs.under("public").read_only()`. The
+// capability refuses `..`, absolute paths and links that lead out; the names are checked here as
+// well, and hidden files are not served.
+module static
+
+import std.crypto.{Sha256}
+import std.encoding.{Hex}
+import std.fs.{FileInfo}
+import std.path.{Path}
+import std.http.{Request, Response, HttpHeaders}
+
+pub record StaticFiles {
+  files: FsRead
+  // Larger files are answered 404: each is read whole.
+  max_bytes: Int
+  cache_control: String
+  // Served for a directory, `""` to serve none.
+  index: String
+}
+
+impl StaticFiles {
+  pub fn new(files: FsRead) -> StaticFiles = StaticFiles(
+    files: files,
+    max_bytes: 16777216,
+    cache_control: "no-cache",
+    index: "index.html",
+  )
+
+  // The answer for `path`, the part of the URL below the files' route, percent-decoded:
+  // `router.get("/static/*path", handler: fn(req) => site.serve(req, path: req.param("path").or("")))`.
+  pub fn serve(self, req: Request, path: String) -> Response {
+    if req.method != "GET" and req.method != "HEAD" {
+      return Response.text(405, body: "method not allowed\n").with_header(
+        "allow",
+        value: "GET, HEAD",
+      )
+    }
+    let found = match self.locate(path) {
+      Some(p) => p
+      None => return not_found()
+    }
+    let size = match self.files.metadata(Path.from(found)) {
+      Ok(info) => if info.is_dir { return not_found() } else { info.size }
+      Err(_) => return not_found()
+    }
+    if size > self.max_bytes { return not_found() }
+    let data = match self.files.read_bytes(Path.from(found)) {
+      Ok(b) => b
+      Err(_) => return not_found()
+    }
+    self.answer(req, data: data, content_type: content_type_of(found))
+  }
+
+  // The file to read, if the path may name one.
+  fn locate(self, path: String) -> Option[String] {
+    if path.len() > 1024 { return None }
+    var parts: List[String] = []
+    let all = path.split("/")
+    for i in 0..<all.len() {
+      let p = all[i]
+      if p.is_empty() {
+        // Only the trailing slash of a directory.
+        if i + 1 != all.len() { return None }
+      } else if not safe_segment(p) {
+        return None
+      } else {
+        parts.push(p)
+      }
+    }
+    var out = parts.join("/")
+    let directory = out.is_empty() or path.ends_with("/") or (match self.files.metadata(
+      Path.from(out),
+    ) {
+      Ok(info) => info.is_dir
+      Err(_) => false
+    })
+    if directory {
+      if self.index.is_empty() { return None }
+      out = if out.is_empty() { self.index } else { out + "/" + self.index }
+    }
+    Some(out)
+  }
+
+  fn answer(self, req: Request, data: Bytes, content_type: String) -> Response {
+    let tag = "\"" + Hex.encode(Sha256.hash(data).take(16)) + "\""
+    var headers = HttpHeaders.empty().with_field("etag", value: tag).with_field(
+      "cache-control",
+      value: self.cache_control,
+    ).with_field(
+      "accept-ranges",
+      value: "bytes",
+    ).with_field(
+      "x-content-type-options",
+      value: "nosniff",
+    )
+    if matches_tag(req, name: "if-none-match", tag: tag) {
+      return Response(status: 304, headers: headers, body: Bytes.empty())
+    }
+    headers = headers.with_field("content-type", value: content_type)
+    let wanted = req.header("range").or("")
+    let current = match req.header("if-range") {
+      Some(v) => v == tag
+      None => true
+    }
+    if req.method == "GET" and current and not wanted.is_empty() {
+      match parse_range(wanted, size: data.len()) {
+        RangeNone => ()
+        RangeBad => {
+          headers = headers.with_field("content-range", value: "bytes */${data.len()}")
+          return Response(status: 416, headers: headers, body: Bytes.empty())
+        }
+        RangeOk(first: first, last: last) => {
+          headers = headers.with_field(
+            "content-range",
+            value: "bytes ${first}-${last}/${data.len()}",
+          )
+          return Response(status: 206, headers: headers, body: data.slice(first, last + 1))
+        }
+      }
+    }
+    Response(status: 200, headers: headers, body: data)
+  }
+}
+
+fn not_found() -> Response = Response.text(404, body: "not found\n")
+
+// No `..`, hidden name, backslash, colon or control character.
+fn safe_segment(s: String) -> Bool {
+  if s.starts_with(".") or s.len() > 255 { return false }
+  for c in s.codes() {
+    if c < 32 or c == 127 or c == 92 or c == 58 { return false }
+  }
+  true
+}
+
+// Whether a tag listed in `name` is `tag`, compared weakly (RFC 9110 section 13.1.2).
+fn matches_tag(req: Request, name: String, tag: String) -> Bool {
+  for value in req.headers.get_all(name) {
+    for part in value.split(",") {
+      let t = part.trim()
+      if t == "*" or t == tag or t == "W/" + tag { return true }
+    }
+  }
+  false
+}
+
+pub enum ByteRange {
+  // No single byte range: answer the whole.
+  RangeNone
+  // None of it exists: 416.
+  RangeBad
+  RangeOk(first: Int, last: Int)
+}
+
+fn digits(s: String) -> Int {
+  let cs = s.codes()
+  if cs.is_empty() or cs.len() > 15 { return -1 }
+  var n = 0
+  for c in cs {
+    if c < 48 or c > 57 { return -1 }
+    n = n * 10 + (c - 48)
+  }
+  n
+}
+
+// `bytes=a-b`, `bytes=a-` or `bytes=-n` against a file of `size` bytes. Several ranges at once
+// are not served: the whole file is.
+pub fn parse_range(header: String, size: Int) -> ByteRange {
+  if not header.starts_with("bytes=") { return RangeNone }
+  let spec = header.slice(6, header.len()).trim()
+  let parts = spec.split("-")
+  if parts.len() != 2 or spec.contains(",") { return RangeNone }
+  if parts[0].is_empty() {
+    let n = digits(parts[1])
+    if n < 0 { return RangeNone }
+    if n == 0 or size == 0 { return RangeBad }
+    return RangeOk(first: if n > size { 0 } else { size - n }, last: size - 1)
+  }
+  let first = digits(parts[0])
+  if first < 0 { return RangeNone }
+  let last = if parts[1].is_empty() { size - 1 } else { digits(parts[1]) }
+  if not parts[1].is_empty() and (last < 0 or last < first) { return RangeNone }
+  if first >= size { return RangeBad }
+  RangeOk(first: first, last: if last >= size { size - 1 } else { last })
+}
+
+pub fn content_type_of(path: String) -> String {
+  let parts = path.split(".")
+  let ext = if parts.len() < 2 { "" } else { parts[parts.len() - 1].to_lower() }
+  match ext {
+    "html" => "text/html; charset=utf-8"
+    "htm" => "text/html; charset=utf-8"
+    "css" => "text/css; charset=utf-8"
+    "js" => "text/javascript; charset=utf-8"
+    "mjs" => "text/javascript; charset=utf-8"
+    "json" => "application/json"
+    "txt" => "text/plain; charset=utf-8"
+    "md" => "text/markdown; charset=utf-8"
+    "xml" => "application/xml"
+    "svg" => "image/svg+xml"
+    "png" => "image/png"
+    "jpg" => "image/jpeg"
+    "jpeg" => "image/jpeg"
+    "gif" => "image/gif"
+    "webp" => "image/webp"
+    "ico" => "image/x-icon"
+    "wasm" => "application/wasm"
+    "pdf" => "application/pdf"
+    "woff2" => "font/woff2"
+    _ => "application/octet-stream"
+  }
+}

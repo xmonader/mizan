@@ -1,0 +1,133 @@
+// Cookies, signing, sessions and CSRF.
+module sessions
+
+import check.{Checks}
+import make.{request, get}
+import web.app.{wrap}
+import web.cookie.{Cookie, CookieSigner, SameSite, set_cookie, cookie_value, cookie_values}
+import web.session.{Sessions, Session}
+import std.encoding.{Base64Url}
+import std.http.{Request, Response}
+import std.time.{Clock}
+
+fn key(c: String) -> Bytes = Bytes.from_text(c.repeat(32))
+
+// `name=value` of the Set-Cookie of a response.
+fn pair(r: Response) -> String = r.header("set-cookie").or("").split(";")[0]
+
+fn who(s: Sessions, cookie: String) -> String = match s.load(
+  get("/", headers: [("cookie", cookie)]),
+) {
+  Some(x) => x.get("user").or("?")
+  None => "-"
+}
+
+pub fn run_sessions(out: Out) -> Unit {
+  var t = Checks(out: out, passed: 0, failed: 0)
+  let c = Cookie.new("a", value: "1")
+  t.eq(c.header(), want: Some("a=1; Path=/; Secure; HttpOnly; SameSite=Lax"), what: "defaults")
+  for bad in ["x; Domain=evil", "a b", "a,b", "a\r\nb", "\"q\"", "a\\b"] {
+    t.eq(Cookie.new("a", value: bad).header(), want: None, what: "value " + bad)
+    t.eq(Cookie.new(bad, value: "1").header(), want: None, what: "name " + bad)
+  }
+  t.eq(Cookie.new("a=b", value: "1").header(), want: None, what: "name with =")
+  let odd = Cookie.new("a", value: "1") with { path: "/;x" }
+  t.eq(
+    set_cookie(Response.empty(200), cookie: odd).header("set-cookie"),
+    want: None,
+    what: "bad path",
+  )
+  let sent = get("/", headers: [("cookie", "a=1; b=2=3; a=4"), ("cookie", "c=")])
+  t.eq(cookie_values(sent, name: "a"), want: ["1", "4"], what: "repeats")
+  t.eq(cookie_value(sent, name: "b"), want: Some("2=3"), what: "equals in value")
+  t.eq(cookie_value(sent, name: "c"), want: Some(""), what: "empty")
+
+  let signer = CookieSigner.new(key("k"))
+  let sealed = signer.seal("n", value: Bytes.from_text("value"))
+  t.eq(signer.open("n", sealed: sealed), want: Some(Bytes.from_text("value")), what: "open")
+  t.eq(signer.open("m", sealed: sealed), want: None, what: "other name")
+  t.eq(CookieSigner.new(key("j")).open("n", sealed: sealed), want: None, what: "other key")
+  t.eq(
+    CookieSigner.new(key("j")).with_old_key(key("k")).open("n", sealed: sealed),
+    want: Some(Bytes.from_text("value")),
+    what: "rotation",
+  )
+  let other = Base64Url.encode_nopad(Bytes.from_text("VALUE")) + "." + sealed.split(".")[1]
+  t.eq(signer.open("n", sealed: other), want: None, what: "changed value")
+  for junk in ["", ".", "a", "a.b.c", sealed + "x", sealed.slice(0, sealed.len() - 2)] {
+    t.eq(signer.open("n", sealed: junk), want: None, what: "junk " + junk)
+  }
+
+  let clock = Clock.fake(1800000000000)
+  let s = Sessions.new(key("k"), clock: clock, random: SecureRandom.fake(7)).with_ttl(10.minutes)
+  let session = s.start().with_value("user", value: "ann")
+  let saved = s.save(Response.empty(200), session: session)
+  let header = saved.header("set-cookie").or("")
+  t.that(header.starts_with("__Host-session="), what: "host prefix")
+  t.that(
+    header.ends_with("; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax"),
+    what: "flags: " + header,
+  )
+  let cookie = pair(saved)
+  t.eq(who(s, cookie: cookie), want: "ann", what: "load")
+  t.eq(who(s, cookie: "__Host-session=junk; " + cookie), want: "ann", what: "behind junk")
+  t.eq(who(s, cookie: cookie + "x"), want: "-", what: "tampered")
+  t.eq(who(s, cookie: "other" + cookie), want: "-", what: "other name")
+  let forged = "__Host-session=" + Base64Url.encode_nopad(
+    Bytes.from_text("{\"i\":\"1\",\"e\":9999999999,\"d\":{\"user\":\"root\"}}"),
+  )
+  t.eq(who(s, cookie: forged), want: "-", what: "unsigned")
+  t.eq(who(s, cookie: forged + "." + cookie.split(".")[1]), want: "-", what: "borrowed signature")
+  clock.advance(9.minutes)
+  t.eq(who(s, cookie: cookie), want: "ann", what: "still good")
+  clock.advance(1.minutes)
+  t.eq(who(s, cookie: cookie), want: "-", what: "expired")
+  t.that(
+    s.clear(Response.empty(200)).header("set-cookie").or("").contains("Max-Age=0"),
+    what: "clear",
+  )
+  t.that(s.start().id != s.start().id, what: "fresh ids")
+  t.eq(
+    s.save(Response.empty(200), session: s.start().with_value("big", value: "x".repeat(5000))).status,
+    want: 500,
+    what: "too large",
+  )
+  t.that(
+    s.insecure().save(Response.empty(200), session: s.start()).header("set-cookie").or("").starts_with(
+      "session=",
+    ),
+    what: "insecure name",
+  )
+
+  // CSRF.
+  let live = s.start().with_value("user", value: "ann")
+  let held = pair(s.save(Response.empty(200), session: live))
+  let token = s.csrf_token(live)
+  t.that(token != s.csrf_token(s.start()), what: "token per session")
+  let app = wrap(fn(req) => Response.text(200, body: "done"), layers: [s.csrf()])
+  let post = fn(headers: List[(String, String)], body: String) => app(
+    request("POST", target: "/", headers: headers, body: body),
+  ).status
+  t.eq(app(get("/", headers: [("cookie", held)])).status, want: 200, what: "get passes")
+  t.eq(post([("cookie", held)], ""), want: 403, what: "no token")
+  t.eq(post([("cookie", held), ("x-csrf-token", token)], ""), want: 200, what: "header token")
+  t.eq(post([("cookie", held), ("x-csrf-token", token + "0")], ""), want: 403, what: "wrong token")
+  t.eq(
+    post([("cookie", held), ("x-csrf-token", s.csrf_token(s.start()))], ""),
+    want: 403,
+    what: "another's",
+  )
+  let form = ("content-type", "application/x-www-form-urlencoded")
+  t.eq(post([("cookie", held), form], "a=1&_csrf=" + token), want: 200, what: "form token")
+  t.eq(post([], ""), want: 200, what: "no session, no origin")
+  t.eq(post([("origin", "http://x")], ""), want: 200, what: "same origin")
+  t.eq(post([("origin", "http://evil.example")], ""), want: 403, what: "login from elsewhere")
+  t.eq(post([("origin", "null")], ""), want: 403, what: "null origin")
+  t.eq(post([("sec-fetch-site", "cross-site")], ""), want: 403, what: "fetch metadata")
+  t.eq(
+    post([("cookie", held), ("x-csrf-token", token), ("origin", "http://evil.example")], ""),
+    want: 403,
+    what: "stolen token from elsewhere",
+  )
+  t.done("sessions")
+}

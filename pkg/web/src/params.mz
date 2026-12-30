@@ -1,0 +1,80 @@
+// web.params: path and query parameters with their types; what is wrong with one is a 400 that
+// names it.
+module params
+
+import reply.{WebError}
+import std.http.{Request}
+
+// Digits only, with an optional `-`: no `+`, no spaces.
+fn parse_int(text: String) -> Option[Int] {
+  if text.starts_with("+") { return None }
+  match Int.parse(text) {
+    Ok(n) => Some(n)
+    Err(_) => None
+  }
+}
+
+pub fn path_string(req: Request, name: String) -> Result[String, WebError] = match req.param(name) {
+  Some(v) => Ok(v)
+  None => Err(WebError(status: 404, message: "no `" + name + "` in the path"))
+}
+
+pub fn path_int(req: Request, name: String) -> Result[Int, WebError] {
+  match parse_int(path_string(req, name: name)?) {
+    Some(n) => Ok(n)
+    None => Err(WebError.bad("path parameter `" + name + "` must be an integer"))
+  }
+}
+
+// The one value of a query parameter; repeating it is refused, since two readers could take
+// different ones.
+pub fn query_optional(req: Request, name: String) -> Result[Option[String], WebError] {
+  let all = req.query_all(name)
+  if all.len() > 1 { return Err(WebError.bad("query parameter `" + name + "` is repeated")) }
+  Ok(all.get(0))
+}
+
+pub fn query_string(req: Request, name: String) -> Result[String, WebError] {
+  match query_optional(req, name: name)? {
+    Some(v) => Ok(v)
+    None => Err(WebError.bad("query parameter `" + name + "` is required"))
+  }
+}
+
+// `default` when absent; 400 outside `min..=max`.
+pub fn query_int(req: Request, name: String, default: Int, min: Int, max: Int) -> Result[Int, WebError] {
+  match query_optional(req, name: name)? {
+    None => Ok(default)
+    Some(text) => match parse_int(text) {
+      Some(n) => if n < min or n > max {
+        Err(WebError.bad("query parameter `" + name + "` must be from ${min} to ${max}"))
+      } else {
+        Ok(n)
+      }
+      None => Err(WebError.bad("query parameter `" + name + "` must be an integer"))
+    }
+  }
+}
+
+// `true`, `false`, `1` or `0`; `false` when absent.
+pub fn query_flag(req: Request, name: String) -> Result[Bool, WebError] {
+  match query_optional(req, name: name)? {
+    None => Ok(false)
+    Some(v) => if v == "true" or v == "1" {
+      Ok(true)
+    } else if v == "false" or v == "0" {
+      Ok(false)
+    } else {
+      Err(WebError.bad("query parameter `" + name + "` must be true or false"))
+    }
+  }
+}
+
+// The token of `authorization: Bearer <token>`.
+pub fn bearer_token(req: Request) -> Option[String] {
+  let all = req.headers.get_all("authorization")
+  if all.len() != 1 { return None }
+  let value = all[0]
+  if value.len() <= 7 or value.slice(0, 7).to_lower() != "bearer " { return None }
+  Some(value.slice(7, value.len()).trim())
+}

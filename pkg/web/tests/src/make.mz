@@ -1,0 +1,35 @@
+// Requests as the server would hand them over.
+module make
+
+import std.http.{Request, HttpHeaders}
+
+pub fn request(method: String, target: String, headers: List[(String, String)], body: String) -> Request {
+  let parts = target.split("?")
+  var query: List[(String, String)] = []
+  if parts.len() > 1 {
+    for pair in parts[1].split("&") {
+      let kv = pair.split("=")
+      query.push((kv[0], if kv.len() > 1 { kv[1] } else { "" }))
+    }
+  }
+  var h = HttpHeaders.empty().with_field("host", value: "x")
+  for f in headers {
+    h = h.with_added(f.0, value: f.1)
+  }
+  Request(
+    method: method,
+    path: parts[0],
+    target: target,
+    query: query,
+    params: Map.empty(),
+    headers: h,
+    body: Bytes.from_text(body),
+  )
+}
+
+pub fn get(target: String, headers: List[(String, String)]) -> Request = request(
+  "GET",
+  target: target,
+  headers: headers,
+  body: "",
+)

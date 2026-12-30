@@ -1,0 +1,243 @@
+// web.middleware: request ids, logging, recovery, security headers, CORS, compression and a
+// body limit.
+module middleware
+
+import app.{Handler, Middleware, client_ip}
+import reply.{WebError, media_type}
+import std.compress.{Gzip}
+import std.http.{Request, Response, HttpHeaders}
+import std.time.{Clock, Instant}
+
+// ---- request ids ----
+
+fn id_ok(id: String) -> Bool {
+  if id.is_empty() or id.len() > 64 { return false }
+  for c in id.codes() {
+    let word = c >= 97 and c <= 122 or c >= 65 and c <= 90 or c >= 48 and c <= 57
+    if not word and c != 45 and c != 46 and c != 95 { return false }
+  }
+  true
+}
+
+// Gives each request an `x-request-id`, on the request and on the response. One that the client
+// or a proxy sent is kept if it is at most 64 letters, digits, `.`, `_` or `-`.
+pub fn request_id(random: SecureRandom) -> Middleware = fn(next) => fn(req) {
+  let given = req.header("x-request-id").or("")
+  let id = if id_ok(given) { given } else { random.token_hex(8) }
+  var inner = req
+  inner.headers = req.headers.with_field("x-request-id", value: id)
+  next(inner).with_header("x-request-id", value: id)
+}
+
+// ---- logging ----
+
+// The path as sent, without the query: printable ASCII, so it cannot forge lines, and no query
+// values, which may be secrets.
+fn log_path(target: String) -> String {
+  let path = target.split("?")[0]
+  if path.len() > 200 { path.slice(0, 200) + "..." } else { path }
+}
+
+// One line per request: time, method, path, status, body size, duration and request id.
+pub fn logging(out: Out, clock: Clock) -> Middleware = fn(next) => fn(req) {
+  let start = clock.ticks()
+  let response = next(req)
+  let ms = clock.ticks().sub(start).to_millis()
+  let id = response.header("x-request-id").or("-")
+  let peer = client_ip(req)
+  let from = if peer.is_empty() { "-" } else { peer }
+  out.print_line(
+    "${clock.now().format_iso()} ${req.method} ${log_path(req.target)} ${response.status} ${response.body.len()}B ${ms}ms ${from} ${id}",
+  )
+  response
+}
+
+// ---- recovery ----
+
+// A handler that panics gives a 500 that the layers around this one see, log and count. (The
+// server alone also answers 500, but then no middleware hears of it.) Costs a task per request.
+pub fn recover() -> Middleware = fn(next) => fn(req) => attempt(next, req: req)
+
+fn attempt(next: Handler, req: Request) -> Response {
+  scope(deadline: none) { s =>
+    let task = s.spawn_isolated(fn() => next(req))
+    match task.join() {
+      Ok(r) => r
+      // The panic is on stderr already and stays on the server.
+      Err(_) => WebError(status: 500, message: "internal error").response()
+    }
+  }
+}
+
+// ---- security headers ----
+
+pub record SecurityHeaders {
+  content_security_policy: String
+  frame_options: String
+  referrer_policy: String
+  // `strict-transport-security` for this many seconds; only set it on a site served over TLS.
+  hsts_seconds: Option[Int]
+}
+
+impl SecurityHeaders {
+  pub fn new() -> SecurityHeaders = SecurityHeaders(
+    content_security_policy: "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+    frame_options: "DENY",
+    referrer_policy: "no-referrer",
+    hsts_seconds: None,
+  )
+}
+
+fn add_missing(headers: HttpHeaders, name: String, value: String) -> HttpHeaders = if headers.has(
+  name,
+) or value.is_empty() {
+  headers
+} else {
+  headers.with_added(name, value: value)
+}
+
+// Adds the headers that the handler has not set itself; an empty setting adds nothing.
+pub fn security_headers(config: SecurityHeaders) -> Middleware = fn(next) => fn(req) {
+  var r = next(req)
+  var h = add_missing(r.headers, name: "x-content-type-options", value: "nosniff")
+  h = add_missing(h, name: "content-security-policy", value: config.content_security_policy)
+  h = add_missing(h, name: "x-frame-options", value: config.frame_options)
+  h = add_missing(h, name: "referrer-policy", value: config.referrer_policy)
+  h = add_missing(h, name: "cross-origin-opener-policy", value: "same-origin")
+  match config.hsts_seconds {
+    Some(n) => { h = add_missing(h, name: "strict-transport-security", value: "max-age=${n}") }
+    None => ()
+  }
+  r.headers = h
+  r
+}
+
+// ---- CORS ----
+
+pub record Cors {
+  // Exactly as browsers send them (`https://app.example.com`), or `["*"]`.
+  origins: List[String]
+  methods: List[String]
+  // Request headers a page may send.
+  headers: List[String]
+  // Response headers a page may read.
+  expose: List[String]
+  // Let the browser send cookies. Not together with `*`.
+  credentials: Bool
+  max_age: Int
+}
+
+impl Cors {
+  pub fn new(origins: List[String]) -> Cors = Cors(
+    origins: origins,
+    methods: ["GET", "HEAD", "POST", "PUT", "DELETE"],
+    headers: ["content-type", "authorization"],
+    expose: [],
+    credentials: false,
+    max_age: 600,
+  )
+}
+
+// Answers preflights and marks responses to the listed origins; others get no CORS header, so
+// the browser keeps the answer from the page.
+pub fn cors(config: Cors) -> Middleware
+  requires not (config.credentials and config.origins.contains("*"))
+= fn(next) => fn(req) => cors_answer(config, next: next, req: req)
+
+fn cors_answer(config: Cors, next: Handler, req: Request) -> Response {
+  let origin = req.header("origin").or("")
+  let any = config.origins.contains("*")
+  let allowed = not origin.is_empty() and (any or config.origins.contains(origin))
+  let preflight = req.method == "OPTIONS" and not origin.is_empty() and req.headers.has(
+    "access-control-request-method",
+  )
+  var r = if preflight { Response.empty(204) } else { next(req) }
+  if not any { r.headers = r.headers.with_added("vary", value: "origin") }
+  if not allowed { return r }
+  r.headers = r.headers.with_field(
+    "access-control-allow-origin",
+    value: if any { "*" } else { origin },
+  )
+  if config.credentials {
+    r.headers = r.headers.with_field("access-control-allow-credentials", value: "true")
+  }
+  if preflight {
+    r.headers = r.headers.with_field(
+      "access-control-allow-methods",
+      value: config.methods.join(", "),
+    )
+    r.headers = r.headers.with_field(
+      "access-control-allow-headers",
+      value: config.headers.join(", "),
+    )
+    r.headers = r.headers.with_field("access-control-max-age", value: "${config.max_age}")
+  } else if not config.expose.is_empty() {
+    r.headers = r.headers.with_field(
+      "access-control-expose-headers",
+      value: config.expose.join(", "),
+    )
+  }
+  r
+}
+
+// ---- compression ----
+
+fn accepts_gzip(req: Request) -> Bool {
+  for value in req.headers.get_all("accept-encoding") {
+    for item in value.split(",") {
+      let parts = item.split(";")
+      let name = parts[0].trim().to_lower()
+      if name == "gzip" {
+        var refused = false
+        for p in parts.skip(1) {
+          let q = p.trim().replace(" ", "")
+          if q == "q=0" or q == "q=0.0" or q == "q=0.00" or q == "q=0.000" { refused = true }
+        }
+        return not refused
+      }
+    }
+  }
+  false
+}
+
+fn compressible(content_type: String) -> Bool {
+  let kind = content_type.split(";")[0].trim().to_lower()
+  kind.starts_with("text/") or kind == "application/json" or kind == "application/javascript" or kind == "application/xml" or kind == "image/svg+xml" or kind.ends_with(
+    "+json",
+  ) or kind.ends_with("+xml")
+}
+
+// Compresses text-like answers of at least `min_size` bytes for clients that take gzip.
+//
+// Do not compress answers that hold a secret next to text the client chose: the length of the
+// result tells the two apart (BREACH).
+pub fn gzip(min_size: Int) -> Middleware = fn(next) => fn(req) {
+  var r = next(req)
+  if r.status != 200 or r.body.len() < min_size or r.headers.has("content-encoding") or not compressible(
+    r.header("content-type").or(""),
+  ) {
+    return r
+  }
+  r.headers = r.headers.with_added("vary", value: "accept-encoding")
+  if not accepts_gzip(req) { return r }
+  r.body = Gzip.compress(r.body)
+  r.headers = r.headers.with_field("content-encoding", value: "gzip")
+  // The compressed bytes are another representation: the tag is only weakly the same.
+  match r.header("etag") {
+    Some(tag) => if not tag.starts_with("W/") {
+      r.headers = r.headers.with_field("etag", value: "W/" + tag)
+    }
+    None => ()
+  }
+  r
+}
+
+// ---- body limit ----
+
+// 413 for bodies over `max` bytes, to give some routes less than the server's `max_body`, which
+// is what bounds the memory: the body has been read when this runs.
+pub fn body_limit(max: Int) -> Middleware = fn(next) => fn(req) => if req.body.len() > max {
+  WebError(status: 413, message: "body larger than ${max} bytes").response()
+} else {
+  next(req)
+}

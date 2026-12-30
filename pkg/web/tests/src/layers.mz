@@ -1,0 +1,208 @@
+// Middleware, parameters and JSON.
+module layers
+
+import check.{Checks}
+import make.{request, get}
+import web.app.{Handler, Middleware, wrap, client_ip}
+import web.middleware.{request_id, logging, recover, security_headers, SecurityHeaders, cors, Cors, gzip, body_limit}
+import web.params.{path_int, query_int, query_flag, query_string, bearer_token}
+import web.reply.{WebError, reply, read_json, json_string, see_other, is_local_path}
+import std.compress.{Gzip}
+import std.http.{Request, Response, HttpRouter}
+import std.json.{Json}
+import std.time.{Clock}
+
+fn mark(name: String) -> Middleware = fn(next) => fn(req) => next(req).with_added_header(
+  "x-layer",
+  value: name,
+)
+
+fn hello(req: Request) -> Response = Response.text(
+  200,
+  body: "hello " + req.header("x-request-id").or("-"),
+)
+
+fn explode(req: Request) -> Response {
+  let xs: List[Int] = []
+  Response.text(200, body: "${xs[3]}")
+}
+
+fn typed(req: Request) -> Result[Response, WebError] {
+  let id = path_int(req, name: "id")?
+  let page = query_int(req, name: "page", default: 1, min: 1, max: 100)?
+  let all = query_flag(req, name: "all")?
+  Ok(Response.text(200, body: "${id} ${page} ${all}"))
+}
+
+fn named(req: Request) -> Result[Response, WebError] {
+  let body = read_json(req)?
+  let name = json_string(body, name: "name", max: 10)?
+  Ok(Response.json(200, body: JsonObj(fields: [("hello", JsonStr(s: name))])))
+}
+
+pub fn run_layers(out: Out) -> Unit {
+  var t = Checks(out: out, passed: 0, failed: 0)
+
+  let layered = wrap(hello, layers: [mark("outer"), mark("inner")])
+  t.eq(
+    layered(get("/", headers: [])).headers.get_all("x-layer"),
+    want: ["inner", "outer"],
+    what: "order",
+  )
+
+  let ids = wrap(hello, layers: [request_id(SecureRandom.fake(1))])
+  let first = ids(get("/", headers: []))
+  t.eq(first.header("x-request-id").or("").len(), want: 16, what: "new id")
+  t.eq(body(first), want: "hello " + first.header("x-request-id").or(""), what: "handler sees it")
+  t.eq(
+    ids(get("/", headers: [("x-request-id", "abc-1.2_Z")])).header("x-request-id"),
+    want: Some("abc-1.2_Z"),
+    what: "kept id",
+  )
+  for bad in ["a b", "a;b", "x".repeat(65), ""] {
+    let got = ids(get("/", headers: [("x-request-id", bad)])).header("x-request-id").or("")
+    t.that(got != bad and got.len() == 16, what: "replaced id `" + bad + "`")
+  }
+
+  let safe = wrap(explode, layers: [mark("seen"), recover()])
+  let broken = safe(get("/", headers: []))
+  t.eq(broken.status, want: 500, what: "recovered")
+  t.eq(body(broken), want: "{\"error\":\"internal error\"}", what: "recovered body")
+  t.eq(broken.header("x-layer"), want: Some("seen"), what: "outer layer sees the 500")
+
+  let router = HttpRouter.new().get("/items/:id", handler: fn(req) => reply(typed(req)))
+  let answers: List[(String, String)] = [
+    ("/items/7", "200 7 1 false"),
+    ("/items/-7?page=100&all=1", "200 -7 100 true"),
+    ("/items/x", "400 {\"error\":\"path parameter `id` must be an integer\"}"),
+    ("/items/+7", "400 {\"error\":\"path parameter `id` must be an integer\"}"),
+    ("/items/99999999999999999999", "400 {\"error\":\"path parameter `id` must be an integer\"}"),
+    ("/items/7?page=0", "400 {\"error\":\"query parameter `page` must be from 1 to 100\"}"),
+    ("/items/7?page=two", "400 {\"error\":\"query parameter `page` must be an integer\"}"),
+    ("/items/7?page=1&page=2", "400 {\"error\":\"query parameter `page` is repeated\"}"),
+    ("/items/7?all=yes", "400 {\"error\":\"query parameter `all` must be true or false\"}"),
+  ]
+  for a in answers {
+    let r = router.handle(get(a.0, headers: []))
+    t.eq("${r.status} " + body(r), want: a.1, what: a.0)
+  }
+  t.that(query_string(get("/", headers: []), name: "q").is_err(), what: "required")
+  t.eq(
+    bearer_token(get("/", headers: [("authorization", "Bearer  abc ")])),
+    want: Some("abc"),
+    what: "bearer",
+  )
+  t.eq(bearer_token(get("/", headers: [("authorization", "Basic abc")])), want: None, what: "basic")
+  t.eq(
+    bearer_token(get("/", headers: [("authorization", "Bearer a"), ("authorization", "Bearer b")])),
+    want: None,
+    what: "two",
+  )
+
+  let json = fn(kind: String, text: String) => reply(
+    named(request("POST", target: "/", headers: [("content-type", kind)], body: text)),
+  )
+  t.eq(
+    body(json("application/json; charset=utf-8", "{\"name\":\"ann\"}")),
+    want: "{\"hello\":\"ann\"}",
+    what: "json",
+  )
+  t.eq(json("text/plain", "{\"name\":\"ann\"}").status, want: 415, what: "not declared json")
+  t.eq(json("application/json", "{").status, want: 400, what: "broken json")
+  t.eq(json("application/json", "{\"name\":1}").status, want: 400, what: "wrong type")
+  t.eq(json("application/json", "{\"name\":\"abcdefghijk\"}").status, want: 400, what: "too long")
+  t.eq(json("application/json", "[".repeat(100000)).status, want: 400, what: "deep json")
+
+  t.eq(see_other("/next").header("location"), want: Some("/next"), what: "redirect")
+  t.eq(see_other("/a\r\nset-cookie: x=1").status, want: 400, what: "header injection")
+  t.that(is_local_path("/a/b?c=1"), what: "local")
+  for bad in ["//evil.example", "https://evil.example", "/\\evil.example", "/a\r\nb", "a"] {
+    t.that(not is_local_path(bad), what: "not local: " + bad)
+  }
+
+  // Security headers, without overriding the handler's.
+  let secure = wrap(
+    fn(req) => Response.text(200, body: "x").with_header("x-frame-options", value: "SAMEORIGIN"),
+    layers: [security_headers(SecurityHeaders.new() with { hsts_seconds: Some(60) })],
+  )(
+    get("/", headers: []),
+  )
+  t.eq(secure.header("x-content-type-options"), want: Some("nosniff"), what: "nosniff")
+  t.eq(secure.headers.get_all("x-frame-options"), want: ["SAMEORIGIN"], what: "kept")
+  t.eq(secure.header("strict-transport-security"), want: Some("max-age=60"), what: "hsts")
+  t.that(secure.headers.has("content-security-policy"), what: "csp")
+
+  let shared = wrap(
+    hello,
+    layers: [cors(Cors.new(["https://app.example"]) with { credentials: true })],
+  )
+  let pre = shared(
+    request(
+      "OPTIONS",
+      target: "/",
+      headers: [("origin", "https://app.example"), ("access-control-request-method", "PUT")],
+      body: "",
+    ),
+  )
+  t.eq(pre.status, want: 204, what: "preflight")
+  t.eq(pre.header("access-control-allow-origin"), want: Some("https://app.example"), what: "origin")
+  t.eq(pre.header("access-control-allow-credentials"), want: Some("true"), what: "credentials")
+  let evil = shared(get("/", headers: [("origin", "https://app.example.evil")]))
+  t.eq(evil.header("access-control-allow-origin"), want: None, what: "foreign origin")
+  t.eq(evil.header("vary"), want: Some("origin"), what: "vary")
+  let open = wrap(hello, layers: [cors(Cors.new(["*"]))])(
+    get("/", headers: [("origin", "https://a")]),
+  )
+  t.eq(open.header("access-control-allow-origin"), want: Some("*"), what: "any")
+  t.eq(open.header("access-control-allow-credentials"), want: None, what: "no credentials with *")
+
+  let long = "compress me ".repeat(100)
+  let zipped = wrap(
+    fn(req) => Response.text(200, body: long).with_header("etag", value: "\"a\""),
+    layers: [gzip(100)],
+  )
+  let z = zipped(get("/", headers: [("accept-encoding", "br, gzip;q=0.5")]))
+  t.eq(z.header("content-encoding"), want: Some("gzip"), what: "gzip")
+  t.eq(z.header("etag"), want: Some("W/\"a\""), what: "weak tag")
+  t.that(z.body.len() < 100, what: "smaller")
+  match Gzip.decompress(z.body, max_size: 100000) {
+    Ok(b) => t.that(b == Bytes.from_text(long), what: "round trip")
+    Err(e) => t.that(false, what: e.message)
+  }
+  t.eq(zipped(get("/", headers: [])).header("content-encoding"), want: None, what: "not asked")
+  t.eq(
+    zipped(get("/", headers: [("accept-encoding", "gzip;q=0")])).header("content-encoding"),
+    want: None,
+    what: "refused",
+  )
+  t.eq(
+    wrap(hello, layers: [gzip(100)])(get("/", headers: [("accept-encoding", "gzip")])).header(
+      "content-encoding",
+    ),
+    want: None,
+    what: "small",
+  )
+
+  let limited = wrap(hello, layers: [body_limit(4)])
+  t.eq(
+    limited(request("POST", target: "/", headers: [], body: "1234")).status,
+    want: 200,
+    what: "at limit",
+  )
+  t.eq(
+    limited(request("POST", target: "/", headers: [], body: "12345")).status,
+    want: 413,
+    what: "over",
+  )
+
+  // The log line has no query string and nothing the client could break it with.
+  let logged = wrap(hello, layers: [logging(out, clock: Clock.fake(0))])
+  let _ = logged(get("/a%0Ab?token=secret", headers: []))
+  t.eq(client_ip(get("/", headers: [])), want: "", what: "no peer")
+  t.done("layers")
+}
+
+fn body(r: Response) -> String = match r.body_text() {
+  Ok(s) => s
+  Err(e) => e.message()
+}

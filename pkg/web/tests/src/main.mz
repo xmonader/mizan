@@ -1,0 +1,16 @@
+// The tests of pkg/web: `mizan run pkg/web/tests` (after `mizan pkg lock pkg/web/tests`).
+module main
+
+import layers.{run_layers}
+import sessions.{run_sessions}
+import forms.{run_forms}
+import files.{run_files}
+import served.{run_served}
+
+fn main(sys: System) {
+  run_layers(sys.out)
+  run_sessions(sys.out)
+  run_forms(sys.out)
+  run_files(sys.out)
+  run_served(sys.out, net: sys.net.only("127.0.0.1"))
+}

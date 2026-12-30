@@ -1,0 +1,170 @@
+// web.cookie: reading `Cookie`, writing `Set-Cookie` with safe defaults, and signing values so
+// that a client cannot change them.
+module cookie
+
+import std.crypto.{Hmac, Crypto}
+import std.encoding.{Base64Url}
+import std.http.{Request, Response}
+
+pub enum SameSite {
+  SameSiteStrict
+  SameSiteLax
+  SameSiteNone
+}
+
+pub record Cookie {
+  name: String
+  value: String
+  path: String
+  domain: Option[String]
+  // Seconds; `None` keeps it until the browser closes.
+  max_age: Option[Int]
+  secure: Bool
+  http_only: Bool
+  same_site: SameSite
+}
+
+impl Cookie {
+  // `Path=/; Secure; HttpOnly; SameSite=Lax`.
+  pub fn new(name: String, value: String) -> Cookie = Cookie(
+    name: name,
+    value: value,
+    path: "/",
+    domain: None,
+    max_age: None,
+    secure: true,
+    http_only: true,
+    same_site: SameSiteLax,
+  )
+
+  // The value of a `Set-Cookie` header, `None` when a part holds a character that could end it
+  // (the name a token, the value without spaces, quotes, commas, semicolons and backslashes).
+  pub fn header(self) -> Option[String] {
+    if not cookie_name_ok(self.name) or not cookie_value_ok(self.value) or not attribute_ok(
+      self.path,
+    ) {
+      return None
+    }
+    var out = self.name + "=" + self.value + "; Path=" + self.path
+    match self.domain {
+      Some(d) => {
+        if not attribute_ok(d) { return None }
+        out = out + "; Domain=" + d
+      }
+      None => ()
+    }
+    match self.max_age {
+      Some(n) => { out = out + "; Max-Age=${n}" }
+      None => ()
+    }
+    if self.secure { out = out + "; Secure" }
+    if self.http_only { out = out + "; HttpOnly" }
+    out = out + (match self.same_site {
+      SameSiteStrict => "; SameSite=Strict"
+      SameSiteLax => "; SameSite=Lax"
+      SameSiteNone => "; SameSite=None"
+    })
+    Some(out)
+  }
+}
+
+fn cookie_name_ok(s: String) -> Bool {
+  if s.is_empty() { return false }
+  for c in s.codes() {
+    if c <= 32 or c >= 127 or c == 34 or c == 40 or c == 41 or c == 44 or c == 47 or c >= 58 and c <= 64 or c >= 91 and c <= 93 or c == 123 or c == 125 {
+      return false
+    }
+  }
+  true
+}
+
+fn cookie_value_ok(s: String) -> Bool {
+  for c in s.codes() {
+    if c <= 32 or c >= 127 or c == 34 or c == 44 or c == 59 or c == 92 { return false }
+  }
+  true
+}
+
+fn attribute_ok(s: String) -> Bool {
+  for c in s.codes() {
+    if c < 32 or c >= 127 or c == 59 { return false }
+  }
+  true
+}
+
+// `resp` with one more `Set-Cookie`; a cookie that cannot be written is left out.
+pub fn set_cookie(resp: Response, cookie: Cookie) -> Response = match cookie.header() {
+  Some(h) => resp.with_added_header("set-cookie", value: h)
+  None => resp
+}
+
+// Every value sent for `name`, in order, at most 16. A page of a sibling domain can add more of
+// the same name, so look for the one that verifies.
+pub fn cookie_values(req: Request, name: String) -> List[String] {
+  var out: List[String] = []
+  for line in req.headers.get_all("cookie") {
+    for pair in line.split(";") {
+      let p = pair.trim()
+      let i = p.index_of("=").or(-1)
+      if i > 0 and p.slice(0, i) == name and out.len() < 16 { out.push(p.slice(i + 1, p.len())) }
+    }
+  }
+  out
+}
+
+pub fn cookie_value(req: Request, name: String) -> Option[String] = cookie_values(req, name: name).get(
+  0,
+)
+
+// Signs values with HMAC-SHA-256. The signature covers the name, so a value cannot be moved to
+// another cookie. The first key signs; all of them verify, for rotation.
+pub record CookieSigner {
+  keys: List[Bytes]
+}
+
+impl CookieSigner {
+  // Keys of at least 32 bytes.
+  pub fn new(key: Bytes) -> CookieSigner
+    requires key.len() >= 32
+  = CookieSigner(keys: [key])
+
+  pub fn with_old_key(self, key: Bytes) -> CookieSigner
+    requires key.len() >= 32
+  {
+    var keys = self.keys
+    keys.push(key)
+    CookieSigner(keys: keys)
+  }
+
+  pub fn mac(self, key: Bytes, name: String, body: String) -> Bytes = Hmac.sha256(
+    key,
+    data: Bytes.from_text(name + "=" + body),
+  )
+
+  // `value`, readable by anyone but not changeable.
+  pub fn seal(self, name: String, value: Bytes) -> String {
+    let body = Base64Url.encode_nopad(value)
+    body + "." + Base64Url.encode_nopad(self.mac(self.keys[0], name: name, body: body))
+  }
+
+  pub fn open(self, name: String, sealed: String) -> Option[Bytes] {
+    if sealed.len() > 8192 { return None }
+    let parts = sealed.split(".")
+    if parts.len() != 2 { return None }
+    let signature = match Base64Url.decode_nopad(parts[1]) {
+      Ok(b) => b
+      Err(_) => return None
+    }
+    var good = false
+    for k in self.keys {
+      if Crypto.constant_time_eq(self.mac(k, name: name, body: parts[0]), b: signature) {
+        good = true
+      }
+    }
+    if not good { return None }
+    match Base64Url.decode_nopad(parts[0]) {
+      Ok(b) => Some(b)
+      Err(_) => None
+    }
+  }
+}

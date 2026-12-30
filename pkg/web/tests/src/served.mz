@@ -1,0 +1,151 @@
+// A served app over the loopback: encoded paths, slow and oversized bodies.
+module served
+
+import check.{Checks}
+import web.app.{App, wrap, client_ip}
+import web.static.{StaticFiles}
+import std.http.{HttpServer, HttpError, HttpRouter, Response}
+import std.net.{Net, NetError, TcpListener}
+import std.path.{Path}
+
+fn served_files() -> Fs {
+  let fs = Fs.fake()
+  let _ = fs.create_dir_all(Path.from("site"))
+  let _ = fs.write_text(Path.from("site/a.txt"), "inside")
+  let _ = fs.write_text(Path.from("secret.txt"), "TOPSECRET")
+  fs
+}
+
+fn serve(l: TcpListener, stop: Receiver[Bool]) -> Result[Unit, HttpError] {
+  let site = StaticFiles.new(served_files().under(Path.from("site")).read_only())
+  let router = HttpRouter.new().get(
+    "/static/*path",
+    handler: fn(req) => site.serve(req, path: req.param("path").or("")),
+  ).get(
+    "/ip",
+    handler: fn(req) => Response.text(200, body: client_ip(req)),
+  ).post(
+    "/len",
+    handler: fn(req) => Response.text(200, body: "${req.body.len()}"),
+  )
+  let app = App(handler: fn(req) => router.handle(req))
+  HttpServer.new().with_max_body(1000).with_body_timeout(500.millis).with_header_timeout(500.millis).with_stop(
+    stop,
+    limit: 2.seconds,
+  ).serve_stream(
+    l,
+    handler: app,
+  )
+}
+
+// The status line and body of the answer to these bytes.
+fn raw(net: Net, port: Int, request: String) -> Result[String, NetError] {
+  let c = net.connect("127.0.0.1:${port}")?
+  c.set_timeout(5.seconds)
+  c.write_text(request)?
+  var got = Bytes.empty()
+  while true {
+    let piece = c.read(4096)?
+    if piece.is_empty() { break }
+    got.append(piece)
+  }
+  c.close()
+  let text = got.to_text_lossy()
+  let first = text.split("\r\n")[0]
+  let at = text.index_of("\r\n\r\n").or(text.len() - 4)
+  Ok(first.replace("HTTP/1.1 ", "") + " | " + text.slice(at + 4, text.len()).trim())
+}
+
+fn get_line(target: String) -> String = "GET " + target + " HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n"
+
+fn probe(inout t: Checks, net: Net, port: Int) -> Result[Unit, NetError] {
+  t.eq(
+    raw(net, port: port, request: get_line("/static/a.txt"))?,
+    want: "200 OK | inside",
+    what: "file",
+  )
+  t.eq(raw(net, port: port, request: get_line("/ip"))?, want: "200 OK | 127.0.0.1", what: "peer")
+  // Every way of writing `..` that decodes to it, and some that do not.
+  for path in [
+    "../secret.txt",
+    "%2e%2e/secret.txt",
+    "%2E%2E%2Fsecret.txt",
+    ".%2e/secret.txt",
+    "..%2fsecret.txt",
+    "..%5csecret.txt",
+    "%252e%252e%252fsecret.txt",
+    "a/..%2f..%2fsecret.txt",
+    "%c0%ae%c0%ae/secret.txt",
+    "..%c0%afsecret.txt",
+    "%2e%2e%2f%2e%2e%2fsecret.txt",
+    "..;/secret.txt",
+    "%00/secret.txt",
+    "a.txt%00.png",
+    "%2Fetc%2Fpasswd",
+    "//etc/passwd",
+  ] {
+    let got = raw(net, port: port, request: get_line("/static/" + path))?
+    let refused = got.starts_with("404") or got.starts_with("400")
+    t.that(
+      refused and not got.contains("TOPSECRET") and not got.contains("root:"),
+      what: path + ": " + got,
+    )
+  }
+  let post = "POST /len HTTP/1.1\r\nhost: x\r\nconnection: close\r\n"
+  t.eq(
+    raw(net, port: port, request: post + "content-length: 3\r\n\r\nabc")?,
+    want: "200 OK | 3",
+    what: "body",
+  )
+  t.eq(
+    raw(net, port: port, request: post + "content-length: 100000000\r\n\r\n")?,
+    want: "413 Content Too Large | body larger than 1000 bytes",
+    what: "declared too large",
+  )
+  let chunked = post + "transfer-encoding: chunked\r\n\r\n3e8\r\n" + "a".repeat(1000) + "\r\n1\r\nb\r\n0\r\n\r\n"
+  t.that(raw(net, port: port, request: chunked)?.starts_with("413"), what: "chunked too large")
+  // A body that stops half way is given up on after the server's limit.
+  t.that(
+    raw(net, port: port, request: post + "content-length: 10\r\n\r\nab")?.starts_with("408"),
+    what: "slow body",
+  )
+  t.that(
+    raw(net, port: port, request: "GET /ip HTTP/1.1\r\nhost: ")?.starts_with("408"),
+    what: "slow head",
+  )
+  t.that(
+    raw(
+      net,
+      port: port,
+      request: "GET /ip HTTP/1.1\r\nhost: x\r\nx: " + "a".repeat(9000) + "\r\n\r\n",
+    )?.starts_with(
+      "431",
+    ),
+    what: "huge header",
+  )
+  Ok(())
+}
+
+pub fn run_served(out: Out, net: Net) -> Unit {
+  var early = Checks(out: out, passed: 0, failed: 0)
+  let l = match net.listen("127.0.0.1:0") {
+    Ok(l) => l
+    Err(e) => {
+      early.that(false, what: e.message())
+      return
+    }
+  }
+  let t = scope(deadline: 60.seconds) { s =>
+    var t = Checks(out: out, passed: 0, failed: 0)
+    let (stop_tx, stop_rx) = channel[Bool](capacity: 1)
+    let server = s.spawn(fn() => serve(l, stop: stop_rx))
+    match probe(inout t, net: net, port: l.port()) {
+      Ok(_) => ()
+      Err(e) => t.that(false, what: e.message())
+    }
+    stop_tx.send(true)
+    let _ = server.join()
+    t
+  }
+  t.done("served")
+}

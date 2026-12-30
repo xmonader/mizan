@@ -1,0 +1,139 @@
+// Forms: urlencoded and multipart.
+module forms
+
+import check.{Checks}
+import make.{request}
+import web.form.{parse_form, safe_file_name, parameter, FormLimits, Form}
+import web.reply.{WebError}
+import std.http.{Request}
+
+fn form(kind: String, body: String) -> Request = request(
+  "POST",
+  target: "/",
+  headers: [("content-type", kind)],
+  body: body,
+)
+
+fn show(r: Result[Form, WebError]) -> String = match r {
+  Ok(f) => {
+    var parts: List[String] = []
+    for x in f.fields {
+      parts.push(x.0 + "=" + x.1)
+    }
+    for x in f.files {
+      parts.push(x.field + "@" + x.filename + " " + x.content_type + " ${x.data.len()}")
+    }
+    parts.join("|")
+  }
+  Err(e) => "${e.status} " + e.message
+}
+
+const URL: String = "application/x-www-form-urlencoded"
+
+const MULTI: String = "multipart/form-data; boundary=XX"
+
+fn part(head: String, data: String) -> String = "--XX\r\n" + head + "\r\n\r\n" + data + "\r\n"
+
+fn disposition(rest: String) -> String = "Content-Disposition: form-data; " + rest
+
+pub fn run_forms(out: Out) -> Unit {
+  var t = Checks(out: out, passed: 0, failed: 0)
+  let small = FormLimits(max_parts: 3, max_field_bytes: 10, max_file_bytes: 16)
+  let url: List[(String, String)] = [
+    ("", ""),
+    ("a=1&b=two+words&c=%26%3D", "a=1|b=two words|c=&="),
+    ("d", "d="),
+    ("a=1&&a=2", "a=1|a=2"),
+    ("a=%zz", "400 bad percent encoding in the form"),
+    ("a=%ff", "400 bad percent encoding in the form"),
+    ("a=1&b=2&c=3&d=4", "413 too many form fields"),
+    ("a=12345678901", "413 a form field is too large"),
+  ]
+  for c in url {
+    t.eq(show(parse_form(form(URL, body: c.0), limits: small)), want: c.1, what: "url " + c.0)
+  }
+
+  let body = "preamble\r\n" + part(disposition("name=\"a\""), data: "x\r\n--X\r\ny") + part(
+    disposition("name=\"f\"; filename=\"../../etc/passwd\"") + "\r\nContent-Type: image/png",
+    data: "0123456789",
+  ) + "--XX--\r\nepilogue"
+  t.eq(
+    show(parse_form(form(MULTI, body: body), limits: small)),
+    want: "a=x\r\n--X\r\ny|f@../../etc/passwd image/png 10",
+    what: "multipart",
+  )
+  t.eq(show(parse_form(form(MULTI, body: "--XX--"), limits: small)), want: "", what: "no parts")
+  let one = part(disposition("name=a"), data: "1")
+  let bad: List[(String, String)] = [
+    ("", "400 malformed multipart body"),
+    ("--XX", "400 malformed multipart body"),
+    (one, "400 malformed multipart body"),
+    (one + "--XX", "400 malformed multipart body"),
+    ("--XXjunk\r\n\r\n", "400 malformed multipart body"),
+    ("--XX\r\nno colon\r\n\r\n\r\n--XX--", "400 malformed multipart body"),
+    (part("Content-Type: text/plain", data: "1") + "--XX--", "400 malformed multipart body"),
+    (
+      part("Content-Disposition: attachment; name=a", data: "1") + "--XX--",
+      "400 malformed multipart body",
+    ),
+    (part(disposition("filename=a"), data: "1") + "--XX--", "400 malformed multipart body"),
+    (
+      part(disposition("name=a") + "\r\n" + disposition("name=b"), data: "1") + "--XX--",
+      "400 malformed multipart body",
+    ),
+    (one.repeat(4) + "--XX--", "413 too many parts"),
+    (part(disposition("name=a"), data: "12345678901") + "--XX--", "413 a form field is too large"),
+    (
+      part(disposition("name=a; filename=b"), data: "x".repeat(17)) + "--XX--",
+      "413 a file is too large",
+    ),
+    (part("X: " + "y".repeat(5000), data: "1") + "--XX--", "413 part headers too large"),
+  ]
+  for c in bad {
+    t.eq(show(parse_form(form(MULTI, body: c.0), limits: small)), want: c.1, what: c.0)
+  }
+  t.eq(
+    show(parse_form(form("text/plain", body: "a=1"), limits: small)),
+    want: "415 expected a form",
+    what: "type",
+  )
+  t.eq(
+    show(parse_form(form("multipart/form-data", body: "a=1"), limits: small)),
+    want: "400 multipart without a boundary",
+    what: "no boundary",
+  )
+  t.eq(
+    show(
+      parse_form(form("multipart/form-data; boundary=" + "b".repeat(71), body: ""), limits: small),
+    ),
+    want: "400 bad boundary",
+    what: "long boundary",
+  )
+  // Many near misses of the delimiter stay fast.
+  let noisy = part(disposition("name=f; filename=n"), data: "\r\n--X".repeat(100000)) + "--XX--"
+  let big = FormLimits(max_parts: 3, max_field_bytes: 8, max_file_bytes: 1000000)
+  t.eq(
+    show(parse_form(form(MULTI, body: noisy), limits: big)),
+    want: "f@n text/plain 500000",
+    what: "near misses",
+  )
+
+  let header = "form-data; name=\"a; filename=\\\"x\\\"\"; filename=real"
+  t.eq(parameter(header, name: "name"), want: Some("a; filename=\"x\""), what: "quoted")
+  t.eq(parameter(header, name: "filename"), want: Some("real"), what: "after quoted")
+  t.eq(parameter("x; a=\"open", name: "a"), want: None, what: "unclosed")
+
+  let names: List[(String, String)] = [
+    ("../../etc/passwd", "passwd"),
+    ("C:\\dir\\a b.txt", "a_b.txt"),
+    (".htaccess", "htaccess"),
+    ("..", "file"),
+    ("", "file"),
+    ("ünï.png", "n_.png"),
+    ("a".repeat(300), "a".repeat(100)),
+  ]
+  for n in names {
+    t.eq(safe_file_name(n.0), want: n.1, what: "name " + n.0)
+  }
+  t.done("forms")
+}

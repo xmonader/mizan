@@ -1,0 +1,27 @@
+// Counting checks; only failures are printed, so every backend gives the same output.
+module check
+
+pub record Checks {
+  out: Out
+  passed: Int
+  failed: Int
+}
+
+impl Checks {
+  pub fn that(inout self, ok: Bool, what: String) -> Unit {
+    if ok {
+      self.passed += 1
+    } else {
+      self.failed += 1
+      self.out.print_line("FAIL: " + what)
+    }
+  }
+
+  pub fn eq[T: Eq](inout self, got: T, want: T, what: String) -> Unit {
+    self.that(got == want, what: "${what}: got ${got}, want ${want}")
+  }
+
+  pub fn done(self, section: String) -> Unit {
+    self.out.print_line("${section}: ${self.passed} passed, ${self.failed} failed")
+  }
+}
