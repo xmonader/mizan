@@ -1,0 +1,8 @@
+// std.random: a negative weight is a mistake of the caller.
+// expect-panic: precondition failed: `ra_weights(weights)`
+import std.random.{Random}
+import std.rand.{Rng}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${Random.weighted_index(Rng.seeded(1), weights: [1.0, -1.0])}")
+}

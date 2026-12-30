@@ -1,0 +1,42 @@
+// std.random: sampling without replacement, random strings and shuffling in place.
+// expect-output: true
+// expect-output: [] 5 true
+// expect-output: true true true
+// expect-output: aaaa true true true
+// expect-output: true true
+import std.random.{Random}
+import std.rand.{Rng}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let rng = Rng.seeded(3)
+  let xs = [10, 11, 12, 13, 14]
+  var apart = true
+  var counts = [0, 0, 0, 0, 0]
+  for i in 0..<5000 {
+    let s = Random.sample(rng, xs: xs, k: 2)
+    apart = apart and s.len() == 2 and s[0] != s[1]
+    for x in s {
+      counts[x - 10] += 1
+    }
+  }
+  // each element is in 2 of 5 samples
+  out.print_line("${apart and counts.all(fn(c) => c > 1850 and c < 2150)}")
+  let all = Random.sample(rng, xs: xs, k: 5)
+  out.print_line("${Random.sample(rng, xs: xs, k: 0)} ${all.len()} ${all.sorted() == xs}")
+  var ys = [1, 2, 3, 4, 5, 6, 7, 8]
+  let expected = Rng.seeded(11).shuffled(ys)
+  Random.shuffle(Rng.seeded(11), xs: inout ys)
+  var none: List[Int] = []
+  Random.shuffle(rng, xs: inout none)
+  out.print_line("${ys == expected} ${ys.sorted() == [1, 2, 3, 4, 5, 6, 7, 8]} ${none.is_empty()}")
+  let s = Random.string(rng, len: 2000, alphabet: "abé")
+  out.print_line(
+    "${Random.string(rng, len: 4, alphabet: "a")} ${s.len() == 2000} ${s.chars().all(fn(c) => "abé".contains(c))} ${s.contains("a") and s.contains("b") and s.contains("é")}",
+  )
+  let a = Rng.seeded(1)
+  let b = Rng.seeded(1)
+  out.print_line(
+    "${Random.string(a, len: 12, alphabet: "0123456789") == Random.string(b, len: 12, alphabet: "0123456789")} ${Random.sample(a, xs: xs, k: 3) == Random.sample(b, xs: xs, k: 3)}",
+  )
+}

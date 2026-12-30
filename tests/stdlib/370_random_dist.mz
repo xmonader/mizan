@@ -1,0 +1,71 @@
+// std.random: the distributions have the right shape, and a seed gives the same values on every
+// backend. `exponential` is checked against `pow`: e^(-x) is what is left of 1 after the draw.
+// expect-output: true true
+// expect-output: true true true
+// expect-output: 1000 of 1000
+// expect-output: 0 true true
+// expect-output: None None Some("b")
+// expect-output: 0.8010234011838121 1.3807233544801956 [9, 2, 4, 1] ddghbfef
+import std.random.{Random}
+import std.rand.{Rng}
+
+fn near(x: Float64, to: Float64, within: Float64) -> Bool = x - to < within and to - x < within
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let n = 40000
+  let rng = Rng.seeded(5)
+  var sum = 0.0
+  var squares = 0.0
+  for i in 0..<n {
+    let x = Random.normal(rng, mean: 10.0, std_dev: 3.0)
+    sum = sum + x
+    let d = x - 10.0
+    let dd = d * d
+    squares = squares + dd
+  }
+  out.print_line(
+    "${near(sum / n.to_float(), to: 10.0, within: 0.1)} ${near(squares / n.to_float(), to: 9.0, within: 0.3)}",
+  )
+  var total = 0.0
+  var positive = true
+  var tail = 0
+  for i in 0..<n {
+    let x = Random.exponential(rng, rate: 2.0)
+    total = total + x
+    positive = positive and x >= 0.0
+    if x > 0.5 { tail += 1 }
+  }
+  // the mean is 1/2 and P(x > 1/2) is 1/e
+  out.print_line(
+    "${near(total / n.to_float(), to: 0.5, within: 0.01)} ${positive} ${near(tail.to_float() / n.to_float(), to: 0.36787944, within: 0.01)}",
+  )
+  let a = Rng.seeded(9)
+  let b = Rng.seeded(9)
+  var right = 0
+  for i in 0..<1000 {
+    let left = 1.0 - a.float()
+    let x = Random.exponential(b, rate: 1.0)
+    if near(2.718281828459045.pow(0.0 - x), to: left, within: 0.000000000001) { right += 1 }
+  }
+  out.print_line("${right} of 1000")
+  var counts = [0, 0, 0]
+  for i in 0..<n {
+    match Random.weighted_index(rng, weights: [1.0, 0.0, 3.0]) {
+      Some(k) => { counts[if k == 0 { 1 } else if k == 2 { 2 } else { 0 }] += 1 }
+      None => {}
+    }
+  }
+  let share = counts[1].to_float() / n.to_float()
+  out.print_line(
+    "${counts[0]} ${counts[1] + counts[2] == n} ${near(share, to: 0.25, within: 0.01)}",
+  )
+  out.print_line(
+    "${Random.weighted_index(rng, weights: [])} ${Random.weighted_choice(rng, xs: ["a"], weights: [0.0])} ${Random.weighted_choice(rng, xs: ["a", "b"], weights: [0.0, 0.5])}",
+  )
+  // golden values: they must never change
+  let g = Rng.seeded(42)
+  out.print_line(
+    "${Random.normal(g, mean: 0.0, std_dev: 1.0)} ${Random.exponential(g, rate: 1.0)} ${Random.sample(g, xs: [1, 2, 3, 4, 5, 6, 7, 8, 9], k: 4)} ${Random.string(g, len: 8, alphabet: "abcdefgh")}",
+  )
+}

@@ -1,2 +1,162 @@
-// std.random: random distributions and sampling.
+// std.random: more draws from an `Rng`: distributions, weighted choice, sampling without
+// replacement, random strings and shuffling in place.
+// A seed gives the same values on every backend. Like all of `Rng`, **not for secrets**.
 module std.random
+
+import std.rand.{Rng}
+
+// Namespace for the functions below (`Random.normal(rng, mean: 0.0, std_dev: 1.0)`); a module
+// cannot add methods to `Rng` itself.
+pub record Random {}
+
+// The natural logarithm of a positive finite number, from `+ - * /` alone so that every backend
+// gives the same bits. The relative error is below 1e-15.
+fn ra_ln(x: Float64) -> Float64 {
+  // x = m * 2^k with m in [sqrt(1/2), sqrt(2)); the scaling is exact
+  var m = x
+  var k = 0
+  while m >= 1.4142135623730951 {
+    m = m / 2.0
+    k += 1
+  }
+  while m < 0.7071067811865476 {
+    m = m * 2.0
+    k -= 1
+  }
+  // ln m = 2 atanh(s) = 2s (1 + s^2/3 + s^4/5 + ...), with s^2 < 0.0295
+  let s = (m - 1.0) / (m + 1.0)
+  let s2 = s * s
+  var sum = 0.0
+  var n = 23
+  while n >= 1 {
+    let term = 1.0 / n.to_float()
+    let shifted = sum * s2
+    sum = shifted + term
+    n -= 2
+  }
+  let low = 2.0 * s * sum
+  let high = k.to_float() * 0.6931471805599453
+  high + low
+}
+
+fn ra_finite(x: Float64) -> Bool = x - x == 0.0
+
+fn ra_weights(w: List[Float64]) -> Bool {
+  var total = 0.0
+  for x in w {
+    if not x >= 0.0 { return false }
+    total = total + x
+  }
+  ra_finite(total)
+}
+
+// The index drawn in proportion to the weights; `None` when they are all zero or there are none.
+fn ra_weighted(r: Rng, w: List[Float64]) -> Option[Int] {
+  var total = 0.0
+  for x in w {
+    total = total + x
+  }
+  if total == 0.0 { return None }
+  let target = r.float() * total
+  var sum = 0.0
+  var last = 0
+  var i = 0
+  while i < w.len() {
+    if w[i] > 0.0 {
+      sum = sum + w[i]
+      if target < sum { return Some(i) }
+      last = i
+    }
+    i += 1
+  }
+  // rounding can bring `target` up to `total`
+  Some(last)
+}
+
+impl Random {
+  // Normally distributed (Marsaglia's polar method).
+  fn normal(rng: Rng, mean: Float64, std_dev: Float64) -> Float64
+    requires std_dev >= 0.0
+  {
+    while true {
+      let u = 2.0 * rng.float() - 1.0
+      let v = 2.0 * rng.float() - 1.0
+      let uu = u * u
+      let vv = v * v
+      let q = uu + vv
+      if q > 0.0 and q < 1.0 {
+        let scale = (-2.0 * ra_ln(q) / q).sqrt()
+        let spread = std_dev * (u * scale)
+        return mean + spread
+      }
+    }
+    mean
+  }
+
+  // Exponentially distributed with mean `1 / rate`.
+  fn exponential(rng: Rng, rate: Float64) -> Float64
+    requires rate > 0.0
+  {
+    // 1 - float() is in (0, 1]
+    let l = ra_ln(1.0 - rng.float())
+    (0.0 - l) / rate
+  }
+
+  // An index drawn in proportion to the weights, which are not negative and have a finite sum.
+  // `None` when there are none or all are zero.
+  fn weighted_index(rng: Rng, weights: List[Float64]) -> Option[Int]
+    requires ra_weights(weights)
+  {
+    ra_weighted(rng, w: weights)
+  }
+
+  // One of `xs`, each in proportion to its weight.
+  fn weighted_choice[T](rng: Rng, xs: List[T], weights: List[Float64]) -> Option[T]
+    requires xs.len() == weights.len() and ra_weights(weights)
+  {
+    match ra_weighted(rng, w: weights) {
+      Some(i) => Some(xs[i])
+      None => None
+    }
+  }
+
+  // `k` elements from different positions of `xs`, in random order. O(k log n) after reading `xs`.
+  fn sample[T](rng: Rng, xs: List[T], k: Int) -> List[T]
+    requires k >= 0 and k <= xs.len()
+  {
+    // a Fisher-Yates shuffle stopped after `k` steps; `moved` holds the displaced positions
+    var moved: Map[Int, Int] = Map.empty()
+    var out: List[T] = []
+    for i in 0..<k {
+      let j = rng.int_in(i, xs.len() - 1)
+      let picked = moved.get(j).or(j)
+      moved.insert(j, moved.get(i).or(i))
+      out.push(xs[picked])
+    }
+    out
+  }
+
+  // `len` characters, each drawn from `alphabet`; a character written twice is twice as likely.
+  fn string(rng: Rng, len: Int, alphabet: String) -> String
+    requires len >= 0 and len <= 16777216 and not alphabet.is_empty()
+  {
+    let cs = alphabet.codes()
+    var out: List[Int] = []
+    for i in 0..<len {
+      out.push(cs[rng.int_in(0, cs.len() - 1)])
+    }
+    String.from_codes(out)
+  }
+
+  // Shuffles `xs` itself, to the same order that `rng.shuffled(xs)` gives.
+  fn shuffle[T](rng: Rng, inout xs: List[T]) {
+    var k = xs.len() - 1
+    while k >= 1 {
+      let j = rng.int_in(0, k)
+      let x = xs[k]
+      xs[k] = xs[j]
+      xs[j] = x
+      k -= 1
+    }
+  }
+}

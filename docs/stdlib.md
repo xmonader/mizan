@@ -835,3 +835,30 @@ fn main(sys: System) -> Unit {
   }
 }
 ```
+
+## std.random (*Mizan*, all backends with `Rng`)
+
+More draws from an `Rng`, as functions of `Random` (a module cannot add methods to `Rng`). A seed gives
+the same values on every backend. Like all of `Rng`, **not for secrets**.
+
+| Function | Gives |
+| --- | --- |
+| `Random.normal(rng, mean:, std_dev:)` | a normally distributed `Float64`; panics when `std_dev < 0` |
+| `Random.exponential(rng, rate:)` | mean `1 / rate`; panics unless `rate > 0` |
+| `Random.weighted_index(rng, weights:)`, `weighted_choice(rng, xs:, weights:)` | `Option`, in proportion to the weights; `None` when all are zero. A negative weight panics |
+| `Random.sample(rng, xs:, k:)` | `k` elements from different positions, in random order |
+| `Random.string(rng, len:, alphabet:)` | `len` characters of the alphabet |
+| `Random.shuffle(rng, xs: inout xs)` | shuffles in place, in the order `rng.shuffled(xs)` gives |
+
+```mizan
+import std.random.{Random}
+import std.rand.{Rng}
+
+fn main(sys: System) -> Unit {
+  let rng = Rng.seeded(7)
+  var deck = [1, 2, 3, 4, 5]
+  Random.shuffle(rng, xs: inout deck)
+  sys.out.print_line("${deck} ${Random.sample(rng, xs: deck, k: 2)}")
+  sys.out.print_line("${Random.normal(rng, mean: 0.0, std_dev: 1.0)}")
+}
+```
