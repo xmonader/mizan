@@ -1273,6 +1273,17 @@ fn double_quoted(s: String) -> String {
   parts.join("")
 }
 
+// Strings that YAML 1.1 readers, still common, take for something else: they are quoted too.
+fn old_reading(s: String) -> Bool {
+  if ["y", "n", "yes", "no", "on", "off"].contains(s.to_lower()) or s == "<<" or s == "=" {
+    return true
+  }
+  // Numbers with `_`, base 60 and dates all start like a number.
+  let cs = s.codes()
+  let i = if "+-.".contains(cs[0].to_char()) and cs.len() > 1 { 1 } else { 0 }
+  is_digit(cs[i])
+}
+
 // Plain when the text reads back as the same string, double quoted otherwise.
 fn emit_string(s: String) -> String {
   if s == "" { return "\"\"" }
@@ -1290,7 +1301,7 @@ fn emit_string(s: String) -> String {
       }
     }
   }
-  if plain {
+  if plain and not old_reading(s) {
     match resolve(s) {
       YamlStr(s: _) => return s
       _ => ()

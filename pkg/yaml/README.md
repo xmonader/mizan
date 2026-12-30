@@ -49,7 +49,8 @@ Refused, with a line and a column:
 
 `yes`, `no`, `on`, `off`, `010`, `1_000` and `1:30` are not the YAML 1.1 booleans and numbers that
 PyYAML reads: they are strings, except `010`, which is ten. An integer that does not fit in an `Int`
-is a `YamlFloat`, as in `std.json`. `<<` is an ordinary key.
+is a `YamlFloat`, as in `std.json`. `<<` is an ordinary key. The emitter quotes
+strings that YAML 1.1 readers would take for something else.
 
 ## Tests
 

@@ -222,6 +222,11 @@ fn emitting(inout t: Checks) -> Unit {
       (Yaml.YamlInt(n: -9223372036854775807), Yaml.YamlNull),
     ],
   )
+  // Quoted for the sake of YAML 1.1 readers.
+  for s in ["no", "On", "y", "1:30", "1_000", "2024-01-01", "<<", "-1x"] {
+    t.eq(Yaml.YamlStr(s: s).stringify(), want: "\"${s}\"\n", what: "quoted ${s}")
+  }
+  t.eq(Yaml.YamlStr(s: "nope").stringify(), want: "nope\n", what: "plain")
   round(inout t, v: odd)
   round(inout t, v: Yaml.YamlSeq(items: [odd, Yaml.YamlSeq(items: [odd])]))
   t.eq(
