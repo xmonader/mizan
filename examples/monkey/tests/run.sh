@@ -11,7 +11,7 @@ failed=0
 for program in tests/*.monkey; do
   want="${program%.monkey}.out"
   for engine in vm eval; do
-    for how in "$MIZAN run . --" "$OUT/monkey-c" "$OUT/monkey-llvm"; do
+    for how in "$MIZAN run ." "$OUT/monkey-c" "$OUT/monkey-llvm"; do
       if ! $how --engine=$engine "$program" 2>&1 | cmp -s - "$want"; then
         echo "FAIL $program engine=$engine: $how"
         failed=1

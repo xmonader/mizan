@@ -76,56 +76,69 @@ pub fn truthy(v: Value) -> Bool = match v {
   _ => true
 }
 
+// Text being built. Its length is counted beside it, because asking a string costs a walk.
+record Text {
+  parts: List[String]
+  size: Int
+}
+
+impl Text {
+  fn add(inout self, s: String) {
+    self.size += s.len()
+    self.parts.push(s)
+  }
+}
+
 // Nesting and length are bounded: shared arrays can describe an enormous text.
-fn show(v: Value, depth: Int, inout out: String) {
-  if out.len() > 100_000 { return }
+fn show(v: Value, depth: Int, inout out: Text) {
+  if out.size > 100_000 { return }
   if depth > 40 {
-    out += "..."
+    out.add("...")
     return
   }
   match v {
-    VNull => { out += "null" }
-    VInt(n: n) => { out += "${n}" }
-    VBool(b: b) => { out += "${b}" }
-    VStr(s: s) => { out += s }
+    VNull => out.add("null")
+    VInt(n: n) => out.add("${n}")
+    VBool(b: b) => out.add("${b}")
+    VStr(s: s) => out.add(s)
     VArray(items: items) => {
-      out += "["
+      out.add("[")
       var first = true
       for x in items {
-        if not first { out += ", " }
+        if not first { out.add(", ") }
         first = false
         show(x, depth: depth + 1, out: inout out)
-        if out.len() > 100_000 { return }
+        if out.size > 100_000 { return }
       }
-      out += "]"
+      out.add("]")
     }
     VHash(map: map) => {
-      out += "{"
+      out.add("{")
       var first = true
       for (k, x) in map {
-        if not first { out += ", " }
+        if not first { out.add(", ") }
         first = false
         match k {
-          KInt(n: n) => { out += "${n}" }
-          KBool(b: b) => { out += "${b}" }
-          KStr(s: s) => { out += s }
+          KInt(n: n) => out.add("${n}")
+          KBool(b: b) => out.add("${b}")
+          KStr(s: s) => out.add(s)
         }
-        out += ": "
+        out.add(": ")
         show(x, depth: depth + 1, out: inout out)
-        if out.len() > 100_000 { return }
+        if out.size > 100_000 { return }
       }
-      out += "}"
+      out.add("}")
     }
-    VFn(id: _, free: _) => { out += "<function>" }
-    VBuiltin(id: id) => { out += "<builtin ${builtin_name(id)}>" }
-    VUnset => { out += "<unset>" }
+    VFn(id: _, free: _) => out.add("<function>")
+    VBuiltin(id: id) => out.add("<builtin ${builtin_name(id)}>")
+    VUnset => out.add("<unset>")
   }
 }
 
 pub fn inspect(v: Value) -> String {
-  var out = ""
+  var out = Text(parts: [], size: 0)
   show(v, depth: 0, out: inout out)
-  out
+  out.parts.join("")
 }
 
 pub fn unary(op: Op, x: Value, at: Int) -> Result[Value, RunError] {

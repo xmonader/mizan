@@ -8,8 +8,8 @@ It has two engines that run the same programs: a tree-walking evaluator and a co
 instructions for a stack machine.
 
 ```sh
-mizan run . -- program.monkey                  # the VM
-mizan run . -- --engine=eval program.monkey    # the evaluator
+mizan run . program.monkey                  # the VM
+mizan run . --engine=eval program.monkey    # the evaluator
 mizan run .                                    # a REPL; an unfinished line is continued
 mizan build --release . -o monkey
 ```
