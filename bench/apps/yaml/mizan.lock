@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "yaml"
+version = "0.1.0"
+source = "path+../../../pkg/yaml"
+hash = "sha256:e34359912a87bd509468410bd05b249d240713d87e09296f4329fba1085b6dcb"
+dependencies = []

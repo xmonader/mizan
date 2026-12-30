@@ -1,0 +1,9 @@
+[package]
+name = "kv_bench"
+version = "0.1.0"
+
+[capabilities]
+uses = ["Fs"]
+
+[dependencies]
+kv = { path = "../../../pkg/kv", allow = ["Fs"] }

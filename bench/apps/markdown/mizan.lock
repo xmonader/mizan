@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "markdown"
+version = "0.1.0"
+source = "path+../../../pkg/markdown"
+hash = "sha256:c9821de7fcbf03a9022b53493f36b01b9092ccbcf7081f8150364a404c9c1e0f"
+dependencies = []

@@ -1,0 +1,22 @@
+// Markdown rendering speed on a generated document (bench/apps.sh).
+module main
+
+import markdown.html.{Markdown}
+
+fn document(sections: Int) -> String {
+  var text = ""
+  for i in 0..<sections {
+    text += "## Section ${i}\n\nSome *emphasised* and **strong** words, `code`, a [link](http://example.org/${i}) and\n"
+    text += "a second line of the same paragraph with an entity &amp; an <b>inline tag</b>.\n\n"
+    text += "- one item\n- another item with _emphasis_\n  1. nested\n  2. numbered\n\n> a quote\n> over two lines\n\n"
+    text += "```\nfenced code block ${i}\n```\n\n| a | b |\n|---|---|\n| 1 | ${i} |\n\n"
+  }
+  text
+}
+
+fn main(sys: System) {
+  let text = document(600)
+  var out = 0
+  for _ in 0..<4 { out += Markdown.to_html(text).len() }
+  sys.out.print_line("${text.len()} bytes in, ${out} out")
+}

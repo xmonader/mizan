@@ -1,0 +1,70 @@
+// pkg/kv range scans and random gets over a store in memory (bench/apps.sh): `scan` or `get`.
+module main
+
+import kv.db.{Kv}
+import kv.tx.{Tx, KvOptions, Bucket}
+import kv.cursor.{Cursor}
+import kv.error.{KvError}
+import std.path.{Path}
+
+const KEYS: Int = 100_000
+
+fn key_of(i: Int) -> Bytes = Bytes.from_text("key-${100_000_000_000 + i}")
+
+fn load(db: Kv) -> Result[Unit, KvError] {
+  var at = 0
+  while at < KEYS {
+    var tx = db.begin_write()?
+    for i in at..<at + 1000 {
+      var v = Bytes.zeros(100)
+      v[0] = i % 256
+      tx.put(Bucket.root(), key: key_of(i), value: v)?
+    }
+    tx.commit()?
+    at += 1000
+  }
+  Ok(())
+}
+
+fn scan(db: Kv) -> Result[Int, KvError] {
+  var seen = 0
+  for _ in 0..<5 {
+    var tx = db.begin()?
+    var c = Cursor.over(Bucket.root())
+    while true {
+      match c.next(inout tx)? {
+        Some(e) => { seen += e.key.len() / 16 }
+        None => break
+      }
+    }
+  }
+  Ok(seen)
+}
+
+fn gets(db: Kv) -> Result[Int, KvError] {
+  var tx = db.begin()?
+  let order = Rng.seeded(1).shuffled((0..<KEYS).to_list())
+  var bytes = 0
+  for _ in 0..<2 {
+    for i in order {
+      match tx.get(Bucket.root(), key: key_of(i))? {
+        Some(v) => { bytes += v.len() }
+        None => return Err(KvCorrupt(message: "a key is missing"))
+      }
+    }
+  }
+  Ok(bytes)
+}
+
+fn run(mode: String) -> Result[Int, KvError] {
+  let db = Kv.open(Fs.fake(), path: Path.from("bench.db"), options: KvOptions.default())?
+  load(db)?
+  if mode == "scan" { scan(db) } else { gets(db) }
+}
+
+fn main(sys: System) {
+  match run(sys.args.all()[0]) {
+    Ok(n) => sys.out.print_line("${n}")
+    Err(e) => sys.out.print_line(e.message())
+  }
+}

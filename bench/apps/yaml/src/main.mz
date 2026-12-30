@@ -1,0 +1,25 @@
+// YAML parsing speed on a generated document (bench/apps.sh).
+module main
+
+import yaml.codec.{Yaml}
+
+fn document(items: Int) -> String {
+  var text = "items:\n"
+  for i in 0..<items {
+    text += "  - id: ${i}\n    name: \"item number ${i}\"\n    tags: [alpha, beta, gamma]\n"
+    text += "    price: ${i % 100}.5\n    active: true\n    note: |\n      a longer line of text for item ${i}\n"
+  }
+  text
+}
+
+fn main(sys: System) {
+  let text = document(2000)
+  var parsed = 0
+  for _ in 0..<4 {
+    match Yaml.parse(text) {
+      Ok(_) => { parsed += 1 }
+      Err(e) => sys.out.print_line(e.message_at())
+    }
+  }
+  sys.out.print_line("${text.len()} bytes, parsed ${parsed} times")
+}

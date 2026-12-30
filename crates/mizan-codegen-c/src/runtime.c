@@ -235,14 +235,24 @@ struct MzRegion {
     int32_t *ix; /* hash index into `e`: 0 empty, else position + 1 */
     int64_t n, cap;
 };
+/* Built with -DMZ_STATS (bench/apps.sh), a program says at its end how often it allocated. */
+#ifdef MZ_STATS
+static uint64_t mz_allocations;
+static void mz_stats(void) { fprintf(stderr, "allocations: %llu\n", (unsigned long long)mz_allocations); }
+static void mz_count_alloc(void) { if (!__atomic_fetch_add(&mz_allocations, 1, __ATOMIC_RELAXED)) atexit(mz_stats); }
+#else
+#define mz_count_alloc() ((void)0)
+#endif
 static void mz_oom(void) { fflush(stdout); fputs("panic: out of memory\n", stderr); exit(1); }
 static void *mz_galloc(size_t n) {
+    mz_count_alloc();
     void *p = malloc(n ? n : 1);
     if (!p) mz_oom();
     return p;
 }
 /* NULL when the memory cannot be had. */
 static void *mz_try_alloc(size_t n) {
+    mz_count_alloc();
     if (!mz_reg) return malloc(n ? n : 1);
     MzBlk *b = n <= PTRDIFF_MAX - MZ_HDR ? malloc(n + MZ_HDR) : NULL;
     if (!b) return NULL;
