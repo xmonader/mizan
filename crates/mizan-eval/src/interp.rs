@@ -782,7 +782,19 @@ impl<'a> Interp<'a> {
     /// between: the callee has its own environment, and the checker keeps the places of one call
     /// in different variables. `dyn_recv`: the receiver's place holds a `dyn` value, and the
     /// callee takes the value inside.
-    fn call_inout(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, mut vals: Vec<Value<'a>>, mut places: Vec<InOut<'a>>, dyn_recv: bool, e: &'a Expr) -> R<'a, Value<'a>> {
+    fn call_inout(&mut self, d: &'a FnDecl, tyenv: Vec<(String, Ty)>, vals: Vec<Value<'a>>, places: Vec<InOut<'a>>, dyn_recv: bool, e: &'a Expr) -> R<'a, Value<'a>> {
+        self.lend(places, vals, dyn_recv, e, |s, vals, finals| s.call_decl(d, tyenv, Vec::new(), vals, e.span, finals))
+    }
+
+    /// Lend `places` to a call, which leaves in its last argument what each holds at the end.
+    fn lend(
+        &mut self,
+        mut places: Vec<InOut<'a>>,
+        mut vals: Vec<Value<'a>>,
+        dyn_recv: bool,
+        e: &'a Expr,
+        call: impl FnOnce(&mut Self, Vec<Value<'a>>, &mut Vec<Value<'a>>) -> R<'a, Value<'a>>,
+    ) -> R<'a, Value<'a>> {
         let span = e.span;
         for io in &mut places {
             self.norm_place(&mut io.place, span)?;
@@ -806,7 +818,7 @@ impl<'a> Interp<'a> {
             vals[io.param] = v;
         }
         let mut finals = Vec::new();
-        let r = self.call_decl(d, tyenv, Vec::new(), vals, span, &mut finals);
+        let r = call(self, vals, &mut finals);
         for (io, v) in places.iter().zip(finals) {
             let v = match dyn_ty.take() {
                 Some(ty) if io.param == 0 => Value::Dyn(Rc::new(DynVal { ty, val: v })),
@@ -886,13 +898,36 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// Call the function value `f` with `args`, lending the places of the `inout` ones.
+    fn call_value_args(&mut self, f: &Value<'a>, args: &'a [Arg], e: &'a Expr) -> R<'a, Value<'a>> {
+        let mut vals = Vec::with_capacity(args.len());
+        let mut places = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            if a.inout {
+                places.push(InOut { param: i, place: self.eval_place(&a.value)? });
+                vals.push(Value::Unit);
+            } else {
+                vals.push(self.eval(&a.value)?);
+            }
+        }
+        if places.is_empty() {
+            return self.call_value(f, vals, e.span);
+        }
+        self.lend(places, vals, false, e, |s, vals, finals| s.apply(f, vals, e.span, finals))
+    }
+
     pub fn call_value(&mut self, f: &Value<'a>, vals: Vec<Value<'a>>, span: Span) -> R<'a, Value<'a>> {
+        self.apply(f, vals, span, &mut Vec::new())
+    }
+
+    /// `call_value`, leaving in `finals` what the `inout` parameters hold at the end, in order.
+    fn apply(&mut self, f: &Value<'a>, vals: Vec<Value<'a>>, span: Span, finals: &mut Vec<Value<'a>>) -> R<'a, Value<'a>> {
         let Value::Func(func) = f else { return self.panic(span, "internal error: not a function") };
         match &**func {
             Func::User { name, targs } => {
                 let d = self.fns[name.as_str()];
                 let tyenv = self.generic_env(d, targs, None);
-                self.call_decl(d, tyenv, Vec::new(), vals, span, &mut Vec::new())
+                self.call_decl(d, tyenv, Vec::new(), vals, span, finals)
             }
             Func::Method { self_ty: Ty::Dyn(_), trait_name, name, targs } => {
                 let mut vals = vals;
@@ -900,12 +935,12 @@ impl<'a> Interp<'a> {
                 vals.insert(0, inner);
                 let d = self.method_decl(&st, trait_name, name, span)?;
                 let tyenv = self.generic_env(d, targs, Some(&st));
-                self.call_decl(d, tyenv, Vec::new(), vals, span, &mut Vec::new())
+                self.call_decl(d, tyenv, Vec::new(), vals, span, finals)
             }
             Func::Method { self_ty, trait_name, name, targs } => {
                 let d = self.method_decl(self_ty, trait_name, name, span)?;
                 let tyenv = self.generic_env(d, targs, Some(self_ty));
-                self.call_decl(d, tyenv, Vec::new(), vals, span, &mut Vec::new())
+                self.call_decl(d, tyenv, Vec::new(), vals, span, finals)
             }
             Func::Closure { params, body, env, tyenv } => {
                 if self.depth >= MAX_DEPTH {
@@ -916,6 +951,7 @@ impl<'a> Interp<'a> {
                     Some(ns) => ns.iter().filter_map(|n| env.iter().rposition(|(k, _)| &**k == n.as_str())).collect(),
                     None => Vec::new(),
                 };
+                let first = env.len();
                 for (p, v) in params.iter().zip(vals) {
                     env.push((Rc::from(p.name.as_str()), v));
                 }
@@ -927,6 +963,12 @@ impl<'a> Interp<'a> {
                         Ok(v) | Err(Ctrl::Return(v)) => Ok(v),
                         Err(e) => Err(e),
                     };
+                    // What the `inout` parameters hold goes back, also after a panic.
+                    for (i, p) in params.iter().enumerate() {
+                        if p.inout {
+                            finals.push(std::mem::replace(&mut s.env[first + i].1, Value::Unit));
+                        }
+                    }
                     s.leave(0, r)
                 });
                 self.depth -= 1;
@@ -1783,11 +1825,7 @@ impl<'a> Interp<'a> {
             Some(Res::Method { .. }) => self.method_like(e, callee, args, true),
             _ => {
                 let f = self.eval(callee)?;
-                let mut vals = Vec::with_capacity(args.len());
-                for a in args {
-                    vals.push(self.eval(&a.value)?);
-                }
-                self.call_value(&f, vals, e.span)
+                self.call_value_args(&f, args, e)
             }
         }
     }
@@ -1819,11 +1857,7 @@ impl<'a> Interp<'a> {
                     Ok(f) => f.clone(),
                     Err(m) => return self.panic(e.span, format!("internal error: {m}")),
                 };
-                let mut vals = Vec::with_capacity(args.len());
-                for a in args {
-                    vals.push(self.eval(&a.value)?);
-                }
-                self.call_value(&f, vals, e.span)
+                self.call_value_args(&f, args, e)
             }
             Some(Res::StaticBuiltin(m)) => {
                 let mut vals = Vec::with_capacity(args.len());

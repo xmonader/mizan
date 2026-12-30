@@ -1,14 +1,11 @@
 // The receiver of an `inout self` method must be a place the caller may change: not a `let`, a
-// plain parameter or `self`, a temporary or a captured variable. An `inout` function is not a
-// function value.
+// plain parameter or `self`, a temporary or a captured variable.
 // expect-error: M0205
 // expect-error: M0205
 // expect-error: M0205
 // expect-error: M0205
 // expect-error: M0205
 // expect-error: M0207
-// expect-error: M0208
-// expect-error: M0208
 module main
 
 record Box {
@@ -40,6 +37,4 @@ fn main(sys: System) {
   Box(items: []).add(1)
   var v = a
   let f = fn(x: Int) => v.add(x)
-  let g = Box.add
-  let h = grow
 }

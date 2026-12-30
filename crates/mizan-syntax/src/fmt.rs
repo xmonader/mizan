@@ -441,6 +441,7 @@ impl Fmt<'_> {
 
     fn ty(&self, t: &TypeExpr) -> String {
         match &t.kind {
+            TypeKind::Named(n, args) if n == "inout" => format!("inout {}", self.ty(&args[0])),
             TypeKind::Named(n, args) if args.is_empty() => n.clone(),
             TypeKind::Named(n, args) => format!("{n}[{}]", args.iter().map(|a| self.ty(a)).collect::<Vec<_>>().join(", ")),
             TypeKind::Tuple(ts) if ts.len() == 1 => format!("({},)", self.ty(&ts[0])),

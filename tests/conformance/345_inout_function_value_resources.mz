@@ -1,0 +1,33 @@
+// A resource is lent to a function value through `inout`; its owner still drops it.
+// expect-output: used a: 2
+// expect-output: used a: 3
+// expect-output: close a after 3
+// expect-output: result 3
+// expect-output: done
+resource record Conn {
+  name: String
+  uses: Int
+  out: Out
+  drop {
+    out.print_line("close ${name} after ${uses}")
+  }
+}
+
+fn use_it(inout c: Conn) -> Int {
+  c.uses += 1
+  c.out.print_line("used ${c.name}: ${c.uses}")
+  c.uses
+}
+
+fn with_conn[R](out: Out, work: fn(inout Conn) -> R) -> R {
+  var c = Conn(name: "a", uses: 1, out: out)
+  let _ = use_it(inout c)
+  let r = work(inout c)
+  r
+}
+
+fn main(sys: System) {
+  let r = with_conn(sys.out, work: fn(inout c) => use_it(inout c))
+  sys.out.print_line("result ${r}")
+  sys.out.print_line("done")
+}

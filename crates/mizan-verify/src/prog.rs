@@ -386,6 +386,7 @@ impl<'a> Prog<'a> {
             Ty::Named(n, _) if self.aliases.get(n).is_some_and(|a| matches!(a.kind, AliasKind::Distinct(_))) => {
                 return Err(format!("distinct type `{n}`"))
             }
+            Ty::Named(_, _) if t.lent().is_some() => return Err(format!("`{t}` in a function value")),
             Ty::Named(n, a) if !a.is_empty() => return Err(format!("generic type `{t}` (`{n}` with type arguments)")),
             Ty::Named(n, _) if self.records.contains_key(n) || self.enums.contains_key(n) => {
                 return Err(format!("type `{n}` (it has a field of an unsupported type)"))

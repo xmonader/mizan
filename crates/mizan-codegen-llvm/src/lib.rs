@@ -1884,14 +1884,11 @@ impl<'a> Gen<'a> {
         if sig.ret == Rep::P {
             args.push(format!("ptr {out}"));
         }
-        let mut ios = Vec::new();
         for (j, p) in d.params.iter().enumerate() {
             let aj = self.ins(&format!("getelementptr inbounds %V, ptr %a, i64 {j}"));
             if p.inout {
-                let io = self.tmpv();
-                self.copy(&aj, &io);
+                let io = self.lent_place(&aj);
                 args.push(format!("ptr {io}"));
-                ios.push(io);
             } else if sig.params[j] == Rep::P {
                 args.push(format!("ptr {aj}"));
             } else {
@@ -1906,9 +1903,6 @@ impl<'a> Gen<'a> {
             let r = self.ins(&format!("call {} @{cname}({})", sig.ret.ll(), args.join(", ")));
             let v = val_of(sig.ret, r);
             self.store_boxed(&out, &v);
-        }
-        for io in ios {
-            self.drop_p(&io);
         }
         self.ret_v_abi(&out);
         self.func_text(&format!("define internal {{i64, i64}} @{tr}(ptr %self, ptr %a, ptr %site)"));
@@ -2919,6 +2913,12 @@ impl<'a> Gen<'a> {
         }
         for (i, p) in params.iter().enumerate() {
             let rep = par_rep.get(i).copied().unwrap_or(Rep::P);
+            if p.inout {
+                let a = self.ins(&format!("getelementptr inbounds %V, ptr %a, i64 {i}"));
+                let ptr = self.lent_place(&a);
+                self.fx.env.push((p.name.clone(), Slot { ptr, rep: Rep::P }));
+                continue;
+            }
             let l = self.new_local(&p.name, rep);
             let a = self.ins(&format!("getelementptr inbounds %V, ptr %a, i64 {i}"));
             if rep != Rep::P {
@@ -3660,7 +3660,97 @@ impl<'a> Gen<'a> {
     }
 
     /// Call the function value `fv`.
+    /// The place lent by the `inout` argument at `a` of a function value: its address, in the
+    /// integer of a `V` (`call_lending`).
+    fn lent_place(&mut self, a: &str) -> String {
+        let Val::I(x) = self.payload(a, Rep::I) else { unreachable!("an integer payload") };
+        self.ins(&format!("inttoptr i64 {x} to ptr"))
+    }
+
+    /// A call of a function value with `inout` arguments, each passed as the address of its
+    /// place; the callee reads and writes through it.
+    fn call_lending(&mut self, e: &'a Expr, fv: Val, args: &'a [Arg]) -> Val {
+        let fv = self.own(fv);
+        let mark = self.fx.rs.len();
+        self.hold(&fv);
+        let mut slots = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            let later = args[i + 1..].iter().any(|b| b.inout || self.has_mut(&b.value));
+            if a.inout {
+                match self.place(&a.value, later) {
+                    Some(p) => slots.push(ArgSlot::Place(p)),
+                    None => return self.unit(),
+                }
+            } else {
+                let v = self.expr(&a.value);
+                let v = if later { self.own(v) } else { v };
+                self.hold(&v);
+                slots.push(ArgSlot::Val(v));
+            }
+        }
+        self.fx.rs.truncate(mark);
+        // The other arguments are taken before the places are made unique (`call_decl`).
+        let slots: Vec<ArgSlot> = slots
+            .into_iter()
+            .map(|s| match s {
+                ArgSlot::Val(v) => ArgSlot::Val(self.own(v)),
+                x => x,
+            })
+            .collect();
+        let site = self.site(e.span);
+        let n = args.len();
+        let arr = self.array(n);
+        let mut writeback: Vec<(String, Slot)> = Vec::new();
+        let mut places = Vec::new();
+        for (i, slot) in slots.into_iter().enumerate() {
+            let elem = self.elem(&arr, n, i);
+            match slot {
+                ArgSlot::Place(pl) => {
+                    let ptr = if pl.segs.is_empty() && pl.root.rep != Rep::P {
+                        let cur = self.load_slot(&pl.root);
+                        let t = self.tmpv();
+                        self.store_boxed(&t, &cur);
+                        writeback.push((t.clone(), pl.root.clone()));
+                        places.push((pl, None));
+                        t
+                    } else {
+                        let ps = self.chain(&pl, pl.segs.len(), &site);
+                        let p = ps.last().unwrap().clone();
+                        places.push((pl, Some(ps)));
+                        p
+                    };
+                    let x = self.ins(&format!("ptrtoint ptr {ptr} to i64"));
+                    self.store_boxed(&elem, &Val::I(x));
+                }
+                ArgSlot::Val(v) => {
+                    let tv = self.take(&v);
+                    self.copy(&tv, &elem);
+                }
+            }
+        }
+        let f = self.bref(&fv);
+        let t = self.tmpv();
+        self.emit(&format!("call void @mzl_call(ptr {t}, ptr {f}, ptr {arr}, ptr {site})"));
+        let res = Val::P(t.clone(), self.kind_of(e));
+        for (cell, root) in &writeback {
+            let v = Val::P(cell.clone(), K::Imm);
+            self.store_into(root, &v);
+        }
+        for (pl, ps) in places {
+            match ps {
+                Some(ps) => self.recheck(&pl, &ps, Some((e, &res)), &site),
+                None => self.recheck_unboxed(&pl, Some((e, &res)), &site),
+            }
+            self.rel_keys(&pl);
+        }
+        self.rel(&fv);
+        self.result(e, t)
+    }
+
     fn call_value(&mut self, e: &'a Expr, fv: Val, args: &'a [Arg]) -> Val {
+        if args.iter().any(|a| a.inout) {
+            return self.call_lending(e, fv, args);
+        }
         let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
         let fv = if xs.iter().any(|x| self.has_mut(x)) { self.own(fv) } else { fv };
         let mark = self.fx.rs.len();

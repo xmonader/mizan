@@ -278,7 +278,7 @@ impl<'a> Ax<'a> {
         let here = match t {
             Ty::Map(..) if self.affine(t) => Some(format!("a `Map` cannot hold resources (`{t}`)")),
             Ty::Named(n, _) if n == "Set" && self.affine(t) => Some(format!("a `Set` cannot hold resources (`{t}`)")),
-            Ty::Fn(ps, r) if ps.iter().any(|x| self.affine(x)) || self.affine(r) => Some(format!("a function value cannot take or return a resource (`{t}`)")),
+            Ty::Fn(ps, r) if ps.iter().any(|x| x.lent().is_none() && self.affine(x)) || self.affine(r) => Some(format!("a function value cannot take or return a resource (`{t}`)")),
             Ty::Task(r) if self.affine(r) => Some(format!("a task cannot return a resource (`{t}`); send it over a channel")),
             Ty::Named(n, a) if self.types.get(n.as_str()).is_some_and(|d| !d.generics.is_empty()) && a.iter().any(|x| self.affine(x)) => {
                 Some(format!("the generic type `{n}` cannot hold a resource (`{t}`); only List, Option, Result and tuples can"))
@@ -863,8 +863,17 @@ impl<'a> Ax<'a> {
             Some(Res::Record(_) | Res::Variant { .. } | Res::ActorNew(_)) => args.iter().for_each(|a| self.expr(&a.value, Cx::Move)),
             _ => {
                 self.expr(callee, Cx::Borrow);
-                args.iter().for_each(|a| self.expr(&a.value, Cx::Move));
+                self.value_args(args);
             }
+        }
+    }
+
+    /// The arguments of a function value: it takes no resource except as `inout`, which lends.
+    fn value_args(&mut self, args: &'a [Arg]) {
+        if args.iter().any(|a| a.inout) {
+            self.args(None, args, false);
+        } else {
+            args.iter().for_each(|a| self.expr(&a.value, Cx::Move));
         }
     }
 
@@ -911,7 +920,7 @@ impl<'a> Ax<'a> {
             }
             _ => {
                 self.expr(recv, Cx::Borrow);
-                args.iter().for_each(|a| self.expr(&a.value, Cx::Move));
+                self.value_args(args);
             }
         }
     }
@@ -1131,8 +1140,8 @@ impl<'a> Ax<'a> {
             _ => Vec::new(),
         };
         for (i, p) in params.iter().enumerate() {
-            let a = ps.get(i).is_some_and(|t| self.affine(t));
-            self.push(&p.name, Kind::Borrowed, a);
+            let a = ps.get(i).is_some_and(|t| self.affine(t.lent().unwrap_or(t)));
+            self.push(&p.name, if p.inout { Kind::Inout } else { Kind::Borrowed }, a);
         }
         self.expr(body, Cx::Move);
         self.binds.truncate(mark);

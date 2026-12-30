@@ -295,6 +295,7 @@ pub fn type_expr_text(te: &mizan_syntax::ast::TypeExpr) -> String {
     use mizan_syntax::ast::TypeKind;
     let list = |ts: &[mizan_syntax::ast::TypeExpr]| ts.iter().map(type_expr_text).collect::<Vec<_>>().join(", ");
     match &te.kind {
+        TypeKind::Named(n, a) if n == "inout" => format!("inout {}", list(a)),
         TypeKind::Named(n, a) if a.is_empty() => n.clone(),
         TypeKind::Named(n, a) => format!("{n}[{}]", list(a)),
         TypeKind::Tuple(ts) => format!("({})", list(ts)),

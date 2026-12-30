@@ -1,0 +1,32 @@
+// The exclusivity rules of `inout` hold through function values.
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0208
+// expect-error: M0205
+// expect-error: M0300
+fn bump(inout x: Int) -> Unit {
+  x += 1
+}
+
+fn main(sys: System) {
+  var a = 1
+  let b = 2
+  let f = bump
+  // the marker is missing
+  f(a)
+  // a marker where none is taken
+  let h = fn(n: Int) => n + 1
+  let _ = h(inout a)
+  // a lambda that does not say `inout` where the type does
+  let k: fn(inout Int) -> Unit = fn(n) => ()
+  k(inout a)
+  // and one that says it where the type does not
+  let m: fn(Int) -> Unit = fn(inout n) => ()
+  m(1)
+  // a value that cannot change
+  f(inout b)
+  // the types differ
+  let plain: fn(Int) -> Unit = bump
+  sys.out.print_line("${a} ${b}")
+}

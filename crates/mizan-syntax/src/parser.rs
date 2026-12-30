@@ -983,7 +983,14 @@ impl Parser {
                 self.expect(&Tok::LParen)?;
                 let mut ps = Vec::new();
                 while !self.at(&Tok::RParen) {
-                    ps.push(self.ty()?);
+                    // `inout T`: written as a type applied to `T`, under a keyword's name.
+                    let start = self.span();
+                    let inout = self.eat(&Tok::Inout);
+                    let t = self.ty()?;
+                    ps.push(match inout {
+                        true => TypeExpr { kind: TypeKind::Named("inout".into(), vec![t]), span: start.to(self.prev_span()) },
+                        false => t,
+                    });
                     if !self.eat(&Tok::Comma) {
                         break;
                     }

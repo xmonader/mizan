@@ -1,0 +1,92 @@
+// `inout` in function types: lambdas and named functions change the variables lent to them.
+// expect-output: 3 6 [3, 6]
+// expect-output: 11 Counter(n: 11, log: ["bump", "bump"])
+// expect-output: done 16 ["a", "a"] 2
+// expect-output: 5 [10, 2] Box(f: <fn>, total: 15)
+// expect-output: 4 4
+// expect-output: caught, and the list kept [1]
+record Counter {
+  n: Int
+  log: List[String]
+}
+
+fn bump(inout c: Counter, by: Int) -> Int {
+  c.n += by
+  c.log.push("bump")
+  c.n
+}
+
+fn double(inout x: Int) -> Unit {
+  x *= 2
+}
+
+fn apply(f: fn(inout Int) -> Unit, inout x: Int) {
+  f(inout x)
+}
+
+fn twice(c: Counter, f: fn(inout Counter, Int) -> Int) -> Counter {
+  var d = c
+  let _ = f(inout d, 1)
+  let _ = f(inout d, 1)
+  d
+}
+
+fn generic[T](inout x: T, f: fn(inout T) -> Unit) {
+  f(inout x)
+  f(inout x)
+}
+
+record Box {
+  f: fn(inout Int) -> Unit
+  total: Int
+}
+
+record Account {
+  balance: Int
+}
+
+impl Account {
+  fn add(inout self, n: Int) -> Int {
+    self.balance += n
+    self.balance
+  }
+}
+
+fn main(sys: System) {
+  var x = 3
+  var xs = [x]
+  apply(double, x: inout x)
+  xs.push(x)
+  sys.out.print_line("${xs[0]} ${x} ${xs}")
+  let c = twice(Counter(n: 9, log: []), f: bump)
+  sys.out.print_line("${c.n} ${c}")
+  let k = 8
+  let add: fn(inout Int) -> Unit = fn(inout n) { n += k }
+  var total = 0
+  generic(inout total, f: add)
+  var words: List[String] = []
+  generic(inout words, f: fn(inout w: List[String]) => w.push("a"))
+  sys.out.print_line("done ${total} ${words} ${words.len()}")
+  var items = [5, 2]
+  let first = items[0]
+  apply(double, x: inout items[0])
+  var box = Box(f: add, total: 7)
+  box.f(inout box.total)
+  sys.out.print_line("${first} ${items} ${box}")
+  let method = Account.add
+  var a = Account(balance: 1)
+  let got = method(inout a, 3)
+  sys.out.print_line("${got} ${a.balance}")
+  var kept = [1]
+  scope(deadline: 10.seconds) { s =>
+    let task = s.spawn_isolated(fn() {
+      var mine = [1]
+      let fail = fn(inout v: List[Int]) { v.push(v[9]) }
+      fail(inout mine)
+    })
+    match task.join() {
+      Ok(_) => sys.out.print_line("no panic")
+      Err(_) => sys.out.print_line("caught, and the list kept ${kept}")
+    }
+  }
+}

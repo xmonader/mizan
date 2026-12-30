@@ -1,6 +1,9 @@
 //! Semantic types.
 use std::fmt;
 
+/// The name of the wrapper of an `inout` parameter's type (a keyword, so no user type has it).
+pub const INOUT: &str = "inout";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ty {
     Int,
@@ -137,6 +140,20 @@ impl Ty {
     pub fn func(ps: Vec<Ty>, r: Ty) -> Ty {
         Ty::Fn(ps, Box::new(r))
     }
+
+    /// The type of an `inout` parameter in a function type: `t` inside a wrapper that only the
+    /// parameter list of a `Ty::Fn` holds, so `fn(inout T)` and `fn(T)` differ everywhere.
+    pub fn inout(t: Ty) -> Ty {
+        Ty::Named(INOUT.into(), vec![t])
+    }
+
+    /// The type a parameter of a function type lends, when it is `inout`.
+    pub fn lent(&self) -> Option<&Ty> {
+        match self {
+            Ty::Named(n, a) if n == INOUT => a.first(),
+            _ => None,
+        }
+    }
     pub fn named(n: &str) -> Ty {
         Ty::Named(n.to_string(), Vec::new())
     }
@@ -219,6 +236,7 @@ impl fmt::Display for Ty {
                 list(f, ps)?;
                 write!(f, ") -> {r}")
             }
+            Ty::Named(n, a) if n == INOUT => write!(f, "inout {}", a[0]),
             Ty::Named(n, a) if a.is_empty() => write!(f, "{n}"),
             Ty::Named(n, a) => {
                 write!(f, "{n}[")?;

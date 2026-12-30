@@ -651,6 +651,7 @@ impl<'a> Ck<'a> {
                 let ps = ps.iter().map(|t| self.resolve_te(t, gn, self_ty)).collect();
                 Ty::Fn(ps, Box::new(self.resolve_te(r, gn, self_ty)))
             }
+            TypeKind::Named(n, a) if n == crate::types::INOUT => Ty::inout(self.resolve_te(&a[0], gn, self_ty)),
             TypeKind::Dyn(tr) => self.resolve_dyn(tr, te.span),
             TypeKind::Macro(_) => {
                 self.err("M1108", te.span, "macro use was not expanded (macro expansion is not available here)");
@@ -1997,21 +1998,31 @@ impl<'a> Ck<'a> {
                 };
                 let gn: Vec<String> = self.cx.generics.iter().map(|(n, _)| n.clone()).collect();
                 let st = self.cx.self_ty.clone();
-                let mut pts = Vec::new();
+                let (mut pts, mut lent) = (Vec::new(), Vec::new());
                 for (i, p) in params.iter().enumerate() {
+                    // What the expected type says of this parameter, and whether it is `inout`.
+                    let want = eps.as_ref().map(|ep| self.resolve(&ep[i]));
+                    let expected = want.as_ref().filter(|w| !matches!(w, Ty::Var(_) | Ty::Error)).map(|w| w.lent().is_some());
+                    if let Some(lends) = expected {
+                        if lends != p.inout {
+                            let not = if p.inout { "not " } else { "" };
+                            let fix = if p.inout { format!("write `{}`", p.name) } else { format!("write `inout {}`", p.name) };
+                            self.err("M0208", p.span, format!("this parameter is {not}`inout` in the expected function type; {fix}"));
+                        }
+                    }
+                    let ep = want.map(|w| w.lent().cloned().unwrap_or(w));
                     let t = match &p.ty {
                         Some(te) => {
                             let t = self.resolve_te(te, &gn, st.as_ref());
-                            if let Some(ep) = &eps {
-                                self.expect(&ep[i], &t, p.span);
+                            if let Some(ep) = &ep {
+                                self.expect(ep, &t, p.span);
                             }
                             t
                         }
-                        None => match &eps {
-                            Some(ep) => ep[i].clone(),
-                            None => self.fresh(),
-                        },
+                        None => ep.unwrap_or_else(|| self.fresh()),
                     };
+                    // After an error the expected type wins, so that it is reported once.
+                    lent.push(expected.unwrap_or(p.inout));
                     pts.push(t);
                 }
                 let rt = match ret {
@@ -2022,12 +2033,13 @@ impl<'a> Ck<'a> {
                 self.cx.frames.push(Frame { ret: rt.clone(), loops: Vec::new() });
                 for (p, t) in params.iter().zip(&pts) {
                     if p.name != "_" {
-                        self.push_local(&p.name, t.clone(), false, true);
+                        self.push_local(&p.name, t.clone(), p.inout, true);
                     }
                 }
                 self.check(body, Some(&rt));
                 self.cx.frames.pop();
                 self.cx.locals.truncate(mark);
+                let pts = pts.into_iter().zip(lent).map(|(t, io)| if io { Ty::inout(t) } else { t }).collect();
                 Ty::Fn(pts, Box::new(rt))
             }
             ExprKind::While { cond, invariants, decreases, body } => {
@@ -2675,9 +2687,8 @@ impl<'a> Ck<'a> {
             if self.cx.in_contract && !sig.pure_ {
                 self.err("M0501", e.span, format!("contracts may only use pure functions, but `{name}` takes a capability"));
             }
-            self.no_inout_value(name, &sig, e.span);
             let (targs, map) = self.instantiate(&sig.generics, None, e.span);
-            let ps = sig.params.iter().map(|p| p.ty.subst(&map)).collect();
+            let ps = Self::value_params(&sig, &map);
             self.ann.res.insert(e.id, Res::Fn { name: name.to_string(), targs });
             return Ty::Fn(ps, Box::new(sig.ret.subst(&map)));
         }
@@ -2714,12 +2725,13 @@ impl<'a> Ck<'a> {
         Ty::Error
     }
 
-    /// A function with `inout` parameters is not a value: the type `fn(T) -> R` does not say that
-    /// the argument changes, so the change would be lost.
-    fn no_inout_value(&mut self, name: &str, sig: &Sig, span: Span) {
-        if let Some(p) = sig.params.iter().find(|p| p.inout) {
-            self.err("M0208", span, format!("`{name}` cannot be used as a function value: its parameter `{}` is `inout`, and a function value cannot change its arguments; call it directly", p.name));
-        }
+    /// The parameter types of the function value of `sig`.
+    fn value_params(sig: &Sig, map: &[(String, Ty)]) -> Vec<Ty> {
+        let one = |p: &PSig| {
+            let t = p.ty.subst(map);
+            if p.inout { Ty::inout(t) } else { t }
+        };
+        sig.params.iter().map(one).collect()
     }
 
     /// Fresh type variables for generics; bounds are checked when the function body is done.
@@ -3060,11 +3072,28 @@ impl<'a> Ck<'a> {
         if ps.len() != args.len() {
             self.err("M0202", e.span, format!("this function takes {} argument(s), found {}", ps.len(), args.len()));
         }
-        for (a, p) in args.iter().zip(ps.iter()) {
-            if a.name.is_some() || a.inout {
-                self.err("M0202", a.value.span, "function values take plain positional arguments");
+        for (i, (a, p)) in args.iter().zip(ps.iter()).enumerate() {
+            if a.name.is_some() {
+                self.err("M0202", a.value.span, "function values take positional arguments");
             }
-            self.check(&a.value, Some(p));
+            let p = self.resolve(p);
+            match p.lent() {
+                Some(t) => {
+                    if !a.inout {
+                        self.err("M0208", a.value.span, format!("argument {} is `inout`; pass the variable as `inout ...`", i + 1));
+                    }
+                    let t = t.clone();
+                    self.check_mutable_place(&a.value, None);
+                    self.infer(&a.value, None);
+                    self.inout_place(&a.value, &t, false);
+                }
+                None => {
+                    if a.inout {
+                        self.err("M0208", a.value.span, format!("argument {} of this function is not `inout`", i + 1));
+                    }
+                    self.check(&a.value, Some(&p));
+                }
+            }
         }
         r
     }
@@ -3537,9 +3566,8 @@ impl<'a> Ck<'a> {
             if self.cx.in_contract && !sig.pure_ {
                 self.err("M0501", e.span, format!("contracts may only use pure functions, but `{name}` takes a capability"));
             }
-            self.no_inout_value(name, &sig, e.span);
             let (targs, map) = self.instantiate(&sig.generics, Some(&self_ty), e.span);
-            let ps = sig.params.iter().map(|p| p.ty.subst(&map)).collect();
+            let ps = Self::value_params(&sig, &map);
             self.ann.res.insert(e.id, Res::Method { self_ty, trait_name: tr, name: name.to_string(), targs });
             return Ty::Fn(ps, Box::new(sig.ret.subst(&map)));
         }

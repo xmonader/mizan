@@ -1,0 +1,17 @@
+// A call of a function value cannot lend one variable twice.
+// expect-error: M0208
+// expect-error: M0208
+fn swap(inout x: Int, inout y: Int) -> Unit {
+  let t = x
+  x = y
+  y = t
+}
+
+fn main(sys: System) {
+  var a = 1
+  var xs = [1, 2]
+  let g = swap
+  g(inout a, inout a)
+  g(inout xs[0], inout xs[1])
+  sys.out.print_line("${a}")
+}

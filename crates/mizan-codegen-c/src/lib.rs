@@ -1754,16 +1754,12 @@ impl<'a> Gen<'a> {
         let mut args = Vec::new();
         for (j, p) in d.params.iter().enumerate() {
             if p.inout {
-                let _ = writeln!(b, "    V io{j} = a[{j}];");
-                args.push(format!("&io{j}"));
+                args.push(format!("(V *)(intptr_t)a[{j}].u.i"));
             } else {
                 args.push(format!("a[{j}]"));
             }
         }
         let _ = writeln!(b, "    V r = {};", self.call_expr(cname, &args, "site"));
-        for (j, _) in d.params.iter().enumerate().filter(|(_, p)| p.inout) {
-            let _ = writeln!(b, "    mz_drop(io{j});");
-        }
         b += "    return r;\n}\n";
         self.bodies += &b;
         let _ = writeln!(self.protos, "static V {tr}(MzFn *, V *, const char *);");
@@ -2598,6 +2594,13 @@ impl<'a> Gen<'a> {
             }
         }
         for (i, p) in params.iter().enumerate() {
+            if p.inout {
+                // `a[i]` holds the address of the caller's place (`call_lending`).
+                let _ = writeln!(self.fx.decls, "    V *io{i} = NULL;");
+                self.emit(&format!("io{i} = (V *)(intptr_t)a[{i}].u.i;"));
+                self.fx.env.push((p.name.clone(), format!("(*io{i})")));
+                continue;
+            }
             if let Some(Some(t)) = par_ty.get(i) {
                 let l = self.new_scalar(&p.name, t.clone());
                 self.emit(&format!("{l} = {};", Self::retag(Some(t), format!("a[{i}]"))));
@@ -3174,7 +3177,64 @@ impl<'a> Gen<'a> {
     }
 
     /// Call the function value `f`.
+    /// A call of a function value with `inout` arguments: each is passed as the address of its
+    /// place, in the integer of a `V`, and the callee reads and writes through it.
+    fn call_lending(&mut self, e: &'a Expr, f: CV, args: &'a [Arg]) -> CV {
+        let f = self.pin(f);
+        let mark = self.fx.rs.len();
+        self.hold(&f);
+        let mut slots = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            let later = args[i + 1..].iter().any(|b| b.inout || self.has_mut(&b.value));
+            if a.inout {
+                match self.place(&a.value, later) {
+                    Some(p) => slots.push(Slot::Place(p)),
+                    None => return imm("MZ_UNIT"),
+                }
+            } else {
+                let v = self.expr(&a.value);
+                let v = if later { self.pin(v) } else { v };
+                self.hold(&v);
+                slots.push(Slot::Val(v));
+            }
+        }
+        self.fx.rs.truncate(mark);
+        // The other arguments are taken before the places are made unique (`call_decl`).
+        let slots: Vec<Slot> = slots
+            .into_iter()
+            .map(|s| match s {
+                Slot::Val(v) => Slot::Val(self.own(v)),
+                x => x,
+            })
+            .collect();
+        let site = self.site(e.span);
+        let mut argv = Vec::new();
+        let mut places = Vec::new();
+        for slot in slots {
+            match slot {
+                Slot::Place(pl) => {
+                    let n = pl.segs.len();
+                    let ps = self.chain(&pl, n, &site);
+                    argv.push(format!("mz_int((int64_t)(intptr_t)({}))", ps.last().unwrap()));
+                    places.push((pl, ps));
+                }
+                Slot::Val(v) => argv.push(self.take(&v)),
+            }
+        }
+        let t = self.tmp();
+        self.emit(&format!("{{ V av[] = {{{}}}; {t} = mz_call({}, av, {site}); }}", argv.join(", "), f.c));
+        for (pl, ps) in places {
+            self.recheck(&pl, &ps, Some((e, &t)), &site);
+            self.rel_keys(&pl);
+        }
+        self.rel(&f);
+        self.result(e, t)
+    }
+
     fn call_value(&mut self, e: &'a Expr, f: CV, args: &'a [Arg]) -> CV {
+        if args.iter().any(|a| a.inout) {
+            return self.call_lending(e, f, args);
+        }
         let xs: Vec<&'a Expr> = args.iter().map(|a| &a.value).collect();
         let f = if xs.iter().any(|x| self.has_mut(x)) { self.pin(f) } else { f };
         let mark = self.fx.rs.len();

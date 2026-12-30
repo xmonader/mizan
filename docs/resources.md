@@ -38,7 +38,7 @@ A resource record, and any record, enum, tuple, `List`, `Option` or `Result` tha
 affine. A plain record holding a resource field is affine too, and drops its fields when it drops.
 
 Decided and rejected (`M0486`): `Map` and `Set` cannot hold resources (keys and values are copied
-on lookup and rehash); function types cannot take or return one; a task cannot return one (send it
+on lookup and rehash); function types cannot take or return one, except lent as `inout`; a task cannot return one (send it
 over a channel instead); generic user types, actor state, actor messages and foreign functions
 cannot carry one; and a resource cannot be coerced to `dyn Trait` (`dyn` values are shared boxes,
 so it could drop twice).
