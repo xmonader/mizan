@@ -44,6 +44,57 @@ rests on. `tools/test-aarch64-qemu.sh` runs the whole suite for AArch64 under qe
 Linux machine, and `.github/workflows/ci.yml` runs it on Linux (x86-64 and AArch64), macOS and
 Windows.
 
+## First program
+
+Follow these steps in an empty folder. They use the `mizan` built above; `mizan new` makes the
+project, and every later command takes the project directory.
+
+```sh
+mizan new shop
+```
+
+Replace the content of `shop/src/main.mz` with this program:
+
+```mizan run
+module main
+
+// Adds 10 percent of the amount, rounded down.
+@proved pub fn with_tax(cents: Int) -> Int
+  requires 0 <= cents and cents <= 1000000000000
+  ensures result >= cents
+{
+  cents + cents / 10
+}
+
+test "tax never lowers the amount" {
+  assert with_tax(100) == 110
+  assert with_tax(0) == 0
+}
+
+pub fn main(sys: System) -> Unit {
+  sys.out.print_line("total with tax: ${with_tax(1250)}")
+}
+```
+
+```output
+total with tax: 1375
+```
+
+Then, from the folder that holds `shop`:
+
+```sh
+mizan run shop                        # total with tax: 1375
+mizan test shop                       # 1 passed, 0 failed, 0 skipped
+mizan prove shop                      # 4 obligations, 4 proved (needs z3 or cvc5 on PATH, or $MIZAN_Z3)
+mizan build shop -o shop/shop_bin     # native executable through C (needs a C compiler: cc, or --cc)
+./shop/shop_bin                       # total with tax: 1375
+```
+
+`requires` and `ensures` are checked at run time by `run`, `test` and the built program. `@proved` asks
+`mizan prove` to show that no run-time check can fail. Without the `requires` line, `prove` reports that
+`cents + cents / 10` may overflow `Int` (M0901), with a counterexample. `mizan fmt shop --check` lists
+files that are not in the canonical layout.
+
 ## Use
 
 ```sh
@@ -159,7 +210,8 @@ test "clamp keeps values in range" {
 }
 ```
 
-This program is [examples/tour.mz](examples/tour.mz). More programs: [tests/conformance](tests/conformance) (each
+This program is [examples/tour.mz](examples/tour.mz). More programs: [examples/ledger](examples/ledger), a payments
+service whose money rules are proved with `mizan prove examples/ledger`; [tests/conformance](tests/conformance) (each
 with its expected output, error code or panic), [tests/stdlib](tests/stdlib), and the other files in
 [examples/](examples).
 
@@ -519,18 +571,44 @@ references and rename answer from the last analysis that type-checked. Not yet: 
 change re-checks the file or project),
 `file://` URIs with Windows drive letters, and fields or methods of built-in types in completion.
 
+## Packages in pkg/
+
+Each folder of [pkg/](pkg) is a package (a project with `mizan.toml`) that a program can depend on
+(see [docs/packages.md](docs/packages.md)). The first line of each is from its README.
+
+| Package | What it is |
+| --- | --- |
+| [bench](pkg/bench) | Micro-benchmarks: warm-up, a batch size found automatically, median and spread, outliers, throughput, a table or JSON, and comparison with a saved run |
+| [jwt](pkg/jwt) | JSON Web Tokens (RFC 7519, RFC 7515 compact form): HS256 and HS512 are signed and verified; RS256, ES256 and EdDSA are verified only |
+| [kv](pkg/kv) | An embedded, transactional, ordered key-value store in one file, written in Mizan |
+| [magic](pkg/magic) | File type detection with libmagic, the library behind the `file` command (Linux only) |
+| [markdown](pkg/markdown) | CommonMark to HTML, with tables, strikethrough and task lists |
+| [metrics](pkg/metrics) | Counters, gauges and histograms with labels, in the Prometheus text format |
+| [postgres](pkg/postgres) | A PostgreSQL client: protocol 3.0, SCRAM-SHA-256, the `sql.db.Database` trait and a connection pool |
+| [ratelimit](pkg/ratelimit) | Token buckets and sliding windows per key, in bounded memory, shared by the tasks of a program |
+| [redis](pkg/redis) | A Redis client: RESP2 and RESP3 over TCP or TLS |
+| [sql](pkg/sql) | The part of database access that does not depend on the database: values, rows, errors, the `Database` trait, transactions and migrations |
+| [tar](pkg/tar) | Tar archives in memory: reading ustar, pax and GNU long names, writing, `.tar.gz` through `std.compress`, and safe extraction |
+| [terminal](pkg/terminal) | Colours, tables, progress bars and spinners, and the cleaning of untrusted text |
+| [testing](pkg/testing) | What `mizan test` does not do: properties over generated values with shrinking, named table cases, readable differences, snapshot files, test directories and state-machine tests |
+| [web](pkg/web) | What `std.http`'s server and router leave to a service: middleware, cookies and sessions, CSRF, forms, typed parameters, static files and JSON errors |
+| [websocket](pkg/websocket) | WebSocket (RFC 6455), server and client, over TCP or TLS |
+| [xml](pkg/xml) | XML 1.0 with namespaces: a pull parser, a tree and a writer |
+| [yaml](pkg/yaml) | YAML 1.2 with the core schema: a value type, a parser for document streams and an emitter |
+| [zip](pkg/zip) | Zip archives in memory: reading (stored and deflate, ZIP64), writing and safe extraction |
+
 ## Status
 
 | Area | Done (v0.7) | Not yet |
 | --- | --- | --- |
 | Syntax | Lexer with spans, `${}` interpolation, newline rules; recursive-descent parser with error recovery at item boundaries; `mizan fmt`; hygienic macros (`name!()`, `name! {}`, `@attr`) in expression, item, type and pattern position, `quote` repetition `$(...)*`/`$(...)+`, `pub macro fn` shared across modules and packages, `@derive(Eq, Show, Hash, Ord, Json)`, `mizan expand`, LSP hover with the expansion ([docs/macros.md](docs/macros.md)) | Derives for generic types, `$(...)?`, definition-site resolution of an exported macro's free names, a step limit for macro bodies ([docs/macros.md](docs/macros.md)) |
-| Modules and packages | `module`, explicit `import` of std and user items; projects with `mizan.toml` and `src/`, `pub` visibility, cycle detection, `mizan new`; path, git and registry dependencies with version ranges, `mizan.lock` with SHA-256 hashes, vendoring, capability manifests and approvals, API diff and semver gate ([docs/packages.md](docs/packages.md)); a registry with Ed25519-signed packages and an append-only Merkle log, `mizan pkg publish`/`yank`/`transfer` ([docs/registry.md](docs/registry.md)) | Separate compilation, private names repeated across modules (see deviations), re-exports, qualified references (`util.f()`), several versions of one package in a build, HTTPS registries and mirrors |
-| Types | `Int`, `Float64`, `Bool`, `String`, `Unit`, `List`, `Map`, `Set`, `Option`, `Result`, tuples, functions, records, enums, generics with local inference and trait bounds, explicit type arguments (`f[Int](x)`), `range`/`where` refinements, `distinct`; trait default methods, associated types, generic impls with coherence checks, `From` conversions in `?`, `const`; machine integers `Int8`..`UInt64` at their own width in every backend (full `UInt64`), with checked, saturating (`+|`) and wrapping (`+%`) arithmetic, explicit conversions and hex/binary/octal literals ([docs/integers.md](docs/integers.md)); `dyn Trait` with object-safety checks ([docs/dyn.md](docs/dyn.md)); affine `resource record` types with `sink` parameters and deterministic `drop`, stores into fields and elements, generic functions over resources, drops on panic and task cancellation ([docs/resources.md](docs/resources.md)) ([docs/types-v05.md](docs/types-v05.md)) | `Float32`, `Array[T, N]`, range refinements of sized integers, downcasting a `dyn` value, resources in generic user types, `Map` or `Set`, generic `From` impls, specialization |
+| Modules and packages | `module`, explicit `import` of std and user items; projects with `mizan.toml` and `src/`, `pub` visibility (record fields too: a field of another package's record needs `pub`), cycle detection, `mizan new`; path, git and registry dependencies with version ranges, `mizan.lock` with SHA-256 hashes, vendoring, capability manifests and approvals, API diff and semver gate ([docs/packages.md](docs/packages.md)); a registry with Ed25519-signed packages and an append-only Merkle log, `mizan pkg publish`/`yank`/`transfer` ([docs/registry.md](docs/registry.md)) | Separate compilation, private names repeated across modules (see deviations), re-exports, qualified references (`util.f()`), several versions of one package in a build, HTTPS registries and mirrors |
+| Types | `Int`, `Float64`, `Bool`, `String`, `Unit`, `List`, `Map`, `Set`, `Option`, `Result`, tuples, functions, records, enums, generics with local inference and trait bounds, explicit type arguments (`f[Int](x)`), `range`/`where` refinements, `distinct`; trait default methods, associated types, generic impls with coherence checks, `From` conversions in `?`, `const`; machine integers `Int8`..`UInt64` at their own width in every backend (full `UInt64`), with checked, saturating (`+|`) and wrapping (`+%`) arithmetic, explicit conversions and hex/binary/octal literals ([docs/integers.md](docs/integers.md)); a variant with one field is built without an allocation ([docs/native.md](docs/native.md)); `dyn Trait` with object-safety checks ([docs/dyn.md](docs/dyn.md)); affine `resource record` types with `sink` parameters and deterministic `drop`, stores into fields and elements, generic functions over resources, drops on panic and task cancellation ([docs/resources.md](docs/resources.md)) ([docs/types-v05.md](docs/types-v05.md)) | `Float32`, `Array[T, N]`, range refinements of sized integers, downcasting a `dyn` value, resources in generic user types, `Map` or `Set`, generic `From` impls, specialization |
 | Static checks | Exhaustiveness and reachability (Maranget usefulness), definite initialization, immutability, purity of contracts, named-argument rule, compile-time literal range checks, actor rules, the ownership pass for resources (M0480-M0488), an unused value is an error (M0211), exclusive access for `inout` and `inout self` (M0208), `Eq`, `Ord` and `Hash` bounds; in `@total`/`@proved` code, implicit narrowing from flow facts (`if x >= 0 { let n: Nat = x }`) becomes a proof obligation | Flow narrowing in unverified code (it still needs `T.check`) |
 | Verification | Run-time checking of every contract, invariant, refinement, loop invariant and measure; trait laws by property testing; `@total`/`@proved` modules and functions, `ghost fn`, `lemma`, `old()`, `decreases`; `mizan prove` with Z3 over integers (sized ones at their width), `Float64` (IEEE binary64), lists, strings, maps, generics, lambdas and function values, `dyn Trait` and trait calls through trait method contracts, `for`/`break`/`continue` and `?`, `@proved(laws)` ([docs/verify.md](docs/verify.md)); counterexamples, proof cache with SHA-256-checked entries; `--elide-proved-checks` omits the run-time checks of fully proved functions in the interpreter, C, LLVM and wasm (`--trust-proofs` drops only `ensures`); a Lean 4 type-safety proof of Mizan Core with no `sorry` ([proof/README.md](proof/README.md)), with an executable Core checker and evaluator proved sound in Lean (`mizan-core-ref`) that the Rust checker and interpreter are differentially tested against (`mizan core`, every repository program in the Core subset and 3000 generated programs)  | Omitting division, negation, a verified Rust checker or interpreter (the Lean link tests them, it does not prove them), a Core subset beyond `Int`/ranges/`Bool`/records/enums, testing with cvc5, differential testing of the VC generator, counterexample shrinking, `mizan fuzz`, `mizan mutate` |
 | Concurrency | `scope(deadline:)` with `spawn`/`join`/`map`, actors with `send`/`ask`, invariants and failure reporting; bounded channels with `send`/`try_send`/`recv`/`close`, close on drop, fair `select` with `after` and `closed` arms; a deterministic schedule in the interpreter, in native builds and in wasm (through WebAssembly stack switching), and a parallel M:N schedule (the native default, C and LLVM: tasks and actors on a pool of worker threads, atomic counts for values that cross threads, checked with ThreadSanitizer), deadlock reports naming every blocked task, cancellation of a failed scope's tasks, `s.cancel()`; `s.spawn_isolated(f)`, whose panic `join` returns as a value while the siblings go on; `s.par_map` on threads in native builds and in the interpreter ([docs/parallel.md](docs/parallel.md)) | Threads in wasm (tasks run in the deterministic schedule there, `par_map` sequentially), parallel `spawn`ed tasks in the interpreter, task migration between workers and work stealing, preemption and preemptive deadlines, `Supervisor`, bounded actor mailboxes, schedule exploration, `try_recv`, `select` send arms |
 | Capabilities | `System`, `Out`, `In` (standard input), `Fs`, `FsRead`, `Args`, `Net` (with `only(host)`, `only_port`), `Clock`, `Rng`, `SecureRandom`, `Env`, `Process`, `Foreign`, in the interpreter and in C and LLVM builds on Unix; `fs.under(path)` narrowing (refuses `..`, absolute paths and escaping symlinks); fakes `Fs.fake()`, `Clock.fake(ms)`, `Rng.seeded(n)`, `SecureRandom.fake(seed)`, `Env.fake(pairs)` | `Spawn`, `Net.fake()`, `In.fake()`; `sys.stdin`, `Clock`, `Rng`, `SecureRandom`, `Env`, `Process`, fs fakes, the `std.fs` operations beyond `read_text`, `fs.under` and `std.log` in wasm builds (`M1004`) and on Windows; `Net` in wasm (`M1205`) |
-| Stdlib | Built-in helpers written in Mizan over C and Rust primitives. Strings (Unicode case in every backend), lists, maps, `Set`, `Bytes`, math and bit operations, `std.time` (UTC dates, ISO-8601), `std.json` (RFC 8259), `std.regex` (linear-time Pike VM), `std.log`, `std.bigint`, `std.decimal` (parts of these two and of `std.time` are proved), `std.toml`, `std.csv`, `std.cli`, `std.path`, `std.heap`, `std.deque`, `std.compress` (DEFLATE, zlib, gzip), `std.encoding` (hex, base64, percent) and `std.crypto` (SHA-2, SHA-1, HMAC, HKDF, CRC-32; not independently audited); `std.net` (TCP, UDP), `std.tls` (TLS 1.3 client and server with certificate verification, its own std-only cryptography, not independently audited) and `std.http` (HTTP/1.1 and HTTPS client and server, with a router, deadlines, streamed bodies and concurrent connections) in the interpreter and in native builds, the same TLS engine linked into C and LLVM executables ([docs/stdlib.md](docs/stdlib.md), [docs/net.md](docs/net.md), [docs/tls.md](docs/tls.md)) | HTTP/2, reuse of client connections in `std.http`, TLS 1.2, TLS session resumption and client certificates, certificate revocation checks, ciphers and signatures in `std.crypto`, Unicode normalization, Unicode classes and word boundaries in regexes; networking in wasm |
+| Stdlib | Built-in helpers written in Mizan over C and Rust primitives. Strings (Unicode case in every backend), lists, maps, `Set`, `Bytes`, math and bit operations, `std.time` (UTC dates, ISO-8601), `std.json` (RFC 8259), `std.regex` (linear-time Pike VM), `std.log`, `std.bigint`, `std.decimal` (parts of these two and of `std.time` are proved), `std.toml`, `std.csv`, `std.cli`, `std.path`, `std.heap`, `std.deque`, `std.compress` (DEFLATE, zlib, gzip), `std.encoding` (hex, base64, percent) and `std.crypto` (SHA-2, SHA-1, HMAC, HKDF, CRC-32, and checks of RSA, ECDSA and Ed25519 signatures with `PublicKey`; not independently audited); `std.net` (TCP, UDP), `std.tls` (TLS 1.3 client and server with certificate verification, its own std-only cryptography, not independently audited) and `std.http` (HTTP/1.1 and HTTPS client and server, with a router, deadlines, streamed bodies and concurrent connections) in the interpreter and in native builds, the same TLS engine linked into C and LLVM executables; and `std.text`, `std.template`, `std.timezone`, `std.url`, `std.uuid`, `std.semver`, `std.glob`, `std.random`, `std.password`, `std.secret`, and `std.file` (open files, not on wasm) ([docs/stdlib.md](docs/stdlib.md), [docs/net.md](docs/net.md), [docs/tls.md](docs/tls.md)) | HTTP/2, reuse of client connections in `std.http`, TLS 1.2, TLS session resumption and client certificates, certificate revocation checks, ciphers, making signatures and key exchange in `std.crypto`, Unicode normalization, Unicode classes and word boundaries in regexes; networking in wasm |
 | Backends | `mizan build` through C (default), through LLVM IR (`--backend llvm`, similar speed), and to `wasm32-wasi` (own freestanding libc, no wasi-libc; files through preopened directories; tasks, channels and actors through WebAssembly stack switching, `wasmtime run -W stack-switching=y`); networking, TLS and FFI in the C and LLVM backends; each checked against the interpreter by a differential test over every conformance, stdlib and example program ([docs/native.md](docs/native.md), [docs/llvm.md](docs/llvm.md), [docs/wasm.md](docs/wasm.md)) | LLVM: some generic-impl methods and `From` in `?` (`M1300`); wasm: networking (`M1205`), threads, `CStr`/`Ptr` across imports (`M1203`); debug info |
 | FFI | `@trusted` modules, `foreign "C"` blocks with assumed contracts checked at run time, `Ptr[T]`/`CStr`/C numeric types, sized integers as `int8_t`..`uint64_t`, `Foreign` capability, `@export("C")` and `mizan build --lib`, `mizan audit` ([docs/ffi.md](docs/ffi.md)); in the C and LLVM backends; on wasm32-wasi foreign functions over numeric types are imports from another wasm module | `CStr`/`Ptr` across wasm imports, out-params, structs, callbacks, variadics, more than 6 integer or 8 double arguments, WIT, `bindgen` |
 | Tooling | `mizan run`, `check`, `test`, `prove`, `fmt`, `new`, `expand`, `build`, `repl` (line editing, history, completion; [docs/repl.md](docs/repl.md)), `lsp` (see [Language server](#language-server-mizan-lsp)), `pkg`, `registry`, `audit`; human and JSON diagnostics | Incremental re-checking in the language server, completion of built-in types' members, breaking long binary expressions in `mizan fmt` |
@@ -584,7 +662,7 @@ change re-checks the file or project),
 - **Channels.** The design's "closing case" of `select` is a `closed => ...` arm, taken when every channel of the
   `select` is closed and drained. `select` is a keyword; `channel` followed by `[` always starts a channel
   expression. `try_send` reports a full channel as `Err(Full(capacity: n))` (`Full` is a prelude record);
-  sending on a closed channel panics. Tasks are not parallel and switch only at blocking points.
+  sending on a closed channel panics. In `mizan run` tasks are not parallel and switch only at blocking points; native builds run them in parallel (docs/parallel.md).
 - **Return types.** An omitted return type means `Unit`; public functions must write it (`-> Unit`).
 - **Scope bodies** are closures: `?` and `return` inside them leave the scope body with the scope's value.
 - **Integers.** Range refinements are over `Int` only, so the design's `type Port = UInt16 range 1..=65535`
