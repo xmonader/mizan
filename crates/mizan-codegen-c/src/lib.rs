@@ -588,6 +588,8 @@ struct Fx {
     ret: Option<(String, String)>,
     /// C variables that hold a scalar of this type: they are never reference counted.
     scalars: HashMap<String, Ty>,
+    /// The scrutinee of the `match` being compiled and the variable holding its variant name.
+    match_id: Option<(String, String)>,
 }
 
 struct Gen<'a> {
@@ -2841,7 +2843,10 @@ impl<'a> Gen<'a> {
             }
             PatKind::Variant { name, fields, positional, .. } => {
                 let vid = self.vid(name);
-                let mut c = vec![format!("mz_is_var({src}, {vid})")];
+                let mut c = vec![match &self.fx.match_id {
+                    Some((of, id)) if of == src => format!("{id} == {vid}"),
+                    _ => format!("mz_is_var({src}, {vid})"),
+                }];
                 for (i, sp) in positional.iter().enumerate() {
                     c.push(format!("mz_var_has_at({src}, {i})"));
                     c.push(self.pat_cond(sp, &format!("mz_vf({src}, {i})")));
@@ -2876,6 +2881,14 @@ impl<'a> Gen<'a> {
         }
         let t = self.tmp();
         let end = self.label();
+        // With many variant arms the variant is read once, so the arms become a jump table.
+        let outer_id = self.fx.match_id.take();
+        if arms.iter().filter(|a| matches!(a.pat.kind, PatKind::Variant { .. })).count() >= 3 && !arms.iter().any(|a| a.guard.as_ref().is_some_and(|g| self.has_mut(g))) {
+            let id = format!("vid{}", self.next());
+            let _ = writeln!(self.fx.decls, "    int {id} = 0;");
+            self.emit(&format!("{id} = mz_vid({});", s.c));
+            self.fx.match_id = Some((s.c.clone(), id));
+        }
         for arm in arms {
             let next = self.label();
             let cond = self.pat_cond(&arm.pat, &s.c);
@@ -2902,6 +2915,7 @@ impl<'a> Gen<'a> {
             self.cleanup(mark, smark);
             self.emit(&format!("goto {end};\n{next}: ;"));
         }
+        self.fx.match_id = outer_id;
         let site = self.site(e.span);
         self.emit(&format!("mz_panic_v({site}, \"no match arm matched \", {});\n{end}: ;", s.c));
         if s.k == K::Own {

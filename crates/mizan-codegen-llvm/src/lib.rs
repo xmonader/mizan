@@ -362,6 +362,8 @@ struct Fx {
     ret: Option<(Slot, String)>,
     ret_slot: Option<Slot>,
     dead: bool,
+    /// The scrutinee of the `match` being compiled and its variant name, read once.
+    match_id: Option<(String, String)>,
 }
 
 struct Gen<'a> {
@@ -579,6 +581,7 @@ declare i32 @mzl_step(ptr, ptr, ptr)
 declare void @mzl_variant0(ptr, ptr)
 declare void @mzl_recheck(ptr, ptr)
 declare void @mzl_call(ptr, ptr, ptr, ptr)
+declare i32 @mzl_vid(ptr)
 declare i32 @mzl_try_good(ptr, ptr)
 declare void @mzl_unwrap0(ptr, ptr)
 declare void @mzl_with_copy(ptr, ptr, ptr)
@@ -3184,8 +3187,18 @@ impl<'a> Gen<'a> {
             }
             PatKind::Variant { name, fields, positional, .. } => {
                 let vid = self.vid(name);
-                let c = self.ins(&format!("call i32 @mzl_pat_var(ptr {src}, i32 {vid})"));
-                self.test(&c, fail);
+                match self.fx.match_id.clone() {
+                    Some((of, id)) if of == src => {
+                        let b = self.ins(&format!("icmp eq i32 {id}, {vid}"));
+                        let ok = self.label();
+                        self.cbr(&b, &ok, fail);
+                        self.lbl(&ok);
+                    }
+                    _ => {
+                        let c = self.ins(&format!("call i32 @mzl_pat_var(ptr {src}, i32 {vid})"));
+                        self.test(&c, fail);
+                    }
+                }
                 for (i, sp) in positional.iter().enumerate() {
                     let c = self.ins(&format!("call i32 @mzl_var_has_at(ptr {src}, i32 {i})"));
                     self.test(&c, fail);
@@ -3227,6 +3240,12 @@ impl<'a> Gen<'a> {
         let rep = self.rep_e(e);
         let t = Slot { ptr: self.slot(rep), rep };
         let end = self.label();
+        // With many variant arms the variant is read once, so the arms become a jump table.
+        let outer_id = self.fx.match_id.take();
+        if arms.iter().filter(|a| matches!(a.pat.kind, PatKind::Variant { .. })).count() >= 3 && !arms.iter().any(|a| a.guard.as_ref().is_some_and(|g| self.has_mut(g))) {
+            let id = self.ins(&format!("call i32 @mzl_vid(ptr {sp})"));
+            self.fx.match_id = Some((sp.clone(), id));
+        }
         for arm in arms {
             let next = self.label();
             self.pat_test(&arm.pat, &sp, &next);
@@ -3259,6 +3278,7 @@ impl<'a> Gen<'a> {
             self.br(&end);
             self.lbl(&next);
         }
+        self.fx.match_id = outer_id;
         let site = self.site(e.span);
         let pre = self.cs("no match arm matched ");
         self.emit(&format!("call void @mzl_panic_v(ptr {site}, ptr {pre}, ptr {sp})"));

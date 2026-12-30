@@ -818,7 +818,13 @@ static void mz_own(V *slot, const char *site) {
     mz_ds.a[mz_ds.n].slot = slot; mz_ds.a[mz_ds.n].site = site; mz_ds.n++;
 }
 static void mz_disown(int64_t k) { mz_ds.n -= k; }
-static int mz_is_optres(V v) { return MZ_KIND(v) == T_VAR && (mz_vd(v)->ename && (!strcmp(mz_vd(v)->ename, "Option") || !strcmp(mz_vd(v)->ename, "Result"))); }
+static int mz_is_optres(V v) {
+    if (MZ_KIND(v) != T_VAR) return 0;
+    const MzDesc *d = mz_vd(v);
+    /* the built-in descriptors first, without comparing names */
+    if (d == &MZ_D_SOME || d == &MZ_D_NONE || d == &MZ_D_OK || d == &MZ_D_ERR) return 1;
+    return d->ename && (!strcmp(d->ename, "Option") || !strcmp(d->ename, "Result"));
+}
 
 /* ---------- formatting ---------- */
 static void sb_float(MzSB *b, double f) {
@@ -1733,7 +1739,7 @@ MZ_INLINE V mz_unwrap(V v) {
     mz_drop(v);
     return x;
 }
-static int mz_try_good(V v, const char *site) {
+MZ_INLINE int mz_try_good(V v, const char *site) {
     if (MZ_KIND(v) == T_VAR) {
         int id = mz_vd(v)->vid;
         if (id == VID_OK || id == VID_SOME) return 1;
@@ -1742,6 +1748,9 @@ static int mz_try_good(V v, const char *site) {
     mz_panic(site, "internal error: `?` on a non-Result value");
 }
 MZ_INLINE int mz_is_var(V v, int vid) { return MZ_KIND(v) == T_VAR && mz_vd(v)->vid == vid; }
+/* The variant name of `v`, read once by a `match` with many variant arms: the C compiler turns
+ * the comparisons with it into a jump table. */
+MZ_INLINE int mz_vid(V v) { return MZ_KIND(v) == T_VAR ? mz_vd(v)->vid : -1; }
 MZ_INLINE int mz_var_has_at(V v, int i) { return MZ_KIND(v) == T_VAR && i < mz_vd(v)->n; }
 static int mz_var_has(V v, int fid) { return MZ_KIND(v) == T_VAR && mz_fidx(mz_vd(v), fid) >= 0; }
 static V mz_var_fld(V v, int fid) { return mz_vf(v, mz_fidx(mz_vd(v), fid)); }

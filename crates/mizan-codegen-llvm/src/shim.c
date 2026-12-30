@@ -108,6 +108,7 @@ int mzl_pat_str(V *v, V *k) { return mz_streq(*v, *k); }
 int mzl_pat_bool(V *v, int b) { return v->t == T_BOOL && v->u.i == b; }
 int mzl_pat_tuple(V *v, int64_t n) { return v->t == T_TUPLE && VEC(*v)->len >= n; }
 int mzl_pat_var(V *v, int vid) { return mz_is_var(*v, vid); }
+int mzl_vid(V *v) { return mz_vid(*v); }
 int mzl_var_has_at(V *v, int i) { return mz_var_has_at(*v, i); }
 int mzl_var_has(V *v, int fid) { return mz_var_has(*v, fid); }
 void mzl_refine_range(V *o, V *v, const char *alias, const char *r) { *o = mz_refine_range(*v, alias, r); }
