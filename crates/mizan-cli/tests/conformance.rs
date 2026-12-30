@@ -48,7 +48,8 @@ fn mizan(args: &[&str], dir: &Path) -> (i32, String, String) {
     (code, so.recv().unwrap(), se.recv().unwrap())
 }
 
-const LIMIT: Duration = Duration::from_secs(120);
+/// The slowest programs take about 20 s in a release build, and several times that without optimization.
+const LIMIT: Duration = Duration::from_secs(if cfg!(debug_assertions) { 400 } else { 120 });
 
 fn collect(mut from: impl Read + Send + 'static) -> Receiver<String> {
     let (tx, rx) = channel();
