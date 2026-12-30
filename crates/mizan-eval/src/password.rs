@@ -80,7 +80,7 @@ fn fill(b: &mut [Block], passes: usize, lanes: usize) {
 /// `std.password` passes.
 pub(crate) fn fill_list(words: &mut [Value<'_>], passes: i64, lanes: i64) -> bool {
     let (Ok(passes), Ok(lanes)) = (usize::try_from(passes), usize::try_from(lanes)) else { return false };
-    if lanes == 0 || words.len() % 128 != 0 || words.len() / 128 % (4 * lanes) != 0 || words.len() / 128 < 8 * lanes {
+    if lanes == 0 || !words.len().is_multiple_of(128) || !(words.len() / 128).is_multiple_of(4 * lanes) || words.len() / 128 < 8 * lanes {
         return false;
     }
     let mut blocks = vec![[0u64; 128]; words.len() / 128];
