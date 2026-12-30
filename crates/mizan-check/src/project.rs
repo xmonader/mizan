@@ -569,7 +569,7 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
         diags.push(Diagnostic::new("M0114", Span { file: f, line: 1, col: 1, ..Span::default() }, format!("`{}` is not a project: `mizan.toml` is missing (create one with `mizan new`)", dir.display())));
         return (project, diags);
     }
-    let graph: Graph = match pkg::resolve(sm, dir, Mode::Auto) {
+    let mut graph: Graph = match pkg::resolve(sm, dir, Mode::Auto) {
         Ok(g) => g,
         Err(d) => {
             diags.extend(d);

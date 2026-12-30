@@ -139,11 +139,30 @@ fn file_span(file: u16) -> Span {
     Span { file, line: 1, col: 1, ..Span::default() }
 }
 
-/// `target` relative to `base`, with `/` separators.
+/// A canonical path as people and other programs write it: without the `\\?\` that
+/// `canonicalize` puts in front of a Windows drive or share.
+fn plain(p: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return p;
+    }
+    let Some(s) = p.to_str() else { return p };
+    match (s.strip_prefix(r"\\?\UNC\"), s.strip_prefix(r"\\?\")) {
+        (Some(share), _) => PathBuf::from(format!(r"\\{share}")),
+        (None, Some(rest)) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+/// `target` relative to `base`, with `/` separators. Paths written to files (`mizan.lock`) use
+/// `/` on every system.
 pub fn relative(base: &Path, target: &Path) -> String {
     let b: Vec<Component> = base.components().collect();
     let t: Vec<Component> = target.components().collect();
     let common = b.iter().zip(&t).take_while(|(x, y)| x == y).count();
+    // Another Windows drive: there is no relative path.
+    if common == 0 {
+        return target.to_string_lossy().replace('\\', "/");
+    }
     let mut parts: Vec<String> = vec!["..".to_string(); b.len() - common];
     parts.extend(t[common..].iter().map(|c| c.as_os_str().to_string_lossy().into_owned()));
     if parts.is_empty() {
@@ -230,7 +249,7 @@ fn git_package(tree: &GitTree, target: &Path, asked: &str) -> Result<Located, St
     let sub = relative(checkout, &dir);
     let source = if sub == "." { format!("git+{url}") } else { format!("git+{url}#dir={sub}") };
     let id = format!("{source}@{rev}");
-    Ok((dir, source, Some(rev.clone()), id, (None, None)))
+    Ok((plain(dir), source, Some(rev.clone()), id, (None, None)))
 }
 
 /// Files that make up a package's content: `mizan.toml` and `src/**/*.mz`, as `/` paths.
@@ -479,6 +498,7 @@ impl Resolver<'_> {
                     }
                     DepSource::Path(p) => match pkg.dir.join(p).canonicalize() {
                         Ok(dir) => {
+                            let dir = plain(dir);
                             let src = format!("path+{}", relative(&self.root, &dir));
                             let id = dir.display().to_string();
                             (dir, src, None, id, (None, None))
@@ -577,7 +597,7 @@ pub fn resolve_opts(sm: &mut SourceMap, dir: &Path, mode: Mode, opts: Opts) -> R
     };
     let file = sm.add(&mpath.display().to_string(), &text);
     let manifest = parse_manifest(file, &text).map_err(|d| vec![d])?;
-    let root = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let root = plain(dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()));
     let vendor = Some(root.join("vendor")).filter(|v| mode == Mode::Auto && v.is_dir());
     let deps = manifest.dependencies.iter().map(|d| d.name.clone()).collect();
     let pkg = Package {
