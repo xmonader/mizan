@@ -1253,7 +1253,11 @@ static int mz_cmpop(int op, V a, V b) {
 }
 
 /* ---------- maps ---------- */
-MZ_INLINE int mz_key_cmp(V a, V b) { return a.t == T_INT && b.t == T_INT ? (a.u.i > b.u.i) - (a.u.i < b.u.i) : mz_cmp(a, b); }
+/* Not inlined: the loops that search a map stay small, so two `Int` keys compare quickly. */
+static __attribute__((noinline)) int mz_key_cmp_other(V a, V b) { return mz_cmp(a, b); }
+MZ_INLINE int mz_key_cmp(V a, V b) {
+    return __builtin_expect(a.t == T_INT && b.t == T_INT, 1) ? (a.u.i > b.u.i) - (a.u.i < b.u.i) : mz_key_cmp_other(a, b);
+}
 /* The order of the key `a` and `k`; `keyed`: `k` is an order form, and `a` is compared by its own. */
 MZ_INLINE int mz_key_order(V a, V k, int keyed) {
     if (!keyed) return mz_key_cmp(a, k);
