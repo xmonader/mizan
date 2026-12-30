@@ -189,7 +189,7 @@ static inline int64_t mz_toi(V v) { return v.t == T_INT ? v.u.i : 0; }
 #endif
 static void mz_dup_shared(V v);
 static void mz_drop_shared(V v);
-static inline __attribute__((always_inline)) V mz_dup(V v) {
+static inline V mz_dup(V v) {
     if (ISHEAP(v)) {
         int64_t rc = MZ_RC_LOAD(v.u.o);
         if (rc > 0) { if (rc < MZ_SHARED) v.u.o->rc = rc + 1; else mz_dup_shared(v); }
@@ -197,15 +197,17 @@ static inline __attribute__((always_inline)) V mz_dup(V v) {
     return v;
 }
 static void mz_free(V v);
-/* Inlined everywhere: most values dropped are not on the heap, and a call would cost more than
- * the test (10-30% of an interpreter's time). */
-static inline __attribute__((always_inline)) void mz_drop(V v) {
-    if (ISHEAP(v)) {
-        int64_t rc = MZ_RC_LOAD(v.u.o);
-        if (rc <= 0) return;
-        if (rc < MZ_SHARED) { v.u.o->rc = rc - 1; if (rc == 1) mz_free(v); }
-        else mz_drop_shared(v);
-    }
+/* Most values dropped are not on the heap: that test is made at the place, and counting is a
+ * call. Forcing more of this inline makes programs up to 15% faster and their C compile up to
+ * 40% slower. */
+static __attribute__((noinline)) void mz_drop_heap(V v) {
+    int64_t rc = MZ_RC_LOAD(v.u.o);
+    if (rc <= 0) return;
+    if (rc < MZ_SHARED) { v.u.o->rc = rc - 1; if (rc == 1) mz_free(v); }
+    else mz_drop_shared(v);
+}
+static inline void mz_drop(V v) {
+    if (ISHEAP(v)) mz_drop_heap(v);
 }
 /* Only this reference points to `o`, so it may be changed in place. An object that was shared
  * and has one reference left goes back to its task: a changed object can hold unshared values,
@@ -1733,13 +1735,13 @@ static V mz_call(V f, V *args, const char *site) {
 }
 /* The field of an owned variant with one field: its reference moves out of a variant without an
  * object, so nothing is counted. */
-MZ_INLINE V mz_unwrap(V v) {
+static V mz_unwrap(V v) {
     if (MZ_INL(v)) { v.t = mz_inner_t(v.t); return v; }
     V x = mz_dup(AGG(v)->f[0]);
     mz_drop(v);
     return x;
 }
-MZ_INLINE int mz_try_good(V v, const char *site) {
+static int mz_try_good(V v, const char *site) {
     if (MZ_KIND(v) == T_VAR) {
         int id = mz_vd(v)->vid;
         if (id == VID_OK || id == VID_SOME) return 1;
@@ -2354,7 +2356,7 @@ static V mz_bm_push(V *p, V a0, V a1, const char *site) {
     mz_vec_push(mz_vec_uniq(p), a0);
     return MZ_UNIT;
 }
-MZ_INLINE V mz_bm_pop(V *p, V a0, V a1, const char *site) {
+static V mz_bm_pop(V *p, V a0, V a1, const char *site) {
     mz_drop(a0); mz_drop(a1);
     if (p->t != T_LIST) mz_panic(site, "internal error: bad mutating method `pop`");
     MzVec *o = VEC(*p);
