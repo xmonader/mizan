@@ -120,6 +120,8 @@ impl Ren<'_> {
     }
 
     fn params(&mut self, ps: &mut [Param]) {
+        // A default value sees no parameter.
+        ps.iter_mut().filter_map(|p| p.default.as_mut()).for_each(|e| self.expr(e));
         for p in ps {
             if let Some(t) = &mut p.ty {
                 self.ty(t);
@@ -317,6 +319,7 @@ impl Ren<'_> {
                 self.global(&mut r.name);
                 self.generics(&mut r.generics);
                 r.fields.iter_mut().for_each(|f| self.ty(&mut f.ty));
+                r.fields.iter_mut().filter_map(|f| f.default.as_mut()).for_each(|e| self.expr(e));
                 self.locals.push(r.fields.iter().map(|f| f.name.clone()).chain(["self".to_string()]).collect());
                 r.invariants.iter_mut().for_each(|e| self.expr(e));
                 self.pop();

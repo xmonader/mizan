@@ -367,7 +367,11 @@ impl Fmt<'_> {
             }
             M::Item(it) => self.item(it),
             M::Stmt(s) => self.stmt(s, col),
-            M::Field(f) => format!("{}{}: {}", if f.is_pub { "pub " } else { "" }, f.name, self.ty(&f.ty)),
+            M::Field(f) => {
+                let s = format!("{}{}: {}", if f.is_pub { "pub " } else { "" }, f.name, self.ty(&f.ty));
+                let d = self.default(&f.default, col + width(&s));
+                s + &d
+            }
             M::Inv(e) => {
                 let x = self.expr(e, col + 10, 0);
                 format!("invariant {x}")
@@ -495,7 +499,12 @@ impl Fmt<'_> {
         }
     }
 
-    fn param(&self, p: &Param) -> String {
+    /// ` = value` of a parameter or a field that starts at column `col`.
+    fn default(&mut self, d: &Option<Expr>, col: usize) -> String {
+        d.as_ref().map(|e| format!(" = {}", self.expr(e, col + 3, 0))).unwrap_or_default()
+    }
+
+    fn param(&mut self, p: &Param, col: usize) -> String {
         let io = if p.inout {
             "inout "
         } else if p.sink {
@@ -503,23 +512,27 @@ impl Fmt<'_> {
         } else {
             ""
         };
-        match &p.ty {
+        let s = match &p.ty {
             Some(t) => format!("{io}{}: {}", p.name, self.ty(t)),
             None => format!("{io}{}", p.name),
-        }
+        };
+        let d = self.default(&p.default, col + width(&s));
+        s + &d
     }
 
     fn params(&mut self, ps: &[Param], col: usize) -> String {
-        let items: Vec<String> = ps.iter().map(|p| self.param(p)).collect();
+        let items: Vec<String> = ps.iter().map(|p| self.param(p, col)).collect();
         let flat = format!("({})", items.join(", "));
         if self.flat || self.fits(col, &flat) || items.is_empty() {
             return flat;
         }
-        let inner = self.pad() + "  ";
+        self.ind += 2;
+        let inner = self.pad();
         let mut s = "(\n".to_string();
-        for i in items {
-            s += &format!("{inner}{i},\n");
+        for p in ps {
+            s += &format!("{inner}{},\n", self.param(p, inner.len()));
         }
+        self.ind -= 2;
         s + &self.pad() + ")"
     }
 
@@ -608,7 +621,8 @@ impl Fmt<'_> {
             ItemKind::Record(r) => {
                 let mut ms: Vec<(usize, usize, M, Blank)> = Vec::new();
                 for f in &r.fields {
-                    ms.push((f.span.start as usize, f.ty.span.end as usize, M::Field(f), Blank::Preserve));
+                    let end = f.default.as_ref().map_or(f.ty.span.end, |e| e.span.end);
+                    ms.push((f.span.start as usize, end as usize, M::Field(f), Blank::Preserve));
                 }
                 for e in &r.invariants {
                     ms.push((e.span.start as usize, e.span.end as usize, M::Inv(e), Blank::Preserve));

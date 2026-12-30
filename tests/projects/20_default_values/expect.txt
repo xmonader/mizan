@@ -1,0 +1,4 @@
+The default value of an imported function uses the private items and the imports of its own module.
+cmd: run
+expect-output: xx|- xx|+
+expect-output: Style(mark: "x", width: 2) 7 12

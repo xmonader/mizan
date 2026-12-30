@@ -177,13 +177,15 @@ missing copy is M0123. Delete `vendor/` to go back to the declared sources.
 | --- | --- |
 | Item added; public actor handler added | compatible |
 | Item removed or made private | breaking |
-| Function or method signature changed (generics, parameter names, which are argument labels, `inout`, types, return type, `ghost`/`lemma`) | breaking |
+| Parameter with a default value added after the first one; default value added or changed | compatible (a program that uses the function as a value needs a change) |
+| Function or method signature changed otherwise (generics, parameter names, which are argument labels, `inout`, types, return type, `ghost`/`lemma`) | breaking |
 | `requires` clauses only removed | compatible |
 | Any other `requires` change | breaking |
 | `ensures` clauses only added | compatible |
 | Any other `ensures` change | breaking |
 | Verification level raised (`@total` to `@proved`, or added) / lowered or removed | compatible / breaking |
-| Record field added, removed or retyped | breaking (record literals name every field) |
+| Record field with a default value added, or a default value added or changed | compatible |
+| Record field otherwise added, removed or retyped | breaking (record literals name every field without a default value) |
 | Record invariant clauses only removed / any other invariant change | compatible / breaking |
 | Enum variant added, removed or changed | breaking (exhaustive matches) |
 | Type alias, trait member or law, trait impl changed | breaking |

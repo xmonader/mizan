@@ -1,0 +1,22 @@
+module style
+
+import base.{unit}
+
+const WIDTH: Int = 2
+
+fn mark() -> String = "x"
+
+pub record Style {
+  pub mark: String = mark()
+  pub width: Int = WIDTH
+}
+
+pub trait Size {
+  fn size(self, margin: Int = unit() * WIDTH) -> Int
+}
+
+pub fn draw(sep: String, style: Style = Style(), end: String = sep_of(0)) -> String {
+  style.mark.repeat(style.width) + sep + end
+}
+
+fn sep_of(n: Int) -> String = if n == 0 { "-" } else { "+" }

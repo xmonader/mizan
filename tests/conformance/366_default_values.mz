@@ -1,0 +1,117 @@
+// Default values of parameters and record fields: constants, evaluated once, added after the
+// arguments that the call writes.
+// expect-output: [a] <b> {c}
+// expect-output: 10 12 7
+// expect-output: 1 [] None
+// expect-output: 5 [1] Some(2)
+// expect-output: Options(retries: 3, wait: 2s, tags: ["std"], scale: 1.5)
+// expect-output: Options(retries: 9, wait: 2s, tags: ["std"], scale: 1.5)
+// expect-output: Page(items: [1], next: None)
+// expect-output: 111 105 15 105
+// expect-output: 7 20
+// expect-output: 3 -4
+// expect-output: hi! hi?? hey! [8] [9]
+// expect-output: 24 -28
+// expect-output: Ok(21) Ok(42) Err("x: 101")
+// expect-output: 6
+
+const TWO: Int = 2
+
+type Percent = Int range 0..=100
+
+fn wrap(s: String, open: String = "[", close: String = "]") -> String = open + s + close
+
+fn shifted(n: Int, by: Int = helper() * TWO) -> Int = n + by
+
+fn helper() -> Int = 5
+
+fn show_all[T](x: T, more: List[T] = [], next: Option[T] = None) -> String = "${x} ${more} ${next}"
+
+record Options {
+  retries: Int = 3
+  wait: Duration = 2.seconds
+  tags: List[String] = ["std"]
+  scale: Float64 = 1.5
+}
+
+record Page[T] {
+  items: List[T]
+  next: Option[Int] = None
+}
+
+record Counter {
+  n: Int
+
+  base: Int = 100
+}
+
+impl Counter {
+  fn new(n: Int = 5) -> Counter = Counter(n: n)
+
+  fn plus(self, k: Int = 6, other: Counter = Counter(n: 0, base: 0)) -> Int = self.n + k + other.n + self.base + other.base
+
+  fn grow(inout self, by: Int = 1) -> Unit {
+    self.n += by
+  }
+}
+
+trait Area {
+  fn scaled(self, by: Int = 10) -> Int
+
+  fn doubled(self, times: Int = 2) -> Int = self.scaled(by: 1) * times
+}
+
+record Square {
+  side: Int
+}
+
+impl Area for Square {
+  fn scaled(self, by: Int) -> Int = self.side * by
+}
+
+fn area_of[T: Area](x: T) -> Int = x.scaled() + x.doubled()
+
+fn boxed(x: dyn Area) -> Int = x.scaled() - x.doubled(times: 24)
+
+fn apply(x: Int, f: fn(Int) -> Int = fn(n) => n + TWO) -> Int = f(x)
+
+fn greet(word: String = "hi", end: String = "!") -> String = word + end
+
+fn narrow(n: UInt8 = 8) -> UInt8 = n
+
+fn check(n: Int, limit: Percent = 100) -> Result[Int, String] {
+  if n > limit { Err("x: ${n}") } else { Ok(n) }
+}
+
+fn order(log: Int, a: Int = 1, b: Int = 2) -> Int
+  requires a <= b
+  ensures result >= a
+{
+  log + a + b
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  out.print_line(
+    "${wrap("a")} ${wrap("b", close: ">", open: "<")} ${"c" |> wrap(open: "{", close: "}")}",
+  )
+  out.print_line("${shifted(0)} ${shifted(TWO)} ${shifted(TWO, by: 5)}")
+  out.print_line(show_all(1))
+  out.print_line(show_all(5, next: Some(2), more: [1]))
+  out.print_line("${Options()}")
+  out.print_line("${Options(retries: 9)}")
+  out.print_line("${Page(items: [1])}")
+  var c = Counter.new()
+  out.print_line(
+    "${c.plus()} ${c.plus(0)} ${Counter(n: 9, base: 0).plus()} ${Counter(n: 5).plus(k: 0)}",
+  )
+  c.grow()
+  c.grow(by: 1)
+  let sq = Square(side: 2)
+  out.print_line("${c.n} ${sq.scaled()}")
+  out.print_line("${apply(1)} ${apply(2, f: fn(n) => n - 6)}")
+  out.print_line("${greet()} ${greet(end: "??")} ${greet("hey")} [${narrow()}] [${narrow(9)}]")
+  out.print_line("${area_of(sq)} ${boxed(sq)}")
+  out.print_line("${check(21)} ${check(42, limit: 50)} ${check(101)}")
+  out.print_line("${order(3)}")
+}

@@ -96,6 +96,36 @@ let p = Point(x: 1.0, y: 2.0)
 let q = p with { y: 5.0 }             // copy with one field changed
 ```
 
+### Default values
+
+```mizan
+module main
+
+record Retry {
+  times: Int = 3
+  wait: Duration = 1.seconds
+}
+
+fn table(rows: List[String], sep: String = "\n", retry: Retry = Retry()) -> String {
+  rows.join(sep) + " (${retry.times} tries)"
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(table(["a", "b"]))
+  sys.out.print_line(table(["a", "b"], retry: Retry(times: 1), sep: ", "))
+}
+```
+
+A parameter of a function or method, and a field of a record, may have a default value, which stands for the argument that a call does not write. **It is a constant**: what a `const` can hold, resolved where it is declared, and the same for every call.
+
+- So it uses no other parameter, no other field and no `self` (`M0132`); where the value depends on them, declare an `Option` with the default `None`. As for a `const`, it has no loop and no early return (`M0131`), and it is evaluated at most once unless its type has a type parameter (`xs: List[T] = []`).
+- It is no capability (`M0132`): what a function can do is visible in each call. It is no resource and no `inout` parameter either.
+- The rule for names does not change: every argument after the first is named. The arguments that a call writes are evaluated first, in the order written.
+- Contracts see the default value as if it had been written: `requires` is checked, and `mizan prove` proves the call, with its value.
+- In a trait, the declaration gives the default value and an `impl` cannot (`M0132`), so `x.f()` means the same for the type and through the trait.
+- A function used as a value, `let g = f`, takes every argument. Function values, actor handlers, laws, lemmas and enum variants have no default values.
+- Adding a parameter or a `pub` field with a default value is a compatible change of a package, unless a caller uses the function as a value; removing the default is a breaking one ([packages.md](packages.md#semver)).
+
 ### Pattern matching
 
 ```mizan fragment

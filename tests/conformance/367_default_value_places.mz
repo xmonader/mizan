@@ -1,0 +1,36 @@
+// Only functions, methods and record fields have default values.
+// expect-error: M0132
+// expect-error: M0132
+// expect-error: M0132
+// expect-error: M0132
+// expect-error: M0132
+// expect-error: M0132
+enum Shape {
+  Dot(size: Int = 1)
+}
+
+actor Log {
+  var n: Int = 0
+
+  on add(by: Int = 1) {
+    n += by
+  }
+}
+
+trait Same {
+  law reflexive(a: Self = 1) {
+    a == a
+  }
+}
+
+fn grow(inout n: Int = 1) -> Unit {
+  n += 1
+}
+
+lemma fact(n: Int = 1)
+  ensures n == n
+{}
+
+fn main() -> Unit {
+  let f = fn(x: Int = 1) => x
+}

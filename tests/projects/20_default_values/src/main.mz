@@ -1,0 +1,17 @@
+module main
+
+import style.{Size, Style, draw}
+
+record Box {
+  n: Int
+}
+
+impl Size for Box {
+  fn size(self, margin: Int) -> Int = self.n + margin
+}
+
+fn main(sys: System) -> Unit {
+  let b = Box(n: 2)
+  sys.out.print_line("${draw("|")} ${draw("|", end: "+")}")
+  sys.out.print_line("${Style()} ${b.size(margin: 5)} ${b.size()}")
+}

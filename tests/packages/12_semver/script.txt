@@ -39,3 +39,20 @@ write compat/src/api.mz module api\n\npub fn f(x: Int) -> Int {\n  x\n}\n
 write old/src/api.mz module api\n\npub fn f(y: Int) -> Int {\n  y\n}\n
 $ pkg diff-api old compat
 out ~ breaking: fn `api.f`: `(y: Int) -> Int` became `(x: Int) -> Int`
+# A new parameter or field with a default value leaves every call as it was; losing one does not.
+write old/src/api.mz module api\n\npub fn f(x: Int) -> Int = x\n\npub record R {\n  pub a: Int\n}\n
+write compat/src/api.mz module api\n\npub fn f(x: Int, by: Int = 1) -> Int = x\n\npub record R {\n  pub a: Int\n  pub b: Int = 0\n}\n
+$ pkg diff-api old compat
+out ~ compatible: fn `api.f`: `(x: Int) -> Int` became `(x: Int, by: Int = 1) -> Int`
+out ~ compatible: record `api.R`: field `b` added
+out !~ breaking:
+$ pkg diff-api compat old
+out ~ breaking: fn `api.f`: `(x: Int, by: Int = 1) -> Int` became `(x: Int) -> Int`
+write old/src/api.mz module api\n\npub fn f(x: Int, by: Int) -> Int = x\n\npub record R {\n  pub a: Int\n}\n
+$ pkg diff-api compat old
+out ~ breaking: fn `api.f`: `(x: Int, by: Int = 1) -> Int` became `(x: Int, by: Int) -> Int`
+# Before the first parameter, which callers do not name, nothing can be added.
+write compat/src/api.mz module api\n\npub fn f(by: Int = 1, x: Int) -> Int = x\n\npub record R {\n  pub a: Int\n}\n
+write old/src/api.mz module api\n\npub fn f(x: Int) -> Int = x\n\npub record R {\n  pub a: Int\n}\n
+$ pkg diff-api old compat
+out ~ breaking: fn `api.f`

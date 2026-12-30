@@ -5,6 +5,10 @@ the README.
 
 ## Unreleased
 
+- Default values: `fn f(a: Int, sep: String = ",")` and `record R { n: Int = 3 }`. A default value is a
+  constant, never a capability; in a trait the declaration gives it (M0132,
+  [docs/DESIGN.md](docs/DESIGN.md#default-values)). `mizan pkg diff-api` counts a new parameter or field with
+  a default value as compatible.
 - Strings of several lines between `"""` and `"""`, without the indentation of the closing one, and raw
   strings `r"\d+"` and `r"""`, without escapes and interpolation ([docs/DESIGN.md](docs/DESIGN.md#strings)).
 - Or-patterns: `1 | 2 =>`, `Some("a" | "b")`, `Moved(by: n) | Scrolled(lines: n, ..) =>`. Every

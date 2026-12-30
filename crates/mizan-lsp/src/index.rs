@@ -311,6 +311,8 @@ impl Builder<'_> {
         for it in &m.items {
             match &it.kind {
                 ItemKind::Macro(_) | ItemKind::MacroItems(_) | ItemKind::Attr { .. } => {}
+                // The value of a parameter or field, which nothing names.
+                ItemKind::Fn(f) if mizan_check::is_default(&f.name) => {}
                 ItemKind::Fn(f) => {
                     let i = self.add(&f.name, Kind::Fn, Loc::of(f.name_span), it.span, fn_sig(text, f), None, None, mi);
                     self.top(mi, &f.name, i);

@@ -1,0 +1,41 @@
+// expect-fail: M0906
+// expect-counterexample: result = 5
+module main
+
+const TEN: Int = 10
+
+record P {
+  x: Int
+  y: Int = TEN
+
+  invariant y >= 0
+}
+
+@proved fn add(a: Int, b: Int = 2, c: Option[Int] = None) -> Int
+  requires a >= 0 and a < 1000 and b >= 0 and b < 1000
+  ensures result == a + b
+{
+  a + b
+}
+
+@proved fn five() -> Int
+  ensures result == 5
+{
+  add(3)
+}
+
+@proved fn ten() -> Int
+  ensures result == 13
+{
+  P(x: 3).y + 3
+}
+
+@proved fn bad() -> Int
+  ensures result == 6
+{
+  add(3)
+}
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${five() + ten()}")
+}

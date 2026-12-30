@@ -12,6 +12,14 @@ struct PSig {
     ty: Ty,
     inout: bool,
     sink: bool,
+    default: Option<DefaultValue>,
+}
+
+/// The hidden function of a default value, and its type arguments.
+#[derive(Clone, Debug)]
+struct DefaultValue {
+    name: String,
+    targs: Vec<Ty>,
 }
 
 #[derive(Clone, Debug)]
@@ -144,6 +152,12 @@ pub(crate) struct Ck<'a> {
     assoc_names: HashSet<String>,
     /// Every `dyn Trait` written in a type, for the object-safety check.
     dyn_uses: Vec<(String, Span)>,
+    /// The default values of record fields.
+    field_defaults: HashMap<String, Vec<(String, DefaultValue)>>,
+    /// Arguments left to default values, by the node of the call.
+    defaults: HashMap<NodeId, Vec<Arg>>,
+    /// The last node id given to such an argument; they count down from the largest.
+    default_ids: NodeId,
 }
 
 /// Bind the parameters of an impl's target pattern (`List[T]`) against a type (`List[Int]`).
@@ -216,6 +230,9 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         pending_assoc: Vec::new(),
         assoc_names: modules.iter().flat_map(|m| m.items.iter()).filter_map(|it| if let ItemKind::Trait(t) = &it.kind { Some(t.assoc.iter().map(|a| a.0.clone())) } else { None }).flatten().collect(),
         dyn_uses: Vec::new(),
+        field_defaults: HashMap::new(),
+        defaults: HashMap::new(),
+        default_ids: NodeId::MAX,
     };
     for m in modules {
         ck.imports(m);
@@ -776,6 +793,8 @@ impl<'a> Ck<'a> {
                             let t = self.resolve_te(&f.ty, &gs, None);
                             fields.push((f.name.clone(), t));
                         }
+                        let defaults = r.fields.iter().filter_map(|f| Some((f.name.clone(), Self::default_value(&f.default)?))).collect();
+                        self.field_defaults.insert(r.name.clone(), defaults);
                         self.types.insert(r.name.clone(), TDef::Record { generics: gs, fields });
                     }
                     ItemKind::Enum(e) => {
@@ -865,7 +884,8 @@ impl<'a> Ck<'a> {
             if params.iter().any(|q: &PSig| q.name == p.name) {
                 self.err("M0104", p.span, format!("parameter `{}` is declared twice", p.name));
             }
-            params.push(PSig { name: p.name.clone(), ty, inout: p.inout, sink: p.sink });
+            let default = Self::default_value(&p.default);
+            params.push(PSig { name: p.name.clone(), ty, inout: p.inout, sink: p.sink, default });
         }
         if f.is_pub && f.ret.is_none() {
             self.err("M0106", f.name_span, format!("public function `{}` must declare its return type (write `-> Unit` if it returns nothing)", f.name));
@@ -883,7 +903,14 @@ impl<'a> Ck<'a> {
         for m in modules {
             for it in &m.items {
                 if let ItemKind::Fn(f) = &it.kind {
+                    let reported = self.diags.len();
                     let sig = self.sig_of(f, None, &[]);
+                    if crate::is_default(&f.name) {
+                        // Its types are those of the parameter or field, which is checked too.
+                        self.diags.truncate(reported);
+                        self.fns.insert(f.name.clone(), (sig, f));
+                        continue;
+                    }
                     if self.fns.contains_key(&f.name) || self.decls.contains_key(&f.name) || self.variants.contains_key(&f.name) {
                         self.err("M0104", f.name_span, format!("`{}` is already defined", f.name));
                         continue;
@@ -1045,6 +1072,10 @@ impl<'a> Ck<'a> {
                         map.push((format!("Self.{an}"), t.clone()));
                     }
                     for (mn, ts) in &tm {
+                        // A call on the concrete type has the trait's default values.
+                        if let Some((is, _)) = methods.get_mut(mn) {
+                            is.params.iter_mut().zip(&ts.params).for_each(|(p, t)| p.default.clone_from(&t.default));
+                        }
                         match methods.get(mn) {
                             None => self.err("M0701", im.span, format!("impl of `{tn}` for `{target}` is missing method `{mn}`")),
                             Some((is, f)) => {
@@ -1363,7 +1394,11 @@ impl<'a> Ck<'a> {
 
     fn check_fn_inner(&mut self, f: &'a FnDecl, sig: &Sig, self_ty: Option<Ty>, actor_fields: Option<&[(String, Ty)]>) {
         self.new_cx(sig.generics.clone(), self_ty, sig.ret.clone());
-        if crate::desugar::is_const(f) && self.contains_cap(&sig.ret) {
+        if crate::is_default(&f.name) && self.contains_cap(&sig.ret) {
+            let name = crate::desugar::const_label(f);
+            let d = Diagnostic::new("M0132", f.span, format!("{name} would be a capability (`{}`), which a function only gets from its caller", sig.ret));
+            self.diags.push(d.with_note("without the default value, each call shows what it hands over"));
+        } else if crate::desugar::is_const(f) && self.contains_cap(&sig.ret) {
             self.err("M0131", f.name_span, format!("constant `{}` has type `{}`, which is not plain data; every use shares one value", f.name, sig.ret));
         }
         if let Some(fields) = actor_fields {
@@ -1527,7 +1562,7 @@ impl<'a> Ck<'a> {
         for (_, targs) in ann.core_calls.values_mut() {
             *targs = targs.iter().map(|t| z(self, t)).collect();
         }
-        let mut out = CheckOutput { ann, ..CheckOutput::default() };
+        let mut out = CheckOutput { ann, defaults: std::mem::take(&mut self.defaults), ..CheckOutput::default() };
         out.order_keys = self.impls.iter().filter(|((t, _), i)| t == "Ord" && i.methods.contains_key("order_key")).map(|((_, k), _)| k.clone()).collect();
         for (n, d) in &self.types {
             match d {
@@ -2763,7 +2798,7 @@ impl<'a> Ck<'a> {
         matches!(a.kind, ExprKind::Int(_)) && matches!(self.resolve(p), Ty::Var(_))
     }
 
-    fn check_args(&mut self, params: &[PSig], args: &'a [Arg], fname: &str, method: bool, span: Span) {
+    fn check_args(&mut self, params: &[PSig], args: &'a [Arg], fname: &str, method: bool, call: &Expr) {
         let mut filled = vec![false; params.len()];
         let mut later: Vec<(&'a Expr, Ty)> = Vec::new();
         for (i, a) in args.iter().enumerate() {
@@ -2822,11 +2857,44 @@ impl<'a> Ck<'a> {
         for (v, pt) in later {
             self.check(v, Some(&pt));
         }
-        for (j, f) in filled.iter().enumerate() {
-            if !f {
-                self.err("M0202", span, format!("missing argument `{}` in call to `{fname}`", params[j].name));
+        for (p, _) in params.iter().zip(filled).filter(|(_, f)| !f) {
+            match &p.default {
+                Some(d) => self.use_default(call, &p.name, &p.ty, d.clone()),
+                None => self.err("M0202", call.span, format!("missing argument `{}` in call to `{fname}`", p.name)),
             }
         }
+    }
+
+    /// The default value that desugaring left in a parameter or field.
+    fn default_value(d: &Option<Expr>) -> Option<DefaultValue> {
+        match d.as_ref().map(|e| &e.kind) {
+            Some(ExprKind::Ident(n)) if crate::is_default(n) => Some(DefaultValue { name: n.clone(), targs: Vec::new() }),
+            _ => None,
+        }
+    }
+
+    /// `d` for the type arguments `map` of the function or record it belongs to.
+    fn default_at(&self, d: &DefaultValue, map: &[(String, Ty)]) -> DefaultValue {
+        let generics = self.fns.get(&d.name).map(|(s, _)| &s.generics[..]).unwrap_or_default();
+        DefaultValue { name: d.name.clone(), targs: generics.iter().map(|(g, _)| Ty::Param(g.clone()).subst(map)).collect() }
+    }
+
+    /// The parameters of `sig` for the type arguments `map`.
+    fn params_at(&self, sig: &Sig, map: &[(String, Ty)]) -> Vec<PSig> {
+        sig.params.iter().map(|p| PSig { ty: p.ty.subst(map), default: p.default.as_ref().map(|d| self.default_at(d, map)), ..p.clone() }).collect()
+    }
+
+    /// `call` leaves `name: ty` to its default value: the argument that [`crate::fill_defaults`] adds.
+    fn use_default(&mut self, call: &Expr, name: &str, ty: &Ty, d: DefaultValue) {
+        let mut mk = |kind| {
+            self.default_ids -= 1;
+            Expr { id: self.default_ids, kind, span: call.span }
+        };
+        let callee = Box::new(mk(ExprKind::Ident(d.name.clone())));
+        let value = mk(ExprKind::Call { callee, args: Vec::new(), piped: false });
+        self.ann.res.insert(value.id, Res::Fn { name: d.name, targs: d.targs });
+        self.tys.push((value.id, ty.clone()));
+        self.defaults.entry(call.id).or_default().push(Arg { name: Some((name.to_string(), call.span)), inout: false, value });
     }
 
     fn call(&mut self, e: &'a Expr, callee: &'a Expr, args: &'a [Arg], piped: bool, exp: Option<&Ty>) -> Ty {
@@ -2914,14 +2982,14 @@ impl<'a> Ck<'a> {
                     self.pending_assoc.push((v.clone(), tr.clone(), an.clone(), t.subst(&map), e.span));
                 }
             }
-            let ps: Vec<PSig> = sig.params.iter().map(|p| PSig { ty: p.ty.subst(&map), ..p.clone() }).collect();
+            let ps = self.params_at(&sig, &map);
             // `let x: Int8 = id(-5)`: a sized integer type expected of the result fixes the type
             // parameters before the arguments are checked, so literals take that type.
             if let Some(x) = exp.filter(|x| x.any(&|t| matches!(t, Ty::Sized(_)))) {
                 let (r, x) = (sig.ret.subst(&map), self.root(x));
                 self.trial(|s| s.unify(&r, &x));
             }
-            self.check_args(&ps, args, name, false, e.span);
+            self.check_args(&ps, args, name, false, e);
             // `T: Trait[Item = U]`: once `T` is known, its `Item` says what `U` is.
             for (g, tr, an, t) in &sig.assoc_eq {
                 let Some((_, v)) = map.iter().find(|(n, _)| n == g).cloned() else { continue };
@@ -2957,7 +3025,8 @@ impl<'a> Ck<'a> {
                 }
                 let map: Vec<(String, Ty)> = generics.into_iter().zip(vs).collect();
                 let fs: Vec<(String, Ty)> = fields.iter().map(|(n, t)| (n.clone(), t.subst(&map))).collect();
-                self.named_fields(name, &fs, args, e.span);
+                let ds: Vec<(String, DefaultValue)> = self.field_defaults.get(name).into_iter().flatten().map(|(f, d)| (f.clone(), self.default_at(d, &map))).collect();
+                self.named_fields(name, &fs, &ds, args, e);
                 if let Ty::Named(_, vs) = &t {
                     self.need_bounds(name, vs, e.span);
                 }
@@ -2992,7 +3061,7 @@ impl<'a> Ck<'a> {
         Ty::Error
     }
 
-    fn named_fields(&mut self, what: &str, fields: &[(String, Ty)], args: &'a [Arg], span: Span) {
+    fn named_fields(&mut self, what: &str, fields: &[(String, Ty)], defaults: &[(String, DefaultValue)], args: &'a [Arg], call: &Expr) {
         let mut seen: Vec<String> = Vec::new();
         for a in args {
             let Some((n, nsp)) = &a.name else {
@@ -3016,9 +3085,15 @@ impl<'a> Ck<'a> {
                 }
             }
         }
-        let missing: Vec<&str> = fields.iter().filter(|(f, _)| !seen.contains(f)).map(|(f, _)| f.as_str()).collect();
+        let mut missing: Vec<&str> = Vec::new();
+        for (f, t) in fields.iter().filter(|(f, _)| !seen.contains(f)) {
+            match defaults.iter().find(|(n, _)| n == f) {
+                Some((_, d)) => self.use_default(call, f, t, d.clone()),
+                None => missing.push(f),
+            }
+        }
         if !missing.is_empty() {
-            self.err("M0202", span, format!("missing field(s) {} in `{what}`", missing.join(", ")));
+            self.err("M0202", call.span, format!("missing field(s) {} in `{what}`", missing.join(", ")));
         }
     }
 
@@ -3033,7 +3108,7 @@ impl<'a> Ck<'a> {
         }
         let map: Vec<(String, Ty)> = generics.into_iter().zip(vs).collect();
         let fs: Vec<(String, Ty)> = fields.iter().map(|(n, t)| (n.clone(), t.subst(&map))).collect();
-        self.named_fields(vname, &fs, args, e.span);
+        self.named_fields(vname, &fs, &[], args, e);
         if let Ty::Named(_, vs) = &t {
             self.need_bounds(en, vs, e.span);
         }
@@ -3237,7 +3312,7 @@ impl<'a> Ck<'a> {
             self.inout_place(r, &self_ty, true);
         }
         let ps = if on_value && sig.has_self { &ps[1..] } else { &ps[..] };
-        self.check_args(ps, args, name, true, e.span);
+        self.check_args(ps, args, name, true, e);
         self.ann.res.insert(e.id, Res::Method { self_ty, trait_name: tr, name: name.to_string(), targs });
         sig.ret.subst(&map)
     }
@@ -3321,7 +3396,7 @@ impl<'a> Ck<'a> {
             self.err("M0105", callee.span, format!("actor `{actor}` has no handler `{h}`"));
             return Ty::Error;
         };
-        self.check_args(&sig.params, margs, h, false, e.span);
+        self.check_args(&sig.params, margs, h, false, e);
         if is_ask {
             self.ann.res.insert(e.id, Res::Ask(h.clone()));
             Ty::result(sig.ret.clone(), Ty::named("AskError"))

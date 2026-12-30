@@ -4,6 +4,9 @@
 //! - **Trait default methods.** A trait method with a body is a default: every `impl` of the
 //!   trait that does not define the method gets a copy of it (with fresh node ids), checked and
 //!   compiled with `Self` as the impl's type. The trait keeps only the signature.
+//! - **Default values.** `fn f(a: Int, b: Int = 2)` declares the hidden constant
+//!   `f::default b` with the value 2, generic when the type of `b` is; the same for the fields of
+//!   records. The checker finds the arguments that a call leaves out ([`crate::fill_defaults`]).
 //! - **Top-level constants.** `const LIMIT: Int = 10` parses as the nullary function
 //!   `fn LIMIT() -> Int = 10`; here every bare use `LIMIT` becomes the call `LIMIT()`. A
 //!   constant takes no capabilities, so it is pure; its initializer may not loop, start tasks or
@@ -11,7 +14,7 @@
 //!   same, unless the constant holds a function, which is then called. The interpreter and the
 //!   native backends keep the value of the first use.
 use mizan_syntax::ast::*;
-use mizan_syntax::Diagnostic;
+use mizan_syntax::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
 
 /// `SCREAMING_CASE`: at least one uppercase letter, and only uppercase letters, digits and `_`.
@@ -19,9 +22,176 @@ pub fn is_const_name(n: &str) -> bool {
     n.chars().any(|c| c.is_ascii_uppercase()) && n.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// A constant: a nullary, non-generic, expression-bodied function with a `SCREAMING_CASE` name.
+/// A constant: a nullary, non-generic, expression-bodied function with a `SCREAMING_CASE` name,
+/// or the default value of a parameter or field.
 pub fn is_const(f: &FnDecl) -> bool {
-    f.params.is_empty() && f.generics.is_empty() && f.ret.is_some() && f.expr_body && f.kind == FnKind::Normal && is_const_name(&f.name)
+    f.params.is_empty() && f.generics.is_empty() && f.ret.is_some() && f.expr_body && f.kind == FnKind::Normal && (is_const_name(&f.name) || is_default(&f.name))
+}
+
+/// No program can write this name.
+const DEFAULT: &str = "::default ";
+
+/// Is `name` the hidden function of a default value?
+pub fn is_default(name: &str) -> bool {
+    name.contains(DEFAULT)
+}
+
+/// What messages call constant `f`: "constant `LIMIT`", or "the default value of `b`".
+pub(crate) fn const_label(f: &FnDecl) -> String {
+    match f.name.split_once(DEFAULT) {
+        Some((_, p)) => format!("the default value of `{p}`"),
+        None => format!("constant `{}`", f.name),
+    }
+}
+
+/// Does `t` name one of `names`?
+fn mentions(t: &TypeExpr, names: &[&str]) -> bool {
+    match &t.kind {
+        TypeKind::Named(n, ts) => names.contains(&n.split('.').next().unwrap_or(n)) || ts.iter().any(|t| mentions(t, names)),
+        TypeKind::Tuple(ts) => ts.iter().any(|t| mentions(t, names)),
+        TypeKind::Fn(ps, r) => ps.iter().any(|t| mentions(t, names)) || mentions(r, names),
+        TypeKind::Dyn(_) | TypeKind::Macro(_) => false,
+    }
+}
+
+/// `t` with `to` for `Self`.
+fn with_self(t: &mut TypeExpr, to: &TypeExpr) {
+    match &mut t.kind {
+        TypeKind::Named(n, _) if n == "Self" => t.kind = to.kind.clone(),
+        TypeKind::Named(_, ts) | TypeKind::Tuple(ts) => ts.iter_mut().for_each(|t| with_self(t, to)),
+        TypeKind::Fn(ps, r) => ps.iter_mut().chain([&mut **r]).for_each(|t| with_self(t, to)),
+        TypeKind::Dyn(_) | TypeKind::Macro(_) => {}
+    }
+}
+
+/// The declaration that default values are moved out of.
+struct Owner<'o> {
+    name: String,
+    generics: Vec<&'o Generic>,
+    /// The names around a default value that it cannot use: parameters, or fields.
+    siblings: Vec<String>,
+    /// Where to compute a value that depends on them.
+    place: &'static str,
+    /// What `Self` is, in an `impl`.
+    self_ty: Option<&'o TypeExpr>,
+}
+
+impl Owner<'_> {
+    /// Move the default value `d` of `name: ty` into a function; `d` becomes a reference to it.
+    fn lift(&self, name: &str, name_span: Span, ty: &TypeExpr, d: &mut Expr, next_id: &mut u32, diags: &mut Vec<Diagnostic>) -> Item {
+        let hidden = format!("{}{DEFAULT}{name}", self.name);
+        let span = d.span;
+        let mut body = std::mem::replace(d, Expr { id: fresh(next_id), kind: ExprKind::Ident(hidden.clone()), span });
+        let mut callees = HashSet::new();
+        let mut bound = HashSet::new();
+        let mut used = None;
+        visit(&body, &mut |x: &Expr| match &x.kind {
+            ExprKind::Call { callee, .. } => {
+                callees.insert(callee.id);
+            }
+            ExprKind::Lambda { params, .. } => bound.extend(params.iter().map(|p| p.name.clone())),
+            ExprKind::Ident(n) if used.is_none() && !callees.contains(&x.id) && !bound.contains(n) && (n == "self" || self.siblings.contains(n)) => used = Some((n.clone(), x.span)),
+            _ => {}
+        });
+        if let Some((n, sp)) = used {
+            let d = Diagnostic::new("M0132", sp, format!("the default value of `{name}` cannot use `{n}`: it is a constant, the same for every call"));
+            diags.push(d.with_note(format!("to compute it from `{n}`, declare `{name}` as an `Option` with the default `None`, and choose the value in {}", self.place)));
+            body.kind = ExprKind::Unit;
+        }
+        let mut ret = ty.clone();
+        if let Some(t) = self.self_ty {
+            with_self(&mut ret, t);
+            visit_mut(&mut body, &mut |x: &mut Expr| {
+                if let (ExprKind::Ident(n), TypeKind::Named(tn, _)) = (&mut x.kind, &t.kind) {
+                    if n == "Self" {
+                        n.clone_from(tn);
+                    }
+                }
+            });
+        }
+        let names: Vec<&str> = self.generics.iter().map(|g| g.name.as_str()).collect();
+        let generics = if mentions(&ret, &names) { self.generics.iter().map(|g| (*g).clone()).collect() } else { Vec::new() };
+        let f = FnDecl {
+            name: hidden,
+            name_span,
+            generics,
+            params: Vec::new(),
+            ret: Some(ret),
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            decreases: None,
+            level: None,
+            kind: FnKind::Normal,
+            body: Some(body),
+            expr_body: true,
+            is_pub: false,
+            span,
+            foreign: None,
+            symbol: None,
+            export: None,
+        };
+        Item { kind: ItemKind::Fn(f), is_pub: false, span }
+    }
+
+    fn params(&self, ps: &mut [Param], next_id: &mut u32, diags: &mut Vec<Diagnostic>, out: &mut Vec<Item>) {
+        for p in ps {
+            match (&p.ty, &mut p.default) {
+                (Some(t), Some(d)) => out.push(self.lift(&p.name, p.span, t, d, next_id, diags)),
+                // The missing type is an error already.
+                _ => p.default = None,
+            }
+        }
+    }
+}
+
+/// Move every default value of `m` into a hidden function.
+fn default_values(m: &mut Module, next_id: &mut u32, diags: &mut Vec<Diagnostic>) {
+    let mut out = Vec::new();
+    let siblings = |f: &FnDecl| f.params.iter().map(|p| p.name.clone()).collect();
+    for it in &mut m.items {
+        match &mut it.kind {
+            ItemKind::Fn(f) if f.params.iter().any(|p| p.default.is_some()) => {
+                let o = Owner { name: f.name.clone(), generics: f.generics.iter().collect(), siblings: siblings(f), place: "the function", self_ty: None };
+                o.params(&mut f.params, next_id, diags, &mut out);
+            }
+            ItemKind::Impl(im) => {
+                for f in &mut im.methods {
+                    if im.trait_name.is_some() {
+                        for d in f.params.iter_mut().filter_map(|p| p.default.take()) {
+                            diags.push(Diagnostic::new("M0132", d.span, format!("the default values of `{}` stand in the trait's declaration, not in an `impl`: a call through the trait uses them too", f.name)));
+                        }
+                    }
+                    let name = format!("{}.{}", crate::type_expr_text(&im.target), f.name);
+                    let o = Owner { name, generics: im.generics.iter().chain(&f.generics).collect(), siblings: siblings(f), place: "the function", self_ty: Some(&im.target) };
+                    o.params(&mut f.params, next_id, diags, &mut out);
+                }
+            }
+            ItemKind::Trait(t) => {
+                for f in &mut t.methods {
+                    for p in &mut f.params {
+                        if let (Some(ty), Some(d)) = (&p.ty, &p.default) {
+                            if mentions(ty, &["Self"]) {
+                                diags.push(Diagnostic::new("M0132", d.span, format!("`{}` cannot have a default value: its type depends on the type that implements `{}`", p.name, t.name)));
+                                p.default = None;
+                            }
+                        }
+                    }
+                    let o = Owner { name: format!("{}.{}", t.name, f.name), generics: f.generics.iter().collect(), siblings: siblings(f), place: "the function", self_ty: None };
+                    o.params(&mut f.params, next_id, diags, &mut out);
+                }
+            }
+            ItemKind::Record(r) => {
+                let o = Owner { name: r.name.clone(), generics: r.generics.iter().collect(), siblings: r.fields.iter().map(|f| f.name.clone()).collect(), place: "a function that makes the record", self_ty: None };
+                for f in &mut r.fields {
+                    if let Some(d) = &mut f.default {
+                        out.push(o.lift(&f.name, f.span, &f.ty, d, next_id, diags));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    m.items.append(&mut out);
 }
 
 /// A constant whose initializer is a literal: as cheap to write out as to keep.
@@ -131,9 +301,16 @@ fn param_names(params: &[Param]) -> Vec<&str> {
     params.iter().map(|p| p.name.as_str()).collect()
 }
 
+fn initializer(f: &FnDecl) -> String {
+    if is_default(&f.name) { const_label(f) } else { format!("the initializer of {}", const_label(f)) }
+}
+
 /// Desugar `mods` in place; `next_id` gives fresh node ids.
 pub fn desugar(mods: &mut [Module], next_id: &mut u32) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
+    for m in mods.iter_mut() {
+        default_values(m, next_id, &mut diags);
+    }
     // Trait default methods.
     let mut defaults: HashMap<String, Vec<FnDecl>> = HashMap::new();
     for m in mods.iter_mut() {
@@ -172,7 +349,7 @@ pub fn desugar(mods: &mut [Module], next_id: &mut u32) -> Vec<Diagnostic> {
     for m in mods.iter() {
         for it in &m.items {
             if let ItemKind::Fn(f) = &it.kind {
-                if is_const(f) {
+                if is_const(f) || is_default(&f.name) {
                     consts.insert(f.name.clone(), f);
                 }
             }
@@ -181,7 +358,7 @@ pub fn desugar(mods: &mut [Module], next_id: &mut u32) -> Vec<Diagnostic> {
     if consts.is_empty() {
         return diags;
     }
-    let names: HashSet<String> = consts.keys().cloned().collect();
+    let names: HashSet<String> = consts.keys().filter(|n| !is_default(n)).cloned().collect();
     let mut aliases: HashMap<&str, &TypeExpr> = HashMap::new();
     for it in mods.iter().flat_map(|m| &m.items) {
         if let ItemKind::Alias(AliasDecl { name, kind: AliasKind::Plain(t), .. }) = &it.kind {
@@ -228,7 +405,7 @@ pub fn desugar(mods: &mut [Module], next_id: &mut u32) -> Vec<Diagnostic> {
             }
         });
         if let Some(what) = bad {
-            diags.push(Diagnostic::new("M0131", f.name_span, format!("the initializer of constant `{}` contains {what}; a constant is a pure expression", f.name)));
+            diags.push(Diagnostic::new("M0131", f.name_span, format!("{} contains {what}; a constant is a pure expression", initializer(f))));
         }
     }
     // A constant reaching itself through other constants never finishes.

@@ -766,12 +766,13 @@ fn namespace(mods: &mut [Module], owner: &[usize], index: &HashMap<String, usize
 
 /// Load and check a project. Returns the modules (prelude first), check results and diagnostics.
 pub fn analyze(sm: &mut SourceMap, dir: &Path) -> (Project, CheckOutput, Vec<Diagnostic>) {
-    let (project, mut diags) = load(sm, dir);
+    let (mut project, mut diags) = load(sm, dir);
     if !diags.is_empty() {
         return (project, CheckOutput::default(), diags);
     }
-    let (out, d) = check_project(&project);
+    let (mut out, d) = check_project(&project);
     diags.extend(d);
+    crate::fill_defaults(&mut project.modules, &mut out);
     (project, out, diags)
 }
 

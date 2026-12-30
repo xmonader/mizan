@@ -1,0 +1,3 @@
+module base
+
+pub fn unit() -> Int = 5

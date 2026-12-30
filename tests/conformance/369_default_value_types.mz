@@ -1,0 +1,32 @@
+// The value of a default is checked where it is declared, also when no call uses it. A function
+// value takes every argument.
+// expect-error: M0132
+// expect-error: M0301
+// expect-error: M0300
+// expect-error: M0101
+// expect-error: M0202
+// expect-error: M0202
+// expect-error: M0202
+type Percent = Int range 0..=100
+
+fn now(clock: Clock = Clock.fake(0)) -> Unit {}
+
+fn half(p: Percent = 200) -> Int = p / 2
+
+fn name(s: String = 5) -> String = s
+
+fn gone(n: Int = missing) -> Int = n
+
+record P {
+  x: Int
+  y: Int = 0
+}
+
+fn add(a: Int, b: Int = 1) -> Int = a + b
+
+fn main() -> Unit {
+  let _ = add(b: 2)
+  let _ = P(y: 3)
+  let f = add
+  let _ = f(1)
+}

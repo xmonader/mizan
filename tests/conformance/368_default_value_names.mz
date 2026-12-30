@@ -1,0 +1,40 @@
+// A default value is a constant: it uses no parameter, field or `self`, and has no loop.
+// expect-error: M0132
+// expect-error: M0132
+// expect-error: M0132
+// expect-error: M0132
+// expect-error: M0132
+// expect-error: M0131
+trait Named {
+  fn label(self, sep: String = ":") -> String
+
+  fn or_else(self, other: Option[Self] = None) -> Self
+}
+
+record P {
+  x: Int
+  y: Int = x
+}
+
+impl Named for P {
+  fn label(self, sep: String = "-") -> String = sep
+
+  fn or_else(self, other: Option[P]) -> P = self
+}
+
+impl P {
+  fn sum(self, k: Int = self.x) -> Int = k
+}
+
+fn scale(a: Int, b: Int = a * 2) -> Int = a * b
+
+fn wait(
+  n: Int = {
+    loop {
+      break
+    }
+    1
+  },
+) -> Int = n
+
+fn main() -> Unit {}

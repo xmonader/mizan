@@ -428,7 +428,8 @@ impl<'a> Ax<'a> {
     fn func(&mut self, f: &'a FnDecl, self_te: Option<&TypeExpr>) {
         let Some(body) = &f.body else { return };
         if crate::desugar::is_const(f) && f.ret.as_ref().is_some_and(|t| self.te_affine(t, &HashMap::new())) {
-            self.err("M0131", f.name_span, format!("constant `{}` is a resource, which has one owner; a constant is shared by every use", f.name));
+            let code = if crate::is_default(&f.name) { "M0132" } else { "M0131" };
+            self.err(code, f.name_span, format!("{} is a resource, which has one owner; a constant is shared by every use", crate::desugar::const_label(f)));
         }
         self.reset();
         for p in &f.params {

@@ -84,6 +84,8 @@ pub struct Param {
     pub inout: bool,
     /// `sink x: T`: the function takes ownership of the argument (it moves a resource in).
     pub sink: bool,
+    /// `b: Int = 2`. Desugaring moves the expression into a hidden function and leaves its name.
+    pub default: Option<Expr>,
     pub span: Span,
 }
 
@@ -123,6 +125,8 @@ pub struct Field {
     /// are always public.
     pub is_pub: bool,
     pub ty: TypeExpr,
+    /// The value of a record field that a construction does not name, as in [`Param`].
+    pub default: Option<Expr>,
     pub span: Span,
 }
 
@@ -609,7 +613,8 @@ pub fn visit_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
 }
 
 fn fn_exprs_mut(f: &mut FnDecl, g: &mut dyn FnMut(&mut Expr)) {
-    for e in f.requires.iter_mut().chain(f.ensures.iter_mut()).chain(f.decreases.iter_mut()).chain(f.body.iter_mut()) {
+    let defaults = f.params.iter_mut().filter_map(|p| p.default.as_mut());
+    for e in defaults.chain(&mut f.requires).chain(&mut f.ensures).chain(&mut f.decreases).chain(&mut f.body) {
         g(e);
     }
 }
@@ -619,7 +624,10 @@ fn fn_exprs_mut(f: &mut FnDecl, g: &mut dyn FnMut(&mut Expr)) {
 pub fn item_exprs_mut(it: &mut Item, g: &mut dyn FnMut(&mut Expr)) {
     match &mut it.kind {
         ItemKind::Fn(f) | ItemKind::Macro(f) => fn_exprs_mut(f, g),
-        ItemKind::Record(r) => r.invariants.iter_mut().chain(r.drop.iter_mut()).for_each(g),
+        ItemKind::Record(r) => {
+            let defaults = r.fields.iter_mut().filter_map(|f| f.default.as_mut());
+            defaults.chain(&mut r.invariants).chain(&mut r.drop).for_each(g)
+        }
         ItemKind::Alias(a) => {
             if let AliasKind::Refined { pred: Some(p), .. } = &mut a.kind {
                 g(p);

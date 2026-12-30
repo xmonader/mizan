@@ -494,7 +494,7 @@ impl Parser {
             } else {
                 let (name, name_span) = self.ident()?;
                 let generics = self.generics()?;
-                let params = self.params()?;
+                let params = self.plain_params("a lemma")?;
                 if self.at(&Tok::Arrow) {
                     return self.error("a lemma returns nothing; state what it proves with `ensures`");
                 }
@@ -595,6 +595,22 @@ impl Parser {
         Ok(gs)
     }
 
+    /// M0132 for a default value where there can be none.
+    fn no_default(&mut self, d: &mut Option<Expr>, what: &str, why: &str) {
+        if let Some(e) = d.take() {
+            self.diags.push(Diagnostic::new("M0132", e.span, format!("{what} cannot have a default value: {why}")));
+        }
+    }
+
+    /// The parameters of `what`, which is not called like a function with a name: no defaults.
+    fn plain_params(&mut self, what: &str) -> P<Vec<Param>> {
+        let mut ps = self.params()?;
+        for p in &mut ps {
+            self.no_default(&mut p.default, &format!("a parameter of {what}"), "only functions, methods and record fields have them");
+        }
+        Ok(ps)
+    }
+
     fn params(&mut self) -> P<Vec<Param>> {
         self.expect(&Tok::LParen)?;
         self.skip_nl();
@@ -607,7 +623,12 @@ impl Parser {
             }
             let (name, span) = self.ident()?;
             let ty = if self.eat(&Tok::Colon) { Some(self.ty()?) } else { None };
-            ps.push(Param { name, ty, inout, sink, span });
+            let mut default = if self.eat(&Tok::Eq) { Some(self.expr()?) } else { None };
+            if inout || name == "self" {
+                let what = if inout { "an `inout` parameter" } else { "`self`" };
+                self.no_default(&mut default, what, "the caller passes a variable that the function changes");
+            }
+            ps.push(Param { name, ty, inout, sink, default, span });
             self.skip_nl();
             if !self.eat(&Tok::Comma) {
                 break;
@@ -692,7 +713,9 @@ impl Parser {
             let (name, span) = self.ident()?;
             self.expect(&Tok::Colon)?;
             let ty = self.ty()?;
-            fs.push(Field { name, is_pub: true, ty, span });
+            let mut default = if self.eat(&Tok::Eq) { Some(self.expr()?) } else { None };
+            self.no_default(&mut default, "a field of an enum variant", "only functions, methods and record fields have them");
+            fs.push(Field { name, is_pub: true, ty, default, span });
             self.skip_nl();
             if !self.eat(&Tok::Comma) && !self.at(close) {
                 let found = describe(self.peek());
@@ -732,7 +755,8 @@ impl Parser {
             let (fname, span) = self.ident()?;
             self.expect(&Tok::Colon)?;
             let ty = self.ty()?;
-            fields.push(Field { name: fname, is_pub, ty, span });
+            let default = if self.eat(&Tok::Eq) { Some(self.expr()?) } else { None };
+            fields.push(Field { name: fname, is_pub, ty, default, span });
             self.eat(&Tok::Comma);
             if !matches!(self.peek(), Tok::Newline | Tok::RBrace) && !matches!(self.toks[self.pos - 1].tok, Tok::Comma) {
                 let found = describe(self.peek());
@@ -838,7 +862,7 @@ impl Parser {
             } else if self.at(&Tok::Law) {
                 let ls = self.bump().span;
                 let (lname, _) = self.ident()?;
-                let params = self.params()?;
+                let params = self.plain_params("a law")?;
                 let body = self.block()?;
                 laws.push(Law { name: lname, params, body, span: ls.to(self.prev_span()) });
             } else if self.at(&Tok::Fn) {
@@ -945,7 +969,7 @@ impl Parser {
                 Tok::On => {
                     let hs = self.bump().span;
                     let (hname, hspan) = self.ident()?;
-                    let params = self.params()?;
+                    let params = self.plain_params("an actor's handler")?;
                     handlers.push(self.fn_rest(hs, hname, hspan, Vec::new(), params, false, true)?);
                 }
                 t => {
@@ -1768,7 +1792,7 @@ impl Parser {
             }
             Tok::Fn => {
                 self.bump();
-                let params = self.params()?;
+                let params = self.plain_params("a function value")?;
                 let ret = if self.eat(&Tok::Arrow) { Some(self.ty()?) } else { None };
                 let body = if self.eat(&Tok::FatArrow) {
                     self.skip_nl();

@@ -346,3 +346,17 @@ fn a_name_bound_by_an_or_pattern_is_one_name() {
     let at: Vec<i64> = edits.iter().map(|e| num(e, &["range", "start", "character"])).collect();
     assert_eq!(at, [7, 17, 23]);
 }
+
+#[test]
+fn default_values_have_references_and_no_symbols() {
+    let src = "const N: Int = 2\n\nfn f(a: Int, b: Int = N) -> Int = a + b\n\nfn g() -> Int = f(1)\n";
+    let uri = "file:///defaults.mz";
+    let at = |line: i64, ch: i64| Json::obj([("textDocument", doc(uri)), ("position", Json::obj([("line", line.into()), ("character", ch.into())])), ("newName", "M".into())]);
+    let input = init() + &open(uri, src) + &req(1, "textDocument/rename", at(0, 6)) + &req(2, "textDocument/documentSymbol", Json::obj([("textDocument", doc(uri))])) + &req(3, "textDocument/hover", at(4, 16)) + &end();
+    let (_, msgs) = session(&input);
+    let edits = result(&msgs, 1).get("changes").unwrap().get(uri).unwrap().as_arr().unwrap();
+    let lines: Vec<i64> = edits.iter().map(|e| num(e, &["range", "start", "line"])).collect();
+    assert_eq!(lines, [0, 2]);
+    assert_eq!(result(&msgs, 2).as_arr().unwrap().len(), 3);
+    assert!(result(&msgs, 3).to_string().contains("b: Int = N"), "{}", result(&msgs, 3).to_string());
+}

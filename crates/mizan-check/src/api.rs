@@ -20,6 +20,10 @@ pub struct ApiItem {
     pub kind: &'static str,
     /// Generics and signature (functions), or the definition (aliases).
     pub head: String,
+    /// The signature of a function without its parameters.
+    pub frame: Option<String>,
+    /// The parameters of a function, and whether a call may leave each out.
+    pub params: Vec<(String, bool)>,
     pub requires: Vec<String>,
     pub ensures: Vec<String>,
     pub level: Option<Level>,
@@ -59,7 +63,24 @@ fn ty(sm: &SourceMap, t: &Option<TypeExpr>) -> String {
 }
 
 fn sig(sm: &SourceMap, f: &FnDecl) -> String {
-    let ps: Vec<String> = f.params.iter().map(|p| format!("{}{}: {}", if p.inout { "inout " } else { "" }, p.name, ty(sm, &p.ty))).collect();
+    let ps: Vec<String> = f.params.iter().map(|p| param(sm, p) + &default(sm, &p.default)).collect();
+    signature(sm, f, &ps)
+}
+
+fn param(sm: &SourceMap, p: &Param) -> String {
+    format!("{}{}: {}", if p.inout { "inout " } else { "" }, p.name, ty(sm, &p.ty))
+}
+
+fn default(sm: &SourceMap, d: &Option<Expr>) -> String {
+    d.as_ref().map(|e| format!(" = {}", text(sm, e.span))).unwrap_or_default()
+}
+
+/// The type of a public field, and its default value.
+fn field(sm: &SourceMap, f: &Field) -> String {
+    text(sm, f.ty.span) + &default(sm, &f.default)
+}
+
+fn signature(sm: &SourceMap, f: &FnDecl, ps: &[String]) -> String {
     let kind = match f.kind {
         FnKind::Normal => "",
         FnKind::Ghost => "ghost ",
@@ -72,6 +93,8 @@ fn func(sm: &SourceMap, kind: &'static str, f: &FnDecl) -> ApiItem {
     ApiItem {
         kind,
         head: sig(sm, f),
+        frame: Some(signature(sm, f, &[])),
+        params: f.params.iter().map(|p| (param(sm, p), p.default.is_some())).collect(),
         requires: f.requires.iter().map(|e| text(sm, e.span)).collect(),
         ensures: f.ensures.iter().map(|e| text(sm, e.span)).collect(),
         level: f.level,
@@ -81,7 +104,7 @@ fn func(sm: &SourceMap, kind: &'static str, f: &FnDecl) -> ApiItem {
 }
 
 fn plain(kind: &'static str, head: String) -> ApiItem {
-    ApiItem { kind, head, requires: Vec::new(), ensures: Vec::new(), level: None, members: BTreeMap::new(), invariants: Vec::new() }
+    ApiItem { kind, head, frame: None, params: Vec::new(), requires: Vec::new(), ensures: Vec::new(), level: None, members: BTreeMap::new(), invariants: Vec::new() }
 }
 
 /// Read the public API of the package in `dir`.
@@ -138,7 +161,7 @@ pub fn read(sm: &mut SourceMap, dir: &Path) -> Result<Api, Vec<Diagnostic>> {
                 ItemKind::Record(r) => {
                     let mut a = plain("record", generics(&r.generics));
                     // Other packages see the `pub` fields, and that there are others.
-                    a.members = r.fields.iter().filter(|f| f.is_pub).map(|f| (f.name.clone(), text(sm, f.ty.span))).collect();
+                    a.members = r.fields.iter().filter(|f| f.is_pub).map(|f| (f.name.clone(), field(sm, f))).collect();
                     if r.fields.iter().any(|f| !f.is_pub) {
                         a.head += " (with private fields)";
                     }
@@ -171,6 +194,19 @@ pub fn read(sm: &mut SourceMap, dir: &Path) -> Result<Api, Vec<Diagnostic>> {
     Ok(Api { manifest, items })
 }
 
+/// Is every call of the function `o` a call of `n`? New parameters have a default value, the old
+/// ones keep their order, and none loses its default. (A program that uses the function as a value
+/// does notice a new parameter.)
+fn calls_keep_working(o: &ApiItem, n: &ApiItem) -> bool {
+    let is_old = |p: &&(String, bool)| o.params.iter().any(|q| q.0 == p.0);
+    let mut kept = n.params.iter().filter(is_old);
+    let same = o.params.iter().all(|(p, left_out)| kept.next().is_some_and(|(q, d)| p == q && (*d || !left_out)));
+    let added = n.params.iter().filter(|p| !is_old(p)).all(|p| p.1);
+    // The first argument of a call needs no name.
+    let first = o.params.first().is_none_or(|p| n.params.first().is_some_and(|q| p.0 == q.0));
+    o.frame.is_some() && o.frame == n.frame && same && added && first
+}
+
 /// Classify every difference between `old` and `new`, sorted, breaking changes first.
 pub fn diff(old: &Api, new: &Api) -> Vec<(Change, String)> {
     let mut out = Vec::new();
@@ -185,7 +221,8 @@ pub fn diff(old: &Api, new: &Api) -> Vec<(Change, String)> {
             continue;
         }
         if o.head != n.head {
-            out.push((Change::Breaking, format!("{what}: `{}` became `{}`", o.head, n.head)));
+            let c = if calls_keep_working(o, n) { Change::Compatible } else { Change::Breaking };
+            out.push((c, format!("{what}: `{}` became `{}`", o.head, n.head)));
         }
         if o.requires != n.requires {
             if n.requires.iter().all(|r| o.requires.contains(r)) {
@@ -221,14 +258,20 @@ pub fn diff(old: &Api, new: &Api) -> Vec<(Change, String)> {
         for (m, ot) in &o.members {
             match n.members.get(m) {
                 None => out.push((Change::Breaking, format!("{what}: {member} `{m}` removed"))),
-                Some(nt) if nt != ot => out.push((Change::Breaking, format!("{what}: {member} `{m}` changed from `{ot}` to `{nt}`"))),
+                Some(nt) if nt != ot => {
+                    // A field may get a default value, or another one.
+                    let ty = |t: &str| t.split(" = ").next().unwrap_or_default().to_string();
+                    let c = if o.kind == "record" && nt.contains(" = ") && ty(nt) == ty(ot) { Change::Compatible } else { Change::Breaking };
+                    out.push((c, format!("{what}: {member} `{m}` changed from `{ot}` to `{nt}`")))
+                }
                 _ => {}
             }
         }
-        for m in n.members.keys().filter(|m| !o.members.contains_key(*m)) {
-            // New handlers only add; new fields, variants and trait members break construction,
-            // exhaustive matches and implementations.
-            let c = if o.kind == "actor" { Change::Compatible } else { Change::Breaking };
+        for (m, t) in n.members.iter().filter(|(m, _)| !o.members.contains_key(*m)) {
+            // New handlers and fields with a default value only add; other new fields, variants
+            // and trait members break construction, exhaustive matches and implementations.
+            let adds = o.kind == "actor" || o.kind == "record" && t.contains(" = ");
+            let c = if adds { Change::Compatible } else { Change::Breaking };
             out.push((c, format!("{what}: {member} `{m}` added")));
         }
     }

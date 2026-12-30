@@ -20,10 +20,10 @@ pub mod exhaust;
 pub mod core_ir;
 pub mod types;
 
-use mizan_syntax::ast::{visit, Expr, ExprKind, FnDecl, Module, NodeId, StmtKind};
+use mizan_syntax::ast::{item_exprs_mut, visit, visit_mut, Arg, Expr, ExprKind, FnDecl, Module, NodeId, StmtKind};
 use mizan_syntax::{Diagnostic, SourceMap};
 use std::collections::{HashMap, HashSet};
-pub use desugar::{is_const, is_literal_const};
+pub use desugar::{is_const, is_default, is_literal_const};
 pub use types::{IntKind, Ty};
 
 /// Items every program sees. Written in Mizan itself.
@@ -280,6 +280,9 @@ pub struct LawCase {
 #[derive(Debug, Clone, Default)]
 pub struct CheckOutput {
     pub ann: Annotations,
+    /// The arguments that calls and record constructions leave to their default values, by the
+    /// node of the call; [`fill_defaults`] writes them into the program.
+    pub defaults: HashMap<NodeId, Vec<Arg>>,
     /// Base type of every refinement alias (`Percent` -> `Int`).
     pub refined: HashMap<String, Ty>,
     /// Field types of non-generic records, for value generation.
@@ -618,16 +621,35 @@ pub fn parse_program(sm: &mut SourceMap, name: &str, src: &str) -> (Vec<Module>,
     (mods, diags)
 }
 
+/// Write the arguments left to default values into the calls of a checked program, after the
+/// written ones, so that the backends and the prover see calls with every argument.
+pub(crate) fn fill_defaults(mods: &mut [Module], out: &mut CheckOutput) {
+    let mut defaults = std::mem::take(&mut out.defaults);
+    if defaults.is_empty() {
+        return;
+    }
+    for it in mods.iter_mut().flat_map(|m| &mut m.items) {
+        item_exprs_mut(it, &mut |e| {
+            visit_mut(e, &mut |x| {
+                if let ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } = &mut x.kind {
+                    args.extend(defaults.remove(&x.id).unwrap_or_default());
+                }
+            })
+        });
+    }
+}
+
 /// Parse and check `src`; returns modules, results and all diagnostics.
 pub fn analyze(sm: &mut SourceMap, name: &str, src: &str) -> (Vec<Module>, CheckOutput, Vec<Diagnostic>) {
-    let (mods, mut diags) = parse_program(sm, name, src);
+    let (mut mods, mut diags) = parse_program(sm, name, src);
     if !diags.is_empty() {
         return (mods, CheckOutput::default(), diags);
     }
     for m in mods.iter().filter(|m| m.trusted) {
         diags.push(ffi::untrusted_package(m, "a single file has no mizan.toml to mark it trusted"));
     }
-    let (out, d) = check(&mods);
+    let (mut out, d) = check(&mods);
     diags.extend(d);
+    fill_defaults(&mut mods, &mut out);
     (mods, out, diags)
 }
