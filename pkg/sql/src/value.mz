@@ -240,8 +240,8 @@ impl Row {
 
 // The rows of one result, in the order the database gave them.
 pub record Rows {
-  columns: List[String]
-  items: List[List[Value]]
+  pub columns: List[String]
+  pub items: List[List[Value]]
 }
 
 impl Rows {

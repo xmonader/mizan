@@ -18,9 +18,9 @@ pub enum Color {
 }
 
 pub record Style {
-  fg: Option[Color]
-  bg: Option[Color]
-  bold: Bool
+  pub fg: Option[Color]
+  pub bg: Option[Color]
+  pub bold: Bool
   dim: Bool
   italic: Bool
   underline: Bool
@@ -28,9 +28,9 @@ pub record Style {
 }
 
 pub record Terminal {
-  color: Bool
+  pub color: Bool
   // Columns, from `COLUMNS`, else 80.
-  width: Int
+  pub width: Int
 }
 
 fn byte(n: Int) -> Int = n.clamp(0, 255)

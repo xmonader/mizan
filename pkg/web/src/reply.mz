@@ -6,8 +6,8 @@ import std.json.{Json}
 
 // What to tell the client: a status and a message that is safe for it to see.
 pub record WebError {
-  status: Int
-  message: String
+  pub status: Int
+  pub message: String
 }
 
 impl WebError {

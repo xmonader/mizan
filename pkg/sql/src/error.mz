@@ -23,9 +23,9 @@ pub enum SqlKind {
 // `sqlstate` is the five-character SQLSTATE of the SQL standard, empty when the error did not
 // come from a database.
 pub record SqlError {
-  kind: SqlKind
-  sqlstate: String
-  message: String
+  pub kind: SqlKind
+  pub sqlstate: String
+  pub message: String
   detail: String
 }
 

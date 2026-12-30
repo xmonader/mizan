@@ -73,11 +73,11 @@ impl MagicError {
 
 pub record FileType {
   // What `file -b` prints.
-  description: String
+  pub description: String
   // What `file -b --mime-type` prints.
-  mime_type: String
+  pub mime_type: String
   // What `file -b --mime-encoding` prints.
-  encoding: String
+  pub encoding: String
 }
 
 // An open handle. It is private and lives inside one call, so only its owner can close it.

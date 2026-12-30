@@ -52,6 +52,21 @@ Only `pub` items and methods cross a package boundary (M0110). Only direct depen
 imported: importing a module of a transitive dependency is M0115. A root module whose first segment
 is the name of a package in the graph is M0123.
 
+A field of a record crosses it only when the field is marked `pub`:
+
+```mizan
+pub record Cookie {
+  pub name: String
+  secret: Int          // for this package only
+}
+```
+
+Code of another package cannot read, change or update (`with`) a field without `pub`, and cannot
+construct a record that has one (M0140). A package can so keep an invariant of its values, or a
+pointer it owns, to itself. Inside the package every field is open. `Eq`, `Show`, derives and
+trait impls of the declaring package work on all fields. The fields of enum variants and of
+standard library records are all public.
+
 All modules of all packages are loaded, checked, run, tested and proved together, so contracts of
 a dependency are used modularly by `mizan prove` exactly as within one package.
 
@@ -194,6 +209,7 @@ addition; for `0.x` versions, minor for a breaking change and patch for an addit
 | M0122 | Capability used by a dependency but not in the depending package's `allow` |
 | M0123 | Module or imported name clashes with a package, or a vendored copy is missing |
 | M0124 | Version bump too small for the API change |
+| M0140 | A field without `pub` of another package's record is used, or such a record is constructed |
 | M0150 | A registry cannot be reached or answered with an error |
 | M0151 | No published version satisfies the requirements (a conflict lists every requirement and who made it) |
 | M0152 | A downloaded archive does not match the checksum in its signed index entry |

@@ -15,7 +15,7 @@ pub enum SameSite {
 pub record Cookie {
   name: String
   value: String
-  path: String
+  pub path: String
   domain: Option[String]
   // Seconds; `None` keeps it until the browser closes.
   max_age: Option[Int]

@@ -7,9 +7,9 @@ module doc
 
 // `line` and `column` count from 1; the column counts characters.
 pub record XmlError {
-  message: String
-  line: Int
-  column: Int
+  pub message: String
+  pub line: Int
+  pub column: Int
 }
 
 // `max_depth` bounds open elements, `max_attributes` the attributes of one element, and
@@ -22,9 +22,9 @@ pub record XmlLimits {
 
 // `name` is as written (`p:local`); `namespace` is its URI, or "".
 pub record XmlAttr {
-  name: String
-  value: String
-  namespace: String
+  pub name: String
+  pub value: String
+  pub namespace: String
 }
 
 pub enum XmlEvent {
@@ -44,10 +44,10 @@ pub enum XmlNode {
 }
 
 pub record XmlElement {
-  name: String
+  pub name: String
   namespace: String
-  attributes: List[XmlAttr]
-  children: List[XmlNode]
+  pub attributes: List[XmlAttr]
+  pub children: List[XmlNode]
 }
 
 record Open {

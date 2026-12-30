@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- **Breaking:** record fields are private to their package unless marked `pub` (M0140). The packages
+  under `pkg/` mark the fields their users need. `mizan pkg diff-api` compares only `pub` fields.
 - `inout` in function types: `fn(inout Conn) -> R`, for lambdas and for functions used as values,
   with the same exclusivity rules as other calls. `pkg/sql` has `transact(inout db, work: fn(inout
   c) => ...)`.

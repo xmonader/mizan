@@ -10,11 +10,11 @@ import std.time.{Clock}
 
 // What the limiter says about one request.
 pub record RateDecision {
-  allowed: Bool
+  pub allowed: Bool
   // How many more would be allowed right now.
-  remaining: Int
+  pub remaining: Int
   // When refused: how long until the same cost would pass.
-  retry_after: Duration
+  pub retry_after: Duration
 }
 
 pub enum RateRule {

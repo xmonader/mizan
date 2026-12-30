@@ -19,7 +19,7 @@ pub fn wrap(handler: Handler, layers: List[Middleware]) -> Handler {
 
 // What `HttpServer.serve_stream` takes: like `serve`, and `client_ip` works.
 pub record App {
-  handler: Handler
+  pub handler: Handler
 }
 
 impl HttpStreamHandler for App {

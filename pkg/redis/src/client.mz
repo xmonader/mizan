@@ -15,19 +15,19 @@ import std.encoding.{Percent}
 
 pub record RedisConfig {
   // A name or an address; an IPv6 address without brackets.
-  host: String
-  port: Int
-  username: Option[String]
-  password: Option[String]
-  db: Int
+  pub host: String
+  pub port: Int
+  pub username: Option[String]
+  pub password: Option[String]
+  pub db: Int
   // `Some` connects with TLS.
-  tls: Option[TlsClientConfig]
+  pub tls: Option[TlsClientConfig]
   connect_timeout: Duration
   // For each command (or pipeline), from the first byte sent to the last received.
-  timeout: Duration
+  pub timeout: Duration
   // 2 or 3 (RESP3, Redis 6 and later).
-  protocol: Int
-  limits: RespLimits
+  pub protocol: Int
+  pub limits: RespLimits
 }
 
 fn rc_url_error(message: String) -> RedisError = RedisBadUrl(message: message)
@@ -319,7 +319,7 @@ pub record RedisScan {
   key: Option[String]
   pattern: String
   // A hint of how much work a batch is.
-  batch: Int
+  pub batch: Int
   cursor: Bytes
   done: Bool
 }
@@ -350,7 +350,7 @@ impl RedisScan {
 // data and the holder works faster than the time to live: it is no fencing token.
 pub record RedisLock {
   key: String
-  token: String
+  pub token: String
 }
 
 const RC_UNLOCK: String = "if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end"

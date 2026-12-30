@@ -18,7 +18,7 @@ pub enum WsOrigins {
 }
 
 pub record WsUpgrade {
-  limits: WsLimits
+  pub limits: WsLimits
   origins: WsOrigins
   // Subprotocols spoken, the preferred first.
   protocols: List[String]

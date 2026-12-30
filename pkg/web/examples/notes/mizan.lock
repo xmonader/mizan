@@ -19,12 +19,12 @@ dependencies = []
 name = "ratelimit"
 version = "0.1.0"
 source = "path+../../../ratelimit"
-hash = "sha256:7941c402c3ca39927161473336a4f4c6986d4caef782ade3d34e20a603adbd72"
+hash = "sha256:5d7355a0a92219335c88d79ba6321217128d74827f6e7b8636fe043efe3514a5"
 dependencies = []
 
 [[package]]
 name = "web"
 version = "0.1.0"
 source = "path+../.."
-hash = "sha256:24a5c2a2027e1395650097a28a835a349cd84ec0d454f2ad35df8108eeb3b8c5"
+hash = "sha256:7afdf773f211d251d01d0225e9a0e5f530b14b393faa099592fd10716c9bd6a0"
 dependencies = []

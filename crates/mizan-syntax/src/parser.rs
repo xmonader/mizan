@@ -692,7 +692,7 @@ impl Parser {
             let (name, span) = self.ident()?;
             self.expect(&Tok::Colon)?;
             let ty = self.ty()?;
-            fs.push(Field { name, ty, span });
+            fs.push(Field { name, is_pub: true, ty, span });
             self.skip_nl();
             if !self.eat(&Tok::Comma) && !self.at(close) {
                 let found = describe(self.peek());
@@ -728,10 +728,11 @@ impl Parser {
                 drop = Some(b);
                 continue;
             }
+            let is_pub = self.eat(&Tok::Pub);
             let (fname, span) = self.ident()?;
             self.expect(&Tok::Colon)?;
             let ty = self.ty()?;
-            fields.push(Field { name: fname, ty, span });
+            fields.push(Field { name: fname, is_pub, ty, span });
             self.eat(&Tok::Comma);
             if !matches!(self.peek(), Tok::Newline | Tok::RBrace) && !matches!(self.toks[self.pos - 1].tok, Tok::Comma) {
                 let found = describe(self.peek());

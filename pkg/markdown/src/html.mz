@@ -12,8 +12,8 @@ pub record MarkdownOptions {
   raw_html: Bool
   // Keep destinations with any scheme; otherwise only http, https, mailto and a few others.
   unsafe_links: Bool
-  tables: Bool
-  strikethrough: Bool
+  pub tables: Bool
+  pub strikethrough: Bool
   task_lists: Bool
 }
 

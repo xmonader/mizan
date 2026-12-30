@@ -1,0 +1,8 @@
+# Fields without `pub` stay inside their package.
+$ pkg lock app
+$ check app
+exit 1
+err ~ error[M0140]
+err ~ field `secret` of `Cookie` is private to package `jar`
+err ~ field `call` of `Cookie` is private to package `jar`
+err ~ this record cannot be constructed here

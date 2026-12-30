@@ -17,7 +17,7 @@
 //! items it imports; using another module's item without importing it is M0113, importing or
 //! calling a private item is M0110.
 use crate::pkg::{self, Graph, Mode, Package};
-use crate::{check, CheckOutput, Res, PRELUDE};
+use crate::{check, CheckOutput, Res, Ty, PRELUDE};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, SourceMap, Span};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -772,6 +772,9 @@ pub fn check_project(project: &Project) -> (CheckOutput, Vec<Diagnostic>) {
 
 struct Vis<'p> {
     p: &'p Project,
+    records: HashMap<&'p str, (usize, &'p RecordDecl)>,
+    /// Refinement and plain aliases, which have the fields of the record they name.
+    aliases: HashMap<&'p str, &'p str>,
     owner: HashMap<&'p str, (usize, bool)>,
     variant_enum: HashMap<&'p str, &'p str>,
     methods: HashMap<(&'p str, &'p str), (usize, bool)>,
@@ -844,6 +847,7 @@ impl<'p> Vis<'p> {
         let mut found: Vec<(Res, Span)> = Vec::new();
         let mut tys: Vec<TypeExpr> = Vec::new();
         let mut pats: Vec<Pattern> = Vec::new();
+        let mut used: Vec<(NodeId, String, Span)> = Vec::new();
         visit(e, &mut |x| {
             if let Some(r) = self.out.ann.res.get(&x.id) {
                 found.push((r.clone(), x.span));
@@ -854,6 +858,16 @@ impl<'p> Vis<'p> {
                         if let StmtKind::Let { pat, ty, .. } = &s.kind {
                             pats.push(pat.clone());
                             tys.extend(ty.clone());
+                        }
+                    }
+                }
+                ExprKind::Field { recv, name, .. } => used.push((recv.id, name.clone(), x.span)),
+                // A function in a field: `r.f(x)`.
+                ExprKind::MethodCall { recv, name, .. } if matches!(self.out.ann.res.get(&x.id), Some(Res::Closure)) => used.push((recv.id, name.clone(), x.span)),
+                ExprKind::With { recv, updates } => {
+                    for u in updates {
+                        if let Update::Field(f, sp, _) = u {
+                            used.push((recv.id, f.clone(), *sp));
                         }
                     }
                 }
@@ -874,7 +888,17 @@ impl<'p> Vis<'p> {
                 _ => {}
             }
         });
+        for (recv, name, sp) in used {
+            self.field_use(recv, &name, sp);
+        }
         for (r, sp) in found {
+            if let Res::Record(n) = &r {
+                if let Some((o, d)) = self.foreign_record(n) {
+                    if let Some(f) = d.fields.iter().find(|f| !f.is_pub) {
+                        self.private_field(o, d, &f.name, sp, "this record cannot be constructed here: ");
+                    }
+                }
+            }
             match r {
                 Res::Fn { name, .. } => self.need(&name, &format!("`{name}`"), sp),
                 Res::Record(n) | Res::ActorNew(n) | Res::Check { alias: n, .. } | Res::Parse { alias: Some(n) } => self.need(&n, &format!("`{n}`"), sp),
@@ -895,6 +919,41 @@ impl<'p> Vis<'p> {
         }
         tys.iter().for_each(|t| self.ty(t));
         pats.iter().for_each(|p| self.pat(p));
+    }
+
+    /// The record that `t` names, when another package than the current one declares it.
+    fn foreign_record<'a>(&self, mut t: &'a str) -> Option<(usize, &'p RecordDecl)>
+    where
+        'p: 'a,
+    {
+        for _ in 0..self.aliases.len() {
+            match self.aliases.get(t).copied() {
+                Some(base) => t = base,
+                None => break,
+            }
+        }
+        let &(o, r) = self.records.get(t)?;
+        (self.p.packages[o] != self.p.packages[self.cur]).then_some((o, r))
+    }
+
+    /// M0140: a field without `pub` is for the package that declares the record.
+    fn private_field(&mut self, o: usize, r: &RecordDecl, field: &str, sp: Span, what: &str) {
+        if self.reported.insert(format!("{what}{}.{field}", r.name)) {
+            let (pkg, m, name) = (&self.p.packages[o], &self.p.names[o], r.name.rsplit("::").next().unwrap_or(&r.name));
+            self.diags.push(
+                Diagnostic::new("M0140", sp, format!("{what}field `{field}` of `{name}` is private to package `{pkg}`"))
+                    .with_note(format!("mark it `pub {field}: ...` in module `{m}` to use it from other packages")),
+            );
+        }
+    }
+
+    fn field_use(&mut self, recv: NodeId, field: &str, sp: Span) {
+        let Some(Ty::Named(t, _)) = self.out.ann.types.get(&recv) else { return };
+        if let Some((o, r)) = self.foreign_record(t) {
+            if r.fields.iter().any(|f| f.name == field && !f.is_pub) {
+                self.private_field(o, r, field, sp, "");
+            }
+        }
     }
 
     fn func(&mut self, f: &FnDecl) {
@@ -918,6 +977,8 @@ pub fn visibility(p: &Project, out: &CheckOutput) -> Vec<Diagnostic> {
         owner: HashMap::new(),
         variant_enum: HashMap::new(),
         methods: HashMap::new(),
+        records: HashMap::new(),
+        aliases: HashMap::new(),
         out,
         cur: 0,
         visible: HashSet::new(),
@@ -933,6 +994,19 @@ pub fn visibility(p: &Project, out: &CheckOutput) -> Vec<Diagnostic> {
                 v.owner.entry(n).or_insert((i, it.is_pub));
             }
             match &it.kind {
+                // The fields of library records are all public.
+                ItemKind::Record(r) if !library(i) => {
+                    v.records.insert(&r.name, (i, r));
+                }
+                ItemKind::Alias(a) => {
+                    let base = match &a.kind {
+                        AliasKind::Plain(t) | AliasKind::Distinct(t) => t,
+                        AliasKind::Refined { base, .. } => base,
+                    };
+                    if let TypeKind::Named(t, _) = &base.kind {
+                        v.aliases.insert(&a.name, t);
+                    }
+                }
                 ItemKind::Enum(e) => {
                     for var in &e.variants {
                         v.variant_enum.insert(&var.name, &e.name);

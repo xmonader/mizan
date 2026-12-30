@@ -22,7 +22,7 @@ pub record PgPool {
 // scope, also by `return`, `?` or a panic. A connection that broke, or was left in a
 // transaction or a stream, is closed instead and another is opened later.
 pub resource record PgLease {
-  conn: PgConnection
+  pub conn: PgConnection
   put: Sender[Option[PgConnection]]
   drop {
     if self.conn.is_idle() {

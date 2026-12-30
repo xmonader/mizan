@@ -7,12 +7,12 @@ pub record ProgressBar {
   total: Int
   label: String
   // Columns of the bar itself.
-  width: Int
-  ascii: Bool
+  pub width: Int
+  pub ascii: Bool
 }
 
 pub record Spinner {
-  ascii: Bool
+  pub ascii: Bool
   frame: Int
 }
 

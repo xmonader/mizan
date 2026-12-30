@@ -5,12 +5,12 @@ version = 1
 name = "postgres"
 version = "0.1.0"
 source = "path+../.."
-hash = "sha256:5cffae8b8adb094f50dfd60d83bd047186ea66fed88e2283f77b2724e6900008"
+hash = "sha256:89dde4c6a58e8cc863db3b624654682f6a2a1f47efc40e214fb461837a639818"
 dependencies = ["sql"]
 
 [[package]]
 name = "sql"
 version = "0.1.0"
 source = "path+../../../sql"
-hash = "sha256:245e037adba57fe281f3148999c44eabfdb2b62988d9023c3e39fdd58fd26c05"
+hash = "sha256:22957bac5d28d87cb27261a408eecf2a597ed8f4163ffb8e537959e2b287fe1d"
 dependencies = []

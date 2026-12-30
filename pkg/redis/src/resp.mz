@@ -66,15 +66,15 @@ impl Reply {
 
 pub record RespLimits {
   // Bytes in one string.
-  max_bulk: Int
+  pub max_bulk: Int
   // Values in one reply, at all depths together.
-  max_items: Int
+  pub max_items: Int
   // Aggregates inside one another.
-  max_depth: Int
+  pub max_depth: Int
   // Bytes in one line: a status, an error, a number.
   max_line: Int
   // Bytes in one reply, everything counted.
-  max_reply: Int
+  pub max_reply: Int
 }
 
 impl RespLimits {

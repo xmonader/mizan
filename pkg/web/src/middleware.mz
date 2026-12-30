@@ -76,7 +76,7 @@ pub record SecurityHeaders {
   frame_options: String
   referrer_policy: String
   // `strict-transport-security` for this many seconds; only set it on a site served over TLS.
-  hsts_seconds: Option[Int]
+  pub hsts_seconds: Option[Int]
 }
 
 impl SecurityHeaders {
@@ -123,7 +123,7 @@ pub record Cors {
   // Response headers a page may read.
   expose: List[String]
   // Let the browser send cookies. Not together with `*`.
-  credentials: Bool
+  pub credentials: Bool
   max_age: Int
 }
 

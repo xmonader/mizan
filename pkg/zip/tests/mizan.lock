@@ -5,5 +5,5 @@ version = 1
 name = "zip"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:3601130fb490986eea3ad928bf1a9327c594f13a18cbee3865957de6e908e280"
+hash = "sha256:c639a03c5537f381219f03c5bdbcc8d01230c8805e19b0736dd6a46779318676"
 dependencies = []

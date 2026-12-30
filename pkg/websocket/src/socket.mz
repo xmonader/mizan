@@ -66,13 +66,13 @@ impl WsLink {
 
 pub record WsLimits {
   // The longest message taken, all its fragments together; a longer one closes with 1009.
-  max_message: Int
+  pub max_message: Int
   // Send longer messages as several frames of at most this many bytes.
-  fragment: Int
+  pub fragment: Int
   // How long one read or write waits for the peer.
   idle_timeout: Duration
   // How long closing waits for the peer's part.
-  close_timeout: Duration
+  pub close_timeout: Duration
 }
 
 impl WsLimits {
@@ -94,13 +94,13 @@ pub record WebSocket {
   message: Bytes
   // A client masks its frames with keys from here.
   keys: Option[SecureRandom]
-  limits: WsLimits
+  pub limits: WsLimits
   // The agreed subprotocol, or "".
-  protocol: String
+  pub protocol: String
   // No more may be sent or received.
   closed: Bool
   // Pongs seen, for a caller that pings to see that the peer lives.
-  pongs: Int
+  pub pongs: Int
 }
 
 pub fn ws_open(

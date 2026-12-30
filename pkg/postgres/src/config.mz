@@ -15,7 +15,7 @@ pub enum PgTls {
 }
 
 pub record PgConfig {
-  host: String
+  pub host: String
   port: Int
   user: String
   // Empty: none.

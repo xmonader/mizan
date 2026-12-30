@@ -20,9 +20,9 @@ pub enum Yaml {
 
 // `line` and `column` count from 1; the column counts characters.
 pub record YamlError {
-  message: String
-  line: Int
-  column: Int
+  pub message: String
+  pub line: Int
+  pub column: Int
 }
 
 // `max_depth` bounds nested collections. `max_alias_expansion` bounds what all aliases of a

@@ -12,16 +12,16 @@ import diff.{difference, expect_eq}
 pub const SEED_VARIABLE: String = "MIZAN_TEST_SEED"
 
 pub record Case[I, O] {
-  name: String
-  input: I
-  want: O
+  pub name: String
+  pub input: I
+  pub want: O
 }
 
 // Where expected outputs are kept, one file each. With `update` they are written, else compared.
 pub record Snapshots {
-  fs: Fs
-  dir: Path
-  update: Bool
+  pub fs: Fs
+  pub dir: Path
+  pub update: Bool
 }
 
 impl Snapshots {
@@ -72,7 +72,7 @@ pub record Suite {
   out: Out
   seed: Int
   // Values tried for each property.
-  trials: Int
+  pub trials: Int
   passed: Int
   failed: Int
 }

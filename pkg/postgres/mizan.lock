@@ -5,5 +5,5 @@ version = 1
 name = "sql"
 version = "0.1.0"
 source = "path+../sql"
-hash = "sha256:245e037adba57fe281f3148999c44eabfdb2b62988d9023c3e39fdd58fd26c05"
+hash = "sha256:22957bac5d28d87cb27261a408eecf2a597ed8f4163ffb8e537959e2b287fe1d"
 dependencies = []

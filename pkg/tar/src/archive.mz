@@ -8,7 +8,7 @@ import std.path.{Path}
 
 // `offset` is the position of the header in the tar data.
 pub record TarError {
-  message: String
+  pub message: String
   offset: Int
 }
 
@@ -22,37 +22,37 @@ pub enum TarKind {
 }
 
 pub record TarEntry {
-  name: String
-  kind: TarKind
-  size: Int
+  pub name: String
+  pub kind: TarKind
+  pub size: Int
   // Permission bits.
-  mode: Int
+  pub mode: Int
   // Seconds since 1970.
-  mtime: Int
-  uid: Int
+  pub mtime: Int
+  pub uid: Int
   gid: Int
-  user: String
-  group: String
+  pub user: String
+  pub group: String
   // The target of a link.
-  link: String
+  pub link: String
   // Where the content starts.
   data_at: Int
 }
 
 pub record TarArchive {
   data: Bytes
-  entries: List[TarEntry]
+  pub entries: List[TarEntry]
 }
 
 // `max_ratio` is checked against the compressed size by `extract_gz` once the data passes 1 MiB.
 pub record TarLimits {
-  max_entries: Int
-  max_file_size: Int
-  max_total_size: Int
+  pub max_entries: Int
+  pub max_file_size: Int
+  pub max_total_size: Int
   max_ratio: Int
-  overwrite: Bool
+  pub overwrite: Bool
   // Leave links out instead of failing on them.
-  skip_links: Bool
+  pub skip_links: Bool
 }
 
 pub record TarWriter {

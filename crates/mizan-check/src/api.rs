@@ -137,7 +137,11 @@ pub fn read(sm: &mut SourceMap, dir: &Path) -> Result<Api, Vec<Diagnostic>> {
                 }
                 ItemKind::Record(r) => {
                     let mut a = plain("record", generics(&r.generics));
-                    a.members = r.fields.iter().map(|f| (f.name.clone(), text(sm, f.ty.span))).collect();
+                    // Other packages see the `pub` fields, and that there are others.
+                    a.members = r.fields.iter().filter(|f| f.is_pub).map(|f| (f.name.clone(), text(sm, f.ty.span))).collect();
+                    if r.fields.iter().any(|f| !f.is_pub) {
+                        a.head += " (with private fields)";
+                    }
                     a.invariants = r.invariants.iter().map(|e| text(sm, e.span)).collect();
                     items.insert(key(&r.name), a);
                 }

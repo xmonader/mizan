@@ -119,6 +119,9 @@ pub struct FnDecl {
 #[derive(Debug, Clone)]
 pub struct Field {
     pub name: String,
+    /// A `pub` field of a record: code of other packages may use it. Fields of enum variants
+    /// are always public.
+    pub is_pub: bool,
     pub ty: TypeExpr,
     pub span: Span,
 }

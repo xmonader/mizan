@@ -8,10 +8,10 @@ import std.http.{Request}
 
 pub record FormLimits {
   // Fields and files together.
-  max_parts: Int
+  pub max_parts: Int
   // The value of one field that is not a file.
-  max_field_bytes: Int
-  max_file_bytes: Int
+  pub max_field_bytes: Int
+  pub max_file_bytes: Int
 }
 
 impl FormLimits {
@@ -23,17 +23,17 @@ impl FormLimits {
 }
 
 pub record FormFile {
-  field: String
+  pub field: String
   // As the client named it: not a safe path (`safe_file_name`).
-  filename: String
+  pub filename: String
   // What the client says it is.
-  content_type: String
-  data: Bytes
+  pub content_type: String
+  pub data: Bytes
 }
 
 pub record Form {
-  fields: List[(String, String)]
-  files: List[FormFile]
+  pub fields: List[(String, String)]
+  pub files: List[FormFile]
 }
 
 impl Form {

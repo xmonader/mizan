@@ -1,0 +1,18 @@
+module cookies
+
+pub record Cookie {
+  pub name: String
+  secret: Int
+  call: fn() -> Int
+}
+
+pub record Jar {
+  pub label: String
+  pub cookie: Cookie
+}
+
+pub fn bake(name: String) -> Cookie = Cookie(name: name, secret: 7, call: fn() => 1)
+
+impl Cookie {
+  pub fn peek(self) -> Int = self.secret + self.call()
+}

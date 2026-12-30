@@ -1,0 +1,19 @@
+module main
+
+import jar.cookies.{Cookie, Jar, bake}
+
+type Named = Cookie where it.name != ""
+
+fn read(c: Cookie) -> Int = c.secret
+
+fn narrowed(c: Named) -> Int = c.secret + 1
+
+pub fn main(sys: System) -> Unit {
+  var a = Jar(label: "a", cookie: bake("a"))
+  let b = bake("b")
+  a.cookie.secret = 1
+  a.cookie = b
+  let c = a.cookie with { secret: 2 }
+  let d = Cookie(name: "d", secret: 3, call: fn() => 0)
+  sys.out.print_line("${b.call()} ${b.name} ${b.peek()} ${c.name} ${d.name} ${read(a.cookie)}")
+}

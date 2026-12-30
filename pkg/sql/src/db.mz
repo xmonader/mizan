@@ -136,9 +136,9 @@ pub fn transact_with[D: Database, R](
 // One step of the schema. `statements` run in order, in one transaction with the record of the
 // step.
 pub record Migration {
-  version: Int
-  name: String
-  statements: List[String]
+  pub version: Int
+  pub name: String
+  pub statements: List[String]
 }
 
 impl Migration {

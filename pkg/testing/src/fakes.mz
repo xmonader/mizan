@@ -50,8 +50,8 @@ pub fn tree(fs: FsRead) -> Result[Map[String, Bytes], FsError] {
 // no way to remove a directory, so the empty directories stay.
 pub resource record TempDir {
   // A file system rooted at the directory: nothing outside can be reached through it.
-  fs: Fs
-  path: Path
+  pub fs: Fs
+  pub path: Path
   drop {
     match tree(fs.read_only()) {
       Ok(files) => for name in files.keys() {

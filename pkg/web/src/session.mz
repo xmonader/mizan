@@ -17,7 +17,7 @@ import std.time.{Clock, Instant}
 
 pub record Session {
   // Random, new with every `start`: give a fresh session at login.
-  id: String
+  pub id: String
   data: Map[String, String]
   // Seconds since 1970.
   expires: Int

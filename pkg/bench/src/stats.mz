@@ -65,10 +65,10 @@ pub fn outliers(xs: List[Float64]) -> (Int, Int) {
 // A run as far as comparing it goes: the median, its interval and the clock's error relative to
 // the sample length.
 pub record Estimate {
-  median: Float64
-  low: Float64
-  high: Float64
-  resolution: Float64
+  pub median: Float64
+  pub low: Float64
+  pub high: Float64
+  pub resolution: Float64
 }
 
 pub enum Change {

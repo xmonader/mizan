@@ -5,5 +5,5 @@ version = 1
 name = "ratelimit"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:7941c402c3ca39927161473336a4f4c6986d4caef782ade3d34e20a603adbd72"
+hash = "sha256:5d7355a0a92219335c88d79ba6321217128d74827f6e7b8636fe043efe3514a5"
 dependencies = []

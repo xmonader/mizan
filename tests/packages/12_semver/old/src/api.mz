@@ -1,8 +1,8 @@
 module api
 
 pub record Account {
-  id: Int
-  balance: Int
+  pub id: Int
+  pub balance: Int
 }
 
 pub enum Kind {

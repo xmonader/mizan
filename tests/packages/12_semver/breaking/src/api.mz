@@ -1,9 +1,9 @@
 module api
 
 pub record Account {
-  id: Int
-  balance: Int
-  owner: String
+  pub id: Int
+  pub balance: Int
+  pub owner: String
 }
 
 pub enum Kind {

@@ -226,7 +226,7 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 | M0110 | importing or calling an item that is private to another module | M0604 | `select` that could wait forever (no `after`/`closed` arm), or more than one of either |
 | M0111 | import cycle (the cycle is printed) | M0605 | channel capacity below 1 |
 | M0112 | `module` line does not match the file's path under `src/` | M0113 | another module's item used without importing it |
-| M0114 | bad project: `mizan.toml` missing or invalid, no `src/main.mz` | | |
+| M0114 | bad project: `mizan.toml` missing or invalid, no `src/main.mz` | M0140 | a field without `pub` of another package's record is used or given |
 | M0207 | assignment to a captured variable | M0208 | `inout` misuse: a value reached twice in one call, a missing or extra `inout` marker, or `inout` where changes would be lost |
 | M0720-M0723 | trait not usable as `dyn` (object safety, docs/dyn.md) | M0724 | `dyn` value holding a capability |
 | M0209 | `?` misuse or error type mismatch | M0210 | `break`/`continue`/`return` out of place |
@@ -265,7 +265,8 @@ impl Store {
 ```
 
 - Imports name items (`fn`, `record`, `enum`, `type`, `trait`, `actor`); importing an enum makes its variants
-  usable. Using another module's item without importing it is M0113; a private item or method is M0110.
+  usable. Using another module's item without importing it is M0113; a private item or method is M0110. A record field
+  without `pub` can be used only inside the package that declares the record (M0140, docs/packages.md).
 - Import cycles are rejected with the cycle, e.g. `import cycle: a -> b -> a` (M0111).
 - `mizan.toml` has a `[package]` table with `name`, `version` (`MAJOR.MINOR.PATCH`), `authors` and `license`, and
   optionally `[dependencies]` and `[capabilities]` ([docs/packages.md](docs/packages.md)); any other key or table

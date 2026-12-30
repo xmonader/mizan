@@ -1,8 +1,8 @@
 module shapes
 
 pub record Rect {
-  w: Int
-  h: Int
+  pub w: Int
+  pub h: Int
 }
 
 pub fn area(r: Rect) -> Int

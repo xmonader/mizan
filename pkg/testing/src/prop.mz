@@ -9,7 +9,7 @@ pub record Failure {
   // Which trial failed, from 1.
   trial: Int
   // The smallest failing value found, as it prints.
-  value: String
+  pub value: String
   // What the property said about it, or the panic.
   message: String
   // How often a simpler value was found, and how many were tried.
@@ -19,9 +19,9 @@ pub record Failure {
 
 pub record Outcome {
   // Trials run, discarded ones apart.
-  trials: Int
-  discarded: Int
-  failure: Option[Failure]
+  pub trials: Int
+  pub discarded: Int
+  pub failure: Option[Failure]
 }
 
 // The most values tried to make a failing one simpler.

@@ -332,7 +332,7 @@ impl Fmt<'_> {
             }
             M::Item(it) => self.item(it),
             M::Stmt(s) => self.stmt(s, col),
-            M::Field(f) => format!("{}: {}", f.name, self.ty(&f.ty)),
+            M::Field(f) => format!("{}{}: {}", if f.is_pub { "pub " } else { "" }, f.name, self.ty(&f.ty)),
             M::Inv(e) => {
                 let x = self.expr(e, col + 10, 0);
                 format!("invariant {x}")

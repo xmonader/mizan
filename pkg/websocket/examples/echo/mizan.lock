@@ -5,5 +5,5 @@ version = 1
 name = "websocket"
 version = "0.1.0"
 source = "path+../.."
-hash = "sha256:80dde435f989fb64a9ef6c546da9f5022911a2f8450a41ff176863893b9ec9fd"
+hash = "sha256:3e95bd92d366f1d8913ab94ae317a6061d083f72c1cd45e3ae959aa1d76a0c9c"
 dependencies = []

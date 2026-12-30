@@ -59,14 +59,14 @@ const MAX_BATCH: Int = 1_000_000_000
 pub record Measurement {
   name: String
   // Calls in a batch, about.
-  batch: Int
+  pub batch: Int
   // Nanoseconds for one call, one value for each batch.
-  samples: List[Float64]
-  median: Float64
-  mad: Float64
+  pub samples: List[Float64]
+  pub median: Float64
+  pub mad: Float64
   // A 95% bootstrap interval of the median.
-  low: Float64
-  high: Float64
+  pub low: Float64
+  pub high: Float64
   mild_outliers: Int
   severe_outliers: Int
   // The clock's millisecond relative to the length of a batch.

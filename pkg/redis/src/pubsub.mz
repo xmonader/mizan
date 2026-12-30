@@ -9,9 +9,9 @@ import std.net.{NetError}
 
 pub record RedisMessage {
   // The pattern that matched, for a message received through `psubscribe`.
-  pattern: Option[String]
-  channel: String
-  data: Bytes
+  pub pattern: Option[String]
+  pub channel: String
+  pub data: Bytes
 }
 
 // What can wait while a subscription is being confirmed.

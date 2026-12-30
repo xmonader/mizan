@@ -18,13 +18,13 @@ pub const WS_PONG: Int = 10
 
 // What the first bytes of a frame say.
 pub record WsHead {
-  fin: Bool
-  opcode: Int
+  pub fin: Bool
+  pub opcode: Int
   // The masking key, when the frame is masked.
   mask: Option[Bytes]
   // Length of the header, and of the payload that follows it.
-  size: Int
-  length: Int
+  pub size: Int
+  pub length: Int
 }
 
 pub enum WsParsed {

@@ -11,42 +11,42 @@ import std.fs.{FsError}
 import std.path.{Path}
 
 pub record ZipError {
-  message: String
+  pub message: String
 }
 
 pub record ZipEntry {
   // As stored: `/` separates, a directory ends with one.
-  name: String
-  size: Int
+  pub name: String
+  pub size: Int
   compressed_size: Int
   // 0 stored, 8 deflate; others are listed but cannot be read.
   method: Int
   crc: Int
-  is_dir: Bool
+  pub is_dir: Bool
   is_symlink: Bool
   encrypted: Bool
   // The Unix permission bits, 0 when the archive has none.
-  mode: Int
+  pub mode: Int
   // MS-DOS date and time, as `(year, month, day, hour, minute, second)`.
-  modified: (Int, Int, Int, Int, Int, Int)
+  pub modified: (Int, Int, Int, Int, Int, Int)
   // Where the entry's data starts.
   data_at: Int
 }
 
 pub record ZipArchive {
   data: Bytes
-  entries: List[ZipEntry]
-  comment: Bytes
+  pub entries: List[ZipEntry]
+  pub comment: Bytes
 }
 
 // Bounds for `extract`. `max_ratio` is the most that an archive may grow, checked once the output
 // passes 1 MiB.
 pub record ZipLimits {
-  max_entries: Int
-  max_file_size: Int
-  max_total_size: Int
+  pub max_entries: Int
+  pub max_file_size: Int
+  pub max_total_size: Int
   max_ratio: Int
-  overwrite: Bool
+  pub overwrite: Bool
 }
 
 record ZipItem {

@@ -25,8 +25,8 @@ pub record Cell {
 pub record Table {
   header: List[Cell]
   rows: List[List[Cell]]
-  aligns: List[Align]
-  border: Border
+  pub aligns: List[Align]
+  pub border: Border
 }
 
 fn cell(text: String, style: Style) -> Cell = Cell(text: single_line(text), style: style)

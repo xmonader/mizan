@@ -5,5 +5,5 @@ version = 1
 name = "terminal"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:3ff17331260c18b8e9074122d6742ce15a492936b5f67b124c5505e69766ccaa"
+hash = "sha256:27f58964a41b18c6f47c430360311ee4d53e668375e74b83aed425fceb766aff"
 dependencies = []
