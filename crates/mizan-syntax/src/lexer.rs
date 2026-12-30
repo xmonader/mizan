@@ -221,7 +221,8 @@ impl Lexer {
             let start = self.here();
             let after_dot = matches!(out.last(), Some(Token { tok: Tok::Dot, .. }));
             let tok = match c {
-                '"' => self.string(),
+                '"' => self.string(false),
+                'r' if self.peek(1) == '"' => self.string(true),
                 c if c.is_ascii_digit() => self.number(after_dot),
                 c if c.is_alphabetic() || c == '_' => {
                     let mut s = String::new();
@@ -347,8 +348,55 @@ impl Lexer {
         char::from_u32(u32::from_str_radix(digits, 16).ok()?)
     }
 
-    fn string(&mut self) -> Tok {
+    /// `\n` and the other escapes; the backslash is the next character.
+    fn escape(&mut self, buf: &mut String) {
+        let esc_start = self.here();
+        self.bump();
+        if matches!(self.peek(0), '\n' | '\r') {
+            let sp = self.finish(esc_start);
+            self.err("M0002", sp, "a `\\` at the end of a line is not an escape; write `\\\\` for a backslash");
+            return;
+        }
+        let e = self.bump();
+        match e {
+            'n' => buf.push('\n'),
+            't' => buf.push('\t'),
+            'r' => buf.push('\r'),
+            '0' => buf.push('\0'),
+            '\\' => buf.push('\\'),
+            '"' => buf.push('"'),
+            '$' => buf.push('$'),
+            'u' => match self.unicode_escape() {
+                Some(c) => buf.push(c),
+                None => {
+                    let sp = self.finish(esc_start);
+                    self.err("M0002", sp, "`\\u{...}` takes 1 to 6 hexadecimal digits that name a character");
+                }
+            },
+            _ => {
+                let sp = self.finish(esc_start);
+                let hint = if e.is_ascii_graphic() { "; for a text with many backslashes, such as a regular expression, use a raw string `r\"...\"`" } else { "" };
+                self.err("M0002", sp, format!("unknown escape `\\{e}`{hint}"));
+            }
+        }
+    }
+
+    /// The tokens of an interpolation; the next characters are `${`.
+    fn interpolation(&mut self) -> StrPart {
+        self.bump();
+        self.bump();
+        StrPart::Expr(self.tokens(true))
+    }
+
+    /// `"..."`, or `r"..."` (`raw`), where `\` and `$` are ordinary characters.
+    fn string(&mut self, raw: bool) -> Tok {
         let start = self.here();
+        if raw {
+            self.bump();
+        }
+        if self.at_quotes() {
+            return self.multi_line(start, raw);
+        }
         self.bump();
         let mut parts = Vec::new();
         let mut buf = String::new();
@@ -356,7 +404,7 @@ impl Lexer {
             let c = self.peek(0);
             if self.pos >= self.chars.len() || c == '\n' {
                 let sp = self.finish(start);
-                self.err("M0002", sp, "unterminated string literal");
+                self.diags.push(Diagnostic::new("M0002", sp, "unterminated string literal").with_note("a text of several lines goes between `\"\"\"` and `\"\"\"`, each on a line of its own"));
                 break;
             }
             match c {
@@ -364,39 +412,12 @@ impl Lexer {
                     self.bump();
                     break;
                 }
-                '\\' => {
-                    let esc_start = self.here();
-                    self.bump();
-                    let e = self.bump();
-                    match e {
-                        'n' => buf.push('\n'),
-                        't' => buf.push('\t'),
-                        'r' => buf.push('\r'),
-                        '0' => buf.push('\0'),
-                        '\\' => buf.push('\\'),
-                        '"' => buf.push('"'),
-                        '$' => buf.push('$'),
-                        'u' => match self.unicode_escape() {
-                            Some(c) => buf.push(c),
-                            None => {
-                                let sp = self.finish(esc_start);
-                                self.err("M0002", sp, "`\\u{...}` takes 1 to 6 hexadecimal digits that name a character");
-                            }
-                        },
-                        _ => {
-                            let sp = self.finish(esc_start);
-                            self.err("M0002", sp, format!("unknown escape `\\{e}`"));
-                        }
-                    }
-                }
-                '$' if self.peek(1) == '{' => {
-                    self.bump();
-                    self.bump();
+                '\\' if !raw => self.escape(&mut buf),
+                '$' if !raw && self.peek(1) == '{' => {
                     if !buf.is_empty() {
                         parts.push(StrPart::Lit(std::mem::take(&mut buf)));
                     }
-                    let toks = self.tokens(true);
-                    parts.push(StrPart::Expr(toks));
+                    parts.push(self.interpolation());
                 }
                 _ => {
                     buf.push(self.bump());
@@ -407,6 +428,136 @@ impl Lexer {
             parts.push(StrPart::Lit(buf));
         }
         Tok::Str(parts)
+    }
+
+    fn at_quotes(&self) -> bool {
+        (0..3).all(|k| self.peek(k) == '"')
+    }
+
+    /// The end of a source line is next: `\n` or `\r\n`.
+    fn at_line_end(&self) -> bool {
+        self.peek(0) == '\n' || (self.peek(0) == '\r' && self.peek(1) == '\n')
+    }
+
+    /// `"""` to `"""`: the text is the lines between the two, each without the indentation of the
+    /// line that holds the closing `"""`. Lines are joined with `\n` (also in a file with `\r\n`),
+    /// and there is none after the last. Escapes and `${...}` work as in `"..."`, except when `raw`.
+    fn multi_line(&mut self, start: Span, raw: bool) -> Tok {
+        let open = {
+            (0..3).for_each(|_| {
+                self.bump();
+            });
+            self.finish(start)
+        };
+        while matches!(self.peek(0), ' ' | '\t') {
+            self.bump();
+        }
+        if !self.at_line_end() && self.pos < self.chars.len() {
+            let sp = self.here();
+            self.err("M0004", sp, "the text of a `\"\"\"` string starts on the line after the opening `\"\"\"`");
+            while !self.at_line_end() && !self.at_quotes() && self.pos < self.chars.len() {
+                self.bump();
+            }
+            if self.at_quotes() {
+                (0..3).for_each(|_| {
+                    self.bump();
+                });
+                return Tok::Str(vec![StrPart::Lit(String::new())]);
+            }
+        }
+        // Each line: its indentation, where that is, whether there is more on it, and its parts.
+        struct Line {
+            indent: String,
+            at: Span,
+            blank: bool,
+            parts: Vec<StrPart>,
+        }
+        let mut lines: Vec<Line> = Vec::new();
+        let indent = loop {
+            if self.pos >= self.chars.len() {
+                self.err("M0002", open, "unterminated `\"\"\"` string literal: no closing `\"\"\"`");
+                break String::new();
+            }
+            // At the end of a line: go to the next one.
+            while self.bump() != '\n' {}
+            let at = self.here();
+            let mut indent = String::new();
+            while matches!(self.peek(0), ' ' | '\t') {
+                indent.push(self.bump());
+            }
+            let at = self.finish(at);
+            if self.at_quotes() {
+                (0..3).for_each(|_| {
+                    self.bump();
+                });
+                break indent;
+            }
+            let blank = self.at_line_end();
+            let mut parts = Vec::new();
+            let mut buf = String::new();
+            let mut closed = false;
+            while !self.at_line_end() && self.pos < self.chars.len() {
+                match self.peek(0) {
+                    '"' if self.at_quotes() => {
+                        let sp = self.here();
+                        (0..3).for_each(|_| {
+                            self.bump();
+                        });
+                        let sp = self.finish(sp);
+                        let msg = if raw { "the closing `\"\"\"` stands on a line of its own" } else { "the closing `\"\"\"` stands on a line of its own; three quotes in the text are written `\\\"\"\"`" };
+                        self.err("M0004", sp, msg);
+                        closed = true;
+                        break;
+                    }
+                    '\\' if !raw => self.escape(&mut buf),
+                    '$' if !raw && self.peek(1) == '{' => {
+                        if !buf.is_empty() {
+                            parts.push(StrPart::Lit(std::mem::take(&mut buf)));
+                        }
+                        parts.push(self.interpolation());
+                    }
+                    _ => buf.push(self.bump()),
+                }
+            }
+            if !buf.is_empty() {
+                parts.push(StrPart::Lit(buf));
+            }
+            lines.push(Line { indent, at, blank, parts });
+            if closed {
+                break String::new();
+            }
+        };
+        let mut out: Vec<StrPart> = Vec::new();
+        let mut buf = String::new();
+        for (i, l) in lines.into_iter().enumerate() {
+            if i > 0 {
+                buf.push('\n');
+            }
+            match l.indent.strip_prefix(indent.as_str()) {
+                Some(rest) => buf.push_str(rest),
+                // An empty line needs no indentation.
+                None if l.blank => {}
+                None => {
+                    let why = if !indent.starts_with(l.indent.as_str()) { "is indented with other characters (tabs or spaces)" } else { "is indented less" };
+                    self.err("M0004", l.at, format!("this line {why} than the closing `\"\"\"`, whose indentation is taken off every line"));
+                }
+            }
+            for p in l.parts {
+                match p {
+                    StrPart::Lit(s) => buf.push_str(&s),
+                    e => {
+                        if !buf.is_empty() {
+                            out.push(StrPart::Lit(std::mem::take(&mut buf)));
+                        }
+                        out.push(e);
+                    }
+                }
+            }
+        }
+        if !buf.is_empty() || out.is_empty() {
+            out.push(StrPart::Lit(buf));
+        }
+        Tok::Str(out)
     }
 
     fn number(&mut self, after_dot: bool) -> Tok {
@@ -525,6 +676,29 @@ mod tests {
         }
         let (_, d) = lex(0, "\"abc");
         assert_eq!(d[0].code, "M0002");
+    }
+
+    fn text(src: &str) -> String {
+        match &kinds(src)[0] {
+            Tok::Str(parts) => parts.iter().map(|p| if let StrPart::Lit(s) = p { s.as_str() } else { "<>" }).collect(),
+            t => panic!("{t:?}"),
+        }
+    }
+
+    #[test]
+    fn multi_line_and_raw_strings() {
+        assert_eq!(text("\"\"\"\n  a\n    \"b\" \"\"\n\n   \n  c ${1 +\n2}\\t\n  \"\"\""), "a\n  \"b\" \"\"\n\n \nc <>\t");
+        assert_eq!(text("\"\"\"\r\n\ta\r\n\tb\r\n\t\"\"\""), "a\nb");
+        assert_eq!(text("\"\"\"\n\"\"\""), "");
+        assert_eq!(text("\"\"\"\na\n\n\"\"\""), "a\n");
+        assert_eq!(text(r#"r"\d+${x}\""#), "\\d+${x}\\");
+        assert_eq!(text("r\"\"\"\n \\d \"${x}\"\n \"\"\""), "\\d \"${x}\"");
+        for (src, line) in [("\"\"\"\n a\nb\n \"\"\"", 3), ("\"\"\"a\n\"\"\"", 1), ("\"\"\"\n a\"\"\"", 2), ("\"\"\"\n\ta\n \"\"\"", 2)] {
+            let (_, d) = lex(0, src);
+            assert_eq!((d.len(), d[0].code, d[0].span.line), (1, "M0004", line), "{src:?} {d:?}");
+        }
+        let (_, d) = lex(0, "x = \"\"\"\n a\n");
+        assert_eq!((d[0].code, d[0].span.line, d[0].span.col), ("M0002", 1, 5));
     }
 
     #[test]

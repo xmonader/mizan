@@ -258,7 +258,7 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 
 | Code | Meaning | Code | Meaning |
 | --- | --- | --- | --- |
-| M0001-3 | lexical errors | M0300 | type mismatch |
+| M0001-4 | lexical errors (M0004: the layout of a `"""` string) | M0300 | type mismatch |
 | M0010 | syntax error | M0301 | literal outside a range type |
 | M0011 | chained comparison | M0302 | implicit narrowing to a refinement |
 | M0101 | unknown name | M0303 | distinct type mixed with another type |
@@ -342,8 +342,8 @@ always broken.
 
 Comments are kept: a comment after code on the same line stays there; any other comment goes on its own line
 before the nearest following statement, item, member, arm or contract clause. An or-pattern that does not
-fit has one alternative per line. String literals and integer
-literals are printed as written. `cargo test` checks, over every `.mz` file in `tests/` and `examples/`, that
+fit has one alternative per line. Integer and string literals are printed as written; a `"""` text moves with its
+closing `"""`, so its value stays the same. `cargo test` checks, over every `.mz` file in `tests/` and `examples/`, that
 formatting is idempotent, leaves the syntax tree unchanged (spans and node ids aside) and keeps every comment, and
 that the repository's own files are formatted.
 
@@ -602,7 +602,7 @@ Each folder of [pkg/](pkg) is a package (a project with `mizan.toml`) that a pro
 
 | Area | Done (v0.7) | Not yet |
 | --- | --- | --- |
-| Syntax | Lexer with spans, `${}` interpolation, newline rules; or-patterns; recursive-descent parser with error recovery at item boundaries; `mizan fmt`; hygienic macros (`name!()`, `name! {}`, `@attr`) in expression, item, type and pattern position, `quote` repetition `$(...)*`/`$(...)+`, `pub macro fn` shared across modules and packages, `@derive(Eq, Show, Hash, Ord, Json)`, `mizan expand`, LSP hover with the expansion ([docs/macros.md](docs/macros.md)) | Derives for generic types, `$(...)?`, definition-site resolution of an exported macro's free names, a step limit for macro bodies ([docs/macros.md](docs/macros.md)) |
+| Syntax | Lexer with spans, `${}` interpolation, multi-line `"""` and raw `r"..."` strings, newline rules; or-patterns; recursive-descent parser with error recovery at item boundaries; `mizan fmt`; hygienic macros (`name!()`, `name! {}`, `@attr`) in expression, item, type and pattern position, `quote` repetition `$(...)*`/`$(...)+`, `pub macro fn` shared across modules and packages, `@derive(Eq, Show, Hash, Ord, Json)`, `mizan expand`, LSP hover with the expansion ([docs/macros.md](docs/macros.md)) | Derives for generic types, `$(...)?`, definition-site resolution of an exported macro's free names, a step limit for macro bodies ([docs/macros.md](docs/macros.md)) |
 | Modules and packages | `module`, explicit `import` of std and user items; projects with `mizan.toml` and `src/`, `pub` visibility (record fields too: a field of another package's record needs `pub`), cycle detection, `mizan new`; path, git and registry dependencies with version ranges, `mizan.lock` with SHA-256 hashes, vendoring, capability manifests and approvals, API diff and semver gate ([docs/packages.md](docs/packages.md)); a registry with Ed25519-signed packages and an append-only Merkle log, `mizan pkg publish`/`yank`/`transfer` ([docs/registry.md](docs/registry.md)) | Separate compilation, private names repeated across modules (see deviations), re-exports, qualified references (`util.f()`), several versions of one package in a build, HTTPS registries and mirrors |
 | Types | `Int`, `Float64`, `Bool`, `String`, `Unit`, `List`, `Map`, `Set`, `Option`, `Result`, tuples, functions, records, enums, generics with local inference and trait bounds, explicit type arguments (`f[Int](x)`), `range`/`where` refinements, `distinct`; trait default methods, associated types, generic impls with coherence checks, `From` conversions in `?`, `const`; machine integers `Int8`..`UInt64` at their own width in every backend (full `UInt64`), with checked, saturating (`+|`) and wrapping (`+%`) arithmetic, explicit conversions and hex/binary/octal literals ([docs/integers.md](docs/integers.md)); a variant with one field is built without an allocation ([docs/native.md](docs/native.md)); `dyn Trait` with object-safety checks ([docs/dyn.md](docs/dyn.md)); affine `resource record` types with `sink` parameters and deterministic `drop`, stores into fields and elements, generic functions over resources, drops on panic and task cancellation ([docs/resources.md](docs/resources.md)) ([docs/types-v05.md](docs/types-v05.md)) | `Float32`, `Array[T, N]`, range refinements of sized integers, downcasting a `dyn` value, resources in generic user types, `Map` or `Set`, generic `From` impls, specialization |
 | Static checks | Exhaustiveness and reachability (Maranget usefulness), definite initialization, immutability, purity of contracts, named-argument rule, compile-time literal range checks, actor rules, the ownership pass for resources (M0480-M0488), an unused value is an error (M0211), exclusive access for `inout` and `inout self` (M0208), `Eq`, `Ord` and `Hash` bounds; in `@total`/`@proved` code, implicit narrowing from flow facts (`if x >= 0 { let n: Nat = x }`) becomes a proof obligation | Flow narrowing in unverified code (it still needs `T.check`) |

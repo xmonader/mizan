@@ -56,22 +56,35 @@ fn is_item(s: &str) -> bool {
     s.trim_start().starts_with('@') || ITEM_KW.contains(&first_word(s))
 }
 
-/// Open-bracket depth outside strings and `//` comments.
+/// Open-bracket depth outside strings and `//` comments; an open `"""` string counts as one.
 fn depth(s: &str) -> i64 {
+    let quotes = |it: &std::iter::Peekable<std::str::Chars>| it.clone().take(2).eq(['"', '"']);
     let (mut d, mut in_str, mut esc) = (0i64, false, false);
+    // Inside a `"""` string, and whether the string is raw.
+    let (mut text, mut raw, mut prev) = (false, false, ' ');
     let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
+        let before = std::mem::replace(&mut prev, c);
         if in_str {
             match c {
                 _ if esc => esc = false,
-                '\\' => esc = true,
-                '"' => in_str = false,
+                '\\' if !raw => esc = true,
+                '"' if !text => in_str = false,
+                '"' if quotes(&it) => {
+                    it.nth(1);
+                    (in_str, text) = (false, false);
+                }
                 _ => {}
             }
             continue;
         }
         match c {
-            '"' => in_str = true,
+            '"' => {
+                (in_str, raw, text) = (true, before == 'r', quotes(&it));
+                if text {
+                    it.nth(1);
+                }
+            }
             '/' if it.peek() == Some(&'/') => {
                 for c in it.by_ref() {
                     if c == '\n' {
@@ -84,7 +97,7 @@ fn depth(s: &str) -> i64 {
             _ => {}
         }
     }
-    d
+    d + i64::from(text)
 }
 
 /// An item whose parse fails only at its very end (`fn f(x: Int) -> Int` before its contract
@@ -774,7 +787,17 @@ pub fn run() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::editor::{decode, Act, Editor, Key};
-    use super::Session;
+    use super::{depth, Session};
+
+    #[test]
+    fn open_brackets_and_texts_need_more_lines() {
+        assert_eq!(depth("f(1, [2"), 2);
+        assert_eq!(depth("f(\"(\") // ("), 0);
+        assert_eq!(depth("let a = \"\"\"\n  it's \"(\""), 1);
+        assert_eq!(depth("let a = \"\"\"\n  (\n  \"\"\""), 0);
+        assert_eq!(depth(r#"let a = r"\""#), 0);
+        assert_eq!(depth("f(\"\")"), 0);
+    }
 
     fn feed(ed: &mut Editor, bytes: &[u8], names: &[String]) -> Vec<Act> {
         let mut it = bytes.iter().copied();

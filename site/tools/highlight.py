@@ -76,6 +76,12 @@ class Mizan:
                 self.i = end
             elif c == '"':
                 self.string()
+            elif s.startswith('r"', self.i):
+                quotes = '"""' if s.startswith('r"""', self.i) else '"'
+                end = s.find(quotes, self.i + 1 + len(quotes))
+                end = len(s) if end < 0 else end + len(quotes)
+                self.emit(s[self.i:end], "c-str")
+                self.i = end
             elif c == "{":
                 depth += 1
                 self.emit(c)
@@ -137,8 +143,9 @@ class Mizan:
 
     def string(self):
         s = self.s
-        self.i += 1
-        buf = '"'
+        quotes = '"""' if s.startswith('"""', self.i) else '"'
+        self.i += len(quotes)
+        buf = quotes
         while self.i < len(s):
             c = s[self.i]
             if c == "\\" and self.i + 1 < len(s):
@@ -157,9 +164,9 @@ class Mizan:
                 if self.i < len(s):
                     self.emit("}", "c-int")
                     self.i += 1
-            elif c == '"':
-                buf += c
-                self.i += 1
+            elif s.startswith(quotes, self.i):
+                buf += quotes
+                self.i += len(quotes)
                 break
             else:
                 buf += c

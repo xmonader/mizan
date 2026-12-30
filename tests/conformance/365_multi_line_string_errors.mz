@@ -1,0 +1,22 @@
+// The layout of a `"""` string, and what a `"..."` or `r"..."` string cannot hold.
+// expect-error: M0004
+// expect-error: M0004
+// expect-error: M0004
+// expect-error: M0004
+// expect-error: M0002
+// expect-error: M0002
+fn main() -> Unit {
+  let on_first_line = """text
+    """
+  let indented_less = """
+      x
+    y
+      """
+  let on_last_line = """
+    x"""
+  let tab_for_spaces = """
+	x
+    """
+  let escape = "\d+"
+  let open = "a
+}

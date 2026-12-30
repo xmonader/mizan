@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- Strings of several lines between `"""` and `"""`, without the indentation of the closing one, and raw
+  strings `r"\d+"` and `r"""`, without escapes and interpolation ([docs/DESIGN.md](docs/DESIGN.md#strings)).
 - Or-patterns: `1 | 2 =>`, `Some("a" | "b")`, `Moved(by: n) | Scrolled(lines: n, ..) =>`. Every
   alternative binds the same names with the same types (M0403) and must be reachable. A name bound twice
   in one pattern is an error (M0104).

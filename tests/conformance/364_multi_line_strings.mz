@@ -1,0 +1,69 @@
+// Strings of several lines (`"""`) and raw strings (`r"..."`): the indentation of the closing
+// `"""` is not part of the text, nor are the line breaks next to the delimiters.
+// expect-output: <h1 class="big">Hi</h1>
+// expect-output:   <p>one</p>
+// expect-output:   <p>two</p>
+// expect-output: [a|  b]
+// expect-output: tab	A """ ${x}
+// expect-output:   ^\d+\t"${x}"$
+// expect-output: 1 1 0
+// expect-output: SELECT *|  FROM t|
+// expect-output: true true true true
+
+fn page(title: String, body: List[String]) -> String {
+  """
+    <h1 class="big">${title}</h1>
+      ${body
+    |> map(fn(x) => "<p>${x}</p>")
+    |> join("\n  ")}
+    """
+}
+
+fn bars(s: String) -> String = s.replace("\n", "|")
+
+fn kind(s: String) -> Int = match s {
+  r"\d"
+    | """
+      a
+        b
+      """ => 1
+  _ => 0
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  out.print_line(page("Hi", body: ["one", "two"]))
+  out.print_line(
+    "[${bars("""
+    a
+      b
+    """)}]",
+  )
+  out.print_line("""
+    tab\t\u{41} \""" \${x}
+    """)
+  out.print_line(r"""
+      ^\d+\t"${x}"$
+    """)
+  out.print_line("${kind("\\d")} ${kind("a\n  b")} ${kind("d")}")
+  out.print_line(
+    bars(r"""
+      SELECT *
+        FROM t
+
+      """),
+  )
+  let empty = """
+    """ == ""
+  let first = """
+
+    a
+    """ == "\na"
+  let raw = r"\" == "\\"
+  let blank = """
+    a
+
+    b
+    """ == "a\n\nb"
+  out.print_line("${empty} ${first} ${raw} ${blank}")
+}

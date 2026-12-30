@@ -224,6 +224,28 @@ for word in words {
 }
 ```
 
+### Strings
+
+```mizan
+module main
+
+fn report(name: String, rows: List[String]) -> String = """
+  Report for "${name}"
+    ${rows.join("\n    ")}
+  """
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("tab\there, ${1 + 1} pieces, a \"quote\" and \u{1F600}")
+  sys.out.print_line(r"\d+\.\d{2} costs ${not an interpolation}")
+  sys.out.print_line(report("May", rows: ["one", "two"]))
+}
+```
+
+- `"..."` is one line, with the escapes `\n \t \r \0 \\ \" \$ \u{hex}` and interpolation `${expr}`.
+- `"""` starts a text of several lines: the lines between the two `"""`, each without the indentation of the closing `"""`. So the first newline and the last one are not part of it; for a newline at the end, leave an empty line before the closing `"""`. Escapes and interpolation work as in `"..."`, quotes need no backslash, and a line break is always `\n`, also in a file with Windows line ends. Text on the line of a delimiter, or a line indented less than the closing one, is an error (`M0004`).
+- `r"..."` and `r"""` are raw: every character stands for itself, for regular expressions, SQL and HTML. A raw string on one line cannot hold a `"`, a raw text cannot hold `"""`.
+- `mizan fmt` moves a `"""` string with the code around it, text and closing `"""` together, so its value never changes.
+
 ### Modules
 
 ```mizan fragment

@@ -199,6 +199,11 @@ fn prec(e: &Expr) -> u8 {
     }
 }
 
+/// The source text of a `"""` or `r"""` string.
+fn is_multi_line(text: &str) -> bool {
+    text.strip_prefix('r').unwrap_or(text).starts_with("\"\"\"")
+}
+
 fn escape(s: &str) -> String {
     let mut o = String::new();
     for c in s.chars() {
@@ -240,6 +245,29 @@ impl Fmt<'_> {
             }
         }
         self.snippet(sp).to_string()
+    }
+
+    /// A string literal as written. A `"""` string moves with the code around it: its lines and its
+    /// closing `"""` stay in line, so the text does not change.
+    fn string(&self, sp: crate::Span) -> String {
+        let text = self.snippet(sp);
+        if !is_multi_line(text) {
+            return text.to_string();
+        }
+        let lines: Vec<&str> = text.split('\n').collect();
+        let old = lines.last().map_or("", |l| &l[..l.len() - l.trim_start().len()]);
+        let new = self.pad() + "  ";
+        let mut out = vec![lines[0].trim_end().to_string()];
+        for l in &lines[1..] {
+            match l.strip_prefix(old) {
+                Some(rest) if rest.trim_end_matches('\r').is_empty() => out.push(rest.to_string()),
+                Some(rest) => out.push(format!("{new}{rest}")),
+                None if l.trim().is_empty() => out.push(l.trim_start().to_string()),
+                // A line of an interpolation that stands further left: leave everything.
+                None => return text.to_string(),
+            }
+        }
+        out.join("\n")
     }
 
     fn take_before(&mut self, pos: usize) -> Vec<usize> {
@@ -902,6 +930,13 @@ impl Fmt<'_> {
                 }
             }
         }
+        // So does a `"""` string that is the last item.
+        if let Some((_, last, _)) = items.last() {
+            let n = items.len() - 1;
+            if matches!(last.kind, ExprKind::Str(_)) && is_multi_line(self.snippet(last.span)) && !flat_items[..n].iter().any(|x| x.contains('\n')) && self.fits(col, flat.split('\n').next().unwrap_or("")) {
+                return flat;
+            }
+        }
         self.ind += 2;
         let mut s = format!("{prefix}{open}\n");
         for (lbl, x, _) in items {
@@ -980,7 +1015,7 @@ impl Fmt<'_> {
                 s.push('"');
                 s
             }
-            ExprKind::Str(_) => self.snippet(e.span).to_string(),
+            ExprKind::Str(_) => self.string(e.span),
             ExprKind::Unit => "()".into(),
             ExprKind::Ident(n) => n.clone(),
             ExprKind::List(xs) => {
@@ -1289,6 +1324,14 @@ mod tests {
         assert!(out.contains("(a - (b - 1)) * -(a + b) - (-5).abs()"), "{out}");
         assert!(out.contains("xs |> filter(fn(x) => x > 0) |> fold(0, fn(a, b) => a + b)"), "{out}");
         assert!(out.contains("[\n  \"aaaaaaaaaaaaaaaaaaaa\",\n"), "{out}");
+        assert_eq!(format(&out).unwrap(), out);
+        assert_eq!(fp(src), fp(&out));
+    }
+    #[test]
+    fn multi_line_strings_move_with_the_code() {
+        let src = "fn f() -> String {\n      g(1, r\"\"\"\n  a\n\n    \\d\n  \"\"\")\n}\n";
+        let out = format(src).unwrap();
+        assert!(out.contains("g(1, r\"\"\"\n    a\n\n      \\d\n    \"\"\")\n"), "{out}");
         assert_eq!(format(&out).unwrap(), out);
         assert_eq!(fp(src), fp(&out));
     }

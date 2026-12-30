@@ -32,11 +32,16 @@
       "name": "comment.line.double-slash.mizan"
     },
     "string": {
-      "begin": "\"",
-      "end": "\"",
-      "name": "string.quoted.double.mizan",
       "patterns": [
-        { "match": "\\\\[nrt0\\\\\"$]", "name": "constant.character.escape.mizan" },
+        { "begin": "\\br\"\"\"", "end": "\"\"\"", "name": "string.quoted.other.raw.mizan" },
+        { "match": "\\br\"[^\"\\n]*\"", "name": "string.quoted.other.raw.mizan" },
+        { "begin": "\"\"\"", "end": "\"\"\"", "name": "string.quoted.triple.mizan", "patterns": [{ "include": "#string-parts" }] },
+        { "begin": "\"", "end": "\"", "name": "string.quoted.double.mizan", "patterns": [{ "include": "#string-parts" }] }
+      ]
+    },
+    "string-parts": {
+      "patterns": [
+        { "match": "\\\\([nrt0\\\\\"$]|u\\{[0-9A-Fa-f]{1,6}\\})", "name": "constant.character.escape.mizan" },
         {
           "begin": "\\$\\{",
           "end": "\\}",
