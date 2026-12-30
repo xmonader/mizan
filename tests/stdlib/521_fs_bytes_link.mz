@@ -1,0 +1,20 @@
+// The byte operations refuse a link that leads out of an `under` root, like the text ones.
+// only: unix
+// expect-output: Err(FsEscapes(path: "up/x")) Err(FsEscapes(path: "up/raw")) Err(FsEscapes(path: "up/raw"))
+import std.fs.{Fs, Path}
+import std.process.{Process}
+
+fn p(s: String) -> Path = Path.from(s)
+
+fn main(sys: System) -> Unit {
+  let fs = sys.fs
+  let dir = "../../target/test_fs_bytes_link_${sys.rng.int_in(0, 1000000000000)}"
+  let _a = fs.create_dir_all(p(dir + "/box"))
+  let _b = sys.process.run("ln", ["-s", "..", dir + "/box/up"])
+  let box = fs.under(p(dir + "/box"))
+  let raw = Bytes.from_list([0, 200]).or(Bytes.empty())
+  sys.out.print_line(
+    "${box.write_bytes(p("up/x"), raw)} ${box.append_bytes(p("up/raw"), raw)} ${box.read_bytes(p("up/raw"))}",
+  )
+  let _z = fs.remove_dir_all(p(dir))
+}

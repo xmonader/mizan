@@ -1,5 +1,6 @@
 // Processes: no shell, both outputs collected at once (each far larger than a pipe's buffer),
 // lossy UTF-8, signals, and the operating system's errors.
+// only: unix
 // expect-output: 0 [$HOME; echo no | *] []
 // expect-output: 0 2000000 2000000
 // expect-output: -1 [before]

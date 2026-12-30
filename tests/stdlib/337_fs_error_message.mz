@@ -1,3 +1,4 @@
+// only: unix
 // expect-output: none: not found
 // expect-output: ../a: path escapes the root
 // expect-output: read x

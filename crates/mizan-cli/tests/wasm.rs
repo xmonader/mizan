@@ -4,6 +4,9 @@
 //! status). Programs the target rejects must be rejected with an `M1000`/`M1200`-range
 //! diagnostic, never miscompiled. Skipped (with a note) when clang cannot target wasm32; the
 //! run step is skipped (with a note) when there is no `wasmtime`.
+#[path = "support/only.rs"]
+mod only;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -47,6 +50,9 @@ fn stack_switching() -> bool {
 
 fn check(path: &Path, tmp: &Path, wasmtime: Option<&str>) -> Outcome {
     let src = std::fs::read_to_string(path).unwrap();
+    if !only::runs_here(&src) {
+        return Outcome::NotRun;
+    }
     let dir = path.parent().unwrap();
     let file = path.file_name().unwrap().to_str().unwrap();
     let mut args: Vec<String> = Vec::new();

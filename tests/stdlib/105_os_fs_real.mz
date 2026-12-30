@@ -1,4 +1,5 @@
 // The real file system, with the operating system's errors. Works under target/.
+// only: unix
 // expect-output: Ok(()) Ok(()) Ok(())
 // expect-output: Ok(()) Ok(()) Ok("one twö") Ok([111, 110, 101, 32, 116, 119, 195, 182])
 // expect-output: Ok(()) Ok(FileInfo(size: 1, is_dir: false, is_link: false)) Ok(["b", "f"])

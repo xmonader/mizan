@@ -2,6 +2,9 @@
 //! `mizan build` accepts must behave exactly like `mizan run` (same stdout, same stderr, same
 //! exit status). Programs the backend rejects must be rejected with an `M1000`-range
 //! diagnostic, never miscompiled. Skipped (with a note) when no C compiler is installed.
+#[path = "support/only.rs"]
+mod only;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -23,6 +26,9 @@ enum Outcome {
 
 fn check(path: &Path, tmp: &Path) -> Outcome {
     let src = std::fs::read_to_string(path).unwrap();
+    if !only::runs_here(&src) {
+        return Outcome::NotRun;
+    }
     let dir = path.parent().unwrap();
     let file = path.file_name().unwrap().to_str().unwrap();
     let mut args: Vec<String> = Vec::new();
@@ -70,7 +76,7 @@ fn check(path: &Path, tmp: &Path) -> Outcome {
 #[test]
 fn native_matches_interpreter() {
     if cfg!(windows) {
-        eprintln!("note: skipping the native differential test: native builds are supported on Linux and macOS only (docs/platforms.md)");
+        eprintln!("note: skipping the native differential test on Windows; `windows_native_builds` covers it (docs/platforms.md)");
         return;
     }
     let cc = std::env::var("CC").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "cc".into());
@@ -140,4 +146,36 @@ fn strip_warnings(stderr: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// On Windows the C backend has no tasks, networking or OS capabilities (docs/platforms.md): a
+/// program without them builds and behaves as under `mizan run`, one that needs them is refused
+/// with one diagnostic when it is built.
+#[test]
+fn windows_native_builds() {
+    if !cfg!(windows) || Command::new("cc").arg("--version").output().is_err() {
+        eprintln!("note: skipping the Windows native test: not Windows, or no C compiler `cc`");
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!("mizan-native-windows-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    for name in ["tests/conformance/01_hello.mz", "examples/inventory.mz"] {
+        match check(&root().join(name), &tmp) {
+            Outcome::Match => {}
+            Outcome::Fail(m) => panic!("{name}: {m}"),
+            Outcome::Unsupported(c) => panic!("{name}: rejected ({c})"),
+            Outcome::NotRun => panic!("{name}: not run"),
+        }
+    }
+    let refused = [
+        ("tasks", "module tasks\n\nfn main(sys: System) -> Unit {\n  scope() { s =>\n    let t = s.spawn(fn() => 1)\n    sys.out.print_line(\"${t.join()}\")\n  }\n}\n"),
+        ("net", "module net\n\nfn main(sys: System) -> Unit {\n  sys.out.print_line(\"${sys.net.listen(\"127.0.0.1:0\").is_ok()}\")\n}\n"),
+    ];
+    for (name, src) in refused {
+        let file = tmp.join(format!("{name}.mz"));
+        std::fs::write(&file, src).unwrap();
+        let (code, _, err) = out(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("build").arg(&file).arg("-o").arg(tmp.join(name)));
+        assert_eq!((code, err.matches("error[M1004]").count()), (1, 1), "{name}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -6,8 +6,11 @@
 //!   // expect-stderr: <text>            stderr contains text
 //!   // expect-exit: <n>                 exit code (default 0, or 1 for errors/panics)
 //!   // args: a b c                      program arguments
-//!   // only: linux                    skipped on other systems
+//!   // only: linux | unix | windows   skipped on other systems
 //!   // mode: test                       run `mizan test` instead of `mizan run`
+#[path = "support/only.rs"]
+mod only;
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -59,7 +62,7 @@ fn collect(mut from: impl Read + Send + 'static) -> Receiver<String> {
 
 fn check_file(path: &Path) -> Result<(), String> {
     let src = std::fs::read_to_string(path).unwrap();
-    if !cfg!(target_os = "linux") && src.lines().any(|l| l == "// only: linux") {
+    if !only::runs_here(&src) {
         return Ok(());
     }
     let dir = path.parent().unwrap();

@@ -3,6 +3,9 @@
 //! stderr, same exit status), at `-O0` and at `-O2`. Programs the backend rejects must be
 //! rejected with an `M1300`-range diagnostic, never miscompiled. Skipped (with a note) when
 //! clang, opt or llvm-link is missing.
+#[path = "support/only.rs"]
+mod only;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -24,6 +27,9 @@ enum Outcome {
 
 fn check(path: &Path, tmp: &Path) -> Outcome {
     let src = std::fs::read_to_string(path).unwrap();
+    if !only::runs_here(&src) {
+        return Outcome::NotRun;
+    }
     let dir = path.parent().unwrap();
     let file = path.file_name().unwrap().to_str().unwrap();
     let mut args: Vec<String> = Vec::new();

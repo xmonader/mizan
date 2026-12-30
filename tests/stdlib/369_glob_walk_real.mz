@@ -1,5 +1,6 @@
 // std.glob on the real file system: links that would make a walk go round are listed and not
 // entered; a link to a directory beside it is followed. Works under target/.
+// only: unix
 // expect-output: Ok(["a", "a/f", "a/self", "a/up", "alias", "alias/f", "alias/self", "alias/up", "knot", "root", "x", "x/to_a"])
 // expect-output: Ok(["a/f", "alias/f"])
 import std.glob.{Glob}

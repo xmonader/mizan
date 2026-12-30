@@ -1,5 +1,6 @@
 // `under` is a security boundary: every way out of the root is refused, and links that stay
 // inside are followed.
+// only: unix
 // expect-output: absolute: false Err(FsEscapes(path: "/etc/passwd")) Err(FsEscapes(path: "/etc/passwd"))
 // expect-output: dotdot: Err(FsEscapes(path: "..")) Err(FsEscapes(path: "../secret")) Err(FsEscapes(path: "in/../../secret")) Err(FsEscapes(path: "in/.."))
 // expect-output: dir link out: Err(FsEscapes(path: "out/secret")) Err(FsEscapes(path: "out/new")) Err(FsEscapes(path: "out")) Err(FsEscapes(path: "out/a/b/c")) false

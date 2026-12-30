@@ -21,7 +21,6 @@
 // expect-output: Err(FsNotFound(path: "D/zz"))
 // expect-output: 99 0 true
 // expect-output: Err(FsEscapes(path: "../x")) Err(FsEscapes(path: "/etc/x")) Err(FsEscapes(path: "../raw"))
-// expect-output: Err(FsEscapes(path: "up/x")) Err(FsEscapes(path: "up/raw")) Err(FsEscapes(path: "up/raw"))
 // expect-output: Ok(Bytes(68 c3 a9))
 // expect-output: Ok(()) Ok(Bytes(00 00 ff fe c3 28 00 80 0a 0d 00))
 // expect-output: Ok(()) true Ok(FileInfo(size: 22, is_dir: false, is_link: false))
@@ -111,10 +110,6 @@ fn main(sys: System) -> Unit {
   let raw = Bytes.from_list([0, 200]).or(Bytes.empty())
   let _c = out.print_line(
     "${box.write_bytes(p("../x"), raw)} ${box.append_bytes(p("/etc/x"), raw)} ${box.read_bytes(p("../raw"))}",
-  )
-  let _d = sys.process.run("ln", ["-s", "..", dir + "/box/up"])
-  let _e = out.print_line(
-    "${box.write_bytes(p("up/x"), raw)} ${box.append_bytes(p("up/raw"), raw)} ${box.read_bytes(p("up/raw"))}",
   )
   let _f = out.print_line("${fs.read_only().read_bytes(p(dir + "/box/in/raw"))}")
   let _z = sys.process.run("rm", ["-rf", dir])
