@@ -1,0 +1,154 @@
+// Tasks that wait for sockets are woken by data, by another task's `close`, by a timeout or a
+// deadline and by cancellation (docs/net.md). Run by tests/net.rs on every backend and both
+// schedules, and by tests/parallel.rs under ThreadSanitizer.
+import std.net.{Net, NetError, TcpListener, TcpStream}
+
+fn text(r: Result[Bytes, NetError]) -> String = match r {
+  Ok(b) => "got ${b.len()}"
+  Err(e) => e.code()
+}
+
+fn echo(c: TcpStream) -> Unit {
+  while true {
+    match c.read(64) {
+      Ok(b) => {
+        if b.is_empty() { return () }
+        match c.write(b) {
+          Ok(_) => ()
+          Err(_) => return ()
+        }
+      }
+      Err(_) => return ()
+    }
+  }
+}
+
+fn pings(net: Net, port: Int, n: Int) -> Int {
+  match net.connect("127.0.0.1:${port}") {
+    Ok(c) => {
+      var done = 0
+      for i in 0..<n {
+        match c.write_text("ping") {
+          Ok(_) => ()
+          Err(_) => break
+        }
+        match c.read_exact(4) {
+          Ok(_) => { done += 1 }
+          Err(_) => break
+        }
+      }
+      done
+    }
+    Err(_) => 0
+  }
+}
+
+// Every client makes its round trips while the others, and a pair of tasks that talk over a
+// channel, keep the scheduler busy.
+fn many(net: Net, l: TcpListener) -> String {
+  let port = l.port()
+  let (tx, rx) = channel[Int](capacity: 4)
+  scope(deadline: 60.seconds) { s =>
+    let server = s.spawn(
+      fn() => {
+        for i in 0..<20 {
+          match l.accept() {
+            Ok(c) => { let t = s.spawn(fn() => echo(c)) }
+            Err(_) => break
+          }
+        }
+      },
+    )
+    let feed = s.spawn(
+      fn() => {
+        for i in 0..<2000 { tx.send(i) }
+        tx.close()
+      },
+    )
+    let drain = s.spawn(
+      fn() => {
+        var sum = 0
+        while true {
+          match rx.recv() {
+            Some(x) => { sum += x }
+            None => break
+          }
+        }
+        sum
+      },
+    )
+    var clients: List[Task[Int]] = []
+    for i in 0..<20 { clients.push(s.spawn(fn() => pings(net, port: port, n: 100))) }
+    var total = 0
+    for c in clients { total += c.join() }
+    "${total} round trips, sum ${drain.join()}"
+  }
+}
+
+fn close_under_a_reader(net: Net, l: TcpListener) -> Result[String, NetError] {
+  let c = net.connect("127.0.0.1:${l.port()}")?
+  let peer = l.accept()?
+  let got = scope(deadline: 10.seconds) { s =>
+    let reader = s.spawn(fn() => text(c.read(10)))
+    c.close()
+    reader.join()
+  }
+  Ok("read of a closed stream: ${got}; its peer: ${text(peer.read(10))}")
+}
+
+fn close_under_accept(net: Net) -> Result[String, NetError] {
+  let l = net.listen("127.0.0.1:0")?
+  let got = scope(deadline: 10.seconds) { s =>
+    let a = s.spawn(
+      fn() => match l.accept() {
+        Ok(_) => "accepted"
+        Err(e) => e.code()
+      },
+    )
+    l.close()
+    a.join()
+  }
+  Ok("accept of a closed listener: ${got}")
+}
+
+fn timeouts(net: Net, l: TcpListener) -> Result[String, NetError] {
+  let c = net.connect("127.0.0.1:${l.port()}")?
+  let peer = l.accept()?
+  c.set_timeout(30.millis)
+  let first = text(c.read(10))
+  c.clear_timeout()
+  c.set_deadline(30.millis)
+  let second = text(c.read(10))
+  c.clear_deadline()
+  let _ = peer.write_text("late")?
+  Ok("${first}, ${second}, then ${text(c.read(10))}")
+}
+
+fn cancelled(net: Net, l: TcpListener) -> Result[String, NetError] {
+  let c = net.connect("127.0.0.1:${l.port()}")?
+  let peer = l.accept()?
+  scope(deadline: 10.seconds) { s =>
+    let r = s.spawn(fn() => text(c.read(10)))
+    let a = s.spawn(fn() => text(c.read(10)))
+    s.cancel()
+  }
+  let _ = peer.write_text("after")?
+  Ok("cancelled readers, then ${text(c.read(10))}")
+}
+
+fn run(net: Net) -> Result[String, NetError] {
+  let l = net.listen("127.0.0.1:0")?
+  var lines = [many(net, l: l)]
+  lines.push(close_under_a_reader(net, l: l)?)
+  lines.push(close_under_accept(net)?)
+  lines.push(timeouts(net, l: l)?)
+  lines.push(cancelled(net, l: l)?)
+  Ok(lines.join("\n"))
+}
+
+fn main(sys: System) -> Unit {
+  match run(sys.net) {
+    Ok(s) => sys.out.print_line(s)
+    Err(e) => sys.out.print_line(e.code() + " " + e.message())
+  }
+}

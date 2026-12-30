@@ -30,6 +30,7 @@ int mzt_info(const void *, int, char **);
 /* The task side of one engine call. */
 typedef struct {
     int fd;
+    int events;       /* what the engine's last callback would block on */
     MzPoll *poll;
     const char *site, *what;
     V err;            /* code 1: a Result.Err(NetError) */
@@ -41,7 +42,7 @@ static int mz_tls_wait(MzTlsIo *x) {
     if (x->nowait) return 1;
     if (mz_past(x->poll)) { x->err = mz_net_timeout(x->what); return 1; }
     if (mz_hdepth > 0) { x->hblock = 1; return 2; }
-    int r = mz_io_pause_r(x->what, x->poll, x->site, &x->fail);
+    int r = mz_io_pause_r(x->what, &x->fd, x->fd, x->events, x->poll, x->site, &x->fail);
     if (r < 0) return 2;
     if (!r) { x->err = mz_net_timeout(x->what); return 1; }
     return 0;
@@ -52,7 +53,7 @@ static int mz_tls_rd(void *c, unsigned char *buf, size_t n, size_t *got) {
         if (!x->nowait && mz_past(x->poll)) { x->err = mz_net_timeout(x->what); return 1; }
         ssize_t k = recv(x->fd, buf, n, 0);
         if (k >= 0) { *got = (size_t)k; return 0; }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) { int w = mz_tls_wait(x); if (w) return w; continue; }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) { x->events = POLLIN; int w = mz_tls_wait(x); if (w) return w; continue; }
         if (errno == EINTR) continue;
         if (!x->nowait) x->err = mz_net_io_err("read", errno, NULL);
         return 1;
@@ -66,7 +67,7 @@ static int mz_tls_wr(void *c, const unsigned char *data, size_t n) {
         ssize_t k = send(x->fd, data + at, n - at, MSG_NOSIGNAL);
         if (k == 0) { if (!x->nowait) x->err = mz_net_closed(); return 1; }
         if (k > 0) { at += (size_t)k; continue; }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) { int w = mz_tls_wait(x); if (w) return w; continue; }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) { x->events = POLLOUT; int w = mz_tls_wait(x); if (w) return w; continue; }
         if (errno == EINTR) continue;
         if (!x->nowait) x->err = mz_net_io_err("write", errno, NULL);
         return 1;
@@ -173,8 +174,8 @@ static V mz_tls_connect(V r, V a0, V cfg, int has_cfg, const char *site) {
         if (fail) mz_block_panic(fail, site);
         return mz_tls_net(err);
     }
-    MzPoll poll = {0, end, end};
-    MzTlsIo x = {fd, &poll, site, "TLS handshake", MZ_UNIT, NULL, 0, 0};
+    MzPoll poll = {end, end};
+    MzTlsIo x = {fd, 0, &poll, site, "TLS handshake", MZ_UNIT, NULL, 0, 0};
     MztIo io = mz_tls_io(&x);
     const char *name = sn ? STR(*sn)->s : host;
     size_t nlen = sn ? (size_t)STR(*sn)->len : strlen(host);
@@ -220,8 +221,8 @@ BI(net_tls_listen) {
 /* The server handshake on `fd`, which it owns from here; a `Result[TlsStream, TlsError]`. */
 static V mz_tls_server(void *cfg, int fd, int64_t end, const char *site) {
     char *peer = mz_fd_addr(fd, 1);
-    MzPoll poll = {0, end, end};
-    MzTlsIo x = {fd, &poll, site, "TLS handshake", MZ_UNIT, NULL, 0, 0};
+    MzPoll poll = {end, end};
+    MzTlsIo x = {fd, 0, &poll, site, "TLS handshake", MZ_UNIT, NULL, 0, 0};
     MztIo io = mz_tls_io(&x);
     MztErr e = {0, 0, NULL, NULL};
     void *sess = mzt_accept(cfg, &io, &e);
@@ -256,9 +257,12 @@ BI(tlsl_upgrade) {
     UNUSED;
     MzNet *l = NET(r), *c = NET(a0);
     if (c->blen) return mz_tls_config("the stream has been read from already");
-    if (c->fd < 0) return mz_tls_net(mz_net_closed());
-    int fd = c->fd;
-    c->fd = -1;
+    if (mz_fd(c) < 0) return mz_tls_net(mz_net_closed());
+    int fd = mz_fd(c);
+    mz_lock();
+    __atomic_store_n(&c->fd, -1, __ATOMIC_RELEASE);
+    mz_io_forget(fd);
+    mz_unlock();
     V v = mz_tls_server(l->tls, fd, c->until_ns >= 0 ? c->until_ns : mz_after_ms(30000), site);
     /* the new stream keeps the old one's timeout and deadline */
     if (AGG(v)->d->vid != VID_ERR) {
@@ -271,7 +275,7 @@ static V mz_tls_busy_err(void) { return mz_net_errs(NE_OTHER, "the TLS stream is
 static int mz_tls_fill(MzNet *n, MzPoll *p, const char *site, V *out) {
     if (n->busy) { *out = mz_tls_busy_err(); return -1; }
     if (!n->tls) { *out = mz_net_closed(); return -1; }
-    MzTlsIo x = {n->fd, p, site, "read from a TLS stream", MZ_UNIT, NULL, 0, 0};
+    MzTlsIo x = {mz_fd(n), 0, p, site, "read from a TLS stream", MZ_UNIT, NULL, 0, 0};
     MztIo io = mz_tls_io(&x);
     MztErr e = {0, 0, NULL, NULL};
     unsigned char *d = NULL;
@@ -293,7 +297,7 @@ static int mz_tls_write(MzNet *n, const char *data, int64_t len, const char *sit
     if (n->busy) { *out = mz_tls_busy_err(); return -1; }
     if (!n->tls) { *out = mz_net_closed(); return -1; }
     MzPoll p = mz_poll_for(n);
-    MzTlsIo x = {n->fd, &p, site, "write to a TLS stream", MZ_UNIT, NULL, 0, 0};
+    MzTlsIo x = {mz_fd(n), 0, &p, site, "write to a TLS stream", MZ_UNIT, NULL, 0, 0};
     MztIo io = mz_tls_io(&x);
     MztErr e = {0, 0, NULL, NULL};
     n->busy = 1;
@@ -308,20 +312,20 @@ static int mz_tls_write(MzNet *n, const char *data, int64_t len, const char *sit
 static void mz_tls_shutdown(MzNet *n, const char *site) {
     if (n->busy || !n->tls) return;
     MzPoll p = mz_poll_for(n);
-    MzTlsIo x = {n->fd, &p, site, "TLS close", MZ_UNIT, NULL, 0, 0};
+    MzTlsIo x = {mz_fd(n), 0, &p, site, "TLS close", MZ_UNIT, NULL, 0, 0};
     MztIo io = mz_tls_io(&x);
     n->busy = 1;
     int rc = mzt_close(n->tls, &io);
     n->busy = 0;
     if (rc == 2) mz_tls_raise(&x);
     if (rc == 1) mz_drop(x.err);
-    shutdown(n->fd, SHUT_WR);
+    shutdown(mz_fd(n), SHUT_WR);
 }
 static void mz_tls_free(MzNet *n) {
     if (!n->tls || n->busy) return;
     if (n->kind == NK_TLSLISTEN) mzt_server_free(n->tls);
     else {
-        MzTlsIo x = {n->fd, NULL, NULL, "TLS close", MZ_UNIT, NULL, 0, 1};
+        MzTlsIo x = {mz_fd(n), 0, NULL, NULL, "TLS close", MZ_UNIT, NULL, 0, 1};
         MztIo io = mz_tls_io(&x);
         mzt_session_free(n->tls, &io);
     }

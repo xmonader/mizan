@@ -71,6 +71,21 @@ fn main(sys: System) -> Unit {
 }
 
 #[test]
+fn waiting_tasks_wake_for_data_close_timeouts_and_cancellation() {
+    let want = "2000 round trips, sum 1999000\nread of a closed stream: net.closed; its peer: got 0\naccept of a closed listener: net.closed\nnet.timeout, net.timeout, then got 4\ncancelled readers, then got 5";
+    let src = include_str!("parallel/sockets.mz");
+    let (code, out, err) = run("sockets", src);
+    assert_eq!(out.trim(), want, "exit {code}: {err}");
+    let p = write_prog("sockets_det", src);
+    for b in backends() {
+        let mut c = command(b, &p);
+        c.env("MIZAN_SCHEDULE", "deterministic");
+        let (code, got, err) = loopback::out(c);
+        assert_eq!(got.trim(), want, "{b:?}, deterministic: exit {code}: {err}");
+    }
+}
+
+#[test]
 fn udp_round_trip() {
     let (code, out, err) = run(
         "udp",

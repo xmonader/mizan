@@ -2,13 +2,14 @@
 //! `TcpStream` and `UdpSocket`.
 //!
 //! Every socket is non-blocking. An operation that would block parks its task in the
-//! deterministic scheduler with a short wake-up time (`Wait::until`, backing off from 0.2 ms
-//! to about 13 ms) and retries when it runs again, so other tasks run meanwhile. Because such a
-//! wait has a wake-up time, tasks that all wait on I/O are never reported as a deadlock.
-//! `connect` (name resolution plus the TCP handshake) runs on a helper OS thread whose result
-//! the task polls the same way.
+//! deterministic scheduler until the socket is ready (`Wait::io`) and then retries, so other
+//! tasks run meanwhile. Tasks that wait on I/O are never reported as a deadlock. `connect`
+//! (name resolution plus the TCP handshake) runs on a helper OS thread that raises a signal
+//! the task waits for in the same way.
 use super::*;
+use crate::iowait::{self, Fd};
 use crate::net::{split_addr, NetObj, Obj, Policy};
+use crate::sched::Wait;
 use std::io::{ErrorKind, Read};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 
@@ -85,7 +86,6 @@ fn text<'a>(b: &[u8]) -> Value<'a> {
 
 /// Retry state of one blocking operation.
 pub(super) struct Poll {
-    pub(super) tries: u32,
     pub(super) deadline: Option<Instant>,
     /// The socket's deadline: it ends an operation even while the socket has data.
     pub(super) hard: Option<Instant>,
@@ -95,11 +95,11 @@ impl Poll {
     pub(super) fn new(o: &NetObj) -> Poll {
         let hard = o.deadline.get();
         let op = o.timeout.get().map(|d| Instant::now() + d);
-        Poll { tries: 0, deadline: [op, hard].into_iter().flatten().min(), hard }
+        Poll { deadline: [op, hard].into_iter().flatten().min(), hard }
     }
 
     pub(super) fn until(end: Instant) -> Poll {
-        Poll { tries: 0, deadline: Some(end), hard: Some(end) }
+        Poll { deadline: Some(end), hard: Some(end) }
     }
 
     pub(super) fn expired(&self) -> bool {
@@ -111,17 +111,27 @@ impl Poll {
 pub(super) type Step<'a, T> = R<'a, Result<T, Value<'a>>>;
 
 impl<'a> Interp<'a> {
-    /// Park this task briefly. `Ok(false)` when the operation's timeout has passed.
-    pub(super) fn io_pause(&mut self, what: &str, p: &mut Poll, span: Span) -> R<'a, bool> {
-        let now = Instant::now();
-        if p.deadline.is_some_and(|d| now >= d) {
+    /// Park this task until `fd` is ready to be read (or written, with `write`). `Ok(false)`
+    /// when the operation's timeout has passed.
+    pub(super) fn io_pause(&mut self, what: &str, fd: Fd, write: bool, p: &mut Poll, span: Span) -> R<'a, bool> {
+        if p.deadline.is_some_and(|d| Instant::now() >= d) {
             return Ok(false);
         }
-        let step = Duration::from_micros(200u64 << p.tries.min(6));
-        p.tries += 1;
-        let until = p.deadline.map_or(now + step, |d| d.min(now + step));
-        self.block_on(format!("wait for {what} (I/O)"), Vec::new(), Some(until), span)?;
+        self.block_for(Wait { what: format!("wait for {what} (I/O)"), keys: Vec::new(), until: p.deadline, io: Some((fd, write)) }, span)?;
         Ok(true)
+    }
+
+    /// Wake the tasks that wait for `o`'s socket, which is about to be closed or taken over.
+    pub(super) fn forget_socket(&self, o: &NetObj) {
+        let fd = match &o.obj {
+            Obj::Listener(l) | Obj::TlsListener(l, _) => l.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
+            Obj::Stream(s, _) => s.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
+            Obj::Udp(u, _) => u.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
+            Obj::Tls(..) | Obj::Cap(_) => None,
+        };
+        if let Some(fd) = fd {
+            self.sched.wake_fd(fd);
+        }
     }
 
     fn count_arg(&self, v: &Value<'a>, span: Span) -> R<'a, usize> {
@@ -199,14 +209,17 @@ impl<'a> Interp<'a> {
                 Value::Duration(START.get_or_init(Instant::now).elapsed().as_millis() as i64)
             }
             (Obj::Listener(l), "sock_close") => {
+                self.forget_socket(o);
                 l.borrow_mut().take();
                 Value::Unit
             }
             (Obj::Stream(s, _), "sock_close") => {
+                self.forget_socket(o);
                 s.borrow_mut().take();
                 Value::Unit
             }
             (Obj::Udp(u, _), "sock_close") => {
+                self.forget_socket(o);
                 u.borrow_mut().take();
                 Value::Unit
             }
@@ -320,6 +333,10 @@ impl<'a> Interp<'a> {
             return Ok(Err(denied(addr, p)));
         }
         let (tx, rx) = std::sync::mpsc::channel();
+        let (done, signal) = match iowait::signal() {
+            Ok(x) => x,
+            Err(e) => return Ok(Err(io_err(addr, &e))),
+        };
         let a = addr.to_string();
         std::thread::spawn(move || {
             let r = (|| {
@@ -333,15 +350,16 @@ impl<'a> Interp<'a> {
                 Err(last)
             })();
             let _ = tx.send(r);
+            done.raise();
         });
         // The limit bounds the whole of it, name resolution included.
-        let mut poll = Poll { tries: 0, deadline: Instant::now().checked_add(limit), hard: None };
+        let mut poll = Poll { deadline: Instant::now().checked_add(limit), hard: None };
         loop {
             match rx.try_recv() {
                 Ok(Ok(s)) => return Ok(Ok(s)),
                 Ok(Err(e)) => return Ok(Err(io_err(addr, &e))),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    if !self.io_pause(&format!("connect to {addr}"), &mut poll, span)? {
+                    if !self.io_pause(&format!("connect to {addr}"), signal.fd(), false, &mut poll, span)? {
                         return Ok(Err(timed_out(addr)));
                     }
                 }
@@ -361,14 +379,14 @@ impl<'a> Interp<'a> {
             if p.expired() {
                 return Ok(Err(timed_out("accept")));
             }
-            let r = match l.borrow().as_ref() {
+            let (r, fd) = match l.borrow().as_ref() {
                 None => return Ok(Err(closed())),
-                Some(x) => x.accept(),
+                Some(x) => (x.accept(), iowait::fd(x)),
             };
             match r {
                 Ok((s, _)) => return Ok(Ok(s)),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    if !self.io_pause("accept a TCP connection", &mut p, span)? {
+                    if !self.io_pause("accept a TCP connection", fd, false, &mut p, span)? {
                         return Ok(Err(timed_out("accept")));
                     }
                 }
@@ -405,9 +423,9 @@ impl<'a> Interp<'a> {
             if p.expired() {
                 return Ok(Err(timed_out("read")));
             }
-            let r = match s.borrow_mut().as_mut() {
+            let (r, fd) = match s.borrow_mut().as_mut() {
                 None => return Ok(Err(closed())),
-                Some(x) => x.read(&mut tmp),
+                Some(x) => (x.read(&mut tmp), iowait::fd(x)),
             };
             match r {
                 Ok(n) => {
@@ -415,7 +433,7 @@ impl<'a> Interp<'a> {
                     return Ok(Ok(n));
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    if !self.io_pause("read from a TCP stream", p, span)? {
+                    if !self.io_pause("read from a TCP stream", fd, false, p, span)? {
                         return Ok(Err(timed_out("read")));
                     }
                 }
@@ -469,15 +487,15 @@ impl<'a> Interp<'a> {
             if p.expired() {
                 return Ok(Err(timed_out("write")));
             }
-            let r = match s.borrow_mut().as_mut() {
+            let (r, fd) = match s.borrow_mut().as_mut() {
                 None => return Ok(Err(closed())),
-                Some(x) => x.write(&data[at..]),
+                Some(x) => (x.write(&data[at..]), iowait::fd(x)),
             };
             match r {
                 Ok(0) => return Ok(Err(closed())),
                 Ok(n) => at += n,
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    if !self.io_pause("write to a TCP stream", &mut p, span)? {
+                    if !self.io_pause("write to a TCP stream", fd, true, &mut p, span)? {
                         return Ok(Err(timed_out("write")));
                     }
                 }
@@ -492,14 +510,14 @@ impl<'a> Interp<'a> {
         let Obj::Udp(u, _) = &o.obj else { return Ok(closed()) };
         let mut p = Poll::new(o);
         loop {
-            let r = match u.borrow().as_ref() {
+            let (r, fd) = match u.borrow().as_ref() {
                 None => return Ok(closed()),
-                Some(x) => x.send_to(data, to),
+                Some(x) => (x.send_to(data, to), iowait::fd(x)),
             };
             match r {
                 Ok(n) => return Ok(ok(Value::Int(n as i64))),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    if !self.io_pause("send a UDP datagram", &mut p, span)? {
+                    if !self.io_pause("send a UDP datagram", fd, true, &mut p, span)? {
                         return Ok(timed_out("send_to"));
                     }
                 }
@@ -514,9 +532,9 @@ impl<'a> Interp<'a> {
         let mut p = Poll::new(o);
         let mut buf = vec![0u8; n];
         loop {
-            let r = match u.borrow().as_ref() {
+            let (r, fd) = match u.borrow().as_ref() {
                 None => return Ok(closed()),
-                Some(x) => x.recv_from(&mut buf),
+                Some(x) => (x.recv_from(&mut buf), iowait::fd(x)),
             };
             match r {
                 Ok((k, from)) => {
@@ -525,7 +543,7 @@ impl<'a> Interp<'a> {
                     return Ok(ok(Value::Record(Rc::new(Rec { name: "Datagram".into(), fields }))));
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    if !self.io_pause("receive a UDP datagram", &mut p, span)? {
+                    if !self.io_pause("receive a UDP datagram", fd, false, &mut p, span)? {
                         return Ok(timed_out("recv_from"));
                     }
                 }

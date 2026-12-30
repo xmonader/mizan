@@ -136,11 +136,13 @@ capability and its policy, TCP listeners and streams (with the read-ahead buffer
 `read_line` uses), UDP sockets, timeouts, and the same error values. Error texts follow Rust's
 `std::io::Error` display (`Address already in use (os error 98)`) and addresses Rust's
 `SocketAddr` display, so a native program prints what `mizan run` prints. Every socket is
-non-blocking; an operation that would block parks its task in the scheduler with a wake-up time,
-backing off from 0.2 ms to about 13 ms, exactly as the interpreter does, so tasks that all wait on
-I/O are never reported as a deadlock. In the parallel schedule a parked task frees its worker
-thread for other tasks, as any blocked task does. `connect` (name resolution plus the handshake) runs on a
-helper thread that the task polls. `std.http` is Mizan code and needs nothing more.
+non-blocking; an operation that would block parks its task until the descriptor is ready, as the
+interpreter does, so tasks that wait on I/O are never reported as a deadlock. The waiting itself
+is in `src/conc.c`: `epoll` on Linux, `poll` elsewhere (and on Linux with `-DMZ_NO_EPOLL`). In
+the parallel schedule a parked task frees its worker thread for other tasks, as any blocked task
+does, and one idle worker waits for all descriptors. `connect` (name resolution plus the
+handshake) runs on a helper thread that closes a pipe the task waits on. `std.http` is Mizan code
+and needs nothing more.
 
 TLS (`src/tls.c`) uses the interpreter's TLS engine, `crates/mizan-tls`, through a small C
 interface (`crates/mizan-codegen-c/tls/capi.rs`). The build script of `mizan-codegen-c` compiles

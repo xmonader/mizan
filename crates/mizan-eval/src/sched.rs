@@ -14,16 +14,22 @@
 //! A change that may unblock others (a send, a receive, a close, a task finishing) moves the tasks
 //! waiting on that channel or task to the back of the ready queue; they re-check their condition
 //! when they run. So a program always runs the same interleaving. When no task can run and none
-//! waits for a timeout, the program is deadlocked: every waiting task is woken with an error that
-//! lists each task and what it waits on.
+//! waits for a timeout or a descriptor, the program is deadlocked: every waiting task is woken
+//! with an error that lists each task and what it waits on.
+//!
+//! A task that waits for a socket or standard input names the descriptor. When no task can run,
+//! the baton's holder sleeps in `poll` until one is ready or the earliest timeout; while other
+//! tasks run, readiness is checked once the tasks that were ready at the last check have had
+//! their turn, and no more often than [`iowait::pause`]. What `poll` reports runs in task order.
 //!
 //! Interpreter values use `Rc` and `RefCell`. They are only ever touched by the thread that holds
 //! the baton, and the baton is handed over through the mutex below, which orders every access of
 //! one thread before every access of the next; that is what makes sharing them across these
 //! threads sound.
 use std::collections::{BTreeMap, VecDeque};
+use crate::iowait::{self, Fd};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Wait keys at or above this value name tasks (`TASK_KEY + id`); below it, channels.
 pub const TASK_KEY: u64 = 1 << 40;
@@ -35,6 +41,8 @@ pub struct Wait {
     pub keys: Vec<u64>,
     /// Wake up at this time even if nothing happened (`select` with `after`).
     pub until: Option<Instant>,
+    /// Wake up when this descriptor is ready to be read (`false`) or written (`true`).
+    pub io: Option<(Fd, bool)>,
 }
 
 struct Task {
@@ -52,6 +60,9 @@ struct St {
     next_task: usize,
     deadlock: Option<String>,
     next_chan: u64,
+    /// Switches to go before the descriptors are looked at again, and when they last were.
+    io_round: usize,
+    io_last: Instant,
 }
 
 pub struct Sched {
@@ -72,7 +83,7 @@ pub fn is_cancel(message: &str) -> bool {
 impl Sched {
     pub fn new() -> Arc<Sched> {
         let main = Task { name: "main".into(), wait: None, cancelled: None };
-        let st = St { running: 0, ready: VecDeque::new(), tasks: BTreeMap::from([(0, main)]), next_task: 1, deadlock: None, next_chan: 1 };
+        let st = St { running: 0, ready: VecDeque::new(), tasks: BTreeMap::from([(0, main)]), next_task: 1, deadlock: None, next_chan: 1, io_round: 0, io_last: Instant::now() };
         Arc::new(Sched { st: Mutex::new(st), cv: Condvar::new() })
     }
 
@@ -203,6 +214,32 @@ impl Sched {
         }
     }
 
+    /// `fd` is about to be closed, or what was waited for has been taken: the tasks waiting for
+    /// it run again.
+    pub fn wake_fd(&self, fd: Fd) {
+        let mut g = self.lock();
+        let g = &mut *g;
+        for (&i, t) in &mut g.tasks {
+            if t.wait.as_ref().and_then(|w| w.io).is_some_and(|(x, _)| x == fd) {
+                t.wait = None;
+                g.ready.push_back(i);
+            }
+        }
+    }
+
+    /// Make the tasks whose descriptor is ready runnable, waiting at most `timeout` for one.
+    fn poll(st: &mut St, timeout: Option<Duration>) {
+        let (ids, fds): (Vec<usize>, Vec<(Fd, bool)>) = st.tasks.iter().filter_map(|(&i, t)| Some((i, t.wait.as_ref()?.io?))).unzip();
+        for (i, ready) in ids.into_iter().zip(iowait::ready(&fds, timeout)) {
+            if let Some(t) = st.tasks.get_mut(&i).filter(|_| ready) {
+                t.wait = None;
+                st.ready.push_back(i);
+            }
+        }
+        st.io_round = st.ready.len();
+        st.io_last = Instant::now();
+    }
+
     /// Hand the baton to the next runnable task. The caller is blocked or finished.
     fn next<'g>(&self, mut g: MutexGuard<'g, St>) -> MutexGuard<'g, St> {
         loop {
@@ -214,12 +251,25 @@ impl Sched {
                     st.ready.push_back(i);
                 }
             }
+            let waiting_io = st.tasks.values().filter(|t| t.wait.as_ref().is_some_and(|w| w.io.is_some())).count();
+            if waiting_io > 0 && !st.ready.is_empty() {
+                if st.io_round > 0 {
+                    st.io_round -= 1;
+                } else if now.duration_since(st.io_last) >= iowait::pause(waiting_io) {
+                    Self::poll(st, Some(Duration::ZERO));
+                }
+            }
             if let Some(n) = g.ready.pop_front() {
                 g.running = n;
                 self.cv.notify_all();
                 return g;
             }
-            if let Some(u) = g.tasks.values().filter_map(|t| t.wait.as_ref().and_then(|w| w.until)).min() {
+            let earliest = g.tasks.values().filter_map(|t| t.wait.as_ref().and_then(|w| w.until)).min();
+            if waiting_io > 0 {
+                Self::poll(&mut g, earliest.map(|u| u.saturating_duration_since(now)));
+                continue;
+            }
+            if let Some(u) = earliest {
                 let d = u.saturating_duration_since(now);
                 g = self.cv.wait_timeout(g, d).map(|r| r.0).unwrap_or_else(|e| e.into_inner().0);
                 continue;

@@ -23,7 +23,11 @@
  * scope and actor state; Mizan code runs without it. Values that cross between tasks (spawned
  * closures, sent values, actor messages and replies, task results) are marked shared first
  * (`mz_share`), which makes their reference counts atomic. Deadlock is detected when no worker
- * runs a task, nothing is ready and nothing waits for a timeout.
+ * runs a task, nothing is ready and nothing waits for a timeout or a descriptor.
+ *
+ * Sockets and standard input are non-blocking. A task that would block records the descriptor and
+ * the direction it waits for ("waiting for descriptors", below) and runs again when `poll` says
+ * the descriptor is ready, its deadline passes or another task closes it.
  *
  * Panics inside tasks, scope bodies and actor handlers are caught with `setjmp`/`longjmp`
  * (`MzCatch`); a caught panic is its rendered text, re-raised unchanged where the interpreter
@@ -102,6 +106,17 @@ static void *mz_ctx_init(char *stack, size_t size, void (*fn)(intptr_t), intptr_
 #include <unistd.h>
 #endif
 #include <time.h>
+#if !defined(__wasm__) && (defined(__unix__) || defined(__APPLE__))
+#define MZ_IOWAIT 1
+#include <fcntl.h>
+#include <poll.h>
+/* `poll` works everywhere; on Linux `epoll` keeps the cost of a wait independent of how many
+ * tasks wait. MZ_NO_EPOLL builds the portable form there too. */
+#if defined(__linux__) && !defined(MZ_NO_EPOLL)
+#define MZ_EPOLL 1
+#include <sys/epoll.h>
+#endif
+#endif
 #if defined(__SANITIZE_THREAD__)
 #define MZ_TSAN 1
 #elif defined(__has_feature)
@@ -225,6 +240,10 @@ typedef struct MzTask {
     int64_t *keys;
     int nkeys;
     int64_t until; /* monotonic ns, or -1 */
+    int io_fd;     /* the descriptor it waits for, or -1 */
+    short io_events;
+    uint64_t io_gen; /* tells one wait from the next */
+    struct MzTask *io_next; /* epoll: the next task waiting for the same descriptor */
     V fn, result;
     V *held; /* what a task cancelled before it started drops (mz_unstarted) */
     char *panic; /* rendered panic text; of an isolated task only one that is not contained */
@@ -270,6 +289,11 @@ static int64_t mz_next_chan = 1, mz_next_actor = 1;
 static _Thread_local int mz_hdepth;
 static int mz_par = -1; /* -1 until the first scope or channel; then 0 deterministic, 1 parallel */
 static int mz_ntimed;   /* waiting tasks with a deadline */
+static int mz_nio;      /* waiting tasks with a descriptor */
+#ifdef MZ_EPOLL
+static MzTask **mz_fdw; /* by descriptor: the tasks that wait for it */
+static int mz_fdcap;
+#endif
 
 /* ---------- the parallel schedule's lock and workers ---------- */
 #ifdef MZ_THREADS
@@ -280,7 +304,7 @@ static void mz_unlock(void) { if (mz_par > 0 && --mz_lockn == 0) pthread_mutex_u
 /* A panic leaves every locked region: catchers are only set where the lock is not held. */
 static void mz_unlock_all(void) { if (mz_lockn) { mz_lockn = 0; pthread_mutex_unlock(&mz_lk); } }
 typedef struct MzWorker {
-    int id, sleeping;
+    int id, sleeping; /* idle: on `cv`, or in `poll` if it is `mz_poller` */
     pthread_cond_t cv;
     MzRing rq;      /* tasks started here and ready again */
     MzCtx sched;
@@ -292,6 +316,27 @@ static int mz_nwk;
 static _Thread_local MzWorker *mz_w;
 static MzRing mz_nq; /* tasks not started yet, for any worker */
 static int mz_nrun, mz_nready;
+/* At most one idle worker waits in `poll` for the descriptors; a byte in the pipe ends its wait. */
+static MzWorker *mz_poller;
+static int mz_kicked, mz_wpipe[2] = {-1, -1};
+static int64_t mz_poll_until; /* when the poller wakes by itself, or -1 */
+static void mz_kick(void) {
+    if (!mz_poller || mz_kicked) return;
+    mz_kicked = 1;
+    ssize_t k = write(mz_wpipe[1], "", 1);
+    (void)k;
+}
+static void mz_worker_wake(MzWorker *w) {
+    if (!w->sleeping) return;
+    w->sleeping = 0;
+    if (w == mz_poller) mz_kick(); else pthread_cond_signal(&w->cv);
+}
+/* Wake one idle worker, leaving the poller to its descriptors if another can go. */
+static void mz_wake_one(void) {
+    for (int k = 0; k < mz_nwk; k++)
+        if (mz_wk[k]->sleeping && mz_wk[k] != mz_poller) { mz_worker_wake(mz_wk[k]); return; }
+    if (mz_poller) mz_worker_wake(mz_poller);
+}
 #else
 static void mz_lock(void) {}
 static void mz_unlock(void) {}
@@ -452,7 +497,7 @@ static MzTask *mz_task_new(char *name) {
     }
     MzTask *t = mz_galloc(sizeof *t);
     memset(t, 0, sizeof *t);
-    t->id = mz_next_task++; t->name = name; t->until = -1; t->fn = MZ_UNIT; t->result = MZ_UNIT; t->worker = -1;
+    t->id = mz_next_task++; t->name = name; t->until = -1; t->io_fd = -1; t->fn = MZ_UNIT; t->result = MZ_UNIT; t->worker = -1;
     mz_tk[mz_ntk++] = t;
     return t;
 }
@@ -486,7 +531,7 @@ static void mz_ready(int i) {
         MzWorker *w = mz_wk[mz_task(i)->worker];
         mz_ring_back(&w->rq, i);
         mz_nready++;
-        if (w->sleeping) { w->sleeping = 0; pthread_cond_signal(&w->cv); }
+        mz_worker_wake(w);
         return;
     }
 #endif
@@ -507,6 +552,15 @@ static void mz_switch(int to) {
 }
 static void mz_clear_wait(MzTask *t) {
     if (t->waiting && t->until >= 0) mz_ntimed--;
+    if (t->waiting && t->io_fd >= 0) {
+        mz_nio--;
+#ifdef MZ_EPOLL
+        MzTask **p = &mz_fdw[t->io_fd];
+        while (*p != t) p = &(*p)->io_next;
+        *p = t->io_next;
+#endif
+    }
+    t->io_fd = -1;
     t->waiting = 0; free(t->what); t->what = NULL; free(t->keys); t->keys = NULL; t->nkeys = 0; t->until = -1;
 }
 static void mz_wake(int64_t key) {
@@ -545,6 +599,178 @@ static int mz_deadlock_wake(void) {
     for (int i = 0; i < mz_ntk; i++)
         if (mz_tk[i]->waiting) { mz_clear_wait(mz_tk[i]); mz_ready(mz_tk[i]->id); }
     return 1;
+}
+
+/* ---------- waiting for descriptors ----------
+ * The same order as the interpreter's scheduler (`sched.rs`): when nothing can run, the thread
+ * sleeps in `poll` until a descriptor is ready or the earliest deadline; while other tasks run,
+ * readiness is checked once the tasks that were ready at the last check have had their turn, and
+ * no more often than a pause that grows with the number of descriptors, so `poll` stays a small
+ * part of the time. The lock is held. */
+#ifdef MZ_IOWAIT
+static uint64_t mz_io_gen;
+static int mz_io_round;
+static int64_t mz_io_last;
+static int mz_io_due(int64_t now) {
+    if (mz_io_round > 0) { mz_io_round--; return 0; }
+#ifdef MZ_EPOLL
+    return now - mz_io_last >= 20000;
+#else
+    return now - mz_io_last >= 20000 + 1000 * (int64_t)mz_nio;
+#endif
+}
+static int mz_io_timeout(int64_t until) {
+    if (until < 0) return -1;
+    int64_t d = until - mz_now_ns();
+    if (d <= 0) return 0;
+    d = (d - 1) / 1000000 + 1;
+    return d > 1000000000 ? 1000000000 : (int)d;
+}
+/* A wait that may sleep releases the parallel schedule's lock. */
+static void mz_io_release(int ms) {
+#ifdef MZ_THREADS
+    if (mz_par > 0 && ms) pthread_mutex_unlock(&mz_lk);
+#else
+    (void)ms;
+#endif
+}
+static void mz_io_acquire(int ms) {
+#ifdef MZ_THREADS
+    if (mz_par > 0 && ms) pthread_mutex_lock(&mz_lk);
+#else
+    (void)ms;
+#endif
+}
+static void mz_io_checked(void) {
+#ifdef MZ_THREADS
+    mz_io_round = mz_par > 0 ? mz_nready : mz_rq.len;
+#else
+    mz_io_round = mz_rq.len;
+#endif
+    mz_io_last = mz_now_ns();
+}
+
+#ifdef MZ_EPOLL
+/* Every descriptor in the set is armed for one event (`EPOLLONESHOT`) covering what its waiting
+ * tasks want; a wait that ends otherwise leaves it armed, and the event then finds nobody. The
+ * wake-up pipe stays armed. */
+static int mz_ep = -1;
+static int mz_ep_fd(void) {
+    if (mz_ep < 0) {
+        mz_ep = epoll_create1(EPOLL_CLOEXEC);
+        if (mz_ep < 0) { fflush(stdout); fputs("error: cannot make the scheduler's epoll set\n", stderr); exit(2); }
+    }
+    return mz_ep;
+}
+/* 0 if the descriptor cannot be waited for (a file, or it is closed). */
+static int mz_ep_arm(int fd) {
+    struct epoll_event e = {EPOLLONESHOT, {0}};
+    for (MzTask *t = mz_fdw[fd]; t; t = t->io_next) e.events |= t->io_events & POLLIN ? EPOLLIN : EPOLLOUT;
+    e.data.fd = fd;
+    int ep = mz_ep_fd();
+    return !epoll_ctl(ep, EPOLL_CTL_MOD, fd, &e) || (errno == ENOENT && !epoll_ctl(ep, EPOLL_CTL_ADD, fd, &e));
+}
+static void mz_io_watch(MzTask *t) {
+    int fd = t->io_fd;
+    if (fd >= mz_fdcap) {
+        int nc = mz_fdcap ? mz_fdcap : 64;
+        while (nc <= fd) nc *= 2;
+        mz_fdw = mz_grealloc(mz_fdw, sizeof *mz_fdw * (size_t)nc);
+        memset(mz_fdw + mz_fdcap, 0, sizeof *mz_fdw * (size_t)(nc - mz_fdcap));
+        mz_fdcap = nc;
+    }
+    t->io_next = mz_fdw[fd];
+    mz_fdw[fd] = t;
+    if (!mz_ep_arm(fd)) { mz_clear_wait(t); mz_ready(t->id); }
+}
+static int mz_by_id(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+/* Wait until `until` (-1: for ever; 0: not at all) for a descriptor. */
+static void mz_io_poll(int64_t until) {
+    struct epoll_event ev[64];
+    int ms = mz_io_timeout(until), ep = mz_ep_fd();
+    mz_io_release(ms);
+    int r = epoll_wait(ep, ev, 64, ms);
+    mz_io_acquire(ms);
+    /* the tasks that can go on, in the order of the interpreter's scheduler: by task */
+    int *who = NULL, n = 0, cap = 0;
+    for (int i = 0; i < r; i++) {
+        int fd = ev[i].data.fd;
+        if (fd < 0 || fd >= mz_fdcap) continue;
+        uint32_t got = ev[i].events;
+        for (MzTask *t = mz_fdw[fd]; t; t = t->io_next) {
+            if (!(got & (EPOLLERR | EPOLLHUP)) && !(got & (t->io_events & POLLIN ? EPOLLIN : EPOLLOUT))) continue;
+            if (n == cap) { cap = cap ? cap * 2 : 16; who = mz_grealloc(who, sizeof *who * (size_t)cap); }
+            who[n++] = t->id;
+        }
+    }
+    if (n > 1) qsort(who, (size_t)n, sizeof *who, mz_by_id);
+    for (int i = 0; i < n; i++) { MzTask *t = mz_task(who[i]); mz_clear_wait(t); mz_ready(t->id); }
+    free(who);
+    /* what still has waiting tasks is armed again */
+    for (int i = 0; i < r; i++) {
+        int fd = ev[i].data.fd;
+        if (fd >= 0 && fd < mz_fdcap && mz_fdw[fd]) mz_ep_arm(fd);
+    }
+    mz_io_checked();
+}
+#else
+static struct pollfd *mz_pfd;
+static struct { int id; uint64_t gen; } *mz_pwho;
+static int mz_pcap;
+/* `poll`'s list: the wake-up pipe (parallel schedule), then one entry per waiting task. */
+static int mz_io_gather(void) {
+    if (mz_nio + 1 > mz_pcap) {
+        mz_pcap = (mz_nio + 1) * 2;
+        mz_pfd = mz_grealloc(mz_pfd, sizeof *mz_pfd * (size_t)mz_pcap);
+        mz_pwho = mz_grealloc(mz_pwho, sizeof *mz_pwho * (size_t)mz_pcap);
+    }
+    int n = 0;
+#ifdef MZ_THREADS
+    if (mz_par > 0) { mz_pfd[0] = (struct pollfd){mz_wpipe[0], POLLIN, 0}; mz_pwho[0].id = -1; n = 1; }
+#endif
+    for (int i = 0; i < mz_ntk; i++) {
+        MzTask *t = mz_tk[i];
+        if (!t->waiting || t->io_fd < 0) continue;
+        mz_pfd[n] = (struct pollfd){t->io_fd, t->io_events, 0};
+        mz_pwho[n].id = t->id; mz_pwho[n].gen = t->io_gen;
+        n++;
+    }
+    return n;
+}
+static void mz_io_watch(MzTask *t) {
+    (void)t;
+#ifdef MZ_THREADS
+    mz_kick(); /* the list of a `poll` under way lacks this descriptor */
+#endif
+}
+/* Wait until `until` (-1: for ever; 0: not at all) for a descriptor. */
+static void mz_io_poll(int64_t until) {
+    int n = mz_io_gather();
+    int ms = mz_io_timeout(until);
+    mz_io_release(ms);
+    int r = poll(mz_pfd, (nfds_t)n, ms);
+    mz_io_acquire(ms);
+    for (int i = 0; i < n && r > 0; i++) {
+        if (!mz_pfd[i].revents || mz_pwho[i].id < 0) continue;
+        MzTask *t = mz_task(mz_pwho[i].id);
+        /* unless its wait ended while the lock was released */
+        if (t && t->waiting && t->io_gen == mz_pwho[i].gen) { mz_clear_wait(t); mz_ready(t->id); }
+    }
+    mz_io_checked();
+}
+#endif
+#endif
+/* `fd` is about to be closed, or to change owners: the tasks waiting for it run again and see
+ * that (the lock is held). */
+static void mz_io_forget(int fd) {
+    for (int i = 0; i < mz_ntk && mz_nio; i++)
+        if (mz_tk[i]->waiting && mz_tk[i]->io_fd == fd) { mz_clear_wait(mz_tk[i]); mz_ready(mz_tk[i]->id); }
+#ifdef MZ_EPOLL
+    if (mz_ep >= 0) epoll_ctl(mz_ep, EPOLL_CTL_DEL, fd, NULL);
+#elif defined(MZ_THREADS)
+    /* a `poll` under way keeps a closed socket open until it returns */
+    mz_kick();
+#endif
 }
 
 #ifdef MZ_THREADS
@@ -606,20 +832,42 @@ static void mz_skip_task(int id) {
     t->done = 1;
     mz_wake(MZ_TASK_KEY + id);
 }
-/* A worker's scheduler: run what is ready here, else start a new task, else sleep. */
+/* A worker's scheduler: run what is ready here, else start a new task, else sleep, one idle
+ * worker in `poll` when tasks wait for descriptors. */
 static void mz_wloop(MzWorker *w) {
     pthread_mutex_lock(&mz_lk);
     for (;;) {
         if (mz_ntimed) mz_expire(mz_now_ns());
+#ifdef MZ_IOWAIT
+        if (mz_nio && !mz_poller && (w->rq.len || mz_nq.len) && mz_io_due(mz_now_ns())) mz_io_poll(0);
+#endif
         int id = -1;
         if (w->rq.len) id = mz_ring_pop(&w->rq);
         else if (mz_nq.len) id = mz_ring_pop(&mz_nq);
         if (id >= 0 && !mz_task(id)->started && mz_task(id)->cancelled && mz_holds_nothing(mz_task(id))) { mz_nready--; mz_skip_task(id); continue; }
-        if (id >= 0) { mz_nready--; mz_run_task(w, id); continue; }
-        if (!mz_nrun && !mz_nready && !mz_ntimed && mz_deadlock_wake()) continue;
+        if (id >= 0) {
+            mz_nready--;
+            /* this worker is busy now: another idle one takes over the descriptors */
+            if (mz_nio && !mz_poller) mz_wake_one();
+            mz_run_task(w, id);
+            continue;
+        }
+        if (!mz_nrun && !mz_nready && !mz_ntimed && !mz_nio && mz_deadlock_wake()) continue;
         w->sleeping = 1;
         mz_out_flush(0); /* what was printed is seen before a wait */
         int64_t u = mz_earliest();
+#ifdef MZ_IOWAIT
+        if (mz_nio && !mz_poller) {
+            mz_poller = w;
+            mz_kicked = 0;
+            mz_poll_until = u;
+            mz_io_poll(u);
+            mz_poller = NULL;
+            if (mz_kicked) { char c[16]; while (read(mz_wpipe[0], c, sizeof c) > 0) {} mz_kicked = 0; }
+            w->sleeping = 0;
+            continue;
+        }
+#endif
         if (u >= 0) {
             struct timespec ts = {(time_t)(u / 1000000000), (long)(u % 1000000000)};
             pthread_cond_timedwait(&w->cv, &mz_lk, &ts);
@@ -648,6 +896,17 @@ static void mz_par_init(void) {
     int n = (int)mz_par_threads();
     if (n > 1024) n = 1024;
     mz_wk = mz_galloc(sizeof *mz_wk * (size_t)n);
+#ifdef MZ_IOWAIT
+    if (pipe(mz_wpipe) != 0) { fflush(stdout); fputs("error: cannot make the scheduler's wake-up pipe\n", stderr); exit(2); }
+    for (int i = 0; i < 2; i++) {
+        fcntl(mz_wpipe[i], F_SETFL, O_NONBLOCK);
+        fcntl(mz_wpipe[i], F_SETFD, FD_CLOEXEC);
+    }
+#ifdef MZ_EPOLL
+    struct epoll_event we = {EPOLLIN, {.fd = -1}};
+    epoll_ctl(mz_ep_fd(), EPOLL_CTL_ADD, mz_wpipe[0], &we);
+#endif
+#endif
     pthread_condattr_t ca;
     pthread_condattr_init(&ca);
     pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
@@ -710,8 +969,18 @@ static void mz_next(void) {
     for (;;) {
         int64_t now = mz_now_ns();
         mz_expire(now);
+#ifdef MZ_IOWAIT
+        if (mz_nio && mz_rq.len && mz_io_due(now)) mz_io_poll(0);
+#endif
         if (mz_rq.len) { mz_switch(mz_ring_pop(&mz_rq)); return; }
         int64_t u = mz_earliest();
+#ifdef MZ_IOWAIT
+        if (mz_nio) {
+            mz_out_flush(0); /* what was printed is seen before a wait */
+            mz_io_poll(u);
+            continue;
+        }
+#endif
         if (u >= 0) {
             int64_t d = u - now;
             struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
@@ -728,8 +997,7 @@ static const char *mz_start(int child) {
     if (mz_par > 0) {
         mz_ring_back(&mz_nq, child);
         mz_nready++;
-        for (int k = 0; k < mz_nwk; k++)
-            if (mz_wk[k]->sleeping) { mz_wk[k]->sleeping = 0; pthread_cond_signal(&mz_wk[k]->cv); break; }
+        mz_wake_one();
         return mz_outcome(me);
     }
 #endif
@@ -744,14 +1012,30 @@ static void mz_set_wait(char *what, int64_t *keys, int n, int64_t until) {
     t->keys = mz_galloc(sizeof(int64_t) * (size_t)(n ? n : 1));
     if (n) memcpy(t->keys, keys, sizeof(int64_t) * (size_t)n);
 }
-static const char *mz_block(char *what, int64_t *keys, int n, int64_t until) {
+/* Block until woken, `until`, or `fd` (if not -1) is ready for `events`. */
+static const char *mz_block_fd(char *what, int64_t *keys, int n, int64_t until, int fd, int events) {
     int me = mz_run_id;
     const char *e = mz_outcome(me);
     if (e) { free(what); return e; }
     mz_set_wait(what, keys, n, until);
+#if defined(MZ_IOWAIT)
+    if (fd >= 0) {
+        MzTask *t = mz_task(me);
+        t->io_fd = fd; t->io_events = (short)events; t->io_gen = ++mz_io_gen;
+        mz_nio++;
+        mz_io_watch(t);
+    }
+#ifdef MZ_THREADS
+    /* the poller sleeps past this deadline */
+    if (mz_poller && until >= 0 && (mz_poll_until < 0 || until < mz_poll_until)) mz_kick();
+#endif
+#else
+    (void)fd; (void)events;
+#endif
     mz_next();
     return mz_outcome(me);
 }
+static const char *mz_block(char *what, int64_t *keys, int n, int64_t until) { return mz_block_fd(what, keys, n, until, -1, 0); }
 static void mz_block_on(char *what, int64_t *keys, int n, int64_t until, const char *site) {
     if (mz_hdepth > 0) {
         MzSB b; sb_ginit(&b);

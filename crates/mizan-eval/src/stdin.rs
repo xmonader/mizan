@@ -3,9 +3,10 @@
 
 use super::*;
 use super::netcall::Poll;
+use crate::iowait::{self, Raise, Signal};
 use std::io::Read;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// What has been read from standard input and not taken yet: `buf[at..]`. One for the process.
 struct Input {
@@ -15,9 +16,11 @@ struct Input {
     seen: usize,
     /// A read that a thread of its own is doing, so that other tasks run while it waits.
     pending: Option<Receiver<std::io::Result<Vec<u8>>>>,
+    /// Raised by that thread for each read it has done; made at the first one.
+    signal: Option<(Arc<Raise>, Signal)>,
 }
 
-static INPUT: Mutex<Input> = Mutex::new(Input { buf: Vec::new(), at: 0, seen: 0, pending: None });
+static INPUT: Mutex<Input> = Mutex::new(Input { buf: Vec::new(), at: 0, seen: 0, pending: None, signal: None });
 
 impl Input {
     fn take(&mut self, end: usize) -> Vec<u8> {
@@ -39,21 +42,32 @@ impl Input {
                 }
                 self.seen = self.buf.len();
             }
+            if self.signal.is_none() {
+                let (raise, signal) = iowait::signal()?;
+                self.signal = Some((Arc::new(raise), signal));
+            }
+            let Some((raise, signal)) = &self.signal else { continue };
             let rx = self.pending.get_or_insert_with(|| {
                 let (tx, rx) = std::sync::mpsc::channel();
+                let raise = raise.clone();
                 std::thread::spawn(move || {
                     let mut chunk = vec![0; 1 << 16];
                     let r = std::io::stdin().lock().read(&mut chunk).map(|n| {
                         chunk.truncate(n);
                         chunk
                     });
+                    // Raised first, so that whoever receives `r` finds the signal to clear.
+                    raise.raise();
                     let _ = tx.send(r);
                 });
                 rx
             });
             // Data that is there arrives at once; only then is it worth parking.
             let r = match rx.recv_timeout(Duration::from_millis(1)) {
-                Ok(r) => r,
+                Ok(r) => {
+                    signal.clear();
+                    r
+                }
                 Err(RecvTimeoutError::Timeout) => return Ok(None),
                 Err(RecvTimeoutError::Disconnected) => Err(std::io::Error::other("the reading thread failed")),
             };
@@ -85,15 +99,23 @@ impl<'a> Interp<'a> {
         if self.std.borrow().no_stdin {
             return Ok(bytes(Vec::new()));
         }
-        let mut wait = Poll { tries: 0, deadline: None, hard: None };
+        let mut wait = Poll { deadline: None, hard: None };
         loop {
-            let r = INPUT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).poll(line);
+            let (r, fd) = {
+                let mut input = INPUT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let r = input.poll(line);
+                (r, input.signal.as_ref().map_or(0, |(_, s)| s.fd()))
+            };
             match r {
-                Ok(Some(b)) => return Ok(bytes(b)),
+                Ok(Some(b)) => {
+                    // Another task that waits for input has to start the next read itself.
+                    self.sched.wake_fd(fd);
+                    return Ok(bytes(b));
+                }
                 Ok(None) => {
                     // A prompt that is still buffered has to be seen before the wait.
                     let _ = self.out.flush();
-                    self.io_pause("standard input", &mut wait, span)?;
+                    self.io_pause("standard input", fd, false, &mut wait, span)?;
                 }
                 Err(e) => return Ok(err(io_error(format!("standard input: {e}")))),
             }

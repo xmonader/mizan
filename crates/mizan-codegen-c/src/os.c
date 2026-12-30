@@ -1041,7 +1041,8 @@ BI(in_take) {
     UNUSED;
     if (!(r.t == T_CAP && r.u.i == CAP_IN)) mz_nomethod("take", r, site);
     int line = a0.u.i != 0;
-    MzPoll wait = {0, -1, -1};
+    MzPoll wait = {-1, -1};
+    static const int fd0 = 0;
     for (;;) {
         pthread_mutex_lock(&mz_in.mu);
         size_t end = 0;
@@ -1083,10 +1084,10 @@ BI(in_take) {
         pthread_mutex_unlock(&mz_in.mu);
         if (have) return mz_ok(out);
         if (err) { MzS what = {(char *)"standard input", 14}; return mz_io_errno(&what, err); }
-        if (got) { wait.tries = 0; continue; }
+        if (got) continue;
         /* about to wait: a prompt that is still buffered has to be seen first */
         mz_out_flush(0);
-        mz_io_pause("standard input", &wait, site);
+        mz_io_pause("standard input", &fd0, 0, POLLIN, &wait, site);
     }
 }
 

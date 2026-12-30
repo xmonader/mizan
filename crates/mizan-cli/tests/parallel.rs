@@ -427,6 +427,7 @@ fn thread_sanitizer_finds_no_race() {
         root().join("tests/conformance/297_parallel_const.mz"),
         root().join("tests/conformance/299_const_not_changed.mz"),
         root().join("crates/mizan-cli/tests/parallel/isolated.mz"),
+        root().join("crates/mizan-cli/tests/parallel/sockets.mz"),
         root().join("tests/conformance/331_isolated_resources.mz"),
         root().join("tests/conformance/332_scope_cancel.mz"),
         root().join("tests/conformance/335_isolated_siblings.mz"),

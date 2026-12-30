@@ -69,14 +69,16 @@ from `List[Int]`. `read_line` and `Datagram.text` are text: invalid sequences be
 
 ## Blocking I/O and the scheduler
 
-Every socket is non-blocking. When an operation would block, its task parks in the deterministic
-scheduler (`sched.rs`) with a wake-up time, like `select` with `after`, backing off from 0.2 ms
-to about 13 ms between retries; the baton passes to the next ready task meanwhile. A task waiting
-on I/O always has a wake-up time, so when every task waits only on I/O the scheduler sleeps
-until the earliest one instead of reporting a deadlock. Connecting (name resolution plus the
-handshake) runs on a helper OS thread that the task polls the same way. Cancelling a scope
-cancels its tasks' I/O waits at their next retry. An actor handler cannot block, so it cannot
-do socket I/O. Interleavings that depend on network timing are, of course, not deterministic.
+Every socket is non-blocking. When an operation would block, its task waits for the socket to
+become ready (or for its timeout) and then retries; other tasks run meanwhile. When no task can
+run, the program sleeps in `poll` (`epoll` in native programs on Linux) and uses no processor
+time until something happens. While other tasks keep running, readiness is checked once those
+that were ready have had their turn, so neither side starves the other. A task waiting on I/O is
+never reported as a deadlock. Closing a socket wakes the tasks that wait for it, whose calls
+return `NetClosed` (a TLS stream in use by another task is not closed, as before), and
+cancelling a scope ends its tasks' waits at once. Connecting (name resolution plus the
+handshake) runs on a helper OS thread. An actor handler cannot block, so it cannot do socket
+I/O. Interleavings that depend on network timing are, of course, not deterministic.
 
 The scope's `deadline` is not passed down to sockets yet: use `set_deadline`, `set_timeout` or
 `connect_timeout`.

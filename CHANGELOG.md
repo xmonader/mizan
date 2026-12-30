@@ -5,6 +5,10 @@ the README.
 
 ## Unreleased
 
+- A task that waits for a socket or for standard input now wakes as soon as it is ready, instead of
+  trying again after 0.2 to 13 ms. A request and reply over loopback went from about 2,400 to over
+  20,000 round trips a second, and idle connections use no processor time. `close()` wakes the tasks
+  waiting on the socket.
 - Standard input: `sys.stdin` (`In`) with `read_line`, `read_text` and `read_bytes`, in the interpreter and
   in C and LLVM builds on Unix ([docs/stdlib.md](docs/stdlib.md#input)). `In` is a new capability kind for
   packages. Breaking: `In` is now a built-in type name.

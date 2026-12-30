@@ -1,9 +1,9 @@
 /* ---------- networking: `Net`, `TcpListener`, `TcpStream`, `UdpSocket` (docs/net.md) ----------
  *
  * A port of `mizan-eval/src/netcall.rs`. Every socket is non-blocking; an operation that would
- * block parks its task in the scheduler (`mz_block_on` with a wake-up time, backing off from
- * 0.2 ms to about 13 ms) and retries when it runs again, exactly as the interpreter does.
- * `connect` (name resolution plus the handshake) runs on a helper thread that the task polls.
+ * block parks its task in the scheduler until the socket is ready (`mz_io_pause_r`, conc.c,
+ * "waiting for descriptors") and then retries, exactly as the interpreter does. `connect` (name
+ * resolution plus the handshake) runs on a helper thread that closes a pipe when it is done.
  * Error texts follow Rust's `std::io::Error` display (`<strerror> (os error N)`), so a native
  * program prints what `mizan run` prints. TLS streams (`std.tls`) share this file's buffering
  * and are implemented in `tls.c` over the `mizan-tls` C interface. */
@@ -59,6 +59,7 @@ static void mz_net_show(MzSB *b, V v) { (void)v; sb_puts(b, "<net>"); }
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <sched.h>
 #include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -84,8 +85,22 @@ typedef struct MzNet {
     int64_t until_ns;   /* the deadline: no operation goes on after it (-1: none) */
     void *tls;          /* a TLS session or server configuration (tls.c) */
     int busy;           /* a TLS call is running on it (another task is parked inside) */
+    char using;         /* a system call is running on `fd`, so it must not be closed */
 } MzNet;
 #define NET(v) ((MzNet *)(v).u.o)
+/* Another task may close the socket while one uses it. */
+static inline int mz_fd(const MzNet *n) { return __atomic_load_n(&n->fd, __ATOMIC_ACQUIRE); }
+/* Each call on a descriptor is non-blocking and runs as `MZ_ON_FD`, which keeps another task from
+ * closing it meanwhile (its number could be given to a new socket, which the call would then use).
+ * Of a closed socket, `fd` is -1 and the call fails. */
+#ifdef MZ_THREADS
+static inline void mz_fd_hold(MzNet *n) { while (__atomic_test_and_set(&n->using, __ATOMIC_ACQUIRE)) sched_yield(); }
+static inline void mz_fd_release(MzNet *n) { __atomic_clear(&n->using, __ATOMIC_RELEASE); }
+#else
+static inline void mz_fd_hold(MzNet *n) { (void)n; }
+static inline void mz_fd_release(MzNet *n) { (void)n; }
+#endif
+#define MZ_ON_FD(n, fd, result, call) do { mz_fd_hold(n); (fd) = mz_fd(n); (result) = (call); int e_ = errno; mz_fd_release(n); errno = e_; } while (0)
 static int64_t mz_net_next = 1; /* atomic: tasks of the parallel schedule open sockets */
 static void mz_tls_free(MzNet *n);
 static int mz_tls_close_blocked(MzNet *n);
@@ -100,9 +115,19 @@ static MzNet *mz_net_new(int kind, int fd) {
 static void mz_net_close(MzNet *n) {
     if (n->kind == NK_TLS || n->kind == NK_TLSLISTEN) mz_tls_free(n);
 #ifdef MZ_NET
-    if (n->fd >= 0) close(n->fd);
-#endif
+    int fd = mz_fd(n);
+    if (fd >= 0) {
+        mz_lock();
+        mz_fd_hold(n);
+        __atomic_store_n(&n->fd, -1, __ATOMIC_RELEASE);
+        mz_fd_release(n);
+        mz_io_forget(fd);
+        mz_unlock();
+        close(fd);
+    }
+#else
     n->fd = -1;
+#endif
 }
 static void mz_net_free(V v) {
     MzNet *n = NET(v);
@@ -196,9 +221,9 @@ static int64_t mz_dur_arg(V v) { return (v.t == T_DUR || v.t == T_INT) && v.u.i 
 
 /* The retry state of one blocking operation. */
 /* `hard` is the socket's deadline: it ends an operation even while the socket has data. */
-typedef struct { int tries; int64_t deadline, hard; } MzPoll;
+typedef struct { int64_t deadline, hard; } MzPoll;
 static MzPoll mz_poll_for(MzNet *n) {
-    MzPoll p = {0, n->timeout_ms >= 0 ? mz_now_ns() + n->timeout_ms * 1000000 : -1, n->until_ns};
+    MzPoll p = {n->timeout_ms >= 0 ? mz_now_ns() + n->timeout_ms * 1000000 : -1, n->until_ns};
     if (p.hard >= 0 && (p.deadline < 0 || p.hard < p.deadline)) p.deadline = p.hard;
     return p;
 }
@@ -208,27 +233,35 @@ static int64_t mz_after_ms(int64_t ms) {
     int64_t now = mz_now_ns();
     return ms > (INT64_MAX - now) / 1000000 ? -1 : now + ms * 1000000;
 }
-/* Park this task briefly; 0 once the operation's timeout has passed. A cancellation or a
- * deadlock report comes back in `*fail` (when given) instead of panicking, for callers that
- * must unwind foreign frames first (tls.c). */
-static int mz_io_pause_r(const char *what, MzPoll *p, const char *site, const char **fail) {
-    int64_t now = mz_now_ns();
-    if (p->deadline >= 0 && now >= p->deadline) return 0;
-    int64_t step = (int64_t)200000 << (p->tries < 6 ? p->tries : 6);
-    p->tries++;
-    int64_t until = now + step;
-    if (p->deadline >= 0 && p->deadline < until) until = p->deadline;
+#ifdef MZ_NET
+/* Park this task until `fd`, which is `*at` unless another task has closed it, is ready for
+ * `events`; 0 once the operation's timeout has passed. A cancellation or a deadlock report comes
+ * back in `*fail` (when given) instead of panicking, for callers that must unwind foreign frames
+ * first (tls.c). */
+static int mz_io_pause_r(const char *what, const int *at, int fd, int events, MzPoll *p, const char *site, const char **fail) {
+    if (p->deadline >= 0 && mz_now_ns() >= p->deadline) return 0;
     mz_sched_init();
     char *w = mz_fmt("wait for %s (I/O)", what);
     /* the scheduler's state is under the parallel schedule's lock (a panic releases it) */
     mz_lock();
-    if (mz_hdepth > 0 || !fail) { mz_block_on(w, NULL, 0, until, site); mz_unlock(); return 1; }
-    const char *e = mz_block(w, NULL, 0, until);
+    if (__atomic_load_n(at, __ATOMIC_ACQUIRE) != fd) { mz_unlock(); free(w); return 1; }
+    const char *e;
+    if (mz_hdepth > 0 || !fail) {
+        if (mz_hdepth > 0) mz_block_on(w, NULL, 0, p->deadline, site);
+        e = mz_block_fd(w, NULL, 0, p->deadline, fd, events);
+        if (e) mz_block_panic(e, site);
+        mz_unlock();
+        return 1;
+    }
+    e = mz_block_fd(w, NULL, 0, p->deadline, fd, events);
     mz_unlock();
     if (e) { *fail = e; return -1; }
     return 1;
 }
-static int mz_io_pause(const char *what, MzPoll *p, const char *site) { return mz_io_pause_r(what, p, site, NULL); }
+static int mz_io_pause(const char *what, const int *at, int fd, int events, MzPoll *p, const char *site) {
+    return mz_io_pause_r(what, at, fd, events, p, site, NULL);
+}
+#endif
 
 #ifdef MZ_NET
 static void mz_fd_setup(int fd, int stream) {
@@ -278,7 +311,9 @@ static struct addrinfo *mz_resolve(const char *addr, int socktype, char **err, i
 }
 
 /* ----- connect on a helper thread ----- */
-typedef struct { char *addr; int64_t limit_ms; int fd, eno; char *err; int state; /* 0 running, 1 done, 2 abandoned */ } MzConn;
+/* `wake` is the write end of a pipe the thread closes once `state` is set; the task waits for the
+ * read end, `rfd`, which it closes. */
+typedef struct { char *addr; int64_t limit_ms; int fd, eno, rfd, wake; char *err; int state; /* 0 running, 1 done, 2 abandoned */ } MzConn;
 static int mz_connect_one(const struct addrinfo *ai, int64_t limit_ms, int *eno) {
     int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
     if (fd < 0) { *eno = errno; return -1; }
@@ -317,13 +352,16 @@ static void *mz_conn_thread(void *p) {
         if (fd >= 0) { free(err); err = NULL; }
     }
     c->fd = fd; c->eno = eno; c->err = err;
+    int wake = c->wake;
     if (__atomic_exchange_n(&c->state, 1, __ATOMIC_ACQ_REL) == 2) {
         if (fd >= 0) close(fd);
         free(c->err); free(c->addr); free(c);
     }
+    close(wake);
     return NULL;
 }
 static void mz_conn_abandon(MzConn *c) {
+    close(c->rfd);
     if (__atomic_exchange_n(&c->state, 2, __ATOMIC_ACQ_REL) == 1) {
         if (c->fd >= 0) close(c->fd);
         free(c->err); free(c->addr); free(c);
@@ -340,6 +378,16 @@ static int mz_connect_tcp(MzNet *p, const char *addr, int64_t limit_ms, const ch
     MzConn *c = mz_galloc(sizeof *c);
     memset(c, 0, sizeof *c);
     c->addr = mz_dupstr(addr); c->limit_ms = limit_ms; c->fd = -1;
+    int done[2];
+    if (pipe(done)) {
+        int e = errno;
+        free(c->addr); free(c);
+        *out = mz_net_io_err(addr, e, NULL);
+        return -1;
+    }
+    fcntl(done[0], F_SETFD, FD_CLOEXEC);
+    fcntl(done[1], F_SETFD, FD_CLOEXEC);
+    c->rfd = done[0]; c->wake = done[1];
     pthread_t th;
     pthread_attr_t at;
     pthread_attr_init(&at);
@@ -347,6 +395,7 @@ static int mz_connect_tcp(MzNet *p, const char *addr, int64_t limit_ms, const ch
     pthread_attr_setstacksize(&at, (size_t)1 << 20);
     if (pthread_create(&th, &at, mz_conn_thread, c)) {
         pthread_attr_destroy(&at);
+        close(done[0]); close(done[1]);
         free(c->addr); free(c);
         char *m = mz_fmt("%s: the connecting thread failed", addr);
         *out = mz_net_errs(NE_OTHER, m); free(m);
@@ -354,13 +403,14 @@ static int mz_connect_tcp(MzNet *p, const char *addr, int64_t limit_ms, const ch
     }
     pthread_attr_destroy(&at);
     /* the limit bounds the whole of it, name resolution included */
-    MzPoll poll = {0, mz_after_ms(limit_ms), -1};
+    MzPoll poll = {mz_after_ms(limit_ms), -1};
+    int rfd = done[0];
     char *what = mz_fmt("connect to %s", addr);
     while (__atomic_load_n(&c->state, __ATOMIC_ACQUIRE) == 0) {
         /* an actor handler cannot block: this panics (the thread then frees `c` itself) */
-        if (mz_hdepth > 0) { mz_conn_abandon(c); mz_io_pause(what, &poll, site); }
+        if (mz_hdepth > 0) { mz_conn_abandon(c); mz_io_pause(what, &rfd, rfd, POLLIN, &poll, site); }
         const char *e = NULL;
-        int r = mz_io_pause_r(what, &poll, site, &e);
+        int r = mz_io_pause_r(what, &rfd, rfd, POLLIN, &poll, site, &e);
         if (!r) {
             free(what);
             mz_conn_abandon(c);
@@ -375,6 +425,7 @@ static int mz_connect_tcp(MzNet *p, const char *addr, int64_t limit_ms, const ch
         }
     }
     free(what);
+    close(rfd);
     int fd = c->fd;
     if (fd < 0) *out = mz_net_io_err(addr, c->eno, c->err);
     free(c->err); free(c->addr); free(c);
@@ -402,12 +453,14 @@ static int mz_bind(const char *addr, int socktype, char **err, int *eno) {
 static int mz_accept_fd(MzNet *n, const char *site, V *out, const char **fail) {
     MzPoll p = mz_poll_for(n);
     for (;;) {
-        if (n->fd < 0) { *out = mz_net_closed(); return -1; }
+        if (mz_fd(n) < 0) { *out = mz_net_closed(); return -1; }
         if (mz_past(&p)) { *out = mz_net_timeout("accept"); return -1; }
-        int fd = accept(n->fd, NULL, NULL);
+        int lfd, fd;
+        MZ_ON_FD(n, lfd, fd, accept(lfd, NULL, NULL));
         if (fd >= 0) { mz_fd_setup(fd, 1); return fd; }
+        if (lfd < 0) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            int r = mz_io_pause_r("accept a TCP connection", &p, site, fail);
+            int r = mz_io_pause_r("accept a TCP connection", &n->fd, lfd, POLLIN, &p, site, fail);
             if (r < 0) return -2;
             if (!r) { *out = mz_net_timeout("accept"); return -1; }
             continue;
@@ -459,12 +512,15 @@ static int64_t mz_fill(MzNet *n, MzPoll *p, const char *site, V *out) {
 #ifdef MZ_NET
     char tmp[8192];
     for (;;) {
-        if (n->fd < 0) { *out = mz_net_closed(); return -1; }
+        if (mz_fd(n) < 0) { *out = mz_net_closed(); return -1; }
         if (mz_past(p)) { *out = mz_net_timeout("read"); return -1; }
-        ssize_t k = recv(n->fd, tmp, sizeof tmp, 0);
+        int fd;
+        ssize_t k;
+        MZ_ON_FD(n, fd, k, recv(fd, tmp, sizeof tmp, 0));
         if (k >= 0) { mz_buf_add(n, tmp, k); return k; }
+        if (fd < 0) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if (!mz_io_pause("read from a TCP stream", p, site)) { *out = mz_net_timeout("read"); return -1; }
+            if (!mz_io_pause("read from a TCP stream", &n->fd, fd, POLLIN, p, site)) { *out = mz_net_timeout("read"); return -1; }
             continue;
         }
         if (errno == EINTR) continue;
@@ -483,13 +539,16 @@ static int mz_write_all(MzNet *n, const char *data, int64_t len, const char *sit
     MzPoll p = mz_poll_for(n);
     int64_t at = 0;
     while (at < len) {
-        if (n->fd < 0) { *out = mz_net_closed(); return -1; }
+        if (mz_fd(n) < 0) { *out = mz_net_closed(); return -1; }
         if (mz_past(&p)) { *out = mz_net_timeout("write"); return -1; }
-        ssize_t k = send(n->fd, data + at, (size_t)(len - at), MSG_NOSIGNAL);
+        int fd;
+        ssize_t k;
+        MZ_ON_FD(n, fd, k, send(fd, data + at, (size_t)(len - at), MSG_NOSIGNAL));
+        if (k < 0 && fd < 0) continue;
         if (k == 0) { *out = mz_net_closed(); return -1; }
         if (k > 0) { at += k; continue; }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if (!mz_io_pause("write to a TCP stream", &p, site)) { *out = mz_net_timeout("write"); return -1; }
+            if (!mz_io_pause("write to a TCP stream", &n->fd, fd, POLLOUT, &p, site)) { *out = mz_net_timeout("write"); return -1; }
             continue;
         }
         if (errno == EINTR) continue;
@@ -579,7 +638,7 @@ BI(sock_close) { UNUSED; if (NET(r)->kind != NK_CAP && !mz_tls_close_blocked(NET
 BI(sock_local_addr) {
     UNUSED;
 #ifdef MZ_NET
-    char *s = mz_fd_addr(NET(r)->fd, 0);
+    char *s = mz_fd_addr(mz_fd(NET(r)), 0);
     V v = mz_cstr(s); free(s);
     return v;
 #else
@@ -589,7 +648,7 @@ BI(sock_local_addr) {
 BI(sock_port) {
     UNUSED;
 #ifdef MZ_NET
-    return mz_int(mz_fd_port(NET(r)->fd));
+    return mz_int(mz_fd_port(mz_fd(NET(r))));
 #else
     return mz_int(0);
 #endif
@@ -611,7 +670,7 @@ BI(tcp_peer_addr) {
     UNUSED;
 #ifdef MZ_NET
     if (NET(r)->busy) return mz_cstr("");
-    char *s = mz_fd_addr(NET(r)->fd, 1);
+    char *s = mz_fd_addr(mz_fd(NET(r)), 1);
     V v = mz_cstr(s); free(s);
     return v;
 #else
@@ -623,7 +682,7 @@ BI(tcp_shutdown) {
     UNUSED;
     if (NET(r)->kind == NK_TLS) { mz_tls_shutdown(NET(r), site); return MZ_UNIT; }
 #ifdef MZ_NET
-    if (NET(r)->fd >= 0) shutdown(NET(r)->fd, SHUT_WR);
+    if (mz_fd(NET(r)) >= 0) shutdown(mz_fd(NET(r)), SHUT_WR);
 #endif
     return MZ_UNIT;
 }
@@ -744,13 +803,16 @@ static V mz_udp_send(V r, const char *data, int64_t len, V to, const char *site)
     struct addrinfo *res = mz_resolve(a, SOCK_DGRAM, &err, &eno);
     if (!res) { V e = mz_net_io_err(a, eno, err); free(err); return e; }
     for (;;) {
-        if (n->fd < 0) { freeaddrinfo(res); return mz_net_closed(); }
-        ssize_t k = sendto(n->fd, data, (size_t)len, 0, res->ai_addr, res->ai_addrlen);
+        if (mz_fd(n) < 0) { freeaddrinfo(res); return mz_net_closed(); }
+        int fd;
+        ssize_t k;
+        MZ_ON_FD(n, fd, k, sendto(fd, data, (size_t)len, 0, res->ai_addr, res->ai_addrlen));
+        if (k < 0 && fd < 0) continue;
         if (k >= 0) { freeaddrinfo(res); return mz_ok(mz_int(k)); }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
             const char *fail = NULL;
             if (mz_hdepth > 0) freeaddrinfo(res); /* a handler cannot wait: the next call panics */
-            int w = mz_io_pause_r("send a UDP datagram", &p, site, &fail);
+            int w = mz_io_pause_r("send a UDP datagram", &n->fd, fd, POLLOUT, &p, site, &fail);
             if (w > 0) continue;
             freeaddrinfo(res);
             if (w < 0) mz_block_panic(fail, site);
@@ -782,9 +844,12 @@ BI(udp_recv_from) {
     MzPoll p = mz_poll_for(n);
     char *buf = mz_alloc((size_t)max);
     for (;;) {
-        if (n->fd < 0) { free(buf); return mz_net_closed(); }
+        if (mz_fd(n) < 0) { free(buf); return mz_net_closed(); }
         struct sockaddr_storage ss; socklen_t sl = sizeof ss;
-        ssize_t k = recvfrom(n->fd, buf, (size_t)max, 0, (struct sockaddr *)&ss, &sl);
+        int fd;
+        ssize_t k;
+        MZ_ON_FD(n, fd, k, recvfrom(fd, buf, (size_t)max, 0, (struct sockaddr *)&ss, &sl));
+        if (k < 0 && fd < 0) continue;
         if (k >= 0) {
             char *from = mz_sockaddr_text((struct sockaddr *)&ss);
             if (!mz_net_desc[NE_DATAGRAM]) mz_panic(site, "internal error: std.net is not loaded");
@@ -793,7 +858,7 @@ BI(udp_recv_from) {
             return mz_ok(mz_agg(T_REC, mz_net_desc[NE_DATAGRAM], f));
         }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if (!mz_io_pause("receive a UDP datagram", &p, site)) { free(buf); return mz_net_timeout("recv_from"); }
+            if (!mz_io_pause("receive a UDP datagram", &n->fd, fd, POLLIN, &p, site)) { free(buf); return mz_net_timeout("recv_from"); }
             continue;
         }
         if (errno == EINTR) continue;

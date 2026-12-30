@@ -2511,12 +2511,16 @@ impl<'a> Interp<'a> {
     }
 
     fn block_on(&mut self, what: String, keys: Vec<u64>, until: Option<Instant>, span: Span) -> R<'a, ()> {
+        self.block_for(Wait { what, keys, until, io: None }, span)
+    }
+
+    fn block_for(&mut self, w: Wait, span: Span) -> R<'a, ()> {
         if self.handler_depth > 0 {
-            return self.panic(span, format!("an actor handler cannot block: it would {what}"));
+            return self.panic(span, format!("an actor handler cannot block: it would {}", w.what));
         }
         // What was printed is seen before a wait.
         let _ = self.out.flush();
-        self.sched.block(self.me, Wait { what, keys, until }).map_err(|m| self.block_panic(m, span))
+        self.sched.block(self.me, w).map_err(|m| self.block_panic(m, span))
     }
 
     /// The end of a task whose scope was cancelled before the task could start: `f` does not run,
@@ -2668,7 +2672,7 @@ impl<'a> Interp<'a> {
             let names: Vec<String> = left.iter().map(|i| format!("#{i}")).collect();
             let what = format!("leave the scope at {loc} (tasks {} have not finished)", names.join(", "));
             let _ = self.out.flush();
-            self.sched.block_always(self.me, Wait { what, keys: left.iter().map(|i| TASK_KEY + *i as u64).collect(), until: None });
+            self.sched.block_always(self.me, Wait { what, keys: left.iter().map(|i| TASK_KEY + *i as u64).collect(), until: None, io: None });
         }
         let mut first_panic = None;
         for (_, slot, h) in tasks {

@@ -4,6 +4,7 @@
 //! `mizan-tls`, run over the non-blocking socket with the scheduler's I/O waits.
 use super::netcall::{closed, io_err, other, timed_out, wrap, Poll, Step};
 use super::*;
+use crate::iowait;
 use crate::net::{split_addr, NetObj, Obj, Policy, TlsConn};
 use mizan_tls::verify::TrustStore;
 use mizan_tls::{ClientConfig, Error as TErr, Io, ServerConfig, TlsError as TE};
@@ -40,7 +41,7 @@ impl<'a> Io for TaskIo<'_, 'a> {
             }
             match (&*self.s).read(buf) {
                 Ok(n) => return Ok(n),
-                Err(e) if e.kind() == ErrorKind::WouldBlock => match self.it.io_pause(self.what, self.poll, self.span) {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => match self.it.io_pause(self.what, iowait::fd(self.s), false, self.poll, self.span) {
                     Ok(true) => {}
                     Ok(false) => return Err(IoFail::Net(timed_out(self.what))),
                     Err(c) => return Err(IoFail::Ctrl(c)),
@@ -60,7 +61,7 @@ impl<'a> Io for TaskIo<'_, 'a> {
             match (&*self.s).write(&data[at..]) {
                 Ok(0) => return Err(IoFail::Net(closed())),
                 Ok(n) => at += n,
-                Err(e) if e.kind() == ErrorKind::WouldBlock => match self.it.io_pause(self.what, self.poll, self.span) {
+                Err(e) if e.kind() == ErrorKind::WouldBlock => match self.it.io_pause(self.what, iowait::fd(self.s), true, self.poll, self.span) {
                     Ok(true) => {}
                     Ok(false) => return Err(IoFail::Net(timed_out(self.what))),
                     Err(c) => return Err(IoFail::Ctrl(c)),
@@ -185,6 +186,7 @@ impl<'a> Interp<'a> {
                 if !buf.borrow().is_empty() {
                     return Ok(Some(config_err("the stream has been read from already")));
                 }
+                self.forget_socket(c);
                 let Some(tcp) = s.borrow_mut().take() else { return Ok(Some(tls_err("TlsNet", vec![("error", inner(closed()))]))) };
                 let end = c.deadline.get().unwrap_or_else(|| Instant::now() + HANDSHAKE);
                 let cfg = cfg.clone();
@@ -199,6 +201,7 @@ impl<'a> Interp<'a> {
                 v
             }
             (Obj::TlsListener(l, _), "sock_close") => {
+                self.forget_socket(o);
                 l.borrow_mut().take();
                 Value::Unit
             }
