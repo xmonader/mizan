@@ -327,7 +327,7 @@ under test takes them unchanged, in `test` blocks or in `main`.
 ## Not yet
 
 Compression of streamed bodies in `std.http` ([net.md](net.md)), TLS 1.2,
-`unicode` normalization, ciphers, signatures, password hashing and key exchange (DESIGN.md wants an audited library for those), the
+`unicode` normalization, ciphers, making signatures and key exchange (DESIGN.md wants an audited library for those), the
 `Spawn` capability, Unicode classes in regexes, word boundaries,
 backreferences (never: they need backtracking). Of the Mizan-written modules, parts of `std.bigint`,
 `std.time` and `std.decimal` are proved (see "What is proved" below); the others are not.
