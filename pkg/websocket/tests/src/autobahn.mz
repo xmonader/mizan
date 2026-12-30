@@ -1,0 +1,52 @@
+// The client as the agent under test of Autobahn's fuzzing server: echo every message.
+module autobahn
+
+import websocket.client.{WsClient}
+import websocket.socket.{WsMessage, WsLimits}
+import std.net.{Net}
+
+pub fn run_autobahn(out: Out, net: Net, random: SecureRandom, url: String) -> Unit {
+  let limits = WsLimits.new() with { max_message: 17000000, fragment: 17000000 }
+  let client = WsClient.new().with_limits(limits)
+  var count = 0
+  match client.connect(net, url: url + "/getCaseCount", random: random) {
+    Ok(w) => {
+      var ws = w
+      match ws.receive() {
+        Ok(m) => match m {
+          WsText(text: t) => { count = Int.parse(t).or(0) }
+          _ => ()
+        }
+        Err(e) => out.print_line(e.message())
+      }
+      let _ = ws.receive()
+    }
+    Err(e) => out.print_line(e.message())
+  }
+  out.print_line("${count} cases")
+  for i in 1..<count + 1 {
+    match client.connect(net, url: url + "/runCase?case=${i}&agent=mizan", random: random) {
+      Ok(w) => {
+        var ws = w
+        while true {
+          match ws.receive() {
+            Ok(m) => match m {
+              WsText(text: t) => { let _ = ws.send_text(t) }
+              WsBinary(data: d) => { let _ = ws.send_binary(d) }
+              WsClose(..) => break
+            }
+            Err(_) => break
+          }
+        }
+      }
+      Err(e) => out.print_line("case ${i}: " + e.message())
+    }
+  }
+  match client.connect(net, url: url + "/updateReports?agent=mizan", random: random) {
+    Ok(w) => {
+      var ws = w
+      let _ = ws.receive()
+    }
+    Err(e) => out.print_line(e.message())
+  }
+}

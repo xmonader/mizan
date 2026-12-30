@@ -1,0 +1,137 @@
+// websocket.frame: the frames of RFC 6455 section 5 as bytes; no I/O.
+module frame
+
+import std.crypto.{Sha1}
+import std.encoding.{Base64}
+
+pub const WS_CONTINUATION: Int = 0
+
+pub const WS_TEXT: Int = 1
+
+pub const WS_BINARY: Int = 2
+
+pub const WS_CLOSE: Int = 8
+
+pub const WS_PING: Int = 9
+
+pub const WS_PONG: Int = 10
+
+// What the first bytes of a frame say.
+pub record WsHead {
+  fin: Bool
+  opcode: Int
+  // The masking key, when the frame is masked.
+  mask: Option[Bytes]
+  // Length of the header, and of the payload that follows it.
+  size: Int
+  length: Int
+}
+
+pub enum WsParsed {
+  // The header is not all there yet.
+  WsShort
+  WsHeadOk(head: WsHead)
+  // Against the protocol: close with 1002.
+  WsBadHead(why: String)
+}
+
+// The header that starts at `b[at]`. `from_client`: whether the frame must be masked.
+pub fn ws_parse_head(b: Bytes, at: Int, from_client: Bool) -> WsParsed {
+  let have = b.len() - at
+  if have < 2 { return WsShort }
+  let first = b[at]
+  let second = b[at + 1]
+  if first.bit_and(112) != 0 { return WsBadHead(why: "reserved bits set") }
+  let fin = first >= 128
+  let opcode = first.bit_and(15)
+  if opcode > 2 and opcode < 8 or opcode > 10 { return WsBadHead(why: "unknown opcode") }
+  let masked = second >= 128
+  if masked != from_client {
+    return WsBadHead(why: if from_client { "unmasked frame" } else { "masked frame" })
+  }
+  var length = second.bit_and(127)
+  if opcode >= 8 {
+    if not fin { return WsBadHead(why: "fragmented control frame") }
+    if length > 125 { return WsBadHead(why: "control frame too long") }
+  }
+  var size = 2
+  if length == 126 {
+    if have < 4 { return WsShort }
+    length = b[at + 2] * 256 + b[at + 3]
+    if length < 126 { return WsBadHead(why: "length not in its shortest form") }
+    size = 4
+  } else if length == 127 {
+    if have < 10 { return WsShort }
+    if b[at + 2] >= 128 { return WsBadHead(why: "length too large") }
+    length = 0
+    for i in 2..<10 {
+      length = length * 256 + b[at + i]
+    }
+    if length < 65536 { return WsBadHead(why: "length not in its shortest form") }
+    size = 10
+  }
+  var mask: Option[Bytes] = None
+  if masked {
+    if have < size + 4 { return WsShort }
+    mask = Some(b.slice(at + size, at + size + 4))
+    size += 4
+  }
+  WsHeadOk(head: WsHead(fin: fin, opcode: opcode, mask: mask, size: size, length: length))
+}
+
+// `data` with the four bytes of `key` XORed over it, again and again. Its own inverse.
+pub fn ws_masked(data: Bytes, key: Bytes) -> Bytes
+  requires key.len() == 4
+{
+  var out = data
+  let k0 = key[0]
+  let k1 = key[1]
+  let k2 = key[2]
+  let k3 = key[3]
+  let n = out.len()
+  var i = 0
+  while i < n {
+    let k = match i % 4 {
+      0 => k0
+      1 => k1
+      2 => k2
+      _ => k3
+    }
+    out[i] = out[i].bit_xor(k)
+    i += 1
+  }
+  out
+}
+
+// One whole frame; `key` is `Some` for a client's frames.
+pub fn ws_frame(opcode: Int, payload: Bytes, fin: Bool, key: Option[Bytes]) -> Bytes {
+  var out = Bytes.empty()
+  out.push(if fin { 128 + opcode } else { opcode })
+  let bit = if key.is_some() { 128 } else { 0 }
+  let n = payload.len()
+  if n < 126 {
+    out.push(bit + n)
+  } else if n < 65536 {
+    out.push(bit + 126)
+    out.push_u16_be(n)
+  } else {
+    out.push(bit + 127)
+    out.push_i64_be(n)
+  }
+  match key {
+    Some(k) => {
+      out.append(k)
+      out.append(ws_masked(payload, key: k))
+    }
+    None => out.append(payload)
+  }
+  out
+}
+
+// `Sec-WebSocket-Accept` for a `Sec-WebSocket-Key`.
+pub fn ws_accept_key(key: String) -> String = Base64.encode(
+  Sha1.hash(Bytes.from_text(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")),
+)
+
+// The codes a close frame may carry (RFC 6455 section 7.4 and the IANA registry).
+pub fn ws_close_code_ok(code: Int) -> Bool = code >= 1000 and code <= 1003 or code >= 1007 and code <= 1014 or code >= 3000 and code <= 4999

@@ -1,0 +1,20 @@
+// The tests of pkg/websocket: `mizan run pkg/websocket/tests` (after `mizan pkg lock`).
+//
+// With MIZAN_TEST_WS_AUTOBAHN=ws://127.0.0.1:9001 it instead runs the client through the
+// Autobahn fuzzing server there (`wstest -m fuzzingserver`).
+module main
+
+import check.{Checks}
+import frames.{run_frames}
+import wire.{run_wire}
+import autobahn.{run_autobahn}
+
+fn main(sys: System) {
+  match sys.env.get("MIZAN_TEST_WS_AUTOBAHN") {
+    Some(url) => run_autobahn(sys.out, net: sys.net.only("127.0.0.1"), random: sys.random, url: url)
+    None => {
+      run_frames(sys.out)
+      run_wire(sys.out, net: sys.net.only("127.0.0.1"), random: sys.random)
+    }
+  }
+}

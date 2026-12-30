@@ -1,0 +1,416 @@
+// Both ends over the loopback: the library's client, and hand-made bytes against its server.
+module wire
+
+import check.{Checks}
+import websocket.client.{WsClient}
+import websocket.error.{WsError}
+import websocket.frame.{ws_frame, ws_masked, ws_accept_key}
+import websocket.server.{WsUpgrade, WsOrigins}
+import websocket.socket.{WsMessage, WsLimits, WebSocket}
+import std.http.{HttpServer, HttpStreamHandler, HttpExchange, HttpError}
+import std.net.{Net, NetError, TcpListener, TcpStream}
+
+// Echoes; "frag" comes back in frames of 3 bytes, "bye" closes, "ping" pings first.
+record Echo {
+  upgrade: WsUpgrade
+}
+
+impl HttpStreamHandler for Echo {
+  fn handle(self, inout exchange: HttpExchange) {
+    var ws = match self.upgrade.accept(inout exchange) {
+      Ok(w) => w
+      Err(_) => return
+    }
+    while true {
+      match ws.receive() {
+        Ok(m) => match m {
+          WsText(text: text) => {
+            if text == "bye" {
+              let _ = ws.close(4000, reason: "as asked")
+              return
+            }
+            if text == "ping" { let _ = ws.ping(Bytes.from_text("are you there")) }
+            if text == "frag" {
+              var small = ws
+              small.limits = WsLimits.new() with { fragment: 3 }
+              let _ = small.send_text("fragmented answer")
+              ws = small
+              ws.limits = self.upgrade.limits
+            } else {
+              let _ = ws.send_text(text)
+            }
+          }
+          WsBinary(data: d) => { let _ = ws.send_binary(d) }
+          WsClose(..) => return
+        }
+        Err(_) => return
+      }
+    }
+  }
+}
+
+fn show(r: Result[WsMessage, WsError]) -> String = match r {
+  Ok(m) => match m {
+    WsText(text: t) => "text " + t
+    WsBinary(data: d) => "binary ${d.len()}"
+    WsClose(code: c, reason: why) => "close ${c} " + why
+  }
+  Err(e) => e.code()
+}
+
+fn pattern(n: Int) -> Bytes {
+  var b = Bytes.zeros(n)
+  for i in 0..<n {
+    b[i] = i % 251
+  }
+  b
+}
+
+// ---- the library's client ----
+
+fn client_talk(net: Net, random: SecureRandom, url: String) -> Result[List[String], WsError] {
+  var log: List[String] = []
+  var ws = WsClient.new().with_protocols(["chat", "other"]).connect(net, url: url, random: random)?
+  log.push("protocol " + ws.protocol)
+  ws.send_text("héllo ✓")?
+  log.push(show(ws.receive()))
+  ws.send_text("")?
+  log.push(show(ws.receive()))
+  for n in [0, 125, 126, 65535, 65536, 200000] {
+    let data = pattern(n)
+    ws.send_binary(data)?
+    match ws.receive()? {
+      WsBinary(data: d) => log.push("${n}: ${d == data}")
+      _ => log.push("${n}: not binary")
+    }
+  }
+  ws.send_text("frag")?
+  log.push(show(ws.receive()))
+  // A timeout loses nothing and the socket goes on.
+  log.push("quiet ${ws.receive_within(100.millis)? == None}")
+  ws.send_text("ping")?
+  log.push(show(ws.receive()))
+  log.push("waiting ${ws.receive_within(100.millis)? == None}")
+  ws.ping(Bytes.from_text("p"))?
+  let _ = ws.receive_within(300.millis)?
+  log.push("pongs ${ws.pongs}")
+  log.push(
+    "big ping " + (match ws.ping(Bytes.zeros(126)) {
+      Ok(_) => "sent"
+      Err(e) => e.code()
+    }),
+  )
+  log.push(
+    "bad code " + (match ws.close(1005, reason: "") {
+      Ok(_) => "sent"
+      Err(e) => e.code()
+    }),
+  )
+  ws.send_text("bye")?
+  log.push(show(ws.receive()))
+  log.push(show(ws.receive()))
+  log.push(
+    "send after close " + (match ws.send_text("x") {
+      Ok(_) => "sent"
+      Err(e) => e.code()
+    }),
+  )
+
+  // The client closes; the text is fragmented on the way out.
+  let small = WsClient.new().with_limits(WsLimits.new() with { fragment: 2 })
+  var second = small.connect(net, url: url, random: random)?
+  second.send_text("in pieces")?
+  log.push(show(second.receive()))
+  second.close(1000, reason: "done")?
+  log.push(show(second.receive()))
+
+  // Over the server's limit.
+  var third = WsClient.new().connect(net, url: url, random: random)?
+  let _ = third.send_binary(Bytes.zeros(1000001))
+  log.push(show(third.receive()))
+  Ok(log)
+}
+
+fn refused(net: Net, random: SecureRandom, client: WsClient, url: String) -> String = match client.connect(
+  net,
+  url: url,
+  random: random,
+) {
+  Ok(_) => "connected"
+  Err(e) => match e {
+    WsHandshake(status: s, why: _) => "handshake ${s}"
+    _ => e.code()
+  }
+}
+
+// ---- hand-made bytes against the server ----
+
+fn octets(xs: List[Int]) -> Bytes = match Bytes.from_list(xs) {
+  Ok(b) => b
+  Err(_) => Bytes.empty()
+}
+
+fn key4() -> Bytes = Bytes.from_text("abcd")
+
+// A masked frame of a client.
+fn frame(opcode: Int, payload: Bytes, fin: Bool) -> Bytes = ws_frame(
+  opcode,
+  payload: payload,
+  fin: fin,
+  key: Some(key4()),
+)
+
+fn text(s: String) -> Bytes = Bytes.from_text(s)
+
+fn code(c: Int) -> Bytes {
+  var b = Bytes.empty()
+  b.push_u16_be(c)
+  b
+}
+
+fn handshake(headers: String) -> String = "GET /ws HTTP/1.1\r\nhost: x\r\n" + headers + "\r\n"
+
+const GOOD: String = "upgrade: websocket\r\nconnection: keep-alive, Upgrade\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+
+// Send the handshake with `after` in the same write; the status line, then the frames that come
+// back as hex, until the server closes.
+fn raw(net: Net, port: Int, headers: String, after: Bytes) -> Result[String, NetError] {
+  let c = net.connect("127.0.0.1:${port}")?
+  c.set_timeout(5.seconds)
+  var out = text(handshake(headers))
+  out.append(after)
+  c.write(out)?
+  var got = Bytes.empty()
+  while true {
+    let piece = c.read(4096)?
+    if piece.is_empty() { break }
+    got.append(piece)
+    if got.len() > 4096 { break }
+  }
+  c.close()
+  let end = got.index_of(text("\r\n\r\n")).or(got.len() - 4)
+  let head = got.take(end).to_text_lossy()
+  let first = head.split("\r\n")[0]
+  if not first.contains("101") { return Ok(first) }
+  Ok(hex(got.skip(end + 4)))
+}
+
+fn hex(b: Bytes) -> String {
+  var parts: List[String] = []
+  for x in b {
+    parts.push(
+      "0123456789abcdef".slice(x / 16, x / 16 + 1) + "0123456789abcdef".slice(x % 16, x % 16 + 1),
+    )
+  }
+  parts.join("")
+}
+
+// What a server sends back for a close with `c`.
+fn closed(c: Int) -> String = hex(ws_frame(8, payload: code(c), fin: true, key: None))
+
+fn violations(inout t: Checks, net: Net, port: Int) -> Result[Unit, NetError] {
+  let cont = frame(0, payload: text("x"), fin: true)
+  var unfinished = frame(1, payload: text("a"), fin: false)
+  unfinished.append(frame(1, payload: text("b"), fin: true))
+  var huge = octets([130, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1, 2, 3, 4])
+  var split = frame(1, payload: octets([195]), fin: false)
+  split.append(frame(9, payload: text("!"), fin: true))
+  split.append(frame(0, payload: octets([169]), fin: true))
+  split.append(frame(8, payload: code(1000), fin: true))
+  var reason = code(1000)
+  reason.push(255)
+  let cases: List[(String, Bytes, String)] = [
+    ("unmasked", ws_frame(1, payload: text("hi"), fin: true, key: None), closed(1002)),
+    ("reserved bit", octets([193, 128, 0, 0, 0, 0]), closed(1002)),
+    ("continuation of nothing", cont, closed(1002)),
+    ("message in a message", unfinished, closed(1002)),
+    ("bad UTF-8", frame(1, payload: octets([192, 175]), fin: true), closed(1007)),
+    ("surrogate", frame(1, payload: octets([237, 160, 128]), fin: true), closed(1007)),
+    ("declared 9 EB", huge, closed(1002)),
+    ("close of one byte", frame(8, payload: text("x"), fin: true), closed(1002)),
+    ("close code 1006", frame(8, payload: code(1006), fin: true), closed(1002)),
+    ("close reason", frame(8, payload: reason, fin: true), closed(1007)),
+    ("empty close", frame(8, payload: Bytes.empty(), fin: true), "8800"),
+    ("character over two frames", split, "8a01218102c3a9880203e8"),
+  ]
+  for c in cases {
+    t.eq(raw(net, port: port, headers: GOOD, after: c.1)?, want: c.2, what: c.0)
+  }
+  // A frame that says it is a gigabyte is refused before any of it arrives.
+  let big = octets([130, 255, 0, 0, 0, 0, 64, 0, 0, 0, 1, 2, 3, 4])
+  t.eq(raw(net, port: port, headers: GOOD, after: big)?, want: closed(1009), what: "declared 1 GiB")
+
+  let status = "HTTP/1.1 400 Bad Request"
+  let shakes: List[(String, String, String)] = [
+    ("no upgrade", "", status),
+    ("no connection token", GOOD.replace(", Upgrade", ""), status),
+    ("version 8", GOOD.replace(": 13", ": 8"), "HTTP/1.1 426 Upgrade Required"),
+    ("short key", GOOD.replace("dGhlIHNhbXBsZSBub25jZQ==", "dGhl"), status),
+    ("key not base64", GOOD.replace("dGhlIHNhbXBsZSBub25jZQ==", "?"), status),
+    ("foreign origin", GOOD + "origin: http://evil.example\r\n", "HTTP/1.1 403 Forbidden"),
+    (
+      "origin with the host as prefix",
+      GOOD + "origin: http://x.evil.example\r\n",
+      "HTTP/1.1 403 Forbidden",
+    ),
+    ("null origin", GOOD + "origin: null\r\n", "HTTP/1.1 403 Forbidden"),
+    ("a body", GOOD + "content-length: 4\r\n", status),
+  ]
+  for c in shakes {
+    let after = if c.0 == "a body" { text("abcd") } else { Bytes.empty() }
+    let got = raw(net, port: port, headers: c.1, after: after)?
+    // The last is refused by `upgrade` itself, which leaves the server to answer 500.
+    let want = if c.0 == "a body" { "HTTP/1.1 500 Internal Server Error" } else { c.2 }
+    t.eq(got, want: want, what: c.0)
+  }
+  let same = GOOD + "origin: http://x\r\n"
+  let bye = frame(8, payload: code(1000), fin: true)
+  t.eq(raw(net, port: port, headers: same, after: bye)?, want: "880203e8", what: "same origin")
+  Ok(())
+}
+
+// ---- a server that answers wrongly ----
+
+fn liar(l: TcpListener, answers: List[String]) -> Result[Unit, NetError] {
+  for a in answers {
+    let c = l.accept()?
+    let got = c.read(4096)?
+    let request = got.to_text_lossy()
+    var key = ""
+    for line in request.split("\r\n") {
+      if line.starts_with("sec-websocket-key: ") { key = line.slice(19, line.len()) }
+    }
+    c.write_text(a.replace("ACCEPT", ws_accept_key(key)))?
+    c.close()
+  }
+  Ok(())
+}
+
+const YES: String = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ACCEPT\r\n\r\n"
+
+fn answers() -> List[(String, String)] = [
+  ("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n", "handshake 200"),
+  (YES.replace("ACCEPT", "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "handshake 101"),
+  (YES.replace("Upgrade: WebSocket\r\n", ""), "handshake 101"),
+  (
+    YES.replace("\r\n\r\n", "\r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n"),
+    "handshake 101",
+  ),
+  (YES.replace("\r\n\r\n", "\r\nSec-WebSocket-Protocol: chat\r\n\r\n"), "handshake 101"),
+  ("HTTP/1.1 101 " + "a".repeat(9000), "handshake 0"),
+  ("", "handshake 0"),
+  (YES, "connected"),
+]
+
+fn serve(l: TcpListener, stop: Receiver[Bool]) -> Result[Unit, HttpError] {
+  let limits = WsLimits.new() with { max_message: 1000000, close_timeout: 1.seconds }
+  let upgrade = WsUpgrade.new().with_limits(limits).with_protocols(["other", "chat"])
+  HttpServer.new().with_stop(stop, limit: 2.seconds).serve_stream(
+    l,
+    handler: Echo(upgrade: upgrade),
+  )
+}
+
+pub fn run_wire(out: Out, net: Net, random: SecureRandom) -> Unit {
+  var early = Checks(out: out, passed: 0, failed: 0)
+  let l = match net.listen("127.0.0.1:0") {
+    Ok(l) => l
+    Err(e) => {
+      early.that(false, what: e.message())
+      return
+    }
+  }
+  let l2 = match net.listen("127.0.0.1:0") {
+    Ok(l) => l
+    Err(e) => {
+      early.that(false, what: e.message())
+      return
+    }
+  }
+  let port = l.port()
+  let url = "ws://127.0.0.1:${port}/ws"
+  let cases = answers()
+  let t = scope(deadline: 60.seconds) { s =>
+    var t = Checks(out: out, passed: 0, failed: 0)
+    let (stop_tx, stop_rx) = channel[Bool](capacity: 1)
+    let server = s.spawn(fn() => serve(l, stop: stop_rx))
+    let want = [
+      "protocol other",
+      "text héllo ✓",
+      "text ",
+      "0: true",
+      "125: true",
+      "126: true",
+      "65535: true",
+      "65536: true",
+      "200000: true",
+      "text fragmented answer",
+      "quiet true",
+      "text ping",
+      "waiting true",
+      "pongs 1",
+      "big ping ws.invalid",
+      "bad code ws.invalid",
+      "close 4000 as asked",
+      "ws.closed",
+      "send after close ws.closed",
+      "text in pieces",
+      "ws.closed",
+      "close 1009 ",
+    ]
+    match client_talk(net, random: random, url: url) {
+      Ok(got) => {
+        t.eq(got.len(), want: want.len(), what: "steps")
+        for i in 0..<want.len() {
+          if i < got.len() { t.eq(got[i], want: want[i], what: "step ${i}") }
+        }
+      }
+      Err(e) => t.that(false, what: "client: " + e.message())
+    }
+    match violations(inout t, net: net, port: port) {
+      Ok(_) => ()
+      Err(e) => t.that(false, what: "raw: " + e.message())
+    }
+    let lying = s.spawn(fn() => liar(l2, answers: cases.map(fn(c) => c.0)))
+    let other = "ws://127.0.0.1:${l2.port()}"
+    for i in 0..<cases.len() {
+      t.eq(
+        refused(net, random: random, client: WsClient.new(), url: other),
+        want: cases[i].1,
+        what: "answer ${i}",
+      )
+    }
+    let _ = lying.join()
+    for bad in ["http://x/", "ws://", "ws://a b/", "ws://u@h/", "ws://h/#f"] {
+      t.eq(
+        refused(net, random: random, client: WsClient.new(), url: bad),
+        want: "ws.bad_url",
+        what: bad,
+      )
+    }
+    t.eq(
+      refused(
+        net,
+        random: random,
+        client: WsClient.new().with_header("x", value: "a\r\nb: c"),
+        url: url,
+      ),
+      want: "handshake 0",
+      what: "header injection",
+    )
+    t.eq(
+      refused(
+        net,
+        random: random,
+        client: WsClient.new().with_header("origin", value: "http://evil"),
+        url: url,
+      ),
+      want: "handshake 403",
+      what: "origin refused",
+    )
+    stop_tx.send(true)
+    let _ = server.join()
+    t
+  }
+  t.done("wire")
+}

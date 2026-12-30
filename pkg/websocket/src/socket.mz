@@ -1,0 +1,367 @@
+// websocket.socket: a WebSocket connection (RFC 6455), at either end.
+//
+// A `WebSocket` belongs to one task: `receive` also writes (pongs and the answer to a close),
+// so two tasks must not use copies of it at once. To push messages that come from elsewhere,
+// alternate `receive_within` with a look at a channel.
+module socket
+
+import error.{WsError}
+import frame.{WsParsed, ws_parse_head, ws_frame, ws_masked, ws_close_code_ok}
+import std.http.{HttpSocket}
+import std.net.{NetError, TcpStream}
+import std.tls.{TlsStream}
+
+pub enum WsMessage {
+  WsText(text: String)
+  WsBinary(data: Bytes)
+  // The peer closed (the answer has been sent). 1005 means it gave no code.
+  WsClose(code: Int, reason: String)
+}
+
+// The transport under a WebSocket.
+pub enum WsLink {
+  WsServerLink(socket: HttpSocket)
+  WsTcpLink(tcp: TcpStream)
+  WsTlsLink(tls: TlsStream)
+}
+
+impl WsLink {
+  pub fn write(self, data: Bytes) -> Result[Unit, NetError] = match self {
+    WsServerLink(socket: s) => s.write(data)
+    WsTcpLink(tcp: c) => c.write(data)
+    WsTlsLink(tls: c) => c.write(data)
+  }
+
+  pub fn set_timeout(self, d: Duration) -> Unit = match self {
+    WsServerLink(socket: s) => s.set_timeout(d)
+    WsTcpLink(tcp: c) => c.set_timeout(d)
+    WsTlsLink(tls: c) => c.set_timeout(d)
+  }
+
+  pub fn set_deadline(self, d: Duration) -> Unit = match self {
+    WsServerLink(socket: s) => s.set_deadline(d)
+    WsTcpLink(tcp: c) => c.set_deadline(d)
+    WsTlsLink(tls: c) => c.set_deadline(d)
+  }
+
+  pub fn clear_deadline(self) -> Unit = match self {
+    WsServerLink(socket: s) => s.clear_deadline()
+    WsTcpLink(tcp: c) => c.clear_deadline()
+    WsTlsLink(tls: c) => c.clear_deadline()
+  }
+
+  pub fn shutdown(self) -> Unit = match self {
+    WsServerLink(socket: s) => s.shutdown()
+    WsTcpLink(tcp: c) => c.shutdown()
+    WsTlsLink(tls: c) => c.shutdown()
+  }
+
+  // The server's socket closes when its HTTP handler returns.
+  pub fn close(self) -> Unit = match self {
+    WsServerLink(..) => ()
+    WsTcpLink(tcp: c) => c.close()
+    WsTlsLink(tls: c) => c.close()
+  }
+}
+
+pub record WsLimits {
+  // The longest message taken, all its fragments together; a longer one closes with 1009.
+  max_message: Int
+  // Send longer messages as several frames of at most this many bytes.
+  fragment: Int
+  // How long one read or write waits for the peer.
+  idle_timeout: Duration
+  // How long closing waits for the peer's part.
+  close_timeout: Duration
+}
+
+impl WsLimits {
+  pub fn new() -> WsLimits = WsLimits(
+    max_message: 1048576,
+    fragment: 1048576,
+    idle_timeout: 60.seconds,
+    close_timeout: 2.seconds,
+  )
+}
+
+pub record WebSocket {
+  link: WsLink
+  // Read and not yet used, from `pos` on.
+  buf: Bytes
+  pos: Int
+  // The opcode of the message whose fragments are coming in, or 0.
+  kind: Int
+  message: Bytes
+  // A client masks its frames with keys from here.
+  keys: Option[SecureRandom]
+  limits: WsLimits
+  // The agreed subprotocol, or "".
+  protocol: String
+  // No more may be sent or received.
+  closed: Bool
+  // Pongs seen, for a caller that pings to see that the peer lives.
+  pongs: Int
+}
+
+pub fn ws_open(
+  link: WsLink,
+  pending: Bytes,
+  keys: Option[SecureRandom],
+  limits: WsLimits,
+  protocol: String,
+) -> WebSocket {
+  link.set_timeout(limits.idle_timeout)
+  WebSocket(
+    link: link,
+    buf: pending,
+    pos: 0,
+    kind: 0,
+    message: Bytes.empty(),
+    keys: keys,
+    limits: limits,
+    protocol: protocol,
+    closed: false,
+    pongs: 0,
+  )
+}
+
+fn ws_net(e: NetError) -> WsError = if e.code() == "net.timeout" {
+  WsTimeout
+} else {
+  WsNet(error: e)
+}
+
+const WS_PIECE: Int = 65536
+
+impl WebSocket {
+  // The next message. Pings are answered on the way; fragments are joined. After `WsClose`, and
+  // after any error but `WsTimeout`, the socket is closed. `WsTimeout` loses nothing.
+  pub fn receive(inout self) -> Result[WsMessage, WsError] {
+    if self.closed { return Err(WsClosed) }
+    while true {
+      match self.step()? {
+        Some(m) => return Ok(m)
+        None => ()
+      }
+    }
+    Err(WsClosed)
+  }
+
+  // `receive`, but `None` when no whole message came within `limit`.
+  pub fn receive_within(inout self, limit: Duration) -> Result[Option[WsMessage], WsError] {
+    if self.closed { return Err(WsClosed) }
+    self.link.set_deadline(limit)
+    let got = self.receive()
+    self.link.clear_deadline()
+    match got {
+      Ok(m) => Ok(Some(m))
+      Err(e) => if e == WsTimeout { Ok(None) } else { Err(e) }
+    }
+  }
+
+  // Use one frame, or read more bytes.
+  fn step(inout self) -> Result[Option[WsMessage], WsError] {
+    let head = match ws_parse_head(self.buf, at: self.pos, from_client: self.keys.is_none()) {
+      WsShort => {
+        self.fill(2)?
+        return Ok(None)
+      }
+      WsBadHead(why: why) => return Err(self.fail(1002, why: why))
+      WsHeadOk(head: h) => h
+    }
+    if head.opcode < 8 {
+      if head.opcode == 0 and self.kind == 0 {
+        return Err(self.fail(1002, why: "continuation of nothing"))
+      }
+      if head.opcode != 0 and self.kind != 0 {
+        return Err(self.fail(1002, why: "message inside a fragmented message"))
+      }
+      // Before the payload is buffered.
+      if head.length > self.limits.max_message - self.message.len() {
+        return Err(self.fail(1009, why: "message too large"))
+      }
+    }
+    let end = self.pos + head.size + head.length
+    if end > self.buf.len() {
+      self.fill(end - self.buf.len())?
+      return Ok(None)
+    }
+    var payload = self.buf.slice(self.pos + head.size, end)
+    self.pos = end
+    match head.mask {
+      Some(key) => { payload = ws_masked(payload, key: key) }
+      None => ()
+    }
+    if head.opcode >= 8 { return self.control(head.opcode, payload: payload) }
+    if head.opcode != 0 { self.kind = head.opcode }
+    if self.message.is_empty() { self.message = payload } else { self.message.append(payload) }
+    if not head.fin { return Ok(None) }
+    let whole = self.message
+    let kind = self.kind
+    self.message = Bytes.empty()
+    self.kind = 0
+    if kind == 2 { return Ok(Some(WsBinary(data: whole))) }
+    match whole.to_text() {
+      Ok(s) => Ok(Some(WsText(text: s)))
+      Err(_) => Err(self.fail(1007, why: "text that is not UTF-8"))
+    }
+  }
+
+  // Read at least once; at most what `need` asks for, or one piece.
+  fn fill(inout self, need: Int) -> Result[Unit, WsError] {
+    // The room for this is bounded: a frame is checked against `max_message` first.
+    let n = if need > WS_PIECE { need } else { WS_PIECE }
+    let got = match self.link {
+      WsServerLink(socket: s) => {
+        var socket = s
+        let r = socket.read(n)
+        self.link = WsServerLink(socket: socket)
+        r
+      }
+      WsTcpLink(tcp: c) => c.read(n)
+      WsTlsLink(tls: c) => c.read(n)
+    }
+    match got {
+      Ok(b) => {
+        if b.is_empty() {
+          self.drop_link()
+          return Err(WsAbnormal)
+        }
+        if self.pos > 0 {
+          self.buf = self.buf.skip(self.pos)
+          self.pos = 0
+        }
+        self.buf.append(b)
+        Ok(())
+      }
+      Err(e) => {
+        let failure = ws_net(e)
+        if failure != WsTimeout { self.drop_link() }
+        Err(failure)
+      }
+    }
+  }
+
+  fn control(inout self, opcode: Int, payload: Bytes) -> Result[Option[WsMessage], WsError] {
+    if opcode == 9 {
+      self.put(10, payload: payload, fin: true)?
+      return Ok(None)
+    }
+    if opcode == 10 {
+      self.pongs += 1
+      return Ok(None)
+    }
+    var code = 1005
+    var reason = ""
+    if payload.len() == 1 { return Err(self.fail(1002, why: "close frame of one byte")) }
+    if payload.len() >= 2 {
+      code = payload[0] * 256 + payload[1]
+      if not ws_close_code_ok(code) { return Err(self.fail(1002, why: "close code ${code}")) }
+      reason = match payload.skip(2).to_text() {
+        Ok(s) => s
+        Err(_) => return Err(self.fail(1007, why: "close reason that is not UTF-8"))
+      }
+    }
+    let _echo = self.put(8, payload: payload.take(2), fin: true)
+    self.finish()
+    Ok(Some(WsClose(code: code, reason: reason)))
+  }
+
+  // One frame onto the wire. A failed write ends the connection: part of a frame may be out.
+  fn put(inout self, opcode: Int, payload: Bytes, fin: Bool) -> Result[Unit, WsError] {
+    let key = match self.keys {
+      Some(random) => Some(random.bytes(4))
+      None => None
+    }
+    match self.link.write(ws_frame(opcode, payload: payload, fin: fin, key: key)) {
+      Ok(_) => Ok(())
+      Err(e) => {
+        self.drop_link()
+        Err(WsNet(error: e))
+      }
+    }
+  }
+
+  fn drop_link(inout self) {
+    self.closed = true
+    self.link.close()
+  }
+
+  // Stop writing and take what the peer still sends, within the time allowed, so that closing
+  // does not reset the connection before it has our last frame.
+  fn finish(inout self) {
+    if self.closed { return }
+    self.closed = true
+    // A client leaves closing TCP to the server (RFC 6455 section 7.1.1).
+    if self.keys.is_none() { self.link.shutdown() }
+    self.link.set_timeout(self.limits.close_timeout)
+    self.link.set_deadline(self.limits.close_timeout)
+    var left = 1024
+    while left > 0 {
+      let got = match self.link {
+        WsServerLink(socket: s) => {
+          var socket = s
+          socket.read(WS_PIECE)
+        }
+        WsTcpLink(tcp: c) => c.read(WS_PIECE)
+        WsTlsLink(tls: c) => c.read(WS_PIECE)
+      }
+      match got {
+        Ok(b) => if b.is_empty() { break }
+        Err(_) => break
+      }
+      left -= 1
+    }
+    self.link.close()
+  }
+
+  // Close with `code` because of what the peer did, and say what.
+  fn fail(inout self, code: Int, why: String) -> WsError {
+    var body = Bytes.empty()
+    body.push_u16_be(code)
+    let _sent = self.put(8, payload: body, fin: true)
+    self.finish()
+    WsProtocol(code: code, why: why)
+  }
+
+  fn send(inout self, opcode: Int, data: Bytes) -> Result[Unit, WsError] {
+    if self.closed { return Err(WsClosed) }
+    let size = if self.limits.fragment < 1 { 1 } else { self.limits.fragment }
+    if data.len() <= size { return self.put(opcode, payload: data, fin: true) }
+    var at = 0
+    while at < data.len() {
+      let end = if data.len() - at > size { at + size } else { data.len() }
+      let first = if at == 0 { opcode } else { 0 }
+      self.put(first, payload: data.slice(at, end), fin: end == data.len())?
+      at = end
+    }
+    Ok(())
+  }
+
+  pub fn send_text(inout self, text: String) -> Result[Unit, WsError] = self.send(
+    1,
+    data: Bytes.from_text(text),
+  )
+
+  pub fn send_binary(inout self, data: Bytes) -> Result[Unit, WsError] = self.send(2, data: data)
+
+  // A ping of at most 125 bytes; the pong raises `pongs` in a later `receive`.
+  pub fn ping(inout self, data: Bytes) -> Result[Unit, WsError] {
+    if self.closed { return Err(WsClosed) }
+    if data.len() > 125 { return Err(WsInvalid(why: "a ping carries at most 125 bytes")) }
+    self.put(9, payload: data, fin: true)
+  }
+
+  // Say goodbye and close. The peer's remaining messages are dropped.
+  pub fn close(inout self, code: Int, reason: String) -> Result[Unit, WsError] {
+    if self.closed { return Ok(()) }
+    var body = Bytes.empty()
+    if not ws_close_code_ok(code) { return Err(WsInvalid(why: "close code ${code}")) }
+    body.push_u16_be(code)
+    body.append(Bytes.from_text(reason))
+    if body.len() > 125 { return Err(WsInvalid(why: "the close reason is too long")) }
+    self.put(8, payload: body, fin: true)?
+    self.finish()
+    Ok(())
+  }
+}

@@ -1,0 +1,51 @@
+// websocket.error: what can go wrong with a WebSocket.
+module error
+
+import std.net.{NetError}
+import std.tls.{TlsError}
+
+pub enum WsError {
+  WsNet(error: NetError)
+  WsTls(error: TlsError)
+  // `ws://` or `wss://host[:port][/path]` was expected.
+  WsBadUrl(url: String)
+  // The opening handshake failed; `status` is what was answered (0 when nothing came).
+  WsHandshake(status: Int, why: String)
+  // The peer broke the protocol, and the connection was closed with `code`.
+  WsProtocol(code: Int, why: String)
+  // Nothing came in time. The connection is still good.
+  WsTimeout
+  // The stream ended without a closing handshake (code 1006).
+  WsAbnormal
+  // The connection has been closed.
+  WsClosed
+  // An argument that cannot be sent: a close code or a control payload over 125 bytes.
+  WsInvalid(why: String)
+}
+
+impl WsError {
+  // A stable code for each kind of error, e.g. `ws.protocol`.
+  pub fn code(self) -> String = match self {
+    WsNet(..) => "ws.net"
+    WsTls(..) => "ws.tls"
+    WsBadUrl(..) => "ws.bad_url"
+    WsHandshake(..) => "ws.handshake"
+    WsProtocol(..) => "ws.protocol"
+    WsTimeout => "ws.timeout"
+    WsAbnormal => "ws.abnormal"
+    WsClosed => "ws.closed"
+    WsInvalid(..) => "ws.invalid"
+  }
+
+  pub fn message(self) -> String = match self {
+    WsNet(error: e) => e.message()
+    WsTls(error: e) => e.message()
+    WsBadUrl(url: u) => "bad WebSocket URL `" + u + "`"
+    WsHandshake(status: s, why: w) => "handshake failed (${s}): " + w
+    WsProtocol(code: c, why: w) => "protocol error, closed with ${c}: " + w
+    WsTimeout => "timed out waiting for a message"
+    WsAbnormal => "the connection ended without a close"
+    WsClosed => "the WebSocket is closed"
+    WsInvalid(why: w) => w
+  }
+}

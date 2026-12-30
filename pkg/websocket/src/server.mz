@@ -1,0 +1,132 @@
+// websocket.server: the server's side of the opening handshake, on an `HttpExchange`.
+module server
+
+import error.{WsError}
+import frame.{ws_accept_key}
+import socket.{WebSocket, WsLink, WsLimits, ws_open}
+import std.encoding.{Base64}
+import std.http.{HttpExchange, HttpHeaders, Request, Response}
+
+// Which pages may open a WebSocket. Browsers apply no same-origin rule to them: without a
+// check, any page can open one with the visitor's cookies.
+pub enum WsOrigins {
+  // No `Origin` (not a browser), or one whose host and port are the request's `Host`.
+  WsSameOrigin
+  // Also these, written like `https://app.example.com`.
+  WsAllow(origins: List[String])
+  WsAnyOrigin
+}
+
+pub record WsUpgrade {
+  limits: WsLimits
+  origins: WsOrigins
+  // Subprotocols spoken, the preferred first.
+  protocols: List[String]
+}
+
+impl WsUpgrade {
+  pub fn new() -> WsUpgrade = WsUpgrade(
+    limits: WsLimits.new(),
+    origins: WsSameOrigin,
+    protocols: [],
+  )
+
+  pub fn with_limits(self, limits: WsLimits) -> WsUpgrade = self with { limits: limits }
+
+  pub fn with_origins(self, origins: WsOrigins) -> WsUpgrade = self with { origins: origins }
+
+  pub fn with_protocols(self, protocols: List[String]) -> WsUpgrade = self with {
+    protocols: protocols,
+  }
+
+  // Answer the handshake of `exchange`. A request that is not a good one has been answered
+  // with 400, 403 or 426 when this returns an error. The socket lives until the HTTP handler
+  // returns.
+  pub fn accept(self, inout exchange: HttpExchange) -> Result[WebSocket, WsError] {
+    let req = exchange.request
+    if req.method != "GET" or not ws_token(req, name: "upgrade", token: "websocket") or not ws_token(
+      req,
+      name: "connection",
+      token: "upgrade",
+    ) {
+      return Err(ws_refuse(inout exchange, status: 400, why: "not a WebSocket request"))
+    }
+    if req.headers.get_all("sec-websocket-version") != ["13"] {
+      return Err(ws_refuse(inout exchange, status: 426, why: "only version 13 is spoken"))
+    }
+    let keys = req.headers.get_all("sec-websocket-key")
+    if keys.len() != 1 or not ws_key_ok(keys[0]) {
+      return Err(ws_refuse(inout exchange, status: 400, why: "bad Sec-WebSocket-Key"))
+    }
+    if not self.origin_ok(req) {
+      return Err(ws_refuse(inout exchange, status: 403, why: "origin not allowed"))
+    }
+    var offered: List[String] = []
+    for v in req.headers.get_all("sec-websocket-protocol") {
+      for p in v.split(",") {
+        offered.push(p.trim())
+      }
+    }
+    var chosen = ""
+    for p in self.protocols {
+      if offered.contains(p) {
+        chosen = p
+        break
+      }
+    }
+    var headers = HttpHeaders.empty().with_field("upgrade", value: "websocket").with_field(
+      "sec-websocket-accept",
+      value: ws_accept_key(keys[0]),
+    )
+    if not chosen.is_empty() {
+      headers = headers.with_field("sec-websocket-protocol", value: chosen)
+    }
+    match exchange.upgrade(headers) {
+      Ok(socket) => Ok(
+        ws_open(
+          WsServerLink(socket: socket),
+          pending: Bytes.empty(),
+          keys: None,
+          limits: self.limits,
+          protocol: chosen,
+        ),
+      )
+      Err(e) => Err(WsHandshake(status: 0, why: e.message()))
+    }
+  }
+
+  pub fn origin_ok(self, req: Request) -> Bool {
+    let origins = req.headers.get_all("origin")
+    if origins.is_empty() { return true }
+    if origins.len() > 1 { return false }
+    let origin = origins[0].to_lower()
+    let host = req.header("host").or("").to_lower()
+    let same = origin == "http://" + host or origin == "https://" + host
+    match self.origins {
+      WsSameOrigin => same
+      WsAllow(origins: list) => same or list.any(fn(o) => o.to_lower() == origin)
+      WsAnyOrigin => true
+    }
+  }
+}
+
+fn ws_token(req: Request, name: String, token: String) -> Bool {
+  for v in req.headers.get_all(name) {
+    for part in v.split(",") {
+      if part.trim().to_lower() == token { return true }
+    }
+  }
+  false
+}
+
+fn ws_key_ok(key: String) -> Bool = match Base64.decode(key) {
+  Ok(b) => b.len() == 16
+  Err(_) => false
+}
+
+fn ws_refuse(inout exchange: HttpExchange, status: Int, why: String) -> WsError {
+  var resp = Response.text(status, body: why + "\n").with_header("connection", value: "close")
+  if status == 426 { resp = resp.with_header("sec-websocket-version", value: "13") }
+  let _sent = exchange.respond(resp)
+  WsHandshake(status: status, why: why)
+}

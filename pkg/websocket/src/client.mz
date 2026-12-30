@@ -1,0 +1,207 @@
+// websocket.client: opening a WebSocket to a server.
+module client
+
+import error.{WsError}
+import frame.{ws_accept_key}
+import socket.{WebSocket, WsLink, WsLimits, ws_open}
+import std.encoding.{Base64}
+import std.net.{Net, NetError}
+import std.tls.{TlsClientConfig}
+
+pub record WsClient {
+  limits: WsLimits
+  // For the handshake, and for connecting.
+  timeout: Duration
+  // For `wss://`.
+  tls: TlsClientConfig
+  protocols: List[String]
+  // More request headers, such as `authorization`, `cookie` or `origin`.
+  headers: List[(String, String)]
+}
+
+record WsTarget {
+  secure: Bool
+  // `host:port`, to connect to, and the `Host` header.
+  addr: String
+  host: String
+  path: String
+}
+
+fn ws_printable(s: String) -> Bool {
+  for c in s.codes() {
+    if c <= 32 or c > 126 { return false }
+  }
+  true
+}
+
+fn ws_target(url: String) -> Option[WsTarget] {
+  if not ws_printable(url) { return None }
+  let secure = url.starts_with("wss://")
+  if not secure and not url.starts_with("ws://") { return None }
+  let rest = url.slice(if secure { 6 } else { 5 }, url.len())
+  if rest.contains("#") { return None }
+  let slash = rest.index_of("/").or(rest.len())
+  let q = rest.index_of("?").or(rest.len())
+  let cut = if q < slash { q } else { slash }
+  let host = rest.slice(0, cut)
+  if host.is_empty() or host.contains("@") { return None }
+  let tail = rest.slice(cut, rest.len())
+  let path = if tail.starts_with("/") { tail } else { "/" + tail }
+  // An IPv6 address is in brackets; its colons are not a port's.
+  let after = match host.index_of("]") {
+    Some(i) => host.slice(i + 1, host.len())
+    None => host
+  }
+  let addr = if after.contains(":") { host } else { host + (if secure { ":443" } else { ":80" }) }
+  Some(WsTarget(secure: secure, addr: addr, host: host, path: path))
+}
+
+fn ws_dial(net: Net, to: WsTarget, config: WsClient) -> Result[WsLink, WsError] {
+  if to.secure {
+    let tls = config.tls with { handshake_timeout: Some(config.timeout) }
+    match net.tls_connect_with(to.addr, tls) {
+      Ok(c) => Ok(WsTlsLink(tls: c))
+      Err(e) => Err(WsTls(error: e))
+    }
+  } else {
+    match net.connect(to.addr) {
+      Ok(c) => Ok(WsTcpLink(tcp: c))
+      Err(e) => Err(WsNet(error: e))
+    }
+  }
+}
+
+fn ws_read(link: WsLink) -> Result[Bytes, NetError] = match link {
+  WsServerLink(..) => Ok(Bytes.empty())
+  WsTcpLink(tcp: c) => c.read(4096)
+  WsTlsLink(tls: c) => c.read(4096)
+}
+
+// Where the blank line that ends the headers stops, or -1.
+fn ws_head_end(b: Bytes) -> Int {
+  match b.index_of(Bytes.from_text("\r\n\r\n")) {
+    Some(i) => i + 4
+    None => -1
+  }
+}
+
+impl WsClient {
+  pub fn new() -> WsClient = WsClient(
+    limits: WsLimits.new(),
+    timeout: 10.seconds,
+    tls: TlsClientConfig.system().with_alpn(["http/1.1"]),
+    protocols: [],
+    headers: [],
+  )
+
+  pub fn with_limits(self, limits: WsLimits) -> WsClient = self with { limits: limits }
+
+  pub fn with_protocols(self, protocols: List[String]) -> WsClient = self with {
+    protocols: protocols,
+  }
+
+  pub fn with_header(self, name: String, value: String) -> WsClient {
+    var headers = self.headers
+    headers.push((name, value))
+    self with { headers: headers }
+  }
+
+  // Connect to `ws://` or `wss://host[:port][/path]`. `random` makes the handshake key and the
+  // masks of every frame.
+  pub fn connect(self, net: Net, url: String, random: SecureRandom) -> Result[WebSocket, WsError] {
+    let to = match ws_target(url) {
+      Some(t) => t
+      None => return Err(WsBadUrl(url: url))
+    }
+    let key = Base64.encode(random.bytes(16))
+    var request = "GET " + to.path + " HTTP/1.1\r\nhost: " + to.host + "\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-version: 13\r\nsec-websocket-key: " + key + "\r\n"
+    var headers = self.headers
+    if not self.protocols.is_empty() {
+      headers.push(("sec-websocket-protocol", self.protocols.join(", ")))
+    }
+    for h in headers {
+      // Nothing of a header may end its line.
+      if not ws_printable(h.0) or h.1.contains("\r") or h.1.contains("\n") or h.1.contains(
+        0.to_char(),
+      ) {
+        return Err(WsHandshake(status: 0, why: "invalid header " + h.0))
+      }
+      request = request + h.0 + ": " + h.1 + "\r\n"
+    }
+    let link = ws_dial(net, to: to, config: self)?
+    link.set_timeout(self.timeout)
+    link.set_deadline(self.timeout)
+    match link.write(Bytes.from_text(request + "\r\n")) {
+      Ok(_) => ()
+      Err(e) => return Err(WsNet(error: e))
+    }
+    var got = Bytes.empty()
+    var end = -1
+    while end < 0 {
+      let piece = match ws_read(link) {
+        Ok(b) => b
+        Err(e) => return Err(WsNet(error: e))
+      }
+      if piece.is_empty() { return Err(WsHandshake(status: 0, why: "the server closed")) }
+      got.append(piece)
+      end = ws_head_end(got)
+      if end > 8192 or end < 0 and got.len() > 8192 {
+        return Err(WsHandshake(status: 0, why: "response headers too large"))
+      }
+    }
+    link.clear_deadline()
+    let protocol = self.check(got.take(end).to_text_lossy(), key: key)?
+    Ok(
+      ws_open(
+        link,
+        pending: got.skip(end),
+        keys: Some(random),
+        limits: self.limits,
+        protocol: protocol,
+      ),
+    )
+  }
+
+  // The answer of the server (RFC 6455 section 4.1); the agreed subprotocol.
+  fn check(self, head: String, key: String) -> Result[String, WsError] {
+    let lines = head.split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() < 2 or first[0] != "HTTP/1.1" {
+      return Err(WsHandshake(status: 0, why: "not an HTTP/1.1 response"))
+    }
+    let status = Int.parse(first[1]).or(0)
+    if status != 101 { return Err(WsHandshake(status: status, why: "not switching protocols")) }
+    var upgrade = false
+    var connection = false
+    var accept = ""
+    var protocol = ""
+    for line in lines.skip(1) {
+      let colon = line.index_of(":").or(-1)
+      if colon > 0 {
+        let name = line.slice(0, colon).to_lower()
+        let value = line.slice(colon + 1, line.len()).trim()
+        if name == "upgrade" and value.to_lower() == "websocket" { upgrade = true }
+        if name == "connection" {
+          for part in value.split(",") {
+            if part.trim().to_lower() == "upgrade" { connection = true }
+          }
+        }
+        if name == "sec-websocket-accept" { accept = value }
+        if name == "sec-websocket-protocol" { protocol = value }
+        if name == "sec-websocket-extensions" {
+          return Err(WsHandshake(status: status, why: "an extension nobody asked for"))
+        }
+      }
+    }
+    if not upgrade or not connection {
+      return Err(WsHandshake(status: status, why: "no upgrade in the answer"))
+    }
+    if accept != ws_accept_key(key) {
+      return Err(WsHandshake(status: status, why: "wrong Sec-WebSocket-Accept"))
+    }
+    if not protocol.is_empty() and not self.protocols.contains(protocol) {
+      return Err(WsHandshake(status: status, why: "a subprotocol nobody offered"))
+    }
+    Ok(protocol)
+  }
+}

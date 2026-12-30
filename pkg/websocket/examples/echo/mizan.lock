@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "websocket"
+version = "0.1.0"
+source = "path+../.."
+hash = "sha256:80dde435f989fb64a9ef6c546da9f5022911a2f8450a41ff176863893b9ec9fd"
+dependencies = []

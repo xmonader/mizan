@@ -1,0 +1,80 @@
+// A WebSocket echo server and a client that talks to it: `mizan run pkg/websocket/examples/echo`.
+// With `serve <port>` it only serves (any origin: it holds nothing worth protecting).
+module main
+
+import websocket.client.{WsClient}
+import websocket.error.{WsError}
+import websocket.server.{WsUpgrade, WsOrigins}
+import websocket.socket.{WsMessage, WsLimits}
+import std.http.{HttpServer, HttpStreamHandler, HttpExchange, HttpError}
+import std.net.{Net, NetError, TcpListener}
+
+record Echo {
+  upgrade: WsUpgrade
+}
+
+impl HttpStreamHandler for Echo {
+  fn handle(self, inout exchange: HttpExchange) {
+    var ws = match self.upgrade.accept(inout exchange) {
+      Ok(w) => w
+      Err(_) => return
+    }
+    while true {
+      match ws.receive() {
+        Ok(m) => match m {
+          WsText(text: t) => { let _ = ws.send_text(t) }
+          WsBinary(data: d) => { let _ = ws.send_binary(d) }
+          WsClose(..) => return
+        }
+        Err(_) => return
+      }
+    }
+  }
+}
+
+fn talk(net: Net, random: SecureRandom, out: Out, port: Int) -> Result[Unit, WsError] {
+  var ws = WsClient.new().connect(net, url: "ws://127.0.0.1:${port}/echo", random: random)?
+  ws.send_text("hello")?
+  match ws.receive()? {
+    WsText(text: t) => out.print_line("echoed: " + t)
+    _ => out.print_line("unexpected")
+  }
+  ws.close(1000, reason: "done")
+}
+
+fn serve(l: TcpListener, stop: Receiver[Bool], handler: Echo) -> Result[Unit, HttpError] = HttpServer.new().with_stop(
+  stop,
+  limit: 1.seconds,
+).with_max_connections(
+  64,
+).serve_stream(
+  l,
+  handler: handler,
+)
+
+fn main(sys: System) -> Result[Unit, NetError] {
+  let net = sys.net.only("127.0.0.1")
+  let args = sys.args.all()
+  if args.len() == 2 and args[0] == "serve" {
+    let l = net.listen("127.0.0.1:" + args[1])?
+    let limits = WsLimits.new() with { max_message: 17000000 }
+    let handler = Echo(upgrade: WsUpgrade.new().with_origins(WsAnyOrigin).with_limits(limits))
+    sys.out.print_line("listening on ${l.port()}")
+    let _ = sys.out.flush()
+    let _served = HttpServer.new().serve_stream(l, handler: handler)
+    return Ok(())
+  }
+  let l = net.listen("127.0.0.1:0")?
+  let handler = Echo(upgrade: WsUpgrade.new())
+  scope(deadline: 20.seconds) { s =>
+    let (stop_tx, stop_rx) = channel[Bool](capacity: 1)
+    let server = s.spawn(fn() => serve(l, stop: stop_rx, handler: handler))
+    match talk(net, random: sys.random, out: sys.out, port: l.port()) {
+      Ok(_) => ()
+      Err(e) => sys.out.print_line(e.message())
+    }
+    stop_tx.send(true)
+    let _ = server.join()
+  }
+  Ok(())
+}
