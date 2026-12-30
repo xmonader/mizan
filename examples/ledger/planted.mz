@@ -34,7 +34,7 @@ fn mistakes() -> List[Mistake] = [
     "missing check: an account may be overdrawn",
     example: true,
     file: "books.mz",
-    from: "  if source.balance - money - (source.held + dheld) < -source.limit { return Some(InsufficientFunds) }\n",
+    from: "  if source.balance - money - (source.held + dheld) < -source.limit {\n    return Some(InsufficientFunds)\n  }\n",
     to: "",
   ),
   mistake(
