@@ -533,7 +533,7 @@ impl<'a> Interp<'a> {
                 }
             }
             ("env_vars", Cap::Env(i)) => {
-                let mut v: Vec<(String, String)> = if i == usize::MAX { std::env::vars().collect() } else { self.std.borrow().envs[i].clone() };
+                let mut v: Vec<(String, String)> = if i == usize::MAX { real_env() } else { self.std.borrow().envs[i].clone() };
                 v.sort();
                 mk(v.into_iter().map(|(a, b)| pair(string(a), string(b))).collect())
             }
@@ -1078,4 +1078,13 @@ fn std_map<'a>(m: &str, mp: &Rc<BTreeMap<Key<'a>, Value<'a>>>, a0: &Value<'a>, k
         }
         _ => return None,
     })
+}
+
+/// The environment of the process. Text that is not Unicode becomes U+FFFD (`std::env::vars`
+/// panics on it), and the `=C:` entries in which Windows keeps each drive's folder are left out.
+fn real_env() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+        .filter(|(k, _)| !k.starts_with('='))
+        .collect()
 }
