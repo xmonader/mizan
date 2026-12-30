@@ -53,8 +53,8 @@ pub trait Database {
   }
 }
 
-// The work of a transaction: a record holds what it needs, `run` does it. (A closure cannot do
-// this, because a function type cannot take the connection as `inout`.)
+// The work of a transaction as a type: a record holds what it needs, `run` does it. `transact`
+// takes a closure instead.
 pub trait Transaction {
   type Db
   type Output
@@ -110,6 +110,27 @@ pub fn retrying_transaction[D: Database, T: Transaction[Db = D]](
     }
   }
   Err(SqlError.usage("unreachable"))
+}
+
+// `transaction` with the work as a function of the connection:
+// `transact(inout db, work: fn(inout c) => c.execute("...", params: []))`.
+pub fn transact[D: Database, R](inout db: D, work: fn(inout D) -> Result[R, SqlError]) -> Result[R, SqlError] = transact_with(
+  inout db,
+  work: work,
+  isolation: DefaultIsolation,
+)
+
+pub fn transact_with[D: Database, R](
+  inout db: D,
+  work: fn(inout D) -> Result[R, SqlError],
+  isolation: Isolation,
+) -> Result[R, SqlError] {
+  if db.in_transaction() { return Err(SqlError.usage("a transaction is already open")) }
+  db.begin(isolation)?
+  var guard = SqGuard(armed: true, abort: db.aborter())
+  let result = work(inout db)
+  guard.armed = false
+  sq_end(inout db, result: result)
 }
 
 // One step of the schema. `statements` run in order, in one transaction with the record of the

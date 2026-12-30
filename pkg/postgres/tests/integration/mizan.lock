@@ -12,5 +12,5 @@ dependencies = ["sql"]
 name = "sql"
 version = "0.1.0"
 source = "path+../../../sql"
-hash = "sha256:2398b1b4f5a7c02ae4ab72465eae221565e97c72e45362b5932a3b2c949af1d5"
+hash = "sha256:245e037adba57fe281f3148999c44eabfdb2b62988d9023c3e39fdd58fd26c05"
 dependencies = []

@@ -2,7 +2,7 @@
 // records what it is asked to do.
 module check
 
-import db.{Database, Transaction, Migration, transaction, retrying_transaction, migrate, Isolation}
+import db.{Database, Transaction, Migration, transaction, retrying_transaction, transact, migrate, Isolation}
 import error.{SqlError, SqlKind}
 import value.{Value, Row, Rows, ToSql}
 import std.json.{Json}
@@ -79,6 +79,17 @@ impl Transaction for Say {
   type Output = Int
 
   fn run(self, inout db: Fake) -> Result[Int, SqlError] = db.execute(self.statement, params: [])
+}
+
+test "a transaction as a closure" {
+  var d = fake()
+  let statement = "a"
+  let r1 = transact(inout d, work: fn(inout c) => c.execute(statement, params: []))
+  assert r1.is_ok()
+  assert d.log == ["begin", "a", "commit"]
+  let r2 = transact(inout d, work: fn(inout c) => c.execute("boom", params: []))
+  assert r2.is_err()
+  assert d.log == ["begin", "a", "commit", "begin", "boom", "rollback"]
 }
 
 test "a transaction commits or rolls back" {

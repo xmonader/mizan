@@ -36,8 +36,14 @@ let name = row.text("name")?
 
 ## Transactions
 
-The work of a transaction is a record that implements `Transaction`. (It cannot be a closure:
-a function type cannot take the connection as `inout`.)
+The work of a transaction is a function of the connection:
+
+```mizan
+transact(inout db, work: fn(inout c) => c.execute("DELETE FROM sessions", params: []))?
+```
+
+`transact_with` takes an `Isolation`. The work can also be a record that implements
+`Transaction`, which `retrying_transaction` needs:
 
 ```mizan
 record Transfer { from: Int, to: Int, amount: Int }
