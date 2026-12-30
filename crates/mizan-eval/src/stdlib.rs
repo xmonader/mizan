@@ -21,6 +21,8 @@ pub(super) struct StdState {
     /// Narrowed file systems: (in-memory store, or `None` for the real one; root).
     roots: Vec<(Option<usize>, String)>,
     envs: Vec<Vec<(String, String)>>,
+    /// `Signals.fake()`: whether `raise` was called.
+    fake_signals: Vec<bool>,
     start: Option<std::time::Instant>,
     /// The program's standard input is empty (the REPL reads its own input from the real one).
     pub(super) no_stdin: bool,
@@ -182,6 +184,7 @@ impl<'a> Interp<'a> {
             }
             "sys_random" => Value::Cap(Cap::SecureRandom),
             "sys_env" => Value::Cap(Cap::Env(usize::MAX)),
+            "sys_signals" => Value::Cap(Cap::Signals),
             "sys_net" => Value::Net(Rc::new(crate::net::NetObj::new(crate::net::Obj::Cap(crate::net::Policy::default())))),
             _ => Value::Cap(Cap::Process),
         }
@@ -240,6 +243,10 @@ impl<'a> Interp<'a> {
                 let store = self.std.borrow().stores.len() - 1;
                 self.std.borrow_mut().roots.push((Some(store), String::new()));
                 Value::Cap(Cap::FsAt { write: true, id: self.std.borrow().roots.len() - 1 })
+            }
+            "signals_fake" => {
+                self.std.borrow_mut().fake_signals.push(false);
+                Value::Cap(Cap::FakeSignals(self.std.borrow().fake_signals.len() - 1))
             }
             "env_fake" => {
                 let v = list_of(&a0)
@@ -519,6 +526,18 @@ impl<'a> Interp<'a> {
                 v.sort();
                 mk(v.into_iter().map(|(a, b)| pair(string(a), string(b))).collect())
             }
+            ("signals_watch", Cap::Signals) => {
+                crate::signals::watch();
+                Value::Unit
+            }
+            ("signals_watch", Cap::FakeSignals(_)) => Value::Unit,
+            ("signals_requested", Cap::Signals | Cap::FakeSignals(_)) => Value::Bool(self.stop_requested(c)),
+            ("signals_wait", Cap::Signals | Cap::FakeSignals(_)) => self.stop_wait(c, dur(a0), span)?,
+            ("signals_raise", Cap::FakeSignals(i)) => {
+                self.std.borrow_mut().fake_signals[i] = true;
+                Value::Unit
+            }
+            ("signals_raise", Cap::Signals) => return self.panic(span, "`raise` needs fake signals (`Signals.fake`)"),
             ("process_run", Cap::Process) => {
                 let cmd = str_of(a0);
                 let args: Vec<String> = list_of(a1).iter().map(|x| str_of(x).to_string()).collect();
@@ -546,6 +565,30 @@ impl<'a> Interp<'a> {
             }
             _ => return Ok(None),
         }))
+    }
+
+    fn stop_requested(&self, c: Cap) -> bool {
+        match c {
+            Cap::FakeSignals(i) => self.std.borrow().fake_signals[i],
+            _ => {
+                crate::signals::watch();
+                crate::signals::requested()
+            }
+        }
+    }
+
+    /// Wait up to `ms` for a request to stop, while other tasks run.
+    fn stop_wait(&mut self, c: Cap, ms: i64, span: Span) -> R<'a, Value<'a>> {
+        let now = std::time::Instant::now;
+        let until = now().checked_add(std::time::Duration::from_millis(ms.max(0) as u64));
+        loop {
+            if self.stop_requested(c) || until.is_some_and(|u| now() >= u) {
+                return Ok(Value::Bool(self.stop_requested(c)));
+            }
+            let next = now() + std::time::Duration::from_millis(10);
+            let next = until.map_or(next, |u| u.min(next));
+            self.block_for(crate::sched::Wait { what: "wait for a signal (I/O)".into(), keys: Vec::new(), until: Some(next), io: None }, span)?;
+        }
     }
 
     /// The next bytes of `sys.random`, or of a fake's stream. There is no weaker source to fall

@@ -84,7 +84,7 @@ static int mz_s_cmp(const char *a, size_t an, const char *b, size_t bn) {
 }
 
 /* ----- the objects ----- */
-enum { OK_CLOCK, OK_RNG, OK_ENV, OK_FS, OK_RANDOM, OK_FILE };
+enum { OK_CLOCK, OK_RNG, OK_ENV, OK_FS, OK_RANDOM, OK_FILE, OK_SIGNALS };
 /* A file of `Fs.fake()`: its contents, what of them `sync` has made durable, and its locks. The
  * store's mutex guards it; entries and open files count it. */
 typedef struct { int64_t rc; char *data; size_t len, cap; char *synced; size_t slen; int shared, excl; int64_t mtime; int mode; } MzIno; /* mode: permissions + 1; 0: never set */
@@ -109,7 +109,7 @@ typedef struct MzOs {
 } MzOs;
 #define OSO(v) ((MzOs *)(v).u.o)
 /* The interpreter numbers these in creation order (shown when a capability is printed). */
-static int64_t mz_nclock, mz_nrng, mz_nenv, mz_nroot, mz_nfake_random, mz_nfile;
+static int64_t mz_nclock, mz_nrng, mz_nenv, mz_nroot, mz_nfake_random, mz_nfile, mz_nsignals;
 static void mz_file_shut(MzOs *o);
 
 /* `counter` NULL: the caller sets `id`. */
@@ -148,6 +148,7 @@ static void mz_os_show(MzSB *b, V v) {
     case OK_CLOCK: sb_puts(b, "<FakeClock("); break;
     case OK_RNG: sb_puts(b, "<Rng("); break;
     case OK_ENV: sb_puts(b, "<Env("); break;
+    case OK_SIGNALS: sb_puts(b, "<FakeSignals("); break;
     case OK_RANDOM: sb_puts(b, "<FakeSecureRandom("); break;
     case OK_FILE: sb_puts(b, "<File("); break;
     default:
@@ -1230,7 +1231,67 @@ static V mz_sys_stdin(void) { return mz_cap(CAP_IN); }
 static V mz_sys_clock(void) { return mz_cap(CAP_CLOCK); }
 static V mz_sys_env(void) { return mz_cap(CAP_ENV); }
 static V mz_sys_process(void) { return mz_cap(CAP_PROCESS); }
+static V mz_sys_signals(void) { return mz_cap(CAP_SIGNALS); }
 static V mz_sys_random(void) { return mz_cap(CAP_RANDOM); }
+/* ----- Signals: a request to stop (SIGINT, SIGTERM), or `Signals.fake` ----- */
+/* Set by the handler, which any thread may run. */
+static int mz_stop_got;
+static void mz_on_stop(int sig) { (void)sig; __atomic_store_n(&mz_stop_got, 1, __ATOMIC_SEQ_CST); }
+/* Catch the first SIGINT and the first SIGTERM; a second one ends the program as usual. */
+static void mz_stop_install(void) {
+    struct sigaction a;
+    memset(&a, 0, sizeof a);
+    a.sa_handler = mz_on_stop;
+    a.sa_flags = SA_RESTART | SA_RESETHAND;
+    sigemptyset(&a.sa_mask);
+    sigaction(SIGINT, &a, NULL);
+    sigaction(SIGTERM, &a, NULL);
+}
+static void mz_stop_watch(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, mz_stop_install);
+}
+/* 1 when a stop was requested of `r`, watching the real signals from now on. */
+static int mz_stop_requested(V r) {
+    if (r.t == T_OS) return __atomic_load_n(&OSO(r)->held, __ATOMIC_SEQ_CST);
+    mz_stop_watch();
+    return __atomic_load_n(&mz_stop_got, __ATOMIC_SEQ_CST);
+}
+static V mz_s_signals_fake(V a0, V a1, const char *site) {
+    (void)a0; (void)a1; (void)site;
+    return mz_obj(T_OS, mz_os_new(OK_SIGNALS, &mz_nsignals));
+}
+static V mz_b_signals_watch(V r, V a0, V a1, const char *site) {
+    (void)a0; (void)a1; (void)site;
+    if (r.t != T_OS) mz_stop_watch();
+    return MZ_UNIT;
+}
+static V mz_b_signals_requested(V r, V a0, V a1, const char *site) {
+    (void)a0; (void)a1; (void)site;
+    return mz_bool(mz_stop_requested(r));
+}
+static V mz_b_signals_raise(V r, V a0, V a1, const char *site) {
+    (void)a0; (void)a1;
+    if (r.t != T_OS) mz_panic(site, "`raise` needs fake signals (`Signals.fake`)");
+    __atomic_store_n(&OSO(r)->held, 1, __ATOMIC_SEQ_CST);
+    return MZ_UNIT;
+}
+/* Wait up to `a0` for a request to stop, while other tasks run. */
+static V mz_b_signals_wait(V r, V a0, V a1, const char *site) {
+    (void)a1;
+    int64_t until = mz_after_ms(mz_dur_arg(a0));
+    static const int none = -1;
+    for (;;) {
+        int got = mz_stop_requested(r);
+        if (got || (until >= 0 && mz_now_ns() >= until)) return mz_bool(got);
+        int64_t next = mz_after_ms(10);
+        if (until >= 0 && until < next) next = until;
+        MzPoll p = {next, -1};
+        mz_out_flush(0);
+        mz_io_pause("a signal", &none, -1, 0, &p, site);
+    }
+}
+
 /* each `sys.rng` is a new generator, seeded from the time and the process */
 static V mz_sys_rng(void) {
     struct timespec ts;

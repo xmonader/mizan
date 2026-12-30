@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 /// Capability kinds a package may declare in `[capabilities] uses` and a depending package may
 /// approve in `allow`. `FsRead` counts as `Fs`; kinds without a type yet are accepted so
 /// manifests can state intent ahead of the standard library.
-pub const CAPABILITY_KINDS: &[&str] = &["System", "Out", "In", "Fs", "Args", "Net", "Clock", "Rng", "SecureRandom", "Spawn", "Foreign"];
+pub const CAPABILITY_KINDS: &[&str] = &["System", "Out", "In", "Fs", "Args", "Net", "Clock", "Rng", "SecureRandom", "Signals", "Spawn", "Foreign"];
 
 /// Where a dependency comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -43,7 +43,8 @@ fn open(sys: System, path: String) -> Result[Kv, String] {
   }
 }
 
-// Load and check the store, then serve until the process ends.
+// Load and check the store, then serve until Ctrl-C or SIGTERM: the requests in progress end,
+// the writer finishes what they queued, and the store is closed.
 fn serve(sys: System, port: String, path: String, batch: Int) -> Result[Unit, String] {
   let db = open(sys, path: path)?
   let handle = db.share()
@@ -63,7 +64,10 @@ fn serve(sys: System, port: String, path: String, batch: Int) -> Result[Unit, St
         sys.out.print_line("listening on http://127.0.0.1:${listener.port()}")
         let _ = sys.out.flush()
         let service = Api(db: handle, jobs: jobs, keys: keys, mac_key: mac_key)
-        match server().serve_stream(listener, handler: App(handler: service.handler())) {
+        let stopping = server().with_signals(sys.signals, limit: 10.seconds)
+        let served = stopping.serve_stream(listener, handler: App(handler: service.handler()))
+        jobs.close()
+        match served {
           Ok(_) => ""
           Err(e) => e.message()
         }

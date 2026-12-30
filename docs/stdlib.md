@@ -215,6 +215,7 @@ and contracts cannot use one (`M0501`).
 | `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text`, `read_bytes -> Bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `modified -> Instant`, `permissions -> Int`, `under(path)`; on `Fs` also `write_text`, `append_text`, `write_bytes(path, data: Bytes)`, `append_bytes`, `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `remove_dir_all`, `rename`, `set_permissions`, `sync_dir`, `read_only()`, and `crash()` on a fake; open files with [`std.file`](#stdfile-open-files-all-backends-but-wasm); errors are `FsError` | interpreter, C and LLVM backends on Unix (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
 | `Env` (`sys.env`, `Env.fake(pairs)`) | `get(name) -> Option[String]`, `vars()` (sorted) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Net` (`sys.net`) | `only(host)`, `only_port(p)`, `connect`, `listen`, `udp`, `tls_connect`, `tls_connect_with`, `tls_listen`; sockets and `std.http` are described in [net.md](net.md), TLS and HTTPS in [tls.md](tls.md) | interpreter, C and LLVM backends on Unix (`net.c`, `tls.c`); not wasm (`M1205`) |
+| `Signals` (`sys.signals`, `Signals.fake()`) | `watch()`, `requested() -> Bool`, `wait(timeout) -> Bool`, `raise()` (fakes only); see [Signals](#signals) | interpreter, C and LLVM backends on Unix; not wasm (`M1004`) |
 | `Process` (`sys.process`) | `run(cmd, args) -> Result[ProcessOutput, IoError]` (status, stdout, stderr), `exit(code)` | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 
 `read_bytes`, `write_bytes` and `append_bytes` keep every byte as it is, zero bytes and invalid UTF-8
@@ -297,6 +298,20 @@ onto itself, and two resources that are removed when their owner goes away:
 `TempFile.new(fs, dir: d, random: sys.random)` and `TempDir.new(..)`, each with `path()`. The new name is
 random and made with an exclusive create, and only its owner may open it. Where `d` is, the caller says.
 
+### Signals
+
+A `Signals` says whether the program was asked to stop: with Ctrl-C (SIGINT) or SIGTERM.
+
+- `watch()` catches them from now on: the first of each kind no longer ends the program, a second one
+  does. Until a program calls `watch`, `requested` or `wait`, nothing is changed.
+- `requested()` is true once a request arrived, and stays true.
+- `wait(timeout)` waits for one while other tasks run, at most `timeout`, and returns `requested()`.
+  It looks every 10 ms.
+
+`HttpServer.with_signals(sys.signals, limit:)` shuts a server down on them ([net.md](net.md)). Other
+programs look in their loop, or wait in a task and send on a channel. `Signals.fake()` receives nothing
+from the system: `raise()` makes the request.
+
 ### `SecureRandom` and `Rng`
 
 Use `SecureRandom` for anything an attacker must not guess: keys, tokens, session identifiers,
@@ -357,7 +372,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.deque` | `Deque[T]`: a double-ended queue on a ring buffer; see below | both |
 
 Other import tables: `std.time.{Clock, Duration}`, `std.rand.{Rng, SecureRandom}`, `std.env.{Env}`,
-`std.process.{Process}`, `std.collections.{Set, Map, List}`, `std.math`, `std.test.{Fs, Clock, Rng, SecureRandom, Env}`.
+`std.process.{Process, Signals}`, `std.collections.{Set, Map, List}`, `std.math`, `std.test.{Fs, Clock, Rng, SecureRandom, Env}`.
 
 ## Test fakes (`std.test`)
 

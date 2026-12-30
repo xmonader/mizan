@@ -37,7 +37,7 @@ enum { T_UNIT, T_BOOL, T_INT, T_FLOAT, T_DUR, T_CAP, T_STR, T_LIST, T_TUPLE, T_M
     /* capabilities with state: fake clocks, generators, fake environments, narrowed and fake
        file systems (os.c) */
     T_OS };
-enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD, CAP_CLOCK, CAP_ENV, CAP_PROCESS, CAP_RANDOM, CAP_IN, CAP_ERR };
+enum { CAP_SYSTEM, CAP_OUT, CAP_FS, CAP_FSREAD, CAP_CLOCK, CAP_ENV, CAP_PROCESS, CAP_RANDOM, CAP_IN, CAP_ERR, CAP_SIGNALS };
 enum { VID_NONE, VID_SOME, VID_ERR, VID_OK };
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_REM, OP_ADDW, OP_SUBW, OP_MULW, OP_ADDS, OP_SUBS, OP_MULS };
 #define MZ_ISSIZED(t) ((t) >= T_I8 && (t) <= T_U64)
@@ -934,7 +934,7 @@ static void sb_show(MzSB *b, V v, int top) {
     case T_DUR: if (v.u.i % 1000 == 0) { sb_i64(b, v.u.i / 1000); sb_ch(b, 's'); } else { sb_i64(b, v.u.i); sb_puts(b, "ms"); } break;
     case T_CAP: {
         /* as the interpreter's `Debug` output; the real environment's index is usize::MAX */
-        static const char *const n[] = {"<System>", "<Out>", "<Fs>", "<FsRead>", "<Clock>", "<Env(18446744073709551615)>", "<Process>", "<SecureRandom>", "<In>", "<ErrOut>"};
+        static const char *const n[] = {"<System>", "<Out>", "<Fs>", "<FsRead>", "<Clock>", "<Env(18446744073709551615)>", "<Process>", "<SecureRandom>", "<In>", "<ErrOut>", "<Signals>"};
         sb_puts(b, n[v.u.i]); break;
     }
     case T_ARGS: {

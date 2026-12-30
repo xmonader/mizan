@@ -98,6 +98,10 @@ pub enum Cap {
     /// `usize::MAX` is the real environment.
     Env(usize),
     Process,
+    /// `sys.signals`.
+    Signals,
+    /// `Signals.fake()` (index into the std state).
+    FakeSignals(usize),
     /// `sys.stdin`.
     In,
 }

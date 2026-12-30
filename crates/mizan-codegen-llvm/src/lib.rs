@@ -4688,7 +4688,7 @@ impl<'a> Gen<'a> {
                 self.emit(&format!("call void @mzl_net_sys(ptr {t})"));
                 return Val::P(t, K::Own);
             }
-            Some(Res::Builtin(b)) if matches!(b.as_str(), "sys_stdin" | "sys_clock" | "sys_rng" | "sys_random" | "sys_env" | "sys_process") => {
+            Some(Res::Builtin(b)) if matches!(b.as_str(), "sys_stdin" | "sys_clock" | "sys_rng" | "sys_random" | "sys_env" | "sys_process" | "sys_signals") => {
                 let f = format!("mzl_{b}");
                 self.shim(&f, format!("void {f}(V *o) {{ *o = mz_{b}(); }}"), format!("declare void @{f}(ptr)"));
                 let t = self.tmpv();

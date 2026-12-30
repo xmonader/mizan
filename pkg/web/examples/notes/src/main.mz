@@ -2,7 +2,7 @@
 // metrics and rate limits.
 //
 //   mizan run pkg/web/examples/notes                 a client walks through it, then it stops
-//   mizan run pkg/web/examples/notes serve 8080      serves (user alice or bob)
+//   mizan run pkg/web/examples/notes serve 8080      serves (user alice or bob) until Ctrl-C
 //   ... serve 8080 quiet                             without the request log
 module main
 
@@ -130,8 +130,9 @@ fn main(sys: System) -> Result[Unit, NetError] {
       let handler = service.handler(sys.out, log: log, random: sys.random)
       sys.out.print_line("listening on http://127.0.0.1:${l.port()}")
       let _ = sys.out.flush()
-      match server().serve_stream(l, handler: App(handler: handler)) {
-        Ok(_) => ()
+      let stopping = server().with_signals(sys.signals, limit: 5.seconds)
+      match stopping.serve_stream(l, handler: App(handler: handler)) {
+        Ok(_) => sys.out.print_line("stopped")
         Err(e) => sys.out.print_line(e.message())
       }
     }

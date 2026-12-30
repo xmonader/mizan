@@ -240,6 +240,13 @@ impl<'a> Ck<'a> {
                 "vars" => pure(vec![], Ty::list(Tuple(vec![Str, Str])), "env_vars"),
                 _ => None,
             },
+            (Named(s, _), _) if s == "Signals" => match name {
+                "watch" => pure(vec![], Unit, "signals_watch"),
+                "requested" => pure(vec![], Bool, "signals_requested"),
+                "wait" => pure(vec![Duration], Bool, "signals_wait"),
+                "raise" => pure(vec![], Unit, "signals_raise"),
+                _ => None,
+            },
             (Named(s, _), _) if s == "Process" => match name {
                 "run" => pure(vec![Str, Ty::list(Str)], Ty::result(Ty::named("ProcessOutput"), Ty::named("IoError")), "process_run"),
                 "exit" => pure(vec![Int], Unit, "process_exit"),
@@ -400,6 +407,7 @@ impl<'a> Ck<'a> {
             ("Rng", "seeded") => (vec![Ty::Int], Ty::named("Rng"), "rng_seeded"),
             ("SecureRandom", "fake") => (vec![Ty::Int], Ty::named("SecureRandom"), "secure_fake"),
             ("Fs", "fake") => (vec![], Ty::named("Fs"), "fs_fake"),
+            ("Signals", "fake") => (vec![], Ty::named("Signals"), "signals_fake"),
             ("Ptr", "null") => {
                 let t = self.fresh();
                 let p = Ty::Named("Ptr".into(), vec![t]);
@@ -419,7 +427,7 @@ impl<'a> Ck<'a> {
             self.check(&a.value, Some(p));
         }
         self.core_call(e, res, &ps, &ret);
-        if self.cx.in_contract && matches!(tn, "In" | "Clock" | "Rng" | "SecureRandom" | "Fs" | "Env") {
+        if self.cx.in_contract && matches!(tn, "In" | "Clock" | "Rng" | "SecureRandom" | "Fs" | "Env" | "Signals") {
             self.err("M0501", e.span, "contracts cannot use capabilities");
         }
         self.ann.res.insert(e.id, Res::StaticBuiltin(n(res)));

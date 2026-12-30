@@ -1250,10 +1250,15 @@ pub record HttpServer {
   stop: Option[HttpStop]
 }
 
-// See `HttpServer.with_stop`.
+// See `HttpServer.with_stop` and `HttpServer.with_signals`.
 pub record HttpStop {
-  signal: Receiver[Bool]
+  when: HttpStopWhen
   limit: Duration
+}
+
+pub enum HttpStopWhen {
+  HttpStopSent(signal: Receiver[Bool])
+  HttpStopAsked(signals: Signals)
 }
 
 impl HttpServer {
@@ -1301,7 +1306,14 @@ impl HttpServer {
   // returns. A handler that still runs is cancelled: the operation it is blocked in, or the next
   // one that blocks, fails. One that only computes is waited for.
   fn with_stop(self, signal: Receiver[Bool], limit: Duration) -> HttpServer = self with {
-    stop: Some(HttpStop(signal: signal, limit: limit)),
+    stop: Some(HttpStop(when: HttpStopSent(signal: signal), limit: limit)),
+  }
+
+  // The same when the program is asked to stop (Ctrl-C or SIGTERM: `sys.signals`). From this call
+  // on the first such request does not end the program; a second one does.
+  fn with_signals(self, signals: Signals, limit: Duration) -> HttpServer {
+    signals.watch()
+    self with { stop: Some(HttpStop(when: HttpStopAsked(signals: signals), limit: limit)) }
   }
 
   // Serve on an already bound listener (bind to port 0 and read `port()` to pick a free port).
@@ -1615,7 +1627,12 @@ fn ht_run[H: HttpStreamHandler](server: HttpServer, l: HtListener, handler: H) -
     match server.stop {
       Some(stop) => {
         let _watch = s.spawn(fn() {
-          let _told = stop.signal.recv()
+          match stop.when {
+            HttpStopSent(signal: signal) => {
+              let _told = signal.recv()
+            }
+            HttpStopAsked(signals: signals) => while not signals.wait(1.minutes) {}
+          }
           state.send(ht_budget(0))
           select {
             after stop.limit => {}

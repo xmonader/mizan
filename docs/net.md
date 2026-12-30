@@ -257,6 +257,21 @@ fn run(l: TcpListener, stop: Receiver[Bool]) -> Result[Unit, HttpError] {
   A handler that only computes cannot be interrupted, and the server waits for it.
 - Then `serve` returns `Ok(())`.
 
+**Stopping on Ctrl-C and SIGTERM.** `with_signals(sys.signals, limit: 10.seconds)` stops the same way
+when the program is asked to stop. From that call on, the first SIGINT and the first SIGTERM no longer
+end the program; a second one of the same kind does, so a service that hangs can still be ended. A
+program that never uses `sys.signals` is not changed.
+
+```mizan
+import std.http.{HttpServer, HttpError, Request, Response}
+import std.process.{Signals}
+
+fn run(l: TcpListener, signals: Signals) -> Result[Unit, HttpError] {
+  let server = HttpServer.new().with_signals(signals, limit: 10.seconds)
+  server.serve(l, handler: fn(req) => Response.text(200, body: "hello"))
+}
+```
+
 **Streaming.** A streaming handler implements `HttpStreamHandler`:
 
 ```mizan

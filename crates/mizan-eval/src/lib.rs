@@ -10,6 +10,7 @@
 mod ffi;
 pub mod interp;
 mod iowait;
+mod signals;
 pub mod net;
 pub mod sched;
 pub mod value;

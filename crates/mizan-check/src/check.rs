@@ -53,14 +53,14 @@ mod order;
 mod stdm;
 
 const BUILTIN_TYPES: &[&str] = &[
-    "Set", "Clock", "Rng", "SecureRandom", "Env", "Process",
+    "Set", "Clock", "Rng", "SecureRandom", "Env", "Process", "Signals",
     "Int", "Float64", "Bool", "String", "Unit", "Duration", "Range", "List", "Map", "Option", "Result", "Task", "Bytes",
     "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64",
     "System", "Out", "In", "Fs", "FsRead", "Args", "Scope", "Sender", "Receiver", "Foreign", "Ptr",
     "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle",
 ];
-const OPAQUE: &[&str] = &["Clock", "Rng", "SecureRandom", "Env", "Process", "System", "Out", "In", "Fs", "FsRead", "Args", "Scope", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle"];
-const CAPS: &[&str] = &["Clock", "Rng", "SecureRandom", "Env", "Process", "System", "Out", "In", "Fs", "FsRead", "Scope", "Sender", "Receiver", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle"];
+const OPAQUE: &[&str] = &["Signals", "Clock", "Rng", "SecureRandom", "Env", "Process", "System", "Out", "In", "Fs", "FsRead", "Args", "Scope", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle"];
+const CAPS: &[&str] = &["Signals", "Clock", "Rng", "SecureRandom", "Env", "Process", "System", "Out", "In", "Fs", "FsRead", "Scope", "Sender", "Receiver", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle"];
 const RESERVED_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
 struct Local {
@@ -561,7 +561,7 @@ impl<'a> Ck<'a> {
                 "std.time" => &["Clock", "Duration"],
                 "std.rand" => &["Rng", "SecureRandom"],
                 "std.env" => &["Env"],
-                "std.process" => &["Process"],
+                "std.process" => &["Process", "Signals"],
                 "std.net" => &["Net", "TcpListener", "TcpStream", "UdpSocket"],
                 "std.tls" => &["TlsStream", "TlsListener"],
                 "std.collections" => &["Set", "Map", "List"],
@@ -3603,7 +3603,7 @@ impl<'a> Ck<'a> {
                         self.ann.res.insert(e.id, Res::Builtin("sys_foreign".into()));
                         Ty::named("Foreign")
                     }
-                    "clock" | "rng" | "random" | "env" | "process" | "net" => {
+                    "clock" | "rng" | "random" | "env" | "process" | "signals" | "net" => {
                         self.ann.res.insert(e.id, Res::Builtin(format!("sys_{name}")));
                         Ty::named(match name {
                             "clock" => "Clock",
@@ -3611,11 +3611,12 @@ impl<'a> Ck<'a> {
                             "random" => "SecureRandom",
                             "env" => "Env",
                             "net" => "Net",
+                            "signals" => "Signals",
                             _ => "Process",
                         })
                     }
                     _ => {
-                        self.err("M0105", e.span, format!("`System` has no field `{name}` (it has `out`, `err`, `stdin`, `fs`, `args`, `clock`, `rng`, `random`, `env`, `process` and `net`)"));
+                        self.err("M0105", e.span, format!("`System` has no field `{name}` (it has `out`, `err`, `stdin`, `fs`, `args`, `clock`, `rng`, `random`, `env`, `process`, `signals` and `net`)"));
                         return Ty::Error;
                     }
                 };

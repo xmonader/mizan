@@ -1,0 +1,34 @@
+// `Signals.fake()`: a request to stop raised by the program itself, also while a task waits.
+// expect-output: false false <FakeSignals(0)>
+// expect-output: true false
+// expect-output: waited true
+// expect-output: stopped
+import std.http.{HttpServer, Response}
+import std.process.{Signals}
+
+fn main(sys: System) -> Unit {
+  let signals = Signals.fake()
+  signals.watch()
+  sys.out.print_line("${signals.requested()} ${signals.wait(5.millis)} ${signals}")
+  let other = Signals.fake()
+  signals.raise()
+  sys.out.print_line("${signals.wait(1.minutes)} ${other.requested()}")
+  scope(deadline: none) { s =>
+    let waiter = s.spawn(fn() => other.wait(1.minutes))
+    other.raise()
+    sys.out.print_line("waited ${waiter.join()}")
+  }
+  match sys.net.listen("127.0.0.1:0") {
+    Ok(l) => {
+      let served = HttpServer.new().with_signals(signals, limit: 1.seconds).serve(
+        l,
+        handler: fn(req) => Response.text(200, body: req.path),
+      )
+      match served {
+        Ok(_) => sys.out.print_line("stopped")
+        Err(e) => sys.out.print_line(e.message())
+      }
+    }
+    Err(e) => sys.out.print_line(e.message())
+  }
+}
