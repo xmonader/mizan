@@ -5,6 +5,9 @@ the README.
 
 ## Unreleased
 
+- `net.tls_upgrade(stream, server_name, config)` starts TLS on an open `TcpStream`, for protocols
+  that negotiate it (PostgreSQL, SMTP). It verifies the certificate and name and refuses a stream
+  holding unread bytes ([docs/tls.md](docs/tls.md)).
 - A task that waits for a socket or for standard input now wakes as soon as it is ready, instead of
   trying again after 0.2 to 13 ms. A request and reply over loopback went from about 2,400 to over
   20,000 round trips a second, and idle connections use no processor time. `close()` wakes the tasks

@@ -81,7 +81,7 @@ pub const NET_DESC_KEYS: [&str; 14] = [
 ];
 /// TLS built-ins (tls.c). They need the `mizan-tls` static library, which `build.rs` builds on
 /// Unix; without it they are rejected with `M1004`.
-pub const TLS_BUILTINS: &[&str] = &["net_tls_connect", "net_tls_connect_with", "net_tls_listen", "tlsl_accept", "tlsl_upgrade", "tls_alpn", "tls_server_name", "tls_version", "tls_cipher_suite"];
+pub const TLS_BUILTINS: &[&str] = &["net_tls_connect", "net_tls_connect_with", "net_tls_listen", "net_tls_upgrade", "tlsl_accept", "tlsl_upgrade", "tls_alpn", "tls_server_name", "tls_version", "tls_cipher_suite"];
 /// The `mizan-tls` static library (docs/tls.md, "Backends"); empty when it could not be built.
 const TLS_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libmizan_tls_c.a"));
 
@@ -3394,7 +3394,9 @@ impl<'a> Gen<'a> {
                 let a1 = vals.get(2).map(|v| v.c.clone()).unwrap_or_else(|| "MZ_UNIT".into());
                 let t = self.tmp();
                 let tys: Vec<Option<Ty>> = xs.iter().map(|x| self.ety(x)).collect();
-                let code = Self::inline_builtin(m, &tys, &vals, &site).unwrap_or_else(|| format!("mz_b_{m}({}, {a0}, {a1}, {site})", vals[0].c));
+                // Built-ins take two arguments after the receiver; `net.tls_upgrade` takes three.
+                let a2 = vals.get(3).map(|v| format!("{}, ", v.c)).unwrap_or_default();
+                let code = Self::inline_builtin(m, &tys, &vals, &site).unwrap_or_else(|| format!("mz_b_{m}({}, {a0}, {a1}, {a2}{site})", vals[0].c));
                 self.emit(&format!("{t} = {code};"));
                 for v in &vals {
                     self.rel(v);

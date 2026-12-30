@@ -249,6 +249,7 @@ impl<'a> Ck<'a> {
                 match (s, name) {
                     ("Net", "tls_connect") => pure(vec![Str], tr(Ty::named("TlsStream")), "net_tls_connect"),
                     ("Net", "tls_connect_with") => pure(vec![Str, Ty::named("TlsClientConfig")], tr(Ty::named("TlsStream")), "net_tls_connect_with"),
+                    ("Net", "tls_upgrade") => pure(vec![Ty::named("TcpStream"), Str, Ty::named("TlsClientConfig")], tr(Ty::named("TlsStream")), "net_tls_upgrade"),
                     ("Net", "tls_listen") => pure(vec![Str, Ty::named("TlsServerConfig")], tr(Ty::named("TlsListener")), "net_tls_listen"),
                     ("TlsListener", "accept") => pure(vec![], tr(Ty::named("TlsStream")), "tlsl_accept"),
                     ("TlsListener", "port") => pure(vec![], Int, "sock_port"),

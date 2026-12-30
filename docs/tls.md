@@ -47,6 +47,7 @@ self-made certificate, trust the CA that signed it with `TlsClientConfig.trustin
 | --- | --- |
 | `net.tls_connect("host:port")` | `Result[TlsStream, TlsError]`: TLS client, system trust store, server name = `host` |
 | `net.tls_connect_with("host:port", config)` | the same with a `TlsClientConfig` |
+| `net.tls_upgrade(stream, server_name, config)` | TLS on a connected `TcpStream` ([STARTTLS](#starttls-tls-on-an-open-connection)) |
 | `net.tls_listen("addr:port", config)` | `Result[TlsListener, TlsError]` from a `TlsServerConfig` (port 0 picks a free port) |
 
 The `Net` policy (`only(host)`, `only_port(p)`) applies exactly as for `connect` and `listen`, and
@@ -109,6 +110,33 @@ NetError]`, then in the task that serves it `upgrade(stream) -> Result[TlsStream
 `upgrade` takes the connection over (the `TcpStream` is closed afterwards) and keeps its timeout
 and deadline; the handshake must end by that deadline, or within 30 s if it has none. Nothing
 may have been read from the stream before (`TlsConfig` if it has).
+
+### STARTTLS: TLS on an open connection
+
+Some protocols start in the clear and switch to TLS once both sides agree (PostgreSQL's
+`SSLRequest`, SMTP and IMAP `STARTTLS`). `net.tls_upgrade(stream, server_name, config)` does the
+client side of that handshake on a connected `TcpStream` and returns `Result[TlsStream,
+TlsError]`:
+
+```mizan
+import std.net.{Net, NetError, TcpStream}
+import std.tls.{TlsError, TlsClientConfig, TlsStream}
+
+fn start_tls(net: Net, plain: TcpStream) -> Result[TlsStream, TlsError] =
+  net.tls_upgrade(plain, "mail.example.com", TlsClientConfig.system())
+```
+
+The certificate and the host name are verified exactly as by `tls_connect_with`: `server_name` is
+the name to check for (`config.server_name` replaces it when set). The handshake ends within
+`config.handshake_timeout` (30 s) and by the stream's deadline; the new stream keeps the old
+one's timeout and deadline. The call takes the connection over whatever it returns: the
+`TcpStream`, and every copy of it, is closed.
+
+It fails with `TlsConfig` if the stream holds bytes that were received but not yet read, for
+example a second line that arrived with the server's `OK`. They were sent outside TLS, so anyone
+on the path could have added them, and a program that read them after the handshake would take
+them for protected data (the STARTTLS injection attack). Read the answer you are waiting for and
+nothing more before upgrading; do not discard the error and carry on.
 
 ### Errors
 

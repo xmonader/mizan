@@ -139,6 +139,38 @@ fn opt_bytes<'a>(b: Option<&[u8]>) -> Value<'a> {
     }
 }
 
+/// The new stream of an upgrade keeps the old one's timeout and deadline.
+fn keep_limits(v: &Value, old: &NetObj) {
+    if let Value::Variant(x) = v {
+        if let Some((_, Value::Net(n))) = x.fields.first() {
+            n.timeout.set(old.timeout.get());
+            n.deadline.set(old.deadline.get());
+        }
+    }
+}
+
+/// The engine's configuration for a `TlsClientConfig` (none: the system's trust store), or a
+/// `Result.Err(TlsError)`.
+fn client_config<'a>(cfg: Option<&Value<'a>>) -> Result<ClientConfig, Value<'a>> {
+    let trust = match cfg.and_then(|c| opt_str(field(c, "ca_pem"))) {
+        Some(pem) => std::sync::Arc::new(TrustStore::from_pem(&pem).map_err(config_err)?),
+        None => TrustStore::system().map_err(config_err)?,
+    };
+    let mut client = ClientConfig::new(trust);
+    client.alpn = str_list(cfg.and_then(|c| field(c, "alpn")));
+    Ok(client)
+}
+
+fn handshake_timeout(cfg: &Value) -> Option<Duration> {
+    match field(cfg, "handshake_timeout") {
+        Some(Value::Variant(x)) if &*x.name == "Some" => match x.fields[0].1 {
+            Value::Duration(ms) => Some(Duration::from_millis(ms.max(1) as u64)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl<'a> Interp<'a> {
     pub(super) fn tls_method(&mut self, m: &str, o: &Rc<NetObj>, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> O<'a> {
         let v = match (&o.obj, m) {
@@ -191,13 +223,7 @@ impl<'a> Interp<'a> {
                 let end = c.deadline.get().unwrap_or_else(|| Instant::now() + HANDSHAKE);
                 let cfg = cfg.clone();
                 let v = self.tls_server(tcp, &cfg, Poll::until(end), span)?;
-                // The new stream keeps the old one's timeout and deadline.
-                if let Value::Variant(x) = &v {
-                    if let Some((_, Value::Net(n))) = x.fields.first() {
-                        n.timeout.set(c.timeout.get());
-                        n.deadline.set(c.deadline.get());
-                    }
-                }
+                keep_limits(&v, c);
                 v
             }
             (Obj::TlsListener(l, _), "sock_close") => {
@@ -259,27 +285,13 @@ impl<'a> Interp<'a> {
 
     fn tls_connect(&mut self, p: &Policy, addr: &str, cfg: Option<&Value<'a>>, span: Span) -> R<'a, Value<'a>> {
         let Some((host, _)) = split_addr(addr) else { return Ok(tls_err("TlsNet", vec![("error", inner(super::netcall::bad_addr(addr)))])) };
+        let client = match client_config(cfg) {
+            Ok(c) => c,
+            Err(e) => return Ok(e),
+        };
         let name = cfg.and_then(|c| opt_str(field(c, "server_name"))).unwrap_or(host);
-        let trust = match cfg.and_then(|c| opt_str(field(c, "ca_pem"))) {
-            Some(pem) => match TrustStore::from_pem(&pem) {
-                Ok(t) => std::sync::Arc::new(t),
-                Err(e) => return Ok(config_err(e)),
-            },
-            None => match TrustStore::system() {
-                Ok(t) => t,
-                Err(e) => return Ok(config_err(e)),
-            },
-        };
-        let mut client = ClientConfig::new(trust);
-        client.alpn = str_list(cfg.and_then(|c| field(c, "alpn")));
         // `handshake_timeout` bounds connecting and the handshake together.
-        let limit = match cfg.and_then(|c| field(c, "handshake_timeout")) {
-            Some(Value::Variant(x)) if &*x.name == "Some" => match x.fields[0].1 {
-                Value::Duration(ms) => Some(Duration::from_millis(ms.max(1) as u64)),
-                _ => None,
-            },
-            _ => None,
-        };
+        let limit = cfg.and_then(handshake_timeout);
         let end = limit.and_then(|d| Instant::now().checked_add(d));
         let tcp = match self.connect_tcp(p, addr, limit.unwrap_or(HANDSHAKE), span)? {
             Ok(s) => s,
@@ -287,10 +299,39 @@ impl<'a> Interp<'a> {
         };
         let _ = tcp.set_nonblocking(true);
         let _ = tcp.set_nodelay(true);
-        let mut poll = Poll::until(end.unwrap_or_else(|| Instant::now() + HANDSHAKE));
+        self.tls_client(tcp, &client, &name, Poll::until(end.unwrap_or_else(|| Instant::now() + HANDSHAKE)), span)
+    }
+
+    /// `net.tls_upgrade(stream, server_name, config)`: the client side of TLS on a connection
+    /// that is already open. The stream is taken over whatever the result.
+    pub(super) fn tls_upgrade(&mut self, stream: &Value<'a>, server_name: &Value<'a>, cfg: &Value<'a>, span: Span) -> R<'a, Value<'a>> {
+        let gone = || tls_err("TlsNet", vec![("error", inner(closed()))]);
+        let Value::Net(c) = stream else { return Ok(gone()) };
+        let Obj::Stream(s, buf) = &c.obj else { return Ok(gone()) };
+        self.forget_socket(c);
+        let Some(tcp) = s.borrow_mut().take() else { return Ok(gone()) };
+        // What came before the handshake is not protected by it: whoever can write to the
+        // connection could have put it there to pass for data from inside TLS.
+        if !std::mem::take(&mut *buf.borrow_mut()).is_empty() {
+            return Ok(config_err("the stream holds bytes that arrived before the handshake"));
+        }
+        let client = match client_config(Some(cfg)) {
+            Ok(c) => c,
+            Err(e) => return Ok(e),
+        };
+        let name = opt_str(field(cfg, "server_name")).unwrap_or_else(|| str_of(server_name).to_string());
+        let end = Instant::now() + handshake_timeout(cfg).unwrap_or(HANDSHAKE);
+        let end = c.deadline.get().map_or(end, |d| d.min(end));
+        let v = self.tls_client(tcp, &client, &name, Poll::until(end), span)?;
+        keep_limits(&v, c);
+        Ok(v)
+    }
+
+    /// The client handshake on `tcp`; a `Result[TlsStream, TlsError]`.
+    fn tls_client(&mut self, tcp: TcpStream, client: &ClientConfig, name: &str, mut poll: Poll, span: Span) -> R<'a, Value<'a>> {
         let r = {
             let mut io = TaskIo { it: self, s: &tcp, poll: &mut poll, span, what: "TLS handshake" };
-            mizan_tls::connect(&mut io, &client, &name)
+            mizan_tls::connect(&mut io, client, name)
         };
         Ok(match r {
             Ok(sess) => ok(wrap(Obj::Tls(RefCell::new(Some(Box::new(TlsConn { tcp, sess }))), RefCell::new(Vec::new())))),

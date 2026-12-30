@@ -147,41 +147,34 @@ static V *mz_opt_str(V o) {
     return NULL;
 }
 
-static V mz_tls_connect(V r, V a0, V cfg, int has_cfg, const char *site) {
-    const char *addr = a0.t == T_STR ? STR(a0)->s : "";
-    char *host; int port;
-    if (!mz_split_addr(addr, &host, &port)) return mz_tls_net(mz_net_errs(NE_BADADDR, addr));
-    V *sn = has_cfg ? mz_opt_str(mz_rec_get(cfg, "server_name")) : NULL;
+/* The engine's configuration for a `TlsClientConfig` (or none), or NULL with the
+ * `Result.Err(TlsError)` in `*out`. */
+static void *mz_tls_client_config(V cfg, int has_cfg, V *out) {
     V *ca = has_cfg ? mz_opt_str(mz_rec_get(cfg, "ca_pem")) : NULL;
     size_t na = 0;
     MztBytes *alpn = has_cfg ? mz_tls_alpn(cfg, &na) : NULL;
     MztErr e = {0, 0, NULL, NULL};
     void *client = mzt_client_new(ca != NULL, ca ? STR(*ca)->s : NULL, ca ? (size_t)STR(*ca)->len : 0, alpn, na, &e);
     free(alpn);
-    if (!client) { free(host); V v = mz_tls_config(e.a); mz_tls_errfree(&e); return v; }
-    V err;
-    const char *fail = NULL;
-    int64_t limit = 30000;
-    if (has_cfg) {
-        V o = mz_rec_get(cfg, "handshake_timeout");
-        if (o.t == T_VAR && AGG(o)->d->vid == VID_SOME) limit = mz_dur_arg(AGG(o)->f[0]);
-        if (limit < 1) limit = 1;
-    }
-    int64_t end = mz_after_ms(limit);
-    int fd = mz_connect_tcp(NET(r), addr, limit, site, &err, &fail);
-    if (fd < 0) {
-        free(host); mzt_client_free(client);
-        if (fail) mz_block_panic(fail, site);
-        return mz_tls_net(err);
-    }
+    if (!client) { *out = mz_tls_config(e.a); mz_tls_errfree(&e); }
+    return client;
+}
+/* `handshake_timeout` in milliseconds, or 30 s. */
+static int64_t mz_tls_limit(V cfg, int has_cfg) {
+    V o = has_cfg ? mz_rec_get(cfg, "handshake_timeout") : MZ_UNIT;
+    if (!(o.t == T_VAR && AGG(o)->d->vid == VID_SOME)) return 30000;
+    int64_t ms = mz_dur_arg(AGG(o)->f[0]);
+    return ms < 1 ? 1 : ms;
+}
+/* The client handshake on `fd`, which it owns from here, as `client`, which it frees; a
+ * `Result[TlsStream, TlsError]`. */
+static V mz_tls_client(void *client, int fd, const char *name, size_t nlen, int64_t end, const char *site) {
     MzPoll poll = {end, end};
     MzTlsIo x = {fd, 0, &poll, site, "TLS handshake", MZ_UNIT, NULL, 0, 0};
     MztIo io = mz_tls_io(&x);
-    const char *name = sn ? STR(*sn)->s : host;
-    size_t nlen = sn ? (size_t)STR(*sn)->len : strlen(host);
+    MztErr e = {0, 0, NULL, NULL};
     void *sess = mzt_connect(client, name, nlen, &io, &e);
     mzt_client_free(client);
-    free(host);
     if (!sess) {
         close(fd);
         if (mz_tls_ctrl(&e, &x)) { mz_tls_errfree(&e); mz_tls_raise(&x); }
@@ -192,6 +185,66 @@ static V mz_tls_connect(V r, V a0, V cfg, int has_cfg, const char *site) {
     MzNet *n = mz_net_new(NK_TLS, fd);
     n->tls = sess;
     return mz_ok(mz_obj(T_NET, n));
+}
+static V mz_tls_connect(V r, V a0, V cfg, int has_cfg, const char *site) {
+    const char *addr = a0.t == T_STR ? STR(a0)->s : "";
+    char *host; int port;
+    if (!mz_split_addr(addr, &host, &port)) return mz_tls_net(mz_net_errs(NE_BADADDR, addr));
+    V err;
+    void *client = mz_tls_client_config(cfg, has_cfg, &err);
+    if (!client) { free(host); return err; }
+    V *sn = has_cfg ? mz_opt_str(mz_rec_get(cfg, "server_name")) : NULL;
+    const char *fail = NULL;
+    int64_t limit = mz_tls_limit(cfg, has_cfg);
+    int64_t end = mz_after_ms(limit);
+    int fd = mz_connect_tcp(NET(r), addr, limit, site, &err, &fail);
+    if (fd < 0) {
+        free(host); mzt_client_free(client);
+        if (fail) mz_block_panic(fail, site);
+        return mz_tls_net(err);
+    }
+    V v = mz_tls_client(client, fd, sn ? STR(*sn)->s : host, sn ? (size_t)STR(*sn)->len : strlen(host), end, site);
+    free(host);
+    return v;
+}
+/* The socket of a `TcpStream` that TLS takes over: the stream is closed to whoever else holds it
+ * or waits on it. -1 if it was closed already. */
+static int mz_tls_take_fd(MzNet *c) {
+    mz_lock();
+    mz_fd_hold(c);
+    int fd = mz_fd(c);
+    __atomic_store_n(&c->fd, -1, __ATOMIC_RELEASE);
+    mz_fd_release(c);
+    if (fd >= 0) mz_io_forget(fd);
+    mz_unlock();
+    return fd;
+}
+/* The new stream of an upgrade keeps the old one's timeout and deadline. */
+static void mz_tls_keep_limits(V v, const MzNet *c) {
+    if (AGG(v)->d->vid == VID_ERR) return;
+    NET(AGG(v)->f[0])->timeout_ms = c->timeout_ms;
+    NET(AGG(v)->f[0])->until_ns = c->until_ns;
+}
+/* `net.tls_upgrade(stream, server_name, config)`: the client side of TLS on a connection that is
+ * already open, which it takes over whatever the result. */
+static V mz_b_net_tls_upgrade(V r, V a0, V a1, V a2, const char *site) {
+    (void)r;
+    MzNet *c = NET(a0);
+    int fd = mz_tls_take_fd(c);
+    if (fd < 0) return mz_tls_net(mz_net_closed());
+    /* What came before the handshake is not protected by it: whoever can write to the
+     * connection could have put it there to pass for data from inside TLS. */
+    if (c->blen) { c->blen = 0; close(fd); return mz_tls_config("the stream holds bytes that arrived before the handshake"); }
+    V err;
+    void *client = mz_tls_client_config(a2, 1, &err);
+    if (!client) { close(fd); return err; }
+    V *sn = mz_opt_str(mz_rec_get(a2, "server_name"));
+    V name = sn ? *sn : a1;
+    int64_t end = mz_after_ms(mz_tls_limit(a2, 1));
+    if (c->until_ns >= 0 && (end < 0 || c->until_ns < end)) end = c->until_ns;
+    V v = mz_tls_client(client, fd, STR(name)->s, (size_t)STR(name)->len, end, site);
+    mz_tls_keep_limits(v, c);
+    return v;
 }
 BI(net_tls_connect) { UNUSED; return mz_tls_connect(r, a0, MZ_UNIT, 0, site); }
 BI(net_tls_connect_with) { UNUSED; return mz_tls_connect(r, a0, a1, 1, site); }
@@ -257,18 +310,10 @@ BI(tlsl_upgrade) {
     UNUSED;
     MzNet *l = NET(r), *c = NET(a0);
     if (c->blen) return mz_tls_config("the stream has been read from already");
-    if (mz_fd(c) < 0) return mz_tls_net(mz_net_closed());
-    int fd = mz_fd(c);
-    mz_lock();
-    __atomic_store_n(&c->fd, -1, __ATOMIC_RELEASE);
-    mz_io_forget(fd);
-    mz_unlock();
+    int fd = mz_tls_take_fd(c);
+    if (fd < 0) return mz_tls_net(mz_net_closed());
     V v = mz_tls_server(l->tls, fd, c->until_ns >= 0 ? c->until_ns : mz_after_ms(30000), site);
-    /* the new stream keeps the old one's timeout and deadline */
-    if (AGG(v)->d->vid != VID_ERR) {
-        NET(AGG(v)->f[0])->timeout_ms = c->timeout_ms;
-        NET(AGG(v)->f[0])->until_ns = c->until_ns;
-    }
+    mz_tls_keep_limits(v, c);
     return v;
 }
 static V mz_tls_busy_err(void) { return mz_net_errs(NE_OTHER, "the TLS stream is in use by another task"); }

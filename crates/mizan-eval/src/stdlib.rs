@@ -258,6 +258,10 @@ impl<'a> Interp<'a> {
                 k.map(|k| std_map(m, mp, &a0, &k))
             }
             Value::Cap(c) => self.std_cap(m, *c, &a0, &a1, span),
+            Value::Net(_) if m == "net_tls_upgrade" => match args {
+                [stream, name, config] => self.tls_upgrade(stream, name, config, span).map(Some),
+                _ => Ok(None),
+            },
             Value::Net(o) => self.net_method(m, o, &a0, &a1, span),
             _ => Ok(None),
         };

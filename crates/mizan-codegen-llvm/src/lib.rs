@@ -3951,9 +3951,16 @@ impl<'a> Gen<'a> {
                 let a0 = vals.get(1).map(|v| self.bref(v)).unwrap_or_else(|| "@UNIT".into());
                 let a1 = vals.get(2).map(|v| self.bref(v)).unwrap_or_else(|| "@UNIT".into());
                 let f = format!("mzl_b_{m}");
-                self.shim(&f, format!("void {f}(V *o, V *r, V *a0, V *a1, const char *s) {{ *o = mz_b_{m}(*r, *a0, *a1, s); }}"), format!("declare void @{f}(ptr, ptr, ptr, ptr, ptr)"));
                 let t = self.tmpv();
-                self.emit(&format!("call void @{f}(ptr {t}, ptr {r}, ptr {a0}, ptr {a1}, ptr {site})"));
+                // Built-ins take two arguments after the receiver; `net.tls_upgrade` takes three.
+                if let Some(v) = vals.get(3) {
+                    let a2 = self.bref(v);
+                    self.shim(&f, format!("void {f}(V *o, V *r, V *a0, V *a1, V *a2, const char *s) {{ *o = mz_b_{m}(*r, *a0, *a1, *a2, s); }}"), format!("declare void @{f}(ptr, ptr, ptr, ptr, ptr, ptr)"));
+                    self.emit(&format!("call void @{f}(ptr {t}, ptr {r}, ptr {a0}, ptr {a1}, ptr {a2}, ptr {site})"));
+                } else {
+                    self.shim(&f, format!("void {f}(V *o, V *r, V *a0, V *a1, const char *s) {{ *o = mz_b_{m}(*r, *a0, *a1, s); }}"), format!("declare void @{f}(ptr, ptr, ptr, ptr, ptr)"));
+                    self.emit(&format!("call void @{f}(ptr {t}, ptr {r}, ptr {a0}, ptr {a1}, ptr {site})"));
+                }
                 for v in &vals {
                     self.rel(v);
                 }

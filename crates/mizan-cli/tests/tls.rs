@@ -5,6 +5,10 @@
 #[path = "../../mizan-tls/tests/support/pki.rs"]
 mod pki;
 
+#[allow(dead_code)]
+#[path = "support/loopback.rs"]
+mod loopback;
+
 use pki::{openssl_bin, Pki};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -350,4 +354,122 @@ fn https_server_cuts_off_slow_handshakes_without_blocking_others() {
     let got = s_client(&p, port, &[]);
     assert!(got.contains("hello /hi from mizan"), "{got}");
     drop(server);
+}
+
+// A STARTTLS-like exchange: both sides talk in the clear, then upgrade the same connection.
+const STARTTLS: &str = r#"import std.fs.{Path}
+import std.net.{Net, NetError, TcpStream}
+import std.tls.{TlsError, TlsClientConfig, TlsServerConfig, TlsListener, TlsStream}
+
+// Answer `STARTTLS` with `reply`, then do the server's side and send one line inside TLS.
+fn server(l: TlsListener, reply: String) -> String {
+  let c = match l.accept_tcp() {
+    Ok(c) => c
+    Err(e) => return e.code()
+  }
+  let _ = c.read_line()
+  let _ = c.write_text(reply)
+  match l.upgrade(c) {
+    Ok(t) => {
+      let got = match t.read_line() {
+        Ok(Some(line)) => line
+        Ok(None) => "end"
+        Err(e) => e.code()
+      }
+      let _ = t.write_text("secret\n")
+      got
+    }
+    Err(e) => e.code()
+  }
+}
+
+fn client(net: Net, port: Int, name: String, config: TlsClientConfig) -> String {
+  let c = match net.connect("127.0.0.1:${port}") {
+    Ok(c) => c
+    Err(e) => return e.code()
+  }
+  c.set_timeout(20.seconds)
+  let _ = c.write_text("STARTTLS\n")
+  match c.read_line() {
+    Ok(_) => ()
+    Err(e) => return e.code()
+  }
+  let out = match net.tls_upgrade(c, name, config) {
+    Ok(t) => {
+      let _ = t.write_text("hello\n")
+      match t.read_line() {
+        Ok(Some(line)) => "${t.version()} for ${t.server_name()}: ${line}"
+        Ok(None) => "end"
+        Err(e) => e.code()
+      }
+    }
+    Err(e) => match e {
+      TlsCertificate(kind: k, detail: _) => "certificate " + k
+      TlsConfig(message: m) => m
+      _ => e.code()
+    }
+  }
+  // The plain stream is gone, however the upgrade ended.
+  match c.read(1) {
+    Ok(_) => out + " (still open)"
+    Err(e) => out + " (" + e.code() + ")"
+  }
+}
+
+fn round(
+  net: Net,
+  l: TlsListener,
+  reply: String,
+  name: String,
+  config: TlsClientConfig,
+) -> String {
+  scope(deadline: 30.seconds) { s =>
+    let srv = s.spawn(fn() => server(l, reply: reply))
+    let got = client(net, port: l.port(), name: name, config: config)
+    let _ = srv.join()
+    got
+  }
+}
+
+fn pem(sys: System, name: String) -> String = match sys.fs.read_text(Path.from(name)) {
+  Ok(t) => t
+  Err(e) => e.message()
+}
+
+fn main(sys: System) -> Unit {
+  let tls = TlsServerConfig.new(pem(sys, name: "ec.pem"), key_pem: pem(sys, name: "ec.key"))
+  let ca = TlsClientConfig.trusting(pem(sys, name: "ca.pem"))
+  let other = TlsClientConfig.trusting(pem(sys, name: "other.pem"))
+  let net = sys.net.only("127.0.0.1")
+  match net.tls_listen("127.0.0.1:0", tls) {
+    Ok(l) => {
+      sys.out.print_line(round(net, l: l, reply: "OK\n", name: "localhost", config: ca))
+      sys.out.print_line(round(net, l: l, reply: "OK\n", name: "example.org", config: ca))
+      sys.out.print_line(
+        round(net, l: l, reply: "OK\n", name: "example.org", config: ca.with_server_name("localhost")),
+      )
+      sys.out.print_line(round(net, l: l, reply: "OK\n", name: "localhost", config: other))
+      sys.out.print_line(round(net, l: l, reply: "OK\ninjected\n", name: "localhost", config: ca))
+    }
+    Err(e) => sys.out.print_line(e.message())
+  }
+}
+"#;
+
+#[test]
+fn a_client_upgrades_an_open_connection() {
+    let Some(p) = Pki::new("starttls") else { return };
+    let file = p.dir.join("starttls.mz");
+    std::fs::write(&file, STARTTLS).unwrap();
+    let want = "TLSv1.3 for Some(\"localhost\"): secret (net.closed)\n\
+                certificate name_mismatch (net.closed)\n\
+                TLSv1.3 for Some(\"localhost\"): secret (net.closed)\n\
+                certificate unknown_issuer (net.closed)\n\
+                the stream holds bytes that arrived before the handshake (net.closed)";
+    for b in loopback::backends() {
+        let mut c = loopback::command(b, &file);
+        c.current_dir(&p.dir);
+        let (code, out, err) = loopback::out(c);
+        assert_eq!(out.trim(), want, "{b:?}: exit {code}: {err}");
+    }
 }

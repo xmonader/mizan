@@ -33,6 +33,7 @@ fn fetch_banner(net: Net) -> Result[Option[String], NetError] {
 | `net.udp("addr:port")` | `Result[UdpSocket, NetError]` |
 | `net.monotonic()` | a `Duration` since an arbitrary fixed point, for measuring time |
 | `net.tls_connect("host:port")`, `net.tls_connect_with(addr, config)` | `Result[TlsStream, TlsError]` ([tls.md](tls.md)) |
+| `net.tls_upgrade(stream, server_name, config)` | `Result[TlsStream, TlsError]`: TLS on an open stream ([tls.md](tls.md)) |
 | `net.tls_listen("addr:port", config)` | `Result[TlsListener, TlsError]` ([tls.md](tls.md)) |
 
 Narrowing composes: `only("a").only("b")` reaches nothing. The policy applies to the host and
