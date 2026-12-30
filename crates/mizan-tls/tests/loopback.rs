@@ -185,6 +185,10 @@ fn plaintext_peer_is_refused() {
     let t = std::thread::spawn(move || {
         let (mut s, _) = l.accept().unwrap();
         let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+        // Closing with the client's hello unread resets the connection on Windows, and the reset
+        // can overtake the answer.
+        let _ = s.shutdown(std::net::Shutdown::Write);
+        let _ = std::io::copy(&mut s, &mut std::io::sink());
     });
     let c = ClientConfig::new(Arc::new(TrustStore::default()));
     let mut io = tcp(TcpStream::connect(("127.0.0.1", port)).unwrap());
@@ -192,5 +196,6 @@ fn plaintext_peer_is_refused() {
         Err(Error::Tls(TlsError::Protocol { alert, message })) => assert_eq!(alert, alert::PROTOCOL_VERSION, "{message}"),
         other => panic!("{:?}", other.err()),
     }
+    drop(io);
     t.join().unwrap();
 }

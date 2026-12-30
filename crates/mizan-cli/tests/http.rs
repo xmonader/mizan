@@ -982,7 +982,8 @@ fn binary_bodies_from_python_and_curl_clients() {
         drop(connect(port));
         if python {
             let o = Command::new("python3").args(["-I", "-c", PY_CLIENT, &port.to_string()]).output().unwrap();
-            assert_eq!(String::from_utf8_lossy(&o.stdout), "ok\n", "{b:?} {}", String::from_utf8_lossy(&o.stderr));
+            // Python on Windows ends the line with CRLF
+            assert_eq!(String::from_utf8_lossy(&o.stdout).trim_end(), "ok", "{b:?} {}", String::from_utf8_lossy(&o.stderr));
         }
         if curl {
             let data = pattern(BIG);

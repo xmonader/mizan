@@ -26,6 +26,11 @@ pub enum Backend {
 pub fn backends() -> Vec<Backend> {
     let ok = |t: &str| Command::new(t).arg("--version").output().is_ok_and(|o| o.status.success());
     let mut v = vec![Backend::Interp];
+    // Native Windows executables have no networking, `SecureRandom` or `Clock` (docs/platforms.md).
+    if cfg!(windows) {
+        eprintln!("note: running under `mizan run` only: native builds on Windows lack what this test needs");
+        return v;
+    }
     if ok("cc") {
         v.push(Backend::C);
     }
