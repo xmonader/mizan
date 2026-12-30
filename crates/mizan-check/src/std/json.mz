@@ -291,7 +291,9 @@ fn sj_quote(s: String) -> String {
 
 fn sj_float(x: Float64) -> String {
   if x.is_nan() or x - x != 0.0 { return "null" }
-  "${x}"
+  let s = "${x}"
+  // A float stays one when it is read back.
+  if s.contains(".") or s.contains("e") { s } else { s + ".0" }
 }
 
 fn sj_wrap(parts: List[String], open: String, close: String, indent: Int, level: Int) -> String {
