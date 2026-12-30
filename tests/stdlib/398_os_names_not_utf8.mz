@@ -1,0 +1,12 @@
+// A file name that is not UTF-8 is listed with replacement characters. Only Linux allows one.
+// only: linux
+// expect-output: Ok(["n�"])
+import std.path.{Path}
+
+fn main(sys: System) -> Unit {
+  let dir = "../../target/test_os_names_${sys.rng.int_in(0, 1000000000000)}"
+  let _a = sys.fs.create_dir_all(Path.from(dir))
+  let _b = sys.process.run("sh", ["-c", ": > \"$0/$(printf 'n\\377')\"", dir])
+  sys.out.print_line("${sys.fs.list_dir(Path.from(dir))}")
+  let _c = sys.process.run("rm", ["-rf", dir])
+}

@@ -6,21 +6,62 @@
 //!   // expect-stderr: <text>            stderr contains text
 //!   // expect-exit: <n>                 exit code (default 0, or 1 for errors/panics)
 //!   // args: a b c                      program arguments
+//!   // only: linux                    skipped on other systems
 //!   // mode: test                       run `mizan test` instead of `mizan run`
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn mizan(args: &[&str], dir: &Path) -> (i32, String, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_mizan")).args(args).current_dir(dir).output().expect("run mizan");
-    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mizan"))
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run mizan");
+    let (so, se) = (collect(child.stdout.take().unwrap()), collect(child.stderr.take().unwrap()));
+    // A program that hangs is one failure, not the end of the whole run.
+    let end = Instant::now() + LIMIT;
+    let code = loop {
+        if let Some(s) = child.try_wait().expect("wait for mizan") {
+            break s.code().unwrap_or(-1);
+        }
+        if Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            let text = |r: Receiver<String>| r.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+            return (-1, text(so), format!("{}\nstopped after {LIMIT:?}\n", text(se)));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    (code, so.recv().unwrap(), se.recv().unwrap())
+}
+
+const LIMIT: Duration = Duration::from_secs(120);
+
+fn collect(mut from: impl Read + Send + 'static) -> Receiver<String> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = from.read_to_end(&mut b);
+        let _ = tx.send(String::from_utf8_lossy(&b).into_owned());
+    });
+    rx
 }
 
 fn check_file(path: &Path) -> Result<(), String> {
     let src = std::fs::read_to_string(path).unwrap();
+    if !cfg!(target_os = "linux") && src.lines().any(|l| l == "// only: linux") {
+        return Ok(());
+    }
     let dir = path.parent().unwrap();
     let file = path.file_name().unwrap().to_str().unwrap();
     let (mut out, mut contains, mut errors, mut panics, mut stderr) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());

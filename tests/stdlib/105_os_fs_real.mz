@@ -16,12 +16,12 @@
 // expect-output: Err(FsExists(path: "D/a/f"))
 // expect-output: Err(FsOther(path: "D/a/f/g", message: "Not a directory (os error 20)"))
 // expect-output: Err(FsNotFound(path: "D/zz"))
-// expect-output: Err(FsOther(path: "D/a", message: "Is a directory (os error 21)"))
+// expect-output: true true
 // expect-output: Err(FsNotFound(path: "D/zz"))
 // expect-output: Err(FsOther(path: "D/a/f", message: "Is a directory (os error 21)"))
 // expect-output: Err(FsNotFound(path: "D/zz"))
 // expect-output: false Err(FsOther(path: "D/a0b", message: "file name contained an unexpected NUL byte")) Err(FsOther(path: "D/a0b", message: "file name contained an unexpected NUL byte"))
-// expect-output: Err(FsOther(path: "D/bin", message: "stream did not contain valid UTF-8")) Ok([97, 255, 98]) Ok(["a", "bin", "n�"])
+// expect-output: Err(FsOther(path: "D/bin", message: "stream did not contain valid UTF-8")) Ok([97, 255, 98]) Ok(["a", "bin"])
 // expect-output: Ok(()) false Ok("x") Ok(()) false
 import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
 import std.process.{Process, ProcessOutput}
@@ -47,6 +47,7 @@ fn main(sys: System) -> Unit {
   let _d = out.print_line(
     "${fs.metadata(p(dir + "/a/b")).map(fn(m) => m.is_dir)} ${fs.exists(f)} ${fs.exists(p(dir + "/zz"))} ${fs.exists(p(""))}",
   )
+  // Removing a directory as a file fails everywhere, but with different errors.
   let errs = [
     "${fs.read_text(p(dir + "/zz"))}",
     "${fs.read_text(p(dir))}",
@@ -61,7 +62,7 @@ fn main(sys: System) -> Unit {
     "${fs.create_dir_all(p(dir + "/a/f"))}",
     "${fs.create_dir_all(p(dir + "/a/f/g"))}",
     "${fs.remove_file(p(dir + "/zz"))}",
-    "${fs.remove_file(p(dir + "/a"))}",
+    "${fs.remove_file(p(dir + "/a")).is_err()} ${fs.exists(p(dir + "/a"))}",
     "${fs.rename(p(dir + "/zz"), p(dir + "/yy"))}",
     "${fs.rename(p(dir + "/a/f"), p(dir + "/a/b"))}",
     "${fs.read_only().read_text(p(dir + "/zz"))}",
@@ -73,10 +74,7 @@ fn main(sys: System) -> Unit {
   let _f = out.print_line(
     "${fs.exists(p(dir + "/a/f" + String.from_codes([0])))} ${tail("${fs.write_text(p(dir + "/" + nul), "x")}", dir: dir)} ${tail("${fs.read_text(p(dir + "/" + nul))}", dir: dir)}",
   )
-  let _u = sys.process.run(
-    "sh",
-    ["-c", "printf 'a\\377b' > \"$0/bin\"; : > \"$0/$(printf 'n\\377')\"", dir],
-  )
+  let _u = sys.process.run("sh", ["-c", "printf 'a\\377b' > \"$0/bin\"", dir])
   let _g = out.print_line(
     tail(
       "${fs.read_text(p(dir + "/bin"))} ${fs.read_bytes(p(dir + "/bin")).map(fn(b) => b.to_list())} ${fs.list_dir(p(dir))}",
