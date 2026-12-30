@@ -227,7 +227,7 @@ fn diagnostics_formats() {
 #[test]
 fn tour_example() {
     let readme = std::fs::read_to_string(root().join("README.md")).unwrap();
-    let code = readme.split("```mizan\n").nth(1).unwrap().split("```").next().unwrap();
+    let code = readme.split("## A tour\n\n```mizan run\n").nth(1).unwrap().split("```").next().unwrap();
     let tour = std::fs::read_to_string(root().join("examples/tour.mz")).unwrap();
     assert!(tour.ends_with(code), "examples/tour.mz is out of sync with the README tour");
     let ex = root().join("examples");
