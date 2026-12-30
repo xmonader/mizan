@@ -1,0 +1,408 @@
+// Generators of test values.
+//
+// A generator reads a tape of choices, small integers, and builds a value from them. A random
+// value comes from random choices, which are recorded. A failing value is made simpler by making
+// its tape shorter and its numbers smaller and building it again, so shrinking works through
+// `map`, `filter` and `then` without any code of its own. For every generator here a smaller
+// choice gives a simpler value: 0, "a", the empty list, `None`, the first alternative.
+module gen
+
+// The choices of one trial. A generator takes it by value and gives it back.
+pub record Tape {
+  // Choices to use again, then zeros; empty and `random` for a new trial.
+  replay: List[Int]
+  // What was used, in order.
+  drawn: List[Int]
+  rng: Rng
+  random: Bool
+  // Set when a filter gave up: the trial does not count.
+  discarded: Bool
+}
+
+// The most choices one trial makes; past it every choice is 0, which ends lists.
+pub const MAX_CHOICES: Int = 100_000
+
+impl Tape {
+  pub fn fresh(rng: Rng) -> Tape = Tape(
+    replay: [],
+    drawn: [],
+    rng: rng,
+    random: true,
+    discarded: false,
+  )
+
+  pub fn of(choices: List[Int], rng: Rng) -> Tape = Tape(
+    replay: choices,
+    drawn: [],
+    rng: rng,
+    random: false,
+    discarded: false,
+  )
+
+  fn recorded(self, bound: Int) -> Option[Int] {
+    let i = self.drawn.len()
+    if i >= MAX_CHOICES {
+      Some(0)
+    } else if i < self.replay.len() {
+      Some(self.replay[i].min(bound))
+    } else if self.random {
+      None
+    } else {
+      Some(0)
+    }
+  }
+
+  fn record_choice(inout self, c: Int) -> Int {
+    if self.drawn.len() < MAX_CHOICES { self.drawn.push(c) }
+    c
+  }
+
+  // A choice in `0..=bound`, each as likely.
+  pub fn choose(inout self, bound: Int) -> Int
+    requires bound >= 0
+  {
+    let c = match self.recorded(bound) {
+      Some(c) => c
+      None => self.rng.int_in(0, bound)
+    }
+    self.record_choice(c)
+  }
+
+  // A choice in `0..=bound` that favours 0, small numbers and `bound` itself.
+  pub fn size(inout self, bound: Int) -> Int
+    requires bound >= 0
+  {
+    let c = match self.recorded(bound) {
+      Some(c) => c
+      None => {
+        let kind = self.rng.int_in(0, 9)
+        if kind == 0 {
+          bound
+        } else if kind == 1 {
+          0
+        } else if kind <= 5 {
+          self.rng.int_in(0, bound.min(20))
+        } else if kind <= 7 {
+          let bits = self.rng.int_in(0, 62)
+          self.rng.int_in(0, bound.min(1.shift_left(bits) - 1))
+        } else {
+          self.rng.int_in(0, bound)
+        }
+      }
+    }
+    self.record_choice(c)
+  }
+
+  // Whether a list goes on: true for a random trial with probability `mean / (mean + 1)`.
+  pub fn more(inout self, mean: Int) -> Bool
+    requires mean >= 0
+  {
+    let c = match self.recorded(1) {
+      Some(c) => c
+      None => if self.rng.int_in(0, mean) == 0 { 0 } else { 1 }
+    }
+    self.record_choice(c) == 1
+  }
+
+  // How long random lists are in this case: short ones often, long ones sometimes.
+  pub fn mean_length(self, max: Int) -> Int {
+    if not self.random { return 0 }
+    let kind = self.rng.int_in(0, 9)
+    let mean = if kind < 3 { 1 } else if kind < 7 { 5 } else if kind < 9 { 20 } else { max }
+    mean.min(max)
+  }
+}
+
+pub record Gen[T] {
+  make: fn(Tape) -> (T, Tape)
+}
+
+impl[T] Gen[T] {
+  pub fn draw(self, tape: Tape) -> (T, Tape) = self.make(tape)
+
+  pub fn map[U](self, f: fn(T) -> U) -> Gen[U] {
+    let make = self.make
+    Gen(make: fn(tape) {
+      let (v, after) = make(tape)
+      (f(v), after)
+    })
+  }
+
+  // A generator that depends on a value: a length and then lists of that length, say.
+  pub fn then[U](self, f: fn(T) -> Gen[U]) -> Gen[U] {
+    let make = self.make
+    Gen(make: fn(tape) {
+      let (v, after) = make(tape)
+      f(v).draw(after)
+    })
+  }
+
+  // Only the values `keep` accepts. After 100 refusals the trial is discarded.
+  pub fn filter(self, keep: fn(T) -> Bool) -> Gen[T] {
+    let make = self.make
+    Gen(make: fn(tape) {
+      var (v, after) = make(tape)
+      var tries = 1
+      while not keep(v) and tries < 100 {
+        let (next, then_tape) = make(after)
+        v = next
+        after = then_tape
+        tries += 1
+      }
+      if not keep(v) { after.discarded = true }
+      (v, after)
+    })
+  }
+}
+
+fn int_of(tape: Tape, lo: Int, hi: Int) -> (Int, Tape) {
+  var t = tape
+  // The value of the range nearest zero, the simplest one.
+  let origin = 0.clamp(lo, hi)
+  var below = lo < origin
+  if below and origin < hi { below = t.choose(1) == 1 }
+  // Between `lo < 0 < hi` both distances fit in an Int. On one side only, a distance beyond
+  // `Int.MAX` (`lo == Int.MIN, hi == 0`) is cut to it, so that one value is not produced.
+  let value = if below and origin < hi {
+    // Above has `origin`, so below starts one under it. `origin` is 0 here.
+    origin - 1 - t.size(origin - 1 - lo)
+  } else if below {
+    origin - t.size(if lo < 0 and origin > Int.MAX + lo { Int.MAX } else { origin - lo })
+  } else {
+    origin + t.size(if origin < 0 and hi > Int.MAX + origin { Int.MAX } else { hi - origin })
+  }
+  (value, t)
+}
+
+fn chars_of(s: String) -> List[String] = s.chars()
+
+// The alphabets of `Gens.string`, the simplest first.
+fn mixed_classes() -> List[List[String]] = [
+  chars_of("abcdefghijklmnopqrstuvwxyz"),
+  chars_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+  chars_of(" .,;:-_/+=?&#%@!()[]{}<>|*^~$`'"),
+  ["\"", "\\", "\n", "\r", "\t", 0.to_char(), 1.to_char(), 127.to_char()],
+  [
+    "é",
+    "ß",
+    "İ",
+    "Σ",
+    160.to_char(),
+    769.to_char(),
+    "中",
+    8232.to_char(),
+    65_279.to_char(),
+    "😀",
+    1_114_111.to_char(),
+  ],
+]
+
+// The names of the generators: `Gens.int(0, hi: 9)`.
+pub record Gens {}
+
+impl Gens {
+  // Always `value`.
+  pub fn just[T](value: T) -> Gen[T] = Gen(make: fn(tape) => (value, tape))
+
+  // An integer of `lo..=hi`, the ends and small magnitudes often.
+  pub fn int(lo: Int, hi: Int) -> Gen[Int]
+    requires lo <= hi
+  {
+    Gen(make: fn(tape) => int_of(tape, lo: lo, hi: hi))
+  }
+
+  pub fn any_int() -> Gen[Int] = Gens.int(Int.MIN, hi: Int.MAX)
+
+  pub fn bool() -> Gen[Bool] = Gen(make: fn(tape) {
+    var t = tape
+    let c = t.choose(1)
+    (c == 1, t)
+  })
+
+  // A finite number of `lo..=hi`: whole numbers, simple fractions, any value and the ends.
+  pub fn float(lo: Float64, hi: Float64) -> Gen[Float64]
+    requires lo <= hi
+  {
+    Gen(make: fn(tape) {
+      var t = tape
+      let kind = t.choose(3)
+      let x = if kind <= 1 {
+        let low = lo.ceil().clamp(-1.0e15, 1.0e15).to_int()
+        let high = hi.floor().clamp(-1.0e15, 1.0e15).to_int()
+        if low > high {
+          lo
+        } else {
+          let (n, after) = int_of(t, lo: low, hi: high)
+          t = after
+          if kind == 0 { n.to_float() } else { n.to_float() + t.choose(1023).to_float() / 1024.0 }
+        }
+      } else if kind == 2 {
+        let u = t.choose(1_073_741_824).to_float() / 1073741824.0
+        // Not `lo + (hi - lo) * u`, which overflows for the widest ranges.
+        lo * (1.0 - u) + hi * u
+      } else {
+        if t.choose(1) == 0 { lo } else { hi }
+      }
+      (x.clamp(lo, hi), t)
+    })
+  }
+
+  // Also the infinities, NaN, -0.0 and numbers of every size.
+  pub fn any_float() -> Gen[Float64] {
+    let special = Gens.elements(
+      [
+        -0.0,
+        1.0 / 0.0,
+        -1.0 / 0.0,
+        0.0 / 0.0,
+        1.7976931348623157e308,
+        2.2250738585072014e-308,
+        9007199254740993.0,
+        0.1,
+        -1.5,
+      ],
+    )
+    let scaled = Gens.pair(Gens.int(-1_000_000, hi: 1_000_000), b: Gens.int(-300, hi: 300)).map(
+      fn(p) => p.0.to_float() * 10.0.pow(p.1.to_float()),
+    )
+    Gens.one_of([Gens.float(-1000000.0, hi: 1000000.0), special, scaled])
+  }
+
+  // Text of up to `max` characters from `alphabet`; the first character is the simplest.
+  pub fn string_of(alphabet: String, max: Int) -> Gen[String]
+    requires not alphabet.is_empty() and max >= 0
+  {
+    let letters = alphabet.chars()
+    Gen(make: fn(tape) {
+      var t = tape
+      let mean = t.mean_length(max)
+      var out: List[String] = []
+      while out.len() < max and t.more(mean) {
+        out.push(letters[t.choose(letters.len() - 1)])
+      }
+      (out.join(""), t)
+    })
+  }
+
+  // Text of up to `max` characters: letters, digits, punctuation, quotes, control characters and
+  // characters beyond ASCII.
+  pub fn string(max: Int) -> Gen[String]
+    requires max >= 0
+  {
+    let classes = mixed_classes()
+    Gen(make: fn(tape) {
+      var t = tape
+      let mean = t.mean_length(max)
+      var out: List[String] = []
+      while out.len() < max and t.more(mean) {
+        let kind = t.choose(classes.len() - 1)
+        out.push(classes[kind][t.choose(classes[kind].len() - 1)])
+      }
+      (out.join(""), t)
+    })
+  }
+
+  pub fn bytes(max: Int) -> Gen[Bytes]
+    requires max >= 0
+  {
+    Gen(make: fn(tape) {
+      var t = tape
+      let mean = t.mean_length(max)
+      var out = Bytes.empty()
+      // Runs of one byte are what compressors and parsers treat apart.
+      var last = 0
+      while out.len() < max and t.more(mean) {
+        let kind = t.choose(3)
+        last = if kind == 0 and not out.is_empty() { last } else { t.choose(255) }
+        out.push(last)
+      }
+      (out, t)
+    })
+  }
+
+  pub fn list[T](of: Gen[T], max: Int) -> Gen[List[T]]
+    requires max >= 0
+  {
+    Gen(make: fn(tape) {
+      var t = tape
+      let mean = t.mean_length(max)
+      var out: List[T] = []
+      while out.len() < max and t.more(mean) {
+        let (v, after) = of.draw(t)
+        out.push(v)
+        t = after
+      }
+      (out, t)
+    })
+  }
+
+  // Up to `max` entries; fewer when keys repeat.
+  pub fn map_of[K: Ord, V](keys: Gen[K], values: Gen[V], max: Int) -> Gen[Map[K, V]]
+    requires max >= 0
+  {
+    Gens.list(Gens.pair(keys, b: values), max: max).map(fn(pairs) => Map.from(pairs))
+  }
+
+  // `None` one time in four.
+  pub fn optional[T](of: Gen[T]) -> Gen[Option[T]] {
+    Gen(make: fn(tape) {
+      var t = tape
+      if t.more(3) {
+        let (v, after) = of.draw(t)
+        (Some(v), after)
+      } else {
+        (None, t)
+      }
+    })
+  }
+
+  // One of the generators, each as likely; put the simplest first.
+  pub fn one_of[T](choices: List[Gen[T]]) -> Gen[T]
+    requires not choices.is_empty()
+  {
+    Gen(make: fn(tape) {
+      var t = tape
+      let i = t.choose(choices.len() - 1)
+      choices[i].draw(t)
+    })
+  }
+
+  pub fn elements[T](values: List[T]) -> Gen[T]
+    requires not values.is_empty()
+  {
+    Gen(make: fn(tape) {
+      var t = tape
+      let i = t.choose(values.len() - 1)
+      (values[i], t)
+    })
+  }
+
+  pub fn pair[A, B](a: Gen[A], b: Gen[B]) -> Gen[(A, B)] {
+    Gen(make: fn(tape) {
+      let (x, after) = a.draw(tape)
+      let (y, rest) = b.draw(after)
+      ((x, y), rest)
+    })
+  }
+
+  pub fn triple[A, B, C](a: Gen[A], b: Gen[B], c: Gen[C]) -> Gen[(A, B, C)] {
+    Gen(make: fn(tape) {
+      let (x, after) = a.draw(tape)
+      let (y, more) = b.draw(after)
+      let (z, rest) = c.draw(more)
+      ((x, y, z), rest)
+    })
+  }
+
+  // Trees and other nested values: `leaf`, or `branch` of a generator one level lower, at most
+  // `depth` levels deep.
+  pub fn recursive[T](leaf: Gen[T], branch: fn(Gen[T]) -> Gen[T], depth: Int) -> Gen[T]
+    requires depth >= 0 and depth <= 32
+  {
+    var g = leaf
+    for _ in 0..<depth {
+      g = Gens.one_of([leaf, branch(g)])
+    }
+    g
+  }
+}

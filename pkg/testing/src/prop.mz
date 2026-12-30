@@ -1,0 +1,207 @@
+// Running a property over generated values, and shrinking what breaks it.
+module prop
+
+import gen.{Gen, Tape}
+
+pub record Failure {
+  // `check` with this seed and the same generator and property finds it again.
+  seed: Int
+  // Which trial failed, from 1.
+  trial: Int
+  // The smallest failing value found, as it prints.
+  value: String
+  // What the property said about it, or the panic.
+  message: String
+  // How often a simpler value was found, and how many were tried.
+  shrinks: Int
+  attempts: Int
+}
+
+pub record Outcome {
+  // Trials run, discarded ones apart.
+  trials: Int
+  discarded: Int
+  failure: Option[Failure]
+}
+
+// The most values tried to make a failing one simpler.
+pub const SHRINK_ATTEMPTS: Int = 3_000
+
+// `holds` with a panic turned into its message. The panic is also printed to stderr.
+pub fn guarded[T](holds: fn(T) -> Result[Unit, String], value: T) -> Result[Unit, String] {
+  scope(deadline: none) { s =>
+    let task = s.spawn_isolated(fn() => holds(value))
+    match task.join() {
+      Ok(r) => r
+      Err(p) => Err("panic: ${p.message} at ${p.location}")
+    }
+  }
+}
+
+record Trial {
+  choices: List[Int]
+  value: String
+  message: String
+}
+
+record Search[T] {
+  gen: Gen[T]
+  holds: fn(T) -> Result[Unit, String]
+  rng: Rng
+  best: Trial
+  shrinks: Int
+  attempts: Int
+}
+
+// Simpler: fewer choices, or the same number and smaller ones first.
+fn simpler(a: List[Int], b: List[Int]) -> Bool = a.len() < b.len() or a.len() == b.len() and a < b
+
+impl[T] Search[T] {
+  // Whether `choices` build a failing value simpler than the best one, which it then becomes.
+  fn attempt(inout self, choices: List[Int]) -> Bool {
+    if self.attempts >= SHRINK_ATTEMPTS { return false }
+    let (value, tape) = self.gen.draw(Tape.of(choices, rng: self.rng))
+    if tape.discarded or not simpler(tape.drawn, b: self.best.choices) { return false }
+    self.attempts += 1
+    match guarded(self.holds, value: value) {
+      Ok(_) => false
+      Err(message) => {
+        self.best = Trial(choices: tape.drawn, value: "${value}", message: message)
+        self.shrinks += 1
+        true
+      }
+    }
+  }
+
+  // Remove blocks of choices, from the end.
+  fn delete(inout self) {
+    for size in [32, 8, 4, 3, 2, 1] {
+      var i = self.best.choices.len() - size
+      while i >= 0 and self.attempts < SHRINK_ATTEMPTS {
+        let c = self.best.choices
+        if i + size <= c.len() {
+          let rest = c.take(i).concat(c.skip(i + size))
+          if not self.attempt(rest) and i > 0 and c[i - 1] > 0 {
+            // A count followed by its elements: one less of each.
+            var fewer = rest
+            fewer[i - 1] -= 1
+            let _ = self.attempt(fewer)
+          }
+        }
+        i -= 1
+      }
+    }
+  }
+
+  // Make each choice as small as it can be, by bisection.
+  fn lower(inout self) {
+    var i = 0
+    while i < self.best.choices.len() and self.attempts < SHRINK_ATTEMPTS {
+      var low = 0
+      var high = self.best.choices[i]
+      while low < high and i < self.best.choices.len() {
+        let middle = low + (high - low) / 2
+        var c = self.best.choices
+        c[i] = middle
+        if self.attempt(c) { high = middle } else { low = middle + 1 }
+      }
+      i += 1
+    }
+  }
+
+  // Put smaller choices first, and move amounts from a choice to a later one.
+  fn reorder(inout self) {
+    var i = 0
+    while i < self.best.choices.len() and self.attempts < SHRINK_ATTEMPTS {
+      for gap in [1, 2, 3, 4] {
+        var c = self.best.choices
+        let j = i + gap
+        if j < c.len() and c[i] > 0 {
+          if c[i] > c[j] {
+            let x = c[i]
+            c[i] = c[j]
+            c[j] = x
+            let _ = self.attempt(c)
+          } else if c[j] <= Int.MAX - c[i] {
+            c[j] += c[i]
+            c[i] = 0
+            let _ = self.attempt(c)
+          }
+        }
+      }
+      i += 1
+    }
+  }
+
+  fn run(inout self) {
+    var before = -1
+    while self.shrinks != before and self.attempts < SHRINK_ATTEMPTS {
+      before = self.shrinks
+      self.delete()
+      self.lower()
+      self.reorder()
+    }
+  }
+}
+
+// Try `holds` on `trials` values of `gen`. The same seed gives the same values, in the
+// interpreter and in native builds.
+pub fn check[T](gen: Gen[T], holds: fn(T) -> Result[Unit, String], seed: Int, trials: Int) -> Outcome
+  requires trials >= 0
+{
+  let rng = Rng.seeded(seed)
+  var done = 0
+  var discarded = 0
+  while done < trials {
+    let (value, tape) = gen.draw(Tape.fresh(rng))
+    if tape.discarded {
+      discarded += 1
+      if discarded > trials * 2 + 20 {
+        let failure = Failure(
+          seed: seed,
+          trial: done + 1,
+          value: "",
+          message: "a filter refused too many values: ${discarded} discarded, ${done} tried",
+          shrinks: 0,
+          attempts: 0,
+        )
+        return Outcome(trials: done, discarded: discarded, failure: Some(failure))
+      }
+      continue
+    }
+    done += 1
+    match guarded(holds, value: value) {
+      Ok(_) => ()
+      Err(message) => {
+        let first = Trial(choices: tape.drawn, value: "${value}", message: message)
+        var search = Search(gen: gen, holds: holds, rng: rng, best: first, shrinks: 0, attempts: 0)
+        search.run()
+        let failure = Failure(
+          seed: seed,
+          trial: done,
+          value: search.best.value,
+          message: search.best.message,
+          shrinks: search.shrinks,
+          attempts: search.attempts,
+        )
+        return Outcome(trials: done, discarded: discarded, failure: Some(failure))
+      }
+    }
+  }
+  Outcome(trials: done, discarded: discarded, failure: None)
+}
+
+// The first `count` values of a seed, to see what a generator makes.
+pub fn sample[T](gen: Gen[T], seed: Int, count: Int) -> List[T]
+  requires count >= 0
+{
+  let rng = Rng.seeded(seed)
+  var out: List[T] = []
+  var tries = 0
+  while out.len() < count and tries < count * 3 + 20 {
+    let (value, tape) = gen.draw(Tape.fresh(rng))
+    if not tape.discarded { out.push(value) }
+    tries += 1
+  }
+  out
+}

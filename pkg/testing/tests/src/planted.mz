@@ -1,0 +1,62 @@
+// Code with a bug planted in each function, for the tests to find.
+module planted
+
+// Run-length encoding that stops counting at 9, to keep one digit, and forgets the rest.
+pub fn encode(s: String) -> List[(String, Int)] {
+  var out: List[(String, Int)] = []
+  for c in s.chars() {
+    let n = out.len()
+    if n > 0 and out[n - 1].0 == c {
+      out[n - 1] = (c, 9.min(out[n - 1].1 + 1))
+    } else {
+      out.push((c, 1))
+    }
+  }
+  out
+}
+
+pub fn decode(runs: List[(String, Int)]) -> String = runs.map(fn(r) => r.0.repeat(r.1)).join("")
+
+// Binary search that never looks at the last element.
+pub fn find(xs: List[Int], x: Int) -> Bool {
+  var lo = 0
+  var hi = xs.len() - 1
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if xs[mid] == x { return true }
+    if xs[mid] < x { lo = mid + 1 } else { hi = mid }
+  }
+  false
+}
+
+// The average, which panics on an empty list.
+pub fn mean(xs: List[Int]) -> Int = xs.fold(0, fn(a, b) => a + b) / xs.len()
+
+// A stack of at most `capacity` values that, when full, drops the newest instead of the oldest.
+pub record Recent {
+  items: List[Int]
+  capacity: Int
+}
+
+impl Recent {
+  pub fn add(inout self, x: Int) -> Unit {
+    if self.items.len() == self.capacity { let _ = self.items.pop() }
+    self.items.push(x)
+  }
+
+  pub fn contents(self) -> List[Int] = self.items
+}
+
+pub record User {
+  name: String
+  id: Int
+  roles: List[String]
+  limits: Map[String, Int]
+}
+
+pub fn admin(name: String) -> User = User(
+  name: name,
+  id: 7,
+  roles: ["admin", "staff", "billing"],
+  limits: Map.from([("requests", 100), ("uploads", 5), ("seats", 25)]),
+)

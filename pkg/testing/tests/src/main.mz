@@ -1,0 +1,320 @@
+// `mizan run pkg/testing/tests`. First the library checks itself, then a demonstration shows what
+// it reports for planted bugs. The exit status is that of the first part.
+module main
+
+import planted.{encode, decode, find, mean, Recent, User, admin}
+import testing.gen.{Gen, Gens, Tape}
+import testing.prop.{Failure, Outcome, check, sample}
+import testing.diff.{pretty, difference, expect_eq, expect}
+import testing.suite.{Suite, Case, Snapshots}
+import testing.fakes.{fake_files, tree, temp_dir, TempDir}
+import std.path.{Path}
+import std.env.{Env}
+
+// The shrunk value of a property that must fail.
+fn shrunk[T](gen: Gen[T], holds: fn(T) -> Result[Unit, String]) -> String {
+  match check(gen, holds: holds, seed: 1, trials: 500).failure {
+    Some(f) => f.value
+    None => "no failure"
+  }
+}
+
+enum Tree {
+  Leaf(n: Int)
+  Node(left: Tree, right: Tree)
+}
+
+fn height(t: Tree) -> Int {
+  match t {
+    Leaf(..) => 0
+    Node(left: l, right: r) => 1 + height(l).max(height(r))
+  }
+}
+
+fn trees() -> Gen[Tree] = Gens.recursive(
+  Gens.int(0, hi: 9).map(fn(n) => Leaf(n: n)),
+  branch: fn(inner) => Gens.pair(inner, b: inner).map(fn(p) => Node(left: p.0, right: p.1)),
+  depth: 5,
+)
+
+// Shrinking reaches the smallest counterexample for each kind of generator.
+fn shrinking(inout t: Suite) {
+  t.eq(
+    "int above a bound",
+    got: shrunk(Gens.any_int(), holds: fn(n) => expect(n < 1000, what: "big")),
+    want: "1000",
+  )
+  t.eq(
+    "int below a bound",
+    got: shrunk(Gens.any_int(), holds: fn(n) => expect(n > -1000, what: "small")),
+    want: "-1000",
+  )
+  t.eq(
+    "list length",
+    got: shrunk(
+      Gens.list(Gens.int(-50, hi: 50), max: 30),
+      holds: fn(xs) => expect(xs.len() < 3, what: "long"),
+    ),
+    want: "[0, 0, 0]",
+  )
+  t.eq(
+    "list element",
+    got: shrunk(
+      Gens.list(Gens.int(0, hi: 1_000_000), max: 30),
+      holds: fn(xs) => expect(xs.all(fn(x) => x < 500), what: "has a big one"),
+    ),
+    want: "[500]",
+  )
+  t.eq(
+    "list sum",
+    got: shrunk(
+      Gens.list(Gens.int(0, hi: 1000), max: 20),
+      holds: fn(xs) => expect(xs.sum() < 100, what: "sum"),
+    ),
+    want: "[100]",
+  )
+  t.eq(
+    "string",
+    got: shrunk(Gens.string(30), holds: fn(s) => expect(not s.contains("\""), what: "quote")),
+    want: "\"",
+  )
+  t.eq(
+    "string_of",
+    got: shrunk(
+      Gens.string_of("abc", max: 30),
+      holds: fn(s) => expect(not s.contains("cb"), what: "cb"),
+    ),
+    want: "cb",
+  )
+  t.eq(
+    "map",
+    got: shrunk(
+      Gens.map_of(Gens.int(0, hi: 100), values: Gens.bool(), max: 10),
+      holds: fn(m) => expect(m.len() < 2, what: "two keys"),
+    ),
+    want: "{0: false, 1: false}",
+  )
+  t.eq(
+    "optional",
+    got: shrunk(
+      Gens.optional(Gens.int(0, hi: 100)),
+      holds: fn(o) => expect(o.is_none(), what: "some"),
+    ),
+    want: "Some(0)",
+  )
+  t.eq(
+    "one_of",
+    got: shrunk(
+      Gens.one_of([Gens.just("small"), Gens.int(0, hi: 100).map(fn(n) => "n${n}")]),
+      holds: fn(s) => expect(s == "small", what: "not small"),
+    ),
+    want: "n0",
+  )
+  t.eq(
+    "float",
+    got: shrunk(Gens.float(-1.0e9, hi: 1.0e9), holds: fn(x) => expect(x < 2.5, what: "big")),
+    want: "3.0",
+  )
+  t.eq(
+    "any_float finds NaN",
+    got: shrunk(Gens.any_float(), holds: fn(x) => expect(x == x, what: "not equal to itself")),
+    want: "NaN",
+  )
+  // Shrinking goes through `map`, `filter` and `then`.
+  let even = Gens.int(0, hi: 10_000).filter(fn(n) => n % 2 == 0)
+  t.eq("filter", got: shrunk(even, holds: fn(n) => expect(n < 101, what: "big")), want: "102")
+  let sized = Gens.int(1, hi: 8).then(fn(n) => Gens.list(Gens.just(n), max: n))
+  t.eq(
+    "then",
+    got: shrunk(sized, holds: fn(xs) => expect(xs.len() < 2, what: "two")),
+    want: "[2, 2]",
+  )
+  t.eq(
+    "pair",
+    got: shrunk(
+      Gens.pair(Gens.int(0, hi: 100), b: Gens.int(0, hi: 100)),
+      holds: fn(p) => expect(p.0 <= p.1, what: "order"),
+    ),
+    want: "(1, 0)",
+  )
+  t.eq(
+    "tree",
+    got: shrunk(trees(), holds: fn(x) => expect(height(x) < 2, what: "tall")),
+    want: "Node(left: Leaf(n: 0), right: Node(left: Leaf(n: 0), right: Leaf(n: 0)))",
+  )
+  t.eq(
+    "panic",
+    got: shrunk(Gens.list(Gens.int(-9, hi: 9), max: 9), holds: fn(xs) {
+      let _ = mean(xs)
+      Ok(())
+    }),
+    want: "[]",
+  )
+}
+
+fn runner(inout t: Suite) {
+  // A seed gives the same values each time.
+  let gen = Gens.list(Gens.string(5), max: 5)
+  t.eq("same seed", got: sample(gen, seed: 42, count: 20), want: sample(gen, seed: 42, count: 20))
+  t.check(
+    "another seed",
+    got: expect(
+      sample(gen, seed: 42, count: 20) != sample(gen, seed: 43, count: 20),
+      what: "same values",
+    ),
+  )
+  let ints = sample(Gens.int(Int.MIN, hi: Int.MAX), seed: 3, count: 400)
+  t.check(
+    "the ends appear",
+    got: expect(ints.contains(Int.MAX) and ints.contains(0), what: "no ends"),
+  )
+  let narrow = sample(Gens.int(-7, hi: -3), seed: 3, count: 200)
+  t.eq("a range below zero", got: narrow.sorted().deduped(), want: [-7, -6, -5, -4, -3])
+  let around = sample(Gens.int(-2, hi: 2), seed: 3, count: 200)
+  t.eq("a range around zero", got: around.sorted().deduped(), want: [-2, -1, 0, 1, 2])
+  let floats = sample(Gens.float(1.25, hi: 1.75), seed: 3, count: 200)
+  t.check(
+    "floats in range",
+    got: expect(floats.all(fn(x) => x >= 1.25 and x <= 1.75), what: "${floats}"),
+  )
+
+  let out = check(Gens.int(0, hi: 9), holds: fn(n) => Ok(()), seed: 1, trials: 50)
+  t.eq("trials", got: out.trials, want: 50)
+  let none = check(
+    Gens.int(0, hi: 9).filter(fn(n) => n > 9),
+    holds: fn(n) => Ok(()),
+    seed: 1,
+    trials: 50,
+  )
+  t.check(
+    "a filter that refuses all is a failure",
+    got: expect(none.failure.is_some() and none.trials == 0, what: "${none.discarded}"),
+  )
+
+  t.eq("pretty", got: pretty("[\"a, b\", \"(\"]"), want: "[\"a, b\", \"(\"]")
+  t.check(
+    "a long value is broken over lines",
+    got: expect(pretty("${admin("x")}").contains("\n  roles: "), what: pretty("${admin("x")}")),
+  )
+  t.eq(
+    "one-line difference",
+    got: difference("abcdef", want: "abXdef"),
+    want: "want: abXdef\ngot:  abcdef\n        ^ character 3",
+  )
+  t.check(
+    "trailing space shows",
+    got: expect(difference("a \nb", want: "a\nb").contains("+a·"), what: "hidden"),
+  )
+}
+
+fn files(inout t: Suite, rng: Rng) {
+  let fs = match fake_files([("a.txt", "one"), ("d/e/f.txt", "two")]) {
+    Ok(fs) => fs
+    Err(e) => {
+      t.check("fake files", got: Err(e.message()))
+      return
+    }
+  }
+  t.eq(
+    "tree",
+    got: tree(fs.read_only()).map(fn(m) => m.keys()).or([]),
+    want: ["a.txt", "d/e/f.txt"],
+  )
+  match temp_dir(fs, base: Path.from("scratch"), rng: rng) {
+    Ok(dir) => {
+      let _ = dir.fs.write_text(Path.from("x.txt"), "x")
+      t.eq("temp dir holds its file", got: fs.exists(dir.path.join("x.txt")), want: true)
+    }
+    Err(e) => t.check("temp dir", got: Err(e.message()))
+  }
+  t.eq(
+    "temp dir files are removed",
+    got: tree(fs.read_only()).map(fn(m) => m.keys()).or([]),
+    want: ["a.txt", "d/e/f.txt"],
+  )
+
+  // Snapshots: missing, written, equal, changed.
+  let dir = Path.from("snaps")
+  let check_only = Snapshots(fs: fs, dir: dir, update: false)
+  let update = Snapshots(fs: fs, dir: dir, update: true)
+  t.check(
+    "a missing snapshot fails",
+    got: expect(check_only.matches("greeting", text: "hi\n").is_err(), what: "passed"),
+  )
+  t.eq("update writes it", got: update.matches("greeting", text: "hi\nthere\n"), want: Ok(true))
+  t.eq("equal", got: check_only.matches("greeting", text: "hi\nthere\n"), want: Ok(false))
+  match check_only.matches("greeting", text: "hi\nyou\n") {
+    Err(m) => t.check("a change is shown", got: expect(m.contains("-there\n+you"), what: m))
+    Ok(_) => t.check("a change is shown", got: Err("passed"))
+  }
+  t.check("a bad name", got: expect(update.matches("../x", text: "").is_err(), what: "accepted"))
+}
+
+fn demonstration(out: Out, seed: Int) {
+  var t = Suite.new(out, seed: seed)
+  t.property(
+    "decode undoes encode",
+    gen: Gens.string_of("ab", max: 40),
+    holds: fn(s) => expect_eq(decode(encode(s)), want: s),
+  )
+  let sorted = Gens.list(Gens.int(0, hi: 100), max: 20).map(fn(xs) => xs.sorted())
+  t.property(
+    "binary search finds what is there",
+    gen: Gens.pair(sorted, b: Gens.int(0, hi: 100)),
+    holds: fn(p) => expect_eq(find(p.0, x: p.1), want: p.0.contains(p.1)),
+  )
+  t.property("mean of any list", gen: Gens.list(Gens.int(0, hi: 9), max: 9), holds: fn(xs) {
+    let _ = mean(xs)
+    Ok(())
+  })
+  t.machine(
+    "the recent values are the last three",
+    start: (Recent(items: [], capacity: 3), []),
+    command: Gens.int(0, hi: 99),
+    step: fn(state, x) {
+      var (recent, model) = state
+      recent.add(x)
+      model.push(x)
+      model = model.skip(model.len() - 3)
+      expect_eq(recent.contents(), want: model)?
+      Ok((recent, model))
+    },
+    steps: 30,
+  )
+  t.table(
+    "encode",
+    cases: [
+      Case(name: "empty", input: "", want: []),
+      Case(name: "two runs", input: "aab", want: [("a", 2), ("b", 1)]),
+      Case(name: "a long run", input: "a".repeat(12), want: [("a", 12)]),
+    ],
+    run: fn(s) => encode(s),
+  )
+  var expected = admin("root")
+  expected.roles = ["admin", "staff", "audit"]
+  t.eq("a nested value", got: admin("root"), want: expected)
+  t.eq("a long text", got: "alpha\nbeta\ngamma\ndelta\n", want: "alpha\nbeta\nGamma\ndelta\n")
+  let code = t.done()
+  out.print_line("(exit status would be ${code})")
+}
+
+fn main(sys: System) {
+  var t = Suite.new(sys.out, seed: 1)
+  shrinking(inout t)
+  runner(inout t)
+  files(inout t, rng: sys.rng)
+  let code = t.done()
+  sys.out.print_line("--- planted bugs ---")
+  demonstration(sys.out, seed: 2026)
+  sys.process.exit(code)
+}
+
+test "a property in a test block" {
+  let out = check(
+    Gens.list(Gens.any_int(), max: 20),
+    holds: fn(xs) => expect_eq(xs.reversed().reversed(), want: xs),
+    seed: 7,
+    trials: 100,
+  )
+  assert out.failure.is_none()
+}

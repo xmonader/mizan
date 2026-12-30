@@ -1,0 +1,200 @@
+// A test program: named checks, their report on `Out` and an exit status.
+module suite
+
+import std.path.{Path}
+import std.fs.{FsError}
+import std.env.{Env}
+import gen.{Gen, Gens}
+import prop.{Failure, Outcome, check, guarded}
+import diff.{difference, expect_eq}
+
+// The environment variable that replays a run.
+pub const SEED_VARIABLE: String = "MIZAN_TEST_SEED"
+
+pub record Case[I, O] {
+  name: String
+  input: I
+  want: O
+}
+
+// Where expected outputs are kept, one file each. With `update` they are written, else compared.
+pub record Snapshots {
+  fs: Fs
+  dir: Path
+  update: Bool
+}
+
+impl Snapshots {
+  // `update` when the environment variable `MIZAN_SNAPSHOTS` is `update`.
+  pub fn open(fs: Fs, dir: Path, env: Env) -> Snapshots = Snapshots(
+    fs: fs,
+    dir: dir,
+    update: env.get("MIZAN_SNAPSHOTS") == Some("update"),
+  )
+
+  // Compare `text` with the snapshot `name`, or write it. `Ok(true)` when the file was written.
+  pub fn matches(self, name: String, text: String) -> Result[Bool, String] {
+    if not safe_name(name) {
+      return Err("a snapshot name is letters, digits, `_`, `-` and `.` not first: ${name}")
+    }
+    let path = self.dir.join("${name}.snap")
+    let old = match self.fs.read_text(path) {
+      Ok(t) => Some(t)
+      Err(FsNotFound(..)) => None
+      Err(e) => return Err(e.message())
+    }
+    if old == Some(text) { return Ok(false) }
+    if self.update {
+      match self.fs.create_dir_all(self.dir) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message())
+      }
+      return match self.fs.write_text(path, text) {
+        Ok(_) => Ok(true)
+        Err(e) => Err(e.message())
+      }
+    }
+    match old {
+      Some(t) => Err("${difference(text, want: t)}\nrun with MIZAN_SNAPSHOTS=update to accept it")
+      None => Err("no snapshot ${path}; run with MIZAN_SNAPSHOTS=update to write it")
+    }
+  }
+}
+
+fn safe_name(name: String) -> Bool {
+  let allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-."
+  not name.is_empty() and not name.starts_with(".") and name.chars().all(
+    fn(c) => allowed.contains(c),
+  )
+}
+
+pub record Suite {
+  out: Out
+  seed: Int
+  // Values tried for each property.
+  trials: Int
+  passed: Int
+  failed: Int
+}
+
+fn indent(s: String) -> String = s.split("\n").map(fn(l) => "    " + l).join("\n")
+
+impl Suite {
+  pub fn new(out: Out, seed: Int) -> Suite = Suite(
+    out: out,
+    seed: seed,
+    trials: 100,
+    passed: 0,
+    failed: 0,
+  )
+
+  // The seed of `MIZAN_TEST_SEED` when it is set, else a new one from `rng`.
+  pub fn from_env(out: Out, env: Env, rng: Rng) -> Suite {
+    let given = match env.get(SEED_VARIABLE) {
+      Some(text) => match Int.parse(text) {
+        Ok(n) => Some(n)
+        Err(_) => None
+      }
+      None => None
+    }
+    let seed = match given {
+      Some(n) => n
+      None => rng.int_in(0, 999_999_999)
+    }
+    Suite.new(out, seed: seed)
+  }
+
+  fn fail(inout self, name: String, message: String) {
+    self.failed += 1
+    self.out.print_line("FAIL ${name}\n${indent(message)}")
+  }
+
+  // A check that was already made.
+  pub fn check(inout self, name: String, got: Result[Unit, String]) -> Unit {
+    match got {
+      Ok(_) => { self.passed += 1 }
+      Err(message) => self.fail(name, message: message)
+    }
+  }
+
+  pub fn eq[T: Eq](inout self, name: String, got: T, want: T) -> Unit {
+    self.check(name, got: expect_eq(got, want: want))
+  }
+
+  // Run `body`; a panic is its failure.
+  pub fn scenario(inout self, name: String, body: fn() -> Result[Unit, String]) -> Unit {
+    let run = fn(x: Int) => body()
+    self.check(name, got: guarded(run, value: 0))
+  }
+
+  // `holds` for `trials` values of `gen`.
+  pub fn property[T](inout self, name: String, gen: Gen[T], holds: fn(T) -> Result[Unit, String]) -> Unit {
+    // The same seed for a property whatever runs before it.
+    let seed = self.seed.wrapping_add(name.hash())
+    let outcome = check(gen, holds: holds, seed: seed, trials: self.trials)
+    match outcome.failure {
+      None => { self.passed += 1 }
+      Some(f) => {
+        let shown = if f.value.is_empty() { "" } else { "value: ${f.value}\n" }
+        self.fail(
+          name,
+          message: "${shown}${f.message}\nfailed at trial ${f.trial}, ${f.shrinks} shrinks in ${f.attempts} attempts\nreplay: ${SEED_VARIABLE}=${self.seed}",
+        )
+      }
+    }
+  }
+
+  // `run(input) == want` for every case; each that fails is reported by name.
+  pub fn table[I, O: Eq](inout self, name: String, cases: List[Case[I, O]], run: fn(I) -> O) -> Unit {
+    for case in cases {
+      let input = case.input
+      let want = case.want
+      let body = fn(x: Int) => expect_eq(run(input), want: want)
+      self.check("${name}: ${case.name}", got: guarded(body, value: 0))
+    }
+  }
+
+  // Random commands, one after another, from `start`. `step` applies a command to the system and
+  // to a model of it, both in `S`, and says when they disagree. A command that does not apply
+  // leaves the state as it is. The failure shows the shortest sequence found.
+  pub fn machine[S, C](
+    inout self,
+    name: String,
+    start: S,
+    command: Gen[C],
+    step: fn(S, C) -> Result[S, String],
+    steps: Int,
+  ) -> Unit
+    requires steps >= 0
+  {
+    let run = fn(commands: List[C]) {
+      var state = start
+      var n = 0
+      for c in commands {
+        n += 1
+        match step(state, c) {
+          Ok(next) => { state = next }
+          Err(message) => return Err("after command ${n}: ${message}")
+        }
+      }
+      Ok(())
+    }
+    self.property(name, gen: Gens.list(command, max: steps), holds: run)
+  }
+
+  pub fn snapshot(inout self, name: String, text: String, store: Snapshots) -> Unit {
+    match store.matches(name, text: text) {
+      Ok(written) => {
+        self.passed += 1
+        if written { self.out.print_line("wrote snapshot ${name}") }
+      }
+      Err(message) => self.fail("snapshot ${name}", message: message)
+    }
+  }
+
+  // Print the totals and give the exit status: 0 when nothing failed.
+  pub fn done(self) -> Int {
+    self.out.print_line("${self.passed} passed, ${self.failed} failed")
+    if self.failed == 0 { 0 } else { 1 }
+  }
+}

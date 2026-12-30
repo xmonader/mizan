@@ -1,0 +1,77 @@
+// Files for tests: fake file systems filled and read back, and directories that are emptied.
+module fakes
+
+import std.path.{Path}
+import std.fs.{FsError}
+
+// The most files and directories `tree` and a `TempDir` walk.
+pub const MAX_ENTRIES: Int = 100_000
+
+// An in-memory file system holding `entries`, paths and texts, parents included.
+pub fn fake_files(entries: List[(String, String)]) -> Result[Fs, FsError] {
+  let fs = Fs.fake()
+  for (name, text) in entries {
+    let path = Path.from(name)
+    match path.parent() {
+      Some(dir) => if not dir.components().is_empty() { fs.create_dir_all(dir)? }
+      None => ()
+    }
+    fs.write_text(path, text)?
+  }
+  Ok(fs)
+}
+
+// The files under `fs`, in order: paths from its root and their sizes and bytes. Compare it with
+// what a program should have written.
+pub fn tree(fs: FsRead) -> Result[Map[String, Bytes], FsError] {
+  var found: Map[String, Bytes] = Map.from([])
+  var dirs = ["."]
+  var seen = 0
+  while true {
+    let dir = match dirs.pop() {
+      Some(d) => d
+      None => break
+    }
+    for name in fs.list_dir(Path.from(dir))? {
+      seen += 1
+      if seen > MAX_ENTRIES { return Err(FsOther(path: dir, message: "too many entries")) }
+      let path = if dir == "." { name } else { "${dir}/${name}" }
+      if fs.metadata(Path.from(path))?.is_dir {
+        dirs.push(path)
+      } else {
+        found.insert(path, fs.read_bytes(Path.from(path))?)
+      }
+    }
+  }
+  Ok(found)
+}
+
+// A directory of its own for one test. When it goes out of scope its files are removed; `Fs` has
+// no way to remove a directory, so the empty directories stay.
+pub resource record TempDir {
+  // A file system rooted at the directory: nothing outside can be reached through it.
+  fs: Fs
+  path: Path
+  drop {
+    match tree(fs.read_only()) {
+      Ok(files) => for name in files.keys() {
+        let _ = fs.remove_file(Path.from(name))
+      }
+      Err(_) => ()
+    }
+  }
+}
+
+// A new directory `base/test-<number>`.
+pub fn temp_dir(fs: Fs, base: Path, rng: Rng) -> Result[TempDir, FsError] {
+  var tries = 0
+  while tries < 100 {
+    let path = base.join("test-${rng.int_in(0, 999_999_999)}")
+    if not fs.exists(path) {
+      fs.create_dir_all(path)?
+      return Ok(TempDir(fs: fs.under(path), path: path))
+    }
+    tries += 1
+  }
+  Err(FsOther(path: base.value, message: "no free name for a temporary directory"))
+}

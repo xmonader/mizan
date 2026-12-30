@@ -1,0 +1,150 @@
+// Readable differences between two values, from the way they print.
+module diff
+
+import std.text.{Text}
+
+const WIDTH: Int = 72
+
+const MAX_LINES: Int = 200
+
+// A printed value broken over lines: what is between brackets and too long for one line gets a
+// line for each item. Text in quotes is left as it is.
+pub fn pretty(shown: String) -> String {
+  if shown.contains("\n") { return shown }
+  let cs = shown.chars()
+  // Where the bracket opened at each position closes.
+  var close: Map[Int, Int] = Map.from([])
+  var open: List[Int] = []
+  var quoted = false
+  var i = 0
+  while i < cs.len() {
+    let c = cs[i]
+    if quoted {
+      if c == "\\" { i += 1 } else if c == "\"" { quoted = false }
+    } else if c == "\"" {
+      quoted = true
+    } else if c == "(" or c == "[" or c == "{" {
+      open.push(i)
+    } else if c == ")" or c == "]" or c == "}" {
+      match open.pop() {
+        Some(at) => close.insert(at, i)
+        None => ()
+      }
+    }
+    i += 1
+  }
+  var out: List[String] = []
+  // For each bracket that is open, whether it was broken.
+  var broken: List[Bool] = []
+  var depth = 0
+  quoted = false
+  i = 0
+  while i < cs.len() {
+    let c = cs[i]
+    out.push(c)
+    if quoted {
+      if c == "\\" and i + 1 < cs.len() {
+        i += 1
+        out.push(cs[i])
+      } else if c == "\"" {
+        quoted = false
+      }
+    } else if c == "\"" {
+      quoted = true
+    } else if c == "(" or c == "[" or c == "{" {
+      let long = close.get_or(i, i) - i > WIDTH and depth < 16
+      broken.push(long)
+      if long {
+        depth += 1
+        out.push("\n" + "  ".repeat(depth))
+      }
+    } else if c == ")" or c == "]" or c == "}" {
+      let was = match broken.pop() {
+        Some(b) => b
+        None => false
+      }
+      if was {
+        depth -= 1
+        let _ = out.pop()
+        out.push("\n" + "  ".repeat(depth) + c)
+      }
+    } else if c == "," and i + 1 < cs.len() and cs[i + 1] == " " {
+      let inside = match broken.get(broken.len() - 1) {
+        Some(b) => b
+        None => false
+      }
+      if inside {
+        out.push("\n" + "  ".repeat(depth))
+        i += 1
+      }
+    }
+    i += 1
+  }
+  out.join("")
+}
+
+// Tabs, carriage returns and spaces at the end of a line, made visible.
+fn visible(line: String) -> String {
+  var s = line.replace("\t", "\\t").replace("\r", "\\r").replace(0.to_char(), "\\0")
+  var spaces = 0
+  let cs = s.chars()
+  while spaces < cs.len() and cs[cs.len() - 1 - spaces] == " " {
+    spaces += 1
+  }
+  if spaces > 0 { s = s.slice(0, cs.len() - spaces) + "·".repeat(spaces) }
+  s
+}
+
+fn visible_lines(s: String) -> String = s.split("\n").map(fn(l) => visible(l)).join("\n")
+
+fn clip(s: String) -> String {
+  let lines = s.split("\n")
+  if lines.len() <= MAX_LINES { return s }
+  lines.take(MAX_LINES).join("\n") + "\n... ${lines.len() - MAX_LINES} more lines"
+}
+
+// Where two one-line texts part, with what is around that place.
+fn line_difference(got: String, want: String) -> String {
+  let g = got.chars()
+  let w = want.chars()
+  var at = 0
+  while at < g.len() and at < w.len() and g[at] == w[at] {
+    at += 1
+  }
+  let from = 0.max(at - 30)
+  let lead = if from > 0 { "..." } else { "" }
+  let window = fn(s: String, n: Int) {
+    let end = n.min(from + 70)
+    let tail = if end < n { "..." } else { "" }
+    lead + s.slice(from.min(n), end) + tail
+  }
+  let mark = " ".repeat(6 + lead.len() + at - from) + "^ character ${at + 1}"
+  "want: ${window(want, w.len())}\ngot:  ${window(got, g.len())}\n${mark}"
+}
+
+// What differs between two printed values or two texts: a unified diff when either takes several
+// lines, else the place where they part.
+pub fn difference(got: String, want: String) -> String {
+  if got == want { return "they differ, but both print as: ${clip(got)}" }
+  let g = pretty(got)
+  let w = pretty(want)
+  if not g.contains("\n") and not w.contains("\n") {
+    return line_difference(visible(g), want: visible(w))
+  }
+  let d = Text.unified_diff(
+    visible_lines(w) + "\n",
+    after: visible_lines(g) + "\n",
+    before_name: "want",
+    after_name: "got",
+    context: 3,
+  )
+  clip(d.trim())
+}
+
+pub fn expect_eq[T: Eq](got: T, want: T) -> Result[Unit, String] {
+  if got == want { return Ok(()) }
+  Err(difference("${got}", want: "${want}"))
+}
+
+// Fails with `what` unless `ok`.
+pub fn expect(ok: Bool, what: String) -> Result[Unit, String] = if ok { Ok(()) } else { Err(what) }
