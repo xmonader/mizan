@@ -1,0 +1,53 @@
+// A scope's deadline ends waits for I/O in its body and in its tasks, with the scope's panic;
+// a socket's own earlier timeout still returns an error.
+// expect-output: timeout: accept
+// expect-output: after the inner scope: timeout: accept
+// expect-output: contained: scope deadline of 80ms exceeded
+// expect-panic: scope deadline of 100ms exceeded
+import std.net.{Net, NetError, TcpListener}
+
+fn accept_once(l: TcpListener) -> String {
+  match l.accept() {
+    Ok(_) => "accepted"
+    Err(e) => match e {
+      NetTimeout(op: op) => "timeout: ${op}"
+      _ => "${e}"
+    }
+  }
+}
+
+fn serve(sys: System) -> Result[Unit, NetError] {
+  let l = sys.net.listen("127.0.0.1:0")?
+  l.set_timeout(20.millis)
+  scope(deadline: 5.seconds) { _ =>
+    sys.out.print_line(accept_once(l))
+  }
+  scope(deadline: 50.millis) { _ =>
+    ()
+  }
+  sys.out.print_line("after the inner scope: ${accept_once(l)}")
+  l.clear_timeout()
+  scope(deadline: none) { s =>
+    let t = s.spawn_isolated(fn() {
+      scope(deadline: 80.millis) { inner =>
+        let w = inner.spawn(fn() { accept_once(l) })
+        w.join()
+      }
+    })
+    match t.join() {
+      Ok(v) => sys.out.print_line(v)
+      Err(p) => sys.out.print_line("contained: ${p.message}")
+    }
+  }
+  scope(deadline: 100.millis) { _ =>
+    sys.out.print_line(accept_once(l))
+  }
+  Ok(())
+}
+
+fn main(sys: System) -> Unit {
+  match serve(sys) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line("${e}")
+  }
+}

@@ -173,6 +173,8 @@ pub struct Interp<'a> {
     tyenv: Vec<(String, Ty)>,
     depth: usize,
     handler_depth: usize,
+    /// The enclosing scope deadline that waits for I/O end at (`ScopeState::io_until`).
+    pub(crate) io_until: Option<(Instant, std::time::Duration)>,
     /// Evaluating the argument of `old(...)` in a postcondition.
     in_old: bool,
     /// Memo of `old_params`, by the declaration's address.
@@ -423,6 +425,7 @@ impl<'a> Interp<'a> {
             tyenv: Vec::new(),
             depth: 0,
             handler_depth: 0,
+            io_until: None,
             in_old: false,
             old_uses: HashMap::new(),
             out: SharedOut::new(out),
@@ -2444,7 +2447,14 @@ impl<'a> Interp<'a> {
             Some(x) => Some(Duration::from_millis(int_or_dur(&self.eval(x)?).max(0) as u64)),
             None => None,
         };
-        let st = Rc::new(RefCell::new(ScopeState { deadline: d, start: Instant::now(), closed: false, actors: Vec::new(), tasks: Vec::new(), trim_at: 8, cancelled: false }));
+        let start = Instant::now();
+        let outer = self.io_until;
+        if let Some((d, end)) = d.and_then(|d| Some((d, start.checked_add(d)?))) {
+            if outer.is_none_or(|(e, _)| end < e) {
+                self.io_until = Some((end, d));
+            }
+        }
+        let st = Rc::new(RefCell::new(ScopeState { deadline: d, start, io_until: self.io_until, closed: false, actors: Vec::new(), tasks: Vec::new(), trim_at: 8, cancelled: false }));
         let mark = self.env.len();
         self.env.push((param.into(), Value::Scope(st.clone())));
         let r = match self.eval(body) {
@@ -2453,6 +2463,7 @@ impl<'a> Interp<'a> {
         };
         self.env.truncate(mark);
         let r = self.finish_tasks(&st, r, span);
+        self.io_until = outer;
         let expired = {
             let s = st.borrow();
             s.deadline.filter(|d| s.start.elapsed() > *d)
@@ -2628,6 +2639,7 @@ impl<'a> Interp<'a> {
             tyenv: self.tyenv.clone(),
             depth: 0,
             handler_depth: 0,
+            io_until: self.io_until,
             in_old: false,
             old_uses: HashMap::new(),
             out: SharedOut::new(Box::new(std::io::sink())),
@@ -2661,6 +2673,7 @@ impl<'a> Interp<'a> {
             tyenv: self.tyenv.clone(),
             depth: 0,
             handler_depth: 0,
+            io_until: self.io_until,
             in_old: false,
             old_uses: HashMap::new(),
             out: self.out.clone(),
@@ -2746,7 +2759,8 @@ impl<'a> Interp<'a> {
         if st.borrow().cancelled {
             self.sched.cancel(&[id], STOPPED);
         }
-        let child = self.child(id);
+        let mut child = self.child(id);
+        child.io_until = st.borrow().io_until;
         let sched = self.sched.clone();
         let state = AssertSend((child, f, slot.clone()));
         let job: Box<dyn FnOnce() + Send + 'a> = Box::new(move || {

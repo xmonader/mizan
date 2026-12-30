@@ -144,10 +144,18 @@ impl<'a> Interp<'a> {
     /// Park this task until `fd` is ready to be read (or written, with `write`). `Ok(false)`
     /// when the operation's timeout has passed.
     pub(super) fn io_pause(&mut self, what: &str, fd: Fd, write: bool, p: &mut Poll, span: Span) -> R<'a, bool> {
-        if p.deadline.is_some_and(|d| Instant::now() >= d) {
+        let now = Instant::now();
+        let scope = self.io_until;
+        if p.deadline.is_some_and(|d| now >= d && scope.is_none_or(|(end, _)| d <= end)) {
             return Ok(false);
         }
-        self.block_for(Wait { what: format!("wait for {what} (I/O)"), keys: Vec::new(), until: p.deadline, io: Some((fd, write)) }, span)?;
+        if let Some((end, d)) = scope {
+            if now >= end {
+                return self.panic(span, format!("scope deadline of {} exceeded", show(&Value::Duration(d.as_millis() as i64), true)));
+            }
+        }
+        let until = [p.deadline, scope.map(|(end, _)| end)].into_iter().flatten().min();
+        self.block_for(Wait { what: format!("wait for {what} (I/O)"), keys: Vec::new(), until, io: Some((fd, write)) }, span)?;
         Ok(true)
     }
 

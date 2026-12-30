@@ -82,8 +82,10 @@ cancelling a scope ends its tasks' waits at once. Connecting (name resolution pl
 handshake) runs on a helper OS thread. An actor handler cannot block, so it cannot do socket
 I/O. Interleavings that depend on network timing are, of course, not deterministic.
 
-The scope's `deadline` is not passed down to sockets yet: use `set_deadline`, `set_timeout` or
-`connect_timeout`.
+A scope's `deadline` reaches its sockets: an operation that is still waiting when it passes (a
+connect, an accept, a read, a write, in the scope's body or in its tasks) panics with `scope
+deadline of 5s exceeded`, the scope's own panic. The earliest deadline of the scopes around it
+counts. A socket's `set_timeout` and `set_deadline`, when earlier, still return `NetTimeout`.
 
 ## `std.http`
 
@@ -363,7 +365,7 @@ whole `Bytes` values.
 | HTTP/1.1 server: router, keep-alive, strict parsing, 400 / 408 / 413 / 431 / 501 / 505, `max_requests` | done |
 | Tests over real loopback sockets (`crates/mizan-cli/tests/net.rs`) | done |
 | `Net.fake()` (in-memory network for tests) | not yet: tests use loopback |
-| Scope deadline applied to socket operations | not yet: use `set_timeout` |
+| Scope deadline applied to socket operations | done |
 | Narrowing by resolved address or CIDR; `client()` / `server()` split | not yet |
 | Named-argument form `only(host:)` from DESIGN.md | not yet (positional) |
 | TLS 1.3 client and server, HTTPS client and server | done ([tls.md](tls.md)); not TLS 1.2, resumption or client certificates |

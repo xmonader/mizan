@@ -268,6 +268,8 @@ typedef struct MzTask {
     void *fiber;
     int cont; /* wasm: its continuation + 1 (wasm_tasks.c) */
     struct MzScope *scope;
+    /* waits for I/O end at this scope deadline (monotonic ns, or -1), which is `io_ms` long */
+    int64_t io_until, io_ms;
 } MzTask;
 static void mz_fail_siblings(MzTask *t);
 
@@ -504,7 +506,7 @@ static MzTask *mz_task_new(char *name) {
     }
     MzTask *t = mz_galloc(sizeof *t);
     memset(t, 0, sizeof *t);
-    t->id = mz_next_task++; t->name = name; t->until = -1; t->io_fd = -1; t->fn = MZ_UNIT; t->result = MZ_UNIT; t->worker = -1;
+    t->id = mz_next_task++; t->name = name; t->until = -1; t->io_until = -1; t->io_fd = -1; t->fn = MZ_UNIT; t->result = MZ_UNIT; t->worker = -1;
     mz_tk[mz_ntk++] = t;
     return t;
 }
@@ -1266,7 +1268,7 @@ static int64_t mz_ms(V v) { int64_t m = (v.t == T_INT || v.t == T_DUR) ? v.u.i :
 
 /* ---------- scopes and tasks ---------- */
 typedef struct MzActor MzActor;
-typedef struct MzScope { MzObj h; int64_t dl_ms, start; int closed, nt, capt, na, capa, failed; MzTask **tasks; MzActor **actors; } MzScope;
+typedef struct MzScope { MzObj h; int64_t dl_ms, start, io_until, io_ms, outer_until, outer_ms; int closed, nt, capt, na, capa, failed; MzTask **tasks; MzActor **actors; } MzScope;
 typedef struct { MzObj h; MzTask *t; } MzTaskV;
 #define SCOPE(v) ((MzScope *)(v).u.o)
 
@@ -1275,6 +1277,15 @@ static MzScope *mz_scope_begin(int64_t dl_ms) {
     MzScope *s = mz_galloc(sizeof *s);
     memset(s, 0, sizeof *s);
     s->h.rc = MZ_SHARED + 1; s->dl_ms = dl_ms; s->start = mz_now_ns();
+    mz_lock();
+    MzTask *t = mz_task(mz_run_id);
+    s->outer_until = t->io_until; s->outer_ms = t->io_ms;
+    if (dl_ms >= 0 && dl_ms <= (INT64_MAX - s->start) / 1000000) {
+        int64_t end = s->start + dl_ms * 1000000;
+        if (t->io_until < 0 || end < t->io_until) { t->io_until = end; t->io_ms = dl_ms; }
+    }
+    s->io_until = t->io_until; s->io_ms = t->io_ms;
+    mz_unlock();
     mz_got(mz_obj(T_SCOPE, s));
     return s;
 }
@@ -1316,6 +1327,7 @@ static V mz_c_spawn(V r, V f, const char *site, int isolated) {
     free(loc);
     t->fn = mz_dup(f); mz_give(f); /* the task's reference */
     t->site = site; t->scope = sc; t->isolated = isolated;
+    t->io_until = sc->io_until; t->io_ms = sc->io_ms;
     /* a task below an isolated one ends with its panic, so it has a region too */
     if (isolated || mz_reg) t->reg = mz_region_new();
     t->cancelled = sc->failed; /* the scope was cancelled, or (parallel) a sibling has failed */
@@ -1770,6 +1782,8 @@ static V mz_scope_end(MzScope *sc, V v, char *body_panic, const char *site) {
             if (e && (mz_deadlock || (cut && !first))) dl_err = e;
         }
     }
+    MzTask *self = mz_task(mz_run_id);
+    self->io_until = sc->outer_until; self->io_ms = sc->outer_ms;
     int expired = mz_expired(sc);
     __atomic_store_n(&sc->closed, 1, __ATOMIC_RELEASE);
     char *failure = NULL;

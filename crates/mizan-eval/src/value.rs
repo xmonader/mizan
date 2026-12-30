@@ -149,6 +149,9 @@ pub type TaskEntry<'a> = (usize, Rc<RefCell<TaskSlot<'a>>>, std::thread::JoinHan
 pub struct ScopeState<'a> {
     pub deadline: Option<Duration>,
     pub start: Instant,
+    /// When waits for I/O in this scope end: the earliest deadline of it and of the scopes
+    /// around it, with that deadline's length.
+    pub io_until: Option<(Instant, Duration)>,
     pub closed: bool,
     pub actors: Vec<Rc<RefCell<ActorInst<'a>>>>,
     /// Tasks spawned in this scope, in spawn order, with their threads.
