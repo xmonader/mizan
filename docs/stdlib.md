@@ -297,6 +297,10 @@ real file system the deepest existing ancestor of the target, symlinks resolved,
 (a symlink pointing out is refused too). `under` can be applied again to narrow further. An in-memory
 file system has no links, and a leading `/` in a path given to it means its root. A real root that does
 not exist yet and is named by a relative path with `..` in it refuses everything, also once created.
+On Windows a confined path is written with `/` too, and a part of it that Windows would not read as
+the name of one entry is refused with `FsEscapes`: one with `\` or `:` (drives, shares, alternate data
+streams), one that ends in a dot or a space, and the device names (`NUL`, `CON`, `COM1`, ..., also
+with an extension). Junctions count as symbolic links.
 The check is made when the operation starts: it does not defend against another process replacing a
 directory with a link in between.
 

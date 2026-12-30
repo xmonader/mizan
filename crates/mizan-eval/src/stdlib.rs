@@ -648,7 +648,7 @@ impl<'a> Interp<'a> {
         match store {
             Some(s) => Ok(Target::Fake(*s, if root.is_empty() { rel } else if rel.is_empty() { root.clone() } else { format!("{root}/{rel}") })),
             None => {
-                if p.starts_with('/') {
+                if p.starts_with('/') || (cfg!(windows) && !comps.iter().all(|c| plain_windows_name(c))) {
                     return Err(fs_err("FsEscapes", p, None));
                 }
                 let full = if rel.is_empty() { PathBuf::from(root) } else { FsPath::new(root).join(&rel) };
@@ -1087,4 +1087,31 @@ fn real_env() -> Vec<(String, String)> {
         .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
         .filter(|(k, _)| !k.starts_with('='))
         .collect()
+}
+
+/// Whether Windows reads `name`, one `/`-separated part of a confined path, as the name of one
+/// entry of its folder and nothing else. Refused: `\` (a separator), `:` (a drive or an alternate
+/// data stream), a trailing dot or space (Windows drops them, so two spellings would name one
+/// file) and the device names, with or without an extension.
+fn plain_windows_name(name: &str) -> bool {
+    if name.contains(['\\', ':']) || name.ends_with(['.', ' ']) {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ').to_ascii_uppercase();
+    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    let numbered = port.is_some_and(|n| matches!(n.chars().collect::<Vec<_>>()[..], ['0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}']));
+    !numbered && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+}
+
+#[cfg(test)]
+mod windows_name_tests {
+    #[test]
+    fn names_that_windows_reads_differently_are_refused() {
+        for bad in [r"..\x", r"\\server\share", "C:", "C:x", "f:stream", "f::$DATA", "a.", "a ", ".. ", "...", "NUL", "nul.txt", "Aux .c", "com1", "LPT9.log", "COM\u{b9}", "conin$"] {
+            assert!(!super::plain_windows_name(bad), "{bad}");
+        }
+        for good in ["a", ".hidden", "a.b", "nullable", "console", "com", "com10", "PROGRA~1", "\u{e9}"] {
+            assert!(super::plain_windows_name(good), "{good}");
+        }
+    }
 }

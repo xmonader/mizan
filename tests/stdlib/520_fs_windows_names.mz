@@ -1,0 +1,42 @@
+// `under` on Windows: the other spellings Windows has for a way out of the root (`\`, drives,
+// shares, data streams, devices, trailing dots and spaces, junctions) are refused.
+// only: windows
+// expect-output: escapes escapes escapes escapes escapes
+// expect-output: escapes escapes escapes escapes escapes
+// expect-output: junction: escapes escapes false
+// expect-output: inside: ok ok
+import std.fs.{Fs, FsError, Path}
+import std.process.{Process, ProcessOutput}
+
+fn p(s: String) -> Path = Path.from(s)
+
+fn kind[T](r: Result[T, FsError]) -> String = match r {
+  Ok(_) => "ok"
+  Err(FsEscapes(path: _)) => "escapes"
+  Err(e) => e.message()
+}
+
+fn main(sys: System) -> Unit {
+  let fs = sys.fs
+  let dir = "../../target/test_fs_names_${sys.rng.int_in(0, 1000000000000)}"
+  let _a = fs.create_dir_all(p(dir + "/box/in"))
+  let _b = fs.write_text(p(dir + "/secret"), "top secret")
+  let box = fs.under(p(dir + "/box"))
+  sys.out.print_line(
+    "${kind(box.read_text(p("..\\secret")))} ${kind(box.write_text(p("in\\..\\..\\new"), "x"))} ${kind(box.read_text(p("C:\\Windows\\win.ini")))} ${kind(box.write_text(p("C:new"), "x"))} ${kind(box.read_text(p("\\\\localhost\\C$\\x")))}",
+  )
+  sys.out.print_line(
+    "${kind(box.write_text(p("in/f:stream"), "x"))} ${kind(box.write_text(p("NUL"), "x"))} ${kind(box.write_text(p("in/con.txt"), "x"))} ${kind(box.write_text(p("a."), "x"))} ${kind(box.write_text(p(".. /new"), "x"))}",
+  )
+  // a junction needs no privilege to make, unlike a symbolic link
+  let win = (dir + "/box/out").replace("/", "\\")
+  let to = dir.replace("/", "\\")
+  let _c = sys.process.run("cmd", ["/c", "mklink", "/J", win, to])
+  sys.out.print_line(
+    "junction: ${kind(box.read_text(p("out/secret")))} ${kind(box.write_text(p("out/new"), "x"))} ${box.exists(p("out/secret"))}",
+  )
+  sys.out.print_line(
+    "inside: ${kind(box.write_text(p("in/ok"), "x"))} ${kind(box.read_text(p("./in//ok")))}",
+  )
+  let _z = fs.remove_dir_all(p(dir))
+}
