@@ -189,7 +189,7 @@ static inline int64_t mz_toi(V v) { return v.t == T_INT ? v.u.i : 0; }
 #endif
 static void mz_dup_shared(V v);
 static void mz_drop_shared(V v);
-static inline V mz_dup(V v) {
+static inline __attribute__((always_inline)) V mz_dup(V v) {
     if (ISHEAP(v)) {
         int64_t rc = MZ_RC_LOAD(v.u.o);
         if (rc > 0) { if (rc < MZ_SHARED) v.u.o->rc = rc + 1; else mz_dup_shared(v); }
@@ -197,7 +197,9 @@ static inline V mz_dup(V v) {
     return v;
 }
 static void mz_free(V v);
-static inline void mz_drop(V v) {
+/* Inlined everywhere: most values dropped are not on the heap, and a call would cost more than
+ * the test (10-30% of an interpreter's time). */
+static inline __attribute__((always_inline)) void mz_drop(V v) {
     if (ISHEAP(v)) {
         int64_t rc = MZ_RC_LOAD(v.u.o);
         if (rc <= 0) return;
@@ -432,7 +434,7 @@ static void mz_region_end(MzRegion *r) {
 
 /* ---------- string builder ---------- */
 typedef struct { char *p; size_t n, cap; } MzSB;
-static void sb_init(MzSB *b) { b->cap = 32; b->n = 0; b->p = mz_alloc(32); }
+static void sb_init(MzSB *b) { b->cap = 32; b->n = 0; b->p = mz_small(32); }
 static void sb_put(MzSB *b, const char *s, size_t n) {
     if (b->n + n > b->cap) {
         while (b->n + n > b->cap) b->cap *= 2;
@@ -461,7 +463,7 @@ static MzStr *mz_str_alloc(int64_t n) {
 static V mz_str(const char *p, int64_t n) { MzStr *s = mz_str_alloc(n); if (n) memcpy(s->s, p, (size_t)n); return mz_obj(T_STR, s); }
 static V mz_cstr(const char *p) { return mz_str(p, (int64_t)strlen(p)); }
 static V mz_str_imm(const char *p, int64_t n) { V v = mz_str(p, n); v.u.o->rc = -1; return v; }
-static V sb_done(MzSB *b) { V v = mz_str(b->p, (int64_t)b->n); free(b->p); return v; }
+static V sb_done(MzSB *b) { V v = mz_str(b->p, (int64_t)b->n); mz_small_free(b->p, b->cap); return v; }
 
 /* ---------- containers ---------- */
 static MzVec *mz_vec_new(int64_t cap) {
@@ -471,7 +473,11 @@ static MzVec *mz_vec_new(int64_t cap) {
     return v;
 }
 static void mz_vec_push(MzVec *v, V x) {
-    if (v->len == v->cap) { v->cap = v->cap ? v->cap * 2 : 4; v->a = mz_realloc(v->a, (size_t)v->cap * sizeof(V)); }
+    if (v->len == v->cap) {
+        v->cap = v->cap ? v->cap * 2 : 4;
+        /* the first block of a list can come from the pool */
+        v->a = v->a ? mz_realloc(v->a, (size_t)v->cap * sizeof(V)) : mz_small((size_t)v->cap * sizeof(V));
+    }
     v->a[v->len++] = x;
 }
 /* The items of a new tuple (its length never changes) sit right behind its header, in one block,
@@ -1719,6 +1725,14 @@ static V mz_call(V f, V *args, const char *site) {
     MzFn *p = (MzFn *)f.u.o;
     return p->fn(p, args, site);
 }
+/* The field of an owned variant with one field: its reference moves out of a variant without an
+ * object, so nothing is counted. */
+MZ_INLINE V mz_unwrap(V v) {
+    if (MZ_INL(v)) { v.t = mz_inner_t(v.t); return v; }
+    V x = mz_dup(AGG(v)->f[0]);
+    mz_drop(v);
+    return x;
+}
 static int mz_try_good(V v, const char *site) {
     if (MZ_KIND(v) == T_VAR) {
         int id = mz_vd(v)->vid;
@@ -2331,11 +2345,12 @@ static V mz_bm_push(V *p, V a0, V a1, const char *site) {
     mz_vec_push(mz_vec_uniq(p), a0);
     return MZ_UNIT;
 }
-static V mz_bm_pop(V *p, V a0, V a1, const char *site) {
+MZ_INLINE V mz_bm_pop(V *p, V a0, V a1, const char *site) {
     mz_drop(a0); mz_drop(a1);
     if (p->t != T_LIST) mz_panic(site, "internal error: bad mutating method `pop`");
-    if (VEC(*p)->len == 0) return mz_none();
-    MzVec *o = mz_vec_uniq(p);
+    MzVec *o = VEC(*p);
+    if (o->len == 0) return mz_none();
+    if (MZ_RC_LOAD(&o->h) != 1) o = mz_vec_uniq(p);
     return mz_some(o->a[--o->len]);
 }
 static V mz_bm_remove(V *p, V a0, V a1, const char *site) {

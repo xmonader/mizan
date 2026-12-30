@@ -2059,12 +2059,12 @@ impl<'a> Gen<'a> {
                     // `from` borrows its argument or takes it over.
                     Some((c, lent)) => {
                         let after = if lent { "mz_drop(ex); " } else { "" };
-                        format!("{{ V ex = mz_dup(mz_vf({0}, 0)); mz_drop({0}); {0} = mz_err({1}); {after}}} ", v.c, self.call_expr(&c, &["ex".into()], &site))
+                        format!("{{ V ex = mz_unwrap({0}); {0} = mz_err({1}); {after}}} ", v.c, self.call_expr(&c, &["ex".into()], &site))
                     }
                     None => String::new(),
                 };
                 self.emit(&format!(
-                    "if (mz_try_good({0}, {site})) {{ {t} = mz_dup(mz_vf({0}, 0)); mz_drop({0}); }} else {{ {fix}{r} }}",
+                    "if (mz_try_good({0}, {site})) {{ {t} = mz_unwrap({0}); }} else {{ {fix}{r} }}",
                     v.c
                 ));
                 self.result(e, t)
