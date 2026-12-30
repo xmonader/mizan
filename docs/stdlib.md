@@ -66,7 +66,7 @@ shorter list before a longer one it begins.
 
 For another order, give a key:
 
-```mizan
+```mizan fragment
 impl Ord for Job {
   fn order_key(self) -> (Int, String) = (-self.priority, self.name)
 }
@@ -610,7 +610,7 @@ first appearance.
 `import std.cli.{CliSpec}` parses a `List[String]`, usually `sys.args.all()`. It prints nothing and never
 exits.
 
-```mizan
+```mizan fragment
 let add = CliSpec.new("add", about: "Add a task")
   .positional("title", help: "What to do")
   .option_or("priority", short: "p", help: "1 to 5", default_value: "3")
@@ -840,7 +840,7 @@ Widths and positions count characters (Unicode scalar values), not display colum
 A diff is a shortest one (Myers). The search stops after 2000 edits or 20 million matching lines; the
 part between the common start and end is then shown as deleted and inserted whole.
 
-```mizan
+```mizan run
 import std.text.{Text}
 
 fn main(sys: System) -> Unit {
@@ -870,7 +870,7 @@ without brackets), `port`, `path`, `query` and `fragment`, percent-encoded as wr
 Not there: non-ASCII host names (IDNA), IPv6 zone identifiers and `IPvFuture`. `std.http` still reads
 its URLs itself.
 
-```mizan
+```mizan run
 import std.url.{Url}
 
 fn main(sys: System) -> Unit {
@@ -900,7 +900,7 @@ bytes. `Uuid.nil()`, `Uuid.max()`, `version() -> Option[Int]`.
 which `unix_millis()` gives back; two of the same millisecond are in no particular order. Both take a
 `SecureRandom`.
 
-```mizan
+```mizan run
 import std.uuid.{Uuid}
 import std.rand.{SecureRandom}
 import std.time.{Clock}
@@ -923,7 +923,7 @@ not.
 `req.matches(version)` tests one. A pre-release matches no requirement, since a requirement cannot
 name one.
 
-```mizan
+```mizan run
 import std.semver.{Semver, SemverReq}
 
 fn main(sys: System) -> Unit {
@@ -957,7 +957,7 @@ that holds the link, so links to parents or elsewhere cannot make a walk go roun
 directory is recognised by its name repeating 30 times.) More than 100000 entries or 64 levels are an
 error, as is a directory that cannot be read.
 
-```mizan
+```mizan run
 import std.glob.{Glob}
 import std.fs.{Path}
 
@@ -985,7 +985,7 @@ the same values on every backend. Like all of `Rng`, **not for secrets**.
 | `Random.string(rng, len:, alphabet:)` | `len` characters of the alphabet |
 | `Random.shuffle(rng, xs: inout xs)` | shuffles in place, in the order `rng.shuffled(xs)` gives |
 
-```mizan
+```mizan run
 import std.random.{Random}
 import std.rand.{Rng}
 
@@ -1033,7 +1033,7 @@ attribute, in an event handler (`onclick="..."`), as a whole URL (`href="{{ u }}
 `javascript:`), or in a tag or attribute name. Do not put untrusted data there. `raw` writes exactly
 what the data holds.
 
-```mizan
+```mizan run
 import std.template.{Template}
 import std.json.{Json}
 
@@ -1082,7 +1082,7 @@ Patterns are English and copy other characters as they are:
 
 Fields a pattern does not name are those of 1970-01-01 00:00:00.
 
-```mizan
+```mizan run
 import std.timezone.{Timezone, TimeFormat}
 
 fn main(sys: System) -> Unit {
