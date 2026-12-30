@@ -210,6 +210,492 @@ fn exp(x: Float64) -> Float64 {
   y * h_two_to(k)
 }
 
+// ===== Trigonometry and the other elementary functions =====
+//
+// sin, cos, tan, asin, acos, atan, atan2, sinh, cosh, tanh and the expm1 under them are ported
+// from fdlibm 5.3; see THIRD_PARTY.md for its notice:
+//   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunSoft, a
+//   Sun Microsystems, Inc. business. Permission to use, copy, modify, and distribute this
+//   software is freely granted, provided that this notice is preserved.
+// Like `ln`, they use only `+ - * /` and `sqrt`, so every backend computes the same bits.
+
+// `a` rounded to 26 bits, so that the product of two such numbers is exact (Veltkamp).
+fn h_hi(a: Float64) -> Float64 {
+  let c = 134217729.0 * a
+  c - (c - a)
+}
+
+// What `a * b`, rounded to `p`, lost (Dekker).
+fn h_prod_err(a: Float64, b: Float64, p: Float64) -> Float64 {
+  let ah = h_hi(a)
+  let al = a - ah
+  let bh = h_hi(b)
+  let bl = b - bh
+  ah * bh - p + ah * bl + al * bh + al * bl
+}
+
+// Is the sign bit set? `-0.0` has it.
+fn h_negative(x: Float64) -> Bool = x < 0.0 or (x == 0.0 and 1.0 / x < 0.0)
+
+// The bits of 2/pi after the point, 24 to a number.
+fn h_two_over_pi() -> List[Int] = [
+  0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163,
+  0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129,
+  0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C,
+  0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F, 0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF,
+  0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7, 0x8A5292,
+  0xEA6BFB, 0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B,
+]
+
+// Bit `i` of a number held in 24-bit limbs, the lowest first.
+fn h_bit(limbs: List[Int], i: Int) -> Int {
+  if i < 0 or i >= limbs.len() * 24 { return 0 }
+  limbs[i / 24].shift_right(i % 24).bit_and(1)
+}
+
+// The `count` bits from `from` upwards.
+fn h_bits(limbs: List[Int], from: Int, count: Int) -> Int {
+  var v = 0
+  var i = count - 1
+  while i >= 0 {
+    v = v * 2 + h_bit(limbs, i: from + i)
+    i -= 1
+  }
+  v
+}
+
+// `x >= 1e5` less the nearest multiple `n` of pi/2: `(n mod 4, y0, y1)` with `y0 + y1` the
+// rest (Payne and Hanek). `x` is an integer times a power of two, and its product with the bits
+// of 2/pi that matter is computed exactly.
+fn h_rem_large(x: Float64) -> (Int, Float64, Float64) {
+  let (mant, k) = h_frexp(x)
+  let m = (mant * 4503599627370496.0).to_int()
+  let e = k - 52
+  // Earlier bits of 2/pi give multiples of 4.
+  let first = if e < 2 { 0 } else { (e - 2) / 24 }
+  let table = h_two_over_pi()
+  let parts = [m % 16777216, m / 16777216 % 16777216, m / 281474976710656]
+  var r: List[Int] = []
+  var carry = 0
+  for l in 0..<12 {
+    var sum = carry
+    for i in 0..<3 {
+      let j = l - i
+      if j >= 0 and j < 9 { sum += parts[i] * table[first + 8 - j] }
+    }
+    r.push(sum % 16777216)
+    carry = sum / 16777216
+  }
+  // `r * 2^-s` is x * 2/pi less a multiple of 4.
+  let s = 24 * (first + 9) - e
+  var n = h_bit(r, i: s) + 2 * h_bit(r, i: s + 1)
+  // Above a half: count one more, and take the distance to it.
+  let below = h_bit(r, i: s - 1) == 1
+  if below {
+    n += 1
+    var add = 1
+    for l in 0..<12 {
+      let v = 16777215 - r[l] + add
+      r[l] = v % 16777216
+      add = v / 16777216
+    }
+  }
+  var top = s - 1
+  while top > 0 and h_bit(r, i: top) == 0 {
+    top -= 1
+  }
+  let hi = h_bits(r, from: top - 52, count: 53).to_float() * h_two_to(top - 52 - s)
+  let lo = h_bits(r, from: top - 105, count: 53).to_float() * h_two_to(top - 105 - s)
+  let p = hi * 1.5707963267948966
+  let err = h_prod_err(hi, b: 1.5707963267948966, p: p) + hi * 0.00000000000000006123233995736766 + lo * 1.5707963267948966
+  let y0 = p + err
+  let y1 = err - (y0 - p)
+  if below { (n % 4, -y0, -y1) } else { (n % 4, y0, y1) }
+}
+
+// The same for any finite `x`.
+fn h_rem_pio2(x: Float64) -> (Int, Float64, Float64) {
+  let a = x.abs()
+  let (n, y0, y1) = if a < 100000.0 {
+    // pi/2 in parts of 33 bits, each with the rest of pi/2 after it (Cody and Waite); the
+    // next part is taken when so much cancelled that the last is not enough.
+    let k = (a * 0.6366197723675814 + 0.5).floor()
+    var r = a - k * 1.5707963267341256
+    var w = k * 0.00000000006077100506506192
+    var y = r - w
+    if y.abs() < a * 0.0000152587890625 {
+      var t = r
+      w = k * 0.00000000006077100506303966
+      r = t - w
+      w = k * 0.0000000000000000000020222662487959506 - (t - r - w)
+      y = r - w
+      if y.abs() < a * 0.0000000000000017763568394002505 {
+        t = r
+        w = k * 0.0000000000000000000020222662487111665
+        r = t - w
+        w = k * 0.000000000000000000000000000000084784276603689 - (t - r - w)
+        y = r - w
+      }
+    }
+    (k.to_int() % 4, y, r - y - w)
+  } else {
+    h_rem_large(a)
+  }
+  if x < 0.0 { ((4 - n) % 4, -y0, -y1) } else { (n, y0, y1) }
+}
+
+// sin(x + y) for |x| <= pi/4, `y` the tail of `x`.
+fn h_ksin(x: Float64, y: Float64) -> Float64 {
+  let z = x * x
+  let v = z * x
+  let r = 0.00833333333332249 + z * (-0.0001984126982985795 + z * (0.0000027557313707070068 + z * (-0.000000025050760253406863 + z * 0.000000000158969099521155)))
+  x - (z * (0.5 * y - v * r) - y - v * -0.16666666666666632)
+}
+
+// cos(x + y) for |x| <= pi/4.
+fn h_kcos(x: Float64, y: Float64) -> Float64 {
+  let z = x * x
+  let r = z * (0.0416666666666666 + z * (-0.001388888888887411 + z * (0.00002480158728947673 + z * (-0.00000027557314351390663 + z * (0.000000002087572321298175 + z * -0.000000000011359647557788195)))))
+  let hz = 0.5 * z
+  let w = 1.0 - hz
+  w + (1.0 - w - hz + (z * r - x * y))
+}
+
+// tan(x + y) for |x| <= pi/4, or -1/tan(x + y) when `odd`.
+fn h_ktan(x0: Float64, y0: Float64, odd: Bool) -> Float64 {
+  var x = x0
+  var y = y0
+  let big = x.abs() >= 0.6743316650390625
+  if big {
+    if x0 < 0.0 {
+      x = -x
+      y = -y
+    }
+    x = 0.7853981633974483 - x + (0.00000000000000003061616997868383 - y)
+    y = 0.0
+  }
+  var z = x * x
+  var w = z * z
+  var r = 0.13333333333320124 + w * (0.021869488294859542 + w * (0.0035920791075913124 + w * (0.0005880412408202641 + w * (0.00007817944429395571 + w * -0.000018558637485527546))))
+  var v = z * (0.05396825397622605 + w * (0.0088632398235993 + w * (0.0014562094543252903 + w * (0.0002464631348184699 + w * (0.00007140724913826082 + w * 0.00002590730518636337)))))
+  let s = z * x
+  r = y + z * (s * (r + v) + y)
+  r += 0.3333333333333341 * s
+  w = x + r
+  if big {
+    let k = if odd { -1.0 } else { 1.0 }
+    let sign = if x0 < 0.0 { -1.0 } else { 1.0 }
+    return sign * (k - 2.0 * (x - (w * w / (w + k) - r)))
+  }
+  if not odd { return w }
+  // -1/(x + r), with the error of the division taken back.
+  z = h_hi(w)
+  v = r - (z - x)
+  let a = -1.0 / w
+  let t = h_hi(a)
+  t + a * (1.0 + t * z + t * v)
+}
+
+fn sin(x: Float64) -> Float64 {
+  if x != x or x.abs() == 1.0 / 0.0 { return 0.0 / 0.0 }
+  if x.abs() < 0.000000014901161193847656 { return x }
+  if x.abs() <= 0.7853981633974483 { return h_ksin(x, y: 0.0) }
+  let (n, y0, y1) = h_rem_pio2(x)
+  if n == 0 { h_ksin(y0, y: y1) } else if n == 1 { h_kcos(y0, y: y1) } else if n == 2 { -h_ksin(y0, y: y1) } else { -h_kcos(y0, y: y1) }
+}
+
+fn cos(x: Float64) -> Float64 {
+  if x != x or x.abs() == 1.0 / 0.0 { return 0.0 / 0.0 }
+  if x.abs() <= 0.7853981633974483 { return h_kcos(x, y: 0.0) }
+  let (n, y0, y1) = h_rem_pio2(x)
+  if n == 0 { h_kcos(y0, y: y1) } else if n == 1 { -h_ksin(y0, y: y1) } else if n == 2 { -h_kcos(y0, y: y1) } else { h_ksin(y0, y: y1) }
+}
+
+fn tan(x: Float64) -> Float64 {
+  if x != x or x.abs() == 1.0 / 0.0 { return 0.0 / 0.0 }
+  if x.abs() < 0.000000007450580596923828 { return x }
+  if x.abs() <= 0.7853981633974483 { return h_ktan(x, y0: 0.0, odd: false) }
+  let (n, y0, y1) = h_rem_pio2(x)
+  h_ktan(y0, y0: y1, odd: n % 2 == 1)
+}
+
+// (asin(sqrt(t)) - sqrt(t)) / sqrt(t)^3 * t, as a rational function.
+fn h_asin_r(t: Float64) -> Float64 {
+  let p = t * (0.16666666666666666 + t * (-0.3255658186224009 + t * (0.20121253213486293 + t * (-0.04005553450067941 + t * (0.0007915349942898145 + t * 0.00003479331075960212)))))
+  let q = 1.0 + t * (-2.403394911734414 + t * (2.0209457602335057 + t * (-0.6882839716054533 + t * 0.07703815055590194)))
+  p / q
+}
+
+fn asin(x: Float64) -> Float64 {
+  if x != x { return x }
+  let a = x.abs()
+  if a >= 1.0 {
+    if a == 1.0 { return x * 1.5707963267948966 + x * 0.00000000000000006123233995736766 }
+    return 0.0 / 0.0
+  }
+  if a < 0.5 {
+    if a < 0.000000007450580596923828 { return x }
+    return x + x * h_asin_r(x * x)
+  }
+  let z = (1.0 - a) * 0.5
+  let r = h_asin_r(z)
+  let s = z.sqrt()
+  let t = if a >= 0.975 {
+    1.5707963267948966 - (2.0 * (s + s * r) - 0.00000000000000006123233995736766)
+  } else {
+    let w = h_hi(s)
+    let c = (z - w * w) / (s + w)
+    let p = 2.0 * s * r - (0.00000000000000006123233995736766 - 2.0 * c)
+    let q = 0.7853981633974483 - 2.0 * w
+    0.7853981633974483 - (p - q)
+  }
+  if x > 0.0 { t } else { -t }
+}
+
+fn acos(x: Float64) -> Float64 {
+  if x != x { return x }
+  let a = x.abs()
+  if a >= 1.0 {
+    if x == 1.0 { return 0.0 }
+    if x == -1.0 { return 3.141592653589793 }
+    return 0.0 / 0.0
+  }
+  if a < 0.5 {
+    if a < 0.000000000000000006938893903907228 { return 1.5707963267948966 }
+    return 1.5707963267948966 - (x - (0.00000000000000006123233995736766 - x * h_asin_r(x * x)))
+  }
+  let z = (1.0 - a) * 0.5
+  let s = z.sqrt()
+  let r = h_asin_r(z)
+  if x < 0.0 {
+    let w = r * s - 0.00000000000000006123233995736766
+    return 3.141592653589793 - 2.0 * (s + w)
+  }
+  let df = h_hi(s)
+  let c = (z - df * df) / (s + df)
+  2.0 * (df + (r * s + c))
+}
+
+fn atan(x: Float64) -> Float64 {
+  if x != x { return x }
+  var a = x.abs()
+  if a < 0.000000007450580596923828 { return x }
+  var hi = 0.0
+  var lo = 0.0
+  var near = true
+  if a >= 0.4375 {
+    near = false
+    if a < 0.6875 {
+      hi = 0.4636476090008061
+      lo = 0.000000000000000022698777452961687
+      a = (2.0 * a - 1.0) / (2.0 + a)
+    } else if a < 1.1875 {
+      hi = 0.7853981633974483
+      lo = 0.00000000000000003061616997868383
+      a = (a - 1.0) / (a + 1.0)
+    } else if a < 2.4375 {
+      hi = 0.982793723247329
+      lo = 0.000000000000000013903311031230998
+      a = (a - 1.5) / (1.0 + 1.5 * a)
+    } else {
+      hi = 1.5707963267948966
+      lo = 0.00000000000000006123233995736766
+      // Beyond 2^66 nothing but pi/2 is left.
+      a = if a >= 73786976294838206464.0 { 0.0 } else { -1.0 / a }
+    }
+  }
+  let t = if near { x.abs() } else { a }
+  let z = t * t
+  let w = z * z
+  let s1 = z * (0.3333333333333293 + w * (0.14285714272503466 + w * (0.09090887133436507 + w * (0.06661073137387531 + w * (0.049768779946159324 + w * 0.016285820115365782)))))
+  let s2 = w * (-0.19999999999876483 + w * (-0.11111110405462356 + w * (-0.0769187620504483 + w * (-0.058335701337905735 + w * -0.036531572744216916))))
+  let v = if near { t - t * (s1 + s2) } else { hi - (t * (s1 + s2) - lo - t) }
+  if x < 0.0 { -v } else { v }
+}
+
+// The angle of the point (x, y), in (-pi, pi]; `self` is `y`.
+fn atan2(y: Float64, x: Float64) -> Float64 {
+  if x != x or y != y { return 0.0 / 0.0 }
+  if x == 1.0 { return y.atan() }
+  let down = h_negative(y)
+  let left = h_negative(x)
+  let inf = 1.0 / 0.0
+  if y == 0.0 {
+    if not left { return y }
+    return if down { -3.141592653589793 } else { 3.141592653589793 }
+  }
+  let half = if down { -1.5707963267948966 } else { 1.5707963267948966 }
+  if x == 0.0 { return half }
+  if x.abs() == inf {
+    let v = if y.abs() == inf {
+      if left { 2.356194490192345 } else { 0.7853981633974483 }
+    } else {
+      if left { 3.141592653589793 } else { 0.0 }
+    }
+    return if down { -v } else { v }
+  }
+  if y.abs() == inf { return half }
+  let (_, ky) = h_frexp(y.abs())
+  let (_, kx) = h_frexp(x.abs())
+  let k = ky - kx
+  var z = 0.0
+  if k > 60 { return half }
+  if not (left and k < -60) { z = (y / x).abs().atan() }
+  let v = if left { 3.141592653589793 - (z - 0.00000000000000012246467991473532) } else { z }
+  if down { -v } else { v }
+}
+
+// e^x - 1, without the loss near 0.
+fn h_expm1(x0: Float64) -> Float64 {
+  var x = x0
+  if x > 709.782712893384 { return 1.0 / 0.0 }
+  if x < -38.816242111356935 { return -1.0 }
+  var k = 0
+  var c = 0.0
+  if x.abs() > 0.34657359027997264 {
+    var hi = 0.0
+    var lo = 0.0
+    if x.abs() < 1.0397207708399179 {
+      k = if x > 0.0 { 1 } else { -1 }
+    } else {
+      let t = 1.4426950408889634 * x + (if x < 0.0 { -0.5 } else { 0.5 })
+      k = if t < 0.0 { -((-t).floor().to_int()) } else { t.floor().to_int() }
+    }
+    let t = k.to_float()
+    hi = x - t * 0.6931471803691238
+    lo = t * 0.00000000019082149292705877
+    x = hi - lo
+    c = hi - x - lo
+  } else if x.abs() < 0.00000000000000005551115123125783 {
+    return x
+  }
+  let hfx = 0.5 * x
+  let hxs = x * hfx
+  let r1 = 1.0 + hxs * (-0.03333333333333313 + hxs * (0.0015873015872548146 + hxs * (-0.0000793650757867488 + hxs * (0.000004008217827329362 + hxs * -0.00000020109921818362437))))
+  let t3 = 3.0 - r1 * hfx
+  var e = hxs * ((r1 - t3) / (6.0 - x * t3))
+  if k == 0 { return x - (x * e - hxs) }
+  e = x * (e - c) - c
+  e -= hxs
+  if k == -1 { return 0.5 * (x - e) - 0.5 }
+  if k == 1 {
+    if x < -0.25 { return -2.0 * (e - (x + 0.5)) }
+    return 1.0 + 2.0 * (x - e)
+  }
+  if k <= -2 or k > 56 {
+    let y = 1.0 - (e - x)
+    let scaled = if k == 1024 { y * 2.0 * h_two_to(1023) } else { y * h_two_to(k) }
+    return scaled - 1.0
+  }
+  if k < 20 {
+    let y = 1.0 - h_two_to(-k) - (e - x)
+    return y * h_two_to(k)
+  }
+  let y = x - (e + h_two_to(-k)) + 1.0
+  y * h_two_to(k)
+}
+
+fn sinh(x: Float64) -> Float64 {
+  if x != x or x.abs() == 1.0 / 0.0 { return x }
+  let h = if x < 0.0 { -0.5 } else { 0.5 }
+  let a = x.abs()
+  if a < 22.0 {
+    if a < 0.0000000037252902984619140625 { return x }
+    let t = h_expm1(a)
+    if a < 1.0 { return h * (2.0 * t - t * t / (t + 1.0)) }
+    return h * (t + t / (t + 1.0))
+  }
+  if a <= 709.782712893384 { return h * a.exp() }
+  if a <= 710.4758600739439 {
+    let w = (0.5 * a).exp()
+    return h * w * w
+  }
+  h * (1.0 / 0.0)
+}
+
+fn cosh(x: Float64) -> Float64 {
+  if x != x { return x }
+  let a = x.abs()
+  if a < 0.34657359027997264 {
+    let t = h_expm1(a)
+    let w = 1.0 + t
+    if a < 0.000000000000000027755575615628914 { return w }
+    return 1.0 + t * t / (w + w)
+  }
+  if a < 22.0 {
+    let t = a.exp()
+    return 0.5 * t + 0.5 / t
+  }
+  if a <= 709.782712893384 { return 0.5 * a.exp() }
+  if a <= 710.4758600739439 {
+    let w = (0.5 * a).exp()
+    return 0.5 * w * w
+  }
+  1.0 / 0.0
+}
+
+fn tanh(x: Float64) -> Float64 {
+  if x != x { return x }
+  let a = x.abs()
+  var z = 1.0
+  if a < 22.0 {
+    if a < 0.0000000037252902984619140625 { return x }
+    if a >= 1.0 {
+      z = 1.0 - 2.0 / (h_expm1(2.0 * a) + 2.0)
+    } else {
+      let t = h_expm1(-2.0 * a)
+      z = -t / (t + 2.0)
+    }
+  }
+  if x < 0.0 { -z } else { z }
+}
+
+// The cube root, by Newton's method with a last step whose square is exact (the step of
+// FreeBSD's `cbrt`); error below one unit in the last place.
+fn cbrt(x: Float64) -> Float64 {
+  if x != x or x == 0.0 or x.abs() == 1.0 / 0.0 { return x }
+  let (m, k) = h_frexp(x.abs())
+  let r = (k % 3 + 3) % 3
+  let a = m * h_two_to(r)
+  var t = 1.0 + (a - 1.0) / 7.0
+  for _ in 0..<5 {
+    t = t - (t - a / (t * t)) / 3.0
+  }
+  t = h_hi(t)
+  let q = a / (t * t)
+  t = t + t * ((q - t) / (t + t + q))
+  let v = t * h_two_to((k - r) / 3)
+  if x < 0.0 { -v } else { v }
+}
+
+// sqrt(x*x + y*y) without overflow or underflow on the way.
+fn hypot(x: Float64, y: Float64) -> Float64 {
+  var a = x.abs()
+  var b = y.abs()
+  let inf = 1.0 / 0.0
+  if a == inf or b == inf { return inf }
+  if a != a or b != b { return 0.0 / 0.0 }
+  if a < b {
+    let t = a
+    a = b
+    b = t
+  }
+  if b == 0.0 or b / a < 0.000000000000000000867361737988403547 { return a }
+  // Scaled, in two steps, so that `a` is in [1, 2).
+  let (_, k) = h_frexp(a)
+  let half = k / 2
+  a = a * h_two_to(-half) * h_two_to(half - k)
+  b = b * h_two_to(-half) * h_two_to(half - k)
+  let a2 = a * a
+  let b2 = b * b
+  let sum = a2 + b2
+  let rest = a2 - sum + b2 + h_prod_err(a, b: a, p: a2) + h_prod_err(b, b: b, p: b2)
+  let h = sum.sqrt()
+  let h2 = h * h
+  let v = h + (sum - h2 - h_prod_err(h, b: h, p: h2) + rest) / (2.0 * h)
+  v * h_two_to(half) * h_two_to(k - half)
+}
+
 // ===== String =====
 
 // The fill that brings `s` to `width` characters.

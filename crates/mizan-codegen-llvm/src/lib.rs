@@ -4751,6 +4751,7 @@ impl<'a> Gen<'a> {
     fn field(&mut self, e: &'a Expr, recv: &'a Expr, name: &str) -> Val {
         match self.res(e.id) {
             Some(Res::FloatPi) => return Val::F(format!("0x{:016X}", std::f64::consts::PI.to_bits())),
+            Some(Res::FloatE) => return Val::F(format!("0x{:016X}", std::f64::consts::E.to_bits())),
             Some(Res::IntLimit { kind, max }) => {
                 return match kind {
                     Some(k) => Val::S(*k, sized_const(*k, if *max { IntKind::max(*k) } else { IntKind::min(*k) })),

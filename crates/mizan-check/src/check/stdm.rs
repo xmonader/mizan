@@ -105,7 +105,8 @@ impl<'a> Ck<'a> {
             (Float, "format") => pure(vec![Int], Str, "format_float"),
             (Float, "is_nan") => pure(vec![], Bool, "is_nan"),
             // Written in Mizan (core.mz), so every backend computes the same bits.
-            (Float, "ln" | "exp" | "log10") => pure(vec![], Float, name),
+            (Float, "ln" | "exp" | "log10" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "cbrt") => pure(vec![], Float, name),
+            (Float, "atan2" | "hypot") => pure(vec![Float], Float, name),
             (Duration, "to_millis") => pure(vec![], Int, "to_millis"),
             (Duration, "add") => pure(vec![Duration], Duration, "dur_add"),
             (Duration, "sub") => pure(vec![Duration], Duration, "dur_sub"),

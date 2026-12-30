@@ -101,6 +101,8 @@ pub enum Res {
     ListEmpty,
     ArgsFrom,
     FloatPi,
+    /// `Float64.e`.
+    FloatE,
     Record(String),
     Variant { enum_name: String, variant: String },
     Closure,

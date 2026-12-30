@@ -3544,6 +3544,10 @@ impl<'a> Ck<'a> {
             self.ann.res.insert(e.id, Res::FloatPi);
             return Ty::Float;
         }
+        if (tn, name) == ("Float64", "e") {
+            self.ann.res.insert(e.id, Res::FloatE);
+            return Ty::Float;
+        }
         if matches!(name, "MIN" | "MAX") && (tn == "Int" || IntKind::from_name(tn).is_some()) && !self.cx.generics.iter().any(|(g, _)| g == tn) {
             let kind = IntKind::from_name(tn);
             self.ann.res.insert(e.id, Res::IntLimit { kind, max: name == "MAX" });

@@ -926,8 +926,9 @@ impl<'p, 'a> Lw<'p, 'a> {
 
     // ----- pure mode (contracts, ghost definitions) -----
     pub fn pure(&mut self, e: &Expr) -> R<T> {
-        if matches!(self.res(e.id), Some(Res::FloatPi)) {
-            return Ok(T::Atom(fp_lit(std::f64::consts::PI)));
+        if let Some(c @ (Res::FloatPi | Res::FloatE)) = self.res(e.id) {
+            let v = if matches!(c, Res::FloatPi) { std::f64::consts::PI } else { std::f64::consts::E };
+            return Ok(T::Atom(fp_lit(v)));
         }
         match &e.kind {
             ExprKind::Int(n) => Ok(T::big(*n)),
@@ -1241,8 +1242,9 @@ impl<'p, 'a> Lw<'p, 'a> {
     }
 
     fn expr_kind(&mut self, e: &Expr) -> R<T> {
-        if matches!(self.res(e.id), Some(Res::FloatPi)) {
-            return Ok(T::Atom(fp_lit(std::f64::consts::PI)));
+        if let Some(c @ (Res::FloatPi | Res::FloatE)) = self.res(e.id) {
+            let v = if matches!(c, Res::FloatPi) { std::f64::consts::PI } else { std::f64::consts::E };
+            return Ok(T::Atom(fp_lit(v)));
         }
         match &e.kind {
             ExprKind::Int(n) => {

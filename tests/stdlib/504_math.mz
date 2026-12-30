@@ -1,0 +1,38 @@
+// Trigonometry and the other elementary functions: special values, signs of zero, large
+// arguments, and the constants. The same digits on every backend.
+// expect-output: 3.141592653589793 2.718281828459045
+// expect-output: -0.0 -0.0 -0.0 -0.0 -0.0 -0.0 -0.0 -0.0 1.0 1.0
+// expect-output: 0.5 1.0 -0.3240539376430033 1.5574077246549023
+// expect-output: NaN NaN NaN NaN NaN inf -inf 1.0 -1.0 inf
+// expect-output: 0.15920170308624243 0.9872460775989135 -0.16125837995065806
+// expect-output: 3.0 -2.0 1.2599210498948732 5.0 1.4142135623730951 inf
+// expect-output: 3.0 -2.0 1.2599210498948732 5.0 1.4142135623730951 inf
+// expect-output: 1.1752011936438014 1.543080634815244 0.7615941559557649
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let zero = -0.0
+  let inf = 1.0 / 0.0
+  out.print_line("${Float64.pi} ${Float64.e}")
+  out.print_line(
+    "${zero.sin()} ${zero.tan()} ${zero.asin()} ${zero.atan()} ${zero.sinh()} ${zero.tanh()} ${zero.cbrt()} ${zero.atan2(1.0)} ${zero.cos()} ${zero.cosh()}",
+  )
+  out.print_line(
+    "${(Float64.pi / 6.0).sin().format(1)} ${(Float64.pi / 4.0).tan().format(1)} ${(100000000000000000000000.0).sin()} ${(1.0).tan()}",
+  )
+  out.print_line(
+    "${inf.sin()} ${inf.cos()} ${inf.tan()} ${(2.0).asin()} ${(-2.0).acos()} ${inf.sinh()} ${(-inf).sinh()} ${inf.tanh()} ${(-inf).tanh()} ${(1000.0).cosh()}",
+  )
+  // 2^1000 and its neighbours: the reduction by pi/2 is exact however large the angle.
+  var big = 1.0
+  for _ in 0..<1000 {
+    big = big * 2.0
+  }
+  out.print_line("${big.sin().abs()} ${big.cos().abs()} ${big.tan()}")
+  out.print_line(
+    "${(1.0).atan2(1.0)} ${(1.0).atan2(-1.0)} ${(-1.0).atan2(-1.0)} ${(0.0).atan2(-1.0)} ${zero.atan2(inf)}",
+  )
+  out.print_line(
+    "${(27.0).cbrt()} ${(-8.0).cbrt()} ${(2.0).cbrt()} ${(3.0).hypot(4.0)} ${(1.0e200).hypot(1.0e200) / 1.0e200} ${(1.5e308).hypot(1.5e308)}",
+  )
+  out.print_line("${(1.0).sinh()} ${(1.0).cosh()} ${(1.0).tanh()}")
+}

@@ -3822,6 +3822,7 @@ impl<'a> Gen<'a> {
     fn field(&mut self, e: &'a Expr, recv: &'a Expr, name: &str) -> CV {
         match self.res(e.id) {
             Some(Res::FloatPi) => return imm(format!("mz_fbits(0x{:016x}ULL)", std::f64::consts::PI.to_bits())),
+            Some(Res::FloatE) => return imm(format!("mz_fbits(0x{:016x}ULL)", std::f64::consts::E.to_bits())),
             Some(Res::IntLimit { kind, max }) => {
                 let (lo, hi) = kind.map_or((i128::from(i64::MIN), i128::from(i64::MAX)), |k| (k.min(), k.max()));
                 let v = if *max { hi } else { lo };

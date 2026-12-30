@@ -2051,6 +2051,7 @@ impl<'a> Interp<'a> {
     fn field(&mut self, e: &'a Expr, recv: &'a Expr, name: &str) -> R<'a, Value<'a>> {
         match self.res(e.id) {
             Some(Res::FloatPi) => return Ok(Value::Float(std::f64::consts::PI)),
+            Some(Res::FloatE) => return Ok(Value::Float(std::f64::consts::E)),
             Some(Res::IntLimit { kind, max }) => {
                 let (lo, hi) = ints::bounds(*kind);
                 return Ok(ints::mk_int(*kind, if *max { hi } else { lo }));

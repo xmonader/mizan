@@ -5,6 +5,21 @@ used under its MIT license:
 
 ## Files
 
+## fdlibm
+
+`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `exp` (and the `expm1`
+behind the hyperbolic functions), `ln` and `log10` in `crates/mizan-check/src/core.mz` are ported from
+fdlibm 5.3. The step of `cbrt` follows FreeBSD's version of it.
+
+```
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunSoft, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+```
+
 ## Blood license
 
 MIT License
