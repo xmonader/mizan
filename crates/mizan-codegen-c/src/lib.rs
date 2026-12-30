@@ -135,6 +135,18 @@ pub fn os_capability(m: &str) -> Option<&'static str> {
     .map(|(_, what)| *what)
 }
 
+/// What a Windows executable cannot do yet, of the built-ins that `os_capability` does not
+/// name: rejected with `M1004` when the program is built (docs/platforms.md).
+fn windows_missing(m: &str) -> Option<&'static str> {
+    if wasm_net_builtin(m) {
+        Some(WINDOWS_NO_NET)
+    } else {
+        matches!(m, "spawn" | "spawn_isolated" | "start" | "par_map").then_some("tasks (`spawn`, actors, `par_map`) on Windows")
+    }
+}
+
+const WINDOWS_NO_NET: &str = "networking (`Net`) on Windows";
+
 /// The line a wasm C unit starts with when the program uses tasks, channels or actors: the
 /// module is then built with stack switching (docs/wasm.md).
 pub const WASM_TASKS_MARK: &str = "#define MZ_WASM_TASKS 1\n";
@@ -201,6 +213,11 @@ fn compile_for(mods: &[Module], info: &CheckOutput, sm: &SourceMap, wasm: bool) 
     if !g.diags.is_empty() {
         let mut seen = std::collections::HashSet::new();
         g.diags.retain(|d| seen.insert((d.code, d.span, d.message.clone())));
+        // one diagnostic for each thing Windows lacks, not one for each built-in of it
+        if cfg!(windows) && !wasm {
+            let mut said = std::collections::HashSet::new();
+            g.diags.retain(|d| !d.message.contains("on Windows") || said.insert(d.message.clone()));
+        }
         return Err(g.diags);
     }
     Ok(g.finish())
@@ -3584,6 +3601,15 @@ impl<'a> Gen<'a> {
                 return self.wasm_unsup(code, e.span, what);
             }
         }
+        if cfg!(windows) && !self.wasm {
+            let name = match res {
+                Res::Builtin(m) | Res::StaticBuiltin(m) => Some(m.as_str()),
+                _ => None,
+            };
+            if let Some(what) = name.and_then(windows_missing) {
+                return self.unsup("M1004", e.span, what);
+            }
+        }
         // A built-in written in Mizan over an OS capability is rejected as that built-in where
         // the capability does not exist.
         let missing = matches!(res, Res::Builtin(m) if cfg!(windows) && os_capability(m).is_some());
@@ -3831,6 +3857,7 @@ impl<'a> Gen<'a> {
             Some(Res::Unwrap) => return self.expr(recv),
             Some(Res::Builtin(b)) if b == "sys_foreign" => return imm("MZ_UNIT"),
             Some(Res::Builtin(b)) if b == "sys_net" && self.wasm => return self.wasm_unsup("M1205", e.span, "networking (WASI preview1 cannot open sockets)"),
+            Some(Res::Builtin(b)) if b == "sys_net" && cfg!(windows) => return self.unsup("M1004", e.span, WINDOWS_NO_NET),
             Some(Res::Builtin(b)) if b == "sys_net" => {
                 let t = self.tmp();
                 self.emit(&format!("{t} = mz_net_sys();"));

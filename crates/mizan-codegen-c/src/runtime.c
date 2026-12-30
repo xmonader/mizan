@@ -2427,6 +2427,7 @@ BI(out_write_bytes) {
     return MZ_UNIT;
 }
 #if defined(_WIN32)
+#include <fcntl.h>
 #include <io.h>
 #define mz_isatty _isatty
 #else
@@ -2587,6 +2588,12 @@ static void *mz_thread(void *p) {
 #ifndef MZ_LIB
 int main(int argc, char **argv) {
     static char outbuf[1 << 16];
+#ifdef _WIN32
+    /* bytes as written: the C library would turn every \n into \r\n, which `mizan run` does not */
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+#endif
     /* a terminal shows each line at once; elsewhere output is flushed before a wait and at the end */
 #if (defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__)
     setvbuf(stdout, outbuf, isatty(1) ? _IOLBF : _IOFBF, sizeof outbuf);
