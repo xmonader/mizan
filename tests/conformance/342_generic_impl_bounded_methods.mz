@@ -74,7 +74,9 @@ fn main(sys: System) -> Unit {
   let a: Option[Int] = Some(7)
   sys.out.print_line("${a.to_sql()} ${quoted(a)}")
   let n: Option[String] = None
-  sys.out.print_line("${if n.to_sql() == "NULL" { Some(1.to_sql()) } else { None }} ${n} ${Some("x").map(fn(s) => s.to_sql())}")
+  sys.out.print_line(
+    "${if n.to_sql() == "NULL" { Some(1.to_sql()) } else { None }} ${n} ${Some("x").map(fn(s) => s.to_sql())}",
+  )
   var log = Log(lines: [])
   let x = perform(inout log, work: Put(sql: "a", sample: None))
   let y = perform(inout log, work: Put(sql: "b", sample: None))

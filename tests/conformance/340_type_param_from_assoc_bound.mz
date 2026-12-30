@@ -12,7 +12,9 @@ trait Transaction {
   fn run(self, inout db: Self.Db) -> Result[Self.Output, String]
 }
 
-fn transaction[D: Database, T: Transaction[Db = D]](inout db: D, work: T) -> Result[T.Output, String] = work.run(inout db)
+fn transaction[D: Database, T: Transaction[Db = D]](inout db: D, work: T) -> Result[T.Output, String] = work.run(
+  inout db,
+)
 
 record Apply[D] {
   sql: String

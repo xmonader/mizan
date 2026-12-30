@@ -5,8 +5,13 @@ import std.json.{Json}
 import std.decimal.{Decimal}
 
 // `V` and `W` are type parameters in the library and in `pair`.
-record V { n: Int }
-record W { n: Int }
+record V {
+  n: Int
+}
+
+record W {
+  n: Int
+}
 
 fn main(sys: System) {
   let v = V(n: Pair(a: 1, b: 2).second())
