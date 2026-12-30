@@ -353,7 +353,7 @@ impl<'a> Interp<'a> {
                 let pb = if pb.as_os_str().is_empty() { ".".into() } else { pb };
                 let synced = File::open(&pb).and_then(|f| {
                     if !f.metadata()?.is_dir() {
-                        return Err(std::io::Error::from_raw_os_error(20)); // ENOTDIR
+                        return Err(not_a_directory());
                     }
                     f.sync_all()
                 });
@@ -366,7 +366,7 @@ impl<'a> Interp<'a> {
                 let std = &mut *self.std.borrow_mut();
                 let st = &mut std.stores[s];
                 if st.files.contains_key(&k) {
-                    return io_fs(path, &std::io::Error::from_raw_os_error(20)); // ENOTDIR
+                    return io_fs(path, &not_a_directory());
                 }
                 if !(k.is_empty() || st.dirs.contains(&k)) {
                     return fs_err("FsNotFound", path, None);
@@ -411,3 +411,9 @@ impl<'a> Interp<'a> {
 const NONBLOCK_NOCTTY: i32 = 0o4000 | 0o400;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 const NONBLOCK_NOCTTY: i32 = 0x4 | 0x20000;
+
+/// What the fake file system says where Unix says `ENOTDIR`, the same on every host (20 is
+/// another error on Windows).
+fn not_a_directory() -> std::io::Error {
+    std::io::Error::other("Not a directory (os error 20)")
+}
