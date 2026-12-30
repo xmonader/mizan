@@ -1,0 +1,16 @@
+module main
+
+import pair.{Pair}
+import std.json.{Json}
+import std.decimal.{Decimal}
+
+// `V` and `W` are type parameters in the library and in `pair`.
+record V { n: Int }
+record W { n: Int }
+
+fn main(sys: System) {
+  let v = V(n: Pair(a: 1, b: 2).second())
+  let w = W(n: 3)
+  let d = Decimal.parse("1.50").is_ok()
+  sys.out.print_line("${Json.parse("[1]").is_ok()} ${d} ${v.n + w.n}")
+}

@@ -1,0 +1,10 @@
+module pair
+
+pub record Pair[V, W] {
+  a: V
+  b: W
+}
+
+impl[V, W] Pair[V, W] {
+  pub fn second(self) -> W = self.b
+}
