@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "redis"
+version = "0.1.0"
+source = "path+../../pkg/redis"
+hash = "sha256:0d2f7d3e4e0c65b494f7c7b240fe9ba1c85ce6477d81c66996ddfd2aa29b3503"
+dependencies = []

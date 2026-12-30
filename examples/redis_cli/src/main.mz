@@ -1,0 +1,251 @@
+// A small `redis-cli`.
+//
+//     redis_cli [options] [command [argument ...]]
+//
+// With a command, runs it. Without one, reads command lines from standard input behind a prompt.
+module main
+
+import format.{split_args, formatted, raw, json, is_text_command}
+import redis.client.{Redis, RedisConfig}
+import redis.resp.{Reply}
+import redis.error.{RedisError}
+import std.net.{Net}
+
+fn usage() -> String = [
+  "Usage: redis_cli [options] [command [argument ...]]",
+  "  -h <host>        server (127.0.0.1)",
+  "  -p <port>        port (6379)",
+  "  -u <url>         redis://[[user]:password@]host[:port][/db]",
+  "  -a <password>    password",
+  "  --user <name>    user for -a",
+  "  -n <db>          database number",
+  "  -2, -3           protocol (RESP2; --json uses RESP3)",
+  "  -x               read the last argument from standard input",
+  "  -e               exit with 1 when a command is answered with an error",
+  "  --no-prompt      read commands from standard input without a prompt",
+  "  --raw, --no-raw  print for a program or for a person (the default)",
+  "  --json           print JSON",
+  "  --help",
+].join(
+  "\n",
+)
+
+enum Style {
+  Formatted
+  Raw
+  JsonText
+}
+
+record Options {
+  config: RedisConfig
+  style: Style
+  command: List[Bytes]
+  stdin_argument: Bool
+  fail_on_error: Bool
+  prompt: Bool
+}
+
+fn number(text: String, option: String, most: Int) -> Result[Int, String] {
+  match Int.parse(text) {
+    Ok(n) => if n >= 0 and n <= most { Ok(n) } else { Err("${option}: ${text} is out of range") }
+    Err(_) => Err("${option}: `${text}` is not a number")
+  }
+}
+
+// Options end at the first argument that is not one: what follows belongs to the command.
+fn parse_options(args: List[String]) -> Result[Option[Options], String] {
+  var config = RedisConfig.new("127.0.0.1")
+  var style = Formatted
+  var protocol = 0
+  var stdin_argument = false
+  var fail_on_error = false
+  var prompt = true
+  var i = 0
+  while i < args.len() {
+    let name = args[i]
+    if not name.starts_with("-") { break }
+    if name == "--help" { return Ok(None) }
+    if name == "-2" {
+      protocol = 2
+    } else if name == "-3" {
+      protocol = 3
+    } else if name == "-x" {
+      stdin_argument = true
+    } else if name == "-e" {
+      fail_on_error = true
+    } else if name == "--no-prompt" {
+      prompt = false
+    } else if name == "--raw" {
+      style = Raw
+    } else if name == "--no-raw" {
+      style = Formatted
+    } else if name == "--json" {
+      style = JsonText
+    } else {
+      if i + 1 >= args.len() { return Err("`${name}` is unknown or needs a value") }
+      i += 1
+      let value = args[i]
+      if name == "-h" {
+        config.host = value
+      } else if name == "-p" {
+        config.port = number(value, option: name, most: 65535)?
+      } else if name == "-n" {
+        config.db = number(value, option: name, most: 1_000_000)?
+      } else if name == "-a" or name == "--pass" {
+        config.password = Some(value)
+      } else if name == "--user" {
+        config.username = Some(value)
+      } else if name == "-u" {
+        config = match RedisConfig.parse(value) {
+          Ok(c) => c
+          Err(e) => return Err(e.message())
+        }
+      } else {
+        return Err("unknown option `${name}`")
+      }
+    }
+    i += 1
+  }
+  if protocol != 0 { config.protocol = protocol } else if style == JsonText { config.protocol = 3 }
+  // A command such as BLPOP may wait as long as it likes.
+  config.timeout = 1440.minutes
+  Ok(
+    Some(
+      Options(
+        config: config,
+        style: style,
+        command: args.skip(i).map(fn(a) => Bytes.from_text(a)),
+        stdin_argument: stdin_argument,
+        fail_on_error: fail_on_error,
+        prompt: prompt,
+      ),
+    ),
+  )
+}
+
+fn show(out: Out, style: Style, reply: Reply) {
+  match style {
+    Formatted => out.print(formatted(reply, prefix: ""))
+    Raw => out.print_line(raw(reply))
+    JsonText => out.print_line(json(reply))
+  }
+}
+
+record Session {
+  net: Net
+  out: Out
+  options: Options
+  // The database `SELECT` last chose, for the prompt.
+  db: Int
+  // Whether any command was answered with an error or could not be sent.
+  failed: Bool
+}
+
+impl Session {
+  fn address(self) -> String = "${self.options.config.host}:${self.options.config.port}"
+
+  fn connect(self) -> Result[Redis, String] {
+    var config = self.options.config
+    config.db = self.db
+    match Redis.connect(self.net, config: config) {
+      Ok(r) => Ok(r)
+      Err(e) => Err("Could not connect to Redis at ${self.address()}: ${e.message()}")
+    }
+  }
+
+  // Send one command and print what comes back.
+  fn run(inout self, inout redis: Redis, args: List[Bytes]) {
+    match redis.command(args) {
+      Ok(reply) => {
+        match reply.bytes() {
+          Some(text) => if is_text_command(args) {
+            self.out.print(text.to_text_lossy())
+          } else {
+            show(self.out, style: self.options.style, reply: reply)
+          }
+          None => show(self.out, style: self.options.style, reply: reply)
+        }
+        if args.len() == 2 and args[0].to_text_lossy().to_upper() == "SELECT" {
+          self.db = Int.parse(args[1].to_text_lossy()).or(self.db)
+        }
+      }
+      Err(RedisServer(text: text)) => {
+        self.failed = true
+        show(self.out, style: self.options.style, reply: ReplyError(text: text))
+      }
+      Err(e) => {
+        self.failed = true
+        show(self.out, style: self.options.style, reply: ReplyError(text: e.message()))
+      }
+    }
+  }
+}
+
+// Read commands until the input ends or says `quit`.
+fn repl(inout session: Session, inout redis: Redis, input: In) -> Result[Unit, String] {
+  while true {
+    if session.options.prompt {
+      let db = if session.db == 0 { "" } else { "[${session.db}]" }
+      session.out.print("${session.address()}${db}> ")
+    }
+    let text = match input.read_line() {
+      Ok(Some(l)) => l
+      Ok(None) => break
+      Err(e) => return Err(e.message)
+    }
+    let args = match split_args(Bytes.from_text(text)) {
+      Some(a) => a
+      None => {
+        session.out.print_line("Invalid argument(s)")
+        continue
+      }
+    }
+    if args.is_empty() { continue }
+    let word = args[0].to_text_lossy().to_lower()
+    if word == "quit" or word == "exit" { break }
+    if redis.is_broken() { redis = session.connect()? }
+    session.run(inout redis, args: args)
+  }
+  Ok(())
+}
+
+fn start(sys: System) -> Result[Int, String] {
+  var options = match parse_options(sys.args.all())? {
+    Some(o) => o
+    None => {
+      sys.out.print_line(usage())
+      return Ok(0)
+    }
+  }
+  if options.stdin_argument {
+    match sys.stdin.read_bytes() {
+      Ok(b) => options.command.push(b)
+      Err(e) => return Err(e.message)
+    }
+  }
+  var session = Session(
+    net: sys.net,
+    out: sys.out,
+    options: options,
+    db: options.config.db,
+    failed: false,
+  )
+  var redis = session.connect()?
+  if options.command.is_empty() {
+    repl(inout session, redis: inout redis, input: sys.stdin)?
+  } else {
+    session.run(inout redis, args: options.command)
+  }
+  Ok(if session.failed and options.fail_on_error { 1 } else { 0 })
+}
+
+fn main(sys: System) {
+  let code = match start(sys) {
+    Ok(n) => n
+    Err(e) => {
+      sys.out.print_line(e)
+      1
+    }
+  }
+  sys.process.exit(code)
+}

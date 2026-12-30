@@ -1,0 +1,361 @@
+// How `redis-cli` 7.0 reads a command line and prints a reply.
+module format
+
+import redis.resp.{Reply}
+
+// The ASCII codes used below.
+fn is_space(c: Int) -> Bool = c == 32 or c >= 9 and c <= 13
+
+fn hex_value(c: Int) -> Option[Int] {
+  if c >= 48 and c <= 57 {
+    Some(c - 48)
+  } else if c >= 97 and c <= 102 {
+    Some(c - 87)
+  } else if c >= 65 and c <= 70 {
+    Some(c - 55)
+  } else {
+    None
+  }
+}
+
+fn byte_at(b: Bytes, i: Int) -> Int = if i < b.len() { b[i] } else { 0 }
+
+// Splits a line into arguments: blanks separate; `"..."` knows `\n \r \t \b \a \" \\` and
+// `\xHH`; `'...'` knows `\'`. A closing quote must end the argument. `None` when the quotes do
+// not.
+pub fn split_args(line: Bytes) -> Option[List[Bytes]] {
+  var out: List[Bytes] = []
+  var i = 0
+  while true {
+    while i < line.len() and is_space(line[i]) {
+      i += 1
+    }
+    if i >= line.len() { break }
+    var arg = Bytes.empty()
+    // 0, or the quote that is open.
+    var quote = 0
+    while true {
+      let c = byte_at(line, i: i)
+      let next = byte_at(line, i: i + 1)
+      if quote != 0 and i >= line.len() { return None }
+      if quote == 34 and c == 92 and i + 1 < line.len() {
+        let high = hex_value(byte_at(line, i: i + 2))
+        let low = hex_value(byte_at(line, i: i + 3))
+        match (high, low) {
+          (Some(h), Some(l)) => if next == 120 {
+            arg.push(h * 16 + l)
+            i += 4
+            continue
+          }
+          _ => ()
+        }
+        i += 1
+        arg.push(
+          if next == 110 {
+            10
+          } else if next == 114 {
+            13
+          } else if next == 116 {
+            9
+          } else if next == 98 {
+            8
+          } else if next == 97 {
+            7
+          } else {
+            next
+          },
+        )
+      } else if quote == 39 and c == 92 and next == 39 {
+        i += 1
+        arg.push(39)
+      } else if quote != 0 and c == quote {
+        if i + 1 < line.len() and not is_space(next) { return None }
+        i += 1
+        break
+      } else if quote != 0 {
+        arg.push(c)
+      } else if i >= line.len() or is_space(c) {
+        break
+      } else if c == 34 or c == 39 {
+        quote = c
+      } else {
+        arg.push(c)
+      }
+      i += 1
+    }
+    out.push(arg)
+  }
+  Some(out)
+}
+
+fn hex2(n: Int) -> String {
+  let digits = "0123456789abcdef"
+  digits.slice(n / 16, n / 16 + 1) + digits.slice(n % 16, n % 16 + 1)
+}
+
+// A string the way `redis-cli` shows it: in quotes, every byte outside printable ASCII escaped.
+pub fn quoted(b: Bytes) -> String {
+  var out = ["\""]
+  for c in b {
+    out.push(
+      if c == 92 {
+        "\\\\"
+      } else if c == 34 {
+        "\\\""
+      } else if c == 10 {
+        "\\n"
+      } else if c == 13 {
+        "\\r"
+      } else if c == 9 {
+        "\\t"
+      } else if c == 7 {
+        "\\a"
+      } else if c == 8 {
+        "\\b"
+      } else if c >= 32 and c < 127 {
+        c.to_char()
+      } else {
+        "\\x" + hex2(c)
+      },
+    )
+  }
+  out.push("\"")
+  out.join("")
+}
+
+// `%.17g`, which the server and `redis-cli` print doubles with. Below 1e-14, where `format` has
+// too few digits, the shortest form is given instead.
+pub fn double_text(x: Float64) -> String {
+  if x != x { return "nan" }
+  if x - x != 0.0 { return if x > 0.0 { "inf" } else { "-inf" } }
+  let sign = if "${x}".starts_with("-") { "-" } else { "" }
+  if x == 0.0 { return sign + "0" }
+  let a = x.abs()
+  let fixed = if a < 1.0e17 { a.format(30) } else { a.format(0) }
+  let point = fixed.index_of(".").or(fixed.len())
+  let all = fixed.replace(".", "").codes()
+  var first = 0
+  while first < all.len() and all[first] == 48 {
+    first += 1
+  }
+  let exponent = point - first - 1
+  if first >= all.len() or exponent < -14 { return "${x}" }
+  // Seventeen significant digits, rounded half to even.
+  var digits: List[Int] = []
+  for i in first..<first + 17 {
+    digits.push(if i < all.len() { all[i] - 48 } else { 0 })
+  }
+  let next = if first + 17 < all.len() { all[first + 17] - 48 } else { 0 }
+  var more = false
+  for i in first + 18..<all.len() {
+    if all[i] != 48 { more = true }
+  }
+  var e = exponent
+  if next > 5 or next == 5 and (more or digits[16] % 2 == 1) {
+    var i = 16
+    while i >= 0 and digits[i] == 9 {
+      digits[i] = 0
+      i -= 1
+    }
+    if i < 0 {
+      digits[0] = 1
+      e += 1
+    } else {
+      digits[i] += 1
+    }
+  }
+  while digits.len() > 1 and digits[digits.len() - 1] == 0 {
+    let _ = digits.pop()
+  }
+  let text = digits.map(fn(d) => (48 + d).to_char()).join("")
+  if e < -4 or e >= 17 {
+    let tail = if text.len() > 1 { "." + text.slice(1, text.len()) } else { "" }
+    let power = "${e.abs()}".pad_left(2, "0")
+    return sign + text.slice(0, 1) + tail + (if e < 0 { "e-" } else { "e+" }) + power
+  }
+  if e < 0 { return sign + "0." + "0".repeat(-e - 1) + text }
+  if text.len() <= e + 1 { return sign + text + "0".repeat(e + 1 - text.len()) }
+  sign + text.slice(0, e + 1) + "." + text.slice(e + 1, text.len())
+}
+
+// What an aggregate holds, a map as keys and values in turn.
+fn elements(r: Reply) -> Option[List[Reply]] {
+  match r {
+    ReplyMap(entries: entries) => {
+      var out: List[Reply] = []
+      for (k, v) in entries {
+        out.push(k)
+        out.push(v)
+      }
+      Some(out)
+    }
+    _ => r.items()
+  }
+}
+
+// The form for a person, what `--no-raw` prints. It ends with a new line. `prefix` is what
+// stands before every line after the first. Replies nest at most `RespLimits.max_depth` deep.
+pub fn formatted(r: Reply, prefix: String) -> String {
+  match r {
+    ReplyStatus(text: t) => t + "\n"
+    ReplyError(text: t) => "(error) " + t + "\n"
+    ReplyInt(n: n) => "(integer) ${n}\n"
+    ReplyDouble(x: x) => "(double) " + double_text(x) + "\n"
+    ReplyBulk(data: d) => quoted(d) + "\n"
+    ReplyVerbatim(data: d, ..) => d.to_text_lossy() + "\n"
+    ReplyBigNumber(digits: d) => d + "\n"
+    ReplyNull => "(nil)\n"
+    ReplyBool(b: b) => "(${b})\n"
+    ReplyArray(..) => numbered(r, prefix: prefix, mark: ")", empty: "(empty array)")
+    ReplySet(..) => numbered(r, prefix: prefix, mark: "~", empty: "(empty set)")
+    ReplyMap(..) => numbered(r, prefix: prefix, mark: "#", empty: "(empty hash)")
+    ReplyPush(..) => numbered(r, prefix: prefix, mark: ")", empty: "(empty push)")
+  }
+}
+
+fn numbered(r: Reply, prefix: String, mark: String, empty: String) -> String {
+  let xs = elements(r).or([])
+  if xs.is_empty() { return empty + "\n" }
+  let pairs = mark == "#"
+  let count = if pairs { xs.len() / 2 } else { xs.len() }
+  let width = "${count}".len()
+  let inner = prefix + " ".repeat(width + 2)
+  var out: List[String] = []
+  var i = 0
+  while i < xs.len() {
+    let number = if pairs { i / 2 + 1 } else { i + 1 }
+    if i > 0 { out.push(prefix) }
+    out.push("${number}".pad_left(width, " ") + mark + " ")
+    if pairs {
+      let key = formatted(xs[i], prefix: inner)
+      out.push(key.slice(0, key.len() - 1))
+      out.push(" => ")
+      i += 1
+    }
+    let value = formatted(xs[i], prefix: inner)
+    // A map value of several lines starts on its own line.
+    if pairs and value.slice(0, value.len() - 1).contains("\n") and elements(xs[i]).is_some() {
+      out.push("\n" + inner)
+    }
+    out.push(value)
+    i += 1
+  }
+  out.join("")
+}
+
+// Commands whose text `redis-cli` prints as it is, whatever the style.
+pub fn is_text_command(args: List[Bytes]) -> Bool {
+  if args.is_empty() { return false }
+  let name = args[0].to_text_lossy().to_lower()
+  let sub = if args.len() > 1 { args[1].to_text_lossy().to_lower() } else { "" }
+  name == "info" or name == "lolwut" or name == "memory" and (sub == "doctor" or sub == "malloc-stats") or name == "client" and (sub == "list" or sub == "info") or name == "cluster" and (sub == "nodes" or sub == "info") or name == "latency" and (sub == "doctor" or sub == "graph") or name == "debug" and sub == "htstats"
+}
+
+// The form for programs, what `--raw` prints, without the final new line.
+pub fn raw(r: Reply) -> String {
+  match r {
+    ReplyStatus(text: t) => t
+    ReplyError(text: t) => t + "\n"
+    ReplyInt(n: n) => "${n}"
+    ReplyDouble(x: x) => double_text(x)
+    ReplyBulk(data: d) => d.to_text_lossy()
+    ReplyVerbatim(data: d, ..) => d.to_text_lossy()
+    ReplyBigNumber(digits: d) => d
+    ReplyNull => ""
+    ReplyBool(b: b) => "(${b})"
+    ReplyMap(entries: entries) => entries.map(fn(e) => raw(e.0) + " " + raw(e.1)).join("\n")
+    ReplyArray(items: xs) => xs.map(fn(x) => raw(x)).join("\n")
+    ReplySet(items: xs) => xs.map(fn(x) => raw(x)).join("\n")
+    ReplyPush(items: xs) => xs.map(fn(x) => raw(x)).join("\n")
+  }
+}
+
+fn json_string(text: String) -> String {
+  var out = ["\""]
+  for c in text.codes() {
+    out.push(
+      if c == 92 {
+        "\\\\"
+      } else if c == 34 {
+        "\\\""
+      } else if c == 10 {
+        "\\n"
+      } else if c == 12 {
+        "\\f"
+      } else if c == 8 {
+        "\\b"
+      } else if c == 13 {
+        "\\r"
+      } else if c == 9 {
+        "\\t"
+      } else if c < 32 {
+        "\\u00" + hex2(c)
+      } else {
+        c.to_char()
+      },
+    )
+  }
+  out.push("\"")
+  out.join("")
+}
+
+// What `--json` prints, as `redis-cli` does: an error is `error:"..."`, which is not JSON.
+pub fn json(r: Reply) -> String {
+  match r {
+    ReplyStatus(text: t) => json_string(t)
+    ReplyError(text: t) => "error:" + json_string(t)
+    ReplyInt(n: n) => "${n}"
+    ReplyDouble(x: x) => double_text(x)
+    ReplyBulk(data: d) => json_string(d.to_text_lossy())
+    ReplyVerbatim(data: d, ..) => json_string(d.to_text_lossy())
+    ReplyBigNumber(digits: d) => d
+    ReplyNull => "null"
+    ReplyBool(b: b) => "${b}"
+    ReplyMap(entries: entries) => "{" + entries.map(fn(e) => json_key(e.0) + ":" + json(e.1)).join(
+      ",",
+    ) + "}"
+    ReplyArray(items: xs) => "[" + xs.map(fn(x) => json(x)).join(",") + "]"
+    ReplySet(items: xs) => "[" + xs.map(fn(x) => json(x)).join(",") + "]"
+    ReplyPush(items: xs) => "[" + xs.map(fn(x) => json(x)).join(",") + "]"
+  }
+}
+
+// An object's keys are strings in JSON.
+fn json_key(r: Reply) -> String = match r {
+  ReplyStatus(..) => json(r)
+  ReplyBulk(..) => json(r)
+  ReplyVerbatim(..) => json(r)
+  _ => json_string(json(r))
+}
+
+fn line(s: String) -> Bytes = Bytes.from_text(s)
+
+test "arguments" {
+  assert split_args(line("set  a \"b c\" ")) == Some([line("set"), line("a"), line("b c")])
+  assert split_args(line("a\"b c\" 'd\\'e' \"\"")) == Some([line("ab c"), line("d'e"), line("")])
+  assert split_args(line("\"\\x41\\n\\q\\x4\"")) == Some([line("A\nqx4")])
+  assert split_args(line("'a\\n'")) == Some([line("a\\n")])
+  assert split_args(line("  ")) == Some([])
+  assert split_args(line("\"open")).is_none()
+  assert split_args(line("'open\\'")).is_none()
+  assert split_args(line("\"a\"b")).is_none()
+  assert split_args(line("\"a\\")).is_none()
+}
+
+test "quoting" {
+  assert quoted(line("a\"\\\n\té")) == "\"a\\\"\\\\\\n\\t\\xc3\\xa9\""
+}
+
+// The expected texts are those of C's `printf("%.17g")`.
+test "doubles" {
+  assert double_text(0.1) == "0.10000000000000001"
+  assert double_text(3.0) == "3"
+  assert double_text(-0.0) == "-0"
+  assert double_text(1.5) == "1.5"
+  assert double_text(1.0e100) == "1e+100"
+  assert double_text(1.0e-7) == "9.9999999999999995e-08"
+  assert double_text(1.0e16) == "10000000000000000"
+  assert double_text(1.0e17) == "1e+17"
+  assert double_text(0.0001) == "0.0001"
+  assert double_text(123456.789) == "123456.789"
+}
