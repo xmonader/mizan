@@ -1,0 +1,6 @@
+[package]
+name = "stdcheck"
+version = "0.1.0"
+
+[dependencies]
+testing = { path = "..", allow = ["Out", "Fs", "Rng"] }

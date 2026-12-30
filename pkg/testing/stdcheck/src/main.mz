@@ -1,0 +1,530 @@
+// Properties of std modules, written with pkg/testing: `mizan run pkg/testing/stdcheck`.
+// `MIZAN_TEST_SEED` replays a run, `TRIALS` sets the values per property and `ONLY` picks a module.
+// A FAIL here is a bug in std.
+module main
+
+import testing.gen.{Gen, Gens}
+import testing.suite.{Suite}
+import testing.diff.{expect_eq, expect}
+import std.bigint.{BigInt}
+import std.decimal.{Decimal, Rounding}
+import std.csv.{Csv, CsvOptions, CsvError}
+import std.url.{Url, UrlError}
+import std.json.{Json}
+import std.toml.{Toml, TomlError}
+import std.compress.{Deflate, Zlib, Gzip, CompressError, CompressLevel}
+import std.encoding.{Hex, Base64, Base64Url, Percent}
+import std.regex.{Regex}
+import std.heap.{Heap}
+import std.deque.{Deque}
+
+fn digits() -> Gen[String] = Gens.pair(
+  Gens.elements(["", "-"]),
+  b: Gens.string_of("0123456789", max: 60),
+).map(
+  fn(p) => p.0 + "1" + p.1,
+)
+
+fn bigs() -> Gen[BigInt] = Gens.one_of(
+  [
+    Gens.any_int().map(fn(n) => BigInt.from(n)),
+    digits().map(fn(s) => BigInt.parse(s).or(BigInt.from(0))),
+    Gens.list(Gens.elements([0, 1, 999_999_999, 500_000_000, 999_999_998]), max: 6).map(fn(ls) {
+      var s = "1"
+      for l in ls {
+        s += "${l}".pad_left(9, "0")
+      }
+      BigInt.parse(s).or(BigInt.from(0))
+    }),
+  ],
+)
+
+fn bigint(inout t: Suite) {
+  let two = Gens.pair(bigs(), b: bigs())
+  t.property(
+    "bigint parse/to_string",
+    gen: bigs(),
+    holds: fn(a) => expect_eq(BigInt.parse(a.to_string()), want: Ok(a)),
+  )
+  t.property(
+    "bigint from to_int",
+    gen: Gens.any_int(),
+    holds: fn(n) => expect_eq(BigInt.from(n).to_int(), want: Some(n)),
+  )
+  t.property(
+    "bigint add sub",
+    gen: two,
+    holds: fn(p) => expect_eq(p.0.add(p.1).sub(p.1), want: p.0),
+  )
+  t.property("bigint divmod", gen: two, holds: fn(p) {
+    let (a, b) = p
+    if b.is_zero() { return Ok(()) }
+    let (q, r) = a.divmod_nonzero(b)
+    expect_eq(q.mul(b).add(r), want: a)?
+    expect(r.abs() < b.abs(), what: "|r| >= |d|: q=${q.to_string()} r=${r.to_string()}")?
+    expect(r.is_zero() or r.negative == a.negative, what: "sign of r")
+  })
+  t.property("bigint order", gen: two, holds: fn(p) {
+    let d = p.0.sub(p.1)
+    let c = if d.is_zero() { 0 } else if d.negative { -1 } else { 1 }
+    expect_eq(p.0.compare(p.1), want: c)?
+    expect_eq(p.0 < p.1, want: c < 0)
+  })
+}
+
+fn decimals() -> Gen[Decimal] = Gens.triple(
+  Gens.elements(["", "-"]),
+  b: Gens.string_of("0123456789", max: 45),
+  c: Gens.int(0, hi: 38),
+).map(fn(
+  p,
+) {
+  let ds = "0" + p.1
+  let n = ds.len()
+  let s = p.2.min(n - 1)
+  let text = p.0 + ds.slice(0, n - s) + (if s > 0 { "." + ds.slice(n - s, n) } else { "" })
+  Decimal.parse(text).or(Decimal.from(0))
+})
+
+fn decimal(inout t: Suite) {
+  let two = Gens.pair(decimals(), b: decimals())
+  t.property(
+    "decimal roundtrip",
+    gen: decimals(),
+    holds: fn(a) => expect_eq(Decimal.parse(a.to_string()), want: Ok(a)),
+  )
+  t.property(
+    "decimal add sub",
+    gen: two,
+    holds: fn(p) => expect_eq(p.0.add(p.1).sub(p.1).compare(p.0), want: 0),
+  )
+  t.property(
+    "decimal Ord agrees with compare",
+    gen: two,
+    holds: fn(p) => expect_eq(p.0 < p.1, want: p.0.compare(p.1) < 0),
+  )
+  t.property(
+    "decimal exp form",
+    gen: Gens.pair(Gens.int(-1000, hi: 1000), b: Gens.int(-60, hi: 60)),
+    holds: fn(p) {
+      let text = "${p.0}e${p.1}"
+      match Decimal.parse(text) {
+        Ok(d) => expect_eq(Decimal.parse(d.to_string()), want: Ok(d))
+        Err(m) => expect(p.1 < -38, what: "${text}: ${m}")
+      }
+    },
+  )
+}
+
+fn csv(inout t: Suite) {
+  let field = Gens.one_of([Gens.string_of("a,;\t|\"\r\n #'", max: 6), Gens.string(8)])
+  let row = Gens.pair(field, b: Gens.list(field, max: 4)).map(fn(p) => [p.0].concat(p.1))
+  let rows = Gens.list(row, max: 4)
+  let delim = Gens.elements([",", ";", "\t", "|", " ", "é", "😀", "#", "a"])
+  t.property("csv roundtrip", gen: Gens.pair(rows, b: delim), holds: fn(p) {
+    let opts = CsvOptions(delimiter: p.1, same_width: false)
+    let text = Csv.stringify_with(p.0, opts: opts)
+    expect_eq(Csv.parse_with(text, opts: opts).map_err(fn(e) => e.message), want: Ok(p.0))
+  })
+  t.property("csv parse never panics", gen: Gens.string_of("a,\"\r\n", max: 20), holds: fn(s) {
+    let _ = Csv.parse(s)
+    let _ = Csv.parse_maps(s)
+    Ok(())
+  })
+}
+
+fn url(inout t: Suite) {
+  let text = Gens.string_of("ab1:/?#[]@!$&'()*+,;=-._~%2F ", max: 24)
+  let urls = Gens.one_of(
+    [
+      text,
+      text.map(fn(s) => "http://" + s),
+      text.map(fn(s) => "a:" + s),
+      text.map(fn(s) => "//" + s),
+      text.map(fn(s) => "http://[" + s),
+    ],
+  )
+  t.property("url parse/stringify/parse", gen: urls, holds: fn(s) {
+    match Url.parse(s) {
+      Ok(u) => expect_eq(Url.parse(u.stringify()).map_err(fn(e) => e.message), want: Ok(u))
+      Err(_) => Ok(())
+    }
+  })
+  t.property(
+    "url resolve gives a URL that parses to itself",
+    gen: Gens.pair(urls, b: urls),
+    holds: fn(p) {
+      let base = match Url.parse(p.0) {
+        Ok(u) => u
+        Err(_) => return Ok(())
+      }
+      if base.scheme.is_empty() { return Ok(()) }
+      let reference = match Url.parse(p.1) {
+        Ok(u) => u
+        Err(_) => return Ok(())
+      }
+      let got = base.resolve(reference)
+      expect_eq(
+        Url.parse(got.stringify()).map_err(fn(e) => "${got.stringify()}: ${e.message}"),
+        want: Ok(got),
+      )
+    },
+  )
+  t.property("url set then get", gen: Gens.pair(Gens.string(8), b: Gens.string(8)), holds: fn(p) {
+    var u = match Url.parse("http://h/p?x=1") {
+      Ok(u) => u
+      Err(e) => return Err(e.message)
+    }
+    u.set(p.0, value: p.1)
+    expect_eq(u.get(p.0), want: Some(p.1))?
+    let back = match Url.parse(u.stringify()) {
+      Ok(u) => u
+      Err(e) => return Err("${u.stringify()}: ${e.message}")
+    }
+    expect_eq(back.get(p.0), want: Some(p.1))
+  })
+  t.property("url with_path", gen: text, holds: fn(s) {
+    var u = match Url.parse("http://h") {
+      Ok(u) => u
+      Err(e) => return Err(e.message)
+    }
+    let v = u.with_path(s)
+    expect_eq(
+      Url.parse(v.stringify()).map_err(fn(e) => "${v.stringify()}: ${e.message}"),
+      want: Ok(v),
+    )
+  })
+}
+
+fn jsons() -> Gen[Json] {
+  let leaf = Gens.one_of(
+    [
+      Gens.just(JsonNull),
+      Gens.bool().map(fn(b) => JsonBool(b: b)),
+      Gens.any_int().map(fn(n) => JsonInt(n: n)),
+      Gens.any_float().filter(fn(x) => x == x and x - x == 0.0).map(fn(x) => JsonNum(n: x)),
+      Gens.string(8).map(fn(s) => JsonStr(s: s)),
+    ],
+  )
+  Gens.recursive(
+    leaf,
+    branch: fn(inner) => Gens.one_of(
+      [
+        Gens.list(inner, max: 3).map(fn(items) => JsonArr(items: items)),
+        Gens.list(Gens.pair(Gens.string(4), b: inner), max: 3).map(
+          fn(fields) => JsonObj(fields: fields),
+        ),
+      ],
+    ),
+    depth: 3,
+  )
+}
+
+fn json(inout t: Suite) {
+  t.property("json roundtrip", gen: jsons(), holds: fn(j) {
+    let text = j.stringify()
+    expect_eq(Json.parse(text).map_err(fn(e) => "${text}: ${e.message}"), want: Ok(j))?
+    expect_eq(Json.parse(j.pretty()).map_err(fn(e) => e.message), want: Ok(j))
+  })
+  t.property(
+    "json parse never panics",
+    gen: Gens.string_of("[]{}\":,0123456789.eE+-tfn\\u d8", max: 30),
+    holds: fn(s) {
+      match Json.parse(s) {
+        Ok(j) => expect_eq(
+          Json.parse(j.stringify()).map_err(fn(e) => "${j.stringify()}: ${e.message}"),
+          want: Ok(j),
+        )
+        Err(_) => Ok(())
+      }
+    },
+  )
+}
+
+fn tomls() -> Gen[Toml] {
+  let key = Gens.one_of([Gens.string_of("abc_-1", max: 4), Gens.string(4)])
+  let leaf = Gens.one_of(
+    [
+      Gens.bool().map(fn(b) => TomlBool(b: b)),
+      Gens.any_int().map(fn(n) => TomlInt(n: n)),
+      Gens.any_float().filter(fn(x) => x == x).map(fn(x) => TomlFloat(x: x)),
+      Gens.string(8).map(fn(s) => TomlStr(s: s)),
+    ],
+  )
+  let value = Gens.recursive(
+    leaf,
+    branch: fn(inner) => Gens.one_of(
+      [
+        Gens.list(inner, max: 3).map(fn(items) => TomlArr(items: items)),
+        Gens.map_of(key, values: inner, max: 3).map(fn(m) => TomlTable(fields: m.entries())),
+      ],
+    ),
+    depth: 3,
+  )
+  Gens.map_of(key, values: value, max: 4).map(fn(m) => TomlTable(fields: m.entries()))
+}
+
+// TOML may reorder a table's keys (values before tables), so compare without order.
+fn canon(t: Toml) -> String {
+  match t {
+    TomlTable(fields: f) => {
+      var m: Map[String, String] = Map.from([])
+      for (k, v) in f {
+        m.insert(k, canon(v))
+      }
+      "T${m}"
+    }
+    TomlArr(items: items) => "A${items.map(fn(x) => canon(x))}"
+    _ => "${t}"
+  }
+}
+
+fn toml(inout t: Suite) {
+  t.property("toml roundtrip", gen: tomls(), holds: fn(v) {
+    let text = v.stringify()
+    match Toml.parse(text) {
+      Ok(back) => expect_eq(canon(back), want: canon(v))
+      Err(e) => Err("${e.message} at ${e.line}:${e.column} in ${text}")
+    }
+  })
+  t.property(
+    "toml parse never panics",
+    gen: Gens.string_of("ab=.[]{}\"'\n #0123456789-:TZ+_,\\u", max: 30),
+    holds: fn(s) {
+      match Toml.parse(s) {
+        Ok(v) => match Toml.parse(v.stringify()) {
+          Ok(back) => expect_eq(canon(back), want: canon(v))
+          Err(e) => Err("${e.message} in ${v.stringify()}")
+        }
+        Err(_) => Ok(())
+      }
+    },
+  )
+}
+
+fn payloads() -> Gen[Bytes] {
+  let small = Gens.bytes(200)
+  // Repeats of a few pieces give the matcher work.
+  let repeated = Gens.triple(
+    Gens.bytes(12),
+    b: Gens.bytes(5),
+    c: Gens.list(Gens.int(0, hi: 2), max: 300),
+  ).map(fn(
+    p,
+  ) {
+    var out = Bytes.empty()
+    for k in p.2 {
+      if k == 0 { out.append(p.0) } else if k == 1 { out.append(p.1) } else { out.push(k * 7) }
+    }
+    out
+  })
+  let runs = Gens.pair(Gens.int(0, hi: 70_000), b: Gens.int(0, hi: 255)).map(fn(p) {
+    var out = Bytes.empty()
+    for i in 0..<p.0 {
+      out.push(if i % 1000 == 999 { i % 256 } else { p.1 })
+    }
+    out
+  })
+  Gens.one_of([small, repeated, runs])
+}
+
+fn compress(inout t: Suite) {
+  t.property("deflate roundtrip", gen: payloads(), holds: fn(d) {
+    for level in [CompressFast, CompressDefault] {
+      let z = Deflate.compress_with(d, level: level)
+      expect_eq(Deflate.decompress(z, max_size: d.len()).map_err(fn(e) => e.message), want: Ok(d))?
+      if d.len() > 0 {
+        expect(Deflate.decompress(z, max_size: d.len() - 1).is_err(), what: "max_size not enforced")?
+      }
+    }
+    expect_eq(
+      Gzip.decompress(Gzip.compress(d), max_size: d.len()).map_err(fn(e) => e.message),
+      want: Ok(d),
+    )?
+    expect_eq(
+      Zlib.decompress(Zlib.compress(d), max_size: d.len()).map_err(fn(e) => e.message),
+      want: Ok(d),
+    )
+  })
+  t.property(
+    "decompress of damaged data never panics",
+    gen: Gens.triple(payloads(), b: Gens.int(0, hi: 100_000), c: Gens.int(0, hi: 255)),
+    holds: fn(p) {
+      for z0 in [Gzip.compress(p.0), Zlib.compress(p.0), Deflate.compress(p.0)] {
+        var z = z0
+        z[p.1 % z.len()] = p.2
+        let _ = Gzip.decompress(z, max_size: 100_000)
+        let _ = Zlib.decompress(z, max_size: 100_000)
+        let _ = Deflate.decompress(z, max_size: 100_000)
+        let _ = Gzip.header(z.take(p.1 % z.len()))
+        let _ = Deflate.decompress(z.take(p.1 % z.len()), max_size: 100_000)
+      }
+      Ok(())
+    },
+  )
+  t.property("decompress random bytes never panics", gen: Gens.bytes(100), holds: fn(d) {
+    let _ = Deflate.decompress(d, max_size: 10_000)
+    let _ = Gzip.header(d)
+    let _ = Gzip.decompress(
+      Bytes.from_list([31, 139, 8]).or(Bytes.empty()).concat(d),
+      max_size: 10_000,
+    )
+    Ok(())
+  })
+}
+
+fn encoding(inout t: Suite) {
+  t.property("base64 and hex", gen: Gens.bytes(60), holds: fn(b) {
+    expect_eq(Hex.decode(Hex.encode(b)).map_err(fn(e) => e.message), want: Ok(b))?
+    expect_eq(Base64.decode(Base64.encode(b)).map_err(fn(e) => e.message), want: Ok(b))?
+    expect_eq(
+      Base64Url.decode_nopad(Base64Url.encode_nopad(b)).map_err(fn(e) => e.message),
+      want: Ok(b),
+    )
+  })
+  t.property(
+    "percent",
+    gen: Gens.string(20),
+    holds: fn(s) => expect_eq(
+      Percent.decode(Percent.encode(s)).map_err(fn(e) => e.message),
+      want: Ok(s),
+    ),
+  )
+}
+
+enum Cmd {
+  PushBack(x: Int)
+  PushFront(x: Int)
+  PopBack
+  PopFront
+  Get(i: Int)
+}
+
+enum HCmd {
+  Push(x: Int)
+  Pop
+  Copy
+}
+
+fn containers(inout t: Suite) {
+  let x = Gens.int(-5, hi: 5)
+  let cmd = Gens.one_of(
+    [
+      x.map(fn(v) => PushBack(x: v)),
+      x.map(fn(v) => PushFront(x: v)),
+      Gens.just(PopBack),
+      Gens.just(PopFront),
+      Gens.int(-2, hi: 40).map(fn(i) => Get(i: i)),
+    ],
+  )
+  t.machine(
+    "deque against a list",
+    start: (Deque.from([]), []),
+    command: cmd,
+    step: fn(state, c) {
+      var (d, model) = state
+      let none: Option[Int] = None
+      match c {
+        PushBack(x: v) => {
+          d.push_back(v)
+          model.push(v)
+        }
+        PushFront(x: v) => {
+          d.push_front(v)
+          model = [v].concat(model)
+        }
+        PopBack => {
+          let want = if model.is_empty() { none } else { model.pop() }
+          expect_eq(d.pop_back(), want: want)?
+        }
+        PopFront => {
+          let want = if model.is_empty() { none } else { Some(model.remove(0)) }
+          expect_eq(d.pop_front(), want: want)?
+        }
+        Get(i: i) => expect_eq(d.get(i), want: if i < 0 { none } else { model.get(i) })?
+      }
+      expect_eq(d.to_list(), want: model)?
+      expect_eq(d.len(), want: model.len())?
+      Ok((d, model))
+    },
+    steps: 80,
+  )
+  let hcmd = Gens.one_of([x.map(fn(v) => Push(x: v)), Gens.just(Pop), Gens.just(Copy)])
+  for max_first in [false, true] {
+    let start = if max_first { Heap.empty_max() } else { Heap.empty() }
+    t.machine(
+      "heap against a sorted list, max first ${max_first}",
+      start: (start, []),
+      command: hcmd,
+      step: fn(state, c) {
+        var (h, model) = state
+        match c {
+          Push(x: v) => {
+            h.push(v)
+            model.push(v)
+            model.sort()
+          }
+          Pop => {
+            let want = if model.is_empty() {
+              None
+            } else if max_first {
+              model.pop()
+            } else {
+              Some(model.remove(0))
+            }
+            expect_eq(h.pop(), want: want)?
+          }
+          Copy => {
+            var other = h
+            let _ = other.pop()
+            other.push(99)
+          }
+        }
+        expect_eq(h.sorted(), want: if max_first { model.reversed() } else { model })?
+        Ok((h, model))
+      },
+      steps: 80,
+    )
+  }
+}
+
+fn regex(inout t: Suite) {
+  let text = Gens.string_of("ab \n", max: 8)
+  t.property("regex `$` matches at the end of any text", gen: text, holds: fn(s) {
+    match Regex.compile("$") {
+      Ok(re) => expect_eq(re.find(s).map(fn(m) => m.start), want: Some(s.len()))
+      Err(e) => Err(e.message)
+    }
+  })
+  t.property(
+    "regex finds a literal where index_of does",
+    gen: Gens.pair(text, b: Gens.string_of("ab", max: 3)),
+    holds: fn(p) {
+      match Regex.compile(p.1) {
+        Ok(re) => expect_eq(re.find(p.0).map(fn(m) => m.start), want: p.0.index_of(p.1))
+        Err(e) => Err(e.message)
+      }
+    },
+  )
+}
+
+fn main(sys: System) {
+  var t = Suite.from_env(sys.out, env: sys.env, rng: sys.rng)
+  t.trials = match sys.env.get("TRIALS") {
+    Some(n) => Int.parse(n).or(200)
+    None => 200
+  }
+  let which = sys.env.get("ONLY")
+  let want = fn(n: String) => which.is_none() or which == Some(n)
+  if want("bigint") { bigint(inout t) }
+  if want("decimal") { decimal(inout t) }
+  if want("csv") { csv(inout t) }
+  if want("url") { url(inout t) }
+  if want("json") { json(inout t) }
+  if want("toml") { toml(inout t) }
+  if want("compress") { compress(inout t) }
+  if want("encoding") { encoding(inout t) }
+  if want("containers") { containers(inout t) }
+  if want("regex") { regex(inout t) }
+  sys.process.exit(t.done())
+}
