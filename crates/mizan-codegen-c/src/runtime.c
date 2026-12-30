@@ -474,13 +474,15 @@ static void mz_vec_push(MzVec *v, V x) {
     if (v->len == v->cap) { v->cap = v->cap ? v->cap * 2 : 4; v->a = mz_realloc(v->a, (size_t)v->cap * sizeof(V)); }
     v->a[v->len++] = x;
 }
-/* The items of a tuple (its length never changes) sit right behind its header. */
+/* The items of a new tuple (its length never changes) sit right behind its header, in one block,
+ * and its `cap` is -1. The address cannot tell the two layouts apart: with an allocator that puts
+ * no header between blocks, the separate items of a list may start where its header ends. */
 #define MZ_INLINE_A(v) ((V *)((v) + 1))
 static V mz_vec_from(int t, V *xs, int64_t n) {
     MzVec *v;
     if (t == T_TUPLE) {
         v = mz_small(sizeof(MzVec) + (size_t)n * sizeof(V));
-        v->h.rc = 1; v->cap = n; v->a = MZ_INLINE_A(v);
+        v->h.rc = 1; v->cap = -1; v->a = MZ_INLINE_A(v);
     } else v = mz_vec_new(n);
     if (n) memcpy(v->a, xs, (size_t)n * sizeof(V));
     v->len = n;
@@ -728,7 +730,7 @@ static void mz_free(V v) {
     case T_LIST: case T_TUPLE: case T_ARGS: {
         MzVec *o = VEC(v);
         for (int64_t i = 0; i < o->len; i++) mz_drop(o->a[i]);
-        if (o->a == MZ_INLINE_A(o)) mz_small_free(o, sizeof(MzVec) + (size_t)o->cap * sizeof(V));
+        if (o->cap < 0) mz_small_free(o, sizeof(MzVec) + (size_t)o->len * sizeof(V));
         else {
             if (o->a) mz_small_free(o->a, (size_t)o->cap * sizeof(V));
             mz_small_free(o, sizeof(MzVec));

@@ -419,7 +419,7 @@ static void mz_detach(V v) {
     v.t &= 255;
     mz_detach1(v.u.o);
     switch (v.t) {
-    case T_LIST: case T_TUPLE: case T_ARGS: if (VEC(v)->a != MZ_INLINE_A(VEC(v))) mz_detach1(VEC(v)->a); break;
+    case T_LIST: case T_TUPLE: case T_ARGS: if (VEC(v)->cap >= 0) mz_detach1(VEC(v)->a); break;
     case T_MAP: mz_detach1(MAP(v)->t); for (int64_t i = 0; i < MAP(v)->nl; i++) mz_detach1(MAP(v)->t[i].l); break;
     case T_BYTES: mz_detach1(BYT(v)->p); break;
     default: break;
