@@ -1,0 +1,317 @@
+// The tests of pkg/yaml.
+//
+//   mizan pkg lock pkg/yaml/tests && mizan run pkg/yaml/tests
+//
+// MIZAN_YAML_SUITE=<folder> also runs a copy of the YAML test suite laid out as one folder per case
+// with `in.yaml`, `in.json` and, for invalid input, a file `error`. MIZAN_BENCH=1 reports speed.
+module main
+
+import check.{Checks}
+import suite.{run_suite}
+import yaml.codec.{Yaml, YamlError, YamlLimits}
+import std.json.{Json}
+import std.rand.{Rng}
+
+// The documents as JSON, or the error.
+fn show(text: String) -> String {
+  match Yaml.parse_all(text, limits: YamlLimits.default()) {
+    Ok(docs) => {
+      var out: List[String] = []
+      for d in docs {
+        out.push(
+          match d.to_json() {
+            Ok(j) => j.stringify()
+            Err(e) => "?" + e
+          },
+        )
+      }
+      out.join(" ")
+    }
+    Err(e) => "!${e.line}:${e.column} ${e.message}"
+  }
+}
+
+fn good(inout t: Checks, text: String, want: String) -> Unit {
+  t.eq(show(text), want: want, what: Json.JsonStr(s: text).stringify())
+}
+
+fn bad(inout t: Checks, text: String, want: String) -> Unit {
+  let got = show(text)
+  t.that(
+    got.starts_with("!") and got.contains(want),
+    what: "${Json.JsonStr(s: text).stringify()}: ${got}, want ${want}",
+  )
+}
+
+// Stringify, parse again and compare.
+fn round(inout t: Checks, v: Yaml) -> Unit {
+  let text = v.stringify()
+  match Yaml.parse(text) {
+    Ok(back) => t.that(back == v, what: "round trip of ${text}: ${back}")
+    Err(e) => t.that(false, what: "round trip of ${text}: ${e.message_at()}")
+  }
+}
+
+fn scalars(inout t: Checks) -> Unit {
+  good(inout t, text: "", want: "")
+  good(
+    inout t,
+    text: "a: no\nb: yes\nc: on\nd: true\ne: False\nf: ~\ng: Null\nh:\n",
+    want: "{\"a\":\"no\",\"b\":\"yes\",\"c\":\"on\",\"d\":true,\"e\":false,\"f\":null,\"g\":null,\"h\":null}",
+  )
+  good(
+    inout t,
+    text: "[1, -2, +3, 0x1F, 0o17, 010, 1_000, 1:30]",
+    want: "[1,-2,3,31,15,10,\"1_000\",\"1:30\"]",
+  )
+  good(
+    inout t,
+    text: "[1.5, .5, 5., -1e3, 1E+2, ., +, -.e1]",
+    want: "[1.5,0.5,5.0,-1000.0,100.0,\".\",\"+\",\"-.e1\"]",
+  )
+  good(inout t, text: "99999999999999999999", want: "100000000000000000000")
+  good(
+    inout t,
+    text: "[!!str 1, !!int \"2\", !!float 3, !!null '', ! 12]",
+    want: "[\"1\",2,3.0,null,\"12\"]",
+  )
+  good(
+    inout t,
+    text: "a: 'it''s # not\n  folded\n\n  here'",
+    want: "{\"a\":\"it's # not folded\\nhere\"}",
+  )
+  good(
+    inout t,
+    text: "\"tab\\t nl\\n u\\u00e9 U\\U0001F600 x\\x41 \\\n   joined   \n  end\"",
+    want: "\"tab\\t nl\\n ué U😀 xA joined end\"",
+  )
+  good(inout t, text: "plain\n  on two\n\n  lines # c\n", want: "\"plain on two\\nlines\"")
+  good(
+    inout t,
+    text: "a: |\n  one\n   two\n\n  three\n\nb: >-\n  one\n  two\n\n  three\n   more\n  four\n",
+    want: "{\"a\":\"one\\n two\\n\\nthree\\n\",\"b\":\"one two\\nthree\\n more\\nfour\"}",
+  )
+  good(
+    inout t,
+    text: "- |+\n  x\n\n\n- |-\n  y\n\n- |2\n    z\n",
+    want: "[\"x\\n\\n\\n\",\"y\",\"  z\\n\"]",
+  )
+  // A block scalar that ends the input without a line break.
+  good(inout t, text: "--- |1-", want: "\"\"")
+  good(inout t, text: "a: >", want: "{\"a\":\"\"}")
+  good(inout t, text: "|\n x", want: "\"x\"")
+  good(
+    inout t,
+    text: "url: http://a.example/#frag # comment\n",
+    want: "{\"url\":\"http://a.example/#frag\"}",
+  )
+}
+
+fn collections(inout t: Checks) -> Unit {
+  good(
+    inout t,
+    text: "a:\n- 1\n- b: 2\n  c: 3\n-\n  - 4\n- - 5\n  - 6\nd: {e: [], f: {}}\n",
+    want: "{\"a\":[1,{\"b\":2,\"c\":3},[4],[5,6]],\"d\":{\"e\":[],\"f\":{}}}",
+  )
+  good(
+    inout t,
+    text: "[a: 1, {b: 2, c}, \"d\":3, ? e : f, ]",
+    want: "[{\"a\":1},{\"b\":2,\"c\":null},{\"d\":3},{\"e\":\"f\"}]",
+  )
+  good(inout t, text: "? a\n: - b\n? c\n", want: "{\"a\":[\"b\"],\"c\":null}")
+  good(inout t, text: "? [1]\n: 2\n", want: "?a JSON key cannot be a collection")
+  good(inout t, text: "--- 1\n--- [2]\n...\n%YAML 1.2\n---\na: 3\n...\n", want: "1 [2] {\"a\":3}")
+  good(
+    inout t,
+    text: "a: &x {k: v}\nb: *x\nc: &x 2\nd: *x\n",
+    want: "{\"a\":{\"k\":\"v\"},\"b\":{\"k\":\"v\"},\"c\":2,\"d\":2}",
+  )
+  good(inout t, text: "&m\n&k key: &v\n  - *k\n", want: "{\"key\":[\"key\"]}")
+  good(inout t, text: "${65279.to_char()}a: 1\r\nb: 2\r", want: "{\"a\":1,\"b\":2}")
+}
+
+fn errors(inout t: Checks) -> Unit {
+  bad(inout t, text: "a: 1\na: 2\n", want: "!2:1 duplicate key")
+  bad(inout t, text: "{a: 1, a: 2}", want: "duplicate key")
+  bad(inout t, text: "a: b: c\n", want: "cannot start here")
+  bad(inout t, text: "a: - 1\n", want: "cannot start here")
+  bad(inout t, text: "a:\n\t- 1\n", want: "tab")
+  bad(inout t, text: "a:\n  b: 1\n c: 2\n", want: "!3:2")
+  bad(inout t, text: "[1, 2", want: "unterminated")
+  bad(inout t, text: "\"abc", want: "unterminated string")
+  bad(inout t, text: "x: !!python/object:os.system y", want: "!1:4 unsupported tag")
+  bad(inout t, text: "!local x", want: "unsupported tag")
+  bad(inout t, text: "!!int abc", want: "not a value of the tag")
+  bad(inout t, text: "%TAG ! tag:x,2000:\n--- a\n", want: "%TAG")
+  bad(inout t, text: "a: *nope\n", want: "unknown alias")
+  bad(inout t, text: "a: &a [*a]\n", want: "refers to itself")
+  bad(inout t, text: "a: ${1.to_char()}\n", want: "!1:4 control character")
+  bad(inout t, text: "a: @x\n", want: "unexpected character")
+  bad(inout t, text: "\"\\q\"", want: "unknown escape")
+  bad(inout t, text: "[".repeat(5000), want: "nested too deeply")
+  bad(inout t, text: "- ".repeat(5000), want: "nested too deeply")
+  bad(inout t, text: "{a: ".repeat(5000), want: "nested too deeply")
+  var deep = ""
+  for i in 0..<300 {
+    deep += " ".repeat(i) + "k:\n"
+  }
+  bad(inout t, text: deep, want: "nested too deeply")
+}
+
+fn bombs(inout t: Checks) -> Unit {
+  var bomb = "a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n"
+  for i in 1..<40 {
+    let refs = "*a${i - 1}, ".repeat(9) + "*a${i - 1}"
+    bomb += "a${i}: &a${i} [${refs}]\n"
+  }
+  bad(inout t, text: bomb, want: "aliases expand to too much data")
+  let long = "a: &a " + "y".repeat(10000) + "\nb: [" + "*a, ".repeat(1000) + "]\n"
+  bad(inout t, text: long, want: "aliases expand to too much data")
+}
+
+fn emitting(inout t: Checks) -> Unit {
+  let strings = [
+    "",
+    "a",
+    "no",
+    "null",
+    "true",
+    "12",
+    "1.5",
+    "- x",
+    "-x",
+    "? y",
+    "a: b",
+    "a:",
+    "a #b",
+    "#c",
+    " lead",
+    "trail ",
+    "two\nlines",
+    "tab\there",
+    "quote\"back\\",
+    "[x]",
+    "{y}",
+    "a,b",
+    "*z",
+    "&z",
+    "---",
+    "...",
+    "'q'",
+    "é 😀 ${8232.to_char()}${1.to_char()}${133.to_char()}${65279.to_char()}",
+    "%x",
+    "@x",
+    "|",
+    "> x",
+    ".inf",
+    "0x1",
+  ]
+  for s in strings {
+    round(inout t, v: Yaml.YamlStr(s: s))
+    round(
+      inout t,
+      v: Yaml.YamlMap(entries: [(Yaml.YamlStr(s: s), Yaml.YamlSeq(items: [Yaml.YamlStr(s: s)]))]),
+    )
+  }
+  let odd = Yaml.YamlMap(
+    entries: [
+      (Yaml.YamlSeq(items: [Yaml.YamlInt(n: 1), Yaml.YamlInt(n: 2)]), Yaml.YamlMap(entries: [])),
+      (Yaml.YamlMap(entries: [(Yaml.YamlNull, Yaml.YamlBool(b: true))]), Yaml.YamlSeq(items: [])),
+      (Yaml.YamlFloat(x: 2.0), Yaml.YamlFloat(x: 1.0e300 * 1.0e300)),
+      (Yaml.YamlFloat(x: -0.5), Yaml.YamlFloat(x: 1.5e300)),
+      (Yaml.YamlInt(n: -9223372036854775807), Yaml.YamlNull),
+    ],
+  )
+  round(inout t, v: odd)
+  round(inout t, v: Yaml.YamlSeq(items: [odd, Yaml.YamlSeq(items: [odd])]))
+  t.eq(
+    Yaml.from_json(Json.JsonObj(fields: [("a", Json.JsonArr(items: [Json.JsonInt(n: 1)]))])).stringify(),
+    want: "a:\n  - 1\n",
+    what: "block style",
+  )
+}
+
+// Random edits of valid documents: nothing may panic, and what parses must round-trip.
+fn mutate(inout t: Checks, rounds: Int) -> Unit {
+  let seeds = [
+    "a:\n- 1\n- b: &x 2\n  c: *x\n",
+    "? [a, {b: c}]\n: |\n  text\n  more\n",
+    "--- !!str\n\"q\\u00e9\n  r\"\n...\n",
+    "k: >2+\n    folded\n    text\n\nj: 'it''s'\n",
+    "- - &a [1.5, .inf, ~]\n  - *a\n- {? x : y, z}\n",
+    "--- |1-\n x\n--- >+",
+  ]
+  let bits = "-:?&*!|>'\"[]{},#%@ \t\n\nab1.~\\".chars()
+  var rng = Rng.seeded(7)
+  var parsed = 0
+  for i in 0..<rounds {
+    var cs = seeds[i % seeds.len()].chars()
+    // Cut short now and then: many faults show only at the end of the input.
+    if rng.int_in(0, 3) == 0 { cs = cs.take(rng.int_in(1, cs.len())) }
+    for _ in 0..<rng.int_in(1, 6) {
+      let at = rng.int_in(0, cs.len() - 1)
+      let what = rng.int_in(0, 3)
+      if what == 0 {
+        cs.insert(at, bits[rng.int_in(0, bits.len() - 1)])
+      } else if what == 1 and cs.len() > 1 {
+        let _ = cs.remove(at)
+      } else if what == 2 {
+        cs[at] = bits[rng.int_in(0, bits.len() - 1)]
+      } else {
+        let from = rng.int_in(0, cs.len() - 1)
+        cs.insert(at, cs[from])
+      }
+    }
+    match Yaml.parse_all(cs.join(""), limits: YamlLimits.default()) {
+      Ok(docs) => {
+        parsed += 1
+        for d in docs {
+          match Yaml.parse(d.stringify()) {
+            Ok(back) => {
+              if back != d {
+                t.that(false, what: "mutation ${i} does not round-trip: ${cs.join("")}")
+              }
+            }
+            Err(e) => t.that(false, what: "mutation ${i}: ${e.message_at()} in ${d.stringify()}")
+          }
+        }
+      }
+      Err(e) => ()
+    }
+  }
+  t.that(parsed > rounds / 20, what: "only ${parsed} of ${rounds} mutations parsed")
+}
+
+fn bench(sys: System) -> Unit {
+  var parts: List[String] = []
+  for i in 0..<6000 {
+    parts.push(
+      "- id: ${i}\n  name: \"item ${i}\"\n  tags: [a, b, c]\n  note: some plain text that goes on a while\n  text: |\n    a block line\n    and another one\n",
+    )
+  }
+  let text = parts.join("")
+  let start = sys.clock.ticks()
+  let ok = Yaml.parse(text).is_ok()
+  let ms = sys.clock.ticks().sub(start).to_millis()
+  sys.out.print_line(
+    "parsed ${text.len()} bytes (${ok}) in ${ms} ms: ${text.len() / 1000 / ms.max(1)} MB/s",
+  )
+}
+
+fn main(sys: System) {
+  var t = Checks.new(sys.out)
+  scalars(inout t)
+  collections(inout t)
+  errors(inout t)
+  bombs(inout t)
+  emitting(inout t)
+  t.done("yaml")
+  var m = Checks.new(sys.out)
+  mutate(inout m, rounds: 6000)
+  m.done("mutations")
+  match sys.env.get("MIZAN_YAML_SUITE") {
+    Some(dir) => run_suite(sys, dir: dir)
+    None => sys.out.print_line("suite: skipped, set MIZAN_YAML_SUITE to run it")
+  }
+  if sys.env.get("MIZAN_BENCH").is_some() { bench(sys) }
+}

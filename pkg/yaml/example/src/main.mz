@@ -1,0 +1,16 @@
+// Read a configuration, change it and write it back: `mizan run pkg/yaml/example`.
+module main
+
+import yaml.codec.{Yaml}
+
+fn main(sys: System) {
+  let text = "server:\n  host: example.org\n  ports: [80, 443]\nmotd: |\n  hello\n"
+  match Yaml.parse(text) {
+    Ok(config) => {
+      let ports = config.get("server").map(fn(s) => s.get("ports"))
+      sys.out.print_line("ports: ${ports}")
+      sys.out.print(config.stringify())
+    }
+    Err(e) => sys.out.print_line(e.message_at())
+  }
+}

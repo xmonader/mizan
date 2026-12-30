@@ -1,0 +1,127 @@
+// The YAML test suite, one folder per case.
+module suite
+
+import yaml.codec.{Yaml, YamlLimits}
+import std.json.{Json}
+import std.path.{Path}
+import std.fs.{FsError}
+
+// The top-level values of a text that holds several JSON values one after another.
+fn json_values(text: String) -> List[String] {
+  var out: List[String] = []
+  var run: List[Int] = []
+  var depth = 0
+  var in_string = false
+  var escaped = false
+  for c in text.codes() {
+    let space = c == 32 or c == 10 or c == 13 or c == 9
+    if depth == 0 and not in_string and space {
+      if not run.is_empty() { out.push(String.from_codes(run)) }
+      run = []
+      continue
+    }
+    run.push(c)
+    if in_string {
+      if escaped {
+        escaped = false
+      } else if c == 92 {
+        escaped = true
+      } else if c == 34 {
+        in_string = false
+      }
+    } else if c == 34 {
+      in_string = true
+    } else if c == 91 or c == 123 {
+      depth += 1
+    } else if c == 93 or c == 125 {
+      depth -= 1
+    }
+    if depth == 0 and not in_string and (c == 34 or c == 93 or c == 125) {
+      out.push(String.from_codes(run))
+      run = []
+    }
+  }
+  if not run.is_empty() { out.push(String.from_codes(run)) }
+  out
+}
+
+// Object keys sorted, since their order carries no meaning.
+fn ordered(j: Json) -> Json = match j {
+  JsonArr(items: xs) => JsonArr(items: xs.map(fn(x) => ordered(x)))
+  JsonObj(fields: fs) => JsonObj(
+    fields: fs.map(fn(f) => (f.0, ordered(f.1))).sorted_by(fn(f) => f.0),
+  )
+  _ => j
+}
+
+fn canonical(text: String) -> String = match Json.parse(text) {
+  Ok(j) => ordered(j).stringify()
+  Err(_) => "bad JSON"
+}
+
+pub fn run_suite(sys: System, dir: String) -> Unit {
+  let fs = sys.fs.read_only().under(Path.from(dir))
+  let names = match fs.list_dir(Path.from(".")) {
+    Ok(n) => n
+    Err(e) => {
+      sys.out.print_line(e.message())
+      return
+    }
+  }
+  // A case with several inputs has a folder for each.
+  var cases: List[String] = []
+  for name in names {
+    if fs.exists(Path.from("${name}/in.yaml")) {
+      cases.push(name)
+    } else {
+      match fs.list_dir(Path.from(name)) {
+        Ok(subs) => cases.append(subs.map(fn(s) => "${name}/${s}"))
+        Err(_) => ()
+      }
+    }
+  }
+  var total = 0
+  var passed = 0
+  var wrong: List[String] = []
+  var refused: List[String] = []
+  var accepted: List[String] = []
+  for name in cases {
+    let text = match fs.read_text(Path.from("${name}/in.yaml")) {
+      Ok(t) => t
+      Err(_) => continue
+    }
+    total += 1
+    let invalid = fs.exists(Path.from("${name}/error"))
+    match Yaml.parse_all(text, limits: YamlLimits.default()) {
+      Err(e) => { if invalid { passed += 1 } else { refused.push("${name} (${e.message})") } }
+      Ok(docs) => {
+        if invalid {
+          accepted.push(name)
+          continue
+        }
+        match fs.read_text(Path.from("${name}/in.json")) {
+          Err(_) => { passed += 1 }
+          Ok(expected) => {
+            let want = json_values(expected).map(fn(v) => canonical(v)).join(" ")
+            let got = docs.map(
+              fn(d) => match d.to_json() {
+                Ok(j) => ordered(j).stringify()
+                Err(e) => e
+              },
+            ).join(
+              " ",
+            )
+            if got == want { passed += 1 } else { wrong.push(name) }
+          }
+        }
+      }
+    }
+  }
+  sys.out.print_line("suite: ${passed} of ${total} cases pass")
+  sys.out.print_line("wrong value (${wrong.len()}): ${wrong.join(" ")}")
+  sys.out.print_line("invalid but accepted (${accepted.len()}): ${accepted.join(" ")}")
+  sys.out.print_line("valid but refused (${refused.len()}):")
+  for r in refused {
+    sys.out.print_line("  " + r)
+  }
+}

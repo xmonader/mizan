@@ -1,0 +1,1516 @@
+// YAML 1.2, core schema: a value type, a parser for document streams and an emitter.
+//
+// The input is untrusted: nesting is bounded, aliases are bounded by the size they would expand to,
+// tags beyond the core schema are refused, and parsing is linear in the input (apart from the
+// ordered set that finds duplicate keys).
+module codec
+
+import std.json.{Json}
+
+@derive(Ord)
+pub enum Yaml {
+  YamlNull
+  YamlBool(b: Bool)
+  YamlInt(n: Int)
+  YamlFloat(x: Float64)
+  YamlStr(s: String)
+  YamlSeq(items: List[Yaml])
+  YamlMap(entries: List[(Yaml, Yaml)])
+}
+
+// `line` and `column` count from 1; the column counts characters.
+pub record YamlError {
+  message: String
+  line: Int
+  column: Int
+}
+
+// `max_depth` bounds nested collections. `max_alias_expansion` bounds what all aliases of a
+// stream would add up to when written out, counted as values plus characters of strings.
+pub record YamlLimits {
+  max_depth: Int
+  max_alias_expansion: Int
+}
+
+record Fail {
+  message: String
+  pos: Int
+}
+
+// The position and the start of its line.
+record Cur {
+  cs: List[Int]
+  pos: Int
+  bol: Int
+}
+
+record Node {
+  v: Yaml
+  size: Int
+}
+
+record Anchor {
+  v: Yaml
+  size: Int
+  open: Bool
+}
+
+record State {
+  anchors: Map[String, Anchor]
+  expanded: Int
+  limits: YamlLimits
+}
+
+// Anchor and tag of the node that follows; `tag` is "" or the full core tag name.
+record Props {
+  anchor: Option[String]
+  tag: String
+  any: Bool
+}
+
+// Where a block node stands: it decides what may follow on the same line.
+enum Ctx {
+  AtTop
+  AtMarker
+  InSeq
+  InValue
+  InKey
+}
+
+// ---- characters ----
+
+fn at(p: Cur, ahead: Int) -> Int = if p.pos + ahead < p.cs.len() { p.cs[p.pos + ahead] } else { -1 }
+
+fn peek(p: Cur) -> Int = at(p, ahead: 0)
+
+fn is_blank(c: Int) -> Bool = c == 32 or c == 9
+
+fn is_end(c: Int) -> Bool = c == 10 or c == -1
+
+fn is_space(c: Int) -> Bool = is_blank(c) or is_end(c)
+
+fn is_flow(c: Int) -> Bool = c == 44 or c == 91 or c == 93 or c == 123 or c == 125
+
+fn is_digit(c: Int) -> Bool = c >= 48 and c <= 57
+
+fn column(p: Cur) -> Int = p.pos - p.bol
+
+fn fail(p: Cur, message: String) -> Fail = Fail(message: message, pos: p.pos)
+
+fn newline(inout p: Cur) -> Unit {
+  p.pos += 1
+  p.bol = p.pos
+}
+
+fn skip_blanks(inout p: Cur) -> Unit {
+  while is_blank(peek(p)) {
+    p.pos += 1
+  }
+}
+
+// A `#` starts a comment only at the start of a line or after a space.
+fn at_comment(p: Cur) -> Bool = peek(p) == 35 and (p.pos == p.bol or is_blank(p.cs[p.pos - 1]))
+
+fn skip_line(inout p: Cur) -> Unit {
+  while not is_end(peek(p)) {
+    p.pos += 1
+  }
+}
+
+// Spaces, comments and line breaks.
+fn skip_space(inout p: Cur) -> Unit {
+  while true {
+    skip_blanks(inout p)
+    if at_comment(p) { skip_line(inout p) }
+    if peek(p) != 10 { break }
+    newline(inout p)
+  }
+}
+
+// Whether only blanks stand before the position on its line.
+fn at_indent(p: Cur) -> Bool {
+  var i = p.pos - 1
+  while i >= p.bol and is_blank(p.cs[i]) {
+    i -= 1
+  }
+  i < p.bol
+}
+
+fn tab_before(p: Cur) -> Bool {
+  var i = p.pos - 1
+  while i >= p.bol and is_blank(p.cs[i]) {
+    if p.cs[i] == 9 { return true }
+    i -= 1
+  }
+  false
+}
+
+// `---` or `...` at the start of a line.
+fn at_marker(p: Cur) -> Bool {
+  if p.pos != p.bol { return false }
+  let c = peek(p)
+  (c == 45 or c == 46) and at(p, ahead: 1) == c and at(p, ahead: 2) == c and is_space(
+    at(p, ahead: 3),
+  )
+}
+
+fn indicator(p: Cur, c: Int) -> Bool = peek(p) == c and is_space(at(p, ahead: 1))
+
+// ---- scalars ----
+
+fn all_digits(cs: List[Int], lo: Int, base: Int) -> Bool {
+  if lo >= cs.len() { return false }
+  var i = lo
+  while i < cs.len() {
+    if digit_value(cs[i]) >= base { return false }
+    i += 1
+  }
+  true
+}
+
+fn digit_value(c: Int) -> Int {
+  if is_digit(c) { return c - 48 }
+  if c >= 97 and c <= 102 { return c - 87 }
+  if c >= 65 and c <= 70 { return c - 55 }
+  99
+}
+
+// The value of digits in a base, `None` when it does not fit in an Int.
+fn number(cs: List[Int], lo: Int, base: Int) -> Option[Int] {
+  var v = 0
+  var i = lo
+  while i < cs.len() {
+    let d = digit_value(cs[i])
+    if v > (9223372036854775807 - d) / base { return None }
+    v = v * base + d
+    i += 1
+  }
+  Some(v)
+}
+
+fn infinity() -> Float64 = 1.0e300 * 1.0e300
+
+fn core_int(text: String, cs: List[Int]) -> Option[Yaml] {
+  if cs.len() > 2 and cs[0] == 48 and (cs[1] == 111 or cs[1] == 120) {
+    let base = if cs[1] == 111 { 8 } else { 16 }
+    if not all_digits(cs, lo: 2, base: base) { return None }
+    return match number(cs, lo: 2, base: base) {
+      Some(n) => Some(YamlInt(n: n))
+      None => None
+    }
+  }
+  let signed = cs.len() > 0 and (cs[0] == 43 or cs[0] == 45)
+  if not all_digits(cs, lo: if signed { 1 } else { 0 }, base: 10) { return None }
+  match Int.parse(if cs[0] == 43 { text.slice(1, cs.len()) } else { text }) {
+    Ok(n) => Some(YamlInt(n: n))
+    Err(_) => None
+  }
+}
+
+// `[-+]? ( \. digits | digits ( \. digits* )? ) ( [eE] [-+]? digits )?`, and `.inf`, `.nan`.
+fn core_float(text: String, cs: List[Int]) -> Option[Yaml] {
+  var i = 0
+  var negative = false
+  if cs.len() > 0 and (cs[0] == 43 or cs[0] == 45) {
+    negative = cs[0] == 45
+    i = 1
+  }
+  let rest = text.slice(i, cs.len())
+  if rest == ".inf" or rest == ".Inf" or rest == ".INF" {
+    return Some(YamlFloat(x: if negative { 0.0 - infinity() } else { infinity() }))
+  }
+  if i == 0 and (rest == ".nan" or rest == ".NaN" or rest == ".NAN") {
+    return Some(YamlFloat(x: infinity() - infinity()))
+  }
+  var digits: List[Int] = []
+  var whole = 0
+  while i < cs.len() and is_digit(cs[i]) {
+    digits.push(cs[i])
+    whole += 1
+    i += 1
+  }
+  if whole == 0 { digits.push(48) }
+  var fraction = 0
+  if i < cs.len() and cs[i] == 46 {
+    i += 1
+    while i < cs.len() and is_digit(cs[i]) {
+      if fraction == 0 { digits.push(46) }
+      digits.push(cs[i])
+      fraction += 1
+      i += 1
+    }
+  }
+  if whole == 0 and fraction == 0 { return None }
+  if i < cs.len() and (cs[i] == 101 or cs[i] == 69) {
+    digits.push(101)
+    i += 1
+    if i < cs.len() and (cs[i] == 43 or cs[i] == 45) {
+      digits.push(cs[i])
+      i += 1
+    }
+    if i >= cs.len() or not is_digit(cs[i]) { return None }
+    while i < cs.len() and is_digit(cs[i]) {
+      digits.push(cs[i])
+      i += 1
+    }
+  }
+  if i < cs.len() { return None }
+  match Float64.parse(String.from_codes(digits)) {
+    Ok(x) => Some(YamlFloat(x: if negative { 0.0 - x } else { x }))
+    Err(_) => None
+  }
+}
+
+// The core schema's reading of a plain scalar.
+fn resolve(text: String) -> Yaml {
+  if text == "" or text == "~" or text == "null" or text == "Null" or text == "NULL" {
+    return YamlNull
+  }
+  if text == "true" or text == "True" or text == "TRUE" { return YamlBool(b: true) }
+  if text == "false" or text == "False" or text == "FALSE" { return YamlBool(b: false) }
+  let c = text.slice(0, 1)
+  if not "+-.0123456789".contains(c) { return YamlStr(s: text) }
+  let cs = text.codes()
+  match core_int(text, cs: cs) {
+    Some(v) => v
+    None => match core_float(text, cs: cs) {
+      Some(v) => v
+      None => YamlStr(s: text)
+    }
+  }
+}
+
+fn tagged(text: String, tag: String, pos: Int) -> Result[Yaml, Fail] {
+  if tag == "str" or tag == "!" { return Ok(YamlStr(s: text)) }
+  let v = resolve(text)
+  let ok = match v {
+    YamlNull => tag == "null"
+    YamlBool(b: _) => tag == "bool"
+    YamlInt(n: _) => tag == "int" or tag == "float"
+    YamlFloat(x: _) => tag == "float"
+    _ => false
+  }
+  if not ok { return Err(Fail(message: "not a value of the tag !!" + tag, pos: pos)) }
+  if tag == "float" {
+    match v {
+      YamlInt(n: n) => return Ok(YamlFloat(x: n.to_float()))
+      _ => ()
+    }
+  }
+  Ok(v)
+}
+
+// The first line of a plain scalar, without trailing blanks.
+fn plain_line(inout p: Cur, flow: Bool, out: List[Int]) -> List[Int] {
+  var text = out
+  var spaces = p.pos
+  while not is_end(peek(p)) {
+    let c = peek(p)
+    if c == 58 {
+      let n = at(p, ahead: 1)
+      if is_space(n) or flow and is_flow(n) { break }
+    }
+    if flow and is_flow(c) { break }
+    if at_comment(p) { break }
+    p.pos += 1
+    if not is_blank(c) {
+      var i = spaces
+      while i < p.pos {
+        text.push(p.cs[i])
+        i += 1
+      }
+      spaces = p.pos
+    }
+  }
+  p.pos = spaces
+  text
+}
+
+// Folding: one line break is a space, and each empty line after it is a line feed.
+fn fold(out: List[Int], empties: Int) -> List[Int] {
+  var text = out
+  if empties == 0 {
+    text.push(32)
+  } else {
+    var i = 0
+    while i < empties {
+      text.push(10)
+      i += 1
+    }
+  }
+  text
+}
+
+// The continuation lines of a plain scalar. In block context they are indented more than `parent`.
+fn plain_rest(inout p: Cur, flow: Bool, parent: Int, first: List[Int]) -> String {
+  var text = first
+  while true {
+    var q = p
+    skip_blanks(inout q)
+    if peek(q) != 10 { break }
+    var empties = -1
+    while peek(q) == 10 {
+      newline(inout q)
+      skip_blanks(inout q)
+      empties += 1
+    }
+    var spaces = q.bol
+    while spaces < q.pos and q.cs[spaces] == 32 {
+      spaces += 1
+    }
+    let c = peek(q)
+    if c == -1 or c == 35 or at_marker(q) or spaces - q.bol <= parent { break }
+    if flow and is_flow(c) { break }
+    if c == 58 and (is_space(at(q, ahead: 1)) or flow and is_flow(at(q, ahead: 1))) { break }
+    text = fold(text, empties: empties)
+    text = plain_line(inout q, flow: flow, out: text)
+    p = q
+  }
+  String.from_codes(text)
+}
+
+// Whether a plain scalar may start here.
+fn plain_start(p: Cur, flow: Bool) -> Bool {
+  let c = peek(p)
+  if is_space(c) { return false }
+  if c == 45 or c == 63 or c == 58 {
+    let n = at(p, ahead: 1)
+    return not (is_space(n) or flow and is_flow(n))
+  }
+  not ",[]{}#&*!|>'\"%@`".contains(c.to_char())
+}
+
+fn escape(inout p: Cur) -> Result[Int, Fail] {
+  let e = peek(p)
+  p.pos += 1
+  var count = 0
+  if e == 48 { return Ok(0) }
+  if e == 97 { return Ok(7) }
+  if e == 98 { return Ok(8) }
+  if e == 116 or e == 9 { return Ok(9) }
+  if e == 110 { return Ok(10) }
+  if e == 118 { return Ok(11) }
+  if e == 102 { return Ok(12) }
+  if e == 114 { return Ok(13) }
+  if e == 101 { return Ok(27) }
+  if e == 32 or e == 34 or e == 47 or e == 92 { return Ok(e) }
+  if e == 78 { return Ok(133) }
+  if e == 95 { return Ok(160) }
+  if e == 76 { return Ok(8232) }
+  if e == 80 { return Ok(8233) }
+  if e == 120 { count = 2 }
+  if e == 117 { count = 4 }
+  if e == 85 { count = 8 }
+  if count == 0 {
+    p.pos -= 1
+    return Err(fail(p, message: "unknown escape"))
+  }
+  var v = 0
+  var i = 0
+  while i < count {
+    let d = digit_value(peek(p))
+    if d > 15 { return Err(fail(p, message: "expected a hex digit")) }
+    v = v * 16 + d
+    p.pos += 1
+    i += 1
+  }
+  if v > 1114111 or v >= 55296 and v <= 57343 {
+    return Err(fail(p, message: "escape is not a Unicode scalar value"))
+  }
+  Ok(v)
+}
+
+// A single- or double-quoted scalar; `p` is at the quote.
+fn quoted(inout p: Cur, parent: Int) -> Result[String, Fail] {
+  let q = peek(p)
+  let start = p.pos
+  p.pos += 1
+  var out: List[Int] = []
+  // Where the trailing blanks that folding would drop begin.
+  var keep = 0
+  while true {
+    let c = peek(p)
+    if c == -1 { return Err(Fail(message: "unterminated string", pos: start)) }
+    if c == q {
+      p.pos += 1
+      if q == 39 and peek(p) == 39 {
+        out.push(39)
+        p.pos += 1
+        keep = out.len()
+        continue
+      }
+      return Ok(String.from_codes(out))
+    }
+    var escaped_break = false
+    if q == 34 and c == 92 {
+      p.pos += 1
+      if peek(p) == 10 {
+        escaped_break = true
+        keep = out.len()
+      } else {
+        let v = escape(inout p)?
+        out.push(v)
+        keep = out.len()
+        continue
+      }
+    }
+    if peek(p) == 10 {
+      while out.len() > keep {
+        let _ = out.pop()
+      }
+      var empties = -1
+      while peek(p) == 10 {
+        newline(inout p)
+        if at_marker(p) { return Err(fail(p, message: "document marker inside a string")) }
+        skip_blanks(inout p)
+        empties += 1
+      }
+      var spaces = p.bol
+      while spaces < p.pos and p.cs[spaces] == 32 {
+        spaces += 1
+      }
+      if peek(p) != -1 and spaces - p.bol <= parent {
+        return Err(fail(p, message: "a string continues on a line that is not indented"))
+      }
+      if escaped_break {
+        var i = 0
+        while i < empties {
+          out.push(10)
+          i += 1
+        }
+      } else {
+        out = fold(out, empties: empties)
+      }
+      keep = out.len()
+      continue
+    }
+    out.push(c)
+    p.pos += 1
+    if not is_blank(c) { keep = out.len() }
+  }
+  Err(fail(p, message: "unterminated string"))
+}
+
+// A literal `|` or folded `>` scalar. `parent` is the indentation of the enclosing collection.
+fn block_scalar(inout p: Cur, parent: Int) -> Result[String, Fail] {
+  let folded = peek(p) == 62
+  p.pos += 1
+  var chomp = 0
+  var explicit = 0
+  while true {
+    let c = peek(p)
+    if (c == 43 or c == 45) and chomp == 0 {
+      chomp = if c == 43 { 1 } else { -1 }
+    } else if c >= 49 and c <= 57 and explicit == 0 {
+      explicit = c - 48
+    } else {
+      break
+    }
+    p.pos += 1
+  }
+  skip_blanks(inout p)
+  if at_comment(p) { skip_line(inout p) }
+  if not is_end(peek(p)) { return Err(fail(p, message: "invalid block scalar header")) }
+  var indent = if explicit > 0 { explicit + parent.max(0) } else { -1 }
+  var out: List[Int] = []
+  var breaks = 0
+  var more = false
+  var first = true
+  var longest_blank = 0
+  while peek(p) == 10 {
+    var q = p
+    newline(inout q)
+    var n = 0
+    while peek(q) == 32 and (indent < 0 or n < indent) {
+      q.pos += 1
+      n += 1
+    }
+    if peek(q) == 10 {
+      longest_blank = longest_blank.max(n)
+      breaks += 1
+      p = q
+      continue
+    }
+    if peek(q) == -1 {
+      breaks += 1
+      p = q
+      break
+    }
+    if indent < 0 {
+      if peek(q) == 9 and n <= parent { return Err(fail(q, message: "a tab cannot indent")) }
+      if n <= parent { break }
+      if longest_blank > n {
+        return Err(fail(q, message: "a leading empty line is indented more than the text"))
+      }
+      indent = n
+    }
+    if n < indent or n == 0 and at_marker(q) { break }
+    breaks += 1
+    // `breaks` counts the line feeds between the previous text line and this one.
+    let spaced = is_blank(peek(q))
+    if first {
+      var i = 1
+      while i < breaks {
+        out.push(10)
+        i += 1
+      }
+    } else if folded and not more and not spaced {
+      out = fold(out, empties: breaks - 1)
+    } else {
+      var i = 0
+      while i < breaks {
+        out.push(10)
+        i += 1
+      }
+    }
+    breaks = 0
+    more = spaced
+    first = false
+    while not is_end(peek(q)) {
+      out.push(peek(q))
+      q.pos += 1
+    }
+    p = q
+  }
+  if peek(p) == 10 {
+    // The break that ends the last line read.
+    newline(inout p)
+    breaks += 1
+  }
+  let tail = if chomp == 1 {
+    if first { breaks - 1 } else { breaks }
+  } else if chomp == 0 and not first and breaks > 0 {
+    1
+  } else {
+    0
+  }
+  var i = 0
+  while i < tail {
+    out.push(10)
+    i += 1
+  }
+  Ok(String.from_codes(out))
+}
+
+// ---- anchors, tags, aliases ----
+
+fn name_of(inout p: Cur) -> Result[String, Fail] {
+  var out: List[Int] = []
+  while not is_space(peek(p)) and not is_flow(peek(p)) {
+    out.push(peek(p))
+    p.pos += 1
+  }
+  if out.is_empty() { return Err(fail(p, message: "expected an anchor name")) }
+  Ok(String.from_codes(out))
+}
+
+fn tag_name(inout p: Cur) -> Result[String, Fail] {
+  let start = p.pos
+  var out: List[Int] = []
+  if at(p, ahead: 1) == 60 {
+    while not is_space(peek(p)) and peek(p) != 62 {
+      out.push(peek(p))
+      p.pos += 1
+    }
+    out.push(peek(p))
+    p.pos += 1
+  } else {
+    while not is_space(peek(p)) and not is_flow(peek(p)) {
+      out.push(peek(p))
+      p.pos += 1
+    }
+  }
+  let text = String.from_codes(out)
+  if text == "!" { return Ok("!") }
+  for name in ["null", "bool", "int", "float", "str", "seq", "map"] {
+    if text == "!!" + name or text == "!<tag:yaml.org,2002:${name}>" { return Ok(name) }
+  }
+  Err(Fail(message: "unsupported tag " + text, pos: start))
+}
+
+// Any anchor and tag, in either order, on the current line.
+fn properties(inout p: Cur) -> Result[Props, Fail] {
+  var props = Props(anchor: None, tag: "", any: false)
+  while true {
+    if peek(p) == 38 and props.anchor.is_none() {
+      p.pos += 1
+      props.anchor = Some(name_of(inout p)?)
+    } else if peek(p) == 33 and props.tag == "" {
+      props.tag = tag_name(inout p)?
+    } else {
+      break
+    }
+    props.any = true
+    if not is_space(peek(p)) and not is_flow(peek(p)) {
+      return Err(fail(p, message: "expected a space after an anchor or a tag"))
+    }
+    skip_blanks(inout p)
+  }
+  Ok(props)
+}
+
+fn open_anchor(inout st: State, props: Props) -> Unit {
+  match props.anchor {
+    Some(name) => { st.anchors[name] = Anchor(v: YamlNull, size: 0, open: true) }
+    None => ()
+  }
+}
+
+fn text_size(v: Yaml) -> Int = match v {
+  YamlStr(s: s) => 1 + s.len()
+  _ => 1
+}
+
+// Apply the tag to a finished node and record its anchor.
+fn finish(inout st: State, props: Props, node: Node, pos: Int) -> Result[Node, Fail] {
+  if props.tag != "" {
+    let kind = match node.v {
+      YamlSeq(items: _) => "seq"
+      YamlMap(entries: _) => "map"
+      _ => ""
+    }
+    if kind != "" and props.tag != "!" and props.tag != kind {
+      return Err(Fail(message: "the tag !!${props.tag} does not fit a collection", pos: pos))
+    }
+    if kind == "" and (props.tag == "seq" or props.tag == "map") {
+      return Err(Fail(message: "the tag !!${props.tag} does not fit a scalar", pos: pos))
+    }
+  }
+  match props.anchor {
+    Some(name) => { st.anchors[name] = Anchor(v: node.v, size: node.size, open: false) }
+    None => ()
+  }
+  Ok(node)
+}
+
+fn scalar_node(v: Yaml) -> Node = Node(v: v, size: text_size(v))
+
+fn plain_value(text: String, props: Props, pos: Int) -> Result[Node, Fail] {
+  let v = if props.tag == "" or props.tag == "seq" or props.tag == "map" {
+    resolve(text)
+  } else {
+    tagged(text, tag: props.tag, pos: pos)?
+  }
+  Ok(scalar_node(v))
+}
+
+fn quoted_value(text: String, props: Props, pos: Int) -> Result[Node, Fail] {
+  let v = if props.tag == "" or props.tag == "!" or props.tag == "seq" or props.tag == "map" {
+    YamlStr(s: text)
+  } else {
+    tagged(text, tag: props.tag, pos: pos)?
+  }
+  Ok(scalar_node(v))
+}
+
+fn alias(inout p: Cur, inout st: State) -> Result[Node, Fail] {
+  let start = p.pos
+  p.pos += 1
+  let name = name_of(inout p)?
+  match st.anchors.get(name) {
+    Some(a) => {
+      if a.open { return Err(Fail(message: "alias *${name} refers to itself", pos: start)) }
+      if a.size > st.limits.max_alias_expansion - st.expanded {
+        return Err(Fail(message: "aliases expand to too much data", pos: start))
+      }
+      st.expanded += a.size
+      Ok(Node(v: a.v, size: a.size))
+    }
+    None => Err(Fail(message: "unknown alias *" + name, pos: start))
+  }
+}
+
+// ---- flow collections ----
+
+fn flow_space(inout p: Cur, parent: Int) -> Result[Unit, Fail] {
+  let line = p.bol
+  skip_space(inout p)
+  if p.bol != line and peek(p) != -1 {
+    if at_marker(p) { return Err(fail(p, message: "document marker inside a flow collection")) }
+    var spaces = p.bol
+    while spaces < p.pos and p.cs[spaces] == 32 {
+      spaces += 1
+    }
+    if spaces - p.bol <= parent {
+      return Err(fail(p, message: "a flow collection continues on a line that is not indented"))
+    }
+  }
+  Ok(())
+}
+
+// Whether a `:` here separates a key from its value. After a quoted scalar or a collection no
+// space is needed.
+fn flow_colon(p: Cur, json: Bool) -> Bool {
+  if peek(p) != 58 { return false }
+  let n = at(p, ahead: 1)
+  json or is_space(n) or is_flow(n)
+}
+
+// A node inside `[..]` or `{..}`; may be empty.
+fn flow_node(inout p: Cur, inout st: State, parent: Int, depth: Int) -> Result[Node, Fail] {
+  var props = properties(inout p)?
+  while props.any and (peek(p) == 10 or at_comment(p)) {
+    flow_space(inout p, parent: parent)?
+    let more = properties(inout p)?
+    if not more.any { break }
+    if more.anchor.is_some() {
+      if props.anchor.is_some() { return Err(fail(p, message: "two anchors on one node")) }
+      props.anchor = more.anchor
+    }
+    if more.tag != "" { props.tag = more.tag }
+  }
+  let start = p.pos
+  let c = peek(p)
+  if c == 42 {
+    if props.any { return Err(fail(p, message: "an alias takes no anchor or tag")) }
+    return alias(inout p, st: inout st)
+  }
+  open_anchor(inout st, props: props)
+  let node = if c == 91 or c == 123 {
+    flow_collection(inout p, st: inout st, parent: parent, depth: depth)?
+  } else if c == 34 or c == 39 {
+    let s = quoted(inout p, parent: parent)?
+    quoted_value(s, props: props, pos: start)?
+  } else if plain_start(p, flow: true) {
+    let first = plain_line(inout p, flow: true, out: [])
+    let s = plain_rest(inout p, flow: true, parent: parent, first: first)
+    plain_value(s, props: props, pos: start)?
+  } else if c == 44 or c == 93 or c == 125 or c == 58 {
+    plain_value("", props: props, pos: start)?
+  } else {
+    return Err(fail(p, message: "unexpected character in a flow collection"))
+  }
+  finish(inout st, props: props, node: node, pos: start)
+}
+
+fn flow_collection(inout p: Cur, inout st: State, parent: Int, depth: Int) -> Result[Node, Fail] {
+  if depth >= st.limits.max_depth { return Err(fail(p, message: "nested too deeply")) }
+  let open = peek(p)
+  let close = if open == 91 { 93 } else { 125 }
+  let start = p.pos
+  p.pos += 1
+  var items: List[Yaml] = []
+  var entries: List[(Yaml, Yaml)] = []
+  var seen: Set[Yaml] = Set.empty()
+  var size = 1
+  while true {
+    flow_space(inout p, parent: parent)?
+    let c = peek(p)
+    if c == close {
+      p.pos += 1
+      break
+    }
+    if c == -1 { return Err(Fail(message: "unterminated flow collection", pos: start)) }
+    if c == 44 { return Err(fail(p, message: "unexpected `,`")) }
+    let at_pos = p.pos
+    let explicit = c == 63 and (is_space(at(p, ahead: 1)) or is_flow(at(p, ahead: 1)))
+    if explicit {
+      p.pos += 1
+      flow_space(inout p, parent: parent)?
+    }
+    let json = peek(p) == 34 or peek(p) == 39 or peek(p) == 91 or peek(p) == 123
+    let line = p.bol
+    let key = flow_node(inout p, st: inout st, parent: parent, depth: depth + 1)?
+    var after = p
+    flow_space(inout after, parent: parent)?
+    var value = Node(v: YamlNull, size: 1)
+    var pair = explicit
+    if flow_colon(after, json: json) {
+      if open == 91 and not explicit and after.bol != line {
+        return Err(fail(after, message: "a key and its `:` must be on one line"))
+      }
+      p = after
+      p.pos += 1
+      pair = true
+      flow_space(inout p, parent: parent)?
+      value = flow_node(inout p, st: inout st, parent: parent, depth: depth + 1)?
+    }
+    if open == 123 {
+      if not seen.insert(key.v) { return Err(Fail(message: "duplicate key", pos: at_pos)) }
+      entries.push((key.v, value.v))
+      size += key.size + value.size
+    } else if pair {
+      items.push(YamlMap(entries: [(key.v, value.v)]))
+      size += 1 + key.size + value.size
+    } else {
+      items.push(key.v)
+      size += key.size
+    }
+    flow_space(inout p, parent: parent)?
+    if peek(p) == 44 {
+      p.pos += 1
+    } else if peek(p) == -1 {
+      return Err(Fail(message: "unterminated flow collection", pos: start))
+    } else if peek(p) != close {
+      return Err(fail(p, message: "expected `,` or `${close.to_char()}`"))
+    }
+  }
+  let v = if open == 91 { YamlSeq(items: items) } else { YamlMap(entries: entries) }
+  Ok(Node(v: v, size: size))
+}
+
+// ---- block collections ----
+
+// After a node in block context only blanks and comments may follow on its line.
+fn line_done(inout p: Cur) -> Result[Unit, Fail] {
+  skip_space(inout p)
+  if peek(p) != -1 and not at_indent(p) {
+    return Err(fail(p, message: "unexpected content after a value"))
+  }
+  Ok(())
+}
+
+fn no_props() -> Props = Props(anchor: None, tag: "", any: false)
+
+// The properties of one node, collected from two lines.
+fn merge(outer: Props, own: Props, pos: Int) -> Result[Props, Fail] {
+  if outer.anchor.is_some() and own.anchor.is_some() or outer.tag != "" and own.tag != "" {
+    return Err(Fail(message: "two anchors or two tags on one node", pos: pos))
+  }
+  Ok(
+    Props(
+      anchor: if own.anchor.is_some() { own.anchor } else { outer.anchor },
+      tag: if own.tag != "" { own.tag } else { outer.tag },
+      any: outer.any or own.any,
+    ),
+  )
+}
+
+// A node that stands below or after an indicator of a collection indented by `parent`. `outer`
+// holds the anchor and tag written on the lines above it.
+fn block_node(inout p: Cur, inout st: State, parent: Int, ctx: Ctx, depth: Int, outer: Props) -> Result[Node, Fail] {
+  if depth > st.limits.max_depth { return Err(fail(p, message: "nested too deeply")) }
+  let line = p.bol
+  let before = p
+  skip_space(inout p)
+  let below = p.bol != line
+  let col = column(p)
+  let dash = indicator(p, c: 45)
+  if peek(p) == -1 or at_marker(p) or below and col <= parent and not (dash and col == parent and ctx_takes_seq(
+    ctx,
+  )) {
+    if below { p = before }
+    let empty = plain_value("", props: outer, pos: p.pos)?
+    return finish(inout st, props: outer, node: empty, pos: p.pos)
+  }
+  if below and tab_before(p) {
+    // Tabs may separate, but the indentation itself is spaces.
+    var i = p.bol
+    while i < p.pos and p.cs[i] == 32 {
+      i += 1
+    }
+    if i - p.bol <= parent { return Err(fail(p, message: "a tab cannot indent")) }
+  }
+  // Whether a block collection may start at this position.
+  let block_ok = below or ctx != InValue and ctx != AtMarker
+  let start = p.pos
+  let props = properties(inout p)?
+  if props.any and (is_end(peek(p)) or at_comment(p)) {
+    let both = merge(outer, own: props, pos: start)?
+    open_anchor(inout st, props: both)
+    return block_node(
+      inout p,
+      st: inout st,
+      parent: parent,
+      ctx: ctx,
+      depth: depth + 1,
+      outer: both,
+    )
+  }
+  let c = peek(p)
+  if indicator(p, c: 45) {
+    if props.any or not block_ok or tab_before(p) and not below {
+      return Err(fail(p, message: "a block sequence cannot start here"))
+    }
+    let node = block_seq(inout p, st: inout st, depth: depth)?
+    return finish(inout st, props: outer, node: node, pos: start)
+  }
+  if indicator(p, c: 63) or indicator(p, c: 58) {
+    if not block_ok or tab_before(p) or props.any and c != 58 {
+      return Err(fail(p, message: "a block mapping cannot start here"))
+    }
+    var first: Option[Node] = None
+    if props.any {
+      let key = plain_value("", props: props, pos: start)?
+      first = Some(finish(inout st, props: props, node: key, pos: start)?)
+    }
+    let at_col = if props.any { start - p.bol } else { col }
+    let node = block_map(inout p, st: inout st, col: at_col, first: first, depth: depth)?
+    return finish(inout st, props: outer, node: node, pos: start)
+  }
+  if c == 124 or c == 62 {
+    let both = merge(outer, own: props, pos: start)?
+    open_anchor(inout st, props: both)
+    let s = block_scalar(inout p, parent: parent)?
+    let node = quoted_value(s, props: both, pos: start)?
+    return finish(inout st, props: both, node: node, pos: start)
+  }
+  let key_start = p.pos
+  let key_line = p.bol
+  var node = Node(v: YamlNull, size: 1)
+  var text = ""
+  // 0: already a node, 1: plain text, 2: quoted text.
+  var kind = 0
+  var is_alias = false
+  if c == 42 {
+    if props.any { return Err(fail(p, message: "an alias takes no anchor or tag")) }
+    node = alias(inout p, st: inout st)?
+    is_alias = true
+  } else if c == 91 or c == 123 {
+    open_anchor(inout st, props: props)
+    node = flow_collection(inout p, st: inout st, parent: parent, depth: depth)?
+  } else if c == 34 or c == 39 {
+    text = quoted(inout p, parent: parent)?
+    kind = 2
+  } else if plain_start(p, flow: false) {
+    let first = plain_line(inout p, flow: false, out: [])
+    var q = p
+    skip_blanks(inout q)
+    text = if indicator(q, c: 58) {
+      String.from_codes(first)
+    } else {
+      plain_rest(inout p, flow: false, parent: parent, first: first)
+    }
+    kind = 1
+  } else {
+    return Err(fail(p, message: "unexpected character `${c.to_char()}`"))
+  }
+  var q = p
+  skip_blanks(inout q)
+  let is_key = indicator(q, c: 58)
+  // The properties on the line of a key belong to the key, not to the mapping.
+  let own = if is_key { props } else { merge(outer, own: props, pos: start)? }
+  if kind == 1 { node = plain_value(text, props: own, pos: key_start)? }
+  if kind == 2 { node = quoted_value(text, props: own, pos: key_start)? }
+  if not is_alias { node = finish(inout st, props: own, node: node, pos: start)? }
+  if is_key {
+    if not block_ok or q.bol != key_line or tab_before_key(p, start: start) {
+      return Err(fail(q, message: "a block mapping cannot start here"))
+    }
+    p = q
+    let map = block_map(
+      inout p,
+      st: inout st,
+      col: start - key_line,
+      first: Some(node),
+      depth: depth,
+    )?
+    return finish(inout st, props: outer, node: map, pos: start)
+  }
+  if is_alias and outer.any {
+    return Err(Fail(message: "an alias takes no anchor or tag", pos: start))
+  }
+  Ok(node)
+}
+
+fn ctx_takes_seq(ctx: Ctx) -> Bool = ctx == InValue or ctx == InKey
+
+fn tab_before_key(p: Cur, start: Int) -> Bool {
+  var i = start - 1
+  while i >= p.bol and i < p.cs.len() and is_blank(p.cs[i]) {
+    if p.cs[i] == 9 { return true }
+    i -= 1
+  }
+  false
+}
+
+// Whether the next line starts an entry of a collection at `col`; an error when it is indented
+// wrongly.
+fn next_entry(inout p: Cur, col: Int) -> Result[Bool, Fail] {
+  line_done(inout p)?
+  if peek(p) == -1 or at_marker(p) { return Ok(false) }
+  if column(p) > col { return Err(fail(p, message: "bad indentation")) }
+  if column(p) == col and tab_before(p) { return Err(fail(p, message: "a tab cannot indent")) }
+  Ok(column(p) == col)
+}
+
+fn block_seq(inout p: Cur, inout st: State, depth: Int) -> Result[Node, Fail] {
+  let col = column(p)
+  var items: List[Yaml] = []
+  var size = 1
+  while indicator(p, c: 45) {
+    p.pos += 1
+    let item = block_node(
+      inout p,
+      st: inout st,
+      parent: col,
+      ctx: InSeq,
+      depth: depth + 1,
+      outer: no_props(),
+    )?
+    items.push(item.v)
+    size += item.size
+    if not next_entry(inout p, col: col)? { break }
+  }
+  Ok(Node(v: YamlSeq(items: items), size: size))
+}
+
+// An implicit key on one line: a scalar, a flow collection or an alias, then `:`.
+fn implicit_key(inout p: Cur, inout st: State, col: Int, depth: Int) -> Result[Node, Fail] {
+  let line = p.bol
+  let start = p.pos
+  if indicator(p, c: 58) { return Ok(Node(v: YamlNull, size: 1)) }
+  let props = properties(inout p)?
+  let c = peek(p)
+  var node = Node(v: YamlNull, size: 1)
+  if c == 42 {
+    if props.any { return Err(fail(p, message: "an alias takes no anchor or tag")) }
+    node = alias(inout p, st: inout st)?
+  } else {
+    open_anchor(inout st, props: props)
+    if c == 91 or c == 123 {
+      node = flow_collection(inout p, st: inout st, parent: col, depth: depth)?
+    } else if c == 34 or c == 39 {
+      let s = quoted(inout p, parent: col)?
+      node = quoted_value(s, props: props, pos: start)?
+    } else if plain_start(p, flow: false) {
+      let first = plain_line(inout p, flow: false, out: [])
+      node = plain_value(String.from_codes(first), props: props, pos: start)?
+    } else if indicator(p, c: 58) {
+      node = plain_value("", props: props, pos: start)?
+    } else {
+      return Err(fail(p, message: "expected a key"))
+    }
+    node = finish(inout st, props: props, node: node, pos: start)?
+  }
+  skip_blanks(inout p)
+  if p.bol != line or not indicator(p, c: 58) {
+    return Err(fail(p, message: "expected `:` after a key, on the same line"))
+  }
+  Ok(node)
+}
+
+// A block mapping at `col`. With `first`, the first key is read and `p` is at its `:`.
+fn block_map(inout p: Cur, inout st: State, col: Int, first: Option[Node], depth: Int) -> Result[Node, Fail] {
+  var entries: List[(Yaml, Yaml)] = []
+  var seen: Set[Yaml] = Set.empty()
+  var size = 1
+  var pending = first
+  while true {
+    let at_pos = p.pos
+    var key = Node(v: YamlNull, size: 1)
+    var value = Node(v: YamlNull, size: 1)
+    var has_value = true
+    var explicit = false
+    match pending {
+      Some(k) => { key = k }
+      None => {
+        if indicator(p, c: 63) {
+          explicit = true
+          p.pos += 1
+          key = block_node(
+            inout p,
+            st: inout st,
+            parent: col,
+            ctx: InKey,
+            depth: depth + 1,
+            outer: no_props(),
+          )?
+          line_done(inout p)?
+          has_value = column(p) == col and indicator(p, c: 58)
+        } else {
+          key = implicit_key(inout p, st: inout st, col: col, depth: depth)?
+        }
+      }
+    }
+    pending = None
+    if has_value {
+      p.pos += 1
+      let ctx = if explicit { InKey } else { InValue }
+      value = block_node(
+        inout p,
+        st: inout st,
+        parent: col,
+        ctx: ctx,
+        depth: depth + 1,
+        outer: no_props(),
+      )?
+    }
+    if not seen.insert(key.v) { return Err(Fail(message: "duplicate key", pos: at_pos)) }
+    entries.push((key.v, value.v))
+    size += key.size + value.size
+    if not next_entry(inout p, col: col)? { break }
+  }
+  Ok(Node(v: YamlMap(entries: entries), size: size))
+}
+
+// ---- documents ----
+
+// The position after the word, when it stands here.
+fn directive(inout p: Cur, seen_yaml: Bool) -> Result[Unit, Fail] {
+  var words: List[String] = []
+  let start = p.pos
+  while not is_end(peek(p)) and not at_comment(p) {
+    var w: List[Int] = []
+    while not is_space(peek(p)) {
+      w.push(peek(p))
+      p.pos += 1
+    }
+    words.push(String.from_codes(w))
+    skip_blanks(inout p)
+  }
+  skip_line(inout p)
+  if words.len() > 0 and words[0] == "%TAG" {
+    return Err(Fail(message: "%TAG directives are not supported", pos: start))
+  }
+  if words.len() > 0 and words[0] == "%YAML" {
+    let version = if words.len() == 2 { words[1] } else { "" }
+    let minor = version.slice(version.len().min(2), version.len()).codes()
+    if not version.starts_with("1.") or minor.is_empty() or not minor.all(fn(c) => is_digit(c)) or seen_yaml {
+      return Err(Fail(message: "invalid %YAML directive", pos: start))
+    }
+  }
+  Ok(())
+}
+
+fn stream(inout p: Cur, inout st: State) -> Result[List[Yaml], Fail] {
+  var docs: List[Yaml] = []
+  // Directives may only follow the start of the stream or a `...`.
+  var open = true
+  while true {
+    skip_space(inout p)
+    if peek(p) == -1 { break }
+    let from = p.pos
+    var directives = false
+    var seen_yaml = false
+    while open and p.pos == p.bol and peek(p) == 37 {
+      let yaml = at(p, ahead: 1) == 89
+      directive(inout p, seen_yaml: seen_yaml)?
+      seen_yaml = seen_yaml or yaml
+      directives = true
+      skip_space(inout p)
+    }
+    if at_marker(p) and peek(p) == 46 {
+      if directives { return Err(fail(p, message: "a directive needs a document")) }
+      p.pos += 3
+      line_done(inout p)?
+      open = true
+      continue
+    }
+    var ctx = AtTop
+    if at_marker(p) {
+      p.pos += 3
+      ctx = AtMarker
+    } else if directives {
+      return Err(fail(p, message: "expected `---` after directives"))
+    }
+    // Anchors belong to one document.
+    st.anchors = Map.empty()
+    let node = block_node(inout p, st: inout st, parent: -1, ctx: ctx, depth: 0, outer: no_props())?
+    line_done(inout p)?
+    if peek(p) != -1 and not at_marker(p) {
+      return Err(fail(p, message: "unexpected content after the document"))
+    }
+    // Every document consumes input; anything else would be a defect of this parser.
+    if p.pos == from { return Err(fail(p, message: "unexpected content")) }
+    docs.push(node.v)
+    open = false
+  }
+  Ok(docs)
+}
+
+fn located(cs: List[Int], f: Fail) -> YamlError {
+  var line = 1
+  var col = 1
+  var i = 0
+  while i < f.pos and i < cs.len() {
+    if cs[i] == 10 {
+      line += 1
+      col = 1
+    } else {
+      col += 1
+    }
+    i += 1
+  }
+  YamlError(message: f.message, line: line, column: col)
+}
+
+// ---- emitting ----
+
+fn hex4(c: Int) -> String {
+  let digits = "0123456789abcdef"
+  var out = "\\u"
+  for shift in [12, 8, 4, 0] {
+    let d = c.shift_right(shift).bit_and(15)
+    out += digits.slice(d, d + 1)
+  }
+  out
+}
+
+// Characters that may stand unescaped in a YAML stream.
+fn printable(c: Int) -> Bool {
+  c >= 32 and c < 127 or c >= 160 and c != 65279 and c != 8232 and c != 8233 and c != 65534 and c != 65535
+}
+
+fn double_quoted(s: String) -> String {
+  var parts: List[String] = ["\""]
+  var run: List[Int] = []
+  for c in s.codes() {
+    if printable(c) and c != 34 and c != 92 {
+      run.push(c)
+      continue
+    }
+    parts.push(String.from_codes(run))
+    run = []
+    parts.push(
+      if c == 34 {
+        "\\\""
+      } else if c == 92 {
+        "\\\\"
+      } else if c == 10 {
+        "\\n"
+      } else if c == 9 {
+        "\\t"
+      } else if c == 13 {
+        "\\r"
+      } else {
+        hex4(c)
+      },
+    )
+  }
+  parts.push(String.from_codes(run))
+  parts.push("\"")
+  parts.join("")
+}
+
+// Plain when the text reads back as the same string, double quoted otherwise.
+fn emit_string(s: String) -> String {
+  if s == "" { return "\"\"" }
+  let cs = s.codes()
+  var plain = plain_start(Cur(cs: cs, pos: 0, bol: 0), flow: true) and not s.ends_with(" ") and not s.ends_with(
+    ":",
+  ) and not s.contains(": ") and not s.contains(" #") and not s.starts_with("---") and not s.starts_with(
+    "...",
+  )
+  if plain {
+    for c in cs {
+      if not printable(c) or is_flow(c) {
+        plain = false
+        break
+      }
+    }
+  }
+  if plain {
+    match resolve(s) {
+      YamlStr(s: _) => return s
+      _ => ()
+    }
+  }
+  double_quoted(s)
+}
+
+fn emit_float(x: Float64) -> String {
+  if x.is_nan() { return ".nan" }
+  if x == infinity() { return ".inf" }
+  if x == 0.0 - infinity() { return "-.inf" }
+  let s = "${x}"
+  if s.contains(".") or s.contains("e") { s } else { s + ".0" }
+}
+
+// A scalar or an empty collection, which fits on the line of its key or dash.
+fn inline_text(v: Yaml) -> Option[String] = match v {
+  YamlNull => Some("null")
+  YamlBool(b: b) => Some("${b}")
+  YamlInt(n: n) => Some("${n}")
+  YamlFloat(x: x) => Some(emit_float(x))
+  YamlStr(s: s) => Some(emit_string(s))
+  YamlSeq(items: xs) => if xs.is_empty() { Some("[]") } else { None }
+  YamlMap(entries: es) => if es.is_empty() { Some("{}") } else { None }
+}
+
+// Append the lines of `v` to `out`. `lead` starts the first line, `indent` the others.
+fn emit(v: Yaml, lead: String, indent: String, out: List[String]) -> List[String] {
+  var lines = out
+  match inline_text(v) {
+    Some(text) => {
+      lines.push(lead + text)
+      return lines
+    }
+    None => ()
+  }
+  var first = true
+  match v {
+    YamlSeq(items: xs) => for x in xs {
+      let head = if first { lead } else { indent }
+      lines = emit(x, lead: head + "- ", indent: indent + "  ", out: lines)
+      first = false
+    }
+    YamlMap(entries: es) => for e in es {
+      let head = if first { lead } else { indent }
+      first = false
+      let simple = match e.0 {
+        YamlSeq(items: _) => None
+        YamlMap(entries: _) => None
+        _ => inline_text(e.0)
+      }
+      match simple {
+        Some(key) => match inline_text(e.1) {
+          Some(value) => lines.push(head + key + ": " + value)
+          None => {
+            lines.push(head + key + ":")
+            lines = emit(e.1, lead: indent + "  ", indent: indent + "  ", out: lines)
+          }
+        }
+        None => {
+          lines = emit(e.0, lead: head + "? ", indent: indent + "  ", out: lines)
+          lines = emit(e.1, lead: indent + ": ", indent: indent + "  ", out: lines)
+        }
+      }
+    }
+    _ => ()
+  }
+  lines
+}
+
+// ---- JSON ----
+
+fn to_json_value(v: Yaml) -> Result[Json, String] {
+  match v {
+    YamlNull => Ok(JsonNull)
+    YamlBool(b: b) => Ok(JsonBool(b: b))
+    YamlInt(n: n) => Ok(JsonInt(n: n))
+    YamlFloat(x: x) => if x.is_nan() or x == infinity() or x == 0.0 - infinity() {
+      Err("JSON has no infinity or NaN")
+    } else {
+      Ok(JsonNum(n: x))
+    }
+    YamlStr(s: s) => Ok(JsonStr(s: s))
+    YamlSeq(items: xs) => {
+      var out: List[Json] = []
+      for x in xs {
+        out.push(to_json_value(x)?)
+      }
+      Ok(JsonArr(items: out))
+    }
+    YamlMap(entries: es) => {
+      var out: List[(String, Json)] = []
+      var seen: Set[String] = Set.empty()
+      for e in es {
+        let key = match e.0 {
+          YamlStr(s: s) => s
+          YamlNull => "null"
+          YamlBool(b: b) => "${b}"
+          YamlInt(n: n) => "${n}"
+          YamlFloat(x: x) => emit_float(x)
+          _ => return Err("a JSON key cannot be a collection")
+        }
+        if not seen.insert(key) { return Err("two keys are the string " + key + " in JSON") }
+        out.push((key, to_json_value(e.1)?))
+      }
+      Ok(JsonObj(fields: out))
+    }
+  }
+}
+
+impl YamlLimits {
+  pub fn default() -> YamlLimits = YamlLimits(max_depth: 100, max_alias_expansion: 1000000)
+}
+
+impl YamlError {
+  pub fn message_at(self) -> String = "line ${self.line}, column ${self.column}: ${self.message}"
+}
+
+impl Yaml {
+  // Every document of a stream; an empty stream has none.
+  pub fn parse_all(text: String, limits: YamlLimits) -> Result[List[Yaml], YamlError] {
+    var all = text.codes()
+    var cs: List[Int] = []
+    var i = if all.len() > 0 and all[0] == 65279 { 1 } else { 0 }
+    var bad = -1
+    while i < all.len() {
+      var c = all[i]
+      if c == 13 {
+        c = 10
+        if i + 1 < all.len() and all[i + 1] == 10 { i += 1 }
+      }
+      if c < 32 and c != 9 and c != 10 or c == 127 { if bad < 0 { bad = cs.len() } }
+      cs.push(c)
+      i += 1
+    }
+    if bad >= 0 { return Err(located(cs, f: Fail(message: "control character", pos: bad))) }
+    var p = Cur(cs: cs, pos: 0, bol: 0)
+    var st = State(anchors: Map.empty(), expanded: 0, limits: limits)
+    match stream(inout p, st: inout st) {
+      Ok(docs) => Ok(docs)
+      Err(f) => Err(located(cs, f: f))
+    }
+  }
+
+  // The one document of `text`; `YamlNull` for an empty one, an error for several.
+  pub fn parse(text: String) -> Result[Yaml, YamlError] {
+    let docs = Yaml.parse_all(text, limits: YamlLimits.default())?
+    if docs.len() > 1 {
+      return Err(YamlError(message: "more than one document", line: 1, column: 1))
+    }
+    Ok(docs.get(0).or(YamlNull))
+  }
+
+  // Block style, ending with a line feed. It parses back to an equal value (NaN apart).
+  pub fn stringify(self) -> String = emit(self, lead: "", indent: "", out: []).join("\n") + "\n"
+
+  pub fn stringify_all(docs: List[Yaml]) -> String {
+    var out: List[String] = []
+    for d in docs {
+      out.push("---\n" + d.stringify())
+    }
+    out.join("")
+  }
+
+  // Scalar keys become strings. `Err` for a collection as a key, keys that collide, `.inf`, `.nan`.
+  pub fn to_json(self) -> Result[Json, String] = to_json_value(self)
+
+  pub fn from_json(j: Json) -> Yaml = match j {
+    JsonNull => YamlNull
+    JsonBool(b: b) => YamlBool(b: b)
+    JsonInt(n: n) => YamlInt(n: n)
+    JsonNum(n: x) => YamlFloat(x: x)
+    JsonStr(s: s) => YamlStr(s: s)
+    JsonArr(items: xs) => YamlSeq(items: xs.map(fn(x) => Yaml.from_json(x)))
+    JsonObj(fields: fs) => YamlMap(entries: fs.map(fn(f) => (YamlStr(s: f.0), Yaml.from_json(f.1))))
+  }
+
+  pub fn get(self, key: String) -> Option[Yaml] {
+    match self {
+      YamlMap(entries: es) => {
+        for e in es {
+          if e.0 == YamlStr(s: key) { return Some(e.1) }
+        }
+        None
+      }
+      _ => None
+    }
+  }
+
+  pub fn at(self, index: Int) -> Option[Yaml] = match self {
+    YamlSeq(items: xs) => xs.get(index)
+    _ => None
+  }
+
+  pub fn as_string(self) -> Option[String] = match self {
+    YamlStr(s: s) => Some(s)
+    _ => None
+  }
+
+  pub fn as_int(self) -> Option[Int] = match self {
+    YamlInt(n: n) => Some(n)
+    _ => None
+  }
+
+  pub fn as_float(self) -> Option[Float64] = match self {
+    YamlFloat(x: x) => Some(x)
+    YamlInt(n: n) => Some(n.to_float())
+    _ => None
+  }
+
+  pub fn as_bool(self) -> Option[Bool] = match self {
+    YamlBool(b: b) => Some(b)
+    _ => None
+  }
+
+  pub fn as_list(self) -> Option[List[Yaml]] = match self {
+    YamlSeq(items: xs) => Some(xs)
+    _ => None
+  }
+
+  pub fn is_null(self) -> Bool = self == YamlNull
+}
