@@ -455,11 +455,11 @@ impl<'a> Interp<'a> {
         }
         Ok(Some(match (m, c) {
             ("out_write_bytes", Cap::Out) => {
-                self.out.write(file_data(&a0));
+                self.out.write(file_data(a0));
                 Value::Unit
             }
             ("out_write_bytes", Cap::ErrOut) => {
-                self.write_err(file_data(&a0));
+                self.write_err(file_data(a0));
                 Value::Unit
             }
             ("out_is_terminal", Cap::Out | Cap::ErrOut) => {
