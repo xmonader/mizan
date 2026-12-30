@@ -1,0 +1,219 @@
+// Lemmas. Nothing here runs: ghost functions and lemmas exist only for `mizan prove`.
+module core.proofs @proved
+
+import core.books.{Account, Books, Command, Currency, empty_books, execute, follows}
+
+// `xs` with `x` at the end. Its contract says what the solver otherwise has to work out about
+// `push` inside every larger proof.
+pub fn pushed[T: Eq](xs: List[T], x: T) -> List[T]
+  ensures result.len() == xs.len() + 1
+  ensures result[xs.len()] == x
+  ensures forall k in xs.indices { result[k] == xs[k] }
+{
+  var y = xs
+  y.push(x)
+  y
+}
+
+// ---- money is conserved ----
+
+pub ghost fn share(a: Account, cur: Currency) -> Int = if a.currency == cur { a.balance } else { 0 }
+
+// The running totals of one currency: `result[i]` is the sum of the first `i` balances.
+pub ghost fn sums(xs: List[Account], cur: Currency) -> List[Int]
+  ensures result.len() == xs.len() + 1
+  ensures result[0] == 0
+  ensures forall i in 1..<xs.len() + 1 { result[i] == result[i - 1] + share(xs[i - 1], cur: cur) }
+{
+  var s: List[Int] = [0]
+  for i in 0..<xs.len() {
+    assert s.len() == i + 1
+    assert s[0] == 0
+    assert forall k in 1..<i + 1 { s[k] == s[k - 1] + share(xs[k - 1], cur: cur) }
+    s = pushed(s, x: s[i] + share(xs[i], cur: cur))
+  }
+  s
+}
+
+// All the money of one currency in all the accounts.
+pub ghost fn total(xs: List[Account], cur: Currency) -> Int = sums(xs, cur: cur)[xs.len()]
+
+// Every currency adds up to nothing: what one account holds, others owe.
+pub ghost fn balanced(xs: List[Account]) -> Bool = total(xs, cur: EUR) == 0 and total(
+  xs,
+  cur: USD,
+) == 0 and total(
+  xs,
+  cur: GBP,
+) == 0
+
+lemma total_after_open(a: List[Account], b: List[Account], cur: Currency)
+  requires b.len() == a.len() + 1
+  requires b[a.len()].balance == 0
+  requires forall i in a.indices { b[i] == a[i] }
+  ensures total(b, cur: cur) == total(a, cur: cur)
+{
+  let s = sums(a, cur: cur)
+  let t = sums(b, cur: cur)
+  for i in 0..<a.len() {
+    assert t[i] == s[i]
+  }
+  assert s[a.len()] == t[a.len()]
+}
+
+lemma total_after_posting(a: List[Account], b: List[Account], cur: Currency, from: Int, to: Int, money: Int)
+  requires 0 <= from and from < a.len() and 0 <= to and to < a.len() and from != to
+  requires b.len() == a.len()
+  requires a[from].currency == a[to].currency
+  requires b[from].currency == a[from].currency and b[to].currency == a[to].currency
+  requires b[from].balance == a[from].balance - money
+  requires b[to].balance == a[to].balance + money
+  requires forall i in a.indices { i == from or i == to or b[i] == a[i] }
+  ensures total(b, cur: cur) == total(a, cur: cur)
+{
+  let s = sums(a, cur: cur)
+  let t = sums(b, cur: cur)
+  let moved = if a[from].currency == cur { money } else { 0 }
+  for i in 0..<a.len() {
+    assert t[i] == s[i] - (if from < i { moved } else { 0 }) + (if to < i { moved } else { 0 })
+  }
+}
+
+// No command creates or destroys money, refused or not.
+pub lemma conserved(a: Books, c: Command, b: Books, cur: Currency)
+  requires follows(a, c: c, b: b)
+  ensures total(b.accounts, cur: cur) == total(a.accounts, cur: cur)
+{
+  if b == a { return }
+  match c {
+    Open(..) => total_after_open(a.accounts, b: b.accounts, cur: cur)
+    Transfer(from: f, to: t, amount: x) => total_after_posting(
+      a.accounts,
+      b: b.accounts,
+      cur: cur,
+      from: f,
+      to: t,
+      money: x,
+    )
+    Reserve(from: f, to: t, ..) => total_after_posting(
+      a.accounts,
+      b: b.accounts,
+      cur: cur,
+      from: f,
+      to: t,
+      money: 0,
+    )
+    Capture(hold: h) => total_after_posting(
+      a.accounts,
+      b: b.accounts,
+      cur: cur,
+      from: a.holds[h].from,
+      to: a.holds[h].to,
+      money: a.holds[h].amount,
+    )
+    Release(hold: h) => total_after_posting(
+      a.accounts,
+      b: b.accounts,
+      cur: cur,
+      from: a.holds[h].from,
+      to: a.holds[h].to,
+      money: 0,
+    )
+    Refund(payment: p, amount: x) => total_after_posting(
+      a.accounts,
+      b: b.accounts,
+      cur: cur,
+      from: a.payments[p].to,
+      to: a.payments[p].from,
+      money: x,
+    )
+  }
+}
+
+// ---- equal lists ----
+
+// The solver does not know by itself that two lists with the same elements are one list, so it
+// is shown here, by taking the last element off both.
+pub lemma same_list[T: Eq](a: List[T], b: List[T])
+  requires a.len() == b.len()
+  requires forall i in a.indices { a[i] == b[i] }
+  ensures a == b
+  decreases a.len()
+{
+  if a.len() > 0 {
+    var x = a
+    var y = b
+    let _ = x.pop()
+    let _ = y.pop()
+    assert x.len() == a.len() - 1
+    assert y.len() == b.len() - 1
+    assert forall i in x.indices { x[i] == a[i] and y[i] == b[i] }
+    same_list(x, b: y)
+    x.push(a[a.len() - 1])
+    y.push(b[b.len() - 1])
+    assert x == y
+    assert x == a
+    assert y == b
+  }
+}
+
+// ---- replaying ----
+
+// The same books and the same command give one result only.
+pub lemma one_result(a: Books, c: Command, x: Books, y: Books)
+  requires follows(a, c: c, b: x)
+  requires follows(a, c: c, b: y)
+  ensures x == y
+{
+  assert x.accounts.len() == y.accounts.len()
+  assert forall i in x.accounts.indices { x.accounts[i] == y.accounts[i] }
+  same_list(x.accounts, b: y.accounts)
+  assert x.holds.len() == y.holds.len()
+  assert forall i in x.holds.indices { x.holds[i] == y.holds[i] }
+  same_list(x.holds, b: y.holds)
+  assert x.payments.len() == y.payments.len()
+  assert forall i in x.payments.indices { x.payments[i] == y.payments[i] }
+  same_list(x.payments, b: y.payments)
+}
+
+// The books after one command, as a value. The solver sees only its name, which keeps the
+// statements about histories simple.
+pub fn step(a: Books, c: Command) -> Books
+  ensures follows(a, c: c, b: result)
+{
+  var b = a
+  let _ = execute(inout b, c: c)
+  b
+}
+
+// The books before the first command and after each of the first `n`.
+pub ghost fn history(cmds: List[Command]) -> List[Books]
+  ensures result.len() == cmds.len() + 1
+  ensures result[0] == empty_books()
+  ensures forall i in 1..<cmds.len() + 1 { result[i] == step(result[i - 1], c: cmds[i - 1]) }
+{
+  var h: List[Books] = [empty_books()]
+  for i in 0..<cmds.len() {
+    assert h.len() == i + 1
+    assert h[0] == empty_books()
+    assert forall k in 1..<i + 1 { h[k] == step(h[k - 1], c: cmds[k - 1]) }
+    h = pushed(h, x: step(h[i], c: cmds[i]))
+  }
+  h
+}
+
+// Lists of commands that start alike have histories that start alike.
+pub lemma same_start(j: List[Command], k: List[Command], n: Int)
+  requires 0 <= n and n <= j.len() and n <= k.len()
+  requires forall i in 0..<n { j[i] == k[i] }
+  ensures forall i in 0..<n + 1 { history(j)[i] == history(k)[i] }
+  decreases n
+{
+  let g = history(j)
+  let h = history(k)
+  if n > 0 {
+    same_start(j, k: k, n: n - 1)
+    assert g[n] == step(g[n - 1], c: j[n - 1])
+    assert h[n] == step(h[n - 1], c: k[n - 1])
+  }
+}

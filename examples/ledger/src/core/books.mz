@@ -1,0 +1,421 @@
+// The money rules. Pure code: no I/O, no clock, no randomness. `mizan prove` checks every
+// function here.
+module core.books @proved
+
+// Money is a whole number of minor units (cents). The bounds keep every sum inside 64 bits.
+pub const MAX_MONEY: Int = 1_000_000_000_000
+
+pub const MAX_ACCOUNTS: Int = 1_000_000
+
+pub enum Currency {
+  EUR
+  USD
+  GBP
+}
+
+pub record Account {
+  pub currency: Currency
+  // How far below zero the account may go: 0 for an ordinary account.
+  pub limit: Int
+  pub balance: Int
+  // Reserved by open holds: still in `balance`, but not spendable.
+  pub held: Int
+  invariant 0 <= limit and limit <= 1_000_000_000_000
+  invariant held >= 0
+  invariant balance - held >= -limit
+  invariant balance <= 1_000_000_000_000
+}
+
+pub record Hold {
+  pub from: Int
+  pub to: Int
+  pub amount: Int
+  pub open: Bool
+  invariant 0 < amount and amount <= 1_000_000_000_000
+}
+
+// A completed movement of money, which can be refunded up to its amount.
+pub record Payment {
+  pub from: Int
+  pub to: Int
+  pub amount: Int
+  pub refunded: Int
+  invariant 0 <= refunded and refunded <= amount
+}
+
+pub record Books {
+  pub accounts: List[Account]
+  pub holds: List[Hold]
+  pub payments: List[Payment]
+}
+
+pub enum Command {
+  Open(currency: Currency, limit: Int)
+  Transfer(from: Int, to: Int, amount: Int)
+  Reserve(from: Int, to: Int, amount: Int)
+  Capture(hold: Int)
+  Release(hold: Int)
+  Refund(payment: Int, amount: Int)
+}
+
+pub enum Refusal {
+  UnknownAccount
+  SameAccount
+  CurrencyMismatch
+  BadAmount
+  BadLimit
+  TooManyAccounts
+  InsufficientFunds
+  BalanceTooLarge
+  UnknownHold
+  HoldClosed
+  UnknownPayment
+  RefundTooLarge
+}
+
+pub fn empty_books() -> Books
+  ensures result.accounts.len() == 0 and result.holds.len() == 0 and result.payments.len() == 0
+= Books(accounts: [], holds: [], payments: [])
+
+// ---- what each command needs ----
+
+pub ghost fn knows(xs: List[Account], i: Int) -> Bool = 0 <= i and i < xs.len()
+
+// `money` can go from account `from` to account `to`, while `dheld` is added to what `from`
+// has reserved.
+pub ghost fn can_post(xs: List[Account], from: Int, to: Int, money: Int, dheld: Int) -> Bool = knows(
+  xs,
+  i: from,
+) and knows(
+  xs,
+  i: to,
+) and from != to and xs[from].currency == xs[to].currency and money >= 0 and money <= MAX_MONEY and xs[from].held + dheld >= 0 and xs[from].balance - money - (xs[from].held + dheld) >= -xs[from].limit and xs[to].balance + money <= MAX_MONEY
+
+pub ghost fn allowed(b: Books, c: Command) -> Bool = match c {
+  Open(currency: _, limit: l) => 0 <= l and l <= MAX_MONEY and b.accounts.len() < MAX_ACCOUNTS
+  Transfer(from: f, to: t, amount: a) => 0 < a and a <= MAX_MONEY and can_post(
+    b.accounts,
+    from: f,
+    to: t,
+    money: a,
+    dheld: 0,
+  )
+  Reserve(from: f, to: t, amount: a) => 0 < a and a <= MAX_MONEY and can_post(
+    b.accounts,
+    from: f,
+    to: t,
+    money: 0,
+    dheld: a,
+  )
+  Capture(hold: h) => 0 <= h and h < b.holds.len() and b.holds[h].open and can_post(
+    b.accounts,
+    from: b.holds[h].from,
+    to: b.holds[h].to,
+    money: b.holds[h].amount,
+    dheld: -b.holds[h].amount,
+  )
+  Release(hold: h) => 0 <= h and h < b.holds.len() and b.holds[h].open and can_post(
+    b.accounts,
+    from: b.holds[h].from,
+    to: b.holds[h].to,
+    money: 0,
+    dheld: -b.holds[h].amount,
+  )
+  Refund(payment: p, amount: a) => 0 <= p and p < b.payments.len() and a > 0 and a <= b.payments[p].amount - b.payments[p].refunded and can_post(
+    b.accounts,
+    from: b.payments[p].to,
+    to: b.payments[p].from,
+    money: a,
+    dheld: 0,
+  )
+}
+
+// A hold that has been used up, one way or the other.
+fn closed(hold: Hold) -> Hold
+  ensures not result.open
+  ensures result.from == hold.from and result.to == hold.to and result.amount == hold.amount
+= hold with { open: false }
+
+// A payment of which `amount` more has been given back.
+fn given_back(paid: Payment, amount: Int) -> Payment
+  requires 0 <= amount and amount <= paid.amount - paid.refunded
+  ensures result.refunded == paid.refunded + amount
+  ensures result.from == paid.from and result.to == paid.to and result.amount == paid.amount
+= paid with { refunded: paid.refunded + amount }
+
+// Why a movement cannot be made, if it cannot.
+fn post_refusal(xs: List[Account], from: Int, to: Int, money: Int, dheld: Int) -> Option[Refusal]
+  requires -MAX_MONEY <= dheld and dheld <= MAX_MONEY
+  ensures result.is_some() or can_post(xs, from: from, to: to, money: money, dheld: dheld)
+{
+  // The amount comes from a client and can be any Int.
+  if money < 0 or money > MAX_MONEY { return Some(BadAmount) }
+  if from < 0 or from >= xs.len() or to < 0 or to >= xs.len() { return Some(UnknownAccount) }
+  if from == to { return Some(SameAccount) }
+  let source = xs[from]
+  let target = xs[to]
+  if source.currency != target.currency { return Some(CurrencyMismatch) }
+  // `held` is at most `balance + limit`, so it is bounded and nothing below can overflow.
+  if source.held + dheld < 0 { return Some(HoldClosed) }
+  if source.balance - money - (source.held + dheld) < -source.limit { return Some(InsufficientFunds) }
+  if target.balance > MAX_MONEY - money { return Some(BalanceTooLarge) }
+  None
+}
+
+// The one place that decides whether a command is carried out.
+pub fn refusal(b: Books, c: Command) -> Option[Refusal]
+  ensures result.is_some() or allowed(b, c: c)
+{
+  match c {
+    Open(currency: _, limit: l) => {
+      if l < 0 or l > MAX_MONEY { return Some(BadLimit) }
+      if b.accounts.len() >= MAX_ACCOUNTS { return Some(TooManyAccounts) }
+      None
+    }
+    Transfer(from: f, to: t, amount: a) => {
+      if a <= 0 { return Some(BadAmount) }
+      post_refusal(b.accounts, from: f, to: t, money: a, dheld: 0)
+    }
+    Reserve(from: f, to: t, amount: a) => {
+      if a <= 0 or a > MAX_MONEY { return Some(BadAmount) }
+      post_refusal(b.accounts, from: f, to: t, money: 0, dheld: a)
+    }
+    Capture(hold: h) => {
+      if h < 0 or h >= b.holds.len() { return Some(UnknownHold) }
+      let hold = b.holds[h]
+      if not hold.open { return Some(HoldClosed) }
+      post_refusal(b.accounts, from: hold.from, to: hold.to, money: hold.amount, dheld: -hold.amount)
+    }
+    Release(hold: h) => {
+      if h < 0 or h >= b.holds.len() { return Some(UnknownHold) }
+      let hold = b.holds[h]
+      if not hold.open { return Some(HoldClosed) }
+      post_refusal(b.accounts, from: hold.from, to: hold.to, money: 0, dheld: -hold.amount)
+    }
+    Refund(payment: p, amount: a) => {
+      if p < 0 or p >= b.payments.len() { return Some(UnknownPayment) }
+      let paid = b.payments[p]
+      if a <= 0 { return Some(BadAmount) }
+      if a > paid.amount - paid.refunded { return Some(RefundTooLarge) }
+      post_refusal(b.accounts, from: paid.to, to: paid.from, money: a, dheld: 0)
+    }
+  }
+}
+
+// ---- what each command does ----
+
+// `after` is `before` with `dbalance` added to its balance and `dheld` to what is held.
+pub ghost fn shifted(before: Account, after: Account, dbalance: Int, dheld: Int) -> Bool = after.currency == before.currency and after.limit == before.limit and after.balance == before.balance + dbalance and after.held == before.held + dheld
+
+// Exactly the accounts `from` and `to` changed, by these amounts.
+pub ghost fn posted(before: List[Account], after: List[Account], from: Int, to: Int, money: Int, dheld: Int) -> Bool = after.len() == before.len() and knows(before, i: from) and knows(before, i: to) and shifted(
+  before[from],
+  after: after[from],
+  dbalance: -money,
+  dheld: dheld,
+) and shifted(
+  before[to],
+  after: after[to],
+  dbalance: money,
+  dheld: 0,
+) and (forall i in before.indices {
+  i == from or i == to or after[i] == before[i]
+})
+
+// The only function that changes a balance.
+fn post(inout xs: List[Account], from: Int, to: Int, money: Int, dheld: Int)
+  requires can_post(xs, from: from, to: to, money: money, dheld: dheld)
+  requires -MAX_MONEY <= dheld and dheld <= MAX_MONEY
+  ensures posted(old(xs), after: xs, from: from, to: to, money: money, dheld: dheld)
+{
+  let source = xs[from]
+  let target = xs[to]
+  xs[from] = source with { balance: source.balance - money, held: source.held + dheld }
+  xs[to] = target with { balance: target.balance + money }
+}
+
+pub ghost fn appended_hold(before: List[Hold], after: List[Hold], from: Int, to: Int, amount: Int) -> Bool = after.len() == before.len() + 1 and after[before.len()].from == from and after[before.len()].to == to and after[before.len()].amount == amount and after[before.len()].open and (forall i in before.indices {
+  after[i] == before[i]
+})
+
+pub ghost fn appended_payment(before: List[Payment], after: List[Payment], from: Int, to: Int, amount: Int) -> Bool = after.len() == before.len() + 1 and after[before.len()].from == from and after[before.len()].to == to and after[before.len()].amount == amount and after[before.len()].refunded == 0 and (forall i in before.indices {
+  after[i] == before[i]
+})
+
+pub ghost fn appended_account(before: List[Account], after: List[Account], currency: Currency, limit: Int) -> Bool = after.len() == before.len() + 1 and after[before.len()].currency == currency and after[before.len()].limit == limit and after[before.len()].balance == 0 and after[before.len()].held == 0 and (forall i in before.indices {
+  after[i] == before[i]
+})
+
+pub ghost fn closed_hold(before: List[Hold], after: List[Hold], h: Int) -> Bool = after.len() == before.len() and 0 <= h and h < before.len() and after[h].from == before[h].from and after[h].to == before[h].to and after[h].amount == before[h].amount and not after[h].open and (forall i in before.indices {
+  i == h or after[i] == before[i]
+})
+
+pub ghost fn refunded_payment(before: List[Payment], after: List[Payment], p: Int, amount: Int) -> Bool = after.len() == before.len() and 0 <= p and p < before.len() and after[p].from == before[p].from and after[p].to == before[p].to and after[p].amount == before[p].amount and after[p].refunded == before[p].refunded + amount and (forall i in before.indices {
+  i == p or after[i] == before[i]
+})
+
+// What each command does to the books, one predicate each.
+pub ghost fn opened(a: Books, b: Books, currency: Currency, limit: Int) -> Bool = appended_account(
+  a.accounts,
+  after: b.accounts,
+  currency: currency,
+  limit: limit,
+) and b.holds == a.holds and b.payments == a.payments
+
+pub ghost fn transferred(a: Books, b: Books, from: Int, to: Int, amount: Int) -> Bool = posted(
+  a.accounts,
+  after: b.accounts,
+  from: from,
+  to: to,
+  money: amount,
+  dheld: 0,
+) and b.holds == a.holds and appended_payment(
+  a.payments,
+  after: b.payments,
+  from: from,
+  to: to,
+  amount: amount,
+)
+
+pub ghost fn reserved(a: Books, b: Books, from: Int, to: Int, amount: Int) -> Bool = posted(
+  a.accounts,
+  after: b.accounts,
+  from: from,
+  to: to,
+  money: 0,
+  dheld: amount,
+) and appended_hold(
+  a.holds,
+  after: b.holds,
+  from: from,
+  to: to,
+  amount: amount,
+) and b.payments == a.payments
+
+pub ghost fn captured(a: Books, b: Books, h: Int) -> Bool = 0 <= h and h < a.holds.len() and posted(
+  a.accounts,
+  after: b.accounts,
+  from: a.holds[h].from,
+  to: a.holds[h].to,
+  money: a.holds[h].amount,
+  dheld: -a.holds[h].amount,
+) and closed_hold(
+  a.holds,
+  after: b.holds,
+  h: h,
+) and appended_payment(
+  a.payments,
+  after: b.payments,
+  from: a.holds[h].from,
+  to: a.holds[h].to,
+  amount: a.holds[h].amount,
+)
+
+pub ghost fn released(a: Books, b: Books, h: Int) -> Bool = 0 <= h and h < a.holds.len() and posted(
+  a.accounts,
+  after: b.accounts,
+  from: a.holds[h].from,
+  to: a.holds[h].to,
+  money: 0,
+  dheld: -a.holds[h].amount,
+) and closed_hold(a.holds, after: b.holds, h: h) and b.payments == a.payments
+
+pub ghost fn refunded(a: Books, b: Books, p: Int, amount: Int) -> Bool = 0 <= p and p < a.payments.len() and posted(
+  a.accounts,
+  after: b.accounts,
+  from: a.payments[p].to,
+  to: a.payments[p].from,
+  money: amount,
+  dheld: 0,
+) and b.holds == a.holds and refunded_payment(a.payments, after: b.payments, p: p, amount: amount)
+
+pub ghost fn is_closed(holds: List[Hold], h: Int) -> Bool = 0 <= h and h < holds.len() and not holds[h].open
+
+// Payment `p` has `amount` more refunded than before.
+pub ghost fn counted(before: List[Payment], after: List[Payment], p: Int, amount: Int) -> Bool = 0 <= p and p < before.len() and p < after.len() and after[p].refunded == before[p].refunded + amount
+
+// The whole specification: how the books `b` after command `c` follow from the books `a`.
+pub ghost fn follows(a: Books, c: Command, b: Books) -> Bool = if refusal(a, c: c).is_some() {
+  b == a
+} else {
+  match c {
+    Open(currency: cur, limit: l) => opened(a, b: b, currency: cur, limit: l)
+    Transfer(from: f, to: t, amount: x) => transferred(a, b: b, from: f, to: t, amount: x)
+    Reserve(from: f, to: t, amount: x) => reserved(a, b: b, from: f, to: t, amount: x)
+    Capture(hold: h) => captured(a, b: b, h: h)
+    Release(hold: h) => released(a, b: b, h: h)
+    Refund(payment: p, amount: x) => refunded(a, b: b, p: p, amount: x)
+  }
+}
+
+fn do_open(inout b: Books, currency: Currency, limit: Int)
+  requires allowed(b, c: Open(currency: currency, limit: limit))
+  ensures opened(old(b), b: b, currency: currency, limit: limit)
+{
+  b.accounts.push(Account(currency: currency, limit: limit, balance: 0, held: 0))
+}
+
+fn do_transfer(inout b: Books, from: Int, to: Int, amount: Int)
+  requires allowed(b, c: Transfer(from: from, to: to, amount: amount))
+  ensures transferred(old(b), b: b, from: from, to: to, amount: amount)
+{
+  post(inout b.accounts, from: from, to: to, money: amount, dheld: 0)
+  b.payments.push(Payment(from: from, to: to, amount: amount, refunded: 0))
+}
+
+fn do_reserve(inout b: Books, from: Int, to: Int, amount: Int)
+  requires allowed(b, c: Reserve(from: from, to: to, amount: amount))
+  ensures reserved(old(b), b: b, from: from, to: to, amount: amount)
+{
+  post(inout b.accounts, from: from, to: to, money: 0, dheld: amount)
+  b.holds.push(Hold(from: from, to: to, amount: amount, open: true))
+}
+
+fn do_capture(inout b: Books, h: Int)
+  requires allowed(b, c: Capture(hold: h))
+  ensures is_closed(b.holds, h: h)
+  ensures captured(old(b), b: b, h: h)
+{
+  let hold = b.holds[h]
+  post(inout b.accounts, from: hold.from, to: hold.to, money: hold.amount, dheld: -hold.amount)
+  b.holds[h] = closed(hold)
+  b.payments.push(Payment(from: hold.from, to: hold.to, amount: hold.amount, refunded: 0))
+}
+
+fn do_release(inout b: Books, h: Int)
+  requires allowed(b, c: Release(hold: h))
+  ensures is_closed(b.holds, h: h)
+  ensures released(old(b), b: b, h: h)
+{
+  let hold = b.holds[h]
+  post(inout b.accounts, from: hold.from, to: hold.to, money: 0, dheld: -hold.amount)
+  b.holds[h] = closed(hold)
+}
+
+fn do_refund(inout b: Books, p: Int, amount: Int)
+  requires allowed(b, c: Refund(payment: p, amount: amount))
+  ensures counted(old(b).payments, after: b.payments, p: p, amount: amount)
+  ensures refunded(old(b), b: b, p: p, amount: amount)
+{
+  let paid = b.payments[p]
+  post(inout b.accounts, from: paid.to, to: paid.from, money: amount, dheld: 0)
+  b.payments[p] = given_back(paid, amount: amount)
+}
+
+// Carry out `c`, or say why not. The books change in place.
+pub fn execute(inout b: Books, c: Command) -> Option[Refusal]
+  ensures result == refusal(old(b), c: c)
+  ensures follows(old(b), c: c, b: b)
+{
+  let no = refusal(b, c: c)
+  if no.is_some() { return no }
+  match c {
+    Open(currency: cur, limit: l) => do_open(inout b, currency: cur, limit: l)
+    Transfer(from: f, to: t, amount: a) => do_transfer(inout b, from: f, to: t, amount: a)
+    Reserve(from: f, to: t, amount: a) => do_reserve(inout b, from: f, to: t, amount: a)
+    Capture(hold: h) => do_capture(inout b, h: h)
+    Release(hold: h) => do_release(inout b, h: h)
+    Refund(payment: p, amount: a) => do_refund(inout b, p: p, amount: a)
+  }
+  None
+}

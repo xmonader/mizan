@@ -1,0 +1,210 @@
+// The ledger: the books, the journal of every command that changed them, and the request ids
+// already used. This is what the service holds in memory, and `apply` is the only function
+// that changes it.
+module core.ledger @proved
+
+import core.books.{Books, Command, Currency, Refusal, empty_books, execute, follows, refusal}
+import core.proofs.{history, step, one_result, conserved, balanced, same_list}
+
+// One line of the journal.
+pub record Entry {
+  // The request id the client chose.
+  pub key: String
+  pub command: Command
+}
+
+pub record Ledger {
+  pub books: Books
+  pub journal: List[Entry]
+  // Request id to its line in the journal.
+  pub keys: Map[String, Int]
+}
+
+pub enum Reply {
+  Applied(at: Int)
+  // The same request was applied before; nothing was done now.
+  Repeated(at: Int)
+  // Line `at` of the journal has this id for a different command.
+  Conflict(at: Int)
+  Refused(why: Refusal)
+}
+
+pub ghost fn commands(j: List[Entry]) -> List[Command]
+  ensures result.len() == j.len()
+  ensures forall i in j.indices { result[i] == j[i].command }
+{
+  var out: List[Command] = []
+  for i in 0..<j.len() {
+    assert out.len() == i
+    assert forall k in 0..<i { out[k] == j[k].command }
+    out.push(j[i].command)
+  }
+  out
+}
+
+// The books a journal stands for: every command carried out in order, from nothing.
+pub ghost fn replayed(j: List[Entry]) -> Books = history(commands(j))[j.len()]
+
+// `after` is `before` with more lines at the end.
+pub ghost fn grew(before: List[Entry], after: List[Entry]) -> Bool = before.len() <= after.len() and (forall i in before.indices {
+  after[i] == before[i]
+})
+
+// `b` is `a` with the line `e` carried out and written down.
+pub ghost fn recorded(a: Ledger, b: Ledger, e: Entry) -> Bool = follows(
+  a.books,
+  c: e.command,
+  b: b.books,
+) and b.journal.len() == a.journal.len() + 1 and b.journal[a.journal.len()] == e and grew(
+  a.journal,
+  after: b.journal,
+) and (forall i in b.journal.indices {
+  b.keys.get(b.journal[i].key) == Some(i)
+})
+
+// Every line of the journal can be found by its request id. So no id is in it twice.
+pub ghost fn indexed(journal: List[Entry], keys: Map[String, Int]) -> Bool = forall i in journal.indices {
+  keys.get(journal[i].key) == Some(i)
+}
+
+// The books are what the journal says, and every currency adds up to zero.
+pub ghost fn consistent(books: Books, journal: List[Entry]) -> Bool = books == replayed(journal) and balanced(
+  books.accounts,
+)
+
+pub fn empty_ledger() -> Ledger
+  ensures result.journal.len() == 0
+  ensures result.books.accounts.len() == 0 and result.books.holds.len() == 0 and result.books.payments.len() == 0
+= Ledger(books: empty_books(), journal: [], keys: Map.empty())
+
+// The line of the journal that has this request id, if `keys` knows one.
+pub ghost fn written(l: Ledger, key: String, i: Int) -> Bool = l.keys.get(key) == Some(i) and 0 <= i and i < l.journal.len() and l.journal[i].key == key
+
+// The answer to a request whose id is in line `i` of the journal.
+fn answer_again(line: Entry, e: Entry, i: Int) -> Reply
+  requires line.key == e.key
+  ensures line != e or result == Repeated(at: i)
+  ensures line == e or result == Conflict(at: i)
+= if line == e { Repeated(at: i) } else { Conflict(at: i) }
+
+// What to answer when the request id was used before.
+fn earlier(l: Ledger, e: Entry) -> Option[Reply]
+  ensures match result {
+    None => forall i in l.journal.indices { not written(l, key: e.key, i: i) }
+    Some(Repeated(at: i)) => written(l, key: e.key, i: i) and l.journal[i] == e
+    Some(Conflict(at: i)) => written(l, key: e.key, i: i) and l.journal[i] != e
+    Some(_) => false
+  }
+{
+  match l.keys.get(e.key) {
+    Some(i) => {
+      if 0 <= i and i < l.journal.len() and l.journal[i].key == e.key {
+        return Some(answer_again(l.journal[i], e: e, i: i))
+      }
+      None
+    }
+    None => None
+  }
+}
+
+// Carry out one request. A request id is used at most once: a repeat of the same request
+// changes nothing and says where it was written down.
+pub fn apply(inout l: Ledger, e: Entry) -> Reply
+  // Only a request that was carried out is written down.
+  ensures match result {
+    Applied(..) => true
+    _ => l.journal.len() == old(l.journal.len())
+  }
+  ensures grew(old(l.journal), after: l.journal)
+  ensures match result {
+    // Carried out, and written down as the last line.
+    Applied(at: i) => i == old(l.journal.len()) and l.journal.len() == i + 1 and l.journal[i] == e and refusal(
+      old(l.books),
+      c: e.command,
+    ).is_none() and follows(old(l.books), c: e.command, b: l.books)
+    // Everything else leaves the ledger as it was.
+    Repeated(at: i) => l == old(l) and 0 <= i and i < l.journal.len() and l.journal[i] == e
+    Conflict(at: i) => l == old(l) and 0 <= i and i < l.journal.len() and l.journal[i].key == e.key and l.journal[i] != e
+    Refused(why: w) => l == old(l) and refusal(l.books, c: e.command) == Some(w)
+  }
+  ensures not indexed(old(l.journal), keys: old(l.keys)) or indexed(l.journal, keys: l.keys)
+  // Once a request is in the journal, it is never carried out again.
+  ensures forall i in old(l.journal).indices {
+    not indexed(old(l.journal), keys: old(l.keys)) or old(l.journal)[i] != e or result == Repeated(at: i)
+  }
+{
+  match earlier(l, e: e) {
+    Some(reply) => return reply
+    None => {}
+  }
+  // In an indexed ledger the id is new here.
+  assert not indexed(l.journal, keys: l.keys) or (forall i in l.journal.indices {
+    l.journal[i].key != e.key
+  })
+  match execute(inout l.books, c: e.command) {
+    Some(why) => return Refused(why: why)
+    None => {}
+  }
+  let at = l.journal.len()
+  l.journal.push(e)
+  l.keys[e.key] = at
+  assert forall i in 0..<at { l.journal[i] == old(l).journal[i] }
+  assert not indexed(old(l).journal, keys: old(l).keys) or (forall i in 0..<at {
+    l.journal[i].key != e.key
+  })
+  assert not indexed(old(l).journal, keys: old(l).keys) or (forall i in 0..<at {
+    l.keys.get(l.journal[i].key) == Some(i)
+  })
+  assert l.keys.get(l.journal[at].key) == Some(at)
+  Applied(at: at)
+}
+
+// If `books` follows from the replay of the first `i` lines by line `i`, it is the replay of the
+// first `i + 1`, and no money was made on the way.
+lemma one_more(journal: List[Entry], i: Int, books: Books)
+  requires 0 <= i and i < journal.len()
+  requires follows(history(commands(journal))[i], c: journal[i].command, b: books)
+  requires balanced(history(commands(journal))[i].accounts)
+  ensures books == history(commands(journal))[i + 1]
+  ensures balanced(books.accounts)
+{
+  let h = history(commands(journal))
+  let c = journal[i].command
+  assert commands(journal)[i] == c
+  let again = step(h[i], c: c)
+  assert h[i + 1] == again
+  one_result(h[i], c: c, x: again, y: books)
+  conserved(h[i], c: c, b: books, cur: EUR)
+  conserved(h[i], c: c, b: books, cur: USD)
+  conserved(h[i], c: c, b: books, cur: GBP)
+}
+
+// Build a ledger again from a journal: what the service does when it starts, and what the
+// audit does. `Err(i)`: line `i` cannot be carried out.
+pub fn replay(journal: List[Entry]) -> Result[Ledger, Int]
+  ensures match result {
+    Ok(l) => consistent(l.books, journal: l.journal) and l.journal.len() == journal.len() and (forall i in journal.indices {
+      l.journal[i] == journal[i]
+    }) and l.journal == journal and indexed(l.journal, keys: l.keys)
+    // Only a journal that `apply` did not write fails.
+    Err(i) => 0 <= i and i < journal.len() and (refusal(history(commands(journal))[i], c: journal[i].command).is_some() or (exists j in 0..<i {
+      journal[j].key == journal[i].key
+    }))
+  }
+{
+  var l = empty_ledger()
+  for i in 0..<journal.len() {
+    assert l.journal.len() == i
+    assert forall k in 0..<i { l.journal[k] == journal[k] }
+    assert indexed(l.journal, keys: l.keys)
+    assert l.books == history(commands(journal))[i]
+    assert balanced(l.books.accounts)
+    match apply(inout l, e: journal[i]) {
+      Applied(..) => {}
+      _ => return Err(i)
+    }
+    one_more(journal, i: i, books: l.books)
+  }
+  same_list(l.journal, b: journal)
+  Ok(l)
+}

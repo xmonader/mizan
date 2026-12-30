@@ -1,0 +1,156 @@
+// What holds of every ledger the service can ever have. Nothing here is called by the service:
+// these functions are statements, and `mizan prove` is what checks them.
+module core.theorems @proved
+
+import core.books.{Books, Command, Currency, Account, follows, refusal}
+import core.proofs.{history, step, one_result, same_start, conserved, balanced, total}
+import core.ledger.{Entry, Ledger, Reply, apply, replay, empty_ledger, commands, replayed, indexed, consistent, grew}
+
+// A ledger in order: its books are its journal replayed, every currency adds up to zero, each
+// request id is there once, and no line is one that would have been refused.
+pub ghost fn sound(l: Ledger) -> Bool = consistent(l.books, journal: l.journal) and indexed(
+  l.journal,
+  keys: l.keys,
+) and all_accepted(l.journal)
+
+pub ghost fn all_accepted(journal: List[Entry]) -> Bool = forall i in journal.indices {
+  refusal(history(commands(journal))[i], c: journal[i].command).is_none()
+}
+
+// THEOREM. One request, carried out or not, keeps a ledger in order.
+pub fn request_keeps_order(inout l: Ledger, e: Entry) -> Reply
+  requires sound(l)
+  ensures sound(l)
+  ensures grew(old(l.journal), after: l.journal)
+  ensures match result {
+    Applied(at: i) => 0 <= i and l.journal.len() == i + 1 and l.journal[i] == e
+    Repeated(at: i) => l == old(l) and 0 <= i and i < l.journal.len() and l.journal[i] == e
+    Conflict(at: i) => l == old(l)
+    Refused(why: w) => l == old(l)
+  }
+  ensures forall i in old(l.journal).indices {
+    old(l.journal)[i] != e or result == Repeated(at: i)
+  }
+{
+  // The copy costs time; that is why `apply` does not do this itself.
+  let before = l
+  let reply = apply(inout l, e: e)
+  match reply {
+    Applied(..) => appended(before, after: l, e: e)
+    _ => {}
+  }
+  reply
+}
+
+lemma appended(before: Ledger, after: Ledger, e: Entry)
+  requires sound(before)
+  requires refusal(before.books, c: e.command).is_none()
+  requires follows(before.books, c: e.command, b: after.books)
+  requires after.journal.len() == before.journal.len() + 1
+  requires after.journal[before.journal.len()] == e
+  requires forall i in before.journal.indices { after.journal[i] == before.journal[i] }
+  requires indexed(after.journal, keys: after.keys)
+  ensures sound(after)
+{
+  let n = before.journal.len()
+  let old_commands = commands(before.journal)
+  let new_commands = commands(after.journal)
+  let g = history(old_commands)
+  let h = history(new_commands)
+  same_start(old_commands, k: new_commands, n: n)
+  assert g[n] == before.books
+  assert h[n] == before.books
+  let again = step(before.books, c: e.command)
+  assert h[n + 1] == again
+  one_result(before.books, c: e.command, x: again, y: after.books)
+  assert after.books == h[n + 1]
+  conserved(before.books, c: e.command, b: after.books, cur: EUR)
+  conserved(before.books, c: e.command, b: after.books, cur: USD)
+  conserved(before.books, c: e.command, b: after.books, cur: GBP)
+  assert refusal(h[n], c: after.journal[n].command).is_none()
+  for i in 0..<n {
+    assert forall k in 0..<i { refusal(h[k], c: after.journal[k].command).is_none() }
+    same_start(old_commands, k: new_commands, n: i)
+    assert refusal(g[i], c: before.journal[i].command).is_none()
+  }
+  assert forall k in 0..<n { refusal(h[k], c: after.journal[k].command).is_none() }
+}
+
+// THEOREM. Whatever requests arrive, in whatever order, the ledger is in order after each one.
+// This is how the service builds its ledger, so it holds of the service's ledger at any time.
+pub fn any_requests(requests: List[Entry]) -> Ledger
+  ensures sound(result)
+{
+  var l = empty_ledger()
+  for i in 0..<requests.len() {
+    assert sound(l)
+    let _ = request_keeps_order(inout l, e: requests[i])
+  }
+  l
+}
+
+// THEOREM. In a ledger in order, the money of each currency adds up to zero: nothing was made
+// or lost, by any command.
+pub fn money_adds_up(l: Ledger, cur: Currency) -> Unit
+  requires sound(l)
+{
+  match cur {
+    EUR => {
+      assert total(l.books.accounts, cur: EUR) == 0
+    }
+    USD => {
+      assert total(l.books.accounts, cur: USD) == 0
+    }
+    GBP => {
+      assert total(l.books.accounts, cur: GBP) == 0
+    }
+  }
+}
+
+// THEOREM. No account is below its limit, and an ordinary account (limit 0) is never below
+// zero, also counting what is reserved. The records' invariants give this.
+pub fn no_account_below_limit(l: Ledger, i: Int) -> Unit
+  requires 0 <= i and i < l.books.accounts.len()
+{
+  let a = l.books.accounts[i]
+  assert a.balance - a.held >= -a.limit
+  assert a.limit != 0 or a.balance >= 0
+}
+
+// THEOREM. A request sent again, after any number of other requests, is not carried out again.
+pub fn retry_changes_nothing(inout l: Ledger, e: Entry, others: List[Entry]) -> Unit
+  requires sound(l)
+{
+  let first = request_keeps_order(inout l, e: e)
+  match first {
+    Applied(at: n) => {
+      for i in 0..<others.len() {
+        assert sound(l)
+        assert 0 <= n and n < l.journal.len()
+        assert l.journal[n] == e
+        let _ = request_keeps_order(inout l, e: others[i])
+      }
+      let after_others = l
+      let again = request_keeps_order(inout l, e: e)
+      assert again == Repeated(at: n)
+      assert l == after_others
+    }
+    _ => {}
+  }
+}
+
+// THEOREM. Replaying the journal of a ledger in order gives the books it holds, so stored
+// balances that differ from a replay show that the store was changed by something else.
+pub fn replay_gives_the_books(l: Ledger) -> Unit
+  requires sound(l)
+{
+  match replay(l.journal) {
+    Ok(again) => {
+      assert again.books == l.books
+    }
+    Err(i) => {
+      assert refusal(history(commands(l.journal))[i], c: l.journal[i].command).is_none()
+      assert false
+    }
+  }
+}

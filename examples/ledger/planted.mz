@@ -1,0 +1,196 @@
+// Puts one mistake at a time into a copy of the core and requires `mizan prove` to refuse it,
+// with a counterexample. Run it from this directory:
+//
+//     mizan run planted.mz            (uses `mizan` from PATH)
+//     mizan run planted.mz PATH/mizan
+//
+// The copies are written under `.planted/`. It exits with 1 if any mistake gets through.
+module main
+
+import std.fs.{FsError}
+import std.path.{Path}
+import std.process.{Process}
+
+record Mistake {
+  // Whether the prover must show values that break the rule. Without it, refusing is enough:
+  // for a rule about whole lists the solver often says "could not decide" and has no values.
+  example: Bool
+  name: String
+  file: String
+  from: String
+  to: String
+}
+
+fn mistake(name: String, example: Bool, file: String, from: String, to: String) -> Mistake = Mistake(
+  name: name,
+  example: example,
+  file: file,
+  from: from,
+  to: to,
+)
+
+fn mistakes() -> List[Mistake] = [
+  mistake(
+    "missing check: an account may be overdrawn",
+    example: true,
+    file: "books.mz",
+    from: "  if source.balance - money - (source.held + dheld) < -source.limit { return Some(InsufficientFunds) }\n",
+    to: "",
+  ),
+  mistake(
+    "missing check: a transfer to the same account",
+    example: true,
+    file: "books.mz",
+    from: "  if from == to { return Some(SameAccount) }\n",
+    to: "",
+  ),
+  mistake(
+    "wrong sign: the receiver pays too",
+    example: true,
+    file: "books.mz",
+    from: "balance: target.balance + money",
+    to: "balance: target.balance - money",
+  ),
+  mistake(
+    "overflow: an amount of any size reaches the arithmetic",
+    example: true,
+    file: "books.mz",
+    from: "  if money < 0 or money > MAX_MONEY { return Some(BadAmount) }\n",
+    to: "  if money < 0 { return Some(BadAmount) }\n",
+  ),
+  mistake(
+    "a used hold stays open and can be captured again",
+    example: true,
+    file: "books.mz",
+    from: "= hold with { open: false }",
+    to: "= hold",
+  ),
+  mistake(
+    "a refund is not counted against the payment",
+    example: true,
+    file: "books.mz",
+    from: "= paid with { refunded: paid.refunded + amount }",
+    to: "= paid",
+  ),
+  mistake(
+    "a repeated request is answered as a conflict",
+    example: true,
+    file: "ledger.mz",
+    from: "= if line == e { Repeated(at: i) } else { Conflict(at: i) }",
+    to: "= Conflict(at: i)",
+  ),
+  mistake(
+    "a request id is not looked up: a retry pays twice",
+    example: false,
+    file: "ledger.mz",
+    from: "        return Some(answer_again(l.journal[i], e: e, i: i))\n",
+    to: "",
+  ),
+  mistake(
+    "a refused request is written in the journal",
+    example: false,
+    file: "ledger.mz",
+    from: "    Some(why) => return Refused(why: why)\n",
+    to: "    Some(why) => {\n      l.journal.push(e)\n      return Refused(why: why)\n    }\n",
+  ),
+  mistake(
+    "a capture does not close the hold",
+    example: false,
+    file: "books.mz",
+    from: "  b.holds[h] = closed(hold)\n  b.payments.push",
+    to: "  b.payments.push",
+  ),
+  mistake(
+    "a reservation is not written down, so it can never be given back",
+    example: false,
+    file: "books.mz",
+    from: "  b.holds.push(Hold(from: from, to: to, amount: amount, open: true))\n",
+    to: "",
+  ),
+]
+
+fn core_files() -> List[String] = ["books.mz", "proofs.mz", "ledger.mz", "theorems.mz"]
+
+// A project with the core only, one file of it changed.
+fn write_copy(fs: Fs, m: Mistake) -> Result[Unit, String] {
+  fs.create_dir_all(Path.from(".planted/src/core")).map_err(fn(e) => e.message())?
+  let manifest = "[package]\nname = \"planted\"\nversion = \"0.1.0\"\n"
+  fs.write_text(Path.from(".planted/mizan.toml"), manifest).map_err(fn(e) => e.message())?
+  let entry = "module main\n\nfn main(sys: System) {}\n"
+  fs.write_text(Path.from(".planted/src/main.mz"), entry).map_err(fn(e) => e.message())?
+  for file in core_files() {
+    var text = fs.read_text(Path.from("src/core/" + file)).map_err(fn(e) => e.message())?
+    if file == m.file {
+      let parts = text.split(m.from)
+      if parts.len() != 2 { return Err("the text to change is not there exactly once in ${file}") }
+      text = parts.join(m.to)
+    }
+    fs.write_text(Path.from(".planted/src/core/" + file), text).map_err(fn(e) => e.message())?
+  }
+  Ok(())
+}
+
+// The first error that has a counterexample, or else the first error: its message, place and
+// counterexample.
+fn first_refusal(report: String) -> (Bool, List[String]) {
+  var out: List[String] = []
+  var block: List[String] = []
+  for line in report.split("\n") {
+    if line.starts_with("error[") {
+      block = [line]
+    } else if not block.is_empty() and line.contains("-->") {
+      block.push(line.replace(".planted/", ""))
+      if out.is_empty() { out = block }
+    } else if not block.is_empty() and line.contains("counterexample") {
+      block.push(line)
+      return (true, block)
+    }
+  }
+  (false, out)
+}
+
+fn main(sys: System) {
+  let args = sys.args.all()
+  let mizan = if args.len() > 0 { args[0] } else { "mizan" }
+  // A mistake only counts as caught if the core as it is proves.
+  match sys.process.run(mizan, ["prove", "."]) {
+    Ok(done) => if done.status != 0 {
+      sys.out.print_line("the unchanged core does not prove:\n" + done.stdout + done.stderr)
+      sys.process.exit(1)
+    }
+    Err(_) => {
+      sys.out.print_line("cannot run ${mizan}")
+      sys.process.exit(1)
+    }
+  }
+  var missed = 0
+  for m in mistakes() {
+    sys.out.print_line("== ${m.name}")
+    match write_copy(sys.fs, m: m) {
+      Ok(_) => ()
+      Err(why) => {
+        sys.out.print_line("   " + why)
+        sys.process.exit(1)
+      }
+    }
+    match sys.process.run(mizan, ["prove", ".planted"]) {
+      Ok(done) => {
+        let (example, refusal) = first_refusal(done.stdout + done.stderr)
+        if done.status == 0 or refusal.is_empty() or m.example and not example {
+          missed += 1
+          sys.out.print_line("   NOT CAUGHT as expected (exit ${done.status})")
+        }
+        for line in refusal {
+          sys.out.print_line(if line.len() > 200 { line.slice(0, 200) + "..." } else { line })
+        }
+      }
+      Err(_) => {
+        sys.out.print_line("cannot run ${mizan}")
+        sys.process.exit(1)
+      }
+    }
+    let _ = sys.out.flush()
+  }
+  sys.out.print_line("${mistakes().len() - missed} of ${mistakes().len()} mistakes caught")
+  if missed > 0 { sys.process.exit(1) }
+}

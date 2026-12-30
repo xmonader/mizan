@@ -1,0 +1,9 @@
+[package]
+name = "ledger"
+version = "0.1.0"
+authors = ["xmonader"]
+license = "Apache-2.0"
+
+[dependencies]
+kv = { path = "../../pkg/kv", allow = ["Fs"] }
+web = { path = "../../pkg/web", allow = ["Out", "Clock", "SecureRandom", "Fs"] }
