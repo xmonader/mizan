@@ -798,3 +798,40 @@ fn main(sys: System) -> Unit {
   }
 }
 ```
+
+## std.glob (*Mizan*, all backends; walking needs a file system)
+
+`Glob.compile(pattern) -> Result[Glob, GlobError { message, offset }]`, then `matches(path)`.
+
+| Pattern | Matches |
+| --- | --- |
+| `*`, `?` | any characters, one character; never `/` |
+| `[abc]`, `[a-z]`, `[!a-z]` | one character of a set, or outside it; never `/` |
+| `{a,b}` | either pattern; braces nest and may hold `/` |
+| `**` as a whole segment | `**/x`: `x` at any depth; `a/**`: everything below `a` |
+| `\x` | the character `x` |
+
+No wildcard matches a `.` that begins a segment: write it (`.*`, `**/.git`). The path is taken as
+written. Matching does not backtrack: its time is proportional to pattern length times path length.
+Patterns are at most 4096 characters.
+
+`Glob.walk(fs, dir:)` lists every file and directory below `dir`, and `g.expand(fs, dir:)` those that
+match, reading only directories that can hold a match. Both take an `FsRead` and return sorted paths
+relative to `dir`. A linked directory is listed, and entered only when it lies within the directory
+that holds the link, so links to parents or elsewhere cannot make a walk go round. (A link to its own
+directory is recognised by its name repeating 30 times.) More than 100000 entries or 64 levels are an
+error, as is a directory that cannot be read.
+
+```mizan
+import std.glob.{Glob}
+import std.fs.{Path}
+
+fn main(sys: System) -> Unit {
+  match Glob.compile("src/**/*.{mz,toml}") {
+    Ok(g) => sys.out.print_line(
+      "${g.matches("src/a/b.mz")} ${g.expand(sys.fs.read_only(), dir: Path.from("."))}",
+    )
+    Err(e) => sys.out.print_line(e.message)
+  }
+}
+```

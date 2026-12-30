@@ -1,0 +1,115 @@
+// std.glob: what each pattern matches, what is refused, and that no pattern is slow.
+// expect-output: 71 of 71
+// expect-output: 0 `[` without `]`
+// expect-output: 1 `{` without `}`
+// expect-output: 4 range out of order
+// expect-output: 1 `\` at the end
+// expect-output: 4096 a pattern longer than 4096 characters
+// expect-output: false false true
+import std.glob.{Glob}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  // a leading dot is matched only by a written one
+  let table = [
+    ("", "", true),
+    ("a", "a", true),
+    ("a", "A", false),
+    ("*", "abc", true),
+    ("*", "", true),
+    ("*", "a/b", false),
+    ("*.mz", "main.mz", true),
+    ("*.mz", ".mz", false),
+    ("*.mz", "src/main.mz", false),
+    ("a*b*c", "aXXbYYc", true),
+    ("a*b*c", "acb", false),
+    ("?", "a", true),
+    ("?", "é", true),
+    ("?", "/", false),
+    ("?", "ab", false),
+    ("[abc]", "b", true),
+    ("[abc]", "d", false),
+    ("[a-c]x", "bx", true),
+    ("[!a-c]", "d", true),
+    ("[^a-c]", "b", false),
+    ("[]]", "]", true),
+    ("[a-]", "-", true),
+    ("[!x]", "/", false),
+    ("\\*", "*", true),
+    ("\\*", "a", false),
+    ("[\\]]", "]", true),
+    ("{a,b}.c", "b.c", true),
+    ("{a,b}.c", "ab.c", false),
+    ("x{,y}", "x", true),
+    ("x{,y}", "xy", true),
+    ("{a,{b,c}d}", "cd", true),
+    ("{a,{b,c}d}", "c", false),
+    ("{src,test}/*.mz", "test/a.mz", true),
+    ("a,b}", "a,b}", true),
+    ("**", "a", true),
+    ("**", "a/b/c", true),
+    ("**", "", false),
+    ("**/a", "a", true),
+    ("**/a", "x/y/a", true),
+    ("**/a", "xa", false),
+    ("**/a", "/a", false),
+    ("a/**", "a", false),
+    ("a/**", "a/b", true),
+    ("a/**", "a/b/c", true),
+    ("a/**/b", "a/b", true),
+    ("a/**/b", "a/x/y/b", true),
+    ("a/**/b", "a/xb", false),
+    ("a**b", "aXb", true),
+    ("a**b", "a/b", false),
+    ("{a/**,b}", "a/x/y", true),
+    ("{a/**,b}", "b", true),
+    ("{**/x,y}", "p/q/x", true),
+    ("src/**/*.mz", "src/a.mz", true),
+    ("src/**/*.mz", "src/a/b/c.mz", true),
+    ("*", ".git", false),
+    ("?git", ".git", false),
+    ("[.]git", ".git", false),
+    (".*", ".git", true),
+    ("{.,x}git", ".git", true),
+    ("a/*", "a/.b", false),
+    ("a/.*", "a/.b", true),
+    ("a*", "a.b", true),
+    ("**", "a/.b", false),
+    ("**", ".a", false),
+    ("**/x", ".a/x", false),
+    ("**/.git", ".git", true),
+    ("**/.git", "a/b/.git", true),
+    ("a/**/c", "a/.b/c", false),
+    ("*/c", ".b/c", false),
+    ("**/", "a/b/", true),
+    ("*/", "a", false),
+  ]
+  var right = 0
+  for row in table {
+    match Glob.compile(row.0) {
+      Ok(g) => if g.matches(row.1) == row.2 {
+        right += 1
+      } else {
+        out.print_line("`${row.0}` `${row.1}`: expected ${row.2}")
+      }
+      Err(e) => out.print_line("`${row.0}`: ${e.message}")
+    }
+  }
+  out.print_line("${right} of ${table.len()}")
+  for p in ["[ab", "x{a,{b}", "a[b-a]", "a\\", "a".repeat(5000)] {
+    match Glob.compile(p) {
+      Ok(_) => out.print_line("accepted ${p}")
+      Err(e) => out.print_line("${e.offset} ${e.message}")
+    }
+  }
+  // patterns that make a backtracking matcher take exponential time
+  let many = "a".repeat(2000)
+  let stars = "a*".repeat(40) + "b"
+  let braces = "{a,a}".repeat(40) + "b"
+  match (Glob.compile(stars), Glob.compile(braces), Glob.compile("**/".repeat(40) + "z")) {
+    (Ok(a), Ok(b), Ok(c)) => out.print_line(
+      "${a.matches(many)} ${b.matches(many)} ${c.matches("y/".repeat(500) + "z")}",
+    )
+    _ => out.print_line("bad")
+  }
+}

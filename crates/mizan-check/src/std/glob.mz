@@ -1,2 +1,351 @@
-// std.glob: file name patterns.
+// std.glob: file name patterns, matched against `/`-separated paths, and walking a file system.
+// A pattern is compiled to a small automaton that is run without backtracking, so matching takes
+// time proportional to pattern length times path length, whatever the pattern is.
 module std.glob
+
+import std.fs.{FsRead, Path, FsError}
+
+pub record GlobError {
+  message: String
+  // The character of the pattern that is wrong, counting from 0.
+  offset: Int
+}
+
+pub record Glob {
+  pattern: String
+  // One instruction per state; `args` and `branches` hold what it needs.
+  ops: List[Int]
+  args: List[Int]
+  classes: List[GlClass]
+  branches: List[List[Int]]
+}
+
+// `ranges` are pairs of first and last character.
+record GlClass {
+  negated: Bool
+  ranges: List[(Int, Int)]
+}
+
+// An open `{`: its branch instruction, the jumps at the ends of its alternatives, and whether
+// it opens at the start of a path segment.
+record GlBrace {
+  split: Int
+  starts: List[Int]
+  jumps: List[Int]
+  at_start: Bool
+  offset: Int
+}
+
+// Instructions: a given character; `?`; a class; `*`; go to any of several places; go to one
+// place; the end of the pattern.
+fn gl_char() -> Int = 0
+
+fn gl_any() -> Int = 1
+
+fn gl_class() -> Int = 2
+
+fn gl_star() -> Int = 3
+
+fn gl_split() -> Int = 4
+
+fn gl_jump() -> Int = 5
+
+fn gl_match() -> Int = 6
+
+fn gl_err(message: String, offset: Int) -> GlobError = GlobError(message: message, offset: offset)
+
+fn gl_emit(inout g: Glob, op: Int, arg: Int) {
+  g.ops.push(op)
+  g.args.push(arg)
+}
+
+// The class that starts with the `[` at `open`, and the index after its `]`.
+fn gl_read_class(cs: List[Int], open: Int) -> Result[(GlClass, Int), GlobError] {
+  var i = open + 1
+  var negated = false
+  if i < cs.len() and (cs[i] == 33 or cs[i] == 94) {
+    negated = true
+    i += 1
+  }
+  var ranges: List[(Int, Int)] = []
+  var first = true
+  while i < cs.len() and (first or cs[i] != 93) {
+    first = false
+    if cs[i] == 92 and i + 1 < cs.len() { i += 1 }
+    let lo = cs[i]
+    var hi = lo
+    i += 1
+    if i + 1 < cs.len() and cs[i] == 45 and cs[i + 1] != 93 {
+      i += 1
+      if cs[i] == 92 and i + 1 < cs.len() { i += 1 }
+      hi = cs[i]
+      i += 1
+      if hi < lo { return Err(gl_err("range out of order", offset: i - 1)) }
+    }
+    ranges.push((lo, hi))
+  }
+  if i >= cs.len() { return Err(gl_err("`[` without `]`", offset: open)) }
+  Ok((GlClass(negated: negated, ranges: ranges), i + 1))
+}
+
+fn gl_compile(pattern: String) -> Result[Glob, GlobError] {
+  let cs = pattern.codes()
+  let n = cs.len()
+  if n > 4096 { return Err(gl_err("a pattern longer than 4096 characters", offset: 4096)) }
+  var g = Glob(pattern: pattern, ops: [], args: [], classes: [], branches: [])
+  var braces: List[GlBrace] = []
+  // whether the next character of the pattern starts a path segment
+  var at_start = true
+  var i = 0
+  while i < n {
+    let c = cs[i]
+    let open = braces.len()
+    if c == 42 and i + 1 < n and cs[i + 1] == 42 {
+      var end = i + 2
+      while end < n and cs[end] == 42 {
+        end += 1
+      }
+      let next = if end < n { cs[end] } else { -1 }
+      let closes = open > 0 and (next == 44 or next == 125)
+      if at_start and next == 47 {
+        // zero or more `segment/`
+        let split = g.ops.len()
+        gl_emit(inout g, op: gl_split(), arg: g.branches.len())
+        g.branches.push([split + 1, split + 5])
+        gl_emit(inout g, op: gl_any(), arg: 0)
+        gl_emit(inout g, op: gl_star(), arg: 0)
+        gl_emit(inout g, op: gl_char(), arg: 47)
+        gl_emit(inout g, op: gl_jump(), arg: split)
+        end += 1
+      } else if at_start and (next == -1 or closes) {
+        // one or more segments
+        let top = g.ops.len()
+        gl_emit(inout g, op: gl_any(), arg: 0)
+        gl_emit(inout g, op: gl_star(), arg: 0)
+        gl_emit(inout g, op: gl_split(), arg: g.branches.len())
+        g.branches.push([top + 3, top + 5])
+        gl_emit(inout g, op: gl_char(), arg: 47)
+        gl_emit(inout g, op: gl_jump(), arg: top)
+        at_start = false
+      } else {
+        gl_emit(inout g, op: gl_star(), arg: 0)
+        at_start = false
+      }
+      i = end
+    } else if c == 42 {
+      gl_emit(inout g, op: gl_star(), arg: 0)
+      at_start = false
+      i += 1
+    } else if c == 63 {
+      gl_emit(inout g, op: gl_any(), arg: 0)
+      at_start = false
+      i += 1
+    } else if c == 91 {
+      let (class, end) = gl_read_class(cs, open: i)?
+      gl_emit(inout g, op: gl_class(), arg: g.classes.len())
+      g.classes.push(class)
+      at_start = false
+      i = end
+    } else if c == 123 {
+      let split = g.ops.len()
+      gl_emit(inout g, op: gl_split(), arg: g.branches.len())
+      g.branches.push([])
+      braces.push(
+        GlBrace(split: split, starts: [split + 1], jumps: [], at_start: at_start, offset: i),
+      )
+      i += 1
+    } else if c == 44 and open > 0 {
+      var b = braces[open - 1]
+      b.jumps.push(g.ops.len())
+      gl_emit(inout g, op: gl_jump(), arg: 0)
+      b.starts.push(g.ops.len())
+      braces[open - 1] = b
+      at_start = b.at_start
+      i += 1
+    } else if c == 125 and open > 0 {
+      let b = braces[open - 1]
+      braces.pop()
+      for j in b.jumps {
+        g.args[j] = g.ops.len()
+      }
+      g.branches[g.args[b.split]] = b.starts
+      at_start = false
+      i += 1
+    } else {
+      var ch = c
+      if c == 92 {
+        if i + 1 >= n { return Err(gl_err("`\\` at the end", offset: i)) }
+        i += 1
+        ch = cs[i]
+      }
+      gl_emit(inout g, op: gl_char(), arg: ch)
+      at_start = ch == 47
+      i += 1
+    }
+  }
+  if braces.len() > 0 { return Err(gl_err("`{` without `}`", offset: braces[0].offset)) }
+  gl_emit(inout g, op: gl_match(), arg: 0)
+  Ok(g)
+}
+
+fn gl_in_class(class: GlClass, c: Int) -> Bool {
+  for r in class.ranges {
+    if c >= r.0 and c <= r.1 { return not class.negated }
+  }
+  class.negated
+}
+
+// Runs the automaton over `text`. Returns (the whole text matches, a longer text could match).
+//
+// A `.` that begins a segment is matched only by a `.` written in the pattern: before one, the
+// wildcards are not entered at all. The state sets are built here rather than in a helper, so
+// that the lists are not copied.
+fn gl_run(g: Glob, text: List[Int]) -> (Bool, Bool) {
+  let size = g.ops.len()
+  var seen: List[Int] = []
+  for k in 0..<size {
+    seen.push(-1)
+  }
+  var states: List[Int] = []
+  var todo: List[Int] = [0]
+  var pos = 0
+  while true {
+    let at_end = pos >= text.len()
+    let hidden = not at_end and text[pos] == 46 and (pos == 0 or text[pos - 1] == 47)
+    // the states reachable without reading a character
+    states = []
+    while todo.len() > 0 {
+      let pc = todo[todo.len() - 1]
+      todo.pop()
+      if seen[pc] != pos {
+        seen[pc] = pos
+        let op = g.ops[pc]
+        if op == 4 {
+          for t in g.branches[g.args[pc]] {
+            todo.push(t)
+          }
+        } else if op == 5 {
+          todo.push(g.args[pc])
+        } else if op != 3 {
+          states.push(pc)
+        } else if not hidden {
+          states.push(pc)
+          todo.push(pc + 1)
+        }
+      }
+    }
+    if at_end { break }
+    let c = text[pos]
+    let wild = c != 47 and not hidden
+    for pc in states {
+      let op = g.ops[pc]
+      if op == 0 {
+        if g.args[pc] == c { todo.push(pc + 1) }
+      } else if op == 1 {
+        if wild { todo.push(pc + 1) }
+      } else if op == 2 {
+        if wild and gl_in_class(g.classes[g.args[pc]], c: c) { todo.push(pc + 1) }
+      } else if op == 3 {
+        if wild { todo.push(pc) }
+      }
+    }
+    if todo.is_empty() { return (false, false) }
+    pos += 1
+  }
+  var matched = false
+  var more = false
+  for pc in states {
+    if g.ops[pc] == 6 { matched = true } else { more = true }
+  }
+  (matched, more)
+}
+
+fn gl_join(dir: String, name: String) -> String = if dir.is_empty() {
+  name
+} else if dir.ends_with("/") {
+  dir + name
+} else {
+  dir + "/" + name
+}
+
+// Whether the directory `name` in `dir` is a link that must not be entered. A link that leaves
+// the directory holding it (to a parent, say) is refused by `under`; a link to that directory
+// itself shows by still being a directory when its name is repeated 30 times (so would a real
+// chain of 30 directories of one name).
+fn gl_linked(fs: FsRead, dir: String, name: String) -> Bool {
+  let here = fs.under(Path.from(if dir.is_empty() { "." } else { dir }))
+  match here.metadata(Path.from(name)) {
+    Err(FsEscapes(..)) => true
+    _ => match here.metadata(Path.from(name + ("/" + name).repeat(29))) {
+      Ok(info) => info.is_dir
+      Err(_) => false
+    }
+  }
+}
+
+// Every entry below `root` as a path relative to it; with `glob`, only the matching ones, and
+// only directories that can hold a match are read.
+fn gl_walk(fs: FsRead, root: String, glob: Option[Glob]) -> Result[List[String], FsError] {
+  var out: List[String] = []
+  // directories still to read, relative to the root, with their depth
+  var todo: List[(String, Int)] = [("", 0)]
+  var count = 0
+  while todo.len() > 0 {
+    let (rel, depth) = todo[todo.len() - 1]
+    todo.pop()
+    let full = if rel.is_empty() { root } else { gl_join(root, name: rel) }
+    let names = fs.list_dir(Path.from(if full.is_empty() { "." } else { full }))?
+    for name in names {
+      count += 1
+      if count > 100000 { return Err(FsOther(path: full, message: "more than 100000 entries")) }
+      let path = gl_join(rel, name: name)
+      var wanted = true
+      var deeper = true
+      match glob {
+        Some(g) => {
+          wanted = gl_run(g, text: path.codes()).0
+          deeper = gl_run(g, text: (path + "/").codes()).1
+        }
+        None => {}
+      }
+      if wanted { out.push(path) }
+      if deeper {
+        match fs.metadata(Path.from(gl_join(full, name: name))) {
+          Ok(info) => {
+            if info.is_dir and not gl_linked(fs, dir: full, name: name) {
+              if depth >= 64 {
+                return Err(FsOther(path: full, message: "directories deeper than 64"))
+              }
+              todo.push((path, depth + 1))
+            }
+          }
+          // a link to nothing or to itself, or gone since it was listed: not a directory
+          Err(_) => {}
+        }
+      }
+    }
+  }
+  Ok(out.sorted())
+}
+
+impl Glob {
+  // `*` any characters but `/`, `?` one of them, `[a-z]` and `[!a-z]` one of a set, `{a,b}` one
+  // of several patterns, `\x` the character `x`, and `**` as a whole segment any number of
+  // segments. No wildcard matches a `.` that begins a segment.
+  fn compile(pattern: String) -> Result[Glob, GlobError] = gl_compile(pattern)
+
+  // Whether the whole of `path` matches. The path is taken as written: `./a` is not `a`.
+  fn matches(self, path: String) -> Bool = gl_run(self, text: path.codes()).0
+
+  // The files and directories below `dir` that match, as paths relative to it, sorted.
+  fn expand(self, fs: FsRead, dir: Path) -> Result[List[String], FsError] {
+    gl_walk(fs, root: dir.value, glob: Some(self))
+  }
+
+  // Every file and directory below `dir`, hidden ones too, as paths relative to it, sorted.
+  // A linked directory is listed, and entered only when it lies within the directory that holds
+  // the link. More than 100000 entries or 64 levels are an error.
+  fn walk(fs: FsRead, dir: Path) -> Result[List[String], FsError] {
+    gl_walk(fs, root: dir.value, glob: None)
+  }
+}

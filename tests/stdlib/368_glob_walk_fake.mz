@@ -1,0 +1,49 @@
+// std.glob: `walk` and `expand` over an in-memory file system give sorted relative paths.
+// expect-output: Ok([".hidden", ".hidden/h.mz", "a-b", "a.mz", "src", "src/deep", "src/deep/er", "src/deep/er/z.mz", "src/m.mz", "src/n.txt"])
+// expect-output: Ok(["a.mz"])
+// expect-output: Ok(["a.mz", "src/deep/er/z.mz", "src/m.mz"])
+// expect-output: Ok(["src/m.mz", "src/n.txt"])
+// expect-output: Ok(["deep/er/z.mz", "m.mz"])
+// expect-output: Ok([".hidden/h.mz"])
+// expect-output: Ok([])
+// expect-output: true
+// expect-output: more than 100000 entries: false, deeper than 64: true
+import std.glob.{Glob}
+import std.fs.{Fs, FsRead, Path, FsError}
+
+fn expand(fs: Fs, pattern: String, dir: String) -> String {
+  match Glob.compile(pattern) {
+    Ok(g) => "${g.expand(fs.read_only(), dir: Path.from(dir))}"
+    Err(e) => e.message
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let fs = Fs.fake()
+  let _a = fs.create_dir_all(Path.from("p/src/deep/er"))
+  let _b = fs.create_dir_all(Path.from("p/.hidden"))
+  for f in ["p/a.mz", "p/a-b", "p/src/m.mz", "p/src/n.txt", "p/src/deep/er/z.mz", "p/.hidden/h.mz"] {
+    let _w = fs.write_text(Path.from(f), "x")
+  }
+  out.print_line("${Glob.walk(fs.read_only(), dir: Path.from("p"))}")
+  out.print_line(expand(fs, pattern: "*.mz", dir: "p"))
+  out.print_line(expand(fs, pattern: "**/*.mz", dir: "p"))
+  out.print_line(expand(fs, pattern: "src/*.{mz,txt}", dir: "p"))
+  out.print_line(expand(fs, pattern: "**/*.mz", dir: "p/src/"))
+  out.print_line(expand(fs, pattern: ".*/*", dir: "p"))
+  out.print_line(expand(fs, pattern: "nothing/**", dir: "p"))
+  out.print_line("${Glob.walk(fs.read_only(), dir: Path.from("missing")).is_err()}")
+  var deep = "d"
+  for i in 0..<70 {
+    deep = deep + "/d${i}"
+  }
+  let _d = fs.create_dir_all(Path.from("q/" + deep))
+  let message = match Glob.walk(fs.read_only(), dir: Path.from("q")) {
+    Ok(_) => ""
+    Err(e) => e.message()
+  }
+  out.print_line(
+    "more than 100000 entries: ${message.contains("100000")}, deeper than 64: ${message.contains("deeper than 64")}",
+  )
+}

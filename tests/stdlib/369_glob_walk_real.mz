@@ -1,0 +1,31 @@
+// std.glob on the real file system: links that would make a walk go round are listed and not
+// entered; a link to a directory beside it is followed. Works under target/.
+// expect-output: Ok(["a", "a/f", "a/self", "a/up", "alias", "alias/f", "alias/self", "alias/up", "knot", "root", "x", "x/to_a"])
+// expect-output: Ok(["a/f", "alias/f"])
+import std.glob.{Glob}
+import std.fs.{Fs, Path}
+import std.process.{Process}
+
+fn main(sys: System) -> Unit {
+  let fs = sys.fs
+  let dir = "../../target/test_glob_${sys.rng.int_in(0, 1000000000000)}"
+  let _a = fs.create_dir_all(Path.from(dir + "/a"))
+  let _b = fs.create_dir_all(Path.from(dir + "/x"))
+  let _c = fs.write_text(Path.from(dir + "/a/f"), "x")
+  // two links to their own directory, one to the parent, one to the root, one to a
+  // directory beside it, and one that goes sideways out of its own directory
+  let _d = sys.process.run(
+    "sh",
+    [
+      "-c",
+      "cd \"$0\" && ln -s . a/self && ln -s .. a/up && ln -s . root && ln -s a alias && ln -s ../a x/to_a && ln -s knot knot",
+      dir,
+    ],
+  )
+  sys.out.print_line("${Glob.walk(fs.read_only(), dir: Path.from(dir))}")
+  match Glob.compile("**/f") {
+    Ok(g) => sys.out.print_line("${g.expand(fs.read_only(), dir: Path.from(dir))}")
+    Err(e) => sys.out.print_line(e.message)
+  }
+  let _z = sys.process.run("rm", ["-rf", dir])
+}
