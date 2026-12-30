@@ -12,9 +12,9 @@ import web.params.{query_int, bearer_token}
 import web.reply.{WebError, reply, read_json, json_string}
 import web.session.{Sessions, Session}
 import web.static.{StaticFiles}
-import std.crypto.{Hmac, Crypto}
 import std.http.{Request, Response, HttpRouter}
 import std.json.{Json}
+import std.password.{Password}
 import std.path.{Path}
 import std.time.{Clock, Instant}
 
@@ -44,10 +44,8 @@ pub record Service {
   clock: Clock
   // Signs the API's tokens.
   token_key: Bytes
-  // A real service stores password hashes; `std` has no password hashing, so this demo keeps
-  // one password and compares MACs of it in constant time.
-  password_mac: Bytes
-  mac_key: Bytes
+  // The Argon2id hash of the one password of this demo. A real service stores a hash per user.
+  password_hash: String
   logins: RateLimiter
   api: RateLimiter
   registry: Registry
@@ -67,7 +65,6 @@ fn page() -> Fs {
 }
 
 pub fn new_service(tasks: Scope, clock: Clock, random: SecureRandom, password: String) -> Service {
-  let mac_key = random.bytes(32)
   let registry = Registry.start(tasks)
   // 5 tries a minute for an address, then 429.
   Service(
@@ -75,8 +72,7 @@ pub fn new_service(tasks: Scope, clock: Clock, random: SecureRandom, password: S
     store: tasks.start(NoteStore()),
     clock: clock,
     token_key: random.bytes(32),
-    password_mac: Hmac.sha256(mac_key, data: Bytes.from_text(password)),
-    mac_key: mac_key,
+    password_hash: Password.hash(password, random: random),
     logins: sliding_window(tasks, clock: clock, limit: 5, window: 1.minutes),
     api: token_bucket(tasks, clock: clock, capacity: 50, refill: 10, per: 1.seconds),
     registry: registry,
@@ -103,8 +99,8 @@ impl Service {
     let form = parse_form(req, limits: FormLimits.new())?
     let user = form.require("user")?
     let password = form.require("password")?
-    let mac = Hmac.sha256(self.mac_key, data: Bytes.from_text(password))
-    let right = Crypto.constant_time_eq(mac, b: self.password_mac)
+    // Verified for unknown users too, so that the time does not tell which names exist.
+    let right = Password.verify(password, hash: self.password_hash) == Ok(true)
     if not right or user != "alice" and user != "bob" {
       self.failed_logins.inc([])
       return Err(WebError(status: 401, message: "wrong user or password"))
