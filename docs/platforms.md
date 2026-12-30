@@ -13,7 +13,7 @@ had a passing run on a platform, the platform is listed as not yet confirmed.
 | Linux AArch64 | yes | yes | yes | yes | yes | full suite run here under qemu-user (see below); CI job `linux-aarch64` on an Arm runner |
 | macOS arm64 (Apple silicon) | expected | expected | expected (Homebrew LLVM) | expected (Homebrew LLVM and lld) | expected | `cargo clippy --target aarch64-apple-darwin` here (compiles, no link, no run); CI job `macos-arm64`, allowed to fail until it passes |
 | macOS x86-64 | expected | expected | expected | expected | expected | not checked; same code paths as Linux x86-64 and macOS arm64 |
-| Windows x86-64 | expected | no (see below) | no (refused) | expected | no (refused) | `cargo clippy --target x86_64-pc-windows-msvc` and a MinGW-w64 cross build and link of `mizan.exe` here, not run; CI job `windows-x86_64`, allowed to fail until it passes |
+| Windows x86-64 | expected | only programs without OS features (see below) | no (refused) | expected | no (refused) | `cargo clippy --target x86_64-pc-windows-msvc` and a MinGW-w64 cross build and link of `mizan.exe` here, not run; CI job `windows-x86_64`, allowed to fail until it passes |
 | Other Unix (FreeBSD, other architectures) | expected | expected (ucontext task switches) | no (refused on other architectures) | expected | no | not checked |
 
 "Expected" means the code has no known obstacle on that platform and compiles for it, but no test
@@ -117,19 +117,49 @@ ThreadSanitizer test passes with the routine and with `-DMZ_UCONTEXT`.
 - The interpreter, checker, verifier, formatter, language server and REPL (without line editing,
   which uses Linux termios) are plain Rust and build there. Random bytes for TLS and registry keys
   come from `BCryptGenRandom`.
-- Native builds are supported on Linux and macOS only. The C runtime compiles with MinGW-w64, and
-  programs without tasks may work, but spawning a task panics (there are no coroutines or threads
-  on Windows yet; Windows fibers would be the way), networking and TLS are not available (the
-  socket functions panic and TLS is rejected with `M1004`), and nothing has been run. The native
-  differential tests skip on Windows.
+- Paths: what Mizan writes into files (`mizan.lock`, package file lists) uses `/`, and programs may
+  use `/` everywhere. Diagnostics and other messages show a path as the system writes it, which can
+  mix `\` and `/`; they never show the `\\?\` prefix. Environment variable names are compared
+  without regard to case by `sys.env.get` (`Env.fake` compares them exactly), and `vars()` gives
+  each name as the system spells it (`Path`).
+- File system confinement (`fs.under`) refuses the Windows spellings of a way out; see
+  [stdlib.md](stdlib.md), "File systems".
+- TLS without `SSL_CERT_FILE` trusts the certificates of the `ROOT` system store (interpreter).
+- Native builds are supported on Linux and macOS only. On Windows the C backend compiles a
+  program that uses none of tasks, networking, TLS or the OS capabilities (`Fs` beyond
+  `FsRead.read_text`, `Env`, `Clock`, `Rng`, `SecureRandom`, `Process`, `Signals`, stdin, open
+  files); any of those is refused with `M1004` when the program is built. The differential test
+  skips there; `windows_native_builds` (tests/native.rs) builds a few programs.
 - The LLVM backend refuses to build (`mizan build --backend llvm` reports that it needs the SysV
   x86-64 or AAPCS64 convention): the bridge passes the 16-byte runtime value in two registers,
   which Windows x64 does not.
 - Interpreter FFI is refused at the call: there is no `dlopen`, and the Windows x64 convention
   numbers integer and floating-point argument registers together, which the trampolines do not.
-- TLS has no system bundle file: set `SSL_CERT_FILE` to a PEM bundle.
-- Several stdlib test programs start Unix commands (`echo`, `sh`), so the stdlib suite is expected
-  to fail there until those programs are made portable or skipped.
+- Test programs that need Unix (`sh`, `ln`, errno texts) carry `// only: unix`; package
+  scenarios run what follows `# only: unix below` on Unix only.
+
+### A full Windows port of native builds (not started)
+
+The work is in the C runtime (`crates/mizan-codegen-c/src`, sizes in lines); in order:
+
+1. `conc.c` (2000), `runtime.c` (2600): tasks on fibers (`CreateFiberEx`, `SwitchToFiber`, with
+   `FIBER_FLAG_FLOAT_SWITCH`) instead of the assembly switch, which follows the SysV and AAPCS64
+   conventions; `SRWLOCK`, `CONDITION_VARIABLE` and `_beginthreadex` behind the `pthread_*` calls;
+   `WSAPoll` for `poll`/`epoll`, with a loopback socket pair where a pipe wakes it. `WSAPoll` first:
+   IOCP is completion-based and would change the scheduler's model.
+2. `net.c` (900), `tls.c` (400): Winsock (`WSAStartup`, `closesocket`, `ioctlsocket`,
+   `WSAGetLastError` and its messages, `recv`/`send` for `read`/`write`), and UDP truncation and
+   `WSAECONNRESET` as the interpreter handles them. `mizan-codegen-c/build.rs` must build the
+   `mizan-tls` library there, and `lib.rs` link `ws2_32`, `bcrypt` and `crypt32`.
+3. `os.c` (1300), `file.c` (400): the largest part, mostly new code: `CreateProcessW` with
+   argument quoting, the `W` file functions from UTF-8, `LockFileEx`, `FlushFileBuffers`,
+   `SetConsoleCtrlHandler`. Confinement needs the name rules above and
+   `GetFinalPathNameByHandleW`, with their own tests.
+4. `main` must read the arguments with `wmain` to get them as UTF-8. `crypto.c` and `std.c` are
+   plain C and should not change.
+
+Separately, the interpreter's `iowait.rs` has no `poll` outside Unix and retries every millisecond;
+`WSAPoll` would replace that.
 
 ### LLVM target
 

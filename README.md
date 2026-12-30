@@ -570,7 +570,7 @@ Unknown notifications are ignored, unknown requests get MethodNotFound, and malf
 ParseError response while the server keeps serving. While a buffer does not parse, hover, definition,
 references and rename answer from the last analysis that type-checked. Not yet: incremental re-checking (every
 change re-checks the file or project),
-`file://` URIs with Windows drive letters, and fields or methods of built-in types in completion.
+and fields or methods of built-in types in completion.
 
 ## Packages in pkg/
 
@@ -613,7 +613,7 @@ Each folder of [pkg/](pkg) is a package (a project with `mizan.toml`) that a pro
 | Backends | `mizan build` through C (default), through LLVM IR (`--backend llvm`, similar speed), and to `wasm32-wasi` (own freestanding libc, no wasi-libc; files through preopened directories; tasks, channels and actors through WebAssembly stack switching, `wasmtime run -W stack-switching=y`); networking, TLS and FFI in the C and LLVM backends; each checked against the interpreter by a differential test over every conformance, stdlib and example program ([docs/native.md](docs/native.md), [docs/llvm.md](docs/llvm.md), [docs/wasm.md](docs/wasm.md)) | LLVM: some generic-impl methods and `From` in `?` (`M1300`); wasm: networking (`M1205`), threads, `CStr`/`Ptr` across imports (`M1203`); debug info |
 | FFI | `@trusted` modules, `foreign "C"` blocks with assumed contracts checked at run time, `Ptr[T]`/`CStr`/C numeric types, sized integers as `int8_t`..`uint64_t`, `Foreign` capability, `@export("C")` and `mizan build --lib`, `mizan audit` ([docs/ffi.md](docs/ffi.md)); in the C and LLVM backends; on wasm32-wasi foreign functions over numeric types are imports from another wasm module | `CStr`/`Ptr` across wasm imports, out-params, structs, callbacks, variadics, more than 6 integer or 8 double arguments, WIT, `bindgen` |
 | Tooling | `mizan run`, `check`, `test`, `prove`, `fmt`, `new`, `expand`, `build`, `repl` (line editing, history, completion; [docs/repl.md](docs/repl.md)), `lsp` (see [Language server](#language-server-mizan-lsp)), `pkg`, `registry`, `audit`; human and JSON diagnostics | Incremental re-checking in the language server, completion of built-in types' members, breaking long binary expressions in `mizan fmt` |
-| Platforms | Linux x86-64 (every suite run natively) and Linux AArch64 (every suite run under qemu-user, `tools/test-aarch64-qemu.sh`); task switches by a small assembly routine on x86-64 and AArch64; the LLVM module takes clang's target triple and data layout; compile checks for macOS arm64 and Windows x86-64; CI for Linux x86-64 and AArch64, macOS and Windows ([docs/platforms.md](docs/platforms.md)) | A passing run on macOS and Windows (their CI jobs may fail for now); native builds, the LLVM backend and interpreter FFI on Windows; reading the macOS keychain or the Windows certificate store; other architectures |
+| Platforms | Linux x86-64 (every suite run natively) and Linux AArch64 (every suite run under qemu-user, `tools/test-aarch64-qemu.sh`); task switches by a small assembly routine on x86-64 and AArch64; the LLVM module takes clang's target triple and data layout; compile checks for macOS arm64 and Windows x86-64; CI for Linux x86-64 and AArch64, macOS and Windows ([docs/platforms.md](docs/platforms.md)) | A passing run on macOS and Windows (their CI jobs may fail for now); native builds, the LLVM backend and interpreter FFI on Windows; reading the macOS keychain; other architectures |
 
 ### Diagnostic code ranges
 
