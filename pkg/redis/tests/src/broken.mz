@@ -1,0 +1,112 @@
+// Failures a real server does not produce on demand, from a scripted one on the loopback.
+module broken
+
+import check.{Checks}
+import redis.client.{Redis, RedisConfig, Pipeline}
+import redis.error.{RedisError}
+import std.net.{Net, NetError, TcpListener, TcpStream}
+
+// Accepts one connection, reads one command, sends `answer`, then stays silent or closes.
+fn serve(l: TcpListener, answer: String, hang: Bool, done: Receiver[Bool]) -> Result[Unit, NetError] {
+  let c = l.accept()?
+  let _ = c.read(4096)?
+  c.write_text(answer)?
+  if hang { let _ = done.recv() }
+  c.close()
+  Ok(())
+}
+
+// The code of the failure of a GET, then of the command after it.
+fn attempt(net: Net, answer: String, hang: Bool) -> String {
+  let l = match net.listen("127.0.0.1:0") {
+    Ok(l) => l
+    Err(e) => return e.message()
+  }
+  let config = RedisConfig.new("127.0.0.1") with { port: l.port(), timeout: 200.millis }
+  scope(deadline: 20.seconds) { s =>
+    let (done_tx, done_rx) = channel[Bool](capacity: 1)
+    let server = s.spawn(fn() => serve(l, answer: answer, hang: hang, done: done_rx))
+    let result = two_gets(net, config: config)
+    done_tx.send(true)
+    let _ = server.join()
+    result
+  }
+}
+
+fn two_gets(net: Net, config: RedisConfig) -> String {
+  var r = match Redis.connect(net, config: config) {
+    Ok(r) => r
+    Err(e) => return e.message()
+  }
+  let first = match r.get("k") {
+    Ok(v) => "ok ${v}"
+    Err(e) => e.code()
+  }
+  let second = match r.get("k") {
+    Ok(v) => "ok ${v}"
+    Err(e) => e.code()
+  }
+  "${first}, ${second}, clean ${r.is_clean()}"
+}
+
+pub fn run_broken(out: Out, net: Net) -> Unit {
+  var t = Checks(out: out, passed: 0, failed: 0)
+  let after = ", redis.broken, clean false"
+  t.eq(
+    attempt(net, answer: "$10\r\nabc", hang: true),
+    want: "redis.timeout" + after,
+    what: "timeout inside a reply",
+  )
+  t.eq(attempt(net, answer: "", hang: true), want: "redis.timeout" + after, what: "no reply")
+  t.eq(
+    attempt(net, answer: "$10\r\nabc", hang: false),
+    want: "redis.net" + after,
+    what: "closed inside a reply",
+  )
+  t.eq(
+    attempt(net, answer: "nonsense\r\n", hang: true),
+    want: "redis.protocol" + after,
+    what: "not the protocol",
+  )
+  t.eq(
+    attempt(net, answer: "+a\r\n+b\r\n", hang: true),
+    want: "redis.protocol" + after,
+    what: "a reply too many",
+  )
+  t.eq(
+    attempt(net, answer: "*9999999999\r\n", hang: true),
+    want: "redis.limit" + after,
+    what: "a huge array",
+  )
+
+  // An error reply leaves the connection in use.
+  let l = net.listen("127.0.0.1:0")
+  match l {
+    Ok(l) => {
+      let config = RedisConfig.new("127.0.0.1") with { port: l.port(), timeout: 200.millis }
+      let got = scope(deadline: 20.seconds) { s =>
+        let (done_tx, done_rx) = channel[Bool](capacity: 1)
+        let server = s.spawn(fn() => serve(l, answer: "-ERR no\r\n", hang: true, done: done_rx))
+        let result = one_error(net, config: config)
+        done_tx.send(true)
+        let _ = server.join()
+        result
+      }
+      t.eq(got, want: "redis.server Some(\"ERR\") ERR no, clean true", what: "error reply")
+    }
+    Err(e) => t.that(false, what: e.message())
+  }
+  t.done("broken")
+}
+
+fn one_error(net: Net, config: RedisConfig) -> String {
+  var r = match Redis.connect(net, config: config) {
+    Ok(r) => r
+    Err(e) => return e.message()
+  }
+  let first = match r.get("k") {
+    Ok(v) => "ok ${v}"
+    Err(e) => "${e.code()} ${e.server_kind()} ${e.message()}"
+  }
+  "${first}, clean ${r.is_clean()}"
+}

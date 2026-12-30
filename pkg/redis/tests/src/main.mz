@@ -1,0 +1,24 @@
+// The tests of pkg/redis. Without MIZAN_TEST_REDIS only those that need no server run.
+//
+//   MIZAN_TEST_REDIS=redis://127.0.0.1:56379 mizan run pkg/redis/tests
+//
+// For TLS also MIZAN_TEST_REDIS_TLS=rediss://127.0.0.1:56380 and, for a private certificate
+// authority, MIZAN_TEST_REDIS_CA=<pem file>. Run `mizan pkg lock pkg/redis/tests` first.
+module main
+
+import parser.{run_parser}
+import broken.{run_broken}
+import server.{run_server}
+
+fn main(sys: System) {
+  run_parser(sys.out)
+  run_broken(sys.out, net: sys.net.only("127.0.0.1"))
+  match sys.env.get("MIZAN_TEST_REDIS") {
+    Some(url) => run_server(sys, url: url, ca_file: None, name: "server")
+    None => sys.out.print_line("server: skipped, set MIZAN_TEST_REDIS to run these tests")
+  }
+  match sys.env.get("MIZAN_TEST_REDIS_TLS") {
+    Some(url) => run_server(sys, url: url, ca_file: sys.env.get("MIZAN_TEST_REDIS_CA"), name: "tls")
+    None => sys.out.print_line("tls: skipped, set MIZAN_TEST_REDIS_TLS to run these tests")
+  }
+}

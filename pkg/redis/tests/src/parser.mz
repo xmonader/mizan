@@ -1,0 +1,299 @@
+// The protocol parser and the URL, without a server.
+module parser
+
+import check.{Checks}
+import redis.resp.{Reply, RespParser, RespLimits, resp_command}
+import redis.client.{RedisConfig, redis_words}
+import redis.error.{RedisError}
+import std.rand.{Rng}
+
+fn b(s: String) -> Bytes = Bytes.from_text(s)
+
+fn show(r: Reply) -> String = match r {
+  ReplyStatus(text: t) => "+" + t
+  ReplyError(text: t) => "-" + t
+  ReplyInt(n: n) => ":${n}"
+  ReplyBulk(data: d) => "$" + d.to_text_lossy()
+  ReplyNull => "nil"
+  ReplyArray(items: xs) => "[" + show_all(xs) + "]"
+  ReplyDouble(x: x) => ",${x}"
+  ReplyBool(b: v) => "#${v}"
+  ReplyBigNumber(digits: d) => "(" + d
+  ReplyVerbatim(format: f, data: d) => "=" + f + ":" + d.to_text_lossy()
+  ReplyMap(entries: es) => "%{" + es.map(fn(e) => show(e.0) + " " + show(e.1)).join(", ") + "}"
+  ReplySet(items: xs) => "~[" + show_all(xs) + "]"
+  ReplyPush(items: xs) => ">[" + show_all(xs) + "]"
+}
+
+fn show_all(xs: List[Reply]) -> String {
+  var out: List[String] = []
+  for x in xs {
+    out.push(show(x))
+  }
+  out.join(", ")
+}
+
+// Every reply in `data`, fed `step` bytes at a time.
+fn parse(data: Bytes, step: Int, limits: RespLimits) -> String {
+  var p = RespParser.new(limits)
+  var out: List[String] = []
+  var at = 0
+  while true {
+    match p.next() {
+      Ok(found) => match found {
+        Some(r) => out.push(show(r))
+        None => {
+          if at >= data.len() { break }
+          let end = (at + step).min(data.len())
+          p.feed(data.slice(at, end))
+          at = end
+        }
+      }
+      Err(e) => {
+        out.push("!" + e.code())
+        break
+      }
+    }
+  }
+  if p.pending() and not out.any(fn(s) => s.starts_with("!")) { out.push("...") }
+  out.join(" ")
+}
+
+fn good(inout t: Checks, wire: String, want: String) -> Unit {
+  let data = b(wire)
+  for step in [1, 2, 3, 7, 4096] {
+    t.eq(
+      parse(data, step: step, limits: RespLimits.default()),
+      want: want,
+      what: "parse ${wire.len()} chars by ${step}: ${want}",
+    )
+  }
+}
+
+fn bad(inout t: Checks, wire: String, code: String, limits: RespLimits) -> Unit {
+  for step in [1, 4096] {
+    let got = parse(b(wire), step: step, limits: limits)
+    t.that(got.ends_with("!" + code), what: "${wire.len() } chars, wanted ${code}, got ${got}")
+  }
+}
+
+pub fn run_parser(out: Out) -> Unit {
+  var t = Checks(out: out, passed: 0, failed: 0)
+  let d = RespLimits.default()
+
+  good(inout t, wire: "+OK\r\n", want: "+OK")
+  good(inout t, wire: "+\r\n", want: "+")
+  good(inout t, wire: "-ERR no such thing\r\n", want: "-ERR no such thing")
+  good(inout t, wire: ":0\r\n:-12\r\n:+7\r\n", want: ":0 :-12 :7")
+  good(
+    inout t,
+    wire: ":9223372036854775807\r\n:-9223372036854775808\r\n",
+    want: ":9223372036854775807 :-9223372036854775808",
+  )
+  good(inout t, wire: "$5\r\nhello\r\n$0\r\n\r\n$-1\r\n", want: "$hello $ nil")
+  good(inout t, wire: "$6\r\na\r\n+OK\r\n", want: "$a\r\n+OK")
+  good(inout t, wire: "*0\r\n*-1\r\n", want: "[] nil")
+  good(inout t, wire: "*3\r\n:1\r\n*2\r\n+a\r\n$1\r\nb\r\n*0\r\n", want: "[:1, [+a, $b], []]")
+  // RESP3
+  good(inout t, wire: "_\r\n#t\r\n#f\r\n", want: "nil #true #false")
+  good(
+    inout t,
+    wire: ",1.5\r\n,10\r\n,inf\r\n,-inf\r\n,nan\r\n",
+    want: ",1.5 ,10.0 ,inf ,-inf ,NaN",
+  )
+  good(
+    inout t,
+    wire: "(3492890328409238509324850943850943825024385\r\n(-1\r\n",
+    want: "(3492890328409238509324850943850943825024385 (-1",
+  )
+  good(inout t, wire: "=15\r\ntxt:Some string\r\n", want: "=txt:Some string")
+  good(inout t, wire: "!21\r\nSYNTAX invalid syntax\r\n", want: "-SYNTAX invalid syntax")
+  good(
+    inout t,
+    wire: "%2\r\n+first\r\n:1\r\n+second\r\n*1\r\n%0\r\n",
+    want: "%{+first :1, +second [%{}]}",
+  )
+  good(
+    inout t,
+    wire: "~2\r\n+a\r\n+b\r\n>3\r\n+message\r\n+c\r\n+hi\r\n",
+    want: "~[+a, +b] >[+message, +c, +hi]",
+  )
+  // An attribute describes the value after it and is dropped, at the top and inside.
+  good(inout t, wire: "|1\r\n+ttl\r\n:3600\r\n+OK\r\n", want: "+OK")
+  good(inout t, wire: "*3\r\n:1\r\n:2\r\n|1\r\n+a\r\n:0\r\n:3\r\n", want: "[:1, :2, :3]")
+  good(inout t, wire: "|0\r\n:5\r\n", want: ":5")
+  // Unfinished replies give nothing.
+  good(inout t, wire: "*2\r\n:1\r\n", want: "...")
+  good(inout t, wire: "$5\r\nhel", want: "...")
+  good(inout t, wire: "+OK\r", want: "...")
+
+  for wire in [
+    "?x\r\n",
+    "\r\n",
+    "+OK\n",
+    "+a\rb\r\n",
+    "$abc\r\n",
+    "$-2\r\n",
+    "$3\r\nabcd\r\n",
+    "$\r\n",
+    ":\r\n",
+    ":12a\r\n",
+    ":1.5\r\n",
+    ":9223372036854775808\r\n",
+    ":99999999999999999999999\r\n",
+    ":-\r\n",
+    "*-2\r\n",
+    "*x\r\n",
+    "%-1\r\n",
+    "~-1\r\n",
+    "#x\r\n",
+    "#\r\n",
+    "_x\r\n",
+    ",abc\r\n",
+    ",\r\n",
+    "(12x\r\n",
+    "(\r\n",
+    "=3\r\nabc\r\n",
+    "=4\r\nabcd\r\n",
+    "!-1\r\n",
+    "$?\r\n",
+    "*?\r\n",
+    "*1\r\n?\r\n",
+    "+OK\r\n@\r\n",
+  ] {
+    bad(inout t, wire: wire, code: "redis.protocol", limits: d)
+  }
+
+  // Limits, refused from the declared size before anything is collected.
+  bad(inout t, wire: "$999999999999\r\n", code: "redis.limit", limits: d)
+  bad(inout t, wire: "*999999999999\r\n", code: "redis.limit", limits: d)
+  bad(inout t, wire: "%600000\r\n", code: "redis.limit", limits: d)
+  bad(inout t, wire: "*1\r\n".repeat(100000), code: "redis.limit", limits: d)
+  bad(inout t, wire: "+" + "a".repeat(70000), code: "redis.limit", limits: d)
+  bad(inout t, wire: "+" + "a".repeat(70000) + "\r\n", code: "redis.limit", limits: d)
+  bad(inout t, wire: "|0\r\n".repeat(200), code: "redis.limit", limits: d with { max_items: 100 })
+  bad(
+    inout t,
+    wire: "*3\r\n*3\r\n:1\r\n:1\r\n:1\r\n*3\r\n:1\r\n:1\r\n:1\r\n*3\r\n",
+    code: "redis.limit",
+    limits: d with { max_items: 10 },
+  )
+  bad(
+    inout t,
+    wire: "*3\r\n$40\r\n" + "x".repeat(40) + "\r\n$40\r\n" + "x".repeat(40) + "\r\n$40\r\n",
+    code: "redis.limit",
+    limits: d with { max_reply: 100 },
+  )
+  bad(inout t, wire: "$11\r\n", code: "redis.limit", limits: d with { max_bulk: 10 })
+  bad(
+    inout t,
+    wire: "*1\r\n*1\r\n*1\r\n:1\r\n",
+    code: "redis.limit",
+    limits: d with { max_depth: 2 },
+  )
+  t.eq(
+    parse(b("*1\r\n*1\r\n:1\r\n:2\r\n"), step: 1, limits: d with { max_depth: 2 }),
+    want: "[[:1]] :2",
+    what: "depth at the limit",
+  )
+  // The counts start again with each reply.
+  t.eq(
+    parse(b("*2\r\n:1\r\n:2\r\n".repeat(3)), step: 5, limits: d with { max_items: 3 }),
+    want: "[:1, :2] [:1, :2] [:1, :2]",
+    what: "count per reply",
+  )
+
+  // A large reply, in pieces: time is linear.
+  var big = b("*200000\r\n")
+  for i in 0..<200000 {
+    big.append(b(":1\r\n"))
+  }
+  var p = RespParser.new(d)
+  var at = 0
+  var length = 0
+  while at < big.len() {
+    p.feed(big.slice(at, (at + 1000).min(big.len())))
+    at += 1000
+    match p.next() {
+      Ok(found) => match found {
+        Some(r) => { length = r.items().map(fn(xs) => xs.len()).or(-1) }
+        None => {}
+      }
+      Err(e) => t.that(false, what: e.message())
+    }
+  }
+  t.eq(length, want: 200000, what: "large array")
+
+  // Noise gives replies or errors, never a panic.
+  let rng = Rng.seeded(7)
+  let alphabet = b("+-:$*_#,(=!%~>|0123456789\r\n\r\n\r\n abtfinx?")
+  var errors = 0
+  for _ in 0..<3000 {
+    var noise = Bytes.empty()
+    for _ in 0..<rng.int_in(1, 60) {
+      noise.push(alphabet[rng.int_in(0, alphabet.len() - 1)])
+    }
+    let whole = parse(noise, step: 4096, limits: d)
+    let pieces = parse(noise, step: rng.int_in(1, 5), limits: d)
+    if whole != pieces { errors += 1 }
+  }
+  t.eq(errors, want: 0, what: "noise parses the same in pieces")
+
+  var out_bytes = Bytes.empty()
+  resp_command(inout out_bytes, args: redis_words(["SET", "k", ""]))
+  t.eq(out_bytes, want: b("*3\r\n\$3\r\nSET\r\n\$1\r\nk\r\n\$0\r\n\r\n"), what: "encode")
+
+  urls(inout t)
+  t.done("parser")
+}
+
+fn urls(inout t: Checks) -> Unit {
+  match RedisConfig.parse("redis://localhost") {
+    Ok(c) => {
+      t.eq((c.host, c.port, c.db, c.protocol), want: ("localhost", 6379, 0, 2), what: "defaults")
+      t.that(c.password == None and c.username == None and c.tls.is_none(), what: "no auth, no tls")
+    }
+    Err(e) => t.that(false, what: e.message())
+  }
+  match RedisConfig.parse("rediss://al%40ice:p%3Aa%2Fs%40s@[::1]:7000/3?protocol=3") {
+    Ok(c) => {
+      t.eq((c.host, c.port, c.db, c.protocol), want: ("::1", 7000, 3, 3), what: "all parts")
+      t.eq(
+        (c.username, c.password),
+        want: (Some("al@ice"), Some("p:a/s@s")),
+        what: "decoded user info",
+      )
+      t.that(c.tls.is_some(), what: "rediss is TLS")
+    }
+    Err(e) => t.that(false, what: e.message())
+  }
+  match RedisConfig.parse("redis://:secret@h/") {
+    Ok(c) => t.eq((c.username, c.password), want: (None, Some("secret")), what: "password alone")
+    Err(e) => t.that(false, what: e.message())
+  }
+  for url in [
+    "http://h",
+    "redis://",
+    "redis:h",
+    "redis://secret@h",
+    "redis://h:0",
+    "redis://h:70000",
+    "redis://h/x",
+    "redis://h/1/2",
+    "redis://h/-1",
+    "redis://h?protocol=4",
+    "redis://h?db=1",
+    "redis://h#x",
+    "redis://:a b@h",
+    "redis://u:%ff@h",
+  ] {
+    match RedisConfig.parse(url) {
+      Ok(_) => t.that(false, what: "accepted " + url)
+      Err(e) => t.eq(e.code(), want: "redis.bad_url", what: url)
+    }
+  }
+  match RedisConfig.parse("redis://:hunter2@h/nope") {
+    Ok(_) => t.that(false, what: "accepted a bad database")
+    Err(e) => t.that(not e.message().contains("hunter2"), what: "the password is in the error")
+  }
+}

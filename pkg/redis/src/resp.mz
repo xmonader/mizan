@@ -1,0 +1,361 @@
+// redis.resp: the wire protocol, RESP2 and RESP3. `RespParser` takes the bytes as they come and
+// gives whole replies; it keeps its own stack, so nesting uses no recursion, and refuses a reply
+// over its limits before collecting it.
+module resp
+
+import error.{RedisError}
+
+pub enum Reply {
+  // `+OK`
+  ReplyStatus(text: String)
+  ReplyError(text: String)
+  ReplyInt(n: Int)
+  ReplyBulk(data: Bytes)
+  // RESP2 null strings and arrays, and the RESP3 null.
+  ReplyNull
+  ReplyArray(items: List[Reply])
+  // The rest is RESP3 only.
+  ReplyDouble(x: Float64)
+  ReplyBool(b: Bool)
+  ReplyBigNumber(digits: String)
+  ReplyVerbatim(format: String, data: Bytes)
+  ReplyMap(entries: List[(Reply, Reply)])
+  ReplySet(items: List[Reply])
+  // Sent by the server on its own: a published message, for one.
+  ReplyPush(items: List[Reply])
+}
+
+impl Reply {
+  pub fn kind(self) -> String = match self {
+    ReplyStatus(..) => "status"
+    ReplyError(..) => "error"
+    ReplyInt(..) => "integer"
+    ReplyBulk(..) => "string"
+    ReplyNull => "null"
+    ReplyArray(..) => "array"
+    ReplyDouble(..) => "double"
+    ReplyBool(..) => "boolean"
+    ReplyBigNumber(..) => "big number"
+    ReplyVerbatim(..) => "verbatim string"
+    ReplyMap(..) => "map"
+    ReplySet(..) => "set"
+    ReplyPush(..) => "push"
+  }
+
+  // The bytes of a string reply of any kind.
+  pub fn bytes(self) -> Option[Bytes] = match self {
+    ReplyBulk(data: d) => Some(d)
+    ReplyVerbatim(data: d, ..) => Some(d)
+    ReplyStatus(text: t) => Some(Bytes.from_text(t))
+    _ => None
+  }
+
+  // The items of an array, set or push.
+  pub fn items(self) -> Option[List[Reply]] = match self {
+    ReplyArray(items: xs) => Some(xs)
+    ReplySet(items: xs) => Some(xs)
+    ReplyPush(items: xs) => Some(xs)
+    _ => None
+  }
+
+  pub fn int(self) -> Option[Int] = match self {
+    ReplyInt(n: n) => Some(n)
+    _ => None
+  }
+}
+
+pub record RespLimits {
+  // Bytes in one string.
+  max_bulk: Int
+  // Values in one reply, at all depths together.
+  max_items: Int
+  // Aggregates inside one another.
+  max_depth: Int
+  // Bytes in one line: a status, an error, a number.
+  max_line: Int
+  // Bytes in one reply, everything counted.
+  max_reply: Int
+}
+
+impl RespLimits {
+  pub fn default() -> RespLimits = RespLimits(
+    max_bulk: 64 * 1024 * 1024,
+    max_items: 1000000,
+    max_depth: 32,
+    max_line: 65536,
+    max_reply: 256 * 1024 * 1024,
+  )
+}
+
+// An aggregate that still misses values.
+record RespFrame {
+  // The type byte: `*`, `%`, `~`, `>` or `|`.
+  kind: Int
+  want: Int
+  items: List[Reply]
+}
+
+enum RespStep {
+  RespMore
+  RespOpened
+  RespValue(value: Reply)
+}
+
+pub record RespParser {
+  limits: RespLimits
+  buf: Bytes
+  // The first byte not yet used, and how far the end of its line was looked for.
+  pos: Int
+  scan: Int
+  frames: List[RespFrame]
+  // Values and bytes of the reply being read.
+  count: Int
+  used: Int
+}
+
+fn resp_bad(message: String) -> RedisError = RedisProtocol(message: message)
+
+// `[+-]digits` that fit an `Int`.
+fn resp_int(text: Bytes) -> Result[Int, RedisError] {
+  let n = text.len()
+  var i = 0
+  if n > 0 and (text[0] == 45 or text[0] == 43) { i = 1 }
+  if i == n or n > 20 { return Err(resp_bad("not a number")) }
+  while i < n {
+    if text[i] < 48 or text[i] > 57 { return Err(resp_bad("not a number")) }
+    i += 1
+  }
+  let digits = if text[0] == 43 { text.skip(1) } else { text }
+  match Int.parse(digits.to_text_lossy()) {
+    Ok(v) => Ok(v)
+    Err(_) => Err(resp_bad("number out of range"))
+  }
+}
+
+pub fn resp_double(text: String) -> Option[Float64] {
+  if text == "inf" or text == "+inf" { return Some(1.0 / 0.0) }
+  if text == "-inf" { return Some(-1.0 / 0.0) }
+  if text == "nan" or text == "-nan" { return Some(0.0 / 0.0) }
+  match Float64.parse(text) {
+    Ok(x) => Some(x)
+    Err(_) => None
+  }
+}
+
+fn resp_close(frame: RespFrame) -> Reply {
+  if frame.kind == 42 { return ReplyArray(items: frame.items) }
+  if frame.kind == 126 { return ReplySet(items: frame.items) }
+  if frame.kind == 62 { return ReplyPush(items: frame.items) }
+  var entries: List[(Reply, Reply)] = []
+  var i = 0
+  while i + 1 < frame.items.len() {
+    entries.push((frame.items[i], frame.items[i + 1]))
+    i += 2
+  }
+  ReplyMap(entries: entries)
+}
+
+impl RespParser {
+  pub fn new(limits: RespLimits) -> RespParser = RespParser(
+    limits: limits,
+    buf: Bytes.empty(),
+    pos: 0,
+    scan: 0,
+    frames: [],
+    count: 0,
+    used: 0,
+  )
+
+  pub fn feed(inout self, data: Bytes) -> Unit {
+    if self.pos == self.buf.len() {
+      self.buf = data
+      self.pos = 0
+      self.scan = 0
+      return
+    }
+    if self.pos > 0 {
+      self.buf = self.buf.skip(self.pos)
+      self.scan = if self.scan > self.pos { self.scan - self.pos } else { 0 }
+      self.pos = 0
+    }
+    self.buf.append(data)
+  }
+
+  // Whether bytes or half a reply are left over.
+  pub fn pending(self) -> Bool = self.pos < self.buf.len() or not self.frames.is_empty()
+
+  // The next whole reply, or `None` until more is fed. After an error the parser is of no
+  // further use: where the next reply starts is not known.
+  pub fn next(inout self) -> Result[Option[Reply], RedisError] {
+    while true {
+      var value = ReplyNull
+      match self.step()? {
+        RespMore => return Ok(None)
+        RespOpened => continue
+        RespValue(value: v) => { value = v }
+      }
+      // Put the value where it belongs; each aggregate it completes is a value in turn.
+      while true {
+        var frame = match self.frames.pop() {
+          Some(f) => f
+          None => {
+            self.count = 0
+            self.used = 0
+            return Ok(Some(value))
+          }
+        }
+        frame.items.push(value)
+        if frame.items.len() < frame.want {
+          self.frames.push(frame)
+          break
+        }
+        // An attribute only describes the value that follows it, and is dropped.
+        if frame.kind == 124 { break }
+        value = resp_close(frame)
+      }
+    }
+    Ok(None)
+  }
+
+  // The index of the `\n` that ends the line at `pos`.
+  fn line_end(inout self) -> Result[Option[Int], RedisError] {
+    let len = self.buf.len()
+    var i = if self.scan > self.pos { self.scan } else { self.pos }
+    while i < len and self.buf[i] != 10 {
+      i += 1
+    }
+    self.scan = i
+    if i - self.pos >= self.limits.max_line {
+      return Err(RedisLimit(what: "line", limit: self.limits.max_line))
+    }
+    if i == len { return Ok(None) }
+    if i - self.pos < 2 or self.buf[i - 1] != 13 { return Err(resp_bad("line not ended by CRLF")) }
+    Ok(Some(i))
+  }
+
+  // Counts `items` more values and `bytes` more bytes against the limits.
+  fn charge(inout self, items: Int, bytes: Int) -> Result[Unit, RedisError] {
+    self.count += items
+    self.used += bytes
+    if self.count > self.limits.max_items {
+      return Err(RedisLimit(what: "number of values", limit: self.limits.max_items))
+    }
+    if self.used > self.limits.max_reply {
+      return Err(RedisLimit(what: "reply size", limit: self.limits.max_reply))
+    }
+    Ok(())
+  }
+
+  fn step(inout self) -> Result[RespStep, RedisError] {
+    if self.pos >= self.buf.len() { return Ok(RespMore) }
+    let kind = self.buf[self.pos]
+    let end = match self.line_end()? {
+      Some(e) => e
+      None => return Ok(RespMore)
+    }
+    let body = self.buf.slice(self.pos + 1, end - 1)
+    if body.index_of(Bytes.from_text("\r")) != None { return Err(resp_bad("CR inside a line")) }
+    let after = end + 1
+    let header = after - self.pos
+    // Strings with a length: `$`, `=` (verbatim) and `!` (error).
+    if kind == 36 or kind == 61 or kind == 33 {
+      let n = resp_int(body)?
+      if n == -1 and kind == 36 {
+        self.charge(1, bytes: header)?
+        self.pos = after
+        return Ok(RespValue(value: ReplyNull))
+      }
+      if n < 0 { return Err(resp_bad("negative string length")) }
+      if n > self.limits.max_bulk {
+        return Err(RedisLimit(what: "string size", limit: self.limits.max_bulk))
+      }
+      if self.buf.len() - after < n + 2 {
+        if self.used + header + n > self.limits.max_reply {
+          return Err(RedisLimit(what: "reply size", limit: self.limits.max_reply))
+        }
+        self.scan = end
+        return Ok(RespMore)
+      }
+      if self.buf[after + n] != 13 or self.buf[after + n + 1] != 10 {
+        return Err(resp_bad("string not ended by CRLF"))
+      }
+      self.charge(1, bytes: header + n + 2)?
+      let data = self.buf.slice(after, after + n)
+      self.pos = after + n + 2
+      if kind == 36 { return Ok(RespValue(value: ReplyBulk(data: data))) }
+      if kind == 33 { return Ok(RespValue(value: ReplyError(text: data.to_text_lossy()))) }
+      if n < 4 or data[3] != 58 { return Err(resp_bad("verbatim string without a format")) }
+      return Ok(
+        RespValue(value: ReplyVerbatim(format: data.take(3).to_text_lossy(), data: data.skip(4))),
+      )
+    }
+    // Aggregates: `*`, `~`, `>`, and the pairs `%` and `|`.
+    if kind == 42 or kind == 126 or kind == 62 or kind == 37 or kind == 124 {
+      let n = resp_int(body)?
+      if n == -1 and kind == 42 {
+        self.charge(1, bytes: header)?
+        self.pos = after
+        return Ok(RespValue(value: ReplyNull))
+      }
+      if n < 0 { return Err(resp_bad("negative number of values")) }
+      if n > self.limits.max_items {
+        return Err(RedisLimit(what: "number of values", limit: self.limits.max_items))
+      }
+      let want = if kind == 37 or kind == 124 { n * 2 } else { n }
+      // The values to come are counted as they arrive; refuse a hopeless count at once.
+      if self.count + want > self.limits.max_items {
+        return Err(RedisLimit(what: "number of values", limit: self.limits.max_items))
+      }
+      self.charge(1, bytes: header)?
+      self.pos = after
+      if want == 0 {
+        if kind == 124 { return Ok(RespOpened) }
+        return Ok(RespValue(value: resp_close(RespFrame(kind: kind, want: 0, items: []))))
+      }
+      if self.frames.len() >= self.limits.max_depth {
+        return Err(RedisLimit(what: "nesting", limit: self.limits.max_depth))
+      }
+      self.frames.push(RespFrame(kind: kind, want: want, items: []))
+      return Ok(RespOpened)
+    }
+    self.charge(1, bytes: header)?
+    self.pos = after
+    if kind == 43 { return Ok(RespValue(value: ReplyStatus(text: body.to_text_lossy()))) }
+    if kind == 45 { return Ok(RespValue(value: ReplyError(text: body.to_text_lossy()))) }
+    if kind == 58 { return Ok(RespValue(value: ReplyInt(n: resp_int(body)?))) }
+    if kind == 95 {
+      if not body.is_empty() { return Err(resp_bad("null with contents")) }
+      return Ok(RespValue(value: ReplyNull))
+    }
+    if kind == 35 {
+      let t = body.to_text_lossy()
+      if t != "t" and t != "f" { return Err(resp_bad("boolean that is neither t nor f")) }
+      return Ok(RespValue(value: ReplyBool(b: t == "t")))
+    }
+    if kind == 44 {
+      match resp_double(body.to_text_lossy()) {
+        Some(x) => return Ok(RespValue(value: ReplyDouble(x: x)))
+        None => return Err(resp_bad("bad double"))
+      }
+    }
+    if kind == 40 {
+      let digits = if body.len() > 0 and body[0] == 45 { body.skip(1) } else { body }
+      if digits.is_empty() or not digits.to_list().all(fn(c) => c >= 48 and c <= 57) {
+        return Err(resp_bad("bad big number"))
+      }
+      return Ok(RespValue(value: ReplyBigNumber(digits: body.to_text_lossy())))
+    }
+    Err(resp_bad("unknown reply type, byte ${kind}"))
+  }
+}
+
+// Appends one command, an array of strings, to `out`.
+pub fn resp_command(inout out: Bytes, args: List[Bytes]) -> Unit {
+  out.append(Bytes.from_text("*${args.len()}\r\n"))
+  for a in args {
+    out.append(Bytes.from_text("\$${a.len()}\r\n"))
+    out.append(a)
+    out.push(13)
+    out.push(10)
+  }
+}

@@ -1,0 +1,955 @@
+// redis.client: a connection to a Redis server and its commands.
+//
+// A `Redis` is a resource: it has one owner, so two tasks cannot read each other's replies.
+// Every command has a deadline (`config.timeout`). After a timeout, a broken connection or a
+// reply that does not make sense, the connection is closed and every later call fails with
+// `RedisBroken`: what was still on the way can never be taken for the next answer.
+module client
+
+import error.{RedisError}
+import resp.{Reply, RespLimits, RespParser, resp_command, resp_double}
+import std.net.{Net, NetError, TcpStream}
+import std.tls.{TlsClientConfig, TlsStream, TlsError}
+import std.url.{Url}
+import std.encoding.{Percent}
+
+pub record RedisConfig {
+  // A name or an address; an IPv6 address without brackets.
+  host: String
+  port: Int
+  username: Option[String]
+  password: Option[String]
+  db: Int
+  // `Some` connects with TLS.
+  tls: Option[TlsClientConfig]
+  connect_timeout: Duration
+  // For each command (or pipeline), from the first byte sent to the last received.
+  timeout: Duration
+  // 2 or 3 (RESP3, Redis 6 and later).
+  protocol: Int
+  limits: RespLimits
+}
+
+fn rc_url_error(message: String) -> RedisError = RedisBadUrl(message: message)
+
+// Percent-decoded user info.
+fn rc_decode(s: String) -> Result[String, RedisError] = match Percent.decode(s) {
+  Ok(t) => Ok(t)
+  Err(e) => Err(rc_url_error("user or password: " + e.message))
+}
+
+impl RedisConfig {
+  pub fn new(host: String) -> RedisConfig = RedisConfig(
+    host: host,
+    port: 6379,
+    username: None,
+    password: None,
+    db: 0,
+    tls: None,
+    connect_timeout: 5.seconds,
+    timeout: 5.seconds,
+    protocol: 2,
+    limits: RespLimits.default(),
+  )
+
+  // `redis://[[user]:password@]host[:port][/db][?protocol=3]`, or `rediss://` for TLS with the
+  // system's trust store. A `@`, `:`, `/` or `%` in a password is percent-encoded. The errors
+  // do not repeat the URL, which may hold a password.
+  pub fn parse(url: String) -> Result[RedisConfig, RedisError] {
+    let u = match Url.parse(url) {
+      Ok(u) => u
+      Err(e) => return Err(rc_url_error("${e.message} at character ${e.offset}"))
+    }
+    if u.scheme != "redis" and u.scheme != "rediss" {
+      return Err(rc_url_error("the scheme must be redis or rediss"))
+    }
+    let host = u.host.or("")
+    if host.is_empty() { return Err(rc_url_error("no host")) }
+    var config = RedisConfig.new(host)
+    if u.scheme == "rediss" { config.tls = Some(TlsClientConfig.system()) }
+    match u.port {
+      Some(p) => {
+        if p == 0 { return Err(rc_url_error("port 0")) }
+        config.port = p
+      }
+      None => {}
+    }
+    match u.userinfo {
+      Some(info) => {
+        let colon = match info.index_of(":") {
+          Some(i) => i
+          None => return Err(rc_url_error("write `:password@` or `user:password@`"))
+        }
+        let user = rc_decode(info.slice(0, colon))?
+        if not user.is_empty() { config.username = Some(user) }
+        config.password = Some(rc_decode(info.slice(colon + 1, info.len()))?)
+      }
+      None => {}
+    }
+    if u.path != "" and u.path != "/" {
+      let text = u.path.slice(1, u.path.len())
+      let digits = not text.is_empty() and text.len() <= 9 and text.codes().all(
+        fn(c) => c >= 48 and c <= 57,
+      )
+      if not digits { return Err(rc_url_error("the path must be a database number")) }
+      config.db = Int.parse(text).or(0)
+    }
+    if u.fragment != None { return Err(rc_url_error("unexpected `#`")) }
+    let pairs = match u.query_pairs() {
+      Ok(p) => p
+      Err(e) => return Err(rc_url_error(e.message))
+    }
+    for pair in pairs {
+      if pair.0 != "protocol" or pair.1 != "2" and pair.1 != "3" {
+        return Err(rc_url_error("the only parameter is protocol=2 or protocol=3"))
+      }
+      config.protocol = if pair.1 == "3" { 3 } else { 2 }
+    }
+    Ok(config)
+  }
+}
+
+enum RcConn {
+  RcPlain(c: TcpStream)
+  RcTls(t: TlsStream)
+}
+
+impl RcConn {
+  pub fn read(self) -> Result[Bytes, NetError] = match self {
+    RcPlain(c: c) => c.read(65536)
+    RcTls(t: t) => t.read(65536)
+  }
+
+  pub fn write(self, data: Bytes) -> Result[Unit, NetError] = match self {
+    RcPlain(c: c) => c.write(data)
+    RcTls(t: t) => t.write(data)
+  }
+
+  pub fn set_deadline(self, d: Duration) -> Unit = match self {
+    RcPlain(c: c) => c.set_deadline(d)
+    RcTls(t: t) => t.set_deadline(d)
+  }
+
+  pub fn clear_deadline(self) -> Unit = match self {
+    RcPlain(c: c) => c.clear_deadline()
+    RcTls(t: t) => t.clear_deadline()
+  }
+
+  pub fn close(self) -> Unit = match self {
+    RcPlain(c: c) => c.close()
+    RcTls(t: t) => t.close()
+  }
+}
+
+fn rc_net(e: NetError) -> RedisError = match e {
+  NetTimeout(..) => RedisTimeout
+  _ => RedisNet(error: e)
+}
+
+fn rc_open(net: Net, config: RedisConfig) -> Result[RcConn, RedisError] {
+  let h = if config.host.contains(":") { "[" + config.host + "]" } else { config.host }
+  let addr = h + ":${config.port}"
+  match config.tls {
+    Some(tls) => {
+      let c = tls.with_handshake_timeout(config.connect_timeout)
+      match net.tls_connect_with(addr, c) {
+        Ok(t) => Ok(RcTls(t: t))
+        // A failure of the network is one, with TLS or without.
+        Err(e) => match e {
+          TlsNet(error: n) => Err(rc_net(n))
+          _ => Err(RedisTls(error: e))
+        }
+      }
+    }
+    None => match net.connect_timeout(addr, config.connect_timeout) {
+      Ok(c) => Ok(RcPlain(c: c))
+      Err(e) => Err(rc_net(e))
+    }
+  }
+}
+
+// Commands after which the server no longer answers one reply to each command.
+fn rc_refused(name: String) -> Bool = name == "SUBSCRIBE" or name == "PSUBSCRIBE" or name == "SSUBSCRIBE" or name == "UNSUBSCRIBE" or name == "PUNSUBSCRIBE" or name == "SUNSUBSCRIBE" or name == "MONITOR" or name == "SYNC" or name == "PSYNC"
+
+// Commands that change what later commands on the connection mean.
+fn rc_stateful(name: String) -> Bool = name == "MULTI" or name == "WATCH" or name == "SELECT" or name == "AUTH" or name == "HELLO" or name == "RESET" or name == "CLIENT" or name == "READONLY" or name == "ASKING"
+
+fn rc_name(args: List[Bytes]) -> Result[String, RedisError] {
+  if args.is_empty() { return Err(RedisUsage(message: "a command without a name")) }
+  let name = if args[0].len() <= 32 { args[0].to_text_lossy().to_upper() } else { "" }
+  if rc_refused(name) {
+    return Err(
+      RedisUsage(message: name + " is not for this connection: use redis.pubsub to subscribe"),
+    )
+  }
+  if name == "CLIENT" and args.len() > 1 and args[1].len() == 5 and args[1].to_text_lossy().to_upper() == "REPLY" {
+    return Err(RedisUsage(message: "CLIENT REPLY would leave commands without an answer"))
+  }
+  Ok(name)
+}
+
+pub fn redis_words(words: List[String]) -> List[Bytes] = words.map(fn(w) => Bytes.from_text(w))
+
+fn rc_other(wanted: String, got: Reply) -> RedisError = RedisUnexpected(
+  message: "wanted " + wanted + ", got " + got.kind(),
+)
+
+fn rc_int(r: Reply) -> Result[Int, RedisError] = match r {
+  ReplyInt(n: n) => Ok(n)
+  _ => Err(rc_other("an integer", got: r))
+}
+
+fn rc_bool(r: Reply) -> Result[Bool, RedisError] = match r {
+  ReplyInt(n: n) => Ok(n != 0)
+  ReplyBool(b: b) => Ok(b)
+  _ => Err(rc_other("a boolean", got: r))
+}
+
+fn rc_ok(r: Reply) -> Result[Unit, RedisError] = match r {
+  ReplyStatus(..) => Ok(())
+  _ => Err(rc_other("a status", got: r))
+}
+
+fn rc_bulk(r: Reply) -> Result[Bytes, RedisError] = match r.bytes() {
+  Some(b) => Ok(b)
+  None => Err(rc_other("a string", got: r))
+}
+
+fn rc_optional(r: Reply) -> Result[Option[Bytes], RedisError] = match r {
+  ReplyNull => Ok(None)
+  _ => Ok(Some(rc_bulk(r)?))
+}
+
+fn rc_text(b: Bytes) -> Result[String, RedisError] = match b.to_text() {
+  Ok(s) => Ok(s)
+  Err(m) => Err(RedisUnexpected(message: "not text: " + m))
+}
+
+fn rc_items(r: Reply) -> Result[List[Reply], RedisError] = match r.items() {
+  Some(xs) => Ok(xs)
+  None => Err(rc_other("an array", got: r))
+}
+
+fn rc_bulks(r: Reply) -> Result[List[Bytes], RedisError] {
+  var out: List[Bytes] = []
+  for x in rc_items(r)? {
+    out.push(rc_bulk(x)?)
+  }
+  Ok(out)
+}
+
+fn rc_float(r: Reply) -> Result[Float64, RedisError] {
+  match r {
+    ReplyDouble(x: x) => Ok(x)
+    _ => match resp_double(rc_text(rc_bulk(r)?)?) {
+      Some(x) => Ok(x)
+      None => Err(RedisUnexpected(message: "not a number"))
+    }
+  }
+}
+
+// A map, or the flat list of names and values that RESP2 sends for one.
+fn rc_entries(r: Reply) -> Result[List[(Reply, Reply)], RedisError] {
+  match r {
+    ReplyMap(entries: e) => Ok(e)
+    _ => {
+      let xs = rc_items(r)?
+      if xs.len() % 2 != 0 {
+        return Err(RedisUnexpected(message: "an odd number of names and values"))
+      }
+      var out: List[(Reply, Reply)] = []
+      var i = 0
+      while i < xs.len() {
+        out.push((xs[i], xs[i + 1]))
+        i += 2
+      }
+      Ok(out)
+    }
+  }
+}
+
+fn rc_millis(d: Duration) -> Result[String, RedisError] {
+  let ms = d.to_millis()
+  if ms <= 0 { return Err(RedisUsage(message: "a time to live must be at least a millisecond")) }
+  Ok("${ms}")
+}
+
+// ---- pipelines ----
+
+// Commands sent together and answered together.
+pub record Pipeline {
+  commands: List[List[Bytes]]
+}
+
+impl Pipeline {
+  pub fn empty() -> Pipeline = Pipeline(commands: [])
+
+  pub fn add(inout self, args: List[Bytes]) -> Unit {
+    self.commands.push(args)
+  }
+
+  // `add` for a command of text alone.
+  pub fn call(inout self, words: List[String]) -> Unit {
+    self.commands.push(redis_words(words))
+  }
+
+  pub fn len(self) -> Int = self.commands.len()
+}
+
+// ---- options and results ----
+
+pub enum SetIf {
+  SetAlways
+  // NX
+  SetIfAbsent
+  // XX
+  SetIfPresent
+}
+
+pub enum KeyTtl {
+  TtlNoKey
+  TtlForever
+  TtlExpiresIn(after: Duration)
+}
+
+// Where an iteration with SCAN, HSCAN, SSCAN or ZSCAN stands. A name can come more than once,
+// and a batch can be empty before the end.
+pub record RedisScan {
+  command: String
+  key: Option[String]
+  pattern: String
+  // A hint of how much work a batch is.
+  batch: Int
+  cursor: Bytes
+  done: Bool
+}
+
+fn rc_scan(command: String, key: Option[String], pattern: String) -> RedisScan = RedisScan(
+  command: command,
+  key: key,
+  pattern: pattern,
+  batch: 100,
+  cursor: Bytes.from_text("0"),
+  done: false,
+)
+
+impl RedisScan {
+  // Every key matching the glob `pattern`.
+  pub fn keys(pattern: String) -> RedisScan = rc_scan("SCAN", key: None, pattern: pattern)
+
+  // The fields of a hash: a batch holds field, value, field, value.
+  pub fn hash(key: String) -> RedisScan = rc_scan("HSCAN", key: Some(key), pattern: "*")
+
+  pub fn set(key: String) -> RedisScan = rc_scan("SSCAN", key: Some(key), pattern: "*")
+
+  // The members of a sorted set: a batch holds member, score, member, score.
+  pub fn sorted_set(key: String) -> RedisScan = rc_scan("ZSCAN", key: Some(key), pattern: "*")
+}
+
+// A lock held in one server. It protects against two holders only while the server keeps its
+// data and the holder works faster than the time to live: it is no fencing token.
+pub record RedisLock {
+  key: String
+  token: String
+}
+
+const RC_UNLOCK: String = "if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('del',KEYS[1]) else return 0 end"
+
+const RC_EXTEND: String = "if redis.call('get',KEYS[1])==ARGV[1] then return redis.call('pexpire',KEYS[1],ARGV[2]) else return 0 end"
+
+// ---- the connection ----
+
+pub resource record Redis {
+  conn: RcConn
+  parser: RespParser
+  config: RedisConfig
+  // Set while a reply is awaited and left set by any failure, a panic included.
+  broken: Bool
+  // A WATCH is in effect, or a command changed the connection's state for good.
+  watching: Bool
+  altered: Bool
+  // Where the slot of a pool goes back when the connection is dropped instead of returned.
+  lease: Option[Sender[Bool]]
+  drop {
+    match lease {
+      Some(slot) => { let _ = slot.try_send(true) }
+      None => {}
+    }
+  }
+}
+
+impl Redis {
+  // Connects, authenticates and selects the database.
+  pub fn connect(net: Net, config: RedisConfig) -> Result[Redis, RedisError] {
+    if config.protocol != 2 and config.protocol != 3 {
+      return Err(RedisUsage(message: "the protocol is 2 or 3"))
+    }
+    if config.username != None and config.password == None {
+      return Err(RedisUsage(message: "a username needs a password"))
+    }
+    let conn = rc_open(net, config: config)?
+    var r = Redis(
+      conn: conn,
+      parser: RespParser.new(config.limits),
+      config: config,
+      broken: false,
+      watching: false,
+      altered: false,
+      lease: None,
+    )
+    var auth: List[String] = []
+    match config.password {
+      Some(p) => { auth = [config.username.or("default"), p] }
+      None => {}
+    }
+    if config.protocol == 3 {
+      var hello = ["HELLO", "3"]
+      if not auth.is_empty() { hello = hello.concat(["AUTH"]).concat(auth) }
+      let _ = r.plain(hello)?
+    } else if not auth.is_empty() {
+      // The form with one argument also works before Redis 6.
+      let words = if config.username == None { ["AUTH", auth[1]] } else { ["AUTH"].concat(auth) }
+      rc_ok(r.plain(words)?)?
+    }
+    if config.db != 0 { rc_ok(r.plain(["SELECT", "${config.db}"])?)? }
+    Ok(r)
+  }
+
+  // `connect` with `RedisConfig.parse(url)`.
+  pub fn open(net: Net, url: String) -> Result[Redis, RedisError] {
+    let config = RedisConfig.parse(url)?
+    Redis.connect(net, config: config)
+  }
+
+  // Whether the connection can be used.
+  pub fn is_broken(self) -> Bool = self.broken
+
+  // Whether it is as it was when opened, so that someone else may use it.
+  pub fn is_clean(self) -> Bool = not self.broken and not self.watching and not self.altered and not self.parser.pending()
+
+  pub fn close(inout self) -> Unit {
+    self.broken = true
+    self.conn.close()
+  }
+
+  pub fn fail(inout self, e: RedisError) -> RedisError {
+    self.close()
+    e
+  }
+
+  // The next reply of any kind.
+  pub fn reply_any(inout self) -> Result[Reply, RedisError] {
+    while true {
+      match self.parser.next()? {
+        Some(r) => return Ok(r)
+        None => {}
+      }
+      match self.conn.read() {
+        Ok(data) => {
+          if data.is_empty() { return Err(RedisNet(error: NetClosed)) }
+          self.parser.feed(data)
+        }
+        Err(e) => return Err(rc_net(e))
+      }
+    }
+    Err(RedisBroken)
+  }
+
+  // The next reply that answers a command; what the server pushes on its own is passed over.
+  fn reply(inout self) -> Result[Reply, RedisError] {
+    while true {
+      let r = self.reply_any()?
+      match r {
+        ReplyPush(..) => continue
+        _ => return Ok(r)
+      }
+    }
+    Err(RedisBroken)
+  }
+
+  // Sends `data`, which holds `count` commands, and reads their replies.
+  fn exchange(inout self, data: Bytes, count: Int, timeout: Duration) -> Result[List[Reply], RedisError] {
+    if self.broken { return Err(RedisBroken) }
+    self.broken = true
+    self.conn.set_deadline(timeout)
+    match self.conn.write(data) {
+      Ok(_) => {}
+      Err(e) => return Err(self.fail(rc_net(e)))
+    }
+    var out: List[Reply] = []
+    while out.len() < count {
+      match self.reply() {
+        Ok(r) => out.push(r)
+        Err(e) => return Err(self.fail(e))
+      }
+    }
+    // Bytes nobody asked for would be read as the next answer. Only a push may follow.
+    while self.parser.pending() {
+      match self.parser.next() {
+        Ok(found) => match found {
+          Some(r) => match r {
+            ReplyPush(..) => continue
+            _ => return Err(self.fail(RedisProtocol(message: "more replies than commands")))
+          }
+          None => return Err(self.fail(RedisProtocol(message: "bytes after the last reply")))
+        }
+        Err(e) => return Err(self.fail(e))
+      }
+    }
+    self.conn.clear_deadline()
+    self.broken = false
+    Ok(out)
+  }
+
+  // Sends one command and gives its reply; an error reply is `Err(RedisServer(..))`.
+  fn roundtrip(inout self, args: List[Bytes], timeout: Duration) -> Result[Reply, RedisError] {
+    var data = Bytes.empty()
+    resp_command(inout data, args: args)
+    var replies = self.exchange(data, count: 1, timeout: timeout)?
+    match replies[0] {
+      ReplyError(text: t) => Err(RedisServer(text: t))
+      _ => Ok(replies[0])
+    }
+  }
+
+  fn plain(inout self, words: List[String]) -> Result[Reply, RedisError] = self.roundtrip(
+    redis_words(words),
+    timeout: self.config.timeout,
+  )
+
+  // A command of the typed helpers: its name and the key as text, then the rest.
+  fn run(inout self, words: List[String], rest: List[Bytes]) -> Result[Reply, RedisError] = self.roundtrip(
+    redis_words(words).concat(rest),
+    timeout: self.config.timeout,
+  )
+
+  // Any command, as the list of its name and arguments, each of any bytes. Commands that
+  // answer more or less than once (SUBSCRIBE, MONITOR, CLIENT REPLY) are refused.
+  pub fn command(inout self, args: List[Bytes]) -> Result[Reply, RedisError] = self.command_within(
+    args,
+    timeout: self.config.timeout,
+  )
+
+  // `command` with its own deadline, for one that blocks in the server.
+  pub fn command_within(inout self, args: List[Bytes], timeout: Duration) -> Result[Reply, RedisError] {
+    let name = rc_name(args)?
+    if rc_stateful(name) { self.altered = true }
+    self.roundtrip(args, timeout: timeout)
+  }
+
+  // `command` for text alone: `redis.call(["CONFIG", "GET", "maxmemory"])`.
+  pub fn call(inout self, words: List[String]) -> Result[Reply, RedisError] = self.command(
+    redis_words(words),
+  )
+
+  // Sends all the commands at once and gives a reply for each, errors as `ReplyError`.
+  pub fn pipeline(inout self, commands: Pipeline) -> Result[List[Reply], RedisError] {
+    var data = Bytes.empty()
+    for args in commands.commands {
+      let name = rc_name(args)?
+      if rc_stateful(name) { self.altered = true }
+      resp_command(inout data, args: args)
+    }
+    if commands.len() == 0 { return Ok([]) }
+    self.exchange(data, count: commands.len(), timeout: self.config.timeout)
+  }
+
+  // ---- transactions ----
+
+  // The next `exec` does nothing if one of `keys` has changed since.
+  pub fn watch(inout self, keys: List[String]) -> Result[Unit, RedisError] {
+    self.watching = true
+    rc_ok(self.run(["WATCH"].concat(keys), rest: [])?)
+  }
+
+  pub fn unwatch(inout self) -> Result[Unit, RedisError] {
+    rc_ok(self.plain(["UNWATCH"])?)?
+    self.watching = false
+    Ok(())
+  }
+
+  // The commands between MULTI and EXEC: all or none run, with nothing of others in between.
+  // `None`: a watched key changed and nothing ran; read again and retry. A command that fails
+  // while the transaction runs gives a `ReplyError` in its place (the others stay done); one
+  // the server refuses before that aborts the whole with `Err`.
+  pub fn exec(inout self, commands: Pipeline) -> Result[Option[List[Reply]], RedisError] {
+    var data = Bytes.empty()
+    resp_command(inout data, args: redis_words(["MULTI"]))
+    for args in commands.commands {
+      let name = rc_name(args)?
+      if rc_stateful(name) or name == "EXEC" or name == "DISCARD" or name == "UNWATCH" {
+        return Err(RedisUsage(message: name + " cannot be part of a transaction"))
+      }
+      resp_command(inout data, args: args)
+    }
+    resp_command(inout data, args: redis_words(["EXEC"]))
+    let replies = self.exchange(data, count: commands.len() + 2, timeout: self.config.timeout)?
+    self.watching = false
+    match replies[replies.len() - 1] {
+      ReplyNull => Ok(None)
+      ReplyArray(items: xs) => Ok(Some(xs))
+      ReplyError(text: t) => {
+        // The first refusal says why.
+        for r in replies {
+          match r {
+            ReplyError(text: first) => return Err(RedisServer(text: first))
+            _ => {}
+          }
+        }
+        Err(RedisServer(text: t))
+      }
+      _ => Err(self.fail(RedisProtocol(message: "EXEC answered with neither an array nor null")))
+    }
+  }
+
+  // ---- strings and keys ----
+
+  pub fn ping(inout self) -> Result[Unit, RedisError] = rc_ok(self.plain(["PING"])?)
+
+  pub fn get(inout self, key: String) -> Result[Option[Bytes], RedisError] = rc_optional(
+    self.plain(["GET", key])?,
+  )
+
+  // `get` of a value that is UTF-8 text.
+  pub fn get_text(inout self, key: String) -> Result[Option[String], RedisError] {
+    match self.get(key)? {
+      Some(b) => Ok(Some(rc_text(b)?))
+      None => Ok(None)
+    }
+  }
+
+  pub fn set(inout self, key: String, value: Bytes) -> Result[Unit, RedisError] = rc_ok(
+    self.run(["SET", key], rest: [value])?,
+  )
+
+  pub fn set_text(inout self, key: String, value: String) -> Result[Unit, RedisError] = self.set(
+    key,
+    value: Bytes.from_text(value),
+  )
+
+  // SET with a time to live and a condition; `false` when the condition kept it from being set.
+  pub fn set_with(inout self, key: String, value: Bytes, ttl: Option[Duration], only: SetIf) -> Result[Bool, RedisError] {
+    var rest = [value]
+    match ttl {
+      Some(d) => { rest = rest.concat(redis_words(["PX", rc_millis(d)?])) }
+      None => {}
+    }
+    match only {
+      SetAlways => {}
+      SetIfAbsent => rest.push(Bytes.from_text("NX"))
+      SetIfPresent => rest.push(Bytes.from_text("XX"))
+    }
+    let r = self.run(["SET", key], rest: rest)?
+    match r {
+      ReplyNull => Ok(false)
+      _ => {
+        rc_ok(r)?
+        Ok(true)
+      }
+    }
+  }
+
+  pub fn mget(inout self, keys: List[String]) -> Result[List[Option[Bytes]], RedisError] {
+    var out: List[Option[Bytes]] = []
+    for r in rc_items(self.run(["MGET"].concat(keys), rest: [])?)? {
+      out.push(rc_optional(r)?)
+    }
+    Ok(out)
+  }
+
+  pub fn mset(inout self, entries: List[(String, Bytes)]) -> Result[Unit, RedisError] {
+    var rest: List[Bytes] = []
+    for e in entries {
+      rest.push(Bytes.from_text(e.0))
+      rest.push(e.1)
+    }
+    rc_ok(self.run(["MSET"], rest: rest)?)
+  }
+
+  pub fn append(inout self, key: String, value: Bytes) -> Result[Int, RedisError] = rc_int(
+    self.run(["APPEND", key], rest: [value])?,
+  )
+
+  pub fn strlen(inout self, key: String) -> Result[Int, RedisError] = rc_int(
+    self.plain(["STRLEN", key])?,
+  )
+
+  pub fn incr(inout self, key: String) -> Result[Int, RedisError] = rc_int(
+    self.plain(["INCR", key])?,
+  )
+
+  pub fn incr_by(inout self, key: String, amount: Int) -> Result[Int, RedisError] = rc_int(
+    self.plain(["INCRBY", key, "${amount}"])?,
+  )
+
+  pub fn decr(inout self, key: String) -> Result[Int, RedisError] = rc_int(
+    self.plain(["DECR", key])?,
+  )
+
+  // The number of keys removed.
+  pub fn del(inout self, keys: List[String]) -> Result[Int, RedisError] = rc_int(
+    self.run(["DEL"].concat(keys), rest: [])?,
+  )
+
+  pub fn contains_key(inout self, key: String) -> Result[Bool, RedisError] = rc_bool(
+    self.plain(["EXISTS", key])?,
+  )
+
+  // `string`, `list`, `set`, `zset`, `hash`, `stream` or `none`.
+  pub fn key_type(inout self, key: String) -> Result[String, RedisError] = match self.plain(
+    ["TYPE", key],
+  )? {
+    ReplyStatus(text: t) => Ok(t)
+    r => Err(rc_other("a status", got: r))
+  }
+
+  pub fn rename(inout self, key: String, to: String) -> Result[Unit, RedisError] = rc_ok(
+    self.plain(["RENAME", key, to])?,
+  )
+
+  // ---- expiry ----
+
+  // `false` when there is no such key.
+  pub fn expire(inout self, key: String, ttl: Duration) -> Result[Bool, RedisError] {
+    let ms = rc_millis(ttl)?
+    rc_bool(self.plain(["PEXPIRE", key, ms])?)
+  }
+
+  pub fn ttl(inout self, key: String) -> Result[KeyTtl, RedisError] {
+    let ms = rc_int(self.plain(["PTTL", key])?)?
+    if ms == -2 { return Ok(TtlNoKey) }
+    if ms == -1 { return Ok(TtlForever) }
+    Ok(TtlExpiresIn(after: ms.millis))
+  }
+
+  // `false` when the key had no time to live or does not exist.
+  pub fn persist(inout self, key: String) -> Result[Bool, RedisError] = rc_bool(
+    self.plain(["PERSIST", key])?,
+  )
+
+  // ---- hashes ----
+
+  // `true` when the field is new.
+  pub fn hset(inout self, key: String, field: String, value: Bytes) -> Result[Bool, RedisError] = rc_bool(
+    self.run(["HSET", key, field], rest: [value])?,
+  )
+
+  // The number of new fields.
+  pub fn hset_all(inout self, key: String, entries: List[(String, Bytes)]) -> Result[Int, RedisError] {
+    var rest: List[Bytes] = []
+    for e in entries {
+      rest.push(Bytes.from_text(e.0))
+      rest.push(e.1)
+    }
+    rc_int(self.run(["HSET", key], rest: rest)?)
+  }
+
+  pub fn hget(inout self, key: String, field: String) -> Result[Option[Bytes], RedisError] = rc_optional(
+    self.plain(["HGET", key, field])?,
+  )
+
+  // Every field and value. Field names must be text.
+  pub fn hgetall(inout self, key: String) -> Result[Map[String, Bytes], RedisError] {
+    var out: Map[String, Bytes] = Map.from([])
+    for e in rc_entries(self.plain(["HGETALL", key])?)? {
+      out.insert(rc_text(rc_bulk(e.0)?)?, rc_bulk(e.1)?)
+    }
+    Ok(out)
+  }
+
+  pub fn hdel(inout self, key: String, fields: List[String]) -> Result[Int, RedisError] = rc_int(
+    self.run(["HDEL", key].concat(fields), rest: [])?,
+  )
+
+  pub fn hexists(inout self, key: String, field: String) -> Result[Bool, RedisError] = rc_bool(
+    self.plain(["HEXISTS", key, field])?,
+  )
+
+  pub fn hlen(inout self, key: String) -> Result[Int, RedisError] = rc_int(
+    self.plain(["HLEN", key])?,
+  )
+
+  pub fn hincr_by(inout self, key: String, field: String, amount: Int) -> Result[Int, RedisError] = rc_int(
+    self.plain(["HINCRBY", key, field, "${amount}"])?,
+  )
+
+  // ---- lists ----
+
+  // The length of the list afterwards.
+  pub fn lpush(inout self, key: String, values: List[Bytes]) -> Result[Int, RedisError] = rc_int(
+    self.run(["LPUSH", key], rest: values)?,
+  )
+
+  pub fn rpush(inout self, key: String, values: List[Bytes]) -> Result[Int, RedisError] = rc_int(
+    self.run(["RPUSH", key], rest: values)?,
+  )
+
+  pub fn lpop(inout self, key: String) -> Result[Option[Bytes], RedisError] = rc_optional(
+    self.plain(["LPOP", key])?,
+  )
+
+  pub fn rpop(inout self, key: String) -> Result[Option[Bytes], RedisError] = rc_optional(
+    self.plain(["RPOP", key])?,
+  )
+
+  pub fn llen(inout self, key: String) -> Result[Int, RedisError] = rc_int(
+    self.plain(["LLEN", key])?,
+  )
+
+  // The elements `first` to `last`, both included; negative numbers count from the end.
+  pub fn lrange(inout self, key: String, first: Int, last: Int) -> Result[List[Bytes], RedisError] = rc_bulks(
+    self.plain(["LRANGE", key, "${first}", "${last}"])?,
+  )
+
+  // The first element of the first list of `keys` to have one, waiting in the server for up to
+  // `wait`: the list's key and the element.
+  pub fn blpop(inout self, keys: List[String], wait: Duration) -> Result[Option[(String, Bytes)], RedisError] {
+    let ms = wait.to_millis()
+    // Zero means for ever in the server.
+    if ms <= 0 { return Err(RedisUsage(message: "the wait must be at least a millisecond")) }
+    let fraction = "${1000 + ms % 1000}".slice(1, 4)
+    let args = redis_words(["BLPOP"].concat(keys).concat(["${ms / 1000}.${fraction}"]))
+    let r = self.roundtrip(args, timeout: wait.add(self.config.timeout))?
+    match r {
+      ReplyNull => Ok(None)
+      _ => {
+        let xs = rc_bulks(r)?
+        if xs.len() != 2 { return Err(rc_other("a key and a value", got: r)) }
+        Ok(Some((rc_text(xs[0])?, xs[1])))
+      }
+    }
+  }
+
+  // ---- sets ----
+
+  // The number of members that are new.
+  pub fn sadd(inout self, key: String, members: List[Bytes]) -> Result[Int, RedisError] = rc_int(
+    self.run(["SADD", key], rest: members)?,
+  )
+
+  pub fn srem(inout self, key: String, members: List[Bytes]) -> Result[Int, RedisError] = rc_int(
+    self.run(["SREM", key], rest: members)?,
+  )
+
+  // In no particular order.
+  pub fn smembers(inout self, key: String) -> Result[List[Bytes], RedisError] = rc_bulks(
+    self.plain(["SMEMBERS", key])?,
+  )
+
+  pub fn sismember(inout self, key: String, member: Bytes) -> Result[Bool, RedisError] = rc_bool(
+    self.run(["SISMEMBER", key], rest: [member])?,
+  )
+
+  pub fn scard(inout self, key: String) -> Result[Int, RedisError] = rc_int(
+    self.plain(["SCARD", key])?,
+  )
+
+  // ---- sorted sets ----
+
+  // `true` when the member is new; the score of an old one is replaced.
+  pub fn zadd(inout self, key: String, member: Bytes, score: Float64) -> Result[Bool, RedisError] {
+    if score.is_nan() { return Err(RedisUsage(message: "a score cannot be NaN")) }
+    rc_bool(self.run(["ZADD", key, "${score}"], rest: [member])?)
+  }
+
+  pub fn zrem(inout self, key: String, members: List[Bytes]) -> Result[Int, RedisError] = rc_int(
+    self.run(["ZREM", key], rest: members)?,
+  )
+
+  pub fn zscore(inout self, key: String, member: Bytes) -> Result[Option[Float64], RedisError] {
+    let r = self.run(["ZSCORE", key], rest: [member])?
+    match r {
+      ReplyNull => Ok(None)
+      _ => Ok(Some(rc_float(r)?))
+    }
+  }
+
+  // The new score.
+  pub fn zincr_by(inout self, key: String, member: Bytes, amount: Float64) -> Result[Float64, RedisError] {
+    if amount.is_nan() { return Err(RedisUsage(message: "a score cannot be NaN")) }
+    rc_float(self.run(["ZINCRBY", key, "${amount}"], rest: [member])?)
+  }
+
+  // The position from the lowest score, counting from 0.
+  pub fn zrank(inout self, key: String, member: Bytes) -> Result[Option[Int], RedisError] {
+    let r = self.run(["ZRANK", key], rest: [member])?
+    match r {
+      ReplyNull => Ok(None)
+      _ => Ok(Some(rc_int(r)?))
+    }
+  }
+
+  pub fn zcard(inout self, key: String) -> Result[Int, RedisError] = rc_int(
+    self.plain(["ZCARD", key])?,
+  )
+
+  // Members by rank, lowest score first, `first` to `last` included.
+  pub fn zrange(inout self, key: String, first: Int, last: Int) -> Result[List[Bytes], RedisError] = rc_bulks(
+    self.plain(["ZRANGE", key, "${first}", "${last}"])?,
+  )
+
+  pub fn zrange_with_scores(inout self, key: String, first: Int, last: Int) -> Result[List[(Bytes, Float64)], RedisError] {
+    let r = self.plain(["ZRANGE", key, "${first}", "${last}", "WITHSCORES"])?
+    var pairs = rc_items(r)?
+    // RESP3 gives pairs, RESP2 one flat list.
+    var out: List[(Bytes, Float64)] = []
+    if not pairs.is_empty() and pairs[0].items() != None {
+      for p in pairs {
+        let xs = rc_items(p)?
+        if xs.len() != 2 { return Err(rc_other("a member and a score", got: p)) }
+        out.push((rc_bulk(xs[0])?, rc_float(xs[1])?))
+      }
+    } else {
+      for e in rc_entries(r)? {
+        out.push((rc_bulk(e.0)?, rc_float(e.1)?))
+      }
+    }
+    Ok(out)
+  }
+
+  // ---- iteration ----
+
+  // The next batch, `None` when the iteration is over.
+  pub fn scan_next(inout self, inout scan: RedisScan) -> Result[Option[List[Bytes]], RedisError] {
+    if scan.done { return Ok(None) }
+    var args = [Bytes.from_text(scan.command)]
+    match scan.key {
+      Some(k) => args.push(Bytes.from_text(k))
+      None => {}
+    }
+    args.push(scan.cursor)
+    args = args.concat(redis_words(["MATCH", scan.pattern, "COUNT", "${scan.batch}"]))
+    let r = self.roundtrip(args, timeout: self.config.timeout)?
+    let parts = rc_items(r)?
+    if parts.len() != 2 { return Err(rc_other("a cursor and a batch", got: r)) }
+    scan.cursor = rc_bulk(parts[0])?
+    scan.done = scan.cursor == Bytes.from_text("0")
+    Ok(Some(rc_bulks(parts[1])?))
+  }
+
+  // ---- publishing and locks ----
+
+  // The number of subscribers that received it (see redis.pubsub to subscribe).
+  pub fn publish(inout self, channel: String, message: Bytes) -> Result[Int, RedisError] = rc_int(
+    self.run(["PUBLISH", channel], rest: [message])?,
+  )
+
+  // Takes the lock `key` for `ttl`, or `None` when someone else holds it. The token that
+  // proves who holds it is 128 bits from `random`.
+  pub fn lock(inout self, key: String, ttl: Duration, random: SecureRandom) -> Result[Option[RedisLock], RedisError] {
+    let token = random.token_hex(16)
+    let taken = self.set_with(key, value: Bytes.from_text(token), ttl: Some(ttl), only: SetIfAbsent)?
+    Ok(if taken { Some(RedisLock(key: key, token: token)) } else { None })
+  }
+
+  // `false` when the lock was no longer held: it expired, and may be someone else's now.
+  pub fn unlock(inout self, lock: RedisLock) -> Result[Bool, RedisError] = rc_bool(
+    self.plain(["EVAL", RC_UNLOCK, "1", lock.key, lock.token])?,
+  )
+
+  // Gives a held lock `ttl` from now; `false` when it was no longer held.
+  pub fn extend_lock(inout self, lock: RedisLock, ttl: Duration) -> Result[Bool, RedisError] {
+    let ms = rc_millis(ttl)?
+    rc_bool(self.plain(["EVAL", RC_EXTEND, "1", lock.key, lock.token, ms])?)
+  }
+}

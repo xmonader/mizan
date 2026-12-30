@@ -1,0 +1,64 @@
+// redis.error: what can go wrong.
+module error
+
+import std.net.{NetError}
+import std.tls.{TlsError}
+
+pub enum RedisError {
+  RedisNet(error: NetError)
+  RedisTls(error: TlsError)
+  // No answer in time. Whether the command ran is not known.
+  RedisTimeout
+  // An earlier failure closed this connection; nothing was sent.
+  RedisBroken
+  // Every connection of a pool stayed in use for the whole timeout.
+  RedisPoolBusy
+  // The other side broke the protocol.
+  RedisProtocol(message: String)
+  // A reply larger or deeper than `RespLimits` allows.
+  RedisLimit(what: String, limit: Int)
+  // The server refused the command: the text of its error reply, such as `WRONGTYPE ...`.
+  RedisServer(text: String)
+  // A reply of another shape than the command gives.
+  RedisUnexpected(message: String)
+  RedisBadUrl(message: String)
+  // The call cannot be made: nothing was sent.
+  RedisUsage(message: String)
+}
+
+impl RedisError {
+  // A stable code for each kind of error, e.g. `redis.timeout`.
+  pub fn code(self) -> String = match self {
+    RedisNet(..) => "redis.net"
+    RedisTls(..) => "redis.tls"
+    RedisTimeout => "redis.timeout"
+    RedisBroken => "redis.broken"
+    RedisPoolBusy => "redis.pool_busy"
+    RedisProtocol(..) => "redis.protocol"
+    RedisLimit(..) => "redis.limit"
+    RedisServer(..) => "redis.server"
+    RedisUnexpected(..) => "redis.unexpected"
+    RedisBadUrl(..) => "redis.bad_url"
+    RedisUsage(..) => "redis.usage"
+  }
+
+  pub fn message(self) -> String = match self {
+    RedisNet(error: e) => e.message()
+    RedisTls(error: e) => e.message()
+    RedisTimeout => "no answer in time"
+    RedisBroken => "the connection was closed by an earlier failure"
+    RedisPoolBusy => "no connection of the pool became free in time"
+    RedisProtocol(message: m) => "protocol error: " + m
+    RedisLimit(what: w, limit: n) => w + " over the limit of ${n}"
+    RedisServer(text: t) => t
+    RedisUnexpected(message: m) => "unexpected reply: " + m
+    RedisBadUrl(message: m) => "bad Redis URL: " + m
+    RedisUsage(message: m) => m
+  }
+
+  // The first word of a server's error (`ERR`, `WRONGTYPE`, `NOAUTH`, `NOSCRIPT`, ...).
+  pub fn server_kind(self) -> Option[String] = match self {
+    RedisServer(text: t) => Some(t.slice(0, t.index_of(" ").or(t.len())))
+    _ => None
+  }
+}

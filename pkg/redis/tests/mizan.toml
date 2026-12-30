@@ -1,0 +1,6 @@
+[package]
+name = "redis_tests"
+version = "0.1.0"
+
+[dependencies]
+redis = { path = "..", allow = ["Net", "SecureRandom"] }

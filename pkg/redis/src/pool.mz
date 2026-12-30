@@ -1,0 +1,96 @@
+// redis.pool: connections shared between tasks.
+//
+// `get` hands a connection out, `put` takes it back. A connection that is dropped instead (by an
+// early `?`, a panic, or because it broke) frees its place, and the next `get` opens a new one.
+module pool
+
+import error.{RedisError}
+import client.{Redis, RedisConfig}
+import std.net.{Net}
+
+pub record RedisPool {
+  net: Net
+  config: RedisConfig
+  // A message in `slots` for each connection that may still be taken out.
+  slots_in: Sender[Bool]
+  slots_out: Receiver[Bool]
+  idle_in: Sender[Redis]
+  idle_out: Receiver[Redis]
+}
+
+impl RedisPool {
+  // At most `size` connections, opened when first needed.
+  pub fn new(net: Net, config: RedisConfig, size: Int) -> RedisPool
+    requires size >= 1 and size <= 10000
+  {
+    let (slots_in, slots_out) = channel[Bool](capacity: size)
+    let (idle_in, idle_out) = channel[Redis](capacity: size)
+    for _ in 0..<size {
+      slots_in.send(true)
+    }
+    RedisPool(
+      net: net,
+      config: config,
+      slots_in: slots_in,
+      slots_out: slots_out,
+      idle_in: idle_in,
+      idle_out: idle_out,
+    )
+  }
+
+  // An idle connection, or a new one. Waits up to `config.timeout` while all are out.
+  pub fn get(self) -> Result[Redis, RedisError] {
+    select {
+      _ from self.slots_out => {}
+      after self.config.timeout => return Err(RedisPoolBusy)
+    }
+    var idle: Option[Redis] = None
+    select {
+      c from self.idle_out => { idle = Some(c) }
+      after 0.millis => {}
+    }
+    match idle {
+      Some(c) => {
+        var leased = c
+        leased.lease = Some(self.slots_in)
+        Ok(leased)
+      }
+      None => match Redis.connect(self.net, config: self.config) {
+        Ok(c) => {
+          var leased = c
+          leased.lease = Some(self.slots_in)
+          Ok(leased)
+        }
+        Err(e) => {
+          self.slots_in.send(true)
+          Err(e)
+        }
+      }
+    }
+  }
+
+  // Returns a connection to the pool whose `get` gave it, and to no other. One that broke, watches a key or had its state
+  // changed (SELECT, MULTI, AUTH, ...) is closed instead of reused.
+  pub fn put(self, sink connection: Redis) -> Unit {
+    // A dropped connection gives its slot back by itself.
+    if not connection.is_clean() or connection.lease.is_none() { return }
+    var c = connection
+    c.lease = None
+    self.idle_in.send(c)
+    self.slots_in.send(true)
+  }
+
+  // Closes the idle connections. Call it when done with the pool.
+  pub fn close(self) -> Unit {
+    var more = true
+    while more {
+      select {
+        c from self.idle_out => {
+          var old = c
+          old.close()
+        }
+        after 0.millis => { more = false }
+      }
+    }
+  }
+}

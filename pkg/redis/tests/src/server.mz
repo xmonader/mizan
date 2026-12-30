@@ -1,0 +1,580 @@
+// Against a real server. Every key starts with `test_` and is removed at the end.
+module server
+
+import check.{Checks}
+import redis.client.{Redis, RedisConfig, Pipeline, RedisScan, SetIf, KeyTtl, redis_words}
+import redis.resp.{Reply}
+import redis.error.{RedisError}
+import redis.pool.{RedisPool}
+import redis.pubsub.{RedisSubscriber, RedisMessage}
+import std.net.{Net}
+import std.fs.{Path}
+import std.tls.{TlsClientConfig}
+
+fn by(s: String) -> Bytes = Bytes.from_text(s)
+
+fn code[T](r: Result[T, RedisError]) -> String = match r {
+  Ok(_) => "ok"
+  Err(e) => e.code()
+}
+
+fn kind[T](r: Result[T, RedisError]) -> String = match r {
+  Ok(_) => "ok"
+  Err(e) => e.server_kind().or(e.code())
+}
+
+const KEYS: List[String] = [
+  "test_bin",
+  "test_s",
+  "test_n",
+  "test_m1",
+  "test_m2",
+  "test_h",
+  "test_l",
+  "test_set",
+  "test_z",
+  "test_tx",
+  "test_other",
+  "test_lock",
+  "test_counter",
+  "test_renamed",
+  "test_db",
+]
+
+pub fn run_server(sys: System, url: String, ca_file: Option[String], name: String) -> Unit {
+  var config = match RedisConfig.parse(url) {
+    Ok(c) => c
+    Err(e) => {
+      sys.out.print_line("server: " + e.message())
+      return
+    }
+  }
+  // A server with a certificate of the test's own authority.
+  match ca_file {
+    Some(file) => match sys.fs.read_text(Path.from(file)) {
+      Ok(pem) => { config.tls = Some(TlsClientConfig.trusting(pem)) }
+      Err(e) => {
+        sys.out.print_line("server: ${e}")
+        return
+      }
+    }
+    None => {}
+  }
+  if ca_file != None {
+    var t = Checks(out: sys.out, passed: 0, failed: 0)
+    let trusted = config.tls
+    let distrusted = Redis.connect(
+      sys.net,
+      config: config with { tls: Some(TlsClientConfig.system()) },
+    )
+    t.eq(code(distrusted), want: "redis.tls", what: "an unknown authority is refused")
+    t.that(trusted.is_some(), what: "rediss")
+    t.done("${name} certificates")
+  }
+  for protocol in [2, 3] {
+    var t = Checks(out: sys.out, passed: 0, failed: 0)
+    match suite(
+      inout t,
+      net: sys.net,
+      config: config with { protocol: protocol },
+      random: sys.random,
+    ) {
+      Ok(_) => {}
+      Err(e) => t.that(false, what: "stopped: " + e.message())
+    }
+    t.done("${name} RESP${protocol}")
+  }
+}
+
+fn suite(inout t: Checks, net: Net, config: RedisConfig, random: SecureRandom) -> Result[Unit, RedisError] {
+  var r = Redis.connect(net, config: config)?
+  let _ = r.del(KEYS)?
+  strings(inout t, r: inout r)?
+  containers(inout t, r: inout r)?
+  scanning(inout t, r: inout r)?
+  pipelines(inout t, r: inout r)?
+  transactions(inout t, r: inout r, net: net, config: config)?
+  locks(inout t, r: inout r, random: random)?
+  messages(inout t, r: inout r, net: net, config: config)?
+  timeouts(inout t, net: net, config: config)?
+  pools(inout t, r: inout r, net: net, config: config)?
+  users(inout t, r: inout r, net: net, config: config)?
+  let _ = r.del(KEYS)?
+  let _ = r.call(["SELECT", "0"])?
+  t.that(not r.is_clean(), what: "a raw SELECT marks the connection")
+  Ok(())
+}
+
+fn strings(inout t: Checks, inout r: Redis) -> Result[Unit, RedisError] {
+  r.ping()?
+  var all = Bytes.empty()
+  for i in 0..<256 {
+    all.push(i)
+  }
+  all.append(by("\r\n$-1\r\n"))
+  r.set("test_bin", value: all)?
+  t.eq(r.get("test_bin")?, want: Some(all), what: "all bytes come back")
+  t.eq(r.strlen("test_bin")?, want: all.len(), what: "strlen")
+  t.eq(r.get("test_none")?, want: None, what: "missing key")
+  t.eq(code(r.get_text("test_bin")), want: "redis.unexpected", what: "binary read as text")
+  let big = by("x".repeat(5000000))
+  r.set("test_bin", value: big)?
+  t.that(r.get("test_bin")? == Some(big), what: "5 MB value")
+
+  r.set_text("test_s", value: "héllo")?
+  t.eq(r.get_text("test_s")?, want: Some("héllo"), what: "text")
+  t.eq(r.append("test_s", value: by("!"))?, want: 7, what: "append")
+  t.eq(
+    r.set_with("test_s", value: by("a"), ttl: None, only: SetIfAbsent)?,
+    want: false,
+    what: "NX on a key",
+  )
+  t.eq(
+    r.set_with("test_s", value: by("a"), ttl: Some(10.seconds), only: SetIfPresent)?,
+    want: true,
+    what: "XX on a key",
+  )
+  t.that(
+    match r.ttl("test_s")? {
+      TtlExpiresIn(after: d) => d.to_millis() > 8000 and d.to_millis() <= 10000
+      _ => false
+    },
+    what: "ttl",
+  )
+  t.eq(r.persist("test_s")?, want: true, what: "persist")
+  t.that(
+    match r.ttl("test_s")? {
+      TtlForever => true
+      _ => false
+    },
+    what: "no ttl",
+  )
+  t.that(
+    match r.ttl("test_none")? {
+      TtlNoKey => true
+      _ => false
+    },
+    what: "ttl of no key",
+  )
+  t.eq(r.expire("test_s", ttl: 1.minutes)?, want: true, what: "expire")
+  t.eq(r.expire("test_none", ttl: 1.minutes)?, want: false, what: "expire no key")
+  t.eq(code(r.expire("test_s", ttl: 0.millis)), want: "redis.usage", what: "expire in no time")
+  t.eq(r.key_type("test_s")?, want: "string", what: "type")
+  r.rename("test_s", to: "test_renamed")?
+  t.eq(r.contains_key("test_s")?, want: false, what: "renamed away")
+  t.eq(r.contains_key("test_renamed")?, want: true, what: "renamed to")
+
+  t.eq(r.incr("test_n")?, want: 1, what: "incr")
+  t.eq(r.incr_by("test_n", amount: 41)?, want: 42, what: "incrby")
+  t.eq(r.decr("test_n")?, want: 41, what: "decr")
+  r.mset([("test_m1", by("1")), ("test_m2", by(""))])?
+  t.eq(
+    r.mget(["test_m1", "test_none", "test_m2"])?,
+    want: [Some(by("1")), None, Some(by(""))],
+    what: "mget",
+  )
+  t.eq(r.del(["test_m1", "test_m2", "test_none"])?, want: 2, what: "del")
+
+  t.eq(kind(r.incr("test_bin")), want: "ERR", what: "incr of text")
+  t.eq(kind(r.lpush("test_bin", values: [by("1")])), want: "WRONGTYPE", what: "wrong type")
+  t.eq(kind(r.call(["NOSUCHCOMMAND"])), want: "ERR", what: "unknown command")
+  t.eq(code(r.command([])), want: "redis.usage", what: "no command")
+  for name in ["subscribe", "PSUBSCRIBE", "Monitor"] {
+    t.eq(code(r.call([name, "x"])), want: "redis.usage", what: name + " refused")
+  }
+  t.eq(code(r.call(["client", "reply", "off"])), want: "redis.usage", what: "CLIENT REPLY refused")
+  r.ping()?
+  t.that(r.is_clean(), what: "errors leave the connection clean")
+  Ok(())
+}
+
+fn containers(inout t: Checks, inout r: Redis) -> Result[Unit, RedisError] {
+  t.eq(r.hset("test_h", field: "a", value: by("1"))?, want: true, what: "new field")
+  t.eq(r.hset("test_h", field: "a", value: by("2"))?, want: false, what: "old field")
+  t.eq(r.hset_all("test_h", entries: [("b", by("x")), ("c", by(""))])?, want: 2, what: "hset many")
+  t.eq(r.hget("test_h", field: "a")?, want: Some(by("2")), what: "hget")
+  t.eq(r.hget("test_h", field: "z")?, want: None, what: "hget nothing")
+  t.eq(
+    r.hgetall("test_h")?.entries(),
+    want: [("a", by("2")), ("b", by("x")), ("c", by(""))],
+    what: "hgetall",
+  )
+  t.eq(r.hgetall("test_none")?.len(), want: 0, what: "hgetall nothing")
+  t.eq(r.hexists("test_h", field: "b")?, want: true, what: "hexists")
+  t.eq(r.hdel("test_h", fields: ["b", "z"])?, want: 1, what: "hdel")
+  t.eq(r.hlen("test_h")?, want: 2, what: "hlen")
+  t.eq(r.hincr_by("test_h", field: "a", amount: -5)?, want: -3, what: "hincrby")
+
+  t.eq(r.rpush("test_l", values: [by("b"), by("c")])?, want: 2, what: "rpush")
+  t.eq(r.lpush("test_l", values: [by("a")])?, want: 3, what: "lpush")
+  t.eq(r.lrange("test_l", first: 0, last: -1)?, want: [by("a"), by("b"), by("c")], what: "lrange")
+  t.eq(r.llen("test_l")?, want: 3, what: "llen")
+  t.eq(r.lpop("test_l")?, want: Some(by("a")), what: "lpop")
+  t.eq(r.rpop("test_l")?, want: Some(by("c")), what: "rpop")
+  t.eq(
+    r.blpop(["test_none", "test_l"], wait: 1.seconds)?,
+    want: Some(("test_l", by("b"))),
+    what: "blpop",
+  )
+  t.eq(r.lpop("test_l")?, want: None, what: "lpop of nothing")
+  t.eq(r.blpop(["test_l"], wait: 50.millis)?, want: None, what: "blpop in vain")
+  t.eq(code(r.blpop(["test_l"], wait: 0.millis)), want: "redis.usage", what: "blpop for ever")
+
+  t.eq(r.sadd("test_set", members: [by("x"), by("y"), by("x")])?, want: 2, what: "sadd")
+  t.eq(r.sismember("test_set", member: by("x"))?, want: true, what: "member")
+  t.eq(r.sismember("test_set", member: by("q"))?, want: false, what: "no member")
+  t.eq(r.smembers("test_set")?.sorted(), want: [by("x"), by("y")], what: "smembers")
+  t.eq(r.srem("test_set", members: [by("x")])?, want: 1, what: "srem")
+  t.eq(r.scard("test_set")?, want: 1, what: "scard")
+
+  t.eq(r.zadd("test_z", member: by("two"), score: 2.0)?, want: true, what: "zadd")
+  t.eq(r.zadd("test_z", member: by("one"), score: 0.1)?, want: true, what: "zadd")
+  t.eq(r.zadd("test_z", member: by("one"), score: 1.5)?, want: false, what: "zadd again")
+  t.eq(r.zadd("test_z", member: by("top"), score: 1.0 / 0.0)?, want: true, what: "infinite score")
+  t.eq(r.zadd("test_z", member: by("low"), score: -1.0e300)?, want: true, what: "large score")
+  t.eq(
+    code(r.zadd("test_z", member: by("n"), score: 0.0 / 0.0)),
+    want: "redis.usage",
+    what: "NaN score",
+  )
+  t.eq(
+    r.zrange("test_z", first: 0, last: -1)?,
+    want: [by("low"), by("one"), by("two"), by("top")],
+    what: "zrange",
+  )
+  t.eq(
+    r.zrange_with_scores("test_z", first: 0, last: -1)?,
+    want: [(by("low"), -1.0e300), (by("one"), 1.5), (by("two"), 2.0), (by("top"), 1.0 / 0.0)],
+    what: "with scores",
+  )
+  t.eq(r.zscore("test_z", member: by("one"))?, want: Some(1.5), what: "zscore")
+  t.eq(r.zscore("test_z", member: by("zz"))?, want: None, what: "zscore of nothing")
+  t.eq(r.zincr_by("test_z", member: by("two"), amount: 0.25)?, want: 2.25, what: "zincrby")
+  t.eq(r.zrank("test_z", member: by("two"))?, want: Some(2), what: "zrank")
+  t.eq(r.zrank("test_z", member: by("zz"))?, want: None, what: "zrank of nothing")
+  t.eq(r.zrem("test_z", members: [by("low"), by("top")])?, want: 2, what: "zrem")
+  t.eq(r.zcard("test_z")?, want: 2, what: "zcard")
+  Ok(())
+}
+
+fn drain(inout r: Redis, scan: RedisScan) -> Result[List[Bytes], RedisError] {
+  var at = scan
+  var out: List[Bytes] = []
+  while true {
+    match r.scan_next(inout at)? {
+      Some(batch) => out.append(batch)
+      None => break
+    }
+  }
+  Ok(out)
+}
+
+fn scanning(inout t: Checks, inout r: Redis) -> Result[Unit, RedisError] {
+  var p = Pipeline.empty()
+  var names: List[String] = []
+  for i in 0..<500 {
+    names.push("test_scan:${i}")
+    p.call(["SET", "test_scan:${i}", "1"])
+  }
+  let _ = r.pipeline(p)?
+  let found = drain(inout r, scan: RedisScan.keys("test_scan:*") with { batch: 7 })?
+  t.eq(found.to_set().len(), want: 500, what: "every key is scanned")
+  t.eq(r.del(names)?, want: 500, what: "delete them")
+  t.eq(drain(inout r, scan: RedisScan.keys("test_scan:*"))?.len(), want: 0, what: "none left")
+  t.eq(drain(inout r, scan: RedisScan.hash("test_h"))?.len(), want: 4, what: "hscan")
+  t.eq(drain(inout r, scan: RedisScan.set("test_set"))?, want: [by("y")], what: "sscan")
+  t.eq(drain(inout r, scan: RedisScan.sorted_set("test_z"))?.len(), want: 4, what: "zscan")
+  Ok(())
+}
+
+fn pipelines(inout t: Checks, inout r: Redis) -> Result[Unit, RedisError] {
+  var p = Pipeline.empty()
+  t.eq(r.pipeline(p)?.len(), want: 0, what: "empty pipeline")
+  p.call(["SET", "test_s", "v"])
+  p.call(["LPUSH", "test_s", "x"])
+  p.add([by("GET"), by("test_s")])
+  let got = r.pipeline(p)?
+  t.eq(got.len(), want: 3, what: "a reply each")
+  t.that(
+    match got[1] {
+      ReplyError(text: e) => e.starts_with("WRONGTYPE")
+      _ => false
+    },
+    what: "the error in its place",
+  )
+  t.eq(got[2].bytes(), want: Some(by("v")), what: "the one after it")
+
+  var many = Pipeline.empty()
+  for i in 0..<20000 {
+    many.call(["ECHO", "${i}"])
+  }
+  let echoed = r.pipeline(many)?
+  t.eq(echoed.len(), want: 20000, what: "large pipeline")
+  t.eq(echoed[19999].bytes(), want: Some(by("19999")), what: "in order")
+  Ok(())
+}
+
+fn transactions(inout t: Checks, inout r: Redis, net: Net, config: RedisConfig) -> Result[Unit, RedisError] {
+  var other = Redis.connect(net, config: config)?
+  r.set_text("test_tx", value: "1")?
+  var p = Pipeline.empty()
+  p.call(["INCR", "test_tx"])
+  p.call(["INCR", "test_tx"])
+  r.watch(["test_tx"])?
+  let done = r.exec(p)?
+  t.eq(done.map(fn(xs) => xs.map(fn(x) => x.int())), want: Some([Some(2), Some(3)]), what: "exec")
+  t.that(r.is_clean(), what: "exec ends the watch")
+
+  r.watch(["test_tx"])?
+  other.set_text("test_tx", value: "10")?
+  t.that(r.exec(p)?.is_none(), what: "a watched key changed")
+  t.eq(r.get_text("test_tx")?, want: Some("10"), what: "nothing ran")
+  t.that(r.exec(p)?.is_some(), what: "the watch is gone")
+
+  r.watch(["test_tx"])?
+  t.that(not r.is_clean(), what: "watching")
+  r.unwatch()?
+  t.that(r.is_clean(), what: "unwatched")
+
+  var refused = Pipeline.empty()
+  refused.call(["INCR", "test_tx"])
+  refused.call(["NOSUCHCOMMAND"])
+  t.eq(kind(r.exec(refused)), want: "ERR", what: "a refused command aborts")
+  t.eq(r.get_text("test_tx")?, want: Some("12"), what: "aborted whole")
+
+  var failing = Pipeline.empty()
+  failing.call(["LPUSH", "test_tx", "x"])
+  failing.call(["INCR", "test_tx"])
+  let ran = r.exec(failing)?
+  t.that(
+    match ran {
+      Some(xs) => xs.len() == 2 and xs[0].kind() == "error" and xs[1].int() == Some(13)
+      None => false
+    },
+    what: "an error while running is in its place",
+  )
+
+  var nested = Pipeline.empty()
+  nested.call(["MULTI"])
+  t.eq(code(r.exec(nested)), want: "redis.usage", what: "no MULTI inside")
+  r.ping()?
+  other.close()
+  t.eq(code(other.get("test_tx")), want: "redis.broken", what: "closed")
+  Ok(())
+}
+
+fn locks(inout t: Checks, inout r: Redis, random: SecureRandom) -> Result[Unit, RedisError] {
+  let first = r.lock("test_lock", ttl: 10.seconds, random: random)?
+  t.that(first.is_some(), what: "taken")
+  t.that(r.lock("test_lock", ttl: 10.seconds, random: random)?.is_none(), what: "held")
+  match first {
+    Some(lock) => {
+      t.eq(lock.token.len(), want: 32, what: "128 bits")
+      t.eq(r.extend_lock(lock, ttl: 20.seconds)?, want: true, what: "extend")
+      t.eq(r.unlock(lock with { token: "someone else" })?, want: false, what: "not yours")
+      t.eq(r.contains_key("test_lock")?, want: true, what: "still held")
+      t.eq(r.unlock(lock)?, want: true, what: "released")
+      t.eq(r.unlock(lock)?, want: false, what: "released twice")
+      t.eq(r.extend_lock(lock, ttl: 20.seconds)?, want: false, what: "extend after release")
+    }
+    None => {}
+  }
+  Ok(())
+}
+
+fn expect(
+  inout t: Checks,
+  got: Result[Option[RedisMessage], RedisError],
+  channel: String,
+  data: String,
+  pattern: Option[String],
+) -> Unit {
+  match got {
+    Ok(found) => match found {
+      Some(m) => t.that(
+        m.channel == channel and m.data == by(data) and m.pattern == pattern,
+        what: "message on " + channel + ": " + m.channel,
+      )
+      None => t.that(false, what: "no message on " + channel)
+    }
+    Err(e) => t.that(false, what: e.message())
+  }
+}
+
+fn listen(sink subscriber: RedisSubscriber, count: Int) -> Int {
+  var sub = subscriber
+  var total = 0
+  for _ in 0..<count {
+    match sub.next(5.seconds) {
+      Ok(found) => match found {
+        Some(m) => { total += Int.parse(m.data.to_text_lossy()).or(0) }
+        None => return -1
+      }
+      Err(_) => return -2
+    }
+  }
+  total
+}
+
+fn publish_numbers(net: Net, config: RedisConfig, count: Int) -> Result[Unit, RedisError] {
+  var publisher = Redis.connect(net, config: config)?
+  for i in 0..<count {
+    let _ = publisher.publish("test_sum", message: by("${i}"))?
+  }
+  Ok(())
+}
+
+fn messages(inout t: Checks, inout r: Redis, net: Net, config: RedisConfig) -> Result[Unit, RedisError] {
+  var sub = RedisSubscriber.new(Redis.connect(net, config: config)?)
+  sub.subscribe(["test_a", "test_b"])?
+  sub.psubscribe(["test_p*"])?
+  t.eq(r.publish("test_a", message: by("one"))?, want: 1, what: "one subscriber")
+  let _ = r.publish("test_px", message: by("two\r\n"))?
+  expect(inout t, got: sub.next(2.seconds), channel: "test_a", data: "one", pattern: None)
+  expect(
+    inout t,
+    got: sub.next(2.seconds),
+    channel: "test_px",
+    data: "two\r\n",
+    pattern: Some("test_p*"),
+  )
+  t.that(
+    match sub.next(30.millis) {
+      Ok(found) => found.is_none()
+      Err(_) => false
+    },
+    what: "nothing to receive",
+  )
+  // Waiting in vain did no harm.
+  let _ = r.publish("test_b", message: by("three"))?
+  expect(inout t, got: sub.next(2.seconds), channel: "test_b", data: "three", pattern: None)
+  // A message that arrives before the confirmation of a later change is kept.
+  let _ = r.publish("test_a", message: by("kept"))?
+  sub.unsubscribe(["test_b", "test_never"])?
+  t.eq(r.publish("test_b", message: by("gone"))?, want: 0, what: "unsubscribed")
+  expect(inout t, got: sub.next(2.seconds), channel: "test_a", data: "kept", pattern: None)
+  sub.punsubscribe(["test_p*"])?
+  sub.unsubscribe([])?
+  t.eq(r.publish("test_px", message: by("gone"))?, want: 0, what: "pattern unsubscribed")
+
+  // A subscriber in its own task.
+  var listener = RedisSubscriber.new(Redis.connect(net, config: config)?)
+  listener.subscribe(["test_sum"])?
+  let total = scope(deadline: 20.seconds) { s =>
+    let task = s.spawn(fn() => listen(listener, count: 100))
+    let _ = publish_numbers(net, config: config, count: 100)
+    task.join()
+  }
+  t.eq(total, want: 4950, what: "received in a task")
+  Ok(())
+}
+
+fn timeouts(inout t: Checks, net: Net, config: RedisConfig) -> Result[Unit, RedisError] {
+  var slow = Redis.connect(net, config: config)?
+  let wait = redis_words(["BLPOP", "test_none", "1"])
+  t.eq(
+    code(slow.command_within(wait, timeout: 50.millis)),
+    want: "redis.timeout",
+    what: "timed out",
+  )
+  // The answer to BLPOP must not be taken for this one.
+  t.eq(code(slow.get("test_s")), want: "redis.broken", what: "not reused")
+  t.that(slow.is_broken(), what: "broken")
+  var small = Redis.connect(
+    net,
+    config: config with { limits: config.limits with { max_bulk: 100 } },
+  )?
+  small.set("test_bin", value: by("y".repeat(101)))?
+  t.eq(code(small.get("test_bin")), want: "redis.limit", what: "too large a value")
+  t.eq(code(small.get("test_s")), want: "redis.broken", what: "not reused either")
+  let nobody = Redis.connect(net, config: config with { port: 1 })
+  t.eq(code(nobody), want: "redis.net", what: "nothing listens")
+  Ok(())
+}
+
+fn add(pool: RedisPool, times: Int) -> Result[Unit, RedisError] {
+  for _ in 0..<times {
+    var c = pool.get()?
+    let _ = c.incr("test_counter")?
+    pool.put(c)
+  }
+  Ok(())
+}
+
+// Takes a connection and loses it by returning early.
+fn lose(pool: RedisPool) -> Result[Unit, RedisError] {
+  var c = pool.get()?
+  c.set_text("test_other", value: "not a number")?
+  let _ = c.incr("test_other")?
+  pool.put(c)
+  Ok(())
+}
+
+fn pools(inout t: Checks, inout r: Redis, net: Net, config: RedisConfig) -> Result[Unit, RedisError] {
+  let pool = RedisPool.new(net, config: config with { timeout: 2.seconds }, size: 3)
+  let failures = scope(deadline: 30.seconds) { s =>
+    var tasks = [s.spawn(fn() => add(pool, times: 50))]
+    for _ in 0..<7 {
+      tasks.push(s.spawn(fn() => add(pool, times: 50)))
+    }
+    var failed = 0
+    for task in tasks {
+      if task.join().is_err() { failed += 1 }
+    }
+    failed
+  }
+  t.eq(failures, want: 0, what: "eight tasks, three connections")
+  t.eq(r.get_text("test_counter")?, want: Some("400"), what: "every increment")
+
+  let one = RedisPool.new(net, config: config with { timeout: 100.millis }, size: 1)
+  for _ in 0..<3 {
+    t.eq(kind(lose(one)), want: "ERR", what: "a lost connection frees its place")
+  }
+  var held = one.get()?
+  let id = held.call(["CLIENT", "ID"])?.int()
+  let second = one.get()
+  t.eq(code(second), want: "redis.pool_busy", what: "all are out")
+  // CLIENT marks it as changed, so it is not reused.
+  one.put(held)
+  var next = one.get()?
+  next.ping()?
+  one.put(next)
+  var again = one.get()?
+  t.that(again.is_clean(), what: "reused connections are clean")
+  again.watch(["test_s"])?
+  one.put(again)
+  var fresh = one.get()?
+  t.that(fresh.is_clean(), what: "a watching connection is not reused")
+  fresh.close()
+  one.put(fresh)
+  var after = one.get()?
+  after.ping()?
+  t.that(after.call(["CLIENT", "ID"])?.int() != id, what: "a new connection")
+  one.put(after)
+  one.close()
+  pool.close()
+  Ok(())
+}
+
+fn users(inout t: Checks, inout r: Redis, net: Net, config: RedisConfig) -> Result[Unit, RedisError] {
+  // A database of its own.
+  var other = Redis.connect(net, config: config with { db: 1 })?
+  other.set_text("test_db", value: "one")?
+  t.eq(r.contains_key("test_db")?, want: false, what: "not in database 0")
+  t.eq(other.del(["test_db"])?, want: 1, what: "in database 1")
+  let nowhere = Redis.connect(net, config: config with { db: 999999 })
+  t.eq(kind(nowhere), want: "ERR", what: "no such database")
+
+  // A user made for the test.
+  let _ = r.call(["ACL", "SETUSER", "test_user", "on", ">p@ss word", "~test_*", "+@all"])?
+  let login = config with { username: Some("test_user"), password: Some("p@ss word") }
+  var user = Redis.connect(net, config: login)?
+  t.eq(user.call(["ACL", "WHOAMI"])?.bytes(), want: Some(by("test_user")), what: "logged in")
+  t.eq(kind(user.get("elsewhere")), want: "NOPERM", what: "may not read")
+  let intruder = Redis.connect(net, config: login with { password: Some("wrong") })
+  t.eq(kind(intruder), want: "WRONGPASS", what: "wrong password")
+  let _ = r.call(["ACL", "DELUSER", "test_user"])?
+  let nameless = Redis.connect(net, config: config with { username: Some("x"), password: None })
+  t.eq(code(nameless), want: "redis.usage", what: "a user without a password")
+  Ok(())
+}

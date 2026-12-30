@@ -1,0 +1,164 @@
+// redis.pubsub: receiving published messages. A connection that subscribes does nothing else,
+// so it is given to the `RedisSubscriber`; publish with `redis.publish` on another one.
+module pubsub
+
+import error.{RedisError}
+import client.{Redis, redis_words}
+import resp.{Reply, resp_command}
+import std.net.{NetError}
+
+pub record RedisMessage {
+  // The pattern that matched, for a message received through `psubscribe`.
+  pattern: Option[String]
+  channel: String
+  data: Bytes
+}
+
+// What can wait while a subscription is being confirmed.
+const RS_MAX_WAITING: Int = 10000
+
+pub resource record RedisSubscriber {
+  redis: Redis
+  waiting: List[RedisMessage]
+  // Confirmations still to come.
+  unconfirmed: Int
+}
+
+fn rs_text(r: Reply) -> String = match r.bytes() {
+  Some(b) => b.to_text_lossy()
+  None => ""
+}
+
+fn rs_message(pattern: Option[String], channel: Reply, data: Reply) -> Result[RedisMessage, RedisError] = match data.bytes() {
+  Some(b) => Ok(RedisMessage(pattern: pattern, channel: rs_text(channel), data: b))
+  None => Err(RedisProtocol(message: "a message without contents"))
+}
+
+impl RedisSubscriber {
+  pub fn new(sink redis: Redis) -> RedisSubscriber = RedisSubscriber(
+    redis: redis,
+    waiting: [],
+    unconfirmed: 0,
+  )
+
+  // Returns when the server has confirmed every name: what is published after that arrives.
+  pub fn subscribe(inout self, channels: List[String]) -> Result[Unit, RedisError] = self.change(
+    "SUBSCRIBE",
+    names: channels,
+  )
+
+  // Channels matching glob patterns.
+  pub fn psubscribe(inout self, patterns: List[String]) -> Result[Unit, RedisError] = self.change(
+    "PSUBSCRIBE",
+    names: patterns,
+  )
+
+  pub fn unsubscribe(inout self, channels: List[String]) -> Result[Unit, RedisError] = self.change(
+    "UNSUBSCRIBE",
+    names: channels,
+  )
+
+  pub fn punsubscribe(inout self, patterns: List[String]) -> Result[Unit, RedisError] = self.change(
+    "PUNSUBSCRIBE",
+    names: patterns,
+  )
+
+  // The next message, or `None` when none came within `wait`. Waiting in vain does no harm.
+  pub fn next(inout self, wait: Duration) -> Result[Option[RedisMessage], RedisError] {
+    if not self.waiting.is_empty() { return Ok(Some(self.waiting.remove(0))) }
+    if self.redis.is_broken() { return Err(RedisBroken) }
+    // A deadline already past would read nothing at all.
+    self.redis.conn.set_deadline(if wait.to_millis() < 1 { 1.millis } else { wait })
+    while true {
+      match self.redis.parser.next() {
+        Ok(found) => match found {
+          Some(r) => match self.take(r) {
+            Ok(message) => match message {
+              Some(m) => {
+                self.redis.conn.clear_deadline()
+                return Ok(Some(m))
+              }
+              None => continue
+            }
+            Err(e) => return Err(self.redis.fail(e))
+          }
+          None => {}
+        }
+        Err(e) => return Err(self.redis.fail(e))
+      }
+      match self.redis.conn.read() {
+        Ok(data) => {
+          if data.is_empty() { return Err(self.redis.fail(RedisNet(error: NetClosed))) }
+          self.redis.parser.feed(data)
+        }
+        Err(e) => match e {
+          NetTimeout(..) => {
+            self.redis.conn.clear_deadline()
+            return Ok(None)
+          }
+          _ => return Err(self.redis.fail(RedisNet(error: e)))
+        }
+      }
+    }
+    Ok(None)
+  }
+
+  fn take(inout self, r: Reply) -> Result[Option[RedisMessage], RedisError] {
+    match r {
+      ReplyError(text: t) => return Err(RedisServer(text: t))
+      _ => {}
+    }
+    let parts = match r.items() {
+      Some(xs) => xs
+      None => return Err(RedisProtocol(message: "neither a message nor a confirmation"))
+    }
+    let kind = if parts.is_empty() { "" } else { rs_text(parts[0]) }
+    if kind == "message" and parts.len() == 3 {
+      return Ok(Some(rs_message(None, channel: parts[1], data: parts[2])?))
+    }
+    if kind == "pmessage" and parts.len() == 4 {
+      return Ok(Some(rs_message(Some(rs_text(parts[1])), channel: parts[2], data: parts[3])?))
+    }
+    if kind == "subscribe" or kind == "psubscribe" or kind == "unsubscribe" or kind == "punsubscribe" {
+      if self.unconfirmed > 0 { self.unconfirmed -= 1 }
+      return Ok(None)
+    }
+    Err(RedisProtocol(message: "neither a message nor a confirmation"))
+  }
+
+  fn change(inout self, command: String, names: List[String]) -> Result[Unit, RedisError] {
+    // Without names the server unsubscribes from all, with an unknown number of answers.
+    if names.is_empty() { return Ok(()) }
+    if self.redis.is_broken() { return Err(RedisBroken) }
+    var data = Bytes.empty()
+    resp_command(inout data, args: redis_words([command].concat(names)))
+    self.redis.altered = true
+    self.redis.conn.set_deadline(self.redis.config.timeout)
+    match self.redis.conn.write(data) {
+      Ok(_) => {}
+      Err(e) => return Err(self.redis.fail(RedisNet(error: e)))
+    }
+    self.unconfirmed = names.len()
+    while self.unconfirmed > 0 {
+      match self.redis.reply_any() {
+        Ok(r) => match self.take(r) {
+          Ok(message) => match message {
+            Some(m) => {
+              if self.waiting.len() >= RS_MAX_WAITING {
+                return Err(
+                  self.redis.fail(RedisLimit(what: "messages waiting", limit: RS_MAX_WAITING)),
+                )
+              }
+              self.waiting.push(m)
+            }
+            None => {}
+          }
+          Err(e) => return Err(self.redis.fail(e))
+        }
+        Err(e) => return Err(self.redis.fail(e))
+      }
+    }
+    self.redis.conn.clear_deadline()
+    Ok(())
+  }
+}
