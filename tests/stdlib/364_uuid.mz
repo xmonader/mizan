@@ -1,0 +1,65 @@
+// std.uuid: the text and bytes of UUIDs (RFC 9562), versions 4 and 7, and their order.
+// expect-output: f81d4fae-7dec-11d0-a765-00a0c91e6bf6 Some(1) None
+// expect-output: Bytes(f8 1d 4f ae 7d ec 11 d0 a7 65 00 a0 c9 1e 6b f6)
+// expect-output: true true true
+// expect-output: 017f22e2-79b0-7cc3-98c4-dc0c0c07398f Some(7) Some(1645557742000)
+// expect-output: 00000000-0000-0000-0000-000000000000 None ffffffff-ffff-ffff-ffff-ffffffffffff None
+// expect-output: rejected 8 of 8
+// expect-output: true true Some(4) Some(4)
+// expect-output: Some(7) Some(1700000000123) true true true
+// expect-output: [1, 2, 3] true
+import std.uuid.{Uuid}
+import std.rand.{SecureRandom}
+import std.time.{Clock}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let text = "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"
+  match Uuid.parse("urn:uuid:F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6") {
+    Ok(u) => {
+      out.print_line("${u.to_string()} ${u.version()} ${u.unix_millis()}")
+      out.print_line("${u.to_bytes()}")
+      out.print_line(
+        "${Uuid.from_bytes(u.to_bytes()) == Ok(u)} ${Uuid.parse(text) == Ok(u)} ${Uuid.from_bytes(Bytes.empty()).is_err()}",
+      )
+    }
+    Err(e) => out.print_line(e.message)
+  }
+  // the version 7 example of RFC 9562, appendix A.6
+  match Uuid.parse("017F22E2-79B0-7CC3-98C4-DC0C0C07398F") {
+    Ok(u) => out.print_line("${u.to_string()} ${u.version()} ${u.unix_millis()}")
+    Err(e) => out.print_line(e.message)
+  }
+  let nil = Uuid.nil()
+  let max = Uuid.max()
+  out.print_line("${nil.to_string()} ${nil.version()} ${max.to_string()} ${max.version()}")
+  let bad = [
+    "",
+    "f81d4fae7dec11d0a76500a0c91e6bf6",
+    "{f81d4fae-7dec-11d0-a765-00a0c91e6bf6}",
+    "f81d4fae-7dec-11d0-a765-00a0c91e6bf",
+    "f81d4fae-7dec-11d0-a765-00a0c91e6bf6a",
+    "f81d4fae-7dec-11d0-a765+00a0c91e6bf6",
+    "g81d4fae-7dec-11d0-a765-00a0c91e6bf6",
+    "urn:uuix:f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
+  ]
+  out.print_line("rejected ${bad.count(fn(s) => Uuid.parse(s).is_err())} of ${bad.len()}")
+  let random = SecureRandom.fake(1)
+  let same = SecureRandom.fake(1)
+  let a = Uuid.v4(random)
+  let b = Uuid.v4(random)
+  out.print_line("${a == Uuid.v4(same)} ${a != b} ${a.version()} ${b.version()}")
+  let clock = Clock.fake(1700000000123)
+  let first = Uuid.v7(clock, random: random)
+  clock.advance(1.millis)
+  let later = Uuid.v7(clock, random: random)
+  out.print_line(
+    "${first.version()} ${first.unix_millis()} ${first < later} ${first.to_string().compare(later.to_string()) < 0} ${nil < a and a < max}",
+  )
+  let ids = [Uuid(hi: 1, lo: 0), Uuid(hi: UInt64.MAX, lo: 0), Uuid(hi: 1, lo: 5)]
+  let sorted = ids.sorted()
+  let places = sorted.map(fn(u) => if u == ids[0] { 1 } else if u == ids[2] { 2 } else { 3 })
+  var seen: Map[Uuid, Int] = Map.empty()
+  seen.insert(a, 1)
+  out.print_line("${places} ${seen.contains_key(a) and not seen.contains_key(b)}")
+}

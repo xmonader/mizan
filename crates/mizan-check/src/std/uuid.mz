@@ -1,2 +1,139 @@
-// std.uuid: UUIDs.
+// std.uuid: UUIDs (RFC 9562): parsing, printing, versions 4 and 7, and comparison.
 module std.uuid
+
+import std.rand.{SecureRandom}
+import std.time.{Clock}
+
+pub record UuidError {
+  message: String
+}
+
+// The 128 bits as two halves, `hi` holding the first eight bytes. The order is that of the bytes
+// (and of the lower-case text), so version 7 UUIDs sort by their time.
+pub record Uuid {
+  hi: UInt64
+  lo: UInt64
+}
+
+impl Ord for Uuid {}
+
+impl Hash for Uuid {}
+
+// The number made of the bytes `b[lo..<lo + n]`, the first one highest.
+fn uu_word(b: Bytes, lo: Int, n: Int) -> UInt64 {
+  var v: UInt64 = 0
+  var i = lo
+  while i < lo + n {
+    v = v.shift_left(8).bit_or(UInt64.wrapping_from(b[i]))
+    i += 1
+  }
+  v
+}
+
+fn uu_join(b: Bytes) -> Uuid = Uuid(hi: uu_word(b, lo: 0, n: 8), lo: uu_word(b, lo: 8, n: 8))
+
+fn uu_byte(v: UInt64, i: Int) -> Int = Int.wrapping_from(v.shift_right(56 - 8 * i).bit_and(255))
+
+fn uu_hex_value(c: Int) -> Int {
+  if c >= 48 and c <= 57 { return c - 48 }
+  if c >= 97 and c <= 102 { return c - 87 }
+  if c >= 65 and c <= 70 { return c - 55 }
+  -1
+}
+
+// The version and variant bits put over random ones.
+fn uu_stamp(u: Uuid, version: Int) -> Uuid {
+  let v: UInt64 = UInt64.wrapping_from(version).shift_left(12)
+  let keep: UInt64 = 18446744073709490175
+  let low: UInt64 = 4611686018427387903
+  let variant: UInt64 = 9223372036854775808
+  Uuid(hi: u.hi.bit_and(keep).bit_or(v), lo: u.lo.bit_and(low).bit_or(variant))
+}
+
+impl Uuid {
+  // All bits zero.
+  fn nil() -> Uuid = Uuid(hi: 0, lo: 0)
+
+  // All bits one.
+  fn max() -> Uuid = Uuid(hi: UInt64.MAX, lo: UInt64.MAX)
+
+  // `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` in either case, also after `urn:uuid:`. Any version
+  // and variant.
+  fn parse(text: String) -> Result[Uuid, UuidError] {
+    var s = text
+    if s.len() == 45 and s.slice(0, 9).to_lower() == "urn:uuid:" { s = s.slice(9, 45) }
+    let bad = UuidError(message: "expected a UUID as 8-4-4-4-12 hex digits")
+    if s.len() != 36 { return Err(bad) }
+    let cs = s.codes()
+    var b = Bytes.empty()
+    var i = 0
+    while i < 36 {
+      if i == 8 or i == 13 or i == 18 or i == 23 {
+        if cs[i] != 45 { return Err(bad) }
+        i += 1
+      } else {
+        let h = uu_hex_value(cs[i])
+        let l = uu_hex_value(cs[i + 1])
+        if h < 0 or l < 0 { return Err(bad) }
+        b.push(h * 16 + l)
+        i += 2
+      }
+    }
+    Ok(uu_join(b))
+  }
+
+  // Sixteen bytes, the most significant first.
+  fn from_bytes(data: Bytes) -> Result[Uuid, UuidError] {
+    if data.len() != 16 { return Err(UuidError(message: "a UUID has 16 bytes")) }
+    Ok(uu_join(data))
+  }
+
+  fn to_bytes(self) -> Bytes {
+    var out = Bytes.empty()
+    for i in 0..<8 {
+      out.push(uu_byte(self.hi, i: i))
+    }
+    for i in 0..<8 {
+      out.push(uu_byte(self.lo, i: i))
+    }
+    out
+  }
+
+  // The usual text, in lower case.
+  fn to_string(self) -> String {
+    let digits = "0123456789abcdef".codes()
+    let b = self.to_bytes()
+    var out: List[Int] = []
+    for i in 0..<16 {
+      if i == 4 or i == 6 or i == 8 or i == 10 { out.push(45) }
+      out.push(digits[b[i] / 16])
+      out.push(digits[b[i] % 16])
+    }
+    String.from_codes(out)
+  }
+
+  // Version 4: 122 random bits.
+  fn v4(random: SecureRandom) -> Uuid = uu_stamp(uu_join(random.bytes(16)), version: 4)
+
+  // Version 7: the clock's Unix time in milliseconds (48 bits), then 74 random bits. Two made in
+  // the same millisecond are in no particular order. A time before 1970 panics.
+  fn v7(clock: Clock, random: SecureRandom) -> Uuid {
+    let ms = clock.now().unix_millis
+    assert ms >= 0 and ms < 281474976710656
+    let u = uu_join(random.bytes(16))
+    let hi = UInt64.wrapping_from(ms).shift_left(16).bit_or(u.hi.bit_and(4095))
+    uu_stamp(Uuid(hi: hi, lo: u.lo), version: 7)
+  }
+
+  // The version number; `None` when the variant is not the one of RFC 9562.
+  fn version(self) -> Option[Int] {
+    if self.lo.shift_right(62) != 2 { return None }
+    Some(Int.wrapping_from(self.hi.shift_right(12).bit_and(15)))
+  }
+
+  // The Unix time in milliseconds of a version 7 UUID.
+  fn unix_millis(self) -> Option[Int] {
+    if self.version() != Some(7) { return None }
+    Some(Int.wrapping_from(self.hi.shift_right(16)))
+  }
+}

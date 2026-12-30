@@ -753,3 +753,25 @@ fn main(sys: System) -> Unit {
   }
 }
 ```
+
+## std.uuid (*Mizan*, all backends)
+
+`Uuid` (RFC 9562) is a record of two `UInt64` halves, ordered as its bytes and usable as a `Map` key.
+`Uuid.parse(text) -> Result[Uuid, UuidError { message }]` reads `8-4-4-4-12` hex digits in either
+case, also after `urn:uuid:`; `to_string()` writes lower case. `Uuid.from_bytes` and `to_bytes` use 16
+bytes. `Uuid.nil()`, `Uuid.max()`, `version() -> Option[Int]`.
+
+`Uuid.v4(random)` is 122 random bits. `Uuid.v7(clock, random:)` starts with the time in milliseconds,
+which `unix_millis()` gives back; two of the same millisecond are in no particular order. Both take a
+`SecureRandom`.
+
+```mizan
+import std.uuid.{Uuid}
+import std.rand.{SecureRandom}
+import std.time.{Clock}
+
+fn main(sys: System) -> Unit {
+  let id = Uuid.v7(sys.clock, random: sys.random)
+  sys.out.print_line("${id.to_string()} ${id.version()} ${Uuid.parse(id.to_string()) == Ok(id)}")
+}
+```
