@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- A trait's default method is checked with the imports of the trait's module. `unwrap_or` on an
+  Option or a Result suggests `.or(x)`.
 - A library package needs no `src/main.mz`.
 - `/=` and `%=`; a `match` or `select` arm body can be one assignment without braces; a `match`
   on several lines inside `"${...}"`; `\u{...}` in string literals.
