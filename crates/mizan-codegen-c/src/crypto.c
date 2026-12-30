@@ -196,3 +196,12 @@ BI(crypto_ct_eq) {
     MzBytes *x = BYT(a0);
     return mz_bool(B->len == x->len && mz_ct_eq(B->p, x->p, B->len));
 }
+/* `PublicKey` of std.crypto: `mizan-tls` verifies (sigverify.rs), linked with the TLS library. */
+#if defined(MZ_TLS) && !defined(__wasm__)
+int64_t mzt_sigverify(int64_t, const unsigned char *, size_t, const unsigned char *, size_t, const unsigned char *, size_t);
+static V mz_b_crypto_sigverify(V r, V a0, V a1, V a2, const char *site) {
+    BYTES_RECV("sigverify"); NEED(a1.t == T_BYTES && a2.t == T_BYTES, "sigverify");
+    MzBytes *m = BYT(a1), *s = BYT(a2);
+    return mz_int(mzt_sigverify(mz_toi(a0), (const unsigned char *)B->p, B->len, (const unsigned char *)m->p, m->len, (const unsigned char *)s->p, s->len));
+}
+#endif

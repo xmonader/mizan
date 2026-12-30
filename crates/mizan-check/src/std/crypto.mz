@@ -1,9 +1,13 @@
-// std.crypto: SHA-256, SHA-512, SHA-1, HMAC (RFC 2104), HKDF (RFC 5869), CRC-32 and
-// constant-time comparison. This code has not been independently audited. There are no ciphers,
-// signatures, key exchange or random numbers here (docs/DESIGN.md); password hashes are in
-// std.password.
-// The block functions are built in; buffering, padding, HMAC and HKDF are below.
+// std.crypto: SHA-256, SHA-512, SHA-1, HMAC (RFC 2104), HKDF (RFC 5869), CRC-32,
+// constant-time comparison and signature verification (RSA, ECDSA, Ed25519). This code has not
+// been independently audited. There are no ciphers, signing, key exchange or random numbers here
+// (docs/DESIGN.md); password hashes are in std.password.
+// The block functions and the signature check are built in; buffering, padding, HMAC, HKDF and
+// the reading of keys are below.
 module std.crypto
+
+import std.encoding.{Base64, Base64Url}
+import std.json.{Json}
 
 // A hash in progress: `update` adds bytes to it, `finish` gives the digest of everything added so
 // far and leaves the hash as it is. Build one with `Sha256.new()`.
@@ -297,4 +301,246 @@ impl Crypto {
   // `a == b`, in a time that depends on the lengths but not on the contents. Use it to check
   // a MAC or a token.
   fn constant_time_eq(a: Bytes, b: Bytes) -> Bool = a.ct_eq(b)
+}
+
+// ---------------------------------------------------------------- public keys
+
+pub enum KeyKind {
+  RsaKey
+  EcP256Key
+  EcP384Key
+  Ed25519Key
+}
+
+// What a signature was made with. ECDSA signatures are DER (`SEQUENCE { r, s }`, as OpenSSL and
+// X.509 write them), or with `Raw` the two numbers one after the other (JWS, WebCrypto).
+pub enum SignatureAlgorithm {
+  RsaPkcs1Sha256
+  RsaPkcs1Sha384
+  RsaPkcs1Sha512
+  RsaPssSha256
+  RsaPssSha384
+  RsaPssSha512
+  EcdsaP256Sha256
+  EcdsaP256Sha256Raw
+  EcdsaP384Sha384
+  EcdsaP384Sha384Raw
+  Ed25519Signature
+}
+
+// Why a key is not accepted.
+pub enum KeyError {
+  KeyMalformed(message: String)
+  KeyWeak(message: String)
+  KeyUnsupported(message: String)
+}
+
+impl KeyError {
+  fn code(self) -> String = match self {
+    KeyMalformed(..) => "key.malformed"
+    KeyWeak(..) => "key.weak"
+    KeyUnsupported(..) => "key.unsupported"
+  }
+
+  fn message(self) -> String = match self {
+    KeyMalformed(message: m) => "the key is malformed: " + m
+    KeyWeak(message: m) => "the key is too weak: " + m
+    KeyUnsupported(message: m) => "the key is of an unsupported type: " + m
+  }
+}
+
+// A public key that has been checked: build one with `from_pem`, `from_der` or `from_jwk`.
+pub record PublicKey {
+  spki: Bytes
+  kind: KeyKind
+}
+
+fn cr_op(alg: SignatureAlgorithm) -> Int = match alg {
+  RsaPkcs1Sha256 => 1
+  RsaPkcs1Sha384 => 2
+  RsaPkcs1Sha512 => 3
+  RsaPssSha256 => 4
+  RsaPssSha384 => 5
+  RsaPssSha512 => 6
+  EcdsaP256Sha256 => 7
+  EcdsaP256Sha256Raw => 8
+  EcdsaP384Sha384 => 9
+  EcdsaP384Sha384Raw => 10
+  Ed25519Signature => 11
+}
+
+// One DER element.
+fn cr_tlv(tag: Int, content: Bytes) -> Bytes {
+  var out = Bytes.empty()
+  out.push(tag)
+  let n = content.len()
+  if n < 128 {
+    out.push(n)
+  } else if n < 256 {
+    out.push(0x81)
+    out.push(n)
+  } else {
+    out.push(0x82)
+    out.push_u16_be(n)
+  }
+  out.append(content)
+  out
+}
+
+fn cr_join(a: Bytes, b: Bytes) -> Bytes = a.concat(b)
+
+// A DER INTEGER from the big-endian magnitude `x`.
+fn cr_integer(x: Bytes) -> Bytes {
+  var from = 0
+  while from < x.len() and x[from] == 0 {
+    from += 1
+  }
+  var digits = x.skip(from)
+  if digits.is_empty() or digits[0] >= 128 { digits = cr_join(Bytes.zeros(1), b: digits) }
+  cr_tlv(2, content: digits)
+}
+
+fn cr_bits(content: Bytes) -> Bytes = cr_tlv(3, content: cr_join(Bytes.zeros(1), b: content))
+
+fn cr_bytes(values: List[Int]) -> Bytes {
+  var out = Bytes.empty()
+  for v in values {
+    out.push(v)
+  }
+  out
+}
+
+// The AlgorithmIdentifier of each kind of key.
+fn cr_rsa_algorithm() -> Bytes = cr_tlv(
+  0x30,
+  content: cr_bytes([6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 1, 5, 0]),
+)
+
+fn cr_rsa_spki(pkcs1: Bytes) -> Bytes = cr_tlv(
+  0x30,
+  content: cr_join(cr_rsa_algorithm(), b: cr_bits(pkcs1)),
+)
+
+// `curve` is the last part of the curve's object identifier.
+fn cr_ec_spki(curve: Bytes, point: Bytes) -> Bytes {
+  let id = cr_tlv(6, content: cr_bytes([0x2a, 0x86, 0x48, 0xce, 0x3d, 2, 1]))
+  let algorithm = cr_tlv(0x30, content: cr_join(id, b: cr_tlv(6, content: curve)))
+  cr_tlv(0x30, content: cr_join(algorithm, b: cr_bits(point)))
+}
+
+fn cr_ed25519_spki(point: Bytes) -> Bytes {
+  let algorithm = cr_tlv(0x30, content: cr_tlv(6, content: cr_bytes([0x2b, 0x65, 0x70])))
+  cr_tlv(0x30, content: cr_join(algorithm, b: cr_bits(point)))
+}
+
+fn cr_bad(message: String) -> Result[PublicKey, KeyError] = Err(KeyMalformed(message: message))
+
+// The base64url member `name` of a JSON Web Key.
+fn cr_member(jwk: Json, name: String) -> Result[Bytes, KeyError] {
+  let text = match jwk.get(name).and_then(fn(v) => v.as_string()) {
+    Some(t) => t
+    None => return Err(KeyMalformed(message: "no `${name}`"))
+  }
+  if text.len() > 2048 { return Err(KeyMalformed(message: "`${name}` is too long")) }
+  match Base64Url.decode_nopad(text) {
+    Ok(b) => Ok(b)
+    Err(_) => Err(KeyMalformed(message: "`${name}` is not base64url"))
+  }
+}
+
+impl PublicKey {
+  // A DER SubjectPublicKeyInfo: RSA of 2048 to 8192 bits with an exponent of at least 65537,
+  // ECDSA on P-256 or P-384 (uncompressed point), or Ed25519.
+  fn from_der(spki: Bytes) -> Result[PublicKey, KeyError] {
+    if spki.len() > 2048 { return cr_bad("longer than 2048 bytes") }
+    match spki.sigverify(0, Bytes.empty(), Bytes.empty()) {
+      1 => Ok(PublicKey(spki: spki, kind: RsaKey))
+      2 => Ok(PublicKey(spki: spki, kind: EcP256Key))
+      3 => Ok(PublicKey(spki: spki, kind: EcP384Key))
+      4 => Ok(PublicKey(spki: spki, kind: Ed25519Key))
+      -2 => Err(
+        KeyWeak(message: "RSA needs 2048 to 8192 bits and an odd exponent of at least 65537"),
+      )
+      -3 => Err(KeyUnsupported(message: "not RSA, P-256, P-384 or Ed25519"))
+      _ => cr_bad("not a valid SubjectPublicKeyInfo")
+    }
+  }
+
+  // The first PEM block `PUBLIC KEY` or `RSA PUBLIC KEY` of `text`. A private key or a
+  // certificate is not taken.
+  fn from_pem(text: String) -> Result[PublicKey, KeyError] {
+    if text.len() > 16384 { return cr_bad("longer than 16 KiB") }
+    var label = ""
+    var body = ""
+    for raw in text.split("\n") {
+      let line = raw.trim()
+      if label == "" {
+        if line == "-----BEGIN PUBLIC KEY-----" { label = "PUBLIC KEY" }
+        if line == "-----BEGIN RSA PUBLIC KEY-----" { label = "RSA PUBLIC KEY" }
+      } else if line == "-----END ${label}-----" {
+        let der = match Base64.decode(body) {
+          Ok(d) => d
+          Err(_) => return cr_bad("the PEM block is not base64")
+        }
+        if label == "PUBLIC KEY" { return PublicKey.from_der(der) }
+        if der.len() > 2000 { return cr_bad("longer than 2000 bytes") }
+        return PublicKey.from_der(cr_rsa_spki(der))
+      } else {
+        body = body + line
+      }
+    }
+    cr_bad("no PEM block `PUBLIC KEY` or `RSA PUBLIC KEY`")
+  }
+
+  // A JSON Web Key (RFC 7517, 7518, 8037): `RSA` (`n`, `e`), `EC` (`crv` P-256 or P-384, `x`,
+  // `y`) or `OKP` (`crv` Ed25519, `x`). A private key is refused. `alg`, `use` and `kid` are
+  // the caller's to check.
+  fn from_jwk(jwk: Json) -> Result[PublicKey, KeyError] {
+    if jwk.get("d").is_some() { return cr_bad("this is a private key; give only the public part") }
+    let kty = jwk.get("kty").and_then(fn(v) => v.as_string()).or("")
+    let crv = jwk.get("crv").and_then(fn(v) => v.as_string()).or("")
+    if kty == "RSA" {
+      let n = cr_member(jwk, name: "n")?
+      let e = cr_member(jwk, name: "e")?
+      if n.len() > 1025 or e.len() > 33 {
+        return Err(
+          KeyWeak(message: "the RSA key is larger than 8192 bits or its exponent than 256"),
+        )
+      }
+      let pkcs1 = cr_tlv(0x30, content: cr_join(cr_integer(n), b: cr_integer(e)))
+      return PublicKey.from_der(cr_rsa_spki(pkcs1))
+    }
+    if kty == "EC" and (crv == "P-256" or crv == "P-384") {
+      let size = if crv == "P-256" { 32 } else { 48 }
+      let x = cr_member(jwk, name: "x")?
+      let y = cr_member(jwk, name: "y")?
+      if x.len() != size or y.len() != size { return cr_bad("a coordinate has the wrong length") }
+      let point = cr_join(cr_bytes([4]), b: cr_join(x, b: y))
+      let curve = if crv == "P-256" {
+        cr_bytes([0x2a, 0x86, 0x48, 0xce, 0x3d, 3, 1, 7])
+      } else {
+        cr_bytes([0x2b, 0x81, 0x04, 0x00, 0x22])
+      }
+      return PublicKey.from_der(cr_ec_spki(curve, point: point))
+    }
+    if kty == "OKP" and crv == "Ed25519" {
+      let x = cr_member(jwk, name: "x")?
+      if x.len() != 32 { return cr_bad("`x` has the wrong length") }
+      return PublicKey.from_der(cr_ed25519_spki(x))
+    }
+    Err(KeyUnsupported(message: "`kty` ${kty} with `crv` ${crv}"))
+  }
+
+  fn kind(self) -> KeyKind = self.kind
+
+  // The DER SubjectPublicKeyInfo.
+  fn to_der(self) -> Bytes = self.spki
+
+  // Is `signature` a signature of `message` (the message itself, not its hash) under this key?
+  // False also when `alg` does not belong to this kind of key.
+  fn verify(self, alg: SignatureAlgorithm, message: Bytes, signature: Bytes) -> Bool = signature.len() <= 1024 and self.spki.sigverify(
+    cr_op(alg),
+    message,
+    signature,
+  ) == 1
 }

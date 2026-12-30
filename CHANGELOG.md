@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- `std.crypto` verifies RSA, ECDSA P-256/P-384 and Ed25519 signatures with `PublicKey` (PEM, DER
+  or JWK; weak keys refused; not independently audited).
 - `std.password`: Argon2id password hashing in PHC format, written in Mizan (not independently
   audited).
 - `pkg/kv`, an embedded, transactional, ordered key-value store in one file (a copy-on-write

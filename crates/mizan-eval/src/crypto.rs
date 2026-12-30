@@ -71,10 +71,14 @@ fn raw<'v>(v: &'v Value<'_>) -> &'v [u8] {
 }
 
 impl<'a> Interp<'a> {
-    pub(super) fn crypto_method(&mut self, m: &str, b: &[u8], a0: &Value<'a>, span: Span) -> R<'a, Option<Value<'a>>> {
+    pub(super) fn crypto_method(&mut self, m: &str, b: &[u8], args: &[Value<'a>], span: Span) -> R<'a, Option<Value<'a>>> {
+        let unit = Value::Unit;
+        let arg = |i: usize| args.get(i).unwrap_or(&unit);
+        let a0 = arg(0);
         Ok(Some(match m {
             "crypto_crc32" => Value::Int(i64::from(crc32(int(a0) as u32, b))),
             "crypto_ct_eq" => Value::Bool(ct::eq(b, raw(a0))),
+            "crypto_sigverify" => Value::Int(mizan_tls::sigverify::run(int(a0), b, raw(arg(1)), raw(arg(2)))),
             _ => return self.panic(span, format!("internal error: unknown built-in `{m}`")),
         }))
     }

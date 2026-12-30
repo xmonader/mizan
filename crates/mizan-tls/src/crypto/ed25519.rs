@@ -1,0 +1,179 @@
+//! Ed25519 signature verification (RFC 8032, 5.1), without the cofactor, as OpenSSL does it.
+//! Verification only: everything here is public, so nothing is constant-time and there is no
+//! signing.
+use super::sha2::{HashAlg, Hasher};
+use super::x25519::Fe;
+
+/// The order of the base point, `2^252 + 27742317777372353535851937790883648493`.
+const L: [u64; 4] = [0x5812_631a_5cf5_d3ed, 0x14de_f9de_a2f7_9cd6, 0, 0x1000_0000_0000_0000];
+
+/// A point in extended coordinates: `x = X/Z`, `y = Y/Z`, `T = XY/Z`.
+#[derive(Clone, Copy)]
+struct Point {
+    x: Fe,
+    y: Fe,
+    z: Fe,
+    t: Fe,
+}
+
+const ZERO: Fe = Fe([0; 5]);
+const ONE: Fe = Fe([1, 0, 0, 0, 0]);
+const IDENTITY: Point = Point { x: ZERO, y: ONE, z: ONE, t: ZERO };
+
+fn equal(a: Fe, b: Fe) -> bool {
+    a.to_bytes() == b.to_bytes()
+}
+
+/// `a` to the power of the little-endian number `e`.
+fn pow(a: Fe, e: &[u8; 32]) -> Fe {
+    let mut r = ONE;
+    for i in (0..256).rev() {
+        r = r.square();
+        if (e[i / 8] >> (i % 8)) & 1 == 1 {
+            r = r.mul(a);
+        }
+    }
+    r
+}
+
+fn exponent(low: u8, high: u8) -> [u8; 32] {
+    let mut e = [0xff; 32];
+    (e[0], e[31]) = (low, high);
+    e
+}
+
+/// The curve constant `d = -121665/121666`.
+fn d() -> Fe {
+    ZERO.sub(Fe([121665, 0, 0, 0, 0])).mul(Fe([121666, 0, 0, 0, 0]).invert())
+}
+
+fn add(p: &Point, q: &Point, d2: Fe) -> Point {
+    let a = p.y.sub(p.x).mul(q.y.sub(q.x));
+    let b = p.y.add(p.x).mul(q.y.add(q.x));
+    let c = p.t.mul(d2).mul(q.t);
+    let zz = p.z.mul(q.z);
+    let dd = zz.add(zz);
+    let (e, f, g, h) = (b.sub(a), dd.sub(c), dd.add(c), b.add(a));
+    Point { x: e.mul(f), y: g.mul(h), t: e.mul(h), z: f.mul(g) }
+}
+
+/// `k * p` for a little-endian scalar.
+fn times(k: &[u8; 32], p: &Point, d2: Fe) -> Point {
+    let mut q = IDENTITY;
+    for i in (0..256).rev() {
+        q = add(&q, &q, d2);
+        if (k[i / 8] >> (i % 8)) & 1 == 1 {
+            q = add(&q, p, d2);
+        }
+    }
+    q
+}
+
+/// RFC 8032, 5.1.3. A non-canonical encoding is refused.
+fn decode(b: &[u8; 32]) -> Option<Point> {
+    let sign = b[31] >> 7;
+    let y = Fe::from_bytes(b);
+    let mut canonical = *b;
+    canonical[31] &= 0x7f;
+    if y.to_bytes() != canonical {
+        return None;
+    }
+    let yy = y.square();
+    let (u, v) = (yy.sub(ONE), d().mul(yy).add(ONE));
+    let v3 = v.square().mul(v);
+    let v7 = v3.square().mul(v);
+    // (p - 5) / 8 = 2^252 - 3
+    let mut x = u.mul(v3).mul(pow(u.mul(v7), &exponent(0xfd, 0x0f)));
+    let vxx = v.mul(x.square());
+    if !equal(vxx, u) {
+        if !equal(vxx, ZERO.sub(u)) {
+            return None;
+        }
+        // sqrt(-1) = 2^((p - 1) / 4), and (p - 1) / 4 = 2^253 - 5
+        x = x.mul(pow(Fe([2, 0, 0, 0, 0]), &exponent(0xfb, 0x1f)));
+    }
+    if equal(x, ZERO) && sign == 1 {
+        return None;
+    }
+    if x.to_bytes()[0] & 1 != sign {
+        x = ZERO.sub(x);
+    }
+    Some(Point { x, y, z: ONE, t: x.mul(y) })
+}
+
+fn encode(p: &Point) -> [u8; 32] {
+    let zi = p.z.invert();
+    let mut out = p.y.mul(zi).to_bytes();
+    out[31] |= (p.x.mul(zi).to_bytes()[0] & 1) << 7;
+    out
+}
+
+fn limbs(b: &[u8]) -> [u64; 4] {
+    std::array::from_fn(|i| u64::from_le_bytes(b[8 * i..8 * i + 8].try_into().expect("8 bytes")))
+}
+
+fn below_l(x: &[u64; 4]) -> bool {
+    (0..4).rev().find(|&i| x[i] != L[i]).is_some_and(|i| x[i] < L[i])
+}
+
+/// The 512-bit little-endian number `h`, modulo `L`, by long division.
+fn mod_l(h: &[u8]) -> [u8; 32] {
+    let mut r = [0u64; 4];
+    for i in (0..8 * h.len()).rev() {
+        // r < L < 2^253, so doubling stays within 256 bits.
+        let mut carry = u64::from((h[i / 8] >> (i % 8)) & 1);
+        for w in r.iter_mut() {
+            (*w, carry) = ((*w << 1) | carry, *w >> 63);
+        }
+        if !below_l(&r) {
+            let mut borrow = false;
+            for (w, l) in r.iter_mut().zip(L) {
+                let (a, b1) = w.overflowing_sub(l);
+                let (a, b2) = a.overflowing_sub(u64::from(borrow));
+                (*w, borrow) = (a, b1 || b2);
+            }
+        }
+    }
+    let mut out = [0u8; 32];
+    for (c, w) in out.chunks_exact_mut(8).zip(r) {
+        c.copy_from_slice(&w.to_le_bytes());
+    }
+    out
+}
+
+/// Is `public` a point of the curve that is not of small order?
+pub fn valid_key(public: &[u8]) -> bool {
+    let Some(a) = <&[u8; 32]>::try_from(public).ok().and_then(decode) else { return false };
+    let d2 = d().add(d());
+    let mut p = a;
+    for _ in 0..3 {
+        p = add(&p, &p, d2);
+    }
+    !(equal(p.x, ZERO) && equal(p.y, p.z))
+}
+
+/// Is `sig` the signature of `msg` under `public`?
+pub fn verify(public: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+    if !valid_key(public) || sig.len() != 64 {
+        return false;
+    }
+    let Some(mut a) = <&[u8; 32]>::try_from(public).ok().and_then(decode) else { return false };
+    let (r, s) = sig.split_at(32);
+    let s: [u8; 32] = s.try_into().expect("32 bytes");
+    if !below_l(&limbs(&s)) {
+        return false;
+    }
+    let mut h = Hasher::new(HashAlg::Sha512);
+    h.update(r);
+    h.update(public);
+    h.update(msg);
+    let k = mod_l(&h.finish());
+    let d2 = d().add(d());
+    // The base point has y = 4/5 and an even x.
+    let mut base = [0x66u8; 32];
+    base[0] = 0x58;
+    let Some(base) = decode(&base) else { return false };
+    (a.x, a.t) = (ZERO.sub(a.x), ZERO.sub(a.t));
+    let got = add(&times(&s, &base, d2), &times(&k, &a, d2), d2);
+    encode(&got)[..] == *r
+}

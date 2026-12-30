@@ -8,6 +8,7 @@ pub mod bignum;
 pub mod chacha;
 pub mod ct;
 pub mod ec;
+pub mod ed25519;
 pub mod field;
 pub mod random;
 pub mod rsa;

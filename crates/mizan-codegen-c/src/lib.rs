@@ -93,7 +93,7 @@ pub const NET_DESC_KEYS: [&str; 14] = [
 ];
 /// TLS built-ins (tls.c). They need the `mizan-tls` static library, which `build.rs` builds on
 /// Unix; without it they are rejected with `M1004`.
-pub const TLS_BUILTINS: &[&str] = &["net_tls_connect", "net_tls_connect_with", "net_tls_listen", "net_tls_upgrade", "tlsl_accept", "tlsl_upgrade", "tls_alpn", "tls_server_name", "tls_version", "tls_cipher_suite"];
+pub const TLS_BUILTINS: &[&str] = &["net_tls_connect", "net_tls_connect_with", "net_tls_listen", "net_tls_upgrade", "tlsl_accept", "tlsl_upgrade", "tls_alpn", "tls_server_name", "tls_version", "tls_cipher_suite", "crypto_sigverify"];
 /// The `mizan-tls` static library (docs/tls.md, "Backends"); empty when it could not be built.
 const TLS_ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/libmizan_tls_c.a"));
 
@@ -430,6 +430,7 @@ pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs:
 /// Built-in methods the wasm target rejects, with their diagnostic code and description.
 fn wasm_rejected_builtin(m: &str) -> Option<(&'static str, &'static str)> {
     match m {
+        "crypto_sigverify" => Some(("M1004", "signature verification (`PublicKey` in `std.crypto`)")),
         _ if wasm_net_builtin(m) => Some(("M1205", "networking (WASI preview1 cannot open sockets)")),
         _ if os_capability(m).is_some() => os_capability(m).map(|what| ("M1004", what)),
         _ => None,

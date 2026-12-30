@@ -308,7 +308,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.path` | methods on `Path` (`import std.path.{Path}` loads them): `join(other)`, `parent() -> Option[Path]`, `file_name()`, `stem()`, `extension()` (`Option[String]`), `with_extension(ext)`, `components() -> List[String]`, `is_absolute()`, `normalize()`, `relative_to(base) -> Option[Path]`; lexical POSIX, see the table below | both |
 | `std.compress` | `Deflate`, `Zlib`, `Gzip`: `compress`, `compress_with`, `decompress(data, max_size:)` over `Bytes`; `Gzip.header`; see below | interpreter, C, LLVM |
 | `std.encoding` | `Hex`, `Base64`, `Base64Url`, `Percent`, `EncodingError { message, offset }`; see below | both |
-| `std.crypto` | `Sha256`, `Sha512`, `Sha1`, `Hmac`, `Hkdf`, `Crc32`, `Crypto.constant_time_eq`; see below. Not independently audited | both |
+| `std.crypto` | `Sha256`, `Sha512`, `Sha1`, `Hmac`, `Hkdf`, `Crc32`, `Crypto.constant_time_eq`, `PublicKey` (verification only); see below. Not independently audited | both |
 | `std.password` | `Password.hash`, `verify`, `needs_rehash`; `Argon2`, `PasswordError`; see below. Not independently audited | interpreter, C, LLVM; not wasm (`M1004`, through `SecureRandom`) |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
 | `std.heap` | `Heap[T: Ord]`: a binary heap of any `Ord` type, smallest or largest first; see below | both |
@@ -701,7 +701,8 @@ required, and the unused bits of the last character must be zero (so each byte s
 ## std.crypto (*Mizan* over built-in compression functions, both backends)
 
 **This code has not been independently audited.** It computes hashes and message authentication codes;
-there are no ciphers, signatures, key exchange or random numbers (password hashes are in
+there are no ciphers, signing, key exchange or random numbers (signature checks are
+[below](#public-keys-and-signatures); password hashes are in
 [`std.password`](#stdpassword-mizan-all-backends-with-securerandom)).
 
 | Function | Description |
@@ -730,6 +731,36 @@ let digest = h.finish()
 comparison reads every byte through `volatile`; the x86-64 assembly of gcc 13 and clang 18 at `-O2` and
 `-O3` has no branch on the contents. Nothing wipes keys or digests from memory, and the interpreter and
 wasm builds were not inspected for timing. HMAC and HKDF are written in Mizan on the hash functions.
+
+### Public keys and signatures
+
+**Not independently audited.** `std.crypto` can check signatures; it cannot make them.
+
+```
+import std.crypto.{PublicKey, KeyError}
+
+let key = PublicKey.from_pem(pem)?                                  // or from_der, from_jwk
+if key.verify(Ed25519Signature, message: body, signature: sig) { .. }
+```
+
+| Function | Description |
+| --- | --- |
+| `PublicKey.from_pem(text)` | a `PUBLIC KEY` or `RSA PUBLIC KEY` block, `-> Result[PublicKey, KeyError]` |
+| `PublicKey.from_der(spki)` | a DER SubjectPublicKeyInfo |
+| `PublicKey.from_jwk(json)` | a JSON Web Key: `RSA`, `EC` (P-256, P-384) or `OKP` (Ed25519); one with private parts is refused |
+| `k.verify(alg, message:, signature:)` | `Bool`; false also when `alg` is not for this kind of key |
+| `k.kind()`, `k.to_der()` | `RsaKey`, `EcP256Key`, `EcP384Key`, `Ed25519Key`; the SubjectPublicKeyInfo |
+
+`alg` is one of `RsaPkcs1Sha256`/`384`/`512`, `RsaPssSha256`/`384`/`512` (salt as long as the
+hash), `EcdsaP256Sha256` and `EcdsaP384Sha384` (DER signatures, as OpenSSL writes them),
+`EcdsaP256Sha256Raw` and `EcdsaP384Sha384Raw` (`r || s`, as in JWS), and `Ed25519Signature`
+(RFC 8032, checked without the cofactor). The message is given as it is; hashing is part of the
+check. `KeyError` (`code()`: `key.malformed`, `key.weak`, `key.unsupported`) refuses RSA keys
+under 2048 or over 8192 bits or with an exponent below 65537, points that are not on their
+curve, and Ed25519 keys of small order.
+
+The check itself is the Rust code of `mizan-tls`, the same in the interpreter and in native
+builds; a native program that uses it links that library (Unix only; not wasm, `M1004`).
 
 ## std.password (*Mizan*, all backends with `SecureRandom`)
 

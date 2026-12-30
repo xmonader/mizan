@@ -272,3 +272,10 @@ pub unsafe extern "C" fn mzt_info(s: *const Session, which: i32, out: *mut *mut 
         None => 0,
     }
 }
+
+/// `std.crypto`'s signature verification (sigverify.rs). Each pointer has as many bytes as said.
+#[no_mangle]
+pub unsafe extern "C" fn mzt_sigverify(op: i64, key: *const u8, key_len: usize, msg: *const u8, msg_len: usize, sig: *const u8, sig_len: usize) -> i64 {
+    let bytes = |p: *const u8, n: usize| if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(p, n) } };
+    mizan_tls::sigverify::run(op, bytes(key, key_len), bytes(msg, msg_len), bytes(sig, sig_len))
+}

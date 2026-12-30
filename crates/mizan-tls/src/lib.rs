@@ -11,6 +11,7 @@ pub mod keys;
 pub mod kx;
 pub mod pem;
 pub mod server;
+pub mod sigverify;
 pub mod tls;
 pub mod verify;
 pub mod x509;

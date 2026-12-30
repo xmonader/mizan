@@ -4,10 +4,10 @@
 const MASK: u64 = (1 << 51) - 1;
 
 #[derive(Clone, Copy)]
-struct Fe([u64; 5]);
+pub(crate) struct Fe(pub(crate) [u64; 5]);
 
 impl Fe {
-    fn from_bytes(b: &[u8; 32]) -> Fe {
+    pub(crate) fn from_bytes(b: &[u8; 32]) -> Fe {
         let mut x = [0u8; 32];
         x.copy_from_slice(b);
         x[31] &= 0x7f;
@@ -15,7 +15,7 @@ impl Fe {
         Fe([ld(0) & MASK, (ld(6) >> 3) & MASK, (ld(12) >> 6) & MASK, (ld(19) >> 1) & MASK, (ld(24) >> 12) & MASK])
     }
 
-    fn to_bytes(self) -> [u8; 32] {
+    pub(crate) fn to_bytes(self) -> [u8; 32] {
         let mut t = self.carry().0;
         // Fully reduce: compute t - p and keep it when non-negative.
         let mut q = (t[0] + 19) >> 51;
@@ -67,13 +67,13 @@ impl Fe {
         Fe(t)
     }
 
-    fn add(self, o: Fe) -> Fe {
+    pub(crate) fn add(self, o: Fe) -> Fe {
         let a = self.0;
         let b = o.0;
         Fe([a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3], a[4] + b[4]]).carry()
     }
 
-    fn sub(self, o: Fe) -> Fe {
+    pub(crate) fn sub(self, o: Fe) -> Fe {
         // Add 4p first so limbs stay non-negative.
         let a = self.carry().0;
         let b = o.carry().0;
@@ -81,7 +81,7 @@ impl Fe {
         Fe([a[0] + p4[0] - b[0], a[1] + p4[1] - b[1], a[2] + p4[2] - b[2], a[3] + p4[3] - b[3], a[4] + p4[4] - b[4]]).carry()
     }
 
-    fn mul(self, o: Fe) -> Fe {
+    pub(crate) fn mul(self, o: Fe) -> Fe {
         let a = self.carry().0;
         let b = o.carry().0;
         let m = |x: u64, y: u64| u128::from(x) * u128::from(y);
@@ -109,7 +109,7 @@ impl Fe {
         Fe([t0 + c * 19, t1, t2, t3, t4]).carry()
     }
 
-    fn square(self) -> Fe {
+    pub(crate) fn square(self) -> Fe {
         self.mul(self)
     }
 
@@ -131,7 +131,7 @@ impl Fe {
         Fe(t).carry()
     }
 
-    fn invert(self) -> Fe {
+    pub(crate) fn invert(self) -> Fe {
         // self^(p-2), p - 2 = 2^255 - 21.
         let mut r = Fe([1, 0, 0, 0, 0]);
         let e: [u8; 32] = {
