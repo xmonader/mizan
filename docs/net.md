@@ -271,6 +271,20 @@ impl HttpStreamHandler for Echo {
   started and not finished is cut off so that the client sees it is incomplete. A request body
   left unread ends the connection.
 
+**Upgrading.** A streaming handler can take the connection over, for WebSocket
+([pkg/websocket](../pkg/websocket/README.md)) and other protocols. `exchange.upgrade(headers)`
+answers `101 Switching Protocols` with `headers`, which must name the protocol in `upgrade`, and
+returns an `HttpSocket`: `read(n)` (first what arrived together with the request), `write(bytes)`,
+`set_timeout`, `set_deadline`, `clear_deadline`, `shutdown`, `peer_addr`. The request must be
+HTTP/1.1 with `connection: upgrade` and no unread body; otherwise the result is an error and
+`respond` still works. The socket lasts until the handler returns. Until then the connection
+counts against `max_connections`, and a stopping server cancels the handler after its limit.
+
+`exchange.peer_addr()` is the client's `host:port` (behind a proxy, the proxy's). A plain
+`fn(Request) -> Response` handler does not see it; `HttpRouter.handle` keeps any `params` the
+caller put into the request under those of the route, so a streaming handler can pass such things
+on, as [pkg/web](../pkg/web/README.md) does.
+
 The same settings and limits apply to both kinds of handler.
 
 - Connections are kept alive (HTTP/1.1, or HTTP/1.0 with `connection: keep-alive`); pipelined

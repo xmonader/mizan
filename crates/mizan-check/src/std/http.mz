@@ -334,6 +334,11 @@ impl HtConn {
     HtPlain(c: c) => c.close()
     HtTls(t: t) => t.close()
   }
+
+  fn peer_addr(self) -> String = match self {
+    HtPlain(c: c) => c.peer_addr()
+    HtTls(t: t) => t.peer_addr()
+  }
 }
 
 // What went wrong while reading a message. `status` is what a server answers.
@@ -630,6 +635,7 @@ impl HtReader {
 }
 
 fn ht_reason(status: Int) -> String {
+  if status == 101 { return "Switching Protocols" }
   if status == 200 { return "OK" }
   if status == 201 { return "Created" }
   if status == 202 { return "Accepted" }
@@ -650,6 +656,7 @@ fn ht_reason(status: Int) -> String {
   if status == 409 { return "Conflict" }
   if status == 413 { return "Content Too Large" }
   if status == 415 { return "Unsupported Media Type" }
+  if status == 416 { return "Range Not Satisfiable" }
   if status == 422 { return "Unprocessable Content" }
   if status == 429 { return "Too Many Requests" }
   if status == 431 { return "Request Header Fields Too Large" }
@@ -916,6 +923,47 @@ impl HttpExchange {
     ht_net(e)
   }
 
+  // The address of the other end of the connection, `host:port`. Behind a proxy, the proxy's.
+  fn peer_addr(self) -> String = self.reader.conn.peer_addr()
+
+  // Answer `101 Switching Protocols` with `headers` and hand over the connection, for a protocol
+  // such as WebSocket. The request must be HTTP/1.1, have no body left, and ask for the upgrade
+  // with `connection: upgrade`. The server adds `connection: upgrade`; `headers` must name the
+  // protocol in `upgrade`. The socket is good until the handler returns, which closes it; while it
+  // lasts, the connection still counts against `max_connections`, and a stopping server cancels
+  // the handler after its limit.
+  fn upgrade(inout self, headers: HttpHeaders) -> Result[HttpSocket, HttpError] {
+    if self.reply != HtWaiting {
+      return Err(HttpBadRequest(message: "the response has already begun"))
+    }
+    if self.http10 or not self.state.done or self.failed != None {
+      return Err(HttpBadRequest(message: "this request cannot be upgraded"))
+    }
+    if not ht_has_token(self.request.headers, name: "connection", token: "upgrade") {
+      return Err(HttpBadRequest(message: "the request did not ask for an upgrade"))
+    }
+    if headers.get("upgrade") == None {
+      return Err(HttpBadRequest(message: "no `upgrade` header for the answer"))
+    }
+    for h in headers.items {
+      if not ht_token(h.0) or not ht_field_value(h.1) {
+        return Err(HttpBadRequest(message: "invalid header"))
+      }
+    }
+    // What the client sent after its request belongs to the new protocol.
+    let rest = self.reader.buf.skip(self.reader.pos)
+    self.reader.buf = Bytes.empty()
+    self.reader.pos = 0
+    let head = ht_status_head(101, headers: headers) + "connection: upgrade\r\n\r\n"
+    self.reply = HtSent
+    self.last = true
+    let _first = self.begun.try_send(true)
+    self.reader.conn.clear_deadline()
+    let r = self.reader.conn.write(Bytes.from_text(head))
+    self.sent(r)?
+    Ok(HttpSocket(conn: self.reader.conn, pending: rest))
+  }
+
   // The next piece of the request body (at most 64 KiB), `None` at its end.
   fn read(inout self) -> Result[Option[Bytes], HttpError] {
     match self.failed {
@@ -1039,6 +1087,37 @@ impl HttpExchange {
     let r = self.reader.conn.write(Bytes.from_text("0\r\n\r\n"))
     self.sent(r)
   }
+}
+
+// The connection of an upgraded exchange (`HttpExchange.upgrade`): plain TCP or TLS. Timeouts
+// and deadlines are those of `TcpStream`; the server's write timeout is in force until changed.
+pub record HttpSocket {
+  conn: HtConn
+  // Bytes that arrived with the request and have not been read yet.
+  pending: Bytes
+}
+
+impl HttpSocket {
+  // Up to `n` bytes; empty at the end of the stream.
+  fn read(inout self, n: Int) -> Result[Bytes, NetError] {
+    if self.pending.is_empty() { return self.conn.read(n) }
+    let out = self.pending.take(n)
+    self.pending = self.pending.skip(out.len())
+    Ok(out)
+  }
+
+  fn write(self, data: Bytes) -> Result[Unit, NetError] = ht_write(self.conn, data: data)
+
+  fn set_timeout(self, d: Duration) -> Unit = self.conn.set_timeout(d)
+
+  fn set_deadline(self, d: Duration) -> Unit = self.conn.set_deadline(d)
+
+  fn clear_deadline(self) -> Unit = self.conn.clear_deadline()
+
+  // Stop writing; what the other end still sends can be read.
+  fn shutdown(self) -> Unit = self.conn.shutdown()
+
+  fn peer_addr(self) -> String = self.conn.peer_addr()
 }
 
 // A handler that reads the request body and writes the response itself, piece by piece.
@@ -1625,7 +1704,8 @@ fn ht_call(route: HttpRoute, req: Request, params: Map[String, String]) -> Respo
       path: req.path,
       target: req.target,
       query: req.query,
-      params: params,
+      // What the caller put there (the server itself puts nothing) stays, under the route's.
+      params: req.params.merged(params),
       headers: req.headers,
       body: req.body,
     ),
