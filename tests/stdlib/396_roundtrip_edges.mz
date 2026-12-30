@@ -1,0 +1,45 @@
+// Edge cases found with pkg/testing in std.regex, std.toml, std.json, std.csv and std.url.
+// expect-output: true true false true
+// expect-output: a! [x] a-b-
+// expect-output: Some("b") true false
+// expect-output: 0.5 1.1e-22 1979-05-27
+// expect-output: 1000000000000000.0 true 5
+// expect-output: true
+// expect-output: false false true
+import std.regex.{Regex}
+import std.toml.{Toml}
+import std.json.{Json}
+import std.csv.{Csv}
+import std.url.{Url}
+
+fn matches(pattern: String, text: String) -> Bool = match Regex.compile(pattern) {
+  Ok(r) => r.is_match(text)
+  Err(_) => false
+}
+
+fn replaced(pattern: String, text: String, with_text: String) -> String = match Regex.compile(pattern) {
+  Ok(r) => r.replace(text, replacement: with_text)
+  Err(_) => "bad pattern"
+}
+
+fn toml(text: String) -> String = match Toml.parse("a = " + text) {
+  Ok(t) => t.stringify().trim().replace("a = ", "")
+  Err(e) => e.message
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  out.print_line("${matches("$", text: "a")} ${matches("(?:$)", text: "ab")} ${matches("^b", text: "ab")} ${matches("b$|^z", text: "ab")}")
+  out.print_line("${replaced("$", text: "a", with_text: "!")} ${replaced("^x$", text: "x", with_text: "[x]")} ${replaced("$|c", text: "a-bc", with_text: "-").replace("--", "-")}")
+  let found = match Regex.compile("b$") {
+    Ok(r) => r.find("ab").map(fn(m) => m.text)
+    Err(_) => None
+  }
+  out.print_line("${found} ${matches("", text: "")} ${matches("^$", text: "a")}")
+  out.print_line("${toml("5.0e-1")} ${toml("1.1e-22")} ${toml("1979-05-27")}")
+  let big = JsonNum(n: 1.0e15)
+  out.print_line("${big.stringify()} ${Json.parse(big.stringify()) == Ok(big)} ${JsonInt(n: 5).stringify()}")
+  let rows = [[65279.to_char() + "a", "b"]]
+  out.print_line("${Csv.parse(Csv.stringify(rows)) == Ok(rows)}")
+  out.print_line("${Url.parse("//").is_ok()} ${Url.parse("///x").is_ok()} ${Url.parse("//h/x").is_ok()}")
+}
