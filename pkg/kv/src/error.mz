@@ -1,0 +1,42 @@
+// Every failure of the store, as a value.
+module error
+
+import std.fs.{FsError}
+
+pub enum KvError {
+  // The file system refused an operation.
+  KvIo(message: String)
+  // Another process (or another `Kv` of this one) holds the file.
+  KvLocked(path: String)
+  // Not a store, damaged, or cut short.
+  KvCorrupt(message: String)
+  // A write transaction, or an operation of one, on a read-only store or transaction.
+  KvReadOnly
+  // An earlier write or sync failed: nothing more can be written until the store is reopened.
+  KvBroken
+  KvClosed
+  // Another write transaction did not end within `writer_timeout`.
+  KvBusy
+  KvNoBucket(name: String)
+  // A value was expected where there is a bucket, or a bucket where there is a value.
+  KvWrongKind(name: String)
+  // An empty or too long key or bucket name, too long a value, or buckets nested too deeply.
+  KvLimit(message: String)
+}
+
+impl KvError {
+  pub fn message(self) -> String = match self {
+    KvIo(message: m) => "i/o error: ${m}"
+    KvLocked(path: p) => "${p}: locked by another user"
+    KvCorrupt(message: m) => "damaged store: ${m}"
+    KvReadOnly => "the store or transaction is read-only"
+    KvBroken => "an earlier write failed; reopen the store"
+    KvClosed => "the store is closed"
+    KvBusy => "another write transaction is running"
+    KvNoBucket(name: n) => "no bucket ${n}"
+    KvWrongKind(name: n) => "${n}: a bucket where a value was expected, or the reverse"
+    KvLimit(message: m) => m
+  }
+
+  pub fn io(e: FsError) -> KvError = KvIo(message: e.message())
+}

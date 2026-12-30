@@ -1,0 +1,248 @@
+// Random damage: flipped bytes, truncations, zeroed and misplaced pages. Every copy must give an
+// error or the right data, never a panic, a hang or something else.
+module damage
+
+import util.{DB, small_pages, want, text, shown, dump, dump_db, sound, payload, padded}
+import testing.suite.{Suite}
+import kv.db.{Kv}
+import kv.tx.{Tx, Bucket}
+import kv.page.{check_node, Page}
+import kv.error.{KvError}
+import std.path.{Path}
+import std.file.{File}
+import std.crypto.{Crc32}
+
+// A store with a tree of several levels, nested buckets, large values and free pages, and what
+// it held after the last commit and the one before.
+record Sample {
+  bytes: Bytes
+  last: List[String]
+  previous: List[String]
+}
+
+fn damage_key(i: Int) -> Bytes = text("k" + padded(i, width: 4 + i % 3 * 20))
+
+fn sample() -> Result[Sample, KvError] {
+  let fs = Fs.fake()
+  let db = Kv.open(fs, path: Path.from(DB), options: small_pages())?
+  let inner = Bucket.named("a").child(text("b"))
+  var tx = db.begin_write()?
+  tx.create_bucket(inner)?
+  for i in 0..<250 {
+    tx.put(Bucket.root(), key: damage_key(i), value: payload(i, n: i % 60))?
+  }
+  for i in 0..<30 {
+    tx.put(inner, key: damage_key(i), value: payload(i, n: if i % 10 == 0 { 1500 } else { 10 }))?
+  }
+  tx.commit()?
+  var w = db.begin_write()?
+  for i in 0..<120 {
+    let _ = w.delete(Bucket.root(), key: damage_key(i * 2))?
+  }
+  w.commit()?
+  let previous = dump_db(db)?
+  var last = db.begin_write()?
+  for i in 0..<20 {
+    last.put(Bucket.root(), key: damage_key(i * 3), value: payload(i + 7, n: 40))?
+  }
+  last.put(inner, key: damage_key(5), value: payload(99, n: 900))?
+  last.commit()?
+  let after = dump_db(db)?
+  sound(db)?
+  let bytes = match fs.read_bytes(Path.from(DB)) {
+    Ok(b) => b
+    Err(e) => return Err(KvError.io(e))
+  }
+  Ok(Sample(bytes: bytes, last: after, previous: previous))
+}
+
+// One of the kinds of damage.
+fn hurt(bytes: Bytes, rng: Rng) -> Bytes {
+  var b = bytes
+  let pages = b.len() / 512
+  let kind = rng.int_in(0, 19)
+  if kind < 14 {
+    for _ in 0..<rng.int_in(1, 4) {
+      // Half the time near the start of a page, where headers and entries are.
+      let at = if rng.int_in(0, 1) == 0 {
+        rng.int_in(0, pages - 1) * 512 + rng.int_in(0, 80)
+      } else {
+        rng.int_in(0, b.len() - 1)
+      }
+      b[at] = (b[at] + rng.int_in(1, 255)) % 256
+    }
+  } else if kind < 16 {
+    b = b.take(rng.int_in(0, b.len() - 1))
+  } else if kind < 18 {
+    let at = rng.int_in(0, pages - 1) * 512
+    for i in at..<at + 512 {
+      b[i] = 0
+    }
+  } else {
+    // A page written in another one's place.
+    let from = rng.int_in(0, pages - 1) * 512
+    let to = rng.int_in(0, pages - 1) * 512
+    let page = b.slice(from, from + 512)
+    for i in 0..<512 {
+      b[to + i] = page[i]
+    }
+  }
+  b
+}
+
+// What became of the damaged copies.
+record Tally {
+  refused: Int
+  failed_reads: Int
+  whole: Int
+  older: Int
+}
+
+fn examine(s: Sample, image: Bytes, writable: Bool, inout tally: Tally) -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  let path = Path.from(DB)
+  match fs.write_bytes(path, image) {
+    Ok(_) => ()
+    Err(e) => return Err(KvIo(message: e.message()))
+  }
+  let options = small_pages()
+  let opened = if writable {
+    Kv.open(fs, path: path, options: options)
+  } else {
+    Kv.open_read(fs.read_only(), path: path, options: options)
+  }
+  let db = match opened {
+    Ok(db) => db
+    Err(e) => {
+      tally.refused += 1
+      // An empty file is all that may look like no store at all; nothing else may be remade.
+      return Ok(())
+    }
+  }
+  let found = dump_db(db)
+  let report = db.check()?
+  match found {
+    Ok(lines) => {
+      if lines == s.last {
+        tally.whole += 1
+      } else {
+        want(lines == s.previous, what: "the last commit or the one before, not ${lines}")?
+        // Only a damaged meta page sends the store back, and `check` says so.
+        want(
+          report.problems.any(fn(p) => p.starts_with("meta page")),
+          what: "a lost commit is reported: ${report.problems}",
+        )?
+        tally.older += 1
+      }
+    }
+    Err(_) => {
+      want(not report.ok(), what: "`check` finds what reading found")?
+      tally.failed_reads += 1
+    }
+  }
+  if writable {
+    // Writing to a damaged store may fail, but not spoil what was sound.
+    var tx = db.begin_write()?
+    let wrote = change_some(inout tx)
+    let done = match wrote {
+      Ok(_) => tx.commit()
+      Err(e) => Err(e)
+    }
+    if report.ok() {
+      want(done.is_ok(), what: "a commit on a sound store: ${done}")?
+      sound(db)?
+    } else {
+      let _ = dump_db(db)
+      let _ = db.check()?
+    }
+  }
+  Ok(())
+}
+
+fn change_some(inout tx: Tx) -> Result[Unit, KvError] {
+  for i in 0..<10 {
+    tx.put(Bucket.root(), key: damage_key(i * 17), value: payload(i, n: 30))?
+    let _ = tx.delete(Bucket.root(), key: damage_key(i * 17 + 1))?
+  }
+  let _ = tx.delete_bucket(Bucket.named("a"))?
+  Ok(())
+}
+
+fn damaged_copies(copies: Int) -> Result[Unit, KvError] {
+  let s = sample()?
+  let rng = Rng.seeded(7)
+  var tally = Tally(refused: 0, failed_reads: 0, whole: 0, older: 0)
+  for n in 0..<copies {
+    examine(s, image: hurt(s.bytes, rng: rng), writable: n % 2 == 0, tally: inout tally)?
+  }
+  // Each outcome has to have happened for the test to mean something.
+  want(
+    tally.refused > 0 and tally.failed_reads > 0 and tally.whole > 0 and tally.older > 0,
+    what: "all four outcomes: ${tally}",
+  )
+}
+
+// A page whose checksum is right but whose contents are not: it is refused, or it can be read.
+// The pages are those of a real store, with a few bytes changed.
+fn forged_pages(tries: Int) -> Result[Unit, KvError] {
+  let s = sample()?
+  var pages: List[Bytes] = []
+  for at in 2..<s.bytes.len() / 512 {
+    let page = s.bytes.slice(at * 512, at * 512 + 512)
+    let used = page.u32_le(4).or(0)
+    if (page[0] == 1 or page[0] == 2) and page[1] == 0 and used > 8 and used <= 512 {
+      pages.push(page)
+    }
+  }
+  want(pages.len() > 10, what: "tree pages in the sample")?
+  let rng = Rng.seeded(11)
+  var read = 0
+  for t in 0..<tries {
+    var page = pages[t % pages.len()]
+    for _ in 0..<rng.int_in(1, 6) {
+      // Half the changes in the header and the slots.
+      let at = if rng.int_in(0, 1) == 0 { rng.int_in(0, 47) } else { rng.int_in(0, 511) }
+      page[at] = if rng.int_in(0, 2) == 0 { 255 } else { rng.int_in(0, 255) }
+    }
+    let used = page.u32_le(4).or(0)
+    let sum = if used <= page.len() { Crc32.hash(page.slice(0, used)) } else { 0 }
+    match check_node(page, at: 2, sum: sum) {
+      Ok(_) => {
+        let p: Page = Raw(data: page)
+        for i in 0..<p.count() {
+          let _ = p.key(i)
+          if p.is_leaf() { let _ = p.val(i) } else { let _ = p.child(i) }
+        }
+        let _ = p.lower_bound(damage_key(4))
+        let _ = p.node(512)
+        read += 1
+      }
+      Err(_) => ()
+    }
+  }
+  want(read > 0 and read < tries, what: "some accepted, some refused: ${read}")
+}
+
+// The older meta page written over the newer one: it is whole, but out of its place.
+fn meta_copied() -> Result[Unit, KvError] {
+  let s = sample()?
+  var found = 0
+  for from in 0..<2 {
+    var image = s.bytes
+    let page = image.slice(from * 512, from * 512 + 512)
+    for i in 0..<512 {
+      image[(1 - from) * 512 + i] = page[i]
+    }
+    var tally = Tally(refused: 0, failed_reads: 0, whole: 0, older: 0)
+    examine(s, image: image, writable: false, tally: inout tally)?
+    found += tally.older
+  }
+  // One way round loses the last commit, and `examine` saw it reported; the other loses nothing.
+  want(found == 1, what: "the newer page written over once: ${found}")
+}
+
+pub fn run_damage(inout t: Suite, scale: Int) -> Unit {
+  t.scenario("one meta page over the other", body: fn() => shown(meta_copied()))
+  t.scenario("thousands of damaged copies", body: fn() => shown(damaged_copies(3000 * scale)))
+  t.scenario("forged pages with right checksums", body: fn() => shown(forged_pages(5000 * scale)))
+}

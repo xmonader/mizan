@@ -1,0 +1,92 @@
+// What the test programs share.
+module util
+
+import kv.db.{Kv}
+import kv.tx.{Tx, KvOptions, Bucket}
+import kv.cursor.{Cursor, KvEntry}
+import kv.error.{KvError}
+import std.crypto.{Crc32}
+import std.path.{Path}
+
+pub const DB: String = "t.db"
+
+pub fn small_pages() -> KvOptions = KvOptions.default() with { page_size: 512 }
+
+pub fn want(holds: Bool, what: String) -> Result[Unit, KvError] = if holds {
+  Ok(())
+} else {
+  Err(KvLimit(message: "expected: ${what}"))
+}
+
+pub fn text(s: String) -> Bytes = Bytes.from_text(s)
+
+pub fn shown(r: Result[Unit, KvError]) -> Result[Unit, String] = match r {
+  Ok(_) => Ok(())
+  Err(e) => Err(e.message())
+}
+
+pub fn entry_line(bucket: Bucket, entry: KvEntry) -> String {
+  let what = match entry.value {
+    Some(v) => "${v.len()} ${Crc32.hash(v)}"
+    None => "bucket"
+  }
+  "${bucket.show_path()}:${entry.key.to_text_lossy()}=${what}"
+}
+
+// Every entry of every bucket, one line each.
+pub fn dump(inout tx: Tx) -> Result[List[String], KvError] {
+  var lines: List[String] = []
+  var buckets = [Bucket.root()]
+  while true {
+    let bucket = match buckets.pop() {
+      Some(b) => b
+      None => break
+    }
+    var c = Cursor.over(bucket)
+    while true {
+      let entry = match c.next(inout tx)? {
+        Some(e) => e
+        None => break
+      }
+      lines.push(entry_line(bucket, entry: entry))
+      if entry.value.is_none() { buckets.push(bucket.child(entry.key)) }
+    }
+    let seq = tx.sequence(bucket)?
+    if seq != 0 { lines.push("${bucket.show_path()} sequence ${seq}") }
+  }
+  Ok(lines.sorted())
+}
+
+pub fn dump_db(db: Kv) -> Result[List[String], KvError] {
+  var tx = db.begin()?
+  dump(inout tx)
+}
+
+// `check` finds nothing.
+pub fn sound(db: Kv) -> Result[Unit, KvError] {
+  let report = db.check()?
+  want(report.ok(), what: "a sound store, not ${report.problems}")
+}
+
+pub fn open(fs: Fs, options: KvOptions) -> Result[Kv, KvError] = Kv.open(
+  fs,
+  path: Path.from(DB),
+  options: options,
+)
+
+// The bytes of a value of `n` bytes, different for each `seed`.
+pub fn payload(seed: Int, n: Int) -> Bytes {
+  var b = Bytes.zeros(n)
+  for i in 0..<n {
+    b[i] = (seed * 31 + i) % 251
+  }
+  b
+}
+
+pub fn padded(i: Int, width: Int) -> String {
+  var s = "${i}"
+  while s.len() < width {
+    s = "0" + s
+  }
+  s
+}

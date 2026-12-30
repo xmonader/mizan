@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "kv"
+version = "0.1.0"
+source = "path+.."
+hash = "sha256:612d6488529b5e74e27ec5f3aea463d36a881791b77561f73aac053a4e909130"
+dependencies = []

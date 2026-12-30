@@ -1,0 +1,458 @@
+// Crash safety: the store is stopped at every write and sync, on a fake file system that then
+// loses what was not synced, and on images in which only parts of the unsynced writes landed.
+module crash
+
+import util.{DB, small_pages, want, text, shown, dump, dump_db, sound, payload, padded}
+import testing.suite.{Suite}
+import kv.db.{Kv}
+import kv.tx.{Tx, KvOptions, Bucket}
+import kv.disk.{KvTrace, IoEvent}
+import kv.error.{KvError}
+import std.path.{Path}
+import std.file.{File}
+
+const SECTOR: Int = 512
+
+fn traced(trace: Option[KvTrace]) -> KvOptions = small_pages() with { trace: trace }
+
+fn open_with(fs: Fs, trace: Option[KvTrace]) -> Result[Kv, KvError] = Kv.open(
+  fs,
+  path: Path.from(DB),
+  options: traced(trace),
+)
+
+fn crash_key(k: Int) -> Bytes = text("k" + padded(k, width: 3 + k % 4 * 25))
+
+// The changes of transaction `n` of the workload `seed`: a mix of puts, deletes, buckets, large
+// values and sequence numbers.
+fn change(inout tx: Tx, seed: Int, n: Int) -> Result[Unit, KvError] {
+  let rng = Rng.seeded(seed * 100_003 + n)
+  let b = Bucket.named("b")
+  tx.create_bucket(b)?
+  let kind = rng.int_in(0, 9)
+  if kind == 0 {
+    for k in 0..<120 {
+      let _ = tx.delete(Bucket.root(), key: crash_key(k))?
+    }
+  } else if kind == 1 {
+    let _ = tx.delete_bucket(b)?
+    return Ok(())
+  }
+  for _ in 0..<rng.int_in(1, 25) {
+    let into = if rng.int_in(0, 2) == 0 { b } else { Bucket.root() }
+    let k = rng.int_in(0, 150)
+    let what = rng.int_in(0, 9)
+    if what < 2 {
+      let _ = tx.delete(into, key: crash_key(k))?
+    } else {
+      let size = if what == 9 { rng.int_in(130, 2500) } else { rng.int_in(0, 100) }
+      tx.put(into, key: crash_key(k), value: payload(n + k, n: size))?
+    }
+  }
+  if kind == 2 { let _ = tx.next_sequence(b)? }
+  Ok(())
+}
+
+// How far a run of the workload got.
+record Run {
+  committed: Int
+  // Operations of the trace after the opening and after each commit; of a run without failures.
+  marks: List[Int]
+  // What the store held after the opening and after each commit; of a run without failures.
+  states: List[List[String]]
+  // The transaction id of each of those; a commit that changes nothing does not count one up.
+  ids: List[Int]
+  events: List[IoEvent]
+  failure: Option[KvError]
+}
+
+// Make the store and commit `count` transactions, opening it again now and then, until
+// something fails.
+fn workload(fs: Fs, seed: Int, count: Int, trace: Option[KvTrace], record_states: Bool) -> Run {
+  var run = Run(committed: 0, marks: [], states: [], ids: [], events: [], failure: None)
+  match steps(
+    fs,
+    seed: seed,
+    count: count,
+    trace: trace,
+    record_states: record_states,
+    run: inout run,
+  ) {
+    Ok(_) => ()
+    Err(e) => { run.failure = Some(e) }
+  }
+  run
+}
+
+fn note(inout run: Run, db: Kv, trace: Option[KvTrace], record_states: Bool) -> Result[Unit, KvError] {
+  if record_states {
+    match trace {
+      Some(t) => run.events.append(t.take())
+      None => ()
+    }
+    run.marks.push(run.events.len())
+    run.states.push(dump_db(db)?)
+    let tx = db.begin()?
+    run.ids.push(tx.id())
+  }
+  Ok(())
+}
+
+fn steps(fs: Fs, seed: Int, count: Int, trace: Option[KvTrace], record_states: Bool, inout run: Run) -> Result[Unit, KvError] {
+  var db = open_with(fs, trace: trace)?
+  note(inout run, db: db, trace: trace, record_states: record_states)?
+  for n in 1..<count + 1 {
+    if n % 7 == 0 {
+      {
+        var closing = db
+      }
+      db = open_with(fs, trace: trace)?
+    }
+    var tx = db.begin_write()?
+    change(inout tx, seed: seed, n: n)?
+    match tx.commit() {
+      Ok(_) => ()
+      Err(e) => {
+        refuses(db, state: run)?
+        return Err(e)
+      }
+    }
+    run.committed += 1
+    note(inout run, db: db, trace: trace, record_states: record_states)?
+  }
+  Ok(())
+}
+
+fn no_writer(sink r: Result[Tx, KvError]) -> Option[KvError] = match r {
+  Ok(tx) => {
+    let _unused = tx
+    None
+  }
+  Err(e) => Some(e)
+}
+
+// After a failed commit nothing more is written until the store is opened again.
+fn refuses(db: Kv, state: Run) -> Result[Unit, KvError] {
+  let again = db.begin_write()
+  want(no_writer(again) == Some(KvBroken), what: "a store that refuses writes after a failure")?
+  let _ = dump_db(db)?
+  Ok(())
+}
+
+// The store opens, is sound, holds one of `allowed`, and takes more commits.
+fn recovered(fs: Fs, allowed: List[List[String]], what: String) -> Result[Unit, KvError] {
+  let db = match Kv.open(fs, path: Path.from(DB), options: small_pages()) {
+    Ok(db) => db
+    Err(e) => return Err(KvLimit(message: "${what}: cannot open: ${e.message()}"))
+  }
+  let found = dump_db(db)?
+  want(allowed.contains(found), what: "${what}: a committed state, not ${found}")?
+  let report = db.check()?
+  // A meta page that was being written may be left damaged; nothing else may be.
+  let others = report.problems.filter(fn(p) => not p.starts_with("meta page"))
+  want(others.is_empty(), what: "${what}: ${others}")?
+  for n in 0..<2 {
+    var tx = db.begin_write()?
+    change(inout tx, seed: 999, n: n)?
+    tx.put(Bucket.root(), key: text("after"), value: payload(n, n: 700))?
+    tx.commit()?
+    sound(db)?
+  }
+  Ok(())
+}
+
+// Fail the run at every operation in turn.
+fn every_failure(seed: Int, count: Int) -> Result[Int, KvError] {
+  let dry_trace = KvTrace.new()
+  let dry = workload(
+    Fs.fake(),
+    seed: seed,
+    count: count,
+    trace: Some(dry_trace),
+    record_states: true,
+  )
+  want(dry.failure.is_none() and dry.committed == count, what: "a clean run: ${dry.failure}")?
+  let total = dry.events.len()
+  for k in 0..<total {
+    for power_cut in [true, false] {
+      let fs = Fs.fake()
+      let trace = KvTrace.new()
+      trace.fail_after(k)
+      let run = workload(fs, seed: seed, count: count, trace: Some(trace), record_states: false)
+      want(run.failure.is_some(), what: "operation ${k} of ${total} fails")?
+      let c = run.committed
+      var allowed = [dry.states[c]]
+      // Without a power cut the unsynced writes stay, so the commit in progress may be there.
+      if not power_cut and c < count { allowed.push(dry.states[c + 1]) }
+      if power_cut { fs.crash() }
+      recovered(fs, allowed: allowed, what: "seed ${seed}, operation ${k}, power cut ${power_cut}")?
+    }
+  }
+  Ok(total)
+}
+
+// `data` at `offset` of the image of a file.
+fn overlay(image: Bytes, offset: Int, data: Bytes) -> Bytes {
+  var head = if image.len() >= offset {
+    image.slice(0, offset)
+  } else {
+    image.concat(Bytes.zeros(offset - image.len()))
+  }
+  head.append(data)
+  if image.len() > head.len() { head.append(image.slice(head.len(), image.len())) }
+  head
+}
+
+// Some of the sectors of a write: each lands, is lost, or lands in part.
+fn partly(image: Bytes, offset: Int, data: Bytes, rng: Rng) -> Bytes {
+  var out = image
+  var at = 0
+  while at < data.len() {
+    let n = (SECTOR - (offset + at) % SECTOR).min(data.len() - at)
+    let fate = rng.int_in(0, 9)
+    if fate < 5 {
+      out = overlay(out, offset: offset + at, data: data.slice(at, at + n))
+    } else if fate >= 8 {
+      let j = rng.int_in(0, n)
+      out = overlay(out, offset: offset + at, data: data.slice(at, at + j))
+    }
+    at += n
+  }
+  out
+}
+
+fn place(fs: Fs, path: String, image: Bytes) -> Result[Unit, KvError] {
+  let file = match File.create_new(fs, path: Path.from(path)) {
+    Ok(f) => f
+    Err(e) => return Err(KvError.io(e))
+  }
+  match file.write_at(0, data: image) {
+    Ok(_) => Ok(())
+    Err(e) => Err(KvError.io(e))
+  }
+}
+
+// A crash during operation `k`, for every `k`: what was synced is there, and of each write
+// since, any part, in any order.
+fn every_image(seed: Int, count: Int, variants: Int) -> Result[Int, KvError] {
+  let trace = KvTrace.new()
+  let dry = workload(Fs.fake(), seed: seed, count: count, trace: Some(trace), record_states: true)
+  want(dry.failure.is_none(), what: "a clean run")?
+  // Creation: one write, one sync, then the rename and the folder's sync.
+  var renamed = 0
+  while dry.events[renamed] != IoName {
+    renamed += 1
+  }
+  let rng = Rng.seeded(seed)
+  var durable = Bytes.empty()
+  var pending: List[(Int, Bytes)] = []
+  var images = 0
+  for k in 0..<dry.events.len() {
+    var committed = 0
+    for c in 1..<dry.marks.len() {
+      if dry.marks[c] <= k { committed = c }
+    }
+    var allowed = [dry.states[committed]]
+    if committed + 1 < dry.states.len() { allowed.push(dry.states[committed + 1]) }
+    match dry.events[k] {
+      IoWrite(offset: at, data: d) => pending.push((at, d))
+      _ => ()
+    }
+    for v in 0..<variants {
+      var image = durable
+      for w in pending {
+        let (at, data) = w
+        if v == 1 {
+          image = overlay(image, offset: at, data: data)
+        } else if v > 1 {
+          image = partly(image, offset: at, data: data, rng: rng)
+        }
+      }
+      let fs = Fs.fake()
+      // The rename is not durable until the folder is synced.
+      let named = k > renamed + 1 or k >= renamed and v % 2 == 1
+      place(fs, path: if named { DB } else { DB + ".new" }, image: image)?
+      recovered(fs, allowed: allowed, what: "seed ${seed}, image ${v} at operation ${k}")?
+      images += 1
+    }
+    if dry.events[k] == IoSync {
+      for w in pending {
+        durable = overlay(durable, offset: w.0, data: w.1)
+      }
+      pending = []
+    }
+  }
+  Ok(images)
+}
+
+// One store through many crashes, each at a random operation.
+fn many_crashes(seed: Int, rounds: Int) -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  let rng = Rng.seeded(seed)
+  // What the store holds, and what it may hold besides after the process died in a commit.
+  var held: List[String] = []
+  var maybe: Option[List[String]] = None
+  var n = 0
+  for round in 0..<rounds {
+    let trace = KvTrace.new()
+    let power_cut = rng.int_in(0, 1) == 0
+    {
+      let db = open_with(fs, trace: Some(trace))?
+      let found = dump_db(db)?
+      want(found == held or Some(found) == maybe, what: "round ${round}: a committed state")?
+      held = found
+      maybe = None
+      sound_but_for_meta(db)?
+      trace.fail_after(rng.int_in(0, 30))
+      var going = true
+      while going {
+        n += 1
+        var tx = db.begin_write()?
+        change(inout tx, seed: seed, n: n)?
+        let next = dump(inout tx)?
+        match tx.commit() {
+          Ok(_) => { held = next }
+          Err(_) => {
+            maybe = if power_cut { None } else { Some(next) }
+            going = false
+          }
+        }
+      }
+    }
+    if power_cut { fs.crash() }
+  }
+  Ok(())
+}
+
+fn sound_but_for_meta(db: Kv) -> Result[Unit, KvError] {
+  let problems = db.check()?.problems.filter(fn(p) => not p.starts_with("meta page"))
+  want(problems.is_empty(), what: "${problems}")
+}
+
+// The meta page of the last commit is damaged while the next one is cut off before its meta
+// page is written: the commit before both is still whole.
+fn previous_meta(seed: Int, count: Int) -> Result[Unit, KvError] {
+  let dry_trace = KvTrace.new()
+  let dry = workload(
+    Fs.fake(),
+    seed: seed,
+    count: count,
+    trace: Some(dry_trace),
+    record_states: true,
+  )
+  want(dry.failure.is_none(), what: "a clean run")?
+  var cuts = 0
+  for w in 2..<count {
+    let last = dry.ids[w - 1]
+    if dry.ids[w] == last or last < 2 { continue }
+    // Stop commit `w` at its meta page: the last 64 bytes written at the start of a page.
+    var cut = 0
+    for k in dry.marks[w - 1]..<dry.marks[w] {
+      match dry.events[k] {
+        IoWrite(offset: at, data: d) => if at < 1024 and d.len() == 64 { cut = k }
+        _ => ()
+      }
+    }
+    want(cut > 0, what: "a meta page in commit ${w}")?
+    let fs = Fs.fake()
+    let trace = KvTrace.new()
+    trace.fail_after(cut)
+    let run = workload(fs, seed: seed, count: count, trace: Some(trace), record_states: false)
+    want(run.committed == w - 1, what: "stopped in commit ${w}")?
+    damage(fs, at: last % 2 * 512 + 20)?
+    var before = w - 1
+    while dry.ids[before] != last - 1 {
+      before -= 1
+    }
+    recovered(
+      fs,
+      allowed: [dry.states[before]],
+      what: "seed ${seed}, the meta page before commit ${w}",
+    )?
+    cuts += 1
+  }
+  want(cuts > count / 2, what: "enough commits to cut")
+}
+
+fn damage(fs: Fs, at: Int) -> Result[Unit, KvError] {
+  let file = match File.open(fs, path: Path.from(DB)) {
+    Ok(f) => f
+    Err(e) => return Err(KvError.io(e))
+  }
+  match file.write_at(at, data: Bytes.from_text("!?")) {
+    Ok(_) => Ok(())
+    Err(e) => Err(KvError.io(e))
+  }
+}
+
+// A backup or compaction that is cut short leaves no file at the target, or a whole one.
+fn copies(compact: Bool) -> Result[Unit, KvError] {
+  let to = Path.from("copy.db")
+  var k = 0
+  var finished = false
+  while not finished {
+    let fs = Fs.fake()
+    let trace = KvTrace.new()
+    let db = open_with(fs, trace: Some(trace))?
+    var tx = db.begin_write()?
+    for n in 1..<6 {
+      change(inout tx, seed: 5, n: n)?
+    }
+    tx.commit()?
+    let expected = dump_db(db)?
+    trace.fail_after(k)
+    let done = if compact { db.compact(fs, to: to) } else { db.backup(fs, to: to) }
+    finished = done.is_ok()
+    fs.crash()
+    if fs.exists(to) {
+      let copy = Kv.open(fs, path: to, options: small_pages())?
+      want(dump_db(copy)? == expected, what: "a whole copy after operation ${k}")?
+      sound(copy)?
+    } else {
+      want(not finished, what: "a finished copy is there")?
+    }
+    k += 1
+  }
+  Ok(())
+}
+
+pub fn run_crashes(inout t: Suite, scale: Int) -> Unit {
+  t.scenario("a failure at every write and sync", body: fn() {
+    for seed in 0..<2 * scale {
+      match every_failure(seed, count: 16) {
+        Ok(total) => if total < 60 { return Err("only ${total} operations") }
+        Err(e) => return Err(e.message())
+      }
+    }
+    Ok(())
+  })
+  t.scenario("lost, reordered and torn writes", body: fn() {
+    for seed in 0..<2 * scale {
+      match every_image(seed + 100, count: 14, variants: 6) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message())
+      }
+    }
+    Ok(())
+  })
+  t.scenario("one store through many crashes", body: fn() {
+    for seed in 0..<scale {
+      match many_crashes(seed, rounds: 60) {
+        Ok(_) => ()
+        Err(e) => return Err("seed ${seed}: ${e.message()}")
+      }
+    }
+    Ok(())
+  })
+  t.scenario("the meta page before is still whole", body: fn() {
+    for seed in 0..<2 * scale {
+      match previous_meta(seed + 200, count: 16) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message())
+      }
+    }
+    Ok(())
+  })
+  t.scenario("a backup cut short", body: fn() => shown(copies(false)))
+  t.scenario("a compaction cut short", body: fn() => shown(copies(true)))
+}

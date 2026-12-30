@@ -1,0 +1,538 @@
+// The interface, case by case.
+module basics
+
+import util.{DB, small_pages, want, text, shown, dump, dump_db, sound, open, payload, padded}
+import testing.suite.{Suite}
+import kv.db.{Kv}
+import kv.tx.{Tx, KvOptions, KvHandle, Bucket}
+import kv.cursor.{Cursor, KvRange, KvEntry}
+import kv.check.{KvStats, KvReport}
+import kv.error.{KvError}
+import std.path.{Path}
+import std.file.{File}
+
+// The error of an opening or a transaction that should be refused.
+fn no_kv(sink r: Result[Kv, KvError]) -> Option[KvError] = match r {
+  Ok(db) => {
+    let _done = db
+    None
+  }
+  Err(e) => Some(e)
+}
+
+fn no_tx(sink r: Result[Tx, KvError]) -> Option[KvError] = match r {
+  Ok(tx) => {
+    let _done = tx
+    None
+  }
+  Err(e) => Some(e)
+}
+
+fn key(i: Int) -> Bytes = text("k" + padded(i, width: 5))
+
+fn names(inout tx: Tx, c: Cursor, back: Bool) -> Result[String, KvError] {
+  var cursor = c
+  var out: List[String] = []
+  while true {
+    let entry = if back { cursor.prev(inout tx)? } else { cursor.next(inout tx)? }
+    match entry {
+      Some(e) => out.push(e.key.to_text_lossy())
+      None => break
+    }
+  }
+  Ok(out.join(" "))
+}
+
+fn name_of(e: Option[KvEntry]) -> String = match e {
+  Some(e) => e.key.to_text_lossy()
+  None => "-"
+}
+
+fn put_get_delete() -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  let db = open(fs, options: small_pages())?
+  let b = Bucket.root()
+  var tx = db.begin_write()?
+  want(tx.get(b, key: text("a"))?.is_none(), what: "nothing in a new store")?
+  tx.put(b, key: text("a"), value: text("1"))?
+  tx.put(b, key: text("a"), value: text("2"))?
+  tx.put(b, key: text("empty"), value: Bytes.empty())?
+  want(tx.get(b, key: text("a"))? == Some(text("2")), what: "the last value")?
+  want(tx.get(b, key: text("empty"))? == Some(Bytes.empty()), what: "an empty value")?
+  want(tx.delete(b, key: text("a"))?, what: "deleted")?
+  want(not tx.delete(b, key: text("a"))?, what: "deleted once")?
+  tx.commit()?
+  var r = db.begin()?
+  want(r.get(b, key: text("a"))?.is_none(), what: "gone")?
+  want(r.put(b, key: text("x"), value: text("")) == Err(KvReadOnly), what: "read-only")?
+  sound(db)
+}
+
+fn rollback_and_snapshots() -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  // No page cache: a snapshot must find its pages in the file.
+  let db = open(fs, options: small_pages() with { cache_pages: 0 })?
+  let b = Bucket.root()
+  var tx = db.begin_write()?
+  for i in 0..<300 {
+    tx.put(b, key: key(i), value: payload(i, n: 30))?
+  }
+  tx.commit()?
+  var before = db.begin()?
+  let first = dump(inout before)?
+  {
+    var dropped = db.begin_write()?
+    for i in 0..<200 {
+      let _ = dropped.delete(b, key: key(i))?
+    }
+  }
+  want(dump_db(db)? == first, what: "a dropped transaction changes nothing")?
+  var tx2 = db.begin_write()?
+  tx2.put(b, key: key(1), value: text("changed"))?
+  tx2.rollback()
+  want(dump_db(db)? == first, what: "a rollback changes nothing")?
+  // Many commits under an old snapshot: its pages must not be written again.
+  for round in 0..<20 {
+    var w = db.begin_write()?
+    for i in 0..<300 {
+      if (i + round) % 3 == 0 {
+        let _ = w.delete(b, key: key(i))?
+      } else {
+        w.put(b, key: key(i), value: payload(i + round, n: 30))?
+      }
+    }
+    w.commit()?
+  }
+  want(dump(inout before)? == first, what: "the old snapshot is unchanged")?
+  sound(db)
+}
+
+fn pages_are_reused() -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  let db = open(fs, options: small_pages())?
+  let b = Bucket.root()
+  var sizes: List[Int] = []
+  for round in 0..<40 {
+    var w = db.begin_write()?
+    for i in 0..<100 {
+      w.put(b, key: key(i), value: payload(round, n: 40))?
+    }
+    w.commit()?
+    sizes.push(db.stats()?.pages)
+  }
+  want(sizes[39] == sizes[9], what: "a file that stops growing: ${sizes}")?
+  sound(db)
+}
+
+fn large_values() -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  let db = open(fs, options: small_pages())?
+  let b = Bucket.root()
+  var tx = db.begin_write()?
+  for n in [127, 128, 129, 507, 508, 509, 5000, 100_000] {
+    tx.put(b, key: key(n), value: payload(n, n: n))?
+  }
+  want(tx.get(b, key: key(5000))? == Some(payload(5000, n: 5000)), what: "before commit")?
+  tx.commit()?
+  var r = db.begin()?
+  for n in [127, 128, 129, 507, 508, 509, 5000, 100_000] {
+    want(r.get(b, key: key(n))? == Some(payload(n, n: n)), what: "value of ${n}")?
+  }
+  sound(db)?
+  var w = db.begin_write()?
+  w.put(b, key: key(100_000), value: text("small now"))?
+  let _ = w.delete(b, key: key(5000))?
+  w.commit()?
+  sound(db)
+}
+
+fn buckets_and_sequences() -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  var expected: List[String] = []
+  {
+    let db = open(fs, options: small_pages())?
+    let users = Bucket.named("users")
+    let admins = users.child(text("admins"))
+    var tx = db.begin_write()?
+    want(
+      tx.put(users, key: text("a"), value: text("b")) == Err(KvNoBucket(name: "users")),
+      what: "no bucket yet",
+    )?
+    tx.create_bucket(admins)?
+    tx.create_bucket(admins)?
+    for i in 0..<200 {
+      tx.put(admins, key: key(i), value: payload(i, n: 20))?
+      tx.put(users, key: key(i), value: payload(i, n: 200))?
+    }
+    want(tx.next_sequence(users)? == 1, what: "sequence 1")?
+    want(tx.next_sequence(users)? == 2, what: "sequence 2")?
+    tx.set_sequence(admins, value: 99)?
+    want(tx.get(users, key: text("admins"))?.is_none(), what: "a bucket is not a value")?
+    want(
+      tx.put(users, key: text("admins"), value: text("")) == Err(KvWrongKind(name: "admins")),
+      what: "no value over a bucket",
+    )?
+    want(
+      tx.delete(users, key: text("admins")) == Err(KvWrongKind(name: "admins")),
+      what: "no delete of a bucket",
+    )?
+    want(
+      tx.create_bucket(users.child(key(1))) == Err(KvWrongKind(name: "k00001")),
+      what: "no bucket over a value",
+    )?
+    tx.commit()?
+    var r = db.begin()?
+    expected = dump(inout r)?
+    want(r.sequence(users)? == 2 and r.sequence(admins)? == 99, what: "sequences kept")?
+    want(r.has_bucket(admins)? and not r.has_bucket(users.child(text("x")))?, what: "has")?
+    sound(db)?
+  }
+  let db = open(fs, options: small_pages())?
+  want(dump_db(db)? == expected, what: "the same after reopening")?
+  var w = db.begin_write()?
+  want(w.delete_bucket(Bucket.named("users"))?, what: "removed")?
+  want(not w.delete_bucket(Bucket.named("users"))?, what: "removed once")?
+  w.commit()?
+  want(dump_db(db)? == [], what: "nothing left")?
+  let stats = db.stats()?
+  want(stats.keys == 0 and stats.buckets == 0 and stats.overflow_pages == 0, what: "${stats}")?
+  sound(db)
+}
+
+fn cursors() -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  let db = open(fs, options: small_pages())?
+  let b = Bucket.root()
+  var tx = db.begin_write()?
+  var c = Cursor.over(b)
+  want(c.next(inout tx)?.is_none() and c.prev(inout tx)?.is_none(), what: "empty")?
+  for i in 0..<500 {
+    tx.put(b, key: key(i * 2), value: text("v"))?
+  }
+  tx.commit()?
+  var r = db.begin()?
+  var all: List[String] = []
+  for i in 0..<500 {
+    all.push("k" + padded(i * 2, width: 5))
+  }
+  want(names(inout r, c: Cursor.over(b), back: false)? == all.join(" "), what: "forward")?
+  want(names(inout r, c: Cursor.over(b), back: true)? == all.reversed().join(" "), what: "back")?
+  let some = KvRange.between(key(101), to: key(110))
+  want(
+    names(inout r, c: Cursor.within(b, bounds: some), back: false)? == "k00102 k00104 k00106 k00108",
+    what: "a range",
+  )?
+  want(
+    names(inout r, c: Cursor.within(b, bounds: some), back: true)? == "k00108 k00106 k00104 k00102",
+    what: "a range backwards",
+  )?
+  let nine = KvRange.prefix(text("k0099"))
+  want(
+    names(inout r, c: Cursor.within(b, bounds: nine), back: false)? == "k00990 k00992 k00994 k00996 k00998",
+    what: "a prefix",
+  )?
+  want(
+    names(inout r, c: Cursor.within(b, bounds: KvRange.prefix(text("x"))), back: true)? == "",
+    what: "an empty range",
+  )?
+  var s = Cursor.over(b)
+  want(name_of(s.seek(inout r, key: key(301))?) == "k00302", what: "seek between")?
+  want(name_of(s.next(inout r)?) == "k00304", what: "and on")?
+  want(name_of(s.prev(inout r)?) == "k00302", what: "and back")?
+  want(name_of(s.seek(inout r, key: key(302))?) == "k00302", what: "seek exactly")?
+  want(name_of(s.seek(inout r, key: key(999))?) == "-", what: "seek past the end")?
+  want(name_of(s.next(inout r)?) == "-", what: "stays at the end")?
+  want(name_of(s.prev(inout r)?) == "k00998", what: "back from the end")?
+  want(name_of(s.seek_back(inout r, key: key(301))?) == "k00300", what: "seek_back between")?
+  want(name_of(s.seek_back(inout r, key: key(300))?) == "k00300", what: "seek_back exactly")?
+  want(name_of(s.seek_back(inout r, key: text("a"))?) == "-", what: "seek_back before all")?
+  want(name_of(s.next(inout r)?) == "k00000", what: "on from before the start")?
+  want(
+    name_of(s.first(inout r)?) == "k00000" and name_of(s.last(inout r)?) == "k00998",
+    what: "ends",
+  )?
+  // Changes under a cursor: it goes on from the key it was on.
+  var w = db.begin_write()?
+  var d = Cursor.over(b)
+  var kept = 0
+  var removed = 0
+  while true {
+    let e = match d.next(inout w)? {
+      Some(e) => e
+      None => break
+    }
+    if (kept + removed) % 2 == 0 {
+      let _ = w.delete(b, key: e.key)?
+      removed += 1
+    } else {
+      kept += 1
+    }
+  }
+  want(removed == 250 and kept == 250, what: "each once while deleting: ${removed} ${kept}")?
+  var u = Cursor.over(b)
+  var seen = 0
+  while true {
+    let e = match u.prev(inout w)? {
+      Some(e) => e
+      None => break
+    }
+    w.put(b, key: e.key, value: payload(seen, n: 60))?
+    seen += 1
+  }
+  want(seen == 250, what: "each once while growing: ${seen}")?
+  w.commit()?
+  sound(db)
+}
+
+fn limits() -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  let db = open(fs, options: small_pages())?
+  let b = Bucket.root()
+  var tx = db.begin_write()?
+  want(
+    tx.put(b, key: Bytes.empty(), value: text("")) == Err(KvLimit(message: "an empty key")),
+    what: "empty",
+  )?
+  want(tx.put(b, key: payload(1, n: 97), value: text("")).is_err(), what: "long key")?
+  for i in 0..<200 {
+    tx.put(b, key: payload(i, n: 96), value: payload(i, n: 32))?
+  }
+  var deep = Bucket.root()
+  for _ in 0..<64 {
+    deep = deep.child(text("d"))
+  }
+  tx.create_bucket(deep)?
+  tx.put(deep, key: text("bottom"), value: text("v"))?
+  want(tx.create_bucket(deep.child(text("d"))).is_err(), what: "too deep")?
+  want(tx.delete_bucket(Bucket.root()).is_err(), what: "the root stays")?
+  tx.commit()?
+  sound(db)?
+  var r = db.begin()?
+  want(r.get(deep, key: text("bottom"))? == Some(text("v")), what: "64 deep")?
+  want(
+    no_kv(
+      Kv.open(fs, path: Path.from("odd.db"), options: KvOptions.default() with { page_size: 1000 }),
+    ).is_some(),
+    what: "a page size that is no power of two",
+  )
+}
+
+fn page_sizes() -> Result[Unit, KvError] {
+  for size in [512, 1024, 4096, 65_536] {
+    let fs = Fs.fake()
+    let options = KvOptions.default() with { page_size: size, cache_pages: 2 }
+    {
+      let db = open(fs, options: options)?
+      var tx = db.begin_write()?
+      for i in 0..<400 {
+        tx.put(Bucket.root(), key: key(i), value: payload(i, n: i % 90))?
+      }
+      tx.commit()?
+      sound(db)?
+    }
+    // The size of the file holds, whatever the options say.
+    let db = open(fs, options: KvOptions.default())?
+    var r = db.begin()?
+    want(r.page_size() == size, what: "page size ${size}")?
+    want(r.get(Bucket.root(), key: key(399))? == Some(payload(399, n: 399 % 90)), what: "reads")?
+    sound(db)?
+  }
+  Ok(())
+}
+
+fn open_quickly(fs: Fs) -> Result[Kv, KvError] = open(
+  fs,
+  options: small_pages() with { lock_timeout: 20.millis },
+)
+
+fn locks_and_read_only() -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  let path = Path.from(DB)
+  let quick = small_pages() with { lock_timeout: 20.millis }
+  want(
+    no_kv(Kv.open_read(fs.read_only(), path: path, options: quick)).is_some(),
+    what: "nothing to read",
+  )?
+  {
+    let db = open_quickly(fs)?
+    want(no_kv(open_quickly(fs)).is_some(), what: "locked for a second writer")?
+    want(
+      no_kv(Kv.open_read(fs.read_only(), path: path, options: quick)).is_some(),
+      what: "and for readers",
+    )?
+    var tx = db.begin_write()?
+    tx.put(Bucket.root(), key: text("a"), value: text("b"))?
+    tx.commit()?
+  }
+  {
+    let one = Kv.open_read(fs.read_only(), path: path, options: quick)?
+    let two = Kv.open_read(fs.read_only(), path: path, options: quick)?
+    want(no_kv(open_quickly(fs)).is_some(), what: "readers keep writers out")?
+    let refused = one.begin_write()
+    want(no_tx(refused) == Some(KvReadOnly), what: "no write when read-only")?
+    var r = two.begin()?
+    want(r.get(Bucket.root(), key: text("a"))? == Some(text("b")), what: "reads")?
+    sound(one)?
+  }
+  let db = open_quickly(fs)?
+  sound(db)
+}
+
+fn closed_and_busy() -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  let db = open(fs, options: small_pages() with { writer_timeout: 30.millis })?
+  let handle = db.share()
+  {
+    var held = db.begin_write()?
+    want(no_tx(handle.begin_write()) == Some(KvBusy), what: "one writer at a time")?
+  }
+  var again = handle.begin_write()?
+  again.commit()?
+  {
+    var owner = db
+  }
+  want(no_tx(handle.begin()) == Some(KvClosed), what: "closed for reading")?
+  want(no_tx(handle.begin_write()) == Some(KvClosed), what: "closed for writing")
+}
+
+// Damage the newer meta page of a copy.
+fn damage_meta(fs: Fs, path: Path) -> Result[Unit, KvError] {
+  let db = Kv.open(fs, path: path, options: small_pages())?
+  let tx = db.begin()?
+  let at = tx.id() % 2 * 512 + 20
+  let file = match File.open(fs, path: path) {
+    Ok(f) => f
+    Err(e) => return Err(KvError.io(e))
+  }
+  match file.write_at(at, data: text("!?")) {
+    Ok(_) => Ok(())
+    Err(e) => Err(KvError.io(e))
+  }
+}
+
+fn backup_and_compact() -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  let db = open(fs, options: small_pages())?
+  let b = Bucket.named("data")
+  var tx = db.begin_write()?
+  tx.create_bucket(b.child(text("inner")))?
+  for i in 0..<1500 {
+    tx.put(b, key: key(i), value: payload(i, n: if i % 100 == 0 { 3000 } else { 25 }))?
+  }
+  tx.put(b.child(text("inner")), key: text("x"), value: text("y"))?
+  tx.set_sequence(b, value: 7)?
+  tx.commit()?
+  var w = db.begin_write()?
+  for i in 0..<1500 {
+    if i % 4 != 0 { let _ = w.delete(b, key: key(i))? }
+  }
+  w.commit()?
+  let expected = dump_db(db)?
+  let copy = Path.from("copy.db")
+  let packed = Path.from("packed.db")
+  db.backup(fs, to: copy)?
+  db.compact(fs, to: packed)?
+  want(db.backup(fs, to: copy).is_err() and db.compact(fs, to: copy).is_err(), what: "no overwrite")?
+  for path in [copy, packed] {
+    let other = Kv.open(fs, path: path, options: small_pages())?
+    want(dump_db(other)? == expected, what: "the same content in ${path}")?
+    sound(other)?
+    var more = other.begin_write()?
+    for i in 0..<200 {
+      more.put(b, key: key(i), value: payload(i + 1, n: 25))?
+    }
+    more.commit()?
+    sound(other)?
+  }
+  // A copy has two whole meta pages of its own.
+  let again = Path.from("again.db")
+  db.backup(fs, to: again)?
+  damage_meta(fs, path: again)?
+  let spare = Kv.open(fs, path: again, options: small_pages())?
+  want(dump_db(spare)? == expected, what: "the second meta page of a copy")?
+  let small = Kv.open(fs, path: packed, options: small_pages())?
+  want(small.stats()?.pages < db.stats()?.pages, what: "compact is smaller")?
+  sound(db)
+}
+
+fn closures_and_tasks() -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  let db = open(fs, options: small_pages())?
+  let b = Bucket.root()
+  let added = db.update(fn(inout tx) {
+    tx.put(b, key: text("n"), value: text("0"))?
+    Ok(1)
+  })?
+  want(added == 1, what: "what the body returns")?
+  let failed: Result[Unit, KvError] = db.update(fn(inout tx) {
+    tx.put(b, key: text("n"), value: text("lost"))?
+    Err(KvClosed)
+  })
+  want(failed == Err(KvClosed), what: "the error of the body")?
+  want(db.view(fn(inout tx) => tx.get(b, key: text("n")))? == Some(text("0")), what: "rolled back")?
+  // Writers and readers in several tasks, through handles.
+  let handle = db.share()
+  let problems = scope(deadline: 60.seconds) { s =>
+    let writers = (0..<4).to_list().map(fn(w) => s.spawn(fn() => count_up(handle, writer: w)))
+    let readers = (0..<4).to_list().map(fn(r) => s.spawn(fn() => read_counts(handle)))
+    var problems: List[String] = []
+    for t in writers {
+      match t.join() {
+        Ok(_) => ()
+        Err(e) => problems.push(e.message())
+      }
+    }
+    for t in readers {
+      match t.join() {
+        Ok(_) => ()
+        Err(e) => problems.push(e.message())
+      }
+    }
+    problems
+  }
+  want(problems.is_empty(), what: "${problems}")?
+  let n = db.view(fn(inout tx) => tx.sequence(b))?
+  want(n == 100, what: "every write once: ${n}")?
+  sound(db)
+}
+
+fn count_up(handle: KvHandle, writer: Int) -> Result[Unit, KvError] {
+  for i in 0..<25 {
+    handle.update(fn(inout tx) {
+      let n = tx.next_sequence(Bucket.root())?
+      tx.put(Bucket.root(), key: key(writer * 100 + i), value: payload(n, n: 40))
+    })?
+  }
+  Ok(())
+}
+
+// A snapshot holds as many counted keys as its sequence says.
+fn read_counts(handle: KvHandle) -> Result[Unit, KvError] {
+  for _ in 0..<25 {
+    handle.view(fn(inout tx) {
+      let n = tx.sequence(Bucket.root())?
+      var c = Cursor.within(Bucket.root(), bounds: KvRange.prefix(text("k")))
+      var seen = 0
+      while c.next(inout tx)?.is_some() {
+        seen += 1
+      }
+      want(seen == n, what: "a whole snapshot: ${seen} keys at ${n}")
+    })?
+  }
+  Ok(())
+}
+
+pub fn run(inout t: Suite) -> Unit {
+  t.scenario("put, get and delete", body: fn() => shown(put_get_delete()))
+  t.scenario("rollback and stable snapshots", body: fn() => shown(rollback_and_snapshots()))
+  t.scenario("free pages are reused", body: fn() => shown(pages_are_reused()))
+  t.scenario("large values", body: fn() => shown(large_values()))
+  t.scenario("buckets and sequences", body: fn() => shown(buckets_and_sequences()))
+  t.scenario("cursors", body: fn() => shown(cursors()))
+  t.scenario("limits", body: fn() => shown(limits()))
+  t.scenario("page sizes", body: fn() => shown(page_sizes()))
+  t.scenario("locks and read-only opening", body: fn() => shown(locks_and_read_only()))
+  t.scenario("closed and busy", body: fn() => shown(closed_and_busy()))
+  t.scenario("backup and compact", body: fn() => shown(backup_and_compact()))
+  t.scenario("closures and tasks", body: fn() => shown(closures_and_tasks()))
+}

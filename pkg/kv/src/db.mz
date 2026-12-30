@@ -1,0 +1,301 @@
+// An embedded, transactional, ordered key-value store in one file (README.md).
+module db
+
+import error.{KvError}
+import page.{Meta, NOTHING, Ref, encode_meta, valid_page_size}
+import tx.{Tx, KvOptions, KvHandle, WriterState, SharedState, Bucket}
+import load.{load_meta, read_free}
+import check.{KvReport, KvStats, verify}
+import cursor.{Cursor}
+import disk.{IoEvent, allowed, disk_write, disk_sync}
+import std.file.{File}
+import std.path.{Path}
+import std.fs.{FsError}
+
+// Pages `backup` copies in one read and write.
+const COPY_PAGES: Int = 64
+
+// An open store. It holds the lock of the file until it is dropped or closed.
+pub resource record Kv {
+  handle: KvHandle
+  lock: File
+  drop {
+    shut(handle)
+  }
+}
+
+// Wait for the write transaction that runs, then refuse all that come.
+fn shut(h: KvHandle) -> Unit {
+  var writer: Option[WriterState] = None
+  if h.write_fs.is_some() {
+    match h.writer_out.recv() {
+      Some(w) => { writer = Some(w) }
+      None => ()
+    }
+  }
+  match h.shared_out.recv() {
+    Some(s) => {
+      var state = s
+      state.closed = true
+      let _ = h.shared_in.send(state)
+    }
+    None => ()
+  }
+  match writer {
+    Some(w) => { let _ = h.writer_in.send(w) }
+    None => ()
+  }
+}
+
+fn folder(path: Path) -> Path = match path.parent() {
+  Some(p) => p
+  None => Path.from(".")
+}
+
+fn beside(path: Path, suffix: String) -> Path = Path.from(path.value + suffix)
+
+fn io[T](r: Result[T, FsError]) -> Result[T, KvError] = match r {
+  Ok(x) => Ok(x)
+  Err(e) => Err(KvError.io(e))
+}
+
+// The same for an opened file, which has to move.
+fn opened(sink r: Result[File, FsError]) -> Result[File, KvError] = match r {
+  Ok(f) => Ok(f)
+  Err(e) => Err(KvError.io(e))
+}
+
+fn lock_file(file: File, shared: Bool, options: KvOptions, path: Path) -> Result[Unit, KvError] {
+  let got = if shared {
+    io(file.lock_shared(options.lock_timeout))?
+  } else {
+    io(file.lock(options.lock_timeout))?
+  }
+  if got { Ok(()) } else { Err(KvLocked(path: path.value)) }
+}
+
+// Give a finished file its name, so that it is there whole or not at all.
+fn publish(fs: Fs, from: Path, to: Path, options: KvOptions) -> Result[Unit, KvError] {
+  allowed(options.trace, event: IoName)?
+  io(fs.rename(from, to))?
+  if not options.unsafe_no_sync {
+    allowed(options.trace, event: IoName)?
+    io(fs.sync_dir(folder(to)))?
+  }
+  Ok(())
+}
+
+// Make an empty store at `path` unless there is a file already.
+fn create(fs: Fs, path: Path, options: KvOptions) -> Result[Unit, KvError] {
+  let size = options.page_size
+  if not valid_page_size(size) {
+    return Err(
+      KvLimit(message: "a page size of ${size}: a power of two from 512 to 65536 is wanted"),
+    )
+  }
+  let temp = beside(path, suffix: ".new")
+  let file = opened(File.open_or_create(fs, path: temp))?
+  lock_file(file, shared: false, options: options, path: path)?
+  // Another process may have made the store while this one waited.
+  if fs.exists(path) {
+    let _ = fs.remove_file(temp)
+    return Ok(())
+  }
+  io(file.set_len(0))?
+  var data = Bytes.empty()
+  for txid in 0..<2 {
+    data.append(
+      encode_meta(Meta(page_size: size, txid: txid, root: NOTHING, seq: 0, free: NOTHING, pages: 2)),
+    )
+    data.append(Bytes.zeros(size * (txid + 1) - data.len()))
+  }
+  disk_write(file, offset: 0, data: data, trace: options.trace)?
+  disk_sync(file, skip: options.unsafe_no_sync, trace: options.trace)?
+  publish(fs, from: temp, to: path, options: options)
+}
+
+fn handle_for(fs: FsRead, write_fs: Option[Fs], path: Path, options: KvOptions, meta: Meta) -> KvHandle {
+  let (shared_in, shared_out) = channel[SharedState](capacity: 1)
+  let (writer_in, writer_out) = channel[WriterState](capacity: 1)
+  let _ = shared_in.send(SharedState(meta: meta, readers: Map.from([]), closed: false))
+  KvHandle(
+    fs: fs,
+    write_fs: write_fs,
+    path: path,
+    options: options,
+    shared_in: shared_in,
+    shared_out: shared_out,
+    writer_in: writer_in,
+    writer_out: writer_out,
+  )
+}
+
+impl Kv {
+  // Open the store at `path` to read and write, making it when there is no file. No other
+  // process can have it open meanwhile.
+  pub fn open(fs: Fs, path: Path, options: KvOptions) -> Result[Kv, KvError] {
+    if not fs.exists(path) { create(fs, path: path, options: options)? }
+    let file = opened(File.open(fs, path: path))?
+    lock_file(file, shared: false, options: options, path: path)?
+    let metas = load_meta(file)?
+    let meta = metas.meta
+    let list = read_free(file, meta: meta)?
+    // The meta page may only be in the system's memory, after a sync that failed; make sure of it
+    // before anything is built on it.
+    disk_write(
+      file,
+      offset: meta.txid % 2 * meta.page_size,
+      data: encode_meta(meta),
+      trace: options.trace,
+    )?
+    disk_sync(file, skip: options.unsafe_no_sync, trace: options.trace)?
+    let h = handle_for(fs.read_only(), write_fs: Some(fs), path: path, options: options, meta: meta)
+    let _ = h.writer_in.send(WriterState(meta: meta, free: [], pending: list.groups, broken: false))
+    Ok(Kv(handle: h, lock: file))
+  }
+
+  // Open an existing store to read only. Several processes can do so at once; none can then open
+  // it to write.
+  pub fn open_read(fs: FsRead, path: Path, options: KvOptions) -> Result[Kv, KvError] {
+    let file = opened(File.open_read(fs, path: path))?
+    lock_file(file, shared: true, options: options, path: path)?
+    let meta = load_meta(file)?.meta
+    let h = handle_for(fs, write_fs: None, path: path, options: options, meta: meta)
+    Ok(Kv(handle: h, lock: file))
+  }
+
+  // A way to begin transactions that other tasks can have. It stops working when this `Kv` closes.
+  pub fn share(self) -> KvHandle = self.handle
+
+  // A read transaction on what is committed now.
+  pub fn begin(self) -> Result[Tx, KvError] = self.handle.begin()
+
+  // The write transaction; waits while there is another one.
+  pub fn begin_write(self) -> Result[Tx, KvError] = self.handle.begin_write()
+
+  // `body` in a write transaction, committed when it returns `Ok` and rolled back otherwise.
+  pub fn update[T](self, body: fn(inout Tx) -> Result[T, KvError]) -> Result[T, KvError] = self.handle.update(
+    body,
+  )
+
+  // `body` in a read transaction.
+  pub fn view[T](self, body: fn(inout Tx) -> Result[T, KvError]) -> Result[T, KvError] = self.handle.view(
+    body,
+  )
+
+  // Read every page and report what is wrong, and what the store holds. While a write
+  // transaction runs, the two meta pages are not looked at: one may be half written.
+  pub fn check(self) -> Result[KvReport, KvError] {
+    var tx = self.handle.begin()?
+    var report = verify(inout tx)?
+    // With no writer in the way, the two meta pages must both be whole.
+    var writer: Option[WriterState] = None
+    if self.handle.write_fs.is_some() {
+      select {
+        w from self.handle.writer_out => { writer = Some(w) }
+        after 0.millis => ()
+      }
+    }
+    if writer.is_some() or self.handle.write_fs.is_none() {
+      let found = load_meta(self.lock)
+      match writer {
+        Some(w) => { let _ = self.handle.writer_in.send(w) }
+        None => ()
+      }
+      match found {
+        Ok(m) => report.problems.append(m.problems)
+        Err(e) => report.problems.push(e.message())
+      }
+    }
+    Ok(report)
+  }
+
+  pub fn stats(self) -> Result[KvStats, KvError] {
+    var tx = self.handle.begin()?
+    Ok(verify(inout tx)?.stats)
+  }
+
+  // Copy the store as it is now to a new file at `to`, while readers and the writer go on.
+  pub fn backup(self, fs: Fs, to: Path) -> Result[Unit, KvError] {
+    if fs.exists(to) { return Err(KvIo(message: "${to.value}: already exists")) }
+    var tx = self.handle.begin()?
+    let meta = tx.meta
+    let size = meta.page_size
+    let temp = beside(to, suffix: ".new")
+    let _ = fs.remove_file(temp)
+    let out = opened(File.create_new(fs, path: temp))?
+    let options = self.handle.options
+    // Both meta pages describe the snapshot, each with the transaction id its slot takes.
+    var head = Bytes.empty()
+    for slot in 0..<2 {
+      let txid = if meta.txid % 2 == slot { meta.txid } else { meta.txid - 1 }
+      head.append(encode_meta(meta with { txid: txid }))
+      head.append(Bytes.zeros(size * (slot + 1) - head.len()))
+    }
+    disk_write(out, offset: 0, data: head, trace: options.trace)?
+    var at = 2
+    while at < meta.pages {
+      let n = (meta.pages - at).min(COPY_PAGES)
+      let data = io(tx.file.read_at(at * size, count: n * size))?
+      if data.len() != n * size { return Err(KvCorrupt(message: "the file is truncated")) }
+      disk_write(out, offset: at * size, data: data, trace: options.trace)?
+      at += n
+    }
+    disk_sync(out, skip: options.unsafe_no_sync, trace: options.trace)?
+    publish(fs, from: temp, to: to, options: options)
+  }
+
+  // Write every bucket to a new store at `to`, without free pages and with full leaves.
+  pub fn compact(self, fs: Fs, to: Path) -> Result[Unit, KvError] {
+    if fs.exists(to) { return Err(KvIo(message: "${to.value}: already exists")) }
+    var source = self.handle.begin()?
+    let temp = beside(to, suffix: ".compact")
+    let _ = fs.remove_file(temp)
+    // Nothing is lost if this stops half way, so there is one sync, at the end.
+    let options = self.handle.options
+    let quick = options with { unsafe_no_sync: true, page_size: source.page_size(), trace: None }
+    copy_all(inout source, fs: fs, to: temp, options: quick)?
+    let made = opened(File.open(fs, path: temp))?
+    disk_sync(made, skip: options.unsafe_no_sync, trace: options.trace)?
+    publish(fs, from: temp, to: to, options: options)
+  }
+}
+
+fn copy_all(inout source: Tx, fs: Fs, to: Path, options: KvOptions) -> Result[Unit, KvError] {
+  let target = Kv.open(fs, path: to, options: options)?
+  var out = target.begin_write()?
+  var buckets = [Bucket.root()]
+  var entries = 0
+  var bytes = 0
+  while true {
+    let bucket = match buckets.pop() {
+      Some(b) => b
+      None => break
+    }
+    out.create_bucket(bucket)?
+    let seq = source.sequence(bucket)?
+    if seq != 0 { out.set_sequence(bucket, value: seq)? }
+    var c = Cursor.over(bucket)
+    while true {
+      let entry = match c.next(inout source)? {
+        Some(e) => e
+        None => break
+      }
+      match entry.value {
+        Some(v) => {
+          out.put(bucket, key: entry.key, value: v)?
+          entries += 1
+          bytes += v.len()
+        }
+        None => buckets.push(bucket.child(entry.key))
+      }
+      if entries >= 10_000 or bytes >= 16_000_000 {
+        out.commit()?
+        out = target.begin_write()?
+        entries = 0
+        bytes = 0
+      }
+    }
+  }
+  out.commit()
+}

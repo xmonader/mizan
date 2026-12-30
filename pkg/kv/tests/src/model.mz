@@ -1,0 +1,192 @@
+// Random operations against a model: a map for every bucket.
+module model
+
+import util.{DB, small_pages, want, text, shown, dump, dump_db, sound, open, payload, padded}
+import testing.suite.{Suite}
+import testing.gen.{Gens, Gen}
+import kv.db.{Kv}
+import kv.tx.{Tx, Bucket}
+import kv.cursor.{Cursor, KvRange}
+import kv.error.{KvError}
+import std.crypto.{Crc32}
+
+// One step: what to do, on which key, with what size.
+record Op {
+  kind: Int
+  key: Int
+  size: Int
+}
+
+// The buckets that exist, each with its entries. 0 is the root, 1 is "a" and 2 is "a/b".
+record Model {
+  buckets: Map[Int, Map[Bytes, Bytes]]
+}
+
+fn bucket_of(i: Int) -> Bucket = if i == 0 {
+  Bucket.root()
+} else if i == 1 {
+  Bucket.named("a")
+} else {
+  Bucket.named("a").child(Bytes.from_text("b"))
+}
+
+// Keys of many lengths, so that pages split at many places.
+fn key_of(k: Int) -> Bytes = text("k" + padded(k, width: 3 + k % 5 * 20))
+
+fn value_of(k: Int, size: Int) -> Bytes {
+  let n = [0, 3, 20, 60, 120, 127, 200, 700][size % 8]
+  payload(k + size, n: n)
+}
+
+// The lines `dump` would give for the model.
+fn lines(m: Model) -> List[String] {
+  var out: List[String] = []
+  for (i, entries) in m.buckets {
+    let name = bucket_of(i).show_path()
+    for (k, v) in entries {
+      out.push("${name}:${k.to_text_lossy()}=${v.len()} ${Crc32.hash(v)}")
+    }
+  }
+  if m.buckets.contains_key(1) { out.push(":a=bucket") }
+  if m.buckets.contains_key(2) { out.push("a:b=bucket") }
+  out.sorted()
+}
+
+// A range read both ways agrees with the model.
+fn scan(inout tx: Tx, m: Model, which: Int, lo: Int, hi: Int) -> Result[Unit, KvError] {
+  let entries = match m.buckets.get(which) {
+    Some(e) => e
+    None => return Ok(())
+  }
+  let from = key_of(lo)
+  let to = key_of(hi)
+  let inside = entries.keys().filter(fn(k) => k >= from and k < to)
+  var ahead: List[Bytes] = []
+  var behind: List[Bytes] = []
+  let bounds = KvRange.between(from, to: to)
+  var c = Cursor.within(bucket_of(which), bounds: bounds)
+  while true {
+    match c.next(inout tx)? {
+      Some(e) => if e.value.is_some() { ahead.push(e.key) }
+      None => break
+    }
+  }
+  var d = Cursor.within(bucket_of(which), bounds: bounds)
+  while true {
+    match d.prev(inout tx)? {
+      Some(e) => if e.value.is_some() { behind.push(e.key) }
+      None => break
+    }
+  }
+  want(ahead == inside, what: "range ${lo}..${hi} of bucket ${which}")?
+  want(behind.reversed() == inside, what: "range ${lo}..${hi} backwards")
+}
+
+fn run_ops(ops: List[Op]) -> Result[Unit, KvError] {
+  let fs = Fs.fake()
+  let options = small_pages() with { cache_pages: 0 }
+  var db = open(fs, options: options)?
+  var committed = Model(buckets: Map.from([(0, Map.from([]))]))
+  var current = committed
+  var tx = db.begin_write()?
+  for op in ops {
+    let which = op.key % 3
+    let k = op.key / 3
+    let bucket = bucket_of(which)
+    let there_is = current.buckets.contains_key(which)
+    if op.kind < 6 {
+      if there_is {
+        let value = value_of(k, size: op.size)
+        tx.put(bucket, key: key_of(k), value: value)?
+        current.buckets[which].insert(key_of(k), value)
+      }
+    } else if op.kind < 9 {
+      if there_is {
+        let there = current.buckets[which].contains_key(key_of(k))
+        want(tx.delete(bucket, key: key_of(k))? == there, what: "delete of ${k}")?
+        let _ = current.buckets[which].remove(key_of(k))
+      }
+    } else if op.kind < 11 {
+      // A run of deletes, so that pages are joined.
+      if there_is {
+        for j in k..<k + 40 {
+          let _ = tx.delete(bucket, key: key_of(j))?
+          let _ = current.buckets[which].remove(key_of(j))
+        }
+      }
+    } else if op.kind == 11 {
+      tx.create_bucket(bucket)?
+      for i in 0..<which + 1 {
+        if not current.buckets.contains_key(i) { current.buckets[i] = Map.from([]) }
+      }
+    } else if op.kind == 12 {
+      if which > 0 and op.size < 3 {
+        want(tx.delete_bucket(bucket)? == there_is, what: "delete of bucket ${which}")?
+        for i in which..<3 {
+          let _ = current.buckets.remove(i)
+        }
+      }
+    } else if op.kind == 13 {
+      if there_is {
+        let got = tx.get(bucket, key: key_of(k))?
+        want(got == current.buckets[which].get(key_of(k)), what: "get of ${k}")?
+      }
+      scan(inout tx, m: current, which: which, lo: k, hi: k + op.size * 10)?
+    } else if op.kind < 17 {
+      tx.commit()?
+      committed = current
+      want(dump_db(db)? == lines(committed), what: "the committed state")?
+      sound(db)?
+      tx = db.begin_write()?
+    } else if op.kind == 17 {
+      tx.rollback()
+      current = committed
+      tx = db.begin_write()?
+    } else if op.kind == 18 {
+      // A snapshot keeps its view while more is committed.
+      var snapshot = db.begin()?
+      let before = committed
+      tx.commit()?
+      committed = current
+      for round in 0..<4 {
+        tx = db.begin_write()?
+        for j in 0..<30 {
+          tx.put(Bucket.root(), key: key_of(k + j), value: value_of(j + round, size: op.size))?
+          current.buckets[0].insert(key_of(k + j), value_of(j + round, size: op.size))
+        }
+        tx.commit()?
+        committed = current
+      }
+      want(dump(inout snapshot)? == lines(before), what: "a stable snapshot")?
+      tx = db.begin_write()?
+    } else {
+      // Close and open again: what was not committed is gone.
+      tx.rollback()
+      {
+        var closing = db
+      }
+      current = committed
+      db = open(fs, options: options)?
+      want(dump_db(db)? == lines(committed), what: "the state after reopening")?
+      tx = db.begin_write()?
+    }
+  }
+  want(dump(inout tx)? == lines(current), what: "the last state, uncommitted")?
+  tx.commit()?
+  want(dump_db(db)? == lines(current), what: "the last state")?
+  sound(db)
+}
+
+fn ops() -> Gen[List[Op]] = Gens.list(
+  Gens.triple(Gens.int(0, hi: 19), b: Gens.int(0, hi: 599), c: Gens.int(0, hi: 7)).map(
+    fn(t) => Op(kind: t.0, key: t.1, size: t.2),
+  ),
+  max: 250,
+)
+
+pub fn run_model(inout t: Suite, scale: Int) -> Unit {
+  let trials = t.trials
+  t.trials = 40 * scale
+  t.property("random operations agree with a map", gen: ops(), holds: fn(o) => shown(run_ops(o)))
+  t.trials = trials
+}

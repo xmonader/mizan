@@ -1,0 +1,284 @@
+// Ordered iteration over one bucket, forward and backward, within a range.
+module cursor
+
+import error.{KvError}
+import page.{Ref, Val, Page}
+import tx.{Tx, Bucket, MAX_DEPTH}
+
+// The keys from `from` on and before `to`; `None` leaves that side open.
+pub record KvRange {
+  from: Option[Bytes]
+  to: Option[Bytes]
+}
+
+impl KvRange {
+  pub fn all() -> KvRange = KvRange(from: None, to: None)
+
+  pub fn between(from: Bytes, to: Bytes) -> KvRange = KvRange(from: Some(from), to: Some(to))
+
+  // Every key that starts with `prefix`.
+  pub fn prefix(prefix: Bytes) -> KvRange {
+    // The first key after them: the last byte below 255 one higher, what follows it cut.
+    var end: Option[Bytes] = None
+    var n = prefix.len()
+    while n > 0 and prefix[n - 1] == 255 {
+      n -= 1
+    }
+    if n > 0 {
+      var e = prefix.slice(0, n)
+      e[n - 1] = e[n - 1] + 1
+      end = Some(e)
+    }
+    KvRange(from: Some(prefix), to: end)
+  }
+}
+
+pub record KvEntry {
+  pub key: Bytes
+  // `None` for a nested bucket.
+  pub value: Option[Bytes]
+}
+
+record Frame {
+  page: Page
+  at: Int
+}
+
+enum Place {
+  Fresh
+  BeforeStart
+  OnEntry
+  AfterEnd
+}
+
+// A place in a bucket. It is a value: the transaction is handed to each step. After a change to
+// the bucket the cursor finds its place again by the key it was on.
+pub record Cursor {
+  bucket: Bucket
+  bounds: KvRange
+  stack: List[Frame]
+  place: Place
+  key: Bytes
+  version: Int
+}
+
+impl Cursor {
+  pub fn over(bucket: Bucket) -> Cursor = Cursor.within(bucket, bounds: KvRange.all())
+
+  pub fn within(bucket: Bucket, bounds: KvRange) -> Cursor = Cursor(
+    bucket: bucket,
+    bounds: bounds,
+    stack: [],
+    place: Fresh,
+    key: Bytes.empty(),
+    version: 0,
+  )
+
+  // Go down from `at`, always to the first child or the last one.
+  fn descend(inout self, inout tx: Tx, at: Ref, last: Bool) -> Result[Unit, KvError] {
+    var r = at
+    while true {
+      if self.stack.len() > MAX_DEPTH { return Err(KvCorrupt(message: "a tree that does not end")) }
+      let p = tx.load(r)?
+      let i = if last { p.count() - 1 } else { 0 }
+      self.stack.push(Frame(page: p, at: i))
+      if p.is_leaf() { break }
+      r = p.child(i)
+    }
+    Ok(())
+  }
+
+  // Go down towards `key`; the leaf frame is at the first entry that is not less.
+  fn descend_to(inout self, inout tx: Tx, key: Bytes) -> Result[Unit, KvError] {
+    self.stack = []
+    var r = tx.open_tree(self.bucket.path)?.root
+    if r.page == 0 { return Ok(()) }
+    while true {
+      if self.stack.len() > MAX_DEPTH { return Err(KvCorrupt(message: "a tree that does not end")) }
+      let p = tx.load(r)?
+      if p.is_leaf() {
+        self.stack.push(Frame(page: p, at: p.lower_bound(key).0))
+        break
+      }
+      let i = p.child_index(key)
+      self.stack.push(Frame(page: p, at: i))
+      r = p.child(i)
+    }
+    Ok(())
+  }
+
+  // Move to the next entry of the tree; `false` at the end.
+  fn forward(inout self, inout tx: Tx) -> Result[Bool, KvError] {
+    var leaf = true
+    while not self.stack.is_empty() {
+      let top = self.stack.len() - 1
+      let f = self.stack[top]
+      if f.at + 1 < f.page.count() {
+        self.stack[top].at = f.at + 1
+        if not leaf { self.descend(inout tx, at: f.page.child(f.at + 1), last: false)? }
+        return Ok(true)
+      }
+      let _ = self.stack.pop()
+      leaf = false
+    }
+    Ok(false)
+  }
+
+  fn backward(inout self, inout tx: Tx) -> Result[Bool, KvError] {
+    var leaf = true
+    while not self.stack.is_empty() {
+      let top = self.stack.len() - 1
+      let f = self.stack[top]
+      if f.at > 0 {
+        self.stack[top].at = f.at - 1
+        if not leaf { self.descend(inout tx, at: f.page.child(f.at - 1), last: true)? }
+        return Ok(true)
+      }
+      let _ = self.stack.pop()
+      leaf = false
+    }
+    Ok(false)
+  }
+
+  // Whether the leaf frame is on an entry.
+  fn on_entry(self) -> Bool = match self.stack.get(self.stack.len() - 1) {
+    Some(f) => f.at >= 0 and f.at < f.page.count()
+    None => false
+  }
+
+  fn current_key(self) -> Bytes {
+    let f = self.stack[self.stack.len() - 1]
+    f.page.key(f.at)
+  }
+
+  // The entry the leaf frame is on, `there` saying whether there is one, held to the range.
+  fn report(inout self, inout tx: Tx, there: Bool, ahead: Bool) -> Result[Option[KvEntry], KvError] {
+    self.version = tx.version
+    if there {
+      let f = self.stack[self.stack.len() - 1]
+      let key = f.page.key(f.at)
+      let inside = if ahead {
+        match self.bounds.to {
+          Some(to) => key < to
+          None => true
+        }
+      } else {
+        match self.bounds.from {
+          Some(from) => key >= from
+          None => true
+        }
+      }
+      if inside {
+        let value = match f.page.val(f.at) {
+          VSub(..) => None
+          v => Some(tx.value(v)?)
+        }
+        self.place = OnEntry
+        self.key = key
+        return Ok(Some(KvEntry(key: key, value: value)))
+      }
+    }
+    self.place = if ahead { AfterEnd } else { BeforeStart }
+    self.stack = []
+    Ok(None)
+  }
+
+  // Stand on the first entry that is not less than `key`.
+  fn at_or_after(inout self, inout tx: Tx, key: Bytes) -> Result[Bool, KvError] {
+    self.descend_to(inout tx, key: key)?
+    if self.stack.is_empty() { return Ok(false) }
+    if self.on_entry() { Ok(true) } else { self.forward(inout tx) }
+  }
+
+  // Stand on the last entry that is less than `key`.
+  fn below(inout self, inout tx: Tx, key: Bytes) -> Result[Bool, KvError] {
+    self.descend_to(inout tx, key: key)?
+    if self.stack.is_empty() { return Ok(false) }
+    self.backward(inout tx)
+  }
+
+  // The first entry of the range.
+  pub fn first(inout self, inout tx: Tx) -> Result[Option[KvEntry], KvError] {
+    let from = match self.bounds.from {
+      Some(k) => k
+      None => Bytes.empty()
+    }
+    let there = self.at_or_after(inout tx, key: from)?
+    self.report(inout tx, there: there, ahead: true)
+  }
+
+  // The last entry of the range.
+  pub fn last(inout self, inout tx: Tx) -> Result[Option[KvEntry], KvError] {
+    var there = false
+    match self.bounds.to {
+      Some(to) => { there = self.below(inout tx, key: to)? }
+      None => {
+        self.stack = []
+        let root = tx.open_tree(self.bucket.path)?.root
+        if root.page != 0 {
+          self.descend(inout tx, at: root, last: true)?
+          there = true
+        }
+      }
+    }
+    self.report(inout tx, there: there, ahead: false)
+  }
+
+  // The first entry of the range that is not less than `key`.
+  pub fn seek(inout self, inout tx: Tx, key: Bytes) -> Result[Option[KvEntry], KvError] {
+    match self.bounds.from {
+      Some(from) => if key < from { return self.first(inout tx) }
+      None => ()
+    }
+    let there = self.at_or_after(inout tx, key: key)?
+    self.report(inout tx, there: there, ahead: true)
+  }
+
+  // The last entry of the range that is not greater than `key`.
+  pub fn seek_back(inout self, inout tx: Tx, key: Bytes) -> Result[Option[KvEntry], KvError] {
+    match self.bounds.to {
+      Some(to) => if key >= to { return self.last(inout tx) }
+      None => ()
+    }
+    var there = self.at_or_after(inout tx, key: key)?
+    if not there or self.current_key() != key { there = self.below(inout tx, key: key)? }
+    self.report(inout tx, there: there, ahead: false)
+  }
+
+  // The entry after this one; the first when the cursor is new.
+  pub fn next(inout self, inout tx: Tx) -> Result[Option[KvEntry], KvError] {
+    match self.place {
+      Fresh => self.first(inout tx)
+      BeforeStart => self.first(inout tx)
+      AfterEnd => Ok(None)
+      OnEntry => {
+        var there = false
+        if self.version == tx.version {
+          there = self.forward(inout tx)?
+        } else {
+          there = self.at_or_after(inout tx, key: self.key)?
+          if there and self.current_key() == self.key { there = self.forward(inout tx)? }
+        }
+        self.report(inout tx, there: there, ahead: true)
+      }
+    }
+  }
+
+  // The entry before this one; the last when the cursor is new.
+  pub fn prev(inout self, inout tx: Tx) -> Result[Option[KvEntry], KvError] {
+    match self.place {
+      Fresh => self.last(inout tx)
+      AfterEnd => self.last(inout tx)
+      BeforeStart => Ok(None)
+      OnEntry => {
+        var there = false
+        if self.version == tx.version {
+          there = self.backward(inout tx)?
+        } else {
+          there = self.below(inout tx, key: self.key)?
+        }
+        self.report(inout tx, there: there, ahead: false)
+      }
+    }
+  }
+}

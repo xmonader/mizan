@@ -1,0 +1,167 @@
+// Benchmarks on a real file (README.md):
+//
+//     mizan build pkg/kv/bench --release -o kvbench
+//     ./kvbench DIR 100000
+module main
+
+import kv.db.{Kv}
+import kv.tx.{Tx, KvOptions, KvHandle, Bucket}
+import kv.cursor.{Cursor}
+import kv.error.{KvError}
+import bench.harness.{Bench, black_box}
+import std.path.{Path}
+import std.time.{Clock, Duration}
+
+const BATCH: Int = 1000
+
+const SINGLES: Int = 2000
+
+// 16 bytes.
+fn key_of(i: Int) -> Bytes = Bytes.from_text("key-${100_000_000_000 + i}")
+
+fn value_of(i: Int) -> Bytes {
+  var v = Bytes.zeros(100)
+  v[0] = i % 256
+  v[99] = i / 256 % 256
+  v
+}
+
+fn rate(out: Out, what: String, count: Int, took: Duration) {
+  let ms = took.to_millis().max(1)
+  out.print_line("${what}: ${count * 1000 / ms} per second (${count} in ${ms} ms)")
+}
+
+fn load(clock: Clock, out: Out, fs: Fs, path: Path, order: List[Int], what: String) -> Result[Unit, KvError] {
+  let _ = fs.remove_file(path)
+  let start = clock.ticks()
+  let db = Kv.open(fs, path: path, options: KvOptions.default())?
+  var at = 0
+  while at < order.len() {
+    var tx = db.begin_write()?
+    for j in at..<(at + BATCH).min(order.len()) {
+      let i = order[j]
+      tx.put(Bucket.root(), key: key_of(i), value: value_of(i))?
+    }
+    tx.commit()?
+    at += BATCH
+  }
+  rate(
+    out,
+    what: "${what} insert, ${BATCH} per commit",
+    count: order.len(),
+    took: clock.ticks().sub(start),
+  )
+  let stats = db.stats()?
+  out.print_line(
+    "  file ${stats.pages * stats.page_size / 1_000_000} MB, ${stats.free_pages * 100 / stats.pages}% free, height ${stats.depth}",
+  )
+  Ok(())
+}
+
+fn singles(clock: Clock, out: Out, db: Kv, first: Int, step: Int, count: Int, what: String) -> Result[Unit, KvError] {
+  let start = clock.ticks()
+  for n in 0..<SINGLES {
+    let i = first + n * step % count
+    var tx = db.begin_write()?
+    tx.put(Bucket.root(), key: key_of(i), value: value_of(i + 1))?
+    tx.commit()?
+  }
+  rate(out, what: what, count: SINGLES, took: clock.ticks().sub(start))
+  Ok(())
+}
+
+fn reads(clock: Clock, out: Out, db: Kv, order: List[Int]) -> Result[Unit, KvError] {
+  var tx = db.begin()?
+  let count = order.len().min(200_000)
+  var start = clock.ticks()
+  var bytes = 0
+  for j in 0..<count {
+    match tx.get(Bucket.root(), key: key_of(order[j]))? {
+      Some(v) => { bytes += v.len() }
+      None => return Err(KvCorrupt(message: "a key is missing"))
+    }
+  }
+  rate(out, what: "random get in one transaction", count: count, took: clock.ticks().sub(start))
+  start = clock.ticks()
+  var c = Cursor.over(Bucket.root())
+  var seen = 0
+  while true {
+    match c.next(inout tx)? {
+      Some(e) => {
+        seen += 1
+        bytes += e.key.len()
+      }
+      None => break
+    }
+  }
+  rate(out, what: "range scan", count: seen, took: clock.ticks().sub(start))
+  if bytes < 0 { out.print_line("") }
+  Ok(())
+}
+
+fn one_get(handle: KvHandle, i: Int) -> Int {
+  match handle.begin() {
+    Ok(tx) => {
+      var t = tx
+      match t.get(Bucket.root(), key: key_of(i)) {
+        Ok(v) => match v {
+          Some(b) => b.len()
+          None => 0
+        }
+        Err(_) => -1
+      }
+    }
+    Err(_) => -1
+  }
+}
+
+fn run(clock: Clock, out: Out, fs: Fs, dir: String, count: Int) -> Result[Unit, KvError] {
+  out.print_line("${count} keys of 16 bytes, values of 100 bytes")
+  let path = Path.from("${dir}/bench.db")
+  let sorted = (0..<count).to_list()
+  let order = Rng.seeded(1).shuffled(sorted)
+  load(clock, out: out, fs: fs, path: path, order: sorted, what: "sequential")?
+  load(clock, out: out, fs: fs, path: path, order: order, what: "random")?
+  let db = Kv.open(fs, path: path, options: KvOptions.default())?
+  reads(clock, out: out, db: db, order: order)?
+  singles(
+    clock,
+    out: out,
+    db: db,
+    first: count,
+    step: 1,
+    count: count,
+    what: "sequential put, one synced commit each",
+  )?
+  singles(
+    clock,
+    out: out,
+    db: db,
+    first: 0,
+    step: 7919,
+    count: count,
+    what: "random put, one synced commit each",
+  )?
+  var b = Bench.new(clock)
+  let handle = db.share()
+  let pick = black_box(order[count / 2])
+  b.run("begin + get + end", body: fn() => one_get(handle, i: pick))
+  out.print(b.table())
+  Ok(())
+}
+
+fn main(sys: System) {
+  let args = sys.args.all()
+  if args.len() != 2 {
+    sys.out.print_line("usage: kvbench DIR COUNT")
+    sys.process.exit(2)
+  }
+  let count = match Int.parse(args[1]) {
+    Ok(n) => n
+    Err(_) => 100_000
+  }
+  match run(sys.clock, out: sys.out, fs: sys.fs, dir: args[0], count: count) {
+    Ok(_) => ()
+    Err(e) => sys.out.print_line(e.message())
+  }
+}

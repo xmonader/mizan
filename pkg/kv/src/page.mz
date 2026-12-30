@@ -1,0 +1,359 @@
+// The file format: meta pages, tree pages, overflow and free-list pages. All integers are little
+// endian. A page is referred to by its number and the CRC-32 of its used bytes, so a damaged,
+// stale or misplaced page is found when it is read.
+module page
+
+import error.{KvError}
+import std.crypto.{Crc32}
+
+pub const FORMAT_VERSION: Int = 1
+
+pub const MIN_PAGE_SIZE: Int = 512
+
+pub const MAX_PAGE_SIZE: Int = 65_536
+
+// "MZKV"
+pub const MAGIC: Int = 0x564B5A4D
+
+pub const META_SIZE: Int = 64
+
+pub const HEADER: Int = 8
+
+pub const MAX_PAGES: Int = 4_294_967_295
+
+pub const MAX_VALUE: Int = 268_435_456
+
+const LEAF_PAGE: Int = 1
+
+const BRANCH_PAGE: Int = 2
+
+// A page and the checksum of its contents. Page 0 means nothing (an empty tree or list). A page
+// below 0 is a node of the current write transaction that has no page yet.
+pub record Ref {
+  page: Int
+  sum: Int
+}
+
+pub const NOTHING: Ref = Ref(page: 0, sum: 0)
+
+// What a leaf holds beside a key: a value, a value in overflow pages, or a nested bucket.
+pub enum Val {
+  VData(data: Bytes)
+  VBig(page: Int, len: Int, sum: Int)
+  VSub(root: Ref, seq: Int)
+}
+
+// A tree page taken apart, to be changed. `size` is what it takes on a page.
+pub record Node {
+  leaf: Bool
+  keys: List[Bytes]
+  // Of a leaf.
+  vals: List[Val]
+  // Of a branch. `kids[i]` holds the keys from `keys[i]` on; `keys[0]` is not used.
+  kids: List[Ref]
+  size: Int
+}
+
+// A tree page as it is read: the bytes of a page, or a node in memory.
+pub enum Page {
+  Raw(data: Bytes)
+  Mem(node: Node)
+}
+
+pub record Meta {
+  page_size: Int
+  txid: Int
+  root: Ref
+  // The sequence number of the root bucket.
+  seq: Int
+  free: Ref
+  // Pages in use or free, the two meta pages included.
+  pages: Int
+}
+
+// The integers at `at`, or 0 past the end. Byte by byte: `u16_le` would allocate its `Some`.
+pub fn u16(b: Bytes, at: Int) -> Int = if at + 2 > b.len() { 0 } else { b[at] + b[at + 1] * 256 }
+
+pub fn u32(b: Bytes, at: Int) -> Int = if at + 4 > b.len() {
+  0
+} else {
+  b[at] + b[at + 1] * 256 + b[at + 2] * 65_536 + b[at + 3] * 16_777_216
+}
+
+pub fn i64(b: Bytes, at: Int) -> Int = b.i64_le(at).or(0)
+
+pub fn max_key(page_size: Int) -> Int = page_size / 4 - 32
+
+// Whether a value is kept beside its key rather than in overflow pages.
+pub fn is_inline(page_size: Int, key_len: Int, value_len: Int) -> Bool = key_len + value_len <= page_size / 4
+
+// What an entry takes on a page, its slot included.
+pub fn leaf_entry(page_size: Int, key: Bytes, val: Val) -> Int {
+  let k = key.len()
+  match val {
+    VData(data: d) => if is_inline(page_size, key_len: k, value_len: d.len()) {
+      7 + k + d.len()
+    } else {
+      17 + k
+    }
+    VBig(..) => 17 + k
+    VSub(..) => 21 + k
+  }
+}
+
+pub fn branch_entry(key: Bytes) -> Int = 12 + key.len()
+
+pub fn entry_size(page_size: Int, node: Node, i: Int) -> Int = if node.leaf {
+  leaf_entry(page_size, key: node.keys[i], val: node.vals[i])
+} else {
+  branch_entry(node.keys[i])
+}
+
+pub fn node_size(page_size: Int, node: Node) -> Int {
+  var size = HEADER
+  for i in 0..<node.keys.len() {
+    size += entry_size(page_size, node: node, i: i)
+  }
+  size
+}
+
+// The bytes of a node, without padding. Every value must be inline or already in overflow pages.
+pub fn encode_node(node: Node) -> Bytes {
+  let count = node.keys.len()
+  var body = Bytes.empty()
+  var slots = Bytes.empty()
+  let first = HEADER + 2 * count
+  for i in 0..<count {
+    slots.push_u16_le(first + body.len())
+    let key = node.keys[i]
+    body.push_u16_le(key.len())
+    if node.leaf {
+      match node.vals[i] {
+        VData(data: d) => {
+          body.push(0)
+          body.push_u16_le(d.len())
+          body.append(key)
+          body.append(d)
+        }
+        VBig(page: p, len: n, sum: s) => {
+          body.push(1)
+          body.push_u32_le(n)
+          body.push_u32_le(p)
+          body.push_u32_le(s)
+          body.append(key)
+        }
+        VSub(root: r, seq: q) => {
+          body.push(2)
+          body.push_u32_le(r.page)
+          body.push_u32_le(r.sum)
+          body.push_i64_le(q)
+          body.append(key)
+        }
+      }
+    } else {
+      let kid = node.kids[i]
+      body.push_u32_le(kid.page)
+      body.push_u32_le(kid.sum)
+      body.append(key)
+    }
+  }
+  var out = Bytes.empty()
+  out.push(if node.leaf { LEAF_PAGE } else { BRANCH_PAGE })
+  out.push(0)
+  out.push_u16_le(count)
+  out.push_u32_le(first + body.len())
+  out.append(slots)
+  out.append(body)
+  out
+}
+
+fn bad(what: String) -> KvError = KvCorrupt(message: what)
+
+// That `data` is page `at`, as its referrer saw it, and that every entry lies inside it, so that
+// reading it later cannot go wrong.
+pub fn check_node(data: Bytes, at: Int, sum: Int) -> Result[Unit, KvError] {
+  let used = u32(data, at: 4)
+  if used < HEADER or used > data.len() { return Err(bad("page ${at}: bad length")) }
+  if Crc32.hash(data.slice(0, used)) != sum { return Err(bad("page ${at}: checksum mismatch")) }
+  let kind = data[0]
+  if kind != LEAF_PAGE and kind != BRANCH_PAGE { return Err(bad("page ${at}: not a tree page")) }
+  let count = u16(data, at: 2)
+  let first = HEADER + 2 * count
+  if first > used or kind == BRANCH_PAGE and count == 0 {
+    return Err(bad("page ${at}: bad entry count"))
+  }
+  for i in 0..<count {
+    let off = u16(data, at: HEADER + 2 * i)
+    if off < first or off + 3 > used { return Err(bad("page ${at}: bad entry offset")) }
+    let klen = u16(data, at: off)
+    var end = 0
+    if kind == BRANCH_PAGE {
+      end = off + 10 + klen
+    } else {
+      let flags = data[off + 2]
+      if flags == 0 {
+        if off + 5 > used { return Err(bad("page ${at}: bad entry")) }
+        end = off + 5 + klen + u16(data, at: off + 3)
+      } else if flags == 1 {
+        end = off + 15 + klen
+      } else if flags == 2 {
+        end = off + 19 + klen
+      } else {
+        return Err(bad("page ${at}: unknown entry kind"))
+      }
+    }
+    if end > used { return Err(bad("page ${at}: entry past the end")) }
+  }
+  Ok(())
+}
+
+impl Page {
+  pub fn is_leaf(self) -> Bool = match self {
+    Raw(data: d) => d[0] == LEAF_PAGE
+    Mem(node: n) => n.leaf
+  }
+
+  pub fn count(self) -> Int = match self {
+    Raw(data: d) => u16(d, at: 2)
+    Mem(node: n) => n.keys.len()
+  }
+
+  pub fn key(self, i: Int) -> Bytes {
+    match self {
+      Raw(data: d) => {
+        let off = u16(d, at: HEADER + 2 * i)
+        let klen = u16(d, at: off)
+        let start = if d[0] == BRANCH_PAGE {
+          off + 10
+        } else {
+          let flags = d[off + 2]
+          if flags == 0 { off + 5 } else if flags == 1 { off + 15 } else { off + 19 }
+        }
+        d.slice(start, start + klen)
+      }
+      Mem(node: n) => n.keys[i]
+    }
+  }
+
+  pub fn child(self, i: Int) -> Ref {
+    match self {
+      Raw(data: d) => {
+        let off = u16(d, at: HEADER + 2 * i)
+        Ref(page: u32(d, at: off + 2), sum: u32(d, at: off + 6))
+      }
+      Mem(node: n) => n.kids[i]
+    }
+  }
+
+  pub fn val(self, i: Int) -> Val {
+    match self {
+      Raw(data: d) => {
+        let off = u16(d, at: HEADER + 2 * i)
+        let flags = d[off + 2]
+        if flags == 0 {
+          let start = off + 5 + u16(d, at: off)
+          VData(data: d.slice(start, start + u16(d, at: off + 3)))
+        } else if flags == 1 {
+          VBig(page: u32(d, at: off + 7), len: u32(d, at: off + 3), sum: u32(d, at: off + 11))
+        } else {
+          VSub(
+            root: Ref(page: u32(d, at: off + 3), sum: u32(d, at: off + 7)),
+            seq: i64(d, at: off + 11),
+          )
+        }
+      }
+      Mem(node: n) => n.vals[i]
+    }
+  }
+
+  // The place of the first key that is not less than `key`, and whether it is `key`.
+  pub fn lower_bound(self, key: Bytes) -> (Int, Bool) {
+    var lo = 0
+    var hi = self.count()
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      let at = self.key(mid)
+      if at < key { lo = mid + 1 } else if key < at { hi = mid } else { return (mid, true) }
+    }
+    (lo, false)
+  }
+
+  // The child of a branch in whose range `key` lies.
+  pub fn child_index(self, key: Bytes) -> Int {
+    var lo = 1
+    var hi = self.count()
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if key < self.key(mid) { hi = mid } else { lo = mid + 1 }
+    }
+    lo - 1
+  }
+
+  pub fn node(self, page_size: Int) -> Node {
+    match self {
+      Mem(node: n) => n
+      Raw(data: d) => {
+        let leaf = d[0] == LEAF_PAGE
+        var keys: List[Bytes] = []
+        var vals: List[Val] = []
+        var kids: List[Ref] = []
+        for i in 0..<self.count() {
+          keys.push(self.key(i))
+          if leaf { vals.push(self.val(i)) } else { kids.push(self.child(i)) }
+        }
+        var n = Node(leaf: leaf, keys: keys, vals: vals, kids: kids, size: 0)
+        n.size = node_size(page_size, node: n)
+        n
+      }
+    }
+  }
+}
+
+// The 64 bytes of a meta page.
+pub fn encode_meta(m: Meta) -> Bytes {
+  var b = Bytes.empty()
+  b.push_u32_le(MAGIC)
+  b.push_u32_le(FORMAT_VERSION)
+  b.push_u32_le(m.page_size)
+  b.push_u32_le(m.pages)
+  b.push_i64_le(m.txid)
+  b.push_u32_le(m.root.page)
+  b.push_u32_le(m.root.sum)
+  b.push_i64_le(m.seq)
+  b.push_u32_le(m.free.page)
+  b.push_u32_le(m.free.sum)
+  b.append(Bytes.zeros(META_SIZE - 4 - b.len()))
+  b.push_u32_le(Crc32.hash(b))
+  b
+}
+
+pub fn decode_meta(b: Bytes) -> Result[Meta, KvError] {
+  if b.len() < META_SIZE or u32(b, at: 0) != MAGIC { return Err(bad("no meta page: not a store")) }
+  if Crc32.hash(b.slice(0, META_SIZE - 4)) != u32(b, at: META_SIZE - 4) {
+    return Err(bad("meta page: checksum mismatch"))
+  }
+  if u32(b, at: 4) != FORMAT_VERSION { return Err(bad("unknown format version ${u32(b, at: 4)}")) }
+  let m = Meta(
+    page_size: u32(b, at: 8),
+    pages: u32(b, at: 12),
+    txid: i64(b, at: 16),
+    root: Ref(page: u32(b, at: 24), sum: u32(b, at: 28)),
+    seq: i64(b, at: 32),
+    free: Ref(page: u32(b, at: 40), sum: u32(b, at: 44)),
+  )
+  if not valid_page_size(m.page_size) or m.pages < 2 or m.txid < 0 {
+    return Err(bad("meta page: impossible values"))
+  }
+  if m.root.page == 1 or m.root.page >= m.pages or m.free.page == 1 or m.free.page >= m.pages {
+    return Err(bad("meta page: a page outside the file"))
+  }
+  Ok(m)
+}
+
+pub fn valid_page_size(n: Int) -> Bool {
+  var p = MIN_PAGE_SIZE
+  while p < n and p < MAX_PAGE_SIZE {
+    p *= 2
+  }
+  p == n
+}

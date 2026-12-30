@@ -1,0 +1,102 @@
+// Every write and sync of the store goes through here, so that a test can record them and make
+// them fail.
+module disk
+
+import error.{KvError}
+import std.file.{File}
+
+pub enum IoEvent {
+  // `data` written at `offset` of the store's file.
+  IoWrite(offset: Int, data: Bytes)
+  IoSync
+  // A rename of the finished temporary file onto the store's path, or a sync of its folder.
+  IoName
+}
+
+pub record TraceState {
+  events: List[IoEvent]
+  // Operations that still succeed; below 0, all of them.
+  budget: Int
+}
+
+// A recorder of writes, syncs and renames that can make them fail: for tests of crash safety. Give
+// it to `KvOptions.trace`.
+pub record KvTrace {
+  put_end: Sender[TraceState]
+  take_end: Receiver[TraceState]
+}
+
+impl KvTrace {
+  pub fn new() -> KvTrace {
+    let (tx, rx) = channel[TraceState](capacity: 1)
+    let _ = tx.send(TraceState(events: [], budget: -1))
+    KvTrace(put_end: tx, take_end: rx)
+  }
+
+  fn state(self) -> TraceState = match self.take_end.recv() {
+    Some(s) => s
+    None => TraceState(events: [], budget: -1)
+  }
+
+  // The next `n` operations succeed and all after them fail; below 0, none fails.
+  pub fn fail_after(self, n: Int) -> Unit {
+    var s = self.state()
+    s.budget = n
+    let _ = self.put_end.send(s)
+  }
+
+  // The operations since the last call, the refused ones included.
+  pub fn take(self) -> List[IoEvent] {
+    var s = self.state()
+    let events = s.events
+    s.events = []
+    let _ = self.put_end.send(s)
+    events
+  }
+
+  // Record `event`; `false` when it is to fail.
+  pub fn allow(self, event: IoEvent) -> Bool {
+    var s = self.state()
+    let ok = s.budget != 0
+    s.events.push(event)
+    if s.budget > 0 { s.budget -= 1 }
+    let _ = self.put_end.send(s)
+    ok
+  }
+}
+
+pub fn allowed(trace: Option[KvTrace], event: IoEvent) -> Result[Unit, KvError] {
+  match trace {
+    Some(t) => if t.allow(event) { Ok(()) } else { Err(KvIo(message: "injected failure")) }
+    None => Ok(())
+  }
+}
+
+pub fn disk_write(file: File, offset: Int, data: Bytes, trace: Option[KvTrace]) -> Result[Unit, KvError] {
+  if trace.is_some() { allowed(trace, event: IoWrite(offset: offset, data: data))? }
+  match file.write_at(offset, data: data) {
+    Ok(_) => Ok(())
+    Err(e) => Err(KvError.io(e))
+  }
+}
+
+pub fn disk_sync(file: File, skip: Bool, trace: Option[KvTrace]) -> Result[Unit, KvError] {
+  if skip { return Ok(()) }
+  allowed(trace, event: IoSync)?
+  match file.sync_data() {
+    Ok(_) => Ok(())
+    Err(e) => Err(KvError.io(e))
+  }
+}
+
+// Exactly `count` bytes at `offset`.
+pub fn disk_read(file: File, offset: Int, count: Int) -> Result[Bytes, KvError] {
+  match file.read_at(offset, count: count) {
+    Ok(b) => if b.len() == count {
+      Ok(b)
+    } else {
+      Err(KvCorrupt(message: "the file is truncated: ${count} bytes wanted at ${offset}"))
+    }
+    Err(e) => Err(KvError.io(e))
+  }
+}

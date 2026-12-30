@@ -1,0 +1,7 @@
+[package]
+name = "kv_bench"
+version = "0.1.0"
+
+[dependencies]
+kv = { path = "..", allow = ["Fs"] }
+bench = { path = "../../bench", allow = ["Clock", "Fs"] }

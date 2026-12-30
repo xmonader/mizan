@@ -1,0 +1,1024 @@
+// Transactions on the B+tree. A transaction is a resource: it ends when its owner goes away, and
+// a write transaction that was not committed by then is rolled back.
+module tx
+
+import error.{KvError}
+import page.{Ref, Val, Node, Page, Meta, NOTHING, HEADER, MAX_PAGES, MAX_VALUE, check_node, encode_node, encode_meta, node_size, leaf_entry, branch_entry, entry_size, is_inline, max_key, u32}
+import disk.{KvTrace, IoEvent, disk_read, disk_write, disk_sync}
+import std.file.{File}
+import std.path.{Path}
+import std.crypto.{Crc32}
+import std.time.{Duration}
+
+// Buckets can be nested this deep, and no tree is higher.
+pub const MAX_DEPTH: Int = 64
+
+pub record KvOptions {
+  // Used when the file is made: a power of two from 512 to 65536.
+  pub page_size: Int
+  // How long `open` waits for another process to let go of the file.
+  pub lock_timeout: Duration
+  // How long `begin_write` waits for the write transaction before it.
+  pub writer_timeout: Duration
+  // Never sync. A crash or power cut can then lose commits or destroy the whole store.
+  unsafe_no_sync: Bool
+  // Pages a transaction keeps in memory.
+  pub cache_pages: Int
+  pub trace: Option[KvTrace]
+}
+
+impl KvOptions {
+  pub fn default() -> KvOptions = KvOptions(
+    page_size: 4096,
+    lock_timeout: 1.seconds,
+    writer_timeout: 30.seconds,
+    unsafe_no_sync: false,
+    cache_pages: 4096,
+    trace: None,
+  )
+}
+
+// A bucket is named by the path to it; the root bucket has the empty path.
+pub record Bucket {
+  path: List[Bytes]
+}
+
+impl Bucket {
+  pub fn root() -> Bucket = Bucket(path: [])
+
+  pub fn named(name: String) -> Bucket = Bucket(path: [Bytes.from_text(name)])
+
+  // The bucket `name` inside this one.
+  pub fn child(self, name: Bytes) -> Bucket {
+    var p = self.path
+    p.push(name)
+    Bucket(path: p)
+  }
+
+  pub fn show_path(self) -> String = self.path.map(fn(n) => n.to_text_lossy()).join("/")
+}
+
+// The pages a commit left behind: readable by snapshots older than `txid`.
+pub record Pending {
+  txid: Int
+  pages: List[Int]
+}
+
+// What the one writer owns between write transactions.
+pub record WriterState {
+  meta: Meta
+  free: List[Int]
+  pending: List[Pending]
+  broken: Bool
+}
+
+// What readers and the writer share.
+pub record SharedState {
+  meta: Meta
+  // Live read transactions for each transaction id.
+  readers: Map[Int, Int]
+  closed: Bool
+}
+
+// A way to begin transactions that can be copied and handed to other tasks.
+pub record KvHandle {
+  fs: FsRead
+  write_fs: Option[Fs]
+  path: Path
+  options: KvOptions
+  shared_in: Sender[SharedState]
+  shared_out: Receiver[SharedState]
+  writer_in: Sender[WriterState]
+  writer_out: Receiver[WriterState]
+}
+
+// A bucket's tree as a write transaction has it.
+pub record Tree {
+  root: Ref
+  seq: Int
+  dirty: Bool
+}
+
+pub resource record Tx {
+  handle: KvHandle
+  file: File
+  // The state of the writer as it was; a read transaction has none.
+  writer: Option[WriterState]
+  // The committed state this transaction started from.
+  meta: Meta
+  done: Bool
+  // Set when a change stopped half way: nothing can be committed.
+  failed: Bool
+  // Counts changes, so that cursors know to find their place again.
+  version: Int
+  trees: Map[List[Bytes], Tree]
+  nodes: List[Node]
+  spare: List[Int]
+  // Checked pages, each with its checksum.
+  cache: Map[Int, (Int, Bytes)]
+  // Pages in use or free, the new ones included.
+  pages: Int
+  // Pages that can be written now, and pages of the snapshot that this transaction replaced.
+  free: List[Int]
+  pending: List[Pending]
+  freed: List[Int]
+  drop {
+    if not done {
+      match writer {
+        Some(w) => { let _ = handle.writer_in.send(w) }
+        None => release_reader(handle, txid: meta.txid)
+      }
+    }
+  }
+}
+
+fn take_shared(h: KvHandle) -> SharedState = match h.shared_out.recv() {
+  Some(s) => s
+  None => SharedState(
+    meta: Meta(page_size: 4096, txid: 0, root: NOTHING, seq: 0, free: NOTHING, pages: 2),
+    readers: Map.from([]),
+    closed: true,
+  )
+}
+
+fn release_reader(h: KvHandle, txid: Int) -> Unit {
+  var s = take_shared(h)
+  let n = s.readers.get_or(txid, 0)
+  if n <= 1 { let _ = s.readers.remove(txid) } else { s.readers[txid] = n - 1 }
+  let _ = h.shared_in.send(s)
+}
+
+impl KvHandle {
+  // A read transaction: a snapshot of what is committed now. It stays the same whatever is
+  // written after it.
+  pub fn begin(self) -> Result[Tx, KvError] {
+    let file = match File.open_read(self.fs, path: self.path) {
+      Ok(f) => f
+      Err(e) => return Err(KvError.io(e))
+    }
+    var s = take_shared(self)
+    if s.closed {
+      let _ = self.shared_in.send(s)
+      return Err(KvClosed)
+    }
+    let meta = s.meta
+    s.readers[meta.txid] = s.readers.get_or(meta.txid, 0) + 1
+    let _ = self.shared_in.send(s)
+    Ok(Tx.start(self, file: file, writer: None, meta: meta))
+  }
+
+  // The write transaction. There is one at a time: this waits for the one before it.
+  pub fn begin_write(self) -> Result[Tx, KvError] {
+    let fs = match self.write_fs {
+      Some(fs) => fs
+      None => return Err(KvReadOnly)
+    }
+    var taken: Option[WriterState] = None
+    select {
+      w from self.writer_out => { taken = Some(w) }
+      after self.options.writer_timeout => ()
+    }
+    let state = match taken {
+      Some(w) => w
+      None => return Err(KvBusy)
+    }
+    let s = take_shared(self)
+    let closed = s.closed
+    var oldest = state.meta.txid - 1
+    for txid in s.readers.keys() {
+      oldest = oldest.min(txid)
+    }
+    let _ = self.shared_in.send(s)
+    if closed or state.broken {
+      let _ = self.writer_in.send(state)
+      return Err(if closed { KvClosed } else { KvBroken })
+    }
+    let file = match File.open(fs, path: self.path) {
+      Ok(f) => f
+      Err(e) => {
+        let _ = self.writer_in.send(state)
+        return Err(KvError.io(e))
+      }
+    }
+    var t = Tx.start(self, file: file, writer: Some(state), meta: state.meta)
+    // Pages left behind by commit T are seen by snapshots older than T. They can be written
+    // again when no reader and neither meta page is that old.
+    t.free = state.free
+    var keep: List[Pending] = []
+    for p in state.pending {
+      if p.txid <= oldest { t.free.append(p.pages) } else { keep.push(p) }
+    }
+    t.pending = keep
+    Ok(t)
+  }
+}
+
+impl KvHandle {
+  // `body` in a write transaction, committed when it returns `Ok` and rolled back otherwise.
+  pub fn update[T](self, body: fn(inout Tx) -> Result[T, KvError]) -> Result[T, KvError] {
+    var tx = self.begin_write()?
+    let result = body(inout tx)?
+    tx.commit()?
+    Ok(result)
+  }
+
+  // `body` in a read transaction.
+  pub fn view[T](self, body: fn(inout Tx) -> Result[T, KvError]) -> Result[T, KvError] {
+    var tx = self.begin()?
+    body(inout tx)
+  }
+}
+
+fn too_long(what: String) -> KvError = KvLimit(message: what)
+
+impl Tx {
+  pub fn start(handle: KvHandle, sink file: File, writer: Option[WriterState], meta: Meta) -> Tx = Tx(
+    handle: handle,
+    file: file,
+    writer: writer,
+    meta: meta,
+    done: false,
+    failed: false,
+    version: 0,
+    trees: Map.from([([], Tree(root: meta.root, seq: meta.seq, dirty: false))]),
+    nodes: [],
+    spare: [],
+    cache: Map.from([]),
+    pages: meta.pages,
+    free: [],
+    pending: [],
+    freed: [],
+  )
+
+  pub fn writable(self) -> Bool = self.writer.is_some()
+
+  // The id of the committed state this transaction reads.
+  pub fn id(self) -> Int = self.meta.txid
+
+  pub fn page_size(self) -> Int = self.meta.page_size
+
+  fn check_writable(self) -> Result[Unit, KvError] {
+    if self.writer.is_none() { return Err(KvReadOnly) }
+    if self.failed { return Err(KvBroken) }
+    Ok(())
+  }
+
+  // ----- reading pages -----
+  // The bytes of page `at`, unchecked.
+  pub fn raw_page(self, at: Int, count: Int) -> Result[Bytes, KvError] {
+    if at < 2 or at >= self.pages {
+      return Err(KvCorrupt(message: "page ${at} is outside the file"))
+    }
+    disk_read(self.file, offset: at * self.meta.page_size, count: count)
+  }
+
+  // The tree page `r` refers to.
+  pub fn load(inout self, r: Ref) -> Result[Page, KvError] {
+    if r.page < 0 { return Ok(Mem(node: self.nodes[0 - r.page - 1])) }
+    match self.cache.get(r.page) {
+      Some(entry) => { if entry.0 == r.sum { return Ok(Raw(data: entry.1)) } }
+      None => ()
+    }
+    let data = self.raw_page(r.page, count: self.meta.page_size)?
+    check_node(data, at: r.page, sum: r.sum)?
+    if self.cache.len() >= self.handle.options.cache_pages { self.cache = Map.from([]) }
+    if self.handle.options.cache_pages > 0 { self.cache[r.page] = (r.sum, data) }
+    Ok(Raw(data: data))
+  }
+
+  // The entry of `key` in the tree at `root`.
+  pub fn find(inout self, root: Ref, key: Bytes) -> Result[Option[Val], KvError] {
+    var at = root
+    if at.page == 0 { return Ok(None) }
+    for _ in 0..<MAX_DEPTH {
+      let p = self.load(at)?
+      if p.is_leaf() {
+        let (i, found) = p.lower_bound(key)
+        return Ok(if found { Some(p.val(i)) } else { None })
+      }
+      at = p.child(p.child_index(key))
+    }
+    Err(KvCorrupt(message: "a tree higher than ${MAX_DEPTH}"))
+  }
+
+  // The bytes of a value.
+  pub fn value(self, val: Val) -> Result[Bytes, KvError] {
+    match val {
+      VData(data: d) => Ok(d)
+      VBig(..) => Ok(self.value_pages(val)?.1)
+      VSub(..) => Err(KvCorrupt(message: "a bucket read as a value"))
+    }
+  }
+
+  // The overflow pages of a value and what they hold, checked.
+  fn value_pages(self, val: Val) -> Result[(List[Int], Bytes), KvError] {
+    var pages: List[Int] = []
+    var out = Bytes.empty()
+    match val {
+      VBig(page: first, len: n, sum: sum) => {
+        let room = self.meta.page_size - 4
+        if n > MAX_VALUE or n / room > self.pages {
+          return Err(KvCorrupt(message: "a value of ${n} bytes"))
+        }
+        var at = first
+        while out.len() < n {
+          let take = (n - out.len()).min(room)
+          let data = self.raw_page(at, count: 4 + take)?
+          pages.push(at)
+          at = u32(data, at: 0)
+          out.append(data.slice(4, data.len()))
+        }
+        if Crc32.hash(out) != sum {
+          return Err(KvCorrupt(message: "value at page ${first}: checksum mismatch"))
+        }
+      }
+      _ => ()
+    }
+    Ok((pages, out))
+  }
+
+  // ----- buckets -----
+  // Make the tree of bucket `path` known; `KvNoBucket` when there is none.
+  pub fn open_tree(inout self, path: List[Bytes]) -> Result[Tree, KvError] {
+    match self.trees.get(path) {
+      Some(t) => return Ok(t)
+      None => ()
+    }
+    if path.len() > MAX_DEPTH { return Err(too_long("buckets nested too deeply")) }
+    var tree = match self.trees.get([]) {
+      Some(t) => t
+      None => return Err(KvBroken)
+    }
+    for depth in 1..<path.len() + 1 {
+      let prefix = path.take(depth)
+      match self.trees.get(prefix) {
+        Some(t) => { tree = t }
+        None => {
+          let name = path[depth - 1]
+          match self.find(tree.root, key: name)? {
+            Some(VSub(root: r, seq: q)) => {
+              tree = Tree(root: r, seq: q, dirty: false)
+              self.trees[prefix] = tree
+            }
+            Some(_) => return Err(KvWrongKind(name: name.to_text_lossy()))
+            None => return Err(KvNoBucket(name: Bucket(path: prefix).show_path()))
+          }
+        }
+      }
+    }
+    Ok(tree)
+  }
+
+  pub fn has_bucket(inout self, bucket: Bucket) -> Result[Bool, KvError] {
+    match self.open_tree(bucket.path) {
+      Ok(_) => Ok(true)
+      Err(KvNoBucket(..)) => Ok(false)
+      Err(KvWrongKind(..)) => Ok(false)
+      Err(e) => Err(e)
+    }
+  }
+
+  // Make `bucket`, and the buckets on the way to it, where they are missing.
+  pub fn create_bucket(inout self, bucket: Bucket) -> Result[Unit, KvError] {
+    self.check_writable()?
+    if bucket.path.len() > MAX_DEPTH { return Err(too_long("buckets nested too deeply")) }
+    for depth in 1..<bucket.path.len() + 1 {
+      let prefix = bucket.path.take(depth)
+      let name = bucket.path[depth - 1]
+      self.check_key(name)?
+      match self.open_tree(prefix) {
+        Ok(_) => ()
+        Err(KvNoBucket(..)) => {
+          self.put_val(prefix.take(depth - 1), key: name, val: VSub(root: NOTHING, seq: 0))?
+          self.trees[prefix] = Tree(root: NOTHING, seq: 0, dirty: false)
+        }
+        Err(e) => return Err(e)
+      }
+    }
+    Ok(())
+  }
+
+  // Remove a bucket with everything in it; `false` when there is none. The root cannot be removed.
+  pub fn delete_bucket(inout self, bucket: Bucket) -> Result[Bool, KvError] {
+    self.check_writable()?
+    let depth = bucket.path.len()
+    if depth == 0 { return Err(too_long("the root bucket cannot be removed")) }
+    if not self.has_bucket(bucket)? { return Ok(false) }
+    let tree = self.open_tree(bucket.path)?
+    match self.free_tree(bucket.path, root: tree.root) {
+      Ok(_) => ()
+      Err(e) => {
+        self.failed = true
+        return Err(e)
+      }
+    }
+    for path in self.trees.keys() {
+      if path.len() >= depth and path.take(depth) == bucket.path { let _ = self.trees.remove(path) }
+    }
+    let _ = self.remove_entry(bucket.path.take(depth - 1), key: bucket.path[depth - 1])?
+    Ok(true)
+  }
+
+  fn free_tree(inout self, path: List[Bytes], root: Ref) -> Result[Unit, KvError] {
+    var work: List[(List[Bytes], Ref, Int)] = [(path, root, 0)]
+    var steps = 0
+    while true {
+      match work.pop() {
+        None => break
+        Some(item) => {
+          let (at_path, r, depth) = item
+          if r.page == 0 { continue }
+          steps += 1
+          if depth > MAX_DEPTH or steps > self.pages + self.nodes.len() {
+            return Err(KvCorrupt(message: "a tree that does not end"))
+          }
+          let p = self.load(r)?
+          if p.is_leaf() {
+            for i in 0..<p.count() {
+              match p.val(i) {
+                VSub(root: sub, ..) => {
+                  var child = at_path
+                  child.push(p.key(i))
+                  let current = match self.trees.get(child) {
+                    Some(t) => t.root
+                    None => sub
+                  }
+                  work.push((child, current, 0))
+                }
+                v => self.free_value(v)?
+              }
+            }
+          } else {
+            for i in 0..<p.count() {
+              work.push((at_path, p.child(i), depth + 1))
+            }
+          }
+          self.discard(r)
+        }
+      }
+    }
+    Ok(())
+  }
+
+  // The next number of the bucket's sequence, from 1.
+  pub fn next_sequence(inout self, bucket: Bucket) -> Result[Int, KvError] {
+    self.check_writable()?
+    var t = self.open_tree(bucket.path)?
+    if t.seq == Int.MAX { return Err(too_long("the sequence is used up")) }
+    t.seq += 1
+    t.dirty = true
+    self.trees[bucket.path] = t
+    Ok(t.seq)
+  }
+
+  pub fn sequence(inout self, bucket: Bucket) -> Result[Int, KvError] = Ok(
+    self.open_tree(bucket.path)?.seq,
+  )
+
+  pub fn set_sequence(inout self, bucket: Bucket, value: Int) -> Result[Unit, KvError] {
+    self.check_writable()?
+    var t = self.open_tree(bucket.path)?
+    t.seq = value
+    t.dirty = true
+    self.trees[bucket.path] = t
+    Ok(())
+  }
+
+  // ----- keys -----
+  fn check_key(self, key: Bytes) -> Result[Unit, KvError] {
+    let most = max_key(self.meta.page_size)
+    if key.is_empty() { return Err(too_long("an empty key")) }
+    if key.len() > most { return Err(too_long("a key of ${key.len()} bytes; the most is ${most}")) }
+    Ok(())
+  }
+
+  pub fn get(inout self, bucket: Bucket, key: Bytes) -> Result[Option[Bytes], KvError] {
+    let tree = self.open_tree(bucket.path)?
+    match self.find(tree.root, key: key)? {
+      Some(VSub(..)) => Ok(None)
+      Some(v) => Ok(Some(self.value(v)?))
+      None => Ok(None)
+    }
+  }
+
+  pub fn put(inout self, bucket: Bucket, key: Bytes, value: Bytes) -> Result[Unit, KvError] {
+    self.check_writable()?
+    self.check_key(key)?
+    if value.len() > MAX_VALUE { return Err(too_long("a value of ${value.len()} bytes")) }
+    let _ = self.open_tree(bucket.path)?
+    self.put_val(bucket.path, key: key, val: VData(data: value))
+  }
+
+  // Remove a value; `false` when the key is not there.
+  pub fn delete(inout self, bucket: Bucket, key: Bytes) -> Result[Bool, KvError] {
+    self.check_writable()?
+    let tree = self.open_tree(bucket.path)?
+    match self.find(tree.root, key: key)? {
+      None => Ok(false)
+      Some(VSub(..)) => Err(KvWrongKind(name: key.to_text_lossy()))
+      Some(_) => self.remove_entry(bucket.path, key: key)
+    }
+  }
+
+  // ----- changing the tree -----
+  fn add_node(inout self, sink node: Node) -> Int {
+    match self.spare.pop() {
+      Some(id) => {
+        self.nodes[id] = node
+        id
+      }
+      None => {
+        self.nodes.push(node)
+        self.nodes.len() - 1
+      }
+    }
+  }
+
+  // Give up a page or a node.
+  fn discard(inout self, r: Ref) {
+    if r.page > 0 {
+      self.freed.push(r.page)
+      let _ = self.cache.remove(r.page)
+    } else if r.page < 0 {
+      let id = 0 - r.page - 1
+      self.nodes[id] = Node(leaf: true, keys: [], vals: [], kids: [], size: HEADER)
+      self.spare.push(id)
+    }
+  }
+
+  // The node of this transaction that holds what `r` refers to: its copy on write.
+  fn touch(inout self, r: Ref) -> Result[Int, KvError] {
+    if r.page < 0 { return Ok(0 - r.page - 1) }
+    var node = Node(leaf: true, keys: [], vals: [], kids: [], size: HEADER)
+    if r.page > 0 {
+      node = self.load(r)?.node(self.meta.page_size)
+      self.discard(r)
+    }
+    Ok(self.add_node(node))
+  }
+
+  // The pages of a value that goes away. It is read whole and checked first: a damaged link
+  // would otherwise give up a page that is in use.
+  fn free_value(inout self, val: Val) -> Result[Unit, KvError] {
+    match val {
+      VBig(..) => {
+        let pages = self.value_pages(val)?.0
+        self.freed.append(pages)
+      }
+      _ => ()
+    }
+    Ok(())
+  }
+
+  fn put_val(inout self, path: List[Bytes], key: Bytes, val: Val) -> Result[Unit, KvError] {
+    var tree = self.open_tree(path)?
+    self.version += 1
+    match self.insert(tree.root, key: key, val: val) {
+      Ok(done) => {
+        let (root, refused) = done
+        tree.root = root
+        tree.dirty = true
+        self.trees[path] = tree
+        if refused { Err(KvWrongKind(name: key.to_text_lossy())) } else { Ok(()) }
+      }
+      Err(e) => {
+        self.failed = true
+        Err(e)
+      }
+    }
+  }
+
+  // The new root of the tree at `root` with `key` set to `val`. A bucket is not replaced by a
+  // value: then nothing changes and the second result is `true`.
+  fn insert(inout self, root: Ref, key: Bytes, val: Val) -> Result[(Ref, Bool), KvError] {
+    let size = self.meta.page_size
+    var id = self.touch(root)?
+    var top = id
+    // The nodes on the way down and the child taken in each.
+    var way: List[(Int, Int)] = []
+    while not self.nodes[id].leaf {
+      if way.len() >= MAX_DEPTH { return Err(KvCorrupt(message: "a tree that does not end")) }
+      let c = Mem(node: self.nodes[id]).child_index(key)
+      let kid = self.touch(self.nodes[id].kids[c])?
+      self.nodes[id].kids[c] = Ref(page: 0 - kid - 1, sum: 0)
+      way.push((id, c))
+      id = kid
+    }
+    let (at, found) = Mem(node: self.nodes[id]).lower_bound(key)
+    let entry = leaf_entry(size, key: key, val: val)
+    if found {
+      let old = self.nodes[id].vals[at]
+      match old {
+        VSub(..) => match val {
+          VSub(..) => ()
+          _ => return Ok((Ref(page: 0 - top - 1, sum: 0), true))
+        }
+        _ => ()
+      }
+      self.free_value(old)?
+      self.nodes[id].size += entry - leaf_entry(size, key: key, val: old)
+      self.nodes[id].vals[at] = val
+    } else {
+      self.nodes[id].keys.insert(at, key)
+      self.nodes[id].vals.insert(at, val)
+      self.nodes[id].size += entry
+    }
+    // Split what no longer fits a page, from the leaf up.
+    var new_at = at
+    while self.nodes[id].size > size {
+      let (sep, right) = self.split(id, inserted: new_at)
+      let right_ref = Ref(page: 0 - right - 1, sum: 0)
+      match way.pop() {
+        Some(step) => {
+          let (parent, c) = step
+          self.nodes[parent].keys.insert(c + 1, sep)
+          self.nodes[parent].kids.insert(c + 1, right_ref)
+          self.nodes[parent].size += branch_entry(sep)
+          id = parent
+          new_at = c + 1
+        }
+        None => {
+          let left = self.nodes[id].keys[0]
+          let new_root = Node(
+            leaf: false,
+            keys: [left, sep],
+            vals: [],
+            kids: [Ref(page: 0 - id - 1, sum: 0), right_ref],
+            size: HEADER + branch_entry(left) + branch_entry(sep),
+          )
+          id = self.add_node(new_root)
+          top = id
+        }
+      }
+    }
+    Ok((Ref(page: 0 - top - 1, sum: 0), false))
+  }
+
+  // Move the upper part of node `id` to a new node. Returns the first key of the new one.
+  fn split(inout self, id: Int, inserted: Int) -> (Bytes, Int) {
+    let size = self.meta.page_size
+    let node = self.nodes[id]
+    let count = node.keys.len()
+    var cut = count - 1
+    // Keys added at the end, as when they come in order, leave the node full. Otherwise halve.
+    if inserted != count - 1 {
+      var left = HEADER
+      cut = 0
+      while cut < count - 1 and left < node.size / 2 {
+        left += entry_size(size, node: node, i: cut)
+        cut += 1
+      }
+    }
+    var right = Node(
+      leaf: node.leaf,
+      keys: node.keys.slice(cut, count),
+      vals: if node.leaf { node.vals.slice(cut, count) } else { [] },
+      kids: if node.leaf { [] } else { node.kids.slice(cut, count) },
+      size: 0,
+    )
+    right.size = node_size(size, node: right)
+    let sep = right.keys[0]
+    self.nodes[id].size = node.size - right.size + HEADER
+    self.nodes[id].keys = node.keys.slice(0, cut)
+    if node.leaf {
+      self.nodes[id].vals = node.vals.slice(0, cut)
+    } else {
+      self.nodes[id].kids = node.kids.slice(0, cut)
+    }
+    (sep, self.add_node(right))
+  }
+
+  // Remove the entry of `key`, value or bucket, from the tree of `path`.
+  fn remove_entry(inout self, path: List[Bytes], key: Bytes) -> Result[Bool, KvError] {
+    var tree = self.open_tree(path)?
+    if self.find(tree.root, key: key)?.is_none() { return Ok(false) }
+    self.version += 1
+    match self.remove_from(tree.root, key: key) {
+      Ok(root) => {
+        tree.root = root
+        tree.dirty = true
+        self.trees[path] = tree
+        Ok(true)
+      }
+      Err(e) => {
+        self.failed = true
+        Err(e)
+      }
+    }
+  }
+
+  fn remove_from(inout self, root: Ref, key: Bytes) -> Result[Ref, KvError] {
+    let size = self.meta.page_size
+    var id = self.touch(root)?
+    var top = id
+    var way: List[(Int, Int)] = []
+    while not self.nodes[id].leaf {
+      if way.len() >= MAX_DEPTH { return Err(KvCorrupt(message: "a tree that does not end")) }
+      let c = Mem(node: self.nodes[id]).child_index(key)
+      let kid = self.touch(self.nodes[id].kids[c])?
+      self.nodes[id].kids[c] = Ref(page: 0 - kid - 1, sum: 0)
+      way.push((id, c))
+      id = kid
+    }
+    let (at, found) = Mem(node: self.nodes[id]).lower_bound(key)
+    if found {
+      let old = self.nodes[id].vals[at]
+      self.free_value(old)?
+      self.nodes[id].size -= leaf_entry(size, key: key, val: old)
+      let _ = self.nodes[id].keys.remove(at)
+      let _ = self.nodes[id].vals.remove(at)
+    }
+    // Drop empty nodes and join small ones with a neighbour, from the leaf up.
+    while true {
+      match way.pop() {
+        None => break
+        Some(step) => {
+          let (parent, c) = step
+          let count = self.nodes[id].keys.len()
+          if count == 0 {
+            self.discard(Ref(page: 0 - id - 1, sum: 0))
+            self.remove_child(parent, c: c)
+          } else if self.nodes[id].size < size / 4 and self.nodes[parent].kids.len() > 1 {
+            self.join(parent, c: c)?
+          }
+          id = parent
+        }
+      }
+    }
+    // A root with one child is not needed, nor an empty one.
+    while not self.nodes[top].leaf and self.nodes[top].kids.len() == 1 {
+      let only = self.nodes[top].kids[0]
+      self.discard(Ref(page: 0 - top - 1, sum: 0))
+      if only.page >= 0 { return Ok(only) }
+      top = 0 - only.page - 1
+    }
+    if self.nodes[top].keys.is_empty() {
+      self.discard(Ref(page: 0 - top - 1, sum: 0))
+      return Ok(NOTHING)
+    }
+    Ok(Ref(page: 0 - top - 1, sum: 0))
+  }
+
+  fn remove_child(inout self, parent: Int, c: Int) {
+    let sep = self.nodes[parent].keys.remove(c)
+    let _ = self.nodes[parent].kids.remove(c)
+    self.nodes[parent].size -= branch_entry(sep)
+  }
+
+  // Put child `c` of `parent` and a neighbour in one node, when they fit one page.
+  fn join(inout self, parent: Int, c: Int) -> Result[Unit, KvError] {
+    let size = self.meta.page_size
+    let at = if c + 1 < self.nodes[parent].kids.len() { c } else { c - 1 }
+    let left_ref = self.nodes[parent].kids[at]
+    let right_ref = self.nodes[parent].kids[at + 1]
+    let other = if at == c { right_ref } else { left_ref }
+    let sibling = self.load(other)?.node(size)
+    let mine = self.load(self.nodes[parent].kids[c])?.node(size)
+    let right = if at == c { sibling } else { mine }
+    let left = if at == c { mine } else { sibling }
+    let sep = self.nodes[parent].keys[at + 1]
+    var joined = left.size + right.size - HEADER
+    if not right.leaf { joined += sep.len() - right.keys[0].len() }
+    if joined > size { return Ok(()) }
+    let id = self.touch(left_ref)?
+    let from = self.touch(right_ref)?
+    var keys = self.nodes[from].keys
+    if not right.leaf { keys[0] = sep }
+    self.nodes[id].keys.append(keys)
+    let vals = self.nodes[from].vals
+    self.nodes[id].vals.append(vals)
+    let kids = self.nodes[from].kids
+    self.nodes[id].kids.append(kids)
+    self.nodes[id].size = joined
+    self.nodes[parent].kids[at] = Ref(page: 0 - id - 1, sum: 0)
+    self.discard(Ref(page: 0 - from - 1, sum: 0))
+    self.remove_child(parent, c: at + 1)
+    Ok(())
+  }
+
+  // ----- commit -----
+  fn alloc(inout self) -> Result[Int, KvError] {
+    match self.free.pop() {
+      Some(p) => Ok(p)
+      None => {
+        if self.pages >= MAX_PAGES { return Err(too_long("the store is full")) }
+        self.pages += 1
+        Ok(self.pages - 1)
+      }
+    }
+  }
+
+  // Give a value too large for its leaf pages of its own.
+  fn write_big(inout self, data: Bytes, inout out: List[(Int, Bytes)]) -> Result[Val, KvError] {
+    let room = self.meta.page_size - 4
+    var pages: List[Int] = []
+    for _ in 0..<(data.len() + room - 1) / room {
+      pages.push(self.alloc()?)
+    }
+    for i in 0..<pages.len() {
+      var b = Bytes.empty()
+      b.push_u32_le(if i + 1 < pages.len() { pages[i + 1] } else { 0 })
+      b.append(data.slice(i * room, ((i + 1) * room).min(data.len())))
+      out.push((pages[i], b))
+    }
+    Ok(VBig(page: pages[0], len: data.len(), sum: Crc32.hash(data)))
+  }
+
+  // Give the nodes under `r` pages, children first.
+  fn write_tree(inout self, r: Ref, inout out: List[(Int, Bytes)]) -> Result[Ref, KvError] {
+    if r.page >= 0 { return Ok(r) }
+    let id = 0 - r.page - 1
+    var node = self.nodes[id]
+    if node.leaf {
+      for i in 0..<node.vals.len() {
+        match node.vals[i] {
+          VData(data: d) => {
+            if not is_inline(self.meta.page_size, key_len: node.keys[i].len(), value_len: d.len()) {
+              node.vals[i] = self.write_big(d, out: inout out)?
+            }
+          }
+          _ => ()
+        }
+      }
+    } else {
+      for i in 0..<node.kids.len() {
+        node.kids[i] = self.write_tree(node.kids[i], out: inout out)?
+      }
+    }
+    let at = self.alloc()?
+    let data = encode_node(node)
+    let sum = Crc32.hash(data)
+    out.push((at, data))
+    Ok(Ref(page: at, sum: sum))
+  }
+
+  // Write every changed bucket, the deepest first, and return the root tree.
+  fn write_trees(inout self, inout out: List[(Int, Bytes)]) -> Result[Tree, KvError] {
+    let paths = self.trees.keys().sorted_by(fn(p) => 0 - p.len())
+    for path in paths {
+      var t = self.open_tree(path)?
+      if not t.dirty { continue }
+      t.root = self.write_tree(t.root, out: inout out)?
+      self.trees[path] = t
+      if path.len() > 0 {
+        let parent = path.take(path.len() - 1)
+        self.put_val(parent, key: path[path.len() - 1], val: VSub(root: t.root, seq: t.seq))?
+      }
+    }
+    self.open_tree([])
+  }
+
+  // The pages of the free list, holding `groups`: pages that snapshots before `txid` may see.
+  fn free_chunks(self, groups: List[Pending]) -> List[Bytes] {
+    let room = self.meta.page_size - 12
+    var chunks: List[Bytes] = []
+    var b = Bytes.empty()
+    for g in groups {
+      var done = 0
+      while done < g.pages.len() {
+        if b.len() + 14 > room {
+          chunks.push(b)
+          b = Bytes.empty()
+        }
+        let n = (g.pages.len() - done).min(((room - b.len() - 10) / 4).min(65_535))
+        b.push_i64_le(g.txid)
+        b.push_u16_le(n)
+        for i in done..<done + n {
+          b.push_u32_le(g.pages[i])
+        }
+        done += n
+      }
+    }
+    if not b.is_empty() { chunks.push(b) }
+    chunks
+  }
+
+  fn groups(self, txid: Int) -> List[Pending] {
+    var all: List[Pending] = []
+    if not self.free.is_empty() { all.push(Pending(txid: 0, pages: self.free)) }
+    all.append(self.pending)
+    if not self.freed.is_empty() { all.push(Pending(txid: txid, pages: self.freed)) }
+    all
+  }
+
+  // The pages of the old free list are left behind; write the new one.
+  fn write_free(inout self, txid: Int, inout out: List[(Int, Bytes)]) -> Result[Ref, KvError] {
+    var at = self.meta.free
+    var steps = 0
+    while at.page != 0 {
+      steps += 1
+      let data = self.raw_page(at.page, count: self.meta.page_size)?
+      let used = u32(data, at: 8)
+      if steps > self.pages or used < 12 or used > data.len() or Crc32.hash(data.slice(0, used)) != at.sum {
+        return Err(KvCorrupt(message: "free list: page ${at.page}: checksum mismatch"))
+      }
+      self.freed.push(at.page)
+      at = Ref(page: u32(data, at: 0), sum: u32(data, at: 4))
+    }
+    if self.free.is_empty() and self.pending.is_empty() and self.freed.is_empty() {
+      return Ok(NOTHING)
+    }
+    // Taking pages for the list can only shorten it, so this ends.
+    var pages: List[Int] = []
+    var chunks = self.free_chunks(self.groups(txid))
+    while pages.len() < chunks.len() {
+      pages.push(self.alloc()?)
+      chunks = self.free_chunks(self.groups(txid))
+    }
+    var next = NOTHING
+    for k in 0..<pages.len() {
+      let i = pages.len() - 1 - k
+      let chunk = if i < chunks.len() { chunks[i] } else { Bytes.empty() }
+      var b = Bytes.empty()
+      b.push_u32_le(next.page)
+      b.push_u32_le(next.sum)
+      b.push_u32_le(12 + chunk.len())
+      b.append(chunk)
+      next = Ref(page: pages[i], sum: Crc32.hash(b))
+      out.push((pages[i], b))
+    }
+    Ok(next)
+  }
+
+  // Write the pages in order, neighbours in one call.
+  fn write_pages(self, out: List[(Int, Bytes)]) -> Result[Unit, KvError] {
+    let size = self.meta.page_size
+    var run = Bytes.empty()
+    var first = 0
+    var next = 0
+    for item in out.sorted_by(fn(p) => p.0) {
+      let (at, data) = item
+      if not run.is_empty() and (at != next or run.len() >= 1_048_576) {
+        disk_write(self.file, offset: first * size, data: run, trace: self.handle.options.trace)?
+        run = Bytes.empty()
+      }
+      if run.is_empty() { first = at }
+      run.append(data)
+      if data.len() < size { run.append(Bytes.zeros(size - data.len())) }
+      next = at + 1
+    }
+    if not run.is_empty() {
+      disk_write(self.file, offset: first * size, data: run, trace: self.handle.options.trace)?
+    }
+    Ok(())
+  }
+
+  fn write_all(inout self, txid: Int) -> Result[Meta, KvError] {
+    var out: List[(Int, Bytes)] = []
+    let root = self.write_trees(out: inout out)?
+    let free = self.write_free(txid, out: inout out)?
+    let meta = Meta(
+      page_size: self.meta.page_size,
+      txid: txid,
+      root: root.root,
+      seq: root.seq,
+      free: free,
+      pages: self.pages,
+    )
+    let skip = self.handle.options.unsafe_no_sync
+    let trace = self.handle.options.trace
+    self.write_pages(out)?
+    disk_sync(self.file, skip: skip, trace: trace)?
+    disk_write(self.file, offset: txid % 2 * meta.page_size, data: encode_meta(meta), trace: trace)?
+    disk_sync(self.file, skip: skip, trace: trace)?
+    Ok(meta)
+  }
+
+  // Make the changes durable and visible. When it fails after writing began, the store takes no
+  // more writes until it is reopened, and the transaction may or may not be found there.
+  pub fn commit(sink self) -> Result[Unit, KvError] {
+    var t = self
+    t.check_writable()?
+    let start = match t.writer {
+      Some(w) => w
+      None => return Err(KvReadOnly)
+    }
+    let s = take_shared(t.handle)
+    let closed = s.closed
+    let _ = t.handle.shared_in.send(s)
+    if closed { return Err(KvClosed) }
+    let unchanged = t.freed.is_empty() and t.nodes.is_empty() and t.trees.values().all(
+      fn(x) => not x.dirty,
+    )
+    if unchanged { return Ok(()) }
+    // Until the commit is done, a way out of here leaves the store broken.
+    var broken = start
+    broken.broken = true
+    t.writer = Some(broken)
+    let txid = t.meta.txid + 1
+    let meta = t.write_all(txid)?
+    var shared = take_shared(t.handle)
+    shared.meta = meta
+    let _ = t.handle.shared_in.send(shared)
+    var pending = t.pending
+    if not t.freed.is_empty() { pending.push(Pending(txid: txid, pages: t.freed)) }
+    t.done = true
+    let _ = t.handle.writer_in.send(
+      WriterState(meta: meta, free: t.free, pending: pending, broken: false),
+    )
+    Ok(())
+  }
+
+  // End the transaction, throwing its changes away. Dropping it does the same.
+  pub fn rollback(sink self) -> Unit {}
+}

@@ -1,0 +1,127 @@
+// Reading what a file holds when it is opened: the meta pages and the free list.
+module load
+
+import error.{KvError}
+import page.{Meta, Ref, META_SIZE, MIN_PAGE_SIZE, MAX_PAGE_SIZE, decode_meta, u32, u16, i64}
+import tx.{Pending}
+import disk.{disk_read}
+import std.file.{File}
+import std.crypto.{Crc32}
+
+// The meta page to start from, and what is wrong with each of the two when something is.
+pub record Metas {
+  meta: Meta
+  problems: List[String]
+}
+
+// The meta page in `slot` (0 or 1) at `offset`. Commit `txid` writes slot `txid % 2`, so a copy of
+// the other meta page written over one is found out.
+fn meta_at(file: File, offset: Int, slot: Int) -> Result[Meta, KvError] {
+  let meta = match file.read_at(offset, count: META_SIZE) {
+    Ok(b) => decode_meta(b)?
+    Err(e) => return Err(KvError.io(e))
+  }
+  if meta.txid % 2 != slot { return Err(KvCorrupt(message: "a meta page out of its place")) }
+  Ok(meta)
+}
+
+// The newer of the two meta pages that are whole. A crash can damage only the one being written,
+// so the other one is then the last commit that was reported as done.
+pub fn load_meta(file: File) -> Result[Metas, KvError] {
+  var problems: List[String] = []
+  var best: Option[Meta] = None
+  var size = 0
+  let first = meta_at(file, offset: 0, slot: 0)
+  match first {
+    Ok(m) => {
+      best = Some(m)
+      size = m.page_size
+    }
+    Err(KvIo(message: m)) => return Err(KvIo(message: m))
+    Err(e) => problems.push("meta page 0: ${e.message()}")
+  }
+  // The second is one page on; without the first, every page size is tried.
+  var at = if size > 0 { size } else { MIN_PAGE_SIZE }
+  var found = false
+  while not found and at <= MAX_PAGE_SIZE {
+    match meta_at(file, offset: at, slot: 1) {
+      Ok(m) => if m.page_size == at {
+        found = true
+        let newer = match best {
+          Some(b) => m.txid > b.txid
+          None => true
+        }
+        if newer { best = Some(m) }
+      }
+      Err(KvIo(message: m)) => return Err(KvIo(message: m))
+      Err(_) => ()
+    }
+    if size > 0 { break }
+    at *= 2
+  }
+  if not found { problems.push("meta page 1: damaged or missing") }
+  let meta = match best {
+    Some(m) => m
+    None => return match first {
+      Err(e) => Err(e)
+      Ok(m) => Ok(Metas(meta: m, problems: problems))
+    }
+  }
+  let length = match file.len() {
+    Ok(n) => n
+    Err(e) => return Err(KvError.io(e))
+  }
+  if length / meta.page_size < meta.pages {
+    return Err(
+      KvCorrupt(message: "the file is truncated: ${meta.pages} pages wanted, ${length} bytes there"),
+    )
+  }
+  Ok(Metas(meta: meta, problems: problems))
+}
+
+// The free list of `meta`: its groups, and the pages that hold it.
+pub record FreeList {
+  groups: List[Pending]
+  pages: List[Int]
+}
+
+pub fn read_free(file: File, meta: Meta) -> Result[FreeList, KvError] {
+  var groups: List[Pending] = []
+  var pages: List[Int] = []
+  var listed = Bytes.zeros(meta.pages)
+  var at = meta.free
+  while at.page != 0 {
+    if at.page < 2 or at.page >= meta.pages or listed[at.page] != 0 {
+      return Err(KvCorrupt(message: "free list: bad page ${at.page}"))
+    }
+    listed[at.page] = 1
+    pages.push(at.page)
+    let data = disk_read(file, offset: at.page * meta.page_size, count: meta.page_size)?
+    let used = u32(data, at: 8)
+    if used < 12 or used > data.len() or Crc32.hash(data.slice(0, used)) != at.sum {
+      return Err(KvCorrupt(message: "free list: page ${at.page}: checksum mismatch"))
+    }
+    var i = 12
+    while i + 10 <= used {
+      let txid = i64(data, at: i)
+      let n = u16(data, at: i + 8)
+      i += 10
+      if i + 4 * n > used or txid < 0 or txid > meta.txid + 1 {
+        return Err(KvCorrupt(message: "free list: page ${at.page}: bad group"))
+      }
+      var list: List[Int] = []
+      for k in 0..<n {
+        let p = u32(data, at: i + 4 * k)
+        if p < 2 or p >= meta.pages or listed[p] != 0 {
+          return Err(KvCorrupt(message: "free list: page ${p} is out of range or listed twice"))
+        }
+        listed[p] = 1
+        list.push(p)
+      }
+      i += 4 * n
+      groups.push(Pending(txid: txid, pages: list))
+    }
+    at = Ref(page: u32(data, at: 0), sum: u32(data, at: 4))
+  }
+  Ok(FreeList(groups: groups, pages: pages))
+}

@@ -1,0 +1,25 @@
+// The tests of pkg/kv. The same report comes from `mizan run` and from native builds.
+module main
+
+import testing.suite.{Suite}
+import basics.{run}
+import model.{run_model}
+import crash.{run_crashes}
+import damage.{run_damage}
+
+fn main(sys: System) {
+  var t = Suite.new(sys.out, seed: 2026)
+  run(inout t)
+  // `KV_TEST_SCALE=10` runs ten times the random cases.
+  let scale = match sys.env.get("KV_TEST_SCALE") {
+    Some(text) => match Int.parse(text) {
+      Ok(n) => n.clamp(1, 1000)
+      Err(_) => 1
+    }
+    None => 1
+  }
+  run_model(inout t, scale: scale)
+  run_crashes(inout t, scale: scale)
+  run_damage(inout t, scale: scale)
+  sys.process.exit(t.done())
+}

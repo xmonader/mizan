@@ -1,0 +1,226 @@
+// The full integrity check of a snapshot, which also counts what it holds.
+module check
+
+import error.{KvError}
+import page.{Ref, Val, Page, is_inline}
+import tx.{Tx, Pending, MAX_DEPTH}
+import load.{read_free}
+
+pub record KvStats {
+  // The id of the snapshot: the number of commits, counting the two of creation.
+  pub txid: Int
+  pub page_size: Int
+  // Pages of the file in use or free, the two meta pages included.
+  pub pages: Int
+  pub free_pages: Int
+  pub buckets: Int
+  pub keys: Int
+  // The height of the highest tree.
+  pub depth: Int
+  pub branch_pages: Int
+  pub leaf_pages: Int
+  pub overflow_pages: Int
+  pub freelist_pages: Int
+}
+
+pub record KvReport {
+  // Empty when the store is sound.
+  pub problems: List[String]
+  pub stats: KvStats
+}
+
+impl KvReport {
+  pub fn ok(self) -> Bool = self.problems.is_empty()
+}
+
+// A tree page still to be looked at, with the bounds its keys must keep.
+record Todo {
+  at: Ref
+  low: Option[Bytes]
+  high: Option[Bytes]
+  depth: Int
+  tree: Int
+  name: String
+}
+
+fn claim(inout seen: Bytes, inout problems: List[String], p: Int, what: String) -> Bool {
+  if p < 2 or p >= seen.len() {
+    problems.push("${what}: page ${p} is outside the file")
+    return false
+  }
+  if seen[p] != 0 {
+    problems.push("${what}: page ${p} is used twice")
+    return false
+  }
+  seen[p] = 1
+  true
+}
+
+fn in_bounds(key: Bytes, low: Option[Bytes], high: Option[Bytes]) -> Bool {
+  match low {
+    Some(l) => if key < l { return false }
+    None => ()
+  }
+  match high {
+    Some(h) => key < h
+    None => true
+  }
+}
+
+// Look at every page `tx` can reach. Damage is reported in the result, not as an error.
+pub fn verify(inout tx: Tx) -> Result[KvReport, KvError] {
+  if tx.writable() { return Err(KvReadOnly) }
+  let meta = tx.meta
+  var problems: List[String] = []
+  var stats = KvStats(
+    txid: meta.txid,
+    page_size: meta.page_size,
+    pages: meta.pages,
+    free_pages: 0,
+    buckets: 0,
+    keys: 0,
+    depth: 0,
+    branch_pages: 0,
+    leaf_pages: 0,
+    overflow_pages: 0,
+    freelist_pages: 0,
+  )
+  var seen = Bytes.zeros(meta.pages)
+  // The depth of the leaves of each tree.
+  var leaf_depth: Map[Int, Int] = Map.from([])
+  var trees = 1
+  var work = [Todo(at: meta.root, low: None, high: None, depth: 1, tree: 0, name: "root")]
+  while problems.len() < 100 {
+    let item = match work.pop() {
+      Some(t) => t
+      None => break
+    }
+    if item.at.page == 0 { continue }
+    let where_ = "bucket ${item.name}"
+    if not claim(inout seen, problems: inout problems, p: item.at.page, what: where_) { continue }
+    if item.depth > MAX_DEPTH {
+      problems.push("${where_}: higher than ${MAX_DEPTH}")
+      continue
+    }
+    let p = match tx.load(item.at) {
+      Ok(p) => p
+      Err(e) => {
+        problems.push("${where_}: ${e.message()}")
+        continue
+      }
+    }
+    let count = p.count()
+    if count == 0 { problems.push("${where_}: page ${item.at.page} is empty") }
+    let leaf = p.is_leaf()
+    var keys: List[Bytes] = []
+    for i in 0..<count {
+      keys.push(p.key(i))
+    }
+    for i in (if leaf { 0 } else { 1 })..<count {
+      if not in_bounds(keys[i], low: item.low, high: item.high) {
+        problems.push("${where_}: page ${item.at.page}: key ${i} is out of bounds")
+      }
+      if i > (if leaf { 0 } else { 1 }) and not keys[i - 1] < keys[i] {
+        problems.push("${where_}: page ${item.at.page}: key ${i} is out of order")
+      }
+    }
+    if leaf {
+      stats.leaf_pages += 1
+      stats.depth = stats.depth.max(item.depth)
+      match leaf_depth.get(item.tree) {
+        Some(d) => if d != item.depth { problems.push("${where_}: leaves at different depths") }
+        None => { leaf_depth[item.tree] = item.depth }
+      }
+      for i in 0..<count {
+        match p.val(i) {
+          VSub(root: r, ..) => {
+            stats.buckets += 1
+            work.push(
+              Todo(
+                at: r,
+                low: None,
+                high: None,
+                depth: 1,
+                tree: trees,
+                name: "${item.name}/${keys[i].to_text_lossy()}",
+              ),
+            )
+            trees += 1
+          }
+          VData(data: d) => {
+            stats.keys += 1
+            if not is_inline(meta.page_size, key_len: keys[i].len(), value_len: d.len()) {
+              problems.push("${where_}: page ${item.at.page}: an entry too large for a leaf")
+            }
+          }
+          VBig(page: first, len: n, sum: s) => {
+            stats.keys += 1
+            var at = first
+            var left = n
+            var whole = true
+            while left > 0 {
+              if not claim(inout seen, problems: inout problems, p: at, what: where_) {
+                whole = false
+                break
+              }
+              stats.overflow_pages += 1
+              left -= meta.page_size - 4
+              match tx.raw_page(at, count: 4) {
+                Ok(b) => { at = b.u32_le(0).or(0) }
+                Err(e) => {
+                  problems.push("${where_}: ${e.message()}")
+                  whole = false
+                  break
+                }
+              }
+            }
+            if whole {
+              match tx.value(VBig(page: first, len: n, sum: s)) {
+                Ok(_) => ()
+                Err(e) => problems.push("${where_}: ${e.message()}")
+              }
+            }
+          }
+        }
+      }
+    } else {
+      stats.branch_pages += 1
+      for i in 0..<count {
+        work.push(
+          Todo(
+            at: p.child(i),
+            low: if i == 0 { item.low } else { Some(keys[i]) },
+            high: if i + 1 < count { Some(keys[i + 1]) } else { item.high },
+            depth: item.depth + 1,
+            tree: item.tree,
+            name: item.name,
+          ),
+        )
+      }
+    }
+  }
+  match read_free(tx.file, meta: meta) {
+    Ok(list) => {
+      for p in list.pages {
+        if claim(inout seen, problems: inout problems, p: p, what: "free list") {
+          stats.freelist_pages += 1
+        }
+      }
+      for g in list.groups {
+        for p in g.pages {
+          if claim(inout seen, problems: inout problems, p: p, what: "free page") {
+            stats.free_pages += 1
+          }
+        }
+      }
+    }
+    Err(e) => problems.push(e.message())
+  }
+  if problems.is_empty() {
+    for p in 2..<meta.pages {
+      if seen[p] == 0 { problems.push("page ${p} is neither in use nor free") }
+      if problems.len() >= 100 { break }
+    }
+  }
+  Ok(KvReport(problems: problems, stats: stats))
+}

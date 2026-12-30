@@ -1,0 +1,6 @@
+[package]
+name = "kv_killtest"
+version = "0.1.0"
+
+[dependencies]
+kv = { path = "..", allow = ["Fs"] }
