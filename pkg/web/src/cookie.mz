@@ -2,6 +2,7 @@
 // that a client cannot change them.
 module cookie
 
+import std.secret.{Secret}
 import std.crypto.{Hmac, Crypto}
 import std.encoding.{Base64Url}
 import std.http.{Request, Response}
@@ -119,20 +120,20 @@ pub fn cookie_value(req: Request, name: String) -> Option[String] = cookie_value
 // Signs values with HMAC-SHA-256. The signature covers the name, so a value cannot be moved to
 // another cookie. The first key signs; all of them verify, for rotation.
 pub record CookieSigner {
-  keys: List[Bytes]
+  keys: List[Secret[Bytes]]
 }
 
 impl CookieSigner {
   // Keys of at least 32 bytes.
   pub fn new(key: Bytes) -> CookieSigner
     requires key.len() >= 32
-  = CookieSigner(keys: [key])
+  = CookieSigner(keys: [Secret.new(key)])
 
   pub fn with_old_key(self, key: Bytes) -> CookieSigner
     requires key.len() >= 32
   {
     var keys = self.keys
-    keys.push(key)
+    keys.push(Secret.new(key))
     CookieSigner(keys: keys)
   }
 
@@ -144,7 +145,7 @@ impl CookieSigner {
   // `value`, readable by anyone but not changeable.
   pub fn seal(self, name: String, value: Bytes) -> String {
     let body = Base64Url.encode_nopad(value)
-    body + "." + Base64Url.encode_nopad(self.mac(self.keys[0], name: name, body: body))
+    body + "." + Base64Url.encode_nopad(self.mac(self.keys[0].expose(), name: name, body: body))
   }
 
   pub fn open(self, name: String, sealed: String) -> Option[Bytes] {
@@ -157,7 +158,7 @@ impl CookieSigner {
     }
     var good = false
     for k in self.keys {
-      if Crypto.constant_time_eq(self.mac(k, name: name, body: parts[0]), b: signature) {
+      if Crypto.constant_time_eq(self.mac(k.expose(), name: name, body: parts[0]), b: signature) {
         good = true
       }
     }

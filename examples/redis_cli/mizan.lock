@@ -5,5 +5,5 @@ version = 1
 name = "redis"
 version = "0.1.0"
 source = "path+../../pkg/redis"
-hash = "sha256:406dfd906ede249dd8c3c1f8d2351b09828414e080edfae1bb74015baccc754d"
+hash = "sha256:2b97a0a3b2db3df648c1a38927ee77a47f2b7f879e054a48977fc74c83be4aa9"
 dependencies = []

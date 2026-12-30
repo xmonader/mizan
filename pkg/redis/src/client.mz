@@ -12,13 +12,14 @@ import std.net.{Net, NetError, TcpStream}
 import std.tls.{TlsClientConfig, TlsStream, TlsError}
 import std.url.{Url}
 import std.encoding.{Percent}
+import std.secret.{Secret}
 
 pub record RedisConfig {
   // A name or an address; an IPv6 address without brackets.
   pub host: String
   pub port: Int
   pub username: Option[String]
-  pub password: Option[String]
+  pub password: Option[Secret[String]]
   pub db: Int
   // `Some` connects with TLS.
   pub tls: Option[TlsClientConfig]
@@ -52,6 +53,10 @@ impl RedisConfig {
     limits: RespLimits.default(),
   )
 
+  pub fn with_password(self, password: String) -> RedisConfig = self with {
+    password: Some(Secret.new(password)),
+  }
+
   // `redis://[[user]:password@]host[:port][/db][?protocol=3]`, or `rediss://` for TLS with the
   // system's trust store. A `@`, `:`, `/` or `%` in a password is percent-encoded. The errors
   // do not repeat the URL, which may hold a password.
@@ -82,7 +87,7 @@ impl RedisConfig {
         }
         let user = rc_decode(info.slice(0, colon))?
         if not user.is_empty() { config.username = Some(user) }
-        config.password = Some(rc_decode(info.slice(colon + 1, info.len()))?)
+        config.password = Some(Secret.new(rc_decode(info.slice(colon + 1, info.len()))?))
       }
       None => {}
     }
@@ -399,7 +404,7 @@ impl Redis {
     )
     var auth: List[String] = []
     match config.password {
-      Some(p) => { auth = [config.username.or("default"), p] }
+      Some(p) => { auth = [config.username.or("default"), p.expose()] }
       None => {}
     }
     if config.protocol == 3 {

@@ -9,6 +9,7 @@ module token
 import std.crypto.{Hmac, Crypto, PublicKey, KeyKind, SignatureAlgorithm}
 import std.encoding.{Base64Url}
 import std.json.{Json}
+import std.secret.{Secret}
 import std.time.{Instant}
 
 pub enum JwtAlg {
@@ -229,7 +230,7 @@ pub fn jwt_sign(claims: Json, key: Bytes, alg: JwtAlg) -> Result[String, JwtErro
 pub record JwtVerifier {
   alg: JwtAlg
   // Any of these may have signed: the old keys during a rotation.
-  keys: List[Bytes]
+  keys: List[Secret[Bytes]]
   // Set for RS256, ES256 and EdDSA. A function, so that a program that only uses HMAC does
   // not link the code for public keys.
   public: Option[fn(Option[String], Bytes, Bytes) -> Result[Unit, JwtError]]
@@ -244,7 +245,7 @@ pub record JwtVerifier {
 impl JwtVerifier {
   pub fn new(alg: JwtAlg, key: Bytes) -> JwtVerifier = JwtVerifier(
     alg: alg,
-    keys: [key],
+    keys: [Secret.new(key)],
     public: None,
     issuer: None,
     audience: None,
@@ -273,7 +274,7 @@ impl JwtVerifier {
   // Another HMAC key that is also accepted.
   pub fn with_key(self, key: Bytes) -> JwtVerifier {
     var keys = self.keys
-    keys.push(key)
+    keys.push(Secret.new(key))
     self with { keys: keys }
   }
 
@@ -301,7 +302,7 @@ impl JwtVerifier {
       return Err(JwtBadKeySet(why: "HMAC algorithms take no public key"))
     }
     for k in self.keys {
-      if k.len() < jw_key_size(self.alg) { return Err(JwtBadKey(need: jw_key_size(self.alg))) }
+      if k.expose().len() < jw_key_size(self.alg) { return Err(JwtBadKey(need: jw_key_size(self.alg))) }
     }
     let parts = token.split(".")
     if parts.len() != 3 { return Err(JwtMalformed(why: "expected three parts")) }
@@ -327,7 +328,7 @@ impl JwtVerifier {
       None => {
         var good = false
         for k in self.keys {
-          if Crypto.constant_time_eq(jw_mac(self.alg, key: k, data: signed), b: signature) {
+          if Crypto.constant_time_eq(jw_mac(self.alg, key: k.expose(), data: signed), b: signature) {
             good = true
           }
         }

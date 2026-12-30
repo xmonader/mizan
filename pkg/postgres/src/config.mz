@@ -3,6 +3,7 @@ module config
 
 import sql.error.{SqlError}
 import std.encoding.{Percent}
+import std.secret.{Secret}
 
 // Whether the connection is encrypted. There is no way to encrypt without checking who the
 // server is.
@@ -19,7 +20,7 @@ pub record PgConfig {
   port: Int
   user: String
   // Empty: none.
-  password: String
+  password: Secret[String]
   database: String
   tls: PgTls
   // The CA certificates (PEM) that the server's certificate must chain to; `None` is the
@@ -57,7 +58,7 @@ impl PgConfig {
     host: host,
     port: 5432,
     user: user,
-    password: "",
+    password: Secret.new(""),
     database: user,
     tls: if cf_loopback(host) { PgNoTls } else { PgRequireTls },
     ca_pem: None,
@@ -71,7 +72,9 @@ impl PgConfig {
 
   pub fn with_port(self, port: Int) -> PgConfig = self with { port: port }
 
-  pub fn with_password(self, password: String) -> PgConfig = self with { password: password }
+  pub fn with_password(self, password: String) -> PgConfig = self with {
+    password: Secret.new(password),
+  }
 
   pub fn with_database(self, database: String) -> PgConfig = self with { database: database }
 
@@ -238,12 +241,17 @@ impl PgConfig {
   }
 }
 
+test "a config does not print its password" {
+  let shown = "${PgConfig.new("h", user: "u").with_password("hidden-pw")}"
+  assert shown.contains("password: ***") and not shown.contains("hidden-pw")
+}
+
 test "database URLs" {
   match PgConfig.parse(
     "postgres://al%40ce:p%3A%40ss@word@db.example:6000/sh%2Fop?sslmode=disable&connect_timeout=3&application_name=a+b",
   ) {
     Ok(c) => {
-      assert c.user == "al@ce" and c.password == "p:@ss@word" and c.host == "db.example" and c.port == 6000
+      assert c.user == "al@ce" and c.password.expose() == "p:@ss@word" and c.host == "db.example" and c.port == 6000
       assert c.database == "sh/op" and c.application_name == "a+b" and c.connect_timeout == 3.seconds
       assert c.tls == PgNoTls
     }
@@ -251,7 +259,7 @@ test "database URLs" {
   }
   match PgConfig.parse("postgresql://bob@[::1]:5433") {
     Ok(c) => {
-      assert c.host == "::1" and c.port == 5433 and c.database == "bob" and c.password == "" and c.tls == PgNoTls
+      assert c.host == "::1" and c.port == 5433 and c.database == "bob" and c.password.expose() == "" and c.tls == PgNoTls
     }
     Err(_) => { assert false }
   }

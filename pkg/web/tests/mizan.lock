@@ -5,5 +5,5 @@ version = 1
 name = "web"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:7afdf773f211d251d01d0225e9a0e5f530b14b393faa099592fd10716c9bd6a0"
+hash = "sha256:11d0f8cd4aa99635074204176f68bda433a85fd52314f26e5e4823b896625393"
 dependencies = []

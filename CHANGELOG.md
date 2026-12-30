@@ -5,6 +5,10 @@ the README.
 
 ## Unreleased
 
+- `std.secret`: `Secret[T]` displays as `***`, also in panic and contract messages and in derived
+  JSON. **Breaking:** `RedisConfig.password` is an `Option[Secret[String]]` (use
+  `with_password`); the Postgres password, web session keys, jwt HMAC keys and the TLS server key
+  are secrets too.
 - `std.crypto` verifies RSA, ECDSA P-256/P-384 and Ed25519 signatures with `PublicKey` (PEM, DER
   or JWK; weak keys refused; not independently audited).
 - `std.password`: Argon2id password hashing in PHC format, written in Mizan (not independently

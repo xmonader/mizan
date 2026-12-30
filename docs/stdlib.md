@@ -309,6 +309,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.compress` | `Deflate`, `Zlib`, `Gzip`: `compress`, `compress_with`, `decompress(data, max_size:)` over `Bytes`; `Gzip.header`; see below | interpreter, C, LLVM |
 | `std.encoding` | `Hex`, `Base64`, `Base64Url`, `Percent`, `EncodingError { message, offset }`; see below | both |
 | `std.crypto` | `Sha256`, `Sha512`, `Sha1`, `Hmac`, `Hkdf`, `Crc32`, `Crypto.constant_time_eq`, `PublicKey` (verification only); see below. Not independently audited | both |
+| `std.secret` | `Secret[T]`, a value that displays as `***`; see below | all |
 | `std.password` | `Password.hash`, `verify`, `needs_rehash`; `Argon2`, `PasswordError`; see below. Not independently audited | interpreter, C, LLVM; not wasm (`M1004`, through `SecureRandom`) |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
 | `std.heap` | `Heap[T: Ord]`: a binary heap of any `Ord` type, smallest or largest first; see below | both |
@@ -761,6 +762,26 @@ curve, and Ed25519 keys of small order.
 
 The check itself is the Rust code of `mizan-tls`, the same in the interpreter and in native
 builds; a native program that uses it links that library (Unix only; not wasm, `M1004`).
+
+## std.secret (*Mizan*, all backends)
+
+`Secret[T]` holds a value that must not get into logs: a password, a key, a token.
+
+| Function | Description |
+| --- | --- |
+| `Secret.new(value)` | wrap it |
+| `s.expose()` | the value; what is done with it is no longer masked |
+| `s.to_json()` | the JSON string `"***"` |
+
+A secret displays as `***`: alone, inside a record, list, tuple or variant, and among the values
+that panic, assertion and contract messages list. `@derive(Json)` writes a `Secret` field as
+`"***"` and reads a `Secret[String]` from a string (but refuses `"***"`); a `Secret` of another
+type cannot be read from JSON. `==` compares the values, not in constant time.
+
+This guards against printing by accident. It does not stop code that calls `expose()`, a copy made
+with `expose()` prints like any value, and nothing wipes a secret from memory. `PgConfig` and
+`RedisConfig` passwords, the signing keys of `web.session` and `web.cookie`, the HMAC keys of a
+`jwt` verifier and the private key of a `TlsServerConfig` are secrets.
 
 ## std.password (*Mizan*, all backends with `SecureRandom`)
 

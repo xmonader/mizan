@@ -182,7 +182,9 @@ impl<'a> Interp<'a> {
                 if !p.allows(&h, port) {
                     return Ok(Some(tls_err("TlsNet", vec![("error", inner(super::netcall::denied(&a, p)))])));
                 }
-                let (Some(Value::Str(chain)), Some(Value::Str(key))) = (field(a1, "cert_chain_pem"), field(a1, "key_pem")) else {
+                // `key_pem` is a `Secret[String]`.
+                let key = field(a1, "key_pem").and_then(|k| field(k, "masked_secret"));
+                let (Some(Value::Str(chain)), Some(Value::Str(key))) = (field(a1, "cert_chain_pem"), key) else {
                     return Ok(Some(config_err("expected a TlsServerConfig")));
                 };
                 let cfg = match ServerConfig::from_pem(chain, key, str_list(field(a1, "alpn"))) {

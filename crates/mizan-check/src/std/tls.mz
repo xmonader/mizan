@@ -2,6 +2,7 @@
 // built in; `net.tls_connect`, `net.tls_connect_with` and `net.tls_listen` make them.
 module std.tls
 
+import std.secret.{Secret}
 import std.net.{NetError}
 
 pub enum TlsError {
@@ -93,14 +94,14 @@ impl TlsClientConfig {
 // key, both PEM. `alpn` lists the protocols it accepts, most preferred first.
 pub record TlsServerConfig {
   cert_chain_pem: String
-  key_pem: String
+  key_pem: Secret[String]
   alpn: List[String]
 }
 
 impl TlsServerConfig {
   fn new(cert_chain_pem: String, key_pem: String) -> TlsServerConfig = TlsServerConfig(
     cert_chain_pem: cert_chain_pem,
-    key_pem: key_pem,
+    key_pem: Secret.new(key_pem),
     alpn: [],
   )
 

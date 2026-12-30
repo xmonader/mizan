@@ -132,7 +132,7 @@ impl Sessions {
   // The token a page sends back with requests that change something: in the header
   // `x-csrf-token` or the form field `_csrf`. It belongs to this session only.
   pub fn csrf_token(self, session: Session) -> String = Hex.encode(
-    Hmac.sha256(self.signer.keys[0], data: Bytes.from_text("csrf=" + session.id)),
+    Hmac.sha256(self.signer.keys[0].expose(), data: Bytes.from_text("csrf=" + session.id)),
   )
 
   fn csrf_ok(self, req: Request, session: Session) -> Bool {

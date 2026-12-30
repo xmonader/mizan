@@ -5,7 +5,7 @@ version = 1
 name = "postgres"
 version = "0.1.0"
 source = "path+../.."
-hash = "sha256:89dde4c6a58e8cc863db3b624654682f6a2a1f47efc40e214fb461837a639818"
+hash = "sha256:25e2d87d32817aae2d4fb3197977846471481d3797abe90b02b6ed061d7bc718"
 dependencies = ["sql"]
 
 [[package]]

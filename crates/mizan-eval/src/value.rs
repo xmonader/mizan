@@ -349,6 +349,8 @@ pub fn show(v: &Value, top: bool) -> String {
             let inner: Vec<String> = m.iter().map(|(k, v)| format!("{}: {}", show(&k.0, false), show(v, false))).collect();
             format!("{{{}}}", inner.join(", "))
         }
+        // `std.secret`'s `Secret` does not print what it holds.
+        Value::Record(r) if &*r.name == "Secret" && r.fields.len() == 1 && &*r.fields[0].0 == "masked_secret" => "***".into(),
         Value::Record(r) => format!("{}({})", r.name, fields(&r.fields)),
         Value::Variant(x) => {
             if x.fields.is_empty() {

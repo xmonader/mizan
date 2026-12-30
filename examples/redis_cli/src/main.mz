@@ -92,7 +92,7 @@ fn parse_options(args: List[String]) -> Result[Option[Options], String] {
       } else if name == "-n" {
         config.db = number(value, option: name, most: 1_000_000)?
       } else if name == "-a" or name == "--pass" {
-        config.password = Some(value)
+        config = config.with_password(value)
       } else if name == "--user" {
         config.username = Some(value)
       } else if name == "-u" {

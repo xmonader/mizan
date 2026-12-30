@@ -256,7 +256,7 @@ BI(net_tls_listen) {
     int ok = mz_net_allows(NET(r), host, port);
     free(host);
     if (!ok) return mz_tls_net(mz_net_denied(a, NET(r)));
-    V chain = mz_rec_get(a1, "cert_chain_pem"), key = mz_rec_get(a1, "key_pem");
+    V chain = mz_rec_get(a1, "cert_chain_pem"), key = mz_rec_get(mz_rec_get(a1, "key_pem"), "masked_secret"); /* a Secret */
     if (chain.t != T_STR || key.t != T_STR) return mz_tls_config("expected a TlsServerConfig");
     size_t na = 0;
     MztBytes *alpn = mz_tls_alpn(a1, &na);

@@ -288,7 +288,7 @@ impl PgConnection {
           if scram.is_some() and not verified {
             return Err(pg_auth("the server ended SCRAM without proving that it knows the password"))
           }
-          if scram.is_none() and config.password != "" {
+          if scram.is_none() and config.password.expose() != "" {
             return Err(
               pg_auth(
                 "the server did not ask for the password; refusing to go on (remove the password to connect without authentication)",
@@ -309,7 +309,7 @@ impl PgConnection {
             ),
           )
         } else if code == 10 {
-          if config.password == "" {
+          if config.password.expose() == "" {
             return Err(pg_auth("the server asks for a password and none is configured"))
           }
           if scram.is_some() { return Err(pg_protocol("SCRAM started twice")) }
@@ -327,7 +327,7 @@ impl PgConnection {
           if proof.is_some() { return Err(pg_protocol("SCRAM continued twice")) }
           let reply = match scram_final(
             first,
-            password: config.password,
+            password: config.password.expose(),
             server_first: data.to_text_lossy(),
             max_iterations: 1_000_000,
           ) {

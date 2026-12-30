@@ -129,5 +129,6 @@ pub fn run_sessions(out: Out) -> Unit {
     want: 403,
     what: "stolen token from elsewhere",
   )
+  t.that("${signer}".contains("***") and "${s}".contains("***"), what: "signing keys do not print")
   t.done("sessions")
 }

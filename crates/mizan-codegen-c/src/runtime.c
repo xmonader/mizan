@@ -886,7 +886,10 @@ static void sb_show(MzSB *b, V v, int top) {
         sb_ch(b, '}');
         break;
     }
-    case T_REC: sb_puts(b, AGG(v)->d->name); sb_ch(b, '('); sb_fields(b, AGG(v)->d, AGG(v)->f); sb_ch(b, ')'); break;
+    case T_REC:
+        /* `std.secret`'s `Secret` does not print what it holds. */
+        if (AGG(v)->d->n == 1 && !strcmp(AGG(v)->d->name, "Secret") && !strcmp(AGG(v)->d->fnames[0], "masked_secret")) { sb_puts(b, "***"); break; }
+        sb_puts(b, AGG(v)->d->name); sb_ch(b, '('); sb_fields(b, AGG(v)->d, AGG(v)->f); sb_ch(b, ')'); break;
     case T_VAR: {
         const MzDesc *d = mz_vd(v);
         V one;

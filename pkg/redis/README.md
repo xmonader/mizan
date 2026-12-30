@@ -56,7 +56,7 @@ fn run(net: Net, out: Out) -> Result[Unit, RedisError] {
 `Redis.connect(net, config:)` takes a `RedisConfig`:
 
 ```mizan
-let config = RedisConfig.new("10.0.0.5") with { password: Some(secret), timeout: 2.seconds, protocol: 3 }
+let config = RedisConfig.new("10.0.0.5") with { password: Some(Secret.new(secret)), timeout: 2.seconds, protocol: 3 }
 // A private certificate authority:
 let tls = config with { tls: Some(TlsClientConfig.trusting(ca_pem)) }
 ```

@@ -188,6 +188,7 @@ fn main(sys: System) {
     want: "ok -",
     what: "rotation",
   )
+  t.that("${v}".contains("keys: [***]"), what: "a verifier does not print its key")
   run_public_keys(inout t)
   t.done("jwt")
 }

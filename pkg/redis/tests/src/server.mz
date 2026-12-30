@@ -567,11 +567,11 @@ fn users(inout t: Checks, inout r: Redis, net: Net, config: RedisConfig) -> Resu
 
   // A user made for the test.
   let _ = r.call(["ACL", "SETUSER", "test_user", "on", ">p@ss word", "~test_*", "+@all"])?
-  let login = config with { username: Some("test_user"), password: Some("p@ss word") }
+  let login = (config with { username: Some("test_user") }).with_password("p@ss word")
   var user = Redis.connect(net, config: login)?
   t.eq(user.call(["ACL", "WHOAMI"])?.bytes(), want: Some(by("test_user")), what: "logged in")
   t.eq(kind(user.get("elsewhere")), want: "NOPERM", what: "may not read")
-  let intruder = Redis.connect(net, config: login with { password: Some("wrong") })
+  let intruder = Redis.connect(net, config: login.with_password("wrong"))
   t.eq(kind(intruder), want: "WRONGPASS", what: "wrong password")
   let _ = r.call(["ACL", "DELUSER", "test_user"])?
   let nameless = Redis.connect(net, config: config with { username: Some("x"), password: None })

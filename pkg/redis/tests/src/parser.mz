@@ -259,7 +259,7 @@ fn urls(inout t: Checks) -> Unit {
     Ok(c) => {
       t.eq((c.host, c.port, c.db, c.protocol), want: ("::1", 7000, 3, 3), what: "all parts")
       t.eq(
-        (c.username, c.password),
+        (c.username, c.password.map(fn(p) => p.expose())),
         want: (Some("al@ice"), Some("p:a/s@s")),
         what: "decoded user info",
       )
@@ -267,8 +267,19 @@ fn urls(inout t: Checks) -> Unit {
     }
     Err(e) => t.that(false, what: e.message())
   }
+  match RedisConfig.parse("redis://:hidden-pw@h/") {
+    Ok(c) => t.that(
+      "${c}".contains("password: Some(***)") and not "${c}".contains("hidden-pw"),
+      what: "a config does not print its password",
+    )
+    Err(e) => t.that(false, what: e.message())
+  }
   match RedisConfig.parse("redis://:secret@h/") {
-    Ok(c) => t.eq((c.username, c.password), want: (None, Some("secret")), what: "password alone")
+    Ok(c) => t.eq(
+      (c.username, c.password.map(fn(p) => p.expose())),
+      want: (None, Some("secret")),
+      what: "password alone",
+    )
     Err(e) => t.that(false, what: e.message())
   }
   for url in [

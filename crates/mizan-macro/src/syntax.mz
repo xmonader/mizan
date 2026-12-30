@@ -362,6 +362,9 @@ fn __enc(v: Code, t: TypeRef) -> Code {
     let inner = __enc(ident("y"), t: t.args[0])
     return quote { match $v { Some(y) => $inner; None => "null" } }
   }
+  if t.name == "Secret" and t.args.len() == 1 {
+    return str_lit("\"***\"")
+  }
   quote { ($v).to_json() }
 }
 
@@ -389,6 +392,10 @@ fn __dec(j: Code, t: TypeRef) -> Code {
   if t.name == "Option" and t.args.len() == 1 {
     let inner = __dec(ident("y"), t: t.args[0])
     return quote { json_option_of($j, f: fn(y) => $inner) }
+  }
+  if t.name == "Secret" and t.args.len() == 1 and t.args[0].name == "String" {
+    // The masked form must not be read back as the value.
+    return quote { json_str($j).and_then(fn(x) => if x == "***" { Err("a masked secret cannot be read back") } else { Ok(Secret.new(x)) }) }
   }
   let n = ident(t.name)
   quote { $n.from_json_value($j) }
