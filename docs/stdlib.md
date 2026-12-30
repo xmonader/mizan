@@ -775,3 +775,26 @@ fn main(sys: System) -> Unit {
   sys.out.print_line("${id.to_string()} ${id.version()} ${Uuid.parse(id.to_string()) == Ok(id)}")
 }
 ```
+
+## std.semver (*Mizan*, all backends)
+
+`Semver.parse(text) -> Result[Semver, SemverError { message }]` reads `MAJOR.MINOR.PATCH`, with
+optional `-pre.release` and `+build` identifiers (semver.org 2.0.0, at most 256 characters; numbers in
+the core must fit an `Int`). `Semver.new(major, minor:, patch:)`, `to_string()`. `<`, `sort`, `max` and
+`compare` follow the precedence of the specification, which ignores the build identifiers; `==` does
+not.
+
+`SemverReq.parse(text)` reads the requirements of `mizan.toml` ([packages.md](packages.md)) and
+`req.matches(version)` tests one. A pre-release matches no requirement, since a requirement cannot
+name one.
+
+```mizan
+import std.semver.{Semver, SemverReq}
+
+fn main(sys: System) -> Unit {
+  match (SemverReq.parse(">=1.2, <1.5"), Semver.parse("1.4.9")) {
+    (Ok(req), Ok(v)) => sys.out.print_line("${req.matches(v)}")
+    _ => sys.out.print_line("not a requirement or a version")
+  }
+}
+```

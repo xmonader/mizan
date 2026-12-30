@@ -1,2 +1,202 @@
-// std.semver: semantic versions.
+// std.semver: versions and their precedence (semver.org 2.0.0), and the version requirements of
+// `mizan.toml` (docs/packages.md).
 module std.semver
+
+pub record SemverError {
+  message: String
+}
+
+// `pre` and `build` are the dot-separated identifiers after `-` and `+`. `<`, `sort`, `max` and
+// `compare` follow the precedence of the specification, which ignores `build`; `==` does not.
+pub record Semver {
+  major: Int
+  minor: Int
+  patch: Int
+  pre: List[String]
+  build: List[String]
+}
+
+// A requirement such as `^1.2` or `>=1.2, <1.5`: every part must hold.
+pub record SemverReq {
+  text: String
+  bounds: List[SvBound]
+}
+
+// The versions from `lo` up to, not including, `hi`.
+record SvBound {
+  lo: (Int, Int, Int)
+  hi: Option[(Int, Int, Int)]
+}
+
+fn sv_err(message: String) -> SemverError = SemverError(message: message)
+
+fn sv_digits(s: String) -> Bool = not s.is_empty() and s.codes().all(fn(c) => c >= 48 and c <= 57)
+
+fn sv_identifier(s: String) -> Bool = not s.is_empty() and s.codes().all(
+  fn(c) => c >= 48 and c <= 57 or c >= 65 and c <= 90 or c >= 97 and c <= 122 or c == 45,
+)
+
+// A core number: digits without a leading zero, within Int.
+fn sv_number(s: String) -> Result[Int, SemverError] {
+  if not sv_digits(s) or s.len() > 1 and s.starts_with("0") {
+    return Err(sv_err("`${s}` is not a version number"))
+  }
+  match Int.parse(s) {
+    Ok(n) => Ok(n)
+    Err(_) => Err(sv_err("`${s}` is too large"))
+  }
+}
+
+// The identifiers of a pre-release or build part; numeric pre-release ones have no leading zero.
+fn sv_identifiers(s: String, pre: Bool) -> Result[List[String], SemverError] {
+  let ids = s.split(".")
+  for id in ids {
+    if not sv_identifier(id) or pre and sv_digits(id) and id.len() > 1 and id.starts_with("0") {
+      return Err(sv_err("`${id}` is not a valid identifier"))
+    }
+  }
+  Ok(ids)
+}
+
+fn sv_parse(text: String) -> Result[Semver, SemverError] {
+  if text.len() > 256 { return Err(sv_err("a version longer than 256 characters")) }
+  var rest = text
+  var build: List[String] = []
+  let plus = rest.index_of("+").or(rest.len())
+  if plus < rest.len() {
+    build = sv_identifiers(rest.slice(plus + 1, rest.len()), pre: false)?
+    rest = rest.slice(0, plus)
+  }
+  var pre: List[String] = []
+  let dash = rest.index_of("-").or(rest.len())
+  if dash < rest.len() {
+    pre = sv_identifiers(rest.slice(dash + 1, rest.len()), pre: true)?
+    rest = rest.slice(0, dash)
+  }
+  let core = rest.split(".")
+  if core.len() != 3 { return Err(sv_err("expected MAJOR.MINOR.PATCH")) }
+  Ok(
+    Semver(
+      major: sv_number(core[0])?,
+      minor: sv_number(core[1])?,
+      patch: sv_number(core[2])?,
+      pre: pre,
+      build: build,
+    ),
+  )
+}
+
+// Numeric identifiers come before others and compare as numbers of any size: by length, then text.
+fn sv_key(id: String) -> (Int, Int, String) = if sv_digits(id) {
+  (0, id.len(), id)
+} else {
+  (1, 0, id)
+}
+
+impl Ord for Semver {
+  // A release comes after its pre-releases, and a longer list of identifiers after its beginning.
+  fn order_key(self) -> (Int, Int, Int, Int, List[(Int, Int, String)]) {
+    let release = if self.pre.is_empty() { 1 } else { 0 }
+    (self.major, self.minor, self.patch, release, self.pre.map(sv_key))
+  }
+}
+
+impl Semver {
+  fn parse(text: String) -> Result[Semver, SemverError] = sv_parse(text)
+
+  // A release without pre-release or build identifiers.
+  fn new(major: Int, minor: Int, patch: Int) -> Semver
+    requires major >= 0 and minor >= 0 and patch >= 0
+  {
+    Semver(major: major, minor: minor, patch: patch, pre: [], build: [])
+  }
+
+  fn to_string(self) -> String {
+    var s = "${self.major}.${self.minor}.${self.patch}"
+    if not self.pre.is_empty() { s = s + "-" + self.pre.join(".") }
+    if not self.build.is_empty() { s = s + "+" + self.build.join(".") }
+    s
+  }
+}
+
+// One to three numbers separated by dots.
+fn sv_partial(s: String) -> Result[List[Int], SemverError] {
+  let parts = s.split(".")
+  if parts.len() > 3 { return Err(sv_err("`${s}` is not a version")) }
+  var out: List[Int] = []
+  for p in parts {
+    if not sv_digits(p) { return Err(sv_err("`${s}` is not a version")) }
+    match Int.parse(p) {
+      // the bound above a number must be a number too
+      Ok(n) => {
+        if n == Int.MAX { return Err(sv_err("`${p}` is too large")) }
+        out.push(n)
+      }
+      Err(_) => return Err(sv_err("`${p}` is too large"))
+    }
+  }
+  Ok(out)
+}
+
+// The first version above everything that starts with the numbers `p`.
+fn sv_next(p: List[Int]) -> (Int, Int, Int) {
+  if p.len() == 1 { return (p[0] + 1, 0, 0) }
+  if p.len() == 2 { return (p[0], p[1] + 1, 0) }
+  (p[0], p[1], p[2] + 1)
+}
+
+fn sv_comparator(part: String) -> Result[SvBound, SemverError] {
+  let c = part.trim()
+  let zero = (0, 0, 0)
+  if c == "*" { return Ok(SvBound(lo: zero, hi: None)) }
+  var op = "^"
+  var rest = c
+  for o in [">=", "<=", "^", "~", "=", ">", "<"] {
+    if c.starts_with(o) {
+      op = o
+      rest = c.slice(o.len(), c.len()).trim()
+      break
+    }
+  }
+  let p = sv_partial(rest)?
+  let v = (p[0], if p.len() > 1 { p[1] } else { 0 }, if p.len() > 2 { p[2] } else { 0 })
+  if op == "^" {
+    // up to the next change of the first number that is not zero
+    var keep = 1
+    while keep < p.len() and p[keep - 1] == 0 {
+      keep += 1
+    }
+    return Ok(SvBound(lo: v, hi: Some(sv_next(p.take(keep)))))
+  }
+  if op == "~" { return Ok(SvBound(lo: v, hi: Some(sv_next(p.take(2))))) }
+  if op == "=" { return Ok(SvBound(lo: v, hi: Some(sv_next(p)))) }
+  if op == ">=" { return Ok(SvBound(lo: v, hi: None)) }
+  if op == ">" { return Ok(SvBound(lo: sv_next(p), hi: None)) }
+  if op == "<" { return Ok(SvBound(lo: zero, hi: Some(v))) }
+  Ok(SvBound(lo: zero, hi: Some(sv_next(p))))
+}
+
+impl SemverReq {
+  // `^1.2.3` (also written `1.2.3`), `~1.2`, `=1.2.3`, `>=1.2`, `>1.2`, `<2`, `<=1.4`, `*`, and
+  // several of these separated by commas.
+  fn parse(text: String) -> Result[SemverReq, SemverError] {
+    if text.len() > 256 { return Err(sv_err("a requirement longer than 256 characters")) }
+    var bounds: List[SvBound] = []
+    for part in text.split(",") {
+      bounds.push(sv_comparator(part)?)
+    }
+    Ok(SemverReq(text: text.trim(), bounds: bounds))
+  }
+
+  // A pre-release matches no requirement, as a requirement cannot name one.
+  fn matches(self, version: Semver) -> Bool {
+    if not version.pre.is_empty() { return false }
+    let v = (version.major, version.minor, version.patch)
+    self.bounds.all(
+      fn(b) => v >= b.lo and (match b.hi {
+        Some(hi) => v < hi
+        None => true
+      }),
+    )
+  }
+}

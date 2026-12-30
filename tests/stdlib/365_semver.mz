@@ -1,0 +1,77 @@
+// std.semver: parsing and the precedence rules of semver.org 2.0.0 section 11.
+// expect-output: ordered 16 of 16
+// expect-output: true false 0 Some("2.0.0")
+// expect-output: 1.2.3-rc.1.x-y+build.007 ["rc", "1", "x-y"] ["build", "007"]
+// expect-output: rejected 16 of 16
+// expect-output: -1 true
+import std.semver.{Semver}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let texts = [
+    "0.0.1",
+    "0.1.0",
+    "1.0.0-0",
+    "1.0.0-9",
+    "1.0.0-10",
+    "1.0.0-99999999999999999999",
+    "1.0.0-alpha",
+    "1.0.0-alpha.1",
+    "1.0.0-alpha.beta",
+    "1.0.0-beta",
+    "1.0.0-beta.2",
+    "1.0.0-beta.11",
+    "1.0.0-rc.1",
+    "1.0.0",
+    "1.11.0",
+    "2.0.0",
+  ]
+  var versions: List[Semver] = []
+  for t in texts {
+    match Semver.parse(t) {
+      Ok(v) => versions.push(v)
+      Err(e) => out.print_line(e.message)
+    }
+  }
+  let back = versions.reversed().sorted().map(fn(v) => v.to_string())
+  var right = 0
+  for i in 0..<texts.len() {
+    if back[i] == texts[i] { right += 1 }
+  }
+  out.print_line("ordered ${right} of ${texts.len()}")
+  match (Semver.parse("1.0.0+a"), Semver.parse("1.0.0+b")) {
+    (Ok(a), Ok(b)) => out.print_line(
+      "${a <= b and b <= a} ${a == b} ${a.compare(b)} ${versions.max().map(fn(v) => v.to_string())}",
+    )
+    _ => out.print_line("bad")
+  }
+  match Semver.parse("1.2.3-rc.1.x-y+build.007") {
+    Ok(v) => out.print_line("${v.to_string()} ${v.pre} ${v.build}")
+    Err(e) => out.print_line(e.message)
+  }
+  let bad = [
+    "",
+    "1",
+    "1.2",
+    "1.2.3.4",
+    "01.2.3",
+    "1.02.3",
+    "v1.2.3",
+    "1.2.3-",
+    "1.2.3+",
+    "1.2.3-a..b",
+    "1.2.3-01",
+    "1.2.3-a_b",
+    "1.2.3+a+b",
+    "-1.2.3",
+    "1.2.99999999999999999999",
+    "1.0.0-" + "a".repeat(300),
+  ]
+  out.print_line("rejected ${bad.count(fn(s) => Semver.parse(s).is_err())} of ${bad.len()}")
+  match Semver.parse("1.2.3") {
+    Ok(v) => out.print_line(
+      "${v.compare(Semver.new(1, minor: 3, patch: 0))} ${v == Semver.new(1, minor: 2, patch: 3)}",
+    )
+    Err(e) => out.print_line(e.message)
+  }
+}
