@@ -1,0 +1,98 @@
+// Journal lines and account rows as bytes. No rule is applied here: a number that was stored
+// comes back as it was, and the core decides whether it makes sense.
+module codec
+
+import core.books.{Account, Command, Currency}
+import core.ledger.{Entry}
+
+// A journal line as stored: the request, and the number of what it made (account, hold or
+// payment; -1 for nothing).
+pub record Line {
+  pub entry: Entry
+  pub made: Int
+}
+
+pub fn number(n: Int) -> Bytes {
+  var b = Bytes.empty()
+  b.push_i64_be(n)
+  b
+}
+
+pub fn currency_code(c: Currency) -> String = match c {
+  EUR => "EUR"
+  USD => "USD"
+  GBP => "GBP"
+}
+
+pub fn currency_from(code: String) -> Option[Currency] = match code {
+  "EUR" => Some(EUR)
+  "USD" => Some(USD)
+  "GBP" => Some(GBP)
+  _ => None
+}
+
+// Kind and three numbers, the made number, then the key.
+pub fn encode_line(line: Line) -> Bytes {
+  let (kind, x, y, z) = fields(line.entry.command)
+  var b = Bytes.empty()
+  b.push(kind)
+  b.push_i64_be(x)
+  b.push_i64_be(y)
+  b.push_i64_be(z)
+  b.push_i64_be(line.made)
+  b.append(Bytes.from_text(line.entry.key))
+  b
+}
+
+fn fields(c: Command) -> (Int, Int, Int, Int) = match c {
+  Open(currency: cur, limit: l) => (1, currency_number(cur), l, 0)
+  Transfer(from: f, to: t, amount: a) => (2, f, t, a)
+  Reserve(from: f, to: t, amount: a) => (3, f, t, a)
+  Capture(hold: h) => (4, h, 0, 0)
+  Release(hold: h) => (5, h, 0, 0)
+  Refund(payment: p, amount: a) => (6, p, a, 0)
+}
+
+fn currency_number(c: Currency) -> Int = match c {
+  EUR => 0
+  USD => 1
+  GBP => 2
+}
+
+fn currency_of(n: Int) -> Option[Currency] = match n {
+  0 => Some(EUR)
+  1 => Some(USD)
+  2 => Some(GBP)
+  _ => None
+}
+
+fn command_from(kind: Int, x: Int, y: Int, z: Int) -> Option[Command] = match kind {
+  1 => currency_of(x).map(fn(c) => Open(currency: c, limit: y))
+  2 => Some(Transfer(from: x, to: y, amount: z))
+  3 => Some(Reserve(from: x, to: y, amount: z))
+  4 => Some(Capture(hold: x))
+  5 => Some(Release(hold: x))
+  6 => Some(Refund(payment: x, amount: y))
+  _ => None
+}
+
+pub fn decode_line(b: Bytes) -> Option[Line] {
+  if b.len() < 33 { return None }
+  let command = command_from(
+    b[0],
+    x: b.i64_be(1).or(0),
+    y: b.i64_be(9).or(0),
+    z: b.i64_be(17).or(0),
+  )?
+  let key = b.slice(33, b.len()).to_text().ok()?
+  Some(Line(entry: Entry(key: key, command: command), made: b.i64_be(25).or(0)))
+}
+
+pub fn encode_account(a: Account) -> Bytes {
+  var b = Bytes.empty()
+  b.push(currency_number(a.currency))
+  b.push_i64_be(a.limit)
+  b.push_i64_be(a.balance)
+  b.push_i64_be(a.held)
+  b
+}

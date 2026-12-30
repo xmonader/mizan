@@ -1,0 +1,129 @@
+// The one task that changes the ledger. Requests queue up in a channel; the writer takes what
+// is there (up to `batch`), carries each out with the core's `apply`, commits them all in one
+// transaction and only then answers. So a request that was answered is on disk.
+module writer
+
+import audit.{recompute, number_made}
+import codec.{Line}
+import core.books.{Refusal}
+import core.ledger.{Entry, Ledger, Reply, apply}
+import store.{put_line}
+import kv.tx.{KvHandle}
+import kv.error.{KvError}
+
+pub enum Outcome {
+  // `line` of the journal, which made number `made`; `again` when it was there before.
+  Done(line: Int, made: Int, again: Bool)
+  Conflicted
+  Rejected(why: Refusal)
+  Unavailable(message: String)
+}
+
+pub record Job {
+  pub entry: Entry
+  pub answer: Sender[Outcome]
+}
+
+// The writer's memory: the ledger, and what each line made.
+record State {
+  ledger: Ledger
+  made: List[Int]
+  next: List[Int]
+}
+
+fn load(db: KvHandle) -> Result[State, String] {
+  let found = recompute(db)?
+  if not found.problems.is_empty() {
+    return Err("the store does not agree with its journal: ${found.problems[0]}")
+  }
+  var next = [0, 0, 0]
+  for i in 0..<found.ledger.journal.len() {
+    let _ = number_made(found.ledger.journal[i].command, next: inout next)
+  }
+  Ok(State(ledger: found.ledger, made: found.made, next: next))
+}
+
+// Carry out a batch and make it durable. `Err` when the commit failed: then nothing of the
+// batch is on disk for certain, and the memory must be loaded again.
+fn commit_batch(db: KvHandle, inout state: State, jobs: List[Job]) -> Result[List[Outcome], KvError] {
+  var tx = db.begin_write()?
+  var outcomes: List[Outcome] = []
+  var changed = false
+  for job in jobs {
+    match apply(inout state.ledger, e: job.entry) {
+      Applied(at: at) => {
+        let made = number_made(job.entry.command, next: inout state.next)
+        state.made.push(made)
+        put_line(
+          inout tx,
+          at: at,
+          line: Line(entry: job.entry, made: made),
+          books: state.ledger.books,
+        )?
+        outcomes.push(Done(line: at, made: made, again: false))
+        changed = true
+      }
+      Repeated(at: at) => outcomes.push(Done(line: at, made: state.made[at], again: true))
+      Conflict(..) => outcomes.push(Conflicted)
+      Refused(why: why) => outcomes.push(Rejected(why: why))
+    }
+  }
+  if changed { tx.commit()? }
+  Ok(outcomes)
+}
+
+// Runs until every sender of `inbox` is gone. `ready` gets the number of journal lines once
+// the store has been loaded and checked, or why it cannot be.
+pub fn write_loop(
+  db: KvHandle,
+  inbox: Receiver[Job],
+  ready: Sender[Result[Int, String]],
+  batch: Int,
+) -> Unit {
+  var state = match load(db) {
+    Ok(s) => s
+    Err(why) => {
+      ready.send(Err(why))
+      return
+    }
+  }
+  ready.send(Ok(state.ledger.journal.len()))
+  var usable = true
+  while true {
+    let first = match inbox.recv() {
+      Some(job) => job
+      None => break
+    }
+    var jobs = [first]
+    var more = true
+    while more and jobs.len() < batch {
+      select {
+        job from inbox => jobs.push(job)
+        after 0.millis => { more = false }
+        closed => { more = false }
+      }
+    }
+    var failure = "the store failed; restart the service"
+    if usable {
+      match commit_batch(db, state: inout state, jobs: jobs) {
+        Ok(outcomes) => {
+          for i in 0..<jobs.len() {
+            jobs[i].answer.send(outcomes[i])
+          }
+          continue
+        }
+        Err(e) => {
+          // The memory may be ahead of the disk: go back to what the disk has.
+          failure = e.message()
+          match load(db) {
+            Ok(s) => { state = s }
+            Err(_) => { usable = false }
+          }
+        }
+      }
+    }
+    for job in jobs {
+      job.answer.send(Unavailable(message: failure))
+    }
+  }
+}

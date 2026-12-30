@@ -1,0 +1,330 @@
+// The HTTP interface. It turns requests into commands and answers into JSON; it computes no
+// amounts.
+module api
+
+import audit.{recompute}
+import codec.{Line, currency_code, currency_from, number, decode_line}
+import core.books.{Command, Refusal}
+import core.ledger.{Entry}
+import store.{accounts_bucket, journal_bucket, lines_of}
+import writer.{Job, Outcome}
+import kv.tx.{Tx, KvHandle}
+import web.app.{Handler, wrap}
+import web.middleware.{security_headers, SecurityHeaders, body_limit}
+import web.params.{path_int, query_int, bearer_token}
+import web.reply.{WebError, reply, read_json, json_int, json_string}
+import std.http.{Request, Response, HttpRouter}
+import std.json.{Json}
+import std.crypto.{Hmac, Crypto}
+
+const ID_CHARS: String = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:"
+
+// A client that may call: its name and the MAC of its API key.
+pub record ApiKey {
+  pub name: String
+  pub mac: Bytes
+}
+
+pub record Api {
+  pub db: KvHandle
+  pub jobs: Sender[Job]
+  pub keys: List[ApiKey]
+  // Keys the MACs, so that comparing them says nothing about the keys themselves.
+  pub mac_key: Bytes
+}
+
+fn unavailable(message: String) -> WebError = WebError(status: 503, message: message)
+
+impl Api {
+  // The name of the caller. Every configured key is compared, in constant time.
+  fn caller(self, req: Request) -> Result[String, WebError] {
+    let token = bearer_token(req).or("")
+    let mac = Hmac.sha256(self.mac_key, data: Bytes.from_text(token))
+    var name = ""
+    for key in self.keys {
+      if Crypto.constant_time_eq(mac, b: key.mac) { name = key.name }
+    }
+    if name == "" { return Err(WebError(status: 401, message: "a valid API key is required")) }
+    Ok(name)
+  }
+
+  // The `Idempotency-Key` header, set apart by caller.
+  fn request_id(self, req: Request, caller: String) -> Result[String, WebError] {
+    let all = req.headers.get_all("idempotency-key")
+    if all.len() != 1 { return Err(WebError.bad("exactly one Idempotency-Key header is required")) }
+    let id = all[0]
+    if id.len() == 0 or id.len() > 128 or not id.chars().all(fn(c) => ID_CHARS.contains(c)) {
+      return Err(WebError.bad("Idempotency-Key is 1 to 128 letters, digits, `-_.:`"))
+    }
+    Ok(caller + "/" + id)
+  }
+
+  // Hand a command to the writer and wait for the answer.
+  fn submit(self, req: Request, command: Command) -> Result[Response, WebError] {
+    let key = self.request_id(req, caller: self.caller(req)?)?
+    let (answer, outcome) = channel[Outcome](capacity: 1)
+    self.jobs.send(Job(entry: Entry(key: key, command: command), answer: answer))
+    match outcome.recv() {
+      Some(Done(line: line, made: made, again: again)) => {
+        var fields = [("line", JsonInt(n: line))]
+        if made >= 0 { fields.push(("id", JsonInt(n: made))) }
+        var response = Response.json(if again { 200 } else { 201 }, body: JsonObj(fields: fields))
+        if again { response = response.with_header("idempotent-replayed", value: "true") }
+        Ok(response)
+      }
+      Some(Conflicted) => Err(
+        WebError(status: 409, message: "this Idempotency-Key was used for a different request"),
+      )
+      Some(Rejected(why: why)) => Err(refused(why))
+      Some(Unavailable(message: m)) => Err(unavailable(m))
+      None => Err(unavailable("the writer is gone"))
+    }
+  }
+
+  fn open_account(self, req: Request) -> Result[Response, WebError] {
+    let _ = self.caller(req)?
+    let body = object(req, allowed: ["currency", "limit"])?
+    let currency = match currency_from(json_string(body, name: "currency", max: 3)?) {
+      Some(c) => c
+      None => return Err(WebError.bad("`currency` is EUR, USD or GBP"))
+    }
+    let limit = if body.get("limit").is_some() { json_int(body, name: "limit")? } else { 0 }
+    self.submit(req, command: Open(currency: currency, limit: limit))
+  }
+
+  // `/transfers` and `/holds` take the same body.
+  fn movement(self, req: Request, hold: Bool) -> Result[Response, WebError] {
+    let _ = self.caller(req)?
+    let body = object(req, allowed: ["from", "to", "amount"])?
+    let from = json_int(body, name: "from")?
+    let to = json_int(body, name: "to")?
+    let amount = json_int(body, name: "amount")?
+    let command = if hold {
+      Reserve(from: from, to: to, amount: amount)
+    } else {
+      Transfer(from: from, to: to, amount: amount)
+    }
+    self.submit(req, command: command)
+  }
+
+  fn finish_hold(self, req: Request, capture: Bool) -> Result[Response, WebError] {
+    let _ = self.caller(req)?
+    let hold = path_int(req, name: "id")?
+    let command = if capture { Capture(hold: hold) } else { Release(hold: hold) }
+    self.submit(req, command: command)
+  }
+
+  fn refund(self, req: Request) -> Result[Response, WebError] {
+    let _ = self.caller(req)?
+    let body = object(req, allowed: ["payment", "amount"])?
+    let payment = json_int(body, name: "payment")?
+    let amount = json_int(body, name: "amount")?
+    self.submit(req, command: Refund(payment: payment, amount: amount))
+  }
+
+  // The stored row of one account.
+  fn account(self, req: Request) -> Result[Response, WebError] {
+    let _ = self.caller(req)?
+    let id = path_int(req, name: "id")?
+    var tx = match self.db.begin() {
+      Ok(tx) => tx
+      Err(e) => return Err(unavailable(e.message()))
+    }
+    let row = match tx.get(accounts_bucket(), key: number(id)).map_err(
+      fn(e) => unavailable(e.message()),
+    )? {
+      Some(row) => row
+      None => return Err(WebError(status: 404, message: "no such account"))
+    }
+    let currency = match row[0] {
+      0 => "EUR"
+      1 => "USD"
+      _ => "GBP"
+    }
+    Ok(
+      Response.json(
+        200,
+        body: JsonObj(
+          fields: [
+            ("id", JsonInt(n: id)),
+            ("currency", JsonStr(s: currency)),
+            ("limit", JsonInt(n: row.i64_be(1).or(0))),
+            ("balance", JsonInt(n: row.i64_be(9).or(0))),
+            ("held", JsonInt(n: row.i64_be(17).or(0))),
+          ],
+        ),
+      ),
+    )
+  }
+
+  // The lines that changed one account, oldest first. `next` is the `from` of the next page.
+  fn history(self, req: Request) -> Result[Response, WebError] {
+    let _ = self.caller(req)?
+    let id = path_int(req, name: "id")?
+    let from = query_int(req, name: "from", default: 0, min: 0, max: 1_000_000_000_000)?
+    let limit = query_int(req, name: "limit", default: 20, min: 1, max: 200)?
+    if id < 0 or id >= 1_000_000 { return Err(WebError(status: 404, message: "no such account")) }
+    var tx = match self.db.begin() {
+      Ok(tx) => tx
+      Err(e) => return Err(unavailable(e.message()))
+    }
+    if tx.get(accounts_bucket(), key: number(id)).map_err(fn(e) => unavailable(e.message()))?.is_none() {
+      return Err(WebError(status: 404, message: "no such account"))
+    }
+    // One more than asked for, to know whether there is a next page.
+    let found = lines_of(inout tx, id: id, from: from, limit: limit + 1).map_err(
+      fn(e) => unavailable(e.message()),
+    )?
+    var items: List[Json] = []
+    for at in found.take(limit) {
+      let stored = tx.get(journal_bucket(), key: number(at)).map_err(
+        fn(e) => unavailable(e.message()),
+      )?
+      match stored.and_then(fn(b) => decode_line(b)) {
+        Some(line) => items.push(line_json(at, line: line))
+        None => return Err(unavailable("a journal line cannot be read"))
+      }
+    }
+    var fields = [("lines", JsonArr(items: items))]
+    if found.len() > limit { fields.push(("next", JsonInt(n: found[limit]))) }
+    Ok(Response.json(200, body: JsonObj(fields: fields)))
+  }
+
+  fn audit_report(self, req: Request) -> Result[Response, WebError] {
+    let _ = self.caller(req)?
+    let found = recompute(self.db).map_err(fn(why) => WebError(status: 500, message: why))?
+    var problems: List[Json] = []
+    for p in found.problems.take(20) {
+      problems.push(JsonStr(s: p))
+    }
+    Ok(
+      Response.json(
+        200,
+        body: JsonObj(
+          fields: [
+            ("ok", JsonBool(b: found.problems.is_empty())),
+            ("lines", JsonInt(n: found.ledger.journal.len())),
+            ("accounts", JsonInt(n: found.ledger.books.accounts.len())),
+            (
+              "totals",
+              JsonObj(
+                fields: [
+                  ("EUR", JsonInt(n: found.totals.eur)),
+                  ("USD", JsonInt(n: found.totals.usd)),
+                  ("GBP", JsonInt(n: found.totals.gbp)),
+                ],
+              ),
+            ),
+            ("problems", JsonArr(items: problems)),
+          ],
+        ),
+      ),
+    )
+  }
+
+  pub fn handler(self) -> Handler {
+    let router = HttpRouter.new().post("/accounts", handler: fn(r) => reply(self.open_account(r))).get(
+      "/accounts/:id",
+      handler: fn(r) => reply(self.account(r)),
+    ).get(
+      "/accounts/:id/history",
+      handler: fn(r) => reply(self.history(r)),
+    ).post(
+      "/transfers",
+      handler: fn(r) => reply(self.movement(r, hold: false)),
+    ).post(
+      "/holds",
+      handler: fn(r) => reply(self.movement(r, hold: true)),
+    ).post(
+      "/holds/:id/capture",
+      handler: fn(r) => reply(self.finish_hold(r, capture: true)),
+    ).post(
+      "/holds/:id/release",
+      handler: fn(r) => reply(self.finish_hold(r, capture: false)),
+    ).post(
+      "/refunds",
+      handler: fn(r) => reply(self.refund(r)),
+    ).get(
+      "/audit",
+      handler: fn(r) => reply(self.audit_report(r)),
+    )
+    wrap(
+      fn(req) => router.handle(req),
+      layers: [security_headers(SecurityHeaders.new()), body_limit(4096)],
+    )
+  }
+}
+
+// The body as a JSON object with no other members than these: a misspelled field is an error,
+// not a default.
+fn object(req: Request, allowed: List[String]) -> Result[Json, WebError] {
+  let body = read_json(req)?
+  match body {
+    JsonObj(fields: fields) => {
+      var seen: List[String] = []
+      for (name, _) in fields {
+        if not allowed.contains(name) { return Err(WebError.bad("unknown field")) }
+        if seen.contains(name) { return Err(WebError.bad("a field is repeated")) }
+        seen.push(name)
+      }
+      Ok(body)
+    }
+    _ => Err(WebError.bad("expected a JSON object"))
+  }
+}
+
+fn refused(why: Refusal) -> WebError {
+  let (status, message) = match why {
+    UnknownAccount => (404, "no such account")
+    UnknownHold => (404, "no such hold")
+    UnknownPayment => (404, "no such payment")
+    SameAccount => (422, "the two accounts are the same")
+    CurrencyMismatch => (422, "the accounts have different currencies")
+    BadAmount => (422, "the amount is not between 1 and 1000000000000")
+    BadLimit => (422, "the limit is not between 0 and 1000000000000")
+    TooManyAccounts => (422, "no more accounts can be opened")
+    InsufficientFunds => (422, "insufficient funds")
+    BalanceTooLarge => (422, "the receiving balance would be too large")
+    HoldClosed => (422, "the hold is closed")
+    RefundTooLarge => (422, "more than is left of the payment")
+  }
+  WebError(status: status, message: message)
+}
+
+fn line_json(at: Int, line: Line) -> Json {
+  var fields = [("line", JsonInt(n: at))]
+  match line.entry.command {
+    Open(currency: c, limit: l) => {
+      fields.push(("type", JsonStr(s: "open")))
+      fields.push(("currency", JsonStr(s: currency_code(c))))
+      fields.push(("limit", JsonInt(n: l)))
+    }
+    Transfer(from: f, to: t, amount: a) => {
+      fields.push(("type", JsonStr(s: "transfer")))
+      fields.push(("from", JsonInt(n: f)))
+      fields.push(("to", JsonInt(n: t)))
+      fields.push(("amount", JsonInt(n: a)))
+    }
+    Reserve(from: f, to: t, amount: a) => {
+      fields.push(("type", JsonStr(s: "hold")))
+      fields.push(("from", JsonInt(n: f)))
+      fields.push(("to", JsonInt(n: t)))
+      fields.push(("amount", JsonInt(n: a)))
+    }
+    Capture(hold: h) => {
+      fields.push(("type", JsonStr(s: "capture")))
+      fields.push(("hold", JsonInt(n: h)))
+    }
+    Release(hold: h) => {
+      fields.push(("type", JsonStr(s: "release")))
+      fields.push(("hold", JsonInt(n: h)))
+    }
+    Refund(payment: p, amount: a) => {
+      fields.push(("type", JsonStr(s: "refund")))
+      fields.push(("payment", JsonInt(n: p)))
+      fields.push(("amount", JsonInt(n: a)))
+    }
+  }
+  if line.made >= 0 { fields.push(("id", JsonInt(n: line.made))) }
+  JsonObj(fields: fields)
+}

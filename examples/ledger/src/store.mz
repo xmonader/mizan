@@ -1,0 +1,94 @@
+// What is on disk, in one `kv` file. Every change of a batch is written in one transaction:
+//
+//     journal   line number           -> the request and what it made
+//     keys      request id            -> line number
+//     accounts  account number        -> currency, limit, balance, held
+//     history   account, line number  -> nothing (an index for reading one account's lines)
+module store
+
+import codec.{Line, number, encode_line, decode_line, encode_account}
+import core.books.{Account, Books, Command}
+import kv.tx.{Tx, Bucket, KvHandle}
+import kv.cursor.{Cursor, KvRange}
+import kv.error.{KvError}
+
+pub fn journal_bucket() -> Bucket = Bucket.named("journal")
+
+pub fn keys_bucket() -> Bucket = Bucket.named("keys")
+
+pub fn accounts_bucket() -> Bucket = Bucket.named("accounts")
+
+pub fn history_bucket() -> Bucket = Bucket.named("history")
+
+pub fn create_buckets(db: KvHandle) -> Result[Unit, KvError] {
+  var tx = db.begin_write()?
+  tx.create_bucket(journal_bucket())?
+  tx.create_bucket(keys_bucket())?
+  tx.create_bucket(accounts_bucket())?
+  tx.create_bucket(history_bucket())?
+  tx.commit()
+}
+
+// The accounts a command changes, read from the books after it was carried out.
+pub fn touched(books: Books, command: Command) -> List[Int] = match command {
+  Open(..) => [books.accounts.len() - 1]
+  Transfer(from: f, to: t, ..) => [f, t]
+  Reserve(from: f, ..) => [f]
+  Capture(hold: h) => [books.holds[h].from, books.holds[h].to]
+  Release(hold: h) => [books.holds[h].from]
+  Refund(payment: p, ..) => [books.payments[p].from, books.payments[p].to]
+}
+
+pub fn put_line(inout tx: Tx, at: Int, line: Line, books: Books) -> Result[Unit, KvError] {
+  tx.put(journal_bucket(), key: number(at), value: encode_line(line))?
+  tx.put(keys_bucket(), key: Bytes.from_text(line.entry.key), value: number(at))?
+  for id in touched(books, command: line.entry.command) {
+    tx.put(accounts_bucket(), key: number(id), value: encode_account(books.accounts[id]))?
+    var key = number(id)
+    key.push_i64_be(at)
+    tx.put(history_bucket(), key: key, value: Bytes.empty())?
+  }
+  Ok(())
+}
+
+// Every journal line in order. `Err` when a line is missing or cannot be read.
+pub fn read_journal(inout tx: Tx) -> Result[List[Line], String] {
+  var lines: List[Line] = []
+  var c = Cursor.over(journal_bucket())
+  while true {
+    let e = match c.next(inout tx).map_err(fn(x) => x.message())? {
+      Some(e) => e
+      None => break
+    }
+    if e.key != number(lines.len()) { return Err("journal line ${lines.len()} is missing") }
+    match e.value.and_then(fn(v) => decode_line(v)) {
+      Some(line) => lines.push(line)
+      None => return Err("journal line ${lines.len()} cannot be read")
+    }
+  }
+  Ok(lines)
+}
+
+pub fn count(inout tx: Tx, bucket: Bucket) -> Result[Int, KvError] {
+  var c = Cursor.over(bucket)
+  var n = 0
+  while c.next(inout tx)?.is_some() {
+    n += 1
+  }
+  Ok(n)
+}
+
+// Up to `limit` numbers of the lines that changed account `id`, from line `from` on.
+pub fn lines_of(inout tx: Tx, id: Int, from: Int, limit: Int) -> Result[List[Int], KvError] {
+  var start = number(id)
+  start.push_i64_be(from)
+  var c = Cursor.within(history_bucket(), bounds: KvRange.between(start, to: number(id + 1)))
+  var out: List[Int] = []
+  while out.len() < limit {
+    match c.next(inout tx)? {
+      Some(e) => out.push(e.key.i64_be(8).or(0))
+      None => break
+    }
+  }
+  Ok(out)
+}

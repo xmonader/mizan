@@ -1,0 +1,110 @@
+// A small payments service whose money rules are proved. See README.md.
+//
+//     LEDGER_KEYS=shop:a-long-secret ledger serve 8080 ledger.db
+//     ledger audit ledger.db
+module main
+
+import api.{Api, ApiKey}
+import audit.{recompute}
+import store.{create_buckets}
+import writer.{write_loop, Job}
+import kv.db.{Kv}
+import kv.tx.{KvOptions, KvHandle}
+import web.app.{App, Handler}
+import std.crypto.{Hmac}
+import std.http.{HttpServer}
+import std.net.{TcpListener}
+import std.path.{Path}
+
+fn parse_keys(text: String, mac_key: Bytes) -> Result[List[ApiKey], String] {
+  var keys: List[ApiKey] = []
+  for part in text.split(",") {
+    let pair = part.split(":")
+    if pair.len() != 2 or pair[0].len() == 0 or pair[1].len() < 16 {
+      return Err("LEDGER_KEYS is `name:secret,...` with secrets of 16 characters or more")
+    }
+    keys.push(ApiKey(name: pair[0], mac: Hmac.sha256(mac_key, data: Bytes.from_text(pair[1]))))
+  }
+  Ok(keys)
+}
+
+fn server() -> HttpServer = HttpServer.new().with_max_body(4096).with_header_timeout(5.seconds).with_body_timeout(
+  5.seconds,
+).with_max_connections(
+  512,
+).with_max_requests_per_connection(
+  1_000_000,
+)
+
+fn open(sys: System, path: String) -> Result[Kv, String] {
+  match Kv.open(sys.fs, path: Path.from(path), options: KvOptions.default()) {
+    Ok(db) => Ok(db)
+    Err(e) => Err(e.message())
+  }
+}
+
+// Load and check the store, then serve until the process ends.
+fn serve(sys: System, port: String, path: String, batch: Int) -> Result[Unit, String] {
+  let db = open(sys, path: path)?
+  let handle = db.share()
+  create_buckets(handle).map_err(fn(e) => e.message())?
+  let mac_key = sys.random.bytes(32)
+  let keys = parse_keys(sys.env.get("LEDGER_KEYS").or(""), mac_key: mac_key)?
+  let listener = sys.net.only("127.0.0.1").listen("127.0.0.1:" + port).map_err(fn(e) => e.message())?
+  let failure = scope(deadline: none) { tasks =>
+    let started = sys.clock.now().unix_millis
+    let (jobs, inbox) = channel[Job](capacity: 1024)
+    let (ready, loaded) = channel[Result[Int, String]](capacity: 1)
+    let _ = tasks.spawn(fn() => write_loop(handle, inbox: inbox, ready: ready, batch: batch))
+    match loaded.recv() {
+      Some(Ok(lines)) => {
+        let took = sys.clock.now().unix_millis - started
+        sys.out.print_line("loaded and audited ${lines} journal lines in ${took} ms")
+        sys.out.print_line("listening on http://127.0.0.1:${listener.port()}")
+        let _ = sys.out.flush()
+        let service = Api(db: handle, jobs: jobs, keys: keys, mac_key: mac_key)
+        match server().serve_stream(listener, handler: App(handler: service.handler())) {
+          Ok(_) => ""
+          Err(e) => e.message()
+        }
+      }
+      Some(Err(why)) => why
+      None => "the writer ended before it was ready"
+    }
+  }
+  if failure == "" { Ok(()) } else { Err(failure) }
+}
+
+// Check a store that no service has open.
+fn check(sys: System, path: String) -> Result[Unit, String] {
+  let db = open(sys, path: path)?
+  let started = sys.clock.now().unix_millis
+  let found = recompute(db.share())?
+  let took = sys.clock.now().unix_millis - started
+  sys.out.print_line(
+    "${found.ledger.journal.len()} lines, ${found.ledger.books.accounts.len()} accounts, audited in ${took} ms",
+  )
+  for p in found.problems.take(20) {
+    sys.out.print_line(p)
+  }
+  if found.problems.is_empty() { Ok(()) } else { Err("the audit failed") }
+}
+
+fn main(sys: System) {
+  let args = sys.args.all()
+  let result = if args.len() >= 3 and args[0] == "serve" {
+    let batch = if args.len() > 3 { Int.parse(args[3]).or(256) } else { 256 }
+    serve(sys, port: args[1], path: args[2], batch: batch)
+  } else if args.len() == 2 and args[0] == "audit" {
+    check(sys, path: args[1])
+  } else {
+    Err("usage: ledger serve PORT FILE [BATCH] | ledger audit FILE")
+  }
+  match result {
+    Ok(_) => ()
+    Err(why) => {
+      sys.out.print_line("ledger: " + why)
+      sys.process.exit(1)
+    }
+  }
+}

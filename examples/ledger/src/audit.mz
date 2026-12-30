@@ -1,0 +1,87 @@
+// Recompute everything from the journal and compare it with what is stored. The service does
+// this when it starts and when `GET /audit` asks.
+module audit
+
+import codec.{Line, number, encode_account}
+import core.audit.{Totals, totals, reservations_match}
+import core.books.{Command}
+import core.ledger.{Entry, Ledger, replay}
+import store.{journal_bucket, keys_bucket, accounts_bucket, read_journal, count}
+import kv.tx.{Tx, KvHandle}
+
+pub record Audit {
+  // The ledger the journal makes.
+  pub ledger: Ledger
+  // For every line, the number of what it made.
+  pub made: List[Int]
+  pub totals: Totals
+  // Empty when all is well.
+  pub problems: List[String]
+}
+
+// What a line makes is the next number of its kind.
+pub fn number_made(command: Command, inout next: List[Int]) -> Int {
+  let kind = match command {
+    Open(..) => 0
+    Reserve(..) => 1
+    Transfer(..) => 2
+    Capture(..) => 2
+    _ => return -1
+  }
+  let n = next[kind]
+  next[kind] = n + 1
+  n
+}
+
+pub fn recompute(db: KvHandle) -> Result[Audit, String] {
+  // One snapshot: writes made while the audit runs do not disturb it.
+  var tx = match db.begin() {
+    Ok(tx) => tx
+    Err(e) => return Err(e.message())
+  }
+  let lines = read_journal(inout tx)?
+  var entries: List[Entry] = []
+  for line in lines {
+    entries.push(line.entry)
+  }
+  let ledger = match replay(entries) {
+    Ok(l) => l
+    Err(i) => return Err("journal line ${i} cannot be carried out")
+  }
+  var problems: List[String] = []
+  var made: List[Int] = []
+  var next = [0, 0, 0]
+  for i in 0..<lines.len() {
+    let expected = number_made(lines[i].entry.command, next: inout next)
+    made.push(expected)
+    if lines[i].made != expected {
+      problems.push("line ${i} records that it made ${lines[i].made}")
+    }
+    let at = tx.get(keys_bucket(), key: Bytes.from_text(lines[i].entry.key)).map_err(
+      fn(e) => e.message(),
+    )?
+    if at != Some(number(i)) { problems.push("the request id of line ${i} is not indexed") }
+  }
+  if count(inout tx, bucket: keys_bucket()).map_err(fn(e) => e.message())? != lines.len() {
+    problems.push("there are request ids without a journal line")
+  }
+  let accounts = ledger.books.accounts
+  for id in 0..<accounts.len() {
+    let stored = tx.get(accounts_bucket(), key: number(id)).map_err(fn(e) => e.message())?
+    if stored != Some(encode_account(accounts[id])) {
+      problems.push("account ${id}: the stored balance is not what the journal gives")
+    }
+  }
+  if count(inout tx, bucket: accounts_bucket()).map_err(fn(e) => e.message())? != accounts.len() {
+    problems.push("there are stored accounts the journal does not open")
+  }
+  let sums = match totals(accounts) {
+    Some(t) => t
+    None => return Err("too many accounts")
+  }
+  if sums.eur != 0 or sums.usd != 0 or sums.gbp != 0 { problems.push("money does not add up") }
+  if not reservations_match(ledger.books) {
+    problems.push("what is held is not the sum of the open holds")
+  }
+  Ok(Audit(ledger: ledger, made: made, totals: sums, problems: problems))
+}
