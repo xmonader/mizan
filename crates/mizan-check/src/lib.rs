@@ -177,9 +177,11 @@ pub struct Annotations {
     /// which is a refinement or a type parameter that may stand for one. Every backend checks
     /// these again after the change, together with the invariants of the records on the way.
     pub recheck: HashMap<NodeId, Vec<(usize, Ty)>>,
-    /// Arguments passed to a `sink` parameter, and method calls whose `self` is `sink`
-    /// (keyed by the call node).
+    /// Arguments passed to a `sink` parameter.
     pub sink_args: HashSet<NodeId>,
+    /// Method calls whose `self` is `sink`, keyed by the call node. Apart from `sink_args`: the
+    /// call can itself be an argument of a `sink` parameter.
+    pub sink_recv: HashSet<NodeId>,
     /// Affine resources (docs/resources.md), filled by the ownership pass.
     pub own: Ownership,
 }

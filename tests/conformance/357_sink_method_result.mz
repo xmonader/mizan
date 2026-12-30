@@ -1,0 +1,42 @@
+// expect-output: 1 1
+// expect-output: 2 2 2
+// expect-output: drop 2
+// expect-output: drop 1
+// The result of a method passed to a generic `sink` parameter is moved, not the receiver it
+// was called on.
+module main
+
+resource record R {
+  n: Int
+  drop {}
+}
+
+resource record Noisy {
+  id: Int
+  out: Out
+  drop {
+    self.out.print_line("drop ${self.id}")
+  }
+}
+
+impl R {
+  fn size(self) -> Int = self.n
+}
+
+impl Noisy {
+  fn number(self) -> Int = self.id
+}
+
+fn keep[T](sink x: T) -> T = x
+
+fn main(sys: System) {
+  let r = R(n: 1)
+  let a = keep(r.size())
+  sys.out.print_line("${a} ${r.size()}")
+
+  let first = Noisy(id: 1, out: sys.out)
+  let second = Noisy(id: 2, out: sys.out)
+  let b = keep(second.number())
+  let c = keep(keep(second.number()))
+  sys.out.print_line("${b} ${c} ${second.number()}")
+}

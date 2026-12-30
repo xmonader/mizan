@@ -3228,7 +3228,7 @@ impl<'a> Ck<'a> {
         map.extend(self.impl_bindings(tr.as_deref(), &self_ty, e.span));
         let ps: Vec<PSig> = sig.params.iter().map(|p| PSig { ty: p.ty.subst(&map), ..p.clone() }).collect();
         if on_value && sig.has_self && sig.params[0].sink {
-            self.ann.sink_args.insert(e.id);
+            self.ann.sink_recv.insert(e.id);
         }
         if let Some(r) = recv.filter(|_| sig.has_self && sig.params[0].inout) {
             self.ann.inout_self.insert(e.id);

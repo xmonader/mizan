@@ -899,7 +899,7 @@ impl<'a> Ax<'a> {
                 if is_static {
                     self.args(None, args, false);
                 } else {
-                    let sink = self.ann.sink_args.contains(&e.id);
+                    let sink = self.ann.sink_recv.contains(&e.id);
                     self.args(Some((recv, sink)), args, self.ann.inout_self.contains(&e.id));
                 }
             }
