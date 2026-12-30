@@ -287,6 +287,15 @@ fn toml(inout t: Suite) {
       Err(e) => Err("${e.message} at ${e.line}:${e.column} in ${text}")
     }
   })
+  let exponent = Gens.triple(
+    Gens.int(0, hi: 9999),
+    b: Gens.int(0, hi: 999),
+    c: Gens.int(-30, hi: 30),
+  )
+  t.property("toml reads every float form", gen: exponent, holds: fn(p) {
+    let text = "a = ${p.0}.${p.1}e${p.2}"
+    expect(Toml.parse(text).is_ok(), what: text)
+  })
   t.property(
     "toml parse never panics",
     gen: Gens.string_of("ab=.[]{}\"'\n #0123456789-:TZ+_,\\u", max: 30),
