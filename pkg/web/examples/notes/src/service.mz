@@ -1,0 +1,238 @@
+// The routes of the notes service and what wraps them.
+module service
+
+import jwt.token.{JwtAlg, JwtVerifier, jwt_sign}
+import metrics.http.{http_metrics, metrics_response}
+import metrics.registry.{Registry, Metric}
+import ratelimit.limiter.{RateLimiter, token_bucket, sliding_window}
+import web.app.{Handler, wrap, client_ip}
+import web.form.{parse_form, FormLimits}
+import web.middleware.{request_id, logging, security_headers, SecurityHeaders, gzip, body_limit}
+import web.params.{query_int, bearer_token}
+import web.reply.{WebError, reply, read_json, json_string}
+import web.session.{Sessions, Session}
+import web.static.{StaticFiles}
+import std.crypto.{Hmac, Crypto}
+import std.http.{Request, Response, HttpRouter}
+import std.json.{Json}
+import std.path.{Path}
+import std.time.{Clock, Instant}
+
+// The notes of everyone, held by one actor.
+actor NoteStore {
+  var notes: Map[String, List[String]] = Map.empty()
+
+  on add_note(user: String, text: String) -> Bool {
+    var mine = notes.get_or(user, [])
+    if mine.len() >= 100 {
+      false
+    } else {
+      mine.push(text)
+      notes[user] = mine
+      true
+    }
+  }
+
+  on notes_of(user: String) -> List[String] {
+    notes.get_or(user, [])
+  }
+}
+
+pub record Service {
+  sessions: Sessions
+  store: NoteStore
+  clock: Clock
+  // Signs the API's tokens.
+  token_key: Bytes
+  // A real service stores password hashes; `std` has no password hashing, so this demo keeps
+  // one password and compares MACs of it in constant time.
+  password_mac: Bytes
+  mac_key: Bytes
+  logins: RateLimiter
+  api: RateLimiter
+  registry: Registry
+  failed_logins: Metric
+  site: StaticFiles
+}
+
+fn page() -> Fs {
+  let fs = Fs.fake()
+  let _ = fs.create_dir_all(Path.from("public"))
+  let _ = fs.write_text(
+    Path.from("public/index.html"),
+    "<!doctype html><title>notes</title><h1>notes</h1><p>POST /login with user and password.</p>\n",
+  )
+  let _ = fs.write_text(Path.from("secret.txt"), "not for the web\n")
+  fs
+}
+
+pub fn new_service(tasks: Scope, clock: Clock, random: SecureRandom, password: String) -> Service {
+  let mac_key = random.bytes(32)
+  let registry = Registry.start(tasks)
+  // 5 tries a minute for an address, then 429.
+  Service(
+    sessions: Sessions.new(random.bytes(32), clock: clock, random: random).insecure(),
+    store: tasks.start(NoteStore()),
+    clock: clock,
+    token_key: random.bytes(32),
+    password_mac: Hmac.sha256(mac_key, data: Bytes.from_text(password)),
+    mac_key: mac_key,
+    logins: sliding_window(tasks, clock: clock, limit: 5, window: 1.minutes),
+    api: token_bucket(tasks, clock: clock, capacity: 50, refill: 10, per: 1.seconds),
+    registry: registry,
+    failed_logins: registry.counter("failed_logins_total", help: "Wrong passwords.", labels: []),
+    site: StaticFiles.new(page().under(Path.from("public")).read_only()),
+  )
+}
+
+fn unauthorized() -> WebError = WebError(status: 401, message: "sign in first")
+
+impl Service {
+  fn signed_in(self, req: Request) -> Result[(Session, String), WebError] {
+    let session = match self.sessions.load(req) {
+      Some(s) => s
+      None => return Err(unauthorized())
+    }
+    match session.get("user") {
+      Some(user) => Ok((session, user))
+      None => Err(unauthorized())
+    }
+  }
+
+  fn login(self, req: Request) -> Result[Response, WebError] {
+    let form = parse_form(req, limits: FormLimits.new())?
+    let user = form.require("user")?
+    let password = form.require("password")?
+    let mac = Hmac.sha256(self.mac_key, data: Bytes.from_text(password))
+    let right = Crypto.constant_time_eq(mac, b: self.password_mac)
+    if not right or user != "alice" and user != "bob" {
+      self.failed_logins.inc([])
+      return Err(WebError(status: 401, message: "wrong user or password"))
+    }
+    // A new session, never one the client brought along.
+    let session = self.sessions.start().with_value("user", value: user)
+    let body = JsonObj(fields: [("csrf", JsonStr(s: self.sessions.csrf_token(session)))])
+    Ok(self.sessions.save(Response.json(200, body: body), session: session))
+  }
+
+  fn logout(self, req: Request) -> Result[Response, WebError] {
+    let _ = self.signed_in(req)?
+    Ok(self.sessions.clear(Response.empty(204)))
+  }
+
+  fn add(self, req: Request) -> Result[Response, WebError] {
+    let (_, user) = self.signed_in(req)?
+    let text = json_string(read_json(req)?, name: "text", max: 500)?
+    if not self.store.ask(add_note(user, text: text)).or(false) {
+      return Err(WebError(status: 409, message: "too many notes"))
+    }
+    Ok(Response.json(201, body: JsonObj(fields: [("saved", JsonBool(b: true))])))
+  }
+
+  fn list(self, req: Request) -> Result[Response, WebError] {
+    let (_, user) = self.signed_in(req)?
+    let count = query_int(req, name: "limit", default: 20, min: 1, max: 100)?
+    let all = self.store.ask(notes_of(user)).or([])
+    var items: List[Json] = []
+    for n in all.take(count) {
+      items.push(JsonStr(s: n))
+    }
+    Ok(Response.json(200, body: JsonObj(fields: [("notes", JsonArr(items: items))])))
+  }
+
+  // A signed-in browser gets a token for programs.
+  fn issue_token(self, req: Request) -> Result[Response, WebError] {
+    let (_, user) = self.signed_in(req)?
+    let exp = self.clock.now().unix_millis / 1000 + 300
+    let claims = JsonObj(
+      fields: [
+        ("sub", JsonStr(s: user)),
+        ("iss", JsonStr(s: "notes")),
+        ("aud", JsonStr(s: "notes-api")),
+        ("exp", JsonInt(n: exp)),
+      ],
+    )
+    match jwt_sign(claims, key: self.token_key, alg: HS256) {
+      Ok(t) => Ok(Response.json(200, body: JsonObj(fields: [("token", JsonStr(s: t))])))
+      Err(e) => Err(WebError(status: 500, message: e.message()))
+    }
+  }
+
+  // The API takes only a bearer token, never the cookie.
+  fn me(self, req: Request) -> Result[Response, WebError] {
+    let token = match bearer_token(req) {
+      Some(t) => t
+      None => return Err(WebError(status: 401, message: "a bearer token is required"))
+    }
+    let verifier = JwtVerifier.new(HS256, key: self.token_key).with_issuer("notes").with_audience(
+      "notes-api",
+    )
+    let claims = match verifier.verify(token, now: self.clock.now()) {
+      Ok(c) => c
+      Err(e) => return Err(WebError(status: 401, message: e.message()))
+    }
+    let user = claims.get("sub").and_then(fn(s) => s.as_string()).or("")
+    let count = self.store.ask(notes_of(user)).or([]).len()
+    Ok(
+      Response.json(
+        200,
+        body: JsonObj(fields: [("user", JsonStr(s: user)), ("notes", JsonInt(n: count))]),
+      ),
+    )
+  }
+
+  // The whole service as one handler; `log` for a line per request.
+  pub fn handler(self, out: Out, log: Bool, random: SecureRandom) -> Handler {
+    let only_logins = self.logins.limit(fn(req) => client_ip(req))(
+      fn(req) => reply(self.login(req)),
+    )
+    let only_api = self.api.limit(fn(req) => client_ip(req))(fn(req) => reply(self.me(req)))
+    let router = HttpRouter.new().get("/", handler: fn(req) => self.site.serve(req, path: "")).get(
+      "/static/*path",
+      handler: fn(req) => self.site.serve(req, path: req.param("path").or("")),
+    ).post(
+      "/login",
+      handler: only_logins,
+    ).post(
+      "/logout",
+      handler: fn(req) => reply(self.logout(req)),
+    ).get(
+      "/notes",
+      handler: fn(req) => reply(self.list(req)),
+    ).post(
+      "/notes",
+      handler: fn(req) => reply(self.add(req)),
+    ).post(
+      "/token",
+      handler: fn(req) => reply(self.issue_token(req)),
+    ).get(
+      "/api/me",
+      handler: only_api,
+    ).get(
+      "/api/ping",
+      handler: fn(req) => Response.json(200, body: JsonObj(fields: [("ok", JsonBool(b: true))])),
+    ).get(
+      "/metrics",
+      handler: fn(req) => if client_ip(req) == "127.0.0.1" {
+        // Only for a scraper on this machine. Behind a proxy on the same machine this would let
+        // everyone through: serve metrics on a port of their own there.
+        metrics_response(self.registry)
+      } else {
+        WebError(status: 404, message: "not found").response()
+      },
+    )
+    let routes = fn(req: Request) => router.handle(req)
+    // No `recover()`: the server answers 500 for a panic itself, and the layer costs a task for
+    // every request. Add it where such answers must show up in the log and the metrics.
+    var layers = [
+      request_id(random),
+      http_metrics(self.registry, clock: self.clock),
+      security_headers(SecurityHeaders.new()),
+      gzip(1024),
+      body_limit(16384),
+      self.sessions.csrf(),
+    ]
+    if log { layers.insert(1, logging(out, clock: self.clock)) }
+    wrap(routes, layers: layers)
+  }
+}

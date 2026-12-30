@@ -1,0 +1,152 @@
+// A small service with a login, a session with CSRF protection, a JSON API that takes a JWT,
+// metrics and rate limits.
+//
+//   mizan run pkg/web/examples/notes                 a client walks through it, then it stops
+//   mizan run pkg/web/examples/notes serve 8080      serves (user alice or bob)
+//   ... serve 8080 quiet                             without the request log
+module main
+
+import service.{Service, new_service}
+import web.app.{App, Handler}
+import std.http.{HttpServer, HttpError, HttpClient, HttpCall, Response}
+import std.json.{Json}
+import std.net.{Net, NetError, TcpListener}
+
+// For the demo only.
+const PASSWORD: String = "correct horse"
+
+fn server() -> HttpServer = HttpServer.new().with_max_body(65536).with_header_timeout(5.seconds).with_body_timeout(
+  5.seconds,
+).with_max_connections(
+  256,
+)
+
+fn serve(l: TcpListener, handler: Handler, stop: Receiver[Bool]) -> Result[Unit, HttpError] = server().with_stop(
+  stop,
+  limit: 5.seconds,
+).serve_stream(
+  l,
+  handler: App(handler: handler),
+)
+
+// ---- the walk through ----
+
+record Walker {
+  net: Net
+  base: String
+  out: Out
+}
+
+impl Walker {
+  // Send, print the status and the body, and give the answer back.
+  fn step(self, label: String, call: HttpCall) -> Option[Response] {
+    match HttpClient.new().send(self.net, call: call) {
+      Ok(r) => {
+        let body = r.body_text().or("")
+        let short = if body.len() > 60 { body.slice(0, 60).trim() + "..." } else { body.trim() }
+        self.out.print_line("${label}: ${r.status} ${short}")
+        Some(r)
+      }
+      Err(e) => {
+        self.out.print_line("${label}: " + e.message())
+        None
+      }
+    }
+  }
+
+  fn login(self, password: String) -> HttpCall = HttpCall.post(self.base + "/login").with_body(
+    Bytes.from_text("user=alice&password=" + password.replace(" ", "+")),
+    content_type: "application/x-www-form-urlencoded",
+  )
+
+  fn field(self, response: Option[Response], name: String) -> String = match response {
+    Some(r) => r.body_json().ok().and_then(fn(j) => j.get(name)).and_then(fn(v) => v.as_string()).or(
+      "",
+    )
+    None => ""
+  }
+
+  fn walk(self) {
+    let _ = self.step("front page", call: HttpCall.get(self.base + "/"))
+    let _ = self.step("no session", call: HttpCall.get(self.base + "/notes"))
+    let _ = self.step("wrong password", call: self.login("guess"))
+    let signed = self.step("login", call: self.login(PASSWORD))
+    let csrf = self.field(signed, name: "csrf")
+    let cookie = match signed {
+      Some(r) => r.header("set-cookie").or("").split(";")[0]
+      None => ""
+    }
+    let note = HttpCall.post(self.base + "/notes").with_json(
+      JsonObj(fields: [("text", JsonStr(s: "buy milk"))]),
+    ).with_header(
+      "cookie",
+      value: cookie,
+    )
+    let _ = self.step("note without token", call: note)
+    let _ = self.step("note", call: note.with_header("x-csrf-token", value: csrf))
+    let _ = self.step(
+      "notes",
+      call: HttpCall.get(self.base + "/notes").with_header("cookie", value: cookie),
+    )
+    let issued = self.step(
+      "token",
+      call: HttpCall.post(self.base + "/token").with_header("cookie", value: cookie).with_header(
+        "x-csrf-token",
+        value: csrf,
+      ),
+    )
+    let token = self.field(issued, name: "token")
+    let _ = self.step(
+      "api",
+      call: HttpCall.get(self.base + "/api/me").with_header(
+        "authorization",
+        value: "Bearer " + token,
+      ),
+    )
+    let _ = self.step("api without token", call: HttpCall.get(self.base + "/api/me"))
+    for i in 0..<4 {
+      let _ = self.step("guess ${i + 3}", call: self.login("guess"))
+    }
+    let metrics = HttpClient.new().send(self.net, call: HttpCall.get(self.base + "/metrics"))
+    match metrics {
+      Ok(r) => for line in r.body_text().or("").split("\n") {
+        if line.starts_with("failed_logins_total ") or line.contains("code=\"429\"") {
+          self.out.print_line(line)
+        }
+      }
+      Err(e) => self.out.print_line(e.message())
+    }
+  }
+}
+
+fn main(sys: System) -> Result[Unit, NetError] {
+  let net = sys.net.only("127.0.0.1")
+  let args = sys.args.all()
+  if args.len() >= 2 and args[0] == "serve" {
+    let l = net.listen("127.0.0.1:" + args[1])?
+    let log = args.len() < 3 or args[2] != "quiet"
+    scope(deadline: none) { tasks =>
+      let service = new_service(tasks, clock: sys.clock, random: sys.random, password: PASSWORD)
+      let handler = service.handler(sys.out, log: log, random: sys.random)
+      sys.out.print_line("listening on http://127.0.0.1:${l.port()}")
+      let _ = sys.out.flush()
+      match server().serve_stream(l, handler: App(handler: handler)) {
+        Ok(_) => ()
+        Err(e) => sys.out.print_line(e.message())
+      }
+    }
+    return Ok(())
+  }
+  let l = net.listen("127.0.0.1:0")?
+  scope(deadline: 60.seconds) { tasks =>
+    let service = new_service(tasks, clock: sys.clock, random: sys.random, password: PASSWORD)
+    let handler = service.handler(sys.out, log: false, random: sys.random)
+    let (stop_tx, stop_rx) = channel[Bool](capacity: 1)
+    let running = tasks.spawn(fn() => serve(l, handler: handler, stop: stop_rx))
+    Walker(net: net, base: "http://127.0.0.1:${l.port()}", out: sys.out).walk()
+    // A graceful stop: no new connections, requests in progress finish.
+    stop_tx.send(true)
+    let _ = running.join()
+  }
+  Ok(())
+}

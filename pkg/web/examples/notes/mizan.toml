@@ -1,0 +1,9 @@
+[package]
+name = "notes"
+version = "0.1.0"
+
+[dependencies]
+web = { path = "../..", allow = ["Out", "Clock", "SecureRandom", "Fs"] }
+jwt = { path = "../../../jwt" }
+metrics = { path = "../../../metrics", allow = ["Clock"] }
+ratelimit = { path = "../../../ratelimit", allow = ["Clock"] }

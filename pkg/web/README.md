@@ -58,7 +58,7 @@ stop channel is up to the program.
 | --- | --- |
 | `request_id(random)` | `x-request-id` on request and response; a sane one from the client is kept |
 | `logging(out, clock:)` | one line per request, without the query string |
-| `recover()` | a panicking handler gives a 500 that the outer layers see; one task per request |
+| `recover()` | a panicking handler gives a 500 that the outer layers see (the server alone already answers 500). One task per request: about 40% fewer requests per second on a trivial route |
 | `security_headers(SecurityHeaders.new())` | `nosniff`, CSP `default-src 'self'`, `x-frame-options`, referrer and opener policy; HSTS when `hsts_seconds` is set |
 | `cors(Cors.new([origin, ...]))` | preflights and response headers; `credentials` with `*` is refused |
 | `gzip(min_size)` | text-like answers only; see the BREACH note in the source |
@@ -114,3 +114,13 @@ hashes the whole file (`max_bytes`, 16 MiB): for large files put a proxy or CDN 
 `mizan pkg lock pkg/web/tests && mizan run pkg/web/tests`. Example:
 [examples/notes](examples/notes), a service with login, sessions, a JWT API, metrics and rate
 limits.
+
+In a C build of the example, a 12-core machine shared with other work (load about 10), two server
+threads and 32 kept connections: `/api/ping` through request id, metrics, security headers, gzip,
+body limit and CSRF, about 12,000 requests a second, against about 40,000 for the bare
+`std.http` server with the same answer. Most of the difference is the middleware copying headers
+and the four messages per request to the metrics actor.
+
+**Slow clients.** Timeouts end each slow request (408), but `max_connections` clients that send
+nothing can hold every slot for `header_timeout` at a time. Put a proxy in front of a public
+service.
