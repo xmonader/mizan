@@ -90,6 +90,12 @@ pub fn write_loop(
   ready.send(Ok(state.ledger.journal.len()))
   var usable = true
   while true {
+    // Tasks are not preempted, and `recv` returns at once while requests are waiting: without
+    // this the writer would never let the other tasks of its thread run, and some connections
+    // would wait until the load is over. (`clock.sleep` would not do: it blocks the thread.)
+    select {
+      after 1.millis => {}
+    }
     let first = match inbox.recv() {
       Some(job) => job
       None => break
