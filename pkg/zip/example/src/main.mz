@@ -1,0 +1,24 @@
+// Build an archive in memory and extract it into a fake file system: `mizan run pkg/zip/example`.
+module main
+
+import zip.archive.{ZipArchive, ZipWriter, ZipError, ZipLimits}
+import std.path.{Path}
+
+fn demo(fs: Fs, out: Out) -> Result[Unit, ZipError] {
+  var w = ZipWriter.new()
+  w.add("notes/hello.txt", data: Bytes.from_text("hello"))?
+  let archive = ZipArchive.open(w.finish())?
+  for e in archive.entries {
+    out.print_line("${e.name}: ${e.size} bytes")
+  }
+  let n = archive.extract(fs, dest: "unpacked", limits: ZipLimits.default())?
+  out.print_line("${n} file(s) extracted")
+  Ok(())
+}
+
+fn main(sys: System) {
+  match demo(Fs.fake(), out: sys.out) {
+    Ok(_) => ()
+    Err(e) => sys.out.print_line(e.message)
+  }
+}

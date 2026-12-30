@@ -1,0 +1,359 @@
+// The tests of pkg/zip: `mizan pkg lock pkg/zip/tests && mizan run pkg/zip/tests`.
+//
+// MIZAN_ZIP_DIR=<folder> reads every archive in the folder, prints what it holds and writes
+// `mizan.zip` there with the same files, to check against other tools. MIZAN_BENCH=1 reports speed.
+module main
+
+import check.{Checks}
+import fixtures.{python_zip, link_zip, zip64_zip}
+import zip.archive.{ZipArchive, ZipWriter, ZipEntry, ZipError, ZipLimits}
+import std.crypto.{Crc32}
+import std.rand.{Rng}
+import std.path.{Path}
+import std.fs.{FsError}
+
+fn b(s: String) -> Bytes = Bytes.from_text(s)
+
+fn limits() -> ZipLimits = ZipLimits.default()
+
+// The names and contents of an archive, or the first error.
+fn listing(data: Bytes) -> String {
+  match ZipArchive.open(data) {
+    Ok(z) => {
+      var out: List[String] = []
+      for e in z.entries {
+        match z.read(e, max_size: 100000000) {
+          Ok(content) => out.push("${e.name}:${content.len()}:${Crc32.hash(content)}")
+          Err(err) => out.push("${e.name}:!${err.message}")
+        }
+      }
+      out.join(" ")
+    }
+    Err(e) => "!" + e.message
+  }
+}
+
+fn item(name: String, content: String) -> String = "${name}:${b(content).len()}:${Crc32.hash(b(content))}"
+
+fn sample() -> Bytes {
+  var w = ZipWriter.new()
+  let _ = w.add_folder("docs")
+  let _ = w.add("docs/a.txt", data: b("alpha ".repeat(100)))
+  let _ = w.add_with("b.bin", data: b("b"), mode: 493, modified: (2024, 3, 4, 5, 6, 8))
+  let _ = w.add("é/empty", data: Bytes.empty())
+  w.finish()
+}
+
+fn reading(inout t: Checks) -> Unit {
+  let data = sample()
+  t.eq(
+    listing(data),
+    want: "docs/:0:0 " + item("docs/a.txt", content: "alpha ".repeat(100)) + " " + item(
+      "b.bin",
+      content: "b",
+    ) + " é/empty:0:0",
+    what: "written and read",
+  )
+  t.that(data.len() < 500, what: "deflated: ${data.len()}")
+  match ZipArchive.open(data) {
+    Ok(z) => {
+      let e = z.entry("b.bin")
+      t.eq(e.map(fn(e) => e.mode), want: Some(493), what: "mode")
+      t.eq(e.map(fn(e) => e.modified), want: Some((2024, 3, 4, 5, 6, 8)), what: "date")
+      t.eq(z.entry("docs/").map(fn(e) => e.is_dir), want: Some(true), what: "folder")
+      match z.entry("docs/a.txt") {
+        Some(a) => t.that(z.read(a, max_size: 10).is_err(), what: "max_size")
+        None => t.that(false, what: "entry")
+      }
+    }
+    Err(e) => t.that(false, what: e.message)
+  }
+  t.eq(listing(ZipWriter.new().finish()), want: "", what: "empty archive")
+  t.eq(
+    listing(python_zip()),
+    want: "d/:0:0 " + item("d/hello.txt", content: "hello ".repeat(20)) + " " + item(
+      "é.txt",
+      content: "accent",
+    ) + " " + item("big64.txt", content: "zip64 ".repeat(30)),
+    what: "from Python",
+  )
+  t.eq(
+    ZipArchive.open(python_zip()).map(fn(z) => z.comment).or(Bytes.empty()),
+    want: b("made by python"),
+    what: "comment",
+  )
+  t.eq(
+    listing(zip64_zip()),
+    want: item("one.txt", content: "first file content") + " " + item(
+      "two.txt",
+      content: "second ".repeat(10),
+    ),
+    what: "ZIP64 with data in front",
+  )
+}
+
+// Replace every occurrence of `from` by `to`, of the same length.
+fn patched(data: Bytes, from: Bytes, to: Bytes) -> Bytes {
+  var out = data
+  var i = 0
+  while i + from.len() <= out.len() {
+    if out.slice(i, i + from.len()) == from {
+      for j in 0..<to.len() {
+        out[i + j] = to[j]
+      }
+    }
+    i += 1
+  }
+  out
+}
+
+fn one(name: String, content: String) -> Bytes {
+  var w = ZipWriter.new()
+  let _ = w.add(name, data: b(content))
+  w.finish()
+}
+
+fn extracted(data: Bytes, fs: Fs, limits: ZipLimits) -> String {
+  match ZipArchive.open(data) {
+    Ok(z) => match z.extract(fs, dest: "out", limits: limits) {
+      Ok(n) => "${n} files"
+      Err(e) => "!" + e.message
+    }
+    Err(e) => "!open: " + e.message
+  }
+}
+
+fn refuses(inout t: Checks, data: Bytes, want: String, limits: ZipLimits) -> Unit {
+  let fs = Fs.fake()
+  let got = extracted(data, fs: fs, limits: limits)
+  t.that(got.starts_with("!") and got.contains(want), what: "${got}, want ${want}")
+  t.that(
+    not fs.exists(Path.from("out")) and not fs.exists(Path.from("evil")),
+    what: "nothing written for ${want}",
+  )
+}
+
+fn safety(inout t: Checks) -> Unit {
+  let fs = Fs.fake()
+  t.eq(extracted(sample(), fs: fs, limits: limits()), want: "3 files", what: "extract")
+  t.eq(
+    fs.read_text(Path.from("out/docs/a.txt")).or("?"),
+    want: "alpha ".repeat(100),
+    what: "content",
+  )
+  t.that(
+    extracted(sample(), fs: fs, limits: limits()).contains("exists already"),
+    what: "no overwriting",
+  )
+  t.eq(
+    extracted(sample(), fs: fs, limits: limits() with { overwrite: true }),
+    want: "3 files",
+    what: "overwrite",
+  )
+  for pair in [
+    ("aa/evil", "../evil"),
+    ("a/bb/evil", "a/../../x"),
+    ("aevil", "/evil"),
+    ("a_evil", "a\\evil"),
+    ("cc/evil", "c:/evil"),
+    ("evil_a", "evil/."),
+  ] {
+    var w = ZipWriter.new()
+    t.that(
+      w.add(pair.1, data: b("x")).is_err() == (pair.1 != "evil/."),
+      what: "the writer and ${pair.1}",
+    )
+    if pair.1 != "evil/." {
+      refuses(
+        inout t,
+        data: patched(one(pair.0, content: "x"), from: b(pair.0), to: b(pair.1)),
+        want: "unsafe name",
+        limits: limits(),
+      )
+    }
+  }
+  refuses(inout t, data: link_zip(), want: "symbolic link", limits: limits())
+  refuses(
+    inout t,
+    data: sample(),
+    want: "larger than allowed",
+    limits: limits() with { max_file_size: 100 },
+  )
+  refuses(
+    inout t,
+    data: sample(),
+    want: "larger than allowed",
+    limits: limits() with { max_total_size: 600 },
+  )
+  refuses(
+    inout t,
+    data: sample(),
+    want: "too many entries",
+    limits: limits() with { max_entries: 2 },
+  )
+  refuses(
+    inout t,
+    data: one("z", content: "0".repeat(3000000)),
+    want: "expands more than",
+    limits: limits(),
+  )
+  var two = ZipWriter.new()
+  let _ = two.add("same1", data: b("x"))
+  let _ = two.add("same2", data: b("y"))
+  refuses(
+    inout t,
+    data: patched(two.finish(), from: b("same2"), to: b("same1")),
+    want: "twice",
+    limits: limits(),
+  )
+  var clash = ZipWriter.new()
+  let _ = clash.add("a", data: b("x"))
+  let _ = clash.add("a/b", data: b("y"))
+  refuses(inout t, data: clash.finish(), want: "both a file and a folder", limits: limits())
+  var again = ZipWriter.new()
+  let _ = again.add("a", data: b("x"))
+  t.that(again.add("a", data: b("x")).is_err(), what: "the writer refuses a second `a`")
+}
+
+fn damaged(inout t: Checks) -> Unit {
+  let data = one(
+    "f.txt",
+    content: "content that is long enough to be worth deflating, deflating, deflating",
+  )
+  var crc = data
+  crc[14] = 1
+  var wrong = data
+  wrong[40] = wrong[40].bit_xor(255)
+  t.that(listing(wrong).contains("!"), what: "damaged data: ${listing(wrong)}")
+  // The directory's CRC is the one that counts.
+  match data.index_of(b("PK").concat(Bytes.from_list([1, 2]).or(Bytes.empty()))) {
+    Some(at) => {
+      var other = data
+      other[at + 16] = other[at + 16].bit_xor(1)
+      t.that(listing(other).contains("CRC-32"), what: listing(other))
+      // A second entry that points at the data of the first.
+      var two = ZipWriter.new()
+      let _ = two.add("a", data: b("x".repeat(50)))
+      let _ = two.add("b", data: b("x".repeat(50)))
+      var bomb = two.finish()
+      match bomb.index_of(b("PK").concat(Bytes.from_list([1, 2]).or(Bytes.empty()))) {
+        Some(first) => {
+          let second = first + 47
+          bomb[second + 42] = 0
+          bomb[second + 46] = 97
+          let header = bomb.index_of(b("PK").concat(Bytes.from_list([3, 4]).or(Bytes.empty()))).or(
+            -1,
+          )
+          t.eq(header, want: 0, what: "first header")
+          t.that(listing(bomb).contains("share data"), what: listing(bomb))
+        }
+        None => t.that(false, what: "directory")
+      }
+    }
+    None => t.that(false, what: "directory")
+  }
+  for n in 0..<data.len() {
+    t.that(ZipArchive.open(data.take(n)).is_err(), what: "cut at ${n}")
+  }
+}
+
+fn mutate(inout t: Checks, rounds: Int) -> Unit {
+  let seeds = [sample(), python_zip(), zip64_zip(), link_zip()]
+  var rng = Rng.seeded(5)
+  var opened = 0
+  for i in 0..<rounds {
+    var data = seeds[i % seeds.len()]
+    for _ in 0..<rng.int_in(1, 4) {
+      let at = rng.int_in(0, data.len() - 1)
+      // Lengths and offsets are where the trouble is.
+      let values = [0, 1, 255, 127, rng.int_in(0, 255)]
+      data[at] = values[rng.int_in(0, values.len() - 1)]
+    }
+    match ZipArchive.open(data) {
+      Ok(z) => {
+        opened += 1
+        for e in z.entries {
+          let _ = z.read(e, max_size: 100000)
+        }
+        let _ = z.extract(Fs.fake(), dest: "out", limits: limits())
+      }
+      Err(_) => ()
+    }
+  }
+  t.that(opened > rounds / 20, what: "only ${opened} of ${rounds} opened")
+}
+
+fn interop(sys: System, dir: String) -> Unit {
+  let fs = sys.fs.under(Path.from(dir))
+  var w = ZipWriter.new()
+  match fs.list_dir(Path.from(".")) {
+    Ok(names) => for name in names {
+      if name == "mizan.zip" or not name.ends_with(".zip") { continue }
+      match fs.read_bytes(Path.from(name)) {
+        Ok(data) => match ZipArchive.open(data) {
+          Ok(z) => for e in z.entries {
+            match z.read(e, max_size: 100000000) {
+              Ok(content) => {
+                sys.out.print_line("${name} ${e.name} ${content.len()} ${Crc32.hash(content)}")
+                let added = if e.is_dir {
+                  w.add_folder(e.name)
+                } else {
+                  w.add(e.name, data: content)
+                }
+                match added {
+                  Ok(_) => ()
+                  Err(err) => sys.out.print_line(err.message)
+                }
+              }
+              Err(err) => sys.out.print_line(err.message)
+            }
+          }
+          Err(err) => sys.out.print_line("${name}: ${err.message}")
+        }
+        Err(err) => sys.out.print_line(err.message())
+      }
+    }
+    Err(e) => sys.out.print_line(e.message())
+  }
+  let wrote = fs.write_bytes(Path.from("mizan.zip"), w.finish())
+}
+
+fn bench(sys: System) -> Unit {
+  var parts: List[String] = []
+  for i in 0..<20000 {
+    parts.push("line ${i} of a file with ${i * 7919 % 10007} things in it\n")
+  }
+  let text = b(parts.join(""))
+  var w = ZipWriter.new()
+  let start = sys.clock.ticks()
+  for i in 0..<4 {
+    let _ = w.add("f${i}", data: text)
+  }
+  let data = w.finish()
+  let wrote = sys.clock.ticks().sub(start).to_millis().max(1)
+  let begin = sys.clock.ticks()
+  let _ = listing(data)
+  let read = sys.clock.ticks().sub(begin).to_millis().max(1)
+  sys.out.print_line(
+    "wrote ${4 * text.len()} bytes at ${4 * text.len() / 1000 / wrote} MB/s, read at ${4 * text.len() / 1000 / read} MB/s",
+  )
+}
+
+fn main(sys: System) {
+  match sys.env.get("MIZAN_ZIP_DIR") {
+    Some(dir) => {
+      interop(sys, dir: dir)
+      return
+    }
+    None => ()
+  }
+  var t = Checks.new(sys.out)
+  reading(inout t)
+  safety(inout t)
+  damaged(inout t)
+  t.done("zip")
+  var m = Checks.new(sys.out)
+  mutate(inout m, rounds: 4000)
+  m.done("mutations")
+  if sys.env.get("MIZAN_BENCH").is_some() { bench(sys) }
+}

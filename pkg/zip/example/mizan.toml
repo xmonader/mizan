@@ -1,0 +1,6 @@
+[package]
+name = "zip_example"
+version = "0.1.0"
+
+[dependencies]
+zip = { path = "..", allow = ["Fs"] }

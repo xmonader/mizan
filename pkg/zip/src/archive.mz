@@ -1,0 +1,525 @@
+// Zip archives over `Bytes`: reading (stored and deflate, ZIP64), writing, and safe extraction.
+//
+// Opening checks the whole directory, including that no two entries share bytes, so that a small
+// archive cannot stand for a huge one. Every read is bounded by a size the caller can see and
+// verified with the CRC-32.
+module archive
+
+import std.compress.{Deflate, CompressError}
+import std.crypto.{Crc32}
+import std.fs.{FsError}
+import std.path.{Path}
+
+pub record ZipError {
+  message: String
+}
+
+pub record ZipEntry {
+  // As stored: `/` separates, a directory ends with one.
+  name: String
+  size: Int
+  compressed_size: Int
+  // 0 stored, 8 deflate; others are listed but cannot be read.
+  method: Int
+  crc: Int
+  is_dir: Bool
+  is_symlink: Bool
+  encrypted: Bool
+  // The Unix permission bits, 0 when the archive has none.
+  mode: Int
+  // MS-DOS date and time, as `(year, month, day, hour, minute, second)`.
+  modified: (Int, Int, Int, Int, Int, Int)
+  // Where the entry's data starts.
+  data_at: Int
+}
+
+pub record ZipArchive {
+  data: Bytes
+  entries: List[ZipEntry]
+  comment: Bytes
+}
+
+// Bounds for `extract`. `max_ratio` is the most that an archive may grow, checked once the output
+// passes 1 MiB.
+pub record ZipLimits {
+  max_entries: Int
+  max_file_size: Int
+  max_total_size: Int
+  max_ratio: Int
+  overwrite: Bool
+}
+
+record ZipItem {
+  name: String
+  crc: Int
+  method: Int
+  size: Int
+  packed: Int
+  offset: Int
+  mode: Int
+  date: Int
+  time: Int
+}
+
+pub record ZipWriter {
+  out: Bytes
+  items: List[ZipItem]
+  names: Set[String]
+}
+
+record Directory {
+  count: Int
+  size: Int
+  // As recorded, before correcting for data in front of the archive.
+  offset: Int
+  // Where the directory ends in the file.
+  end: Int
+  comment: Bytes
+}
+
+fn bad(message: String) -> ZipError = ZipError(message: message)
+
+fn u16(data: Bytes, at: Int) -> Result[Int, ZipError] = match data.u16_le(at) {
+  Some(v) => Ok(v)
+  None => Err(bad("the archive is cut short"))
+}
+
+fn u32(data: Bytes, at: Int) -> Result[Int, ZipError] = match data.u32_le(at) {
+  Some(v) => Ok(v)
+  None => Err(bad("the archive is cut short"))
+}
+
+fn u64(data: Bytes, at: Int) -> Result[Int, ZipError] {
+  match data.i64_le(at) {
+    Some(v) => {
+      // No size or offset in memory comes near this, and sums of two cannot overflow.
+      if v < 0 or v > 1099511627776 { return Err(bad("a size or offset is out of range")) }
+      Ok(v)
+    }
+    None => Err(bad("the archive is cut short"))
+  }
+}
+
+fn slice(data: Bytes, at: Int, length: Int) -> Result[Bytes, ZipError] {
+  if at < 0 or length < 0 or length > data.len() - at {
+    return Err(bad("the archive is cut short"))
+  }
+  Ok(data.slice(at, at + length))
+}
+
+// The code points of the upper half of code page 437.
+fn cp437() -> String = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ "
+
+fn decode_name(raw: Bytes, utf8: Bool) -> Result[String, ZipError] {
+  match raw.to_text() {
+    Ok(s) => Ok(s)
+    Err(_) => {
+      if utf8 { return Err(bad("a name is not UTF-8")) }
+      let high = cp437().codes()
+      var out: List[Int] = []
+      for b in raw {
+        out.push(if b < 128 { b } else { high[b - 128] })
+      }
+      Ok(String.from_codes(out))
+    }
+  }
+}
+
+// The end of central directory record, and its ZIP64 form when there is one.
+fn find_directory(data: Bytes) -> Result[Directory, ZipError] {
+  var at = data.len() - 22
+  let lowest = (data.len() - 22 - 65535).max(0)
+  while at >= lowest {
+    if data[at] == 80 and data[at + 1] == 75 and data[at + 2] == 5 and data[at + 3] == 6 {
+      let comment = u16(data, at: at + 20)?
+      if at + 22 + comment == data.len() { break }
+    }
+    at -= 1
+  }
+  if at < lowest { return Err(bad("not a zip archive: no end of central directory")) }
+  if u16(data, at: at + 4)? != 0 and u16(data, at: at + 4)? != 65535 {
+    return Err(bad("archives split over several disks are not read"))
+  }
+  var d = Directory(
+    count: u16(data, at: at + 10)?,
+    size: u32(data, at: at + 12)?,
+    offset: u32(data, at: at + 16)?,
+    end: at,
+    comment: data.slice(at + 22, data.len()),
+  )
+  if at >= 20 and u32(data, at: at - 20)? == 117853008 {
+    // The record is normally just before the locator; the offset in the locator counts from the
+    // start of the archive, which need not be the start of the file.
+    var z = at - 20 - 56
+    if z < 0 or u32(data, at: z)? != 101075792 { z = u64(data, at: at - 12)? }
+    if u32(data, at: z)? != 101075792 { return Err(bad("damaged ZIP64 end record")) }
+    d.count = u64(data, at: z + 32)?
+    d.size = u64(data, at: z + 40)?
+    d.offset = u64(data, at: z + 48)?
+    d.end = z
+  }
+  Ok(d)
+}
+
+// The values that the ZIP64 extra field holds for the fields that are all ones, in order.
+fn zip64(extra: Bytes, values: List[Int]) -> Result[List[Int], ZipError] {
+  var out = values
+  var at = 0
+  while at + 4 <= extra.len() {
+    let id = u16(extra, at: at)?
+    let length = u16(extra, at: at + 2)?
+    if id == 1 {
+      var p = at + 4
+      for i in 0..<out.len() {
+        if out[i] != 4294967295 { continue }
+        if p + 8 > at + 4 + length { return Err(bad("damaged ZIP64 extra field")) }
+        out[i] = u64(extra, at: p)?
+        p += 8
+      }
+      return Ok(out)
+    }
+    at += 4 + length
+  }
+  if out.any(fn(v) => v == 4294967295) { return Err(bad("a ZIP64 extra field is missing")) }
+  Ok(out)
+}
+
+fn dos_time(date: Int, time: Int) -> (Int, Int, Int, Int, Int, Int) {
+  (
+    1980 + date.shift_right(9),
+    date.shift_right(5).bit_and(15),
+    date.bit_and(31),
+    time.shift_right(11),
+    time.shift_right(5).bit_and(63),
+    time.bit_and(31) * 2,
+  )
+}
+
+// The entry at `at` of the directory, and the offset of the next one.
+fn read_entry(data: Bytes, at: Int, base: Int, limit: Int) -> Result[(ZipEntry, Int, Int), ZipError] {
+  if at + 46 > limit or u32(data, at: at)? != 33639248 {
+    return Err(bad("damaged central directory"))
+  }
+  let made_by = u16(data, at: at + 4)?
+  let flags = u16(data, at: at + 8)?
+  let method = u16(data, at: at + 10)?
+  let name_length = u16(data, at: at + 28)?
+  let extra_length = u16(data, at: at + 30)?
+  let comment_length = u16(data, at: at + 32)?
+  let next = at + 46 + name_length + extra_length + comment_length
+  if next > limit { return Err(bad("damaged central directory")) }
+  let raw = slice(data, at: at + 46, length: name_length)?
+  let extra = slice(data, at: at + 46 + name_length, length: extra_length)?
+  let sizes = zip64(
+    extra,
+    values: [u32(data, at: at + 24)?, u32(data, at: at + 20)?, u32(data, at: at + 42)?],
+  )?
+  let name = decode_name(raw, utf8: flags.bit_and(2048) != 0)?
+  let header = base + sizes[2]
+  if header < 0 or header + 30 > at or u32(data, at: header)? != 67324752 {
+    return Err(bad("`${name}` has no local header"))
+  }
+  let local_name = u16(data, at: header + 26)?
+  let data_at = header + 30 + local_name + u16(data, at: header + 28)?
+  if slice(data, at: header + 30, length: local_name)? != raw {
+    return Err(bad("`${name}` has another name in its local header"))
+  }
+  if data_at > base + limit or sizes[1] > at - data_at {
+    return Err(bad("the data of `${name}` lies outside the archive"))
+  }
+  let mode = if made_by.shift_right(8) == 3 { u32(data, at: at + 38)?.shift_right(16) } else { 0 }
+  let kind = mode.bit_and(61440)
+  let entry = ZipEntry(
+    name: name,
+    size: sizes[0],
+    compressed_size: sizes[1],
+    method: method,
+    crc: u32(data, at: at + 16)?,
+    is_dir: name.ends_with("/"),
+    is_symlink: kind == 40960,
+    encrypted: flags.bit_and(1) != 0,
+    mode: mode.bit_and(4095),
+    modified: dos_time(u16(data, at: at + 14)?, time: u16(data, at: at + 12)?),
+    data_at: data_at,
+  )
+  Ok((entry, next, header))
+}
+
+// ---- names ----
+
+// The components of a name that stays inside the folder it is extracted to.
+fn safe_parts(name: String) -> Result[List[String], ZipError] {
+  let unsafe_name = bad("unsafe name `${name}`")
+  if name == "" or name.starts_with("/") or name.contains("\\") or name.contains(0.to_char()) {
+    return Err(unsafe_name)
+  }
+  var parts: List[String] = []
+  for part in name.split("/") {
+    if part == ".." { return Err(unsafe_name) }
+    if part != "" and part != "." { parts.push(part) }
+  }
+  if parts.is_empty() or parts[0].len() >= 2 and parts[0].slice(1, 2) == ":" {
+    return Err(unsafe_name)
+  }
+  Ok(parts)
+}
+
+// ---- writing ----
+
+fn put_header(inout out: Bytes, item: ZipItem, central: Bool) -> Unit {
+  if central {
+    out.push_u32_le(33639248)
+    // Made by Unix, version 2.0.
+    out.push_u16_le(788)
+  } else {
+    out.push_u32_le(67324752)
+  }
+  out.push_u16_le(20)
+  out.push_u16_le(2048)
+  out.push_u16_le(item.method)
+  out.push_u16_le(item.time)
+  out.push_u16_le(item.date)
+  out.push_u32_le(item.crc)
+  out.push_u32_le(item.packed)
+  out.push_u32_le(item.size)
+  let name = Bytes.from_text(item.name)
+  out.push_u16_le(name.len())
+  out.push_u16_le(0)
+  if central {
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    let kind = if item.name.ends_with("/") { 16384 } else { 32768 }
+    out.push_u32_le((kind + item.mode) * 65536)
+    out.push_u32_le(item.offset)
+  }
+  out.append(name)
+}
+
+fn add_item(
+  inout w: ZipWriter,
+  name: String,
+  body: Bytes,
+  method: Int,
+  crc: Int,
+  size: Int,
+  mode: Int,
+  modified: (Int, Int, Int, Int, Int, Int),
+) -> Result[Unit, ZipError] {
+  let _ = safe_parts(name)?
+  let (year, month, day, hour, minute, second) = modified
+  if year < 1980 or year > 2107 or month < 1 or month > 12 or day < 1 or day > 31 or hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59 {
+    return Err(bad("a zip date lies between 1980 and 2107"))
+  }
+  if Bytes.from_text(name).len() > 65535 { return Err(bad("the name is too long")) }
+  if w.items.len() >= 65534 or size >= 4294967295 or w.out.len() + body.len() >= 4294967000 {
+    return Err(bad("too large for an archive without ZIP64, which is not written"))
+  }
+  if not w.names.insert(name) { return Err(bad("`${name}` is in the archive already")) }
+  let item = ZipItem(
+    name: name,
+    crc: crc,
+    method: method,
+    size: size,
+    packed: body.len(),
+    offset: w.out.len(),
+    mode: mode,
+    date: (year - 1980) * 512 + month * 32 + day,
+    time: hour * 2048 + minute * 32 + second / 2,
+  )
+  put_header(inout w.out, item: item, central: false)
+  w.out.append(body)
+  w.items.push(item)
+  Ok(())
+}
+
+impl ZipLimits {
+  pub fn default() -> ZipLimits = ZipLimits(
+    max_entries: 10000,
+    max_file_size: 268435456,
+    max_total_size: 1073741824,
+    max_ratio: 200,
+    overwrite: false,
+  )
+}
+
+impl ZipArchive {
+  pub fn open(data: Bytes) -> Result[ZipArchive, ZipError] {
+    let d = find_directory(data)?
+    let base = d.end - d.size - d.offset
+    if base < 0 or d.size > d.end { return Err(bad("damaged end of central directory")) }
+    if d.count > d.size / 46 { return Err(bad("the directory is too small for its entries")) }
+    var entries: List[ZipEntry] = []
+    var spans: List[(Int, Int)] = []
+    var at = base + d.offset
+    for _ in 0..<d.count {
+      let (entry, next, header) = read_entry(data, at: at, base: base, limit: d.end)?
+      spans.push((header, entry.data_at + entry.compressed_size))
+      entries.push(entry)
+      at = next
+    }
+    if at != d.end { return Err(bad("the directory holds more than its entry count")) }
+    var free = 0
+    for span in spans.sorted() {
+      if span.0 < free { return Err(bad("two entries share data")) }
+      free = span.1
+    }
+    if free > base + d.offset { return Err(bad("an entry reaches into the directory")) }
+    Ok(ZipArchive(data: data, entries: entries, comment: d.comment))
+  }
+
+  pub fn entry(self, name: String) -> Option[ZipEntry] = self.entries.find(fn(e) => e.name == name)
+
+  // The content of an entry, at most `max_size` bytes, checked against its size and CRC-32.
+  pub fn read(self, entry: ZipEntry, max_size: Int) -> Result[Bytes, ZipError]
+    requires max_size >= 0
+  {
+    if entry.encrypted { return Err(bad("`${entry.name}` is encrypted")) }
+    if entry.size > max_size { return Err(bad("`${entry.name}` is larger than allowed")) }
+    let packed = slice(self.data, at: entry.data_at, length: entry.compressed_size)?
+    var out = packed
+    if entry.method == 8 {
+      match Deflate.decompress(packed, max_size: entry.size) {
+        Ok(b) => { out = b }
+        Err(e) => return Err(bad("`${entry.name}`: ${e.message}"))
+      }
+    } else if entry.method != 0 {
+      return Err(bad("`${entry.name}` uses compression method ${entry.method}"))
+    }
+    if out.len() != entry.size { return Err(bad("`${entry.name}` does not have its stated size")) }
+    if Crc32.hash(out) != entry.crc { return Err(bad("`${entry.name}` fails its CRC-32")) }
+    Ok(out)
+  }
+
+  // Write every entry below `dest`. Names, kinds and sizes of all entries are checked before
+  // anything is written. Links are refused. The number of files written is returned.
+  pub fn extract(self, fs: Fs, dest: String, limits: ZipLimits) -> Result[Int, ZipError] {
+    if self.entries.len() > limits.max_entries { return Err(bad("too many entries")) }
+    var total = 0
+    var files: Set[String] = Set.empty()
+    var folders: Set[String] = Set.empty()
+    var targets: List[String] = []
+    for e in self.entries {
+      let parts = safe_parts(e.name)?
+      if e.is_symlink { return Err(bad("`${e.name}` is a symbolic link")) }
+      if e.encrypted or e.method != 0 and e.method != 8 {
+        return Err(bad("`${e.name}` cannot be read"))
+      }
+      if e.size > limits.max_file_size or e.size > limits.max_total_size - total {
+        return Err(bad("the content is larger than allowed"))
+      }
+      total += e.size
+      if total > 1048576 and total / limits.max_ratio.max(1) > self.data.len() {
+        return Err(bad("the archive expands more than ${limits.max_ratio} times"))
+      }
+      var path = ""
+      for i in 0..<parts.len() - 1 {
+        path = if i == 0 { parts[0] } else { path + "/" + parts[i] }
+        folders.insert(path)
+      }
+      let target = parts.join("/")
+      if e.is_dir {
+        folders.insert(target)
+      } else if not files.insert(target) {
+        return Err(bad("`${target}` appears twice"))
+      }
+      targets.push(target)
+    }
+    for f in folders.to_list() {
+      if files.contains(f) { return Err(bad("`${f}` is both a file and a folder")) }
+    }
+    disk(fs.create_dir_all(Path.from(dest)))?
+    let root = fs.under(Path.from(dest))
+    var written = 0
+    for i in 0..<self.entries.len() {
+      let e = self.entries[i]
+      let target = Path.from(targets[i])
+      if e.is_dir {
+        disk(root.create_dir_all(target))?
+        continue
+      }
+      let content = self.read(e, max_size: limits.max_file_size)?
+      let parts = targets[i].split("/")
+      if parts.len() > 1 {
+        disk(root.create_dir_all(Path.from(parts.slice(0, parts.len() - 1).join("/"))))?
+      }
+      if not limits.overwrite and root.exists(target) {
+        return Err(bad("`${targets[i]}` exists already"))
+      }
+      disk(root.write_bytes(target, content))?
+      written += 1
+    }
+    Ok(written)
+  }
+}
+
+fn disk(r: Result[Unit, FsError]) -> Result[Unit, ZipError] = match r {
+  Ok(_) => Ok(())
+  Err(e) => Err(bad(e.message()))
+}
+
+impl ZipWriter {
+  pub fn new() -> ZipWriter = ZipWriter(out: Bytes.empty(), items: [], names: Set.empty())
+
+  // A file, deflated unless that would not make it smaller, dated 1980-01-01, mode 644.
+  pub fn add(inout self, name: String, data: Bytes) -> Result[Unit, ZipError] = self.add_with(
+    name,
+    data: data,
+    mode: 420,
+    modified: (1980, 1, 1, 0, 0, 0),
+  )
+
+  pub fn add_with(
+    inout self,
+    name: String,
+    data: Bytes,
+    mode: Int,
+    modified: (Int, Int, Int, Int, Int, Int),
+  ) -> Result[Unit, ZipError]
+    requires mode >= 0 and mode <= 4095
+  {
+    if name.ends_with("/") { return Err(bad("a file name cannot end with `/`")) }
+    let packed = Deflate.compress(data)
+    let smaller = packed.len() < data.len()
+    add_item(
+      inout self,
+      name: name,
+      body: if smaller { packed } else { data },
+      method: if smaller { 8 } else { 0 },
+      crc: Crc32.hash(data),
+      size: data.len(),
+      mode: mode,
+      modified: modified,
+    )
+  }
+
+  pub fn add_folder(inout self, name: String) -> Result[Unit, ZipError] = add_item(
+    inout self,
+    name: if name.ends_with("/") { name } else { name + "/" },
+    body: Bytes.empty(),
+    method: 0,
+    crc: 0,
+    size: 0,
+    mode: 493,
+    modified: (1980, 1, 1, 0, 0, 0),
+  )
+
+  // The archive. The writer can still be added to afterwards.
+  pub fn finish(self) -> Bytes {
+    var out = self.out
+    let start = out.len()
+    for item in self.items {
+      put_header(inout out, item: item, central: true)
+    }
+    let size = out.len() - start
+    out.push_u32_le(101010256)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u16_le(self.items.len())
+    out.push_u16_le(self.items.len())
+    out.push_u32_le(size)
+    out.push_u32_le(start)
+    out.push_u16_le(0)
+    out
+  }
+}
