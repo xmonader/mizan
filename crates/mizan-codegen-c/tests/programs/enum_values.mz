@@ -1,0 +1,219 @@
+// Variants with one field are held without an object (runtime.c, `MZ_INL`); nested ones and
+// variants with more fields are objects. Both forms must behave as one kind of value.
+@derive(Ord)
+enum Shape {
+  Empty
+  Dot(at: Int)
+  Label(text: String)
+  Many(items: List[Int])
+  Pair(a: Int, b: String)
+  Boxed(inner: Shape)
+  Real(x: Float64)
+  Big(n: UInt64)
+  Flag(up: Bool)
+  Nothing(u: Unit)
+}
+
+record Holder {
+  one: Option[Int]
+  two: Option[Option[String]]
+  r: Result[List[Int], String]
+  s: Shape
+}
+
+trait Named {
+  fn name(self) -> String
+}
+
+impl Named for Shape {
+  fn name(self) -> String = "shape ${self}"
+}
+
+fn wrap[T](x: T) -> Option[Option[T]] = Some(Some(x))
+
+fn unwrap_all[T](x: Option[Option[T]], other: T) -> T = x.or(Some(other)).or(other)
+
+fn shapes() -> List[Shape] = [
+  Empty,
+  Dot(at: 3),
+  Dot(at: -9223372036854775807 - 1),
+  Label(text: "hi"),
+  Label(text: ""),
+  Many(items: [3, 1, 2]),
+  Pair(a: 1, b: "x"),
+  Boxed(inner: Dot(at: 1)),
+  Boxed(inner: Boxed(inner: Boxed(inner: Label(text: "deep")))),
+  Real(x: 0.0 / 0.0),
+  Real(x: -0.0),
+  Real(x: 1.5),
+  Big(n: 18446744073709551615),
+  Flag(up: true),
+  Flag(up: false),
+  Nothing(u: ()),
+]
+
+fn describe(s: Shape) -> String = match s {
+  Empty => "empty"
+  Dot(at: 0) => "origin"
+  Dot(at: at) if at < 0 => "negative ${at}"
+  Dot(at: at) => "dot ${at}"
+  Label(text: "") => "blank"
+  Label(text: t) => "label ${t}"
+  Many(items: xs) => "many ${xs.len()}"
+  Pair(a: a, b: b) => "pair ${a} ${b}"
+  Boxed(inner: Dot(at: at)) => "boxed dot ${at}"
+  Boxed(inner: inner) => "boxed ${describe(inner)}"
+  Real(x: x) => "real ${x}"
+  Big(n: n) => "big ${n}"
+  Flag(up: true) => "yes"
+  Flag(up: _) => "no"
+  Nothing(u: _) => "nothing"
+}
+
+fn grow(inout h: Holder) {
+  match h.r {
+    Ok(xs) => {
+      var ys = xs
+      ys.push(ys.len())
+      h.r = Ok(ys)
+    }
+    Err(e) => { h.r = Err(e + "!") }
+  }
+  match h.s {
+    Many(items: xs) => {
+      var ys = xs
+      ys.push(9)
+      h.s = Many(items: ys)
+    }
+    Label(text: t) => { h.s = Label(text: t + "?") }
+    other => { h.s = Boxed(inner: other) }
+  }
+}
+
+fn half(n: Int) -> Result[Int, String] = if n % 2 == 0 { Ok(n / 2) } else { Err("odd ${n}") }
+
+fn quarter(n: Int) -> Result[Int, String] = half(half(n)?)
+
+fn first_even(xs: List[Int]) -> Option[Int] {
+  for x in xs {
+    if x % 2 == 0 {
+      return Some(x)
+    }
+  }
+  None
+}
+
+fn second(xs: List[Int]) -> Option[Int] {
+  let a = first_even(xs)?
+  Some(a + first_even(xs.skip(1))?)
+}
+
+fn boom(xs: List[Shape], i: Int) -> Int {
+  let kept = Label(text: "kept ${i}")
+  let more: Result[List[Shape], String] = Ok([kept, xs[i % xs.len()]])
+  [1, 2][i] + describe(kept).len() + more.map(fn(m) => m.len()).or(0)
+}
+
+fn main(sys: System) {
+  let out = sys.out
+  let all = shapes()
+  for s in all {
+    out.print_line("${s} | ${describe(s)}")
+  }
+  let order = all.sorted()
+  out.print_line("${order}")
+  var eq = ""
+  for a in all {
+    var n = 0
+    for b in all {
+      if a == b { n += 1 }
+    }
+    eq += "${n}"
+  }
+  out.print_line(eq)
+  var counts: Map[Shape, Int] = Map.empty()
+  for s in all.concat(all) {
+    counts[s] = counts.get(s).or(0) + 1
+  }
+  out.print_line("${counts}")
+  out.print_line("${all.to_set().len()} ${all.contains(Label(text: "hi"))} ${all.index_of(Flag(up: true))}")
+
+  let opts: List[Option[Option[Int]]] = [None, Some(None), Some(Some(1)), Some(Some(0)), wrap(5)]
+  out.print_line("${opts} ${opts.sorted()}")
+  for o in opts {
+    out.print_line("${unwrap_all(o, other: 7)} ${o.is_some()} ${o == Some(Some(1))} ${o.map(fn(x) => x.is_none())}")
+  }
+  let strs = wrap("s" + "t")
+  out.print_line("${strs} ${unwrap_all(strs, other: "")} ${wrap(wrap([1]))}")
+  let rs: List[Result[Option[Int], Option[String]]] = [Ok(None), Ok(Some(3)), Err(None), Err(Some("e"))]
+  out.print_line("${rs.sorted()} ${rs.map(fn(r) => r.ok())} ${rs.map(fn(r) => r.map_err(fn(e) => e.or("-")))}")
+  out.print_line("${rs[3].ok()} ${Some(1).ok_or("z")} ${quarter(12)} ${quarter(6)} ${quarter(3)}")
+  out.print_line("${second([1, 2, 3, 4])} ${second([1, 2])} ${second([])}")
+
+  var h = Holder(one: Some(1), two: wrap("a"), r: Ok([1]), s: Many(items: [1]))
+  let before = h
+  grow(inout h)
+  grow(inout h)
+  out.print_line("${before}")
+  out.print_line("${h} ${h == before}")
+  var k = Holder(one: None, two: Some(None), r: Err("bad"), s: Label(text: "l" + "m"))
+  let k2 = k
+  grow(inout k)
+  k = k with { s: Dot(at: 2) }
+  grow(inout k)
+  out.print_line("${k2} ${k}")
+
+  var list = [Some([1, 2]), None]
+  let copy = list
+  match list[0] {
+    Some(xs) => {
+      var ys = xs
+      ys[0] = 100
+      list[0] = Some(ys)
+      list.push(Some(xs))
+    }
+    None => ()
+  }
+  out.print_line("${list} ${copy}")
+
+  let dyns: List[dyn Named] = [Dot(at: 1), Label(text: "d"), Boxed(inner: Empty)]
+  for d in dyns {
+    out.print_line(d.name())
+  }
+  let make = [fn(x: Int) => Dot(at: x), fn(x: Int) => Boxed(inner: Dot(at: x))]
+  out.print_line("${make.map(fn(f) => f(4))}")
+
+  let _ = scope(deadline: none) { s =>
+    let (tx, rx) = channel[Shape](capacity: 4)
+    let reader = s.spawn(fn() {
+      var seen: List[String] = []
+      for _ in 0..<16 {
+        match rx.recv() {
+          Some(x) => { seen.push("${x}") }
+          None => ()
+        }
+      }
+      seen
+    })
+    let _ = s.spawn(fn() {
+      for x in shapes() {
+        tx.send(x)
+      }
+    })
+    out.print_line("${reader.join()}")
+  }
+  let _ = scope(deadline: none) { s =>
+    let tasks = [0, 1, 2, 3].map(fn(i) => s.spawn_isolated(fn() => boom(all, i: i)))
+    for t in tasks {
+      out.print_line("${t.join()}")
+    }
+    let a = s.spawn(fn() => wrap(Label(text: "task")))
+    out.print_line("${a.join()}")
+  }
+  out.print_line("${order.map(fn(x) => describe(x)).len()}")
+  let labels = ["a", "b", "c"].map(fn(x) => Label(text: x + x))
+  let _ = scope(deadline: none) { s =>
+    out.print_line("${s.par_map(labels, fn(x) => Boxed(inner: x))}")
+    out.print_line("${s.par_map(labels, fn(x) => Some(x))}")
+  }
+}

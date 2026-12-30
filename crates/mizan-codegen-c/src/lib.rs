@@ -18,6 +18,15 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
+/// The variants with one field that the runtime itself defines, first in `mz_dtab`.
+pub const MZ_BUILTIN_DESCS: [&str; 3] = ["&MZ_D_SOME", "&MZ_D_OK", "&MZ_D_ERR"];
+
+/// `mz_dtab`: the descriptors of the variants with one field, from 1.
+pub fn dtab(singles: &[String]) -> String {
+    let all: Vec<&str> = MZ_BUILTIN_DESCS.iter().copied().chain(singles.iter().map(String::as_str)).collect();
+    format!("const MzDesc *const mz_dtab[] = {{NULL, {}}};\n", all.join(", "))
+}
+
 /// The C runtime prepended to every generated program.
 pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("os.c"), include_str!("file.c"), include_str!("crypto.c"));
 
@@ -588,6 +597,8 @@ struct Gen<'a> {
     variants: HashMap<(String, String), Vec<String>>,
     fids: HashMap<String, usize>,
     fnames: Vec<String>,
+    /// The descriptors of the variants with one field, for `mz_dtab`.
+    singles: Vec<String>,
     vids: HashMap<String, usize>,
     /// Constants with a function that keeps their value (`kept_const`).
     consts: std::collections::HashSet<String>,
@@ -806,6 +817,7 @@ impl<'a> Gen<'a> {
             variants: HashMap::new(),
             fids: HashMap::new(),
             fnames: Vec::new(),
+            singles: Vec::new(),
             vids: HashMap::new(),
             consts: Default::default(),
             sites: HashMap::new(),
@@ -965,9 +977,16 @@ impl<'a> Gen<'a> {
             let _ = writeln!(self.descs_c, "static const char *const {var}_n[] = {{{}}};", names.join(", "));
             (format!("{var}_f"), format!("{var}_n"))
         };
+        // A variant with one field may be held without an object (`runtime.c`, `MZ_INL`).
+        let ix = if ename.is_some() && fields.len() == 1 {
+            self.singles.push(format!("&{var}"));
+            self.singles.len() + MZ_BUILTIN_DESCS.len()
+        } else {
+            0
+        };
         let _ = writeln!(
             self.descs_c,
-            "static const MzDesc {var} = {{{}, {}, {vid}, {}, {f}, {n}, {}, {}}};",
+            "static const MzDesc {var} = {{{}, {}, {vid}, {}, {f}, {n}, {}, {}, {ix}}};",
             cstr(name),
             ename.map(cstr).unwrap_or_else(|| "NULL".into()),
             fields.len(),
@@ -1414,6 +1433,7 @@ impl<'a> Gen<'a> {
         let _ = writeln!(o, "const char *const mz_fnames[] = {{{}}};", names.join(", "));
         o.push_str(&self.protos);
         o.push_str(&self.descs_c);
+        o.push_str(&dtab(&self.singles));
         o.push_str(&self.sites_c);
         let _ = writeln!(o, "static V mz_k[{}];", self.kstrs_v.len().max(1));
         o.push_str(&self.globals);
@@ -1998,11 +2018,11 @@ impl<'a> Gen<'a> {
                 let site = self.site(e.span);
                 let r = self.ret_to(&v.c);
                 let fix = match conv {
-                    Some(c) => format!("{{ V ex = mz_dup(AGG({0})->f[0]); mz_drop({0}); {0} = mz_err({1}); }} ", v.c, self.call_expr(&c, &["ex".into()], &site)),
+                    Some(c) => format!("{{ V ex = mz_dup(mz_vf({0}, 0)); mz_drop({0}); {0} = mz_err({1}); }} ", v.c, self.call_expr(&c, &["ex".into()], &site)),
                     None => String::new(),
                 };
                 self.emit(&format!(
-                    "if (mz_try_good({0}, {site})) {{ {t} = mz_dup(AGG({0})->f[0]); mz_drop({0}); }} else {{ {fix}{r} }}",
+                    "if (mz_try_good({0}, {site})) {{ {t} = mz_dup(mz_vf({0}, 0)); mz_drop({0}); }} else {{ {fix}{r} }}",
                     v.c
                 ));
                 self.result(e, t)
@@ -2736,7 +2756,7 @@ impl<'a> Gen<'a> {
             }
             PatKind::Variant { fields, positional, .. } => {
                 for (i, sp) in positional.iter().enumerate() {
-                    self.bind_pat(sp, &format!("AGG({src})->f[{i}]"));
+                    self.bind_pat(sp, &format!("mz_vf({src}, {i})"));
                 }
                 for pf in fields {
                     let fid = self.fid(&pf.name);
@@ -2765,10 +2785,10 @@ impl<'a> Gen<'a> {
             }
             PatKind::Variant { name, fields, positional, .. } => {
                 let vid = self.vid(name);
-                let mut c = vec![format!("{src}.t == T_VAR && AGG({src})->d->vid == {vid}")];
+                let mut c = vec![format!("mz_is_var({src}, {vid})")];
                 for (i, sp) in positional.iter().enumerate() {
                     c.push(format!("mz_var_has_at({src}, {i})"));
-                    c.push(self.pat_cond(sp, &format!("AGG({src})->f[{i}]")));
+                    c.push(self.pat_cond(sp, &format!("mz_vf({src}, {i})")));
                 }
                 for pf in fields {
                     let fid = self.fid(&pf.name);

@@ -416,6 +416,7 @@ static void mz_stack_free(char *p) { free(p); }
 /* `v` and its buffers leave the running region's list (an object made elsewhere is on none). */
 static void mz_detach1(void *p) { if (MZ_TRACKED(p)) mz_unlink(MZ_BLK(p)); }
 static void mz_detach(V v) {
+    v.t &= 255;
     mz_detach1(v.u.o);
     switch (v.t) {
     case T_LIST: case T_TUPLE: case T_ARGS: if (VEC(v)->a != MZ_INLINE_A(VEC(v))) mz_detach1(VEC(v)->a); break;
@@ -432,6 +433,7 @@ static void mz_share_child(V c) { mz_share(c); mz_give(c); }
  * object already shared has shared children. */
 static void mz_share(V v) {
     if (!ISHEAP(v)) return;
+    v.t &= 255;
     MzObj *o = v.u.o;
     int64_t rc = MZ_RC_LOAD(o);
     if (rc < 0 || rc >= MZ_SHARED) return;
@@ -455,6 +457,7 @@ static void mz_cross(V v) { mz_share(v); }
  * for all, the other uses its own once. Nobody waits, so an initializer can do anything. */
 static void mz_freeze(V v) { /* uncounted from now on, as a literal is */
     if (!ISHEAP(v)) return;
+    v.t &= 255;
     MzObj *o = v.u.o;
     int64_t rc = MZ_RC_LOAD(o);
     if (rc < 0) return;
@@ -1135,7 +1138,7 @@ static MZ_NORET void mz_unstarted(MzTask *t, int why) {
 static int mz_holds_nothing(MzTask *t) {
     MzFn *f = t->fn.t == T_FUNC ? (MzFn *)t->fn.u.o : NULL;
     for (int i = 0; f && i < f->n; i++) {
-        int k = f->env[i].t;
+        int k = MZ_KIND(f->env[i]);
         if (k == T_REC || k == T_VAR || k == T_TUPLE || k == T_LIST) return 0;
     }
     return 1;
@@ -1302,9 +1305,9 @@ static V mz_c_smap(V r, V xs, V f, const char *site, int res) {
         V a[1] = {xs.t == T_LIST ? mz_dup(VEC(xs)->a[i]) : mz_int(RNG(xs)->lo + i)};
         V v = mz_call(f, a, site);
         mz_scope_check(sc, site);
-        if (res && v.t == T_VAR) {
-            if (AGG(v)->d->vid == VID_ERR) { mz_drop(mz_obj(T_LIST, o)); return v; }
-            mz_vec_push(o, mz_dup(AGG(v)->f[0]));
+        if (res && MZ_KIND(v) == T_VAR) {
+            if (mz_vd(v)->vid == VID_ERR) { mz_drop(mz_obj(T_LIST, o)); return v; }
+            mz_vec_push(o, mz_dup(mz_vf(v, 0)));
             mz_drop(v);
             continue;
         }
@@ -1351,7 +1354,7 @@ static V mz_chsend(V r, V v, int try_send, const char *site) {
     /* A value that may hold resources is owned by the send until it is buffered: when the send
      * panics (closed channel, cancellation, deadlock) it drops with the frames (docs/resources.md). */
     V held = v;
-    int owns = !try_send && (v.t == T_REC || v.t == T_VAR || v.t == T_TUPLE || v.t == T_LIST);
+    int owns = !try_send && (v.t == T_REC || MZ_KIND(v) == T_VAR || v.t == T_TUPLE || v.t == T_LIST);
     if (owns) mz_own(&held, site);
     mz_lock();
     for (;;) {
@@ -1770,6 +1773,7 @@ static void mz_conc_show(MzSB *b, V v) {
 #endif
 static V mz_deep(V v) {
     if (!ISHEAP(v) || v.u.o->rc < 0) return v;
+    if (MZ_INL(v)) { V x = mz_deep(mz_vf(v, 0)); return mz_agg(T_VAR, mz_vd(v), &x); }
     switch (v.t) {
     case T_STR: return mz_str(STR(v)->s, STR(v)->len);
     case T_BYTES: return mz_bytes_from(BYT(v)->p, BYT(v)->len);

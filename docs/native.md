@@ -25,6 +25,13 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
   goes through a helper that copies a shared object first (copy on write, in place when the count is 1),
   so `var b = a; b.push(1)` never changes `a`. Literals, function values and variants without fields
   are immortal objects.
+- **Variants with one field need no object.** The 16-byte word has room for it: the low byte of the
+  tag word is the tag of the field's value, the 8-byte half is that value's payload, and the bits
+  above name the variant. `Some(x)`, `Ok(x)`, `Err(e)` and variants such as `VInt(n: Int)` or
+  `Name(text: String)` are built without allocating, and the reference of such a value is the
+  reference of its field. A variant whose field is itself of this form (`Some(Some(1))`) and variants
+  with two or more fields are objects; every reader takes both forms, and no program can tell them
+  apart.
 - **Scalars of known type are unboxed.** Where the static type (after monomorphization, and with
   refinement and `distinct` types resolved) is `Int`, `Float64`, `Bool`, a sized integer or `Duration`,
   the generated C reads and writes the payload of the value only and never counts references; the C
@@ -226,4 +233,4 @@ Every check stays on: overflow, bounds, contracts, copy on write.
 - Per-type layouts in memory: list elements, record fields and captured values stay 16-byte tagged words,
   also where the static type is a scalar.
 - A pattern or loop variable that holds a string, list, record or other object counts a reference
-  even where a borrow would do; building `Some(x)`, a tuple or a record allocates.
+  even where a borrow would do; building a tuple, a record or a variant of two or more fields allocates.

@@ -372,6 +372,8 @@ struct Gen<'a> {
     variants: HashMap<(String, String), Vec<String>>,
     fids: HashMap<String, usize>,
     fnames: Vec<String>,
+    /// The descriptors of the variants with one field, for `mz_dtab`.
+    singles: Vec<String>,
     vids: HashMap<String, usize>,
     descs: HashMap<String, usize>,
     desc_names: Vec<String>,
@@ -580,7 +582,8 @@ declare void @mzl_iter_list(ptr, ptr, ptr)
 declare i64 @mzl_len(ptr)
 declare ptr @mzl_elem(ptr, i64)
 declare ptr @mzl_fld(ptr, i64)
-declare ptr @mzl_var_fld(ptr, i32)
+declare ptr @mzl_var_fld(ptr, i32, ptr)
+declare ptr @mzl_var_at(ptr, i64, ptr)
 declare void @mzl_range_lohi(ptr, ptr, ptr, ptr)
 declare void @mzl_agg(ptr, i32, ptr, ptr)
 declare ptr @mzl_desc(i32)
@@ -644,6 +647,7 @@ impl<'a> Gen<'a> {
             variants: HashMap::new(),
             fids: HashMap::new(),
             fnames: Vec::new(),
+            singles: Vec::new(),
             vids: HashMap::new(),
             descs: HashMap::new(),
             desc_names: ["&MZ_D_SOME", "&MZ_D_NONE", "&MZ_D_OK", "&MZ_D_ERR"].map(String::from).to_vec(),
@@ -798,9 +802,16 @@ impl<'a> Gen<'a> {
         for x in [inv, drop].into_iter().flatten() {
             let _ = writeln!(self.descs_c, "void {x}(V r, const char *site);");
         }
+        // A variant with one field may be held without an object (`runtime.c`, `MZ_INL`).
+        let ix = if ename.is_some() && fields.len() == 1 {
+            self.singles.push(format!("&{var}"));
+            self.singles.len() + mizan_codegen_c::MZ_BUILTIN_DESCS.len()
+        } else {
+            0
+        };
         let _ = writeln!(
             self.descs_c,
-            "static const MzDesc {var} = {{{}, {}, {vid}, {}, {f}, {n}, {}, {}}};",
+            "static const MzDesc {var} = {{{}, {}, {vid}, {}, {f}, {n}, {}, {}, {ix}}};",
             cstr(name),
             ename.map(cstr).unwrap_or_else(|| "NULL".into()),
             fields.len(),
@@ -1498,6 +1509,7 @@ impl<'a> Gen<'a> {
         let names: Vec<String> = self.fnames.iter().map(|f| cstr(f)).collect();
         let _ = writeln!(c, "const char *const mz_fnames[] = {{{}}};", names.join(", "));
         c.push_str(&self.descs_c);
+        c.push_str(&mizan_codegen_c::dtab(&self.singles));
         let _ = writeln!(c, "static const MzDesc *const mzl_descs[] = {{{}}};", self.desc_names.join(", "));
         c.push_str("const MzDesc *mzl_desc(int k) { return mzl_descs[k]; }\n");
         c.push_str(SHIM);
@@ -3066,12 +3078,14 @@ impl<'a> Gen<'a> {
             PatKind::Variant { fields, positional, .. } => {
                 let s = self.bref(src);
                 for (i, sp) in positional.iter().enumerate() {
-                    let x = self.ins(&format!("call ptr @mzl_fld(ptr {s}, i64 {i})"));
+                    let t = self.tmpv();
+                    let x = self.ins(&format!("call ptr @mzl_var_at(ptr {s}, i64 {i}, ptr {t})"));
                     self.bind_pat(sp, &Val::P(x, K::Bor));
                 }
                 for pf in fields {
                     let fid = self.fid(&pf.name);
-                    let x = self.ins(&format!("call ptr @mzl_var_fld(ptr {s}, i32 {fid})"));
+                    let t = self.tmpv();
+                    let x = self.ins(&format!("call ptr @mzl_var_fld(ptr {s}, i32 {fid}, ptr {t})"));
                     self.bind_pat(&pf.pat, &Val::P(x, K::Bor));
                 }
             }
@@ -3122,14 +3136,16 @@ impl<'a> Gen<'a> {
                 for (i, sp) in positional.iter().enumerate() {
                     let c = self.ins(&format!("call i32 @mzl_var_has_at(ptr {src}, i32 {i})"));
                     self.test(&c, fail);
-                    let x = self.ins(&format!("call ptr @mzl_fld(ptr {src}, i64 {i})"));
+                    let t = self.tmpv();
+                    let x = self.ins(&format!("call ptr @mzl_var_at(ptr {src}, i64 {i}, ptr {t})"));
                     self.pat_test(sp, &x, fail);
                 }
                 for pf in fields {
                     let fid = self.fid(&pf.name);
                     let c = self.ins(&format!("call i32 @mzl_var_has(ptr {src}, i32 {fid})"));
                     self.test(&c, fail);
-                    let x = self.ins(&format!("call ptr @mzl_var_fld(ptr {src}, i32 {fid})"));
+                    let t = self.tmpv();
+                    let x = self.ins(&format!("call ptr @mzl_var_fld(ptr {src}, i32 {fid}, ptr {t})"));
                     self.pat_test(&pf.pat, &x, fail);
                 }
             }

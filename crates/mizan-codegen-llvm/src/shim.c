@@ -65,7 +65,7 @@ void mzl_variant0(V *o, const MzDesc *d) { *o = mz_agg(T_VAR, d, NULL); o->u.o->
 void mzl_recheck(V *p, const char *s) { mz_recheck(*p, s); }
 void mzl_call(V *o, V *f, V *args, const char *s) { *o = mz_call(*f, args, s); }
 int mzl_try_good(V *v, const char *s) { return mz_try_good(*v, s); }
-void mzl_unwrap0(V *o, V *v) { *o = mz_dup(AGG(*v)->f[0]); mz_drop(*v); }
+void mzl_unwrap0(V *o, V *v) { *o = mz_dup(mz_vf(*v, 0)); mz_drop(*v); }
 void mzl_with_copy(V *o, V *v, const char *s) { *o = mz_with_copy(*v, s); }
 void mzl_with_own(V *o, V *v, const char *s) { *o = mz_with_own(*v, s); }
 void mzl_with_field(V *r, int fid, V *val) { mz_with_field(r, fid, *val); }
@@ -80,7 +80,9 @@ int64_t mzl_len(V *h) { return mz_iter_len(*h); }
 static const V mzl_bytes[256] = {MZL_B64(0), MZL_B64(64), MZL_B64(128), MZL_B64(192)};
 V *mzl_elem(V *h, int64_t i) { return h->t == T_BYTES ? (V *)&mzl_bytes[BYT(*h)->p[i]] : &VEC(*h)->a[i]; }
 V *mzl_fld(V *v, int64_t i) { return &AGG(*v)->f[i]; }
-V *mzl_var_fld(V *v, int fid) { return &AGG(*v)->f[mz_fidx(AGG(*v)->d, fid)]; }
+/* The field of a variant, borrowed: a variant without an object puts it in `t`. */
+V *mzl_var_at(V *v, int64_t i, V *t) { if (!MZ_INL(*v)) return &AGG(*v)->f[i]; *t = mz_vf(*v, 0); return t; }
+V *mzl_var_fld(V *v, int fid, V *t) { return mzl_var_at(v, mz_fidx(mz_vd(*v), fid), t); }
 void mzl_range_lohi(V *v, int64_t *lo, int64_t *hi, const char *s) {
     if (v->t != T_RANGE) mz_panic(s, "internal error: not iterable");
     *lo = RNG(*v)->lo; *hi = RNG(*v)->hi;
@@ -105,7 +107,7 @@ void mzl_sz_parse(V *o, int to, V *s) { *o = mz_sz_parse(to, *s); }
 int mzl_pat_str(V *v, V *k) { return mz_streq(*v, *k); }
 int mzl_pat_bool(V *v, int b) { return v->t == T_BOOL && v->u.i == b; }
 int mzl_pat_tuple(V *v, int64_t n) { return v->t == T_TUPLE && VEC(*v)->len >= n; }
-int mzl_pat_var(V *v, int vid) { return v->t == T_VAR && AGG(*v)->d->vid == vid; }
+int mzl_pat_var(V *v, int vid) { return mz_is_var(*v, vid); }
 int mzl_var_has_at(V *v, int i) { return mz_var_has_at(*v, i); }
 int mzl_var_has(V *v, int fid) { return mz_var_has(*v, fid); }
 void mzl_refine_range(V *o, V *v, const char *alias, const char *r) { *o = mz_refine_range(*v, alias, r); }

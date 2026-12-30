@@ -92,7 +92,7 @@ static V mz_tls_err(int k, V *f) {
     return mz_err(mz_agg(T_VAR, mz_net_desc[k], f));
 }
 /* The NetError inside a Result.Err. */
-static V mz_err_inner(V e) { V x = mz_dup(AGG(e)->f[0]); mz_drop(e); return x; }
+static V mz_err_inner(V e) { V x = mz_dup(mz_vf(e, 0)); mz_drop(e); return x; }
 static V mz_tls_net(V e) { V f = mz_err_inner(e); return mz_tls_err(TE_NET, &f); }
 static V mz_tls_config(const char *m) { V f = mz_cstr(m ? m : ""); return mz_tls_err(TE_CONFIG, &f); }
 static V mz_cs(const char *s) { return mz_cstr(s ? s : ""); }
@@ -118,9 +118,9 @@ static V mz_tls_stream_err(MztErr *e, MzTlsIo *x) {
 }
 /* `net_message`: the text of a NetError value, for `TlsClientFailed`. */
 static char *mz_net_message(V v) {
-    MzAgg *a = AGG(v);
-    if (a->d->n > 0 && a->f[0].t == T_STR) return mz_fmt("%s (%s)", a->d->name, STR(a->f[0])->s);
-    return mz_dupstr(a->d->name);
+    const MzDesc *d = mz_vd(v);
+    if (d->n > 0 && mz_vf(v, 0).t == T_STR) return mz_fmt("%s (%s)", d->name, STR(mz_vf(v, 0))->s);
+    return mz_dupstr(d->name);
 }
 static V mz_rec_get(V r, const char *name) {
     if (r.t != T_REC) return MZ_UNIT;
@@ -142,15 +142,15 @@ static MztBytes *mz_tls_alpn(V cfg, size_t *n) {
     return b;
 }
 /* The string in `Some(s)` of an `Option[String]`, or NULL. */
-static V *mz_opt_str(V o) {
-    if (o.t == T_VAR && AGG(o)->d->vid == VID_SOME && AGG(o)->f[0].t == T_STR) return &AGG(o)->f[0];
+static V *mz_opt_str(V o, V *one) {
+    if (mz_is_var(o, VID_SOME) && mz_vf(o, 0).t == T_STR) { *one = mz_vf(o, 0); return one; }
     return NULL;
 }
 
 /* The engine's configuration for a `TlsClientConfig` (or none), or NULL with the
  * `Result.Err(TlsError)` in `*out`. */
 static void *mz_tls_client_config(V cfg, int has_cfg, V *out) {
-    V *ca = has_cfg ? mz_opt_str(mz_rec_get(cfg, "ca_pem")) : NULL;
+    V cas, *ca = has_cfg ? mz_opt_str(mz_rec_get(cfg, "ca_pem"), &cas) : NULL;
     size_t na = 0;
     MztBytes *alpn = has_cfg ? mz_tls_alpn(cfg, &na) : NULL;
     MztErr e = {0, 0, NULL, NULL};
@@ -162,8 +162,8 @@ static void *mz_tls_client_config(V cfg, int has_cfg, V *out) {
 /* `handshake_timeout` in milliseconds, or 30 s. */
 static int64_t mz_tls_limit(V cfg, int has_cfg) {
     V o = has_cfg ? mz_rec_get(cfg, "handshake_timeout") : MZ_UNIT;
-    if (!(o.t == T_VAR && AGG(o)->d->vid == VID_SOME)) return 30000;
-    int64_t ms = mz_dur_arg(AGG(o)->f[0]);
+    if (!mz_is_var(o, VID_SOME)) return 30000;
+    int64_t ms = mz_dur_arg(mz_vf(o, 0));
     return ms < 1 ? 1 : ms;
 }
 /* The client handshake on `fd`, which it owns from here, as `client`, which it frees; a
@@ -193,7 +193,7 @@ static V mz_tls_connect(V r, V a0, V cfg, int has_cfg, const char *site) {
     V err;
     void *client = mz_tls_client_config(cfg, has_cfg, &err);
     if (!client) { free(host); return err; }
-    V *sn = has_cfg ? mz_opt_str(mz_rec_get(cfg, "server_name")) : NULL;
+    V sns, *sn = has_cfg ? mz_opt_str(mz_rec_get(cfg, "server_name"), &sns) : NULL;
     const char *fail = NULL;
     int64_t limit = mz_tls_limit(cfg, has_cfg);
     int64_t end = mz_after_ms(limit);
@@ -221,9 +221,9 @@ static int mz_tls_take_fd(MzNet *c) {
 }
 /* The new stream of an upgrade keeps the old one's timeout and deadline. */
 static void mz_tls_keep_limits(V v, const MzNet *c) {
-    if (AGG(v)->d->vid == VID_ERR) return;
-    NET(AGG(v)->f[0])->timeout_ms = c->timeout_ms;
-    NET(AGG(v)->f[0])->until_ns = c->until_ns;
+    if (mz_is_var(v, VID_ERR)) return;
+    NET(mz_vf(v, 0))->timeout_ms = c->timeout_ms;
+    NET(mz_vf(v, 0))->until_ns = c->until_ns;
 }
 /* `net.tls_upgrade(stream, server_name, config)`: the client side of TLS on a connection that is
  * already open, which it takes over whatever the result. */
@@ -238,7 +238,7 @@ static V mz_b_net_tls_upgrade(V r, V a0, V a1, V a2, const char *site) {
     V err;
     void *client = mz_tls_client_config(a2, 1, &err);
     if (!client) { close(fd); return err; }
-    V *sn = mz_opt_str(mz_rec_get(a2, "server_name"));
+    V sns, *sn = mz_opt_str(mz_rec_get(a2, "server_name"), &sns);
     V name = sn ? *sn : a1;
     int64_t end = mz_after_ms(mz_tls_limit(a2, 1));
     if (c->until_ns >= 0 && (end < 0 || c->until_ns < end)) end = c->until_ns;

@@ -67,7 +67,10 @@ typedef struct MzDesc {
     const char *const *fnames;
     void (*inv)(V, const char *);
     void (*drop)(V, const char *); /* the `drop` block of a resource record */
+    int ix; /* position in `mz_dtab` of a variant with one field, else 0 */
 } MzDesc;
+/* The descriptors of the variants with one field, from 1: the program defines the table. */
+extern const MzDesc *const mz_dtab[];
 typedef struct { MzObj h; const MzDesc *d; V f[]; } MzAgg;
 typedef struct { MzObj h; int64_t lo, hi; } MzRange;
 typedef struct MzFn MzFn;
@@ -129,7 +132,16 @@ static void mz_program(void);
 #endif
 
 #define MZ_UNIT ((V){T_UNIT, {.i = 0}})
-#define ISHEAP(v) (((v).t >= T_STR && (v).t <= T_DYN) || (v).t == T_NET || (v).t == T_BYTES || (v).t == T_OS)
+/* A variant with one field whose value is not itself of this form needs no object: the low byte of
+ * `t` is the tag of that value, `u` is its payload, and the bits above name the variant in
+ * `mz_dtab` (so `t` is above 255). Everything that only counts references sees the value itself:
+ * the reference of such a variant is the reference of its field. Everything that asks what a value
+ * is uses `MZ_KIND`, and reads variants with `mz_vd` and `mz_vf`. The same variant may also be an
+ * object on the heap (a nested one, for example), so every reader takes both. */
+#define MZ_HEAP_TAGS (((2u << T_DYN) - (1u << T_STR)) | (1u << T_NET) | (1u << T_BYTES) | (1u << T_OS))
+#define ISHEAP(v) ((MZ_HEAP_TAGS >> ((v).t & 31)) & 1)
+#define MZ_INL(v) ((v).t > 255)
+#define MZ_KIND(v) (MZ_INL(v) ? T_VAR : (v).t)
 #define STR(v) ((MzStr *)(v).u.o)
 #define VEC(v) ((MzVec *)(v).u.o)
 #define BYT(v) ((MzBytes *)(v).u.o)
@@ -335,11 +347,12 @@ static void mz_led(V v, int64_t d) {
 static inline int mz_is_shared(V v) { return ISHEAP(v) && MZ_RC_LOAD(v.u.o) >= MZ_SHARED; }
 /* A reference to a shared object leaves the running task (into a channel, a message, a result),
  * or comes to it. */
-static void mz_give(V v) { if (mz_reg && mz_is_shared(v)) mz_led(v, -1); }
-static V mz_got(V v) { if (mz_reg && mz_is_shared(v)) mz_led(v, 1); return v; }
-static void mz_dup_shared(V v) { MZ_RC_INC(v.u.o); if (mz_reg) mz_led(v, 1); }
+static void mz_give(V v) { if (mz_reg && mz_is_shared(v)) { v.t &= 255; mz_led(v, -1); } }
+static V mz_got(V v) { if (mz_reg && mz_is_shared(v)) { V x = v; x.t &= 255; mz_led(x, 1); } return v; }
+static void mz_dup_shared(V v) { v.t &= 255; MZ_RC_INC(v.u.o); if (mz_reg) mz_led(v, 1); }
 /* The children of a shared object are its own, not the running task's. */
 static void mz_drop_shared(V v) {
+    v.t &= 255;
     MzRegion *r = mz_reg;
     if (r) mz_led(v, -1);
     if (MZ_RC_DEC(v.u.o) == MZ_SHARED) { mz_reg = NULL; mz_free(v); mz_reg = r; }
@@ -585,11 +598,16 @@ static MzMap *mz_map_uniq(V *p) {
     p->u.o = &c->h;
     return c;
 }
-static V mz_agg(int t, const MzDesc *d, const V *f) {
+static V mz_box(int t, const MzDesc *d, const V *f) {
     MzAgg *a = mz_alloc(sizeof(MzAgg) + (size_t)d->n * sizeof(V));
     a->h.rc = 1; a->d = d;
     if (d->n) memcpy(a->f, f, (size_t)d->n * sizeof(V));
     return mz_obj(t, a);
+}
+/* A record or variant of `d` with the fields `f`, which it takes. */
+static inline V mz_agg(int t, const MzDesc *d, const V *f) {
+    if (d->ix && f[0].t <= 255) { V v = f[0]; v.t |= d->ix << 8; return v; }
+    return mz_box(t, d, f);
 }
 static MzAgg *mz_agg_uniq(V *p) {
     MzAgg *o = AGG(*p);
@@ -597,7 +615,7 @@ static MzAgg *mz_agg_uniq(V *p) {
     V tmp[64];
     V *f = o->d->n <= 64 ? tmp : mz_alloc((size_t)o->d->n * sizeof(V));
     for (int i = 0; i < o->d->n; i++) f[i] = mz_dup(o->f[i]);
-    V c = mz_agg(p->t, o->d, f);
+    V c = mz_box(p->t, o->d, f);
     if (f != tmp) free(f);
     mz_drop(*p);
     *p = c;
@@ -644,6 +662,7 @@ static V *mz_mut_dyn(V *p) {
 }
 
 static void mz_free(V v) {
+    v.t &= 255;
     switch (v.t) {
     case T_STR: case T_RANGE: free(v.u.o); break;
     case T_LIST: case T_TUPLE: case T_ARGS: {
@@ -684,10 +703,15 @@ static const int mz_fid_value[1] = {0};
 static const int mz_fid_error[1] = {1};
 static const char *const mz_fn_value[1] = {"value"};
 static const char *const mz_fn_error[1] = {"error"};
-static const MzDesc MZ_D_SOME = {"Some", "Option", VID_SOME, 1, mz_fid_value, mz_fn_value, NULL};
+static const MzDesc MZ_D_SOME = {"Some", "Option", VID_SOME, 1, mz_fid_value, mz_fn_value, NULL, NULL, 1};
 static const MzDesc MZ_D_NONE = {"None", "Option", VID_NONE, 0, NULL, NULL, NULL};
-static const MzDesc MZ_D_OK = {"Ok", "Result", VID_OK, 1, mz_fid_value, mz_fn_value, NULL};
-static const MzDesc MZ_D_ERR = {"Err", "Result", VID_ERR, 1, mz_fid_error, mz_fn_error, NULL};
+static const MzDesc MZ_D_OK = {"Ok", "Result", VID_OK, 1, mz_fid_value, mz_fn_value, NULL, NULL, 2};
+static const MzDesc MZ_D_ERR = {"Err", "Result", VID_ERR, 1, mz_fid_error, mz_fn_error, NULL, NULL, 3};
+/* The descriptor, the number of fields and field `i` (borrowed) of a variant of either form. */
+static inline const MzDesc *mz_vd(V v) { return MZ_INL(v) ? mz_dtab[v.t >> 8] : AGG(v)->d; }
+static inline V mz_vf(V v, int i) { if (!MZ_INL(v)) return AGG(v)->f[i]; v.t &= 255; return v; }
+/* The fields of a record or variant, `one` holding the field of a variant without an object. */
+static inline const V *mz_vfs(V v, V *one) { if (!MZ_INL(v)) return AGG(v)->f; *one = v; one->t &= 255; return one; }
 /* `None` and every enum variant without fields is one immortal object. */
 static MzAgg mz_none_o = {{-1}, &MZ_D_NONE};
 static V mz_some(V x) { return mz_agg(T_VAR, &MZ_D_SOME, &x); }
@@ -698,10 +722,10 @@ static V mz_err(V x) { return mz_agg(T_VAR, &MZ_D_ERR, &x); }
  * then its fields last to first; tuple items last to first, list items first to last. A moved
  * variable holds Unit, which drops nothing. Reference counts are not touched. */
 static void mz_rdrop(V v, const char *site) {
-    if (v.t == T_REC || v.t == T_VAR) {
-        const MzDesc *d = AGG(v)->d;
+    if (v.t == T_REC || MZ_KIND(v) == T_VAR) {
+        const MzDesc *d = mz_vd(v);
         if (d->drop) d->drop(v, site);
-        for (int i = d->n - 1; i >= 0; i--) mz_rdrop(AGG(v)->f[i], site);
+        for (int i = d->n - 1; i >= 0; i--) mz_rdrop(mz_vf(v, i), site);
     } else if (v.t == T_TUPLE) {
         for (int64_t i = VEC(v)->len - 1; i >= 0; i--) mz_rdrop(VEC(v)->a[i], site);
     } else if (v.t == T_LIST) {
@@ -716,7 +740,7 @@ static void mz_own(V *slot, const char *site) {
     mz_ds.a[mz_ds.n].slot = slot; mz_ds.a[mz_ds.n].site = site; mz_ds.n++;
 }
 static void mz_disown(int64_t k) { mz_ds.n -= k; }
-static int mz_is_optres(V v) { return v.t == T_VAR && (AGG(v)->d->ename && (!strcmp(AGG(v)->d->ename, "Option") || !strcmp(AGG(v)->d->ename, "Result"))); }
+static int mz_is_optres(V v) { return MZ_KIND(v) == T_VAR && (mz_vd(v)->ename && (!strcmp(mz_vd(v)->ename, "Option") || !strcmp(mz_vd(v)->ename, "Result"))); }
 
 /* ---------- formatting ---------- */
 static void sb_float(MzSB *b, double f) {
@@ -764,14 +788,14 @@ static void sb_show(MzSB *b, V v, int top);
 static void mz_conc_show(MzSB *b, V v);
 static void mz_net_show(MzSB *b, V v);
 static void mz_os_show(MzSB *b, V v);
-static void sb_fields(MzSB *b, MzAgg *a) {
-    for (int i = 0; i < a->d->n; i++) {
+static void sb_fields(MzSB *b, const MzDesc *d, const V *f) {
+    for (int i = 0; i < d->n; i++) {
         if (i) sb_puts(b, ", ");
-        sb_puts(b, a->d->fnames[i]); sb_puts(b, ": "); sb_show(b, a->f[i], 0);
+        sb_puts(b, d->fnames[i]); sb_puts(b, ": "); sb_show(b, f[i], 0);
     }
 }
 static void sb_show(MzSB *b, V v, int top) {
-    switch (v.t) {
+    switch (MZ_KIND(v)) {
     case T_UNIT: sb_puts(b, "()"); break;
     case T_INT: case T_I8: case T_I16: case T_I32: case T_I64: case T_U8: case T_U16: case T_U32: sb_i64(b, v.u.i); break;
     case T_U64: { char t[32]; int k = snprintf(t, sizeof t, "%llu", (unsigned long long)(uint64_t)v.u.i); sb_put(b, t, (size_t)k); break; }
@@ -792,12 +816,13 @@ static void sb_show(MzSB *b, V v, int top) {
         sb_ch(b, '}');
         break;
     }
-    case T_REC: sb_puts(b, AGG(v)->d->name); sb_ch(b, '('); sb_fields(b, AGG(v)); sb_ch(b, ')'); break;
+    case T_REC: sb_puts(b, AGG(v)->d->name); sb_ch(b, '('); sb_fields(b, AGG(v)->d, AGG(v)->f); sb_ch(b, ')'); break;
     case T_VAR: {
-        MzAgg *a = AGG(v);
-        if (a->d->n == 0) sb_puts(b, a->d->name);
-        else if (mz_is_optres(v)) { sb_puts(b, a->d->name); sb_ch(b, '('); sb_show(b, a->f[0], 0); sb_ch(b, ')'); }
-        else { sb_puts(b, a->d->name); sb_ch(b, '('); sb_fields(b, a); sb_ch(b, ')'); }
+        const MzDesc *d = mz_vd(v);
+        V one;
+        if (d->n == 0) sb_puts(b, d->name);
+        else if (mz_is_optres(v)) { sb_puts(b, d->name); sb_ch(b, '('); sb_show(b, mz_vf(v, 0), 0); sb_ch(b, ')'); }
+        else { sb_puts(b, d->name); sb_ch(b, '('); sb_fields(b, d, mz_vfs(v, &one)); sb_ch(b, ')'); }
         break;
     }
     case T_RANGE: sb_i64(b, RNG(v)->lo); sb_puts(b, "..<"); sb_i64(b, RNG(v)->hi); break;
@@ -871,7 +896,7 @@ static void mz_unwind(int64_t to, MzSB *b) {
         MzOwn o = mz_ds.a[--mz_ds.n];
         V v = *o.slot;
         *o.slot = MZ_UNIT;
-        if (v.t != T_REC && v.t != T_VAR && v.t != T_TUPLE && v.t != T_LIST) continue;
+        if (v.t != T_REC && MZ_KIND(v) != T_VAR && v.t != T_TUPLE && v.t != T_LIST) continue;
 #ifdef __wasm__
         if (mz_nunw == 256) continue;
         mz_unw[mz_nunw++] = (MzUnw){b, to, mz_ds.n, mz_catch_top};
@@ -979,7 +1004,7 @@ static MZ_NORET void mz_nomethod(const char *m, V r, const char *site) {
 
 /* ---------- order and equality (the interpreter's cmp_values / values_eq) ---------- */
 static int mz_rank(V v) {
-    switch (v.t) {
+    switch (MZ_KIND(v)) {
     case T_UNIT: return 0; case T_BOOL: return 1; case T_INT: return 2; case T_FLOAT: return 3; case T_STR: return 4;
     case T_TUPLE: return 5; case T_LIST: return 6; case T_MAP: return 7; case T_REC: return 8; case T_VAR: return 9;
     case T_RANGE: return 10; case T_DUR: return 11; case T_BYTES: return 13; default: return MZ_ISSIZED(v.t) ? 2 : 12;
@@ -993,8 +1018,19 @@ static int mz_cmp_seq(const V *x, int64_t nx, const V *y, int64_t ny) {
     return mz_c3(nx, ny);
 }
 static int mz_strcmp3(const char *a, const char *b) { int c = strcmp(a, b); return c < 0 ? -1 : c > 0; }
+/* Variants in either form. */
+static int mz_cmp_var(V a, V b) {
+    const MzDesc *x = mz_vd(a), *y = mz_vd(b);
+    int c = mz_strcmp3(x->ename, y->ename);
+    /* variant ids follow the declaration; None < Some and Err < Ok */
+    if (!c) c = mz_c3(x->vid, y->vid);
+    V one, two;
+    return c ? c : mz_cmp_seq(mz_vfs(a, &one), x->n, mz_vfs(b, &two), y->n);
+}
 static int mz_cmp(V a, V b) {
-    if (a.t == b.t) {
+    if (a.t == T_VAR || MZ_INL(a)) {
+        if (MZ_KIND(b) == T_VAR) return mz_cmp_var(a, b);
+    } else if (a.t == b.t) {
         switch (a.t) {
         case T_BOOL: case T_INT: case T_DUR: return mz_c3(a.u.i, b.u.i);
         case T_I8: case T_I16: case T_I32: case T_I64: case T_U8: case T_U16: case T_U32: return mz_c3(a.u.i, b.u.i);
@@ -1037,12 +1073,6 @@ static int mz_cmp(V a, V b) {
             int c = mz_strcmp3(AGG(a)->d->name, AGG(b)->d->name);
             return c ? c : mz_cmp_seq(AGG(a)->f, AGG(a)->d->n, AGG(b)->f, AGG(b)->d->n);
         }
-        case T_VAR: {
-            int c = mz_strcmp3(AGG(a)->d->ename, AGG(b)->d->ename);
-            /* variant ids follow the declaration; None < Some and Err < Ok */
-            if (!c) c = mz_c3(AGG(a)->d->vid, AGG(b)->d->vid);
-            return c ? c : mz_cmp_seq(AGG(a)->f, AGG(a)->d->n, AGG(b)->f, AGG(b)->d->n);
-        }
         case T_DYN: {
             int c = mz_strcmp3(DYN(a)->vt->tname, DYN(b)->vt->tname);
             return c ? c : mz_cmp(DYN(a)->v, DYN(b)->v);
@@ -1056,7 +1086,17 @@ static int mz_eq(V a, V b) {
     if (a.t == T_INT && b.t == T_INT) return a.u.i == b.u.i;
     if (a.t == T_FLOAT && b.t == T_FLOAT) return a.u.f == b.u.f;
     if (a.t == T_FUNC || a.t == T_NET) return 0;
-    if (a.t == b.t) {
+    if (a.t == T_VAR || MZ_INL(a)) {
+        if (MZ_KIND(b) == T_VAR) {
+            const MzDesc *x = mz_vd(a), *y = mz_vd(b);
+            if (strcmp(x->name, y->name) || strcmp(x->ename, y->ename)) return 0;
+            V one, two;
+            const V *f = mz_vfs(a, &one), *g = mz_vfs(b, &two);
+            int n = x->n < y->n ? x->n : y->n;
+            for (int i = 0; i < n; i++) if (!mz_eq(f[i], g[i])) return 0;
+            return 1;
+        }
+    } else if (a.t == b.t) {
         switch (a.t) {
         case T_TUPLE: case T_LIST: {
             MzVec *x = VEC(a), *y = VEC(b);
@@ -1071,10 +1111,9 @@ static int mz_eq(V a, V b) {
             while (mz_step(&x, &k, &v) && mz_step(&y, &l, &w)) if (mz_cmp(*k, *l) || !mz_eq(*v, *w)) return 0;
             return 1;
         }
-        case T_REC: case T_VAR: {
+        case T_REC: {
             MzAgg *x = AGG(a), *y = AGG(b);
             if (strcmp(x->d->name, y->d->name)) return 0;
-            if (a.t == T_VAR && strcmp(x->d->ename, y->d->ename)) return 0;
             int n = x->d->n < y->d->n ? x->d->n : y->d->n;
             for (int i = 0; i < n; i++) if (!mz_eq(x->f[i], y->f[i])) return 0;
             return 1;
@@ -1097,7 +1136,7 @@ static void mz_order_key(const char *type, MzFnPtr key) {
  * mz_cmp gives the order of v's type; owned. The interpreter's `order_form`. */
 static V mz_order_form(V v, const char *site) {
     if (!mz_n_order_keys) return mz_dup(v);
-    switch (v.t) {
+    switch (MZ_KIND(v)) {
     case T_LIST: case T_TUPLE: {
         MzVec *o = mz_vec_new(VEC(v)->len);
         for (int64_t i = 0; i < VEC(v)->len; i++) mz_vec_push(o, mz_order_form(VEC(v)->a[i], site));
@@ -1110,7 +1149,7 @@ static V mz_order_form(V v, const char *site) {
         return mz_obj(T_LIST, o);
     }
     case T_REC: case T_VAR: {
-        const MzDesc *d = AGG(v)->d;
+        const MzDesc *d = mz_vd(v);
         const char *n = d->ename ? d->ename : d->name;
         for (int i = 0; i < mz_n_order_keys; i++) {
             if (strcmp(mz_order_keys[i].type, n)) continue;
@@ -1119,8 +1158,8 @@ static V mz_order_form(V v, const char *site) {
             mz_drop(k);
             return f;
         }
-        V c = mz_agg(v.t, d, AGG(v)->f);
-        for (int i = 0; i < d->n; i++) AGG(c)->f[i] = mz_order_form(AGG(v)->f[i], site);
+        V one, c = mz_box(MZ_KIND(v), d, mz_vfs(v, &one));
+        for (int i = 0; i < d->n; i++) AGG(c)->f[i] = mz_order_form(mz_vf(v, i), site);
         return c;
     }
     default: return mz_dup(v);
@@ -1602,16 +1641,17 @@ static V mz_call(V f, V *args, const char *site) {
     return p->fn(p, args, site);
 }
 static int mz_try_good(V v, const char *site) {
-    if (v.t == T_VAR) {
-        int id = AGG(v)->d->vid;
+    if (MZ_KIND(v) == T_VAR) {
+        int id = mz_vd(v)->vid;
         if (id == VID_OK || id == VID_SOME) return 1;
         if (id == VID_ERR || id == VID_NONE) return 0;
     }
     mz_panic(site, "internal error: `?` on a non-Result value");
 }
-static int mz_var_has_at(V v, int i) { return v.t == T_VAR && i < AGG(v)->d->n; }
-static int mz_var_has(V v, int fid) { return v.t == T_VAR && mz_fidx(AGG(v)->d, fid) >= 0; }
-static V mz_var_fld(V v, int fid) { return AGG(v)->f[mz_fidx(AGG(v)->d, fid)]; }
+static inline int mz_is_var(V v, int vid) { return MZ_KIND(v) == T_VAR && mz_vd(v)->vid == vid; }
+static int mz_var_has_at(V v, int i) { return MZ_KIND(v) == T_VAR && i < mz_vd(v)->n; }
+static int mz_var_has(V v, int fid) { return MZ_KIND(v) == T_VAR && mz_fidx(mz_vd(v), fid) >= 0; }
+static V mz_var_fld(V v, int fid) { return mz_vf(v, mz_fidx(mz_vd(v), fid)); }
 static int mz_streq(V a, V b) { return a.t == T_STR && STR(a)->len == STR(b)->len && !memcmp(STR(a)->s, STR(b)->s, (size_t)STR(a)->len); }
 /* `with`: an owned unique copy of a record or map */
 static V mz_with_copy(V v, const char *site) {
@@ -1950,9 +1990,9 @@ BI(fold) {
 }
 static int mz_good(V r, const char *m, const char *site) {
     if (!mz_is_optres(r)) mz_nomethod(m, r, site);
-    return AGG(r)->d->vid == VID_SOME || AGG(r)->d->vid == VID_OK;
+    return mz_vd(r)->vid == VID_SOME || mz_vd(r)->vid == VID_OK;
 }
-static V mz_inner(V r) { return AGG(r)->d->n ? AGG(r)->f[0] : MZ_UNIT; }
+static V mz_inner(V r) { return mz_vd(r)->n ? mz_vf(r, 0) : MZ_UNIT; }
 BI(is_some) { UNUSED; return mz_bool(mz_good(r, "is_some", site)); }
 BI(is_ok) { UNUSED; return mz_bool(mz_good(r, "is_ok", site)); }
 BI(is_none) { UNUSED; return mz_bool(!mz_good(r, "is_none", site)); }
@@ -1978,7 +2018,7 @@ BI(map) {
         for (int64_t i = 0; i < VEC(r)->len; i++) { V args[1] = {mz_dup(VEC(r)->a[i])}; mz_vec_push(o, mz_call(a0, args, site)); }
         return mz_obj(T_LIST, o);
     }
-    if (mz_good(r, "map", site)) { V args[1] = {mz_dup(mz_inner(r))}; V x = mz_call(a0, args, site); return mz_agg(T_VAR, AGG(r)->d, &x); }
+    if (mz_good(r, "map", site)) { V args[1] = {mz_dup(mz_inner(r))}; V x = mz_call(a0, args, site); return mz_agg(T_VAR, mz_vd(r), &x); }
     return mz_dup(r);
 }
 BI(first) { UNUSED; if (r.t == T_LIST) return VEC(r)->len ? mz_some(mz_dup(VEC(r)->a[0])) : mz_none(); mz_nomethod("first", r, site); }
@@ -2260,9 +2300,9 @@ static V mz_args_from(V l) {
     return mz_obj(T_ARGS, o);
 }
 static void mz_main_result(V r) {
-    if (r.t == T_VAR && AGG(r)->d->vid == VID_ERR) {
+    if (mz_is_var(r, VID_ERR)) {
         MzSB b; sb_init(&b);
-        sb_puts(&b, "error: main returned Err("); sb_show(&b, AGG(r)->f[0], 0); sb_puts(&b, ")\n");
+        sb_puts(&b, "error: main returned Err("); sb_show(&b, mz_vf(r, 0), 0); sb_puts(&b, ")\n");
         fflush(stdout);
         fwrite(b.p, 1, b.n, stderr);
         free(b.p);
