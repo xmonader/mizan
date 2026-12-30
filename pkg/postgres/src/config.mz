@@ -4,13 +4,13 @@ module config
 import sql.error.{SqlError}
 import std.encoding.{Percent}
 
-// TLS is not supported yet: std.tls cannot turn an open TCP connection into a TLS one, which
-// PostgreSQL's negotiation (`SSLRequest`) needs. So nothing is sent in clear text to another
-// machine unless the program says that this is what it wants.
+// Whether the connection is encrypted. There is no way to encrypt without checking who the
+// server is.
 pub enum PgTls {
   // No encryption: for a server on the same machine or a private network.
   PgNoTls
-  // Encryption is wanted: connecting fails with an error that says it is not supported yet.
+  // TLS, with the server's certificate and host name verified; a server that does not offer it
+  // is refused.
   PgRequireTls
 }
 
@@ -22,6 +22,9 @@ pub record PgConfig {
   password: String
   database: String
   tls: PgTls
+  // The CA certificates (PEM) that the server's certificate must chain to; `None` is the
+  // system's trust store.
+  ca_pem: Option[String]
   application_name: String
   // For connecting and authentication together.
   connect_timeout: Duration
@@ -57,6 +60,7 @@ impl PgConfig {
     password: "",
     database: user,
     tls: if cf_loopback(host) { PgNoTls } else { PgRequireTls },
+    ca_pem: None,
     application_name: "mizan",
     connect_timeout: 10.seconds,
     io_timeout: 30.seconds,
@@ -77,6 +81,12 @@ impl PgConfig {
 
   pub fn with_tls(self, tls: PgTls) -> PgConfig = self with { tls: tls }
 
+  // Trust only the CA certificates in `pem`, and use TLS.
+  pub fn with_ca_pem(self, pem: String) -> PgConfig = self with {
+    ca_pem: Some(pem),
+    tls: PgRequireTls,
+  }
+
   pub fn with_connect_timeout(self, d: Duration) -> PgConfig = self with { connect_timeout: d }
 
   pub fn with_io_timeout(self, d: Duration) -> PgConfig = self with { io_timeout: d }
@@ -86,9 +96,9 @@ impl PgConfig {
   }
 
   // `postgres://user:password@host:port/database?sslmode=...`, percent-encoded where needed.
-  // Parameters: `sslmode` (`disable`, or `require` and `verify-full`, which are refused when
-  // connecting), `application_name`, `connect_timeout` (seconds), `user`, `password`,
-  // `dbname`. Others are refused.
+  // Parameters: `sslmode` (`disable`, or `require` and `verify-full`, which mean the same here:
+  // TLS with the certificate and host name verified), `application_name`, `connect_timeout`
+  // (seconds), `user`, `password`, `dbname`. Others are refused.
   pub fn parse(url: String) -> Result[PgConfig, SqlError] {
     var rest = url
     if rest.starts_with("postgres://") {
@@ -216,6 +226,7 @@ impl PgConfig {
         password: c.password,
         database: c.database,
         tls: c.tls,
+        ca_pem: c.ca_pem,
         application_name: application_name,
         connect_timeout: timeout.seconds,
         io_timeout: c.io_timeout,
@@ -244,6 +255,13 @@ test "database URLs" {
     }
     Err(_) => { assert false }
   }
+  for mode in ["require", "verify-full"] {
+    match PgConfig.parse("postgres://bob@127.0.0.1?sslmode=" + mode) {
+      Ok(c) => { assert c.tls == PgRequireTls and c.ca_pem == None }
+      Err(_) => { assert false }
+    }
+  }
+  assert PgConfig.new("127.0.0.1", user: "u").with_ca_pem("x").tls == PgRequireTls
   // Nothing goes unencrypted to another machine unless the URL says so.
   match PgConfig.parse("postgres://bob@db.example") {
     Ok(c) => { assert c.tls == PgRequireTls and c.port == 5432 }

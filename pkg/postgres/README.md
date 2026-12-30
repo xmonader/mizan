@@ -9,10 +9,8 @@ postgres = { path = "../postgres", allow = ["Net", "SecureRandom"] }
 sql = { path = "../sql" }
 ```
 
-**No TLS yet.** `std.tls` cannot turn an open TCP connection into a TLS one, which PostgreSQL's
-`SSLRequest` needs. For a host on this machine the connection is plain. For any other host,
-connecting fails unless the URL says `sslmode=disable` (or the config `with_tls(PgNoTls)`), so
-that nothing goes unencrypted by accident. Use it on a private network or through a tunnel.
+Connections to another machine use TLS 1.3 with the server's certificate and host name
+verified. There is no mode that encrypts without verifying.
 
 ## Connecting
 
@@ -25,10 +23,9 @@ db.close()
 
 Or `PgConfig.new(host, user: u).with_password(p).with_database(d)`, with `with_port`,
 `with_connect_timeout` (10 s), `with_io_timeout` (30 s), `with_statement_timeout`,
-`with_application_name` and `with_tls`.
+`with_application_name`, `with_tls` and `with_ca_pem`.
 
-URL parameters: `sslmode` (`disable`; `require` and `verify-full` are refused when connecting),
-`application_name`, `connect_timeout` (seconds), `user`, `password`, `dbname`.
+URL parameters: `sslmode` (`disable`, `require`, `verify-full`), `application_name`, `connect_timeout` (seconds), `user`, `password`, `dbname`.
 
 - Only SCRAM-SHA-256 passwords. Clear text and MD5 requests are refused, and so is a server
   that asks for no password when one is configured, or does not prove that it knows it.
@@ -40,6 +37,24 @@ URL parameters: `sslmode` (`disable`; `require` and `verify-full` are refused wh
   one conversation: pass it `inout`, do not copy it.
 - Limits: one message 64 MiB, one collected result 256 MiB (fields of `PgConfig`).
 - `COPY`, `LISTEN` notifications and cancel requests are not supported.
+
+## TLS
+
+`PgRequireTls` (`sslmode=require` or `verify-full`, and the default for any host but this
+machine) sends PostgreSQL's `SSLRequest` and verifies the server as `verify-full` does in libpq:
+the certificate must chain to a trusted CA and name the host of the configuration. For a private
+CA, give its certificate:
+
+```mizan
+let ca = files.read_text(Path.from("/etc/myapp/db-ca.pem"))?
+let config = PgConfig.parse(url)?.with_ca_pem(ca)
+```
+
+A server that does not offer TLS is refused, as is one that sends anything along with its answer
+to `SSLRequest`. `sslmode=prefer` and `allow` are not supported, because they would fall back to
+no encryption. `sslmode=disable` (or `with_tls(PgNoTls)`) is the only way to connect in the
+clear to another machine. TLS 1.3 is the only version: the server needs PostgreSQL 12 or later
+built with OpenSSL 1.1.1 or later. SCRAM channel binding is not used.
 
 ## Large results
 

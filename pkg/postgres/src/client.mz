@@ -7,8 +7,9 @@ import sql.db.{Database, Isolation}
 import config.{PgConfig, PgTls}
 import scram.{scram_first, scram_final, scram_verify, ScramStart, ScramFinal}
 import types.{pt_encode, pt_decode}
-import wire.{WireMessage, WireParam, WireColumns, wr_next, wr_startup, wr_sasl_initial, wr_sasl_response, wr_parse, wr_bind, wr_describe_portal, wr_execute, wr_sync, wr_flush, wr_terminate, wr_close_statement, wr_close_portal, wr_copy_fail, wr_error, wr_row_description, wr_data_row, wr_read_cstring}
+import wire.{WireMessage, WireParam, WireColumns, wr_next, wr_ssl_request, wr_startup, wr_sasl_initial, wr_sasl_response, wr_parse, wr_bind, wr_describe_portal, wr_execute, wr_sync, wr_flush, wr_terminate, wr_close_statement, wr_close_portal, wr_copy_fail, wr_error, wr_row_description, wr_data_row, wr_read_cstring}
 import std.net.{Net, NetError}
+import std.tls.{TlsClientConfig, TlsError, TlsStream}
 import std.encoding.{Base64}
 
 enum PgState {
@@ -27,9 +28,47 @@ record PgStreamState {
   done: Bool
 }
 
+// The connection's socket, plain or inside TLS.
+enum PgSocket {
+  PgPlain(stream: TcpStream)
+  PgSecure(stream: TlsStream)
+}
+
+impl PgSocket {
+  fn read(self, n: Int) -> Result[Bytes, NetError] = match self {
+    PgPlain(stream: s) => s.read(n)
+    PgSecure(stream: s) => s.read(n)
+  }
+
+  fn write(self, data: Bytes) -> Result[Unit, NetError] = match self {
+    PgPlain(stream: s) => s.write(data)
+    PgSecure(stream: s) => s.write(data)
+  }
+
+  fn close(self) = match self {
+    PgPlain(stream: s) => s.close()
+    PgSecure(stream: s) => s.close()
+  }
+
+  fn set_timeout(self, d: Duration) = match self {
+    PgPlain(stream: s) => s.set_timeout(d)
+    PgSecure(stream: s) => s.set_timeout(d)
+  }
+
+  fn set_deadline(self, d: Duration) = match self {
+    PgPlain(stream: s) => s.set_deadline(d)
+    PgSecure(stream: s) => s.set_deadline(d)
+  }
+
+  fn clear_deadline(self) = match self {
+    PgPlain(stream: s) => s.clear_deadline()
+    PgSecure(stream: s) => s.clear_deadline()
+  }
+}
+
 // A connection. It is one conversation with the server, so do not copy it: pass it `inout`.
 pub record PgConnection {
-  stream: TcpStream
+  stream: PgSocket
   buffer: Bytes
   at: Int
   state: PgState
@@ -64,19 +103,49 @@ fn pg_unreachable(message: String) -> SqlError = SqlError.new(SqlUnreachable, me
 
 fn pg_auth(message: String) -> SqlError = SqlError.new(SqlAuth, message: message)
 
-fn pg_open(net: Net, config: PgConfig) -> Result[TcpStream, SqlError] {
+// Connects, and switches to TLS if the configuration asks for it, all within the connect timeout,
+// which stays set as the socket's deadline.
+fn pg_open(net: Net, config: PgConfig) -> Result[PgSocket, SqlError] {
   let host = if config.host.contains(":") { "[" + config.host + "]" } else { config.host }
   let address = "${host}:${config.port}"
+  let stream = match net.connect_timeout(address, config.connect_timeout) {
+    Ok(s) => s
+    Err(e) => return Err(pg_unreachable("cannot connect to " + address + ": " + e.message()))
+  }
+  stream.set_deadline(config.connect_timeout)
   match config.tls {
-    PgNoTls => match net.connect_timeout(address, config.connect_timeout) {
-      Ok(s) => Ok(s)
-      Err(e) => Err(pg_unreachable("cannot connect to " + address + ": " + e.message()))
+    PgNoTls => Ok(PgPlain(stream: stream))
+    PgRequireTls => {
+      let secure = pg_tls(net, stream: stream, config: config)
+      if secure.is_err() { stream.close() }
+      secure
     }
-    PgRequireTls => Err(
-      SqlError.usage(
-        "TLS is not supported yet: to connect to " + address + " without encryption, use sslmode=disable",
-      ),
-    )
+  }
+}
+
+// PostgreSQL's negotiation: an `SSLRequest`, one byte of answer, then the TLS handshake.
+fn pg_tls(net: Net, stream: TcpStream, config: PgConfig) -> Result[PgSocket, SqlError] {
+  let lost = fn(e: NetError) => pg_unreachable("the connection failed before TLS: " + e.message())
+  match stream.write(wr_ssl_request()) {
+    Ok(_) => {}
+    Err(e) => return Err(lost(e))
+  }
+  let answer = match stream.read_exact(1) {
+    Ok(b) => b
+    Err(e) => return Err(lost(e))
+  }
+  // 'S' or 'N'; anything else is an error message or not PostgreSQL.
+  if answer[0] == 78 {
+    return Err(pg_unreachable("the server does not offer TLS (sslmode=disable connects without)"))
+  }
+  if answer[0] != 83 { return Err(pg_protocol("unexpected answer to SSLRequest")) }
+  let tls = match config.ca_pem {
+    Some(pem) => TlsClientConfig.trusting(pem)
+    None => TlsClientConfig.system()
+  }
+  match net.tls_upgrade(stream, config.host, tls) {
+    Ok(s) => Ok(PgSecure(stream: s))
+    Err(e) => Err(pg_unreachable("TLS: " + e.message()))
   }
 }
 
@@ -89,7 +158,6 @@ impl PgConnection {
       }
     }
     let stream = pg_open(net, config: config)?
-    stream.set_deadline(config.connect_timeout)
     var c = PgConnection(
       stream: stream,
       buffer: Bytes.empty(),

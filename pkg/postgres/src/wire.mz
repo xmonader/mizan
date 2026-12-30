@@ -15,6 +15,14 @@ fn wr_cstring(inout out: Bytes, s: String) {
   out.push(0)
 }
 
+// Asks the server to switch to TLS; it answers one byte, `S` or `N`.
+pub fn wr_ssl_request() -> Bytes {
+  var out = Bytes.empty()
+  out.push_u32_be(8)
+  out.push_u32_be(80877103)
+  out
+}
+
 // The first message has no tag. The protocol version is 3.0 (196608).
 pub fn wr_startup(params: List[(String, String)]) -> Bytes {
   var body = Bytes.empty()

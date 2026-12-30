@@ -2,11 +2,13 @@
 // loopback interface, to see what the client does with answers a real one does not give. The
 // rest needs PostgreSQL: set MIZAN_TEST_POSTGRES to a URL such as
 // postgres://user:password@127.0.0.1:5432/database, with rights to create tables and to
-// terminate its own sessions. Without it that part is skipped with a message.
+// terminate its own sessions. Without it that part is skipped with a message. For TLS, set
+// MIZAN_TEST_POSTGRES_CA to the file with the CA certificate that signed the server's, and name
+// the server `localhost` in the URL (the certificate must have that name and not 127.0.0.1).
 module main
 
 import postgres.client.{PgConnection}
-import postgres.config.{PgConfig}
+import postgres.config.{PgConfig, PgTls}
 import postgres.pool.{PgPool}
 import postgres.wire.{wr_message}
 import sql.db.{Database, Transaction, Migration, transaction, retrying_transaction, migrate, Isolation}
@@ -16,6 +18,7 @@ import std.decimal.{Decimal}
 import std.json.{Json}
 import std.net.{Net}
 import std.time.{Instant}
+import std.fs.{Path}
 
 record Checks {
   out: Out
@@ -585,15 +588,90 @@ fn refusals(inout t: Checks, net: Net, random: SecureRandom) {
     "a silent server",
     ok: against(net, random: random, mode: "silent", password: "").starts_with("sql.unreachable"),
   )
-  let tls = match PgConnection.open(
-    net,
-    random: random,
-    config: PgConfig.new("db.invalid", user: "u"),
-  ) {
-    Ok(_) => "connected"
-    Err(e) => e.message
+  for (mode, expected) in [
+    ("no-tls", "does not offer TLS"),
+    ("tls-error", "unexpected answer to SSLRequest"),
+    ("tls-injected", "bytes that arrived before the handshake"),
+    ("tls-garbage", "TLS"),
+  ] {
+    let got = against_tls(net, random: random, mode: mode)
+    t.that("SSLRequest answered ${mode}: ${got}", ok: got.contains(expected))
   }
-  t.that("TLS says it is not supported", ok: tls.contains("TLS is not supported yet"))
+}
+
+// What the fake server answers to `SSLRequest`.
+fn serve_tls(listener: TcpListener, mode: String) {
+  let c = match listener.accept() {
+    Ok(c) => c
+    Err(_) => return
+  }
+  let _ = read_client(c, tagged: false)
+  if mode == "no-tls" {
+    let _ = c.write_text("N")
+  } else if mode == "tls-error" {
+    let _ = c.write_text("E")
+  } else if mode == "tls-injected" {
+    let _ = c.write_text("Sinjected")
+  } else {
+    let _ = c.write_text("S")
+    let _ = c.write_text("this is not a TLS record")
+  }
+  let _ = c.read_rest(65536)
+}
+
+fn against_tls(net: Net, random: SecureRandom, mode: String) -> String {
+  match net.listen("127.0.0.1:0") {
+    Err(e) => e.message()
+    Ok(listener) => scope(deadline: 20.seconds) { s =>
+      let server = s.spawn(fn() => serve_tls(listener, mode: mode))
+      let config = PgConfig.new("127.0.0.1", user: "u").with_port(listener.port()).with_tls(
+        PgRequireTls,
+      ).with_connect_timeout(
+        5.seconds,
+      )
+      let result = match PgConnection.open(net, random: random, config: config) {
+        Ok(c) => {
+          c.drop_socket()
+          "connected"
+        }
+        Err(e) => e.code() + " " + e.message
+      }
+      server.join()
+      result
+    }
+  }
+}
+
+// Connecting with TLS to a real server: the URL names it `localhost`, which its certificate has
+// (and `127.0.0.1` it has not), and `ca` is the authority that signed it.
+fn tls_server(inout t: Checks, net: Net, random: SecureRandom, config: PgConfig, ca: String) -> Result[Unit, SqlError] {
+  let secure = config.with_ca_pem(ca)
+  var db = PgConnection.open(net, random: random, config: secure)?
+  let row = db.query_one(
+    "SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
+    params: [],
+  )?
+  t.that("the session is encrypted", ok: row.bool("ssl")? and row.text("version")? == "TLSv1.3")
+  let big = db.query_one("SELECT repeat('x', 300000) AS x", params: [])?
+  t.that("a large result over TLS", ok: big.text("x")?.len() == 300000)
+  db.close()
+  let system = PgConnection.open(net, random: random, config: config.with_tls(PgRequireTls))
+  t.that(
+    "a certificate the system does not trust",
+    ok: tls_message(system).contains("certificate rejected (unknown_issuer)"),
+  )
+  // The same server under a name that its certificate does not have.
+  let renamed = PgConnection.open(net, random: random, config: secure with { host: "127.0.0.1" })
+  t.that(
+    "another host name",
+    ok: tls_message(renamed).contains("certificate rejected (name_mismatch)"),
+  )
+  Ok(())
+}
+
+fn tls_message(r: Result[PgConnection, SqlError]) -> String = match r {
+  Ok(_) => "connected"
+  Err(e) => e.message
 }
 
 fn run(inout t: Checks, net: Net, random: SecureRandom, config: PgConfig) -> Result[Unit, SqlError] {
@@ -621,7 +699,16 @@ fn main(sys: System) {
     )
   } else {
     let done = match PgConfig.parse(url) {
-      Ok(config) => run(inout t, net: sys.net, random: sys.random, config: config)
+      Ok(config) => match run(inout t, net: sys.net, random: sys.random, config: config) {
+        Ok(_) => match sys.env.get("MIZAN_TEST_POSTGRES_CA") {
+          Some(file) => match sys.fs.read_text(Path.from(file)) {
+            Ok(ca) => tls_server(inout t, net: sys.net, random: sys.random, config: config, ca: ca)
+            Err(e) => Err(SqlError.usage(e.message()))
+          }
+          None => Ok(())
+        }
+        Err(e) => Err(e)
+      }
       Err(e) => Err(e)
     }
     match done {
