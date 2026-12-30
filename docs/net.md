@@ -87,6 +87,26 @@ connect, an accept, a read, a write, in the scope's body or in its tasks) panics
 deadline of 5s exceeded`, the scope's own panic. The earliest deadline of the scopes around it
 counts. A socket's `set_timeout` and `set_deadline`, when earlier, still return `NetTimeout`.
 
+## Cookies
+
+A `CookieJar` keeps what servers set and sends it back where it belongs (RFC 6265). It reads the
+time from the `Clock` it is made with, so `Clock.fake` tests expiry.
+
+```mizan
+var jar = CookieJar.new(sys.clock)
+let client = HttpClient.new().follow_redirects(5)
+let r = jar.send(client, net: sys.net, call: HttpCall.get("https://example.com/login"))?
+```
+
+`jar.send` is `client.send` with cookies: every request, those of redirects included, carries the
+cookies of its own host and path, after any `cookie` header the call names, and every answer's
+`Set-Cookie` headers are taken in. `jar.store(url, headers:)` and `jar.header(url)` do the two
+halves by hand (for `open` and `upload`), `jar.cookies()` lists them and `jar.clear()` forgets
+them. A jar holds 50 cookies per domain and 3000 in all, 4096 bytes each. `Secure` cookies are
+set and sent over `https` only, and `__Secure-` and `__Host-` names are held to what they
+promise. There is **no list of public suffixes**: a `Domain` without a dot is refused, but a
+server below `co.uk` could set a cookie for all of `co.uk`.
+
 ## `Net.fake()`
 
 An in-memory network for tests: nothing leaves the process and no port of the machine is used.
@@ -390,7 +410,8 @@ whole `Bytes` values.
 | Concurrent connections in one server call, with a limit; deadlines against slow clients | done |
 | Redirects, `gzip` and `deflate` response decoding, streamed downloads and uploads | done in the client |
 | Streamed request and response bodies | done in the server |
-| Cookie jar, multipart, server-side compression, stopping a running server | not yet |
+| Cookie jar | done |
+| Server-side compression | not yet |
 | `http.get(...)` qualified calls (single files import `http_get` and friends by name) | not yet |
 | IPv6 literals (`[::1]:port`, `http://[::1]:port/`) | done |
 | C and LLVM backends | done on Unix (`src/net.c`, `src/tls.c` in `mizan-codegen-c`); `crates/mizan-cli/tests/net.rs` runs every program in the interpreter and as C and LLVM executables |

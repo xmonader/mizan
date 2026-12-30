@@ -1,0 +1,147 @@
+// The client's cookie jar: what it keeps, where it sends it, expiry, hostile `Set-Cookie`
+// headers, and a server that sets cookies on a redirect.
+// expect-output: http://a.example.com/dir/page: id=1
+// expect-output: all cookies go by path, then age: deep=2; wide=1
+// expect-output: http://b.example.com/: wide=1
+// expect-output: http://example.com/dir: none
+// expect-output: refused: 0
+// expect-output: secure: https s=1; http none
+// expect-output: kept 1, then 0
+// expect-output: dates: 784111777000 784111777000 784111777000 None None
+// expect-output: per domain 50, first k10
+// expect-output: 200 got: mine=1; first=a; second=b
+import std.net.{Net, NetError, TcpListener}
+import std.time.{Clock}
+import std.http.{Request, Response, HttpError, HttpHeaders, HttpServer, HttpClient, HttpCall, CookieJar}
+
+fn set(inout jar: CookieJar, url: String, cookie: String) -> Result[Unit, HttpError] = jar.store(
+  url,
+  headers: HttpHeaders.empty().with_added("set-cookie", value: cookie),
+)
+
+fn shown(jar: CookieJar, url: String) -> Result[String, HttpError] = Ok(jar.header(url)?.or("none"))
+
+fn rules(sys: System) -> Result[Unit, HttpError] {
+  let out = sys.out
+  var clock = Clock.fake(1000000000000)
+  var jar = CookieJar.new(clock)
+  set(inout jar, url: "http://a.example.com/dir/page", cookie: "id=1")?
+  out.print_line(
+    "http://a.example.com/dir/page: ${shown(jar, url: "http://a.example.com/dir/page")?}",
+  )
+  jar.clear()
+  set(inout jar, url: "http://a.example.com/", cookie: "wide=1; Domain=.Example.com; Path=/")?
+  set(inout jar, url: "http://a.example.com/dir/x", cookie: "deep=2")?
+  out.print_line(
+    "all cookies go by path, then age: ${shown(jar, url: "http://a.example.com/dir/y")?}",
+  )
+  out.print_line("http://b.example.com/: ${shown(jar, url: "http://b.example.com/")?}")
+  jar.clear()
+  set(inout jar, url: "http://a.example.com/dir/x", cookie: "id=1")?
+  out.print_line("http://example.com/dir: ${shown(jar, url: "http://example.com/dir")?}")
+  jar.clear()
+  for bad in [
+    "a=1; Domain=com",
+    "a=1; Domain=other.com",
+    "a=1; Domain=xample.com",
+    "a=1; Domain=b.a.example.com",
+    "noequals",
+    "=nameless",
+    "s=1; Secure",
+    "__Host-a=1; Path=/",
+    "__Secure-a=1",
+    "a=1; Max-Age=0",
+    "a=1; Max-Age=-5",
+    "a=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+  ] {
+    set(inout jar, url: "http://a.example.com/", cookie: bad)?
+  }
+  set(inout jar, url: "http://127.0.0.1/", cookie: "a=1; Domain=0.0.1")?
+  var long = "v"
+  for _ in 0..<13 {
+    long = long + long
+  }
+  set(inout jar, url: "http://a.example.com/", cookie: "big=" + long)?
+  out.print_line("refused: ${jar.cookies().len()}")
+  set(inout jar, url: "https://a.example.com/", cookie: "s=1; Secure; Path=/")?
+  set(inout jar, url: "http://a.example.com/", cookie: "s=2; Path=/")?
+  out.print_line(
+    "secure: https ${shown(jar, url: "https://a.example.com/")?}; http ${shown(jar, url: "http://a.example.com/")?}",
+  )
+  jar.clear()
+  set(inout jar, url: "http://h.test/", cookie: "t=1; Max-Age=60")?
+  let before = jar.cookies().len()
+  clock.advance(61.seconds)
+  out.print_line("kept ${before}, then ${jar.cookies().len()}")
+  var dates: List[String] = []
+  for date in [
+    "Sun, 06 Nov 1994 08:49:37 GMT",
+    "Sunday, 06-Nov-94 08:49:37 GMT",
+    "Sun Nov  6 08:49:37 1994",
+    "Tue, 31 Feb 2026 00:00:00 GMT",
+    "soon",
+  ] {
+    var one = CookieJar.new(Clock.fake(0))
+    set(inout one, url: "http://h.test/", cookie: "d=1; Expires=" + date)?
+    dates.push(
+      match one.cookies()[0].expires {
+        Some(ms) => "${ms}"
+        None => "None"
+      },
+    )
+  }
+  out.print_line("dates: ${dates.join(" ")}")
+  jar.clear()
+  for i in 0..<60 {
+    set(inout jar, url: "http://h.test/", cookie: "k${i}=1")?
+  }
+  out.print_line("per domain ${jar.cookies().len()}, first ${jar.cookies()[0].name}")
+  Ok(())
+}
+
+fn answer(r: Request) -> Response {
+  if r.path == "/start" {
+    Response.text(302, body: "").with_header("location", value: "/then").with_added_header(
+      "set-cookie",
+      value: "first=a; Path=/",
+    )
+  } else if r.path == "/then" {
+    Response.text(302, body: "").with_header("location", value: "/end").with_added_header(
+      "set-cookie",
+      value: "second=b; Path=/",
+    )
+  } else {
+    Response.text(200, body: "got: " + r.header("cookie").or("nothing"))
+  }
+}
+
+fn redirects(sys: System) -> Result[Unit, HttpError] {
+  let net = Net.fake()
+  let listener = match net.listen("127.0.0.1:80") {
+    Ok(l) => l
+    Err(e) => return Err(HttpNet(error: e))
+  }
+  scope(deadline: 10.seconds) { s =>
+    let server = s.spawn(fn() {
+      HttpServer.new().with_max_requests(3).serve(listener, handler: answer)
+    })
+    let client = HttpClient.new().follow_redirects(5)
+    var jar = CookieJar.new(sys.clock)
+    let call = HttpCall.get("http://127.0.0.1/start").with_header("cookie", value: "mine=1")
+    // The call's own cookie goes first.
+    let r = jar.send(client, net: net, call: call)?
+    sys.out.print_line("${r.status} ${r.body_text()?}")
+    server.join()
+  }
+}
+
+fn main(sys: System) -> Unit {
+  match rules(sys) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line(e.message())
+  }
+  match redirects(sys) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line(e.message())
+  }
+}

@@ -8,6 +8,7 @@ import std.encoding.{Percent}
 import std.json.{Json}
 import std.net.{Net, NetError, TcpListener, TcpStream}
 import std.tls.{TlsError, TlsClientConfig, TlsServerConfig, TlsListener, TlsStream}
+import std.time.{Clock, DateTime}
 
 pub enum HttpError {
   HttpNet(error: NetError)
@@ -1628,9 +1629,7 @@ fn ht_run[H: HttpStreamHandler](server: HttpServer, l: HtListener, handler: H) -
       Some(stop) => {
         let _watch = s.spawn(fn() {
           match stop.when {
-            HttpStopSent(signal: signal) => {
-              let _told = signal.recv()
-            }
+            HttpStopSent(signal: signal) => { let _told = signal.recv() }
             HttpStopAsked(signals: signals) => while not signals.wait(1.minutes) {}
           }
           state.send(ht_budget(0))
@@ -2001,7 +2000,8 @@ impl HttpClient {
 
   // Send `call` on a fresh connection and read the whole answer.
   fn send(self, net: Net, call: HttpCall) -> Result[Response, HttpError] {
-    var d = ht_open(self, net: net, call: call, decompress: self.decompress)?
+    var no_jar: Option[CookieJar] = None
+    var d = ht_open(self, net: net, call: call, decompress: self.decompress, jar: inout no_jar)?
     let response = d.response()?
     if not self.decompress or response.body.is_empty() { return Ok(response) }
     ht_decompressed(response, max: self.max_body_bytes)
@@ -2009,12 +2009,10 @@ impl HttpClient {
 
   // Send `call` and return once the headers are in; `read` then gives the body piece by piece,
   // so it never has to be in memory as a whole. Nothing is decompressed.
-  fn open(self, net: Net, call: HttpCall) -> Result[HttpDownload, HttpError] = ht_open(
-    self,
-    net: net,
-    call: call,
-    decompress: false,
-  )
+  fn open(self, net: Net, call: HttpCall) -> Result[HttpDownload, HttpError] {
+    var no_jar: Option[CookieJar] = None
+    ht_open(self, net: net, call: call, decompress: false, jar: inout no_jar)
+  }
 
   // Send the head of `call` (its `body` stays unused) for a body written piece by piece.
   fn upload(self, net: Net, call: HttpCall) -> Result[HttpUpload, HttpError] {
@@ -2373,7 +2371,300 @@ fn ht_target(call: HttpCall) -> Result[HtUrl, HttpError] {
   Ok(u with { query: "?" + pairs.join("&") })
 }
 
-fn ht_open(client: HttpClient, net: Net, call: HttpCall, decompress: Bool) -> Result[HttpDownload, HttpError] {
+// ---- cookies (client side, RFC 6265) ----
+
+// One cookie of a `CookieJar`. `domain` and `path` say where it goes; `host_only` that it goes
+// to `domain` alone and not to the hosts below it; `expires` is in Unix milliseconds, `None`
+// for a cookie that lasts as long as the jar.
+pub record HttpCookie {
+  name: String
+  value: String
+  domain: String
+  path: String
+  host_only: Bool
+  secure: Bool
+  expires: Option[Int]
+}
+
+const HT_COOKIE_BYTES: Int = 4096
+
+const HT_COOKIES_PER_DOMAIN: Int = 50
+
+const HT_COOKIES: Int = 3000
+
+// The cookies a client has been given, to send back where they belong. The clock decides what
+// has expired. There is no list of public suffixes: a `Domain` without a dot is refused, but a
+// server below `co.uk` can set a cookie for all of `co.uk`.
+pub record CookieJar {
+  clock: Clock
+  // Oldest first.
+  items: List[HttpCookie]
+}
+
+// Whether `host` is `domain` or a host below it.
+fn ht_domain_match(host: String, domain: String) -> Bool = host == domain or host.ends_with(
+  "." + domain,
+) and not ht_is_address(
+  host,
+)
+
+fn ht_is_address(host: String) -> Bool {
+  if host.starts_with("[") { return true }
+  for c in host.codes() {
+    if c != 46 and (c < 48 or c > 57) { return false }
+  }
+  true
+}
+
+// Whether a cookie for `cookie` goes with a request for `path`.
+fn ht_path_match(path: String, cookie: String) -> Bool = path == cookie or path.starts_with(cookie) and (cookie.ends_with(
+  "/",
+) or path.slice(
+  cookie.len(),
+  path.len(),
+).starts_with(
+  "/",
+))
+
+fn ht_default_path(path: String) -> String {
+  let parts = path.split("/")
+  if parts.len() <= 2 { return "/" }
+  parts.slice(0, parts.len() - 1).join("/")
+}
+
+fn ht_month(token: String) -> Int {
+  let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+  months.index_of(token.slice(0, token.len().min(3)).to_lower()).or(-1) + 1
+}
+
+// The digits `s` starts with, at least `lo` and at most `hi` of them; -1 otherwise.
+fn ht_leading(s: String, lo: Int, hi: Int) -> Int {
+  var n = 0
+  var digits = 0
+  for c in s.codes() {
+    if c < 48 or c > 57 { break }
+    digits += 1
+    if digits > hi { return -1 }
+    n = n * 10 + c - 48
+  }
+  if digits < lo { -1 } else { n }
+}
+
+// The date of an `Expires` attribute, in Unix milliseconds (RFC 6265 section 5.1.1, which
+// accepts the many ways it is written).
+fn ht_cookie_date(text: String) -> Option[Int] {
+  var time: Option[String] = None
+  var day = -1
+  var month = 0
+  var year = -1
+  var spaced = text
+  for sep in ["\t", ",", ";", "-", "/", "."] {
+    spaced = spaced.replace(sep, " ")
+  }
+  for token in spaced.split(" ") {
+    if token.is_empty() { continue }
+    if time == None and token.contains(":") {
+      time = Some(token)
+    } else if day < 0 and ht_leading(token, lo: 1, hi: 2) >= 0 {
+      day = ht_leading(token, lo: 1, hi: 2)
+    } else if month == 0 and ht_month(token) > 0 {
+      month = ht_month(token)
+    } else if year < 0 and ht_leading(token, lo: 2, hi: 4) >= 0 {
+      year = ht_leading(token, lo: 2, hi: 4)
+    }
+  }
+  if year >= 70 and year <= 99 { year += 1900 }
+  if year >= 0 and year <= 69 { year += 2000 }
+  let clock = time.or("").split(":")
+  if clock.len() != 3 or day < 1 or month == 0 or year < 1601 { return None }
+  let h = ht_leading(clock[0], lo: 1, hi: 2)
+  let m = ht_leading(clock[1], lo: 1, hi: 2)
+  let s = ht_leading(clock[2], lo: 1, hi: 2)
+  if h < 0 or m < 0 or s < 0 { return None }
+  let iso = "${year}-${ht_two(month)}-${ht_two(day)}T${ht_two(h)}:${ht_two(m)}:${ht_two(s)}Z"
+  match DateTime.parse_iso(iso) {
+    Ok(d) => Some(d.to_instant().unix_millis)
+    Err(_) => None
+  }
+}
+
+fn ht_two(n: Int) -> String = if n < 10 { "0${n}" } else { "${n}" }
+
+// The cookie one `Set-Cookie` header of an answer from `u` asks for, or `None` when it must be
+// ignored.
+fn ht_set_cookie(header: String, u: HtUrl, now: Int) -> Option[HttpCookie] {
+  if not ht_field_value(header) { return None }
+  let parts = header.split(";")
+  let pair = parts.get(0).or("")
+  let eq = pair.index_of("=").or(-1)
+  if eq < 0 { return None }
+  let name = pair.slice(0, eq).trim()
+  let value = pair.slice(eq + 1, pair.len()).trim()
+  if name.is_empty() or name.len() + value.len() > HT_COOKIE_BYTES { return None }
+  let host = u.host.to_lower()
+  var domain = ""
+  var path = ""
+  var secure = false
+  var max_age: Option[Int] = None
+  var expires: Option[Int] = None
+  for i in 1..<parts.len() {
+    let part = parts[i]
+    let at = part.index_of("=").or(part.len())
+    let key = part.slice(0, at).trim().to_lower()
+    let v = if at < part.len() { part.slice(at + 1, part.len()).trim() } else { "" }
+    if key == "secure" {
+      secure = true
+    } else if key == "domain" {
+      let d = if v.starts_with(".") { v.slice(1, v.len()) } else { v }
+      domain = d.to_lower()
+    } else if key == "path" {
+      path = v
+    } else if key == "expires" {
+      expires = ht_cookie_date(v)
+    } else if key == "max-age" {
+      let negative = v.starts_with("-")
+      let n = ht_uint(if negative { v.slice(1, v.len()) } else { v })
+      if n >= 0 {
+        // At most a hundred years, so that the time stays in range.
+        max_age = Some(if negative or n == 0 { 0 } else { now + n.min(3153600000) * 1000 })
+      }
+    }
+  }
+  var host_only = true
+  if not domain.is_empty() {
+    if not ht_domain_match(host, domain: domain) { return None }
+    if domain.contains(".") and not ht_is_address(domain) {
+      host_only = false
+    } else if domain != host {
+      return None
+    }
+  }
+  if not path.starts_with("/") { path = ht_default_path(u.path) }
+  // Only a secure origin makes secure cookies, and the prefixes promise what they say.
+  if secure and not u.tls { return None }
+  if name.starts_with("__Secure-") and not secure { return None }
+  if name.starts_with("__Host-") and not (secure and domain.is_empty() and path == "/") {
+    return None
+  }
+  if max_age != None { expires = max_age }
+  Some(
+    HttpCookie(
+      name: name,
+      value: value,
+      domain: if host_only { host } else { domain },
+      path: path,
+      host_only: host_only,
+      secure: secure,
+      expires: expires,
+    ),
+  )
+}
+
+impl CookieJar {
+  fn new(clock: Clock) -> CookieJar = CookieJar(clock: clock, items: [])
+
+  // The cookies that have not expired, oldest first.
+  fn cookies(self) -> List[HttpCookie] {
+    let now = self.clock.now().unix_millis
+    var out: List[HttpCookie] = []
+    for c in self.items {
+      if c.expires == None or c.expires.or(0) > now { out.push(c) }
+    }
+    out
+  }
+
+  fn clear(inout self) {
+    self.items = []
+  }
+
+  // Take in the `Set-Cookie` headers of an answer to a request for `url`.
+  fn store(inout self, url: String, headers: HttpHeaders) -> Result[Unit, HttpError] {
+    let u = ht_parse_url(url)?
+    ht_store(inout self, u: u, headers: headers)
+    Ok(())
+  }
+
+  // The `Cookie` header for a request for `url`, `None` when no cookie belongs to it.
+  fn header(self, url: String) -> Result[Option[String], HttpError] = Ok(
+    ht_cookie_header(self, u: ht_parse_url(url)?),
+  )
+
+  // `client.send` with the jar's cookies: each request, those of redirects included, carries
+  // the cookies that belong to it, and each answer's cookies are taken in.
+  fn send(inout self, client: HttpClient, net: Net, call: HttpCall) -> Result[Response, HttpError] {
+    var jar = Some(self)
+    let opened = ht_open(
+      client,
+      net: net,
+      call: call,
+      decompress: client.decompress,
+      jar: inout jar,
+    )
+    self = jar.or(self)
+    var d = opened?
+    let response = d.response()?
+    if not client.decompress or response.body.is_empty() { return Ok(response) }
+    ht_decompressed(response, max: client.max_body_bytes)
+  }
+}
+
+fn ht_store(inout jar: CookieJar, u: HtUrl, headers: HttpHeaders) {
+  let now = jar.clock.now().unix_millis
+  for line in headers.get_all("set-cookie") {
+    let c = match ht_set_cookie(line, u: u, now: now) {
+      Some(c) => c
+      None => continue
+    }
+    var kept: List[HttpCookie] = []
+    var same_domain = 0
+    for old in jar.items {
+      if old.expires != None and old.expires.or(0) <= now { continue }
+      // A plain origin cannot replace or shadow a secure cookie.
+      if not u.tls and old.secure and old.name == c.name and ht_domain_match(
+        c.domain,
+        domain: old.domain,
+      ) {
+        return
+      }
+      if old.name == c.name and old.domain == c.domain and old.path == c.path { continue }
+      if old.domain == c.domain { same_domain += 1 }
+      kept.push(old)
+    }
+    if c.expires == None or c.expires.or(0) > now {
+      if same_domain >= HT_COOKIES_PER_DOMAIN {
+        var oldest = 0
+        while kept[oldest].domain != c.domain {
+          oldest += 1
+        }
+        let _ = kept.remove(oldest)
+      }
+      if kept.len() >= HT_COOKIES { let _ = kept.remove(0) }
+      kept.push(c)
+    }
+    jar.items = kept
+  }
+}
+
+// Longer paths first, then older cookies.
+fn ht_cookie_header(jar: CookieJar, u: HtUrl) -> Option[String] {
+  let host = u.host.to_lower()
+  var found: List[HttpCookie] = []
+  for c in jar.cookies() {
+    let there = if c.host_only { host == c.domain } else { ht_domain_match(host, domain: c.domain) }
+    if there and ht_path_match(u.path, cookie: c.path) and (u.tls or not c.secure) { found.push(c) }
+  }
+  if found.is_empty() { return None }
+  let ordered = found.sorted_by(fn(c) { -c.path.len() })
+  Some(ordered.map(fn(c) { c.name + "=" + c.value }).join("; "))
+}
+
+fn ht_open(
+  client: HttpClient,
+  net: Net,
+  call: HttpCall,
+  decompress: Bool,
+  inout jar: Option[CookieJar],
+) -> Result[HttpDownload, HttpError] {
   if not ht_token(call.method) { return Err(HttpBadRequest(message: "invalid method")) }
   var u = ht_target(call)?
   let end = net.monotonic().add(client.deadline)
@@ -2382,8 +2673,34 @@ fn ht_open(client: HttpClient, net: Net, call: HttpCall, decompress: Bool) -> Re
   var body = call.body
   var hops = 0
   while true {
-    let next = HttpCall(method: method, url: call.url, query: [], headers: headers, body: body)
+    var sending = headers
+    match jar {
+      Some(j) => match ht_cookie_header(j, u: u) {
+        Some(mine) => {
+          // With the cookies the call itself names.
+          let theirs = sending.get("cookie")
+          sending = sending.without("cookie").try_with_added(
+            "cookie",
+            value: match theirs {
+              Some(t) => t + "; " + mine
+              None => mine
+            },
+          )?
+        }
+        None => ()
+      }
+      None => ()
+    }
+    let next = HttpCall(method: method, url: call.url, query: [], headers: sending, body: body)
     var d = ht_exchange(client, net: net, u: u, call: next, decompress: decompress, end: end)?
+    match jar {
+      Some(j) => {
+        var taking = j
+        ht_store(inout taking, u: u, headers: d.headers)
+        jar = Some(taking)
+      }
+      None => ()
+    }
     let location = d.headers.get("location")
     if client.max_redirects <= 0 or not ht_redirect_status(d.status) or location == None {
       return Ok(d)
