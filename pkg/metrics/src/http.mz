@@ -1,0 +1,55 @@
+// metrics.http: request counts and durations for a `fn(Request) -> Response` service (the
+// `Middleware` of pkg/web has this type), and the page Prometheus reads.
+module http
+
+import registry.{Registry, Metric, duration_bounds}
+import std.http.{Request, Response}
+import std.time.{Clock}
+
+fn mx_method(m: String) -> String = if ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].contains(
+  m,
+) {
+  m
+} else {
+  "other"
+}
+
+// Records `http_requests_total{method,code}`, `http_request_duration_seconds{method}` and
+// `http_requests_in_flight`. Paths are not labels: a client chooses them.
+pub fn http_metrics(registry: Registry, clock: Clock) -> fn(fn(Request) -> Response) -> fn(Request) -> Response {
+  let requests = registry.counter(
+    "http_requests_total",
+    help: "Requests answered.",
+    labels: ["method", "code"],
+  )
+  let durations = registry.histogram(
+    "http_request_duration_seconds",
+    help: "Time to answer a request.",
+    labels: ["method"],
+    bounds: duration_bounds(),
+  )
+  let flying = registry.gauge(
+    "http_requests_in_flight",
+    help: "Requests being handled.",
+    labels: [],
+  )
+  fn(next) => fn(req) {
+    let start = clock.ticks()
+    flying.move_by([], x: 1.0)
+    let response = next(req)
+    flying.move_by([], x: -1.0)
+    let method = mx_method(req.method)
+    requests.inc([method, "${response.status}"])
+    durations.observe([method], x: clock.ticks().sub(start).to_millis().to_float() / 1000.0)
+    response
+  }
+}
+
+// The answer for `GET /metrics`. It tells about the service: do not serve it to the public.
+pub fn metrics_response(registry: Registry) -> Response = Response.text(
+  200,
+  body: registry.render(),
+).with_header(
+  "content-type",
+  value: "text/plain; version=0.0.4; charset=utf-8",
+)

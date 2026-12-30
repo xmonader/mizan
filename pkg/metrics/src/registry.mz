@@ -1,0 +1,293 @@
+// metrics.registry: counters, gauges and histograms with labels, shared by the tasks of a
+// program, written in the Prometheus text format (version 0.0.4).
+module registry
+
+// Label values are often taken from requests: what one metric holds is bounded.
+pub const MX_MAX_SERIES: Int = 1000
+
+const MX_MAX_LABEL: Int = 128
+
+record MxFamily {
+  kind: String
+  help: String
+  labels: List[String]
+  // Upper bounds of a histogram's buckets, without +Inf.
+  bounds: List[Float64]
+  // The keys of its series, `a="x",b="y"`.
+  keys: List[String]
+}
+
+record MxSeries {
+  // The value, or the sum of a histogram.
+  value: Float64
+  // Observations per bucket, the last one above every bound.
+  counts: List[Int]
+}
+
+actor MxStore {
+  var families: Map[String, MxFamily] = Map.empty()
+  var series: Map[String, MxSeries] = Map.empty()
+  var dropped: Int = 0
+
+  // `false` when the name is taken by another kind of metric or other labels.
+  on mx_register(name: String, family: MxFamily) -> Bool {
+    match families.get(name) {
+      Some(old) => old.kind == family.kind and old.labels == family.labels and old.bounds == family.bounds
+      None => {
+        families[name] = family
+        true
+      }
+    }
+  }
+
+  // `how`: 0 adds `x`, 1 sets it, 2 observes it in a histogram.
+  on mx_record(name: String, key: String, how: Int, x: Float64) {
+    let full = name + "{" + key
+    if not series.contains_key(full) {
+      match families.get(name) {
+        Some(f) => {
+          if f.keys.len() >= MX_MAX_SERIES {
+            dropped += 1
+            return
+          }
+          var grown = f
+          grown.keys.push(key)
+          families[name] = grown
+          var counts: List[Int] = []
+          if how == 2 {
+            for _ in 0..<f.bounds.len() + 1 {
+              counts.push(0)
+            }
+          }
+          series[full] = MxSeries(value: 0.0, counts: counts)
+        }
+        None => return
+      }
+    }
+    if how == 0 {
+      series[full].value += x
+    } else if how == 1 {
+      series[full].value = x
+    } else {
+      let bounds = match families.get(name) {
+        Some(f) => f.bounds
+        None => []
+      }
+      var i = 0
+      while i < bounds.len() {
+        if x <= bounds[i] { break }
+        i += 1
+      }
+      series[full].value += x
+      if i < series[full].counts.len() { series[full].counts[i] += 1 }
+    }
+  }
+
+  on mx_value(name: String, key: String) -> Option[Float64] {
+    match series.get(name + "{" + key) {
+      Some(s) => Some(s.value)
+      None => None
+    }
+  }
+
+  on mx_render() -> String {
+    var out: List[String] = []
+    for entry in families.entries() {
+      let name = entry.0
+      let f = entry.1
+      out.push("# HELP " + name + " " + f.help.replace("\\", "\\\\").replace("\n", "\\n"))
+      out.push("# TYPE " + name + " " + f.kind)
+      for key in f.keys {
+        match series.get(name + "{" + key) {
+          Some(s) => if f.kind == "histogram" {
+            var total = 0
+            let comma = if key.is_empty() { "" } else { key + "," }
+            for i in 0..<s.counts.len() {
+              total += s.counts[i]
+              let bound = if i < f.bounds.len() { mx_number(f.bounds[i]) } else { "+Inf" }
+              out.push(name + "_bucket{" + comma + "le=\"" + bound + "\"} ${total}")
+            }
+            out.push(mx_line(name + "_sum", key: key, value: mx_number(s.value)))
+            out.push(mx_line(name + "_count", key: key, value: "${total}"))
+          } else {
+            out.push(mx_line(name, key: key, value: mx_number(s.value)))
+          }
+          None => ()
+        }
+      }
+    }
+    if dropped > 0 {
+      out.push("# TYPE metrics_dropped_total counter")
+      out.push("metrics_dropped_total ${dropped}")
+    }
+    if out.is_empty() { "" } else { out.join("\n") + "\n" }
+  }
+}
+
+fn mx_line(name: String, key: String, value: String) -> String = if key.is_empty() {
+  name + " " + value
+} else {
+  name + "{" + key + "} " + value
+}
+
+fn mx_number(x: Float64) -> String {
+  if x.is_nan() { return "NaN" }
+  if x > 1.7976931348623157e308 { return "+Inf" }
+  if x < -1.7976931348623157e308 { return "-Inf" }
+  "${x}"
+}
+
+fn mx_letter(c: Int) -> Bool = c >= 97 and c <= 122 or c >= 65 and c <= 90 or c == 95
+
+// `[a-zA-Z_:][a-zA-Z0-9_:]*`; label names have no `:`.
+pub fn metric_name_ok(name: String, colons: Bool) -> Bool {
+  let cs = name.codes()
+  if cs.is_empty() { return false }
+  for i in 0..<cs.len() {
+    let c = cs[i]
+    let digit = c >= 48 and c <= 57
+    if not (mx_letter(c) or colons and c == 58 or digit and i > 0) { return false }
+  }
+  true
+}
+
+fn mx_labels_ok(labels: List[String]) -> Bool {
+  var seen: Set[String] = Set.empty()
+  for l in labels {
+    if not metric_name_ok(l, colons: false) or l.starts_with("__") or not seen.insert(l) {
+      return false
+    }
+  }
+  true
+}
+
+fn mx_key(names: List[String], values: List[String]) -> String {
+  var parts: List[String] = []
+  for i in 0..<names.len() {
+    var v = values[i]
+    if v.len() > MX_MAX_LABEL { v = v.slice(0, MX_MAX_LABEL) }
+    let escaped = v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+    parts.push(names[i] + "=\"" + escaped + "\"")
+  }
+  parts.join(",")
+}
+
+// A registry lives as long as the scope it was started in.
+pub record Registry {
+  store: MxStore
+}
+
+// The handle of one metric.
+pub record Metric {
+  store: MxStore
+  name: String
+  labels: List[String]
+}
+
+impl Registry {
+  pub fn start(tasks: Scope) -> Registry = Registry(store: tasks.start(MxStore()))
+
+  fn add_family(
+    self,
+    name: String,
+    kind: String,
+    help: String,
+    labels: List[String],
+    bounds: List[Float64],
+  ) -> Metric {
+    let family = MxFamily(kind: kind, help: help, labels: labels, bounds: bounds, keys: [])
+    let fresh = self.store.ask(mx_register(name, family: family)).or(false)
+    // Another metric already has this name.
+    assert fresh
+    Metric(store: self.store, name: name, labels: labels)
+  }
+
+  // Asking again for the same metric gives the same one. A bad name, or one in use for another
+  // metric, panics.
+  pub fn counter(self, name: String, help: String, labels: List[String]) -> Metric
+    requires metric_name_ok(name, colons: true)
+    requires mx_labels_ok(labels)
+  = self.add_family(name, kind: "counter", help: help, labels: labels, bounds: [])
+
+  pub fn gauge(self, name: String, help: String, labels: List[String]) -> Metric
+    requires metric_name_ok(name, colons: true)
+    requires mx_labels_ok(labels)
+  = self.add_family(name, kind: "gauge", help: help, labels: labels, bounds: [])
+
+  // `bounds` are the upper limits of the buckets, rising; +Inf is added.
+  pub fn histogram(self, name: String, help: String, labels: List[String], bounds: List[Float64]) -> Metric
+    requires metric_name_ok(name, colons: true)
+    requires mx_labels_ok(labels)
+    requires not labels.contains("le")
+    requires not bounds.is_empty() and mx_rising(bounds)
+  = self.add_family(name, kind: "histogram", help: help, labels: labels, bounds: bounds)
+
+  // Everything, in the Prometheus text format.
+  pub fn render(self) -> String = self.store.ask(mx_render()).or("")
+}
+
+fn mx_rising(bounds: List[Float64]) -> Bool {
+  for i in 1..<bounds.len() {
+    if not bounds[i] > bounds[i - 1] { return false }
+  }
+  true
+}
+
+// The usual buckets for durations in seconds.
+pub fn duration_bounds() -> List[Float64] = [
+  0.001,
+  0.005,
+  0.01,
+  0.025,
+  0.05,
+  0.1,
+  0.25,
+  0.5,
+  1.0,
+  2.5,
+  5.0,
+  10.0,
+]
+
+// `values` are those of the metric's labels, in order; their number must match.
+impl Metric {
+  fn record_value(self, values: List[String], how: Int, x: Float64)
+    requires values.len() == self.labels.len()
+  {
+    self.store.send(mx_record(self.name, key: mx_key(self.labels, values: values), how: how, x: x))
+  }
+
+  // A counter only rises.
+  pub fn add(self, values: List[String], x: Float64) -> Unit
+    requires x >= 0.0
+  = self.record_value(values, how: 0, x: x)
+
+  pub fn inc(self, values: List[String]) -> Unit = self.record_value(values, how: 0, x: 1.0)
+
+  // For gauges: any change, and setting.
+  pub fn move_by(self, values: List[String], x: Float64) -> Unit = self.record_value(
+    values,
+    how: 0,
+    x: x,
+  )
+
+  pub fn set(self, values: List[String], x: Float64) -> Unit = self.record_value(
+    values,
+    how: 1,
+    x: x,
+  )
+
+  // For histograms.
+  pub fn observe(self, values: List[String], x: Float64) -> Unit = self.record_value(
+    values,
+    how: 2,
+    x: x,
+  )
+
+  // The current value (a histogram's sum), for tests.
+  pub fn value(self, values: List[String]) -> Option[Float64] = self.store.ask(
+    mx_value(self.name, key: mx_key(self.labels, values: values)),
+  ).or(
+    None,
+  )
+}

@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "metrics"
+version = "0.1.0"
+source = "path+.."
+hash = "sha256:fa6e4e3eed41f792a734636cecd9a1eccd0a318eb6d4983df0733f64252bf85d"
+dependencies = []
