@@ -1,0 +1,63 @@
+// Progress bars and spinners, as lines to redraw in place: print `redraw(line)` and flush.
+module progress
+
+import text.{Columns, single_line}
+
+pub record ProgressBar {
+  total: Int
+  label: String
+  // Columns of the bar itself.
+  width: Int
+  ascii: Bool
+}
+
+pub record Spinner {
+  ascii: Bool
+  frame: Int
+}
+
+// The line that replaces the current one.
+pub fn redraw(line: String) -> String = "\r" + line + 27.to_char() + "[K"
+
+impl ProgressBar {
+  pub fn new(total: Int, label: String) -> ProgressBar = ProgressBar(
+    total: total,
+    label: single_line(label),
+    width: 30,
+    ascii: false,
+  )
+
+  // For example `copy ███████▌          42% 21/50`. `done` is held within 0 and `total`; a total
+  // of 0 or less counts as finished.
+  pub fn line(self, done: Int) -> String {
+    let total = self.total.max(0)
+    let n = done.clamp(0, total)
+    let width = self.width.clamp(1, 1000)
+    let ratio = if total == 0 { 1.0 } else { n.to_float() / total.to_float() }
+    // Eighths of a column.
+    let filled = (ratio * (width * 8).to_float()).to_int().clamp(0, width * 8)
+    var bar = ""
+    if self.ascii {
+      bar = "[" + "#".repeat(filled / 8) + ".".repeat(width - filled / 8) + "]"
+    } else {
+      bar = "█".repeat(filled / 8)
+      if filled % 8 > 0 { bar += (9616 - filled % 8).to_char() }
+      bar += " ".repeat(width - (filled + 7) / 8)
+    }
+    let percent = (ratio * 100.0).to_int().clamp(0, 100)
+    let label = if self.label == "" { "" } else { self.label + " " }
+    "${label}${bar} ${"${percent}".pad_left(3, " ")}% ${n}/${total}"
+  }
+}
+
+impl Spinner {
+  pub fn new() -> Spinner = Spinner(ascii: false, frame: 0)
+
+  // The next frame.
+  pub fn tick(inout self) -> String {
+    let frames = if self.ascii { "|/-\\" } else { "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏" }
+    let i = self.frame % frames.len()
+    self.frame = (i + 1) % frames.len()
+    frames.slice(i, i + 1)
+  }
+}

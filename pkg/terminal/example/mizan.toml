@@ -1,0 +1,6 @@
+[package]
+name = "terminal_example"
+version = "0.1.0"
+
+[dependencies]
+terminal = { path = ".." }

@@ -1,0 +1,139 @@
+// Untrusted text for a terminal: stripping control sequences, and counting columns.
+module text
+
+import width.{zero_ranges, wide_ranges}
+
+// Column widths. Make one and reuse it: it holds the tables.
+pub record Columns {
+  zero: List[Int]
+  wide: List[Int]
+}
+
+// Whether `c` lies in one of the sorted ranges.
+fn within(ranges: List[Int], c: Int) -> Bool {
+  var lo = 0
+  var hi = ranges.len() / 2 - 1
+  while lo <= hi {
+    let mid = (lo + hi) / 2
+    if c < ranges[2 * mid] {
+      hi = mid - 1
+    } else if c > ranges[2 * mid + 1] {
+      lo = mid + 1
+    } else {
+      return true
+    }
+  }
+  false
+}
+
+fn is_control(c: Int) -> Bool = c < 32 or c >= 127 and c < 160
+
+// Characters that reorder text and so can show it as something else.
+fn is_bidi_control(c: Int) -> Bool = c >= 8234 and c <= 8238 or c >= 8294 and c <= 8297
+
+impl Columns {
+  pub fn new() -> Columns = Columns(zero: zero_ranges(), wide: wide_ranges())
+
+  // The columns of one code point: 0 for controls, marks and format characters.
+  pub fn of_code(self, c: Int) -> Int {
+    if is_control(c) { return 0 }
+    if c < 768 { return 1 }
+    if within(self.zero, c: c) { return 0 }
+    if within(self.wide, c: c) { return 2 }
+    1
+  }
+
+  // The columns `s` takes on one line. Control sequences take none.
+  pub fn of(self, s: String) -> Int {
+    var total = 0
+    var joined = false
+    for c in strip(s).codes() {
+      // What a zero width joiner joins is drawn in the place of what stands before it.
+      if not joined { total += self.of_code(c) }
+      joined = c == 8205
+    }
+    total
+  }
+
+  // At most `width` columns of `s`, which must have no control sequences; `…` shows a cut.
+  pub fn truncate(self, s: String, width: Int) -> String
+    requires width >= 0
+  {
+    if self.of(s) <= width { return s }
+    if width == 0 { return "" }
+    var out: List[Int] = []
+    var used = 0
+    var joined = false
+    for c in s.codes() {
+      let w = if joined { 0 } else { self.of_code(c) }
+      joined = c == 8205
+      if used + w > width - 1 { break }
+      used += w
+      out.push(c)
+    }
+    out.push(8230)
+    String.from_codes(out)
+  }
+}
+
+// The position after the sequence that starts at `cs[i]`, an escape or an 8-bit control.
+fn sequence_end(cs: List[Int], i: Int, inout unterminated: Bool) -> Int {
+  var p = i + 1
+  var introducer = cs[i] - 64
+  if cs[i] == 27 {
+    if p >= cs.len() { return p }
+    introducer = cs[p]
+    p += 1
+  }
+  // CSI: parameters and intermediates, then a final byte.
+  if introducer == 91 {
+    while p < cs.len() and cs[p] >= 32 and cs[p] <= 63 {
+      p += 1
+    }
+    return if p < cs.len() and cs[p] >= 64 and cs[p] <= 126 { p + 1 } else { p }
+  }
+  // OSC, DCS, SOS, PM and APC carry a string up to BEL or ST.
+  if introducer == 93 or introducer == 80 or introducer == 88 or introducer == 94 or introducer == 95 {
+    if not unterminated {
+      var q = p
+      while q < cs.len() {
+        if cs[q] == 7 or cs[q] == 156 { return q + 1 }
+        if cs[q] == 27 and q + 1 < cs.len() and cs[q + 1] == 92 { return q + 2 }
+        q += 1
+      }
+      unterminated = true
+    }
+    return p
+  }
+  // Other escapes: intermediates and one final byte.
+  if cs[i] == 27 {
+    p -= 1
+    while p < cs.len() and cs[p] >= 32 and cs[p] <= 47 {
+      p += 1
+    }
+    return if p < cs.len() and cs[p] >= 48 and cs[p] <= 126 { p + 1 } else { p }
+  }
+  i + 1
+}
+
+// `s` without escape sequences, control characters other than line feed and tab, and characters
+// that reorder text. What is left cannot move the cursor, set the title or recolour anything.
+pub fn strip(s: String) -> String {
+  let cs = s.codes()
+  var out: List[Int] = []
+  var unterminated = false
+  var i = 0
+  while i < cs.len() {
+    let c = cs[i]
+    if c == 27 or c >= 128 and c < 160 {
+      i = sequence_end(cs, i: i, unterminated: inout unterminated)
+      continue
+    }
+    if (not is_control(c) or c == 10 or c == 9) and not is_bidi_control(c) { out.push(c) }
+    i += 1
+  }
+  if out.len() == cs.len() { s } else { String.from_codes(out) }
+}
+
+// `strip`, with line feeds and tabs turned into spaces.
+pub fn single_line(s: String) -> String = strip(s).replace("\n", " ").replace("\t", " ")

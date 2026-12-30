@@ -1,0 +1,119 @@
+// Colours and styles, switched off where the environment asks for it.
+module style
+
+import std.env.{Env}
+
+pub enum Color {
+  Black
+  Red
+  Green
+  Yellow
+  Blue
+  Magenta
+  Cyan
+  White
+  // 0..255 of the 256-colour palette; 8..15 are the bright forms of the colours above.
+  Indexed(n: Int)
+  Rgb(r: Int, g: Int, b: Int)
+}
+
+pub record Style {
+  fg: Option[Color]
+  bg: Option[Color]
+  bold: Bool
+  dim: Bool
+  italic: Bool
+  underline: Bool
+  inverse: Bool
+}
+
+pub record Terminal {
+  color: Bool
+  // Columns, from `COLUMNS`, else 80.
+  width: Int
+}
+
+fn byte(n: Int) -> Int = n.clamp(0, 255)
+
+// The parameters that select a colour; `base` is 30 for text and 40 for the background.
+fn color_code(c: Color, base: Int) -> String = match c {
+  Black => "${base}"
+  Red => "${base + 1}"
+  Green => "${base + 2}"
+  Yellow => "${base + 3}"
+  Blue => "${base + 4}"
+  Magenta => "${base + 5}"
+  Cyan => "${base + 6}"
+  White => "${base + 7}"
+  Indexed(n: n) => "${base + 8};5;${byte(n)}"
+  Rgb(r: r, g: g, b: b) => "${base + 8};2;${byte(r)};${byte(g)};${byte(b)}"
+}
+
+impl Style {
+  pub fn plain() -> Style = Style(
+    fg: None,
+    bg: None,
+    bold: false,
+    dim: false,
+    italic: false,
+    underline: false,
+    inverse: false,
+  )
+
+  pub fn color(c: Color) -> Style = Style.plain() with { fg: Some(c) }
+
+  // `text` wrapped in the escape sequences of the style, whatever the environment says.
+  pub fn apply(self, text: String) -> String {
+    var codes: List[String] = []
+    if self.bold { codes.push("1") }
+    if self.dim { codes.push("2") }
+    if self.italic { codes.push("3") }
+    if self.underline { codes.push("4") }
+    if self.inverse { codes.push("7") }
+    match self.fg {
+      Some(c) => codes.push(color_code(c, base: 30))
+      None => ()
+    }
+    match self.bg {
+      Some(c) => codes.push(color_code(c, base: 40))
+      None => ()
+    }
+    if codes.is_empty() or text == "" { return text }
+    let esc = 27.to_char()
+    "${esc}[${codes.join(";")}m${text}${esc}[0m"
+  }
+}
+
+impl Terminal {
+  // No colour and 80 columns.
+  pub fn plain() -> Terminal = Terminal(color: false, width: 80)
+
+  // Colour when the output is meant to have it: `NO_COLOR` (not empty) turns it off; otherwise
+  // `FORCE_COLOR` or `CLICOLOR_FORCE` turn it on; otherwise it is on for a `TERM` other than
+  // `dumb`. There is no way yet to ask whether the output is a terminal, so a program that may be
+  // piped should offer a `--no-color` flag.
+  pub fn from_env(env: Env) -> Terminal {
+    let set = fn(name: String) => env.get(name).or("") != ""
+    let forced = set("FORCE_COLOR") and env.get("FORCE_COLOR").or("") != "0" or set(
+      "CLICOLOR_FORCE",
+    ) and env.get(
+      "CLICOLOR_FORCE",
+    ).or(
+      "",
+    ) != "0"
+    let term = env.get("TERM").or("")
+    let color = not set("NO_COLOR") and (forced or term != "" and term != "dumb")
+    var width = 80
+    match Int.parse(env.get("COLUMNS").or("")) {
+      Ok(n) => { if n > 0 and n <= 10000 { width = n } }
+      Err(_) => ()
+    }
+    Terminal(color: color, width: width)
+  }
+
+  pub fn paint(self, text: String, style: Style) -> String = if self.color {
+    style.apply(text)
+  } else {
+    text
+  }
+}

@@ -1,0 +1,244 @@
+// The tests of pkg/terminal: `mizan pkg lock pkg/terminal/tests && mizan run pkg/terminal/tests`.
+//
+// MIZAN_WIDTHS=1 prints the width of every code point, to compare with another implementation.
+// MIZAN_BENCH=1 reports speed.
+module main
+
+import check.{Checks}
+import terminal.text.{Columns, strip, single_line}
+import terminal.style.{Style, Color, Terminal}
+import terminal.table.{Table, Align, Border}
+import terminal.progress.{ProgressBar, Spinner, redraw}
+import std.env.{Env}
+import std.rand.{Rng}
+
+fn esc() -> String = 27.to_char()
+
+fn stripping(inout t: Checks) -> Unit {
+  let e = esc()
+  let bel = 7.to_char()
+  let cases = [
+    ("plain é 漢\n\ttab", "plain é 漢\n\ttab"),
+    ("${e}[31;1mred${e}[0m", "red"),
+    ("${e}[2J${e}[H${e}[?25lx", "x"),
+    ("${e}]0;title${bel}after", "after"),
+    ("${e}]8;;http://evil.example${e}\\link${e}]8;;${e}\\", "link"),
+    ("${e}Pq#0;2;0${e}\\a${e}_x${e}\\b${e}^y${e}\\c", "abc"),
+    ("${155.to_char()}31mC1${157.to_char()}0;t${156.to_char()}!", "C1!"),
+    ("${e}(B${e}7${e}c.", "."),
+    ("a\rb${8.to_char()}c${0.to_char()}d${127.to_char()}e${133.to_char()}f", "abcdef"),
+    ("abc${8238.to_char()}gpj.${8297.to_char()}exe", "abcgpj.exe"),
+    ("open${e}]0;never closed", "open0;never closed"),
+    ("end${e}", "end"),
+    ("end${e}[", "end"),
+    ("end${e}[31", "end"),
+  ]
+  for c in cases {
+    t.eq(strip(c.0), want: c.1, what: "strip to ${c.1}")
+  }
+  t.eq(single_line("a\nb\tc${e}[1m"), want: "a b c", what: "one line")
+}
+
+fn widths(inout t: Checks) -> Unit {
+  let cols = Columns.new()
+  let cases = [
+    ("", 0),
+    ("abc", 3),
+    ("漢字", 4),
+    ("ｆｕｌｌ", 8),
+    ("é", 1),
+    ("e${769.to_char()}", 1),
+    ("한국", 4),
+    ("😀", 2),
+    ("👩${8205.to_char()}💻", 2),
+    ("a${8203.to_char()}b", 2),
+    ("${esc()}[31mab${esc()}[0m", 2),
+    ("▌█", 2),
+  ]
+  for c in cases {
+    t.eq(cols.of(c.0), want: c.1, what: "width of ${c.0}")
+  }
+  t.eq(cols.truncate("abcdef", width: 4), want: "abc…", what: "truncate")
+  t.eq(cols.truncate("漢字漢字", width: 4), want: "漢…", what: "truncate wide")
+  t.eq(cols.truncate("ab", width: 2), want: "ab", what: "fits")
+  t.eq(cols.truncate("ab", width: 0), want: "", what: "nothing")
+}
+
+fn styles(inout t: Checks) -> Unit {
+  let e = esc()
+  let red = Style.color(Color.Red) with { bold: true }
+  t.eq(red.apply("x"), want: "${e}[1;31mx${e}[0m", what: "red")
+  let odd = Style.plain() with {
+    bg: Some(Color.Indexed(n: 300)),
+    fg: Some(Color.Rgb(r: 1, g: 2, b: -3)),
+  }
+  t.eq(odd.apply("x"), want: "${e}[38;2;1;2;0;48;5;255mx${e}[0m", what: "rgb and 256")
+  t.eq(Style.plain().apply("x"), want: "x", what: "no style")
+  let cases = [
+    ([("TERM", "xterm")], true),
+    ([("TERM", "xterm"), ("NO_COLOR", "1")], false),
+    ([("TERM", "xterm"), ("NO_COLOR", "")], true),
+    ([("TERM", "dumb")], false),
+    ([], false),
+    ([("FORCE_COLOR", "1")], true),
+    ([("FORCE_COLOR", "0")], false),
+    ([("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")], false),
+  ]
+  for c in cases {
+    let term = Terminal.from_env(Env.fake(c.0))
+    t.eq(term.color, want: c.1, what: "colour for ${c.0}")
+    t.eq(term.paint("x", style: red) == "x", want: not c.1, what: "paint for ${c.0}")
+  }
+  t.eq(Terminal.from_env(Env.fake([("COLUMNS", "132")])).width, want: 132, what: "columns")
+  t.eq(Terminal.from_env(Env.fake([("COLUMNS", "-1")])).width, want: 80, what: "bad columns")
+}
+
+fn tables(inout t: Checks) -> Unit {
+  var table = Table.new(["name", "size"])
+  table.aligns = [AlignLeft, AlignRight]
+  table.add_row(["a.txt", "1"])
+  table.add_row(["漢字${esc()}]0;x${7.to_char()}.txt", "1024"])
+  table.add_row(["two\nlines"])
+  let plain = Terminal.plain()
+  t.eq(
+    table.render(plain).join("\n"),
+    want: "name       size\na.txt         1\n漢字.txt   1024\ntwo lines",
+    what: "no border",
+  )
+  table.border = BorderAscii
+  t.eq(
+    table.render(plain).join("\n"),
+    want: "+-----------+------+\n| name      | size |\n+-----------+------+\n| a.txt     |    1 |\n| 漢字.txt  | 1024 |\n| two lines |      |\n+-----------+------+".replace(
+      "漢字.txt  ",
+      "漢字.txt  ",
+    ),
+    what: "ascii",
+  )
+  table.border = BorderLines
+  let narrow = table.render(plain with { width: 14 })
+  let cols = Columns.new()
+  t.eq(narrow[1], want: "│ name │ si… │", what: "narrow heading")
+  t.that(narrow.all(fn(l) => cols.of(l) <= 14), what: "narrow: ${narrow}")
+  let coloured = table.render(Terminal(color: true, width: 80))
+  t.that(
+    coloured[1].contains(esc()) and coloured.map(fn(l) => cols.of(l)).deduped() == [20],
+    what: "styles take no columns",
+  )
+  t.eq(Table.new([]).render(plain), want: [], what: "no columns")
+}
+
+fn progress(inout t: Checks) -> Unit {
+  var bar = ProgressBar.new(total: 50, label: "copy") with { width: 10 }
+  t.eq(bar.line(0), want: "copy              0% 0/50", what: "empty")
+  t.eq(bar.line(21), want: "copy ████▏       42% 21/50", what: "part")
+  t.eq(bar.line(99), want: "copy ██████████ 100% 50/50", what: "held")
+  bar.ascii = true
+  t.eq(bar.line(25), want: "copy [#####.....]  50% 25/50", what: "ascii")
+  t.eq(
+    ProgressBar.new(total: 0, label: "").line(0).ends_with("100% 0/0"),
+    want: true,
+    what: "nothing to do",
+  )
+  var spin = Spinner.new() with { ascii: true }
+  var seen = ""
+  for _ in 0..<5 {
+    seen += spin.tick()
+  }
+  t.eq(seen, want: "|/-\\|", what: "spinner")
+  t.eq(redraw("x"), want: "\rx${esc()}[K", what: "redraw")
+}
+
+// Random mixtures of sequences: what `strip` leaves holds no control characters and is stable.
+fn mutate(inout t: Checks, rounds: Int) -> Unit {
+  let bits = [
+    27,
+    27,
+    27,
+    91,
+    93,
+    80,
+    92,
+    7,
+    59,
+    48,
+    109,
+    32,
+    40,
+    155,
+    157,
+    156,
+    0,
+    8,
+    13,
+    10,
+    9,
+    127,
+    8238,
+    97,
+    28450,
+    769,
+    8205,
+    128512,
+  ]
+  var rng = Rng.seeded(13)
+  let cols = Columns.new()
+  var bad = 0
+  for _ in 0..<rounds {
+    var codes: List[Int] = []
+    for _ in 0..<rng.int_in(0, 40) {
+      codes.push(bits[rng.int_in(0, bits.len() - 1)])
+    }
+    let out = strip(String.from_codes(codes))
+    let clean = out.codes().all(
+      fn(c) => c >= 32 and c < 127 or c >= 160 and c != 8238 or c == 9 or c == 10,
+    )
+    let width = rng.int_in(0, 8)
+    if not clean or strip(out) != out or cols.of(cols.truncate(out, width: width)) > width {
+      bad += 1
+    }
+  }
+  t.eq(bad, want: 0, what: "strip and truncate")
+}
+
+fn bench(sys: System) -> Unit {
+  let part = "some ${esc()}[31mcoloured${esc()}[0m text with 漢字 and more words to measure\n"
+  let text = part.repeat(20000)
+  let start = sys.clock.ticks()
+  let n = strip(text).len()
+  let stripped = sys.clock.ticks().sub(start).to_millis().max(1)
+  let begin = sys.clock.ticks()
+  let columns = Columns.new().of(text)
+  let measured = sys.clock.ticks().sub(begin).to_millis().max(1)
+  let size = Bytes.from_text(text).len()
+  sys.out.print_line(
+    "strip ${size / 1000 / stripped} MB/s, width ${size / 1000 / measured} MB/s (${n}, ${columns})",
+  )
+  let hostile = (esc() + "]").repeat(200000)
+  let again = sys.clock.ticks()
+  let left = strip(hostile).len()
+  sys.out.print_line(
+    "unclosed strings: ${sys.clock.ticks().sub(again).to_millis()} ms (${left}) MB/s",
+  )
+}
+
+fn main(sys: System) {
+  if sys.env.get("MIZAN_WIDTHS").is_some() {
+    let cols = Columns.new()
+    for c in 0..<1114112 {
+      let w = cols.of_code(c)
+      if w != 1 { sys.out.print_line("${c} ${w}") }
+    }
+    return
+  }
+  var t = Checks.new(sys.out)
+  stripping(inout t)
+  widths(inout t)
+  styles(inout t)
+  tables(inout t)
+  progress(inout t)
+  t.done("terminal")
+  var m = Checks.new(sys.out)
+  mutate(inout m, rounds: 20000)
+  m.done("mutations")
+  if sys.env.get("MIZAN_BENCH").is_some() { bench(sys) }
+}

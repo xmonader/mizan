@@ -1,0 +1,8 @@
+// A library package: `mizan check` and `mizan test` want an entry module.
+module main
+
+fn main(sys: System) {
+  sys.out.print_line(
+    "terminal is a library: import terminal.text, terminal.style, terminal.table and terminal.progress",
+  )
+}

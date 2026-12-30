@@ -1,0 +1,24 @@
+// A table and a progress bar: `mizan run pkg/terminal/example`.
+module main
+
+import terminal.style.{Style, Color, Terminal}
+import terminal.table.{Table, Align, Border}
+import terminal.progress.{ProgressBar, redraw}
+
+fn main(sys: System) {
+  let term = Terminal.from_env(sys.env)
+  var table = Table.new(["package", "state"])
+  table.border = BorderLines
+  table.add_styled_row([("yaml", Style.plain()), ("ok", Style.color(Color.Green))])
+  table.add_row(["untrusted ${27.to_char()}]0;title${7.to_char()}name", "?"])
+  for line in table.render(term) {
+    sys.out.print_line(line)
+  }
+  let bar = ProgressBar.new(total: 3, label: "working")
+  for i in 0..<4 {
+    sys.out.print(redraw(bar.line(i)))
+    let flushed = sys.out.flush()
+    sys.clock.sleep(100.millis)
+  }
+  sys.out.print_line("")
+}

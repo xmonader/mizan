@@ -1,0 +1,198 @@
+// Tables of text in columns, fitted to a width.
+module table
+
+import text.{Columns, single_line}
+import style.{Style, Terminal}
+
+pub enum Align {
+  AlignLeft
+  AlignRight
+  AlignCenter
+}
+
+pub enum Border {
+  // Columns separated by two spaces.
+  BorderNone
+  BorderAscii
+  BorderLines
+}
+
+pub record Cell {
+  text: String
+  style: Style
+}
+
+pub record Table {
+  header: List[Cell]
+  rows: List[List[Cell]]
+  aligns: List[Align]
+  border: Border
+}
+
+fn cell(text: String, style: Style) -> Cell = Cell(text: single_line(text), style: style)
+
+// The widest columns give way until the whole fits, none below one column.
+fn fit(widths: List[Int], room: Int) -> List[Int] {
+  var total = 0
+  var longest = 0
+  for w in widths {
+    total += w
+    longest = longest.max(w)
+  }
+  if total <= room { return widths }
+  // The largest bound on every column under which the total fits.
+  var lo = 1
+  var hi = longest
+  while lo < hi {
+    let mid = (lo + hi + 1) / 2
+    var sum = 0
+    for w in widths {
+      sum += w.min(mid)
+    }
+    if sum <= room { lo = mid } else { hi = mid - 1 }
+  }
+  var spare = room
+  for w in widths {
+    spare -= w.min(lo)
+  }
+  var out: List[Int] = []
+  for w in widths {
+    if w > lo and spare > 0 {
+      out.push(lo + 1)
+      spare -= 1
+    } else {
+      out.push(w.min(lo))
+    }
+  }
+  out
+}
+
+fn line_of(
+  cols: Columns,
+  term: Terminal,
+  cells: List[Cell],
+  widths: List[Int],
+  aligns: List[Align],
+  border: Border,
+) -> String {
+  var parts: List[String] = []
+  for i in 0..<widths.len() {
+    let c = cells.get(i).or(Cell(text: "", style: Style.plain()))
+    let shown = cols.truncate(c.text, width: widths[i])
+    let space = widths[i] - cols.of(shown)
+    let left = match aligns.get(i).or(AlignLeft) {
+      AlignLeft => 0
+      AlignRight => space
+      AlignCenter => space / 2
+    }
+    parts.push(" ".repeat(left) + term.paint(shown, style: c.style) + " ".repeat(space - left))
+  }
+  match border {
+    BorderNone => trim_right(parts.join("  "))
+    BorderAscii => "| " + parts.join(" | ") + " |"
+    BorderLines => "│ " + parts.join(" │ ") + " │"
+  }
+}
+
+fn trim_right(s: String) -> String {
+  let cs = s.codes()
+  var n = cs.len()
+  while n > 0 and cs[n - 1] == 32 {
+    n -= 1
+  }
+  String.from_codes(cs.slice(0, n))
+}
+
+fn rule(widths: List[Int], dash: String, left: String, middle: String, right: String) -> String = left + widths.map(
+  fn(w) => dash.repeat(w + 2),
+).join(
+  middle,
+) + right
+
+impl Table {
+  // A table with these headings. The text of every cell is stripped of control sequences.
+  pub fn new(header: List[String]) -> Table = Table(
+    header: header.map(fn(h) => cell(h, style: Style.plain() with { bold: true })),
+    rows: [],
+    aligns: [],
+    border: BorderNone,
+  )
+
+  pub fn add_row(inout self, cells: List[String]) -> Unit {
+    self.rows.push(cells.map(fn(c) => cell(c, style: Style.plain())))
+  }
+
+  pub fn add_styled_row(inout self, cells: List[(String, Style)]) -> Unit {
+    self.rows.push(cells.map(fn(c) => cell(c.0, style: c.1)))
+  }
+
+  // The lines of the table, no wider than `term.width` where that leaves a column per column.
+  pub fn render(self, term: Terminal) -> List[String] {
+    let cols = Columns.new()
+    var count = self.header.len()
+    for row in self.rows {
+      count = count.max(row.len())
+    }
+    if count == 0 { return [] }
+    var widths: List[Int] = []
+    for i in 0..<count {
+      var w = match self.header.get(i) {
+        Some(c) => cols.of(c.text)
+        None => 0
+      }
+      for row in self.rows {
+        match row.get(i) {
+          Some(c) => { w = w.max(cols.of(c.text)) }
+          None => ()
+        }
+      }
+      widths.push(w.max(1))
+    }
+    let frame = match self.border {
+      BorderNone => 2 * (count - 1)
+      _ => 3 * count + 1
+    }
+    widths = fit(widths, room: (term.width - frame).max(count))
+    var out: List[String] = []
+    match self.border {
+      BorderNone => ()
+      BorderAscii => out.push(rule(widths, dash: "-", left: "+", middle: "+", right: "+"))
+      BorderLines => out.push(rule(widths, dash: "─", left: "┌", middle: "┬", right: "┐"))
+    }
+    if not self.header.is_empty() {
+      out.push(
+        line_of(
+          cols,
+          term: term,
+          cells: self.header,
+          widths: widths,
+          aligns: self.aligns,
+          border: self.border,
+        ),
+      )
+      match self.border {
+        BorderNone => ()
+        BorderAscii => out.push(rule(widths, dash: "-", left: "+", middle: "+", right: "+"))
+        BorderLines => out.push(rule(widths, dash: "─", left: "├", middle: "┼", right: "┤"))
+      }
+    }
+    for row in self.rows {
+      out.push(
+        line_of(
+          cols,
+          term: term,
+          cells: row,
+          widths: widths,
+          aligns: self.aligns,
+          border: self.border,
+        ),
+      )
+    }
+    match self.border {
+      BorderNone => ()
+      BorderAscii => out.push(rule(widths, dash: "-", left: "+", middle: "+", right: "+"))
+      BorderLines => out.push(rule(widths, dash: "─", left: "└", middle: "┴", right: "┘"))
+    }
+    out
+  }
+}
