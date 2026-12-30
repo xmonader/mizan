@@ -1,0 +1,269 @@
+// Writing terms: quoted or not, with operators and lists. An explicit stack of pending
+// pieces stands in for recursion.
+module writer
+
+import terms.{BIG, COMMA, CURLY, DOT, FLT, INT, MINUS, NIL, REF, STR, Store, arity_of, functor, name_of, val_of}
+import reader.{Ops, is_alnum, is_symbol_char}
+
+pub record Style {
+  quoted: Bool
+  // Ignore operators and list notation.
+  canonical: Bool
+  // Write `'$VAR'(N)` as a variable name.
+  numbervars: Bool
+}
+
+const TEXT_LIMIT: Int = 2_000_000
+
+enum Piece {
+  Lit(text: String)
+  Sub(term: Int, max: Int)
+  // What follows an element of a list.
+  Rest(term: Int)
+}
+
+fn plain_atom(name: String) -> Bool {
+  if name == "[]" or name == "!" or name == ";" or name == "{}" { return true }
+  let cs = name.codes()
+  if cs.is_empty() { return false }
+  if cs[0] >= 97 and cs[0] <= 122 { return cs.all(is_alnum) }
+  cs.all(is_symbol_char)
+}
+
+pub fn atom_text(name: String, quoted: Bool) -> String {
+  if not quoted or plain_atom(name) { return name }
+  var out = "'"
+  for c in name.codes() {
+    if c == 39 {
+      out += "\\'"
+    } else if c == 92 {
+      out += "\\\\"
+    } else if c == 10 {
+      out += "\\n"
+    } else if c == 9 {
+      out += "\\t"
+    } else {
+      out += c.to_char()
+    }
+  }
+  out + "'"
+}
+
+pub fn float_text(x: Float64) -> String {
+  if x.is_nan() { return "nan" }
+  if x - x != 0.0 { return if x > 0.0 { "inf" } else { "-inf" } }
+  let a = x.abs()
+  if a != 0.0 and (a >= 1.0e15 or a < 1.0e-4) {
+    var m = x
+    var e = 0
+    while m.abs() >= 10.0 {
+      m = m / 10.0
+      e += 1
+    }
+    while m.abs() < 1.0 {
+      m = m * 10.0
+      e -= 1
+    }
+    return "${float_text(m)}e${e}"
+  }
+  let s = "${x}"
+  if s.contains(".") { s } else { s + ".0" }
+}
+
+// Whether two pieces need a space between them to stay two tokens.
+fn glue(last: Int, next: Int) -> Bool = is_alnum(last) and is_alnum(next) or is_symbol_char(last) and is_symbol_char(
+  next,
+) or last == 44 and next == 44
+
+record Sink {
+  parts: List[String]
+  size: Int
+  last: Int
+}
+
+impl Sink {
+  fn add(inout self, text: String) {
+    if text == "" { return }
+    let cs = text.codes()
+    if glue(self.last, next: cs[0]) {
+      self.parts.push(" ")
+      self.size += 1
+    }
+    self.parts.push(text)
+    self.size += cs.len()
+    self.last = cs[cs.len() - 1]
+  }
+}
+
+pub fn term_text(s: Store, ops: Ops, term: Int, style: Style) -> String {
+  var out = Sink(parts: [], size: 0, last: 32)
+  var todo: List[Piece] = [Sub(term: term, max: 1200)]
+  while not todo.is_empty() {
+    if out.size > TEXT_LIMIT or todo.len() > TEXT_LIMIT {
+      out.add("...")
+      break
+    }
+    let piece = todo[todo.len() - 1]
+    let _ = todo.pop()
+    match piece {
+      Lit(text: t) => out.add(t)
+      Rest(term: t) => {
+        let x = s.deref(t)
+        if x == NIL * 8 + 2 {
+          out.add("]")
+        } else if x.bit_and(7) == STR and s.heap[x / 8] == functor(DOT, arity: 2) {
+          out.add(",")
+          todo.push(Rest(term: s.arg(x, i: 1)))
+          todo.push(Sub(term: s.arg(x, i: 0), max: 999))
+        } else {
+          out.add("|")
+          todo.push(Lit(text: "]"))
+          todo.push(Sub(term: x, max: 999))
+        }
+      }
+      Sub(term: t, max: max) => write_one(
+        s,
+        ops: ops,
+        term: s.deref(t),
+        max: max,
+        style: style,
+        out: inout out,
+        todo: inout todo,
+      )
+    }
+  }
+  out.parts.join("")
+}
+
+fn write_one(
+  s: Store,
+  ops: Ops,
+  term: Int,
+  max: Int,
+  style: Style,
+  inout out: Sink,
+  inout todo: List[Piece],
+) {
+  let kind = term.bit_and(7)
+  if kind == REF {
+    out.add("_G${term / 8}")
+    return
+  }
+  if kind == INT {
+    out.add("${val_of(term)}")
+    return
+  }
+  if kind == BIG {
+    out.add(s.bigs[val_of(term)].to_string())
+    return
+  }
+  if kind == FLT {
+    out.add(float_text(s.floats[val_of(term)]))
+    return
+  }
+  if kind == 2 {
+    let atom = term / 8
+    let text = atom_text(s.atoms[atom], quoted: style.quoted)
+    let is_op = ops.infix.contains_key(atom) or ops.prefix.contains_key(atom)
+    if is_op and max < 1200 and not style.canonical {
+      out.add("(")
+      out.add(text)
+      out.add(")")
+    } else {
+      out.add(text)
+    }
+    return
+  }
+  let f = s.heap[term / 8]
+  let atom = name_of(f)
+  let arity = arity_of(f)
+  if style.numbervars and s.atoms[atom] == "$VAR" and arity == 1 {
+    let n = s.arg(term, i: 0)
+    if n.bit_and(7) == INT and val_of(n) >= 0 {
+      let v = val_of(n)
+      let letter = (65 + v % 26).to_char()
+      out.add(if v < 26 { letter } else { "${letter}${v / 26}" })
+      return
+    }
+  }
+  if not style.canonical {
+    if atom == DOT and arity == 2 {
+      out.add("[")
+      todo.push(Rest(term: s.arg(term, i: 1)))
+      todo.push(Sub(term: s.arg(term, i: 0), max: 999))
+      return
+    }
+    if atom == CURLY and arity == 1 {
+      out.add("{")
+      todo.push(Lit(text: "}"))
+      todo.push(Sub(term: s.arg(term, i: 0), max: 1200))
+      return
+    }
+    if arity == 2 {
+      match ops.infix.get(atom) {
+        Some(op) => {
+          let open = op.priority > max
+          if open {
+            out.add("(")
+            todo.push(Lit(text: ")"))
+          }
+          let name = atom_text(s.atoms[atom], quoted: style.quoted)
+          let shown = if atom == COMMA {
+            ","
+          } else if s.atoms[atom] == "->" or s.atoms[atom] == ":-" or s.atoms[atom] == "-->" or name.codes().any(
+            is_alnum,
+          ) {
+            " ${name} "
+          } else {
+            name
+          }
+          todo.push(Sub(term: s.arg(term, i: 1), max: op.right))
+          todo.push(Lit(text: shown))
+          todo.push(Sub(term: s.arg(term, i: 0), max: op.left))
+          return
+        }
+        None => ()
+      }
+    }
+    if arity == 1 {
+      match ops.prefix.get(atom) {
+        Some(op) => {
+          let open = op.priority > max
+          if open {
+            out.add("(")
+            todo.push(Lit(text: ")"))
+          }
+          let name = atom_text(s.atoms[atom], quoted: style.quoted)
+          out.add(name)
+          let x = s.arg(term, i: 0)
+          // `- (1)` is not the number `-1`.
+          let number = x.bit_and(7) == INT or x.bit_and(7) == BIG or x.bit_and(7) == FLT
+          if number and atom == MINUS {
+            out.add("(")
+            todo.push(Lit(text: ")"))
+          } else if s.atoms[atom] == ":-" or name.codes().any(is_alnum) {
+            out.add(" ")
+          } else if x.bit_and(7) == STR {
+            match ops.infix.get(name_of(s.heap[x / 8])) {
+              Some(inner) => if inner.priority > op.right { out.add(" ") }
+              None => ()
+            }
+          }
+          todo.push(Sub(term: x, max: op.right))
+          return
+        }
+        None => ()
+      }
+    }
+  }
+  out.add(atom_text(s.atoms[atom], quoted: style.quoted))
+  out.add("(")
+  out.last = 32
+  todo.push(Lit(text: ")"))
+  var i = arity - 1
+  while i >= 0 {
+    todo.push(Sub(term: s.arg(term, i: i), max: 999))
+    if i > 0 { todo.push(Lit(text: ",")) }
+    i -= 1
+  }
+}

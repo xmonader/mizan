@@ -1,0 +1,604 @@
+// The reader: tokens and an operator precedence parser that builds terms on the heap.
+module reader
+
+import std.bigint.{BigInt}
+import terms.{CURLY, INT, NIL, Store, mk}
+
+// An operator: its priority and the highest priority each argument may have.
+pub record OpDef {
+  priority: Int
+  left: Int
+  right: Int
+}
+
+pub record Ops {
+  prefix: Map[Int, OpDef]
+  infix: Map[Int, OpDef]
+  postfix: Map[Int, OpDef]
+}
+
+pub record ReadError {
+  message: String
+  // line * 1_000_000 + column.
+  at: Int
+}
+
+// Defines `name` as an operator of `kind` (`xfx`, `fy`, ..); priority 0 removes it.
+pub fn set_op(inout ops: Ops, priority: Int, kind: String, atom: Int) -> Bool {
+  let p = priority
+  if kind == "fx" or kind == "fy" {
+    if p == 0 {
+      let _ = ops.prefix.remove(atom)
+    } else {
+      ops.prefix[atom] = OpDef(priority: p, left: 0, right: if kind == "fy" { p } else { p - 1 })
+    }
+    return true
+  }
+  if kind == "xf" or kind == "yf" {
+    if p == 0 {
+      let _ = ops.postfix.remove(atom)
+    } else {
+      ops.postfix[atom] = OpDef(priority: p, left: if kind == "yf" { p } else { p - 1 }, right: 0)
+    }
+    return true
+  }
+  if kind != "xfx" and kind != "xfy" and kind != "yfx" { return false }
+  if p == 0 {
+    let _ = ops.infix.remove(atom)
+  } else {
+    ops.infix[atom] = OpDef(
+      priority: p,
+      left: if kind == "yfx" { p } else { p - 1 },
+      right: if kind == "xfy" { p } else { p - 1 },
+    )
+  }
+  true
+}
+
+pub fn standard_ops(inout s: Store) -> Ops {
+  var ops = Ops(prefix: Map.empty(), infix: Map.empty(), postfix: Map.empty())
+  let table = [
+    (1200, "xfx", ":- -->"),
+    (1200, "fx", ":- ?-"),
+    (1100, "xfy", "; |"),
+    (1050, "xfy", "->"),
+    (1000, "xfy", ","),
+    (900, "fy", "\\+"),
+    (700, "xfx", "= \\= == \\== @< @> @=< @>= =.. is =:= =\\= < > =< >="),
+    (500, "yfx", "+ - /\\ \\/ xor"),
+    (400, "yfx", "* / // rem mod div << >>"),
+    (200, "xfx", "**"),
+    (200, "xfy", "^"),
+    (200, "fy", "- + \\"),
+  ]
+  for row in table {
+    for name in row.2.split(" ") {
+      let _ = set_op(inout ops, priority: row.0, kind: row.1, atom: s.intern(name))
+    }
+  }
+  ops
+}
+
+pub enum Token {
+  TName(name: String)
+  // A name immediately followed by `(`.
+  TFunctor(name: String)
+  TVar(name: String)
+  TInt(digits: String, radix: Int)
+  TCharInt(code: Int)
+  TFloat(x: Float64)
+  TStr(codes: List[Int])
+  TBack(codes: List[Int])
+  // One of `( ) [ ] { } , |`.
+  TPunct(c: String)
+  TDot
+  TEof
+}
+
+pub record Lexer {
+  cs: List[Int]
+  pos: Int
+  line: Int
+  start: Int
+}
+
+pub fn new_lexer(text: String) -> Lexer = Lexer(cs: text.codes(), pos: 0, line: 1, start: 0)
+
+fn is_digit(c: Int) -> Bool = c >= 48 and c <= 57
+
+fn is_lower(c: Int) -> Bool = c >= 97 and c <= 122
+
+fn is_upper(c: Int) -> Bool = c >= 65 and c <= 90 or c == 95
+
+pub fn is_alnum(c: Int) -> Bool = is_lower(c) or is_upper(c) or is_digit(c) or c > 127
+
+pub fn is_symbol_char(c: Int) -> Bool = c >= 0 and c < 128 and "+-*/\\^<>=~:.?@#&$".codes().contains(
+  c,
+)
+
+fn is_layout(c: Int) -> Bool = c == 32 or c >= 9 and c <= 13
+
+fn digit_of(c: Int) -> Int {
+  if is_digit(c) { return c - 48 }
+  if c >= 97 and c <= 122 { return c - 87 }
+  if c >= 65 and c <= 90 { return c - 55 }
+  99
+}
+
+impl Lexer {
+  fn peek(self, ahead: Int) -> Int = if self.pos + ahead < self.cs.len() {
+    self.cs[self.pos + ahead]
+  } else {
+    -1
+  }
+
+  pub fn at(self) -> Int = self.line * 1_000_000 + self.pos - self.start + 1
+
+  fn bump(inout self) {
+    if self.peek(0) == 10 {
+      self.line += 1
+      self.start = self.pos + 1
+    }
+    self.pos += 1
+  }
+
+  fn fail[T](self, message: String) -> Result[T, ReadError] = Err(
+    ReadError(message: message, at: self.at()),
+  )
+
+  fn skip(inout self) -> Result[Unit, ReadError] {
+    loop {
+      let c = self.peek(0)
+      if is_layout(c) {
+        self.bump()
+      } else if c == 37 {
+        while self.peek(0) != -1 and self.peek(0) != 10 {
+          self.pos += 1
+        }
+      } else if c == 47 and self.peek(1) == 42 {
+        self.pos += 2
+        while not (self.peek(0) == 42 and self.peek(1) == 47) {
+          if self.peek(0) == -1 { return self.fail("unterminated comment") }
+          self.bump()
+        }
+        self.pos += 2
+      } else {
+        return Ok(())
+      }
+    }
+    Ok(())
+  }
+
+  // The character after a backslash in a quoted token; -1 for a line continuation.
+  fn escape(inout self) -> Result[Int, ReadError] {
+    let c = self.peek(0)
+    if c == -1 { return self.fail("unterminated quoted text") }
+    self.bump()
+    if c == 10 { return Ok(-1) }
+    let simple = "abfnrtv0".codes().index_of(c)
+    match simple {
+      Some(i) => if not (c == 48 and is_digit(self.peek(0))) {
+        return Ok([7, 8, 12, 10, 13, 9, 11, 0][i])
+      }
+      None => ()
+    }
+    if c == 92 or c == 39 or c == 34 or c == 96 { return Ok(c) }
+    var radix = 8
+    var value = 0
+    if c == 120 {
+      radix = 16
+    } else if is_digit(c) {
+      value = digit_of(c)
+    } else {
+      return self.fail("unknown escape")
+    }
+    while digit_of(self.peek(0)) < radix {
+      value = value * radix + digit_of(self.peek(0))
+      self.pos += 1
+      if value > 1_114_111 { return self.fail("escape is out of range") }
+    }
+    if self.peek(0) != 92 { return self.fail("an escape code ends with a backslash") }
+    self.pos += 1
+    Ok(value)
+  }
+
+  fn quoted(inout self, quote: Int) -> Result[List[Int], ReadError] {
+    var out: List[Int] = []
+    self.pos += 1
+    loop {
+      let c = self.peek(0)
+      if c == -1 { return self.fail("unterminated quoted text") }
+      self.bump()
+      if c == quote {
+        if self.peek(0) != quote { break }
+        self.pos += 1
+        out.push(quote)
+      } else if c == 92 {
+        let e = self.escape()?
+        if e >= 0 { out.push(e) }
+      } else {
+        out.push(c)
+      }
+    }
+    Ok(out)
+  }
+
+  fn word(inout self, from: Int) -> String = String.from_codes(self.cs.slice(from, self.pos))
+
+  fn number(inout self) -> Result[Token, ReadError] {
+    let from = self.pos
+    if self.peek(0) == 48 and self.peek(1) == 39 {
+      self.pos += 2
+      var c = self.peek(0)
+      if c == -1 { return self.fail("bad character code") }
+      self.bump()
+      if c == 92 { c = self.escape()? } else if c == 39 and self.peek(0) == 39 { self.pos += 1 }
+      return Ok(TCharInt(code: c))
+    }
+    if self.peek(0) == 48 {
+      let k = self.peek(1)
+      let radix = if k == 120 { 16 } else if k == 111 { 8 } else if k == 98 { 2 } else { 0 }
+      if radix > 0 and digit_of(self.peek(2)) < radix {
+        self.pos += 2
+        let start = self.pos
+        while digit_of(self.peek(0)) < radix {
+          self.pos += 1
+        }
+        return Ok(TInt(digits: self.word(start), radix: radix))
+      }
+    }
+    while is_digit(self.peek(0)) {
+      self.pos += 1
+    }
+    var is_float = false
+    if self.peek(0) == 46 and is_digit(self.peek(1)) {
+      is_float = true
+      self.pos += 1
+      while is_digit(self.peek(0)) {
+        self.pos += 1
+      }
+    }
+    let e = self.peek(0)
+    if is_float and (e == 101 or e == 69) {
+      let sign = self.peek(1)
+      let skip = if sign == 43 or sign == 45 { 2 } else { 1 }
+      if is_digit(self.peek(skip)) {
+        self.pos += skip
+        while is_digit(self.peek(0)) {
+          self.pos += 1
+        }
+      }
+    }
+    let text = self.word(from)
+    if not is_float {
+      if text.len() > 10_000 { return self.fail("number is too long") }
+      return Ok(TInt(digits: text, radix: 10))
+    }
+    match Float64.parse(text.replace("e", "E")) {
+      Ok(x) => Ok(TFloat(x: x))
+      Err(_) => self.fail("bad number")
+    }
+  }
+
+  fn named(inout self, name: String) -> Token = if self.peek(0) == 40 {
+    TFunctor(name: name)
+  } else {
+    TName(name: name)
+  }
+
+  pub fn next(inout self) -> Result[Token, ReadError] {
+    self.skip()?
+    let c = self.peek(0)
+    let from = self.pos
+    if c == -1 { return Ok(TEof) }
+    if is_digit(c) { return self.number() }
+    if is_alnum(c) {
+      while is_alnum(self.peek(0)) {
+        self.pos += 1
+      }
+      let w = self.word(from)
+      return Ok(if is_upper(c) { TVar(name: w) } else { self.named(w) })
+    }
+    if c == 39 {
+      let codes = self.quoted(39)?
+      return Ok(self.named(String.from_codes(codes)))
+    }
+    if c == 34 { return Ok(TStr(codes: self.quoted(34)?)) }
+    if c == 96 { return Ok(TBack(codes: self.quoted(96)?)) }
+    if c == 46 {
+      let after = self.peek(1)
+      if after == -1 or is_layout(after) or after == 37 {
+        self.pos += 1
+        return Ok(TDot)
+      }
+    }
+    if is_symbol_char(c) {
+      while is_symbol_char(self.peek(0)) {
+        self.pos += 1
+      }
+      let w = self.word(from)
+      return Ok(self.named(w))
+    }
+    self.pos += 1
+    let one = c.to_char()
+    if "()[]{},|".contains(one) { return Ok(TPunct(c: one)) }
+    if one == "!" or one == ";" { return Ok(self.named(one)) }
+    self.fail("unexpected character `${one}`")
+  }
+}
+
+const MAX_NESTING: Int = 2_000
+
+// Reads one clause at a time. `vars` holds its named variables in order.
+pub record Parser {
+  lexer: Lexer
+  token: Token
+  token_at: Int
+  depth: Int
+  var_ids: Map[String, Int]
+  vars: List[(String, Int)]
+}
+
+pub fn new_parser(text: String) -> Parser = Parser(
+  lexer: new_lexer(text),
+  token: TEof,
+  token_at: 1_000_001,
+  depth: 0,
+  var_ids: Map.empty(),
+  vars: [],
+)
+
+fn bad[T](message: String, at: Int) -> Result[T, ReadError] = Err(
+  ReadError(message: message, at: at),
+)
+
+impl Parser {
+  fn advance(inout self) -> Result[Unit, ReadError] {
+    let _ = self.lexer.skip()?
+    self.token_at = self.lexer.at()
+    self.token = self.lexer.next()?
+    Ok(())
+  }
+
+  fn expect(inout self, c: String) -> Result[Unit, ReadError] {
+    if self.token != TPunct(c: c) { return bad("expected `${c}`", at: self.token_at) }
+    self.advance()
+  }
+
+  // Whether the current token can begin a term.
+  fn starts_term(self, inout s: Store, ops: Ops) -> Bool {
+    match self.token {
+      TPunct(c: c) => c == "(" or c == "[" or c == "{"
+      TDot => false
+      TEof => false
+      TName(name: n) => {
+        let a = s.intern(n)
+        not ops.infix.contains_key(a) or ops.prefix.contains_key(a)
+      }
+      _ => true
+    }
+  }
+
+  fn arguments(inout self, inout s: Store, ops: Ops, close: String) -> Result[List[Int], ReadError] {
+    var items = [self.term(inout s, ops: ops, max: 999)?.0]
+    while self.token == TPunct(c: ",") {
+      self.advance()?
+      items.push(self.term(inout s, ops: ops, max: 999)?.0)
+    }
+    Ok(items)
+  }
+
+  fn variable(inout self, inout s: Store, name: String) -> Int {
+    if name == "_" { return s.new_var() }
+    match self.var_ids.get(name) {
+      Some(v) => v
+      None => {
+        let v = s.new_var()
+        self.var_ids[name] = v
+        self.vars.push((name, v))
+        v
+      }
+    }
+  }
+
+  fn integer(self, inout s: Store, digits: String, radix: Int) -> Result[Int, ReadError] {
+    var out = BigInt.from(0)
+    let base = BigInt.from(radix)
+    var chunk = 0
+    var scale = 1
+    for c in digits.codes() {
+      chunk = chunk * radix + digit_of(c)
+      scale *= radix
+      if scale > 1_000_000_000 {
+        out = out.mul(BigInt.from(scale)).add(BigInt.from(chunk))
+        chunk = 0
+        scale = 1
+      }
+    }
+    let _ = base
+    Ok(s.big(out.mul(BigInt.from(scale)).add(BigInt.from(chunk))))
+  }
+
+  // A term of priority at most `max`, and its priority.
+  fn term(inout self, inout s: Store, ops: Ops, max: Int) -> Result[(Int, Int), ReadError] {
+    self.depth += 1
+    if self.depth > MAX_NESTING { return bad("term is nested too deeply", at: self.token_at) }
+    let left = self.primary(inout s, ops: ops, max: max)?
+    let out = self.operators(inout s, ops: ops, max: max, left: left.0, priority: left.1)?
+    self.depth -= 1
+    Ok(out)
+  }
+
+  fn operators(inout self, inout s: Store, ops: Ops, max: Int, left: Int, priority: Int) -> Result[(Int, Int), ReadError] {
+    var term = left
+    var prec = priority
+    loop {
+      var name = ""
+      match self.token {
+        TName(name: n) => { name = n }
+        TFunctor(name: n) => { name = n }
+        TPunct(c: c) => if c == "," or c == "|" { name = c } else { break }
+        _ => break
+      }
+      let atom = if name == "|" { s.intern(";") } else { s.intern(name) }
+      match ops.infix.get(atom) {
+        Some(op) => if op.priority <= max and prec <= op.left {
+          self.advance()?
+          let right = self.term(inout s, ops: ops, max: op.right)?
+          term = s.compound(atom, args: [term, right.0])
+          prec = op.priority
+          continue
+        }
+        None => ()
+      }
+      match ops.postfix.get(atom) {
+        Some(op) => if op.priority <= max and prec <= op.left {
+          self.advance()?
+          term = s.compound(atom, args: [term])
+          prec = op.priority
+          continue
+        }
+        None => ()
+      }
+      break
+    }
+    Ok((term, prec))
+  }
+
+  fn primary(inout self, inout s: Store, ops: Ops, max: Int) -> Result[(Int, Int), ReadError] {
+    let at = self.token_at
+    let token = self.token
+    // Left in place, so that skipping after the error stops here.
+    if token == TDot { return bad("unexpected end of clause", at: at) }
+    self.advance()?
+    match token {
+      TInt(digits: d, radix: r) => Ok((self.integer(inout s, digits: d, radix: r)?, 0))
+      TCharInt(code: c) => Ok((mk(INT, v: c), 0))
+      TFloat(x: x) => Ok((s.float(x), 0))
+      TVar(name: n) => Ok((self.variable(inout s, name: n), 0))
+      TStr(codes: codes) => {
+        var items: List[Int] = []
+        for c in codes {
+          items.push(mk(INT, v: c))
+        }
+        Ok((s.list(items, tail: mk(2, v: NIL)), 0))
+      }
+      TBack(codes: codes) => Ok((s.atom(String.from_codes(codes)), 0))
+      TPunct(c: c) => self.bracketed(inout s, ops: ops, open: c, at: at)
+      TFunctor(name: n) => {
+        // The lexer saw the `(` directly after the name, so these are arguments.
+        self.advance()?
+        let args = self.arguments(inout s, ops: ops, close: ")")?
+        self.expect(")")?
+        let f = s.intern(n)
+        Ok((s.compound(f, args: args), 0))
+      }
+      TName(name: n) => self.name_term(inout s, ops: ops, name: n, max: max)
+      TDot => bad("unexpected end of clause", at: at)
+      TEof => bad("unexpected end of file", at: at)
+    }
+  }
+
+  fn name_term(inout self, inout s: Store, ops: Ops, name: String, max: Int) -> Result[(Int, Int), ReadError] {
+    // A minus sign directly before digits makes a negative number.
+    if name == "-" {
+      match self.token {
+        TInt(digits: d, radix: r) => if self.number_adjacent() {
+          self.advance()?
+          let n = self.integer(inout s, digits: d, radix: r)?
+          return Ok((negate(inout s, c: n), 0))
+        }
+        TFloat(x: x) => if self.number_adjacent() {
+          self.advance()?
+          return Ok((s.float(0.0 - x), 0))
+        }
+        _ => ()
+      }
+    }
+    let atom = s.intern(name)
+    match ops.prefix.get(atom) {
+      Some(op) => if self.starts_term(inout s, ops: ops) {
+        var priority = op.priority
+        var right = op.right
+        if priority > max {
+          priority = 999
+          right = 999
+        }
+        let arg = self.term(inout s, ops: ops, max: right)?
+        return Ok((s.compound(atom, args: [arg.0]), priority))
+      }
+      None => ()
+    }
+    let is_op = ops.prefix.contains_key(atom) or ops.infix.contains_key(atom)
+    Ok((mk(2, v: atom), if is_op and max < 1200 { 0 } else if is_op { 1200 } else { 0 }))
+  }
+
+  // Whether the current number token started right after the previous token.
+  fn number_adjacent(self) -> Bool {
+    let col = self.token_at % 1_000_000
+    let i = self.lexer.start + col - 2
+    i >= 0 and i < self.lexer.cs.len() and self.lexer.cs[i] == 45
+  }
+
+  fn bracketed(inout self, inout s: Store, ops: Ops, open: String, at: Int) -> Result[(Int, Int), ReadError] {
+    if open == "(" {
+      let inner = self.term(inout s, ops: ops, max: 1200)?.0
+      self.expect(")")?
+      return Ok((inner, 0))
+    }
+    if open == "{" {
+      if self.token == TPunct(c: "}") {
+        self.advance()?
+        return Ok((mk(2, v: CURLY), 0))
+      }
+      let inner = self.term(inout s, ops: ops, max: 1200)?.0
+      self.expect("}")?
+      return Ok((s.compound(CURLY, args: [inner]), 0))
+    }
+    if open != "[" { return bad("unexpected `${open}`", at: at) }
+    if self.token == TPunct(c: "]") {
+      self.advance()?
+      return Ok((mk(2, v: NIL), 0))
+    }
+    let items = self.arguments(inout s, ops: ops, close: "]")?
+    var tail = mk(2, v: NIL)
+    if self.token == TPunct(c: "|") {
+      self.advance()?
+      tail = self.term(inout s, ops: ops, max: 999)?.0
+    }
+    self.expect("]")?
+    Ok((s.list(items, tail: tail), 0))
+  }
+
+  // The next clause or directive; `None` at the end of the text.
+  pub fn clause(inout self, inout s: Store, ops: Ops) -> Result[Option[Int], ReadError] {
+    self.depth = 0
+    self.var_ids = Map.empty()
+    self.vars = []
+    self.advance()?
+    if self.token == TEof { return Ok(None) }
+    let out = self.term(inout s, ops: ops, max: 1200)?.0
+    if self.token != TDot { return bad("expected an operator or `.`", at: self.token_at) }
+    Ok(Some(out))
+  }
+
+  // After an error, skips to the end of the clause.
+  pub fn resync(inout self) -> Unit {
+    // Nothing to skip if the error was found at the full stop itself.
+    if self.token == TDot or self.token == TEof { return }
+    loop {
+      match self.lexer.next() {
+        Ok(TDot) => break
+        Ok(TEof) => break
+        Ok(_) => ()
+        Err(_) => { self.lexer.pos += 1 }
+      }
+    }
+  }
+}
+
+pub fn negate(inout s: Store, c: Int) -> Int {
+  if c.bit_and(7) == INT { return mk(INT, v: -((c - INT) / 8)) }
+  let b = s.bigs[(c - c.bit_and(7)) / 8]
+  s.big(b.neg())
+}

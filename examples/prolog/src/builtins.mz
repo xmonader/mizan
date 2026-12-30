@@ -1,0 +1,809 @@
+// The deterministic built-ins: they succeed once, fail or raise.
+module builtins
+
+import std.bigint.{BigInt}
+import terms.{ATM, BIG, CARET, COMMA, FLT, INT, MINUS, NIL, REF, SLASH, STR, arity_of, functor, mk, name_of, val_of}
+import db.{Bip, Engine, Pred, store_term, load}
+import errors.{Signal, domain_error, indicator, instantiation, raise, representation_error, resource_error, type_error}
+import arith.{compare_values, evaluate}
+import writer.{Style, term_text}
+import reader.{negate, new_parser, set_op}
+
+// Name, arity and what it does.
+pub fn bip_table() -> List[(String, Int, Bip)] = [
+  ("call", 1, BCall),
+  ("call", 2, BCall),
+  ("call", 3, BCall),
+  ("call", 4, BCall),
+  ("call", 5, BCall),
+  ("call", 6, BCall),
+  ("call", 7, BCall),
+  ("call", 8, BCall),
+  (",", 2, BConj),
+  (";", 2, BOr),
+  ("|", 2, BOr),
+  ("->", 2, BIf),
+  ("\\+", 1, BNot),
+  ("!", 0, BCut),
+  ("true", 0, BTrue),
+  ("fail", 0, BFail),
+  ("false", 0, BFail),
+  ("findall", 3, BFindall),
+  ("catch", 3, BCatch),
+  ("throw", 1, BThrow),
+  ("between", 3, BBetween),
+  ("clause", 2, BClause),
+  ("retract", 1, BRetract),
+  ("halt", 0, BHalt),
+  ("halt", 1, BHalt),
+  ("repeat", 0, BRepeat),
+  ("=", 2, BUnify),
+  ("\\=", 2, BNotUnify),
+  ("==", 2, BIdentical),
+  ("\\==", 2, BNotIdentical),
+  ("@<", 2, BBefore),
+  ("@>", 2, BAfter),
+  ("@=<", 2, BNotAfter),
+  ("@>=", 2, BNotBefore),
+  ("compare", 3, BCompare),
+  ("var", 1, BVar),
+  ("nonvar", 1, BNonvar),
+  ("atom", 1, BAtom),
+  ("number", 1, BNumber),
+  ("integer", 1, BInteger),
+  ("float", 1, BFloat),
+  ("atomic", 1, BAtomic),
+  ("compound", 1, BCompound),
+  ("callable", 1, BCallable),
+  ("is_list", 1, BIsList),
+  ("ground", 1, BGround),
+  ("is", 2, BIs),
+  ("=:=", 2, BEq),
+  ("=\\=", 2, BNe),
+  ("<", 2, BLt),
+  (">", 2, BGt),
+  ("=<", 2, BLe),
+  (">=", 2, BGe),
+  ("functor", 3, BFunctor),
+  ("arg", 3, BArg),
+  ("=..", 2, BUniv),
+  ("copy_term", 2, BCopy),
+  ("assert", 1, BAssertz),
+  ("asserta", 1, BAsserta),
+  ("assertz", 1, BAssertz),
+  ("abolish", 1, BAbolish),
+  ("atom_codes", 2, BAtomCodes),
+  ("atom_chars", 2, BAtomChars),
+  ("char_code", 2, BCharCode),
+  ("atom_length", 2, BAtomLength),
+  ("$atom_concat", 3, BAtomConcat),
+  ("number_codes", 2, BNumberCodes),
+  ("number_chars", 2, BNumberChars),
+  ("atom_number", 2, BAtomNumber),
+  ("upcase_atom", 2, BUpcase),
+  ("downcase_atom", 2, BDowncase),
+  ("msort", 2, BMsort),
+  ("sort", 2, BSort),
+  ("keysort", 2, BKeysort),
+  ("write", 1, BWrite),
+  ("writeq", 1, BWriteq),
+  ("print", 1, BPrint),
+  ("write_canonical", 1, BWriteCanonical),
+  ("nl", 0, BNl),
+  ("tab", 1, BTab),
+  ("put_char", 1, BPutChar),
+  ("format", 1, BFormat2),
+  ("format", 2, BFormat2),
+  ("format", 3, BFormat3),
+  ("$join", 3, BJoin),
+  ("op", 3, BOp),
+  ("statistics", 2, BStatistics),
+  ("unify_with_occurs_check", 2, BOccurs),
+  ("set_prolog_flag", 2, BFlag),
+  ("$free_variables", 3, BFreeVars),
+  ("$predicate", 1, BPredicates),
+]
+
+const MAX_ARITY: Int = 100_000
+
+fn is_number_cell(c: Int) -> Bool = c.bit_and(7) == INT or c.bit_and(7) == BIG or c.bit_and(7) == FLT
+
+// The text of an atom or number.
+fn text_of(inout e: Engine, c: Int) -> Result[String, Signal] {
+  let t = e.s.deref(c)
+  let kind = t.bit_and(7)
+  if kind == ATM { return Ok(e.s.atoms[t / 8]) }
+  if is_number_cell(t) { return Ok(term_text(e.s, ops: e.ops, term: t, style: plain())) }
+  if kind == REF { return instantiation(inout e.s) }
+  type_error(inout e.s, kind: "atomic", culprit: t)
+}
+
+fn plain() -> Style = Style(quoted: false, canonical: false, numbervars: true)
+
+// The elements of a proper list.
+fn list_of(inout e: Engine, c: Int) -> Result[List[Int], Signal] {
+  let (items, tail) = e.s.unlist(c)
+  if tail == mk(ATM, v: NIL) { return Ok(items) }
+  if tail.bit_and(7) == REF { return instantiation(inout e.s) }
+  let whole = e.s.deref(c)
+  type_error(inout e.s, kind: "list", culprit: whole)
+}
+
+// Text given as a list of codes or of one-character atoms.
+fn text_from_list(inout e: Engine, c: Int) -> Result[String, Signal] {
+  var codes: List[Int] = []
+  for x in list_of(inout e, c: c)? {
+    let kind = x.bit_and(7)
+    if kind == INT and val_of(x) >= 0 and val_of(x) <= 1_114_111 and (val_of(x) < 55_296 or val_of(
+      x,
+    ) > 57_343) {
+      codes.push(val_of(x))
+    } else if kind == ATM and e.s.atoms[x / 8].len() == 1 {
+      codes.push(e.s.atoms[x / 8].codes()[0])
+    } else if kind == REF {
+      return instantiation(inout e.s)
+    } else {
+      return representation_error(inout e.s, what: "character_code")
+    }
+  }
+  Ok(String.from_codes(codes))
+}
+
+fn code_list(inout e: Engine, text: String) -> Int {
+  var items: List[Int] = []
+  for c in text.codes() {
+    items.push(mk(INT, v: c))
+  }
+  e.s.list(items, tail: mk(ATM, v: NIL))
+}
+
+fn char_list(inout e: Engine, text: String) -> Int {
+  var items: List[Int] = []
+  for c in text.codes() {
+    items.push(e.s.atom(c.to_char()))
+  }
+  e.s.list(items, tail: mk(ATM, v: NIL))
+}
+
+// Reads `text` as a number, with an optional sign.
+fn parse_number(inout e: Engine, text: String) -> Option[Int] {
+  let trimmed = text.trim()
+  let negative = trimmed.starts_with("-")
+  let body = if negative or trimmed.starts_with("+") {
+    trimmed.slice(1, trimmed.len())
+  } else {
+    trimmed
+  }
+  if body == "" or body.codes()[0] < 48 or body.codes()[0] > 57 { return None }
+  var p = new_parser(body + " .")
+  let ops = e.ops
+  match p.clause(inout e.s, ops: ops) {
+    Ok(Some(t)) => {
+      if not is_number_cell(t) { return None }
+      Some(if negative { negate(inout e.s, c: t) } else { t })
+    }
+    _ => None
+  }
+}
+
+fn unify(inout e: Engine, a: Int, b: Int) -> Result[Bool, Signal] = Ok(e.s.unify(a, b: b))
+
+fn unify_text(inout e: Engine, a: Int, text: String) -> Result[Bool, Signal] {
+  let atom = e.s.atom(text)
+  unify(inout e, a: a, b: atom)
+}
+
+// atom_codes, atom_chars, number_codes and number_chars in both directions.
+fn convert(inout e: Engine, args: List[Int], chars: Bool, number: Bool) -> Result[Bool, Signal] {
+  let a = e.s.deref(args[0])
+  if a.bit_and(7) != REF {
+    if number and not is_number_cell(a) { return type_error(inout e.s, kind: "number", culprit: a) }
+    let text = text_of(inout e, c: a)?
+    let list = if chars { char_list(inout e, text: text) } else { code_list(inout e, text: text) }
+    return unify(inout e, a: args[1], b: list)
+  }
+  let text = text_from_list(inout e, c: args[1])?
+  if number {
+    match parse_number(inout e, text: text) {
+      Some(n) => return unify(inout e, a: a, b: n)
+      None => {
+        let what = e.s.atom("illegal_number")
+        let formal = e.s.term1("syntax_error", a: what)
+        return raise(inout e.s, formal: formal)
+      }
+    }
+  }
+  unify_text(inout e, a: a, text: text)
+}
+
+fn functor_bip(inout e: Engine, args: List[Int]) -> Result[Bool, Signal] {
+  let t = e.s.deref(args[0])
+  let kind = t.bit_and(7)
+  if kind == STR {
+    let f = e.s.heap[t / 8]
+    if not e.s.unify(args[1], b: mk(ATM, v: name_of(f))) { return Ok(false) }
+    return unify(inout e, a: args[2], b: mk(INT, v: arity_of(f)))
+  }
+  if kind != REF {
+    if not e.s.unify(args[1], b: t) { return Ok(false) }
+    return unify(inout e, a: args[2], b: mk(INT, v: 0))
+  }
+  let name = e.s.deref(args[1])
+  let n = e.s.deref(args[2])
+  if name.bit_and(7) == REF or n.bit_and(7) == REF { return instantiation(inout e.s) }
+  if n.bit_and(7) != INT { return type_error(inout e.s, kind: "integer", culprit: n) }
+  let arity = val_of(n)
+  if name.bit_and(7) == STR { return type_error(inout e.s, kind: "atomic", culprit: name) }
+  if arity == 0 { return unify(inout e, a: t, b: name) }
+  if arity < 0 { return domain_error(inout e.s, kind: "not_less_than_zero", culprit: n) }
+  if arity > MAX_ARITY { return representation_error(inout e.s, what: "max_arity") }
+  if name.bit_and(7) != ATM { return type_error(inout e.s, kind: "atom", culprit: name) }
+  var vars: List[Int] = []
+  for _ in 0..<arity {
+    vars.push(e.s.new_var())
+  }
+  let made = e.s.compound(name / 8, args: vars)
+  unify(inout e, a: t, b: made)
+}
+
+fn univ(inout e: Engine, args: List[Int]) -> Result[Bool, Signal] {
+  let t = e.s.deref(args[0])
+  let kind = t.bit_and(7)
+  if kind != REF {
+    var items: List[Int] = []
+    if kind == STR {
+      let f = e.s.heap[t / 8]
+      items.push(mk(ATM, v: name_of(f)))
+      for i in 0..<arity_of(f) {
+        items.push(e.s.heap[t / 8 + 1 + i])
+      }
+    } else {
+      items.push(t)
+    }
+    let list = e.s.list(items, tail: mk(ATM, v: NIL))
+    return unify(inout e, a: args[1], b: list)
+  }
+  let items = list_of(inout e, c: args[1])?
+  if items.is_empty() {
+    return domain_error(inout e.s, kind: "non_empty_list", culprit: mk(ATM, v: NIL))
+  }
+  let head = items[0]
+  if items.len() == 1 { return unify(inout e, a: t, b: head) }
+  if head.bit_and(7) != ATM { return type_error(inout e.s, kind: "atom", culprit: head) }
+  if items.len() > MAX_ARITY { return representation_error(inout e.s, what: "max_arity") }
+  let made = e.s.compound(head / 8, args: items.skip(1))
+  unify(inout e, a: t, b: made)
+}
+
+fn is_ground(e: Engine, t: Int) -> Bool = e.s.variables(t).is_empty()
+
+fn sorted_terms(e: Engine, items: List[Int], by_key: Bool) -> List[Int] {
+  // A merge sort, stable, under the standard order.
+  var out = items
+  var width = 1
+  while width < out.len() {
+    var next: List[Int] = []
+    var start = 0
+    while start < out.len() {
+      let mid = if start + width < out.len() { start + width } else { out.len() }
+      let end = if start + 2 * width < out.len() { start + 2 * width } else { out.len() }
+      var i = start
+      var j = mid
+      while i < mid or j < end {
+        var left = i < mid
+        if i < mid and j < end {
+          var a = out[i]
+          var b = out[j]
+          if by_key {
+            a = e.s.arg(a, i: 0)
+            b = e.s.arg(b, i: 0)
+          }
+          left = e.s.compare(a, b: b) <= 0
+        }
+        if left {
+          next.push(out[i])
+          i += 1
+        } else {
+          next.push(out[j])
+          j += 1
+        }
+      }
+      start = end
+    }
+    out = next
+    width *= 2
+  }
+  out
+}
+
+fn sort_bip(inout e: Engine, args: List[Int], unique: Bool, keys: Bool) -> Result[Bool, Signal] {
+  var items: List[Int] = []
+  for x in list_of(inout e, c: args[0])? {
+    items.push(e.s.deref(x))
+  }
+  if keys {
+    let pair = functor(MINUS, arity: 2)
+    for x in items {
+      if x.bit_and(7) == REF { return instantiation(inout e.s) }
+      if e.s.functor_of(x) != pair { return type_error(inout e.s, kind: "pair", culprit: x) }
+    }
+  }
+  var out = sorted_terms(e, items: items, by_key: keys)
+  if unique {
+    var kept: List[Int] = []
+    for x in out {
+      if kept.is_empty() or e.s.compare(kept[kept.len() - 1], b: x) != 0 { kept.push(x) }
+    }
+    out = kept
+  }
+  let list = e.s.list(out, tail: mk(ATM, v: NIL))
+  unify(inout e, a: args[1], b: list)
+}
+
+fn assert_clause(inout e: Engine, term: Int, first: Bool) -> Result[Bool, Signal] {
+  let (c, p) = e.compile_clause(term)?
+  e.preds[p].dynamic = true
+  e.link(p, c: c, first: first)
+  Ok(true)
+}
+
+// `\+ Cond` for `format`: the directives of a format string.
+fn format_text(inout e: Engine, fmt: Int, arguments: Int) -> Result[String, Signal] {
+  let f = e.s.deref(fmt)
+  let text = if f.bit_and(7) == ATM and f != mk(ATM, v: NIL) {
+    e.s.atoms[f / 8]
+  } else {
+    text_from_list(inout e, c: f)?
+  }
+  var args: List[Int] = []
+  let (items, tail) = e.s.unlist(arguments)
+  if tail == mk(ATM, v: NIL) { args = items } else { args = [e.s.deref(arguments)] }
+  let cs = text.codes()
+  var out: List[String] = []
+  var line = ""
+  var next = 0
+  var i = 0
+  while i < cs.len() {
+    if cs[i] != 126 {
+      let ch = cs[i].to_char()
+      if cs[i] == 10 {
+        out.push(line + ch)
+        line = ""
+      } else {
+        line += ch
+      }
+      i += 1
+      continue
+    }
+    i += 1
+    var count = -1
+    if i < cs.len() and cs[i] == 42 {
+      if next >= args.len() { return format_error(inout e) }
+      count = int_argument(inout e, c: args[next])?
+      next += 1
+      i += 1
+    } else {
+      while i < cs.len() and cs[i] >= 48 and cs[i] <= 57 {
+        count = (if count < 0 { 0 } else { count }) * 10 + cs[i] - 48
+        if count > 1_000 { return format_error(inout e) }
+        i += 1
+      }
+    }
+    if i >= cs.len() { return format_error(inout e) }
+    let d = cs[i].to_char()
+    i += 1
+    if d == "n" {
+      for _ in 0..<(if count < 0 { 1 } else { count }) {
+        out.push(line + "\n")
+        line = ""
+      }
+      continue
+    }
+    if d == "~" {
+      line += "~"
+      continue
+    }
+    // Column stops: `~t~a~10|` pads with spaces on the side where `~t` stands.
+    if d == "t" {
+      line += "\t"
+      continue
+    }
+    if d == "|" or d == "+" {
+      let width = if count < 0 { 8 } else { count }
+      line = column(line, width: width, left: d == "+")
+      continue
+    }
+    if next >= args.len() { return format_error(inout e) }
+    let a = e.s.deref(args[next])
+    next += 1
+    if d == "w" or d == "p" {
+      line += term_text(e.s, ops: e.ops, term: a, style: plain())
+    } else if d == "q" {
+      line += term_text(
+        e.s,
+        ops: e.ops,
+        term: a,
+        style: Style(quoted: true, canonical: false, numbervars: true),
+      )
+    } else if d == "a" {
+      line += text_of(inout e, c: a)?
+    } else if d == "d" or d == "D" {
+      let v = evaluate(inout e.s, term: a, depth: 0)?
+      if v.bit_and(7) == FLT { return type_error(inout e.s, kind: "integer", culprit: v) }
+      let digits = term_text(e.s, ops: e.ops, term: v, style: plain())
+      line += decimals(digits, places: if count < 0 { 0 } else { count }, grouped: d == "D")
+    } else if d == "f" or d == "e" or d == "g" {
+      let v = evaluate(inout e.s, term: a, depth: 0)?
+      let x = if v.bit_and(7) == FLT {
+        e.s.floats[val_of(v)]
+      } else {
+        match Float64.parse(term_text(e.s, ops: e.ops, term: v, style: plain())) {
+          Ok(x) => x
+          Err(_) => 1.0 / 0.0
+        }
+      }
+      line += x.format(if count < 0 { 6 } else if count > 30 { 30 } else { count })
+    } else if d == "s" {
+      line += text_from_list(inout e, c: a)?
+    } else if d == "c" {
+      let code = int_argument(inout e, c: a)?
+      if code < 0 or code > 55_295 { return format_error(inout e) }
+      line += code.to_char().repeat(if count < 0 { 1 } else { count })
+    } else if d == "i" {
+      continue
+    } else {
+      return format_error(inout e)
+    }
+  }
+  if next < args.len() { return format_error(inout e) }
+  out.push(line.replace("\t", ""))
+  Ok(out.join(""))
+}
+
+fn column(line: String, width: Int, left: Bool) -> String {
+  let parts = line.split("\t")
+  let body = parts.join("")
+  let missing = width - body.len()
+  if missing <= 0 { return body }
+  let pad = " ".repeat(missing)
+  if parts.len() < 2 { return if left { pad + body } else { body + pad } }
+  if parts.len() > 2 {
+    let half = " ".repeat(missing / 2)
+    return half + body + " ".repeat(missing - missing / 2)
+  }
+  parts[0] + pad + parts[1]
+}
+
+fn decimals(digits: String, places: Int, grouped: Bool) -> String {
+  let negative = digits.starts_with("-")
+  var body = if negative { digits.slice(1, digits.len()) } else { digits }
+  if body.len() <= places { body = "0".repeat(places - body.len() + 1) + body }
+  var whole = body.slice(0, body.len() - places)
+  let part = body.slice(body.len() - places, body.len())
+  if grouped {
+    var out = ""
+    var left = whole.len()
+    while left > 3 {
+      out = "," + whole.slice(left - 3, left) + out
+      left -= 3
+    }
+    whole = whole.slice(0, left) + out
+  }
+  (if negative { "-" } else { "" }) + whole + (if places > 0 { "." + part } else { "" })
+}
+
+fn format_error[T](inout e: Engine) -> Result[T, Signal] {
+  let what = e.s.atom("format")
+  domain_error(inout e.s, kind: "format_control_sequence", culprit: what)
+}
+
+fn int_argument(inout e: Engine, c: Int) -> Result[Int, Signal] {
+  let v = evaluate(inout e.s, term: c, depth: 0)?
+  if v.bit_and(7) != INT { return type_error(inout e.s, kind: "integer", culprit: v) }
+  Ok(val_of(v))
+}
+
+fn write_out(inout e: Engine, t: Int, quoted: Bool, canonical: Bool) -> Result[Bool, Signal] {
+  let style = Style(quoted: quoted, canonical: canonical, numbervars: not canonical)
+  e.emit(term_text(e.s, ops: e.ops, term: t, style: style))
+  Ok(true)
+}
+
+fn compare_arithmetic(inout e: Engine, args: List[Int]) -> Result[Int, Signal] {
+  let a = evaluate(inout e.s, term: args[0], depth: 0)?
+  let b = evaluate(inout e.s, term: args[1], depth: 0)?
+  Ok(compare_values(e.s, a: a, b: b))
+}
+
+// `'$free_variables'(Goal, Template, Result)` for `bagof/3`: the goal without its `^` and the
+// variables that are free in it, as a term.
+fn free_variables(inout e: Engine, args: List[Int]) -> Result[Bool, Signal] {
+  var goal = e.s.deref(args[0])
+  var bound = e.s.variables(args[1])
+  let caret = functor(CARET, arity: 2)
+  while e.s.functor_of(goal) == caret {
+    bound.append(e.s.variables(e.s.arg(goal, i: 0)))
+    goal = e.s.arg(goal, i: 1)
+  }
+  let skip = bound.to_set()
+  var free: List[Int] = []
+  for v in e.s.variables(goal) {
+    if not skip.contains(v) { free.push(v) }
+  }
+  let witness = e.s.list(free, tail: mk(ATM, v: NIL))
+  let pair = e.s.term2("-", a: goal, b: witness)
+  unify(inout e, a: args[2], b: pair)
+}
+
+pub fn det(inout e: Engine, b: Bip, args: List[Int]) -> Result[Bool, Signal] {
+  match b {
+    BIs => {
+      let v = evaluate(inout e.s, term: args[1], depth: 0)?
+      let t = e.s.deref(args[0])
+      if t.bit_and(7) == REF {
+        e.s.bind(t, value: v)
+        return Ok(true)
+      }
+      unify(inout e, a: t, b: v)
+    }
+    BLt => Ok(compare_arithmetic(inout e, args: args)? < 0)
+    BGt => Ok(compare_arithmetic(inout e, args: args)? > 0)
+    BLe => Ok(compare_arithmetic(inout e, args: args)? <= 0)
+    BGe => Ok(compare_arithmetic(inout e, args: args)? >= 0)
+    BEq => Ok(compare_arithmetic(inout e, args: args)? == 0)
+    BNe => Ok(compare_arithmetic(inout e, args: args)? != 0)
+    BUnify => unify(inout e, a: args[0], b: args[1])
+    BNotUnify => {
+      let trail = e.s.trail.len()
+      let heap = e.s.heap.len()
+      let boundary = e.s.boundary
+      // Everything bound is trailed, so that it can be taken back.
+      e.s.boundary = heap
+      let same = e.s.unify(args[0], b: args[1])
+      e.s.undo(trail, heap_len: heap)
+      e.s.boundary = boundary
+      Ok(not same)
+    }
+    BOccurs => {
+      let before = e.s.occurs_check
+      e.s.occurs_check = true
+      let same = e.s.unify(args[0], b: args[1])
+      e.s.occurs_check = before
+      Ok(same)
+    }
+    BIdentical => Ok(e.s.compare(args[0], b: args[1]) == 0)
+    BNotIdentical => Ok(e.s.compare(args[0], b: args[1]) != 0)
+    BBefore => Ok(e.s.compare(args[0], b: args[1]) < 0)
+    BAfter => Ok(e.s.compare(args[0], b: args[1]) > 0)
+    BNotAfter => Ok(e.s.compare(args[0], b: args[1]) <= 0)
+    BNotBefore => Ok(e.s.compare(args[0], b: args[1]) >= 0)
+    BCompare => {
+      let c = e.s.compare(args[1], b: args[2])
+      unify_text(inout e, a: args[0], text: if c < 0 { "<" } else if c > 0 { ">" } else { "=" })
+    }
+    BVar => Ok(e.s.deref(args[0]).bit_and(7) == REF)
+    BNonvar => Ok(e.s.deref(args[0]).bit_and(7) != REF)
+    BAtom => Ok(e.s.deref(args[0]).bit_and(7) == ATM)
+    BNumber => Ok(is_number_cell(e.s.deref(args[0])))
+    BInteger => {
+      let t = e.s.deref(args[0])
+      Ok(t.bit_and(7) == INT or t.bit_and(7) == BIG)
+    }
+    BFloat => Ok(e.s.deref(args[0]).bit_and(7) == FLT)
+    BAtomic => {
+      let t = e.s.deref(args[0])
+      Ok(t.bit_and(7) == ATM or is_number_cell(t))
+    }
+    BCompound => Ok(e.s.deref(args[0]).bit_and(7) == STR)
+    BCallable => {
+      let t = e.s.deref(args[0])
+      Ok(t.bit_and(7) == ATM or t.bit_and(7) == STR)
+    }
+    BIsList => Ok(e.s.unlist(args[0]).1 == mk(ATM, v: NIL))
+    BGround => Ok(is_ground(e, t: args[0]))
+    BFunctor => functor_bip(inout e, args: args)
+    BArg => {
+      let n = e.s.deref(args[0])
+      let t = e.s.deref(args[1])
+      if n.bit_and(7) == REF or t.bit_and(7) == REF { return instantiation(inout e.s) }
+      if n.bit_and(7) != INT { return type_error(inout e.s, kind: "integer", culprit: n) }
+      if t.bit_and(7) != STR { return type_error(inout e.s, kind: "compound", culprit: t) }
+      let i = val_of(n)
+      if i < 1 or i > arity_of(e.s.heap[t / 8]) { return Ok(false) }
+      let found = e.s.arg(t, i: i - 1)
+      unify(inout e, a: args[2], b: found)
+    }
+    BUniv => univ(inout e, args: args)
+    BCopy => {
+      let kept = store_term(e.s, term: args[0])
+      let copy = load(inout e.s, t: kept)
+      unify(inout e, a: args[1], b: copy)
+    }
+    BAsserta => assert_clause(inout e, term: args[0], first: true)
+    BAssertz => assert_clause(inout e, term: args[0], first: false)
+    BAbolish => {
+      let spec = e.s.deref(args[0])
+      if e.s.functor_of(spec) != functor(SLASH, arity: 2) {
+        return type_error(inout e.s, kind: "predicate_indicator", culprit: spec)
+      }
+      let name = e.s.arg(spec, i: 0)
+      let arity = e.s.arg(spec, i: 1)
+      if name.bit_and(7) != ATM or arity.bit_and(7) != INT { return instantiation(inout e.s) }
+      let p = e.pred(name / 8, arity: val_of(arity))
+      e.preds[p] = Pred(
+        name: name / 8,
+        arity: val_of(arity),
+        clauses: [],
+        by_key: Map.empty(),
+        open: [],
+        defined: false,
+        dynamic: false,
+      )
+      Ok(true)
+    }
+    BAtomCodes => convert(inout e, args: args, chars: false, number: false)
+    BAtomChars => convert(inout e, args: args, chars: true, number: false)
+    BNumberCodes => convert(inout e, args: args, chars: false, number: true)
+    BNumberChars => convert(inout e, args: args, chars: true, number: true)
+    BCharCode => {
+      let c = e.s.deref(args[0])
+      if c.bit_and(7) == ATM {
+        let name = e.s.atoms[c / 8]
+        if name.len() != 1 { return type_error(inout e.s, kind: "character", culprit: c) }
+        return unify(inout e, a: args[1], b: mk(INT, v: name.codes()[0]))
+      }
+      if c.bit_and(7) != REF { return type_error(inout e.s, kind: "character", culprit: c) }
+      let code = int_argument(inout e, c: args[1])?
+      if code < 0 or code > 55_295 {
+        return representation_error(inout e.s, what: "character_code")
+      }
+      unify_text(inout e, a: c, text: code.to_char())
+    }
+    BAtomLength => {
+      let text = text_of(inout e, c: args[0])?
+      unify(inout e, a: args[1], b: mk(INT, v: text.len()))
+    }
+    BAtomConcat => {
+      let a = text_of(inout e, c: args[0])?
+      let c = text_of(inout e, c: args[1])?
+      if a.len() + c.len() > 10_000_000 { return resource_error(inout e.s, what: "memory") }
+      unify_text(inout e, a: args[2], text: a + c)
+    }
+    BAtomNumber => {
+      let a = e.s.deref(args[0])
+      if a.bit_and(7) == REF {
+        let n = e.s.deref(args[1])
+        if not is_number_cell(n) { return instantiation(inout e.s) }
+        let text = text_of(inout e, c: n)?
+        return unify_text(inout e, a: a, text: text)
+      }
+      let text = text_of(inout e, c: a)?
+      match parse_number(inout e, text: text) {
+        Some(n) => unify(inout e, a: args[1], b: n)
+        None => Ok(false)
+      }
+    }
+    BUpcase => {
+      let text = text_of(inout e, c: args[0])?
+      unify_text(inout e, a: args[1], text: text.to_upper())
+    }
+    BDowncase => {
+      let text = text_of(inout e, c: args[0])?
+      unify_text(inout e, a: args[1], text: text.to_lower())
+    }
+    BMsort => sort_bip(inout e, args: args, unique: false, keys: false)
+    BSort => sort_bip(inout e, args: args, unique: true, keys: false)
+    BKeysort => sort_bip(inout e, args: args, unique: false, keys: true)
+    BWrite => write_out(inout e, t: args[0], quoted: false, canonical: false)
+    BPrint => write_out(inout e, t: args[0], quoted: true, canonical: false)
+    BWriteq => write_out(inout e, t: args[0], quoted: true, canonical: false)
+    BWriteCanonical => write_out(inout e, t: args[0], quoted: true, canonical: true)
+    BNl => {
+      e.emit("\n")
+      Ok(true)
+    }
+    BTab => {
+      let n = int_argument(inout e, c: args[0])?
+      if n < 0 or n > 100_000 { return resource_error(inout e.s, what: "memory") }
+      e.emit(" ".repeat(n))
+      Ok(true)
+    }
+    BPutChar => {
+      let text = text_of(inout e, c: args[0])?
+      e.emit(text)
+      Ok(true)
+    }
+    BFormat2 => {
+      let rest = if args.len() > 1 { args[1] } else { mk(ATM, v: NIL) }
+      let text = format_text(inout e, fmt: args[0], arguments: rest)?
+      e.emit(text)
+      Ok(true)
+    }
+    BFormat3 => {
+      let sink = e.s.deref(args[0])
+      let text = format_text(inout e, fmt: args[1], arguments: args[2])?
+      if e.s.functor_of(sink).bit_and(7) == 4 {
+        let f = e.s.functor_of(sink)
+        let name = e.s.atoms[name_of(f)]
+        let target = e.s.arg(sink, i: 0)
+        if name == "atom" { return unify_text(inout e, a: target, text: text) }
+        if name == "codes" {
+          let list = code_list(inout e, text: text)
+          return unify(inout e, a: target, b: list)
+        }
+        if name == "chars" {
+          let list = char_list(inout e, text: text)
+          return unify(inout e, a: target, b: list)
+        }
+        return domain_error(inout e.s, kind: "output_sink", culprit: sink)
+      }
+      e.emit(text)
+      Ok(true)
+    }
+    BJoin => {
+      let items = list_of(inout e, c: args[0])?
+      let separator = text_of(inout e, c: args[1])?
+      var parts: List[String] = []
+      var size = 0
+      for x in items {
+        let part = text_of(inout e, c: x)?
+        size += part.len() + separator.len()
+        if size > 10_000_000 { return resource_error(inout e.s, what: "memory") }
+        parts.push(part)
+      }
+      unify_text(inout e, a: args[2], text: parts.join(separator))
+    }
+    BOp => {
+      let priority = int_argument(inout e, c: args[0])?
+      let kind = text_of(inout e, c: args[1])?
+      let (items, tail) = e.s.unlist(args[2])
+      let names = if tail == mk(ATM, v: NIL) and not items.is_empty() {
+        items
+      } else {
+        [e.s.deref(args[2])]
+      }
+      for n in names {
+        if n.bit_and(7) != ATM { return type_error(inout e.s, kind: "atom", culprit: n) }
+        if priority < 0 or priority > 1200 or n == mk(ATM, v: COMMA) or not set_op(
+          inout e.ops,
+          priority: priority,
+          kind: kind,
+          atom: n / 8,
+        ) {
+          return domain_error(inout e.s, kind: "operator", culprit: n)
+        }
+      }
+      Ok(true)
+    }
+    BStatistics => {
+      let key = text_of(inout e, c: args[0])?
+      var value = 0
+      if key == "inferences" {
+        value = e.inferences
+      } else {
+        match e.clock {
+          Some(clock) => { value = clock.ticks().to_millis() }
+          None => ()
+        }
+      }
+      let pair = e.s.list([mk(INT, v: value), mk(INT, v: 0)], tail: mk(ATM, v: NIL))
+      if key == "inferences" { return unify(inout e, a: args[1], b: mk(INT, v: value)) }
+      unify(inout e, a: args[1], b: pair)
+    }
+    BFlag => {
+      let flag = text_of(inout e, c: args[0])?
+      let value = text_of(inout e, c: args[1])?
+      if flag == "occurs_check" { e.s.occurs_check = value == "true" }
+      Ok(true)
+    }
+    BFreeVars => free_variables(inout e, args: args)
+    BPredicates => {
+      let spec = e.s.deref(args[0])
+      let p = e.pred(e.s.arg(spec, i: 0) / 8, arity: val_of(e.s.arg(spec, i: 1)))
+      e.preds[p].dynamic = true
+      Ok(true)
+    }
+    // Control constructs belong to the engine.
+    _ => Ok(false)
+  }
+}

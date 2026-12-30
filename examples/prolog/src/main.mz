@@ -1,0 +1,249 @@
+// prolog [files..]: consults them, then answers the queries on standard input.
+module main
+
+import terms.{ATM, NECK, DCG, functor, mk}
+import std.fs.{FsError}
+import std.path.{Path}
+import db.{Engine, new_engine}
+import builtins.{bip_table}
+import reader.{Parser, ReadError, new_parser}
+import writer.{Style, term_text}
+import errors.{Signal}
+import lib.{LIBRARY}
+
+const QUESTION: Int = 19
+
+pub fn where_text(at: Int) -> String = "${at / 1_000_000}:${at % 1_000_000}"
+
+pub record Session {
+  e: Engine
+  // Library predicates that a consulted file has not redefined.
+  library: Set[Int]
+}
+
+impl Session {
+  fn quoted(self, t: Int) -> String = term_text(
+    self.e.s,
+    ops: self.e.ops,
+    term: t,
+    style: Style(quoted: true, canonical: false, numbervars: true),
+  )
+
+  fn complain(inout self, message: String) {
+    self.e.emit(message + "\n")
+  }
+
+  // Proves `goal` once, reporting failure and uncaught errors against `label`.
+  fn directive(inout self, goal: Int, label: String) -> Option[Int] {
+    self.e.start(goal)
+    match self.e.solution(false) {
+      Ok(true) => None
+      Ok(false) => {
+        self.complain("warning: ${label}: directive failed")
+        None
+      }
+      Err(Halted(status: n)) => Some(n)
+      Err(Raised(ball: b)) => {
+        let text = self.quoted(b)
+        self.complain("error: ${label}: ${text}")
+        None
+      }
+    }
+  }
+
+  fn add_clause(inout self, term: Int, label: String) {
+    match self.e.compile_clause(term) {
+      Ok(pair) => {
+        let (c, p) = pair
+        if self.library.remove(p) {
+          // A file that defines a library predicate replaces it.
+          self.e.preds[p].clauses = []
+          self.e.preds[p].open = []
+          self.e.preds[p].by_key = Map.empty()
+        }
+        self.e.link(p, c: c, first: false)
+      }
+      Err(Raised(ball: b)) => {
+        let text = self.quoted(b)
+        self.complain("error: ${label}: ${text}")
+      }
+      Err(Halted(status: _)) => ()
+    }
+  }
+
+  // Loads a program. Returns the status if it halted.
+  pub fn consult(inout self, text: String) -> Option[Int] {
+    var parser = new_parser(text)
+    var goals: List[(Int, String)] = []
+    loop {
+      let ops = self.e.ops
+      let before = self.e.s.heap.len()
+      let read = parser.clause(inout self.e.s, ops: ops)
+      let label = "line ${parser.token_at / 1_000_000}"
+      let term = match read {
+        Ok(Some(t)) => t
+        Ok(None) => break
+        Err(err) => {
+          self.complain("syntax error at ${where_text(err.at)}: ${err.message}")
+          parser.resync()
+          continue
+        }
+      }
+      var t = self.e.s.deref(term)
+      let f = self.e.s.functor_of(t)
+      if f == functor(NECK, arity: 1) or f == functor(QUESTION, arity: 1) {
+        let goal = self.e.s.arg(t, i: 0)
+        if self.e.s.functor_of(goal) == functor(self.e.s.intern("initialization"), arity: 1) {
+          goals.push((self.e.s.arg(goal, i: 0), label))
+          continue
+        }
+        if self.e.s.functor_of(goal) == functor(self.e.s.intern("initialization"), arity: 2) {
+          goals.push((self.e.s.arg(goal, i: 0), label))
+          continue
+        }
+        match self.directive(goal, label: label) {
+          Some(n) => return Some(n)
+          None => ()
+        }
+        continue
+      }
+      if f == functor(DCG, arity: 2) {
+        let out = self.e.s.new_var()
+        let goal = self.e.s.term2("$dcg", a: t, b: out)
+        match self.directive(goal, label: label) {
+          Some(n) => return Some(n)
+          None => ()
+        }
+        t = out
+      }
+      self.add_clause(t, label: label)
+      // The heap holds nothing that is still needed once the clause is stored.
+      if goals.is_empty() {
+        self.e.choices = []
+        self.e.s.boundary = 0
+        self.e.s.undo(0, heap_len: before)
+      }
+    }
+    for goal in goals {
+      match self.directive(goal.0, label: goal.1) {
+        Some(n) => return Some(n)
+        None => ()
+      }
+    }
+    None
+  }
+
+  // Answers one query, showing up to `limit` solutions. Returns the status if it halted.
+  pub fn query(inout self, text: String, limit: Int) -> Option[Int] {
+    var parser = new_parser(text)
+    let ops = self.e.ops
+    let goal = match parser.clause(inout self.e.s, ops: ops) {
+      Ok(Some(t)) => t
+      Ok(None) => return None
+      Err(err) => {
+        self.complain("syntax error at ${where_text(err.at)}: ${err.message}")
+        return None
+      }
+    }
+    self.e.start(goal)
+    var count = 0
+    while count < limit {
+      match self.e.solution(count > 0) {
+        Ok(true) => ()
+        Ok(false) => {
+          self.complain(if count == 0 { "false." } else { "no more solutions." })
+          return None
+        }
+        Err(Halted(status: n)) => return Some(n)
+        Err(Raised(ball: b)) => {
+          let text = self.quoted(b)
+          self.complain("error: ${text}")
+          return None
+        }
+      }
+      count += 1
+      var shown: List[String] = []
+      for v in parser.vars {
+        if not v.0.starts_with("_") {
+          let value = self.quoted(v.1)
+          shown.push("${v.0} = ${value}")
+        }
+      }
+      let answer = if shown.is_empty() { "true" } else { shown.join(", ") }
+      if self.e.choices.is_empty() {
+        self.complain(answer + ".")
+        return None
+      }
+      self.complain(answer + " ;")
+    }
+    self.complain("...")
+    None
+  }
+}
+
+pub fn boot(echo: Option[Out], clock: Option[Clock]) -> Session {
+  var e = new_engine(echo, clock: clock)
+  for row in bip_table() {
+    let name = e.s.intern(row.0)
+    e.bips[functor(name, arity: row.1)] = row.2
+  }
+  var s = Session(e: e, library: Set.empty())
+  let _ = s.consult(LIBRARY.join("\n"))
+  for p in 0..<s.e.preds.len() {
+    if s.e.preds[p].defined { let _ = s.library.insert(p) }
+  }
+  s.e.inferences = 0
+  s
+}
+
+// Consults a program and returns everything it wrote.
+pub fn transcript(program: String) -> String {
+  var s = boot(None, clock: None)
+  let _ = s.consult(program)
+  s.e.output.join("")
+}
+
+fn repl(sys: System, inout s: Session) -> Result[Int, IoError] {
+  var pending = ""
+  loop {
+    sys.out.print(if pending == "" { "?- " } else { "|    " })
+    let line = match sys.stdin.read_line()? {
+      Some(l) => l
+      None => break
+    }
+    pending += line + "\n"
+    // A query is complete when a line ends with a full stop.
+    if not line.trim().ends_with(".") and line != "" { continue }
+    match s.query(pending, limit: 10) {
+      Some(n) => return Ok(n)
+      None => ()
+    }
+    pending = ""
+  }
+  sys.out.print_line("")
+  Ok(0)
+}
+
+fn run(sys: System) -> Result[Int, IoError] {
+  var s = boot(Some(sys.out), clock: Some(sys.clock))
+  for path in sys.args.all() {
+    if path == "--" { continue }
+    match sys.fs.read_text(Path.from(path)) {
+      Ok(text) => match s.consult(text) {
+        Some(n) => return Ok(n)
+        None => ()
+      }
+      Err(err) => {
+        sys.out.print_line("cannot read ${path}: ${err.message()}")
+        return Ok(2)
+      }
+    }
+  }
+  repl(sys, s: inout s)
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let status = run(sys)?
+  if status != 0 { sys.process.exit(status) }
+  Ok(())
+}

@@ -1,0 +1,273 @@
+// Arithmetic. A number is a term cell, so small integers cost nothing.
+module arith
+
+import std.bigint.{BigInt}
+import terms.{ATM, BIG, FLT, INT, REF, SLASH, SMALL, STR, Store, arity_of, mk, name_of, val_of}
+import errors.{Signal, evaluation_error, indicator, instantiation, resource_error, type_error}
+
+const MAX_EVAL_DEPTH: Int = 2_000
+
+fn is_int(c: Int) -> Bool = c.bit_and(7) == INT or c.bit_and(7) == BIG
+
+fn big_of(s: Store, c: Int) -> BigInt = if c.bit_and(7) == INT {
+  BigInt.from(val_of(c))
+} else {
+  s.bigs[val_of(c)]
+}
+
+fn float_of(s: Store, c: Int) -> Float64 {
+  if c.bit_and(7) == FLT { return s.floats[val_of(c)] }
+  if c.bit_and(7) == INT { return val_of(c).to_float() }
+  match Float64.parse(s.bigs[val_of(c)].to_string()) {
+    Ok(x) => x
+    Err(_) => 1.0 / 0.0
+  }
+}
+
+fn float_result(inout s: Store, x: Float64) -> Result[Int, Signal] {
+  if x.is_nan() { return evaluation_error(inout s, what: "undefined") }
+  if x - x != 0.0 { return evaluation_error(inout s, what: "float_overflow") }
+  Ok(s.float(x))
+}
+
+fn need_int(inout s: Store, c: Int) -> Result[Int, Signal] {
+  if not is_int(c) { return type_error(inout s, kind: "integer", culprit: c) }
+  Ok(c)
+}
+
+// An integral float as an integer.
+fn from_float(inout s: Store, x: Float64) -> Result[Int, Signal] {
+  if x.is_nan() or x - x != 0.0 { return evaluation_error(inout s, what: "undefined") }
+  if x.abs() < 4.0e17 { return Ok(mk(INT, v: x.to_int())) }
+  var m = x.abs()
+  var doublings = 0
+  while m >= 4.0e17 {
+    m = m / 2.0
+    doublings += 1
+  }
+  let b = BigInt.from(m.to_int()).mul(BigInt.from(2).pow(doublings))
+  Ok(s.big(if x < 0.0 { b.neg() } else { b }))
+}
+
+fn power_int(inout s: Store, base: Int, exponent: Int) -> Result[Int, Signal] {
+  let e = big_of(s, c: exponent)
+  let b = big_of(s, c: base)
+  let one = BigInt.from(1)
+  if e.compare(BigInt.from(0)) < 0 {
+    if b == one { return Ok(mk(INT, v: 1)) }
+    if b == one.neg() {
+      return Ok(mk(INT, v: if e.divmod_nonzero(BigInt.from(2)).1.is_zero() { 1 } else { -1 }))
+    }
+    return type_error(inout s, kind: "float", culprit: base)
+  }
+  if b.is_zero() or b == one { return Ok(if e.is_zero() { mk(INT, v: 1) } else { base }) }
+  let n = e.to_int().or(1_000_000)
+  if n > 100_000 or b.limbs.len() * n > 40_000 { return resource_error(inout s, what: "memory") }
+  Ok(s.big(b.pow(n)))
+}
+
+fn bitwise(inout s: Store, op: String, a: Int, b: Int) -> Result[Int, Signal] {
+  if a.bit_and(7) != INT or b.bit_and(7) != INT {
+    return evaluation_error(inout s, what: "undefined")
+  }
+  let x = val_of(a)
+  let y = val_of(b)
+  if op == "/\\" { return Ok(s.int(x.bit_and(y))) }
+  if op == "\\/" { return Ok(s.int(x.bit_or(y))) }
+  if op == "xor" { return Ok(s.int(x.bit_xor(y))) }
+  if y < 0 or y > 10_000 { return evaluation_error(inout s, what: "undefined") }
+  if op == ">>" {
+    var v = x
+    for _ in 0..<(if y > 63 { 63 } else { y }) {
+      v = if v >= 0 { v / 2 } else { (v - 1) / 2 }
+    }
+    return Ok(s.int(v))
+  }
+  Ok(s.big(BigInt.from(x).mul(BigInt.from(2).pow(y))))
+}
+
+fn divide_int(inout s: Store, op: String, a: Int, b: Int) -> Result[Int, Signal] {
+  let _ = need_int(inout s, c: a)?
+  let _ = need_int(inout s, c: b)?
+  if b == mk(INT, v: 0) { return evaluation_error(inout s, what: "zero_divisor") }
+  let d = big_of(s, c: b)
+  let (q, r) = big_of(s, c: a).divmod_nonzero(d)
+  let differs = not r.is_zero() and (r.compare(BigInt.from(0)) < 0) != (d.compare(BigInt.from(0)) < 0)
+  if op == "//" { return Ok(s.big(q)) }
+  if op == "rem" { return Ok(s.big(r)) }
+  if op == "mod" { return Ok(s.big(if differs { r.add(d) } else { r })) }
+  Ok(s.big(if differs { q.sub(BigInt.from(1)) } else { q }))
+}
+
+// `+`, `-` and `*` where the fast path did not apply.
+fn mixed(inout s: Store, op: String, a: Int, b: Int) -> Result[Int, Signal] {
+  if a.bit_and(7) == FLT or b.bit_and(7) == FLT {
+    let x = float_of(s, c: a)
+    let y = float_of(s, c: b)
+    return float_result(
+      inout s,
+      x: if op == "+" { x + y } else if op == "-" { x - y } else { x * y },
+    )
+  }
+  let x = big_of(s, c: a)
+  let y = big_of(s, c: b)
+  if x.limbs.len() + y.limbs.len() > 40_000 { return resource_error(inout s, what: "memory") }
+  Ok(s.big(if op == "+" { x.add(y) } else if op == "-" { x.sub(y) } else { x.mul(y) }))
+}
+
+fn binary(inout s: Store, name: String, a: Int, b: Int) -> Result[Int, Signal] {
+  if name == "+" or name == "-" or name == "*" { return mixed(inout s, op: name, a: a, b: b) }
+  if name == "//" or name == "mod" or name == "rem" or name == "div" {
+    return divide_int(inout s, op: name, a: a, b: b)
+  }
+  if name == "/" {
+    if is_int(a) and is_int(b) {
+      if b == mk(INT, v: 0) { return evaluation_error(inout s, what: "zero_divisor") }
+      let (q, r) = big_of(s, c: a).divmod_nonzero(big_of(s, c: b))
+      if r.is_zero() { return Ok(s.big(q)) }
+    }
+    if float_of(s, c: b) == 0.0 { return evaluation_error(inout s, what: "zero_divisor") }
+    return float_result(inout s, x: float_of(s, c: a) / float_of(s, c: b))
+  }
+  if name == "min" or name == "max" {
+    let less = float_of(s, c: a) < float_of(s, c: b)
+    return Ok(if less == (name == "min") { a } else { b })
+  }
+  if name == "**" { return float_result(inout s, x: float_of(s, c: a).pow(float_of(s, c: b))) }
+  if name == "^" {
+    if is_int(a) and is_int(b) { return power_int(inout s, base: a, exponent: b) }
+    return float_result(inout s, x: float_of(s, c: a).pow(float_of(s, c: b)))
+  }
+  if name == "/\\" or name == "\\/" or name == "xor" or name == ">>" or name == "<<" {
+    let _ = need_int(inout s, c: a)?
+    let _ = need_int(inout s, c: b)?
+    return bitwise(inout s, op: name, a: a, b: b)
+  }
+  if name == "gcd" {
+    let _ = need_int(inout s, c: a)?
+    let _ = need_int(inout s, c: b)?
+    var x = big_of(s, c: a).abs()
+    var y = big_of(s, c: b).abs()
+    while not y.is_zero() {
+      let r = x.divmod_nonzero(y).1
+      x = y
+      y = r
+    }
+    return Ok(s.big(x))
+  }
+  not_evaluable(inout s, name: name, arity: 2)
+}
+
+fn not_evaluable(inout s: Store, name: String, arity: Int) -> Result[Int, Signal] {
+  let atom = s.intern(name)
+  let culprit = indicator(inout s, name: atom, arity: arity)
+  type_error(inout s, kind: "evaluable", culprit: culprit)
+}
+
+fn unary(inout s: Store, name: String, a: Int) -> Result[Int, Signal] {
+  if name == "-" {
+    if a.bit_and(7) == FLT { return Ok(s.float(0.0 - float_of(s, c: a))) }
+    if a.bit_and(7) == INT { return Ok(s.int(-val_of(a))) }
+    return Ok(s.big(big_of(s, c: a).neg()))
+  }
+  if name == "+" { return Ok(a) }
+  if name == "abs" or name == "sign" {
+    if a.bit_and(7) == FLT {
+      let x = float_of(s, c: a)
+      return Ok(
+        s.float(
+          if name == "abs" { x.abs() } else if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { x },
+        ),
+      )
+    }
+    let b = big_of(s, c: a)
+    if name == "abs" { return Ok(s.big(b.abs())) }
+    return Ok(mk(INT, v: b.compare(BigInt.from(0))))
+  }
+  if name == "float" { return float_result(inout s, x: float_of(s, c: a)) }
+  if name == "sqrt" {
+    if float_of(s, c: a) < 0.0 { return evaluation_error(inout s, what: "undefined") }
+    return float_result(inout s, x: float_of(s, c: a).sqrt())
+  }
+  if name == "exp" { return float_result(inout s, x: 2.718281828459045.pow(float_of(s, c: a))) }
+  if name == "integer" or name == "floor" or name == "ceiling" or name == "round" or name == "truncate" {
+    if a.bit_and(7) != FLT { return Ok(a) }
+    let x = float_of(s, c: a)
+    let y = if name == "floor" {
+      x.floor()
+    } else if name == "ceiling" {
+      x.ceil()
+    } else if name == "truncate" {
+      if x < 0.0 { x.ceil() } else { x.floor() }
+    } else {
+      x.round()
+    }
+    return from_float(inout s, x: y)
+  }
+  if name == "float_integer_part" or name == "float_fractional_part" {
+    if a.bit_and(7) != FLT { return type_error(inout s, kind: "float", culprit: a) }
+    let x = float_of(s, c: a)
+    let whole = if x < 0.0 { x.ceil() } else { x.floor() }
+    return Ok(s.float(if name == "float_integer_part" { whole } else { x - whole }))
+  }
+  if name == "\\" {
+    let _ = need_int(inout s, c: a)?
+    return Ok(s.big(big_of(s, c: a).neg().sub(BigInt.from(1))))
+  }
+  if name == "msb" and a.bit_and(7) == INT and val_of(a) > 0 {
+    var v = val_of(a)
+    var k = -1
+    while v > 0 {
+      v = v / 2
+      k += 1
+    }
+    return Ok(mk(INT, v: k))
+  }
+  not_evaluable(inout s, name: name, arity: 1)
+}
+
+pub fn evaluate(inout s: Store, term: Int, depth: Int) -> Result[Int, Signal] {
+  let c = s.deref(term)
+  let kind = c.bit_and(7)
+  if kind == INT or kind == BIG or kind == FLT { return Ok(c) }
+  if kind == REF { return instantiation(inout s) }
+  if kind == ATM {
+    let name = s.atoms[c / 8]
+    if name == "pi" { return Ok(s.float(3.141592653589793)) }
+    if name == "e" { return Ok(s.float(2.718281828459045)) }
+    if name == "max_tagged_integer" { return Ok(mk(INT, v: SMALL)) }
+    if name == "random" { return not_evaluable(inout s, name: name, arity: 0) }
+    if name == "[]" { return type_error(inout s, kind: "evaluable", culprit: c) }
+    return not_evaluable(inout s, name: name, arity: 0)
+  }
+  if depth > MAX_EVAL_DEPTH { return resource_error(inout s, what: "arithmetic_nesting") }
+  let f = s.heap[c / 8]
+  let arity = arity_of(f)
+  if arity == 2 {
+    let a = evaluate(inout s, term: s.heap[c / 8 + 1], depth: depth + 1)?
+    let b = evaluate(inout s, term: s.heap[c / 8 + 2], depth: depth + 1)?
+    let name = s.atoms[name_of(f)]
+    // Sums and differences of small integers cannot overflow a machine integer.
+    if a.bit_and(7) == INT and b.bit_and(7) == INT {
+      if name == "+" { return Ok(s.int((a - INT) / 8 + (b - INT) / 8)) }
+      if name == "-" { return Ok(s.int((a - INT) / 8 - (b - INT) / 8)) }
+    }
+    return binary(inout s, name: name, a: a, b: b)
+  }
+  if arity == 1 {
+    let a = evaluate(inout s, term: s.heap[c / 8 + 1], depth: depth + 1)?
+    let name = s.atoms[name_of(f)]
+    return unary(inout s, name: name, a: a)
+  }
+  // `"a"` is the code of `a`.
+  not_evaluable(inout s, name: s.atoms[name_of(f)], arity: arity)
+}
+
+// -1, 0 or 1 by numeric value.
+pub fn compare_values(s: Store, a: Int, b: Int) -> Int {
+  if a.bit_and(7) == INT and b.bit_and(7) == INT { return val_of(a).compare(val_of(b)) }
+  if a.bit_and(7) == FLT or b.bit_and(7) == FLT {
+    return float_of(s, c: a).compare(float_of(s, c: b))
+  }
+  big_of(s, c: a).compare(big_of(s, c: b))
+}

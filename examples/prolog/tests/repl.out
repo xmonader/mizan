@@ -1,0 +1,14 @@
+?- ?- X = f(_G1,[97,98]), Y = _G1.
+?- X = a ;
+X = b ;
+X = c.
+?- false.
+?- X = '', Y = ab ;
+X = a, Y = b ;
+X = ab, Y = ''.
+?- syntax error at 1:5: unexpected end of clause
+?- error: error(existence_error(procedure,nope/0),_G202)
+?- |    A = [], B = [1] ;
+A = [1], B = [] ;
+no more solutions.
+?- 

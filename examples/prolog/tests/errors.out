@@ -1,0 +1,14 @@
+syntax error at 2:8: unexpected end of clause
+syntax error at 3:6: unexpected end of clause
+error: line 4: error(type_error(callable,1),_G7)
+error: line 5: error(permission_error(modify,static_procedure,atom/1),_G10)
+still_here
+error: line 7: error(existence_error(procedure,undefined_thing/0),_G20)
+error: line 8: error(resource_error(memory),_G45)
+error: line 9: error(resource_error(memory),_G64)
+error: line 11: error(resource_error(memory),_G20000009)
+error: line 13: error(resource_error(memory),_G20000023)
+error: line 15: error(resource_error(memory),_G20000051)
+end
+syntax error at 18:1: unterminated quoted text
+?- 

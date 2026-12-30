@@ -1,0 +1,47 @@
+// Tests of the whole system through `transcript`; the longer programs are in `tests/`.
+module tests
+
+import main.{transcript}
+
+fn output_of(goal: String) -> String = transcript(":- ${goal}.")
+
+test "arithmetic is exact" {
+  assert output_of("X is 99999999999 * 99999999999, write(X)") == "9999999999800000000001"
+  assert output_of("X is -7 // 2, Y is -7 mod 2, write(X/Y)") == "-3/1"
+  assert output_of("X is 7 / 2, write(X)") == "3.5"
+}
+
+test "clauses, cut and negation" {
+  let program = "max(X, Y, M) :- X >= Y, !, M = X. max(_, Y, Y). :- max(3, 9, M), write(M), \\+ max(9, 3, 3), write(yes)."
+  assert transcript(program) == "9yes"
+}
+
+test "all solutions" {
+  assert output_of("findall(X-Y, append(X, Y, [1]), L), write(L)") == "[[]-[1],[1]-[]]"
+  assert output_of("setof(X, member(X, [c,a,b,a]), L), write(L)") == "[a,b,c]"
+}
+
+test "operators are read and written back" {
+  let program = ":- op(700, xfx, ===>). :- X = (a + b * c ===> -(d)), writeq(X)."
+  assert transcript(program) == "a+b*c===> -d"
+}
+
+test "grammars" {
+  let program = "as --> [a], as. as --> []. :- phrase(as, [a,a,a]), write(yes)."
+  assert transcript(program) == "yes"
+}
+
+test "exceptions" {
+  assert output_of("catch(throw(x(Y)), x(1), true), write(Y)").starts_with("_G")
+  assert output_of("catch(atom_length(_, _), error(E, _), true), write(E)") == "instantiation_error"
+}
+
+test "a long deterministic recursion" {
+  assert transcript("n(0) :- !. n(N) :- M is N - 1, n(M). :- n(100000), write(ok).") == "ok"
+}
+
+test "bad programs give errors, not crashes" {
+  assert transcript("\n:- X = .") == "syntax error at 2:8: unexpected end of clause\n"
+  assert output_of("nope").starts_with("error: line 1: error(existence_error(procedure,nope/0),")
+  assert transcript("p :- p ; true. :- catch(p, error(E, _), true), write(E).") == "resource_error(choice_points)"
+}

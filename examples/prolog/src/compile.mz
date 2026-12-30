@@ -1,0 +1,114 @@
+// Turns a clause term into stored code and a list of prepared goals.
+module compile
+
+import terms.{ATM, CALL, COMMA, CUT, NECK, REF, STR, SLOT, Store, TRUE, arity_of, functor, mk, name_of}
+import db.{Bip, Clause, Engine, Goal, keep}
+import errors.{resource_error, Signal, indicator, instantiation, raise, type_error}
+
+// The control constructs that are built on the heap when reached.
+fn is_control(b: Bip) -> Bool {
+  b != BUnify and [
+    BCall,
+    BConj,
+    BOr,
+    BIf,
+    BNot,
+    BFindall,
+    BCatch,
+    BThrow,
+    BBetween,
+    BClause,
+    BRetract,
+    BHalt,
+    BRepeat,
+  ].contains(
+    b,
+  )
+}
+
+impl Engine {
+  fn goal(inout self, code: List[Int], c: Int) -> Goal {
+    let kind = c.bit_and(7)
+    var name = 0
+    var args: List[Int] = []
+    if kind == ATM {
+      name = c / 8
+    } else if kind == STR {
+      let at = c / 8
+      name = name_of(code[at])
+      for i in 0..<arity_of(code[at]) {
+        args.push(code[at + 1 + i])
+      }
+    } else {
+      return GMeta(term: c)
+    }
+    match self.bips.get(functor(name, arity: args.len())) {
+      Some(b) => {
+        if b == BCut { return GCut }
+        if is_control(b) { return GMeta(term: c) }
+        GBip(bip: b, args: args)
+      }
+      None => GCall(pred: self.pred(name, arity: args.len()), args: args)
+    }
+  }
+
+  // Splits a body into its goals; fails on a number where a goal must be.
+  fn goals(inout self, code: List[Int], body: Int) -> Option[List[Goal]] {
+    var out: List[Goal] = []
+    var todo = [body]
+    let conjunction = functor(COMMA, arity: 2)
+    while not todo.is_empty() {
+      let c = todo[todo.len() - 1]
+      let _ = todo.pop()
+      let kind = c.bit_and(7)
+      if kind == STR and code[c / 8] == conjunction {
+        todo.push(code[c / 8 + 2])
+        todo.push(code[c / 8 + 1])
+        continue
+      }
+      if c == mk(ATM, v: TRUE) { continue }
+      if kind != ATM and kind != STR and kind != SLOT { return None }
+      out.push(self.goal(code, c: c))
+    }
+    Some(out)
+  }
+
+  // Stores `term`, a fact or `head :- body`, and returns the clause and its predicate.
+  pub fn compile_clause(inout self, term: Int) -> Result[(Int, Int), Signal] {
+    var head = self.s.deref(term)
+    var body = mk(ATM, v: TRUE)
+    if self.s.functor_of(head) == functor(NECK, arity: 2) {
+      body = self.s.arg(head, i: 1)
+      head = self.s.arg(head, i: 0)
+    }
+    let kind = head.bit_and(7)
+    if kind == REF { return instantiation(inout self.s) }
+    if kind != ATM and kind != STR {
+      return type_error(inout self.s, kind: "callable", culprit: head)
+    }
+    let name = if kind == ATM { head / 8 } else { name_of(self.s.heap[head / 8]) }
+    let arity = if kind == ATM { 0 } else { arity_of(self.s.heap[head / 8]) }
+    if self.bips.contains_key(functor(name, arity: arity)) {
+      let what = indicator(inout self.s, name: name, arity: arity)
+      let operation = self.s.atom("modify")
+      let kind_of = self.s.atom("static_procedure")
+      let tag = self.s.intern("permission_error")
+      let formal = self.s.compound(tag, args: [operation, kind_of, what])
+      return raise(inout self.s, formal: formal)
+    }
+    if self.clauses.len() >= 1_000_000 { return resource_error(inout self.s, what: "memory") }
+    var code: List[Int] = []
+    var slots: Map[Int, Int] = Map.empty()
+    let stored_head = keep(self.s, term: head, code: inout code, slots: inout slots)
+    let stored_body = keep(self.s, term: body, code: inout code, slots: inout slots)
+    let goals = match self.goals(code, body: stored_body) {
+      Some(g) => g
+      None => return type_error(inout self.s, kind: "callable", culprit: body)
+    }
+    let p = self.pred(name, arity: arity)
+    self.clauses.push(
+      Clause(code: code, head: stored_head, body: stored_body, nvars: slots.len(), goals: goals),
+    )
+    Ok((self.clauses.len() - 1, p))
+  }
+}

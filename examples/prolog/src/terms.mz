@@ -1,0 +1,433 @@
+// Terms. A term is one `Int`, so the heap is a flat list and no term is ever a Mizan object:
+// the low three bits say what it is, the rest is an address, an atom or a number.
+module terms
+
+import std.bigint.{BigInt}
+
+pub const REF: Int = 0
+
+pub const STR: Int = 1
+
+pub const ATM: Int = 2
+
+pub const INT: Int = 3
+
+pub const FUN: Int = 4
+
+pub const BIG: Int = 5
+
+pub const FLT: Int = 6
+
+// A variable of a clause, in stored code only: its slot number.
+pub const SLOT: Int = 7
+
+// Integers up to this size are held in the cell itself.
+pub const SMALL: Int = 500_000_000_000_000_000
+
+pub fn mk(tag: Int, v: Int) -> Int = v * 8 + tag
+
+pub fn tag_of(c: Int) -> Int = c.bit_and(7)
+
+pub fn val_of(c: Int) -> Int = (c - c.bit_and(7)) / 8
+
+// A functor cell holds the name's atom and the arity.
+pub fn functor(name: Int, arity: Int) -> Int = mk(FUN, v: name * 16_777_216 + arity)
+
+pub fn name_of(f: Int) -> Int = val_of(f) / 16_777_216
+
+pub fn arity_of(f: Int) -> Int = val_of(f) % 16_777_216
+
+// The atoms that the engine refers to by number, interned first and in this order.
+pub const FIRST_ATOMS: List[String] = [
+  "[]",
+  ".",
+  ",",
+  ";",
+  "->",
+  ":-",
+  "!",
+  "true",
+  "fail",
+  "{}",
+  "-",
+  "+",
+  "/",
+  "=",
+  "call",
+  "error",
+  "|",
+  "false",
+  "-->",
+  "?-",
+  "{",
+  "}",
+  "^",
+  "*",
+  "$clause",
+  "end_of_file",
+]
+
+pub const NIL: Int = 0
+
+pub const DOT: Int = 1
+
+pub const COMMA: Int = 2
+
+pub const SEMI: Int = 3
+
+pub const ARROW: Int = 4
+
+pub const NECK: Int = 5
+
+pub const CUT: Int = 6
+
+pub const TRUE: Int = 7
+
+pub const FAIL: Int = 8
+
+pub const CURLY: Int = 9
+
+pub const MINUS: Int = 10
+
+pub const PLUS: Int = 11
+
+pub const SLASH: Int = 12
+
+pub const UNIFY: Int = 13
+
+pub const CALL: Int = 14
+
+pub const ERROR: Int = 15
+
+pub const BAR: Int = 16
+
+pub const FALSE: Int = 17
+
+pub const DCG: Int = 18
+
+pub const CARET: Int = 22
+
+pub const STAR: Int = 23
+
+pub const END_OF_FILE: Int = 25
+
+pub record Store {
+  heap: List[Int]
+  // Addresses bound since the newest choice point that must be unbound again.
+  trail: List[Int]
+  // Only variables older than this need trailing.
+  boundary: Int
+  atoms: List[String]
+  atom_ids: Map[String, Int]
+  bigs: List[BigInt]
+  floats: List[Float64]
+  occurs_check: Bool
+}
+
+pub fn new_store() -> Store {
+  var s = Store(
+    heap: [],
+    trail: [],
+    boundary: 0,
+    atoms: [],
+    atom_ids: Map.empty(),
+    bigs: [],
+    floats: [],
+    occurs_check: false,
+  )
+  for name in FIRST_ATOMS {
+    let _ = s.intern(name)
+  }
+  s
+}
+
+impl Store {
+  pub fn intern(inout self, name: String) -> Int {
+    match self.atom_ids.get(name) {
+      Some(a) => a
+      None => {
+        let a = self.atoms.len()
+        self.atoms.push(name)
+        self.atom_ids[name] = a
+        a
+      }
+    }
+  }
+
+  pub fn atom(inout self, name: String) -> Int = mk(ATM, v: self.intern(name))
+
+  pub fn deref(self, c: Int) -> Int {
+    var x = c
+    while x.bit_and(7) == 0 {
+      let next = self.heap[x / 8]
+      if next == x { break }
+      x = next
+    }
+    x
+  }
+
+  pub fn new_var(inout self) -> Int {
+    let c = self.heap.len() * 8
+    self.heap.push(c)
+    c
+  }
+
+  pub fn bind(inout self, var_cell: Int, value: Int) -> Unit {
+    let at = var_cell / 8
+    self.heap[at] = value
+    if at < self.boundary { self.trail.push(at) }
+  }
+
+  pub fn undo(inout self, trail_len: Int, heap_len: Int) -> Unit {
+    while self.trail.len() > trail_len {
+      let at = self.trail[self.trail.len() - 1]
+      let _ = self.trail.pop()
+      self.heap[at] = at * 8
+    }
+    while self.heap.len() > heap_len {
+      let _ = self.heap.pop()
+    }
+  }
+
+  // Builds `name(args..)`; with no arguments, the atom.
+  pub fn compound(inout self, name: Int, args: List[Int]) -> Int {
+    if args.is_empty() { return mk(ATM, v: name) }
+    let at = self.heap.len()
+    self.heap.push(functor(name, arity: args.len()))
+    for a in args {
+      self.heap.push(a)
+    }
+    mk(STR, v: at)
+  }
+
+  pub fn term2(inout self, name: String, a: Int, b: Int) -> Int {
+    let n = self.intern(name)
+    self.compound(n, args: [a, b])
+  }
+
+  pub fn term1(inout self, name: String, a: Int) -> Int {
+    let n = self.intern(name)
+    self.compound(n, args: [a])
+  }
+
+  pub fn list(inout self, items: List[Int], tail: Int) -> Int {
+    var out = tail
+    var i = items.len() - 1
+    while i >= 0 {
+      out = self.compound(DOT, args: [items[i], out])
+      i -= 1
+    }
+    out
+  }
+
+  // The functor cell of a compound, dereferenced, or -1.
+  pub fn functor_of(self, c: Int) -> Int {
+    if c.bit_and(7) == 1 { self.heap[c / 8] } else { -1 }
+  }
+
+  // Argument `i` (from 0) of the compound `c`.
+  pub fn arg(self, c: Int, i: Int) -> Int = self.deref(self.heap[c / 8 + 1 + i])
+
+  // The elements of a list and what follows the last pair.
+  pub fn unlist(self, c: Int) -> (List[Int], Int) {
+    var items: List[Int] = []
+    var here = self.deref(c)
+    let pair = functor(DOT, arity: 2)
+    while self.functor_of(here) == pair and items.len() <= self.heap.len() {
+      items.push(self.arg(here, i: 0))
+      here = self.arg(here, i: 1)
+    }
+    (items, here)
+  }
+
+  pub fn int(inout self, n: Int) -> Int {
+    if n > SMALL or n < -SMALL {
+      self.bigs.push(BigInt.from(n))
+      return mk(BIG, v: self.bigs.len() - 1)
+    }
+    mk(INT, v: n)
+  }
+
+  pub fn big(inout self, b: BigInt) -> Int {
+    match b.to_int() {
+      Some(n) => if n <= SMALL and n >= -SMALL { return mk(INT, v: n) }
+      None => ()
+    }
+    self.bigs.push(b)
+    mk(BIG, v: self.bigs.len() - 1)
+  }
+
+  pub fn float(inout self, x: Float64) -> Int {
+    self.floats.push(x)
+    mk(FLT, v: self.floats.len() - 1)
+  }
+
+  // Whether variable `v` occurs in `t`.
+  fn occurs(self, v: Int, t: Int) -> Bool {
+    var todo = [t]
+    var steps = 0
+    while not todo.is_empty() and steps < 10_000_000 {
+      steps += 1
+      let x = self.deref(todo[todo.len() - 1])
+      let _ = todo.pop()
+      if x == v { return true }
+      if x.bit_and(7) == 1 {
+        for i in 0..<arity_of(self.heap[x / 8]) {
+          todo.push(self.heap[x / 8 + 1 + i])
+        }
+      }
+    }
+    false
+  }
+
+  // Unifies two terms, without recursion. Cyclic terms, which only arise without the occurs
+  // check, give up after a bound and count as not unifying.
+  pub fn unify(inout self, a: Int, b: Int) -> Bool {
+    var todo: List[Int] = []
+    var x = a
+    var y = b
+    var steps = 0
+    loop {
+      x = self.deref(x)
+      y = self.deref(y)
+      if x != y {
+        let tx = x.bit_and(7)
+        let ty = y.bit_and(7)
+        if tx == 0 {
+          // The younger variable points to the older, so that it vanishes on backtracking.
+          if ty == 0 and y > x {
+            self.bind(y, value: x)
+          } else {
+            if self.occurs_check and self.occurs(x, t: y) { return false }
+            self.bind(x, value: y)
+          }
+        } else if ty == 0 {
+          if self.occurs_check and self.occurs(y, t: x) { return false }
+          self.bind(y, value: x)
+        } else if tx == 1 and ty == 1 {
+          let p = x / 8
+          let q = y / 8
+          let f = self.heap[p]
+          if f != self.heap[q] { return false }
+          let n = arity_of(f)
+          for i in 1..<n {
+            todo.push(self.heap[p + 1 + i])
+            todo.push(self.heap[q + 1 + i])
+          }
+          steps += 1
+          if steps > 20_000_000 { return false }
+          x = self.heap[p + 1]
+          y = self.heap[q + 1]
+          continue
+        } else if tx == 5 and ty == 5 {
+          if self.bigs[x / 8] != self.bigs[y / 8] { return false }
+        } else if tx == 6 and ty == 6 {
+          if self.floats[val_of(x)] != self.floats[val_of(y)] { return false }
+        } else {
+          return false
+        }
+      }
+      if todo.is_empty() { return true }
+      y = todo[todo.len() - 1]
+      let _ = todo.pop()
+      x = todo[todo.len() - 1]
+      let _ = todo.pop()
+    }
+    true
+  }
+
+  // Variables < numbers < atoms < compounds.
+  fn rank(self, c: Int) -> Int {
+    let t = c.bit_and(7)
+    if t == 0 { return 0 }
+    if t == 6 { return 1 }
+    if t == 3 or t == 5 { return 2 }
+    if t == 2 { 3 } else { 4 }
+  }
+
+  fn as_big(self, c: Int) -> BigInt = if c.bit_and(7) == 3 {
+    BigInt.from(val_of(c))
+  } else {
+    self.bigs[val_of(c)]
+  }
+
+  fn as_float(self, c: Int) -> Float64 {
+    if c.bit_and(7) == 6 { return self.floats[val_of(c)] }
+    match Float64.parse(self.as_big(c).to_string()) {
+      Ok(x) => x
+      Err(_) => 0.0
+    }
+  }
+
+  // The standard order of terms: -1, 0 or 1.
+  pub fn compare(self, a: Int, b: Int) -> Int {
+    var todo: List[(Int, Int)] = [(a, b)]
+    var steps = 0
+    while not todo.is_empty() and steps < 20_000_000 {
+      steps += 1
+      let pair = todo[todo.len() - 1]
+      let _ = todo.pop()
+      let x = self.deref(pair.0)
+      let y = self.deref(pair.1)
+      if x == y { continue }
+      let rx = self.rank(x)
+      let ry = self.rank(y)
+      // A float and an integer compare by value; equal values put the float first.
+      if (rx == 1 or rx == 2) and (ry == 1 or ry == 2) and rx != ry {
+        let c = self.as_float(x).compare(self.as_float(y))
+        return if c != 0 { c } else { rx.compare(ry) }
+      }
+      if rx != ry { return rx.compare(ry) }
+      var c = 0
+      if rx == 0 {
+        c = x.compare(y)
+      } else if rx == 1 {
+        c = self.as_float(x).compare(self.as_float(y))
+      } else if rx == 2 {
+        c = if x.bit_and(7) == 3 and y.bit_and(7) == 3 {
+          val_of(x).compare(val_of(y))
+        } else {
+          self.as_big(x).compare(self.as_big(y))
+        }
+      } else if rx == 3 {
+        c = self.atoms[x / 8].compare(self.atoms[y / 8])
+      } else {
+        let f = self.heap[x / 8]
+        let g = self.heap[y / 8]
+        c = arity_of(f).compare(arity_of(g))
+        if c == 0 { c = self.atoms[name_of(f)].compare(self.atoms[name_of(g)]) }
+        if c == 0 {
+          var i = arity_of(f) - 1
+          while i >= 0 {
+            todo.push((self.heap[x / 8 + 1 + i], self.heap[y / 8 + 1 + i]))
+            i -= 1
+          }
+        }
+      }
+      if c != 0 { return c }
+    }
+    0
+  }
+
+  // The distinct variables of `t`, left to right.
+  pub fn variables(self, t: Int) -> List[Int] {
+    var out: List[Int] = []
+    var seen: Set[Int] = Set.empty()
+    var todo = [t]
+    while not todo.is_empty() {
+      let x = self.deref(todo[todo.len() - 1])
+      let _ = todo.pop()
+      let kind = x.bit_and(7)
+      if kind == 0 {
+        if seen.insert(x) { out.push(x) }
+      } else if kind == 1 {
+        var i = arity_of(self.heap[x / 8]) - 1
+        while i >= 0 {
+          todo.push(self.heap[x / 8 + 1 + i])
+          i -= 1
+        }
+      }
+    }
+    out
+  }
+}

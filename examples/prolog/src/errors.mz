@@ -1,0 +1,57 @@
+// What stops a goal, and the ISO error terms.
+module errors
+
+import terms.{ERROR, Store, mk}
+
+pub enum Signal {
+  // A term thrown by `throw/1` or by a built-in, on the heap.
+  Raised(ball: Int)
+  Halted(status: Int)
+}
+
+pub fn raise[T](inout s: Store, formal: Int) -> Result[T, Signal] {
+  let unknown = s.new_var()
+  Err(Raised(ball: s.compound(ERROR, args: [formal, unknown])))
+}
+
+pub fn instantiation[T](inout s: Store) -> Result[T, Signal] {
+  let formal = s.atom("instantiation_error")
+  raise(inout s, formal: formal)
+}
+
+pub fn type_error[T](inout s: Store, kind: String, culprit: Int) -> Result[T, Signal] {
+  let k = s.atom(kind)
+  let formal = s.term2("type_error", a: k, b: culprit)
+  raise(inout s, formal: formal)
+}
+
+pub fn domain_error[T](inout s: Store, kind: String, culprit: Int) -> Result[T, Signal] {
+  let k = s.atom(kind)
+  let formal = s.term2("domain_error", a: k, b: culprit)
+  raise(inout s, formal: formal)
+}
+
+pub fn evaluation_error[T](inout s: Store, what: String) -> Result[T, Signal] {
+  let k = s.atom(what)
+  let formal = s.term1("evaluation_error", a: k)
+  raise(inout s, formal: formal)
+}
+
+pub fn resource_error[T](inout s: Store, what: String) -> Result[T, Signal] {
+  let k = s.atom(what)
+  let formal = s.term1("resource_error", a: k)
+  raise(inout s, formal: formal)
+}
+
+pub fn representation_error[T](inout s: Store, what: String) -> Result[T, Signal] {
+  let k = s.atom(what)
+  let formal = s.term1("representation_error", a: k)
+  raise(inout s, formal: formal)
+}
+
+// `Name/Arity`.
+pub fn indicator(inout s: Store, name: Int, arity: Int) -> Int {
+  let n = mk(2, v: name)
+  let a = mk(3, v: arity)
+  s.term2("/", a: n, b: a)
+}

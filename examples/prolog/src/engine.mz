@@ -1,0 +1,500 @@
+// Resolution: continuations say what is left to prove, choice points what to try instead.
+// Both are explicit, so no Prolog program recurses in Mizan.
+module engine
+
+import terms.{ARROW, ATM, INT, NECK, NIL, REF, SMALL, STR, TRUE, arity_of, functor, mk, name_of, val_of}
+import db.{Alt, Bip, Choice, Cont, Engine, Goal, Handlers, build, fresh, load, store_term, unify_head}
+import builtins.{det}
+import errors.{Signal, indicator, instantiation, raise, resource_error, type_error}
+
+const MAX_HEAP: Int = 20_000_000
+
+const MAX_CHOICES: Int = 1_000_000
+
+const MAX_DEPTH: Int = 3_000_000
+
+const MAX_RESULTS: Int = 1_000_000
+
+// How many clause bodies are still open under `cont`. Every frame carries it, so that asking is
+// constant time however long the chain of frames is.
+fn depth_of(cont: Cont) -> Int {
+  match cont {
+    KBody(clause: _, pos: _, base: _, cut: _, depth: d, next: _) => d
+    KCall(goal: _, cut: _, depth: d, next: _) => d
+    KCut(height: _, depth: d, next: _) => d
+    KPopCatch(outer: _, depth: d, next: _) => d
+    _ => 0
+  }
+}
+
+fn call_then(goal: Int, cut: Int, next: Cont) -> Cont = KCall(
+  goal: goal,
+  cut: cut,
+  depth: depth_of(next),
+  next: next,
+)
+
+fn cut_then(height: Int, next: Cont) -> Cont = KCut(
+  height: height,
+  depth: depth_of(next),
+  next: next,
+)
+
+impl Engine {
+  fn push_choice(inout self, alt: Alt) -> Result[Unit, Signal] {
+    if self.choices.len() >= MAX_CHOICES {
+      return resource_error(inout self.s, what: "choice_points")
+    }
+    self.choices.push(
+      Choice(
+        alt: alt,
+        cont: self.cont,
+        trail: self.s.trail.len(),
+        heap: self.s.heap.len(),
+        handlers: self.handlers,
+      ),
+    )
+    self.s.boundary = self.s.heap.len()
+    Ok(())
+  }
+
+  fn pop_choice(inout self) {
+    match self.choices[self.choices.len() - 1].alt {
+      AFindall(result: _) => { let _ = self.found.pop() }
+      _ => ()
+    }
+    let _ = self.choices.pop()
+    self.s.boundary = if self.choices.is_empty() {
+      0
+    } else {
+      self.choices[self.choices.len() - 1].heap
+    }
+  }
+
+  fn cut_to(inout self, height: Int) {
+    while self.choices.len() > height {
+      self.pop_choice()
+    }
+  }
+
+  // Tries the clauses of `list` from `pos`, leaving a choice point if more remain.
+  fn try_clauses(inout self, list: List[Int], pos: Int, args: List[Int]) -> Result[Bool, Signal] {
+    let barrier = self.choices.len()
+    if pos + 1 < list.len() { self.push_choice(AClauses(list: list, pos: pos + 1, args: args))? }
+    let c = list[pos]
+    let code = self.clauses[c].code
+    let head = self.clauses[c].head
+    let base = fresh(inout self.s, count: self.clauses[c].nvars)
+    var i = 0
+    while i < args.len() {
+      if not unify_head(
+        inout self.s,
+        code: code,
+        c: code[head / 8 + 1 + i],
+        term: args[i],
+        base: base,
+      ) {
+        return Ok(false)
+      }
+      i += 1
+    }
+    if self.clauses[c].goals.len() > 0 {
+      let depth = depth_of(self.cont) + 1
+      if depth > MAX_DEPTH or self.s.heap.len() > MAX_HEAP {
+        return resource_error(inout self.s, what: "memory")
+      }
+      self.cont = KBody(clause: c, pos: 0, base: base, cut: barrier, depth: depth, next: self.cont)
+    }
+    Ok(true)
+  }
+
+  fn call_pred(inout self, p: Int, args: List[Int]) -> Result[Bool, Signal] {
+    self.inferences += 1
+    if not self.preds[p].defined {
+      if self.preds[p].dynamic { return Ok(false) }
+      let what = indicator(inout self.s, name: self.preds[p].name, arity: self.preds[p].arity)
+      let kind = self.s.atom("procedure")
+      let formal = self.s.term2("existence_error", a: kind, b: what)
+      return raise(inout self.s, formal: formal)
+    }
+    let first = if args.is_empty() { None } else { Some(args[0]) }
+    let list = self.candidates(p, first: first)
+    if list.is_empty() { return Ok(false) }
+    self.try_clauses(list, pos: 0, args: args)
+  }
+
+  fn arguments(inout self, code: List[Int], codes: List[Int], base: Int) -> List[Int] {
+    var out: List[Int] = []
+    for c in codes {
+      out.push(build(inout self.s, code: code, c: c, base: base))
+    }
+    out
+  }
+
+  fn body_goal(inout self, clause: Int, pos: Int, base: Int, cut: Int) -> Result[Bool, Signal] {
+    let goal = self.clauses[clause].goals[pos]
+    let code = self.clauses[clause].code
+    match goal {
+      GCall(pred: p, args: codes) => {
+        let args = self.arguments(code, codes: codes, base: base)
+        self.call_pred(p, args: args)
+      }
+      GBip(bip: b, args: codes) => {
+        let args = self.arguments(code, codes: codes, base: base)
+        self.inferences += 1
+        det(inout self, b: b, args: args)
+      }
+      GCut => {
+        self.cut_to(cut)
+        Ok(true)
+      }
+      GMeta(term: c) => {
+        let term = build(inout self.s, code: code, c: c, base: base)
+        self.solve(term, cut: cut)
+      }
+    }
+  }
+
+  // Adds `extra` to the arguments of the goal `g`, for `call/N`.
+  fn extend(inout self, g: Int, extra: List[Int]) -> Result[Int, Signal] {
+    let t = self.s.deref(g)
+    let kind = t.bit_and(7)
+    if kind == REF { return instantiation(inout self.s) }
+    if extra.is_empty() { return Ok(t) }
+    if kind == ATM { return Ok(self.s.compound(t / 8, args: extra)) }
+    if kind != STR { return type_error(inout self.s, kind: "callable", culprit: t) }
+    let f = self.s.heap[t / 8]
+    var args: List[Int] = []
+    for i in 0..<arity_of(f) {
+      args.push(self.s.heap[t / 8 + 1 + i])
+    }
+    args.append(extra)
+    Ok(self.s.compound(name_of(f), args: args))
+  }
+
+  // Proves the goal term `g`; `cut` is where a `!` inside it cuts back to.
+  fn solve(inout self, g: Int, cut: Int) -> Result[Bool, Signal] {
+    let t = self.s.deref(g)
+    let kind = t.bit_and(7)
+    var name = 0
+    var args: List[Int] = []
+    if kind == ATM {
+      name = t / 8
+    } else if kind == STR {
+      let f = self.s.heap[t / 8]
+      name = name_of(f)
+      for i in 0..<arity_of(f) {
+        args.push(self.s.heap[t / 8 + 1 + i])
+      }
+    } else if kind == REF {
+      return instantiation(inout self.s)
+    } else {
+      return type_error(inout self.s, kind: "callable", culprit: t)
+    }
+    match self.bips.get(functor(name, arity: args.len())) {
+      Some(b) => {
+        self.inferences += 1
+        self.control(b, args: args, cut: cut)
+      }
+      None => {
+        let p = self.pred(name, arity: args.len())
+        self.call_pred(p, args: args)
+      }
+    }
+  }
+
+  fn if_then_else(inout self, cond: Int, then: Int, other: Option[Int], cut: Int) -> Result[Bool, Signal] {
+    let height = self.choices.len()
+    match other {
+      Some(e) => self.push_choice(AGoal(goal: e, cut: cut))?
+      None => self.push_choice(ABarrier)?
+    }
+    self.cont = cut_then(height, next: call_then(then, cut: cut, next: self.cont))
+    self.solve(cond, cut: self.choices.len())
+  }
+
+  fn control(inout self, b: Bip, args: List[Int], cut: Int) -> Result[Bool, Signal] {
+    match b {
+      BConj => {
+        self.cont = call_then(
+          args[0],
+          cut: cut,
+          next: call_then(args[1], cut: cut, next: self.cont),
+        )
+        Ok(true)
+      }
+      BTrue => Ok(true)
+      BFail => Ok(false)
+      BCut => {
+        self.cut_to(cut)
+        Ok(true)
+      }
+      BOr => {
+        let left = self.s.deref(args[0])
+        if self.s.functor_of(left) == functor(ARROW, arity: 2) {
+          let cond = self.s.arg(left, i: 0)
+          let then = self.s.arg(left, i: 1)
+          return self.if_then_else(cond, then: then, other: Some(args[1]), cut: cut)
+        }
+        self.push_choice(AGoal(goal: args[1], cut: cut))?
+        self.cont = call_then(args[0], cut: cut, next: self.cont)
+        Ok(true)
+      }
+      BIf => self.if_then_else(args[0], then: args[1], other: None, cut: cut)
+      BNot => {
+        let height = self.choices.len()
+        self.push_choice(AGoal(goal: mk(ATM, v: TRUE), cut: cut))?
+        self.cont = cut_then(height, next: KFail)
+        self.solve(args[0], cut: self.choices.len())
+      }
+      BCall => {
+        let goal = self.extend(args[0], extra: args.skip(1))?
+        self.solve(goal, cut: self.choices.len())
+      }
+      BFindall => {
+        self.push_choice(AFindall(result: args[2]))?
+        self.found.push([])
+        self.cont = KCollect(template: args[0], next: KFail)
+        self.solve(args[1], cut: self.choices.len())
+      }
+      BCatch => {
+        let height = self.choices.len()
+        self.push_choice(ABarrier)?
+        let outer = self.handlers
+        self.handlers = Handler(
+          catcher: args[1],
+          recovery: args[2],
+          cut: cut,
+          height: height,
+          trail: self.s.trail.len(),
+          heap: self.s.heap.len(),
+          next: self.cont,
+          outer: outer,
+        )
+        self.cont = KPopCatch(outer: outer, depth: depth_of(self.cont), next: self.cont)
+        self.solve(args[0], cut: self.choices.len())
+      }
+      BThrow => {
+        if self.s.deref(args[0]).bit_and(7) == REF { return instantiation(inout self.s) }
+        Err(Raised(ball: args[0]))
+      }
+      BBetween => self.between(args)
+      BClause => self.matching(args[0], body: args[1], remove: false)
+      BRetract => {
+        var head = self.s.deref(args[0])
+        var body = mk(ATM, v: TRUE)
+        if self.s.functor_of(head) == functor(NECK, arity: 2) {
+          body = self.s.arg(head, i: 1)
+          head = self.s.arg(head, i: 0)
+        }
+        self.matching(head, body: body, remove: true)
+      }
+      BRepeat => {
+        self.push_choice(ARepeat)?
+        Ok(true)
+      }
+      BHalt => {
+        let status = if args.is_empty() { 0 } else { val_of(self.s.deref(args[0])) }
+        Err(Halted(status: status))
+      }
+      _ => det(inout self, b: b, args: args)
+    }
+  }
+
+  fn between(inout self, args: List[Int]) -> Result[Bool, Signal] {
+    let low = self.s.deref(args[0])
+    let high = self.s.deref(args[1])
+    let x = self.s.deref(args[2])
+    for n in [low, high] {
+      if n.bit_and(7) == REF { return instantiation(inout self.s) }
+      if n.bit_and(7) != INT and not (n == high and self.is_infinite(n)) {
+        return type_error(inout self.s, kind: "integer", culprit: n)
+      }
+    }
+    let l = val_of(low)
+    let h = if high.bit_and(7) == INT { val_of(high) } else { SMALL }
+    if x.bit_and(7) == INT { return Ok(val_of(x) >= l and val_of(x) <= h) }
+    if x.bit_and(7) != REF { return type_error(inout self.s, kind: "integer", culprit: x) }
+    if l > h { return Ok(false) }
+    if l < h { self.push_choice(ABetween(variable: x, value: l + 1, high: h))? }
+    self.s.bind(x, value: mk(INT, v: l))
+    Ok(true)
+  }
+
+  fn is_infinite(self, c: Int) -> Bool = c.bit_and(7) == ATM and (self.s.atoms[c / 8] == "inf" or self.s.atoms[c / 8] == "infinite")
+
+  // `clause/2` and `retract/1`: goes through the clauses of the predicate of `head`.
+  fn matching(inout self, head: Int, body: Int, remove: Bool) -> Result[Bool, Signal] {
+    let h = self.s.deref(head)
+    let kind = h.bit_and(7)
+    if kind == REF { return instantiation(inout self.s) }
+    if kind != ATM and kind != STR { return type_error(inout self.s, kind: "callable", culprit: h) }
+    let name = if kind == ATM { h / 8 } else { name_of(self.s.heap[h / 8]) }
+    let arity = if kind == ATM { 0 } else { arity_of(self.s.heap[h / 8]) }
+    let p = self.pred(name, arity: arity)
+    let first = if arity == 0 { None } else { Some(self.s.arg(h, i: 0)) }
+    let list = self.candidates(p, first: first)
+    self.next_match(p, list: list, pos: 0, head: h, body: body, remove: remove)
+  }
+
+  fn next_match(inout self, p: Int, list: List[Int], pos: Int, head: Int, body: Int, remove: Bool) -> Result[Bool, Signal] {
+    if pos >= list.len() { return Ok(false) }
+    if pos + 1 < list.len() {
+      self.push_choice(
+        AMatch(pred: p, list: list, pos: pos + 1, head: head, body: body, remove: remove),
+      )?
+    }
+    let c = list[pos]
+    let clause = self.clauses[c]
+    let base = fresh(inout self.s, count: clause.nvars)
+    let h = build(inout self.s, code: clause.code, c: clause.head, base: base)
+    if not self.s.unify(head, b: h) { return Ok(false) }
+    let b = build(inout self.s, code: clause.code, c: clause.body, base: base)
+    if not self.s.unify(body, b: b) { return Ok(false) }
+    if remove { self.unlink(p, c: c) }
+    Ok(true)
+  }
+
+  // Returns to the newest choice point; false when there is none.
+  fn backtrack(inout self) -> Result[Bool, Signal] {
+    loop {
+      if self.choices.is_empty() { return Ok(false) }
+      let choice = self.choices[self.choices.len() - 1]
+      self.s.undo(choice.trail, heap_len: choice.heap)
+      self.cont = choice.cont
+      self.handlers = choice.handlers
+      let found = match choice.alt {
+        AFindall(result: _) => self.found[self.found.len() - 1]
+        _ => []
+      }
+      self.pop_choice()
+      let ok = match choice.alt {
+        AClauses(list: list, pos: pos, args: args) => self.try_clauses(list, pos: pos, args: args)?
+        AGoal(goal: g, cut: cut) => self.solve(g, cut: cut)?
+        ABarrier => false
+        AFindall(result: result) => {
+          var items: List[Int] = []
+          for t in found {
+            items.push(load(inout self.s, t: t))
+          }
+          let list = self.s.list(items, tail: mk(ATM, v: NIL))
+          self.s.unify(result, b: list)
+        }
+        ABetween(variable: x, value: v, high: h) => {
+          if v < h { self.push_choice(ABetween(variable: x, value: v + 1, high: h))? }
+          self.s.bind(x, value: mk(INT, v: v))
+          true
+        }
+        AMatch(pred: p, list: list, pos: pos, head: head, body: body, remove: remove) => self.next_match(
+          p,
+          list: list,
+          pos: pos,
+          head: head,
+          body: body,
+          remove: remove,
+        )?
+        ARepeat => {
+          self.push_choice(ARepeat)?
+          true
+        }
+      }
+      if ok { return Ok(true) }
+    }
+    Ok(false)
+  }
+
+  // Runs until the goals are proved (true) or there is nothing left to try (false).
+  fn forward(inout self) -> Result[Bool, Signal] {
+    loop {
+      var ok = true
+      match self.cont {
+        KDone => return Ok(true)
+        KBody(clause: c, pos: pos, base: base, cut: cut, depth: depth, next: next) => {
+          // The last goal of a body leaves no frame behind.
+          self.cont = if pos + 1 < self.clauses[c].goals.len() {
+            KBody(clause: c, pos: pos + 1, base: base, cut: cut, depth: depth, next: next)
+          } else {
+            next
+          }
+          ok = self.body_goal(c, pos: pos, base: base, cut: cut)?
+        }
+        KCall(goal: g, cut: cut, depth: _, next: next) => {
+          self.cont = next
+          ok = self.solve(g, cut: cut)?
+        }
+        KCut(height: h, depth: _, next: next) => {
+          self.cut_to(h)
+          self.cont = next
+        }
+        KPopCatch(outer: outer, depth: _, next: next) => {
+          self.handlers = outer
+          self.cont = next
+        }
+        KCollect(template: template, next: _) => {
+          let top = self.found.len() - 1
+          if self.found[top].len() >= MAX_RESULTS {
+            return resource_error(inout self.s, what: "memory")
+          }
+          let kept = store_term(self.s, term: template)
+          self.found[top].push(kept)
+          ok = false
+        }
+        KFail => { ok = false }
+      }
+      if not ok and not self.backtrack()? { return Ok(false) }
+    }
+    Ok(false)
+  }
+
+  // Unwinds to the innermost `catch/3` whose catcher unifies with the ball.
+  fn recover(inout self, ball: Int) -> Result[Unit, Signal] {
+    let kept = store_term(self.s, term: ball)
+    loop {
+      match self.handlers {
+        NoHandler => break
+        Handler(catcher: catcher, recovery: recovery, cut: cut, height: height, trail: trail, heap: heap, next: next, outer: outer) => {
+          self.cut_to(height)
+          self.s.undo(trail, heap_len: heap)
+          self.handlers = outer
+          let copy = load(inout self.s, t: kept)
+          if self.s.unify(catcher, b: copy) {
+            self.cont = call_then(recovery, cut: cut, next: next)
+            return Ok(())
+          }
+        }
+      }
+    }
+    let copy = load(inout self.s, t: kept)
+    Err(Raised(ball: copy))
+  }
+
+  // Starts proving `goal`.
+  pub fn start(inout self, goal: Int) -> Unit {
+    self.choices = []
+    self.found = []
+    self.handlers = NoHandler
+    self.s.boundary = 0
+    self.cont = call_then(goal, cut: 0, next: KDone)
+  }
+
+  // The next solution of the started goal. With `again`, asks for another one.
+  pub fn solution(inout self, again: Bool) -> Result[Bool, Signal] {
+    var retry = again
+    loop {
+      let outcome = if retry {
+        retry = false
+        match self.backtrack() {
+          Ok(true) => self.forward()
+          other => other
+        }
+      } else {
+        self.forward()
+      }
+      match outcome {
+        Err(Raised(ball: ball)) => { let _ = self.recover(ball)? }
+        other => return other
+      }
+    }
+    Ok(false)
+  }
+}

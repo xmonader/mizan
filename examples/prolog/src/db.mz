@@ -1,0 +1,483 @@
+// The clause database and the state of the engine.
+module db
+
+import terms.{functor, new_store, ATM, BIG, COMMA, CUT, FAIL, FLT, INT, REF, SLOT, STR, Store, TRUE, arity_of, mk, name_of, val_of}
+import reader.{Ops, standard_ops}
+
+// A term taken off the heap: its variables are numbered slots. Clauses, `findall` results
+// and thrown balls are kept this way.
+pub record Stored {
+  code: List[Int]
+  root: Int
+  nvars: Int
+}
+
+// Copies `term` out of the heap. `slots` carries variable numbers from one call to the next.
+pub fn keep(s: Store, term: Int, inout code: List[Int], inout slots: Map[Int, Int]) -> Int {
+  let top = code.len()
+  code.push(term)
+  // Positions in `code` that still hold a heap cell.
+  var todo = [top]
+  while not todo.is_empty() {
+    let at = todo[todo.len() - 1]
+    let _ = todo.pop()
+    let c = s.deref(code[at])
+    let kind = c.bit_and(7)
+    if kind == REF {
+      let slot = match slots.get(c) {
+        Some(k) => k
+        None => {
+          let k = slots.len()
+          slots[c] = k
+          k
+        }
+      }
+      code[at] = mk(SLOT, v: slot)
+    } else if kind == STR {
+      let from = c / 8
+      let f = s.heap[from]
+      let here = code.len()
+      code.push(f)
+      for i in 0..<arity_of(f) {
+        code.push(s.heap[from + 1 + i])
+        todo.push(here + 1 + i)
+      }
+      code[at] = mk(STR, v: here)
+    } else {
+      code[at] = c
+    }
+  }
+  let root = code[top]
+  // The first cell was only the way in; the root is kept apart.
+  root
+}
+
+pub fn store_term(s: Store, term: Int) -> Stored {
+  var code: List[Int] = []
+  var slots: Map[Int, Int] = Map.empty()
+  let root = keep(s, term: term, code: inout code, slots: inout slots)
+  Stored(code: code, root: root, nvars: slots.len())
+}
+
+// Allocates the variables of a clause or stored term.
+pub fn fresh(inout s: Store, count: Int) -> Int {
+  let base = s.heap.len()
+  for i in 0..<count {
+    s.heap.push((base + i) * 8)
+  }
+  base
+}
+
+// The heap term for the code cell `c`, with its variables at `base`.
+pub fn build(inout s: Store, code: List[Int], c: Int, base: Int) -> Int {
+  let kind = c.bit_and(7)
+  if kind == SLOT { return (base + c / 8) * 8 }
+  if kind != STR { return c }
+  let top = s.heap.len()
+  var from = c / 8
+  s.heap.push(code[from])
+  let arity = arity_of(code[from])
+  for i in 0..<arity {
+    s.heap.push(code[from + 1 + i])
+  }
+  // Cells from `scan` on may still hold code references.
+  var scan = top + 1
+  while scan < s.heap.len() {
+    let x = s.heap[scan]
+    let k = x.bit_and(7)
+    if k == SLOT {
+      s.heap[scan] = (base + x / 8) * 8
+    } else if k == STR {
+      from = x / 8
+      let f = code[from]
+      s.heap[scan] = s.heap.len() * 8 + STR
+      s.heap.push(f)
+      for i in 0..<arity_of(f) {
+        s.heap.push(code[from + 1 + i])
+      }
+    } else if k == 4 {
+      ()
+    }
+    scan += 1
+  }
+  top * 8 + STR
+}
+
+pub fn load(inout s: Store, t: Stored) -> Int {
+  let base = fresh(inout s, count: t.nvars)
+  build(inout s, code: t.code, c: t.root, base: base)
+}
+
+// Unifies an argument of a clause head, still in code form, with a heap term. Structure is
+// only built where the goal has a variable.
+pub fn unify_head(inout s: Store, code: List[Int], c: Int, term: Int, base: Int) -> Bool {
+  var x = c
+  var t = term
+  var todo: List[Int] = []
+  loop {
+    let kind = x.bit_and(7)
+    if kind == SLOT {
+      let v = base + x / 8
+      let held = s.heap[v]
+      if held == v * 8 {
+        // The first use of the variable: it just takes the term.
+        let d = s.deref(t)
+        if d != v * 8 { s.heap[v] = d }
+      } else if not s.unify(held, b: t) {
+        return false
+      }
+    } else if kind == STR {
+      let d = s.deref(t)
+      if d.bit_and(7) == STR {
+        let p = x / 8
+        let q = d / 8
+        let f = code[p]
+        if s.heap[q] != f { return false }
+        let n = arity_of(f)
+        for i in 1..<n {
+          todo.push(code[p + 1 + i])
+          todo.push(s.heap[q + 1 + i])
+        }
+        x = code[p + 1]
+        t = s.heap[q + 1]
+        continue
+      }
+      if d.bit_and(7) != REF { return false }
+      let built = build(inout s, code: code, c: x, base: base)
+      s.bind(d, value: built)
+    } else if not s.unify(x, b: t) {
+      return false
+    }
+    if todo.is_empty() { return true }
+    t = todo[todo.len() - 1]
+    let _ = todo.pop()
+    x = todo[todo.len() - 1]
+    let _ = todo.pop()
+  }
+  true
+}
+
+// The built-ins that the engine finds by name and arity. See `builtins.mz` for the table.
+pub enum Bip {
+  // Handled by the engine itself.
+  BCall
+  BConj
+  BOr
+  BIf
+  BNot
+  BCut
+  BTrue
+  BFail
+  BFindall
+  BCatch
+  BThrow
+  BBetween
+  BClause
+  BRetract
+  BHalt
+  BRepeat
+  // Ordinary deterministic built-ins.
+  BUnify
+  BNotUnify
+  BIdentical
+  BNotIdentical
+  BBefore
+  BAfter
+  BNotAfter
+  BNotBefore
+  BCompare
+  BVar
+  BNonvar
+  BAtom
+  BNumber
+  BInteger
+  BFloat
+  BAtomic
+  BCompound
+  BCallable
+  BIsList
+  BGround
+  BIs
+  BEq
+  BNe
+  BLt
+  BGt
+  BLe
+  BGe
+  BFunctor
+  BArg
+  BUniv
+  BCopy
+  BAsserta
+  BAssertz
+  BAbolish
+  BAtomCodes
+  BAtomChars
+  BCharCode
+  BAtomLength
+  BAtomConcat
+  BNumberCodes
+  BNumberChars
+  BAtomNumber
+  BUpcase
+  BDowncase
+  BMsort
+  BSort
+  BKeysort
+  BWrite
+  BWriteq
+  BPrint
+  BWriteCanonical
+  BNl
+  BTab
+  BPutChar
+  BFormat2
+  BFormat3
+  BJoin
+  BOp
+  BStatistics
+  BOccurs
+  BFlag
+  BFreeVars
+  BPredicates
+}
+
+pub enum Goal {
+  GCall(pred: Int, args: List[Int])
+  GBip(bip: Bip, args: List[Int])
+  GCut
+  // A variable or control construct, built on the heap and then solved.
+  GMeta(term: Int)
+}
+
+pub record Clause {
+  code: List[Int]
+  head: Int
+  body: Int
+  nvars: Int
+  goals: List[Goal]
+}
+
+pub record Pred {
+  name: Int
+  arity: Int
+  clauses: List[Int]
+  // By first argument: the clauses that can match a goal with that principal functor.
+  by_key: Map[Int, List[Int]]
+  // Those whose first head argument is a variable.
+  open: List[Int]
+  defined: Bool
+  dynamic: Bool
+}
+
+pub enum Cont {
+  KDone
+  // The goals of a clause from `pos` on. `cut` is where `!` cuts back to.
+  KBody(clause: Int, pos: Int, base: Int, cut: Int, depth: Int, next: Cont)
+  KCall(goal: Int, cut: Int, depth: Int, next: Cont)
+  // Commits to the branch of an if-then-else or negation.
+  KCut(height: Int, depth: Int, next: Cont)
+  KPopCatch(outer: Handlers, depth: Int, next: Cont)
+  KCollect(template: Int, next: Cont)
+  KFail
+}
+
+pub enum Handlers {
+  NoHandler
+  Handler(catcher: Int, recovery: Int, cut: Int, height: Int, trail: Int, heap: Int, next: Cont, outer: Handlers)
+}
+
+// What to try when the choice point is returned to.
+pub enum Alt {
+  AClauses(list: List[Int], pos: Int, args: List[Int])
+  AGoal(goal: Int, cut: Int)
+  ABarrier
+  AFindall(result: Int)
+  ABetween(variable: Int, value: Int, high: Int)
+  // `clause/2` and `retract/1` going through candidates.
+  AMatch(pred: Int, list: List[Int], pos: Int, head: Int, body: Int, remove: Bool)
+  ARepeat
+}
+
+pub record Choice {
+  alt: Alt
+  cont: Cont
+  trail: Int
+  heap: Int
+  handlers: Handlers
+}
+
+pub record Engine {
+  s: Store
+  ops: Ops
+  preds: List[Pred]
+  pred_ids: Map[Int, Int]
+  bips: Map[Int, Bip]
+  clauses: List[Clause]
+  choices: List[Choice]
+  cont: Cont
+  handlers: Handlers
+  // The results gathered by each `findall` in progress.
+  found: List[List[Stored]]
+  inferences: Int
+  clock: Option[Clock]
+  echo: Option[Out]
+  output: List[String]
+  written: Int
+}
+
+pub fn new_engine(echo: Option[Out], clock: Option[Clock]) -> Engine {
+  var s = new_store()
+  let ops = standard_ops(inout s)
+  Engine(
+    s: s,
+    ops: ops,
+    preds: [],
+    pred_ids: Map.empty(),
+    bips: Map.empty(),
+    clauses: [],
+    choices: [],
+    cont: KDone,
+    handlers: NoHandler,
+    found: [],
+    inferences: 0,
+    clock: clock,
+    echo: echo,
+    output: [],
+    written: 0,
+  )
+}
+
+// What the first argument of a head or goal must be for two clauses to differ on it.
+fn key_of(code: List[Int], c: Int) -> Option[Int] {
+  let kind = c.bit_and(7)
+  if kind == ATM or kind == INT { return Some(c) }
+  if kind == STR { return Some(code[c / 8]) }
+  None
+}
+
+impl Engine {
+  pub fn emit(inout self, text: String) -> Unit {
+    match self.echo {
+      Some(out) => out.print(text)
+      None => if self.written < 4_000_000 {
+        self.written += text.len()
+        self.output.push(text)
+      }
+    }
+  }
+
+  // The predicate `name/arity`, made if it is new.
+  pub fn pred(inout self, name: Int, arity: Int) -> Int {
+    let f = functor(name, arity: arity)
+    match self.pred_ids.get(f) {
+      Some(p) => p
+      None => {
+        let p = self.preds.len()
+        self.preds.push(
+          Pred(
+            name: name,
+            arity: arity,
+            clauses: [],
+            by_key: Map.empty(),
+            open: [],
+            defined: false,
+            dynamic: false,
+          ),
+        )
+        self.pred_ids[f] = p
+        p
+      }
+    }
+  }
+
+  // The clauses that may match a goal whose first argument is `first`.
+  pub fn candidates(self, p: Int, first: Option[Int]) -> List[Int] {
+    match first {
+      None => self.preds[p].clauses
+      Some(a) => {
+        let c = self.s.deref(a)
+        let kind = c.bit_and(7)
+        var key = c
+        if kind == STR {
+          key = self.s.heap[c / 8]
+        } else if kind != ATM and kind != INT {
+          return self.preds[p].clauses
+        }
+        match self.preds[p].by_key.get(key) {
+          Some(list) => list
+          None => self.preds[p].open
+        }
+      }
+    }
+  }
+
+  fn head_key(self, c: Int) -> Option[Int] {
+    let clause = self.clauses[c]
+    if clause.head.bit_and(7) != STR { return None }
+    key_of(clause.code, c: clause.code[clause.head / 8 + 1])
+  }
+
+  // Adds clause `c` to predicate `p`, keeping the index. Lists are values, so a goal that is
+  // already running keeps seeing the clauses it started with.
+  pub fn link(inout self, p: Int, c: Int, first: Bool) -> Unit {
+    self.preds[p].defined = true
+    let key = self.head_key(c)
+    var all = self.preds[p].clauses
+    self.preds[p].clauses = []
+    put(inout all, c: c, first: first)
+    self.preds[p].clauses = all
+    // A list is taken out of the record before it grows, so that nothing else holds it and it grows
+    // in place unless a running goal still sees it.
+    match key {
+      Some(k) => {
+        var list = match self.preds[p].by_key.remove(k) {
+          Some(l) => l
+          None => self.preds[p].open
+        }
+        put(inout list, c: c, first: first)
+        self.preds[p].by_key[k] = list
+      }
+      None => {
+        var open = self.preds[p].open
+        self.preds[p].open = []
+        put(inout open, c: c, first: first)
+        self.preds[p].open = open
+        for k in self.preds[p].by_key.keys() {
+          var list = self.preds[p].by_key.remove(k).or([])
+          put(inout list, c: c, first: first)
+          self.preds[p].by_key[k] = list
+        }
+      }
+    }
+  }
+
+  pub fn unlink(inout self, p: Int, c: Int) -> Unit {
+    self.preds[p].clauses = without(self.preds[p].clauses, c: c)
+    self.preds[p].open = without(self.preds[p].open, c: c)
+    match self.head_key(c) {
+      Some(k) => match self.preds[p].by_key.get(k) {
+        Some(list) => { self.preds[p].by_key[k] = without(list, c: c) }
+        None => ()
+      }
+      None => {
+        for k in self.preds[p].by_key.keys() {
+          self.preds[p].by_key[k] = without(self.preds[p].by_key.get(k).or([]), c: c)
+        }
+      }
+    }
+  }
+}
+
+fn put(inout list: List[Int], c: Int, first: Bool) {
+  if first { list.insert(0, c) } else { list.push(c) }
+}
+
+fn without(list: List[Int], c: Int) -> List[Int] {
+  var out = list
+  match out.index_of(c) {
+    Some(i) => { let _ = out.remove(i) }
+    None => ()
+  }
+  out
+}

@@ -1,0 +1,71 @@
+error(type_error(evaluable,foo/0))
+error(evaluation_error(zero_divisor))
+error(evaluation_error(zero_divisor))
+error(instantiation_error)
+error(instantiation_error)
+error(type_error(atomic,f(x)))
+error(type_error(integer,x))
+error(domain_error(not_less_than_zero,-1))
+error(type_error(callable,1))
+false(call((fail,1)))
+error(existence_error(procedure,undefined_predicate_here/1))
+error(type_error(list,a))
+error(instantiation_error)
+error(type_error(callable,1))
+error(instantiation_error)
+error(syntax_error(illegal_number))
+true(-1 is 7 mod -2)
+true(-3 is -7//2)
+true(8.0 is 2**3)
+true(1267650600228229401496703205376 is 2^100)
+true(3.5 is 7/2)
+true(4 is 8/2)
+true(1.5 is max(1,1.5))
+true(-3 is truncate(-3.7))
+true(12193263113702179522496570642237463801111263526900 is 123456789012345678901234567890*98765432109876543210)
+false(1.0==1)
+true(1.0=:=1)
+true(compare((>),1,1.0))
+true(msort([b,f(a),[115],1,_G1165,2.0,a(z,z)],[_G1165,1,2.0,b,f(a),[115],a(z,z)]))
+true(deep(300000))
+1
+2
+3
+right
+outer_a
+2
+escaped
+caught(_G1501416,_G1501421)
+re(x)
+ok
+[a]
+[pos,neg,zero]
+[2,4]
+[1,9]
+3
+[1,2,10,20]
+[1,2,20]
+[]
+8-zero
+double(zero,zero) :- true
+double(_G1501983,_G1501984) :- _G1501984 is _G1501983*2
+[[1,3,a,b,c],[a,a,b,c],[a-2,a-1,b-1,b-0]]
+'a-b-c'-[a,b,c]
+[''-abc,a-bc,ab-c,abc-'']
+[bc]
+['HELLO',['H','E','L','L','O'],z,-42]
+done
+2-[_G1503649,_G1503660]
+[a-1,a-2,b-1]
+empty
+x-[1,3]
+y-[2]
+a-[1,3]
+b-[2]
+2/6
+a===>b
+[(===>),a,b]
+8
+3-7
+     right|left|
+1.500000 12.34 1,234,567 x y
