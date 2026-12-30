@@ -764,10 +764,10 @@ wasm builds were not inspected for timing. HMAC and HKDF are written in Mizan on
 **Not independently audited.** `std.crypto` can check signatures; it cannot make them.
 
 ```
-import std.crypto.{PublicKey, KeyError}
+import std.crypto.{PublicKey, KeyError, SignatureAlgorithm}
 
 let key = PublicKey.from_pem(pem)?                                  // or from_der, from_jwk
-if key.verify(Ed25519Signature, message: body, signature: sig) { .. }
+if key.verify(SignatureAlgorithm.Ed25519Signature, message: body, signature: sig) { .. }
 ```
 
 | Function | Description |
