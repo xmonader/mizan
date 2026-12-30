@@ -397,6 +397,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.secret` | `Secret[T]`, a value that displays as `***`; see below | all |
 | `std.password` | `Password.hash`, `verify`, `needs_rehash`; `Argon2`, `PasswordError`; see below. Not independently audited | interpreter, C, LLVM; not wasm (`M1004`, through `SecureRandom`) |
 | `std.tls` | `TlsError` (`TlsNet`, `TlsCertificate(kind, detail)`, `TlsAlert`, `TlsProtocol`, `TlsConfig`, `TlsClientFailed`) with `code`, `message`; `TlsClientConfig` (`system()`, `trusting(ca_pem)`, `with_server_name`, `with_alpn`), `TlsServerConfig` (`new(cert_chain_pem, key_pem:)`, `with_alpn`); the streams are described in [tls.md](tls.md) | types on every backend; streams in the interpreter and native builds |
+| `std.multipart` | `MultipartReader` (streamed: `new(content_type, limits:)`, `feed`, `close`, `next`), `multipart_parse(content_type, body:, limits:)`, `MultipartForm` (`field`, `file`, `body`, `content_type`), `MultipartLimits`, `MultipartError`; see [net.md](net.md#multipart-forms) | interpreter, C, LLVM |
 | `std.heap` | `Heap[T: Ord]`: a binary heap of any `Ord` type, smallest or largest first; see below | both |
 | `std.deque` | `Deque[T]`: a double-ended queue on a ring buffer; see below | both |
 

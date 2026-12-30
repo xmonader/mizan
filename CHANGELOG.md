@@ -5,6 +5,17 @@ the README.
 
 ## Unreleased
 
+- `sys.err` writes to standard error; an `Out` has `write_bytes` and `is_terminal`.
+- `Fs` creates and removes directories and reads and sets permissions and modification times;
+  `std.file` copies files and makes temporary files and directories.
+- `sys.signals` reports Ctrl-C and SIGTERM, and `HttpServer.with_signals` shuts a server down on them.
+- `clock.sleep` in a task lets the other tasks run, and `clock.yield_now` gives up the turn.
+- `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `cbrt`, `hypot` and
+  `Float64.e`, with the same bits in every backend.
+- `net.listen` holds 1024 connections and `net.listen_backlog` sets the number. A scope's deadline
+  ends waits on sockets inside it. `Net.fake()` is an in-memory network for tests.
+- `std.http` has a cookie jar for the client, and `std.multipart` reads `multipart/form-data` as it
+  arrives and writes it.
 - M0208 for an argument that changes what the call changes names the call to bind with `let`.
 - `old(x.len())` and other scalar `old(...)`s that cannot panic are computed at entry, without
   copying `x`: such a postcondition no longer makes a loop of calls quadratic.
