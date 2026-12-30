@@ -22,7 +22,7 @@ impl<'a> Gen<'a> {
             };
             let env = self.generic_env(d, &[], Some(t));
             let c = self.inst(d, env);
-            entries.push(format!("(MzAnyFn){}", self.boxed_entry(m, &c)));
+            entries.push(format!("(MzAnyFn){}", self.boxed_entry(m, d, &c)));
         }
         if entries.is_empty() {
             entries.push("(MzAnyFn)0".into());
@@ -35,9 +35,11 @@ impl<'a> Gen<'a> {
     }
 
     /// The function a vtable holds for the instance `c` of trait method `m`: one that takes and
-    /// gives `V`s, as the dispatch thunk expects, whatever crosses unboxed in `c`.
-    fn boxed_entry(&mut self, m: &FnDecl, c: &str) -> String {
-        if !self.sigs.get(c).is_some_and(|s| s.ret.is_some() || s.params.iter().any(Option::is_some)) {
+    /// gives `V`s, as the dispatch thunk expects, whatever crosses unboxed in `c`; the thunk hands
+    /// over its arguments, so those `c` (declared by `d`) borrows are released here.
+    fn boxed_entry(&mut self, m: &FnDecl, d: &FnDecl, c: &str) -> String {
+        let lent: Vec<usize> = (0..d.params.len()).filter(|&i| borrows_param(d, &d.params[i])).collect();
+        if lent.is_empty() && !self.sigs.get(c).is_some_and(|s| s.ret.is_some() || s.params.iter().any(Option::is_some)) {
             return c.to_string();
         }
         let w = format!("vb_{c}");
@@ -47,7 +49,8 @@ impl<'a> Gen<'a> {
         let args: Vec<String> = (0..m.params.len()).map(|i| format!("a{i}")).collect();
         let sig = Self::sig(m, &w, &Sig::default());
         let _ = writeln!(self.protos, "{sig};");
-        let _ = writeln!(self.bodies, "{sig} {{ return {}; }}", self.call_expr(c, &args, "site"));
+        let drops: String = lent.iter().map(|i| format!("mz_drop(a{i}); ")).collect();
+        let _ = writeln!(self.bodies, "{sig} {{ V r = {}; {drops}return r; }}", self.call_expr(c, &args, "site"));
         self.fvs.insert(w.clone(), String::new());
         w
     }
@@ -77,8 +80,18 @@ impl<'a> Gen<'a> {
         ps.push("const char *");
         // An `inout self` receiver is the value inside the caller's box, changed in place.
         let lent = m.params[0].inout;
-        let (undyn, a0) = if lent { ("mz_mut_dyn(a0)", "*a0") } else { ("mz_undyn(a0)", "a0") };
-        let mut args: Vec<String> = (0..m.params.len()).map(|i| if i == 0 { undyn.into() } else { format!("a{i}") }).collect();
+        let a0 = if lent { "*a0" } else { "a0" };
+        // A vtable entry takes over what it is given, so what the thunk only borrows is counted
+        // again here.
+        let mut args: Vec<String> = (m.params.iter().enumerate())
+            .map(|(i, p)| match (i, borrows_param(m, p)) {
+                (0, _) if lent => "mz_mut_dyn(a0)".into(),
+                (0, true) => "mz_dup(DYN(a0)->v)".into(),
+                (0, false) => "mz_undyn(a0)".into(),
+                (_, true) => format!("mz_dup(a{i})"),
+                (_, false) => format!("a{i}"),
+            })
+            .collect();
         args.push("site".into());
         let _ = writeln!(self.protos, "{sig};");
         let _ = writeln!(

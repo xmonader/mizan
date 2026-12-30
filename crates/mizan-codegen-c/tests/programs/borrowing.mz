@@ -1,0 +1,162 @@
+// Parameters that are neither `sink` nor `inout`, and the variables of patterns and loops, borrow
+// their values (no reference is counted). Nothing may change or free a value under a borrow.
+enum Msg {
+  Text(s: String)
+  Items(xs: List[Int], tag: String)
+  Stop
+}
+
+record Store {
+  msg: Msg
+  log: List[String]
+}
+
+trait Visit {
+  fn visit(self, path: List[String], label: String) -> List[String]
+  fn twice(self, path: List[String]) -> List[String] = self.visit(self.visit(path, label: "a"), label: "b")
+}
+
+record Node {
+  name: String
+}
+
+impl Visit for Node {
+  fn visit(self, path: List[String], label: String) -> List[String] {
+    var p = path
+    p.push("${self.name}:${label}")
+    p
+  }
+}
+
+@derive(Eq)
+record Rank {
+  name: String
+  n: Int
+}
+
+impl Ord for Rank {
+  fn order_key(self) -> (Int, String) = (self.n, self.name)
+}
+
+fn same(xs: List[Int]) -> List[Int] = xs
+
+fn grown(xs: List[Int], v: Int) -> List[Int] {
+  var ys = xs
+  ys.push(v)
+  ys
+}
+
+fn wrap(s: String) -> Msg = Text(s: s)
+
+fn keep(m: Msg, log: List[String]) -> Store = Store(msg: m, log: log)
+
+fn count(xs: List[Int], n: Int) -> Int = if n == 0 { xs.len() } else { count(grown(xs, v: n), n: n - 1) }
+
+fn text(m: Msg) -> String = match m {
+  Text(s: s) => s
+  Items(xs: xs, tag: tag) => "${tag} ${xs}"
+  Stop => "stop"
+}
+
+// The arm changes the variable it matches, so its bindings hold their own references.
+fn churn(inout s: Store) {
+  match s.msg {
+    Text(s: t) => {
+      s.msg = Items(xs: [t.len()], tag: "was text")
+      s.log.push(t)
+    }
+    Items(xs: xs, tag: tag) => {
+      s.msg = Text(s: tag + "?")
+      s.log.push("${tag} ${xs}")
+      var ys = xs
+      ys.push(ys.len())
+      s.msg = Items(xs: ys, tag: tag + "+")
+    }
+    Stop => ()
+  }
+}
+
+fn replace(inout s: Store, to: String) -> Int {
+  s.msg = Text(s: to)
+  to.len()
+}
+
+fn both(a: Msg, inout s: Store, b: Msg) -> String {
+  s.msg = Stop
+  "${text(a)} ${text(b)}"
+}
+
+fn apply(f: fn(List[Int], Int) -> List[Int], xs: List[Int]) -> List[Int] = f(f(xs, 1), 2)
+
+fn pick(m: Msg) -> Option[String] {
+  match m {
+    Text(s: s) => {
+      return Some(s)
+    }
+    Items(tag: tag, ..) => Some(tag)
+    Stop => None
+  }
+}
+
+fn main(sys: System) {
+  let out = sys.out
+  let xs = [1, 2, 3]
+  let ys = same(xs)
+  let zs = grown(xs, v: 4)
+  out.print_line("${xs} ${ys} ${zs} ${grown(grown(xs, v: 5), v: 6)} ${count(xs, n: 50)} ${xs}")
+  out.print_line("${apply(grown, xs: xs)} ${apply(grown, xs: [0])} ${xs}")
+  let fs = [wrap, wrap]
+  out.print_line("${fs.map(fn(f) => text(f("v" + "w")))} ${["p" + "q"].map(wrap).map(text)}")
+
+  var s = keep(wrap("he" + "llo"), log: ["x" + "y"])
+  let before = s
+  for i in 0..<5 {
+    churn(inout s)
+    out.print_line("${i} ${s.msg} ${s.log}")
+  }
+  out.print_line("${before}")
+  out.print_line("${replace(inout s, to: text(s.msg))} ${s.msg}")
+  out.print_line("${both(s.msg, s: inout s, b: s.msg)} ${s.msg}")
+  out.print_line("${both(wrap("t" + "u"), s: inout s, b: before.msg)}")
+
+  var list = ["a" + "1", "b" + "2", "c" + "3"]
+  for x in list {
+    list.push(x + x)
+    list[0] = x
+  }
+  out.print_line("${list}")
+  var m: Map[String, List[Int]] = Map.from([("k" + "1", [1]), ("k" + "2", [2])])
+  for (k, v) in m {
+    m[k + k] = grown(v, v: 9)
+    let _ = m.remove(k)
+  }
+  out.print_line("${m}")
+
+  var cur = Some("s" + "t")
+  match cur {
+    Some(t) => {
+      cur = None
+      out.print_line("${t} ${cur}")
+    }
+    None => ()
+  }
+  var h = [Items(xs: [7], tag: "h" + "h")]
+  match h[0] {
+    Items(xs: hx, tag: ht) => {
+      h[0] = Stop
+      out.print_line("${hx} ${ht} ${h}")
+    }
+    _ => ()
+  }
+  for msg in [wrap("r" + "s"), Items(xs: xs, tag: "i"), Stop] {
+    out.print_line("${pick(msg)} ${text(msg)}")
+  }
+
+  let nodes: List[dyn Visit] = [Node(name: "n" + "1"), Node(name: "n2")]
+  let path = ["root" + "/"]
+  for n in nodes {
+    out.print_line("${n.twice(path)} ${n.visit(path, label: "z" + "z")} ${path}")
+  }
+  let ranks = [Rank(name: "b" + "b", n: 2), Rank(name: "a", n: 2), Rank(name: "c", n: 1)]
+  out.print_line("${ranks.sorted()} ${ranks}")
+}

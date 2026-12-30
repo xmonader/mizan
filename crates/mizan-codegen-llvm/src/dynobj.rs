@@ -8,6 +8,7 @@ use super::*;
 impl<'a> Gen<'a> {
     fn dyn_shims(&mut self) {
         self.shim("mzl_dyn", "void mzl_dyn(V *o, const MzVt *vt, V *x) { *o = mz_dyn(vt, *x); }".into(), "declare void @mzl_dyn(ptr, ptr, ptr)".into());
+        self.shim("mzl_dyn_get", "void mzl_dyn_get(V *o, V *d) { *o = mz_dup(DYN(*d)->v); }".into(), "declare void @mzl_dyn_get(ptr, ptr)".into());
         self.shim("mzl_undyn", "void mzl_undyn(V *o, V *d) { *o = mz_undyn(*d); }".into(), "declare void @mzl_undyn(ptr, ptr)".into());
         self.shim("mzl_mut_dyn", "V *mzl_mut_dyn(V *p) { return mz_mut_dyn(p); }".into(), "declare ptr @mzl_mut_dyn(ptr)".into());
         self.shim("mzl_dyn_fn", "void *mzl_dyn_fn(V *d, int i) { return (void *)DYN(*d)->vt->m[i]; }".into(), "declare ptr @mzl_dyn_fn(ptr, i32)".into());
@@ -44,6 +45,13 @@ impl<'a> Gen<'a> {
             let r = self.ins(&format!("call {} @{cname}({})", sig.ret.ll(), args.join(", ")));
             let v = val_of(sig.ret, r);
             self.store_boxed("%out", &v);
+        }
+        for (j, p) in d.params.iter().enumerate() {
+            if mizan_codegen_c::borrows_param(d, p) {
+                let pp = self.ins(&format!("getelementptr inbounds ptr, ptr %argv, i64 {j}"));
+                let aj = self.ins(&format!("load ptr, ptr {pp}"));
+                self.emit(&format!("call void @mzl_drop(ptr {aj})"));
+            }
         }
         self.term("ret void");
         self.func_text(&format!("define internal void @{name}(ptr %out, ptr %argv, ptr %site)"));
@@ -113,14 +121,26 @@ impl<'a> Gen<'a> {
             self.ins("call ptr @mzl_mut_dyn(ptr %a0)")
         } else {
             let r = self.tmpv();
-            self.emit(&format!("call void @mzl_undyn(ptr {r}, ptr %a0)"));
+            let take = if mizan_codegen_c::borrows_param(m, &m.params[0]) { "mzl_dyn_get" } else { "mzl_undyn" };
+            self.emit(&format!("call void @{take}(ptr {r}, ptr %a0)"));
             r
         };
+        // A vtable entry takes over what it is given, so what the thunk only borrows is counted
+        // again here.
         let argv = format!("%argv{}", self.next());
         let _ = writeln!(self.fx.decls, "  {argv} = alloca [{n} x ptr], align 8");
         for j in 0..n {
             let pp = self.ins(&format!("getelementptr inbounds [{n} x ptr], ptr {argv}, i64 0, i64 {j}"));
-            let a = if j == 0 { recv.clone() } else { format!("%a{j}") };
+            let a = if j == 0 {
+                recv.clone()
+            } else if mizan_codegen_c::borrows_param(m, &m.params[j]) {
+                let t = self.tmpv();
+                self.copy(&format!("%a{j}"), &t);
+                self.emit(&format!("call void @mzl_dup(ptr {t})"));
+                t
+            } else {
+                format!("%a{j}")
+            };
             self.emit(&format!("store ptr {a}, ptr {pp}"));
         }
         self.emit(&format!("call void {fp}(ptr %out, ptr {argv}, ptr %site)"));

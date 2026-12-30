@@ -102,12 +102,12 @@ pub fn tls_available() -> bool {
     !TLS_ARCHIVE.is_empty()
 }
 
-/// Does `d` borrow its parameter `p` instead of owning it? A built-in written in Mizan only
-/// calls methods on an `Rng` or `SecureRandom` it is given, so the caller keeps its reference:
-/// the generator is shared between tasks, and counting it would cost two atomic operations a
-/// call.
-pub fn borrows_param(d: &FnDecl, p: &Param) -> bool {
-    d.name.starts_with(mizan_check::CORE_PREFIX) && matches!(&p.ty, Some(t) if matches!(&t.kind, TypeKind::Named(n, _) if n == "Rng" || n == "SecureRandom"))
+/// Does `d` borrow its parameter `p` instead of owning it? Every parameter does but an `inout`
+/// one, which is the caller's place, and a `sink` one, which the function takes over: values do not
+/// change under a borrow, so the caller keeps its reference and no count moves. Whoever calls a
+/// function with values it owns (a function value, a `dyn` entry) releases them after the call.
+pub fn borrows_param(_d: &FnDecl, p: &Param) -> bool {
+    !p.inout && !p.sink
 }
 
 /// Is `m` a built-in this backend can compile (`mz_b_<m>` in the runtime)?
@@ -573,6 +573,10 @@ struct Fx {
     decls: String,
     env: Vec<(String, String)>,
     owned: Vec<String>,
+    /// Set while binding a pattern whose value outlives the variables: they borrow from it.
+    lend: bool,
+    /// The variables that borrow (parameters, pattern bindings), which nothing moves out of.
+    borrowed: Vec<String>,
     scope: Vec<String>,
     loops: Vec<Option<String>>,
     tyenv: Vec<(String, Ty)>,
@@ -1266,6 +1270,19 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Can the variables of an arm borrow from a value that a variable holds? Not if the arm can
+    /// change or give away a variable.
+    fn keeps_still(&self, a: &Arm) -> bool {
+        let mut moved = false;
+        for e in a.guard.iter().chain([&a.body]) {
+            if self.has_mut(e) {
+                return false;
+            }
+            mizan_syntax::ast::visit(e, &mut |x| moved |= self.own_res().moves.contains(&x.id));
+        }
+        !moved
+    }
+
     fn has_mut(&self, e: &Expr) -> bool {
         self.info.ann.has_mut(e)
     }
@@ -1571,7 +1588,9 @@ impl<'a> Gen<'a> {
                 self.fx.scalars.insert(format!("a{i}"), t.clone());
             } else {
                 self.fx.env.push((p.name.clone(), format!("a{i}")));
-                if !borrows_param(d, p) {
+                if borrows_param(d, p) {
+                    self.fx.borrowed.push(format!("a{i}"));
+                } else {
                     self.fx.owned.push(format!("a{i}"));
                 }
                 if p.sink && self.own_res().owner_params.contains(&p.span) {
@@ -1792,6 +1811,11 @@ impl<'a> Gen<'a> {
             }
         }
         let _ = writeln!(b, "    V r = {};", self.call_expr(cname, &args, "site"));
+        for (j, p) in d.params.iter().enumerate() {
+            if borrows_param(d, p) {
+                let _ = writeln!(b, "    mz_drop(a[{j}]);");
+            }
+        }
         b += "    return r;\n}\n";
         self.bodies += &b;
         let _ = writeln!(self.protos, "static V {tr}(MzFn *, V *, const char *);");
@@ -2020,7 +2044,8 @@ impl<'a> Gen<'a> {
                         };
                         let targs: Vec<Ty> = targs.iter().map(|t| self.ty_now(t)).collect();
                         let tyenv = self.generic_env(d, &targs, Some(&st));
-                        Some(self.inst(d, tyenv))
+                        let lent = d.params.first().is_some_and(|p| borrows_param(d, p));
+                        Some((self.inst(d, tyenv), lent))
                     }
                     _ => None,
                 };
@@ -2030,7 +2055,11 @@ impl<'a> Gen<'a> {
                 let site = self.site(e.span);
                 let r = self.ret_to(&v.c);
                 let fix = match conv {
-                    Some(c) => format!("{{ V ex = mz_dup(mz_vf({0}, 0)); mz_drop({0}); {0} = mz_err({1}); }} ", v.c, self.call_expr(&c, &["ex".into()], &site)),
+                    // `from` borrows its argument or takes it over.
+                    Some((c, lent)) => {
+                        let after = if lent { "mz_drop(ex); " } else { "" };
+                        format!("{{ V ex = mz_dup(mz_vf({0}, 0)); mz_drop({0}); {0} = mz_err({1}); {after}}} ", v.c, self.call_expr(&c, &["ex".into()], &site))
+                    }
                     None => String::new(),
                 };
                 self.emit(&format!(
@@ -2136,6 +2165,8 @@ impl<'a> Gen<'a> {
                     _ => None,
                 };
                 self.for_loop(iter, pair.is_some(), &mut |g, x, _| {
+                    // The loop holds what it walks over, so its variables can borrow.
+                    g.fx.lend = true;
                     match (pair, x) {
                         (Some(ps), Elem::Entry(k, v)) => {
                             g.bind_pat(&ps[0], k);
@@ -2143,6 +2174,7 @@ impl<'a> Gen<'a> {
                         }
                         (_, Elem::Val(x) | Elem::Entry(x, _)) => g.bind_pat(pat, x),
                     }
+                    g.fx.lend = false;
                     let v = g.expr(body);
                     g.rel(&v);
                 });
@@ -2572,7 +2604,7 @@ impl<'a> Gen<'a> {
             }
         }
         if let Some(c) = self.lookup(n) {
-            if self.own_res().moves.contains(&e.id) {
+            if self.own_res().moves.contains(&e.id) && !self.fx.borrowed.contains(&c) {
                 let t = self.tmp();
                 self.emit(&format!("{t} = {c}; {c} = MZ_UNIT;"));
                 return CV { c: t, k: K::Own };
@@ -2755,6 +2787,14 @@ impl<'a> Gen<'a> {
                     self.emit(&format!("{l} = {};", Self::retag(Some(&t), src.to_string())));
                     return;
                 }
+                if self.fx.lend && !self.own_res().owners.contains(&p.id) {
+                    let l = format!("l{}_{}", self.next(), ident(n));
+                    let _ = writeln!(self.fx.decls, "    V {l} = MZ_UNIT;");
+                    self.emit(&format!("{l} = {src};"));
+                    self.fx.env.push((n.clone(), l.clone()));
+                    self.fx.borrowed.push(l);
+                    return;
+                }
                 let l = self.new_local(n);
                 self.emit(&format!("mz_drop({l}); {l} = mz_dup({src});"));
                 if self.own_res().owners.contains(&p.id) {
@@ -2824,7 +2864,9 @@ impl<'a> Gen<'a> {
 
     fn match_expr(&mut self, e: &'a Expr, scrut: &'a Expr, arms: &'a [Arm]) -> CV {
         let mut s = self.expr(scrut);
-        if s.k == K::Own {
+        // A temporary scrutinee is held for the whole match, where nothing can change it.
+        let held = s.k == K::Own;
+        if held {
             // Released at the end of the match, or later when a jump leaves the arm.
             let h = self.tmp();
             self.emit(&format!("mz_drop({h}); {h} = {};", s.c));
@@ -2841,7 +2883,9 @@ impl<'a> Gen<'a> {
             }
             let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
             self.rs_push(RK::Block);
+            self.fx.lend = held || self.keeps_still(arm);
             self.bind_pat(&arm.pat, &s.c);
+            self.fx.lend = false;
             if let Some(g) = &arm.guard {
                 let gv = self.expr(g);
                 // A failed guard hands the value on to the next arm: forget the bindings' owners.

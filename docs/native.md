@@ -37,6 +37,11 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
   an ordinary `malloc` block, so another thread may free it. Under AddressSanitizer, in libraries
   and on wasm every object is `malloc`ed and freed, so that use after free stays visible;
   `-DMZ_NO_POOL` does the same elsewhere.
+- **Borrowing.** A parameter that is not `sink` or `inout` borrows the caller's value: the call
+  counts no reference. So do the variables of a `for` loop, and of a `match` arm whose value cannot
+  change under them (a temporary, or an arm that assigns nothing and passes nothing `inout`).
+  Function values and `dyn` entries take over their arguments and release the borrowed ones after
+  the call.
 - **Scalars of known type are unboxed.** Where the static type (after monomorphization, and with
   refinement and `distinct` types resolved) is `Int`, `Float64`, `Bool`, a sized integer or `Duration`,
   the generated C reads and writes the payload of the value only and never counts references; the C
@@ -237,5 +242,5 @@ Every check stays on: overflow, bounds, contracts, copy on write.
   inside a task with very large frames could overflow it.
 - Per-type layouts in memory: list elements, record fields and captured values stay 16-byte tagged words,
   also where the static type is a scalar.
-- A pattern or loop variable that holds a string, list, record or other object counts a reference
-  even where a borrow would do; building a tuple, a record or a variant of two or more fields allocates.
+- A pattern variable counts a reference in a `match` on a variable whose arm changes something,
+  and `let` and field reads count one even where a borrow would do; building a tuple, a record or a variant of two or more fields allocates.

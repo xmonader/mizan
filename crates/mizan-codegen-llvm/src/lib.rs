@@ -349,6 +349,10 @@ struct Fx {
     decls: String,
     env: Vec<(String, Slot)>,
     owned: Vec<String>,
+    /// Set while binding a pattern whose value outlives the variables: they borrow from it.
+    lend: bool,
+    /// The variables that borrow (parameters, pattern bindings), which nothing moves out of.
+    borrowed: Vec<String>,
     scope: Vec<String>,
     loops: Vec<Lp>,
     tyenv: Vec<(String, Ty)>,
@@ -1310,6 +1314,19 @@ impl<'a> Gen<'a> {
         self.info.ann.res.get(&id)
     }
 
+    /// Can the variables of an arm borrow from a value that a variable holds? Not if the arm can
+    /// change or give away a variable.
+    fn keeps_still(&self, a: &Arm) -> bool {
+        let mut moved = false;
+        for e in a.guard.iter().chain([&a.body]) {
+            if self.has_mut(e) {
+                return false;
+            }
+            mizan_syntax::ast::visit(e, &mut |x| moved |= self.own_res().moves.contains(&x.id));
+        }
+        !moved
+    }
+
     fn has_mut(&self, e: &Expr) -> bool {
         self.info.ann.has_mut(e)
     }
@@ -1608,7 +1625,9 @@ impl<'a> Gen<'a> {
             } else if r == Rep::P {
                 let s = self.tmpv();
                 self.copy(&format!("%a{i}"), &s);
-                if !mizan_codegen_c::borrows_param(d, p) {
+                if mizan_codegen_c::borrows_param(d, p) {
+                    self.fx.borrowed.push(s.clone());
+                } else {
                     self.fx.owned.push(s.clone());
                 }
                 if p.sink && self.own_res().owner_params.contains(&p.span) {
@@ -1927,6 +1946,12 @@ impl<'a> Gen<'a> {
             let r = self.ins(&format!("call {} @{cname}({})", sig.ret.ll(), args.join(", ")));
             let v = val_of(sig.ret, r);
             self.store_boxed(&out, &v);
+        }
+        for (j, p) in d.params.iter().enumerate() {
+            if mizan_codegen_c::borrows_param(d, p) {
+                let aj = self.ins(&format!("getelementptr inbounds %V, ptr %a, i64 {j}"));
+                self.emit(&format!("call void @mzl_drop(ptr {aj})"));
+            }
         }
         self.ret_v_abi(&out);
         self.func_text(&format!("define internal {{i64, i64}} @{tr}(ptr %self, ptr %a, ptr %site)"));
@@ -2323,6 +2348,8 @@ impl<'a> Gen<'a> {
                     _ => None,
                 };
                 self.for_loop(iter, pair.is_some(), &mut |g, x| {
+                    // The loop holds what it walks over, so its variables can borrow.
+                    g.fx.lend = true;
                     match (pair, &x) {
                         (Some(ps), Elem::Entry(k, v)) => {
                             g.bind_pat(&ps[0], k);
@@ -2330,6 +2357,7 @@ impl<'a> Gen<'a> {
                         }
                         (_, Elem::Val(x) | Elem::Entry(x, _)) => g.bind_pat(pat, x),
                     }
+                    g.fx.lend = false;
                     let v = g.expr(body);
                     g.rel(&v);
                 });
@@ -2877,7 +2905,7 @@ impl<'a> Gen<'a> {
             }
         }
         if let Some(s) = self.lookup(n) {
-            if s.rep == Rep::P && self.own_res().moves.contains(&e.id) {
+            if s.rep == Rep::P && self.own_res().moves.contains(&e.id) && !self.fx.borrowed.contains(&s.ptr) {
                 // A resource moves out: the slot holds Unit from here on (docs/resources.md).
                 let t = self.tmpv();
                 self.copy(&s.ptr, &t);
@@ -3069,6 +3097,14 @@ impl<'a> Gen<'a> {
             PatKind::Bind(n) => {
                 let rep = self.rep_pat(p).unwrap_or(Rep::P);
                 if rep == Rep::P {
+                    if self.fx.lend && !self.own_res().owners.contains(&p.id) {
+                        let l = Slot { ptr: self.tmpv(), rep: Rep::P };
+                        let from = self.bref(src);
+                        self.copy(&from, &l.ptr);
+                        self.fx.borrowed.push(l.ptr.clone());
+                        self.fx.env.push((n.clone(), l));
+                        return;
+                    }
                     let l = self.new_local(n, Rep::P);
                     self.drop_p(&l.ptr);
                     self.dup_into(&l.ptr, src);
@@ -3178,6 +3214,7 @@ impl<'a> Gen<'a> {
     fn match_expr(&mut self, e: &'a Expr, scrut: &'a Expr, arms: &'a [Arm]) -> Val {
         let s = self.expr(scrut);
         let mut sp = self.bref(&s);
+        // A temporary scrutinee is held for the whole match, where nothing can change it.
         let owned = matches!(s, Val::P(_, K::Own));
         if owned {
             // Released at the end of the match, or later when a jump leaves the arm.
@@ -3195,7 +3232,9 @@ impl<'a> Gen<'a> {
             self.pat_test(&arm.pat, &sp, &next);
             let (mark, smark) = (self.fx.env.len(), self.fx.scope.len());
             self.rs_push(RK::Block);
+            self.fx.lend = owned || self.keeps_still(arm);
             self.bind_pat(&arm.pat, &Val::P(sp.clone(), K::Bor));
+            self.fx.lend = false;
             if let Some(g) = &arm.guard {
                 let gv = self.expr(g);
                 let tg = self.truth(&gv);
@@ -3904,7 +3943,7 @@ impl<'a> Gen<'a> {
                     argv.push(format!("ptr {t}"));
                     after.push(t);
                 }
-                (false, Some(ArgSlot::Val(v))) if mizan_codegen_c::borrows_param(d, p) => {
+                (false, Some(ArgSlot::Val(v))) if rep == Rep::P && mizan_codegen_c::borrows_param(d, p) => {
                     let a = self.bref(&v);
                     argv.push(format!("ptr {a}"));
                     lent.push(v);
