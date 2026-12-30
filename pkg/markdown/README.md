@@ -2,7 +2,7 @@
 
 [CommonMark](https://spec.commonmark.org/0.31.2/) to HTML, with tables, strikethrough and task lists.
 
-```mizan
+```mizan fragment
 import markdown.html.{Markdown, MarkdownOptions}
 
 let page = Markdown.to_html(comment)                       // safe for untrusted text

@@ -45,7 +45,7 @@ Errors are `JwtError` with `code()` (`jwt.expired`, `jwt.signature`, ...) and `m
 
 ## Public keys
 
-```mizan
+```mizan fragment
 let keys = JwtKeySet.from_jwks(jwks_text)?           // or JwtKeySet.new().with_key(k, kid: None)
 let claims = JwtVerifier.public(RS256, keys: keys).with_audience("api").verify(token, now: now)?
 ```

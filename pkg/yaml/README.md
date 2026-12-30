@@ -7,7 +7,7 @@ YAML 1.2 with the core schema: a value type, a parser for document streams and a
 yaml = { git = "https://...", rev = "<commit>", dir = "pkg/yaml" }
 ```
 
-```mizan
+```mizan fragment
 import yaml.codec.{Yaml, YamlLimits}
 
 let config = Yaml.parse("port: 8080\nenabled: no\n")?

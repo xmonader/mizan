@@ -14,7 +14,7 @@ verified. There is no mode that encrypts without verifying.
 
 ## Connecting
 
-```mizan
+```mizan fragment
 let config = PgConfig.parse("postgres://app:secret@127.0.0.1:5432/shop")?
 var db = PgConnection.open(sys.net, random: sys.random, config: config)?
 let rows = db.query("SELECT id, name FROM items WHERE price < $1", params: [100.to_sql()])?
@@ -45,7 +45,7 @@ machine) sends PostgreSQL's `SSLRequest` and verifies the server as `verify-full
 the certificate must chain to a trusted CA and name the host of the configuration. For a private
 CA, give its certificate:
 
-```mizan
+```mizan fragment
 let ca = files.read_text(Path.from("/etc/myapp/db-ca.pem"))?
 let config = PgConfig.parse(url)?.with_ca_pem(ca)
 ```
@@ -58,7 +58,7 @@ built with OpenSSL 1.1.1 or later. SCRAM channel binding is not used.
 
 ## Large results
 
-```mizan
+```mizan fragment
 db.start_stream("SELECT * FROM events", params: [], batch: 1000)?
 while true {
   match db.next_batch()? {
@@ -72,7 +72,7 @@ while true {
 
 ## Pool (`postgres.pool`)
 
-```mizan
+```mizan fragment
 let pool = PgPool.new(sys.net, random: sys.random, config: config, size: 8)
 
 var lease = pool.acquire()?

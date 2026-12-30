@@ -13,7 +13,7 @@ next to the code and the compiler's prover checks the code against it.
 
 This is the only function in the service that changes a balance (`src/core/books.mz`):
 
-```mizan
+```mizan fragment
 fn post(inout xs: List[Account], from: Int, to: Int, money: Int, dheld: Int)
   requires can_post(xs, from: from, to: to, money: money, dheld: dheld)
   requires -MAX_MONEY <= dheld and dheld <= MAX_MONEY
@@ -36,7 +36,7 @@ service runs: it has already been shown for all inputs.
 
 Delete the overdraft check, the one line
 
-```mizan
+```mizan fragment
 if source.balance - money - (source.held + dheld) < -source.limit { return Some(InsufficientFunds) }
 ```
 

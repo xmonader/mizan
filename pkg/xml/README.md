@@ -2,7 +2,7 @@
 
 XML 1.0 with namespaces: a pull parser, a tree and a writer.
 
-```mizan
+```mizan fragment
 import xml.doc.{XmlElement, XmlReader, XmlEvent, XmlLimits}
 
 let feed = XmlElement.parse(text)?

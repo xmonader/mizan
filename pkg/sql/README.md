@@ -29,7 +29,7 @@ each `Result[_, SqlError]`, and `opt_...` for columns that can be NULL. `get(nam
 A `Database` has `execute(statement, params:)` (rows changed), `query`, `query_one` and
 `query_opt`. Parameters are written `$1`, `$2`, ... Nothing here builds SQL from strings.
 
-```mizan
+```mizan fragment
 let row = db.query_one("SELECT name FROM users WHERE id = $1", params: [id.to_sql()])?
 let name = row.text("name")?
 ```
@@ -38,14 +38,14 @@ let name = row.text("name")?
 
 The work of a transaction is a function of the connection:
 
-```mizan
+```mizan fragment
 transact(inout db, work: fn(inout c) => c.execute("DELETE FROM sessions", params: []))?
 ```
 
 `transact_with` takes an `Isolation`. The work can also be a record that implements
 `Transaction`, which `retrying_transaction` needs:
 
-```mizan
+```mizan fragment
 record Transfer { from: Int, to: Int, amount: Int }
 
 impl Transaction for Transfer {
@@ -70,7 +70,7 @@ serialization failure or a deadlock.
 
 ## Migrations
 
-```mizan
+```mizan fragment
 let steps = [Migration(version: 1, name: "users", statements: ["CREATE TABLE users (...)"])]
 let ran = migrate(inout db, migrations: steps)?
 ```

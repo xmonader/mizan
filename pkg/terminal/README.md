@@ -2,7 +2,7 @@
 
 Colours, tables, progress bars and spinners, and the cleaning of untrusted text.
 
-```mizan
+```mizan fragment
 import terminal.text.{Columns, strip}
 import terminal.style.{Style, Color, Terminal}
 import terminal.table.{Table, Align, Border}

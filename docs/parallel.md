@@ -238,7 +238,7 @@ nothing more.
 
 ## `s.par_map(xs, f)`
 
-```mizan
+```mizan fragment
 fn mix(x: Int) -> Int { ... }   // pure CPU work
 
 let ys = scope(deadline: 5.seconds) { s =>

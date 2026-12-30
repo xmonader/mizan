@@ -38,7 +38,7 @@ fn main(sys: System) {
 
 In a `test` block use `check`, which only returns a value:
 
-```mizan
+```mizan fragment
 let out = check(Gens.any_int(), holds: fn(n) => expect(n == n, what: "eq"), seed: 7, trials: 100)
 assert out.failure.is_none()
 ```

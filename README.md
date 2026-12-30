@@ -72,7 +72,7 @@ returning `Err`.
 
 ## A tour
 
-```mizan
+```mizan run
 module tour
 
 type Percent = Int range 0..=100 // checked at compile time for literals
@@ -251,7 +251,7 @@ with `module a.b.c` (M0112). The entry point is `src/main.mz` (`module main`, wi
 every module of a project is checked. A library has no `src/main.mz`: it is checked, tested and proved like any
 project and used as a dependency, but not run or built.
 
-```mizan
+```mizan fragment
 module shop.store
 
 import shop.model.{Item, Order}       // explicit names, no globs; only `pub` items (M0110)
@@ -296,7 +296,7 @@ that the repository's own files are formatted.
 
 ## Channels and `select`
 
-```mizan
+```mizan run
 module main
 
 fn main(sys: System) -> Unit {

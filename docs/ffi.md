@@ -3,7 +3,7 @@
 Mizan calls C through `foreign` blocks in trusted modules, and C calls Mizan through
 `@export("C")`. The rules follow the FFI section of [DESIGN.md](DESIGN.md).
 
-```mizan
+```mizan fragment
 @trusted
 module cffi
 

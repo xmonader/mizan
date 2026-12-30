@@ -42,7 +42,7 @@ uses = ["Out"]
 Inside a package, modules import each other as before (`import model.{Item}`). From a depending
 package, module `m` of dependency `geo` is `geo.m`:
 
-```mizan
+```mizan fragment
 module main
 
 import geo.shapes.{Rect, area}

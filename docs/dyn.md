@@ -4,7 +4,7 @@
 of the trait's methods on it are dispatched dynamically. Everything else about generics stays
 static (monomorphized); `dyn` is the explicit opt-in to dynamic dispatch.
 
-```mizan
+```mizan fragment
 trait Shape {
   fn area(self) -> Float64
   fn name(self) -> String = "shape"

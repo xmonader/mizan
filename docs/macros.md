@@ -5,7 +5,7 @@ syntax. Every use is marked: `name!(...)`, `name! { ... }` or `@name(...)` befor
 reader always knows where code is generated. `mizan expand <file|project>` prints the program
 after expansion.
 
-```mizan
+```mizan fragment
 macro fn retry(times: Expr, body: Expr) -> Expr {
   quote {
     {
@@ -86,7 +86,7 @@ break). `*` allows zero repetitions, `+` needs at least one.
 - `${expr}` inside a repetition sees the current elements of the repeated variables.
 - `$(` not followed by `*`, `+` or a separator and one of them is M1102.
 
-```mizan
+```mizan fragment
 macro fn list_of(args: Tokens) -> Expr {
   var c = cursor(args)
   var xs: List[Code] = []
@@ -102,7 +102,7 @@ let v = list_of!(1, 2, 3)   // [1, 2, 3]
 
 A match-arm generator (tests/conformance/231_macro_match_arms.mz):
 
-```mizan
+```mizan fragment
 macro fn lookup(x: Expr, default: Expr, table: Tokens) -> Expr {
   // ... fill keys and vals from the table with a cursor ...
   quote {
@@ -163,7 +163,7 @@ before a module's macros are expanded, so an imported macro is used like a local
 
 A block DSL (tests/macros/04_routes_dsl.mz):
 
-```mizan
+```mizan fragment
 macro fn routes(body: Tokens) -> Expr {
   var c = cursor(body)
   var rows: List[Code] = []
@@ -218,7 +218,7 @@ Free names a quote refers to (functions, types, fields, labels) are left alone.
 
 `unhygienic(code)` opts names out, for anaphoric macros:
 
-```mizan
+```mizan fragment
 macro fn if_some(opt: Expr, then: Expr) -> Expr {
   let it = unhygienic(ident("it"))
   quote {

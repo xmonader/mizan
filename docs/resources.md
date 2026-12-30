@@ -53,7 +53,7 @@ with a note giving the first reason the body failed (for example a `T` used afte
 borrowed `T` parameter returned, `xs[i]` on a `List[T]`, a built-in that copies, a closure over a
 `T`, a `Map[K, T]`).
 
-```mizan
+```mizan fragment
 fn id[T](sink x: T) -> T = x                    // id(handle) is accepted: x moves once
 fn wrap[T](sink x: T) -> Option[T] = Some(x)    // accepted
 fn twice[T](sink x: T) -> List[T] = [x, x]      // twice(handle) is M0486; twice(1) is fine

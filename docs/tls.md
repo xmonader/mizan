@@ -140,7 +140,7 @@ nothing more before upgrading; do not discard the error and carry on.
 
 ### Errors
 
-```mizan
+```mizan fragment
 pub enum TlsError {
   TlsNet(error: NetError)                          // tls.net
   TlsCertificate(kind: String, detail: String)     // tls.certificate

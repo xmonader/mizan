@@ -2,7 +2,7 @@
 
 Zip archives in memory: reading (stored and deflate, ZIP64), writing and safe extraction.
 
-```mizan
+```mizan fragment
 import zip.archive.{ZipArchive, ZipWriter, ZipLimits}
 
 var w = ZipWriter.new()

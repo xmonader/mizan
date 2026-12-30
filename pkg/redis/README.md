@@ -55,7 +55,7 @@ fn run(net: Net, out: Out) -> Result[Unit, RedisError] {
 `rediss://` for TLS with the system's trust store. `@ : / %` in a password are percent-encoded.
 `Redis.connect(net, config:)` takes a `RedisConfig`:
 
-```mizan
+```mizan fragment
 let config = RedisConfig.new("10.0.0.5") with { password: Some(Secret.new(secret)), timeout: 2.seconds, protocol: 3 }
 // A private certificate authority:
 let tls = config with { tls: Some(TlsClientConfig.trusting(ca_pem)) }
@@ -85,7 +85,7 @@ key that is not text use `command`.
 `ReplyError` in its place. `exec(p)` runs them between `MULTI` and `EXEC`, and returns `None` when
 a key given to `watch` changed:
 
-```mizan
+```mizan fragment
 while true {
   r.watch(["balance"])?
   let old = Int.parse(r.get_text("balance")?.or("0")).or(0)
@@ -97,7 +97,7 @@ while true {
 
 ## Publish and subscribe
 
-```mizan
+```mizan fragment
 var sub = RedisSubscriber.new(Redis.open(net, url: url)?)   // the connection moves in
 sub.subscribe(["news"])?                                    // returns when confirmed
 match sub.next(5.seconds)? {
@@ -110,7 +110,7 @@ Publish with `publish` on another connection.
 
 ## Pool
 
-```mizan
+```mizan fragment
 let pool = RedisPool.new(net, config: config, size: 8)
 // in any task:
 var c = pool.get()?

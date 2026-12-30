@@ -43,7 +43,7 @@ Braces delimit blocks, newlines end statements, and indentation means nothing. A
 
 ### Hello world
 
-```mizan
+```mizan run
 module hello
 
 fn main(sys: System) -> Unit {
@@ -55,7 +55,7 @@ fn main(sys: System) -> Unit {
 
 ### Bindings and functions
 
-```mizan
+```mizan fragment
 let rate = 0.07            // immutable
 var total: Decimal = 0     // mutable, local only
 
@@ -80,7 +80,7 @@ Public functions must declare parameter and return types. Local bindings and lam
 
 ### Records and enums
 
-```mizan
+```mizan fragment
 record Point {
   x: Float64
   y: Float64
@@ -98,7 +98,7 @@ let q = p with { y: 5.0 }             // copy with one field changed
 
 ### Pattern matching
 
-```mizan
+```mizan fragment
 fn area(s: Shape) -> Float64 {
   match s {
     Circle(radius: r, ..) => Float64.pi * r * r
@@ -121,7 +121,7 @@ Matches must be exhaustive and every arm must be reachable; both are compile err
 
 ### Range, distinct and refinement types (the Ada part)
 
-```mizan
+```mizan fragment
 type Percent = Int range 0..=100
 type Port = UInt16 range 1..=65535
 type Meters = distinct Float64          // no mixing with Feet or raw Float64
@@ -153,7 +153,7 @@ A refined value widens to its base type for free. Narrowing happens only through
 
 ### Errors
 
-```mizan
+```mizan fragment
 enum ConfigError {
   Missing(path: Path)
   Invalid(line: Nat, reason: String)
@@ -169,7 +169,7 @@ fn load_config(fs: Fs.Read, path: Path) -> Result[Config, ConfigError] {
 
 ### Traits and generics
 
-```mizan
+```mizan fragment
 trait Show {
   fn show(self) -> String
 }
@@ -194,7 +194,7 @@ Laws are part of the trait. `mizan test` checks them by property testing for eve
 
 ### Collections, closures and pipelines
 
-```mizan
+```mizan fragment
 let adults = people
   |> filter(fn(p) => p.age >= 18)
   |> map(fn(p) => p.name)
@@ -208,7 +208,7 @@ for word in words {
 
 ### Modules
 
-```mizan
+```mizan fragment
 module billing.invoice
 
 import std.time.{Date, Clock}
@@ -223,7 +223,7 @@ One file is one module. Imports are explicit names only; there are no glob impor
 
 ### Loops with invariants
 
-```mizan
+```mizan fragment
 fn sum(xs: Array[Int]) -> Int
   requires xs.len() <= 1_000_000
   requires forall i in xs.indices { xs[i].abs() <= 1_000_000 }
@@ -244,7 +244,7 @@ fn sum(xs: Array[Int]) -> Int
 
 ### Concurrency (details in its own section)
 
-```mizan
+```mizan fragment
 fn fetch_all(net: Net, urls: List[Url]) -> Result[List[Page], FetchError] {
   scope(deadline: 10.seconds) { s =>
     s.map(urls, fn(u) => net.get(u))     // runs in parallel, joins before scope exits
@@ -264,7 +264,7 @@ actor RateLimiter {
 
 ### Syntax extension
 
-```mizan
+```mizan fragment
 let users = sql! { SELECT id, name FROM users WHERE age > ${min_age} }
 
 let app = routes! {
@@ -396,7 +396,7 @@ Mizan uses mutable value semantics: assignment and argument passing behave as co
 
 Effects are tracked by capability values, not by an effect-row system. A function can perform an effect only if it holds a capability for it, so the signature is the effect annotation.
 
-```mizan
+```mizan fragment
 fn pure_score(r: Review) -> Score                         // pure, deterministic
 fn log_score(log: Logger, r: Review) -> Score             // can write logs, nothing else
 fn fetch_review(net: Net.Client, id: ReviewId) -> Result[Review, NetError]
@@ -418,7 +418,7 @@ Mizan has three concurrency primitives: structured task scopes, actors and bound
 
 ### Structured scopes
 
-```mizan
+```mizan fragment
 fn build_report(db: Db, net: Net.Client) -> Result[Report, ReportError] {
   scope(deadline: 5.seconds) { s =>
     let users = s.spawn(fn() => db.load_users())
@@ -438,7 +438,7 @@ fn build_report(db: Db, net: Net.Client) -> Result[Report, ReportError] {
 
 ### Actors
 
-```mizan
+```mizan fragment
 actor Inventory {
   var stock: Map[Sku, Nat] = Map.empty()
 
@@ -466,7 +466,7 @@ let r = inv.ask(reserve(sku: a, qty: 3))?          // from a task: waits, bounde
 
 ### Channels
 
-```mizan
+```mizan fragment
 let (jobs_tx, jobs_rx) = channel[Job](capacity: 128)
 
 select {
@@ -520,7 +520,7 @@ Release builds keep run-time checks in Checked modules. Turning them off is a se
 
 **Specification language**
 
-```mizan
+```mizan fragment
 fn binary_search(xs: Array[Int], key: Int) -> Option[Index]
   requires is_sorted(xs)
   ensures match result {
@@ -589,7 +589,7 @@ Macros are compile-time Mizan functions over typed syntax trees. They extend the
 
 **Defining one**
 
-```mizan
+```mizan fragment
 macro fn assert_eq(a: Expr, b: Expr) -> Expr {
   quote {
     let l = $a
@@ -631,7 +631,7 @@ Block macros that define a small language declare a grammar with `std.syntax`, a
 
 Foreign code is allowed only in packages marked `trusted = true` in `mizan.toml`, and every foreign function must carry a contract that is assumed by the verifier and checked at run time.
 
-```mizan
+```mizan fragment
 @trusted
 module sqlite.raw
 

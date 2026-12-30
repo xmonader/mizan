@@ -3,7 +3,7 @@
 Tar archives in memory: reading ustar, pax and GNU long names, writing, `.tar.gz` through
 `std.compress`, and safe extraction.
 
-```mizan
+```mizan fragment
 import tar.archive.{TarArchive, TarWriter, TarLimits}
 
 var w = TarWriter.new()
