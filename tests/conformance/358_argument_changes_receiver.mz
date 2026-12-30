@@ -1,0 +1,26 @@
+// An argument may not change what the call around it changes: the receiver is named first, so
+// whether it is read before or after the argument would not show. The fix is a `let`.
+// expect-error: M0208
+// expect-error: M0208
+module main
+
+record Strings {
+  all: List[String]
+}
+
+impl Strings {
+  fn intern(inout self, s: String) -> Int {
+    self.all.push(s)
+    self.all.len() - 1
+  }
+  fn compound(inout self, name: Int) {
+    self.all.push("compound ${name}")
+  }
+}
+
+fn main() {
+  var s = Strings(all: [])
+  s.compound(s.intern("f"))
+  var xs = [1, 2]
+  xs.push(xs.pop().or(0))
+}

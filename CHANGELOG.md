@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- M0208 for an argument that changes what the call changes names the call to bind with `let`.
 - `old(x.len())` and other scalar `old(...)`s that cannot panic are computed at entry, without
   copying `x`: such a postcondition no longer makes a loop of calls quadratic.
 - Default values: `fn f(a: Int, sep: String = ",")` and `record R { n: Int = 3 }`. A default value is a
