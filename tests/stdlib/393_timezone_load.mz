@@ -1,0 +1,111 @@
+// expect-output: Asia/Kolkata 1970-01-01T05:30:00+05:30
+// expect-output: Kolkata 1970-01-01T05:30:00+05:30
+// expect-output: cannot read time zone `Asia/Nowhere`: Asia/Nowhere: not found
+// expect-output: `Asia` is a directory, not a time zone
+// expect-output: `` is not a time zone name
+// expect-output: `../secret` is not a time zone name
+// expect-output: `/etc/passwd` is not a time zone name
+// expect-output: `Asia/../secret` is not a time zone name
+// expect-output: `a//b` is not a time zone name
+// expect-output: `.hidden` is not a time zone name
+// expect-output: `Asia/Kol kata` is not a time zone name
+// expect-output: `a\b` is not a time zone name
+// expect-output: not a TZif file
+// expect-output: `huge` is too large to be a time zone file
+// expect-output: `../secret` is not a time zone name
+// expect-output: true
+// expect-output: true
+// expect-output: TZif version 1 is not supported
+// std.timezone: loading from a directory, names that are refused, and damaged files.
+import std.timezone.{Timezone, TzError}
+import std.time.{Instant}
+import std.fs.{Fs, FsRead, Path}
+import std.encoding.{Hex}
+
+fn show(sys: System, r: Result[Timezone, TzError]) {
+  match r {
+    Ok(z) => sys.out.print_line("${z.name} ${z.at(Instant(unix_millis: 0)).format_iso()}")
+    Err(e) => sys.out.print_line(e.message)
+  }
+}
+
+fn put(sys: System, fs: Fs, path: String, data: Bytes) {
+  match fs.write_bytes(Path.from(path), data) {
+    Ok(_) => ()
+    Err(e) => sys.out.print_line(e.message())
+  }
+}
+
+fn main(sys: System) -> Result[Unit, String] {
+  // `zic -b slim` output for Asia/Kolkata.
+  let data = match Hex.decode(
+    "545a69663200000000000000000000000000000000000000000000000000000000000000000000010000000100000000000000545a696632000000000000000000000000000000000000000000000000000000000000070000000500000016ffffffff26ba1828ffffffff43e7eb30ffffffff879dbcbaffffffffcadb8c28ffffffffcc057118ffffffffcc9532a8ffffffffd274129801020304030403000052d80000000052d0000400004b46000800004d58000c00005b6801104c4d5400484d54004d4d5400495354002b30363330000a4953542d353a33300a",
+  ) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let fs = Fs.fake()
+  for dir in ["usr/share/zoneinfo/Asia", "mine"] {
+    match fs.create_dir_all(Path.from(dir)) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message())
+    }
+  }
+  put(sys, fs: fs, path: "usr/share/zoneinfo/Asia/Kolkata", data: data)
+  put(sys, fs: fs, path: "mine/Kolkata", data: data)
+  put(sys, fs: fs, path: "secret", data: data)
+  put(
+    sys,
+    fs: fs,
+    path: "mine/text",
+    data: Bytes.from_text("not a zone, but longer than a header of forty-four bytes"),
+  )
+  put(sys, fs: fs, path: "mine/huge", data: Bytes.zeros(2000000))
+  let read = fs.read_only()
+  show(sys, r: Timezone.load(read, name: "Asia/Kolkata"))
+  let mine = read.under(Path.from("mine"))
+  show(sys, r: Timezone.load_under(mine, name: "Kolkata"))
+  for name in [
+    "Asia/Nowhere",
+    "Asia",
+    "",
+    "../secret",
+    "/etc/passwd",
+    "Asia/../secret",
+    "a//b",
+    ".hidden",
+    "Asia/Kol kata",
+    "a\\b",
+  ] {
+    show(sys, r: Timezone.load(read, name: name))
+  }
+  for name in ["text", "huge", "../secret"] {
+    show(sys, r: Timezone.load_under(mine, name: name))
+  }
+  // Every cut of the file is an error, and no damaged byte makes reading it panic.
+  var cut = 0
+  for n in 0..<data.len() {
+    match Timezone.parse("cut", data: data.take(n)) {
+      Ok(_) => ()
+      Err(_) => { cut += 1 }
+    }
+  }
+  sys.out.print_line("${cut == data.len()}")
+  var tried = 0
+  for i in 0..<data.len() {
+    for v in [0, 1, 127, 128, 255] {
+      var bad = data
+      bad[i] = v
+      match Timezone.parse("bad", data: bad) {
+        Ok(z) => { let _o = z.offset_at(Instant(unix_millis: 0)) }
+        Err(_) => ()
+      }
+      tried += 1
+    }
+  }
+  sys.out.print_line("${tried == 5 * data.len()}")
+  var version1 = data
+  version1[4] = 0
+  show(sys, r: Timezone.parse("old", data: version1))
+  Ok(())
+}

@@ -1,0 +1,107 @@
+// expect-output: IST-5:30: 19800/IST 19800/IST 19800/IST 19800/IST 19800/IST 19800/IST 19800/IST 19800/IST 19800/IST 19800/IST
+// expect-output: <-03>3: -10800/-03 -10800/-03 -10800/-03 -10800/-03 -10800/-03 -10800/-03 -10800/-03 -10800/-03 -10800/-03 -10800/-03
+// expect-output: <+1245>-12:45<+1345>,M9.5.0/2:45,M4.1.0/3:45: 49500/+1345 49500/+1345 49500/+1345 49500/+1345 49500/+1345 49500/+1345 45900/+1245 49500/+1345 49500/+1345 49500/+1345
+// expect-output: IST-1GMT0,M10.5.0,M3.5.0/1: 0/GMT 0/GMT 0/GMT 0/GMT 0/GMT 0/GMT 3600/IST 0/GMT 0/GMT 0/GMT
+// expect-output: XST3XDT,J60,J300/1:30:15: -10800/XST -10800/XST -10800/XST -7200/XDT -7200/XDT -7200/XDT -7200/XDT -10800/XST -10800/XST -10800/XST
+// expect-output: XST3XDT,59,300/25: -10800/XST -10800/XST -7200/XDT -7200/XDT -7200/XDT -7200/XDT -7200/XDT -7200/XDT -7200/XDT -10800/XST
+// expect-output: EST5EDT,0/0,J365/25: -14400/EDT -14400/EDT -14400/EDT -14400/EDT -14400/EDT -14400/EDT -14400/EDT -14400/EDT -14400/EDT -14400/EDT
+// expect-output: <+01>-1<+00>0,M3.5.0/-1,M10.5.0/167: 3600/+01 3600/+01 3600/+01 3600/+01 3600/+01 3600/+01 0/+00 0/+00 0/+00 3600/+01
+// expect-output: AAA+3BBB+1:30,M1.1.1/0,M12.5.6: -10800/AAA -5400/BBB -5400/BBB -5400/BBB -5400/BBB -5400/BBB -5400/BBB -5400/BBB -5400/BBB -10800/AAA
+// expect-output: [] ok UTC
+// expect-output: the TZif footer `X` is not a time zone rule
+// expect-output: the TZif footer `EST` is not a time zone rule
+// expect-output: the TZif footer `EST25` is not a time zone rule
+// expect-output: the TZif footer `EST5EDT` is not a time zone rule
+// expect-output: the TZif footer `EST5EDT,M3.2.0` is not a time zone rule
+// expect-output: the TZif footer `EST5EDT,M13.1.0,M11.1.0` is not a time zone rule
+// expect-output: the TZif footer `EST5EDT,J0,J1` is not a time zone rule
+// expect-output: the TZif footer `EST5EDT,M3.6.0,M11.1.0` is not a time zone rule
+// expect-output: the TZif footer `EST5EDT,M3.2.0,M11.1.0x` is not a time zone rule
+// expect-output: the TZif footer `EST5:60` is not a time zone rule
+// expect-output: the TZif footer `<ab>1` is not a time zone rule
+// std.timezone: the forms of the POSIX rule in a TZif footer. The expected values are those of
+// Python's zoneinfo on the same bytes.
+import std.timezone.{Timezone}
+import std.time.{Instant, DateTime}
+
+// A TZif file with no transitions: every instant follows the rule in the footer.
+fn tzif(footer: String) -> Bytes {
+  var block = Bytes.from_text("TZif2")
+  block.append(Bytes.zeros(15))
+  // isut, isstd, leap, time, type and character counts.
+  for n in [0, 0, 0, 0, 1, 4] {
+    block.push_u32_be(n)
+  }
+  block.append(Bytes.zeros(6))
+  block.append(Bytes.from_text("UTC"))
+  block.push(0)
+  var data = block
+  data.append(block)
+  data.append(Bytes.from_text("\n" + footer + "\n"))
+  data
+}
+
+fn main(sys: System) -> Unit {
+  let rules = [
+    "IST-5:30",
+    "<-03>3",
+    "<+1245>-12:45<+1345>,M9.5.0/2:45,M4.1.0/3:45",
+    "IST-1GMT0,M10.5.0,M3.5.0/1",
+    "XST3XDT,J60,J300/1:30:15",
+    "XST3XDT,59,300/25",
+    "EST5EDT,0/0,J365/25",
+    "<+01>-1<+00>0,M3.5.0/-1,M10.5.0/167",
+    "AAA+3BBB+1:30,M1.1.1/0,M12.5.6",
+  ]
+  let instants = [
+    "2023-12-31T23:59:59Z",
+    "2024-01-01T04:00:00Z",
+    "2024-02-29T12:00:00Z",
+    "2024-03-01T12:00:00Z",
+    "2024-03-30T12:00:00Z",
+    "2025-03-01T12:00:00Z",
+    "2025-07-01T00:00:00Z",
+    "2025-10-27T04:30:00Z",
+    "2025-10-27T04:30:30Z",
+    "2025-12-31T12:00:00Z",
+  ]
+  for rule in rules {
+    match Timezone.parse("test", data: tzif(rule)) {
+      Ok(z) => {
+        var out: List[String] = []
+        for text in instants {
+          match DateTime.parse_iso(text) {
+            Ok(t) => {
+              let o = z.offset_at(t.to_instant())
+              out.push("${o.seconds}/${o.abbreviation}")
+            }
+            Err(e) => sys.out.print_line(e)
+          }
+        }
+        sys.out.print_line("${rule}: ${out.join(" ")}")
+      }
+      Err(e) => sys.out.print_line(e.message)
+    }
+  }
+  for rule in [
+    "",
+    "X",
+    "EST",
+    "EST25",
+    "EST5EDT",
+    "EST5EDT,M3.2.0",
+    "EST5EDT,M13.1.0,M11.1.0",
+    "EST5EDT,J0,J1",
+    "EST5EDT,M3.6.0,M11.1.0",
+    "EST5EDT,M3.2.0,M11.1.0x",
+    "EST5:60",
+    "<ab>1",
+  ] {
+    match Timezone.parse("test", data: tzif(rule)) {
+      Ok(z) => sys.out.print_line(
+        "[${rule}] ok ${z.offset_at(Instant(unix_millis: 0)).abbreviation}",
+      )
+      Err(e) => sys.out.print_line(e.message)
+    }
+  }
+}

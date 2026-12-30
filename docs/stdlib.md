@@ -911,3 +911,53 @@ fn main(sys: System) -> Unit {
   }
 }
 ```
+
+## std.timezone (*Mizan*, both backends)
+
+Time zones from TZif files (RFC 9636, version 2 and later), with the POSIX rule in the footer for
+times after the last listed change. Instants are `std.time`'s `Instant`; errors are `TzError { message }`.
+
+| Function | Description |
+| --- | --- |
+| `Timezone.load(fs, name:)` | `Europe/London` and so on from `/usr/share/zoneinfo`; `fs` is an `FsRead` |
+| `Timezone.load_under(fs, name:)` | the same from the directory `fs` is rooted at |
+| `Timezone.parse(name, data:)` | from the bytes of a TZif file |
+| `Timezone.utc()`, `Timezone.fixed(seconds)` | built in, no file; `fixed` is east of Greenwich when positive, within a day |
+| `z.offset_at(instant)` | `ZoneOffset { seconds, dst, abbreviation }`; `dst` is the file's flag |
+| `z.at(instant)` | `ZonedTime { instant, local, offset }` with `format_iso()` and `format(pattern)` |
+| `z.resolve(local)` | `LocalOnce(instant)`, `LocalTwice(earlier, later)` (clock set back) or `LocalSkipped(earlier, later)` (set forward); `single()`, and `compatible()` which takes the first of two and moves a skipped time forward. `local` must be a real date |
+| `TimeFormat.parse(text, pattern:)` | `ParsedTime { local, offset_seconds }`; `instant()` when the text had an offset, else resolve `local` in a zone |
+| `HttpDate.format(instant)`, `HttpDate.parse(text)` | `Sun, 06 Nov 1994 08:49:37 GMT`; parsing also takes the RFC 850 form (years 1970 to 2069) and the asctime form |
+
+A name is made of parts of letters, digits, `_ + - .` joined by `/`, no part starting with a dot, so
+it cannot leave the directory. Files over 1 MiB, version 1 files and files with leap seconds are refused.
+
+Patterns are English and copy other characters as they are:
+
+| Directive | Meaning | Parses |
+| --- | --- | --- |
+| `%Y`, `%y` | year, four digits; last two digits (read as 1970 to 2069) | yes |
+| `%m`, `%d`, `%e` | month and day, two digits; `%e` pads the day with a space | yes |
+| `%H`, `%M`, `%S` | 00-23, 00-59, 00-59 (no leap second) | yes |
+| `%f` | milliseconds, three digits (reads 1 to 9 digits and cuts) | yes |
+| `%a`, `%A`, `%b`, `%B` | `Mon`, `Monday`, `Jan`, `January`; a weekday read must fit the date | yes |
+| `%z`, `%:z` | `+0530`, `+05:30` (with seconds if any); either reads both and `Z` | yes |
+| `%Z`, `%j` | abbreviation; day of the year | no |
+| `%%` | `%` | yes |
+
+Fields a pattern does not name are those of 1970-01-01 00:00:00.
+
+```mizan
+import std.timezone.{Timezone, TimeFormat}
+
+fn main(sys: System) -> Unit {
+  match Timezone.load(sys.fs.read_only(), name: "Europe/London") {
+    Ok(zone) => match TimeFormat.parse("2026-10-25 01:30", pattern: "%Y-%m-%d %H:%M") {
+      // 01:30 happens twice that night; `compatible` takes the first.
+      Ok(p) => sys.out.print_line(zone.at(zone.resolve(p.local).compatible()).format_iso())
+      Err(e) => sys.out.print_line(e.message)
+    }
+    Err(e) => sys.out.print_line(e.message)
+  }
+}
+```

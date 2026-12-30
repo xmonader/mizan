@@ -1,0 +1,100 @@
+// expect-output: UTC 2026-01-02T03:04:05.007+00:00
+// expect-output: 2026-01-02 03:04:05.007 +0000 +00:00 UTC
+// expect-output: Fri Friday Jan January [ 2] 26 002 100%
+// expect-output: +05:30 2026-01-02T08:34:05.007+05:30
+// expect-output: 2026-01-02 08:34:05.007 +0530 +05:30 +05:30
+// expect-output: Fri Friday Jan January [ 2] 26 002 100%
+// expect-output: -09:30 2026-01-01T17:34:05.007-09:30
+// expect-output: 2026-01-01 17:34:05.007 -0930 -09:30 -09:30
+// expect-output: Thu Thursday Jan January [ 1] 26 001 100%
+// expect-output: +00:19:32 2026-01-02T03:23:37.007+00:19:32
+// expect-output: 2026-01-02 03:23:37.007 +001932 +00:19:32 +00:19:32
+// expect-output: Fri Friday Jan January [ 2] 26 002 100%
+// expect-output: unknown directive `%Q` in a date pattern
+// expect-output: unknown directive `%` in a date pattern
+// expect-output: unknown directive `%:` in a date pattern
+// expect-output: 2026-01-02T03:04:05.007Z Some(19800) Some("2026-01-01T21:34:05.007Z")
+// expect-output: 2026-01-02T03:04:05.123Z Some(0) Some("2026-01-02T03:04:05.123Z")
+// expect-output: 2026-01-02T00:00:00Z Some(-34200) Some("2026-01-02T09:30:00Z")
+// expect-output: 1999-01-02T00:00:00Z None None
+// expect-output: 2028-02-29T00:00:00Z None None
+// expect-output: day 29 is out of range
+// expect-output: month 13 is out of range
+// expect-output: the time of day is out of range
+// expect-output: the date is not on that day of the week
+// expect-output: expected a number at character 5
+// expect-output: unexpected text at character 10
+// expect-output: expected `-` at character 4
+// expect-output: expected an offset (`Z` or `+hh:mm`) at character 0
+// expect-output: the directive `%j` cannot be used to parse
+// expect-output: Fri, 02 Jan 2026 03:04:05 GMT
+// expect-output: 1994-11-06T08:49:37Z
+// expect-output: 1994-11-06T08:49:37Z
+// expect-output: 1994-11-06T08:49:37Z
+// expect-output: `Mon, 06 Nov 1994 08:49:37 GMT` is not an HTTP date: the date is not on that day of the week
+// expect-output: `Sun, 06 Nov 1994 08:49:37 UTC` is not an HTTP date: expected `G` at character 26
+// expect-output: `` is not an HTTP date: expected a name at character 0
+// std.timezone: date patterns, ISO and HTTP dates, UTC and fixed offsets. The expected values
+// are those of Python's strftime.
+import std.timezone.{Timezone, TimeFormat, HttpDate, ParsedTime}
+import std.time.{Instant}
+
+fn read(sys: System, text: String, pattern: String) {
+  match TimeFormat.parse(text, pattern: pattern) {
+    Ok(p) => sys.out.print_line(
+      "${p.local.format_iso()} ${p.offset_seconds} ${p.instant().map(fn(t) => t.format_iso())}",
+    )
+    Err(e) => sys.out.print_line(e.message)
+  }
+}
+
+fn http(sys: System, text: String) {
+  match HttpDate.parse(text) {
+    Ok(t) => sys.out.print_line(t.format_iso())
+    Err(e) => sys.out.print_line(e.message)
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let t = Instant(unix_millis: 1767323045007)
+  for z in [Timezone.utc(), Timezone.fixed(19800), Timezone.fixed(-34200), Timezone.fixed(1172)] {
+    let local = z.at(t)
+    sys.out.print_line("${z.name} ${local.format_iso()}")
+    for pattern in ["%Y-%m-%d %H:%M:%S.%f %z %:z %Z", "%a %A %b %B [%e] %y %j 100%%"] {
+      match local.format(pattern) {
+        Ok(s) => sys.out.print_line(s)
+        Err(e) => sys.out.print_line(e.message)
+      }
+    }
+  }
+  for pattern in ["%Q", "%", "%:y"] {
+    match Timezone.utc().at(t).format(pattern) {
+      Ok(s) => sys.out.print_line(s)
+      Err(e) => sys.out.print_line(e.message)
+    }
+  }
+
+  read(sys, text: "2026-01-02 03:04:05.007 +05:30", pattern: "%Y-%m-%d %H:%M:%S.%f %z")
+  read(sys, text: "2026-01-02T03:04:05.123456789Z", pattern: "%Y-%m-%dT%H:%M:%S.%f%:z")
+  read(sys, text: "-093000 friday 2 JANUARY 2026", pattern: "%z %A %e %B %Y")
+  read(sys, text: "02/01/99", pattern: "%d/%m/%y")
+  read(sys, text: "29.02.2028", pattern: "%d.%m.%Y")
+  read(sys, text: "29.02.2026", pattern: "%d.%m.%Y")
+  read(sys, text: "2026-13-01", pattern: "%Y-%m-%d")
+  read(sys, text: "24:00", pattern: "%H:%M")
+  read(sys, text: "Mon 2026-01-02", pattern: "%a %Y-%m-%d")
+  read(sys, text: "2026-1-02", pattern: "%Y-%m-%d")
+  read(sys, text: "2026-01-02x", pattern: "%Y-%m-%d")
+  read(sys, text: "2026", pattern: "%Y-%m")
+  read(sys, text: "+25:00", pattern: "%z")
+  read(sys, text: "5", pattern: "%j")
+
+  sys.out.print_line(HttpDate.format(t))
+  // The three forms of RFC 9110 section 5.6.7.
+  http(sys, text: "Sun, 06 Nov 1994 08:49:37 GMT")
+  http(sys, text: "Sunday, 06-Nov-94 08:49:37 GMT")
+  http(sys, text: "Sun Nov  6 08:49:37 1994")
+  http(sys, text: "Mon, 06 Nov 1994 08:49:37 GMT")
+  http(sys, text: "Sun, 06 Nov 1994 08:49:37 UTC")
+  http(sys, text: "")
+}
