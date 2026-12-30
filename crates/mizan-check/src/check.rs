@@ -3200,7 +3200,14 @@ impl<'a> Ck<'a> {
             return self.method(e, b, recv, name, args);
         }
         let z = self.zonk(&rt);
+        let option_like = matches!(z, Ty::Option(_) | Ty::Result(..));
+        // What Rust calls `unwrap_or`.
         self.err("M0105", e.span, format!("no method `{name}` on type `{z}`"));
+        if option_like && name == "unwrap_or" {
+            if let Some(d) = self.diags.pop() {
+                self.diags.push(d.with_note("use `.or(x)`: the value, or `x` when there is none"));
+            }
+        }
         for a in args {
             self.infer(&a.value, None);
         }

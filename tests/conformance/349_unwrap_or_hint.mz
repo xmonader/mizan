@@ -1,0 +1,8 @@
+// What Rust calls `unwrap_or` is `or`.
+// expect-error: M0105
+// expect-error: M0105
+fn main(sys: System) {
+  let a: Option[Int] = None
+  let b: Result[Int, String] = Ok(1)
+  sys.out.print_line("${a.unwrap_or(1)} ${b.unwrap_or(2)}")
+}
