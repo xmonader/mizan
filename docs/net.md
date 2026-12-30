@@ -87,6 +87,23 @@ connect, an accept, a read, a write, in the scope's body or in its tasks) panics
 deadline of 5s exceeded`, the scope's own panic. The earliest deadline of the scopes around it
 counts. A socket's `set_timeout` and `set_deadline`, when earlier, still return `NetTimeout`.
 
+## `Net.fake()`
+
+An in-memory network for tests: nothing leaves the process and no port of the machine is used.
+`listen`, `connect` and everything done with their streams work as on the real network, TLS
+with `tls_upgrade` and `upgrade` and `std.http` included, and `only` and `only_port` narrow it
+in the same way. Each `Net.fake()` is a network of its own. A connection is refused when nothing
+listens at its port for that host (a listener on `0.0.0.0` takes any host; `localhost` and
+`127.0.0.1` are one host) or when 128 connections wait to be accepted. Port 0 picks a free
+port. The `peer_addr` and `local_addr` of a stream are empty, and there is no UDP and no
+`tls_listen`. Native programs need Unix for it, as for all networking.
+
+```mizan
+let net = Net.fake()
+let listener = net.listen("127.0.0.1:80")?
+let client = net.connect("localhost:80")?
+```
+
 ## `std.http`
 
 HTTP/1.1 over `std.net` and `std.tls`, written in Mizan (`mizan-check/src/std/http.mz`).

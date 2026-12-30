@@ -244,6 +244,10 @@ impl<'a> Interp<'a> {
                 self.std.borrow_mut().roots.push((Some(store), String::new()));
                 Value::Cap(Cap::FsAt { write: true, id: self.std.borrow().roots.len() - 1 })
             }
+            "net_fake" => {
+                let policy = crate::net::Policy { fake: Some(Default::default()), ..Default::default() };
+                Value::Net(Rc::new(crate::net::NetObj::new(crate::net::Obj::Cap(policy))))
+            }
             "signals_fake" => {
                 self.std.borrow_mut().fake_signals.push(false);
                 Value::Cap(Cap::FakeSignals(self.std.borrow().fake_signals.len() - 1))

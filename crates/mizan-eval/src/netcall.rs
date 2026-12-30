@@ -8,7 +8,7 @@
 //! the task waits for in the same way.
 use super::*;
 use crate::iowait::{self, Fd};
-use crate::net::{split_addr, NetObj, Obj, Policy};
+use crate::net::{split_addr, FakeListener, NetObj, Obj, Policy};
 use crate::sched::Wait;
 use std::io::{ErrorKind, Read};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
@@ -165,6 +165,7 @@ impl<'a> Interp<'a> {
             Obj::Listener(l) | Obj::TlsListener(l, _) => l.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
             Obj::Stream(s, _) => s.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
             Obj::Udp(u, _) => u.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
+            Obj::FakeListener(l) => l.try_borrow().ok().and_then(|x| x.as_ref().map(|x| x.signal.fd())),
             Obj::Tls(..) | Obj::Cap(_) => None,
         };
         if let Some(fd) = fd {
@@ -205,7 +206,17 @@ impl<'a> Interp<'a> {
                 if !p.allows(&h, port) {
                     return Ok(Some(denied(&a, p)));
                 }
-                if m != "net_udp" {
+                if let Some(fake) = &p.fake {
+                    if m == "net_udp" {
+                        return Ok(Some(other(format!("{a}: the fake network has no UDP"))));
+                    }
+                    let made = fake.lock().unwrap_or_else(|e| e.into_inner()).listen(&h, port, backlog);
+                    match made {
+                        Ok(Some(l)) => ok(wrap(Obj::FakeListener(RefCell::new(Some(l))))),
+                        Ok(None) => other(format!("{a}: address already in use")),
+                        Err(e) => io_err(&a, &e),
+                    }
+                } else if m != "net_udp" {
                     match listen(&a, backlog) {
                         Ok(l) => {
                             let _ = l.set_nonblocking(true);
@@ -255,6 +266,11 @@ impl<'a> Interp<'a> {
                 l.borrow_mut().take();
                 Value::Unit
             }
+            (Obj::FakeListener(l), "sock_close") => {
+                self.forget_socket(o);
+                l.borrow_mut().take();
+                Value::Unit
+            }
             (Obj::Stream(s, _), "sock_close") => {
                 self.forget_socket(o);
                 s.borrow_mut().take();
@@ -265,6 +281,8 @@ impl<'a> Interp<'a> {
                 u.borrow_mut().take();
                 Value::Unit
             }
+            (Obj::FakeListener(l), "sock_local_addr") => string(l.borrow().as_ref().map(|x| x.addr()).unwrap_or_default()),
+            (Obj::FakeListener(l), "sock_port") => Value::Int(l.borrow().as_ref().map_or(0, |x| i64::from(x.port))),
             (_, "sock_local_addr" | "sock_port") => {
                 let a = match &o.obj {
                     Obj::Listener(l) => l.borrow().as_ref().and_then(|x| x.local_addr().ok()),
@@ -272,7 +290,7 @@ impl<'a> Interp<'a> {
                     Obj::Udp(u, _) => u.borrow().as_ref().and_then(|x| x.local_addr().ok()),
                     Obj::TlsListener(l, _) => l.borrow().as_ref().and_then(|x| x.local_addr().ok()),
                     Obj::Tls(c, _) => c.try_borrow().ok().and_then(|c| c.as_ref().and_then(|x| x.tcp.local_addr().ok())),
-                    Obj::Cap(_) => None,
+                    Obj::Cap(_) | Obj::FakeListener(_) => None,
                 };
                 if m == "sock_port" {
                     Value::Int(a.map_or(0, |x| i64::from(x.port())))
@@ -287,7 +305,7 @@ impl<'a> Interp<'a> {
                 }
                 Value::Unit
             }
-            (Obj::Listener(_), "tcpl_accept") => match self.accept(o, span)? {
+            (Obj::Listener(_) | Obj::FakeListener(_), "tcpl_accept") => match self.accept(o, span)? {
                 Ok(v) => ok(v),
                 Err(e) => e,
             },
@@ -374,6 +392,14 @@ impl<'a> Interp<'a> {
         if !p.allows(&h, port) {
             return Ok(Err(denied(addr, p)));
         }
+        if let Some(fake) = &p.fake {
+            let made = fake.lock().unwrap_or_else(|e| e.into_inner()).connect(&h, port);
+            return Ok(match made {
+                Ok(Some(s)) => Ok(s),
+                Ok(None) => Err(net_err("NetRefused", "target", string(addr))),
+                Err(e) => Err(io_err(addr, &e)),
+            });
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let (done, signal) = match iowait::signal() {
             Ok(x) => x,
@@ -410,7 +436,28 @@ impl<'a> Interp<'a> {
         }
     }
 
+    fn accept_fake(&mut self, l: &RefCell<Option<std::sync::Arc<FakeListener>>>, o: &NetObj, span: Span) -> Step<'a, Value<'a>> {
+        let mut p = Poll::new(o);
+        loop {
+            if p.expired() {
+                return Ok(Err(timed_out("accept")));
+            }
+            let Some(x) = l.borrow().clone() else { return Ok(Err(closed())) };
+            if let Some(s) = x.take() {
+                return Ok(Ok(stream(s)));
+            }
+            let fd = x.signal.fd();
+            drop(x);
+            if !self.io_pause("accept a TCP connection", fd, false, &mut p, span)? {
+                return Ok(Err(timed_out("accept")));
+            }
+        }
+    }
+
     fn accept(&mut self, o: &NetObj, span: Span) -> Step<'a, Value<'a>> {
+        if let Obj::FakeListener(l) = &o.obj {
+            return self.accept_fake(l, o, span);
+        }
         let Obj::Listener(l) = &o.obj else { return Ok(Err(closed())) };
         Ok(self.accept_tcp(l, o, span)?.map(stream))
     }

@@ -191,6 +191,10 @@ impl<'a> Interp<'a> {
                     Ok(c) => c,
                     Err(e) => return Ok(Some(config_err(e))),
                 };
+                if p.fake.is_some() {
+                    let e = super::netcall::other(format!("{a}: the fake network has no TLS listener; listen, then upgrade each connection"));
+                    return Ok(Some(tls_err("TlsNet", vec![("error", inner(e))])));
+                }
                 match super::netcall::listen_default(&a) {
                     Ok(l) => {
                         let _ = l.set_nonblocking(true);

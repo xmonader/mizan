@@ -1,9 +1,12 @@
 //! Sockets behind the `Net` capability (docs/net.md). A `Net` value carries a policy that
 //! `only(host)` and `only_port(p)` narrow; sockets are reference counted and closed when the
 //! last copy is dropped (or at once by `close()`).
+use crate::iowait::{self, Raise, Signal};
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 /// What a `Net` capability may reach. Hosts are compared as written (ASCII case-insensitive),
@@ -14,6 +17,130 @@ pub struct Policy {
     pub port: Option<u16>,
     /// Narrowed to two different hosts or ports: nothing is allowed.
     pub nothing: bool,
+    /// `Net.fake()`: the in-memory network that this capability reaches instead of the real one.
+    pub fake: Option<Arc<Mutex<Fake>>>,
+}
+
+/// The network of `Net.fake()`: its listeners. A connection is a connected pair of streams, so
+/// that everything done with a stream works as on the real network.
+#[derive(Default)]
+pub struct Fake {
+    listeners: Vec<Weak<FakeListener>>,
+    ports: u16,
+}
+
+impl std::fmt::Debug for Fake {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Fake")
+    }
+}
+
+/// How many connections a listener of a fake network holds that nothing has accepted yet, at
+/// most.
+const FAKE_BACKLOG: i64 = 128;
+
+pub struct FakeListener {
+    pub host: String,
+    pub port: u16,
+    room: usize,
+    queue: Mutex<VecDeque<TcpStream>>,
+    /// Raised once for each connection in the queue.
+    raise: Raise,
+    pub signal: Signal,
+}
+
+fn wild(host: &str) -> bool {
+    host == "0.0.0.0" || host == "::"
+}
+
+fn loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+/// Whether a listener on `bound` takes connections to `host`.
+fn serves(bound: &str, host: &str) -> bool {
+    wild(bound) || bound.eq_ignore_ascii_case(host) || loopback(bound) && loopback(host)
+}
+
+impl Fake {
+    fn find(&self, port: u16, takes: impl Fn(&FakeListener) -> bool) -> Option<Arc<FakeListener>> {
+        self.listeners.iter().filter_map(Weak::upgrade).find(|l| l.port == port && takes(l))
+    }
+
+    /// `None` when another listener has the address.
+    pub fn listen(&mut self, host: &str, port: u16, backlog: i64) -> std::io::Result<Option<Arc<FakeListener>>> {
+        self.listeners.retain(|l| l.strong_count() > 0);
+        let taken = |f: &Fake, p: u16| f.find(p, |l| wild(host) || serves(&l.host, host)).is_some();
+        let port = if port != 0 {
+            if taken(self, port) {
+                return Ok(None);
+            }
+            port
+        } else {
+            loop {
+                let p = 49152 + self.ports % 16000;
+                self.ports = self.ports.wrapping_add(1);
+                if !taken(self, p) {
+                    break p;
+                }
+            }
+        };
+        let (raise, signal) = iowait::signal()?;
+        let room = backlog.min(FAKE_BACKLOG) as usize;
+        let l = Arc::new(FakeListener { host: host.to_string(), port, room, queue: Mutex::default(), raise, signal });
+        self.listeners.push(Arc::downgrade(&l));
+        Ok(Some(l))
+    }
+
+    /// The client's end of a new connection; `None` when nothing listens there or its queue is
+    /// full.
+    pub fn connect(&self, host: &str, port: u16) -> std::io::Result<Option<TcpStream>> {
+        let Some(l) = self.find(port, |l| serves(&l.host, host)) else { return Ok(None) };
+        let mut q = l.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if q.len() >= l.room {
+            return Ok(None);
+        }
+        let (client, server) = stream_pair()?;
+        server.set_nonblocking(true)?;
+        q.push_back(server);
+        l.raise.raise();
+        Ok(Some(client))
+    }
+}
+
+impl FakeListener {
+    pub fn take(&self) -> Option<TcpStream> {
+        let s = self.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+        if s.is_some() {
+            self.signal.clear();
+        }
+        s
+    }
+
+    pub fn addr(&self) -> String {
+        match self.host.contains(':') {
+            true => format!("[{}]:{}", self.host, self.port),
+            false => format!("{}:{}", self.host, self.port),
+        }
+    }
+}
+
+/// Two connected streams that no network is involved in. They are not TCP sockets, though the
+/// type says so: reading, writing and shutting down are the same calls.
+#[cfg(unix)]
+fn stream_pair() -> std::io::Result<(TcpStream, TcpStream)> {
+    use std::os::fd::OwnedFd;
+    let (a, b) = std::os::unix::net::UnixStream::pair()?;
+    Ok((TcpStream::from(OwnedFd::from(a)), TcpStream::from(OwnedFd::from(b))))
+}
+
+/// Windows has no socket pairs: a connection over the loopback address.
+#[cfg(not(unix))]
+fn stream_pair() -> std::io::Result<(TcpStream, TcpStream)> {
+    let l = TcpListener::bind("127.0.0.1:0")?;
+    let a = TcpStream::connect(l.local_addr()?)?;
+    let (b, _) = l.accept()?;
+    Ok((a, b))
 }
 
 impl Policy {
@@ -94,6 +221,7 @@ impl Drop for TlsConn {
 pub enum Obj {
     Cap(Policy),
     Listener(RefCell<Option<TcpListener>>),
+    FakeListener(RefCell<Option<Arc<FakeListener>>>),
     /// The stream and the bytes read but not yet consumed (`read_line` reads ahead).
     Stream(RefCell<Option<TcpStream>>, RefCell<Vec<u8>>),
     Udp(RefCell<Option<UdpSocket>>, Policy),
@@ -122,7 +250,7 @@ impl NetObj {
     pub fn show(&self) -> String {
         match &self.obj {
             Obj::Cap(p) => format!("<Net: {}>", p.describe()),
-            Obj::Listener(_) => format!("<tcp listener #{}>", self.id),
+            Obj::Listener(_) | Obj::FakeListener(_) => format!("<tcp listener #{}>", self.id),
             Obj::Stream(..) => format!("<tcp stream #{}>", self.id),
             Obj::Udp(..) => format!("<udp socket #{}>", self.id),
             Obj::TlsListener(..) => format!("<tls listener #{}>", self.id),

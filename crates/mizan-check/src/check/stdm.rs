@@ -411,6 +411,7 @@ impl<'a> Ck<'a> {
             ("SecureRandom", "fake") => (vec![Ty::Int], Ty::named("SecureRandom"), "secure_fake"),
             ("Fs", "fake") => (vec![], Ty::named("Fs"), "fs_fake"),
             ("Signals", "fake") => (vec![], Ty::named("Signals"), "signals_fake"),
+            ("Net", "fake") => (vec![], Ty::named("Net"), "net_fake"),
             ("Ptr", "null") => {
                 let t = self.fresh();
                 let p = Ty::Named("Ptr".into(), vec![t]);

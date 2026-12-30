@@ -1,0 +1,110 @@
+// `Net.fake()`: connections without a network, between tasks, with `std.http` on top.
+// expect-output: port 80 echo: hello
+// expect-output: refused: 127.0.0.1:81
+// expect-output: NetOther(message: "0.0.0.0:80: address already in use")
+// expect-output: another network: refused: localhost:80
+// expect-output: narrowed: NetDenied(target: "example.com:80 (this Net allows host localhost)")
+// expect-output: NetOther(message: "127.0.0.1:0: the fake network has no UDP")
+// expect-output: queued 128, then refused: localhost:80
+// expect-output: after close: true, refused: localhost:80
+// expect-output: 49152 true
+// expect-output: 200 hello /x
+// expect-output: 200 hello /y
+import std.net.{Net, NetError, TcpListener, TcpStream}
+import std.http.{Request, Response, HttpError, HttpServer, HttpClient, HttpCall}
+
+fn refused(net: Net, addr: String) -> String {
+  match net.connect(addr) {
+    Ok(_) => "connected"
+    Err(e) => match e {
+      NetRefused(target: t) => "refused: ${t}"
+      _ => "${e}"
+    }
+  }
+}
+
+fn echo(listener: TcpListener) -> Result[Unit, NetError] {
+  let c = listener.accept()?
+  match c.read_line()? {
+    Some(line) => c.write_text("echo: ${line}\n")?
+    None => {}
+  }
+  Ok(())
+}
+
+fn sockets(sys: System) -> Result[Unit, NetError] {
+  let net = Net.fake()
+  let listener = net.listen("0.0.0.0:80")?
+  (scope(deadline: 5.seconds) { s =>
+    let server = s.spawn(fn() { echo(listener) })
+    let c = net.connect("127.0.0.1:80")?
+    c.write_text("hello\n")?
+    sys.out.print_line("port ${listener.port()} ${c.read_line()?.or("")}")
+    server.join()
+  })?
+  sys.out.print_line(refused(net, addr: "127.0.0.1:81"))
+  match net.listen("0.0.0.0:80") {
+    Ok(_) => sys.out.print_line("listening twice")
+    Err(e) => sys.out.print_line("${e}")
+  }
+  sys.out.print_line("another network: ${refused(Net.fake(), addr: "localhost:80")}")
+  sys.out.print_line("narrowed: ${refused(net.only("localhost"), addr: "example.com:80")}")
+  match net.udp("127.0.0.1:0") {
+    Ok(_) => sys.out.print_line("udp")
+    Err(e) => sys.out.print_line("${e}")
+  }
+  var waiting = []
+  var last = ""
+  for _ in 0..<200 {
+    match net.connect("localhost:80") {
+      Ok(c) => waiting.push(c)
+      Err(_) => {
+        last = refused(net, addr: "localhost:80")
+        break
+      }
+    }
+  }
+  sys.out.print_line("queued ${waiting.len()}, then ${last}")
+  listener.close()
+  // The queued connections were never accepted: they end.
+  let ended = waiting[0].read_line()?.is_none()
+  sys.out.print_line("after close: ${ended}, ${refused(net, addr: "localhost:80")}")
+  let any = net.listen("localhost:0")?
+  sys.out.print_line("${any.port()} ${any.local_addr().ends_with(":49152")}")
+  Ok(())
+}
+
+fn http(sys: System) -> Result[Unit, HttpError] {
+  let net = Net.fake()
+  let listener = match net.listen("127.0.0.1:8080") {
+    Ok(l) => l
+    Err(e) => {
+      sys.out.print_line("${e}")
+      return Ok(())
+    }
+  }
+  scope(deadline: 10.seconds) { s =>
+    let server = s.spawn(fn() {
+      HttpServer.new().with_max_requests(2).serve(listener, handler: fn(r) {
+        Response.text(200, body: "hello ${r.path}")
+      })
+    })
+    let client = HttpClient.new()
+    for path in ["/x", "/y"] {
+      let r = client.send(net, call: HttpCall.get("http://127.0.0.1:8080${path}"))?
+      sys.out.print_line("${r.status} ${r.body_text()?}")
+    }
+    server.join()
+  }
+}
+
+fn main(sys: System) -> Unit {
+  match sockets(sys) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line("${e}")
+  }
+  match http(sys) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line("${e}")
+  }
+}
