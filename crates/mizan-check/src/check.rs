@@ -966,7 +966,7 @@ impl<'a> Ck<'a> {
                 if !is_std_module(m) {
                     let trait_foreign = im.trait_name.as_ref().is_none_or(|(n, _)| is_from || foreign(n));
                     let type_foreign = foreign(&key);
-                    if (im.trait_name.is_none() && type_foreign) || (trait_foreign && type_foreign) {
+                    if type_foreign && (trait_foreign || im.trait_name.is_none()) {
                         let what = match &im.trait_name {
                             Some(_) => format!("trait `{tname}`"),
                             None => "inherent methods".to_string(),

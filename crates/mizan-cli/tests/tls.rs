@@ -5,7 +5,6 @@
 #[path = "../../mizan-tls/tests/support/pki.rs"]
 mod pki;
 
-#[allow(dead_code)]
 #[path = "support/loopback.rs"]
 mod loopback;
 

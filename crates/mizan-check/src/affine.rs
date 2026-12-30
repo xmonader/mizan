@@ -953,7 +953,7 @@ impl<'a> Ax<'a> {
             || matches!(
                 m,
                 "len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err" | "indices" | "push" | "pop" | "send" | "recv" | "close" | "insert" | "remove"
-            ) && !(matches!(m, "insert" | "remove") && !matches!(rt, Ty::List(_)));
+            ) && (!matches!(m, "insert" | "remove") || matches!(rt, Ty::List(_)));
         if !ok {
             self.err("M0487", e.span, format!("`{m}` would copy or drop a resource without its owner (on `{rt}`); move values with `push`, `pop`, `send` or `match` instead"));
         }

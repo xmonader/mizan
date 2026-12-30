@@ -155,6 +155,8 @@ fn run_script(name: &str, src: &Path) -> Result<(), String> {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             #[cfg(unix)]
             std::os::unix::fs::symlink(target, &path).unwrap();
+            #[cfg(not(unix))]
+            let _ = target;
         } else if let Some(p) = line.strip_prefix("remove ") {
             let path = t.join(p);
             if path.is_dir() {

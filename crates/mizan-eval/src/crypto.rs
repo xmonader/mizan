@@ -8,7 +8,7 @@ use mizan_tls::crypto::{ct, sha2};
 /// FIPS 180-4, 6.1.2.
 fn sha1(h: &mut [u32; 5], block: &[u8]) {
     let mut w = [0u32; 80];
-    for (x, c) in w.iter_mut().zip(block.chunks_exact(4)) {
+    for (x, c) in w.iter_mut().zip(block.as_chunks::<4>().0) {
         *x = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
     }
     for i in 16..80 {
@@ -38,17 +38,17 @@ fn blocks(m: &str, state: &mut [u8], data: &[u8]) -> bool {
     match (m, state.len()) {
         ("crypto_sha1", 20) => {
             let mut h = words::<5, 4>(state).map(u32::from_be_bytes);
-            data.chunks_exact(64).for_each(|b| sha1(&mut h, b));
+            data.as_chunks::<64>().0.iter().for_each(|b| sha1(&mut h, b));
             state.copy_from_slice(h.map(u32::to_be_bytes).as_flattened());
         }
         ("crypto_sha256", 32) => {
             let mut h = words::<8, 4>(state).map(u32::from_be_bytes);
-            data.chunks_exact(64).for_each(|b| sha2::compress256(&mut h, b));
+            data.as_chunks::<64>().0.iter().for_each(|b| sha2::compress256(&mut h, b));
             state.copy_from_slice(h.map(u32::to_be_bytes).as_flattened());
         }
         ("crypto_sha512", 64) => {
             let mut h = words::<8, 8>(state).map(u64::from_be_bytes);
-            data.chunks_exact(128).for_each(|b| sha2::compress512(&mut h, b));
+            data.as_chunks::<128>().0.iter().for_each(|b| sha2::compress512(&mut h, b));
             state.copy_from_slice(h.map(u64::to_be_bytes).as_flattened());
         }
         _ => return false,

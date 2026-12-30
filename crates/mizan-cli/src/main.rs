@@ -573,7 +573,7 @@ fn expand(path: &str) -> u8 {
         return 1;
     }
     // Neither the prelude nor the built-ins written in Mizan are part of the program.
-    let shown: Vec<_> = mods.iter().skip(1).filter(|m| !m.name.as_ref().is_some_and(|n| n[..] == ["prelude", "core"])).collect();
+    let shown: Vec<_> = mods.iter().skip(1).filter(|m| m.name.as_ref().is_none_or(|n| n[..] != ["prelude", "core"])).collect();
     let many = shown.len() > 1;
     for m in shown {
         if many {

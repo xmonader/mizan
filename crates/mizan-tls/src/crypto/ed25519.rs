@@ -135,7 +135,7 @@ fn mod_l(h: &[u8]) -> [u8; 32] {
         }
     }
     let mut out = [0u8; 32];
-    for (c, w) in out.chunks_exact_mut(8).zip(r) {
+    for (c, w) in out.as_chunks_mut::<8>().0.iter_mut().zip(r) {
         c.copy_from_slice(&w.to_le_bytes());
     }
     out
