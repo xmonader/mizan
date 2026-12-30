@@ -193,15 +193,10 @@ fn copy_package(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         std::fs::copy(from.join(&f), t)?;
     }
-    if !to.join("src/main.mz").is_file() {
-        std::fs::create_dir_all(to.join("src"))?;
-        std::fs::write(to.join("src/main.mz"), "module main\n\npub fn main(sys: System) -> Unit {\n  sys.out.print_line(\"\")\n}\n")?;
-    }
     Ok(())
 }
 
-/// Run `mizan check` and `mizan test` on a scratch copy of the package (a library gets a stub
-/// `src/main.mz` so it can be checked as a project).
+/// Run `mizan check` and `mizan test` on a scratch copy of the package.
 fn check_and_test(dir: &Path, work: &Path) -> Result<(), String> {
     let copy = work.join("pkg");
     copy_package(dir, &copy).map_err(|e| format!("cannot copy the package to `{}`: {e}", copy.display()))?;

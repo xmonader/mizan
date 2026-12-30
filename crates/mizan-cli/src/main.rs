@@ -222,7 +222,11 @@ fn real_main() -> u8 {
                 mods.iter().any(has_main)
             };
             if !entry_ok {
-                let what = if is_project { format!("`{file}/src/main.mz`") } else { format!("`{file}`") };
+                let what = match is_project {
+                    true if !std::path::Path::new(&file).join("src/main.mz").is_file() => format!("`{file}` is a library (no `src/main.mz`): it"),
+                    true => format!("`{file}/src/main.mz`"),
+                    false => format!("`{file}`"),
+                };
                 eprintln!("error[M0801]: {what} has no `main` function");
                 return 1;
             }

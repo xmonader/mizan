@@ -1,0 +1,7 @@
+module geo
+
+pub fn twice(n: Int) -> Int = n * 2
+
+test "twice" {
+  assert twice(2) == 4
+}

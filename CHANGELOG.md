@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- A library package needs no `src/main.mz`.
 - `/=` and `%=`; a `match` or `select` arm body can be one assignment without braces; a `match`
   on several lines inside `"${...}"`; `\u{...}` in string literals.
 - `ln`, `exp` and `log10` on Float64, bit-identical in the interpreter, C, LLVM and wasm.

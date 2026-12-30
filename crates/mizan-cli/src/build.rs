@@ -124,7 +124,11 @@ pub fn build(args: &[String]) -> u8 {
     let has_main = |m: &Module| m.items.iter().any(|i| matches!(&i.kind, ItemKind::Fn(f) if f.name == "main"));
     let entry_ok = if is_project { mods.iter().any(|m| m.name.as_deref() == Some(&["main".to_string()][..]) && has_main(m)) } else { mods.iter().any(has_main) };
     if !entry_ok {
-        let what = if is_project { format!("`{file}/src/main.mz`") } else { format!("`{file}`") };
+        let what = match is_project {
+            true if !std::path::Path::new(&file).join("src/main.mz").is_file() => format!("`{file}` is a library (no `src/main.mz`): it"),
+            true => format!("`{file}/src/main.mz`"),
+            false => format!("`{file}`"),
+        };
         eprintln!("error[M0801]: {what} has no `main` function");
         return 1;
     }

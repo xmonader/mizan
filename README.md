@@ -226,7 +226,7 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 | M0110 | importing or calling an item that is private to another module | M0604 | `select` that could wait forever (no `after`/`closed` arm), or more than one of either |
 | M0111 | import cycle (the cycle is printed) | M0605 | channel capacity below 1 |
 | M0112 | `module` line does not match the file's path under `src/` | M0113 | another module's item used without importing it |
-| M0114 | bad project: `mizan.toml` missing or invalid, no `src/main.mz` | M0140 | a field without `pub` of another package's record is used or given |
+| M0114 | bad project: `mizan.toml` missing or invalid, nothing under `src/` | M0140 | a field without `pub` of another package's record is used or given |
 | M0207 | assignment to a captured variable | M0208 | `inout` misuse: a value reached twice in one call, a missing or extra `inout` marker, or `inout` where changes would be lost |
 | M0720-M0723 | trait not usable as `dyn` (object safety, docs/dyn.md) | M0724 | `dyn` value holding a capability |
 | M0209 | `?` misuse or error type mismatch | M0210 | `break`/`continue`/`return` out of place |
@@ -248,7 +248,8 @@ shop/src/main.mz       module main
 A project is a directory with `mizan.toml` and `src/`. Module `a.b.c` is the file `src/a/b/c.mz`, which must start
 with `module a.b.c` (M0112). The entry point is `src/main.mz` (`module main`, with `main`). `mizan run`, `check`,
 `test` and `prove` load `src/main.mz`, follow its imports, and also load every other `.mz` file under `src/`, so
-every module of a project is checked.
+every module of a project is checked. A library has no `src/main.mz`: it is checked, tested and proved like any
+project and used as a dependency, but not run or built.
 
 ```mizan
 module shop.store

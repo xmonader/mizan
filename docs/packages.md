@@ -301,7 +301,7 @@ Publishing:
 | Command | Effect |
 | --- | --- |
 | `mizan pkg keygen [--key-dir D]` | Create an Ed25519 signing key in `D` (default `~/.mizan/keys`, or `$MIZAN_HOME/keys`): `ed25519.key` (mode 0600) and `ed25519.pub` |
-| `mizan pkg publish [dir] [--registry URL] [--key-dir D]` | Run `mizan check` and `mizan test` on a scratch copy (a library gets a stub `main.mz`), run the `check-version` semver gate against the highest version already published below this one, then sign and upload. `--registry` defaults to `$MIZAN_REGISTRY` |
+| `mizan pkg publish [dir] [--registry URL] [--key-dir D]` | Run `mizan check` and `mizan test` on a scratch copy run the `check-version` semver gate against the highest version already published below this one, then sign and upload. `--registry` defaults to `$MIZAN_REGISTRY` |
 | `mizan pkg yank <name> <version>` | Mark a version as yanked (signed by the owner); new resolutions skip it |
 | `mizan pkg transfer <name> (--to ed25519:HEX \| --new-key-dir D)` | Hand the package to a new owner key; clients that pinned the old key stop with M0154 until they accept the new one |
 | `mizan pkg update [dir] [--accept-new-key]` | Re-resolve to the newest fitting versions |

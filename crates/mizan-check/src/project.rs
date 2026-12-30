@@ -3,6 +3,7 @@
 //!
 //! A project is a directory with a `mizan.toml` manifest and a `src/` directory. Module `a.b.c`
 //! lives in `src/a/b/c.mz` and must start with `module a.b.c`; the entry point is `src/main.mz`
+//! (a library has none)
 //! (`module main`). Every `.mz` file under `src/` is loaded and checked, dependencies before
 //! dependents. Imports name `pub` items explicitly (no globs).
 //!
@@ -576,9 +577,13 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
         }
     };
     project.manifest = graph.root().manifest.clone();
-    if !dir.join("src").join("main.mz").is_file() {
+    // Without `src/main.mz` the project is a library: it is checked and tested, not run.
+    let program = dir.join("src").join("main.mz").is_file();
+    let mut sources = Vec::new();
+    mz_files(&dir.join("src"), &dir.join("src"), &mut sources);
+    if sources.is_empty() {
         let f = sm.add(&dir.join("src").join("main.mz").display().to_string(), "");
-        diags.push(Diagnostic::new("M0114", Span { file: f, line: 1, col: 1, ..Span::default() }, "a project needs `src/main.mz` with `module main`"));
+        diags.push(Diagnostic::new("M0114", Span { file: f, line: 1, col: 1, ..Span::default() }, "a project needs modules under `src/`: `src/main.mz` with `module main` for a program"));
         return (project, diags);
     }
     if verify_lock && (graph.packages.len() > 1 || dir.join("mizan.lock").exists()) {
@@ -605,7 +610,9 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
         diags: Vec::new(),
         macros: HashMap::new(),
     };
-    ld.visit(root, "main", None);
+    if program {
+        ld.visit(root, "main", None);
+    }
     ld.visit_all(root);
     for i in 0..root {
         ld.visit_all(i);
