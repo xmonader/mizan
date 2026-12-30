@@ -1,0 +1,6 @@
+[package]
+name = "xml_example"
+version = "0.1.0"
+
+[dependencies]
+xml = { path = ".." }

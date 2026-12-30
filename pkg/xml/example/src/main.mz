@@ -1,0 +1,24 @@
+// Read a feed and write a summary: `mizan run pkg/xml/example`.
+module main
+
+import xml.doc.{XmlElement}
+
+fn main(sys: System) {
+  let text = "<feed><entry id='1'><title>A &amp; B</title></entry><entry id='2'><title>C</title></entry></feed>"
+  match XmlElement.parse(text) {
+    Ok(feed) => {
+      var summary = XmlElement.new("titles")
+      for entry in feed.elements() {
+        var line = XmlElement.new("t")
+        line.set_attribute("id", value: entry.attribute("id").or(""))
+        line.add_text(entry.child("title").map(fn(t) => t.text()).or(""))
+        summary.add(line)
+      }
+      match summary.stringify() {
+        Ok(s) => sys.out.print_line(s)
+        Err(e) => sys.out.print_line(e.message)
+      }
+    }
+    Err(e) => sys.out.print_line(e.message_at())
+  }
+}

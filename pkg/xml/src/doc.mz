@@ -1,0 +1,799 @@
+// XML 1.0 with namespaces: a pull parser, a tree and a writer.
+//
+// The input is untrusted. A document type declaration is refused, so there are no entities beyond
+// the five predefined ones and character references, and nothing is ever fetched. Nesting,
+// attributes and namespace declarations are bounded, and parsing is linear in the input.
+module doc
+
+// `line` and `column` count from 1; the column counts characters.
+pub record XmlError {
+  message: String
+  line: Int
+  column: Int
+}
+
+// `max_depth` bounds open elements, `max_attributes` the attributes of one element, and
+// `max_namespaces` the namespace declarations in scope.
+pub record XmlLimits {
+  max_depth: Int
+  max_attributes: Int
+  max_namespaces: Int
+}
+
+// `name` is as written (`p:local`); `namespace` is its URI, or "".
+pub record XmlAttr {
+  name: String
+  value: String
+  namespace: String
+}
+
+pub enum XmlEvent {
+  XmlStart(name: String, namespace: String, attributes: List[XmlAttr])
+  XmlEnd(name: String, namespace: String)
+  // Character data, references and CDATA sections resolved. One run of text may come in pieces.
+  XmlChars(text: String)
+  XmlNote(text: String)
+  XmlInstruction(target: String, data: String)
+}
+
+pub enum XmlNode {
+  XmlElementNode(element: XmlElement)
+  XmlTextNode(text: String)
+  XmlCommentNode(text: String)
+  XmlInstructionNode(target: String, data: String)
+}
+
+pub record XmlElement {
+  name: String
+  namespace: String
+  attributes: List[XmlAttr]
+  children: List[XmlNode]
+}
+
+record Open {
+  name: String
+  namespace: String
+  // What the declarations of this element hid.
+  hidden: List[(String, Option[String])]
+}
+
+pub record XmlReader {
+  cs: List[Int]
+  pos: Int
+  limits: XmlLimits
+  open: List[Open]
+  bindings: Map[String, String]
+  declared: Int
+  seen_root: Bool
+  // The end of an empty element, still to be reported.
+  pending_end: Bool
+  failed: Option[XmlError]
+}
+
+record Fail {
+  message: String
+  pos: Int
+}
+
+fn xml_uri() -> String = "http://www.w3.org/XML/1998/namespace"
+
+fn xmlns_uri() -> String = "http://www.w3.org/2000/xmlns/"
+
+// ---- characters ----
+
+fn is_char(c: Int) -> Bool {
+  c >= 32 and c <= 55295 or c == 9 or c == 10 or c == 13 or c >= 57344 and c <= 65533 or c >= 65536 and c <= 1114111
+}
+
+fn is_space(c: Int) -> Bool = c == 32 or c == 10 or c == 9 or c == 13
+
+fn is_name_start(c: Int) -> Bool {
+  if c < 128 { return c >= 97 and c <= 122 or c >= 65 and c <= 90 or c == 95 or c == 58 }
+  c >= 192 and c <= 214 or c >= 216 and c <= 246 or c >= 248 and c <= 767 or c >= 880 and c <= 893 or c >= 895 and c <= 8191 or c >= 8204 and c <= 8205 or c >= 8304 and c <= 8591 or c >= 11264 and c <= 12271 or c >= 12289 and c <= 55295 or c >= 63744 and c <= 64975 or c >= 65008 and c <= 65533 or c >= 65536 and c <= 983039
+}
+
+fn is_name_char(c: Int) -> Bool {
+  is_name_start(c) or c >= 48 and c <= 57 or c == 45 or c == 46 or c == 183 or c >= 768 and c <= 879 or c >= 8255 and c <= 8256
+}
+
+fn valid_name(name: String) -> Bool {
+  let cs = name.codes()
+  cs.len() > 0 and is_name_start(cs[0]) and cs.all(fn(c) => is_name_char(c))
+}
+
+// ---- reading ----
+
+fn peek(r: XmlReader) -> Int = if r.pos < r.cs.len() { r.cs[r.pos] } else { -1 }
+
+fn looking_at(r: XmlReader, word: String) -> Bool {
+  var i = r.pos
+  for c in word.codes() {
+    if i >= r.cs.len() or r.cs[i] != c { return false }
+    i += 1
+  }
+  true
+}
+
+fn fail(r: XmlReader, message: String) -> Fail = Fail(message: message, pos: r.pos)
+
+fn skip_space(inout r: XmlReader) -> Bool {
+  let start = r.pos
+  while is_space(peek(r)) {
+    r.pos += 1
+  }
+  r.pos > start
+}
+
+fn text_between(r: XmlReader, lo: Int, hi: Int) -> String = String.from_codes(r.cs.slice(lo, hi))
+
+fn read_name(inout r: XmlReader) -> Result[String, Fail] {
+  let start = r.pos
+  if not is_name_start(peek(r)) { return Err(fail(r, message: "expected a name")) }
+  while is_name_char(peek(r)) {
+    r.pos += 1
+  }
+  Ok(text_between(r, lo: start, hi: r.pos))
+}
+
+// A reference at `&`.
+fn reference(inout r: XmlReader) -> Result[Int, Fail] {
+  let start = r.pos
+  r.pos += 1
+  if peek(r) == 35 {
+    r.pos += 1
+    var base = 10
+    if peek(r) == 120 {
+      base = 16
+      r.pos += 1
+    }
+    var v = 0
+    var digits = 0
+    while peek(r) != 59 {
+      let c = peek(r)
+      var d = 99
+      if c >= 48 and c <= 57 { d = c - 48 }
+      if c >= 97 and c <= 102 { d = c - 87 }
+      if c >= 65 and c <= 70 { d = c - 55 }
+      if d >= base { return Err(Fail(message: "invalid character reference", pos: start)) }
+      v = (v * base + d).min(2000000)
+      digits += 1
+      r.pos += 1
+    }
+    r.pos += 1
+    if digits == 0 or not is_char(v) {
+      return Err(Fail(message: "invalid character reference", pos: start))
+    }
+    return Ok(v)
+  }
+  let name = read_name(inout r)?
+  if peek(r) != 59 { return Err(Fail(message: "unterminated reference", pos: start)) }
+  r.pos += 1
+  if name == "lt" { return Ok(60) }
+  if name == "gt" { return Ok(62) }
+  if name == "amp" { return Ok(38) }
+  if name == "apos" { return Ok(39) }
+  if name == "quot" { return Ok(34) }
+  Err(Fail(message: "unknown entity &${name};", pos: start))
+}
+
+fn check_char(r: XmlReader) -> Result[Unit, Fail] {
+  if not is_char(peek(r)) { return Err(fail(r, message: "character not allowed in XML")) }
+  Ok(())
+}
+
+// Everything up to `end`, which is consumed.
+fn until(inout r: XmlReader, end: String, what: String) -> Result[String, Fail] {
+  let start = r.pos
+  let first = end.codes()[0]
+  while r.pos < r.cs.len() {
+    if r.cs[r.pos] == first and looking_at(r, word: end) {
+      let text = text_between(r, lo: start, hi: r.pos)
+      r.pos += end.len()
+      return Ok(text)
+    }
+    check_char(r)?
+    r.pos += 1
+  }
+  Err(Fail(message: "unterminated " + what, pos: start))
+}
+
+fn attribute_value(inout r: XmlReader) -> Result[String, Fail] {
+  let quote = peek(r)
+  if quote != 34 and quote != 39 { return Err(fail(r, message: "expected a quoted value")) }
+  r.pos += 1
+  var out: List[Int] = []
+  while peek(r) != quote {
+    let c = peek(r)
+    if c == -1 { return Err(fail(r, message: "unterminated attribute value")) }
+    if c == 60 { return Err(fail(r, message: "`<` in an attribute value")) }
+    if c == 38 {
+      let v = reference(inout r)?
+      out.push(v)
+    } else {
+      check_char(r)?
+      out.push(if is_space(c) { 32 } else { c })
+      r.pos += 1
+    }
+  }
+  r.pos += 1
+  Ok(String.from_codes(out))
+}
+
+// `(prefix, local)`; an error when the name is not a qualified name.
+fn split_name(name: String, pos: Int) -> Result[(String, String), Fail] {
+  match name.index_of(":") {
+    None => Ok(("", name))
+    Some(i) => {
+      let local = name.slice(i + 1, name.len())
+      if i == 0 or local.contains(":") or not valid_name(local) {
+        return Err(Fail(message: "`${name}` is not a qualified name", pos: pos))
+      }
+      Ok((name.slice(0, i), local))
+    }
+  }
+}
+
+fn namespace_of(r: XmlReader, prefix: String, pos: Int) -> Result[String, Fail] {
+  if prefix == "xml" { return Ok(xml_uri()) }
+  match r.bindings.get(prefix) {
+    Some(uri) => Ok(uri)
+    None => if prefix == "" {
+      Ok("")
+    } else {
+      Err(Fail(message: "undeclared namespace prefix `${prefix}`", pos: pos))
+    }
+  }
+}
+
+fn declare(inout r: XmlReader, attr: (String, String), pos: Int) -> Result[Option[(String, Option[String])], Fail] {
+  let (name, uri) = attr
+  if name != "xmlns" and not name.starts_with("xmlns:") { return Ok(None) }
+  let (_, local) = split_name(name, pos: pos)?
+  let prefix = if name == "xmlns" { "" } else { local }
+  if prefix == "xmlns" or uri == xmlns_uri() {
+    return Err(Fail(message: "the xmlns namespace cannot be declared", pos: pos))
+  }
+  if (prefix == "xml") != (uri == xml_uri()) {
+    return Err(Fail(message: "the xml prefix has a fixed namespace", pos: pos))
+  }
+  if prefix != "" and uri == "" {
+    return Err(Fail(message: "a prefix cannot be undeclared", pos: pos))
+  }
+  r.declared += 1
+  if r.declared > r.limits.max_namespaces {
+    return Err(Fail(message: "too many namespace declarations", pos: pos))
+  }
+  let old = r.bindings.get(prefix)
+  r.bindings[prefix] = uri
+  Ok(Some((prefix, old)))
+}
+
+// The attributes with their namespaces. No name may appear twice, as written or as expanded.
+fn resolve(r: XmlReader, raw: List[(String, String)], pos: Int) -> Result[List[XmlAttr], Fail] {
+  var attributes: List[XmlAttr] = []
+  var written: Set[String] = Set.empty()
+  var expanded: Set[(String, String)] = Set.empty()
+  for a in raw {
+    let (prefix, local) = split_name(a.0, pos: pos)?
+    var uri = ""
+    if a.0 == "xmlns" or prefix == "xmlns" {
+      uri = xmlns_uri()
+    } else if prefix != "" {
+      uri = namespace_of(r, prefix: prefix, pos: pos)?
+    }
+    if not written.insert(a.0) or not expanded.insert((uri, local)) {
+      return Err(Fail(message: "duplicate attribute " + a.0, pos: pos))
+    }
+    attributes.push(XmlAttr(name: a.0, value: a.1, namespace: uri))
+  }
+  Ok(attributes)
+}
+
+fn start_tag(inout r: XmlReader) -> Result[XmlEvent, Fail] {
+  let at = r.pos
+  if r.seen_root and r.open.is_empty() { return Err(fail(r, message: "a second root element")) }
+  if r.open.len() >= r.limits.max_depth { return Err(fail(r, message: "nested too deeply")) }
+  r.pos += 1
+  let name = read_name(inout r)?
+  var raw: List[(String, String)] = []
+  var empty = false
+  while true {
+    let spaced = skip_space(inout r)
+    if peek(r) == 62 {
+      r.pos += 1
+      break
+    }
+    if peek(r) == 47 and looking_at(r, word: "/>") {
+      r.pos += 2
+      empty = true
+      break
+    }
+    if peek(r) == -1 { return Err(Fail(message: "unterminated tag", pos: at)) }
+    if not spaced { return Err(fail(r, message: "expected a space, `>` or `/>`")) }
+    let key_at = r.pos
+    let key = read_name(inout r)?
+    let _ = skip_space(inout r)
+    if peek(r) != 61 { return Err(fail(r, message: "expected `=`")) }
+    r.pos += 1
+    let _ = skip_space(inout r)
+    let value = attribute_value(inout r)?
+    if raw.len() >= r.limits.max_attributes {
+      return Err(Fail(message: "too many attributes", pos: key_at))
+    }
+    raw.push((key, value))
+  }
+  var hidden: List[(String, Option[String])] = []
+  for a in raw {
+    match declare(inout r, attr: a, pos: at)? {
+      Some(h) => hidden.push(h)
+      None => ()
+    }
+  }
+  let attributes = if raw.is_empty() { [] } else { resolve(r, raw: raw, pos: at)? }
+  let (prefix, _) = split_name(name, pos: at)?
+  if prefix == "xmlns" { return Err(Fail(message: "`xmlns` cannot prefix an element", pos: at)) }
+  let namespace = namespace_of(r, prefix: prefix, pos: at)?
+  r.seen_root = true
+  r.open.push(Open(name: name, namespace: namespace, hidden: hidden))
+  r.pending_end = empty
+  Ok(XmlStart(name: name, namespace: namespace, attributes: attributes))
+}
+
+// Close the innermost element.
+fn close(inout r: XmlReader) -> XmlEvent {
+  match r.open.pop() {
+    Some(e) => {
+      for h in e.hidden {
+        r.declared -= 1
+        match h.1 {
+          Some(uri) => { r.bindings[h.0] = uri }
+          None => { let _ = r.bindings.remove(h.0) }
+        }
+      }
+      XmlEnd(name: e.name, namespace: e.namespace)
+    }
+    None => XmlEnd(name: "", namespace: "")
+  }
+}
+
+fn end_tag(inout r: XmlReader) -> Result[XmlEvent, Fail] {
+  let at = r.pos
+  r.pos += 2
+  let name = read_name(inout r)?
+  let _ = skip_space(inout r)
+  if peek(r) != 62 { return Err(fail(r, message: "expected `>`")) }
+  r.pos += 1
+  if r.open.is_empty() or r.open[r.open.len() - 1].name != name {
+    return Err(Fail(message: "`</${name}>` does not close the open element", pos: at))
+  }
+  Ok(close(inout r))
+}
+
+fn instruction(inout r: XmlReader) -> Result[XmlEvent, Fail] {
+  let at = r.pos
+  r.pos += 2
+  let target = read_name(inout r)?
+  if target.to_lower() == "xml" {
+    return Err(Fail(message: "the XML declaration may only start a document", pos: at))
+  }
+  if target.contains(":") { return Err(Fail(message: "a colon in a target", pos: at)) }
+  if not skip_space(inout r) and not looking_at(r, word: "?>") {
+    return Err(fail(r, message: "expected a space"))
+  }
+  let data = until(inout r, end: "?>", what: "processing instruction")?
+  Ok(XmlInstruction(target: target, data: data))
+}
+
+fn comment(inout r: XmlReader) -> Result[XmlEvent, Fail] {
+  r.pos += 4
+  let text = until(inout r, end: "--", what: "comment")?
+  if peek(r) != 62 { return Err(fail(r, message: "`--` inside a comment")) }
+  r.pos += 1
+  Ok(XmlNote(text: text))
+}
+
+// Character data up to the next `<`.
+fn chars(inout r: XmlReader) -> Result[XmlEvent, Fail] {
+  var out: List[Int] = []
+  while r.pos < r.cs.len() {
+    let c = r.cs[r.pos]
+    if c == 60 { break }
+    if c == 38 {
+      let v = reference(inout r)?
+      out.push(v)
+      continue
+    }
+    if c == 62 and r.pos >= 2 and r.cs[r.pos - 1] == 93 and r.cs[r.pos - 2] == 93 {
+      return Err(fail(r, message: "`]]>` in text"))
+    }
+    check_char(r)?
+    out.push(c)
+    r.pos += 1
+  }
+  Ok(XmlChars(text: String.from_codes(out)))
+}
+
+fn next_event(inout r: XmlReader) -> Result[Option[XmlEvent], Fail] {
+  if r.pending_end {
+    r.pending_end = false
+    return Ok(Some(close(inout r)))
+  }
+  while true {
+    if r.open.is_empty() { let _ = skip_space(inout r) }
+    let c = peek(r)
+    if c == -1 {
+      if not r.open.is_empty() {
+        return Err(fail(r, message: "`<${r.open[r.open.len() - 1].name}>` is not closed"))
+      }
+      if not r.seen_root { return Err(fail(r, message: "no root element")) }
+      return Ok(None)
+    }
+    if c != 60 {
+      if r.open.is_empty() { return Err(fail(r, message: "text outside the root element")) }
+      return Ok(Some(chars(inout r)?))
+    }
+    let mark = if r.pos + 1 < r.cs.len() { r.cs[r.pos + 1] } else { -1 }
+    if mark == 47 { return Ok(Some(end_tag(inout r)?)) }
+    if mark == 63 { return Ok(Some(instruction(inout r)?)) }
+    if mark != 33 { return Ok(Some(start_tag(inout r)?)) }
+    if looking_at(r, word: "<!--") { return Ok(Some(comment(inout r)?)) }
+    if looking_at(r, word: "<![CDATA[") {
+      if r.open.is_empty() { return Err(fail(r, message: "text outside the root element")) }
+      r.pos += 9
+      let text = until(inout r, end: "]]>", what: "CDATA section")?
+      return Ok(Some(XmlChars(text: text)))
+    }
+    if looking_at(r, word: "<!DOCTYPE") {
+      return Err(fail(r, message: "document type declarations are refused"))
+    }
+    return Err(fail(r, message: "unsupported declaration"))
+  }
+  Ok(None)
+}
+
+// `name="value"` of the XML declaration; `None` when the next pseudo-attribute is another one.
+fn pseudo(inout r: XmlReader, name: String) -> Result[Option[String], Fail] {
+  let save = r.pos
+  if not skip_space(inout r) or not looking_at(r, word: name) {
+    r.pos = save
+    return Ok(None)
+  }
+  r.pos += name.len()
+  let _ = skip_space(inout r)
+  if peek(r) != 61 { return Err(fail(r, message: "expected `=`")) }
+  r.pos += 1
+  let _ = skip_space(inout r)
+  Ok(Some(attribute_value(inout r)?))
+}
+
+fn declaration(inout r: XmlReader) -> Result[Unit, Fail] {
+  if not looking_at(r, word: "<?xml") or r.cs.len() < 6 or not is_space(r.cs[5]) { return Ok(()) }
+  r.pos = 5
+  match pseudo(inout r, name: "version")? {
+    Some(v) => {
+      if not v.starts_with("1.") or v.len() < 3 or not v.slice(2, v.len()).codes().all(
+        fn(c) => c >= 48 and c <= 57,
+      ) {
+        return Err(fail(r, message: "unsupported XML version"))
+      }
+    }
+    None => return Err(fail(r, message: "the XML declaration needs a version"))
+  }
+  match pseudo(inout r, name: "encoding")? {
+    Some(e) => {
+      let name = e.to_lower()
+      if name != "utf-8" and name != "us-ascii" {
+        return Err(fail(r, message: "only UTF-8 text is read, not " + e))
+      }
+    }
+    None => ()
+  }
+  match pseudo(inout r, name: "standalone")? {
+    Some(s) => {
+      if s != "yes" and s != "no" { return Err(fail(r, message: "standalone is yes or no")) }
+    }
+    None => ()
+  }
+  let _ = skip_space(inout r)
+  if not looking_at(r, word: "?>") { return Err(fail(r, message: "expected `?>`")) }
+  r.pos += 2
+  Ok(())
+}
+
+fn located(cs: List[Int], f: Fail) -> XmlError {
+  var line = 1
+  var col = 1
+  var i = 0
+  while i < f.pos and i < cs.len() {
+    if cs[i] == 10 {
+      line += 1
+      col = 1
+    } else {
+      col += 1
+    }
+    i += 1
+  }
+  XmlError(message: f.message, line: line, column: col)
+}
+
+impl XmlLimits {
+  pub fn default() -> XmlLimits = XmlLimits(
+    max_depth: 200,
+    max_attributes: 1000,
+    max_namespaces: 1000,
+  )
+}
+
+impl XmlError {
+  pub fn message_at(self) -> String = "line ${self.line}, column ${self.column}: ${self.message}"
+}
+
+impl XmlReader {
+  pub fn new(text: String, limits: XmlLimits) -> XmlReader {
+    let all = text.codes()
+    var cs: List[Int] = []
+    var i = if all.len() > 0 and all[0] == 65279 { 1 } else { 0 }
+    while i < all.len() {
+      var c = all[i]
+      if c == 13 {
+        c = 10
+        if i + 1 < all.len() and all[i + 1] == 10 { i += 1 }
+      }
+      cs.push(c)
+      i += 1
+    }
+    var r = XmlReader(
+      cs: cs,
+      pos: 0,
+      limits: limits,
+      open: [],
+      bindings: Map.empty(),
+      declared: 0,
+      seen_root: false,
+      pending_end: false,
+      failed: None,
+    )
+    match declaration(inout r) {
+      Ok(_) => ()
+      Err(f) => { r.failed = Some(located(r.cs, f: f)) }
+    }
+    r
+  }
+
+  // The next event; `Ok(None)` after the root element and what follows it. After an error every
+  // call gives the same error.
+  pub fn next(inout self) -> Result[Option[XmlEvent], XmlError] {
+    match self.failed {
+      Some(e) => return Err(e)
+      None => ()
+    }
+    match next_event(inout self) {
+      Ok(e) => Ok(e)
+      Err(f) => {
+        let e = located(self.cs, f: f)
+        self.failed = Some(e)
+        Err(e)
+      }
+    }
+  }
+}
+
+// ---- the tree ----
+
+// The content of the element whose start has just been read. The depth is bounded by the reader.
+fn element(inout r: XmlReader, name: String, namespace: String, attributes: List[XmlAttr]) -> Result[XmlElement, XmlError] {
+  var children: List[XmlNode] = []
+  var text: List[String] = []
+  while true {
+    let event = match r.next()? {
+      Some(e) => e
+      None => break
+    }
+    match event {
+      XmlChars(text: t) => {
+        if t != "" { text.push(t) }
+        continue
+      }
+      _ => ()
+    }
+    if not text.is_empty() {
+      children.push(XmlTextNode(text: text.join("")))
+      text = []
+    }
+    match event {
+      XmlStart(name: n, namespace: ns, attributes: a) => {
+        let child = element(inout r, name: n, namespace: ns, attributes: a)?
+        children.push(XmlElementNode(element: child))
+      }
+      XmlEnd(name: _, namespace: _) => break
+      XmlNote(text: t) => children.push(XmlCommentNode(text: t))
+      XmlInstruction(target: t, data: d) => children.push(XmlInstructionNode(target: t, data: d))
+      XmlChars(text: _) => ()
+    }
+  }
+  Ok(XmlElement(name: name, namespace: namespace, attributes: attributes, children: children))
+}
+
+// ---- writing ----
+
+fn unwritable(message: String) -> XmlError = XmlError(message: message, line: 0, column: 0)
+
+// `s` with the characters that would be read otherwise escaped; `Err` for a character that XML
+// cannot hold at all.
+fn escaped(s: String, attribute: Bool) -> Result[String, XmlError] {
+  var parts: List[String] = []
+  var run: List[Int] = []
+  for c in s.codes() {
+    if not is_char(c) { return Err(unwritable("character ${c} cannot be written in XML")) }
+    let entity = if c == 38 {
+      "&amp;"
+    } else if c == 60 {
+      "&lt;"
+    } else if c == 62 {
+      "&gt;"
+    } else if c == 13 {
+      "&#13;"
+    } else if attribute and c == 34 {
+      "&quot;"
+    } else if attribute and c == 10 {
+      "&#10;"
+    } else if attribute and c == 9 {
+      "&#9;"
+    } else {
+      ""
+    }
+    if entity == "" {
+      run.push(c)
+    } else {
+      parts.push(String.from_codes(run))
+      parts.push(entity)
+      run = []
+    }
+  }
+  parts.push(String.from_codes(run))
+  Ok(parts.join(""))
+}
+
+fn checked(text: String, without: String, what: String) -> Result[String, XmlError] {
+  if text.contains(without) or text.contains("\r") or not text.codes().all(fn(c) => is_char(c)) {
+    return Err(unwritable("this ${what} cannot be written"))
+  }
+  Ok(text)
+}
+
+fn write_element(e: XmlElement, out: List[String], depth: Int) -> Result[List[String], XmlError] {
+  if depth > 1000 { return Err(unwritable("nested too deeply")) }
+  if not valid_name(e.name) { return Err(unwritable("`${e.name}` is not a name")) }
+  var parts = out
+  parts.push("<" + e.name)
+  var seen: Set[String] = Set.empty()
+  for a in e.attributes {
+    if not valid_name(a.name) or not seen.insert(a.name) {
+      return Err(unwritable("`${a.name}` is not a name, or is used twice"))
+    }
+    parts.push(" ${a.name}=\"${escaped(a.value, attribute: true)?}\"")
+  }
+  if e.children.is_empty() {
+    parts.push("/>")
+    return Ok(parts)
+  }
+  parts.push(">")
+  for child in e.children {
+    match child {
+      XmlElementNode(element: c) => { parts = write_element(c, out: parts, depth: depth + 1)? }
+      XmlTextNode(text: t) => parts.push(escaped(t, attribute: false)?)
+      XmlCommentNode(text: t) => {
+        if t.ends_with("-") { return Err(unwritable("a comment cannot end with `-`")) }
+        parts.push("<!--${checked(t, without: "--", what: "comment")?}-->")
+      }
+      XmlInstructionNode(target: t, data: d) => {
+        if not valid_name(t) or t.to_lower() == "xml" or t.contains(":") {
+          return Err(unwritable("`${t}` cannot be a target"))
+        }
+        let data = checked(d, without: "?>", what: "processing instruction")?
+        parts.push(if data == "" { "<?${t}?>" } else { "<?${t} ${data}?>" })
+      }
+    }
+  }
+  parts.push("</${e.name}>")
+  Ok(parts)
+}
+
+impl XmlElement {
+  // The root element of a document. Comments and instructions outside it are dropped.
+  pub fn parse(text: String) -> Result[XmlElement, XmlError] = XmlElement.parse_with(
+    text,
+    limits: XmlLimits.default(),
+  )
+
+  pub fn parse_with(text: String, limits: XmlLimits) -> Result[XmlElement, XmlError] {
+    var r = XmlReader.new(text, limits: limits)
+    var root: Option[XmlElement] = None
+    while true {
+      match r.next()? {
+        Some(event) => match event {
+          XmlStart(name: n, namespace: ns, attributes: a) => {
+            root = Some(element(inout r, name: n, namespace: ns, attributes: a)?)
+          }
+          _ => ()
+        }
+        None => break
+      }
+    }
+    match root {
+      Some(e) => Ok(e)
+      None => Err(unwritable("no root element"))
+    }
+  }
+
+  pub fn new(name: String) -> XmlElement = XmlElement(
+    name: name,
+    namespace: "",
+    attributes: [],
+    children: [],
+  )
+
+  // Set or replace an attribute.
+  pub fn set_attribute(inout self, name: String, value: String) -> Unit {
+    let attr = XmlAttr(name: name, value: value, namespace: "")
+    match self.attributes.index_where(fn(a) => a.name == name) {
+      Some(i) => { self.attributes[i] = attr }
+      None => self.attributes.push(attr)
+    }
+  }
+
+  pub fn add(inout self, child: XmlElement) -> Unit {
+    self.children.push(XmlElementNode(element: child))
+  }
+
+  pub fn add_text(inout self, text: String) -> Unit {
+    self.children.push(XmlTextNode(text: text))
+  }
+
+  // The name without its prefix.
+  pub fn local_name(self) -> String = match self.name.index_of(":") {
+    Some(i) => self.name.slice(i + 1, self.name.len())
+    None => self.name
+  }
+
+  // The value of the attribute written as `name`.
+  pub fn attribute(self, name: String) -> Option[String] = self.attributes.find(
+    fn(a) => a.name == name,
+  ).map(
+    fn(a) => a.value,
+  )
+
+  pub fn elements(self) -> List[XmlElement] {
+    var out: List[XmlElement] = []
+    for child in self.children {
+      match child {
+        XmlElementNode(element: e) => out.push(e)
+        _ => ()
+      }
+    }
+    out
+  }
+
+  // The first child element written as `name`.
+  pub fn child(self, name: String) -> Option[XmlElement] = self.elements().find(
+    fn(e) => e.name == name,
+  )
+
+  // All text inside the element, its descendants included.
+  pub fn text(self) -> String {
+    var parts: List[String] = []
+    for child in self.children {
+      match child {
+        XmlTextNode(text: t) => parts.push(t)
+        XmlElementNode(element: e) => parts.push(e.text())
+        _ => ()
+      }
+    }
+    parts.join("")
+  }
+
+  // The element as XML, with no declaration and no added white space.
+  pub fn stringify(self) -> Result[String, XmlError] = Ok(
+    write_element(self, out: [], depth: 0)?.join(""),
+  )
+}

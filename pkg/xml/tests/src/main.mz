@@ -1,0 +1,276 @@
+// The tests of pkg/xml: `mizan pkg lock pkg/xml/tests && mizan run pkg/xml/tests`.
+//
+// MIZAN_XML_FILES=<folder> prints each file of the folder in a canonical form (to compare with
+// another parser) in place of the tests. MIZAN_BENCH=1 reports speed.
+module main
+
+import check.{Checks}
+import xml.doc.{XmlElement, XmlNode, XmlAttr, XmlReader, XmlEvent, XmlError, XmlLimits}
+import std.rand.{Rng}
+import std.path.{Path}
+import std.fs.{FsError}
+
+fn event(e: XmlEvent) -> String = match e {
+  XmlStart(name: n, namespace: ns, attributes: a) => "(${ns}|${n}" + a.map(
+    fn(x) => " ${x.namespace}|${x.name}=[${x.value}]",
+  ).join(
+    "",
+  )
+  XmlEnd(name: n, namespace: _) => ")${n}"
+  XmlChars(text: t) => "'${t}'"
+  XmlNote(text: t) => "#${t}"
+  XmlInstruction(target: t, data: d) => "?${t} ${d}"
+}
+
+fn events(text: String) -> String {
+  var r = XmlReader.new(text, limits: XmlLimits.default())
+  var out: List[String] = []
+  while true {
+    match r.next() {
+      Ok(found) => match found {
+        Some(e) => out.push(event(e))
+        None => break
+      }
+      Err(e) => {
+        out.push("!${e.line}:${e.column} ${e.message}")
+        break
+      }
+    }
+  }
+  out.join(" ")
+}
+
+fn good(inout t: Checks, text: String, want: String) -> Unit {
+  t.eq(events(text), want: want, what: text)
+}
+
+fn bad(inout t: Checks, text: String, want: String) -> Unit {
+  let got = events(text)
+  t.that(got.contains("!") and got.contains(want), what: "${head(text)}: ${got}, want ${want}")
+  t.that(XmlElement.parse(text).is_err(), what: "tree of ${head(text)}")
+}
+
+fn head(s: String) -> String = s.slice(0, s.len().min(60))
+
+fn reading(inout t: Checks) -> Unit {
+  good(inout t, text: "<a/>", want: "(|a )a")
+  good(
+    inout t,
+    text: "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone='yes'?>\n<!-- c -->\n<a x='1' y = \"&lt;&#65;&#x1F600;\"><b>t &amp; u</b><![CDATA[<raw>&amp;]]></a>\n<?pi  d?>\n",
+    want: "# c  (|a |x=[1] |y=[<A😀] (|b 't & u' )b '<raw>&amp;' )a ?pi d",
+  )
+  good(inout t, text: "<a b='x\ty\r\nz&#10;'>1\r\n2\r3</a>", want: "(|a |b=[x y z\n] '1\n2\n3' )a")
+  good(
+    inout t,
+    text: "<p:a xmlns:p='u' xmlns='d'><b k='1' p:k='2' xml:lang='en'/><p:c xmlns:p='v'/><p:c/></p:a>",
+    want: "(u|p:a http://www.w3.org/2000/xmlns/|xmlns:p=[u] http://www.w3.org/2000/xmlns/|xmlns=[d] (d|b |k=[1] u|p:k=[2] http://www.w3.org/XML/1998/namespace|xml:lang=[en] )b (v|p:c http://www.w3.org/2000/xmlns/|xmlns:p=[v] )p:c (u|p:c )p:c )p:a",
+  )
+  good(inout t, text: "<é·x/>", want: "(|é·x )é·x")
+}
+
+fn refusing(inout t: Checks) -> Unit {
+  let billion = "<!DOCTYPE a [<!ENTITY x \"xx\"><!ENTITY y \"&x;&x;\">]><a>&y;</a>"
+  bad(inout t, text: billion, want: "document type declarations are refused")
+  bad(inout t, text: "<!DOCTYPE a SYSTEM \"file:///etc/passwd\"><a/>", want: "refused")
+  bad(inout t, text: "<a>&xxe;</a>", want: "unknown entity")
+  bad(inout t, text: "<a>&#0;</a>", want: "invalid character reference")
+  bad(inout t, text: "<a>&#xD800;</a>", want: "invalid character reference")
+  bad(inout t, text: "<a>&#99999999999999999999;</a>", want: "invalid character reference")
+  bad(inout t, text: "<a>&amp</a>", want: "unterminated reference")
+  bad(inout t, text: "<a>${1.to_char()}</a>", want: "not allowed")
+  bad(inout t, text: "<a></b>", want: "does not close")
+  bad(inout t, text: "<a>", want: "is not closed")
+  bad(inout t, text: "<a/><b/>", want: "second root")
+  bad(inout t, text: "x<a/>", want: "outside the root")
+  bad(inout t, text: "<a/>x", want: "outside the root")
+  bad(inout t, text: "", want: "no root element")
+  bad(inout t, text: "<a x=1/>", want: "quoted")
+  bad(inout t, text: "<a x='<'/>", want: "`<`")
+  bad(inout t, text: "<a x='1' x='2'/>", want: "duplicate attribute")
+  bad(inout t, text: "<a xmlns:p='u' xmlns:q='u' p:x='1' q:x='2'/>", want: "duplicate attribute")
+  bad(inout t, text: "<a x='1'y='2'/>", want: "expected a space")
+  bad(inout t, text: "<p:a/>", want: "undeclared namespace prefix")
+  bad(inout t, text: "<a><b xmlns:p='u'/><p:c/></a>", want: "undeclared namespace prefix")
+  bad(inout t, text: "<a xmlns:p=''/>", want: "undeclared")
+  bad(inout t, text: "<a:b:c/>", want: "qualified name")
+  bad(inout t, text: "<a>]]></a>", want: "`]]>`")
+  bad(inout t, text: "<a><!-- -- --></a>", want: "inside a comment")
+  bad(inout t, text: " <?xml version='1.0'?><a/>", want: "may only start")
+  bad(inout t, text: "<?xml version='1.0' encoding='latin1'?><a/>", want: "UTF-8")
+  bad(inout t, text: "<?xml encoding='utf-8'?><a/>", want: "needs a version")
+  bad(inout t, text: "<a>".repeat(100000), want: "nested too deeply")
+  var many = "<a"
+  for i in 0..<1001 {
+    many += " a${i}=''"
+  }
+  bad(inout t, text: many + "/>", want: "too many attributes")
+  var spaces = "<a"
+  for i in 0..<600 {
+    spaces += " xmlns:p${i}='u'"
+  }
+  bad(inout t, text: spaces + ">" + spaces + "/></a>", want: "too many namespace")
+}
+
+fn trees(inout t: Checks) -> Unit {
+  var root = XmlElement.new("list")
+  var item = XmlElement.new("item")
+  item.set_attribute("id", value: "a\"<&>\n\t")
+  item.set_attribute("id", value: "1\"<&>\n\t\r")
+  item.add_text("x < y && z ]]> \r")
+  root.add(item)
+  let text = root.stringify().or("?")
+  t.eq(
+    text,
+    want: "<list><item id=\"1&quot;&lt;&amp;&gt;&#10;&#9;&#13;\">x &lt; y &amp;&amp; z ]]&gt; &#13;</item></list>",
+    what: "writing",
+  )
+  match XmlElement.parse(text) {
+    Ok(back) => {
+      t.that(back == root, what: "round trip")
+      t.eq(back.child("item").map(fn(e) => e.text()), want: Some("x < y && z ]]> \r"), what: "text")
+      t.eq(back.elements().len(), want: 1, what: "elements")
+    }
+    Err(e) => t.that(false, what: e.message_at())
+  }
+  match XmlElement.parse("<a>1<![CDATA[2]]>3<!--c--><b>4</b>5<?p q?></a>") {
+    Ok(a) => {
+      t.eq(a.children.len(), want: 5, what: "text is merged")
+      t.eq(a.text(), want: "12345", what: "all text")
+      t.eq(a.stringify().or("?"), want: "<a>123<!--c--><b>4</b>5<?p q?></a>", what: "kept")
+    }
+    Err(e) => t.that(false, what: e.message_at())
+  }
+  t.eq(
+    XmlElement.parse("<p:a xmlns:p='u'/>").map(fn(a) => a.local_name()).or("?"),
+    want: "a",
+    what: "local",
+  )
+  t.that(XmlElement.new("a b").stringify().is_err(), what: "bad name")
+  var nul = XmlElement.new("a")
+  nul.add_text(0.to_char())
+  t.that(nul.stringify().is_err(), what: "character that cannot be written")
+}
+
+// Random edits: nothing may panic, and what parses must write and read back the same.
+fn mutate(inout t: Checks, rounds: Int) -> Unit {
+  let seeds = [
+    "<?xml version=\"1.0\"?><a x=\"1\"><b>t &amp; &#x41;</b><![CDATA[c]]><!--n--><?p d?></a>",
+    "<p:a xmlns:p=\"u\" xmlns=\"d\"><p:b p:k=\"v\" k='w'/></p:a>",
+    "<r><s><s><s/></s></s>mixed <em>text</em> here</r>",
+  ]
+  let bits = "<>/=&;#'\"![]-?: abxml1\n".chars()
+  var rng = Rng.seeded(11)
+  var parsed = 0
+  for i in 0..<rounds {
+    var cs = seeds[i % seeds.len()].chars()
+    if rng.int_in(0, 4) == 0 { cs = cs.take(rng.int_in(1, cs.len())) }
+    for _ in 0..<rng.int_in(1, 4) {
+      let at = rng.int_in(0, cs.len() - 1)
+      let what = rng.int_in(0, 3)
+      if what == 0 {
+        cs.insert(at, bits[rng.int_in(0, bits.len() - 1)])
+      } else if what == 1 and cs.len() > 1 {
+        let _ = cs.remove(at)
+      } else if what == 2 {
+        cs[at] = bits[rng.int_in(0, bits.len() - 1)]
+      } else {
+        let from = rng.int_in(0, cs.len() - 1)
+        cs.insert(at, cs[from])
+      }
+    }
+    match XmlElement.parse(cs.join("")) {
+      Ok(e) => {
+        parsed += 1
+        match e.stringify() {
+          Ok(text) => {
+            if XmlElement.parse(text).map(fn(back) => back == e).or(false) == false {
+              t.that(false, what: "mutation ${i} does not round-trip: ${cs.join("")} -> ${text}")
+            }
+          }
+          Err(err) => t.that(false, what: "mutation ${i}: ${err.message} for ${cs.join("")}")
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  t.that(parsed > rounds / 20, what: "only ${parsed} of ${rounds} mutations parsed")
+}
+
+fn canonical(e: XmlElement) -> String {
+  var parts = ["(" + e.name]
+  for a in e.attributes.sorted_by(fn(a) => a.name) {
+    if a.name != "xmlns" and not a.name.starts_with("xmlns:") {
+      parts.push(" ${a.name}=[${a.value}]")
+    }
+  }
+  var text = ""
+  for c in e.children {
+    match c {
+      XmlTextNode(text: s) => { text += s }
+      XmlElementNode(element: child) => {
+        if text != "" { parts.push("'${text}'") }
+        text = ""
+        parts.push(canonical(child))
+      }
+      _ => ()
+    }
+  }
+  if text != "" { parts.push("'${text}'") }
+  parts.push(")")
+  parts.join("")
+}
+
+fn files(sys: System, dir: String) -> Unit {
+  let fs = sys.fs.read_only().under(Path.from(dir))
+  match fs.list_dir(Path.from(".")) {
+    Ok(names) => for name in names {
+      match fs.read_text(Path.from(name)) {
+        Ok(text) => {
+          let shown = match XmlElement.parse(text) {
+            Ok(e) => canonical(e).replace("\\", "\\\\").replace("\n", "\\n")
+            Err(_) => "!"
+          }
+          sys.out.print_line("${name} ${shown}")
+        }
+        Err(_) => ()
+      }
+    }
+    Err(e) => sys.out.print_line(e.message())
+  }
+}
+
+fn bench(sys: System) -> Unit {
+  var parts = ["<items>"]
+  for i in 0..<12000 {
+    parts.push(
+      "  <item id=\"${i}\" kind='plain'><name>item &amp; ${i}</name><note>some text that goes on a while</note></item>\n",
+    )
+  }
+  parts.push("</items>")
+  let text = parts.join("")
+  let start = sys.clock.ticks()
+  let ok = XmlElement.parse(text).is_ok()
+  let ms = sys.clock.ticks().sub(start).to_millis()
+  sys.out.print_line(
+    "parsed ${text.len()} bytes (${ok}) in ${ms} ms: ${text.len() / 1000 / ms.max(1)} MB/s",
+  )
+}
+
+fn main(sys: System) {
+  match sys.env.get("MIZAN_XML_FILES") {
+    Some(dir) => {
+      files(sys, dir: dir)
+      return
+    }
+    None => ()
+  }
+  var t = Checks.new(sys.out)
+  reading(inout t)
+  refusing(inout t)
+  trees(inout t)
+  t.done("xml")
+  var m = Checks.new(sys.out)
+  mutate(inout m, rounds: 6000)
+  m.done("mutations")
+  if sys.env.get("MIZAN_BENCH").is_some() { bench(sys) }
+}
