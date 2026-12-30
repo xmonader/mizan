@@ -1,0 +1,276 @@
+// File type detection with libmagic, the library behind the `file` command.
+//
+// No libmagic handle is ever part of a value the caller holds. Each call opens a handle, loads the
+// database, asks and closes it, so there is nothing to close, share between tasks or forge. A
+// handle costs about 1 ms to open; `identify_all` uses one for many inputs.
+//
+// Content reaches libmagic through an anonymous in-memory file (`memfd_create`), never through a
+// path, so it can only see the bytes the caller read.
+@trusted
+module detect
+
+import std.path.{Path}
+import std.fs.{FsError}
+
+foreign "C" lib "magic" {
+  fn magic_open(flags: CInt) -> Ptr[Unit]
+  fn magic_close(cookie: Ptr[Unit])
+  fn magic_load(cookie: Ptr[Unit], database: CStr) -> CInt
+  // The path of the default database, which `$MAGIC` can set; the argument is a null path.
+  fn magic_getpath(magicfile: Ptr[Unit], action: CInt) -> CStr
+  fn magic_setflags(cookie: Ptr[Unit], flags: CInt) -> CInt
+  fn magic_descriptor(cookie: Ptr[Unit], fd: CInt) -> Ptr[Unit]
+  fn magic_error(cookie: Ptr[Unit]) -> Ptr[Unit]
+  fn magic_version() -> CInt
+}
+
+foreign "C" lib "c" {
+  // The address as an integer, to fill the buffer piece by piece.
+  fn c_alloc(size: CSize) -> CLong = "malloc"
+  fn c_free(address: CLong) = "free"
+  fn c_fill(address: CLong, byte: CInt, count: CSize) -> Ptr[Unit] = "memset"
+  // `strstr(s, "")` is `s`: the one way to read a C string behind a pointer that may be null.
+  fn c_text(text: Ptr[Unit], empty: CStr) -> CStr = "strstr"
+  fn c_memfd(name: CStr, flags: CInt) -> CInt = "memfd_create"
+  fn c_write(fd: CInt, address: CLong, count: CSize) -> CLong = "write"
+  fn c_seek(fd: CInt, offset: CLong, whence: CInt) -> CLong = "lseek"
+  fn c_close(fd: CInt) -> CInt = "close"
+}
+
+const FLAGS_DESCRIPTION: Int = 0
+const FLAGS_MIME_TYPE: Int = 16
+const FLAGS_ENCODING: Int = 1024
+const CLOEXEC: Int = 1
+const CHUNK: Int = 65_536
+
+// The largest input `Magic.file` reads and `Magic.identify` looks at.
+pub const MAX_INPUT: Int = 67_108_864
+
+pub enum MagicError {
+  // libmagic or the anonymous file could not be set up.
+  MagicUnavailable(detail: String)
+  // The database could not be loaded.
+  MagicDatabase(detail: String)
+  // The file could not be read.
+  MagicRead(cause: FsError)
+  // The file is larger than `MAX_INPUT`.
+  MagicTooLarge(size: Int)
+  // libmagic refused the content.
+  MagicFailed(detail: String)
+}
+
+impl MagicError {
+  pub fn message(self) -> String {
+    match self {
+      MagicUnavailable(detail: detail) => "libmagic is not available: ${detail}"
+      MagicDatabase(detail: detail) => "cannot load the magic database: ${detail}"
+      MagicRead(cause: cause) => cause.message()
+      MagicTooLarge(size: size) => "the file has ${size} bytes, more than ${MAX_INPUT}"
+      MagicFailed(detail: detail) => "libmagic failed: ${detail}"
+    }
+  }
+}
+
+pub record FileType {
+  // What `file -b` prints.
+  description: String
+  // What `file -b --mime-type` prints.
+  mime_type: String
+  // What `file -b --mime-encoding` prints.
+  encoding: String
+}
+
+// An open handle. It is private and lives inside one call, so only its owner can close it.
+resource record Cookie {
+  handle: Ptr[Unit]
+  ffi: Foreign
+  drop {
+    magic_close(handle)
+  }
+}
+
+resource record Buffer {
+  address: Int
+  ffi: Foreign
+  drop {
+    c_free(address)
+  }
+}
+
+resource record MemoryFile {
+  fd: Int
+  ffi: Foreign
+  drop {
+    let _ = c_close(fd)
+  }
+}
+
+// Which database to use. It holds no handle: copy it and use it from any task.
+pub record Magic {
+  // A compiled (`.mgc`) or source magic file, or several joined by `:`. `None` is the system's,
+  // which the environment variable `MAGIC` can override.
+  database: Option[String]
+}
+
+fn failure(ffi: Foreign, handle: Ptr[Unit]) -> String {
+  let p = magic_error(handle)
+  if p.is_null() { "no reason given" } else { c_text(p, empty: "") }
+}
+
+fn open_cookie(ffi: Foreign, database: Option[String]) -> Result[Cookie, MagicError] {
+  let handle = magic_open(FLAGS_DESCRIPTION)
+  if handle.is_null() {
+    return Err(MagicUnavailable(detail: "magic_open failed"))
+  }
+  let cookie = Cookie(handle: handle, ffi: ffi)
+  let status = match database {
+    Some(path) => {
+      if path.contains(0.to_char()) {
+        return Err(MagicDatabase(detail: "the path has a NUL character"))
+      }
+      magic_load(cookie.handle, database: path)
+    }
+    None => magic_load(cookie.handle, database: magic_getpath(Ptr.null(), action: 0))
+  }
+  if status != 0 {
+    return Err(MagicDatabase(detail: failure(ffi, handle: cookie.handle)))
+  }
+  Ok(cookie)
+}
+
+// An anonymous file holding the first `MAX_INPUT` bytes of `data`.
+fn memory_file(ffi: Foreign, data: Bytes) -> Result[MemoryFile, MagicError] {
+  let fd = c_memfd("magic", flags: CLOEXEC)
+  if fd < 0 {
+    return Err(MagicUnavailable(detail: "memfd_create failed"))
+  }
+  let file = MemoryFile(fd: fd, ffi: ffi)
+  let address = c_alloc(CHUNK)
+  if address == 0 {
+    return Err(MagicUnavailable(detail: "out of memory"))
+  }
+  let buffer = Buffer(address: address, ffi: ffi)
+  let total = data.len().min(MAX_INPUT)
+  var start = 0
+  while start < total {
+    let size = CHUNK.min(total - start)
+    var i = 0
+    while i < size {
+      // One `memset` for each run of equal bytes.
+      let byte = data[start + i]
+      var run = 1
+      while i + run < size and data[start + i + run] == byte {
+        run += 1
+      }
+      let _ = c_fill(buffer.address + i, byte: byte, count: run)
+      i += run
+    }
+    var written = 0
+    while written < size {
+      let n = c_write(file.fd, address: buffer.address + written, count: size - written)
+      if n <= 0 {
+        return Err(MagicUnavailable(detail: "cannot write the anonymous file"))
+      }
+      written += n
+    }
+    start += size
+  }
+  Ok(file)
+}
+
+fn ask(ffi: Foreign, cookie: Cookie, file: MemoryFile, flags: Int) -> Result[String, MagicError] {
+  if magic_setflags(cookie.handle, flags: flags) != 0 or c_seek(file.fd, offset: 0, whence: 0) != 0 {
+    return Err(MagicUnavailable(detail: "cannot prepare the query"))
+  }
+  let p = magic_descriptor(cookie.handle, fd: file.fd)
+  if p.is_null() {
+    return Err(MagicFailed(detail: failure(ffi, handle: cookie.handle)))
+  }
+  Ok(c_text(p, empty: ""))
+}
+
+fn one(ffi: Foreign, database: Option[String], data: Bytes, flags: Int) -> Result[String, MagicError] {
+  let cookie = open_cookie(ffi, database: database)?
+  let file = memory_file(ffi, data: data)?
+  ask(ffi, cookie: cookie, file: file, flags: flags)
+}
+
+fn all(ffi: Foreign, cookie: Cookie, data: Bytes) -> Result[FileType, MagicError] {
+  let file = memory_file(ffi, data: data)?
+  Ok(
+    FileType(
+      description: ask(ffi, cookie: cookie, file: file, flags: FLAGS_DESCRIPTION)?,
+      mime_type: ask(ffi, cookie: cookie, file: file, flags: FLAGS_MIME_TYPE)?,
+      encoding: ask(ffi, cookie: cookie, file: file, flags: FLAGS_ENCODING)?,
+    ),
+  )
+}
+
+impl Magic {
+  // The system's database, after checking that it loads.
+  pub fn open(ffi: Foreign) -> Result[Magic, MagicError] {
+    let _ = open_cookie(ffi, database: None)?
+    Ok(Magic(database: None))
+  }
+
+  // A given database, after checking that it loads. libmagic reads the path itself, not through
+  // an `Fs` capability.
+  pub fn open_database(ffi: Foreign, path: String) -> Result[Magic, MagicError] {
+    let _ = open_cookie(ffi, database: Some(path))?
+    Ok(Magic(database: Some(path)))
+  }
+
+  // The version of the installed libmagic, such as 545 for 5.45.
+  pub fn version(ffi: Foreign) -> Int = magic_version()
+
+  pub fn identify(self, ffi: Foreign, data: Bytes) -> Result[FileType, MagicError] {
+    let cookie = open_cookie(ffi, database: self.database)?
+    all(ffi, cookie: cookie, data: data)
+  }
+
+  // One result for each input, with one handle for all of them.
+  pub fn identify_all(
+    self,
+    ffi: Foreign,
+    inputs: List[Bytes],
+  ) -> Result[List[Result[FileType, MagicError]], MagicError] {
+    let cookie = open_cookie(ffi, database: self.database)?
+    var out: List[Result[FileType, MagicError]] = []
+    for data in inputs {
+      out.push(all(ffi, cookie: cookie, data: data))
+    }
+    Ok(out)
+  }
+
+  pub fn description(self, ffi: Foreign, data: Bytes) -> Result[String, MagicError] =
+    one(ffi, database: self.database, data: data, flags: FLAGS_DESCRIPTION)
+
+  pub fn mime_type(self, ffi: Foreign, data: Bytes) -> Result[String, MagicError] =
+    one(ffi, database: self.database, data: data, flags: FLAGS_MIME_TYPE)
+
+  pub fn encoding(self, ffi: Foreign, data: Bytes) -> Result[String, MagicError] =
+    one(ffi, database: self.database, data: data, flags: FLAGS_ENCODING)
+
+  // The type of the file at `path`, read through `fs`. A directory and an empty file get the
+  // answers of the `file` command.
+  pub fn file(self, ffi: Foreign, fs: FsRead, path: Path) -> Result[FileType, MagicError] {
+    let info = match fs.metadata(path) {
+      Ok(i) => i
+      Err(e) => return Err(MagicRead(cause: e))
+    }
+    if info.is_dir {
+      return Ok(FileType(description: "directory", mime_type: "inode/directory", encoding: "binary"))
+    }
+    if info.size > MAX_INPUT {
+      return Err(MagicTooLarge(size: info.size))
+    }
+    let data = match fs.read_bytes(path) {
+      Ok(d) => d
+      Err(e) => return Err(MagicRead(cause: e))
+    }
+    if data.is_empty() {
+      return Ok(FileType(description: "empty", mime_type: "inode/x-empty", encoding: "binary"))
+    }
+    self.identify(ffi, data: data)
+  }
+}

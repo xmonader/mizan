@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "magic"
+version = "0.1.0"
+source = "path+.."
+hash = "sha256:66b349138fa7476ff6bc7b53ae0d7dc37b4c0b2ca6facce9e81e8f0cc836355d"
+dependencies = []

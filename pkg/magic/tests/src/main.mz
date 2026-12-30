@@ -1,0 +1,134 @@
+// `mizan run pkg/magic/tests` checks the package. With file names as arguments it prints one line
+// for each instead, to compare with `file`: name, description, MIME type and encoding, tab
+// separated.
+module main
+
+import magic.detect.{Magic, MagicError, FileType, MAX_INPUT}
+import std.path.{Path}
+
+fn png() -> Bytes {
+  var b = Bytes.from_list([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]).or(
+    Bytes.empty(),
+  )
+  b.append(Bytes.from_list([0, 0, 0, 3, 0, 0, 0, 5, 8, 2, 0, 0, 0, 0, 0, 0, 0]).or(Bytes.empty()))
+  b
+}
+
+fn show(out: Out, name: String, got: Result[FileType, MagicError]) {
+  match got {
+    Ok(t) => out.print_line("${name}: ${t.description} | ${t.mime_type} | ${t.encoding}")
+    Err(e) => out.print_line("${name}: error: ${e.message()}")
+  }
+}
+
+fn compare(sys: System, magic: Magic, names: List[String]) {
+  for name in names {
+    let line = match magic.file(sys.foreign, fs: sys.fs.read_only(), path: Path.from(name)) {
+      Ok(t) => "${name}\t${t.description}\t${t.mime_type}\t${t.encoding}"
+      Err(e) => "${name}\terror: ${e.message()}"
+    }
+    sys.out.print_line(line)
+  }
+}
+
+fn checks(sys: System, magic: Magic) {
+  let ffi = sys.foreign
+  let out = sys.out
+  out.print_line("version at least 500: ${Magic.version(ffi) >= 500}")
+  show(out, name: "text", got: magic.identify(ffi, data: Bytes.from_text("hello\n")))
+  show(out, name: "utf-8", got: magic.identify(ffi, data: Bytes.from_text("héllo wörld\n")))
+  show(out, name: "script", got: magic.identify(ffi, data: Bytes.from_text("#!/bin/sh\necho 1\n")))
+  show(out, name: "json", got: magic.identify(ffi, data: Bytes.from_text("{\"a\": [1, 2]}\n")))
+  show(out, name: "png", got: magic.identify(ffi, data: png()))
+  show(
+    out,
+    name: "zeros",
+    got: magic.identify(ffi, data: Bytes.from_list([0, 0, 0, 0, 0, 0, 0, 0]).or(Bytes.empty())),
+  )
+  show(out, name: "no bytes", got: magic.identify(ffi, data: Bytes.empty()))
+
+  // Longer than one chunk: whether it is JSON depends on the last byte.
+  let json = "[" + "1234567, ".repeat(20_000)
+  show(out, name: "long JSON", got: magic.identify(ffi, data: Bytes.from_text(json + "0]\n")))
+  show(out, name: "cut JSON", got: magic.identify(ffi, data: Bytes.from_text(json + "0}\n")))
+
+  match magic.identify_all(ffi, inputs: [png(), Bytes.from_text("x\n")]) {
+    Ok(results) => {
+      for r in results {
+        show(out, name: "batch", got: r)
+      }
+    }
+    Err(e) => out.print_line(e.message())
+  }
+  match magic.mime_type(ffi, data: png()) {
+    Ok(m) => out.print_line("mime_type: ${m}")
+    Err(e) => out.print_line(e.message())
+  }
+  match magic.description(ffi, data: png()) {
+    Ok(d) => out.print_line("description: ${d}")
+    Err(e) => out.print_line(e.message())
+  }
+
+  // Errors are values.
+  match Magic.open_database(ffi, path: "/no/such/magic") {
+    Ok(_) => out.print_line("loaded a database that is not there")
+    Err(MagicDatabase(..)) => out.print_line("missing database: MagicDatabase")
+    Err(e) => out.print_line(e.message())
+  }
+  match Magic.open_database(ffi, path: "a" + 0.to_char()) {
+    Err(e) => out.print_line(e.message())
+    Ok(_) => out.print_line("accepted a NUL")
+  }
+
+  // A database of one's own, in source form.
+  match Magic.open_database(ffi, path: "/usr/share/file/magic.mgc") {
+    Ok(own) => show(out, name: "given database", got: own.identify(ffi, data: png()))
+    Err(e) => out.print_line(e.message())
+  }
+
+  // Files, through a fake file system: the library cannot reach anything else.
+  let fs = Fs.fake()
+  let _ = fs.create_dir_all(Path.from("d"))
+  let _ = fs.write_bytes(Path.from("d/p"), png())
+  let _ = fs.write_text(Path.from("d/empty"), "")
+  for name in ["d", "d/p", "d/empty", "d/none", "/etc/passwd"] {
+    show(out, name: name, got: magic.file(ffi, fs: fs.read_only(), path: Path.from(name)))
+  }
+
+  // Many handles, opened and closed, and copies of one `Magic` in several tasks.
+  var ok = 0
+  for _ in 0..<50 {
+    if magic.mime_type(ffi, data: png()).is_ok() { ok += 1 }
+  }
+  out.print_line("repeated: ${ok}")
+  let parallel = scope(deadline: 60.seconds) { s =>
+    var tasks = [s.spawn(fn() => magic.mime_type(ffi, data: png()))]
+    for _ in 0..<3 {
+      tasks.push(s.spawn(fn() => magic.mime_type(ffi, data: png())))
+    }
+    var good = 0
+    for task in tasks {
+      if task.join() == Ok("image/png") { good += 1 }
+    }
+    good
+  }
+  out.print_line("in tasks: ${parallel}")
+}
+
+fn main(sys: System) {
+  match Magic.open(sys.foreign) {
+    Err(e) => sys.out.print_line(e.message())
+    Ok(magic) => {
+      let names = sys.env.get("MAGIC_LIST")
+      match names {
+        Some(list) => {
+          match sys.fs.read_only().read_text(Path.from(list)) {
+            Ok(text) => compare(sys, magic: magic, names: text.lines())
+            Err(e) => sys.out.print_line(e.message())
+          }
+        }
+        None => checks(sys, magic: magic)
+      }
+    }
+  }
+}
