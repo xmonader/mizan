@@ -1133,7 +1133,30 @@ impl Parser {
     }
 
     // ----- patterns -----
+    /// `p | q | ...` or one pattern.
     fn pattern(&mut self) -> P<Pattern> {
+        let first = self.pattern_one()?;
+        if !self.at(&Tok::Bar) {
+            return Ok(first);
+        }
+        let start = first.span;
+        let mut alts = Vec::new();
+        let mut next = first;
+        loop {
+            // `(a | b) | c` is `a | b | c`.
+            match next.kind {
+                PatKind::Or(ps) => alts.extend(ps),
+                _ => alts.push(next),
+            }
+            if !self.eat(&Tok::Bar) {
+                break;
+            }
+            next = self.pattern_one()?;
+        }
+        Ok(Pattern { id: self.nid(), kind: PatKind::Or(alts), span: start.to(self.prev_span()) })
+    }
+
+    fn pattern_one(&mut self) -> P<Pattern> {
         let start = self.span();
         let kind = match self.peek().clone() {
             Tok::Ident(s) if s == "_" => {
@@ -1228,6 +1251,9 @@ impl Parser {
             self.skip_nl();
             let rhs = self.unary()?;
             lhs = self.pipe_insert(rhs, lhs)?;
+        }
+        if self.at(&Tok::Bar) {
+            return self.error("`|` separates the alternatives of a pattern; between `Bool` values write `or`, between integers `a.bit_or(b)`");
         }
         Ok(lhs)
     }

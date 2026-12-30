@@ -3126,6 +3126,18 @@ impl<'a> Gen<'a> {
                     self.bind_pat(sp, &Val::P(x, K::Bor));
                 }
             }
+            PatKind::Or(_) => {
+                // Borrow each name's value from the first alternative that matches, then bind it.
+                let to: Vec<(&Pattern, String)> = p.binders().into_iter().map(|b| (b, self.tmpv())).collect();
+                if to.is_empty() {
+                    return;
+                }
+                let s = self.bref(src);
+                self.pat_sources(p, &s, &to);
+                for (b, t) in &to {
+                    self.bind_pat(b, &Val::P(t.clone(), K::Bor));
+                }
+            }
             PatKind::Variant { name, fields, positional, .. } => {
                 let s = self.bref(src);
                 for (i, sp) in positional.iter().enumerate() {
@@ -3134,18 +3146,68 @@ impl<'a> Gen<'a> {
                     self.bind_pat(sp, &Val::P(x, K::Bor));
                 }
                 for pf in fields {
-                    let t = self.tmpv();
-                    let x = match self.field_places.get(&(name.to_string(), pf.name.to_string())) {
-                        Some(Some(i)) => self.ins(&format!("call ptr @mzl_var_at(ptr {s}, i64 {i}, ptr {t})")),
-                        _ => {
-                            let fid = self.fid(&pf.name);
-                            self.ins(&format!("call ptr @mzl_var_fld(ptr {s}, i32 {fid}, ptr {t})"))
-                        }
-                    };
+                    let x = self.field_of(&s, name, &pf.name);
                     self.bind_pat(&pf.pat, &Val::P(x, K::Bor));
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Copy into each slot of `to`, as a borrow, the value that `p`, which matches `src`, binds to
+    /// its name.
+    fn pat_sources(&mut self, p: &Pattern, src: &str, to: &[(&Pattern, String)]) {
+        match &p.kind {
+            PatKind::Bind(n) => {
+                if let Some((_, t)) = to.iter().find(|(b, _)| matches!(&b.kind, PatKind::Bind(m) if m == n)) {
+                    self.copy(src, t);
+                }
+            }
+            PatKind::Tuple(ps) => {
+                for (i, sp) in ps.iter().enumerate() {
+                    let x = self.ins(&format!("call ptr @mzl_elem(ptr {src}, i64 {i})"));
+                    self.pat_sources(sp, &x, to);
+                }
+            }
+            PatKind::Variant { name, fields, positional, .. } => {
+                for (i, sp) in positional.iter().enumerate() {
+                    let t = self.tmpv();
+                    let x = self.ins(&format!("call ptr @mzl_var_at(ptr {src}, i64 {i}, ptr {t})"));
+                    self.pat_sources(sp, &x, to);
+                }
+                for pf in fields {
+                    let x = self.field_of(src, name, &pf.name);
+                    self.pat_sources(&pf.pat, &x, to);
+                }
+            }
+            PatKind::Or(alts) if !p.binders().is_empty() => {
+                let end = self.label();
+                for (i, a) in alts.iter().enumerate() {
+                    let next = self.label();
+                    if i + 1 < alts.len() {
+                        self.pat_test(a, src, &next);
+                    }
+                    self.pat_sources(a, src, to);
+                    self.br(&end);
+                    if i + 1 < alts.len() {
+                        self.lbl(&next);
+                    }
+                }
+                self.lbl(&end);
+            }
+            _ => {}
+        }
+    }
+
+    /// A pointer to the field `field` of the variant `name` that `src` is known to hold.
+    fn field_of(&mut self, src: &str, name: &str, field: &str) -> String {
+        let t = self.tmpv();
+        match self.field_places.get(&(name.to_string(), field.to_string())) {
+            Some(Some(i)) => self.ins(&format!("call ptr @mzl_var_at(ptr {src}, i64 {i}, ptr {t})")),
+            _ => {
+                let fid = self.fid(field);
+                self.ins(&format!("call ptr @mzl_var_fld(ptr {src}, i32 {fid}, ptr {t})"))
+            }
         }
     }
 
@@ -3160,6 +3222,21 @@ impl<'a> Gen<'a> {
     fn pat_test(&mut self, p: &Pattern, src: &str, fail: &str) {
         match &p.kind {
             PatKind::Wild | PatKind::Bind(_) | PatKind::Macro(_) => {}
+            PatKind::Or(alts) => {
+                let ok = self.label();
+                for (i, a) in alts.iter().enumerate() {
+                    if i + 1 == alts.len() {
+                        self.pat_test(a, src, fail);
+                        self.br(&ok);
+                    } else {
+                        let next = self.label();
+                        self.pat_test(a, src, &next);
+                        self.br(&ok);
+                        self.lbl(&next);
+                    }
+                }
+                self.lbl(&ok);
+            }
             PatKind::Int(n) => {
                 let c = self.ins(&format!("call i32 @mzl_pat_int(ptr {src}, i64 {n})"));
                 self.test(&c, fail);
@@ -3242,7 +3319,7 @@ impl<'a> Gen<'a> {
         let end = self.label();
         // With many variant arms the variant is read once, so the arms become a jump table.
         let outer_id = self.fx.match_id.take();
-        if arms.iter().filter(|a| matches!(a.pat.kind, PatKind::Variant { .. })).count() >= 3 && !arms.iter().any(|a| a.guard.as_ref().is_some_and(|g| self.has_mut(g))) {
+        if arms.iter().flat_map(|a| a.pat.alternatives()).filter(|p| matches!(p.kind, PatKind::Variant { .. })).count() >= 3 && !arms.iter().any(|a| a.guard.as_ref().is_some_and(|g| self.has_mut(g))) {
             let id = self.ins(&format!("call i32 @mzl_vid(ptr {sp})"));
             self.fx.match_id = Some((sp.clone(), id));
         }

@@ -676,6 +676,27 @@ impl<'p, 'a> Lw<'p, 'a> {
             PatKind::Bool(b) => (T::eq(x.clone(), T::atom(b.to_string())), vec![]),
             PatKind::Range(a, b) => (T::and(vec![T::le(T::int(*a), x.clone()), T::le(x.clone(), T::int(*b))]), vec![]),
             PatKind::Str(s) => (T::eq(x.clone(), T::Atom(smt_str(s))), vec![]),
+            PatKind::Or(alts) => {
+                let mut parts = Vec::new();
+                for a in alts {
+                    parts.push(self.pattern(a, x, ty)?);
+                }
+                // Each name is the one of the first alternative that matches.
+                let names: Vec<String> = parts[0].1.iter().map(|(n, _)| n.clone()).collect();
+                let mut binds = Vec::new();
+                for n in names {
+                    let mut value: Option<T> = None;
+                    for (test, bs) in parts.iter().rev() {
+                        let Some((_, t)) = bs.iter().find(|(m, _)| *m == n) else { continue };
+                        value = Some(match value {
+                            None => t.clone(),
+                            Some(rest) => T::app("ite", vec![test.clone(), t.clone(), rest]),
+                        });
+                    }
+                    binds.extend(value.map(|v| (n, v)));
+                }
+                (parts.into_iter().map(|(t, _)| t).reduce(T::or).unwrap_or(T::fls()), binds)
+            }
             PatKind::Tuple(_) => return self.unsup(pat.span, "tuple patterns are"),
             PatKind::Macro(_) => return self.unsup(pat.span, "unexpanded macro uses are"),
             PatKind::Variant { name, fields, positional, .. } => {

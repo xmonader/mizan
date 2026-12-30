@@ -174,7 +174,7 @@ const PUNCT: &[Tok] = &[
     Tok::LParen, Tok::RParen, Tok::LBracket, Tok::RBracket, Tok::LBrace, Tok::RBrace, Tok::Comma, Tok::Colon,
     Tok::Dot, Tok::DotDot, Tok::DotDotEq, Tok::DotDotLt, Tok::Arrow, Tok::FatArrow, Tok::Eq, Tok::EqEq,
     Tok::NotEq, Tok::Lt, Tok::Le, Tok::Gt, Tok::Ge, Tok::Plus, Tok::Minus, Tok::Star, Tok::Slash, Tok::Percent,
-    Tok::PlusWrap, Tok::MinusWrap, Tok::StarWrap, Tok::PlusSat, Tok::MinusSat, Tok::StarSat, Tok::PlusEq, Tok::MinusEq, Tok::StarEq, Tok::SlashEq, Tok::PercentEq, Tok::Pipe,
+    Tok::PlusWrap, Tok::MinusWrap, Tok::StarWrap, Tok::PlusSat, Tok::MinusSat, Tok::StarSat, Tok::PlusEq, Tok::MinusEq, Tok::StarEq, Tok::SlashEq, Tok::PercentEq, Tok::Pipe, Tok::Bar,
     Tok::Question, Tok::At, Tok::Bang, Tok::Dollar,
 ];
 
@@ -1004,7 +1004,7 @@ impl<'a> Ex<'a> {
                     _ => p.kind = PatKind::Wild,
                 }
             }
-            PatKind::Tuple(ps) => ps.iter_mut().for_each(|q| self.expand_pat(q, depth)),
+            PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter_mut().for_each(|q| self.expand_pat(q, depth)),
             PatKind::Variant { fields, positional, .. } => {
                 fields.iter_mut().for_each(|f| self.expand_pat(&mut f.pat, depth));
                 positional.iter_mut().for_each(|q| self.expand_pat(q, depth));
@@ -1095,7 +1095,7 @@ fn normalize(toks: Vec<(Token, bool)>) -> Vec<(Token, bool)> {
                 _ => {}
             }
         }
-        if matches!(t.tok, Tok::Dot | Tok::Pipe) {
+        if matches!(t.tok, Tok::Dot | Tok::Pipe | Tok::Bar) {
             while out.last().is_some_and(|(p, _)| p.tok == Tok::Newline) {
                 out.pop();
             }

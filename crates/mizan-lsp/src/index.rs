@@ -527,12 +527,28 @@ impl Walker<'_> {
     }
 
     fn pat(&mut self, p: &Pattern, scope: Span) {
+        self.pat_in(p, scope, false);
+    }
+
+    /// `again`: a later alternative of an or-pattern, whose names are the first one's.
+    fn pat_in(&mut self, p: &Pattern, scope: Span, again: bool) {
         match &p.kind {
+            PatKind::Or(ps) => {
+                for (i, x) in ps.iter().enumerate() {
+                    self.pat_in(x, scope, again || i > 0);
+                }
+            }
+            PatKind::Bind(n) if again => {
+                if let Some(i) = self.lookup(n) {
+                    let l = find_word(self.text, p.span, n);
+                    self.r(l, i);
+                }
+            }
             PatKind::Bind(n) => {
                 let ty = self.ann.types.get(&p.id).cloned();
                 self.bind(n, p.span, scope, ty, Kind::Local, String::new());
             }
-            PatKind::Tuple(ps) => ps.iter().for_each(|x| self.pat(x, scope)),
+            PatKind::Tuple(ps) => ps.iter().for_each(|x| self.pat_in(x, scope, again)),
             PatKind::Variant { qual, name, fields, positional, .. } => {
                 let s = match qual {
                     Some(q) => self.member(q, name),
@@ -560,9 +576,9 @@ impl Walker<'_> {
                             self.r(l, fs);
                         }
                     }
-                    self.pat(&f.pat, scope);
+                    self.pat_in(&f.pat, scope, again);
                 }
-                positional.iter().for_each(|x| self.pat(x, scope));
+                positional.iter().for_each(|x| self.pat_in(x, scope, again));
             }
             PatKind::Wild | PatKind::Int(_) | PatKind::Str(_) | PatKind::Bool(_) | PatKind::Range(..) | PatKind::Macro(_) => {}
         }

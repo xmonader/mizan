@@ -1869,9 +1869,38 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// Bindings from `mark` on came from a later alternative: put them in the order of `first`,
+    /// the first one, which is also the order in which resources drop.
+    fn first_order(&mut self, first: &Pattern, mark: usize) {
+        self.owned.retain(|&i| i < mark);
+        let mut got = self.env.split_off(mark);
+        for b in first.binders() {
+            let PatKind::Bind(n) = &b.kind else { continue };
+            if let Some(i) = got.iter().position(|(m, _)| **m == **n) {
+                let x = got.swap_remove(i);
+                self.env.push(x);
+                self.own_pat(b);
+            }
+        }
+    }
+
     fn match_pat(&mut self, p: &Pattern, v: &Value<'a>) -> bool {
         match (&p.kind, v) {
             (PatKind::Wild, _) => true,
+            (PatKind::Or(alts), v) => {
+                let mark = self.env.len();
+                for (i, a) in alts.iter().enumerate() {
+                    if self.match_pat(a, v) {
+                        if i > 0 {
+                            self.first_order(&alts[0], mark);
+                        }
+                        return true;
+                    }
+                    self.owned.retain(|&i| i < mark);
+                    self.env.truncate(mark);
+                }
+                false
+            }
             (PatKind::Bind(n), v) => {
                 self.env.push((n.as_str().into(), v.clone()));
                 self.own_pat(p);

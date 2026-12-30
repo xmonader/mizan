@@ -332,3 +332,17 @@ fn inout_self_methods_hover_and_diagnostics() {
     assert!(h.contains("fn put(inout self, x: Int)"), "{h}");
     assert_eq!(num(result(&msgs, 2), &["range", "start", "line"]), 7);
 }
+
+#[test]
+fn a_name_bound_by_an_or_pattern_is_one_name() {
+    let src = "enum E {\n  A(n: Int)\n  B(k: Int)\n}\n\nfn f(e: E) -> Int = match e {\n  A(n: x) | B(k: x) => x + 1\n}\n";
+    let uri = "file:///orpat.mz";
+    let input = init()
+        + &open(uri, src)
+        + &req(1, "textDocument/rename", Json::obj([("textDocument", doc(uri)), ("position", Json::obj([("line", 6i64.into()), ("character", 17i64.into())])), ("newName", "y".into())]))
+        + &end();
+    let (_, msgs) = session(&input);
+    let edits = result(&msgs, 1).get("changes").unwrap().get(uri).unwrap().as_arr().unwrap();
+    let at: Vec<i64> = edits.iter().map(|e| num(e, &["range", "start", "character"])).collect();
+    assert_eq!(at, [7, 17, 23]);
+}

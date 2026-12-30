@@ -5,6 +5,9 @@ the README.
 
 ## Unreleased
 
+- Or-patterns: `1 | 2 =>`, `Some("a" | "b")`, `Moved(by: n) | Scrolled(lines: n, ..) =>`. Every
+  alternative binds the same names with the same types (M0403) and must be reachable. A name bound twice
+  in one pattern is an error (M0104).
 - `s.len()` on a long `String` no longer scans it each time, and `slice` no longer scans from the
   start: loops over a string by position are linear in every backend, and so is appending to a
   `String` in the interpreter.

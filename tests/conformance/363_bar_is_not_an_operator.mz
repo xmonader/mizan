@@ -1,0 +1,3 @@
+// `|` is only for patterns.
+// expect-error: M0010
+fn f(a: Bool, b: Bool) -> Bool = a | b

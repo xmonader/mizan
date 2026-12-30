@@ -2562,6 +2562,7 @@ impl<'a> Ck<'a> {
                     }
                 };
                 self.bind_irrefutable(pat, &t, mutable);
+                self.bound_once(pat);
             }
             None => {
                 if !mutable {
@@ -3908,6 +3909,7 @@ impl<'a> Ck<'a> {
         for arm in arms {
             let mark = self.cx.locals.len();
             self.check_pat(&arm.pat, &st);
+            self.bound_once(&arm.pat);
             if let Some(g) = &arm.guard {
                 self.check(g, Some(&Ty::Bool));
             }
@@ -3934,6 +3936,18 @@ impl<'a> Ck<'a> {
         }
     }
 
+    /// A pattern gives each name one value.
+    fn bound_once(&mut self, p: &Pattern) {
+        let bs = p.binders();
+        for (i, b) in bs.iter().enumerate() {
+            if let PatKind::Bind(n) = &b.kind {
+                if bs[..i].iter().any(|c| matches!(&c.kind, PatKind::Bind(m) if m == n)) {
+                    self.err("M0104", b.span, format!("`{n}` is bound twice in this pattern; use two names and compare them in a guard"));
+                }
+            }
+        }
+    }
+
     fn check_pat(&mut self, p: &'a Pattern, ty: &Ty) {
         self.tys.push((p.id, ty.clone()));
         let t = self.resolve(ty);
@@ -3946,6 +3960,7 @@ impl<'a> Ck<'a> {
         };
         match &p.kind {
             PatKind::Wild => {}
+            PatKind::Or(alts) => self.check_alternatives(alts, ty),
             PatKind::Macro(_) => self.err("M1108", p.span, "macro use was not expanded (macro expansion is not available here)"),
             PatKind::Bind(n) => self.push_local(n, t.clone(), false, true),
             PatKind::Int(_) | PatKind::Range(..) => match r {
@@ -4040,8 +4055,41 @@ impl<'a> Ck<'a> {
         }
     }
 
+    /// The alternatives of an or-pattern bind the same names with the same types; the first
+    /// alternative's bindings stay in scope.
+    fn check_alternatives(&mut self, alts: &'a [Pattern], ty: &Ty) {
+        let mark = self.cx.locals.len();
+        self.check_pat(&alts[0], ty);
+        let first: Vec<(String, Ty)> = self.cx.locals[mark..].iter().map(|l| (l.name.clone(), l.ty.clone())).collect();
+        for a in &alts[1..] {
+            let mark = self.cx.locals.len();
+            self.check_pat(a, ty);
+            let here: Vec<(String, Ty)> = self.cx.locals.drain(mark..).map(|l| (l.name, l.ty)).collect();
+            for (n, t) in &first {
+                match here.iter().find(|(m, _)| m == n) {
+                    None => self.other_names(a, format!("this alternative does not bind `{n}`, which the first one binds")),
+                    Some((_, u)) => {
+                        if !self.unify(t, u) {
+                            let (t, u) = (self.zonk(t), self.zonk(u));
+                            self.err("M0403", a.span, format!("`{n}` has type `{u}` in this alternative and `{t}` in the first one"));
+                        }
+                    }
+                }
+            }
+            for (n, _) in here.iter().filter(|(n, _)| !first.iter().any(|(m, _)| m == n)) {
+                self.other_names(a, format!("this alternative binds `{n}`, which the first one does not"));
+            }
+        }
+    }
+
+    fn other_names(&mut self, alt: &Pattern, msg: String) {
+        let note = "every alternative of `|` binds the same names, so that the arm can use them whichever one matched";
+        self.diags.push(Diagnostic::new("M0403", alt.span, msg).with_note(note));
+    }
+
     fn lower_pat(&self, p: &Pattern) -> SPat {
         match &p.kind {
+            PatKind::Or(alts) => SPat::Or(alts.iter().map(|q| self.lower_pat(q)).collect()),
             PatKind::Wild | PatKind::Bind(_) | PatKind::Macro(_) => SPat::Wild,
             PatKind::Int(n) => SPat::Lit(Lit::Int(*n)),
             PatKind::Range(a, b) => SPat::Lit(Lit::Range(*a, *b)),
@@ -4077,6 +4125,21 @@ impl<'a> Ck<'a> {
             let p = self.lower_pat(&arm.pat);
             if !exhaust::useful(&rows, std::slice::from_ref(&p), self) {
                 self.err("M0402", arm.pat.span, "this match arm is unreachable: earlier arms already cover it");
+            } else {
+                // Each alternative must match something that neither the earlier arms nor the
+                // alternatives before it match.
+                let mut ors = Vec::new();
+                or_patterns(&arm.pat, &mut ors);
+                for o in ors {
+                    for (i, alt) in o.alternatives().iter().enumerate() {
+                        let mut before = rows.clone();
+                        before.extend(o.alternatives()[..i].iter().map(|b| vec![self.lower_pat(&with_alternative(&arm.pat, o.id, b))]));
+                        let q = self.lower_pat(&with_alternative(&arm.pat, o.id, alt));
+                        if !exhaust::useful(&before, &[q], self) {
+                            self.err("M0402", alt.span, "this alternative is unreachable: earlier alternatives or arms already cover it");
+                        }
+                    }
+                }
             }
             if arm.guard.is_none() {
                 rows.push(vec![p]);
@@ -4103,4 +4166,45 @@ impl<'a> Ck<'a> {
         let what = if missing.is_empty() { "add a `_` arm".to_string() } else { format!("missing {}", missing.join(", ")) };
         self.err("M0401", e.span, format!("match is not exhaustive: {what}"));
     }
+}
+
+/// The or-patterns inside `p`, outer ones first.
+fn or_patterns<'p>(p: &'p Pattern, out: &mut Vec<&'p Pattern>) {
+    match &p.kind {
+        PatKind::Or(ps) => {
+            out.push(p);
+            ps.iter().for_each(|x| or_patterns(x, out));
+        }
+        PatKind::Tuple(ps) => ps.iter().for_each(|x| or_patterns(x, out)),
+        PatKind::Variant { fields, positional, .. } => positional.iter().chain(fields.iter().map(|f| &f.pat)).for_each(|x| or_patterns(x, out)),
+        _ => {}
+    }
+}
+
+/// `p` with `alt` in place of the or-pattern `id`. An or-pattern around it keeps only the
+/// alternative that holds it.
+fn with_alternative(p: &Pattern, id: NodeId, alt: &Pattern) -> Pattern {
+    fn holds(p: &Pattern, id: NodeId) -> bool {
+        let mut ors = Vec::new();
+        or_patterns(p, &mut ors);
+        ors.iter().any(|o| o.id == id)
+    }
+    if p.id == id {
+        return alt.clone();
+    }
+    let mut out = p.clone();
+    match &mut out.kind {
+        PatKind::Or(ps) => {
+            if let Some(q) = ps.iter().find(|q| holds(q, id)) {
+                return with_alternative(q, id, alt);
+            }
+        }
+        PatKind::Tuple(ps) => ps.iter_mut().for_each(|q| *q = with_alternative(q, id, alt)),
+        PatKind::Variant { fields, positional, .. } => {
+            positional.iter_mut().for_each(|q| *q = with_alternative(q, id, alt));
+            fields.iter_mut().for_each(|f| f.pat = with_alternative(&f.pat, id, alt));
+        }
+        _ => {}
+    }
+    out
 }

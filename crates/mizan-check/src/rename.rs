@@ -102,7 +102,7 @@ impl Ren<'_> {
                 let n = n.clone();
                 self.bind(&n);
             }
-            PatKind::Tuple(ps) => ps.iter_mut().for_each(|x| self.pat(x)),
+            PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter_mut().for_each(|x| self.pat(x)),
             PatKind::Variant { qual, name, fields, positional, .. } => {
                 if let Some(q) = qual {
                     self.ty_name(q);

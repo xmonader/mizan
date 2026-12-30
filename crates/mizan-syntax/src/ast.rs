@@ -423,9 +423,34 @@ pub enum PatKind {
     Range(i64, i64),
     Tuple(Vec<Pattern>),
     Variant { qual: Option<String>, name: String, fields: Vec<PatField>, positional: Vec<Pattern>, rest: bool },
+    /// `p | q | ...`: at least two alternatives, which bind the same names with the same types.
+    /// It matches like its first alternative that matches.
+    Or(Vec<Pattern>),
     /// A macro use `name!(...)` in pattern position (a macro returning `Pattern`), replaced by
     /// its expansion before checking.
     Macro(MacroUse),
+}
+
+impl Pattern {
+    /// The alternatives of an or-pattern; any other pattern is its own only one.
+    pub fn alternatives(&self) -> &[Pattern] {
+        match &self.kind {
+            PatKind::Or(ps) => ps,
+            _ => std::slice::from_ref(self),
+        }
+    }
+
+    /// The `Bind` patterns inside, in the order they bind. An or-pattern gives those of its first
+    /// alternative.
+    pub fn binders(&self) -> Vec<&Pattern> {
+        match &self.kind {
+            PatKind::Bind(_) => vec![self],
+            PatKind::Tuple(ps) => ps.iter().flat_map(|p| p.binders()).collect(),
+            PatKind::Variant { fields, positional, .. } => positional.iter().chain(fields.iter().map(|f| &f.pat)).flat_map(|p| p.binders()).collect(),
+            PatKind::Or(ps) => ps[0].binders(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 macro_rules! children {
@@ -692,7 +717,7 @@ fn type_has_macro(t: &TypeExpr) -> bool {
 fn pat_has_macro(p: &Pattern) -> bool {
     match &p.kind {
         PatKind::Macro(_) => true,
-        PatKind::Tuple(ps) => ps.iter().any(pat_has_macro),
+        PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().any(pat_has_macro),
         PatKind::Variant { fields, positional, .. } => fields.iter().any(|f| pat_has_macro(&f.pat)) || positional.iter().any(pat_has_macro),
         _ => false,
     }

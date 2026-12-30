@@ -495,6 +495,7 @@ impl<'a> Ax<'a> {
                 self.st.moved.remove(&k);
             }
             PatKind::Tuple(ps) => ps.iter().for_each(|x| self.bind_pat(x, owner)),
+            PatKind::Or(ps) => self.bind_pat(&ps[0], owner),
             PatKind::Variant { fields, positional, .. } => {
                 for x in positional {
                     self.bind_pat(x, owner);
@@ -510,7 +511,7 @@ impl<'a> Ax<'a> {
     fn binds_affine(&self, p: &Pattern) -> bool {
         match &p.kind {
             PatKind::Bind(_) => self.affine(&self.ty(p.id)),
-            PatKind::Tuple(ps) => ps.iter().any(|x| self.binds_affine(x)),
+            PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().any(|x| self.binds_affine(x)),
             PatKind::Variant { fields, positional, .. } => positional.iter().any(|x| self.binds_affine(x)) || fields.iter().any(|f| self.binds_affine(&f.pat)),
             _ => false,
         }
@@ -523,7 +524,7 @@ impl<'a> Ax<'a> {
             PatKind::Wild if self.affine(&t) => {
                 self.err("M0485", p.span, format!("`_` here would discard a resource of type `{t}`; bind it to a name (it is then dropped at the end of its scope)"));
             }
-            PatKind::Tuple(ps) => ps.iter().for_each(|x| self.discards(x)),
+            PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().for_each(|x| self.discards(x)),
             PatKind::Variant { name, fields, positional, rest, .. } => {
                 for x in positional {
                     self.discards(x);
@@ -1157,14 +1158,10 @@ impl<'a> Ax<'a> {
 /// Names a closure body reads from its surroundings, in first-use order.
 fn free_vars(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
     fn pat_names(p: &Pattern, out: &mut Vec<String>) {
-        match &p.kind {
-            PatKind::Bind(n) => out.push(n.clone()),
-            PatKind::Tuple(ps) => ps.iter().for_each(|x| pat_names(x, out)),
-            PatKind::Variant { fields, positional, .. } => {
-                positional.iter().for_each(|x| pat_names(x, out));
-                fields.iter().for_each(|f| pat_names(&f.pat, out));
+        for b in p.binders() {
+            if let PatKind::Bind(n) = &b.kind {
+                out.push(n.clone());
             }
-            _ => {}
         }
     }
     let go = |x: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>| free_vars(x, bound, out);

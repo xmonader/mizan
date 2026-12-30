@@ -45,7 +45,7 @@ fn fresh(n: &mut u32) -> NodeId {
 fn renumber_pat(p: &mut Pattern, n: &mut u32) {
     p.id = fresh(n);
     match &mut p.kind {
-        PatKind::Tuple(ps) => ps.iter_mut().for_each(|q| renumber_pat(q, n)),
+        PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter_mut().for_each(|q| renumber_pat(q, n)),
         PatKind::Variant { fields, positional, .. } => {
             fields.iter_mut().for_each(|f| renumber_pat(&mut f.pat, n));
             positional.iter_mut().for_each(|q| renumber_pat(q, n));

@@ -1,0 +1,61 @@
+// Alternatives bind the same names with the same types, and each must be reachable.
+// expect-error: M0403
+// expect-error: M0403
+// expect-error: M0403
+// expect-error: M0402
+// expect-error: M0403
+// expect-error: M0401
+// expect-error: M0402
+// expect-error: M0402
+// expect-error: M0402
+// expect-error: M0401
+// expect-error: M0401
+// expect-error: M0104
+// expect-error: M0402
+// expect-error: M0402
+// expect-error: M0401
+module main
+
+type Pct = Int range 0..=100
+
+enum E {
+  A(n: Int)
+  B(n: String)
+  C(n: Pct)
+  D
+}
+
+fn f(e: E) -> Int = match e {
+  A(n: x) | D => 1
+  B(..) | C(n: y) => 2
+}
+
+fn g(e: E) -> Int = match e {
+  A(n: x) | B(n: x) => 1
+  C(..) | D | C(..) => 2
+}
+
+fn h(e: E) -> Int = match e {
+  A(n: x) | C(n: x) => x
+  B(..) => 2
+}
+
+fn k(o: Option[Int]) -> Int = match o {
+  Some(1 | 2 | 1) => 1
+  None | Some(2 | 3) => 3
+  Some(1 | 2) => 4
+}
+
+fn l(o: Option[Bool]) -> Int = match o {
+  Some(true | false) => 1
+}
+
+fn m(p: (Int, Int)) -> Int = match p {
+  (x, x) | (x, 1) => 1
+  _ => 2
+}
+
+fn main(sys: System) -> Unit {
+  let a | b = 1
+  ()
+}

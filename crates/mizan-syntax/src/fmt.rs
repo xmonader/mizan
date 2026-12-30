@@ -367,15 +367,17 @@ impl Fmt<'_> {
                 head + &v
             }
             M::Arm(a) => {
-                let mut head = self.pat(&a.pat);
+                let mut head = self.arm_pat(&a.pat, col);
                 if let Some(g) = &a.guard {
-                    let gs = self.expr(g, col + head.len() + 4, 0);
+                    let gs = self.expr(g, col + width(&head) + 4, 0);
                     head += &format!(" if {gs}");
                 }
                 head += " => ";
+                // The last line of a broken pattern counts its own indentation.
+                let at = if head.contains('\n') { width(&head) } else { col + width(&head) };
                 let body = match &a.body.kind {
-                    ExprKind::Block(_) => self.block_of(&a.body, col + head.len(), true),
-                    _ => self.expr(&a.body, col + head.len(), 0),
+                    ExprKind::Block(_) => self.block_of(&a.body, at, true),
+                    _ => self.expr(&a.body, at, 0),
                 };
                 head + &body
             }
@@ -793,8 +795,18 @@ impl Fmt<'_> {
         }
     }
 
+    /// The pattern of a `match` arm: an or-pattern that does not fit has one alternative per line.
+    fn arm_pat(&self, p: &Pattern, col: usize) -> String {
+        let flat = self.pat(p);
+        if !matches!(p.kind, PatKind::Or(_)) || self.fits(col, &format!("{flat} => ")) {
+            return flat;
+        }
+        p.alternatives().iter().map(|x| self.pat(x)).collect::<Vec<_>>().join(&format!("\n{}  | ", self.pad()))
+    }
+
     fn pat(&self, p: &Pattern) -> String {
         match &p.kind {
+            PatKind::Or(ps) => ps.iter().map(|x| self.pat(x)).collect::<Vec<_>>().join(" | "),
             PatKind::Wild => "_".into(),
             PatKind::Macro(u) => self.snippet(u.span).to_string(),
             PatKind::Bind(n) => n.clone(),
@@ -1273,6 +1285,16 @@ mod tests {
         assert!(out.contains("(a - (b - 1)) * -(a + b) - (-5).abs()"), "{out}");
         assert!(out.contains("xs |> filter(fn(x) => x > 0) |> fold(0, fn(a, b) => a + b)"), "{out}");
         assert!(out.contains("[\n  \"aaaaaaaaaaaaaaaaaaaa\",\n"), "{out}");
+        assert_eq!(format(&out).unwrap(), out);
+        assert_eq!(fp(src), fp(&out));
+    }
+    #[test]
+    fn or_patterns() {
+        let src = "fn f(s: String) -> Int = match s {\n  \"a\"|\"b\" | (\"c\"|\"d\") => 1\n  \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" | \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\" | \"ccccccccccccccccccc\" => 2\n  _ => 3\n}\n";
+        let out = format(src).unwrap();
+        assert!(out.contains("  \"a\" | \"b\" | \"c\" | \"d\" => 1\n"), "{out}");
+        assert!(out.contains("aa\"\n    | \"bb"), "{out}");
+        assert!(out.contains("\n    | \"ccccccccccccccccccc\" => 2\n"), "{out}");
         assert_eq!(format(&out).unwrap(), out);
         assert_eq!(fp(src), fp(&out));
     }

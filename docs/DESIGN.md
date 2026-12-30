@@ -119,6 +119,24 @@ fn describe(n: Int) -> String {
 
 Matches must be exhaustive and every arm must be reachable; both are compile errors, not warnings.
 
+`p | q` matches what `p` or `q` matches. It can stand wherever a pattern can inside a `match`:
+
+```mizan fragment
+fn step(e: Event) -> Int {
+  match e {
+    Key(code: "h" | "left") | Swipe(right: false, ..) => -1
+    Key(code: "l" | "right") | Swipe(right: true, ..) => 1
+    Moved(by: n) | Scrolled(lines: n, ..) => n
+    _ => 0
+  }
+}
+```
+
+- Every alternative binds the same names, each with the same type (`M0403`).
+- The first alternative that matches gives the values, and a guard is tested once, for those values.
+- An alternative that can never be the one to match is an error (`M0402`), as an unreachable arm is.
+- Resources that an or-pattern binds drop in the order of its first alternative, whichever matched.
+
 ### Range, distinct and refinement types (the Ada part)
 
 ```mizan fragment

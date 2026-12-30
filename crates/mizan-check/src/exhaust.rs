@@ -16,6 +16,8 @@ pub enum SPat {
     /// Constructor of a family (enum name, `Bool`, `Option`, `Result`, `#n` for n-tuples).
     Ctor(String, String, Vec<SPat>),
     Lit(Lit),
+    /// `p | q | ...`
+    Or(Vec<SPat>),
 }
 
 pub trait Ctors {
@@ -50,13 +52,37 @@ fn specialize(row: &[SPat], name: &str, arity: usize) -> Option<Vec<SPat>> {
     }
 }
 
+/// A row whose first pattern is an or-pattern is one row per alternative.
+fn split(row: &[SPat], out: &mut Vec<Vec<SPat>>) {
+    match &row[0] {
+        SPat::Or(alts) => {
+            for a in alts {
+                let mut r = vec![a.clone()];
+                r.extend_from_slice(&row[1..]);
+                split(&r, out);
+            }
+        }
+        _ => out.push(row.to_vec()),
+    }
+}
+
 /// Is the pattern vector `q` useful with respect to the matrix `rows`, i.e. does it match
 /// some value that no row matches?
 pub fn useful(rows: &[Vec<SPat>], q: &[SPat], cx: &dyn Ctors) -> bool {
     if q.is_empty() {
         return rows.is_empty();
     }
+    if rows.iter().any(|r| matches!(r[0], SPat::Or(_))) {
+        let mut flat = Vec::new();
+        rows.iter().for_each(|r| split(r, &mut flat));
+        return useful(&flat, q, cx);
+    }
     match &q[0] {
+        SPat::Or(alts) => alts.iter().any(|a| {
+            let mut nq = vec![a.clone()];
+            nq.extend_from_slice(&q[1..]);
+            useful(rows, &nq, cx)
+        }),
         SPat::Ctor(_, name, args) => {
             let spec: Vec<Vec<SPat>> = rows.iter().filter_map(|r| specialize(r, name, args.len())).collect();
             let mut nq = args.clone();

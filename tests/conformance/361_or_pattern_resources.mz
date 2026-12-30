@@ -1,0 +1,59 @@
+// An or-pattern that moves resources: whichever alternative matches, they drop in the same order.
+// expect-output: drop 2
+// expect-output: drop 1
+// expect-output: 12
+// expect-output: drop 4
+// expect-output: drop 3
+// expect-output: 34
+// expect-output: drop 6
+// expect-output: drop 5
+// expect-output: 6
+// expect-output: drop 8
+// expect-output: drop 7
+// expect-output: else 7
+// expect-output: drop 0
+// expect-output: drop 9
+// expect-output: else 9
+// expect-output: small
+module main
+
+resource record R {
+  n: String
+  out: Out
+
+  drop {
+    out.print_line("drop ${n}")
+  }
+}
+
+enum Two {
+  L(a: R, b: R)
+  M(b: R, a: R)
+  N(n: Int)
+}
+
+fn use(sink t: Two) -> String {
+  match t {
+    L(a: x, b: y) | M(b: y, a: x) => { "${x.n}${y.n}" }
+    N(n: 1 | 2) => "small"
+    N(..) => "n"
+  }
+}
+
+fn guard(sink t: Two, ok: Bool) -> String {
+  match t {
+    L(a: x, b: y) | M(b: y, a: x) if ok => "${y.n}"
+    M(a: p, b: q) | L(b: q, a: p) => "else ${p.n}"
+    N(..) => "n"
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let r = fn(n: String) => n
+  sys.out.print_line(use(L(a: R(n: "1", out: sys.out), b: R(n: "2", out: sys.out))))
+  sys.out.print_line(use(M(a: R(n: "3", out: sys.out), b: R(n: "4", out: sys.out))))
+  sys.out.print_line(guard(M(a: R(n: "5", out: sys.out), b: R(n: "6", out: sys.out)), ok: true))
+  sys.out.print_line(guard(M(a: R(n: "7", out: sys.out), b: R(n: "8", out: sys.out)), ok: false))
+  sys.out.print_line(guard(L(a: R(n: "9", out: sys.out), b: R(n: "0", out: sys.out)), ok: false))
+  sys.out.print_line(use(N(n: 2)))
+}

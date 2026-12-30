@@ -264,8 +264,8 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 | M0101 | unknown name | M0303 | distinct type mixed with another type |
 | M0102 | unknown type or trait | M0304 | implicit numeric conversion (Int/Float64, or between integer types) |
 | M0103 | unknown module or import | M0305 | operator/indexing/iteration not defined for the type |
-| M0104 | duplicate definition | M0401 | non-exhaustive match (or refutable `let` pattern) |
-| M0105 | unknown field or method | M0402 | unreachable match arm |
+| M0104 | duplicate definition, or a name bound twice in one pattern | M0401 | non-exhaustive match (or refutable `let` pattern) |
+| M0105 | unknown field or method | M0402 | unreachable match arm or alternative of `\|` |
 | M0106 | public function without return type | M0501 | impure call in a contract, invariant, predicate or law |
 | M0107 | type cannot be inferred | M0601 | `ask` inside an actor handler |
 | M0108 | wrong number of type arguments | M0602 | scope without a deadline |
@@ -286,7 +286,7 @@ Every diagnostic has a stable code, `file:line:col`, a message and a source snip
 | M0470 | `par_map` function that is not plain data (docs/parallel.md) | M0480-M0488 | resource ownership (docs/resources.md) |
 | M0706 | overlapping impls | M0707 | orphan impl |
 | M0708-M0710 | associated type missing, unknown or mismatched | M0711 | malformed `From` impl |
-| M0211 | value of a statement not used (`let _ = ...` drops it) | | |
+| M0211 | value of a statement not used (`let _ = ...` drops it) | M0403 | alternatives of `\|` that bind different names or types |
 
 ## Projects and modules
 
@@ -341,7 +341,8 @@ a match or select arm, a lambda, law or quantifier body when it fits; function, 
 always broken.
 
 Comments are kept: a comment after code on the same line stays there; any other comment goes on its own line
-before the nearest following statement, item, member, arm or contract clause. String literals and integer
+before the nearest following statement, item, member, arm or contract clause. An or-pattern that does not
+fit has one alternative per line. String literals and integer
 literals are printed as written. `cargo test` checks, over every `.mz` file in `tests/` and `examples/`, that
 formatting is idempotent, leaves the syntax tree unchanged (spans and node ids aside) and keeps every comment, and
 that the repository's own files are formatted.
@@ -601,7 +602,7 @@ Each folder of [pkg/](pkg) is a package (a project with `mizan.toml`) that a pro
 
 | Area | Done (v0.7) | Not yet |
 | --- | --- | --- |
-| Syntax | Lexer with spans, `${}` interpolation, newline rules; recursive-descent parser with error recovery at item boundaries; `mizan fmt`; hygienic macros (`name!()`, `name! {}`, `@attr`) in expression, item, type and pattern position, `quote` repetition `$(...)*`/`$(...)+`, `pub macro fn` shared across modules and packages, `@derive(Eq, Show, Hash, Ord, Json)`, `mizan expand`, LSP hover with the expansion ([docs/macros.md](docs/macros.md)) | Derives for generic types, `$(...)?`, definition-site resolution of an exported macro's free names, a step limit for macro bodies ([docs/macros.md](docs/macros.md)) |
+| Syntax | Lexer with spans, `${}` interpolation, newline rules; or-patterns; recursive-descent parser with error recovery at item boundaries; `mizan fmt`; hygienic macros (`name!()`, `name! {}`, `@attr`) in expression, item, type and pattern position, `quote` repetition `$(...)*`/`$(...)+`, `pub macro fn` shared across modules and packages, `@derive(Eq, Show, Hash, Ord, Json)`, `mizan expand`, LSP hover with the expansion ([docs/macros.md](docs/macros.md)) | Derives for generic types, `$(...)?`, definition-site resolution of an exported macro's free names, a step limit for macro bodies ([docs/macros.md](docs/macros.md)) |
 | Modules and packages | `module`, explicit `import` of std and user items; projects with `mizan.toml` and `src/`, `pub` visibility (record fields too: a field of another package's record needs `pub`), cycle detection, `mizan new`; path, git and registry dependencies with version ranges, `mizan.lock` with SHA-256 hashes, vendoring, capability manifests and approvals, API diff and semver gate ([docs/packages.md](docs/packages.md)); a registry with Ed25519-signed packages and an append-only Merkle log, `mizan pkg publish`/`yank`/`transfer` ([docs/registry.md](docs/registry.md)) | Separate compilation, private names repeated across modules (see deviations), re-exports, qualified references (`util.f()`), several versions of one package in a build, HTTPS registries and mirrors |
 | Types | `Int`, `Float64`, `Bool`, `String`, `Unit`, `List`, `Map`, `Set`, `Option`, `Result`, tuples, functions, records, enums, generics with local inference and trait bounds, explicit type arguments (`f[Int](x)`), `range`/`where` refinements, `distinct`; trait default methods, associated types, generic impls with coherence checks, `From` conversions in `?`, `const`; machine integers `Int8`..`UInt64` at their own width in every backend (full `UInt64`), with checked, saturating (`+|`) and wrapping (`+%`) arithmetic, explicit conversions and hex/binary/octal literals ([docs/integers.md](docs/integers.md)); a variant with one field is built without an allocation ([docs/native.md](docs/native.md)); `dyn Trait` with object-safety checks ([docs/dyn.md](docs/dyn.md)); affine `resource record` types with `sink` parameters and deterministic `drop`, stores into fields and elements, generic functions over resources, drops on panic and task cancellation ([docs/resources.md](docs/resources.md)) ([docs/types-v05.md](docs/types-v05.md)) | `Float32`, `Array[T, N]`, range refinements of sized integers, downcasting a `dyn` value, resources in generic user types, `Map` or `Set`, generic `From` impls, specialization |
 | Static checks | Exhaustiveness and reachability (Maranget usefulness), definite initialization, immutability, purity of contracts, named-argument rule, compile-time literal range checks, actor rules, the ownership pass for resources (M0480-M0488), an unused value is an error (M0211), exclusive access for `inout` and `inout self` (M0208), `Eq`, `Ord` and `Hash` bounds; in `@total`/`@proved` code, implicit narrowing from flow facts (`if x >= 0 { let n: Nat = x }`) becomes a proof obligation | Flow narrowing in unverified code (it still needs `T.check`) |

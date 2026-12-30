@@ -1,0 +1,40 @@
+// expect-fail: M0906
+// expect-counterexample: o = Some(0), result = 0
+module orpat @proved
+
+enum E {
+  A(n: Int)
+  B(k: Int, n: Int)
+  C
+}
+
+fn f(e: E) -> Int
+  ensures match e {
+    A(n: x) | B(n: x, ..) => result == x
+    C => result == 0
+  }
+{
+  match e {
+    B(n: y, ..) | A(n: y) => y
+    C => 0
+  }
+}
+
+fn small(n: Int) -> Int
+  ensures result >= 0
+{
+  match n {
+    0 | 1 | 5..=9 => n
+    _ => 3
+  }
+}
+
+fn bad(o: Option[Int]) -> Int
+  ensures result > 0
+{
+  match o {
+    Some(1 | 2) => 1
+    Some(x) => x
+    None => 1
+  }
+}

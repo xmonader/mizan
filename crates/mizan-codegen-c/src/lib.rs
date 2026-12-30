@@ -2811,15 +2811,36 @@ impl<'a> Gen<'a> {
                     self.bind_pat(sp, &format!("VEC({src})->a[{i}]"));
                 }
             }
+            PatKind::Or(alts) => {
+                // Borrow each name's value from the first alternative that matches, then bind it.
+                let to: Vec<(&Pattern, String)> = p.binders().into_iter().map(|b| (b, self.tmp())).collect();
+                if to.is_empty() {
+                    return;
+                }
+                let mut code = String::new();
+                for (i, a) in alts.iter().enumerate() {
+                    let cond = self.pat_cond(a, src);
+                    if i > 0 {
+                        code += " else ";
+                    }
+                    if i + 1 < alts.len() {
+                        code += &format!("if ({cond}) ");
+                    }
+                    code += "{ ";
+                    self.pat_sources(a, src, &to, &mut code);
+                    code += "}";
+                }
+                self.emit(&code);
+                for (b, t) in &to {
+                    self.bind_pat(b, t);
+                }
+            }
             PatKind::Variant { name, fields, positional, .. } => {
                 for (i, sp) in positional.iter().enumerate() {
                     self.bind_pat(sp, &format!("mz_vf({src}, {i})"));
                 }
                 for pf in fields {
-                    let field = match self.field_places.get(&(name.to_string(), pf.name.to_string())) {
-                        Some(Some(i)) => format!("mz_vf({src}, {i})"),
-                        _ => format!("mz_var_fld({src}, {})", self.fid(&pf.name)),
-                    };
+                    let field = self.field_of(src, name, &pf.name);
                     self.bind_pat(&pf.pat, &field);
                 }
             }
@@ -2827,8 +2848,60 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Code that sets each variable of `to` to the value that `p`, which matches `src`, binds to
+    /// its name.
+    fn pat_sources(&mut self, p: &Pattern, src: &str, to: &[(&Pattern, String)], code: &mut String) {
+        match &p.kind {
+            PatKind::Bind(n) => {
+                if let Some((_, t)) = to.iter().find(|(b, _)| matches!(&b.kind, PatKind::Bind(m) if m == n)) {
+                    *code += &format!("{t} = {src}; ");
+                }
+            }
+            PatKind::Tuple(ps) => {
+                for (i, sp) in ps.iter().enumerate() {
+                    self.pat_sources(sp, &format!("VEC({src})->a[{i}]"), to, code);
+                }
+            }
+            PatKind::Variant { name, fields, positional, .. } => {
+                for (i, sp) in positional.iter().enumerate() {
+                    self.pat_sources(sp, &format!("mz_vf({src}, {i})"), to, code);
+                }
+                for pf in fields {
+                    let field = self.field_of(src, name, &pf.name);
+                    self.pat_sources(&pf.pat, &field, to, code);
+                }
+            }
+            PatKind::Or(alts) if !p.binders().is_empty() => {
+                for (i, a) in alts.iter().enumerate() {
+                    if i > 0 {
+                        *code += "else ";
+                    }
+                    if i + 1 < alts.len() {
+                        *code += &format!("if ({}) ", self.pat_cond(a, src));
+                    }
+                    *code += "{ ";
+                    self.pat_sources(a, src, to, code);
+                    *code += "} ";
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The field `field` of the variant `name` that `src` is known to hold.
+    fn field_of(&mut self, src: &str, name: &str, field: &str) -> String {
+        match self.field_places.get(&(name.to_string(), field.to_string())) {
+            Some(Some(i)) => format!("mz_vf({src}, {i})"),
+            _ => format!("mz_var_fld({src}, {})", self.fid(field)),
+        }
+    }
+
     fn pat_cond(&mut self, p: &Pattern, src: &str) -> String {
         match &p.kind {
+            PatKind::Or(alts) => {
+                let c: Vec<String> = alts.iter().map(|a| self.pat_cond(a, src)).collect();
+                format!("({})", c.join(" || "))
+            }
             PatKind::Wild | PatKind::Bind(_) | PatKind::Macro(_) => "1".into(),
             PatKind::Int(n) => format!("(MZ_ISINT({src}.t) && {src}.u.i == {})", int_lit(*n)),
             // A UInt64 value above Int's range is stored with the sign bit set, so the `>= 0` of
@@ -2885,7 +2958,7 @@ impl<'a> Gen<'a> {
         let end = self.label();
         // With many variant arms the variant is read once, so the arms become a jump table.
         let outer_id = self.fx.match_id.take();
-        if arms.iter().filter(|a| matches!(a.pat.kind, PatKind::Variant { .. })).count() >= 3 && !arms.iter().any(|a| a.guard.as_ref().is_some_and(|g| self.has_mut(g))) {
+        if arms.iter().flat_map(|a| a.pat.alternatives()).filter(|p| matches!(p.kind, PatKind::Variant { .. })).count() >= 3 && !arms.iter().any(|a| a.guard.as_ref().is_some_and(|g| self.has_mut(g))) {
             let id = format!("vid{}", self.next());
             let _ = writeln!(self.fx.decls, "    int {id} = 0;");
             self.emit(&format!("{id} = mz_vid({});", s.c));

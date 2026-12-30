@@ -1,6 +1,6 @@
 //! Lexer. Produces tokens with spans. Newlines are significant: a `Newline` token ends a
 //! statement, except when the line ends with an operator, `,`, an open bracket, `=>`, `->`,
-//! `=` or `|>`, or when the next line starts with `|>` or `.` (a method chain).
+//! `=`, `|>` or `|`, or when the next line starts with `|>`, `|` or `.` (a method chain).
 use crate::diag::Diagnostic;
 use crate::span::Span;
 
@@ -18,7 +18,7 @@ pub enum Tok {
     // punctuation
     LParen, RParen, LBracket, RBracket, LBrace, RBrace, Comma, Colon, Dot, DotDot, DotDotEq,
     DotDotLt, Arrow, FatArrow, Eq, EqEq, NotEq, Lt, Le, Gt, Ge, Plus, Minus, Star, Slash, Percent,
-    PlusWrap, MinusWrap, StarWrap, PlusSat, MinusSat, StarSat, PlusEq, MinusEq, StarEq, SlashEq, PercentEq, Pipe, Question, At, Bang, Dollar, Newline, Eof,
+    PlusWrap, MinusWrap, StarWrap, PlusSat, MinusSat, StarSat, PlusEq, MinusEq, StarEq, SlashEq, PercentEq, Pipe, Bar, Question, At, Bang, Dollar, Newline, Eof,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,7 +69,7 @@ pub fn describe(t: &Tok) -> String {
         Tok::Plus => "+", Tok::Minus => "-", Tok::Star => "*", Tok::Slash => "/",
         Tok::Percent => "%", Tok::PlusWrap => "+%", Tok::MinusWrap => "-%", Tok::StarWrap => "*%",
         Tok::PlusSat => "+|", Tok::MinusSat => "-|", Tok::StarSat => "*|",
-        Tok::PlusEq => "+=", Tok::MinusEq => "-=", Tok::StarEq => "*=", Tok::SlashEq => "/=", Tok::PercentEq => "%=", Tok::Pipe => "|>",
+        Tok::PlusEq => "+=", Tok::MinusEq => "-=", Tok::StarEq => "*=", Tok::SlashEq => "/=", Tok::PercentEq => "%=", Tok::Pipe => "|>", Tok::Bar => "|",
         Tok::Question => "?",
         Tok::At => "@", Tok::Bang => "!", Tok::Dollar => "$",
         _ => "token",
@@ -84,7 +84,7 @@ pub fn continues_line(t: &Tok) -> bool {
         t,
         Plus | Minus | Star | Slash | Percent | PlusWrap | MinusWrap | StarWrap | PlusSat | MinusSat | StarSat | EqEq | NotEq
             | Lt | Le | Gt | Ge | And | Or | Not | Comma | LParen | LBracket | LBrace | FatArrow
-            | Arrow | Eq | Pipe | Dot | DotDotEq | DotDotLt | PlusEq | MinusEq | StarEq | SlashEq | PercentEq | Newline
+            | Arrow | Eq | Pipe | Bar | Dot | DotDotEq | DotDotLt | PlusEq | MinusEq | StarEq | SlashEq | PercentEq | Newline
     )
 }
 
@@ -153,7 +153,7 @@ impl Lexer {
         self.diags.push(Diagnostic::new(code, span, msg));
     }
 
-    /// Does the next non-blank line start with `|>` or a `.` method chain?
+    /// Does the next non-blank line start with `|>`, `|` or a `.` method chain?
     fn next_line_continues(&self) -> bool {
         let mut i = self.pos;
         loop {
@@ -164,7 +164,7 @@ impl Lexer {
                         i += 1;
                     }
                 }
-                Some('|') => return self.chars.get(i + 1) == Some(&'>'),
+                Some('|') => return true,
                 Some('.') => return self.chars.get(i + 1) != Some(&'.'),
                 _ => return false,
             }
@@ -287,6 +287,7 @@ impl Lexer {
                         '>' if n == '=' => two(self, Tok::Ge),
                         '>' => Tok::Gt,
                         '|' if n == '>' => two(self, Tok::Pipe),
+                        '|' => Tok::Bar,
                         _ => {
                             let sp = self.finish(start);
                             let msg = if c == '!' {

@@ -108,12 +108,7 @@ fn call<'e>(ann: &Annotations, recv: Option<&'e Expr>, args: &'e [Arg], diags: &
 }
 
 fn binds(p: &Pattern, n: &str) -> bool {
-    match &p.kind {
-        PatKind::Bind(b) => b == n,
-        PatKind::Tuple(ps) => ps.iter().any(|x| binds(x, n)),
-        PatKind::Variant { fields, positional, .. } => positional.iter().any(|x| binds(x, n)) || fields.iter().any(|f| binds(&f.pat, n)),
-        _ => false,
-    }
+    p.binders().iter().any(|b| matches!(&b.kind, PatKind::Bind(x) if x == n))
 }
 
 /// Where evaluating `e` changes, assigns or moves the variable `n` of the scope around `e`.

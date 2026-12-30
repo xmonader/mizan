@@ -952,62 +952,65 @@ impl<'a> Tr<'a> {
             if arm.guard.is_some() {
                 return Err("match guards are outside Mizan Core".into());
             }
-            match &arm.pat.kind {
-                PatKind::Wild => {
-                    let open: Vec<usize> = (0..cases.len()).filter(|i| slots[*i].is_none()).collect();
-                    if open.is_empty() {
-                        extra += 1;
+            // An or-pattern gives each case it names the same body.
+            for pat in arm.pat.alternatives() {
+                match &pat.kind {
+                    PatKind::Wild => {
+                        let open: Vec<usize> = (0..cases.len()).filter(|i| slots[*i].is_none()).collect();
+                        if open.is_empty() {
+                            extra += 1;
+                        }
+                        for i in open {
+                            self.env.push(("$payload".into(), false));
+                            let body = self.expr(&arm.body);
+                            self.env.pop();
+                            slots[i] = Some(body?);
+                        }
                     }
-                    for i in open {
+                    PatKind::Variant { name, fields, positional, .. } => {
+                        let i = cases.iter().position(|c| &c.0 == name).ok_or_else(|| format!("`{name}` is not a case of this match"))?;
+                        if slots[i].is_some() {
+                            extra += 1;
+                            continue;
+                        }
+                        let direct = !tagged; // `Ok(p)`: the payload is the value itself
+                        let mut binds: Vec<(Option<usize>, String)> = Vec::new();
+                        for (k, p) in positional.iter().enumerate() {
+                            match &p.kind {
+                                PatKind::Bind(x) => binds.push((if direct { None } else { Some(k) }, x.clone())),
+                                PatKind::Wild => {}
+                                _ => return Err("nested patterns are outside Mizan Core".into()),
+                            }
+                        }
+                        for pf in fields {
+                            let k = cases[i].1.iter().position(|f| f == &pf.name).ok_or_else(|| format!("`{name}` has no field `{}`", pf.name))?;
+                            match &pf.pat.kind {
+                                PatKind::Bind(x) => binds.push((Some(k), x.clone())),
+                                PatKind::Wild => {}
+                                _ => return Err("nested patterns are outside Mizan Core".into()),
+                            }
+                        }
+                        let mark = self.env.len();
                         self.env.push(("$payload".into(), false));
+                        let mut inits = Vec::new();
+                        for (k, x) in &binds {
+                            let pv = self.lookup("$payload", false).unwrap();
+                            inits.push(match k {
+                                Some(k) => CTm::Proj(*k, b(CTm::Var(pv))),
+                                None => CTm::Var(pv),
+                            });
+                            self.env.push((x.clone(), false));
+                        }
                         let body = self.expr(&arm.body);
-                        self.env.pop();
-                        slots[i] = Some(body?);
-                    }
-                }
-                PatKind::Variant { name, fields, positional, .. } => {
-                    let i = cases.iter().position(|c| &c.0 == name).ok_or_else(|| format!("`{name}` is not a case of this match"))?;
-                    if slots[i].is_some() {
-                        extra += 1;
-                        continue;
-                    }
-                    let direct = !tagged; // `Ok(p)`: the payload is the value itself
-                    let mut binds: Vec<(Option<usize>, String)> = Vec::new();
-                    for (k, p) in positional.iter().enumerate() {
-                        match &p.kind {
-                            PatKind::Bind(x) => binds.push((if direct { None } else { Some(k) }, x.clone())),
-                            PatKind::Wild => {}
-                            _ => return Err("nested patterns are outside Mizan Core".into()),
+                        self.env.truncate(mark);
+                        let mut t = body?;
+                        for init in inits.into_iter().rev() {
+                            t = CTm::Let(b(init), b(t));
                         }
+                        slots[i] = Some(t);
                     }
-                    for pf in fields {
-                        let k = cases[i].1.iter().position(|f| f == &pf.name).ok_or_else(|| format!("`{name}` has no field `{}`", pf.name))?;
-                        match &pf.pat.kind {
-                            PatKind::Bind(x) => binds.push((Some(k), x.clone())),
-                            PatKind::Wild => {}
-                            _ => return Err("nested patterns are outside Mizan Core".into()),
-                        }
-                    }
-                    let mark = self.env.len();
-                    self.env.push(("$payload".into(), false));
-                    let mut inits = Vec::new();
-                    for (k, x) in &binds {
-                        let pv = self.lookup("$payload", false).unwrap();
-                        inits.push(match k {
-                            Some(k) => CTm::Proj(*k, b(CTm::Var(pv))),
-                            None => CTm::Var(pv),
-                        });
-                        self.env.push((x.clone(), false));
-                    }
-                    let body = self.expr(&arm.body);
-                    self.env.truncate(mark);
-                    let mut t = body?;
-                    for init in inits.into_iter().rev() {
-                        t = CTm::Let(b(init), b(t));
-                    }
-                    slots[i] = Some(t);
+                    _ => return Err("this pattern is outside Mizan Core".into()),
                 }
-                _ => return Err("this pattern is outside Mizan Core".into()),
             }
         }
         // Core needs exactly one arm per case: a missing arm gives fewer arms, an unreachable

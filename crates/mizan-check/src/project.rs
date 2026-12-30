@@ -836,7 +836,7 @@ impl<'p> Vis<'p> {
 
     fn pat(&mut self, p: &Pattern) {
         match &p.kind {
-            PatKind::Tuple(ps) => ps.iter().for_each(|x| self.pat(x)),
+            PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter().for_each(|x| self.pat(x)),
             PatKind::Variant { name, fields, positional, .. } => {
                 if let Some(e) = self.variant_enum.get(name.as_str()).copied() {
                     self.need(e, &format!("`{name}` (a variant of `{e}`)"), p.span);

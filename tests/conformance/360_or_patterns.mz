@@ -1,0 +1,82 @@
+// Or-patterns: nested, with bindings, guards, ranges and strings.
+// expect-output: c 1
+// expect-output: s 2
+// expect-output: r 7
+// expect-output: q 100
+// expect-output: dot 100
+// expect-output: 100 200
+// expect-output: ["tiny", "tiny", "tiny", "some", "some", "many", "some", "some", "many"]
+// expect-output: [1, 1, 2, 2, 0]
+// expect-output: [true, true, false]
+// expect-output: [1, 2, 6, -1, -1]
+// expect-output: ["axis 5", "axis 5", "none", "none", "none"]
+module main
+
+enum Shape {
+  Circle(r: Int, name: String)
+  Square(side: Int, name: String)
+  Rect(w: Int, h: Int, name: String)
+  Dot
+}
+
+fn name(s: Shape) -> String {
+  match s {
+    Circle(name: n, ..) | Square(name: n, ..) | Rect(name: n, ..) => n
+    Dot => "dot"
+  }
+}
+
+fn kind(n: Int) -> String = match n {
+  0 | 1 | -1 => "tiny"
+  2..=9 | 20..=29 => "some"
+  _ => "many"
+}
+
+fn word(s: String) -> Int = match s {
+  "a" | "an" | "the" => 1
+  "and" | "or" => 2
+  _ => 0
+}
+
+fn nested(o: Option[Int]) -> Bool = match o {
+  Some(1 | 2 | 3) | None => true
+  Some(_) => false
+}
+
+fn swap(p: (Option[Int], Option[Int])) -> Int = match p {
+  (Some(x), None) | (None, Some(x)) => x
+  (Some(x), Some(y)) if x > y => x - y
+  (Some(_) | None, _) => -1
+}
+
+fn guarded(p: (Int, Int)) -> String = match p {
+  (x, 0) | (0, x) if x > 0 => "axis ${x}"
+  _ => "none"
+}
+
+fn deep(r: Result[Shape, String]) -> Int = match r {
+  Ok(Circle(r: n, ..) | Square(side: n, ..) | Rect(w: 1 | 2, h: n, ..)) => n
+  Ok(Rect(..) | Dot) | Err("x" | "y") => 100
+  Err(_) => 200
+}
+
+fn main(sys: System) -> Unit {
+  let ss = [
+    Circle(r: 1, name: "c"),
+    Square(side: 2, name: "s"),
+    Rect(w: 1, h: 7, name: "r"),
+    Rect(w: 9, h: 7, name: "q"),
+    Dot,
+  ]
+  for s in ss {
+    sys.out.print_line("${name(s)} ${deep(Ok(s))}")
+  }
+  sys.out.print_line("${deep(Err("y"))} ${deep(Err("z"))}")
+  sys.out.print_line("${[0, 1, -1, 2, 9, 10, 20, 29, 30].map(kind)}")
+  sys.out.print_line("${["a", "the", "or", "and", "x"].map(word)}")
+  sys.out.print_line("${[None, Some(2), Some(4)].map(nested)}")
+  sys.out.print_line(
+    "${[(Some(1), None), (None, Some(2)), (Some(9), Some(3)), (Some(3), Some(9)), (None, None)].map(swap)}",
+  )
+  sys.out.print_line("${[(5, 0), (0, 5), (0, 0), (-1, 0), (3, 4)].map(guarded)}")
+}
