@@ -1,0 +1,111 @@
+// How fast are Mizan's collections? `mizan build pkg/bench/collections --release -o c && ./c`
+module main
+
+import bench.harness.{Bench, black_box, Throughput}
+
+const N: Int = 10_000
+
+fn push(n: Int) -> List[Int] {
+  var xs: List[Int] = []
+  for i in 0..<n {
+    xs.push(i)
+  }
+  xs
+}
+
+fn index_sum(xs: List[Int]) -> Int {
+  var s = 0
+  for i in 0..<xs.len() {
+    s += xs[i]
+  }
+  s
+}
+
+fn keys(n: Int) -> List[Int] = (0..<n).to_list().map(fn(i) => (i * 7919 + 13) % 1_000_003)
+
+fn insert(ks: List[Int]) -> Map[Int, Int] {
+  var m: Map[Int, Int] = Map.from([])
+  for k in ks {
+    m.insert(k, k)
+  }
+  m
+}
+
+fn lookup(m: Map[Int, Int], ks: List[Int]) -> Int {
+  var found = 0
+  for k in ks {
+    if m.contains_key(k) { found += 1 }
+  }
+  found
+}
+
+fn insert_text(ks: List[String]) -> Map[String, Int] {
+  var m: Map[String, Int] = Map.from([])
+  for k in ks {
+    m.insert(k, 1)
+  }
+  m
+}
+
+fn lookup_text(m: Map[String, Int], ks: List[String]) -> Int {
+  var found = 0
+  for k in ks {
+    if m.contains_key(k) { found += 1 }
+  }
+  found
+}
+
+fn joined(parts: List[String]) -> String = parts.join("")
+
+fn appended(parts: List[String]) -> String {
+  var s = ""
+  for p in parts {
+    s += p
+  }
+  s
+}
+
+fn collected(parts: List[String]) -> String {
+  var out: List[String] = []
+  for p in parts {
+    out.push(p)
+  }
+  out.join("")
+}
+
+fn bytes_built(parts: List[String]) -> String {
+  var b = Bytes.empty()
+  for p in parts {
+    b.append(Bytes.from_text(p))
+  }
+  b.to_text_lossy()
+}
+
+fn main(sys: System) {
+  var b = Bench.new(sys.clock)
+  let n = black_box(N)
+  let per = ItemsPerCall(items: N)
+  b.run_per("list push 10k", per: per, body: fn() => push(n))
+  let xs = black_box(push(N))
+  b.run_per("list index 10k", per: per, body: fn() => index_sum(xs))
+  for size in [1_000, 10_000, 100_000] {
+    let ks = black_box(keys(size))
+    let m = black_box(insert(ks))
+    let each = ItemsPerCall(items: size)
+    b.run_per("map insert ${size} int keys", per: each, body: fn() => insert(ks))
+    b.run_per("map lookup ${size} int keys", per: each, body: fn() => lookup(m, ks: ks))
+  }
+  let ks = black_box(keys(N).map(fn(k) => "user:${k}"))
+  let m = black_box(insert_text(ks))
+  b.run_per("map insert 10k text keys", per: per, body: fn() => insert_text(ks))
+  b.run_per("map lookup 10k text keys", per: per, body: fn() => lookup_text(m, ks: ks))
+  for count in [1_000, 10_000] {
+    let parts = black_box((0..<count).to_list().map(fn(i) => "item ${i % 10}, "))
+    let each = ItemsPerCall(items: count)
+    b.run_per("string += ${count} parts", per: each, body: fn() => appended(parts))
+    b.run_per("string join ${count} parts", per: each, body: fn() => joined(parts))
+    b.run_per("string push then join ${count}", per: each, body: fn() => collected(parts))
+    b.run_per("string through Bytes ${count}", per: each, body: fn() => bytes_built(parts))
+  }
+  sys.out.print(b.table())
+}

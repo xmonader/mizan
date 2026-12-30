@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "bench"
+version = "0.1.0"
+source = "path+.."
+hash = "sha256:dea724404923a9746d224e90c7c000e2522a86b1b244f7232a25cf7e9f245937"
+dependencies = []

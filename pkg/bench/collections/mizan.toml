@@ -1,0 +1,6 @@
+[package]
+name = "collections_bench"
+version = "0.1.0"
+
+[dependencies]
+bench = { path = "..", allow = ["Clock", "Fs"] }

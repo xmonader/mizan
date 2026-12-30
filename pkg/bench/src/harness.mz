@@ -206,7 +206,12 @@ impl Bench {
         [
           m.name,
           time_text(m.median),
-          "± " + time_text(m.mad),
+          if m.mad == 0.0 {
+            // A spread of zero means that every batch took the same number of milliseconds.
+            "< " + time_text(m.median * m.resolution)
+          } else {
+            "± " + time_text(m.mad)
+          },
           "${time_text(m.low)} .. ${time_text(m.high)}",
           rate,
           notes.join(", "),

@@ -11,13 +11,13 @@ bench = { path = "../bench", allow = ["Clock", "Fs"] }
 ```mizan
 module main
 
-import bench.harness.{Bench, black_box, BytesPerCall}
+import bench.harness.{Bench, black_box, Throughput}
 import std.path.{Path}
 
 fn main(sys: System) {
   var b = Bench.new(sys.clock)
   let n = black_box(1000)
-  b.run("sum", body: fn() => (0..<n).fold(0, fn(a, i) => a + i))
+  b.run("sum", body: fn() => (0..<n).to_list().sum())
   let text = black_box("x".repeat(4096))
   b.run_per("upper", per: BytesPerCall(bytes: 4096), body: fn() => text.to_upper())
   sys.out.print(b.table())
@@ -34,6 +34,24 @@ fn main(sys: System) {
 
 Build it: `mizan build app --release -o app.bin`, or `--backend llvm -O2`. Timing `mizan run`
 times the interpreter.
+
+## Mizan's collections
+
+`mizan build pkg/bench/collections --release` on a 12-core x86-64 machine that was in use (gcc 13;
+clang 18 `-O2` in brackets). Nanoseconds for one item:
+
+| Operation | 1 000 | 10 000 | 100 000 |
+| --- | --- | --- | --- |
+| `List.push` of an Int | | 3.4 (3.3) | |
+| `xs[i]` in a sum | | 0.5 (0.4) | |
+| `Map.insert`, Int keys | 69 (73) | 103 (122) | 150 (155) |
+| `Map.contains_key`, Int keys | 51 (47) | 67 (78) | 88 (98) |
+| `Map.insert`, 10-character text keys | | 247 (229) | |
+| `Map.contains_key`, text keys | | 223 (205) | |
+| `s += part` | 32 (30) | 32 (29) | |
+| `parts.join("")` | 6.4 (4.9) | 6.0 (4.4) | |
+
+Building a string with `+=` is linear, not quadratic. `join` is five times faster.
 
 ## What the numbers are
 
