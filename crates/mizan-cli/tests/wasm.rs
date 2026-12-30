@@ -24,6 +24,27 @@ enum Outcome {
     Fail(String),
 }
 
+/// Part of what `wasmtime` says about a module with tasks when stack switching is off.
+const NEEDS_SWITCHING: &str = "when stack switching is disabled";
+
+/// Whether the installed `wasmtime` can switch stacks here, which programs with tasks need.
+/// It cannot on every platform (not on ARM Linux, for one). Any other error of the
+/// probe counts as "can", so that it shows up as a failure of the tests.
+fn stack_switching() -> bool {
+    static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CAN.get_or_init(|| {
+        let empty = std::env::temp_dir().join(format!("mizan-empty-{}.wasm", std::process::id()));
+        std::fs::write(&empty, b"\0asm\x01\0\0\0").unwrap();
+        let (_, _, err) = out(Command::new("wasmtime").args(["run", "-W", "stack-switching=y"]).arg(&empty));
+        let _ = std::fs::remove_file(&empty);
+        let can = !err.contains("not supported on this compiler configuration");
+        if !can {
+            eprintln!("note: this `wasmtime` cannot switch stacks here: programs with tasks are built but not run");
+        }
+        can
+    })
+}
+
 fn check(path: &Path, tmp: &Path, wasmtime: Option<&str>) -> Outcome {
     let src = std::fs::read_to_string(path).unwrap();
     let dir = path.parent().unwrap();
@@ -57,8 +78,12 @@ fn check(path: &Path, tmp: &Path, wasmtime: Option<&str>) -> Outcome {
     };
     let interp = out(Command::new(mizan).arg("run").arg(file).args(&args).current_dir(dir));
     let interp = (interp.0, interp.1, strip_warnings(&interp.2));
-    let got = out(Command::new(wt).args(["run", "-W", "max-wasm-stack=33554432", "-W", "stack-switching=y", "--dir", "."]).arg(&wasm).args(&args).current_dir(dir));
+    let switching = if stack_switching() { "stack-switching=y" } else { "stack-switching=n" };
+    let got = out(Command::new(wt).args(["run", "-W", "max-wasm-stack=33554432", "-W", switching, "--dir", "."]).arg(&wasm).args(&args).current_dir(dir));
     let _ = std::fs::remove_file(&wasm);
+    if !stack_switching() && got.2.contains(NEEDS_SWITCHING) {
+        return Outcome::Built(size);
+    }
     if got != interp {
         return Outcome::Fail(format!(
             "differs from the interpreter\n--- interpreter (exit {})\n{}{}--- wasm (exit {})\n{}{}",
@@ -188,8 +213,10 @@ fn wasm_rejections_are_coded() {
         let (code, _, err) = out(Command::new("wasmtime").arg("run").arg(&tmp));
         assert_ne!(code, 0, "a module with tasks ran without stack switching");
         assert!(err.contains("stack") || err.contains("switch") || err.contains("cont"), "{err}");
-        let (code, _, err) = out(Command::new("wasmtime").args(["run", "-W", "stack-switching=y"]).arg(&tmp));
-        assert_eq!(code, 0, "{err}");
+        if stack_switching() {
+            let (code, _, err) = out(Command::new("wasmtime").args(["run", "-W", "stack-switching=y"]).arg(&tmp));
+            assert_eq!(code, 0, "{err}");
+        }
         let (code, _, err) = out(Command::new(mizan).args(["build", "--target", "wasm32-wasi", "values.mz", "-o"]).arg(&tmp).current_dir(&dir));
         assert_eq!(code, 0, "{err}");
         let (code, _, err) = out(Command::new("wasmtime").arg("run").arg(&tmp));
