@@ -98,8 +98,8 @@ llvm-link is missing. It prints its counts and every rejected program. Now:
   `100`-`102`, `tests/conformance/201`) and the capability programs (`tests/stdlib/35`-`45`, `53`,
   `103`-`114`). The test fails if any `_dyn_` or `_resource_` program is
   rejected.
-- **2 rejected**, with `M1300` that the C backend compiles: `162_generic_impls.mz` (a method of a generic impl)
-  and `164_from_in_try.mz` (an error conversion through `From` in `?`).
+- **1 rejected** with `M1300` that the C backend compiles: `164_from_in_try.mz` (an error conversion through
+  `From` in `?`).
 - 77 programs are not run: they expect a compile error or are `mizan test` programs.
 
 The differential test runs every binary with `MIZAN_SCHEDULE=deterministic`. At v0.7 the counts were
@@ -126,8 +126,7 @@ docs/native.md has the table of `bench/` for both backends, measured in one sess
 
 ## Not done yet
 
-- Some generic-impl methods and `From` conversions in `?` (`M1300`; conformance 162 and 164); both work
-  with the C backend.
+- `From` conversions in `?` (`M1300`; conformance 164); they work with the C backend.
 - `--lib` exports whose parameters are boxed in this backend (`M1306`; none of the exportable
   types is boxed today).
 - Unboxed `Duration`; untagged storage of scalars in lists, records and closure environments; variables of
