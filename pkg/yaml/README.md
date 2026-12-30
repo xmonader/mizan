@@ -55,6 +55,6 @@ is a `YamlFloat`, as in `std.json`. `<<` is an ordinary key.
 
 `mizan pkg lock pkg/yaml/tests && mizan run pkg/yaml/tests`. With `MIZAN_YAML_SUITE` naming a copy of
 the [YAML test suite](https://github.com/yaml/yaml-test-suite) in folders (`in.yaml`, `in.json`,
-`error`), 380 of 402 cases pass (the copy of December 2026). Of the others, 19 use tags or duplicate
-keys refused above, and three are accepted where the suite differs: two block scalars that end the
-input without a line break, and `%YAML 1.1#...`.
+`error`), 381 of 402 cases pass (the copy of December 2026). Of the others, 19 use tags or duplicate
+keys refused above, and in two a block scalar ends the input without a line break, where the suite
+expects one more line feed than is read.
