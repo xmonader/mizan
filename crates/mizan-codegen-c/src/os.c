@@ -364,7 +364,8 @@ static V mz_b_env_get(V r, V a0, V a1, const char *site) {
             if (o->env[i].k.n == kn && !memcmp(o->env[i].k.p, k, kn)) return mz_some(mz_str(o->env[i].v.p, (int64_t)o->env[i].v.n));
         return mz_none();
     }
-    const char *v = mz_has_nul(k, kn) ? NULL : getenv(k);
+    // No name holds a `=`; some systems (macOS) would ignore what follows it.
+    const char *v = mz_has_nul(k, kn) || memchr(k, '=', kn) ? NULL : getenv(k);
     /* `std::env::var` fails on a value that is not UTF-8 */
     if (!v || !mz_utf8_valid((const unsigned char *)v, (int64_t)strlen(v))) return mz_none();
     return mz_some(mz_cstr(v));

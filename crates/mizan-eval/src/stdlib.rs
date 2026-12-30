@@ -489,7 +489,10 @@ impl<'a> Interp<'a> {
             }
             ("env_get", Cap::Env(i)) => {
                 let k = str_of(a0);
-                let v = if i == usize::MAX { std::env::var(&*k).ok() } else { self.std.borrow().envs[i].iter().find(|(n, _)| **n == *k).map(|(_, v)| v.clone()) };
+                let v = if i == usize::MAX {
+                    // No name holds a `=`; some systems (macOS) would ignore what follows it.
+                    if k.contains('=') { None } else { std::env::var(&*k).ok() }
+                } else { self.std.borrow().envs[i].iter().find(|(n, _)| **n == *k).map(|(_, v)| v.clone()) };
                 match v {
                     Some(v) => some(string(v)),
                     None => none(),
