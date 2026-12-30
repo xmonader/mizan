@@ -334,6 +334,21 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.path` | methods on `Path` (`import std.path.{Path}` loads them): `join(other)`, `parent() -> Option[Path]`, `file_name()`, `stem()`, `extension()` (`Option[String]`), `with_extension(ext)`, `components() -> List[String]`, `is_absolute()`, `normalize()`, `relative_to(base) -> Option[Path]`; lexical POSIX, see the table below | both |
 | `std.compress` | `Deflate`, `Zlib`, `Gzip`: `compress`, `compress_with`, `decompress(data, max_size:)` over `Bytes`; `Gzip.header`; see below | interpreter, C, LLVM |
 | `std.encoding` | `Hex`, `Base64`, `Base64Url`, `Percent`, `EncodingError { message, offset }`; see below | both |
+| `std.bigint` | `BigInt`, integers of any size; see [below](#stdbigint-and-stddecimal-mizan-both-backends) | both |
+| `std.decimal` | `Decimal` (exact decimals) and `Rounding`; in the same section as `std.bigint` | both |
+| `std.heap` | `Heap[T: Ord]`, a binary heap (priority queue); see [below](#stdheap-and-stddeque-mizan-both-backends) | both |
+| `std.deque` | `Deque[T]`, a double-ended queue on a ring buffer; in the same section as `std.heap` | both |
+| `std.crypto` | `PublicKey`, `KeyError`, `SignatureAlgorithm`: hashes, MACs, HKDF and signature checks ([below](#stdcrypto-mizan-over-built-in-compression-functions-both-backends)) | both |
+| `std.secret` | `Secret[T]`, a value kept out of logs | all |
+| `std.password` | `Password`: Argon2id (RFC 9106) hashing and checking, as PHC strings; needs `SecureRandom` | all |
+| `std.text` | `Text`: display width and positions by characters | both |
+| `std.url` | `Url`: URLs and relative references (RFC 3986), strict parsing | all |
+| `std.uuid` | `Uuid` (RFC 9562) | all |
+| `std.semver` | `Semver`, `SemverReq`: versions and version requirements | all |
+| `std.glob` | `Glob`: shell-style patterns; walking needs a file system | all |
+| `std.random` | `Random`: more draws from an `Rng`; not for secrets | all |
+| `std.template` | `Template`: text templates over `std.json` values | both |
+| `std.timezone` | `Timezone`, `TimeFormat`: time zones from TZif files | both |
 | `std.crypto` | `Sha256`, `Sha512`, `Sha1`, `Hmac`, `Hkdf`, `Crc32`, `Crypto.constant_time_eq`, `PublicKey` (verification only); see below. Not independently audited | both |
 | `std.secret` | `Secret[T]`, a value that displays as `***`; see below | all |
 | `std.password` | `Password.hash`, `verify`, `needs_rehash`; `Argon2`, `PasswordError`; see below. Not independently audited | interpreter, C, LLVM; not wasm (`M1004`, through `SecureRandom`) |
