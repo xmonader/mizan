@@ -186,11 +186,13 @@ fn cv_good_delim(d: String) -> Bool = d.len() == 1 and d != "\"" and d != "\n" a
 // The code of the delimiter (the callers require `cv_good_delim`).
 fn cv_delim(d: String) -> Int = d.codes()[0]
 
-// One field, quoted only when it needs it: it holds the delimiter, a quote or a line break, or it is
-// the only field of its row and empty (so that a row of one empty field is not an empty line).
+// One field, quoted only when it needs it: it holds the delimiter, a quote or a line break, starts
+// with a byte order mark (which is dropped at the start of a text), or is the only field of its row
+// and empty (so that a row of one empty field is not an empty line).
 fn cv_field(s: String, delim: String, lone: Bool) -> String {
   if s.is_empty() { return if lone { "\"\"" } else { "" } }
-  if s.contains("\"") or s.contains("\n") or s.contains("\r") or s.contains(delim) {
+  let marked = s.starts_with(65279.to_char())
+  if marked or s.contains("\"") or s.contains("\n") or s.contains("\r") or s.contains(delim) {
     "\"" + s.replace("\"", "\"\"") + "\""
   } else {
     s
