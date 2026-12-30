@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("os.c"), include_str!("crypto.c"));
+pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("os.c"), include_str!("file.c"), include_str!("crypto.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
@@ -55,6 +55,9 @@ pub const BUILTINS: &[&str] = &[
     "env_get", "env_vars", "process_run", "process_exit", "fs_read_text", "fs_read_bytes", "fs_exists",
     "fs_list_dir", "fs_metadata", "fs_under", "fs_write_text", "fs_append_text", "fs_create_dir_all", "fs_remove_file",
     "fs_rename", "fs_write_bytes", "fs_append_bytes",
+    // open files (file.c)
+    "fs_handle_open", "fs_sync_dir", "fs_crash", "file_read_at", "file_write_at", "file_len", "file_set_len", "file_sync",
+    "file_try_lock", "file_lock_wait", "file_unlock", "file_close",
     "secure_bytes", "secure_next_u64", "secure_token_hex",
 ];
 /// The records and `FsError` variants os.c builds, in `mz_os_desc` order: (name, enum,
@@ -63,7 +66,7 @@ pub const BUILTINS: &[&str] = &[
 /// as under `mizan run`.
 pub const OS_DESCS: [(&str, Option<&str>, &[&str]); 8] = [
     ("Instant", None, &["unix_millis"]),
-    ("FileInfo", None, &["size", "is_dir"]),
+    ("FileInfo", None, &["size", "is_dir", "is_link"]),
     ("ProcessOutput", None, &["status", "stdout", "stderr"]),
     ("FsNotFound", Some("FsError"), &["path"]),
     ("FsDenied", Some("FsError"), &["path"]),
@@ -113,6 +116,7 @@ pub fn os_capability(m: &str) -> Option<&'static str> {
         ("secure_", "the `SecureRandom` capability"),
         ("env_", "the `Env` capability"),
         ("fs_", "the `Fs` operations beyond `FsRead.read_text`"),
+        ("file_", "open files (`std.file`)"),
         ("process_", "the `Process` capability"),
     ]
     .iter()

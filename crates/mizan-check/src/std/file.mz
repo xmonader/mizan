@@ -1,0 +1,76 @@
+// std.file: an open file as a resource, closed when its owner goes away (docs/stdlib.md).
+module std.file
+
+import std.fs.{FsError}
+
+pub resource record File {
+  handle: FileHandle
+  drop {
+    handle.close()
+  }
+}
+
+impl File {
+  // An existing file, to read and write.
+  pub fn open(fs: Fs, path: Path) -> Result[File, FsError] = Ok(
+    File(handle: fs.handle_open(path, 1)?),
+  )
+
+  // The same, made empty first when there is none.
+  pub fn open_or_create(fs: Fs, path: Path) -> Result[File, FsError] = Ok(
+    File(handle: fs.handle_open(path, 2)?),
+  )
+
+  // A new file: `FsExists` when there is one already.
+  pub fn create_new(fs: Fs, path: Path) -> Result[File, FsError] = Ok(
+    File(handle: fs.handle_open(path, 3)?),
+  )
+
+  // An existing file, to read only.
+  pub fn open_read(fs: FsRead, path: Path) -> Result[File, FsError] = Ok(
+    File(handle: fs.handle_open(path, 0)?),
+  )
+
+  // Up to `count` bytes from `offset`: fewer only where the file ends.
+  pub fn read_at(self, offset: Int, count: Int) -> Result[Bytes, FsError] = self.handle.read_at(
+    offset,
+    count,
+  )
+
+  // All of `data` at `offset`; a gap after the end reads as zeros.
+  pub fn write_at(self, offset: Int, data: Bytes) -> Result[Unit, FsError] = self.handle.write_at(
+    offset,
+    data,
+  )
+
+  pub fn len(self) -> Result[Int, FsError] = self.handle.len()
+
+  pub fn set_len(self, length: Int) -> Result[Unit, FsError] = self.handle.set_len(length)
+
+  // Contents and metadata to the disk. A new name is durable only after `Fs.sync_dir`.
+  pub fn sync(self) -> Result[Unit, FsError] = self.handle.sync(false)
+
+  // The contents, and as much metadata as reading them back needs.
+  pub fn sync_data(self) -> Result[Unit, FsError] = self.handle.sync(true)
+
+  // The advisory lock on the whole file, without waiting: `false` when another open file holds it.
+  pub fn try_lock(self) -> Result[Bool, FsError] = self.handle.try_lock(true)
+
+  pub fn try_lock_shared(self) -> Result[Bool, FsError] = self.handle.try_lock(false)
+
+  // Waiting up to `timeout` while other tasks run: `false` when it passed.
+  pub fn lock(self, timeout: Duration) -> Result[Bool, FsError] = self.handle.lock_wait(
+    true,
+    timeout,
+  )
+
+  pub fn lock_shared(self, timeout: Duration) -> Result[Bool, FsError] = self.handle.lock_wait(
+    false,
+    timeout,
+  )
+
+  pub fn unlock(self) -> Result[Unit, FsError] = self.handle.unlock()
+
+  // Closes the file now instead of at the end of its owner's scope.
+  pub fn close(sink self) -> Unit {}
+}

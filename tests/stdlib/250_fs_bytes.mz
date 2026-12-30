@@ -3,18 +3,18 @@
 // `under(...)` and on `Fs.fake()`.
 // expect-output: Ok(())
 // expect-output: Ok(()) Ok(Bytes(00 00 ff fe c3 28 00 80 0a 0d 00))
-// expect-output: Ok(()) true Ok(FileInfo(size: 22, is_dir: false))
+// expect-output: Ok(()) true Ok(FileInfo(size: 22, is_dir: false, is_link: false))
 // expect-output: Ok(()) Ok(Bytes()) Ok(()) true
-// expect-output: Ok(()) true Ok(()) true Ok(FileInfo(size: 512022, is_dir: false))
+// expect-output: Ok(()) true Ok(()) true Ok(FileInfo(size: 512022, is_dir: false, is_link: false))
 // expect-output: Ok(()) Ok("hé")
 // expect-output: Err(FsNotFound(path: "D/no/x"))
 // expect-output: Err(FsNotFound(path: "D/no/x"))
 // expect-output: Err(FsNotFound(path: "D/zz"))
 // expect-output: 99 0 true
 // expect-output: Ok(()) Ok(Bytes(00 00 ff fe c3 28 00 80 0a 0d 00))
-// expect-output: Ok(()) true Ok(FileInfo(size: 22, is_dir: false))
+// expect-output: Ok(()) true Ok(FileInfo(size: 22, is_dir: false, is_link: false))
 // expect-output: Ok(()) Ok(Bytes()) Ok(()) true
-// expect-output: Ok(()) true Ok(()) true Ok(FileInfo(size: 512022, is_dir: false))
+// expect-output: Ok(()) true Ok(()) true Ok(FileInfo(size: 512022, is_dir: false, is_link: false))
 // expect-output: Ok(()) Ok("hé")
 // expect-output: Err(FsNotFound(path: "D/no/x"))
 // expect-output: Err(FsNotFound(path: "D/no/x"))
@@ -24,18 +24,18 @@
 // expect-output: Err(FsEscapes(path: "up/x")) Err(FsEscapes(path: "up/raw")) Err(FsEscapes(path: "up/raw"))
 // expect-output: Ok(Bytes(68 c3 a9))
 // expect-output: Ok(()) Ok(Bytes(00 00 ff fe c3 28 00 80 0a 0d 00))
-// expect-output: Ok(()) true Ok(FileInfo(size: 22, is_dir: false))
+// expect-output: Ok(()) true Ok(FileInfo(size: 22, is_dir: false, is_link: false))
 // expect-output: Ok(()) Ok(Bytes()) Ok(()) true
-// expect-output: Ok(()) true Ok(()) true Ok(FileInfo(size: 512022, is_dir: false))
+// expect-output: Ok(()) true Ok(()) true Ok(FileInfo(size: 512022, is_dir: false, is_link: false))
 // expect-output: Ok(()) Ok("hé")
 // expect-output: Err(FsNotFound(path: "D/no/x"))
 // expect-output: Err(FsNotFound(path: "D/no/x"))
 // expect-output: Err(FsNotFound(path: "D/zz"))
 // expect-output: 99 0 true
 // expect-output: Ok(()) Ok(Bytes(00 00 ff fe c3 28 00 80 0a 0d 00))
-// expect-output: Ok(()) true Ok(FileInfo(size: 22, is_dir: false))
+// expect-output: Ok(()) true Ok(FileInfo(size: 22, is_dir: false, is_link: false))
 // expect-output: Ok(()) Ok(Bytes()) Ok(()) true
-// expect-output: Ok(()) true Ok(()) true Ok(FileInfo(size: 512022, is_dir: false))
+// expect-output: Ok(()) true Ok(()) true Ok(FileInfo(size: 512022, is_dir: false, is_link: false))
 // expect-output: Ok(()) Ok("hé")
 // expect-output: Err(FsNotFound(path: "D/no/x"))
 // expect-output: Err(FsNotFound(path: "D/no/x"))

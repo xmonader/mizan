@@ -114,7 +114,8 @@ differences remain, both from the WASI sandbox: a path that no preopened directo
 with `FsOther` and `Capabilities insufficient (os error 76)`, and a path that climbs out of its preopen
 with `..` fails with `FsDenied`, where the interpreter would read the file.
 The `std.fs` operations of the `Fs` capability beyond `read_text` (`read_bytes`, `exists`,
-`list_dir`, `metadata`, `under`, writes, fakes) are rejected with `M1004`; native builds have them.
+`list_dir`, `metadata`, `under`, writes, fakes) and open files (`std.file`) are rejected with `M1004`;
+native builds have them.
 
 ## FFI: imports from another module
 

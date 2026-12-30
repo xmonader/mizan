@@ -1,0 +1,232 @@
+// expect-output: data.db: not found
+// expect-output: data.db: already exists
+// expect-output: len 23
+// expect-output: Ok("hello") 5 0 0
+// expect-output: data.db: negative offset or count
+// expect-output: data.db: negative offset
+// expect-output: data.db: offset is too large
+// expect-output: data.db: negative length
+// expect-output: len 5 Ok("hello")
+// expect-output: data.db: Not a directory (os error 20)
+// expect-output: nope: not found
+// expect-output: Ok("hello")
+// expect-output: data.db: permission denied
+// expect-output: data.db: permission denied
+// expect-output: data.db: permission denied
+// expect-output: ok true
+// expect-output: ok true
+// expect-output: data.db: already locked the other way: unlock first
+// expect-output: ok false
+// expect-output: ok false
+// expect-output: ok true
+// expect-output: ok true
+// expect-output: data.db: already locked the other way: unlock first
+// expect-output: ok false
+// expect-output: ok true
+// expect-output: ok HELLO
+// expect-output: Ok("HELLO") false
+// expect-output: holder got true
+// expect-output: try ok false
+// expect-output: short ok false
+// expect-output: releasing
+// expect-output: holder ends
+// expect-output: waiter got ok true
+// expect-output: the task panicked
+// expect-output: after the panic ok true
+// expect-output: received a file of ok 0 byte(s)
+// expect-output: ok true
+// expect-output: ok ["a"]
+// expect-output: a: the file is closed
+// expect-output: Ok("kept") ok true
+// expect-output: ok ["a"]
+// expect-output: ok ["z"] ok kept
+// expect-output: Ok(FileInfo(size: 4, is_dir: false, is_link: false))
+import std.fs.{FsError, FileInfo}
+import std.file.{File}
+
+fn show[T](r: Result[T, FsError]) -> String = match r {
+  Ok(v) => "ok ${v}"
+  Err(e) => e.message()
+}
+
+fn basics(fs: Fs, out: Out) -> Result[Unit, FsError] {
+  let p = Path.from("data.db")
+  out.print_line(
+    show(
+      match File.open(fs, path: p) {
+        Ok(x) => Ok("opened")
+        Err(e) => Err(e)
+      },
+    ),
+  )
+  let f = File.create_new(fs, path: p)?
+  out.print_line(
+    show(
+      match File.create_new(fs, path: p) {
+        Ok(x) => Ok("opened")
+        Err(e) => Err(e)
+      },
+    ),
+  )
+  f.write_at(0, data: Bytes.from_text("hello world"))?
+  f.write_at(20, data: Bytes.from_text("end"))?
+  out.print_line("len ${f.len()?}")
+  out.print_line(
+    "${f.read_at(0, count: 5)?.to_text()} ${f.read_at(18, count: 100)?.len()} ${f.read_at(100, count: 4)?.len()} ${f.read_at(9, count: 0)?.len()}",
+  )
+  out.print_line(show(f.read_at(-1, count: 4)))
+  out.print_line(show(f.write_at(-1, data: Bytes.from_text("x"))))
+  out.print_line(show(f.write_at(9223372036854775800, data: Bytes.from_text("xxxxxxxxxxxx"))))
+  out.print_line(show(f.set_len(-5)))
+  f.set_len(5)?
+  out.print_line("len ${f.len()?} ${f.read_at(0, count: 100)?.to_text()}")
+  f.sync()?
+  f.sync_data()?
+  fs.sync_dir(Path.from("."))?
+  out.print_line(show(fs.sync_dir(p)))
+  out.print_line(show(fs.sync_dir(Path.from("nope"))))
+
+  // Read only.
+  let r = File.open_read(fs.read_only(), path: p)?
+  out.print_line("${r.read_at(0, count: 100)?.to_text()}")
+  out.print_line(show(r.write_at(0, data: Bytes.from_text("x"))))
+  out.print_line(show(r.set_len(0)))
+  out.print_line(show(r.try_lock()))
+
+  // Locks.
+  out.print_line(show(f.try_lock()))
+  out.print_line(show(f.try_lock()))
+  out.print_line(show(f.try_lock_shared()))
+  out.print_line(show(r.try_lock_shared()))
+  out.print_line(show(r.lock_shared(30.millis)))
+  f.unlock()?
+  out.print_line(show(r.try_lock_shared()))
+  out.print_line(show(f.try_lock_shared()))
+  out.print_line(show(f.try_lock()))
+  f.unlock()?
+  out.print_line(show(f.try_lock()))
+  r.close()
+  out.print_line(show(f.try_lock()))
+  f.unlock()?
+
+  // A handle follows its file, not the name.
+  fs.rename(p, Path.from("moved"))?
+  f.write_at(0, data: Bytes.from_text("HELLO"))?
+  out.print_line(show(fs.read_text(Path.from("moved"))))
+  fs.remove_file(Path.from("moved"))?
+  out.print_line("${f.read_at(0, count: 100)?.to_text()} ${fs.exists(Path.from("moved"))}")
+  f.close()
+  Ok(())
+}
+
+fn hold(sink f: File, out: Out, ready: Sender[Int], release: Receiver[Int]) {
+  match f.try_lock() {
+    Ok(got) => out.print_line("holder got ${got}")
+    Err(e) => out.print_line(e.message())
+  }
+  ready.send(1)
+  let _ = release.recv()
+  out.print_line("holder ends")
+}
+
+fn release_later(out: Out, clock: Clock, release: Sender[Int]) {
+  clock.sleep(20.millis)
+  out.print_line("releasing")
+  release.send(1)
+}
+
+fn fail_locked(sink f: File) -> Int {
+  let none: List[Int] = []
+  let _ = f.try_lock()
+  none[0]
+}
+
+fn take(rx: Receiver[File], out: Out) {
+  match rx.recv() {
+    Some(f) => out.print_line("received a file of ${show(f.len())} byte(s)")
+    None => out.print_line("closed")
+  }
+}
+
+// Waiting for a lock lets other tasks run; the lock goes when its file drops.
+fn waiting(fs: Fs, out: Out, clock: Clock) -> Result[Unit, FsError] {
+  let p = Path.from("lock")
+  let a = File.open_or_create(fs, path: p)?
+  let b = File.open(fs, path: p)?
+  let (ready, is_ready) = channel[Int](capacity: 1)
+  let (release, released) = channel[Int](capacity: 1)
+  scope(deadline: 30.seconds) { s =>
+    let _ = s.spawn(fn() => hold(a, out: out, ready: ready, release: released))
+    let _ = is_ready.recv()
+    out.print_line("try " + show(b.try_lock()))
+    out.print_line("short " + show(b.lock(5.millis)))
+    let _ = s.spawn(fn() => release_later(out, clock: clock, release: release))
+    out.print_line("waiter got " + show(b.lock(10.seconds)))
+  }
+  b.unlock()?
+  // A task that panics drops its file.
+  let c = File.open(fs, path: p)?
+  scope(deadline: 30.seconds) { s =>
+    let task = s.spawn_isolated(fn() => fail_locked(c))
+    match task.join() {
+      Ok(_) => out.print_line("no panic")
+      Err(_) => out.print_line("the task panicked")
+    }
+  }
+  out.print_line("after the panic " + show(b.try_lock()))
+  let (tx, rx) = channel[File](capacity: 1)
+  tx.send(File.open(fs, path: p)?)
+  scope(deadline: 30.seconds) { s =>
+    let _ = s.spawn(fn() => take(rx, out: out))
+  }
+  Ok(())
+}
+
+fn crashes(out: Out) -> Result[Unit, FsError] {
+  let fs = Fs.fake()
+  let a = File.create_new(fs, path: Path.from("a"))?
+  a.write_at(0, data: Bytes.from_text("kept"))?
+  a.sync()?
+  fs.sync_dir(Path.from("."))?
+  a.write_at(0, data: Bytes.from_text("LOST"))?
+  let b = File.create_new(fs, path: Path.from("b"))?
+  b.sync()?
+  fs.write_text(Path.from("c"), "unsynced")?
+  fs.create_dir_all(Path.from("d"))?
+  let e = File.create_new(fs, path: Path.from("d/e"))?
+  e.sync()?
+  fs.sync_dir(Path.from("d"))?
+  out.print_line(show(a.try_lock()))
+  fs.crash()
+  out.print_line(show(fs.list_dir(Path.from("."))))
+  out.print_line(show(a.len()))
+  let a2 = File.open(fs, path: Path.from("a"))?
+  out.print_line("${a2.read_at(0, count: 10)?.to_text()} ${show(a2.try_lock())}")
+  // A rename survives only with its directory synced.
+  fs.rename(Path.from("a"), Path.from("z"))?
+  fs.crash()
+  out.print_line(show(fs.list_dir(Path.from("."))))
+  fs.rename(Path.from("a"), Path.from("z"))?
+  fs.sync_dir(Path.from("."))?
+  fs.crash()
+  out.print_line("${show(fs.list_dir(Path.from(".")))} ${show(fs.read_text(Path.from("z")))}")
+  out.print_line("${fs.metadata(Path.from("z"))}")
+  Ok(())
+}
+
+fn main(sys: System) {
+  let out = sys.out
+  let fs = Fs.fake()
+  match basics(fs, out: out) {
+    Ok(_) => {}
+    Err(e) => out.print_line("FAIL " + e.message())
+  }
+  match waiting(fs, out: out, clock: sys.clock) {
+    Ok(_) => {}
+    Err(e) => out.print_line("FAIL " + e.message())
+  }
+  match crashes(out) {
+    Ok(_) => {}
+    Err(e) => out.print_line("FAIL " + e.message())
+  }
+}

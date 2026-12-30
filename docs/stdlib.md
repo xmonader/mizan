@@ -211,7 +211,7 @@ and contracts cannot use one (`M0501`).
 | `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)`, `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Rng` (`sys.rng` seeded from the time, `Rng.seeded(n)` deterministic PCG32; fast and predictable, **not for secrets**: use `SecureRandom`) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffled(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `SecureRandom` (`sys.random`; `SecureRandom.fake(seed)` is predictable, for tests) | `bytes(n) -> Bytes`, `int_in(lo, hi)` (inclusive, unbiased), `token_hex(n)` (`n` random bytes as `2n` hex digits); see below | interpreter; C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
-| `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text`, `read_bytes -> Bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `under(path)`; on `Fs` also `write_text`, `append_text`, `write_bytes(path, data: Bytes)`, `append_bytes`, `create_dir_all`, `remove_file`, `rename`, `read_only()`; errors are `FsError` | interpreter, C and LLVM backends on Unix (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
+| `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text`, `read_bytes -> Bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `under(path)`; on `Fs` also `write_text`, `append_text`, `write_bytes(path, data: Bytes)`, `append_bytes`, `create_dir_all`, `remove_file`, `rename`, `sync_dir`, `read_only()`, and `crash()` on a fake; open files with [`std.file`](#stdfile-open-files-all-backends-but-wasm); errors are `FsError` | interpreter, C and LLVM backends on Unix (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
 | `Env` (`sys.env`, `Env.fake(pairs)`) | `get(name) -> Option[String]`, `vars()` (sorted) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Net` (`sys.net`) | `only(host)`, `only_port(p)`, `connect`, `listen`, `udp`, `tls_connect`, `tls_connect_with`, `tls_listen`; sockets and `std.http` are described in [net.md](net.md), TLS and HTTPS in [tls.md](tls.md) | interpreter, C and LLVM backends on Unix (`net.c`, `tls.c`); not wasm (`M1205`) |
 | `Process` (`sys.process`) | `run(cmd, args) -> Result[ProcessOutput, IoError]` (status, stdout, stderr), `exit(code)` | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
@@ -294,7 +294,8 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 
 | Module | Items | Backends |
 | --- | --- | --- |
-| `std.fs` | `FsError` (`FsNotFound`, `FsDenied`, `FsExists`, `FsEscapes`, `FsOther(path, message)`) with `message()`, `FileInfo { size, is_dir }` | both |
+| `std.fs` | `FsError` (`FsNotFound`, `FsDenied`, `FsExists`, `FsEscapes`, `FsOther(path, message)`) with `message()`, `FileInfo { size, is_dir, is_link }` (`is_link`: the path itself is a symbolic link; the other two describe what it names) | both |
+| `std.file` | `File`, an open file; [see below](#stdfile-open-files-all-backends-but-wasm) | interpreter, C and LLVM on Unix; not wasm (`M1004`) |
 | `std.process` | `ProcessOutput { status, stdout, stderr }` | types only |
 | `std.time` | `Instant { unix_millis }` with `add`, `sub`, `since`, `to_datetime`, `format_iso`; `DateTime` (UTC civil time) with `from_unix_millis`, `from_unix_seconds`, `to_unix_millis`, `to_unix_seconds`, `to_instant`, `date`, `format_iso` (`2026-12-20T18:40:00Z`, `.mmm` when non-zero), `parse_iso` (date, or date-time with `Z` or `+hh:mm`, fractions to milliseconds); `Date` with `from_days`, `days_since_epoch`, `add_days`, `weekday` (1 = Monday), `is_leap_year`, `days_in_month`, `format_iso`, `parse_iso` | both |
 | `std.json` | `Json` = `JsonNull`, `JsonBool(b)`, `JsonInt(n)`, `JsonNum(n: Float64)`, `JsonStr(s)`, `JsonArr(items)`, `JsonObj(fields: List[(String, Json)])` (ordered); `Json.parse(text) -> Result[Json, JsonError { message, offset }]` (RFC 8259: escapes, surrogate pairs, no leading zeros, depth limit 500; integers that overflow become `JsonNum`); `stringify()`, `pretty()` (2-space indent); `get(key)`, `at(i)`, `as_string`, `as_int`, `as_float`, `as_bool`, `as_list`, `is_null` | both |
@@ -327,6 +328,47 @@ Compression of streamed bodies in `std.http` ([net.md](net.md)), TLS 1.2,
 `Spawn` capability, Unicode classes in regexes, word boundaries,
 backreferences (never: they need backtracking). Of the Mizan-written modules, parts of `std.bigint`,
 `std.time` and `std.decimal` are proved (see "What is proved" below); the others are not.
+
+## std.file: open files (all backends but wasm)
+
+`import std.file.{File}`. A `File` is a [resource](resources.md): it has one owner and is closed,
+and its lock released, when that owner drops it (or by `close()`).
+
+| Open | Gives |
+| --- | --- |
+| `File.open(fs, path: p)` | an existing file, to read and write |
+| `File.open_or_create(fs, path: p)` | the same, made empty when there is none |
+| `File.create_new(fs, path: p)` | a new file; `FsExists` when there is one |
+| `File.open_read(fs_read, path: p)` | an existing file, to read only (writing it is `FsDenied`) |
+
+The paths follow the capability as other operations do, so a narrowed `Fs` cannot open a file
+outside its root, by `..` or through a link. Only regular files open.
+
+| Method | Does |
+| --- | --- |
+| `read_at(offset, count: n) -> Result[Bytes, FsError]` | up to `n` bytes; fewer only where the file ends |
+| `write_at(offset, data: bytes)` | writes all of it (short writes are retried); a gap past the end reads as zeros |
+| `len()`, `set_len(n)` | the length; cut or extend with zeros |
+| `sync()` | contents and metadata to the disk (`fsync`; `F_FULLFSYNC` on macOS) |
+| `sync_data()` | the contents and what reading them needs (`fdatasync` on Linux) |
+| `try_lock()`, `try_lock_shared()` | `Ok(false)` when another open file holds the lock |
+| `lock(timeout)`, `lock_shared(timeout)` | wait up to `timeout` while other tasks run; `Ok(false)` when it passed |
+| `unlock()` | releases the lock |
+
+Negative offsets and lengths are `FsOther` errors. `sync` does not make a new name durable: after
+creating or renaming a file, also call `fs.sync_dir(dir)`.
+
+Locks are `flock` locks: advisory (they stop only those who ask), on the whole file, held by the
+open file, so two `File`s of one path conflict even in one program. A lock is not converted:
+`unlock` before locking the other way. A read-only file takes shared locks only. Waiting looks
+again every 1 to 20 ms, so it has no queue and no fairness.
+
+### Testing crashes
+
+`Fs.fake()` has all of the above in memory. `fs.crash()` then does what a power failure may do:
+contents not `sync`ed are lost, names created, renamed or removed since the last `sync_dir` of
+their folder are undone, locks are released and every open `File` is closed (its methods return
+errors). It loses everything that was not synced, the worst case; a real disk may keep part.
 
 ## std.path: edge cases
 

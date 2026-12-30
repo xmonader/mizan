@@ -1,12 +1,12 @@
 // The in-memory file system: errors, directories, rename, shared state and narrowing.
-// expect-output: Ok([]) true Ok(FileInfo(size: 0, is_dir: true))
+// expect-output: Ok([]) true Ok(FileInfo(size: 0, is_dir: true, is_link: false))
 // expect-output: Ok(()) Ok(()) Ok("ab")
 // expect-output: Ok(()) Ok(()) Err(FsExists(path: "log/x"))
 // expect-output: Err(FsOther(path: "d", message: "is a directory")) Err(FsOther(path: "", message: "is a directory")) Err(FsNotFound(path: "no/x"))
 // expect-output: Err(FsNotFound(path: "d")) Err(FsNotFound(path: "d")) Err(FsNotFound(path: "d")) Err(FsNotFound(path: "log"))
 // expect-output: Err(FsNotFound(path: "nope")) Err(FsNotFound(path: "no/x")) Ok(())
-// expect-output: Ok(()) Ok(FileInfo(size: 2, is_dir: false)) Ok("ab") Ok(["f"])
-// expect-output: Ok("from sub") Ok(["f", "new"]) Ok(FileInfo(size: 2, is_dir: false))
+// expect-output: Ok(()) Ok(FileInfo(size: 2, is_dir: false, is_link: false)) Ok("ab") Ok(["f"])
+// expect-output: Ok("from sub") Ok(["f", "new"]) Ok(FileInfo(size: 2, is_dir: false, is_link: false))
 // expect-output: false Err(FsNotFound(path: ""))
 // expect-output: 251 ["e", "n1", "n101", "n103"] Ok("499") false
 import std.fs.{Fs, FsRead, Path, FsError, FileInfo}

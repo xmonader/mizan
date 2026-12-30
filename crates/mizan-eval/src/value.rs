@@ -84,6 +84,8 @@ pub enum Cap {
     FsRead,
     /// A file system narrowed with `under` or made by `Fs.fake()` (index into the std state).
     FsAt { write: bool, id: usize },
+    /// An open file, behind std.file's `File` (index into the std state).
+    File(usize),
     Clock,
     FakeClock(usize),
     Rng(usize),

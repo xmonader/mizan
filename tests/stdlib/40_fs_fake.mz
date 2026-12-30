@@ -1,6 +1,6 @@
 // expect-output: Ok(()) Ok(()) Ok(()) Err(FsNotFound(path: "nodir/x"))
 // expect-output: Ok("hé!") Ok([104, 195, 169, 33]) true false Ok(["b"]) Ok(["a"])
-// expect-output: Ok(FileInfo(size: 4, is_dir: false)) Ok(FileInfo(size: 0, is_dir: true)) Err(FsNotFound(path: "q"))
+// expect-output: Ok(FileInfo(size: 4, is_dir: false, is_link: false)) Ok(FileInfo(size: 0, is_dir: true, is_link: false)) Err(FsNotFound(path: "q"))
 // expect-output: Ok(()) Ok(["b", "g.txt"]) Ok(()) Err(FsNotFound(path: "a/g.txt")) Err(FsNotFound(path: "a/g.txt"))
 import std.fs.{Fs, FsRead, Path, FsError, FileInfo}
 

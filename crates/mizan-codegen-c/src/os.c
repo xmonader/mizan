@@ -84,9 +84,14 @@ static int mz_s_cmp(const char *a, size_t an, const char *b, size_t bn) {
 }
 
 /* ----- the objects ----- */
-enum { OK_CLOCK, OK_RNG, OK_ENV, OK_FS, OK_RANDOM };
-typedef struct { char *k, *data; size_t kn, len, cap; uint64_t h; int file, dir; } MzEnt;
-typedef struct { int64_t rc; pthread_mutex_t mu; MzEnt **t; size_t cap, used; } MzStore;
+enum { OK_CLOCK, OK_RNG, OK_ENV, OK_FS, OK_RANDOM, OK_FILE };
+/* A file of `Fs.fake()`: its contents, what of them `sync` has made durable, and its locks. The
+ * store's mutex guards it; entries and open files count it. */
+typedef struct { int64_t rc; char *data; size_t len, cap; char *synced; size_t slen; int shared, excl; } MzIno;
+/* A path of `Fs.fake()`: what it names now (`ino`, `dir`) and what it names after `crash`
+ * (`dino`, `ddir`), which `sync_dir` sets. */
+typedef struct { char *k; size_t kn; uint64_t h; MzIno *ino, *dino; int dir, ddir; } MzEnt;
+typedef struct { int64_t rc; pthread_mutex_t mu; MzEnt **t; size_t cap, used; int64_t epoch; } MzStore;
 typedef struct { MzS k, v; } MzPair;
 typedef struct MzOs {
     MzObj h;
@@ -97,11 +102,15 @@ typedef struct MzOs {
     uint64_t st, inc;    /* PCG32: `Rng` and `SecureRandom.fake` */
     MzPair *env; int64_t nenv;
     MzStore *store;      /* `Fs.fake()`; NULL: the real file system */
-    MzS root;
+    MzS root;            /* `under`'s root; an open file's path */
+    int fd, held;        /* an open file: its descriptor (-1: fake or closed), its lock */
+    MzIno *ino;          /* an open fake file */
+    int64_t epoch;       /* the store's when it was opened: `crash` closes it */
 } MzOs;
 #define OSO(v) ((MzOs *)(v).u.o)
 /* The interpreter numbers these in creation order (shown when a capability is printed). */
-static int64_t mz_nclock, mz_nrng, mz_nenv, mz_nroot, mz_nfake_random;
+static int64_t mz_nclock, mz_nrng, mz_nenv, mz_nroot, mz_nfake_random, mz_nfile;
+static void mz_file_shut(MzOs *o);
 
 /* `counter` NULL: the caller sets `id`. */
 static MzOs *mz_os_new(int kind, int64_t *counter) {
@@ -113,9 +122,13 @@ static MzOs *mz_os_new(int kind, int64_t *counter) {
     mz_got(mz_obj(T_OS, o));
     return o;
 }
+static void mz_ino_release(MzIno *i) {
+    if (i && !--i->rc) { free(i->data); free(i->synced); free(i); }
+}
 static void mz_store_release(MzStore *s) {
     if (__atomic_sub_fetch(&s->rc, 1, __ATOMIC_ACQ_REL)) return;
-    for (size_t i = 0; i < s->cap; i++) if (s->t[i]) { free(s->t[i]->k); free(s->t[i]->data); free(s->t[i]); }
+    for (size_t i = 0; i < s->cap; i++)
+        if (s->t[i]) { mz_ino_release(s->t[i]->ino); mz_ino_release(s->t[i]->dino); free(s->t[i]->k); free(s->t[i]); }
     pthread_mutex_destroy(&s->mu);
     free(s->t); free(s);
 }
@@ -123,6 +136,7 @@ static void mz_os_free(V v) {
     MzOs *o = OSO(v);
     for (int64_t i = 0; i < o->nenv; i++) { free(o->env[i].k.p); free(o->env[i].v.p); }
     free(o->env);
+    if (o->kind == OK_FILE) mz_file_shut(o);
     if (o->store) mz_store_release(o->store);
     free(o->root.p);
     pthread_mutex_destroy(&o->mu);
@@ -135,6 +149,7 @@ static void mz_os_show(MzSB *b, V v) {
     case OK_RNG: sb_puts(b, "<Rng("); break;
     case OK_ENV: sb_puts(b, "<Env("); break;
     case OK_RANDOM: sb_puts(b, "<FakeSecureRandom("); break;
+    case OK_FILE: sb_puts(b, "<File("); break;
     default:
         sb_puts(b, "<FsAt { write: "); sb_puts(b, o->write ? "true" : "false"); sb_puts(b, ", id: "); sb_i64(b, o->id); sb_puts(b, " }>");
         return;
@@ -392,6 +407,7 @@ static uint64_t mz_fnv(const char *k, size_t n) {
     for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)k[i]) * 0x100000001b3ULL;
     return h;
 }
+static int mz_ent_used(const MzEnt *e) { return e->ino || e->dino || e->dir || e->ddir; }
 /* The entry of `k`, made when `make`; NULL otherwise. The store's mutex is held. */
 static MzEnt *mz_ent(MzStore *s, const char *k, size_t n, int make) {
     uint64_t h = mz_fnv(k, n);
@@ -404,7 +420,7 @@ static MzEnt *mz_ent(MzStore *s, const char *k, size_t n, int make) {
     if ((s->used + 1) * 2 > s->cap) {
         /* grow, dropping the removed files */
         size_t live = 0, cap = 16;
-        for (size_t j = 0; j < s->cap; j++) if (s->t[j] && (s->t[j]->file || s->t[j]->dir)) live++;
+        for (size_t j = 0; j < s->cap; j++) if (s->t[j] && mz_ent_used(s->t[j])) live++;
         while ((live + 1) * 4 > cap) cap *= 2;
         MzEnt **t = mz_galloc(cap * sizeof *t);
         memset(t, 0, cap * sizeof *t);
@@ -412,7 +428,7 @@ static MzEnt *mz_ent(MzStore *s, const char *k, size_t n, int make) {
         for (size_t j = 0; j < s->cap; j++) {
             MzEnt *e = s->t[j];
             if (!e) continue;
-            if (!e->file && !e->dir) { free(e->k); free(e->data); free(e); continue; }
+            if (!mz_ent_used(e)) { free(e->k); free(e); continue; }
             size_t at = e->h & (cap - 1);
             while (t[at]) at = (at + 1) & (cap - 1);
             t[at] = e; s->used++;
@@ -428,15 +444,27 @@ static MzEnt *mz_ent(MzStore *s, const char *k, size_t n, int make) {
     s->t[i] = e; s->used++;
     return e;
 }
-static void mz_ent_append(MzEnt *e, const char *p, size_t n) {
-    if (e->len + n > e->cap) {
-        size_t cap = e->cap ? e->cap : 16;
-        while (e->len + n > cap) cap *= 2;
-        e->data = mz_grealloc(e->data, cap);
-        e->cap = cap;
+static MzIno *mz_ino_new(void) {
+    MzIno *i = mz_galloc(sizeof *i);
+    memset(i, 0, sizeof *i);
+    i->rc = 1;
+    return i;
+}
+/* `len` bytes, the new ones zero. */
+static void mz_ino_resize(MzIno *f, size_t len) {
+    if (len > f->cap) {
+        size_t cap = f->cap ? f->cap : 16;
+        while (len > cap) cap *= 2;
+        f->data = mz_grealloc(f->data, cap);
+        f->cap = cap;
     }
-    if (n) memcpy(e->data + e->len, p, n);
-    e->len += n;
+    if (len > f->len) memset(f->data + f->len, 0, len - f->len);
+    f->len = len;
+}
+static void mz_ino_append(MzIno *f, const char *p, size_t n) {
+    size_t at = f->len;
+    mz_ino_resize(f, at + n);
+    if (n) memcpy(f->data + at, p, n);
 }
 static int mz_parent_ok(MzStore *s, const char *k, size_t n) {
     while (n && k[n - 1] != '/') n--;
@@ -458,8 +486,8 @@ static V mz_names_list(MzS *names, size_t n, int copied) {
     free(names);
     return mz_ok(mz_obj(T_LIST, out));
 }
-static V mz_file_info(int64_t size, int dir) {
-    V f[2] = {mz_int(size), mz_bool(dir)};
+static V mz_file_info(int64_t size, int dir, int link) {
+    V f[3] = {mz_int(size), mz_bool(dir), mz_bool(link)};
     return mz_ok(mz_agg(T_REC, mz_os_desc[OSD_FILEINFO], f));
 }
 
@@ -697,15 +725,16 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
     V out;
     pthread_mutex_lock(&s->mu);
     MzEnt *e = mz_ent(s, k->p, k->n, 0);
-    int file = e && e->file, dir = e && e->dir;
+    MzIno *f = e ? e->ino : NULL;
+    int file = f != NULL, dir = e && e->dir;
     switch (op) {
     case FS_READ_TEXT:
         if (!file) out = mz_fs_err(OSD_NOTFOUND, p, NULL);
-        else if (!mz_utf8_valid((const unsigned char *)e->data, (int64_t)e->len)) out = mz_fs_err(OSD_OTHER, p, MZ_NOT_UTF8);
-        else out = mz_ok(mz_str(e->data, (int64_t)e->len));
+        else if (!mz_utf8_valid((const unsigned char *)f->data, (int64_t)f->len)) out = mz_fs_err(OSD_OTHER, p, MZ_NOT_UTF8);
+        else out = mz_ok(mz_str(f->data, (int64_t)f->len));
         break;
     case FS_READ_BYTES:
-        out = file ? mz_ok(mz_bytes_from(e->data, (int64_t)e->len)) : mz_fs_err(OSD_NOTFOUND, p, NULL);
+        out = file ? mz_ok(mz_bytes_from(f->data, (int64_t)f->len)) : mz_fs_err(OSD_NOTFOUND, p, NULL);
         break;
     case FS_EXISTS: out = mz_bool(!k->n || file || dir); break;
     case FS_LIST_DIR: {
@@ -713,7 +742,7 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
         MzS *names = NULL; size_t n = 0, cap = 0, pre = k->n ? k->n + 1 : 0;
         for (size_t i = 0; i < s->cap; i++) {
             MzEnt *x = s->t[i];
-            if (!x || (!x->file && !x->dir) || x->kn <= pre) continue;
+            if (!x || (!x->ino && !x->dir) || x->kn <= pre) continue;
             if (pre && (memcmp(x->k, k->p, k->n) || x->k[k->n] != '/')) continue;
             if (memchr(x->k + pre, '/', x->kn - pre)) continue;
             if (n == cap) { cap = cap ? cap * 2 : 16; names = mz_grealloc(names, cap * sizeof *names); }
@@ -723,8 +752,8 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
         break;
     }
     case FS_METADATA:
-        if (file) out = mz_file_info((int64_t)e->len, 0);
-        else if (!k->n || dir) out = mz_file_info(0, 1);
+        if (file) out = mz_file_info((int64_t)f->len, 0, 0);
+        else if (!k->n || dir) out = mz_file_info(0, 1, 0);
         else out = mz_fs_err(OSD_NOTFOUND, p, NULL);
         break;
     case FS_WRITE:
@@ -733,11 +762,11 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
         else if (!k->n || dir) out = mz_fs_err(OSD_OTHER, p, "is a directory");
         else {
             e = mz_ent(s, k->p, k->n, 1);
-            e->file = 1;
-            if (op == FS_WRITE) e->len = 0;
+            if (!e->ino) e->ino = mz_ino_new();
+            if (op == FS_WRITE) e->ino->len = 0;
             size_t dn;
             const char *data = mz_file_data(a1, &dn);
-            mz_ent_append(e, data, dn);
+            mz_ino_append(e->ino, data, dn);
             out = mz_ok(MZ_UNIT);
         }
         break;
@@ -746,7 +775,7 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
         for (size_t i = 1; i <= k->n && !bad; i++) {
             if (i < k->n && k->p[i] != '/') continue;
             MzEnt *x = mz_ent(s, k->p, i, 1);
-            if (x->file) bad = 1;
+            if (x->ino) bad = 1;
             else x->dir = 1;
         }
         out = bad ? mz_fs_err(OSD_EXISTS, p, NULL) : mz_ok(MZ_UNIT);
@@ -755,7 +784,7 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
     case FS_REMOVE_FILE:
         if (!file) out = mz_fs_err(OSD_NOTFOUND, p, NULL);
         else {
-            e->file = 0; free(e->data); e->data = NULL; e->len = e->cap = 0;
+            mz_ino_release(f); e->ino = NULL;
             out = mz_ok(MZ_UNIT);
         }
         break;
@@ -763,11 +792,10 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
         if (!mz_parent_ok(s, to->p, to->n)) out = mz_fs_err(OSD_NOTFOUND, to_shown, NULL);
         else if (!file) out = mz_fs_err(OSD_NOTFOUND, p, NULL);
         else {
-            char *data = e->data; size_t len = e->len, cap = e->cap;
-            e->file = 0; e->data = NULL; e->len = e->cap = 0;
+            e->ino = NULL;
             MzEnt *t = mz_ent(s, to->p, to->n, 1); /* may free `e` */
-            free(t->data);
-            t->data = data; t->len = len; t->cap = cap; t->file = 1;
+            mz_ino_release(t->ino);
+            t->ino = f;
             out = mz_ok(MZ_UNIT);
         }
         break;
@@ -812,8 +840,12 @@ static V mz_fs_op(int op, V r, V a0, V a1) {
     case FS_EXISTS: out = mz_bool(stat(t.p, &st) == 0); goto done;
     case FS_LIST_DIR: out = mz_list_dir_at(t.p, &p); goto done;
     case FS_METADATA:
+    {
+        struct stat ls;
         if (stat(t.p, &st)) { e = errno; break; }
-        out = mz_file_info((int64_t)st.st_size, S_ISDIR(st.st_mode));
+        int link = lstat(t.p, &ls) == 0 && S_ISLNK(ls.st_mode);
+        out = mz_file_info((int64_t)st.st_size, S_ISDIR(st.st_mode), link);
+    }
         goto done;
     case FS_WRITE:
     case FS_APPEND: {

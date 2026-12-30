@@ -12,6 +12,8 @@ pub enum FsError {
 pub record FileInfo {
   size: Int
   is_dir: Bool
+  // The path itself is a symbolic link; `size` and `is_dir` are those of what it names.
+  is_link: Bool
 }
 
 impl FsError {

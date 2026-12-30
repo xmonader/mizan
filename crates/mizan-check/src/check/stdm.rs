@@ -301,6 +301,25 @@ impl<'a> Ck<'a> {
                     _ => None,
                 }
             }
+            // Behind `File`: only std.file can name these.
+            (Named(s, _), "handle_open") if (s == "Fs" || s == "FsRead") && Some(e.span.file) == self.file_file => {
+                pure(vec![path(), Int], fserr(Ty::named("FileHandle")), "fs_handle_open")
+            }
+            (Named(s, _), _) if s == "FileHandle" && Some(e.span.file) == self.file_file => {
+                let res = format!("file_{name}");
+                match name {
+                    "read_at" => pure(vec![Int, Int], fserr(Ty::named("Bytes")), &res),
+                    "write_at" => pure(vec![Int, Ty::named("Bytes")], fserr(Unit), &res),
+                    "len" => pure(vec![], fserr(Int), &res),
+                    "set_len" => pure(vec![Int], fserr(Unit), &res),
+                    "sync" => pure(vec![Bool], fserr(Unit), &res),
+                    "try_lock" => pure(vec![Bool], fserr(Bool), &res),
+                    "lock_wait" => pure(vec![Bool, Duration], fserr(Bool), &res),
+                    "unlock" => pure(vec![], fserr(Unit), &res),
+                    "close" => pure(vec![], Unit, &res),
+                    _ => None,
+                }
+            }
             (Named(s, _), _) if s == "Fs" || s == "FsRead" => {
                 let me = Ty::named(s);
                 let write = s == "Fs";
@@ -315,6 +334,8 @@ impl<'a> Ck<'a> {
                     "write_bytes" | "append_bytes" if write => pure(vec![path(), Ty::named("Bytes")], fserr(Unit), &format!("fs_{name}")),
                     "create_dir_all" | "remove_file" if write => pure(vec![path()], fserr(Unit), &format!("fs_{name}")),
                     "rename" if write => pure(vec![path(), path()], fserr(Unit), "fs_rename"),
+                    "sync_dir" if write => pure(vec![path()], fserr(Unit), "fs_sync_dir"),
+                    "crash" if write => pure(vec![], Unit, "fs_crash"),
                     _ => None,
                 }
             }

@@ -5,6 +5,11 @@ the README.
 
 ## Unreleased
 
+- Open files: `std.file` has `File`, a resource closed when its owner drops it, with `read_at`,
+  `write_at`, `len`, `set_len`, `sync`, `sync_data` and advisory shared and exclusive locks;
+  `Fs.sync_dir` makes new and renamed files durable, `Fs.fake()` has the same and `crash()` loses
+  what was not synced ([docs/stdlib.md](docs/stdlib.md#stdfile-open-files-all-backends-but-wasm)).
+  `FileInfo` has a new field `is_link`.
 - `net.tls_upgrade(stream, server_name, config)` starts TLS on an open `TcpStream`, for protocols
   that negotiate it (PostgreSQL, SMTP). It verifies the certificate and name and refuses a stream
   holding unread bytes ([docs/tls.md](docs/tls.md)).

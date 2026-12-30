@@ -8,6 +8,8 @@ use std::path::{Path as FsPath, PathBuf};
 
 #[derive(Default)]
 pub(super) struct StdState {
+    /// The files behind `File` values, by id; `None` once closed.
+    open_files: Vec<Option<filecall::OpenFile>>,
     /// Fake clocks, in Unix milliseconds.
     clocks: Vec<i64>,
     /// PCG32 generators: (state, increment).
@@ -26,8 +28,13 @@ pub(super) struct StdState {
 
 #[derive(Default)]
 struct Store {
-    files: BTreeMap<String, Vec<u8>>,
+    files: BTreeMap<String, Inode>,
     dirs: BTreeSet<String>,
+    /// What `files` and `dirs` are after `crash`: `sync_dir` sets them.
+    durable_files: BTreeMap<String, Inode>,
+    durable_dirs: BTreeSet<String>,
+    /// Counts crashes: a file opened before one is closed.
+    epoch: u64,
 }
 
 enum Target {
@@ -36,6 +43,10 @@ enum Target {
 }
 
 type Opt<'a> = R<'a, Option<Value<'a>>>;
+
+#[path = "filecall.rs"]
+mod filecall;
+use filecall::Inode;
 
 /// The PCG32 stream of `SecureRandom.fake` (`Rng` uses 54).
 const FAKE_RANDOM_STREAM: u64 = 55;
@@ -74,6 +85,10 @@ fn file_data<'v>(v: &'v Value) -> &'v [u8] {
         Value::Bytes(b) => b,
         _ => &[],
     }
+}
+
+fn file_info<'a>(size: u64, is_dir: bool, is_link: bool) -> Value<'a> {
+    rec("FileInfo", vec![("size", Value::Int(size as i64)), ("is_dir", Value::Bool(is_dir)), ("is_link", Value::Bool(is_link))])
 }
 
 fn fs_err<'a>(kind: &str, path: &str, msg: Option<String>) -> Value<'a> {
@@ -422,6 +437,9 @@ impl<'a> Interp<'a> {
     }
 
     fn std_cap(&mut self, m: &str, c: Cap, a0: &Value<'a>, a1: &Value<'a>, span: Span) -> Opt<'a> {
+        if let Some(v) = self.file_op(m, c, a0, a1, span)? {
+            return Ok(Some(v));
+        }
         if m.starts_with("fs_") || (m == "read_text" && matches!(c, Cap::FsAt { .. })) {
             return self.fs_op(m, c, a0, a1, span).map(Some);
         }
@@ -632,7 +650,7 @@ impl<'a> Interp<'a> {
                     Err(e) => io_fs(&p, &e),
                 },
                 "fs_metadata" => match std::fs::metadata(&pb) {
-                    Ok(md) => ok(rec("FileInfo", vec![("size", Value::Int(md.len() as i64)), ("is_dir", Value::Bool(md.is_dir()))])),
+                    Ok(md) => ok(file_info(md.len(), md.is_dir(), std::fs::symlink_metadata(&pb).is_ok_and(|l| l.file_type().is_symlink()))),
                     Err(e) => io_fs(&p, &e),
                 },
                 "fs_write_text" | "fs_write_bytes" => match std::fs::write(&pb, file_data(a1)) {
@@ -668,14 +686,14 @@ impl<'a> Interp<'a> {
                 let parent_ok = |st: &Store, k: &str| k.rsplit_once('/').is_none_or(|(par, _)| st.dirs.contains(par));
                 match m {
                     "read_text" | "fs_read_text" => match st.files.get(&k) {
-                        Some(b) => match std::str::from_utf8(b) {
+                        Some(i) => match std::str::from_utf8(&i.borrow().data) {
                             Ok(s) => ok(string(s)),
                             Err(_) => fs_err("FsOther", &p, Some("stream did not contain valid UTF-8".into())),
                         },
                         None => fs_err("FsNotFound", &p, None),
                     },
                     "fs_read_bytes" => match st.files.get(&k) {
-                        Some(b) => ok(Value::Bytes(Rc::new(b.clone()))),
+                        Some(i) => ok(Value::Bytes(Rc::new(i.borrow().data.clone()))),
                         None => fs_err("FsNotFound", &p, None),
                     },
                     "fs_exists" => Value::Bool(k.is_empty() || st.files.contains_key(&k) || st.dirs.contains(&k)),
@@ -696,8 +714,8 @@ impl<'a> Interp<'a> {
                         }
                     }
                     "fs_metadata" => match st.files.get(&k) {
-                        Some(b) => ok(rec("FileInfo", vec![("size", Value::Int(b.len() as i64)), ("is_dir", Value::Bool(false))])),
-                        None if k.is_empty() || st.dirs.contains(&k) => ok(rec("FileInfo", vec![("size", Value::Int(0)), ("is_dir", Value::Bool(true))])),
+                        Some(i) => ok(file_info(i.borrow().data.len() as u64, false, false)),
+                        None if k.is_empty() || st.dirs.contains(&k) => ok(file_info(0, true, false)),
                         None => fs_err("FsNotFound", &p, None),
                     },
                     "fs_write_text" | "fs_append_text" | "fs_write_bytes" | "fs_append_bytes" => {
@@ -706,7 +724,8 @@ impl<'a> Interp<'a> {
                         } else if k.is_empty() || st.dirs.contains(&k) {
                             fs_err("FsOther", &p, Some("is a directory".into()))
                         } else {
-                            let f = st.files.entry(k).or_default();
+                            let mut i = st.files.entry(k).or_default().borrow_mut();
+                            let f = &mut i.data;
                             if m.starts_with("fs_write") {
                                 f.clear();
                             }

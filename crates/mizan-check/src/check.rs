@@ -57,10 +57,10 @@ const BUILTIN_TYPES: &[&str] = &[
     "Int", "Float64", "Bool", "String", "Unit", "Duration", "Range", "List", "Map", "Option", "Result", "Task", "Bytes",
     "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64",
     "System", "Out", "In", "Fs", "FsRead", "Args", "Scope", "Sender", "Receiver", "Foreign", "Ptr",
-    "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener",
+    "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle",
 ];
-const OPAQUE: &[&str] = &["Clock", "Rng", "SecureRandom", "Env", "Process", "System", "Out", "In", "Fs", "FsRead", "Args", "Scope", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener"];
-const CAPS: &[&str] = &["Clock", "Rng", "SecureRandom", "Env", "Process", "System", "Out", "In", "Fs", "FsRead", "Scope", "Sender", "Receiver", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener"];
+const OPAQUE: &[&str] = &["Clock", "Rng", "SecureRandom", "Env", "Process", "System", "Out", "In", "Fs", "FsRead", "Args", "Scope", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle"];
+const CAPS: &[&str] = &["Clock", "Rng", "SecureRandom", "Env", "Process", "System", "Out", "In", "Fs", "FsRead", "Scope", "Sender", "Receiver", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle"];
 const RESERVED_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
 struct Local {
@@ -111,6 +111,8 @@ pub(crate) struct Ck<'a> {
     impls: BTreeMap<(String, String), ImplInfo<'a>>,
     /// The source file of `std.crypto`, the one place its primitive methods can be named.
     crypto_file: Option<u16>,
+    /// The file of std.file, the only one that can name the built-ins behind `File`.
+    file_file: Option<u16>,
     /// The source file of the built-ins written in Mizan.
     core_file: Option<u16>,
     ann: Annotations,
@@ -178,6 +180,11 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         fns: HashMap::new(),
         traits: HashMap::new(),
         impls: BTreeMap::new(),
+        file_file: modules
+            .iter()
+            .find(|m| m.name.as_ref().is_some_and(|n| n[..] == ["std", "file"]))
+            .and_then(|m| m.items.first())
+            .map(|it| it.span.file),
         crypto_file: modules
             .iter()
             .find(|m| m.name.as_ref().is_some_and(|n| n[..] == ["std", "crypto"]))
@@ -1703,6 +1710,10 @@ impl<'a> Ck<'a> {
 
     fn infer(&mut self, e: &'a Expr, exp: Option<&Ty>) -> Ty {
         let t = self.infer_kind(e, exp);
+        // Two `File`s must not share a handle: a task could close it while another uses it.
+        if matches!(&t, Ty::Named(n, _) if n == "FileHandle") && Some(e.span.file) != self.file_file {
+            self.err("M0105", e.span, "the handle of a `File` is private to `std.file`");
+        }
         self.tys.push((e.id, t.clone()));
         t
     }
