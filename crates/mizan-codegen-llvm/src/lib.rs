@@ -365,6 +365,8 @@ struct Gen<'a> {
     sm: &'a SourceMap,
     fns: HashMap<&'a str, &'a FnDecl>,
     impls: HashMap<(String, String), HashMap<&'a str, &'a FnDecl>>,
+    /// The impl each method belongs to, for the parameters of a generic impl.
+    impl_of: HashMap<usize, &'a ImplDecl>,
     records: HashMap<&'a str, &'a RecordDecl>,
     aliases: HashMap<&'a str, &'a AliasDecl>,
     variants: HashMap<(String, String), Vec<String>>,
@@ -485,6 +487,10 @@ fn type_key(t: &Ty) -> Option<String> {
         Ty::Str => "String".into(),
         Ty::Unit => "Unit".into(),
         Ty::Duration => "Duration".into(),
+        Ty::List(_) => "List".into(),
+        Ty::Map(..) => "Map".into(),
+        Ty::Option(_) => "Option".into(),
+        Ty::Result(..) => "Result".into(),
         Ty::Named(n, _) => n.clone(),
         _ => return None,
     })
@@ -632,6 +638,7 @@ impl<'a> Gen<'a> {
             sm,
             fns: HashMap::new(),
             impls: HashMap::new(),
+            impl_of: HashMap::new(),
             records: HashMap::new(),
             aliases: HashMap::new(),
             variants: HashMap::new(),
@@ -706,6 +713,7 @@ impl<'a> Gen<'a> {
                         let e = g.impls.entry((tn, key.clone())).or_default();
                         for f in &im.methods {
                             e.insert(&f.name, f);
+                            g.impl_of.insert(f as *const FnDecl as usize, im);
                         }
                     }
                     ItemKind::Actor(a) => {
@@ -1519,6 +1527,10 @@ impl<'a> Gen<'a> {
         let mut env = Vec::new();
         if let Some(t) = self_ty {
             env.push(("Self".to_string(), t.clone()));
+            if let Some(im) = self.impl_of.get(&(d as *const FnDecl as usize)).filter(|im| !im.generics.is_empty()) {
+                let gn: Vec<String> = im.generics.iter().map(|g| g.name.clone()).collect();
+                mizan_check::bind_type_expr(&im.target, t, &gn, &mut env);
+            }
         }
         for (g, t) in d.generics.iter().zip(targs) {
             env.push((g.name.clone(), t.clone()));

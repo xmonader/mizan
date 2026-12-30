@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- The LLVM backend compiles generic impls as the other backends do: methods of a bounded type
+  parameter inside one, and impls for `List`, `Map`, `Option` and `Result`, no longer give M1300.
 - A type parameter is now inferred from associated-type bounds (`T: Transaction[Db = D]`), also
   through a generic impl. One with a bound that nothing infers is an error (M0109); before, it
   silently became `Unit` and the program could panic when run.

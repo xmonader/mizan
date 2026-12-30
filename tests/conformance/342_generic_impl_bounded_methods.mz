@@ -1,0 +1,85 @@
+// Methods of a bounded type parameter inside a generic impl, on the parameter itself and on the
+// built-in containers.
+// expect-output: 7 7
+// expect-output: Some("1") None Some("x!")
+// expect-output: 2 3 a!+b!
+trait ToSql {
+  fn to_sql(self) -> String
+}
+
+impl ToSql for Int {
+  fn to_sql(self) -> String = "${self}"
+}
+
+impl ToSql for String {
+  fn to_sql(self) -> String = self + "!"
+}
+
+impl[T: ToSql] ToSql for Option[T] {
+  fn to_sql(self) -> String = match self {
+    Some(v) => v.to_sql()
+    None => "NULL"
+  }
+}
+
+fn quoted(x: Option[Int]) -> String = x.to_sql()
+
+trait Sink {
+  fn put(inout self, s: String) -> Int
+}
+
+record Log {
+  lines: List[String]
+}
+
+impl Sink for Log {
+  fn put(inout self, s: String) -> Int {
+    self.lines.push(s)
+    self.lines.len()
+  }
+}
+
+trait Work {
+  type Db
+  fn run(self, inout db: Self.Db) -> Int
+}
+
+record Put[D] {
+  sql: String
+  sample: Option[D]
+}
+
+impl[D: Sink] Work for Put[D] {
+  type Db = D
+  fn run(self, inout db: D) -> Int = db.put(self.sql)
+}
+
+record Pair[A, B] {
+  a: A
+  b: B
+}
+
+impl[A: ToSql, B: ToSql] Pair[A, B] {
+  fn joined(self) -> String = self.a.to_sql() + "+" + self.b.to_sql()
+
+  fn first(self) -> fn() -> String {
+    let a = self.a
+    fn() => a.to_sql()
+  }
+}
+
+fn perform[D: Sink, W: Work[Db = D]](inout db: D, work: W) -> Int = work.run(inout db)
+
+fn main(sys: System) -> Unit {
+  let a: Option[Int] = Some(7)
+  sys.out.print_line("${a.to_sql()} ${quoted(a)}")
+  let n: Option[String] = None
+  sys.out.print_line("${if n.to_sql() == "NULL" { Some(1.to_sql()) } else { None }} ${n} ${Some("x").map(fn(s) => s.to_sql())}")
+  var log = Log(lines: [])
+  let x = perform(inout log, work: Put(sql: "a", sample: None))
+  let y = perform(inout log, work: Put(sql: "b", sample: None))
+  let p = Pair(a: "a", b: 2)
+  let f = p.first()
+  sys.out.print_line("${y} ${y + x - 0} ${Pair(a: log.lines[0], b: log.lines[1]).joined()}")
+  let _ = f()
+}
