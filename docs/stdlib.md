@@ -114,7 +114,7 @@ lookup, so keep it cheap. Generic types cannot have one.
 `n` is the length of the string, `k` the length of the result. A `String` is UTF-8, and positions
 count code points. A long string (512 bytes or more in native and wasm builds, 1024 in the
 interpreter) keeps an index of its positions: it is built by the first operation that needs it, in
-one pass, and kept up to date by appending. It takes under 4% of the text's size; shorter strings
+one pass, and kept up to date by appending. It takes at most about 5% of the text's size; shorter strings
 have none and are scanned, which takes bounded time. So the usual loops are linear, in every
 backend.
 
