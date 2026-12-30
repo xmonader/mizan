@@ -1,0 +1,15 @@
+module main
+
+import greet.{Greet}
+
+record Person {
+  who: String
+}
+
+impl Greet for Person {
+  fn name(self) -> String = self.who
+}
+
+fn main(sys: System) {
+  sys.out.print_line(Person(who: "ann").hello())
+}

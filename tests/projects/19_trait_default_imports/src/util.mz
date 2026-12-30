@@ -1,0 +1,3 @@
+module util
+
+pub fn shout(s: String) -> String = "${s}!"

@@ -1,0 +1,9 @@
+module greet
+
+import util.{shout}
+
+pub trait Greet {
+  fn name(self) -> String
+
+  fn hello(self) -> String = shout(self.name())
+}

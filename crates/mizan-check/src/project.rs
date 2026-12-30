@@ -963,6 +963,31 @@ impl<'p> Vis<'p> {
         }
     }
 
+    /// The module of trait `t`, when `f` is its default method copied into an `impl`.
+    fn default_of(&self, t: &str, f: &FnDecl) -> Option<usize> {
+        let &(home, _) = self.owner.get(t)?;
+        let copied = self.p.modules[home].items.iter().any(|it| matches!(&it.kind, ItemKind::Trait(d) if d.name == t && d.methods.iter().any(|m| m.name == f.name && m.span == f.span)));
+        (home != self.cur && home != 0 && copied).then_some(home)
+    }
+
+    /// Run `check` with the names that module `m` sees.
+    fn within(&mut self, m: usize, check: impl FnOnce(&mut Self)) {
+        let scope = self.scope(m);
+        let visible = std::mem::replace(&mut self.visible, scope);
+        let cur = std::mem::replace(&mut self.cur, m);
+        check(self);
+        self.visible = visible;
+        self.cur = cur;
+    }
+
+    /// The items module `m` declares or imports.
+    fn scope(&self, m: usize) -> HashSet<&'p str> {
+        let module = &self.p.modules[m];
+        let mut names: HashSet<&'p str> = module.items.iter().filter_map(item_name).collect();
+        names.extend(module.imports.iter().flat_map(|i| i.names.iter().map(|(n, _)| n.as_str())));
+        names
+    }
+
     fn func(&mut self, f: &FnDecl) {
         let outer = self.generics.len();
         self.generics.extend(f.generics.iter().map(|g| g.name.clone()));
@@ -1033,10 +1058,7 @@ pub fn visibility(p: &Project, out: &CheckOutput) -> Vec<Diagnostic> {
     for (i, m) in p.modules.iter().enumerate().filter(|(i, _)| !library(*i)) {
         v.cur = i;
         v.reported.clear();
-        v.visible = m.items.iter().filter_map(item_name).collect();
-        for imp in &m.imports {
-            v.visible.extend(imp.names.iter().map(|(n, _)| n.as_str()));
-        }
+        v.visible = v.scope(i);
         for it in &m.items {
             let generics = match &it.kind {
                 ItemKind::Record(r) => &r.generics[..],
@@ -1075,7 +1097,14 @@ pub fn visibility(p: &Project, out: &CheckOutput) -> Vec<Diagnostic> {
                         v.need(t, &format!("trait `{t}`"), *sp);
                     }
                     v.ty(&im.target);
-                    im.methods.iter().for_each(|f| v.func(f));
+                    for f in &im.methods {
+                        // A copy of a trait's default method means what it means in the module
+                        // of the trait.
+                        match im.trait_name.as_ref().and_then(|(t, _)| v.default_of(t, f)) {
+                            Some(home) => v.within(home, |v| v.func(f)),
+                            None => v.func(f),
+                        }
+                    }
                 }
                 ItemKind::Test(t) => v.expr(&t.body),
                 ItemKind::Actor(a) => {
