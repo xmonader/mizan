@@ -32,6 +32,11 @@ uses TLS (`std.tls`, or `https://` in `std.http`) is also linked with the TLS li
   reference of its field. A variant whose field is itself of this form (`Some(Some(1))`) and variants
   with two or more fields are objects; every reader takes both forms, and no program can tell them
   apart.
+- **Small objects.** Records, variants, tuples, lists, strings, closures and `dyn` boxes of up to
+  256 bytes are taken from, and returned to, per-thread lists of free blocks by size. Each block is
+  an ordinary `malloc` block, so another thread may free it. Under AddressSanitizer, in libraries
+  and on wasm every object is `malloc`ed and freed, so that use after free stays visible;
+  `-DMZ_NO_POOL` does the same elsewhere.
 - **Scalars of known type are unboxed.** Where the static type (after monomorphization, and with
   refinement and `distinct` types resolved) is `Int`, `Float64`, `Bool`, a sized integer or `Duration`,
   the generated C reads and writes the payload of the value only and never counts references; the C

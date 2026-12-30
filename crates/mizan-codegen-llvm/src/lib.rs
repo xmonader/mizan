@@ -372,6 +372,9 @@ struct Gen<'a> {
     variants: HashMap<(String, String), Vec<String>>,
     fids: HashMap<String, usize>,
     fnames: Vec<String>,
+    /// Where each field of each variant sits, by (variant, field) name; `None` when two enums
+    /// put it in different places.
+    field_places: HashMap<(String, String), Option<usize>>,
     /// The descriptors of the variants with one field, for `mz_dtab`.
     singles: Vec<String>,
     vids: HashMap<String, usize>,
@@ -647,6 +650,7 @@ impl<'a> Gen<'a> {
             variants: HashMap::new(),
             fids: HashMap::new(),
             fnames: Vec::new(),
+            field_places: HashMap::new(),
             singles: Vec::new(),
             vids: HashMap::new(),
             descs: HashMap::new(),
@@ -801,6 +805,14 @@ impl<'a> Gen<'a> {
         };
         for x in [inv, drop].into_iter().flatten() {
             let _ = writeln!(self.descs_c, "void {x}(V r, const char *site);");
+        }
+        if ename.is_some() {
+            for (i, f) in fields.iter().enumerate() {
+                let at = self.field_places.entry((name.to_string(), f.clone())).or_insert(Some(i));
+                if *at != Some(i) {
+                    *at = None;
+                }
+            }
         }
         // A variant with one field may be held without an object (`runtime.c`, `MZ_INL`).
         let ix = if ename.is_some() && fields.len() == 1 {
@@ -3075,7 +3087,7 @@ impl<'a> Gen<'a> {
                     self.bind_pat(sp, &Val::P(x, K::Bor));
                 }
             }
-            PatKind::Variant { fields, positional, .. } => {
+            PatKind::Variant { name, fields, positional, .. } => {
                 let s = self.bref(src);
                 for (i, sp) in positional.iter().enumerate() {
                     let t = self.tmpv();
@@ -3083,9 +3095,14 @@ impl<'a> Gen<'a> {
                     self.bind_pat(sp, &Val::P(x, K::Bor));
                 }
                 for pf in fields {
-                    let fid = self.fid(&pf.name);
                     let t = self.tmpv();
-                    let x = self.ins(&format!("call ptr @mzl_var_fld(ptr {s}, i32 {fid}, ptr {t})"));
+                    let x = match self.field_places.get(&(name.to_string(), pf.name.to_string())) {
+                        Some(Some(i)) => self.ins(&format!("call ptr @mzl_var_at(ptr {s}, i64 {i}, ptr {t})")),
+                        _ => {
+                            let fid = self.fid(&pf.name);
+                            self.ins(&format!("call ptr @mzl_var_fld(ptr {s}, i32 {fid}, ptr {t})"))
+                        }
+                    };
                     self.bind_pat(&pf.pat, &Val::P(x, K::Bor));
                 }
             }
@@ -3141,11 +3158,17 @@ impl<'a> Gen<'a> {
                     self.pat_test(sp, &x, fail);
                 }
                 for pf in fields {
-                    let fid = self.fid(&pf.name);
-                    let c = self.ins(&format!("call i32 @mzl_var_has(ptr {src}, i32 {fid})"));
-                    self.test(&c, fail);
+                    // The variant's name has matched, so a field with one known place is there.
                     let t = self.tmpv();
-                    let x = self.ins(&format!("call ptr @mzl_var_fld(ptr {src}, i32 {fid}, ptr {t})"));
+                    let x = match self.field_places.get(&(name.to_string(), pf.name.to_string())) {
+                        Some(Some(i)) => self.ins(&format!("call ptr @mzl_var_at(ptr {src}, i64 {i}, ptr {t})")),
+                        _ => {
+                            let fid = self.fid(&pf.name);
+                            let c = self.ins(&format!("call i32 @mzl_var_has(ptr {src}, i32 {fid})"));
+                            self.test(&c, fail);
+                            self.ins(&format!("call ptr @mzl_var_fld(ptr {src}, i32 {fid}, ptr {t})"))
+                        }
+                    };
                     self.pat_test(&pf.pat, &x, fail);
                 }
             }

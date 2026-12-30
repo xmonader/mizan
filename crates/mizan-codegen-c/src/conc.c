@@ -892,6 +892,7 @@ static void *mz_wthread(void *p) {
     mz_w = p;
     mz_w->fiber = MZ_FIBER_CUR();
     mz_wloop(p);
+    mz_pool_flush();
     return NULL;
 }
 /* Start the worker pool; the calling thread becomes worker 0 and keeps running `main`. */
@@ -1843,6 +1844,7 @@ static void *mz_par_thread(void *p) {
     mz_catch_top = NULL;
     mz_par_run(p);
     free(mz_ds.a);
+    mz_pool_flush();
     return NULL;
 }
 #endif

@@ -303,6 +303,60 @@ static void *mz_realloc(void *q, size_t n) {
 static void *mz_grealloc(void *q, size_t n) { return q ? mz_realloc(q, n) : mz_galloc(n); }
 #define free(p) mz_release(p)
 
+/* ---------- small objects (docs/native.md, "Small objects") ----------
+ * Records, variants, tuples, lists, strings, closures and `dyn` boxes of up to `MZ_SMALL` bytes
+ * come from, and go back to, lists of free blocks per thread and size. Each block is its own
+ * `malloc` block, so one may be freed by another thread than took it (it then serves that thread),
+ * grown with `realloc`, or given to `free`. The rule that makes this safe: a block freed with
+ * `mz_small_free(p, n)` holds at least `n` bytes rounded up to 16, so whatever allocates such an
+ * object, or grows one, asks for that much (`mz_small`, `mz_round`). Blocks of a region are never
+ * listed. Off where a tool must see each block die (AddressSanitizer), in libraries, whose
+ * callers' threads come and go, and on wasm; `-DMZ_NO_POOL` turns it off too. */
+#define MZ_SMALL 256
+#define MZ_SMALL_KEEP 4096 /* blocks of one size a thread holds on to */
+#if defined(__SANITIZE_ADDRESS__)
+#define MZ_NO_POOL 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(memory_sanitizer)
+#define MZ_NO_POOL 1
+#endif
+#endif
+#if defined(MZ_LIB) || defined(__wasm__)
+#define MZ_NO_POOL 1
+#endif
+static inline size_t mz_round(size_t n) { return n <= MZ_SMALL ? (n + 15) & ~(size_t)15 : n; }
+#ifdef MZ_NO_POOL
+MZ_INLINE void *mz_small(size_t n) { return mz_alloc(n); }
+MZ_INLINE void mz_small_free(void *q, size_t n) { (void)n; mz_release(q); }
+static void mz_pool_flush(void) {}
+#else
+typedef struct { void *head; int n; } MzPool;
+static _Thread_local MzPool mz_pool[MZ_SMALL / 16];
+MZ_INLINE void *mz_small(size_t n) {
+    if (n <= MZ_SMALL && !mz_reg) {
+        MzPool *p = &mz_pool[(n - 1) / 16];
+        void *b = p->head;
+        if (b) { p->head = *(void **)b; p->n--; return b; }
+        return mz_galloc(mz_round(n));
+    }
+    return mz_alloc(n);
+}
+MZ_INLINE void mz_small_free(void *q, size_t n) {
+    if (n <= MZ_SMALL && !MZ_TRACKED(q)) {
+        MzPool *p = &mz_pool[(n - 1) / 16];
+        if (p->n < MZ_SMALL_KEEP) { *(void **)q = p->head; p->head = q; p->n++; return; }
+    }
+    mz_release(q);
+}
+/* What a thread that ends has listed. */
+static void mz_pool_flush(void) {
+    for (int i = 0; i < MZ_SMALL / 16; i++) {
+        while (mz_pool[i].head) { void *b = mz_pool[i].head; mz_pool[i].head = *(void **)b; mz_release(b); }
+        mz_pool[i].n = 0;
+    }
+}
+#endif
+
 static MzRegion *mz_region_new(void) {
     MzRegion *r = mz_galloc(sizeof *r);
     memset(r, 0, sizeof *r);
@@ -399,7 +453,7 @@ static char *mz_sb_keep(MzSB *b) {
 }
 
 static MzStr *mz_str_alloc(int64_t n) {
-    MzStr *s = mz_alloc(sizeof(MzStr) + (size_t)n + 1);
+    MzStr *s = mz_small(sizeof(MzStr) + (size_t)n + 1);
     s->h.rc = 1; s->len = s->cap = n; s->s[n] = 0;
     return s;
 }
@@ -410,9 +464,9 @@ static V sb_done(MzSB *b) { V v = mz_str(b->p, (int64_t)b->n); free(b->p); retur
 
 /* ---------- containers ---------- */
 static MzVec *mz_vec_new(int64_t cap) {
-    MzVec *v = mz_alloc(sizeof(MzVec));
+    MzVec *v = mz_small(sizeof(MzVec));
     v->h.rc = 1; v->len = 0; v->cap = cap > 0 ? cap : 0;
-    v->a = v->cap ? mz_alloc((size_t)v->cap * sizeof(V)) : NULL;
+    v->a = v->cap ? mz_small((size_t)v->cap * sizeof(V)) : NULL;
     return v;
 }
 static void mz_vec_push(MzVec *v, V x) {
@@ -424,7 +478,7 @@ static void mz_vec_push(MzVec *v, V x) {
 static V mz_vec_from(int t, V *xs, int64_t n) {
     MzVec *v;
     if (t == T_TUPLE) {
-        v = mz_alloc(sizeof(MzVec) + (size_t)n * sizeof(V));
+        v = mz_small(sizeof(MzVec) + (size_t)n * sizeof(V));
         v->h.rc = 1; v->cap = n; v->a = MZ_INLINE_A(v);
     } else v = mz_vec_new(n);
     if (n) memcpy(v->a, xs, (size_t)n * sizeof(V));
@@ -599,7 +653,7 @@ static MzMap *mz_map_uniq(V *p) {
     return c;
 }
 static V mz_box(int t, const MzDesc *d, const V *f) {
-    MzAgg *a = mz_alloc(sizeof(MzAgg) + (size_t)d->n * sizeof(V));
+    MzAgg *a = mz_small(sizeof(MzAgg) + (size_t)d->n * sizeof(V));
     a->h.rc = 1; a->d = d;
     if (d->n) memcpy(a->f, f, (size_t)d->n * sizeof(V));
     return mz_obj(t, a);
@@ -627,7 +681,7 @@ static V mz_range_v(int64_t lo, int64_t hi) {
     return mz_obj(T_RANGE, r);
 }
 static V mz_closure(MzFnPtr fn, int n, const V *env) {
-    MzFn *f = mz_alloc(sizeof(MzFn) + (size_t)n * sizeof(V));
+    MzFn *f = mz_small(sizeof(MzFn) + (size_t)n * sizeof(V));
     f->h.rc = 1; f->fn = fn; f->n = n;
     if (n) memcpy(f->env, env, (size_t)n * sizeof(V));
     return mz_obj(T_FUNC, f);
@@ -644,7 +698,7 @@ typedef struct MzVt { const char *tname; const MzAnyFn *m; } MzVt;
 typedef struct { MzObj h; const MzVt *vt; V v; } MzDyn;
 #define DYN(v) ((MzDyn *)(v).u.o)
 static V mz_dyn(const MzVt *vt, V x) {
-    MzDyn *d = mz_alloc(sizeof(MzDyn));
+    MzDyn *d = mz_small(sizeof(MzDyn));
     d->h.rc = 1; d->vt = vt; d->v = x;
     return mz_obj(T_DYN, d);
 }
@@ -664,12 +718,17 @@ static V *mz_mut_dyn(V *p) {
 static void mz_free(V v) {
     v.t &= 255;
     switch (v.t) {
-    case T_STR: case T_RANGE: free(v.u.o); break;
+    case T_STR: mz_small_free(v.u.o, sizeof(MzStr) + (size_t)STR(v)->cap + 1); break;
+    case T_RANGE: free(v.u.o); break;
     case T_LIST: case T_TUPLE: case T_ARGS: {
         MzVec *o = VEC(v);
         for (int64_t i = 0; i < o->len; i++) mz_drop(o->a[i]);
-        if (o->a != MZ_INLINE_A(o)) free(o->a);
-        free(o); break;
+        if (o->a == MZ_INLINE_A(o)) mz_small_free(o, sizeof(MzVec) + (size_t)o->cap * sizeof(V));
+        else {
+            if (o->a) mz_small_free(o->a, (size_t)o->cap * sizeof(V));
+            mz_small_free(o, sizeof(MzVec));
+        }
+        break;
     }
     case T_MAP: {
         MzMap *m = MAP(v);
@@ -682,15 +741,19 @@ static void mz_free(V v) {
     }
     case T_REC: case T_VAR: {
         MzAgg *a = AGG(v);
-        for (int i = 0; i < a->d->n; i++) mz_drop(a->f[i]);
-        free(a); break;
+        int n = a->d->n;
+        for (int i = 0; i < n; i++) mz_drop(a->f[i]);
+        mz_small_free(a, sizeof(MzAgg) + (size_t)n * sizeof(V));
+        break;
     }
     case T_FUNC: {
         MzFn *f = (MzFn *)v.u.o;
-        for (int i = 0; i < f->n; i++) mz_drop(f->env[i]);
-        free(f); break;
+        int n = f->n;
+        for (int i = 0; i < n; i++) mz_drop(f->env[i]);
+        mz_small_free(f, sizeof(MzFn) + (size_t)n * sizeof(V));
+        break;
     }
-    case T_DYN: mz_drop(DYN(v)->v); free(v.u.o); break;
+    case T_DYN: mz_drop(DYN(v)->v); mz_small_free(v.u.o, sizeof(MzDyn)); break;
     case T_BYTES: free(BYT(v)->p); free(v.u.o); break;
     case T_NET: mz_net_free(v); break;
     case T_OS: mz_os_free(v); break;
@@ -1257,7 +1320,7 @@ static V mz_append(V a, V b) {
     if (x != y && mz_uniq(&x->h)) {
         if (need > x->cap) {
             x->cap = need > 2 * n ? need : 2 * n;
-            x = mz_realloc(x, mz_size(x->cap, 1) + sizeof(MzStr) + 1);
+            x = mz_realloc(x, mz_round(mz_size(x->cap, 1) + sizeof(MzStr) + 1));
             a.u.o = &x->h;
         }
         memcpy(x->s + n, y->s, (size_t)y->len);
@@ -1648,8 +1711,8 @@ static int mz_try_good(V v, const char *site) {
     }
     mz_panic(site, "internal error: `?` on a non-Result value");
 }
-static inline int mz_is_var(V v, int vid) { return MZ_KIND(v) == T_VAR && mz_vd(v)->vid == vid; }
-static int mz_var_has_at(V v, int i) { return MZ_KIND(v) == T_VAR && i < mz_vd(v)->n; }
+MZ_INLINE int mz_is_var(V v, int vid) { return MZ_KIND(v) == T_VAR && mz_vd(v)->vid == vid; }
+MZ_INLINE int mz_var_has_at(V v, int i) { return MZ_KIND(v) == T_VAR && i < mz_vd(v)->n; }
 static int mz_var_has(V v, int fid) { return MZ_KIND(v) == T_VAR && mz_fidx(mz_vd(v), fid) >= 0; }
 static V mz_var_fld(V v, int fid) { return mz_vf(v, mz_fidx(mz_vd(v), fid)); }
 static int mz_streq(V a, V b) { return a.t == T_STR && STR(a)->len == STR(b)->len && !memcmp(STR(a)->s, STR(b)->s, (size_t)STR(a)->len); }
