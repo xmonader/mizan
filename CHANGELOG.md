@@ -5,6 +5,9 @@ the README.
 
 ## Unreleased
 
+- `inout` in function types: `fn(inout Conn) -> R`, for lambdas and for functions used as values,
+  with the same exclusivity rules as other calls. `pkg/sql` has `transact(inout db, work: fn(inout
+  c) => ...)`.
 - The LLVM backend compiles generic impls as the other backends do: methods of a bounded type
   parameter inside one, and impls for `List`, `Map`, `Option` and `Result`, no longer give M1300.
 - A type parameter is now inferred from associated-type bounds (`T: Transaction[Db = D]`), also
