@@ -190,6 +190,8 @@ static V mz_tls_connect(V r, V a0, V cfg, int has_cfg, const char *site) {
     const char *addr = a0.t == T_STR ? STR(a0)->s : "";
     char *host; int port;
     if (!mz_split_addr(addr, &host, &port)) return mz_tls_net(mz_net_errs(NE_BADADDR, addr));
+    /* Before the configuration: what a `Net` does not allow is denied, whatever else is wrong. */
+    if (!mz_net_allows(NET(r), host, port)) { free(host); return mz_tls_net(mz_net_denied(addr, NET(r))); }
     V err;
     void *client = mz_tls_client_config(cfg, has_cfg, &err);
     if (!client) { free(host); return err; }

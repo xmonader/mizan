@@ -286,7 +286,11 @@ impl<'a> Interp<'a> {
     }
 
     fn tls_connect(&mut self, p: &Policy, addr: &str, cfg: Option<&Value<'a>>, span: Span) -> R<'a, Value<'a>> {
-        let Some((host, _)) = split_addr(addr) else { return Ok(tls_err("TlsNet", vec![("error", inner(super::netcall::bad_addr(addr)))])) };
+        let Some((host, port)) = split_addr(addr) else { return Ok(tls_err("TlsNet", vec![("error", inner(super::netcall::bad_addr(addr)))])) };
+        // Before the configuration: what a `Net` does not allow is denied, whatever else is wrong.
+        if !p.allows(&host, port) {
+            return Ok(tls_err("TlsNet", vec![("error", inner(super::netcall::denied(addr, p)))]));
+        }
         let client = match client_config(cfg) {
             Ok(c) => c,
             Err(e) => return Ok(e),
