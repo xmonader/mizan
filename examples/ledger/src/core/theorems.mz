@@ -3,8 +3,8 @@
 module core.theorems @proved
 
 import core.books.{Books, Command, Currency, Account, follows, refusal}
-import core.proofs.{history, step, one_result, same_start, conserved, balanced, total}
-import core.ledger.{Entry, Ledger, Reply, apply, replay, empty_ledger, commands, replayed, indexed, consistent, grew}
+import core.proofs.{history, step, one_result, same_start, same_list, conserved, balanced, total}
+import core.ledger.{Entry, Ledger, Reply, apply, replay, empty_ledger, commands, replayed, indexed, consistent, grew, same_lines}
 
 // A ledger in order: its books are its journal replayed, every currency adds up to zero, each
 // request id is there once, and no line is one that would have been refused.
@@ -23,14 +23,12 @@ pub fn request_keeps_order(inout l: Ledger, e: Entry) -> Reply
   ensures sound(l)
   ensures grew(old(l.journal), after: l.journal)
   ensures match result {
-    Applied(at: i) => 0 <= i and l.journal.len() == i + 1 and l.journal[i] == e
+    Applied(at: i) => i == old(l.journal.len()) and l.journal.len() == i + 1 and l.journal[i] == e
     Repeated(at: i) => l == old(l) and 0 <= i and i < l.journal.len() and l.journal[i] == e
-    Conflict(at: i) => l == old(l)
-    Refused(why: w) => l == old(l)
+    Conflict(at: i) => l == old(l) and 0 <= i and i < l.journal.len() and l.journal[i].key == e.key and l.journal[i] != e
+    Refused(why: w) => l == old(l) and refusal(l.books, c: e.command) == Some(w)
   }
-  ensures forall i in old(l.journal).indices {
-    old(l.journal)[i] != e or result == Repeated(at: i)
-  }
+  ensures forall i in old(l.journal).indices { old(l.journal)[i] != e or result == Repeated(at: i) }
 {
   // The copy costs time; that is why `apply` does not do this itself.
   let before = l
@@ -95,15 +93,9 @@ pub fn money_adds_up(l: Ledger, cur: Currency) -> Unit
   requires sound(l)
 {
   match cur {
-    EUR => {
-      assert total(l.books.accounts, cur: EUR) == 0
-    }
-    USD => {
-      assert total(l.books.accounts, cur: USD) == 0
-    }
-    GBP => {
-      assert total(l.books.accounts, cur: GBP) == 0
-    }
+    EUR => { assert total(l.books.accounts, cur: EUR) == 0 }
+    USD => { assert total(l.books.accounts, cur: USD) == 0 }
+    GBP => { assert total(l.books.accounts, cur: GBP) == 0 }
   }
 }
 
@@ -139,18 +131,48 @@ pub fn retry_changes_nothing(inout l: Ledger, e: Entry, others: List[Entry]) -> 
   }
 }
 
-// THEOREM. Replaying the journal of a ledger in order gives the books it holds, so stored
-// balances that differ from a replay show that the store was changed by something else.
+// The ledger before any request is in order.
+fn nothing_yet() -> Ledger
+  ensures sound(result)
+  ensures result.journal.len() == 0
+{
+  let l = empty_ledger()
+  assert commands(l.journal).len() == 0
+  l
+}
+
+// THEOREM. Carrying out the journal of a ledger in order, from nothing, carries out every line
+// and gives the books that ledger holds. `replay` is this loop, so stored balances that differ
+// from a replay show that the store was changed by something else.
 pub fn replay_gives_the_books(l: Ledger) -> Unit
   requires sound(l)
 {
-  match replay(l.journal) {
-    Ok(again) => {
-      assert again.books == l.books
-    }
-    Err(i) => {
-      assert refusal(history(commands(l.journal))[i], c: l.journal[i].command).is_none()
-      assert false
+  var again = nothing_yet()
+  for i in 0..<l.journal.len() {
+    assert sound(again)
+    assert again.journal.len() == i
+    assert same_lines(again.journal, b: l.journal, n: i)
+    same_books(again, l: l)
+    let reply = request_keeps_order(inout again, e: l.journal[i])
+    match reply {
+      Applied(..) => {}
+      _ => { assert false }
     }
   }
+  same_list(again.journal, b: l.journal)
+  assert again.books == l.books
+}
+
+// A ledger that has the first lines of `l` has the books `l` had there, so the next line of `l`
+// is one it accepts.
+lemma same_books(again: Ledger, l: Ledger)
+  requires sound(again) and sound(l)
+  requires again.journal.len() < l.journal.len()
+  requires same_lines(again.journal, b: l.journal, n: again.journal.len())
+  ensures again.books == history(commands(l.journal))[again.journal.len()]
+  ensures refusal(again.books, c: l.journal[again.journal.len()].command).is_none()
+{
+  let n = again.journal.len()
+  same_start(commands(again.journal), k: commands(l.journal), n: n)
+  assert history(commands(again.journal))[n] == again.books
 }

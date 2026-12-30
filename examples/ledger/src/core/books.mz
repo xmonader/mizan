@@ -157,7 +157,9 @@ fn post_refusal(xs: List[Account], from: Int, to: Int, money: Int, dheld: Int) -
   if source.currency != target.currency { return Some(CurrencyMismatch) }
   // `held` is at most `balance + limit`, so it is bounded and nothing below can overflow.
   if source.held + dheld < 0 { return Some(HoldClosed) }
-  if source.balance - money - (source.held + dheld) < -source.limit { return Some(InsufficientFunds) }
+  if source.balance - money - (source.held + dheld) < -source.limit {
+    return Some(InsufficientFunds)
+  }
   if target.balance > MAX_MONEY - money { return Some(BalanceTooLarge) }
   None
 }
@@ -184,7 +186,13 @@ pub fn refusal(b: Books, c: Command) -> Option[Refusal]
       if h < 0 or h >= b.holds.len() { return Some(UnknownHold) }
       let hold = b.holds[h]
       if not hold.open { return Some(HoldClosed) }
-      post_refusal(b.accounts, from: hold.from, to: hold.to, money: hold.amount, dheld: -hold.amount)
+      post_refusal(
+        b.accounts,
+        from: hold.from,
+        to: hold.to,
+        money: hold.amount,
+        dheld: -hold.amount,
+      )
     }
     Release(hold: h) => {
       if h < 0 or h >= b.holds.len() { return Some(UnknownHold) }
@@ -208,17 +216,19 @@ pub fn refusal(b: Books, c: Command) -> Option[Refusal]
 pub ghost fn shifted(before: Account, after: Account, dbalance: Int, dheld: Int) -> Bool = after.currency == before.currency and after.limit == before.limit and after.balance == before.balance + dbalance and after.held == before.held + dheld
 
 // Exactly the accounts `from` and `to` changed, by these amounts.
-pub ghost fn posted(before: List[Account], after: List[Account], from: Int, to: Int, money: Int, dheld: Int) -> Bool = after.len() == before.len() and knows(before, i: from) and knows(before, i: to) and shifted(
+pub ghost fn posted(
+  before: List[Account],
+  after: List[Account],
+  from: Int,
+  to: Int,
+  money: Int,
+  dheld: Int,
+) -> Bool = after.len() == before.len() and knows(before, i: from) and knows(before, i: to) and shifted(
   before[from],
   after: after[from],
   dbalance: -money,
   dheld: dheld,
-) and shifted(
-  before[to],
-  after: after[to],
-  dbalance: money,
-  dheld: 0,
-) and (forall i in before.indices {
+) and shifted(before[to], after: after[to], dbalance: money, dheld: 0) and (forall i in before.indices {
   i == from or i == to or after[i] == before[i]
 })
 
@@ -238,11 +248,22 @@ pub ghost fn appended_hold(before: List[Hold], after: List[Hold], from: Int, to:
   after[i] == before[i]
 })
 
-pub ghost fn appended_payment(before: List[Payment], after: List[Payment], from: Int, to: Int, amount: Int) -> Bool = after.len() == before.len() + 1 and after[before.len()].from == from and after[before.len()].to == to and after[before.len()].amount == amount and after[before.len()].refunded == 0 and (forall i in before.indices {
+pub ghost fn appended_payment(
+  before: List[Payment],
+  after: List[Payment],
+  from: Int,
+  to: Int,
+  amount: Int,
+) -> Bool = after.len() == before.len() + 1 and after[before.len()].from == from and after[before.len()].to == to and after[before.len()].amount == amount and after[before.len()].refunded == 0 and (forall i in before.indices {
   after[i] == before[i]
 })
 
-pub ghost fn appended_account(before: List[Account], after: List[Account], currency: Currency, limit: Int) -> Bool = after.len() == before.len() + 1 and after[before.len()].currency == currency and after[before.len()].limit == limit and after[before.len()].balance == 0 and after[before.len()].held == 0 and (forall i in before.indices {
+pub ghost fn appended_account(
+  before: List[Account],
+  after: List[Account],
+  currency: Currency,
+  limit: Int,
+) -> Bool = after.len() == before.len() + 1 and after[before.len()].currency == currency and after[before.len()].limit == limit and after[before.len()].balance == 0 and after[before.len()].held == 0 and (forall i in before.indices {
   after[i] == before[i]
 })
 
@@ -318,7 +339,11 @@ pub ghost fn released(a: Books, b: Books, h: Int) -> Bool = 0 <= h and h < a.hol
   to: a.holds[h].to,
   money: 0,
   dheld: -a.holds[h].amount,
-) and closed_hold(a.holds, after: b.holds, h: h) and b.payments == a.payments
+) and closed_hold(
+  a.holds,
+  after: b.holds,
+  h: h,
+) and b.payments == a.payments
 
 pub ghost fn refunded(a: Books, b: Books, p: Int, amount: Int) -> Bool = 0 <= p and p < a.payments.len() and posted(
   a.accounts,
@@ -327,7 +352,12 @@ pub ghost fn refunded(a: Books, b: Books, p: Int, amount: Int) -> Bool = 0 <= p 
   to: a.payments[p].from,
   money: amount,
   dheld: 0,
-) and b.holds == a.holds and refunded_payment(a.payments, after: b.payments, p: p, amount: amount)
+) and b.holds == a.holds and refunded_payment(
+  a.payments,
+  after: b.payments,
+  p: p,
+  amount: amount,
+)
 
 pub ghost fn is_closed(holds: List[Hold], h: Int) -> Bool = 0 <= h and h < holds.len() and not holds[h].open
 
@@ -402,9 +432,12 @@ fn do_refund(inout b: Books, p: Int, amount: Int)
   b.payments[p] = given_back(paid, amount: amount)
 }
 
+// A ghost, so that the run time does not keep a copy of the old books to check it.
+pub ghost fn answered(no: Option[Refusal], a: Books, c: Command) -> Bool = no == refusal(a, c: c)
+
 // Carry out `c`, or say why not. The books change in place.
 pub fn execute(inout b: Books, c: Command) -> Option[Refusal]
-  ensures result == refusal(old(b), c: c)
+  ensures answered(result, a: old(b), c: c)
   ensures follows(old(b), c: c, b: b)
 {
   let no = refusal(b, c: c)

@@ -4,7 +4,7 @@
 module core.ledger @proved
 
 import core.books.{Books, Command, Currency, Refusal, empty_books, execute, follows, refusal}
-import core.proofs.{history, step, one_result, conserved, balanced, same_list}
+import core.proofs.{history, balanced}
 
 // One line of the journal.
 pub record Entry {
@@ -44,6 +44,11 @@ pub ghost fn commands(j: List[Entry]) -> List[Command]
 
 // The books a journal stands for: every command carried out in order, from nothing.
 pub ghost fn replayed(j: List[Entry]) -> Books = history(commands(j))[j.len()]
+
+// The first `n` lines are the same. Like the other ghosts, it costs nothing at run time.
+pub ghost fn same_lines(a: List[Entry], b: List[Entry], n: Int) -> Bool = 0 <= n and n <= a.len() and n <= b.len() and (forall k in 0..<n {
+  a[k] == b[k]
+})
 
 // `after` is `before` with more lines at the end.
 pub ghost fn grew(before: List[Entry], after: List[Entry]) -> Bool = before.len() <= after.len() and (forall i in before.indices {
@@ -130,7 +135,9 @@ pub fn apply(inout l: Ledger, e: Entry) -> Reply
   ensures not indexed(old(l.journal), keys: old(l.keys)) or indexed(l.journal, keys: l.keys)
   // Once a request is in the journal, it is never carried out again.
   ensures forall i in old(l.journal).indices {
-    not indexed(old(l.journal), keys: old(l.keys)) or old(l.journal)[i] != e or result == Repeated(at: i)
+    not indexed(old(l.journal), keys: old(l.keys)) or old(l.journal)[i] != e or result == Repeated(
+      at: i,
+    )
   }
 {
   match earlier(l, e: e) {
@@ -148,7 +155,7 @@ pub fn apply(inout l: Ledger, e: Entry) -> Reply
   let at = l.journal.len()
   l.journal.push(e)
   l.keys[e.key] = at
-  assert forall i in 0..<at { l.journal[i] == old(l).journal[i] }
+  assert same_lines(l.journal, b: old(l).journal, n: at)
   assert not indexed(old(l).journal, keys: old(l).keys) or (forall i in 0..<at {
     l.journal[i].key != e.key
   })
@@ -159,52 +166,23 @@ pub fn apply(inout l: Ledger, e: Entry) -> Reply
   Applied(at: at)
 }
 
-// If `books` follows from the replay of the first `i` lines by line `i`, it is the replay of the
-// first `i + 1`, and no money was made on the way.
-lemma one_more(journal: List[Entry], i: Int, books: Books)
-  requires 0 <= i and i < journal.len()
-  requires follows(history(commands(journal))[i], c: journal[i].command, b: books)
-  requires balanced(history(commands(journal))[i].accounts)
-  ensures books == history(commands(journal))[i + 1]
-  ensures balanced(books.accounts)
-{
-  let h = history(commands(journal))
-  let c = journal[i].command
-  assert commands(journal)[i] == c
-  let again = step(h[i], c: c)
-  assert h[i + 1] == again
-  one_result(h[i], c: c, x: again, y: books)
-  conserved(h[i], c: c, b: books, cur: EUR)
-  conserved(h[i], c: c, b: books, cur: USD)
-  conserved(h[i], c: c, b: books, cur: GBP)
-}
-
-// Build a ledger again from a journal: what the service does when it starts, and what the
-// audit does. `Err(i)`: line `i` cannot be carried out.
+// Build a ledger again from a journal, line by line with `apply`: what the service does when it
+// starts, and what the audit does. `Err(i)`: line `i` cannot be carried out, so this is not a
+// journal that `apply` wrote. `theorems.replay_gives_the_books` is the proof that replay gives
+// back the books.
 pub fn replay(journal: List[Entry]) -> Result[Ledger, Int]
   ensures match result {
-    Ok(l) => consistent(l.books, journal: l.journal) and l.journal.len() == journal.len() and (forall i in journal.indices {
-      l.journal[i] == journal[i]
-    }) and l.journal == journal and indexed(l.journal, keys: l.keys)
-    // Only a journal that `apply` did not write fails.
-    Err(i) => 0 <= i and i < journal.len() and (refusal(history(commands(journal))[i], c: journal[i].command).is_some() or (exists j in 0..<i {
-      journal[j].key == journal[i].key
-    }))
+    Ok(l) => l.journal.len() == journal.len()
+    Err(i) => 0 <= i and i < journal.len()
   }
 {
   var l = empty_ledger()
   for i in 0..<journal.len() {
     assert l.journal.len() == i
-    assert forall k in 0..<i { l.journal[k] == journal[k] }
-    assert indexed(l.journal, keys: l.keys)
-    assert l.books == history(commands(journal))[i]
-    assert balanced(l.books.accounts)
     match apply(inout l, e: journal[i]) {
       Applied(..) => {}
       _ => return Err(i)
     }
-    one_more(journal, i: i, books: l.books)
   }
-  same_list(l.journal, b: journal)
   Ok(l)
 }

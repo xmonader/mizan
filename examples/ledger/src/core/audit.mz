@@ -1,0 +1,73 @@
+// The sums an audit needs. They are money arithmetic, so they live in the core.
+module core.audit @proved
+
+import core.books.{Account, Books, Currency, Hold}
+
+// The sum of all balances, one number per currency. In a ledger in order all three are zero.
+pub record Totals {
+  pub eur: Int
+  pub usd: Int
+  pub gbp: Int
+}
+
+// `None` when there are more accounts than the core can ever open, so that the sums always fit.
+pub fn totals(accounts: List[Account]) -> Option[Totals] {
+  let n = accounts.len()
+  if n > 1_000_000 { return None }
+  var eur = 0
+  var usd = 0
+  var gbp = 0
+  var i = 0
+  while i < n
+    invariant 0 <= i and i <= n
+    invariant -1_000_000_000_000 * i <= eur and eur <= 1_000_000_000_000 * i
+    invariant -1_000_000_000_000 * i <= usd and usd <= 1_000_000_000_000 * i
+    invariant -1_000_000_000_000 * i <= gbp and gbp <= 1_000_000_000_000 * i
+    decreases n - i
+  {
+    let a = accounts[i]
+    match a.currency {
+      EUR => { eur += a.balance }
+      USD => { usd += a.balance }
+      GBP => { gbp += a.balance }
+    }
+    i += 1
+  }
+  Some(Totals(eur: eur, usd: usd, gbp: gbp))
+}
+
+// A ghost, so that the run time does not walk the list at every step of the loop.
+ghost fn in_range(sums: List[Int], n: Int) -> Bool = sums.len() == n and (forall k in 0..<n {
+  0 <= sums[k] and sums[k] <= 2_000_000_000_000
+})
+
+// Whether every account has reserved exactly the sum of its open holds. This is not proved of
+// the rules, only checked here, when an audit runs.
+pub fn reservations_match(b: Books) -> Bool {
+  let n = b.accounts.len()
+  var sums = b.accounts.map(fn(a) => 0)
+  var h = 0
+  while h < b.holds.len()
+    invariant 0 <= h and h <= b.holds.len() and sums.len() == n
+    invariant in_range(sums, n: n)
+    decreases b.holds.len() - h
+  {
+    let hold = b.holds[h]
+    if hold.open {
+      if hold.from < 0 or hold.from >= n { return false }
+      // More than any account can hold.
+      if sums[hold.from] > 1_000_000_000_000 { return false }
+      sums[hold.from] = sums[hold.from] + hold.amount
+    }
+    h += 1
+  }
+  var k = 0
+  while k < n
+    invariant 0 <= k and k <= n
+    decreases n - k
+  {
+    if sums[k] != b.accounts[k].held { return false }
+    k += 1
+  }
+  true
+}

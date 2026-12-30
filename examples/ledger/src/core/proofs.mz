@@ -39,10 +39,7 @@ pub ghost fn sums(xs: List[Account], cur: Currency) -> List[Int]
 pub ghost fn total(xs: List[Account], cur: Currency) -> Int = sums(xs, cur: cur)[xs.len()]
 
 // Every currency adds up to nothing: what one account holds, others owe.
-pub ghost fn balanced(xs: List[Account]) -> Bool = total(xs, cur: EUR) == 0 and total(
-  xs,
-  cur: USD,
-) == 0 and total(
+pub ghost fn balanced(xs: List[Account]) -> Bool = total(xs, cur: EUR) == 0 and total(xs, cur: USD) == 0 and total(
   xs,
   cur: GBP,
 ) == 0
@@ -61,7 +58,14 @@ lemma total_after_open(a: List[Account], b: List[Account], cur: Currency)
   assert s[a.len()] == t[a.len()]
 }
 
-lemma total_after_posting(a: List[Account], b: List[Account], cur: Currency, from: Int, to: Int, money: Int)
+lemma total_after_posting(
+  a: List[Account],
+  b: List[Account],
+  cur: Currency,
+  from: Int,
+  to: Int,
+  money: Int,
+)
   requires 0 <= from and from < a.len() and 0 <= to and to < a.len() and from != to
   requires b.len() == a.len()
   requires a[from].currency == a[to].currency
