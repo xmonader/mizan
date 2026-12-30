@@ -1,0 +1,15 @@
+module one
+
+record Row {
+  a: Int
+  invariant a != 13
+}
+
+enum State {
+  Ready
+  Gone
+}
+
+fn helper(r: Row) -> String = "one ${r} ${Gone} ${Ready}"
+
+pub fn one_text() -> String = helper(Row(a: 1))

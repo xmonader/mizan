@@ -15,6 +15,7 @@ pub mod sha512;
 pub mod ed25519;
 pub mod merkle;
 pub mod semver;
+pub mod names;
 pub mod registry;
 pub mod exhaust;
 pub mod core_ir;
@@ -414,6 +415,10 @@ pub fn bind_type_expr(te: &mizan_syntax::ast::TypeExpr, t: &Ty, gn: &[String], e
 /// Check a program made of the prelude followed by user modules.
 pub fn check(modules: &[Module]) -> (CheckOutput, Vec<Diagnostic>) {
     let (out, mut diags) = check::run(modules, HashSet::new());
+    let name = |(i, m): (usize, &Module)| if i == 1 { "main".to_string() } else { m.name.as_ref().map(|n| n.join(".")).unwrap_or_default() };
+    let names: Vec<String> = modules.iter().enumerate().map(name).collect();
+    diags.extend(project::visibility(&project::Mods { modules, names: &names, packages: &vec![String::new(); modules.len()] }, &out));
+    names::show_all(&mut diags);
     for d in &mut diags {
         expansion_note(d);
     }
@@ -678,9 +683,11 @@ pub fn parse_program(sm: &mut SourceMap, name: &str, src: &str) -> (Vec<Module>,
     diags.extend(d3);
     let mut mods = vec![pm, um];
     mods.extend(extra);
+    diags.extend(names::separate(&mut mods, 1..2));
     if diags.is_empty() {
         diags.extend(desugar::desugar(&mut mods, &mut next_id));
     }
+    names::show_all(&mut diags);
     (mods, diags)
 }
 

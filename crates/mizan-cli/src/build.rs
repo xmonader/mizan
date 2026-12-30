@@ -253,7 +253,7 @@ fn build_lib(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, p
             }
         };
         let exports: Vec<String> = mods.iter().flat_map(|m| &m.items).filter_map(|it| match &it.kind {
-            ItemKind::Fn(f) if f.export.is_some() => Some(f.name.clone()),
+            ItemKind::Fn(f) if f.export.is_some() => Some(f.c_symbol().to_string()),
             _ => None,
         }).collect();
         if let Err(e) = std::fs::write(&h, header) {

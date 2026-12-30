@@ -10,6 +10,7 @@
 //! the same rules as `mizan run`, so a native binary prints what the interpreter prints.
 //! Constructs the backend does not handle yet are rejected with an `M1000`-range diagnostic
 //! instead of being compiled to wrong code.
+use mizan_check::names::plain;
 use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, SourceMap, Span};
@@ -304,7 +305,7 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
         };
         ps.push(k.to_string());
         let a = arg(i);
-        let who = format!("argument `{}` of foreign function `{}`", p.name, d.name);
+        let who = format!("argument `{}` of foreign function `{}`", p.name, plain(&d.name));
         match k {
             "long" if wasm => {
                 let _ = writeln!(code, "if ({a}.u.i < INT32_MIN || {a}.u.i > INT32_MAX) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CLong (32 bits on wasm32)")));
@@ -333,7 +334,7 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
     let Some(rk) = ctype(d.ret.as_ref()) else {
         return Err((d.name_span, format!("the foreign result type of `{}`", d.name)));
     };
-    let sym = d.symbol.as_deref().unwrap_or(&d.name);
+    let sym = d.c_symbol();
     let alias = format!("mz_ffi_{}", ident(sym));
     // A wasm import passes integers narrower than 32 bits as i32, and another module need not
     // extend them: declare them 32 bits wide and narrow the result here.
@@ -1630,7 +1631,7 @@ impl<'a> Gen<'a> {
             let c = self.expr(req);
             let ok = self.truth(req, &c.c);
             self.emit(&format!("if (!{ok}) {{"));
-            let note = cstr(&format!("the caller of `{}` must ensure it (declared at {})", d.name, self.sm.location(req.span)));
+            let note = cstr(&format!("the caller of `{}` must ensure it (declared at {})", plain(&d.name), self.sm.location(req.span)));
             self.contract("precondition failed:", req, "site", Some(&note));
             self.emit("}");
             self.rel(&c);
@@ -1665,7 +1666,7 @@ impl<'a> Gen<'a> {
                 let site = self.site(en.span);
                 let ok = self.truth(en, &c.c);
                 self.emit(&format!("if (!{ok}) {{"));
-                let note = cstr(&format!("`{}` broke its own guarantee", d.name));
+                let note = cstr(&format!("`{}` broke its own guarantee", plain(&d.name)));
                 self.contract("postcondition failed:", en, &site, Some(&note));
                 self.emit("}");
                 self.rel(&c);
@@ -1734,7 +1735,7 @@ impl<'a> Gen<'a> {
             let c = self.inst(d, Vec::new());
             let site = self.site(d.name_span);
             let call = self.call_expr(&c, &args, &site);
-            let proto = format!("{rt} {}({})", d.name, if ps.is_empty() { "void".to_string() } else { ps.join(", ") });
+            let proto = format!("{rt} {}({})", d.c_symbol(), if ps.is_empty() { "void".to_string() } else { ps.join(", ") });
             let _ = writeln!(header, "{proto};");
             let ret = if rt == "void" { "mz_drop(r);".to_string() } else { format!("{rt} x = {unwrap}; mz_drop(r); return x;") };
             let _ = writeln!(wrappers, "{proto} {{\n    mz_lib_init();\n    V r = {call};\n    {ret}\n}}");
@@ -1760,7 +1761,7 @@ impl<'a> Gen<'a> {
         for inv in &r.invariants {
             let c = self.expr(inv);
             self.emit(&format!("if (!mz_truth({})) {{", c.c));
-            self.contract(&format!("invariant of `{}` violated:", r.name), inv, "site", None);
+            self.contract(&format!("invariant of `{}` violated:", plain(&r.name)), inv, "site", None);
             self.emit("}");
             self.rel(&c);
         }
@@ -2427,7 +2428,7 @@ impl<'a> Gen<'a> {
             for (i, f) in a.fields.iter().enumerate() {
                 self.fx.env.push((f.name.clone(), format!("f[{i}]")));
             }
-            let msg = format!("invariant of actor `{}` violated:", a.name);
+            let msg = format!("invariant of actor `{}` violated:", plain(&a.name));
             for inv in &a.invariants {
                 let c = self.expr(inv);
                 self.emit(&format!("if (!mz_truth({})) {{", c.c));

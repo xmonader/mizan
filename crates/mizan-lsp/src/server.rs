@@ -210,6 +210,16 @@ fn is_keyword(s: &str) -> bool {
     mizan_syntax::lexer::KEYWORDS.iter().any(|(k, _)| *k == s) || s == "self" || s == "result"
 }
 
+/// `j` with the names of declarations as in the source (`mizan_check::names`).
+fn as_written(j: Json) -> Json {
+    match j {
+        Json::Str(s) => Json::Str(mizan_check::names::shown(&s)),
+        Json::Arr(xs) => Json::Arr(xs.into_iter().map(as_written).collect()),
+        Json::Obj(ms) => Json::Obj(ms.into_iter().map(|(k, v)| (k, as_written(v))).collect()),
+        other => other,
+    }
+}
+
 impl Server {
     /// The URI to report the file `name` under: the one the editor opened it with, if it did,
     /// since one file has several spellings (`c%3A`, `C:`).
@@ -263,13 +273,13 @@ impl Server {
                 self.shutdown = true;
                 Ok(Json::Null)
             }
-            "textDocument/hover" => self.hover(p),
+            "textDocument/hover" => self.hover(p).map(as_written),
             "textDocument/definition" => self.definition(p),
             "textDocument/references" => self.references(p),
-            "textDocument/documentSymbol" => self.symbols(p),
-            "textDocument/completion" => self.completion(p),
-            "textDocument/signatureHelp" => self.signature_help(p),
-            "workspace/symbol" => self.workspace_symbols(p),
+            "textDocument/documentSymbol" => self.symbols(p).map(as_written),
+            "textDocument/completion" => self.completion(p).map(as_written),
+            "textDocument/signatureHelp" => self.signature_help(p).map(as_written),
+            "workspace/symbol" => self.workspace_symbols(p).map(as_written),
             "textDocument/semanticTokens/full" => self.semantic_tokens(p),
             "textDocument/formatting" => self.formatting(p),
             "textDocument/codeAction" => self.code_action(p),

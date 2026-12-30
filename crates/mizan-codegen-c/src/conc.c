@@ -1669,7 +1669,7 @@ static V mz_actor_msg(V r, const char *h, V *args, int n, const char *site, int 
     if (ask && mz_hdepth > 0) mz_panic(site, "`ask` was called while an actor handler is running; handlers must not block");
     for (int i = 0; i < n; i++) mz_cross(args[i]);
     mz_lock();
-    if (a->stopped) mz_panicf(site, "actor `%s` has stopped: its scope has ended", a->d->name);
+    if (a->stopped) mz_panicf(site, "actor `%s` has stopped: its scope has ended", mz_plain(a->d->name));
     if (!ask && a->failed) { mz_unlock(); for (int i = 0; i < n; i++) mz_drop(args[i]); return MZ_UNIT; }
     int hi = 0;
     while (hi < a->d->nh && strcmp(a->d->hn[hi], h)) hi++;
@@ -1696,7 +1696,7 @@ static V mz_actor_msg(V r, const char *h, V *args, int n, const char *site, int 
          * the reply always comes; cancellation is noticed at the task's next blocking point. */
         while (!rep.done) {
             int64_t k = MZ_ACTOR_KEY + a->id;
-            mz_set_wait(mz_fmt("receive a reply from actor `%s`", a->d->name), &k, 1, -1);
+            mz_set_wait(mz_fmt("receive a reply from actor `%s`", mz_plain(a->d->name)), &k, 1, -1);
             mz_next();
         }
         if (rep.failed) {
@@ -1790,7 +1790,7 @@ static V mz_scope_end(MzScope *sc, V v, char *body_panic, const char *site) {
     for (int i = 0; i < sc->na; i++) {
         MzActor *a = sc->actors[i];
         a->stopped = 1;
-        if (a->failed && !a->observed && !failure) failure = mz_fmt("actor `%s` failed: %s", a->d->name, a->failed);
+        if (a->failed && !a->observed && !failure) failure = mz_fmt("actor `%s` failed: %s", mz_plain(a->d->name), a->failed);
     }
     for (int i = 0; i < sc->na; i++) mz_drop_own(mz_obj(T_ACTOR, sc->actors[i]));
     sc->na = 0;
@@ -1849,7 +1849,7 @@ static void mz_conc_show(MzSB *b, V v) {
     case T_TASK: sb_puts(b, "<task>"); break;
     case T_SEND: sb_puts(b, "<sender of channel #"); sb_i64(b, CHAN(v)->id); sb_ch(b, '>'); break;
     case T_RECV: sb_puts(b, "<receiver of channel #"); sb_i64(b, CHAN(v)->id); sb_ch(b, '>'); break;
-    case T_ACTOR: sb_puts(b, "<actor "); sb_puts(b, ((MzActor *)v.u.o)->d->name); sb_ch(b, '>'); break;
+    case T_ACTOR: sb_puts(b, "<actor "); sb_puts(b, mz_plain(((MzActor *)v.u.o)->d->name)); sb_ch(b, '>'); break;
     default: break;
     }
 }

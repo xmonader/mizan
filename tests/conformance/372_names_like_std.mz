@@ -1,0 +1,86 @@
+// A program may give its own types, variants and functions the names that std modules use, public
+// or private: a name means the declaration of this module, or the one it imports. Values and
+// messages show the name as written.
+module main
+
+import std.net.{NetError}
+import std.password.{PasswordError}
+import std.url.{UrlError}
+
+record TempDir {
+  path: String
+}
+
+impl TempDir {
+  fn new(name: String) -> TempDir = TempDir(path: "/mine/${name}")
+}
+
+// In std.url, and used by std modules that this program loads.
+record Url {
+  host: String
+  invariant host != ""
+}
+
+enum Password {
+  Plain(text: String)
+  Hidden
+}
+
+// A type of the prelude, and one of the built-in types of std.env.
+record Path[T] {
+  steps: List[T]
+}
+
+record Env {
+  name: String
+}
+
+enum Trouble {
+  NetTimeout(after: Int)
+  FsError
+  Other
+}
+
+type Port = Int range 0..=9
+
+trait Look {
+  fn look(self) -> String
+}
+
+impl Look for Url {
+  fn look(self) -> String = "at ${self.host}"
+}
+
+impl[T] Look for Path[T] {
+  fn look(self) -> String = "${self.steps.len()} steps"
+}
+
+fn seen[T: Look](x: T) -> String = x.look()
+
+fn say(t: Trouble) -> String = match t {
+  NetTimeout(after: n) if n > 5 => "long"
+  Trouble.NetTimeout(after: n) => "${n}"
+  FsError | Other => "other"
+}
+
+fn parse(text: String) -> Url = Url(host: text)
+
+fn theirs(e: NetError) -> String = match e {
+  NetError.NetTimeout(op: o) => "their ${o}"
+  _ => "?"
+}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  out.print_line("${TempDir.new("a")} ${parse("h")} ${[Plain(text: "x"), Password.Hidden]}")
+  out.print_line("${Path(steps: [1, 2])} ${Env(name: "e")} ${Url(host: "h") == parse("h")}")
+  out.print_line(
+    "${say(NetTimeout(after: 9))} ${say(Trouble.NetTimeout(after: 2))} ${say(FsError)} ${NetTimeout(after: 1)}",
+  )
+  out.print_line("${seen(parse("z"))} ${seen(Path(steps: ["s"]))} ${Port.check(12)}")
+  var counts: Map[String, Env] = Map.empty()
+  counts["k"] = Env(name: "v")
+  out.print_line("${counts} ${Some(Hidden)}")
+  let net = NetError.NetTimeout(op: "read")
+  out.print_line("${net} ${theirs(net)} ${net.message()}")
+}

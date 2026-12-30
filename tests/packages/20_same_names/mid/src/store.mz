@@ -1,0 +1,29 @@
+module store
+
+import low.files.{Fault, gone, temp}
+import std.net.{NetError}
+
+pub trait Named {
+  fn name(self) -> String
+
+  fn twice(self) -> String = helper(self.name())
+}
+
+pub record TempDir {
+  pub at: Int
+}
+
+impl Named for TempDir {
+  fn name(self) -> String = "mid ${self.at}"
+}
+
+fn helper(s: String) -> String = "${s} ${s}"
+
+pub fn all(n: Int) -> String {
+  let mine = TempDir(at: n)
+  let fault = match gone() {
+    Gone => "gone"
+    Fault.NetTimeout(..) => "timeout"
+  }
+  "${mine} ${temp(n)} ${fault} ${NetError.NetTimeout(op: "x")}"
+}

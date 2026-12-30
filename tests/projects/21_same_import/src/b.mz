@@ -1,0 +1,12 @@
+module b
+
+pub record Row {
+  pub n: Int
+}
+
+pub enum Right {
+  Stop
+  Back
+}
+
+pub fn row() -> Row = Row(n: 1)

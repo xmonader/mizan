@@ -1,0 +1,19 @@
+module files
+
+import std.file.{TempFile}
+
+// The name of a record of std.file, and of one in `mid` and in the program.
+pub record TempDir {
+  pub name: String
+}
+
+pub enum Fault {
+  NetTimeout(pub_after: Int)
+  Gone
+}
+
+fn helper(n: Int) -> Int = n + 100
+
+pub fn temp(n: Int) -> TempDir = TempDir(name: "low ${helper(n)}")
+
+pub fn gone() -> Fault = Gone

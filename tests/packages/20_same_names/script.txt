@@ -1,0 +1,14 @@
+# `TempDir` is a record of std.file, of both packages and of the program; the variant `NetTimeout` and
+# the functions `helper` and the names `Row`, `Gone` exist several times as well.
+$ pkg lock app
+$ run app
+out ~ TempDir(mine: true) app app Gone(why: "w")
+out ~ TempDir(at: 3) TempDir(name: "low 103") gone NetTimeout(op: "x")
+out ~ one Row(a: 1) Gone Ready
+out ~ two Row(b: "x") TempDir(name: "t") t
+out ~ Ok(1)
+out !~ ::
+# Every name in the source is printed as declared.
+$ expand app
+out !~ one::
+out !~ main::

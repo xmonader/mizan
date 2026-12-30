@@ -21,7 +21,7 @@ use crate::pkg::{self, Graph, Mode, Package};
 use crate::{check, CheckOutput, Res, Ty, PRELUDE};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, SourceMap, Span};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Capability kinds a package may declare in `[capabilities] uses` and a depending package may
@@ -671,12 +671,8 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
         });
         ld.modules[i].imports = imports;
     }
-    let (mut modules, names, owner, index) = (std::mem::take(&mut ld.modules), std::mem::take(&mut ld.names), std::mem::take(&mut ld.owner), std::mem::take(&mut ld.index));
-    if graph.packages.len() > 1 {
-        let prelude: HashSet<&str> = project.modules[0].items.iter().filter_map(item_name).collect();
-        diags.extend(namespace(&mut modules, &owner, &index, &graph.packages, root, &prelude));
-        diags.extend(pkg::check_capabilities(&graph, &modules, &owner));
-    }
+    let (mut modules, names, owner) = (std::mem::take(&mut ld.modules), std::mem::take(&mut ld.names), std::mem::take(&mut ld.owner));
+    let users = 1..1 + modules.len();
     project.packages.extend(owner.iter().map(|&o| graph.packages[o].name.clone()));
     project.modules.append(&mut modules);
     project.names.extend(names);
@@ -687,81 +683,15 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
         project.packages.push(String::new());
         project.modules.push(m);
     }
+    diags.extend(crate::names::separate(&mut project.modules, users.clone()));
+    if graph.packages.len() > 1 {
+        diags.extend(pkg::check_capabilities(&graph, &project.modules[users], &owner));
+    }
     if diags.is_empty() {
         diags.extend(crate::desugar::desugar(&mut project.modules, &mut ld.next_id));
     }
+    crate::names::show_all(&mut diags);
     (project, diags)
-}
-
-/// Rename top-level names defined in more than one package: the item of dependency `p` becomes
-/// `p::Name` in every module of `p` and in every module that imports it. The root keeps its names.
-fn namespace(mods: &mut [Module], owner: &[usize], index: &HashMap<String, usize>, pkgs: &[Package], root: usize, prelude: &HashSet<&str>) -> Vec<Diagnostic> {
-    let mut defs: HashMap<String, BTreeSet<usize>> = HashMap::new();
-    for (m, &p) in mods.iter().zip(owner) {
-        for it in &m.items {
-            if let Some(n) = item_name(it) {
-                defs.entry(n.to_string()).or_default().insert(p);
-            }
-            if let ItemKind::Enum(e) = &it.kind {
-                for v in &e.variants {
-                    defs.entry(v.name.clone()).or_default().insert(p);
-                }
-            }
-        }
-    }
-    let collide: HashSet<String> = defs.into_iter().filter(|(n, s)| s.len() > 1 && !prelude.contains(n.as_str())).map(|(n, _)| n).collect();
-    let mut diags = Vec::new();
-    if collide.is_empty() {
-        return diags;
-    }
-    let mangle = |p: usize, n: &str| if p == root { n.to_string() } else { format!("{}::{n}", pkgs[p].name) };
-    let pkg_defines = |p: usize, n: &str| {
-        mods.iter().zip(owner).any(|(m, &o)| {
-            o == p && m.items.iter().any(|it| item_name(it) == Some(n) || matches!(&it.kind, ItemKind::Enum(e) if e.variants.iter().any(|v| v.name == n)))
-        })
-    };
-    let mut maps = Vec::new();
-    for (i, m) in mods.iter().enumerate() {
-        let p = owner[i];
-        let mut map: HashMap<String, String> = HashMap::new();
-        if p != root {
-            for n in collide.iter().filter(|n| pkg_defines(p, n)) {
-                map.insert(n.clone(), mangle(p, n));
-            }
-        }
-        let own: HashSet<&str> = m.items.iter().filter_map(item_name).collect();
-        for imp in m.imports.iter().filter(|i| !is_std(i)) {
-            let Some(&t) = index.get(&imp.path.join(".")) else { continue };
-            let q = owner[t];
-            if q == p {
-                continue;
-            }
-            for (n, sp) in &imp.names {
-                if collide.contains(n) {
-                    if own.contains(n.as_str()) {
-                        diags.push(Diagnostic::new("M0123", *sp, format!("`{n}` is imported from `{}` but this module also defines `{n}`", imp.path.join("."))));
-                    }
-                    map.insert(n.clone(), mangle(q, n));
-                }
-                for it in &mods[t].items {
-                    if let ItemKind::Enum(e) = &it.kind {
-                        if e.name == *n {
-                            for v in e.variants.iter().filter(|v| collide.contains(&v.name)) {
-                                map.insert(v.name.clone(), mangle(q, &v.name));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        maps.push(map);
-    }
-    for (m, map) in mods.iter_mut().zip(&maps) {
-        if !map.is_empty() {
-            crate::rename::module(m, map);
-        }
-    }
-    diags
 }
 
 /// Load and check a project. Returns the modules (prelude first), check results and diagnostics.
@@ -780,12 +710,20 @@ pub fn analyze(sm: &mut SourceMap, dir: &Path) -> (Project, CheckOutput, Vec<Dia
 pub fn check_project(project: &Project) -> (CheckOutput, Vec<Diagnostic>) {
     let users: HashSet<String> = project.names[1..].iter().cloned().collect();
     let (out, mut diags) = check::run(&project.modules, users);
-    diags.extend(visibility(project, &out));
+    diags.extend(visibility(&Mods { modules: &project.modules, names: &project.names, packages: &project.packages }, &out));
+    crate::names::show_all(&mut diags);
     (out, diags)
 }
 
+/// The modules of a checked program, prelude first, with their names and packages.
+pub(crate) struct Mods<'p> {
+    pub modules: &'p [Module],
+    pub names: &'p [String],
+    pub packages: &'p [String],
+}
+
 struct Vis<'p> {
-    p: &'p Project,
+    p: &'p Mods<'p>,
     records: HashMap<&'p str, (usize, &'p RecordDecl)>,
     /// Refinement and plain aliases, which have the fields of the record they name.
     aliases: HashMap<&'p str, &'p str>,
@@ -953,7 +891,7 @@ impl<'p> Vis<'p> {
     /// M0140: a field without `pub` is for the package that declares the record.
     fn private_field(&mut self, o: usize, r: &RecordDecl, field: &str, sp: Span, what: &str) {
         if self.reported.insert(format!("{what}{}.{field}", r.name)) {
-            let (pkg, m, name) = (&self.p.packages[o], &self.p.names[o], r.name.rsplit("::").next().unwrap_or(&r.name));
+            let (pkg, m, name) = (&self.p.packages[o], &self.p.names[o], crate::names::plain(&r.name));
             self.diags.push(
                 Diagnostic::new("M0140", sp, format!("{what}field `{field}` of `{name}` is private to package `{pkg}`"))
                     .with_note(format!("mark it `pub {field}: ...` in module `{m}` to use it from other packages")),
@@ -1010,7 +948,7 @@ impl<'p> Vis<'p> {
 }
 
 /// Cross-module visibility of a checked project.
-pub fn visibility(p: &Project, out: &CheckOutput) -> Vec<Diagnostic> {
+pub(crate) fn visibility(p: &Mods, out: &CheckOutput) -> Vec<Diagnostic> {
     let mut v = Vis {
         p,
         owner: HashMap::new(),

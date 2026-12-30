@@ -1,0 +1,10 @@
+module a
+
+pub record Row {
+  pub n: Int
+}
+
+pub enum Left {
+  Stop
+  Go
+}

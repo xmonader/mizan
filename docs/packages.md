@@ -70,12 +70,9 @@ standard library records are all public.
 All modules of all packages are loaded, checked, run, tested and proved together, so contracts of
 a dependency are used modularly by `mizan prove` exactly as within one package.
 
-Top-level names stay unique within a package. Across packages they may repeat: when two packages
-define the same item or variant name, the dependency's item is renamed internally to
-`geo::Point` (the root keeps its names), and every reference in that package and in modules that
-import it is rewritten. Local bindings and generic parameters that shadow the name are left alone.
-Diagnostics about such an item show the internal name, for example `geo::Point`. A module that
-defines a name and also imports the same name from another package is M0123.
+Packages may declare the same names, as modules may: see [Modules](DESIGN.md#modules). A value of a
+type `Point` of package `geo` displays as `Point(...)`; only a message that speaks of two types of one
+name writes the module, as in ``expected `Point`, found `geo.plane.Point` ``.
 
 ## Packages in a folder of a repository
 

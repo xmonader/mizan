@@ -1,0 +1,44 @@
+module main
+
+import mid.store.{Named, all}
+import one.{one_text}
+import std.file.{TempFile}
+import two.{two_text}
+
+record TempDir {
+  mine: Bool
+}
+
+impl Named for TempDir {
+  fn name(self) -> String = "app"
+}
+
+enum Fault {
+  Gone(why: String)
+}
+
+actor Row {
+  var n: Int = 0
+
+  on next() -> Int {
+    n += 1
+    n
+  }
+}
+
+fn helper(d: TempDir) -> String = "${d} ${d.twice()} ${Gone(why: "w")}"
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line(helper(TempDir(mine: true)))
+  sys.out.print_line(all(3))
+  sys.out.print_line(one_text())
+  sys.out.print_line(two_text())
+  scope(deadline: none) { s =>
+    let row = s.start(Row())
+    sys.out.print_line("${row.ask(next())}")
+  }
+  match TempFile.new(sys.fs, dir: Path.from("."), random: sys.random) {
+    Ok(f) => sys.out.print_line("${f.path.value.is_empty()}")
+    Err(e) => sys.out.print_line("${e}")
+  }
+}

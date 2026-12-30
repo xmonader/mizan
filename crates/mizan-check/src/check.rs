@@ -255,6 +255,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
     if ck.diags.is_empty() {
         crate::exclusive::run(modules, &out, &mut ck.diags);
     }
+    crate::names::show_all(&mut ck.diags);
     (out, ck.diags)
 }
 

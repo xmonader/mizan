@@ -1,0 +1,9 @@
+// std.template loads std.json, but the names of std.json are visible only where they are imported.
+// expect-error: M0113
+module main
+
+import std.template.{Template}
+
+fn is_null(j: Json) -> Bool = j == JsonNull
+
+fn main() -> Unit {}

@@ -5,6 +5,10 @@ the README.
 
 ## Unreleased
 
+- Two modules may declare the same name: a type, variant, function, constant or trait is visible only
+  where it is declared or imported. A program can have its own `TempDir`, `Url` or `Path` next to those
+  of the library, and private helpers of one name in several modules (M0104 before). Importing two
+  equal names is M0123 ([docs/DESIGN.md](docs/DESIGN.md#modules)).
 - `sys.err` writes to standard error; an `Out` has `write_bytes` and `is_terminal`.
 - `Fs` creates and removes directories and reads and sets permissions and modification times;
   `std.file` copies files and makes temporary files and directories.

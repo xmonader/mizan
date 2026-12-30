@@ -10,6 +10,7 @@
 //!
 //! Generics are monomorphized as in the C backend. Constructs this backend does not handle yet
 //! are rejected with an `M1300`-range diagnostic, never compiled to wrong code.
+use mizan_check::names::plain;
 use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
 use mizan_codegen_c::{conv_code, BUILTINS_MUT, RUNTIME, STATIC_BUILTINS};
 use mizan_syntax::ast::*;
@@ -1476,7 +1477,7 @@ impl<'a> Gen<'a> {
             if !ok {
                 continue;
             }
-            let _ = writeln!(header, "{rt} {}({});", d.name, if cps.is_empty() { "void".to_string() } else { cps.join(", ") });
+            let _ = writeln!(header, "{rt} {}({});", d.c_symbol(), if cps.is_empty() { "void".to_string() } else { cps.join(", ") });
             let c = self.inst(d, Vec::new());
             let site = self.site(d.name_span);
             wanted.push((*d, c, site, rt == "void"));
@@ -1515,7 +1516,7 @@ impl<'a> Gen<'a> {
                 format!("  %r = call {} @{c}({})\n  ret {} %r\n", sig.ret.ll(), args.join(", "), sig.ret.ll())
             };
             let rt = if unit { "void".to_string() } else { format!("{}{}", ext(sig.ret), sig.ret.ll()) };
-            let _ = write!(self.bodies, "define {rt} @{}({}) {{\nentry:\n  call void @mzl_lib_init()\n{body}}}\n", d.name, ps.join(", "));
+            let _ = write!(self.bodies, "define {rt} @{}({}) {{\nentry:\n  call void @mzl_lib_init()\n{body}}}\n", d.c_symbol(), ps.join(", "));
         }
         let init = std::mem::take(&mut self.init);
         let _ = write!(self.bodies, "define void @mzl_main() {{\nentry:\n{init}  ret void\n}}\n");
@@ -1654,7 +1655,7 @@ impl<'a> Gen<'a> {
         }
         for req in &d.requires {
             let c = self.expr(req);
-            let note = self.cs(&format!("the caller of `{}` must ensure it (declared at {})", d.name, self.sm.location(req.span)));
+            let note = self.cs(&format!("the caller of `{}` must ensure it (declared at {})", plain(&d.name), self.sm.location(req.span)));
             self.check_contract(&c, "precondition failed:", req, "%site", Some(&note));
             self.rel(&c);
         }
@@ -1684,7 +1685,7 @@ impl<'a> Gen<'a> {
             for en in &d.ensures {
                 let c = self.expr(en);
                 let site = self.site(en.span);
-                let note = self.cs(&format!("`{}` broke its own guarantee", d.name));
+                let note = self.cs(&format!("`{}` broke its own guarantee", plain(&d.name)));
                 self.check_contract(&c, "postcondition failed:", en, &site, Some(&note));
                 self.rel(&c);
             }
@@ -1750,7 +1751,7 @@ impl<'a> Gen<'a> {
         self.fx.ret_slot = Some(dummy);
         for inv in &r.invariants {
             let c = self.expr(inv);
-            self.check_contract(&c, &format!("invariant of `{}` violated:", r.name), inv, "%site", None);
+            self.check_contract(&c, &format!("invariant of `{}` violated:", plain(&r.name)), inv, "%site", None);
             self.rel(&c);
         }
         self.lbl("mz_done");
@@ -4612,7 +4613,7 @@ impl<'a> Gen<'a> {
                 let p = self.ins(&format!("getelementptr inbounds %V, ptr %f, i64 {i}"));
                 self.fx.env.push((f.name.clone(), Slot { ptr: p, rep: Rep::P }));
             }
-            let msg = format!("invariant of actor `{}` violated:", a.name);
+            let msg = format!("invariant of actor `{}` violated:", plain(&a.name));
             for inv in &a.invariants {
                 let c = self.expr(inv);
                 self.check_contract(&c, &msg, inv, "%site", None);

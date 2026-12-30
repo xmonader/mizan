@@ -4,6 +4,6 @@ import util.{one}
 
 fn helper() -> Int = 2
 
-fn main() -> Unit {
-  let _ = one() + helper()
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${one()} ${helper()}")
 }

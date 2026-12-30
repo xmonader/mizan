@@ -291,6 +291,13 @@ fn helper() { ... }                          // private by default
 
 One file is one module. Imports are explicit names only; there are no glob imports, so every identifier’s origin is visible in the file.
 
+A name is visible only in the module that declares it and in modules that import it. Two modules, two packages, or a program and the library may therefore declare the same type, variant, function, constant or trait, and adding a name to a std module breaks no program:
+
+- An enum brings its variants: `import std.net.{NetError}` makes `NetTimeout` visible. A variant of the module's own enum goes before an imported one, and `NetError.NetTimeout` always means the imported one. When two imported enums have a variant, only the qualified form is accepted (M0123).
+- A module that imports a name twice from different modules, or imports a name that it declares, is an error at the import (M0123). There are no import aliases.
+- A module may declare a name of the prelude (`Path`, `Nat`) or a type that belongs to a std module (`Env`, `Net`), and then means its own. The types of the language itself (`Int`, `List`, `Option`, ...) and the traits `Eq`, `Ord` and `Hash` are taken (M0104).
+- Values and messages show the declared name. A message about two declarations of one name adds the module: ``expected `std.url.Url`, found `main.Url` ``.
+
 ### Loops with invariants
 
 ```mizan fragment

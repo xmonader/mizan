@@ -1,2 +1,3 @@
-cmd: check
-expect-error: M0104
+Private functions of one name in two modules. Each module calls its own.
+cmd: run
+expect-output: 1 2

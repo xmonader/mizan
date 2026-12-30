@@ -1,0 +1,21 @@
+// A program with its own `TempDir`, a record of std.file too, that also uses std.file. A panic
+// names the record as declared.
+// expect-output: TempDir(path: "x") true
+// expect-panic: invariant of `TempDir` violated
+module main
+
+import std.file.{TempFile}
+
+record TempDir {
+  path: String
+  invariant path != ""
+}
+
+fn main(sys: System) -> Unit {
+  let made = match TempFile.new(sys.fs, dir: Path.from("."), random: sys.random) {
+    Ok(f) => f.path.value != ""
+    Err(_) => false
+  }
+  sys.out.print_line("${TempDir(path: "x")} ${made}")
+  let _ = TempDir(path: sys.out.is_terminal().to_string().slice(0, 0))
+}

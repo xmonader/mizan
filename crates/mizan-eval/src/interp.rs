@@ -1,6 +1,7 @@
 //! Tree-walking reference interpreter. It trusts the checker's annotations and re-checks at
 //! run time everything the language promises to check in Checked mode: overflow, bounds,
 //! contracts, invariants, refinements and loop measures.
+use mizan_check::names::{self, plain};
 use crate::value::*;
 use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
 use mizan_syntax::ast::*;
@@ -699,7 +700,7 @@ impl<'a> Interp<'a> {
                 if !s.eval_bool(req)? {
                     let mut c = s.contract_failure("precondition failed:", req, call_span);
                     if let Ctrl::Panic(p) = &mut c {
-                        p.notes.push(format!("the caller of `{}` must ensure it (declared at {})", d.name, s.sm.location(req.span)));
+                        p.notes.push(format!("the caller of `{}` must ensure it (declared at {})", plain(&d.name), s.sm.location(req.span)));
                     }
                     return Err(c);
                 }
@@ -748,7 +749,7 @@ impl<'a> Interp<'a> {
                     if !s.eval_bool(en)? {
                         let mut c = s.contract_failure("postcondition failed:", en, en.span);
                         if let Ctrl::Panic(p) = &mut c {
-                            p.notes.push(format!("`{}` broke its own guarantee", d.name));
+                            p.notes.push(format!("`{}` broke its own guarantee", plain(&d.name)));
                         }
                         return Err(c);
                     }
@@ -1077,7 +1078,7 @@ impl<'a> Interp<'a> {
         if let Value::Int(n) = v {
             if lo.is_some_and(|l| *n < l) || hi.is_some_and(|h| *n > h) {
                 let r = format!("{}..{}", lo.map(|l| l.to_string()).unwrap_or_default(), hi.map(|h| format!("={h}")).unwrap_or_default());
-                return Ok(Err(format!("{n} is outside the range of {alias} ({r})")));
+                return Ok(Err(format!("{n} is outside the range of {} ({r})", plain(alias))));
             }
         }
         if let Some(p) = pred {
@@ -1086,7 +1087,7 @@ impl<'a> Interp<'a> {
             let r = self.with_env(vec![("it".into(), v.clone())], |s| s.eval_bool(p));
             self.tyenv = saved;
             if !r? {
-                return Ok(Err(format!("{} does not satisfy `{}` required by {alias}", show(v, false), self.sm.snippet(p.span))));
+                return Ok(Err(format!("{} does not satisfy `{}` required by {}", show(v, false), self.sm.snippet(p.span), plain(alias))));
             }
         }
         Ok(Ok(()))
@@ -1101,7 +1102,7 @@ impl<'a> Interp<'a> {
         self.with_env(env, |s| {
             for inv in &decl.invariants {
                 if !s.eval_bool(inv)? {
-                    return Err(s.contract_failure(&format!("invariant of `{}` violated:", decl.name), inv, span));
+                    return Err(s.contract_failure(&format!("invariant of `{}` violated:", plain(&decl.name)), inv, span));
                 }
             }
             Ok(())
@@ -2492,7 +2493,7 @@ impl<'a> Interp<'a> {
             let mut a = a.borrow_mut();
             a.stopped = true;
             if let (Some(f), false) = (&a.failed, a.observed) {
-                failure.get_or_insert(format!("actor `{}` failed: {f}", a.name));
+                failure.get_or_insert(format!("actor `{}` failed: {f}", plain(&a.name)));
             }
         }
         let v = r?;
@@ -3041,7 +3042,7 @@ impl<'a> Interp<'a> {
         self.with_env(fields.clone(), |s| {
             for inv in &decl.invariants {
                 if !s.eval_bool(inv)? {
-                    return Err(s.contract_failure(&format!("invariant of actor `{}` violated:", decl.name), inv, span));
+                    return Err(s.contract_failure(&format!("invariant of actor `{}` violated:", plain(&decl.name)), inv, span));
                 }
             }
             Ok(())
@@ -3052,7 +3053,7 @@ impl<'a> Interp<'a> {
         {
             let mut a = actor.borrow_mut();
             if a.stopped {
-                return self.panic(span, format!("actor `{}` has stopped: its scope has ended", a.name));
+                return self.panic(span, format!("actor `{}` has stopped: its scope has ended", plain(&a.name)));
             }
             if a.failed.is_some() {
                 return Ok(());
@@ -3073,7 +3074,7 @@ impl<'a> Interp<'a> {
         {
             let mut a = actor.borrow_mut();
             if a.stopped {
-                return self.panic(span, format!("actor `{}` has stopped: its scope has ended", a.name));
+                return self.panic(span, format!("actor `{}` has stopped: its scope has ended", plain(&a.name)));
             }
             a.queue.push_back(Msg { handler: h.to_string(), args, span, reply: true });
         }
@@ -3264,7 +3265,7 @@ impl<'a> Interp<'a> {
         let mut rng = Rng(seed);
         let mut reports = Vec::new();
         for lc in &self.info.laws {
-            let name = format!("{}.{} for {}", lc.trait_name, lc.law_name, lc.impl_ty);
+            let name = names::shown(&format!("{}.{} for {}", lc.trait_name, lc.law_name, lc.impl_ty));
             if !lc.generatable {
                 reports.push(LawReport { name, outcome: LawOutcome::Skipped("cannot generate values of its parameter types yet".into()) });
                 continue;
@@ -3277,7 +3278,7 @@ impl<'a> Interp<'a> {
                     match self.gen(t, &mut rng, 0) {
                         Some(v) => env.push((p.as_str().into(), v)),
                         None => {
-                            outcome = LawOutcome::Skipped(format!("could not generate a valid `{t}`"));
+                            outcome = LawOutcome::Skipped(names::shown(&format!("could not generate a valid `{t}`")));
                             break 'cases;
                         }
                     }

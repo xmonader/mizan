@@ -983,6 +983,8 @@ static void sb_quote(MzSB *b, const char *s, int64_t n) {
     }
     sb_ch(b, '"');
 }
+/* The name of a type or variant as declared, without the module that tells it from others (names.rs). */
+static const char *mz_plain(const char *name) { const char *c; while ((c = strchr(name, ':'))) name = c + 1; return name; }
 static void sb_show(MzSB *b, V v, int top);
 static void mz_conc_show(MzSB *b, V v);
 static void mz_net_show(MzSB *b, V v);
@@ -1018,13 +1020,13 @@ static void sb_show(MzSB *b, V v, int top) {
     case T_REC:
         /* `std.secret`'s `Secret` does not print what it holds. */
         if (AGG(v)->d->n == 1 && !strcmp(AGG(v)->d->name, "Secret") && !strcmp(AGG(v)->d->fnames[0], "masked_secret")) { sb_puts(b, "***"); break; }
-        sb_puts(b, AGG(v)->d->name); sb_ch(b, '('); sb_fields(b, AGG(v)->d, AGG(v)->f); sb_ch(b, ')'); break;
+        sb_puts(b, mz_plain(AGG(v)->d->name)); sb_ch(b, '('); sb_fields(b, AGG(v)->d, AGG(v)->f); sb_ch(b, ')'); break;
     case T_VAR: {
         const MzDesc *d = mz_vd(v);
         V one;
-        if (d->n == 0) sb_puts(b, d->name);
-        else if (mz_is_optres(v)) { sb_puts(b, d->name); sb_ch(b, '('); sb_show(b, mz_vf(v, 0), 0); sb_ch(b, ')'); }
-        else { sb_puts(b, d->name); sb_ch(b, '('); sb_fields(b, d, mz_vfs(v, &one)); sb_ch(b, ')'); }
+        if (d->n == 0) sb_puts(b, mz_plain(d->name));
+        else if (mz_is_optres(v)) { sb_puts(b, mz_plain(d->name)); sb_ch(b, '('); sb_show(b, mz_vf(v, 0), 0); sb_ch(b, ')'); }
+        else { sb_puts(b, mz_plain(d->name)); sb_ch(b, '('); sb_fields(b, d, mz_vfs(v, &one)); sb_ch(b, ')'); }
         break;
     }
     case T_RANGE: sb_i64(b, RNG(v)->lo); sb_puts(b, "..<"); sb_i64(b, RNG(v)->hi); break;
@@ -1915,12 +1917,12 @@ static V mz_iter_list(V v, const char *site) {
 /* ---------- refinements ---------- */
 static V mz_refine_range(V v, const char *alias, const char *r) {
     MzSB b; sb_init(&b);
-    sb_i64(&b, v.u.i); sb_puts(&b, " is outside the range of "); sb_puts(&b, alias); sb_puts(&b, " ("); sb_puts(&b, r); sb_ch(&b, ')');
+    sb_i64(&b, v.u.i); sb_puts(&b, " is outside the range of "); sb_puts(&b, mz_plain(alias)); sb_puts(&b, " ("); sb_puts(&b, r); sb_ch(&b, ')');
     return sb_done(&b);
 }
 static V mz_refine_pred(V v, const char *pred, const char *alias) {
     MzSB b; sb_init(&b);
-    sb_show(&b, v, 0); sb_puts(&b, " does not satisfy `"); sb_puts(&b, pred); sb_puts(&b, "` required by "); sb_puts(&b, alias);
+    sb_show(&b, v, 0); sb_puts(&b, " does not satisfy `"); sb_puts(&b, pred); sb_puts(&b, "` required by "); sb_puts(&b, mz_plain(alias));
     return sb_done(&b);
 }
 /* Rust's `str::parse::<i64>` */

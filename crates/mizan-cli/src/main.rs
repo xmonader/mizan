@@ -579,7 +579,7 @@ fn expand(path: &str) -> u8 {
         if many {
             println!("// ---- {}", m.name.as_ref().map(|n| n.join(".")).unwrap_or_default());
         }
-        print!("{}", mizan_syntax::fmt::format_module(m));
+        print!("{}", mizan_check::names::as_declared(&mizan_syntax::fmt::format_module(m), &mods));
     }
     0
 }

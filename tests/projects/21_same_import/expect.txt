@@ -1,0 +1,5 @@
+Two imports of one name, an import of a name that the module declares, and a variant that two imported enums have.
+cmd: check
+expect-error: M0123
+expect-error: M0123
+expect-error: M0123

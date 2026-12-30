@@ -151,7 +151,7 @@ type FnF = unsafe extern "C" fn(i64, i64, i64, i64, i64, i64, f64, f64, f64, f64
 pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
     let (ks, rk) = check_sig(d)?;
     let lib = d.foreign.as_deref().unwrap_or("c");
-    let addr = symbol(lib, d.symbol.as_deref().unwrap_or(&d.name))?;
+    let addr = symbol(lib, d.c_symbol())?;
     let mut ints = [0i64; MAX_INT_ARGS];
     let mut flts = [0f64; MAX_FLOAT_ARGS];
     let (mut ni, mut nf) = (0, 0);

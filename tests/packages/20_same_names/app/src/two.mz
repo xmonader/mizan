@@ -1,0 +1,11 @@
+module two
+
+import low.files.{TempDir}
+
+record Row {
+  b: String
+}
+
+fn helper(r: Row, d: TempDir) -> String = "two ${r} ${d} ${d.name}"
+
+pub fn two_text() -> String = helper(Row(b: "x"), d: TempDir(name: "t"))

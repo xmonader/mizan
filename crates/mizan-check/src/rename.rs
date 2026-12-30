@@ -1,14 +1,31 @@
-//! Renaming of top-level names, used to keep names of different packages apart.
+//! Renaming of top-level names, used to keep names of different modules apart (`names.rs`).
 //!
-//! [`module`] rewrites every reference to a name in `map` (items, types, traits, variants and
-//! imported names) to its new spelling. Local bindings (parameters, `let`, pattern variables,
+//! [`module`] rewrites every reference to a name of its [`Scope`] (items, types, traits, variants
+//! and imported names) to its new spelling. Local bindings (parameters, `let`, pattern variables,
 //! loop and quantifier variables) and generic type parameters shadow top-level names, so they and
 //! their uses are left alone.
 use mizan_syntax::ast::*;
+use mizan_syntax::{Diagnostic, Span};
 use std::collections::{HashMap, HashSet};
 
-pub(crate) fn module(m: &mut Module, map: &HashMap<String, String>) {
-    let mut r = Ren { map, locals: Vec::new(), tparams: Vec::new() };
+/// The names a module sees, with their new spelling.
+#[derive(Default)]
+pub(crate) struct Scope {
+    /// Types, traits, functions and constants, declared here or imported.
+    pub items: HashMap<String, String>,
+    /// The variants of the enums among them.
+    pub variants: HashMap<String, String>,
+    pub own_variants: HashSet<String>,
+    /// The variants of each enum, for `Enum.Variant`.
+    pub enums: HashMap<String, HashMap<String, String>>,
+    /// Variants that two imported enums have.
+    pub unclear: HashMap<String, [String; 2]>,
+    /// Names of other modules that this one does not import.
+    pub stray: HashMap<String, String>,
+}
+
+pub(crate) fn module(m: &mut Module, scope: &Scope, diags: &mut Vec<Diagnostic>) {
+    let mut r = Ren { scope, locals: Vec::new(), tparams: Vec::new(), diags };
     for imp in &mut m.imports {
         for (n, _) in &mut imp.names {
             r.global(n);
@@ -20,9 +37,10 @@ pub(crate) fn module(m: &mut Module, map: &HashMap<String, String>) {
 }
 
 struct Ren<'a> {
-    map: &'a HashMap<String, String>,
+    scope: &'a Scope,
     locals: Vec<HashSet<String>>,
     tparams: Vec<HashSet<String>>,
+    diags: &'a mut Vec<Diagnostic>,
 }
 
 fn upper(s: &str) -> bool {
@@ -30,8 +48,23 @@ fn upper(s: &str) -> bool {
 }
 
 impl Ren<'_> {
+    /// A type, trait or function.
     fn global(&self, n: &mut String) {
-        if let Some(x) = self.map.get(n.as_str()) {
+        if let Some(x) = self.scope.items.get(n.as_str()).or_else(|| self.scope.stray.get(n.as_str())) {
+            *n = x.clone();
+        }
+    }
+
+    fn variant(&mut self, n: &mut String, span: Span) {
+        if let Some([a, b]) = self.scope.unclear.get(n.as_str()) {
+            if !self.diags.iter().any(|d| d.code == "M0123" && d.span == span) {
+                self.diags.push(
+                    Diagnostic::new("M0123", span, format!("both `{a}` and `{b}`, which this module imports, have a variant `{n}`"))
+                        .with_note(format!("write `{a}.{n}` or `{b}.{n}`")),
+                );
+            }
+        }
+        if let Some(x) = self.scope.variants.get(n.as_str()).or_else(|| self.scope.stray.get(n.as_str())) {
             *n = x.clone();
         }
     }
@@ -40,15 +73,43 @@ impl Ren<'_> {
         self.locals.iter().any(|s| s.contains(n))
     }
 
-    fn value(&self, n: &mut String) {
-        if !self.is_local(n) {
+    fn is_tparam(&self, n: &str) -> bool {
+        self.tparams.iter().any(|s| s.contains(n))
+    }
+
+    fn value(&mut self, n: &mut String, span: Span) {
+        if self.is_local(n) || self.is_tparam(n) {
+            return;
+        }
+        let item = self.scope.items.contains_key(n.as_str()) && !self.scope.own_variants.contains(n.as_str());
+        if item || !self.scope.variants.contains_key(n.as_str()) {
             self.global(n);
+        } else {
+            self.variant(n, span);
         }
     }
 
     fn ty_name(&self, n: &mut String) {
-        if !self.tparams.iter().any(|s| s.contains(n.as_str())) {
+        if !self.is_tparam(n) {
             self.global(n);
+        }
+    }
+
+    /// `Enum.name`: whether `recv` names an enum of the scope that has the variant `name`, which
+    /// gets its new spelling.
+    fn qualified(&self, recv: &str, name: &mut String) -> bool {
+        let new = self.scope.enums.get(recv).and_then(|vs| vs.get(name.as_str()));
+        if let Some(x) = new {
+            *name = x.clone();
+        }
+        new.is_some()
+    }
+
+    /// The receiver of `.name`: a type rather than a variant.
+    fn recv(&mut self, e: &mut Expr) {
+        match &mut e.kind {
+            ExprKind::Ident(n) if !self.is_local(n) && self.scope.items.contains_key(n.as_str()) => self.ty_name(n),
+            _ => self.expr(e),
         }
     }
 
@@ -91,23 +152,30 @@ impl Ren<'_> {
             for (b, _) in &mut g.bounds {
                 self.global(b);
             }
+            for (tr, _, t) in &mut g.assoc_eq {
+                self.global(tr);
+                self.ty(t);
+            }
         }
     }
 
     fn pat(&mut self, p: &mut Pattern) {
+        let span = p.span;
         match &mut p.kind {
-            // A capitalized name that is a known top-level name is a unit variant, not a binding.
-            PatKind::Bind(n) if upper(n) && self.map.contains_key(n.as_str()) => self.global(n),
+            // A capitalized name that is a known variant is that variant, not a binding.
+            PatKind::Bind(n) if upper(n) && (self.scope.variants.contains_key(n.as_str()) || self.scope.stray.contains_key(n.as_str())) => self.variant(n, span),
             PatKind::Bind(n) => {
                 let n = n.clone();
                 self.bind(&n);
             }
             PatKind::Tuple(ps) | PatKind::Or(ps) => ps.iter_mut().for_each(|x| self.pat(x)),
             PatKind::Variant { qual, name, fields, positional, .. } => {
+                if !qual.as_ref().is_some_and(|q| self.qualified(q, name)) {
+                    self.variant(name, span);
+                }
                 if let Some(q) = qual {
                     self.ty_name(q);
                 }
-                self.global(name);
                 for f in fields {
                     self.pat(&mut f.pat);
                 }
@@ -138,11 +206,12 @@ impl Ren<'_> {
     }
 
     fn expr(&mut self, e: &mut Expr) {
+        let span = e.span;
         match &mut e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Continue => {}
             // Macro uses are expanded before renaming; quote bodies inside macro definitions are left as written.
             ExprKind::MacroCall(_) | ExprKind::Quote(_) => {}
-            ExprKind::Ident(n) => self.value(n),
+            ExprKind::Ident(n) => self.value(n, span),
             ExprKind::Str(segs) => {
                 for s in segs {
                     if let StrSeg::Expr(x) = s {
@@ -151,15 +220,18 @@ impl Ren<'_> {
                 }
             }
             ExprKind::List(xs) | ExprKind::Tuple(xs) => xs.iter_mut().for_each(|x| self.expr(x)),
-            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Loop(x) | ExprKind::TypeArgs { callee: x, .. } => self.expr(x),
+            ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Loop(x) => self.expr(x),
+            ExprKind::TypeArgs { callee, targs } => {
+                self.expr(callee);
+                targs.iter_mut().for_each(|t| self.ty(t));
+            }
             ExprKind::Field { recv, name, .. } => {
-                // `Enum.Variant`: the variant is a top-level name too.
                 if let ExprKind::Ident(r) = &recv.kind {
-                    if upper(r) && upper(name) && !self.is_local(r) {
-                        self.global(name);
+                    if !self.is_local(r) {
+                        self.qualified(r, name);
                     }
                 }
-                self.expr(recv);
+                self.recv(recv);
             }
             ExprKind::Binary(_, a, b) | ExprKind::Range { lo: a, hi: b, .. } | ExprKind::Index { recv: a, index: b } => {
                 self.expr(a);
@@ -169,8 +241,13 @@ impl Ren<'_> {
                 self.expr(callee);
                 self.args(args);
             }
-            ExprKind::MethodCall { recv, args, .. } => {
-                self.expr(recv);
+            ExprKind::MethodCall { recv, name, args, .. } => {
+                if let ExprKind::Ident(r) = &recv.kind {
+                    if !self.is_local(r) {
+                        self.qualified(r, name);
+                    }
+                }
+                self.recv(recv);
                 self.args(args);
             }
             ExprKind::With { recv, updates } => {
@@ -295,7 +372,12 @@ impl Ren<'_> {
 
     fn func(&mut self, f: &mut FnDecl, top: bool) {
         if top {
+            let name = f.name.clone();
             self.global(&mut f.name);
+            // The C symbol stays the name in the source.
+            if f.name != name && (f.foreign.is_some() || f.export.is_some()) {
+                f.symbol.get_or_insert(name);
+            }
         }
         self.generics(&mut f.generics);
         self.push();
@@ -321,15 +403,18 @@ impl Ren<'_> {
                 r.fields.iter_mut().for_each(|f| self.ty(&mut f.ty));
                 r.fields.iter_mut().filter_map(|f| f.default.as_mut()).for_each(|e| self.expr(e));
                 self.locals.push(r.fields.iter().map(|f| f.name.clone()).chain(["self".to_string()]).collect());
-                r.invariants.iter_mut().for_each(|e| self.expr(e));
+                r.invariants.iter_mut().chain(r.drop.iter_mut()).for_each(|e| self.expr(e));
                 self.pop();
                 self.tparams.pop();
             }
             ItemKind::Enum(en) => {
+                let name = en.name.clone();
                 self.global(&mut en.name);
                 self.generics(&mut en.generics);
                 for v in &mut en.variants {
-                    self.global(&mut v.name);
+                    if let Some(x) = self.scope.enums.get(&name).and_then(|vs| vs.get(&v.name)) {
+                        v.name = x.clone();
+                    }
                     v.fields.iter_mut().for_each(|f| self.ty(&mut f.ty));
                 }
                 self.tparams.pop();
@@ -359,11 +444,14 @@ impl Ren<'_> {
                 }
             }
             ItemKind::Impl(im) => {
+                self.generics(&mut im.generics);
                 if let Some((t, _)) = &mut im.trait_name {
                     self.global(t);
                 }
+                im.trait_args.iter_mut().chain(im.assoc.iter_mut().map(|a| &mut a.1)).for_each(|t| self.ty(t));
                 self.ty(&mut im.target);
                 im.methods.iter_mut().for_each(|f| self.func(f, false));
+                self.tparams.pop();
             }
             ItemKind::Test(t) => {
                 self.push();

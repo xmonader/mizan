@@ -1,0 +1,12 @@
+module main
+
+import a.{Left, Row}
+import b.{Right, Row, row}
+
+fn row() -> Int = 1
+
+fn main() -> Unit {
+  let _ = Stop
+  let _ = Left.Stop
+  let _ = Right.Stop
+}

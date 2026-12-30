@@ -118,6 +118,13 @@ pub struct FnDecl {
     pub export: Option<String>,
 }
 
+impl FnDecl {
+    /// The C symbol of a foreign or exported function.
+    pub fn c_symbol(&self) -> &str {
+        self.symbol.as_deref().unwrap_or(&self.name)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Field {
     pub name: String,

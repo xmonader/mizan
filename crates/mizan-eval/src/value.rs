@@ -1,5 +1,6 @@
 //! Run-time values. Aggregates are reference counted and copied on write
 //! (`Rc::make_mut`), so assignment is a logical copy: value semantics without deep copies.
+use mizan_check::names::plain;
 pub use crate::text::Text;
 use mizan_check::{IntKind, Res, Ty};
 use mizan_syntax::ast::{Expr, Param};
@@ -381,14 +382,14 @@ pub fn show(v: &Value, top: bool) -> String {
         }
         // `std.secret`'s `Secret` does not print what it holds.
         Value::Record(r) if &*r.name == "Secret" && r.fields.len() == 1 && &*r.fields[0].0 == "masked_secret" => "***".into(),
-        Value::Record(r) => format!("{}({})", r.name, fields(&r.fields)),
+        Value::Record(r) => format!("{}({})", plain(&r.name), fields(&r.fields)),
         Value::Variant(x) => {
             if x.fields.is_empty() {
-                x.name.to_string()
+                plain(&x.name).to_string()
             } else if matches!(&*x.enum_name, "Option" | "Result") {
-                format!("{}({})", x.name, show(&x.fields[0].1, false))
+                format!("{}({})", plain(&x.name), show(&x.fields[0].1, false))
             } else {
-                format!("{}({})", x.name, fields(&x.fields))
+                format!("{}({})", plain(&x.name), fields(&x.fields))
             }
         }
         Value::Range(a, b) => format!("{a}..<{b}"),
@@ -406,8 +407,8 @@ pub fn show(v: &Value, top: bool) -> String {
         Value::Task(_) => "<task>".into(),
         Value::Sender(t) => format!("<sender of channel #{}>", t.chan.borrow().id),
         Value::Receiver(c) => format!("<receiver of channel #{}>", c.borrow().id),
-        Value::Actor(a) => format!("<actor {}>", a.borrow().name),
-        Value::ActorInit(n) => format!("<new {n}>"),
+        Value::Actor(a) => format!("<actor {}>", plain(&a.borrow().name)),
+        Value::ActorInit(n) => format!("<new {}>", plain(n)),
         Value::Net(o) => o.show(),
         Value::Dyn(d) => show(&d.val, top),
     }

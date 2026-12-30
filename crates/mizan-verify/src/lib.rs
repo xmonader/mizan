@@ -500,6 +500,17 @@ fn counterexample(model: &str, show: &[(String, String)], p: &Prog) -> Option<St
 
 /// Prove every `@total`/`@proved` function, ghost function and lemma of the user's file.
 pub fn prove(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options) -> Outcome {
+    let mut out = prove_all(mods, info, sm, opts);
+    mizan_check::names::show_all(&mut out.diags);
+    let names = out.skipped.iter_mut().chain(&mut out.trait_methods).chain(out.results.iter_mut().map(|r| &mut r.function));
+    names.for_each(|n| *n = mizan_check::names::shown(n));
+    for x in out.results.iter_mut().filter_map(|r| r.counterexample.as_mut()) {
+        *x = mizan_check::names::shown(x);
+    }
+    out
+}
+
+fn prove_all(mods: &[Module], info: &CheckOutput, sm: &SourceMap, opts: &Options) -> Outcome {
     let p = Prog::new(mods, info, sm);
     let mut out = Outcome::default();
     const CAPS: &[&str] = &["System", "Out", "In", "Fs", "FsRead", "Args"];
