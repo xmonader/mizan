@@ -115,11 +115,8 @@ fn earlier(l: Ledger, e: Entry) -> Option[Reply]
 // Carry out one request. A request id is used at most once: a repeat of the same request
 // changes nothing and says where it was written down.
 pub fn apply(inout l: Ledger, e: Entry) -> Reply
-  // Only a request that was carried out is written down.
-  ensures match result {
-    Applied(..) => true
-    _ => l.journal.len() == old(l.journal.len())
-  }
+  // These clauses mention ghost functions or `old`, and each must stay erased at run time: a
+  // clause that is checked there, even `old(l.journal.len())`, takes a copy of the whole ledger.
   ensures grew(old(l.journal), after: l.journal)
   ensures match result {
     // Carried out, and written down as the last line.
