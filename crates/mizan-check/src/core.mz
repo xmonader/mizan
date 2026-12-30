@@ -99,6 +99,117 @@ fn float_clamp(x: Float64, lo: Float64, hi: Float64) -> Float64 {
   if x < lo and x != lo { lo } else if x > hi and x != hi { hi } else { x }
 }
 
+// `ln`, `exp` and `log10` are the fdlibm algorithms in `+ - * /` alone, which IEEE 754 rounds
+// the same way everywhere: the C libraries of the targets differ in their last bits. The error
+// is below one unit in the last place.
+
+// 2 to the power `k`, for `k` from -1022 to 1023.
+fn h_two_to(k: Int) -> Float64 {
+  var r = 1.0
+  var base = if k < 0 { 0.5 } else { 2.0 }
+  var n = if k < 0 { -k } else { k }
+  while n > 0 {
+    if n % 2 == 1 { r = r * base }
+    n = n / 2
+    if n > 0 { base = base * base }
+  }
+  r
+}
+
+// `x` (positive and finite) as `m * 2^k` with `m` in [1, 2).
+fn h_frexp(x: Float64) -> (Float64, Int) {
+  var m = x
+  var k = 0
+  while m >= h_two_to(64) {
+    m = m * h_two_to(-64)
+    k += 64
+  }
+  while m < 1.0 {
+    m = m * h_two_to(64)
+    k -= 64
+  }
+  var step = 32
+  while step > 0 {
+    if m >= h_two_to(step) {
+      m = m * h_two_to(-step)
+      k += step
+    }
+    step = step / 2
+  }
+  (m, k)
+}
+
+// ln(1 + f) - f + f*f/2, for 1 + f in [sqrt(1/2), sqrt(2)).
+fn h_log_tail(f: Float64) -> Float64 {
+  let s = f / (2.0 + f)
+  let z = s * s
+  let w = z * z
+  let t1 = w * (0.3999999999940942 + w * (0.22222198432149784 + w * 0.15313837699209373))
+  let t2 = z * (0.6666666666666735 + w * (0.2857142874366239 + w * (0.1818357216161805 + w * 0.14798198605116586)))
+  s * (0.5 * f * f + t2 + t1)
+}
+
+// ln(m * 2^k) for `m` in [1, 2).
+fn h_ln(m: Float64, k: Int) -> Float64 {
+  var y = m
+  var n = k
+  if y > 1.4142135623730951 {
+    y = y * 0.5
+    n += 1
+  }
+  let f = y - 1.0
+  let e = n.to_float()
+  let low = h_log_tail(f) + e * 0.00000000019082149292705877
+  e * 0.6931471803691238 - ((0.5 * f * f - low) - f)
+}
+
+fn ln(x: Float64) -> Float64 {
+  if x != x or x == 1.0 / 0.0 { return x }
+  if x < 0.0 { return 0.0 / 0.0 }
+  if x == 0.0 { return -1.0 / 0.0 }
+  let (m, k) = h_frexp(x)
+  h_ln(m, k: k)
+}
+
+fn log10(x: Float64) -> Float64 {
+  if x != x or x == 1.0 / 0.0 { return x }
+  if x < 0.0 { return 0.0 / 0.0 }
+  if x == 0.0 { return -1.0 / 0.0 }
+  var (m, k) = h_frexp(x)
+  if k < 0 {
+    m = m * 0.5
+    k += 1
+  }
+  let e = k.to_float()
+  // log10(2) in two parts, and 1 / ln(10).
+  let low = e * 0.0000000000003694239077158931 + 0.4342944819032518 * m.ln()
+  low + e * 0.30102999566361177
+}
+
+fn exp(x: Float64) -> Float64 {
+  if x != x { return x }
+  if x > 709.782712893384 { return 1.0 / 0.0 }
+  if x < -745.1332191019411 { return 0.0 }
+  // x = k ln(2) + r with |r| <= ln(2) / 2.
+  var k = (1.4426950408889634 * x + 0.5).floor().to_int()
+  let e = k.to_float()
+  let hi = x - e * 0.6931471803691238
+  let lo = e * 0.00000000019082149292705877
+  let r = hi - lo
+  let t = r * r
+  let c = r - t * (0.16666666666666602 + t * (-0.0027777777777015593 + t * (0.00006613756321437934 + t * (-0.0000016533902205465252 + t * 0.000000041381367970572385))))
+  var y = 1.0 - ((lo - r * c / (2.0 - c)) - hi)
+  if k > 1023 {
+    y = y * 2.0
+    k -= 1
+  }
+  if k < -1022 {
+    // One rounding, into the subnormal numbers.
+    return y * h_two_to(k + 1000) * h_two_to(-1000)
+  }
+  y * h_two_to(k)
+}
+
 // ===== String =====
 
 // The fill that brings `s` to `width` characters.

@@ -197,6 +197,7 @@ Limits:
 | `wrapping_add`, `wrapping_sub`, `wrapping_mul` | two's-complement arithmetic, for hashes and generators; on a sized integer at its width | both |
 | `T.from`, `T.narrow`, `T.try_from`, `T.wrapping_from`, `T.saturating_from`, `T.parse`, `T.MIN`, `T.MAX` | integer conversions and limits for `Int` and `Int8` .. `UInt64` ([integers.md](integers.md)) | both |
 | `floor`, `ceil`, `round`, `sqrt`, `pow(y)`, `clamp`, `is_nan`, `to_int` on Float64 | | both |
+| `x.ln()`, `x.exp()`, `x.log10()` on Float64 | the same bits in every backend (written in Mizan from `+ - * /`, error below 1 ulp); NaN below zero | both |
 | `d.to_millis()`, `d.add(e)`, `d.sub(e)` on Duration; `n.seconds`, `n.millis`, `n.minutes` | checked | both |
 
 ## Capabilities
