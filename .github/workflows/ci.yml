@@ -27,6 +27,7 @@ jobs:
     # macOS and Windows have not had a passing run yet; their results are reported but do not
     # fail the workflow until they do (docs/platforms.md).
     continue-on-error: ${{ matrix.experimental }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -87,7 +88,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
       # Every package and example project, built with C and LLVM and run. It needs a release
       # build (ignored by the step above) and `cc`; libmagic is optional.
