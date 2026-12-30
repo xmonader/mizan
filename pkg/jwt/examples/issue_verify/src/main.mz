@@ -1,0 +1,40 @@
+// Issue a token and verify it: `mizan run pkg/jwt/examples/issue_verify`.
+module main
+
+import jwt.token.{JwtAlg, JwtVerifier, jwt_sign}
+import std.json.{Json}
+import std.time.{Instant}
+
+fn main(sys: System) {
+  // A real service keeps its key in its configuration; a new one each start ends all tokens.
+  let key = sys.random.bytes(32)
+  let exp = sys.clock.now().unix_millis / 1000 + 900
+  let claims = JsonObj(
+    fields: [
+      ("sub", JsonStr(s: "alice")),
+      ("iss", JsonStr(s: "auth.example")),
+      ("aud", JsonStr(s: "api")),
+      ("exp", JsonInt(n: exp)),
+    ],
+  )
+  let token = match jwt_sign(claims, key: key, alg: HS256) {
+    Ok(t) => t
+    Err(e) => {
+      sys.out.print_line(e.message())
+      return
+    }
+  }
+  let verifier = JwtVerifier.new(HS256, key: key).with_issuer("auth.example").with_audience("api")
+  match verifier.verify(token, now: sys.clock.now()) {
+    Ok(c) => sys.out.print_line(
+      "accepted: " + c.get("sub").and_then(fn(s) => s.as_string()).or("?"),
+    )
+    Err(e) => sys.out.print_line("refused: " + e.message())
+  }
+  // One changed character in the signature.
+  let last = if token.ends_with("A") { "B" } else { "A" }
+  match verifier.verify(token.slice(0, token.len() - 1) + last, now: sys.clock.now()) {
+    Ok(_) => sys.out.print_line("accepted a forged token!")
+    Err(e) => sys.out.print_line("refused: " + e.message())
+  }
+}

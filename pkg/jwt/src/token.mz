@@ -1,0 +1,259 @@
+// jwt.token: JSON Web Tokens signed with HMAC (RFC 7519, the compact form of RFC 7515).
+//
+// The verifier fixes the algorithm and the keys. What the token says about itself is only
+// compared with them, never used to choose anything, so `none`, an algorithm swap and a `kid`
+// that points somewhere have nothing to act on.
+module token
+
+import std.crypto.{Hmac, Crypto}
+import std.encoding.{Base64Url}
+import std.json.{Json}
+import std.time.{Instant}
+
+pub enum JwtAlg {
+  HS256
+  HS512
+}
+
+pub enum JwtError {
+  // Not three base64url parts holding JSON objects, or a claim of the wrong type.
+  JwtMalformed(why: String)
+  // The header names another algorithm than the verifier's, or asks for an extension (`crit`).
+  JwtAlgorithm(found: String)
+  JwtSignature
+  JwtExpired
+  JwtNotYetValid
+  JwtAudience
+  JwtIssuer
+  // A claim the verifier requires is not there.
+  JwtMissing(claim: String)
+  JwtTooLarge(limit: Int)
+  // A key shorter than the hash output (RFC 7518 section 3.2), or no key.
+  JwtBadKey(need: Int)
+}
+
+impl JwtError {
+  // A stable code for each kind of error, e.g. `jwt.expired`.
+  pub fn code(self) -> String = match self {
+    JwtMalformed(..) => "jwt.malformed"
+    JwtAlgorithm(..) => "jwt.algorithm"
+    JwtSignature => "jwt.signature"
+    JwtExpired => "jwt.expired"
+    JwtNotYetValid => "jwt.not_yet_valid"
+    JwtAudience => "jwt.audience"
+    JwtIssuer => "jwt.issuer"
+    JwtMissing(..) => "jwt.missing_claim"
+    JwtTooLarge(..) => "jwt.too_large"
+    JwtBadKey(..) => "jwt.bad_key"
+  }
+
+  pub fn message(self) -> String = match self {
+    JwtMalformed(why: w) => "malformed token: " + w
+    JwtAlgorithm(found: f) => "algorithm not accepted: " + f
+    JwtSignature => "the signature does not match"
+    JwtExpired => "the token has expired"
+    JwtNotYetValid => "the token is not valid yet"
+    JwtAudience => "the token is for another audience"
+    JwtIssuer => "the token is from another issuer"
+    JwtMissing(claim: c) => "the token has no `" + c + "` claim"
+    JwtTooLarge(limit: n) => "the token is longer than ${n} characters"
+    JwtBadKey(need: n) => "the key must have at least ${n} bytes"
+  }
+}
+
+fn jw_name(alg: JwtAlg) -> String = match alg {
+  HS256 => "HS256"
+  HS512 => "HS512"
+}
+
+fn jw_key_size(alg: JwtAlg) -> Int = match alg {
+  HS256 => 32
+  HS512 => 64
+}
+
+fn jw_mac(alg: JwtAlg, key: Bytes, data: Bytes) -> Bytes = match alg {
+  HS256 => Hmac.sha256(key, data: data)
+  HS512 => Hmac.sha512(key, data: data)
+}
+
+// A token with `claims`, which must be a JSON object. Put `exp` in it: a verifier asks for one
+// unless told not to.
+pub fn jwt_sign(claims: Json, key: Bytes, alg: JwtAlg) -> Result[String, JwtError] {
+  if key.len() < jw_key_size(alg) { return Err(JwtBadKey(need: jw_key_size(alg))) }
+  match claims {
+    JsonObj(..) => ()
+    _ => return Err(JwtMalformed(why: "the claims are not an object"))
+  }
+  let header = JsonObj(fields: [("alg", JsonStr(s: jw_name(alg))), ("typ", JsonStr(s: "JWT"))])
+  let signed = Base64Url.encode_nopad(Bytes.from_text(header.stringify())) + "." + Base64Url.encode_nopad(
+    Bytes.from_text(claims.stringify()),
+  )
+  Ok(signed + "." + Base64Url.encode_nopad(jw_mac(alg, key: key, data: Bytes.from_text(signed))))
+}
+
+// What a token must satisfy. Build one with `JwtVerifier.new`.
+pub record JwtVerifier {
+  alg: JwtAlg
+  // Any of these may have signed: the old keys during a rotation.
+  keys: List[Bytes]
+  issuer: Option[String]
+  audience: Option[String]
+  // How far the clocks of issuer and verifier may differ.
+  leeway: Duration
+  require_exp: Bool
+  max_length: Int
+}
+
+impl JwtVerifier {
+  pub fn new(alg: JwtAlg, key: Bytes) -> JwtVerifier = JwtVerifier(
+    alg: alg,
+    keys: [key],
+    issuer: None,
+    audience: None,
+    leeway: 0.millis,
+    require_exp: true,
+    max_length: 8192,
+  )
+
+  // Another key that is also accepted.
+  pub fn with_key(self, key: Bytes) -> JwtVerifier {
+    var keys = self.keys
+    keys.push(key)
+    self with { keys: keys }
+  }
+
+  // `iss` must be there and equal `issuer`.
+  pub fn with_issuer(self, issuer: String) -> JwtVerifier = self with { issuer: Some(issuer) }
+
+  // `aud` must be there and contain `audience`. Without this, a token that has an `aud` is
+  // refused (RFC 7519 section 4.1.3): it was meant for somebody who knows their name.
+  pub fn with_audience(self, audience: String) -> JwtVerifier = self with {
+    audience: Some(audience),
+  }
+
+  pub fn with_leeway(self, leeway: Duration) -> JwtVerifier = self with { leeway: leeway }
+
+  // Accept tokens that never expire.
+  pub fn without_expiry(self) -> JwtVerifier = self with { require_exp: false }
+
+  // The claims of `token` at time `now` (`sys.clock.now()`).
+  pub fn verify(self, token: String, now: Instant) -> Result[Json, JwtError] {
+    if token.len() > self.max_length { return Err(JwtTooLarge(limit: self.max_length)) }
+    for k in self.keys {
+      if k.len() < jw_key_size(self.alg) { return Err(JwtBadKey(need: jw_key_size(self.alg))) }
+    }
+    let parts = token.split(".")
+    if parts.len() != 3 { return Err(JwtMalformed(why: "expected three parts")) }
+    let header = jw_object(parts[0], what: "header")?
+    match header.get("alg") {
+      Some(JsonStr(s: a)) => if a != jw_name(self.alg) {
+        return Err(JwtAlgorithm(found: jw_short(a)))
+      }
+      _ => return Err(JwtMalformed(why: "no `alg` in the header"))
+    }
+    if header.get("crit") != None { return Err(JwtAlgorithm(found: "crit")) }
+    let signature = jw_decode(parts[2], what: "signature")?
+    let signed = Bytes.from_text(parts[0] + "." + parts[1])
+    var good = false
+    for k in self.keys {
+      if Crypto.constant_time_eq(jw_mac(self.alg, key: k, data: signed), b: signature) {
+        good = true
+      }
+    }
+    if not good { return Err(JwtSignature) }
+    // Only now are the claims the issuer's words.
+    let claims = jw_object(parts[1], what: "claims")?
+    self.check(claims, now: now)?
+    Ok(claims)
+  }
+
+  fn check(self, claims: Json, now: Instant) -> Result[Unit, JwtError] {
+    let seconds = now.unix_millis.to_float() / 1000.0
+    let leeway = self.leeway.to_millis().to_float() / 1000.0
+    match jw_time(claims, name: "exp")? {
+      Some(exp) => if seconds >= exp + leeway { return Err(JwtExpired) }
+      None => if self.require_exp { return Err(JwtMissing(claim: "exp")) }
+    }
+    match jw_time(claims, name: "nbf")? {
+      Some(nbf) => if seconds + leeway < nbf { return Err(JwtNotYetValid) }
+      None => ()
+    }
+    match self.issuer {
+      Some(want) => match claims.get("iss") {
+        Some(JsonStr(s: s)) => if s != want { return Err(JwtIssuer) }
+        _ => return Err(JwtIssuer)
+      }
+      None => ()
+    }
+    match (claims.get("aud"), self.audience) {
+      (None, None) => Ok(())
+      (Some(aud), Some(want)) => if jw_has_audience(aud, want: want) {
+        Ok(())
+      } else {
+        Err(JwtAudience)
+      }
+      _ => Err(JwtAudience)
+    }
+  }
+}
+
+fn jw_has_audience(aud: Json, want: String) -> Bool {
+  match aud {
+    JsonStr(s: s) => s == want
+    JsonArr(items: xs) => {
+      for x in xs {
+        match x {
+          JsonStr(s: s) => if s == want { return true }
+          _ => ()
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+// A NumericDate: seconds since 1970, possibly with a fraction.
+fn jw_time(claims: Json, name: String) -> Result[Option[Float64], JwtError] {
+  match claims.get(name) {
+    None => Ok(None)
+    Some(v) => match v.as_float() {
+      Some(x) => Ok(Some(x))
+      None => Err(JwtMalformed(why: "`" + name + "` is not a number"))
+    }
+  }
+}
+
+fn jw_short(s: String) -> String = if s.len() > 16 { s.slice(0, 16) + "..." } else { s }
+
+fn jw_decode(part: String, what: String) -> Result[Bytes, JwtError] = match Base64Url.decode_nopad(
+  part,
+) {
+  Ok(b) => Ok(b)
+  Err(_) => Err(JwtMalformed(why: "the " + what + " is not base64url"))
+}
+
+// A part that holds a JSON object in which no name appears twice: two readers could take
+// different ones.
+fn jw_object(part: String, what: String) -> Result[Json, JwtError] {
+  let text = match jw_decode(part, what: what)?.to_text() {
+    Ok(t) => t
+    Err(_) => return Err(JwtMalformed(why: "the " + what + " is not UTF-8"))
+  }
+  let value = match Json.parse(text) {
+    Ok(v) => v
+    Err(_) => return Err(JwtMalformed(why: "the " + what + " is not JSON"))
+  }
+  match value {
+    JsonObj(fields: fields) => {
+      var seen: Set[String] = Set.empty()
+      for f in fields {
+        if not seen.insert(f.0) {
+          return Err(JwtMalformed(why: "a name appears twice in the " + what))
+        }
+      }
+      Ok(value)
+    }
+    _ => Err(JwtMalformed(why: "the " + what + " is not an object"))
+  }
+}

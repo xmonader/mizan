@@ -1,0 +1,191 @@
+// The tests of pkg/jwt: `mizan run pkg/jwt/tests` (after `mizan pkg lock pkg/jwt/tests`).
+// The accepted tokens were made with PyJWT 2.7.0; the forged ones are built here.
+module main
+
+import check.{Checks}
+import jwt.token.{JwtAlg, JwtError, JwtVerifier, jwt_sign}
+import std.crypto.{Hmac}
+import std.encoding.{Base64Url}
+import std.json.{Json}
+import std.time.{Instant}
+
+const HS256_TOKEN: String = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSIsImlzcyI6ImF1dGguZXhhbXBsZSIsImF1ZCI6WyJhcGkiLCJ3ZWIiXSwiZXhwIjoyMDAwMDAwMDAwLCJuYmYiOjE3MDAwMDAwMDB9.kansRIWlfCG664g32QNvKjmO84Hgmg7AfdhIIb4SW0w"
+
+const HS512_TOKEN: String = "eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJib2IiLCJleHAiOjIwMDAwMDAwMDB9.IWQvUORNAan2B3q_hMgG_1iPa-ANIJeNJD4T9_o4qHZvSzQDWi6OeHMIeAdXY1iUCoyOpgcP2mV6N2TPBaXWCQ"
+
+fn key32() -> Bytes = Bytes.from_text("0123456789abcdef0123456789abcdef")
+
+fn key64() -> Bytes = Bytes.from_text(
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+)
+
+fn at(seconds: Int) -> Instant = Clock.fake(seconds * 1000).now()
+
+fn outcome(v: JwtVerifier, token: String, seconds: Int) -> String = match v.verify(
+  token,
+  now: at(seconds),
+) {
+  Ok(claims) => "ok " + claims.get("sub").and_then(fn(s) => s.as_string()).or("-")
+  Err(e) => e.code()
+}
+
+// A token whose header and claims are these texts, signed with HS256 and `key`.
+fn forge(header: String, claims: String, key: Bytes) -> String {
+  let signed = Base64Url.encode_nopad(Bytes.from_text(header)) + "." + Base64Url.encode_nopad(
+    Bytes.from_text(claims),
+  )
+  signed + "." + Base64Url.encode_nopad(Hmac.sha256(key, data: Bytes.from_text(signed)))
+}
+
+const H: String = "{\"alg\":\"HS256\"}"
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  let now = 1800000000
+
+  let v = JwtVerifier.new(HS256, key: key32()).with_audience("api").with_issuer("auth.example")
+  t.eq(outcome(v, token: HS256_TOKEN, seconds: now), want: "ok alice", what: "PyJWT HS256")
+  let v5 = JwtVerifier.new(HS512, key: key64())
+  t.eq(outcome(v5, token: HS512_TOKEN, seconds: now), want: "ok bob", what: "PyJWT HS512")
+
+  // Signing gives a token the verifier takes back.
+  let claims = JsonObj(fields: [("sub", JsonStr(s: "carol")), ("exp", JsonInt(n: now + 60))])
+  let plain = JwtVerifier.new(HS256, key: key32())
+  match jwt_sign(claims, key: key32(), alg: HS256) {
+    Ok(tok) => t.eq(outcome(plain, token: tok, seconds: now), want: "ok carol", what: "round trip")
+    Err(e) => t.that(false, what: e.message())
+  }
+  t.that(jwt_sign(claims, key: Bytes.from_text("short"), alg: HS256).is_err(), what: "short key")
+  t.that(jwt_sign(claims, key: key32(), alg: HS512).is_err(), what: "short key for HS512")
+  t.that(jwt_sign(JsonInt(n: 1), key: key32(), alg: HS256).is_err(), what: "claims not an object")
+
+  // Times, with and without leeway.
+  t.eq(outcome(v, token: HS256_TOKEN, seconds: 2000000000), want: "jwt.expired", what: "at exp")
+  t.eq(outcome(v, token: HS256_TOKEN, seconds: 1999999999), want: "ok alice", what: "before exp")
+  t.eq(outcome(v, token: HS256_TOKEN, seconds: 1699999999), want: "jwt.not_yet_valid", what: "nbf")
+  t.eq(outcome(v, token: HS256_TOKEN, seconds: 1700000000), want: "ok alice", what: "at nbf")
+  let lee = v.with_leeway(10.seconds)
+  t.eq(
+    outcome(lee, token: HS256_TOKEN, seconds: 2000000009),
+    want: "ok alice",
+    what: "late, leeway",
+  )
+  t.eq(outcome(lee, token: HS256_TOKEN, seconds: 2000000010), want: "jwt.expired", what: "too late")
+  t.eq(
+    outcome(lee, token: HS256_TOKEN, seconds: 1699999990),
+    want: "ok alice",
+    what: "early, leeway",
+  )
+  t.eq(
+    outcome(lee, token: HS256_TOKEN, seconds: 1699999989),
+    want: "jwt.not_yet_valid",
+    what: "too early",
+  )
+
+  // Audience and issuer.
+  let base = JwtVerifier.new(HS256, key: key32())
+  t.eq(outcome(base, token: HS256_TOKEN, seconds: now), want: "jwt.audience", what: "aud unasked")
+  t.eq(
+    outcome(base.with_audience("admin"), token: HS256_TOKEN, seconds: now),
+    want: "jwt.audience",
+    what: "wrong aud",
+  )
+  t.eq(
+    outcome(base.with_audience("web"), token: HS256_TOKEN, seconds: now),
+    want: "ok alice",
+    what: "second aud",
+  )
+  t.eq(
+    outcome(base.with_audience("api").with_issuer("evil"), token: HS256_TOKEN, seconds: now),
+    want: "jwt.issuer",
+    what: "wrong iss",
+  )
+  let bare = forge(H, claims: "{\"exp\":1900000000}", key: key32())
+  t.eq(
+    outcome(base.with_audience("api"), token: bare, seconds: now),
+    want: "jwt.audience",
+    what: "aud missing",
+  )
+  t.eq(
+    outcome(base.with_issuer("a"), token: bare, seconds: now),
+    want: "jwt.issuer",
+    what: "iss missing",
+  )
+
+  // Forgeries.
+  let none = Base64Url.encode_nopad(Bytes.from_text("{\"alg\":\"none\"}")) + "." + Base64Url.encode_nopad(
+    Bytes.from_text("{\"sub\":\"eve\",\"exp\":1900000000}"),
+  ) + "."
+  t.eq(outcome(base, token: none, seconds: now), want: "jwt.algorithm", what: "alg none")
+  t.eq(outcome(v5, token: HS256_TOKEN, seconds: now), want: "jwt.algorithm", what: "alg swapped")
+  t.eq(
+    outcome(base, token: forge(H, claims: "{\"exp\":1900000000}", key: key64()), seconds: now),
+    want: "jwt.signature",
+    what: "other key",
+  )
+  let parts = HS256_TOKEN.split(".")
+  let other = Base64Url.encode_nopad(Bytes.from_text("{\"sub\":\"root\",\"exp\":2000000000}"))
+  t.eq(
+    outcome(base, token: parts[0] + "." + other + "." + parts[2], seconds: now),
+    want: "jwt.signature",
+    what: "claims swapped",
+  )
+  t.eq(
+    outcome(base, token: parts[0] + "." + parts[1] + ".", seconds: now),
+    want: "jwt.signature",
+    what: "signature removed",
+  )
+  t.eq(
+    outcome(base, token: parts[0] + "." + parts[1] + "." + parts[2].slice(0, 40), seconds: now),
+    want: "jwt.signature",
+    what: "signature cut",
+  )
+  t.eq(
+    outcome(base, token: HS256_TOKEN + "=", seconds: now),
+    want: "jwt.malformed",
+    what: "padding",
+  )
+  let bad: List[(String, String, String)] = [
+    ("{\"alg\":\"HS256\",\"crit\":[\"x\"]}", "{\"exp\":1900000000}", "jwt.algorithm"),
+    ("{\"alg\":\"hs256\"}", "{\"exp\":1900000000}", "jwt.algorithm"),
+    ("{}", "{\"exp\":1900000000}", "jwt.malformed"),
+    ("[1]", "{\"exp\":1900000000}", "jwt.malformed"),
+    ("{\"alg\":\"none\",\"alg\":\"HS256\"}", "{\"exp\":1900000000}", "jwt.malformed"),
+    (H, "{\"exp\":1900000000,\"sub\":\"a\",\"sub\":\"b\"}", "jwt.malformed"),
+    (H, "{\"exp\":\"1900000000\"}", "jwt.malformed"),
+    (H, "{\"nbf\":true,\"exp\":1900000000}", "jwt.malformed"),
+    (H, "{}", "jwt.missing_claim"),
+    (H, "not json", "jwt.malformed"),
+    (H, "{\"exp\":1800000000.5}", "ok -"),
+    (H, "{\"exp\":1799999999.5}", "jwt.expired"),
+    (H, "{\"exp\":99999999999999999}", "ok -"),
+  ]
+  for c in bad {
+    t.eq(
+      outcome(base, token: forge(c.0, claims: c.1, key: key32()), seconds: now),
+      want: c.2,
+      what: c.1 + " " + c.0,
+    )
+  }
+  t.eq(
+    outcome(base.without_expiry(), token: forge(H, claims: "{}", key: key32()), seconds: now),
+    want: "ok -",
+    what: "no expiry allowed",
+  )
+  for junk in ["", ".", "..", "a.b", "a.b.c.d", "!!.??.**", "e30.e30.e30"] {
+    let got = outcome(base, token: junk, seconds: now)
+    t.that(got == "jwt.malformed", what: "junk `" + junk + "`: " + got)
+  }
+  t.eq(outcome(base, token: "a".repeat(9000), seconds: now), want: "jwt.too_large", what: "long")
+  t.eq(
+    outcome(base.with_key(Bytes.from_text("x")), token: bare, seconds: now),
+    want: "jwt.bad_key",
+    what: "short extra key",
+  )
+  t.eq(
+    outcome(JwtVerifier.new(HS256, key: key64()).with_key(key32()), token: bare, seconds: now),
+    want: "ok -",
+    what: "rotation",
+  )
+  t.done("jwt")
+}
