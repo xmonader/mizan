@@ -108,7 +108,9 @@ pub fn tmp(name: &str) -> PathBuf {
 }
 
 pub fn uri_of(p: &Path) -> String {
-    format!("file://{}", p.display())
+    let p = p.display().to_string().replace('\\', "/");
+    // `C:/a` needs the slash that a Unix path starts with.
+    format!("file://{}{p}", if p.starts_with('/') { "" } else { "/" })
 }
 
 pub const MAIN: &str = "pub fn main(sys: System) -> Unit {\n  sys.out.print_line(\"hi\")\n}\n";

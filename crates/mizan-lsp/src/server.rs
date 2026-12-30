@@ -136,13 +136,29 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
         out.push(b[i]);
         i += 1;
     }
-    Some(PathBuf::from(String::from_utf8(out).ok()?))
+    let path = String::from_utf8(out).ok()?;
+    Some(PathBuf::from(if cfg!(windows) { windows_path(&path) } else { path }))
+}
+
+/// The decoded path of a `file:` URI as Windows writes it: `/c:/a` is `c:\a`, and `server/a` (the
+/// URI had a host) is `\\server\a`.
+fn windows_path(p: &str) -> String {
+    let drive = |s: &str| s.len() >= 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':';
+    let p = match p.strip_prefix('/') {
+        Some(rest) if drive(rest) => rest.to_string(),
+        Some(_) => p.to_string(),
+        None if drive(p) || p.is_empty() => p.to_string(),
+        None => format!("//{p}"),
+    };
+    p.replace('/', "\\")
 }
 
 pub fn path_to_uri(p: &str) -> String {
+    let p = if cfg!(windows) { windows_uri_path(p) } else { p.to_string() };
     let mut s = String::from("file://");
-    for &c in p.as_bytes() {
-        if c.is_ascii_alphanumeric() || b"-._~/".contains(&c) {
+    for (i, &c) in p.as_bytes().iter().enumerate() {
+        // The colon of a drive, `/c:`, stays as it is.
+        if c.is_ascii_alphanumeric() || b"-._~/".contains(&c) || (cfg!(windows) && c == b':' && i == 2) {
             s.push(c as char);
         } else {
             s.push_str(&format!("%{c:02X}"));
@@ -151,13 +167,27 @@ pub fn path_to_uri(p: &str) -> String {
     s
 }
 
+/// The inverse of [`windows_path`], before percent encoding; `\\?\` is dropped.
+fn windows_uri_path(p: &str) -> String {
+    let p = match p.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => p.strip_prefix(r"\\?\").unwrap_or(p).to_string(),
+    };
+    let p = p.replace('\\', "/");
+    match p.strip_prefix("//") {
+        Some(host_and_path) => host_and_path.to_string(),
+        None if p.starts_with('/') => p,
+        None => format!("/{p}"),
+    }
+}
+
 /// The source-map name of a document: its path, or the URI itself when it has none.
 fn doc_name(uri: &str) -> String {
     uri_to_path(uri).map(|p| p.display().to_string()).unwrap_or_else(|| uri.to_string())
 }
 
 fn name_uri(name: &str) -> Option<String> {
-    if name.starts_with('/') {
+    if Path::new(name).is_absolute() {
         Some(path_to_uri(name))
     } else if name.contains(':') && !name.starts_with('<') {
         Some(name.to_string())
@@ -181,6 +211,12 @@ fn is_keyword(s: &str) -> bool {
 }
 
 impl Server {
+    /// The URI to report the file `name` under: the one the editor opened it with, if it did,
+    /// since one file has several spellings (`c%3A`, `C:`).
+    fn uri_of(&self, name: &str) -> Option<String> {
+        self.docs.keys().find(|u| doc_name(u) == name).cloned().or_else(|| name_uri(name))
+    }
+
     fn send(&mut self, msg: Json) {
         let body = msg.to_string();
         let _ = write!(self.out, "Content-Length: {}\r\n\r\n{body}", body.len());
@@ -363,7 +399,7 @@ impl Server {
     }
 
     fn location(&self, a: &Analysis, l: Loc) -> Option<Json> {
-        let uri = name_uri(&a.sm.file(l.file).name)?;
+        let uri = self.uri_of(&a.sm.file(l.file).name)?;
         Some(Json::obj([("uri", uri.into()), ("range", self.loc_range(a, l))]))
     }
 
@@ -418,7 +454,7 @@ impl Server {
         let mut by_uri: HashMap<String, Vec<Json>> = HashMap::new();
         for (i, f) in a.sm.files.iter().enumerate() {
             if a.module_of(i as u16).is_some() {
-                if let Some(u) = name_uri(&f.name) {
+                if let Some(u) = self.uri_of(&f.name) {
                     by_uri.entry(u).or_default();
                 }
             }
@@ -426,7 +462,7 @@ impl Server {
         by_uri.entry(uri.to_string()).or_default();
         for d in &diags {
             let f = a.sm.file(d.span.file);
-            let (u, range) = match name_uri(&f.name) {
+            let (u, range) = match self.uri_of(&f.name) {
                 Some(u) if d.span.line > 0 => (u, self.range_json(&f.text, d.span.start as usize, d.span.end as usize)),
                 Some(u) => (u, self.range_json("", 0, 0)),
                 None => (uri.to_string(), self.range_json("", 0, 0)),
@@ -1000,7 +1036,7 @@ impl Server {
             if a.text(l.file).get(l.start as usize..l.end as usize) != Some(old.as_str()) {
                 continue;
             }
-            let Some(uri) = name_uri(&a.sm.file(l.file).name) else { continue };
+            let Some(uri) = self.uri_of(&a.sm.file(l.file).name) else { continue };
             let edit = Json::obj([("range", self.loc_range(&a, l)), ("newText", new.clone().into())]);
             match changes.iter_mut().find(|(u, _)| *u == uri) {
                 Some((_, Json::Arr(es))) => es.push(edit),
@@ -1065,4 +1101,20 @@ fn import_candidates(a: &Analysis, f: u16, n: &str) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod uri_tests {
+    use super::{windows_path, windows_uri_path};
+
+    #[test]
+    fn windows_paths_and_uris() {
+        assert_eq!(windows_path("/c:/a b/m.mz"), r"c:\a b\m.mz");
+        assert_eq!(windows_path("C:/a"), r"C:\a");
+        assert_eq!(windows_path("server/share/m.mz"), r"\\server\share\m.mz");
+        assert_eq!(windows_uri_path(r"C:\a\m.mz"), "/C:/a/m.mz");
+        assert_eq!(windows_uri_path(r"\\?\C:\a\m.mz"), "/C:/a/m.mz");
+        assert_eq!(windows_uri_path(r"\\server\share\m.mz"), "server/share/m.mz");
+        assert_eq!(windows_uri_path(r"\\?\UNC\server\share\m.mz"), "server/share/m.mz");
+    }
 }
