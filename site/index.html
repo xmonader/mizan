@@ -267,11 +267,11 @@ close db</code></pre><!-- /out -->
   <span class="c-kw">ensures</span> lo <span class="c-op">&lt;=</span> <span class="c-con">result</span> <span class="c-kw">and</span> <span class="c-con">result</span> <span class="c-op">&lt;=</span> hi
 <span class="c-op">=</span> (lo <span class="c-op">+</span> hi) <span class="c-op">/</span> <span class="c-num">2</span></code></pre><!-- /code -->
         <!-- out:midpoint_bug.prove --><pre class="term" tabindex="0"><code><span class="t-prompt" aria-hidden="true">$ </span><span class="t-cmd">mizan prove midpoint_bug.mz</span>
-<span class="t-err">error[M0901]:</span> `lo + hi` may overflow Int
-<span class="t-loc">  --&gt; midpoint_bug.mz:6:4</span>
+<span class="t-err">error[M0901]:</span> `(lo + hi)` may overflow Int
+<span class="t-loc">  --&gt; midpoint_bug.mz:6:3</span>
 <span class="t-gut">  |</span>
 <span class="t-gut">6 |</span> = (lo + hi) / 2
-<span class="t-gut">  |</span><span class="t-err">    ^^^^^^^</span>
+<span class="t-gut">  |</span><span class="t-err">   ^^^^^^^^^</span>
 <span class="t-note">  = note: counterexample: lo = 1, hi = 9223372036854775807</span>
 <span class="t-note">  = note: in `midpoint`</span>
 <span class="t-err">midpoint_bug.mz: 4 obligations, 3 proved, 0 cached, 1 failed, 0 unknown (z3)</span></code></pre><!-- /out -->

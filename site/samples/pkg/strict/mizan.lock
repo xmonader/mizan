@@ -5,5 +5,5 @@ version = 1
 name = "geo"
 version = "0.2.0"
 source = "path+../geo"
-hash = "sha256:3bb2503280ad6a88c95a9ef0c0be224d8e2f0aff7d9e8919178799b99432dc9b"
+hash = "sha256:d44a359f021c51f80dc31d335e7663061442d07f76b6be0e6b9a3b13527fe36c"
 dependencies = []
