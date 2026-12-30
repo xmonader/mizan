@@ -1,0 +1,1020 @@
+// Markdown (CommonMark, with tables, strikethrough and task lists) to HTML.
+//
+// Raw HTML and links with schemes such as `javascript:` are off unless the options allow them.
+// Blocks nest to a bounded depth and the time taken is linear in the input.
+module html
+
+import entities.{entity_table}
+import inline.{Inline, MdContext, MdRef, parse_inline, render_inline, escape_html, encode_url, unescape, destination, title_end, label_end, label_key, tag_end, is_punct, at, is_digit}
+
+pub record MarkdownOptions {
+  // Pass HTML in the source through; otherwise it is shown as text.
+  raw_html: Bool
+  // Keep destinations with any scheme; otherwise only http, https, mailto and a few others.
+  unsafe_links: Bool
+  tables: Bool
+  strikethrough: Bool
+  task_lists: Bool
+}
+
+enum Kind {
+  Document
+  Quote
+  ListBlock(ordered: Bool, delim: Int, start: Int, tight: Bool)
+  Item(width: Int)
+  Paragraph
+  Heading(level: Int)
+  Fence(char: Int, length: Int, indent: Int, info: String)
+  Indented
+  Html(kind: Int)
+  Break
+  Table(aligns: List[Int], header: List[String])
+}
+
+record Block {
+  kind: Kind
+  children: List[Int]
+  lines: List[String]
+  open: Bool
+  blank_end: Bool
+}
+
+record Doc {
+  blocks: List[Block]
+  // The open blocks, the document first.
+  stack: List[Int]
+  cx: MdContext
+  options: MarkdownOptions
+  // Table cells that may still be filled in.
+  padding: Int
+}
+
+// A position in a line that counts columns, since a tab may be used up in part.
+record Line {
+  cs: List[Int]
+  pos: Int
+  column: Int
+  // Columns of the tab at `pos` that are already used.
+  partial: Int
+}
+
+fn max_depth() -> Int = 100
+
+fn is_blank_char(c: Int) -> Bool = c == 32 or c == 9
+
+// The position of the first character that is not a space or tab, and the columns before it.
+fn indent_of(l: Line) -> (Int, Int) {
+  var p = l.pos
+  var column = l.column
+  var partial = l.partial
+  while p < l.cs.len() and is_blank_char(l.cs[p]) {
+    if l.cs[p] == 9 { column += 4 - column % 4 } else { column += 1 }
+    partial = 0
+    p += 1
+  }
+  (p, column - l.column)
+}
+
+fn advance(inout l: Line, columns: Int) -> Unit {
+  var n = columns
+  while n > 0 and l.pos < l.cs.len() {
+    if l.cs[l.pos] == 9 {
+      let width = 4 - l.column % 4
+      if width > n {
+        l.column += n
+        l.partial += n
+        break
+      }
+      l.column += width
+      n -= width
+    } else {
+      l.column += 1
+      n -= 1
+    }
+    l.partial = 0
+    l.pos += 1
+  }
+}
+
+fn rest(l: Line) -> String {
+  var cs = l.cs.slice(l.pos, l.cs.len())
+  if l.partial > 0 and not cs.is_empty() and cs[0] == 9 {
+    var out: List[Int] = []
+    for _ in 0..<4 - l.column % 4 {
+      out.push(32)
+    }
+    out.append(cs.slice(1, cs.len()))
+    cs = out
+  }
+  String.from_codes(cs)
+}
+
+fn blank_from(cs: List[Int], i: Int) -> Bool {
+  var p = i
+  while p < cs.len() {
+    if not is_blank_char(cs[p]) { return false }
+    p += 1
+  }
+  true
+}
+
+// ---- recognising block starts ----
+
+fn atx(cs: List[Int], i: Int) -> Option[(Int, String)] {
+  var p = i
+  while at(cs, i: p) == 35 {
+    p += 1
+  }
+  let level = p - i
+  if level < 1 or level > 6 or p < cs.len() and not is_blank_char(cs[p]) { return None }
+  while is_blank_char(at(cs, i: p)) {
+    p += 1
+  }
+  var end = cs.len()
+  while end > p and is_blank_char(cs[end - 1]) {
+    end -= 1
+  }
+  var hashes = end
+  while hashes > p and cs[hashes - 1] == 35 {
+    hashes -= 1
+  }
+  if hashes == p or is_blank_char(cs[hashes - 1]) {
+    end = hashes
+    while end > p and is_blank_char(cs[end - 1]) {
+      end -= 1
+    }
+  }
+  Some((level, String.from_codes(cs.slice(p, end.max(p)))))
+}
+
+fn fence_start(cs: List[Int], i: Int) -> Option[(Int, Int)] {
+  let c = at(cs, i: i)
+  if c != 96 and c != 126 { return None }
+  var p = i
+  while at(cs, i: p) == c {
+    p += 1
+  }
+  if p - i < 3 { return None }
+  if c == 96 {
+    var q = p
+    while q < cs.len() {
+      if cs[q] == 96 { return None }
+      q += 1
+    }
+  }
+  Some((c, p - i))
+}
+
+fn closing_fence(cs: List[Int], i: Int, char: Int, length: Int) -> Bool {
+  var p = i
+  while at(cs, i: p) == char {
+    p += 1
+  }
+  p - i >= length and blank_from(cs, i: p)
+}
+
+fn thematic(cs: List[Int], i: Int) -> Bool {
+  let c = at(cs, i: i)
+  if c != 42 and c != 45 and c != 95 { return false }
+  var p = i
+  var n = 0
+  while p < cs.len() {
+    if cs[p] == c { n += 1 } else if not is_blank_char(cs[p]) { return false }
+    p += 1
+  }
+  n >= 3
+}
+
+fn setext(cs: List[Int], i: Int) -> Int {
+  let c = at(cs, i: i)
+  if c != 61 and c != 45 { return 0 }
+  var p = i
+  while at(cs, i: p) == c {
+    p += 1
+  }
+  if not blank_from(cs, i: p) { return 0 }
+  if c == 61 { 1 } else { 2 }
+}
+
+// `(ordered, delimiter, start, position after the marker)`.
+fn list_marker(cs: List[Int], i: Int) -> Option[(Bool, Int, Int, Int)] {
+  let c = at(cs, i: i)
+  var found: Option[(Bool, Int, Int, Int)] = None
+  if c == 45 or c == 43 or c == 42 {
+    found = Some((false, c, 0, i + 1))
+  } else if is_digit(c) {
+    var p = i
+    var v = 0
+    while is_digit(at(cs, i: p)) and p - i < 10 {
+      v = v * 10 + cs[p] - 48
+      p += 1
+    }
+    let d = at(cs, i: p)
+    if p - i <= 9 and (d == 46 or d == 41) { found = Some((true, d, v, p + 1)) }
+  }
+  match found {
+    Some(m) => if m.3 < cs.len() and not is_blank_char(cs[m.3]) { None } else { found }
+    None => None
+  }
+}
+
+fn word_at(cs: List[Int], i: Int) -> String {
+  var p = i
+  var out: List[Int] = []
+  while p < cs.len() and p - i < 16 {
+    let c = cs[p]
+    if not (c >= 65 and c <= 90 or c >= 97 and c <= 122 or is_digit(c)) { break }
+    out.push(c)
+    p += 1
+  }
+  String.from_codes(out).to_lower()
+}
+
+fn block_tags() -> String = " address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul "
+
+// Which of the seven kinds of HTML block starts here, or 0.
+fn html_start(cs: List[Int], i: Int, interrupting: Bool) -> Int {
+  if at(cs, i: i) != 60 { return 0 }
+  let c = at(cs, i: i + 1)
+  if c == 63 { return 3 }
+  if c == 33 {
+    if at(cs, i: i + 2) == 45 and at(cs, i: i + 3) == 45 { return 2 }
+    if String.from_codes(cs.slice(i, (i + 9).min(cs.len()))) == "<![CDATA[" { return 5 }
+    let d = at(cs, i: i + 2)
+    return if d >= 65 and d <= 90 or d >= 97 and d <= 122 { 4 } else { 0 }
+  }
+  let closing = c == 47
+  let start = if closing { i + 2 } else { i + 1 }
+  let name = word_at(cs, i: start)
+  if name == "" { return 0 }
+  let after = at(cs, i: start + name.len())
+  let ends = after == -1 or after == 32 or after == 9 or after == 62
+  if not closing and ends and (name == "pre" or name == "script" or name == "style" or name == "textarea") {
+    return 1
+  }
+  if block_tags().contains(" ${name} ") and (ends or after == 47 and at(
+    cs,
+    i: start + name.len() + 1,
+  ) == 62) {
+    return 6
+  }
+  if not interrupting {
+    match tag_end(cs, i: i) {
+      Some(e) => { if blank_from(cs, i: e) { return 7 } }
+      None => ()
+    }
+  }
+  0
+}
+
+fn html_ends(kind: Int, line: String) -> Bool {
+  if kind == 1 {
+    let l = line.to_lower()
+    return l.contains("</pre>") or l.contains("</script>") or l.contains("</style>") or l.contains(
+      "</textarea>",
+    )
+  }
+  if kind == 2 { return line.contains("-->") }
+  if kind == 3 { return line.contains("?>") }
+  if kind == 4 { return line.contains(">") }
+  kind == 5 and line.contains("]]>")
+}
+
+// ---- tables ----
+
+fn cells(cs: List[Int], i: Int) -> List[String] {
+  var lo = i
+  var hi = cs.len()
+  while hi > lo and is_blank_char(cs[hi - 1]) {
+    hi -= 1
+  }
+  if at(cs, i: lo) == 124 { lo += 1 }
+  var out: List[String] = []
+  var cell: List[Int] = []
+  var p = lo
+  var ended = false
+  while p < hi {
+    let c = cs[p]
+    ended = false
+    if c == 92 and at(cs, i: p + 1) == 124 {
+      cell.push(124)
+      p += 2
+      continue
+    }
+    if c == 124 {
+      out.push(String.from_codes(cell).trim())
+      cell = []
+      ended = true
+    } else {
+      cell.push(c)
+    }
+    p += 1
+  }
+  if not ended { out.push(String.from_codes(cell).trim()) }
+  out
+}
+
+// The alignments of a delimiter row: 0 none, 1 left, 2 centre, 3 right.
+fn delimiter_row(cs: List[Int], i: Int) -> Option[List[Int]] {
+  var pipes = false
+  var p = i
+  while p < cs.len() {
+    let c = cs[p]
+    if c == 124 {
+      pipes = true
+    } else if c != 45 and c != 58 and not is_blank_char(c) {
+      return None
+    }
+    p += 1
+  }
+  var aligns: List[Int] = []
+  for cell in cells(cs, i: i) {
+    let c = cell.codes()
+    if c.is_empty() { return None }
+    let left = c[0] == 58
+    let right = c[c.len() - 1] == 58
+    let lo = if left { 1 } else { 0 }
+    let hi = if right { c.len() - 1 } else { c.len() }
+    if hi <= lo or c.slice(lo, hi).any(fn(x) => x != 45) { return None }
+    aligns.push(if left and right { 2 } else if left { 1 } else if right { 3 } else { 0 })
+  }
+  if aligns.len() > 128 or aligns.len() == 1 and not pipes { return None }
+  Some(aligns)
+}
+
+// ---- link reference definitions ----
+
+// The end of a definition's line: only blanks up to a line feed or the end.
+fn line_end(cs: List[Int], i: Int) -> Option[Int] {
+  var p = i
+  while is_blank_char(at(cs, i: p)) {
+    p += 1
+  }
+  if p >= cs.len() { return Some(p) }
+  if cs[p] == 10 { return Some(p + 1) }
+  None
+}
+
+fn space_with_one_break(cs: List[Int], i: Int) -> Int {
+  var p = i
+  var seen = false
+  while is_blank_char(at(cs, i: p)) or at(cs, i: p) == 10 and not seen {
+    seen = seen or cs[p] == 10
+    p += 1
+  }
+  p
+}
+
+// One `[label]: destination "title"` at `i`: the position after it.
+fn definition(inout d: Doc, cs: List[Int], i: Int) -> Option[Int] {
+  let close = label_end(cs, i: i)?
+  if at(cs, i: close + 1) != 58 { return None }
+  let key = label_key(String.from_codes(cs.slice(i + 1, close)))
+  if key == "" { return None }
+  let start = space_with_one_break(cs, i: close + 2)
+  let dest = destination(cs, i: start)?
+  let url = unescape(cs, lo: dest.0, hi: dest.1, table: d.cx.entities)
+  var title = ""
+  var end = line_end(cs, i: dest.2)
+  let t = space_with_one_break(cs, i: dest.2)
+  if t > dest.2 {
+    match title_end(cs, i: t) {
+      Some(e) => {
+        match line_end(cs, i: e + 1) {
+          Some(after) => {
+            title = unescape(cs, lo: t + 1, hi: e, table: d.cx.entities)
+            end = Some(after)
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  let after = end?
+  if not d.cx.refs.contains_key(key) { d.cx.refs[key] = MdRef(url: url, title: title) }
+  Some(after)
+}
+
+// Take the definitions off the start of a paragraph.
+fn definitions(inout d: Doc, block: Int) -> Unit {
+  if d.blocks[block].lines.is_empty() or not d.blocks[block].lines[0].starts_with("[") { return }
+  let cs = d.blocks[block].lines.join("\n").codes()
+  var p = 0
+  while at(cs, i: p) == 91 {
+    match definition(inout d, cs: cs, i: p) {
+      Some(next) => { p = next }
+      None => break
+    }
+  }
+  if p == 0 { return }
+  d.blocks[block].lines = if p >= cs.len() {
+    []
+  } else {
+    String.from_codes(cs.slice(p, cs.len())).split("\n")
+  }
+}
+
+// ---- the block parser ----
+
+fn tip(d: Doc) -> Int = d.stack[d.stack.len() - 1]
+
+fn close_top(inout d: Doc) -> Unit {
+  match d.stack.pop() {
+    Some(id) => {
+      d.blocks[id].open = false
+      match d.blocks[id].kind {
+        Paragraph => definitions(inout d, block: id)
+        Indented => {
+          while not d.blocks[id].lines.is_empty() and d.blocks[id].lines[d.blocks[id].lines.len() - 1].trim() == "" {
+            let _ = d.blocks[id].lines.pop()
+          }
+        }
+        ListBlock(ordered: o, delim: delim, start: s, tight: _) => {
+          let tight = is_tight(d, list: id)
+          d.blocks[id].kind = ListBlock(ordered: o, delim: delim, start: s, tight: tight)
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+}
+
+fn ends_blank(d: Doc, block: Int) -> Bool {
+  var id = block
+  while true {
+    if d.blocks[id].blank_end { return true }
+    let deeper = match d.blocks[id].kind {
+      ListBlock(ordered: _, delim: _, start: _, tight: _) => true
+      Item(width: _) => true
+      _ => false
+    }
+    let n = d.blocks[id].children.len()
+    if not deeper or n == 0 { break }
+    id = d.blocks[id].children[n - 1]
+  }
+  false
+}
+
+fn is_tight(d: Doc, list: Int) -> Bool {
+  let items = d.blocks[list].children
+  for i in 0..<items.len() {
+    let last = i == items.len() - 1
+    if d.blocks[items[i]].blank_end and not last { return false }
+    let inner = d.blocks[items[i]].children
+    for j in 0..<inner.len() {
+      if (not last or j < inner.len() - 1) and ends_blank(d, block: inner[j]) { return false }
+    }
+  }
+  true
+}
+
+// Add a block under the innermost open block that can hold it.
+fn add(inout d: Doc, kind: Kind) -> Int {
+  while true {
+    let parent = d.blocks[tip(d)].kind
+    let fits = match parent {
+      Document => true
+      Quote => true
+      Item(width: _) => true
+      ListBlock(ordered: _, delim: _, start: _, tight: _) => match kind {
+        Item(width: _) => true
+        _ => false
+      }
+      _ => false
+    }
+    if fits { break }
+    close_top(inout d)
+  }
+  let id = d.blocks.len()
+  d.blocks.push(Block(kind: kind, children: [], lines: [], open: true, blank_end: false))
+  let p = tip(d)
+  d.blocks[p].children.push(id)
+  d.stack.push(id)
+  id
+}
+
+fn is_paragraph(d: Doc, id: Int) -> Bool = match d.blocks[id].kind {
+  Paragraph => true
+  _ => false
+}
+
+// How many open blocks, from the document on, this line continues. `None` when the line was used up.
+fn continued(inout d: Doc, inout l: Line) -> Option[Int] {
+  var i = 1
+  while i < d.stack.len() {
+    let id = d.stack[i]
+    let (p, indent) = indent_of(l)
+    let blank = p >= l.cs.len()
+    match d.blocks[id].kind {
+      Document => ()
+      Quote => {
+        if indent > 3 or at(l.cs, i: p) != 62 { return Some(i) }
+        advance(inout l, columns: indent + 1)
+        if is_blank_char(at(l.cs, i: l.pos)) { advance(inout l, columns: 1) }
+      }
+      ListBlock(ordered: _, delim: _, start: _, tight: _) => ()
+      Item(width: width) => {
+        if blank {
+          if d.blocks[id].children.is_empty() { return Some(i) }
+          advance(inout l, columns: indent)
+        } else if indent >= width {
+          advance(inout l, columns: width)
+        } else {
+          return Some(i)
+        }
+      }
+      Paragraph => { if blank { return Some(i) } }
+      Table(aligns: _, header: _) => { if blank { return Some(i) } }
+      Heading(level: _) => return Some(i)
+      Break => return Some(i)
+      Fence(char: c, length: n, indent: fence_indent, info: _) => {
+        if indent <= 3 and at(l.cs, i: p) == c and closing_fence(l.cs, i: p, char: c, length: n) {
+          close_top(inout d)
+          return None
+        }
+        advance(inout l, columns: indent.min(fence_indent))
+      }
+      Indented => {
+        if indent >= 4 {
+          advance(inout l, columns: 4)
+        } else if blank {
+          advance(inout l, columns: indent)
+        } else {
+          return Some(i)
+        }
+      }
+      Html(kind: k) => { if blank and (k == 6 or k == 7) { return Some(i) } }
+    }
+    i += 1
+  }
+  Some(i)
+}
+
+fn close_to(inout d: Doc, length: Int) -> Unit {
+  while d.stack.len() > length {
+    close_top(inout d)
+  }
+}
+
+// Open the blocks that start on this line. `matched` open blocks continue.
+fn open_blocks(inout d: Doc, inout l: Line, matched: Int) -> Int {
+  var count = matched
+  while true {
+    let container = d.stack[count - 1]
+    match d.blocks[container].kind {
+      Fence(char: _, length: _, indent: _, info: _) => break
+      Indented => break
+      Html(kind: _) => break
+      _ => ()
+    }
+    let (p, indent) = indent_of(l)
+    let blank = p >= l.cs.len()
+    let paragraph = is_paragraph(d, id: tip(d))
+    let in_paragraph = is_paragraph(d, id: container)
+    if indent >= 4 {
+      if paragraph or blank { break }
+      match d.blocks[tip(d)].kind {
+        Table(aligns: _, header: _) => break
+        _ => ()
+      }
+      advance(inout l, columns: 4)
+      close_to(inout d, length: count)
+      let _ = add(inout d, kind: Indented)
+      return d.stack.len()
+    }
+    let c = at(l.cs, i: p)
+    let deep = count >= max_depth()
+    if c == 62 and not deep {
+      advance(inout l, columns: indent + 1)
+      if is_blank_char(at(l.cs, i: l.pos)) { advance(inout l, columns: 1) }
+      close_to(inout d, length: count)
+      let _ = add(inout d, kind: Quote)
+      count = d.stack.len()
+      continue
+    }
+    match atx(l.cs, i: p) {
+      Some(h) => {
+        close_to(inout d, length: count)
+        let id = add(inout d, kind: Heading(level: h.0))
+        d.blocks[id].lines.push(h.1)
+        advance(inout l, columns: l.cs.len() * 4)
+        return d.stack.len()
+      }
+      None => ()
+    }
+    match fence_start(l.cs, i: p) {
+      Some(f) => {
+        let info = unescape(l.cs, lo: p + f.1, hi: l.cs.len(), table: d.cx.entities).trim()
+        close_to(inout d, length: count)
+        let _ = add(inout d, kind: Fence(char: f.0, length: f.1, indent: indent, info: info))
+        advance(inout l, columns: l.cs.len() * 4)
+        return d.stack.len()
+      }
+      None => ()
+    }
+    if d.options.raw_html {
+      let kind = html_start(l.cs, i: p, interrupting: paragraph)
+      if kind > 0 {
+        close_to(inout d, length: count)
+        let _ = add(inout d, kind: Html(kind: kind))
+        return d.stack.len()
+      }
+    }
+    if in_paragraph {
+      let level = setext(l.cs, i: p)
+      if level > 0 {
+        definitions(inout d, block: container)
+        if not d.blocks[container].lines.is_empty() {
+          d.blocks[container].kind = Heading(level: level)
+          advance(inout l, columns: l.cs.len() * 4)
+          return count
+        }
+      }
+    }
+    if thematic(l.cs, i: p) {
+      close_to(inout d, length: count)
+      let _ = add(inout d, kind: Break)
+      advance(inout l, columns: l.cs.len() * 4)
+      return d.stack.len()
+    }
+    match list_marker(l.cs, i: p) {
+      Some(m) => {
+        let empty = blank_from(l.cs, i: m.3)
+        if not deep and not (paragraph and in_paragraph and (empty or m.0 and m.2 != 1)) {
+          advance(inout l, columns: indent)
+          let marker = m.3 - p
+          advance(inout l, columns: marker)
+          let (q, after) = indent_of(l)
+          var width = indent + marker + after
+          if after >= 5 or after == 0 or q >= l.cs.len() {
+            width = indent + marker + 1
+            if after > 0 { advance(inout l, columns: 1) }
+          } else {
+            advance(inout l, columns: after)
+          }
+          close_to(inout d, length: count)
+          let same = match d.blocks[tip(d)].kind {
+            ListBlock(ordered: o, delim: delim, start: _, tight: _) => o == m.0 and delim == m.1
+            _ => false
+          }
+          if not same {
+            match d.blocks[tip(d)].kind {
+              ListBlock(ordered: _, delim: _, start: _, tight: _) => close_top(inout d)
+              _ => ()
+            }
+            let _ = add(inout d, kind: ListBlock(ordered: m.0, delim: m.1, start: m.2, tight: true))
+          }
+          let _ = add(inout d, kind: Item(width: width))
+          count = d.stack.len()
+          continue
+        }
+      }
+      None => ()
+    }
+    if d.options.tables and in_paragraph {
+      match delimiter_row(l.cs, i: p) {
+        Some(aligns) => {
+          let n = d.blocks[container].lines.len()
+          let header = cells(d.blocks[container].lines[n - 1].codes(), i: 0)
+          if header.len() == aligns.len() {
+            let _ = d.blocks[container].lines.pop()
+            close_to(inout d, length: count)
+            if d.blocks[container].lines.is_empty() {
+              d.blocks[container].kind = Table(aligns: aligns, header: header)
+            } else {
+              close_top(inout d)
+              let _ = add(inout d, kind: Table(aligns: aligns, header: header))
+            }
+            advance(inout l, columns: l.cs.len() * 4)
+            return d.stack.len()
+          }
+        }
+        None => ()
+      }
+    }
+    break
+  }
+  count
+}
+
+fn take_line(inout d: Doc, cs: List[Int]) -> Unit {
+  var l = Line(cs: cs, pos: 0, column: 0, partial: 0)
+  let matched = match continued(inout d, l: inout l) {
+    Some(n) => n
+    None => return
+  }
+  let before = d.blocks.len()
+  let count = open_blocks(inout d, l: inout l, matched: matched)
+  let (p, indent) = indent_of(l)
+  let blank = p >= l.cs.len()
+  let started = d.blocks.len() > before
+  if not started and count < d.stack.len() and not blank and is_paragraph(d, id: tip(d)) {
+    // A lazy continuation line.
+    let id = tip(d)
+    d.blocks[id].lines.push(String.from_codes(l.cs.slice(p, l.cs.len())))
+    return
+  }
+  close_to(inout d, length: count)
+  let id = tip(d)
+  if blank {
+    let n = d.blocks[id].children.len()
+    if n > 0 {
+      let last = d.blocks[id].children[n - 1]
+      d.blocks[last].blank_end = true
+    }
+  }
+  let kind = d.blocks[id].kind
+  // A blank line belongs to the block unless it is a quote, a fence or a fresh list item.
+  let keeps_blank = match kind {
+    Quote => false
+    Heading(level: _) => false
+    Break => false
+    Fence(char: _, length: _, indent: _, info: _) => false
+    Item(width: _) => not (d.blocks[id].children.is_empty() and started)
+    _ => true
+  }
+  for open in d.stack {
+    d.blocks[open].blank_end = false
+  }
+  d.blocks[id].blank_end = blank and keeps_blank
+  match kind {
+    Fence(char: _, length: _, indent: _, info: _) => {
+      // The line that opened the fence is not part of it.
+      if not started { d.blocks[id].lines.push(rest(l)) }
+    }
+    Indented => d.blocks[id].lines.push(rest(l))
+    Html(kind: k) => {
+      let line = rest(l)
+      d.blocks[id].lines.push(line)
+      if html_ends(k, line: line) { close_top(inout d) }
+    }
+    Heading(level: _) => ()
+    Break => ()
+    Table(aligns: _, header: _) => {
+      if not blank and not started and p < l.cs.len() {
+        d.blocks[id].lines.push(String.from_codes(l.cs.slice(p, l.cs.len())))
+      }
+    }
+    Paragraph => d.blocks[id].lines.push(String.from_codes(l.cs.slice(p, l.cs.len())))
+    _ => {
+      if not blank {
+        let new = add(inout d, kind: Paragraph)
+        d.blocks[new].lines.push(String.from_codes(l.cs.slice(p, l.cs.len())))
+      }
+    }
+  }
+}
+
+// ---- rendering ----
+
+record Page {
+  out: List[String]
+  // Whether the output is empty or ends with a line feed.
+  fresh: Bool
+}
+
+fn put(inout page: Page, s: String) -> Unit {
+  if s != "" {
+    page.fresh = s.ends_with("\n")
+    page.out.push(s)
+  }
+}
+
+fn line_start(inout page: Page) -> Unit {
+  if not page.fresh { put(inout page, s: "\n") }
+}
+
+fn inlines(inout d: Doc, inout page: Page, text: String) -> Unit {
+  let nodes = parse_inline(text, cx: inout d.cx)
+  var out: List[String] = []
+  render_inline(nodes, out: inout out)
+  put(inout page, s: out.join(""))
+}
+
+// Trailing blanks of a paragraph do not count.
+fn trim_end(s: String) -> String {
+  let cs = s.codes()
+  var n = cs.len()
+  while n > 0 and is_blank_char(cs[n - 1]) {
+    n -= 1
+  }
+  if n == cs.len() { s } else { String.from_codes(cs.slice(0, n)) }
+}
+
+fn align_attribute(a: Int) -> String = if a == 1 {
+  " align=\"left\""
+} else if a == 2 {
+  " align=\"center\""
+} else if a == 3 {
+  " align=\"right\""
+} else {
+  ""
+}
+
+// Cells that a short row lacks are filled in, up to a bound on the whole document: many short rows
+// under a wide header would otherwise give output out of all proportion to the input.
+fn row(inout d: Doc, inout page: Page, aligns: List[Int], values: List[String], tag: String) -> Unit {
+  put(inout page, s: "<tr>\n")
+  let missing = (aligns.len() - values.len()).max(0).min(d.padding)
+  d.padding -= missing
+  for i in 0..<aligns.len().min(values.len() + missing) {
+    put(inout page, s: "<${tag}${align_attribute(aligns[i])}>")
+    inlines(inout d, page: inout page, text: values.get(i).or(""))
+    put(inout page, s: "</${tag}>\n")
+  }
+  put(inout page, s: "</tr>\n")
+}
+
+// The checkbox of a task list item, when its first paragraph starts with one.
+fn task_box(inout d: Doc, item: Int) -> String {
+  if not d.options.task_lists or d.blocks[item].children.is_empty() { return "" }
+  let first = d.blocks[item].children[0]
+  if not is_paragraph(d, id: first) or d.blocks[first].lines.is_empty() { return "" }
+  let line = d.blocks[first].lines[0]
+  let cs = line.codes()
+  if cs.len() < 4 or cs[0] != 91 or cs[2] != 93 or not is_blank_char(cs[3]) { return "" }
+  if cs[1] != 32 and cs[1] != 120 and cs[1] != 88 { return "" }
+  d.blocks[first].lines[0] = String.from_codes(cs.slice(4, cs.len()))
+  let checked = if cs[1] == 32 { "" } else { "checked=\"\" " }
+  "<input type=\"checkbox\" ${checked}disabled=\"\" /> "
+}
+
+fn render(inout d: Doc, inout page: Page, id: Int, tight: Bool, lead: String) -> Unit {
+  let block = d.blocks[id]
+  match block.kind {
+    Document => {
+      for c in block.children {
+        render(inout d, page: inout page, id: c, tight: false, lead: "")
+      }
+    }
+    Quote => {
+      line_start(inout page)
+      put(inout page, s: "<blockquote>\n")
+      for c in block.children {
+        render(inout d, page: inout page, id: c, tight: false, lead: "")
+      }
+      line_start(inout page)
+      put(inout page, s: "</blockquote>\n")
+    }
+    ListBlock(ordered: ordered, delim: _, start: start, tight: inner) => {
+      line_start(inout page)
+      let tag = if ordered { "ol" } else { "ul" }
+      let from = if ordered and start != 1 { " start=\"${start}\"" } else { "" }
+      put(inout page, s: "<${tag}${from}>\n")
+      for c in block.children {
+        render(inout d, page: inout page, id: c, tight: inner, lead: "")
+      }
+      line_start(inout page)
+      put(inout page, s: "</${tag}>\n")
+    }
+    Item(width: _) => {
+      line_start(inout page)
+      put(inout page, s: "<li>")
+      var box = task_box(inout d, item: id)
+      let starts_paragraph = not block.children.is_empty() and is_paragraph(
+        d,
+        id: block.children[0],
+      )
+      for c in block.children {
+        render(inout d, page: inout page, id: c, tight: tight, lead: box)
+        box = ""
+      }
+      put(inout page, s: "</li>\n")
+    }
+    Paragraph => {
+      if block.lines.is_empty() { return }
+      if not tight {
+        line_start(inout page)
+        put(inout page, s: "<p>")
+      }
+      put(inout page, s: lead)
+      inlines(inout d, page: inout page, text: trim_end(block.lines.join("\n")))
+      if not tight { put(inout page, s: "</p>\n") }
+    }
+    Heading(level: n) => {
+      line_start(inout page)
+      put(inout page, s: "<h${n}>")
+      inlines(inout d, page: inout page, text: trim_end(block.lines.join("\n")))
+      put(inout page, s: "</h${n}>\n")
+    }
+    Break => {
+      line_start(inout page)
+      put(inout page, s: "<hr />\n")
+    }
+    Fence(char: _, length: _, indent: _, info: info) => {
+      line_start(inout page)
+      let words = info.words()
+      let class = if words.is_empty() { "" } else { " class=\"language-${escape_html(words[0])}\"" }
+      put(inout page, s: "<pre><code${class}>")
+      for line in block.lines {
+        put(inout page, s: escape_html(line))
+        put(inout page, s: "\n")
+      }
+      put(inout page, s: "</code></pre>\n")
+    }
+    Indented => {
+      line_start(inout page)
+      put(inout page, s: "<pre><code>")
+      for line in block.lines {
+        put(inout page, s: escape_html(line))
+        put(inout page, s: "\n")
+      }
+      put(inout page, s: "</code></pre>\n")
+    }
+    Html(kind: _) => {
+      line_start(inout page)
+      for line in block.lines {
+        put(inout page, s: line)
+        put(inout page, s: "\n")
+      }
+    }
+    Table(aligns: aligns, header: header) => {
+      line_start(inout page)
+      put(inout page, s: "<table>\n<thead>\n")
+      row(inout d, page: inout page, aligns: aligns, values: header, tag: "th")
+      put(inout page, s: "</thead>\n")
+      if not block.lines.is_empty() {
+        put(inout page, s: "<tbody>\n")
+        for line in block.lines {
+          row(
+            inout d,
+            page: inout page,
+            aligns: aligns,
+            values: cells(line.codes(), i: 0),
+            tag: "td",
+          )
+        }
+        put(inout page, s: "</tbody>\n")
+      }
+      put(inout page, s: "</table>\n")
+    }
+  }
+}
+
+impl MarkdownOptions {
+  // The extensions on; raw HTML and unsafe links off.
+  pub fn default() -> MarkdownOptions = MarkdownOptions(
+    raw_html: false,
+    unsafe_links: false,
+    tables: true,
+    strikethrough: true,
+    task_lists: true,
+  )
+
+  // Plain CommonMark, which passes HTML and every link through: for trusted text only.
+  pub fn commonmark() -> MarkdownOptions = MarkdownOptions(
+    raw_html: true,
+    unsafe_links: true,
+    tables: false,
+    strikethrough: false,
+    task_lists: false,
+  )
+}
+
+pub record Markdown {}
+
+impl Markdown {
+  pub fn to_html(text: String) -> String = Markdown.to_html_with(
+    text,
+    options: MarkdownOptions.default(),
+  )
+
+  pub fn to_html_with(text: String, options: MarkdownOptions) -> String {
+    var d = Doc(
+      blocks: [Block(kind: Document, children: [], lines: [], open: true, blank_end: false)],
+      stack: [0],
+      cx: MdContext(
+        refs: Map.empty(),
+        entities: entity_table(),
+        budget: text.len().max(100000),
+        raw_html: options.raw_html,
+        unsafe_links: options.unsafe_links,
+        strikethrough: options.strikethrough,
+      ),
+      options: options,
+      padding: text.len().max(10000),
+    )
+    var line: List[Int] = []
+    var after_return = false
+    for c in text.codes() {
+      if c == 10 and after_return {
+        after_return = false
+        continue
+      }
+      after_return = c == 13
+      if c == 10 or c == 13 {
+        take_line(inout d, cs: line)
+        line = []
+      } else {
+        line.push(if c == 0 { 65533 } else { c })
+      }
+    }
+    if not line.is_empty() { take_line(inout d, cs: line) }
+    close_to(inout d, length: 0)
+    var page = Page(out: [], fresh: true)
+    render(inout d, page: inout page, id: 0, tight: false, lead: "")
+    page.out.join("")
+  }
+}

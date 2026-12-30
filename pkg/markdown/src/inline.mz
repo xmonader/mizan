@@ -1,0 +1,906 @@
+// Inline parsing. The result is a flat list of nodes, so nothing recurses however deep the
+// emphasis or links nest, and every scan that could be repeated is remembered or bounded.
+module inline
+
+import entities.{entity_table}
+
+pub record MdRef {
+  url: String
+  title: String
+}
+
+pub record MdContext {
+  refs: Map[String, MdRef]
+  entities: Map[String, String]
+  // Characters that references may still expand to.
+  budget: Int
+  raw_html: Bool
+  unsafe_links: Bool
+  strikethrough: Bool
+}
+
+pub enum Inline {
+  // Text, still to be escaped.
+  Plain(s: String)
+  // HTML of an element, left out inside the description of an image.
+  Tag(s: String)
+  // Raw HTML of the source.
+  Raw(s: String)
+  LineBreak(hard: Bool)
+  ImageStart(url: String, title: String)
+  ImageEnd(title: String)
+  // A run of `*`, `_` or `~`; tags it closes come before what is left of it, tags it opens after.
+  Run(char: Int, count: Int, closes: List[String], opens: List[String])
+}
+
+record Delim {
+  node: Int
+  char: Int
+  count: Int
+  length: Int
+  can_open: Bool
+  can_close: Bool
+  prev: Int
+  next: Int
+}
+
+record Bracket {
+  node: Int
+  image: Bool
+  // Where the text of the brackets starts in the source.
+  start: Int
+  delim: Int
+  bracket_after: Bool
+}
+
+record Scan {
+  cs: List[Int]
+  pos: Int
+  nodes: List[Inline]
+  text: List[Int]
+  delims: List[Delim]
+  top: Int
+  brackets: List[Bracket]
+  // Link openers below this bracket are inside a link and cannot start one.
+  no_links: Int
+  // Positions of the runs of backticks, by length.
+  ticks: Map[Int, List[Int]]
+  // For a closing text, a position after which it does not occur.
+  missing: Map[String, Int]
+}
+
+pub fn at(cs: List[Int], i: Int) -> Int = if i >= 0 and i < cs.len() { cs[i] } else { -1 }
+
+pub fn is_digit(c: Int) -> Bool = c >= 48 and c <= 57
+
+fn is_alpha(c: Int) -> Bool = c >= 65 and c <= 90 or c >= 97 and c <= 122
+
+fn is_alnum(c: Int) -> Bool = is_alpha(c) or is_digit(c)
+
+pub fn is_punct(c: Int) -> Bool = c >= 33 and c <= 47 or c >= 58 and c <= 64 or c >= 91 and c <= 96 or c >= 123 and c <= 126
+
+fn unicode_space(c: Int) -> Bool {
+  c == -1 or c == 32 or c >= 9 and c <= 13 or c == 160 or c == 5760 or c >= 8192 and c <= 8202 or c == 8239 or c == 8287 or c == 12288
+}
+
+// An approximation of the Unicode punctuation and symbol categories by blocks.
+fn unicode_punct(c: Int) -> Bool {
+  if c < 128 { return is_punct(c) }
+  c >= 161 and c <= 169 or c >= 171 and c <= 177 or c == 180 or c >= 182 and c <= 184 or c == 187 or c == 191 or c == 215 or c == 247 or c >= 8208 and c <= 8231 or c >= 8240 and c <= 8286 or c >= 8352 and c <= 8399 or c >= 8592 and c <= 11263 or c >= 12289 and c <= 12351 or c >= 65040 and c <= 65135 or c >= 65281 and c <= 65295 or c >= 65306 and c <= 65312 or c >= 126976 and c <= 129791
+}
+
+fn space_or_newline(c: Int) -> Bool = c == 32 or c == 9 or c == 10
+
+fn text_of(cs: List[Int], lo: Int, hi: Int) -> String = String.from_codes(cs.slice(lo, hi))
+
+// ---- references and escapes ----
+
+// The character reference at `&`: its text and the position after it.
+fn entity(cs: List[Int], i: Int, table: Map[String, String]) -> Option[(String, Int)] {
+  var p = i + 1
+  if at(cs, i: p) == 35 {
+    p += 1
+    let hex = at(cs, i: p) == 120 or at(cs, i: p) == 88
+    if hex { p += 1 }
+    var v = 0
+    var n = 0
+    while true {
+      let c = at(cs, i: p)
+      var d = 99
+      if is_digit(c) { d = c - 48 }
+      if hex and c >= 97 and c <= 102 { d = c - 87 }
+      if hex and c >= 65 and c <= 70 { d = c - 55 }
+      if d == 99 or n > 7 { break }
+      v = v * (if hex { 16 } else { 10 }) + d
+      n += 1
+      p += 1
+    }
+    if n == 0 or n > (if hex { 6 } else { 7 }) or at(cs, i: p) != 59 { return None }
+    if v == 0 or v > 1114111 or v >= 55296 and v <= 57343 { v = 65533 }
+    return Some((v.to_char(), p + 1))
+  }
+  while is_alnum(at(cs, i: p)) and p - i < 32 {
+    p += 1
+  }
+  if at(cs, i: p) != 59 { return None }
+  match table.get(text_of(cs, lo: i + 1, hi: p)) {
+    Some(s) => Some((s, p + 1))
+    None => None
+  }
+}
+
+// The text of `cs[lo..<hi]` with backslash escapes and character references resolved.
+pub fn unescape(cs: List[Int], lo: Int, hi: Int, table: Map[String, String]) -> String {
+  var parts: List[String] = []
+  var run: List[Int] = []
+  var i = lo
+  while i < hi {
+    let c = cs[i]
+    if c == 92 and i + 1 < hi and is_punct(cs[i + 1]) {
+      run.push(cs[i + 1])
+      i += 2
+      continue
+    }
+    if c == 38 {
+      match entity(cs, i: i, table: table) {
+        Some(found) => {
+          parts.push(String.from_codes(run))
+          run = []
+          parts.push(found.0)
+          i = found.1
+          continue
+        }
+        None => ()
+      }
+    }
+    run.push(c)
+    i += 1
+  }
+  parts.push(String.from_codes(run))
+  parts.join("")
+}
+
+// ---- links ----
+
+fn skip_space(cs: List[Int], i: Int) -> Int {
+  var p = i
+  while space_or_newline(at(cs, i: p)) {
+    p += 1
+  }
+  p
+}
+
+// A link destination at `i`: its bounds and the position after it.
+pub fn destination(cs: List[Int], i: Int) -> Option[(Int, Int, Int)] {
+  var p = i
+  if at(cs, i: p) == 60 {
+    p += 1
+    while true {
+      let c = at(cs, i: p)
+      if c == -1 or c == 10 or c == 60 { return None }
+      if c == 62 { return Some((i + 1, p, p + 1)) }
+      p += if c == 92 and is_punct(at(cs, i: p + 1)) { 2 } else { 1 }
+    }
+  }
+  var depth = 0
+  while true {
+    let c = at(cs, i: p)
+    if c <= 32 or c == 127 { break }
+    if c == 92 and is_punct(at(cs, i: p + 1)) {
+      p += 2
+      continue
+    }
+    if c == 40 {
+      depth += 1
+      if depth > 32 { return None }
+    }
+    if c == 41 {
+      if depth == 0 { break }
+      depth -= 1
+    }
+    p += 1
+  }
+  if p == i or depth != 0 { return None }
+  Some((i, p, p))
+}
+
+// The position of the quote or parenthesis that ends the title starting at `i`.
+pub fn title_end(cs: List[Int], i: Int) -> Option[Int] {
+  let open = at(cs, i: i)
+  if open != 34 and open != 39 and open != 40 { return None }
+  let close = if open == 40 { 41 } else { open }
+  var p = i + 1
+  while p < cs.len() {
+    let c = cs[p]
+    if c == close { return Some(p) }
+    if open == 40 and c == 40 { return None }
+    p += if c == 92 and is_punct(at(cs, i: p + 1)) { 2 } else { 1 }
+  }
+  None
+}
+
+// The normalised form of a link label: case folded, white space collapsed.
+pub fn label_key(label: String) -> String = label.words().join(" ").to_lower().to_upper()
+
+// The position of the `]` that closes a label starting at `[`.
+pub fn label_end(cs: List[Int], i: Int) -> Option[Int] {
+  if at(cs, i: i) != 91 { return None }
+  var p = i + 1
+  while p < cs.len() and p - i <= 1000 {
+    let c = cs[p]
+    if c == 93 { return Some(p) }
+    if c == 91 { return None }
+    p += if c == 92 and is_punct(at(cs, i: p + 1)) { 2 } else { 1 }
+  }
+  None
+}
+
+fn scheme_end(cs: List[Int], i: Int) -> Option[Int] {
+  if not is_alpha(at(cs, i: i)) { return None }
+  var p = i + 1
+  while p - i <= 32 and (is_alnum(at(cs, i: p)) or at(cs, i: p) == 43 or at(cs, i: p) == 46 or at(
+    cs,
+    i: p,
+  ) == 45) {
+    p += 1
+  }
+  if p - i < 2 or p - i > 32 or at(cs, i: p) != 58 { return None }
+  Some(p)
+}
+
+// Whether a link may point there: relative, or one of a few harmless schemes.
+fn safe_url(url: String) -> Bool {
+  let cs = url.codes().filter(fn(c) => c > 32 and c != 127)
+  var i = 0
+  while i < cs.len() and cs[i] != 58 and cs[i] != 47 and cs[i] != 63 and cs[i] != 35 {
+    i += 1
+  }
+  if i >= cs.len() or cs[i] != 58 { return true }
+  let scheme = String.from_codes(cs.slice(0, i)).to_lower()
+  ["http", "https", "mailto", "ftp", "ftps", "tel", "sms", "xmpp", "irc", "ircs"].contains(scheme)
+}
+
+fn hex_digit(d: Int) -> Int = if d < 10 { 48 + d } else { 55 + d }
+
+// Percent-encode what may not stand in a URL.
+pub fn encode_url(url: String) -> String {
+  var out: List[Int] = []
+  let bytes = Bytes.from_text(url)
+  for b in bytes {
+    if is_alnum(b) or b >= 33 and b < 127 and "-_.!~*'();/?:@&=+$,#%".contains(b.to_char()) {
+      out.push(b)
+    } else {
+      out.push(37)
+      out.push(hex_digit(b.shift_right(4)))
+      out.push(hex_digit(b.bit_and(15)))
+    }
+  }
+  String.from_codes(out)
+}
+
+pub fn escape_html(s: String) -> String {
+  var parts: List[String] = []
+  var run: List[Int] = []
+  for c in s.codes() {
+    let entity = if c == 38 {
+      "&amp;"
+    } else if c == 60 {
+      "&lt;"
+    } else if c == 62 {
+      "&gt;"
+    } else if c == 34 {
+      "&quot;"
+    } else {
+      ""
+    }
+    if entity == "" {
+      run.push(if c == 0 { 65533 } else { c })
+    } else {
+      parts.push(String.from_codes(run))
+      parts.push(entity)
+      run = []
+    }
+  }
+  parts.push(String.from_codes(run))
+  parts.join("")
+}
+
+// The `href` or `src` of a destination, empty when it is not allowed.
+fn link_target(cx: MdContext, url: String) -> String {
+  if not cx.unsafe_links and not safe_url(url) { return "" }
+  escape_html(encode_url(url))
+}
+
+// ---- autolinks and raw HTML ----
+
+fn email_end(cs: List[Int], i: Int) -> Option[Int] {
+  var p = i
+  while is_alnum(at(cs, i: p)) or at(cs, i: p) > 0 and ".!#$%&'*+/=?^_`{|}~-".contains(
+    at(cs, i: p).to_char(),
+  ) {
+    p += 1
+  }
+  if p == i or at(cs, i: p) != 64 { return None }
+  p += 1
+  while true {
+    let start = p
+    while is_alnum(at(cs, i: p)) or at(cs, i: p) == 45 {
+      p += 1
+    }
+    if p == start or p - start > 63 or cs[start] == 45 or cs[p - 1] == 45 { return None }
+    if at(cs, i: p) != 46 { break }
+    p += 1
+  }
+  if at(cs, i: p) != 62 { return None }
+  Some(p)
+}
+
+// `<scheme:..>` or `<name@host>` at `i`.
+fn autolink(cs: List[Int], i: Int) -> Option[(String, String, Int)] {
+  match scheme_end(cs, i: i + 1) {
+    Some(colon) => {
+      var p = colon + 1
+      while at(cs, i: p) > 32 and at(cs, i: p) != 60 and at(cs, i: p) != 62 and at(cs, i: p) != 127 {
+        p += 1
+      }
+      if at(cs, i: p) == 62 {
+        let url = text_of(cs, lo: i + 1, hi: p)
+        return Some((url, url, p + 1))
+      }
+    }
+    None => ()
+  }
+  match email_end(cs, i: i + 1) {
+    Some(end) => {
+      let address = text_of(cs, lo: i + 1, hi: end)
+      Some(("mailto:" + address, address, end + 1))
+    }
+    None => None
+  }
+}
+
+fn starts(cs: List[Int], i: Int, word: String) -> Bool {
+  var p = i
+  for c in word.codes() {
+    if at(cs, i: p) != c { return false }
+    p += 1
+  }
+  true
+}
+
+// The position after `closer` found from `i`, remembering where it does not occur.
+fn find_after(inout s: Scan, i: Int, closer: String) -> Option[Int] {
+  match s.missing.get(closer) {
+    Some(m) => { if i >= m { return None } }
+    None => ()
+  }
+  let first = closer.codes()[0]
+  var p = i
+  while p < s.cs.len() {
+    if s.cs[p] == first and starts(s.cs, i: p, word: closer) { return Some(p + closer.len()) }
+    p += 1
+  }
+  s.missing[closer] = i
+  None
+}
+
+fn tag_name_end(cs: List[Int], i: Int) -> Option[Int] {
+  if not is_alpha(at(cs, i: i)) { return None }
+  var p = i + 1
+  while is_alnum(at(cs, i: p)) or at(cs, i: p) == 45 {
+    p += 1
+  }
+  Some(p)
+}
+
+// An open or closing tag at `i`: the position after it.
+pub fn tag_end(cs: List[Int], i: Int) -> Option[Int] {
+  if at(cs, i: i) != 60 { return None }
+  if at(cs, i: i + 1) == 47 {
+    var p = tag_name_end(cs, i: i + 2)?
+    p = skip_space(cs, i: p)
+    if at(cs, i: p) == 62 { return Some(p + 1) }
+    return None
+  }
+  var p = tag_name_end(cs, i: i + 1)?
+  while true {
+    let q = skip_space(cs, i: p)
+    let c = at(cs, i: q)
+    if c == 62 { return Some(q + 1) }
+    if c == 47 {
+      if at(cs, i: q + 1) == 62 { return Some(q + 2) }
+      return None
+    }
+    if q == p or not (is_alpha(c) or c == 95 or c == 58) { return None }
+    p = q + 1
+    while is_alnum(at(cs, i: p)) or at(cs, i: p) == 95 or at(cs, i: p) == 46 or at(cs, i: p) == 58 or at(
+      cs,
+      i: p,
+    ) == 45 {
+      p += 1
+    }
+    var v = skip_space(cs, i: p)
+    if at(cs, i: v) != 61 { continue }
+    v = skip_space(cs, i: v + 1)
+    let quote = at(cs, i: v)
+    if quote == 34 or quote == 39 {
+      v += 1
+      while v < cs.len() and cs[v] != quote and v - i < 10000 {
+        v += 1
+      }
+      if at(cs, i: v) != quote { return None }
+      p = v + 1
+    } else {
+      let start = v
+      while at(cs, i: v) > 32 and at(cs, i: v) != 34 and at(cs, i: v) != 39 and at(cs, i: v) != 61 and at(
+        cs,
+        i: v,
+      ) != 60 and at(cs, i: v) != 62 and at(cs, i: v) != 96 {
+        v += 1
+      }
+      if v == start { return None }
+      p = v
+    }
+  }
+  None
+}
+
+fn html_end(inout s: Scan, i: Int) -> Option[Int] {
+  if starts(s.cs, i: i, word: "<!-->") { return Some(i + 5) }
+  if starts(s.cs, i: i, word: "<!--->") { return Some(i + 6) }
+  if starts(s.cs, i: i, word: "<!--") { return find_after(inout s, i: i + 4, closer: "-->") }
+  if starts(s.cs, i: i, word: "<![CDATA[") { return find_after(inout s, i: i + 9, closer: "]]>") }
+  if starts(s.cs, i: i, word: "<?") { return find_after(inout s, i: i + 2, closer: "?>") }
+  if starts(s.cs, i: i, word: "<!") and is_alpha(at(s.cs, i: i + 2)) {
+    return find_after(inout s, i: i + 2, closer: ">")
+  }
+  tag_end(s.cs, i: i)
+}
+
+// ---- the scan ----
+
+fn flush(inout s: Scan) -> Unit {
+  if not s.text.is_empty() {
+    s.nodes.push(Plain(s: String.from_codes(s.text)))
+    s.text = []
+  }
+}
+
+fn emit(inout s: Scan, node: Inline) -> Unit {
+  flush(inout s)
+  s.nodes.push(node)
+}
+
+fn code_span(inout s: Scan) -> Unit {
+  let start = s.pos
+  while at(s.cs, i: s.pos) == 96 {
+    s.pos += 1
+  }
+  let n = s.pos - start
+  let runs = s.ticks.get(n).or([])
+  let next = match runs.binary_search(s.pos) {
+    Ok(k) => runs.get(k)
+    Err(k) => runs.get(k)
+  }
+  match next {
+    None => {
+      for _ in 0..<n {
+        s.text.push(96)
+      }
+    }
+    Some(end) => {
+      var body = s.cs.slice(s.pos, end)
+      body = body.map(fn(c) => if c == 10 { 32 } else { c })
+      if body.len() > 1 and body[0] == 32 and body[body.len() - 1] == 32 and body.any(
+        fn(c) => c != 32,
+      ) {
+        body = body.slice(1, body.len() - 1)
+      }
+      emit(inout s, node: Tag(s: "<code>"))
+      s.nodes.push(Plain(s: String.from_codes(body)))
+      s.nodes.push(Tag(s: "</code>"))
+      s.pos = end + n
+    }
+  }
+}
+
+fn delimiter(inout s: Scan, char: Int) -> Unit {
+  let start = s.pos
+  while at(s.cs, i: s.pos) == char {
+    s.pos += 1
+  }
+  let n = s.pos - start
+  let before = at(s.cs, i: start - 1)
+  let after = at(s.cs, i: s.pos)
+  let left = not unicode_space(after) and (not unicode_punct(after) or unicode_space(before) or unicode_punct(
+    before,
+  ))
+  let right = not unicode_space(before) and (not unicode_punct(before) or unicode_space(after) or unicode_punct(
+    after,
+  ))
+  var can_open = left
+  var can_close = right
+  if char == 95 {
+    can_open = left and (not right or unicode_punct(before))
+    can_close = right and (not left or unicode_punct(after))
+  }
+  // Only runs of one or two tildes strike through.
+  if char == 126 and n > 2 {
+    can_open = false
+    can_close = false
+  }
+  emit(inout s, node: Run(char: char, count: n, closes: [], opens: []))
+  if can_open or can_close {
+    let id = s.delims.len()
+    s.delims.push(
+      Delim(
+        node: s.nodes.len() - 1,
+        char: char,
+        count: n,
+        length: n,
+        can_open: can_open,
+        can_close: can_close,
+        prev: s.top,
+        next: -1,
+      ),
+    )
+    if s.top >= 0 { s.delims[s.top].next = id }
+    s.top = id
+  }
+}
+
+fn unlink(inout s: Scan, id: Int) -> Unit {
+  let prev = s.delims[id].prev
+  let next = s.delims[id].next
+  if prev >= 0 { s.delims[prev].next = next }
+  if next >= 0 { s.delims[next].prev = prev } else { s.top = prev }
+}
+
+fn add_tags(inout s: Scan, node: Int, tag: String, opening: Bool, used: Int) -> Unit {
+  match s.nodes[node] {
+    Run(char: c, count: n, closes: closes, opens: opens) => {
+      var a = closes
+      var b = opens
+      if opening { b.push(tag) } else { a.push(tag) }
+      s.nodes[node] = Run(char: c, count: n - used, closes: a, opens: b)
+    }
+    _ => ()
+  }
+}
+
+// Pair openers and closers above the delimiter `bottom` and drop them all.
+fn emphasis(inout s: Scan, bottom: Int) -> Unit {
+  var closer = -1
+  var d = s.top
+  while d > bottom {
+    closer = d
+    d = s.delims[d].prev
+  }
+  // For each kind of closer, the delimiter below which no opener is left.
+  var floor: Map[(Int, Bool, Int), Int] = Map.empty()
+  while closer >= 0 {
+    let c = s.delims[closer]
+    if not c.can_close {
+      closer = c.next
+      continue
+    }
+    let key = (c.char, c.can_open, c.length % 3)
+    let low = floor.get(key).or(bottom)
+    var opener = c.prev
+    var found = false
+    while opener > low and opener > bottom {
+      let o = s.delims[opener]
+      if o.char == c.char and o.can_open {
+        let odd = c.char != 126 and (c.can_open or o.can_close) and (o.length + c.length) % 3 == 0 and not (o.length % 3 == 0 and c.length % 3 == 0)
+        let fits = c.char != 126 or o.count == c.count
+        if not odd and fits {
+          found = true
+          break
+        }
+      }
+      opener = o.prev
+    }
+    if not found {
+      floor[key] = c.prev
+      if not c.can_open { unlink(inout s, id: closer) }
+      closer = c.next
+      continue
+    }
+    let o = s.delims[opener]
+    let used = if c.char == 126 { c.count } else if o.count >= 2 and c.count >= 2 { 2 } else { 1 }
+    let name = if c.char == 126 { "del" } else if used == 2 { "strong" } else { "em" }
+    add_tags(inout s, node: o.node, tag: "<${name}>", opening: true, used: used)
+    add_tags(inout s, node: c.node, tag: "</${name}>", opening: false, used: used)
+    // What lies between can no longer match.
+    var between = c.prev
+    while between > opener {
+      let prev = s.delims[between].prev
+      unlink(inout s, id: between)
+      between = prev
+    }
+    s.delims[opener].count -= used
+    s.delims[closer].count -= used
+    if s.delims[opener].count == 0 { unlink(inout s, id: opener) }
+    if s.delims[closer].count == 0 {
+      let next = s.delims[closer].next
+      unlink(inout s, id: closer)
+      closer = next
+    }
+  }
+  while s.top > bottom {
+    unlink(inout s, id: s.top)
+  }
+}
+
+// `(dest "title")` at `i`: the destination, the title and the position after it.
+fn inline_target(inout s: Scan, i: Int, table: Map[String, String]) -> Option[(String, String, Int)] {
+  if at(s.cs, i: i) != 40 { return None }
+  var p = skip_space(s.cs, i: i + 1)
+  var url = ""
+  var title = ""
+  if at(s.cs, i: p) != 41 {
+    let dest = destination(s.cs, i: p)?
+    url = unescape(s.cs, lo: dest.0, hi: dest.1, table: table)
+    let after = dest.2
+    p = skip_space(s.cs, i: after)
+    let q = at(s.cs, i: p)
+    if p > after and (q == 34 or q == 39 or q == 40) {
+      let closer = if q == 40 { ")" } else { q.to_char() }
+      let none = match s.missing.get("t" + closer) {
+        Some(m) => p >= m
+        None => false
+      }
+      if none { return None }
+      match title_end(s.cs, i: p) {
+        Some(end) => {
+          title = unescape(s.cs, lo: p + 1, hi: end, table: table)
+          p = skip_space(s.cs, i: end + 1)
+        }
+        None => {
+          if q != 40 { s.missing["t" + closer] = p }
+          return None
+        }
+      }
+    }
+  }
+  if at(s.cs, i: p) != 41 { return None }
+  Some((url, title, p + 1))
+}
+
+fn close_bracket(inout s: Scan, cx: MdContext, budget: Int) -> Int {
+  var left = budget
+  let close = s.pos
+  s.pos += 1
+  if s.brackets.is_empty() {
+    s.text.push(93)
+    return left
+  }
+  let b = s.brackets[s.brackets.len() - 1]
+  let index = s.brackets.len() - 1
+  if not b.image and index < s.no_links {
+    let _ = s.brackets.pop()
+    s.no_links = s.no_links.min(s.brackets.len())
+    s.text.push(93)
+    return left
+  }
+  var target = inline_target(inout s, i: s.pos, table: cx.entities)
+  if target.is_none() {
+    var label = ""
+    var after = s.pos
+    var explicit = false
+    match label_end(s.cs, i: s.pos) {
+      Some(end) => {
+        after = end + 1
+        if end > s.pos + 1 {
+          label = text_of(s.cs, lo: s.pos + 1, hi: end)
+          explicit = true
+        }
+      }
+      None => ()
+    }
+    if not explicit and not b.bracket_after and close - b.start <= 999 {
+      label = text_of(s.cs, lo: b.start, hi: close)
+    }
+    let key = label_key(label)
+    if key != "" {
+      match cx.refs.get(key) {
+        Some(r) => {
+          let cost = r.url.len() + r.title.len()
+          if cost <= left {
+            left -= cost
+            target = Some((r.url, r.title, after))
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  let _ = s.brackets.pop()
+  s.no_links = s.no_links.min(s.brackets.len())
+  match target {
+    None => s.text.push(93)
+    Some(found) => {
+      flush(inout s)
+      emphasis(inout s, bottom: b.delim)
+      let url = link_target(cx, url: found.0)
+      let title = if found.1 == "" { "" } else { " title=\"${escape_html(found.1)}\"" }
+      if b.image {
+        s.nodes[b.node] = ImageStart(url: url, title: title)
+        s.nodes.push(ImageEnd(title: title))
+      } else {
+        s.nodes[b.node] = Tag(s: "<a href=\"${url}\"${title}>")
+        s.nodes.push(Tag(s: "</a>"))
+        s.no_links = s.brackets.len()
+      }
+      s.pos = found.2
+    }
+  }
+  left
+}
+
+fn open_bracket(inout s: Scan, image: Bool) -> Unit {
+  emit(inout s, node: Plain(s: if image { "![" } else { "[" }))
+  s.pos += if image { 2 } else { 1 }
+  if not s.brackets.is_empty() { s.brackets[s.brackets.len() - 1].bracket_after = true }
+  s.brackets.push(
+    Bracket(node: s.nodes.len() - 1, image: image, start: s.pos, delim: s.top, bracket_after: false),
+  )
+}
+
+fn line_break(inout s: Scan) -> Unit {
+  var spaces = 0
+  while not s.text.is_empty() and s.text[s.text.len() - 1] == 32 {
+    let _ = s.text.pop()
+    spaces += 1
+  }
+  emit(inout s, node: LineBreak(hard: spaces >= 2))
+  s.pos += 1
+  while at(s.cs, i: s.pos) == 32 or at(s.cs, i: s.pos) == 9 {
+    s.pos += 1
+  }
+}
+
+fn backtick_runs(cs: List[Int]) -> Map[Int, List[Int]] {
+  var runs: Map[Int, List[Int]] = Map.empty()
+  var i = 0
+  while i < cs.len() {
+    if cs[i] != 96 {
+      i += 1
+      continue
+    }
+    let start = i
+    while i < cs.len() and cs[i] == 96 {
+      i += 1
+    }
+    var list = runs.get(i - start).or([])
+    let _ = runs.remove(i - start)
+    list.push(start)
+    runs[i - start] = list
+  }
+  runs
+}
+
+// The inline nodes of the text of a paragraph, heading or cell.
+pub fn parse_inline(text: String, inout cx: MdContext) -> List[Inline] {
+  let cs = text.codes()
+  var s = Scan(
+    cs: cs,
+    pos: 0,
+    nodes: [],
+    text: [],
+    delims: [],
+    top: -1,
+    brackets: [],
+    no_links: 0,
+    ticks: backtick_runs(cs),
+    missing: Map.empty(),
+  )
+  while s.pos < s.cs.len() {
+    let c = s.cs[s.pos]
+    if c == 10 {
+      line_break(inout s)
+    } else if c == 92 {
+      let n = at(s.cs, i: s.pos + 1)
+      if n == 10 {
+        emit(inout s, node: LineBreak(hard: true))
+        s.pos += 2
+        while at(s.cs, i: s.pos) == 32 {
+          s.pos += 1
+        }
+      } else if n >= 0 and is_punct(n) {
+        s.text.push(n)
+        s.pos += 2
+      } else {
+        s.text.push(92)
+        s.pos += 1
+      }
+    } else if c == 96 {
+      code_span(inout s)
+    } else if c == 42 or c == 95 or c == 126 and cx.strikethrough {
+      delimiter(inout s, char: c)
+    } else if c == 91 {
+      open_bracket(inout s, image: false)
+    } else if c == 33 and at(s.cs, i: s.pos + 1) == 91 {
+      open_bracket(inout s, image: true)
+    } else if c == 93 {
+      cx.budget = close_bracket(inout s, cx: cx, budget: cx.budget)
+    } else if c == 60 {
+      match autolink(s.cs, i: s.pos) {
+        Some(link) => {
+          emit(inout s, node: Tag(s: "<a href=\"${link_target(cx, url: link.0)}\">"))
+          s.nodes.push(Plain(s: link.1))
+          s.nodes.push(Tag(s: "</a>"))
+          s.pos = link.2
+        }
+        None => {
+          let end = if cx.raw_html { html_end(inout s, i: s.pos) } else { None }
+          match end {
+            Some(e) => {
+              emit(inout s, node: Raw(s: text_of(s.cs, lo: s.pos, hi: e)))
+              s.pos = e
+            }
+            None => {
+              s.text.push(60)
+              s.pos += 1
+            }
+          }
+        }
+      }
+    } else if c == 38 {
+      match entity(s.cs, i: s.pos, table: cx.entities) {
+        Some(found) => {
+          for x in found.0.codes() {
+            s.text.push(x)
+          }
+          s.pos = found.1
+        }
+        None => {
+          s.text.push(38)
+          s.pos += 1
+        }
+      }
+    } else {
+      s.text.push(c)
+      s.pos += 1
+    }
+  }
+  flush(inout s)
+  emphasis(inout s, bottom: -1)
+  s.nodes
+}
+
+pub fn render_inline(nodes: List[Inline], inout out: List[String]) -> Unit {
+  // How many images enclose the node: inside one only text is written, as its description.
+  var images = 0
+  for node in nodes {
+    match node {
+      Plain(s: t) => out.push(escape_html(t))
+      Tag(s: t) => { if images == 0 { out.push(t) } }
+      Raw(s: t) => out.push(if images == 0 { t } else { escape_html(t) })
+      LineBreak(hard: hard) => out.push(if hard and images == 0 { "<br />\n" } else { "\n" })
+      ImageStart(url: url, title: _) => {
+        if images == 0 { out.push("<img src=\"${url}\" alt=\"") }
+        images += 1
+      }
+      ImageEnd(title: title) => {
+        images -= 1
+        if images == 0 { out.push("\"${title} />") }
+      }
+      Run(char: c, count: n, closes: closes, opens: opens) => {
+        if images == 0 {
+          for t in closes {
+            out.push(t)
+          }
+        }
+        if n > 0 { out.push(c.to_char().repeat(n)) }
+        if images == 0 {
+          var i = opens.len() - 1
+          while i >= 0 {
+            out.push(opens[i])
+            i -= 1
+          }
+        }
+      }
+    }
+  }
+}

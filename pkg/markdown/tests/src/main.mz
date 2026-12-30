@@ -1,0 +1,317 @@
+// The tests of pkg/markdown: `mizan pkg lock pkg/markdown/tests && mizan run pkg/markdown/tests`.
+//
+// MIZAN_COMMONMARK_SPEC=<spec.json> also runs the examples of the CommonMark specification.
+// MIZAN_MARKDOWN_FILES=<folder> prints each file as HTML (to compare with another renderer) in
+// place of the tests. MIZAN_BENCH=1 reports speed and times hostile input.
+module main
+
+import check.{Checks}
+import markdown.html.{Markdown, MarkdownOptions}
+import std.json.{Json}
+import std.rand.{Rng}
+import std.path.{Path}
+import std.fs.{FsError}
+
+fn good(inout t: Checks, text: String, want: String) -> Unit {
+  t.eq(Markdown.to_html(text), want: want, what: Json.JsonStr(s: text).stringify())
+}
+
+fn blocks(inout t: Checks) -> Unit {
+  good(
+    inout t,
+    text: "# A *b* #\n\ntext\ntwo\n===\n***\n",
+    want: "<h1>A <em>b</em></h1>\n<h1>text\ntwo</h1>\n<hr />\n",
+  )
+  good(
+    inout t,
+    text: "> - a\n> - b\n\n1. c\n\n2. d\n",
+    want: "<blockquote>\n<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n</blockquote>\n<ol>\n<li>\n<p>c</p>\n</li>\n<li>\n<p>d</p>\n</li>\n</ol>\n",
+  )
+  good(
+    inout t,
+    text: "```rust x\n<a>\n```\n    code\n",
+    want: "<pre><code class=\"language-rust\">&lt;a&gt;\n</code></pre>\n<pre><code>code\n</code></pre>\n",
+  )
+}
+
+fn extensions(inout t: Checks) -> Unit {
+  good(
+    inout t,
+    text: "| a | b |\n|:--|--:|\n| 1 \\| 2 | *x* |\n| only |\n\nafter",
+    want: "<table>\n<thead>\n<tr>\n<th align=\"left\">a</th>\n<th align=\"right\">b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align=\"left\">1 | 2</td>\n<td align=\"right\"><em>x</em></td>\n</tr>\n<tr>\n<td align=\"left\">only</td>\n<td align=\"right\"></td>\n</tr>\n</tbody>\n</table>\n<p>after</p>\n",
+  )
+  good(
+    inout t,
+    text: "intro\na|b\n-|-\n",
+    want: "<p>intro</p>\n<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n</table>\n",
+  )
+  good(
+    inout t,
+    text: "~~gone~~ ~one~ ~~~no~~~ ~a~~\n",
+    want: "<p><del>gone</del> <del>one</del> ~~~no~~~ ~a~~</p>\n",
+  )
+  good(
+    inout t,
+    text: "- [ ] a\n- [x] b\n- [y] c\n",
+    want: "<ul>\n<li><input type=\"checkbox\" disabled=\"\" /> a</li>\n<li><input type=\"checkbox\" checked=\"\" disabled=\"\" /> b</li>\n<li>[y] c</li>\n</ul>\n",
+  )
+}
+
+fn safety(inout t: Checks) -> Unit {
+  good(
+    inout t,
+    text: "<script>alert(1)</script>\n\na <img src=x onerror=y> b",
+    want: "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>\n<p>a &lt;img src=x onerror=y&gt; b</p>\n",
+  )
+  for url in [
+    "javascript:alert(1)",
+    "JaVaScRiPt:alert(1)",
+    "&#106;avascript:alert(1)",
+    "javascript&colon;alert(1)",
+    "<java\tscript:alert(1)>",
+    "<  javascript:alert(1)>",
+    "vbscript:x",
+    "data:text/html,<b>",
+    "file:///etc/passwd",
+  ] {
+    for text in ["[a](${url})", "![a](${url})", "[a]\n\n[a]: ${url}\n", "<${url}>"] {
+      let html = Markdown.to_html(text).to_lower()
+      t.that(
+        not html.contains("=\"javascript:") and not html.contains("=\"vbscript:") and not html.contains(
+          "=\"data:",
+        ) and not html.contains("=\"file:") and not html.contains("=\"java\t"),
+        what: "${text} gives ${html}",
+      )
+    }
+  }
+  good(
+    inout t,
+    text: "[a](https://x.example/p?q=1&r=\"2\" 't\"<')",
+    want: "<p><a href=\"https://x.example/p?q=1&amp;r=%222%22\" title=\"t&quot;&lt;\">a</a></p>\n",
+  )
+  good(
+    inout t,
+    text: "[a](/rel#x:y) <me@example.org>",
+    want: "<p><a href=\"/rel#x:y\">a</a> <a href=\"mailto:me@example.org\">me@example.org</a></p>\n",
+  )
+  good(
+    inout t,
+    text: "```\"><script>\nx\n```",
+    want: "<pre><code class=\"language-&quot;&gt;&lt;script&gt;\">x\n</code></pre>\n",
+  )
+  good(
+    inout t,
+    text: "![a \"<b>\" *c* [d](e)](f.png)",
+    want: "<p><img src=\"f.png\" alt=\"a &quot;&lt;b&gt;&quot; c d\" /></p>\n",
+  )
+  // References cannot expand without bound.
+  let bomb = "[a]: http://x/" + "y".repeat(10000) + "\n\n" + "[a] ".repeat(2000)
+  t.that(Markdown.to_html(bomb).len() < 300000, what: "reference expansion")
+}
+
+// Inputs that make careless parsers quadratic or deep.
+fn size() -> Int = 30000
+
+fn hostile() -> List[(String, String)] {
+  let n = size()
+  var unclosed = "a"
+  for i in 1..<300 {
+    unclosed += "`".repeat(i) + " "
+  }
+  [
+    ("brackets", "[".repeat(n)),
+    ("closers", "]".repeat(n)),
+    ("nested links", "[".repeat(n) + "a" + "](u)".repeat(n)),
+    ("images", "![".repeat(n) + "a" + "](u)".repeat(n)),
+    ("links in brackets", "[".repeat(n) + "[a](b) ".repeat(n)),
+    ("stars", "*".repeat(n)),
+    ("openers", "*a ".repeat(n)),
+    ("closing", "a* ".repeat(n)),
+    ("mixed", "*a_ ".repeat(n) + "_a* ".repeat(n)),
+    ("three", "***a** ".repeat(n)),
+    ("emphasis", "*a **a ".repeat(n) + "a** a* ".repeat(n)),
+    ("underscores", "a_".repeat(n)),
+    ("tildes", "~~a ".repeat(n)),
+    ("backticks", unclosed + "`a ".repeat(n)),
+    ("angles", "<".repeat(n)),
+    ("tags", "<a ".repeat(n)),
+    ("comments", "a <!-- ".repeat(n)),
+    ("declarations", "a <?x <!X <![CDATA[ ".repeat(n / 3)),
+    ("quotes", "[a](b \"".repeat(n)),
+    ("angle destinations", "[a](<".repeat(n)),
+    ("parentheses", "[a](" + "(".repeat(n)),
+    ("block quotes", ">".repeat(n) + " a"),
+    ("deep lists", "- ".repeat(n) + "a"),
+    ("breaks", "* ".repeat(n)),
+    ("labels", "[a]: b \"".repeat(n)),
+    ("definitions", "[a]: u\n".repeat(n)),
+    ("table", "|a".repeat(100) + "\n" + "|-".repeat(100) + "\n" + "x\n".repeat(3000)),
+    ("entities", "&".repeat(n) + "&#".repeat(n)),
+    ("lines", "a\n".repeat(n)),
+    ("headings", "# ".repeat(n)),
+  ]
+}
+
+fn mutate(inout t: Checks, rounds: Int) -> Unit {
+  let seed = "# h\n\n> - [a](b \"c\") *d* **e** `f` ![g](h)\n>   1. <i>\n\n| j | k |\n|---|---|\n| l | m |\n\n[n]: <o> 'p'\n\n```q\nr\n```\n\ts\n~~t~~ &amp; \\* <u@v.w>  \n<div>\n- [x] y\n"
+  let bits = "#>-*_`~[]()<>!&|:;\"'\\\n \t1.a=/".chars()
+  var rng = Rng.seeded(3)
+  var total = 0
+  for i in 0..<rounds {
+    var cs = seed.chars()
+    let start = rng.int_in(0, cs.len() - 1)
+    cs = cs.slice(start, (start + rng.int_in(1, 120)).min(cs.len()))
+    for _ in 0..<rng.int_in(1, 12) {
+      cs.insert(rng.int_in(0, cs.len()), bits[rng.int_in(0, bits.len() - 1)])
+    }
+    let text = cs.join("")
+    let safe = Markdown.to_html(text)
+    total += safe.len() + Markdown.to_html_with(text, options: MarkdownOptions.commonmark()).len()
+    // With the default options every `<` in the output opens a tag of the renderer.
+    for piece in safe.split("<").skip(1) {
+      let known = [
+        "p",
+        "/p",
+        "h",
+        "/h",
+        "em",
+        "/em",
+        "strong",
+        "/strong",
+        "code",
+        "/code",
+        "pre",
+        "/pre",
+        "a ",
+        "/a",
+        "img ",
+        "br ",
+        "hr ",
+        "ul",
+        "/ul",
+        "ol",
+        "/ol",
+        "li",
+        "/li",
+        "blockquote",
+        "/blockquote",
+        "del",
+        "/del",
+        "table",
+        "/table",
+        "thead",
+        "/thead",
+        "tbody",
+        "/tbody",
+        "tr",
+        "/tr",
+        "td",
+        "/td",
+        "th",
+        "/th",
+        "input ",
+      ]
+      if not known.any(fn(k) => piece.starts_with(k)) {
+        t.that(false, what: "mutation ${i}: ${text} gives ${safe}")
+        break
+      }
+    }
+  }
+  t.that(total > 0, what: "output")
+}
+
+fn spec(sys: System, file: String) -> Unit {
+  let fs = sys.fs.read_only()
+  let text = match fs.read_text(Path.from(file)) {
+    Ok(text) => text
+    Err(e) => {
+      sys.out.print_line(e.message())
+      return
+    }
+  }
+  var total = 0
+  var passed = 0
+  var failed: List[String] = []
+  match Json.parse(text) {
+    Ok(j) => for case in j.as_list().or([]) {
+      let source = case.get("markdown").map(fn(v) => v.as_string().or("")).or("")
+      let want = case.get("html").map(fn(v) => v.as_string().or("")).or("")
+      let number = case.get("example").map(fn(v) => v.as_int().or(0)).or(0)
+      total += 1
+      if Markdown.to_html_with(source, options: MarkdownOptions.commonmark()) == want {
+        passed += 1
+      } else {
+        failed.push("${number}")
+      }
+    }
+    Err(e) => sys.out.print_line(e.message)
+  }
+  sys.out.print_line(
+    "commonmark: ${passed} of ${total} examples pass; failing: ${failed.join(" ")}",
+  )
+}
+
+fn files(sys: System, dir: String) -> Unit {
+  let fs = sys.fs.read_only().under(Path.from(dir))
+  match fs.list_dir(Path.from(".")) {
+    Ok(names) => for name in names {
+      match fs.read_text(Path.from(name)) {
+        Ok(text) => {
+          let options = MarkdownOptions.commonmark() with { tables: true, strikethrough: true }
+          let html = Json.JsonStr(s: Markdown.to_html_with(text, options: options)).stringify()
+          sys.out.print_line("${name} ${html}")
+        }
+        Err(_) => ()
+      }
+    }
+    Err(e) => sys.out.print_line(e.message())
+  }
+}
+
+fn bench(sys: System) -> Unit {
+  let part = "## Section\n\nSome *emphasised* and **strong** text with `code`, a [link](http://example.org/a?b=1) and\nmore words that go on for a while so that lines look like prose.\n\n- one\n- two with _more_\n\n> quoted text\n\n```\nfn main() {}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n"
+  let text = part.repeat(3000)
+  let start = sys.clock.ticks()
+  let html = Markdown.to_html(text)
+  let ms = sys.clock.ticks().sub(start).to_millis()
+  sys.out.print_line(
+    "rendered ${text.len()} bytes in ${ms} ms: ${text.len() / 1000 / ms.max(1)} MB/s",
+  )
+  var worst = 0
+  for case in hostile() {
+    let begin = sys.clock.ticks()
+    let out = Markdown.to_html(case.1)
+    let _ = Markdown.to_html_with(case.1, options: MarkdownOptions.commonmark())
+    let took = sys.clock.ticks().sub(begin).to_millis()
+    worst = worst.max(took)
+    if took > 200 { sys.out.print_line("slow: ${case.0}, ${case.1.len()} bytes, ${took} ms") }
+  }
+  sys.out.print_line("slowest hostile input: ${worst} ms")
+}
+
+fn main(sys: System) {
+  match sys.env.get("MIZAN_MARKDOWN_FILES") {
+    Some(dir) => {
+      files(sys, dir: dir)
+      return
+    }
+    None => ()
+  }
+  var t = Checks.new(sys.out)
+  blocks(inout t)
+  extensions(inout t)
+  safety(inout t)
+  for case in hostile() {
+    let out = Markdown.to_html(case.1)
+    t.that(out.len() < 40 * case.1.len() + 100000, what: "${case.0}: ${out.len()} bytes of output")
+  }
+  t.done("markdown")
+  var m = Checks.new(sys.out)
+  mutate(inout m, rounds: 4000)
+  m.done("mutations")
+  match sys.env.get("MIZAN_COMMONMARK_SPEC") {
+    Some(file) => spec(sys, file: file)
+    None => sys.out.print_line("commonmark: skipped, set MIZAN_COMMONMARK_SPEC to run it")
+  }
+  if sys.env.get("MIZAN_BENCH").is_some() { bench(sys) }
+}

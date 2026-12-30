@@ -1,0 +1,10 @@
+// Render untrusted Markdown: `mizan run pkg/markdown/example`.
+module main
+
+import markdown.html.{Markdown}
+
+fn main(sys: System) {
+  sys.out.print(
+    Markdown.to_html("# Hi\n\n- [x] ~~old~~ *new*\n- <script> and [bad](javascript:alert(1))\n"),
+  )
+}
