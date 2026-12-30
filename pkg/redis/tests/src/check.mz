@@ -23,5 +23,7 @@ impl Checks {
 
   pub fn done(self, section: String) -> Unit {
     self.out.print_line("${section}: ${self.passed} passed, ${self.failed} failed")
+    // A failed check must give a non-zero exit status.
+    assert self.failed == 0
   }
 }

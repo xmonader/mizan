@@ -9,6 +9,8 @@ import std.path.{Path}
 
 fn check(out: Out, name: String, ok: Bool) {
   out.print_line("${if ok { "ok  " } else { "FAIL" }} ${name}")
+  // A failed check must give a non-zero exit status.
+  assert ok
 }
 
 fn kind(old: Estimate, new: Estimate) -> String {

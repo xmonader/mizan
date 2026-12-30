@@ -89,6 +89,12 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      # Every package and example project, built with C and LLVM and run. It needs a release
+      # build (ignored by the step above) and `cc`; libmagic is optional.
+      - name: Packages and examples
+        if: runner.os != 'Windows'
+        run: cargo test --release -p mizan-cli --test pkgs -- --nocapture
+
   # The website's samples are run with the real `mizan`, including native, LLVM and wasm builds.
   site:
     name: site checks

@@ -117,7 +117,10 @@ fn checks(sys: System, magic: Magic) {
 
 fn main(sys: System) {
   match Magic.open(sys.foreign) {
-    Err(e) => sys.out.print_line(e.message())
+    Err(e) => {
+      sys.out.print_line(e.message())
+      sys.process.exit(1)
+    }
     Ok(magic) => {
       let names = sys.env.get("MAGIC_LIST")
       match names {
