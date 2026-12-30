@@ -2574,7 +2574,13 @@ static void mz_main_result(V r) {
 }
 
 #ifdef MZ_THREADS
-static void *mz_thread(void *p) { (void)p; mz_program(); return NULL; }
+static void *mz_thread(void *p) {
+    (void)p;
+    mz_program();
+    free(mz_ds.a);
+    mz_ds = (MzDS){0};
+    return NULL;
+}
 #endif
 #ifndef MZ_LIB
 int main(int argc, char **argv) {
