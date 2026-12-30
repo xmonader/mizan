@@ -1,0 +1,104 @@
+// Arguments are evaluated before a call takes the places it changes, so they may read them; the
+// order is the written one, also for indices in those places.
+// expect-output: [5, 5] [6, 4]
+// expect-output: arg
+// expect-output: key
+// expect-output: 4 [2, 1, 4, 3]
+// expect-output: receiver index
+// expect-output: argument
+// expect-output: first place
+// expect-output: middle arg
+// expect-output: last place
+// expect-output: drop [2, 1, 4, 3]
+record R {
+  xs: List[Int]
+  m: Map[String, Int]
+  log: List[String]
+}
+
+trait Add {
+  fn len(self) -> Int
+  fn add(inout self, n: Int)
+  fn twice(inout self) {
+    self.add(self.len())
+  }
+}
+
+impl Add for R {
+  fn len(self) -> Int = self.xs.len()
+  fn add(inout self, n: Int) {
+    self.xs.push(n)
+  }
+}
+
+resource record C {
+  xs: List[Int]
+  out: Out
+  drop {
+    out.print_line("drop ${xs}")
+  }
+}
+
+impl C {
+  fn size(self) -> Int = self.xs.len()
+  fn push(inout self, v: Int) {
+    self.xs.push(v)
+  }
+}
+
+fn put(inout xs: List[Int], n: Int) {
+  xs.push(n)
+}
+
+fn both(inout a: List[Int], i: Int, inout b: List[Int]) {
+  a.push(i + b.len())
+  b.push(i + a.len())
+}
+
+fn gen[T: Add](inout t: T) {
+  t.add(t.len())
+  t.twice()
+}
+
+fn note(out: Out, s: String, v: Int) -> Int {
+  out.print_line(s)
+  v
+}
+
+fn main(sys: System) {
+  var r = R(xs: [], m: Map.from([]), log: [])
+  gen(inout r)
+  var d: List[dyn Add] = [r]
+  d[0].add(d[0].len())
+  d[d.len() - 1].add(d[0].len())
+  var xs = [5]
+  var ys = [6]
+  both(inout xs, i: xs.len() + ys.len(), b: inout ys)
+  xs[xs.len() - 1] += xs.len()
+  sys.out.print_line("${xs} ${ys}")
+  var c = C(xs: [], out: sys.out)
+  c.push(c.size())
+  c.push(note(sys.out, s: "arg", v: c.size()))
+  c.xs[note(sys.out, s: "key", v: 0)] = c.size()
+  c.xs.push(c.xs[0] + c.xs.len())
+  let f = put
+  f(inout c.xs, c.size())
+  sys.out.print_line("${d[0].len()} ${c.xs}")
+  order(sys.out)
+}
+
+fn order(out: Out) {
+  var grid = [[1]]
+  var ns = [1]
+  grid[note(out, s: "receiver index", v: 0)].push(note(out, s: "argument", v: 0))
+  push_count(
+    inout grid[note(out, s: "first place", v: 0)],
+    n: note(out, s: "middle arg", v: 0),
+    count: inout ns[note(out, s: "last place", v: 0)],
+  )
+}
+
+fn push_count(inout x: List[Int], n: Int, inout count: Int) {
+  x.push(n)
+  count += 1
+}
