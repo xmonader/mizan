@@ -2,6 +2,8 @@
 module std.file
 
 import std.fs.{FsError}
+import std.path.{Path}
+import std.rand.{SecureRandom}
 
 pub resource record File {
   handle: FileHandle
@@ -73,4 +75,89 @@ impl File {
 
   // Closes the file now instead of at the end of its owner's scope.
   pub fn close(sink self) -> Unit {}
+
+  // Copies the contents and permissions of `from` to `to`, which is made or replaced, in
+  // blocks of 64 KiB. Fails when `to` is `from` under another name, or is locked.
+  pub fn copy(fs: Fs, from: Path, to: Path) -> Result[Unit, FsError] {
+    let source = File.open_read(fs.read_only(), path: from)?
+    if not source.try_lock_shared()? {
+      return Err(FsOther(path: "${from}", message: "the file is locked"))
+    }
+    let target = File.open_or_create(fs, path: to)?
+    if not target.try_lock()? {
+      return Err(FsOther(path: "${to}", message: "the file is locked, or is the source itself"))
+    }
+    // Before the data: a copy of a private file is never open to others.
+    fs.set_permissions(to, fs.permissions(from)?)?
+    target.set_len(0)?
+    var at = 0
+    while true {
+      let block = source.read_at(at, count: 65536)?
+      if block.is_empty() { break }
+      target.write_at(at, data: block)?
+      at += block.len()
+    }
+    Ok(())
+  }
+}
+
+fn tf_create(fs: Fs, path: Path) -> Result[Unit, FsError] {
+  let _ = File.create_new(fs, path: path)?
+  Ok(())
+}
+
+// A new empty file with a name of its own, readable by its owner only, and removed when its
+// owner goes away. `keep` it by renaming it before that.
+pub resource record TempFile {
+  fs: Fs
+  path: Path
+  drop {
+    let _ = fs.remove_file(path)
+  }
+}
+
+impl TempFile {
+  pub fn new(fs: Fs, dir: Path, random: SecureRandom) -> Result[TempFile, FsError] {
+    var path = dir.join("tmp-${random.token_hex(8)}")
+    var made = tf_create(fs, path: path)
+    var tries = 1
+    while made.is_err() and tries < 10 {
+      path = dir.join("tmp-${random.token_hex(8)}")
+      made = tf_create(fs, path: path)
+      tries += 1
+    }
+    made?
+    fs.set_permissions(path, 0o600)?
+    Ok(TempFile(fs: fs, path: path))
+  }
+
+  pub fn path(self) -> Path = self.path
+}
+
+// A new empty directory with a name of its own, open to its owner only, removed with all it
+// holds when its owner goes away.
+pub resource record TempDir {
+  fs: Fs
+  path: Path
+  drop {
+    let _ = fs.remove_dir_all(path)
+  }
+}
+
+impl TempDir {
+  pub fn new(fs: Fs, dir: Path, random: SecureRandom) -> Result[TempDir, FsError] {
+    var path = dir.join("tmp-${random.token_hex(8)}")
+    var made = fs.create_dir(path)
+    var tries = 1
+    while made.is_err() and tries < 10 {
+      path = dir.join("tmp-${random.token_hex(8)}")
+      made = fs.create_dir(path)
+      tries += 1
+    }
+    made?
+    fs.set_permissions(path, 0o700)?
+    Ok(TempDir(fs: fs, path: path))
+  }
+
+  pub fn path(self) -> Path = self.path
 }

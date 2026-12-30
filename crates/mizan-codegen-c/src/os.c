@@ -87,11 +87,11 @@ static int mz_s_cmp(const char *a, size_t an, const char *b, size_t bn) {
 enum { OK_CLOCK, OK_RNG, OK_ENV, OK_FS, OK_RANDOM, OK_FILE };
 /* A file of `Fs.fake()`: its contents, what of them `sync` has made durable, and its locks. The
  * store's mutex guards it; entries and open files count it. */
-typedef struct { int64_t rc; char *data; size_t len, cap; char *synced; size_t slen; int shared, excl; } MzIno;
+typedef struct { int64_t rc; char *data; size_t len, cap; char *synced; size_t slen; int shared, excl; int64_t mtime; int mode; } MzIno; /* mode: permissions + 1; 0: never set */
 /* A path of `Fs.fake()`: what it names now (`ino`, `dir`) and what it names after `crash`
  * (`dino`, `ddir`), which `sync_dir` sets. */
-typedef struct { char *k; size_t kn; uint64_t h; MzIno *ino, *dino; int dir, ddir; } MzEnt;
-typedef struct { int64_t rc; pthread_mutex_t mu; MzEnt **t; size_t cap, used; int64_t epoch; } MzStore;
+typedef struct { char *k; size_t kn; uint64_t h; MzIno *ino, *dino; int dir, ddir; int mode; } MzEnt;
+typedef struct { int64_t rc; pthread_mutex_t mu; MzEnt **t; size_t cap, used; int64_t epoch, ticks; } MzStore;
 typedef struct { MzS k, v; } MzPair;
 typedef struct MzOs {
     MzObj h;
@@ -719,7 +719,45 @@ static V mz_list_dir_at(const char *p, const MzS *shown) {
 }
 
 /* ----- the operations ----- */
-enum { FS_READ_TEXT, FS_READ_BYTES, FS_EXISTS, FS_LIST_DIR, FS_METADATA, FS_WRITE, FS_APPEND, FS_CREATE_DIR_ALL, FS_REMOVE_FILE, FS_RENAME };
+enum { FS_READ_TEXT, FS_READ_BYTES, FS_EXISTS, FS_LIST_DIR, FS_METADATA, FS_WRITE, FS_APPEND, FS_CREATE_DIR_ALL, FS_REMOVE_FILE, FS_RENAME,
+       FS_CREATE_DIR, FS_REMOVE_DIR, FS_REMOVE_DIR_ALL, FS_MODIFIED, FS_PERMISSIONS, FS_SET_PERMISSIONS };
+
+/* Remove the entry `name` of the directory `dir` and all below it, without following any
+ * symbolic link: every step is relative to a descriptor opened with O_NOFOLLOW. */
+static int mz_rm_tree(int dir, const char *name) {
+    int fd = openat(dir, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        /* a file or a link (ENOTDIR, or ELOOP for a link) */
+        if (errno != ENOTDIR && errno != ELOOP) return errno;
+        return unlinkat(dir, name, 0) ? errno : 0;
+    }
+    DIR *d = fdopendir(fd);
+    if (!d) { int e = errno; close(fd); return e; }
+    int e = 0;
+    struct dirent *x;
+    while (!e && (x = readdir(d)))
+        if (strcmp(x->d_name, ".") && strcmp(x->d_name, "..")) e = mz_rm_tree(fd, x->d_name);
+    closedir(d);
+    if (!e && unlinkat(dir, name, AT_REMOVEDIR)) e = errno;
+    return e;
+}
+static int mz_remove_dir_all(const char *p) {
+    struct stat st;
+    if (lstat(p, &st)) return errno;
+    if (S_ISLNK(st.st_mode)) return unlink(p) ? errno : 0;
+    if (!S_ISDIR(st.st_mode)) return ENOTDIR;
+    return mz_rm_tree(AT_FDCWD, p);
+}
+/* Whether the fake store has an entry below the key `k`; with `drop`, remove them all. */
+static int mz_fake_below(MzStore *s, const MzS *k, int drop) {
+    for (size_t i = 0; i < s->cap; i++) {
+        MzEnt *x = s->t[i];
+        if (!x || x->kn <= k->n || memcmp(x->k, k->p, k->n) || x->k[k->n] != '/' || (!x->ino && !x->dir)) continue;
+        if (!drop) return 1;
+        mz_ino_release(x->ino); x->ino = NULL; x->dir = 0; x->mode = 0;
+    }
+    return 0;
+}
 
 /* `Fs.fake()`: the operation `op` on the key `k`; `to` is rename's target key. */
 static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const MzS *to, const MzS *to_shown) {
@@ -765,6 +803,7 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
             e = mz_ent(s, k->p, k->n, 1);
             if (!e->ino) e->ino = mz_ino_new();
             if (op == FS_WRITE) e->ino->len = 0;
+            e->ino->mtime = ++s->ticks;
             size_t dn;
             const char *data = mz_file_data(a1, &dn);
             mz_ino_append(e->ino, data, dn);
@@ -782,6 +821,38 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
         out = bad ? mz_fs_err(OSD_EXISTS, p, NULL) : mz_ok(MZ_UNIT);
         break;
     }
+    case FS_CREATE_DIR:
+        if (!k->n || file || dir) out = mz_fs_err(OSD_EXISTS, p, NULL);
+        else if (!mz_parent_ok(s, k->p, k->n)) out = mz_fs_err(OSD_NOTFOUND, p, NULL);
+        else {
+            mz_ent(s, k->p, k->n, 1)->dir = 1;
+            out = mz_ok(MZ_UNIT);
+        }
+        break;
+    case FS_REMOVE_DIR:
+    case FS_REMOVE_DIR_ALL:
+        if (file) out = mz_fs_err(OSD_OTHER, p, "Not a directory (os error 20)");
+        else if (!dir) out = mz_fs_err(OSD_NOTFOUND, p, NULL);
+        else if (op == FS_REMOVE_DIR && mz_fake_below(s, k, 0)) out = mz_fs_err(OSD_OTHER, p, "Directory not empty (os error 39)");
+        else {
+            mz_fake_below(s, k, 1);
+            e->dir = 0; e->mode = 0;
+            out = mz_ok(MZ_UNIT);
+        }
+        break;
+    case FS_MODIFIED:
+    case FS_PERMISSIONS:
+    case FS_SET_PERMISSIONS:
+        if (file) {
+            if (op == FS_SET_PERMISSIONS) { f->mode = (int)a1.u.i + 1; out = mz_ok(MZ_UNIT); }
+            else if (op == FS_MODIFIED) out = mz_ok(mz_instant(f->mtime));
+            else out = mz_ok(mz_int(f->mode ? f->mode - 1 : 0644));
+        } else if (!k->n || dir) {
+            if (op == FS_SET_PERMISSIONS) { mz_ent(s, k->p, k->n, 1)->mode = (int)a1.u.i + 1; out = mz_ok(MZ_UNIT); }
+            else if (op == FS_MODIFIED) out = mz_ok(mz_instant(0));
+            else out = mz_ok(mz_int(e && e->mode ? e->mode - 1 : 0755));
+        } else out = mz_fs_err(OSD_NOTFOUND, p, NULL);
+        break;
     case FS_REMOVE_FILE:
         if (!file) out = mz_fs_err(OSD_NOTFOUND, p, NULL);
         else {
@@ -805,7 +876,9 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
     return out;
 }
 
-static V mz_fs_op(int op, V r, V a0, V a1) {
+static V mz_fs_op(int op, V r, V a0, V a1, const char *site) {
+    if (op == FS_SET_PERMISSIONS && (a1.u.i < 0 || a1.u.i > 07777))
+        mz_panicf(site, "set_permissions: %lld is not a mode in 0..=0o7777", (long long)a1.u.i);
     MzS p = mz_s_val(a0), t = {NULL, 0}, q = {NULL, 0}, t2 = {NULL, 0};
     MzStore *store = r.t == T_OS ? OSO(r)->store : NULL;
     V out;
@@ -814,6 +887,10 @@ static V mz_fs_op(int op, V r, V a0, V a1) {
         else out = mz_fs_err(OSD_ESCAPES, &p, NULL);
         free(p.p);
         return out;
+    }
+    if ((op == FS_REMOVE_DIR || op == FS_REMOVE_DIR_ALL) && r.t == T_OS && !mz_s_cmp(t.p, t.n, OSO(r)->root.p, OSO(r)->root.n)) {
+        out = mz_fs_err(OSD_OTHER, &p, "cannot remove the root of the file system");
+        goto done;
     }
     if (op == FS_RENAME) {
         q = mz_s_val(a1);
@@ -855,6 +932,24 @@ static V mz_fs_op(int op, V r, V a0, V a1) {
         e = mz_spill(t.p, op == FS_WRITE ? O_TRUNC : O_APPEND, data, dn);
         break;
     }
+    case FS_CREATE_DIR: e = mkdir(t.p, 0777) ? errno : 0; break;
+    case FS_REMOVE_DIR: e = rmdir(t.p) ? errno : 0; break;
+    case FS_REMOVE_DIR_ALL: e = mz_remove_dir_all(t.p); break;
+    case FS_MODIFIED: {
+        if (stat(t.p, &st)) { e = errno; break; }
+#ifdef __APPLE__
+        struct timespec at = st.st_mtimespec;
+#else
+        struct timespec at = st.st_mtim;
+#endif
+        out = mz_ok(mz_instant((int64_t)at.tv_sec * 1000 + at.tv_nsec / 1000000));
+        goto done;
+    }
+    case FS_PERMISSIONS:
+        if (stat(t.p, &st)) { e = errno; break; }
+        out = mz_ok(mz_int(st.st_mode & 07777));
+        goto done;
+    case FS_SET_PERMISSIONS: e = chmod(t.p, (mode_t)a1.u.i) ? errno : 0; break;
     case FS_CREATE_DIR_ALL: e = mz_mkdirs(t.p, t.n); break;
     case FS_REMOVE_FILE: e = unlink(t.p) ? errno : 0; break;
     default: e = rename(t.p, t2.p) ? errno : 0; break;
@@ -865,7 +960,7 @@ done:
     return out;
 }
 #define MZ_FS(name, op) \
-    static V mz_b_##name(V r, V a0, V a1, const char *site) { (void)site; return mz_fs_op(op, r, a0, a1); }
+    static V mz_b_##name(V r, V a0, V a1, const char *site) { return mz_fs_op(op, r, a0, a1, site); }
 MZ_FS(fs_read_text, FS_READ_TEXT)
 MZ_FS(fs_read_bytes, FS_READ_BYTES)
 MZ_FS(fs_exists, FS_EXISTS)
@@ -878,11 +973,17 @@ MZ_FS(fs_append_bytes, FS_APPEND)
 MZ_FS(fs_create_dir_all, FS_CREATE_DIR_ALL)
 MZ_FS(fs_remove_file, FS_REMOVE_FILE)
 MZ_FS(fs_rename, FS_RENAME)
+MZ_FS(fs_create_dir, FS_CREATE_DIR)
+MZ_FS(fs_remove_dir, FS_REMOVE_DIR)
+MZ_FS(fs_remove_dir_all, FS_REMOVE_DIR_ALL)
+MZ_FS(fs_modified, FS_MODIFIED)
+MZ_FS(fs_permissions, FS_PERMISSIONS)
+MZ_FS(fs_set_permissions, FS_SET_PERMISSIONS)
 
 /* `read_text` on a `FsRead`: the unnarrowed one, or a narrowed or fake one. */
 BI(read_text) {
     UNUSED;
-    if (r.t == T_OS) return mz_fs_op(FS_READ_TEXT, r, a0, MZ_UNIT);
+    if (r.t == T_OS) return mz_fs_op(FS_READ_TEXT, r, a0, MZ_UNIT, "");
     if (!(r.t == T_CAP && r.u.i == CAP_FSREAD)) mz_nomethod("read_text", r, site);
     MzS p = mz_s_val(a0);
     V out = mz_read_text_at(&p, &p);

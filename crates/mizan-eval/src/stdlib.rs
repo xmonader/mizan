@@ -30,6 +30,10 @@ pub(super) struct StdState {
 struct Store {
     files: BTreeMap<String, Inode>,
     dirs: BTreeSet<String>,
+    /// Permissions of the directories that `set_permissions` changed.
+    dir_modes: BTreeMap<String, i64>,
+    /// Counts writes: the modification time of a fake file, in milliseconds.
+    ticks: i64,
     /// What `files` and `dirs` are after `crash`: `sync_dir` sets them.
     durable_files: BTreeMap<String, Inode>,
     durable_dirs: BTreeSet<String>,
@@ -636,6 +640,21 @@ impl<'a> Interp<'a> {
             self.std.borrow_mut().roots.push(entry);
             return Ok(Value::Cap(Cap::FsAt { write, id: self.std.borrow().roots.len() - 1 }));
         }
+        if m == "fs_set_permissions" && !matches!(a1, Value::Int(0..=0o7777)) {
+            return self.panic(span, format!("set_permissions: {} is not a mode in 0..=0o7777", show(a1, false)));
+        }
+        if matches!(m, "fs_remove_dir" | "fs_remove_dir_all") {
+            if let Cap::FsAt { id, .. } = c {
+                let root = &self.std.borrow().roots[id].1;
+                let is_root = match &t {
+                    Target::Real(pb) => pb.as_os_str() == root.as_str(),
+                    Target::Fake(_, k) => k == root,
+                };
+                if is_root {
+                    return Ok(fs_err("FsOther", &p, Some("cannot remove the root of the file system".into())));
+                }
+            }
+        }
         let t2 = if m == "fs_rename" {
             match self.fs_target(c, &str_of(a1)) {
                 Ok(t) => Some(t),
@@ -675,6 +694,54 @@ impl<'a> Interp<'a> {
                 "fs_append_text" | "fs_append_bytes" => {
                     use std::io::Write as _;
                     match std::fs::OpenOptions::new().append(true).create(true).open(&pb).and_then(|mut f| f.write_all(file_data(a1))) {
+                        Ok(()) => unit(),
+                        Err(e) => io_fs(&p, &e),
+                    }
+                }
+                "fs_create_dir" => match std::fs::create_dir(&pb) {
+                    Ok(()) => unit(),
+                    Err(e) => io_fs(&p, &e),
+                },
+                "fs_remove_dir" => match std::fs::remove_dir(&pb) {
+                    Ok(()) => unit(),
+                    Err(e) => io_fs(&p, &e),
+                },
+                // Removes a symbolic link, never what it names, at any depth.
+                "fs_remove_dir_all" => match std::fs::remove_dir_all(&pb) {
+                    Ok(()) => unit(),
+                    Err(e) => io_fs(&p, &e),
+                },
+                "fs_modified" => match std::fs::metadata(&pb).and_then(|md| md.modified()) {
+                    Ok(at) => {
+                        let nanos = match at.duration_since(std::time::UNIX_EPOCH) {
+                            Ok(d) => d.as_nanos() as i128,
+                            Err(e) => -(e.duration().as_nanos() as i128),
+                        };
+                        ok(rec("Instant", vec![("unix_millis", Value::Int(nanos.div_euclid(1_000_000) as i64))]))
+                    }
+                    Err(e) => io_fs(&p, &e),
+                },
+                "fs_permissions" => match std::fs::metadata(&pb) {
+                    Ok(md) => {
+                        #[cfg(unix)]
+                        let mode = i64::from(std::os::unix::fs::PermissionsExt::mode(&md.permissions()) & 0o7777);
+                        #[cfg(not(unix))]
+                        let mode = if md.permissions().readonly() { 0o444 } else { 0o644 };
+                        ok(Value::Int(mode))
+                    }
+                    Err(e) => io_fs(&p, &e),
+                },
+                "fs_set_permissions" => {
+                    let Value::Int(mode) = a1 else { return self.panic(span, "internal error: mode") };
+                    #[cfg(unix)]
+                    let r = std::fs::set_permissions(&pb, std::os::unix::fs::PermissionsExt::from_mode(*mode as u32));
+                    #[cfg(not(unix))]
+                    let r = std::fs::metadata(&pb).and_then(|md| {
+                        let mut perm = md.permissions();
+                        perm.set_readonly(mode & 0o200 == 0);
+                        std::fs::set_permissions(&pb, perm)
+                    });
+                    match r {
                         Ok(()) => unit(),
                         Err(e) => io_fs(&p, &e),
                     }
@@ -739,7 +806,9 @@ impl<'a> Interp<'a> {
                         } else if k.is_empty() || st.dirs.contains(&k) {
                             fs_err("FsOther", &p, Some("is a directory".into()))
                         } else {
+                            st.ticks += 1;
                             let mut i = st.files.entry(k).or_default().borrow_mut();
+                            i.mtime = st.ticks;
                             let f = &mut i.data;
                             if m.starts_with("fs_write") {
                                 f.clear();
@@ -766,6 +835,58 @@ impl<'a> Interp<'a> {
                             fs_err("FsExists", &p, None)
                         } else {
                             unit()
+                        }
+                    }
+                    "fs_create_dir" => {
+                        if k.is_empty() || st.dirs.contains(&k) || st.files.contains_key(&k) {
+                            fs_err("FsExists", &p, None)
+                        } else if !parent_ok(st, &k) {
+                            fs_err("FsNotFound", &p, None)
+                        } else {
+                            st.dirs.insert(k);
+                            unit()
+                        }
+                    }
+                    "fs_remove_dir" | "fs_remove_dir_all" => {
+                        let pre = format!("{k}/");
+                        if st.files.contains_key(&k) {
+                            fs_err("FsOther", &p, Some("Not a directory (os error 20)".into()))
+                        } else if !st.dirs.contains(&k) {
+                            fs_err("FsNotFound", &p, None)
+                        } else if m == "fs_remove_dir" && st.files.keys().chain(st.dirs.iter()).any(|x| x.starts_with(&pre)) {
+                            fs_err("FsOther", &p, Some("Directory not empty (os error 39)".into()))
+                        } else {
+                            st.files.retain(|x, _| !x.starts_with(&pre));
+                            st.dirs.retain(|x| x != &k && !x.starts_with(&pre));
+                            st.dir_modes.retain(|x, _| x != &k && !x.starts_with(&pre));
+                            unit()
+                        }
+                    }
+                    "fs_modified" | "fs_permissions" | "fs_set_permissions" => {
+                        let new = if let Value::Int(n) = a1 { *n } else { 0 };
+                        let time = m == "fs_modified";
+                        let at = |t: i64| ok(rec("Instant", vec![("unix_millis", Value::Int(t))]));
+                        if let Some(i) = st.files.get(&k) {
+                            let mut i = i.borrow_mut();
+                            match m {
+                                "fs_set_permissions" => {
+                                    i.mode = Some(new);
+                                    unit()
+                                }
+                                _ if time => at(i.mtime),
+                                _ => ok(Value::Int(i.mode.unwrap_or(0o644))),
+                            }
+                        } else if k.is_empty() || st.dirs.contains(&k) {
+                            match m {
+                                "fs_set_permissions" => {
+                                    st.dir_modes.insert(k, new);
+                                    unit()
+                                }
+                                _ if time => at(0),
+                                _ => ok(Value::Int(st.dir_modes.get(&k).copied().unwrap_or(0o755))),
+                            }
+                        } else {
+                            fs_err("FsNotFound", &p, None)
                         }
                     }
                     "fs_remove_file" => match st.files.remove(&k) {

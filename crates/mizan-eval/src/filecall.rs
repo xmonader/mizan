@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 pub(super) struct InodeData {
     pub(super) data: Vec<u8>,
     synced: Vec<u8>,
+    pub(super) mtime: i64,
+    /// Permissions, once `set_permissions` changed them.
+    pub(super) mode: Option<i64>,
     shared: usize,
     exclusive: bool,
 }
@@ -309,7 +312,20 @@ impl<'a> Interp<'a> {
                 _ => o.other("internal error: unknown file operation"),
             }
         });
-        r.unwrap_or_else(|e| e)
+        let r = r.unwrap_or_else(|e| e);
+        if matches!(m, "file_write_at" | "file_set_len") {
+            self.touch(id);
+        }
+        r
+    }
+
+    /// A fake file that was written gets the next modification time.
+    fn touch(&mut self, id: usize) {
+        let std = &mut *self.std.borrow_mut();
+        if let Some(Backing::Fake { store, inode, .. }) = std.open_files[id].as_ref().map(|o| &o.backing) {
+            std.stores[*store].ticks += 1;
+            inode.borrow_mut().mtime = std.stores[*store].ticks;
+        }
     }
 
     /// Nothing wakes a waiter for a lock, so it looks again, after 1 ms and then up to every

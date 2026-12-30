@@ -212,7 +212,7 @@ and contracts cannot use one (`M0501`).
 | `Clock` (`sys.clock`, `Clock.fake(unix_ms)`) | `now() -> Instant`, `ticks() -> Duration` (monotonic), `sleep(d)`, `advance(d)` (fake clocks only; `sleep` on a fake clock advances it) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Rng` (`sys.rng` seeded from the time, `Rng.seeded(n)` deterministic PCG32; fast and predictable, **not for secrets**: use `SecureRandom`) | `int_in(lo, hi)` (inclusive, unbiased), `float()` in `[0, 1)`, `next_u32()`, `shuffled(xs)`, `choice(xs) -> Option[T]`; copies share one stream | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `SecureRandom` (`sys.random`; `SecureRandom.fake(seed)` is predictable, for tests) | `bytes(n) -> Bytes`, `int_in(lo, hi)` (inclusive, unbiased), `token_hex(n)` (`n` random bytes as `2n` hex digits); see below | interpreter; C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
-| `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text`, `read_bytes -> Bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `under(path)`; on `Fs` also `write_text`, `append_text`, `write_bytes(path, data: Bytes)`, `append_bytes`, `create_dir_all`, `remove_file`, `rename`, `sync_dir`, `read_only()`, and `crash()` on a fake; open files with [`std.file`](#stdfile-open-files-all-backends-but-wasm); errors are `FsError` | interpreter, C and LLVM backends on Unix (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
+| `Fs` / `FsRead` (`sys.fs`, `Fs.fake()` in memory) | `read_text`, `read_bytes -> Bytes`, `exists`, `list_dir` (sorted), `metadata -> FileInfo`, `modified -> Instant`, `permissions -> Int`, `under(path)`; on `Fs` also `write_text`, `append_text`, `write_bytes(path, data: Bytes)`, `append_bytes`, `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `remove_dir_all`, `rename`, `set_permissions`, `sync_dir`, `read_only()`, and `crash()` on a fake; open files with [`std.file`](#stdfile-open-files-all-backends-but-wasm); errors are `FsError` | interpreter, C and LLVM backends on Unix (`os.c`); wasm has only `read_text` on `sys.fs.read_only()` (`M1004` for the rest) |
 | `Env` (`sys.env`, `Env.fake(pairs)`) | `get(name) -> Option[String]`, `vars()` (sorted) | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
 | `Net` (`sys.net`) | `only(host)`, `only_port(p)`, `connect`, `listen`, `udp`, `tls_connect`, `tls_connect_with`, `tls_listen`; sockets and `std.http` are described in [net.md](net.md), TLS and HTTPS in [tls.md](tls.md) | interpreter, C and LLVM backends on Unix (`net.c`, `tls.c`); not wasm (`M1205`) |
 | `Process` (`sys.process`) | `run(cmd, args) -> Result[ProcessOutput, IoError]` (status, stdout, stderr), `exit(code)` | interpreter, C and LLVM backends on Unix (`os.c`); not wasm (`M1004`) |
@@ -278,6 +278,24 @@ Copies of a capability share its state (a generator's stream, a fake clock's tim
 system), also between tasks. `Process.run` uses no shell, gives the child an empty standard input,
 waits for both outputs to close, replaces invalid UTF-8 with U+FFFD, and reports a child ended by a
 signal as status `-1`.
+
+#### Directories, permissions, times
+
+- `create_dir(path)` makes one directory and fails with `FsExists` when the name is taken;
+  `create_dir_all` makes the missing parents too and accepts an existing directory.
+- `remove_dir(path)` removes an empty directory. `remove_dir_all(path)` removes a directory with all it
+  holds. It never follows a symbolic link: a link inside, or given as `path`, is removed itself and
+  what it names stays. Neither removes the root of a narrowed or fake file system.
+- `permissions(path)` is the Unix mode (`0o644`), and `set_permissions(path, mode)` changes it; a mode
+  outside `0..=0o7777` panics. `Fs.fake()` keeps modes but does not enforce them. On Windows (interpreter
+  only) a mode says no more than whether the file is read-only.
+- `modified(path)` is when the contents last changed. In `Fs.fake()` it counts writes instead of
+  telling the time (the first write is at 1 ms after 1970), and a directory is at 0.
+
+`std.file` has `File.copy(fs, from: a, to: b)`, which keeps the permissions and refuses to copy a file
+onto itself, and two resources that are removed when their owner goes away:
+`TempFile.new(fs, dir: d, random: sys.random)` and `TempDir.new(..)`, each with `path()`. The new name is
+random and made with an exclusive create, and only its owner may open it. Where `d` is, the caller says.
 
 ### `SecureRandom` and `Rng`
 

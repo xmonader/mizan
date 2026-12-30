@@ -1,0 +1,119 @@
+// Removing, copying, permissions, times and temporary files, in memory and on disk, and
+// `remove_dir_all` does not follow links. Works under target/.
+// expect-output: fake: create Ok(()) false Ok(()) false Err("exists") Err("not found")
+// expect-output: fake: remove_dir Err("Directory not empty (os error 39)") Ok(()) Err("not found") Err("Not a directory (os error 20)") true
+// expect-output: fake: mode Ok(420) Ok(()) Ok(384) Ok(()) Ok(448) true
+// expect-output: fake: copy Ok(()) Ok(true) Ok(384) true true Ok(("one", "one"))
+// expect-output: fake: temp true Ok("x") Ok(384) Ok(448) gone true true
+// expect-output: fake: remove_dir_all Ok(()) false Err("not found") Err("Not a directory (os error 20)") root Err("cannot remove the root of the file system")
+// expect-output: disk: create Ok(()) false Ok(()) false Err("exists") Err("not found")
+// expect-output: disk: remove_dir Err("Directory not empty (os error 39)") Ok(()) Err("not found") Err("Not a directory (os error 20)") true
+// expect-output: disk: mode Ok(true) Ok(()) Ok(384) Ok(()) Ok(448) true
+// expect-output: disk: copy Ok(()) Ok(true) Ok(384) true true Ok(("one", "one"))
+// expect-output: disk: temp true Ok("x") Ok(384) Ok(448) gone true true
+// expect-output: disk: remove_dir_all Ok(()) false Err("not found") Err("Not a directory (os error 20)") root Err("cannot remove the root of the file system")
+// expect-output: links: Err("path escapes the root") Ok(()) false Ok("kept") Ok(()) false Ok("kept")
+import std.file.{File, TempDir, TempFile}
+import std.fs.{Fs, Path, FsError}
+import std.process.{Process, ProcessOutput}
+import std.rand.{SecureRandom}
+import std.time.{Instant}
+
+fn p(s: String) -> Path = Path.from(s)
+
+fn why[T](r: Result[T, FsError]) -> Result[T, String] = r.map_err(
+  fn(e) => match e {
+    FsNotFound(..) => "not found"
+    FsExists(..) => "exists"
+    FsDenied(..) => "denied"
+    FsEscapes(..) => "path escapes the root"
+    FsOther(path: _, message: m) => m
+  },
+)
+
+fn make_temps(fs: Fs, random: SecureRandom) -> Result[(Path, Path, String), FsError] {
+  let file = TempFile.new(fs, dir: p(""), random: random)?
+  let dir = TempDir.new(fs, dir: p("d"), random: random)?
+  let _ = fs.write_text(file.path(), "x")?
+  let _ = fs.write_text(dir.path().join("inside"), "y")?
+  let seen = "${fs.exists(dir.path())} ${why(fs.read_text(file.path()))} ${why(fs.permissions(file.path()))} ${why(fs.permissions(dir.path()))}"
+  Ok((file.path(), dir.path(), seen))
+}
+
+fn run(out: Out, name: String, fs: Fs, random: SecureRandom, real: Bool) -> Unit {
+  let made = why(fs.create_dir(p("d")))
+  let before = fs.exists(p("d/e"))
+  let nested = why(fs.create_dir(p("d/e")))
+  out.print_line(
+    "${name}: create ${made} ${before} ${nested} ${fs.exists(p("x"))} ${why(fs.create_dir(p("d")))} ${why(fs.create_dir(p("no/x")))}",
+  )
+  let _ = fs.write_text(p("d/e/f"), "one")
+  let full = why(fs.remove_dir(p("d/e")))
+  let _ = fs.create_dir(p("d/empty"))
+  let gone = why(fs.remove_dir(p("d/empty")))
+  out.print_line(
+    "${name}: remove_dir ${full} ${gone} ${why(fs.remove_dir(p("d/empty")))} ${why(fs.remove_dir(p("d/e/f")))} ${fs.exists(p("d/e/f"))}",
+  )
+  // A new file's mode on disk depends on the umask.
+  let fresh = why(fs.permissions(p("d/e/f")))
+  let shown = if real { "${fresh.map(fn(m) => m.bit_and(0o600) == 0o600)}" } else { "${fresh}" }
+  let set = why(fs.set_permissions(p("d/e/f"), 0o600))
+  let now = why(fs.permissions(p("d/e/f")))
+  let set_dir = why(fs.set_permissions(p("d/e"), 0o700))
+  let first = fs.modified(p("d/e/f")).map(fn(t) => t.unix_millis)
+  let _ = fs.append_text(p("d/e/f"), "")
+  let later = fs.modified(p("d/e/f")).map(fn(t) => t.unix_millis)
+  let ordered = match (first, later) {
+    (Ok(a), Ok(b)) => a <= b and (not real or a > 1_700_000_000_000)
+    _ => false
+  }
+  out.print_line(
+    "${name}: mode ${shown} ${set} ${now} ${set_dir} ${why(fs.permissions(p("d/e")))} ${ordered}",
+  )
+  let _ = fs.write_text(p("copy"), "an older and longer text")
+  let copied = why(File.copy(fs, from: p("d/e/f"), to: p("copy")))
+  let onto_itself = File.copy(fs, from: p("copy"), to: p("copy")).is_err()
+  let same = fs.read_text(p("d/e/f")).and_then(
+    fn(a) => fs.read_text(p("copy")).map(fn(b) => (a, b)),
+  )
+  out.print_line(
+    "${name}: copy ${copied} ${why(fs.read_text(p("copy")).map(fn(t) => t == "one"))} ${why(fs.permissions(p("copy")))} ${onto_itself} ${File.copy(fs, from: p("none"), to: p("copy")).is_err()} ${why(same)}",
+  )
+  match make_temps(fs, random: random) {
+    Ok((file, dir, seen)) => out.print_line(
+      "${name}: temp ${seen} gone ${not fs.exists(file)} ${not fs.exists(dir)}",
+    )
+    Err(e) => out.print_line("${name}: temp ${e.message()}")
+  }
+  let all = why(fs.remove_dir_all(p("d")))
+  out.print_line(
+    "${name}: remove_dir_all ${all} ${fs.exists(p("d/e/f"))} ${why(fs.remove_dir_all(p("d")))} ${why(fs.remove_dir_all(p("copy")))} root ${why(fs.remove_dir_all(p("")))}",
+  )
+}
+
+fn main(sys: System) -> Unit {
+  let random = SecureRandom.fake(1)
+  run(sys.out, name: "fake", fs: Fs.fake(), random: random, real: false)
+  let dir = p("../../target/test_fs_manage_${sys.rng.int_in(0, 1000000000000)}")
+  let _ = sys.fs.create_dir_all(dir)
+  run(sys.out, name: "disk", fs: sys.fs.under(dir), random: sys.random, real: true)
+  // `tree/out` and `tree/sub/out` lead outside the tree, `way` leads to the tree.
+  let _ = sys.fs.create_dir_all(dir.join("outside"))
+  let _ = sys.fs.write_text(dir.join("outside/keep"), "kept")
+  let _ = sys.fs.create_dir_all(dir.join("root/tree/sub"))
+  let _ = sys.process.run("ln", ["-s", "../../outside", "${dir}/root/tree/out"])
+  let _ = sys.process.run("ln", ["-s", "../../../outside", "${dir}/root/tree/sub/out"])
+  let _ = sys.process.run("ln", ["-s", "tree", "${dir}/way"])
+  let root = sys.fs.under(dir.join("root"))
+  let through = why(root.remove_dir_all(p("tree/out")))
+  let all = why(root.remove_dir_all(p("tree")))
+  let kept = why(sys.fs.read_text(dir.join("outside/keep")))
+  // A link given by name is removed itself, not what it names.
+  let _ = sys.fs.create_dir_all(dir.join("tree"))
+  let _ = sys.fs.write_text(dir.join("tree/keep"), "kept")
+  let link = why(sys.fs.remove_dir_all(dir.join("way")))
+  sys.out.print_line(
+    "links: ${through} ${all} ${root.exists(p("tree"))} ${kept} ${link} ${sys.fs.exists(dir.join("way"))} ${why(sys.fs.read_text(dir.join("tree/keep")))}",
+  )
+  let _ = sys.fs.remove_dir_all(dir)
+}

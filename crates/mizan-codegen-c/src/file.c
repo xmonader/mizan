@@ -142,6 +142,7 @@ BI(file_write_at) {
         if (at + (int64_t)n > MZ_FAKE_MAX) out = mz_file_other(o, "file is too large");
         else {
             if (n) {
+                o->ino->mtime = ++o->store->ticks;
                 if ((size_t)at + n > o->ino->len) mz_ino_resize(o->ino, (size_t)at + n);
                 memcpy(o->ino->data + at, data, n);
             }
@@ -180,7 +181,7 @@ BI(file_set_len) {
     V out;
     if (o->ino) {
         if (n > MZ_FAKE_MAX) out = mz_file_other(o, "file is too large");
-        else { mz_ino_resize(o->ino, (size_t)n); out = mz_ok(MZ_UNIT); }
+        else { o->ino->mtime = ++o->store->ticks; mz_ino_resize(o->ino, (size_t)n); out = mz_ok(MZ_UNIT); }
     } else {
         int e;
         do e = ftruncate(o->fd, (off_t)n) ? errno : 0; while (e == EINTR);
