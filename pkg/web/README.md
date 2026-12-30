@@ -94,6 +94,8 @@ stop channel is up to the program.
 ## Static files (`web.static`)
 
 ```mizan
+module main
+
 import web.static.{StaticFiles}
 import std.http.{HttpRouter}
 import std.path.{Path}

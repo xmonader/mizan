@@ -219,6 +219,7 @@ type Small = Int where it >= 0 and it <= 1000
 
 fn apply(f: fn(Small) -> Int, x: Small) -> Int = f(x)   // opaque: only the result type is known
 
+@proved
 fn call7() -> Int = apply(fn(y: Small) => 100 / (y - 5), x: 7)   // M0902, counterexample y = 5
 ```
 

@@ -59,6 +59,8 @@ limit; no close frame is sent then.
 ## Client
 
 ```mizan
+module main
+
 import websocket.client.{WsClient}
 import websocket.error.{WsError}
 import websocket.socket.{WsMessage}
