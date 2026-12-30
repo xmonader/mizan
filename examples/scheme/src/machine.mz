@@ -1,0 +1,619 @@
+// The evaluator: a machine with an explicit continuation. A call never recurses in Mizan, so
+// tail calls cost nothing, deep recursion is only memory, and `call/cc` is a copy of a
+// reference to the continuation.
+module machine
+
+import types.{Promise, Capture, Closure, Frame, Kont, Node, Pair, Prim, Saved, SchemeError, Value, Winder}
+import world.{World}
+import prims.{apply_prim}
+import print.{show}
+import reader.{Datum, MAX_NESTING}
+import expand.{expand_toplevel}
+import compile.{convert}
+import collect.{collect}
+
+// Comparing with `==` would build the value compared against.
+fn is_false(v: Value) -> Bool = match v {
+  VBool(b: b) => not b
+  _ => false
+}
+
+// The registers of the machine.
+pub record Registers {
+  env: List[Value]
+  // The closure being run, or -1 at top level.
+  clo: Int
+  kont: Kont
+  winders: Winder
+  serial: Int
+}
+
+enum Step {
+  Evaluate(node: Node)
+  Give(value: Value)
+  Apply(procedure: Value, args: List[Value], at: Int)
+}
+
+pub enum Stop {
+  Halted(error: SchemeError)
+  Exited(status: Int)
+}
+
+const MAX_FRAMES: Int = 1_000_000
+
+// Live objects and continuation frames beyond which a program is stopped.
+const MAX_LIVE: Int = 4_000_000
+
+fn fail_memory[T]() -> Result[T, Stop] = trap("out of memory", at: 0)
+
+fn trap[T](message: String, at: Int) -> Result[T, Stop] = Err(
+  Halted(error: SchemeError(message: message, at: at)),
+)
+
+fn located[T](r: Result[T, SchemeError], at: Int) -> Result[T, Stop] = match r {
+  Ok(v) => Ok(v)
+  Err(e) => trap(e.message, at: if e.at == 0 { at } else { e.at })
+}
+
+fn push(inout r: Registers, frame: Frame, at: Int) -> Result[Unit, Stop] {
+  let depth = match r.kont {
+    KDone => 1
+    KPush(frame: _, serial: _, depth: d, next: _) => d + 1
+  }
+  if depth > MAX_FRAMES { return trap("recursion is too deep", at: at) }
+  r.serial += 1
+  r.kont = KPush(frame: frame, serial: r.serial, depth: depth, next: r.kont)
+  Ok(())
+}
+
+fn free_value(w: World, r: Registers, slot: Int) -> Value = w.heap.closures.items[r.clo].free[slot]
+
+fn cell_value(w: World, v: Value, sym: Int, at: Int) -> Result[Value, Stop] {
+  match v {
+    VCell(cell: cell) => {
+      let x = w.heap.cells.items[cell]
+      match x {
+        VUndefined => trap("`${w.syms.names[sym]}` is used before it has a value", at: at)
+        _ => Ok(x)
+      }
+    }
+    _ => trap("internal error: not a cell", at: at)
+  }
+}
+
+fn global_value(w: World, g: Int, at: Int) -> Result[Value, Stop] {
+  let x = w.globals[g]
+  match x {
+    VUndefined => trap("unbound variable: ${w.syms.names[w.global_syms[g]]}", at: at)
+    _ => Ok(x)
+  }
+}
+
+// Whether the globals that a built-in call was compiled against still hold those built-ins.
+fn still_builtin(w: World, n: Node) -> Bool {
+  match n {
+    NPrim(global: g, op: op, args: args, items: _, at: _) => {
+      // Until a global that held a built-in is assigned, every compiled call still holds.
+      if not w.rebound { return true }
+      if g >= 0 {
+        match w.globals[g] {
+          VPrim(op: now, index: index) => if now != op or not w.accepts(index, count: args.len()) {
+            return false
+          }
+          _ => return false
+        }
+      }
+      for a in args {
+        if not still_builtin(w, n: a) { return false }
+      }
+      true
+    }
+    _ => true
+  }
+}
+
+// Whether `n` can be evaluated here and now, without pushing a continuation.
+fn is_direct(w: World, n: Node) -> Bool {
+  match n {
+    NConst(value: _) => true
+    NLocal(slot: _) => true
+    NFree(slot: _) => true
+    NLocalBox(slot: _, sym: _, at: _) => true
+    NFreeBox(slot: _, sym: _, at: _) => true
+    NGlobal(global: _, at: _) => true
+    NPrim(global: _, op: _, args: _, items: _, at: _) => still_builtin(w, n: n)
+    _ => false
+  }
+}
+
+// Requires `is_direct`. The compiler bounds the depth of nested built-in calls.
+fn direct(inout w: World, r: Registers, n: Node) -> Result[Value, Stop] {
+  match n {
+    NLocal(slot: i) => Ok(r.env[i])
+    NConst(value: v) => Ok(v)
+    NPrim(global: _, op: op, args: args, items: _, at: at) => {
+      var values: List[Value] = []
+      for a in args {
+        values.push(direct(inout w, r: r, n: a)?)
+      }
+      located(apply_prim(inout w, op: op, args: values), at: at)
+    }
+    NGlobal(global: g, at: at) => global_value(w, g: g, at: at)
+    NFree(slot: i) => Ok(free_value(w, r: r, slot: i))
+    NLocalBox(slot: i, sym: s, at: at) => cell_value(w, v: r.env[i], sym: s, at: at)
+    NFreeBox(slot: i, sym: s, at: at) => cell_value(
+      w,
+      v: free_value(w, r: r, slot: i),
+      sym: s,
+      at: at,
+    )
+    _ => trap("internal error: not a direct expression", at: 0)
+  }
+}
+
+fn set_cell(inout w: World, cell: Value, value: Value) {
+  match cell {
+    VCell(cell: c) => { w.heap.cells.items[c] = value }
+    _ => ()
+  }
+}
+
+// Evaluates the items of a call from `done.len()` on; applies the procedure when all are in.
+fn call_from(inout w: World, inout r: Registers, items: List[Node], done: List[Value], at: Int) -> Result[Step, Stop] {
+  var values = done
+  while values.len() < items.len() {
+    let item = items[values.len()]
+    if not is_direct(w, n: item) {
+      push(
+        inout r,
+        frame: FCall(items: items, done: values, env: r.env, clo: r.clo, at: at),
+        at: at,
+      )?
+      return Ok(Evaluate(node: item))
+    }
+    values.push(direct(inout w, r: r, n: item)?)
+  }
+  let procedure = values[0]
+  Ok(Apply(procedure: procedure, args: values.skip(1), at: at))
+}
+
+fn bind_boxed(inout w: World, inout env: List[Value], value: Value, boxed: Bool) {
+  if boxed {
+    let c = w.heap.cell(value)
+    env.push(VCell(cell: c))
+  } else {
+    env.push(value)
+  }
+}
+
+fn let_from(
+  inout w: World,
+  inout r: Registers,
+  inits: List[Node],
+  done: List[Value],
+  boxed: List[Bool],
+  body: Node,
+) -> Result[Step, Stop] {
+  var values = done
+  while values.len() < inits.len() {
+    let item = inits[values.len()]
+    if not is_direct(w, n: item) {
+      push(
+        inout r,
+        frame: FLet(inits: inits, done: values, boxed: boxed, body: body, env: r.env, clo: r.clo),
+        at: 0,
+      )?
+      return Ok(Evaluate(node: item))
+    }
+    values.push(direct(inout w, r: r, n: item)?)
+  }
+  for (i, v) in values.enumerate() {
+    bind_boxed(inout w, env: inout r.env, value: v, boxed: boxed[i])
+  }
+  Ok(Evaluate(node: body))
+}
+
+fn evaluate(inout w: World, inout r: Registers, node: Node) -> Result[Step, Stop] {
+  match node {
+    NIf(cond: cond, then: then, other: other) => {
+      if is_direct(w, n: cond) {
+        let c = direct(inout w, r: r, n: cond)?
+        return Ok(Evaluate(node: if is_false(c) { other } else { then }))
+      }
+      push(inout r, frame: FIf(then: then, other: other, env: r.env, clo: r.clo), at: 0)?
+      Ok(Evaluate(node: cond))
+    }
+    NCall(items: items, at: at) => call_from(inout w, r: inout r, items: items, done: [], at: at)
+    NPrim(global: _, op: _, args: _, items: items, at: at) => {
+      if still_builtin(w, n: node) { return Ok(Give(value: direct(inout w, r: r, n: node)?)) }
+      call_from(inout w, r: inout r, items: items, done: [], at: at)
+    }
+    NSeq(items: items) => {
+      push(inout r, frame: FSeq(items: items, pos: 1, env: r.env, clo: r.clo), at: 0)?
+      Ok(Evaluate(node: items[0]))
+    }
+    NLet(inits: inits, boxed: boxed, body: body) => let_from(
+      inout w,
+      r: inout r,
+      inits: inits,
+      done: [],
+      boxed: boxed,
+      body: body,
+    )
+    NLambda(lambda: id) => {
+      var free: List[Value] = []
+      for c in w.lambdas[id].captures {
+        match c {
+          FromLocal(slot: i) => free.push(r.env[i])
+          FromFree(slot: i) => free.push(free_value(w, r: r, slot: i))
+        }
+      }
+      w.heap.made += 1
+      Ok(Give(value: VClosure(cid: w.heap.closures.add(Closure(lambda: id, free: free)))))
+    }
+    NSetLocalBox(slot: i, value: value) => {
+      let cell = r.env[i]
+      match cell {
+        VCell(cell: c) => push(inout r, frame: FSetBox(cell: c), at: 0)?
+        _ => ()
+      }
+      Ok(Evaluate(node: value))
+    }
+    NSetFreeBox(slot: i, value: value) => {
+      match free_value(w, r: r, slot: i) {
+        VCell(cell: c) => push(inout r, frame: FSetBox(cell: c), at: 0)?
+        _ => ()
+      }
+      Ok(Evaluate(node: value))
+    }
+    NSetGlobal(global: g, value: value, define: define, at: at) => {
+      push(inout r, frame: FSetGlobal(global: g, define: define, at: at), at: at)?
+      Ok(Evaluate(node: value))
+    }
+    _ => Ok(Give(value: direct(inout w, r: r, n: node)?))
+  }
+}
+
+// Hands `value` to the frame on top of the continuation.
+fn resume(inout w: World, inout r: Registers, frame: Frame, value: Value) -> Result[Step, Stop] {
+  match frame {
+    FIf(then: then, other: other, env: env, clo: clo) => {
+      r.env = env
+      r.clo = clo
+      Ok(Evaluate(node: if is_false(value) { other } else { then }))
+    }
+    FCall(items: items, done: done, env: env, clo: clo, at: at) => {
+      r.env = env
+      r.clo = clo
+      var values = done
+      values.push(value)
+      call_from(inout w, r: inout r, items: items, done: values, at: at)
+    }
+    FSeq(items: items, pos: pos, env: env, clo: clo) => {
+      r.env = env
+      r.clo = clo
+      if pos + 1 < items.len() {
+        push(inout r, frame: FSeq(items: items, pos: pos + 1, env: env, clo: clo), at: 0)?
+      }
+      Ok(Evaluate(node: items[pos]))
+    }
+    FLet(inits: inits, done: done, boxed: boxed, body: body, env: env, clo: clo) => {
+      r.env = env
+      r.clo = clo
+      var values = done
+      values.push(value)
+      let_from(inout w, r: inout r, inits: inits, done: values, boxed: boxed, body: body)
+    }
+    FSetBox(cell: c) => {
+      w.heap.cells.items[c] = value
+      Ok(Give(value: VUnspec))
+    }
+    FSetGlobal(global: g, define: define, at: at) => {
+      if not define and w.globals[g] == VUndefined {
+        return trap("unbound variable: ${w.syms.names[w.global_syms[g]]}", at: at)
+      }
+      match w.globals[g] {
+        VPrim(op: _, index: _) => { w.rebound = true }
+        _ => ()
+      }
+      w.globals[g] = value
+      Ok(Give(value: VUnspec))
+    }
+    FConsume(consumer: consumer, at: at) => {
+      let args = match value {
+        VValues(items: items) => items
+        _ => [value]
+      }
+      Ok(Apply(procedure: consumer, args: args, at: at))
+    }
+    FWindBefore(before: before, thunk: thunk, after: after, at: at) => {
+      let outer = r.winders
+      let depth = winder_depth(outer) + 1
+      r.serial += 1
+      r.winders = WIn(before: before, after: after, id: r.serial, depth: depth, outer: outer)
+      push(inout r, frame: FWindBody(after: after, outer: outer, at: at), at: at)?
+      Ok(Apply(procedure: thunk, args: [], at: at))
+    }
+    FWindBody(after: after, outer: outer, at: at) => {
+      r.winders = outer
+      push(inout r, frame: FReturn(value: value), at: at)?
+      Ok(Apply(procedure: after, args: [], at: at))
+    }
+    FReturn(value: kept) => Ok(Give(value: kept))
+    FWindStep(thunk: thunk, winders: winders) => {
+      r.winders = winders
+      Ok(Apply(procedure: thunk, args: [], at: 0))
+    }
+    FThrow(value: thrown, target: target, winders: winders) => {
+      r.kont = target
+      r.winders = winders
+      Ok(Give(value: thrown))
+    }
+    FForce(rid: id) => {
+      let p = w.heap.promises.items[id]
+      // The thunk may have forced its own promise; the first value stays.
+      if p.done { return Ok(Give(value: p.value)) }
+      w.heap.promises.items[id] = Promise(done: true, value: value)
+      Ok(Give(value: value))
+    }
+  }
+}
+
+fn winder_depth(w: Winder) -> Int = match w {
+  WRoot => 0
+  WIn(before: _, after: _, id: _, depth: d, outer: _) => d
+}
+
+fn winder_id(w: Winder) -> Int = match w {
+  WRoot => 0
+  WIn(before: _, after: _, id: i, depth: _, outer: _) => i
+}
+
+fn outer_of(w: Winder) -> Winder = match w {
+  WRoot => WRoot
+  WIn(before: _, after: _, id: _, depth: _, outer: o) => o
+}
+
+// Re-enters a captured continuation: first the `after` thunks of the extents being left,
+// then the `before` thunks of those being entered, then the jump.
+fn throw_to(inout r: Registers, saved: Saved, value: Value) -> Result[Step, Stop] {
+  var from = r.winders
+  var to = saved.winders
+  var leaving: List[(Value, Winder)] = []
+  var entering: List[(Value, Winder)] = []
+  while winder_id(from) != winder_id(to) {
+    if winder_depth(from) >= winder_depth(to) {
+      match from {
+        WIn(before: _, after: after, id: _, depth: _, outer: outer) => leaving.push((after, outer))
+        WRoot => ()
+      }
+      from = outer_of(from)
+    } else {
+      match to {
+        WIn(before: before, after: _, id: _, depth: _, outer: outer) => entering.push(
+          (before, outer),
+        )
+        WRoot => ()
+      }
+      to = outer_of(to)
+    }
+  }
+  if leaving.is_empty() and entering.is_empty() {
+    r.kont = saved.kont
+    r.winders = saved.winders
+    return Ok(Give(value: value))
+  }
+  push(inout r, frame: FThrow(value: value, target: saved.kont, winders: saved.winders), at: 0)?
+  // Frames run last pushed first: push the steps in reverse order of execution.
+  for step in entering {
+    push(inout r, frame: FWindStep(thunk: step.0, winders: step.1), at: 0)?
+  }
+  for step in leaving.reversed() {
+    push(inout r, frame: FWindStep(thunk: step.0, winders: step.1), at: 0)?
+  }
+  Ok(Give(value: VUnspec))
+}
+
+fn arity_error[T](w: World, procedure: Value, got: Int, at: Int) -> Result[T, Stop] = trap(
+  "wrong number of arguments to ${show(w, v: procedure, write: true)}: got ${got}",
+  at: at,
+)
+
+fn apply(inout w: World, inout r: Registers, procedure: Value, args: List[Value], at: Int) -> Result[Step, Stop] {
+  match procedure {
+    VClosure(cid: c) => {
+      let id = w.heap.closures.items[c].lambda
+      let code = w.lambdas[id]
+      if args.len() < code.required or not code.rest and args.len() > code.required {
+        return arity_error(w, procedure: procedure, got: args.len(), at: at)
+      }
+      var env = args
+      if code.rest {
+        let extra = w.heap.list(args.skip(code.required), tail: VNil)
+        env = args.take(code.required)
+        env.push(extra)
+      }
+      for (i, boxed) in code.boxed.enumerate() {
+        if boxed {
+          let cell = w.heap.cell(env[i])
+          env[i] = VCell(cell: cell)
+        }
+      }
+      r.env = env
+      r.clo = c
+      Ok(Evaluate(node: code.body))
+    }
+    VPrim(op: op, index: index) => {
+      if index >= 0 {
+        let (min, max) = w.arity[index]
+        if args.len() < min or max >= 0 and args.len() > max {
+          return arity_error(w, procedure: procedure, got: args.len(), at: at)
+        }
+      }
+      control(inout w, r: inout r, op: op, args: args, at: at)
+    }
+    VCont(kid: k) => {
+      let value = if args.len() == 1 { args[0] } else { VValues(items: args) }
+      throw_to(inout r, saved: w.heap.conts.items[k], value: value)
+    }
+    _ => trap("not a procedure: ${show(w, v: procedure, write: true)}", at: at)
+  }
+}
+
+fn control(inout w: World, inout r: Registers, op: Prim, args: List[Value], at: Int) -> Result[Step, Stop] {
+  match op {
+    PApply => {
+      var all = args.slice(1, args.len() - 1)
+      match w.heap.items(args[args.len() - 1]) {
+        Some(last) => all.append(last)
+        None => return trap("apply: the last argument must be a list", at: at)
+      }
+      Ok(Apply(procedure: args[0], args: all, at: at))
+    }
+    PCallCC => {
+      w.heap.made += 1
+      let k = w.heap.conts.add(Saved(kont: r.kont, winders: r.winders))
+      Ok(Apply(procedure: args[0], args: [VCont(kid: k)], at: at))
+    }
+    PValues => Ok(Give(value: if args.len() == 1 { args[0] } else { VValues(items: args) }))
+    PCallWithValues => {
+      push(inout r, frame: FConsume(consumer: args[1], at: at), at: at)?
+      Ok(Apply(procedure: args[0], args: [], at: at))
+    }
+    PDynamicWind => {
+      push(
+        inout r,
+        frame: FWindBefore(before: args[0], thunk: args[1], after: args[2], at: at),
+        at: at,
+      )?
+      Ok(Apply(procedure: args[0], args: [], at: at))
+    }
+    PForce => {
+      match args[0] {
+        VPromise(rid: id) => {
+          let p = w.heap.promises.items[id]
+          if p.done { return Ok(Give(value: p.value)) }
+          push(inout r, frame: FForce(rid: id), at: at)?
+          Ok(Apply(procedure: p.value, args: [], at: at))
+        }
+        other => Ok(Give(value: other))
+      }
+    }
+    PEval => {
+      let datum = match to_datum(w, v: args[0], depth: 0, at: at) {
+        Ok(d) => d
+        Err(e) => return Err(Halted(error: e))
+      }
+      let cores = located(expand_toplevel(inout w, d: datum), at: at)?
+      var nodes: List[Node] = []
+      for c in cores {
+        nodes.push(convert(inout w, c: c))
+      }
+      // The frames below keep their own environments, so this one can be dropped.
+      r.env = []
+      r.clo = -1
+      if nodes.is_empty() { return Ok(Give(value: VUnspec)) }
+      Ok(Evaluate(node: if nodes.len() == 1 { nodes[0] } else { NSeq(items: nodes) }))
+    }
+    PExit => {
+      let status = match args.get(0) {
+        Some(VInt(n: n)) => n
+        Some(VBool(b: false)) => 1
+        _ => 0
+      }
+      Err(Exited(status: status))
+    }
+    PError => {
+      var message = ""
+      for (i, a) in args.enumerate() {
+        if i > 0 { message += " " }
+        message += show(w, v: a, write: i > 0)
+      }
+      trap(message, at: at)
+    }
+    _ => Ok(Give(value: located(apply_prim(inout w, op: op, args: args), at: at)?))
+  }
+}
+
+// A value used as code by `eval`.
+fn to_datum(w: World, v: Value, depth: Int, at: Int) -> Result[Datum, SchemeError] {
+  if depth > MAX_NESTING {
+    return Err(SchemeError(message: "eval: expression is nested too deeply", at: at))
+  }
+  match v {
+    VSym(sym: s) => Ok(DSym(id: s, at: at))
+    VStr(sid: s) => Ok(DStr(text: w.heap.text_of(s), at: at))
+    VNil => Ok(DList(items: [], tail: [], at: at))
+    VVec(vid: i) => {
+      var items: List[Datum] = []
+      for x in w.heap.vectors.items[i] {
+        items.push(to_datum(w, v: x, depth: depth + 1, at: at)?)
+      }
+      Ok(DVector(items: items, at: at))
+    }
+    VPair(pid: _) => {
+      var items: List[Datum] = []
+      var here = v
+      loop {
+        match here {
+          VPair(pid: p) => {
+            if items.len() > 100_000 {
+              return Err(SchemeError(message: "eval: list is too long", at: at))
+            }
+            items.push(to_datum(w, v: w.heap.pairs.items[p].car, depth: depth + 1, at: at)?)
+            here = w.heap.pairs.items[p].cdr
+          }
+          _ => break
+        }
+      }
+      var tail: List[Datum] = []
+      if here != VNil { tail = [to_datum(w, v: here, depth: depth + 1, at: at)?] }
+      Ok(DList(items: items, tail: tail, at: at))
+    }
+    _ => Ok(DConst(value: v, at: at))
+  }
+}
+
+// Runs compiled code at top level and returns its value.
+pub fn execute(inout w: World, node: Node) -> Result[Value, Stop] {
+  var r = Registers(env: [], clo: -1, kont: KDone, winders: WRoot, serial: 0)
+  var step = Evaluate(node: node)
+  var limit = 200_000
+  loop {
+    if w.heap.made > limit {
+      let held = match step {
+        Evaluate(node: _) => []
+        Give(value: v) => [v]
+        Apply(procedure: p, args: args, at: _) => {
+          var all = args
+          all.push(p)
+          all
+        }
+      }
+      let live = collect(
+        inout w,
+        env: r.env,
+        clo: r.clo,
+        kont: r.kont,
+        winders: r.winders,
+        held: held,
+      )
+      if live > MAX_LIVE { return fail_memory() }
+      // Collect again once as much has been allocated as survived.
+      limit = if live > 100_000 { live * 2 } else { 200_000 }
+    }
+    match step {
+      Evaluate(node: n) => { step = evaluate(inout w, r: inout r, node: n)? }
+      Give(value: v) => match r.kont {
+        KDone => return Ok(v)
+        KPush(frame: frame, serial: _, depth: _, next: next) => {
+          r.kont = next
+          step = resume(inout w, r: inout r, frame: frame, value: v)?
+        }
+      }
+      Apply(procedure: p, args: args, at: at) => {
+        step = apply(inout w, r: inout r, procedure: p, args: args, at: at)?
+      }
+    }
+  }
+}

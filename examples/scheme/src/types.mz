@@ -1,0 +1,366 @@
+// The values, the compiled code, the continuations and the heap of the machine.
+module types
+
+import std.bigint.{BigInt}
+
+// A Scheme value. Everything with identity (pairs, strings, closures, ..) is an index into
+// the heap; the rest is held directly.
+pub enum Value {
+  VUnspec
+  VUndefined
+  VNil
+  VBool(b: Bool)
+  VInt(n: Int)
+  VBig(big: BigInt)
+  // A fraction in lowest terms with a denominator above 1.
+  VRat(num: BigInt, den: BigInt)
+  VReal(x: Float64)
+  VChar(code: Int)
+  VSym(sym: Int)
+  VStr(sid: Int)
+  VPair(pid: Int)
+  VVec(vid: Int)
+  VClosure(cid: Int)
+  VPrim(op: Prim, index: Int)
+  VCont(kid: Int)
+  VPromise(rid: Int)
+  VValues(items: List[Value])
+  VEof
+  // What a slot of an assigned variable holds: the index of its cell.
+  VCell(cell: Int)
+}
+
+// The built-in procedures. Their names and arities are in `prims.mz`.
+pub enum Prim {
+  PAdd
+  PSub
+  PMul
+  PDiv
+  PNumEq
+  PLt
+  PGt
+  PLe
+  PGe
+  PQuotient
+  PRemainder
+  PModulo
+  PAbs
+  PGcd
+  PLcm
+  PExpt
+  PExp
+  PLog
+  PSqrt
+  PExactSqrt
+  PExactToInexact
+  PInexactToExact
+  PNumberToString
+  PStringToNumber
+  PFloor
+  PCeiling
+  PTruncate
+  PRound
+  PNumerator
+  PDenominator
+  PIsNumber
+  PIsRational
+  PIsInteger
+  PIsExact
+  PIsInexact
+  PEq
+  PEqv
+  PEqual
+  PIsPair
+  PCons
+  PCar
+  PCdr
+  PSetCar
+  PSetCdr
+  PIsNull
+  PIsSymbol
+  PSymbolToString
+  PStringToSymbol
+  PIsBoolean
+  PIsChar
+  PCharToInt
+  PIntToChar
+  PCharUpcase
+  PCharDowncase
+  PCharAlphabetic
+  PCharNumeric
+  PCharWhitespace
+  PCharUpper
+  PCharLower
+  PIsString
+  PMakeString
+  PStringLength
+  PStringRef
+  PStringSet
+  PSubstring
+  PStringAppend
+  PStringToList
+  PListToString
+  PStringCopy
+  PStringFill
+  PStringCmp
+  PIsVector
+  PMakeVector
+  PVector
+  PVectorLength
+  PVectorRef
+  PVectorSet
+  PVectorToList
+  PListToVector
+  PVectorFill
+  PIsProcedure
+  PList
+  PLength
+  PReverse
+  PAppend
+  PMemq
+  PMemv
+  PMember
+  PAssq
+  PAssv
+  PAssoc
+  PListTail
+  PListRef
+  PDisplay
+  PWrite
+  PNewline
+  PWriteChar
+  PError
+  // Handled by the machine, not by a function: they use the continuation.
+  PApply
+  PCallCC
+  PValues
+  PCallWithValues
+  PDynamicWind
+  PMakePromise
+  PForce
+  PEval
+  PExit
+  PEnvironment
+}
+
+pub record SchemeError {
+  message: String
+  // line * 1_000_000 + column, or 0 when unknown.
+  at: Int
+}
+
+// The compiled form of an expression. Variables are slots: `NLocal` in the running
+// procedure's frame, `NFree` in its closure. A `Box` form goes through a heap cell, for
+// variables that are assigned.
+pub enum Node {
+  NConst(value: Value)
+  NLocal(slot: Int)
+  NFree(slot: Int)
+  NLocalBox(slot: Int, sym: Int, at: Int)
+  NFreeBox(slot: Int, sym: Int, at: Int)
+  NGlobal(global: Int, at: Int)
+  NSetLocalBox(slot: Int, value: Node)
+  NSetFreeBox(slot: Int, value: Node)
+  NSetGlobal(global: Int, value: Node, define: Bool, at: Int)
+  NIf(cond: Node, then: Node, other: Node)
+  NLambda(lambda: Int)
+  NSeq(items: List[Node])
+  // `items` is the procedure followed by the arguments.
+  NCall(items: List[Node], at: Int)
+  // A call of a global that held a built-in when compiled and whose arguments need no
+  // continuation. If the global has changed, `items` is evaluated as an ordinary call.
+  NPrim(global: Int, op: Prim, args: List[Node], items: List[Node], at: Int)
+  // Extends the frame with the values of `inits`.
+  NLet(inits: List[Node], boxed: List[Bool], body: Node)
+}
+
+pub record Lambda {
+  required: Int
+  rest: Bool
+  boxed: List[Bool]
+  captures: List[Capture]
+  body: Node
+  name: String
+}
+
+pub enum Capture {
+  FromLocal(slot: Int)
+  FromFree(slot: Int)
+}
+
+// What is left to do with a value. Continuations are immutable linked lists, so capturing one
+// is free and it can be resumed any number of times.
+pub enum Kont {
+  KDone
+  // `serial` identifies the link for the collector; `depth` bounds runaway recursion.
+  KPush(frame: Frame, serial: Int, depth: Int, next: Kont)
+}
+
+pub enum Frame {
+  FIf(then: Node, other: Node, env: List[Value], clo: Int)
+  FSeq(items: List[Node], pos: Int, env: List[Value], clo: Int)
+  FCall(items: List[Node], done: List[Value], env: List[Value], clo: Int, at: Int)
+  FLet(inits: List[Node], done: List[Value], boxed: List[Bool], body: Node, env: List[Value], clo: Int)
+  FSetBox(cell: Int)
+  FSetGlobal(global: Int, define: Bool, at: Int)
+  FConsume(consumer: Value, at: Int)
+  FWindBefore(before: Value, thunk: Value, after: Value, at: Int)
+  FWindBody(after: Value, outer: Winder, at: Int)
+  FReturn(value: Value)
+  // Runs a `dynamic-wind` thunk while leaving or entering extents for a continuation.
+  FWindStep(thunk: Value, winders: Winder)
+  FThrow(value: Value, target: Kont, winders: Winder)
+  FForce(rid: Int)
+}
+
+// The `dynamic-wind` extents the program is inside, innermost first.
+pub enum Winder {
+  WRoot
+  WIn(before: Value, after: Value, id: Int, depth: Int, outer: Winder)
+}
+
+pub record Pair {
+  car: Value
+  cdr: Value
+}
+
+pub record Closure {
+  lambda: Int
+  free: List[Value]
+}
+
+pub record Saved {
+  kont: Kont
+  winders: Winder
+}
+
+pub record Promise {
+  done: Bool
+  // The thunk until forced, then the value.
+  value: Value
+}
+
+// Objects of one kind, addressed by index; freed indices are reused.
+pub record Arena[T] {
+  items: List[T]
+  free: List[Int]
+}
+
+impl[T] Arena[T] {
+  pub fn add(inout self, x: T) -> Int {
+    match self.free.pop() {
+      Some(i) => {
+        self.items[i] = x
+        i
+      }
+      None => {
+        self.items.push(x)
+        self.items.len() - 1
+      }
+    }
+  }
+}
+
+pub fn new_arena[T]() -> Arena[T] = Arena(items: [], free: [])
+
+pub record Heap {
+  pairs: Arena[Pair]
+  vectors: Arena[List[Value]]
+  strings: Arena[List[Int]]
+  // Cells of assigned variables.
+  cells: Arena[Value]
+  closures: Arena[Closure]
+  conts: Arena[Saved]
+  promises: Arena[Promise]
+  // Objects made since the last collection.
+  made: Int
+}
+
+pub fn new_heap() -> Heap = Heap(
+  pairs: new_arena(),
+  vectors: new_arena(),
+  strings: new_arena(),
+  cells: new_arena(),
+  closures: new_arena(),
+  conts: new_arena(),
+  promises: new_arena(),
+  made: 0,
+)
+
+impl Heap {
+  pub fn cons(inout self, a: Value, d: Value) -> Value {
+    self.made += 1
+    VPair(pid: self.pairs.add(Pair(car: a, cdr: d)))
+  }
+
+  pub fn string(inout self, codes: List[Int]) -> Value {
+    self.made += 1
+    VStr(sid: self.strings.add(codes))
+  }
+
+  pub fn text(inout self, s: String) -> Value = self.string(s.codes())
+
+  pub fn vector(inout self, items: List[Value]) -> Value {
+    self.made += 1
+    VVec(vid: self.vectors.add(items))
+  }
+
+  pub fn cell(inout self, x: Value) -> Int {
+    self.made += 1
+    self.cells.add(x)
+  }
+
+  pub fn list(inout self, items: List[Value], tail: Value) -> Value {
+    var out = tail
+    var i = items.len() - 1
+    while i >= 0 {
+      out = self.cons(items[i], d: out)
+      i -= 1
+    }
+    out
+  }
+
+  // The elements of a proper list; `None` when `v` is improper or circular.
+  pub fn items(self, v: Value) -> Option[List[Value]] {
+    var out: List[Value] = []
+    var here = v
+    loop {
+      match here {
+        VNil => return Some(out)
+        VPair(pid: p) => {
+          if out.len() > self.pairs.items.len() { return None }
+          out.push(self.pairs.items[p].car)
+          here = self.pairs.items[p].cdr
+        }
+        _ => return None
+      }
+    }
+    None
+  }
+
+  pub fn text_of(self, sid: Int) -> String = String.from_codes(self.strings.items[sid])
+}
+
+// Interned symbol names. Renamed identifiers made by macros get ids of their own.
+pub record Symbols {
+  names: List[String]
+  ids: Map[String, Int]
+}
+
+impl Symbols {
+  pub fn intern(inout self, name: String) -> Int {
+    match self.ids.get(name) {
+      Some(i) => i
+      None => {
+        let i = self.fresh(name)
+        self.ids[name] = i
+        i
+      }
+    }
+  }
+
+  pub fn fresh(inout self, name: String) -> Int {
+    self.names.push(name)
+    self.names.len() - 1
+  }
+}

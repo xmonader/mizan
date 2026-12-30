@@ -1,0 +1,450 @@
+// The numeric tower: fixed integers that overflow into big ones, fractions and floats.
+module numbers
+
+import std.bigint.{BigInt}
+import types.{Value}
+
+pub enum NumOp {
+  NAdd
+  NSub
+  NMul
+  NDiv
+}
+
+pub fn is_number(v: Value) -> Bool = match v {
+  VInt(n: _) => true
+  VBig(big: _) => true
+  VRat(num: _, den: _) => true
+  VReal(x: _) => true
+  _ => false
+}
+
+pub fn is_exact(v: Value) -> Bool = match v {
+  VInt(n: _) => true
+  VBig(big: _) => true
+  VRat(num: _, den: _) => true
+  _ => false
+}
+
+fn big(v: Value) -> BigInt = match v {
+  VInt(n: n) => BigInt.from(n)
+  VBig(big: b) => b
+  _ => BigInt.from(0)
+}
+
+// Back to the smallest representation.
+pub fn shrink(b: BigInt) -> Value = match b.to_int() {
+  Some(n) => VInt(n: n)
+  None => VBig(big: b)
+}
+
+fn big_gcd(a: BigInt, b: BigInt) -> BigInt {
+  var x = a.abs()
+  var y = b.abs()
+  while not y.is_zero() {
+    let r = x.divmod_nonzero(y).1
+    x = y
+    y = r
+  }
+  x
+}
+
+fn sign_of(b: BigInt) -> Int = b.compare(BigInt.from(0))
+
+// `num / den` in lowest terms; `den` is not zero.
+fn ratio(num: BigInt, den: BigInt) -> Value {
+  var n = num
+  var d = den
+  if sign_of(d) < 0 {
+    n = n.neg()
+    d = d.neg()
+  }
+  let g = big_gcd(n, b: d)
+  n = n.divmod_nonzero(g).0
+  d = d.divmod_nonzero(g).0
+  if d == BigInt.from(1) { shrink(n) } else { VRat(num: n, den: d) }
+}
+
+fn parts(v: Value) -> (BigInt, BigInt) = match v {
+  VRat(num: n, den: d) => (n, d)
+  _ => (big(v), BigInt.from(1))
+}
+
+pub fn to_float(v: Value) -> Float64 = match v {
+  VInt(n: n) => n.to_float()
+  VReal(x: x) => x
+  VBig(big: b) => big_to_float(b)
+  VRat(num: n, den: d) => big_to_float(n) / big_to_float(d)
+  _ => 0.0
+}
+
+fn big_to_float(b: BigInt) -> Float64 {
+  match Float64.parse(b.to_string()) {
+    Ok(x) => x
+    Err(_) => if sign_of(b) < 0 { -1.0 / 0.0 } else { 1.0 / 0.0 }
+  }
+}
+
+// The exact value of a finite float.
+pub fn to_exact(v: Value) -> Option[Value] {
+  match v {
+    VReal(x: x) => {
+      if x.is_nan() or x - x != 0.0 { return None }
+      var m = x
+      var halvings = 0
+      while m != m.floor() {
+        m *= 2.0
+        halvings += 1
+      }
+      let whole = integral(m)
+      if halvings == 0 { return Some(whole) }
+      Some(ratio(big(whole), den: BigInt.from(2).pow(halvings)))
+    }
+    _ => Some(v)
+  }
+}
+
+// An integral float as an exact integer.
+fn integral(x: Float64) -> Value {
+  if x.abs() < 9.0e18 { return VInt(n: x.to_int()) }
+  var m = x.abs()
+  var doublings = 0
+  while m >= 9.0e18 {
+    m = m / 2.0
+    doublings += 1
+  }
+  let b = BigInt.from(m.to_int()).mul(BigInt.from(2).pow(doublings))
+  shrink(if x < 0.0 { b.neg() } else { b })
+}
+
+fn float_op(op: NumOp, a: Float64, b: Float64) -> Value = VReal(
+  x: match op {
+    NAdd => a + b
+    NSub => a - b
+    NMul => a * b
+    NDiv => a / b
+  },
+)
+
+// Exact arithmetic on integers and fractions; `None` for division by exact zero.
+fn exact_op(op: NumOp, a: Value, b: Value) -> Option[Value] {
+  let (an, ad) = parts(a)
+  let (bn, bd) = parts(b)
+  let one = BigInt.from(1)
+  if ad == one and bd == one and op != NDiv {
+    return Some(
+      shrink(
+        match op {
+          NAdd => an.add(bn)
+          NSub => an.sub(bn)
+          _ => an.mul(bn)
+        },
+      ),
+    )
+  }
+  Some(
+    match op {
+      NAdd => ratio(an.mul(bd).add(bn.mul(ad)), den: ad.mul(bd))
+      NSub => ratio(an.mul(bd).sub(bn.mul(ad)), den: ad.mul(bd))
+      NMul => ratio(an.mul(bn), den: ad.mul(bd))
+      NDiv => {
+        if bn.is_zero() { return None }
+        ratio(an.mul(bd), den: ad.mul(bn))
+      }
+    },
+  )
+}
+
+// The fast path for two fixed integers; overflow falls back to big integers.
+pub fn int_op(op: NumOp, a: Int, b: Int) -> Option[Value] {
+  if op == NAdd {
+    let s = a.wrapping_add(b)
+    if (a >= 0) != (b >= 0) or (s >= 0) == (a >= 0) { return Some(VInt(n: s)) }
+  } else if op == NSub {
+    let s = a.wrapping_sub(b)
+    if (a >= 0) == (b >= 0) or (s >= 0) == (a >= 0) { return Some(VInt(n: s)) }
+  } else if op == NMul {
+    if a > -3_000_000_000 and a < 3_000_000_000 and b > -3_000_000_000 and b < 3_000_000_000 {
+      return Some(VInt(n: a * b))
+    }
+  } else if b != 0 and b != -1 and a % b == 0 {
+    return Some(VInt(n: a / b))
+  }
+  exact_op(op, a: VInt(n: a), b: VInt(n: b))
+}
+
+pub fn arith(op: NumOp, a: Value, b: Value) -> Option[Value] {
+  match a {
+    VInt(n: x) => match b {
+      VInt(n: y) => return int_op(op, a: x, b: y)
+      _ => ()
+    }
+    VReal(x: x) => return Some(float_op(op, a: x, b: to_float(b)))
+    _ => ()
+  }
+  match b {
+    VReal(x: y) => Some(float_op(op, a: to_float(a), b: y))
+    _ => exact_op(op, a: a, b: b)
+  }
+}
+
+// -1, 0 or 1; `None` when one side is not a number (NaN compares as `None` too).
+pub fn compare_numbers(a: Value, b: Value) -> Option[Int] {
+  match a {
+    VInt(n: x) => match b {
+      VInt(n: y) => return Some(x.compare(y))
+      _ => ()
+    }
+    _ => ()
+  }
+  if not is_exact(a) or not is_exact(b) {
+    let x = to_float(a)
+    let y = to_float(b)
+    if x < y { return Some(-1) }
+    if x > y { return Some(1) }
+    return if x == y { Some(0) } else { None }
+  }
+  let (an, ad) = parts(a)
+  let (bn, bd) = parts(b)
+  Some(an.mul(bd).compare(bn.mul(ad)))
+}
+
+pub fn number_sign(v: Value) -> Int = compare_numbers(v, b: VInt(n: 0)).or(0)
+
+pub fn is_integer(v: Value) -> Bool = match v {
+  VInt(n: _) => true
+  VBig(big: _) => true
+  VReal(x: x) => x - x == 0.0 and x == x.floor()
+  _ => false
+}
+
+pub enum DivKind {
+  Quotient
+  Remainder
+  Modulo
+}
+
+// `None` when the divisor is zero or an argument is not an integer.
+pub fn integer_divide(kind: DivKind, a: Value, b: Value) -> Option[Value] {
+  if not is_integer(a) or not is_integer(b) or number_sign(b) == 0 { return None }
+  let inexact = not is_exact(a) or not is_exact(b)
+  let x = to_exact(a)?
+  let y = to_exact(b)?
+  let (q, r) = big(x).divmod_nonzero(big(y))
+  var out = if kind == Quotient { q } else { r }
+  if kind == Modulo and not r.is_zero() and sign_of(r) != sign_of(big(y)) { out = r.add(big(y)) }
+  let result = shrink(out)
+  Some(if inexact { VReal(x: to_float(result)) } else { result })
+}
+
+pub fn gcd_of(a: Value, b: Value) -> Value = shrink(big_gcd(big(a), b: big(b)))
+
+pub enum Rounding {
+  Floor
+  Ceiling
+  Truncate
+  Nearest
+}
+
+pub fn round_number(mode: Rounding, v: Value) -> Value {
+  match v {
+    VReal(x: x) => {
+      if x - x != 0.0 { return v }
+      return VReal(
+        x: match mode {
+          Floor => x.floor()
+          Ceiling => x.ceil()
+          Truncate => if x < 0.0 { x.ceil() } else { x.floor() }
+          Nearest => {
+            let down = x.floor()
+            let part = x - down
+            if part > 0.5 or part == 0.5 and down / 2.0 != (down / 2.0).floor() {
+              down + 1.0
+            } else {
+              down
+            }
+          }
+        },
+      )
+    }
+    VRat(num: n, den: d) => {
+      // Floor of the fraction, then adjust.
+      var q = n.divmod_nonzero(d).0
+      if sign_of(n) < 0 { q = q.sub(BigInt.from(1)) }
+      let up = q.add(BigInt.from(1))
+      let chosen = match mode {
+        Floor => q
+        Ceiling => up
+        Truncate => if sign_of(n) < 0 { up } else { q }
+        Nearest => {
+          let twice = n.mul(BigInt.from(2)).sub(q.add(up).mul(d))
+          if sign_of(twice) > 0 {
+            up
+          } else if sign_of(twice) < 0 {
+            q
+          } else if q.divmod_nonzero(BigInt.from(2)).1.is_zero() {
+            q
+          } else {
+            up
+          }
+        }
+      }
+      shrink(chosen)
+    }
+    _ => v
+  }
+}
+
+fn digit_value(c: Int) -> Int {
+  if c >= 48 and c <= 57 { return c - 48 }
+  if c >= 97 and c <= 122 { return c - 87 }
+  if c >= 65 and c <= 90 { return c - 55 }
+  99
+}
+
+fn parse_integer(s: String, radix: Int) -> Option[BigInt] {
+  let cs = s.codes()
+  var i = 0
+  var negative = false
+  if cs.len() > 0 and (cs[0] == 43 or cs[0] == 45) {
+    negative = cs[0] == 45
+    i = 1
+  }
+  if i >= cs.len() or cs.len() > 10_000 { return None }
+  var out = BigInt.from(0)
+  let base = BigInt.from(radix)
+  // Digits are gathered into machine integers first; big multiplications are costly.
+  var chunk = 0
+  var scale = 1
+  while i < cs.len() {
+    let d = digit_value(cs[i])
+    if d >= radix { return None }
+    chunk = chunk * radix + d
+    scale *= radix
+    i += 1
+    if scale > 100_000_000_000 {
+      out = out.mul(BigInt.from(scale)).add(BigInt.from(chunk))
+      chunk = 0
+      scale = 1
+    }
+  }
+  if scale > 1 { out = out.mul(BigInt.from(scale)).add(BigInt.from(chunk)) }
+  let _ = base
+  Some(if negative { out.neg() } else { out })
+}
+
+fn looks_decimal(s: String) -> Bool {
+  var digit = false
+  for c in s.codes() {
+    if c >= 48 and c <= 57 {
+      digit = true
+    } else if c != 43 and c != 45 and c != 46 and c != 101 {
+      return false
+    }
+  }
+  digit
+}
+
+pub fn parse_number(text: String, radix: Int) -> Option[Value] {
+  var s = text
+  var base = radix
+  var exactness = ""
+  while s.starts_with("#") and s.len() > 2 {
+    let p = s.slice(1, 2).to_lower()
+    if p == "x" {
+      base = 16
+    } else if p == "b" {
+      base = 2
+    } else if p == "o" {
+      base = 8
+    } else if p == "d" {
+      base = 10
+    } else if p == "e" or p == "i" {
+      exactness = p
+    } else {
+      return None
+    }
+    s = s.slice(2, s.len())
+  }
+  let v = parse_real(s, radix: base)?
+  if exactness == "e" { return to_exact(v) }
+  if exactness == "i" { return Some(VReal(x: to_float(v))) }
+  Some(v)
+}
+
+fn parse_real(s: String, radix: Int) -> Option[Value] {
+  match parse_integer(s, radix: radix) {
+    Some(b) => return Some(shrink(b))
+    None => ()
+  }
+  match s.index_of("/") {
+    Some(i) => {
+      let n = parse_integer(s.slice(0, i), radix: radix)?
+      let d = parse_integer(s.slice(i + 1, s.len()), radix: radix)?
+      return if d.is_zero() { None } else { Some(ratio(n, den: d)) }
+    }
+    None => ()
+  }
+  if s == "+inf.0" { return Some(VReal(x: 1.0 / 0.0)) }
+  if s == "-inf.0" { return Some(VReal(x: -1.0 / 0.0)) }
+  if s == "+nan.0" { return Some(VReal(x: 0.0 / 0.0)) }
+  if radix != 10 or not looks_decimal(s) { return None }
+  // `Float64.parse` wants digits on both sides of the point.
+  var t = s.replace("e", "E")
+  if t.starts_with("+") { t = t.slice(1, t.len()) }
+  if t.starts_with(".") { t = "0" + t }
+  if t.starts_with("-.") { t = "-0" + t.slice(1, t.len()) }
+  t = t.replace(".E", ".0E")
+  if t.ends_with(".") { t += "0" }
+  match Float64.parse(t) {
+    Ok(x) => Some(VReal(x: x))
+    Err(_) => None
+  }
+}
+
+// Scheme writes a float so that it reads back as one: `1.0`, `+inf.0`.
+fn float_text(x: Float64) -> String {
+  if x.is_nan() { return "+nan.0" }
+  if x - x != 0.0 { return if x > 0.0 { "+inf.0" } else { "-inf.0" } }
+  let a = x.abs()
+  if a != 0.0 and (a >= 1.0e21 or a < 1.0e-7) {
+    var m = x
+    var e = 0
+    while m.abs() >= 10.0 {
+      m = m / 10.0
+      e += 1
+    }
+    while m.abs() < 1.0 {
+      m *= 10.0
+      e -= 1
+    }
+    return "${float_text(m)}e${e}"
+  }
+  let s = "${x}"
+  if s.contains(".") { s } else { s + ".0" }
+}
+
+fn radix_text(b: BigInt, radix: Int) -> String {
+  if radix == 10 { return b.to_string() }
+  let digits = "0123456789abcdefghijklmnopqrstuvwxyz".chars()
+  let base = BigInt.from(radix)
+  var n = b.abs()
+  var out: List[String] = []
+  loop {
+    let (q, r) = n.divmod_nonzero(base)
+    out.push(digits[r.to_int().or(0)])
+    n = q
+    if n.is_zero() { break }
+  }
+  if sign_of(b) < 0 { out.push("-") }
+  out.reverse()
+  out.join("")
+}
+
+pub fn number_text(v: Value, radix: Int) -> String = match v {
+  VInt(n: n) => if radix == 10 { "${n}" } else { radix_text(BigInt.from(n), radix: radix) }
+  VBig(big: b) => radix_text(b, radix: radix)
+  VRat(num: n, den: d) => radix_text(n, radix: radix) + "/" + radix_text(d, radix: radix)
+  VReal(x: x) => float_text(x)
+  _ => "?"
+}

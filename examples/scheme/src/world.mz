@@ -1,0 +1,126 @@
+// Everything a running system knows: the heap, the symbols, the global variables, the
+// compiled procedures and what the expander remembers between forms.
+module world
+
+import types.{Heap, Lambda, Symbols, Value, new_heap}
+import reader.{Datum, QUOTE_NAMES}
+
+// What an identifier means in some sc.
+pub enum Meaning {
+  MVar(variable: Int)
+  MMacro(macro_index: Int)
+  MGlobal(sym: Int)
+  MSpecial(name: String)
+}
+
+pub record Binding {
+  id: Int
+  meaning: Meaning
+}
+
+// A `syntax-rules` transformer with the sc it was written in.
+pub record Macro {
+  literals: List[Int]
+  ellipsis: Int
+  rules: List[(Datum, Datum)]
+  sc: List[Binding]
+}
+
+// An identifier a macro expansion introduced: `orig` as seen from the macro's definition.
+pub record Alias {
+  orig: Int
+  sc: List[Binding]
+}
+
+pub record World {
+  heap: Heap
+  syms: Symbols
+  globals: List[Value]
+  global_syms: List[Int]
+  global_slot: Map[Int, Int]
+  lambdas: List[Lambda]
+  // Whether a global that held a built-in has been assigned.
+  rebound: Bool
+  // The least and most arguments of each built-in, by its index; -1 means any number.
+  arity: List[(Int, Int)]
+  macros: List[Macro]
+  global_macros: Map[Int, Int]
+  aliases: Map[Int, Alias]
+  // Whether each variable is ever assigned.
+  assigned: List[Bool]
+  // Quoted data, which the collector must keep.
+  constants: List[Value]
+  // How deep the expander is, and how many macro uses it has rewritten for this form.
+  depth: Int
+  expansions: Int
+  // Where `display` writes; without it the text is collected in `output`.
+  echo: Option[Out]
+  // The collected pieces of text, and how many characters they hold.
+  output: List[String]
+  written: Int
+}
+
+pub fn new_world(echo: Option[Out]) -> World {
+  var syms = Symbols(names: [], ids: Map.empty())
+  for name in QUOTE_NAMES {
+    let _ = syms.intern(name)
+  }
+  World(
+    heap: new_heap(),
+    syms: syms,
+    globals: [],
+    global_syms: [],
+    global_slot: Map.empty(),
+    lambdas: [],
+    rebound: false,
+    arity: [],
+    macros: [],
+    global_macros: Map.empty(),
+    aliases: Map.empty(),
+    assigned: [],
+    constants: [],
+    depth: 0,
+    expansions: 0,
+    echo: echo,
+    output: [],
+    written: 0,
+  )
+}
+
+impl World {
+  pub fn global(inout self, sym: Int) -> Int {
+    match self.global_slot.get(sym) {
+      Some(i) => i
+      None => {
+        let i = self.globals.len()
+        self.globals.push(VUndefined)
+        self.global_syms.push(sym)
+        self.global_slot[sym] = i
+        i
+      }
+    }
+  }
+
+  // Whether the built-in at `index` takes `count` arguments; constants made by the expander
+  // have no index and are always called correctly.
+  pub fn accepts(self, index: Int, count: Int) -> Bool {
+    if index < 0 { return true }
+    let (min, max) = self.arity[index]
+    count >= min and (max < 0 or count <= max)
+  }
+
+  pub fn new_variable(inout self) -> Int {
+    self.assigned.push(false)
+    self.assigned.len() - 1
+  }
+
+  pub fn emit(inout self, text: String) -> Unit {
+    match self.echo {
+      Some(out) => out.print(text)
+      None => if self.written < 4_000_000 {
+        self.written += text.len()
+        self.output.push(text)
+      }
+    }
+  }
+}

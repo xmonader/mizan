@@ -1,0 +1,150 @@
+// Writing values, and comparing them by structure. Both walk data with explicit stacks, so
+// long, deep and circular structures cannot exhaust the Mizan stack.
+module print
+
+import types.{Value}
+import world.{World}
+import numbers.{number_text}
+import reader.{char_name}
+
+pub const TEXT_LIMIT: Int = 1_000_000
+
+enum Item {
+  Show(value: Value)
+  Text(text: String)
+  // The rest of a list whose first element has been written.
+  Tail(value: Value)
+}
+
+fn quoted(s: String) -> String {
+  var out = "\""
+  for c in s.codes() {
+    if c == 34 or c == 92 { out += "\\" }
+    out += if c == 10 { "\\n" } else { c.to_char() }
+  }
+  out + "\""
+}
+
+// `write` gives the form the reader accepts; otherwise the text is for people.
+pub fn show(w: World, v: Value, write: Bool) -> String {
+  // The pieces are joined at the end: asking a growing string for its length is not free.
+  var parts: List[String] = []
+  var size = 0
+  var todo: List[Item] = [Show(value: v)]
+  while not todo.is_empty() {
+    if size > TEXT_LIMIT or todo.len() > TEXT_LIMIT {
+      parts.push("...")
+      break
+    }
+    var out = ""
+    let item = todo[todo.len() - 1]
+    let _ = todo.pop()
+    match item {
+      Text(text: t) => { out += t }
+      Tail(value: rest) => match rest {
+        VNil => { out += ")" }
+        VPair(pid: p) => {
+          out += " "
+          todo.push(Tail(value: w.heap.pairs.items[p].cdr))
+          todo.push(Show(value: w.heap.pairs.items[p].car))
+        }
+        other => {
+          out += " . "
+          todo.push(Text(text: ")"))
+          todo.push(Show(value: other))
+        }
+      }
+      Show(value: x) => match x {
+        VUnspec => { out += "#<unspecified>" }
+        VUndefined => { out += "#<undefined>" }
+        VNil => { out += "()" }
+        VBool(b: b) => { out += if b { "#t" } else { "#f" } }
+        VInt(n: _) => { out += number_text(x, radix: 10) }
+        VBig(big: _) => { out += number_text(x, radix: 10) }
+        VRat(num: _, den: _) => { out += number_text(x, radix: 10) }
+        VReal(x: _) => { out += number_text(x, radix: 10) }
+        VChar(code: c) => { out += if write { "#\\" + char_name(c) } else { c.to_char() } }
+        VSym(sym: s) => { out += w.syms.names[s] }
+        VStr(sid: s) => { out += if write { quoted(w.heap.text_of(s)) } else { w.heap.text_of(s) } }
+        VPair(pid: p) => {
+          let pair = w.heap.pairs.items[p]
+          out += "("
+          todo.push(Tail(value: pair.cdr))
+          todo.push(Show(value: pair.car))
+        }
+        VVec(vid: i) => {
+          out += "#("
+          todo.push(Text(text: ")"))
+          let items = w.heap.vectors.items[i]
+          var k = items.len() - 1
+          while k >= 0 {
+            todo.push(Show(value: items[k]))
+            if k > 0 { todo.push(Text(text: " ")) }
+            k -= 1
+          }
+        }
+        VClosure(cid: c) => {
+          let name = w.lambdas[w.heap.closures.items[c].lambda].name
+          out += if name == "" { "#<procedure>" } else { "#<procedure ${name}>" }
+        }
+        VPrim(op: _, index: _) => { out += "#<procedure>" }
+        VCont(kid: _) => { out += "#<continuation>" }
+        VPromise(rid: _) => { out += "#<promise>" }
+        VValues(items: items) => {
+          var k = items.len() - 1
+          while k >= 0 {
+            todo.push(Show(value: items[k]))
+            if k > 0 { todo.push(Text(text: " ")) }
+            k -= 1
+          }
+        }
+        VEof => { out += "#<eof>" }
+        VCell(cell: _) => { out += "#<cell>" }
+      }
+    }
+    size += out.len()
+    parts.push(out)
+  }
+  parts.join("")
+}
+
+// `eqv?`: numbers of the same exactness by value, other things by identity.
+pub fn eqv(a: Value, b: Value) -> Bool = a == b
+
+// `equal?`. `None` when the structures are too large to compare (circular data).
+pub fn equal(w: World, a: Value, b: Value) -> Option[Bool] {
+  var todo: List[(Value, Value)] = [(a, b)]
+  var steps = 0
+  while not todo.is_empty() {
+    steps += 1
+    if steps > 3_000_000 { return None }
+    let (x, y) = todo[todo.len() - 1]
+    let _ = todo.pop()
+    match x {
+      VPair(pid: p) => match y {
+        VPair(pid: q) => {
+          todo.push((w.heap.pairs.items[p].cdr, w.heap.pairs.items[q].cdr))
+          todo.push((w.heap.pairs.items[p].car, w.heap.pairs.items[q].car))
+        }
+        _ => return Some(false)
+      }
+      VVec(vid: p) => match y {
+        VVec(vid: q) => {
+          let xs = w.heap.vectors.items[p]
+          let ys = w.heap.vectors.items[q]
+          if xs.len() != ys.len() { return Some(false) }
+          for (i, e) in xs.enumerate() {
+            todo.push((e, ys[i]))
+          }
+        }
+        _ => return Some(false)
+      }
+      VStr(sid: p) => match y {
+        VStr(sid: q) => if w.heap.strings.items[p] != w.heap.strings.items[q] { return Some(false) }
+        _ => return Some(false)
+      }
+      _ => if not eqv(x, b: y) { return Some(false) }
+    }
+  }
+  Some(true)
+}

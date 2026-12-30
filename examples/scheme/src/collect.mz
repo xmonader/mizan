@@ -1,0 +1,229 @@
+// The collector: marks everything reachable from the globals, the constants and the
+// registers, then frees the rest of each arena. The mark stack is explicit.
+module collect
+
+import types.{Arena, Frame, Kont, Pair, Promise, Saved, Closure, Value, Winder}
+import world.{World}
+
+record Marks {
+  pairs: List[Bool]
+  vectors: List[Bool]
+  strings: List[Bool]
+  cells: List[Bool]
+  closures: List[Bool]
+  conts: List[Bool]
+  promises: List[Bool]
+  todo: List[Value]
+  // Continuation links already walked: captured continuations share their tails.
+  links: Set[Int]
+  live: Int
+}
+
+fn unmarked(n: Int) -> List[Bool] {
+  var out: List[Bool] = []
+  for _ in 0..<n {
+    out.push(false)
+  }
+  out
+}
+
+impl Marks {
+  fn value(inout self, v: Value) {
+    match v {
+      VPair(pid: _) => self.todo.push(v)
+      VVec(vid: _) => self.todo.push(v)
+      VStr(sid: _) => self.todo.push(v)
+      VClosure(cid: _) => self.todo.push(v)
+      VCont(kid: _) => self.todo.push(v)
+      VPromise(rid: _) => self.todo.push(v)
+      VCell(cell: _) => self.todo.push(v)
+      VValues(items: items) => {
+        for x in items {
+          self.value(x)
+        }
+      }
+      _ => ()
+    }
+  }
+
+  fn values(inout self, items: List[Value]) {
+    for x in items {
+      self.value(x)
+    }
+  }
+
+  fn closure(inout self, w: World, c: Int) {
+    if c >= 0 { self.value(VClosure(cid: c)) }
+  }
+
+  fn winders(inout self, start: Winder) {
+    var here = start
+    loop {
+      match here {
+        WRoot => break
+        WIn(before: b, after: a, id: _, depth: _, outer: o) => {
+          self.value(b)
+          self.value(a)
+          here = o
+        }
+      }
+    }
+  }
+
+  fn kont(inout self, w: World, start: Kont) {
+    var here = start
+    loop {
+      match here {
+        KDone => break
+        KPush(frame: frame, serial: serial, depth: _, next: next) => {
+          if not self.links.insert(serial) { break }
+          self.frame(w, f: frame)
+          here = next
+        }
+      }
+    }
+  }
+
+  fn frame(inout self, w: World, f: Frame) {
+    match f {
+      FIf(then: _, other: _, env: env, clo: clo) => {
+        self.values(env)
+        self.closure(w, c: clo)
+      }
+      FSeq(items: _, pos: _, env: env, clo: clo) => {
+        self.values(env)
+        self.closure(w, c: clo)
+      }
+      FCall(items: _, done: done, env: env, clo: clo, at: _) => {
+        self.values(done)
+        self.values(env)
+        self.closure(w, c: clo)
+      }
+      FLet(inits: _, done: done, boxed: _, body: _, env: env, clo: clo) => {
+        self.values(done)
+        self.values(env)
+        self.closure(w, c: clo)
+      }
+      FSetBox(cell: c) => self.value(VCell(cell: c))
+      FSetGlobal(global: _, define: _, at: _) => ()
+      FConsume(consumer: c, at: _) => self.value(c)
+      FWindBefore(before: b, thunk: t, after: a, at: _) => self.values([b, t, a])
+      FWindBody(after: a, outer: o, at: _) => {
+        self.value(a)
+        self.winders(o)
+      }
+      FReturn(value: v) => self.value(v)
+      FWindStep(thunk: t, winders: ws) => {
+        self.value(t)
+        self.winders(ws)
+      }
+      FThrow(value: v, target: k, winders: ws) => {
+        self.value(v)
+        self.winders(ws)
+        self.kont(w, start: k)
+      }
+      FForce(rid: id) => self.value(VPromise(rid: id))
+    }
+  }
+
+  fn drain(inout self, w: World) {
+    while not self.todo.is_empty() {
+      let v = self.todo[self.todo.len() - 1]
+      let _ = self.todo.pop()
+      match v {
+        VPair(pid: p) => if not self.pairs[p] {
+          self.pairs[p] = true
+          self.live += 1
+          self.value(w.heap.pairs.items[p].car)
+          self.value(w.heap.pairs.items[p].cdr)
+        }
+        VVec(vid: i) => if not self.vectors[i] {
+          self.vectors[i] = true
+          self.live += 1 + w.heap.vectors.items[i].len() / 8
+          self.values(w.heap.vectors.items[i])
+        }
+        VCell(cell: c) => if not self.cells[c] {
+          self.cells[c] = true
+          self.live += 1
+          self.value(w.heap.cells.items[c])
+        }
+        VStr(sid: s) => if not self.strings[s] {
+          self.strings[s] = true
+          self.live += 1
+        }
+        VClosure(cid: c) => if not self.closures[c] {
+          self.closures[c] = true
+          self.live += 1
+          self.values(w.heap.closures.items[c].free)
+        }
+        VCont(kid: k) => if not self.conts[k] {
+          self.conts[k] = true
+          self.live += 1
+          self.kont(w, start: w.heap.conts.items[k].kont)
+          self.winders(w.heap.conts.items[k].winders)
+        }
+        VPromise(rid: id) => if not self.promises[id] {
+          self.promises[id] = true
+          self.live += 1
+          self.value(w.heap.promises.items[id].value)
+        }
+        _ => ()
+      }
+    }
+  }
+}
+
+impl[T] Arena[T] {
+  // Frees what is not marked; `empty` replaces it so that its memory is released.
+  pub fn sweep(inout self, marked: List[Bool], empty: T) -> Unit {
+    self.free = []
+    var i = marked.len() - 1
+    while i >= 0 {
+      if not marked[i] {
+        self.items[i] = empty
+        self.free.push(i)
+      }
+      i -= 1
+    }
+  }
+}
+
+// Returns the number of objects that survived.
+pub fn collect(
+  inout w: World,
+  env: List[Value],
+  clo: Int,
+  kont: Kont,
+  winders: Winder,
+  held: List[Value],
+) -> Int {
+  var m = Marks(
+    pairs: unmarked(w.heap.pairs.items.len()),
+    vectors: unmarked(w.heap.vectors.items.len()),
+    strings: unmarked(w.heap.strings.items.len()),
+    cells: unmarked(w.heap.cells.items.len()),
+    closures: unmarked(w.heap.closures.items.len()),
+    conts: unmarked(w.heap.conts.items.len()),
+    promises: unmarked(w.heap.promises.items.len()),
+    todo: [],
+    links: Set.empty(),
+    live: 0,
+  )
+  m.values(w.globals)
+  m.values(w.constants)
+  m.values(held)
+  m.values(env)
+  m.closure(w, c: clo)
+  m.kont(w, start: kont)
+  m.winders(winders)
+  m.drain(w)
+  w.heap.pairs.sweep(m.pairs, empty: Pair(car: VNil, cdr: VNil))
+  w.heap.vectors.sweep(m.vectors, empty: [])
+  w.heap.strings.sweep(m.strings, empty: [])
+  w.heap.cells.sweep(m.cells, empty: VNil)
+  w.heap.closures.sweep(m.closures, empty: Closure(lambda: 0, free: []))
+  w.heap.conts.sweep(m.conts, empty: Saved(kont: KDone, winders: WRoot))
+  w.heap.promises.sweep(m.promises, empty: Promise(done: true, value: VNil))
+  w.heap.made = 0
+  m.live + m.links.len()
+}

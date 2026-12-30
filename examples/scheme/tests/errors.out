@@ -1,0 +1,5 @@
+in
+after
+out
+before
+error: 5:3: +: wrong type of argument: "one"

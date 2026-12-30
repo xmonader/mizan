@@ -1,0 +1,234 @@
+// Closure conversion: turns the core language into nodes that address variables by slot.
+// Variables that are never assigned are copied into closures; the others live in heap cells.
+module compile
+
+import types.{Capture, Lambda, Node, Prim, SchemeError, Value}
+import expand.{Core}
+import world.{World}
+
+// The variables of the procedure being compiled.
+record Level {
+  slots: Map[Int, Int]
+  size: Int
+  captures: List[Capture]
+  captured: Map[Int, Int]
+}
+
+record Converter {
+  levels: List[Level]
+}
+
+pub enum Place {
+  InFrame(slot: Int)
+  InClosure(slot: Int)
+}
+
+fn new_level() -> Level = Level(slots: Map.empty(), size: 0, captures: [], captured: Map.empty())
+
+impl Converter {
+  fn find(inout self, variable: Int, level: Int) -> Place {
+    match self.levels[level].slots.get(variable) {
+      Some(slot) => return InFrame(slot: slot)
+      None => ()
+    }
+    match self.levels[level].captured.get(variable) {
+      Some(slot) => return InClosure(slot: slot)
+      None => ()
+    }
+    let capture = match self.find(variable, level: level - 1) {
+      InFrame(slot: s) => FromLocal(slot: s)
+      InClosure(slot: s) => FromFree(slot: s)
+    }
+    let slot = self.levels[level].captures.len()
+    self.levels[level].captures.push(capture)
+    self.levels[level].captured[variable] = slot
+    InClosure(slot: slot)
+  }
+
+  fn place(inout self, variable: Int) -> Place = self.find(variable, level: self.levels.len() - 1)
+
+  // Adds variables to the current frame and returns its size before.
+  fn extend(inout self, variables: List[Int]) -> Int {
+    let top = self.levels.len() - 1
+    let before = self.levels[top].size
+    for v in variables {
+      self.levels[top].slots[v] = self.levels[top].size
+      self.levels[top].size += 1
+    }
+    before
+  }
+
+  fn shrink(inout self, variables: List[Int], size: Int) {
+    let top = self.levels.len() - 1
+    for v in variables {
+      let _ = self.levels[top].slots.remove(v)
+    }
+    self.levels[top].size = size
+  }
+
+  fn node(inout self, inout w: World, c: Core) -> Node {
+    match c {
+      CConst(value: v) => NConst(value: v)
+      CRef(variable: v, sym: s, at: at) => {
+        let boxed = w.assigned[v]
+        match self.place(v) {
+          InFrame(slot: i) => if boxed {
+            NLocalBox(slot: i, sym: s, at: at)
+          } else {
+            NLocal(slot: i)
+          }
+          InClosure(slot: i) => if boxed {
+            NFreeBox(slot: i, sym: s, at: at)
+          } else {
+            NFree(slot: i)
+          }
+        }
+      }
+      CGlobal(global: g, at: at) => NGlobal(global: g, at: at)
+      CSet(variable: v, value: value) => {
+        let code = self.node(inout w, c: value)
+        match self.place(v) {
+          InFrame(slot: i) => NSetLocalBox(slot: i, value: code)
+          InClosure(slot: i) => NSetFreeBox(slot: i, value: code)
+        }
+      }
+      CSetGlobal(global: g, value: value, define: define, at: at) => NSetGlobal(
+        global: g,
+        value: self.node(inout w, c: value),
+        define: define,
+        at: at,
+      )
+      CIf(cond: a, then: b, other: d) => NIf(
+        cond: self.node(inout w, c: a),
+        then: self.node(inout w, c: b),
+        other: self.node(inout w, c: d),
+      )
+      CLambda(params: params, rest: rest, body: body, name: name) => {
+        self.levels.push(new_level())
+        let _ = self.extend(params)
+        let code = self.node(inout w, c: body)
+        let level = self.levels.pop().or(new_level())
+        var boxed: List[Bool] = []
+        for p in params {
+          boxed.push(w.assigned[p])
+        }
+        let required = if rest { params.len() - 1 } else { params.len() }
+        w.lambdas.push(
+          Lambda(
+            required: required,
+            rest: rest,
+            boxed: boxed,
+            captures: level.captures,
+            body: code,
+            name: name,
+          ),
+        )
+        NLambda(lambda: w.lambdas.len() - 1)
+      }
+      CSeq(items: items) => NSeq(items: self.nodes(inout w, items: items))
+      CCall(items: items, at: at) => self.application(inout w, items: items, at: at)
+      CLetrec(variables: variables, body: body) => {
+        let before = self.extend(variables)
+        let code = self.node(inout w, c: body)
+        self.shrink(variables, size: before)
+        var inits: List[Node] = []
+        var boxed: List[Bool] = []
+        for _ in variables {
+          inits.push(NConst(value: VUndefined))
+          boxed.push(true)
+        }
+        NLet(inits: inits, boxed: boxed, body: code)
+      }
+    }
+  }
+
+  fn nodes(inout self, inout w: World, items: List[Core]) -> List[Node] {
+    var out: List[Node] = []
+    for x in items {
+      out.push(self.node(inout w, c: x))
+    }
+    out
+  }
+
+  fn application(inout self, inout w: World, items: List[Core], at: Int) -> Node {
+    // An immediately applied `lambda` (every `let`) needs no closure.
+    match items[0] {
+      CLambda(params: params, rest: rest, body: body, name: _) => if not rest and params.len() == items.len() - 1 {
+        let inits = self.nodes(inout w, items: items.skip(1))
+        let before = self.extend(params)
+        let code = self.node(inout w, c: body)
+        self.shrink(params, size: before)
+        var boxed: List[Bool] = []
+        for p in params {
+          boxed.push(w.assigned[p])
+        }
+        return NLet(inits: inits, boxed: boxed, body: code)
+      }
+      _ => ()
+    }
+    let code = self.nodes(inout w, items: items)
+    let args = code.skip(1)
+    var height = 0
+    for a in args {
+      match simple_height(a) {
+        Some(h) => { height = if h > height { h } else { height } }
+        None => return NCall(items: code, at: at)
+      }
+    }
+    if height < 8 {
+      match code[0] {
+        NGlobal(global: g, at: _) => match w.globals[g] {
+          VPrim(op: op, index: index) => if not is_control(op) and w.accepts(
+            index,
+            count: args.len(),
+          ) {
+            return NPrim(global: g, op: op, args: args, items: code, at: at)
+          }
+          _ => ()
+        }
+        NConst(value: v) => match v {
+          VPrim(op: op, index: index) => if not is_control(op) and w.accepts(
+            index,
+            count: args.len(),
+          ) {
+            return NPrim(global: -1, op: op, args: args, items: code, at: at)
+          }
+          _ => ()
+        }
+        _ => ()
+      }
+    }
+    NCall(items: code, at: at)
+  }
+}
+
+// How deep a node is, if it can be evaluated without a continuation.
+fn simple_height(n: Node) -> Option[Int] = match n {
+  NConst(value: _) => Some(0)
+  NLocal(slot: _) => Some(0)
+  NFree(slot: _) => Some(0)
+  NLocalBox(slot: _, sym: _, at: _) => Some(0)
+  NFreeBox(slot: _, sym: _, at: _) => Some(0)
+  NGlobal(global: _, at: _) => Some(0)
+  NPrim(global: _, op: _, args: args, items: _, at: _) => {
+    var height = 0
+    for a in args {
+      let h = simple_height(a).or(100)
+      if h > height { height = h }
+    }
+    Some(height + 1)
+  }
+  _ => None
+}
+
+// Procedures that the machine runs itself because they use the continuation or print.
+pub fn is_control(op: Prim) -> Bool {
+  [PApply, PCallCC, PValues, PCallWithValues, PDynamicWind, PForce, PEval, PExit, PError].contains(
+    op,
+  )
+}
+
+pub fn convert(inout w: World, c: Core) -> Node {
+  var x = Converter(levels: [new_level()])
+  x.node(inout w, c: c)
+}

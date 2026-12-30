@@ -1,0 +1,273 @@
+// Reads source text into data that keeps its positions. No recursion: open lists are kept
+// on an explicit stack.
+module reader
+
+import types.{SchemeError, Symbols, Value}
+import numbers.{parse_number}
+
+pub enum Datum {
+  // A number, boolean or character.
+  DConst(value: Value, at: Int)
+  DStr(text: String, at: Int)
+  DSym(id: Int, at: Int)
+  // `tail` holds the part after a dot, if any.
+  DList(items: List[Datum], tail: List[Datum], at: Int)
+  DVector(items: List[Datum], at: Int)
+}
+
+// Data nested deeper than this is refused, so that later passes can recurse over it.
+pub const MAX_NESTING: Int = 1_000
+
+pub fn position(d: Datum) -> Int = match d {
+  DConst(value: _, at: at) => at
+  DStr(text: _, at: at) => at
+  DSym(id: _, at: at) => at
+  DList(items: _, tail: _, at: at) => at
+  DVector(items: _, at: at) => at
+}
+
+// An open list, vector or quotation.
+record Open {
+  items: List[Datum]
+  tail: List[Datum]
+  dotted: Bool
+  vector: Bool
+  // For `'x` and friends, the name of the form; it closes after one datum.
+  quote: String
+  at: Int
+}
+
+record Cursor {
+  cs: List[Int]
+  pos: Int
+  line: Int
+  start: Int
+}
+
+fn is_space(c: Int) -> Bool = c == 32 or c == 9 or c == 10 or c == 13 or c == 12
+
+fn is_delimiter(c: Int) -> Bool = is_space(c) or c == 40 or c == 41 or c == 34 or c == 59
+
+impl Cursor {
+  fn peek(self, ahead: Int) -> Int = if self.pos + ahead < self.cs.len() {
+    self.cs[self.pos + ahead]
+  } else {
+    -1
+  }
+
+  fn at(self) -> Int = self.line * 1_000_000 + self.pos - self.start + 1
+
+  fn bump(inout self) {
+    if self.cs[self.pos] == 10 {
+      self.line += 1
+      self.start = self.pos + 1
+    }
+    self.pos += 1
+  }
+
+  // Skips blanks and comments; `#| |#` comments nest.
+  fn skip(inout self) -> Bool {
+    loop {
+      let c = self.peek(0)
+      if is_space(c) {
+        self.bump()
+      } else if c == 59 {
+        while self.peek(0) != -1 and self.peek(0) != 10 {
+          self.pos += 1
+        }
+      } else if c == 35 and self.peek(1) == 124 {
+        var depth = 0
+        loop {
+          if self.peek(0) == -1 { return false }
+          if self.peek(0) == 35 and self.peek(1) == 124 {
+            depth += 1
+            self.pos += 2
+          } else if self.peek(0) == 124 and self.peek(1) == 35 {
+            depth -= 1
+            self.pos += 2
+            if depth == 0 { break }
+          } else {
+            self.bump()
+          }
+        }
+      } else {
+        return true
+      }
+    }
+    true
+  }
+
+  fn word(inout self) -> String {
+    var out: List[Int] = []
+    while self.peek(0) != -1 and not is_delimiter(self.peek(0)) {
+      out.push(self.peek(0))
+      self.pos += 1
+    }
+    String.from_codes(out)
+  }
+}
+
+pub record ReadError {
+  error: SchemeError
+  // The input ended inside a datum: a REPL can ask for more.
+  incomplete: Bool
+}
+
+fn bad[T](message: String, at: Int, incomplete: Bool) -> Result[T, ReadError] = Err(
+  ReadError(error: SchemeError(message: message, at: at), incomplete: incomplete),
+)
+
+fn read_string(inout c: Cursor) -> Result[String, ReadError] {
+  let at = c.at()
+  c.pos += 1
+  var out: List[Int] = []
+  loop {
+    var d = c.peek(0)
+    if d == -1 { return bad("unterminated string", at: at, incomplete: true) }
+    c.bump()
+    if d == 34 { break }
+    if d == 92 {
+      d = c.peek(0)
+      if d == -1 { return bad("unterminated string", at: at, incomplete: true) }
+      c.bump()
+      if d == 110 {
+        d = 10
+      } else if d == 116 {
+        d = 9
+      } else if d != 34 and d != 92 {
+        return bad("unknown escape in string", at: at, incomplete: false)
+      }
+    }
+    out.push(d)
+  }
+  Ok(String.from_codes(out))
+}
+
+pub fn char_name(code: Int) -> String {
+  if code == 32 { return "space" }
+  if code == 10 { return "newline" }
+  if code == 9 { return "tab" }
+  if code == 13 { return "return" }
+  if code == 0 { return "nul" }
+  code.to_char()
+}
+
+// Reads what follows `#`: a boolean, a character or a radix number.
+fn read_hash(inout c: Cursor, at: Int) -> Result[Value, ReadError] {
+  if c.peek(1) == 92 {
+    c.pos += 2
+    if c.peek(0) == -1 { return bad("unexpected end of input", at: at, incomplete: true) }
+    let first = c.peek(0)
+    c.bump()
+    let rest = c.word()
+    if rest == "" { return Ok(VChar(code: first)) }
+    let name = (first.to_char() + rest).to_lower()
+    for code in [32, 10, 9, 13, 0] {
+      if char_name(code) == name { return Ok(VChar(code: code)) }
+    }
+    return bad("unknown character name `${name}`", at: at, incomplete: false)
+  }
+  let w = c.word()
+  if w == "#t" or w == "#true" { return Ok(VBool(b: true)) }
+  if w == "#f" or w == "#false" { return Ok(VBool(b: false)) }
+  match parse_number(w, radix: 10) {
+    Some(v) => Ok(v)
+    None => bad("bad syntax `${w}`", at: at, incomplete: false)
+  }
+}
+
+fn attach(inout stack: List[Open], inout out: List[Datum], datum: Datum) -> Result[Unit, ReadError] {
+  var d = datum
+  loop {
+    if stack.is_empty() {
+      out.push(d)
+      return Ok(())
+    }
+    let top = stack.len() - 1
+    if stack[top].quote == "" { break }
+    let open = stack.remove(top)
+    let id = stack_quote_id(open.quote)
+    d = DList(items: [DSym(id: id, at: open.at), d], tail: [], at: open.at)
+  }
+  let top = stack.len() - 1
+  if stack[top].dotted {
+    if not stack[top].tail.is_empty() {
+      return bad("more than one datum after `.`", at: position(d), incomplete: false)
+    }
+    stack[top].tail = [d]
+  } else {
+    stack[top].items.push(d)
+  }
+  Ok(())
+}
+
+// The quotation symbols are interned first, so their ids are fixed.
+pub const QUOTE_NAMES: List[String] = ["quote", "quasiquote", "unquote", "unquote-splicing"]
+
+fn stack_quote_id(name: String) -> Int = QUOTE_NAMES.index_of(name).or(0)
+
+pub fn read_all(text: String, inout syms: Symbols) -> Result[List[Datum], ReadError] {
+  var c = Cursor(cs: text.codes(), pos: 0, line: 1, start: 0)
+  var stack: List[Open] = []
+  var out: List[Datum] = []
+  loop {
+    if not c.skip() { return bad("unterminated comment", at: c.at(), incomplete: true) }
+    let ch = c.peek(0)
+    let at = c.at()
+    if ch == -1 { break }
+    if stack.len() >= MAX_NESTING {
+      return bad("data is nested too deeply", at: at, incomplete: false)
+    }
+    if ch == 40 or ch == 35 and c.peek(1) == 40 {
+      let vector = ch == 35
+      c.pos += if vector { 2 } else { 1 }
+      stack.push(Open(items: [], tail: [], dotted: false, vector: vector, quote: "", at: at))
+    } else if ch == 41 {
+      c.pos += 1
+      let open = match stack.pop() {
+        Some(o) => o
+        None => return bad("unexpected `)`", at: at, incomplete: false)
+      }
+      if open.quote != "" or open.dotted and open.tail.is_empty() {
+        return bad("unexpected `)`", at: at, incomplete: false)
+      }
+      let d = if open.vector {
+        DVector(items: open.items, at: open.at)
+      } else {
+        DList(items: open.items, tail: open.tail, at: open.at)
+      }
+      attach(inout stack, out: inout out, datum: d)?
+    } else if ch == 39 or ch == 96 or ch == 44 {
+      c.pos += 1
+      var name = if ch == 39 { "quote" } else if ch == 96 { "quasiquote" } else { "unquote" }
+      if ch == 44 and c.peek(0) == 64 {
+        c.pos += 1
+        name = "unquote-splicing"
+      }
+      stack.push(Open(items: [], tail: [], dotted: false, vector: false, quote: name, at: at))
+    } else if ch == 34 {
+      let s = read_string(inout c)?
+      attach(inout stack, out: inout out, datum: DStr(text: s, at: at))?
+    } else if ch == 35 {
+      let v = read_hash(inout c, at: at)?
+      attach(inout stack, out: inout out, datum: DConst(value: v, at: at))?
+    } else {
+      let w = c.word()
+      if w == "." {
+        let top = stack.len() - 1
+        if top < 0 or stack[top].items.is_empty() or stack[top].dotted or stack[top].vector {
+          return bad("unexpected `.`", at: at, incomplete: false)
+        }
+        stack[top].dotted = true
+        continue
+      }
+      let d = match parse_number(w, radix: 10) {
+        Some(v) => DConst(value: v, at: at)
+        None => DSym(id: syms.intern(w.to_lower()), at: at)
+      }
+      attach(inout stack, out: inout out, datum: d)?
+    }
+  }
+  if not stack.is_empty() { return bad("unexpected end of input", at: c.at(), incomplete: true) }
+  Ok(out)
+}

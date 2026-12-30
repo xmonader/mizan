@@ -1,0 +1,462 @@
+// `syntax-rules`: matching a use against the patterns and filling in the template. Names the
+// template introduces are renamed to aliases that remember where the macro was defined,
+// which keeps expansions from capturing, or being captured by, the names at the use.
+module syntax
+
+import types.{SchemeError, Value}
+import reader.{Datum, position}
+import world.{Alias, Binding, Macro, Meaning, World}
+
+// What a pattern variable matched: one datum, or one match per repetition.
+pub enum Match {
+  MOne(datum: Datum)
+  MMany(items: List[Match])
+}
+
+pub fn err[T](message: String, at: Int) -> Result[T, SchemeError] = Err(
+  SchemeError(message: message, at: at),
+)
+
+fn find(sc: List[Binding], id: Int) -> Option[Meaning] {
+  var i = sc.len() - 1
+  while i >= 0 {
+    if sc[i].id == id { return Some(sc[i].meaning) }
+    i -= 1
+  }
+  None
+}
+
+const SPECIALS: List[String] = [
+  "quote",
+  "quasiquote",
+  "unquote",
+  "unquote-splicing",
+  "lambda",
+  "define",
+  "set!",
+  "if",
+  "begin",
+  "let",
+  "let*",
+  "letrec",
+  "letrec*",
+  "cond",
+  "case",
+  "and",
+  "or",
+  "when",
+  "unless",
+  "do",
+  "delay",
+  "define-syntax",
+  "let-syntax",
+  "letrec-syntax",
+  "syntax-rules",
+]
+
+// What `id` means in `sc`. An alias that nothing binds means what its original meant
+// where the macro was defined.
+pub fn resolve(w: World, id: Int, sc: List[Binding]) -> Meaning {
+  var here = id
+  var seen = sc
+  loop {
+    match find(seen, id: here) {
+      Some(m) => return m
+      None => ()
+    }
+    match w.aliases.get(here) {
+      Some(a) => {
+        here = a.orig
+        seen = a.sc
+      }
+      None => break
+    }
+  }
+  match w.global_macros.get(here) {
+    Some(m) => return MMacro(macro_index: m)
+    None => ()
+  }
+  let name = w.syms.names[here]
+  if SPECIALS.contains(name) and not w.global_slot.contains_key(here) {
+    return MSpecial(name: name)
+  }
+  MGlobal(sym: here)
+}
+
+// The symbol a renamed identifier stands for, for quoted data and top-level definitions.
+pub fn original(w: World, id: Int) -> Int {
+  var here = id
+  loop {
+    match w.aliases.get(here) {
+      Some(a) => { here = a.orig }
+      None => return here
+    }
+  }
+  here
+}
+
+pub fn parse_rules(w: World, spec: Datum, sc: List[Binding]) -> Result[Macro, SchemeError] {
+  let at = position(spec)
+  let parts = match spec {
+    DList(items: items, tail: _, at: _) => items
+    _ => return err("expected `syntax-rules`", at: at)
+  }
+  if parts.len() < 2 or not is_special(w, d: parts[0], name: "syntax-rules", sc: sc) {
+    return err("expected `syntax-rules`", at: at)
+  }
+  var ellipsis = -1
+  var next = 1
+  match parts[1] {
+    DSym(id: id, at: _) => {
+      ellipsis = id
+      next = 2
+    }
+    _ => ()
+  }
+  var literals: List[Int] = []
+  match parts.get(next) {
+    Some(DList(items: items, tail: _, at: _)) => {
+      for l in items {
+        match l {
+          DSym(id: id, at: _) => literals.push(id)
+          _ => return err("a literal must be a name", at: at)
+        }
+      }
+    }
+    _ => return err("expected a list of literals", at: at)
+  }
+  var rules: List[(Datum, Datum)] = []
+  for rule in parts.skip(next + 1) {
+    match rule {
+      DList(items: pair, tail: _, at: _) => {
+        if pair.len() != 2 { return err("a rule is a pattern and a template", at: position(rule)) }
+        rules.push((pair[0], pair[1]))
+      }
+      _ => return err("a rule is a pattern and a template", at: position(rule))
+    }
+  }
+  Ok(Macro(literals: literals, ellipsis: ellipsis, rules: rules, sc: sc))
+}
+
+fn is_special(w: World, d: Datum, name: String, sc: List[Binding]) -> Bool {
+  match d {
+    DSym(id: id, at: _) => resolve(w, id: id, sc: sc) == MSpecial(name: name)
+    _ => false
+  }
+}
+
+record Matcher {
+  rules: Macro
+  use_scope: List[Binding]
+  binds: Map[Int, Match]
+}
+
+impl Matcher {
+  fn is_ellipsis(self, w: World, d: Datum) -> Bool {
+    match d {
+      DSym(id: id, at: _) => {
+        if self.rules.ellipsis >= 0 { return id == self.rules.ellipsis }
+        w.syms.names[id] == "..."
+      }
+      _ => false
+    }
+  }
+
+  fn matches(inout self, w: World, pattern: Datum, form: Datum) -> Bool {
+    match pattern {
+      DSym(id: id, at: _) => {
+        if self.rules.literals.contains(id) {
+          return match form {
+            DSym(id: used, at: _) => resolve(w, id: used, sc: self.use_scope) == resolve(
+              w,
+              id: id,
+              sc: self.rules.sc,
+            )
+            _ => false
+          }
+        }
+        if w.syms.names[id] != "_" { self.binds[id] = MOne(datum: form) }
+        true
+      }
+      DConst(value: v, at: _) => match form {
+        DConst(value: u, at: _) => u == v
+        _ => false
+      }
+      DStr(text: s, at: _) => match form {
+        DStr(text: t, at: _) => s == t
+        _ => false
+      }
+      DList(items: items, tail: tail, at: _) => match form {
+        DList(items: forms, tail: rest, at: at) => self.sequence(
+          w,
+          items: items,
+          tail: tail,
+          forms: forms,
+          rest: rest,
+          at: at,
+        )
+        _ => false
+      }
+      DVector(items: items, at: _) => match form {
+        DVector(items: forms, at: at) => self.sequence(
+          w,
+          items: items,
+          tail: [],
+          forms: forms,
+          rest: [],
+          at: at,
+        )
+        _ => false
+      }
+    }
+  }
+
+  fn sequence(
+    inout self,
+    w: World,
+    items: List[Datum],
+    tail: List[Datum],
+    forms: List[Datum],
+    rest: List[Datum],
+    at: Int,
+  ) -> Bool {
+    var star = -1
+    var i = 1
+    while i < items.len() {
+      if self.is_ellipsis(w, d: items[i]) {
+        star = i - 1
+        break
+      }
+      i += 1
+    }
+    if star < 0 {
+      if forms.len() < items.len() { return false }
+      if tail.is_empty() and (forms.len() > items.len() or not rest.is_empty()) { return false }
+      for (k, p) in items.enumerate() {
+        if not self.matches(w, pattern: p, form: forms[k]) { return false }
+      }
+      if tail.is_empty() { return true }
+      let left = forms.skip(items.len())
+      let remainder = if left.is_empty() and not rest.is_empty() {
+        rest[0]
+      } else {
+        DList(items: left, tail: rest, at: at)
+      }
+      return self.matches(w, pattern: tail[0], form: remainder)
+    }
+    let after = items.len() - star - 2
+    let repeats = forms.len() - star - after
+    if repeats < 0 { return false }
+    for k in 0..<star {
+      if not self.matches(w, pattern: items[k], form: forms[k]) { return false }
+    }
+    var names: List[Int] = []
+    self.variables(w, pattern: items[star], out: inout names)
+    var each: List[Map[Int, Match]] = []
+    let outer = self.binds
+    for k in 0..<repeats {
+      self.binds = Map.empty()
+      if not self.matches(w, pattern: items[star], form: forms[star + k]) { return false }
+      each.push(self.binds)
+    }
+    self.binds = outer
+    for name in names {
+      var found: List[Match] = []
+      for m in each {
+        match m.get(name) {
+          Some(x) => found.push(x)
+          None => ()
+        }
+      }
+      self.binds[name] = MMany(items: found)
+    }
+    for k in 0..<after {
+      if not self.matches(w, pattern: items[star + 2 + k], form: forms[star + repeats + k]) {
+        return false
+      }
+    }
+    if tail.is_empty() { return rest.is_empty() }
+    let remainder = if rest.is_empty() { DList(items: [], tail: [], at: at) } else { rest[0] }
+    self.matches(w, pattern: tail[0], form: remainder)
+  }
+
+  // The pattern variables of `pattern`.
+  fn variables(self, w: World, pattern: Datum, inout out: List[Int]) {
+    match pattern {
+      DSym(id: id, at: _) => {
+        if not self.rules.literals.contains(id) and not self.is_ellipsis(w, d: pattern) and w.syms.names[id] != "_" {
+          out.push(id)
+        }
+      }
+      DList(items: items, tail: tail, at: _) => {
+        for p in items {
+          self.variables(w, pattern: p, out: inout out)
+        }
+        for p in tail {
+          self.variables(w, pattern: p, out: inout out)
+        }
+      }
+      DVector(items: items, at: _) => {
+        for p in items {
+          self.variables(w, pattern: p, out: inout out)
+        }
+      }
+      _ => ()
+    }
+  }
+}
+
+record Filler {
+  matcher: Matcher
+  renamed: Map[Int, Int]
+  // Data built so far, to stop a macro that grows without end.
+  size: Int
+  at: Int
+}
+
+impl Filler {
+  fn fill(inout self, inout w: World, t: Datum, binds: Map[Int, Match], literal: Bool) -> Result[Datum, SchemeError] {
+    self.size += 1
+    if self.size > 100_000 { return err("macro expansion is too large", at: self.at) }
+    match t {
+      DSym(id: id, at: _) => {
+        match binds.get(id) {
+          Some(MOne(datum: d)) => return Ok(d)
+          Some(MMany(items: _)) => return err(
+            "`...` is missing after a pattern variable",
+            at: self.at,
+          )
+          None => ()
+        }
+        match self.renamed.get(id) {
+          Some(alias) => Ok(DSym(id: alias, at: self.at))
+          None => {
+            let alias = w.syms.fresh(w.syms.names[id])
+            w.aliases[alias] = Alias(orig: id, sc: self.matcher.rules.sc)
+            self.renamed[id] = alias
+            Ok(DSym(id: alias, at: self.at))
+          }
+        }
+      }
+      DList(items: items, tail: tail, at: _) => {
+        // `(... ...)` stands for the ellipsis itself.
+        if not literal and items.len() == 2 and self.matcher.is_ellipsis(w, d: items[0]) {
+          return self.fill(inout w, t: items[1], binds: binds, literal: true)
+        }
+        var out = self.fill_items(inout w, items: items, binds: binds, literal: literal)?
+        if tail.is_empty() { return Ok(DList(items: out, tail: [], at: self.at)) }
+        match self.fill(inout w, t: tail[0], binds: binds, literal: literal)? {
+          DList(items: more, tail: end, at: _) => {
+            out.append(more)
+            Ok(DList(items: out, tail: end, at: self.at))
+          }
+          other => Ok(DList(items: out, tail: [other], at: self.at))
+        }
+      }
+      DVector(items: items, at: _) => Ok(
+        DVector(
+          items: self.fill_items(inout w, items: items, binds: binds, literal: literal)?,
+          at: self.at,
+        ),
+      )
+      _ => Ok(t)
+    }
+  }
+
+  fn fill_items(
+    inout self,
+    inout w: World,
+    items: List[Datum],
+    binds: Map[Int, Match],
+    literal: Bool,
+  ) -> Result[List[Datum], SchemeError] {
+    var out: List[Datum] = []
+    var i = 0
+    while i < items.len() {
+      var depth = 0
+      while not literal and i + 1 + depth < items.len() and self.matcher.is_ellipsis(
+        w,
+        d: items[i + 1 + depth],
+      ) {
+        depth += 1
+      }
+      if depth == 0 {
+        out.push(self.fill(inout w, t: items[i], binds: binds, literal: literal)?)
+      } else {
+        self.repeat_into(inout w, t: items[i], binds: binds, depth: depth, out: inout out)?
+      }
+      i += 1 + depth
+    }
+    Ok(out)
+  }
+
+  fn repeat_into(
+    inout self,
+    inout w: World,
+    t: Datum,
+    binds: Map[Int, Match],
+    depth: Int,
+    inout out: List[Datum],
+  ) -> Result[Unit, SchemeError] {
+    var names: List[Int] = []
+    self.matcher.variables(w, pattern: t, out: inout names)
+    var count = -1
+    var repeated: List[Int] = []
+    for name in names {
+      match binds.get(name) {
+        Some(MMany(items: items)) => {
+          if count >= 0 and count != items.len() {
+            return err("pattern variables repeat different numbers of times", at: self.at)
+          }
+          count = items.len()
+          repeated.push(name)
+        }
+        _ => ()
+      }
+    }
+    if count < 0 { return err("no pattern variable to repeat before `...`", at: self.at) }
+    for k in 0..<count {
+      var inner = binds
+      for name in repeated {
+        match binds.get(name) {
+          Some(MMany(items: items)) => { inner[name] = items[k] }
+          _ => ()
+        }
+      }
+      if depth > 1 {
+        self.repeat_into(inout w, t: t, binds: inner, depth: depth - 1, out: inout out)?
+      } else {
+        out.push(self.fill(inout w, t: t, binds: inner, literal: false)?)
+      }
+    }
+    Ok(())
+  }
+}
+
+// Rewrites one use of a macro.
+pub fn expand_macro(inout w: World, macro_index: Int, form: Datum, sc: List[Binding]) -> Result[Datum, SchemeError] {
+  let rules = w.macros[macro_index]
+  let at = position(form)
+  for rule in rules.rules {
+    var matcher = Matcher(rules: rules, use_scope: sc, binds: Map.empty())
+    // The first element of the pattern stands for the macro's own name and is not matched.
+    let ok = match rule.0 {
+      DList(items: items, tail: tail, at: _) => match form {
+        DList(items: forms, tail: rest, at: here) => not items.is_empty() and matcher.sequence(
+          w,
+          items: items.skip(1),
+          tail: tail,
+          forms: forms.skip(1),
+          rest: rest,
+          at: here,
+        )
+        _ => false
+      }
+      _ => false
+    }
+    if not ok { continue }
+    var filler = Filler(matcher: matcher, renamed: Map.empty(), size: 0, at: at)
+    return filler.fill(inout w, t: rule.1, binds: matcher.binds, literal: false)
+  }
+  err("no rule of the macro matches this use", at: at)
+}

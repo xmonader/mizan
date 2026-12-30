@@ -1,0 +1,811 @@
+// Turns data into a small core language: macros are expanded, derived forms rewritten and
+// every variable given a number of its own, so that later passes need no scopes.
+module expand
+
+import types.{Prim, SchemeError, Value}
+import reader.{Datum, position}
+import world.{Alias, Binding, Macro, Meaning, World}
+import syntax.{err, expand_macro, original, parse_rules, resolve}
+
+pub enum Core {
+  CConst(value: Value)
+  CRef(variable: Int, sym: Int, at: Int)
+  CGlobal(global: Int, at: Int)
+  CSet(variable: Int, value: Core)
+  CSetGlobal(global: Int, value: Core, define: Bool, at: Int)
+  CIf(cond: Core, then: Core, other: Core)
+  CLambda(params: List[Int], rest: Bool, body: Core, name: String)
+  CSeq(items: List[Core])
+  // The procedure followed by the arguments.
+  CCall(items: List[Core], at: Int)
+  // Variables that start unassigned and are visible in `body`.
+  CLetrec(variables: List[Int], body: Core)
+}
+
+const MAX_DEPTH: Int = 1_200
+
+fn builtin(op: Prim) -> Core = CConst(value: VPrim(op: op, index: -1))
+
+fn unspecified() -> Core = CConst(value: VUnspec)
+
+fn call(op: Prim, args: List[Core], at: Int) -> Core {
+  var items = [builtin(op)]
+  items.append(args)
+  CCall(items: items, at: at)
+}
+
+fn forms_of(d: Datum) -> Result[List[Datum], SchemeError] = match d {
+  DList(items: items, tail: tail, at: at) => if tail.is_empty() {
+    Ok(items)
+  } else {
+    err("unexpected dotted list", at: at)
+  }
+  _ => err("expected a list", at: position(d))
+}
+
+fn symbol_of(d: Datum) -> Result[Int, SchemeError] = match d {
+  DSym(id: id, at: _) => Ok(id)
+  _ => err("expected a name", at: position(d))
+}
+
+impl World {
+  fn meaning(self, id: Int, sc: List[Binding]) -> Meaning = resolve(self, id: id, sc: sc)
+
+  // The head of a list form, if it is a name.
+  fn head(self, d: Datum, sc: List[Binding]) -> Option[Meaning] {
+    match d {
+      DList(items: items, tail: _, at: _) => match items.get(0) {
+        Some(DSym(id: id, at: _)) => Some(self.meaning(id, sc: sc))
+        _ => None
+      }
+      _ => None
+    }
+  }
+
+  fn macro_step(inout self, index: Int, d: Datum, sc: List[Binding]) -> Result[Datum, SchemeError] {
+    self.expansions += 1
+    if self.expansions > 3_000 { return err("macro expansion does not stop", at: position(d)) }
+    expand_macro(inout self, macro_index: index, form: d, sc: sc)
+  }
+
+  fn expr(inout self, d: Datum, sc: List[Binding]) -> Result[Core, SchemeError] {
+    self.depth += 1
+    if self.depth > MAX_DEPTH { return err("expression is nested too deeply", at: position(d)) }
+    let out = self.expr_at(d, sc: sc)
+    self.depth -= 1
+    out
+  }
+
+  fn expr_at(inout self, d: Datum, sc: List[Binding]) -> Result[Core, SchemeError] {
+    match d {
+      DConst(value: v, at: _) => Ok(CConst(value: v))
+      DStr(text: s, at: _) => {
+        let v = self.heap.text(s)
+        self.constants.push(v)
+        Ok(CConst(value: v))
+      }
+      DVector(items: _, at: _) => Ok(CConst(value: self.constant(d)?))
+      DSym(id: id, at: at) => match self.meaning(id, sc: sc) {
+        MVar(variable: v) => Ok(CRef(variable: v, sym: id, at: at))
+        MGlobal(sym: s) => Ok(CGlobal(global: self.global(s), at: at))
+        _ => err("`${self.syms.names[id]}` is a keyword, not a variable", at: at)
+      }
+      DList(items: items, tail: tail, at: at) => {
+        if items.is_empty() { return err("`()` must be quoted", at: at) }
+        if not tail.is_empty() { return err("unexpected dotted list", at: at) }
+        match self.head(d, sc: sc) {
+          Some(MMacro(macro_index: m)) => {
+            let next = self.macro_step(m, d: d, sc: sc)?
+            self.expr(next, sc: sc)
+          }
+          Some(MSpecial(name: name)) => self.special(name, items: items, sc: sc, at: at)
+          _ => {
+            var out: List[Core] = []
+            for x in items {
+              out.push(self.expr(x, sc: sc)?)
+            }
+            Ok(CCall(items: out, at: at))
+          }
+        }
+      }
+    }
+  }
+
+  // The value of quoted data.
+  fn datum_value(inout self, d: Datum) -> Value {
+    match d {
+      DConst(value: v, at: _) => v
+      DStr(text: s, at: _) => self.heap.text(s)
+      DSym(id: id, at: _) => VSym(sym: original(self, id: id))
+      DList(items: items, tail: tail, at: _) => {
+        var out: List[Value] = []
+        for x in items {
+          out.push(self.datum_value(x))
+        }
+        let end = if tail.is_empty() { VNil } else { self.datum_value(tail[0]) }
+        self.heap.list(out, tail: end)
+      }
+      DVector(items: items, at: _) => {
+        var out: List[Value] = []
+        for x in items {
+          out.push(self.datum_value(x))
+        }
+        self.heap.vector(out)
+      }
+    }
+  }
+
+  fn constant(inout self, d: Datum) -> Result[Value, SchemeError] {
+    let v = self.datum_value(d)
+    self.constants.push(v)
+    Ok(v)
+  }
+
+  fn exprs(inout self, items: List[Datum], sc: List[Binding]) -> Result[List[Core], SchemeError] {
+    var out: List[Core] = []
+    for x in items {
+      out.push(self.expr(x, sc: sc)?)
+    }
+    Ok(out)
+  }
+
+  fn seq(inout self, items: List[Datum], sc: List[Binding], at: Int) -> Result[Core, SchemeError] {
+    if items.is_empty() { return Ok(unspecified()) }
+    let out = self.exprs(items, sc: sc)?
+    Ok(if out.len() == 1 { out[0] } else { CSeq(items: out) })
+  }
+
+  fn special(inout self, name: String, items: List[Datum], sc: List[Binding], at: Int) -> Result[Core, SchemeError] {
+    let args = items.skip(1)
+    let count = args.len()
+    let wrong = "bad syntax: `${name}`"
+    if name == "quote" {
+      if count != 1 { return err(wrong, at: at) }
+      return Ok(CConst(value: self.constant(args[0])?))
+    }
+    if name == "quasiquote" {
+      if count != 1 { return err(wrong, at: at) }
+      return self.quasi(args[0], level: 1, sc: sc)
+    }
+    if name == "if" {
+      if count < 2 or count > 3 { return err(wrong, at: at) }
+      let cond = self.expr(args[0], sc: sc)?
+      let then = self.expr(args[1], sc: sc)?
+      let other = if count == 3 { self.expr(args[2], sc: sc)? } else { unspecified() }
+      return Ok(CIf(cond: cond, then: then, other: other))
+    }
+    if name == "set!" {
+      if count != 2 { return err(wrong, at: at) }
+      let id = symbol_of(args[0])?
+      let value = self.expr(args[1], sc: sc)?
+      return match self.meaning(id, sc: sc) {
+        MVar(variable: v) => {
+          self.assigned[v] = true
+          Ok(CSet(variable: v, value: value))
+        }
+        MGlobal(sym: s) => Ok(
+          CSetGlobal(global: self.global(s), value: value, define: false, at: at),
+        )
+        _ => err("cannot assign a keyword", at: at)
+      }
+    }
+    if name == "begin" { return self.seq(args, sc: sc, at: at) }
+    if name == "lambda" {
+      if count < 2 { return err(wrong, at: at) }
+      return self.lambda(args[0], body: args.skip(1), sc: sc, name: "", at: at)
+    }
+    if name == "and" { return self.and_form(args, sc: sc, at: at) }
+    if name == "or" { return self.or_form(args, sc: sc, at: at) }
+    if name == "when" or name == "unless" {
+      if count < 2 { return err(wrong, at: at) }
+      let cond = self.expr(args[0], sc: sc)?
+      let body = self.seq(args.skip(1), sc: sc, at: at)?
+      if name == "when" { return Ok(CIf(cond: cond, then: body, other: unspecified())) }
+      return Ok(CIf(cond: cond, then: unspecified(), other: body))
+    }
+    if name == "cond" { return self.cond(args, sc: sc, at: at) }
+    if name == "case" { return self.case_form(args, sc: sc, at: at) }
+    if name == "let" {
+      if count < 2 { return err(wrong, at: at) }
+      match args[0] {
+        DSym(id: id, at: _) => {
+          if count < 3 { return err(wrong, at: at) }
+          return self.named_let(id, bindings: args[1], body: args.skip(2), sc: sc, at: at)
+        }
+        _ => return self.let_form(args[0], body: args.skip(1), sc: sc, at: at)
+      }
+    }
+    if name == "let*" {
+      if count < 2 { return err(wrong, at: at) }
+      return self.let_star(forms_of(args[0])?, body: args.skip(1), sc: sc, at: at)
+    }
+    if name == "letrec" or name == "letrec*" {
+      if count < 2 { return err(wrong, at: at) }
+      var defines: List[(Int, Datum)] = []
+      for b in forms_of(args[0])? {
+        defines.push(self.pair_of(b)?)
+      }
+      return self.recursive(
+        defines,
+        body: args.skip(1),
+        sc: sc,
+        in_order: name == "letrec*",
+        at: at,
+      )
+    }
+    if name == "do" { return self.do_form(args, sc: sc, at: at) }
+    if name == "delay" {
+      if count != 1 { return err(wrong, at: at) }
+      let body = self.expr(args[0], sc: sc)?
+      return Ok(
+        call(PMakePromise, args: [CLambda(params: [], rest: false, body: body, name: "")], at: at),
+      )
+    }
+    if name == "let-syntax" or name == "letrec-syntax" {
+      if count < 2 { return err(wrong, at: at) }
+      var inner = sc
+      var made: List[Int] = []
+      for b in forms_of(args[0])? {
+        let (id, spec) = self.pair_of(b)?
+        let rules = parse_rules(self, spec: spec, sc: sc)?
+        made.push(self.macros.len())
+        inner.push(Binding(id: id, meaning: MMacro(macro_index: self.macros.len())))
+        self.macros.push(rules)
+      }
+      if name == "letrec-syntax" {
+        for m in made {
+          self.macros[m].sc = inner
+        }
+      }
+      return self.body(args.skip(1), sc: inner, at: at)
+    }
+    if name == "define" or name == "define-syntax" {
+      return err("`${name}` is not allowed here", at: at)
+    }
+    err(wrong, at: at)
+  }
+
+  // `(name value)`.
+  fn pair_of(self, d: Datum) -> Result[(Int, Datum), SchemeError] {
+    let parts = forms_of(d)?
+    if parts.len() != 2 { return err("expected `(name value)`", at: position(d)) }
+    Ok((symbol_of(parts[0])?, parts[1]))
+  }
+
+  fn bind(inout self, id: Int, inout sc: List[Binding]) -> Int {
+    let v = self.new_variable()
+    sc.push(Binding(id: id, meaning: MVar(variable: v)))
+    v
+  }
+
+  fn lambda(inout self, formals: Datum, body: List[Datum], sc: List[Binding], name: String, at: Int) -> Result[Core, SchemeError] {
+    var inner = sc
+    var params: List[Int] = []
+    var seen: List[Int] = []
+    var rest = false
+    var names: List[Datum] = []
+    match formals {
+      DSym(id: _, at: _) => {
+        names = [formals]
+        rest = true
+      }
+      DList(items: items, tail: tail, at: _) => {
+        names = items
+        if not tail.is_empty() {
+          names.append(tail)
+          rest = true
+        }
+      }
+      _ => return err("bad parameter list", at: at)
+    }
+    for p in names {
+      let id = symbol_of(p)?
+      if seen.contains(id) { return err("a parameter is repeated", at: at) }
+      seen.push(id)
+      params.push(self.bind(id, sc: inout inner))
+    }
+    let code = self.body(body, sc: inner, at: at)?
+    Ok(CLambda(params: params, rest: rest, body: code, name: name))
+  }
+
+  // A procedure or `let` body: leading definitions (possibly made by macros), then
+  // expressions.
+  fn body(inout self, forms: List[Datum], sc: List[Binding], at: Int) -> Result[Core, SchemeError] {
+    var inner = sc
+    var pending = forms.reversed()
+    var names: List[Int] = []
+    var values: List[Datum] = []
+    var first: List[Datum] = []
+    while not pending.is_empty() {
+      let d = pending[pending.len() - 1]
+      match self.head(d, sc: inner) {
+        Some(MMacro(macro_index: m)) => {
+          let next = self.macro_step(m, d: d, sc: inner)?
+          pending[pending.len() - 1] = next
+          continue
+        }
+        Some(MSpecial(name: name)) => {
+          if name == "begin" {
+            let _ = pending.pop()
+            pending.append(forms_of(d)?.skip(1).reversed())
+            continue
+          }
+          if name == "define" {
+            let _ = pending.pop()
+            let (id, value) = self.definition(d)?
+            names.push(id)
+            values.push(value)
+            // Visible from here on, so that a macro use can be told from a call.
+            let _ = self.bind(id, sc: inout inner)
+            continue
+          }
+          if name == "define-syntax" {
+            let _ = pending.pop()
+            let parts = forms_of(d)?
+            if parts.len() != 3 { return err("bad syntax: `define-syntax`", at: position(d)) }
+            let id = symbol_of(parts[1])?
+            let rules = parse_rules(self, spec: parts[2], sc: inner)?
+            let index = self.macros.len()
+            inner.push(Binding(id: id, meaning: MMacro(macro_index: index)))
+            self.macros.push(rules)
+            self.macros[index].sc = inner
+            continue
+          }
+        }
+        _ => ()
+      }
+      break
+    }
+    let rest = pending.reversed()
+    if rest.is_empty() { return err("a body needs an expression", at: at) }
+    if names.is_empty() { return self.seq(rest, sc: inner, at: at) }
+    var variables: List[Int] = []
+    for id in names {
+      match self.meaning(id, sc: inner) {
+        MVar(variable: v) => variables.push(v)
+        _ => return err("bad definition", at: at)
+      }
+    }
+    var steps: List[Core] = []
+    for (i, value) in values.enumerate() {
+      let code = self.named(value, name: self.syms.names[names[i]], sc: inner)?
+      self.assigned[variables[i]] = true
+      steps.push(CSet(variable: variables[i], value: code))
+    }
+    for x in rest {
+      steps.push(self.expr(x, sc: inner)?)
+    }
+    Ok(CLetrec(variables: variables, body: CSeq(items: steps)))
+  }
+
+  // An expression bound to `name`, which a procedure keeps for messages and printing.
+  fn named(inout self, d: Datum, name: String, sc: List[Binding]) -> Result[Core, SchemeError] {
+    match self.expr(d, sc: sc)? {
+      CLambda(params: p, rest: r, body: b, name: _) => Ok(
+        CLambda(params: p, rest: r, body: b, name: name),
+      )
+      other => Ok(other)
+    }
+  }
+
+  // The name and value of a `define` form; `(define (f x) ..)` is a lambda.
+  fn definition(inout self, d: Datum) -> Result[(Int, Datum), SchemeError] {
+    let parts = forms_of(d)?
+    let at = position(d)
+    if parts.len() < 2 { return err("bad syntax: `define`", at: at) }
+    var target = parts[1]
+    var body = parts.skip(2)
+    // Curried forms, `(define ((f a) b) ..)`, are not part of R5RS and are refused.
+    match target {
+      DSym(id: id, at: _) => {
+        if body.len() > 1 { return err("bad syntax: `define`", at: at) }
+        let value = if body.is_empty() { DConst(value: VUnspec, at: at) } else { body[0] }
+        Ok((id, value))
+      }
+      DList(items: items, tail: tail, at: here) => {
+        if items.is_empty() or body.is_empty() { return err("bad syntax: `define`", at: at) }
+        let id = symbol_of(items[0])?
+        let params = items.skip(1)
+        let formals = if params.is_empty() and not tail.is_empty() {
+          tail[0]
+        } else {
+          DList(items: params, tail: tail, at: here)
+        }
+        // A `lambda` that no user binding can shadow: an alias resolved in the empty sc.
+        let lambda_id = self.syms.fresh("lambda")
+        self.aliases[lambda_id] = Alias(orig: self.syms.intern("lambda"), sc: [])
+        var form = [DSym(id: lambda_id, at: at), formals]
+        form.append(body)
+        Ok((id, DList(items: form, tail: [], at: at)))
+      }
+      _ => err("bad syntax: `define`", at: at)
+    }
+  }
+
+  fn let_form(inout self, bindings: Datum, body: List[Datum], sc: List[Binding], at: Int) -> Result[Core, SchemeError] {
+    var inner = sc
+    var params: List[Int] = []
+    var args: List[Core] = []
+    var ids: List[Int] = []
+    for b in forms_of(bindings)? {
+      let (id, value) = self.pair_of(b)?
+      if ids.contains(id) { return err("a name is bound twice", at: at) }
+      ids.push(id)
+      args.push(self.named(value, name: self.syms.names[id], sc: sc)?)
+      params.push(self.bind(id, sc: inout inner))
+    }
+    let code = self.body(body, sc: inner, at: at)?
+    var items = [CLambda(params: params, rest: false, body: code, name: "")]
+    items.append(args)
+    Ok(CCall(items: items, at: at))
+  }
+
+  fn let_star(inout self, bindings: List[Datum], body: List[Datum], sc: List[Binding], at: Int) -> Result[Core, SchemeError] {
+    var inner = sc
+    var steps: List[(Int, Core)] = []
+    if bindings.len() > MAX_DEPTH { return err("too many bindings", at: at) }
+    for b in bindings {
+      let (id, value) = self.pair_of(b)?
+      let code = self.named(value, name: self.syms.names[id], sc: inner)?
+      steps.push((self.bind(id, sc: inout inner), code))
+    }
+    var out = self.body(body, sc: inner, at: at)?
+    var i = steps.len() - 1
+    while i >= 0 {
+      let lambda = CLambda(params: [steps[i].0], rest: false, body: out, name: "")
+      out = CCall(items: [lambda, steps[i].1], at: at)
+      i -= 1
+    }
+    Ok(out)
+  }
+
+  // `letrec*` assigns each name as soon as its value is known; `letrec` first evaluates all
+  // the values, which a continuation captured in one of them can tell apart.
+  fn recursive(
+    inout self,
+    defines: List[(Int, Datum)],
+    body: List[Datum],
+    sc: List[Binding],
+    in_order: Bool,
+    at: Int,
+  ) -> Result[Core, SchemeError] {
+    var inner = sc
+    var variables: List[Int] = []
+    for d in defines {
+      variables.push(self.bind(d.0, sc: inout inner))
+    }
+    var values: List[Core] = []
+    for (i, d) in defines.enumerate() {
+      values.push(self.named(d.1, name: self.syms.names[d.0], sc: inner)?)
+      self.assigned[variables[i]] = true
+    }
+    var steps: List[Core] = []
+    if in_order or values.len() < 2 {
+      for (i, v) in values.enumerate() {
+        steps.push(CSet(variable: variables[i], value: v))
+      }
+      steps.push(self.body(body, sc: inner, at: at)?)
+    } else {
+      var temps: List[Int] = []
+      var sets: List[Core] = []
+      for (i, v) in variables.enumerate() {
+        temps.push(self.new_variable())
+        sets.push(CSet(variable: v, value: CRef(variable: temps[i], sym: defines[i].0, at: at)))
+      }
+      var call = [CLambda(params: temps, rest: false, body: CSeq(items: sets), name: "")]
+      call.append(values)
+      steps.push(CCall(items: call, at: at))
+      steps.push(self.body(body, sc: inner, at: at)?)
+    }
+    Ok(CLetrec(variables: variables, body: CSeq(items: steps)))
+  }
+
+  fn named_let(inout self, id: Int, bindings: Datum, body: List[Datum], sc: List[Binding], at: Int) -> Result[Core, SchemeError] {
+    var names: List[Datum] = []
+    var args: List[Core] = []
+    for b in forms_of(bindings)? {
+      let (name, value) = self.pair_of(b)?
+      names.push(DSym(id: name, at: at))
+      args.push(self.expr(value, sc: sc)?)
+    }
+    var inner = sc
+    let v = self.bind(id, sc: inout inner)
+    let lambda = self.lambda(
+      DList(items: names, tail: [], at: at),
+      body: body,
+      sc: inner,
+      name: self.syms.names[id],
+      at: at,
+    )?
+    self.assigned[v] = true
+    var items = [CRef(variable: v, sym: id, at: at)]
+    items.append(args)
+    Ok(
+      CLetrec(
+        variables: [v],
+        body: CSeq(items: [CSet(variable: v, value: lambda), CCall(items: items, at: at)]),
+      ),
+    )
+  }
+
+  // `(do ((var init step)..) (test result..) body..)` as a loop procedure.
+  fn do_form(inout self, args: List[Datum], sc: List[Binding], at: Int) -> Result[Core, SchemeError] {
+    if args.len() < 2 { return err("bad syntax: `do`", at: at) }
+    var inner = sc
+    var params: List[Int] = []
+    var inits: List[Core] = []
+    var steps: List[Datum] = []
+    for b in forms_of(args[0])? {
+      let parts = forms_of(b)?
+      if parts.len() < 2 or parts.len() > 3 { return err("bad syntax: `do`", at: at) }
+      let id = symbol_of(parts[0])?
+      inits.push(self.expr(parts[1], sc: sc)?)
+      params.push(self.bind(id, sc: inout inner))
+      steps.push(if parts.len() == 3 { parts[2] } else { parts[0] })
+    }
+    let exit = forms_of(args[1])?
+    if exit.is_empty() { return err("bad syntax: `do`", at: at) }
+    let loop_var = self.new_variable()
+    self.assigned[loop_var] = true
+    let check = self.expr(exit[0], sc: inner)?
+    let result = self.seq(exit.skip(1), sc: inner, at: at)?
+    var again = [CRef(variable: loop_var, sym: 0, at: at)]
+    again.append(self.exprs(steps, sc: inner)?)
+    var work = self.exprs(args.skip(2), sc: inner)?
+    work.push(CCall(items: again, at: at))
+    let lambda = CLambda(
+      params: params,
+      rest: false,
+      body: CIf(cond: check, then: result, other: CSeq(items: work)),
+      name: "do",
+    )
+    var start = [CRef(variable: loop_var, sym: 0, at: at)]
+    start.append(inits)
+    Ok(
+      CLetrec(
+        variables: [loop_var],
+        body: CSeq(items: [CSet(variable: loop_var, value: lambda), CCall(items: start, at: at)]),
+      ),
+    )
+  }
+
+  // Evaluates `value` once, gives it a fresh variable and hands a reference to `use_it`.
+  fn once(inout self, value: Core, variable: Int, body: Core, at: Int) -> Core = CCall(
+    items: [CLambda(params: [variable], rest: false, body: body, name: ""), value],
+    at: at,
+  )
+
+  fn and_form(inout self, args: List[Datum], sc: List[Binding], at: Int) -> Result[Core, SchemeError] {
+    if args.is_empty() { return Ok(CConst(value: VBool(b: true))) }
+    let parts = self.exprs(args, sc: sc)?
+    if parts.len() > MAX_DEPTH { return err("too many operands", at: at) }
+    var out = parts[parts.len() - 1]
+    var i = parts.len() - 2
+    while i >= 0 {
+      out = CIf(cond: parts[i], then: out, other: CConst(value: VBool(b: false)))
+      i -= 1
+    }
+    Ok(out)
+  }
+
+  fn or_form(inout self, args: List[Datum], sc: List[Binding], at: Int) -> Result[Core, SchemeError] {
+    if args.is_empty() { return Ok(CConst(value: VBool(b: false))) }
+    let parts = self.exprs(args, sc: sc)?
+    if parts.len() > MAX_DEPTH { return err("too many operands", at: at) }
+    var out = parts[parts.len() - 1]
+    var i = parts.len() - 2
+    while i >= 0 {
+      let v = self.new_variable()
+      let got = CRef(variable: v, sym: 0, at: at)
+      out = self.once(parts[i], variable: v, body: CIf(cond: got, then: got, other: out), at: at)
+      i -= 1
+    }
+    Ok(out)
+  }
+
+  fn is_word(self, d: Datum, word: String, sc: List[Binding]) -> Bool {
+    match d {
+      DSym(id: id, at: _) => match self.meaning(id, sc: sc) {
+        MGlobal(sym: s) => self.syms.names[s] == word
+        _ => false
+      }
+      _ => false
+    }
+  }
+
+  fn cond(inout self, clauses: List[Datum], sc: List[Binding], at: Int) -> Result[Core, SchemeError] {
+    if clauses.len() > MAX_DEPTH { return err("too many clauses", at: at) }
+    var out = unspecified()
+    var i = clauses.len() - 1
+    while i >= 0 {
+      let parts = forms_of(clauses[i])?
+      if parts.is_empty() { return err("bad syntax: `cond`", at: at) }
+      if self.is_word(parts[0], word: "else", sc: sc) {
+        if i != clauses.len() - 1 { return err("`else` must come last", at: at) }
+        out = self.seq(parts.skip(1), sc: sc, at: at)?
+        i -= 1
+        continue
+      }
+      let check = self.expr(parts[0], sc: sc)?
+      if parts.len() == 3 and self.is_word(parts[1], word: "=>", sc: sc) {
+        let v = self.new_variable()
+        let got = CRef(variable: v, sym: 0, at: at)
+        let receiver = self.expr(parts[2], sc: sc)?
+        let then = CCall(items: [receiver, got], at: position(clauses[i]))
+        out = self.once(check, variable: v, body: CIf(cond: got, then: then, other: out), at: at)
+      } else if parts.len() == 1 {
+        let v = self.new_variable()
+        let got = CRef(variable: v, sym: 0, at: at)
+        out = self.once(check, variable: v, body: CIf(cond: got, then: got, other: out), at: at)
+      } else {
+        out = CIf(cond: check, then: self.seq(parts.skip(1), sc: sc, at: at)?, other: out)
+      }
+      i -= 1
+    }
+    Ok(out)
+  }
+
+  fn case_form(inout self, args: List[Datum], sc: List[Binding], at: Int) -> Result[Core, SchemeError] {
+    if args.len() < 2 or args.len() > MAX_DEPTH { return err("bad syntax: `case`", at: at) }
+    let key = self.expr(args[0], sc: sc)?
+    let v = self.new_variable()
+    let got = CRef(variable: v, sym: 0, at: at)
+    var out = unspecified()
+    var i = args.len() - 1
+    while i >= 1 {
+      let parts = forms_of(args[i])?
+      if parts.len() < 2 { return err("bad syntax: `case`", at: at) }
+      let arrow = parts.len() == 3 and self.is_word(parts[1], word: "=>", sc: sc)
+      let then = if arrow {
+        CCall(items: [self.expr(parts[2], sc: sc)?, got], at: at)
+      } else {
+        self.seq(parts.skip(1), sc: sc, at: at)?
+      }
+      if self.is_word(parts[0], word: "else", sc: sc) {
+        out = then
+      } else {
+        let data = CConst(value: self.constant(parts[0])?)
+        out = CIf(cond: call(PMemv, args: [got, data], at: at), then: then, other: out)
+      }
+      i -= 1
+    }
+    Ok(self.once(key, variable: v, body: out, at: at))
+  }
+
+  fn tagged(self, d: Datum, sc: List[Binding]) -> Option[(String, Datum)] {
+    match d {
+      DList(items: items, tail: tail, at: _) => {
+        if items.len() != 2 or not tail.is_empty() { return None }
+        match self.head(d, sc: sc) {
+          Some(MSpecial(name: name)) => Some((name, items[1]))
+          _ => None
+        }
+      }
+      _ => None
+    }
+  }
+
+  fn quasi(inout self, d: Datum, level: Int, sc: List[Binding]) -> Result[Core, SchemeError] {
+    let at = position(d)
+    match self.tagged(d, sc: sc) {
+      Some((name, inner)) => {
+        var next = level
+        if name == "unquote" {
+          if level == 1 { return self.expr(inner, sc: sc) }
+          next = level - 1
+        } else if name == "quasiquote" {
+          next = level + 1
+        } else if name == "unquote-splicing" {
+          next = level - 1
+        }
+        if name == "unquote" or name == "quasiquote" or name == "unquote-splicing" {
+          let head = CConst(value: VSym(sym: self.syms.intern(name)))
+          let body = self.quasi(inner, level: next, sc: sc)?
+          let tail = call(PCons, args: [body, CConst(value: VNil)], at: at)
+          return Ok(call(PCons, args: [head, tail], at: at))
+        }
+      }
+      None => ()
+    }
+    match d {
+      DList(items: items, tail: tail, at: _) => {
+        var out = if tail.is_empty() {
+          CConst(value: VNil)
+        } else {
+          self.quasi(tail[0], level: level, sc: sc)?
+        }
+        var parts = items
+        // `(a . ,b)` reads as `(a unquote b)`.
+        if tail.is_empty() and parts.len() >= 3 {
+          let split = parts.len() - 2
+          if self.is_unquote(parts[split], sc: sc) {
+            let end = DList(items: parts.skip(split), tail: [], at: at)
+            out = self.quasi(end, level: level, sc: sc)?
+            parts = parts.take(split)
+          }
+        }
+        if parts.len() > MAX_DEPTH { return err("quasiquoted list is too long", at: at) }
+        var i = parts.len() - 1
+        while i >= 0 {
+          match self.tagged(parts[i], sc: sc) {
+            Some((name, inner)) => if name == "unquote-splicing" and level == 1 {
+              let spliced = self.expr(inner, sc: sc)?
+              out = call(PAppend, args: [spliced, out], at: at)
+              i -= 1
+              continue
+            }
+            None => ()
+          }
+          out = call(PCons, args: [self.quasi(parts[i], level: level, sc: sc)?, out], at: at)
+          i -= 1
+        }
+        Ok(out)
+      }
+      DVector(items: items, at: _) => {
+        let list = self.quasi(DList(items: items, tail: [], at: at), level: level, sc: sc)?
+        Ok(call(PListToVector, args: [list], at: at))
+      }
+      _ => Ok(CConst(value: self.constant(d)?))
+    }
+  }
+
+  fn is_unquote(self, d: Datum, sc: List[Binding]) -> Bool {
+    match d {
+      DSym(id: id, at: _) => self.meaning(id, sc: sc) == MSpecial(name: "unquote")
+      _ => false
+    }
+  }
+
+  fn toplevel(inout self, form: Datum) -> Result[List[Core], SchemeError] {
+    var d = form
+    loop {
+      match self.head(d, sc: []) {
+        Some(MMacro(macro_index: m)) => { d = self.macro_step(m, d: d, sc: [])? }
+        _ => break
+      }
+    }
+    match self.head(d, sc: []) {
+      Some(MSpecial(name: name)) => {
+        if name == "define" {
+          let (id, value) = self.definition(d)?
+          // A definition made by a macro defines the plain name.
+          let sym = original(self, id: id)
+          let _ = self.global_macros.remove(sym)
+          let slot = self.global(sym)
+          let code = self.named(value, name: self.syms.names[sym], sc: [])?
+          return Ok([CSetGlobal(global: slot, value: code, define: true, at: position(d))])
+        }
+        if name == "define-syntax" {
+          let parts = forms_of(d)?
+          if parts.len() != 3 { return err("bad syntax: `define-syntax`", at: position(d)) }
+          let sym = original(self, id: symbol_of(parts[1])?)
+          let rules = parse_rules(self, spec: parts[2], sc: [])?
+          self.global_macros[sym] = self.macros.len()
+          self.macros.push(rules)
+          return Ok([])
+        }
+        if name == "begin" {
+          var out: List[Core] = []
+          for x in forms_of(d)?.skip(1) {
+            self.depth += 1
+            if self.depth > MAX_DEPTH {
+              return err("expression is nested too deeply", at: position(x))
+            }
+            out.append(self.toplevel(x)?)
+            self.depth -= 1
+          }
+          return Ok(out)
+        }
+      }
+      _ => ()
+    }
+    Ok([self.expr(d, sc: [])?])
+  }
+}
+
+// Expands one top-level form. `begin` yields several pieces and definitions of syntax none.
+pub fn expand_toplevel(inout w: World, d: Datum) -> Result[List[Core], SchemeError] {
+  w.depth = 0
+  w.expansions = 0
+  w.toplevel(d)
+}

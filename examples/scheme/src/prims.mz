@@ -1,0 +1,807 @@
+// The built-in procedures that only need their arguments and the heap.
+module prims
+
+import types.{Promise, Prim, SchemeError, Value}
+import world.{World}
+import numbers.{DivKind, NumOp, Rounding, arith, compare_numbers, gcd_of, integer_divide, is_exact, is_integer, is_number, number_sign, number_text, parse_number, round_number, shrink, to_exact, to_float}
+import print.{equal, eqv, show}
+import std.bigint.{BigInt}
+
+pub record Builtin {
+  name: String
+  op: Prim
+  min: Int
+  // -1 means any number.
+  max: Int
+}
+
+fn b(name: String, op: Prim, min: Int, max: Int) -> Builtin = Builtin(
+  name: name,
+  op: op,
+  min: min,
+  max: max,
+)
+
+pub fn builtins() -> List[Builtin] = [
+  b("+", op: PAdd, min: 0, max: -1),
+  b("-", op: PSub, min: 1, max: -1),
+  b("*", op: PMul, min: 0, max: -1),
+  b("/", op: PDiv, min: 1, max: -1),
+  b("=", op: PNumEq, min: 1, max: -1),
+  b("<", op: PLt, min: 1, max: -1),
+  b(">", op: PGt, min: 1, max: -1),
+  b("<=", op: PLe, min: 1, max: -1),
+  b(">=", op: PGe, min: 1, max: -1),
+  b("quotient", op: PQuotient, min: 2, max: 2),
+  b("remainder", op: PRemainder, min: 2, max: 2),
+  b("modulo", op: PModulo, min: 2, max: 2),
+  b("abs", op: PAbs, min: 1, max: 1),
+  b("gcd", op: PGcd, min: 0, max: -1),
+  b("lcm", op: PLcm, min: 0, max: -1),
+  b("expt", op: PExpt, min: 2, max: 2),
+  b("exp", op: PExp, min: 1, max: 1),
+  b("log", op: PLog, min: 1, max: 1),
+  b("sqrt", op: PSqrt, min: 1, max: 1),
+  b("exact-integer-sqrt", op: PExactSqrt, min: 1, max: 1),
+  b("exact->inexact", op: PExactToInexact, min: 1, max: 1),
+  b("inexact->exact", op: PInexactToExact, min: 1, max: 1),
+  b("exact", op: PInexactToExact, min: 1, max: 1),
+  b("inexact", op: PExactToInexact, min: 1, max: 1),
+  b("number->string", op: PNumberToString, min: 1, max: 2),
+  b("string->number", op: PStringToNumber, min: 1, max: 2),
+  b("floor", op: PFloor, min: 1, max: 1),
+  b("ceiling", op: PCeiling, min: 1, max: 1),
+  b("truncate", op: PTruncate, min: 1, max: 1),
+  b("round", op: PRound, min: 1, max: 1),
+  b("numerator", op: PNumerator, min: 1, max: 1),
+  b("denominator", op: PDenominator, min: 1, max: 1),
+  b("number?", op: PIsNumber, min: 1, max: 1),
+  b("complex?", op: PIsNumber, min: 1, max: 1),
+  b("real?", op: PIsNumber, min: 1, max: 1),
+  b("rational?", op: PIsRational, min: 1, max: 1),
+  b("integer?", op: PIsInteger, min: 1, max: 1),
+  b("exact?", op: PIsExact, min: 1, max: 1),
+  b("inexact?", op: PIsInexact, min: 1, max: 1),
+  b("eq?", op: PEq, min: 2, max: 2),
+  b("eqv?", op: PEqv, min: 2, max: 2),
+  b("equal?", op: PEqual, min: 2, max: 2),
+  b("pair?", op: PIsPair, min: 1, max: 1),
+  b("cons", op: PCons, min: 2, max: 2),
+  b("car", op: PCar, min: 1, max: 1),
+  b("cdr", op: PCdr, min: 1, max: 1),
+  b("set-car!", op: PSetCar, min: 2, max: 2),
+  b("set-cdr!", op: PSetCdr, min: 2, max: 2),
+  b("null?", op: PIsNull, min: 1, max: 1),
+  b("symbol?", op: PIsSymbol, min: 1, max: 1),
+  b("symbol->string", op: PSymbolToString, min: 1, max: 1),
+  b("string->symbol", op: PStringToSymbol, min: 1, max: 1),
+  b("boolean?", op: PIsBoolean, min: 1, max: 1),
+  b("char?", op: PIsChar, min: 1, max: 1),
+  b("char->integer", op: PCharToInt, min: 1, max: 1),
+  b("integer->char", op: PIntToChar, min: 1, max: 1),
+  b("char-upcase", op: PCharUpcase, min: 1, max: 1),
+  b("char-downcase", op: PCharDowncase, min: 1, max: 1),
+  b("char-alphabetic?", op: PCharAlphabetic, min: 1, max: 1),
+  b("char-numeric?", op: PCharNumeric, min: 1, max: 1),
+  b("char-whitespace?", op: PCharWhitespace, min: 1, max: 1),
+  b("char-upper-case?", op: PCharUpper, min: 1, max: 1),
+  b("char-lower-case?", op: PCharLower, min: 1, max: 1),
+  b("string?", op: PIsString, min: 1, max: 1),
+  b("make-string", op: PMakeString, min: 1, max: 2),
+  b("string-length", op: PStringLength, min: 1, max: 1),
+  b("string-ref", op: PStringRef, min: 2, max: 2),
+  b("string-set!", op: PStringSet, min: 3, max: 3),
+  b("substring", op: PSubstring, min: 2, max: 3),
+  b("string-append", op: PStringAppend, min: 0, max: -1),
+  b("string->list", op: PStringToList, min: 1, max: 1),
+  b("list->string", op: PListToString, min: 1, max: 1),
+  b("string-copy", op: PStringCopy, min: 1, max: 1),
+  b("string-fill!", op: PStringFill, min: 2, max: 2),
+  b("%string-compare", op: PStringCmp, min: 2, max: 2),
+  b("vector?", op: PIsVector, min: 1, max: 1),
+  b("make-vector", op: PMakeVector, min: 1, max: 2),
+  b("vector", op: PVector, min: 0, max: -1),
+  b("vector-length", op: PVectorLength, min: 1, max: 1),
+  b("vector-ref", op: PVectorRef, min: 2, max: 2),
+  b("vector-set!", op: PVectorSet, min: 3, max: 3),
+  b("vector->list", op: PVectorToList, min: 1, max: 1),
+  b("list->vector", op: PListToVector, min: 1, max: 1),
+  b("vector-fill!", op: PVectorFill, min: 2, max: 2),
+  b("procedure?", op: PIsProcedure, min: 1, max: 1),
+  b("list", op: PList, min: 0, max: -1),
+  b("length", op: PLength, min: 1, max: 1),
+  b("reverse", op: PReverse, min: 1, max: 1),
+  b("append", op: PAppend, min: 0, max: -1),
+  b("memq", op: PMemq, min: 2, max: 2),
+  b("memv", op: PMemv, min: 2, max: 2),
+  b("member", op: PMember, min: 2, max: 2),
+  b("assq", op: PAssq, min: 2, max: 2),
+  b("assv", op: PAssv, min: 2, max: 2),
+  b("assoc", op: PAssoc, min: 2, max: 2),
+  b("list-tail", op: PListTail, min: 2, max: 2),
+  b("list-ref", op: PListRef, min: 2, max: 2),
+  b("display", op: PDisplay, min: 1, max: 1),
+  b("write", op: PWrite, min: 1, max: 1),
+  b("newline", op: PNewline, min: 0, max: 0),
+  b("write-char", op: PWriteChar, min: 1, max: 1),
+  b("error", op: PError, min: 0, max: -1),
+  b("apply", op: PApply, min: 2, max: -1),
+  b("call-with-current-continuation", op: PCallCC, min: 1, max: 1),
+  b("call/cc", op: PCallCC, min: 1, max: 1),
+  b("values", op: PValues, min: 0, max: -1),
+  b("call-with-values", op: PCallWithValues, min: 2, max: 2),
+  b("dynamic-wind", op: PDynamicWind, min: 3, max: 3),
+  b("make-promise", op: PMakePromise, min: 1, max: 1),
+  b("force", op: PForce, min: 1, max: 1),
+  b("eval", op: PEval, min: 1, max: 2),
+  b("exit", op: PExit, min: 0, max: 1),
+  b("scheme-report-environment", op: PEnvironment, min: 1, max: 1),
+  b("null-environment", op: PEnvironment, min: 1, max: 1),
+  b("interaction-environment", op: PEnvironment, min: 0, max: 0),
+]
+
+const MAX_LENGTH: Int = 10_000_000
+
+fn fail[T](message: String) -> Result[T, SchemeError] = Err(SchemeError(message: message, at: 0))
+
+fn wrong[T](w: World, name: String, v: Value) -> Result[T, SchemeError] = fail(
+  "${name}: wrong type of argument: ${show(w, v: v, write: true)}",
+)
+
+fn int_of(w: World, v: Value, name: String) -> Result[Int, SchemeError] = match v {
+  VInt(n: n) => Ok(n)
+  _ => wrong(w, name: name, v: v)
+}
+
+// A count or index below `limit`.
+fn index_of_arg(w: World, v: Value, limit: Int, name: String) -> Result[Int, SchemeError] {
+  let n = int_of(w, v: v, name: name)?
+  if n < 0 or n >= limit { return fail("${name}: index ${n} is out of range") }
+  Ok(n)
+}
+
+fn char_of(w: World, v: Value, name: String) -> Result[Int, SchemeError] = match v {
+  VChar(code: c) => Ok(c)
+  _ => wrong(w, name: name, v: v)
+}
+
+fn str_of(w: World, v: Value, name: String) -> Result[Int, SchemeError] = match v {
+  VStr(sid: s) => Ok(s)
+  _ => wrong(w, name: name, v: v)
+}
+
+fn vec_of(w: World, v: Value, name: String) -> Result[Int, SchemeError] = match v {
+  VVec(vid: i) => Ok(i)
+  _ => wrong(w, name: name, v: v)
+}
+
+fn pair_of(w: World, v: Value, name: String) -> Result[Int, SchemeError] = match v {
+  VPair(pid: p) => Ok(p)
+  _ => wrong(w, name: name, v: v)
+}
+
+fn list_of(w: World, v: Value, name: String) -> Result[List[Value], SchemeError] = match w.heap.items(
+  v,
+) {
+  Some(items) => Ok(items)
+  None => wrong(w, name: name, v: v)
+}
+
+fn check_number(w: World, v: Value, name: String) -> Result[Unit, SchemeError] {
+  if not is_number(v) { return wrong(w, name: name, v: v) }
+  Ok(())
+}
+
+fn fold(w: World, op: NumOp, args: List[Value], name: String) -> Result[Value, SchemeError] {
+  var out = VInt(n: if op == NMul or op == NDiv { 1 } else { 0 })
+  var i = 0
+  if args.len() > 1 or (op == NAdd or op == NMul) and args.len() == 1 {
+    out = args[0]
+    check_number(w, v: out, name: name)?
+    i = 1
+  }
+  while i < args.len() {
+    check_number(w, v: args[i], name: name)?
+    out = match arith(op, a: out, b: args[i]) {
+      Some(v) => v
+      None => return fail("division by zero")
+    }
+    i += 1
+  }
+  Ok(out)
+}
+
+fn chain(w: World, args: List[Value], op: Prim) -> Result[Value, SchemeError] {
+  var holds = true
+  for i in 0..<args.len() {
+    let x = args[i]
+    if not is_number(x) { return wrong(w, name: "comparison", v: x) }
+    if i == 0 { continue }
+    let ok = match compare_numbers(args[i - 1], b: x) {
+      Some(c) => if op == PNumEq {
+        c == 0
+      } else if op == PLt {
+        c < 0
+      } else if op == PGt {
+        c > 0
+      } else if op == PLe {
+        c <= 0
+      } else {
+        c >= 0
+      }
+      None => false
+    }
+    if not ok { holds = false }
+  }
+  Ok(VBool(b: holds))
+}
+
+fn power(w: World, base: Value, exponent: Value) -> Result[Value, SchemeError] {
+  check_number(w, v: base, name: "expt")?
+  check_number(w, v: exponent, name: "expt")?
+  match exponent {
+    VInt(n: e) => if is_exact(base) {
+      if e > 100_000 or e < -100_000 { return fail("expt: exponent is too large") }
+      var out = VInt(n: 1)
+      var square = base
+      var k = e.abs()
+      while k > 0 {
+        if k % 2 == 1 { out = arith(NMul, a: out, b: square).or(out) }
+        k = k / 2
+        if k > 0 { square = arith(NMul, a: square, b: square).or(square) }
+        match out {
+          VBig(big: big) => if big.limbs.len() > 20_000 { return fail("expt: result is too large") }
+          _ => ()
+        }
+      }
+      if e >= 0 { return Ok(out) }
+      return match arith(NDiv, a: VInt(n: 1), b: out) {
+        Some(v) => Ok(v)
+        None => fail("division by zero")
+      }
+    }
+    _ => ()
+  }
+  Ok(VReal(x: to_float(base).pow(to_float(exponent))))
+}
+
+// Natural logarithm by Newton's method on `pow`; Mizan has no `ln`.
+fn natural_log(x: Float64) -> Float64 {
+  if x < 0.0 or x.is_nan() { return 0.0 / 0.0 }
+  if x == 0.0 { return -1.0 / 0.0 }
+  if x - x != 0.0 { return x }
+  var m = x
+  var k = 0
+  while m > 2.0 {
+    m = m / 2.0
+    k += 1
+  }
+  while m < 1.0 {
+    m *= 2.0
+    k -= 1
+  }
+  var y = 0.0
+  for _ in 0..<12 {
+    let e = 2.718281828459045.pow(y)
+    y += 2.0 * (m - e) / (m + e)
+  }
+  y + k.to_float() * 0.6931471805599453
+}
+
+// The integer square root and remainder of a non-negative exact integer.
+fn exact_sqrt(v: Value) -> (Value, Value) {
+  match v {
+    VInt(n: n) => {
+      let r = n.isqrt()
+      (VInt(n: r), VInt(n: n - r * r))
+    }
+    VBig(big: n) => {
+      var x = n
+      var y = n.add(BigInt.from(1)).divmod_nonzero(BigInt.from(2)).0
+      while y < x {
+        x = y
+        y = x.add(n.divmod_nonzero(x).0).divmod_nonzero(BigInt.from(2)).0
+      }
+      (shrink(x), shrink(n.sub(x.mul(x))))
+    }
+    _ => (v, VInt(n: 0))
+  }
+}
+
+fn square_root(w: World, v: Value) -> Result[Value, SchemeError] {
+  check_number(w, v: v, name: "sqrt")?
+  if is_exact(v) and is_integer(v) and number_sign(v) >= 0 {
+    let (r, rest) = exact_sqrt(v)
+    if rest == VInt(n: 0) { return Ok(r) }
+  }
+  Ok(VReal(x: to_float(v).sqrt()))
+}
+
+fn divide(w: World, kind: DivKind, args: List[Value], name: String) -> Result[Value, SchemeError] {
+  match integer_divide(kind, a: args[0], b: args[1]) {
+    Some(v) => Ok(v)
+    None => if number_sign(args[1]) == 0 and is_number(args[1]) {
+      fail("division by zero")
+    } else {
+      wrong(w, name: name, v: args[0])
+    }
+  }
+}
+
+fn member(w: World, x: Value, list: Value, by_equal: Bool, assoc: Bool) -> Result[Value, SchemeError] {
+  var here = list
+  var steps = 0
+  loop {
+    match here {
+      VPair(pid: p) => {
+        let pair = w.heap.pairs.items[p]
+        let key = if assoc {
+          w.heap.pairs.items[pair_of(w, v: pair.car, name: "assoc")?].car
+        } else {
+          pair.car
+        }
+        let found = if by_equal { equal(w, a: x, b: key).or(false) } else { eqv(x, b: key) }
+        if found { return Ok(if assoc { pair.car } else { here }) }
+        here = pair.cdr
+        steps += 1
+        if steps > w.heap.pairs.items.len() { return fail("circular list") }
+      }
+      VNil => return Ok(VBool(b: false))
+      _ => return wrong(w, name: "member", v: list)
+    }
+  }
+  Ok(VBool(b: false))
+}
+
+fn cased(code: Int, up: Bool) -> Int {
+  let s = code.to_char()
+  let t = if up { s.to_upper() } else { s.to_lower() }
+  if t.len() == 1 { t.codes()[0] } else { code }
+}
+
+// The commonest operations on two small integers, without the general machinery.
+fn small(op: Prim, x: Int, y: Int) -> Option[Value] {
+  // Far from overflow.
+  if x > 1_000_000_000 or x < -1_000_000_000 or y > 1_000_000_000 or y < -1_000_000_000 {
+    return None
+  }
+  match op {
+    PAdd => Some(VInt(n: x + y))
+    PSub => Some(VInt(n: x - y))
+    PMul => Some(VInt(n: x * y))
+    PNumEq => Some(VBool(b: x == y))
+    PLt => Some(VBool(b: x < y))
+    PGt => Some(VBool(b: x > y))
+    PLe => Some(VBool(b: x <= y))
+    PGe => Some(VBool(b: x >= y))
+    _ => None
+  }
+}
+
+pub fn apply_prim(inout w: World, op: Prim, args: List[Value]) -> Result[Value, SchemeError] {
+  let n = args.len()
+  if n == 2 {
+    match args[0] {
+      VInt(n: x) => match args[1] {
+        VInt(n: y) => match small(op, x: x, y: y) {
+          Some(v) => return Ok(v)
+          None => ()
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  let a = if n > 0 { args[0] } else { VUnspec }
+  match op {
+    PAdd => fold(w, op: NAdd, args: args, name: "+")
+    PSub => fold(w, op: NSub, args: args, name: "-")
+    PMul => fold(w, op: NMul, args: args, name: "*")
+    PDiv => fold(w, op: NDiv, args: args, name: "/")
+    PNumEq => chain(w, args: args, op: op)
+    PLt => chain(w, args: args, op: op)
+    PGt => chain(w, args: args, op: op)
+    PLe => chain(w, args: args, op: op)
+    PGe => chain(w, args: args, op: op)
+    PQuotient => divide(w, kind: Quotient, args: args, name: "quotient")
+    PRemainder => divide(w, kind: Remainder, args: args, name: "remainder")
+    PModulo => divide(w, kind: Modulo, args: args, name: "modulo")
+    PAbs => {
+      check_number(w, v: a, name: "abs")?
+      if number_sign(a) >= 0 { return Ok(a) }
+      Ok(arith(NSub, a: VInt(n: 0), b: a).or(a))
+    }
+    PGcd => {
+      var out = VInt(n: 0)
+      for x in args {
+        if not is_integer(x) or not is_exact(x) { return wrong(w, name: "gcd", v: x) }
+        out = gcd_of(out, b: x)
+      }
+      Ok(out)
+    }
+    PLcm => {
+      var out = VInt(n: 1)
+      for x in args {
+        if not is_integer(x) or not is_exact(x) { return wrong(w, name: "lcm", v: x) }
+        if number_sign(x) == 0 { return Ok(VInt(n: 0)) }
+        let part = integer_divide(Quotient, a: x, b: gcd_of(out, b: x)).or(x)
+        out = arith(NMul, a: out, b: part).or(out)
+        if number_sign(out) < 0 { out = arith(NSub, a: VInt(n: 0), b: out).or(out) }
+      }
+      Ok(out)
+    }
+    PExpt => power(w, base: a, exponent: args[1])
+    PExp => {
+      check_number(w, v: a, name: "exp")?
+      Ok(VReal(x: 2.718281828459045.pow(to_float(a))))
+    }
+    PLog => {
+      check_number(w, v: a, name: "log")?
+      Ok(VReal(x: natural_log(to_float(a))))
+    }
+    PSqrt => square_root(w, v: a)
+    PExactSqrt => {
+      if not is_exact(a) or not is_integer(a) or number_sign(a) < 0 {
+        return wrong(w, name: "exact-integer-sqrt", v: a)
+      }
+      let (r, rest) = exact_sqrt(a)
+      Ok(VValues(items: [r, rest]))
+    }
+    PExactToInexact => {
+      check_number(w, v: a, name: "exact->inexact")?
+      Ok(VReal(x: to_float(a)))
+    }
+    PInexactToExact => {
+      check_number(w, v: a, name: "inexact->exact")?
+      match to_exact(a) {
+        Some(v) => Ok(v)
+        None => wrong(w, name: "inexact->exact", v: a)
+      }
+    }
+    PNumberToString => {
+      check_number(w, v: a, name: "number->string")?
+      let radix = if n > 1 { int_of(w, v: args[1], name: "number->string")? } else { 10 }
+      if radix != 2 and radix != 8 and radix != 10 and radix != 16 {
+        return fail("number->string: bad radix")
+      }
+      Ok(w.heap.text(number_text(a, radix: radix)))
+    }
+    PStringToNumber => {
+      let s = w.heap.text_of(str_of(w, v: a, name: "string->number")?)
+      let radix = if n > 1 { int_of(w, v: args[1], name: "string->number")? } else { 10 }
+      if radix != 2 and radix != 8 and radix != 10 and radix != 16 {
+        return fail("string->number: bad radix")
+      }
+      Ok(parse_number(s, radix: radix).or(VBool(b: false)))
+    }
+    PFloor => {
+      check_number(w, v: a, name: "floor")?
+      Ok(round_number(Floor, v: a))
+    }
+    PCeiling => {
+      check_number(w, v: a, name: "ceiling")?
+      Ok(round_number(Ceiling, v: a))
+    }
+    PTruncate => {
+      check_number(w, v: a, name: "truncate")?
+      Ok(round_number(Truncate, v: a))
+    }
+    PRound => {
+      check_number(w, v: a, name: "round")?
+      Ok(round_number(Nearest, v: a))
+    }
+    PNumerator => match a {
+      VRat(num: p, den: _) => Ok(shrink(p))
+      _ => Ok(a)
+    }
+    PDenominator => match a {
+      VRat(num: _, den: q) => Ok(shrink(q))
+      _ => Ok(VInt(n: 1))
+    }
+    PIsNumber => Ok(VBool(b: is_number(a)))
+    PIsRational => Ok(VBool(b: is_number(a) and to_exact(a) != None))
+    PIsInteger => Ok(VBool(b: is_integer(a)))
+    PIsExact => {
+      check_number(w, v: a, name: "exact?")?
+      Ok(VBool(b: is_exact(a)))
+    }
+    PIsInexact => {
+      check_number(w, v: a, name: "inexact?")?
+      Ok(VBool(b: not is_exact(a)))
+    }
+    PEq => Ok(VBool(b: eqv(a, b: args[1])))
+    PEqv => Ok(VBool(b: eqv(a, b: args[1])))
+    PEqual => match equal(w, a: a, b: args[1]) {
+      Some(same) => Ok(VBool(b: same))
+      None => fail("equal?: structures are too large or circular")
+    }
+    PIsPair => Ok(
+      VBool(
+        b: match a {
+          VPair(pid: _) => true
+          _ => false
+        },
+      ),
+    )
+    PCons => Ok(w.heap.cons(a, d: args[1]))
+    PCar => Ok(w.heap.pairs.items[pair_of(w, v: a, name: "car")?].car)
+    PCdr => Ok(w.heap.pairs.items[pair_of(w, v: a, name: "cdr")?].cdr)
+    PSetCar => {
+      let p = pair_of(w, v: a, name: "set-car!")?
+      w.heap.pairs.items[p].car = args[1]
+      Ok(VUnspec)
+    }
+    PSetCdr => {
+      let p = pair_of(w, v: a, name: "set-cdr!")?
+      w.heap.pairs.items[p].cdr = args[1]
+      Ok(VUnspec)
+    }
+    PIsNull => Ok(VBool(b: a == VNil))
+    PIsSymbol => Ok(
+      VBool(
+        b: match a {
+          VSym(sym: _) => true
+          _ => false
+        },
+      ),
+    )
+    PSymbolToString => match a {
+      VSym(sym: s) => Ok(w.heap.text(w.syms.names[s]))
+      _ => wrong(w, name: "symbol->string", v: a)
+    }
+    PStringToSymbol => {
+      let s = w.heap.text_of(str_of(w, v: a, name: "string->symbol")?)
+      Ok(VSym(sym: w.syms.intern(s)))
+    }
+    PIsBoolean => Ok(
+      VBool(
+        b: match a {
+          VBool(b: _) => true
+          _ => false
+        },
+      ),
+    )
+    PIsChar => Ok(
+      VBool(
+        b: match a {
+          VChar(code: _) => true
+          _ => false
+        },
+      ),
+    )
+    PCharToInt => Ok(VInt(n: char_of(w, v: a, name: "char->integer")?))
+    PIntToChar => {
+      let c = int_of(w, v: a, name: "integer->char")?
+      if c < 0 or c > 1_114_111 or c >= 55_296 and c <= 57_343 {
+        return fail("integer->char: not a character")
+      }
+      Ok(VChar(code: c))
+    }
+    PCharUpcase => Ok(VChar(code: cased(char_of(w, v: a, name: "char-upcase")?, up: true)))
+    PCharDowncase => Ok(VChar(code: cased(char_of(w, v: a, name: "char-downcase")?, up: false)))
+    PCharAlphabetic => {
+      let c = char_of(w, v: a, name: "char-alphabetic?")?
+      Ok(VBool(b: cased(c, up: true) != cased(c, up: false)))
+    }
+    PCharNumeric => {
+      let c = char_of(w, v: a, name: "char-numeric?")?
+      Ok(VBool(b: c >= 48 and c <= 57))
+    }
+    PCharWhitespace => {
+      let c = char_of(w, v: a, name: "char-whitespace?")?
+      Ok(VBool(b: c == 32 or c >= 9 and c <= 13))
+    }
+    PCharUpper => {
+      let c = char_of(w, v: a, name: "char-upper-case?")?
+      Ok(VBool(b: cased(c, up: false) != c))
+    }
+    PCharLower => {
+      let c = char_of(w, v: a, name: "char-lower-case?")?
+      Ok(VBool(b: cased(c, up: true) != c))
+    }
+    PIsString => Ok(
+      VBool(
+        b: match a {
+          VStr(sid: _) => true
+          _ => false
+        },
+      ),
+    )
+    PMakeString => {
+      let len = index_of_arg(w, v: a, limit: MAX_LENGTH, name: "make-string")?
+      let fill = if n > 1 { char_of(w, v: args[1], name: "make-string")? } else { 32 }
+      var codes: List[Int] = []
+      for _ in 0..<len {
+        codes.push(fill)
+      }
+      Ok(w.heap.string(codes))
+    }
+    PStringLength => Ok(
+      VInt(n: w.heap.strings.items[str_of(w, v: a, name: "string-length")?].len()),
+    )
+    PStringRef => {
+      let s = str_of(w, v: a, name: "string-ref")?
+      let i = index_of_arg(w, v: args[1], limit: w.heap.strings.items[s].len(), name: "string-ref")?
+      Ok(VChar(code: w.heap.strings.items[s][i]))
+    }
+    PStringSet => {
+      let s = str_of(w, v: a, name: "string-set!")?
+      let i = index_of_arg(w, v: args[1], limit: w.heap.strings.items[s].len(), name: "string-set!")?
+      let c = char_of(w, v: args[2], name: "string-set!")?
+      w.heap.strings.items[s][i] = c
+      Ok(VUnspec)
+    }
+    PSubstring => {
+      let s = str_of(w, v: a, name: "substring")?
+      let len = w.heap.strings.items[s].len()
+      let end = if n > 2 {
+        index_of_arg(w, v: args[2], limit: len + 1, name: "substring")?
+      } else {
+        len
+      }
+      let start = index_of_arg(w, v: args[1], limit: end + 1, name: "substring")?
+      let part = w.heap.strings.items[s].slice(start, end)
+      Ok(w.heap.string(part))
+    }
+    PStringAppend => {
+      var out: List[Int] = []
+      for x in args {
+        out.append(w.heap.strings.items[str_of(w, v: x, name: "string-append")?])
+        if out.len() > MAX_LENGTH { return fail("string-append: string is too long") }
+      }
+      Ok(w.heap.string(out))
+    }
+    PStringToList => {
+      var out: List[Value] = []
+      for c in w.heap.strings.items[str_of(w, v: a, name: "string->list")?] {
+        out.push(VChar(code: c))
+      }
+      Ok(w.heap.list(out, tail: VNil))
+    }
+    PListToString => {
+      var out: List[Int] = []
+      for x in list_of(w, v: a, name: "list->string")? {
+        out.push(char_of(w, v: x, name: "list->string")?)
+      }
+      Ok(w.heap.string(out))
+    }
+    PStringCopy => {
+      let codes = w.heap.strings.items[str_of(w, v: a, name: "string-copy")?]
+      Ok(w.heap.string(codes))
+    }
+    PStringFill => {
+      let s = str_of(w, v: a, name: "string-fill!")?
+      let c = char_of(w, v: args[1], name: "string-fill!")?
+      for i in 0..<w.heap.strings.items[s].len() {
+        w.heap.strings.items[s][i] = c
+      }
+      Ok(VUnspec)
+    }
+    PStringCmp => {
+      let x = w.heap.strings.items[str_of(w, v: a, name: "string comparison")?]
+      let y = w.heap.strings.items[str_of(w, v: args[1], name: "string comparison")?]
+      Ok(VInt(n: x.compare(y)))
+    }
+    PIsVector => Ok(
+      VBool(
+        b: match a {
+          VVec(vid: _) => true
+          _ => false
+        },
+      ),
+    )
+    PMakeVector => {
+      let len = index_of_arg(w, v: a, limit: MAX_LENGTH, name: "make-vector")?
+      let fill = if n > 1 { args[1] } else { VInt(n: 0) }
+      var items: List[Value] = []
+      for _ in 0..<len {
+        items.push(fill)
+      }
+      w.heap.made += len / 8
+      Ok(w.heap.vector(items))
+    }
+    PVector => Ok(w.heap.vector(args))
+    PVectorLength => Ok(
+      VInt(n: w.heap.vectors.items[vec_of(w, v: a, name: "vector-length")?].len()),
+    )
+    PVectorRef => {
+      let v = vec_of(w, v: a, name: "vector-ref")?
+      let i = index_of_arg(w, v: args[1], limit: w.heap.vectors.items[v].len(), name: "vector-ref")?
+      Ok(w.heap.vectors.items[v][i])
+    }
+    PVectorSet => {
+      let v = vec_of(w, v: a, name: "vector-set!")?
+      let i = index_of_arg(w, v: args[1], limit: w.heap.vectors.items[v].len(), name: "vector-set!")?
+      w.heap.vectors.items[v][i] = args[2]
+      Ok(VUnspec)
+    }
+    PVectorToList => {
+      let items = w.heap.vectors.items[vec_of(w, v: a, name: "vector->list")?]
+      Ok(w.heap.list(items, tail: VNil))
+    }
+    PListToVector => {
+      let items = list_of(w, v: a, name: "list->vector")?
+      Ok(w.heap.vector(items))
+    }
+    PVectorFill => {
+      let v = vec_of(w, v: a, name: "vector-fill!")?
+      for i in 0..<w.heap.vectors.items[v].len() {
+        w.heap.vectors.items[v][i] = args[1]
+      }
+      Ok(VUnspec)
+    }
+    PIsProcedure => Ok(
+      VBool(
+        b: match a {
+          VClosure(cid: _) => true
+          VPrim(op: _, index: _) => true
+          VCont(kid: _) => true
+          _ => false
+        },
+      ),
+    )
+    PList => Ok(w.heap.list(args, tail: VNil))
+    PLength => Ok(VInt(n: list_of(w, v: a, name: "length")?.len()))
+    PReverse => {
+      var out = VNil
+      for x in list_of(w, v: a, name: "reverse")? {
+        out = w.heap.cons(x, d: out)
+      }
+      Ok(out)
+    }
+    PAppend => {
+      if n == 0 { return Ok(VNil) }
+      var out = args[n - 1]
+      var i = n - 2
+      while i >= 0 {
+        let items = list_of(w, v: args[i], name: "append")?
+        out = w.heap.list(items, tail: out)
+        i -= 1
+      }
+      Ok(out)
+    }
+    PMemq => member(w, x: a, list: args[1], by_equal: false, assoc: false)
+    PMemv => member(w, x: a, list: args[1], by_equal: false, assoc: false)
+    PMember => member(w, x: a, list: args[1], by_equal: true, assoc: false)
+    PAssq => member(w, x: a, list: args[1], by_equal: false, assoc: true)
+    PAssv => member(w, x: a, list: args[1], by_equal: false, assoc: true)
+    PAssoc => member(w, x: a, list: args[1], by_equal: true, assoc: true)
+    PListTail => {
+      var here = a
+      for _ in 0..<index_of_arg(w, v: args[1], limit: MAX_LENGTH, name: "list-tail")? {
+        here = w.heap.pairs.items[pair_of(w, v: here, name: "list-tail")?].cdr
+      }
+      Ok(here)
+    }
+    PListRef => {
+      var here = a
+      for _ in 0..<index_of_arg(w, v: args[1], limit: MAX_LENGTH, name: "list-ref")? {
+        here = w.heap.pairs.items[pair_of(w, v: here, name: "list-ref")?].cdr
+      }
+      Ok(w.heap.pairs.items[pair_of(w, v: here, name: "list-ref")?].car)
+    }
+    PDisplay => {
+      w.emit(show(w, v: a, write: false))
+      Ok(VUnspec)
+    }
+    PWrite => {
+      w.emit(show(w, v: a, write: true))
+      Ok(VUnspec)
+    }
+    PNewline => {
+      w.emit("\n")
+      Ok(VUnspec)
+    }
+    PWriteChar => {
+      w.emit(char_of(w, v: a, name: "write-char")?.to_char())
+      Ok(VUnspec)
+    }
+    PMakePromise => {
+      w.heap.made += 1
+      Ok(VPromise(rid: w.heap.promises.add(Promise(done: false, value: a))))
+    }
+    PEnvironment => Ok(VUnspec)
+    // The machine runs the others.
+    _ => fail("this procedure cannot be used here")
+  }
+}

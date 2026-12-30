@@ -1,0 +1,141 @@
+// scheme [file.scm]; without a file, a REPL.
+module main
+
+import types.{SchemeError, Value}
+import world.{World, new_world}
+import std.fs.{FsError}
+import std.path.{Path}
+import prims.{builtins}
+import reader.{Datum, ReadError, position, read_all}
+import expand.{expand_toplevel}
+import compile.{convert}
+import machine.{Stop, execute}
+import print.{show}
+import prelude.{PRELUDE}
+
+pub enum Outcome {
+  // The values of the top-level forms that have one.
+  Ran(values: List[String])
+  Broken(message: String, incomplete: Bool)
+  Quit(status: Int)
+}
+
+pub fn where_text(at: Int) -> String = if at == 0 {
+  ""
+} else {
+  "${at / 1_000_000}:${at % 1_000_000}: "
+}
+
+impl World {
+  // Runs one top-level datum; `Ok` holds its value.
+  fn run_form(inout self, d: Datum) -> Result[Value, Stop] {
+    let cores = match expand_toplevel(inout self, d: d) {
+      Ok(c) => c
+      Err(e) => return Err(Halted(error: e))
+    }
+    var last = VUnspec
+    for core in cores {
+      let node = convert(inout self, c: core)
+      last = execute(inout self, node: node)?
+    }
+    Ok(last)
+  }
+
+  // Reads and runs `text`. With `show_values`, keeps each form's value as text.
+  pub fn run_text(inout self, text: String, show_values: Bool) -> Outcome {
+    let data = match read_all(text, syms: inout self.syms) {
+      Ok(d) => d
+      Err(e) => return Broken(
+        message: where_text(e.error.at) + e.error.message,
+        incomplete: e.incomplete,
+      )
+    }
+    var values: List[String] = []
+    for d in data {
+      match self.run_form(d) {
+        Ok(v) => if show_values and v != VUnspec { values.push(show(self, v: v, write: true)) }
+        Err(Halted(error: e)) => {
+          let at = if e.at == 0 { position(d) } else { e.at }
+          return Broken(message: where_text(at) + e.message, incomplete: false)
+        }
+        Err(Exited(status: n)) => return Quit(status: n)
+      }
+    }
+    Ran(values: values)
+  }
+}
+
+pub fn boot(echo: Option[Out]) -> World {
+  var w = new_world(echo)
+  for (i, b) in builtins().enumerate() {
+    let sym = w.syms.intern(b.name)
+    let slot = w.global(sym)
+    w.globals[slot] = VPrim(op: b.op, index: i)
+    w.arity.push((b.min, b.max))
+  }
+  let _ = w.run_text(PRELUDE.join("\n"), show_values: false)
+  w
+}
+
+// Runs a program and returns what it wrote, with the error that stopped it at the end.
+pub fn transcript(source: String) -> String {
+  var w = boot(None)
+  match w.run_text(source, show_values: false) {
+    Broken(message: m, incomplete: _) => w.output.join("") + "error: " + m
+    _ => w.output.join("")
+  }
+}
+
+fn repl(sys: System) -> Result[Unit, IoError] {
+  var w = boot(Some(sys.out))
+  var pending = ""
+  loop {
+    sys.out.print(if pending == "" { "> " } else { "  " })
+    let line = match sys.stdin.read_line()? {
+      Some(l) => l
+      None => break
+    }
+    pending += line + "\n"
+    match w.run_text(pending, show_values: true) {
+      Ran(values: values) => {
+        for v in values {
+          sys.out.print_line(v)
+        }
+      }
+      Broken(message: m, incomplete: incomplete) => {
+        if incomplete and line != "" { continue }
+        sys.out.print_line("error: ${m}")
+      }
+      Quit(status: n) => {
+        sys.process.exit(n)
+        break
+      }
+    }
+    pending = ""
+  }
+  sys.out.print_line("")
+  Ok(())
+}
+
+fn main(sys: System) -> Result[Unit, IoError] {
+  let args = sys.args.all()
+  if args.is_empty() { return repl(sys) }
+  let text = match sys.fs.read_text(Path.from(args[0])) {
+    Ok(t) => t
+    Err(e) => {
+      sys.out.print_line("cannot read ${args[0]}: ${e.message()}")
+      sys.process.exit(2)
+      return Ok(())
+    }
+  }
+  var w = boot(Some(sys.out))
+  match w.run_text(text, show_values: false) {
+    Ran(values: _) => ()
+    Broken(message: m, incomplete: _) => {
+      sys.out.print_line("error: ${m}")
+      sys.process.exit(1)
+    }
+    Quit(status: n) => sys.process.exit(n)
+  }
+  Ok(())
+}
