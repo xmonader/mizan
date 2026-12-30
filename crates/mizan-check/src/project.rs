@@ -300,7 +300,7 @@ pub fn parse_manifest(file: u16, text: &str) -> Result<Manifest, Diagnostic> {
                     (_, _, _, None, Some(_)) => return Err(err(i, format!("dependency `{k}`: `version` goes with `registry`"))),
                     (Some(p), None, None, None, None) => DepSource::Path(p),
                     (None, Some(url), Some(rev), None, None) => {
-                        if !(url.starts_with('/') || url.contains("://")) {
+                        if !(url.starts_with('/') || url.contains("://") || Path::new(&url).is_absolute()) {
                             return Err(err(i, format!("dependency `{k}`: `git` must be an absolute path or a URL, not `{url}`")));
                         }
                         if !(7..=40).contains(&rev.len()) || !rev.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
@@ -594,6 +594,12 @@ pub fn load_opts(sm: &mut SourceMap, dir: &Path, overlay: &HashMap<PathBuf, Stri
         }
     }
     let root = graph.packages.len() - 1;
+    // The root package's modules are named by an absolute `dir` as given. An editor knows its
+    // documents and unsaved buffers by those paths, and `canonicalize` changes them: it follows
+    // links (macOS `/var`) and writes `\\?\C:\` on Windows.
+    if dir.is_absolute() {
+        graph.packages[root].dir = dir.to_path_buf();
+    }
     let mut ld = Loader {
         sm,
         overlay,

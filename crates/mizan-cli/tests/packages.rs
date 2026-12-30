@@ -15,7 +15,8 @@
 //!   stop                        stop the registry
 //!   droplast <path>             remove the last line of a file
 //!   tamper <dir>                append a byte to every file in a directory
-//! `$T` is the copy's absolute path. Lines starting with `#` are comments.
+//! `$T` is the copy's absolute path, with `/`. Lines starting with `#` are comments; what follows
+//! the line `# only: unix below` runs on Unix only.
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -94,15 +95,21 @@ fn run_script(name: &str, src: &Path) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&t);
     copy_dir(src, &t);
     let script = std::fs::read_to_string(src.join("script.txt")).map_err(|e| format!("no script.txt: {e}"))?;
+
     let mut rev = String::new();
     let (mut server, mut reg) = (Server(None), String::new());
     let mut last: Option<Run> = None;
     for raw in script.lines() {
         let line = raw.trim();
+        if !cfg!(unix) && line == "# only: unix below" {
+            eprintln!("note: {name}: the rest of the scenario is `only: unix`");
+            break;
+        }
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let line = line.replace("$T", t.to_str().unwrap()).replace("$REV", &rev).replace("$REG", &reg);
+        // `/` on Windows too: the scripts put `$T` into TOML strings.
+        let line = line.replace("$T", &t.to_str().unwrap().replace('\\', "/")).replace("$REV", &rev).replace("$REG", &reg);
         let ctx = |r: &Run| format!("after `{}`\nstdout:\n{}\nstderr:\n{}", r.line, r.out, r.err);
         if let Some(args) = line.strip_prefix("$ ") {
             finish(&mut last)?;
@@ -156,7 +163,7 @@ fn run_script(name: &str, src: &Path) -> Result<(), String> {
             #[cfg(unix)]
             std::os::unix::fs::symlink(target, &path).unwrap();
             #[cfg(not(unix))]
-            let _ = target;
+            return Err(format!("`link {target}` must follow `# only: unix below`"));
         } else if let Some(p) = line.strip_prefix("remove ") {
             let path = t.join(p);
             if path.is_dir() {
