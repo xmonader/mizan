@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use crate::sched::{is_cancel, Sched, Wait, CANCELLED, STOPPED, TASK_KEY};
+use crate::sched::{is_cancel, over_text, End, Sched, Wait, CANCELLED, STOPPED, TASK_KEY};
 use std::sync::Arc;
 
 /// Lets values move to the thread of a task. Sound because only the thread holding the
@@ -204,8 +204,12 @@ pub struct Interp<'a> {
     order_fns: HashMap<&'a str, Option<Ref<Inst<'a>>>>,
     depth: usize,
     handler_depth: usize,
-    /// The enclosing scope deadline that waits for I/O end at (`ScopeState::io_until`).
-    pub(crate) io_until: Option<(Instant, std::time::Duration)>,
+    /// The enclosing scope deadline that waits end at (`ScopeState::end`).
+    pub(crate) end: End,
+    /// The same in the time of fake clocks.
+    pub(crate) limits: Limits,
+    /// How many scopes this task has open itself.
+    scopes: usize,
     out: SharedOut,
     /// `sys.err`: written through at once, after what `out` has buffered.
     errout: SharedOut,
@@ -307,6 +311,18 @@ fn type_key(t: &Ty) -> Option<String> {
         Ty::Named(n, _) => n.clone(),
         _ => return None,
     })
+}
+
+/// A task of the scope failed: its unfinished siblings are cancelled at once, and what the scope's
+/// body waits for inside the scope fails too.
+fn fail_scope(sched: &Sched, st: &RefCell<ScopeState>) {
+    let mut s = st.borrow_mut();
+    s.cancelled = Some(CANCELLED);
+    let left: Vec<usize> = s.tasks.iter().filter(|t| t.1.borrow().result.is_none()).map(|t| t.0).collect();
+    sched.cancel(&left, CANCELLED);
+    if !s.ending {
+        sched.cut(s.body, s.depth);
+    }
 }
 
 fn free_idents(e: &Expr, out: &mut Vec<String>) {
@@ -536,7 +552,9 @@ impl<'a> Interp<'a> {
             order_fns: HashMap::new(),
             depth: 0,
             handler_depth: 0,
-            io_until: None,
+            end: None,
+            limits: None,
+            scopes: 0,
             out,
             errout,
             args,
@@ -2634,20 +2652,39 @@ impl<'a> Interp<'a> {
             None => None,
         };
         let start = Instant::now();
-        let outer = self.io_until;
+        let outer = (self.end, self.limits.clone());
         if let Some((d, end)) = d.and_then(|d| Some((d, start.checked_add(d)?))) {
-            if outer.is_none_or(|(e, _)| end < e) {
-                self.io_until = Some((end, d));
+            if self.end.is_none_or(|(e, _)| end < e) {
+                self.set_end(Some((end, d)));
             }
         }
-        let st = Rc::new(RefCell::new(ScopeState { deadline: d, start, io_until: self.io_until, closed: false, actors: Vec::new(), tasks: Vec::new(), trim_at: 8, cancelled: false }));
+        if let Some(deadline) = d {
+            self.limits = Some(Rc::new(Limit { deadline, clocks: self.fake_clocks(), up: self.limits.take() }));
+        }
+        self.scopes += 1;
+        let st = Rc::new(RefCell::new(ScopeState {
+            deadline: d,
+            start,
+            end: self.end,
+            limits: self.limits.clone(),
+            body: self.me,
+            depth: self.scopes,
+            ending: false,
+            closed: false,
+            actors: Vec::new(),
+            tasks: Vec::new(),
+            trim_at: 8,
+            cancelled: None,
+        }));
         let mark = self.stack.len();
         self.stack.push(Value::Scope(st.clone()));
         let r = self.eval(body);
         let r = self.returned(r);
         self.stack.truncate(mark);
         let r = self.finish_tasks(&st, r, span);
-        self.io_until = outer;
+        self.scopes -= 1;
+        self.set_end(outer.0);
+        self.limits = outer.1;
         let expired = {
             let s = st.borrow();
             s.deadline.filter(|d| s.start.elapsed() > *d)
@@ -2667,7 +2704,7 @@ impl<'a> Interp<'a> {
             return self.panic(span, f);
         }
         if let Some(d) = expired {
-            return self.panic(span, format!("scope deadline of {} exceeded", show(&Value::Duration(d.as_millis() as i64), true)));
+            return self.panic(span, over_text(d));
         }
         Ok(v)
     }
@@ -2676,7 +2713,7 @@ impl<'a> Interp<'a> {
         if m == "cancel" {
             let ids: Vec<usize> = {
                 let mut s = st.borrow_mut();
-                s.cancelled = true;
+                s.cancelled.get_or_insert(STOPPED);
                 s.tasks.iter().map(|t| t.0).collect()
             };
             self.sched.cancel(&ids, STOPPED);
@@ -2719,6 +2756,8 @@ impl<'a> Interp<'a> {
                 }
                 self.actor_invariant(&code, &fields, span)?;
                 let inst = Rc::new(RefCell::new(ActorInst {
+                    end: st.borrow().end,
+                    limits: st.borrow().limits.clone(),
                     name,
                     fields,
                     queue: VecDeque::new(),
@@ -2814,7 +2853,7 @@ impl<'a> Interp<'a> {
     fn worker(&self) -> Interp<'a> {
         let sink = || SharedOut::new(Box::new(std::io::sink()));
         Interp {
-            io_until: self.io_until,
+            end: self.end,
             lane: self.lane.as_ref().map(|l| Box::new(l.fork())),
             owners: self.owners.clone(),
             ..Interp::on(self.program.clone(), sink(), sink(), self.args.clone(), Sched::new())
@@ -2830,7 +2869,6 @@ impl<'a> Interp<'a> {
             me: id,
             std: self.std.clone(),
             literals: Default::default(),
-            io_until: self.io_until,
             lane: self.lane.as_ref().map(|l| Box::new(l.fork())),
             owners: self.owners.clone(),
             ..Interp::on(self.program.clone(), self.out.clone(), self.errout.clone(), self.args.clone(), self.sched.clone())
@@ -2842,6 +2880,19 @@ impl<'a> Interp<'a> {
         let mut lines = msg.lines();
         let message = lines.next().unwrap_or("").to_string();
         Ctrl::Panic(Box::new(Panic { message, span, notes: lines.map(|l| l.to_string()).collect() }))
+    }
+
+    /// Has an operation's own timeout passed, and before the scopes' deadline?
+    pub(crate) fn timed_out(&self, until: Instant) -> bool {
+        Instant::now() >= until && self.end.is_none_or(|(end, _)| until <= end)
+    }
+
+    /// The waits of this task end at `end` from now on.
+    fn set_end(&mut self, end: End) {
+        if self.end != end {
+            self.end = end;
+            self.sched.set_end(self.me, end);
+        }
     }
 
     fn block_on(&mut self, what: String, keys: Vec<u64>, until: Option<Instant>, span: Span) -> R<()> {
@@ -2902,15 +2953,16 @@ impl<'a> Interp<'a> {
         let loc = self.sm.location(span);
         let id = self.sched.add(|i| format!("task #{i} (spawned at {loc})"));
         let slot = Rc::new(RefCell::new(TaskSlot { id, result: None, cancelled: false }));
-        if st.borrow().cancelled {
-            self.sched.cancel(&[id], STOPPED);
-        }
         let mut child = self.child(id);
-        child.io_until = st.borrow().io_until;
+        child.set_end(st.borrow().end);
+        child.limits = st.borrow().limits.clone();
+        if let Some(why) = st.borrow().cancelled {
+            self.sched.cancel(&[id], why);
+        }
         let sched = self.sched.clone();
-        let state = AssertSend((child, f, slot.clone()));
+        let state = AssertSend((child, f, slot.clone(), st.clone()));
         let job: Box<dyn FnOnce() + Send + 'a> = Box::new(move || {
-            let (mut child, f, slot) = state.into_inner();
+            let (mut child, f, slot, st) = state.into_inner();
             sched.first_turn(id);
             if let Some(l) = &mut child.lane {
                 l.resume();
@@ -2926,7 +2978,10 @@ impl<'a> Interp<'a> {
                 Err(_) => Err(Panic { message: "internal error: the interpreter failed inside a task".into(), span, notes: Vec::new() }),
             };
             if let Err(p) = &res {
-                let cancelled = is_cancel(&p.message) && sched.cancelled(id).is_some();
+                // The deadline of a scope around an isolated task cancels it. (One of a scope that
+                // the task itself opened is a panic like any other.)
+                let over = isolated && child.end.is_some_and(|(end, d)| Instant::now() >= end && p.message == over_text(d));
+                let cancelled = over || is_cancel(&p.message) && sched.cancelled(id).is_some();
                 slot.borrow_mut().cancelled = cancelled;
                 // A deadlock concerns the whole program, and no task contains its own cancellation.
                 if isolated && !cancelled && !(sched.deadlocked() && p.message.starts_with("deadlock:")) {
@@ -2938,10 +2993,15 @@ impl<'a> Interp<'a> {
             } else if isolated {
                 res = res.map(ok);
             }
+            let failed = res.is_err() && !slot.borrow().cancelled;
             slot.borrow_mut().result = Some(res);
             drop(child);
             drop(f);
             drop(slot);
+            if failed {
+                fail_scope(&sched, &st);
+            }
+            drop(st);
             sched.finish(id);
         });
         // SAFETY: the thread only borrows data that lives for `'a` (the program, the check results,
@@ -2953,7 +3013,7 @@ impl<'a> Interp<'a> {
             Err(e) => return self.panic(span, format!("cannot start a task: {e}")),
         };
         st.borrow_mut().tasks.push((id, slot.clone(), h));
-        self.parked(|s| s.sched.start(s.me, id)).map_err(|m| self.block_panic(m, span))?;
+        let started = self.parked(|s| s.sched.start(s.me, id));
         let failed = match &*slot.borrow() {
             TaskSlot { result: Some(Err(p)), cancelled: false, .. } => Some(p.clone()),
             _ => None,
@@ -2961,6 +3021,7 @@ impl<'a> Interp<'a> {
         if let Some(p) = failed {
             return Err(Ctrl::Panic(Box::new(p)));
         }
+        started.map_err(|m| self.block_panic(m, span))?;
         Ok(Value::Task(slot))
     }
 
@@ -2984,19 +3045,21 @@ impl<'a> Interp<'a> {
     /// Wait for every task of the scope, cancelling them when the scope failed; then report the
     /// first failure: the scope body's, a deadlock, or the first task panic in spawn order.
     fn finish_tasks(&mut self, st: &Rc<RefCell<ScopeState<'a>>>, r: R<Value<'a>>, span: Span) -> R<Value<'a>> {
-        let tasks = std::mem::take(&mut st.borrow_mut().tasks);
-        if tasks.is_empty() {
+        // A task that fails from now on does not cut the body short: the body is over.
+        st.borrow_mut().ending = true;
+        self.sched.end_cut(self.me, st.borrow().depth);
+        if st.borrow().tasks.is_empty() {
             return r;
         }
         let pending = |ts: &[TaskEntry<'a>]| -> Vec<usize> {
             ts.iter().filter(|t| t.1.borrow().result.is_none()).map(|t| t.0).collect()
         };
-        let failed = r.is_err() || tasks.iter().any(|t| matches!(&*t.1.borrow(), TaskSlot { result: Some(Err(_)), cancelled: false, .. }));
         let loc = self.sm.location(span);
         // The cancellation of this task itself reaches the tasks below it, also while it waits.
         let (mut stopped, mut cut) = (false, false);
         loop {
-            let left = pending(&tasks);
+            let left = pending(&st.borrow().tasks);
+            let failed = r.is_err() || st.borrow().tasks.iter().any(|t| matches!(&*t.1.borrow(), TaskSlot { result: Some(Err(_)), cancelled: false, .. }));
             let mine = self.sched.cancelled(self.me);
             if let (false, Some(why)) = (stopped, if failed { Some(CANCELLED) } else { mine }) {
                 stopped = true;
@@ -3012,6 +3075,7 @@ impl<'a> Interp<'a> {
             self.parked(|s| s.sched.block_always(s.me, Wait { what, keys: left.iter().map(|i| TASK_KEY + *i as u64).collect(), until: None, io: None }));
         }
         let mut first_panic = None;
+        let tasks = std::mem::take(&mut st.borrow_mut().tasks);
         for (_, slot, h) in tasks {
             let _ = h.join();
             if let TaskSlot { result: Some(Err(p)), cancelled: false, .. } = &*slot.borrow() {
@@ -3157,7 +3221,7 @@ impl<'a> Interp<'a> {
                 }
             }
             if let (Some(d), Some(i)) = (deadline, after) {
-                if Instant::now() >= d {
+                if self.timed_out(d) {
                     return self.eval(&arms[i].1);
                 }
             }
@@ -3244,7 +3308,12 @@ impl<'a> Interp<'a> {
             let count = fields.len();
             self.stack.extend(fields.into_iter().chain(msg.args));
             self.handler_depth += 1;
+            let outer = (self.end, self.limits.clone());
+            self.set_end(actor.borrow().end);
+            self.limits = actor.borrow().limits.clone();
             let r = self.call_frame(msg.handler, base, msg.span);
+            self.set_end(outer.0);
+            self.limits = outer.1;
             self.handler_depth -= 1;
             self.stack.truncate(base + count);
             let fields = self.stack.split_off(base);

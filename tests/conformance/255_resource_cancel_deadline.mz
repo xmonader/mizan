@@ -1,7 +1,6 @@
-// A scope whose deadline passes fails at its next scope operation; the body drops what it owns,
-// and each task still running is cancelled and drops its resources at its next blocking point.
+// A scope whose deadline passes ends the `select` its body waits in, long before that one's own
+// timeout; the body drops what it owns, and so does each task that waits.
 // expect-output: worker holds w
-// expect-output: body slept
 // expect-output: drop b
 // expect-output: drop w
 // expect-output: drop main
@@ -29,7 +28,7 @@ fn main(sys: System) -> Unit {
     })
     select {
       x from rx2 => {}
-      after 200.millis => { sys.out.print_line("body slept") }
+      after 1.minutes => { sys.out.print_line("body slept") }
     }
     s.spawn(fn() => 0).join()
   }

@@ -261,7 +261,7 @@ BI(file_lock_wait) {
         V err;
         int got = mz_file_locking(o, a0.u.i != 0, &err);
         if (got < 0) return err;
-        if (got || (until >= 0 && mz_now_ns() >= until)) return mz_ok(mz_bool(got));
+        if (got || mz_timed_out(until)) return mz_ok(mz_bool(got));
         int64_t next = mz_after_ms(step);
         if (until >= 0 && until < next) next = until;
         MzPoll p = {next, -1};

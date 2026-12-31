@@ -1,5 +1,6 @@
 //! Run-time values. Aggregates are reference counted and copied on write
 //! (`Rc::make_mut`), so assignment is a logical copy: value semantics without deep copies.
+use crate::sched::End;
 use mizan_check::names::plain;
 pub use crate::text::Text;
 use crate::code::{Inst, Lambda, Program, Ref, StaticFn};
@@ -214,17 +215,33 @@ pub type TaskEntry<'a> = (usize, Rc<RefCell<TaskSlot<'a>>>, std::thread::JoinHan
 pub struct ScopeState<'a> {
     pub deadline: Option<Duration>,
     pub start: Instant,
-    /// When waits for I/O in this scope end: the earliest deadline of it and of the scopes
-    /// around it, with that deadline's length.
-    pub io_until: Option<(Instant, Duration)>,
+    /// When waits in this scope end: the earliest deadline of it and of the scopes around it.
+    pub end: End,
+    /// The deadlines of the same scopes in the time of fake clocks.
+    pub limits: Limits,
+    /// The task that opened it, and how many scopes that had open then, with this one.
+    pub body: usize,
+    pub depth: usize,
+    /// Its body is over, and it waits for its tasks.
+    pub ending: bool,
     pub closed: bool,
     pub actors: Vec<Rc<RefCell<ActorInst<'a>>>>,
     /// Tasks spawned in this scope, in spawn order, with their threads.
     pub tasks: Vec<TaskEntry<'a>>,
     /// Forget finished tasks when `tasks` reaches this length.
     pub trim_at: usize,
-    /// `s.cancel()` was called: a task spawned now never starts.
-    pub cancelled: bool,
+    /// `s.cancel()` was called or a task failed: a task spawned now never starts.
+    pub cancelled: Option<&'static str>,
+}
+
+/// The scopes with a deadline around some code, from the inside.
+pub type Limits = Option<Rc<Limit>>;
+
+pub struct Limit {
+    pub deadline: Duration,
+    /// What the fake clocks that existed showed when the scope began.
+    pub clocks: Vec<i64>,
+    pub up: Limits,
 }
 
 pub struct Msg<'a> {
@@ -244,6 +261,9 @@ pub struct ActorInst<'a> {
     pub observed: bool,
     pub stopped: bool,
     pub reply: Option<Value<'a>>,
+    /// Those of the scope it was started in, which hold for its handlers.
+    pub end: End,
+    pub limits: Limits,
 }
 
 /// A map key and, in programs with an `order_key`, the form of it that orders it

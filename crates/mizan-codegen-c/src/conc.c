@@ -260,6 +260,7 @@ typedef struct MzTask {
     int64_t *keys;
     int nkeys;
     int64_t until; /* monotonic ns, or -1 */
+    int64_t limit; /* the wait ends here at the latest, by the scopes' deadline, or -1 */
     /* deterministic schedule: asleep until `until`, woken in the order of `(vd, seq)` */
     int sleeping;
     int64_t vd, seq;
@@ -289,10 +290,17 @@ typedef struct MzTask {
     void *fiber;
     int cont; /* wasm: its continuation + 1 (wasm_tasks.c) */
     struct MzScope *scope;
-    /* waits for I/O end at this scope deadline (monotonic ns, or -1), which is `io_ms` long */
-    int64_t io_until, io_ms;
+    /* every wait ends at this scope deadline (monotonic ns, or -1), which is `end_ms` long: the
+     * earliest of the scopes around the running code */
+    int64_t end, end_ms;
+    struct MzScope *in; /* the innermost of those scopes */
+    int nscope; /* how many of them this task opened itself */
+    int cut;    /* one of its own scopes failed: the depth (from 1) of the outermost, or 0 */
+    int late;   /* cancelled when its deadline had passed, which is then what it reports */
+    int over;   /* isolated: it ended by the deadline of a scope around it */
 } MzTask;
 static void mz_fail_siblings(MzTask *t);
+static void mz_dur_text(MzSB *b, int64_t ms);
 
 typedef struct { int *a; int head, len, cap; } MzRing;
 static void mz_ring_grow(MzRing *r) {
@@ -315,6 +323,8 @@ static int64_t mz_next_chan = 1, mz_next_actor = 1;
 static _Thread_local int mz_hdepth;
 static int mz_par = -1; /* -1 until the first scope or channel; then 0 deterministic, 1 parallel */
 static int mz_ntimed;   /* waiting tasks with a deadline */
+static int mz_nlimit;   /* waiting tasks under a scope deadline, */
+static int64_t mz_limit_min; /* and a time no later than the first of those */
 static int mz_nio;      /* waiting tasks with a descriptor */
 #ifdef MZ_EPOLL
 static MzTask **mz_fdw; /* by descriptor: the tasks that wait for it */
@@ -538,7 +548,7 @@ static MzTask *mz_task_new(char *name) {
     }
     MzTask *t = mz_galloc(sizeof *t);
     memset(t, 0, sizeof *t);
-    t->id = mz_next_task++; t->name = name; t->until = -1; t->io_until = -1; t->io_fd = -1; t->fn = MZ_UNIT; t->result = MZ_UNIT; t->worker = -1;
+    t->id = mz_next_task++; t->name = name; t->until = -1; t->limit = -1; t->end = -1; t->io_fd = -1; t->fn = MZ_UNIT; t->result = MZ_UNIT; t->worker = -1;
     mz_tk[mz_ntk++] = t;
     return t;
 }
@@ -593,6 +603,7 @@ static void mz_switch(int to) {
 }
 static void mz_clear_wait(MzTask *t) {
     if (t->waiting && t->until >= 0) mz_ntimed--;
+    if (t->waiting && t->limit >= 0) mz_nlimit--;
     if (t->waiting && t->io_fd >= 0) {
         mz_nio--;
 #ifdef MZ_EPOLL
@@ -602,7 +613,7 @@ static void mz_clear_wait(MzTask *t) {
 #endif
     }
     t->io_fd = -1;
-    t->waiting = 0; free(t->what); t->what = NULL; free(t->keys); t->keys = NULL; t->nkeys = 0; t->until = -1;
+    t->waiting = 0; free(t->what); t->what = NULL; free(t->keys); t->keys = NULL; t->nkeys = 0; t->until = -1; t->limit = -1;
 }
 static void mz_wake(int64_t key) {
     for (int i = 0; i < mz_ntk; i++) {
@@ -612,11 +623,31 @@ static void mz_wake(int64_t key) {
             if (t->keys[k] == key) { mz_clear_wait(t); mz_ready(t->id); break; }
     }
 }
+/* The report of a deadline of `ms`, good until this thread's next one. */
+static const char *mz_over_text(int64_t ms) {
+    static _Thread_local char over[64];
+    MzSB m; sb_ginit(&m); sb_puts(&m, "scope deadline of "); mz_dur_text(&m, ms); sb_puts(&m, " exceeded");
+    snprintf(over, sizeof over, "%s", sb_cstr(&m));
+    free(m.p);
+    return over;
+}
+static int mz_over(const MzTask *t) { return t->end >= 0 && mz_now_ns() >= t->end; }
+/* Why `t` is cancelled: 1 because a task failed next to it or in a scope of its own, 2 by
+ * `s.cancel()`, or 0. */
+static int mz_why(const MzTask *t) { return t->cancelled ? t->cancelled : t->cut ? 1 : 0; }
 static const char *mz_outcome(int me) {
     if (mz_deadlock) return mz_deadlock;
-    int c = mz_task(me)->cancelled;
+    MzTask *t = mz_task(me);
+    int c = mz_why(t);
+    if (c && t->late && mz_over(t)) return mz_over_text(t->end_ms);
     if (c) return c == 1 ? MZ_CANCELLED : MZ_STOPPED;
     return NULL;
+}
+/* The same for a task that is about to wait: it does not when its deadline has passed. */
+static const char *mz_wait_outcome(int me) {
+    const char *e = mz_outcome(me);
+    MzTask *t = mz_task(me);
+    return !e && mz_over(t) ? mz_over_text(t->end_ms) : e;
 }
 /* Sleeping tasks are woken in the order of the logical times they asked for (`vd`, then `seq`),
  * one at a time, so that the order in which they run does not depend on the speed of the machine.
@@ -631,7 +662,16 @@ static MzTask *mz_first_sleeper(void) {
     }
     return s;
 }
+/* Wake the tasks whose time has come, first those with a timeout or a deadline, by id. */
 static void mz_expire(int64_t now) {
+    int limits = mz_nlimit && mz_limit_min <= now;
+    if (limits) mz_limit_min = INT64_MAX;
+    for (int i = 0; i < mz_ntk && (mz_ntimed || limits); i++) {
+        MzTask *t = mz_tk[i];
+        if (!t->waiting) continue;
+        if ((!t->sleeping && t->until >= 0 && t->until <= now) || (t->limit >= 0 && t->limit <= now)) { mz_clear_wait(t); mz_ready(t->id); }
+        else if (limits && t->limit >= 0 && t->limit < mz_limit_min) mz_limit_min = t->limit;
+    }
     if (mz_sleep_seq && mz_woken < 0) {
         MzTask *s = mz_first_sleeper();
         if (s && s->until <= now) {
@@ -641,8 +681,6 @@ static void mz_expire(int64_t now) {
             mz_ready(s->id);
         }
     }
-    for (int i = 0; i < mz_ntk && mz_ntimed; i++)
-        if (!mz_tk[i]->sleeping && mz_tk[i]->waiting && mz_tk[i]->until >= 0 && mz_tk[i]->until <= now) { mz_clear_wait(mz_tk[i]); mz_ready(mz_tk[i]->id); }
 }
 static int64_t mz_earliest(void) {
     int64_t u = -1;
@@ -652,10 +690,12 @@ static int64_t mz_earliest(void) {
     }
     for (int i = 0; i < mz_ntk && mz_ntimed; i++)
         if (!mz_tk[i]->sleeping && mz_tk[i]->waiting && mz_tk[i]->until >= 0 && (u < 0 || mz_tk[i]->until < u)) u = mz_tk[i]->until;
+    if (mz_nlimit && (u < 0 || mz_limit_min < u)) u = mz_limit_min;
     return u;
 }
-/* Nothing can run and nothing waits for a timeout: wake every waiting task with the deadlock
- * report. Returns 0 when no task waits. */
+/* Nothing can run and nothing waits for a timeout (the deadline of a scope is none: it would only
+ * replace the report, later): wake every waiting task with the deadlock report. Returns 0 when no
+ * task waits. */
 static int mz_deadlock_wake(void) {
     int any = 0;
     MzSB b; sb_ginit(&b); sb_puts(&b, "deadlock: every task is blocked");
@@ -905,7 +945,7 @@ static void mz_skip_task(int id) {
 static void mz_wloop(MzWorker *w) {
     pthread_mutex_lock(&mz_lk);
     for (;;) {
-        if (mz_ntimed) mz_expire(mz_now_ns());
+        if (mz_ntimed || mz_nlimit) mz_expire(mz_now_ns());
 #ifdef MZ_IOWAIT
         if (mz_nio && !mz_poller && (w->rq.len || mz_nq.len) && mz_io_due(mz_now_ns())) mz_io_poll(0);
 #endif
@@ -1075,8 +1115,8 @@ static void mz_next(void) {
             continue;
         }
 #endif
-        if (u >= 0) {
-            int64_t d = u - now;
+        if (mz_ntimed && u >= 0) {
+            int64_t d = u > now ? u - now : 0;
             struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)};
             mz_out_flush(0); /* what was printed is seen before a wait */
             nanosleep(&ts, NULL);
@@ -1099,19 +1139,23 @@ static const char *mz_start(int child) {
     mz_switch(child);
     return mz_outcome(me);
 }
-static void mz_set_wait(char *what, int64_t *keys, int n, int64_t until) {
+static void mz_set_wait(char *what, int64_t *keys, int n, int64_t until, int64_t limit) {
     MzTask *t = mz_task(mz_run_id);
-    t->waiting = 1; t->what = what; t->nkeys = n; t->until = until;
+    t->waiting = 1; t->what = what; t->nkeys = n; t->until = until; t->limit = limit;
     if (until >= 0) mz_ntimed++;
+    if (limit >= 0 && (!mz_nlimit++ || limit < mz_limit_min)) mz_limit_min = limit;
     t->keys = mz_galloc(sizeof(int64_t) * (size_t)(n ? n : 1));
     if (n) memcpy(t->keys, keys, sizeof(int64_t) * (size_t)n);
 }
-/* Block until woken, `until`, or `fd` (if not -1) is ready for `events`. */
+/* Block until woken, `until`, or `fd` (if not -1) is ready for `events`. The deadline of the scopes
+ * around the task wakes it too; the caller then looks again whether it can go on, and if not, the
+ * next call here fails. */
 static const char *mz_block_fd(char *what, int64_t *keys, int n, int64_t until, int fd, int events) {
     int me = mz_run_id;
-    const char *e = mz_outcome(me);
+    const char *e = mz_wait_outcome(me);
     if (e) { free(what); return e; }
-    mz_set_wait(what, keys, n, until);
+    int64_t limit = mz_task(me)->end;
+    mz_set_wait(what, keys, n, until, limit);
 #if defined(MZ_IOWAIT)
     if (fd >= 0) {
         MzTask *t = mz_task(me);
@@ -1121,7 +1165,8 @@ static const char *mz_block_fd(char *what, int64_t *keys, int n, int64_t until, 
     }
 #ifdef MZ_THREADS
     /* the poller sleeps past this deadline */
-    if (mz_poller && until >= 0 && (mz_poll_until < 0 || until < mz_poll_until)) mz_kick();
+    int64_t first = until < 0 || (limit >= 0 && limit < until) ? limit : until;
+    if (mz_poller && first >= 0 && (mz_poll_until < 0 || first < mz_poll_until)) mz_kick();
 #endif
 #else
     (void)fd; (void)events;
@@ -1153,13 +1198,14 @@ static void mz_task_sleep(int64_t ms, const char *site) {
     }
     const char *e = mz_block(mz_dupstr("sleep"), NULL, 0, until);
     t->sleeping = 0;
+    if (!e && t->end >= 0 && t->end < until) e = mz_over_text(t->end_ms);
     if (e) mz_block_panic(e, site);
     mz_unlock();
 }
 /* Let the tasks that are ready run, then go on. */
 static void mz_task_yield(const char *site) {
     mz_lock();
-    const char *e = mz_outcome(mz_run_id);
+    const char *e = mz_wait_outcome(mz_run_id);
     if (!e) {
         mz_ready(mz_run_id);
 #ifdef MZ_THREADS
@@ -1177,6 +1223,7 @@ static void mz_task_yield(const char *site) {
 static void mz_cancel(MzTask *t, int why) {
     if (t->has_result || t->cancelled) return;
     t->cancelled = why;
+    t->late = mz_over(t);
     if (t->waiting) { mz_clear_wait(t); mz_ready(t->id); }
 }
 static MZ_NORET void mz_finish(MzTask *t) {
@@ -1193,7 +1240,16 @@ static int mz_is_cancel(const char *text) {
     return c;
 }
 /* Did `t` end with the panic `text` because it was cancelled? Any other panic is a failure. */
-static int mz_was_cancelled(MzTask *t, const char *text) { return t->cancelled && mz_is_cancel(text); }
+static int mz_was_cancelled(MzTask *t, const char *text) { return t->over || (t->cancelled && mz_is_cancel(text)); }
+/* The deadline of a scope around an isolated task cancels it. (One of a scope that the task itself
+ * opened is a panic like any other.) */
+static int mz_ended_over(MzTask *t, const char *text) {
+    if (!mz_over(t)) return 0;
+    char *m = mz_panic_msg(text);
+    int c = !strcmp(m, mz_over_text(t->end_ms));
+    free(m);
+    return c;
+}
 /* The panic `text` of the isolated task `t` is contained, unless it is the task's cancellation
  * or a deadlock, which concerns the whole program. */
 static int mz_contained(MzTask *t, const char *text) {
@@ -1228,6 +1284,7 @@ static MZ_NORET void mz_task_end(MzTask *t, V r, char *panic) {
     if (t->reg) { mz_region_end(t->reg); t->reg = NULL; }
     free(mz_ds.a); mz_ds = (MzDS){0};
     mz_lock();
+    t->over = panic && t->isolated && mz_ended_over(t, panic);
     int contained = panic && t->isolated && mz_contained(t, panic);
     mz_unlock();
     if (contained) {
@@ -1244,7 +1301,7 @@ static MZ_NORET void mz_task_end(MzTask *t, V r, char *panic) {
     mz_lock();
     t->result = panic ? MZ_UNIT : r; t->panic = panic;
     t->has_result = 1;
-    if (panic && mz_par > 0) mz_fail_siblings(t);
+    if (panic) mz_fail_siblings(t);
     mz_finish(t);
 }
 /* `t` was cancelled before its function ran: it fails at once, and what the function was given to
@@ -1309,7 +1366,20 @@ static int64_t mz_ms(V v) { int64_t m = (v.t == T_INT || v.t == T_DUR) ? v.u.i :
 
 /* ---------- scopes and tasks ---------- */
 typedef struct MzActor MzActor;
-typedef struct MzScope { MzObj h; int64_t dl_ms, start, io_until, io_ms, outer_until, outer_ms; int closed, nt, capt, na, capa, failed; MzTask **tasks; MzActor **actors; } MzScope;
+/* What a fake clock showed when a scope with a deadline began. */
+typedef struct { int64_t id, at; } MzMark;
+typedef struct MzScope {
+    MzObj h;
+    int64_t dl_ms, start, end, end_ms, outer_end, outer_ms;
+    int closed, nt, capt, na, capa, failed, ending;
+    MzTask **tasks;
+    MzActor **actors;
+    struct MzScope *up; /* the scope around it */
+    MzTask *body;       /* the task that opened it, */
+    int depth;          /* and how many scopes that had open then, with this one */
+    MzMark *marks; int nmarks;
+} MzScope;
+static MzMark *mz_clock_marks(int *n);
 typedef struct { MzObj h; MzTask *t; } MzTaskV;
 #define SCOPE(v) ((MzScope *)(v).u.o)
 
@@ -1320,12 +1390,15 @@ static MzScope *mz_scope_begin(int64_t dl_ms) {
     s->h.rc = MZ_SHARED + 1; s->dl_ms = dl_ms; s->start = mz_now_ns();
     mz_lock();
     MzTask *t = mz_task(mz_run_id);
-    s->outer_until = t->io_until; s->outer_ms = t->io_ms;
+    s->outer_end = t->end; s->outer_ms = t->end_ms;
     if (dl_ms >= 0 && dl_ms <= (INT64_MAX - s->start) / 1000000) {
         int64_t end = s->start + dl_ms * 1000000;
-        if (t->io_until < 0 || end < t->io_until) { t->io_until = end; t->io_ms = dl_ms; }
+        if (t->end < 0 || end < t->end) { t->end = end; t->end_ms = dl_ms; }
     }
-    s->io_until = t->io_until; s->io_ms = t->io_ms;
+    s->end = t->end; s->end_ms = t->end_ms;
+    s->up = t->in; t->in = s;
+    s->body = t; s->depth = ++t->nscope;
+    if (dl_ms >= 0) s->marks = mz_clock_marks(&s->nmarks);
     mz_unlock();
     mz_got(mz_obj(T_SCOPE, s));
     return s;
@@ -1368,10 +1441,10 @@ static V mz_c_spawn(V r, V f, const char *site, int isolated) {
     free(loc);
     t->fn = mz_dup(f); mz_give(f); /* the task's reference */
     t->site = site; t->scope = sc; t->isolated = isolated;
-    t->io_until = sc->io_until; t->io_ms = sc->io_ms;
+    t->end = sc->end; t->end_ms = sc->end_ms; t->in = sc;
     /* a task below an isolated one ends with its panic, so it has a region too */
     if (isolated || mz_reg) t->reg = mz_region_new();
-    t->cancelled = sc->failed; /* the scope was cancelled, or (parallel) a sibling has failed */
+    t->cancelled = sc->failed; /* the scope was cancelled, or a sibling has failed */
 #ifdef MZ_THREADS
     if (mz_par <= 0) {
         t->stack = mz_stack_new();
@@ -1388,8 +1461,8 @@ static V mz_c_spawn(V r, V f, const char *site, int isolated) {
     t->refs = 2;
     V v = mz_got(mz_obj(T_TASK, tv));
     const char *e = mz_start(t->id);
-    if (e) mz_block_panic(e, site);
     if (mz_par <= 0 && t->panic && !mz_was_cancelled(t, t->panic)) mz_rethrow(t->panic);
+    if (e) mz_block_panic(e, site);
     mz_scope_check(sc, site);
     mz_unlock();
     return v;
@@ -1407,13 +1480,18 @@ static V mz_b_cancel(V r, V a0, V a1, const char *site) {
     mz_unlock();
     return MZ_UNIT;
 }
-/* Parallel schedule: a task that panicked cancels its unfinished siblings at once (the lock is
- * held), so tasks waiting for it fail instead of waiting for the end of the scope. */
+/* A task that panicked cancels its unfinished siblings at once (the lock is held), and what the
+ * scope's body waits for inside the scope fails too: neither waits for the end of the scope. */
 static void mz_fail_siblings(MzTask *t) {
     MzScope *sc = t->scope;
     if (!sc || mz_was_cancelled(t, t->panic)) return;
     sc->failed = 1;
     for (int i = 0; i < sc->nt; i++) mz_cancel(sc->tasks[i], 1);
+    MzTask *b = sc->body;
+    if (sc->ending) return;
+    if (!b->cut && !b->cancelled) b->late = mz_over(b);
+    if (!b->cut || sc->depth < b->cut) b->cut = sc->depth;
+    if (b->waiting) { mz_clear_wait(b); mz_ready(b->id); }
 }
 static V mz_c_join(V r, const char *site) {
     MzTask *t = ((MzTaskV *)r.u.o)->t;
@@ -1539,9 +1617,18 @@ static V mz_b_recv(V r, V a0, V a1, const char *site) {
         mz_block_on(mz_fmt("receive from channel #%lld (created at %s)", (long long)c->id, c->origin), &c->id, 1, -1, site);
     }
 }
+/* Has an operation's own timeout `until` (or -1) passed, and before the scopes' deadline? */
+static int mz_timed_out(int64_t until) {
+    if (until < 0 || mz_now_ns() < until) return 0;
+    mz_lock();
+    int64_t end = mz_task(mz_run_id)->end;
+    mz_unlock();
+    return end < 0 || until <= end;
+}
 /* `select`: returns the index of the arm that fires; a receive arm's value goes to `*out`. */
 static int mz_select(V *chs, int n, int64_t *turn, int64_t after_ms, int closed_arm, int after_arm, V *out, const char *site) {
-    int64_t deadline = after_arm >= 0 ? mz_now_ns() + after_ms * 1000000 : -1;
+    int64_t now = mz_now_ns();
+    int64_t deadline = after_arm < 0 ? -1 : after_ms > (INT64_MAX - now) / 1000000 ? INT64_MAX : now + after_ms * 1000000;
     int nn = n > 0 ? n : 1;
     int start = (int)(*turn % nn);
     (*turn)++;
@@ -1558,7 +1645,7 @@ static int mz_select(V *chs, int n, int64_t *turn, int64_t after_ms, int closed_
         for (int i = 0; i < n; i++)
             if (chs[i].t == T_RECV && !CHAN(chs[i])->closed) open[no++] = CHAN(chs[i])->id;
         if (!no && closed_arm >= 0) { mz_unlock(); free(open); return closed_arm; }
-        if (deadline >= 0 && mz_now_ns() >= deadline) { mz_unlock(); free(open); return after_arm; }
+        if (mz_timed_out(deadline)) { mz_unlock(); free(open); return after_arm; }
         if (!no && deadline < 0) mz_panic(site, "every channel of this `select` is closed and it has no `closed` arm");
         MzSB b; sb_ginit(&b);
         if (!no) sb_puts(&b, "wait for the `after` arm of a select");
@@ -1582,7 +1669,7 @@ typedef struct {
     const char *const *hn;
 } MzActorDesc;
 /* The reply slot of an `ask` in the parallel schedule. */
-typedef struct { int done, failed; V v; } MzReply;
+typedef struct { int done, failed, gone; V v; } MzReply; /* `gone`: nobody waits for it any more */
 typedef struct { int h, n; V *args; const char *site; int reply; MzReply *rep; } MzMsg;
 struct MzActor {
     MzObj h;
@@ -1594,6 +1681,7 @@ struct MzActor {
     V reply;
     int64_t id;
     MzRegion *reg; /* of its state and handlers, when a contained task started it */
+    MzScope *sc;   /* where it was started: that scope's deadline is the handlers' */
 };
 static const MzActorDesc **mz_actor_tab;
 static int mz_nactor;
@@ -1609,7 +1697,8 @@ static V mz_b_start(V r, V a0, V a1, const char *site) {
     const MzActorDesc *d = mz_actor_tab[a0.u.i];
     MzActor *a = mz_galloc(sizeof *a);
     memset(a, 0, sizeof *a);
-    a->h.rc = MZ_SHARED + 1; a->d = d; a->reply = MZ_UNIT;
+    a->h.rc = MZ_SHARED + 1; a->d = d; a->reply = MZ_UNIT; a->sc = sc;
+    MZ_RC_INC(&sc->h); /* a handler may still run while its scope ends */
     V v = mz_got(mz_obj(T_ACTOR, a));
     V *f = a->f = mz_galloc(sizeof(V) * (size_t)(d->nf ? d->nf : 1));
     for (int i = 0; i < d->nf; i++) f[i] = MZ_UNIT;
@@ -1682,15 +1771,21 @@ static int mz_handle(MzActor *a, MzMsg m, V *out) {
     mz_unlock();
     return 0;
 }
+/* The reply of a message is there (or the actor failed). */
+static void mz_reply(MzReply *p, int failed, V v) {
+    if (p->gone) { if (!failed) mz_drop_own(v); free(p); return; }
+    p->failed = failed; p->v = v; p->done = 1;
+}
 static void mz_drain(MzActor *a) {
     a->running = 1;
+    MzTask *t = mz_task(mz_run_id);
     for (;;) {
         if (a->failed) {
             while (a->qn) {
                 MzMsg m = a->q[a->qh]; a->qh = (a->qh + 1) % a->qcap; a->qn--;
                 for (int i = 0; i < m.n; i++) mz_drop_own(m.args[i]);
                 free(m.args);
-                if (m.rep) { m.rep->failed = 1; m.rep->done = 1; }
+                if (m.rep) mz_reply(m.rep, 1, MZ_UNIT);
             }
             if (mz_par > 0) mz_wake(MZ_ACTOR_KEY + a->id);
             break;
@@ -1700,13 +1795,17 @@ static void mz_drain(MzActor *a) {
         a->qh = (a->qh + 1) % a->qcap; a->qn--;
         V v = MZ_UNIT;
         /* the parallel schedule runs handlers without the lock; the running flag keeps them one at a time */
+        int64_t end = t->end, end_ms = t->end_ms;
+        MzScope *in = t->in;
+        t->end = a->sc->end; t->end_ms = a->sc->end_ms; t->in = a->sc;
         mz_unlock();
         int ok = mz_handle(a, m, &v);
         mz_lock();
+        t->end = end; t->end_ms = end_ms; t->in = in;
         if (ok) {
-            if (m.rep) { m.rep->v = v; m.rep->done = 1; mz_wake(MZ_ACTOR_KEY + a->id); }
+            if (m.rep) { mz_reply(m.rep, 0, v); mz_wake(MZ_ACTOR_KEY + a->id); }
             else if (m.reply) { mz_drop_own(a->reply); a->reply = v; a->has_reply = 1; }
-        } else if (m.rep) { m.rep->failed = 1; m.rep->done = 1; mz_wake(MZ_ACTOR_KEY + a->id); }
+        } else if (m.rep) { mz_reply(m.rep, 1, MZ_UNIT); mz_wake(MZ_ACTOR_KEY + a->id); }
         free(m.args);
     }
     a->running = 0;
@@ -1721,8 +1820,9 @@ static V mz_actor_msg(V r, const char *h, V *args, int n, const char *site, int 
     int hi = 0;
     while (hi < a->d->nh && strcmp(a->d->hn[hi], h)) hi++;
     MzMsg m;
-    MzReply rep = {0, 0, MZ_UNIT};
-    m.h = hi; m.n = n; m.site = site; m.reply = ask; m.rep = ask && mz_par > 0 ? &rep : NULL;
+    MzReply *rep = NULL;
+    if (ask && mz_par > 0) { rep = mz_galloc(sizeof *rep); *rep = (MzReply){0, 0, 0, MZ_UNIT}; }
+    m.h = hi; m.n = n; m.site = site; m.reply = ask; m.rep = rep;
     m.args = mz_galloc(sizeof(V) * (size_t)(n ? n : 1));
     for (int i = 0; i < n; i++) { m.args[i] = args[i]; mz_give(args[i]); }
     if (a->qn == a->qcap) {
@@ -1739,21 +1839,24 @@ static V mz_actor_msg(V r, const char *h, V *args, int n, const char *site, int 
     }
     if (mz_par > 0) {
         if (!a->running) mz_drain(a);
-        /* Another worker is draining: wait for this message's reply. A handler cannot block, so
-         * the reply always comes; cancellation is noticed at the task's next blocking point. */
-        while (!rep.done) {
+        /* Another worker is draining: wait for this message's reply. A task that is cancelled
+         * meanwhile, or whose deadline passes, leaves; the message is handled all the same. */
+        while (!rep->done) {
             int64_t k = MZ_ACTOR_KEY + a->id;
-            mz_set_wait(mz_fmt("receive a reply from actor `%s`", mz_plain(a->d->name)), &k, 1, -1);
-            mz_next();
+            const char *e = mz_block(mz_fmt("receive a reply from actor `%s`", mz_plain(a->d->name)), &k, 1, -1);
+            if (e && !rep->done) { rep->gone = 1; mz_block_panic(e, site); }
         }
-        if (rep.failed) {
+        int failed = rep->failed;
+        V v = rep->v;
+        free(rep);
+        if (failed) {
             a->observed = 1;
             V s = mz_cstr(a->failed);
             mz_unlock();
             return mz_err(mz_agg(T_VAR, mz_askfail_desc, &s));
         }
         mz_unlock();
-        return mz_ok(mz_got(rep.v));
+        return mz_ok(mz_got(v));
     }
     mz_drain(a);
     if (a->failed) {
@@ -1780,20 +1883,24 @@ static V mz_scope_end(MzScope *sc, V v, char *body_panic, const char *site) {
     const char *dl_err = NULL;
     char *first = NULL;
     mz_lock();
+    MzTask *self = mz_task(mz_run_id);
+    /* a failed task of this scope no longer cuts the body short: the body is over */
+    sc->ending = 1;
+    if (self->cut >= sc->depth) self->cut = 0;
     if (sc->nt) {
         int me = mz_run_id, stopped = 0, cut = 0;
-        int failed = body_panic || mz_scope_failed(sc);
+        int failed = body_panic != NULL;
         char *loc = mz_loc(site);
         for (;;) {
-            /* A failed body or task cancels the others; in parallel a task may fail while the
-             * scope waits. The cancellation of this task itself reaches the tasks below it. */
+            /* A failed body or task cancels the others, also a task that fails while the scope
+             * waits. The cancellation of this task itself reaches the tasks below it. */
             if (!stopped) {
-                if (mz_par > 0 && !failed) failed = mz_scope_failed(sc);
-                int why = failed ? 1 : mz_task(me)->cancelled;
+                if (!failed) failed = mz_scope_failed(sc);
+                int why = failed ? 1 : mz_why(self);
                 if (why) {
                     stopped = 1;
                     for (int i = 0; i < sc->nt; i++) {
-                        if (!sc->tasks[i]->has_result && mz_task(me)->cancelled) cut = 1;
+                        if (!sc->tasks[i]->has_result && mz_why(self)) cut = 1;
                         mz_cancel(sc->tasks[i], why);
                     }
                 }
@@ -1811,7 +1918,7 @@ static V mz_scope_end(MzScope *sc, V v, char *body_panic, const char *site) {
             }
             sb_puts(&b, " have not finished)");
             if (!nl) { free(keys); free(b.p); break; }
-            mz_set_wait(sb_cstr(&b), keys, nl, -1);
+            mz_set_wait(sb_cstr(&b), keys, nl, -1, -1);
             free(keys);
             mz_next();
         }
@@ -1829,8 +1936,8 @@ static V mz_scope_end(MzScope *sc, V v, char *body_panic, const char *site) {
             if (e && (mz_deadlock || (cut && !first))) dl_err = e;
         }
     }
-    MzTask *self = mz_task(mz_run_id);
-    self->io_until = sc->outer_until; self->io_ms = sc->outer_ms;
+    self->end = sc->outer_end; self->end_ms = sc->outer_ms; self->in = sc->up; self->nscope = sc->depth - 1;
+    sc->up = NULL;
     int expired = mz_expired(sc);
     __atomic_store_n(&sc->closed, 1, __ATOMIC_RELEASE);
     char *failure = NULL;
@@ -1866,7 +1973,7 @@ static V mz_scope_end(MzScope *sc, V v, char *body_panic, const char *site) {
 /* ---------- freeing and showing ---------- */
 static void mz_conc_free(V v) {
     switch (v.t) {
-    case T_SCOPE: { MzScope *s = SCOPE(v); free(s->tasks); free(s->actors); free(s); break; }
+    case T_SCOPE: { MzScope *s = SCOPE(v); free(s->tasks); free(s->actors); free(s->marks); free(s); break; }
     case T_TASK: mz_lock(); mz_task_unref(((MzTaskV *)v.u.o)->t); mz_unlock(); free(v.u.o); break;
     case T_SEND: {
         MzChan *c = CHAN(v);
@@ -1893,7 +2000,9 @@ static void mz_conc_free(V v) {
         if (a->reg) mz_region_end(a->reg);
         else for (int i = 0; a->f && i < a->d->nf; i++) mz_drop(a->f[i]);
         mz_drop(a->reply);
-        free(a->f); free(a->q); free(a->failed); free(a);
+        free(a->f); free(a->q); free(a->failed);
+        mz_drop_own(mz_obj(T_SCOPE, a->sc));
+        free(a);
         break;
     }
     default: break;

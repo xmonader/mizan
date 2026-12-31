@@ -14,6 +14,8 @@ pub(super) struct StdState {
     open_files: Vec<Option<filecall::OpenFile>>,
     /// Fake clocks, in Unix milliseconds.
     clocks: Vec<i64>,
+    /// What they showed when they were made.
+    clocks_born: Vec<i64>,
     /// PCG32 generators: (state, increment).
     rngs: Vec<(u64, u64)>,
     /// PCG32 states of `SecureRandom.fake`.
@@ -286,6 +288,7 @@ impl<'a> Interp<'a> {
             }
             "clock_fake" => {
                 self.std.borrow_mut().clocks.push(int(&a0));
+                self.std.borrow_mut().clocks_born.push(int(&a0));
                 Value::Cap(Cap::FakeClock(self.std.borrow().clocks.len() - 1))
             }
             "rng_seeded" => {
@@ -652,9 +655,8 @@ impl<'a> Interp<'a> {
             ("clock_sleep", Cap::Clock) => {
                 let _ = self.out.flush();
                 let ms = dur(a0).max(0) as u64;
-                // An actor handler cannot block: there the whole thread sleeps.
                 if self.handler_depth > 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    self.handler_sleep(ms, span)?;
                 } else {
                     self.parked(|s| s.sched.sleep(s.me, ms)).map_err(|m| self.block_panic(m, span))?;
                 }
@@ -666,7 +668,11 @@ impl<'a> Interp<'a> {
                 }
                 Value::Unit
             }
-            ("clock_sleep" | "clock_advance", Cap::FakeClock(i)) => {
+            ("clock_sleep", Cap::FakeClock(i)) => {
+                self.fake_sleep(i, dur(a0).max(0), span)?;
+                Value::Unit
+            }
+            ("clock_advance", Cap::FakeClock(i)) => {
                 let clock = &mut self.std.borrow_mut().clocks[i];
                 *clock = clock.saturating_add(dur(a0).max(0));
                 Value::Unit
@@ -799,7 +805,7 @@ impl<'a> Interp<'a> {
         let now = std::time::Instant::now;
         let until = now().checked_add(std::time::Duration::from_millis(ms.max(0) as u64));
         loop {
-            if self.stop_requested(c) || until.is_some_and(|u| now() >= u) {
+            if self.stop_requested(c) || until.is_some_and(|u| self.timed_out(u)) {
                 return Ok(Value::Bool(self.stop_requested(c)));
             }
             let next = now() + std::time::Duration::from_millis(10);
@@ -873,6 +879,48 @@ impl<'a> Interp<'a> {
         }
     }
 
+    pub(super) fn fake_clocks(&self) -> Vec<i64> {
+        self.std.borrow().clocks.clone()
+    }
+
+    /// `sleep` on a fake clock moves it on, but not past the deadline of a scope around this task,
+    /// counted in its own time from the scope's start (or from its own, if that was later).
+    fn fake_sleep(&mut self, i: usize, ms: i64, span: Span) -> R<()> {
+        let (now, born) = (self.std.borrow().clocks[i], self.std.borrow().clocks_born[i]);
+        let mut first: Option<(i64, std::time::Duration)> = None;
+        let mut l = self.limits.as_deref();
+        while let Some(s) = l {
+            let end = s.clocks.get(i).unwrap_or(&born).saturating_add(s.deadline.as_millis() as i64);
+            if first.is_none_or(|(e, _)| end < e) {
+                first = Some((end, s.deadline));
+            }
+            l = s.up.as_deref();
+        }
+        let then = now.saturating_add(ms);
+        let over = first.filter(|(end, _)| then > *end);
+        self.std.borrow_mut().clocks[i] = over.map_or(then, |(end, _)| end.max(now));
+        match over {
+            Some((_, d)) => self.panic(span, crate::sched::over_text(d)),
+            None => Ok(()),
+        }
+    }
+
+    /// An actor handler cannot block: there the whole thread sleeps, until the deadline of the
+    /// actor's scope at most.
+    fn handler_sleep(&mut self, ms: u64, span: Span) -> R<()> {
+        let now = std::time::Instant::now();
+        let wanted = std::time::Duration::from_millis(ms);
+        if let Some((end, d)) = self.end {
+            let left = end.saturating_duration_since(now);
+            if left < wanted || left.is_zero() {
+                std::thread::sleep(left);
+                return self.panic(span, crate::sched::over_text(d));
+            }
+        }
+        std::thread::sleep(wanted);
+        Ok(())
+    }
+
     /// `fs.await_notice(notifier, limit)`: the time waited.
     fn fs_await_notice(&mut self, notice: &Value<'a>, limit: i64, span: Span) -> R<Value<'a>> {
         let started = std::time::Instant::now();
@@ -897,7 +945,7 @@ impl<'a> Interp<'a> {
                     watch::drain(f.borrow_mut().as_mut().and_then(proc::file));
                 }
             }
-            _ if self.handler_depth > 0 => std::thread::sleep(std::time::Duration::from_millis(ms)),
+            _ if self.handler_depth > 0 => self.handler_sleep(ms, span)?,
             _ => self.parked(|s| s.sched.sleep(s.me, ms)).map_err(|m| self.block_panic(m, span))?,
         }
         Ok(Value::Duration(started.elapsed().as_millis() as i64))

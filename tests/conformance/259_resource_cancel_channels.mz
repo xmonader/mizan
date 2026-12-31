@@ -1,13 +1,14 @@
 // Cancellation drops at the next blocking point: when a task fails, a consumer blocked on
 // `recv` drops the resources it collected, and a producer blocked on a full channel drops the
-// value it was sending and then its own; each drops once, last declared first. (`p2`, still
-// buffered in the channel, is not dropped: see docs/resources.md.)
+// value it was sending and then its own; each drops once, last declared first.
 // expect-output: consumer got p1
+// expect-output: consumer got p2
 // expect-output: fail now
-// expect-output: drop p1
-// expect-output: drop guard
 // expect-output: drop p3
 // expect-output: drop mine
+// expect-output: drop p1
+// expect-output: drop p2
+// expect-output: drop guard
 // expect-output: drop main
 // expect-panic: integer overflow
 resource record Handle {
@@ -46,6 +47,8 @@ fn main(sys: System) -> Unit {
       tx.send(open(sys.out, name: "p3"))
     })
     let failing = s.spawn(fn() {
+      // the second one gives the others time to block again
+      let _ = frx.recv()
       let n = frx.recv()
       sys.out.print_line("fail now")
       match n {
@@ -53,6 +56,7 @@ fn main(sys: System) -> Unit {
         None => 0
       }
     })
+    ftx.send(0)
     ftx.send(1)
     failing.join()
   }

@@ -308,20 +308,9 @@ static int mz_io_pause_r(const char *what, const int *at, int fd, int events, Mz
     char *w = mz_fmt("wait for %s (I/O)", what);
     /* the scheduler's state is under the parallel schedule's lock (a panic releases it) */
     mz_lock();
-    /* the earliest scope deadline around this task ends the wait too, with a panic */
-    MzTask *t = mz_task(mz_run_id);
-    int64_t now = mz_now_ns(), end = t->io_until, until = p->deadline;
-    if (until >= 0 && now >= until && (end < 0 || until <= end)) { mz_unlock(); free(w); return 0; }
-    if (end >= 0 && now >= end) {
-        static _Thread_local char over[64];
-        MzSB m; sb_ginit(&m); sb_puts(&m, "scope deadline of "); mz_dur_text(&m, t->io_ms); sb_puts(&m, " exceeded");
-        snprintf(over, sizeof over, "%s", sb_cstr(&m));
-        free(m.p);
-        free(w);
-        if (fail) { mz_unlock(); *fail = over; return -1; }
-        mz_block_panic(over, site);
-    }
-    if (end >= 0 && (until < 0 || end < until)) until = end;
+    /* an earlier deadline of the scopes around this task ends the wait with a panic instead */
+    int64_t end = mz_task(mz_run_id)->end, until = p->deadline;
+    if (until >= 0 && mz_now_ns() >= until && (end < 0 || until <= end)) { mz_unlock(); free(w); return 0; }
     if (__atomic_load_n(at, __ATOMIC_ACQUIRE) != fd) { mz_unlock(); free(w); return 1; }
     const char *e;
     if (mz_hdepth > 0 || !fail) {

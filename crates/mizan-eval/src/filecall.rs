@@ -335,7 +335,7 @@ impl<'a> Interp<'a> {
         let mut step = 1;
         loop {
             match self.with_file(id, |o| o.lock(excl)).and_then(|r| r) {
-                Ok(got) if got || until.is_some_and(|u| Instant::now() >= u) => return Ok(ok(Value::Bool(got))),
+                Ok(got) if got || until.is_some_and(|u| self.timed_out(u)) => return Ok(ok(Value::Bool(got))),
                 Ok(_) => {}
                 Err(e) => return Ok(e),
             }

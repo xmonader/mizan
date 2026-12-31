@@ -17,6 +17,11 @@
 //! waits for a timeout or a descriptor, the program is deadlocked: every waiting task is woken
 //! with an error that lists each task and what it waits on.
 //!
+//! Every wait is under the earliest deadline of the scopes around the task ([`Sched::set_end`]).
+//! When it passes, the task is woken like one whose timeout has passed; it looks again whether it
+//! can go on, and if not, its next call here fails. A deadline is no timeout for the deadlock
+//! report, which it would only replace, later.
+//!
 //! A task that waits for a socket or standard input names the descriptor. When no task can run,
 //! the baton's holder sleeps in `poll` until one is ready or the earliest timeout; while other
 //! tasks run, readiness is checked once the tasks that were ready at the last check have had
@@ -50,6 +55,46 @@ struct Task {
     wait: Option<Wait>,
     /// Why its blocking operations fail, once it was cancelled.
     cancelled: Option<&'static str>,
+    /// One of its own scopes failed: the depth (from 1) of the outermost.
+    cut: Option<usize>,
+    /// Cancelled when its deadline had passed, which is then what it reports.
+    late: bool,
+    end: End,
+    /// Its wait does not end at `end` (`block_always`).
+    to_the_end: bool,
+}
+
+/// The earliest deadline of the scopes around a task, and how long it was.
+pub type End = Option<(Instant, Duration)>;
+
+impl Task {
+    fn new(name: String) -> Task {
+        Task { name, wait: None, cancelled: None, cut: None, late: false, end: None, to_the_end: false }
+    }
+
+    fn over(&self) -> Option<Duration> {
+        self.end.filter(|(end, _)| Instant::now() >= *end).map(|(_, d)| d)
+    }
+
+    /// When its wait ends at the latest.
+    fn limit(&self) -> Option<Instant> {
+        self.end.filter(|_| self.wait.is_some() && !self.to_the_end).map(|(end, _)| end)
+    }
+
+    fn why(&self) -> Option<&'static str> {
+        self.cancelled.or(self.cut.map(|_| CANCELLED))
+    }
+
+    /// What it waits for may have changed: it has to run. `false` if it was not waiting.
+    fn rouse(&mut self) -> bool {
+        self.wait.take().is_some()
+    }
+}
+
+/// The panic of a scope whose deadline has passed.
+pub fn over_text(d: Duration) -> String {
+    let ms = d.as_millis();
+    if ms.is_multiple_of(1000) { format!("scope deadline of {}s exceeded", ms / 1000) } else { format!("scope deadline of {ms}ms exceeded") }
 }
 
 struct St {
@@ -90,7 +135,7 @@ pub fn is_cancel(message: &str) -> bool {
 
 impl Sched {
     pub fn new() -> Arc<Sched> {
-        let main = Task { name: "main".into(), wait: None, cancelled: None };
+        let main = Task::new("main".into());
         let st = St { running: 0, ready: VecDeque::new(), tasks: BTreeMap::from([(0, main)]), next_task: 1, deadlock: None, next_chan: 1, io_round: 0, io_last: Instant::now(), sleepers: BTreeMap::new(), slept: 0, sleep_seq: 0, woken: None };
         Arc::new(Sched { st: Mutex::new(st), cv: Condvar::new() })
     }
@@ -110,7 +155,7 @@ impl Sched {
         let mut g = self.lock();
         let id = g.next_task;
         g.next_task += 1;
-        g.tasks.insert(id, Task { name: name(id), wait: None, cancelled: None });
+        g.tasks.insert(id, Task::new(name(id)));
         id
     }
 
@@ -129,12 +174,51 @@ impl Sched {
         if let Some(d) = &g.deadlock {
             return Err(d.clone());
         }
-        g.tasks.get(&me).and_then(|t| t.cancelled).map_or(Ok(()), |c| Err(c.into()))
+        let Some(t) = g.tasks.get(&me) else { return Ok(()) };
+        match (t.why(), t.over()) {
+            (Some(_), Some(d)) if t.late => Err(over_text(d)),
+            (Some(why), _) => Err(why.into()),
+            (None, _) => Ok(()),
+        }
     }
 
-    /// Why `id` was cancelled, if it was.
+    /// The same for a task that is about to wait: it does not when its deadline has passed.
+    fn wait_outcome(g: &St, me: usize) -> Result<(), String> {
+        Self::outcome(g, me)?;
+        g.tasks.get(&me).and_then(Task::over).map_or(Ok(()), |d| Err(over_text(d)))
+    }
+
+    /// Why `id` was cancelled, if it was: by its scope, or by the failure of one of its own.
     pub fn cancelled(&self, id: usize) -> Option<&'static str> {
-        self.lock().tasks.get(&id).and_then(|t| t.cancelled)
+        self.lock().tasks.get(&id).and_then(Task::why)
+    }
+
+    /// The waits of `me` end at `end` from now on.
+    pub fn set_end(&self, me: usize, end: End) {
+        if let Some(t) = self.lock().tasks.get_mut(&me) {
+            t.end = end;
+        }
+    }
+
+    /// A task failed in the scope that `body` opened at `depth`: what `body` waits for inside it
+    /// fails, until [`Sched::end_cut`].
+    pub fn cut(&self, body: usize, depth: usize) {
+        let mut g = self.lock();
+        let Some(t) = g.tasks.get_mut(&body) else { return };
+        if t.why().is_none() {
+            t.late = t.over().is_some();
+        }
+        t.cut = Some(t.cut.map_or(depth, |c| c.min(depth)));
+        if t.rouse() {
+            g.ready.push_back(body);
+        }
+    }
+
+    /// The body of the scope that `me` opened at `depth` is over.
+    pub fn end_cut(&self, me: usize, depth: usize) {
+        if let Some(t) = self.lock().tasks.get_mut(&me) {
+            t.cut = t.cut.filter(|c| *c < depth);
+        }
     }
 
     pub fn deadlocked(&self) -> bool {
@@ -180,7 +264,7 @@ impl Sched {
     /// deadlocked or `me` was cancelled; the caller re-checks its condition after `Ok`.
     pub fn block(&self, me: usize, w: Wait) -> Result<(), String> {
         let mut g = self.lock();
-        Self::outcome(&g, me)?;
+        Self::wait_outcome(&g, me)?;
         Self::set_wait(&mut g, me, w);
         let g = self.next(g);
         let g = self.wait_turn(g, me);
@@ -190,7 +274,7 @@ impl Sched {
     /// Block `me` for `ms` milliseconds while other tasks run.
     pub fn sleep(&self, me: usize, ms: u64) -> Result<(), String> {
         let mut g = self.lock();
-        Self::outcome(&g, me)?;
+        Self::wait_outcome(&g, me)?;
         let at = Instant::now().checked_add(Duration::from_millis(ms)).unwrap_or_else(|| Instant::now() + Duration::from_secs(1 << 30));
         let key = (g.slept.saturating_add(ms), g.sleep_seq);
         g.sleep_seq += 1;
@@ -199,13 +283,18 @@ impl Sched {
         let g = self.next(g);
         let mut g = self.wait_turn(g, me);
         g.sleepers.remove(&key);
-        Self::outcome(&g, me)
+        Self::outcome(&g, me)?;
+        // Nothing else has woken it before its time.
+        match g.tasks.get(&me).and_then(|t| t.end) {
+            Some((end, d)) if end < at => Err(over_text(d)),
+            _ => Ok(()),
+        }
     }
 
     /// Let the tasks that are ready run, then go on.
     pub fn yield_now(&self, me: usize) -> Result<(), String> {
         let mut g = self.lock();
-        Self::outcome(&g, me)?;
+        Self::wait_outcome(&g, me)?;
         g.ready.push_back(me);
         let g = self.next(g);
         let g = self.wait_turn(g, me);
@@ -231,13 +320,20 @@ impl Sched {
         }
     }
 
-    /// Like [`Sched::block`], but it reports neither deadlock nor cancellation (which wake it): used to wait for the tasks
-    /// of a scope, which must always finish before the scope does.
+    /// Like [`Sched::block`], but it reports neither deadlock nor cancellation (which wake it) nor
+    /// a deadline: used to wait for the tasks of a scope, which must always finish before the
+    /// scope does, and which have its deadline themselves.
     pub fn block_always(&self, me: usize, w: Wait) {
         let mut g = self.lock();
+        let to_the_end = |g: &mut St, on: bool| {
+            if let Some(t) = g.tasks.get_mut(&me) {
+                t.to_the_end = on;
+            }
+        };
         Self::set_wait(&mut g, me, w);
+        to_the_end(&mut g, true);
         let g = self.next(g);
-        drop(self.wait_turn(g, me));
+        to_the_end(&mut self.wait_turn(g, me), false);
     }
 
     /// Deadlock or cancellation of `me`, if any.
@@ -260,7 +356,8 @@ impl Sched {
         for &i in ids {
             let Some(t) = g.tasks.get_mut(&i).filter(|t| t.cancelled.is_none()) else { continue };
             t.cancelled = Some(why);
-            if t.wait.take().is_some() {
+            t.late = t.over().is_some();
+            if t.rouse() {
                 g.ready.push_back(i);
             }
         }
@@ -298,7 +395,8 @@ impl Sched {
             let now = Instant::now();
             let st = &mut *g;
             for (&i, t) in &mut st.tasks {
-                if t.wait.as_ref().and_then(|w| w.until).is_some_and(|u| u <= now) {
+                let limit = t.limit();
+                if t.wait.as_ref().is_some_and(|w| w.until.into_iter().chain(limit).any(|u| u <= now)) {
                     t.wait = None;
                     st.ready.push_back(i);
                 }
@@ -321,12 +419,13 @@ impl Sched {
                 return g;
             }
             let sleeper = g.sleepers.first_key_value().map(|(_, &(_, at))| at);
-            let earliest = g.tasks.values().filter_map(|t| t.wait.as_ref().and_then(|w| w.until)).chain(sleeper).min();
+            let timed = g.tasks.values().filter_map(|t| t.wait.as_ref().and_then(|w| w.until)).chain(sleeper).min();
+            let earliest = g.tasks.values().filter_map(Task::limit).chain(timed).min();
             if waiting_io > 0 {
                 Self::poll(&mut g, earliest.map(|u| u.saturating_duration_since(now)));
                 continue;
             }
-            if let Some(u) = earliest {
+            if let (Some(_), Some(u)) = (timed, earliest) {
                 let d = u.saturating_duration_since(now);
                 g = self.cv.wait_timeout(g, d).map(|r| r.0).unwrap_or_else(|e| e.into_inner().0);
                 continue;

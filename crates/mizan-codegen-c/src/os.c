@@ -101,7 +101,8 @@ typedef struct MzOs {
     int kind, write;
     int64_t id;
     pthread_mutex_t mu;  /* clock and generator state */
-    int64_t clock;       /* fake clock, Unix milliseconds */
+    int64_t clock, born; /* fake clock, Unix milliseconds: now, and when it was made */
+    struct MzOs *next, **prev; /* the other fake clocks */
     uint64_t st, inc;    /* PCG32: `Rng` and `SecureRandom.fake` */
     MzPair *env; int64_t nenv;
     MzStore *store;      /* `Fs.fake()`; NULL: the real file system */
@@ -137,11 +138,13 @@ static void mz_store_release(MzStore *s) {
     pthread_mutex_destroy(&s->mu);
     free(s->t); free(s);
 }
+static void mz_clock_gone(MzOs *o);
 static void mz_os_free(V v) {
     MzOs *o = OSO(v);
     for (int64_t i = 0; i < o->nenv; i++) { free(o->env[i].k.p); free(o->env[i].v.p); }
     free(o->env);
     if (o->kind == OK_FILE) mz_file_shut(o);
+    if (o->kind == OK_CLOCK) mz_clock_gone(o);
     mz_runner_free(o->runner);
     if (o->store) mz_store_release(o->store);
     free(o->root.p);
@@ -212,14 +215,84 @@ static V mz_b_clock_ticks(V r, V a0, V a1, const char *site) {
 static void mz_nap(int64_t ms, const char *site) {
     mz_out_flush(0); /* what was printed is seen before a wait */
     if (mz_sched_ready && !mz_hdepth) { mz_task_sleep(ms < 0 ? 0 : ms, site); return; }
-    /* no task to run meanwhile, or an actor handler, which cannot block: the thread sleeps */
-    struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000};
-    while (nanosleep(&ts, &ts) && errno == EINTR) {}
+    /* no task to run meanwhile, or an actor handler, which cannot block: the thread sleeps, until
+     * the deadline of the actor's scope at most */
+    const char *over = NULL;
+    if (mz_sched_ready) {
+        mz_lock();
+        MzTask *t = mz_task(mz_run_id);
+        int64_t end = t->end, now = mz_now_ns();
+        if (end >= 0 && (now >= end || ms > (end - now) / 1000000)) {
+            over = mz_over_text(t->end_ms);
+            ms = now >= end ? 0 : (end - now + 999999) / 1000000;
+        }
+        mz_unlock();
+    }
+    /* in the parallel schedule a task may fail meanwhile in a scope around the actor, which ends
+     * the wait too: look every 20 ms */
+    int look = mz_sched_ready && mz_par > 0;
+    do {
+        int64_t d = look && ms > 20 ? 20 : ms;
+        ms -= d;
+        struct timespec ts = {(time_t)(d / 1000), (long)(d % 1000) * 1000000};
+        while (nanosleep(&ts, &ts) && errno == EINTR) {}
+        if (!look) break;
+        mz_lock();
+        int failed = 0;
+        for (MzScope *s = mz_task(mz_run_id)->in; s; s = s->up) failed |= s->failed == 1;
+        mz_unlock();
+        if (failed) mz_block_panic(MZ_CANCELLED, site);
+    } while (ms > 0);
+    if (over) mz_block_panic(over, site);
+}
+static pthread_mutex_t mz_clocks_mu = PTHREAD_MUTEX_INITIALIZER;
+static MzOs *mz_clocks; /* the fake clocks */
+static void mz_clock_gone(MzOs *o) {
+    pthread_mutex_lock(&mz_clocks_mu);
+    *o->prev = o->next;
+    if (o->next) o->next->prev = o->prev;
+    pthread_mutex_unlock(&mz_clocks_mu);
+}
+static MzMark *mz_clock_marks(int *n) {
+    MzMark *m = NULL;
+    int k = 0;
+    pthread_mutex_lock(&mz_clocks_mu);
+    for (MzOs *o = mz_clocks; o; o = o->next) k++;
+    if (k) m = mz_galloc(sizeof *m * (size_t)k);
+    k = 0;
+    for (MzOs *o = mz_clocks; o; o = o->next) m[k++] = (MzMark){o->id, mz_clock_read(o)};
+    pthread_mutex_unlock(&mz_clocks_mu);
+    *n = k;
+    return m;
+}
+/* `sleep` on a fake clock moves it on, but not past the deadline of a scope around this task,
+ * counted in its own time from the scope's start (or from its own, if that was later). */
+static void mz_clock_nap(MzOs *o, int64_t ms, const char *site) {
+    int64_t first = INT64_MAX, dl = -1;
+    MzScope *s = NULL;
+    if (mz_sched_ready) mz_lock();
+    if (mz_sched_ready) s = mz_task(mz_run_id)->in;
+    for (; s; s = s->up) {
+        if (s->dl_ms < 0) continue;
+        int64_t at = o->born;
+        for (int i = 0; i < s->nmarks; i++)
+            if (s->marks[i].id == o->id) at = s->marks[i].at;
+        int64_t end = at > INT64_MAX - s->dl_ms ? INT64_MAX : at + s->dl_ms;
+        if (end < first) { first = end; dl = s->dl_ms; }
+    }
+    if (mz_sched_ready) mz_unlock();
+    pthread_mutex_lock(&o->mu);
+    int64_t then = o->clock > INT64_MAX - ms ? INT64_MAX : o->clock + ms;
+    int over = then > first;
+    if (!over) o->clock = then;
+    else if (o->clock < first) o->clock = first;
+    pthread_mutex_unlock(&o->mu);
+    if (over) mz_block_panic(mz_over_text(dl), site);
 }
 static V mz_b_clock_sleep(V r, V a0, V a1, const char *site) {
     (void)a1;
     int64_t ms = mz_dur_arg(a0);
-    if (mz_is_clock(r)) { mz_clock_add(OSO(r), ms); return MZ_UNIT; }
+    if (mz_is_clock(r)) { mz_clock_nap(OSO(r), ms, site); return MZ_UNIT; }
     mz_nap(ms, site);
     return MZ_UNIT;
 }
@@ -237,7 +310,12 @@ static V mz_b_clock_advance(V r, V a0, V a1, const char *site) {
 static V mz_s_clock_fake(V a0, V a1, const char *site) {
     (void)a1; (void)site;
     MzOs *o = mz_os_new(OK_CLOCK, &mz_nclock);
-    o->clock = a0.u.i;
+    o->clock = o->born = a0.u.i;
+    pthread_mutex_lock(&mz_clocks_mu);
+    o->next = mz_clocks; o->prev = &mz_clocks;
+    if (mz_clocks) mz_clocks->prev = &o->next;
+    mz_clocks = o;
+    pthread_mutex_unlock(&mz_clocks_mu);
     return mz_obj(T_OS, o);
 }
 
@@ -1578,7 +1656,7 @@ static V mz_b_signals_wait(V r, V a0, V a1, const char *site) {
     static const int none = -1;
     for (;;) {
         int got = mz_stop_requested(r);
-        if (got || (until >= 0 && mz_now_ns() >= until)) return mz_bool(got);
+        if (got || mz_timed_out(until)) return mz_bool(got);
         int64_t next = mz_after_ms(10);
         if (until >= 0 && until < next) next = until;
         MzPoll p = {next, -1};
@@ -1617,6 +1695,7 @@ BI(read_text) {
     return out;
 }
 /* No such capability on this target (the compiler rejects it): nothing here is ever reached. */
+static MzMark *mz_clock_marks(int *n) { *n = 0; return NULL; }
 static void mz_os_free(V v) { free(v.u.o); }
 static void mz_os_show(MzSB *b, V v) { (void)v; sb_puts(b, "<capability>"); }
 #endif
