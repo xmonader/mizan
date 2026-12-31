@@ -1,0 +1,665 @@
+// The tokenizer of the HTML standard (13.2.5): text into tags, text, comments and the doctype.
+// Parse errors are not reported; each is recovered from as the standard says.
+module tokenizer
+
+import entities.{HTML_ENTITIES}
+
+pub enum HtmlToken {
+  TStart(name: String, attributes: List[(String, String)], self_closing: Bool)
+  TEnd(name: String)
+  TComment(data: String)
+  TDoctype(name: String, public_id: Option[String], system_id: Option[String], quirks: Bool)
+  // Text without U+0000.
+  TText(data: String)
+  TNull
+  TInstruction(target: String, data: String)
+  TEof
+}
+
+// What the text after a tag is read as; the tree builder chooses it.
+pub enum LexMode {
+  LexData
+  LexRcdata
+  LexRawtext
+  LexScript
+  LexPlaintext
+}
+
+pub record Tokenizer {
+  cs: List[Int]
+  pub pos: Int
+  pub mode: LexMode
+  // The last start tag, whose end tag ends raw text.
+  pub last_start: String
+  // Whether `<![CDATA[` is read as such: in svg and math.
+  pub cdata_allowed: Bool
+  queued: List[HtmlToken]
+}
+
+pub fn is_space(c: Int) -> Bool = c == 32 or c == 10 or c == 9 or c == 12 or c == 13
+
+fn is_alpha(c: Int) -> Bool = c >= 97 and c <= 122 or c >= 65 and c <= 90
+
+fn is_digit(c: Int) -> Bool = c >= 48 and c <= 57
+
+fn is_alnum(c: Int) -> Bool = is_alpha(c) or is_digit(c)
+
+fn lower(c: Int) -> Int = if c >= 65 and c <= 90 { c + 32 } else { c }
+
+// `s` with `A` to `Z` in lower case and nothing else changed: how HTML compares names.
+pub fn ascii_lower(s: String) -> String = String.from_codes(s.codes().map(fn(c) => lower(c)))
+
+// The code points of a name in lowercase, U+0000 replaced.
+fn name_code(c: Int) -> Int = if c == 0 { 65533 } else { lower(c) }
+
+// What the numbers 128 to 159 stand for: windows-1252.
+const C1: List[Int] = [
+  8364,
+  129,
+  8218,
+  402,
+  8222,
+  8230,
+  8224,
+  8225,
+  710,
+  8240,
+  352,
+  8249,
+  338,
+  141,
+  381,
+  143,
+  144,
+  8216,
+  8217,
+  8220,
+  8221,
+  8226,
+  8211,
+  8212,
+  732,
+  8482,
+  353,
+  8250,
+  339,
+  157,
+  382,
+  376,
+]
+
+impl Tokenizer {
+  pub fn new(text: String) -> Tokenizer {
+    let all = text.codes()
+    var cs: List[Int] = []
+    var i = 0
+    while i < all.len() {
+      let c = all[i]
+      if c == 13 {
+        cs.push(10)
+        if i + 1 < all.len() and all[i + 1] == 10 { i += 1 }
+      } else {
+        cs.push(c)
+      }
+      i += 1
+    }
+    Tokenizer(cs: cs, pos: 0, mode: LexData, last_start: "", cdata_allowed: false, queued: [])
+  }
+
+  // The code point at `i`, or -1 past the end.
+  fn at(self, i: Int) -> Int = if i < self.cs.len() { self.cs[i] } else { -1 }
+
+  // Whether `word` (lowercase) is at `i`, whatever the case of the text.
+  fn sees(self, i: Int, word: String) -> Bool {
+    var j = i
+    for c in word.codes() {
+      if lower(self.at(j)) != c { return false }
+      j += 1
+    }
+    true
+  }
+
+  pub fn next(inout self) -> HtmlToken {
+    if not self.queued.is_empty() { return self.queued.remove(0) }
+    match self.mode {
+      LexData => self.data()
+      LexRcdata => self.raw(true)
+      LexRawtext => self.raw(false)
+      LexScript => self.script()
+      LexPlaintext => self.plaintext()
+    }
+  }
+
+  // ---- text ----
+
+  fn data(inout self) -> HtmlToken {
+    var out: List[Int] = []
+    while true {
+      let c = self.at(self.pos)
+      if c == -1 or c == 0 { break }
+      if c == 60 {
+        let n = self.at(self.pos + 1)
+        if is_alpha(n) or n == 33 or n == 63 or n == 47 and self.at(self.pos + 2) != -1 { break }
+        out.push(c)
+        self.pos += 1
+      } else if c == 38 {
+        self.reference(inout out, in_attribute: false)
+      } else {
+        out.push(c)
+        self.pos += 1
+      }
+    }
+    if not out.is_empty() { return TText(data: String.from_codes(out)) }
+    let c = self.at(self.pos)
+    if c == -1 { return TEof }
+    if c == 0 {
+      self.pos += 1
+      return TNull
+    }
+    self.markup()
+  }
+
+  // Whether `</name` of the last start tag, and then what may follow a name, is at `i`.
+  fn ends_raw(self, i: Int) -> Bool {
+    if self.last_start == "" or self.at(i) != 60 or self.at(i + 1) != 47 { return false }
+    if not self.sees(i + 2, word: self.last_start) { return false }
+    let after = self.at(i + 2 + self.last_start.len())
+    is_space(after) or after == 47 or after == 62
+  }
+
+  fn end_of_raw(inout self) -> HtmlToken {
+    self.mode = LexData
+    self.pos += 2
+    self.tag(true)
+  }
+
+  // RCDATA (with character references) and RAWTEXT.
+  fn raw(inout self, references: Bool) -> HtmlToken {
+    var out: List[Int] = []
+    while true {
+      let c = self.at(self.pos)
+      if c == -1 or c == 60 and self.ends_raw(self.pos) { break }
+      if c == 38 and references {
+        self.reference(inout out, in_attribute: false)
+      } else {
+        out.push(if c == 0 { 65533 } else { c })
+        self.pos += 1
+      }
+    }
+    if not out.is_empty() { return TText(data: String.from_codes(out)) }
+    if self.at(self.pos) == -1 { return TEof }
+    self.end_of_raw()
+  }
+
+  // Whether `word` and then a space, `/` or `>` is at `i`.
+  fn sees_tag(self, i: Int, word: String) -> Bool {
+    if not self.sees(i, word: word) { return false }
+    let after = self.at(i + word.len())
+    is_space(after) or after == 47 or after == 62
+  }
+
+  // Script data: `<!--` hides an end tag only between `<script` and `</script` inside it.
+  fn script(inout self) -> HtmlToken {
+    var out: List[Int] = []
+    // 0: script data, 1: escaped, 2: double escaped.
+    var state = 0
+    var dashes = 0
+    while true {
+      let c = self.at(self.pos)
+      if c == -1 { break }
+      var take = 1
+      if c == 60 {
+        if state < 2 and self.ends_raw(self.pos) { break }
+        if state == 0 and self.sees(self.pos, word: "<!--") {
+          state = 1
+          take = 4
+          dashes = 2
+        } else if state == 1 and self.sees_tag(self.pos + 1, word: "script") {
+          state = 2
+          take = 8
+          dashes = 0
+        } else if state == 2 and self.sees_tag(self.pos + 1, word: "/script") {
+          state = 1
+          take = 9
+          dashes = 0
+        } else {
+          dashes = 0
+        }
+      } else if c == 45 {
+        dashes += 1
+      } else {
+        if c == 62 and dashes >= 2 { state = 0 }
+        dashes = 0
+      }
+      for k in 0..<take {
+        let d = self.at(self.pos + k)
+        out.push(if d == 0 { 65533 } else { d })
+      }
+      self.pos += take
+    }
+    if not out.is_empty() { return TText(data: String.from_codes(out)) }
+    if self.at(self.pos) == -1 { return TEof }
+    self.end_of_raw()
+  }
+
+  fn plaintext(inout self) -> HtmlToken {
+    var out: List[Int] = []
+    while self.pos < self.cs.len() {
+      let c = self.cs[self.pos]
+      out.push(if c == 0 { 65533 } else { c })
+      self.pos += 1
+    }
+    if out.is_empty() { return TEof }
+    TText(data: String.from_codes(out))
+  }
+
+  // ---- character references ----
+
+  // At `&`: appends what it stands for, or the `&`, and moves past what was used.
+  fn reference(inout self, inout out: List[Int], in_attribute: Bool) {
+    let start = self.pos
+    if self.at(start + 1) == 35 {
+      var i = start + 2
+      let hex = lower(self.at(i)) == 120
+      if hex { i += 1 }
+      let first = i
+      var n = 0
+      while true {
+        let c = self.at(i)
+        let digit = if is_digit(c) {
+          c - 48
+        } else if hex and lower(c) >= 97 and lower(c) <= 102 {
+          lower(c) - 87
+        } else {
+          break
+        }
+        if n <= 1114111 { n = n * (if hex { 16 } else { 10 }) + digit }
+        i += 1
+      }
+      if i == first {
+        out.push(38)
+        self.pos = start + 1
+        return
+      }
+      if self.at(i) == 59 { i += 1 }
+      if n == 0 or n > 1114111 or n >= 55296 and n <= 57343 {
+        n = 65533
+      } else if n >= 128 and n <= 159 {
+        n = C1[n - 128]
+      }
+      out.push(n)
+      self.pos = i
+      return
+    }
+    var i = start + 1
+    var name: List[Int] = []
+    while is_alnum(self.at(i)) and name.len() < 32 {
+      name.push(self.at(i))
+      i += 1
+    }
+    // The longest name there is; one with `;` only if the `;` is there.
+    var length = name.len()
+    var value: Option[String] = None
+    var used = 0
+    if self.at(i) == 59 {
+      value = HTML_ENTITIES.get(String.from_codes(name) + ";")
+      used = name.len() + 1
+    }
+    while value.is_none() and length > 0 {
+      value = HTML_ENTITIES.get(String.from_codes(name.slice(0, length)))
+      used = length
+      length -= 1
+    }
+    match value {
+      Some(codes) => {
+        let after = self.at(start + 1 + used)
+        let semicolon = self.at(start + used) == 59
+        if in_attribute and not semicolon and (after == 61 or is_alnum(after)) {
+          out.push(38)
+          self.pos = start + 1
+        } else {
+          for code in codes.split("+") {
+            out.push(Int.parse(code).or(65533))
+          }
+          self.pos = start + 1 + used
+        }
+      }
+      None => {
+        out.push(38)
+        self.pos = start + 1
+      }
+    }
+  }
+
+  // ---- tags, comments, the doctype ----
+
+  // At a `<` that starts something.
+  fn markup(inout self) -> HtmlToken {
+    let n = self.at(self.pos + 1)
+    if is_alpha(n) {
+      self.pos += 1
+      return self.tag(false)
+    }
+    if n == 47 {
+      let m = self.at(self.pos + 2)
+      self.pos += 2
+      if is_alpha(m) { return self.tag(true) }
+      if m == 62 {
+        self.pos += 1
+        return self.next()
+      }
+      return self.bogus_comment([])
+    }
+    if n == 63 {
+      self.pos += 2
+      return self.instruction()
+    }
+    self.pos += 2
+    if self.sees(self.pos, word: "--") {
+      self.pos += 2
+      return self.comment()
+    }
+    if self.sees(self.pos, word: "doctype") {
+      self.pos += 7
+      return self.doctype()
+    }
+    if self.cdata_allowed and self.pos + 7 <= self.cs.len() and String.from_codes(
+      self.cs.slice(self.pos, self.pos + 7),
+    ) == "[CDATA[" {
+      self.pos += 7
+      return self.cdata()
+    }
+    self.bogus_comment([])
+  }
+
+  fn skip_space(inout self) {
+    while is_space(self.at(self.pos)) {
+      self.pos += 1
+    }
+  }
+
+  // At the first letter of the name. A tag cut off by the end of the text is dropped.
+  fn tag(inout self, closing: Bool) -> HtmlToken {
+    var name: List[Int] = []
+    while true {
+      let c = self.at(self.pos)
+      if c == -1 { return TEof }
+      if is_space(c) or c == 47 or c == 62 { break }
+      name.push(name_code(c))
+      self.pos += 1
+    }
+    var attributes: List[(String, String)] = []
+    var seen: Set[String] = Set.empty()
+    var self_closing = false
+    while true {
+      self.skip_space()
+      let c = self.at(self.pos)
+      if c == -1 { return TEof }
+      if c == 62 {
+        self.pos += 1
+        break
+      }
+      if c == 47 {
+        self.pos += 1
+        if self.at(self.pos) == 62 {
+          self.pos += 1
+          self_closing = true
+          break
+        }
+        continue
+      }
+      var key: List[Int] = [name_code(c)]
+      self.pos += 1
+      while true {
+        let d = self.at(self.pos)
+        if d == -1 or is_space(d) or d == 47 or d == 62 or d == 61 { break }
+        key.push(name_code(d))
+        self.pos += 1
+      }
+      self.skip_space()
+      var value: List[Int] = []
+      if self.at(self.pos) == 61 {
+        self.pos += 1
+        self.skip_space()
+        let quote = self.at(self.pos)
+        if quote == 34 or quote == 39 {
+          self.pos += 1
+          while true {
+            let d = self.at(self.pos)
+            if d == -1 { return TEof }
+            if d == quote { break }
+            if d == 38 {
+              self.reference(inout value, in_attribute: true)
+            } else {
+              value.push(if d == 0 { 65533 } else { d })
+              self.pos += 1
+            }
+          }
+          self.pos += 1
+        } else {
+          while true {
+            let d = self.at(self.pos)
+            if d == -1 or is_space(d) or d == 62 { break }
+            if d == 38 {
+              self.reference(inout value, in_attribute: true)
+            } else {
+              value.push(if d == 0 { 65533 } else { d })
+              self.pos += 1
+            }
+          }
+        }
+      }
+      let k = String.from_codes(key)
+      // A name given twice counts the first time.
+      if seen.insert(k) { attributes.push((k, String.from_codes(value))) }
+    }
+    let n = String.from_codes(name)
+    if closing { return TEnd(name: n) }
+    self.last_start = n
+    TStart(name: n, attributes: attributes, self_closing: self_closing)
+  }
+
+  // Up to `>`, with `start` before it.
+  fn bogus_comment(inout self, start: List[Int]) -> HtmlToken {
+    var out = start
+    while true {
+      let c = self.at(self.pos)
+      if c == -1 { break }
+      self.pos += 1
+      if c == 62 { break }
+      out.push(if c == 0 { 65533 } else { c })
+    }
+    TComment(data: String.from_codes(out))
+  }
+
+  // After `<!--`.
+  fn comment(inout self) -> HtmlToken {
+    var out: List[Int] = []
+    // 0: start, 1: start dash, 2: in the text, 3: a dash, 4: two dashes, 5: `--!`.
+    var state = 0
+    while true {
+      let c = self.at(self.pos)
+      if c == -1 { break }
+      self.pos += 1
+      if c == 62 and (state == 0 or state == 1 or state == 4 or state == 5) { break }
+      if c == 45 {
+        if state == 0 {
+          state = 1
+        } else if state == 1 or state == 3 {
+          state = 4
+        } else if state == 2 {
+          state = 3
+        } else if state == 4 {
+          out.push(45)
+        } else {
+          out.push(45)
+          out.push(45)
+          out.push(33)
+          state = 3
+        }
+        continue
+      }
+      if c == 33 and state == 4 {
+        state = 5
+        continue
+      }
+      if state == 1 or state == 3 {
+        out.push(45)
+      } else if state == 4 {
+        out.push(45)
+        out.push(45)
+      } else if state == 5 {
+        out.push(45)
+        out.push(45)
+        out.push(33)
+      }
+      out.push(if c == 0 { 65533 } else { c })
+      state = 2
+    }
+    TComment(data: String.from_codes(out))
+  }
+
+  // After `<?`.
+  fn instruction(inout self) -> HtmlToken {
+    let first = self.at(self.pos)
+    if first == -1 { return TEof }
+    if not (is_alpha(first) or first == 95) { return self.bogus_comment([63]) }
+    var target: List[Int] = []
+    while true {
+      let c = self.at(self.pos)
+      if c == -1 { return TEof }
+      if is_space(c) or c == 63 or c == 62 { break }
+      if not (is_alnum(c) or c == 45 or c == 95) { return self.bogus_comment([63].concat(target)) }
+      target.push(c)
+      self.pos += 1
+    }
+    let name = String.from_codes(target)
+    let folded = ascii_lower(name)
+    if folded == "xml" or folded == "xml-stylesheet" {
+      return self.bogus_comment([63].concat(target))
+    }
+    self.skip_space()
+    var data: List[Int] = []
+    while true {
+      let c = self.at(self.pos)
+      if c == -1 { return TEof }
+      self.pos += 1
+      if c == 62 { break }
+      if c == 63 and self.at(self.pos) == 62 {
+        self.pos += 1
+        break
+      }
+      data.push(c)
+    }
+    TInstruction(target: name, data: String.from_codes(data))
+  }
+
+  // After `<![CDATA[`.
+  fn cdata(inout self) -> HtmlToken {
+    var out: List[Int] = []
+    while true {
+      let c = self.at(self.pos)
+      if c == -1 { break }
+      if c == 93 and self.at(self.pos + 1) == 93 and self.at(self.pos + 2) == 62 {
+        self.pos += 3
+        break
+      }
+      self.pos += 1
+      if c == 0 {
+        if not out.is_empty() {
+          self.queued.push(TText(data: String.from_codes(out)))
+          out = []
+        }
+        self.queued.push(TNull)
+      } else {
+        out.push(c)
+      }
+    }
+    if not out.is_empty() { self.queued.push(TText(data: String.from_codes(out))) }
+    self.next()
+  }
+
+  // A quoted identifier at a quote; `None` if `>` or the end comes first.
+  fn quoted(inout self) -> (String, Bool) {
+    let quote = self.at(self.pos)
+    self.pos += 1
+    var out: List[Int] = []
+    var whole = true
+    while true {
+      let c = self.at(self.pos)
+      if c == -1 or c == 62 {
+        whole = false
+        break
+      }
+      self.pos += 1
+      if c == quote { break }
+      out.push(if c == 0 { 65533 } else { c })
+    }
+    (String.from_codes(out), whole)
+  }
+
+  // Skips to after the `>`.
+  fn skip_doctype(inout self) {
+    while true {
+      let c = self.at(self.pos)
+      if c == -1 { break }
+      self.pos += 1
+      if c == 62 { break }
+    }
+  }
+
+  // After `<!doctype`.
+  fn doctype(inout self) -> HtmlToken {
+    var name: List[Int] = []
+    var public_id: Option[String] = None
+    var system_id: Option[String] = None
+    self.skip_space()
+    while true {
+      let c = self.at(self.pos)
+      if c == -1 or c == 62 or is_space(c) { break }
+      name.push(name_code(c))
+      self.pos += 1
+    }
+    let n = String.from_codes(name)
+    var quirks = n == ""
+    self.skip_space()
+    let public = self.sees(self.pos, word: "public")
+    if n != "" and (public or self.sees(self.pos, word: "system")) {
+      self.pos += 6
+      self.skip_space()
+      let q = self.at(self.pos)
+      if q != 34 and q != 39 {
+        self.skip_doctype()
+        return TDoctype(name: n, public_id: None, system_id: None, quirks: true)
+      }
+      let (id, whole) = self.quoted()
+      if public { public_id = Some(id) } else { system_id = Some(id) }
+      if not whole {
+        self.skip_doctype()
+        return TDoctype(name: n, public_id: public_id, system_id: system_id, quirks: true)
+      }
+      self.skip_space()
+      let r = self.at(self.pos)
+      if public and (r == 34 or r == 39) {
+        let (other, complete) = self.quoted()
+        system_id = Some(other)
+        if not complete {
+          self.skip_doctype()
+          return TDoctype(name: n, public_id: public_id, system_id: system_id, quirks: true)
+        }
+        self.skip_space()
+        if self.at(self.pos) == -1 { quirks = true }
+        self.skip_doctype()
+      } else {
+        // After the public identifier anything but `>` is wrong; after the system one it
+        // only is at the end.
+        if r == -1 or public and r != 62 { quirks = true }
+        self.skip_doctype()
+      }
+    } else {
+      if self.at(self.pos) != 62 { quirks = true }
+      self.skip_doctype()
+    }
+    TDoctype(name: n, public_id: public_id, system_id: system_id, quirks: quirks)
+  }
+}

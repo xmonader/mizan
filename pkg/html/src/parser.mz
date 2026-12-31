@@ -1,0 +1,36 @@
+// Parsing HTML as browsers do. Any text gives a tree; nothing is an error.
+module parser
+
+import tree.{TreeBuilder, HtmlOptions}
+import dom.{HtmlDocument, Namespace}
+// Imported so that a document has `to_html` and `select`.
+import serialize.{escape_text}
+import selector.{SelectorError}
+
+// A whole page.
+pub fn parse(text: String) -> HtmlDocument = parse_with(text, options: HtmlOptions())
+
+pub fn parse_with(text: String, options: HtmlOptions) -> HtmlDocument {
+  var builder = TreeBuilder.new(text, options: options)
+  builder.build()
+}
+
+// The text as the content of an element named `context` (`body`, `div`, `tr`, ...): what
+// setting its `innerHTML` gives. The nodes are the children of `root_element()`.
+pub fn parse_fragment(text: String, context: String) -> HtmlDocument = parse_fragment_with(
+  text,
+  context: context,
+  namespace: HtmlSpace,
+  options: HtmlOptions(),
+)
+
+pub fn parse_fragment_with(
+  text: String,
+  context: String,
+  namespace: Namespace,
+  options: HtmlOptions,
+) -> HtmlDocument {
+  var builder = TreeBuilder.new(text, options: options)
+  builder.fragment(context, namespace: namespace)
+  builder.build()
+}

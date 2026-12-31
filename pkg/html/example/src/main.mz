@@ -1,0 +1,16 @@
+// The links of a page: `mizan pkg lock . && mizan run .`.
+module main
+
+import html.parser.{parse}
+
+const PAGE: String = "<!doctype html><title>Links</title><ul><li><a href=https://example.org>one</a><li><a href=/two>two"
+
+fn main(sys: System) -> Unit {
+  let doc = parse(PAGE)
+  match doc.select("li > a[href]") {
+    Ok(links) => for a in links {
+      sys.out.print_line("${doc.text(a)}: ${doc.attribute(a, name: "href").or("")}")
+    }
+    Err(e) => sys.out.print_line(e.message)
+  }
+}

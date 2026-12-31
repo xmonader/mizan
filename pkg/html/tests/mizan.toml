@@ -1,0 +1,6 @@
+[package]
+name = "html_tests"
+version = "0.1.0"
+
+[dependencies]
+html = { path = ".." }

@@ -1,0 +1,217 @@
+// The tree of an HTML document. Nodes are numbered; node 0 is the document.
+module dom
+
+pub enum Namespace {
+  HtmlSpace
+  SvgSpace
+  MathSpace
+}
+
+pub enum HtmlKind {
+  HtmlRoot
+  HtmlDoctypeNode
+  HtmlElementNode
+  HtmlTextNode
+  HtmlCommentNode
+  HtmlInstructionNode
+  // The contents of a `template`.
+  HtmlFragmentNode
+}
+
+pub record HtmlAttribute {
+  // "", or "xlink", "xml" or "xmlns" for those attributes of svg and math.
+  pub prefix: String
+  pub name: String
+  pub value: String
+}
+
+pub record HtmlNode {
+  pub kind: HtmlKind
+  // The element's name, the doctype's name or the instruction's target.
+  pub name: String
+  pub namespace: Namespace
+  // The text of a text node, comment or instruction.
+  pub data: String
+  pub attributes: List[HtmlAttribute]
+  // -1 for the document and for a node that is in no tree.
+  pub parent: Int
+  pub children: List[Int]
+}
+
+pub record HtmlDocument {
+  pub nodes: List[HtmlNode]
+  // Whether the doctype (or its absence) asks for quirks mode.
+  pub quirks: Bool
+}
+
+impl HtmlDocument {
+  // A document with no content: only node 0.
+  pub fn empty() -> HtmlDocument {
+    var doc = HtmlDocument(nodes: [], quirks: false)
+    let _ = doc.create(HtmlRoot, name: "")
+    doc
+  }
+
+  // A new node in no tree; `append` puts it in one.
+  pub fn create(inout self, kind: HtmlKind, name: String) -> Int {
+    self.nodes.push(
+      HtmlNode(
+        kind: kind,
+        name: name,
+        namespace: HtmlSpace,
+        data: "",
+        attributes: [],
+        parent: -1,
+        children: [],
+      ),
+    )
+    self.nodes.len() - 1
+  }
+
+  pub fn create_element(inout self, name: String) -> Int = self.create(HtmlElementNode, name: name)
+
+  pub fn create_text(inout self, text: String) -> Int {
+    let id = self.create(HtmlTextNode, name: "")
+    self.nodes[id].data = text
+    id
+  }
+
+  // Where `child` is among the children of `parent`, or their number. It is looked for from
+  // the end, where the parser works.
+  pub fn position(self, parent: Int, child: Int) -> Int {
+    let children = self.nodes[parent].children
+    var i = children.len() - 1
+    while i >= 0 and children[i] != child {
+      i -= 1
+    }
+    if i < 0 { children.len() } else { i }
+  }
+
+  // Takes a node out of its parent.
+  pub fn detach(inout self, id: Int) -> Unit {
+    let parent = self.nodes[id].parent
+    if parent < 0 { return }
+    match self.nodes[parent].children.index_of(id) {
+      Some(at) => { let _ = self.nodes[parent].children.remove(at) }
+      None => ()
+    }
+    self.nodes[id].parent = -1
+  }
+
+  // Makes `child` the last child of `parent`.
+  pub fn append(inout self, parent: Int, child: Int) -> Unit {
+    self.detach(child)
+    self.nodes[child].parent = parent
+    self.nodes[parent].children.push(child)
+  }
+
+  // Makes `child` the child of `parent` that comes before `before`, a child of it.
+  pub fn insert_before(inout self, parent: Int, child: Int, before: Int) -> Unit {
+    self.detach(child)
+    let at = self.position(parent, child: before)
+    self.nodes[child].parent = parent
+    self.nodes[parent].children.insert(at, child)
+  }
+
+  pub fn kind(self, id: Int) -> HtmlKind = self.nodes[id].kind
+
+  pub fn name(self, id: Int) -> String = self.nodes[id].name
+
+  pub fn namespace(self, id: Int) -> Namespace = self.nodes[id].namespace
+
+  pub fn parent(self, id: Int) -> Option[Int] {
+    let p = self.nodes[id].parent
+    if p < 0 { None } else { Some(p) }
+  }
+
+  pub fn children(self, id: Int) -> List[Int] = self.nodes[id].children
+
+  pub fn is_element(self, id: Int) -> Bool = match self.nodes[id].kind {
+    HtmlElementNode => true
+    _ => false
+  }
+
+  // The value of an attribute without a prefix.
+  pub fn attribute(self, id: Int, name: String) -> Option[String] {
+    for a in self.nodes[id].attributes {
+      if a.name == name and a.prefix == "" { return Some(a.value) }
+    }
+    None
+  }
+
+  pub fn set_attribute(inout self, id: Int, name: String, value: String) -> Unit {
+    for i in 0..<self.nodes[id].attributes.len() {
+      let a = self.nodes[id].attributes[i]
+      if a.name == name and a.prefix == "" {
+        self.nodes[id].attributes[i] = HtmlAttribute(prefix: "", name: name, value: value)
+        return
+      }
+    }
+    self.nodes[id].attributes.push(HtmlAttribute(prefix: "", name: name, value: value))
+  }
+
+  // Every node below `id`, in document order; the contents of templates are not included.
+  pub fn descendants(self, id: Int) -> List[Int] {
+    var out: List[Int] = []
+    var todo: List[Int] = self.nodes[id].children.reversed()
+    while true {
+      let next = match todo.pop() {
+        Some(n) => n
+        None => break
+      }
+      out.push(next)
+      let children = self.nodes[next].children
+      if self.nodes[next].name != "template" {
+        var i = children.len() - 1
+        while i >= 0 {
+          todo.push(children[i])
+          i -= 1
+        }
+      }
+    }
+    out
+  }
+
+  // The text of `id` and everything below it.
+  pub fn text(self, id: Int) -> String {
+    let node = self.nodes[id]
+    match node.kind {
+      HtmlTextNode => node.data
+      _ => {
+        var out: List[String] = []
+        for n in self.descendants(id) {
+          match self.nodes[n].kind {
+            HtmlTextNode => out.push(self.nodes[n].data)
+            _ => ()
+          }
+        }
+        out.join("")
+      }
+    }
+  }
+
+  // The element `name` that is a child of `id`.
+  pub fn child_named(self, id: Int, name: String) -> Option[Int] {
+    for c in self.nodes[id].children {
+      if self.is_element(c) and self.nodes[c].name == name { return Some(c) }
+    }
+    None
+  }
+
+  pub fn root_element(self) -> Option[Int] {
+    for c in self.nodes[0].children {
+      if self.is_element(c) { return Some(c) }
+    }
+    None
+  }
+
+  pub fn head(self) -> Option[Int] = match self.root_element() {
+    Some(html) => self.child_named(html, name: "head")
+    None => None
+  }
+
+  pub fn body(self) -> Option[Int] = match self.root_element() {
+    Some(html) => self.child_named(html, name: "body")
+    None => None
+  }
+}

@@ -1,0 +1,76 @@
+// Writing and selecting.
+module basics
+
+import html.parser.{parse, parse_fragment}
+import html.dom.{HtmlDocument}
+
+fn found(doc: HtmlDocument, selector: String) -> String = match doc.select(selector) {
+  Ok(list) => list.map(fn(n) => "${doc.name(n)}:${doc.text(n)}").join(" ")
+  Err(e) => "${e.message} at ${e.at}"
+}
+
+fn check(out: Out, inout failed: Int, what: String, got: String, want: String) {
+  if got != want {
+    failed += 1
+    out.print_line("FAIL ${what}: got [${got}], want [${want}]")
+  }
+}
+
+pub fn run(out: Out) -> Unit {
+  var failed = 0
+  let doc = parse(
+    "<!doctype html><title>t</title><ul><li class='a b' id=x>1<li>2<li class=b>3</ul><pre>\n\nq</pre><a href=\"x?a=1&amp;b=&quot;\">&lt;&nbsp;</a>",
+  )
+  check(
+    out,
+    failed: inout failed,
+    what: "to_html",
+    got: doc.to_html(),
+    want: "<!DOCTYPE html><html><head><title>t</title></head><body><ul><li class=\"a b\" id=\"x\">1</li><li>2</li><li class=\"b\">3</li></ul><pre>\n\nq</pre><a href=\"x?a=1&amp;b=&quot;\">&lt;&nbsp;</a></body></html>",
+  )
+  let cases = [
+    ("li", "li:1 li:2 li:3"),
+    ("LI.b", "li:1 li:3"),
+    ("ul > li.b", "li:1 li:3"),
+    ("body > li", ""),
+    ("#x + li", "li:2"),
+    ("#x ~ li", "li:2 li:3"),
+    ("li ~ li:last-child", "li:3"),
+    ("li:first-of-type", "li:1"),
+    ("li:only-child", ""),
+    ("title:only-child", "title:t"),
+    ("li:nth-child(2n+1)", "li:1 li:3"),
+    ("li:nth-child(odd)", "li:1 li:3"),
+    ("li:nth-child(-n + 2)", "li:1 li:2"),
+    ("li:nth-last-of-type(1)", "li:3"),
+    ("body li:not(.b, #x)", "li:2"),
+    ("[class~=b i]", "li:1 li:3"),
+    ("[class=\"a b\"]", "li:1"),
+    ("[id^=x], [href$='\"']", "li:1 a:<\u{a0}"),
+    ("html ul li.a#x", "li:1"),
+    (":root > head", "head:t"),
+    ("#\\78 ", "li:1"),
+    ("p,,", "a selector is expected at 2"),
+    ("a:hover", "unknown pseudo-class `:hover` at 7"),
+    ("a >", "a selector is expected at 3"),
+    ("", "a selector is expected at 0"),
+  ]
+  for (selector, want) in cases {
+    check(
+      out,
+      failed: inout failed,
+      what: selector,
+      got: found(doc, selector: selector),
+      want: want,
+    )
+  }
+  let row = parse_fragment("<td>a<td>b", context: "tr")
+  check(
+    out,
+    failed: inout failed,
+    what: "fragment",
+    got: row.inner_html(row.root_element().or(0)),
+    want: "<td>a</td><td>b</td>",
+  )
+  out.print_line("writing and selecting: ${failed} failed")
+}

@@ -1,0 +1,134 @@
+// The tree construction tests of web-platform-tests, in `wpt/*.dat`.
+module wpt
+
+import html.parser.{parse_with, parse_fragment_with}
+import html.tree.{HtmlOptions}
+import html.dom.{HtmlDocument, HtmlKind, Namespace}
+
+pub record Case {
+  pub data: String
+  pub context: String
+  // "" for either way, "on" or "off".
+  pub scripting: String
+  pub expected: String
+}
+
+pub fn cases(file: String) -> List[Case] {
+  var out: List[Case] = []
+  var section = ""
+  var data: List[String] = []
+  var document: List[String] = []
+  var context = ""
+  var scripting = ""
+  var lines = file.split("\n")
+  lines.push("#data")
+  for line in lines {
+    if line == "#data" and section != "" and not (data.is_empty() and document.is_empty()) {
+      while not document.is_empty() and document[document.len() - 1] == "" {
+        let _ = document.pop()
+      }
+      out.push(
+        Case(
+          data: data.join("\n"),
+          context: context,
+          scripting: scripting,
+          expected: document.join("\n"),
+        ),
+      )
+      data = []
+      document = []
+      context = ""
+      scripting = ""
+    }
+    if line == "#data" or section == "#document" and line == "#description" or section != "#document" and [
+      "#errors",
+      "#new-errors",
+      "#document-fragment",
+      "#document",
+      "#description",
+    ].contains(
+      line,
+    ) {
+      section = line
+    } else if section != "#document" and line == "#script-on" {
+      scripting = "on"
+    } else if section != "#document" and line == "#script-off" {
+      scripting = "off"
+    } else if section == "#data" {
+      data.push(line)
+    } else if section == "#document-fragment" {
+      context = line
+    } else if section == "#document" {
+      document.push(line)
+    }
+  }
+  out
+}
+
+fn indent(depth: Int) -> String = "| " + "  ".repeat(depth)
+
+// The tree as the tests write it.
+pub fn show(doc: HtmlDocument, id: Int, depth: Int, inout out: List[String]) -> Unit {
+  let node = doc.nodes[id]
+  var deeper = depth + 1
+  match node.kind {
+    HtmlRoot => { deeper = depth }
+    HtmlDoctypeNode => {
+      let public = node.attributes[0].value
+      let system = node.attributes[1].value
+      let ids = if public == "" and system == "" { "" } else { " \"${public}\" \"${system}\"" }
+      out.push("${indent(depth)}<!DOCTYPE ${node.name}${ids}>")
+    }
+    HtmlElementNode => {
+      let space = match node.namespace {
+        HtmlSpace => ""
+        SvgSpace => "svg "
+        MathSpace => "math "
+      }
+      out.push("${indent(depth)}<${space}${node.name}>")
+      var attributes = node.attributes.map(
+        fn(a) => (if a.prefix == "" { a.name } else { "${a.prefix} ${a.name}" }) + "=\"${a.value}\"",
+      )
+      attributes = attributes.sorted_by(fn(a) => a.split("=")[0])
+      for a in attributes {
+        out.push("${indent(depth + 1)}${a}")
+      }
+    }
+    HtmlTextNode => out.push("${indent(depth)}\"${node.data}\"")
+    HtmlCommentNode => out.push("${indent(depth)}<!-- ${node.data} -->")
+    HtmlInstructionNode => out.push("${indent(depth)}<?${node.name} ${node.data}?>")
+    HtmlFragmentNode => out.push("${indent(depth)}content")
+  }
+  for child in node.children {
+    show(doc, id: child, depth: deeper, out: inout out)
+  }
+}
+
+// What the parser gives for the case, written the same way.
+pub fn result(c: Case, scripting: Bool) -> String {
+  let options = HtmlOptions(scripting: scripting)
+  var out: List[String] = []
+  if c.context == "" {
+    show(parse_with(c.data, options: options), id: 0, depth: 0, out: inout out)
+    return out.join("\n")
+  }
+  var name = c.context
+  var namespace = Namespace.HtmlSpace
+  if name.starts_with("svg ") {
+    namespace = SvgSpace
+    name = name.slice(4, name.len())
+  } else if name.starts_with("math ") {
+    namespace = MathSpace
+    name = name.slice(5, name.len())
+  }
+  let doc = parse_fragment_with(c.data, context: name, namespace: namespace, options: options)
+  match doc.root_element() {
+    Some(root) => {
+      for child in doc.children(root) {
+        show(doc, id: child, depth: 0, out: inout out)
+      }
+    }
+    None => ()
+  }
+  out.join("\n")
+}

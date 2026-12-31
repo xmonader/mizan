@@ -1,0 +1,2181 @@
+// Tree construction as the HTML standard has it (13.2.6): the insertion modes, the list of
+// formatting elements and the adoption agency algorithm, foster parenting, templates, svg and
+// math, and parsing a fragment.
+module tree
+
+import tokenizer.{Tokenizer, HtmlToken, LexMode, is_space, ascii_lower}
+import dom.{HtmlDocument, HtmlNode, HtmlKind, HtmlAttribute, Namespace}
+import names.{is_special, is_scope_boundary, is_quirky, svg_tag, svg_attribute, breaks_out}
+
+pub enum Mode {
+  Initial
+  BeforeHtml
+  BeforeHead
+  InHead
+  InHeadNoscript
+  AfterHead
+  InBody
+  TextMode
+  InTable
+  InTableText
+  InCaption
+  InColumnGroup
+  InTableBody
+  InRow
+  InCell
+  InTemplate
+  AfterBody
+  InFrameset
+  AfterFrameset
+  AfterAfterBody
+  AfterAfterFrameset
+}
+
+pub record HtmlOptions {
+  // Whether the page is to run scripts, which decides what `noscript` holds. Browsers do.
+  pub scripting: Bool = true
+  // Elements nested deeper than this are put beside the deepest instead of in it.
+  pub max_depth: Int = 512
+}
+
+pub record TreeBuilder {
+  tok: Tokenizer
+  doc: HtmlDocument
+  options: HtmlOptions
+  // The stack of open elements, the deepest last.
+  open: List[Int]
+  // The list of active formatting elements; -1 is a marker.
+  formatting: List[Int]
+  mode: Mode
+  original: Mode
+  templates: List[Mode]
+  head: Int
+  form: Int
+  // The context element of a fragment, or -1.
+  context: Int
+  frameset_ok: Bool
+  foster: Bool
+  table_text: List[String]
+  // A line feed right after `<pre>` or `<textarea>` is dropped.
+  skip_line_feed: Bool
+  // Text not yet joined into its node.
+  pieces: Map[Int, List[String]]
+}
+
+fn is_heading(name: String) -> Bool = name.len() == 2 and name.starts_with("h") and "123456".contains(
+  name.slice(1, 2),
+)
+
+// The leading space of `s` and the rest.
+fn split_space(s: String) -> (String, String) {
+  var n = 0
+  for c in s.codes() {
+    if not is_space(c) { break }
+    n += 1
+  }
+  (s.slice(0, n), s.slice(n, s.len()))
+}
+
+// Only the space characters of `s`.
+fn spaces_of(s: String) -> String = String.from_codes(s.codes().filter(fn(c) => is_space(c)))
+
+fn attribute_of(attributes: List[(String, String)], name: String) -> Option[String] {
+  for (k, v) in attributes {
+    if k == name { return Some(v) }
+  }
+  None
+}
+
+fn plain(attributes: List[(String, String)]) -> List[HtmlAttribute] = attributes.map(
+  fn(a) => HtmlAttribute(prefix: "", name: a.0, value: a.1),
+)
+
+fn start_of(name: String) -> HtmlToken = TStart(name: name, attributes: [], self_closing: false)
+
+impl TreeBuilder {
+  pub fn new(text: String, options: HtmlOptions) -> TreeBuilder = TreeBuilder(
+    tok: Tokenizer.new(text),
+    doc: HtmlDocument.empty(),
+    options: options,
+    open: [],
+    formatting: [],
+    mode: Initial,
+    original: Initial,
+    templates: [],
+    head: -1,
+    form: -1,
+    context: -1,
+    frameset_ok: true,
+    foster: false,
+    table_text: [],
+    skip_line_feed: false,
+    pieces: Map.empty(),
+  )
+
+  // Makes this the parser of a fragment inside the element `name`: what setting the
+  // `innerHTML` of such an element does.
+  pub fn fragment(inout self, name: String, namespace: Namespace) -> Unit {
+    let context = self.doc.create(HtmlElementNode, name: name)
+    self.doc.nodes[context].namespace = namespace
+    self.context = context
+    match namespace {
+      HtmlSpace => {
+        if name == "title" or name == "textarea" {
+          self.tok.mode = LexRcdata
+        } else if name == "style" or name == "xmp" or name == "iframe" or name == "noembed" or name == "noframes" or name == "noscript" and self.options.scripting {
+          self.tok.mode = LexRawtext
+        } else if name == "script" {
+          self.tok.mode = LexScript
+        } else if name == "plaintext" {
+          self.tok.mode = LexPlaintext
+        }
+      }
+      _ => ()
+    }
+    let html = self.doc.create_element("html")
+    self.doc.append(0, child: html)
+    self.open.push(html)
+    if self.is_context("template") { self.templates.push(InTemplate) }
+    self.reset_mode()
+    if self.is_context("form") { self.form = context }
+  }
+
+  // Reads all of the text and gives the tree. For a fragment the nodes are the children of
+  // the root element.
+  pub fn build(inout self) -> HtmlDocument {
+    while true {
+      let adjusted = self.adjusted()
+      self.tok.cdata_allowed = adjusted >= 0 and not self.is_html_space(adjusted)
+      var token = self.tok.next()
+      if self.skip_line_feed {
+        self.skip_line_feed = false
+        match token {
+          TText(data: d) => if d.starts_with("\n") {
+            if d.len() == 1 { continue }
+            token = TText(data: d.slice(1, d.len()))
+          }
+          _ => ()
+        }
+      }
+      let end = match token {
+        TEof => true
+        _ => false
+      }
+      // A token can be given to several modes in turn; the bound only guards against a
+      // mistake here.
+      var turns = 0
+      while turns < 2000 {
+        turns += 1
+        match self.dispatch(token) {
+          Some(again) => { token = again }
+          None => break
+        }
+      }
+      if end { break }
+    }
+    for (id, parts) in self.pieces {
+      self.doc.nodes[id].data = parts.join("")
+    }
+    self.fill_selected_contents()
+    self.doc
+  }
+
+  // The first `selectedcontent` of a `select` shows a copy of what the selected option holds.
+  fn fill_selected_contents(inout self) {
+    var selects: List[Int] = []
+    var shown = false
+    for i in 0..<self.doc.nodes.len() {
+      if self.is_el(i, name: "select") { selects.push(i) }
+      if self.is_el(i, name: "selectedcontent") { shown = true }
+    }
+    if not shown { return }
+    for chooser in selects {
+      if self.doc.attribute(chooser, name: "multiple").is_some() { continue }
+      var target = -1
+      var first = -1
+      var chosen = -1
+      for id in self.doc.descendants(chooser) {
+        if target < 0 and self.is_el(id, name: "selectedcontent") { target = id }
+        if self.is_el(id, name: "option") {
+          if self.doc.attribute(id, name: "selected").is_some() { chosen = id }
+          if first < 0 and self.doc.attribute(id, name: "disabled").is_none() { first = id }
+        }
+      }
+      let option = if chosen >= 0 { chosen } else { first }
+      // A copy into what holds the original, or the other way round, would never end.
+      if target < 0 or option < 0 or self.holds(option, id: target) or self.holds(
+        target,
+        id: option,
+      ) {
+        continue
+      }
+      for child in self.doc.children(target) {
+        self.doc.detach(child)
+      }
+      for child in self.doc.children(option) {
+        self.copy_tree(child, into: target)
+      }
+    }
+  }
+
+  // Whether `id` is below `outer`.
+  fn holds(self, outer: Int, id: Int) -> Bool {
+    var at = self.doc.nodes[id].parent
+    while at >= 0 {
+      if at == outer { return true }
+      at = self.doc.nodes[at].parent
+    }
+    false
+  }
+
+  // Appends a copy of `id` and all below it to `into`.
+  fn copy_tree(inout self, id: Int, into: Int) {
+    var todo: List[(Int, Int)] = [(id, into)]
+    var next = 0
+    while next < todo.len() {
+      let (from, parent) = todo[next]
+      next += 1
+      let node = self.doc.nodes[from]
+      let copy = self.doc.create(node.kind, name: node.name)
+      self.doc.nodes[copy].namespace = node.namespace
+      self.doc.nodes[copy].data = node.data
+      self.doc.nodes[copy].attributes = node.attributes
+      self.doc.append(parent, child: copy)
+      for child in node.children {
+        todo.push((child, copy))
+      }
+    }
+  }
+
+  // ---- names and the stack ----
+
+  fn is_html_space(self, id: Int) -> Bool = match self.doc.nodes[id].namespace {
+    HtmlSpace => true
+    _ => false
+  }
+
+  // Whether node `id` is the HTML element `name`.
+  fn is_el(self, id: Int, name: String) -> Bool = self.doc.nodes[id].name == name and self.is_html_space(
+    id,
+  )
+
+  fn is_context(self, name: String) -> Bool = self.context >= 0 and self.is_el(
+    self.context,
+    name: name,
+  )
+
+  // The current node, or -1.
+  fn current(self) -> Int = if self.open.is_empty() { -1 } else { self.open[self.open.len() - 1] }
+
+  fn current_is(self, name: String) -> Bool = not self.open.is_empty() and self.is_el(
+    self.current(),
+    name: name,
+  )
+
+  fn current_in(self, list: List[String]) -> Bool {
+    let id = self.current()
+    id >= 0 and self.is_html_space(id) and list.contains(self.doc.nodes[id].name)
+  }
+
+  fn adjusted(self) -> Int = if self.open.len() == 1 and self.context >= 0 {
+    self.context
+  } else {
+    self.current()
+  }
+
+  fn pop(inout self) {
+    let _ = self.open.pop()
+  }
+
+  // Pops until an HTML element with one of the names has been popped.
+  fn pop_until(inout self, names: List[String]) {
+    while not self.open.is_empty() {
+      let id = self.current()
+      self.pop()
+      if self.is_html_space(id) and names.contains(self.doc.nodes[id].name) { break }
+    }
+  }
+
+  fn on_stack(self, name: String) -> Bool = self.open.any(fn(id) => self.is_el(id, name: name))
+
+  fn in_template_contents(self) -> Bool = self.on_stack("template") or self.is_context("template")
+
+  // Whether an HTML element with one of the names is in scope. `kind`: 0 plain, 1 list item,
+  // 2 button, 3 table.
+  fn in_scope(self, names: List[String], kind: Int) -> Bool {
+    var i = self.open.len() - 1
+    while i >= 0 {
+      let id = self.open[i]
+      let html = self.is_html_space(id)
+      let name = self.doc.nodes[id].name
+      if html and names.contains(name) { return true }
+      if kind == 3 {
+        if html and (name == "html" or name == "table" or name == "template") { return false }
+      } else {
+        if is_scope_boundary(name, namespace: self.doc.nodes[id].namespace) { return false }
+        if kind == 1 and html and (name == "ol" or name == "ul") { return false }
+        if kind == 2 and html and name == "button" { return false }
+      }
+      i -= 1
+    }
+    false
+  }
+
+  fn has_scope(self, name: String) -> Bool = self.in_scope([name], kind: 0)
+
+  fn has_table_scope(self, name: String) -> Bool = self.in_scope([name], kind: 3)
+
+  fn implied(inout self, except: String) {
+    while self.current_in(["dd", "dt", "li", "optgroup", "option", "p", "rb", "rp", "rt", "rtc"]) and not self.current_is(
+      except,
+    ) {
+      self.pop()
+    }
+  }
+
+  fn implied_thoroughly(inout self) {
+    while self.current_in(
+      [
+        "caption",
+        "colgroup",
+        "dd",
+        "dt",
+        "li",
+        "optgroup",
+        "option",
+        "p",
+        "rb",
+        "rp",
+        "rt",
+        "rtc",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "tr",
+      ],
+    ) {
+      self.pop()
+    }
+  }
+
+  fn close_p(inout self) {
+    self.implied("p")
+    self.pop_until(["p"])
+  }
+
+  fn close_p_in_button_scope(inout self) {
+    if self.in_scope(["p"], kind: 2) { self.close_p() }
+  }
+
+  fn clear_to(inout self, names: List[String]) {
+    while not self.open.is_empty() and not self.current_in(names) {
+      self.pop()
+    }
+  }
+
+  fn clear_to_table(inout self) {
+    self.clear_to(["table", "template", "html"])
+  }
+
+  fn clear_to_table_body(inout self) {
+    self.clear_to(["tbody", "tfoot", "thead", "template", "html"])
+  }
+
+  fn clear_to_row(inout self) {
+    self.clear_to(["tr", "template", "html"])
+  }
+
+  // ---- inserting ----
+
+  // Where a node goes: the parent, and the child it goes before or -1.
+  fn place(self, target: Int) -> (Int, Int) {
+    var parent = target
+    var before = -1
+    if self.foster and self.is_html_space(target) and ["table", "tbody", "tfoot", "thead", "tr"].contains(
+      self.doc.nodes[target].name,
+    ) {
+      var table = -1
+      var template = -1
+      for i in 0..<self.open.len() {
+        if self.is_el(self.open[i], name: "table") { table = i }
+        if self.is_el(self.open[i], name: "template") { template = i }
+      }
+      if template >= 0 and (table < 0 or template > table) {
+        parent = self.open[template]
+      } else if table < 0 {
+        parent = self.open[0]
+      } else if self.doc.nodes[self.open[table]].parent >= 0 {
+        before = self.open[table]
+        parent = self.doc.nodes[before].parent
+      } else {
+        parent = self.open[table - 1]
+      }
+    }
+    if self.is_el(parent, name: "template") and before < 0 and not self.doc.nodes[parent].children.is_empty() {
+      parent = self.doc.nodes[parent].children[0]
+    }
+    (parent, before)
+  }
+
+  fn here(self) -> (Int, Int) = if self.open.is_empty() {
+    (0, -1)
+  } else {
+    self.place(self.current())
+  }
+
+  fn put(inout self, node: Int, at: (Int, Int)) {
+    let (parent, before) = at
+    if before < 0 {
+      self.doc.append(parent, child: node)
+    } else {
+      self.doc.insert_before(parent, child: node, before: before)
+    }
+  }
+
+  fn insert_text(inout self, text: String) {
+    if text == "" { return }
+    let (parent, before) = self.here()
+    if parent == 0 { return }
+    let count = self.doc.nodes[parent].children.len()
+    var at = count - 1
+    if before >= 0 { at = self.doc.position(parent, child: before) - 1 }
+    if at >= 0 {
+      let previous = self.doc.nodes[parent].children[at]
+      match self.doc.nodes[previous].kind {
+        HtmlTextNode => {
+          if not self.pieces.contains_key(previous) {
+            self.pieces[previous] = [self.doc.nodes[previous].data]
+          }
+          self.pieces[previous].push(text)
+          return
+        }
+        _ => ()
+      }
+    }
+    let node = self.doc.create_text(text)
+    self.put(node, at: (parent, before))
+  }
+
+  fn new_comment(inout self, token: HtmlToken) -> Int = match token {
+    TComment(data: d) => {
+      let id = self.doc.create(HtmlCommentNode, name: "")
+      self.doc.nodes[id].data = d
+      id
+    }
+    TInstruction(target: t, data: d) => {
+      let id = self.doc.create(HtmlInstructionNode, name: t)
+      self.doc.nodes[id].data = d
+      id
+    }
+    _ => self.doc.create(HtmlCommentNode, name: "")
+  }
+
+  // A comment or instruction, at the usual place.
+  fn comment(inout self, token: HtmlToken) {
+    let at = self.here()
+    let node = self.new_comment(token)
+    self.put(node, at: at)
+  }
+
+  fn comment_in(inout self, parent: Int, token: HtmlToken) {
+    let node = self.new_comment(token)
+    self.doc.append(parent, child: node)
+  }
+
+  fn insert_element(inout self, name: String, attributes: List[HtmlAttribute], namespace: Namespace) -> Int {
+    if self.open.len() >= self.options.max_depth and self.open.len() > 2 { self.pop() }
+    let at = self.here()
+    let id = self.doc.create(HtmlElementNode, name: name)
+    self.doc.nodes[id].namespace = namespace
+    self.doc.nodes[id].attributes = attributes
+    self.put(id, at: at)
+    self.open.push(id)
+    if name == "template" and self.is_html_space(id) {
+      let content = self.doc.create(HtmlFragmentNode, name: "")
+      self.doc.append(id, child: content)
+    }
+    id
+  }
+
+  fn element(inout self, name: String, attributes: List[(String, String)]) -> Int = self.insert_element(
+    name,
+    attributes: plain(attributes),
+    namespace: HtmlSpace,
+  )
+
+  // An element that has no content.
+  fn void_element(inout self, name: String, attributes: List[(String, String)]) {
+    let _ = self.element(name, attributes: attributes)
+    self.pop()
+  }
+
+  // An element whose content is read as text.
+  fn text_element(inout self, name: String, attributes: List[(String, String)], lex: LexMode) {
+    let _ = self.element(name, attributes: attributes)
+    self.tok.mode = lex
+    self.original = self.mode
+    self.mode = TextMode
+  }
+
+  // ---- formatting elements ----
+
+  fn same_element(self, a: Int, b: Int) -> Bool {
+    let x = self.doc.nodes[a]
+    let y = self.doc.nodes[b]
+    if x.name != y.name or x.attributes.len() != y.attributes.len() { return false }
+    x.attributes.all(fn(p) => y.attributes.any(fn(q) => p.name == q.name and p.value == q.value))
+  }
+
+  fn remember(inout self, id: Int) {
+    var same = 0
+    var earliest = -1
+    var i = self.formatting.len() - 1
+    while i >= 0 and self.formatting[i] >= 0 {
+      if self.same_element(self.formatting[i], b: id) {
+        same += 1
+        earliest = i
+      }
+      i -= 1
+    }
+    if same >= 3 { let _ = self.formatting.remove(earliest) }
+    // Far more than any page has; without a bound, a page of unclosed tags with ever new
+    // attributes costs the square of its length.
+    if self.formatting.len() >= 16 { let _ = self.formatting.remove(0) }
+    self.formatting.push(id)
+  }
+
+  fn copy_of(inout self, id: Int) -> Int {
+    let node = self.doc.nodes[id]
+    let copy = self.doc.create(HtmlElementNode, name: node.name)
+    self.doc.nodes[copy].namespace = node.namespace
+    self.doc.nodes[copy].attributes = node.attributes
+    copy
+  }
+
+  fn reconstruct(inout self) {
+    if self.formatting.is_empty() { return }
+    var i = self.formatting.len() - 1
+    let last = self.formatting[i]
+    if last < 0 or self.open.contains(last) { return }
+    while i > 0 and self.formatting[i - 1] >= 0 and not self.open.contains(self.formatting[i - 1]) {
+      i -= 1
+    }
+    while i < self.formatting.len() {
+      let node = self.doc.nodes[self.formatting[i]]
+      self.formatting[i] = self.insert_element(
+        node.name,
+        attributes: node.attributes,
+        namespace: HtmlSpace,
+      )
+      i += 1
+    }
+  }
+
+  fn clear_to_marker(inout self) {
+    while true {
+      match self.formatting.pop() {
+        Some(id) => if id < 0 { break }
+        None => break
+      }
+    }
+  }
+
+  // The last formatting element named `name` after the last marker: its index, or -1.
+  fn formatting_named(self, name: String) -> Int {
+    var i = self.formatting.len() - 1
+    while i >= 0 and self.formatting[i] >= 0 {
+      if self.doc.nodes[self.formatting[i]].name == name { return i }
+      i -= 1
+    }
+    -1
+  }
+
+  fn forget(inout self, id: Int) {
+    match self.formatting.index_of(id) {
+      Some(at) => { let _ = self.formatting.remove(at) }
+      None => ()
+    }
+  }
+
+  fn drop_open(inout self, id: Int) {
+    match self.open.index_of(id) {
+      Some(at) => { let _ = self.open.remove(at) }
+      None => ()
+    }
+  }
+
+  // The adoption agency algorithm, for the end tag `name`.
+  fn adopt(inout self, name: String) {
+    let now = self.current()
+    if self.current_is(name) and not self.formatting.contains(now) {
+      self.pop()
+      return
+    }
+    for outer in 0..<8 {
+      let in_list = self.formatting_named(name)
+      if in_list < 0 {
+        self.any_end(name)
+        return
+      }
+      let element = self.formatting[in_list]
+      let in_stack = match self.open.index_of(element) {
+        Some(i) => i
+        None => {
+          let _ = self.formatting.remove(in_list)
+          return
+        }
+      }
+      if not self.element_in_scope(element) { return }
+      var furthest = -1
+      for i in in_stack + 1..<self.open.len() {
+        if is_special(self.doc.nodes[self.open[i]]) {
+          furthest = i
+          break
+        }
+      }
+      if furthest < 0 {
+        while self.open.len() > in_stack {
+          self.pop()
+        }
+        self.forget(element)
+        return
+      }
+      let ancestor = self.open[in_stack - 1]
+      let block = self.open[furthest]
+      var bookmark = in_list
+      var index = furthest
+      var last = block
+      var inner = 0
+      while true {
+        inner += 1
+        index -= 1
+        var node = self.open[index]
+        if node == element { break }
+        var listed = self.formatting.index_of(node).or(-1)
+        if inner > 3 and listed >= 0 {
+          let _ = self.formatting.remove(listed)
+          if listed < bookmark { bookmark -= 1 }
+          listed = -1
+        }
+        if listed < 0 {
+          let _ = self.open.remove(index)
+          continue
+        }
+        node = self.copy_of(node)
+        self.formatting[listed] = node
+        self.open[index] = node
+        if last == block { bookmark = listed + 1 }
+        self.doc.append(node, child: last)
+        last = node
+      }
+      let at = self.place(ancestor)
+      self.put(last, at: at)
+      let copy = self.copy_of(element)
+      for child in self.doc.nodes[block].children {
+        self.doc.nodes[copy].children.push(child)
+        self.doc.nodes[child].parent = copy
+      }
+      self.doc.nodes[block].children = []
+      self.doc.append(block, child: copy)
+      let old = self.formatting.index_of(element).or(-1)
+      if old >= 0 {
+        let _ = self.formatting.remove(old)
+        if old < bookmark { bookmark -= 1 }
+      }
+      self.formatting.insert(bookmark.clamp(0, self.formatting.len()), copy)
+      self.drop_open(element)
+      let below = self.open.index_of(block).or(self.open.len() - 1)
+      self.open.insert(below + 1, copy)
+    }
+  }
+
+  fn element_in_scope(self, target: Int) -> Bool {
+    var i = self.open.len() - 1
+    while i >= 0 {
+      if self.open[i] == target { return true }
+      if is_scope_boundary(
+        self.doc.nodes[self.open[i]].name,
+        namespace: self.doc.nodes[self.open[i]].namespace,
+      ) {
+        return false
+      }
+      i -= 1
+    }
+    false
+  }
+
+  // "Any other end tag" in body.
+  fn any_end(inout self, name: String) {
+    var i = self.open.len() - 1
+    while i >= 0 {
+      let id = self.open[i]
+      if self.is_el(id, name: name) {
+        self.implied(name)
+        while self.open.len() > i {
+          self.pop()
+        }
+        return
+      }
+      if is_special(self.doc.nodes[id]) { return }
+      i -= 1
+    }
+  }
+
+  // ---- modes ----
+
+  fn reset_mode(inout self) {
+    var i = self.open.len() - 1
+    while i >= 0 {
+      let last = i == 0
+      let id = if last and self.context >= 0 { self.context } else { self.open[i] }
+      let name = if self.is_html_space(id) { self.doc.nodes[id].name } else { "" }
+      if (name == "td" or name == "th") and not last {
+        self.mode = InCell
+        return
+      }
+      let found: Option[Mode] = match name {
+        "tr" => Some(InRow)
+        "tbody" => Some(InTableBody)
+        "thead" => Some(InTableBody)
+        "tfoot" => Some(InTableBody)
+        "caption" => Some(InCaption)
+        "colgroup" => Some(InColumnGroup)
+        "table" => Some(InTable)
+        "body" => Some(InBody)
+        "frameset" => Some(InFrameset)
+        _ => None
+      }
+      match found {
+        Some(mode) => {
+          self.mode = mode
+          return
+        }
+        None => ()
+      }
+      if name == "template" and not self.templates.is_empty() {
+        self.mode = self.templates[self.templates.len() - 1]
+        return
+      }
+      if name == "head" and not last {
+        self.mode = InHead
+        return
+      }
+      if name == "html" {
+        self.mode = if self.head < 0 { BeforeHead } else { AfterHead }
+        return
+      }
+      i -= 1
+    }
+    self.mode = InBody
+  }
+
+  // Whether the token is read by the rules for svg and math.
+  fn foreign(self, token: HtmlToken) -> Bool {
+    let id = self.adjusted()
+    if id < 0 or self.is_html_space(id) { return false }
+    let node = self.doc.nodes[id]
+    let math_text = match node.namespace {
+      MathSpace => ["mi", "mo", "mn", "ms", "mtext"].contains(node.name)
+      _ => false
+    }
+    let html_point = is_html_point(node)
+    match token {
+      TStart(name: n, attributes: _, self_closing: _) => {
+        if math_text and n != "mglyph" and n != "malignmark" { return false }
+        if n == "svg" and node.name == "annotation-xml" {
+          match node.namespace {
+            MathSpace => return false
+            _ => ()
+          }
+        }
+        not html_point
+      }
+      TText(data: _) => not math_text and not html_point
+      TNull => not math_text and not html_point
+      TEof => false
+      _ => true
+    }
+  }
+
+  // Handles a token; gives it back if another mode has to see it.
+  fn dispatch(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    if self.foreign(token) { return self.in_foreign(token) }
+    self.in_mode(self.mode, token: token)
+  }
+
+  fn in_mode(inout self, mode: Mode, token: HtmlToken) -> Option[HtmlToken] = match mode {
+    Initial => self.initial(token)
+    BeforeHtml => self.before_html(token)
+    BeforeHead => self.before_head(token)
+    InHead => self.in_head(token)
+    InHeadNoscript => self.in_head_noscript(token)
+    AfterHead => self.after_head(token)
+    InBody => self.in_body(token)
+    TextMode => self.in_text(token)
+    InTable => self.in_table(token)
+    InTableText => self.in_table_text(token)
+    InCaption => self.in_caption(token)
+    InColumnGroup => self.in_column_group(token)
+    InTableBody => self.in_table_body(token)
+    InRow => self.in_row(token)
+    InCell => self.in_cell(token)
+    InTemplate => self.in_template(token)
+    AfterBody => self.after_body(token)
+    InFrameset => self.in_frameset(token)
+    AfterFrameset => self.after_frameset(token)
+    AfterAfterBody => self.after_after_body(token)
+    AfterAfterFrameset => self.after_after_frameset(token)
+  }
+
+  fn initial(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TText(data: d) => {
+        let (_, rest) = split_space(d)
+        if rest == "" { return None }
+        self.doc.quirks = true
+        self.mode = BeforeHtml
+        return Some(TText(data: rest))
+      }
+      TComment(data: _) => self.comment_in(0, token: token)
+      TInstruction(target: _, data: _) => self.comment_in(0, token: token)
+      TDoctype(name: name, public_id: public_id, system_id: system_id, quirks: quirks) => {
+        let id = self.doc.create(HtmlDoctypeNode, name: name)
+        self.doc.nodes[id].attributes = [
+          HtmlAttribute(prefix: "", name: "public", value: public_id.or("")),
+          HtmlAttribute(prefix: "", name: "system", value: system_id.or("")),
+        ]
+        self.doc.append(0, child: id)
+        self.doc.quirks = quirks or is_quirky(name, public_id: public_id, system_id: system_id)
+        self.mode = BeforeHtml
+      }
+      _ => {
+        self.doc.quirks = true
+        self.mode = BeforeHtml
+        return Some(token)
+      }
+    }
+    None
+  }
+
+  fn root(inout self, attributes: List[(String, String)]) {
+    let id = self.doc.create_element("html")
+    self.doc.nodes[id].attributes = plain(attributes)
+    self.doc.append(0, child: id)
+    self.open.push(id)
+    self.mode = BeforeHead
+  }
+
+  fn before_html(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TDoctype(name: _, public_id: _, system_id: _, quirks: _) => return None
+      TComment(data: _) => {
+        self.comment_in(0, token: token)
+        return None
+      }
+      TInstruction(target: _, data: _) => {
+        self.comment_in(0, token: token)
+        return None
+      }
+      TText(data: d) => {
+        let (_, rest) = split_space(d)
+        if rest == "" { return None }
+        self.root([])
+        return Some(TText(data: rest))
+      }
+      TStart(name: n, attributes: a, self_closing: _) => if n == "html" {
+        self.root(a)
+        return None
+      }
+      TEnd(name: n) => if not ["head", "body", "html", "br"].contains(n) { return None }
+      _ => ()
+    }
+    self.root([])
+    Some(token)
+  }
+
+  fn before_head(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TText(data: d) => {
+        let (_, rest) = split_space(d)
+        if rest == "" { return None }
+        self.head = self.element("head", attributes: [])
+        self.mode = InHead
+        return Some(TText(data: rest))
+      }
+      TComment(data: _) => {
+        self.comment(token)
+        return None
+      }
+      TInstruction(target: _, data: _) => {
+        self.comment(token)
+        return None
+      }
+      TDoctype(name: _, public_id: _, system_id: _, quirks: _) => return None
+      TStart(name: n, attributes: a, self_closing: _) => {
+        if n == "html" { return self.in_body(token) }
+        if n == "head" {
+          self.head = self.element("head", attributes: a)
+          self.mode = InHead
+          return None
+        }
+      }
+      TEnd(name: n) => if not ["head", "body", "html", "br"].contains(n) { return None }
+      _ => ()
+    }
+    self.head = self.element("head", attributes: [])
+    self.mode = InHead
+    Some(token)
+  }
+
+  fn in_head(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TText(data: d) => {
+        let (space, rest) = split_space(d)
+        self.insert_text(space)
+        if rest == "" { return None }
+        return self.leave_head(TText(data: rest))
+      }
+      TComment(data: _) => self.comment(token)
+      TInstruction(target: _, data: _) => self.comment(token)
+      TDoctype(name: _, public_id: _, system_id: _, quirks: _) => ()
+      TStart(name: n, attributes: a, self_closing: _) => {
+        if n == "html" { return self.in_body(token) }
+        if ["base", "basefont", "bgsound", "link", "meta"].contains(n) {
+          self.void_element(n, attributes: a)
+        } else if n == "title" {
+          self.text_element(n, attributes: a, lex: LexRcdata)
+        } else if n == "noframes" or n == "style" or n == "noscript" and self.options.scripting {
+          self.text_element(n, attributes: a, lex: LexRawtext)
+        } else if n == "noscript" {
+          let _ = self.element(n, attributes: a)
+          self.mode = InHeadNoscript
+        } else if n == "script" {
+          self.text_element(n, attributes: a, lex: LexScript)
+        } else if n == "template" {
+          let _ = self.element(n, attributes: a)
+          self.formatting.push(-1)
+          self.frameset_ok = false
+          self.mode = InTemplate
+          self.templates.push(InTemplate)
+        } else if n != "head" {
+          return self.leave_head(token)
+        }
+      }
+      TEnd(name: n) => {
+        if n == "head" {
+          self.pop()
+          self.mode = AfterHead
+        } else if n == "template" {
+          if not self.on_stack("template") { return None }
+          self.implied_thoroughly()
+          self.pop_until(["template"])
+          self.clear_to_marker()
+          let _ = self.templates.pop()
+          self.reset_mode()
+        } else if ["body", "html", "br"].contains(n) {
+          return self.leave_head(token)
+        }
+      }
+      _ => return self.leave_head(token)
+    }
+    None
+  }
+
+  fn leave_head(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    self.pop()
+    self.mode = AfterHead
+    Some(token)
+  }
+
+  fn in_head_noscript(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TDoctype(name: _, public_id: _, system_id: _, quirks: _) => return None
+      TStart(name: n, attributes: _, self_closing: _) => {
+        if n == "html" { return self.in_body(token) }
+        if ["basefont", "bgsound", "link", "meta", "noframes", "style"].contains(n) {
+          return self.in_head(token)
+        }
+        if n == "head" or n == "noscript" { return None }
+      }
+      TEnd(name: n) => {
+        if n == "noscript" {
+          self.pop()
+          self.mode = InHead
+          return None
+        }
+        if n != "br" { return None }
+      }
+      TText(data: d) => {
+        let (space, rest) = split_space(d)
+        self.insert_text(space)
+        if rest == "" { return None }
+        self.pop()
+        self.mode = InHead
+        return Some(TText(data: rest))
+      }
+      TComment(data: _) => return self.in_head(token)
+      TInstruction(target: _, data: _) => return self.in_head(token)
+      _ => ()
+    }
+    self.pop()
+    self.mode = InHead
+    Some(token)
+  }
+
+  fn open_body(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    let _ = self.element("body", attributes: [])
+    self.frameset_ok = true
+    self.mode = InBody
+    Some(token)
+  }
+
+  fn after_head(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TText(data: d) => {
+        let (space, rest) = split_space(d)
+        self.insert_text(space)
+        if rest == "" { return None }
+        return self.open_body(TText(data: rest))
+      }
+      TComment(data: _) => self.comment(token)
+      TInstruction(target: _, data: _) => self.comment(token)
+      TDoctype(name: _, public_id: _, system_id: _, quirks: _) => ()
+      TStart(name: n, attributes: a, self_closing: _) => {
+        if n == "html" { return self.in_body(token) }
+        if n == "body" {
+          let _ = self.element(n, attributes: a)
+          self.frameset_ok = false
+          self.mode = InBody
+        } else if n == "frameset" {
+          let _ = self.element(n, attributes: a)
+          self.mode = InFrameset
+        } else if [
+          "base",
+          "basefont",
+          "bgsound",
+          "link",
+          "meta",
+          "noframes",
+          "script",
+          "style",
+          "template",
+          "title",
+        ].contains(
+          n,
+        ) {
+          let head = self.head
+          if head < 0 { return None }
+          self.open.push(head)
+          let again = self.in_head(token)
+          self.drop_open(head)
+          return again
+        } else if n != "head" {
+          return self.open_body(token)
+        }
+      }
+      TEnd(name: n) => {
+        if n == "template" { return self.in_head(token) }
+        if ["body", "html", "br"].contains(n) { return self.open_body(token) }
+      }
+      _ => return self.open_body(token)
+    }
+    None
+  }
+
+  fn in_text(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TText(data: d) => self.insert_text(d)
+      TEof => {
+        self.pop()
+        self.mode = self.original
+        return Some(token)
+      }
+      _ => {
+        self.pop()
+        self.mode = self.original
+      }
+    }
+    None
+  }
+
+  // ---- in body ----
+
+  fn in_body(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TNull => ()
+      TText(data: d) => {
+        self.reconstruct()
+        self.insert_text(d)
+        if self.frameset_ok and split_space(d).1 != "" { self.frameset_ok = false }
+      }
+      TComment(data: _) => self.comment(token)
+      TInstruction(target: _, data: _) => self.comment(token)
+      TDoctype(name: _, public_id: _, system_id: _, quirks: _) => ()
+      TStart(name: n, attributes: a, self_closing: s) => return self.body_start(
+        n,
+        attributes: a,
+        self_closing: s,
+        token: token,
+      )
+      TEnd(name: n) => return self.body_end(n, token: token)
+      TEof => if not self.templates.is_empty() { return self.in_template(token) }
+    }
+    None
+  }
+
+  fn add_attributes(inout self, id: Int, attributes: List[(String, String)]) {
+    for (k, v) in attributes {
+      if self.doc.attribute(id, name: k).is_none() {
+        self.doc.nodes[id].attributes.push(HtmlAttribute(prefix: "", name: k, value: v))
+      }
+    }
+  }
+
+  // `li`, `dd` and `dt` close the one before them.
+  fn close_item(inout self, names: List[String]) {
+    self.frameset_ok = false
+    var i = self.open.len() - 1
+    while i >= 0 {
+      let id = self.open[i]
+      let node = self.doc.nodes[id]
+      if self.is_html_space(id) and names.contains(node.name) {
+        self.implied(node.name)
+        self.pop_until([node.name])
+        break
+      }
+      if is_special(node) and not (self.is_html_space(id) and ["address", "div", "p"].contains(
+        node.name,
+      )) {
+        break
+      }
+      i -= 1
+    }
+    self.close_p_in_button_scope()
+  }
+
+  fn body_start(
+    inout self,
+    n: String,
+    attributes: List[(String, String)],
+    self_closing: Bool,
+    token: HtmlToken,
+  ) -> Option[HtmlToken] {
+    let a = attributes
+    match n {
+      "html" => if not self.on_stack("template") and not self.open.is_empty() {
+        self.add_attributes(self.open[0], attributes: a)
+      }
+      "base" => return self.in_head(token)
+      "basefont" => return self.in_head(token)
+      "bgsound" => return self.in_head(token)
+      "link" => return self.in_head(token)
+      "meta" => return self.in_head(token)
+      "noframes" => return self.in_head(token)
+      "script" => return self.in_head(token)
+      "style" => return self.in_head(token)
+      "template" => return self.in_head(token)
+      "title" => return self.in_head(token)
+      "body" => if self.open.len() > 1 and self.is_el(self.open[1], name: "body") and not self.on_stack(
+        "template",
+      ) {
+        self.frameset_ok = false
+        self.add_attributes(self.open[1], attributes: a)
+      }
+      "frameset" => if self.open.len() > 1 and self.is_el(self.open[1], name: "body") and self.frameset_ok {
+        self.doc.detach(self.open[1])
+        while self.open.len() > 1 {
+          self.pop()
+        }
+        let _ = self.element(n, attributes: a)
+        self.mode = InFrameset
+      }
+      "address" => self.block(n, attributes: a)
+      "article" => self.block(n, attributes: a)
+      "aside" => self.block(n, attributes: a)
+      "blockquote" => self.block(n, attributes: a)
+      "center" => self.block(n, attributes: a)
+      "details" => self.block(n, attributes: a)
+      "dialog" => self.block(n, attributes: a)
+      "dir" => self.block(n, attributes: a)
+      "div" => self.block(n, attributes: a)
+      "dl" => self.block(n, attributes: a)
+      "fieldset" => self.block(n, attributes: a)
+      "figcaption" => self.block(n, attributes: a)
+      "figure" => self.block(n, attributes: a)
+      "footer" => self.block(n, attributes: a)
+      "header" => self.block(n, attributes: a)
+      "hgroup" => self.block(n, attributes: a)
+      "main" => self.block(n, attributes: a)
+      "menu" => self.block(n, attributes: a)
+      "nav" => self.block(n, attributes: a)
+      "ol" => self.block(n, attributes: a)
+      "p" => self.block(n, attributes: a)
+      "search" => self.block(n, attributes: a)
+      "section" => self.block(n, attributes: a)
+      "summary" => self.block(n, attributes: a)
+      "ul" => self.block(n, attributes: a)
+      "pre" => {
+        self.block(n, attributes: a)
+        self.skip_line_feed = true
+        self.frameset_ok = false
+      }
+      "listing" => {
+        self.block(n, attributes: a)
+        self.skip_line_feed = true
+        self.frameset_ok = false
+      }
+      "form" => {
+        let in_template = self.in_template_contents()
+        if self.form >= 0 and not in_template { return None }
+        self.close_p_in_button_scope()
+        let id = self.element(n, attributes: a)
+        if not in_template { self.form = id }
+      }
+      "li" => {
+        self.close_item(["li"])
+        let _ = self.element(n, attributes: a)
+      }
+      "dd" => {
+        self.close_item(["dd", "dt"])
+        let _ = self.element(n, attributes: a)
+      }
+      "dt" => {
+        self.close_item(["dd", "dt"])
+        let _ = self.element(n, attributes: a)
+      }
+      "plaintext" => {
+        self.block(n, attributes: a)
+        self.tok.mode = LexPlaintext
+      }
+      "button" => {
+        if self.has_scope("button") {
+          self.implied("")
+          self.pop_until(["button"])
+        }
+        self.reconstruct()
+        let _ = self.element(n, attributes: a)
+        self.frameset_ok = false
+      }
+      "a" => {
+        let at = self.formatting_named("a")
+        if at >= 0 {
+          let old = self.formatting[at]
+          self.adopt("a")
+          self.forget(old)
+          self.drop_open(old)
+        }
+        self.format(n, attributes: a)
+      }
+      "b" => self.format(n, attributes: a)
+      "big" => self.format(n, attributes: a)
+      "code" => self.format(n, attributes: a)
+      "em" => self.format(n, attributes: a)
+      "font" => self.format(n, attributes: a)
+      "i" => self.format(n, attributes: a)
+      "s" => self.format(n, attributes: a)
+      "small" => self.format(n, attributes: a)
+      "strike" => self.format(n, attributes: a)
+      "strong" => self.format(n, attributes: a)
+      "tt" => self.format(n, attributes: a)
+      "u" => self.format(n, attributes: a)
+      "nobr" => {
+        self.reconstruct()
+        if self.has_scope("nobr") { self.adopt("nobr") }
+        self.format(n, attributes: a)
+      }
+      "applet" => self.boundary(n, attributes: a)
+      "marquee" => self.boundary(n, attributes: a)
+      "object" => self.boundary(n, attributes: a)
+      "table" => {
+        if not self.doc.quirks { self.close_p_in_button_scope() }
+        let _ = self.element(n, attributes: a)
+        self.frameset_ok = false
+        self.mode = InTable
+      }
+      "area" => self.inline_void(n, attributes: a)
+      "br" => self.inline_void(n, attributes: a)
+      "embed" => self.inline_void(n, attributes: a)
+      "img" => self.inline_void(n, attributes: a)
+      "keygen" => self.inline_void(n, attributes: a)
+      "wbr" => self.inline_void(n, attributes: a)
+      "input" => {
+        if self.is_context("select") { return None }
+        if self.has_scope("select") { self.pop_until(["select"]) }
+        self.reconstruct()
+        self.void_element(n, attributes: a)
+        if ascii_lower(attribute_of(a, name: "type").or("")) != "hidden" {
+          self.frameset_ok = false
+        }
+      }
+      "param" => self.void_element(n, attributes: a)
+      "source" => self.void_element(n, attributes: a)
+      "track" => self.void_element(n, attributes: a)
+      "hr" => {
+        self.close_p_in_button_scope()
+        if self.has_scope("select") { self.implied("") }
+        self.void_element(n, attributes: a)
+        self.frameset_ok = false
+      }
+      "image" => return Some(TStart(name: "img", attributes: a, self_closing: self_closing))
+      "textarea" => {
+        self.text_element(n, attributes: a, lex: LexRcdata)
+        self.skip_line_feed = true
+        self.frameset_ok = false
+      }
+      "xmp" => {
+        self.close_p_in_button_scope()
+        self.reconstruct()
+        self.frameset_ok = false
+        self.text_element(n, attributes: a, lex: LexRawtext)
+      }
+      "iframe" => {
+        self.frameset_ok = false
+        self.text_element(n, attributes: a, lex: LexRawtext)
+      }
+      "noembed" => self.text_element(n, attributes: a, lex: LexRawtext)
+      "noscript" => if self.options.scripting {
+        self.text_element(n, attributes: a, lex: LexRawtext)
+      } else {
+        self.reconstruct()
+        let _ = self.element(n, attributes: a)
+      }
+      "select" => {
+        if self.is_context("select") { return None }
+        if self.has_scope("select") {
+          self.pop_until(["select"])
+        } else {
+          self.reconstruct()
+          let _ = self.element(n, attributes: a)
+          self.frameset_ok = false
+        }
+      }
+      "option" => {
+        if self.has_scope("select") {
+          self.implied("optgroup")
+        } else if self.current_is("option") {
+          self.pop()
+        }
+        self.reconstruct()
+        let _ = self.element(n, attributes: a)
+      }
+      "optgroup" => {
+        if self.has_scope("select") {
+          self.implied("")
+        } else if self.current_is("option") {
+          self.pop()
+        }
+        self.reconstruct()
+        let _ = self.element(n, attributes: a)
+      }
+      "rb" => self.ruby(n, attributes: a, except: "")
+      "rtc" => self.ruby(n, attributes: a, except: "")
+      "rp" => self.ruby(n, attributes: a, except: "rtc")
+      "rt" => self.ruby(n, attributes: a, except: "rtc")
+      "math" => {
+        self.reconstruct()
+        self.foreign_element(n, attributes: a, namespace: MathSpace, self_closing: self_closing)
+      }
+      "svg" => {
+        self.reconstruct()
+        self.foreign_element(n, attributes: a, namespace: SvgSpace, self_closing: self_closing)
+      }
+      "caption" => ()
+      "col" => ()
+      "colgroup" => ()
+      "frame" => ()
+      "head" => ()
+      "tbody" => ()
+      "td" => ()
+      "tfoot" => ()
+      "th" => ()
+      "thead" => ()
+      "tr" => ()
+      _ => {
+        if is_heading(n) {
+          self.close_p_in_button_scope()
+          let now = self.current()
+          if now >= 0 and self.is_html_space(now) and is_heading(self.doc.nodes[now].name) {
+            self.pop()
+          }
+        } else {
+          self.reconstruct()
+        }
+        let _ = self.element(n, attributes: a)
+      }
+    }
+    None
+  }
+
+  fn block(inout self, name: String, attributes: List[(String, String)]) {
+    self.close_p_in_button_scope()
+    let _ = self.element(name, attributes: attributes)
+  }
+
+  fn format(inout self, name: String, attributes: List[(String, String)]) {
+    if name != "nobr" { self.reconstruct() }
+    if name == "nobr" { self.reconstruct() }
+    let id = self.element(name, attributes: attributes)
+    self.remember(id)
+  }
+
+  fn boundary(inout self, name: String, attributes: List[(String, String)]) {
+    self.reconstruct()
+    let _ = self.element(name, attributes: attributes)
+    self.formatting.push(-1)
+    self.frameset_ok = false
+  }
+
+  fn inline_void(inout self, name: String, attributes: List[(String, String)]) {
+    self.reconstruct()
+    self.void_element(name, attributes: attributes)
+    self.frameset_ok = false
+  }
+
+  fn ruby(inout self, name: String, attributes: List[(String, String)], except: String) {
+    if self.has_scope("ruby") { self.implied(except) }
+    let _ = self.element(name, attributes: attributes)
+  }
+
+  fn body_end(inout self, n: String, token: HtmlToken) -> Option[HtmlToken] {
+    match n {
+      "template" => return self.in_head(token)
+      "body" => if self.has_scope("body") { self.mode = AfterBody }
+      "html" => if self.has_scope("body") {
+        self.mode = AfterBody
+        return Some(token)
+      }
+      "form" => if self.in_template_contents() {
+        if self.has_scope("form") {
+          self.implied("")
+          self.pop_until(["form"])
+        }
+      } else {
+        let form = self.form
+        self.form = -1
+        if form >= 0 and self.element_in_scope(form) {
+          self.implied("")
+          self.drop_open(form)
+        }
+      }
+      "p" => {
+        if not self.in_scope(["p"], kind: 2) { let _ = self.element("p", attributes: []) }
+        self.close_p()
+      }
+      "li" => if self.in_scope(["li"], kind: 1) {
+        self.implied("li")
+        self.pop_until(["li"])
+      }
+      "a" => self.adopt(n)
+      "b" => self.adopt(n)
+      "big" => self.adopt(n)
+      "code" => self.adopt(n)
+      "em" => self.adopt(n)
+      "font" => self.adopt(n)
+      "i" => self.adopt(n)
+      "nobr" => self.adopt(n)
+      "s" => self.adopt(n)
+      "small" => self.adopt(n)
+      "strike" => self.adopt(n)
+      "strong" => self.adopt(n)
+      "tt" => self.adopt(n)
+      "u" => self.adopt(n)
+      "applet" => self.end_boundary(n)
+      "marquee" => self.end_boundary(n)
+      "object" => self.end_boundary(n)
+      "br" => self.inline_void("br", attributes: [])
+      "address" => self.end_block(n)
+      "article" => self.end_block(n)
+      "aside" => self.end_block(n)
+      "blockquote" => self.end_block(n)
+      "button" => self.end_block(n)
+      "center" => self.end_block(n)
+      "details" => self.end_block(n)
+      "dialog" => self.end_block(n)
+      "dir" => self.end_block(n)
+      "div" => self.end_block(n)
+      "dl" => self.end_block(n)
+      "fieldset" => self.end_block(n)
+      "figcaption" => self.end_block(n)
+      "figure" => self.end_block(n)
+      "footer" => self.end_block(n)
+      "header" => self.end_block(n)
+      "hgroup" => self.end_block(n)
+      "listing" => self.end_block(n)
+      "main" => self.end_block(n)
+      "menu" => self.end_block(n)
+      "nav" => self.end_block(n)
+      "ol" => self.end_block(n)
+      "pre" => self.end_block(n)
+      "search" => self.end_block(n)
+      "section" => self.end_block(n)
+      "select" => self.end_block(n)
+      "summary" => self.end_block(n)
+      "ul" => self.end_block(n)
+      "dd" => self.end_block(n)
+      "dt" => self.end_block(n)
+      _ => {
+        if is_heading(n) {
+          let all = ["h1", "h2", "h3", "h4", "h5", "h6"]
+          if self.in_scope(all, kind: 0) {
+            self.implied("")
+            self.pop_until(all)
+          }
+        } else {
+          self.any_end(n)
+        }
+      }
+    }
+    None
+  }
+
+  fn end_block(inout self, name: String) {
+    if not self.has_scope(name) { return }
+    self.implied(if name == "dd" or name == "dt" { name } else { "" })
+    self.pop_until([name])
+  }
+
+  fn end_boundary(inout self, name: String) {
+    if not self.has_scope(name) { return }
+    self.implied("")
+    self.pop_until([name])
+    self.clear_to_marker()
+  }
+
+  // ---- tables ----
+
+  // The table rules for what has no place in a table: as in body, put before the table.
+  fn fostered(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    self.foster = true
+    let again = self.in_body(token)
+    self.foster = false
+    again
+  }
+
+  fn in_table(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TText(data: _) => {
+        if self.current_in(["table", "tbody", "template", "tfoot", "thead", "tr"]) {
+          self.table_text = []
+          self.original = self.mode
+          self.mode = InTableText
+          return Some(token)
+        }
+        return self.fostered(token)
+      }
+      TNull => {
+        if self.current_in(["table", "tbody", "template", "tfoot", "thead", "tr"]) {
+          self.table_text = []
+          self.original = self.mode
+          self.mode = InTableText
+          return Some(token)
+        }
+        return self.fostered(token)
+      }
+      TComment(data: _) => self.comment(token)
+      TInstruction(target: _, data: _) => self.comment(token)
+      TDoctype(name: _, public_id: _, system_id: _, quirks: _) => ()
+      TStart(name: n, attributes: a, self_closing: _) => {
+        if n == "caption" {
+          self.clear_to_table()
+          self.formatting.push(-1)
+          let _ = self.element(n, attributes: a)
+          self.mode = InCaption
+        } else if n == "colgroup" {
+          self.clear_to_table()
+          let _ = self.element(n, attributes: a)
+          self.mode = InColumnGroup
+        } else if n == "col" {
+          self.clear_to_table()
+          let _ = self.element("colgroup", attributes: [])
+          self.mode = InColumnGroup
+          return Some(token)
+        } else if n == "tbody" or n == "tfoot" or n == "thead" {
+          self.clear_to_table()
+          let _ = self.element(n, attributes: a)
+          self.mode = InTableBody
+        } else if n == "td" or n == "th" or n == "tr" {
+          self.clear_to_table()
+          let _ = self.element("tbody", attributes: [])
+          self.mode = InTableBody
+          return Some(token)
+        } else if n == "table" {
+          if not self.has_table_scope("table") { return None }
+          self.pop_until(["table"])
+          self.reset_mode()
+          return Some(token)
+        } else if n == "style" or n == "script" or n == "template" {
+          return self.in_head(token)
+        } else if n == "input" and ascii_lower(
+          attribute_of(a, name: "type").or(""),
+        ) == "hidden" {
+          self.void_element(n, attributes: a)
+        } else if n == "form" and (self.form < 0 or self.in_template_contents()) {
+          let in_template = self.in_template_contents()
+          let id = self.element(n, attributes: a)
+          if not in_template { self.form = id }
+          self.pop()
+        } else if n != "form" {
+          return self.fostered(token)
+        }
+      }
+      TEnd(name: n) => {
+        if n == "table" {
+          if not self.has_table_scope("table") { return None }
+          self.pop_until(["table"])
+          self.reset_mode()
+        } else if n == "template" {
+          return self.in_head(token)
+        } else if not [
+          "body",
+          "caption",
+          "col",
+          "colgroup",
+          "html",
+          "tbody",
+          "td",
+          "tfoot",
+          "th",
+          "thead",
+          "tr",
+        ].contains(
+          n,
+        ) {
+          return self.fostered(token)
+        }
+      }
+      TEof => return self.in_body(token)
+    }
+    None
+  }
+
+  fn in_table_text(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TNull => return None
+      TText(data: d) => {
+        self.table_text.push(d)
+        return None
+      }
+      _ => ()
+    }
+    let text = self.table_text.join("")
+    self.table_text = []
+    if split_space(text).1 != "" {
+      let _ = self.fostered(TText(data: text))
+    } else {
+      self.insert_text(text)
+    }
+    self.mode = self.original
+    Some(token)
+  }
+
+  fn close_caption(inout self) -> Bool {
+    if not self.has_table_scope("caption") { return false }
+    self.implied("")
+    self.pop_until(["caption"])
+    self.clear_to_marker()
+    self.mode = InTable
+    true
+  }
+
+  fn in_caption(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TStart(name: n, attributes: _, self_closing: _) => if [
+        "caption",
+        "col",
+        "colgroup",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "tr",
+      ].contains(
+        n,
+      ) {
+        if self.close_caption() { return Some(token) }
+        return None
+      }
+      TEnd(name: n) => {
+        if n == "caption" {
+          let _ = self.close_caption()
+          return None
+        }
+        if n == "table" {
+          if self.close_caption() { return Some(token) }
+          return None
+        }
+        if ["body", "col", "colgroup", "html", "tbody", "td", "tfoot", "th", "thead", "tr"].contains(
+          n,
+        ) {
+          return None
+        }
+      }
+      _ => ()
+    }
+    self.in_body(token)
+  }
+
+  fn in_column_group(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    var rest = token
+    match token {
+      TText(data: d) => {
+        let (space, after) = split_space(d)
+        self.insert_text(space)
+        if after == "" { return None }
+        // Only the spaces go in; without a `colgroup` to close, the rest is ignored but
+        // for the spaces in it.
+        if not self.current_is("colgroup") {
+          self.insert_text(spaces_of(after))
+          return None
+        }
+        rest = TText(data: after)
+      }
+      TComment(data: _) => {
+        self.comment(token)
+        return None
+      }
+      TInstruction(target: _, data: _) => {
+        self.comment(token)
+        return None
+      }
+      TDoctype(name: _, public_id: _, system_id: _, quirks: _) => return None
+      TStart(name: n, attributes: a, self_closing: _) => {
+        if n == "html" { return self.in_body(token) }
+        if n == "col" {
+          self.void_element(n, attributes: a)
+          return None
+        }
+        if n == "template" { return self.in_head(token) }
+      }
+      TEnd(name: n) => {
+        if n == "colgroup" {
+          if self.current_is("colgroup") {
+            self.pop()
+            self.mode = InTable
+          }
+          return None
+        }
+        if n == "col" { return None }
+        if n == "template" { return self.in_head(token) }
+      }
+      TEof => return self.in_body(token)
+      _ => ()
+    }
+    if not self.current_is("colgroup") { return None }
+    self.pop()
+    self.mode = InTable
+    Some(rest)
+  }
+
+  fn close_table_body(inout self) -> Bool {
+    if not self.in_scope(["tbody", "thead", "tfoot"], kind: 3) { return false }
+    self.clear_to_table_body()
+    self.pop()
+    self.mode = InTable
+    true
+  }
+
+  fn in_table_body(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TStart(name: n, attributes: a, self_closing: _) => {
+        if n == "tr" {
+          self.clear_to_table_body()
+          let _ = self.element(n, attributes: a)
+          self.mode = InRow
+          return None
+        }
+        if n == "th" or n == "td" {
+          self.clear_to_table_body()
+          let _ = self.element("tr", attributes: [])
+          self.mode = InRow
+          return Some(token)
+        }
+        if ["caption", "col", "colgroup", "tbody", "tfoot", "thead"].contains(n) {
+          if self.close_table_body() { return Some(token) }
+          return None
+        }
+      }
+      TEnd(name: n) => {
+        if n == "tbody" or n == "tfoot" or n == "thead" {
+          if self.has_table_scope(n) {
+            self.clear_to_table_body()
+            self.pop()
+            self.mode = InTable
+          }
+          return None
+        }
+        if n == "table" {
+          if self.close_table_body() { return Some(token) }
+          return None
+        }
+        if ["body", "caption", "col", "colgroup", "html", "td", "th", "tr"].contains(n) {
+          return None
+        }
+      }
+      _ => ()
+    }
+    self.in_table(token)
+  }
+
+  fn close_row(inout self) -> Bool {
+    if not self.has_table_scope("tr") { return false }
+    self.clear_to_row()
+    self.pop()
+    self.mode = InTableBody
+    true
+  }
+
+  fn in_row(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TStart(name: n, attributes: a, self_closing: _) => {
+        if n == "th" or n == "td" {
+          self.clear_to_row()
+          let _ = self.element(n, attributes: a)
+          self.mode = InCell
+          self.formatting.push(-1)
+          return None
+        }
+        if ["caption", "col", "colgroup", "tbody", "tfoot", "thead", "tr"].contains(n) {
+          if self.close_row() { return Some(token) }
+          return None
+        }
+      }
+      TEnd(name: n) => {
+        if n == "tr" {
+          let _ = self.close_row()
+          return None
+        }
+        if n == "table" {
+          if self.close_row() { return Some(token) }
+          return None
+        }
+        if n == "tbody" or n == "tfoot" or n == "thead" {
+          if self.has_table_scope(n) and self.close_row() { return Some(token) }
+          return None
+        }
+        if ["body", "caption", "col", "colgroup", "html", "td", "th"].contains(n) { return None }
+      }
+      _ => ()
+    }
+    self.in_table(token)
+  }
+
+  fn close_cell(inout self) {
+    self.implied("")
+    self.pop_until(["td", "th"])
+    self.clear_to_marker()
+    self.mode = InRow
+  }
+
+  fn in_cell(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TStart(name: n, attributes: _, self_closing: _) => if [
+        "caption",
+        "col",
+        "colgroup",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "tr",
+      ].contains(
+        n,
+      ) {
+        if not self.in_scope(["td", "th"], kind: 3) { return None }
+        self.close_cell()
+        return Some(token)
+      }
+      TEnd(name: n) => {
+        if n == "td" or n == "th" {
+          if self.has_table_scope(n) {
+            self.implied("")
+            self.pop_until([n])
+            self.clear_to_marker()
+            self.mode = InRow
+          }
+          return None
+        }
+        if ["body", "caption", "col", "colgroup", "html"].contains(n) { return None }
+        if ["table", "tbody", "tfoot", "thead", "tr"].contains(n) {
+          if not self.has_table_scope(n) { return None }
+          self.close_cell()
+          return Some(token)
+        }
+      }
+      _ => ()
+    }
+    self.in_body(token)
+  }
+
+  // ---- templates, after the body, framesets ----
+
+  fn switch_template(inout self, mode: Mode, token: HtmlToken) -> Option[HtmlToken] {
+    let _ = self.templates.pop()
+    self.templates.push(mode)
+    self.mode = mode
+    Some(token)
+  }
+
+  fn in_template(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TStart(name: n, attributes: _, self_closing: _) => {
+        if [
+          "base",
+          "basefont",
+          "bgsound",
+          "link",
+          "meta",
+          "noframes",
+          "script",
+          "style",
+          "template",
+          "title",
+        ].contains(
+          n,
+        ) {
+          return self.in_head(token)
+        }
+        if ["caption", "colgroup", "tbody", "tfoot", "thead"].contains(n) {
+          return self.switch_template(InTable, token: token)
+        }
+        if n == "col" { return self.switch_template(InColumnGroup, token: token) }
+        if n == "tr" { return self.switch_template(InTableBody, token: token) }
+        if n == "td" or n == "th" { return self.switch_template(InRow, token: token) }
+        self.switch_template(InBody, token: token)
+      }
+      TEnd(name: n) => if n == "template" { self.in_head(token) } else { None }
+      TEof => {
+        if not self.on_stack("template") { return None }
+        self.pop_until(["template"])
+        self.clear_to_marker()
+        let _ = self.templates.pop()
+        self.reset_mode()
+        Some(token)
+      }
+      _ => self.in_body(token)
+    }
+  }
+
+  fn back_to_body(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    self.mode = InBody
+    Some(token)
+  }
+
+  fn after_body(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TText(data: d) => if split_space(d).1 == "" { return self.in_body(token) }
+      TComment(data: _) => {
+        if not self.open.is_empty() { self.comment_in(self.open[0], token: token) }
+        return None
+      }
+      TInstruction(target: _, data: _) => {
+        if not self.open.is_empty() { self.comment_in(self.open[0], token: token) }
+        return None
+      }
+      TDoctype(name: _, public_id: _, system_id: _, quirks: _) => return None
+      TStart(name: n, attributes: _, self_closing: _) => if n == "html" {
+        return self.in_body(token)
+      }
+      TEnd(name: n) => if n == "html" {
+        if self.context < 0 { self.mode = AfterAfterBody }
+        return None
+      }
+      TEof => return None
+      _ => ()
+    }
+    self.back_to_body(token)
+  }
+
+  fn in_frameset(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TText(data: d) => self.insert_text(spaces_of(d))
+      TComment(data: _) => self.comment(token)
+      TInstruction(target: _, data: _) => self.comment(token)
+      TStart(name: n, attributes: a, self_closing: _) => {
+        if n == "html" { return self.in_body(token) }
+        if n == "frameset" {
+          let _ = self.element(n, attributes: a)
+        } else if n == "frame" {
+          self.void_element(n, attributes: a)
+        } else if n == "noframes" {
+          return self.in_head(token)
+        }
+      }
+      TEnd(name: n) => if n == "frameset" and not self.current_is("html") {
+        self.pop()
+        if self.context < 0 and not self.current_is("frameset") { self.mode = AfterFrameset }
+      }
+      _ => ()
+    }
+    None
+  }
+
+  fn after_frameset(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TText(data: d) => self.insert_text(spaces_of(d))
+      TComment(data: _) => self.comment(token)
+      TInstruction(target: _, data: _) => self.comment(token)
+      TStart(name: n, attributes: _, self_closing: _) => {
+        if n == "html" { return self.in_body(token) }
+        if n == "noframes" { return self.in_head(token) }
+      }
+      TEnd(name: n) => if n == "html" { self.mode = AfterAfterFrameset }
+      _ => ()
+    }
+    None
+  }
+
+  fn after_after_body(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TComment(data: _) => {
+        self.comment_in(0, token: token)
+        return None
+      }
+      TInstruction(target: _, data: _) => {
+        self.comment_in(0, token: token)
+        return None
+      }
+      TDoctype(name: _, public_id: _, system_id: _, quirks: _) => return self.in_body(token)
+      TText(data: d) => if split_space(d).1 == "" { return self.in_body(token) }
+      TStart(name: n, attributes: _, self_closing: _) => if n == "html" {
+        return self.in_body(token)
+      }
+      TEof => return None
+      _ => ()
+    }
+    self.back_to_body(token)
+  }
+
+  fn after_after_frameset(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TComment(data: _) => self.comment_in(0, token: token)
+      TInstruction(target: _, data: _) => self.comment_in(0, token: token)
+      TText(data: d) => return self.in_body(TText(data: spaces_of(d)))
+      TStart(name: n, attributes: _, self_closing: _) => {
+        if n == "html" { return self.in_body(token) }
+        if n == "noframes" { return self.in_head(token) }
+      }
+      _ => ()
+    }
+    None
+  }
+
+  // ---- svg and math ----
+
+  fn foreign_element(
+    inout self,
+    name: String,
+    attributes: List[(String, String)],
+    namespace: Namespace,
+    self_closing: Bool,
+  ) {
+    var adjusted: List[HtmlAttribute] = []
+    for (k, v) in attributes {
+      var key = k
+      var prefix = ""
+      match namespace {
+        SvgSpace => { key = svg_attribute(k) }
+        MathSpace => if k == "definitionurl" { key = "definitionURL" }
+        _ => ()
+      }
+      if [
+        "xlink:actuate",
+        "xlink:arcrole",
+        "xlink:href",
+        "xlink:role",
+        "xlink:show",
+        "xlink:title",
+        "xlink:type",
+      ].contains(
+        k,
+      ) {
+        prefix = "xlink"
+        key = k.slice(6, k.len())
+      } else if k == "xml:lang" or k == "xml:space" {
+        prefix = "xml"
+        key = k.slice(4, k.len())
+      } else if k == "xmlns:xlink" {
+        prefix = "xmlns"
+        key = "xlink"
+      }
+      adjusted.push(HtmlAttribute(prefix: prefix, name: key, value: v))
+    }
+    let _ = self.insert_element(name, attributes: adjusted, namespace: namespace)
+    if self_closing { self.pop() }
+  }
+
+  // Leaves svg or math for the element that was open around it.
+  fn break_out(inout self) {
+    while self.open.len() > 1 {
+      let id = self.current()
+      let node = self.doc.nodes[id]
+      let math_text = match node.namespace {
+        MathSpace => ["mi", "mo", "mn", "ms", "mtext"].contains(node.name)
+        _ => false
+      }
+      if self.is_html_space(id) or math_text or is_html_point(node) { break }
+      self.pop()
+    }
+  }
+
+  fn in_foreign(inout self, token: HtmlToken) -> Option[HtmlToken] {
+    match token {
+      TNull => self.insert_text(String.from_codes([65533]))
+      TText(data: d) => {
+        self.insert_text(d)
+        if self.frameset_ok and split_space(d).1 != "" { self.frameset_ok = false }
+      }
+      TComment(data: _) => self.comment(token)
+      TInstruction(target: _, data: _) => self.comment(token)
+      TStart(name: n, attributes: a, self_closing: s) => {
+        if breaks_out(n) or n == "font" and a.any(
+          fn(p) => p.0 == "color" or p.0 == "face" or p.0 == "size",
+        ) {
+          self.break_out()
+          return self.in_mode(self.mode, token: token)
+        }
+        let namespace = self.doc.nodes[self.adjusted()].namespace
+        let name = match namespace {
+          SvgSpace => svg_tag(n)
+          _ => n
+        }
+        self.foreign_element(name, attributes: a, namespace: namespace, self_closing: s)
+      }
+      TEnd(name: n) => {
+        if n == "br" or n == "p" {
+          self.break_out()
+          return self.in_mode(self.mode, token: token)
+        }
+        // svg writes some of its names with capitals.
+        let written = svg_tag(n)
+        var i = self.open.len() - 1
+        while i > 0 {
+          let id = self.open[i]
+          let name = self.doc.nodes[id].name
+          if name == n or name == written and not self.is_html_space(id) {
+            while self.open.len() > i {
+              self.pop()
+            }
+            return None
+          }
+          i -= 1
+          if self.is_html_space(self.open[i]) { return self.in_mode(self.mode, token: token) }
+        }
+      }
+      _ => ()
+    }
+    None
+  }
+}
+
+// Whether HTML is read inside this element of svg or math.
+fn is_html_point(node: HtmlNode) -> Bool = match node.namespace {
+  SvgSpace => node.name == "foreignObject" or node.name == "desc" or node.name == "title"
+  MathSpace => node.name == "annotation-xml" and node.attributes.any(
+    fn(a) => a.name == "encoding" and (ascii_lower(a.value) == "text/html" or ascii_lower(a.value) == "application/xhtml+xml"),
+  )
+  HtmlSpace => false
+}

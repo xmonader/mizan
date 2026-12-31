@@ -1,0 +1,48 @@
+// The tests of pkg/html: `mizan pkg lock pkg/html/tests && cd pkg/html/tests && mizan run .`.
+//
+// MIZAN_HTML_SHOW=<n> prints the first n cases of the tree construction tests that fail.
+module main
+
+import wpt.{cases, result}
+import std.path.{Path}
+import basics.{run as run_basics}
+
+fn main(sys: System) -> Unit {
+  let show = Int.parse(sys.env.get("MIZAN_HTML_SHOW").or("0")).or(0)
+  var shown = 0
+  var passed = 0
+  var failed = 0
+  let files = match sys.fs.list_dir(Path.from("./wpt")) {
+    Ok(f) => f
+    Err(e) => {
+      sys.out.print_line("no wpt folder: ${e}")
+      return
+    }
+  }
+  for file in files {
+    // The `scripted_` files are about what running scripts does to the tree.
+    if not file.ends_with(".dat") or file.starts_with("scripted_") { continue }
+    let text = sys.fs.read_text(Path.from("./wpt/" + file)).or("")
+    for c in cases(text) {
+      for scripting in [true, false] {
+        if c.scripting == "on" and not scripting { continue }
+        if c.scripting == "off" and scripting { continue }
+        let got = result(c, scripting: scripting)
+        if got == c.expected {
+          passed += 1
+        } else {
+          failed += 1
+          if shown < show {
+            shown += 1
+            sys.out.print_line(
+              "=== ${file} (${c.context}) scripting ${scripting}\n${c.data}\n--- want\n${c.expected}\n--- got\n${got}",
+            )
+          }
+        }
+      }
+    }
+  }
+  sys.out.print_line("tree construction: ${passed} pass, ${failed} fail")
+  if failed > 0 or passed < 3000 { sys.out.print_line("FAIL tree construction") }
+  run_basics(sys.out)
+}

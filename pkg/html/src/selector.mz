@@ -1,0 +1,444 @@
+// CSS selectors for the common cases: types, `*`, `#id`, `.class`, attributes, the combinators
+// (space, `>`, `+`, `~`), lists with `,`, `:root`, `:empty`, `:not(...)` and the `-child` and
+// `-of-type` pseudo-classes, with `an+b`.
+module selector
+
+import dom.{HtmlDocument, HtmlKind, HtmlNode}
+import tokenizer.{ascii_lower, is_space}
+
+pub record SelectorError {
+  pub message: String
+  // The character of the selector where it was found.
+  pub at: Int
+}
+
+pub enum Simple {
+  SelectType(name: String)
+  SelectId(id: String)
+  SelectClass(name: String)
+  SelectAttribute(name: String, how: String, value: String, any_case: Bool)
+  SelectNth(a: Int, b: Int, from_end: Bool, of_type: Bool)
+  SelectEmpty
+  SelectRoot
+  SelectNot(any: List[List[Simple]])
+}
+
+pub record Compound {
+  // How it relates to the one before: " ", ">", "+" or "~"; "" for the first.
+  combinator: String
+  all: List[Simple]
+}
+
+record Reader {
+  cs: List[Int]
+  pos: Int
+  depth: Int
+}
+
+fn is_name_code(c: Int) -> Bool = c >= 97 and c <= 122 or c >= 65 and c <= 90 or c >= 48 and c <= 57 or c == 45 or c == 95 or c >= 128
+
+fn hex_value(c: Int) -> Int = if c >= 48 and c <= 57 {
+  c - 48
+} else if c >= 97 and c <= 102 {
+  c - 87
+} else if c >= 65 and c <= 70 {
+  c - 55
+} else {
+  -1
+}
+
+impl Reader {
+  fn peek(self) -> Int = if self.pos < self.cs.len() { self.cs[self.pos] } else { -1 }
+
+  fn fail(self, message: String) -> SelectorError = SelectorError(message: message, at: self.pos)
+
+  fn space(inout self) -> Bool {
+    var any = false
+    while is_space(self.peek()) {
+      self.pos += 1
+      any = true
+    }
+    any
+  }
+
+  fn eat(inout self, c: String) -> Bool {
+    if self.peek() != c.codes()[0] { return false }
+    self.pos += 1
+    true
+  }
+
+  // The character a `\` stands for, after it.
+  fn escape(inout self) -> Int {
+    var n = 0
+    var digits = 0
+    while digits < 6 and hex_value(self.peek()) >= 0 {
+      n = n * 16 + hex_value(self.peek())
+      self.pos += 1
+      digits += 1
+    }
+    if digits > 0 {
+      if is_space(self.peek()) { self.pos += 1 }
+      if n == 0 or n > 1114111 or n >= 55296 and n <= 57343 { return 65533 }
+      return n
+    }
+    let c = self.peek()
+    if c < 0 { return 65533 }
+    self.pos += 1
+    c
+  }
+
+  fn name(inout self) -> Result[String, SelectorError] {
+    var out: List[Int] = []
+    while true {
+      let c = self.peek()
+      if c == 92 {
+        self.pos += 1
+        out.push(self.escape())
+      } else if is_name_code(c) {
+        out.push(c)
+        self.pos += 1
+      } else {
+        break
+      }
+    }
+    if out.is_empty() { return Err(self.fail("a name is expected")) }
+    Ok(String.from_codes(out))
+  }
+
+  fn value(inout self) -> Result[String, SelectorError] {
+    let quote = self.peek()
+    if quote != 34 and quote != 39 { return self.name() }
+    self.pos += 1
+    var out: List[Int] = []
+    while true {
+      let c = self.peek()
+      if c < 0 { return Err(self.fail("the string does not end")) }
+      self.pos += 1
+      if c == quote { break }
+      if c == 92 { out.push(self.escape()) } else { out.push(c) }
+    }
+    Ok(String.from_codes(out))
+  }
+
+  // After `[`.
+  fn attribute(inout self) -> Result[Simple, SelectorError] {
+    let _ = self.space()
+    let name = ascii_lower(self.name()?)
+    let _ = self.space()
+    if self.eat("]") { return Ok(SelectAttribute(name: name, how: "", value: "", any_case: false)) }
+    var how = ""
+    for op in ["~", "|", "^", "$", "*"] {
+      if self.eat(op) { how = op }
+    }
+    if not self.eat("=") { return Err(self.fail("`=` or `]` is expected")) }
+    how = how + "="
+    let _ = self.space()
+    let value = self.value()?
+    let _ = self.space()
+    var any_case = false
+    if self.eat("i") or self.eat("I") {
+      any_case = true
+      let _ = self.space()
+    }
+    if not self.eat("]") { return Err(self.fail("`]` is expected")) }
+    Ok(SelectAttribute(name: name, how: how, value: value, any_case: any_case))
+  }
+
+  fn number(inout self) -> Option[Int] {
+    var n = 0
+    var digits = 0
+    while self.peek() >= 48 and self.peek() <= 57 {
+      if n < 1000000000 { n = n * 10 + self.peek() - 48 }
+      self.pos += 1
+      digits += 1
+    }
+    if digits == 0 { None } else { Some(n) }
+  }
+
+  // `odd`, `even`, `b` or `an+b`.
+  fn position(inout self) -> Result[(Int, Int), SelectorError] {
+    let _ = self.space()
+    if self.peek() == 111 or self.peek() == 101 {
+      let word = ascii_lower(self.name()?)
+      if word == "odd" { return Ok((2, 1)) }
+      if word == "even" { return Ok((2, 0)) }
+      return Err(self.fail("`odd`, `even` or `an+b` is expected"))
+    }
+    var sign = 1
+    if self.eat("-") { sign = -1 } else { let _ = self.eat("+") }
+    let first = self.number()
+    if not (self.eat("n") or self.eat("N")) {
+      match first {
+        Some(b) => return Ok((0, sign * b))
+        None => return Err(self.fail("a number is expected"))
+      }
+    }
+    let a = sign * first.or(1)
+    let _ = self.space()
+    var b = 0
+    let plus = self.eat("+")
+    if plus or self.eat("-") {
+      let _ = self.space()
+      match self.number() {
+        Some(n) => { b = if plus { n } else { 0 - n } }
+        None => return Err(self.fail("a number is expected"))
+      }
+    }
+    Ok((a, b))
+  }
+
+  // After `:`.
+  fn pseudo(inout self, inout out: List[Simple]) -> Result[Unit, SelectorError] {
+    let name = ascii_lower(self.name()?)
+    let of_type = name.ends_with("-of-type")
+    let from_end = name.contains("last")
+    match name {
+      "root" => out.push(SelectRoot)
+      "empty" => out.push(SelectEmpty)
+      "first-child" => out.push(SelectNth(a: 0, b: 1, from_end: false, of_type: false))
+      "first-of-type" => out.push(SelectNth(a: 0, b: 1, from_end: false, of_type: true))
+      "last-child" => out.push(SelectNth(a: 0, b: 1, from_end: true, of_type: false))
+      "last-of-type" => out.push(SelectNth(a: 0, b: 1, from_end: true, of_type: true))
+      "only-child" => {
+        out.push(SelectNth(a: 0, b: 1, from_end: false, of_type: false))
+        out.push(SelectNth(a: 0, b: 1, from_end: true, of_type: false))
+      }
+      "only-of-type" => {
+        out.push(SelectNth(a: 0, b: 1, from_end: false, of_type: true))
+        out.push(SelectNth(a: 0, b: 1, from_end: true, of_type: true))
+      }
+      "nth-child" | "nth-of-type" | "nth-last-child" | "nth-last-of-type" => {
+        if not self.eat("(") { return Err(self.fail("`(` is expected")) }
+        let (a, b) = self.position()?
+        let _ = self.space()
+        if not self.eat(")") { return Err(self.fail("`)` is expected")) }
+        out.push(SelectNth(a: a, b: b, from_end: from_end, of_type: of_type))
+      }
+      "not" => {
+        if not self.eat("(") { return Err(self.fail("`(` is expected")) }
+        self.depth += 1
+        if self.depth > 8 { return Err(self.fail("`:not` nested too deep")) }
+        var any: List[List[Simple]] = []
+        while true {
+          let _ = self.space()
+          any.push(self.compound()?)
+          let _ = self.space()
+          if not self.eat(",") { break }
+        }
+        self.depth -= 1
+        if not self.eat(")") { return Err(self.fail("`)` is expected")) }
+        out.push(SelectNot(any: any))
+      }
+      _ => return Err(self.fail("unknown pseudo-class `:${name}`"))
+    }
+    Ok(())
+  }
+
+  fn compound(inout self) -> Result[List[Simple], SelectorError] {
+    var out: List[Simple] = []
+    var any = false
+    if self.eat("*") {
+      any = true
+    } else if is_name_code(self.peek()) or self.peek() == 92 {
+      out.push(SelectType(name: ascii_lower(self.name()?)))
+    }
+    while true {
+      if self.eat("#") {
+        out.push(SelectId(id: self.name()?))
+      } else if self.eat(".") {
+        out.push(SelectClass(name: self.name()?))
+      } else if self.eat("[") {
+        out.push(self.attribute()?)
+      } else if self.eat(":") {
+        self.pseudo(inout out)?
+      } else {
+        break
+      }
+    }
+    if out.is_empty() and not any { return Err(self.fail("a selector is expected")) }
+    Ok(out)
+  }
+
+  // One selector of the list.
+  fn chain(inout self) -> Result[List[Compound], SelectorError] {
+    let _ = self.space()
+    var out: List[Compound] = [Compound(combinator: "", all: self.compound()?)]
+    while true {
+      let spaced = self.space()
+      let c = self.peek()
+      if c < 0 or c == 44 { break }
+      var how = " "
+      if c == 62 or c == 43 or c == 126 {
+        how = String.from_codes([c])
+        self.pos += 1
+        let _ = self.space()
+      } else if not spaced {
+        return Err(self.fail("unexpected `${String.from_codes([c])}`"))
+      }
+      if out.len() >= 60 { return Err(self.fail("more than 60 parts")) }
+      out.push(Compound(combinator: how, all: self.compound()?))
+    }
+    Ok(out)
+  }
+}
+
+fn parse_selector(text: String) -> Result[List[List[Compound]], SelectorError] {
+  var r = Reader(cs: text.codes(), pos: 0, depth: 0)
+  var out: List[List[Compound]] = []
+  while true {
+    out.push(r.chain()?)
+    if not r.eat(",") { break }
+  }
+  Ok(out)
+}
+
+// Where an element stands among the elements beside it.
+record Spot {
+  index: Int
+  count: Int
+  type_index: Int
+  type_count: Int
+}
+
+// Whether `n` is `a*k + b` for some `k` of 0 or more.
+fn counts(n: Int, a: Int, b: Int) -> Bool {
+  if a == 0 { return n == b }
+  (n - b) % a == 0 and (n - b) / a >= 0
+}
+
+fn words_of(s: String) -> List[String] = s.replace("\n", " ").replace("\t", " ").replace("\r", " ").split(
+  " ",
+).filter(
+  fn(w) => w != "",
+)
+
+fn attribute_matches(value: String, how: String, want: String) -> Bool = match how {
+  "" => true
+  "=" => value == want
+  "~=" => words_of(value).contains(want)
+  "|=" => value == want or value.starts_with(want + "-")
+  "^=" => want != "" and value.starts_with(want)
+  "$=" => want != "" and value.ends_with(want)
+  _ => want != "" and value.contains(want)
+}
+
+fn matches_all(doc: HtmlDocument, id: Int, spot: Spot, all: List[Simple]) -> Bool = all.all(
+  fn(s) => matches_one(doc, id: id, spot: spot, simple: s),
+)
+
+fn matches_one(doc: HtmlDocument, id: Int, spot: Spot, simple: Simple) -> Bool {
+  let node = doc.nodes[id]
+  match simple {
+    SelectType(name: n) => ascii_lower(node.name) == n
+    SelectId(id: want) => doc.attribute(id, name: "id") == Some(want)
+    SelectClass(name: c) => match doc.attribute(id, name: "class") {
+      Some(v) => words_of(v).contains(c)
+      None => false
+    }
+    SelectAttribute(name: n, how: how, value: want, any_case: any_case) => {
+      for a in node.attributes {
+        if ascii_lower(a.name) != n or a.prefix != "" { continue }
+        if any_case {
+          return attribute_matches(ascii_lower(a.value), how: how, want: ascii_lower(want))
+        }
+        return attribute_matches(a.value, how: how, want: want)
+      }
+      false
+    }
+    SelectNth(a: a, b: b, from_end: from_end, of_type: of_type) => {
+      let index = if of_type { spot.type_index } else { spot.index }
+      let count = if of_type { spot.type_count } else { spot.count }
+      counts(if from_end { count + 1 - index } else { index }, a: a, b: b)
+    }
+    SelectEmpty => node.children.all(
+      fn(c) => match doc.nodes[c].kind {
+        HtmlElementNode => false
+        HtmlTextNode => false
+        _ => true
+      },
+    )
+    SelectRoot => node.parent == 0
+    SelectNot(any: any) => not any.any(fn(all) => matches_all(doc, id: id, spot: spot, all: all))
+  }
+}
+
+// A node whose children are to be looked at, with what it and those above it match.
+record Frame {
+  id: Int
+  mine: Int
+  above: Int
+}
+
+// Adds to `found` the elements that match, in one walk of the tree. Bit k of a number here says
+// that an element matches the first k + 1 parts of the selector.
+fn walk(doc: HtmlDocument, parts: List[Compound], inout found: Set[Int]) {
+  var todo: List[Frame] = [Frame(id: 0, mine: 0, above: 0)]
+  while true {
+    let frame = match todo.pop() {
+      Some(f) => f
+      None => break
+    }
+    let elements = doc.nodes[frame.id].children.filter(fn(c) => doc.is_element(c))
+    var totals: Map[String, Int] = Map.empty()
+    for e in elements {
+      totals[doc.nodes[e].name] = totals.get(doc.nodes[e].name).or(0) + 1
+    }
+    var seen: Map[String, Int] = Map.empty()
+    var before = 0
+    var earlier = 0
+    var index = 0
+    for e in elements {
+      let name = doc.nodes[e].name
+      seen[name] = seen.get(name).or(0) + 1
+      index += 1
+      let spot = Spot(
+        index: index,
+        count: elements.len(),
+        type_index: seen.get(name).or(0),
+        type_count: totals.get(name).or(0),
+      )
+      var mine = 0
+      for k in 0..<parts.len() {
+        let part = parts[k]
+        let from = match part.combinator {
+          ">" => frame.mine
+          " " => frame.above.bit_or(frame.mine)
+          "+" => before
+          "~" => earlier
+          _ => -1
+        }
+        if k > 0 and from.shift_right(k - 1).bit_and(1) == 0 { continue }
+        if matches_all(doc, id: e, spot: spot, all: part.all) {
+          mine = mine.bit_or(1.shift_left(k))
+        }
+      }
+      if mine.shift_right(parts.len() - 1).bit_and(1) == 1 { let _ = found.insert(e) }
+      todo.push(Frame(id: e, mine: mine, above: frame.above.bit_or(frame.mine)))
+      before = mine
+      earlier = earlier.bit_or(mine)
+    }
+  }
+}
+
+impl HtmlDocument {
+  // The elements that match the selector, in document order. The contents of templates are
+  // not looked at.
+  pub fn select(self, selector: String) -> Result[List[Int], SelectorError] = self.select_within(
+    0,
+    selector: selector,
+  )
+
+  // Of those, the ones below `id`.
+  pub fn select_within(self, id: Int, selector: String) -> Result[List[Int], SelectorError] {
+    let list = parse_selector(selector)?
+    var found: Set[Int] = Set.empty()
+    for parts in list {
+      walk(self, parts: parts, found: inout found)
+    }
+    Ok(self.descendants(id).filter(fn(n) => found.contains(n)))
+  }
+
+  pub fn select_first(self, selector: String) -> Result[Option[Int], SelectorError] = Ok(
+    self.select(selector)?.first(),
+  )
+}

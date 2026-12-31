@@ -1,0 +1,140 @@
+// Writing a tree as HTML, as browsers do for `innerHTML`.
+module serialize
+
+import dom.{HtmlDocument, HtmlKind, Namespace}
+
+// Elements that have no content and no end tag.
+pub const VOID_ELEMENTS: Set[String] = Set.from(
+  [
+    "area",
+    "base",
+    "basefont",
+    "bgsound",
+    "br",
+    "col",
+    "embed",
+    "frame",
+    "hr",
+    "img",
+    "input",
+    "keygen",
+    "link",
+    "meta",
+    "param",
+    "source",
+    "track",
+    "wbr",
+  ],
+)
+
+// Elements whose text is written as it is.
+const RAW_ELEMENTS: Set[String] = Set.from(
+  ["style", "script", "xmp", "iframe", "noembed", "noframes", "noscript", "plaintext"],
+)
+
+// Text as it stands between tags.
+pub fn escape_text(s: String) -> String = s.replace("&", "&amp;").replace("<", "&lt;").replace(
+  ">",
+  "&gt;",
+).replace(
+  String.from_codes([160]),
+  "&nbsp;",
+).replace(
+  "\r",
+  "&#13;",
+)
+
+// Text as it stands between the double quotes of an attribute.
+pub fn escape_attribute(s: String) -> String = escape_text(s).replace("\"", "&quot;")
+
+pub enum Step {
+  Write(id: Int)
+  Close(text: String)
+}
+
+impl HtmlDocument {
+  // The whole document.
+  pub fn to_html(self) -> String = self.inner_html(0)
+
+  // The content of `id`.
+  pub fn inner_html(self, id: Int) -> String {
+    var todo: List[Step] = []
+    self.push_children(id, todo: inout todo)
+    self.write(inout todo)
+  }
+
+  // `id` with its tags and content.
+  pub fn outer_html(self, id: Int) -> String {
+    var todo: List[Step] = [Write(id: id)]
+    self.write(inout todo)
+  }
+
+  fn push_children(self, id: Int, inout todo: List[Step]) {
+    let children = self.nodes[id].children
+    var i = children.len() - 1
+    while i >= 0 {
+      todo.push(Write(id: children[i]))
+      i -= 1
+    }
+  }
+
+  // Whether text in `parent` is written as it is.
+  fn holds_raw_text(self, parent: Int) -> Bool {
+    if parent < 0 { return false }
+    let node = self.nodes[parent]
+    match node.namespace {
+      HtmlSpace => RAW_ELEMENTS.contains(node.name)
+      _ => false
+    }
+  }
+
+  fn write(self, inout todo: List[Step]) -> String {
+    var out: List[String] = []
+    while true {
+      let step = match todo.pop() {
+        Some(s) => s
+        None => break
+      }
+      let id = match step {
+        Close(text: t) => {
+          out.push(t)
+          continue
+        }
+        Write(id: i) => i
+      }
+      let node = self.nodes[id]
+      match node.kind {
+        HtmlRoot => self.push_children(id, todo: inout todo)
+        HtmlFragmentNode => self.push_children(id, todo: inout todo)
+        HtmlDoctypeNode => out.push("<!DOCTYPE ${node.name}>")
+        HtmlCommentNode => out.push("<!--${node.data}-->")
+        HtmlInstructionNode => out.push("<?${node.name} ${node.data}?>")
+        HtmlTextNode => out.push(
+          if self.holds_raw_text(node.parent) { node.data } else { escape_text(node.data) },
+        )
+        HtmlElementNode => {
+          out.push("<${node.name}")
+          for a in node.attributes {
+            let name = if a.prefix == "" { a.name } else { "${a.prefix}:${a.name}" }
+            out.push(" ${name}=\"${escape_attribute(a.value)}\"")
+          }
+          out.push(">")
+          let html = match node.namespace {
+            HtmlSpace => true
+            _ => false
+          }
+          if html and VOID_ELEMENTS.contains(node.name) { continue }
+          // A line feed at the start of these is dropped when read, so one is added.
+          if html and (node.name == "pre" or node.name == "textarea" or node.name == "listing") and not node.children.is_empty() and self.nodes[node.children[0]].data.starts_with(
+            "\n",
+          ) {
+            out.push("\n")
+          }
+          todo.push(Close(text: "</${node.name}>"))
+          self.push_children(id, todo: inout todo)
+        }
+      }
+    }
+    out.join("")
+  }
+}

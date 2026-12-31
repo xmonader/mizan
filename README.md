@@ -589,6 +589,7 @@ Each folder of [pkg/](pkg) is a package (a project with `mizan.toml`) that a pro
 | [jwt](pkg/jwt) | JSON Web Tokens (RFC 7519, RFC 7515 compact form): HS256 and HS512 are signed and verified; RS256, ES256 and EdDSA are verified only |
 | [kv](pkg/kv) | An embedded, transactional, ordered key-value store in one file, written in Mizan |
 | [magic](pkg/magic) | File type detection with libmagic, the library behind the `file` command (Linux only) |
+| [html](pkg/html) | HTML as browsers read it, and CSS selectors |
 | [markdown](pkg/markdown) | CommonMark to HTML, with tables, strikethrough and task lists |
 | [metrics](pkg/metrics) | Counters, gauges and histograms with labels, in the Prometheus text format |
 | [oauth](pkg/oauth) | An OAuth 2.0 and OpenID Connect client: authorization code with PKCE, client credentials, refresh and ID tokens |
