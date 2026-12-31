@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- `pkg/http2`: HTTP/2 servers and clients, over TLS by ALPN or in clear text, with streams that run
+  at once, flow control, trailers, graceful stop and limits against the known attacks.
 - For full-screen terminal programs: `In.ready(within)`, `Out.height()`, and `Out.set_screen`, which
   restores the terminal at exit, panic, signals and stop. Raw mode is now also undone when a signal
   ends the program.
