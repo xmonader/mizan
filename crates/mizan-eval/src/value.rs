@@ -29,7 +29,7 @@ pub enum Value<'a> {
     Bytes(Rc<Vec<u8>>),
     List(Rc<Vec<Value<'a>>>),
     Map(Rc<BTreeMap<Key<'a>, Value<'a>>>),
-    Tuple(Rc<Vec<Value<'a>>>),
+    Tuple(Rc<[Value<'a>]>),
     Record(Rc<Rec<'a>>),
     Variant(Rc<Var<'a>>),
     /// Half-open integer range `lo..<hi`.
@@ -69,7 +69,46 @@ pub struct Var<'a> {
     pub idx: usize,
     pub enum_name: &'a str,
     pub name: &'a str,
-    pub fields: Vec<(&'a str, Value<'a>)>,
+    pub fields: Fields<'a>,
+}
+
+/// The fields of a variant. One field, as in `Some`, `Ok` and `Err`, needs no allocation.
+#[derive(Clone)]
+pub enum Fields<'a> {
+    One([(&'a str, Value<'a>); 1]),
+    Many(Vec<(&'a str, Value<'a>)>),
+}
+
+impl<'a> From<Vec<(&'a str, Value<'a>)>> for Fields<'a> {
+    fn from(v: Vec<(&'a str, Value<'a>)>) -> Self {
+        <[_; 1]>::try_from(v).map_or_else(Fields::Many, Fields::One)
+    }
+}
+
+impl<'a> From<[(&'a str, Value<'a>); 1]> for Fields<'a> {
+    fn from(v: [(&'a str, Value<'a>); 1]) -> Self {
+        Fields::One(v)
+    }
+}
+
+impl<'a> std::ops::Deref for Fields<'a> {
+    type Target = [(&'a str, Value<'a>)];
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Fields::One(f) => f,
+            Fields::Many(f) => f,
+        }
+    }
+}
+
+impl std::ops::DerefMut for Fields<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Fields::One(f) => f,
+            Fields::Many(f) => f,
+        }
+    }
 }
 
 /// A function value. It keeps the program that its code is part of.
@@ -265,7 +304,8 @@ pub fn cmp_values<'a>(a: &Value<'a>, b: &Value<'a>) -> Ordering {
         (Value::Bytes(x), Value::Bytes(y)) => x.cmp(y),
         (Value::Duration(x), Value::Duration(y)) => x.cmp(y),
         (Value::Range(a1, b1), Value::Range(a2, b2)) => (a1, b1).cmp(&(a2, b2)),
-        (Value::Tuple(x), Value::Tuple(y)) | (Value::List(x), Value::List(y)) => cmp_seq(x.iter(), y.iter()),
+        (Value::Tuple(x), Value::Tuple(y)) => cmp_seq(x.iter(), y.iter()),
+        (Value::List(x), Value::List(y)) => cmp_seq(x.iter(), y.iter()),
         (Value::Map(x), Value::Map(y)) => {
             let xs: Vec<Value> = x.iter().flat_map(|(k, v)| [k.0.clone(), v.clone()]).collect();
             let ys: Vec<Value> = y.iter().flat_map(|(k, v)| [k.0.clone(), v.clone()]).collect();
@@ -285,12 +325,15 @@ pub fn cmp_values<'a>(a: &Value<'a>, b: &Value<'a>) -> Ordering {
 }
 
 /// Structural equality (IEEE equality for floats).
+fn same_seq<'a>(x: &[Value<'a>], y: &[Value<'a>]) -> bool {
+    x.len() == y.len() && x.iter().zip(y).all(|(p, q)| values_eq(p, q))
+}
+
 pub fn values_eq<'a>(a: &Value<'a>, b: &Value<'a>) -> bool {
     match (a, b) {
         (Value::Float(x), Value::Float(y)) => x == y,
-        (Value::Tuple(x), Value::Tuple(y)) | (Value::List(x), Value::List(y)) => {
-            x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| values_eq(p, q))
-        }
+        (Value::Tuple(x), Value::Tuple(y)) => same_seq(x, y),
+        (Value::List(x), Value::List(y)) => same_seq(x, y),
         (Value::Map(x), Value::Map(y)) => {
             x.len() == y.len() && x.iter().zip(y.iter()).all(|((k1, v1), (k2, v2))| cmp_values(&k1.0, &k2.0) == Ordering::Equal && values_eq(v1, v2))
         }
@@ -425,24 +468,24 @@ pub fn show(v: &Value, top: bool) -> String {
     }
 }
 
-pub fn variant<'a>(enum_name: &'a str, name: &'a str, fields: Vec<(&'a str, Value<'a>)>) -> Value<'a> {
+pub fn variant<'a>(enum_name: &'a str, name: &'a str, fields: impl Into<Fields<'a>>) -> Value<'a> {
     variant_at(enum_name, name, usize::from(matches!(name, "Some" | "Ok")), fields)
 }
 /// A variant declared at position `idx` of its enum.
-pub fn variant_at<'a>(enum_name: &'a str, name: &'a str, idx: usize, fields: Vec<(&'a str, Value<'a>)>) -> Value<'a> {
-    Value::Variant(Rc::new(Var { idx, enum_name, name, fields }))
+pub fn variant_at<'a>(enum_name: &'a str, name: &'a str, idx: usize, fields: impl Into<Fields<'a>>) -> Value<'a> {
+    Value::Variant(Rc::new(Var { idx, enum_name, name, fields: fields.into() }))
 }
 pub fn some(v: Value) -> Value {
-    variant("Option", "Some", vec![("value", v)])
+    variant("Option", "Some", [("value", v)])
 }
 pub fn none<'a>() -> Value<'a> {
-    variant("Option", "None", vec![])
+    variant("Option", "None", Vec::new())
 }
 pub fn ok(v: Value) -> Value {
-    variant("Result", "Ok", vec![("value", v)])
+    variant("Result", "Ok", [("value", v)])
 }
 pub fn err(v: Value) -> Value {
-    variant("Result", "Err", vec![("error", v)])
+    variant("Result", "Err", [("error", v)])
 }
 pub fn string<'a>(s: impl Into<Text>) -> Value<'a> {
     Value::Str(s.into())

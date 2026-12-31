@@ -195,6 +195,7 @@ pub struct Interp<'a> {
     /// Values of the constants used so far, by the address of their function, shared by the tasks
     /// of the program.
     consts: Rc<RefCell<HashMap<usize, Value<'a>>>>,
+    made: Made<'a>,
     /// The `order_key` of each type that was compared, if it has one.
     order_fns: HashMap<&'a str, Option<Ref<Inst<'a>>>>,
     depth: usize,
@@ -216,6 +217,45 @@ pub struct Interp<'a> {
     lane: Option<Box<Lane>>,
     /// The names of methods' types and modules, by declaration, for the profile.
     owners: Arc<HashMap<usize, Owner>>,
+}
+
+/// Values that literals and variants without fields gave before, so that a loop does not build them
+/// anew. Each has one place, by the address of its text in the source or of its enum's name, and
+/// takes it from whatever was there.
+#[derive(Default)]
+struct Made<'a> {
+    texts: Vec<Option<(&'a str, Value<'a>)>>,
+    units: Vec<Option<Value<'a>>>,
+}
+
+impl<'a> Made<'a> {
+    const PLACES: usize = 256;
+
+    fn place(s: &str, i: usize) -> usize {
+        let a = s.as_ptr() as usize;
+        (a ^ (a >> 8) ^ s.len()).wrapping_add(i) % Self::PLACES
+    }
+
+    fn text(&self, s: &str) -> Option<&Value<'a>> {
+        self.texts.get(Self::place(s, 0))?.as_ref().filter(|(t, _)| std::ptr::eq(*t, s)).map(|(_, v)| v)
+    }
+
+    #[cold]
+    fn keep_text(&mut self, s: &'a str, v: Value<'a>) {
+        self.texts.resize(Self::PLACES, None);
+        self.texts[Self::place(s, 0)] = Some((s, v));
+    }
+
+    fn unit(&self, r: &VariantRef<'a>) -> Option<&Value<'a>> {
+        let v = self.units.get(Self::place(r.enum_name, r.idx))?.as_ref()?;
+        matches!(v, Value::Variant(x) if std::ptr::eq(x.enum_name, r.enum_name) && x.idx == r.idx && same(x.name, r.name)).then_some(v)
+    }
+
+    #[cold]
+    fn keep_unit(&mut self, r: &VariantRef<'a>, v: Value<'a>) {
+        self.units.resize(Self::PLACES, None);
+        self.units[Self::place(r.enum_name, r.idx)] = Some(v);
+    }
 }
 
 #[path = "lower.rs"]
@@ -329,10 +369,10 @@ fn deep<'a>(v: &Value<'a>) -> Value<'a> {
         Value::Str(s) => string(&**s),
         Value::Bytes(b) => Value::Bytes(Rc::new((**b).clone())),
         Value::List(l) => Value::List(Rc::new(l.iter().map(deep).collect())),
-        Value::Tuple(l) => Value::Tuple(Rc::new(l.iter().map(deep).collect())),
+        Value::Tuple(l) => Value::Tuple(l.iter().map(deep).collect()),
         Value::Map(m) => Value::Map(Rc::new(m.iter().map(|(k, x)| (Key(deep(&k.0), k.1.as_ref().map(|f| Box::new(deep(f)))), deep(x))).collect())),
         Value::Record(r) => Value::Record(Rc::new(Rec { name: r.name, fields: fields(&r.fields) })),
-        Value::Variant(x) => Value::Variant(Rc::new(Var { idx: x.idx, enum_name: x.enum_name, name: x.name, fields: fields(&x.fields) })),
+        Value::Variant(x) => Value::Variant(Rc::new(Var { idx: x.idx, enum_name: x.enum_name, name: x.name, fields: fields(&x.fields).into() })),
         Value::Args(a) => Value::Args(Rc::new((**a).clone())),
         Value::ActorInit(n) => Value::ActorInit(n),
         Value::Dyn(d) => Value::Dyn(Rc::new(DynVal { ty: d.ty.clone(), val: deep(&d.val) })),
@@ -480,6 +520,7 @@ impl<'a> Interp<'a> {
             owned: Vec::new(),
             passing: Value::Unit,
             consts: Default::default(),
+            made: Made::default(),
             order_fns: HashMap::new(),
             depth: 0,
             handler_depth: 0,
@@ -1089,6 +1130,10 @@ impl<'a> Interp<'a> {
 
     #[inline(never)]
     fn make_variant(&mut self, m: &Make<'a>) -> R<Value<'a>> {
+        if let ([name], [(_, x)]) = (&*m.names, &*m.args) {
+            let v = self.eval(x)?;
+            return Ok(variant_at(m.enum_name, m.name, m.idx, [(*name, v)]));
+        }
         let fields = self.make(m)?;
         Ok(variant_at(m.enum_name, m.name, m.idx, fields))
     }
@@ -1103,7 +1148,7 @@ impl<'a> Interp<'a> {
         }
         Ok(match v {
             Value::List(l) => Value::List(Rc::new(l.iter().map(|x| self.order_form(x, span)).collect::<R<_>>()?)),
-            Value::Tuple(l) => Value::Tuple(Rc::new(l.iter().map(|x| self.order_form(x, span)).collect::<R<_>>()?)),
+            Value::Tuple(l) => Value::Tuple(l.iter().map(|x| self.order_form(x, span)).collect::<R<_>>()?),
             Value::Map(m) => {
                 let mut out = Vec::with_capacity(m.len() * 2);
                 for (k, x) in m.iter() {
@@ -1127,7 +1172,7 @@ impl<'a> Interp<'a> {
                     return Ok(k);
                 }
                 let mut x = (**x).clone();
-                for f in &mut x.fields {
+                for f in x.fields.iter_mut() {
                     f.1 = self.order_form(&f.1, span)?;
                 }
                 Value::Variant(Rc::new(x))
@@ -1436,7 +1481,14 @@ impl<'a> Interp<'a> {
         match &n.op {
             Op::Sized(k, b) => Ok(Value::Sized(*k, *b)),
             Op::Float(f) => Ok(Value::Float(*f)),
-            Op::Str(s) => Ok(string(*s)),
+            Op::Str(s) => {
+                if let Some(v) = self.made.text(s) {
+                    return Ok(v.clone());
+                }
+                let v = string(*s);
+                self.made.keep_text(s, v.clone());
+                Ok(v)
+            }
             Op::Text(segs) => self.text(segs),
             Op::Move(i) => {
                 let at = self.base + *i as usize;
@@ -1460,9 +1512,19 @@ impl<'a> Interp<'a> {
                 };
                 Ok(Value::Func(Rc::new(Func { program: f.0.keep(), kind })))
             }
-            Op::UnitVariant(v) => Ok(variant_at(v.enum_name, v.name, v.idx, Vec::new())),
+            Op::UnitVariant(v) => {
+                if let Some(v) = self.made.unit(v) {
+                    return Ok(v.clone());
+                }
+                let made = variant_at(v.enum_name, v.name, v.idx, Vec::new());
+                self.made.keep_unit(v, made.clone());
+                Ok(made)
+            }
             Op::List(items) => Ok(Value::List(Rc::new(self.values(items)?))),
-            Op::Tuple(items) => Ok(Value::Tuple(Rc::new(self.values(items)?))),
+            Op::Tuple(items) => Ok(Value::Tuple(match &**items {
+                [a, b] => Rc::new([self.eval(a)?, self.eval(b)?]),
+                items => self.values(items)?.into(),
+            })),
             Op::Neg(x) => match self.eval(x)? {
                 Value::Int(n) => match n.checked_neg() {
                     Some(r) => Ok(Value::Int(r)),
@@ -1554,7 +1616,7 @@ impl<'a> Interp<'a> {
                     Value::Range(a, b) => (*a..*b).map(Value::Int).collect(),
                     Value::List(l) => l.to_vec(),
                     Value::Bytes(b) => b.iter().map(|x| Value::Int(i64::from(*x))).collect(),
-                    Value::Map(m) => m.iter().map(|(k, v)| Value::Tuple(Rc::new(vec![k.0.clone(), v.clone()]))).collect(),
+                    Value::Map(m) => m.iter().map(|(k, v)| Value::Tuple(Rc::new([k.0.clone(), v.clone()]))).collect(),
                     _ => Vec::new(),
                 };
                 for v in items {
@@ -1824,7 +1886,7 @@ impl<'a> Interp<'a> {
                 }
             }
             Value::Map(m) => {
-                let entries: Vec<Value<'a>> = m.iter().map(|(k, v)| Value::Tuple(Rc::new(vec![k.0.clone(), v.clone()]))).collect();
+                let entries: Vec<Value<'a>> = m.iter().map(|(k, v)| Value::Tuple(Rc::new([k.0.clone(), v.clone()]))).collect();
                 drop(m);
                 for v in entries {
                     if !self.round(pat, v, body)? {
@@ -2296,7 +2358,7 @@ impl<'a> Interp<'a> {
                 "is_empty" => Value::Bool(mp.is_empty()),
                 "get" => opt(mp.get(&self.key(a0, span)?).cloned()),
                 "contains_key" => Value::Bool(mp.contains_key(&self.key(a0, span)?)),
-                "entries" => Value::List(Rc::new(mp.iter().map(|(k, v)| Value::Tuple(Rc::new(vec![k.0.clone(), v.clone()]))).collect())),
+                "entries" => Value::List(Rc::new(mp.iter().map(|(k, v)| Value::Tuple(Rc::new([k.0.clone(), v.clone()]))).collect())),
                 "keys" => Value::List(Rc::new(mp.keys().map(|k| k.0.clone()).collect())),
                 "values" => Value::List(Rc::new(mp.values().cloned().collect())),
                 "fold" => {
@@ -2934,7 +2996,7 @@ impl<'a> Interp<'a> {
         let id = self.sched.chan_id();
         let chan = Rc::new(RefCell::new(Chan { id, cap: cap as usize, buf: VecDeque::new(), closed: false, origin: self.sm.location(span) }));
         let tx = Value::Sender(Rc::new(SenderTok { chan: chan.clone(), sched: self.sched.clone() }));
-        Ok(Value::Tuple(Rc::new(vec![tx, Value::Receiver(chan)])))
+        Ok(Value::Tuple(Rc::new([tx, Value::Receiver(chan)])))
     }
 
     fn chan_send(&mut self, c: &Rc<RefCell<Chan<'a>>>, v: Value<'a>, try_send: bool, span: Span) -> R<Value<'a>> {

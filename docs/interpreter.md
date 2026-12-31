@@ -29,6 +29,8 @@ Lowering settles what does not change while the program runs:
 - Assignments to a variable, a field or a list element, `push` and `pop`, and calls that lend whole
   variables do not build a place first, unless a record's invariant or a refinement has to be
   checked afterwards.
+- A variant with one field and a tuple are one allocation, and the text of a literal and a variant
+  without fields are made once.
 
 ## Why this design
 

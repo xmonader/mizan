@@ -277,7 +277,7 @@ pub fn call<'a>(d: &FnDecl, args: &[Value<'a>]) -> Result<Value<'a>, String> {
         Ok(match results.len() {
             0 => Value::Unit,
             1 => results.pop().unwrap_or(Value::Unit),
-            _ => Value::Tuple(std::rc::Rc::new(results)),
+            _ => Value::Tuple(results.into()),
         })
     }
 }

@@ -176,7 +176,7 @@ impl<'a> Interp<'a> {
         match &n.op {
             Op::Int(_) | Op::IntBin(..) => self.quick_int(n).map(Value::Int),
             Op::Bool(_) | Op::IntCmp(..) | Op::And(_) | Op::Or(_) | Op::Not(_) | Op::Bin(..) => self.quick_bool(n).map(Value::Bool),
-            Op::Str(s) => Some(string(*s)),
+            Op::Str(s) => Some(self.made.text(s).cloned().unwrap_or_else(|| string(*s))),
             Op::Builtin(b) => self.quick_builtin(b),
             _ => self.peek(n).cloned(),
         }

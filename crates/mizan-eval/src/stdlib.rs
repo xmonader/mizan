@@ -66,7 +66,7 @@ fn mk<'a>(v: Vec<Value<'a>>) -> Value<'a> {
 }
 
 fn pair<'a>(a: Value<'a>, b: Value<'a>) -> Value<'a> {
-    Value::Tuple(Rc::new(vec![a, b]))
+    Value::Tuple(Rc::new([a, b]))
 }
 
 fn flt(v: &Value) -> f64 {
