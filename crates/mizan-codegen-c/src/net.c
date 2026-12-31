@@ -373,13 +373,14 @@ static char *mz_sockaddr_text(const struct sockaddr *sa) {
 }
 /* Resolve `host:port` as Rust's `ToSocketAddrs` for `&str` does; NULL with `*err` set (a custom
  * message, or `*eno` for an OS error) on failure. */
-static struct addrinfo *mz_resolve(const char *addr, int socktype, char **err, int *eno) {
+static struct addrinfo *mz_resolve_as(const char *addr, int socktype, int flags, char **err, int *eno) {
     char *host; int port;
     *err = NULL; *eno = 0;
     if (!mz_split_addr(addr, &host, &port)) { *err = mz_dupstr("invalid socket address"); return NULL; }
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof hints);
     hints.ai_socktype = socktype;
+    hints.ai_flags = flags;
     char ps[8]; snprintf(ps, sizeof ps, "%d", port);
     int g = getaddrinfo(host, ps, &hints, &res);
     free(host);
@@ -393,6 +394,17 @@ static struct addrinfo *mz_resolve(const char *addr, int socktype, char **err, i
         return NULL;
     }
     return res;
+}
+typedef struct { const char *addr; int socktype; char **err; int *eno; struct addrinfo *res; } MzResolve;
+static void mz_resolve_now(void *p) { MzResolve *q = p; q->res = mz_resolve_as(q->addr, q->socktype, 0, q->err, q->eno); }
+static struct addrinfo *mz_resolve(const char *addr, int socktype, char **err, int *eno) {
+    /* an address in numbers asks nobody; a name may take long */
+    struct addrinfo *res = mz_resolve_as(addr, socktype, AI_NUMERICHOST, err, eno);
+    if (res) return res;
+    free(*err);
+    MzResolve q = {addr, socktype, err, eno, NULL};
+    mz_far(mz_resolve_now, &q);
+    return q.res;
 }
 
 /* ----- connect on a helper thread ----- */

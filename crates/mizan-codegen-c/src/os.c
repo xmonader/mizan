@@ -233,7 +233,7 @@ static V mz_b_clock_ticks(V r, V a0, V a1, const char *site) {
 }
 /* Let the other tasks run for `ms` milliseconds. */
 static void mz_nap(int64_t ms, const char *site) {
-    mz_out_flush(0); /* what was printed is seen before a wait */
+    mz_out_show();
     if (mz_sched_ready && !mz_hdepth) { mz_task_sleep(ms < 0 ? 0 : ms, site); return; }
     /* no task to run meanwhile, or an actor handler, which cannot block: the thread sleeps, until
      * the deadline of the actor's scope at most */
@@ -248,21 +248,27 @@ static void mz_nap(int64_t ms, const char *site) {
         }
         mz_unlock();
     }
-    /* in the parallel schedule a task may fail meanwhile in a scope around the actor, which ends
-     * the wait too: look every 20 ms */
-    int look = mz_sched_ready && mz_par > 0;
-    do {
-        int64_t d = look && ms > 20 ? 20 : ms;
-        ms -= d;
-        struct timespec ts = {(time_t)(d / 1000), (long)(d % 1000) * 1000000};
-        while (nanosleep(&ts, &ts) && errno == EINTR) {}
-        if (!look) break;
-        mz_lock();
-        int failed = 0;
-        for (MzScope *s = mz_task(mz_run_id)->in; s; s = s->up) failed |= s->failed == 1;
-        mz_unlock();
-        if (failed) mz_block_panic(MZ_CANCELLED, site);
-    } while (ms > 0);
+#ifdef MZ_THREADS
+    if (mz_sched_ready && mz_par > 0) {
+        /* The worker's other tasks run meanwhile; the actor stays busy. A task may fail in a scope
+         * around it, which ends the wait too: look every 20 ms. */
+        int64_t now = mz_now_ns(), end = ms > (INT64_MAX - now) / 1000000 ? INT64_MAX : now + ms * 1000000;
+        while (now < end) {
+            mz_lock();
+            mz_set_wait(mz_dupstr("sleep"), NULL, 0, end - now > 20000000 ? now + 20000000 : end, -1);
+            mz_next();
+            int failed = 0;
+            for (MzScope *s = mz_task(mz_run_id)->in; s; s = s->up) failed |= s->failed == 1;
+            mz_unlock();
+            if (failed) mz_block_panic(MZ_CANCELLED, site);
+            now = mz_now_ns();
+        }
+        if (over) mz_block_panic(over, site);
+        return;
+    }
+#endif
+    struct timespec ts = {(time_t)(ms / 1000), (long)(ms % 1000) * 1000000};
+    while (nanosleep(&ts, &ts) && errno == EINTR) {}
     if (over) mz_block_panic(over, site);
 }
 static pthread_mutex_t mz_clocks_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -1279,7 +1285,7 @@ static V mz_fake_op(int op, MzStore *s, const MzS *k, const MzS *p, V a1, const 
     return out;
 }
 
-static V mz_fs_op(int op, V r, V a0, V a1, const char *site) {
+static V mz_fs_run(int op, V r, V a0, V a1, const char *site) {
     if (op == FS_SET_PERMISSIONS && (a1.u.i < 0 || a1.u.i > 07777))
         mz_panicf(site, "set_permissions: %lld is not a mode in 0..=0o7777", (long long)a1.u.i);
     MzS p = mz_s_val(a0), t = {NULL, 0}, q = {NULL, 0}, t2 = {NULL, 0};
@@ -1370,6 +1376,25 @@ static V mz_fs_op(int op, V r, V a0, V a1, const char *site) {
 done:
     free(p.p); free(t.p); free(q.p); free(t2.p);
     return out;
+}
+/* A built-in that may block in the kernel runs where it stops no other task (conc.c). */
+typedef V (*MzBuiltin)(V r, V a0, V a1, const char *site);
+typedef struct { MzBuiltin f; V r, a0, a1, out; const char *site; } MzFarCall;
+static void mz_far_run(void *p) { MzFarCall *c = p; c->out = c->f(c->r, c->a0, c->a1, c->site); }
+static V mz_far_call(MzBuiltin f, V r, V a0, V a1, const char *site) {
+    /* a fake is in memory */
+    if (r.t == T_OS && OSO(r)->store) return f(r, a0, a1, site);
+    MzFarCall c = {f, r, a0, a1, MZ_UNIT, site};
+    mz_far(mz_far_run, &c);
+    return c.out;
+}
+typedef struct { int op; V r, a0, a1, out; const char *site; } MzFsCall;
+static void mz_fs_far(void *p) { MzFsCall *c = p; c->out = mz_fs_run(c->op, c->r, c->a0, c->a1, c->site); }
+static V mz_fs_op(int op, V r, V a0, V a1, const char *site) {
+    if (r.t == T_OS && OSO(r)->store) return mz_fs_run(op, r, a0, a1, site);
+    MzFsCall c = {op, r, a0, a1, MZ_UNIT, site};
+    mz_far(mz_fs_far, &c);
+    return c.out;
 }
 BI(fs_read_text) { return mz_fs_op(FS_READ_TEXT, r, a0, a1, site); }
 BI(fs_read_bytes) { return mz_fs_op(FS_READ_BYTES, r, a0, a1, site); }
@@ -1463,7 +1488,7 @@ static V mz_b_fs_await_notice(V r, V a0, V a1, const char *site) {
     int64_t ms = mz_dur_arg(a1);
     if (ms < 0) ms = 0;
     int64_t started = mz_now_ns();
-    mz_out_flush(0);
+    mz_out_show();
     int waited = 0;
 #if defined(__linux__) && defined(MZ_NET)
     if (mz_is_var(a0, VID_SOME) && !mz_hdepth) {
@@ -1485,7 +1510,7 @@ static V mz_b_fs_await_notice(V r, V a0, V a1, const char *site) {
     if (!waited) mz_nap(ms, site);
     return (V){.t = T_DUR, .u.i = (mz_now_ns() - started) / 1000000};
 }
-static V mz_b_fs_under(V r, V a0, V a1, const char *site) {
+static V mz_far_fs_under(V r, V a0, V a1, const char *site) {
     (void)a1;
     MzS p = mz_s_val(a0), t = {NULL, 0};
     if (!mz_fs_target(r, &p, &t)) {
@@ -1529,6 +1554,7 @@ static V mz_b_fs_under(V r, V a0, V a1, const char *site) {
     mz_drop(lossy);
     return mz_fs_new(NULL, root, write, &mz_nroot);
 }
+BI(fs_under) { return mz_far_call(mz_far_fs_under, r, a0, a1, site); }
 
 #ifndef MZ_WIN /* processes and standard input are not there yet */
 /* ----- Process ----- */
@@ -1582,7 +1608,7 @@ unlock:
     pthread_mutex_unlock(&spawning);
 #endif
     if (err) return err;
-    mz_out_flush(0);
+    mz_out_show();
     struct pollfd pf[2] = {{o[0], POLLIN, 0}, {e[0], POLLIN, 0}};
     char *buf = mz_galloc(65536);
     for (int live = 2; live;) {
@@ -1604,7 +1630,7 @@ unlock:
     *status = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
     return err;
 }
-static V mz_b_process_run(V r, V a0, V a1, const char *site) {
+static V mz_far_process_run(V r, V a0, V a1, const char *site) {
     (void)site;
     V narrowed;
     if (mz_runner_run(r, a0, a1, &narrowed)) return narrowed;
@@ -1636,6 +1662,7 @@ static V mz_b_process_run(V r, V a0, V a1, const char *site) {
     free(cmd.p);
     return result;
 }
+BI(process_run) { return mz_far_call(mz_far_process_run, r, a0, a1, site); }
 static V mz_b_process_exit(V r, V a0, V a1, const char *site) {
     (void)a1;
     if (r.t == T_OS) mz_panic(site, "a narrowed or fake `Process` cannot end the program");
@@ -1703,7 +1730,7 @@ static V mz_stdin_take(int line, const char *site) {
         if (err) { MzS what = {(char *)"standard input", 14}; return mz_io_errno(&what, err); }
         if (got) continue;
         /* about to wait: a prompt that is still buffered has to be seen first */
-        mz_out_flush(0);
+        mz_out_show();
         mz_io_pause("standard input", &fd0, 0, POLLIN, &wait, site);
     }
 }
@@ -1727,7 +1754,7 @@ static void mz_uncook(void) {
 BI(in_raw) {
     UNUSED;
     if (!(r.t == T_CAP && r.u.i == CAP_IN)) mz_nomethod("set_raw", r, site);
-    mz_out_flush(0);
+    mz_out_show();
     if (!a0.u.i) {
         int was = mz_is_raw;
         mz_uncook();
@@ -1825,7 +1852,7 @@ static V mz_b_signals_wait(V r, V a0, V a1, const char *site) {
         int64_t next = mz_after_ms(10);
         if (until >= 0 && until < next) next = until;
         MzPoll p = {next, -1};
-        mz_out_flush(0);
+        mz_out_show();
         mz_io_pause("a signal", &none, -1, 0, &p, site);
     }
 }

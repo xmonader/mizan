@@ -173,7 +173,7 @@ typedef struct { MzRawCtx c; const void *lo; size_t size; void *fake; } MzCtx;
 void __sanitizer_start_switch_fiber(void **fake_save, const void *lo, size_t size);
 void __sanitizer_finish_switch_fiber(void *fake, const void **old_lo, size_t *old_size);
 static _Thread_local MzCtx *mz_asan_from; /* the context the running one was switched from */
-static void mz_asan_arrive(void *fake) { __sanitizer_finish_switch_fiber(fake, &mz_asan_from->lo, &mz_asan_from->size); }
+static __attribute__((noinline)) void mz_asan_arrive(void *fake) { __sanitizer_finish_switch_fiber(fake, &mz_asan_from->lo, &mz_asan_from->size); }
 #define MZ_RAW(x) (&(x)->c)
 #else
 typedef MzRawCtx MzCtx;
@@ -286,6 +286,11 @@ typedef struct MzTask {
     int64_t nturns;
     /* parallel schedule: started by worker `worker` (-1 before), lock depth while parked */
     int started, worker, lockn;
+    /* parallel schedule: the helper thread it is on ("calls that block", below), or NULL, and
+     * whether it waits there */
+    struct MzHelper *helper;
+    int hwait;
+    char *cb_panic;
     int unstarted; /* parallel schedule: `cancelled` when a worker took it, which decides whether it runs */
     void *fiber;
     int cont; /* wasm: its continuation + 1 (wasm_tasks.c) */
@@ -321,6 +326,7 @@ static MzRing mz_rq;
 static char *mz_deadlock;
 static int64_t mz_next_chan = 1, mz_next_actor = 1;
 static _Thread_local int mz_hdepth;
+static int mz_sched_ready;
 static int mz_par = -1; /* -1 until the first scope or channel; then 0 deterministic, 1 parallel */
 static int mz_ntimed;   /* waiting tasks with a deadline */
 static int mz_nlimit;   /* waiting tasks under a scope deadline, */
@@ -342,6 +348,8 @@ static void mz_unlock_all(void) { if (mz_lockn) { mz_lockn = 0; pthread_mutex_un
 typedef struct MzWorker {
     int id, sleeping; /* idle: on `cv`, or in `poll` if it is `mz_poller` */
     int yielded;
+    int live;       /* tasks started here and not finished; only this worker's thread uses it */
+    struct MzTask *leaving; /* the task that switched out to go to a helper thread */
     pthread_cond_t cv;
     MzRing rq;      /* tasks started here and ready again */
     MzCtx sched;
@@ -353,6 +361,14 @@ static int mz_nwk;
 static _Thread_local MzWorker *mz_w;
 static MzRing mz_nq; /* tasks not started yet, for any worker */
 static int mz_nrun, mz_nready;
+/* A thread that runs one call that may block ("calls that block", below). */
+typedef struct MzHelper {
+    MzCtx ctx;
+    void *fiber;
+    pthread_cond_t cv; /* for a task that waits while it is here */
+} MzHelper;
+static int mz_naway;  /* tasks on a helper, or queued for one */
+static int mz_nstuck; /* workers in a call that may block (atomic) */
 /* At most one idle worker waits in `poll` for the descriptors; a byte in the pipe ends its wait. */
 static MzWorker *mz_poller;
 static int mz_kicked, mz_wpipe[2] = {-1, -1};
@@ -579,7 +595,10 @@ static int64_t mz_par_threads(void) {
 static void mz_ready(int i) {
 #ifdef MZ_THREADS
     if (mz_par > 0) {
-        MzWorker *w = mz_wk[mz_task(i)->worker];
+        MzTask *t = mz_task(i);
+        /* it runs from now on, not from when its thread wakes: nobody may see a deadlock between */
+        if (t->hwait) { t->hwait = 0; mz_naway++; pthread_cond_signal(&t->helper->cv); return; }
+        MzWorker *w = mz_wk[t->worker];
         mz_ring_back(&w->rq, i);
         mz_nready++;
         mz_worker_wake(w);
@@ -882,6 +901,202 @@ static void mz_io_forget(int fd) {
 }
 
 #ifdef MZ_THREADS
+/* Wait for `cv` until the monotonic time `u`, or for ever if it is -1. The lock is held. */
+static void mz_cv_wait(pthread_cond_t *cv, int64_t u) {
+    if (u < 0) { pthread_cond_wait(cv, &mz_lk); return; }
+    struct timespec ts = {(time_t)(u / 1000000000), (long)(u % 1000000000)};
+#ifdef __APPLE__
+    /* No condition variable on the monotonic clock there: wait for the time that is left. */
+    int64_t left = u - mz_now_ns();
+    if (left < 0) left = 0;
+    ts.tv_sec = (time_t)(left / 1000000000);
+    ts.tv_nsec = (long)(left % 1000000000);
+    pthread_cond_timedwait_relative_np(cv, &mz_lk, &ts);
+#else
+    pthread_cond_timedwait(cv, &mz_lk, &ts);
+#endif
+}
+static void mz_cv_init(pthread_cond_t *cv) {
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+#ifndef __APPLE__
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+#endif
+    pthread_cond_init(cv, &ca);
+    pthread_condattr_destroy(&ca);
+}
+
+/* ---------- calls that block (parallel schedule) ----------
+ * A call that may block in the kernel (opening a pipe, a read from a slow disk, `fsync`, a name
+ * lookup, a write to a full pipe, a `@blocking` foreign function) must stop its own task only. The
+ * other tasks that were started on its worker cannot move to another one, so the call moves: its
+ * task switches out, a helper thread takes over its stack, makes the call, and switches back, and
+ * the task goes on on its worker.
+ *
+ * That costs two thread switches. The worker makes the call itself when nobody can miss it: no other
+ * task was started on it, and at most half of the workers do so at a time (or no other task exists).
+ *
+ * Helpers are started when none is idle, up to MZ_HELPERS, and end after ten idle seconds; when all
+ * are taken, further calls wait for one. While a task is on a helper it is in no queue and does not
+ * wait, so nothing wakes or resumes it, and it counts as running where a deadlock is looked for.
+ *
+ * The code between the switches is on another thread: it must not use the address of a
+ * thread-local variable (`errno` too) that was taken before. So it is called through a pointer
+ * (`mz_far`), and what switches is never inlined. */
+#ifndef MZ_HELPERS
+#define MZ_HELPERS 512
+#endif
+#define MZ_FAR __attribute__((noinline))
+static int mz_nhelp, mz_nhidle, mz_flushing;
+static pthread_cond_t mz_help_cv;
+static MzRing mz_aq; /* tasks for a helper, or -1: write what is printed */
+static MZ_FAR void mz_task_save(MzTask *t) {
+    t->catch_top = mz_catch_top; t->depth = mz_depth; t->frames = mz_frames; t->hdepth = mz_hdepth; t->ds = mz_ds; t->cur = mz_reg; t->cb_panic = mz_cb_panic;
+    mz_cb_panic = NULL;
+}
+static MZ_FAR void mz_task_load(MzTask *t) {
+    mz_catch_top = t->catch_top; mz_depth = t->depth; mz_frames = t->frames; mz_hdepth = t->hdepth; mz_ds = t->ds; mz_reg = t->cur; mz_cb_panic = t->cb_panic;
+    mz_run_id = t->id;
+}
+/* Leave this thread for `to`; returns on the thread that resumes the task. */
+static MZ_FAR void mz_hop(MzTask *t, MzCtx *to, void *fiber) {
+    mz_task_save(t);
+    MZ_FIBER_TO(fiber);
+    mz_ctx_swap(&t->ctx, to);
+    mz_task_load(t);
+}
+static void *mz_help(void *p) {
+    (void)p;
+    MzHelper h;
+    memset(&h, 0, sizeof h);
+    h.fiber = MZ_FIBER_CUR();
+    mz_cv_init(&h.cv);
+    pthread_mutex_lock(&mz_lk);
+    for (;;) {
+        int64_t end = mz_now_ns() + (int64_t)10 * 1000000000;
+        mz_nhidle++;
+        while (!mz_aq.len && mz_now_ns() < end) mz_cv_wait(&mz_help_cv, end);
+        mz_nhidle--;
+        if (!mz_aq.len) break;
+        int id = mz_ring_pop(&mz_aq);
+        MzTask *t = id < 0 ? NULL : mz_task(id);
+        if (t) t->helper = &h;
+        pthread_mutex_unlock(&mz_lk);
+        if (t) {
+            MZ_FIBER_TO(t->fiber);
+            mz_ctx_swap(&h.ctx, &t->ctx);
+        } else mz_out_flush(0);
+        pthread_mutex_lock(&mz_lk);
+        if (t) { t->helper = NULL; mz_naway--; mz_ready(id); }
+        /* a worker that went idle meanwhile left what it had printed to this */
+        else if (mz_out_waits()) mz_ring_front(&mz_aq, -1);
+        else mz_flushing = 0;
+    }
+    mz_nhelp--;
+    pthread_mutex_unlock(&mz_lk);
+    mz_pool_flush();
+#ifndef MZ_WIN
+    pthread_cond_destroy(&h.cv);
+#endif
+    return NULL;
+}
+/* Queue `id` for a helper; 0 if there is none and none can be started (the lock is held). */
+static int mz_help_queue(int id) {
+    if (mz_nhidle > mz_aq.len) pthread_cond_signal(&mz_help_cv);
+    else if (mz_nhelp < MZ_HELPERS) {
+        pthread_attr_t at;
+        pthread_t th;
+        pthread_attr_init(&at);
+        pthread_attr_setstacksize(&at, (size_t)1 << 20);
+        pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+        int bad = pthread_create(&th, &at, mz_help, NULL);
+        pthread_attr_destroy(&at);
+        if (!bad) mz_nhelp++;
+        else if (!mz_nhelp) return 0;
+    }
+    mz_ring_back(&mz_aq, id);
+    return 1;
+}
+static int mz_out_hand(void) {
+    if (!__atomic_load_n(&mz_sched_ready, __ATOMIC_ACQUIRE) || mz_par <= 0 || mz_lockn) return 0;
+    pthread_mutex_lock(&mz_lk);
+    if (!mz_flushing) mz_flushing = mz_help_queue(-1);
+    int handed = mz_flushing;
+    pthread_mutex_unlock(&mz_lk);
+    return handed;
+}
+/* The task that has just switched out goes to a helper; if there is none, it is resumed and makes the
+ * call here (the lock is held). */
+static void mz_send_away(MzWorker *w) {
+    MzTask *t = w->leaving;
+    w->leaving = NULL;
+    if (mz_help_queue(t->id)) mz_naway++;
+    else mz_ready(t->id);
+}
+#define MZ_STUCK ((MzTask *)1)
+/* May this worker's thread block? Then it is counted in `mz_nstuck` until mz_unstick. */
+static int mz_stick(void) {
+    if (__atomic_add_fetch(&mz_nstuck, 1, __ATOMIC_RELAXED) * 2 <= mz_nwk) return 1;
+    __atomic_sub_fetch(&mz_nstuck, 1, __ATOMIC_RELAXED);
+    return 0;
+}
+static void mz_unstick(void) { __atomic_sub_fetch(&mz_nstuck, 1, __ATOMIC_RELAXED); }
+/* Before a call that may block: moves the running task to a helper thread if others need this one.
+ * Give the result to mz_go_back after the call. */
+static MZ_FAR MzTask *mz_go_away(void) {
+    if (!__atomic_load_n(&mz_sched_ready, __ATOMIC_ACQUIRE) || mz_par <= 0) return NULL;
+    MzWorker *w = mz_w;
+    if (!w || mz_lockn) return NULL; /* on a helper already, or another thread; or it must not switch */
+    if (w->live == 1 && mz_stick()) return MZ_STUCK;
+    pthread_mutex_lock(&mz_lk);
+    MzTask *t = mz_task(mz_run_id);
+    int alone = mz_ntk == 1;
+    pthread_mutex_unlock(&mz_lk);
+    if (alone) return NULL;
+    w->leaving = t;
+    mz_hop(t, &w->sched, w->fiber);
+    return t->helper ? t : NULL;
+}
+static MZ_FAR void mz_go_back(MzTask *t) {
+    if (t == MZ_STUCK) mz_unstick();
+    else if (t) mz_hop(t, &t->helper->ctx, t->helper->fiber);
+}
+/* Run `fn(arg)`, which may block, where it stops no other task. A panic in it goes on here. */
+static MZ_FAR char *mz_far_try(void (*fn)(void *), void *arg) {
+    MzCatch c;
+    mz_catch_push(&c);
+    if (setjmp(c.jb)) return mz_caught;
+    fn(arg);
+    mz_catch_pop(&c);
+    return NULL;
+}
+static void mz_far(void (*fn)(void *), void *arg) {
+    MzTask *t = mz_go_away();
+    if (!t) { fn(arg); return; }
+    char *panic = mz_far_try(fn, arg);
+    mz_go_back(t);
+    if (panic) {
+        MzSB b; sb_ginit(&b); sb_puts(&b, panic);
+        free(panic);
+        mz_die(&b);
+    }
+}
+/* A task on a helper waits (a callback of a `@blocking` foreign function): the helper does. */
+static void mz_help_wait(MzTask *t) {
+    MzHelper *h = t->helper;
+    int n = mz_lockn;
+    mz_lockn = 0;
+    t->hwait = 1;
+    mz_naway--;
+    if (mz_nio && !mz_poller) mz_wake_one();
+    while (t->hwait) {
+        if (mz_ntimed || mz_nlimit) mz_expire(mz_now_ns());
+        if (!t->hwait) break;
+        if (!mz_nrun && !mz_nready && !mz_naway && !mz_ntimed && !mz_nio && mz_deadlock_wake()) continue;
+        mz_cv_wait(&h->cv, mz_earliest());
+    }
+    mz_lockn = n;
+}
 /* Park the running task in its worker's scheduler (parallel schedule; the lock is held, and is
  * held again on return). The task is pinned to this worker, so nothing else can resume it while
  * it is still switching out. */
@@ -889,6 +1104,7 @@ static void mz_park(void) {
     int me = mz_run_id;
     MzTask *t = mz_task(me);
     MzWorker *w = mz_w;
+    if (!w) { mz_help_wait(t); return; }
     t->catch_top = mz_catch_top; t->depth = mz_depth; t->frames = mz_frames; t->hdepth = mz_hdepth; t->lockn = mz_lockn; t->ds = mz_ds; t->cur = mz_reg;
     mz_lockn = 0;
     pthread_mutex_unlock(&mz_lk);
@@ -903,6 +1119,7 @@ static void mz_run_task(MzWorker *w, int id) {
     MzTask *t = mz_task(id);
     if (!t->started) {
         t->started = 1; t->worker = w->id; t->unstarted = t->cancelled;
+        w->live++;
         t->stack = mz_stack_new();
         mz_ctx_make(&t->ctx, t->stack, MZ_TASK_STACK, id);
         t->fiber = MZ_FIBER_NEW();
@@ -918,6 +1135,7 @@ static void mz_run_task(MzWorker *w, int id) {
     if (t->done && t->stack) {
         mz_stack_free(t->stack); t->stack = NULL;
         MZ_FIBER_FREE(t->fiber); t->fiber = NULL;
+        w->live--;
         mz_lockn = 1; /* dropping its result may close channels */
         mz_task_reap(t);
         mz_lockn = 0;
@@ -945,6 +1163,7 @@ static void mz_skip_task(int id) {
 static void mz_wloop(MzWorker *w) {
     pthread_mutex_lock(&mz_lk);
     for (;;) {
+        if (w->leaving) mz_send_away(w);
         if (mz_ntimed || mz_nlimit) mz_expire(mz_now_ns());
 #ifdef MZ_IOWAIT
         if (mz_nio && !mz_poller && (w->rq.len || mz_nq.len) && mz_io_due(mz_now_ns())) mz_io_poll(0);
@@ -961,9 +1180,21 @@ static void mz_wloop(MzWorker *w) {
             mz_run_task(w, id);
             continue;
         }
-        if (!mz_nrun && !mz_nready && !mz_ntimed && !mz_nio && mz_deadlock_wake()) continue;
+        if (!mz_nrun && !mz_nready && !mz_naway && !mz_ntimed && !mz_nio && mz_deadlock_wake()) continue;
+        /* what was printed is seen before a wait; writing it may block, which must not hold up this
+         * worker's tasks */
+        if (mz_out_waits() && !mz_flushing) {
+            int stuck = !w->live && mz_stick();
+            if (stuck || !mz_help_queue(-1)) {
+                pthread_mutex_unlock(&mz_lk);
+                mz_out_flush(0);
+                pthread_mutex_lock(&mz_lk);
+                if (stuck) mz_unstick();
+                continue;
+            }
+            mz_flushing = 1;
+        }
         w->sleeping = 1;
-        mz_out_flush(0); /* what was printed is seen before a wait */
         int64_t u = mz_earliest();
 #ifdef MZ_IOWAIT
         if (mz_nio && !mz_poller) {
@@ -977,21 +1208,7 @@ static void mz_wloop(MzWorker *w) {
             continue;
         }
 #endif
-        if (u >= 0) {
-            struct timespec ts = {(time_t)(u / 1000000000), (long)(u % 1000000000)};
-#ifdef __APPLE__
-            /* No condition variable on the monotonic clock there: wait for the time that is left. */
-            int64_t left = u - mz_now_ns();
-            if (left < 0) left = 0;
-            ts.tv_sec = (time_t)(left / 1000000000);
-            ts.tv_nsec = (long)(left % 1000000000);
-            pthread_cond_timedwait_relative_np(&w->cv, &mz_lk, &ts);
-#else
-            pthread_cond_timedwait(&w->cv, &mz_lk, &ts);
-#endif
-        } else {
-            pthread_cond_wait(&w->cv, &mz_lk);
-        }
+        mz_cv_wait(&w->cv, u);
         w->sleeping = 0;
     }
 }
@@ -1030,19 +1247,14 @@ static void mz_par_init(void) {
     epoll_ctl(mz_ep_fd(), EPOLL_CTL_ADD, mz_wpipe[0], &we);
 #endif
 #endif
-    pthread_condattr_t ca;
-    pthread_condattr_init(&ca);
-#ifndef __APPLE__
-    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
-#endif
+    mz_cv_init(&mz_help_cv);
     for (int k = 0; k < n; k++) {
         MzWorker *w = mz_galloc(sizeof *w);
         memset(w, 0, sizeof *w);
         w->id = k;
-        pthread_cond_init(&w->cv, &ca);
+        mz_cv_init(&w->cv);
         mz_wk[k] = w;
     }
-    pthread_condattr_destroy(&ca);
     mz_nwk = n;
     MzWorker *w0 = mz_wk[0];
     size_t ss = (size_t)1 << 20;
@@ -1055,6 +1267,7 @@ static void mz_par_init(void) {
     w0->fiber = MZ_FIBER_NEW();
     mz_w = w0;
     MzTask *m = mz_tk[0];
+    w0->live = 1;
     m->started = 1; m->worker = 0; m->fiber = MZ_FIBER_CUR();
     mz_nrun = 1;
     pthread_attr_t at;
@@ -1069,7 +1282,6 @@ static void mz_par_init(void) {
 }
 #endif
 
-static int mz_sched_ready;
 static void mz_sched_init(void) {
     if (__atomic_load_n(&mz_sched_ready, __ATOMIC_ACQUIRE)) return;
 #if defined(MZ_THREADS) && !defined(MZ_LIB)
@@ -1202,10 +1414,17 @@ static void mz_task_sleep(int64_t ms, const char *site) {
     if (e) mz_block_panic(e, site);
     mz_unlock();
 }
+#ifndef MZ_THREADS
+static MzTask *mz_go_away(void) { return NULL; }
+static void mz_go_back(MzTask *t) { (void)t; }
+#endif
 /* Let the tasks that are ready run, then go on. */
 static void mz_task_yield(const char *site) {
     mz_lock();
     const char *e = mz_wait_outcome(mz_run_id);
+#ifdef MZ_THREADS
+    if (!e && mz_par > 0 && !mz_w) { mz_unlock(); return; } /* on a helper: the others run anyway */
+#endif
     if (!e) {
         mz_ready(mz_run_id);
 #ifdef MZ_THREADS
@@ -1291,8 +1510,7 @@ static MZ_NORET void mz_task_end(MzTask *t, V r, char *panic) {
         /* never lost: reported when it happens, joined or not */
         MzSB b; sb_ginit(&b);
         sb_puts(&b, panic); sb_puts(&b, "  = contained in "); sb_puts(&b, t->name); sb_ch(&b, '\n');
-        fflush(stdout);
-        fwrite(b.p, 1, b.n, stderr);
+        mz_write(mz_cap(CAP_ERR), b.p, b.n, 0);
         free(b.p);
         r = mz_err(mz_task_panic(panic));
         mz_cross(r);

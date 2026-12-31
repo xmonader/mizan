@@ -167,7 +167,8 @@ said otherwise.
   ([parallel.md](parallel.md#what-ends-a-wait)). When nothing can run at all, every waiting task is woken with
   `deadlock: every task is blocked` and one note per task, as in the interpreter. In the parallel
   schedule the same coroutines run on a pool of worker threads (`MIZAN_THREADS`, else the cores), a
-  spawn queues the new task, and a started task stays on its worker.
+  spawn queues the new task, and a started task stays on its worker. A call that blocks its thread is
+  made on a helper thread there ([parallel.md](parallel.md#calls-that-block)).
 - **Scopes.** The scope body is compiled inline under a panic catcher; `return` and `?` inside it
   give the scope's value. A task that fails cancels its siblings and ends what the body waits for. At
   the end of the scope the runtime cancels the unfinished tasks if the body failed, waits for every task, then reports, in the interpreter's order, the body's

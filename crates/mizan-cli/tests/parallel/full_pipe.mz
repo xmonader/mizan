@@ -1,0 +1,20 @@
+// Standard output is a pipe that nobody reads until the file `ticked` is there: only the tasks that
+// print wait. (`sys.err` would wait too: it first writes what `sys.out` has buffered.)
+import std.fs.{Path}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  scope(deadline: 60.seconds) { s =>
+    for k in 0..<3 {
+      let _ = s.spawn(fn() {
+        for i in 0..<20000 {
+          out.print_line("task ${k} writes line ${i} of a long text that fills the pipe")
+        }
+      })
+    }
+    for _ in 0..<10 {
+      sys.clock.sleep(20.millis)
+    }
+    let _ = sys.fs.write_text(Path.from("ticked"), "yes")
+  }
+}

@@ -1,0 +1,125 @@
+// Calls that block in the kernel stop their own task only: the pipe `fifo`, in the directory the
+// program runs in, has no writer until the end.
+// expect-output: ticks while 40 tasks open the pipe: 190
+// expect-output: socket: hello
+// expect-output: file: 20
+// expect-output: ten ticks
+// expect-output: actor: 7
+// expect-output: ten ticks
+// expect-output: actor in open: 1
+// expect-output: a panic after a call elsewhere: true
+// expect-output: readers: 40
+import std.fs.{Fs, Path}
+import std.net.{Net, NetError}
+
+actor Slow {
+  var n: Int = 6
+
+  on nap(clock: Clock) -> Int {
+    clock.sleep(500.millis)
+    n += 1
+    n
+  }
+
+  on open(fs: Fs, path: Path) -> Int {
+    fs.read_text(path).or("").len()
+  }
+}
+
+fn hello(net: Net) -> Result[String, NetError] {
+  let l = net.listen("127.0.0.1:0")?
+  let port = l.port()
+  scope(deadline: 20.seconds) { s =>
+    let server = s.spawn(fn() -> Result[Unit, NetError] {
+      let c = l.accept()?
+      c.write_text("hello\n")
+    })
+    let c = net.connect("127.0.0.1:${port}")?
+    let line = c.read_line()?.or("nothing")
+    server.join()?
+    Ok(line)
+  }
+}
+
+// What happens beside a task that takes about half a second.
+fn beside(out: Out, clock: Clock) {
+  for _ in 0..<10 {
+    clock.sleep(5.millis)
+  }
+  out.print_line("ten ticks")
+}
+
+fn main(sys: System) -> Unit {
+  let fs = sys.fs
+  let out = sys.out
+  let clock = sys.clock
+  let net = sys.net
+  let fifo = Path.from("fifo")
+  let n = scope(deadline: 60.seconds) { s =>
+    let (tx, rx) = channel[Int](capacity: 1)
+    let readers = (0..<40).to_list().map(fn(_) => s.spawn(fn() => fs.read_text(fifo).is_ok()))
+    let ticker = s.spawn(fn() {
+      for i in 0..<20 {
+        clock.sleep(10.millis)
+        tx.send(i)
+      }
+    })
+    var sum = 0
+    for _ in 0..<20 {
+      sum += rx.recv().or(0)
+    }
+    ticker.join()
+    out.print_line("ticks while 40 tasks open the pipe: ${sum}")
+    out.print_line("socket: ${hello(net).or("failed")}")
+
+    let writers = (0..<20).to_list().map(
+      fn(i) => s.spawn(fn() {
+        let p = Path.from("file${i}")
+        let ok = fs.write_text(p, "${i}").is_ok() and fs.read_text(p).or("") == "${i}"
+        ok and fs.remove_file(p).is_ok()
+      }),
+    )
+    var good = 0
+    for w in writers {
+      if w.join() { good += 1 }
+    }
+    out.print_line("file: ${good}")
+
+    let a = s.start(Slow())
+    let asked = s.spawn(fn() { out.print_line("actor: ${a.ask(nap(clock)).or(0)}") })
+    beside(out, clock: clock)
+    asked.join()
+
+    let bad = s.spawn_isolated(fn() {
+      let text = fs.read_text(Path.from("no-such-file"))
+      match text {
+        Ok(_) => 1
+        Err(_) => 1 / (good - 20)
+      }
+    })
+
+    // The handler opens a pipe of its own, which a writer opens 500 ms later.
+    let mine = Path.from("fifo2")
+    let opened = s.spawn(fn() {
+      out.print_line("actor in open: ${a.ask(open(fs, path: mine)).or(0)}")
+    })
+    let writer = s.spawn(fn() {
+      clock.sleep(500.millis)
+      fs.write_text(mine, "x").is_ok()
+    })
+    beside(out, clock: clock)
+    opened.join()
+    let _ = writer.join()
+    out.print_line("a panic after a call elsewhere: ${bad.join().is_err()}")
+
+    // All readers are in `open` by now: one writer lets them go.
+    let last = s.spawn(fn() => fs.write_text(fifo, "x").is_ok())
+    var ended = 0
+    for r in readers {
+      if r.join() { ended += 1 }
+    }
+    let _ = last.join()
+    ended
+  }
+  out.print_line("readers: ${n}")
+}

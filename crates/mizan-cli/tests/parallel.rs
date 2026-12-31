@@ -321,6 +321,73 @@ fn waits_end_with_their_scope() {
     }
 }
 
+/// A call that blocks in the kernel stops its own task (docs/parallel.md, "Calls that block"): pipes
+/// that nobody opens or reads for a while, with as many tasks in them as there are threads and more.
+#[cfg(unix)]
+#[test]
+fn blocking_calls_stop_one_task() {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::Duration;
+    if !has_cc() {
+        eprintln!("no C compiler: skipped");
+        return;
+    }
+    let d = tmp("blocking");
+    let limit = Duration::from_secs(60);
+    let programs = root().join("crates/mizan-cli/tests/parallel");
+    let (src, full) = (programs.join("blocking.mz"), programs.join("full_pipe.mz"));
+    let want = expectations(&std::fs::read_to_string(&src).unwrap());
+    for be in ["c", "llvm"] {
+        if be == "llvm" && !has_llvm() {
+            continue;
+        }
+        let (exe, full_exe) = (d.join(format!("blocking-{be}")), d.join(format!("full-{be}")));
+        build_with(&src, &exe, &["--backend", be]);
+        build_with(&full, &full_exe, &["--backend", be]);
+        for t in ["1", "2", "8"] {
+            let start = |exe: &Path, dir: &Path| {
+                let mut c = Command::new(exe);
+                c.current_dir(dir).env("MIZAN_SCHEDULE", "parallel").env("MIZAN_THREADS", t).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+            };
+            let dir = d.join(format!("{be}-{t}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in ["fifo", "fifo2"] {
+                assert!(Command::new("mkfifo").arg(dir.join(f)).status().unwrap().success());
+            }
+            let mut p = start(&exe, &dir);
+            let begun = Instant::now();
+            while p.try_wait().unwrap().is_none() {
+                if begun.elapsed() > limit {
+                    p.kill().unwrap();
+                    let o = p.wait_with_output().unwrap();
+                    panic!("{be}, {t} threads: still running after\n{}", String::from_utf8_lossy(&o.stdout));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let o = p.wait_with_output().unwrap();
+            let so = String::from_utf8_lossy(&o.stdout);
+            assert!(o.status.success() && so.lines().eq(want.out.iter()), "{be}, {t} threads: {}\n{so}{}", o.status, String::from_utf8_lossy(&o.stderr));
+
+            // The timers go on while nobody reads what the other tasks print.
+            let mut p = start(&full_exe, &dir);
+            let begun = Instant::now();
+            while !dir.join("ticked").exists() {
+                if begun.elapsed() > limit {
+                    p.kill().unwrap();
+                    panic!("{be}, {t} threads: a full pipe stopped the timers");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let mut text = String::new();
+            p.stdout.take().unwrap().read_to_string(&mut text).unwrap();
+            assert!(p.wait().unwrap().success());
+            assert_eq!(text.lines().count(), 60_000, "{be}, {t} threads");
+            assert!(text.lines().all(|l| l.starts_with("task ") && l.ends_with("fills the pipe")), "{be}, {t} threads: a line was split");
+        }
+    }
+}
+
 fn meet_on_both_schedules(d: &Path, files: &[PathBuf]) {
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let probe = d.join("probe.c");
@@ -461,6 +528,8 @@ fn thread_sanitizer_finds_no_race() {
         root().join("crates/mizan-cli/tests/parallel/isolated.mz"),
         root().join("crates/mizan-cli/tests/parallel/sockets.mz"),
         root().join("crates/mizan-cli/tests/parallel/busy_actor.mz"),
+        root().join("crates/mizan-cli/tests/parallel/blocking.mz"),
+        root().join("crates/mizan-cli/tests/parallel/full_pipe.mz"),
         root().join("tests/conformance/401_failure_wakes_waits.mz"),
         root().join("tests/conformance/331_isolated_resources.mz"),
         root().join("tests/conformance/332_scope_cancel.mz"),
@@ -478,7 +547,12 @@ fn thread_sanitizer_finds_no_race() {
         let o = Command::new(&cc).args(["-std=c11", "-O1", "-g", "-fsanitize=thread", "-o"]).arg(&exe).arg(&c).args(["-lm", "-lpthread"]).output().unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         for t in ["2", "4", "8"] {
-            let o = tsan_command(&exe).env("MIZAN_SCHEDULE", "parallel").env("MIZAN_THREADS", t).output().unwrap();
+            // the pipes of blocking.mz, empty again
+            for f in ["fifo", "fifo2"] {
+                let _ = std::fs::remove_file(d.join(f));
+                let _ = Command::new("mkfifo").arg(d.join(f)).status();
+            }
+            let o = tsan_command(&exe).current_dir(&d).env("MIZAN_SCHEDULE", "parallel").env("MIZAN_THREADS", t).output().unwrap();
             let se = String::from_utf8_lossy(&o.stderr);
             assert!(!se.contains("ThreadSanitizer"), "{stem}, {t} threads:\n{se}");
         }

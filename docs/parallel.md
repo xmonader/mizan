@@ -95,7 +95,9 @@ panic message) in both schedules; `concurrent_programs_end_alike` in
   can resume it, a wake that comes in between cannot resume it twice.
 - **Deadlock** is detected by the last worker to go idle: no worker runs a task, no task is ready
   and none waits for a timeout, but some task waits. Every waiting task is then woken with the
-  report, as in the deterministic schedule.
+  report, as in the deterministic schedule. A task in a call that blocks counts as running.
+- **Calls that block** are made on a helper thread when other tasks need the worker; see
+  [below](#calls-that-block).
 - **Timeouts** (`select ... after`) and deadlines: idle workers sleep until the earliest one.
 - **Actors.** A message is queued under the lock; if no handler of that actor is running, the
   sender runs the queued handlers itself, without the lock, one at a time. An `ask` whose actor is
@@ -153,6 +155,9 @@ scheduler), now fixed.
   change values shared through a channel and an actor), in both backends and schedules; the C build
   runs under AddressSanitizer. Several of them run under ThreadSanitizer too.
 - `contained_panics_leak_nothing`: see "Memory" above.
+- `blocking_calls_stop_one_task` (`blocking.mz`, `full_pipe.mz`): tasks in FIFOs that nobody opens and
+  tasks that print to a pipe that nobody reads, more of them than threads, while timers go on; with 1,
+  2 and 8 threads, in both backends, under a time limit.
 - `schedule_flag_and_variable`: `--schedule deterministic` and `MIZAN_SCHEDULE`.
 
 ## What ends a wait
@@ -203,10 +208,10 @@ scope failed`, and the scope reports the panic of the task, the cause.
 
 `clock.sleep(d)` on the real clock stops only the task that calls it: the others run meanwhile, so
 twenty tasks that sleep 100 ms take about 100 ms. `clock.yield_now()` lets the tasks that are ready
-run and then goes on. A cancelled task fails at both, as at any operation that waits. An actor handler
-cannot block, so there `sleep` stops its whole thread (which keeps its other tasks waiting) and
-`yield_now` does nothing. A fake clock's
-`sleep` moves its time and does not switch tasks; `yield_now` on it does.
+run and then goes on. A cancelled task fails at both, as at any operation that waits. In an actor
+handler `yield_now` does nothing, and `sleep` keeps the actor busy: in the parallel schedule only the
+task that runs the handler waits, in the deterministic one and the interpreter the whole program
+does. A fake clock's `sleep` moves its time and does not switch tasks; `yield_now` on it does.
 
 In the deterministic schedule sleeping tasks wake one at a time in the order of logical times: a sleep
 of `d` ends at the time of the sleeper woken last plus `d`, so which of two sleepers runs first follows
@@ -217,6 +222,44 @@ There is no preemption, and the compiler inserts no yields into loops or calls: 
 for long must call `yield_now` itself if others are to run. Automatic yields would have to count the
 same way in every backend to keep the deterministic schedule, and a check in every loop gets in the way
 of the C compiler's optimisations.
+
+## Calls that block
+
+Some calls stop the thread that makes them, and the system has no other way to make them: reading,
+writing and `sync` of files (a slow disk, a network disk, a FIFO that nobody has opened at the other
+end), `Process.run`, a write to a standard output that is a full pipe, a name lookup.
+
+**In the parallel schedule such a call stops its own task and nothing else.** Timers, sockets and the
+other tasks go on, also those that were started on the same worker:
+
+- If other tasks belong to the worker, the task leaves it for the time of the call: a helper thread
+  takes over the task's stack, makes the call, and gives the task back to its worker. Only the call
+  moves, never Mizan code, for the reason given under "M:N threads".
+- If the worker has no other task, it makes the call itself, as long as at most half of the workers
+  are in such calls. New tasks always find a worker.
+- Helper threads are started when they are needed and end after ten idle seconds. There are at most
+  512. With 512 calls blocked, the next one waits until one of them returns; everything that does not
+  block still goes on. If the system refuses another thread, the call waits for a helper that is
+  there; if there is none at all, the worker makes the call, and its tasks wait for it.
+
+A change of threads costs about 20 microseconds. It shows only when many tasks make many calls that
+return at once: 32 tasks that read a tiny file 5000 times each took 4 s instead of 0.25 s. One task
+that does the same pays nothing. Programs that compute, use channels or sockets, or print, do not
+change threads (a line is only stored for later unless it is time to write).
+
+What to know:
+
+- **A deadline does not end such a call.** Nothing can stop a thread inside `open` or `fsync`. The
+  task notices the deadline or the cancellation at its next wait, and its scope waits for it. A read
+  from a FIFO that never gets a writer keeps its scope from ending. Sockets, `Child.wait`,
+  `net.lookup`, `File.lock` and standard input do end at the deadline.
+- **Foreign functions** run on the worker, because most are short and some must stay on one thread.
+- **A file that is dropped** without `close` is closed on the worker.
+- `sys.err` first writes what `sys.out` has stored, so that lines come in order. If standard output is
+  a full pipe, a task that writes to `sys.err` waits too.
+- **In the deterministic schedule, in the interpreter, in a library (`--lib`) and on wasm** there is
+  one thread for all tasks, and a call that blocks stops all of them, timers included. A program in
+  which one task waits for another through a FIFO never ends there.
 
 ## Contained panics: `s.spawn_isolated`
 

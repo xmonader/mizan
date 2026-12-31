@@ -442,7 +442,7 @@ static int mz_fake_start(const MzFakeProg *prog, V spec, int from, MzProc *p) {
     mz_feed(theirs[0], theirs[1], theirs[2], prog->echo, said, errors);
     return 0;
 }
-BI(process_start) {
+static V mz_far_process_start(V r, V a0, V a1, const char *site) {
     (void)site;
     MzRunner *run = mz_runner_of(r);
     MzS program = mz_s_val(mz_spec_get(a0, "program")), dir = mz_s_val(mz_spec_get(a0, "dir"));
@@ -465,7 +465,7 @@ BI(process_start) {
         memset(p, 0, sizeof *p);
         p->pipes[0] = p->pipes[1] = p->pipes[2] = -1;
         p->wake = -1;
-        mz_out_flush(0);
+        mz_out_flush(0); /* before what the program prints */
         const char *custom = NULL;
         int e;
         if (run && run->fake) {
@@ -490,11 +490,13 @@ BI(process_start) {
     free(program.p); free(dir.p);
     return result;
 }
+BI(process_start) { return mz_far_call(mz_far_process_start, r, a0, a1, site); }
 
 /* ----- `ProcHandle` ----- */
 BI(proc_id) { UNUSED; return mz_int(NET(r)->proc->pid); }
 BI(proc_signal) { UNUSED; mz_proc_signal(NET(r)->proc, a0.u.i); return MZ_UNIT; }
-BI(proc_finish) { UNUSED; mz_proc_finish(NET(r)->proc); return MZ_UNIT; }
+static V mz_far_proc_finish(V r, V a0, V a1, const char *site) { UNUSED; mz_proc_finish(NET(r)->proc); return MZ_UNIT; }
+BI(proc_finish) { return mz_far_call(mz_far_proc_finish, r, a0, a1, site); }
 BI(proc_pipe) {
     UNUSED;
     MzProc *p = NET(r)->proc;

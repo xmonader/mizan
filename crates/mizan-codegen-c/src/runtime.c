@@ -2550,26 +2550,76 @@ BI(to_list) { UNUSED; if (r.t == T_RANGE) return mz_iter_list(r, site); mz_nomet
 /* Printing is buffered and never fails itself: the errno of the first failed write is kept until
  * `sys.out.flush()` returns it. If the program never asks, mz_out_end reports it. */
 static int mz_out_errno, mz_out_told;
+/* What may be in the buffer, and how much it takes before anything is written (0: a terminal, where
+ * each line is). `mz_out_busy`: the thread that holds the lock may be writing, and so blocked. */
+static size_t mz_out_used, mz_out_cap;
+static int mz_out_busy;
+static int mz_out_waits(void) { return __atomic_load_n(&mz_out_used, __ATOMIC_RELAXED) != 0; }
+static void mz_out_note(size_t used) { __atomic_store_n(&mz_out_used, used, __ATOMIC_RELAXED); }
+#ifdef MZ_THREADS
+static pthread_mutex_t mz_out_mu = PTHREAD_MUTEX_INITIALIZER;
+#endif
 static void mz_out_lock(void) {
 #ifdef MZ_THREADS
-    flockfile(stdout); /* a line printed by one task is never split by another's */
+    pthread_mutex_lock(&mz_out_mu); /* a line printed by one task is never split by another's */
+    __atomic_store_n(&mz_out_busy, 1, __ATOMIC_RELEASE);
 #endif
 }
 static void mz_out_unlock(void) {
 #ifdef MZ_THREADS
-    funlockfile(stdout);
+    __atomic_store_n(&mz_out_busy, 0, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&mz_out_mu);
 #endif
 }
+#ifdef MZ_THREADS
+static void mz_far(void (*fn)(void *), void *arg); /* conc.c: `fn(arg)`, which may block */
+#else
+static void mz_far(void (*fn)(void *), void *arg) { fn(arg); }
+#endif
 /* `sys.err` is written through at once, after what `sys.out` has buffered. */
 static int mz_err_errno;
-static void mz_write(V r, const char *p, size_t n, int nl) {
+typedef struct { V to; const char *p; size_t n; int nl; } MzWrite;
+static void mz_out_put(const char *p, size_t n, int nl) {
+    int bad = n && fwrite(p, 1, n, stdout) < n;
+    if (nl) bad |= fputc('\n', stdout) == EOF;
+    if (bad && !mz_out_errno) mz_out_errno = errno ? errno : EIO;
+}
+static void mz_out_push(void) {
+    if (fflush(stdout) != 0 && !mz_out_errno) mz_out_errno = errno ? errno : EIO;
+    mz_out_note(0);
+}
+/* Print to `sys.out` if that needs no write to the descriptor. */
+static int mz_out_fits(const char *p, size_t n, int nl) {
+#ifdef MZ_THREADS
+    if (n >= mz_out_cap) return 0;
+    while (pthread_mutex_trylock(&mz_out_mu)) {
+        if (__atomic_load_n(&mz_out_busy, __ATOMIC_ACQUIRE)) return 0;
+        sched_yield();
+    }
+    size_t used = mz_out_used + n + (size_t)nl;
+    int fits = used < mz_out_cap;
+    if (fits) { mz_out_put(p, n, nl); mz_out_note(used); }
+    pthread_mutex_unlock(&mz_out_mu);
+    return fits;
+#else
+    mz_out_put(p, n, nl);
+    return 1;
+#endif
+}
+static void mz_write_now(void *arg) {
+    MzWrite *w = arg;
+    const char *p = w->p;
+    size_t n = w->n;
+    int nl = w->nl;
     mz_out_lock();
-    if (r.u.i == CAP_OUT) {
-        int bad = n && fwrite(p, 1, n, stdout) < n;
-        if (nl) bad |= fputc('\n', stdout) == EOF;
-        if (bad && !mz_out_errno) mz_out_errno = errno ? errno : EIO;
+    if (w->to.u.i == CAP_OUT) {
+        size_t used = mz_out_used + n + (size_t)nl;
+        if (mz_out_cap && mz_out_used && used >= mz_out_cap) { mz_out_push(); used = n + (size_t)nl; }
+        mz_out_put(p, n, nl);
+        mz_out_note(used);
+        if (mz_out_cap && used >= mz_out_cap) mz_out_push();
     } else {
-        if (fflush(stdout) != 0 && !mz_out_errno) mz_out_errno = errno ? errno : EIO;
+        mz_out_push();
         /* a short line is one write, so that other processes do not split it */
         char line[1024];
         int bad;
@@ -2585,6 +2635,11 @@ static void mz_write(V r, const char *p, size_t n, int nl) {
     }
     mz_out_unlock();
 }
+static void mz_write(V r, const char *p, size_t n, int nl) {
+    if (r.u.i == CAP_OUT && mz_out_fits(p, n, nl)) return;
+    MzWrite w = {r, p, n, nl};
+    mz_far(mz_write_now, &w);
+}
 static int mz_is_out(V r) { return r.t == T_CAP && (r.u.i == CAP_OUT || r.u.i == CAP_ERR); }
 static V mz_print(V r, V a0, int nl, const char *site) {
     if (!mz_is_out(r)) mz_nomethod(nl ? "print_line" : "print", r, site);
@@ -2595,13 +2650,22 @@ static V mz_print(V r, V a0, int nl, const char *site) {
 /* Write what is buffered; the errno of this or an earlier write, or 0. */
 static int mz_out_flush(int tell) {
     mz_out_lock();
-    if (fflush(stdout) != 0 && !mz_out_errno) mz_out_errno = errno ? errno : EIO;
+    mz_out_push();
     int e = mz_out_errno;
     if (tell && e) { mz_out_errno = 0; mz_out_told = 1; clearerr(stdout); }
     if (!tell && mz_out_told) e = 0;
     mz_out_unlock();
     return e;
 }
+static void mz_out_flush_now(void *e) { *(int *)e = mz_out_flush(1); }
+#ifdef MZ_THREADS
+static int mz_out_hand(void); /* conc.c: a helper thread writes it, if there can be one */
+#else
+static int mz_out_hand(void) { return 0; }
+#endif
+/* What was printed is seen before a wait. The task does not wait for that itself: it may be the output
+ * of others, to a pipe that is full. */
+static void mz_out_show(void) { if (mz_out_waits() && !mz_out_hand()) mz_out_flush(0); }
 BI(print_line) { UNUSED; return mz_print(r, a0, 1, site); }
 BI(print) { UNUSED; return mz_print(r, a0, 0, site); }
 BI(out_write_bytes) {
@@ -2654,7 +2718,7 @@ BI(flush) {
     UNUSED;
     if (!mz_is_out(r)) mz_nomethod("flush", r, site);
     int e;
-    if (r.u.i == CAP_OUT) e = mz_out_flush(1);
+    if (r.u.i == CAP_OUT) mz_far(mz_out_flush_now, &e);
     else {
         mz_out_lock();
         e = mz_err_errno;
@@ -2831,9 +2895,12 @@ int main(int argc, char **argv) {
 #endif
     /* a terminal shows each line at once; elsewhere output is flushed before a wait and at the end */
 #if (defined(__unix__) || defined(__APPLE__)) && !defined(__wasm__)
-    setvbuf(stdout, outbuf, isatty(1) ? _IOLBF : _IOFBF, sizeof outbuf);
+    int tty = isatty(1);
+    setvbuf(stdout, outbuf, tty ? _IOLBF : _IOFBF, sizeof outbuf);
+    if (!tty) mz_out_cap = sizeof outbuf;
 #else
     setvbuf(stdout, outbuf, _IOFBF, sizeof outbuf);
+    mz_out_cap = sizeof outbuf;
 #endif
     MzVec *a = mz_vec_new(argc);
     for (int i = 1; i < argc; i++) mz_vec_push(a, mz_str_imm(argv[i], (int64_t)strlen(argv[i])));

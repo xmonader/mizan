@@ -49,7 +49,7 @@ static V mz_file_new(V fs, const MzS *path, int write, int fd, MzIno *ino, int64
     return mz_ok(mz_obj(T_OS, o));
 }
 /* `fs_handle_open(path, mode)`. */
-static V mz_b_fs_handle_open(V r, V a0, V a1, const char *site) {
+static V mz_far_fs_handle_open(V r, V a0, V a1, const char *site) {
     (void)site;
     int mode = (int)a1.u.i;
     MzS p = mz_s_val(a0), t = {NULL, 0};
@@ -87,6 +87,7 @@ static V mz_b_fs_handle_open(V r, V a0, V a1, const char *site) {
     free(p.p); free(t.p);
     return out;
 }
+BI(fs_handle_open) { return mz_far_call(mz_far_fs_handle_open, r, a0, a1, site); }
 /* Is the handle still open? A fake file is closed by `crash`. Takes the store's mutex, which
  * the caller releases with `mz_file_done`, when it is. */
 static int mz_file_live(MzOs *o) {
@@ -100,7 +101,7 @@ static int mz_file_live(MzOs *o) {
 static void mz_file_done(MzOs *o) {
     if (o->ino) pthread_mutex_unlock(&o->store->mu);
 }
-BI(file_read_at) {
+static V mz_far_file_read_at(V r, V a0, V a1, const char *site) {
     (void)site;
     MzOs *o = OSO(r);
     int64_t at = a0.u.i, count = a1.u.i;
@@ -128,7 +129,8 @@ BI(file_read_at) {
     mz_file_done(o);
     return out;
 }
-BI(file_write_at) {
+BI(file_read_at) { return mz_far_call(mz_far_file_read_at, r, a0, a1, site); }
+static V mz_far_file_write_at(V r, V a0, V a1, const char *site) {
     (void)site;
     MzOs *o = OSO(r);
     int64_t at = a0.u.i;
@@ -162,7 +164,8 @@ BI(file_write_at) {
     mz_file_done(o);
     return out;
 }
-BI(file_len) {
+BI(file_write_at) { return mz_far_call(mz_far_file_write_at, r, a0, a1, site); }
+static V mz_far_file_len(V r, V a0, V a1, const char *site) {
     (void)a0; (void)a1; (void)site;
     MzOs *o = OSO(r);
     if (!mz_file_live(o)) return mz_file_other(o, MZ_CLOSED);
@@ -173,7 +176,8 @@ BI(file_len) {
     mz_file_done(o);
     return out;
 }
-BI(file_set_len) {
+BI(file_len) { return mz_far_call(mz_far_file_len, r, a0, a1, site); }
+static V mz_far_file_set_len(V r, V a0, V a1, const char *site) {
     (void)a1; (void)site;
     MzOs *o = OSO(r);
     int64_t n = a0.u.i;
@@ -192,6 +196,7 @@ BI(file_set_len) {
     mz_file_done(o);
     return out;
 }
+BI(file_set_len) { return mz_far_call(mz_far_file_set_len, r, a0, a1, site); }
 /* To the disk itself: macOS only does that with `F_FULLFSYNC`. */
 static int mz_fsync(int fd, int data_only) {
     int e;
@@ -208,7 +213,7 @@ static int mz_fsync(int fd, int data_only) {
     } while (e == EINTR);
     return e;
 }
-BI(file_sync) {
+static V mz_far_file_sync(V r, V a0, V a1, const char *site) {
     (void)a1; (void)site;
     MzOs *o = OSO(r);
     if (!mz_file_live(o)) return mz_file_other(o, MZ_CLOSED);
@@ -222,6 +227,7 @@ BI(file_sync) {
     mz_file_done(o);
     return e ? mz_fs_errno(&o->root, e) : mz_ok(MZ_UNIT);
 }
+BI(file_sync) { return mz_far_call(mz_far_file_sync, r, a0, a1, site); }
 /* 1 when the lock is now held, 0 when another open file holds it, -1 with `*err` set. */
 static int mz_file_locking(MzOs *o, int excl, V *err) {
     int want = excl ? 2 : 1;
@@ -267,12 +273,12 @@ BI(file_lock_wait) {
         int64_t next = mz_after_ms(step);
         if (until >= 0 && until < next) next = until;
         MzPoll p = {next, -1};
-        mz_out_flush(0);
+        mz_out_show();
         mz_io_pause("a file lock", &none, -1, 0, &p, site);
         if (step < 20) step *= 2;
     }
 }
-BI(file_unlock) {
+static V mz_far_file_unlock(V r, V a0, V a1, const char *site) {
     (void)a0; (void)a1; (void)site;
     MzOs *o = OSO(r);
     if (!mz_file_live(o)) return mz_file_other(o, MZ_CLOSED);
@@ -287,14 +293,16 @@ BI(file_unlock) {
     mz_file_done(o);
     return e ? mz_fs_errno(&o->root, e) : mz_ok(MZ_UNIT);
 }
-BI(file_close) {
+BI(file_unlock) { return mz_far_call(mz_far_file_unlock, r, a0, a1, site); }
+static V mz_far_file_close(V r, V a0, V a1, const char *site) {
     (void)a0; (void)a1; (void)site;
     mz_file_shut(OSO(r));
     return MZ_UNIT;
 }
+BI(file_close) { return mz_far_call(mz_far_file_close, r, a0, a1, site); }
 
 /* `Fs.sync_dir(path)`. */
-static V mz_b_fs_sync_dir(V r, V a0, V a1, const char *site) {
+static V mz_far_fs_sync_dir(V r, V a0, V a1, const char *site) {
     (void)a1; (void)site;
     MzS p = mz_s_val(a0), t = {NULL, 0};
     MzStore *s = r.t == T_OS ? OSO(r)->store : NULL;
@@ -337,6 +345,7 @@ static V mz_b_fs_sync_dir(V r, V a0, V a1, const char *site) {
     free(p.p); free(t.p);
     return out;
 }
+BI(fs_sync_dir) { return mz_far_call(mz_far_fs_sync_dir, r, a0, a1, site); }
 /* `Fs.crash()` on a fake: what was not synced is lost, and open files are closed. */
 static V mz_b_fs_crash(V r, V a0, V a1, const char *site) {
     (void)a0; (void)a1;

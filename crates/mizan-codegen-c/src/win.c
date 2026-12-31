@@ -104,6 +104,7 @@ typedef SRWLOCK pthread_mutex_t;
 static inline void pthread_mutex_init(pthread_mutex_t *m, void *a) { (void)a; InitializeSRWLock(m); }
 static inline void pthread_mutex_destroy(pthread_mutex_t *m) { (void)m; }
 static inline void pthread_mutex_lock(pthread_mutex_t *m) { AcquireSRWLockExclusive(m); }
+static inline int pthread_mutex_trylock(pthread_mutex_t *m) { return !TryAcquireSRWLockExclusive(m); }
 static inline void pthread_mutex_unlock(pthread_mutex_t *m) { ReleaseSRWLockExclusive(m); }
 
 typedef CONDITION_VARIABLE pthread_cond_t;
@@ -154,6 +155,4 @@ static inline void pthread_join(pthread_t t, void **r) {
     WaitForSingleObject(t, INFINITE);
     CloseHandle(t);
 }
-#define flockfile _lock_file
-#define funlockfile _unlock_file
 #endif
