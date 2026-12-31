@@ -64,6 +64,8 @@ the next time is after `until`, or the task is cancelled.
   `limit` (a day) ends the runner with a panic.
 - **Stopping.** Give each job its own task and `s.cancel()` the scope; this also interrupts a run at
   its next blocking operation. To let runs finish, have the job read a channel and return `false`.
+- **Testing.** On `Clock.fake` days pass at once, and the deadline of a scope around the runner counts
+  them: give that scope `deadline: none`, or a deadline longer than the simulated time.
 - It reads the clock at least once a minute, so a clock that is set does not put it far off.
   Nothing is remembered across restarts.
 
