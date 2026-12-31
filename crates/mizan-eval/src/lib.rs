@@ -9,6 +9,8 @@
 
 pub mod code;
 pub mod coverage;
+mod callback;
+mod cmem;
 mod ffi;
 pub mod interp;
 mod iowait;

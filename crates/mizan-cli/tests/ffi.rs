@@ -255,3 +255,46 @@ fn a_c_library_of_every_feature() {
         assert_eq!((code, out.as_str()), (0, expected.as_str()), "{flags:?}: {err}");
     }
 }
+
+/// `struct` and `callback` of a `foreign` block against a small C library: the same output and
+/// the same panic (from inside a callback) in every backend, and a build that checks the layouts
+/// against the header.
+#[test]
+fn structs_and_callbacks() {
+    if !cfg!(target_os = "linux") || !have_cc() {
+        eprintln!("note: needs Linux and a C compiler, skipped");
+        return;
+    }
+    let d = tmp("structs");
+    let c = ffi("structs/c");
+    let o = Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(d.join("libmzs.so")).arg(c.join("mzs.c")).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let with = |cmd: &mut Command| {
+        let o = cmd.env("LIBRARY_PATH", &d).env("LD_LIBRARY_PATH", &d).env("C_INCLUDE_PATH", &c).output().unwrap();
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let expected = std::fs::read_to_string(ffi("structs/expected.txt")).unwrap();
+    let project = ffi("structs");
+    let (code, out, run_err) = with(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("run").arg(&project));
+    assert_eq!((code, out.as_str()), (1, expected.as_str()), "run: {run_err}");
+    assert!(run_err.starts_with("panic: division by zero: 10 / 0\n"), "{run_err}");
+    let mut backends: Vec<&[&str]> = vec![&[]];
+    if have_llvm() {
+        backends.push(&["--backend", "llvm"]);
+    }
+    for flags in backends {
+        let exe = d.join("structs.bin");
+        let (code, _, err) = with(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("build").args(flags).arg(&project).arg("-o").arg(&exe));
+        assert_eq!(code, 0, "{flags:?}: {err}");
+        let (code, out, err) = with(&mut Command::new(&exe));
+        assert_eq!((code, out.as_str(), err.as_str()), (1, expected.as_str(), run_err.as_str()), "{flags:?}");
+    }
+    let (code, _, err) = mizan(&["build", ffi("badlayout").to_str().unwrap(), "-o", d.join("bad").to_str().unwrap()]);
+    assert_ne!(code, 0);
+    assert!(err.contains("struct Quotient, field rem: signed in the header") && err.contains("struct Short: its size is not that of `ldiv_t`"), "{err}");
+    expect_code(&ffi("badstruct"), "M0129", "struct `Loop` contains itself");
+    expect_code(&ffi("badstruct"), "M0129", "field `s` must have a C number type");
+    expect_code(&ffi("badstruct"), "M0129", "callback `Name` must return a C number type");
+    expect_code(&ffi("badvalue"), "M0129", "struct `Big` has 24 bytes; only structs of up to 16 bytes are passed by value");
+    expect_code(&ffi("badvalue"), "M0129", "`Kept[Plain]` needs a `callback Plain(..)` with `user_data`");
+}

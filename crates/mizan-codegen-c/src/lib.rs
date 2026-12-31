@@ -10,7 +10,7 @@
 //! the same rules as `mizan run`, so a native binary prints what the interpreter prints.
 //! Constructs the backend does not handle yet are rejected with an `M1000`-range diagnostic
 //! instead of being compiled to wrong code.
-use mizan_check::ffi::CType;
+use mizan_check::ffi::{param_type, CType};
 use mizan_check::names::plain;
 use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
 use mizan_syntax::ast::*;
@@ -263,7 +263,7 @@ pub fn foreign_libs(mods: &[Module]) -> Vec<String> {
     for m in mods {
         for it in &m.items {
             if let ItemKind::Fn(f) = &it.kind {
-                if let Some(l) = &f.foreign {
+                if let Some(l) = f.foreign.as_ref().filter(|_| !f.cabi.as_ref().is_some_and(|s| s.memory.is_some())) {
                     if !v.contains(l) {
                         v.push(l.clone());
                     }
@@ -300,9 +300,9 @@ pub fn link_arg(cc: &str, lib: &str) -> String {
     format!("-l{lib}")
 }
 
-/// Compare the constants of `foreign ... header "x.h"` blocks with the C header, by compiling a
-/// static assertion for each. A header that the compiler cannot find is returned as a note: its
-/// constants are then not checked. A wrong value is an error.
+/// Compare the constants and structs of `foreign ... header "x.h"` blocks with the C header, by
+/// compiling static assertions. A header that the compiler cannot find is returned as a note: what
+/// is declared from it is then not checked. A wrong value or layout is an error.
 pub fn check_constants(mods: &[Module], cc: &str) -> Result<Vec<String>, String> {
     let mut headers: Vec<(&str, String)> = Vec::new();
     for it in mods.iter().flat_map(|m| &m.items) {
@@ -315,6 +315,16 @@ pub fn check_constants(mods: &[Module], cc: &str) -> Result<Vec<String>, String>
         match headers.iter_mut().find(|h| h.0 == header) {
             Some(h) => h.1.push_str(&line),
             None => headers.push((header, line)),
+        }
+    }
+    for it in mods.iter().flat_map(|m| &m.items) {
+        let ItemKind::Fn(f) = &it.kind else { continue };
+        let Some(MemOp::Struct { of, kind: MemKind::New }) = f.cabi.as_ref().and_then(|s| s.memory.as_deref()) else { continue };
+        let Some(header) = of.header.as_deref() else { continue };
+        let checks = cffi::header_checks(of);
+        match headers.iter_mut().find(|h| h.0 == header) {
+            Some(h) => h.1.push_str(&checks),
+            None => headers.push((header, checks)),
         }
     }
     let compile = |source: String| -> Result<std::process::Output, String> {
@@ -334,14 +344,14 @@ pub fn check_constants(mods: &[Module], cc: &str) -> Result<Vec<String>, String>
     };
     let mut notes = Vec::new();
     for (header, asserts) in headers {
-        let include = format!("#include <{header}>\n");
+        let include = format!("#include <stddef.h>\n#include <stdint.h>\n#include <{header}>\n");
         if !compile(include.clone())?.status.success() {
-            notes.push(format!("note: the header `{header}` was not found, so the constants declared from it are not checked"));
+            notes.push(format!("note: the header `{header}` was not found, so the constants and structs declared from it are not checked"));
             continue;
         }
         let o = compile(include + &asserts)?;
         if !o.status.success() {
-            return Err(format!("the constants of a `foreign` block do not match `{header}`:\n{}", String::from_utf8_lossy(&o.stderr)));
+            return Err(format!("the constants or structs of a `foreign` block do not match `{header}`:\n{}", String::from_utf8_lossy(&o.stderr)));
         }
     }
     Ok(notes)
@@ -359,16 +369,70 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
     let Some(sig) = d.cabi.as_deref() else {
         return Err((d.name_span, format!("the foreign function `{}`", d.name)));
     };
-    let name = plain(&d.name);
+    let name = plain(d.name.strip_suffix("__byvalue").unwrap_or(&d.name));
     let mut code = String::new();
+    // Definitions that the call needs: structs and trampolines.
+    let mut defs = String::new();
+    match sig.memory.as_deref() {
+        Some(MemOp::Struct { of, kind }) => {
+            cffi::operate(&mut defs, &mut code, of, *kind, arg, t);
+            return Ok((defs, format!("{{\n{code}}}\n")));
+        }
+        Some(m @ (MemOp::Keep(_) | MemOp::Release(_))) => {
+            cffi::keep(&mut defs, &mut code, arg, t, matches!(m, MemOp::Release(_)));
+            return Ok((defs, format!("{{\n{code}}}\n")));
+        }
+        None => {}
+    }
     let mut ps = Vec::new();
     let mut args = Vec::new();
     let mut outs = Vec::new();
+    // The variables that callbacks of this call are found in, and where a struct result goes.
+    let mut slots: Vec<String> = Vec::new();
+    let mut into = None;
     for (i, p) in sig.params.iter().enumerate() {
-        let Some(k) = CType::of(Some(&p.ty)).filter(|k| *k != CType::Unit) else {
+        let Some(k) = param_type(p).filter(|k| *k != CType::Unit) else {
             return Err((p.span, format!("the foreign parameter type of `{}`", p.name)));
         };
         let c = k.c_name();
+        match &p.shape {
+            CShape::Plain => {}
+            CShape::Result(s) => {
+                cffi::define_struct(&mut defs, s);
+                let CSource::Arg(x) = p.source else { continue };
+                into = Some(format!("*(({} *)(intptr_t){}.u.i)", cffi::struct_name(s), arg(x)));
+                continue;
+            }
+            CShape::ByValue(s) => {
+                cffi::define_struct(&mut defs, s);
+                let CSource::Arg(x) = p.source else { continue };
+                let (ty, a) = (cffi::struct_name(s), arg(x));
+                let null = cstr(&format!("argument `{}` of foreign function `{name}` is a null pointer", p.name));
+                let _ = writeln!(code, "if (!{a}.u.i) mz_panic(site, {null});");
+                ps.push(ty.clone());
+                args.push(format!("*(({ty} *)(intptr_t){a}.u.i)"));
+                continue;
+            }
+            CShape::Callback(cb) => {
+                let CSource::Arg(x) = p.source else { continue };
+                let slot = slots.len();
+                if slot == cffi::SLOTS || wasm {
+                    return Err((p.span, format!("the callback parameter `{}`", p.name)));
+                }
+                let (tramp, var) = cffi::during(&mut defs, cb, slot);
+                let _ = writeln!(code, "__typeof__({var}) mz_s{slot} = {var};\n{var}.f = {};\n{var}.site = site;\n{var}.on = 1;", arg(x));
+                slots.push(var);
+                ps.push(cffi::pointer_type(cb, ""));
+                args.push(tramp);
+                continue;
+            }
+            CShape::Kept(cb) => {
+                let tramp = cffi::kept(&mut defs, cb);
+                ps.push(cffi::pointer_type(cb, ""));
+                args.push(tramp);
+                continue;
+            }
+        }
         match p.source {
             CSource::Out => {
                 ps.push(format!("{c} *"));
@@ -448,6 +512,10 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
     };
     let params = if ps.is_empty() { "void".to_string() } else { ps.iter().map(|k| wide(k)).collect::<Vec<_>>().join(", ") };
     // A variadic function is declared with what comes before its `...`; C promotes the rest.
+    let ret_type = match &sig.params.first().map(|p| &p.shape) {
+        Some(CShape::Result(s)) => cffi::struct_name(s),
+        _ => rk.c_name().to_string(),
+    };
     let params = match sig.variadic {
         Some(_) if wasm => return Err((d.name_span, format!("the variadic foreign function `{}` on wasm", d.name))),
         Some(n) => format!("{}, ...", ps[..n.min(ps.len())].join(", ")),
@@ -457,15 +525,25 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
         let lib = d.foreign.as_deref().unwrap_or("env");
         format!("{} {alias}({params}) __attribute__((import_module({}), import_name({})));", wide(rk.c_name()), cstr(lib), cstr(sym))
     } else {
-        format!("{} {alias}({params}) __asm__(MZ_SYM({}));", rk.c_name(), cstr(sym))
+        format!("{ret_type} {alias}({params}) __asm__(MZ_SYM({}));", cstr(sym))
     };
     let call = format!("{alias}({})", args.join(", "));
     let mut results = Vec::new();
-    if rk == CType::Unit {
+    if let Some(into) = &into {
+        let _ = writeln!(code, "{into} = {call};");
+    } else if rk == CType::Unit {
         let _ = writeln!(code, "{call};");
     } else {
         let _ = writeln!(code, "{} mz_r = {call};", rk.c_name());
         results.push((rk, "mz_r".to_string(), String::new()));
+    }
+    // The callbacks of an outer call of the same function are back in place.
+    for (slot, var) in slots.iter().enumerate().rev() {
+        let _ = writeln!(code, "{var} = mz_s{slot};");
+    }
+    if !wasm {
+        // A callback that ran during this call may have panicked.
+        let _ = writeln!(code, "if (mz_cb_panic) mz_cb_raise();");
     }
     results.extend(outs);
     let boxed: Vec<String> = results.iter().enumerate().map(|(n, (k, x, out))| {
@@ -474,25 +552,7 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
             p => format!("`out` parameter `{p}` of foreign function `{name}`"),
         };
         let v = format!("mz_v{n}");
-        let _ = writeln!(code, "V {v};");
-        let _ = match k {
-            CType::Float | CType::Double => writeln!(code, "{v} = mz_float((double){x});"),
-            CType::Str { nullable } => {
-                let null = cstr(&format!("{what} returned a null CStr"));
-                let utf8 = cstr(&format!("{what} returned a CStr that is not valid UTF-8"));
-                let check = format!("if (!mz_utf8_valid((const unsigned char *){x}, (int64_t)strlen({x}))) mz_panic(site, {utf8});");
-                if *nullable {
-                    writeln!(code, "if ({x}) {{ {check} {v} = mz_some(mz_str({x}, (int64_t)strlen({x}))); }} else {v} = mz_none();")
-                } else {
-                    writeln!(code, "if (!{x}) mz_panic(site, {null}); {check} {v} = mz_str({x}, (int64_t)strlen({x}));")
-                }
-            }
-            CType::Ptr => writeln!(code, "{v} = mz_int((int64_t)(intptr_t){x});"),
-            CType::Size => writeln!(code, "if ({x} > (size_t)INT64_MAX) mz_panic(site, {}); {v} = mz_int((int64_t){x});", cstr(&format!("{what} returned a CSize too large for Int"))),
-            CType::Char => writeln!(code, "{v} = mz_int((int64_t)(unsigned char){x});"),
-            CType::Sized(ik) => writeln!(code, "{v} = mz_sized({}, (int64_t){x});", int_tag(Some(*ik))),
-            _ => writeln!(code, "{v} = mz_int((int64_t){x});"),
-        };
+        box_value(&mut code, *k, x, &v, &what);
         v
     }).collect();
     let _ = match boxed.as_slice() {
@@ -501,7 +561,31 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
         many => writeln!(code, "{{ V mz_xs[] = {{{}}}; {t} = mz_vec_from(T_TUPLE, mz_xs, {}); }}", many.join(", "), many.len()),
     };
     // The locals of one call must not clash with another's in the same function.
-    Ok((proto, format!("{{\n{code}}}\n")))
+    Ok((defs + &proto, format!("{{\n{code}}}\n")))
+}
+
+/// Declare the `V` variable `v` and box into it the C value `x` of type `k`, which `what` names
+/// in the panic for a value that Mizan cannot hold.
+fn box_value(code: &mut String, k: CType, x: &str, v: &str, what: &str) {
+    let _ = writeln!(code, "V {v};");
+    let _ = match k {
+        CType::Float | CType::Double => writeln!(code, "{v} = mz_float((double){x});"),
+        CType::Str { nullable } => {
+            let null = cstr(&format!("{what} returned a null CStr"));
+            let utf8 = cstr(&format!("{what} returned a CStr that is not valid UTF-8"));
+            let check = format!("if (!mz_utf8_valid((const unsigned char *){x}, (int64_t)strlen({x}))) mz_panic(site, {utf8});");
+            if nullable {
+                writeln!(code, "if ({x}) {{ {check} {v} = mz_some(mz_str({x}, (int64_t)strlen({x}))); }} else {v} = mz_none();")
+            } else {
+                writeln!(code, "if (!{x}) mz_panic(site, {null}); {check} {v} = mz_str({x}, (int64_t)strlen({x}));")
+            }
+        }
+        CType::Ptr => writeln!(code, "{v} = mz_int((int64_t)(intptr_t){x});"),
+        CType::Size => writeln!(code, "if ((uint64_t){x} > (uint64_t)INT64_MAX) mz_panic(site, {}); {v} = mz_int((int64_t){x});", cstr(&format!("{what} returned a CSize too large for Int"))),
+        CType::Char => writeln!(code, "{v} = mz_int((int64_t)(unsigned char){x});"),
+        CType::Sized(ik) => writeln!(code, "{v} = mz_sized({}, (int64_t){x});", int_tag(Some(ik))),
+        _ => writeln!(code, "{v} = mz_int((int64_t){x});"),
+    };
 }
 
 /// A panic unless the `int64_t` expression `x` fits in the C integer type `k`.
@@ -854,6 +938,7 @@ struct Gen<'a> {
 }
 
 mod cache;
+mod cffi;
 mod dynobj;
 mod native;
 pub mod names;
@@ -1952,6 +2037,18 @@ impl<'a> Gen<'a> {
     fn foreign_body(&mut self, d: &'a FnDecl, params: &[String]) -> String {
         let t = self.tmp();
         if let (true, Some(sig)) = (self.wasm, d.cabi.as_deref()) {
+            // One report for each struct or kept callback, not for each of its functions.
+            if let Some(m) = &sig.memory {
+                let what = match &**m {
+                    MemOp::Struct { of, kind: MemKind::New } => Some(format!("struct `{}`", plain(&of.name))),
+                    MemOp::Keep(c) => Some(format!("kept callback `{}`", plain(&c.name))),
+                    _ => None,
+                };
+                if let Some(what) = what {
+                    self.wasm_unsup("M1203", d.name_span, &format!("the {what} of a `foreign` block: a wasm32-wasi module shares no memory with C"));
+                }
+                return t;
+            }
             let types = sig.params.iter().map(|p| Some(&p.ty)).chain(std::iter::once(sig.ret.as_ref()));
             if types.into_iter().any(|t| CType::of(t).is_some_and(CType::is_address)) || sig.params.iter().any(|p| p.source == CSource::Out) {
                 self.wasm_unsup("M1203", d.name_span, &format!("the foreign function `{}`: on wasm32-wasi a foreign function is an import from another module, which cannot read this module's memory, so pointers, strings, bytes and `out` parameters cannot cross", d.name));

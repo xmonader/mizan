@@ -311,6 +311,7 @@ fn initializer(f: &FnDecl) -> String {
 /// Desugar `mods` in place; `next_id` gives fresh node ids.
 pub fn desugar(mods: &mut [Module], next_id: &mut u32) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
+    crate::cstruct::expand(mods, next_id, &mut diags);
     for m in mods.iter_mut() {
         default_values(m, next_id, &mut diags);
     }

@@ -1,0 +1,17 @@
+// Declarations that `struct` and `callback` refuse.
+@trusted
+module main
+
+foreign "C" lib "c" {
+  struct Loop {
+    next: Loop
+  }
+  struct Text {
+    s: CStr
+  }
+  callback Name(x: CInt) -> CStr
+}
+
+fn main(sys: System) {
+  sys.out.print_line("x")
+}

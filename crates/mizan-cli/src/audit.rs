@@ -1,7 +1,7 @@
 //! `mizan audit [project]`: the trust base of a project. Lists every trusted package and
 //! module, every foreign function with the contract `mizan prove` assumes for it, `--unchecked`
 //! usage, and the capability kinds each dependency uses and is allowed.
-use mizan_syntax::ast::CSource;
+use mizan_syntax::ast::{CShape, CSource, MemKind, MemOp};
 use mizan_syntax::ast::ItemKind;
 use mizan_syntax::SourceMap;
 use std::fmt::Write as _;
@@ -70,9 +70,24 @@ pub fn report(sm: &mut SourceMap, dir: &Path) -> Result<String, Vec<mizan_syntax
         for it in &m.items {
             let ItemKind::Fn(f) = &it.kind else { continue };
             let (Some(lib), Some(sig)) = (&f.foreign, f.cabi.as_deref()) else { continue };
+            // What reads and writes the memory of a struct is listed with the structs.
+            if sig.memory.is_some() {
+                continue;
+            }
             any = true;
+            // A function that passes structs by value is listed as it is declared.
+            let source = f.name.strip_suffix("__byvalue");
+            let wrapper = source.and_then(|n| {
+                m.items.iter().find_map(|it| match &it.kind {
+                    ItemKind::Fn(w) if w.name == n => Some(w),
+                    _ => None,
+                })
+            });
+            let f_name = source.unwrap_or(&f.name);
+            let (requires, ensures) = wrapper.map_or((&f.requires, &f.ensures), |w| (&w.requires, &w.ensures));
+            let mut by_value_result = None;
             // The C parameters as declared: `out` and lengths change what may be written where.
-            let mut ps: Vec<String> = sig.params.iter().map(|p| {
+            let mut ps: Vec<String> = sig.params.iter().filter(|p| !matches!(&p.shape, CShape::Result(_))).map(|p| {
                 let t = sm.snippet(p.ty.span);
                 match p.source {
                     CSource::Out => format!("out {}: {t}", p.name),
@@ -80,25 +95,53 @@ pub fn report(sm: &mut SourceMap, dir: &Path) -> Result<String, Vec<mizan_syntax
                     CSource::Arg(_) => format!("{}: {t}", p.name),
                 }
             }).collect();
+            if let Some(CShape::Result(s)) = sig.params.first().map(|p| &p.shape) {
+                by_value_result = Some(s.name.clone());
+            }
             if let Some(at) = sig.variadic {
                 ps.insert(at.min(ps.len()), "...".into());
             }
-            let ret = sig.ret.as_ref().map(|t| format!(" -> {}", sm.snippet(t.span))).unwrap_or_default();
-            let sym = f.symbol.as_ref().map(|s| format!(", symbol \"{s}\"")).unwrap_or_default();
-            let _ = writeln!(o, "  {name}.{}({}){ret}  [C, lib \"{lib}\"{sym}]", f.name, ps.join(", "));
-            for r in &f.requires {
+            let ret = by_value_result.map(|s| format!(" -> {s}")).or_else(|| sig.ret.as_ref().map(|t| format!(" -> {}", sm.snippet(t.span)))).unwrap_or_default();
+            let sym = f.symbol.as_ref().filter(|s| *s != f_name).map(|s| format!(", symbol \"{s}\"")).unwrap_or_default();
+            let _ = writeln!(o, "  {name}.{f_name}({}){ret}  [C, lib \"{lib}\"{sym}]", ps.join(", "));
+            for r in requires {
                 let _ = writeln!(o, "    requires {}", sm.snippet(r.span));
             }
-            for e in &f.ensures {
+            for e in ensures {
                 let _ = writeln!(o, "    ensures {}", sm.snippet(e.span));
             }
-            if f.requires.is_empty() && f.ensures.is_empty() {
+            if requires.is_empty() && ensures.is_empty() {
                 o.push_str("    no contract: nothing is assumed or checked\n");
             }
         }
     }
     if !any {
         o.push_str("  none\n");
+    }
+    let (mut structs, mut callbacks) = (Vec::new(), std::collections::BTreeSet::new());
+    for (m, name) in project.modules.iter().zip(&project.names) {
+        for it in &m.items {
+            let ItemKind::Fn(f) = &it.kind else { continue };
+            let Some(sig) = f.cabi.as_deref() else { continue };
+            if let Some(MemOp::Struct { of, kind: MemKind::New }) = sig.memory.as_deref() {
+                let checked = of.header.as_ref().map_or("not checked: the block names no header".to_string(), |h| format!("checked against {h} when built"));
+                structs.push(format!("  {name}.{} = {}  [{checked}]\n", of.name, of.c_name));
+            }
+            for p in sig.params.iter().filter(|_| sig.memory.is_none()) {
+                if let CShape::Callback(c) | CShape::Kept(c) = &p.shape {
+                    let kept = if matches!(p.shape, CShape::Kept(_)) { "kept by C" } else { "during the call" };
+                    callbacks.insert(format!("  {name}.{}, {kept}\n", c.name));
+                }
+            }
+        }
+    }
+    if !structs.is_empty() {
+        o.push_str("\nforeign structs:\n");
+        structs.iter().for_each(|c| o.push_str(c));
+    }
+    if !callbacks.is_empty() {
+        o.push_str("\ncallbacks from C (its signature is not checked):\n");
+        callbacks.iter().for_each(|c| o.push_str(c));
     }
     let constants: Vec<String> = project.modules.iter().zip(&project.names).flat_map(|(m, name)| {
         m.items.iter().filter_map(move |it| {

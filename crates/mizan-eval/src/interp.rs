@@ -192,6 +192,8 @@ pub struct Interp<'a> {
     owned: Vec<usize>,
     /// The value that a `break` or `return` on its way carries.
     passing: Value<'a>,
+    /// A panic of a callback, to raise when the C function that called it returns (callback.rs).
+    pub(crate) callback_panic: Option<Ctrl>,
     /// Values of the constants used so far, by the address of their function, shared by the tasks
     /// of the program.
     consts: Rc<RefCell<HashMap<usize, Value<'a>>>>,
@@ -524,6 +526,7 @@ impl<'a> Interp<'a> {
             base: 0,
             owned: Vec::new(),
             passing: Value::Unit,
+            callback_panic: None,
             consts: Default::default(),
             orphans: None,
             made: Made::default(),
@@ -808,10 +811,7 @@ impl<'a> Interp<'a> {
             }
             Body::Foreign => {
                 let args: Vec<Value<'a>> = self.stack[base + inst.fields.len()..base + code.slots].to_vec();
-                match crate::ffi::call(d, &args) {
-                    Ok(v) => v,
-                    Err(m) => return self.panic(call_span, m),
-                }
+                crate::ffi::call(self, d, &args, call_span)?
             }
             // `std.password`'s memory loop runs as compiled code (password.rs).
             Body::PwFill => {
@@ -2818,6 +2818,7 @@ impl<'a> Interp<'a> {
     /// The interpreter of the task `id`, which shares what the program's tasks share.
     fn child(&self, id: usize) -> Interp<'a> {
         Interp {
+            callback_panic: None,
             consts: self.consts.clone(),
             orphans: self.orphans.clone(),
             me: id,

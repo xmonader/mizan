@@ -110,6 +110,9 @@ typedef struct MzCatch {
 } MzCatch;
 static _Thread_local MzCatch *mz_catch_top;
 static _Thread_local char *mz_caught;
+/* The panic of a callback that C called (docs/ffi.md): it cannot leave through C frames, so it is
+ * raised when the C function returns. */
+static _Thread_local char *mz_cb_panic;
 /* The region of the running task (below); NULL for a task whose panic is not contained. */
 static _Thread_local MzRegion *mz_reg;
 #ifdef __wasm__
@@ -1216,6 +1219,17 @@ static MZ_NORET void mz_die(MzSB *b) {
     fwrite(b->p, 1, b->n, stderr);
     fflush(stderr);
     exit(1);
+}
+static MZ_NORET void __attribute__((unused)) mz_cb_raise(void) {
+    MzSB b; sb_init(&b);
+    sb_puts(&b, mz_cb_panic);
+    free(mz_cb_panic);
+    mz_cb_panic = NULL;
+    mz_die(&b);
+}
+static MZ_NORET void __attribute__((unused)) mz_cb_lost(void) {
+    fputs("fatal: C called a callback after the foreign call that passed it had returned, or from another thread\n", stderr);
+    abort();
 }
 static MZ_NORET void mz_panic(const char *site, const char *msg) {
     MzSB b; sb_init(&b);

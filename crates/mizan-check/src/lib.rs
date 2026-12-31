@@ -6,6 +6,7 @@ pub mod builtins;
 mod affine;
 mod exclusive;
 mod hints;
+mod cstruct;
 pub mod desugar;
 pub mod api;
 pub mod ffi;

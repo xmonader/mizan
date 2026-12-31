@@ -129,6 +129,7 @@ enum M<'a> {
     Cdecl(&'a Item),
     Stmt(&'a Stmt),
     Field(&'a Field),
+    CField(&'a CField),
     Inv(&'a Expr),
     Drop(&'a Expr),
     Variant(&'a Variant),
@@ -494,6 +495,11 @@ impl Fmt<'_> {
             }
             M::Item(it) => self.item(it),
             M::Cdecl(it) => self.cdecl(it),
+            M::CField(f) => {
+                let len = f.len.map_or_else(String::new, |n| format!("[{n}]"));
+                let c_name = f.c_name.as_ref().map_or_else(String::new, |n| format!(" = \"{}\"", escaped(n)));
+                format!("{}: {}{len}{c_name}", f.name, self.ty(&f.ty))
+            }
             M::Foreign(k, items) => {
                 let b = &self.blocks[*k];
                 let (head, open, close) = (b.head.clone(), b.open, b.close);
@@ -502,6 +508,7 @@ impl Fmt<'_> {
                     .map(|&it| {
                         let span = match &it.kind {
                             ItemKind::Fn(f) => f.span,
+                            ItemKind::Record(r) => r.span,
                             _ => it.span,
                         };
                         (span.start as usize, span.end as usize, M::Cdecl(it), Blank::Preserve)
@@ -768,6 +775,11 @@ impl Fmt<'_> {
 
     /// A function or constant of a `foreign` block, written from what C sees of it.
     fn cdecl(&mut self, it: &Item) -> String {
+        if let ItemKind::Record(r) = &it.kind {
+            if let Some(c) = &r.c {
+                return self.ctype(it.is_pub, c, r.span);
+            }
+        }
         let ItemKind::Fn(f) = &it.kind else { return self.item(it) };
         let Some(sig) = &f.cabi else { return self.item(it) };
         let p = if it.is_pub { "pub " } else { "" };
@@ -814,6 +826,40 @@ impl Fmt<'_> {
             }
         }
         s
+    }
+
+    /// `struct` and `callback` of a `foreign` block.
+    fn ctype(&mut self, is_pub: bool, c: &CDecl, span: crate::Span) -> String {
+        let p = if is_pub { "pub " } else { "" };
+        match c {
+            CDecl::Struct(d) => {
+                let c_name = if d.renamed { format!(" = \"{}\"", escaped(&d.c_name)) } else { String::new() };
+                let ms = d.fields.iter().map(|f| (f.span.start as usize, f.ty.span.end as usize, M::CField(f), Blank::Preserve)).collect();
+                self.braced(format!("{p}struct {}{c_name}", d.name), ms, span.end as usize)
+            }
+            CDecl::Callback(d) => {
+                let params: Vec<Param> = d
+                    .params
+                    .iter()
+                    .map(|c| {
+                        let span = crate::Span { end: c.ty.span.end, ..c.span };
+                        Param { name: format!("{}: {}", c.name, self.ty(&c.ty)), ty: None, inout: false, sink: false, default: None, span }
+                    })
+                    .collect();
+                let head = format!("{p}callback {}", d.name);
+                let mut s = head.clone() + &self.params(&params, self.ind + width(&head), span.start as usize);
+                if let Some(r) = &d.ret {
+                    s += &format!(" -> {}", self.ty(r));
+                }
+                if let Some((f, x)) = &d.user_data {
+                    s += &match f {
+                        Some(f) => format!(" user_data {f}({x})"),
+                        None => format!(" user_data {x}"),
+                    };
+                }
+                s
+            }
+        }
     }
 
     fn item(&mut self, it: &Item) -> String {

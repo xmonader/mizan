@@ -1,0 +1,221 @@
+// Structs, structs by value and callbacks against c/mzs.c.
+@trusted
+module lib
+
+foreign "C" lib "mzs" header "mzs.h" {
+  const MZS_NAME: CInt = 8
+
+  struct Point = "mzs_point" {
+    x: CInt
+    y: CInt
+  }
+
+  struct Box = "struct mzs_box" {
+    tag: CChar
+    lo: Point
+    corners: Point[2]
+    weight: CDouble
+    scale: CFloat
+    count: CLong
+    codes: UInt16[3]
+    name: CChar[8]
+    input: Ptr[UInt8] = "in" // `in` is a keyword
+    avail_in: CUInt
+    out_at: Ptr[UInt8] = "out"
+    avail_out: CUInt
+  }
+
+  struct Vec3 = "mzs_vec3" {
+    x: CFloat
+    y: CFloat
+    z: CFloat
+  }
+  struct Complex = "mzs_complex" {
+    re: CDouble
+    im: CDouble
+  }
+  struct Mixed = "mzs_mixed" {
+    n: CLong
+    d: CDouble
+  }
+  struct Tagged = "mzs_tagged" {
+    d: CDouble
+    n: Int32
+  }
+  struct Rgb = "mzs_rgb" {
+    r: UInt8
+    g: UInt8
+    b: UInt8
+  }
+
+  fn mzs_fill(b: Ptr[Box])
+  fn mzs_sum(b: Ptr[Box]) -> CLong
+  fn mzs_step(b: Ptr[Box]) -> CInt
+
+  fn mzs_add(a: Point, b: Point) -> Point
+  fn mzs_scaled(v: Vec3, by: CFloat) -> Vec3
+  fn mzs_times(a: Complex, b: Complex) -> Complex
+  fn mzs_swap(t: Tagged) -> Mixed
+  fn mzs_unswap(m: Mixed) -> Tagged
+  fn mzs_invert(c: Rgb) -> Rgb
+  fn mzs_divide(a: CInt, b: CInt, out ok: CInt) -> Point
+    requires a >= 0
+
+  callback Compare(a: Ptr[Point], b: Ptr[Point]) -> CInt
+  callback MapOne(state: Ptr[Unit], x: CDouble) -> CDouble
+  callback Done(label: CStr, n: CInt) -> CInt
+  fn mzs_sort(ps: Ptr[Point], n: CSize, cmp: Compare)
+  fn mzs_fold(f: MapOne, g: Done, state: Ptr[Unit], n: CInt) -> CDouble
+
+  callback Stored(ctx: Ptr[Unit], arg: CInt) user_data mzs_data(ctx)
+  fn mzs_register(slot: CInt, f: Kept[Stored], data: Ptr[Unit])
+  fn mzs_data(ctx: Ptr[Unit]) -> Ptr[Unit]
+  fn mzs_result(ctx: Ptr[Unit], value: CInt)
+  fn mzs_invoke(slot: CInt, arg: CInt) -> CInt
+
+  callback Hook(data: Ptr[Unit], x: CLong) -> CLong user_data data
+  fn mzs_set_hook(h: Kept[Hook], data: Ptr[Unit])
+  fn mzs_run_hook(x: CLong) -> CLong
+}
+
+pub fn structs(ffi: Foreign, out: Out) -> Unit {
+  var b = Box.new()
+  mzs_fill(b.ptr())
+  out.print_line(
+    "fields ${b.tag()} ${b.weight()} ${b.scale()} ${b.count()} ${b.codes(0)} ${b.codes(1)} ${b.codes(2)}",
+  )
+  let lo = b.lo_ptr()
+  let corner = b.corners_ptr(1)
+  out.print_line("nested ${Point_x(lo)} ${Point_y(lo)} ${Point_x(corner)} ${Point_y(corner)}")
+  out.print_line(
+    "name ${b.name_ptr().copy_cstr().to_text().or("?")} ${b.name(0)} sum ${mzs_sum(b.ptr())}",
+  )
+  b.set_count(1)
+  b.set_codes(0, v: 7)
+  b.set_name(0, v: 66)
+  Point_set_y(corner, v: 1000)
+  out.print_line("set ${b.count()} ${b.codes(0)} ${b.name(0)} sum ${mzs_sum(b.ptr())}")
+  // The struct owns the buffers that its fields point to.
+  b.set_input_bytes(Bytes.from_text("HAL"))
+  b.set_out_at_buffer(8)
+  b.set_avail_in(3)
+  b.set_avail_out(8)
+  let n = mzs_step(b.ptr())
+  out.print_line(
+    "step ${n} ${b.avail_in()} ${b.avail_out()} ${b.out_at_bytes(n).to_text().or("?")}",
+  )
+  b.set_input_bytes(Bytes.from_text("again"))
+  b.set_avail_in(5)
+  b.set_out_at_buffer(16)
+  b.set_avail_out(16)
+  let m = mzs_step(b.ptr())
+  out.print_line("step ${m} ${b.out_at_bytes(m).to_text().or("?")}")
+}
+
+fn point(x: Int, y: Int) -> Point {
+  var p = Point.new()
+  p.set_x(x)
+  p.set_y(y)
+  p
+}
+
+pub fn by_value(ffi: Foreign, out: Out) -> Unit {
+  let a = point(1, y: 2)
+  let b = point(30, y: 40)
+  let s = mzs_add(a, b: b)
+  out.print_line("add ${s.x()} ${s.y()}")
+  var v = Vec3.new()
+  v.set_x(1.0)
+  v.set_y(2.0)
+  v.set_z(4.0)
+  let w = mzs_scaled(v, by: 0.5)
+  out.print_line("scaled ${w.x()} ${w.y()} ${w.z()}")
+  var i = Complex.new()
+  i.set_im(1.0)
+  let q = mzs_times(i, b: i)
+  out.print_line("times ${q.re()} ${q.im()}")
+  var t = Tagged.new()
+  t.set_d(2.5)
+  t.set_n(-9)
+  let m = mzs_swap(t)
+  let back = mzs_unswap(m)
+  out.print_line("swap ${m.n()} ${m.d()} ${back.d()} ${back.n()}")
+  var c = Rgb.new()
+  c.set_r(10)
+  c.set_g(20)
+  c.set_b(30)
+  let inv = mzs_invert(c)
+  out.print_line("invert ${inv.r()} ${inv.g()} ${inv.b()}")
+  let (d, ok) = mzs_divide(17, b: 5)
+  out.print_line("divide ${d.x()} ${d.y()} ${ok}")
+}
+
+// Three points in one array, as C wants them.
+foreign "C" lib "mzs" header "mzs.h" {
+  struct Three = "struct { mzs_point p[3]; }" {
+    p: Point[3]
+  }
+}
+
+pub fn callbacks(ffi: Foreign, out: Out) -> Unit {
+  var ps = Three.new()
+  let values = [(3, 1), (1, 2), (2, 3)]
+  for i in 0..<3 {
+    let (x, y) = values.get(i).or((0, 0))
+    Point_set_x(ps.p_ptr(i), v: x)
+    Point_set_y(ps.p_ptr(i), v: y)
+  }
+  let first = ps.p_ptr(0)
+  // A closure that captures: descending order.
+  let sign = 0 - 1
+  mzs_sort(first, n: 3, cmp: fn(a, b) => sign * (Point_x(a) - Point_x(b)))
+  out.print_line("sorted ${Point_x(ps.p_ptr(0))} ${Point_x(ps.p_ptr(1))} ${Point_x(ps.p_ptr(2))}")
+  // A callback that itself calls C with a callback of the same type.
+  mzs_sort(first, n: 3, cmp: fn(a, b) {
+    var inner = Three.new()
+    Point_set_x(inner.p_ptr(0), v: 2)
+    Point_set_x(inner.p_ptr(1), v: 1)
+    mzs_sort(inner.p_ptr(0), n: 2, cmp: fn(c, d) => Point_x(c) - Point_x(d))
+    Point_x(a) - Point_x(b) + Point_x(inner.p_ptr(0)) - 1
+  })
+  out.print_line("again ${Point_x(ps.p_ptr(0))} ${Point_x(ps.p_ptr(1))} ${Point_x(ps.p_ptr(2))}")
+  let scale = 1.5
+  let total = mzs_fold(
+    fn(state, x) => x * scale,
+    g: fn(label, n) {
+      out.print_line("${label} after ${n}")
+      0
+    },
+    state: Ptr.null(),
+    n: 4,
+  )
+  out.print_line("fold ${total}")
+}
+
+pub resource record Registry {
+  plus: Stored
+  times: Hook
+}
+
+pub fn register(ffi: Foreign, out: Out, base: Int) -> Registry {
+  let plus = Stored.keep(fn(ctx, arg) => mzs_result(ctx, value: base + arg))
+  // The closure of a kept callback needs what it captures: here `ffi` and `base`.
+  mzs_register(0, f: plus, data: plus.state())
+  let times = Hook.keep(fn(x) => x * base)
+  mzs_set_hook(times, data: times.state())
+  Registry(plus: plus, times: times)
+}
+
+pub fn invoke(ffi: Foreign, out: Out) -> Unit {
+  out.print_line("kept ${mzs_invoke(0, arg: 1)} ${mzs_invoke(0, arg: 2)} ${mzs_run_hook(5)}")
+}
+
+// A panic in a callback is raised when the C function returns, after which nothing else runs.
+pub fn panics(ffi: Foreign, out: Out) -> Unit {
+  var ps = Three.new()
+  mzs_sort(ps.p_ptr(0), n: 3, cmp: fn(a, b) {
+    out.print_line("comparing")
+    10 / (Point_x(a) - Point_x(b))
+  })
+  out.print_line("not reached")
+}

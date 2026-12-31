@@ -3,7 +3,7 @@
 //! function signature, and a call to a foreign function needs a `Foreign` capability parameter
 //! in the calling function.
 use crate::IntKind;
-use mizan_syntax::ast::{visit, CSig, CSource, Expr, ExprKind, FnDecl, ItemKind, Module, TypeExpr, TypeKind, UnOp};
+use mizan_syntax::ast::{visit, CParam, CShape, CSig, CSource, CStruct, Expr, ExprKind, FnDecl, ItemKind, Module, TypeExpr, TypeKind, UnOp};
 use mizan_syntax::Diagnostic;
 use std::collections::{HashMap, HashSet};
 
@@ -51,8 +51,19 @@ pub fn check(modules: &[Module]) -> Vec<Diagnostic> {
                     }
                 }
                 if f.foreign.is_some() {
+                    // Memory operations are like `copy_bytes`: the pointer is the capability.
+                    if f.cabi.as_ref().is_some_and(|s| s.memory.is_some()) {
+                        if !m.trusted {
+                            diags.push(Diagnostic::new("M0126", f.name_span, "a `struct` or `callback` of a `foreign` block is declared outside a trusted module"));
+                        }
+                        continue;
+                    }
                     foreign.insert(&f.name);
-                    if let Some(sig) = f.cabi.as_deref() {
+                    // The function that passes structs by value calls C too.
+                    if let Some(source) = f.name.strip_suffix(crate::cstruct::BY_VALUE) {
+                        foreign.insert(source);
+                    }
+                    if let Some(sig) = f.cabi.as_deref().filter(|s| s.memory.is_none()) {
                         let proto = prototype(sig);
                         let (first, by) = symbols.entry(f.c_symbol()).or_insert_with(|| (proto.clone(), &f.name));
                         if *first != proto {
@@ -62,7 +73,8 @@ pub fn check(modules: &[Module]) -> Vec<Diagnostic> {
                             );
                         }
                     }
-                    if let Some(d) = unsupported_sig(f) {
+                    let memory = f.cabi.as_ref().is_some_and(|s| s.memory.is_some());
+                    if let Some(d) = unsupported_sig(f).filter(|_| !memory) {
                         diags.push(d);
                     }
                     if !m.trusted {
@@ -118,6 +130,11 @@ pub fn check(modules: &[Module]) -> Vec<Diagnostic> {
             }
             if f.foreign.is_none() && !has_foreign_cap(f) {
                 for (n, sp) in called {
+                    // Inside the function that passes structs by value, which its callers answer for.
+                    if n.strip_suffix(crate::cstruct::BY_VALUE) == Some(&f.name) {
+                        continue;
+                    }
+                    let n = n.strip_suffix(crate::cstruct::BY_VALUE).map_or(n.clone(), str::to_string);
                     diags.push(
                         Diagnostic::new("M0128", sp, format!("calling foreign function `{n}` needs the `Foreign` capability, but `{}` has no `Foreign` parameter", f.name))
                             .with_note(format!("add a parameter `ffi: Foreign` to `{}`; `main` obtains one as `sys.foreign`", f.name)),
@@ -228,6 +245,61 @@ pub const MAX_VARIADIC_FIXED: usize = 6;
 
 const TYPES: &str = "CInt, CUInt, CLong, CSize, CChar, CFloat, CDouble, CStr, Option[CStr], Ptr[T] or a sized integer (Int8 .. UInt64)";
 
+/// The most integer and pointer parameters, and the most floating ones, of a callback.
+pub const MAX_CALLBACK_INTS: usize = 6;
+pub const MAX_CALLBACK_FLOATS: usize = 4;
+
+/// Where the fields of a C struct are.
+pub struct Layout {
+    pub size: u64,
+    pub align: u64,
+    /// The offset of each field and the size of one element of it.
+    pub fields: Vec<(u64, u64)>,
+}
+
+/// The layout of `s` by the rules of C, on a system whose `long` has `long` bytes and whose
+/// pointers have `ptr`: each field at the next multiple of its alignment.
+pub fn layout(s: &CStruct, long: u64, ptr: u64) -> Layout {
+    let (mut end, mut align, mut fields) = (0u64, 1u64, Vec::with_capacity(s.fields.len()));
+    for f in &s.fields {
+        let (size, a) = match &f.nested {
+            Some(n) => {
+                let l = layout(n, long, ptr);
+                (l.size, l.align)
+            }
+            None => {
+                let n = CType::of(Some(&f.ty)).map_or(1, |t| scalar_size(t, long, ptr));
+                (n, n)
+            }
+        };
+        align = align.max(a);
+        let at = end.next_multiple_of(a);
+        fields.push((at, size));
+        end = at.saturating_add(size.saturating_mul(f.len.unwrap_or(1)));
+    }
+    Layout { size: end.next_multiple_of(align), align, fields }
+}
+
+/// The size of a number or pointer in C.
+pub fn scalar_size(t: CType, long: u64, ptr: u64) -> u64 {
+    match t {
+        CType::Char => 1,
+        CType::Int | CType::UInt | CType::Float => 4,
+        CType::Long => long,
+        CType::Double => 8,
+        CType::Sized(k) => u64::from(k.bits() / 8),
+        _ => ptr,
+    }
+}
+
+/// The C type of a foreign parameter: a callback or a struct by value is passed as an address.
+pub fn param_type(p: &CParam) -> Option<CType> {
+    match p.shape {
+        CShape::Plain => CType::of(Some(&p.ty)),
+        _ => Some(CType::Ptr),
+    }
+}
+
 /// The C prototype of a foreign function, without its name: two declarations of one symbol must
 /// agree on it.
 fn prototype(sig: &CSig) -> String {
@@ -240,7 +312,11 @@ fn prototype(sig: &CSig) -> String {
     // What follows `...` is up to each declaration.
     let fixed = sig.variadic.unwrap_or(sig.params.len()).min(sig.params.len());
     let mut ps: Vec<String> = sig.params[..fixed].iter().map(|p| {
-        let t = CType::of(Some(&p.ty)).map_or("?", name);
+        let t = match &p.shape {
+            CShape::Plain => CType::of(Some(&p.ty)).map_or("?", name),
+            CShape::ByValue(s) | CShape::Result(s) => &s.name,
+            CShape::Callback(c) | CShape::Kept(c) => &c.name,
+        };
         if p.source == CSource::Out { format!("{t} *") } else { t.to_string() }
     }).collect();
     if sig.variadic.is_some() {
@@ -255,7 +331,7 @@ fn unsupported_sig(f: &FnDecl) -> Option<Diagnostic> {
     if let Some(fixed) = sig.variadic {
         let bad = |what: &str| Some(Diagnostic::new("M0129", f.name_span, format!("variadic foreign function `{}` {what}", f.name)));
         let named = &sig.params[..fixed.min(sig.params.len())];
-        let ints = named.iter().filter(|p| p.source == CSource::Out || !CType::of(Some(&p.ty)).is_some_and(CType::is_float)).count();
+        let ints = named.iter().filter(|p| p.source == CSource::Out || !param_type(p).is_some_and(CType::is_float)).count();
         if ints == 0 || ints > MAX_VARIADIC_FIXED {
             return bad(&format!("needs 1 to {MAX_VARIADIC_FIXED} integer or pointer parameters before `...`"));
         }
@@ -268,7 +344,7 @@ fn unsupported_sig(f: &FnDecl) -> Option<Diagnostic> {
     }
     let (mut ints, mut floats) = (0, 0);
     for p in &sig.params {
-        let t = CType::of(Some(&p.ty));
+        let t = param_type(p);
         let bad = |what: String| Some(Diagnostic::new("M0129", p.span, format!("parameter `{}` of foreign function `{}` {what}", p.name, f.name)));
         match (p.source, t) {
             (_, None | Some(CType::Unit)) => return bad(format!("must have a C type: {TYPES}, CBytes or CText")),

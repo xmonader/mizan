@@ -233,7 +233,7 @@ impl<'a> Ax<'a> {
         }
         match n {
             "List" | "Option" | "Result" | "Map" | "Set" => return args.iter().any(|b| *b),
-            "Sender" | "Receiver" | "Task" => return false,
+            "Sender" | "Receiver" | "Task" | "Ptr" => return false,
             _ => {}
         }
         let key = (n.to_string(), args.clone());

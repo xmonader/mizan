@@ -1,6 +1,7 @@
 //! Abstract syntax tree. Every expression and pattern carries a unique `NodeId` that later
 //! phases use to attach resolution information.
 use crate::span::Span;
+use std::sync::Arc;
 
 pub type NodeId = u32;
 
@@ -154,6 +155,7 @@ pub struct CParam {
     pub span: Span,
     pub ty: TypeExpr,
     pub source: CSource,
+    pub shape: CShape,
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +168,100 @@ pub struct CSig {
     pub ret: Option<TypeExpr>,
     /// `header "x.h"` of the `foreign` block, which checks its constants.
     pub header: Option<String>,
+    /// An operation on the memory of a `struct` or kept callback, generated from its
+    /// declaration (`foreign` is then `"mizan"`, and no library is called).
+    pub memory: Option<Box<MemOp>>,
+}
+
+/// What a C parameter is, beyond its type.
+#[derive(Debug, Clone, Default)]
+pub enum CShape {
+    #[default]
+    Plain,
+    /// A struct passed by value: Mizan passes a pointer to it.
+    ByValue(Arc<CStruct>),
+    /// Where the struct that C returns by value goes: not an argument of the C function.
+    Result(Arc<CStruct>),
+    /// A closure that C calls during this call.
+    Callback(Arc<CCallback>),
+    /// The function pointer of a kept callback: C gets the address, the `void *` carries the
+    /// closure.
+    Kept(Arc<CCallback>),
+}
+
+/// `struct Name { field: T, other: T[4] }` in a `foreign` block (docs/ffi.md).
+#[derive(Debug, Clone)]
+pub struct CStruct {
+    /// The Mizan name (made unique over modules after loading).
+    pub name: String,
+    /// What C calls the type: the name written, or the string of `struct Name = "struct x"`.
+    pub c_name: String,
+    pub renamed: bool,
+    pub fields: Vec<CField>,
+    pub header: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct CField {
+    pub name: String,
+    pub span: Span,
+    pub ty: TypeExpr,
+    /// `T[n]`: a fixed array.
+    pub len: Option<u64>,
+    /// The name in C, when it cannot be written in Mizan: `kind: CInt = "type"`.
+    pub c_name: Option<String>,
+    /// The declaration of a field that is itself a struct (filled in after parsing).
+    pub nested: Option<Arc<CStruct>>,
+}
+
+/// `callback Name(a: T) -> R` in a `foreign` block: a C function pointer type.
+#[derive(Debug, Clone)]
+pub struct CCallback {
+    pub name: String,
+    pub params: Vec<CField>,
+    pub ret: Option<TypeExpr>,
+    /// How a kept callback finds its closure: `user_data x` (its parameter `x` is the `void *`)
+    /// or `user_data f(x)` (the foreign function `f` gets it from `x`). The function is `None`
+    /// in the first form. After parsing, `f` is replaced by its C symbol.
+    pub user_data: Option<(Option<String>, String)>,
+    /// The library of that function (filled in after parsing).
+    pub getter_lib: String,
+    pub span: Span,
+}
+
+/// What a `foreign` block declares that is not a function or a constant.
+#[derive(Debug, Clone)]
+pub enum CDecl {
+    Struct(CStruct),
+    Callback(CCallback),
+}
+
+/// See [`CSig::memory`].
+#[derive(Debug, Clone)]
+pub enum MemOp {
+    Struct { of: Arc<CStruct>, kind: MemKind },
+    /// Keep a closure in memory that C can be given as its `void *`.
+    Keep(Arc<CCallback>),
+    Release(Arc<CCallback>),
+}
+
+/// The index is that of a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemKind {
+    /// Zeroed memory for a struct.
+    New,
+    Free,
+    Get(usize),
+    Set(usize),
+    /// The address of a field.
+    Addr(usize),
+    /// Point a field at a copy of some bytes that the struct owns.
+    SetBytes(usize),
+    /// Point a field at a zeroed buffer that the struct owns.
+    SetBuffer(usize),
+    /// The buffer of a field, after checking that it holds the bytes asked for.
+    Buffer(usize),
 }
 
 impl FnDecl {
@@ -198,6 +294,8 @@ pub struct RecordDecl {
     /// The `drop { ... }` block of a resource record (a block expression).
     pub drop: Option<Expr>,
     pub span: Span,
+    /// Written as a `struct` or `callback` of a `foreign` block.
+    pub c: Option<Box<CDecl>>,
 }
 
 #[derive(Debug, Clone)]

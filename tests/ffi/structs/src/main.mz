@@ -1,0 +1,12 @@
+module main
+
+import lib.{by_value, callbacks, invoke, panics, register, structs}
+
+fn main(sys: System) {
+  structs(sys.foreign, out: sys.out)
+  by_value(sys.foreign, out: sys.out)
+  callbacks(sys.foreign, out: sys.out)
+  let registry = register(sys.foreign, out: sys.out, base: 100)
+  invoke(sys.foreign, out: sys.out)
+  panics(sys.foreign, out: sys.out)
+}

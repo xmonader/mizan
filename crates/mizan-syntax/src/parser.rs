@@ -455,7 +455,7 @@ impl Parser {
             if p.inout {
                 self.diags.push(Diagnostic::new("M0129", p.span, format!("parameter `{}` of foreign function `{}` cannot be `inout`; write `out {}: T` for a pointer that C writes", p.name, f.name, p.name)));
             }
-            params.push(CParam { name: p.name.clone(), span: p.span, ty, source });
+            params.push(CParam { name: p.name.clone(), span: p.span, ty, source, shape: CShape::Plain });
         }
         let c_ret = f.ret.clone();
         if !outs.is_empty() {
@@ -472,7 +472,7 @@ impl Parser {
             };
         }
         f.params = written.iter().filter(|p| visible.contains(&p.name.as_str())).map(|p| Param { default: None, inout: false, ..p.clone() }).collect();
-        f.cabi = Some(Box::new(CSig { params, variadic: self.foreign_variadic.take(), ret: c_ret, header }));
+        f.cabi = Some(Box::new(CSig { params, variadic: self.foreign_variadic.take(), ret: c_ret, header, memory: None }));
     }
 
     /// `foreign "C" lib "name" { fn sym(params) -> T requires ... ensures ... }`: one item per function.
@@ -514,9 +514,18 @@ impl Parser {
                         *n = "Int".into();
                     }
                 }
-                f.cabi = Some(Box::new(CSig { params: Vec::new(), variadic: None, ret: c, header: header.clone() }));
+                f.cabi = Some(Box::new(CSig { params: Vec::new(), variadic: None, ret: c, header: header.clone(), memory: None }));
                 let span = start.to(f.span);
                 items.push(Item { kind: ItemKind::Fn(f), is_pub, span });
+                continue;
+            }
+            let declares = match self.peek() {
+                Tok::Ident(k) if (k == "struct" || k == "callback") && matches!(self.peek_at(1), Tok::Ident(_)) => Some(k == "struct"),
+                _ => None,
+            };
+            if let Some(is_struct) = declares {
+                let item = self.foreign_type(is_struct, is_pub, header.clone())?;
+                items.push(Item { span: start.to(item.span), ..item });
                 continue;
             }
             let outer = self.foreign_outs.replace(Vec::new());
@@ -542,6 +551,100 @@ impl Parser {
             }
         }
         Ok(items)
+    }
+
+    /// `struct Name { fields }` or `callback Name(params) -> R` of a `foreign` block: a record
+    /// that remembers the declaration, from which its code is generated after parsing.
+    fn foreign_type(&mut self, is_struct: bool, is_pub: bool, header: Option<String>) -> P<Item> {
+        let start = self.bump().span;
+        let (name, _) = self.ident()?;
+        let c = if is_struct {
+            let (mut c_name, mut renamed) = (name.clone(), false);
+            if self.eat(&Tok::Eq) {
+                c_name = self.str_lit()?;
+                renamed = true;
+            }
+            self.expect(&Tok::LBrace)?;
+            let mut fields = Vec::new();
+            loop {
+                self.skip_nl();
+                if self.eat(&Tok::RBrace) {
+                    break;
+                }
+                fields.push(self.foreign_field()?);
+                self.skip_nl();
+                if !self.eat(&Tok::Comma) && !self.at(&Tok::RBrace) && !matches!(self.peek(), Tok::Ident(_)) {
+                    let found = describe(self.peek());
+                    return self.error(format!("expected a field or `}}`, found {found}"));
+                }
+            }
+            CDecl::Struct(CStruct { name: name.clone(), c_name, renamed, fields, header, span: start.to(self.prev_span()) })
+        } else {
+            self.expect(&Tok::LParen)?;
+            let mut params = Vec::new();
+            loop {
+                self.skip_nl();
+                if self.eat(&Tok::RParen) {
+                    break;
+                }
+                params.push(self.foreign_field()?);
+                self.skip_nl();
+                if !self.eat(&Tok::Comma) && !self.at(&Tok::RParen) {
+                    let found = describe(self.peek());
+                    return self.error(format!("expected `,` or `)`, found {found}"));
+                }
+            }
+            let ret = if self.eat(&Tok::Arrow) { Some(self.ty()?) } else { None };
+            let mut user_data = None;
+            if matches!(self.peek_past_nl(), Tok::Ident(k) if k == "user_data") {
+                self.skip_nl();
+                self.bump();
+                let (f, _) = self.ident()?;
+                user_data = Some(if self.eat(&Tok::LParen) {
+                    let (x, _) = self.ident()?;
+                    self.expect(&Tok::RParen)?;
+                    (Some(f), x)
+                } else {
+                    (None, f)
+                });
+            }
+            CDecl::Callback(CCallback { name: name.clone(), params, ret, user_data, getter_lib: String::new(), span: start.to(self.prev_span()) })
+        };
+        let span = start.to(self.prev_span());
+        let r = RecordDecl { name, generics: Vec::new(), fields: Vec::new(), invariants: Vec::new(), resource: true, drop: None, span, c: Some(Box::new(c)) };
+        Ok(Item { kind: ItemKind::Record(r), is_pub, span })
+    }
+
+    /// `name: T` or `name: T[n]`.
+    fn foreign_field(&mut self) -> P<CField> {
+        let (name, span) = self.ident()?;
+        self.expect(&Tok::Colon)?;
+        let ty = match self.peek().clone() {
+            Tok::Ident(n) if *self.peek_at(1) == Tok::LBracket && matches!(self.peek_at(2), Tok::Int(_)) => {
+                let span = self.bump().span;
+                TypeExpr { kind: TypeKind::Named(n, Vec::new()), span }
+            }
+            _ => self.ty()?,
+        };
+        let mut len = None;
+        if self.eat(&Tok::LBracket) {
+            match self.peek().clone() {
+                Tok::Int(n) => {
+                    self.bump();
+                    len = u64::try_from(n).ok();
+                    self.expect(&Tok::RBracket)?;
+                }
+                _ => return self.error("expected the number of elements of an array field, as in `name: CChar[32]`"),
+            }
+        }
+        if len == Some(0) {
+            return self.error("an array field has at least one element");
+        }
+        let mut c_name = None;
+        if self.eat(&Tok::Eq) {
+            c_name = Some(self.str_lit()?);
+        }
+        Ok(CField { name, span, ty, len, c_name, nested: None })
     }
 
     /// `@name` or `@name(tokens)` before an item.
@@ -934,7 +1037,7 @@ impl Parser {
                 return self.error(format!("expected end of field, found {found}"));
             }
         }
-        Ok(RecordDecl { name, generics, fields, invariants, resource: false, drop, span: start.to(self.prev_span()) })
+        Ok(RecordDecl { name, generics, fields, invariants, resource: false, drop, span: start.to(self.prev_span()), c: None })
     }
 
     fn enum_decl(&mut self) -> P<EnumDecl> {

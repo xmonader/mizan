@@ -1,0 +1,18 @@
+// Structs that are not what the header says: `mizan build` refuses them.
+@trusted
+module main
+
+foreign "C" lib "c" header "stdlib.h" {
+  struct Quotient = "div_t" {
+    quot: CInt
+    rem: UInt32
+  }
+  struct Short = "ldiv_t" {
+    quot: CLong
+  }
+  fn div(n: CInt, d: CInt) -> Quotient
+}
+
+fn main(sys: System) {
+  sys.out.print_line("x")
+}
