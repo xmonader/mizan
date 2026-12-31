@@ -867,6 +867,23 @@ static V mz_bm_bytes_push(V *p, V a0, V a1, const char *site) {
     *mz_bytes_grow(p, 1) = x;
     return MZ_UNIT;
 }
+MZ_INLINE void mz_bytes_set_word(V *p, int64_t at, int64_t x, const char *site) {
+    int64_t len = BYT(*p)->len;
+    if (at < 0 || at > len - 4) mz_panicf(site, "set_u32_le at %lld is out of range for length %lld", (long long)at, (long long)len);
+    if ((uint64_t)x > 0xffffffffu) mz_panicf(site, "value %lld is out of range for u32 (0..=4294967295)", (long long)x);
+    if (MZ_RC_LOAD(p->u.o) != 1) *p = mz_bytes_grow_slow(*p, 0);
+    unsigned char *to = BYT(*p)->p + at;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    uint32_t word = (uint32_t)x;
+    memcpy(to, &word, 4);
+#else
+    for (int i = 0; i < 4; i++) to[i] = (unsigned char)(x >> (8 * i));
+#endif
+}
+static V mz_bm_bytes_set_u32_le(V *p, V a0, V a1, const char *site) {
+    mz_bytes_set_word(p, mz_toi(a0), mz_toi(a1), site);
+    return MZ_UNIT;
+}
 static V mz_bm_bytes_append_slice(V *p, V a0, V a1, V a2, const char *site) {
     if (p->t != T_BYTES || a0.t != T_BYTES) mz_panic(site, "internal error: bad mutating method `append_slice`");
     int64_t lo = mz_toi(a1), hi = mz_toi(a2), len = BYT(a0)->len;

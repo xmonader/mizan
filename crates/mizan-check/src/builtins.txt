@@ -332,6 +332,7 @@ i64_be(at: Int) -> Option[Int] | The signed 64-bit number at `at`, high byte fir
 mut push(byte: Int) -> Unit | Adds a byte at the end.
 mut append(other: Bytes) -> Unit | Adds all of `other` at the end.
 mut append_slice(other: Bytes, lo: Int, hi: Int) -> Unit | Adds bytes `lo..<hi` of `other` at the end, without making the slice.
+mut set_u32_le(at: Int, value: Int) -> Unit | Writes `value`, 0 to 2^32 - 1, over the four bytes at `at`, low byte first.
 mut append_back(distance: Int, length: Int) -> Unit | Adds `length` bytes, each a copy of the one `distance` before it; a distance shorter than the length repeats.
 match_length(a: Int, b: Int, limit: Int) -> Int | How many bytes from position `a` on equal those from `b` on, at most `limit`.
 mut push_u16_le(value: Int) -> Unit | Appends an unsigned 16-bit number, low byte first.

@@ -190,7 +190,7 @@ pub const STATIC_BUILTINS: &[&str] = &["parse_float", "float_from_bits", "parse_
     "secure_fake", "bytes_empty", "bytes_from_list", "bytes_from_text", "bytes_zeros"];
 pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "list_sort", "list_sort_by",
     "list_reverse", "list_append", "map_update", "set_insert", "set_remove",
-    "bytes_push", "bytes_append", "bytes_append_slice", "bytes_append_back", 
+    "bytes_push", "bytes_append", "bytes_append_slice", "bytes_append_back", "bytes_set_u32_le",
     "crypto_sha1", "crypto_sha256", "crypto_sha512"];
 
 /// Compile checked, ghost-erased modules to a C11 translation unit.
@@ -4118,6 +4118,7 @@ impl<'a> Gen<'a> {
                 let code = match (m.as_str(), pl.tys[n].as_ref()) {
                     ("push", Some(Ty::List(_))) => format!("mz_list_push({}, {});", ps[n], cargs[0]),
                     ("bytes_push", Some(Ty::Named(..))) => format!("mz_byte_push({}, {}.u.i, {site});", ps[n], cargs[0]),
+                    ("bytes_set_u32_le", Some(Ty::Named(..))) => format!("mz_bytes_set_word({}, {}.u.i, {}.u.i, {site});", ps[n], cargs[0], cargs[1]),
                     _ => format!("{t} = mz_bm_{m}({}, {}, {site});", ps[n], cargs.join(", ")),
                 };
                 self.emit(&code);

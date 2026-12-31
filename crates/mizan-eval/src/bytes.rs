@@ -169,6 +169,18 @@ impl<'a> Interp<'a> {
                         None => Err(format!("slice {lo}..<{hi} is out of range for length {}", other.len())),
                     }
                 }
+                "set_u32_le" => {
+                    let (at, value) = (int(&a0), int(&a1));
+                    let len = b.len();
+                    match (usize::try_from(at).ok().filter(|&at| len >= 4 && at <= len - 4), u32::try_from(value)) {
+                        (Some(at), Ok(word)) => {
+                            Rc::make_mut(b)[at..at + 4].copy_from_slice(&word.to_le_bytes());
+                            Ok(())
+                        }
+                        (None, _) => Err(format!("set_u32_le at {at} is out of range for length {len}")),
+                        (_, Err(_)) => Err(format!("value {value} is out of range for u32 (0..=4294967295)")),
+                    }
+                }
                 "append_back" => append_back(Rc::make_mut(b), int(&a0), int(&a1)),
                 m => Err(format!("internal error: bad mutating method `{m}`")),
             },
