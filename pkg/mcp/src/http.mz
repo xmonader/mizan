@@ -1,0 +1,372 @@
+// mcp.http: the streamable HTTP transport of the server side, for both eras of the protocol.
+module http
+
+import std.json.{Json}
+import std.http.{HttpServer, HttpError, HttpExchange, HttpStreamHandler, HttpHeaders, Response, SseEvent}
+import std.net.{Net, NetError, TcpListener}
+import std.rand.{SecureRandom}
+import std.encoding.{Hex, Base64}
+import jsonrpc.message.{RpcError, RpcId, RpcIncoming, RpcItem, RpcLimits, RpcMessage, read_message}
+import server.{McpServer, McpAbout, mcp_about, MCP_HEADER_MISMATCH}
+import types.{MCP_VERSION, MCP_LEGACY_VERSION, MCP_OLDER_VERSION}
+import context.{mcp_log_levels}
+import run.{mcp_run}
+import book.{McpBook, McpSession, mcp_call}
+
+pub record McpHttpOptions {
+  pub path: String = "/mcp"
+  // The `Origin`s that may call, as `http://localhost:5173`. Only a browser sends one, and none
+  // may unless it is listed: a web page must not reach a server on this machine.
+  pub origins: List[String] = []
+  // How often an open stream is written to, which finds out that a caller has gone.
+  pub heartbeat: Duration = 5.seconds
+}
+
+record McpHttp {
+  server: McpServer
+  random: SecureRandom
+  options: McpHttpOptions
+  book: McpBook
+}
+
+enum McpSse {
+  McpSseNote(text: String)
+  McpSseDone(text: Option[String])
+}
+
+fn mh_reply(status: Int, message: RpcMessage) -> Response = Response.bytes(
+  status,
+  body: Bytes.from_text(message.to_text()),
+).with_header(
+  "content-type",
+  value: "application/json",
+)
+
+fn mh_error(status: Int, id: RpcId, error: RpcError) -> Response = mh_reply(
+  status,
+  message: RpcFailure(id: id, error: error),
+)
+
+fn mh_mismatch(id: RpcId, detail: String) -> Response = mh_error(
+  400,
+  id: id,
+  error: RpcError(code: MCP_HEADER_MISMATCH, message: "Header mismatch: ${detail}"),
+)
+
+// A header value as the client wrote it, undone from `=?base64?...?=`.
+pub fn mcp_header_value(text: String) -> Option[String] {
+  if not text.starts_with("=?base64?") or not text.ends_with("?=") or text.len() < 11 {
+    return Some(text)
+  }
+  match Base64.decode(text.slice(9, text.len() - 2)) {
+    Ok(data) => data.to_text().ok()
+    Err(_) => None
+  }
+}
+
+// How a value goes into a header: as it is when that is safe.
+pub fn mcp_header_text(value: String) -> String {
+  let plain = value.chars().all(fn(c) => c >= " " and c <= "~")
+  let sentinel = value.starts_with("=?base64?") and value.ends_with("?=")
+  if plain and value.trim() == value and not sentinel { return value }
+  "=?base64?${Base64.encode(Bytes.from_text(value))}?="
+}
+
+// The `params` field that `Mcp-Name` repeats for `method`.
+pub fn mcp_named_by(method: String) -> Option[String] {
+  if method == "tools/call" or method == "prompts/get" { return Some("name") }
+  if method == "resources/read" { return Some("uri") }
+  None
+}
+
+// What the headers of a request of 2026-07-28 must repeat of its body.
+fn mh_headers_wrong(x: HttpHeaders, method: String, params: Option[Json]) -> Option[String] {
+  if x.get("mcp-protocol-version") != Some(MCP_VERSION) {
+    return Some("MCP-Protocol-Version does not say ${MCP_VERSION}")
+  }
+  if x.get("mcp-method") != Some(method) { return Some("Mcp-Method does not name the method") }
+  match mcp_named_by(method) {
+    Some(field) => {
+      let want = params.and_then(fn(p) => p.get(field)).and_then(fn(v) => v.as_string()).or("")
+      let got = x.get("mcp-name").and_then(fn(h) => mcp_header_value(h))
+      if got != Some(want) { return Some("Mcp-Name does not match the body") }
+    }
+    None => ()
+  }
+  None
+}
+
+impl McpHttp {
+  fn origin_allowed(self, exchange_origin: Option[String]) -> Bool = match exchange_origin {
+    Some(o) => self.options.origins.contains(o)
+    None => true
+  }
+}
+
+// One request, answered on a stream of events when there may be something to say before the
+// answer, and as plain JSON otherwise.
+fn mh_request(
+  h: McpHttp,
+  inout exchange: HttpExchange,
+  id: RpcId,
+  method: String,
+  params: Option[Json],
+) {
+  let headers = exchange.request.headers
+  let session_id = headers.get("mcp-session-id")
+  let claimed = headers.get("mcp-protocol-version")
+  var session: Option[McpSession] = None
+  let in_meta = params.and_then(fn(p) => p.get("_meta")).and_then(
+    fn(m) => m.get("io.modelcontextprotocol/protocolVersion"),
+  ).is_some()
+  if not in_meta and claimed != Some(MCP_VERSION) and method != "initialize" {
+    match session_id {
+      Some(s) => {
+        session = h.book.ask(mb_session(s)).or(None)
+        if session.is_none() {
+          let _ = exchange.respond(
+            mh_error(404, id: id, error: RpcError.invalid_request("no such session")),
+          )
+          return
+        }
+      }
+      None => {
+        let _ = exchange.respond(
+          mh_error(
+            400,
+            id: id,
+            error: RpcError.invalid_params(
+              "no protocol version in _meta, and no Mcp-Session-Id: this server speaks ${MCP_VERSION}, and ${MCP_LEGACY_VERSION} and ${MCP_OLDER_VERSION} after `initialize`",
+            ),
+          ),
+        )
+        return
+      }
+    }
+  }
+  let about = match mcp_about(params, legacy_level: session.and_then(fn(s) => s.level)) {
+    Ok(a) => a
+    Err(e) => {
+      let _ = exchange.respond(mh_error(400, id: id, error: e))
+      return
+    }
+  }
+  if about.modern {
+    match mh_headers_wrong(headers, method: method, params: params) {
+      Some(why) => {
+        let _ = exchange.respond(mh_mismatch(id, detail: why))
+        return
+      }
+      None => ()
+    }
+    if not h.server.knows(method, modern: true) {
+      let _ = exchange.respond(mh_error(404, id: id, error: RpcError.method_not_found(method)))
+      return
+    }
+  } else if claimed == Some(MCP_VERSION) {
+    let _ = exchange.respond(
+      mh_error(400, id: id, error: RpcError.invalid_params("no protocol version in _meta")),
+    )
+    return
+  } else if method != "initialize" {
+    let known = [MCP_LEGACY_VERSION, MCP_OLDER_VERSION, "2025-03-26"]
+    if claimed.is_some() and not known.contains(claimed.or("")) {
+      let _ = exchange.respond(
+        mh_error(400, id: id, error: RpcError.invalid_request("unsupported MCP-Protocol-Version")),
+      )
+      return
+    }
+  }
+
+  let (stop_tx, stop_rx) = channel[Bool](capacity: 1)
+  let (flag_tx, flag_rx) = channel[Bool](capacity: 1)
+  // Clients of before 2026-07-28 cancel with a notification of their own.
+  var key = ""
+  if not about.modern {
+    match session_id {
+      Some(s) => {
+        key = "${s} ${id.to_json().stringify()}"
+        h.book.send(mb_begin(key, call: mcp_call(stop_tx, flag: flag_tx)))
+      }
+      None => ()
+    }
+    if method == "logging/setLevel" {
+      let asked = params.and_then(fn(p) => p.get("level")).and_then(fn(l) => l.as_string()).or("")
+      let levels = mcp_log_levels()
+      for i in 0..<levels.len() {
+        if levels[i] == asked { h.book.send(mb_level(session_id.or(""), level: i)) }
+      }
+    }
+  }
+
+  let accepts = exchange.request.header("accept").or("").contains("text/event-stream")
+  let talks = method == "tools/call" or about.token.is_some() or about.level.is_some()
+  let server = h.server
+  if not (accepts and talks) {
+    let answer = mcp_run(
+      server,
+      id: id,
+      method: method,
+      params: params,
+      about: about,
+      emit: fn(_) {},
+      flag: flag_rx,
+      stop: stop_rx,
+    )
+    var response = match answer {
+      Some(text) => Response.bytes(200, body: Bytes.from_text(text)).with_header(
+        "content-type",
+        value: "application/json",
+      )
+      None => Response.empty(202)
+    }
+    if method == "initialize" {
+      let fresh = Hex.encode(h.random.bytes(16))
+      h.book.send(mb_open(fresh))
+      response = response.with_header("mcp-session-id", value: fresh)
+    }
+    let _ = exchange.respond(response)
+  } else if exchange.start_events().is_ok() {
+    let heartbeat = h.options.heartbeat
+    // The scope works on a copy of the exchange, and hands it back.
+    exchange = scope(deadline: none) { tasks =>
+      var out = exchange
+      let (events, inbox) = channel[McpSse](capacity: 16)
+      let _ = tasks.spawn(fn() {
+        let answer = mcp_run(
+          server,
+          id: id,
+          method: method,
+          params: params,
+          about: about,
+          emit: fn(text) { events.send(McpSseNote(text: text)) },
+          flag: flag_rx,
+          stop: stop_rx,
+        )
+        events.send(McpSseDone(text: answer))
+      })
+      while true {
+        select {
+          event from inbox => match event {
+            McpSseNote(text: text) => if out.send_event(SseEvent(data: text)).is_err() { break }
+            McpSseDone(text: text) => {
+              match text {
+                Some(t) => { let _ = out.send_event(SseEvent(data: t)) }
+                None => ()
+              }
+              let _ = out.finish()
+              break
+            }
+          }
+          closed => break
+          after heartbeat => if out.send_comment("").is_err() { break }
+        }
+      }
+      // The caller has gone, or all is said.
+      flag_tx.close()
+      let _ = stop_tx.try_send(true)
+      tasks.cancel()
+      out
+    }
+  }
+  if key != "" { h.book.send(mb_end(key)) }
+}
+
+impl HttpStreamHandler for McpHttp {
+  fn handle(self, inout exchange: HttpExchange) {
+    let req = exchange.request
+    if req.path != self.options.path {
+      let _ = exchange.respond(Response.empty(404))
+      return
+    }
+    if not self.origin_allowed(req.header("origin")) {
+      let _ = exchange.respond(Response.empty(403))
+      return
+    }
+    if req.method == "DELETE" {
+      let ended = match req.header("mcp-session-id") {
+        Some(s) => self.book.ask(mb_close(s)).or(false)
+        None => false
+      }
+      let _ = exchange.respond(Response.empty(if ended { 200 } else { 404 }))
+      return
+    }
+    if req.method != "POST" {
+      let _ = exchange.respond(Response.empty(405).with_header("allow", value: "POST, DELETE"))
+      return
+    }
+    let kind = req.header("content-type").or("").split(";")[0].trim().to_lower()
+    if kind != "application/json" {
+      let _ = exchange.respond(Response.empty(415))
+      return
+    }
+    // A body over the limit has been answered by the server.
+    let body = match exchange.body() {
+      Ok(b) => b
+      Err(_) => return
+    }
+    let text = match body.to_text() {
+      Ok(t) => t
+      Err(e) => {
+        let _ = exchange.respond(mh_error(400, id: RpcNull, error: RpcError.parse_error(e)))
+        return
+      }
+    }
+    let item = match read_message(text, limits: RpcLimits(max_bytes: body.len() + 1)) {
+      RpcSingle(item: item) => item
+      RpcBatch(..) => {
+        let _ = exchange.respond(
+          mh_error(400, id: RpcNull, error: RpcError.invalid_request("no batches")),
+        )
+        return
+      }
+    }
+    match item {
+      RpcInvalid(id: id, error: error) => {
+        let _ = exchange.respond(mh_error(400, id: id, error: error))
+      }
+      RpcValid(message: message) => match message {
+        RpcRequest(id: id, method: method, params: params) => mh_request(
+          self,
+          exchange: inout exchange,
+          id: id,
+          method: method,
+          params: params,
+        )
+        RpcNotification(method: method, params: params) => {
+          if method == "notifications/cancelled" {
+            match (req.header("mcp-session-id"), params.and_then(fn(p) => p.get("requestId"))) {
+              (Some(s), Some(id)) => self.book.send(mb_cancel("${s} ${id.stringify()}"))
+              _ => ()
+            }
+          }
+          let _ = exchange.respond(Response.empty(202))
+        }
+        _ => { let _ = exchange.respond(Response.empty(202)) }
+      }
+    }
+  }
+}
+
+// A listener that only programs of this machine can reach.
+pub fn mcp_listen(net: Net, port: Int) -> Result[TcpListener, NetError] = net.listen(
+  "127.0.0.1:${port}",
+)
+
+// Serves `server` on `listener` until `http` stops (`HttpServer.with_stop`). `random` makes
+// session ids. There is no authorization: put a check in front, or keep the listener local.
+pub fn serve_http(
+  server: McpServer,
+  listener: TcpListener,
+  random: SecureRandom,
+  http: HttpServer,
+  options: McpHttpOptions = McpHttpOptions(),
+) -> Result[Unit, HttpError] {
+  scope(deadline: none) { tasks =>
+    let book = tasks.start(McpBook())
+    http.serve_stream(
+      listener,
+      handler: McpHttp(server: server, random: random, options: options, book: book),
+    )
+  }
+}

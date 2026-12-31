@@ -1,0 +1,538 @@
+// mcp.server: the tools, resources and prompts a server has, and the answer to one request. The
+// transports are in `mcp.pipe` (stdio) and `mcp.http`.
+module server
+
+import std.json.{Json}
+import std.encoding.{Base64}
+import jsonrpc.message.{RpcError, RpcId, RpcMessage}
+import schema.{McpSchema, McpArgs, McpInput, check_schema}
+import types.{McpInfo, McpContent, McpToolResult, McpData, McpPromptArg, McpPromptMessage, MCP_VERSION, MCP_LEGACY_VERSION, MCP_OLDER_VERSION, mcp_versions}
+import context.{McpContext, mcp_log_levels}
+
+pub const MCP_HEADER_MISMATCH: Int = -32020
+
+pub const MCP_UNSUPPORTED_VERSION: Int = -32022
+
+pub type McpRead = fn(McpContext) -> Result[McpData, String]
+
+pub record McpTool {
+  name: String
+  description: String
+  schema: McpSchema
+  read_only: Bool
+  run: fn(Json, McpContext) -> McpToolResult
+}
+
+pub record McpResource {
+  // A URI, or for a template the text before `{name}` at its end.
+  uri: String
+  template: Option[String]
+  name: String
+  description: String
+  mime_type: String
+  read: fn(String, McpContext) -> Result[McpData, String]
+}
+
+pub record McpPrompt {
+  name: String
+  description: String
+  arguments: List[McpPromptArg]
+  get: fn(Map[String, String]) -> Result[List[McpPromptMessage], String]
+}
+
+pub record McpServer {
+  pub info: McpInfo
+  instructions: String
+  tools: List[McpTool]
+  resources: List[McpResource]
+  prompts: List[McpPrompt]
+  page: Int
+}
+
+// What a request says about itself, read before it is answered.
+pub record McpAbout {
+  // Whether it carries the per-request metadata of 2026-07-28.
+  pub modern: Bool
+  pub token: Option[Json]
+  pub level: Option[Int]
+}
+
+fn ms_fail[T](code: Int, message: String) -> Result[T, RpcError] = Err(
+  RpcError(code: code, message: message),
+)
+
+fn ms_params_error[T](detail: String) -> Result[T, RpcError] = Err(RpcError.invalid_params(detail))
+
+fn ms_text(j: Option[Json], name: String) -> Option[String] = j?.get(name)?.as_string()
+
+fn ms_str(s: String) -> Json = JsonStr(s: s)
+
+fn ms_level(name: String) -> Option[Int] {
+  let levels = mcp_log_levels()
+  for i in 0..<levels.len() {
+    if levels[i] == name { return Some(i) }
+  }
+  None
+}
+
+// The metadata of a request: which era it is of, and what it asks for. `legacy_level` is what
+// `logging/setLevel` last said.
+pub fn mcp_about(params: Option[Json], legacy_level: Option[Int] = None) -> Result[McpAbout, RpcError] {
+  let meta = params.and_then(fn(p) => p.get("_meta"))
+  let token = match meta.and_then(fn(m) => m.get("progressToken")) {
+    Some(JsonStr(s: s)) => Some(JsonStr(s: s))
+    Some(JsonInt(n: n)) => Some(JsonInt(n: n))
+    _ => None
+  }
+  match ms_text(meta, name: "io.modelcontextprotocol/protocolVersion") {
+    None => Ok(McpAbout(modern: false, token: token, level: legacy_level))
+    Some(version) => {
+      if version != MCP_VERSION {
+        let supported = JsonArr(items: mcp_versions().map(fn(v) => ms_str(v)))
+        return Err(
+          RpcError(
+            code: MCP_UNSUPPORTED_VERSION,
+            message: "Unsupported protocol version",
+            data: Some(JsonObj(fields: [("supported", supported), ("requested", ms_str(version))])),
+          ),
+        )
+      }
+      match meta.and_then(fn(m) => m.get("io.modelcontextprotocol/clientCapabilities")) {
+        Some(JsonObj(..)) => ()
+        _ => return ms_params_error("_meta lacks the client's capabilities")
+      }
+      var level: Option[Int] = None
+      match meta.and_then(fn(m) => m.get("io.modelcontextprotocol/logLevel")) {
+        Some(l) => {
+          level = ms_level(l.as_string().or(""))
+          if level == None { return ms_params_error("unknown log level") }
+        }
+        None => ()
+      }
+      Ok(McpAbout(modern: true, token: token, level: level))
+    }
+  }
+}
+
+impl McpServer {
+  pub fn new(name: String, version: String, instructions: String = "", page: Int = 100) -> McpServer
+    requires page > 0
+  = McpServer(
+    info: McpInfo(name: name, version: version),
+    instructions: instructions,
+    tools: [],
+    resources: [],
+    prompts: [],
+    page: page,
+  )
+
+  // The server with a tool whose input is a record with `@mcp_input`. The arguments are checked
+  // against the schema before the handler runs. `read_only` is a hint for the client.
+  pub fn tool[A: McpInput](
+    self,
+    name: String,
+    description: String,
+    handler: fn(A, McpContext) -> McpToolResult,
+    read_only: Bool = false,
+  ) -> McpServer {
+    let run = fn(arguments: Json, ctx: McpContext) -> McpToolResult {
+      match A.read_arguments(McpArgs(json: arguments)) {
+        Ok(a) => handler(a, ctx)
+        Err(e) => McpToolResult.error("Invalid arguments: ${e}")
+      }
+    }
+    self.tool_with_schema(
+      name,
+      description: description,
+      schema: A.input_schema(),
+      handler: run,
+      read_only: read_only,
+    )
+  }
+
+  // The same with the schema given, and the arguments as JSON.
+  pub fn tool_with_schema(
+    self,
+    name: String,
+    description: String,
+    schema: McpSchema,
+    handler: fn(Json, McpContext) -> McpToolResult,
+    read_only: Bool = false,
+  ) -> McpServer
+    requires name != ""
+    // Header mirroring of parameters is not checked by this server, so it is not offered.
+    requires not schema.json.stringify().contains("x-mcp-header")
+  {
+    var tools = self.tools.filter(fn(t) => t.name != name)
+    tools.push(
+      McpTool(
+        name: name,
+        description: description,
+        schema: schema,
+        read_only: read_only,
+        run: handler,
+      ),
+    )
+    self with { tools: tools }
+  }
+
+  pub fn resource(
+    self,
+    uri: String,
+    name: String,
+    read: McpRead,
+    description: String = "",
+    mime_type: String = "text/plain",
+  ) -> McpServer {
+    var all = self.resources.filter(fn(r) => r.uri != uri or r.template != None)
+    all.push(
+      McpResource(
+        uri: uri,
+        template: None,
+        name: name,
+        description: description,
+        mime_type: mime_type,
+        read: fn(_, ctx) => read(ctx),
+      ),
+    )
+    self with { resources: all }
+  }
+
+  // Resources named by a pattern with one variable at its end, as `file:///notes/{name}`. The
+  // handler gets what stands in place of the variable, as sent: check it.
+  pub fn resource_template(
+    self,
+    pattern: String,
+    name: String,
+    read: fn(String, McpContext) -> Result[McpData, String],
+    description: String = "",
+    mime_type: String = "text/plain",
+  ) -> McpServer
+    requires pattern.ends_with("}") and pattern.contains("{")
+  {
+    var all = self.resources.filter(fn(r) => r.template != Some(pattern))
+    all.push(
+      McpResource(
+        uri: pattern.split("{")[0],
+        template: Some(pattern),
+        name: name,
+        description: description,
+        mime_type: mime_type,
+        read: read,
+      ),
+    )
+    self with { resources: all }
+  }
+
+  pub fn prompt(
+    self,
+    name: String,
+    description: String,
+    arguments: List[McpPromptArg],
+    get: fn(Map[String, String]) -> Result[List[McpPromptMessage], String],
+  ) -> McpServer {
+    var all = self.prompts.filter(fn(p) => p.name != name)
+    all.push(McpPrompt(name: name, description: description, arguments: arguments, get: get))
+    self with { prompts: all }
+  }
+
+  fn capabilities(self) -> Json {
+    var fields: List[(String, Json)] = [("logging", JsonObj(fields: []))]
+    if not self.tools.is_empty() { fields.push(("tools", JsonObj(fields: []))) }
+    if not self.resources.is_empty() { fields.push(("resources", JsonObj(fields: []))) }
+    if not self.prompts.is_empty() { fields.push(("prompts", JsonObj(fields: []))) }
+    JsonObj(fields: fields)
+  }
+
+  // Whether a request for `method` can be answered.
+  pub fn knows(self, method: String, modern: Bool) -> Bool {
+    let both = [
+      "tools/list",
+      "tools/call",
+      "resources/list",
+      "resources/templates/list",
+      "resources/read",
+      "prompts/list",
+      "prompts/get",
+    ]
+    if both.contains(method) { return true }
+    if modern { return method == "server/discover" }
+    method == "initialize" or method == "ping" or method == "logging/setLevel"
+  }
+
+  fn listing(self, params: Option[Json], name: String, all: List[Json]) -> Result[List[(String, Json)], RpcError] {
+    let from = match params.and_then(fn(p) => p.get("cursor")) {
+      Some(c) => match c.as_string().and_then(fn(s) => Int.parse(s).ok()) {
+        Some(n) => if n >= 0 and n <= all.len() { n } else { return ms_params_error("bad cursor") }
+        None => return ms_params_error("bad cursor")
+      }
+      None => 0
+    }
+    var fields: List[(String, Json)] = [(name, JsonArr(items: all.skip(from).take(self.page)))]
+    if from + self.page < all.len() { fields.push(("nextCursor", ms_str("${from + self.page}"))) }
+    Ok(fields)
+  }
+
+  fn list_tools(self) -> List[Json] = self.tools.map(fn(t) {
+    var fields: List[(String, Json)] = [
+      ("name", ms_str(t.name)),
+      ("description", ms_str(t.description)),
+      ("inputSchema", t.schema.json),
+    ]
+    if t.read_only {
+      fields.push(("annotations", JsonObj(fields: [("readOnlyHint", JsonBool(b: true))])))
+    }
+    JsonObj(fields: fields)
+  })
+
+  fn list_resources(self, templates: Bool) -> List[Json] {
+    var out: List[Json] = []
+    for r in self.resources {
+      if (r.template != None) == templates {
+        out.push(
+          JsonObj(
+            fields: [
+              (if templates { "uriTemplate" } else { "uri" }, ms_str(r.template.or(r.uri))),
+              ("name", ms_str(r.name)),
+              ("description", ms_str(r.description)),
+              ("mimeType", ms_str(r.mime_type)),
+            ],
+          ),
+        )
+      }
+    }
+    out
+  }
+
+  fn list_prompts(self) -> List[Json] = self.prompts.map(fn(p) {
+    let arguments = p.arguments.map(
+      fn(a) => JsonObj(
+        fields: [
+          ("name", ms_str(a.name)),
+          ("description", ms_str(a.description)),
+          ("required", JsonBool(b: a.required)),
+        ],
+      ),
+    )
+    JsonObj(
+      fields: [
+        ("name", ms_str(p.name)),
+        ("description", ms_str(p.description)),
+        ("arguments", JsonArr(items: arguments)),
+      ],
+    )
+  })
+
+  fn call_tool(self, params: Option[Json], ctx: McpContext) -> Result[List[(String, Json)], RpcError] {
+    let name = match ms_text(params, name: "name") {
+      Some(n) => n
+      None => return ms_params_error("no tool name")
+    }
+    let arguments = match params.and_then(fn(p) => p.get("arguments")) {
+      Some(JsonObj(fields: f)) => JsonObj(fields: f)
+      Some(JsonNull) => JsonObj(fields: [])
+      None => JsonObj(fields: [])
+      Some(_) => return ms_params_error("arguments must be an object")
+    }
+    for t in self.tools {
+      if t.name == name {
+        let result = match check_schema(t.schema, value: arguments) {
+          Some(e) => McpToolResult.error("Invalid arguments: ${e}")
+          None => {
+            let run = t.run
+            run(arguments, ctx)
+          }
+        }
+        return Ok(result.to_fields())
+      }
+    }
+    ms_params_error("unknown tool: ${name}")
+  }
+
+  fn read_resource(self, params: Option[Json], ctx: McpContext, modern: Bool) -> Result[List[(String, Json)], RpcError] {
+    let uri = match ms_text(params, name: "uri") {
+      Some(u) => u
+      None => return ms_params_error("no uri")
+    }
+    // A fixed resource goes before a template that would match it.
+    var found: Option[McpResource] = None
+    var rest = ""
+    for r in self.resources {
+      if r.template == None {
+        if r.uri == uri {
+          found = Some(r)
+          rest = ""
+          break
+        }
+      } else if found.is_none() and uri.starts_with(r.uri) and uri.len() > r.uri.len() {
+        found = Some(r)
+        rest = uri.slice(r.uri.len(), uri.len())
+      }
+    }
+    // `-32002` was "resource not found" before 2026-07-28.
+    let unknown = if modern { -32602 } else { -32002 }
+    match found {
+      None => ms_fail(unknown, message: "Resource not found: ${uri}")
+      Some(r) => {
+        let read = r.read
+        match read(rest, ctx) {
+          Err(e) => ms_fail(unknown, message: "Resource not found: ${e}")
+          Ok(data) => {
+            var fields: List[(String, Json)] = [
+              ("uri", ms_str(uri)),
+              ("mimeType", ms_str(r.mime_type)),
+            ]
+            match data {
+              McpTextData(text: t) => fields.push(("text", ms_str(t)))
+              McpBlobData(data: d) => fields.push(("blob", ms_str(Base64.encode(d))))
+            }
+            Ok([("contents", JsonArr(items: [JsonObj(fields: fields)]))])
+          }
+        }
+      }
+    }
+  }
+
+  fn get_prompt(self, params: Option[Json]) -> Result[List[(String, Json)], RpcError] {
+    let name = match ms_text(params, name: "name") {
+      Some(n) => n
+      None => return ms_params_error("no prompt name")
+    }
+    var given: Map[String, String] = Map.empty()
+    match params.and_then(fn(p) => p.get("arguments")) {
+      Some(JsonObj(fields: fields)) => {
+        for f in fields {
+          match f.1.as_string() {
+            Some(s) => { given[f.0] = s }
+            None => return ms_params_error("argument `${f.0}` is not a string")
+          }
+        }
+      }
+      Some(JsonNull) => ()
+      None => ()
+      Some(_) => return ms_params_error("arguments must be an object")
+    }
+    for p in self.prompts {
+      if p.name != name { continue }
+      for a in p.arguments {
+        if a.required and given.get(a.name) == None {
+          return ms_params_error("argument `${a.name}` is missing")
+        }
+      }
+      let get = p.get
+      return match get(given) {
+        Ok(messages) => Ok(
+          [
+            ("description", ms_str(p.description)),
+            (
+              "messages",
+              JsonArr(
+                items: messages.map(
+                  fn(m) => JsonObj(
+                    fields: [
+                      ("role", ms_str(m.role)),
+                      ("content", McpContent.McpText(text: m.text).to_json()),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        )
+        Err(e) => ms_params_error(e)
+      }
+    }
+    ms_params_error("unknown prompt: ${name}")
+  }
+
+  fn legacy_hello(self, params: Option[Json]) -> Result[List[(String, Json)], RpcError] {
+    let asked = ms_text(params, name: "protocolVersion").or("")
+    let version = if asked == MCP_OLDER_VERSION { asked } else { MCP_LEGACY_VERSION }
+    var fields: List[(String, Json)] = [
+      ("protocolVersion", ms_str(version)),
+      ("capabilities", self.capabilities()),
+      ("serverInfo", self.info.to_json()),
+    ]
+    if self.instructions != "" { fields.push(("instructions", ms_str(self.instructions))) }
+    Ok(fields)
+  }
+
+  fn dispatch(self, method: String, params: Option[Json], about: McpAbout, ctx: McpContext) -> Result[List[(String, Json)], RpcError] {
+    if not self.knows(method, modern: about.modern) {
+      return Err(RpcError.method_not_found(method))
+    }
+    if method == "tools/list" { return self.listing(params, name: "tools", all: self.list_tools()) }
+    if method == "tools/call" { return self.call_tool(params, ctx: ctx) }
+    if method == "resources/list" {
+      return self.listing(params, name: "resources", all: self.list_resources(false))
+    }
+    if method == "resources/templates/list" {
+      return self.listing(params, name: "resourceTemplates", all: self.list_resources(true))
+    }
+    if method == "resources/read" {
+      return self.read_resource(params, ctx: ctx, modern: about.modern)
+    }
+    if method == "prompts/list" {
+      return self.listing(params, name: "prompts", all: self.list_prompts())
+    }
+    if method == "prompts/get" { return self.get_prompt(params) }
+    if method == "initialize" { return self.legacy_hello(params) }
+    if method == "logging/setLevel" {
+      if ms_level(ms_text(params, name: "level").or("")) == None {
+        return ms_params_error("unknown log level")
+      }
+      return Ok([])
+    }
+    if method == "server/discover" {
+      var fields: List[(String, Json)] = [
+        ("supportedVersions", JsonArr(items: mcp_versions().map(fn(v) => ms_str(v)))),
+        ("capabilities", self.capabilities()),
+      ]
+      if self.instructions != "" { fields.push(("instructions", ms_str(self.instructions))) }
+      return Ok(fields)
+    }
+    Ok([])
+  }
+
+  // The answer to one request. The handler runs in the calling task: the transports put it in a
+  // task of its own, so that a panic is contained and a cancelled call stopped.
+  pub fn answer(
+    self,
+    id: RpcId,
+    method: String,
+    params: Option[Json],
+    about: McpAbout,
+    ctx: McpContext,
+  ) -> RpcMessage {
+    match self.dispatch(method, params: params, about: about, ctx: ctx) {
+      Err(e) => RpcFailure(id: id, error: e)
+      Ok(found) => {
+        var fields = found
+        if about.modern {
+          fields.insert(0, ("resultType", ms_str("complete")))
+          if method == "server/discover" or method.ends_with("/list") or method == "resources/read" {
+            fields.push(("ttlMs", JsonInt(n: 0)))
+            fields.push(("cacheScope", ms_str("private")))
+          }
+          fields.push(
+            (
+              "_meta",
+              JsonObj(fields: [("io.modelcontextprotocol/serverInfo", self.info.to_json())]),
+            ),
+          )
+        }
+        RpcResult(id: id, result: JsonObj(fields: fields))
+      }
+    }
+  }
+}
+
+// The answer for a request whose handler panicked or could not be run.
+pub fn mcp_broken(id: RpcId, method: String, about: McpAbout) -> RpcMessage {
+  if method != "tools/call" {
+    return RpcFailure(id: id, error: RpcError.internal("the request failed"))
+  }
+  var fields = McpToolResult.error("the tool failed").to_fields()
+  if about.modern { fields.insert(0, ("resultType", JsonStr(s: "complete"))) }
+  RpcResult(id: id, result: JsonObj(fields: fields))
+}

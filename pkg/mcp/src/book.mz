@@ -1,0 +1,58 @@
+// mcp.book: the sessions of HTTP clients of before 2026-07-28, and the calls that are running.
+module book
+
+pub record McpSession {
+  // What `logging/setLevel` last said.
+  pub level: Option[Int]
+}
+
+pub record McpCall {
+  stop: Sender[Bool]
+  flag: Sender[Bool]
+}
+
+pub actor McpBook {
+  var sessions: Map[String, McpSession] = Map.empty()
+  var calls: Map[String, McpCall] = Map.empty()
+
+  // At most 1000 are kept: the oldest goes.
+  on mb_open(id: String) {
+    while sessions.len() >= 1000 {
+      sessions.remove(sessions.keys()[0])
+    }
+    sessions[id] = McpSession(level: None)
+  }
+
+  on mb_session(id: String) -> Option[McpSession] {
+    sessions.get(id)
+  }
+
+  on mb_level(id: String, level: Int) {
+    if sessions.contains_key(id) { sessions[id] = McpSession(level: Some(level)) }
+  }
+
+  on mb_close(id: String) -> Bool {
+    sessions.remove(id).is_some()
+  }
+
+  on mb_begin(key: String, call: McpCall) {
+    calls[key] = call
+  }
+
+  on mb_cancel(key: String) {
+    match calls.get(key) {
+      Some(c) => {
+        c.flag.close()
+        let _ = c.stop.try_send(true)
+        calls.remove(key)
+      }
+      None => ()
+    }
+  }
+
+  on mb_end(key: String) {
+    calls.remove(key)
+  }
+}
+
+pub fn mcp_call(stop: Sender[Bool], flag: Sender[Bool]) -> McpCall = McpCall(stop: stop, flag: flag)

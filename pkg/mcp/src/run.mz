@@ -1,0 +1,45 @@
+// mcp.run: one request in a task of its own, which can be given up.
+module run
+
+import std.json.{Json}
+import jsonrpc.message.{RpcId}
+import server.{McpServer, McpAbout, mcp_broken}
+import context.{mcp_context}
+
+// The answer as text, or `None` when `stop` was sent to first. A panic of the handler is an
+// answer too. `emit` gets the notifications; `flag` closes when the caller gives up.
+pub fn mcp_run(
+  server: McpServer,
+  id: RpcId,
+  method: String,
+  params: Option[Json],
+  about: McpAbout,
+  emit: fn(String) -> Unit,
+  flag: Receiver[Bool],
+  stop: Receiver[Bool],
+) -> Option[String] {
+  let ctx = mcp_context(emit, flag: flag, token: about.token, level: about.level)
+  scope(deadline: none) { tasks =>
+    let (done_tx, done_rx) = channel[String](capacity: 1)
+    let _ = tasks.spawn(fn() {
+      let outcome = scope(deadline: none) { inner =>
+        inner.spawn_isolated(
+          fn() => server.answer(id, method: method, params: params, about: about, ctx: ctx),
+        ).join()
+      }
+      let answer = match outcome {
+        Ok(a) => a
+        Err(_) => mcp_broken(id, method: method, about: about)
+      }
+      done_tx.send(answer.to_text())
+    })
+    select {
+      text from done_rx => Some(text)
+      _ from stop => {
+        tasks.cancel()
+        None
+      }
+      closed => None
+    }
+  }
+}

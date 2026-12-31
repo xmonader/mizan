@@ -1,0 +1,16 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "jsonrpc"
+version = "0.1.0"
+source = "path+../../jsonrpc"
+hash = "sha256:a71b8fa84decb6d2e155a572f3ec6e4db7dd4f3f868bafc86d8b2b01dfb1d753"
+dependencies = []
+
+[[package]]
+name = "mcp"
+version = "0.1.0"
+source = "path+.."
+hash = "sha256:27fadfbb635ccae45617c60222d42da991cd34a103ba098afeac4753300194a0"
+dependencies = ["jsonrpc"]

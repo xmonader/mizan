@@ -1,0 +1,131 @@
+// mcp.types: what tools, resources and prompts give back, and the names of the protocol.
+module types
+
+import std.json.{Json}
+import std.encoding.{Base64}
+
+// The version of the specification this package implements, and the older ones it also speaks:
+// those begin with an `initialize` request.
+pub const MCP_VERSION: String = "2026-07-28"
+
+pub const MCP_LEGACY_VERSION: String = "2025-11-25"
+
+pub const MCP_OLDER_VERSION: String = "2025-06-18"
+
+pub fn mcp_versions() -> List[String] = [MCP_VERSION, MCP_LEGACY_VERSION, MCP_OLDER_VERSION]
+
+// Who a client or a server is.
+pub record McpInfo {
+  pub name: String
+  pub version: String
+}
+
+impl McpInfo {
+  pub fn to_json(self) -> Json = JsonObj(
+    fields: [("name", JsonStr(s: self.name)), ("version", JsonStr(s: self.version))],
+  )
+}
+
+pub enum McpContent {
+  McpText(text: String)
+  McpImage(data: Bytes, mime_type: String)
+  // A resource the client may read.
+  McpLink(uri: String, name: String)
+  McpEmbedded(uri: String, mime_type: String, text: String)
+}
+
+impl McpContent {
+  pub fn to_json(self) -> Json = match self {
+    McpText(text: t) => JsonObj(fields: [("type", JsonStr(s: "text")), ("text", JsonStr(s: t))])
+    McpImage(data: d, mime_type: m) => JsonObj(
+      fields: [
+        ("type", JsonStr(s: "image")),
+        ("data", JsonStr(s: Base64.encode(d))),
+        ("mimeType", JsonStr(s: m)),
+      ],
+    )
+    McpLink(uri: u, name: n) => JsonObj(
+      fields: [
+        ("type", JsonStr(s: "resource_link")),
+        ("uri", JsonStr(s: u)),
+        ("name", JsonStr(s: n)),
+      ],
+    )
+    McpEmbedded(uri: u, mime_type: m, text: t) => JsonObj(
+      fields: [
+        ("type", JsonStr(s: "resource")),
+        (
+          "resource",
+          JsonObj(
+            fields: [("uri", JsonStr(s: u)), ("mimeType", JsonStr(s: m)), ("text", JsonStr(s: t))],
+          ),
+        ),
+      ],
+    )
+  }
+}
+
+// What a tool call gives back. A failure the model can read and correct is a result with
+// `failed`, not an error of the protocol.
+pub record McpToolResult {
+  pub content: List[McpContent]
+  pub structured: Option[Json] = None
+  pub failed: Bool = false
+}
+
+impl McpToolResult {
+  pub fn text(text: String) -> McpToolResult = McpToolResult(content: [McpText(text: text)])
+
+  pub fn error(message: String) -> McpToolResult = McpToolResult(
+    content: [McpText(text: message)],
+    failed: true,
+  )
+
+  // The value as structured content, and as text for clients that read only that.
+  pub fn json(value: Json) -> McpToolResult = McpToolResult(
+    content: [McpText(text: value.stringify())],
+    structured: Some(value),
+  )
+
+  pub fn to_fields(self) -> List[(String, Json)] {
+    var fields: List[(String, Json)] = [
+      ("content", JsonArr(items: self.content.map(fn(c) => c.to_json()))),
+      ("isError", JsonBool(b: self.failed)),
+    ]
+    match self.structured {
+      Some(v) => fields.push(("structuredContent", v))
+      None => ()
+    }
+    fields
+  }
+
+  // All the text content, one item per line.
+  pub fn as_text(self) -> String {
+    var out: List[String] = []
+    for c in self.content {
+      match c {
+        McpText(text: t) => out.push(t)
+        _ => ()
+      }
+    }
+    out.join("\n")
+  }
+}
+
+// The contents of a resource.
+pub enum McpData {
+  McpTextData(text: String)
+  McpBlobData(data: Bytes)
+}
+
+pub record McpPromptArg {
+  pub name: String
+  pub description: String = ""
+  pub required: Bool = true
+}
+
+pub record McpPromptMessage {
+  // `user` or `assistant`.
+  pub role: String = "user"
+  pub text: String
+}

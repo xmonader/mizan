@@ -1,0 +1,10 @@
+[package]
+name = "mcp_client"
+version = "0.1.0"
+
+[dependencies]
+jsonrpc = { path = "../../../jsonrpc", allow = ["In", "Out", "Net", "Spawn"] }
+mcp = { path = "../..", allow = ["In", "Out", "Net", "Spawn", "SecureRandom"] }
+
+[capabilities]
+uses = ["System", "Out", "Net", "Args", "Spawn"]

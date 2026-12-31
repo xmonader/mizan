@@ -1,0 +1,95 @@
+// mcp.context: what a handler has besides its arguments: progress, log messages and whether the
+// caller has given up.
+module context
+
+import std.json.{Json}
+
+pub fn mcp_log_levels() -> List[String] = [
+  "debug",
+  "info",
+  "notice",
+  "warning",
+  "error",
+  "critical",
+  "alert",
+  "emergency",
+]
+
+pub record McpContext {
+  // Sends a notification on the way to the caller of this request.
+  emit: fn(String) -> Unit
+  // Closed when the request is cancelled.
+  flag: Receiver[Bool]
+  token: Option[Json]
+  // The lowest level the caller wants to hear, as a place in `mcp_log_levels`.
+  level: Option[Int]
+}
+
+pub fn mcp_context(
+  emit: fn(String) -> Unit,
+  flag: Receiver[Bool],
+  token: Option[Json],
+  level: Option[Int],
+) -> McpContext = McpContext(emit: emit, flag: flag, token: token, level: level)
+
+fn mx_note(method: String, params: List[(String, Json)]) -> String = JsonObj(
+  fields: [
+    ("jsonrpc", JsonStr(s: "2.0")),
+    ("method", JsonStr(s: method)),
+    ("params", JsonObj(fields: params)),
+  ],
+).stringify()
+
+impl McpContext {
+  // Tells the caller how far the work is; it must grow from call to call. Sends nothing when the
+  // caller did not ask for progress.
+  pub fn progress(self, done: Int, total: Option[Int] = None, message: String = "") -> Unit {
+    match self.token {
+      Some(t) => {
+        var params: List[(String, Json)] = [("progressToken", t), ("progress", JsonInt(n: done))]
+        match total {
+          Some(n) => params.push(("total", JsonInt(n: n)))
+          None => ()
+        }
+        if message != "" { params.push(("message", JsonStr(s: message))) }
+        let emit = self.emit
+        emit(mx_note("notifications/progress", params: params))
+      }
+      None => ()
+    }
+  }
+
+  // A log message to the caller, when it asked for messages of this level. The specification
+  // deprecates this from 2026-07-28: standard error is the place for a server's own log.
+  pub fn log(self, level: String, text: String) -> Unit
+    requires mcp_log_levels().contains(level)
+  {
+    let levels = mcp_log_levels()
+    var at = 0
+    for i in 0..<levels.len() {
+      if levels[i] == level { at = i }
+    }
+    match self.level {
+      Some(lowest) => if at >= lowest {
+        let emit = self.emit
+        emit(
+          mx_note(
+            "notifications/message",
+            params: [("level", JsonStr(s: level)), ("data", JsonStr(s: text))],
+          ),
+        )
+      }
+      None => ()
+    }
+  }
+
+  // Whether the caller has given up. A handler that only computes should ask now and then; one
+  // that waits is stopped where it waits.
+  pub fn cancelled(self) -> Bool {
+    select {
+      _ from self.flag => true
+      closed => true
+      after 0.millis => false
+    }
+  }
+}

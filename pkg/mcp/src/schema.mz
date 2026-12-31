@@ -1,0 +1,291 @@
+// mcp.schema: the input schema of a tool, derived from a record, and the check of the arguments.
+module schema
+
+import std.json.{Json, JsonData}
+
+// A JSON Schema of an object, built one property at a time.
+pub record McpSchema {
+  pub json: Json
+}
+
+// The arguments of one call.
+pub record McpArgs {
+  pub json: Json
+}
+
+// What `@mcp_input` writes for a record: its schema, and how to read it from arguments.
+pub trait McpInput {
+  fn input_schema() -> McpSchema
+  fn read_arguments(args: McpArgs) -> Result[Self, String]
+}
+
+fn mc_type(name: String) -> Json {
+  if name.starts_with("array:") {
+    return JsonObj(
+      fields: [("type", JsonStr(s: "array")), ("items", mc_type(name.slice(6, name.len())))],
+    )
+  }
+  JsonObj(fields: [("type", JsonStr(s: name))])
+}
+
+fn mc_member(j: Json, name: String) -> Json = j.get(name).or(JsonObj(fields: []))
+
+fn mc_set(fields: List[(String, Json)], name: String, value: Json) -> List[(String, Json)] {
+  var out = fields.filter(fn(f) => f.0 != name)
+  out.push((name, value))
+  out
+}
+
+impl McpSchema {
+  // An object with no properties and no others allowed.
+  pub fn object() -> McpSchema = McpSchema(
+    json: JsonObj(
+      fields: [
+        ("type", JsonStr(s: "object")),
+        ("properties", JsonObj(fields: [])),
+        ("additionalProperties", JsonBool(b: false)),
+      ],
+    ),
+  )
+
+  // Any schema written by hand.
+  pub fn raw(json: Json) -> McpSchema = McpSchema(json: json)
+
+  // A property more. `type_name` is `string`, `integer`, `number`, `boolean` or `object`, with
+  // `array:` in front for a list of it.
+  pub fn property(
+    self,
+    name: String,
+    type_name: String,
+    description: String = "",
+    required: Bool = true,
+  ) -> McpSchema {
+    var spec = match mc_type(type_name) {
+      JsonObj(fields: f) => f
+      _ => []
+    }
+    if description != "" { spec.push(("description", JsonStr(s: description))) }
+    var fields = match self.json {
+      JsonObj(fields: f) => f
+      _ => []
+    }
+    var properties = match mc_member(self.json, name: "properties") {
+      JsonObj(fields: f) => f
+      _ => []
+    }
+    properties = mc_set(properties, name: name, value: JsonObj(fields: spec))
+    fields = mc_set(fields, name: "properties", value: JsonObj(fields: properties))
+    if required {
+      var names = self.json.get("required").and_then(fn(r) => r.as_list()).or([])
+      names.push(JsonStr(s: name))
+      fields = mc_set(fields, name: "required", value: JsonArr(items: names))
+    }
+    McpSchema(json: JsonObj(fields: fields))
+  }
+
+  // For what `@mcp_input` writes: a field that must be there, or is an `Option`.
+  pub fn field[T: JsonData](args: McpArgs, name: String) -> Result[T, String] {
+    match T.from_json_value(args.json.get(name).or(JsonNull)) {
+      Ok(v) => Ok(v)
+      Err(e) => Err("`${name}`: ${e}")
+    }
+  }
+
+  // The same for a field with a default value.
+  pub fn field_or[T: JsonData](args: McpArgs, name: String, other: T) -> Result[T, String] {
+    match args.json.get(name) {
+      Some(JsonNull) => Ok(other)
+      Some(v) => match T.from_json_value(v) {
+        Ok(x) => Ok(x)
+        Err(e) => Err("`${name}`: ${e}")
+      }
+      None => Ok(other)
+    }
+  }
+}
+
+// The name of a field's type as `property` takes it.
+// `@mcp_input(field: "what it is", ...)` before a record makes it the input of a tool. Fields
+// are `String`, `Int`, `Float64`, `Bool`, lists of them and `Option` of these; a field with a
+// default or of an `Option` type may be left out. For anything else give the schema by hand.
+pub macro fn mcp_input(decl: Record, docs: Tokens) -> Items {
+  var names: List[String] = []
+  var texts: List[Code] = []
+  var c = cursor(docs)
+  skip_newlines(inout c)
+  while not at_end(c) {
+    let key = take_tok(inout c)
+    if not expect_text(inout c, text: ":") { return fail("write `field: \"what it is\"`") }
+    let value = take_tok(inout c)
+    names.push(text_of(key))
+    texts.push(value)
+    let _ = expect_text(inout c, text: ",")
+    skip_newlines(inout c)
+  }
+  for n in names {
+    if not decl.fields.any(fn(f) => f.name == n) { return fail("no field `${n}`") }
+  }
+  var steps: List[Code] = []
+  var reads: List[Code] = []
+  for f in decl.fields {
+    var t = f.tref
+    var optional = false
+    if t.name == "Option" {
+      optional = true
+      t = t.args[0]
+    }
+    var prefix = ""
+    while t.name == "List" {
+      prefix = prefix + "array:"
+      t = t.args[0]
+    }
+    var base = ""
+    if t.name == "String" { base = "string" }
+    if t.name == "Int" { base = "integer" }
+    if t.name == "Float64" { base = "number" }
+    if t.name == "Bool" { base = "boolean" }
+    if base == "" { return fail("`${f.name}`: `${t.name}` has no schema; give the schema by hand") }
+    let n = str_lit(f.name)
+    let type_name = str_lit(prefix + base)
+    var doc = str_lit("")
+    for i in 0..<names.len() {
+      if names[i] == f.name { doc = texts[i] }
+    }
+    let field = ident(f.name)
+    let d = f.default
+    var required = ident("true")
+    if optional or code_len(d) > 0 { required = ident("false") }
+    steps.push(
+      quote { .property($n, type_name: $type_name, description: $doc, required: $required) },
+    )
+    if code_len(d) == 0 {
+      reads.push(quote { $field: McpSchema.field(args, name: $n)? })
+    } else {
+      reads.push(quote { $field: McpSchema.field_or(args, name: $n, other: $d)? })
+    }
+  }
+  let name = ident(decl.name)
+  let build = seq(steps)
+  let all = sep_by(reads, sep: ",")
+  quote {
+    impl McpInput for $name {
+      fn input_schema() -> McpSchema = McpSchema.object()$build
+      fn read_arguments(args: McpArgs) -> Result[$name, String] = Ok($name($all))
+    }
+  }
+}
+
+fn mc_kind_of(j: Json) -> String = match j {
+  JsonNull => "null"
+  JsonBool(..) => "boolean"
+  JsonInt(..) => "integer"
+  JsonNum(..) => "number"
+  JsonStr(..) => "string"
+  JsonArr(..) => "array"
+  JsonObj(..) => "object"
+}
+
+fn mc_number(j: Json) -> Option[Float64] = match j {
+  JsonInt(n: n) => Some(n.to_float())
+  JsonNum(n: x) => Some(x)
+  _ => None
+}
+
+fn mc_check(schema: Json, value: Json, at: String, depth: Int) -> Option[String] {
+  if depth > 32 { return Some("${at}: nested too deep") }
+  match schema.get("type").and_then(fn(t) => t.as_string()) {
+    Some(want) => {
+      let have = mc_kind_of(value)
+      if have != want and not (want == "number" and have == "integer") {
+        return Some("${at}: expected ${want}, not ${have}")
+      }
+    }
+    None => ()
+  }
+  match schema.get("enum").and_then(fn(e) => e.as_list()) {
+    Some(allowed) => {
+      let text = value.stringify()
+      if not allowed.any(fn(a) => a.stringify() == text) {
+        return Some("${at}: must be one of ${allowed.map(fn(a) => a.stringify()).join(", ")}")
+      }
+    }
+    None => ()
+  }
+  match mc_number(value) {
+    Some(x) => {
+      match schema.get("minimum").and_then(fn(m) => mc_number(m)) {
+        Some(low) => if x < low { return Some("${at}: must be at least ${low}") }
+        None => ()
+      }
+      match schema.get("maximum").and_then(fn(m) => mc_number(m)) {
+        Some(high) => if x > high { return Some("${at}: must be at most ${high}") }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  match value {
+    JsonStr(s: s) => {
+      match schema.get("minLength").and_then(fn(m) => m.as_int()) {
+        Some(low) => if s.len() < low { return Some("${at}: shorter than ${low}") }
+        None => ()
+      }
+      match schema.get("maxLength").and_then(fn(m) => m.as_int()) {
+        Some(high) => if s.len() > high { return Some("${at}: longer than ${high}") }
+        None => ()
+      }
+    }
+    JsonArr(items: items) => match schema.get("items") {
+      Some(each) => {
+        for i in 0..<items.len() {
+          match mc_check(each, value: items[i], at: "${at}[${i}]", depth: depth + 1) {
+            Some(e) => return Some(e)
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+    JsonObj(fields: fields) => {
+      let properties = mc_member(schema, name: "properties")
+      let required = schema.get("required").and_then(fn(r) => r.as_list()).or([])
+      for r in required {
+        let name = r.as_string().or("")
+        if not fields.any(fn(f) => f.0 == name) { return Some("${at}: `${name}` is missing") }
+      }
+      let closed = match schema.get("additionalProperties") {
+        Some(JsonBool(b: b)) => not b
+        _ => false
+      }
+      for f in fields {
+        match properties.get(f.0) {
+          Some(inner) => {
+            // `null` for what may be left out is the same as leaving it out.
+            let left_out = mc_kind_of(f.1) == "null" and not required.any(
+              fn(r) => r.as_string().or("") == f.0,
+            )
+            if not left_out {
+              match mc_check(inner, value: f.1, at: "${at}.${f.0}", depth: depth + 1) {
+                Some(e) => return Some(e)
+                None => ()
+              }
+            }
+          }
+          None => if closed { return Some("${at}: there is no `${f.0}`") }
+        }
+      }
+    }
+    _ => ()
+  }
+  None
+}
+
+// What is wrong with `value`, if anything, for the part of JSON Schema that tools use: `type`,
+// `properties`, `required`, `additionalProperties: false`, `items`, `enum`, `minimum`,
+// `maximum`, `minLength` and `maxLength`. Other keywords are not checked.
+pub fn check_schema(schema: McpSchema, value: Json) -> Option[String] = mc_check(
+  schema.json,
+  value: value,
+  at: "arguments",
+  depth: 0,
+)

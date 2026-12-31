@@ -1,0 +1,1031 @@
+// The tests of pkg/mcp: `mizan run pkg/mcp/tests` (after `mizan pkg lock`). They speak the
+// protocol of 2026-07-28 and of 2025-11-25 to the server over a pipe made of channels and over
+// HTTP on `Net.fake()`, and use the client against it.
+module main
+
+import check.{Checks}
+import std.json.{Json}
+import std.net.{Net, TcpListener}
+import std.http.{HttpClient, HttpServer, HttpCall}
+import std.rand.{Rng, SecureRandom}
+import jsonrpc.framing.{RpcFraming, frame}
+import jsonrpc.transport.{stream_transport}
+import mcp.schema.{McpInput, McpSchema, McpArgs, mcp_input, check_schema}
+import mcp.types.{McpToolResult, McpContent, McpData, McpPromptArg, McpPromptMessage}
+import mcp.context.{McpContext}
+import mcp.server.{McpServer}
+import mcp.pipe.{serve_pipe}
+import mcp.http.{McpHttpOptions, serve_http, mcp_listen, mcp_header_text, mcp_header_value}
+import mcp.wire.{McpTransport, mcp_http_wire}
+import mcp.client.{McpClient, McpNotice, McpError}
+
+@mcp_input(text: "What to say", times: "How often")
+record Echo {
+  text: String
+  times: Int = 1
+}
+
+@mcp_input(name: "A name")
+record Kinds {
+  name: String
+  count: Int
+  ratio: Float64 = 0.5
+  flag: Bool = false
+  note: Option[String]
+  grid: List[List[Int]] = []
+}
+
+// Says on `told` that the work it stands for was stopped.
+resource record Busy {
+  told: Sender[String]
+  drop {
+    let _ = told.try_send("stopped")
+  }
+}
+
+// `wait` works until it is cancelled, and says on `told` when it starts and when it stops.
+fn service(told: Sender[String], release: Receiver[Bool]) -> McpServer = McpServer.new(
+  "t",
+  version: "1",
+  instructions: "for tests",
+  page: 3,
+).tool(
+  "echo",
+  description: "Says it again",
+  handler: fn(a: Echo, ctx: McpContext) {
+    ctx.progress(1, total: Some(2), message: "half")
+    ctx.log("debug", text: "quiet")
+    ctx.log("error", text: "loud")
+    if a.times < 0 { return McpToolResult.error("`times` is negative") }
+    McpToolResult.text(a.text.repeat(a.times))
+  },
+  read_only: true,
+).tool(
+  "kinds",
+  description: "Every kind of field",
+  handler: fn(k: Kinds, ctx: McpContext) => McpToolResult.json(
+    JsonObj(fields: [("seen", JsonStr(s: "${k}"))]),
+  ),
+).tool_with_schema("wait", description: "Works for ever", schema: McpSchema.object(), handler: fn(
+  args: Json,
+  ctx: McpContext,
+) {
+  let busy = Busy(told: told)
+  ctx.progress(1)
+  let _ = release.recv()
+  McpToolResult.text("released, cancelled: ${ctx.cancelled()}")
+}).tool_with_schema("boom", description: "Panics", schema: McpSchema.object(), handler: fn(
+  args: Json,
+  ctx: McpContext,
+) {
+  let none: List[String] = []
+  McpToolResult.text(none[0])
+}).resource(
+  "memo://one",
+  name: "one",
+  read: fn(ctx: McpContext) => Ok(McpData.McpTextData(text: "the memo")),
+).resource(
+  "memo://blob",
+  name: "blob",
+  read: fn(ctx: McpContext) => Ok(McpData.McpBlobData(data: Bytes.from_text("abc"))),
+  mime_type: "application/octet-stream",
+).resource_template(
+  "note://{name}",
+  name: "note",
+  read: fn(name: String, ctx: McpContext) => if name == "a" {
+    Ok(McpData.McpTextData(text: "note a"))
+  } else {
+    Err("no note ${name}")
+  },
+).prompt(
+  "greet",
+  description: "A greeting",
+  arguments: [McpPromptArg(name: "who")],
+  get: fn(given: Map[String, String]) => Ok(
+    [McpPromptMessage(text: "Greet ${given.get("who").or("")}")],
+  ),
+)
+
+fn quiet() -> McpServer {
+  let (told, _) = channel[String](capacity: 8)
+  let (_, release) = channel[Bool](capacity: 1)
+  service(told, release: release)
+}
+
+// ---- schema ----
+
+fn wrong(schema: McpSchema, text: String) -> String = check_schema(
+  schema,
+  value: Json.parse(text).or(JsonNull),
+).or(
+  "-",
+)
+
+fn schemas(inout t: Checks) {
+  let s = Kinds.input_schema()
+  t.eq(
+    s.json.stringify(),
+    want: "{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"name\",\"count\"],\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"A name\"},\"count\":{\"type\":\"integer\"},\"ratio\":{\"type\":\"number\"},\"flag\":{\"type\":\"boolean\"},\"note\":{\"type\":\"string\"},\"grid\":{\"type\":\"array\",\"items\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"}}}}}",
+    what: "schema of a record",
+  )
+  t.eq(wrong(s, text: "{\"name\":\"x\",\"count\":1}"), want: "-", what: "right")
+  t.eq(
+    wrong(s, text: "{\"name\":\"x\",\"count\":1,\"note\":null,\"ratio\":2}"),
+    want: "-",
+    what: "null and whole",
+  )
+  t.eq(wrong(s, text: "{\"name\":\"x\"}"), want: "arguments: `count` is missing", what: "missing")
+  t.eq(
+    wrong(s, text: "{\"name\":\"x\",\"count\":1.5}"),
+    want: "arguments.count: expected integer, not number",
+    what: "kind",
+  )
+  t.eq(
+    wrong(s, text: "{\"name\":null,\"count\":1}"),
+    want: "arguments.name: expected string, not null",
+    what: "null required",
+  )
+  t.eq(
+    wrong(s, text: "{\"name\":\"x\",\"count\":1,\"more\":1}"),
+    want: "arguments: there is no `more`",
+    what: "unknown",
+  )
+  t.eq(
+    wrong(s, text: "{\"name\":\"x\",\"count\":1,\"grid\":[[1],[\"2\"]]}"),
+    want: "arguments.grid[1][0]: expected integer, not string",
+    what: "nested",
+  )
+  t.eq(wrong(s, text: "[]"), want: "arguments: expected object, not array", what: "not an object")
+  let raw = McpSchema.raw(
+    Json.parse(
+      "{\"properties\":{\"c\":{\"enum\":[\"a\",\"b\"]},\"n\":{\"minimum\":1,\"maximum\":3},\"s\":{\"minLength\":2,\"maxLength\":3}}}",
+    ).or(
+      JsonNull,
+    ),
+  )
+  t.eq(
+    wrong(raw, text: "{\"c\":\"z\"}"),
+    want: "arguments.c: must be one of \"a\", \"b\"",
+    what: "enum",
+  )
+  t.eq(wrong(raw, text: "{\"n\":0}"), want: "arguments.n: must be at least 1.0", what: "minimum")
+  t.eq(wrong(raw, text: "{\"n\":4}"), want: "arguments.n: must be at most 3.0", what: "maximum")
+  t.eq(wrong(raw, text: "{\"s\":\"a\"}"), want: "arguments.s: shorter than 2", what: "short")
+  t.eq(wrong(raw, text: "{\"s\":\"abcd\"}"), want: "arguments.s: longer than 3", what: "long")
+  let read = match Kinds.read_arguments(
+    McpArgs(json: Json.parse("{\"name\":\"x\",\"count\":2,\"grid\":[[3]]}").or(JsonNull)),
+  ) {
+    Ok(k) => "${k}"
+    Err(e) => e
+  }
+  t.eq(
+    read,
+    want: "Kinds(name: \"x\", count: 2, ratio: 0.5, flag: false, note: None, grid: [[3]])",
+    what: "read",
+  )
+}
+
+fn headers(inout t: Checks) {
+  for value in ["plain", "caf\u{e9}", " padded ", "a\nb", "=?base64?x?=", ""] {
+    t.eq(mcp_header_value(mcp_header_text(value)).or("?"), want: value, what: "header ${value}")
+  }
+  t.eq(mcp_header_text("us-west1"), want: "us-west1", what: "left as it is")
+  t.eq(mcp_header_text(" x"), want: "=?base64?IHg=?=", what: "space")
+  t.that(mcp_header_value("=?base64?!!?=").is_none(), what: "bad base64")
+}
+
+// ---- over a pipe ----
+
+// A request of 2026-07-28. `rest` is more of `params`, `meta` more of `_meta`.
+fn request(id: Int, method: String, rest: String = "", meta: String = "") -> String {
+  let more = if rest == "" { "" } else { rest + "," }
+  "{\"jsonrpc\":\"2.0\",\"id\":${id},\"method\":\"${method}\",\"params\":{${more}\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}${meta}}}}"
+}
+
+// One message in short.
+fn brief(text: String) -> String {
+  let j = Json.parse(text).or(JsonNull)
+  let id = j.get("id").map(fn(i) => i.stringify()).or("")
+  match j.get("method") {
+    Some(m) => {
+      let p = j.get("params").or(JsonNull)
+      let said = p.get("data").or(p.get("progress").or(JsonNull))
+      return "~${m.as_string().or("").replace("notifications/", to: "")} ${said.stringify()}"
+    }
+    None => ()
+  }
+  match j.get("error") {
+    Some(e) => "${id}!${e.get("code").or(JsonNull).stringify()}"
+    None => {
+      let r = j.get("result").or(JsonNull)
+      match r.get("content") {
+        Some(c) => {
+          let first = c.at(0).and_then(fn(x) => x.get("text")).and_then(fn(x) => x.as_string()).or(
+            "",
+          )
+          let failed = r.get("isError").and_then(fn(x) => x.as_bool()).or(false)
+          "${id}${if failed { "?" } else { "=" }}${first}"
+        }
+        None => "${id}=ok"
+      }
+    }
+  }
+}
+
+fn result_of(text: String, field: String) -> String = Json.parse(text).or(JsonNull).get("result").and_then(
+  fn(r) => r.get(field),
+).or(
+  JsonNull,
+).stringify()
+
+fn say(input: Sender[Bytes], line: String) {
+  input.send(frame(RpcLines, text: line))
+}
+
+fn hear(output: Receiver[String]) -> String = output.recv().or("nothing")
+
+fn pipe_talk(
+  before: Checks,
+  input: Sender[Bytes],
+  output: Receiver[String],
+  told: Receiver[String],
+  release: Sender[Bool],
+) -> Checks {
+  var t = before
+  say(input, line: request(1, method: "server/discover"))
+  let found = hear(output)
+  t.eq(
+    result_of(found, field: "supportedVersions"),
+    want: "[\"2026-07-28\",\"2025-11-25\",\"2025-06-18\"]",
+    what: "versions",
+  )
+  t.eq(
+    result_of(found, field: "capabilities"),
+    want: "{\"logging\":{},\"tools\":{},\"resources\":{},\"prompts\":{}}",
+    what: "capabilities",
+  )
+  t.eq(
+    result_of(found, field: "resultType") + result_of(found, field: "cacheScope"),
+    want: "\"complete\"\"private\"",
+    what: "marks",
+  )
+
+  say(
+    input,
+    line: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"1900-01-01\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}",
+  )
+  t.eq(brief(hear(output)), want: "2!-32022", what: "version")
+  say(
+    input,
+    line: "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\"}}}",
+  )
+  t.eq(brief(hear(output)), want: "3!-32602", what: "no client capabilities")
+  say(input, line: "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\"}")
+  t.eq(brief(hear(output)), want: "4!-32602", what: "no version and no initialize")
+  say(input, line: request(5, method: "nothing/here"))
+  t.eq(brief(hear(output)), want: "5!-32601", what: "unknown method")
+  say(input, line: "not json")
+  t.eq(brief(hear(output)), want: "null!-32700", what: "not json")
+  say(input, line: "[]")
+  t.eq(brief(hear(output)), want: "null!-32600", what: "a batch")
+
+  say(input, line: request(6, method: "tools/list"))
+  let page = hear(output)
+  t.eq(result_of(page, field: "nextCursor"), want: "\"3\"", what: "a page of three")
+  say(input, line: request(7, method: "tools/list", rest: "\"cursor\":\"3\""))
+  let last = hear(output)
+  t.eq(result_of(last, field: "nextCursor"), want: "null", what: "the last page")
+  t.that(result_of(last, field: "tools").contains("\"boom\""), what: "the fourth tool")
+  say(input, line: request(8, method: "tools/list", rest: "\"cursor\":\"99\""))
+  t.eq(brief(hear(output)), want: "8!-32602", what: "bad cursor")
+
+  // Progress and log messages only when asked for.
+  say(
+    input,
+    line: request(
+      9,
+      method: "tools/call",
+      rest: "\"name\":\"echo\",\"arguments\":{\"text\":\"a\",\"times\":2}",
+    ),
+  )
+  t.eq(brief(hear(output)), want: "9=aa", what: "call")
+  say(
+    input,
+    line: request(
+      10,
+      method: "tools/call",
+      rest: "\"name\":\"echo\",\"arguments\":{\"text\":\"b\"}",
+      meta: ",\"progressToken\":\"p\",\"io.modelcontextprotocol/logLevel\":\"warning\"",
+    ),
+  )
+  t.eq(brief(hear(output)), want: "~progress 1", what: "progress")
+  t.eq(brief(hear(output)), want: "~message \"loud\"", what: "log at the level")
+  t.eq(brief(hear(output)), want: "10=b", what: "answer after them")
+  say(
+    input,
+    line: request(11, method: "tools/list", meta: ",\"io.modelcontextprotocol/logLevel\":\"shout\""),
+  )
+  t.eq(brief(hear(output)), want: "11!-32602", what: "unknown level")
+
+  say(
+    input,
+    line: request(12, method: "tools/call", rest: "\"name\":\"echo\",\"arguments\":{\"text\":3}"),
+  )
+  t.eq(
+    brief(hear(output)),
+    want: "12?Invalid arguments: arguments.text: expected string, not integer",
+    what: "checked first",
+  )
+  say(
+    input,
+    line: request(
+      13,
+      method: "tools/call",
+      rest: "\"name\":\"echo\",\"arguments\":{\"text\":\"a\",\"times\":-1}",
+    ),
+  )
+  t.eq(brief(hear(output)), want: "13?`times` is negative", what: "a tool that fails")
+  say(input, line: request(14, method: "tools/call", rest: "\"name\":\"boom\""))
+  t.eq(brief(hear(output)), want: "14?the tool failed", what: "a panic")
+  say(input, line: request(15, method: "tools/call", rest: "\"name\":\"nobody\""))
+  t.eq(brief(hear(output)), want: "15!-32602", what: "unknown tool")
+  say(input, line: request(16, method: "tools/call", rest: "\"name\":\"echo\",\"arguments\":[1]"))
+  t.eq(brief(hear(output)), want: "16!-32602", what: "arguments as a list")
+  say(
+    input,
+    line: request(
+      17,
+      method: "tools/call",
+      rest: "\"name\":\"kinds\",\"arguments\":{\"name\":\"n\",\"count\":1}",
+    ),
+  )
+  t.that(result_of(hear(output), field: "structuredContent").contains("Kinds("), what: "structured")
+
+  say(input, line: request(18, method: "resources/list"))
+  t.that(result_of(hear(output), field: "resources").contains("memo://blob"), what: "resources")
+  say(input, line: request(19, method: "resources/templates/list"))
+  t.that(
+    result_of(hear(output), field: "resourceTemplates").contains("note://{name}"),
+    what: "templates",
+  )
+  say(input, line: request(20, method: "resources/read", rest: "\"uri\":\"note://a\""))
+  t.that(result_of(hear(output), field: "contents").contains("note a"), what: "read a template")
+  say(input, line: request(21, method: "resources/read", rest: "\"uri\":\"memo://blob\""))
+  t.that(
+    result_of(hear(output), field: "contents").contains("\"blob\":\"YWJj\""),
+    what: "read bytes",
+  )
+  say(input, line: request(22, method: "resources/read", rest: "\"uri\":\"note://b\""))
+  t.eq(brief(hear(output)), want: "22!-32602", what: "no such resource")
+  say(
+    input,
+    line: request(
+      23,
+      method: "prompts/get",
+      rest: "\"name\":\"greet\",\"arguments\":{\"who\":\"Ann\"}",
+    ),
+  )
+  t.that(result_of(hear(output), field: "messages").contains("Greet Ann"), what: "prompt")
+  say(input, line: request(24, method: "prompts/get", rest: "\"name\":\"greet\""))
+  t.eq(brief(hear(output)), want: "24!-32602", what: "missing argument")
+
+  // Cancelling: the tool is stopped where it waits, and nothing more is said about the call.
+  say(
+    input,
+    line: request(
+      30,
+      method: "tools/call",
+      rest: "\"name\":\"wait\"",
+      meta: ",\"progressToken\":30",
+    ),
+  )
+  t.eq(brief(hear(output)), want: "~progress 1", what: "at work")
+  say(input, line: request(30, method: "ping"))
+  t.eq(brief(hear(output)), want: "30!-32600", what: "the id is in use")
+  say(
+    input,
+    line: "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":30}}",
+  )
+  t.eq(told.recv().or(""), want: "stopped", what: "cancelled")
+  say(
+    input,
+    line: "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":999}}",
+  )
+  say(
+    input,
+    line: request(
+      31,
+      method: "tools/call",
+      rest: "\"name\":\"echo\",\"arguments\":{\"text\":\"c\"}",
+    ),
+  )
+  t.eq(brief(hear(output)), want: "31=c", what: "nothing about 30")
+
+  // Two at once: the second is answered while the first waits.
+  say(
+    input,
+    line: request(
+      32,
+      method: "tools/call",
+      rest: "\"name\":\"wait\"",
+      meta: ",\"progressToken\":32",
+    ),
+  )
+  t.eq(brief(hear(output)), want: "~progress 1", what: "at work again")
+  say(
+    input,
+    line: request(
+      33,
+      method: "tools/call",
+      rest: "\"name\":\"echo\",\"arguments\":{\"text\":\"d\"}",
+    ),
+  )
+  t.eq(brief(hear(output)), want: "33=d", what: "meanwhile")
+  release.send(true)
+  t.eq(brief(hear(output)), want: "32=released, cancelled: false", what: "the first")
+  t.eq(told.recv().or(""), want: "stopped", what: "it ended")
+
+  // A client of 2025-11-25.
+  say(
+    input,
+    line: "{\"jsonrpc\":\"2.0\",\"id\":40,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"old\",\"version\":\"1\"}}}",
+  )
+  let hello = hear(output)
+  t.eq(result_of(hello, field: "protocolVersion"), want: "\"2025-11-25\"", what: "initialize")
+  t.eq(result_of(hello, field: "resultType"), want: "null", what: "no new fields")
+  say(input, line: "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
+  say(input, line: "{\"jsonrpc\":\"2.0\",\"id\":41,\"method\":\"ping\"}")
+  t.eq(brief(hear(output)), want: "41=ok", what: "ping")
+  say(
+    input,
+    line: "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"logging/setLevel\",\"params\":{\"level\":\"error\"}}",
+  )
+  t.eq(brief(hear(output)), want: "42=ok", what: "set level")
+  say(
+    input,
+    line: "{\"jsonrpc\":\"2.0\",\"id\":43,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"e\"}}}",
+  )
+  t.eq(brief(hear(output)), want: "~message \"loud\"", what: "log after setLevel")
+  t.eq(brief(hear(output)), want: "43=e", what: "call of before")
+  say(
+    input,
+    line: "{\"jsonrpc\":\"2.0\",\"id\":44,\"method\":\"resources/read\",\"params\":{\"uri\":\"memo://none\"}}",
+  )
+  t.eq(brief(hear(output)), want: "44!-32002", what: "not found, as before")
+
+  // A line over the limit ends the server.
+  say(input, line: "x".repeat(5000))
+  t.eq(brief(hear(output)), want: "null!-32700", what: "too long")
+  t
+}
+
+fn over_pipe(before: Checks) -> Checks {
+  let (input, reads) = channel[Bytes](capacity: 64)
+  let (writes, output) = channel[String](capacity: 64)
+  let (told_tx, told) = channel[String](capacity: 8)
+  let (release, release_rx) = channel[Bool](capacity: 1)
+  let server = service(told_tx, release: release_rx)
+  scope(deadline: 60.seconds) { tasks =>
+    let s = tasks.spawn(fn() {
+      serve_pipe(
+        server,
+        read: fn() => reads.recv(),
+        write: fn(text) {
+          writes.send(text)
+          true
+        },
+        max_bytes: 4096,
+      )
+      true
+    })
+    var t = pipe_talk(before, input: input, output: output, told: told, release: release)
+    input.close()
+    t.that(s.join(), what: "the server ends")
+    t
+  }
+}
+
+// The end of the input lets calls finish, and stops those that do not.
+fn at_the_end(before: Checks) -> Checks {
+  var t = before
+  let (told_tx, told) = channel[String](capacity: 8)
+  let (release, release_rx) = channel[Bool](capacity: 1)
+  let server = service(told_tx, release: release_rx)
+  let lines = request(1, method: "tools/call", rest: "\"name\":\"wait\"") + "\n" + request(
+    2,
+    method: "tools/call",
+    rest: "\"name\":\"echo\",\"arguments\":{\"text\":\"z\"}",
+  ) + "\n"
+  let (input, reads) = channel[Bytes](capacity: 4)
+  let (writes, output) = channel[String](capacity: 8)
+  input.send(Bytes.from_text(lines))
+  input.close()
+  serve_pipe(
+    server,
+    read: fn() => reads.recv(),
+    write: fn(text) {
+      writes.send(text)
+      true
+    },
+    grace: 100.millis,
+  )
+  writes.close()
+  t.eq(brief(hear(output)), want: "2=z", what: "the call that could end")
+  t.eq(hear(output), want: "nothing", what: "the other was stopped")
+  t.eq(told.recv().or(""), want: "stopped", what: "stopped at the end")
+  t
+}
+
+// ---- over HTTP ----
+
+fn watched(out: Result[McpToolResult, McpError]) -> String = match out {
+  Ok(r) => if r.failed { "failed: ${r.as_text()}" } else { r.as_text() }
+  Err(e) => e.message()
+}
+
+fn client_talk[T: McpTransport](before: Checks, inout wire: T, told: Receiver[String]) -> Checks {
+  var t = before
+  var client = match McpClient.connect(inout wire, name: "tests") {
+    Ok(c) => c
+    Err(e) => {
+      t.that(false, what: e.message())
+      return t
+    }
+  }
+  t.eq(
+    "${client.version} ${client.server.name} ${client.instructions}",
+    want: "2026-07-28 t for tests",
+    what: "connect",
+  )
+  match client.list_tools(inout wire) {
+    Ok(tools) => t.eq(
+      tools.map(fn(x) => x.name).join(","),
+      want: "echo,kinds,wait,boom",
+      what: "all pages",
+    )
+    Err(e) => t.that(false, what: e.message())
+  }
+  let (seen, notices) = channel[String](capacity: 16)
+  let watch = fn(n: McpNotice) {
+    seen.send(
+      match n {
+        McpProgress(done: d, total: _, message: m) => "${d} ${m}"
+        McpLog(level: l, text: s) => "${l} ${s}"
+      },
+    )
+    true
+  }
+  let said = JsonObj(fields: [("text", JsonStr(s: "ab")), ("times", JsonInt(n: 2))])
+  t.eq(
+    watched(
+      client.call_tool(
+        inout wire,
+        name: "echo",
+        arguments: said,
+        watch: Some(watch),
+        log_level: Some("error"),
+      ),
+    ),
+    want: "abab",
+    what: "call",
+  )
+  t.eq(
+    "${notices.recv().or("")}; ${notices.recv().or("")}",
+    want: "1.0 half; error loud",
+    what: "notices",
+  )
+  t.eq(
+    watched(client.call_tool(inout wire, name: "echo", arguments: JsonObj(fields: []))),
+    want: "failed: Invalid arguments: arguments: `text` is missing",
+    what: "bad arguments",
+  )
+  t.eq(
+    watched(client.call_tool(inout wire, name: "none", arguments: JsonObj(fields: []))),
+    want: "Invalid params: unknown tool: none (-32602)",
+    what: "unknown tool",
+  )
+  // Giving up while the tool works stops it.
+  t.eq(
+    watched(
+      client.call_tool(
+        inout wire,
+        name: "wait",
+        arguments: JsonObj(fields: []),
+        watch: Some(fn(n: McpNotice) => false),
+      ),
+    ),
+    want: "given up",
+    what: "give up",
+  )
+  t.eq(told.recv().or(""), want: "stopped", what: "the server stopped the tool")
+  t.eq(
+    watched(client.call_tool(inout wire, name: "echo", arguments: said)),
+    want: "abab",
+    what: "and goes on",
+  )
+
+  match client.list_resources(inout wire) {
+    Ok(all) => t.eq(
+      all.map(fn(r) => r.uri).join(" "),
+      want: "memo://one memo://blob",
+      what: "resources",
+    )
+    Err(e) => t.that(false, what: e.message())
+  }
+  match client.list_resource_templates(inout wire) {
+    Ok(all) => t.eq(all.map(fn(r) => r.uri).join(" "), want: "note://{name}", what: "templates")
+    Err(e) => t.that(false, what: e.message())
+  }
+  match client.read_resource(inout wire, uri: "note://a") {
+    Ok(data) => t.eq("${data}", want: "[McpTextData(text: \"note a\")]", what: "read")
+    Err(e) => t.that(false, what: e.message())
+  }
+  match client.list_prompts(inout wire) {
+    Ok(all) => t.eq(
+      all.map(fn(p) => "${p.name} ${p.arguments}").join(" "),
+      want: "greet [\"who\"]",
+      what: "prompts",
+    )
+    Err(e) => t.that(false, what: e.message())
+  }
+  match client.get_prompt(inout wire, name: "greet", arguments: [("who", "Bo")]) {
+    Ok(messages) => t.eq(
+      messages.map(fn(m) => "${m.role}: ${m.text}").join("; "),
+      want: "user: Greet Bo",
+      what: "prompt",
+    )
+    Err(e) => t.that(false, what: e.message())
+  }
+  t
+}
+
+fn posted(net: Net, body: String, headers: List[(String, String)]) -> (Int, String, String) {
+  var call = HttpCall.post("http://127.0.0.1/mcp").with_body(
+    Bytes.from_text(body),
+    content_type: "application/json",
+  )
+  for h in headers {
+    call = call.with_header(h.0, value: h.1)
+  }
+  match HttpClient.new().send(net, call: call) {
+    Ok(r) => (r.status, r.body_text().or(""), r.header("mcp-session-id").or(""))
+    Err(e) => (0, e.message(), "")
+  }
+}
+
+fn status_of(net: Net, body: String, headers: List[(String, String)]) -> String {
+  let (status, text, _) = posted(net, body: body, headers: headers)
+  if text == "" { return "${status}" }
+  "${status} ${brief(text)}"
+}
+
+fn raw_http(before: Checks, net: Net) -> Checks {
+  var t = before
+  let modern = [("mcp-protocol-version", "2026-07-28"), ("mcp-method", "tools/list")]
+  t.eq(
+    status_of(net, body: request(1, method: "tools/list"), headers: modern),
+    want: "200 1=ok",
+    what: "modern",
+  )
+  t.eq(
+    status_of(net, body: request(2, method: "tools/list"), headers: []),
+    want: "400 2!-32020",
+    what: "no headers",
+  )
+  t.eq(
+    status_of(
+      net,
+      body: request(3, method: "tools/list"),
+      headers: [("mcp-protocol-version", "2026-07-28"), ("mcp-method", "prompts/list")],
+    ),
+    want: "400 3!-32020",
+    what: "other method",
+  )
+  t.eq(
+    status_of(
+      net,
+      body: request(4, method: "tools/call", rest: "\"name\":\"echo\""),
+      headers: [
+        ("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", "tools/call"),
+        ("mcp-name", "other"),
+      ],
+    ),
+    want: "400 4!-32020",
+    what: "other name",
+  )
+  t.eq(
+    status_of(
+      net,
+      body: request(5, method: "no/such"),
+      headers: [("mcp-protocol-version", "2026-07-28"), ("mcp-method", "no/such")],
+    ),
+    want: "404 5!-32601",
+    what: "unknown method",
+  )
+  t.eq(
+    status_of(
+      net,
+      body: request(6, method: "tools/list"),
+      headers: [
+        ("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", "tools/list"),
+        ("origin", "http://evil.example"),
+      ],
+    ),
+    want: "403",
+    what: "another site",
+  )
+  t.eq(
+    status_of(
+      net,
+      body: request(7, method: "tools/list"),
+      headers: [
+        ("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", "tools/list"),
+        ("origin", "http://localhost:5173"),
+      ],
+    ),
+    want: "200 7=ok",
+    what: "a listed site",
+  )
+  t.eq(status_of(net, body: "{", headers: []), want: "400 null!-32700", what: "not json")
+  t.eq(status_of(net, body: "[]", headers: []), want: "400 null!-32600", what: "a batch")
+  t.eq(
+    status_of(net, body: "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/list\"}", headers: []),
+    want: "400 8!-32602",
+    what: "neither era",
+  )
+  t.eq(
+    status_of(
+      net,
+      body: "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/list\"}",
+      headers: [("mcp-session-id", "made-up")],
+    ),
+    want: "404 9!-32600",
+    what: "unknown session",
+  )
+  for method in ["GET", "PUT"] {
+    let got = HttpClient.new().send(net, call: HttpCall.new(method, url: "http://127.0.0.1/mcp")).map(
+      fn(r) => r.status,
+    ).or(
+      0,
+    )
+    t.eq(got, want: 405, what: method)
+  }
+  t.eq(
+    HttpClient.new().send(net, call: HttpCall.post("http://127.0.0.1/other")).map(fn(r) => r.status).or(
+      0,
+    ),
+    want: 404,
+    what: "other path",
+  )
+
+  // Sessions, for clients of 2025-11-25.
+  let (status, _, session) = posted(
+    net,
+    body: "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}",
+    headers: [],
+  )
+  t.eq(status, want: 200, what: "initialize")
+  t.eq(session.len(), want: 32, what: "a session id")
+  let held = [("mcp-session-id", session), ("mcp-protocol-version", "2025-11-25")]
+  t.eq(
+    status_of(
+      net,
+      body: "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
+      headers: held,
+    ),
+    want: "202",
+    what: "a notification",
+  )
+  t.eq(
+    status_of(net, body: "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"ping\"}", headers: held),
+    want: "200 11=ok",
+    what: "in the session",
+  )
+  t.eq(
+    status_of(
+      net,
+      body: "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"ping\"}",
+      headers: [("mcp-session-id", session), ("mcp-protocol-version", "1999-01-01")],
+    ),
+    want: "400 12!-32600",
+    what: "version header",
+  )
+  t.eq(
+    status_of(
+      net,
+      body: "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"server/discover\"}",
+      headers: held,
+    ),
+    want: "200 13!-32601",
+    what: "not of that era",
+  )
+  let end = HttpCall.new("DELETE", url: "http://127.0.0.1/mcp").with_header(
+    "mcp-session-id",
+    value: session,
+  )
+  t.eq(
+    HttpClient.new().send(net, call: end).map(fn(r) => r.status).or(0),
+    want: 200,
+    what: "end the session",
+  )
+  t.eq(
+    HttpClient.new().send(net, call: end).map(fn(r) => r.status).or(0),
+    want: 404,
+    what: "it is gone",
+  )
+  t.eq(
+    status_of(net, body: "{\"jsonrpc\":\"2.0\",\"id\":14,\"method\":\"ping\"}", headers: held),
+    want: "404 14!-32600",
+    what: "after the end",
+  )
+  t
+}
+
+// Bodies with damage: every one is answered, and the server still works afterwards.
+fn damaged_http(before: Checks, net: Net) -> Checks {
+  var t = before
+  let rng = Rng.seeded(11)
+  let base = Bytes.from_text(
+    request(
+      1,
+      method: "tools/call",
+      rest: "\"name\":\"echo\",\"arguments\":{\"text\":\"abc\",\"times\":2}",
+    ),
+  )
+  let headers = [
+    ("mcp-protocol-version", "2026-07-28"),
+    ("mcp-method", "tools/call"),
+    ("mcp-name", "echo"),
+  ]
+  var unanswered = 0
+  for _ in 0..<300 {
+    let (status, _, _) = posted(net, body: damage(base, rng: rng), headers: headers)
+    if status == 0 { unanswered += 1 }
+  }
+  t.eq(unanswered, want: 0, what: "damaged bodies are answered")
+  t.eq(
+    status_of(net, body: base.to_text().or(""), headers: headers),
+    want: "200 1=abcabc",
+    what: "and the next is served",
+  )
+  t
+}
+
+fn over_http(before: Checks, random: SecureRandom) -> Checks {
+  var t = before
+  let net = Net.fake()
+  let (told_tx, told) = channel[String](capacity: 1024)
+  let (release, release_rx) = channel[Bool](capacity: 1)
+  let server = service(told_tx, release: release_rx)
+  match mcp_listen(net, port: 80) {
+    Ok(listener) => {
+      let start = t
+      t = scope(deadline: 60.seconds) { tasks =>
+        let (stop_tx, stop_rx) = channel[Bool](capacity: 1)
+        let http = HttpServer.new().with_stop(stop_rx, limit: 1.seconds)
+        let options = McpHttpOptions(origins: ["http://localhost:5173"], heartbeat: 20.millis)
+        let s = tasks.spawn(
+          fn() => serve_http(
+            server,
+            listener: listener,
+            random: random,
+            http: http,
+            options: options,
+          ).is_ok(),
+        )
+        var wire = mcp_http_wire(net, url: "http://127.0.0.1/mcp", client: HttpClient.new())
+        var after = client_talk(start, wire: inout wire, told: told)
+        wire.hang_up()
+        after = raw_http(after, net: net)
+        after = damaged_http(after, net: net)
+        stop_tx.send(true)
+        after.that(s.join(), what: "the server stops")
+        after
+      }
+    }
+    Err(e) => t.that(false, what: e.message())
+  }
+  t
+}
+
+// The client over a connection, with the server's pipe on the other end.
+fn over_stream(before: Checks) -> Checks {
+  var t = before
+  let net = Net.fake()
+  let (told_tx, told) = channel[String](capacity: 8)
+  let (release, release_rx) = channel[Bool](capacity: 1)
+  let server = service(told_tx, release: release_rx)
+  match net.listen("127.0.0.1:1") {
+    Ok(listener) => {
+      let start = t
+      t = scope(deadline: 60.seconds) { tasks =>
+        let s = tasks.spawn(fn() {
+          match listener.accept() {
+            Ok(c) => {
+              serve_pipe(
+                server,
+                read: fn() => c.read(4096).ok(),
+                write: fn(text) => c.write(frame(RpcLines, text: text)).is_ok(),
+              )
+              true
+            }
+            Err(_) => false
+          }
+        })
+        var after = start
+        match net.connect("127.0.0.1:1") {
+          Ok(c) => {
+            var wire = stream_transport(c, framing: RpcLines)
+            after = client_talk(after, wire: inout wire, told: told)
+            c.close()
+          }
+          Err(e) => after.that(false, what: e.message())
+        }
+        after.that(s.join(), what: "the server ends when the client closes")
+        after
+      }
+    }
+    Err(e) => t.that(false, what: e.message())
+  }
+  t
+}
+
+// ---- what is not the protocol ----
+
+// `base` with a few bytes changed, dropped or added.
+fn damage(base: Bytes, rng: Rng) -> String {
+  var bytes: List[Int] = []
+  for i in 0..<base.len() {
+    bytes.push(base[i])
+  }
+  let marks = [34, 44, 58, 91, 93, 123, 125, 48, 110, 92, 32]
+  for _ in 0..<rng.int_in(1, 4) {
+    let at = rng.int_in(0, bytes.len() - 1)
+    let what = rng.int_in(0, 2)
+    if what == 0 {
+      bytes[at] = marks[rng.int_in(0, marks.len() - 1)]
+    } else if what == 1 {
+      let _ = bytes.remove(at)
+    } else {
+      bytes.insert(at, marks[rng.int_in(0, marks.len() - 1)])
+    }
+  }
+  var out = Bytes.empty()
+  for b in bytes {
+    out.push(b)
+  }
+  out.to_text().or("")
+}
+
+fn damaged_pipe(before: Checks) -> Checks {
+  var t = before
+  let rng = Rng.seeded(5)
+  let bases = [
+    request(1, method: "tools/call", rest: "\"name\":\"echo\",\"arguments\":{\"text\":\"abc\"}"),
+    request(2, method: "resources/read", rest: "\"uri\":\"note://a\""),
+    "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}",
+    "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}",
+  ]
+  var lines = ""
+  for _ in 0..<600 {
+    lines += damage(Bytes.from_text(bases[rng.int_in(0, bases.len() - 1)]), rng: rng) + "\n"
+  }
+  lines += request(
+    77,
+    method: "tools/call",
+    rest: "\"name\":\"echo\",\"arguments\":{\"text\":\"still\"}",
+  ) + "\n"
+  let (input, reads) = channel[Bytes](capacity: 4)
+  input.send(Bytes.from_text(lines))
+  input.close()
+  let (seen_tx, seen) = channel[String](capacity: 2000)
+  serve_pipe(quiet(), read: fn() => reads.recv(), write: fn(text) {
+    seen_tx.send(text)
+    true
+  })
+  seen_tx.close()
+  var last = false
+  while true {
+    match seen.recv() {
+      Some(text) => if brief(text) == "77=still" { last = true }
+      None => break
+    }
+  }
+  t.that(last, what: "a good call after 600 damaged lines")
+  t
+}
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  schemas(inout t)
+  headers(inout t)
+  t = over_pipe(t)
+  t = at_the_end(t)
+  t = over_stream(t)
+  t = over_http(t, random: sys.random)
+  t = damaged_pipe(t)
+  t.done("mcp")
+}

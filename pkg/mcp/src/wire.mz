@@ -1,0 +1,243 @@
+// mcp.wire: what carries a client's messages: a program's pipes, a connection, or HTTP.
+module wire
+
+import std.json.{Json}
+import std.net.{Net}
+import std.http.{HttpClient, HttpCall, HttpDownload, SseParser}
+import jsonrpc.transport.{RpcTransport, RpcTransportError, RpcStream, RpcChild}
+import types.{MCP_VERSION}
+import http.{mcp_header_text}
+
+// One message on its way out, with what HTTP repeats in headers.
+pub record McpOutbound {
+  pub text: String
+  pub method: String
+  // The tool, prompt or resource it names.
+  pub name: Option[String] = None
+  // The version in force; `None` for the `initialize` request.
+  pub version: Option[String] = None
+  // Headers for tool parameters the server wants repeated.
+  pub headers: List[(String, String)] = []
+}
+
+pub trait McpTransport {
+  fn deliver(inout self, message: McpOutbound) -> Result[Unit, RpcTransportError]
+  // The next message from the server, waiting for it; `None` when there will be no more.
+  fn next_message(inout self) -> Result[Option[String], RpcTransportError]
+  // Stop waiting for the request `id`, and tell the server.
+  fn give_up(inout self, id: Int, version: String)
+  // The end of the session.
+  fn hang_up(inout self)
+}
+
+fn mw_cancelled(id: Int) -> String = JsonObj(
+  fields: [
+    ("jsonrpc", JsonStr(s: "2.0")),
+    ("method", JsonStr(s: "notifications/cancelled")),
+    ("params", JsonObj(fields: [("requestId", JsonInt(n: id))])),
+  ],
+).stringify()
+
+impl McpTransport for RpcStream {
+  fn deliver(inout self, message: McpOutbound) -> Result[Unit, RpcTransportError] = self.send(
+    message.text,
+  )
+
+  fn next_message(inout self) -> Result[Option[String], RpcTransportError] = self.receive()
+
+  fn give_up(inout self, id: Int, version: String) {
+    let _ = self.send(mw_cancelled(id))
+  }
+
+  fn hang_up(inout self) {}
+}
+
+impl McpTransport for RpcChild {
+  fn deliver(inout self, message: McpOutbound) -> Result[Unit, RpcTransportError] = self.send(
+    message.text,
+  )
+
+  fn next_message(inout self) -> Result[Option[String], RpcTransportError] = self.receive()
+
+  fn give_up(inout self, id: Int, version: String) {
+    let _ = self.send(mw_cancelled(id))
+  }
+
+  // The program ends when the transport goes away.
+  fn hang_up(inout self) {}
+}
+
+// Streamable HTTP: each message is a POST of its own, answered with JSON or a stream of events.
+pub record McpHttpWire {
+  net: Net
+  url: String
+  client: HttpClient
+  session: Option[String]
+  stream: Option[HttpDownload]
+  parser: SseParser
+  queue: List[String]
+}
+
+pub fn mcp_http_wire(net: Net, url: String, client: HttpClient) -> McpHttpWire = McpHttpWire(
+  net: net,
+  url: url,
+  client: client,
+  session: None,
+  stream: None,
+  parser: SseParser.new(),
+  queue: [],
+)
+
+fn mw_fail[T](message: String) -> Result[T, RpcTransportError] = Err(
+  RpcTransportError(message: message),
+)
+
+impl McpHttpWire {
+  fn call(self, message: McpOutbound) -> HttpCall {
+    var call = HttpCall.post(self.url).with_body(
+      Bytes.from_text(message.text),
+      content_type: "application/json",
+    ).with_header(
+      "accept",
+      value: "application/json, text/event-stream",
+    )
+    match message.version {
+      Some(v) => {
+        call = call.with_header("mcp-protocol-version", value: v)
+        if v == MCP_VERSION {
+          call = call.with_header("mcp-method", value: message.method)
+          match message.name {
+            Some(n) => { call = call.with_header("mcp-name", value: mcp_header_text(n)) }
+            None => ()
+          }
+          for h in message.headers {
+            call = call.with_header("mcp-param-${h.0}", value: mcp_header_text(h.1))
+          }
+        }
+      }
+      None => ()
+    }
+    match self.session {
+      Some(s) => { call = call.with_header("mcp-session-id", value: s) }
+      None => ()
+    }
+    call
+  }
+
+  fn drop_stream(inout self) {
+    match self.stream {
+      Some(d) => {
+        var download = d
+        download.close()
+      }
+      None => ()
+    }
+    self.stream = None
+  }
+}
+
+impl McpTransport for McpHttpWire {
+  fn deliver(inout self, message: McpOutbound) -> Result[Unit, RpcTransportError] {
+    // A reply to a request on the open stream must not end the stream.
+    let answering = message.method == ""
+    if not answering {
+      self.drop_stream()
+      self.queue = []
+    }
+    var download = match self.client.open(self.net, call: self.call(message)) {
+      Ok(d) => d
+      Err(e) => return mw_fail(e.message())
+    }
+    let status = download.status
+    // Only an answer that succeeded begins a session.
+    match download.headers.get("mcp-session-id") {
+      Some(s) => if status == 200 { self.session = Some(s) }
+      None => ()
+    }
+    let kind = download.headers.get("content-type").or("").split(";")[0].trim().to_lower()
+    if status == 200 and kind == "text/event-stream" {
+      self.parser = SseParser.new()
+      self.stream = Some(download)
+      return Ok(())
+    }
+    let body = match download.response() {
+      Ok(r) => r.body_text().or("")
+      Err(e) => return mw_fail(e.message())
+    }
+    if status == 202 or status == 204 { return Ok(()) }
+    if status == 200 {
+      self.queue.push(body)
+      return Ok(())
+    }
+    // An error status may come with the error itself. It answers this request, whatever id
+    // the server put on it.
+    match Json.parse(body).ok().and_then(fn(j) => j.get("error")) {
+      Some(error) => {
+        self.queue.push(
+          JsonObj(fields: [("jsonrpc", JsonStr(s: "2.0")), ("id", JsonNull), ("error", error)]).stringify(),
+        )
+        Ok(())
+      }
+      None => mw_fail("HTTP status ${status}")
+    }
+  }
+
+  fn next_message(inout self) -> Result[Option[String], RpcTransportError] {
+    while true {
+      if not self.queue.is_empty() { return Ok(Some(self.queue.remove(0))) }
+      var download = match self.stream {
+        Some(d) => d
+        None => return Ok(None)
+      }
+      match download.read() {
+        Ok(Some(piece)) => {
+          match self.parser.push(piece) {
+            Ok(events) => {
+              for e in events {
+                if e.data != "" { self.queue.push(e.data) }
+              }
+            }
+            Err(e) => return mw_fail(e.message())
+          }
+          self.stream = Some(download)
+        }
+        Ok(None) => {
+          self.stream = None
+          return Ok(None)
+        }
+        Err(e) => {
+          self.stream = None
+          return mw_fail(e.message())
+        }
+      }
+    }
+    Ok(None)
+  }
+
+  // Closing the stream is how 2026-07-28 cancels; before it, a notification says so.
+  fn give_up(inout self, id: Int, version: String) {
+    self.drop_stream()
+    self.queue = []
+    if version != MCP_VERSION {
+      let _ = self.deliver(
+        McpOutbound(
+          text: mw_cancelled(id),
+          method: "notifications/cancelled",
+          version: Some(version),
+        ),
+      )
+    }
+  }
+
+  fn hang_up(inout self) {
+    self.drop_stream()
+    match self.session {
+      Some(s) => {
+        let call = HttpCall.new("DELETE", url: self.url).with_header("mcp-session-id", value: s)
+        let _ = self.client.send(self.net, call: call)
+        self.session = None
+      }
+      None => ()
+    }
+  }
+}

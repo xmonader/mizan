@@ -1,0 +1,86 @@
+// Asks an MCP server what it offers, and calls one tool.
+//
+//   mcp_client http://127.0.0.1:8080/mcp [tool '{"arguments": 1}']
+//   mcp_client stdio '<tool or "">' '<arguments or "">' program [its arguments]
+module main
+
+import std.json.{Json}
+import std.http.{HttpClient}
+import std.process.{Command}
+import jsonrpc.framing.{RpcFraming}
+import jsonrpc.transport.{child_transport}
+import mcp.wire.{McpTransport, mcp_http_wire}
+import mcp.client.{McpClient, McpNotice}
+
+fn talk[T: McpTransport](out: Out, inout wire: T, tool: String, arguments: String) {
+  var client = match McpClient.connect(inout wire, name: "mcp_client") {
+    Ok(c) => c
+    Err(e) => {
+      out.print_line("cannot connect: ${e.message()}")
+      return
+    }
+  }
+  out.print_line("${client.server.name} speaks ${client.version}")
+  match client.list_tools(inout wire) {
+    Ok(tools) => for t in tools {
+      out.print_line("tool ${t.name}: ${t.description}")
+    }
+    Err(e) => out.print_line(e.message())
+  }
+  match client.list_resources(inout wire) {
+    Ok(all) => for r in all {
+      out.print_line("resource ${r.uri}")
+    }
+    Err(_) => ()
+  }
+  match client.list_prompts(inout wire) {
+    Ok(all) => for p in all {
+      out.print_line("prompt ${p.name}(${p.arguments.join(", ")})")
+    }
+    Err(_) => ()
+  }
+  if tool != "" {
+    let given = match Json.parse(if arguments == "" { "{}" } else { arguments }) {
+      Ok(j) => j
+      Err(e) => {
+        out.print_line("the arguments are not JSON: ${e.message}")
+        return
+      }
+    }
+    let watch = fn(notice: McpNotice) {
+      match notice {
+        McpProgress(done: d, total: t, message: m) => out.print_line(
+          "progress ${d} of ${t.or(0.0)} ${m}",
+        )
+        McpLog(level: l, text: s) => out.print_line("${l}: ${s}")
+      }
+      true
+    }
+    match client.call_tool(inout wire, name: tool, arguments: given, watch: Some(watch)) {
+      Ok(r) => out.print_line("${if r.failed { "failed" } else { "result" }}: ${r.as_text()}")
+      Err(e) => out.print_line(e.message())
+    }
+  }
+  wire.hang_up()
+}
+
+fn main(sys: System) {
+  let args = sys.args.all()
+  if args.len() >= 4 and args[0] == "stdio" {
+    let command = Command.new(sys.process, program: args[3]).args(args.skip(4))
+    match command.stdin_pipe().timeout(60.seconds).spawn() {
+      Ok(child) => {
+        var wire = child_transport(child, framing: RpcLines)
+        talk(sys.out, wire: inout wire, tool: args[1], arguments: args[2])
+      }
+      Err(e) => sys.out.print_line(e.message())
+    }
+  } else if args.len() == 1 or args.len() == 3 {
+    var wire = mcp_http_wire(sys.net, url: args[0], client: HttpClient.new())
+    talk(sys.out, wire: inout wire, tool: args.get(1).or(""), arguments: args.get(2).or(""))
+  } else {
+    sys.out.print_line(
+      "use: mcp_client <url> [tool arguments] | stdio <tool> <arguments> <program> ...",
+    )
+  }
+}

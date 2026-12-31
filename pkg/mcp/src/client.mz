@@ -1,0 +1,517 @@
+// mcp.client: a client of an MCP server, over any `McpTransport`.
+module client
+
+import std.json.{Json}
+import std.encoding.{Base64}
+import jsonrpc.message.{RpcError, RpcId, RpcItem, RpcIncoming, RpcLimits, RpcMessage, read_message}
+import jsonrpc.transport.{RpcTransportError}
+import types.{McpInfo, McpContent, McpToolResult, McpData, McpPromptMessage, MCP_VERSION, MCP_LEGACY_VERSION, MCP_OLDER_VERSION}
+import wire.{McpTransport, McpOutbound}
+import server.{MCP_HEADER_MISMATCH}
+
+pub enum McpError {
+  // The server answered with this error.
+  McpRemote(error: RpcError)
+  // The transport failed, or what arrived is not the protocol.
+  McpBroken(reason: String)
+  // The `watch` function of the call said to give up.
+  McpGivenUp
+}
+
+impl McpError {
+  pub fn message(self) -> String = match self {
+    McpRemote(error: e) => "${e.message} (${e.code})"
+    McpBroken(reason: r) => r
+    McpGivenUp => "given up"
+  }
+}
+
+// What a server says while it works.
+pub enum McpNotice {
+  McpProgress(done: Float64, total: Option[Float64], message: String)
+  McpLog(level: String, text: String)
+}
+
+// Called for each notice; `false` gives the call up.
+pub type McpWatch = fn(McpNotice) -> Bool
+
+pub record McpRemoteTool {
+  pub name: String
+  pub description: String
+  pub input_schema: Json
+}
+
+pub record McpRemoteResource {
+  // A URI, or the pattern of a template.
+  pub uri: String
+  pub name: String
+  pub mime_type: String
+}
+
+pub record McpRemotePrompt {
+  pub name: String
+  pub description: String
+  pub arguments: List[String]
+}
+
+pub record McpClient {
+  info: McpInfo
+  next_id: Int
+  // The protocol version in use.
+  pub version: String
+  pub server: McpInfo
+  pub capabilities: Json
+  pub instructions: String
+  // For each tool, the parameters the server wants repeated in headers, as (header, path).
+  param_headers: Map[String, List[(String, List[String])]]
+}
+
+fn mc_text(j: Json, name: String) -> String = j.get(name).and_then(fn(v) => v.as_string()).or("")
+
+fn mc_list(j: Json, name: String) -> List[Json] = j.get(name).and_then(fn(v) => v.as_list()).or([])
+
+fn mc_number(j: Option[Json]) -> Option[Float64] = match j {
+  Some(JsonInt(n: n)) => Some(n.to_float())
+  Some(JsonNum(n: x)) => Some(x)
+  _ => None
+}
+
+fn mc_str(s: String) -> Json = JsonStr(s: s)
+
+// The `x-mcp-header` marks of an input schema; `None` when one breaks the rules, and the tool
+// is then not to be used.
+fn mc_marks(schema: Json, path: List[String]) -> Option[List[(String, List[String])]] {
+  var out: List[(String, List[String])] = []
+  if path.len() > 8 { return Some(out) }
+  match schema.get("properties") {
+    Some(JsonObj(fields: fields)) => {
+      for f in fields {
+        var here = path
+        here.push(f.0)
+        match f.1.get("x-mcp-header") {
+          Some(mark) => {
+            let name = mark.as_string().or("")
+            let kind = mc_text(f.1, name: "type")
+            let plain = name != "" and name.chars().all(
+              fn(c) => c > " " and c <= "~" and not "()<>@,;:\\\"/[]?={}".contains(c),
+            )
+            if not plain or kind != "string" and kind != "integer" and kind != "boolean" {
+              return None
+            }
+            out.push((name, here))
+          }
+          None => ()
+        }
+        for inner in mc_marks(f.1, path: here)? {
+          out.push(inner)
+        }
+      }
+    }
+    _ => ()
+  }
+  let names = out.map(fn(m) => m.0.to_lower())
+  for i in 0..<names.len() {
+    for j in 0..<i {
+      if names[i] == names[j] { return None }
+    }
+  }
+  Some(out)
+}
+
+fn mc_at(value: Json, path: List[String]) -> Option[String] {
+  var at = value
+  for step in path {
+    at = at.get(step)?
+  }
+  match at {
+    JsonStr(s: s) => Some(s)
+    JsonInt(n: n) => Some("${n}")
+    JsonBool(b: b) => Some("${b}")
+    _ => None
+  }
+}
+
+fn mc_content(j: Json) -> McpContent {
+  let kind = mc_text(j, name: "type")
+  if kind == "text" { return McpText(text: mc_text(j, name: "text")) }
+  if kind == "image" {
+    let data = Base64.decode(mc_text(j, name: "data")).ok().or(Bytes.empty())
+    return McpImage(data: data, mime_type: mc_text(j, name: "mimeType"))
+  }
+  if kind == "resource_link" {
+    return McpLink(uri: mc_text(j, name: "uri"), name: mc_text(j, name: "name"))
+  }
+  if kind == "resource" {
+    let r = j.get("resource").or(JsonNull)
+    return McpEmbedded(
+      uri: mc_text(r, name: "uri"),
+      mime_type: mc_text(r, name: "mimeType"),
+      text: mc_text(r, name: "text"),
+    )
+  }
+  // A kind this client does not know, as it came.
+  McpText(text: j.stringify())
+}
+
+fn mc_notice(method: String, params: Json, token: Int) -> Option[McpNotice] {
+  if method == "notifications/progress" {
+    if params.get("progressToken").and_then(fn(t) => t.as_int()) != Some(token) { return None }
+    return Some(
+      McpProgress(
+        done: mc_number(params.get("progress")).or(0.0),
+        total: mc_number(params.get("total")),
+        message: mc_text(params, name: "message"),
+      ),
+    )
+  }
+  if method == "notifications/message" {
+    let data = match params.get("data") {
+      Some(JsonStr(s: s)) => s
+      Some(other) => other.stringify()
+      None => ""
+    }
+    return Some(McpLog(level: mc_text(params, name: "level"), text: data))
+  }
+  None
+}
+
+impl McpClient {
+  // Finds out what the server speaks: `server/discover`, and for a server of before
+  // 2026-07-28 the `initialize` handshake.
+  pub fn connect[T: McpTransport](inout wire: T, name: String, version: String = "0.1.0") -> Result[McpClient, McpError] {
+    var client = McpClient(
+      info: McpInfo(name: name, version: version),
+      next_id: 1,
+      version: MCP_VERSION,
+      server: McpInfo(name: "", version: ""),
+      capabilities: JsonObj(fields: []),
+      instructions: "",
+      param_headers: Map.empty(),
+    )
+    match client.request(inout wire, method: "server/discover", params: []) {
+      Ok(found) => {
+        if mc_list(found, name: "supportedVersions").any(
+          fn(v) => v.as_string() == Some(MCP_VERSION),
+        ) {
+          client.learn(
+            found,
+            info: found.get("_meta").and_then(fn(m) => m.get("io.modelcontextprotocol/serverInfo")),
+          )
+          return Ok(client)
+        }
+      }
+      // A server of before 2026-07-28 refuses a method it does not know, or is silent about it.
+      Err(_) => ()
+    }
+    client.version = MCP_LEGACY_VERSION
+    let hello = client.request(
+      inout wire,
+      method: "initialize",
+      params: [
+        ("protocolVersion", mc_str(MCP_LEGACY_VERSION)),
+        ("capabilities", JsonObj(fields: [])),
+        ("clientInfo", client.info.to_json()),
+      ],
+    )?
+    let spoken = mc_text(hello, name: "protocolVersion")
+    let known = [MCP_LEGACY_VERSION, MCP_OLDER_VERSION, "2025-03-26", "2024-11-05"]
+    if not known.contains(spoken) {
+      return Err(McpBroken(reason: "the server speaks ${spoken}, which this client does not"))
+    }
+    client.version = spoken
+    client.learn(hello, info: hello.get("serverInfo"))
+    let ready = RpcMessage.RpcNotification(method: "notifications/initialized", params: None)
+    match wire.deliver(
+      McpOutbound(text: ready.to_text(), method: "notifications/initialized", version: Some(spoken)),
+    ) {
+      Ok(_) => Ok(client)
+      Err(e) => Err(McpBroken(reason: e.message))
+    }
+  }
+
+  fn learn(inout self, found: Json, info: Option[Json]) {
+    let who = info.or(JsonNull)
+    self.server = McpInfo(name: mc_text(who, name: "name"), version: mc_text(who, name: "version"))
+    self.capabilities = found.get("capabilities").or(JsonObj(fields: []))
+    self.instructions = mc_text(found, name: "instructions")
+  }
+
+  // Sends one request and waits for its result.
+  pub fn request[T: McpTransport](
+    inout self,
+    inout wire: T,
+    method: String,
+    params: List[(String, Json)],
+    watch: Option[McpWatch] = None,
+    log_level: Option[String] = None,
+    headers: List[(String, String)] = [],
+  ) -> Result[Json, McpError] {
+    let id = self.next_id
+    self.next_id += 1
+    let modern = self.version == MCP_VERSION
+    var meta: List[(String, Json)] = []
+    if modern {
+      meta.push(("io.modelcontextprotocol/protocolVersion", mc_str(self.version)))
+      meta.push(("io.modelcontextprotocol/clientInfo", self.info.to_json()))
+      meta.push(("io.modelcontextprotocol/clientCapabilities", JsonObj(fields: [])))
+      match log_level {
+        Some(l) => meta.push(("io.modelcontextprotocol/logLevel", mc_str(l)))
+        None => ()
+      }
+    }
+    if watch.is_some() { meta.push(("progressToken", JsonInt(n: id))) }
+    var fields = params
+    if not meta.is_empty() { fields.push(("_meta", JsonObj(fields: meta))) }
+    var named: Option[String] = None
+    for f in params {
+      if f.0 == "name" and method != "initialize" or f.0 == "uri" { named = f.1.as_string() }
+    }
+    let message = RpcMessage.RpcRequest(
+      id: RpcInt(n: id),
+      method: method,
+      params: Some(JsonObj(fields: fields)),
+    )
+    let version = if method == "initialize" { None } else { Some(self.version) }
+    let out = McpOutbound(
+      text: message.to_text(),
+      method: method,
+      name: named,
+      version: version,
+      headers: headers,
+    )
+    match wire.deliver(out) {
+      Ok(_) => ()
+      Err(e) => return Err(McpBroken(reason: e.message))
+    }
+    var others = 0
+    while true {
+      let text = match wire.next_message() {
+        Ok(Some(t)) => t
+        Ok(None) => return Err(McpBroken(reason: "ended before the answer"))
+        Err(e) => return Err(McpBroken(reason: e.message))
+      }
+      let item = match read_message(text, limits: RpcLimits(max_bytes: 67108864)) {
+        RpcSingle(item: item) => item
+        RpcBatch(..) => return Err(McpBroken(reason: "a batch, which MCP does not have"))
+      }
+      match item {
+        RpcInvalid(id: _, error: error) => return Err(McpBroken(reason: error.message))
+        RpcValid(message: message) => match message {
+          RpcResult(id: got, result: result) => if got.to_json().as_int() == Some(id) {
+            let kind = result.get("resultType").and_then(fn(k) => k.as_string()).or("complete")
+            if kind != "complete" {
+              return Err(
+                McpBroken(reason: "a result of type `${kind}`, which this client does not take"),
+              )
+            }
+            return Ok(result)
+          }
+          RpcFailure(id: got, error: error) => {
+            if got.to_json().as_int() == Some(id) or got.to_json().stringify() == "null" {
+              return Err(McpRemote(error: error))
+            }
+          }
+          RpcNotification(method: what, params: said) => match watch {
+            Some(f) => match mc_notice(what, params: said.or(JsonNull), token: id) {
+              Some(notice) => if not f(notice) {
+                wire.give_up(id, version: self.version)
+                return Err(McpGivenUp)
+              }
+              None => ()
+            }
+            None => ()
+          }
+          // A server of before 2026-07-28 may ask something: only `ping` is answered.
+          RpcRequest(id: asked, method: what, params: _) => {
+            let reply = if what == "ping" {
+              RpcMessage.RpcResult(id: asked, result: JsonObj(fields: []))
+            } else {
+              RpcMessage.RpcFailure(id: asked, error: RpcError.method_not_found(what))
+            }
+            let _ = wire.deliver(
+              McpOutbound(text: reply.to_text(), method: "", version: Some(self.version)),
+            )
+          }
+        }
+      }
+      others += 1
+      if others > 100000 { return Err(McpBroken(reason: "no answer among ${others} messages")) }
+    }
+    Err(McpBroken(reason: "ended before the answer"))
+  }
+
+  // Every page of a list.
+  fn all[T: McpTransport](inout self, inout wire: T, method: String, name: String) -> Result[List[Json], McpError] {
+    var out: List[Json] = []
+    var cursor: Option[String] = None
+    for _ in 0..<1000 {
+      var params: List[(String, Json)] = []
+      match cursor {
+        Some(c) => params.push(("cursor", mc_str(c)))
+        None => ()
+      }
+      let page = self.request(inout wire, method: method, params: params)?
+      for item in mc_list(page, name: name) {
+        out.push(item)
+      }
+      cursor = page.get("nextCursor").and_then(fn(c) => c.as_string())
+      if cursor.is_none() { return Ok(out) }
+    }
+    Err(McpBroken(reason: "a list without an end"))
+  }
+
+  pub fn list_tools[T: McpTransport](inout self, inout wire: T) -> Result[List[McpRemoteTool], McpError] {
+    var out: List[McpRemoteTool] = []
+    for t in self.all(inout wire, method: "tools/list", name: "tools")? {
+      let name = mc_text(t, name: "name")
+      let schema = t.get("inputSchema").or(JsonObj(fields: []))
+      match mc_marks(schema, path: []) {
+        Some(marks) => {
+          self.param_headers[name] = marks
+          out.push(
+            McpRemoteTool(
+              name: name,
+              description: mc_text(t, name: "description"),
+              input_schema: schema,
+            ),
+          )
+        }
+        None => ()
+      }
+    }
+    Ok(out)
+  }
+
+  fn headers_for(self, tool: String, arguments: Json) -> List[(String, String)] {
+    var out: List[(String, String)] = []
+    for mark in self.param_headers.get(tool).or([]) {
+      match mc_at(arguments, path: mark.1) {
+        Some(v) => out.push((mark.0, v))
+        None => ()
+      }
+    }
+    out
+  }
+
+  // Calls a tool. A tool that fails gives a result with `failed`. With `watch` the server is
+  // asked for progress, and with `log_level` for log messages.
+  pub fn call_tool[T: McpTransport](
+    inout self,
+    inout wire: T,
+    name: String,
+    arguments: Json,
+    watch: Option[McpWatch] = None,
+    log_level: Option[String] = None,
+  ) -> Result[McpToolResult, McpError] {
+    let params = [("name", mc_str(name)), ("arguments", arguments)]
+    var answer = self.request(
+      inout wire,
+      method: "tools/call",
+      params: params,
+      watch: watch,
+      log_level: log_level,
+      headers: self.headers_for(name, arguments: arguments),
+    )
+    let mismatch = match answer {
+      Err(McpRemote(error: e)) => e.code == MCP_HEADER_MISMATCH
+      _ => false
+    }
+    // The server's marks may have changed: read them again, once.
+    if mismatch {
+      let _ = self.list_tools(inout wire)?
+      answer = self.request(
+        inout wire,
+        method: "tools/call",
+        params: params,
+        watch: watch,
+        log_level: log_level,
+        headers: self.headers_for(name, arguments: arguments),
+      )
+    }
+    let result = answer?
+    Ok(
+      McpToolResult(
+        content: mc_list(result, name: "content").map(fn(c) => mc_content(c)),
+        structured: result.get("structuredContent"),
+        failed: result.get("isError").and_then(fn(v) => v.as_bool()).or(false),
+      ),
+    )
+  }
+
+  pub fn list_resources[T: McpTransport](inout self, inout wire: T) -> Result[List[McpRemoteResource], McpError] {
+    var out: List[McpRemoteResource] = []
+    for r in self.all(inout wire, method: "resources/list", name: "resources")? {
+      out.push(
+        McpRemoteResource(
+          uri: mc_text(r, name: "uri"),
+          name: mc_text(r, name: "name"),
+          mime_type: mc_text(r, name: "mimeType"),
+        ),
+      )
+    }
+    Ok(out)
+  }
+
+  pub fn list_resource_templates[T: McpTransport](inout self, inout wire: T) -> Result[List[McpRemoteResource], McpError] {
+    var out: List[McpRemoteResource] = []
+    for r in self.all(inout wire, method: "resources/templates/list", name: "resourceTemplates")? {
+      out.push(
+        McpRemoteResource(
+          uri: mc_text(r, name: "uriTemplate"),
+          name: mc_text(r, name: "name"),
+          mime_type: mc_text(r, name: "mimeType"),
+        ),
+      )
+    }
+    Ok(out)
+  }
+
+  pub fn read_resource[T: McpTransport](inout self, inout wire: T, uri: String) -> Result[List[McpData], McpError] {
+    let result = self.request(inout wire, method: "resources/read", params: [("uri", mc_str(uri))])?
+    var out: List[McpData] = []
+    for c in mc_list(result, name: "contents") {
+      match c.get("blob").and_then(fn(b) => b.as_string()) {
+        Some(blob) => match Base64.decode(blob) {
+          Ok(data) => out.push(McpBlobData(data: data))
+          Err(_) => return Err(McpBroken(reason: "a blob that is not base64"))
+        }
+        None => out.push(McpTextData(text: mc_text(c, name: "text")))
+      }
+    }
+    Ok(out)
+  }
+
+  pub fn list_prompts[T: McpTransport](inout self, inout wire: T) -> Result[List[McpRemotePrompt], McpError] {
+    var out: List[McpRemotePrompt] = []
+    for p in self.all(inout wire, method: "prompts/list", name: "prompts")? {
+      out.push(
+        McpRemotePrompt(
+          name: mc_text(p, name: "name"),
+          description: mc_text(p, name: "description"),
+          arguments: mc_list(p, name: "arguments").map(fn(a) => mc_text(a, name: "name")),
+        ),
+      )
+    }
+    Ok(out)
+  }
+
+  pub fn get_prompt[T: McpTransport](
+    inout self,
+    inout wire: T,
+    name: String,
+    arguments: List[(String, String)] = [],
+  ) -> Result[List[McpPromptMessage], McpError] {
+    let given = JsonObj(fields: arguments.map(fn(a) => (a.0, mc_str(a.1))))
+    let result = self.request(
+      inout wire,
+      method: "prompts/get",
+      params: [("name", mc_str(name)), ("arguments", given)],
+    )?
+    Ok(
+      mc_list(result, name: "messages").map(fn(m) {
+        let content = m.get("content").or(JsonNull)
+        McpPromptMessage(role: mc_text(m, name: "role"), text: mc_text(content, name: "text"))
+      }),
+    )
+  }
+}

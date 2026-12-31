@@ -1,0 +1,11 @@
+[package]
+name = "mcp"
+version = "0.1.0"
+authors = ["xmonader"]
+license = "Apache-2.0"
+
+[dependencies]
+jsonrpc = { path = "../jsonrpc", allow = ["In", "Out", "Net", "Spawn"] }
+
+[capabilities]
+uses = ["In", "Out", "Net", "Spawn", "SecureRandom"]
