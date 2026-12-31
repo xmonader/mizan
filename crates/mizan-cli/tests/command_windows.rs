@@ -42,7 +42,7 @@ fn main(sys: System) -> Unit {{
   show(sys, c: Command.new(sys.process, program: "./x.bat").arg("a\"&b\n"))
   match sys.process.run("{mizan}", ["--version"]) {{
     Ok(o) => sys.out.print_line("${{o.status}}")
-    Err(e) => sys.out.print_line(e.message())
+    Err(e) => sys.out.print_line("${{e}}")
   }}
 }}
 "#
