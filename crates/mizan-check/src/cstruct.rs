@@ -273,6 +273,7 @@ impl Gen<'_> {
         };
         op("__new", &format!("() -> {ptr}"), MemKind::New);
         op("__free", &format!("(p: {ptr})"), MemKind::Free);
+        op("__size", "() -> CSize", MemKind::Size);
         for (i, f) in s.fields.iter().enumerate() {
             let x = &f.name;
             let (index, at, pass) = match f.len {
@@ -311,7 +312,7 @@ impl Gen<'_> {
             }
         }
         t.text = format!(
-            "foreign \"C\" lib \"mizan\" {{\n{decls}}}\nresource record Zs {{\n  c_mem: {ptr}\n  drop {{\n    Zs__free(c_mem)\n  }}\n}}\nimpl Zs {{\n  fn new() -> Zs = Zs(c_mem: Zs__new())\n  fn ptr(self) -> {ptr} = self.c_mem\n{methods}}}\n"
+            "foreign \"C\" lib \"mizan\" {{\n{decls}}}\nresource record Zs {{\n  c_mem: {ptr}\n  drop {{\n    Zs__free(c_mem)\n  }}\n}}\nimpl Zs {{\n  fn new() -> Zs = Zs(c_mem: Zs__new())\n  fn size() -> Int = Zs__size()\n  fn ptr(self) -> {ptr} = self.c_mem\n{methods}}}\n"
         );
         let mut items = t.parse(span, self.next_id);
         for it in &mut items {
@@ -326,6 +327,7 @@ impl Gen<'_> {
                     r.c = None;
                     it.is_pub = is_pub;
                 }
+                ItemKind::Impl(im) if is_pub => im.methods.iter_mut().for_each(publish),
                 _ => {}
             }
         }
@@ -361,6 +363,7 @@ impl Gen<'_> {
                     r.c = None;
                     it.is_pub = is_pub;
                 }
+                ItemKind::Impl(im) if is_pub => im.methods.iter_mut().for_each(publish),
                 _ => {}
             }
         }
@@ -522,6 +525,13 @@ impl Gen<'_> {
         f.cabi = Some(sig);
         wrapper
     }
+}
+
+/// The methods of a `pub` struct are `pub`, but for those with a pointer in their signature:
+/// those never leave their module.
+fn publish(f: &mut FnDecl) {
+    let raw = |t: &TypeExpr| matches!(&t.kind, TypeKind::Named(n, _) if n == "Ptr");
+    f.is_pub = !f.params.iter().filter_map(|p| p.ty.as_ref()).chain(f.ret.as_ref()).any(raw);
 }
 
 /// `Ptr[CChar]`, `Ptr[UInt8]`, `Ptr[Int8]` or `Ptr[Unit]`: a field that may point to bytes.

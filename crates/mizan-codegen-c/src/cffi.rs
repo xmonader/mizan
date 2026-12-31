@@ -112,6 +112,10 @@ pub(crate) fn operate(defs: &mut String, code: &mut String, s: &CStruct, kind: M
         let _ = writeln!(code, "void *mz_p = calloc(1, {owned} + {n} * sizeof(MzBuf));\nif (!mz_p) mz_panic(site, {oom});\n{t} = mz_int((int64_t)(intptr_t)mz_p);");
         return;
     }
+    if kind == MemKind::Size {
+        let _ = writeln!(code, "{t} = mz_int((int64_t)sizeof({ty}));");
+        return;
+    }
     let p = format!("(({ty} *)(intptr_t){}.u.i)", arg(0));
     if kind == MemKind::Free {
         let _ = writeln!(

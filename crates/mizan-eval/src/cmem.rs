@@ -70,6 +70,9 @@ unsafe fn read(at: *const u8, n: usize) -> i64 {
 pub(crate) fn operate<'a>(s: &CStruct, kind: MemKind, args: &[Value<'a>]) -> Result<Value<'a>, String> {
     let l = host_layout(s);
     let name = plain(&s.name);
+    if kind == MemKind::Size {
+        return Ok(Value::Int(l.size as i64));
+    }
     if kind == MemKind::New {
         let p = zeroed(block(&l).size());
         if p.is_null() {

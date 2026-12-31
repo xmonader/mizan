@@ -252,6 +252,8 @@ pub enum MemKind {
     /// Zeroed memory for a struct.
     New,
     Free,
+    /// The bytes of the struct, as `sizeof` gives them.
+    Size,
     Get(usize),
     Set(usize),
     /// The address of a field.
