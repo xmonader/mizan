@@ -156,7 +156,7 @@ fn wrapper(functions: &str) -> Option<String> {
         "CInt" | "CUInt" | "CLong" | "CSize" | "CChar" => Some("Int"),
         "CFloat" | "CDouble" => Some("Float64"),
         "CStr" => Some("String"),
-        "Int8" | "Int16" | "Int32" | "Int64" => Some("Int64").filter(|_| t == "Int64"),
+        "Int64" => Some("Int64"),
         _ => None,
     };
     functions.lines().find_map(|l| {
