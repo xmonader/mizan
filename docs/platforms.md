@@ -127,7 +127,9 @@ ThreadSanitizer test passes with the routine and with `-DMZ_UCONTEXT`.
 - TLS without `SSL_CERT_FILE` trusts the certificates of the `ROOT` system store (interpreter).
 - Native builds are complete on Linux and macOS. On Windows the C backend compiles a
   program that uses no Unix sockets; those are refused with `M1004` when the program is built. The differential test
-  skips there; `windows_native_builds` (tests/native.rs) builds a few programs.
+  runs there too (release builds of every fifth program only), and so do the packages and example
+  projects with the C backend, without those that need a C library. A program or project that
+  needs Unix says `only: unix`.
 - The LLVM backend refuses to build (`mizan build --backend llvm` reports that it needs the SysV
   x86-64 or AAPCS64 convention): the bridge passes the 16-byte runtime value in two registers,
   which Windows x64 does not.

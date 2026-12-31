@@ -1,3 +1,4 @@
+# only: unix
 [package]
 name = "jsonrpc_tests"
 version = "0.1.0"

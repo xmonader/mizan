@@ -7,6 +7,10 @@
 //! A program fails when it exits with a non-zero status or reports a failed check. Two programs
 //! fail on purpose inside a passing run, and their failures are checked exactly (see `run_program`).
 //!
+//! On Windows the C backend alone builds them (LLVM's refuses), and the projects that need a C
+//! library (`pkg/magic`, `pkg/sqlite`, `pkg/zlib`) or whose `mizan.toml` says `# only: unix` are
+//! left out.
+//!
 //! It needs a release build of `mizan` (the interpreter runs the example tests about ten times
 //! slower without optimisation), so it is ignored in a debug build:
 //! `cargo test --release -p mizan-cli --test pkgs -- --nocapture`.
@@ -135,10 +139,10 @@ fn run_job(job: &Job, root: &Path) -> Result<(), String> {
             }
         }
         Job::Build(_) | Job::Tests(_) => {
-            let backends: &[&str] = if matches!(job, Job::Tests(_)) { &["c", "llvm"] } else { &["c"] };
+            let backends: &[&str] = if matches!(job, Job::Tests(_)) && !cfg!(windows) { &["c", "llvm"] } else { &["c"] };
             for &backend in backends {
                 // The binary goes into the fresh log directory, so a failed build leaves nothing to run.
-                let exe = logs.join(format!("{backend}.bin"));
+                let exe = logs.join(format!("{backend}.exe"));
                 let mut args = vec!["build", "--backend", backend, ".", "-o", exe.to_str().ok_or("path is not UTF-8")?];
                 // LLVM's optimiser takes about two minutes on this program (its width tables).
                 if backend == "llvm" && rel == "pkg/terminal/tests" {
@@ -204,12 +208,22 @@ fn projects(root: &Path, rel: &str, found: &mut Vec<String>) {
     }
 }
 
+/// A project that needs a C library, which a Windows machine does not come with, or Unix.
+fn left_out_on_windows(root: &Path, rel: &str) -> bool {
+    let manifest = std::fs::read_to_string(root.join(rel).join("mizan.toml")).unwrap_or_default();
+    ["pkg/magic", "pkg/sqlite", "pkg/zlib"].iter().any(|c| rel == *c || rel.starts_with(&format!("{c}/"))) || manifest.lines().any(|l| l.trim() == "# only: unix")
+}
+
 fn jobs(root: &Path) -> Vec<Job> {
     let mut found = Vec::new();
     projects(root, "pkg", &mut found);
     projects(root, "examples", &mut found);
     let (mut tests, mut unit, mut builds) = (Vec::new(), Vec::new(), Vec::new());
     for p in found {
+        if cfg!(windows) && left_out_on_windows(root, &p) {
+            eprintln!("note: {p}: not run on Windows");
+            continue;
+        }
         let parts: Vec<&str> = p.split('/').collect();
         match parts.as_slice() {
             ["pkg", _] | ["examples", _] => unit.push(Job::MizanTest(p)),
@@ -232,7 +246,7 @@ fn packages_and_examples() {
     copy_tree(&repo.join("examples"), &root.join("examples"));
 
     let mut queue = jobs(&root);
-    assert!(queue.iter().filter(|j| matches!(j, Job::Tests(_))).count() >= 17, "test projects are missing: {queue:?}");
+    assert!(queue.iter().filter(|j| matches!(j, Job::Tests(_))).count() >= if cfg!(windows) { 14 } else { 17 }, "test projects are missing: {queue:?}");
     queue.reverse();
     let limit = std::env::var("MIZAN_PKGS_JOBS").ok().and_then(|s| s.parse().ok()).unwrap_or(4usize).max(1);
     let queue = Mutex::new(queue);

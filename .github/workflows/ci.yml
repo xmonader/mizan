@@ -93,9 +93,9 @@ jobs:
         run: cargo test --workspace --no-fail-fast
 
       # Every package and example project, built with C and LLVM and run. It needs a release
-      # build (ignored by the step above) and `cc`; libmagic is optional.
+      # build (ignored by the step above) and `cc`; libmagic is optional. On Windows the C backend
+      # alone, without the projects that need a C library.
       - name: Packages and examples
-        if: runner.os != 'Windows'
         run: cargo test --release -p mizan-cli --test pkgs -- --nocapture
 
   # The website's samples are run with the real `mizan`, including native, LLVM and wasm builds.
