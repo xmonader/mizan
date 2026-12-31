@@ -1,12 +1,15 @@
 //! `mizan doc --check`: the samples of the doc comments are compiled, and their tests run.
 //!
 //! A sample is a file of its own. When it declares nothing, its statements (after the `import`
-//! lines) are the body of a test.
+//! lines) are the body of a test. The `main` of a `mizan run` sample, and of one that is followed
+//! by an `output` block, is run too.
 use mizan_check::CheckOutput;
 use mizan_eval::Interp;
 use mizan_syntax::ast::{ItemKind, Module};
 use mizan_syntax::SourceMap;
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 
 /// Where the samples of a module are compiled.
 pub enum Context<'a> {
@@ -41,8 +44,28 @@ fn program(code: &str) -> (String, String) {
     (imports, rest)
 }
 
-/// Run the tests of the sample, which is the source file `file` of `sm`.
-fn run(mut modules: Vec<Module>, info: &CheckOutput, sm: &SourceMap, file: u16) -> Result<(), String> {
+/// Whether to run the sample's `main`, and what it has to print.
+pub struct Main<'a> {
+    pub run: bool,
+    pub output: Option<&'a str>,
+}
+
+/// What a running sample writes to standard output.
+#[derive(Clone, Default)]
+struct Captured(Rc<RefCell<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Run the tests of the sample, which is the source file `file` of `sm`, and then its `main`.
+fn run(mut modules: Vec<Module>, info: &CheckOutput, sm: &SourceMap, file: u16, main: &Main) -> Result<(), String> {
     for m in &mut modules {
         m.items.retain(|it| !matches!(it.kind, ItemKind::Test(_)) || it.span.file == file);
     }
@@ -51,11 +74,26 @@ fn run(mut modules: Vec<Module>, info: &CheckOutput, sm: &SourceMap, file: u16) 
     for t in it.run_tests() {
         t.result?;
     }
-    Ok(())
+    if !main.run && main.output.is_none() {
+        return Ok(());
+    }
+    let printed = Captured::default();
+    let mut it = Interp::new(&modules, info, sm, Box::new(printed.clone()), Vec::new());
+    match it.run_main() {
+        Ok(None) => {}
+        Ok(Some(e)) => return Err(format!("main returned Err({e})")),
+        Err(p) => return Err(p.render(sm)),
+    }
+    drop(it);
+    let got = String::from_utf8_lossy(&printed.0.borrow()).into_owned();
+    match main.output {
+        Some(want) if want != got => Err(format!("output differs\n--- expected\n{want}--- got\n{got}")),
+        _ => Ok(()),
+    }
 }
 
 /// Compile and run one sample; `Err` holds what is wrong, ready to print.
-pub fn sample(code: &str, context: &Context) -> Result<(), String> {
+pub fn sample(code: &str, context: &Context, main: &Main) -> Result<(), String> {
     let mut sm = SourceMap::default();
     let (imports, rest) = program(code);
     let render = |diags: &[mizan_syntax::Diagnostic], sm: &SourceMap| diags.iter().map(|d| d.render(sm)).collect::<String>();
@@ -71,7 +109,7 @@ pub fn sample(code: &str, context: &Context) -> Result<(), String> {
                 return Err(render(&diags, &sm));
             }
             let file = sm.files.iter().position(|f| f.name == name).unwrap_or_default() as u16;
-            run(modules, &info, &sm, file)
+            run(modules, &info, &sm, file, main)
         }
         Context::Package(dir, package) => {
             let imports = imports.replace(&format!("import {package}."), "import ");
@@ -81,7 +119,7 @@ pub fn sample(code: &str, context: &Context) -> Result<(), String> {
                 return Err(render(&diags, &sm));
             }
             let file = sm.files.iter().position(|f| f.name.ends_with("__doc_sample.mz")).unwrap_or_default() as u16;
-            run(project.modules, &info, &sm, file)
+            run(project.modules, &info, &sm, file, main)
         }
     }
 }

@@ -132,6 +132,24 @@ fn json_terminal_view_and_missing_texts() {
 }
 
 #[test]
+fn a_sample_with_expected_output_has_its_main_run() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("doc-output");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |printed: &str| {
+        format!(
+            "// Says hello.\n//\n// ```\n// fn main(sys: System) {{\n//   sys.out.print_line(\"hello\")\n// }}\n// ```\n//\n// ```output\n// {printed}\n// ```\nfn hello() {{}}\n"
+        )
+    };
+    std::fs::write(dir.join("d.mz"), file("hello")).unwrap();
+    let (ok, out) = mizan(&dir, &["doc", "d.mz", "--check"]);
+    assert!(ok && out.contains("1 sample(s) checked"), "{out}");
+    std::fs::write(dir.join("d.mz"), file("goodbye")).unwrap();
+    let (ok, out) = mizan(&dir, &["doc", "d.mz", "--check"]);
+    assert!(!ok && out.contains("output differs"), "{out}");
+}
+
+#[test]
 fn a_program_that_does_not_check_is_not_documented() {
     let dir = project("broken", &[("stock.mz", "module stock\n\npub fn f() -> Int = \"x\"\n")]);
     let (ok, out) = mizan(&dir, &["doc", "."]);

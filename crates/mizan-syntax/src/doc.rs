@@ -19,9 +19,10 @@ pub struct Sample {
 }
 
 impl Sample {
-    /// Should the sample be checked? Untagged and `mizan` blocks are Mizan that must compile.
+    /// Should the sample be checked? Untagged, `mizan` and `mizan run` blocks are Mizan that must
+    /// compile.
     pub fn is_checked(&self) -> bool {
-        matches!(self.info.as_str(), "" | "mizan")
+        matches!(self.info.as_str(), "" | "mizan" | "mizan run")
     }
 }
 

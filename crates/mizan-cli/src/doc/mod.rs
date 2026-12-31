@@ -208,7 +208,8 @@ fn check_samples(input: &Input, docs: &Docs) -> u8 {
         let mut texts = vec![(String::new(), m.doc.as_str())];
         m.decls.iter().for_each(|d| walk(d, &mut texts));
         for (anchor, doc) in texts {
-            for (i, s) in mizan_syntax::doc::samples(doc).iter().enumerate() {
+            let samples = mizan_syntax::doc::samples(doc);
+            for (i, s) in samples.iter().enumerate() {
                 if s.info == "mizan fragment" {
                     fragments += 1;
                 }
@@ -221,7 +222,9 @@ fn check_samples(input: &Input, docs: &Docs) -> u8 {
                     Origin::Package(dir) => check::Context::Package(dir, &m.package),
                     Origin::File(text) => check::Context::File(text),
                 };
-                if let Err(e) = check::sample(&s.code, &context) {
+                let output = samples.get(i + 1).filter(|n| n.info == "output").map(|n| n.code.as_str());
+                let main = check::Main { run: s.info == "mizan run", output };
+                if let Err(e) = check::sample(&s.code, &context, &main) {
                     failed += 1;
                     let at = if anchor.is_empty() { m.name.clone() } else { format!("{}.{anchor}", m.name) };
                     eprintln!("FAIL {at}: sample {}\n  {}", i + 1, e.trim_end().replace('\n', "\n  "));
