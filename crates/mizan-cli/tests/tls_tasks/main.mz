@@ -133,19 +133,27 @@ fn https(sys: System, net: Net) -> Unit {
   }
   let url = "https://127.0.0.1:${l.port()}/"
   let client = HttpClient.new().with_tls(TlsClientConfig.trusting(pem(sys, name: "ca.pem")))
+  // Stopped when the clients are done: a count of requests would wait for one that failed.
+  let (stop, stopped) = channel[Bool](capacity: 1)
   let line = scope(deadline: 120.seconds) { s =>
-    let server = s.spawn(fn() => HttpServer.new().with_max_requests(24).serve_tls(l, handler: answer).is_ok())
+    let http = HttpServer.new().with_stop(stopped, limit: 1.seconds)
+    let server = s.spawn(fn() => http.serve_tls(l, handler: answer).is_ok())
     var asked: List[Task[Int]] = []
     for i in 0..<24 {
-      asked.push(s.spawn(fn() => match client.send(net, call: HttpCall.get(url)) {
-        Ok(r) => r.body.len()
-        Err(_) => 0
-      }))
+      asked.push(
+        s.spawn(
+          fn() => match client.send(net, call: HttpCall.get(url)) {
+            Ok(r) => r.body.len()
+            Err(_) => 0
+          },
+        ),
+      )
     }
     var whole = 0
     for task in asked {
       if task.join() == 100000 { whole += 1 }
     }
+    stop.send(true)
     "https: ${whole} whole, served ${server.join()}"
   }
   sys.out.print_line(line)
@@ -157,7 +165,9 @@ fn get(conn: Http2Connection) -> Int = match conn.get("/") {
 }
 
 fn h2(sys: System, net: Net, clock: Clock) -> Unit {
-  let tls = TlsServerConfig.new(pem(sys, name: "ec.pem"), key_pem: pem(sys, name: "ec.key")).with_alpn(["h2"])
+  let tls = TlsServerConfig.new(pem(sys, name: "ec.pem"), key_pem: pem(sys, name: "ec.key")).with_alpn(
+    ["h2"],
+  )
   let l = match net.tls_listen("127.0.0.1:0", tls) {
     Ok(l) => l
     Err(e) => return sys.out.print_line(e.message())
