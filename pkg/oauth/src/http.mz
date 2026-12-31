@@ -1,0 +1,67 @@
+// oauth.http: requests to an authorization server: https only, or http to this machine, no
+// redirects, bounded answers.
+module http
+
+import error.{OAuthError, OAuthSetup, OAuthNet, OAuthResponse}
+import std.encoding.{Percent}
+import std.http.{HttpClient, HttpCall, Response}
+import std.json.{Json}
+import std.net.{Net}
+import std.tls.{TlsClientConfig}
+import std.url.{Url}
+
+// Refuses a URL that would send requests in the clear to another machine.
+pub fn check_endpoint(what: String, url: String) -> Result[Url, OAuthError] {
+  let u = match Url.parse(url) {
+    Ok(u) => u
+    Err(_) => return Err(OAuthSetup(message: "${what} is not a URL"))
+  }
+  let host = u.host.or("")
+  let local = host == "127.0.0.1" or host == "localhost" or host == "::1" or host == "[::1]"
+  if u.userinfo.is_some() or u.fragment.is_some() or host.is_empty() {
+    return Err(OAuthSetup(message: "${what} has a user, a fragment or no host"))
+  }
+  if u.scheme != "https" and not (u.scheme == "http" and local) {
+    return Err(OAuthSetup(message: "${what} must use https"))
+  }
+  Ok(u)
+}
+
+// `name=value&...` as `application/x-www-form-urlencoded`.
+pub fn form(fields: List[(String, String)]) -> String {
+  var parts: List[String] = []
+  for (name, value) in fields {
+    parts.push(Percent.encode(name) + "=" + Percent.encode(value))
+  }
+  parts.join("&")
+}
+
+pub fn fetch(net: Net, call: HttpCall, tls: Option[TlsClientConfig], timeout: Duration) -> Result[Response, OAuthError] {
+  var client = HttpClient.new().with_timeout(timeout).with_deadline(timeout).with_max_body(
+    1_048_576,
+  )
+  match tls {
+    Some(t) => { client = client.with_tls(t) }
+    None => {}
+  }
+  match client.send(net, call: call.with_header("accept", value: "application/json")) {
+    Ok(r) => Ok(r)
+    Err(e) => Err(OAuthNet(message: e.message()))
+  }
+}
+
+pub fn json_object(response: Response) -> Result[Json, OAuthError] {
+  let text = match response.body.to_text() {
+    Ok(t) => t
+    Err(_) => return Err(OAuthResponse(message: "the body is not UTF-8"))
+  }
+  match Json.parse(text) {
+    Ok(JsonObj(fields: f)) => Ok(JsonObj(fields: f))
+    // The parse error could quote a token.
+    _ => Err(OAuthResponse(message: "the body is not a JSON object"))
+  }
+}
+
+pub fn text_field(object: Json, name: String) -> Option[String] = object.get(name).and_then(
+  fn(v) => v.as_string(),
+)

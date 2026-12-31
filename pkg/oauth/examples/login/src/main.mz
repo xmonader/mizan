@@ -1,0 +1,79 @@
+// Signs a user in from the command line: `login issuer client_id`, with `CLIENT_SECRET` in the
+// environment if the client has one. Open the printed URL in a browser; the answer comes back to
+// a port of this machine.
+module main
+
+import jwt.token.{RS256}
+import oauth.client.{OAuthConfig, authorization, callback_code, exchange_code}
+import oauth.error.{OAuthError, OAuthNet}
+import oauth.oidc.{IdTokenCheck, discover, fetch_keys, verify_id_token}
+import std.net.{NetError}
+import std.secret.{Secret}
+
+fn net_failed(e: NetError) -> OAuthError = OAuthNet(message: e.message())
+
+// The target of the one request the browser makes.
+fn wait_for_browser(sys: System, config: OAuthConfig) -> Result[String, OAuthError] {
+  let listener = sys.net.listen("127.0.0.1:8765").map_err(fn(e) => net_failed(e))?
+  listener.set_timeout(5.minutes)
+  let stream = listener.accept().map_err(fn(e) => net_failed(e))?
+  stream.set_timeout(30.seconds)
+  let first = stream.read_line().map_err(fn(e) => net_failed(e))?
+  let body = "You can close this page."
+  let _ = stream.write_text(
+    "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: ${body.len()}\r\nconnection: close\r\n\r\n${body}",
+  )
+  stream.close()
+  listener.close()
+  // `GET /callback?code=..&state=.. HTTP/1.1`
+  let words = first.or("").words()
+  Ok(if words.len() >= 2 { words[1] } else { "" })
+}
+
+fn login(sys: System, issuer: String, client_id: String) -> Result[String, OAuthError] {
+  let provider = discover(sys.net, issuer: issuer, tls: None)?
+  let config = OAuthConfig(
+    client_id: client_id,
+    token_endpoint: provider.token_endpoint,
+    client_secret: sys.env.get("CLIENT_SECRET").map(fn(s) => Secret.new(s)),
+    authorization_endpoint: provider.authorization_endpoint,
+    redirect_uri: "http://127.0.0.1:8765/callback",
+    scopes: ["openid"],
+    issuer: provider.issuer,
+  )
+  let pending = authorization(config, random: sys.random, extra: [])?
+  sys.out.print_line("Open ${pending.url}")
+  let _ = sys.out.flush()
+  let target = wait_for_browser(sys, config: config)?
+  let code = callback_code(config, pending: pending, callback: target)?
+  let tokens = exchange_code(
+    sys.net,
+    clock: sys.clock,
+    config: config,
+    pending: pending,
+    code: code,
+  )?
+  let keys = fetch_keys(sys.net, jwks_uri: provider.jwks_uri, tls: None)?
+  let claims = verify_id_token(
+    config,
+    id_token: tokens.id_token.or(Secret.new("")),
+    check: IdTokenCheck(keys: keys, nonce: Some(pending.nonce), alg: RS256),
+    now: sys.clock.now(),
+  )?
+  Ok(claims.get("sub").and_then(fn(s) => s.as_string()).or(""))
+}
+
+fn main(sys: System) {
+  let args = sys.args.all()
+  if args.len() != 2 {
+    sys.err.print_line("usage: login issuer client_id")
+    sys.process.exit(2)
+  }
+  match login(sys, issuer: args[0], client_id: args[1]) {
+    Ok(user) => sys.out.print_line("signed in as ${user}")
+    Err(e) => {
+      sys.err.print_line(e.message())
+      sys.process.exit(1)
+    }
+  }
+}

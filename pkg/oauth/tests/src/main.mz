@@ -1,0 +1,376 @@
+// `mizan run pkg/oauth/tests` checks the package: PKCE against RFC 7636, the callback, ID tokens
+// signed elsewhere (with Python's `cryptography`) and the token endpoint on a network in memory.
+// With arguments it is the program that `compare.py` runs against its server in Python:
+// `issuer`.
+module main
+
+import jwt.token.{JwtKeySet, RS256, ES256, EdDSA}
+import oauth.client.{OAuthConfig, OAuthPending, OAuthTokens, ClientPost, pkce_challenge, authorization, callback_code, exchange_code, client_credentials, refresh}
+import oauth.error.{OAuthError, OAuthState, OAuthDenied, OAuthServer, OAuthSetup, OAuthResponse, OAuthIdToken}
+import oauth.oidc.{IdTokenCheck, verify_id_token, discover, fetch_keys}
+import std.http.{HttpCall, HttpClient}
+import std.json.{Json}
+import std.net.{Net, TcpListener}
+import std.secret.{Secret}
+import std.time.{Instant}
+
+fn check(out: Out, name: String, ok: Bool) {
+  if ok { out.print_line("ok ${name}") } else { out.print_line("FAIL ${name}") }
+}
+
+const JWKS: String = "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k1\",\"alg\":\"RS256\",\"use\":\"sig\",\"n\":\"yim9UNX_PkCG_531CUByA4nAa4Nl36Vls6-xIjh8usEstvaoQrJxE_g8kK_C9SXFkM06_vRFXjdSTpZvAlMIiXWvsNLS-6GaZUVgKjT5711OAAOlEvF01VuK_NZm38sfdvH8hyVaGorR6qBB1X4RHWlVZ-Y6xkQVOAdt08PGpHOA4z1y7ttyh7voR8DBGRIyYAYs0rUuMdfi4mwFjh5hUVMvksfRddg2TeM3gqdjn2jHOdeiW3h_uK1qPMDmekktte9xA7_y8GJsy13zxmnee06RG6pm3dkiUmzZ3zPSoULtaYSmT3soKni5w8hZ8zrwS--_6bW7SQBLNOXmXwMomQ\",\"e\":\"AQAB\"}]}"
+
+const GOOD: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJzdWIiOiJhZGEiLCJhdWQiOiJhcHAiLCJleHAiOjIwMDAwMDA2MDAsImlhdCI6MjAwMDAwMDAwMCwibm9uY2UiOiJuLTBTNl9XekEyTWoifQ.EWh9X7u2HF7QNAFcBZh75THWE7U4NenDQ0ZWHGYha2bu_F3vRdHSWGUrPttUoz5qd9bkQ5gCbnHA-55Wn_46t1D8BtFZcf06TtRHxZCuBJfN30DtimJhlY0rdW2UM5mQw80EwcjdkNrMM8nKgwp3RCGA4XujZMqpcASsjCqHvZREWmB8fZAvslFpJXNb-mu5EDVx_m8qZiz-zVjUhXsoD41KeuH7exR_6XEuTs7XfZefacjuT18vUOnKX7xbAi-9eUX8YStJBBbnvoIn5lPs9ua7pCEQ9xieg4zE5cuDM-iWVfOM8xN3hYxzeO3hSUJe5I2MxvUEaWrW4xBOck0S6A"
+
+const NONCE: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJzdWIiOiJhZGEiLCJhdWQiOiJhcHAiLCJleHAiOjIwMDAwMDA2MDAsImlhdCI6MjAwMDAwMDAwMCwibm9uY2UiOiJvdGhlciJ9.i2MMCa_EL6kgYnoQqUD76ahfDMT6WQJqBM1nkZchuNPU5UwkhYdACz4T8L3DyB1XGLYIVQ6k0iAyqxil6zzdjE3QSjscrLeYxIvgieDr8l2R3Zkkv-GvqMKPNpd-6MeZyXXOdnjCeFlz4qCzmVQnyi8lB82gogglOZlEMsIOP7cGNA_UwMib_EY4VsTWr7mhDzgA7A9V4xVfcyxcVyBp-CoRrqwz0C_qNJ_fIbnfRAX29lyhXSURG6r-4cyAsuSW1EfRn35UG41AlrkEHj1ht5Um1wOceq6AVvCCqiYubyHDU2IgaA79kKHPUTrvgJGY1_vnWe85okrocI6rOCg5Nw"
+
+const AUD: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJzdWIiOiJhZGEiLCJhdWQiOiJzb21lb25lIiwiZXhwIjoyMDAwMDAwNjAwLCJpYXQiOjIwMDAwMDAwMDAsIm5vbmNlIjoibi0wUzZfV3pBMk1qIn0.RocK4BUcF0IoZSu7DW_dr0X5btciTccbki9siezyKJ9swNe9L-RJfYZwm0SdESEjn1YTbJXtkeOCF9nyjB3TGdBHqnMxW9_9IAupwB4VyCc-IBgt5fReYpDYE4Sf8X2iH4I02Yz-JrSJHGf8adxJIaNgE7iP3r2fKi8h10ES5hA1BmDRuTzlQFTViHeLANPiTxLPgCoiOJKIcWvragDzD4UjyR9PZbPOT7We5CCmiiwxnYrNiS_zPqbVqf_79brL-5zGAGOJR_s4i_BVnepM1NqbsjUfUzfMbU-YabXMHWZVBjw1mJunS9ol3f0JJGMSLfMN62IvUwb_qF0wqNaqkg"
+
+const ISS: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2V2aWwuZXhhbXBsZSIsInN1YiI6ImFkYSIsImF1ZCI6ImFwcCIsImV4cCI6MjAwMDAwMDYwMCwiaWF0IjoyMDAwMDAwMDAwLCJub25jZSI6Im4tMFM2X1d6QTJNaiJ9.C5zLhI74ZDpAYXn1LPJ-PuYbWK2jfNF5Xf9IpRwPjXg1pAxFvnHCDflrU7L5nYmNS_cZbTL8zLlNE4OQapPHqXnXLrSBqciN5u5oxMITmtEdBc3S-S3VufHZQ09V2wB_NdxQwBtnOdLhtzp5aTaQfQ5_SYGCT193_MQJm6hKGkslA9qpmWz8I10OScswIg90rNaEfK0w3Qxan1LvWPN3jA5tdshYN-wqCcpmqWHM_CQutmLjEZkfeGSMVtUIWDRo_GscwG0FoR_WQCHgew8WAMYkB-n-LBRKWhXwE5s_kr09JzkBbtbx4R1vyCZln_34x4jc-Prj4AR4XXZjencmjQ"
+
+const EXPIRED: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJzdWIiOiJhZGEiLCJhdWQiOiJhcHAiLCJleHAiOjE5OTk5OTkwMDAsImlhdCI6MTk5OTk5ODAwMCwibm9uY2UiOiJuLTBTNl9XekEyTWoifQ.LIONCwa8yQv1X9yM4OrbOy9m_pICzjyNI4dVsc4B_8JMCdJbrOGrDeVgOKqSI5UXAWqpGUNKnWtVf6gLDHmNAEjEh5KM8qQa4rkBZgKcRX1yxEtOR3N9hAeQ26doLFPYDENXONj72xlbcfnKEdKbdsj3ci9Ysr2EjSSLv1dWBhQ1id8zlhseljLBGaen2N6n28U-_szlovI2w-pNIr5gcBpy_DUVkirH1Bcx_4BQph19ZsiOdzkd4a87fape76wrhPWjBNsEyernj5xxEym7ihXwGVu6bhEDU_mPmOQMyaIgYZTPp6O0ubV_EJwyqprw97Tlt7BOo_SFYd11nVbbjA"
+
+const NOSUB: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJhdWQiOiJhcHAiLCJleHAiOjIwMDAwMDA2MDAsImlhdCI6MjAwMDAwMDAwMCwibm9uY2UiOiJuLTBTNl9XekEyTWoifQ.QFz64lekZO3KBntUOmKdlyljTe7rKHvrQLjqvJ07JQw1Oh9aCVKFz1h-c670a4SYfbG7nINyDSLR6lui9gqNH9-L21kRbcCMx3j4HTHXkP8hVYM48PxmSWRBdVvr0QftxJepZr1_ovQjrPZBweunEroJHeQXZ_wLeEbdJBYHf3sZMTK0IYFVLBzFqaNwWSMJQ82vHRHBrdjv4w4bazZiaFVEIkNA5cM89R2e-S1zuekNSS-cD8Wqrbyt4cS2AWfOA4yZKbmO9TrIIr9bCbpohDC2A90lXKkUHi4EnEQ2nwu2WzzM3dFJdspxkaVgZ8Z-FkyEP71pb7YFeI28uiNw2w"
+
+const NOIAT: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJzdWIiOiJhZGEiLCJhdWQiOiJhcHAiLCJleHAiOjIwMDAwMDA2MDAsIm5vbmNlIjoibi0wUzZfV3pBMk1qIn0.roIutv0umbyP0m-7A78bOXtWjSVGMcgQGA2KB3FuU07qSdqtCr1ck6io-SXAxgzQePr5FRDzC-J_P50x_6tisJvm8CTjYcEKOgIjyEje7t0SWYCBqWpaJGl2WnoimYOxAoYGq8e2p6YBV3qYwct3f-YqqGTkeNQtOt8bKBjV75zSLIt5GXePuTGpez8Iq4N6D9RNEV6evXVzhsa71UCnYymOJM4DUd6TteQm2aJyFe-8kl8q2G7hajCyrONNGA4eNaCHSAqCzdk-OJ5rxBAfD1ukFB9GcYubtnKZSApIHMEfeuvUvjs6Kev2PREI8rfejXyy1l6zMgBIauyAx_2wkQ"
+
+const AUDS: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJzdWIiOiJhZGEiLCJhdWQiOlsiYXBwIiwib3RoZXIiXSwiZXhwIjoyMDAwMDAwNjAwLCJpYXQiOjIwMDAwMDAwMDAsIm5vbmNlIjoibi0wUzZfV3pBMk1qIn0.ghifDfrZTJLsYeDN44Y9TWHWW9O4yPz4otzsgrc5LB2MtJsoUQdSK9ymtQwQBalB_pBAEnvQsuewkTdvlxd8QU2EE3nNC6uveTxCVRrE9adKF-pdh-Ov3h1veE9lofwBGG_KbuPURE75iw7rEaO5U4CgR_X0TZ2fovpzXqfksPdPpQ5y2DlXYONE2UYVWe1d3emgvCljRcGTKAujbQSevtabQQjEaWwKTqAWHuT_xS-0_hYo_LdJpjqy4RpNdutC76V7TCwQ4Bai0vzR4LsX0Pc8yEViuWN5hfwuFpUKvWvtpMLbQno9n7URRhFH9GDCGWdl-ZPGjiFm1ywcfjyCNw"
+
+const AZP: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJzdWIiOiJhZGEiLCJhdWQiOlsiYXBwIiwib3RoZXIiXSwiZXhwIjoyMDAwMDAwNjAwLCJpYXQiOjIwMDAwMDAwMDAsIm5vbmNlIjoibi0wUzZfV3pBMk1qIiwiYXpwIjoiYXBwIn0.guIkDrbr58rQb4cf71wDKEaqi7NCueUm-purcDLzovQnoH3q4yP7jHWLX7BIm-ViOOA11inhyHz3V58matc7euN9U_GVYSmSgFKoh4oGVRknYVb5kWGrJfQLZIaNWz5BraGftt5NZ16hRkQKQthG2IFb6TvZCxQUAR-yunvkwSDzT-tkHCXP3VyvBQhFDnwG2KlNu3iS0EuSgOMrkqsBROQG6P7uL7lB7UYFJA2efZqGRsCSwEpfZgPwWIRCkY8Iblys_aaSLmlETb-rG4KB5iTQPFbLBoykhrQNGRxF1jaLyScAu8-_AY4J_cNlGVj3SE5QCG8pu4ROTMhouxx7nQ"
+
+const WRONGAZP: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJzdWIiOiJhZGEiLCJhdWQiOiJhcHAiLCJleHAiOjIwMDAwMDA2MDAsImlhdCI6MjAwMDAwMDAwMCwibm9uY2UiOiJuLTBTNl9XekEyTWoiLCJhenAiOiJvdGhlciJ9.fEf43kDifQnJa8FD3zHRML7bFmQzp4SSqoIBVU7zURMwOPJCVMSZVjsuO_50UjdkFaVJlOzlIt5_8G1uBCGMg3JSXx_9N8ucpLVVaw2raIVJd6FEWjcwTYx2gSiFZsRahbeAAkiCPg7Xwm-fJbPl3tuvneypOdJNjxXUibYSLUOzdtq2jHEPrgjN3uNQ4aCmAC9-HV8Mw1n0S343glm_Q83t-jsF46kLkJODk2fbnQgM8apguVB-k57j4vJKzsQcRTHbtVh9N5sEqc3K6EEoTZz0w5lMjt7E26DawUH4B_xtMb8sJ73MsP7oQU_sPxq_4QWBMZ0NCZeynr-1MxtJLg"
+
+const NONE: String = "eyJhbGciOiJub25lIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJzdWIiOiJhZGEiLCJhdWQiOiJhcHAiLCJleHAiOjIwMDAwMDA2MDAsImlhdCI6MjAwMDAwMDAwMCwibm9uY2UiOiJuLTBTNl9XekEyTWoifQ."
+
+const HMAC: String = "eyJhbGciOiJIUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJzdWIiOiJhZGEiLCJhdWQiOiJhcHAiLCJleHAiOjIwMDAwMDA2MDAsImlhdCI6MjAwMDAwMDAwMCwibm9uY2UiOiJuLTBTNl9XekEyTWoifQ.ByBqnFKWtAiLfHs8n2_5e-u9o6weMDdgdIcMt9bdNxE"
+
+const FORGED: String = "eyJhbGciOiJSUzI1NiIsImtpZCI6ImsxIn0.eyJpc3MiOiJodHRwczovL2lkLmV4YW1wbGUiLCJzdWIiOiJldmUiLCJhdWQiOiJhcHAiLCJleHAiOjIwMDAwMDA2MDAsImlhdCI6MjAwMDAwMDAwMCwibm9uY2UiOiJuLTBTNl9XekEyTWoifQ.EWh9X7u2HF7QNAFcBZh75THWE7U4NenDQ0ZWHGYha2bu_F3vRdHSWGUrPttUoz5qd9bkQ5gCbnHA-55Wn_46t1D8BtFZcf06TtRHxZCuBJfN30DtimJhlY0rdW2UM5mQw80EwcjdkNrMM8nKgwp3RCGA4XujZMqpcASsjCqHvZREWmB8fZAvslFpJXNb-mu5EDVx_m8qZiz-zVjUhXsoD41KeuH7exR_6XEuTs7XfZefacjuT18vUOnKX7xbAi-9eUX8YStJBBbnvoIn5lPs9ua7pCEQ9xieg4zE5cuDM-iWVfOM8xN3hYxzeO3hSUJe5I2MxvUEaWrW4xBOck0S6A"
+
+fn config() -> OAuthConfig = OAuthConfig(
+  client_id: "app",
+  token_endpoint: "http://localhost:80/token",
+  client_secret: Some(Secret.new("s3cr3t/+&=")),
+  authorization_endpoint: "https://id.example/authorize",
+  redirect_uri: "https://app.example/cb",
+  scopes: ["openid", "email"],
+  issuer: "https://id.example",
+)
+
+fn name_of[T](r: Result[T, OAuthError]) -> String {
+  match r {
+    Ok(_) => "ok"
+    Err(OAuthState) => "state"
+    Err(OAuthDenied(error: e, ..)) => "denied ${e}"
+    Err(OAuthServer(status: n, error: e, ..)) => "server ${n} ${e}"
+    Err(OAuthSetup(..)) => "setup"
+    Err(OAuthResponse(..)) => "response"
+    Err(e) => e.message()
+  }
+}
+
+fn requests(sys: System) -> Result[Unit, OAuthError] {
+  let out = sys.out
+  check(
+    out,
+    name: "the challenge of RFC 7636",
+    ok: pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+  )
+  let c = config()
+  let p = authorization(c, random: sys.random, extra: [("prompt", "consent")])?
+  check(
+    out,
+    name: "the authorization URL",
+    ok: p.url.starts_with(
+      "https://id.example/authorize?response_type=code&client_id=app&redirect_uri=https%3A%2F%2Fapp.example%2Fcb&state=${p.state}&code_challenge=${pkce_challenge(
+        p.verifier.expose(),
+      )}&code_challenge_method=S256&scope=openid%20email&nonce=${p.nonce}&prompt=consent",
+    ),
+  )
+  let other = authorization(c, random: sys.random, extra: [])?
+  check(
+    out,
+    name: "state, nonce and verifier are fresh",
+    ok: p.state != other.state and p.nonce != p.state and p.verifier.expose().len() == 43 and p.verifier.expose() != other.verifier.expose(),
+  )
+  check(
+    out,
+    name: "the verifier is not shown",
+    ok: not "${p}".replace(p.url, "").contains(p.verifier.expose()),
+  )
+  check(
+    out,
+    name: "a parameter cannot be replaced",
+    ok: authorization(c, random: sys.random, extra: [("state", "x")]).is_err(),
+  )
+  let plain = c with { authorization_endpoint: "http://id.example/authorize" }
+  check(
+    out,
+    name: "http to another machine is refused",
+    ok: authorization(plain, random: sys.random, extra: []).is_err(),
+  )
+
+  let back = "/cb?code=a%20b&state=${p.state}"
+  check(out, name: "the code", ok: callback_code(c, pending: p, callback: back)? == "a b")
+  let answers = [
+    ("/cb?code=x&state=wrong", "state"),
+    ("/cb?code=x", "state"),
+    ("/cb", "state"),
+    ("/cb?code=x&state=${other.state}", "state"),
+    ("/cb?code=x&state=${p.state}&iss=https://evil.example", "state"),
+    ("/cb?code=x&code=y&state=${p.state}", "response"),
+    ("/cb?state=${p.state}", "response"),
+    ("/cb?error=access_denied&state=${p.state}", "denied access_denied"),
+  ]
+  var all = true
+  for (callback, want) in answers {
+    let got = name_of(callback_code(c, pending: p, callback: callback))
+    if got != want {
+      out.print_line("${callback}: ${got}")
+      all = false
+    }
+  }
+  check(out, name: "callbacks that are refused", ok: all)
+  Ok(())
+}
+
+fn id_tokens(out: Out) -> Result[Unit, OAuthError] {
+  let keys = match JwtKeySet.from_jwks(JWKS) {
+    Ok(k) => k
+    Err(e) => return Err(OAuthResponse(message: e.message()))
+  }
+  let now = Instant(unix_millis: 2_000_000_100_000)
+  let c = config()
+  let wanted = IdTokenCheck(keys: keys, nonce: Some("n-0S6_WzA2Mj"))
+  let claims = verify_id_token(c, id_token: Secret.new(GOOD), check: wanted, now: now)?
+  check(
+    out,
+    name: "a good ID token",
+    ok: claims.get("sub").and_then(fn(s) => s.as_string()) == Some("ada"),
+  )
+  check(
+    out,
+    name: "several audiences with `azp`",
+    ok: verify_id_token(c, id_token: Secret.new(AZP), check: wanted, now: now).is_ok(),
+  )
+  let bad = [
+    ("another nonce", NONCE),
+    ("another audience", AUD),
+    ("another issuer", ISS),
+    ("expired", EXPIRED),
+    ("no subject", NOSUB),
+    ("no time of issue", NOIAT),
+    ("several audiences", AUDS),
+    ("another party", WRONGAZP),
+    ("alg none", NONE),
+    ("HMAC with the public key", HMAC),
+    ("changed claims", FORGED),
+    ("not a token", "a.b"),
+  ]
+  for (name, token) in bad {
+    let got = verify_id_token(c, id_token: Secret.new(token), check: wanted, now: now)
+    check(out, name: "refused: ${name}", ok: got.is_err())
+  }
+  Ok(())
+}
+
+// Answers one request with `status` and `body`, and returns what it was sent.
+fn answer(listener: TcpListener, status: Int, body: String) -> String {
+  let s = match listener.accept() {
+    Ok(s) => s
+    Err(_) => return ""
+  }
+  var seen = ""
+  var length = 0
+  while true {
+    let line = match s.read_line() {
+      Ok(Some(l)) => l
+      _ => break
+    }
+    if line.is_empty() { break }
+    seen = seen + line + "\n"
+    let lower = line.to_lower()
+    if lower.starts_with("content-length:") {
+      length = Int.parse(lower.slice(15, lower.len()).trim()).or(0)
+    }
+  }
+  let sent = match s.read_exact(length) {
+    Ok(b) => b.to_text_lossy()
+    Err(_) => ""
+  }
+  let _ = s.write_text(
+    "HTTP/1.1 ${status} X\r\ncontent-type: application/json\r\ncontent-length: ${Bytes.from_text(
+      body,
+    ).len()}\r\nconnection: close\r\n\r\n${body}",
+  )
+  s.close()
+  seen + "\n" + sent
+}
+
+fn exchange(sys: System, config: OAuthConfig, status: Int, body: String) -> (Result[OAuthTokens, OAuthError], String) {
+  let net = Net.fake()
+  let listener = match net.listen("localhost:80") {
+    Ok(l) => l
+    Err(e) => return (Err(OAuthResponse(message: e.message())), "")
+  }
+  listener.set_timeout(1.seconds)
+  let pending = OAuthPending(url: "", state: "s", nonce: "n", verifier: Secret.new("the-verifier"))
+  scope(deadline: 30.seconds) { s =>
+    let server = s.spawn(fn() => answer(listener, status: status, body: body))
+    let result = exchange_code(
+      net,
+      clock: sys.clock,
+      config: config,
+      pending: pending,
+      code: "c0de",
+    )
+    listener.close()
+    (result, server.join())
+  }
+}
+
+fn tokens(sys: System) -> Result[Unit, OAuthError] {
+  let out = sys.out
+  let (got, seen) = exchange(
+    sys,
+    config: config(),
+    status: 200,
+    body: "{\"access_token\":\"acc3ss\",\"token_type\":\"Bearer\",\"expires_in\":3600,\"refresh_token\":\"r3fresh\"}",
+  )
+  let t = got?
+  check(
+    out,
+    name: "tokens",
+    ok: t.access_token.expose() == "acc3ss" and t.token_type == "Bearer" and t.expires_at.is_some(),
+  )
+  check(
+    out,
+    name: "tokens are not shown",
+    ok: not "${t}".contains("acc3ss") and not "${t}".contains("r3fresh"),
+  )
+  // app:s3cr3t%2F%2B%26%3D
+  check(
+    out,
+    name: "the request",
+    ok: seen.starts_with("POST /token ") and seen.contains("Basic YXBwOnMzY3IzdCUyRiUyQiUyNiUzRA==") and seen.ends_with(
+      "grant_type=authorization_code&code=c0de&redirect_uri=https%3A%2F%2Fapp.example%2Fcb&code_verifier=the-verifier",
+    ),
+  )
+  let (_, posted) = exchange(
+    sys,
+    config: config() with { auth: ClientPost },
+    status: 200,
+    body: "{}",
+  )
+  check(
+    out,
+    name: "the secret in the body",
+    ok: posted.ends_with("&client_id=app&client_secret=s3cr3t%2F%2B%26%3D") and not posted.contains(
+      "Basic ",
+    ),
+  )
+  let (refused, _) = exchange(
+    sys,
+    config: config(),
+    status: 400,
+    body: "{\"error\":\"invalid_grant\",\"error_description\":\"bad c0de the-verifier s3cr3t/+&=\"}",
+  )
+  let message = match refused {
+    Ok(_) => ""
+    Err(e) => e.message()
+  }
+  check(
+    out,
+    name: "an error repeats no secret",
+    ok: message == "the server refused (400): invalid_grant bad *** *** ***",
+  )
+  let (empty, _) = exchange(sys, config: config(), status: 200, body: "not json")
+  check(out, name: "not JSON", ok: name_of(empty) == "response")
+  let (moved, _) = exchange(sys, config: config(), status: 307, body: "{}")
+  check(out, name: "a redirect is not followed", ok: name_of(moved).starts_with("server 307"))
+  let far = config() with { token_endpoint: "http://id.example/token" }
+  check(
+    out,
+    name: "no secret over http",
+    ok: name_of(client_credentials(Net.fake(), clock: sys.clock, config: far)) == "setup",
+  )
+  Ok(())
+}
+
+// The whole flow against a server: discovery, authorization, the callback, tokens, the ID
+// token, refresh and client credentials.
+fn tool(sys: System, issuer: String) -> Result[Unit, OAuthError] {
+  let out = sys.out
+  let provider = discover(sys.net, issuer: issuer, tls: None)?
+  let config = OAuthConfig(
+    client_id: "app",
+    token_endpoint: provider.token_endpoint,
+    client_secret: Some(Secret.new("s3cr3t/+&=")),
+    authorization_endpoint: provider.authorization_endpoint,
+    redirect_uri: "http://localhost/cb",
+    scopes: ["openid", "email"],
+    issuer: provider.issuer,
+  )
+  let keys = fetch_keys(sys.net, jwks_uri: provider.jwks_uri, tls: None)?
+  for alg in ["RS256", "ES256", "EdDSA"] {
+    let pending = authorization(config, random: sys.random, extra: [("sign", alg)])?
+    // In place of the browser.
+    let response = match HttpClient.new().send(sys.net, call: HttpCall.get(pending.url)) {
+      Ok(r) => r
+      Err(e) => return Err(OAuthResponse(message: e.message()))
+    }
+    let location = response.header("location").or("")
+    let code = callback_code(config, pending: pending, callback: location)?
+    let tokens = exchange_code(
+      sys.net,
+      clock: sys.clock,
+      config: config,
+      pending: pending,
+      code: code,
+    )?
+    let id_token = tokens.id_token.or(Secret.new(""))
+    let claims = verify_id_token(
+      config,
+      id_token: id_token,
+      check: IdTokenCheck(
+        keys: keys,
+        nonce: Some(pending.nonce),
+        alg: if alg == "RS256" { RS256 } else if alg == "ES256" { ES256 } else { EdDSA },
+      ),
+      now: sys.clock.now(),
+    )?
+    out.print_line("${alg} signed in ${claims.get("sub").and_then(fn(s) => s.as_string()).or("?")}")
+    let again = exchange_code(
+      sys.net,
+      clock: sys.clock,
+      config: config,
+      pending: pending,
+      code: code,
+    )
+    out.print_line("${alg} code again: ${name_of(again)}")
+    let next = refresh(
+      sys.net,
+      clock: sys.clock,
+      config: config,
+      refresh_token: tokens.refresh_token.or(Secret.new("")),
+    )?
+    out.print_line("${alg} refreshed: ${next.refresh_token.is_some()}")
+  }
+  let own = client_credentials(sys.net, clock: sys.clock, config: config with { auth: ClientPost })?
+  out.print_line("client: ${own.token_type}")
+  Ok(())
+}
+
+fn main(sys: System) {
+  let args = sys.args.all()
+  let done = if args.is_empty() { checks(sys) } else { tool(sys, issuer: args[0]) }
+  match done {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line("FAIL ${e.message()}")
+  }
+}
+
+fn checks(sys: System) -> Result[Unit, OAuthError] {
+  requests(sys)?
+  id_tokens(sys.out)?
+  tokens(sys)
+}

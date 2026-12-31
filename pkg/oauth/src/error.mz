@@ -1,0 +1,31 @@
+// oauth.error: what can go wrong. No message holds a secret, a code or a token.
+module error
+
+pub enum OAuthError {
+  // The configuration cannot be used.
+  OAuthSetup(message: String)
+  // The callback does not belong to this request: its `state` or `iss` is wrong.
+  OAuthState
+  // The user or the authorization server said no; `error` is the code of RFC 6749.
+  OAuthDenied(error: String, description: String)
+  // The token endpoint answered with an error, such as `invalid_grant`.
+  OAuthServer(status: Int, error: String, description: String)
+  // The server could not be reached.
+  OAuthNet(message: String)
+  // An answer or a callback that is not what OAuth says.
+  OAuthResponse(message: String)
+  // The ID token cannot be trusted.
+  OAuthIdToken(message: String)
+}
+
+impl OAuthError {
+  pub fn message(self) -> String = match self {
+    OAuthSetup(message: m) => "bad configuration: ${m}"
+    OAuthState => "the callback does not match the request"
+    OAuthDenied(error: e, description: d) => "access was denied: ${e} ${d}"
+    OAuthServer(status: n, error: e, description: d) => "the server refused (${n}): ${e} ${d}"
+    OAuthNet(message: m) => "connection failed: ${m}"
+    OAuthResponse(message: m) => "bad answer: ${m}"
+    OAuthIdToken(message: m) => "bad ID token: ${m}"
+  }
+}

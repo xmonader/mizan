@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "jwt"
+version = "0.1.0"
+source = "path+../jwt"
+hash = "sha256:5d758707d10487a8d7f230ea3529daa69910064bcbd804876dfcabb73b41304e"
+dependencies = []

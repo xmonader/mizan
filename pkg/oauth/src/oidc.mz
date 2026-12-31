@@ -1,0 +1,137 @@
+// oauth.oidc: OpenID Connect Core 1.0 on top of the code grant: discovery, the keys of the
+// issuer, and the checks of an ID token (section 3.1.3.7).
+module oidc
+
+import client.{OAuthConfig}
+import error.{OAuthError, OAuthSetup, OAuthResponse, OAuthIdToken}
+import http.{check_endpoint, fetch, json_object, text_field}
+import jwt.token.{JwtAlg, JwtKeySet, JwtVerifier, RS256, ES256, EdDSA}
+import std.crypto.{Crypto}
+import std.http.{HttpCall}
+import std.json.{Json}
+import std.net.{Net}
+import std.secret.{Secret}
+import std.tls.{TlsClientConfig}
+import std.time.{Instant}
+
+pub record OidcProvider {
+  pub issuer: String
+  pub authorization_endpoint: String
+  pub token_endpoint: String
+  pub jwks_uri: String
+}
+
+// Reads `<issuer>/.well-known/openid-configuration`. The issuer it names must be the one asked.
+pub fn discover(net: Net, issuer: String, tls: Option[TlsClientConfig]) -> Result[OidcProvider, OAuthError] {
+  let _ = check_endpoint("the issuer", url: issuer)?
+  let base = if issuer.ends_with("/") { issuer.slice(0, issuer.len() - 1) } else { issuer }
+  let response = fetch(
+    net,
+    call: HttpCall.get(base + "/.well-known/openid-configuration"),
+    tls: tls,
+    timeout: 30.seconds,
+  )?
+  if response.status != 200 {
+    return Err(OAuthResponse(message: "discovery answered ${response.status}"))
+  }
+  let j = json_object(response)?
+  if text_field(j, name: "issuer").or("") != issuer {
+    return Err(OAuthResponse(message: "discovery names another issuer"))
+  }
+  let provider = OidcProvider(
+    issuer: issuer,
+    authorization_endpoint: text_field(j, name: "authorization_endpoint").or(""),
+    token_endpoint: text_field(j, name: "token_endpoint").or(""),
+    jwks_uri: text_field(j, name: "jwks_uri").or(""),
+  )
+  let _ = check_endpoint("the authorization endpoint", url: provider.authorization_endpoint)?
+  let _ = check_endpoint("the token endpoint", url: provider.token_endpoint)?
+  let _ = check_endpoint("the key set", url: provider.jwks_uri)?
+  Ok(provider)
+}
+
+// The public keys that the issuer signs with. Keep them, and fetch again when a token names a key
+// that is not among them.
+pub fn fetch_keys(net: Net, jwks_uri: String, tls: Option[TlsClientConfig]) -> Result[JwtKeySet, OAuthError] {
+  let _ = check_endpoint("the key set", url: jwks_uri)?
+  let response = fetch(net, call: HttpCall.get(jwks_uri), tls: tls, timeout: 30.seconds)?
+  if response.status != 200 {
+    return Err(OAuthResponse(message: "the key set answered ${response.status}"))
+  }
+  let text = match response.body.to_text() {
+    Ok(t) => t
+    Err(_) => return Err(OAuthResponse(message: "the key set is not UTF-8"))
+  }
+  match JwtKeySet.from_jwks(text) {
+    Ok(keys) => Ok(keys)
+    Err(e) => Err(OAuthResponse(message: e.message()))
+  }
+}
+
+// What an ID token is checked against.
+pub record IdTokenCheck {
+  pub keys: JwtKeySet
+  // The `nonce` of the `OAuthPending`; `None` only for a token that came with a refresh.
+  pub nonce: Option[String]
+  // The one algorithm the issuer signs with. The token cannot choose it.
+  pub alg: JwtAlg = RS256
+  // How far the two clocks may differ.
+  pub leeway: Duration = 60.seconds
+}
+
+// The claims of the ID token when it is signed by the issuer, for this client, in time and for
+// this request.
+pub fn verify_id_token(
+  config: OAuthConfig,
+  id_token: Secret[String],
+  check: IdTokenCheck,
+  now: Instant,
+) -> Result[Json, OAuthError] {
+  if config.issuer.is_empty() or config.client_id.is_empty() {
+    return Err(OAuthSetup(message: "the issuer and the client id are needed"))
+  }
+  // A secret-key algorithm would let whoever knows the key write tokens.
+  if check.alg != RS256 and check.alg != ES256 and check.alg != EdDSA {
+    return Err(OAuthSetup(message: "ID tokens are checked with RS256, ES256 or EdDSA"))
+  }
+  let verifier = JwtVerifier.public(check.alg, keys: check.keys).with_issuer(config.issuer).with_audience(
+    config.client_id,
+  ).with_leeway(
+    check.leeway,
+  )
+  let claims = match verifier.verify(id_token.expose(), now: now) {
+    Ok(c) => c
+    Err(e) => return Err(OAuthIdToken(message: e.message()))
+  }
+  if text_field(claims, name: "sub").or("").is_empty() {
+    return Err(OAuthIdToken(message: "no `sub`"))
+  }
+  match claims.get("iat") {
+    Some(JsonInt(..)) => {}
+    Some(JsonNum(..)) => {}
+    _ => return Err(OAuthIdToken(message: "no `iat`"))
+  }
+  let several = match claims.get("aud") {
+    Some(JsonArr(items: a)) => a.len() > 1
+    _ => false
+  }
+  match claims.get("azp") {
+    Some(party) => if party.as_string().or("") != config.client_id {
+      return Err(OAuthIdToken(message: "`azp` is another client"))
+    }
+    None => if several { return Err(OAuthIdToken(message: "several audiences and no `azp`")) }
+  }
+  match check.nonce {
+    Some(nonce) => {
+      let got = text_field(claims, name: "nonce").or("")
+      if nonce.is_empty() or not Crypto.constant_time_eq(
+        Bytes.from_text(got),
+        b: Bytes.from_text(nonce),
+      ) {
+        return Err(OAuthIdToken(message: "the `nonce` is not the one sent"))
+      }
+    }
+    None => {}
+  }
+  Ok(claims)
+}

@@ -1,0 +1,290 @@
+// oauth.client: OAuth 2.0 (RFC 6749) as a client: the authorization code grant with PKCE
+// (RFC 7636), client credentials and refresh.
+module client
+
+import error.{OAuthError, OAuthSetup, OAuthState, OAuthDenied, OAuthServer, OAuthResponse}
+import http.{check_endpoint, form, fetch, json_object, text_field}
+import std.crypto.{Crypto, Sha256}
+import std.encoding.{Base64, Base64Url, Percent}
+import std.http.{HttpCall}
+import std.net.{Net}
+import std.rand.{SecureRandom}
+import std.json.{Json}
+import std.secret.{Secret}
+import std.tls.{TlsClientConfig}
+import std.time.{Clock, Instant}
+import std.url.{Url}
+
+// How the client proves who it is at the token endpoint, when it has a secret.
+pub enum ClientAuth {
+  // The `Authorization: Basic` header, which every server must accept.
+  ClientBasic
+  // `client_id` and `client_secret` in the body.
+  ClientPost
+}
+
+pub record OAuthConfig {
+  pub client_id: String
+  pub token_endpoint: String
+  // `None` for a public client, such as a command-line program.
+  pub client_secret: Option[Secret[String]] = None
+  pub authorization_endpoint: String = ""
+  pub redirect_uri: String = ""
+  pub scopes: List[String] = []
+  // The server's issuer identifier, for ID tokens and the `iss` of a callback.
+  pub issuer: String = ""
+  pub auth: ClientAuth = ClientBasic
+  // Trusted authorities other than the system's.
+  pub tls: Option[TlsClientConfig] = None
+  pub timeout: Duration = 30.seconds
+}
+
+// An authorization in progress. Send the user to `url`, and keep the rest in their session until
+// the callback.
+pub record OAuthPending {
+  pub url: String
+  pub state: String
+  pub nonce: String
+  pub verifier: Secret[String]
+}
+
+pub record OAuthTokens {
+  pub access_token: Secret[String]
+  pub token_type: String
+  pub expires_at: Option[Instant]
+  pub refresh_token: Option[Secret[String]]
+  // The scopes granted, separated by spaces, when the server says.
+  pub granted: Option[String]
+  // Check it with `oauth.oidc.verify_id_token` before believing what it says.
+  pub id_token: Option[Secret[String]]
+}
+
+// The `code_challenge` of the method S256.
+pub fn pkce_challenge(verifier: String) -> String = Base64Url.encode_nopad(
+  Sha256.hash(Bytes.from_text(verifier)),
+)
+
+fn random_text(random: SecureRandom) -> String = Base64Url.encode_nopad(random.bytes(32))
+
+// Starts the authorization code grant: a URL with fresh `state`, `nonce` and PKCE verifier.
+// `extra` adds parameters such as `("prompt", "consent")`.
+pub fn authorization(config: OAuthConfig, random: SecureRandom, extra: List[(String, String)]) -> Result[OAuthPending, OAuthError] {
+  let _ = check_endpoint("the authorization endpoint", url: config.authorization_endpoint)?
+  if config.client_id.is_empty() or config.redirect_uri.is_empty() {
+    return Err(OAuthSetup(message: "the client id and the redirect URI are needed"))
+  }
+  let state = random_text(random)
+  let nonce = random_text(random)
+  let verifier = random_text(random)
+  var fields = [
+    ("response_type", "code"),
+    ("client_id", config.client_id),
+    ("redirect_uri", config.redirect_uri),
+    ("state", state),
+    ("code_challenge", pkce_challenge(verifier)),
+    ("code_challenge_method", "S256"),
+  ]
+  if not config.scopes.is_empty() { fields.push(("scope", config.scopes.join(" "))) }
+  if config.scopes.contains("openid") { fields.push(("nonce", nonce)) }
+  let reserved = fields.map(fn(f) => f.0)
+  for (name, value) in extra {
+    if reserved.contains(name) { return Err(OAuthSetup(message: "`${name}` is set already")) }
+    fields.push((name, value))
+  }
+  let joint = if config.authorization_endpoint.contains("?") { "&" } else { "?" }
+  Ok(
+    OAuthPending(
+      url: config.authorization_endpoint + joint + form(fields),
+      state: state,
+      nonce: nonce,
+      verifier: Secret.new(verifier),
+    ),
+  )
+}
+
+fn same(a: String, b: String) -> Bool = Crypto.constant_time_eq(
+  Bytes.from_text(a),
+  b: Bytes.from_text(b),
+)
+
+// The text of a server's error, short and without control characters.
+fn plain(text: String) -> String {
+  let kept = text.codes().take(200).map(fn(c) => if c >= 32 and c < 127 { c } else { 63 })
+  String.from_codes(kept)
+}
+
+// The authorization code from the URL the browser came back to (or its path and query), after
+// checking that it answers this request.
+pub fn callback_code(config: OAuthConfig, pending: OAuthPending, callback: String) -> Result[String, OAuthError] {
+  if callback.len() > 8192 { return Err(OAuthResponse(message: "the callback is too long")) }
+  let at = match callback.index_of("?") {
+    Some(i) => i
+    None => return Err(OAuthState)
+  }
+  let query = callback.slice(at + 1, callback.len()).split("#")[0]
+  let pairs = match Url.parse("http://callback/?" + query).map(fn(u) => u.query_pairs()) {
+    Ok(Ok(p)) => p
+    _ => return Err(OAuthResponse(message: "the callback does not decode"))
+  }
+  var found: Map[String, String] = Map.empty()
+  for (name, value) in pairs {
+    if found.contains_key(name) and ["code", "state", "error", "iss"].contains(name) {
+      return Err(OAuthResponse(message: "`${name}` is twice in the callback"))
+    }
+    found.insert(name, value)
+  }
+  // The state first: nothing else of a callback that is not ours is believed.
+  if pending.state.is_empty() or not same(found.get("state").or(""), b: pending.state) {
+    return Err(OAuthState)
+  }
+  match found.get("iss") {
+    Some(issuer) => if not config.issuer.is_empty() and issuer != config.issuer {
+      return Err(OAuthState)
+    }
+    None => {}
+  }
+  match found.get("error") {
+    Some(e) => return Err(
+      OAuthDenied(error: plain(e), description: plain(found.get("error_description").or(""))),
+    )
+    None => {}
+  }
+  match found.get("code") {
+    Some(code) => if code.is_empty() {
+      Err(OAuthResponse(message: "the code is empty"))
+    } else {
+      Ok(code)
+    }
+    None => Err(OAuthResponse(message: "the callback has no code"))
+  }
+}
+
+// One call of the token endpoint. `secrets` are what was sent and must not come back in errors.
+fn token_call(
+  net: Net,
+  clock: Clock,
+  config: OAuthConfig,
+  fields: List[(String, String)],
+  secrets: List[String],
+) -> Result[OAuthTokens, OAuthError] {
+  let _ = check_endpoint("the token endpoint", url: config.token_endpoint)?
+  var body = fields
+  var call = HttpCall.post(config.token_endpoint)
+  var hidden = secrets
+  match config.client_secret {
+    Some(secret) => {
+      hidden.push(secret.expose())
+      match config.auth {
+        ClientBasic => {
+          let pair = Percent.encode(config.client_id) + ":" + Percent.encode(secret.expose())
+          let token = Base64.encode(Bytes.from_text(pair))
+          hidden.push(token)
+          call = call.with_header("authorization", value: "Basic " + token)
+        }
+        ClientPost => {
+          body.push(("client_id", config.client_id))
+          body.push(("client_secret", secret.expose()))
+        }
+      }
+    }
+    None => body.push(("client_id", config.client_id))
+  }
+  call = call.with_body(
+    Bytes.from_text(form(body)),
+    content_type: "application/x-www-form-urlencoded",
+  )
+  let response = fetch(net, call: call, tls: config.tls, timeout: config.timeout)?
+  if response.status != 200 {
+    var error = ""
+    var description = ""
+    match json_object(response) {
+      Ok(j) => {
+        error = text_field(j, name: "error").or("")
+        description = text_field(j, name: "error_description").or("")
+      }
+      Err(_) => {}
+    }
+    // A server may repeat what it was sent.
+    for s in hidden {
+      if not s.is_empty() {
+        error = error.replace(s, "***")
+        description = description.replace(s, "***")
+      }
+    }
+    return Err(
+      OAuthServer(status: response.status, error: plain(error), description: plain(description)),
+    )
+  }
+  let j = json_object(response)?
+  let access = text_field(j, name: "access_token").or("")
+  if access.is_empty() { return Err(OAuthResponse(message: "no access_token")) }
+  let kind = text_field(j, name: "token_type").or("")
+  if kind.is_empty() { return Err(OAuthResponse(message: "no token_type")) }
+  // Some servers write the number as a string.
+  let lifetime = match j.get("expires_in") {
+    Some(JsonInt(n: n)) => Some(n)
+    Some(JsonStr(s: s)) => match Int.parse(s) {
+      Ok(n) => Some(n)
+      Err(_) => None
+    }
+    _ => None
+  }
+  let expires = lifetime.map(
+    fn(n) => Instant(unix_millis: clock.now().unix_millis + n.clamp(0, 315_360_000) * 1000),
+  )
+  Ok(
+    OAuthTokens(
+      access_token: Secret.new(access),
+      token_type: kind,
+      expires_at: expires,
+      refresh_token: text_field(j, name: "refresh_token").map(fn(t) => Secret.new(t)),
+      granted: text_field(j, name: "scope"),
+      id_token: text_field(j, name: "id_token").map(fn(t) => Secret.new(t)),
+    ),
+  )
+}
+
+// Trades the code of the callback for tokens, proving with the PKCE verifier that the request
+// was ours.
+pub fn exchange_code(
+  net: Net,
+  clock: Clock,
+  config: OAuthConfig,
+  pending: OAuthPending,
+  code: String,
+) -> Result[OAuthTokens, OAuthError] = token_call(
+  net,
+  clock: clock,
+  config: config,
+  fields: [
+    ("grant_type", "authorization_code"),
+    ("code", code),
+    ("redirect_uri", config.redirect_uri),
+    ("code_verifier", pending.verifier.expose()),
+  ],
+  secrets: [code, pending.verifier.expose()],
+)
+
+// A token for the client itself, for programs without a user.
+pub fn client_credentials(net: Net, clock: Clock, config: OAuthConfig) -> Result[OAuthTokens, OAuthError] {
+  if config.client_secret.is_none() {
+    return Err(OAuthSetup(message: "client credentials need a client secret"))
+  }
+  var fields = [("grant_type", "client_credentials")]
+  if not config.scopes.is_empty() { fields.push(("scope", config.scopes.join(" "))) }
+  token_call(net, clock: clock, config: config, fields: fields, secrets: [])
+}
+
+// New tokens for a refresh token. When the server sends no new refresh token, the old one is in
+// the result.
+pub fn refresh(net: Net, clock: Clock, config: OAuthConfig, refresh_token: Secret[String]) -> Result[OAuthTokens, OAuthError] {
+  let tokens = token_call(
+    net,
+    clock: clock,
+    config: config,
+    fields: [("grant_type", "refresh_token"), ("refresh_token", refresh_token.expose())],
+    secrets: [refresh_token.expose()],
+  )?
+  if tokens.refresh_token.is_some() { return Ok(tokens) }
+  Ok(tokens with { refresh_token: Some(refresh_token) })
+}

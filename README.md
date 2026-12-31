@@ -591,6 +591,7 @@ Each folder of [pkg/](pkg) is a package (a project with `mizan.toml`) that a pro
 | [magic](pkg/magic) | File type detection with libmagic, the library behind the `file` command (Linux only) |
 | [markdown](pkg/markdown) | CommonMark to HTML, with tables, strikethrough and task lists |
 | [metrics](pkg/metrics) | Counters, gauges and histograms with labels, in the Prometheus text format |
+| [oauth](pkg/oauth) | An OAuth 2.0 and OpenID Connect client: authorization code with PKCE, client credentials, refresh and ID tokens |
 | [postgres](pkg/postgres) | A PostgreSQL client: protocol 3.0, SCRAM-SHA-256, the `sql.db.Database` trait and a connection pool |
 | [ratelimit](pkg/ratelimit) | Token buckets and sliding windows per key, in bounded memory, shared by the tasks of a program |
 | [redis](pkg/redis) | A Redis client: RESP2 and RESP3 over TCP or TLS |
