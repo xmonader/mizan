@@ -164,6 +164,8 @@ pub(crate) struct Ck<'a> {
     field_defaults: HashMap<String, Vec<(String, DefaultValue)>>,
     /// Arguments left to default values, by the node of the call.
     defaults: HashMap<NodeId, Vec<Arg>>,
+    /// Calls of built-ins that name arguments.
+    unnamed: HashSet<NodeId>,
     /// The last node id given to such an argument; they count down from the largest.
     default_ids: NodeId,
 }
@@ -241,6 +243,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         dyn_uses: Vec::new(),
         field_defaults: HashMap::new(),
         defaults: HashMap::new(),
+        unnamed: Default::default(),
         default_ids: NodeId::MAX,
     };
     for m in modules {
@@ -1601,7 +1604,7 @@ impl<'a> Ck<'a> {
         for (_, targs) in ann.core_calls.values_mut() {
             *targs = targs.iter().map(|t| z(self, t)).collect();
         }
-        let mut out = CheckOutput { ann, defaults: std::mem::take(&mut self.defaults), ..CheckOutput::default() };
+        let mut out = CheckOutput { ann, defaults: std::mem::take(&mut self.defaults), unnamed: std::mem::take(&mut self.unnamed), ..CheckOutput::default() };
         out.order_keys = self.impls.iter().filter(|((t, _), i)| t == "Ord" && i.methods.contains_key("order_key")).map(|((_, k), _)| k.clone()).collect();
         for (n, d) in &self.types {
             match d {
@@ -3507,7 +3510,8 @@ impl<'a> Ck<'a> {
             return self_ty;
         }
         let plain = |s: &mut Self, ps: Vec<Ty>, ret: Ty, res: Res| -> Ty {
-            if args.len() != ps.len() || args.iter().any(|a| a.name.is_some() || a.inout) {
+            s.builtin_names(e, tn, name, args);
+            if args.len() != ps.len() || args.iter().any(|a| a.inout) {
                 s.err("M0202", e.span, format!("`{tn}.{name}` takes {} positional argument(s)", ps.len()));
             }
             for (a, p) in args.iter().zip(ps.iter()) {
@@ -3782,6 +3786,23 @@ impl<'a> Ck<'a> {
         Ty::Error
     }
 
+    /// A built-in's arguments may be written with their names, each in its own place: the
+    /// backends take them by position, so [`crate::fill_defaults`] removes the names.
+    fn builtin_names(&mut self, call: &Expr, key: &str, name: &str, args: &[Arg]) {
+        if args.iter().all(|a| a.name.is_none()) {
+            return;
+        }
+        let params = crate::builtins::params(key, name);
+        for (i, a) in args.iter().enumerate() {
+            let Some((n, at)) = &a.name else { continue };
+            if params.get(i) != Some(&n.as_str()) {
+                let list = if params.is_empty() { "none".to_string() } else { format!("`{}`", params.join("`, `")) };
+                self.err("M0202", *at, format!("argument {} of `{name}` is not `{n}`: the parameters, in order, are {list}", i + 1));
+            }
+        }
+        self.unnamed.insert(call.id);
+    }
+
     fn builtin_method(&mut self, e: &'a Expr, rt: &Ty, recv: &'a Expr, name: &str, args: &'a [Arg]) -> Option<Ty> {
         use Ty::*;
         // `builtins.txt` lists every method; the primitives of the library's own modules are
@@ -3919,7 +3940,8 @@ impl<'a> Ck<'a> {
             }
             (Named(n, _), "cancel") if n == "Scope" => (vec![], Unit),
             (Named(n, _), "map") if n == "Scope" => {
-                if args.len() != 2 || args.iter().any(|a| a.name.is_some()) {
+                self.builtin_names(e, "Scope", name, args);
+                if args.len() != 2 {
                     self.err("M0202", e.span, "`s.map` takes a list and a function");
                     return Some(Ty::Error);
                 }
@@ -3938,7 +3960,8 @@ impl<'a> Ck<'a> {
                 return Some(out);
             }
             (Named(n, _), "par_map") if n == "Scope" => {
-                if args.len() != 2 || args.iter().any(|a| a.name.is_some()) {
+                self.builtin_names(e, "Scope", name, args);
+                if args.len() != 2 {
                     self.err("M0202", e.span, "`s.par_map` takes a list and a function");
                     return Some(Ty::Error);
                 }
@@ -3979,8 +4002,9 @@ impl<'a> Ck<'a> {
         if self.cx.in_contract && self.contains_cap(rt) {
             self.err("M0501", e.span, format!("contracts cannot call `.{name}()`: the receiver holds a capability"));
         }
-        if args.iter().any(|a| a.name.is_some() || a.inout) {
-            self.err("M0202", e.span, format!("built-in method `.{name}()` takes plain positional arguments"));
+        self.builtin_names(e, crate::builtins::key_of(rt).unwrap_or_default(), name, args);
+        if args.iter().any(|a| a.inout) {
+            self.err("M0202", e.span, format!("built-in method `.{name}()` takes no `inout` argument"));
         }
         if args.len() != params.len() {
             self.err("M0202", e.span, format!("`.{name}()` takes {} argument(s), found {}", params.len(), args.len()));

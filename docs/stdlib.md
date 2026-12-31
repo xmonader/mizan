@@ -39,8 +39,9 @@ One rule for each question, so that a name tells what it does. Code in a package
 - **Methods, one name each.** What works on a value is a method of its type. There are no free functions
   that repeat a method and no second names.
 
-Built-in methods take positional arguments; functions written in Mizan follow the named-argument rule
-(`re.replace(text, replacement: "$1")`). Positions and lengths of strings count characters
+Built-in methods and static functions take their arguments by position, and each may also be
+written with its name (`"7".pad_left(3, fill: "0")`, `fs.write_bytes(path, data: bytes)`), in its own
+place; functions written in Mizan follow the named-argument rule (`re.replace(text, replacement: "$1")`). Positions and lengths of strings count characters
 (Unicode scalar values). Every failure that is a caller error (bad index, negative count, overflow) is a
 panic with the message shown; every failure that depends on the outside world is a `Result`.
 

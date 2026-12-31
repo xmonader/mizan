@@ -87,7 +87,12 @@ fn find(key: &str, name: &str, kinds: &[Kind]) -> bool {
 
 /// Whether values of type `receiver` have a listed method `name`.
 pub(crate) fn has_method(receiver: &Ty, name: &str) -> bool {
-    let key = match receiver {
+    key_of(receiver).is_some_and(|key| find(key, name, &[Kind::Method, Kind::Mutating, Kind::Trusted]))
+}
+
+/// The name `builtins.txt` has for a type.
+pub(crate) fn key_of(receiver: &Ty) -> Option<&str> {
+    Some(match receiver {
         Ty::Str => "String",
         Ty::Int => "Int",
         Ty::Sized(_) => "Sized",
@@ -101,9 +106,31 @@ pub(crate) fn has_method(receiver: &Ty, name: &str) -> bool {
         Ty::Task(_) => "Task",
         Ty::Duration => "Duration",
         Ty::Named(n, _) => n,
-        _ => return false,
-    };
-    find(key, name, &[Kind::Method, Kind::Mutating, Kind::Trusted])
+        _ => return None,
+    })
+}
+
+/// The names of the parameters of the method or static function `name` of the type that
+/// `builtins.txt` calls `key`, in order.
+pub(crate) fn params(key: &str, name: &str) -> Vec<&'static str> {
+    let entry = all().iter().filter(|b| b.key == key).flat_map(|b| &b.entries).find(|e| e.name == name && e.kind != Kind::Field);
+    let Some((_, rest)) = entry.and_then(|e| e.signature.split_once('(')) else { return Vec::new() };
+    let (mut out, mut depth, mut at) = (Vec::new(), 0, 0);
+    for (i, c) in rest.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ',' | ')' if depth == 0 => {
+                out.extend(rest[at..i].split_once(':').map(|(n, _)| n.trim()));
+                if c == ')' {
+                    break;
+                }
+                at = i + 1;
+            }
+            ')' | ']' => depth -= 1,
+            _ => {}
+        }
+    }
+    out
 }
 
 pub(crate) fn has_field(ty: &str, name: &str) -> bool {

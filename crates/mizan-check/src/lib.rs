@@ -259,6 +259,8 @@ pub struct CheckOutput {
     /// The arguments that calls and record constructions leave to their default values, by the
     /// node of the call; [`fill_defaults`] writes them into the program.
     pub defaults: HashMap<NodeId, Vec<Arg>>,
+    /// Calls of built-ins that name arguments; [`fill_defaults`] removes the names.
+    pub unnamed: std::collections::HashSet<NodeId>,
     /// Base type of every refinement alias (`Percent` -> `Int`).
     pub refined: HashMap<String, Ty>,
     /// Field types of non-generic records, for value generation.
@@ -712,13 +714,17 @@ pub fn expanded(sm: &mut SourceMap, name: &str, src: &str, next_id: &mut u32) ->
 /// written ones, so that the backends and the prover see calls with every argument.
 pub(crate) fn fill_defaults(mods: &mut [Module], out: &mut CheckOutput) {
     let mut defaults = std::mem::take(&mut out.defaults);
-    if defaults.is_empty() {
+    let unnamed = std::mem::take(&mut out.unnamed);
+    if defaults.is_empty() && unnamed.is_empty() {
         return;
     }
     for it in mods.iter_mut().flat_map(|m| &mut m.items) {
         item_exprs_mut(it, &mut |e| {
             visit_mut(e, &mut |x| {
                 if let ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. } = &mut x.kind {
+                    if unnamed.contains(&x.id) {
+                        args.iter_mut().for_each(|a| a.name = None);
+                    }
                     args.extend(defaults.remove(&x.id).unwrap_or_default());
                 }
             })

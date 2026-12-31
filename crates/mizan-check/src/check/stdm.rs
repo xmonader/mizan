@@ -437,7 +437,8 @@ impl<'a> Ck<'a> {
             ("Env", "fake") => (vec![Ty::list(pair(Ty::Str, Ty::Str))], Ty::named("Env"), "env_fake"),
             _ => return None,
         };
-        if args.len() != ps.len() || args.iter().any(|a| a.name.is_some() || a.inout) {
+        self.builtin_names(e, tn, name, args);
+        if args.len() != ps.len() || args.iter().any(|a| a.inout) {
             self.err("M0202", e.span, format!("`{tn}.{name}` takes {} positional argument(s)", ps.len()));
         }
         for (a, p) in args.iter().zip(ps.iter()) {

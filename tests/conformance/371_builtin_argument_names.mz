@@ -1,0 +1,21 @@
+// The arguments of built-in methods and static functions may be named, each in its place.
+// expect-output: 007 7..
+// expect-output: [1, 2, 3] 3
+// expect-output: Some(1) ell a-b-c
+// expect-output: 10 Ok(12)
+module main
+
+fn main(sys: System) {
+  let out = sys.out
+  out.print_line("7".pad_left(3, fill: "0") + " " + "7".pad_right(width: 3, fill: "."))
+  var xs = [1]
+  xs.push(x: 2)
+  xs.push(3)
+  out.print_line("${xs} ${xs.len()}")
+  var m: Map[String, Int] = Map.empty()
+  m.insert("a", value: 1)
+  out.print_line(
+    "${m.get(key: "a")} ${"hello".slice(lo: 1, hi: 4)} ${"a b c".replace(from: " ", to: "-")}",
+  )
+  out.print_line("${5.max(other: 10)} ${Int.parse(text: "12")}")
+}
