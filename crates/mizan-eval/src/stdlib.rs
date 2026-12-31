@@ -868,7 +868,7 @@ impl<'a> Interp<'a> {
             })
             .collect();
         match watch::open(&real) {
-            Some(f) => some(super::netcall::wrap(Obj::Pipe(RefCell::new(Some(f.into())), RefCell::new(Vec::new())))),
+            Some(f) => some(super::netcall::wrap(Obj::Pipe(RefCell::new(Some(proc::end(f))), RefCell::new(Vec::new())))),
             None => none(),
         }
     }

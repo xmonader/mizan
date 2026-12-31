@@ -9,6 +9,16 @@ pub type End = std::fs::File;
 #[cfg(not(unix))]
 pub use sys::End;
 
+/// A notifier of `Fs` as such an end.
+#[cfg(unix)]
+pub fn end(file: std::fs::File) -> End {
+    file
+}
+#[cfg(not(unix))]
+pub fn end(file: std::fs::File) -> End {
+    file.into()
+}
+
 /// The file behind `end`, which a notifier of `Fs` is.
 #[cfg(unix)]
 pub fn file(end: &mut End) -> Option<&mut std::fs::File> {
