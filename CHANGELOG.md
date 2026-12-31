@@ -5,6 +5,12 @@ the README.
 
 ## Unreleased
 
+- Foreign declarations of variadic C functions (`...`), one fixed argument list each; `pkg/sqlite`
+  opens in SQLite's defensive mode.
+- Built-in methods and static functions accept argument names, each in its place.
+- A resource still buffered in a channel drops when the channel's last end goes away.
+- `HttpClient.upload(net, call:, length:)` sends a streamed body with `content-length`, and
+  `pkg/s3` streams files with it.
 - New packages: `pkg/smtp` (sending mail), `pkg/oauth` (OAuth 2 and OpenID Connect client) and
   `pkg/s3` (S3 objects with Signature V4).
 - `pkg/sqlite` refuses SQL that would open other files or load code unless `attach` is set, opens a
