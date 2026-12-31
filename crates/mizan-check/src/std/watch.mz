@@ -9,8 +9,10 @@
 //   Ok(start) => {
 //     var watcher = start
 //     let wrote = fs.write_text(Path.from("src/a.mz"), "fn main() {}")
-//     assert watcher.changes() == Ok([Created(path: Path.from("src/a.mz"))])
-//     assert watcher.changes() == Ok([])
+//     let first = watcher.changes()
+//     assert first == [Created(path: Path.from("src/a.mz"))]
+//     let again = watcher.changes()
+//     assert again == []
 //   }
 //   Err(_) => assert false
 // }

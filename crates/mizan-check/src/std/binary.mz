@@ -6,10 +6,12 @@
 // @derive(Binary, Eq, Show)
 // record Point { x: Int, y: Int, name: String }
 //
-// let p = Point(x: 3, y: -4, name: "a")
-// let bytes = p.to_binary()
-// assert bytes.len() == 5
-// assert Point.from_binary(bytes) == Ok(p)
+// fn main(sys: System) -> Unit {
+//   let p = Point(x: 3, y: -4, name: "a")
+//   let bytes = p.to_binary()
+//   assert bytes.len() == 5
+//   assert Point.from_binary(bytes) == Ok(p)
+// }
 // ```
 //
 // The form is not self-describing: the reader must know the type. Integers are varints (signed
