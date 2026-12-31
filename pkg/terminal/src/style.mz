@@ -21,10 +21,10 @@ pub record Style {
   pub fg: Option[Color]
   pub bg: Option[Color]
   pub bold: Bool
-  dim: Bool
-  italic: Bool
-  underline: Bool
-  inverse: Bool
+  pub dim: Bool
+  pub italic: Bool
+  pub underline: Bool
+  pub inverse: Bool
 }
 
 pub record Terminal {
