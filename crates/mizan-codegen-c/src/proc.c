@@ -842,12 +842,18 @@ static int mz_child_start(V spec, int from, MzProc *p, const char **custom) {
     free(env); free(path); free(found);
     return e;
 }
-typedef struct { HANDLE pipe; MzSB *out; } MzChildDrain;
+/* Collects into a block of no region: the other drain is a thread of its own, and a region's
+ * list of blocks is changed by one thread only. */
+typedef struct { HANDLE pipe; char *p; size_t n, cap; } MzChildDrain;
 static DWORD WINAPI mz_child_drain(LPVOID arg) {
     MzChildDrain *d = arg;
     char *buf = malloc(65536);
     DWORD k;
-    while (buf && ReadFile(d->pipe, buf, 65536, &k, NULL)) sb_put(d->out, buf, k);
+    while (buf && ReadFile(d->pipe, buf, 65536, &k, NULL)) {
+        if (d->n + k > d->cap) d->p = mz_grealloc(d->p, d->cap = 2 * d->cap + 65536);
+        memcpy(d->p + d->n, buf, k);
+        d->n += k;
+    }
     free(buf);
     CloseHandle(d->pipe);
     return 0;
@@ -878,11 +884,14 @@ static int mz_spawn(char *const *argv, MzSB out[2], int *status) {
         return e;
     }
     mz_out_show();
-    MzChildDrain errors = {r[1], &out[1]}, output = {r[0], &out[0]};
+    MzChildDrain errors = {r[1], NULL, 0, 0}, output = {r[0], NULL, 0, 0};
     HANDLE t = CreateThread(NULL, 1 << 16, mz_child_drain, &errors, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
     mz_child_drain(&output);
     if (t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }
     else mz_child_drain(&errors);
+    sb_put(&out[0], output.p, output.n);
+    sb_put(&out[1], errors.p, errors.n);
+    free(output.p); free(errors.p);
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
