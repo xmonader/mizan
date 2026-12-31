@@ -1,6 +1,6 @@
 # Debugging compiled programs
 
-A development build (`mizan build` without `--release`, on both backends) carries line numbers and
+A development build (`mizan debug`, and `mizan build` without `--release`, on both backends) carries line numbers and
 variables that point at the `.mz` source. `-g` adds them to an optimized build too: lines and
 backtraces stay right, variables are often gone.
 
@@ -24,35 +24,48 @@ caller, the first line is the called function at that place. A panic in a task s
 that task. Of more than 30 calls the middle is left out. Without the variable nothing changes.
 `mizan run` and wasm modules have no backtrace.
 
-## gdb
+## `mizan debug`
 
 ```sh
-mizan build prog.mz            # or --backend llvm
-gdb ./prog
+mizan debug prog.mz                  # or a project; `mizan debug` alone is the project here
+mizan debug prog.mz -- --verbose     # arguments of the program
+mizan debug --backend llvm prog.mz
 ```
 
+It builds a development build into `.mizan-cache/debug/` and starts gdb on it, or lldb where there is
+no gdb (on macOS lldb comes first; `--debugger` chooses). The printer of Mizan values is inside the
+`mizan` binary and is loaded already.
+
 ```text
-(gdb) source /path/to/mizan/tools/mizan_gdb.py
 (gdb) break prog.mz:10
 (gdb) run
 (gdb) backtrace
 #0  main__total (items=[Item(name: "apple", qty: 3)], bonus=1) at /work/prog.mz:10
 #1  main__main (sys=<capability>) at /work/prog.mz:17
-...
 (gdb) print items
 $1 = [Item(name: "apple", qty: 3)]
-(gdb) mz-locals
+(gdb) info locals
 (gdb) next
 ```
 
-`step`, `next`, `finish`, `up`, `watch` and conditions work as for C.
+`step`, `next`, `finish`, `up`, `watch` and conditions work as for C. A backtrace, `info args` and
+`info locals` show Mizan frames, parameters and variables only, not the runtime, its temporaries or the
+call site it passes around; `step` passes over the runtime. Values print as Mizan writes them; at most
+100 elements of a collection and 200 characters of a string. (The line "Run till exit from" of
+`finish` still shows the C parameters.)
 
-`tools/mizan_gdb.py` prints Mizan values (integers, floats, strings, lists, tuples, maps, records,
-variants, ranges, `Bytes`, durations), shows parameters under their own names without the call site
-the runtime passes, makes `step` pass over the runtime, and adds `mz-locals`: the variables of the
-selected frame without the temporaries of the generated code (`info locals` shows those too, their
-names start with `mz_`). At most 100 elements of a collection and 200 characters of a string are
-printed.
+Without `mizan debug`, load the same printer in a gdb of your own: `source
+/path/to/mizan/tools/mizan_gdb.py`.
+
+## VS Code
+
+```sh
+mizan debug --vscode prog.mz
+```
+
+writes `.vscode/launch.json` and `tasks.json` (it changes neither if it exists, and prints what to add):
+for gdb they use the C/C++ extension, for lldb CodeLLDB. To set breakpoints in `.mz` files, turn on the
+setting `debug.allowBreakpointsEverywhere`. This has not been tried in VS Code.
 
 ## Names
 
@@ -71,6 +84,7 @@ printed.
 
 ## lldb and macOS
 
-The line numbers and names are ordinary DWARF, so `b prog.mz:10`, `run`, `bt` and `next` should work in
-lldb; this has not been tested. There is no lldb printer for values yet. On macOS a development
-build runs `dsymutil`, which writes `prog.dSYM` beside the program; this is untested too.
+`tools/mizan_lldb.py` prints values, adds `mz-locals`, limits `bt` to Mizan frames and steps over the
+runtime. **It has not been tested**: it was written against the documented interface of lldb, without an
+lldb to run it. The line numbers and names are ordinary DWARF. On macOS a development build runs
+`dsymutil`, which writes `prog.dSYM` beside the program; this is untested too.

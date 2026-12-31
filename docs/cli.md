@@ -99,6 +99,22 @@ mizan build [options] [file.mz|project]
 
 Example: `mizan build --release -o shop`
 
+### `mizan debug`
+
+Build a program for debugging and start gdb or lldb on it (docs/debugging.md).
+
+```sh
+mizan debug [options] [file.mz|project] [program args...]
+```
+
+| Option | What it does |
+|---|---|
+| `--backend <c\|llvm>` | the code generator (default: c) |
+| `--debugger <gdb\|lldb>` | which debugger (default: gdb, on macOS lldb; else the other) |
+| `--vscode` | write .vscode/launch.json and tasks.json instead of starting a debugger |
+
+Example: `mizan debug bank.mz -- --verbose`
+
 ### `mizan fmt`
 
 Format in the canonical style.

@@ -1,5 +1,5 @@
-# gdb support for programs built by `mizan build` (docs/debugging.md): prints Mizan values,
-# shows parameters under their own names, and steps over the runtime.
+# gdb support for programs built by `mizan build` (docs/debugging.md): prints Mizan values, shows
+# only Mizan frames, parameters and variables, and steps over the runtime. `mizan debug` loads it.
 #
 #   (gdb) source tools/mizan_gdb.py
 import re
@@ -128,74 +128,165 @@ def lookup(value):
     return None
 
 
-class Argument:
-    def __init__(self, symbol, name, value):
-        self._symbol, self._name, self._value = symbol, name, value
+# What the generated C has of its own: temporaries, the frame of backtraces, the return value, the
+# call site and the unboxed twin of a parameter.
+HIDDEN = re.compile(r"(mz_.*|ret|site|x_.*)$")
+
+
+def is_mizan(frame):
+    source = frame.find_sal().symtab
+    return bool(source) and source.filename.endswith(".mz")
+
+
+def function_block(frame):
+    try:
+        block = frame.block()
+    except RuntimeError:
+        return None
+    while block and not block.function:
+        block = block.superblock
+    return block
+
+
+def arguments(frame):
+    """The parameters of a Mizan frame as `(symbol, name, value)`, with Mizan names and values."""
+    block = function_block(frame)
+    if not block:
+        return []
+    symbols = [s for s in block if s.is_argument]
+    # A closure gets itself and its arguments as an array, an actor handler its fields and
+    # arguments: neither is a variable of the program.
+    names = [s.name for s in symbols]
+    if names[:2] in (["self", "a"], ["f", "a"]) and symbols[1].type.code == gdb.TYPE_CODE_PTR:
+        symbols = symbols[2:]
+    out = []
+    for s in symbols:
+        if s.name == "site" or s.name.startswith("mz_"):
+            continue
+        name, value = s.name, s.value(frame)
+        if name.startswith("x_"):
+            name = name[2:]
+        elif value.type.code == gdb.TYPE_CODE_PTR and value.type.target().strip_typedefs().tag == "V":
+            value = value.dereference()  # `inout`
+        out.append((s, name, value))
+    return out
+
+
+def variables(frame):
+    """The variables of a frame that are not parameters, as `(symbol, name, value)`."""
+    taken = {name for _, name, _ in arguments(frame)}
+    block, out = frame.block(), []
+    while block:
+        for s in block:
+            if s.is_variable and s.name not in taken and not HIDDEN.match(s.name):
+                taken.add(s.name)
+                out.append((s, s.name, s.value(frame)))
+        if block.function:
+            break
+        block = block.superblock
+    return out
+
+
+class Variable:
+    def __init__(self, name, value):
+        self._name, self._value = name, value
 
     def symbol(self):
-        return self._name if self._name else self._symbol
+        return self._name
 
     def value(self):
         return self._value
 
 
 class MizanFrame(FrameDecorator):
-    """Without the call site the runtime passes, and with `x_n` under the name `n`."""
-
     def frame_args(self):
         frame = self.inferior_frame()
-        source = frame.find_sal().symtab
-        if not source or not source.filename.endswith(".mz"):
+        if not is_mizan(frame):
             return super().frame_args()
-        try:
-            block = frame.block()
-        except RuntimeError:
-            return None
-        while block and not block.function:
-            block = block.superblock
-        if not block:
-            return super().frame_args()
-        args = []
-        for s in block:
-            if not s.is_argument or s.name == "site":
-                continue
-            name = s.name[2:] if s.name.startswith("x_") else None
-            args.append(Argument(s, name, s.value(frame)))
-        return args
+        return [Variable(n, v) for _, n, v in arguments(frame)]
+
+    def frame_locals(self):
+        frame = self.inferior_frame()
+        if not is_mizan(frame):
+            return super().frame_locals()
+        return [Variable(n, v) for _, n, v in variables(frame)]
 
 
 class MizanFrames:
+    """Backtraces of the Mizan frames only; a stack without one is shown whole."""
+
     name, priority, enabled = "mizan", 50, True
 
     def filter(self, frames):
-        return map(MizanFrame, frames)
+        frames = list(frames)
+        ours = [f for f in frames if is_mizan(f.inferior_frame())]
+        return (MizanFrame(f) for f in (ours or frames))
+
+
+def show_all(pairs, none):
+    for name, value in pairs:
+        print("%s = %s" % (name, value.format_string()))
+    if not pairs:
+        print(none)
 
 
 class Locals(gdb.Command):
-    """mz-locals: the Mizan variables of the selected frame."""
+    """The Mizan variables of the selected frame."""
 
-    def __init__(self):
-        super().__init__("mz-locals", gdb.COMMAND_DATA)
+    def __init__(self, name):
+        super().__init__(name, gdb.COMMAND_STATUS)
 
     def invoke(self, argument, from_tty):
         frame = gdb.selected_frame()
-        block, seen = frame.block(), set()
-        while block:
-            for s in block:
-                # `mz_...` are the temporaries of the generated code.
-                if (s.is_variable or s.is_argument) and s.name not in seen and not re.match(r"(mz_.*|ret|site|x_.*)$", s.name):
-                    seen.add(s.name)
-                    print("%s = %s" % (s.name, s.value(frame).format_string()))
-            if block.function:
-                break
-            block = block.superblock
+        show_all([(n, v) for _, n, v in variables(frame)], "No variables.")
+
+
+class Arguments(gdb.Command):
+    """The Mizan parameters of the selected frame."""
+
+    def __init__(self):
+        super().__init__("info args", gdb.COMMAND_STATUS)
+
+    def invoke(self, argument, from_tty):
+        show_all([(n, v) for _, n, v in arguments(gdb.selected_frame())], "No arguments.")
+
+
+def frame_info(value):
+    def set_it(*event):
+        gdb.execute("set print frame-info " + value)
+    return set_it
+
+
+def stopped(event):
+    """Say where the program stopped: gdb itself has just shown only the line."""
+    gdb.execute("set print frame-info auto")
+    try:
+        # In the runtime (a signal, say), the Mizan frame that led there.
+        frame = gdb.newest_frame()
+        while frame and not is_mizan(frame):
+            frame = frame.older()
+        if not frame or not frame.function():
+            return
+        at = frame.find_sal()
+        values = ", ".join("%s=%s" % (n, v.format_string()) for _, n, v in arguments(frame))
+        print("  in %s (%s) at %s:%d" % (frame.function().name, values, at.symtab.filename, at.line))
+    except gdb.error:
+        pass
 
 
 def register():
     gdb.pretty_printers.append(lookup)
     gdb.frame_filters[MizanFrames.name] = MizanFrames()
-    Locals()
-    gdb.execute("skip -rfunction ^mz")
+    Locals("mz-locals")
+    Locals("info locals")
+    Arguments()
+    gdb.events.stop.connect(stopped)
+    # Where the program stops, gdb would show the C parameters, among them the call site the
+    # runtime passes: it shows only the line then, and a backtrace keeps the whole frame.
+    brief = frame_info("source-line")
+    gdb.events.cont.connect(brief)
+    gdb.events.new_objfile.connect(brief)
+    gdb.execute("skip -rfunction ^mz", to_string=True)
 
 
 register()

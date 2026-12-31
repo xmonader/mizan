@@ -1,6 +1,7 @@
 //! `mizan build` programs under gdb (docs/debugging.md): breakpoints at Mizan lines, a backtrace
 //! with Mizan names and the values printed by `tools/mizan_gdb.py`, the same on both backends.
 //! Skipped, with a note, without gdb.
+use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -104,5 +105,43 @@ fn gdb_shows_mizan_lines_names_and_values() {
             assert!(said.contains(want), "{backend}: no {want:?} in\n{said}");
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mizan_debug_starts_gdb_with_mizan_names_only() {
+    if cfg!(windows) || cfg!(target_os = "macos") || !runs("gdb") || !runs("cc") {
+        eprintln!("note: skipping the `mizan debug` test: it needs gdb and a C compiler");
+        return;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mizan-debug");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("p.mz"), "fn scale(price: Float64, inout total: Int) -> Float64 {\n  total += 1\n  price * 2.0\n}\n\nfn main(sys: System) -> Unit {\n  var total = 0\n  let got = scale(2.5, total: inout total)\n  sys.out.print_line(\"${got} ${total} ${sys.args.all()}\")\n}\n").unwrap();
+    let mut mizan = Command::new(env!("CARGO_BIN_EXE_mizan"))
+        .args(["debug", "p.mz", "--", "one"])
+        .current_dir(&dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // gdb reads its commands from a pipe as from a terminal.
+    mizan.stdin.take().unwrap().write_all(b"set debuginfod enabled off\nbreak p.mz:2\nrun\nbacktrace\nbacktrace full\ninfo args\nnext\nfinish\ninfo locals\n").unwrap();
+    let o = mizan.wait_with_output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    if !said.contains("ptrace: Operation not permitted") {
+        for want in ["main__scale (price=2.5, total=0) at ", "main__main (sys=<capability>)", "price = 2.5\ntotal = 0", "got = "] {
+            assert!(said.contains(want), "no {want:?} in\n{said}");
+        }
+        for hidden in ["mz_frame", "mz_t", "x_price", "ret = ", "mz_program"] {
+            let listed: Vec<&str> = said.lines().filter(|l| l.contains(hidden) && !l.contains("Run till exit")).collect();
+            assert!(listed.is_empty(), "{hidden} shown: {listed:?}\n{said}");
+        }
+    }
+    let made = Command::new(env!("CARGO_BIN_EXE_mizan")).args(["debug", "--vscode", "p.mz"]).current_dir(&dir).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let launch = std::fs::read_to_string(dir.join(".vscode/launch.json")).unwrap();
+    assert!(launch.contains("${workspaceFolder}/.mizan-cache/debug/p") && dir.join(".vscode/tasks.json").is_file(), "{launch}");
     let _ = std::fs::remove_dir_all(&dir);
 }

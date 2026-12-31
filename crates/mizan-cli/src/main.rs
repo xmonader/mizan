@@ -11,6 +11,7 @@ mod audit;
 mod build;
 mod cli;
 mod coverage;
+mod debug;
 mod doc;
 mod repl;
 
@@ -45,6 +46,7 @@ fn real_main() -> u8 {
         "audit" => return audit::main(&parsed.argv()),
         "doc" => return doc::main(&parsed.argv()),
         "build" => return build::build(&parsed.argv()),
+        "debug" => return debug::main(&parsed),
         "repl" => return repl::run(),
         "lsp" => return u8::from(mizan_lsp::run_stdio() != 0),
         "new" => return new_project(word(0)),

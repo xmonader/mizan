@@ -96,6 +96,16 @@ pub const COMMANDS: &[Command] = &[
         example: "mizan build --release -o shop",
     },
     Command {
+        name: "debug", group: GROUPS[0], operands: "[file.mz|project] [program args...]", take: Take::Program,
+        purpose: "build a program for debugging and start gdb or lldb on it (docs/debugging.md)",
+        options: &[
+            with("--backend", "c|llvm", "the code generator (default: c)"),
+            with("--debugger", "gdb|lldb", "which debugger (default: gdb, on macOS lldb; else the other)"),
+            flag("--vscode", "write .vscode/launch.json and tasks.json instead of starting a debugger"),
+        ],
+        example: "mizan debug bank.mz -- --verbose",
+    },
+    Command {
         name: "fmt", group: GROUPS[0], operands: "[file.mz|dir ...]", take: Take::Targets,
         purpose: "format in the canonical style",
         options: &[flag("--check", "change nothing; list the files that are not formatted")],

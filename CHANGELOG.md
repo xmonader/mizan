@@ -17,6 +17,8 @@ the README.
 - `mizan build` makes a fast development build unless `--release` or `-O1` to `-O3` is given: the runtime
   is compiled once and cached, the program without optimization on several cores. `-O0` now has an
   effect with the C backend ([docs/native.md](docs/native.md)).
+- `mizan debug` builds a program and starts gdb or lldb on it with Mizan values, names and frames only
+  (the lldb printer is untested).
 - Compiled programs can be debugged: lines and variables point at the Mizan source, `tools/mizan_gdb.py`
   prints values in gdb, and `MIZAN_BACKTRACE=1` adds the Mizan calls to a panic
   ([docs/debugging.md](docs/debugging.md)).
