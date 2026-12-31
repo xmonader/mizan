@@ -5,6 +5,12 @@ the README.
 
 ## Unreleased
 
+- `pkg/sqlite` refuses SQL that would open other files or load code unless `attach` is set, opens a
+  database inside the directory of an `Fs` capability (`open_in`), and a dropped pool closes its
+  connections (tasks borrow from it through `share()`).
+- `fs.real_path(path)` gives the resolved absolute path of a file.
+- `mizan fmt` formats `@trusted` modules, `foreign` blocks and `@export`; `mizan build --lib` prints
+  link arguments that work.
 - The interpreter (`mizan run`, `mizan test`, the REPL and macros) runs a lowered form of the program
   and is several times faster ([docs/interpreter.md](docs/interpreter.md)). A closure in it keeps only
   the variables it uses, as in compiled programs: a `Sender` that is merely in scope where a closure
