@@ -1,0 +1,830 @@
+== String
+// UTF-8 text, a value. Lengths and positions count characters (Unicode scalar values).
+//
+// ```
+// let s = " a,b "
+// assert s.trim().split(",") == ["a", "b"]
+// assert "héllo".len() == 5
+// assert "héllo".slice(1, 3) == "él"
+// ```
+len() -> Int | The number of characters.
+is_empty() -> Bool | Whether there are no characters.
+contains(part: String) -> Bool | Whether `part` occurs in the text.
+starts_with(prefix: String) -> Bool | Whether the text begins with `prefix`.
+ends_with(suffix: String) -> Bool | Whether the text ends with `suffix`.
+index_of(part: String) -> Option[Int] | The character position of the first `part`; `Some(0)` for an empty one.
+slice(lo: Int, hi: Int) -> String | Characters `lo..<hi`; panics when that is not inside the text.
+split(separator: String) -> List[String] | The pieces between the occurrences of `separator`.
+words() -> List[String] | The pieces between runs of white space, without empty ones.
+lines() -> List[String] | The lines, without their ends.
+chars() -> List[String] | Each character as a `String`.
+codes() -> List[Int] | The code point of each character; cheaper than `chars`.
+trim() -> String | Without white space at both ends.
+replace(from: String, to: String) -> String | Every `from` replaced by `to`; an empty `from` changes nothing.
+repeat(times: Int) -> String | The text `times` times over; panics when negative.
+pad_left(width: Int, fill: String) -> String | Filled with the one-character `fill` in front, up to `width` characters.
+pad_right(width: Int, fill: String) -> String | Filled with the one-character `fill` behind, up to `width` characters.
+to_upper() -> String | In upper case, by the full Unicode mapping.
+to_lower() -> String | In lower case, by the full Unicode mapping.
+to_string() -> String | The text itself.
+compare(other: String) -> Int | -1, 0 or 1 as this sorts before, with or after `other`.
+hash() -> Int | A hash that is the same in every run and backend.
+static from_codes(codes: List[Int]) -> String | The text of these code points; panics on a value that is none.
+
+== Int
+// A 64-bit signed integer. Arithmetic that overflows panics; the `wrapping_` methods wrap.
+//
+// ```
+// assert (-7).abs() == 7
+// assert 2.pow(10) == 1024
+// assert 2.checked_pow(63) == None
+// assert 12.clamp(0, 10) == 10
+// assert Int.parse("42") == Ok(42)
+// assert 2.seconds.to_millis() == 2000
+// ```
+abs() -> Int | The value without its sign; panics for `Int.MIN`.
+min(other: Int) -> Int | The smaller of the two.
+max(other: Int) -> Int | The larger of the two.
+clamp(lo: Int, hi: Int) -> Int | The value, moved into `lo..=hi`; panics when `lo > hi`.
+pow(exponent: Int) -> Int | Raised to `exponent`; panics on overflow.
+checked_pow(exponent: Int) -> Option[Int] | As `pow`, `None` on overflow.
+gcd(other: Int) -> Int | The greatest common divisor, never negative.
+isqrt() -> Int | The square root, rounded down.
+bit_and(other: Int) -> Int | The bits set in both.
+bit_or(other: Int) -> Int | The bits set in either.
+bit_xor(other: Int) -> Int | The bits set in exactly one.
+bit_not() -> Int | Every bit inverted.
+shift_left(bits: Int) -> Int | The bits moved up, `bits` in 0..63.
+shift_right(bits: Int) -> Int | The bits moved down, zeros coming in, `bits` in 0..63.
+wrapping_add(other: Int) -> Int | The sum in two's complement, without a panic.
+wrapping_sub(other: Int) -> Int | The difference in two's complement, without a panic.
+wrapping_mul(other: Int) -> Int | The product in two's complement, without a panic.
+to_float() -> Float64 | The nearest `Float64`.
+to_char() -> String | The character with this code point; panics when there is none.
+to_string() -> String | The decimal digits.
+compare(other: Int) -> Int | -1, 0 or 1 as this is less than, equal to or more than `other`.
+hash() -> Int | A hash that is the same in every run and backend.
+field seconds: Duration | That many seconds.
+field millis: Duration | That many milliseconds.
+field minutes: Duration | That many minutes.
+static parse(text: String) -> Result[Int, String] | The integer written in decimal.
+static from(value: Int32) -> Int | Widens an integer whose values all fit.
+static narrow(value: UInt64) -> Int | Converts, and panics when the value does not fit.
+static try_from(value: UInt64) -> Result[Int, String] | Converts, with an `Err` when the value does not fit.
+static wrapping_from(value: UInt64) -> Int | Keeps the low 64 bits.
+static saturating_from(value: UInt64) -> Int | Gives the nearest `Int`.
+static MIN: Int | The smallest `Int`.
+static MAX: Int | The largest `Int`.
+
+== Int32 as sized
+// The integers of a fixed width: `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32` and
+// `UInt64` have the same methods, each at its own width; `Int32` stands for them here.
+//
+// ```
+// let a = UInt8.wrapping_from(300)
+// assert a == 44
+// assert Int8.try_from(200).is_err()
+// assert Int32.MAX.to_string() == "2147483647"
+// ```
+abs() -> Int32 | The value without its sign; signed types only.
+min(other: Int32) -> Int32 | The smaller of the two.
+max(other: Int32) -> Int32 | The larger of the two.
+clamp(lo: Int32, hi: Int32) -> Int32 | The value, moved into `lo..=hi`.
+bit_and(other: Int32) -> Int32 | The bits set in both.
+bit_or(other: Int32) -> Int32 | The bits set in either.
+bit_xor(other: Int32) -> Int32 | The bits set in exactly one.
+bit_not() -> Int32 | Every bit inverted.
+shift_left(bits: Int) -> Int32 | The bits moved up, `bits` below the width.
+shift_right(bits: Int) -> Int32 | The bits moved down; signed types keep their sign.
+wrapping_add(other: Int32) -> Int32 | The sum, wrapped to the width.
+wrapping_sub(other: Int32) -> Int32 | The difference, wrapped to the width.
+wrapping_mul(other: Int32) -> Int32 | The product, wrapped to the width.
+to_float() -> Float64 | The nearest `Float64`.
+to_string() -> String | The decimal digits.
+compare(other: Int32) -> Int | -1, 0 or 1 as this is less than, equal to or more than `other`.
+hash() -> Int | A hash that is the same in every run and backend.
+static MIN: Int32 | The smallest value of the type.
+static MAX: Int32 | The largest value of the type.
+static parse(text: String) -> Result[Int32, String] | The number written in decimal, if it fits.
+static from(value: Int8) -> Int32 | Widens an integer whose values all fit.
+static narrow(value: Int) -> Int32 | Converts, and panics when the value does not fit.
+static try_from(value: Int) -> Result[Int32, String] | Converts, with an `Err` when the value does not fit.
+static wrapping_from(value: Int) -> Int32 | Keeps the low bits.
+static saturating_from(value: Int) -> Int32 | Gives the nearest value of the type.
+
+== Float64
+// An IEEE 754 double. The functions give the same bits on every system and backend.
+//
+// ```
+// assert 2.25.sqrt() == 1.5
+// assert 2.5.round() == 3.0
+// assert 1.0.exp().format(3) == "2.718"
+// assert Float64.parse("1e3") == Ok(1000.0)
+// ```
+abs() -> Float64 | The value without its sign.
+min(other: Float64) -> Float64 | The smaller of the two.
+max(other: Float64) -> Float64 | The larger of the two.
+clamp(lo: Float64, hi: Float64) -> Float64 | The value, moved into `lo..=hi`; panics when `lo > hi` or a bound is NaN.
+floor() -> Float64 | Rounded down to a whole number.
+ceil() -> Float64 | Rounded up to a whole number.
+round() -> Float64 | Rounded to the nearest whole number, halves away from zero.
+to_int() -> Int | Without the fraction; panics when that is no `Int`.
+is_nan() -> Bool | Whether it is not a number.
+sqrt() -> Float64 | The square root.
+cbrt() -> Float64 | The cube root.
+pow(exponent: Float64) -> Float64 | Raised to `exponent`.
+exp() -> Float64 | e raised to this value.
+ln() -> Float64 | The natural logarithm; NaN below zero.
+log10() -> Float64 | The logarithm to base 10; NaN below zero.
+sin() -> Float64 | The sine of an angle in radians.
+cos() -> Float64 | The cosine of an angle in radians.
+tan() -> Float64 | The tangent of an angle in radians.
+asin() -> Float64 | The angle, in radians, with this sine.
+acos() -> Float64 | The angle, in radians, with this cosine.
+atan() -> Float64 | The angle, in radians, with this tangent.
+atan2(x: Float64) -> Float64 | The angle of the point (x, this value), in radians.
+hypot(y: Float64) -> Float64 | The length of the hypotenuse, without overflow on the way.
+sinh() -> Float64 | The hyperbolic sine.
+cosh() -> Float64 | The hyperbolic cosine.
+tanh() -> Float64 | The hyperbolic tangent.
+format(decimals: Int) -> String | Written with that many decimals, 0 to 30, correctly rounded.
+to_string() -> String | Written as `"${x}"` writes it.
+compare(other: Float64) -> Int | -1, 0 or 1 in a total order: `-0.0` before `0.0`, NaN after every number.
+static parse(text: String) -> Result[Float64, String] | The number written in decimal, with an optional exponent.
+static pi: Float64 | The circle constant.
+static e: Float64 | The base of the natural logarithm.
+
+== Bool
+// `true` or `false`.
+//
+// ```
+// assert Bool.parse("true") == Ok(true)
+// assert false < true
+// assert true.to_string() == "true"
+// ```
+to_string() -> String | `"true"` or `"false"`.
+compare(other: Bool) -> Int | -1, 0 or 1; `false` sorts before `true`.
+hash() -> Int | A hash that is the same in every run and backend.
+static parse(text: String) -> Result[Bool, String] | Reads exactly `true` or `false`.
+
+== List[T]
+// A sequence of values, itself a value: a copy does not change with the original. A verb (`push`,
+// `sort`) changes the list in place and needs a `var`; a participle (`sorted`) returns a new one.
+//
+// ```
+// var xs = [3, 1, 2]
+// xs.push(5)
+// assert xs.sorted() == [1, 2, 3, 5]
+// assert xs.map(fn(x) => x * 2) == [6, 2, 4, 10]
+// assert xs.filter(fn(x) => x > 1).sum() == 10
+// assert xs.first() == Some(3)
+// ```
+len() -> Int | The number of elements.
+is_empty() -> Bool | Whether there are none.
+get(index: Int) -> Option[T] | The element at `index`, `None` outside the list.
+first() -> Option[T] | The first element.
+last() -> Option[T] | The last element.
+contains(x: T) -> Bool where T: Eq | Whether an element equals `x`.
+index_of(x: T) -> Option[Int] where T: Eq | The position of the first element equal to `x`.
+index_where(f: fn(T) -> Bool) -> Option[Int] | The position of the first element for which `f` holds.
+find(f: fn(T) -> Bool) -> Option[T] | The first element for which `f` holds.
+count(f: fn(T) -> Bool) -> Int | For how many elements `f` holds.
+any(f: fn(T) -> Bool) -> Bool | Whether `f` holds for some element.
+all(f: fn(T) -> Bool) -> Bool | Whether `f` holds for every element.
+map(f: fn(T) -> U) -> List[U] | `f` of each element.
+filter(f: fn(T) -> Bool) -> List[T] | The elements for which `f` holds.
+flat_map(f: fn(T) -> List[U]) -> List[U] | The lists that `f` gives, one after the other.
+fold(start: U, f: fn(U, T) -> U) -> U | Combines the elements from left to right, beginning with `start`.
+sum() -> Int for List[Int] | The sum, 0 when empty; panics on overflow. A `List[Float64]` has it too, and gives a `Float64`.
+min() -> Option[T] where T: Ord | The smallest element.
+max() -> Option[T] where T: Ord | The largest element.
+join(separator: String) -> String for List[String] | The strings with `separator` between them.
+checked_sum() -> Option[Int] for List[Int] | The sum, `None` on overflow.
+take(n: Int) -> List[T] | The first `n` elements, or all.
+skip(n: Int) -> List[T] | All but the first `n` elements.
+slice(lo: Int, hi: Int) -> List[T] | Elements `lo..<hi`; panics when that is not inside the list.
+concat(other: List[T]) -> List[T] | This list followed by `other`.
+chunks(size: Int) -> List[List[T]] | Consecutive groups of `size`, the last maybe shorter.
+windows(size: Int) -> List[List[T]] | Every run of `size` neighbours.
+zip(other: List[U]) -> List[(T, U)] | Pairs of elements at the same position, as many as the shorter list has.
+enumerate() -> List[(Int, T)] | Each element with its position.
+sorted() -> List[T] where T: Ord | A sorted copy; equal elements keep their order.
+sorted_by(key: fn(T) -> U) -> List[T] where U: Ord | A copy sorted by the key of each element.
+reversed() -> List[T] | A copy in the opposite order.
+deduped() -> List[T] where T: Eq | A copy without elements equal to the one before.
+binary_search(x: T) -> Result[Int, Int] where T: Ord | In a sorted list: `Ok` with the position of `x`, or `Err` with where it would go.
+to_set() -> Set[T] where T: Ord | The elements as a set.
+mut push(x: T) -> Unit | Adds `x` at the end.
+mut pop() -> Option[T] | Removes and returns the last element.
+mut insert(index: Int, x: T) -> Unit | Puts `x` at `index`, 0 to the length.
+mut remove(index: Int) -> T | Removes and returns the element at `index`.
+mut append(other: List[T]) -> Unit | Adds all of `other` at the end.
+mut sort() -> Unit where T: Ord | Sorts in place; equal elements keep their order.
+mut sort_by(key: fn(T) -> U) -> Unit where U: Ord | Sorts in place by the key of each element.
+mut reverse() -> Unit | Turns the order around.
+mut dedup() -> Unit where T: Eq | Removes elements equal to the one before.
+compare(other: List[T]) -> Int where T: Ord | -1, 0 or 1, by the elements from the first on.
+hash() -> Int where T: Hash | A hash that is the same in every run and backend.
+field indices: Range | The positions, `0..<len`.
+static empty() -> List[T] | No elements.
+
+== Map[K, V]
+// Keys in order, each with a value; itself a value. Keys need `Ord`. `m[k]` reads a value that
+// must be there and `m[k] = v` stores one.
+//
+// ```
+// var m = Map.from([("b", 2), ("a", 1)])
+// m.insert("c", 3)
+// m.update("a", 0, fn(n) => n + 10)
+// assert m.keys() == ["a", "b", "c"]
+// assert m.get("a") == Some(11)
+// assert m.get_or("z", 0) == 0
+// ```
+len() -> Int | The number of keys.
+is_empty() -> Bool | Whether there are none.
+get(key: K) -> Option[V] | The value of `key`.
+get_or(key: K, other: V) -> V | The value of `key`, or `other`.
+contains_key(key: K) -> Bool | Whether `key` has a value.
+keys() -> List[K] | The keys, in order.
+values() -> List[V] | The values, in the order of their keys.
+entries() -> List[(K, V)] | The pairs, in the order of the keys.
+fold(start: U, f: fn(U, K, V) -> U) -> U | Combines the pairs in key order, beginning with `start`.
+merged(other: Map[K, V]) -> Map[K, V] | A new map with both; where both have a key, `other` wins.
+mut insert(key: K, value: V) -> Unit | Sets the value of `key`.
+mut remove(key: K) -> Option[V] | Removes `key` and returns what it had.
+mut merge(other: Map[K, V]) -> Unit | Adds all of `other`; where both have a key, `other` wins.
+mut update(key: K, start: V, f: fn(V) -> V) -> Unit | Sets `key` to `f` of its value, or of `start` when it has none.
+compare(other: Map[K, V]) -> Int where V: Ord | -1, 0 or 1, by the pairs in key order.
+hash() -> Int where K: Hash, V: Hash | A hash that is the same in every run and backend.
+static empty() -> Map[K, V] | No keys.
+static from(pairs: List[(K, V)]) -> Map[K, V] | From pairs; a later pair wins.
+
+== Set[T]
+// Different values in order; itself a value. Elements need `Ord`.
+//
+// ```
+// var s = Set.from([3, 1, 3])
+// assert s.len() == 2
+// assert s.insert(2)
+// assert s.to_list() == [1, 2, 3]
+// assert s.union(Set.from([4])).contains(4)
+// ```
+len() -> Int | The number of elements.
+is_empty() -> Bool | Whether there are none.
+contains(x: T) -> Bool | Whether `x` is in the set.
+union(other: Set[T]) -> Set[T] | The elements of either.
+intersection(other: Set[T]) -> Set[T] | The elements of both.
+difference(other: Set[T]) -> Set[T] | The elements of this set that `other` lacks.
+is_subset(other: Set[T]) -> Bool | Whether `other` has every element of this set.
+to_list() -> List[T] | The elements, in order.
+mut insert(x: T) -> Bool | Adds `x`; whether it was new.
+mut remove(x: T) -> Bool | Takes `x` out; whether it was there.
+compare(other: Set[T]) -> Int | -1, 0 or 1, by the elements in order.
+hash() -> Int where T: Hash | A hash that is the same in every run and backend.
+static empty() -> Set[T] | No elements.
+static from(elements: List[T]) -> Set[T] | The different values of a list.
+
+== Bytes
+// A sequence of bytes (`Int`s from 0 to 255), itself a value. `b[i]` reads or stores one byte.
+//
+// ```
+// var b = Bytes.from_text("hi")
+// b.push_u16_be(258)
+// assert b.len() == 4
+// assert b.u16_be(2) == Some(258)
+// assert b.slice(0, 2).to_text() == Ok("hi")
+// assert Bytes.from_list([256]).is_err()
+// ```
+len() -> Int | The number of bytes.
+is_empty() -> Bool | Whether there are none.
+get(index: Int) -> Option[Int] | The byte at `index`, `None` outside.
+slice(lo: Int, hi: Int) -> Bytes | A copy of bytes `lo..<hi`; panics when that is not inside.
+take(n: Int) -> Bytes | The first `n` bytes, or all.
+skip(n: Int) -> Bytes | All but the first `n` bytes.
+concat(other: Bytes) -> Bytes | These bytes followed by `other`.
+index_of(part: Bytes) -> Option[Int] | Where `part` first occurs.
+starts_with(prefix: Bytes) -> Bool | Whether the bytes begin with `prefix`.
+ends_with(suffix: Bytes) -> Bool | Whether the bytes end with `suffix`.
+to_list() -> List[Int] | The bytes as `Int`s.
+to_text() -> Result[String, String] | The text, if the bytes are valid UTF-8.
+to_text_lossy() -> String | The text, with U+FFFD for what is not UTF-8.
+u16_le(at: Int) -> Option[Int] | The unsigned 16-bit number at `at`, low byte first.
+u16_be(at: Int) -> Option[Int] | The unsigned 16-bit number at `at`, high byte first.
+u32_le(at: Int) -> Option[Int] | The unsigned 32-bit number at `at`, low byte first.
+u32_be(at: Int) -> Option[Int] | The unsigned 32-bit number at `at`, high byte first.
+i64_le(at: Int) -> Option[Int] | The signed 64-bit number at `at`, low byte first.
+i64_be(at: Int) -> Option[Int] | The signed 64-bit number at `at`, high byte first.
+mut push(byte: Int) -> Unit | Adds a byte at the end.
+mut append(other: Bytes) -> Unit | Adds all of `other` at the end.
+mut push_u16_le(value: Int) -> Unit | Appends an unsigned 16-bit number, low byte first.
+mut push_u16_be(value: Int) -> Unit | Appends an unsigned 16-bit number, high byte first.
+mut push_u32_le(value: Int) -> Unit | Appends an unsigned 32-bit number, low byte first.
+mut push_u32_be(value: Int) -> Unit | Appends an unsigned 32-bit number, high byte first.
+mut push_i64_le(value: Int) -> Unit | Appends a signed 64-bit number, low byte first.
+mut push_i64_be(value: Int) -> Unit | Appends a signed 64-bit number, high byte first.
+compare(other: Bytes) -> Int | -1, 0 or 1, by the unsigned bytes from the first on.
+hash() -> Int | A hash that is the same in every run and backend.
+static empty() -> Bytes | No bytes.
+static zeros(n: Int) -> Bytes | `n` zero bytes; panics when negative.
+static from_list(values: List[Int]) -> Result[Bytes, String] | From numbers; `Err` names the first outside 0 to 255.
+static from_text(text: String) -> Bytes | The UTF-8 bytes of a text.
+
+== Range
+// The integers from a start up to an end, written `lo..<hi`.
+//
+// ```
+// let r = 2..<5
+// assert r.len() == 3
+// assert r.contains(4)
+// assert r.to_list() == [2, 3, 4]
+// ```
+len() -> Int | How many integers it holds.
+contains(n: Int) -> Bool | Whether `n` is one of them.
+to_list() -> List[Int] | The integers as a list.
+
+== Option[T]
+// A value that may be missing: `Some(value)` or `None`.
+//
+// ```
+// let x: Option[Int] = Some(2)
+// assert x.map(fn(n) => n + 1) == Some(3)
+// assert x.and_then(fn(n) => if n > 5 { Some(n) } else { None }).is_none()
+// assert x.or(0) == 2
+// assert x.ok_or("missing") == Ok(2)
+// ```
+is_some() -> Bool | Whether there is a value.
+is_none() -> Bool | Whether there is none.
+map(f: fn(T) -> U) -> Option[U] | `f` of the value, if there is one.
+and_then(f: fn(T) -> Option[U]) -> Option[U] | What `f` gives for the value, `None` without one.
+or(other: T) -> T | The value, or `other` without one.
+ok_or(error: E) -> Result[T, E] | `Ok` of the value, or `Err` of `error`.
+
+== Result[T, E]
+// The outcome of something that can fail: `Ok(value)` or `Err(error)`. `?` returns the error from
+// the function at once.
+//
+// ```
+// let r: Result[Int, String] = Ok(2)
+// assert r.map(fn(n) => n * 3) == Ok(6)
+// assert r.map_err(fn(e) => e.len()) == Ok(2)
+// assert r.or(0) == 2
+// assert r.ok() == Some(2)
+// ```
+is_ok() -> Bool | Whether it succeeded.
+is_err() -> Bool | Whether it failed.
+map(f: fn(T) -> U) -> Result[U, E] | `f` of the value; an error stays.
+map_err(f: fn(E) -> U) -> Result[T, U] | `f` of the error; a value stays.
+and_then(f: fn(T) -> Result[U, E]) -> Result[U, E] | What `f` gives for the value; an error stays.
+or(other: T) -> T | The value, or `other` after an error.
+ok() -> Option[T] | The value, `None` after an error.
+
+== Duration
+import std.time.{Duration}
+// A length of time in whole milliseconds, written `5.seconds`, `200.millis` or `2.minutes`.
+//
+// ```
+// let d = 1.seconds.add(500.millis)
+// assert d.to_millis() == 1500
+// assert d.sub(1.seconds) == 500.millis
+// ```
+to_millis() -> Int | In milliseconds.
+add(other: Duration) -> Duration | The sum; panics on overflow.
+sub(other: Duration) -> Duration | The difference.
+compare(other: Duration) -> Int | -1, 0 or 1 as this is shorter, equal or longer.
+hash() -> Int | A hash that is the same in every run and backend.
+
+== Scope
+import std.concurrent.{Scope, Task}
+// The tasks of one `scope(deadline: d) { s => ... }` block, which ends when all of them have
+// ([docs/parallel.md](https://github.com/xmonader/mizan/blob/main/docs/parallel.md)).
+//
+// ```
+// let total = scope(deadline: 5.seconds) { s =>
+//   let t = s.spawn(fn() => 20 + 1)
+//   let parts = s.par_map([1, 2], fn(x) => x * 2)
+//   t.join() + parts.sum()
+// }
+// assert total == 27
+// ```
+spawn(f: fn() -> T) -> Task[T] | Starts `f` as a task; a panic in it ends the scope.
+spawn_isolated(f: fn() -> T) -> Task[Result[T, TaskPanic]] | Starts a task whose panic stays in it and becomes the `Err` of `join`.
+map(items: List[T], f: fn(T) -> U) -> List[U] | Runs `f` on each item in a task of its own; the results in order. With an `f` that returns a `Result`, one `Result` of the list.
+par_map(items: List[T], f: fn(T) -> U) -> List[U] | Runs a pure `f` on several threads; the results in order.
+start(actor: Counter) -> Counter | Starts a new actor, `s.start(Counter())`, and returns the handle to `send` to and `ask`.
+cancel() -> Unit | Cancels the tasks that have not finished.
+
+== Task[T]
+import std.concurrent.{Task}
+// A running task, from `s.spawn`.
+//
+// ```
+// let n = scope(deadline: 5.seconds) { s =>
+//   let t = s.spawn(fn() => 6 * 7)
+//   t.join()
+// }
+// assert n == 42
+// ```
+join() -> T | Waits for the task and returns its result.
+
+== Sender[T]
+// The sending end of a channel, from `let (tx, rx) = channel[Int](capacity: 4)`.
+//
+// ```
+// let got = scope(deadline: 5.seconds) { s =>
+//   let (tx, rx) = channel[Int](capacity: 1)
+//   let _ = s.spawn(fn() => {
+//     tx.send(7)
+//     tx.close()
+//   })
+//   rx.recv()
+// }
+// assert got == Some(7)
+// ```
+send(value: T) -> Unit | Sends a value, waiting while the channel is full.
+try_send(value: T) -> Result[Unit, Full] | Sends without waiting; `Err` when the channel is full.
+close() -> Unit | Says that nothing more will be sent.
+
+== Receiver[T]
+// The receiving end of a channel.
+//
+// ```
+// let got = scope(deadline: 5.seconds) { s =>
+//   let (tx, rx) = channel[String](capacity: 1)
+//   tx.send("hello")
+//   rx.recv()
+// }
+// assert got == Some("hello")
+// ```
+recv() -> Option[T] | The next value, waiting for one; `None` once the channel is closed and empty.
+
+== Out
+import std.io.{Out, IoError}
+// Standard output (`sys.out`) or standard error (`sys.err`).
+//
+// ```
+// import std.io.{Out, IoError}
+// fn greet(out: Out, name: String) -> Result[Unit, IoError] {
+//   out.print_line("hello ${name}")
+//   out.flush()
+// }
+// ```
+print_line(text: String) -> Unit | Writes the text and a new line.
+print(text: String) -> Unit | Writes the text.
+write_bytes(data: Bytes) -> Unit | Writes the bytes as they are.
+flush() -> Result[Unit, IoError] | Writes what is buffered and returns the first failure since the last `flush`.
+is_terminal() -> Bool | Whether the output is a terminal.
+
+== In
+import std.io.{In, IoError}
+// Standard input (`sys.stdin`).
+//
+// ```
+// import std.io.{In, IoError}
+// fn first_line(input: In) -> Result[Option[String], IoError] = input.read_line()
+// ```
+read_line() -> Result[Option[String], IoError] | The next line without its end; `None` at the end of the input.
+read_text() -> Result[String, IoError] | All that is left, as text.
+read_bytes() -> Result[Bytes, IoError] | All that is left.
+
+== System
+// What the operating system grants a program: the argument of `main`, and the only source of real
+// capabilities.
+//
+// ```
+// fn run(sys: System) {
+//   sys.out.print_line("${sys.args.len()} argument(s)")
+// }
+// ```
+field out: Out | Standard output.
+field err: Out | Standard error.
+field stdin: In | Standard input.
+field args: Args | The command-line arguments.
+field fs: Fs | The file system.
+field env: Env | The environment variables.
+field process: Process | Running programs and exiting.
+field signals: Signals | Requests to stop.
+field clock: Clock | The time.
+field rng: Rng | A fast generator, not for secrets.
+field random: SecureRandom | The system's secure generator.
+field net: Net | The network.
+field foreign: Foreign | The right to call C functions.
+
+== Args
+import std.cli.{Args}
+// The command-line arguments of the program (`sys.args`). `std.cli` parses them by a description.
+//
+// ```
+// let args = Args.from(["--name=Ada", "in.txt"])
+// assert args.flag("name") == Some("Ada")
+// assert args.positional() == ["in.txt"]
+// assert args.len() == 2
+// ```
+len() -> Int | The number of arguments.
+all() -> List[String] | Every argument, as given.
+flag(name: String) -> Option[String] | The value of the flag `--name`.
+positional() -> List[String] | The arguments that are not flags.
+static from(arguments: List[String]) -> Args | Arguments made from a list, for tests.
+
+== Fs
+import std.fs.{FsError, FileInfo}
+import std.time.{Instant}
+import std.path.{Path}
+// The file system, or the part of it below a root: `sys.fs`, or `Fs.fake()` in memory.
+//
+// ```
+// import std.path.{Path}
+// let fs = Fs.fake()
+// assert fs.write_text(Path("notes.txt"), "one").is_ok()
+// assert fs.append_text(Path("notes.txt"), "two").is_ok()
+// assert fs.read_text(Path("notes.txt")).or("") == "onetwo"
+// assert fs.exists(Path("notes.txt"))
+// ```
+read_text(path: Path) -> Result[String, FsError] | The contents of a file, which must be UTF-8.
+read_bytes(path: Path) -> Result[Bytes, FsError] | The contents of a file.
+exists(path: Path) -> Bool | Whether there is a file or directory at the path.
+list_dir(path: Path) -> Result[List[String], FsError] | The names in a directory, sorted.
+metadata(path: Path) -> Result[FileInfo, FsError] | Size and kind.
+modified(path: Path) -> Result[Instant, FsError] | When the contents last changed.
+permissions(path: Path) -> Result[Int, FsError] | The Unix mode.
+under(root: Path) -> Fs | The same capability, confined to a directory.
+read_only() -> FsRead | The same files, without the right to change them.
+write_text(path: Path, text: String) -> Result[Unit, FsError] | Replaces the contents of a file, creating it.
+append_text(path: Path, text: String) -> Result[Unit, FsError] | Adds to the end of a file, creating it.
+write_bytes(path: Path, data: Bytes) -> Result[Unit, FsError] | Replaces the contents of a file, creating it.
+append_bytes(path: Path, data: Bytes) -> Result[Unit, FsError] | Adds to the end of a file, creating it.
+create_dir(path: Path) -> Result[Unit, FsError] | Makes one directory.
+create_dir_all(path: Path) -> Result[Unit, FsError] | Makes a directory and its missing parents.
+remove_file(path: Path) -> Result[Unit, FsError] | Deletes a file.
+remove_dir(path: Path) -> Result[Unit, FsError] | Deletes an empty directory.
+remove_dir_all(path: Path) -> Result[Unit, FsError] | Deletes a directory and all in it, without following links.
+rename(from: Path, to: Path) -> Result[Unit, FsError] | Moves a file or directory.
+set_permissions(path: Path, mode: Int) -> Result[Unit, FsError] | Sets the Unix mode.
+sync_dir(path: Path) -> Result[Unit, FsError] | Makes the entries of a directory durable.
+crash() -> Unit | On a fake: forgets what was not synced, as a power failure would.
+static fake() -> Fs | An empty file system in memory, for tests.
+
+== FsRead
+import std.fs.{FsError, FileInfo}
+import std.time.{Instant}
+import std.path.{Path}
+// A file system that can only be read: `sys.fs.read_only()`.
+//
+// ```
+// import std.path.{Path}
+// let fs = Fs.fake().read_only()
+// assert not fs.exists(Path("a.txt"))
+// ```
+read_text(path: Path) -> Result[String, FsError] | The contents of a file, which must be UTF-8.
+read_bytes(path: Path) -> Result[Bytes, FsError] | The contents of a file.
+exists(path: Path) -> Bool | Whether there is a file or directory at the path.
+list_dir(path: Path) -> Result[List[String], FsError] | The names in a directory, sorted.
+metadata(path: Path) -> Result[FileInfo, FsError] | Size and kind.
+modified(path: Path) -> Result[Instant, FsError] | When the contents last changed.
+permissions(path: Path) -> Result[Int, FsError] | The Unix mode.
+under(root: Path) -> FsRead | The same capability, confined to a directory.
+
+== Clock
+import std.time.{Clock, Duration, Instant}
+// The time: `sys.clock`, or `Clock.fake(ms)`, which moves only when told to.
+//
+// ```
+// let clock = Clock.fake(1000)
+// clock.sleep(2.seconds)
+// assert clock.now().unix_millis == 3000
+// ```
+now() -> Instant | The current time.
+ticks() -> Duration | A monotonic count, for measuring how long something takes.
+sleep(d: Duration) -> Unit | Waits, while other tasks run.
+advance(d: Duration) -> Unit | Moves a fake clock forward.
+yield_now() -> Unit | Lets other tasks run.
+static fake(unix_millis: Int) -> Clock | A clock for tests, at that time.
+
+== Rng
+import std.rand.{Rng}
+// A fast pseudo-random generator: `sys.rng`, or `Rng.seeded(n)`. Predictable, so not for secrets.
+//
+// ```
+// let rng = Rng.seeded(7)
+// let n = rng.int_in(1, 6)
+// assert n >= 1 and n <= 6
+// assert rng.shuffled([1, 2, 3]).sorted() == [1, 2, 3]
+// ```
+int_in(lo: Int, hi: Int) -> Int | A number from `lo` to `hi`, both included, each as likely.
+float() -> Float64 | A number from 0 up to, but not, 1.
+next_u32() -> Int | The next 32 bits.
+shuffled(items: List[T]) -> List[T] | The items in random order.
+choice(items: List[T]) -> Option[T] | One of the items; `None` when there are none.
+static seeded(seed: Int) -> Rng | The same draws for the same seed.
+
+== SecureRandom
+import std.rand.{SecureRandom}
+// Random numbers nobody can guess, from the operating system: `sys.random`.
+//
+// ```
+// let random = SecureRandom.fake(1)
+// assert random.bytes(16).len() == 16
+// assert random.token_hex(8).len() == 16
+// ```
+bytes(n: Int) -> Bytes | `n` random bytes.
+int_in(lo: Int, hi: Int) -> Int | A number from `lo` to `hi`, both included, each as likely.
+token_hex(n: Int) -> String | `n` random bytes written as `2n` hex digits.
+static fake(seed: Int) -> SecureRandom | A predictable one, for tests only.
+
+== Env
+import std.env.{Env}
+// The environment variables: `sys.env`, or `Env.fake(pairs)`.
+//
+// ```
+// let env = Env.fake([("HOME", "/home/ada")])
+// assert env.get("HOME") == Some("/home/ada")
+// assert env.get("SHELL") == None
+// ```
+get(name: String) -> Option[String] | The value of a variable.
+vars() -> List[(String, String)] | Every variable, sorted by name.
+static fake(pairs: List[(String, String)]) -> Env | These variables and no others.
+
+== Process
+import std.process.{Process, ProcessOutput}
+import std.io.{IoError}
+// Running other programs and ending this one: `sys.process`.
+//
+// ```
+// import std.process.{Process, ProcessOutput}
+// import std.io.{IoError}
+// fn version(process: Process) -> Result[ProcessOutput, IoError] = process.run("git", ["--version"])
+// ```
+run(program: String, arguments: List[String]) -> Result[ProcessOutput, IoError] | Runs a program without a shell and waits for its status and output.
+exit(status: Int) -> Unit | Ends the program with this status.
+
+== Signals
+import std.process.{Signals}
+// Whether the program was asked to stop, with Ctrl-C or SIGTERM: `sys.signals`.
+//
+// ```
+// let signals = Signals.fake()
+// signals.raise()
+// assert signals.requested()
+// ```
+watch() -> Unit | Catches the signals from now on, so that the first does not end the program.
+requested() -> Bool | Whether a request has arrived.
+wait(timeout: Duration) -> Bool | Waits for a request at most that long, and returns `requested()`.
+raise() -> Unit | On a fake: makes a request.
+static fake() -> Signals | Receives nothing from the system, for tests.
+
+== Net
+import std.net.{Net, NetError, TcpStream, TcpListener, UdpSocket}
+import std.tls.{TlsStream, TlsListener, TlsError, TlsClientConfig, TlsServerConfig}
+import std.path.{Path}
+// The network: `sys.net`, or `Net.fake()` in memory
+// ([docs/net.md](https://github.com/xmonader/mizan/blob/main/docs/net.md)).
+//
+// ```
+// let net = Net.fake().only("localhost")
+// let denied = net.connect("example.com:80")
+// assert denied.is_err()
+// ```
+connect(address: String) -> Result[TcpStream, NetError] | Opens a TCP connection to `host:port`.
+connect_timeout(address: String, limit: Duration) -> Result[TcpStream, NetError] | As `connect`, giving up after `limit`.
+listen(address: String) -> Result[TcpListener, NetError] | Waits for TCP connections on `host:port`; port 0 picks one.
+listen_backlog(address: String, backlog: Int) -> Result[TcpListener, NetError] | As `listen`, with that many connections waiting at most.
+udp(address: String) -> Result[UdpSocket, NetError] | A UDP socket bound to `host:port`.
+connect_unix(path: Path) -> Result[TcpStream, NetError] | Connects to a Unix domain socket.
+listen_unix(path: Path) -> Result[TcpListener, NetError] | Listens on a Unix domain socket.
+tls_connect(address: String) -> Result[TlsStream, TlsError] | A TLS connection, checked against the system's certificates.
+tls_connect_with(address: String, config: TlsClientConfig) -> Result[TlsStream, TlsError] | A TLS connection with these settings.
+tls_upgrade(stream: TcpStream, name: String, config: TlsClientConfig) -> Result[TlsStream, TlsError] | Starts TLS as a client on an open connection, as STARTTLS does.
+tls_listen(address: String, config: TlsServerConfig) -> Result[TlsListener, TlsError] | Waits for TLS connections.
+only(host: String) -> Net | The same capability, for one host.
+only_port(port: Int) -> Net | The same capability, for one port.
+under(directory: Path) -> Net | The same capability, with Unix sockets confined to a directory.
+monotonic() -> Duration | A monotonic count, for time limits.
+static fake() -> Net | A network in memory, for tests.
+
+== TcpListener
+import std.net.{TcpListener, TcpStream, NetError}
+// A port that waits for TCP connections, from `net.listen`.
+//
+// ```
+// let listener = match Net.fake().listen("localhost:0") {
+//   Ok(l) => l
+//   Err(e) => panic(e.message())
+// }
+// assert listener.port() > 0
+// listener.close()
+// ```
+accept() -> Result[TcpStream, NetError] | The next connection, waiting for one.
+port() -> Int | The port it listens on.
+local_addr() -> String | Its own address.
+set_timeout(limit: Duration) -> Unit | Limits each later operation.
+clear_timeout() -> Unit | Removes that limit.
+set_deadline(after: Duration) -> Unit | Makes everything on it fail once that much time has passed.
+clear_deadline() -> Unit | Removes the deadline.
+time_left() -> Option[Duration] | What is left before the deadline, if there is one.
+close() -> Unit | Closes it.
+
+== TcpStream
+import std.net.{TcpStream, NetError}
+// One TCP (or Unix socket) connection.
+//
+// ```
+// import std.net.{TcpStream, NetError}
+// fn hello(stream: TcpStream) -> Result[Option[String], NetError] {
+//   stream.write_text("hello\n")?
+//   stream.read_line()
+// }
+// ```
+read(max: Int) -> Result[Bytes, NetError] | What has arrived, at most `max` bytes; empty at the end.
+read_exact(n: Int) -> Result[Bytes, NetError] | Exactly `n` bytes.
+read_line() -> Result[Option[String], NetError] | The next line; `None` at the end.
+read_line_max(max: Int) -> Result[Option[String], NetError] | The next line, at most `max` bytes long.
+read_rest(max: Int) -> Result[Bytes, NetError] | All until the other side closes, at most `max` bytes.
+write(data: Bytes) -> Result[Unit, NetError] | Sends all the bytes.
+write_text(text: String) -> Result[Unit, NetError] | Sends the text.
+shutdown() -> Unit | Says that nothing more will be written.
+peer_addr() -> String | The address of the other side.
+local_addr() -> String | Its own address.
+set_timeout(limit: Duration) -> Unit | Limits each later operation.
+clear_timeout() -> Unit | Removes that limit.
+set_deadline(after: Duration) -> Unit | Makes everything on it fail once that much time has passed.
+clear_deadline() -> Unit | Removes the deadline.
+time_left() -> Option[Duration] | What is left before the deadline, if there is one.
+close() -> Unit | Closes it.
+
+== UdpSocket
+import std.net.{UdpSocket, NetError, Datagram}
+// A UDP socket, from `net.udp`.
+//
+// ```
+// import std.net.{UdpSocket, NetError}
+// fn ping(socket: UdpSocket) -> Result[Int, NetError] = socket.send_text_to("ping", "localhost:9")
+// ```
+send_to(data: Bytes, address: String) -> Result[Int, NetError] | Sends one datagram; the number of bytes sent.
+send_text_to(text: String, address: String) -> Result[Int, NetError] | Sends text as one datagram.
+recv_from(max: Int) -> Result[Datagram, NetError] | The next datagram, at most `max` bytes of it.
+port() -> Int | The port it is bound to.
+local_addr() -> String | Its own address.
+set_timeout(limit: Duration) -> Unit | Limits each later operation.
+clear_timeout() -> Unit | Removes that limit.
+set_deadline(after: Duration) -> Unit | Makes everything on it fail once that much time has passed.
+clear_deadline() -> Unit | Removes the deadline.
+time_left() -> Option[Duration] | What is left before the deadline, if there is one.
+close() -> Unit | Closes it.
+
+== TlsStream
+import std.tls.{TlsStream}
+import std.net.{NetError}
+// One encrypted connection ([docs/tls.md](https://github.com/xmonader/mizan/blob/main/docs/tls.md)).
+//
+// ```
+// import std.tls.{TlsStream}
+// fn describe(stream: TlsStream) -> String = "${stream.version()} ${stream.cipher_suite()}"
+// ```
+read(max: Int) -> Result[Bytes, NetError] | What has arrived, at most `max` bytes; empty at the end.
+read_exact(n: Int) -> Result[Bytes, NetError] | Exactly `n` bytes.
+read_line() -> Result[Option[String], NetError] | The next line; `None` at the end.
+read_line_max(max: Int) -> Result[Option[String], NetError] | The next line, at most `max` bytes long.
+read_rest(max: Int) -> Result[Bytes, NetError] | All until the other side closes, at most `max` bytes.
+write(data: Bytes) -> Result[Unit, NetError] | Sends all the bytes.
+write_text(text: String) -> Result[Unit, NetError] | Sends the text.
+shutdown() -> Unit | Says that nothing more will be written.
+alpn() -> Option[String] | The protocol both sides agreed on.
+server_name() -> Option[String] | The host name the client asked for.
+version() -> String | The TLS version.
+cipher_suite() -> String | The cipher suite.
+peer_addr() -> String | The address of the other side.
+local_addr() -> String | Its own address.
+set_timeout(limit: Duration) -> Unit | Limits each later operation.
+clear_timeout() -> Unit | Removes that limit.
+set_deadline(after: Duration) -> Unit | Makes everything on it fail once that much time has passed.
+clear_deadline() -> Unit | Removes the deadline.
+time_left() -> Option[Duration] | What is left before the deadline, if there is one.
+close() -> Unit | Closes it.
+
+== TlsListener
+import std.tls.{TlsListener, TlsStream, TlsError}
+import std.net.{TcpStream, NetError}
+// A port that waits for TLS connections, from `net.tls_listen`.
+//
+// ```
+// import std.tls.{TlsListener}
+// fn port_of(listener: TlsListener) -> Int = listener.port()
+// ```
+accept() -> Result[TlsStream, TlsError] | The next connection, after its handshake.
+accept_tcp() -> Result[TcpStream, NetError] | The next connection before the handshake, to finish in a task with `upgrade`.
+upgrade(stream: TcpStream) -> Result[TlsStream, TlsError] | Does the handshake on a connection from `accept_tcp`.
+port() -> Int | The port it listens on.
+local_addr() -> String | Its own address.
+set_timeout(limit: Duration) -> Unit | Limits each later operation.
+clear_timeout() -> Unit | Removes that limit.
+set_deadline(after: Duration) -> Unit | Makes everything on it fail once that much time has passed.
+clear_deadline() -> Unit | Removes the deadline.
+time_left() -> Option[Duration] | What is left before the deadline, if there is one.
+close() -> Unit | Closes it.
+
+== Ptr[T]
+// A raw pointer of the C interface, only for trusted modules
+// ([docs/ffi.md](https://github.com/xmonader/mizan/blob/main/docs/ffi.md)).
+is_null() -> Bool | Whether it is the null pointer.
+trusted copy_bytes(n: Int) -> Bytes | Copies `n` bytes from the pointer; only inside a `trusted` module.
+trusted copy_cstr() -> Bytes | Copies up to the first zero byte; only inside a `trusted` module.
+static null() -> Ptr[T] | The null pointer.

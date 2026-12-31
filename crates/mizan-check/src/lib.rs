@@ -2,6 +2,7 @@
 //! refinement literal checks, purity of contracts, and actor rules. It runs before any code
 //! executes and attaches resolution information (`Annotations`) for the interpreter.
 mod check;
+pub mod builtins;
 mod affine;
 mod exclusive;
 mod hints;

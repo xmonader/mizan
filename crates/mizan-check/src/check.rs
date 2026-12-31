@@ -3570,7 +3570,7 @@ impl<'a> Ck<'a> {
             "Int" => None,
             _ => Some(IntKind::from_name(tn)?),
         };
-        if self.cx.generics.iter().any(|(g, _)| g == tn) {
+        if self.cx.generics.iter().any(|(g, _)| g == tn) || !crate::builtins::has_static(tn, name) {
             return None;
         }
         let target = to.map_or(Ty::Int, Ty::Sized);
@@ -3710,7 +3710,7 @@ impl<'a> Ck<'a> {
                 return Ty::Error;
             }
             Ty::Named(n, _) if n == "System" => {
-                let t = match name {
+                let t = match Some(name).filter(|n| crate::builtins::has_field("System", n)).unwrap_or_default() {
                     "out" | "err" => Ty::named("Out"),
                     "fs" => Ty::named("Fs"),
                     "args" => Ty::named("Args"),
@@ -3761,11 +3761,11 @@ impl<'a> Ck<'a> {
                     return t.clone();
                 }
             }
-            Ty::List(_) if name == "indices" => {
+            Ty::List(_) if crate::builtins::has_field("List", name) => {
                 self.ann.res.insert(e.id, Res::Builtin("indices".into()));
                 return Ty::Range;
             }
-            Ty::Int if matches!(name, "seconds" | "millis" | "minutes") => {
+            Ty::Int if crate::builtins::has_field("Int", name) => {
                 self.ann.res.insert(e.id, Res::Builtin(name.to_string()));
                 return Ty::Duration;
             }
@@ -3784,6 +3784,12 @@ impl<'a> Ck<'a> {
 
     fn builtin_method(&mut self, e: &'a Expr, rt: &Ty, recv: &'a Expr, name: &str, args: &'a [Arg]) -> Option<Ty> {
         use Ty::*;
+        // `builtins.txt` lists every method; the primitives of the library's own modules are
+        // not part of it.
+        let internal = [self.core_file, self.crypto_file, self.file_file].contains(&Some(e.span.file));
+        if !internal && !crate::builtins::has_method(rt, name) {
+            return None;
+        }
         let f = |ps: Vec<Ty>, r: Ty| Ty::Fn(ps, Box::new(r));
         let mut mutating = false;
         let mut res_name = name.to_string();

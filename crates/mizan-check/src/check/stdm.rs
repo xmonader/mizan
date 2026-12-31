@@ -375,7 +375,7 @@ impl<'a> Ck<'a> {
 
     /// Static functions of built-in types: `Float64.parse`, `Set.empty`, `Clock.fake`, ...
     pub(super) fn std_static(&mut self, e: &'a Expr, tn: &str, name: &str, args: &'a [Arg], exp: Option<&Ty>) -> Option<Ty> {
-        if self.types.contains_key(tn) {
+        if self.types.contains_key(tn) || !crate::builtins::has_static(tn, name) {
             return None;
         }
         let set = |t: Ty| Ty::Named("Set".into(), vec![t]);
