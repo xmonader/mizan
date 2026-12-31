@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- `mizan fmt` keeps a comment between the elements of a list or tuple, the arguments of a call, parameters,
+  `with` updates and `|>` stages where it was written; such a list has one element per line.
 - Two `inout` places of one call may be different fields of one variable: `swap(inout p.a, b: inout p.b)`,
   `self.log.add(inout self.next)`. Invariants are checked when both are written, also by the prover.
 - `import std.url.{Url as WebUrl}` gives an imported type, trait, function, constant, macro or variant

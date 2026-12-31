@@ -342,7 +342,8 @@ a match or select arm, a lambda, law or quantifier body when it fits; function, 
 always broken.
 
 Comments are kept: a comment after code on the same line stays there; any other comment goes on its own line
-before the nearest following statement, item, member, arm or contract clause. An or-pattern that does not
+before the nearest following statement, item, member, arm, contract clause, argument, element, parameter or
+`|>` stage. A comment between elements, arguments or parameters breaks the list one item per line. An or-pattern that does not
 fit has one alternative per line. Integer and string literals are printed as written; a `"""` text moves with its
 closing `"""`, so its value stays the same. `cargo test` checks, over every `.mz` file in `tests/` and `examples/`, that
 formatting is idempotent, leaves the syntax tree unchanged (spans and node ids aside) and keeps every comment, and

@@ -13,8 +13,9 @@
 //!   lambda or quantifier body and fits; function, loop, scope and test bodies are always broken.
 //!
 //! Comments are preserved. A comment on the same line after a construct stays there; any other
-//! comment is printed on its own line before the nearest following statement, item, member, arm or
-//! contract clause (or before the closing brace of its block).
+//! comment is printed on its own line before the nearest following statement, item, member, arm,
+//! contract clause, argument, element, parameter or `|>` stage (or before the closing brace or
+//! bracket). A comment between arguments, elements or parameters puts each on its own line.
 //!
 //! Formatting never changes the program: [`fingerprint`] of the formatted output equals that of
 //! the input. String literals are printed exactly as written.
@@ -302,10 +303,59 @@ impl Fmt<'_> {
         self.cs.iter().enumerate().any(|(i, c)| !self.used[i] && c.start >= s && c.start < e)
     }
 
+    /// Is there a comment in `at` that stands between the `parts`, not inside one of them?
+    fn between(&self, at: (usize, usize), parts: &[(usize, usize)]) -> bool {
+        self.cs.iter().enumerate().any(|(i, c)| !self.used[i] && c.start >= at.0 && c.start < at.1 && !parts.iter().any(|p| c.start >= p.0 && c.start < p.1))
+    }
+
+    /// The comments from `lo` to `hi`, each on its own line.
+    fn comment_lines(&mut self, lo: usize, hi: usize) -> String {
+        let mut s = String::new();
+        for i in 0..self.cs.len() {
+            if !self.used[i] && self.cs[i].start >= lo && self.cs[i].start < hi {
+                self.used[i] = true;
+                s += &format!("{}{}\n", self.pad(), self.cs[i].text);
+            }
+        }
+        s
+    }
+
+    /// The items of a list, call or parameter list between `open` and `close`, one per line, with
+    /// the comments of `at`, its source range, where they were written.
+    fn one_per_line(&mut self, open: &str, close: &str, at: (usize, usize), parts: &[(usize, usize)], item: &mut dyn FnMut(&mut Self, usize) -> String) -> String {
+        let first = parts.first().map_or(at.1, |p| p.0);
+        let mut s = format!("{open}{}\n", self.trailing_in(at.0, first));
+        self.ind += 2;
+        for (i, p) in parts.iter().enumerate() {
+            s += &self.comment_lines(at.0, p.0);
+            let v = item(self, i);
+            // Comments inside the item that have no place in it.
+            s += &self.comment_lines(at.0, p.1);
+            s += &format!("{}{v},{}\n", self.pad(), self.trailing_in(p.1, at.1));
+        }
+        s += &self.comment_lines(at.0, at.1);
+        self.ind -= 2;
+        s + &self.pad() + close
+    }
+
+    /// The first `c` of the source from `pos` on that is not in a comment.
+    fn find(&self, pos: usize, c: char) -> usize {
+        let code = |i: &usize| !self.cs.iter().any(|k| *i >= k.start && *i < k.start + k.text.len());
+        self.src[pos..].match_indices(c).map(|(i, _)| pos + i).find(code).unwrap_or(self.src.len())
+    }
+
     fn trailing(&mut self, end: usize) -> String {
+        self.trailing_in(end, usize::MAX)
+    }
+
+    /// The comment on the line of `end` that starts before `hi`.
+    fn trailing_in(&mut self, end: usize, hi: usize) -> String {
         for i in 0..self.cs.len() {
             if self.used[i] || self.cs[i].start < end {
                 continue;
+            }
+            if self.cs[i].start >= hi {
+                return String::new();
             }
             let gap = &self.src[end.min(self.src.len())..self.cs[i].start];
             if gap.contains('\n') {
@@ -409,7 +459,7 @@ impl Fmt<'_> {
             M::Handler(f) => self.fn_decl(f, "on "),
             M::Text(t) => t.clone(),
             M::Law(l) => {
-                let ps = self.params(&l.params, col);
+                let ps = self.params(&l.params, col, l.span.start as usize);
                 let b = self.block_of(&l.body, col + l.name.len() + width(&ps) + 5, true);
                 format!("law {}{ps} {b}", l.name)
             }
@@ -537,20 +587,25 @@ impl Fmt<'_> {
         s + &d
     }
 
-    fn params(&mut self, ps: &[Param], col: usize) -> String {
+    /// `from`: a place in the source before the parameters.
+    fn params(&mut self, ps: &[Param], col: usize, from: usize) -> String {
+        // `p.span` is the name.
+        let end = |p: &Param| p.default.as_ref().map(|d| d.span).or(p.ty.as_ref().map(|t| t.span)).unwrap_or(p.span).end.max(p.span.end) as usize;
+        let parts: Vec<(usize, usize)> = ps.iter().map(|p| (p.span.start as usize, end(p))).collect();
+        let (Some(first), Some(last)) = (parts.first(), parts.last()) else { return "()".into() };
+        let at = (from.min(first.0), self.find(last.1, ')'));
+        let comments = self.between(at, &parts);
+        if self.flat && comments {
+            return "(\n)".into();
+        }
+        let saved = std::mem::replace(&mut self.flat, true);
         let items: Vec<String> = ps.iter().map(|p| self.param(p, col)).collect();
+        self.flat = saved;
         let flat = format!("({})", items.join(", "));
-        if self.flat || self.fits(col, &flat) || items.is_empty() {
+        if self.flat || !comments && self.fits(col, &flat) {
             return flat;
         }
-        self.ind += 2;
-        let inner = self.pad();
-        let mut s = "(\n".to_string();
-        for p in ps {
-            s += &format!("{inner}{},\n", self.param(p, inner.len()));
-        }
-        self.ind -= 2;
-        s + &self.pad() + ")"
+        self.one_per_line("(", ")", at, &parts, &mut |f, i| f.param(&ps[i], f.ind))
     }
 
     fn fn_decl(&mut self, f: &FnDecl, kw: &str) -> String {
@@ -584,7 +639,7 @@ impl Fmt<'_> {
         }
         head += &f.name;
         head += &self.generics(&f.generics);
-        let ps = self.params(&f.params, col + width(&head));
+        let ps = self.params(&f.params, col + width(&head), f.span.start as usize);
         head += &ps;
         if let (Some(r), false) = (&f.ret, f.kind == FnKind::Lemma) {
             head += &format!(" -> {}", self.ty(r));
@@ -930,12 +985,24 @@ impl Fmt<'_> {
     }
 
     /// `items` rendered as `open a, b close`, or one per line when that does not fit.
-    fn list(&mut self, prefix: &str, open: &str, close: &str, items: &[(String, &Expr, bool)], col: usize, one_tuple: bool) -> String {
+    /// `at`: the source from the opening bracket (or just before it) to the closing one.
+    #[allow(clippy::too_many_arguments)]
+    fn list(&mut self, prefix: &str, open: &str, close: &str, items: &[(String, &Expr)], col: usize, one_tuple: bool, at: (usize, usize)) -> String {
+        let parts: Vec<(usize, usize)> = items.iter().map(|(_, x)| (x.span.start as usize, x.span.end as usize)).collect();
+        if self.between(at, &parts) {
+            if self.flat {
+                return format!("{prefix}{open}\n{close}");
+            }
+            return self.one_per_line(&format!("{prefix}{open}"), close, at, &parts, &mut |f, i| {
+                let (lbl, x) = &items[i];
+                format!("{lbl}{}", f.expr(x, f.ind + lbl.len(), 0))
+            });
+        }
         let saved = self.flat;
         self.flat = true;
         let mut flat_items = Vec::new();
         let mut c = col + prefix.chars().count() + open.len();
-        for (lbl, x, _) in items {
+        for (lbl, x) in items {
             let s = format!("{lbl}{}", self.expr(x, c + lbl.len(), 0));
             c += s.chars().count() + 2;
             flat_items.push(s);
@@ -947,7 +1014,7 @@ impl Fmt<'_> {
             return flat;
         }
         // A trailing lambda with a block body hugs the call: `s.spawn(fn() {` ... `})`.
-        if let Some((lbl, last, _)) = items.last() {
+        if let Some((lbl, last)) = items.last() {
             let n = items.len() - 1;
             if matches!(&last.kind, ExprKind::Lambda { body, .. } if matches!(body.kind, ExprKind::Block(_)) && as_dyn(body).is_none()) && !flat_items[..n].iter().any(|x| x.contains('\n')) {
                 let mut head = format!("{prefix}{open}{}", flat_items[..n].join(", "));
@@ -955,28 +1022,26 @@ impl Fmt<'_> {
                     head += ", ";
                 }
                 head += lbl;
+                let used = self.used.clone();
                 let l = self.expr(last, col + head.chars().count(), 0);
                 let hug = format!("{head}{l}{close}");
                 if col + width(hug.split('\n').next().unwrap_or("")) <= WIDTH {
                     return hug;
                 }
+                self.used = used;
             }
         }
         // So does a `"""` string that is the last item.
-        if let Some((_, last, _)) = items.last() {
+        if let Some((_, last)) = items.last() {
             let n = items.len() - 1;
             if matches!(last.kind, ExprKind::Str(_)) && is_multi_line(self.snippet(last.span)) && !flat_items[..n].iter().any(|x| x.contains('\n')) && self.fits(col, flat.split('\n').next().unwrap_or("")) {
                 return flat;
             }
         }
-        self.ind += 2;
-        let mut s = format!("{prefix}{open}\n");
-        for (lbl, x, _) in items {
-            let v = self.expr(x, self.ind + lbl.len(), 0);
-            s += &format!("{}{lbl}{v},\n", self.pad());
-        }
-        self.ind -= 2;
-        s + &self.pad() + close
+        self.one_per_line(&format!("{prefix}{open}"), close, at, &parts, &mut |f, i| {
+            let (lbl, x) = &items[i];
+            format!("{lbl}{}", f.expr(x, f.ind + lbl.len(), 0))
+        })
     }
 
     fn args(&self, args: &[Arg]) -> Vec<(String, usize)> {
@@ -992,10 +1057,10 @@ impl Fmt<'_> {
             .collect()
     }
 
-    fn call(&mut self, prefix: String, args: &[Arg], col: usize) -> String {
+    fn call(&mut self, prefix: String, args: &[Arg], col: usize, at: (u32, u32)) -> String {
         let labels = self.args(args);
-        let items: Vec<(String, &Expr, bool)> = labels.into_iter().map(|(l, i)| (l, &args[i].value, false)).collect();
-        self.list(&prefix, "(", ")", &items, col, false)
+        let items: Vec<(String, &Expr)> = labels.into_iter().map(|(l, i)| (l, &args[i].value)).collect();
+        self.list(&prefix, "(", ")", &items, col, false, (at.0 as usize, at.1 as usize))
     }
 
     fn expr_inner(&mut self, e: &Expr, col: usize) -> String {
@@ -1042,12 +1107,12 @@ impl Fmt<'_> {
             ExprKind::Unit => "()".into(),
             ExprKind::Ident(n) => n.clone(),
             ExprKind::List(xs) => {
-                let items: Vec<(String, &Expr, bool)> = xs.iter().map(|x| (String::new(), x, false)).collect();
-                self.list("", "[", "]", &items, col, false)
+                let items: Vec<(String, &Expr)> = xs.iter().map(|x| (String::new(), x)).collect();
+                self.list("", "[", "]", &items, col, false, (e.span.start as usize + 1, e.span.end as usize))
             }
             ExprKind::Tuple(xs) => {
-                let items: Vec<(String, &Expr, bool)> = xs.iter().map(|x| (String::new(), x, false)).collect();
-                self.list("", "(", ")", &items, col, xs.len() == 1)
+                let items: Vec<(String, &Expr)> = xs.iter().map(|x| (String::new(), x)).collect();
+                self.list("", "(", ")", &items, col, xs.len() == 1, (e.span.start as usize + 1, e.span.end as usize))
             }
             ExprKind::Unary(op, x) => {
                 let (s, m) = if *op == UnOp::Not { ("not ", 4) } else { ("-", 9) };
@@ -1073,40 +1138,50 @@ impl Fmt<'_> {
                 let mut cur = e;
                 while is_pipe(cur) {
                     let ExprKind::Call { callee, args, .. } = &cur.kind else { break };
-                    stages.push((callee.as_ref(), &args[1..]));
+                    stages.push((callee.as_ref(), &args[1..], cur.span.end));
                     cur = &args[0].value;
                 }
                 stages.reverse();
                 let base = self.expr(cur, col, 2);
+                // Comments between the stages.
+                let at = (cur.span.end as usize, e.span.end as usize);
+                let parts: Vec<(usize, usize)> = stages.iter().map(|(c, _, end)| (c.span.start as usize, *end as usize)).collect();
+                let comments = self.between(at, &parts);
                 let saved = self.flat;
                 self.flat = true;
                 let mut flat = base.clone();
-                for (c, a) in &stages {
+                for (c, a, end) in &stages {
                     let cs = self.expr(c, 0, 10);
                     let w = width(&flat) + 4;
-                    flat += &format!(" |> {}", self.call(cs, a, col + w));
+                    flat += &format!(" |> {}", self.call(cs, a, col + w, (c.span.end, *end)));
                 }
                 self.flat = saved;
-                if self.flat || self.fits(col, &flat) {
+                if self.flat && comments {
+                    return "\n".into();
+                }
+                if self.flat || !comments && self.fits(col, &flat) {
                     return flat;
                 }
                 self.ind += 2;
-                let mut s = base;
-                for (c, a) in &stages {
+                let mut s = base + &self.trailing_in(at.0, at.1);
+                let mut prev = at.0;
+                for (c, a, end) in &stages {
                     let cs = self.expr(c, 0, 10);
-                    let call = self.call(cs, a, self.ind + 3);
-                    s += &format!("\n{}|> {call}", self.pad());
+                    let above = self.comment_lines(prev, c.span.start as usize);
+                    let call = self.call(cs, a, self.ind + 3, (c.span.end, *end));
+                    s += &format!("\n{above}{}|> {call}{}", self.pad(), self.trailing_in(*end as usize, at.1));
+                    prev = *end as usize;
                 }
                 self.ind -= 2;
                 s
             }
             ExprKind::Call { callee, args, .. } => {
                 let c = self.expr(callee, col, 10);
-                self.call(c, args, col)
+                self.call(c, args, col, (callee.span.end, e.span.end))
             }
-            ExprKind::MethodCall { recv, name, args, .. } => {
+            ExprKind::MethodCall { recv, name, name_span, args } => {
                 let r = self.expr(recv, col, 10);
-                self.call(format!("{r}.{name}"), args, col)
+                self.call(format!("{r}.{name}"), args, col, (name_span.end, e.span.end))
             }
             ExprKind::Field { recv, name, .. } => {
                 let r = self.expr(recv, col, 10);
@@ -1128,6 +1203,16 @@ impl Fmt<'_> {
             ExprKind::With { recv, updates } => {
                 let r = self.expr(recv, col, 10);
                 let prefix = format!("{r} with ");
+                let at = (recv.span.end as usize, e.span.end as usize);
+                let part = |u: &Update| match u {
+                    Update::Field(_, n, v) => (n.start as usize, v.span.end as usize),
+                    Update::Key(k, v) => (k.span.start as usize, v.span.end as usize),
+                };
+                let spans: Vec<(usize, usize)> = updates.iter().map(part).collect();
+                let comments = self.between(at, &spans);
+                if self.flat && comments {
+                    return "\n".into();
+                }
                 let saved = self.flat;
                 self.flat = true;
                 let mut parts = Vec::new();
@@ -1136,18 +1221,10 @@ impl Fmt<'_> {
                 }
                 self.flat = saved;
                 let flat = format!("{prefix}{{ {} }}", parts.join(", "));
-                if self.flat || self.fits(col, &flat) {
+                if self.flat || !comments && self.fits(col, &flat) {
                     return flat;
                 }
-                self.ind += 2;
-                let mut s = format!("{prefix}{{\n");
-                for u in updates {
-                    let c = self.ind;
-                    let v = self.update(u, c);
-                    s += &format!("{}{v},\n", self.pad());
-                }
-                self.ind -= 2;
-                s + &self.pad() + "}"
+                self.one_per_line(&format!("{prefix}{{"), "}", at, &spans, &mut |f, i| f.update(&updates[i], f.ind))
             }
             ExprKind::If { .. } => {
                 let saved = self.flat;
@@ -1177,7 +1254,7 @@ impl Fmt<'_> {
             }
             ExprKind::Block(_) => self.block_of(e, col, false),
             ExprKind::Lambda { params, ret, body } => {
-                let ps = self.params(params, col + 2);
+                let ps = self.params(params, col + 2, e.span.start as usize);
                 let mut h = format!("fn{ps}");
                 if let Some(r) = ret {
                     h += &format!(" -> {}", self.ty(r));
@@ -1358,6 +1435,48 @@ mod tests {
         assert_eq!(format(&out).unwrap(), out);
         assert_eq!(fp(src), fp(&out));
     }
+    #[test]
+    fn comments_stay_in_lists_calls_and_parameters() {
+        let want = r#"fn f(
+  // first
+  a: Int,
+  b: (Int, Int), // second
+) -> List[Int] {
+  let r = a with {
+    // new
+    x: 1, // one
+  }
+  g(fn(x) {
+    // inside
+    x
+  })
+  let ys = [ // open
+    [1, 2], // row
+    [
+      // deep
+      3,
+    ],
+    // end
+  ]
+  ys
+    |> g(1) // stage
+    // next
+    |> h(
+      // why
+      b: 2,
+    )
+}
+"#;
+        assert_eq!(format(want).unwrap(), want);
+        let src = "fn f(xs: List[Int], // the list\n n: Int) -> Int = g(xs, // why\n n: [ // none\n ])\n";
+        let want = "fn f(\n  xs: List[Int], // the list\n  n: Int,\n) -> Int = g(\n  xs, // why\n  n: [ // none\n  ],\n)\n";
+        assert_eq!(format(src).unwrap(), want);
+        // A lambda that is tried on the line of the call and then moved keeps its comments.
+        let long = "a".repeat(60);
+        let out = format(&format!("fn f() -> Int = {long}(\"{long}\", holds: fn(s) {{\n  // c\n  s\n}})\n")).unwrap();
+        assert_eq!(out.matches("// c").count(), 1, "{out}");
+    }
+
     #[test]
     fn fields_on_one_line_get_no_blank_line() {
         let out = format("fn f() -> Int = 1\n\nrecord P { x: Int, y: Int }\n").unwrap();
