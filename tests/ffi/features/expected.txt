@@ -1,0 +1,20 @@
+constants 0 13 -7 4294967296
+total 42, live 1
+refused: true
+live 0
+early true, live 0
+panicked true, live 0
+waiting, live 1
+after cancel live 0
+divide -3 -2
+wide 0.1 1.5 4000000000 200 12884901888 250
+checksum 254746959365
+empty 0
+nulls 3 0
+name - mzt
+blob Bytes(61 00 62 00 63) up to the NUL
+float 4.5 0.10000000149011612
+uint 4294967295 0
+char 65 200
+many 123456789128
+out strings mzt -

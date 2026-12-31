@@ -129,6 +129,8 @@ pub(crate) struct Ck<'a> {
     file_file: Option<u16>,
     /// The source file of the built-ins written in Mizan.
     core_file: Option<u16>,
+    /// The files of `@trusted` modules, the only ones that may copy from a raw pointer.
+    trusted_files: HashSet<u16>,
     ann: Annotations,
     pending: Vec<(Ty, String, Span)>,
     /// Uses of an operator, method or map key that need a built-in trait: (type, trait, use, span).
@@ -212,6 +214,7 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
             .find(|m| m.name.as_ref().is_some_and(|n| n[..] == ["std", "crypto"]))
             .and_then(|m| m.items.first())
             .map(|it| it.span.file),
+        trusted_files: modules.iter().filter(|m| m.trusted).flat_map(|m| m.items.iter().map(|it| it.span.file)).collect(),
         core_file: modules
             .iter()
             .find(|m| m.name.as_ref().is_some_and(|n| n[..] == ["prelude", "core"]))
@@ -719,9 +722,10 @@ impl<'a> Ck<'a> {
                     return if want(self, 1) { Ty::Named("Ptr".into(), a) } else { Ty::Error };
                 }
                 let simple = match n.as_str() {
-                    "Int" | "CInt" | "CLong" | "CSize" => Some(Ty::Int),
-                    "CDouble" => Some(Ty::Float),
-                    "CStr" => Some(Ty::Str),
+                    "Int" | "CInt" | "CUInt" | "CLong" | "CSize" | "CChar" => Some(Ty::Int),
+                    "CFloat" | "CDouble" => Some(Ty::Float),
+                    "CStr" | "CText" => Some(Ty::Str),
+                    "CBytes" => Some(Ty::named("Bytes")),
                     "Float64" => Some(Ty::Float),
                     "Bool" => Some(Ty::Bool),
                     "String" => Some(Ty::Str),

@@ -78,6 +78,13 @@ impl<'a> Ck<'a> {
             (Named(o, _), "write_bytes") if o == "Out" => pure(vec![Ty::named("Bytes")], Unit, "out_write_bytes"),
             (Named(o, _), "is_terminal") if o == "Out" => pure(vec![], Bool, "out_is_terminal"),
             (Named(p, _), "is_null") if p == "Ptr" => pure(vec![], Bool, "ptr_is_null"),
+            (Named(p, _), "copy_bytes" | "copy_cstr") if p == "Ptr" => {
+                if !self.trusted_files.contains(&e.span.file) {
+                    self.err("M0126", e.span, format!("`Ptr.{name}` reads memory through a raw pointer, so it is only allowed inside a trusted module"));
+                }
+                let params = if name == "copy_bytes" { vec![Int] } else { Vec::new() };
+                pure(params, Ty::named("Bytes"), &format!("ptr_{name}"))
+            }
             (Str, "index_of") => pure(vec![Str], Ty::option(Int), "str_find"),
             (Str, "replace") => pure(vec![Str, Str], Str, "replace"),
             (Str, "slice") => pure(vec![Int, Int], Str, "str_slice"),

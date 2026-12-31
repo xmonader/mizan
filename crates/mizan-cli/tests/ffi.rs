@@ -129,7 +129,10 @@ fn trust_and_capability_rules() {
     expect_code(&ffi("pubraw"), "M0127", "raw C type `CInt` appears in the signature of public function `leaky`");
     expect_code(&ffi("nocap"), "M0128", "calling foreign function `c_abs` needs the `Foreign` capability");
     expect_code(&ffi("unapproved"), "M0122", "package `clib` uses the capability `Foreign`");
-    expect_code(&ffi("badsig"), "M0129", "takes 7 integer/pointer");
+    expect_code(&ffi("badsig"), "M0129", "takes 13 integer/pointer");
+    expect_code(&ffi("badsig"), "M0129", "the C symbol `abs` is declared here as `long (long)` but by `twice` as `int (int)`");
+    expect_code(&ffi("badsig"), "M0129", "constant `ODD` of a `foreign` block must have a C integer type");
+    expect_code(&ffi("badsig"), "M0129", "parameter `m` of foreign function `sized` is a length, so it must be a C integer type");
     expect_code(&ffi("badsig"), "M0129", "parameter `xs` of foreign function `listy` must have a C type");
 }
 
@@ -210,4 +213,39 @@ fn foreign_functions_are_wasm_imports() {
     let (c, _, err) = mizan(&["build", "--target", "wasm32-wasi", ffi("calls").to_str().unwrap(), "-o", d.join("calls.wasm").to_str().unwrap()]);
     assert_ne!(c, 0);
     assert!(err.contains("error[M1203]") && err.contains("`CStr` and `Ptr`"), "{err}");
+}
+
+/// `out` parameters, pointer and length, nullable strings, `float`, `unsigned int`, `char`,
+/// stack arguments, constants from a header and resources that close C handles, against a small
+/// C library, with the same output from every backend.
+#[test]
+fn a_c_library_of_every_feature() {
+    if !cfg!(target_os = "linux") || !have_cc() {
+        eprintln!("note: needs Linux and a C compiler, skipped");
+        return;
+    }
+    let d = tmp("features");
+    let c = ffi("features/c");
+    let o = Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(d.join("libmzffi.so")).arg(c.join("mzffi.c")).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // The library and its header are found through the environment, by the builds and the runs.
+    let with = |cmd: &mut Command| {
+        let o = cmd.env("LIBRARY_PATH", &d).env("LD_LIBRARY_PATH", &d).env("C_INCLUDE_PATH", &c).output().unwrap();
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let expected = std::fs::read_to_string(ffi("features/expected.txt")).unwrap();
+    let project = ffi("features");
+    let (code, out, err) = with(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("run").arg(&project));
+    assert_eq!((code, out.as_str()), (0, expected.as_str()), "run: {err}");
+    let mut backends: Vec<&[&str]> = vec![&[]];
+    if have_llvm() {
+        backends.push(&["--backend", "llvm"]);
+    }
+    for flags in backends {
+        let exe = d.join("features.bin");
+        let (code, _, err) = with(Command::new(env!("CARGO_BIN_EXE_mizan")).arg("build").args(flags).arg(&project).arg("-o").arg(&exe));
+        assert_eq!(code, 0, "{flags:?}: {err}");
+        let (code, out, err) = with(&mut Command::new(&exe));
+        assert_eq!((code, out.as_str()), (0, expected.as_str()), "{flags:?}: {err}");
+    }
 }

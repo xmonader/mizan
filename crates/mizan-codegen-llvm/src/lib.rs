@@ -195,7 +195,7 @@ pub fn build_executable(p: &Program, out: &Path, opt: u8, libs: &[String]) -> Re
             fin.args(mizan_codegen_c::tls_link_args()?);
         }
         for l in libs {
-            fin.arg(format!("-l{l}"));
+            fin.arg(mizan_codegen_c::link_arg(&clang, l));
         }
         fin.arg("-lm").arg("-lpthread");
         run(&mut fin, &clang)

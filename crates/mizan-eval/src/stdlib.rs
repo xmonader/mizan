@@ -272,6 +272,9 @@ impl<'a> Interp<'a> {
         if m == "ptr_is_null" {
             return Some(Ok(Value::Bool(matches!(recv, Value::Int(0)))));
         }
+        if m == "ptr_copy_bytes" || m == "ptr_copy_cstr" {
+            return Some(crate::ffi::copy(recv, args.first(), m == "ptr_copy_cstr").or_else(|e| self.panic(span, e)));
+        }
         let a0 = args.first().cloned().unwrap_or(Value::Unit);
         let a1 = args.get(1).cloned().unwrap_or(Value::Unit);
         let r = match recv {

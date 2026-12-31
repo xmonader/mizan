@@ -2,12 +2,13 @@
 //! `CDouble`, `CSize`, `CStr`, `Ptr[T]`) exist only in `@trusted` modules and never in a public
 //! function signature, and a call to a foreign function needs a `Foreign` capability parameter
 //! in the calling function.
-use mizan_syntax::ast::{visit, Expr, ExprKind, FnDecl, ItemKind, Module, TypeExpr, TypeKind};
+use crate::IntKind;
+use mizan_syntax::ast::{visit, CSig, CSource, Expr, ExprKind, FnDecl, ItemKind, Module, TypeExpr, TypeKind, UnOp};
 use mizan_syntax::Diagnostic;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Types that exist only inside trusted modules.
-pub const RAW_TYPES: &[&str] = &["CInt", "CLong", "CDouble", "CSize", "CStr", "Ptr"];
+pub const RAW_TYPES: &[&str] = &["CInt", "CUInt", "CLong", "CSize", "CChar", "CFloat", "CDouble", "CStr", "CBytes", "CText", "Ptr"];
 
 /// The first raw C type mentioned in `t`.
 pub fn raw_type(t: &TypeExpr) -> Option<&str> {
@@ -38,11 +39,29 @@ fn has_foreign_cap(f: &FnDecl) -> bool {
 pub fn check(modules: &[Module]) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let mut foreign: HashSet<&str> = HashSet::new();
+    // The prototype of each C symbol and the function that declared it first.
+    let mut symbols: HashMap<&str, (String, &str)> = HashMap::new();
     for m in modules {
         for it in &m.items {
             if let ItemKind::Fn(f) = &it.kind {
+                if f.foreign.is_none() {
+                    diags.extend(unsupported_const(f));
+                    if f.cabi.is_some() && !m.trusted {
+                        diags.push(Diagnostic::new("M0126", f.name_span, format!("constant `{}` is declared in a `foreign` block outside a trusted module", f.name)));
+                    }
+                }
                 if f.foreign.is_some() {
                     foreign.insert(&f.name);
+                    if let Some(sig) = f.cabi.as_deref() {
+                        let proto = prototype(sig);
+                        let (first, by) = symbols.entry(f.c_symbol()).or_insert_with(|| (proto.clone(), &f.name));
+                        if *first != proto {
+                            diags.push(
+                                Diagnostic::new("M0129", f.name_span, format!("the C symbol `{}` is declared here as `{proto}` but by `{}` as `{first}`", f.c_symbol(), crate::names::plain(by)))
+                                    .with_note("a C function has one signature; declare it once, or with the same types"),
+                            );
+                        }
+                    }
                     if let Some(d) = unsupported_sig(f) {
                         diags.push(d);
                     }
@@ -117,41 +136,169 @@ pub fn check(modules: &[Module]) -> Vec<Diagnostic> {
     diags
 }
 
-fn c_kind(t: Option<&TypeExpr>) -> Option<&'static str> {
-    let Some(t) = t else { return Some("Unit") };
-    match &t.kind {
-        TypeKind::Tuple(ts) if ts.is_empty() => Some("Unit"),
-        TypeKind::Named(n, _) => ["CInt", "CLong", "CSize", "CDouble", "CStr", "Ptr", "Unit", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64"].into_iter().find(|k| k == n),
-        _ => None,
+/// A type as C sees it in a foreign signature.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum CType {
+    Int,
+    UInt,
+    Long,
+    Size,
+    /// `char`: a byte, 0 .. 255 in Mizan.
+    Char,
+    Float,
+    Double,
+    /// `CStr`, and `Option[CStr]` when `nullable`.
+    Str { nullable: bool },
+    Ptr,
+    /// `CBytes` (a `Bytes`) or `CText` (a `String` when `text`): the address of the contents,
+    /// borrowed for the call. A NUL byte is an ordinary byte here.
+    Buf { text: bool, nullable: bool },
+    /// A fixed-width C integer (`int8_t` .. `uint64_t`) for a sized integer type.
+    Sized(IntKind),
+    Unit,
+}
+
+impl CType {
+    pub fn of(t: Option<&TypeExpr>) -> Option<CType> {
+        let Some(t) = t else { return Some(CType::Unit) };
+        match &t.kind {
+            TypeKind::Tuple(ts) if ts.is_empty() => Some(CType::Unit),
+            TypeKind::Named(n, args) => match (n.as_str(), args.as_slice()) {
+                ("CInt", []) => Some(CType::Int),
+                ("CUInt", []) => Some(CType::UInt),
+                ("CLong", []) => Some(CType::Long),
+                ("CSize", []) => Some(CType::Size),
+                ("CChar", []) => Some(CType::Char),
+                ("CFloat", []) => Some(CType::Float),
+                ("CDouble", []) => Some(CType::Double),
+                ("CStr", []) => Some(CType::Str { nullable: false }),
+                ("CBytes", []) => Some(CType::Buf { text: false, nullable: false }),
+                ("CText", []) => Some(CType::Buf { text: true, nullable: false }),
+                ("Ptr", _) => Some(CType::Ptr),
+                ("Unit", []) => Some(CType::Unit),
+                ("Option", [a]) => match CType::of(Some(a))? {
+                    CType::Str { nullable: false } => Some(CType::Str { nullable: true }),
+                    CType::Buf { text, nullable: false } => Some(CType::Buf { text, nullable: true }),
+                    _ => None,
+                },
+                (s, []) => IntKind::from_name(s).map(CType::Sized),
+                _ => None,
+            },
+            _ => None,
+        }
     }
+
+    /// The type in a C prototype.
+    pub fn c_name(self) -> &'static str {
+        match self {
+            CType::Int => "int",
+            CType::UInt => "unsigned int",
+            CType::Long => "long",
+            CType::Size => "size_t",
+            CType::Char => "char",
+            CType::Float => "float",
+            CType::Double => "double",
+            CType::Str { .. } => "const char *",
+            CType::Ptr => "void *",
+            CType::Buf { .. } => "const void *",
+            CType::Sized(k) => k.c_type(),
+            CType::Unit => "void",
+        }
+    }
+
+    pub fn is_float(self) -> bool {
+        matches!(self, CType::Float | CType::Double)
+    }
+
+    pub fn is_integer(self) -> bool {
+        matches!(self, CType::Int | CType::UInt | CType::Long | CType::Size | CType::Char | CType::Sized(_))
+    }
+
+    /// A pointer or an address, which wasm imports cannot exchange.
+    pub fn is_address(self) -> bool {
+        matches!(self, CType::Str { .. } | CType::Ptr | CType::Buf { .. })
+    }
+}
+
+/// The most integer and pointer parameters, and the most floating ones, of a foreign function.
+pub const MAX_INT_PARAMS: usize = 12;
+pub const MAX_FLOAT_PARAMS: usize = 8;
+
+const TYPES: &str = "CInt, CUInt, CLong, CSize, CChar, CFloat, CDouble, CStr, Option[CStr], Ptr[T] or a sized integer (Int8 .. UInt64)";
+
+/// The C prototype of a foreign function, without its name: two declarations of one symbol must
+/// agree on it.
+fn prototype(sig: &CSig) -> String {
+    // `int32_t` is `int` wherever Mizan builds; other fixed-width types differ between systems.
+    let name = |t: CType| match t {
+        CType::Sized(IntKind::I32) => "int",
+        CType::Sized(IntKind::U32) => "unsigned int",
+        t => t.c_name(),
+    };
+    let ps: Vec<String> = sig.params.iter().map(|p| {
+        let t = CType::of(Some(&p.ty)).map_or("?", name);
+        if p.source == CSource::Out { format!("{t} *") } else { t.to_string() }
+    }).collect();
+    format!("{} ({})", CType::of(sig.ret.as_ref()).map_or("?", name), ps.join(", "))
 }
 
 /// M0129: a foreign signature the interpreter's trampolines and the C backend cannot call.
 fn unsupported_sig(f: &FnDecl) -> Option<Diagnostic> {
-    let (mut ints, mut dbls) = (0, 0);
-    for p in &f.params {
-        match c_kind(p.ty.as_ref()) {
-            Some("CDouble") => dbls += 1,
-            Some("Unit") | None => {
-                return Some(Diagnostic::new("M0129", p.span, format!("parameter `{}` of foreign function `{}` must have a C type: CInt, CLong, CSize, CDouble, CStr, Ptr[T] or a sized integer (Int8 .. UInt64)", p.name, f.name)));
+    let sig = f.cabi.as_deref()?;
+    let (mut ints, mut floats) = (0, 0);
+    for p in &sig.params {
+        let t = CType::of(Some(&p.ty));
+        let bad = |what: String| Some(Diagnostic::new("M0129", p.span, format!("parameter `{}` of foreign function `{}` {what}", p.name, f.name)));
+        match (p.source, t) {
+            (_, None | Some(CType::Unit)) => return bad(format!("must have a C type: {TYPES}, CBytes or CText")),
+            (CSource::Out, Some(CType::Buf { .. })) => return bad("is `out`, so it cannot be CBytes or CText: take a `Ptr` and copy from it with `copy_bytes`".into()),
+            (CSource::Len(i), Some(t)) => {
+                if !t.is_integer() {
+                    return bad("is a length, so it must be a C integer type".into());
+                }
+                let of = sig.params.iter().find(|q| q.source == CSource::Arg(i));
+                if !of.is_some_and(|q| matches!(CType::of(Some(&q.ty)), Some(CType::Buf { .. }))) {
+                    return bad("can only be the length of a CBytes or CText parameter".into());
+                }
             }
-            Some(_) => ints += 1,
+            _ => {}
         }
-        if p.inout {
-            return Some(Diagnostic::new("M0129", p.span, format!("parameter `{}` of foreign function `{}` cannot be `inout`; pointer out-arguments are not supported yet", p.name, f.name)));
+        if p.source != CSource::Out && t.is_some_and(CType::is_float) {
+            floats += 1;
+        } else {
+            ints += 1;
         }
     }
-    if c_kind(f.ret.as_ref()).is_none() {
-        let sp = f.ret.as_ref().map(|t| t.span).unwrap_or(f.name_span);
-        return Some(Diagnostic::new("M0129", sp, format!("foreign function `{}` must return CInt, CLong, CSize, CDouble, CStr, Ptr[T], a sized integer (Int8 .. UInt64) or Unit", f.name)));
+    match CType::of(sig.ret.as_ref()) {
+        None | Some(CType::Buf { .. }) => {
+            let sp = sig.ret.as_ref().map_or(f.name_span, |t| t.span);
+            return Some(Diagnostic::new("M0129", sp, format!("foreign function `{}` must return {TYPES} or Unit", f.name)));
+        }
+        _ => {}
     }
-    if ints > 6 || dbls > 8 {
-        return Some(
-            Diagnostic::new("M0129", f.name_span, format!("foreign function `{}` takes {ints} integer/pointer and {dbls} CDouble argument(s); at most 6 and 8 are supported", f.name))
-                .with_note("arguments are passed in registers only (SysV x86-64 / AArch64); stack-passed arguments are not supported yet"),
-        );
+    if ints > MAX_INT_PARAMS || floats > MAX_FLOAT_PARAMS {
+        return Some(Diagnostic::new("M0129", f.name_span, format!("foreign function `{}` takes {ints} integer/pointer and {floats} floating argument(s); at most {MAX_INT_PARAMS} and {MAX_FLOAT_PARAMS} are supported", f.name)));
     }
     None
+}
+
+/// M0129 for a constant of a `foreign` block whose value the header check cannot compare.
+fn unsupported_const(f: &FnDecl) -> Option<Diagnostic> {
+    let sig = f.cabi.as_deref()?;
+    let integer = CType::of(sig.ret.as_ref()).is_some_and(CType::is_integer);
+    if !integer || f.body.as_ref().and_then(const_value).is_none() {
+        return Some(Diagnostic::new("M0129", f.name_span, format!("constant `{}` of a `foreign` block must have a C integer type and an integer literal as value", f.name)));
+    }
+    None
+}
+
+/// The value of an integer literal, possibly negated.
+pub fn const_value(e: &Expr) -> Option<i128> {
+    match &e.kind {
+        ExprKind::Int(v) => Some(*v),
+        ExprKind::Unary(UnOp::Neg, x) => const_value(x).and_then(i128::checked_neg),
+        _ => None,
+    }
 }
 
 fn raw_outside(r: &str, t: &TypeExpr) -> Diagnostic {

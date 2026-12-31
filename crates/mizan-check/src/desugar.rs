@@ -131,6 +131,7 @@ impl Owner<'_> {
             foreign: None,
             symbol: None,
             export: None,
+            cabi: None,
         };
         Item { kind: ItemKind::Fn(f), is_pub: false, span }
     }

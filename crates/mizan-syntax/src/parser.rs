@@ -12,6 +12,8 @@ pub struct Parser {
     pub diags: Vec<Diagnostic>,
     /// `quote { ... }` is recognised (inside macro bodies and the macro library).
     pub quote_ok: bool,
+    /// Inside a `foreign` block: the names of the `out` parameters of the function being read.
+    foreign_outs: Option<Vec<String>>,
 }
 
 type P<T> = Result<T, ()>;
@@ -29,7 +31,7 @@ impl Parser {
             let span = toks.last().map(|t| t.span).unwrap_or_default();
             toks.push(Token { tok: Tok::Eof, span });
         }
-        Parser { toks, pos: 0, item_start: 0, next_id, diags: Vec::new(), quote_ok: false }
+        Parser { toks, pos: 0, item_start: 0, next_id, diags: Vec::new(), quote_ok: false, foreign_outs: None }
     }
 
     // ----- token helpers -----
@@ -355,6 +357,86 @@ impl Parser {
         }
     }
 
+    /// `const NAME: T = expr`, from the `const` on.
+    fn const_decl(&mut self, is_pub: bool) -> P<FnDecl> {
+        let kw = self.bump().span;
+        let (name, name_span) = self.ident()?;
+        let screaming = name.chars().any(|c| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        if !screaming {
+            return self.error(format!("a constant's name is written in SCREAMING_CASE (`{}`)", name.to_uppercase()));
+        }
+        self.expect(&Tok::Colon)?;
+        let ret = Some(self.ty()?);
+        self.expect(&Tok::Eq)?;
+        self.skip_nl();
+        let body = Some(self.expr()?);
+        let span = kw.to(self.prev_span());
+        let f = FnDecl { name, name_span, generics: Vec::new(), params: Vec::new(), ret, requires: Vec::new(), ensures: Vec::new(), decreases: None, level: None, kind: FnKind::Normal, body, expr_body: true, is_pub, span, foreign: None, symbol: None, export: None, cabi: None };
+        Ok(f)
+    }
+
+    /// Split a foreign function as written into what C sees (`cabi`) and what Mizan code sees:
+    /// `out` parameters become results, and `= len(x)` parameters are filled by the compiler.
+    fn foreign_signature(&mut self, f: &mut FnDecl, outs: &[String], header: Option<String>) {
+        let written = std::mem::take(&mut f.params);
+        let len_of = |d: &Option<Expr>| match d {
+            Some(Expr { kind: ExprKind::Call { callee, args, .. }, .. }) => match (&callee.kind, args.as_slice()) {
+                (ExprKind::Ident(n), [a]) if n == "len" => match &a.value.kind {
+                    ExprKind::Ident(x) => Some(x.clone()),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        let visible: Vec<&str> = written.iter().filter(|p| !outs.contains(&p.name) && len_of(&p.default).is_none()).map(|p| p.name.as_str()).collect();
+        let unit = |span| TypeExpr { kind: TypeKind::Tuple(Vec::new()), span };
+        let mut params = Vec::new();
+        for p in &written {
+            let ty = p.ty.clone().unwrap_or_else(|| unit(p.span));
+            let index = visible.iter().position(|v| *v == p.name);
+            let source = if outs.contains(&p.name) {
+                if p.default.is_some() {
+                    self.diags.push(Diagnostic::new("M0129", p.span, format!("`out` parameter `{}` of `{}` cannot have a value", p.name, f.name)));
+                }
+                CSource::Out
+            } else if let Some(x) = len_of(&p.default) {
+                match visible.iter().position(|v| *v == x) {
+                    Some(i) => CSource::Len(i),
+                    None => {
+                        self.diags.push(Diagnostic::new("M0129", p.span, format!("`len({x})` of parameter `{}` names no parameter of `{}`", p.name, f.name)));
+                        CSource::Out
+                    }
+                }
+            } else {
+                if let Some(d) = &p.default {
+                    self.diags.push(Diagnostic::new("M0129", d.span, "a parameter of a foreign function has no default value, except `= len(x)`".to_string()));
+                }
+                CSource::Arg(index.unwrap_or(0))
+            };
+            if p.inout {
+                self.diags.push(Diagnostic::new("M0129", p.span, format!("parameter `{}` of foreign function `{}` cannot be `inout`; write `out {}: T` for a pointer that C writes", p.name, f.name, p.name)));
+            }
+            params.push(CParam { name: p.name.clone(), span: p.span, ty, source });
+        }
+        let c_ret = f.ret.clone();
+        if !outs.is_empty() {
+            let mut rs: Vec<TypeExpr> = Vec::new();
+            if let Some(r) = &c_ret {
+                if !matches!(&r.kind, TypeKind::Tuple(ts) if ts.is_empty()) && !matches!(&r.kind, TypeKind::Named(n, _) if n == "Unit") {
+                    rs.push(r.clone());
+                }
+            }
+            rs.extend(params.iter().filter(|p| p.source == CSource::Out).map(|p| p.ty.clone()));
+            f.ret = match rs.len() {
+                1 => rs.pop(),
+                _ => Some(TypeExpr { kind: TypeKind::Tuple(rs), span: f.name_span }),
+            };
+        }
+        f.params = written.iter().filter(|p| visible.contains(&p.name.as_str())).map(|p| Param { default: None, inout: false, ..p.clone() }).collect();
+        f.cabi = Some(Box::new(CSig { params, ret: c_ret, header }));
+    }
+
     /// `foreign "C" lib "name" { fn sym(params) -> T requires ... ensures ... }`: one item per function.
     fn foreign_block(&mut self) -> P<Vec<Item>> {
         let start = self.span();
@@ -372,6 +454,11 @@ impl Parser {
             }
         }
         let lib = self.str_lit()?;
+        let mut header = None;
+        if matches!(self.peek(), Tok::Ident(k) if k == "header") {
+            self.bump();
+            header = Some(self.str_lit()?);
+        }
         self.expect(&Tok::LBrace)?;
         let mut items = Vec::new();
         loop {
@@ -380,7 +467,24 @@ impl Parser {
                 break;
             }
             let is_pub = self.eat(&Tok::Pub);
-            let mut f = self.fn_decl(is_pub, false)?;
+            if matches!(self.peek(), Tok::Ident(c) if c == "const") {
+                let mut f = self.const_decl(is_pub)?;
+                // A constant of a C integer type is an `Int` in Mizan.
+                let c = f.ret.clone();
+                if let Some(TypeExpr { kind: TypeKind::Named(n, _), .. }) = &mut f.ret {
+                    if matches!(n.as_str(), "CInt" | "CUInt" | "CLong" | "CSize" | "CChar") {
+                        *n = "Int".into();
+                    }
+                }
+                f.cabi = Some(Box::new(CSig { params: Vec::new(), ret: c, header: header.clone() }));
+                let span = start.to(f.span);
+                items.push(Item { kind: ItemKind::Fn(f), is_pub, span });
+                continue;
+            }
+            let outer = self.foreign_outs.replace(Vec::new());
+            let f = self.fn_decl(is_pub, false);
+            let outs = std::mem::replace(&mut self.foreign_outs, outer).unwrap_or_default();
+            let mut f = f?;
             match f.body.take() {
                 None => {}
                 Some(Expr { kind: ExprKind::Str(segs), .. }) if f.expr_body && matches!(segs.as_slice(), [StrSeg::Lit(_)]) => {
@@ -392,6 +496,7 @@ impl Parser {
             }
             f.expr_body = false;
             f.foreign = Some(lib.clone());
+            self.foreign_signature(&mut f, &outs, header.clone());
             let span = start.to(f.span);
             items.push(Item { kind: ItemKind::Fn(f), is_pub, span });
             if !matches!(self.peek(), Tok::Newline | Tok::RBrace) {
@@ -533,19 +638,7 @@ impl Parser {
             if level.is_some() {
                 return self.error("`@total` and `@proved` apply to modules and functions");
             }
-            let kw = self.bump().span;
-            let (name, name_span) = self.ident()?;
-            let screaming = name.chars().any(|c| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-            if !screaming {
-                return self.error(format!("a constant's name is written in SCREAMING_CASE (`{}`)", name.to_uppercase()));
-            }
-            self.expect(&Tok::Colon)?;
-            let ret = Some(self.ty()?);
-            self.expect(&Tok::Eq)?;
-            self.skip_nl();
-            let body = Some(self.expr()?);
-            let span = kw.to(self.prev_span());
-            let f = FnDecl { name, name_span, generics: Vec::new(), params: Vec::new(), ret, requires: Vec::new(), ensures: Vec::new(), decreases: None, level: None, kind: FnKind::Normal, body, expr_body: true, is_pub, span, foreign: None, symbol: None, export: None };
+            let f = self.const_decl(is_pub)?;
             return Ok(Item { kind: ItemKind::Fn(f), is_pub, span: start.to(self.prev_span()) });
         }
         let kind = match self.peek() {
@@ -635,6 +728,12 @@ impl Parser {
         self.skip_nl();
         let mut ps = Vec::new();
         while !self.at(&Tok::RParen) {
+            if self.foreign_outs.is_some() && matches!(self.peek(), Tok::Ident(k) if k == "out") && matches!(self.peek_at(1), Tok::Ident(_)) {
+                self.bump();
+                if let (Tok::Ident(n), Some(outs)) = (self.peek().clone(), self.foreign_outs.as_mut()) {
+                    outs.push(n);
+                }
+            }
             let inout = self.eat(&Tok::Inout);
             let sink = !inout && matches!(self.peek(), Tok::Ident(k) if k == "sink") && matches!(self.peek_at(1), Tok::Ident(_));
             if sink {
@@ -719,7 +818,7 @@ impl Parser {
         } else {
             None
         };
-        Ok(FnDecl { name, name_span, generics, params, ret, requires, ensures, decreases, level: None, kind: FnKind::Normal, body, expr_body, is_pub, span: start.to(self.prev_span()), foreign: None, symbol: None, export: None })
+        Ok(FnDecl { name, name_span, generics, params, ret, requires, ensures, decreases, level: None, kind: FnKind::Normal, body, expr_body, is_pub, span: start.to(self.prev_span()), foreign: None, symbol: None, export: None, cabi: None })
     }
 
     fn fields_list(&mut self, close: &Tok) -> P<Vec<Field>> {

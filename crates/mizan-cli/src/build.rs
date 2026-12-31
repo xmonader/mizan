@@ -183,6 +183,9 @@ pub fn build(args: &[String]) -> u8 {
             }
         };
     }
+    if !check_constants(&mods, cc.as_deref().unwrap_or("cc")) {
+        return 1;
+    }
     let libs = mizan_codegen_c::foreign_libs(&mods);
     match mizan_codegen_c::build_executable_with(&c, &out, cc.as_deref().unwrap_or("cc"), release, &libs) {
         Ok(()) => 0,
@@ -218,6 +221,9 @@ fn build_llvm(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, 
             }
         }
         return 0;
+    }
+    if !check_constants(mods, "cc") {
+        return 1;
     }
     match mizan_codegen_llvm::build_executable(&p, &out, opt, &mizan_codegen_c::foreign_libs(mods)) {
         Ok(()) => 0,
@@ -285,6 +291,20 @@ fn build_lib(mods: &[Module], info: &mizan_check::CheckOutput, sm: &SourceMap, p
         Err(e) => {
             eprintln!("error: {e}");
             1
+        }
+    }
+}
+
+/// The constants that `foreign` blocks take from C headers, checked with the C compiler.
+fn check_constants(mods: &[Module], cc: &str) -> bool {
+    match mizan_codegen_c::check_constants(mods, cc) {
+        Ok(notes) => {
+            notes.iter().for_each(|n| eprintln!("{n}"));
+            true
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            false
         }
     }
 }

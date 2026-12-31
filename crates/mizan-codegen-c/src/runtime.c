@@ -2621,4 +2621,17 @@ int main(int argc, char **argv) {
 #endif
 static V mz_s_ptr_null(V a0, V a1, const char *site) { (void)a0; (void)a1; (void)site; return mz_int(0); }
 static V mz_b_ptr_is_null(V r, V a0, V a1, const char *site) { (void)a0; (void)a1; (void)site; return mz_bool(r.u.i == 0); }
+/* Copies of memory that C owns, for trusted modules (docs/ffi.md). */
+static V mz_b_ptr_copy_bytes(V r, V a0, V a1, const char *site) {
+    (void)a1;
+    if (a0.u.i < 0) mz_panicf(site, "`copy_bytes` of %lld bytes: a length cannot be negative", (long long)a0.u.i);
+    if (!r.u.i && a0.u.i) mz_panic(site, "`copy_bytes` of a null pointer");
+    return mz_bytes_from((const void *)(intptr_t)r.u.i, a0.u.i);
+}
+static V mz_b_ptr_copy_cstr(V r, V a0, V a1, const char *site) {
+    (void)a0; (void)a1;
+    if (!r.u.i) mz_panic(site, "`copy_cstr` of a null pointer");
+    const char *p = (const char *)(intptr_t)r.u.i;
+    return mz_bytes_from(p, (int64_t)strlen(p));
+}
 /* ---------- generated program follows ---------- */

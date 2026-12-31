@@ -132,6 +132,38 @@ pub struct FnDecl {
     pub symbol: Option<String>,
     /// `@export("C")`: the ABI the function is exported with.
     pub export: Option<String>,
+    /// What C sees of a foreign function, or of a constant declared in a `foreign` block (then
+    /// `foreign` is `None`). `params` and `ret` above are what Mizan code sees.
+    pub cabi: Option<Box<CSig>>,
+}
+
+/// Where a C parameter of a foreign function gets its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CSource {
+    /// The Mizan parameter with this index.
+    Arg(usize),
+    /// `n: CInt = len(data)`: the length of the Mizan parameter with this index.
+    Len(usize),
+    /// `out p: T`: C writes it, and it is part of the result.
+    Out,
+}
+
+#[derive(Debug, Clone)]
+pub struct CParam {
+    pub name: String,
+    pub span: Span,
+    pub ty: TypeExpr,
+    pub source: CSource,
+}
+
+#[derive(Debug, Clone)]
+pub struct CSig {
+    /// Every C parameter, in order.
+    pub params: Vec<CParam>,
+    /// The C result; `None` is `void`.
+    pub ret: Option<TypeExpr>,
+    /// `header "x.h"` of the `foreign` block, which checks its constants.
+    pub header: Option<String>,
 }
 
 impl FnDecl {

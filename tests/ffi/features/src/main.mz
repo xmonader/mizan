@@ -1,0 +1,88 @@
+module main
+
+import lib.{Counter, live, divide, wide, checksum, nulls, name, blob, cstring, scale, next, upper, many, names_out, constants}
+
+fn use_and_fail(ffi: Foreign) -> Result[Unit, String] {
+  match Counter.open(ffi, name: "b") {
+    Some(c) => {
+      let _ = c.add(1)
+      return Err("early return")
+    }
+    None => {}
+  }
+  Ok(())
+}
+
+fn panics(ffi: Foreign) -> Int {
+  match Counter.open(ffi, name: "p") {
+    Some(c) => c.add(1) / (c.add(-1))
+    None => 0
+  }
+}
+
+fn wait_forever(sink c: Counter, never: Receiver[Int]) -> Int {
+  let got = never.recv()
+  c.add(got.or(0))
+}
+
+fn main(sys: System) -> Unit {
+  let ffi = sys.foreign
+  let out = sys.out
+  out.print_line("constants ${constants(ffi)}")
+  match Counter.open(ffi, name: "a") {
+    Some(c) => {
+      let _ = c.add(40)
+      out.print_line("total ${c.add(2)}, live ${live(ffi)}")
+    }
+    None => out.print_line("no counter")
+  }
+  let refused = Counter.open(ffi, name: "")
+  out.print_line("refused: ${refused.is_none()}")
+  out.print_line("live ${live(ffi)}")
+  out.print_line("early ${use_and_fail(ffi).is_err()}, live ${live(ffi)}")
+
+  // A task that panics drops its handle.
+  scope(deadline: 20.seconds) { s =>
+    let t = s.spawn_isolated(fn() => panics(ffi))
+    let failed = t.join()
+    out.print_line("panicked ${failed.is_err()}, live ${live(ffi)}")
+  }
+  // So does a task that is cancelled while it holds one.
+  let (tx, rx) = channel[Int](capacity: 1)
+  let (ready, started) = channel[Int](capacity: 1)
+  scope(deadline: 20.seconds) { s =>
+    let waiting = s.spawn_isolated(
+      fn() => {
+        match Counter.open(ffi, name: "w") {
+          Some(c) => {
+            ready.send(1)
+            wait_forever(c, never: rx)
+          }
+          None => 0
+        }
+      },
+    )
+    let _ = started.recv()
+    out.print_line("waiting, live ${live(ffi)}")
+    s.cancel()
+  }
+  out.print_line("after cancel live ${live(ffi)}")
+  tx.close()
+  ready.close()
+
+  let (q, r) = divide(ffi, a: -17, b: 5)
+  out.print_line("divide ${q} ${r}")
+  out.print_line("wide ${wide(ffi)}")
+  let data = Bytes.from_list([0, 255, 0, 1]).or(Bytes.from_text("?"))
+  out.print_line("checksum ${checksum(ffi, data: data, text: "a\u{0}é")}")
+  out.print_line("empty ${checksum(ffi, data: Bytes.from_text(""), text: "")}")
+  out.print_line("nulls ${nulls(ffi, data: None, s: None)} ${nulls(ffi, data: Some(Bytes.from_text("")), s: Some(""))}")
+  out.print_line("name ${name(ffi, which: 0).or("-")} ${name(ffi, which: 1).or("-")}")
+  out.print_line("blob ${blob(ffi)} ${cstring(ffi).to_text_lossy()}")
+  out.print_line("float ${scale(ffi, x: 1.5, y: 3.0)} ${scale(ffi, x: 0.1, y: 1.0)}")
+  out.print_line("uint ${next(ffi, x: 4294967294)} ${next(ffi, x: 4294967295)}")
+  out.print_line("char ${upper(ffi, c: 97)} ${upper(ffi, c: 200)}")
+  out.print_line("many ${many(ffi)}")
+  let (some, none) = names_out(ffi)
+  out.print_line("out strings ${some.or("-")} ${none.or("-")}")
+}

@@ -1,0 +1,86 @@
+@trusted
+module lib
+
+foreign "C" lib "mzffi" header "mzffi.h" {
+  const MZT_OK: CInt = 0
+  const MZT_FULL: CInt = 13
+  const MZT_NEGATIVE: CInt = -7
+  const MZT_BIG: Int64 = 0x100000000
+
+  fn mzt_open(name: CStr, out counter: Ptr[Unit]) -> CInt
+  fn mzt_close(counter: Ptr[Unit])
+  fn mzt_live() -> CInt
+    ensures result >= 0
+  fn mzt_add(counter: Ptr[Unit], n: CInt) -> CInt
+  fn mzt_total(counter: Ptr[Unit]) -> CInt
+  fn mzt_divide(a: CInt, b: CInt, out quotient: CInt, out remainder: CInt)
+    requires b != 0
+  fn mzt_wide(out x: CDouble, out y: CFloat, out u: CUInt, out c: CChar, out i: Int64, out b: UInt8)
+  fn mzt_checksum(data: CBytes, n: CInt = len(data), text: CText, text_n: CSize = len(text)) -> Int64
+  fn mzt_is_null(data: Option[CBytes], s: Option[CStr]) -> CInt
+  fn mzt_name(which: CInt) -> Option[CStr]
+  fn mzt_blob(out n: CInt) -> Ptr[Unit]
+  fn mzt_cstring() -> Ptr[Unit]
+  fn mzt_scale(x: CFloat, y: CDouble) -> CFloat
+  fn mzt_next(x: CUInt) -> CUInt
+  fn mzt_upper(c: CChar) -> CChar
+  fn mzt_many(a: CInt, b: CInt, c: CInt, d: CInt, e: CInt, f: CInt, g: CInt, h: CInt, i: CInt, j: CInt, x: CDouble, y: CDouble) -> Int64
+  fn mzt_name_out(out some: Option[CStr], out none: Option[CStr])
+}
+
+// A handle that is closed exactly once, however its owner goes away.
+pub resource record Counter {
+  raw: Ptr[Unit]
+  ffi: Foreign
+  drop {
+    mzt_close(raw)
+  }
+}
+
+impl Counter {
+  pub fn open(ffi: Foreign, name: String) -> Option[Counter] {
+    let (rc, raw) = mzt_open(name)
+    if rc != MZT_OK {
+      return None
+    }
+    Some(Counter(raw: raw, ffi: ffi))
+  }
+
+  pub fn add(self, n: Int) -> Int = add_to(self.ffi, raw: self.raw, n: n)
+}
+
+fn add_to(ffi: Foreign, raw: Ptr[Unit], n: Int) -> Int = mzt_add(raw, n: n)
+
+pub fn live(ffi: Foreign) -> Int = mzt_live()
+
+pub fn divide(ffi: Foreign, a: Int, b: Int) -> (Int, Int) = mzt_divide(a, b: b)
+
+pub fn wide(ffi: Foreign) -> String {
+  let (x, y, u, c, i, b) = mzt_wide()
+  "${x} ${y} ${u} ${c} ${i} ${b}"
+}
+
+pub fn checksum(ffi: Foreign, data: Bytes, text: String) -> Int64 = mzt_checksum(data, text: text)
+
+pub fn nulls(ffi: Foreign, data: Option[Bytes], s: Option[String]) -> Int = mzt_is_null(data, s: s)
+
+pub fn name(ffi: Foreign, which: Int) -> Option[String] = mzt_name(which)
+
+pub fn blob(ffi: Foreign) -> Bytes {
+  let (p, n) = mzt_blob()
+  p.copy_bytes(n)
+}
+
+pub fn cstring(ffi: Foreign) -> Bytes = mzt_cstring().copy_cstr()
+
+pub fn scale(ffi: Foreign, x: Float64, y: Float64) -> Float64 = mzt_scale(x, y: y)
+
+pub fn next(ffi: Foreign, x: Int) -> Int = mzt_next(x)
+
+pub fn upper(ffi: Foreign, c: Int) -> Int = mzt_upper(c)
+
+pub fn many(ffi: Foreign) -> Int64 = mzt_many(1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 1, x: 2.5, y: 3.0)
+
+pub fn names_out(ffi: Foreign) -> (Option[String], Option[String]) = mzt_name_out()
+
+pub fn constants(ffi: Foreign) -> String = "${MZT_OK} ${MZT_FULL} ${MZT_NEGATIVE} ${MZT_BIG}"

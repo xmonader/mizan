@@ -10,6 +10,7 @@
 //! the same rules as `mizan run`, so a native binary prints what the interpreter prints.
 //! Constructs the backend does not handle yet are rejected with an `M1000`-range diagnostic
 //! instead of being compiled to wrong code.
+use mizan_check::ffi::CType;
 use mizan_check::names::plain;
 use mizan_check::{CheckOutput, ConvMode, IntKind, Res, Ty};
 use mizan_syntax::ast::*;
@@ -33,7 +34,7 @@ pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unica
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
-    "ptr_is_null", "core_panic",
+    "ptr_is_null", "ptr_copy_bytes", "ptr_copy_cstr", "core_panic",
     "len", "is_empty", "split", "words", "lines", "lowercase", "uppercase", "trim", "to_string", "contains",
     "starts_with", "ends_with", "abs", "min", "max", "to_float", "sqrt", "floor", "ceil", "round", "to_int", "get",
     "contains_key", "entries", "keys", "values", "fold", "is_some", "is_ok", "is_none", "is_err", "or", "ok", "ok_or",
@@ -224,25 +225,6 @@ fn compile_for(mods: &[Module], info: &CheckOutput, sm: &SourceMap, wasm: bool) 
     Ok(g.finish())
 }
 
-/// The C type of a foreign parameter or result (`void` for Unit).
-fn ctype(t: Option<&TypeExpr>) -> Option<&'static str> {
-    let Some(t) = t else { return Some("void") };
-    match &t.kind {
-        TypeKind::Tuple(ts) if ts.is_empty() => Some("void"),
-        TypeKind::Named(n, _) => match n.as_str() {
-            "CInt" => Some("int"),
-            "CLong" => Some("long"),
-            "CSize" => Some("size_t"),
-            "CDouble" => Some("double"),
-            "CStr" => Some("const char *"),
-            "Ptr" => Some("void *"),
-            "Unit" => Some("void"),
-            s => IntKind::from_name(s).map(IntKind::c_type),
-        },
-        _ => None,
-    }
-}
-
 /// C type, wrap-into-V function and unwrap expression (of `r`) for an exported signature type.
 pub fn export_type(t: Option<&TypeExpr>) -> Option<(&'static str, &'static str, &'static str)> {
     let Some(t) = t else { return Some(("void", "", "")) };
@@ -288,50 +270,165 @@ pub fn foreign_libs(mods: &[Module]) -> Vec<String> {
     v
 }
 
+/// The argument that links the library named by `foreign "C" lib "..."`, as the interpreter
+/// finds it: a path or an exact file name (`libfoo.so.2`) is taken as written, and a library
+/// that has no development link (`libfoo.so`) is linked by its versioned file.
+pub fn link_arg(cc: &str, lib: &str) -> String {
+    if lib.contains('/') {
+        return lib.to_string();
+    }
+    if lib.contains(".so") {
+        return format!("-l:{lib}");
+    }
+    // Where the compiler would find `file`; it prints the bare name when it does not.
+    let find = |file: String| {
+        let o = Command::new(cc).arg(format!("-print-file-name={file}")).output().ok()?;
+        let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        (p != file && Path::new(&p).exists()).then_some(p)
+    };
+    if cfg!(target_os = "linux") && find(format!("lib{lib}.so")).is_none() && find(format!("lib{lib}.a")).is_none() {
+        for v in ["6", "1", "0", "2", "3"] {
+            if let Some(p) = find(format!("lib{lib}.so.{v}")) {
+                return p;
+            }
+        }
+    }
+    format!("-l{lib}")
+}
+
+/// Compare the constants of `foreign ... header "x.h"` blocks with the C header, by compiling a
+/// static assertion for each. A header that the compiler cannot find is returned as a note: its
+/// constants are then not checked. A wrong value is an error.
+pub fn check_constants(mods: &[Module], cc: &str) -> Result<Vec<String>, String> {
+    let mut headers: Vec<(&str, String)> = Vec::new();
+    for it in mods.iter().flat_map(|m| &m.items) {
+        let ItemKind::Fn(f) = &it.kind else { continue };
+        let (None, Some(sig), Some(body)) = (&f.foreign, f.cabi.as_deref(), &f.body) else { continue };
+        let (Some(header), Some(value)) = (sig.header.as_deref(), mizan_check::ffi::const_value(body)) else { continue };
+        let name = plain(&f.name);
+        let value = if value == i128::from(i64::MIN) { "(-9223372036854775807LL - 1)".to_string() } else if value > i128::from(i64::MAX) { format!("{value}ULL") } else { format!("{value}LL") };
+        let line = format!("_Static_assert(({name}) == {value}, \"constant {name} of the foreign block is not the value in the header\");\n");
+        match headers.iter_mut().find(|h| h.0 == header) {
+            Some(h) => h.1.push_str(&line),
+            None => headers.push((header, line)),
+        }
+    }
+    let compile = |source: String| -> Result<std::process::Output, String> {
+        let mut child = Command::new(cc)
+            .args(["-std=gnu11", "-fsyntax-only", "-x", "c", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot run the C compiler `{cc}`: {e}"))?;
+        if let Some(mut pipe) = child.stdin.take() {
+            use std::io::Write as _;
+            // A compiler that stops early closes the pipe; its status says why.
+            let _ = pipe.write_all(source.as_bytes());
+        }
+        child.wait_with_output().map_err(|e| format!("cannot run the C compiler `{cc}`: {e}"))
+    };
+    let mut notes = Vec::new();
+    for (header, asserts) in headers {
+        let include = format!("#include <{header}>\n");
+        if !compile(include.clone())?.status.success() {
+            notes.push(format!("note: the header `{header}` was not found, so the constants declared from it are not checked"));
+            continue;
+        }
+        let o = compile(include + &asserts)?;
+        if !o.status.success() {
+            return Err(format!("the constants of a `foreign` block do not match `{header}`:\n{}", String::from_utf8_lossy(&o.stderr)));
+        }
+    }
+    Ok(notes)
+}
+
 /// The C code of a call to the foreign function `d` (docs/ffi.md): the argument checks, the
-/// call through a private alias bound to the real symbol, and the result boxed into the `V`
-/// variable `t`. `arg(i)` is the C expression of argument `i` (a `V`); the code uses `site`.
-/// Returns the alias prototype and the code, or the span and text of an `M1010` diagnostic.
+/// call through a private alias bound to the real symbol, and the results boxed into the `V`
+/// variable `t`. `arg(i)` is the C expression of Mizan argument `i` (a `V`); the code uses
+/// `site`. Returns the alias prototype and the code, or the span and text of an `M1010`
+/// diagnostic.
 ///
 /// For `wasm32-wasi` (`wasm`), the function is an import from the wasm module named by its
 /// `lib`, and the range checks follow wasm32's C types (`long` and `size_t` are 32 bits).
 pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bool) -> Result<(String, String), (Span, String)> {
+    let Some(sig) = d.cabi.as_deref() else {
+        return Err((d.name_span, format!("the foreign function `{}`", d.name)));
+    };
+    let name = plain(&d.name);
     let mut code = String::new();
     let mut ps = Vec::new();
     let mut args = Vec::new();
-    for (i, p) in d.params.iter().enumerate() {
-        let Some(k) = ctype(p.ty.as_ref()).filter(|k| *k != "void") else {
+    let mut outs = Vec::new();
+    for (i, p) in sig.params.iter().enumerate() {
+        let Some(k) = CType::of(Some(&p.ty)).filter(|k| *k != CType::Unit) else {
             return Err((p.span, format!("the foreign parameter type of `{}`", p.name)));
         };
-        ps.push(k.to_string());
-        let a = arg(i);
-        let who = format!("argument `{}` of foreign function `{}`", p.name, plain(&d.name));
-        match k {
-            "long" if wasm => {
-                let _ = writeln!(code, "if ({a}.u.i < INT32_MIN || {a}.u.i > INT32_MAX) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CLong (32 bits on wasm32)")));
+        let c = k.c_name();
+        match p.source {
+            CSource::Out => {
+                ps.push(format!("{c} *"));
+                let _ = writeln!(code, "{c} mz_o{i} = 0;");
+                args.push(format!("&mz_o{i}"));
+                outs.push((k, format!("mz_o{i}"), p.name.clone()));
             }
-            "size_t" if wasm => {
-                let _ = writeln!(code, "if ({a}.u.i < 0 || {a}.u.i > 4294967295LL) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CSize (32 bits on wasm32)")));
+            CSource::Len(x) => {
+                ps.push(c.to_string());
+                let Some(of) = sig.params.iter().find(|q| q.source == CSource::Arg(x)) else {
+                    return Err((p.span, format!("the foreign length parameter `{}`", p.name)));
+                };
+                let a = arg(x);
+                let who = format!("the length of argument `{}` of foreign function `{name}`", of.name);
+                let len = match CType::of(Some(&of.ty)) {
+                    Some(CType::Buf { text, nullable }) => {
+                        let s = if text { "STR" } else { "BYT" };
+                        if nullable {
+                            format!("(mz_good({a}, \"len\", site) ? {s}(mz_inner({a}))->len : 0)")
+                        } else {
+                            format!("{s}({a})->len")
+                        }
+                    }
+                    _ => return Err((p.span, format!("the foreign length parameter `{}`", p.name))),
+                };
+                let _ = writeln!(code, "int64_t mz_n{i} = {len};");
+                range_check(&mut code, k, &format!("mz_n{i}"), &who, wasm);
+                args.push(format!("({c})mz_n{i}"));
             }
-            "int" => {
-                let _ = writeln!(code, "if ({a}.u.i < INT32_MIN || {a}.u.i > INT32_MAX) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, which does not fit in a CInt (32 bits)")));
+            CSource::Arg(x) => {
+                ps.push(c.to_string());
+                let a = arg(x);
+                let who = format!("argument `{}` of foreign function `{name}`", p.name);
+                if k.is_integer() {
+                    range_check(&mut code, k, &format!("{a}.u.i"), &who, wasm);
+                }
+                // The value behind `Some`, or a null pointer for `None`.
+                let (some, v) = match k {
+                    CType::Str { nullable: true } | CType::Buf { nullable: true, .. } => (Some(format!("mz_good({a}, \"ffi\", site)")), format!("mz_inner({a})")),
+                    _ => (None, a.clone()),
+                };
+                let value = match k {
+                    CType::Float => format!("(float){a}.u.f"),
+                    CType::Double => format!("{a}.u.f"),
+                    CType::Str { .. } => {
+                        let nul = cstr(&format!("{who} contains a NUL byte, so it cannot be passed as a CStr"));
+                        let test = some.as_ref().map_or(String::new(), |s| format!("{s} && "));
+                        let _ = writeln!(code, "if ({test}memchr(STR({v})->s, 0, (size_t)STR({v})->len)) mz_panic(site, {nul});");
+                        format!("(const char *)STR({v})->s")
+                    }
+                    CType::Ptr => format!("(void *)(intptr_t){a}.u.i"),
+                    CType::Buf { text: true, .. } => format!("(const void *)STR({v})->s"),
+                    // An empty `Bytes` may own no buffer; C must still get a non-null address.
+                    CType::Buf { text: false, .. } => format!("(BYT({v})->p ? (const void *)BYT({v})->p : (const void *)\"\")"),
+                    _ => format!("({c}){a}.u.i"),
+                };
+                args.push(match some {
+                    Some(s) => format!("({s} ? {value} : ({c})0)"),
+                    None => value,
+                });
             }
-            "size_t" => {
-                let _ = writeln!(code, "if ({a}.u.i < 0) mz_panicf(site, {}, (long long){a}.u.i);", cstr(&format!("{who} is %lld, but a CSize cannot be negative")));
-            }
-            "const char *" => {
-                let _ = writeln!(code, "if (memchr(STR({a})->s, 0, (size_t)STR({a})->len)) mz_panic(site, {});", cstr(&format!("{who} contains a NUL byte, so it cannot be passed as a CStr")));
-            }
-            _ => {}
         }
-        args.push(match k {
-            "double" => format!("{a}.u.f"),
-            "const char *" => format!("(const char *)STR({a})->s"),
-            "void *" => format!("(void *)(intptr_t){a}.u.i"),
-            _ => format!("({k}){a}.u.i"),
-        });
     }
-    let Some(rk) = ctype(d.ret.as_ref()) else {
+    let Some(rk) = CType::of(sig.ret.as_ref()).filter(|k| !matches!(k, CType::Buf { .. })) else {
         return Err((d.name_span, format!("the foreign result type of `{}`", d.name)));
     };
     let sym = d.c_symbol();
@@ -340,7 +437,7 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
     // extend them: declare them 32 bits wide and narrow the result here.
     let wide = |k: &str| -> String {
         match k {
-            "int8_t" | "int16_t" if wasm => "int32_t".into(),
+            "int8_t" | "int16_t" | "char" if wasm => "int32_t".into(),
             "uint8_t" | "uint16_t" if wasm => "uint32_t".into(),
             _ => k.to_string(),
         }
@@ -348,25 +445,80 @@ pub fn foreign_call(d: &FnDecl, arg: &dyn Fn(usize) -> String, t: &str, wasm: bo
     let params = if ps.is_empty() { "void".to_string() } else { ps.iter().map(|k| wide(k)).collect::<Vec<_>>().join(", ") };
     let proto = if wasm {
         let lib = d.foreign.as_deref().unwrap_or("env");
-        format!("{} {alias}({params}) __attribute__((import_module({}), import_name({})));", wide(rk), cstr(lib), cstr(sym))
+        format!("{} {alias}({params}) __attribute__((import_module({}), import_name({})));", wide(rk.c_name()), cstr(lib), cstr(sym))
     } else {
-        format!("{rk} {alias}({params}) __asm__(MZ_SYM({}));", cstr(sym))
+        format!("{} {alias}({params}) __asm__(MZ_SYM({}));", rk.c_name(), cstr(sym))
     };
     let call = format!("{alias}({})", args.join(", "));
-    let who = format!("foreign function `{}`", d.name);
-    let _ = match rk {
-        "void" => writeln!(code, "{call}; {t} = MZ_UNIT;"),
-        "double" => writeln!(code, "{t} = mz_float({call});"),
-        "const char *" => writeln!(code, "{{ const char *r = {call}; if (!r) mz_panic(site, {}); {t} = mz_str(r, (int64_t)strlen(r)); }}", cstr(&format!("{who} returned a null CStr"))),
-        "void *" => writeln!(code, "{t} = mz_int((int64_t)(intptr_t){call});"),
-        "size_t" => writeln!(code, "{{ size_t r = {call}; if (r > (size_t)INT64_MAX) mz_panic(site, {}); {t} = mz_int((int64_t)r); }}", cstr(&format!("{who} returned a CSize too large for Int"))),
-        k if k.ends_with("_t") => {
-            let ik = IntKind::ALL.into_iter().find(|i| i.c_type() == k).expect("sized C type");
-            writeln!(code, "{t} = mz_sized({}, (int64_t)({k}){call});", int_tag(Some(ik)))
-        }
-        _ => writeln!(code, "{t} = mz_int((int64_t){call});"),
+    let mut results = Vec::new();
+    if rk == CType::Unit {
+        let _ = writeln!(code, "{call};");
+    } else {
+        let _ = writeln!(code, "{} mz_r = {call};", rk.c_name());
+        results.push((rk, "mz_r".to_string(), String::new()));
+    }
+    results.extend(outs);
+    let boxed: Vec<String> = results.iter().enumerate().map(|(n, (k, x, out))| {
+        let what = match out.as_str() {
+            "" => format!("foreign function `{name}`"),
+            p => format!("`out` parameter `{p}` of foreign function `{name}`"),
+        };
+        let v = format!("mz_v{n}");
+        let _ = writeln!(code, "V {v};");
+        let _ = match k {
+            CType::Float | CType::Double => writeln!(code, "{v} = mz_float((double){x});"),
+            CType::Str { nullable } => {
+                let null = cstr(&format!("{what} returned a null CStr"));
+                let utf8 = cstr(&format!("{what} returned a CStr that is not valid UTF-8"));
+                let check = format!("if (!mz_utf8_valid((const unsigned char *){x}, (int64_t)strlen({x}))) mz_panic(site, {utf8});");
+                if *nullable {
+                    writeln!(code, "if ({x}) {{ {check} {v} = mz_some(mz_str({x}, (int64_t)strlen({x}))); }} else {v} = mz_none();")
+                } else {
+                    writeln!(code, "if (!{x}) mz_panic(site, {null}); {check} {v} = mz_str({x}, (int64_t)strlen({x}));")
+                }
+            }
+            CType::Ptr => writeln!(code, "{v} = mz_int((int64_t)(intptr_t){x});"),
+            CType::Size => writeln!(code, "if ({x} > (size_t)INT64_MAX) mz_panic(site, {}); {v} = mz_int((int64_t){x});", cstr(&format!("{what} returned a CSize too large for Int"))),
+            CType::Char => writeln!(code, "{v} = mz_int((int64_t)(unsigned char){x});"),
+            CType::Sized(ik) => writeln!(code, "{v} = mz_sized({}, (int64_t){x});", int_tag(Some(*ik))),
+            _ => writeln!(code, "{v} = mz_int((int64_t){x});"),
+        };
+        v
+    }).collect();
+    let _ = match boxed.as_slice() {
+        [] => writeln!(code, "{t} = MZ_UNIT;"),
+        [v] => writeln!(code, "{t} = {v};"),
+        many => writeln!(code, "{{ V mz_xs[] = {{{}}}; {t} = mz_vec_from(T_TUPLE, mz_xs, {}); }}", many.join(", "), many.len()),
     };
-    Ok((proto, code))
+    // The locals of one call must not clash with another's in the same function.
+    Ok((proto, format!("{{\n{code}}}\n")))
+}
+
+/// A panic unless the `int64_t` expression `x` fits in the C integer type `k`.
+fn range_check(code: &mut String, k: CType, x: &str, who: &str, wasm: bool) {
+    let (lo, hi, why) = match k {
+        CType::Int => (Some("INT32_MIN"), Some("INT32_MAX"), "does not fit in a CInt (32 bits)"),
+        CType::UInt => (Some("0"), Some("4294967295LL"), "does not fit in a CUInt (32 bits, not negative)"),
+        CType::Char => (Some("-128"), Some("255"), "does not fit in a CChar (one byte)"),
+        CType::Long if wasm => (Some("INT32_MIN"), Some("INT32_MAX"), "does not fit in a CLong (32 bits on wasm32)"),
+        CType::Size if wasm => (Some("0"), Some("4294967295LL"), "does not fit in a CSize (32 bits on wasm32)"),
+        CType::Size => (Some("0"), None, "but a CSize cannot be negative"),
+        // A length narrower than `Int`.
+        CType::Sized(ik) if x.starts_with("mz_n") && ik.bits() < 64 => {
+            let hi = match ik {
+                IntKind::I8 => "INT8_MAX",
+                IntKind::U8 => "UINT8_MAX",
+                IntKind::I16 => "INT16_MAX",
+                IntKind::U16 => "UINT16_MAX",
+                IntKind::I32 => "INT32_MAX",
+                _ => "4294967295LL",
+            };
+            (None, Some(hi), "does not fit in the C length type")
+        }
+        _ => return,
+    };
+    let test: Vec<String> = lo.map(|l| format!("{x} < {l}")).into_iter().chain(hi.map(|h| format!("{x} > {h}"))).collect();
+    let _ = writeln!(code, "if ({}) mz_panicf(site, {}, (long long){x});", test.join(" || "), cstr(&format!("{who} is %lld, which {why}").replace("which but", "but")));
 }
 
 /// Compile a library: every `@export("C")` function becomes a C-ABI symbol. Returns the C
@@ -428,7 +580,7 @@ pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs:
         cmd.args(tls_link_args()?);
     }
     for l in libs {
-        cmd.arg(format!("-l{l}"));
+        cmd.arg(link_arg(cc, l));
     }
     // Windows C libraries include the math functions and have no separate libm (clang there
     // fails on `-lm`); tasks need pthreads, which only Unix builds use.
@@ -1685,10 +1837,10 @@ impl<'a> Gen<'a> {
     /// symbol (declared with its real prototype), and convert the result.
     fn foreign_body(&mut self, d: &'a FnDecl) -> String {
         let t = self.tmp();
-        if self.wasm {
-            let raw = d.params.iter().map(|p| p.ty.as_ref()).chain(std::iter::once(d.ret.as_ref())).any(|t| matches!(ctype(t), Some("const char *" | "void *")));
-            if raw {
-                self.wasm_unsup("M1203", d.name_span, &format!("the foreign function `{}`: on wasm32-wasi a foreign function is an import from another module, which cannot read this module's memory, so `CStr` and `Ptr` cannot cross", d.name));
+        if let (true, Some(sig)) = (self.wasm, d.cabi.as_deref()) {
+            let types = sig.params.iter().map(|p| Some(&p.ty)).chain(std::iter::once(sig.ret.as_ref()));
+            if types.into_iter().any(|t| CType::of(t).is_some_and(CType::is_address)) || sig.params.iter().any(|p| p.source == CSource::Out) {
+                self.wasm_unsup("M1203", d.name_span, &format!("the foreign function `{}`: on wasm32-wasi a foreign function is an import from another module, which cannot read this module's memory, so pointers, strings, bytes and `out` parameters cannot cross", d.name));
                 return t;
             }
         }
