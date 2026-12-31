@@ -1,0 +1,9 @@
+# mizan.lock: written by `mizan pkg lock`. Do not edit by hand.
+version = 1
+
+[[package]]
+name = "walk"
+version = "0.1.0"
+source = "path+.."
+hash = "sha256:5246f5f8446892be8ec7a4e3e2d2ada21f1d00c2dd8564f3acae27b6f1b519f3"
+dependencies = []

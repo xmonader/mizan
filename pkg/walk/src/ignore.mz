@@ -1,0 +1,356 @@
+// The patterns of `.gitignore` files (gitignore(5)), matched as git does.
+module ignore
+
+// What one segment of a pattern (between slashes) matches.
+enum Part {
+  // `**`: any number of segments, none among them.
+  PartAny
+  PartName(tokens: List[Token])
+}
+
+enum Token {
+  TokenChar(c: Int)
+  // `?`
+  TokenOne
+  // `*`
+  TokenStar
+  TokenSet(negated: Bool, ranges: List[(Int, Int)])
+}
+
+// One line of a file that is in the directory `base` ("" for the root, else ending in `/`).
+record Rule {
+  base: String
+  // Any of these.
+  ways: List[List[Part]]
+  negated: Bool
+  dirs_only: Bool
+}
+
+// The rules of several files; a later one wins over an earlier one.
+pub record Ignore {
+  rules: List[Rule]
+}
+
+fn ig_posix(name: String) -> Option[List[(Int, Int)]] {
+  if name == "digit" { return Some([(48, 57)]) }
+  if name == "alpha" { return Some([(65, 90), (97, 122)]) }
+  if name == "alnum" { return Some([(48, 57), (65, 90), (97, 122)]) }
+  if name == "upper" { return Some([(65, 90)]) }
+  if name == "lower" { return Some([(97, 122)]) }
+  if name == "xdigit" { return Some([(48, 57), (65, 70), (97, 102)]) }
+  if name == "space" { return Some([(9, 13), (32, 32)]) }
+  if name == "blank" { return Some([(9, 9), (32, 32)]) }
+  if name == "punct" { return Some([(33, 47), (58, 64), (91, 96), (123, 126)]) }
+  if name == "cntrl" { return Some([(0, 31), (127, 127)]) }
+  if name == "print" { return Some([(32, 126)]) }
+  if name == "graph" { return Some([(33, 126)]) }
+  None
+}
+
+// The set that opens at `cs[at]` and where the pattern goes on; `None` for one that does not
+// close, which makes the pattern match nothing.
+fn ig_set(cs: List[Int], at: Int) -> Option[(Token, Int)] {
+  var i = at + 1
+  var negated = false
+  if i < cs.len() and (cs[i] == 33 or cs[i] == 94) {
+    negated = true
+    i += 1
+  }
+  var ranges: List[(Int, Int)] = []
+  var first = true
+  while i < cs.len() {
+    var c = cs[i]
+    if c == 93 and not first { return Some((TokenSet(negated: negated, ranges: ranges), i + 1)) }
+    first = false
+    if c == 91 and i + 1 < cs.len() and cs[i + 1] == 58 {
+      // `[:name:]`
+      var end = i + 2
+      var name: List[String] = []
+      while end < cs.len() and cs[end] != 58 and cs[end] != 93 {
+        name.push(cs[end].to_char())
+        end += 1
+      }
+      if end + 1 < cs.len() and cs[end] == 58 and cs[end + 1] == 93 {
+        match ig_posix(name.join("")) {
+          Some(more) => {
+            for r in more {
+              ranges.push(r)
+            }
+          }
+          None => return None
+        }
+        i = end + 2
+        continue
+      }
+    }
+    if c == 92 {
+      i += 1
+      if i >= cs.len() { return None }
+      c = cs[i]
+    }
+    if i + 2 < cs.len() and cs[i + 1] == 45 and cs[i + 2] != 93 {
+      var j = i + 2
+      if cs[j] == 92 {
+        j += 1
+        if j >= cs.len() { return None }
+      }
+      // Git has matched the start as a character before it sees the range: `[z-a]` takes `z`.
+      ranges.push((c, c))
+      ranges.push((c, cs[j]))
+      i = j + 1
+      continue
+    }
+    ranges.push((c, c))
+    i += 1
+  }
+  None
+}
+
+// The segments of a pattern. A `/` inside a set or after `\` also ends a segment, as no name
+// holds one.
+fn ig_parts(cs: List[Int]) -> Option[List[Part]] {
+  var parts: List[Part] = []
+  var tokens: List[Token] = []
+  // The `*`s of the segment so far, if it is nothing else.
+  var stars = 0
+  var i = 0
+  while i <= cs.len() {
+    // Git takes `\/` for a slash, but a `**` before it cannot match nothing.
+    let escaped = i + 1 < cs.len() and cs[i] == 92 and cs[i + 1] == 47
+    if escaped { i += 1 }
+    let c = if i < cs.len() { cs[i] } else { 47 }
+    if c == 47 {
+      if stars >= 2 and stars == tokens.len() {
+        if escaped { parts.push(PartName(tokens: [TokenStar])) }
+        parts.push(PartAny)
+      } else {
+        parts.push(PartName(tokens: tokens))
+      }
+      tokens = []
+      stars = 0
+      i += 1
+    } else if c == 92 {
+      if i + 1 >= cs.len() { return None }
+      tokens.push(TokenChar(c: cs[i + 1]))
+      i += 2
+    } else if c == 42 {
+      tokens.push(TokenStar)
+      stars += 1
+      i += 1
+    } else if c == 63 {
+      tokens.push(TokenOne)
+      i += 1
+    } else if c == 91 {
+      match ig_set(cs, at: i) {
+        Some(set) => {
+          tokens.push(set.0)
+          i = set.1
+        }
+        None => return None
+      }
+    } else {
+      tokens.push(TokenChar(c: c))
+      i += 1
+    }
+  }
+  Some(parts)
+}
+
+// The ways a pattern with a slash can match. Git compares what comes before the first special
+// character as it is, and then matches the rest as a pattern of its own, so that in `a**/x` the
+// `**` stands at a start and crosses slashes: `a`, anything, `/x`, or `ax` at once.
+fn ig_tied(cs: List[Int]) -> Option[List[List[Part]]] {
+  var k = 0
+  while k < cs.len() and cs[k] != 42 and cs[k] != 63 and cs[k] != 91 and cs[k] != 92 {
+    k += 1
+  }
+  var end = k
+  while end < cs.len() and cs[end] == 42 {
+    end += 1
+  }
+  if k == 0 or cs[k - 1] == 47 or end - k < 2 or end < cs.len() and cs[end] != 47 {
+    return Some([ig_parts(cs)?])
+  }
+  var open = ig_parts(cs.take(k + 1))?
+  open.push(PartAny)
+  if end == cs.len() { return Some([ig_parts(cs.take(k + 1))?, open]) }
+  let rest = cs.skip(end + 1)
+  for part in ig_parts(rest)? {
+    open.push(part)
+  }
+  var together = cs.take(k)
+  for c in rest {
+    together.push(c)
+  }
+  Some([ig_parts(together)?, open])
+}
+
+// The rule of one line, `None` for a comment, a blank line or a pattern that matches nothing.
+fn ig_rule(line: String, base: String) -> Option[Rule] {
+  var cs = line.codes()
+  if not cs.is_empty() and cs[cs.len() - 1] == 13 { let _ = cs.pop() }
+  // Blanks at the end go, unless a `\` keeps them.
+  while not cs.is_empty() and cs[cs.len() - 1] == 32 {
+    var slashes = 0
+    while slashes < cs.len() - 1 and cs[cs.len() - 2 - slashes] == 92 {
+      slashes += 1
+    }
+    if slashes % 2 == 1 { break }
+    let _ = cs.pop()
+  }
+  if cs.is_empty() or cs[0] == 35 { return None }
+  var negated = false
+  if cs[0] == 33 {
+    negated = true
+    cs = cs.skip(1)
+  }
+  var dirs_only = false
+  if not cs.is_empty() and cs[cs.len() - 1] == 47 {
+    dirs_only = true
+    let _ = cs.pop()
+  }
+  // A slash at the start or inside ties the pattern to the directory of the file.
+  let tied = cs.contains(47)
+  if not cs.is_empty() and cs[0] == 47 { cs = cs.skip(1) }
+  if cs.is_empty() { return None }
+  let ways = if tied {
+    ig_tied(cs)
+  } else {
+    ig_parts(cs).map(fn(parts) {
+      var anywhere = [PartAny]
+      for part in parts {
+        anywhere.push(part)
+      }
+      [anywhere]
+    })
+  }
+  match ways {
+    Some(w) => Some(Rule(base: base, ways: w, negated: negated, dirs_only: dirs_only))
+    None => None
+  }
+}
+
+fn ig_one(token: Token, c: Int) -> Bool = match token {
+  TokenChar(c: want) => c == want
+  TokenOne => true
+  TokenStar => false
+  TokenSet(negated: negated, ranges: ranges) => ranges.any(fn(r) => c >= r.0 and c <= r.1) != negated
+}
+
+// Whether the tokens match the whole name. Only the last `*` is ever gone back to, so the time
+// is at most the product of the two lengths.
+fn ig_name(tokens: List[Token], name: List[Int]) -> Bool {
+  var t = 0
+  var n = 0
+  var star = -1
+  var took = 0
+  while n < name.len() {
+    if t < tokens.len() and tokens[t] == TokenStar {
+      star = t
+      took = n
+      t += 1
+    } else if t < tokens.len() and ig_one(tokens[t], c: name[n]) {
+      t += 1
+      n += 1
+    } else if star >= 0 {
+      t = star + 1
+      took += 1
+      n = took
+    } else {
+      return false
+    }
+  }
+  while t < tokens.len() and tokens[t] == TokenStar {
+    t += 1
+  }
+  t == tokens.len()
+}
+
+// The same walk over segments, `**` in the part of `*`. A `**` at the end needs a segment:
+// `a/**` is what is inside `a`, not `a`.
+fn ig_path(parts: List[Part], segments: List[List[Int]]) -> Bool {
+  var p = 0
+  var s = 0
+  var star = -1
+  var took = 0
+  while s < segments.len() {
+    if p < parts.len() and parts[p] == PartAny {
+      if p == parts.len() - 1 { return true }
+      star = p
+      took = s
+      p += 1
+      continue
+    }
+    let fits = p < parts.len() and (match parts[p] {
+      PartName(tokens: tokens) => ig_name(tokens, name: segments[s])
+      PartAny => false
+    })
+    if fits {
+      p += 1
+      s += 1
+    } else if star >= 0 {
+      p = star + 1
+      took += 1
+      s = took
+    } else {
+      return false
+    }
+  }
+  p == parts.len()
+}
+
+impl Ignore {
+  pub fn new() -> Ignore = Ignore(rules: [])
+
+  // Adds the lines of a `.gitignore` that lies in `base`, a path from the root with `/`
+  // between its parts ("" for the root itself).
+  pub fn add(inout self, text: String, base: String = "") -> Unit {
+    var under = base
+    if not under.is_empty() and not under.ends_with("/") { under += "/" }
+    var first = true
+    for line in text.split("\n") {
+      // A byte order mark at the start of the file.
+      let line = if first and line.starts_with("\u{feff}") {
+        line.slice(1, line.len())
+      } else {
+        line
+      }
+      first = false
+      match ig_rule(line, base: under) {
+        Some(r) => self.rules.push(r)
+        None => ()
+      }
+    }
+  }
+
+  // What the last rule that names this path says: `Some(true)` it is ignored, `Some(false)` a
+  // `!` rule takes it back, `None` no rule speaks of it. The directories above are not asked.
+  pub fn verdict(self, path: String, is_dir: Bool) -> Option[Bool] {
+    var i = self.rules.len()
+    while i > 0 {
+      i -= 1
+      let rule = self.rules[i]
+      if rule.dirs_only and not is_dir { continue }
+      if not path.starts_with(rule.base) { continue }
+      let inside = path.slice(rule.base.len(), path.len())
+      if inside.is_empty() { continue }
+      let segments = inside.split("/").map(fn(s) => s.codes())
+      if rule.ways.any(fn(parts) => ig_path(parts, segments: segments)) {
+        return Some(not rule.negated)
+      }
+    }
+    None
+  }
+
+  // Whether git would ignore the path: it, or a directory above it, is ignored. What lies in an
+  // ignored directory cannot be taken back.
+  pub fn ignores(self, path: String, is_dir: Bool = false) -> Bool {
+    var at = ""
+    let parts = path.split("/")
+    for i in 0..<parts.len() {
+      at = if at.is_empty() { parts[i] } else { "${at}/${parts[i]}" }
+      if self.verdict(at, is_dir: is_dir or i < parts.len() - 1) == Some(true) { return true }
+    }
+    false
+  }
+}

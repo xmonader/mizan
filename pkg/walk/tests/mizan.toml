@@ -1,0 +1,6 @@
+[package]
+name = "walk_tests"
+version = "0.1.0"
+
+[dependencies]
+walk = { path = "..", allow = ["Fs"] }

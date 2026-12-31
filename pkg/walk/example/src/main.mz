@@ -1,0 +1,25 @@
+// The files that git would not ignore below a folder (the current one if none is given), with
+// their sizes.
+//
+//   mizan run pkg/walk/example -- pkg
+module main
+
+import std.fs.{Path}
+import walk.walk.{walk, WalkOptions}
+
+fn main(sys: System) {
+  let args = sys.args.all()
+  let folder = if args.is_empty() { "." } else { args[0] }
+  match walk(sys.fs.read_only().under(Path.from(folder)), options: WalkOptions(hidden: false)) {
+    Ok(found) => {
+      for e in found.entries {
+        sys.out.print_line("${e.size}\t${e.path}")
+      }
+      for message in found.errors {
+        sys.err.print_line(message)
+      }
+      if found.truncated { sys.err.print_line("there is more") }
+    }
+    Err(e) => sys.err.print_line(e.message())
+  }
+}

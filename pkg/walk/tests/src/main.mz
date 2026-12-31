@@ -1,0 +1,243 @@
+// The tests of pkg/walk: what git lists in made-up trees, the rules of gitignore(5), the walk.
+//
+//   mizan pkg lock pkg/walk/tests && mizan run pkg/walk/tests
+module main
+
+import check.{Checks}
+import vectors.{cases, Case}
+import walk.ignore.{Ignore}
+import walk.walk.{walk, WalkOptions, Walked}
+import std.fs.{Path, FsError}
+import std.rand.{Rng}
+
+fn tree(made: List[(String, Option[String])]) -> Fs {
+  let fs = Fs.fake()
+  for m in made {
+    let parts = m.0.split("/")
+    var at = ""
+    for i in 0..<parts.len() - 1 {
+      at = if at.is_empty() { parts[i] } else { "${at}/${parts[i]}" }
+      let _ = fs.create_dir(Path.from(at))
+    }
+    match m.1 {
+      Some(text) => { let _ = fs.write_text(Path.from(m.0), text) }
+      None => { let _ = fs.create_dir(Path.from(m.0)) }
+    }
+  }
+  fs
+}
+
+fn files(fs: Fs, options: WalkOptions = WalkOptions()) -> String = match walk(
+  fs.read_only(),
+  options: options,
+) {
+  Ok(w) => w.entries.map(fn(e) => if e.is_dir { "${e.path}/" } else { e.path }).join(" ")
+  Err(e) => e.message()
+}
+
+fn git(inout t: Checks) {
+  var same = 0
+  var hidden = 0
+  let all = cases()
+  for c in all {
+    let fs = tree(c.made)
+    match walk(fs.read_only()) {
+      Ok(w) => {
+        var got = w.entries.map(fn(e) => e.path)
+        got.sort()
+        var want = c.listed
+        want.sort()
+        if got == want and w.errors.is_empty() {
+          same += 1
+        } else {
+          t.that(false, what: "${c.made}: ${got}, git ${want}")
+        }
+        if c.made.filter(fn(m) => m.1.is_some() and not m.0.starts_with(".git/")).len() > got.len() {
+          hidden += 1
+        }
+      }
+      Err(e) => t.that(false, what: e.message())
+    }
+  }
+  t.eq(same, want: all.len(), what: "as git lists")
+  t.that(hidden > 100, what: "trees with something ignored: ${hidden}")
+}
+
+fn says(patterns: String, path: String, is_dir: Bool = false) -> Bool {
+  var rules = Ignore.new()
+  rules.add(patterns)
+  rules.ignores(path, is_dir: is_dir)
+}
+
+fn rules(inout t: Checks) {
+  // The examples of the manual page.
+  t.that(says("hello.*", path: "a/hello.c"), what: "at any depth")
+  t.that(
+    says("/hello.*", path: "hello.c") and not says("/hello.*", path: "a/hello.java"),
+    what: "tied",
+  )
+  t.that(
+    says("foo/", path: "a/foo", is_dir: true) and not says("foo/", path: "a/foo"),
+    what: "directories",
+  )
+  t.that(says("foo/", path: "a/foo/x"), what: "what is inside")
+  t.that(
+    says("doc/frotz", path: "doc/frotz") and not says("doc/frotz", path: "a/doc/frotz"),
+    what: "a slash inside ties",
+  )
+  t.that(
+    says("foo/*", path: "foo/test.json") and says("foo/*", path: "foo/bar/x.h"),
+    what: "below foo",
+  )
+  t.that(not says("foo/*.h", path: "foo/bar/x.h"), what: "`*` stops at `/`")
+  t.that(
+    says("**/foo/bar", path: "x/y/foo/bar") and says("**/foo/bar", path: "foo/bar"),
+    what: "leading",
+  )
+  t.that(
+    says("abc/**", path: "abc/x/y") and not says("abc/**", path: "abc", is_dir: true),
+    what: "trailing",
+  )
+  for path in ["a/b", "a/x/b", "a/x/y/b"] {
+    t.that(says("a/**/b", path: path), what: "a/**/b and ${path}")
+  }
+  t.that(
+    not says("/*\n!/foo\n/foo/*\n!/foo/bar", path: "foo/bar/x"),
+    what: "everything but foo/bar",
+  )
+  t.that(says("/*\n!/foo\n/foo/*\n!/foo/bar", path: "foo/baz"), what: "and only it")
+  t.that(says("dir/\n!dir/keep", path: "dir/keep"), what: "no way back into an ignored directory")
+  t.that(not says("dir/*\n!dir/keep", path: "dir/keep"), what: "from `dir/*` there is")
+  t.that(
+    says("\\!x", path: "!x") and says("\\#x", path: "#x") and not says("#x", path: "#x"),
+    what: "escapes",
+  )
+  t.that(says("x ", path: "x") and says("x\\ ", path: "x "), what: "blanks at the end")
+  t.that(says("\u{feff}x", path: "x"), what: "a byte order mark")
+  // Where git does what its manual does not say.
+  t.that(says("/a**", path: "ab/c"), what: "a**")
+  t.that(says("a**/x", path: "ab/c/x") and says("a**/x", path: "ax"), what: "a**/x")
+  t.that(says("**\\/b", path: "x/b") and not says("**\\/b", path: "b"), what: "an escaped slash")
+  t.that(says("[a-/]", path: "a"), what: "a range that is empty")
+  var nested = Ignore.new()
+  nested.add("*.log\nbuild")
+  nested.add("!keep.log\n/tmp", base: "sub")
+  t.eq(
+    nested.verdict("sub/keep.log", is_dir: false),
+    want: Some(false),
+    what: "the deeper file wins",
+  )
+  t.eq(nested.verdict("keep.log", is_dir: false), want: Some(true), what: "only below it")
+  t.eq(nested.verdict("sub/tmp", is_dir: true), want: Some(true), what: "tied to its own place")
+  t.eq(nested.verdict("sub/x/tmp", is_dir: true), want: None, what: "not deeper")
+  t.eq(nested.verdict("other", is_dir: false), want: None, what: "no rule")
+}
+
+fn walking(inout t: Checks) {
+  let fs = tree(
+    [
+      (".gitignore", Some("*.log\n/out/\n")),
+      (".git/config", Some("x")),
+      (".git/info/exclude", Some("secret")),
+      (".env", Some("x")),
+      ("a.txt", Some("abc")),
+      ("b.log", Some("x")),
+      ("out/bin", Some("x")),
+      ("secret", Some("x")),
+      ("src/main.mz", Some("x")),
+      ("src/.gitignore", Some("!keep.log")),
+      ("src/keep.log", Some("x")),
+      ("empty", None),
+    ],
+  )
+  t.eq(
+    files(fs),
+    want: ".env .gitignore a.txt src/.gitignore src/keep.log src/main.mz",
+    what: "the walk",
+  )
+  t.eq(
+    files(fs, options: WalkOptions(hidden: false, directories: true)),
+    want: "a.txt empty/ src/ src/keep.log src/main.mz",
+    what: "no hidden, with directories",
+  )
+  t.eq(
+    files(fs, options: WalkOptions(gitignore: false, hidden: false)),
+    want: "a.txt b.log out/bin secret src/keep.log src/main.mz",
+    what: "no rules",
+  )
+  t.eq(
+    files(fs, options: WalkOptions(hidden: false, exclude: ["src", "!b.log"])),
+    want: "a.txt b.log",
+    what: "patterns of the caller are the strongest",
+  )
+  let sizes = walk(fs.read_only(), options: WalkOptions(hidden: false)).map(
+    fn(w) => w.entries[0].size,
+  )
+  t.eq(sizes.or(0), want: 3, what: "size")
+  let few = walk(fs.read_only(), options: WalkOptions(max_entries: 2))
+  t.eq(
+    few.map(fn(w) => "${w.entries.len()} ${w.truncated}").or("?"),
+    want: "2 true",
+    what: "a limit",
+  )
+  let shallow = walk(fs.read_only(), options: WalkOptions(max_depth: 0, hidden: false))
+  t.eq(
+    shallow.map(fn(w) => "${w.entries.len()} ${w.truncated}").or("?"),
+    want: "1 true",
+    what: "not deeper",
+  )
+  t.eq(files(fs.under(Path.from("src"))), want: ".gitignore keep.log main.mz", what: "a folder")
+  t.that(walk(fs.read_only().under(Path.from("nope"))).is_err(), what: "no root")
+}
+
+// Any text is a `.gitignore`, and matching it ends.
+fn damaged(inout t: Checks) {
+  let rng = Rng.seeded(23)
+  let soup = [
+    "a",
+    "b",
+    "/",
+    "*",
+    "**",
+    "?",
+    "[",
+    "]",
+    "!",
+    "\\",
+    "-",
+    " ",
+    "\n",
+    ":",
+    "^",
+    "#",
+    "é",
+    "[:",
+    ":]",
+  ]
+  var asked = 0
+  for _ in 0..<3000 {
+    var text = ""
+    for _ in 0..<rng.int_in(0, 30) {
+      text += soup[rng.int_in(0, soup.len() - 1)]
+    }
+    var rules = Ignore.new()
+    rules.add(text)
+    for path in ["a", "a/b", "aé[", "b/a/b/a"] {
+      let _ = rules.ignores(path)
+      asked += 1
+    }
+  }
+  t.eq(asked, want: 12000, what: "damaged files")
+  // Many stars against a long name: not exponential.
+  t.that(not says("*a".repeat(40) + "b", path: "a".repeat(2000)), what: "stars")
+  t.that(not says("**/a/".repeat(20) + "b", path: "a/".repeat(100) + "a"), what: "double stars")
+}
+
+fn main(sys: System) {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  git(inout t)
+  rules(inout t)
+  walking(inout t)
+  damaged(inout t)
+  t.done("walk")
+}

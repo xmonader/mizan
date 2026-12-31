@@ -1,0 +1,139 @@
+// The files of a directory tree, leaving out what its `.gitignore` files name.
+module walk
+
+import std.fs.{Path, FsRead, FsError}
+import ignore.{Ignore}
+
+pub record WalkOptions {
+  // Whether to read `.gitignore` files and `.git/info/exclude`. `.git` is left out anyway.
+  pub gitignore: Bool = true
+  // Whether to give what starts with `.`.
+  pub hidden: Bool = true
+  // More patterns, stronger than those of any file, as `git --exclude`.
+  pub exclude: List[String] = []
+  // Whether to give directories too.
+  pub directories: Bool = false
+  pub max_depth: Int = 64
+  pub max_entries: Int = 100000
+}
+
+pub record WalkEntry {
+  // From the root, with `/` between its parts.
+  pub path: String
+  pub is_dir: Bool
+  // A symbolic link is given as itself and not followed.
+  pub is_link: Bool
+  pub size: Int
+}
+
+pub record Walked {
+  // In the order of the names, a directory before what is in it.
+  pub entries: List[WalkEntry]
+  // What could not be read, and why.
+  pub errors: List[String]
+  // Whether a limit left something out.
+  pub truncated: Bool
+}
+
+record Walker {
+  fs: FsRead
+  options: WalkOptions
+  exclude: Ignore
+  out: Walked
+}
+
+impl Walker {
+  // The text of a file that may not be there; a link is not read.
+  fn text(inout self, path: String) -> Option[String] {
+    match self.fs.metadata(Path.from(path)) {
+      Ok(info) => if info.is_link or info.is_dir { return None }
+      Err(_) => return None
+    }
+    match self.fs.read_text(Path.from(path)) {
+      Ok(t) => Some(t)
+      Err(e) => {
+        self.out.errors.push(e.message())
+        None
+      }
+    }
+  }
+
+  fn folder(inout self, path: String, rules: Ignore, depth: Int) {
+    let prefix = if path.is_empty() { "" } else { "${path}/" }
+    let names = match self.fs.list_dir(Path.from(if path.is_empty() { "." } else { path })) {
+      Ok(n) => n
+      Err(e) => {
+        self.out.errors.push(e.message())
+        return
+      }
+    }
+    var rules = rules
+    if self.options.gitignore and names.contains(".gitignore") {
+      match self.text("${prefix}.gitignore") {
+        Some(t) => rules.add(t, base: path)
+        None => ()
+      }
+    }
+    for name in names {
+      if name == ".git" or not self.options.hidden and name.starts_with(".") { continue }
+      let child = prefix + name
+      let info = match self.fs.metadata(Path.from(child)) {
+        Ok(i) => Some(i)
+        // A link that leads nowhere, or out of the root, has no metadata.
+        Err(e) => {
+          self.out.errors.push(e.message())
+          None
+        }
+      }
+      let (is_dir, is_link, size) = match info {
+        Some(i) => (i.is_dir and not i.is_link, i.is_link, i.size)
+        None => continue
+      }
+      let named = self.exclude.verdict(child, is_dir: is_dir)
+      let ignored = match named {
+        Some(v) => v
+        None => rules.verdict(child, is_dir: is_dir) == Some(true)
+      }
+      if ignored { continue }
+      if not is_dir or self.options.directories {
+        if self.out.entries.len() >= self.options.max_entries {
+          self.out.truncated = true
+          return
+        }
+        self.out.entries.push(WalkEntry(path: child, is_dir: is_dir, is_link: is_link, size: size))
+      }
+      if is_dir {
+        if depth >= self.options.max_depth {
+          self.out.truncated = true
+        } else {
+          self.folder(child, rules: rules, depth: depth + 1)
+        }
+      }
+    }
+  }
+}
+
+// Every file under the root of `fs`; narrow it with `under` to walk a folder. `Err` when the
+// root itself cannot be listed.
+pub fn walk(fs: FsRead, options: WalkOptions = WalkOptions()) -> Result[Walked, FsError] {
+  let _ = fs.list_dir(Path.from("."))?
+  var exclude = Ignore.new()
+  for pattern in options.exclude {
+    exclude.add(pattern)
+  }
+  var walker = Walker(
+    fs: fs,
+    options: options,
+    exclude: exclude,
+    out: Walked(entries: [], errors: [], truncated: false),
+  )
+  var rules = Ignore.new()
+  if options.gitignore {
+    match walker.text(".git/info/exclude") {
+      Some(t) => rules.add(t)
+      None => ()
+    }
+  }
+  walker.folder("", rules: rules, depth: 0)
+  Ok(walker.out)
+}

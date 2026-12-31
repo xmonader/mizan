@@ -1,0 +1,9 @@
+[package]
+name = "walk_example"
+version = "0.1.0"
+
+[dependencies]
+walk = { path = "..", allow = ["Fs"] }
+
+[capabilities]
+uses = ["System", "Out", "Fs", "Args"]
