@@ -464,8 +464,7 @@ impl TarArchive {
           return Err(fail("`${e.name}` is a hard link", at: e.data_at))
         }
         TarSpecial => return Err(fail("`${e.name}` is a special file", at: e.data_at))
-        TarFile => ()
-        TarFolder => ()
+        TarFile | TarFolder => ()
       }
       let is_folder = e.kind == TarFolder
       // `./` stands for the folder itself.

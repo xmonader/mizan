@@ -398,11 +398,7 @@ pub fn apply_prim(inout w: World, op: Prim, args: List[Value]) -> Result[Value, 
     PSub => fold(w, op: NSub, args: args, name: "-")
     PMul => fold(w, op: NMul, args: args, name: "*")
     PDiv => fold(w, op: NDiv, args: args, name: "/")
-    PNumEq => chain(w, args: args, op: op)
-    PLt => chain(w, args: args, op: op)
-    PGt => chain(w, args: args, op: op)
-    PLe => chain(w, args: args, op: op)
-    PGe => chain(w, args: args, op: op)
+    PNumEq | PLt | PGt | PLe | PGe => chain(w, args: args, op: op)
     PQuotient => divide(w, kind: Quotient, args: args, name: "quotient")
     PRemainder => divide(w, kind: Remainder, args: args, name: "remainder")
     PModulo => divide(w, kind: Modulo, args: args, name: "modulo")
@@ -509,8 +505,7 @@ pub fn apply_prim(inout w: World, op: Prim, args: List[Value]) -> Result[Value, 
       check_number(w, v: a, name: "inexact?")?
       Ok(VBool(b: not is_exact(a)))
     }
-    PEq => Ok(VBool(b: eqv(a, b: args[1])))
-    PEqv => Ok(VBool(b: eqv(a, b: args[1])))
+    PEq | PEqv => Ok(VBool(b: eqv(a, b: args[1])))
     PEqual => match equal(w, a: a, b: args[1]) {
       Some(same) => Ok(VBool(b: same))
       None => fail("equal?: structures are too large or circular")
@@ -760,11 +755,9 @@ pub fn apply_prim(inout w: World, op: Prim, args: List[Value]) -> Result[Value, 
       }
       Ok(out)
     }
-    PMemq => member(w, x: a, list: args[1], by_equal: false, assoc: false)
-    PMemv => member(w, x: a, list: args[1], by_equal: false, assoc: false)
+    PMemq | PMemv => member(w, x: a, list: args[1], by_equal: false, assoc: false)
     PMember => member(w, x: a, list: args[1], by_equal: true, assoc: false)
-    PAssq => member(w, x: a, list: args[1], by_equal: false, assoc: true)
-    PAssv => member(w, x: a, list: args[1], by_equal: false, assoc: true)
+    PAssq | PAssv => member(w, x: a, list: args[1], by_equal: false, assoc: true)
     PAssoc => member(w, x: a, list: args[1], by_equal: true, assoc: true)
     PListTail => {
       var here = a

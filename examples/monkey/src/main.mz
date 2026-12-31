@@ -44,13 +44,10 @@ impl Session {
       Err(e) => return BadSyntax(error: e)
     }
     self.prog = prog
-    var code = self.code
-    self.code = []
     let result = match self.engine {
-      UseVm => execute(self.prog, stmts: stmts, rt: inout self.rt, code: inout code)
+      UseVm => execute(self.prog, stmts: stmts, rt: inout self.rt, code: inout self.code)
       UseEval => evaluate(self.prog, stmts: stmts, rt: inout self.rt)
     }
-    self.code = code
     match result {
       Ok(v) => Done(value: v)
       Err(e) => Crashed(error: e)

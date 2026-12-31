@@ -475,8 +475,7 @@ fn add(inout d: Doc, kind: Kind) -> Int {
   while true {
     let parent = d.blocks[tip(d)].kind
     let fits = match parent {
-      Document => true
-      Quote => true
+      Document | Quote => true
       Item(width: _) => true
       ListBlock(ordered: _, delim: _, start: _, tight: _) => match kind {
         Item(width: _) => true

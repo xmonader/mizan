@@ -695,8 +695,7 @@ pub fn det(inout e: Engine, b: Bip, args: List[Int]) -> Result[Bool, Signal] {
     BSort => sort_bip(inout e, args: args, unique: true, keys: false)
     BKeysort => sort_bip(inout e, args: args, unique: false, keys: true)
     BWrite => write_out(inout e, t: args[0], quoted: false, canonical: false)
-    BPrint => write_out(inout e, t: args[0], quoted: true, canonical: false)
-    BWriteq => write_out(inout e, t: args[0], quoted: true, canonical: false)
+    BPrint | BWriteq => write_out(inout e, t: args[0], quoted: true, canonical: false)
     BWriteCanonical => write_out(inout e, t: args[0], quoted: true, canonical: true)
     BNl => {
       e.emit("\n")

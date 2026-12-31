@@ -248,8 +248,7 @@ impl Cursor {
   // The entry after this one; the first when the cursor is new.
   pub fn next(inout self, inout tx: Tx) -> Result[Option[KvEntry], KvError] {
     match self.place {
-      Fresh => self.first(inout tx)
-      BeforeStart => self.first(inout tx)
+      Fresh | BeforeStart => self.first(inout tx)
       AfterEnd => Ok(None)
       OnEntry => {
         var there = false
@@ -267,8 +266,7 @@ impl Cursor {
   // The entry before this one; the last when the cursor is new.
   pub fn prev(inout self, inout tx: Tx) -> Result[Option[KvEntry], KvError] {
     match self.place {
-      Fresh => self.last(inout tx)
-      AfterEnd => self.last(inout tx)
+      Fresh | AfterEnd => self.last(inout tx)
       BeforeStart => Ok(None)
       OnEntry => {
         var there = false

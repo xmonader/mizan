@@ -190,19 +190,16 @@ pub fn content_type_of(path: String) -> String {
   let parts = path.split(".")
   let ext = if parts.len() < 2 { "" } else { parts[parts.len() - 1].to_lower() }
   match ext {
-    "html" => "text/html; charset=utf-8"
-    "htm" => "text/html; charset=utf-8"
+    "html" | "htm" => "text/html; charset=utf-8"
     "css" => "text/css; charset=utf-8"
-    "js" => "text/javascript; charset=utf-8"
-    "mjs" => "text/javascript; charset=utf-8"
+    "js" | "mjs" => "text/javascript; charset=utf-8"
     "json" => "application/json"
     "txt" => "text/plain; charset=utf-8"
     "md" => "text/markdown; charset=utf-8"
     "xml" => "application/xml"
     "svg" => "image/svg+xml"
     "png" => "image/png"
-    "jpg" => "image/jpeg"
-    "jpeg" => "image/jpeg"
+    "jpg" | "jpeg" => "image/jpeg"
     "gif" => "image/gif"
     "webp" => "image/webp"
     "ico" => "image/x-icon"

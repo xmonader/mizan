@@ -1090,9 +1090,7 @@ impl HttpExchange {
     // The deadline is set only while reading: it does not count the handler's own time, and
     // does not end a write.
     self.reader.conn.set_deadline(self.body_left)
-    var state = self.state
-    let got = self.reader.next(inout state)
-    self.state = state
+    let got = self.reader.next(inout self.state)
     self.body_left = self.reader.conn.time_left().or(self.body_left)
     self.reader.conn.clear_deadline()
     match got {
@@ -2307,10 +2305,8 @@ impl HttpDownload {
       Some(e) => return Err(e)
       None => ()
     }
-    var state = self.state
-    let got = self.reader.next(inout state)
-    self.state = state
-    if state.done { self.reader.conn.close() }
+    let got = self.reader.next(inout self.state)
+    if self.state.done { self.reader.conn.close() }
     match got {
       Ok(piece) => Ok(piece)
       Err(e) => {

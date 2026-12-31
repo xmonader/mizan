@@ -5,12 +5,12 @@ version = 1
 name = "kv"
 version = "0.1.0"
 source = "path+../../pkg/kv"
-hash = "sha256:612d6488529b5e74e27ec5f3aea463d36a881791b77561f73aac053a4e909130"
+hash = "sha256:6f90152d5bf0d1bfb9fb7cd1cfddfb8653bc457083f1f0bf9ca8d52fde1c0343"
 dependencies = []
 
 [[package]]
 name = "web"
 version = "0.1.0"
 source = "path+../../pkg/web"
-hash = "sha256:11d0f8cd4aa99635074204176f68bda433a85fd52314f26e5e4823b896625393"
+hash = "sha256:c1979386b827319bf98e9b7075e1665326f99f98330a9f5413a84b2cd5108b14"
 dependencies = []

@@ -369,8 +369,7 @@ impl Parser {
   fn starts_term(self, inout s: Store, ops: Ops) -> Bool {
     match self.token {
       TPunct(c: c) => c == "(" or c == "[" or c == "{"
-      TDot => false
-      TEof => false
+      TDot | TEof => false
       TName(name: n) => {
         let a = s.intern(n)
         not ops.infix.contains_key(a) or ops.prefix.contains_key(a)
