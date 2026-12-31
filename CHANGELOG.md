@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- New packages: `pkg/smtp` (sending mail), `pkg/oauth` (OAuth 2 and OpenID Connect client) and
+  `pkg/s3` (S3 objects with Signature V4).
 - `pkg/sqlite` refuses SQL that would open other files or load code unless `attach` is set, opens a
   database inside the directory of an `Fs` capability (`open_in`), and a dropped pool closes its
   connections (tasks borrow from it through `share()`).
