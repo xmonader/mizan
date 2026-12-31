@@ -12,6 +12,7 @@ pub mod interp;
 mod iowait;
 mod signals;
 pub mod net;
+mod pow;
 pub mod sched;
 mod text;
 pub mod value;

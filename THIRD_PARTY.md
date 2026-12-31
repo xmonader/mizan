@@ -20,6 +20,18 @@ software is freely granted, provided that this notice
 is preserved.
 ```
 
+## ARM optimized-routines
+
+`Float64.pow` (`crates/mizan-eval/src/pow.rs` and `mz_pow` in `crates/mizan-codegen-c/src/std.c`)
+is Mizan's own code, with tables computed for it, but its design (the split of the argument, the
+two tables and the rounding of subnormal results) follows `pow` of
+[ARM optimized-routines](https://github.com/ARM-software/optimized-routines).
+
+```
+Copyright (c) 2018, Arm Limited.
+SPDX-License-Identifier: MIT OR Apache-2.0 WITH LLVM-exception
+```
+
 ## Blood license
 
 MIT License

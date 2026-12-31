@@ -371,7 +371,7 @@ impl<'a> Interp<'a> {
 
     fn std_float(&mut self, m: &str, f: f64, a0: &Value<'a>, span: Span) -> Opt<'a> {
         Ok(Some(match m {
-            "powf" => Value::Float(f.powf(flt(a0))),
+            "powf" => Value::Float(crate::pow::pow(f, flt(a0))),
             "is_nan" => Value::Bool(f.is_nan()),
             "format_float" => {
                 let p = int(a0);

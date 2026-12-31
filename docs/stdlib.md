@@ -220,7 +220,7 @@ Limits:
 | `bit_and`, `bit_or`, `bit_xor`, `bit_not()`, `shift_left(k)`, `shift_right(k)` (on Int: logical, `k` in 0..63) | bit operations; on a sized integer at its width, `k` in 0..bits-1, `shift_right` arithmetic for signed types ([integers.md](integers.md)) | both |
 | `wrapping_add`, `wrapping_sub`, `wrapping_mul` | two's-complement arithmetic, for hashes and generators; on a sized integer at its width | both |
 | `T.from`, `T.narrow`, `T.try_from`, `T.wrapping_from`, `T.saturating_from`, `T.parse`, `T.MIN`, `T.MAX` | integer conversions and limits for `Int` and `Int8` .. `UInt64` ([integers.md](integers.md)) | both |
-| `floor`, `ceil`, `round`, `sqrt`, `pow(y)`, `clamp`, `is_nan`, `to_int` on Float64 | | both |
+| `floor`, `ceil`, `round`, `sqrt`, `pow(y)`, `clamp`, `is_nan`, `to_int` on Float64 | `pow` is within 0.52 units in the last place, has the special cases of C (`x.pow(0.0)` is 1 for every `x`) and gives the same bits on every system and backend, as do the functions below | both |
 | `x.ln()`, `x.exp()`, `x.log10()` on Float64 | the same bits in every backend (written in Mizan from `+ - * /`, error below 1 ulp); NaN below zero | both |
 | `x.sin()`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `cbrt`; `y.atan2(x)`, `x.hypot(y)`; `Float64.pi`, `Float64.e` | angles in radians; written in Mizan, so the same bits in every backend, wasm included. Outside the domain: NaN. Largest errors seen (against mpmath, about 200 000 random and special arguments): `sin`, `cos`, `tan`, `atan`, `cbrt` 0.75, `asin`, `acos` 0.86, `hypot` 0.5, `atan2` 1.5, `sinh`, `cosh` 1.6, `tanh` 2.1 units in the last place | both |
 | `d.to_millis()`, `d.add(e)`, `d.sub(e)` on Duration; `n.seconds`, `n.millis`, `n.minutes` | checked | both |

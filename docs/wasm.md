@@ -30,11 +30,8 @@ No wasi-libc is required. The backend carries its own freestanding C library sub
   to even), so the runtime's shortest round-trip printing and `Float64.parse` give the same bits and
   the same text as glibc, the native backend and the interpreter, subnormals included.
 - **Math:** `sqrt`, `floor`, `ceil`, `trunc` and `fabs` are WebAssembly instructions; `fmod` is exact;
-  `round`, `fmin` and `fmax` follow C. `pow` uses double-double arithmetic (squaring for integer
-  exponents, `exp(y log x)` otherwise), so it is correctly rounded except, possibly, at exact
-  halfway cases, where glibc's result can be the other neighbour: `10.0.pow(23.0)` prints
-  `100000000000000000000000` here and `100000000000000010000000` natively. That is the one known
-  difference.
+  `round`, `fmin` and `fmax` follow C. `pow` is the runtime's own, the same on every backend
+  ([stdlib.md](stdlib.md#numbers-stdmath-needs-no-import)); nothing comes from a platform's maths library.
 - **Compiler support:** `__multi3` (128-bit multiply, used by clang for 64-bit overflow checks).
 
 The shadow stack is 32 MiB (`-z stack-size`). Deep recursion is bounded by the runtime's own depth
@@ -193,5 +190,4 @@ capability programs `tests/stdlib/103`-`114` were added; they are rejected with 
 - the `std.fs` operations beyond `read_text`, and stdin;
 - returning freed memory to a coalescing allocator (the size-class allocator can waste up to half
   of each block);
-- detecting a task's shadow-stack overflow;
-- `pow` matching glibc on exact halfway cases.
+- detecting a task's shadow-stack overflow.

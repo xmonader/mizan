@@ -84,7 +84,6 @@ double fabs(double x);
 double fmod(double x, double y);
 double fmin(double a, double b);
 double fmax(double a, double b);
-double pow(double x, double y);
 double ldexp(double x, int e);
 double copysign(double a, double b);
 
