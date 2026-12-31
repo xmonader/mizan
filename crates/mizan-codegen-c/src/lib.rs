@@ -173,8 +173,10 @@ pub fn tls_link_args(dir: &Path) -> Result<Vec<String>, String> {
     std::fs::write(&path, TLS_ARCHIVE).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     let mut v = vec![path.display().to_string()];
     if cfg!(windows) {
-        // What the Rust standard library and the system's certificate store need.
-        v.extend(["-lws2_32", "-lbcrypt", "-lcrypt32", "-ladvapi32", "-luserenv", "-lntdll"].map(String::from));
+        // What the Rust standard library needs (`rustc --print native-static-libs`; `synchronization`
+        // has its `WaitOnAddress`), and what the system's certificate store and random bytes do.
+        v.extend(["-lkernel32", "-lntdll", "-luserenv", "-lws2_32", "-ldbghelp", "-lsynchronization"].map(String::from));
+        v.extend(["-lbcrypt", "-lcrypt32", "-ladvapi32"].map(String::from));
     } else {
         v.extend(["-lpthread", "-lm"].map(String::from));
     }
