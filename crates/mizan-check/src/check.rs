@@ -47,6 +47,9 @@ struct TraitInfo<'a> {
     decl: &'a TraitDecl,
 }
 
+/// The type of an `impl` block, and its generic parameters with their bounds.
+type Block = (Ty, Vec<(String, Vec<String>)>);
+
 struct ImplInfo<'a> {
     self_ty: Ty,
     /// Generic parameters of a generic impl (`impl[T: Show] Show for List[T]`) with their bounds.
@@ -56,7 +59,7 @@ struct ImplInfo<'a> {
     methods: BTreeMap<String, (Sig, &'a FnDecl)>,
     /// For methods outside traits, which several `impl` blocks of a type can declare: the target
     /// and the generic parameters of the method's own block.
-    blocks: BTreeMap<String, (Ty, Vec<(String, Vec<String>)>)>,
+    blocks: BTreeMap<String, Block>,
 }
 
 mod dynobj;
