@@ -2,17 +2,8 @@
  * What conc.c, net.c and tls.c call to reach the system's sockets: on Unix the calls of POSIX, on
  * Windows the same over Winsock, with its error code left in `errno`. A socket is an `int` there
  * too (a kernel handle has 32 significant bits), and where Unix uses a pipe, Windows has a pair
- * of connected sockets, which `WSAPoll` can wait for. */
+ * of connected sockets, which `WSAPoll` can wait for. `main` starts Winsock. */
 #ifdef MZ_WIN
-static BOOL CALLBACK mz_win_wsa(INIT_ONCE *once, void *a, void **b) {
-    (void)once; (void)a; (void)b;
-    WSADATA d;
-    return WSAStartup(MAKEWORD(2, 2), &d) == 0;
-}
-static void mz_win_net_init(void) {
-    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
-    InitOnceExecuteOnce(&once, mz_win_wsa, NULL, NULL);
-}
 /* 0 for 0, and -1 with the error in `errno` */
 static int mz_win_sockres(int r) {
     if (r != SOCKET_ERROR) return r;
@@ -26,7 +17,6 @@ static int mz_win_socket_made(SOCKET s) {
     return (int)s;
 }
 static int mz_sys_socket(int family, int type, int protocol) {
-    mz_win_net_init();
     return mz_win_socket_made(WSASocketW(family, type, protocol, NULL, 0, WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT));
 }
 static int mz_sys_accept(int fd, struct sockaddr *a, int *n) { return mz_win_socket_made(accept((SOCKET)fd, a, n)); }

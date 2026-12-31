@@ -2822,6 +2822,10 @@ int main(int argc, char **argv) {
     AddVectoredExceptionHandler(0, mz_win_overflow);
     mz_win_stack_reserve();
     mz_win_console();
+    /* Winsock, before anything can use it: sockets, name lookup and `WSAPoll` fail without it on
+     * Windows, though wine lets them work. Here, so that no call can come first. */
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
     char **wide = mz_win_args(&argc);
     if (wide) argv = wide;
 #endif
