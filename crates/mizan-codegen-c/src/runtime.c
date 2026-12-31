@@ -962,7 +962,7 @@ static int sb_short_float(MzSB *b, double f) {
     double ten = 1;
     for (int k = 1; k <= 15; k++) {
         ten *= 10;
-        double m = nearbyint(f * ten);
+        double m = trunc(f * ten + (f < 0 ? -0.5 : 0.5));
         if (!(fabs(m) < 5e14)) return 0;
         if (m / ten != f) continue;
         uint64_t u = (uint64_t)fabs(m);
