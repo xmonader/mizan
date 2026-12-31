@@ -27,6 +27,9 @@ impl<T> AssertSend<T> {
     }
 }
 
+/// The type that a function is a method of, and the module it is in.
+type Owner = (Option<String>, Option<String>);
+
 /// The output of a program, shared by its tasks so their lines interleave in order. Printing is
 /// buffered and never fails itself: the first failed write is kept until `sys.out.flush()` returns
 /// it. If the program never asks, `Interp::end_output` reports it.
@@ -207,7 +210,7 @@ pub struct Interp<'a> {
     /// The call stack with its times, for `mizan profile`.
     lane: Option<Box<Lane>>,
     /// The names of methods' types and modules, by declaration, for the profile.
-    owners: Arc<HashMap<usize, (Option<String>, Option<String>)>>,
+    owners: Arc<HashMap<usize, Owner>>,
 }
 
 #[path = "stdlib.rs"]
