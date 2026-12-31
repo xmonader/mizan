@@ -120,6 +120,8 @@ jobs:
         run: |
           target/release/mizan doc --std pkg/*/ -o site/api --home ../index.html
           target/release/mizan doc --std pkg/*/ --check
+      - name: Samples of the Markdown documentation
+        run: python3 docs/check_samples.py --mizan target/release/mizan
       - name: HTML structure and links
         run: python3 site/tools/check_site.py
 
