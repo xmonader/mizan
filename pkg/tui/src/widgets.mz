@@ -1,0 +1,326 @@
+// The parts a screen is made of. Each is drawn into a rectangle of a `Buffer`; those that have a
+// state (a selection, a text) take the events that belong to them.
+module widgets
+
+import std.unicode.{Unicode}
+import terminal.style.{Style}
+import buffer.{Buffer}
+import layout.{Rect, Size}
+import event.{Event, Code, MouseKind}
+
+// A border with a title; what is inside it is returned.
+pub fn frame(inout screen: Buffer, rect: Rect, title: String, style: Style) -> Rect {
+  if rect.width < 2 or rect.height < 2 { return rect.inner() }
+  let bar = "─".repeat(rect.width - 2)
+  let _ = screen.put(rect.x, y: rect.y, text: "┌" + bar + "┐", style: style, width: rect.width)
+  let _ = screen.put(
+    rect.x,
+    y: rect.y + rect.height - 1,
+    text: "└" + bar + "┘",
+    style: style,
+    width: rect.width,
+  )
+  for y in rect.y + 1..<rect.y + rect.height - 1 {
+    let _ = screen.put(rect.x, y: y, text: "│", style: style, width: 1)
+    let _ = screen.put(rect.x + rect.width - 1, y: y, text: "│", style: style, width: 1)
+  }
+  if title != "" {
+    let _ = screen.put(
+      rect.x + 2,
+      y: rect.y,
+      text: " ${title} ",
+      style: style,
+      width: rect.width - 4,
+    )
+  }
+  rect.inner()
+}
+
+// A line of text that fills its row.
+pub fn line(inout screen: Buffer, rect: Rect, text: String, style: Style) -> Unit {
+  if rect.height < 1 { return }
+  screen.fill(Rect(x: rect.x, y: rect.y, width: rect.width, height: 1), char: " ", style: style)
+  let _ = screen.put(rect.x, y: rect.y, text: text, style: style, width: rect.width)
+}
+
+// Which item of a long list is chosen, and which is at the top of the view. The items stay with
+// the program; say how many there are with `resize` or when drawing.
+pub record Scroll {
+  pub selected: Int
+  pub offset: Int
+  // The number of items and of rows, as last seen.
+  pub count: Int
+  pub rows: Int
+}
+
+impl Scroll {
+  pub fn new() -> Scroll = Scroll(selected: 0, offset: 0, count: 0, rows: 0)
+
+  // Keep the selection in the list and in view.
+  pub fn fit(inout self, count: Int, rows: Int) -> Unit {
+    self.count = count.max(0)
+    self.rows = rows.max(0)
+    self.selected = self.selected.clamp(0, (self.count - 1).max(0))
+    if self.selected < self.offset { self.offset = self.selected }
+    if self.selected >= self.offset + self.rows { self.offset = self.selected - self.rows + 1 }
+    self.offset = self.offset.clamp(0, (self.count - self.rows).max(0))
+  }
+
+  pub fn select(inout self, index: Int) -> Unit {
+    self.selected = index
+    self.fit(self.count, rows: self.rows)
+  }
+
+  pub fn at_end(self) -> Bool = self.selected >= self.count - 1
+
+  // Arrows, Page Up, Page Down, Home, End, the wheel and clicks inside `rect`. Whether the event
+  // was one of these.
+  pub fn handle(inout self, event: Event, rect: Rect) -> Bool {
+    match event {
+      Key(press: press) => {
+        if press.ctrl or press.alt { return false }
+        let page = (self.rows - 1).max(1)
+        match press.code {
+          Up => self.select(self.selected - 1)
+          Down => self.select(self.selected + 1)
+          PageUp => self.select(self.selected - page)
+          PageDown => self.select(self.selected + page)
+          Home => self.select(0)
+          End => self.select(self.count - 1)
+          _ => return false
+        }
+        true
+      }
+      Mouse(kind: kind, x: x, y: y) => {
+        if not rect.contains(x, y: y) { return false }
+        match kind {
+          ScrollUp => self.select(self.selected - 3)
+          ScrollDown => self.select(self.selected + 3)
+          Press(button: 0) => {
+            let index = self.offset + y - rect.y
+            if index >= self.count { return false }
+            self.select(index)
+          }
+          _ => return false
+        }
+        true
+      }
+      _ => false
+    }
+  }
+}
+
+// The items in view, the chosen one marked. `item` gives the text and style of one.
+pub fn list(
+  inout screen: Buffer,
+  rect: Rect,
+  inout state: Scroll,
+  count: Int,
+  item: fn(Int) -> (String, Style),
+  chosen: Style,
+) -> Unit {
+  state.fit(count, rows: rect.height)
+  for row in 0..<rect.height {
+    let i = state.offset + row
+    let at = Rect(x: rect.x, y: rect.y + row, width: rect.width, height: 1)
+    if i >= count {
+      line(inout screen, rect: at, text: "", style: Style.plain())
+      continue
+    }
+    let entry = item(i)
+    line(
+      inout screen,
+      rect: at,
+      text: entry.0,
+      style: if i == state.selected { chosen } else { entry.1 },
+    )
+  }
+}
+
+// A table with a heading: columns of the widths given, one blank between them. `cell` gives the
+// text of a row and column.
+pub fn table(
+  inout screen: Buffer,
+  rect: Rect,
+  inout state: Scroll,
+  headings: List[String],
+  widths: List[Size],
+  count: Int,
+  cell: fn(Int, Int) -> String,
+  heading: Style,
+  chosen: Style,
+) -> Unit {
+  if rect.height < 1 { return }
+  var parts: List[Size] = []
+  for i in 0..<widths.len() {
+    if i > 0 { parts.push(Size.Cells(n: 1)) }
+    parts.push(widths[i])
+  }
+  let cut = rect.columns(parts)
+  screen.fill(Rect(x: rect.x, y: rect.y, width: rect.width, height: 1), char: " ", style: heading)
+  for i in 0..<widths.len() {
+    let _ = screen.put(
+      cut[2 * i].x,
+      y: rect.y,
+      text: headings.get(i).or(""),
+      style: heading,
+      width: cut[2 * i].width,
+    )
+  }
+  let body = Rect(x: rect.x, y: rect.y + 1, width: rect.width, height: rect.height - 1)
+  state.fit(count, rows: body.height)
+  for row in 0..<body.height {
+    let i = state.offset + row
+    let y = body.y + row
+    let style = if i == state.selected and i < count { chosen } else { Style.plain() }
+    screen.fill(Rect(x: rect.x, y: y, width: rect.width, height: 1), char: " ", style: style)
+    if i >= count { continue }
+    for c in 0..<widths.len() {
+      let _ = screen.put(
+        cut[2 * c].x,
+        y: y,
+        text: cell(i, c),
+        style: style,
+        width: cut[2 * c].width,
+      )
+    }
+  }
+}
+
+// One line of text being typed: the characters left and right of the cursor.
+pub record Input {
+  left: List[String]
+  right: List[String]
+}
+
+impl Input {
+  pub fn new(text: String) -> Input = Input(left: Unicode.graphemes(text), right: [])
+
+  pub fn text(self) -> String = self.left.join("") + self.right.join("")
+
+  pub fn insert(inout self, text: String) -> Unit {
+    // Only the last character can join what is typed: an accent, or the second half of a flag.
+    var tail = text.replace("\n", " ")
+    match self.left.pop() {
+      Some(cluster) => { tail = cluster + tail }
+      None => ()
+    }
+    for cluster in Unicode.graphemes(tail) {
+      self.left.push(cluster)
+    }
+  }
+
+  fn go_left(inout self) {
+    match self.left.pop() {
+      Some(cluster) => self.right.insert(0, cluster)
+      None => ()
+    }
+  }
+
+  fn go_right(inout self) {
+    if not self.right.is_empty() {
+      let cluster = self.right.remove(0)
+      self.left.push(cluster)
+    }
+  }
+
+  fn cut_word(inout self) {
+    while self.left.last() == Some(" ") {
+      let _ = self.left.pop()
+    }
+    while not self.left.is_empty() and self.left.last() != Some(" ") {
+      let _ = self.left.pop()
+    }
+  }
+
+  // Typing, pastes, the arrows, Home, End, Backspace, Delete, and Ctrl-A, E, U, K and W.
+  // Whether the event was one of these.
+  pub fn handle(inout self, event: Event) -> Bool {
+    match event {
+      Paste(text: text) => {
+        self.insert(text)
+        true
+      }
+      Key(press: press) => {
+        if press.alt { return false }
+        match press.code {
+          Char(text: text) => {
+            if not press.ctrl {
+              self.insert(text)
+            } else if text == "a" {
+              self.handle_home()
+            } else if text == "e" {
+              self.handle_end()
+            } else if text == "u" {
+              self.left = []
+            } else if text == "k" {
+              self.right = []
+            } else if text == "w" {
+              self.cut_word()
+            } else {
+              return false
+            }
+          }
+          Backspace => { let _ = self.left.pop() }
+          Delete => if not self.right.is_empty() { let _ = self.right.remove(0) }
+          Left => self.go_left()
+          Right => self.go_right()
+          Home => self.handle_home()
+          End => self.handle_end()
+          _ => return false
+        }
+        true
+      }
+      _ => false
+    }
+  }
+
+  fn handle_home(inout self) {
+    while not self.left.is_empty() {
+      self.go_left()
+    }
+  }
+
+  fn handle_end(inout self) {
+    while not self.right.is_empty() {
+      self.go_right()
+    }
+  }
+
+  // Draw the line, scrolled so that the cursor is in view. With `focused` the cursor is shown.
+  pub fn draw(self, inout screen: Buffer, rect: Rect, style: Style, focused: Bool) -> Unit {
+    if rect.width < 1 or rect.height < 1 { return }
+    screen.fill(Rect(x: rect.x, y: rect.y, width: rect.width, height: 1), char: " ", style: style)
+    // The last clusters before the cursor that leave room for the cursor.
+    var from = self.left.len()
+    var used = 0
+    while from > 0 {
+      let w = screen.columns_of(self.left[from - 1])
+      if used + w > rect.width - 1 { break }
+      used += w
+      from -= 1
+    }
+    let x = rect.x + screen.put(
+      rect.x,
+      y: rect.y,
+      text: self.left.skip(from).join(""),
+      style: style,
+      width: rect.width,
+    )
+    let _ = screen.put(
+      x,
+      y: rect.y,
+      text: self.right.join(""),
+      style: style,
+      width: rect.x + rect.width - x,
+    )
+    if focused {
+      let under = self.right.first().or(" ")
+      let wide = screen.columns_of(under).clamp(1, 2)
+      screen.restyle(
+        Rect(x: x, y: rect.y, width: wide.min(rect.x + rect.width - x), height: 1),
+        style: style with { inverse: not style.inverse },
+      )
+    }
+  }
+}

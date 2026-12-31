@@ -1,0 +1,82 @@
+// Rectangles of the screen, and cutting one into rows or columns.
+module layout
+
+pub record Rect {
+  pub x: Int
+  pub y: Int
+  pub width: Int
+  pub height: Int
+}
+
+pub enum Size {
+  // This many rows or columns.
+  Cells(n: Int)
+  // A share of what the fixed parts leave, in proportion to the weight.
+  Share(weight: Int)
+}
+
+// The lengths of the parts of `total`. Fixed parts come first, in order, as long as there is room.
+fn lengths(total: Int, parts: List[Size]) -> List[Int] {
+  var left = total.max(0)
+  var weights = 0
+  var out: List[Int] = []
+  for part in parts {
+    match part {
+      Cells(n: n) => {
+        let take = n.clamp(0, left)
+        out.push(take)
+        left -= take
+      }
+      Share(weight: weight) => {
+        weights += weight.max(0)
+        out.push(0)
+      }
+    }
+  }
+  for i in 0..<parts.len() {
+    match parts[i] {
+      Share(weight: weight) => if weights > 0 {
+        let take = left * weight.max(0) / weights
+        out[i] = take
+        left -= take
+        weights -= weight.max(0)
+      }
+      Cells(n: _) => ()
+    }
+  }
+  out
+}
+
+impl Rect {
+  // Rows, from the top down.
+  pub fn rows(self, parts: List[Size]) -> List[Rect] {
+    var y = self.y
+    var out: List[Rect] = []
+    for h in lengths(self.height, parts: parts) {
+      out.push(Rect(x: self.x, y: y, width: self.width, height: h))
+      y += h
+    }
+    out
+  }
+
+  // Columns, from left to right.
+  pub fn columns(self, parts: List[Size]) -> List[Rect] {
+    var x = self.x
+    var out: List[Rect] = []
+    for w in lengths(self.width, parts: parts) {
+      out.push(Rect(x: x, y: self.y, width: w, height: self.height))
+      x += w
+    }
+    out
+  }
+
+  // What is inside a border of one cell.
+  pub fn inner(self) -> Rect = Rect(
+    x: self.x + 1,
+    y: self.y + 1,
+    width: (self.width - 2).max(0),
+    height: (self.height - 2).max(0),
+  )
+
+  pub fn contains(self, x: Int, y: Int) -> Bool = x >= self.x and y >= self.y and x < self.x + self.width and y < self.y + self.height
+}

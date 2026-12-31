@@ -1,0 +1,11 @@
+[package]
+name = "tui"
+version = "0.1.0"
+authors = ["xmonader"]
+license = "Apache-2.0"
+
+[capabilities]
+uses = ["In", "Out"]
+
+[dependencies]
+terminal = { path = "../terminal" }

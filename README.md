@@ -608,6 +608,7 @@ Each folder of [pkg/](pkg) is a package (a project with `mizan.toml`) that a pro
 | [tar](pkg/tar) | Tar archives in memory: reading ustar, pax and GNU long names, writing, `.tar.gz` through `std.compress`, and safe extraction |
 | [readline](pkg/readline) | Line editing with history, completion and multi-line input |
 | [terminal](pkg/terminal) | Colours, tables, progress bars and spinners, and the cleaning of untrusted text |
+| [tui](pkg/tui) | Full-screen terminal programs: a screen that writes only differences, layout, mouse, lists, tables and text fields |
 | [testing](pkg/testing) | What `mizan test` does not do: properties over generated values with shrinking, named table cases, readable differences, snapshot files, test directories and state-machine tests |
 | [web](pkg/web) | What `std.http`'s server and router leave to a service: middleware, cookies and sessions, CSRF, forms, typed parameters, static files and JSON errors |
 | [websocket](pkg/websocket) | WebSocket (RFC 6455), server and client, over TCP or TLS |

@@ -1,0 +1,6 @@
+// The package is used through `tui.buffer`, `tui.layout`, `tui.event`, `tui.widgets` and `tui.session`.
+module main
+
+fn main(sys: System) {
+  sys.out.print_line("tui is a library: import tui.session and tui.widgets")
+}

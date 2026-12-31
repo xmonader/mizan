@@ -1,0 +1,322 @@
+// A log viewer: `mizan pkg lock pkg/tui/example && mizan run pkg/tui/example -- app.log`.
+// New lines appear as they are written. Arrows, Page Up and Down, Home, End, the wheel and clicks
+// move; Enter shows the whole line (Esc
+// closes it); / filters; f follows the end again; q quits.
+module main
+
+import std.file.{File}
+import std.fs.{FsError}
+import std.path.{Path}
+import std.unicode.{Unicode}
+import std.time.{Duration}
+import terminal.style.{Style, Color}
+import tui.buffer.{Buffer}
+import tui.layout.{Rect, Size}
+import tui.event.{Event, Code, KeyPress}
+import tui.session.{Tui}
+import tui.widgets.{frame, line, list, Scroll, Input}
+
+// The lines read so far and where to go on.
+record Log {
+  fs: FsRead
+  path: Path
+  lines: List[String]
+  // Bytes of the file read, and the start of a line not yet ended.
+  offset: Int
+  rest: Bytes
+  error: String
+}
+
+// The most lines kept; the oldest go first.
+fn kept() -> Int = 100000
+
+impl Log {
+  // Read what was added. Whether anything changed.
+  fn poll(inout self) -> Result[Bool, FsError] {
+    let file = File.open_read(self.fs, path: self.path)?
+    let length = file.len()?
+    var changed = false
+    // Cut off and written anew.
+    if length < self.offset {
+      self.offset = 0
+      self.lines = []
+      self.rest = Bytes.empty()
+      changed = true
+    }
+    // Not all of a large file at once: the screen stays in use.
+    let want = (length - self.offset).min(1048576)
+    if want == 0 { return Ok(changed) }
+    let data = file.read_at(self.offset, count: want)?
+    self.offset += data.len()
+    var text = self.rest
+    text.append(data)
+    var from = 0
+    for i in 0..<text.len() {
+      if text[i] != 10 { continue }
+      self.lines.push(text.slice(from, i).to_text_lossy())
+      from = i + 1
+    }
+    self.rest = text.slice(from, text.len())
+    if self.lines.len() > kept() { self.lines = self.lines.skip(self.lines.len() - kept()) }
+    Ok(true)
+  }
+
+  // Whether there is more to read than the last `poll` took.
+  fn refresh(inout self) -> Bool {
+    match self.poll() {
+      Ok(changed) => {
+        self.error = ""
+        changed
+      }
+      Err(e) => {
+        self.error = "${e}"
+        false
+      }
+    }
+  }
+}
+
+fn level(text: String) -> Style {
+  if text.contains("ERROR") or text.contains("FATAL") { return Style.color(Color.Red) }
+  if text.contains("WARN") { return Style.color(Color.Yellow) }
+  if text.contains("DEBUG") or text.contains("TRACE") { return Style.plain() with { dim: true } }
+  Style.plain()
+}
+
+// The text cut into pieces of at most `width` columns.
+fn wrapped(screen: Buffer, text: String, width: Int) -> List[String] {
+  var out: List[String] = []
+  var piece = ""
+  var used = 0
+  for cluster in Unicode.graphemes(text) {
+    let w = screen.columns_of(cluster)
+    if used + w > width and piece != "" {
+      out.push(piece)
+      piece = ""
+      used = 0
+    }
+    piece += cluster
+    used += w
+  }
+  out.push(piece)
+  out
+}
+
+// What is on the screen besides the lines themselves.
+record View {
+  scroll: Scroll
+  filter: Input
+  typing: Bool
+  detail: Bool
+  follow: Bool
+  // The lines that pass the filter, by number.
+  shown: List[Int]
+  // Where the list was last drawn, for the mouse.
+  area: Rect
+}
+
+impl View {
+  fn sift(inout self, lines: List[String]) -> Unit {
+    let wanted = self.filter.text().to_lower()
+    self.shown = []
+    for i in 0..<lines.len() {
+      if wanted == "" or lines[i].to_lower().contains(wanted) { self.shown.push(i) }
+    }
+  }
+
+  fn draw(inout self, inout screen: Buffer, log: Log) -> Unit {
+    let detail_rows = if self.detail { (screen.height / 3).max(3) } else { 0 }
+    let parts = screen.area().rows(
+      [Size.Cells(n: 1), Size.Share(weight: 1), Size.Cells(n: detail_rows), Size.Cells(n: 1)],
+    )
+    let bar = Style.plain() with { inverse: true }
+    let state = if log.error != "" {
+      log.error
+    } else if self.follow {
+      "following"
+    } else {
+      "paused (f follows)"
+    }
+    line(
+      inout screen,
+      rect: parts[0],
+      text: " ${self.shown.len()}/${log.lines.len()} lines  ${state}  ${log.path}",
+      style: bar,
+    )
+
+    self.area = parts[1]
+    if self.follow {
+      self.scroll.fit(self.shown.len(), rows: self.area.height)
+      self.scroll.select(self.shown.len() - 1)
+    }
+    let shown = self.shown
+    let lines = log.lines
+    list(
+      inout screen,
+      rect: self.area,
+      state: inout self.scroll,
+      count: shown.len(),
+      item: fn(i) => (lines[shown[i]], level(lines[shown[i]])),
+      chosen: bar,
+    )
+
+    if detail_rows > 0 {
+      let text = match self.shown.get(self.scroll.selected) {
+        Some(n) => log.lines[n]
+        None => ""
+      }
+      let number = self.shown.get(self.scroll.selected).or(-1) + 1
+      let inside = frame(
+        inout screen,
+        rect: parts[2],
+        title: "line ${number}",
+        style: Style.plain(),
+      )
+      let pieces = wrapped(screen, text: text, width: inside.width)
+      for row in 0..<inside.height.min(pieces.len()) {
+        let _ = screen.put(
+          inside.x,
+          y: inside.y + row,
+          text: pieces[row],
+          style: level(text),
+          width: inside.width,
+        )
+      }
+    }
+
+    let foot = parts[3]
+    if self.typing or self.filter.text() != "" {
+      line(inout screen, rect: foot, text: "/", style: Style.plain())
+      let at = Rect(x: foot.x + 1, y: foot.y, width: foot.width - 1, height: 1)
+      self.filter.draw(inout screen, rect: at, style: Style.plain(), focused: self.typing)
+    } else {
+      line(
+        inout screen,
+        rect: foot,
+        text: "q quit  / filter  Enter details  f follow",
+        style: Style.plain() with { dim: true },
+      )
+    }
+  }
+
+  // Obey one event. Whether to go on.
+  fn handle(inout self, event: Event, tui: Tui, lines: List[String]) -> Bool {
+    match event {
+      Closed => return false
+      Resize(width: _, height: _) => return true
+      Key(press: press) => {
+        if press.ctrl and press.code == Code.Char(text: "c") { return false }
+        if press.ctrl and press.code == Code.Char(text: "z") {
+          tui.suspend()
+          return true
+        }
+        if self.typing {
+          if press.code == Code.Enter {
+            self.typing = false
+            return true
+          }
+          if press.code == Code.Escape {
+            self.typing = false
+            self.filter = Input.new("")
+            self.sift(lines)
+            return true
+          }
+        } else if press.code == Code.Char(text: "q") {
+          return false
+        } else if press.code == Code.Char(text: "/") {
+          self.typing = true
+          return true
+        } else if press.code == Code.Char(text: "f") {
+          self.follow = true
+          return true
+        } else if press.code == Code.Enter {
+          self.detail = not self.detail
+          return true
+        } else if press.code == Code.Escape {
+          // First the details are closed, then the filter is dropped.
+          if self.detail {
+            self.detail = false
+          } else {
+            self.filter = Input.new("")
+            self.sift(lines)
+          }
+          return true
+        }
+      }
+      _ => ()
+    }
+    // The arrows and the wheel move in the list, the rest is typed into the filter.
+    let moves = match event {
+      Key(press: press) => self.typing and (press.code == Code.Home or press.code == Code.End)
+      _ => false
+    }
+    if not moves and self.scroll.handle(event, rect: self.area) {
+      self.follow = self.scroll.at_end()
+    } else if self.typing and self.filter.handle(event) {
+      self.sift(lines)
+    }
+    true
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let args = sys.args.positional()
+  if args.len() != 1 {
+    sys.err.print_line("usage: logview FILE")
+    sys.process.exit(2)
+  }
+  var log = Log(
+    fs: sys.fs.read_only(),
+    path: Path.from(args[0]),
+    lines: [],
+    offset: 0,
+    rest: Bytes.empty(),
+    error: "",
+  )
+  match log.poll() {
+    Ok(_) => ()
+    Err(e) => {
+      sys.err.print_line("logview: ${args[0]}: ${e}")
+      sys.process.exit(1)
+    }
+  }
+  var tui = match Tui.open(sys.stdin, out: sys.out) {
+    Some(t) => t
+    None => {
+      sys.err.print_line("logview needs a terminal")
+      sys.process.exit(1)
+      return
+    }
+  }
+  var view = View(
+    scroll: Scroll.new(),
+    filter: Input.new(""),
+    typing: false,
+    detail: false,
+    follow: true,
+    shown: [],
+    area: Rect(x: 0, y: 0, width: 0, height: 0),
+  )
+  view.sift(log.lines)
+  var wait = 0.millis
+  while true {
+    var screen = tui.screen()
+    view.draw(inout screen, log: log)
+    tui.show(screen)
+    // Every event that is here, then what the file has gained.
+    var next = tui.next(within: wait)
+    var going = true
+    while going {
+      match next {
+        Some(event) => { going = view.handle(event, tui: tui, lines: log.lines) }
+        None => break
+      }
+      next = tui.next(within: 0.millis)
+    }
+    if not going { break }
+    let grew = log.refresh()
+    if grew { view.sift(log.lines) }
+    wait = if grew { 0.millis } else { 200.millis }
+  }
+  tui.close()
+}

@@ -1,0 +1,274 @@
+// What happens at a terminal: keys, the mouse, pastes and changes of size, and the bytes a
+// terminal sends for them.
+module event
+
+pub enum Code {
+  // A character. With `ctrl`, the small letter of the key.
+  Char(text: String)
+  Enter
+  Tab
+  BackTab
+  Backspace
+  Delete
+  Insert
+  Escape
+  Up
+  Down
+  Left
+  Right
+  Home
+  End
+  PageUp
+  PageDown
+  F(n: Int)
+}
+
+pub record KeyPress {
+  pub code: Code
+  pub ctrl: Bool
+  pub alt: Bool
+  pub shift: Bool
+}
+
+pub enum MouseKind {
+  // Buttons are 0 (left), 1 (middle) and 2 (right).
+  Press(button: Int)
+  Release(button: Int)
+  Drag(button: Int)
+  ScrollUp
+  ScrollDown
+}
+
+pub enum Event {
+  Key(press: KeyPress)
+  // Columns and rows count from 0.
+  Mouse(kind: MouseKind, x: Int, y: Int)
+  // Text pasted into the terminal: to be inserted, never obeyed.
+  Paste(text: String)
+  // The screen has this size now; also after the program was stopped. Draw again.
+  Resize(width: Int, height: Int)
+  // The input has ended.
+  Closed
+}
+
+// The events of the bytes read so far, and how many bytes they used: the rest is the start of
+// a sequence that has not all arrived.
+pub record Decoded {
+  pub events: List[Event]
+  pub used: Int
+}
+
+pub fn key(code: Code) -> Event = Key(
+  press: KeyPress(code: code, ctrl: false, alt: false, shift: false),
+)
+
+fn pressed(code: Code, ctrl: Bool, alt: Bool, shift: Bool) -> Event = Key(
+  press: KeyPress(code: code, ctrl: ctrl, alt: alt, shift: shift),
+)
+
+fn control(b: Int, alt: Bool) -> Event {
+  if b == 13 { return pressed(Enter, ctrl: false, alt: alt, shift: false) }
+  if b == 9 { return pressed(Tab, ctrl: false, alt: alt, shift: false) }
+  if b == 127 or b == 8 { return pressed(Backspace, ctrl: false, alt: alt, shift: false) }
+  if b == 27 { return pressed(Escape, ctrl: false, alt: alt, shift: false) }
+  let char = if b == 0 { " " } else if b <= 26 { (b + 96).to_char() } else { (b + 64).to_char() }
+  pressed(Char(text: char), ctrl: true, alt: alt, shift: false)
+}
+
+fn number(parts: List[String], i: Int, fallback: Int) -> Int = match parts.get(i) {
+  Some(text) => match Int.parse(text) {
+    Ok(n) => n
+    Err(_) => fallback
+  }
+  None => fallback
+}
+
+// A mouse report of the SGR form: `ESC [ < buttons ; column ; row` and `M` or `m`.
+fn mouse(parts: List[String], release: Bool) -> Option[Event] {
+  if parts.len() != 3 { return None }
+  let b = number(parts, i: 0, fallback: 0)
+  let x = number(parts, i: 1, fallback: 1) - 1
+  let y = number(parts, i: 2, fallback: 1) - 1
+  let button = b.bit_and(3)
+  let kind = if b.bit_and(64) != 0 {
+    if button == 0 { ScrollUp } else if button == 1 { ScrollDown } else { return None }
+  } else if release {
+    Release(button: button)
+  } else if b.bit_and(32) != 0 {
+    Drag(button: button)
+  } else {
+    Press(button: button)
+  }
+  Some(Mouse(kind: kind, x: x.max(0), y: y.max(0)))
+}
+
+// The key of a `CSI` sequence with these parameters and this last byte.
+fn named(last: Int, params: String) -> Option[Event] {
+  let parts = params.split(";")
+  // The second number is 1 plus the modifiers: shift 1, alt 2, ctrl 4.
+  let held = (number(parts, i: 1, fallback: 1) - 1).max(0)
+  let code = if last == 65 {
+    Up
+  } else if last == 66 {
+    Down
+  } else if last == 67 {
+    Right
+  } else if last == 68 {
+    Left
+  } else if last == 72 {
+    Home
+  } else if last == 70 {
+    End
+  } else if last == 90 {
+    return Some(pressed(BackTab, ctrl: false, alt: false, shift: true))
+  } else if last >= 80 and last <= 83 {
+    F(n: last - 79)
+  } else if last == 126 {
+    let n = number(parts, i: 0, fallback: 0)
+    if n == 1 or n == 7 {
+      Home
+    } else if n == 2 {
+      Insert
+    } else if n == 3 {
+      Delete
+    } else if n == 4 or n == 8 {
+      End
+    } else if n == 5 {
+      PageUp
+    } else if n == 6 {
+      PageDown
+    } else if n >= 11 and n <= 15 {
+      F(n: n - 10)
+    } else if n >= 17 and n <= 21 {
+      F(n: n - 11)
+    } else if n == 23 or n == 24 {
+      F(n: n - 12)
+    } else {
+      return None
+    }
+  } else {
+    return None
+  }
+  Some(
+    pressed(
+      code,
+      ctrl: held.bit_and(4) != 0,
+      alt: held.bit_and(2) != 0,
+      shift: held.bit_and(1) != 0,
+    ),
+  )
+}
+
+// Pasted text: line ends as `\n`, tabs as spaces, other control characters left out.
+fn pasted(text: String) -> String {
+  var out: List[Int] = []
+  var after_return = false
+  for c in text.codes() {
+    if c == 13 or c == 10 and not after_return {
+      out.push(10)
+    } else if c == 9 {
+      out.push(32)
+    } else if c >= 32 and (c < 127 or c >= 160) {
+      out.push(c)
+    }
+    after_return = c == 13
+  }
+  String.from_codes(out)
+}
+
+fn utf8_length(b: Int) -> Int = if b >= 0xf0 {
+  4
+} else if b >= 0xe0 {
+  3
+} else if b >= 0xc0 {
+  2
+} else {
+  1
+}
+
+// Decode `bytes`. `complete` says that nothing more is on its way, so that a lone escape byte is
+// the Escape key and not the start of a sequence.
+pub fn decode(bytes: Bytes, complete: Bool) -> Decoded {
+  var events: List[Event] = []
+  var i = 0
+  let n = bytes.len()
+  let paste_end = Bytes.from_text(27.to_char() + "[201~")
+  while i < n {
+    var b = bytes[i]
+    var start = i
+    var alt = false
+    if b == 27 {
+      if i + 1 >= n {
+        if not complete { break }
+        events.push(key(Escape))
+        i += 1
+        continue
+      }
+      let next = bytes[i + 1]
+      if next == 91 or next == 79 {
+        // `ESC [ parameters letter`, or `ESC O letter`.
+        var j = i + 2
+        while j < n and bytes[j] >= 32 and bytes[j] < 64 {
+          j += 1
+        }
+        if j >= n {
+          if not complete { break }
+          // Alt with `[` or `O`, and then what follows.
+          events.push(pressed(Char(text: next.to_char()), ctrl: false, alt: true, shift: false))
+          i += 2
+          continue
+        }
+        let params = bytes.slice_text(i + 2, j)
+        let last = bytes[j]
+        if params == "200" and last == 126 {
+          let rest = bytes.slice(j + 1, n)
+          match rest.index_of(paste_end) {
+            Some(end) => {
+              events.push(Paste(text: pasted(rest.slice_text(0, end))))
+              i = j + 1 + end + paste_end.len()
+              continue
+            }
+            None => break
+          }
+        }
+        let found = if params.starts_with("<") and (last == 77 or last == 109) {
+          mouse(params.slice(1, params.len()).split(";"), release: last == 109)
+        } else {
+          named(last, params: params)
+        }
+        match found {
+          Some(e) => events.push(e)
+          None => ()
+        }
+        i = j + 1
+        continue
+      }
+      // Alt with a key.
+      alt = true
+      i += 1
+      b = next
+    }
+    if b < 32 or b == 127 {
+      events.push(control(b, alt: alt))
+      i += 1
+      // A terminal not in bracketed paste sends a pasted line end as CR LF.
+      if b == 13 and i < n and bytes[i] == 10 { i += 1 }
+    } else {
+      let length = utf8_length(b)
+      if i + length > n {
+        if not complete {
+          i = start
+          break
+        }
+        i = n
+        break
+      }
+      let text = bytes.slice_text(i, i + length)
+      if text.codes().all(fn(c) => c < 128 or c >= 160) {
+        events.push(pressed(Char(text: text), ctrl: false, alt: alt, shift: false))
+      }
+      i += length
+    }
+  }
+  Decoded(events: events, used: i)
+}

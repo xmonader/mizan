@@ -1,0 +1,131 @@
+// A full-screen program at a terminal.
+//
+// ```mizan fragment
+// var tui = match Tui.open(sys.stdin, out: sys.out) {
+//   Some(t) => t
+//   None => return
+// }
+// while true {
+//   var screen = tui.screen()
+//   let _ = screen.put(0, y: 0, text: "q quits", style: Style.plain(), width: screen.width)
+//   tui.show(screen)
+//   match tui.next(within: 500.millis) {
+//     Some(Key(press: press)) if press.code == Code.Char(text: "q") => break
+//     _ => ()
+//   }
+// }
+// tui.close()
+// ```
+module session
+
+import std.time.{Duration}
+import terminal.text.{Columns}
+import buffer.{Buffer}
+import event.{Event, decode}
+
+pub record Tui {
+  input: In
+  out: Out
+  columns: Columns
+  // What the terminal shows, if that is known.
+  shown: Option[Buffer]
+  pub width: Int
+  pub height: Int
+  resumes: Int
+  bytes: Bytes
+  events: List[Event]
+}
+
+fn esc(rest: String) -> String = 27.to_char() + "[" + rest
+
+// The other screen, a hidden cursor, the mouse with coordinates of any size, marked pastes.
+fn enter() -> String = esc("?1049h") + esc("?25l") + esc("?1000h") + esc("?1002h") + esc("?1006h") + esc(
+  "?2004h",
+)
+
+fn leave() -> String = esc("0m") + esc("?2004l") + esc("?1006l") + esc("?1002l") + esc("?1000l") + esc(
+  "?25h",
+) + esc("?1049l")
+
+impl Tui {
+  // Take over the terminal. `None` when the input or the output is not one. The terminal is
+  // given back by `close`, and also when the program ends otherwise (docs/stdlib.md, "Output").
+  pub fn open(input: In, out: Out) -> Option[Tui] {
+    if not out.is_terminal() or not input.set_raw(true) { return None }
+    out.set_screen(enter(), leave())
+    Some(
+      Tui(
+        input: input,
+        out: out,
+        columns: Columns.new(),
+        shown: None,
+        width: out.width().or(80),
+        height: out.height().or(24),
+        resumes: out.resumes(),
+        bytes: Bytes.empty(),
+        events: [],
+      ),
+    )
+  }
+
+  pub fn close(inout self) -> Unit {
+    self.out.set_screen("", "")
+    let _ = self.input.set_raw(false)
+  }
+
+  // A blank screen of the terminal's size, to draw into.
+  pub fn screen(self) -> Buffer = Buffer.new(self.width, height: self.height, columns: self.columns)
+
+  // Make the terminal show `screen`, writing only what differs from what it shows.
+  pub fn show(inout self, screen: Buffer) -> Unit {
+    // After a stop the terminal is blank again.
+    if self.out.resumes() != self.resumes { self.shown = None }
+    let text = screen.changes(self.shown)
+    if text != "" {
+      self.out.print(text)
+      let _ = self.out.flush()
+    }
+    self.shown = Some(screen)
+  }
+
+  // Stop the program as Ctrl-Z does; it arrives as a key here.
+  pub fn suspend(self) -> Unit {
+    self.out.suspend()
+  }
+
+  fn resized(inout self) -> Option[Event] {
+    let width = self.out.width().or(self.width)
+    let height = self.out.height().or(self.height)
+    let resumes = self.out.resumes()
+    if width == self.width and height == self.height and resumes == self.resumes { return None }
+    self.width = width
+    self.height = height
+    self.resumes = resumes
+    self.shown = None
+    Some(Resize(width: width, height: height))
+  }
+
+  // The next event, waiting at most `within` for it; `None` when none came. A change of size is
+  // noticed within `within`.
+  pub fn next(inout self, within: Duration) -> Option[Event] {
+    match self.resized() {
+      Some(e) => return Some(e)
+      None => ()
+    }
+    if self.events.is_empty() and self.input.ready(within) {
+      let more = match self.input.read_some() {
+        Ok(b) => b
+        Err(_) => Bytes.empty()
+      }
+      if more.is_empty() { return Some(Closed) }
+      self.bytes.append(more)
+      // A sequence arrives in one piece or right after: a lone Escape does not.
+      var complete = not self.input.ready(20.millis)
+      let decoded = decode(self.bytes, complete: complete)
+      self.bytes = self.bytes.skip(decoded.used)
+      self.events = decoded.events
+    }
+    if self.events.is_empty() { return None }
+    Some(self.events.remove(0))
+  }
+}

@@ -1,0 +1,7 @@
+[package]
+name = "logview"
+version = "0.1.0"
+
+[dependencies]
+tui = { path = "..", allow = ["In", "Out"] }
+terminal = { path = "../../terminal" }

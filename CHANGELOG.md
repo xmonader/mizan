@@ -5,6 +5,8 @@ the README.
 
 ## Unreleased
 
+- `pkg/tui`: full-screen terminal programs, with a screen buffer that writes only differences,
+  layout, keys, mouse, lists, tables and text fields, and a log viewer as its example.
 - `pkg/http2`: HTTP/2 servers and clients, over TLS by ALPN or in clear text, with streams that run
   at once, flow control, trailers, graceful stop and limits against the known attacks.
 - For full-screen terminal programs: `In.ready(within)`, `Out.height()`, and `Out.set_screen`, which

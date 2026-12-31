@@ -35,3 +35,26 @@ fn the_terminal_is_given_back() {
         assert!(o.status.success(), "{way:?}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     }
 }
+
+/// pkg/tui's log viewer, used as a person would at a terminal of 50 columns and then 100.
+#[test]
+#[cfg(unix)]
+fn the_log_viewer_works_on_a_terminal() {
+    if Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("skipped: python3 is not installed");
+        return;
+    }
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let example = here.join("../../pkg/tui/example");
+    let dir = tmp::dir("logview");
+    let exe = dir.join("logview");
+    let built = Command::new(env!("CARGO_BIN_EXE_mizan")).arg("build").arg(&example).arg("-o").arg(&exe).output().unwrap();
+    if !built.status.success() {
+        let err = String::from_utf8_lossy(&built.stderr);
+        assert!(err.contains("cannot run the C compiler"), "{err}");
+        eprintln!("skipped: no C compiler");
+        return;
+    }
+    let o = Command::new("python3").arg("-I").arg(here.join("tests/terminal/logview.py")).arg(&exe).arg(dir.join("app.log")).output().unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+}

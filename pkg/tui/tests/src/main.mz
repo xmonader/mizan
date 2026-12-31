@@ -1,0 +1,422 @@
+// The tests of pkg/tui: `mizan pkg lock pkg/tui/tests && mizan run pkg/tui/tests`. The screen is
+// checked as cells, and what is written for it against a terminal that the tests play.
+module main
+
+import std.rand.{Rng}
+import terminal.style.{Style, Color}
+import terminal.text.{Columns}
+import tui.buffer.{Buffer}
+import tui.layout.{Rect, Size}
+import tui.event.{Event, Code, KeyPress, MouseKind, key, decode}
+import tui.widgets.{frame, line, list, table, Scroll, Input}
+
+record Checks {
+  out: Out
+  passed: Int
+  failed: Int
+}
+
+impl Checks {
+  fn that(inout self, ok: Bool, what: String) -> Unit {
+    if ok {
+      self.passed += 1
+    } else {
+      self.failed += 1
+      self.out.print_line("FAIL: " + what)
+    }
+  }
+
+  fn eq[T: Eq](inout self, got: T, want: T, what: String) -> Unit {
+    self.that(got == want, what: "${what}: got ${got}, want ${want}")
+  }
+}
+
+// A terminal as far as `changes` uses one: it moves the cursor, clears, and writes characters
+// that take one or two columns. Colours are skipped.
+record Played {
+  width: Int
+  chars: List[String]
+  x: Int
+  y: Int
+  columns: Columns
+}
+
+fn blank(width: Int, height: Int) -> Played {
+  var chars: List[String] = []
+  for i in 0..<width * height {
+    chars.push(" ")
+  }
+  Played(width: width, chars: chars, x: 0, y: 0, columns: Columns.new())
+}
+
+impl Played {
+  fn write(inout self, text: String) -> Unit {
+    let cs = text.codes()
+    var i = 0
+    while i < cs.len() {
+      if cs[i] != 27 {
+        var char = cs[i].to_char()
+        let wide = self.columns.of(char)
+        i += 1
+        if wide == 0 { continue }
+        self.put(self.x, char: char)
+        if wide == 2 { self.put(self.x + 1, char: "") }
+        self.x += wide
+        continue
+      }
+      var j = i + 2
+      while cs[j] < 64 {
+        j += 1
+      }
+      let params = String.from_codes(cs.slice(i + 2, j))
+      if cs[j] == 72 {
+        let parts = params.split(";")
+        self.y = Int.parse(parts[0]).or(1) - 1
+        self.x = Int.parse(parts[1]).or(1) - 1
+      } else if cs[j] == 74 {
+        for k in 0..<self.chars.len() {
+          self.chars[k] = " "
+        }
+      }
+      i = j + 1
+    }
+  }
+
+  // As terminals do, writing over half of a wide character blanks the other half.
+  fn put(inout self, x: Int, char: String) -> Unit {
+    let i = self.y * self.width + x
+    if self.chars[i] == "" and char != "" { self.chars[i - 1] = " " }
+    if x + 1 < self.width and self.chars[i + 1] == "" { self.chars[i + 1] = " " }
+    self.chars[i] = char
+  }
+
+  fn lines(self) -> List[String] {
+    var out: List[String] = []
+    for y in 0..<self.chars.len() / self.width {
+      out.push(self.chars.slice(y * self.width, (y + 1) * self.width).join(""))
+    }
+    out
+  }
+}
+
+fn buffers(inout t: Checks) -> Unit {
+  let columns = Columns.new()
+  var screen = Buffer.new(8, height: 2, columns: columns)
+  t.eq(
+    screen.put(0, y: 0, text: "héllo", style: Style.plain(), width: 8),
+    want: 5,
+    what: "columns used",
+  )
+  t.eq(screen.lines(), want: ["héllo   ", "        "], what: "put")
+  t.eq(
+    screen.put(6, y: 1, text: "abcd", style: Style.plain(), width: 8),
+    want: 2,
+    what: "cut at the edge",
+  )
+  t.eq(
+    screen.put(0, y: 2, text: "x", style: Style.plain(), width: 1),
+    want: 0,
+    what: "below the screen",
+  )
+  t.eq(screen.lines()[1], want: "      ab", what: "cut")
+
+  // Wide characters take two cells, the second of them empty; half of one is never shown.
+  var wide = Buffer.new(5, height: 1, columns: columns)
+  t.eq(wide.put(0, y: 0, text: "漢字漢", style: Style.plain(), width: 5), want: 5, what: "wide used")
+  t.eq(wide.lines(), want: ["漢字 "], what: "half a wide character")
+  let _ = wide.put(1, y: 0, text: "a", style: Style.plain(), width: 1)
+  t.eq(wide.lines(), want: [" a字 "], what: "cut a wide character from the right")
+  let _ = wide.put(2, y: 0, text: "b", style: Style.plain(), width: 1)
+  t.eq(wide.lines(), want: [" ab  "], what: "cut a wide character from the left")
+
+  // Text from outside cannot act on the terminal.
+  var safe = Buffer.new(8, height: 1, columns: columns)
+  let _ = safe.put(
+    0,
+    y: 0,
+    text: 27.to_char() + "[2Ja\rb\nc\td" + 155.to_char() + "1m",
+    style: Style.plain(),
+    width: 8,
+  )
+  t.eq(safe.lines(), want: ["ab c d  "], what: "control sequences left out")
+}
+
+fn differences(inout t: Checks) -> Unit {
+  let columns = Columns.new()
+  var one = Buffer.new(10, height: 3, columns: columns)
+  let _ = one.put(0, y: 1, text: "count 1", style: Style.plain(), width: 10)
+  t.that(one.changes(None).contains(27.to_char() + "[2J"), what: "the first screen clears")
+  t.eq(one.changes(Some(one)), want: "", what: "nothing to write")
+  var two = one
+  let _ = two.put(6, y: 1, text: "2", style: Style.plain(), width: 1)
+  t.eq(two.changes(Some(one)), want: 27.to_char() + "[2;7H2", what: "one cell")
+  var red = two
+  red.restyle(Rect(x: 0, y: 1, width: 2, height: 1), style: Style.color(Color.Red))
+  t.that(red.changes(Some(two)).contains("co"), what: "a style alone is written")
+  t.that(not red.changes(Some(two)).contains("unt"), what: "and only its cells")
+  let smaller = Buffer.new(9, height: 3, columns: columns)
+  t.that(smaller.changes(Some(one)).contains(27.to_char() + "[2J"), what: "another size clears")
+
+  // Random screens one after another: a terminal that gets only the differences shows each.
+  var rng = Rng.seeded(7)
+  let words = ["a", "bc", " ", "漢", "字x", "é", "👍", "longer text", ""]
+  var shown: Option[Buffer] = None
+  var screen = Buffer.new(12, height: 4, columns: columns)
+  var played = blank(12, height: 4)
+  var wrong = 0
+  for round in 0..<600 {
+    if rng.int_in(0, 10 - 1) == 0 { screen = Buffer.new(12, height: 4, columns: columns) }
+    for i in 0..<rng.int_in(0, 4 - 1) {
+      let style = if rng.int_in(0, 2 - 1) == 0 {
+        Style.plain()
+      } else {
+        Style.plain() with { bold: true }
+      }
+      let _ = screen.put(
+        rng.int_in(0, 12 - 1),
+        y: rng.int_in(0, 4 - 1),
+        text: words[rng.int_in(0, words.len() - 1)],
+        style: style,
+        width: 1 + rng.int_in(0, 12 - 1),
+      )
+    }
+    played.write(screen.changes(shown))
+    shown = Some(screen)
+    if played.lines() != screen.lines() { wrong += 1 }
+  }
+  t.eq(wrong, want: 0, what: "screens a terminal would show otherwise")
+}
+
+fn layouts(inout t: Checks) -> Unit {
+  let all = Rect(x: 0, y: 0, width: 80, height: 24)
+  let rows = all.rows(
+    [Size.Cells(n: 1), Size.Share(weight: 1), Size.Share(weight: 2), Size.Cells(n: 1)],
+  )
+  t.eq(rows.map(fn(r) => r.y), want: [0, 1, 8, 23], what: "row starts")
+  t.eq(rows.map(fn(r) => r.height), want: [1, 7, 15, 1], what: "row heights")
+  let cut = all.columns([Size.Cells(n: 100), Size.Cells(n: 5), Size.Share(weight: 1)])
+  t.eq(cut.map(fn(r) => r.width), want: [80, 0, 0], what: "no room left")
+  t.eq(Rect(x: 0, y: 0, width: 1, height: 1).inner().width, want: 0, what: "no inside")
+}
+
+fn keys(text: String, complete: Bool) -> List[Event] = decode(
+  Bytes.from_text(text),
+  complete: complete,
+).events
+
+fn held(code: Code, ctrl: Bool, alt: Bool, shift: Bool) -> Event = Event.Key(
+  press: KeyPress(code: code, ctrl: ctrl, alt: alt, shift: shift),
+)
+
+fn events(inout t: Checks) -> Unit {
+  let e = 27.to_char()
+  t.eq(
+    keys("aé漢", complete: true),
+    want: [key(Code.Char(text: "a")), key(Code.Char(text: "é")), key(Code.Char(text: "漢"))],
+    what: "characters",
+  )
+  t.eq(
+    keys("\r\t" + 127.to_char(), complete: true),
+    want: [key(Code.Enter), key(Code.Tab), key(Code.Backspace)],
+    what: "enter, tab, backspace",
+  )
+  t.eq(
+    keys(3.to_char(), complete: true),
+    want: [held(Code.Char(text: "c"), ctrl: true, alt: false, shift: false)],
+    what: "Ctrl-C",
+  )
+  t.eq(
+    keys(e + "x", complete: true),
+    want: [held(Code.Char(text: "x"), ctrl: false, alt: true, shift: false)],
+    what: "Alt-x",
+  )
+  t.eq(keys(e, complete: true), want: [key(Code.Escape)], what: "Escape alone")
+  t.eq(keys(e, complete: false), want: [], what: "Escape or the start of more")
+  t.eq(
+    keys(e + "[A" + e + "[B" + e + "OC" + e + "[D", complete: true),
+    want: [key(Code.Up), key(Code.Down), key(Code.Right), key(Code.Left)],
+    what: "arrows",
+  )
+  t.eq(
+    keys(e + "[5~" + e + "[6~" + e + "[3~" + e + "[H" + e + "[4~", complete: true),
+    want: [key(Code.PageUp), key(Code.PageDown), key(Code.Delete), key(Code.Home), key(Code.End)],
+    what: "pages",
+  )
+  t.eq(
+    keys(e + "OP" + e + "[15~" + e + "[24~", complete: true),
+    want: [key(Code.F(n: 1)), key(Code.F(n: 5)), key(Code.F(n: 12))],
+    what: "function keys",
+  )
+  t.eq(
+    keys(e + "[1;5C", complete: true),
+    want: [held(Code.Right, ctrl: true, alt: false, shift: false)],
+    what: "Ctrl-Right",
+  )
+  t.eq(
+    keys(e + "[3;4~", complete: true),
+    want: [held(Code.Delete, ctrl: false, alt: true, shift: true)],
+    what: "Alt-Shift-Delete",
+  )
+  t.eq(
+    keys(e + "[Z", complete: true),
+    want: [held(Code.BackTab, ctrl: false, alt: false, shift: true)],
+    what: "back tab",
+  )
+  t.eq(
+    keys(
+      e + "[<0;5;3M" + e + "[<0;5;3m" + e + "[<64;1;1M" + e + "[<65;2;1M" + e + "[<32;7;8M",
+      complete: true,
+    ),
+    want: [
+      Event.Mouse(kind: MouseKind.Press(button: 0), x: 4, y: 2),
+      Event.Mouse(kind: MouseKind.Release(button: 0), x: 4, y: 2),
+      Event.Mouse(kind: MouseKind.ScrollUp, x: 0, y: 0),
+      Event.Mouse(kind: MouseKind.ScrollDown, x: 1, y: 0),
+      Event.Mouse(kind: MouseKind.Drag(button: 0), x: 6, y: 7),
+    ],
+    what: "mouse",
+  )
+  t.eq(
+    keys(e + "[200~a\r\nb\rc" + e + "[31m" + e + "[201~q", complete: true),
+    want: [Event.Paste(text: "a\nb\nc[31m"), key(Code.Char(text: "q"))],
+    what: "paste",
+  )
+  t.eq(
+    keys(e + "[999x" + e + "[<9M" + "z", complete: true),
+    want: [key(Code.Char(text: "z"))],
+    what: "unknown sequences are dropped",
+  )
+
+  // Read in pieces, the events are those of the whole.
+  let whole = Bytes.from_text(
+    "a漢" + e + "[1;5A" + e + "[200~x" + e + "[201~" + e + "[<0;1;1M" + "é",
+  )
+  var seen: List[Event] = []
+  var pending = Bytes.empty()
+  for i in 0..<whole.len() {
+    pending.push(whole[i])
+    let d = decode(pending, complete: false)
+    pending = pending.skip(d.used)
+    seen.append(d.events)
+  }
+  t.eq(seen, want: decode(whole, complete: true).events, what: "byte by byte")
+
+  // No bytes make it fail or go on for ever.
+  var rng = Rng.seeded(11)
+  let pieces = [27, 91, 79, 60, 59, 48, 50, 126, 77, 109, 0xc3, 0xa9, 0xff, 0x80, 13, 10, 97]
+  var stuck = 0
+  for round in 0..<3000 {
+    var data = Bytes.empty()
+    for i in 0..<rng.int_in(0, 24 - 1) {
+      data.push(pieces[rng.int_in(0, pieces.len() - 1)])
+    }
+    let d = decode(data, complete: true)
+    if d.used < data.len() and not data.skip(d.used).to_text_lossy().contains("[200~") {
+      stuck += 1
+    }
+  }
+  t.eq(stuck, want: 0, what: "bytes left over")
+}
+
+fn item(i: Int) -> (String, Style) = ("item ${i}", Style.plain())
+
+fn cell(row: Int, column: Int) -> String = "${row}:${column}"
+
+fn widgets(inout t: Checks) -> Unit {
+  let columns = Columns.new()
+  var screen = Buffer.new(12, height: 5, columns: columns)
+  let inside = frame(inout screen, rect: screen.area(), title: "a long title", style: Style.plain())
+  t.eq(screen.lines()[0], want: "┌─ a long ─┐", what: "title")
+  t.eq(screen.lines()[4], want: "└──────────┘", what: "bottom")
+  var scroll = Scroll.new()
+  list(
+    inout screen,
+    rect: inside,
+    state: inout scroll,
+    count: 10,
+    item: item,
+    chosen: Style.plain() with { inverse: true },
+  )
+  t.eq(screen.lines()[1], want: "│item 0    │", what: "first item")
+  t.that(
+    screen.style_at(1, y: 1).inverse and not screen.style_at(1, y: 2).inverse,
+    what: "the chosen one is marked",
+  )
+  t.that(scroll.handle(key(Code.End), rect: inside), what: "End")
+  list(
+    inout screen,
+    rect: inside,
+    state: inout scroll,
+    count: 10,
+    item: item,
+    chosen: Style.plain() with { inverse: true },
+  )
+  t.eq(screen.lines()[3], want: "│item 9    │", what: "scrolled to the end")
+  t.eq((scroll.selected, scroll.offset), want: (9, 7), what: "selection")
+  let _ = scroll.handle(key(Code.PageUp), rect: inside)
+  let _ = scroll.handle(key(Code.Up), rect: inside)
+  t.eq((scroll.selected, scroll.offset), want: (6, 6), what: "page up")
+  let _ = scroll.handle(Event.Mouse(kind: MouseKind.Press(button: 0), x: 3, y: 3), rect: inside)
+  t.eq(scroll.selected, want: 8, what: "click")
+  t.that(
+    not scroll.handle(Event.Mouse(kind: MouseKind.ScrollUp, x: 0, y: 0), rect: inside),
+    what: "the wheel elsewhere",
+  )
+  t.that(not scroll.handle(key(Code.Char(text: "q")), rect: inside), what: "other keys")
+  scroll.fit(2, rows: 3)
+  t.eq((scroll.selected, scroll.offset), want: (1, 0), what: "the list shrank")
+  scroll.fit(0, rows: 3)
+  t.eq((scroll.selected, scroll.offset), want: (0, 0), what: "an empty list")
+
+  var grid = Buffer.new(11, height: 3, columns: columns)
+  var rows = Scroll.new()
+  table(
+    inout grid,
+    rect: grid.area(),
+    state: inout rows,
+    headings: ["id", "name"],
+    widths: [Size.Cells(n: 3), Size.Share(weight: 1)],
+    count: 5,
+    cell: cell,
+    heading: Style.plain() with { bold: true },
+    chosen: Style.plain() with { inverse: true },
+  )
+  t.eq(grid.lines(), want: ["id  name   ", "0:0 0:1    ", "1:0 1:1    "], what: "table")
+
+  var input = Input.new("")
+  for c in ["h", "i", " ", "t", "h", "e", "r", "e"] {
+    let _ = input.handle(key(Code.Char(text: c)))
+  }
+  let _ = input.handle(held(Code.Char(text: "w"), ctrl: true, alt: false, shift: false))
+  t.eq(input.text(), want: "hi ", what: "Ctrl-W")
+  let _ = input.handle(key(Code.Home))
+  let _ = input.handle(Event.Paste(text: "漢字\n"))
+  t.eq(input.text(), want: "漢字 hi ", what: "paste at the start")
+  let _ = input.handle(key(Code.Delete))
+  let _ = input.handle(key(Code.Left))
+  let _ = input.handle(key(Code.Backspace))
+  t.eq(input.text(), want: "漢 i ", what: "delete on both sides")
+  t.that(not input.handle(key(Code.Enter)), what: "Enter is the program's")
+
+  // A long line keeps the cursor in view.
+  var row = Buffer.new(6, height: 1, columns: columns)
+  var long = Input.new("abcdefghij")
+  long.draw(inout row, rect: row.area(), style: Style.plain(), focused: true)
+  t.eq(row.lines(), want: ["fghij "], what: "end in view")
+  t.that(row.style_at(5, y: 0).inverse, what: "the cursor")
+  let _ = long.handle(key(Code.Home))
+  long.draw(inout row, rect: row.area(), style: Style.plain(), focused: true)
+  t.eq(row.lines(), want: ["abcdef"], what: "start in view")
+  t.that(row.style_at(0, y: 0).inverse, what: "the cursor at the start")
+}
+
+fn main(sys: System) -> Unit {
+  var t = Checks(out: sys.out, passed: 0, failed: 0)
+  buffers(inout t)
+  differences(inout t)
+  layouts(inout t)
+  events(inout t)
+  widgets(inout t)
+  sys.out.print_line("tui: ${t.passed} passed, ${t.failed} failed")
+  if t.failed > 0 { sys.process.exit(1) }
+}

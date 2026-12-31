@@ -1,0 +1,153 @@
+// A screen as cells, drawn into by widgets, and what to write to turn one screen into another.
+module buffer
+
+import std.unicode.{Unicode}
+import terminal.style.{Style}
+import terminal.text.{Columns, single_line}
+import layout.{Rect}
+
+// A cell holds what one column shows: a character as a reader sees it. The column after a wide
+// character holds "".
+pub record Buffer {
+  pub width: Int
+  pub height: Int
+  chars: List[String]
+  styles: List[Style]
+  columns: Columns
+}
+
+fn esc(rest: String) -> String = 27.to_char() + "[" + rest
+
+fn at(x: Int, y: Int) -> String = esc("${y + 1};${x + 1}H")
+
+impl Buffer {
+  // A blank screen of this size. `columns` is made once and shared: it holds the width tables.
+  pub fn new(width: Int, height: Int, columns: Columns) -> Buffer {
+    let w = width.max(0)
+    let h = height.max(0)
+    var chars: List[String] = []
+    var styles: List[Style] = []
+    for i in 0..<w * h {
+      chars.push(" ")
+      styles.push(Style.plain())
+    }
+    Buffer(width: w, height: h, chars: chars, styles: styles, columns: columns)
+  }
+
+  // The whole screen as a rectangle.
+  pub fn area(self) -> Rect = Rect(x: 0, y: 0, width: self.width, height: self.height)
+
+  // The columns `text` takes.
+  pub fn columns_of(self, text: String) -> Int = self.columns.of(text)
+
+  // Store one cell, mending a wide character that this cuts in two.
+  fn set(inout self, x: Int, y: Int, char: String, style: Style) {
+    let i = y * self.width + x
+    if self.chars[i] == "" and x > 0 and char != "" { self.chars[i - 1] = " " }
+    if x + 1 < self.width and self.chars[i + 1] == "" { self.chars[i + 1] = " " }
+    self.chars[i] = char
+    self.styles[i] = style
+  }
+
+  // Write `text` from column `x` of row `y`, at most `width` columns, and give the columns used.
+  // Escape sequences and control characters in the text are left out, so that what comes from
+  // outside cannot act on the terminal. What lies outside the screen is not drawn.
+  pub fn put(inout self, x: Int, y: Int, text: String, style: Style, width: Int) -> Int {
+    if y < 0 or y >= self.height or x < 0 { return 0 }
+    let end = self.width.min(x + width.max(0))
+    var col = x
+    for cluster in Unicode.graphemes(single_line(text)) {
+      let wide = self.columns.of(cluster).min(2)
+      if wide == 0 { continue }
+      if col >= end { break }
+      // Half of a wide character is not shown.
+      if col + wide > end {
+        self.set(col, y: y, char: " ", style: style)
+        col += 1
+        break
+      }
+      self.set(col, y: y, char: cluster, style: style)
+      if wide == 2 { self.set(col + 1, y: y, char: "", style: style) }
+      col += wide
+    }
+    col - x
+  }
+
+  // Fill a rectangle with `char`, a character of one column.
+  pub fn fill(inout self, rect: Rect, char: String, style: Style) -> Unit {
+    for y in rect.y.max(0)..<(rect.y + rect.height).min(self.height) {
+      for x in rect.x.max(0)..<(rect.x + rect.width).min(self.width) {
+        self.set(x, y: y, char: char, style: style)
+      }
+    }
+  }
+
+  // Give the cells of a rectangle another style, keeping what they show.
+  pub fn restyle(inout self, rect: Rect, style: Style) -> Unit {
+    for y in rect.y.max(0)..<(rect.y + rect.height).min(self.height) {
+      for x in rect.x.max(0)..<(rect.x + rect.width).min(self.width) {
+        self.styles[y * self.width + x] = style
+      }
+    }
+  }
+
+  // The text of each row, without styles: what a test looks at.
+  pub fn lines(self) -> List[String] {
+    var out: List[String] = []
+    for y in 0..<self.height {
+      out.push(self.chars.slice(y * self.width, (y + 1) * self.width).join(""))
+    }
+    out
+  }
+
+  // The style of the cell at column `x`, row `y`.
+  pub fn style_at(self, x: Int, y: Int) -> Style = self.styles[y * self.width + x]
+
+  fn same(self, before: Buffer, i: Int) -> Bool = self.chars[i] == before.chars[i] and self.styles[i] == before.styles[i]
+
+  // What to write to a terminal that shows `before` so that it shows this screen: only the cells
+  // that differ. With no screen before, or one of another size, the terminal is cleared first.
+  pub fn changes(self, before: Option[Buffer]) -> String {
+    var out: List[String] = []
+    var old = Buffer.new(self.width, height: self.height, columns: self.columns)
+    match before {
+      Some(b) if b.width == self.width and b.height == self.height => { old = b }
+      _ => out.push(esc("0m") + esc("2J"))
+    }
+    let w = self.width
+    for y in 0..<self.height {
+      var x = 0
+      while x < w {
+        if self.same(old, i: y * w + x) {
+          x += 1
+          continue
+        }
+        // Start at the first column of a wide character.
+        if self.chars[y * w + x] == "" and x > 0 { x -= 1 }
+        out.push(at(x, y: y))
+        var run = ""
+        var style = self.styles[y * w + x]
+        var first = true
+        while x < w and (first or not self.same(old, i: y * w + x)) {
+          first = false
+          let i = y * w + x
+          if self.styles[i] != style {
+            out.push(style.apply(run))
+            run = ""
+            style = self.styles[i]
+          }
+          run += self.chars[i]
+          x += 1
+          if x < w and self.chars[y * w + x] == "" {
+            x += 1
+            // Terminals do not agree on every width: say where the next column is.
+            out.push(style.apply(run) + at(x, y: y))
+            run = ""
+          }
+        }
+        out.push(style.apply(run))
+      }
+    }
+    out.join("")
+  }
+}
