@@ -399,6 +399,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.uuid` | `Uuid` (RFC 9562) | all |
 | `std.semver` | `Semver`, `SemverReq`: versions and version requirements | all |
 | `std.stats` | `Stats`: exact sums, mean, median, variance, standard deviation, quantiles | all |
+| `std.ini` | `Ini.parse(text) -> Result[Map[String, Map[String, String]], IniError]`, `Ini.stringify(file) -> Result[String, IniError]`: `[section]`, `key = value` or `key: value`, `;` and `#` comment lines; values as written; keys before the first section are in `""`; a repeated section or key is an error | all |
 | `std.unicode` | `Unicode`: `nfc`, `nfd`, `nfkc`, `nfkd`, grapheme clusters, case folding | all |
 | `std.glob` | `Glob`: shell-style patterns; walking needs a file system | all |
 | `std.random` | `Random`: more draws from an `Rng`; not for secrets | all |

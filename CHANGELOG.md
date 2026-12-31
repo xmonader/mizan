@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `std.ini` reads and writes INI files.
 - `std.unicode` normalizes text (NFC, NFD, NFKC, NFKD), splits it into grapheme clusters and folds case.
 - `std.net` has `IpAddr` and `IpNetwork`, and `net.lookup` gives the addresses of a name.
 - `std.encoding` has `Base32`.

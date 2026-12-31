@@ -1,0 +1,50 @@
+// INI files: parsing, errors with their lines, and writing text that reads back the same.
+// expect-output: {"": {"name": "demo"}, "empty": {}, "server": {"host": "a = b", "note": "x ; not a comment", "port": "80", "url": "http://h:1"}}
+// expect-output: true
+// expect-output: 1: a section header ends with `]`
+// expect-output: 2: key `a` is given twice
+// expect-output: 3: section `s` is given twice
+// expect-output: 1: expected `[section]` or `key = value`
+// expect-output: 1: no key before the separator
+// expect-output: 1: a section needs a name
+// expect-output: 0: the value of `user` cannot be written
+// expect-output: 0: key `a=b` cannot be written
+// expect-output: k = v|
+// expect-output: true
+import std.ini.{Ini, IniError}
+
+fn show(sys: System, text: String) -> Unit {
+  match Ini.parse(text) {
+    Ok(file) => sys.out.print_line("${file}")
+    Err(e) => sys.out.print_line("${e.line}: ${e.message}")
+  }
+}
+
+fn write(sys: System, key: String, value: String) -> Unit {
+  match Ini.stringify(Map.from([("", Map.from([(key, value)]))])) {
+    Ok(text) => sys.out.print_line(text.replace("\n", "|"))
+    Err(e) => sys.out.print_line("${e.line}: ${e.message}")
+  }
+}
+
+fn main(sys: System) -> Unit {
+  let text = "\u{feff}; a file\r\nname=demo\r\n\r\n[ server ]\r\n  host = a = b\r\n# port\r\nport: 80\r\nurl=http://h:1\r\nnote = x ; not a comment\r\n[empty]\r\n"
+  show(sys, text: text)
+  match Ini.parse(text) {
+    Ok(file) => match Ini.stringify(file) {
+      Ok(written) => sys.out.print_line("${Ini.parse(written) == Ok(file)}")
+      Err(e) => sys.out.print_line(e.message)
+    }
+    Err(e) => sys.out.print_line(e.message)
+  }
+  show(sys, text: "[s")
+  show(sys, text: "a=1\na=2")
+  show(sys, text: "[s]\n[t]\n[s]")
+  show(sys, text: "hello")
+  show(sys, text: "= 1")
+  show(sys, text: "[ ]")
+  write(sys, key: "user", value: "x\n[admin]")
+  write(sys, key: "a=b", value: "1")
+  write(sys, key: "k", value: "v")
+  sys.out.print_line("${Ini.parse("") == Ok(Map.from([]))}")
+}

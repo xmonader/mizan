@@ -1,0 +1,124 @@
+// std.ini: INI files.
+//
+// ```
+// import std.ini.{Ini}
+// let text = "name = demo\n\n[server]\nhost = localhost\nport: 80\n"
+// match Ini.parse(text) {
+//   Ok(file) => {
+//     assert file.get("").and_then(fn(s) => s.get("name")) == Some("demo")
+//     assert file.get("server").and_then(fn(s) => s.get("port")) == Some("80")
+//   }
+//   Err(_) => assert false
+// }
+// ```
+//
+// There is no one INI format; this is the common core. A line is a `[section]` header, `key =
+// value` (or `key: value`), a comment starting with `;` or `#`, or blank. Spaces around names
+// and values are dropped, and so is indentation. Values are text as written: no quotes, escapes,
+// continuation lines, comments after a value or `%(name)s` substitution. Keys before the first
+// header are in the section `""`. Names are case-sensitive, and a section or a key given twice
+// is an error.
+module std.ini
+
+// `line` counts from 1; it is 0 when `stringify` cannot write something.
+pub record IniError {
+  message: String
+  line: Int
+}
+
+pub record Ini {}
+
+// Where the key of `line` ends, at the first `=` or `:`.
+fn ini_separator(line: String) -> Option[Int] = match (line.index_of("="), line.index_of(":")) {
+  (Some(a), Some(b)) => Some(a.min(b))
+  (Some(a), None) => Some(a)
+  (None, b) => b
+}
+
+// Can `text` be written on a line and read back as it is?
+fn ini_plain(text: String) -> Bool = text == text.trim() and not text.contains("\n") and not text.contains(
+  "\r",
+)
+
+fn ini_name(key: String) -> Bool = ini_plain(key) and key != "" and ini_separator(key).is_none() and not key.starts_with(
+  "[",
+) and not key.starts_with(";") and not key.starts_with("#") and not key.starts_with(
+  "\u{feff}",
+)
+
+impl Ini {
+  // The sections of `text`, each a map from key to value.
+  pub fn parse(text: String) -> Result[Map[String, Map[String, String]], IniError] {
+    var out: Map[String, Map[String, String]] = Map.from([])
+    var name = ""
+    var section: Map[String, String] = Map.from([])
+    var number = 0
+    for raw in text.lines() {
+      number = number + 1
+      var line = raw.trim()
+      if number == 1 and line.starts_with("\u{feff}") { line = line.slice(1, line.len()).trim() }
+      if line == "" or line.starts_with(";") or line.starts_with("#") { continue }
+      if line.starts_with("[") {
+        if not line.ends_with("]") {
+          return Err(IniError(message: "a section header ends with `]`", line: number))
+        }
+        let next = line.slice(1, line.len() - 1).trim()
+        if next == "" { return Err(IniError(message: "a section needs a name", line: number)) }
+        if next == name or out.contains_key(next) {
+          return Err(IniError(message: "section `${next}` is given twice", line: number))
+        }
+        if name != "" or not section.is_empty() { out.insert(name, section) }
+        name = next
+        section = Map.from([])
+        continue
+      }
+      match ini_separator(line) {
+        Some(at) => {
+          let key = line.slice(0, at).trim()
+          if key == "" {
+            return Err(IniError(message: "no key before the separator", line: number))
+          }
+          if section.contains_key(key) {
+            return Err(IniError(message: "key `${key}` is given twice", line: number))
+          }
+          section.insert(key, line.slice(at + 1, line.len()).trim())
+        }
+        None => return Err(IniError(message: "expected `[section]` or `key = value`", line: number))
+      }
+    }
+    if name != "" or not section.is_empty() { out.insert(name, section) }
+    Ok(out)
+  }
+
+  // The text of `file`, which `parse` reads back as the same map. A name or value that would
+  // not come back as it is (one with a line break or space at an end, a key with `=` or `:`) is
+  // refused, so that a value from outside cannot add lines of its own.
+  pub fn stringify(file: Map[String, Map[String, String]]) -> Result[String, IniError] {
+    var out: List[String] = []
+    for (name, section) in file {
+      if name == "" {
+        if section.is_empty() {
+          return Err(
+            IniError(message: "the section `\"\"` has no header, so it cannot be empty", line: 0),
+          )
+        }
+      } else {
+        if not ini_plain(name) {
+          return Err(IniError(message: "section name `${name}` cannot be written", line: 0))
+        }
+        if not out.is_empty() { out.push("\n") }
+        out.push("[${name}]\n")
+      }
+      for (key, value) in section {
+        if not ini_name(key) {
+          return Err(IniError(message: "key `${key}` cannot be written", line: 0))
+        }
+        if not ini_plain(value) {
+          return Err(IniError(message: "the value of `${key}` cannot be written", line: 0))
+        }
+        out.push(if value == "" { "${key} =\n" } else { "${key} = ${value}\n" })
+      }
+    }
+    Ok(out.join(""))
+  }
+}
