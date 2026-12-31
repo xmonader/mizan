@@ -399,6 +399,7 @@ effect, so contracts cannot use either (`M0501`). Packages declare it as the cap
 | `std.uuid` | `Uuid` (RFC 9562) | all |
 | `std.semver` | `Semver`, `SemverReq`: versions and version requirements | all |
 | `std.stats` | `Stats`: exact sums, mean, median, variance, standard deviation, quantiles | all |
+| `std.unicode` | `Unicode`: `nfc`, `nfd`, `nfkc`, `nfkd`, grapheme clusters, case folding | all |
 | `std.glob` | `Glob`: shell-style patterns; walking needs a file system | all |
 | `std.random` | `Random`: more draws from an `Rng`; not for secrets | all |
 | `std.template` | `Template`: text templates over `std.json` values | both |
@@ -423,7 +424,7 @@ under test takes them unchanged, in `test` blocks or in `main`.
 ## Not yet
 
 Compression of streamed bodies in `std.http` ([net.md](net.md)), TLS 1.2,
-`unicode` normalization, the
+the
 `Spawn` capability, Unicode classes in regexes, word boundaries,
 backreferences (never: they need backtracking). Of the Mizan-written modules, parts of `std.bigint`,
 `std.time` and `std.decimal` are proved (see "What is proved" below); the others are not.
@@ -1201,5 +1202,23 @@ fn main(sys: System) -> Unit {
     }
     Err(e) => sys.out.print_line(e.message)
   }
+}
+```
+
+## std.unicode (*Mizan*, all backends)
+
+`Unicode.nfc(text)`, `nfd`, `nfkc` and `nfkd` normalize (UAX #15), `graphemes(text)` splits text
+into what a reader takes for single characters (UAX #29), and `fold_case(text)` removes the
+differences of case, `ß` and `ss` included. The tables are of Unicode 17, the version `to_lower`
+follows, and only programs that import the module carry them; `tools/gen_unicode.py` writes them.
+
+```mizan
+import std.unicode.{Unicode}
+
+fn same_name(a: String, b: String) -> Bool =
+  Unicode.nfc(Unicode.fold_case(Unicode.nfd(a))) == Unicode.nfc(Unicode.fold_case(Unicode.nfd(b)))
+
+fn main(sys: System) -> Unit {
+  sys.out.print_line("${same_name("Stra\u{df}e", b: "STRASSE")} ${Unicode.graphemes("e\u{301}!").len()}")
 }
 ```

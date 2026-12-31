@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- `std.unicode` normalizes text (NFC, NFD, NFKC, NFKD), splits it into grapheme clusters and folds case.
 - `std.net` has `IpAddr` and `IpNetwork`, and `net.lookup` gives the addresses of a name.
 - `std.encoding` has `Base32`.
 - `std.stats`: exact sums, mean, median, variance, standard deviation and quantiles.

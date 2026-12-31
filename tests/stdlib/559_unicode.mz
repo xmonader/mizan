@@ -1,0 +1,54 @@
+// Unicode normalization, grapheme clusters and case folding. The values agree with
+// NormalizationTest.txt, GraphemeBreakTest.txt and CaseFolding.txt of Unicode 17.
+// expect-output: [101, 769] [233] [233] [233]
+// expect-output: [7912] [85, 795, 769] [85, 795, 769]
+// expect-output: [54620] [4370, 4449, 4523] [4370, 4449, 4523]
+// expect-output: fi2 Å IX 1⁄2 [32, 776]
+// expect-output: ﬁ² A
+// expect-output: 1 1 1 2 1 1
+// expect-output: 4 ["a", "👩‍👩‍👧", "🇫🇷", "🇩"]
+// expect-output: strasse strasse ffi σσσ i̇ ǆ
+// expect-output: [5024, 5024] true
+// expect-output: 0 0 0
+import std.unicode.{Unicode}
+
+fn main(sys: System) -> Unit {
+  let out = sys.out
+  let e = Unicode.nfd("é")
+  out.print_line(
+    "${e.codes()} ${Unicode.nfc(e).codes()} ${Unicode.nfc("é").codes()} ${Unicode.nfkc(e).codes()}",
+  )
+  // Two marks: the one below (the horn) goes first, whichever way they were written.
+  let u = "U\u{301}\u{31b}"
+  out.print_line("${Unicode.nfc(u).codes()} ${Unicode.nfd(u).codes()} ${Unicode.nfkd(u).codes()}")
+  // A Hangul syllable and its letters.
+  let han = "\u{d55c}"
+  out.print_line(
+    "${Unicode.nfc(Unicode.nfd(han)).codes()} ${Unicode.nfd(han).codes()} ${Unicode.nfkd(han).codes()}",
+  )
+  out.print_line(
+    "${Unicode.nfkc("ﬁ²")} ${Unicode.nfc("\u{212b}")} ${Unicode.nfkc("Ⅸ")} ${Unicode.nfkc("½")} ${Unicode.nfkd("¨").codes()}",
+  )
+  // NFC keeps compatibility characters.
+  out.print_line("${Unicode.nfc("ﬁ²")} ${Unicode.nfc("A")}")
+  let samples = [
+    "\r\n",
+    "e\u{301}",
+    "\u{1100}\u{1161}\u{11a8}",
+    "\u{915}\u{93c}a",
+    "\u{915}\u{94d}\u{937}",
+    "👍🏽",
+  ]
+  out.print_line(samples.map(fn(s) => "${Unicode.graphemes(s).len()}").join(" "))
+  let family = Unicode.graphemes("a👩‍👩‍👧🇫🇷🇩")
+  out.print_line("${family.len()} ${family}")
+  out.print_line(
+    "${Unicode.fold_case("Straße")} ${Unicode.fold_case("STRASSE")} ${Unicode.fold_case("ﬃ")} ${Unicode.fold_case("Σσς")} ${Unicode.fold_case("İ")} ${Unicode.fold_case("Ǆ")}",
+  )
+  // Cherokee folds to the capitals.
+  let cherokee = Unicode.fold_case("\u{13a0}\u{ab70}")
+  out.print_line("${cherokee.codes()} ${Unicode.fold_case(cherokee) == cherokee}")
+  out.print_line(
+    "${Unicode.nfc("").len()} ${Unicode.graphemes("").len()} ${Unicode.fold_case("").len()}",
+  )
+}

@@ -1,0 +1,808 @@
+// std.unicode: normalization, grapheme clusters and case folding.
+//
+// ```
+// import std.unicode.{Unicode}
+// let composed = Unicode.nfc("e\u{301}")
+// assert composed == "é" and composed.len() == 1
+// assert Unicode.nfkc("ﬁ²") == "fi2"
+// assert Unicode.fold_case("Straße") == Unicode.fold_case("STRASSE")
+// assert Unicode.graphemes("e\u{301}🇫🇷").len() == 2
+// ```
+//
+// Strings are compared and counted by code points, so the same text written two ways is not
+// equal until both are normalized, and what a reader sees as one character may be several.
+module std.unicode
+
+pub record Unicode {}
+
+// The numbers of a packed table (tools/gen_unicode.py): base 32, the last digit from `]` on
+// and the others from `0` on.
+fn uc_numbers(lines: List[String]) -> List[Int] {
+  var out: List[Int] = []
+  var n = 0
+  for line in lines {
+    for b in Bytes.from_text(line) {
+      if b < 93 {
+        n = n * 32 + b - 48
+      } else {
+        out.push(n * 32 + b - 93)
+        n = 0
+      }
+    }
+  }
+  out
+}
+
+// Ranges with a value: `start`, `end` and the value in one number, in order.
+fn uc_ranges(lines: List[String]) -> List[Int] {
+  let numbers = uc_numbers(lines)
+  var out: List[Int] = []
+  var start = 0
+  for i in 0..<numbers.len() / 3 {
+    start = start + numbers[3 * i]
+    out.push(start * 0x20000000 + (start + numbers[3 * i + 1]) * 256 + numbers[3 * i + 2])
+  }
+  out
+}
+
+// The value of the range that holds `c`, else 0.
+fn uc_value(ranges: List[Int], c: Int) -> Int {
+  let at = match ranges.binary_search((c + 1) * 0x20000000) {
+    Ok(i) => i
+    Err(i) => i
+  }
+  if at == 0 { return 0 }
+  let found = ranges[at - 1]
+  if found / 256 % 0x200000 >= c { found % 256 } else { 0 }
+}
+
+fn uc_mappings(lines: List[String]) -> Map[Int, List[Int]] {
+  let numbers = uc_numbers(lines)
+  var out: Map[Int, List[Int]] = Map.from([])
+  var key = 0
+  var i = 0
+  while i < numbers.len() {
+    key = key + numbers[i]
+    let n = numbers[i + 1]
+    out.insert(key, numbers.slice(i + 2, i + 2 + n))
+    i = i + 2 + n
+  }
+  out
+}
+
+// The pairs that compose, `first * 0x200000 + second`, and what they make.
+fn uc_pairs() -> Map[Int, Int] {
+  var out: Map[Int, Int] = Map.from([])
+  for (c, parts) in UC_CANONICAL {
+    if parts.len() == 2 and not UC_EXCLUDED.contains_key(c) {
+      out.insert(parts[0] * 0x200000 + parts[1], c)
+    }
+  }
+  out
+}
+
+const UC_CCC: List[Int] = uc_ranges(UC_CCC_DATA)
+
+const UC_CANONICAL: Map[Int, List[Int]] = uc_mappings(UC_CANONICAL_DATA)
+
+const UC_COMPATIBLE: Map[Int, List[Int]] = uc_mappings(UC_COMPATIBLE_DATA)
+
+const UC_EXCLUDED: Map[Int, List[Int]] = uc_mappings(UC_EXCLUDED_DATA)
+
+const UC_PAIRS: Map[Int, Int] = uc_pairs()
+
+const UC_FOLD: Map[Int, List[Int]] = uc_mappings(UC_FOLD_DATA)
+
+const UC_BREAK: List[Int] = uc_ranges(UC_BREAK_DATA)
+
+const UC_CONJUNCT: List[Int] = uc_ranges(UC_CONJUNCT_DATA)
+
+// ---------------------------------------------------------------- normalization
+
+// Hangul syllables are made of their letters by arithmetic (The Unicode Standard, 3.12).
+fn uc_decompose(inout out: List[Int], c: Int, compatible: Bool) {
+  if c < 0xa0 {
+    out.push(c)
+    return
+  }
+  if c >= 0xac00 and c <= 0xd7a3 {
+    let s = c - 0xac00
+    out.push(0x1100 + s / 588)
+    out.push(0x1161 + s % 588 / 28)
+    if s % 28 != 0 { out.push(0x11a7 + s % 28) }
+    return
+  }
+  var parts = UC_CANONICAL.get(c)
+  if compatible and parts.is_none() { parts = UC_COMPATIBLE.get(c) }
+  match parts {
+    Some(all) => for part in all {
+      uc_decompose(inout out, c: part, compatible: compatible)
+    }
+    None => out.push(c)
+  }
+}
+
+// The code points decomposed, the marks after each starter in the order of their combining
+// classes.
+fn uc_decomposed(codes: List[Int], compatible: Bool) -> List[Int] {
+  var flat: List[Int] = []
+  for c in codes {
+    uc_decompose(inout flat, c: c, compatible: compatible)
+  }
+  var out: List[Int] = []
+  var marks: List[(Int, Int)] = []
+  for c in flat {
+    let cc = if c < 0x300 { 0 } else { uc_value(UC_CCC, c: c) }
+    if cc != 0 {
+      marks.push((cc, c))
+    } else {
+      uc_flush(inout out, marks: inout marks)
+      out.push(c)
+    }
+  }
+  uc_flush(inout out, marks: inout marks)
+  out
+}
+
+// The sort is stable: marks of one class keep their order.
+fn uc_flush(inout out: List[Int], inout marks: List[(Int, Int)]) {
+  if marks.is_empty() { return }
+  for (_, c) in marks.sorted_by(fn(m) => m.0) {
+    out.push(c)
+  }
+  marks = []
+}
+
+// The character that `a` followed by `b` composes to, or -1.
+fn uc_compose(a: Int, b: Int) -> Int {
+  if a >= 0x1100 and a < 0x1113 and b >= 0x1161 and b < 0x1176 {
+    return 0xac00 + (a - 0x1100) * 588 + (b - 0x1161) * 28
+  }
+  if a >= 0xac00 and a <= 0xd7a3 and (a - 0xac00) % 28 == 0 and b > 0x11a7 and b < 0x11c3 {
+    return a + b - 0x11a7
+  }
+  match UC_PAIRS.get(a * 0x200000 + b) {
+    Some(c) => c
+    None => -1
+  }
+}
+
+fn uc_composed(codes: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  var starter = -1
+  // The class of the last mark left after the starter, 0 when none is.
+  var last = 0
+  for c in codes {
+    let cc = if c < 0x300 { 0 } else { uc_value(UC_CCC, c: c) }
+    if starter >= 0 and (out.len() == starter + 1 or last < cc) {
+      let made = uc_compose(out[starter], b: c)
+      if made >= 0 {
+        out[starter] = made
+        continue
+      }
+    }
+    if cc == 0 {
+      starter = out.len()
+      last = 0
+    } else {
+      last = cc
+    }
+    out.push(c)
+  }
+  out
+}
+
+// `text` normalized. Below `plain`, no character changes in this form.
+fn uc_normalize(text: String, compose: Bool, compatible: Bool, plain: Int) -> String {
+  let codes = text.codes()
+  if codes.all(fn(c) => c < plain) { return text }
+  let parts = uc_decomposed(codes, compatible: compatible)
+  String.from_codes(if compose { uc_composed(parts) } else { parts })
+}
+
+// ---------------------------------------------------------------- grapheme clusters
+
+// The Grapheme_Cluster_Break class: 1 CR, 2 LF, 3 Control, 4 Extend, 5 ZWJ,
+// 6 Regional_Indicator, 7 Prepend, 8 SpacingMark, 9 L, 10 V, 11 T, 12 pictograph (not a class
+// of that property), 13 LV, 14 LVT, 0 other.
+fn uc_class(c: Int) -> Int {
+  if c >= 32 and c < 127 { return 0 }
+  if c >= 0xac00 and c <= 0xd7a3 { return if (c - 0xac00) % 28 == 0 { 13 } else { 14 } }
+  uc_value(UC_BREAK, c: c)
+}
+
+// Do the classes `a` and `b` stay together by themselves (rules GB3 to GB9b of UAX #29)?
+fn uc_joined(a: Int, b: Int) -> Bool {
+  if a == 1 { return b == 2 }
+  if a == 2 or a == 3 or b >= 1 and b <= 3 { return false }
+  if b == 4 or b == 5 or b == 8 or a == 7 { return true }
+  if a == 9 { return b == 9 or b == 10 or b == 13 or b == 14 }
+  if a == 13 or a == 10 { return b == 10 or b == 11 }
+  if a == 14 or a == 11 { return b == 11 }
+  false
+}
+
+fn uc_graphemes(text: String) -> List[String] {
+  let codes = text.codes()
+  var out: List[String] = []
+  var start = 0
+  var before = 0
+  // Regional indicators in a row, which pair up (GB12, GB13).
+  var flags = 0
+  // 1 after a pictograph and its extending marks, 2 after a joiner that follows them (GB11).
+  var emoji = 0
+  // 1 after an Indic consonant, 2 once a linker has followed it (GB9c).
+  var conjunct = 0
+  for i in 0..<codes.len() {
+    let c = codes[i]
+    let class = uc_class(c)
+    let indic = if c < 0x900 { 0 } else { uc_value(UC_CONJUNCT, c: c) }
+    let pictographs = emoji == 2 and class == 12
+    let flag = before == 6 and class == 6 and flags % 2 == 1
+    let syllable = conjunct == 2 and indic == 2
+    let joined = uc_joined(before, b: class) or pictographs or flag or syllable
+    if i > 0 and not joined {
+      out.push(String.from_codes(codes.slice(start, i)))
+      start = i
+    }
+    flags = if class == 6 { flags + 1 } else { 0 }
+    emoji = if class == 12 {
+      1
+    } else if emoji == 1 and class == 4 {
+      1
+    } else if emoji == 1 and class == 5 {
+      2
+    } else {
+      0
+    }
+    if indic == 2 {
+      conjunct = 1
+    } else if indic == 1 {
+      if conjunct > 0 { conjunct = 2 }
+    } else if not ((class == 4 or class == 5) and c != 0x200c) {
+      conjunct = 0
+    }
+    before = class
+  }
+  if not codes.is_empty() { out.push(String.from_codes(codes.skip(start))) }
+  out
+}
+
+// ---------------------------------------------------------------- case folding
+
+// Characters the table does not list fold as they lower, which `to_lower` does a run at a time.
+fn uc_fold(text: String) -> String {
+  let codes = text.codes()
+  if codes.all(fn(c) => c < 0xb5) { return text.to_lower() }
+  var out: List[String] = []
+  var start = 0
+  for i in 0..<codes.len() {
+    match UC_FOLD.get(codes[i]) {
+      Some(folded) => {
+        out.push(String.from_codes(codes.slice(start, i)).to_lower())
+        out.push(String.from_codes(folded))
+        start = i + 1
+      }
+      None => {}
+    }
+  }
+  out.push(String.from_codes(codes.skip(start)).to_lower())
+  out.join("")
+}
+
+impl Unicode {
+  // Composed (NFC): the form to store and compare text in.
+  pub fn nfc(text: String) -> String = uc_normalize(
+    text,
+    compose: true,
+    compatible: false,
+    plain: 0x300,
+  )
+
+  // Decomposed (NFD): accents as characters of their own, after their letters.
+  pub fn nfd(text: String) -> String = uc_normalize(
+    text,
+    compose: false,
+    compatible: false,
+    plain: 0xc0,
+  )
+
+  // NFKC: as NFC, and ligatures, widths, superscripts and the like become the plain characters,
+  // for identifiers and search. It loses distinctions, so it is not for storing text.
+  pub fn nfkc(text: String) -> String = uc_normalize(
+    text,
+    compose: true,
+    compatible: true,
+    plain: 0xa0,
+  )
+
+  // NFKD: as `nfkc`, decomposed.
+  pub fn nfkd(text: String) -> String = uc_normalize(
+    text,
+    compose: false,
+    compatible: true,
+    plain: 0xa0,
+  )
+
+  // What a reader takes for single characters (extended grapheme clusters, UAX #29).
+  // Joined, they are `text` again.
+  pub fn graphemes(text: String) -> List[String] = uc_graphemes(text)
+
+  // `text` with the differences of case removed (full case folding), for comparing without
+  // regard to case; do not show it to people. For text of unknown form, compare
+  // `nfc(fold_case(nfd(a)))`.
+  pub fn fold_case(text: String) -> String = uc_fold(text)
+}
+
+// ---------------------------------------------------------------- tables (generated)
+
+// Unicode 17.0.0.
+const UC_CCC_DATA: List[String] = [
+  "H]q7cr]7e^`6ya]7e^]6u^a6yb^6g_`6ya^6g_g6yha^b`6yad7ce]7m^]7c^_6y`_7c`^6y`_7c``6ya]7c^]7e^^6y",
+  "_]7c^]7f^^7g_]7f^^7g_]7f^i7c9]a7c8k]6y^`7ca]6y^_7c`]6{^]6y^b7ccb6yc^7c_]6y^^7c_]6{^]7a^]7c^]",
+  "g^]h^]i^]j^]k^]l^]m^]n^]o^^p_]q^]r^]s_]t_]u^]v_]7c^]6y_]o2fd7ce]{^]|^]1]1n]x^]y^]z^]{^]|^]1]",
+  "^]1^^]1_^^7c_^6y_a7cb]6y^^7c_]6yn]1`3cc7cf`7ca]6y^]7c`^7c`]6y^^7c_]6y1a]1a|]7c^]6y^^7c_]6y^^",
+  "7c__6y`]7c^^6y_]7c^]6y^_7c`]6y^]7c^]6y^]7c^]6y^]7c^]6y^^7c5_c7cd]6y^]7cg]6yv`7cbe7cg_7caa7c1",
+  "m_6y1{^7c__6y``7c1ka7cba6ybj7cl]6y^^7c_]6y^^7c_]6y^_7c`_6y`]x^]y^]z^_7c`]6y^^7c_^6y_a7c2^]dn",
+  "]fa]7c^]6y^^7c3f]dn]f1n]7c1{]dn]f3l]dn]f3l]dn]f4]]f3l]dn]fe]2q^]2x3c]dn]f3k^fo]f3z]f3k^3d_]f",
+  "k`3h3m^3s_]fk`3w2m^6yz]6y_]6y_]6u1u]4^^]4__]4ac`4_c]4__^7c_]f_^7c2]]6y3n]d_^f2q]6yFm_7cMt^f1",
+  "]]f4{]fh]7c6i]7a4m]6{^]7c^]6y6y]7c^]6y2e]frd7cg]6y1na7cbb6yc^7c_]6y_^6y_^7c_^6y_a7cb]6y^n7co",
+  "]6y`b7cc]6y^`7ca]7g2f]dm]f1d]7c^]6y^c7c1z^f1y]di^f2b]d4v_7ca]^^a6yb^7c_`6ya]7c_c^h]6yd]7ca^7",
+  "c6e^7c_]6y^c7cd]6y^^7c_]7g^]6s^]6y^]6g^1a7c1b]7e^^7a_]6y^]6w^]7c^]7f^]6y^]7c^]6yFn^7c_^^_`7c",
+  "a_^`^7cc]7ca^^_]7c^]6y^]7c^^^_`6ya]7c2O|_7c4m]f3^|7cBg]6w^]7a^]7e^]6{^^7]3h^eM>s]7cbf7c1g^7c",
+  "2o^7c8s]f1c]f4u]fyn7c2h_6y1e]f3]]dj]f7m]7c_^7c_]6y`^7cd^7c`]7c1r]f7t]fCIn]wH_c7cdc6yd^7cNl]6",
+  "y7`]6y4sa7c1Dt]6y_]7c1f]7c^]^^]6yb]f5c]7c^]6yA{`7c2ba7c:_^7c2l^6y`_6y2f^6y__7c`]6y^]7c^`6y1r",
+  "]7c^]6y^]7c^]6y6^]f1g]fl]f1w]f^]d2c_7c1p^f2]]d2j]fg]d3h]f^]d5p]d^]f2n^do]fvc7cga7c2{_f3q]fa]",
+  "du]7c3a]f^]d7y]f^]d3|]f3t]f^]d3q]f8k]f^]d8`^fc]d4z]f2q]fp]f2o]f=c]f8`]d_^f2p]f=g^f@?k]f2>^a^",
+  "2]c7c16]^cC5k]^56d^6u__^c]7_^a6ujd6yga7cb^6y1]`7c4u_7c3={c7cem7cpc7ce^7c`a7c3f]7c5^c7c;{]7c1",
+  "{`7c@]^7e_]6y^]7c7|]7c^]6y7q]7c`]7ce^7cd]7c>xc6y3qb7cc]d",
+]
+
+const UC_CANONICAL_DATA: List[String] = [
+  "6]_2^H]^_2^H^^_2^H_^_2^H`^_2^He^_2^Hg__2`Id^_2bH]^_2bH^^_2bH_^_2bHe^_2fH]^_2fH^^_2fH_^_2fHe_",
+  "_2kH`^_2lH]^_2lH^^_2lH_^_2lH`^_2lHe`_2rH]^_2rH^^_2rH_^_2rHe^_2vH^`_3^H]^_3^H^^_3^H_^_3^H`^_3",
+  "^He^_3^Hg__3`Id^_3bH]^_3bH^^_3bH_^_3bHe^_3fH]^_3fH^^_3fH_^_3fHe__3kH`^_3lH]^_3lH^^_3lH_^_3lH",
+  "`^_3lHe`_3rH]^_3rH^^_3rH_^_3rHe^_3vH^__3vHe^_2^Ha^_3^Ha^_2^Hc^_3^Hc^_2^Ie^_3^Ie^_2`H^^_3`H^^",
+  "_2`H_^_3`H_^_2`Hd^_3`Hd^_2`Hi^_3`Hi^_2aHi^_3aHi`_2bHa^_3bHa^_2bHc^_3bHc^_2bHd^_3bHd^_2bIe^_3",
+  "bIe^_2bHi^_3bHi^_2dH_^_3dH_^_2dHc^_3dHc^_2dHd^_3dHd^_2dId^_3dId^_2eH_^_3eH_`_2fH`^_3fH`^_2fH",
+  "a^_3fHa^_2fHc^_3fHc^_2fIe^_3fIe^_2fHda_2gH_^_3gH_^_2hId^_3hId__2iH^^_3iH^^_2iId^_3iId^_2iHi^",
+  "_3iHib_2kH^^_3kH^^_2kId^_3kId^_2kHi^_3kHia_2lHa^_3lHa^_2lHc^_3lHc^_2lHh^_3lHh`_2oH^^_3oH^^_2",
+  "oId^_3oId^_2oHi^_3oHi^_2pH^^_3pH^^_2pH_^_3pH_^_2pId^_3pId^_2pHi^_3pHi^_2qId^_3qId^_2qHi^_3qH",
+  "i`_2rH`^_3rH`^_2rHa^_3rHa^_2rHc^_3rHc^_2rHg^_3rHg^_2rHh^_3rHh^_2rIe^_3rIe^_2tH_^_3tH_^_2vH_^",
+  "_3vH_^_2vHe^_2wH^^_3wH^^_2wHd^_3wHd^_2wHi^_3wHi1__2lHx^_3lHxk_2rHx^_3rHxz_2^Hi^_3^Hi^_2fHi^_",
+  "3fHi^_2lHi^_3lHi^_2rHi^_3rHi^_6yHa^_7yHa^_6yH^^_7yH^^_6yHi^_7yHi^_6yH]^_7yH]__6aHa^_7aHa^_Ac",
+  "Ha^_AdHa^_6cHa^_7cHa`_2dHi^_3dHi^_2hHi^_3hHi^_2lIe^_3lIe^_?gHa^_?hHa^_=tHi^_DoHi^_3gHia_2dH^",
+  "^_3dH^`_2kH]^_3kH]^_6bH^^_7bH^^_6cH^^_7cH^^_6uH^^_7uH^^_2^Hl^_3^Hl^_2^Hn^_3^Hn^_2bHl^_3bHl^_",
+  "2bHn^_3bHn^_2fHl^_3fHl^_2fHn^_3fHn^_2lHl^_3lHl^_2lHn^_3lHn^_2oHl^_3oHl^_2oHn^_3oHn^_2rHl^_3r",
+  "Hl^_2rHn^_3rHn^_2pIc^_3pIc^_2qIc^_3qIc`_2eHi^_3eHid_2^Hd^_3^Hd^_2bId^_3bId^_6sHa^_7sHa^_6rHa",
+  "^_7rHa^_2lHd^_3lHd^_AkHa^_AlHa^_2vHa^_3vHa8j^H]^^H^_^Hp^_HeH^1m^Evg^1xd_5eH^^_LnH^^^5t^_LrH^",
+  "^_LtH^^_LvH^__L|H^__MbH^^_MfH^^_NgH^w_LvHe^_MbHe^_MnH^^_MrH^^_MtH^^_MvH^^_NhH^w_MvHe^_NbHe^_",
+  "M|H^^_NbH^^_NfH^b_NoH^^_NoHe1i_10rH]^_10rHe__10pH^a_10cHeb_10wH^^_10uH]^_11`Hch_10uHc1]_11uH",
+  "ct_11rH]^_11rHe__11pH^a_12sHeb_11wH^^_11uH]^_12`Hcu_13qHl^_13rHl2g_10sHc^_11sHck_10mHc^_11mH",
+  "c^_10mHe^_11mHe`_10rHc^_11rHc`_16uHe^_16vHe^_10sHe^_11sHe^_10tHe^_11tHe`_10uHa^_11uHa^_10uHe",
+  "^_11uHe^_10{He^_11{He`_17eHe^_17fHe^_11jHe^_12jHe^_11`Ha^_12`Ha^_11`He^_12`He^_11`Hh^_12`Hh^",
+  "_11dHe^_12dHe`_11hHe^_12hHe9f_1Ad1Bp^_1Ad1Bq^_1Be1Bq^_1Ad1Br^_1Bg1Bq4w_1Fr1Bq__1F^1Bqn_1Fo1B",
+  "qBs_29e29ye_29m29y`_29p29y1a_28r29y^_28s29y^_28t29y^_28y29y^_29^29y^_29_29y^_29h29y^_29l29y3",
+  "i_2>d2={^_2>d2>tm_2=^2=y^_2=_2=y__2=l2=y2q_2Ao2Ay`_2Au2Ay1`_2@s2Ay^_2@t2Ay^_2@y2Ay`_2Ah2Ay7g",
+  "_2Jd2Js`_2Jd2I{^_2Jd2Jtm_2I^2Iy^_2I_2Iy1t_2Lo2Nt1s_2Nc2M{^_2Nd2M{^_2Nc2Nt3y_32c32s3u_35|36rd",
+  "_36c36r^_36c36s__36c36_^_36g36r3|_3:c39{^_3:d39{^_3:c3:t4k_3>v3>g__3>v3>l^_3>y3>g^_3>v3>|;b_",
+  "3J_3Mtg_3Ji3Mtb_3Jn3Mtb_3Js3Mtb_3Jx3Mtj_3J]3Mrg_3Kn3Ko__3Kn3Kq^_3Mo3L]__3Mp3L]f_3Kn3L]o_3Lo3",
+  "Mtg_3Ly3Mtb_3M^3Mtb_3Mc3Mtb_3Mh3Mtj_3Lm3Mr3j_41b41k2G]_6Hb6Ir__6Hd6Ir__6Hf6Ir__6Hh6Ir__6Hj6I",
+  "ra_6Hn6Ir1f_6Iw6Ir__6Iy6Ir`_6I{6Ir^_6I|6Ir__6J_6IrEz_2^Ib^_3^Ib^_2_Hd^_3_Hd^_2_I`^_3_I`^_2_I",
+  "n^_3_In^_6dH^^_7dH^^_2aHd^_3aHd^_2aI`^_3aI`^_2aIn^_3aIn^_2aId^_3aId^_2aIj^_3aIj^_8oH]^_8pH]^",
+  "_8oH^^_8pH^^_2bIj^_3bIj^_2bIm^_3bIm^_AeHc^_AfHc^_2cHd^_3cHd^_2dHa^_3dHa^_2eHd^_3eHd^_2eI`^_3",
+  "eI`^_2eHe^_3eHe^_2eId^_3eId^_2eIk^_3eIk^_2fIm^_3fIm^_6lH^^_7lH^^_2hH^^_3hH^^_2hI`^_3hI`^_2hI",
+  "n^_3hIn^_2iI`^_3iI`^_7AsHa^_7AtHa^_2iIn^_3iIn^_2iIj^_3iIj^_2jH^^_3jH^^_2jHd^_3jHd^_2jI`^_3jI",
+  "`^_2kHd^_3kHd^_2kI`^_3kI`^_2kIn^_3kIn^_2kIj^_3kIj^_6rH^^_7rH^^_6rHe^_7rHe^_:iH]^_:jH]^_:iH^^",
+  "_:jH^^_2mH^^_3mH^^_2mHd^_3mHd^_2oHd^_3oHd^_2oI`^_3oI`^_7BwHa^_7BxHa^_2oIn^_3oIn^_2pHd^_3pHd^",
+  "_2pI`^_3pI`^_:wHd^_:xHd^_;]Hd^_;^Hd^_7C_Hd^_7C`Hd^_2qHd^_3qHd^_2qI`^_3qI`^_2qIn^_3qIn^_2qIj^",
+  "_3qIj^_2rIa^_3rIa^_2rIm^_3rIm^_2rIj^_3rIj^_;eH^^_;fH^^_;gHe^_;hHe^_2sH`^_3sH`^_2sI`^_3sI`^_2",
+  "tH]^_3tH]^_2tH^^_3tH^^_2tHe^_3tHe^_2tHd^_3tHd^_2tI`^_3tI`^_2uHd^_3uHd^_2uHe^_3uHe^_2vHd^_3vH",
+  "d^_2wH_^_3wH_^_2wI`^_3wI`^_2wIn^_3wIn^_3eIn^_3qHe^_3tHg^_3vHg__;|Hdb_2^I`^_3^I`^_2^Hf^_3^Hf^",
+  "_6_H^^_7_H^^_6_H]^_7_H]^_6_Hf^_7_Hf^_6_H`^_7_H`^_7E]H_^_7E^H_^_8_H^^_8`H^^_8_H]^_8`H]^_8_Hf^",
+  "_8`Hf^_8_H`^_8`H`^_7E]Hc^_7E^Hc^_2bI`^_3bI`^_2bHf^_3bHf^_2bH`^_3bH`^_6gH^^_7gH^^_6gH]^_7gH]^",
+  "_6gHf^_7gHf^_6gH`^_7gH`^_7EuH_^_7EvH_^_2fHf^_3fHf^_2fI`^_3fI`^_2lI`^_3lI`^_2lHf^_3lHf^_6qH^^",
+  "_7qH^^_6qH]^_7qH]^_6qHf^_7qHf^_6qH`^_7qH`^_7FiH_^_7FjH_^_=]H^^_=^H^^_=]H]^_=^H]^_=]Hf^_=^Hf^",
+  "_=]H`^_=^H`^_=]I`^_=^I`^_2rI`^_3rI`^_2rHf^_3rHf^_=lH^^_=mH^^_=lH]^_=mH]^_=lHf^_=mHf^_=lH`^_=",
+  "mH`^_=lI`^_=mI`^_2vH]^_3vH]^_2vI`^_3vI`^_2vHf^_3vHf^_2vH`^_3vH`d_MnHp^_MnHq^_7H]H]^_7H^H]^_7",
+  "H]H^^_7H^H^^_7H]J_^_7H^J_^_LnHp^_LnHq^_7HeH]^_7HfH]^_7HeH^^_7HfH^^_7HeJ_^_7HfJ_^_MrHp^_MrHq^",
+  "_7HmH]^_7HnH]^_7HmH^^_7HnH^`_LrHp^_LrHq^_7HuH]^_7HvH]^_7HuH^^_7HvH^`_MtHp^_MtHq^_7I]H]^_7I^H",
+  "]^_7I]H^^_7I^H^^_7I]J_^_7I^J_^_LtHp^_LtHq^_7IeH]^_7IfH]^_7IeH^^_7IfH^^_7IeJ_^_7IfJ_^_MvHp^_M",
+  "vHq^_7ImH]^_7InH]^_7ImH^^_7InH^^_7ImJ_^_7InJ_^_LvHp^_LvHq^_7IuH]^_7IvH]^_7IuH^^_7IvH^^_7IuJ_",
+  "^_7IvJ_^_M|Hp^_M|Hq^_7J]H]^_7J^H]^_7J]H^^_7J^H^`_L|Hp^_L|Hq^_7JeH]^_7JfH]^_7JeH^^_7JfH^`_NbH",
+  "p^_NbHq^_7JmH]^_7JnH]^_7JmH^^_7JnH^^_7JmJ_^_7JnJ___MbHq__7JvH]__7JvH^__7JvJ_^_NfHp^_NfHq^_7K",
+  "]H]^_7K^H]^_7K]H^^_7K^H^^_7K]J_^_7K^J_^_MfHp^_MfHq^_7KeH]^_7KfH]^_7KeH^^_7KfH^^_7KeJ_^_7KfJ_",
+  "^_MnH]^^Mi^_MrH]^^Mj^_MtH]^^Mk^_MvH]^^Ml^_M|H]^^Ni^_NbH]^^Nj^_NfH]^^Nk`_7H]Jb^_7H^Jb^_7H_Jb^",
+  "_7H`Jb^_7HaJb^_7HbJb^_7HcJb^_7HdJb^_7HeJb^_7HfJb^_7HgJb^_7HhJb^_7HiJb^_7HjJb^_7HkJb^_7HlJb^_",
+  "7I]Jb^_7I^Jb^_7I_Jb^_7I`Jb^_7IaJb^_7IbJb^_7IcJb^_7IdJb^_7IeJb^_7IfJb^_7IgJb^_7IhJb^_7IiJb^_7",
+  "IjJb^_7IkJb^_7IlJb^_7K]Jb^_7K^Jb^_7K_Jb^_7K`Jb^_7KaJb^_7KbJb^_7KcJb^_7KdJb^_7KeJb^_7KfJb^_7K",
+  "gJb^_7KhJb^_7KiJb^_7KjJb^_7KkJb^_7KlJb^_MnHc^_MnHa^_7KmJb^_MnJb^_MiJb__MnJ_^_7MsJb^_LnHc^_Ln",
+  "Ha^_LnH]^^Lc^_LnJb_^Mv`_5eJ_^_7KqJb^_MtJb^_MkJb__MtJ_^_7NcJb^_LrH]^^Le^_LtH]^^Lf^_LtJb^_7M|H",
+  "]^_7M|H^^_7M|J_^_MvHc^_MvHa^_NgH]^^Lm`_MvJ_^_NgJ_^_LvHc^_LvHa^_LvH]^^Lg__7O{H]^_7O{H^^_7O{J_",
+  "^_NbHc^_NbHa^_NhH]^^Mm^_N^Hp^_N^Hq^_NbJ_^_NhJ_^_MbHc^_MbHa^_MbH]^^Lk^_M^Hq^_5eH]^^Lb^^3]`_7K",
+  "yJb^_NfJb^_NkJb__NfJ_^_7OsJb^_L|H]^^Li^_MfH]^^Ll^_MfJb^^5q`^80_^^80`9b^Mfa^2h^^6b3l_8<mIu^_8",
+  "<oIup_8<qIu|_8>mIu^_8>qIu^_8>oIu1r_8@`Iub_8@eIu`_8@hIuu_8A`Iu__8AbIux_8AyIu`_8B`Iu`_8BbIu__8",
+  "BeIut_1zIu__8C^Iuh_8BjIu^_1yIu^_1{Iu^_8CaIu^_8CbIu`_8CoIu^_8CpIu`_8CsIu^_8CtIud_8CwIu^_8CxIu",
+  "`_8D_Iu^_8D`Iu`_8DcIu^_8DdIu1`_8E_Iu^_8EeIu^_8EfIu^_8EhIu1n_8CyIu^_8CzIu^_8DnIu^_8DoIud_8EoI",
+  "u^_8EpIu^_8EqIu^_8ErIu1y^<0e^^<0f1Mo_:FzIu1;m_<2h<4v__<2j<4v__<2l<4v__<2n<4v__<2p<4v__<2r<4v",
+  "__<2t<4v__<2v<4v__<2x<4v__<2z<4v__<2|<4v__<3^<4v`_<3a<4v__<3c<4v__<3e<4vd_<3l<4v^_<3l<4w__<3",
+  "o<4v^_<3o<4w__<3r<4v^_<3r<4w__<3u<4v^_<3u<4w__<3x<4v^_<3x<4wt_<2c<4vg_<4z<4vk_<5h<4v__<5j<4v",
+  "__<5l<4v__<5n<4v__<5p<4v__<5r<4v__<5t<4v__<5v<4v__<5x<4v__<5z<4v__<5|<4v__<6^<4v`_<6a<4v__<6",
+  "c<4v__<6e<4vd_<6l<4v^_<6l<4w__<6o<4v^_<6o<4w__<6r<4v^_<6r<4w__<6u<4v^_<6u<4w__<6x<4v^_<6x<4w",
+  "t_<5c<4v`_<7l<4v^_<7m<4v^_<7n<4v^_<7o<4va_<7z<4v1B0_^132e^^IGq^^13Fg^^136e^^KFn^^CAo^^DOb^^1",
+  "7Ly^^17Ly^^F:n^^14>n^^E<d^^F:e^^H?s^^MCf^^OLb^^11A|^^11Mw^^127u^^144l^^J@_^^K8x^^L6v^^LN{^^1",
+  "11z^^14;g^^16?n^^CD_^^DKr^^JHa^^L@x^^11Aj^^17@{^^G:m^^KOh^^11>j^^12;a^^HFf^^10>u^^120|^^GFg^",
+  "^IHt^^K;g^^LGy^^146k^^CLc^^D=t^^DF{^^I6a^^JFp^^L@m^^MGd^^100^^^11@c^^11By^^13?l^^15Io^^16Kl^",
+  "^17?w^^N4i^^N;|^^O=]^^10Nf^^14Ha^^17C|^^12Fs^^F6|^^GHa^^O3]^^103{^^LC_^^N6g^^136_^^15Gt^^F6u",
+  "^^G3_^^J@p^^K>w^^KHl^^O9l^^OAt^^15Bh^^DFo^^104h^^D>y^^D>i^^N@y^^O={^^10On^^15Cr^^12L]^^HFl^^",
+  "J@_^^12G{^^CAv^^FOd^^H0o^^LLd^^M;m^^DHt^^N7x^^CM|^^GMf^^C@j^^K6i^^I;u^^O9_^^DN`^^F2{^^MH^^^1",
+  "12f^^12Eg^^JMw^^13Mm^^K4e^^HG{^^10Gb^^HM]^^M;b^^CEk^^D;f^^D>f^^J4^^^O7d^^10Cl^^12Fo^^14>l^^D",
+  "Gr^^E2_^^F;p^^GGi^^I>b^^KO{^^N9g^^15=j^^16Cg^^17Dt^^17Fk^^DDx^^IFc^^JKt^^13K_^^GCq^^H<m^^H@]",
+  "^^I4w^^KI`^^L:f^^M4f^^N>g^^O?q^^103l^^13Ic^^117k^^141`^^14Jg^^D@t^^DE`^^E5z^^L6e^^126_^^12Eg",
+  "^^GFf^^GOr^^HKx^^JMk^^O1{^^LKr^^CGa^^EGv^^FOd^^G=w^^H0y^^LMo^^M3f^^OLw^^102c^^14Aq^^15Gs^^15",
+  "Je^^160u^^CLh^^N=k^^14=q^^15Eu^^H7^^^CDc^^D6w^^FOk^^G1|^^I<v^^J@_^^L>k^^MB_^^117y^^143y^^17L",
+  "j^^IDe^^15Ak^^DDf^^IKx^^IOp^^K:^^^KDy^^M0f^^M:v^^N3h^^O8m^^162{^^D;j^^HAk^^15Cu^^D1h^^G8v^^K",
+  "?g^^13Ig^^GLh^^H:a^^J0t^^LLd^^15Dc^^DAf^^E0l^^G3b^^I@p^^IJk^^J5e^^K7b^^M0c^^M?_^^OKv^^126l^^",
+  "127^^^14>i^^15G_^^DI|^^KEw^^E0z^^L>m^^M4u^^11?w^^15E`^^172t^^17D|^^ILt^^K>h^^10?e^^NFh^^NI]^",
+  "^O4o^^LF]^^L4v^^12Ju^^CF]^^10Is^^DAw^^D@d^^GEc^^HFp^^O6s^^FLb^^K8{^^IEq^^13Ix^^122i^^15Bj^^1",
+  "2<h^^GFp^^D:]^^E>]`^F2w_^ICq`^D>{^^LIg^^MFg^^N9y^^N:{^^N;b^^N<l^^15Js^^O5{^^OMz_^11@o_^12Gu`",
+  "^141u^^147za^167l^^167y^^169e^^17=q^^146{^^15Et^^CMk^^D7d^^D:j^^DFf^^DGa^^DJn^^E<z^^E@c^^ECe",
+  "^^F2]^^F5e^^G3a^^G3k^^H4q^^H;e^^H<k^^H?o^^I:l^^I?_^^IDn^^J4b^^K;t^^K@w^^KI_^^L;k^^LAh^^M1_^^",
+  "N4n^^N9{^^N:f^^N:e^^N:m^^N:s^^N:z^^N<j^^N<k^^NB]^^ND^^^NN]^^O?q^^O@f^^OB^^^OKo^^100b^^10?j^^",
+  "10Cv^^10Cv^^112t^^128m^^12<s^^12H^^^12Iv^^136p^^138e^^13Ms^^141u^^15G`^^15O|^^161x^^H3r^^4@G",
+  "k^^10@u`^CAc^^D=r^^D;e^^CL]^^D:b^^D<]^^DFd^^DGw^^E<z^^E:r^^E<v^^E?_^^F2w^^F5p^^F:a^^F:q^^FC_",
+  "^^FIe^^GFo^^GFv^^GKf^^GMj^^H6u^^H:k^^H8e^^H<k^^H;]^^H?o^^HAq^^HNa^^I0y^^I2o^^I:s^^ICq^^IHt^^",
+  "IHx^^IJs^^JKv^^JMw^^K:^^^KFx^^KFh^^KI_^^L0{^^L;k^^MMd^^LAr^^LEl^^LIg^^M3n^^M8c^^M9x^^M@z^^M@",
+  "|^^MFg^^MFx^^MGq^^MJg^^MJ]^^N6i^^NEn^^NN]^^O3x^^O:x^^O?q^^OI{^^100b^^10Jo^^10Ol^^11Kv^^12:^^",
+  "^12<c^^12<s^^12E|^^12Gu^^12Fh^^12H^^^12G{^^12Gj^^12Iv^^12Lg^^138e^^13Iu^^143o^^14<v^^14Cs^^1",
+  "5Cy^^15G`^^15Js^^15Nx^^15O|^^160h^^161x^^16Ho^^17Ly^^4:2g^^4:2a^^4<Nr^^>Lz^^@0u^^@1v^^4DBf^^",
+  "4G6m^^4OFp^^17J`^^17Lk2a_1>v1=q__1?o1=th_1?f1>^^_1?f1>_^_1NJf1>^^_1NJf1>_^_1>m1=t^_1>m1=u^_1",
+  ">m1=y^_1>n1=y^_1>o1=y^_1>p1=y^_1>q1=y^_1>r1=y^_1>s1=y__1>u1=y^_1>v1=y^_1>w1=y^_1>x1=y^_1>y1=",
+  "y__1>{1=y__1?]1=y^_1?^1=y__1?`1=y^_1?a1=y__1?c1=y^_1?d1=y^_1?e1=y^_1?f1=y^_1?g1=y^_1>r1=v^_1",
+  ">n1=|^_1>x1=|^_1?a1=|2Cx_21>oHdx_21>wHd2Es_244v245w__244x245wl_245b245w4`_249n249d^_249o249d",
+  "@y_24Jd24I{^_24Jd24Jt1t_24L_24Nf__24La24Mxf_24Lh24N_`_24Lm24Nf1q_24N_24N___24N_24Mu^_24N_24N",
+  "f7p_255v255w^_255v255m__255v255z7y_25=u25=l^_25=v25=lKz_269r269mAOf_2H8{2H8{^_2H8{2H9f^_2H8{",
+  "2H8|^_2H9f2H8|^_2H8{2H9]^_2H9^2H8|^_2H9_2H8|^_2H9^2H9]32]_2K;d2K;d^_2K;`2K;d^_2K;f2K;dHOq_3D",
+  ":t3D;b^_3D:u3D;b^_3D:|3D;k^_3D:|3D;l^_3D:|3D;m^_3D:|3D;n^_3D:|3D;o2t_3D=v3D;b^_3D=w3D;b^_3D=",
+  "x3D;k^_3D=y3D;k^_3D=x3D;l^_3D=y3D;l29B]^CAz^^CAu^^CB^^^409_^^CK]^^CMk^^CMx^^D0_^^D3w^^D4v^^D",
+  "7d^^D6l^^=4{^^41Aw^^D:j^^D:q^^D;a^^D;t^^418y^^=5v^^D;d^^D<j^^41:h^^D<t^^D=a^^CFi^^D=i^^D=r^^",
+  "54>|^^D?r^^D@`^^=6|^^DAx^^DBc^^DCo^^DCt^^=8r^^DFd^^DFf^^DGa^^DGw^^DHb^^DHc^^DHt^^DJf^^DJn^^D",
+  "Jw^^DKp^^DKz^^DK|^^DK|^^DK|^^42Ai^^L3m^^DNg^^DN|^^42K`^^DOh^^DOn^^E0c^^E4{^^E1u^^E2e^^E3e^^E",
+  "5_^^E7s^^E8m^^E:p^^E;`^^E<a^^E<a^^E<v^^E=h^^E=p^^E>_^^EHs^^E@c^^EHt^^EBn^^ECq^^D@d^^F7k^^ENk",
+  "^^EOq^^F0j^^ELh^^F1o^^F1n^^F5i^^457a^^F7o^^F7t^^F8c^^F8w^^F9_^^F;_^^45Ee^^45Gg^^F?i^^F@x^^FA",
+  "d^^F>u^^FCc^^=Gk^^=Gy^^FHe^^FI{^^FI{^^46>e^^FN`^^FNu^^FOd^^FOp^^46Hu^^FO|^^G0c^^GJp^^G1_^^=L",
+  "^^^G3]^^G3k^^G6]^^G4j^^47?a^^G:`^^47?c^^G;k^^G;h^^G;y^^G?^^^G?_^^>1l^^G?z^^GAe^^GAz^^GCf^^>3",
+  "_^^48<`^^>3y^^GEm^^GEp^^GEs^^GFg^^58Lo^^GG{^^48In^^48In^^10@^^^GI_^^GI_^^>6d^^4<Eu^^4H>w^^GK",
+  "_^^GKh^^>7`^^GLw^^GNj^^GNt^^GOv^^H4^^^>9w^^>8y^^H4q^^49Fq^^H6d^^H:e^^H:i^^H:k^^H:i^^H;w^^H<k",
+  "^^H=o^^H=a^^H=l^^H>{^^H?o^^H?s^^H@m^^H@x^^HBz^^HEn^^HFq^^HJm^^4:Hi^^HIz^^HGy^^HKe^^HL`^^HOa^",
+  "^4:On^^I1_^^HNb^^HMf^^>Ak^^I3f^^I3{^^I4z^^I3t^^>Ci^^I:l^^I;i^^4<0g^^I?`^^IGu^^IBf^^>Hv^^IDn^",
+  "^>He^^>Ga^^D<o^^D<r^^IH]^^IDy^^105j^^@Nv^^IHt^^IHx^^II^^^IJ{^^IJp^^4<N`^^>Jf^^IOw^^ILb^^J2o^",
+  "^J4b^^4=3j^^J4k^^J0|^^J8q^^>Lz^^J:_^^J=`^^J?g^^JEe^^4=E`^^JFx^^?0u^^JI^^^4>5d^^JJq^^?2k^^JKo",
+  "^^JL|^^JMw^^JMx^^4>Dj^^478h^^4>Gw^^K2k^^4?5y^^K5|^^K6j^^K3d^^K8s^^K9{^^K;t^^K:^^^K;f^^K;u^^K",
+  "<b^^4?8{^^K9q^^KAl^^KCk^^?9p^^KFh^^KFd^^4?Fn^^K?v^^KKk^^4?J{^^4?Lk^^KNc^^L1v^^L0{^^L0x^^?<s^",
+  "^L2g^^L3z^^L3t^^L5j^^419b^^L:b^^4@C`^^L<y^^4@Mh^^LAe^^LAr^^LBm^^4A@e^^LD]^^LDr^^4AIr^^4B0q^^",
+  "LKw^^LLh^^?Ei^^LMb^^?Eu^^?Eu^^M2d^^M2y^^M3n^^M4b^^M6g^^?Hx^^M9a^^4C1s^^M9{^^4C4o^^M;m^^48<|^",
+  "^M@m^^4CM^^^4CMu^^4D2a^^?Oy^^@0e^^MGq^^4D7p^^4D7o^^4D8v^^4D9p^^MH{^^MH|^^MH|^^MJg^^@1v^^MLh^",
+  "^@2c^^@4s^^4E0z^^N2k^^N4i^^N6i^^@7`^^4EAc^^N:s^^4EDw^^4EFb^^N<l^^N?h^^@9l^^NB]^^NBg^^NBl^^4F",
+  ";y^^4FEd^^4FEd^^NGk^^@@_^^4FMh^^NNc^^NNf^^@Ad^^4G4]^^O6o^^@E]^^O7e^^O7`^^O8]^^4GLc^^O;`^^@H^",
+  "^^O>d^^O@_^^OBb^^@Iq^^4HAe^^4HBd^^@Jv^^4HFv^^OKw^^4HI{^^OLr^^OOw^^100b^^4I6w^^4I9`^^103]^^4I",
+  "=e^^103m^^4<J|^^@Nr^^105o^^108`^^A0h^^109{^^FEr^^4IMd^^4IMr^^4<Lp^^4<Ly^^10@^^^10@a^^13L{^^A",
+  "3h^^10Dn^^10Dh^^10Dz^^DEp^^10En^^10Ep^^10Ez^^10Gc^^4JIy^^10Gb^^10Hz^^10K`^^10Mj^^10I`^^10Mz^",
+  "^10Od^^112t^^10Jp^^10Ng^^10Ni^^10Ny^^4K1s^^4K;h^^4K6r^^A9h^^117n^^117p^^118s^^4LNg^^11;a^^4K",
+  "Ii^^A:z^^A;^^^4KMn^^4L6o^^A;h^^11Bm^^11By^^11Cd^^11Cf^^11Ef^^11De^^11Hk^^11G_^^11Kv^^11Ie^^1",
+  "1Kh^^11Lc^^A>t^^11O^^^120^^^A?v^^123]^^123`^^4MCd^^126t^^126{^^AAr^^127w^^=5x^^4N5k^^4N;c^^A",
+  "E{^^AFd^^12E]^^12Gj^^12Lg^^132r^^4O5e^^135h^^136^^^138x^^13;t^^4OIl^^420a^^13>h^^13=y^^13?m^",
+  "^426{^^13Fq^^13Iu^^51>o^^51?j^^144q^^147n^^148n^^51Ik^^148x^^14Au^^14Ft^^14Fu^^14Cy^^14Ov^^1",
+  "50r^^52Ow^^15<h^^B<r^^15=t^^53;t^^B?c^^15F`^^G=o^^15I`^^54:b^^54@w^^BCk^^BCs^^15O]^^550g^^BE",
+  "o^^554s^^160h^^160h^^161f^^55=s^^167_^^BIp^^169f^^16=d^^16>_^^16?{^^BNk^^56Im^^16Ho^^172]^^1",
+  "77z^^C6k^^C7j^^17;d^^586k^^C7u^^588b^^58@k^^58Dn^^17Ex^^C:s^^17Gv^^17G{^^17Hb^^17Hl^^17Hs^^1",
+  "7Ix^^59@]",
+]
+
+const UC_COMPATIBLE_DATA: List[String] = [
+  "5]^1]e_1]He_^3^b_1]Ha`^1o^^1p^_1]H^^^My`_1]Id^^1n^^3l_`1n82a1q^`1n82a1o^`1p82a1q3q_2f2g^_3f3",
+  "gi_2i5t^_3i5tf_Ey3k1s^3p2b_2a;z^_2a;{^_3a;{^_2i2g^_2i3g^_3i3g^_2k2g^_2k3g^_3k3g1b_2a2w^_2a3w",
+  "^_3a3w5z^3e^^Cc^^3g^^3o^^Cv^^Cx^^D^^^3t^^3v1]_1]Hc^_1]Hd^_1]Hg^_1]Ie^_1]H`^_1]Hh`^C`^^3i^^3p",
+  "^^3u^^Dr4s_1]Jbg_1]H^2i^Mo^^Mu^^Mb`^Nc^^N]w^Mw^^N^^^N__^Lu^^Mra^M`<k_1;b1<_7k_1Ad1Cq^_1Be1Cq",
+  "^_1Fd1Cq^_1Bg1Cq1Mx_3Bj3Ao4]_3Fj3Eo1f_3Eh3Dv^_3Eh3E^1l^3Hh3h_3Mo3L^__3Mp3L^<`^46y31m^2^^^6c^",
+  "^2__^2a^^2b^^<k^^2d^^2e^^2f^^2g^^2h^^2i^^2j^^2k_^2l^^A_^^2m^^2o^^2q^^2r^^2t^^3^^^Bm^^Bn^^78_",
+  "^^3_^^3a^^3b^^Bv^^Bx^^By^^3d_^3h^^3j^^:h^^3l^^Bq^^78s^^78t^^3m^^3q^^3r^^78z^^Cl^^3s^^79b^^Mo",
+  "^^Mp^^Mq^^Nc^^Nd^^3f^^3o^^3r^^3s^^Mo^^Mp^^N^^^Nc^^Ndk^11z1`^Bo^^3`^^Br^^7m^^By^^3c^^B|^^C^^^",
+  "Cb^^Ce^^Cf^^Cg^^7;x^^Dz^^Cj^^7<b^^D|^^Cn^^Cm^^Co^^Cp^^Cq^^Cr^^Cu^^D_^^D`^^=h^^Df^^Dg^^78y^^D",
+  "h^^Di^^3w^^Dm^^Dn^^Do^^Mu6x_3^E{9`_1]Hp__1]Hp^_1]J_1{_1]Hqa^1]^^1]^^1]^^1]^^1]^^1]^^1]^^1]^^",
+  "1]d^80mc_1]Ipj^1k^_1k1k^`1k1k1kf^1]a_81o81o^`81o81o81o__81r81r^`81r81r81rb_1^1^__1]Hbf_1|1|^",
+  "_1|1^^_1^1|ka81o81o81o81oe^1]n^1m^^3f`^1q^^1r^^1s^^1t^^1u^^1v^^1h^^8@o^^1z^^1e^^1f^^3k^^1m^^",
+  "1n^^1o^^1p^^1q^^1r^^1s^^1t^^1u^^1v^^1h^^8@o^^1z^^1e^^1f_^3^^^3b^^3l^^3u^^Bv^^3e^^3h^^3i^^3j^",
+  "^3k^^3m^^3p^^3qi_2o3p2u`3^1l3`^`3^1l3p^^2`^_5m2`_`3`1l3l^`3`1l3r^^<m__5m2c^^3d^^2e^^2e^^2e^^",
+  "3e^^9d^^2f^^2f^^2i^^3i_^2k^_2k3l`^2m^^2n^^2o^^2o^^2o`_2p2j^`2q2b2i^_2q2j_^2wa^2wa^2_^^2`_^3b",
+  "^^2b^^2c_^2j^^3l^^1>m^^1>n^^1>o^^1>p^^3f_`2c2^2u^^N]^^Mp^^Lp^^M]^^8@nb^2a^^3a^^3b^^3f^^3gd`1",
+  "n82a1t^`1n82a1v^a1n82a1n1m^`1n82a1p^`1o82a1p^`1n82a1r^`1o82a1r^`1p82a1r^`1q82a1r^`1n82a1s^`1",
+  "r82a1s^`1n82a1u^`1p82a1u^`1r82a1u^`1t82a1u^_1n82a^^2f^_2f2f^`2f2f2f^_2f2s^^2s^_2s2f^`2s2f2f^",
+  "a2s2f2f2f^_2f2u^^2u^_2u2f^`2u2f2f^^2i^^2`^^2a^^2j^^3f^_3f3f^`3f3f3f^_3f3s^^3s^_3s3f^`3s3f3f^",
+  "a3s3f3f3f^_3f3u^^3u^_3u3f^`3u3f3f^^3i^^3`^^3a^^3jg`1m82a1p5`_8Ah8Ah^`8Ah8Ah8Ah__8Ak8Ak^`8Ak8",
+  "Ak8AkAm^1n^^1o^^1p^^1q^^1r^^1s^^1t^^1u^^1v^_1n1m^_1n1n^_1n1o^_1n1p^_1n1q^_1n1r^_1n1s^_1n1t^_",
+  "1n1u^_1n1v^_1o1m^`1e1n1f^`1e1o1f^`1e1p1f^`1e1q1f^`1e1r1f^`1e1s1f^`1e1t1f^`1e1u1f^`1e1v1f^a1e",
+  "1n1m1f^a1e1n1n1f^a1e1n1o1f^a1e1n1p1f^a1e1n1q1f^a1e1n1r1f^a1e1n1s1f^a1e1n1t1f^a1e1n1u1f^a1e1n",
+  "1v1f^a1e1o1m1f^_1n1k^_1o1k^_1p1k^_1q1k^_1r1k^_1s1k^_1t1k^_1u1k^_1v1k^`1n1m1k^`1n1n1k^`1n1o1k",
+  "^`1n1p1k^`1n1q1k^`1n1r1k^`1n1s1k^`1n1t1k^`1n1u1k^`1n1v1k^`1o1m1k^`1e3^1f^`1e3_1f^`1e3`1f^`1e",
+  "3a1f^`1e3b1f^`1e3c1f^`1e3d1f^`1e3e1f^`1e3f1f^`1e3g1f^`1e3h1f^`1e3i1f^`1e3j1f^`1e3k1f^`1e3l1f",
+  "^`1e3m1f^`1e3n1f^`1e3o1f^`1e3p1f^`1e3q1f^`1e3r1f^`1e3s1f^`1e3t1f^`1e3u1f^`1e3v1f^`1e3w1f^^2^",
+  "^^2_^^2`^^2a^^2b^^2c^^2d^^2e^^2f^^2g^^2h^^2i^^2j^^2k^^2l^^2m^^2n^^2o^^2p^^2q^^2r^^2s^^2t^^2u",
+  "^^2v^^2w^^3^^^3_^^3`^^3a^^3b^^3c^^3d^^3e^^3f^^3g^^3h^^3i^^3j^^3k^^3l^^3m^^3n^^3o^^3p^^3q^^3r",
+  "^^3s^^3t^^3u^^3v^^3w^^1m19_a8Ah8Ah8Ah8Ah3e`1w1w1z^_1z1z^`1z1z1z@c^3g^^2s7o^;;^9m^JNj2q^17L|j",
+  "^C@]^^CAe^^CAs^^CA|^^CBv^^CDb^^CDi^^CE]^^CEw^^D9|^^D;b^^D;h^^D<_^^D<s^^D=h^^D?]^^D?r^^D@]^^D",
+  "Dx^^DGv^^DHr^^DHw^^DIu^^DJ^^^DJy^^DKf^^DL_^^DMs^^DNe^^DO`^^EFt^^EH|^^F7h^^F8_^^F8g^^F8r^^F9d",
+  "^^F;p^^FJm^^FL]^^FOu^^G0l^^G1_^^G1u^^G3k^^G3n^^G>x^^G?b^^G?n^^G?{^^GCo^^GCw^^GC|^^GGq^^GG{^^",
+  "GHh^^GHp^^GJm^^GK^^^GKp^^GN`^^H@e^^HAs^^HBh^^I9l^^I9q^^I<d^^I<t^^I=a^^I=v^^I?]^^I?b^^IGm^^IH",
+  "e^^IIe^^JI]^^JK_^^JKv^^JMp^^JNh^^JNq^^JNx^^K0l^^K0q^^K1q^^L3h^^LAg^^LAs^^LAx^^LA|^^LBd^^LBv^",
+  "^LBx^^LEi^^LLa^^LLf^^M6y^^M7c^^M8u^^M8|^^M9e^^M9m^^M<h^^M<o^^MCs^^MCz^^MEk^^ME|^^MGk^^MNx^^M",
+  "O_^^MOp^^N9w^^N=u^^N={^^NCq^^NFh^^NGv^^O3p^^O7u^^OIs^^OJn^^OLg^^OMz^^100^^^100i^^100o^^101p^",
+  "^103|^^104f^^10?`^^10?g^^10?p^^10?y^^10@i^^10@x^^10@|^^10Ck^^10Co^^10Cu^^11Bj^^11Ch^^122]^^1",
+  "22i^^123`^^12;{^^12<h^^12>o^^12@]^^131t^^132c^^132r^^133u^^134z^^13;a^^13;m^^13=p^^13Eh^^13F",
+  "g^^13Lx^^13Mm^^13Mr^^144n^^14:f^^14>c^^14>i^^14>n^^15;t^^15<]^^15@y^^15Es^^15Ev^^15Ge^^15Jn^",
+  "^15J{^^15K_^^15Kf^^15Nh^^15Oj^^15Op^^160^^^165e^^166x^^166|^^16<s^^16<v^^16=i^^16Ee^^16Fu^^1",
+  "6F|^^16Ib^^16Il^^16Io^^16Iy^^16Jw^^177b^^17Cr^^17C|^^17Eb^^17Ex^^17F`^^17Fj^^17Fn^^17Gv^^17G",
+  "z^^17Hk^^17Hp^^17I]^^17Ix^^17Jg^^17Jo^^17Lj^^17Ly^^17M]1h^1]1s^<0o_^DJ^^^DJa^^DJb3^_1]<4v^_1",
+  "]<4w`_<4e<4g3]_<5p<6e1o^48]^^48^^^4=g^^48_^^4=i^^4=j^^48`^^48a^^48b^^4=m^^4=n^^4=o^^4=p^^4=q",
+  "^^4=r^^48w^^48c^^48d^^48e^^49^^^48f^^48g^^48h^^48i^^48j^^48k^^48l^^48m^^48n^^48o^^4;^^^4;_^^",
+  "4;`^^4;a^^4;b^^4;c^^4;d^^4;e^^4;f^^4;g^^4;h^^4;i^^4;j^^4;k^^4;l^^4;m^^4;n^^4;o^^4;p^^4;q^^4;",
+  "r^^4;]^^48q^^48r^^4>d^^4>e^^4>i^^4>k^^4>p^^4>t^^4>v^^48y^^4>z^^4>|^^48z^^48{^^49]^^49_^^49`^",
+  "^49d^^49f^^49h^^49i^^49j^^49k^^49l^^49o^^49s^^4:]^^4:d^^4:i^^4?n^^4?o^^4:t^^4:u^^4:v^^4<a^^4",
+  "<b^^4<e^^4<n^^4<o^^4<q^^4<{^^4=^a^C@]^^CDi^^C@f^^EFx^^C@g^^CAj^^C@h^^M9o^^CBv^^C@v^^C@^^^F9f",
+  "^^EIm^^CEw3^`1e48]1f^`1e48_1f^`1e48`1f^`1e48b1f^`1e48c1f^`1e48d1f^`1e48f1f^`1e48h1f^`1e48i1f",
+  "^`1e48k1f^`1e48l1f^`1e48m1f^`1e48n1f^`1e48o1f^a1e48]4;^1f^a1e48_4;^1f^a1e48`4;^1f^a1e48b4;^1",
+  "f^a1e48c4;^1f^a1e48d4;^1f^a1e48f4;^1f^a1e48h4;^1f^a1e48i4;^1f^a1e48k4;^1f^a1e48l4;^1f^a1e48m",
+  "4;^1f^a1e48n4;^1f^a1e48o4;^1f^a1e48i4;k1f^d1e48h4;f48i4;b4=h1f^c1e48h4;f48o4;k1f_`1eC@]1f^`1",
+  "eCDi1f^`1eC@f1f^`1eEFx1f^`1eCDq1f^`1eD;j1f^`1eC@`1f^`1eD;h1f^`1eCBz1f^`1eDJ^1f^`1eIHe1f^`1eL",
+  "3h1f^`1eK1q1f^`1eIIe1f^`1e14>n1f^`1eEH|1f^`1eI?b1f^`1eJ1g1f^`1eIHf1f^`1eN9{1f^`1eE0j1f^`1eLC",
+  "v1f^`1e135^1f^`1eN:z1f^`1eDEq1f^`1eCG`1f^`1eE3y1f^`1eFKc1f^`1eMG`1f^`1eCH^1f^`1e136d1f^`1eDJ",
+  "q1f^`1eN;j1f^`1eCHn1f^`1e10?g1f^`1e10?p1f^^E:l^^GCy^^I<d^^NLlf`2m2q2b^_1o1n^_1o1o^_1o1p^_1o1",
+  "q^_1o1r^_1o1s^_1o1t^_1o1u^_1o1v^_1p1m^_1p1n^_1p1o^_1p1p^_1p1q^_1p1r^^48]^^48_^^48`^^48b^^48c",
+  "^^48d^^48f^^48h^^48i^^48k^^48l^^48m^^48n^^48o^_48]4;^^_48_4;^^_48`4;^^_48b4;^^_48c4;^^_48d4;",
+  "^^_48f4;^^_48h4;^^_48i4;^^_48k4;^^_48l4;^^_48m4;^^_48n4;^^_48o4;^^b48k4;^4=t48]4;f^a48i4;k48",
+  "h4;q^_48h4;k_^C@]^^CDi^^C@f^^EFx^^CDq^^D;j^^C@`^^D;h^^CBz^^DJ^^^IHe^^L3h^^K1q^^IIe^^14>n^^EH",
+  "|^^I?b^^J1g^^IHf^^N9{^^E0j^^LCv^^135^^^N:z^^DEq^^N>u^^M9t^^F;p^^143f^^D9g^^DKm^^K7e^^160b^^C",
+  "Hn^^D<v^^JK`^^C@g^^CAj^^C@h^^G?c^^DOp^^DIx^^FLt^^FKc^^MG`^^CH^^^136d^^DJq^^F8y^_1p1s^_1p1t^_",
+  "1p1u^_1p1v^_1q1m^_1q1n^_1q1o^_1q1p^_1q1q^_1q1r^_1q1s^_1q1t^_1q1u^_1q1v^_1r1m^_1nIHe^_1oIHe^_",
+  "1pIHe^_1qIHe^_1rIHe^_1sIHe^_1tIHe^_1uIHe^_1vIHe^`1n1mIHe^`1n1nIHe^`1n1oIHe^_2e3d^`3b3o3d^_3b",
+  "2s^`2i2q2a^^<5_^^<5a^^<5c^^<5e^^<5g^^<5h^^<5j^^<5l^^<5n^^<5p^^<5r^^<5t^^<5v^^<5x^^<5z^^<5|^^",
+  "<6^^^<6a^^<6c^^<6e^^<6g^^<6h^^<6i^^<6j^^<6k^^<6l^^<6o^^<6r^^<6u^^<6x^^<6{^^<6|^^<7]^^<7^^^<7",
+  "_^^<7a^^<7c^^<7e^^<7f^^<7g^^<7h^^<7i^^<7j^^<7l^^<7m^^<7n^^<7o^_CGaE4i^a<5_<6n<7y<6e^a<5_<7h<",
+  "6r<5^^a<5_<7p<6w<5_^`<5_<7y<7h^a<5a<6h<7p<5m^`<5a<7p<6^^`<5c<5f<7p^b<5e<5v<5l<7y<6f^a<5e<7y<",
+  "5h<7y^`<5g<7p<5v^`<5g<7y<7]^`<5h<5a<7g^a<5h<7f<6`<6e^a<5h<7j<7g<7y^`<5i<7j<7p^`<5i<7p<6{^_<5",
+  "k<5i^`<5k<6h<7y^a<5j<7b<7g<7y^a<5k<7h<6]<7y^_<5j<7j^b<5j<7j<5m<7f<7]^c<5j<7j<7^<7y<6e<7h^b<5",
+  "j<7j<7l<6`<6e^`<5m<7f<7]^b<5m<7f<7]<6e<7p^b<5l<7h<5y<5a<7j^a<5l<7j<7y<6j^`<5n<7y<5v^`<5p<7h<",
+  "6g^`<5p<7y<6z^a<5r<5a<5l<7h^b<5r<7p<6^<7y<7]^a<5t<7g<7p<5m^`<5x<7p<6^^`<5x<7p<6e^`<6]<7y<5v^",
+  "_<6d<5t^_<6f<7h^_<6e<7p^_<6g<6k^`<6k<6`<6e^`<6l<5a<6a^b<6n<7y<5x<7p<6e^`<6n<7y<6a^a<6m<7y<7i",
+  "<7h^b<6q<5_<5v<6e<7h^`<6q<5l<7h^_<6q<5p^_<6p<7h^b<6r<5^<7f<6`<6f^a<6r<5`<7y<6e^b<6s<6`<5t<5d",
+  "<7h^`<6r<7f<7p^b<6u<5l<5|<7y<7h^_<6w<5z^`<6w<6h<6o^`<6u<7h<6a^`<6w<7p<5v^`<6w<7y<5u^`<6v<7y<",
+  "5|^a<6z<5a<7p<6e^`<6y<7h<6e^_<6x<7p^`<6z<7p<6f^`<6x<7y<7h^`<6x<7y<7p^a<6{<5a<5l<7j^`<6{<5a<7",
+  "h^`<6{<6`<6l^`<6{<7h<5l^b<6{<7p<5t<7d<7p^a<6|<5l<7j<7p^_<6|<7g^b<6|<7g<6m<7y<7h^_<7^<5i^a<7^",
+  "<5i<6e<7p^a<7^<7y<6e<7h^`<7a<7y<6f^`<7a<7y<7h^`<7c<5_<7p^a<7g<6`<6e<7h^_<7g<7f^`<7h<6q<7y^a<",
+  "7h<7y<6s<7h^_<7i<7]^b<7i<7p<6e<5o<7p^`<7l<6`<6e^_1mL5v^_1nL5v^_1oL5v^_1pL5v^_1qL5v^_1rL5v^_1",
+  "sL5v^_1tL5v^_1uL5v^_1vL5v^`1n1mL5v^`1n1nL5v^`1n1oL5v^`1n1pL5v^`1n1qL5v^`1n1rL5v^`1n1sL5v^`1n",
+  "1tL5v^`1n1uL5v^`1n1vL5v^`1o1mL5v^`1o1nL5v^`1o1oL5v^`1o1pL5v^`1o1qL5v^`3e2m3^^_3a3^^_2^2r^`3_",
+  "3^3o^_3l2s^_3m3`^_3a3j^`3a3j5o^`3a3j5p^_2f2r^_GCpH@m^_IAjE4i^_F9dJK`^_I@kK5x^aJ1gGHlCHwN9{^_",
+  "3m2^^_3k2^^_My2^^_3j2^^_3h2^^_2h2_^_2j2_^_2d2_^`3`3^3i^a3h3`3^3i^_3m2c^_3k2c^_My2c^_My3d^_3j",
+  "3d^_3h3d^_2e3w^`3h2e3w^`2j2e3w^`2d2e3w^`2q2e3w^_My88p^_3j88p^_3a88p^_3h88p^_3c3j^_3k3j^_My3j",
+  "^_3j3j^_3`3j^_3h3j^`3j3j5o^`3`3j5o^_3j5o^`3h3j5o^`3j3j5p^`3`3j5p^_3j5p^`3h3j5p^`3j8@r3p^a3j8",
+  "@r3p5o^_2m3^^`3h2m3^^`2j2m3^^`2d2m3^^`3o3^3a^b3o3^3a8@r3p^c3o3^3a8@r3p5o^_3m3p^_3k3p^_My3p^_",
+  "3j3p^_3m2s^_3k2s^_My2s^_3j2s^_3h2s^_2j2s^_3m2t^_3k2t^_My2t^_3j2t^_3h2t^_2j2t^_3hMf^_2jMf^a3^",
+  "1k3j1k^_2_3n^_3`3`^_3`3a^a2`8@r3h3d^`2`3l1k^_3a2_^_2d3v^_3e3^^_2e2m^_3f3k^_2h2h^_2h2j^_3h3q^",
+  "_3i3j^_3i3k^`3i3l3d^_3i3u^_3j3_^`3j3f3i^`3j3l3i^_2m2e^a3m1k3j1k^`2m2m2j^_2m2o^_3p3o^_2p3s^_2",
+  "t3_^`2s8@r3j^`2^8@r3j^_1nI?b^_1oI?b^_1pI?b^_1qI?b^_1rI?b^_1sI?b^_1tI?b^_1uI?b^_1vI?b^`1n1mI?",
+  "b^`1n1nI?b^`1n1oI?b^`1n1pI?b^`1n1qI?b^`1n1rI?b^`1n1sI?b^`1n1tI?b^`1n1uI?b^`1n1vI?b^`1o1mI?b^",
+  "`1o1nI?b^`1o1oI?b^`1o1pI?b^`1o1qI?b^`1o1rI?b^`1o1sI?b^`1o1tI?b^`1o1uI?b^`1o1vI?b^`1p1mI?b^`1",
+  "p1nI?b^`3d3^3iLDz^12g^^12i6p^19Kl4^^2p^^2`^^2c^^2na^9c^^:pK`^19Id^^1:It^^Ch^^1:Jog^DjCLt_3c3",
+  "c^_3c3f^_3c3i^`3c3c3f^`3c3c3i^_;|3q^_3p3qj_1;q1;s^_1;q1;b^_1;q1;h^_1;{1;s^_1;q1;jf^1?_^^1>m^",
+  "^1>p^^1>q^^1>x^^1>y^^1>z^^1?e^^1?g^^1h1c_1>m1>y^^1Cn^^1Cn^^1Cx^^1Cx^^1Cx^^1Cx^^1C{^^1C{^^1C{",
+  "^^1C{^^1D]^^1D]^^1D]^^1D]^^1Cw^^1Cw^^1Cw^^1Cw^^1C|^^1C|^^1C|^^1C|^^1Cv^^1Cv^^1Cv^^1Cv^^1Ea^^",
+  "1Ea^^1Ea^^1Ea^^1Ec^^1Ec^^1Ec^^1Ec^^1Da^^1Da^^1Da^^1Da^^1D`^^1D`^^1D`^^1D`^^1Dc^^1Dc^^1Dc^^1D",
+  "c^^1Dd^^1Dd^^1Dd^^1Dd^^1Dj^^1Dj^^1Di^^1Di^^1Dk^^1Dk^^1De^^1De^^1Du^^1Du^^1Dn^^1Dn^^1Ef^^1Ef^",
+  "^1Ef^^1Ef^^1El^^1El^^1El^^1El^^1Ep^^1Ep^^1Ep^^1Ep^^1En^^1En^^1En^^1En^^1Ew^^1Ew^^1Ex^^1Ex^^1",
+  "Ex^^1Ex^^1F]^^1F]^^1F^^^1F^^^1F^^^1F^^^1E{^^1E{^^1E{^^1E{^^1Fo^^1Fo^^1Fp^^1Fp1_^1Ej^^1Ej^^1E",
+  "j^^1Ej^^1Fd^^1Fd^^1Fc^^1Fc^^1Fe^^1Fe^^1Ct^^1Fh^^1Fh^^1Fb^^1Fb^^1Ff^^1Ff^^1Fm^^1Fm^^1Fm^^1Fm^",
+  "^1Bf^^1Bf^_1Ac1Ad^_1Ac1Ad^_1Ac1Fr^_1Ac1Fr^_1Ac1Be^_1Ac1Be^_1Ac1Fd^_1Ac1Fd^_1Ac1Fc^_1Ac1Fc^_1",
+  "Ac1Fe^_1Ac1Fe^_1Ac1Fm^_1Ac1Fm^_1Ac1Fm^_1Ac1Bf^_1Ac1Bf^_1Ac1Bf^^1Fi^^1Fi^^1Fi^^1Fi^_1Ac1Ai^_1",
+  "Ac1Aj^_1Ac1Bb^_1Ac1Bf^_1Ac1Bg^_1Ae1Ai^_1Ae1Aj^_1Ae1Ak^_1Ae1Bb^_1Ae1Bf^_1Ae1Bg^_1Ag1Ai^_1Ag1A",
+  "j^_1Ag1Ak^_1Ag1Bb^_1Ag1Bf^_1Ag1Bg^_1Ah1Ai^_1Ah1Bb^_1Ah1Bf^_1Ah1Bg^_1Ai1Aj^_1Ai1Bb^_1Aj1Ai^_1",
+  "Aj1Bb^_1Ak1Ai^_1Ak1Aj^_1Ak1Bb^_1Ap1Ai^_1Ap1Aj^_1Ap1Ak^_1Ap1Bb^_1Ar1Aj^_1Ar1Bb^_1As1Ai^_1As1A",
+  "j^_1As1Ak^_1As1Bb^_1At1Aj^_1At1Bb^_1Au1Bb^_1Av1Ai^_1Av1Bb^_1Aw1Ai^_1Aw1Bb^_1B^1Ai^_1B^1Aj^_1",
+  "B^1Ak^_1B^1Bb^_1B^1Bf^_1B^1Bg^_1B_1Aj^_1B_1Bb^_1B_1Bf^_1B_1Bg^_1B`1Ad^_1B`1Ai^_1B`1Aj^_1B`1A",
+  "k^_1B`1Ba^_1B`1Bb^_1B`1Bf^_1B`1Bg^_1Ba1Ai^_1Ba1Aj^_1Ba1Ak^_1Ba1Bb^_1Ba1Bf^_1Ba1Bg^_1Bb1Ai^_1",
+  "Bb1Aj^_1Bb1Ak^_1Bb1Bb^_1Bb1Bf^_1Bb1Bg^_1Bc1Ai^_1Bc1Aj^_1Bc1Ak^_1Bc1Bb^_1Bc1Bf^_1Bc1Bg^_1Bd1A",
+  "i^_1Bd1Bb^_1Bd1Bf^_1Bd1Bg^_1Bg1Ai^_1Bg1Aj^_1Bg1Ak^_1Bg1Bb^_1Bg1Bf^_1Bg1Bg^_1Am1Cm^_1An1Cm^_1",
+  "Bf1Cm^`1]1Bi1Bn^`1]1Bj1Bn^`1]1Bk1Bn^`1]1Bl1Bn^`1]1Bm1Bn^`1]1Bn1Cm^_1Ac1An^_1Ac1Ao^_1Ac1Bb^_1",
+  "Ac1Bc^_1Ac1Bf^_1Ac1Bg^_1Ae1An^_1Ae1Ao^_1Ae1Bb^_1Ae1Bc^_1Ae1Bf^_1Ae1Bg^_1Ag1An^_1Ag1Ao^_1Ag1B",
+  "b^_1Ag1Bc^_1Ag1Bf^_1Ag1Bg^_1Ah1An^_1Ah1Ao^_1Ah1Bb^_1Ah1Bc^_1Ah1Bf^_1Ah1Bg^_1B^1Bf^_1B^1Bg^_1",
+  "B_1Bf^_1B_1Bg^_1B`1Ad^_1B`1Ba^_1B`1Bb^_1B`1Bf^_1B`1Bg^_1Ba1Bb^_1Ba1Bf^_1Ba1Bg^_1Bb1Ad^_1Bb1B",
+  "b^_1Bc1An^_1Bc1Ao^_1Bc1Bb^_1Bc1Bc^_1Bc1Bf^_1Bc1Bg^_1Bf1Cm^_1Bg1An^_1Bg1Ao^_1Bg1Bb^_1Bg1Bc^_1",
+  "Bg1Bf^_1Bg1Bg^_1Ac1Ai^_1Ac1Aj^_1Ac1Ak^_1Ac1Bb^_1Ac1Bd^_1Ae1Ai^_1Ae1Aj^_1Ae1Ak^_1Ae1Bb^_1Ae1B",
+  "d^_1Ag1Ai^_1Ag1Aj^_1Ag1Ak^_1Ag1Bb^_1Ag1Bd^_1Ah1Bb^_1Ai1Aj^_1Ai1Bb^_1Aj1Ai^_1Aj1Bb^_1Ak1Ai^_1",
+  "Ak1Bb^_1Ap1Ai^_1Ap1Aj^_1Ap1Ak^_1Ap1Bb^_1Ar1Aj^_1Ar1Ak^_1Ar1Bb^_1As1Ai^_1As1Aj^_1As1Ak^_1As1B",
+  "b^_1At1Aj^_1Au1Bb^_1Av1Ai^_1Av1Bb^_1Aw1Ai^_1Aw1Bb^_1B^1Ai^_1B^1Aj^_1B^1Ak^_1B^1Bb^_1B_1Aj^_1",
+  "B_1Bb^_1B`1Ai^_1B`1Aj^_1B`1Ak^_1B`1Ba^_1B`1Bb^_1Ba1Ai^_1Ba1Aj^_1Ba1Ak^_1Ba1Bb^_1Ba1Bd^_1Bb1A",
+  "i^_1Bb1Aj^_1Bb1Ak^_1Bb1Bb^_1Bc1Ai^_1Bc1Aj^_1Bc1Ak^_1Bc1Bb^_1Bc1Bd^_1Bd1Ai^_1Bd1Bb^_1Bd1Cm^_1",
+  "Bg1Ai^_1Bg1Aj^_1Bg1Ak^_1Bg1Bb^_1Bg1Bd^_1Ac1Bb^_1Ac1Bd^_1Ae1Bb^_1Ae1Bd^_1Ag1Bb^_1Ag1Bd^_1Ah1B",
+  "b^_1Ah1Bd^_1Ap1Bb^_1Ap1Bd^_1Aq1Bb^_1Aq1Bd^_1B`1Ba^_1B`1Bb^_1Ba1Bb^_1Bc1Bb^_1Bc1Bd^_1Bg1Bb^_1",
+  "Bg1Bd^`1B]1Bk1Bn^`1B]1Bl1Bn^`1B]1Bm1Bn^_1At1Bf^_1At1Bg^_1Av1Bf^_1Av1Bg^_1Aw1Bf^_1Aw1Bg^_1Ap1",
+  "Bf^_1Ap1Bg^_1Aq1Bf^_1Aq1Bg^_1Aj1Bf^_1Aj1Bg^_1Ai1Bf^_1Ai1Bg^_1Ak1Bf^_1Ak1Bg^_1Ar1Bf^_1Ar1Bg^_",
+  "1As1Bf^_1As1Bg^_1Aq1Ai^_1Aq1Aj^_1Aq1Ak^_1Aq1Bb^_1Aq1An^_1Ap1An^_1Ar1An^_1As1An^_1At1Bf^_1At1",
+  "Bg^_1Av1Bf^_1Av1Bg^_1Aw1Bf^_1Aw1Bg^_1Ap1Bf^_1Ap1Bg^_1Aq1Bf^_1Aq1Bg^_1Aj1Bf^_1Aj1Bg^_1Ai1Bf^_",
+  "1Ai1Bg^_1Ak1Bf^_1Ak1Bg^_1Ar1Bf^_1Ar1Bg^_1As1Bf^_1As1Bg^_1Aq1Ai^_1Aq1Aj^_1Aq1Ak^_1Aq1Bb^_1Aq1",
+  "An^_1Ap1An^_1Ar1An^_1As1An^_1Aq1Ai^_1Aq1Aj^_1Aq1Ak^_1Aq1Bb^_1Ap1Bd^_1Aq1Bd^_1At1Bb^_1Ap1Ai^_",
+  "1Ap1Aj^_1Ap1Ak^_1Aq1Ai^_1Aq1Aj^_1Aq1Ak^_1At1Bb^_1Au1Bb^_1Ad1Bh^_1Ad1Bhp`1Ag1Ai1Bb^`1Ag1Aj1Ai",
+  "^`1Ag1Aj1Ai^`1Ag1Aj1Bb^`1Ag1Ak1Bb^`1Ag1Bb1Ai^`1Ag1Bb1Aj^`1Ag1Bb1Ak^`1Ai1Bb1Aj^`1Ai1Bb1Aj^`1A",
+  "j1Bb1Bg^`1Aj1Bb1Bf^`1Ap1Aj1Ai^`1Ap1Ai1Aj^`1Ap1Ai1Bf^`1Ap1Bb1Aj^`1Ap1Bb1Aj^`1Ap1Bb1Ai^`1Ap1Bb",
+  "1Bb^`1Ap1Bb1Bb^`1Ar1Aj1Aj^`1Ar1Aj1Aj^`1Ar1Bb1Bb^`1Aq1Aj1Bb^`1Aq1Aj1Bb^`1Aq1Ai1Bg^`1Aq1Bb1Ak^",
+  "`1Aq1Bb1Ak^`1Aq1Bb1Bb^`1Aq1Bb1Bb^`1As1Aj1Bf^`1As1Ak1Bb^`1As1Ak1Bb^`1At1Bb1Aj^`1At1Bb1Aj^`1At",
+  "1Bb1Bb^`1At1Bb1Bg^`1Av1Ai1Bb^`1Av1Bb1Bb^`1Av1Bb1Bb^`1Av1Bb1Bf^`1Aw1Bb1Bb^`1Aw1Bb1Bg^`1Aw1Bb1",
+  "Bf^`1B^1Ak1Bb^`1B^1Ak1Bb^`1B_1Bb1Aj^`1B_1Bb1Bb^`1Ba1Aj1Bb^`1Ba1Aj1Bg^`1Ba1Aj1Bf^`1Ba1Ai1Ai^`",
+  "1Ba1Ai1Ai^`1Ba1Ak1Bb^`1Ba1Ak1Bb^`1Ba1Bb1Aj^`1Ba1Bb1Aj^`1Bb1Aj1Ai^`1Bb1Aj1Bb^`1Bb1Aj1Bg^`1Bb1",
+  "Ai1Aj^`1Bb1Ai1Bb^`1Bb1Ak1Ai^`1Bb1Ak1Bb``1Bb1Ai1Ak^`1Bd1Bb1Ai^`1Bd1Bb1Bb^`1Bc1Aj1Bb^`1Bc1Aj1B",
+  "f^`1Bc1Ai1Bb^`1Bc1Ai1Bb^`1Bc1Ai1Bf^`1Bc1Bb1Bg^`1Bc1Bb1Bf^`1Bg1Bb1Bb^`1Bg1Bb1Bb^`1Ae1Ak1Bg^`1",
+  "Ag1Ai1Bg^`1Ag1Ai1Bf^`1Ag1Ak1Bg^`1Ag1Ak1Bf^`1Ag1Bb1Bg^`1Ag1Bb1Bf^`1Ai1Bb1Bg^`1Ai1Aj1Bf^`1Ai1B",
+  "b1Bf^`1Ap1Ak1Bf^`1Ar1Aj1Bg^`1Aq1Aj1Bg^`1As1Aj1Bg^`1Ba1Ai1Bg^`1Ba1Bb1Bg^`1Bg1Aj1Bg^`1Bg1Ai1Bg",
+  "^`1Bg1Bb1Bg^`1Bb1Bb1Bg^`1B_1Bb1Bg^`1Bc1Aj1Bg^`1B_1Bb1Aj^`1Ba1Aj1Bb^`1Av1Bb1Bg^`1B`1Bb1Bg^`1B",
+  "c1Ai1Aj^`1Bb1Ak1Bg^`1Ba1Ai1Bb^`1B`1Bb1Bb^`1Ba1Ai1Bb^`1Bc1Ai1Aj^`1Ai1Aj1Bg^`1Aj1Ai1Bg^`1Bb1Ai",
+  "1Bg^`1B^1Bb1Bg^`1Ae1Aj1Bg^`1B`1Bb1Bb^`1Av1Ai1Bb^`1Ar1Bb1Bb^`1Ap1Ak1Bg^`1Bc1Ai1Bg1f`1Ar1Ba1Fo",
+  "^`1B_1Ba1Fo^a1Ad1Ba1Ba1Bd^a1Ad1B`1Ae1An^a1Bb1Aj1Bb1Al^a1Ar1Ba1Av1Bb^a1An1Ap1Be1Ba^a1Av1Ba1Bg",
+  "1Bd^a1Be1Ap1Ba1Bb^`1Ar1Ba1Bf^o1Ar1Ba1Bf1]1Ad1Ba1Ba1Bd1]1Av1Ba1Bg1Bd1]1Be1Ap1Ba1Bb^e1Ai1Ba1]1",
+  "Ai1Ba1Ad1Ba1Bd^a1An1Fi1Ad1Baq^1i^^<0^^^<0_^^1w^^1x^^1^^^1|^^<0s^^<0t^^81ct^81b^^80q^^80p^^2|",
+  "^^2|^^1e^^1f^^3x^^3z^^<0q^^<0r^^<0m^^<0n^^<0g^^<0h^^<0e^^<0f^^<0i^^<0j^^<0k^^<0l`^2x^^2z^^81",
+  "{^^81{^^81{^^81{^^2|^^2|^^2|^^1i^^<0^^^1k_^1x^^1w^^1|^^1^^^80q^^1e^^1f^^3x^^3z^^<0q^^<0r^^1`",
+  "^^1c^^1g^^1h^^1j^^1y^^1{^^1z_^2y^^1a^^1b^^2]b_1]1Bh^_1B]1Bh^_1]1Bi__1]1Bj__1]1Bk^_1B]1Bk^_1]",
+  "1Bl^_1B]1Bl^_1]1Bm^_1B]1Bm^_1]1Bn^_1B]1Bn^_1]1Bo^_1B]1Bo^^1A^^^1A_^^1A_^^1A`^^1A`^^1Aa^^1Aa^",
+  "^1Ab^^1Ab^^1Ac^^1Ac^^1Ac^^1Ac^^1Ad^^1Ad^^1Ae^^1Ae^^1Ae^^1Ae^^1Af^^1Af^^1Ag^^1Ag^^1Ag^^1Ag^^1",
+  "Ah^^1Ah^^1Ah^^1Ah^^1Ai^^1Ai^^1Ai^^1Ai^^1Aj^^1Aj^^1Aj^^1Aj^^1Ak^^1Ak^^1Ak^^1Ak^^1Al^^1Al^^1Am",
+  "^^1Am^^1An^^1An^^1Ao^^1Ao^^1Ap^^1Ap^^1Ap^^1Ap^^1Aq^^1Aq^^1Aq^^1Aq^^1Ar^^1Ar^^1Ar^^1Ar^^1As^^",
+  "1As^^1As^^1As^^1At^^1At^^1At^^1At^^1Au^^1Au^^1Au^^1Au^^1Av^^1Av^^1Av^^1Av^^1Aw^^1Aw^^1Aw^^1A",
+  "w^^1B^^^1B^^^1B^^^1B^^^1B_^^1B_^^1B_^^1B_^^1B`^^1B`^^1B`^^1B`^^1Ba^^1Ba^^1Ba^^1Ba^^1Bb^^1Bb^",
+  "^1Bb^^1Bb^^1Bc^^1Bc^^1Bc^^1Bc^^1Bd^^1Bd^^1Bd^^1Bd^^1Be^^1Be^^1Bf^^1Bf^^1Bg^^1Bg^^1Bg^^1Bg^_1",
+  "Ba1A_^_1Ba1A_^_1Ba1A`^_1Ba1A`^_1Ba1Ab^_1Ba1Ab^_1Ba1Ad^_1Ba1Adb^1^^^1_^^1`^^1a^^1b^^1c^^1d^^1",
+  "e^^1f^^1g^^1h^^1i^^1j^^1k^^1l^^1m^^1n^^1o^^1p^^1q^^1r^^1s^^1t^^1u^^1v^^1w^^1x^^1y^^1z^^1{^^1",
+  "|^^2]^^2^^^2_^^2`^^2a^^2b^^2c^^2d^^2e^^2f^^2g^^2h^^2i^^2j^^2k^^2l^^2m^^2n^^2o^^2p^^2q^^2r^^2",
+  "s^^2t^^2u^^2v^^2w^^2x^^2y^^2z^^2{^^2|^^3]^^3^^^3_^^3`^^3a^^3b^^3c^^3d^^3e^^3f^^3g^^3h^^3i^^3",
+  "j^^3k^^3l^^3m^^3n^^3o^^3p^^3q^^3r^^3s^^3t^^3u^^3v^^3w^^3x^^3y^^3z^^3{^^:<b^^:<c^^<0_^^<0i^^<",
+  "0j^^<0^^^<7x^^<7o^^<5^^^<5`^^<5b^^<5d^^<5f^^<7`^^<7b^^<7d^^<6`^^<7y^^<5_^^<5a^^<5c^^<5e^^<5g",
+  "^^<5h^^<5j^^<5l^^<5n^^<5p^^<5r^^<5t^^<5v^^<5x^^<5z^^<5|^^<6^^^<6a^^<6c^^<6e^^<6g^^<6h^^<6i^^",
+  "<6j^^<6k^^<6l^^<6o^^<6r^^<6u^^<6x^^<6{^^<6|^^<7]^^<7^^^<7_^^<7a^^<7c^^<7e^^<7f^^<7g^^<7h^^<7",
+  "i^^<7j^^<7l^^<7p^^<4v^^<4w^^<;a^^<9n^^<9o^^<9p^^<9q^^<9r^^<9s^^<9t^^<9u^^<9v^^<9w^^<9x^^<9y^",
+  "^<9z^^<9{^^<9|^^<:]^^<:^^^<:_^^<:`^^<:a^^<:b^^<:c^^<:d^^<:e^^<:f^^<:g^^<:h^^<:i^^<:j^^<:ka^<",
+  ":l^^<:m^^<:n^^<:o^^<:p^^<:q`^<:r^^<:s^^<:t^^<:u^^<:v^^<:w`^<:x^^<:y^^<:z^^<:{^^<:|^^<;]`^<;^",
+  "^^<;_^^<;`a^5_^^5`^^5i^^5l^^5c^^5b^^85f_^98_^^8<m^^8<n^^8<o^^8<p^^9=]^^9>h1Lp^Fm^^Fn^^7c^^Dv",
+  "^^Bp_^E`^^1:Kc^^Eb^^Ea^^Bs^^Bt^^7<n^^Bu^^B{^^Ef^^Ca^^C_^^C]^^Dx^^9d^^Dy^^Cd^^Da^^Eg^^Eh^^Ci^",
+  "^3GHa^^19Lk^^Ck^^3GHb^^Dk^^3GHc^^7u^^Cs^^Ct^^3n^^Cw^^3GHe^^Cz^^C{^^D]^^Ee^^Ec^^1:Kd^^Ed^^De^",
+  "^;3n_^Dl^^E^^^E_^^Du^^>]^^>^^^>_^^3GHg^^3GH{1A8y^2^^^2_^^2`^^2a^^2b^^2c^^2d^^2e^^2f^^2g^^2h^",
+  "^2i^^2j^^2k^^2l^^2m^^2n^^2o^^2p^^2q^^2r^^2s^^2t^^2u^^2v^^2w^^1m^^1n^^1o^^1p^^1q^^1r^^1s^^1t^",
+  "^1u^^1v1Hd^2^^^2_^^2`^^2a^^2b^^2c^^2d^^2e^^2f^^2g^^2h^^2i^^2j^^2k^^2l^^2m^^2n^^2o^^2p^^2q^^2",
+  "r^^2s^^2t^^2u^^2v^^2w^^3^^^3_^^3`^^3a^^3b^^3c^^3d^^3e^^3f^^3g^^3h^^3i^^3j^^3k^^3l^^3m^^3n^^3",
+  "o^^3p^^3q^^3r^^3s^^3t^^3u^^3v^^3w^^2^^^2_^^2`^^2a^^2b^^2c^^2d^^2e^^2f^^2g^^2h^^2i^^2j^^2k^^2",
+  "l^^2m^^2n^^2o^^2p^^2q^^2r^^2s^^2t^^2u^^2v^^2w^^3^^^3_^^3`^^3a^^3b^^3c^^3d_^3f^^3g^^3h^^3i^^3",
+  "j^^3k^^3l^^3m^^3n^^3o^^3p^^3q^^3r^^3s^^3t^^3u^^3v^^3w^^2^^^2_^^2`^^2a^^2b^^2c^^2d^^2e^^2f^^2",
+  "g^^2h^^2i^^2j^^2k^^2l^^2m^^2n^^2o^^2p^^2q^^2r^^2s^^2t^^2u^^2v^^2w^^3^^^3_^^3`^^3a^^3b^^3c^^3",
+  "d^^3e^^3f^^3g^^3h^^3i^^3j^^3k^^3l^^3m^^3n^^3o^^3p^^3q^^3r^^3s^^3t^^3u^^3v^^3w^^2^_^2`^^2a`^2",
+  "d`^2g^^2h`^2k^^2l^^2m^^2n_^2p^^2q^^2r^^2s^^2t^^2u^^2v^^2w^^3^^^3_^^3`^^3a_^3c_^3e^^3f^^3g^^3",
+  "h^^3i^^3j^^3k_^3m^^3n^^3o^^3p^^3q^^3r^^3s^^3t^^3u^^3v^^3w^^2^^^2_^^2`^^2a^^2b^^2c^^2d^^2e^^2",
+  "f^^2g^^2h^^2i^^2j^^2k^^2l^^2m^^2n^^2o^^2p^^2q^^2r^^2s^^2t^^2u^^2v^^2w^^3^^^3_^^3`^^3a^^3b^^3",
+  "c^^3d^^3e^^3f^^3g^^3h^^3i^^3j^^3k^^3l^^3m^^3n^^3o^^3p^^3q^^3r^^3s^^3t^^3u^^3v^^3w^^2^^^2__^2",
+  "a^^2b^^2c^^2d`^2g^^2h^^2i^^2j^^2k^^2l^^2m^^2n_^2p^^2q^^2r^^2s^^2t^^2u^^2v_^3^^^3_^^3`^^3a^^3",
+  "b^^3c^^3d^^3e^^3f^^3g^^3h^^3i^^3j^^3k^^3l^^3m^^3n^^3o^^3p^^3q^^3r^^3s^^3t^^3u^^3v^^3w^^2^^^2",
+  "__^2a^^2b^^2c^^2d_^2f^^2g^^2h^^2i^^2j_^2la^2p^^2q^^2r^^2s^^2t^^2u^^2v_^3^^^3_^^3`^^3a^^3b^^3",
+  "c^^3d^^3e^^3f^^3g^^3h^^3i^^3j^^3k^^3l^^3m^^3n^^3o^^3p^^3q^^3r^^3s^^3t^^3u^^3v^^3w^^2^^^2_^^2",
+  "`^^2a^^2b^^2c^^2d^^2e^^2f^^2g^^2h^^2i^^2j^^2k^^2l^^2m^^2n^^2o^^2p^^2q^^2r^^2s^^2t^^2u^^2v^^2",
+  "w^^3^^^3_^^3`^^3a^^3b^^3c^^3d^^3e^^3f^^3g^^3h^^3i^^3j^^3k^^3l^^3m^^3n^^3o^^3p^^3q^^3r^^3s^^3",
+  "t^^3u^^3v^^3w^^2^^^2_^^2`^^2a^^2b^^2c^^2d^^2e^^2f^^2g^^2h^^2i^^2j^^2k^^2l^^2m^^2n^^2o^^2p^^2",
+  "q^^2r^^2s^^2t^^2u^^2v^^2w^^3^^^3_^^3`^^3a^^3b^^3c^^3d^^3e^^3f^^3g^^3h^^3i^^3j^^3k^^3l^^3m^^3",
+  "n^^3o^^3p^^3q^^3r^^3s^^3t^^3u^^3v^^3w^^2^^^2_^^2`^^2a^^2b^^2c^^2d^^2e^^2f^^2g^^2h^^2i^^2j^^2",
+  "k^^2l^^2m^^2n^^2o^^2p^^2q^^2r^^2s^^2t^^2u^^2v^^2w^^3^^^3_^^3`^^3a^^3b^^3c^^3d^^3e^^3f^^3g^^3",
+  "h^^3i^^3j^^3k^^3l^^3m^^3n^^3o^^3p^^3q^^3r^^3s^^3t^^3u^^3v^^3w^^2^^^2_^^2`^^2a^^2b^^2c^^2d^^2",
+  "e^^2f^^2g^^2h^^2i^^2j^^2k^^2l^^2m^^2n^^2o^^2p^^2q^^2r^^2s^^2t^^2u^^2v^^2w^^3^^^3_^^3`^^3a^^3",
+  "b^^3c^^3d^^3e^^3f^^3g^^3h^^3i^^3j^^3k^^3l^^3m^^3n^^3o^^3p^^3q^^3r^^3s^^3t^^3u^^3v^^3w^^2^^^2",
+  "_^^2`^^2a^^2b^^2c^^2d^^2e^^2f^^2g^^2h^^2i^^2j^^2k^^2l^^2m^^2n^^2o^^2p^^2q^^2r^^2s^^2t^^2u^^2",
+  "v^^2w^^3^^^3_^^3`^^3a^^3b^^3c^^3d^^3e^^3f^^3g^^3h^^3i^^3j^^3k^^3l^^3m^^3n^^3o^^3p^^3q^^3r^^3",
+  "s^^3t^^3u^^3v^^3w^^2^^^2_^^2`^^2a^^2b^^2c^^2d^^2e^^2f^^2g^^2h^^2i^^2j^^2k^^2l^^2m^^2n^^2o^^2",
+  "p^^2q^^2r^^2s^^2t^^2u^^2v^^2w^^3^^^3_^^3`^^3a^^3b^^3c^^3d^^3e^^3f^^3g^^3h^^3i^^3j^^3k^^3l^^3",
+  "m^^3n^^3o^^3p^^3q^^3r^^3s^^3t^^3u^^3v^^3w^^9n^^At`^Ln^^Lo^^Lp^^Lq^^Lr^^Ls^^Lt^^Lu^^Lv^^Lw^^L",
+  "x^^Ly^^Lz^^L{^^L|^^M]^^M^^^Oq^^M`^^Ma^^Mb^^Mc^^Md^^Me^^Mf^^8@d^^Mn^^Mo^^Mp^^Mq^^Mr^^Ms^^Mt^^",
+  "Mu^^Mv^^Mw^^Mx^^My^^Mz^^M{^^M|^^N]^^N^^^N_^^N`^^Na^^Nb^^Nc^^Nd^^Ne^^Nf^^8@_^^Or^^Nn^^Om^^Nr^",
+  "^On^^Ns^^Ln^^Lo^^Lp^^Lq^^Lr^^Ls^^Lt^^Lu^^Lv^^Lw^^Lx^^Ly^^Lz^^L{^^L|^^M]^^M^^^Oq^^M`^^Ma^^Mb^",
+  "^Mc^^Md^^Me^^Mf^^8@d^^Mn^^Mo^^Mp^^Mq^^Mr^^Ms^^Mt^^Mu^^Mv^^Mw^^Mx^^My^^Mz^^M{^^M|^^N]^^N^^^N_",
+  "^^N`^^Na^^Nb^^Nc^^Nd^^Ne^^Nf^^8@_^^Or^^Nn^^Om^^Nr^^On^^Ns^^Ln^^Lo^^Lp^^Lq^^Lr^^Ls^^Lt^^Lu^^L",
+  "v^^Lw^^Lx^^Ly^^Lz^^L{^^L|^^M]^^M^^^Oq^^M`^^Ma^^Mb^^Mc^^Md^^Me^^Mf^^8@d^^Mn^^Mo^^Mp^^Mq^^Mr^^",
+  "Ms^^Mt^^Mu^^Mv^^Mw^^Mx^^My^^Mz^^M{^^M|^^N]^^N^^^N_^^N`^^Na^^Nb^^Nc^^Nd^^Ne^^Nf^^8@_^^Or^^Nn^",
+  "^Om^^Nr^^On^^Ns^^Ln^^Lo^^Lp^^Lq^^Lr^^Ls^^Lt^^Lu^^Lv^^Lw^^Lx^^Ly^^Lz^^L{^^L|^^M]^^M^^^Oq^^M`^",
+  "^Ma^^Mb^^Mc^^Md^^Me^^Mf^^8@d^^Mn^^Mo^^Mp^^Mq^^Mr^^Ms^^Mt^^Mu^^Mv^^Mw^^Mx^^My^^Mz^^M{^^M|^^N]",
+  "^^N^^^N_^^N`^^Na^^Nb^^Nc^^Nd^^Ne^^Nf^^8@_^^Or^^Nn^^Om^^Nr^^On^^Ns^^Ln^^Lo^^Lp^^Lq^^Lr^^Ls^^L",
+  "t^^Lu^^Lv^^Lw^^Lx^^Ly^^Lz^^L{^^L|^^M]^^M^^^Oq^^M`^^Ma^^Mb^^Mc^^Md^^Me^^Mf^^8@d^^Mn^^Mo^^Mp^^",
+  "Mq^^Mr^^Ms^^Mt^^Mu^^Mv^^Mw^^Mx^^My^^Mz^^M{^^M|^^N]^^N^^^N_^^N`^^Na^^Nb^^Nc^^Nd^^Ne^^Nf^^8@_^",
+  "^Or^^Nn^^Om^^Nr^^On^^Ns^^Ny^^Nz`^1m^^1n^^1o^^1p^^1q^^1r^^1s^^1t^^1u^^1v^^1m^^1n^^1o^^1p^^1q^",
+  "^1r^^1s^^1t^^1u^^1v^^1m^^1n^^1o^^1p^^1q^^1r^^1s^^1t^^1u^^1v^^1m^^1n^^1o^^1p^^1q^^1r^^1s^^1t^",
+  "^1u^^1v^^1m^^1n^^1o^^1p^^1q^^1r^^1s^^1t^^1u^^1v21n^11m^^11n^^11o^^11p^^11q^^11r^^11s^^11t^^1",
+  "1u^^11w^^11x^^11y^^11{^^11|^^12]^^12^^^12_^^12`^^12a^^12b^^12c^^12d^^12e^^12h^^12j^^12k^^19D",
+  "f^^16v^^12s^^12u^^17f^^15l^^16l^^11m^^11n^^11o^^11p^^11q^^11r^^11s^^11t^^11u^^11w^^11x^^11{^",
+  "^11|^^12^^^12`^^12a^^12b^^12c^^12d^^12e^^12g^^12h^^14n^^12s^^12r^^12|^^15h^^19Bn^^15n3<p^1Ad",
+  "^^1Ae^^1Ai^^1Al_^1Be^^1Ao^^1Aj^^1At^^1Bg^^1B`^^1Ba^^1Bb^^1Bc^^1Ap^^1Av^^1B^^^1Ar^^1B_^^1An^^",
+  "1Aq^^1Ag^^1Ah^^1Ak^^1Am^^1As^^1Au^^1Aw^^1Ck^^1Ew^^1E^^^1Cl_^1Ae^^1Ai_^1Bd`^1Aj_^1Bg^^1B`^^1B",
+  "a^^1Bb^^1Bc^^1Ap^^1Av^^1B^^^1Ar^^1B__^1Aq^^1Ag^^1Ah^^1Ak_^1As_^1Awd^1Aib^1Aj_^1Bg_^1Ba_^1Bc^",
+  "^1Ap^^1Av_^1Ar^^1B__^1Aq`^1Ak_^1As_^1Aw_^1Ew_^1Cl_^1Ae^^1Ai_^1Bd`^1Aj^^1At^^1Bg^^1B`_^1Bb^^1",
+  "Bc^^1Ap^^1Av^^1B^^^1Ar^^1B__^1Aq^^1Ag^^1Ah^^1Ak_^1As^^1Au^^1Aw^^1Ck_^1E^_^1Ad^^1Ae^^1Ai^^1Al",
+  "^^1Bd^^1Be^^1Ao^^1Aj^^1At^^1Bg_^1Ba^^1Bb^^1Bc^^1Ap^^1Av^^1B^^^1Ar^^1B_^^1An^^1Aq^^1Ag^^1Ah^^",
+  "1Ak^^1Am^^1As^^1Au^^1Awc^1Ae^^1Ai^^1Al_^1Be^^1Ao^^1Aj^^1At^^1Bg_^1Ba^^1Bb^^1Bc^^1Ap^^1Av^^1B",
+  "^^^1Ar^^1B_^^1An^^1Aq^^1Ag^^1Ah^^1Ak^^1Am^^1As^^1Au^^1AwBb_1m1k^_1m1i^_1n1i^_1o1i^_1p1i^_1q1",
+  "i^_1r1i^_1s1i^_1t1i^_1u1i^_1v1ic`1e2^1f^`1e2_1f^`1e2`1f^`1e2a1f^`1e2b1f^`1e2c1f^`1e2d1f^`1e2",
+  "e1f^`1e2f1f^`1e2g1f^`1e2h1f^`1e2i1f^`1e2j1f^`1e2k1f^`1e2l1f^`1e2m1f^`1e2n1f^`1e2o1f^`1e2p1f^",
+  "`1e2q1f^`1e2r1f^`1e2s1f^`1e2t1f^`1e2u1f^`1e2v1f^`1e2w1f^`<0q2p<0r^^2`^^2o^_2`2a^_2t2w_^2^^^2",
+  "_^^2`^^2a^^2b^^2c^^2d^^2e^^2f^^2g^^2h^^2i^^2j^^2k^^2l^^2m^^2n^^2o^^2p^^2q^^2r^^2s^^2t^^2u^^2",
+  "v^^2w^_2e2s^_2j2s^_2p2a^_2p2p^`2m2m2s^_2t2`x_2j2`^_2j2a^_2j2o1a_2a2g3m_<3x<2h^_<5p<5p^^<5rk^",
+  "HBh^^FJt^^DNi^^<6d^^CDi^^F8w^^12?`^^F9f^^CEa^^IA]^^L9^^^I<v^^DBj^^GLi^^D<j^^I=m^^D@z^^O:_^^M",
+  "8|^^135f^^F7m^^E1v^^KHq^^HDr^^HJr^^C@]^^C@f^^142g^^G?c^^CAj^^DOp^^HHd^^13;m^^HBp^^N<^^^NCw^^",
+  "E0e^^KD]^^IHf^^IHe^^M9p^^DCo^^E=s^^14:jb`<0qIIi<0r^`<0qC@f<0r^`<0qCDi<0r^`<0qFLf<0r^`<0qL5v<",
+  "0r^`<0qHBp<0r^`<0qMFt<0r^`<0qDFz<0r^`<0qI:t<0re^GLt^^DOl2<|^1m^^1n^^1o^^1p^^1q^^1r^^1s^^1t^^",
+  "1u^^1v",
+]
+
+const UC_EXCLUDED_DATA: List[String] = [
+  "Ja]1@q]^]^]^]^]^]^]^]3z]^]_]2q]`]1`]^]^]`]7{]^]Oc]g]b]b]b]j]g]_]^]_]f]o]g]b]b]b]j]6I`]1D2^]_",
+  "]h]^]^]^]^]^]^]^]^]^]^]^]^]_]^]^]^]^]_]_]^]_]^]_]^]^]^]^]^]^]^]^]1E@m]^]^]^]^]^]^]2t]^]^]^]^",
+  "]^]",
+]
+
+const UC_FOLD_DATA: List[String] = [
+  "5r^My1g_3p3p3g_Ey3k1s^3p3n_3gHi:r^Mv2h`MvHeH^p^N`j`NbHeH^o^N`k^Mo^^Mua^Nc^^N]w^Mw^^N^a^Mr<o_",
+  "1;b1<_3@v^4M]^^4M^^^4M_^^4M`^^4Ma^^4Mb^^4Mc^^4Md^^4Me^^4Mf^^4Mg^^4Mh^^4Mi^^4Mj^^4Mk^^4Ml^^4M",
+  "m^^4Mn^^4Mo^^4Mp^^4Mq^^4Mr^^4Ms^^4Mt^^4Mu^^4Mv^^4Mw^^4Mx^^4My^^4Mz^^4M{^^4M|^^4N]^^4N^^^4N_^",
+  "^4N`^^4Na^^4Nb^^4Nc^^4Nd^^4Ne^^4Nf^^4Ng^^4Nh^^4Ni^^4Nj^^4Nk^^4Nl^^4Nm^^4Nn^^4No^^4Np^^4Nq^^4",
+  "Nr^^4Ns^^4Nt^^4Nu^^4Nv^^4Nw^^4Nx^^4Ny^^4Nz^^4N{^^4N|^^4O]^^4O^^^4O_^^4O`^^4Oa^^4Ob^^4Oc^^4Od",
+  "^^4Oe^^4Of^^4Og^^4Oh^^4Oi^^4Oj^^4Ok^^4Ol^^4Om^^4On^^4Oo^^4Op^^4Oq^^4Or`^4Om^^4On^^4Oo^^4Op^^",
+  "4Oq^^4Or24`^11o^^11q^^11{^^12^^^12_^^12_^^12g^^13`^^19Bh@k_3eIn^_3qHe^_3tHg^_3vHg^_3^E{^^7C^",
+  "`_3p3p5o_NbHp_`NbHpH]_`NbHpH^_`NbHpJ_1g_7H]Mv^_7H^Mv^_7H_Mv^_7H`Mv^_7HaMv^_7HbMv^_7HcMv^_7Hd",
+  "Mv^_7H]Mv^_7H^Mv^_7H_Mv^_7H`Mv^_7HaMv^_7HbMv^_7HcMv^_7HdMv^_7I]Mv^_7I^Mv^_7I_Mv^_7I`Mv^_7IaM",
+  "v^_7IbMv^_7IcMv^_7IdMv^_7I]Mv^_7I^Mv^_7I_Mv^_7I`Mv^_7IaMv^_7IbMv^_7IcMv^_7IdMv^_7K]Mv^_7K^Mv",
+  "^_7K_Mv^_7K`Mv^_7KaMv^_7KbMv^_7KcMv^_7KdMv^_7K]Mv^_7K^Mv^_7K_Mv^_7K`Mv^_7KaMv^_7KbMv^_7KcMv^",
+  "_7KdMv`_7KmMv^_MnMv^_MiMv__MnJ_^`MnJ_Mvb_MnMv_^Mva_7KqMv^_MtMv^_MkMv__MtJ_^`MtJ_Mvb_MtMvc`Mv",
+  "HeH]^`MvHeH^`_MvJ_^`MvHeJ_h`NbHeH]^`NbHeH^^_N^Hp__NbJ_^`NbHeJ_h_7KyMv^_NfMv^_NkMv__NfJ_^`NfJ",
+  "_Mvb_NfMv12Kq^4M]^^4M^^^4M_^^4M`^^4Ma^^4Mb^^4Mc^^4Md^^4Me^^4Mf^^4Mg^^4Mh^^4Mi^^4Mj^^4Mk^^4Ml",
+  "^^4Mm^^4Mn^^4Mo^^4Mp^^4Mq^^4Mr^^4Ms^^4Mt^^4Mu^^4Mv^^4Mw^^4Mx^^4My^^4Mz^^4M{^^4M|^^4N]^^4N^^^",
+  "4N_^^4N`^^4Na^^4Nb^^4Nc^^4Nd^^4Ne^^4Nf^^4Ng^^4Nh^^4Ni^^4Nj^^4Nk^^4Nl^^4Nm^^4Nn^^4No^^4Np^^4N",
+  "q^^4Nr^^4Ns^^4Nt^^4Nu^^4Nv^^4Nw^^4Nx^^4Ny^^4Nz^^4N{^^4N|^^4O]^^4O^^^4O_^^4O`^^4Oa^^4Ob^^4Oc^",
+  "^4Od^^4Oe^^4Of^^4Og^^4Oh^^4Oi^^4Oj^^4Ok^^4OlCJ^_3c3c^_3c3f^_3c3i^`3c3c3f^`3c3c3i^_3p3q^_3p3q",
+  "j_1;q1;s^_1;q1;b^_1;q1;h^_1;{1;s^_1;q1;j",
+]
+
+const UC_BREAK_DATA: List[String] = [
+  "]f`g]_^^`_]^^n`3n1]`1g]ia]`^]iBo3la<`ca8k1ia1k]a_^a`^a`]a1vbdmgai]`1lqa1b]a3ccad]d_bae^a``a1",
+  "b]d_]a|wa3sga2beao]av`abeag_aaaa1m_a1t^ddea1ptau]d^|a1]]e1t]a^]e^]a__e`dae`ea]a^^e`can^a|]a^",
+  "^e1w]a_]a^^e_`ac^ea^e_]ag]ah^ay]a`^a_]e1v]a__e`^ac^aa_ac]a|^ab]ai^a_]e1v]a__e`aac^a_]e_^e_]a",
+  "r^aubad]a^^e1w]a_^a_]e^`ac^ea^e_]ae_aj^a1]]a1y]a^]e^]a^^eb_ea_e`]ag]a1f]a^_e`]a1u]a__a``eb_a",
+  "a`ah^aj^a|]a^^e1w]a_]e^^a_]e^]a^^e`_aa`ah^aj^an]ej^a_^e1v^a`]a^^e_`ab_ea_e`]a^]df]ah^a|]a^^e",
+  "2e]ab]a^^e__aa]a_ced]ap^e1|]a_]e^capda3g]a_]e^eaqca2m^az]a_]a_]ab^e1pjak]e^aac^adgai1`a1j]a3",
+  "d`aa]e^bad^a_^e_^av^e_^ac_ap`an]a_]e^^ae]am]a3`2|f3]2dg2e2th=r_aMr`a1]_a1]^a1]^a2_^a_]e^cadd",
+  "ee]a^^e_gaq]a1k_a`]`^]a3s^a1a]a3t_a``ea^a__ed^e_]a^bec_a6{^a_^e_]a1w]e^]a^]e^cae]a_]a`daebec",
+  "fai]a1n1ja1mha1]`aa]e1mfag`ea_a1fear^a_]e|]e^`aa^e_ba1{]a^]e^^a__e`]a^]e^aa1rdeedae^e_^a4w_a",
+  "aiaj]e^cah]ad]a`]e^^a6e1|aBh]`^]a^]b^^`wc`q]ij]itl`3m1]a2o]it]i2xbir^i;n^ik]i5d]iwgil_i6g]i7",
+  "e^ii]ig]i1x`ibaik]i`]i`^ia]ib]i`]i_^ia]ia]ia^ig_ie]i_]ichit^ia]i_^i`]ip]i`^iqbid]i_^ib^id]i`",
+  "^ic^ij^id^ia]ic^i`]i_^is^idbid`ic]ib]i`]i`bid]i`]i_]i_]id]ia]id]ih^in]i`]ib]i_]ib_ia]ii^i1o_",
+  "ii]il]il]i;r^i>n_is^i1r]ib]i<w_a4m]a3^|aBgbac]ij]i2y^a?{]i_]iLNs`abfa1g^a2o^a8o]aa]ab]au^e_^",
+  "a_]eb]a2q^e1qlem^ayna|]a1dda1^gah]e^]ajyf1]_a`]e1m]a^^e_`aa^e_^a_^e_]a1b]a2abac^e_^a_^e_^ak]",
+  "af]a^]e1l]a1q]a__ab^ad^a`]a1g]e^^a_^ed]e^]a7j^e_]a^^e_]a^^e`]e^]a:N`sgx1mh8Jp]aG_la1]la6|]`4",
+  "|^a2oh`@j]a7`]a4saa1Dh_aa^ad`a1i_ad]a5c^aA|`a2baa:_^a2lba2iga1y`a3{]e^]a^]e1ska1u]a`^ai_a`]e",
+  "1k_e``aa^e_^aa]db]ah]d1p_a1daab]e^dau^e1k]aj^a_]e1n_e`eaf]e^]a_^dd`ab]e^]a2z_e`_a`^e_`ag]a`]",
+  "a4{]a^_e`daz^a_^e1v^a`]a^]e^]a^`ec^ea^e_]ag]ah^eacagaa2e]a^^e_bad]a`]a__a`]e_^e__a`]d^]al^a2",
+  "q_e`dae^e__a`]e^]au]a2o]a^^e_bac]e^]a^^e_]a^]e^^a_]e^^a7j]a^^e_`ac`ea^a_]e^^az^a2q_e`dae^e_]",
+  "a^]e^^a3i]a^]e^]a^^e_da3j]a^]e^]a``aa]e^aa8b_e`eaf]e^^a7t]a^aec^ea`aa]d^]e^]d^]e^]a4k_e``ac^",
+  "a_`ea]aa]ezfa1obac]e_`ai]agbac^e__a1hbdciaj]e^^a6e]a^]e^_a`]e^]a^]e6e]e^caebac]e^]a2prat]e^c",
+  "ad]e^^a_]e^^a3ybaf]a_^a`cad]d^]a2`aec^a`^e_]a^]e^]a:y^a_^eh^a_]d^]e1n^e_aae^e__aw]a56sl`m]ad",
+  "ka;6thai_e`_a2>`aa2]caAp]ga`g?e]a_1se1{`a2r]ai^aC5j^a```4C]1ja1msaAraaebacd`edagca1b`a4u_a1M",
+  "{1sa1x1na1w]al]ataacka1:|caemapcae^a`aa3f]a5^ca;{]a1{`a@]`a8_^a7r]a`]ae^ad]a>xca3qca1F]]i1e`",
+  "i3ehix^in]il^i1dfi3w^ik^im]i`fiz1ti1uvcxkiv]ir]i`eig`ijsiz5xi5{3li3o^i`_ib2oi2r_ia`iaaab7zi7",
+  "|1{i2gbidti|^iadiq]i``ic]ib^il^ia]if^ih]ic_il_ih_ib]i_]ib]id]ia]id2ri4c2bi2hdigmiq]i_bieii7d",
+  "1bi1o`i1ydiobi1kdi1c^ik`icjit1ci1p1ki1mfih5ui8ndis4ni<oOziH10]|`1]2|a3]3|`4]7la7m3@l`",
+]
+
+const UC_CONJUNCT_DATA: List[String] = [
+  "28r1a_1u]^hd_1]d_zp_rc_e]_a`_t]^l^_`]_n^_5bp_rc_e^_`a_u]^1i]_yp_rc_e^_`a_u]^l^_`]_o]_5ap_rl_",
+  "1`]^h__5z1b_1u]^Ep1g_1v]^c]_nb_g`_d]_a^_f__di_v]_1Go1p_2o]^Bk1q_2]]^5h^_e1]_1n]^^d_1{z_1e]^`",
+  "^_j__13>k__c1`_1n]^1]a_de_pa_3cl_n__f]_a^_3_g_s]^6gw_GB]]_m`_b__ay_1c]^1Fa1`_1m]^n]_`]_Avf_h",
+  "]_`]__1b_2]]^19mc_f]_`d_f^_`t_1c]^6_]_h1d_1y]^f]_i1d_1z]^13hi_k1^_1m]^",
+]
