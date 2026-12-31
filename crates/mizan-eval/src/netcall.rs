@@ -201,6 +201,8 @@ impl<'a> Interp<'a> {
             Obj::Listener(l) | Obj::TlsListener(l, _) => l.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
             Obj::Stream(s, _) => s.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
             Obj::Udp(u, _) => u.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
+            Obj::Pipe(f, _) => f.try_borrow().ok().and_then(|x| x.as_ref().map(iowait::fd)),
+            Obj::Proc(_) => None,
             Obj::FakeListener(l) => l.try_borrow().ok().and_then(|x| x.as_ref().map(|x| x.signal.fd())),
             #[cfg(unix)]
             Obj::UnixListener(l) => l.try_borrow().ok().and_then(|x| x.as_ref().map(|x| iowait::fd(&x.listener))),
@@ -342,6 +344,52 @@ impl<'a> Interp<'a> {
                 u.borrow_mut().take();
                 Value::Unit
             }
+            (Obj::Pipe(f, _), "sock_close") => {
+                self.forget_socket(o);
+                f.borrow_mut().take();
+                Value::Unit
+            }
+            (Obj::Proc(c), "proc_id") => Value::Int(c.borrow().id()),
+            (Obj::Proc(c), "proc_signal") => {
+                c.borrow().signal(int(a0));
+                Value::Unit
+            }
+            (Obj::Proc(c), "proc_finish") => {
+                c.borrow_mut().finish();
+                Value::Unit
+            }
+            (Obj::Proc(c), "proc_pipe") => {
+                let taken = c.borrow_mut().pipes.get_mut(int(a0) as usize).and_then(Option::take);
+                match taken {
+                    Some(f) => {
+                        let pipe = wrap(Obj::Pipe(RefCell::new(Some(f)), RefCell::new(Vec::new())));
+                        some(pipe)
+                    }
+                    None => none(),
+                }
+            }
+            (Obj::Proc(c), "proc_wait") => {
+                let block = matches!(a0, Value::Bool(true));
+                let mut p = Poll::new(o);
+                loop {
+                    let status = c.borrow_mut().try_wait();
+                    if let Some(n) = status {
+                        break some(Value::Int(n));
+                    }
+                    if !block || p.expired() {
+                        break none();
+                    }
+                    let watched = c.borrow_mut().watch();
+                    match watched {
+                        Ok(fd) => {
+                            if !self.io_pause("wait for a child process", fd, false, &mut p, span)? {
+                                break none();
+                            }
+                        }
+                        Err(e) => return self.panic(span, format!("cannot wait for a child process: {e}")),
+                    }
+                }
+            }
             (Obj::Stream(s, _), "sock_close") => {
                 self.forget_socket(o);
                 s.borrow_mut().take();
@@ -376,7 +424,7 @@ impl<'a> Interp<'a> {
                     Obj::Udp(u, _) => u.borrow().as_ref().and_then(|x| x.local_addr().ok()),
                     Obj::TlsListener(l, _) => l.borrow().as_ref().and_then(|x| x.local_addr().ok()),
                     Obj::Tls(c, _) => c.try_borrow().ok().and_then(|c| c.as_ref().and_then(|x| x.tcp.local_addr().ok())),
-                    Obj::Cap(_) | Obj::FakeListener(_) | Obj::FakeUdp(..) | Obj::UnixListener(_) => None,
+                    Obj::Cap(_) | Obj::FakeListener(_) | Obj::FakeUdp(..) | Obj::UnixListener(_) | Obj::Pipe(..) | Obj::Proc(_) => None,
                 };
                 if m == "sock_port" {
                     Value::Int(a.map_or(0, |x| i64::from(x.port())))
@@ -395,7 +443,7 @@ impl<'a> Interp<'a> {
                 Ok(v) => ok(v),
                 Err(e) => e,
             },
-            (Obj::Stream(..) | Obj::Tls(..), "tcp_read") => {
+            (Obj::Stream(..) | Obj::Tls(..) | Obj::Pipe(..), "tcp_read") => {
                 let n = self.count_arg(a0, span)?;
                 let mut p = Poll::new(o);
                 if Self::buffered(o) == 0 {
@@ -405,7 +453,7 @@ impl<'a> Interp<'a> {
                 }
                 ok(bytes(Self::take(o, n)))
             }
-            (Obj::Stream(..) | Obj::Tls(..), "tcp_read_exact") => {
+            (Obj::Stream(..) | Obj::Tls(..) | Obj::Pipe(..), "tcp_read_exact") => {
                 let n = self.count_arg(a0, span)?;
                 let mut p = Poll::new(o);
                 while Self::buffered(o) < n {
@@ -417,7 +465,7 @@ impl<'a> Interp<'a> {
                 }
                 ok(bytes(Self::take(o, n)))
             }
-            (Obj::Stream(..) | Obj::Tls(..), "tcp_read_line" | "tcp_read_line_max") => {
+            (Obj::Stream(..) | Obj::Tls(..) | Obj::Pipe(..), "tcp_read_line" | "tcp_read_line_max") => {
                 let max = if m == "tcp_read_line" { 65536 } else { self.count_arg(a0, span)? };
                 match self.read_line(o, max, span)? {
                     Ok(Some(l)) => ok(some(text(&l))),
@@ -425,7 +473,7 @@ impl<'a> Interp<'a> {
                     Err(e) => e,
                 }
             }
-            (Obj::Stream(..) | Obj::Tls(..), "tcp_read_rest") => {
+            (Obj::Stream(..) | Obj::Tls(..) | Obj::Pipe(..), "tcp_read_rest") => {
                 let max = self.count_arg(a0, span)?;
                 let mut p = Poll::new(o);
                 loop {
@@ -440,7 +488,7 @@ impl<'a> Interp<'a> {
                 }
                 ok(Value::Bytes(Rc::new(Self::take(o, usize::MAX))))
             }
-            (Obj::Stream(..) | Obj::Tls(..), "tcp_write" | "tcp_write_text") => {
+            (Obj::Stream(..) | Obj::Tls(..) | Obj::Pipe(..), "tcp_write" | "tcp_write_text") => {
                 let data = if m == "tcp_write" { bytes_arg(a0) } else { Rc::new(str_of(a0).as_bytes().to_vec()) };
                 match self.write_all(o, &data, span)? {
                     Ok(()) => ok(Value::Unit),
@@ -677,13 +725,13 @@ impl<'a> Interp<'a> {
 
     fn buffered(o: &NetObj) -> usize {
         match &o.obj {
-            Obj::Stream(_, b) | Obj::Tls(_, b) => b.borrow().len(),
+            Obj::Stream(_, b) | Obj::Tls(_, b) | Obj::Pipe(_, b) => b.borrow().len(),
             _ => 0,
         }
     }
 
     fn take(o: &NetObj, n: usize) -> Vec<u8> {
-        let (Obj::Stream(_, b) | Obj::Tls(_, b)) = &o.obj else { return Vec::new() };
+        let (Obj::Stream(_, b) | Obj::Tls(_, b) | Obj::Pipe(_, b)) = &o.obj else { return Vec::new() };
         let mut b = b.borrow_mut();
         if n >= b.len() {
             return std::mem::take(&mut *b);
@@ -695,6 +743,31 @@ impl<'a> Interp<'a> {
     fn fill(&mut self, o: &NetObj, p: &mut Poll, span: Span) -> Step<'a, usize> {
         if let Obj::Tls(c, buf) = &o.obj {
             return self.tls_fill(c, buf, p, span);
+        }
+        if let Obj::Pipe(f, buf) = &o.obj {
+            let mut tmp = [0u8; 8192];
+            loop {
+                if p.expired() {
+                    return Ok(Err(timed_out("read")));
+                }
+                let (r, fd) = match f.borrow_mut().as_mut() {
+                    None => return Ok(Err(closed())),
+                    Some(x) => (x.read(&mut tmp), iowait::fd(x)),
+                };
+                match r {
+                    Ok(n) => {
+                        buf.borrow_mut().extend_from_slice(&tmp[..n]);
+                        return Ok(Ok(n));
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        if !self.io_pause("read from a pipe", fd, false, p, span)? {
+                            return Ok(Err(timed_out("read")));
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(e) => return Ok(Err(io_err("read", &e))),
+                }
+            }
         }
         let Obj::Stream(s, buf) = &o.obj else { return Ok(Err(closed())) };
         let mut tmp = [0u8; 8192];
@@ -724,7 +797,7 @@ impl<'a> Interp<'a> {
 
     /// One line without its `\n` or `\r\n`; `max` bounds the line's bytes, newline included.
     fn read_line(&mut self, o: &NetObj, max: usize, span: Span) -> Step<'a, Option<Vec<u8>>> {
-        let (Obj::Stream(_, buf) | Obj::Tls(_, buf)) = &o.obj else { return Ok(Err(closed())) };
+        let (Obj::Stream(_, buf) | Obj::Tls(_, buf) | Obj::Pipe(_, buf)) = &o.obj else { return Ok(Err(closed())) };
         let mut p = Poll::new(o);
         let mut seen = 0;
         loop {
@@ -758,6 +831,31 @@ impl<'a> Interp<'a> {
     fn write_all(&mut self, o: &NetObj, data: &[u8], span: Span) -> Step<'a, ()> {
         if let Obj::Tls(c, _) = &o.obj {
             return self.tls_write(c, o, data, span);
+        }
+        if let Obj::Pipe(f, _) = &o.obj {
+            let mut p = Poll::new(o);
+            let mut at = 0;
+            while at < data.len() {
+                if p.expired() {
+                    return Ok(Err(timed_out("write")));
+                }
+                let (r, fd) = match f.borrow_mut().as_mut() {
+                    None => return Ok(Err(closed())),
+                    Some(x) => (std::io::Write::write(x, &data[at..]), iowait::fd(x)),
+                };
+                match r {
+                    Ok(0) => return Ok(Err(closed())),
+                    Ok(n) => at += n,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        if !self.io_pause("write to a pipe", fd, true, &mut p, span)? {
+                            return Ok(Err(timed_out("write")));
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                    Err(e) => return Ok(Err(io_err("write", &e))),
+                }
+            }
+            return Ok(Ok(()));
         }
         let Obj::Stream(s, _) = &o.obj else { return Ok(Err(closed())) };
         let mut p = Poll::new(o);

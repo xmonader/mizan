@@ -1,0 +1,60 @@
+// `Process.fake`: programs that only say what they are told to.
+// expect-output: git version 2.0 | Exited(code: 0)
+// expect-output: in: hello | oops | Exited(code: 3)
+// expect-output: echoed line
+// expect-output: B
+// expect-output: A
+// expect-output: fake: No such file or directory (os error 2)
+// expect-output: ProcessNotAllowed(program: "make")
+// expect-output: git version 2.0 -1
+// expect-output: [["git", "--version"], ["cat"], ["cat"], ["sort"], ["cat"], ["nothing"], ["git", "status"]]
+// expect-output: caught
+// expect-output: pipeline Exited(code: 3)
+import std.process.{Process, Command, FakeProgram, ProcessError}
+import std.io.{IoError}
+
+fn run(sys: System, process: Process) -> Result[Unit, ProcessError] {
+  let out = sys.out
+  let version = Command.new(process, program: "git").arg("--version").output()?
+  out.print_line("${version.text().trim()} | ${version.status}")
+  let cat = Command.new(process, program: "cat").stdin_text("in: hello").output()?
+  out.print_line("${cat.text()} | ${cat.error_text()} | ${cat.status}")
+  let talk = Command.new(process, program: "cat").stdin_pipe().spawn()?
+  talk.write_text("echoed line\n")?
+  talk.close_input()
+  out.print_line(talk.read_line()?.or(""))
+  let piped = Command.new(process, program: "sort").pipe(Command.new(process, program: "cat")).output()?
+  out.print_line(piped.text().trim())
+  match Command.new(process, program: "nothing").output() {
+    Ok(_) => out.print_line("ran")
+    Err(e) => out.print_line(e.message().replace("nothing", "fake"))
+  }
+  match Command.new(process.only(["git"]), program: "make").output() {
+    Ok(_) => out.print_line("ran")
+    Err(e) => out.print_line("${e}")
+  }
+  match process.run("git", ["status"]) {
+    Ok(old) => out.print_line("${old.stdout.trim()} -1")
+    Err(e) => out.print_line(e.message)
+  }
+  out.print_line("${process.calls()}")
+  Ok(())
+}
+
+fn main(sys: System) -> Unit {
+  let process = Process.fake(
+    [
+      FakeProgram(name: "git", stdout: "git version 2.0\n"),
+      FakeProgram(name: "cat", echo: true, stderr: "oops", status: 3),
+      FakeProgram(name: "sort", stdout: "B\nA\n"),
+    ],
+  )
+  match run(sys, process: process) {
+    Ok(_) => sys.out.print_line("caught")
+    Err(e) => sys.out.print_line(e.message())
+  }
+  match Command.new(process, program: "sort").pipe(Command.new(process, program: "cat")).output() {
+    Ok(out) => sys.out.print_line("pipeline ${out.status}")
+    Err(e) => sys.out.print_line(e.message())
+  }
+}

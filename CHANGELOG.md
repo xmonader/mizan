@@ -11,6 +11,9 @@ the README.
 - A resource still buffered in a channel drops when the channel's last end goes away.
 - `HttpClient.upload(net, call:, length:)` sends a streamed body with `content-length`, and
   `pkg/s3` streams files with it.
+- `std.process` has `Command` ([docs/process.md](docs/process.md)): environment, directory, input,
+  captured or line-by-line output, time and size limits, pipelines, and process groups that end with
+  the child. `process.only` narrows to named programs and `Process.fake` stands in for tests.
 - New packages: `pkg/smtp` (sending mail), `pkg/oauth` (OAuth 2 and OpenID Connect client) and
   `pkg/s3` (S3 objects with Signature V4).
 - `pkg/sqlite` refuses SQL that would open other files or load code unless `attach` is set, opens a

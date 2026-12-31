@@ -30,7 +30,7 @@ pub fn dtab(singles: &[String]) -> String {
 }
 
 /// The C runtime prepended to every generated program.
-pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("os.c"), include_str!("file.c"), include_str!("crypto.c"));
+pub const RUNTIME: &str = concat!(include_str!("runtime.c"), include_str!("unicase.inc"), include_str!("std.c"), include_str!("conc.c"), include_str!("wasm_tasks.c"), include_str!("net.c"), include_str!("tls.c"), include_str!("os.c"), include_str!("file.c"), include_str!("proc.c"), include_str!("crypto.c"));
 
 /// Built-in methods the runtime implements (`mz_b_<name>`).
 pub const BUILTINS: &[&str] = &[
@@ -63,7 +63,7 @@ pub const BUILTINS: &[&str] = &[
     "crypto_crc32", "crypto_ct_eq",
     // OS capabilities (os.c)
     "clock_now", "clock_ticks", "clock_sleep", "clock_yield", "clock_advance", "rng_next", "rng_next_u64", "in_take",
-    "env_get", "env_vars", "process_run", "process_exit", "signals_watch", "signals_requested", "signals_wait", "signals_raise", "fs_read_text", "fs_read_bytes", "fs_exists",
+    "env_get", "env_vars", "process_run", "process_exit", "process_only", "process_calls", "process_allows", "process_start", "process_fake", "proc_pipe", "proc_wait", "proc_signal", "proc_finish", "proc_id", "signals_watch", "signals_requested", "signals_wait", "signals_raise", "fs_read_text", "fs_read_bytes", "fs_exists",
     "fs_list_dir", "fs_metadata", "fs_under", "fs_write_text", "fs_append_text", "fs_create_dir_all", "fs_remove_file",
     "fs_rename", "fs_write_bytes", "fs_append_bytes",
     "fs_create_dir", "fs_remove_dir", "fs_remove_dir_all", "fs_modified", "fs_permissions", "fs_set_permissions", "fs_real_path",
@@ -130,6 +130,7 @@ pub fn os_capability(m: &str) -> Option<&'static str> {
         ("fs_", "the `Fs` operations beyond `FsRead.read_text`"),
         ("file_", "open files (`std.file`)"),
         ("process_", "the `Process` capability"),
+        ("proc_", "the `Process` capability"),
         ("signals_", "the `Signals` capability"),
     ]
     .iter()
@@ -178,7 +179,7 @@ pub fn wasm_net_builtin(m: &str) -> bool {
     ["net_", "sock_", "tcp_", "tcpl_", "udp_", "tls_", "tlsl_"].iter().any(|p| m.starts_with(p))
 }
 /// Static functions of built-in types the runtime implements (`mz_s_<name>`).
-pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "clock_fake", "rng_seeded", "env_fake", "fs_fake", "signals_fake", "net_fake",
+pub const STATIC_BUILTINS: &[&str] = &["parse_float", "parse_bool", "from_codes", "set_empty", "set_from", "map_from", "ptr_null", "clock_fake", "rng_seeded", "env_fake", "process_fake", "fs_fake", "signals_fake", "net_fake",
     "secure_fake", "bytes_empty", "bytes_from_list", "bytes_from_text", "bytes_zeros"];
 pub const BUILTINS_MUT: &[&str] = &["push", "pop", "remove", "insert", "list_insert", "list_remove", "list_sort", "list_sort_by",
     "list_reverse", "list_append", "map_update", "set_insert", "set_remove",

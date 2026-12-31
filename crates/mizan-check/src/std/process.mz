@@ -1,13 +1,526 @@
-// std.process: the result of `Process.run`.
+// std.process: running other programs without a shell (docs/process.md).
 //
 // ```
-// import std.process.{ProcessOutput}
-// fn succeeded(out: ProcessOutput) -> Bool = out.status == 0
+// import std.process.{Process, FakeProgram, Command, ProcessError}
+// let process = Process.fake([FakeProgram(name: "git", stdout: "git version 2.0\n")])
+// match Command.new(process, program: "git").arg("--version").output() {
+//   Ok(out) => { assert out.status.success() and out.text().starts_with("git") }
+//   Err(_) => { assert false }
+// }
+// assert process.calls() == [["git", "--version"]]
 // ```
 module std.process
 
+import std.path.{Path}
+import std.net.{NetError}
+
+// What `Process.run` gives. A program ended by a signal has status -1.
 pub record ProcessOutput {
   status: Int
   stdout: String
   stderr: String
+}
+
+// How a program ended.
+pub enum ExitStatus {
+  Exited(code: Int)
+  Signaled(signal: Int)
+}
+
+impl ExitStatus {
+  // Whether the program ended by itself with status 0.
+  pub fn success(self) -> Bool = self == Exited(code: 0)
+
+  // The exit status, or `None` for a program ended by a signal.
+  pub fn code(self) -> Option[Int] = match self {
+    Exited(code: code) => Some(code)
+    Signaled(signal: _) => None
+  }
+}
+
+// Why a program could not be run to its end.
+pub enum ProcessError {
+  ProcessNotAllowed(program: String)
+  ProcessSpawn(program: String, message: String)
+  ProcessTimeout(program: String)
+  ProcessTooMuchOutput(program: String, limit: Int)
+  ProcessIo(program: String, message: String)
+}
+
+impl ProcessError {
+  // The program and what went wrong with it.
+  pub fn message(self) -> String = match self {
+    ProcessNotAllowed(program: p) => "${p}: this Process does not allow it"
+    ProcessSpawn(program: p, message: m) => m
+    ProcessTimeout(program: p) => "${p}: timed out"
+    ProcessTooMuchOutput(program: p, limit: n) => "${p}: wrote more than ${n} bytes"
+    ProcessIo(program: p, message: m) => "${p}: ${m}"
+  }
+}
+
+// Where the output of a program goes. `Merge` is for the error output only: it goes where the
+// standard output goes, in the order written.
+pub enum Stdio {
+  Capture
+  Inherit
+  Discard
+  Merge
+}
+
+// What a program reads as its standard input.
+pub enum Input {
+  InputEmpty
+  InputBytes(data: Bytes)
+  InputInherit
+  InputPipe
+}
+
+// What a `Process.fake` does when the program `name` is started: it writes `stdout` and
+// `stderr` and ends with `status`. With `echo` it first copies its input to its output.
+pub record FakeProgram {
+  name: String
+  status: Int = 0
+  stdout: String = ""
+  stderr: String = ""
+  echo: Bool = false
+}
+
+// What the runtime reads to start one program.
+record ProcessSpec {
+  program: String
+  args: List[String]
+  dir: String
+  clear: Bool
+  set: List[(String, String)]
+  unset: List[String]
+  stdin: Int
+  data: Bytes
+  stdout: Int
+  stderr: Int
+  group: Bool
+}
+
+// A program to run: made with `new`, changed by the methods below, each of which gives a new
+// `Command`, and started by `spawn`, `output` or `status`.
+pub record Command {
+  process: Process
+  program: String
+  arguments: List[String]
+  folder: String
+  cleared: Bool
+  variables: List[(String, String)]
+  removed: List[String]
+  input: Input
+  out: Option[Stdio]
+  err: Option[Stdio]
+  most: Int
+  time: Option[Duration]
+  grouped: Bool
+  before: List[Command]
+}
+
+impl Command {
+  // `program`, looked for in `PATH` when it has no `/`, with no arguments.
+  pub fn new(process: Process, program: String) -> Command = Command(
+    process: process,
+    program: program,
+    arguments: [],
+    folder: "",
+    cleared: false,
+    variables: [],
+    removed: [],
+    input: InputEmpty,
+    out: None,
+    err: None,
+    most: 67108864,
+    time: None,
+    grouped: true,
+    before: [],
+  )
+
+  // With one more argument. Arguments are passed as they are: there is no shell.
+  pub fn arg(self, value: String) -> Command {
+    var all = self.arguments
+    all.push(value)
+    self with { arguments: all }
+  }
+
+  // With more arguments.
+  pub fn args(self, values: List[String]) -> Command {
+    var all = self.arguments
+    for value in values {
+      all.push(value)
+    }
+    self with { arguments: all }
+  }
+
+  // Run in the directory `path` instead of this program's.
+  pub fn dir(self, path: Path) -> Command = self with { folder: "${path}" }
+
+  // With the environment variable `name` set to `value`.
+  pub fn env(self, name: String, value: String) -> Command {
+    var all = self.variables
+    all.push((name, value))
+    self with { variables: all }
+  }
+
+  // Without the environment variable `name`.
+  pub fn env_remove(self, name: String) -> Command {
+    var all = self.removed
+    all.push(name)
+    var kept: List[(String, String)] = []
+    for (n, value) in self.variables {
+      if n != name { kept.push((n, value)) }
+    }
+    self with { removed: all, variables: kept }
+  }
+
+  // With none of this program's environment, only what `env` sets.
+  pub fn env_clear(self) -> Command = self with { cleared: true }
+
+  // Reads `text` as its input.
+  pub fn stdin_text(self, text: String) -> Command = self with {
+    input: InputBytes(data: Bytes.from_text(text)),
+  }
+
+  // Reads `data` as its input.
+  pub fn stdin_bytes(self, data: Bytes) -> Command = self with { input: InputBytes(data: data) }
+
+  // Reads what this program's standard input has. It then stays in this program's process
+  // group, so that it may read from a terminal.
+  pub fn stdin_inherit(self) -> Command = self with { input: InputInherit, grouped: false }
+
+  // Reads what is written with `Child.write` until `Child.close_input`.
+  pub fn stdin_pipe(self) -> Command = self with { input: InputPipe }
+
+  // Where the standard output goes. Without this `output` and `spawn` capture it and `status`
+  // inherits it.
+  pub fn stdout(self, to: Stdio) -> Command = self with { out: Some(to) }
+
+  // Where the error output goes. Without this `output` captures it and `spawn` and `status`
+  // inherit it.
+  pub fn stderr(self, to: Stdio) -> Command = self with { err: Some(to) }
+
+  // The most bytes that `output` keeps of each of the two outputs (64 MiB without this), and
+  // the longest line of `Child.read_line`.
+  pub fn limit(self, bytes: Int) -> Command = self with { most: bytes }
+
+  // Kills the program, and what it has started, when it has not ended after `after`.
+  pub fn timeout(self, after: Duration) -> Command = self with { time: Some(after) }
+
+  // Stays in this program's process group: a Ctrl-C at the terminal reaches it, and killing it
+  // does not reach what it started. Without this it has a group of its own.
+  pub fn foreground(self) -> Command = self with { grouped: false }
+
+  // The pipeline `self | next`: the output of this one is the input of `next`. Limits, the time
+  // limit and where the output goes are those of the last one.
+  pub fn pipe(self, next: Command) -> Command {
+    var all = self.before
+    all.push(self with { before: [] })
+    for stage in next.before {
+      all.push(stage)
+    }
+    next with { before: all }
+  }
+
+  // Starts the program and goes on while it runs.
+  pub fn spawn(self) -> Result[Child, ProcessError] = self.start(Capture, errors: Inherit)
+
+  // Runs the program to its end and keeps what it writes.
+  pub fn output(self) -> Result[Output, ProcessError] {
+    let child = self.start(Capture, errors: Capture)?
+    child.output()
+  }
+
+  // Runs the program to its end. It writes where this program writes.
+  pub fn status(self) -> Result[ExitStatus, ProcessError] {
+    let child = self.start(Inherit, errors: Inherit)?
+    child.wait()
+  }
+
+  fn start(self, output: Stdio, errors: Stdio) -> Result[Child, ProcessError] {
+    var stages = self.before
+    stages.push(self with { before: [] })
+    var handles: List[ProcHandle] = []
+    var previous: List[ProcHandle] = []
+    for i in 0..<stages.len() {
+      let stage = stages[i]
+      var changed = stage.removed
+      for (name, _) in stage.variables {
+        changed.push(name)
+      }
+      // Clearing the environment changes where programs are looked for.
+      if stage.cleared { changed.push("PATH") }
+      if not self.process.allows(stage.program, stage.folder, changed) {
+        return Err(ProcessNotAllowed(program: stage.program))
+      }
+      let last = i == stages.len() - 1
+      let out = if last { stage.out.or(output) } else { Capture }
+      let spec = ProcessSpec(
+        program: stage.program,
+        args: stage.arguments,
+        dir: stage.folder,
+        clear: stage.cleared,
+        set: stage.variables,
+        unset: stage.removed,
+        stdin: match stage.input {
+          InputEmpty => 0
+          InputInherit => 1
+          InputPipe => 2
+          InputBytes(data: _) => 4
+        },
+        data: match stage.input {
+          InputBytes(data: data) => data
+          _ => Bytes.empty()
+        },
+        stdout: pr_code(out),
+        stderr: pr_code(stage.err.or(errors)),
+        group: stage.grouped,
+      )
+      match self.process.start(spec, previous) {
+        Ok(handle) => {
+          handles.push(handle)
+          previous = [handle]
+        }
+        Err(e) => return Err(ProcessSpawn(program: stage.program, message: e.message))
+      }
+    }
+    var error_pipes: List[PipeStream] = []
+    for handle in handles {
+      match handle.pipe(2) {
+        Some(p) => error_pipes.push(p)
+        None => {}
+      }
+    }
+    let child = Child(
+      program: self.program,
+      handles: handles,
+      input: handles[0].pipe(0),
+      output: handles[handles.len() - 1].pipe(1),
+      errors: error_pipes,
+      most: self.most,
+    )
+    match self.time {
+      Some(after) => {
+        for handle in child.handles {
+          handle.set_deadline(after)
+        }
+        match child.input {
+          Some(p) => p.set_deadline(after)
+          None => {}
+        }
+        match child.output {
+          Some(p) => p.set_deadline(after)
+          None => {}
+        }
+        for p in child.errors {
+          p.set_deadline(after)
+        }
+      }
+      None => {}
+    }
+    Ok(child)
+  }
+}
+
+fn pr_code(to: Stdio) -> Int = match to {
+  Discard => 0
+  Inherit => 1
+  Capture => 2
+  Merge => 3
+}
+
+// What a program wrote, and how it ended.
+pub record Output {
+  status: ExitStatus
+  stdout: Bytes
+  stderr: Bytes
+}
+
+impl Output {
+  // The standard output as text, with U+FFFD for what is not UTF-8.
+  pub fn text(self) -> String = self.stdout.to_text_lossy()
+
+  // The error output as text, with U+FFFD for what is not UTF-8.
+  pub fn error_text(self) -> String = self.stderr.to_text_lossy()
+}
+
+// A running program. When its owner goes away, also through a panic or a cancelled scope, the
+// program is killed, with what it has started unless it is `foreground`, and waited for.
+pub resource record Child {
+  program: String
+  handles: List[ProcHandle]
+  input: Option[PipeStream]
+  output: Option[PipeStream]
+  errors: List[PipeStream]
+  most: Int
+  drop {
+    for handle in handles {
+      handle.finish()
+    }
+  }
+}
+
+impl Child {
+  // The process identifier of the program (of the last one of a pipeline); 0 for a fake.
+  pub fn pid(self) -> Int = self.handles[self.handles.len() - 1].id()
+
+  // All of `data` to its input (`stdin_pipe`).
+  pub fn write(self, data: Bytes) -> Result[Unit, ProcessError] = match self.input {
+    Some(p) => match p.write(data) {
+      Ok(_) => Ok(())
+      Err(e) => Err(pr_error(self.program, error: e))
+    }
+    None => Err(ProcessIo(program: self.program, message: "its input is not a pipe"))
+  }
+
+  // All of `text` to its input.
+  pub fn write_text(self, text: String) -> Result[Unit, ProcessError] = self.write(
+    Bytes.from_text(text),
+  )
+
+  // Ends its input: the program sees the end of the file.
+  pub fn close_input(self) -> Unit {
+    match self.input {
+      Some(p) => p.close()
+      None => {}
+    }
+  }
+
+  // The next line of its output as it is written, without the line end; `None` at the end.
+  pub fn read_line(self) -> Result[Option[String], ProcessError] = match self.output {
+    Some(p) => match p.read_line_max(self.most.max(1)) {
+      Ok(line) => Ok(line)
+      Err(e) => Err(pr_error(self.program, error: e))
+    }
+    None => Ok(None)
+  }
+
+  // The next line of its captured error output.
+  pub fn read_error_line(self) -> Result[Option[String], ProcessError] {
+    if self.errors.is_empty() { return Ok(None) }
+    match self.errors[self.errors.len() - 1].read_line_max(self.most.max(1)) {
+      Ok(line) => Ok(line)
+      Err(e) => Err(pr_error(self.program, error: e))
+    }
+  }
+
+  // Up to `count` bytes of its output, at least one; none at the end.
+  pub fn read(self, count: Int) -> Result[Bytes, ProcessError] = match self.output {
+    Some(p) => match p.read(count) {
+      Ok(data) => Ok(data)
+      Err(e) => Err(pr_error(self.program, error: e))
+    }
+    None => Ok(Bytes.empty())
+  }
+
+  // Sends a signal by its number to the program, and to its process group when it has one.
+  // Nothing happens to a program that has been waited for.
+  pub fn signal(self, number: Int) -> Unit {
+    for handle in self.handles {
+      handle.signal(number)
+    }
+  }
+
+  // Asks the program to end (SIGTERM).
+  pub fn terminate(self) -> Unit {
+    self.signal(15)
+  }
+
+  // Ends the program at once (SIGKILL).
+  pub fn kill(self) -> Unit {
+    self.signal(9)
+  }
+
+  // How the program ended, or `None` while it runs.
+  pub fn try_wait(self) -> Option[ExitStatus] {
+    var status = Exited(code: 0)
+    for handle in self.handles {
+      match handle.wait(false) {
+        Some(n) => if n != 0 { status = pr_status(n) }
+        None => return None
+      }
+    }
+    Some(status)
+  }
+
+  // Ends its input and waits for the program to end. The status of a pipeline is that of the
+  // last of its programs that failed.
+  pub fn wait(self) -> Result[ExitStatus, ProcessError] {
+    self.close_input()
+    var status = Exited(code: 0)
+    for handle in self.handles {
+      match handle.wait(true) {
+        Some(n) => if n != 0 { status = pr_status(n) }
+        None => {
+          self.kill()
+          return Err(ProcessTimeout(program: self.program))
+        }
+      }
+    }
+    Ok(status)
+  }
+
+  // Ends its input, reads both outputs together until they end, and waits.
+  pub fn output(self) -> Result[Output, ProcessError] {
+    self.close_input()
+    var pipes = self.errors
+    match self.output {
+      Some(p) => pipes.push(p)
+      None => {}
+    }
+    let (program, handles, most) = (self.program, self.handles, self.most)
+    let read = scope(deadline: none) { s =>
+      var tasks: List[Task[Result[Bytes, ProcessError]]] = []
+      for p in pipes {
+        tasks.push(s.spawn(fn() => pr_collect(program, handles: handles, pipe: p, most: most)))
+      }
+      var all: List[Result[Bytes, ProcessError]] = []
+      for task in tasks {
+        all.push(task.join())
+      }
+      all
+    }
+    var stdout = Bytes.empty()
+    var stderr = Bytes.empty()
+    for i in 0..<read.len() {
+      let data = read[i]?
+      if i < self.errors.len() { stderr.append(data) } else { stdout = data }
+    }
+    Ok(Output(status: self.wait()?, stdout: stdout, stderr: stderr))
+  }
+}
+
+fn pr_kill(handles: List[ProcHandle]) -> Unit {
+  for handle in handles {
+    handle.signal(9)
+  }
+}
+
+fn pr_collect(program: String, handles: List[ProcHandle], pipe: PipeStream, most: Int) -> Result[Bytes, ProcessError] {
+  var all = Bytes.empty()
+  while true {
+    match pipe.read(65536) {
+      Ok(data) => {
+        if data.is_empty() { break }
+        if all.len() + data.len() > most {
+          pr_kill(handles)
+          return Err(ProcessTooMuchOutput(program: program, limit: most))
+        }
+        all.append(data)
+      }
+      Err(e) => {
+        pr_kill(handles)
+        return Err(pr_error(program, error: e))
+      }
+    }
+  }
+  Ok(all)
+}
+
+fn pr_status(n: Int) -> ExitStatus = if n < 0 { Signaled(signal: -n) } else { Exited(code: n) }
+
+fn pr_error(program: String, error: NetError) -> ProcessError = match error {
+  NetTimeout(op: _) => ProcessTimeout(program: program)
+  _ => ProcessIo(program: program, message: "${error}")
 }

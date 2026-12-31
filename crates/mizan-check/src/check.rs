@@ -71,10 +71,10 @@ const BUILTIN_TYPES: &[&str] = &[
     "Int", "Float64", "Bool", "String", "Unit", "Duration", "Range", "List", "Map", "Option", "Result", "Task", "Bytes",
     "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64",
     "System", "Out", "In", "Fs", "FsRead", "Args", "Scope", "Sender", "Receiver", "Foreign", "Ptr",
-    "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle",
+    "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle", "ProcHandle", "PipeStream",
 ];
-const OPAQUE: &[&str] = &["Signals", "Clock", "Rng", "SecureRandom", "Env", "Process", "System", "Out", "In", "Fs", "FsRead", "Args", "Scope", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle"];
-const CAPS: &[&str] = &["Signals", "Clock", "Rng", "SecureRandom", "Env", "Process", "System", "Out", "In", "Fs", "FsRead", "Scope", "Sender", "Receiver", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle"];
+const OPAQUE: &[&str] = &["Signals", "Clock", "Rng", "SecureRandom", "Env", "Process", "System", "Out", "In", "Fs", "FsRead", "Args", "Scope", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle", "ProcHandle", "PipeStream"];
+const CAPS: &[&str] = &["Signals", "Clock", "Rng", "SecureRandom", "Env", "Process", "System", "Out", "In", "Fs", "FsRead", "Scope", "Sender", "Receiver", "Foreign", "Net", "TcpListener", "TcpStream", "UdpSocket", "TlsStream", "TlsListener", "FileHandle", "ProcHandle", "PipeStream"];
 const RESERVED_VARIANTS: &[&str] = &["Some", "None", "Ok", "Err"];
 
 struct Local {
@@ -127,6 +127,7 @@ pub(crate) struct Ck<'a> {
     crypto_file: Option<u16>,
     /// The file of std.file, the only one that can name the built-ins behind `File`.
     file_file: Option<u16>,
+    process_file: Option<u16>,
     /// The source file of the built-ins written in Mizan.
     core_file: Option<u16>,
     /// The files of `@trusted` modules, the only ones that may copy from a raw pointer.
@@ -209,6 +210,11 @@ pub(crate) fn run(modules: &[Module], user_modules: HashSet<String>) -> (CheckOu
         file_file: modules
             .iter()
             .find(|m| m.name.as_ref().is_some_and(|n| n[..] == ["std", "file"]))
+            .and_then(|m| m.items.first())
+            .map(|it| it.span.file),
+        process_file: modules
+            .iter()
+            .find(|m| m.name.as_ref().is_some_and(|n| n[..] == ["std", "process"]))
             .and_then(|m| m.items.first())
             .map(|it| it.span.file),
         crypto_file: modules
@@ -3807,7 +3813,7 @@ impl<'a> Ck<'a> {
         use Ty::*;
         // `builtins.txt` lists every method; the primitives of the library's own modules are
         // not part of it.
-        let internal = [self.core_file, self.crypto_file, self.file_file].contains(&Some(e.span.file));
+        let internal = [self.core_file, self.crypto_file, self.file_file, self.process_file].contains(&Some(e.span.file));
         if !internal && !crate::builtins::has_method(rt, name) {
             return None;
         }

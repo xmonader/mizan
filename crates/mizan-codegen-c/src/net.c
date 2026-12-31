@@ -63,6 +63,7 @@ static void mz_net_show(MzSB *b, V v) { (void)v; sb_puts(b, "<net>"); }
 #include <strings.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <signal.h>
 #include <unistd.h>
 #define MZ_NET 1
 #ifndef MSG_NOSIGNAL
@@ -71,7 +72,7 @@ static void mz_net_show(MzSB *b, V v) { (void)v; sb_puts(b, "<net>"); }
 #endif
 
 enum { MZ_FAKE_TCP, MZ_FAKE_UDP, MZ_FAKE_UNIX };
-enum { NK_CAP, NK_LISTEN, NK_STREAM, NK_UDP, NK_TLSLISTEN, NK_TLS };
+enum { NK_CAP, NK_LISTEN, NK_STREAM, NK_UDP, NK_TLSLISTEN, NK_TLS, NK_PIPE, NK_PROC };
 /* `Net.fake()`: the network is its listeners and UDP sockets, and a connection is a connected
  * pair of sockets, so that everything done with a stream works as on the real network. A
  * listener waits on one end of another pair, through which `connect` sends it the server's end;
@@ -113,6 +114,7 @@ typedef struct MzNet {
     char unix_sock;     /* a Unix domain socket, or a fake one: port 0 */
     char *file;         /* what a listening one removes when it closes */
     char *root;         /* a `Net` of `under` */
+    struct MzProc *proc; /* a child process (proc.c); `fd` is ready once it has ended */
 } MzNet;
 #define NET(v) ((MzNet *)(v).u.o)
 /* Another task may close the socket while one uses it. */
@@ -130,6 +132,7 @@ static inline void mz_fd_release(MzNet *n) { (void)n; }
 #define MZ_ON_FD(n, fd, result, call) do { mz_fd_hold(n); (fd) = mz_fd(n); (result) = (call); int e_ = errno; mz_fd_release(n); errno = e_; } while (0)
 static int64_t mz_net_next = 1; /* atomic: tasks of the parallel schedule open sockets */
 static void mz_tls_free(MzNet *n);
+static void mz_proc_free(MzNet *n);
 static int mz_tls_close_blocked(MzNet *n);
 
 static MzNet *mz_net_new(int kind, int fd) {
@@ -176,6 +179,7 @@ static void mz_net_close(MzNet *n) {
 static void mz_net_free(V v) {
     MzNet *n = NET(v);
     mz_net_close(n);
+    mz_proc_free(n);
     free(n->phost); free(n->buf); free(n->faddr[0]); free(n->faddr[1]); free(n->root); free(n);
 }
 static void mz_net_describe(MzSB *b, MzNet *n) {
@@ -194,6 +198,8 @@ static void mz_net_show(MzSB *b, V v) {
     case NK_STREAM: sb_puts(b, "<tcp stream #"); break;
     case NK_UDP: sb_puts(b, "<udp socket #"); break;
     case NK_TLSLISTEN: sb_puts(b, "<tls listener #"); break;
+    case NK_PIPE: sb_puts(b, "<pipe #"); break;
+    case NK_PROC: sb_puts(b, "<process #"); break;
     default: sb_puts(b, "<tls stream #"); break;
     }
     sb_i64(b, n->id); sb_ch(b, '>');
@@ -734,11 +740,11 @@ static int64_t mz_fill(MzNet *n, MzPoll *p, const char *site, V *out) {
         if (mz_past(p)) { *out = mz_net_timeout("read"); return -1; }
         int fd;
         ssize_t k;
-        MZ_ON_FD(n, fd, k, recv(fd, tmp, sizeof tmp, 0));
+        MZ_ON_FD(n, fd, k, n->kind == NK_PIPE ? read(fd, tmp, sizeof tmp) : recv(fd, tmp, sizeof tmp, 0));
         if (k >= 0) { mz_buf_add(n, tmp, k); return k; }
         if (fd < 0) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if (!mz_io_pause("read from a TCP stream", &n->fd, fd, POLLIN, p, site)) { *out = mz_net_timeout("read"); return -1; }
+            if (!mz_io_pause(n->kind == NK_PIPE ? "read from a pipe" : "read from a TCP stream", &n->fd, fd, POLLIN, p, site)) { *out = mz_net_timeout("read"); return -1; }
             continue;
         }
         if (errno == EINTR) continue;
@@ -751,6 +757,26 @@ static int64_t mz_fill(MzNet *n, MzPoll *p, const char *site, V *out) {
     return -1;
 #endif
 }
+#ifdef MZ_NET
+/* `write` that fails when the reader is gone, instead of ending the program with SIGPIPE. */
+static ssize_t mz_pipe_write(int fd, const char *data, size_t len) {
+    sigset_t pipe, old;
+    sigemptyset(&pipe); sigaddset(&pipe, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &pipe, &old);
+    ssize_t k = write(fd, data, len);
+    if (k < 0 && errno == EPIPE) {
+        sigset_t pending;
+        int sig;
+        sigpending(&pending);
+        if (sigismember(&pending, SIGPIPE)) sigwait(&pipe, &sig);
+        errno = EPIPE;
+    }
+    int e = errno;
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    errno = e;
+    return k;
+}
+#endif
 static int mz_write_all(MzNet *n, const char *data, int64_t len, const char *site, V *out) {
     if (n->kind == NK_TLS) return mz_tls_write(n, data, len, site, out);
 #ifdef MZ_NET
@@ -761,12 +787,12 @@ static int mz_write_all(MzNet *n, const char *data, int64_t len, const char *sit
         if (mz_past(&p)) { *out = mz_net_timeout("write"); return -1; }
         int fd;
         ssize_t k;
-        MZ_ON_FD(n, fd, k, send(fd, data + at, (size_t)(len - at), MSG_NOSIGNAL));
+        MZ_ON_FD(n, fd, k, n->kind == NK_PIPE ? mz_pipe_write(fd, data + at, (size_t)(len - at)) : send(fd, data + at, (size_t)(len - at), MSG_NOSIGNAL));
         if (k < 0 && fd < 0) continue;
         if (k == 0) { *out = mz_net_closed(); return -1; }
         if (k > 0) { at += k; continue; }
         if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if (!mz_io_pause("write to a TCP stream", &n->fd, fd, POLLOUT, &p, site)) { *out = mz_net_timeout("write"); return -1; }
+            if (!mz_io_pause(n->kind == NK_PIPE ? "write to a pipe" : "write to a TCP stream", &n->fd, fd, POLLOUT, &p, site)) { *out = mz_net_timeout("write"); return -1; }
             continue;
         }
         if (errno == EINTR) continue;

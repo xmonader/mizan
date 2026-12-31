@@ -1,0 +1,123 @@
+// `Command`: arguments, directory, environment, input, output, pipelines and how a program ends.
+// expect-output: hello world 0 true
+// expect-output: [a b] ['c'] $HOME
+// expect-output: / yes []
+// expect-output: from text | 3 bytes
+// expect-output: out err Some(3) false
+// expect-output: both: one two three
+// expect-output: signal Signaled(signal: 9)
+// expect-output: line 1
+// expect-output: line 2
+// expect-output: echo ping
+// expect-output: echo pong
+// expect-output: ended Exited(code: 0)
+// expect-output: 588895 588895
+// expect-output: pipeline 3 Exited(code: 0)
+// expect-output: pipeline fails Exited(code: 2)
+// expect-output: timed out true
+// expect-output: sh: wrote more than 100 bytes
+// expect-output: no such program true
+// expect-output: sh: this Process does not allow it
+// expect-output: allowed ok
+// expect-output: true: this Process does not allow it
+// expect-output: discarded 0 0
+// expect-output: terminated Signaled(signal: 15)
+import std.process.{Process, Command, Stdio, ProcessError, ExitStatus}
+
+fn sh(process: Process, script: String) -> Command = Command.new(process, program: "sh").args(
+  ["-c", script],
+)
+
+fn run(sys: System, process: Process) -> Result[Unit, ProcessError] {
+  let out = sys.out
+  let hello = Command.new(process, program: "echo").arg("hello").arg("world").output()?
+  out.print_line("${hello.text().trim()} ${hello.status.code().or(-1)} ${hello.status.success()}")
+  let raw = Command.new(process, program: "printf").args(["[%s] [%s] %s", "a b", "'c'", "\$HOME"]).output()?
+  out.print_line(raw.text())
+  let placed = sh(process, script: "pwd; echo \$MZ_A; echo [\$HOME]").dir(Path.from("/")).env(
+    "MZ_A",
+    value: "no",
+  ).env(
+    "MZ_A",
+    value: "yes",
+  ).env_clear().output()?
+  out.print_line(placed.text().trim().replace("\n", " "))
+  let text = Command.new(process, program: "cat").stdin_text("from text").output()?
+  let count = Command.new(process, program: "wc").arg("-c").stdin_bytes(Bytes.from_text("abc")).output()?
+  out.print_line("${text.text()} | ${count.text().trim()} bytes")
+  let failed = sh(process, script: "echo out; echo err >&2; exit 3").output()?
+  out.print_line(
+    "${failed.text().trim()} ${failed.error_text().trim()} ${failed.status.code()} ${failed.status.success()}",
+  )
+  let merged = sh(process, script: "echo one; echo two >&2; echo three").stderr(Merge).output()?
+  out.print_line("both: ${merged.text().trim().replace("\n", " ")}")
+  let killed = sh(process, script: "kill -9 \$\$").status()?
+  out.print_line("signal ${killed}")
+  // Line by line while the program runs, and writing to it.
+  let lines = sh(process, script: "echo line 1; echo line 2").spawn()?
+  while true {
+    match lines.read_line()? {
+      Some(line) => out.print_line(line)
+      None => break
+    }
+  }
+  let talk = sh(process, script: "while read x; do echo echo \$x; done").stdin_pipe().spawn()?
+  for word in ["ping", "pong"] {
+    talk.write_text("${word}\n")?
+    out.print_line(talk.read_line()?.or("nothing"))
+  }
+  out.print_line("ended ${talk.wait()?}")
+  // More than the pipes hold, both ways and on both outputs at once.
+  var numbers: List[String] = []
+  for i in 1..=100000 {
+    numbers.push("${i}")
+  }
+  let big = sh(process, script: "tee /dev/stderr").stdin_text(numbers.join("\n") + "\n").output()?
+  out.print_line("${big.stdout.len()} ${big.stderr.len()}")
+  let piped = Command.new(process, program: "printf").arg("b\\na\\nc\\n").pipe(
+    Command.new(process, program: "sort"),
+  ).pipe(
+    Command.new(process, program: "wc").arg("-l"),
+  ).output()?
+  out.print_line("pipeline ${piped.text().trim()} ${piped.status}")
+  let broken = sh(process, script: "exit 2").pipe(Command.new(process, program: "cat")).output()?
+  out.print_line("pipeline fails ${broken.status}")
+  // The shell's child holds the pipes too: the time limit ends both.
+  match sh(process, script: "sleep 30; echo late").timeout(100.millis).output() {
+    Ok(_) => out.print_line("finished")
+    Err(e) => out.print_line("timed out ${e == ProcessTimeout(program: "sh")}")
+  }
+  match sh(process, script: "yes").limit(100).output() {
+    Ok(_) => out.print_line("finished")
+    Err(e) => out.print_line(e.message())
+  }
+  match Command.new(process, program: "mizan-no-such-program").output() {
+    Ok(_) => out.print_line("found")
+    Err(e) => out.print_line(
+      "no such program ${e.message().starts_with("mizan-no-such-program: ")}",
+    )
+  }
+  let few = process.only(["echo"])
+  match sh(few, script: "true").output() {
+    Ok(_) => out.print_line("ran")
+    Err(e) => out.print_line(e.message())
+  }
+  out.print_line("allowed ${Command.new(few, program: "echo").arg("ok").output()?.text().trim()}")
+  match Command.new(few.only(["true", "echo"]), program: "true").output() {
+    Ok(_) => out.print_line("ran")
+    Err(e) => out.print_line(e.message())
+  }
+  let quiet = sh(process, script: "echo lost; echo gone >&2").stdout(Discard).stderr(Discard).output()?
+  out.print_line("discarded ${quiet.stdout.len()} ${quiet.stderr.len()}")
+  let long = Command.new(process, program: "sleep").arg("30").spawn()?
+  long.terminate()
+  out.print_line("terminated ${long.wait()?}")
+  Ok(())
+}
+
+fn main(sys: System) -> Unit {
+  match run(sys, process: sys.process) {
+    Ok(_) => {}
+    Err(e) => sys.out.print_line("error: ${e.message()}")
+  }
+}

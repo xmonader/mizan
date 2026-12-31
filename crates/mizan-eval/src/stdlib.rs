@@ -5,6 +5,8 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path as FsPath, PathBuf};
+use crate::net::{NetObj, Obj};
+use crate::proc::{self, FakeProgram, Spec};
 
 #[derive(Default)]
 pub(super) struct StdState {
@@ -23,6 +25,8 @@ pub(super) struct StdState {
     envs: Vec<Vec<(String, String)>>,
     /// `Signals.fake()`: whether `raise` was called.
     fake_signals: Vec<bool>,
+    /// Narrowed and fake `Process`es.
+    processes: Vec<Runner>,
     start: Option<std::time::Instant>,
     /// The program's standard input is empty (the REPL reads its own input from the real one).
     pub(super) no_stdin: bool,
@@ -56,6 +60,40 @@ use filecall::Inode;
 
 /// The PCG32 stream of `SecureRandom.fake` (`Rng` uses 54).
 const FAKE_RANDOM_STREAM: u64 = 55;
+
+/// A `Process` other than `sys.process`.
+#[derive(Clone)]
+struct Runner {
+    /// The programs it may run; `None` for any.
+    only: Option<Vec<String>>,
+    fake: Option<Rc<FakeRunner>>,
+}
+
+struct FakeRunner {
+    programs: Vec<FakeProgram>,
+    calls: RefCell<Vec<Vec<String>>>,
+}
+
+/// Whether `runner` may start `program` in `dir` with these environment variables changed. One
+/// that is narrowed does not let the lookup or the loading of a program be redirected.
+fn allows(runner: &Runner, program: &str, dir: &str, changed: &[String]) -> bool {
+    let Some(only) = &runner.only else { return true };
+    let redirects = |n: &String| n == "PATH" || n.starts_with("LD_") || n.starts_with("DYLD_");
+    only.iter().any(|x| x == program) && !changed.iter().any(redirects) && (dir.is_empty() || !program.contains('/') || program.starts_with('/'))
+}
+
+fn fake_program(v: &Value) -> FakeProgram {
+    let Value::Record(r) = v else { return FakeProgram { name: String::new(), status: 0, stdout: String::new(), stderr: String::new(), echo: false } };
+    let field = |name: &str| r.fields.iter().find(|(n, _)| &**n == name).map(|(_, v)| v);
+    let text = |name: &str| field(name).map(|v| str_of(v).to_string()).unwrap_or_default();
+    FakeProgram {
+        name: text("name"),
+        status: if let Some(Value::Int(n)) = field("status") { *n } else { 0 },
+        stdout: text("stdout"),
+        stderr: text("stderr"),
+        echo: matches!(field("echo"), Some(Value::Bool(true))),
+    }
+}
 
 fn rec<'a>(name: &'a str, fields: Vec<(&'a str, Value<'a>)>) -> Value<'a> {
     Value::Record(Rc::new(Rec { name, fields }))
@@ -269,6 +307,11 @@ impl<'a> Interp<'a> {
                 self.std.borrow_mut().fake_signals.push(false);
                 Value::Cap(Cap::FakeSignals(self.std.borrow().fake_signals.len() - 1))
             }
+            "process_fake" => {
+                let programs = list_of(&a0).iter().map(fake_program).collect();
+                let fake = Rc::new(FakeRunner { programs, calls: RefCell::default() });
+                self.process_value(Runner { only: None, fake: Some(fake) })
+            }
             "env_fake" => {
                 let v = list_of(&a0)
                     .iter()
@@ -278,6 +321,73 @@ impl<'a> Interp<'a> {
                 Value::Cap(Cap::Env(self.std.borrow().envs.len() - 1))
             }
             _ => return self.panic(span, format!("internal error: no static built-in `{m}`")),
+        })
+    }
+
+    fn runner(&self, c: Cap) -> Runner {
+        match c {
+            Cap::ProcessAt(i) => self.std.borrow().processes[i].clone(),
+            _ => Runner { only: None, fake: None },
+        }
+    }
+
+    fn process_value(&mut self, runner: Runner) -> Value<'a> {
+        let mut std = self.std.borrow_mut();
+        std.processes.push(runner);
+        Value::Cap(Cap::ProcessAt(std.processes.len() - 1))
+    }
+
+    /// `process.start(spec, previous)`: a `Result[ProcHandle, IoError]`.
+    fn process_start(&mut self, c: Cap, spec: &Value<'a>, previous: &Value<'a>, span: Span) -> R<Value<'a>> {
+        let Value::Record(r) = spec else { return self.panic(span, "internal error: no process spec") };
+        let field = |name: &str| r.fields.iter().find(|(n, _)| &**n == name).map(|(_, v)| v.clone()).unwrap_or(Value::Unit);
+        let text = |v: &Value<'a>| str_of(v).to_string();
+        let texts = |v: &Value<'a>| list_of(v).iter().map(text).collect::<Vec<_>>();
+        let number = |name: &str| if let Value::Int(n) = field(name) { n } else { 0 };
+        let flag = |name: &str| matches!(field(name), Value::Bool(true));
+        let spec = Spec {
+            program: text(&field("program")),
+            args: texts(&field("args")),
+            dir: text(&field("dir")),
+            clear: flag("clear"),
+            set: list_of(&field("set")).iter().filter_map(|p| if let Value::Tuple(t) = p { Some((text(&t[0]), text(&t[1]))) } else { None }).collect(),
+            unset: texts(&field("unset")),
+            stdin: number("stdin"),
+            data: if let Value::Bytes(b) = field("data") { b.to_vec() } else { Vec::new() },
+            stdout: number("stdout"),
+            stderr: number("stderr"),
+            group: flag("group"),
+        };
+        let runner = self.runner(c);
+        let mut changed: Vec<String> = spec.unset.iter().cloned().chain(spec.set.iter().map(|(n, _)| n.clone())).collect();
+        if spec.clear {
+            changed.push("PATH".into());
+        }
+        if !allows(&runner, &spec.program, &spec.dir, &changed) {
+            return Ok(err(io_error(format!("{}: this Process does not allow it", spec.program))));
+        }
+        // The output of the program before it, which the new one reads.
+        let from = list_of(previous).first().and_then(|h| match h {
+            Value::Net(n) => match &n.obj {
+                Obj::Proc(p) => p.borrow_mut().pipes[1].take(),
+                _ => None,
+            },
+            _ => None,
+        });
+        let _ = self.out.flush();
+        let made = match &runner.fake {
+            Some(f) => {
+                f.calls.borrow_mut().push(std::iter::once(spec.program.clone()).chain(spec.args.iter().cloned()).collect());
+                match f.programs.iter().find(|p| p.name == spec.program) {
+                    Some(p) => proc::fake(p, &spec, from),
+                    None => Err(std::io::Error::from_raw_os_error(2)),
+                }
+            }
+            None => proc::start(&spec, from),
+        };
+        Ok(match made {
+            Ok(p) => ok(Value::Net(Rc::new(NetObj::new(Obj::Proc(RefCell::new(p)))))),
+            Err(e) => err(io_error(format!("{}: {e}", spec.program))),
         })
     }
 
@@ -307,6 +417,13 @@ impl<'a> Interp<'a> {
                 let k = if m == "set_contains" { self.key(a0.clone(), span) } else { Ok(Key(Value::Unit, None)) };
                 k.map(|k| std_map(m, mp, &a0, &k))
             }
+            Value::Cap(c) if m == "process_allows" => match args {
+                [program, dir, changed] => {
+                    let changed: Vec<String> = list_of(changed).iter().map(|x| str_of(x).to_string()).collect();
+                    Ok(Some(Value::Bool(allows(&self.runner(*c), &str_of(program), &str_of(dir), &changed))))
+                }
+                _ => Ok(None),
+            },
             Value::Cap(c) => self.std_cap(m, *c, &a0, &a1, span),
             Value::Net(_) if m == "net_tls_upgrade" => match args {
                 [stream, name, config] => self.tls_upgrade(stream, name, config, span).map(Some),
@@ -573,7 +690,39 @@ impl<'a> Interp<'a> {
                 Value::Unit
             }
             ("signals_raise", Cap::Signals) => return self.panic(span, "`raise` needs fake signals (`Signals.fake`)"),
-            ("process_run", Cap::Process) => {
+            ("process_only", Cap::Process | Cap::ProcessAt(_)) => {
+                let mut runner = self.runner(c);
+                let names: Vec<String> = list_of(a0).iter().map(|x| str_of(x).to_string()).collect();
+                runner.only = Some(match runner.only {
+                    Some(old) => names.into_iter().filter(|n| old.contains(n)).collect(),
+                    None => names,
+                });
+                self.process_value(runner)
+            }
+            ("process_calls", Cap::Process | Cap::ProcessAt(_)) => {
+                let Some(fake) = self.runner(c).fake else { return self.panic(span, "`calls` needs a fake process (`Process.fake`)") };
+                let calls = fake.calls.borrow().iter().map(|argv| Value::List(Rc::new(argv.iter().map(|a| string(a.clone())).collect()))).collect();
+                Value::List(Rc::new(calls))
+            }
+            ("process_start", Cap::Process | Cap::ProcessAt(_)) => self.process_start(c, a0, a1, span)?,
+            ("process_run", Cap::ProcessAt(_)) if self.runner(c).fake.is_some() => {
+                let runner = self.runner(c);
+                let cmd = str_of(a0).to_string();
+                let found = runner.fake.as_ref().and_then(|f| {
+                    let mut argv = vec![cmd.clone()];
+                    argv.extend(list_of(a1).iter().map(|x| str_of(x).to_string()));
+                    f.calls.borrow_mut().push(argv);
+                    f.programs.iter().find(|p| p.name == cmd).cloned()
+                });
+                match found {
+                    _ if !allows(&runner, &cmd, "", &[]) => err(io_error(format!("{cmd}: this Process does not allow it"))),
+                    Some(p) => ok(rec("ProcessOutput", vec![("status", Value::Int(p.status)), ("stdout", string(p.stdout)), ("stderr", string(p.stderr))])),
+                    None => err(io_error(format!("{cmd}: No such file or directory (os error 2)"))),
+                }
+            }
+            ("process_run", Cap::ProcessAt(_)) if !allows(&self.runner(c), &str_of(a0), "", &[]) => err(io_error(format!("{}: this Process does not allow it", str_of(a0)))),
+            ("process_exit", Cap::ProcessAt(_)) => return self.panic(span, "a narrowed or fake `Process` cannot end the program"),
+            ("process_run", Cap::Process | Cap::ProcessAt(_)) => {
                 let cmd = str_of(a0);
                 let args: Vec<String> = list_of(a1).iter().map(|x| str_of(x).to_string()).collect();
                 let _ = self.out.flush();

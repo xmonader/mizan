@@ -655,7 +655,7 @@ vars() -> List[(String, String)] | Every variable, sorted by name.
 static fake(pairs: List[(String, String)]) -> Env | These variables and no others.
 
 == Process
-import std.process.{Process, ProcessOutput}
+import std.process.{Process, ProcessOutput, FakeProgram}
 import std.io.{IoError}
 // Running other programs and ending this one: `sys.process`.
 //
@@ -666,6 +666,9 @@ import std.io.{IoError}
 // ```
 run(program: String, arguments: List[String]) -> Result[ProcessOutput, IoError] | Runs a program without a shell and waits for its status and output.
 exit(status: Int) -> Unit | Ends the program with this status.
+only(programs: List[String]) -> Process | A Process that runs these programs and nothing else.
+calls() -> List[List[String]] | On a fake: the programs that were started, each with its arguments.
+static fake(programs: List[FakeProgram]) -> Process | Pretends to run these programs, for tests.
 
 == Signals
 import std.process.{Signals}

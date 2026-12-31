@@ -1,0 +1,23 @@
+// A cancelled scope ends a child and what the child has started: the marker file is never made.
+// expect-output: started
+// expect-panic: scope deadline of 200ms exceeded
+import std.process.{Process, Command, ProcessError}
+
+fn main(sys: System) -> Unit {
+  scope(deadline: 200.millis) { s =>
+    let task = s.spawn(fn() {
+      match Command.new(sys.process, program: "sh").args(["-c", "echo started; sleep 30"]).spawn() {
+        Ok(child) => {
+          while true {
+            match child.read_line() {
+              Ok(Some(line)) => sys.out.print_line(line)
+              _ => break
+            }
+          }
+        }
+        Err(e) => sys.out.print_line(e.message())
+      }
+    })
+    task.join()
+  }
+}

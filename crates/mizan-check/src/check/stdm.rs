@@ -261,8 +261,33 @@ impl<'a> Ck<'a> {
             (Named(s, _), _) if s == "Process" => match name {
                 "run" => pure(vec![Str, Ty::list(Str)], Ty::result(Ty::named("ProcessOutput"), Ty::named("IoError")), "process_run"),
                 "exit" => pure(vec![Int], Unit, "process_exit"),
+                "only" => pure(vec![Ty::list(Str)], Ty::named("Process"), "process_only"),
+                "calls" => pure(vec![], Ty::list(Ty::list(Str)), "process_calls"),
+                // Behind `Command`: only std.process can name these.
+                "allows" if Some(e.span.file) == self.process_file => pure(vec![Str, Str, Ty::list(Str)], Bool, "process_allows"),
+                "start" if Some(e.span.file) == self.process_file => pure(vec![Ty::named("ProcessSpec"), Ty::list(Ty::named("ProcHandle"))], Ty::result(Ty::named("ProcHandle"), Ty::named("IoError")), "process_start"),
                 _ => None,
             },
+            (Named(s, _), _) if s == "ProcHandle" && Some(e.span.file) == self.process_file => match name {
+                "pipe" => pure(vec![Int], Ty::option(Ty::named("PipeStream")), "proc_pipe"),
+                "wait" => pure(vec![Bool], Ty::option(Int), "proc_wait"),
+                "signal" => pure(vec![Int], Unit, "proc_signal"),
+                "finish" => pure(vec![], Unit, "proc_finish"),
+                "id" => pure(vec![], Int, "proc_id"),
+                "set_deadline" => pure(vec![Duration], Unit, "sock_set_deadline"),
+                _ => None,
+            },
+            (Named(s, _), _) if s == "PipeStream" && Some(e.span.file) == self.process_file => {
+                let r = |t: Ty| Ty::result(t, Ty::named("NetError"));
+                match name {
+                    "read" => pure(vec![Int], r(Ty::named("Bytes")), "tcp_read"),
+                    "read_line_max" => pure(vec![Int], r(Ty::option(Str)), "tcp_read_line_max"),
+                    "write" => pure(vec![Ty::named("Bytes")], r(Unit), "tcp_write"),
+                    "close" => pure(vec![], Unit, "sock_close"),
+                    "set_deadline" => pure(vec![Duration], Unit, "sock_set_deadline"),
+                    _ => None,
+                }
+            }
             (Named(s, _), _) if matches!(s.as_str(), "Net" | "TcpListener" | "TcpStream" | "UdpSocket" | "TlsStream" | "TlsListener") => {
                 let r = |t: Ty| Ty::result(t, Ty::named("NetError"));
                 let tr = |t: Ty| Ty::result(t, Ty::named("TlsError"));
@@ -435,6 +460,7 @@ impl<'a> Ck<'a> {
                 (vec![], p, "ptr_null")
             }
             ("Env", "fake") => (vec![Ty::list(pair(Ty::Str, Ty::Str))], Ty::named("Env"), "env_fake"),
+            ("Process", "fake") => (vec![Ty::list(Ty::named("FakeProgram"))], Ty::named("Process"), "process_fake"),
             _ => return None,
         };
         self.builtin_names(e, tn, name, args);

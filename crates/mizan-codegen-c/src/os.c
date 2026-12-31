@@ -85,7 +85,9 @@ static int mz_s_cmp(const char *a, size_t an, const char *b, size_t bn) {
 }
 
 /* ----- the objects ----- */
-enum { OK_CLOCK, OK_RNG, OK_ENV, OK_FS, OK_RANDOM, OK_FILE, OK_SIGNALS };
+enum { OK_CLOCK, OK_RNG, OK_ENV, OK_FS, OK_RANDOM, OK_FILE, OK_SIGNALS, OK_PROCESS };
+typedef struct MzRunner MzRunner;
+static void mz_runner_free(MzRunner *r);
 /* A file of `Fs.fake()`: its contents, what of them `sync` has made durable, and its locks. The
  * store's mutex guards it; entries and open files count it. */
 typedef struct { int64_t rc; char *data; size_t len, cap; char *synced; size_t slen; int shared, excl; int64_t mtime; int mode; } MzIno; /* mode: permissions + 1; 0: never set */
@@ -107,10 +109,12 @@ typedef struct MzOs {
     int fd, held;        /* an open file: its descriptor (-1: fake or closed), its lock */
     MzIno *ino;          /* an open fake file */
     int64_t epoch;       /* the store's when it was opened: `crash` closes it */
+    MzRunner *runner;    /* a narrowed or fake `Process` (proc.c) */
 } MzOs;
 #define OSO(v) ((MzOs *)(v).u.o)
 /* The interpreter numbers these in creation order (shown when a capability is printed). */
-static int64_t mz_nclock, mz_nrng, mz_nenv, mz_nroot, mz_nfake_random, mz_nfile, mz_nsignals;
+static int64_t mz_nclock, mz_nrng, mz_nenv, mz_nroot, mz_nfake_random, mz_nfile, mz_nsignals, mz_nrunner;
+static int mz_runner_run(V r, V a0, V a1, V *out);
 static void mz_file_shut(MzOs *o);
 
 /* `counter` NULL: the caller sets `id`. */
@@ -138,6 +142,7 @@ static void mz_os_free(V v) {
     for (int64_t i = 0; i < o->nenv; i++) { free(o->env[i].k.p); free(o->env[i].v.p); }
     free(o->env);
     if (o->kind == OK_FILE) mz_file_shut(o);
+    mz_runner_free(o->runner);
     if (o->store) mz_store_release(o->store);
     free(o->root.p);
     pthread_mutex_destroy(&o->mu);
@@ -152,6 +157,7 @@ static void mz_os_show(MzSB *b, V v) {
     case OK_SIGNALS: sb_puts(b, "<FakeSignals("); break;
     case OK_RANDOM: sb_puts(b, "<FakeSecureRandom("); break;
     case OK_FILE: sb_puts(b, "<File("); break;
+    case OK_PROCESS: sb_puts(b, "<Process("); break;
     default:
         sb_puts(b, "<FsAt { write: "); sb_puts(b, o->write ? "true" : "false"); sb_puts(b, ", id: "); sb_i64(b, o->id); sb_puts(b, " }>");
         return;
@@ -1304,7 +1310,9 @@ unlock:
     return err;
 }
 static V mz_b_process_run(V r, V a0, V a1, const char *site) {
-    (void)r; (void)site;
+    (void)site;
+    V narrowed;
+    if (mz_runner_run(r, a0, a1, &narrowed)) return narrowed;
     MzS cmd = mz_s_val(a0);
     int64_t n = VEC(a1)->len;
     int nul = mz_has_nul(cmd.p, cmd.n);
@@ -1334,7 +1342,8 @@ static V mz_b_process_run(V r, V a0, V a1, const char *site) {
     return result;
 }
 static V mz_b_process_exit(V r, V a0, V a1, const char *site) {
-    (void)r; (void)a1; (void)site;
+    (void)a1;
+    if (r.t == T_OS) mz_panic(site, "a narrowed or fake `Process` cannot end the program");
     static int exiting;
     /* `exit` is not thread-safe: a second task that gets here waits for the process to end */
     if (__atomic_exchange_n(&exiting, 1, __ATOMIC_ACQ_REL)) for (;;) pause();
