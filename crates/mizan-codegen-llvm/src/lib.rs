@@ -98,6 +98,7 @@ pub fn build_static_lib(p: &Program, out: &Path, opt: u8, exports: &[String]) ->
     let rt = out.with_extension("rt.ll");
     let bc = out.with_extension("mz.bc");
     let (o1, o2) = (out.with_extension("mz.o"), out.with_extension("rt.o"));
+    let _parts = [&ll, &c, &rt, &bc, &o1, &o2].map(|f| mizan_codegen_c::Temp::new(f.clone()));
     let module = format!("{}{}", target_header(&clang)?, p.ll);
     std::fs::write(&ll, module).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
     std::fs::write(&c, &p.c).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
@@ -118,9 +119,6 @@ pub fn build_static_lib(p: &Program, out: &Path, opt: u8, exports: &[String]) ->
         let _ = std::fs::remove_file(out);
         run(Command::new("ar").arg("rcs").arg(out).args(&objs), "ar")
     })();
-    for f in [&ll, &c, &rt, &bc, &o1, &o2] {
-        let _ = std::fs::remove_file(f);
-    }
     r
 }
 
@@ -192,6 +190,7 @@ pub fn build_executable(p: &Program, out: &Path, opt: u8, libs: &[String], debug
     let c = out.with_extension("rt.c");
     let rt = out.with_extension("rt.ll");
     let bc = out.with_extension("mz.bc");
+    let _parts = [&ll, &c, &rt, &bc].map(|f| mizan_codegen_c::Temp::new(f.clone()));
     std::fs::write(&ll, module).map_err(|e| format!("cannot write {}: {e}", ll.display()))?;
     std::fs::write(&c, &p.c).map_err(|e| format!("cannot write {}: {e}", c.display()))?;
     let o = format!("-O{opt}");
@@ -210,9 +209,6 @@ pub fn build_executable(p: &Program, out: &Path, opt: u8, libs: &[String], debug
         fin.arg("-lm").arg("-lpthread");
         run(&mut fin, &clang)
     })();
-    for f in [&ll, &c, &rt, &bc] {
-        let _ = std::fs::remove_file(f);
-    }
     r
 }
 

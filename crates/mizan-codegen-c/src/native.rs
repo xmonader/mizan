@@ -4,6 +4,7 @@
 //! The names of the files the compiler sees are fixed and it runs inside the build folder, so
 //! the same input gives the same bytes, with or without the cache.
 use crate::cache::{self, Cache};
+use crate::cleanup::Temp;
 use crate::split::{self, Kind};
 use crate::{link_arg, tls_link_args, uses_tls, RUNTIME};
 use std::path::{Path, PathBuf};
@@ -34,29 +35,23 @@ const COMMON: [&str; 2] = ["-std=c11", "-ffp-contract=off"];
 const COMPILER_ENV: [&str; 6] = ["CPATH", "C_INCLUDE_PATH", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "GCC_EXEC_PREFIX", "COMPILER_PATH"];
 
 /// A private folder for the files of one build, removed when dropped.
-pub struct BuildDir(PathBuf);
+pub struct BuildDir(Temp);
 
 impl BuildDir {
     pub fn new() -> Result<BuildDir, String> {
         let dir = std::env::temp_dir().join(cache::unique_name("mizan-build"));
         // Fails if the name exists, so nobody else can have prepared it.
         cache::create_private_dir(&dir, false).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        Ok(BuildDir(dir))
+        Ok(BuildDir(Temp::new(dir)))
     }
 
     pub fn path(&self) -> &Path {
-        &self.0
+        self.0.path()
     }
 
     fn write(&self, name: &str, text: &[u8]) -> Result<(), String> {
-        let p = self.0.join(name);
+        let p = self.path().join(name);
         std::fs::write(&p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))
-    }
-}
-
-impl Drop for BuildDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

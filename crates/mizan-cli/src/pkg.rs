@@ -249,6 +249,7 @@ fn publish(args: &[String]) -> u8 {
     };
     let work = std::env::temp_dir().join(format!("mizan-publish-{}-{}", m.name, std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
+    let _work = mizan_codegen_c::Temp::new(work.clone());
     let code = (|| {
         if let Err(e) = check_and_test(&dir, &work) {
             return refuse(e);
@@ -307,7 +308,6 @@ fn publish(args: &[String]) -> u8 {
             Err(e) => refuse(e),
         }
     })();
-    let _ = std::fs::remove_dir_all(&work);
     code
 }
 

@@ -672,16 +672,15 @@ pub fn compile_lib(mods: &[Module], info: &CheckOutput, sm: &SourceMap) -> Resul
 pub fn build_static_lib(c: &str, out: &Path, cc: &str, opt: u8) -> Result<(), String> {
     let c_path = out.with_extension("mz.c");
     let o_path = out.with_extension("mz.o");
+    let _parts = [Temp::new(c_path.clone()), Temp::new(o_path.clone())];
     std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
     let r = Command::new(cc).arg("-std=c11").arg("-ffp-contract=off").arg(format!("-O{opt}")).arg("-c").arg("-o").arg(&o_path).arg(&c_path).output();
-    let _ = std::fs::remove_file(&c_path);
     let o = r.map_err(|e| format!("cannot run the C compiler `{cc}`: {e}"))?;
     if !o.status.success() {
         return Err(format!("the C compiler `{cc}` failed:\n{}", String::from_utf8_lossy(&o.stderr)));
     }
     let _ = std::fs::remove_file(out);
     let a = Command::new("ar").arg("rcs").arg(out).arg(&o_path).output();
-    let _ = std::fs::remove_file(&o_path);
     let a = a.map_err(|e| format!("cannot run `ar`: {e}"))?;
     if !a.status.success() {
         return Err(format!("`ar` failed:\n{}", String::from_utf8_lossy(&a.stderr)));
@@ -704,6 +703,7 @@ pub fn build_executable_with(c: &str, out: &Path, cc: &str, release: bool, libs:
 /// `-O3`. Development builds are [`build_dev`].
 pub fn build_optimized(c: &str, out: &Path, cc: &str, opt: u8, debug: bool, libs: &[String]) -> Result<(), String> {
     let c_path = out.with_extension("mz.c");
+    let _c = Temp::new(c_path.clone());
     std::fs::write(&c_path, c).map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
     let mut cmd = Command::new(cc);
     cmd.arg("-std=c11").arg("-ffp-contract=off").arg(format!("-O{opt}")).arg("-o").arg(out).arg(&c_path);
@@ -726,9 +726,7 @@ pub fn build_optimized(c: &str, out: &Path, cc: &str, opt: u8, debug: bool, libs
         cmd.arg("-lpthread");
     }
     cmd.args(windows_link_args());
-    let r = cmd.output().map_err(|e| format!("cannot run the C compiler `{cc}`: {e}"));
-    let _ = std::fs::remove_file(&c_path);
-    let o = r?;
+    let o = cmd.output().map_err(|e| format!("cannot run the C compiler `{cc}`: {e}"))?;
     if !o.status.success() {
         return Err(format!("the C compiler `{cc}` failed:\n{}", String::from_utf8_lossy(&o.stderr)));
     }
@@ -772,8 +770,8 @@ pub fn uses_wasm_tasks(c: &str) -> bool {
 /// (`--target=wasm32-wasi`, freestanding, no sysroot) and `wasm-ld`. The module imports only
 /// WASI preview1 functions and exports `_start`.
 pub fn build_wasm(c: &str, out: &Path, clang: &str, release: bool) -> Result<(), String> {
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!("mizan-wasm-{}-{nanos}", std::process::id()));
+    let folder = native::BuildDir::new()?;
+    let dir = folder.path();
     let inc = dir.join("include");
     let write = |p: &Path, s: &str| std::fs::write(p, s).map_err(|e| format!("cannot write {}: {e}", p.display()));
     let r = (|| {
@@ -808,7 +806,6 @@ pub fn build_wasm(c: &str, out: &Path, clang: &str, release: bool) -> Result<(),
         }
         Ok(())
     })();
-    let _ = std::fs::remove_dir_all(&dir);
     r
 }
 
@@ -981,15 +978,17 @@ struct Gen<'a> {
 
 mod cache;
 mod cffi;
+mod cleanup;
 pub use cffi::once_only;
 mod dynobj;
 mod native;
 pub mod names;
+mod split;
+pub use native::{build_dev, dev_compiler, BuildDir};
+pub use cleanup::Temp;
 #[cfg(test)]
 #[path = "../../mizan-cli/tests/support/tmp.rs"]
 mod testdir;
-mod split;
-pub use native::{build_dev, dev_compiler, BuildDir};
 mod wasm_ss;
 pub use wasm_ss::add_stack_switching;
 
