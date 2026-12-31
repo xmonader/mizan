@@ -1,7 +1,7 @@
 // What an isolated task may do before it panics: a `drop` block that panics too, a scope whose
 // deadline passes, `par_map` workers that panic, an actor whose handler fails.
 // expect-output: index 3 is out of bounds for a list of length 1 ["while unwinding, a `drop` block panicked: index 9 is out of bounds for a list of length 1"]
-// expect-output: contained scope deadline of 20ms exceeded
+// expect-output: contained scope deadline of 400ms exceeded
 // expect-output: contained index 4 is out of bounds for a list of length 4
 // expect-output: ok 7
 // expect-output: at 3
@@ -10,7 +10,7 @@
 // expect-output: end
 // expect-stderr: panic: index 3 is out of bounds for a list of length 1
 // expect-stderr: = contained in task #1
-// expect-stderr: panic: scope deadline of 20ms exceeded
+// expect-stderr: panic: scope deadline of 400ms exceeded
 // expect-stderr: = contained in task #2
 // expect-stderr: panic: index 4 is out of bounds for a list of length 4
 // expect-stderr: = contained in task #4
@@ -69,11 +69,11 @@ fn main(sys: System) -> Unit {
     let d = s.spawn_isolated(fn() {
       let (tx, rx) = channel[Int](capacity: 1)
       let one = tx
-      scope(deadline: 20.millis) { i =>
+      scope(deadline: 400.millis) { i =>
         let _ = i.spawn(fn() {
           select {
             v from rx => 1
-            after 60.millis => 2
+            after 20.seconds => 2
           }
         })
         3
