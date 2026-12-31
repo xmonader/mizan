@@ -113,6 +113,8 @@ mizan repl                            # interactive session (docs/repl.md)
 mizan lsp                             # language server on stdin/stdout (see editors/)
 mizan pkg lock                        # resolve dependencies, write mizan.lock (docs/packages.md)
 mizan doc --std                       # API documentation as HTML, or in the terminal (docs/doc.md)
+mizan test --coverage shop            # which lines and branches the tests ran (docs/coverage.md)
+mizan profile prog.mz                 # where the time goes, per function (docs/profile.md)
 mizan audit                           # trusted modules, foreign functions, capabilities per dependency
 mizan --help                          # every command and flag
 ```

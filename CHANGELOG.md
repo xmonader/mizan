@@ -5,6 +5,13 @@ the README.
 
 ## Unreleased
 
+- `mizan doc`: documentation of a project, its packages and the standard library as searchable HTML,
+  JSON or terminal text, made from the `//` comments above declarations; `--check` compiles and runs the
+  samples in them ([docs/doc.md](docs/doc.md)). Hover in the language server shows the comments.
+- `mizan test --coverage`: the lines and branches that ran, as a table, marked source and lcov
+  (interpreter only, [docs/coverage.md](docs/coverage.md)).
+- `mizan profile`: the time spent in each Mizan function, with folded stacks for flame graphs
+  ([docs/profile.md](docs/profile.md)).
 - Unix domain sockets: `net.connect_unix` and `net.listen_unix`, confined to a directory with
   `net.under(dir)` ([docs/net.md](docs/net.md#unix-domain-sockets)).
 - `Net.fake()` has UDP, and its streams have a `local_addr` and a `peer_addr` ([docs/net.md](docs/net.md#netfake)).
