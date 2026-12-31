@@ -270,6 +270,69 @@ fn opening(sys: System, dir: String) -> Result[Unit, SqlError] {
   Ok(())
 }
 
+// SQL that would reach outside the database.
+fn hostile(sys: System, dir: String) -> Result[Unit, SqlError] {
+  let out = sys.out
+  let ffi = sys.foreign
+  let clock = sys.clock
+  var db = SqliteConnection.open(
+    ffi,
+    clock: clock,
+    path: dir + "/hostile.db",
+    options: SqliteOptions(),
+  )?
+  let _ = db.execute("CREATE TABLE IF NOT EXISTS t (a)", params: [])?
+  let other = dir + "/stolen.db"
+  let attempts = [
+    "ATTACH DATABASE '${other}' AS s",
+    "ATTACH '' AS s",
+    "VACUUM INTO '${other}'",
+    "vacuum main into '${other}'",
+    "VACUUM/**/INTO '${other}'",
+    "SELECT load_extension('${other}')",
+    "PRAGMA temp_store_directory = '${dir}'",
+    "PRAGMA/**/\"temp_store_directory\"('${dir}')",
+    "; PRAGMA data_store_directory = '${dir}'",
+    "SELECT 1; PRAGMA temp_store_directory = '${dir}'",
+    "PRAGMA main.writable_schema = ON",
+    "EXPLAIN PRAGMA writable_schema = ON",
+  ]
+  var refused = 0
+  for sql in attempts {
+    if db.execute(sql, params: []).is_err() {
+      refused += 1
+    } else {
+      out.print_line("ran: ${sql}")
+    }
+  }
+  check(out, name: "nothing reaches another file", ok: refused == attempts.len() and not sys.fs.exists(Path.from(other)))
+  check(out, name: "plain VACUUM works", ok: db.execute("VACUUM", params: []).is_ok() and db.execute(" vacuum main ; ", params: []).is_ok())
+  check(
+    out,
+    name: "and attaching stays refused after it",
+    ok: db.execute("ATTACH '${other}' AS s", params: []).is_err(),
+  )
+  let uri = SqliteConnection.open(
+    ffi,
+    clock: clock,
+    path: "file:${other}?mode=rwc",
+    options: SqliteOptions(),
+  )
+  check(out, name: "a URI is not a path", ok: uri.is_err() and not sys.fs.exists(Path.from(other)))
+  var open = SqliteConnection.open(
+    ffi,
+    clock: clock,
+    path: dir + "/hostile.db",
+    options: SqliteOptions(attach: true),
+  )?
+  check(
+    out,
+    name: "attach: true allows it",
+    ok: open.execute("ATTACH '${other}' AS s", params: []).is_ok() and open.execute("DETACH s", params: []).is_ok(),
+  )
+  Ok(())
+}
+
 fn writer(pool: SqlitePool, task: Int, rounds: Int) -> Result[Unit, SqlError] {
   for i in 0..<rounds {
     var db = pool.acquire()?
@@ -372,6 +435,7 @@ fn run_checks(sys: System, dir: String) -> Result[Unit, SqlError] {
   refusals(sys, db: inout db)?
   transactions(sys, db: inout db)?
   opening(sys, dir: dir)?
+  hostile(sys, dir: dir)?
   pooled(sys, dir: dir)
 }
 
@@ -462,7 +526,7 @@ fn main(sys: System) {
   let done = if args.is_empty() {
     // The files of the checks, under the current directory.
     let dir = "sqlite-test-files"
-    for name in ["open.db", "junk.db", "pool.db", "pool.db-wal", "pool.db-shm"] {
+    for name in ["open.db", "junk.db", "pool.db", "pool.db-wal", "pool.db-shm", "hostile.db", "stolen.db"] {
       let _ = sys.fs.remove_file(Path.from(dir + "/" + name))
     }
     let _ = sys.fs.create_dir_all(Path.from(dir))

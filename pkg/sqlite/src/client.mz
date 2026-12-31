@@ -4,7 +4,7 @@ module client
 import sql.error.{SqlError, SqlKind}
 import sql.value.{Value, Row, Rows}
 import sql.db.{Database, Isolation}
-import native.{Db, Slots, Cell, Failure, CellNull, CellInt, CellFloat, CellText, CellBlob, sq_open, sq_last_failure, sq_autocommit, sq_changes, sq_total_changes, sq_last_insert_rowid, sq_prepare, sq_parameter_count, sq_parameter_name, sq_bind, sq_step, sq_reset, sq_column_count, sq_column_name, sq_column_decltype, sq_column, sq_join_pool}
+import native.{Db, Slots, Cell, Failure, CellNull, CellInt, CellFloat, CellText, CellBlob, sq_open, sq_last_failure, sq_autocommit, sq_changes, sq_total_changes, sq_last_insert_rowid, sq_prepare, sq_parameter_count, sq_parameter_name, sq_bind, sq_step, sq_reset, sq_column_count, sq_column_name, sq_column_decltype, sq_column, sq_join_pool, sq_limit_attached}
 import std.decimal.{Decimal}
 
 pub record SqliteOptions {
@@ -14,6 +14,9 @@ pub record SqliteOptions {
   pub read_only: Bool = false
   // Switches the database file to write-ahead logging, in which readers do not block a writer.
   pub wal: Bool = false
+  // Allows `ATTACH` and `VACUUM INTO`, with which SQL text opens and creates any file that the
+  // process can.
+  pub attach: Bool = false
 }
 
 // One connection. It is closed when its owner goes away. A statement that finds the database
@@ -24,6 +27,7 @@ pub record SqliteConnection {
   clock: Clock
   timeout: Duration
   read_only: Bool
+  attach: Bool
   // Inside a transaction opened with `begin`.
   tx: Bool
   abort_put: Sender[Unit]
@@ -77,6 +81,26 @@ fn sc_error(f: Failure) -> SqlError {
 
 // SQLITE_BUSY, but not SQLITE_BUSY_SNAPSHOT (517), which waiting does not cure.
 fn sc_busy(code: Int) -> Bool = code % 256 == 5 and code != 517
+
+// Words that reach outside the database however attaching is limited: they load code, set a
+// directory for the whole process or a file to lock with, or open the schema to writes. The test
+// is on the text, so it also refuses a statement that only mentions one; pass such text as a
+// parameter.
+fn sc_refused(statement: String) -> Option[String] {
+  let text = statement.to_lower()
+  if text.contains("load_extension") { return Some("load_extension") }
+  if not text.contains("pragma") { return None }
+  for name in ["temp_store_directory", "data_store_directory", "lock_proxy_file", "writable_schema"] {
+    if text.contains(name) { return Some(name) }
+  }
+  None
+}
+
+// `VACUUM` of the database itself, not `VACUUM INTO` a file.
+fn sc_plain_vacuum(statement: String) -> Bool {
+  let words = statement.to_lower().replace(";", " ").words()
+  words == ["vacuum"] or words == ["vacuum", "main"]
+}
 
 fn sc_cell(v: Value) -> Result[Cell, SqlError] {
   match v {
@@ -136,7 +160,7 @@ fn sc_kind(declared: String) -> String {
 
 impl SqliteConnection {
   // Opens the database file, creating it unless `options.read_only`. The path is a file path,
-  // not an URI.
+  // not a URI.
   pub fn open(ffi: Foreign, clock: Clock, path: String, options: SqliteOptions) -> Result[SqliteConnection, SqlError] {
     if path == "" or path == ":memory:" {
       return Err(
@@ -144,6 +168,10 @@ impl SqliteConnection {
       )
     }
     if path.contains("\u{0}") { return Err(SqlError.usage("the path has a NUL character")) }
+    // A system SQLite may read such a name as a URI, with options of its own.
+    if path.starts_with("file:") {
+      return Err(SqlError.usage("`open` takes a file path, not a URI; write `./file:..` for a file of that name"))
+    }
     SqliteConnection.connect(ffi, clock: clock, path: path, options: options)
   }
 
@@ -160,6 +188,7 @@ impl SqliteConnection {
       Ok(d) => d
       Err(f) => return Err(sc_error(f))
     }
+    if not options.attach { sq_limit_attached(ffi, db: db, most: 0) }
     var c = SqliteConnection.wrap(ffi, clock: clock, db: db, options: options)
     c.setup(options)?
     Ok(c)
@@ -173,6 +202,7 @@ impl SqliteConnection {
       clock: clock,
       timeout: options.busy_timeout,
       read_only: options.read_only,
+      attach: options.attach,
       tx: false,
       abort_put: put,
       abort_take: take,
@@ -225,6 +255,10 @@ impl SqliteConnection {
   }
 
   fn compile(inout self, statement: String) -> Result[Int, SqlError] {
+    match sc_refused(statement) {
+      Some(word) => return Err(SqlError.usage("statements with `${word}` are refused: it reaches outside the database"))
+      None => {}
+    }
     let since = self.clock.ticks()
     var delay = 1
     while true {
@@ -289,9 +323,19 @@ impl SqliteConnection {
     Ok(Rows(columns: columns, items: items))
   }
 
+  // Runs one statement. A plain `VACUUM` attaches a temporary database of its own, so it is
+  // allowed one for the time it runs.
+  fn run(inout self, statement: String, params: List[Value], rows: Bool) -> Result[Rows, SqlError] {
+    let lift = not self.attach and sc_plain_vacuum(statement)
+    if lift { sq_limit_attached(self.ffi, db: self.db, most: 1) }
+    let result = self.attempt(statement, params: params, rows: rows)
+    if lift { sq_limit_attached(self.ffi, db: self.db, most: 0) }
+    result
+  }
+
   // Runs one statement, again while the database is locked. A statement that fails is undone by
   // SQLite, so running it again is safe.
-  fn run(inout self, statement: String, params: List[Value], rows: Bool) -> Result[Rows, SqlError] {
+  fn attempt(inout self, statement: String, params: List[Value], rows: Bool) -> Result[Rows, SqlError] {
     let since = self.clock.ticks()
     var delay = 1
     while true {

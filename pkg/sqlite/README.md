@@ -55,7 +55,7 @@ fn main(sys: System) {
 | Call | Gives |
 | --- | --- |
 | `SqliteConnection.open(ffi, clock:, path:, options:)`, `.memory(ffi, clock:, options:)` | a connection; dropping it closes it |
-| `SqliteOptions(busy_timeout: 5.seconds, foreign_keys: true, read_only: false, wal: false)` | every field has that default |
+| `SqliteOptions(busy_timeout: 5.seconds, foreign_keys: true, read_only: false, wal: false, attach: false)` | every field has that default |
 | `execute`, `query`, `query_one`, `query_opt`, `begin`, `commit`, `rollback` | as `sql.db.Database` |
 | `sql.db.transact`, `transaction`, `retrying_transaction`, `migrate` | work with it unchanged |
 | `db.prepare(statement)` | a `SqliteStatement`: `parameters`, `execute(inout db, params:)`, `query(inout db, params:)` |
@@ -101,11 +101,25 @@ A connection has one owner and cannot be shared by tasks: give each task its own
 from a pool. A pool is for one database file; each `memory` database is separate. `close` the pool
 when done: connections left idle in a dropped pool stay open until the program ends.
 
+## What SQL text can reach
+
+By default a statement stays inside its database. `ATTACH` and `VACUUM INTO` are refused (the
+connection may attach no database; a plain `VACUUM` still works), and so is any statement that
+mentions `load_extension`, or a `PRAGMA` with `temp_store_directory`, `data_store_directory`,
+`lock_proxy_file` or `writable_schema`, even inside a text literal. A path that starts with
+`file:` is refused, since a system SQLite may read it as a URI. `SqliteOptions(attach: true)`
+lets `ATTACH` and `VACUUM INTO` open and create any file that the process can.
+
+This limits what SQL can do; it does not make SQL from a stranger safe. It can still read and
+destroy everything in the database, fill the disk and run for ever. SQLite's "defensive" mode is
+not set: its function is variadic, which Mizan's C interface cannot call. Bind values as
+parameters.
+
 ## What `Foreign` gives away
 
-SQLite opens the files itself, so this package is not limited by an `Fs` capability: it can open
-any path the process can, and a statement can `ATTACH` another file. Never build statements from
-input. All calls into C are in [`src/native.mz`](src/native.mz); `mizan audit` lists them.
+SQLite opens the files itself, so `open` is not limited by an `Fs` capability: it can open any
+path the process can. All calls into C are in [`src/native.mz`](src/native.mz); `mizan audit`
+lists them.
 
 ## Library
 
