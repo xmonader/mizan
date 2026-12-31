@@ -441,7 +441,7 @@ fn call_c<'a>(d: &FnDecl, args: &[Value<'a>], mut callbacks: callback::Call) -> 
     // convention numbers integer and `double` registers together, so it is not supported.
     #[cfg(not(all(unix, any(target_arch = "x86_64", target_arch = "aarch64"))))]
     {
-        let _ = (addr, i, f, fixed, rk, keep, outs);
+        let _ = (addr, i, f, fixed, rk, keep, outs, into);
         Err("foreign calls in the interpreter are only supported on Unix systems on x86-64 and AArch64".into())
     }
     #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
