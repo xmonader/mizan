@@ -178,7 +178,7 @@ impl<'a> Ck<'a> {
                 self.err("M0104", f.name_span, "method `order_key` is declared twice");
             }
         }
-        self.impls.insert((tn.to_string(), key), ImplInfo { self_ty: target, generics, assoc: Vec::new(), methods });
+        self.impls.insert((tn.to_string(), key), ImplInfo { self_ty: target, generics, assoc: Vec::new(), methods, blocks: BTreeMap::new() });
     }
 
     /// Every part of a type with a derived `Ord` or `Hash` must have it too, and so must the

@@ -54,6 +54,9 @@ struct ImplInfo<'a> {
     /// Associated types bound by the impl.
     assoc: Vec<(String, Ty)>,
     methods: BTreeMap<String, (Sig, &'a FnDecl)>,
+    /// For methods outside traits, which several `impl` blocks of a type can declare: the target
+    /// and the generic parameters of the method's own block.
+    blocks: BTreeMap<String, (Ty, Vec<(String, Vec<String>)>)>,
 }
 
 mod dynobj;
@@ -1045,8 +1048,7 @@ impl<'a> Ck<'a> {
                 for (an, t) in &assoc {
                     self.assoc_scope.push((format!("Self.{an}"), t.clone()));
                 }
-                let mut methods: BTreeMap<String, (Sig, &'a FnDecl)> =
-                    self.impls.remove(&(tname.clone(), key.clone())).map(|i| i.methods).unwrap_or_default();
+                let (mut methods, mut blocks) = self.impls.remove(&(tname.clone(), key.clone())).map(|i| (i.methods, i.blocks)).unwrap_or_default();
                 for f in &im.methods {
                     let s = self.sig_of(f, Some(&target), &gn);
                     if methods.contains_key(&f.name) {
@@ -1054,6 +1056,9 @@ impl<'a> Ck<'a> {
                         continue;
                     }
                     methods.insert(f.name.clone(), (s, f));
+                    if tname.is_empty() {
+                        blocks.insert(f.name.clone(), (target.clone(), igenerics.clone()));
+                    }
                 }
                 self.assoc_scope.truncate(scope_len);
                 if let Some(src) = from_src {
@@ -1100,7 +1105,7 @@ impl<'a> Ck<'a> {
                         }
                     }
                 }
-                self.impls.insert((tname, key), ImplInfo { self_ty: target, generics: igenerics, assoc, methods });
+                self.impls.insert((tname, key), ImplInfo { self_ty: target, generics: igenerics, assoc, methods, blocks });
             }
         }
     }
@@ -1131,12 +1136,12 @@ impl<'a> Ck<'a> {
     }
 
     /// Bindings of a generic impl's parameters for receiver type `t`, plus the associated types
-    /// of trait `tr` (`Self.Item`) for `t`.
-    fn impl_bindings(&mut self, tr: Option<&str>, t: &Ty, span: Span) -> Vec<(String, Ty)> {
+    /// of trait `tr` (`Self.Item`) for `t`. `method` is the method called, for a call without a trait.
+    fn impl_bindings(&mut self, tr: Option<&str>, method: &str, t: &Ty, span: Span) -> Vec<(String, Ty)> {
         let rt = self.zonk(t);
         let mut out = Vec::new();
         if let Some(info) = self.impl_for(tr.unwrap_or(""), &rt) {
-            let (pat, gens) = (info.self_ty.clone(), info.generics.clone());
+            let (pat, gens) = info.blocks.get(method).cloned().unwrap_or_else(|| (info.self_ty.clone(), info.generics.clone()));
             let assoc = info.assoc.clone();
             if !gens.is_empty() {
                 let mut b = Vec::new();
@@ -3003,7 +3008,7 @@ impl<'a> Ck<'a> {
             for (g, bounds) in &sig.generics {
                 let Some((_, v)) = map.iter().find(|(n, _)| n == g).cloned() else { continue };
                 for b in bounds {
-                    for (k, t) in self.impl_bindings(Some(b), &v, e.span) {
+                    for (k, t) in self.impl_bindings(Some(b), "", &v, e.span) {
                         if let Some(an) = k.strip_prefix("Self.") {
                             map.push((format!("{g}.{an}"), t));
                         }
@@ -3302,8 +3307,8 @@ impl<'a> Ck<'a> {
             self.err("M0105", e.span, format!("`{name}` is a static function of `{z}`; call it as `{}.{name}(...)`", self.head(&z)));
         }
         let (targs, mut map) = self.instantiate(&sig.generics, Some(&self_ty), e.span);
-        map.extend(self.impl_bindings(tr.as_deref(), &self_ty, e.span));
-        let ps: Vec<PSig> = sig.params.iter().map(|p| PSig { ty: p.ty.subst(&map), ..p.clone() }).collect();
+        map.extend(self.impl_bindings(tr.as_deref(), name, &self_ty, e.span));
+        let ps = self.params_at(&sig, &map);
         if on_value && sig.has_self && sig.params[0].sink {
             self.ann.sink_recv.insert(e.id);
         }

@@ -5,6 +5,7 @@ the README.
 
 ## Unreleased
 
+- Several `impl` blocks of one generic type each keep their own bounds.
 - Two modules may declare the same name: a type, variant, function, constant or trait is visible only
   where it is declared or imported. A program can have its own `TempDir`, `Url` or `Path` next to those
   of the library, and private helpers of one name in several modules (M0104 before). Importing two

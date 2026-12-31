@@ -1,0 +1,19 @@
+// Two `impl` blocks of a generic type: each has its own type parameters and bounds.
+// expect-output: 3 6 true
+record Box[T] {
+  x: T
+}
+
+impl[T] Box[T] {
+  fn get(self) -> T = self.x
+}
+
+impl[U: Ord] Box[U] {
+  fn less(self, other: Box[U]) -> Bool = self.x < other.x
+}
+
+fn main(sys: System) -> Unit {
+  let f = Box(x: fn(n: Int) => n * 2)
+  let a = Box(x: 3)
+  sys.out.print_line("${a.get()} ${f.get()(3)} ${a.less(Box(x: 4))}")
+}
