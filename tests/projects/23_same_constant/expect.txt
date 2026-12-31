@@ -1,1 +1,2 @@
+cmd: run
 expect-output: 4 1
