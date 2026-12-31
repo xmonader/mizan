@@ -50,6 +50,7 @@ fn color_code(c: Color, base: Int) -> String = match c {
 }
 
 impl Style {
+  // No colour and no attribute.
   pub fn plain() -> Style = Style(
     fg: None,
     bg: None,
@@ -60,6 +61,7 @@ impl Style {
     inverse: false,
   )
 
+  // Text in the colour `c`.
   pub fn color(c: Color) -> Style = Style.plain() with { fg: Some(c) }
 
   // `text` wrapped in the escape sequences of the style, whatever the environment says.
@@ -111,6 +113,7 @@ impl Terminal {
     Terminal(color: color, width: width)
   }
 
+  // `text` in `style`, or unchanged when the terminal shows no colour.
   pub fn paint(self, text: String, style: Style) -> String = if self.color {
     style.apply(text)
   } else {

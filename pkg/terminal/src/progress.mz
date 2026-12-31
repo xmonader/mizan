@@ -20,6 +20,7 @@ pub record Spinner {
 pub fn redraw(line: String) -> String = "\r" + line + 27.to_char() + "[K"
 
 impl ProgressBar {
+  // A bar for `total` steps, 30 columns wide.
   pub fn new(total: Int, label: String) -> ProgressBar = ProgressBar(
     total: total,
     label: single_line(label),
@@ -51,6 +52,7 @@ impl ProgressBar {
 }
 
 impl Spinner {
+  // A spinner at its first frame.
   pub fn new() -> Spinner = Spinner(ascii: false, frame: 0)
 
   // The next frame.

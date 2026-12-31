@@ -21,6 +21,7 @@ pub record StaticFiles {
 }
 
 impl StaticFiles {
+  // Serves the files under `files`, up to 16 MiB each, with `index.html` for a directory.
   pub fn new(files: FsRead) -> StaticFiles = StaticFiles(
     files: files,
     max_bytes: 16777216,
@@ -186,6 +187,7 @@ pub fn parse_range(header: String, size: Int) -> ByteRange {
   RangeOk(first: first, last: if last >= size { size - 1 } else { last })
 }
 
+// The content type that goes with the extension of `path`.
 pub fn content_type_of(path: String) -> String {
   let parts = path.split(".")
   let ext = if parts.len() < 2 { "" } else { parts[parts.len() - 1].to_lower() }

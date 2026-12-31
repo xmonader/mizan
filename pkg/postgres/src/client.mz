@@ -200,6 +200,7 @@ impl PgConnection {
   // Whether a pool may give it to someone else.
   pub fn is_idle(self) -> Bool = self.is_usable() and self.status == 73
 
+  // The version the server reported when the connection was opened.
   pub fn server_version(self) -> String = self.server_version
 
   // Says goodbye and closes the socket.

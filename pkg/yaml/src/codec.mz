@@ -1414,10 +1414,12 @@ fn to_json_value(v: Yaml) -> Result[Json, String] {
 }
 
 impl YamlLimits {
+  // 100 levels of nesting and a million values produced by aliases.
   pub fn default() -> YamlLimits = YamlLimits(max_depth: 100, max_alias_expansion: 1000000)
 }
 
 impl YamlError {
+  // The message with the line and column in front.
   pub fn message_at(self) -> String = "line ${self.line}, column ${self.column}: ${self.message}"
 }
 
@@ -1459,6 +1461,7 @@ impl Yaml {
   // Block style, ending with a line feed. It parses back to an equal value (NaN apart).
   pub fn stringify(self) -> String = emit(self, lead: "", indent: "", out: []).join("\n") + "\n"
 
+  // Several documents as YAML text, each begun with `---`.
   pub fn stringify_all(docs: List[Yaml]) -> String {
     var out: List[String] = []
     for d in docs {
@@ -1470,6 +1473,7 @@ impl Yaml {
   // Scalar keys become strings. `Err` for a collection as a key, keys that collide, `.inf`, `.nan`.
   pub fn to_json(self) -> Result[Json, String] = to_json_value(self)
 
+  // The YAML value that says the same as `j`.
   pub fn from_json(j: Json) -> Yaml = match j {
     JsonNull => YamlNull
     JsonBool(b: b) => YamlBool(b: b)
@@ -1480,6 +1484,7 @@ impl Yaml {
     JsonObj(fields: fs) => YamlMap(entries: fs.map(fn(f) => (YamlStr(s: f.0), Yaml.from_json(f.1))))
   }
 
+  // The value of the key `key` in a mapping; `None` when there is none or this is no mapping.
   pub fn get(self, key: String) -> Option[Yaml] {
     match self {
       YamlMap(entries: es) => {
@@ -1492,36 +1497,43 @@ impl Yaml {
     }
   }
 
+  // The element at `index` of a sequence; `None` out of range or for another value.
   pub fn at(self, index: Int) -> Option[Yaml] = match self {
     YamlSeq(items: xs) => xs.get(index)
     _ => None
   }
 
+  // The text of a string, `None` for another value.
   pub fn as_string(self) -> Option[String] = match self {
     YamlStr(s: s) => Some(s)
     _ => None
   }
 
+  // The number of an integer, `None` for another value.
   pub fn as_int(self) -> Option[Int] = match self {
     YamlInt(n: n) => Some(n)
     _ => None
   }
 
+  // The number of a float or an integer, `None` for another value.
   pub fn as_float(self) -> Option[Float64] = match self {
     YamlFloat(x: x) => Some(x)
     YamlInt(n: n) => Some(n.to_float())
     _ => None
   }
 
+  // The value of a boolean, `None` for another value.
   pub fn as_bool(self) -> Option[Bool] = match self {
     YamlBool(b: b) => Some(b)
     _ => None
   }
 
+  // The elements of a sequence, `None` for another value.
   pub fn as_list(self) -> Option[List[Yaml]] = match self {
     YamlSeq(items: xs) => Some(xs)
     _ => None
   }
 
+  // Whether this is null.
   pub fn is_null(self) -> Bool = self == YamlNull
 }

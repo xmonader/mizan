@@ -5,5 +5,5 @@ version = 1
 name = "kv"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:6f90152d5bf0d1bfb9fb7cd1cfddfb8653bc457083f1f0bf9ca8d52fde1c0343"
+hash = "sha256:7304a186b4535d72baf64f521773684267330a8884fbfd343bcb3748d04bafd7"
 dependencies = []

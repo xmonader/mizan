@@ -40,6 +40,7 @@ fn rc_decode(s: String) -> Result[String, RedisError] = match Percent.decode(s) 
 }
 
 impl RedisConfig {
+  // A server at `host`, port 6379, without password or TLS, database 0, timeouts of 5 seconds.
   pub fn new(host: String) -> RedisConfig = RedisConfig(
     host: host,
     port: 6379,
@@ -53,6 +54,7 @@ impl RedisConfig {
     limits: RespLimits.default(),
   )
 
+  // The same settings with this password, which is not printed.
   pub fn with_password(self, password: String) -> RedisConfig = self with {
     password: Some(Secret.new(password)),
   }
@@ -193,6 +195,7 @@ fn rc_name(args: List[Bytes]) -> Result[String, RedisError] {
   Ok(name)
 }
 
+// The words of a command as the bytes that are sent.
 pub fn redis_words(words: List[String]) -> List[Bytes] = words.map(fn(w) => Bytes.from_text(w))
 
 fn rc_other(wanted: String, got: Reply) -> RedisError = RedisUnexpected(
@@ -287,8 +290,10 @@ pub record Pipeline {
 }
 
 impl Pipeline {
+  // A pipeline with no commands.
   pub fn empty() -> Pipeline = Pipeline(commands: [])
 
+  // Appends one command, given as its words.
   pub fn add(inout self, args: List[Bytes]) -> Unit {
     self.commands.push(args)
   }
@@ -298,6 +303,7 @@ impl Pipeline {
     self.commands.push(redis_words(words))
   }
 
+  // The number of commands.
   pub fn len(self) -> Int = self.commands.len()
 }
 
@@ -345,6 +351,7 @@ impl RedisScan {
   // The fields of a hash: a batch holds field, value, field, value.
   pub fn hash(key: String) -> RedisScan = rc_scan("HSCAN", key: Some(key), pattern: "*")
 
+  // A scan over the members of the set at `key`.
   pub fn set(key: String) -> RedisScan = rc_scan("SSCAN", key: Some(key), pattern: "*")
 
   // The members of a sorted set: a batch holds member, score, member, score.
@@ -432,11 +439,13 @@ impl Redis {
   // Whether it is as it was when opened, so that someone else may use it.
   pub fn is_clean(self) -> Bool = not self.broken and not self.watching and not self.altered and not self.parser.pending()
 
+  // Closes the connection; later calls fail.
   pub fn close(inout self) -> Unit {
     self.broken = true
     self.conn.close()
   }
 
+  // Closes the connection, whose state is no longer known, and hands back `e`.
   pub fn fail(inout self, e: RedisError) -> RedisError {
     self.close()
     e
@@ -567,6 +576,7 @@ impl Redis {
     rc_ok(self.run(["WATCH"].concat(keys), rest: [])?)
   }
 
+  // Forgets the keys watched for the next transaction.
   pub fn unwatch(inout self) -> Result[Unit, RedisError] {
     rc_ok(self.plain(["UNWATCH"])?)?
     self.watching = false
@@ -609,8 +619,10 @@ impl Redis {
 
   // ---- strings and keys ----
 
+  // Checks that the server answers.
   pub fn ping(inout self) -> Result[Unit, RedisError] = rc_ok(self.plain(["PING"])?)
 
+  // The value of `key`, `None` when there is no such key.
   pub fn get(inout self, key: String) -> Result[Option[Bytes], RedisError] = rc_optional(
     self.plain(["GET", key])?,
   )
@@ -623,10 +635,12 @@ impl Redis {
     }
   }
 
+  // Stores `value` under `key`.
   pub fn set(inout self, key: String, value: Bytes) -> Result[Unit, RedisError] = rc_ok(
     self.run(["SET", key], rest: [value])?,
   )
 
+  // Stores the UTF-8 bytes of `value` under `key`.
   pub fn set_text(inout self, key: String, value: String) -> Result[Unit, RedisError] = self.set(
     key,
     value: Bytes.from_text(value),
@@ -654,6 +668,7 @@ impl Redis {
     }
   }
 
+  // The values of several keys, in their order.
   pub fn mget(inout self, keys: List[String]) -> Result[List[Option[Bytes]], RedisError] {
     var out: List[Option[Bytes]] = []
     for r in rc_items(self.run(["MGET"].concat(keys), rest: [])?)? {
@@ -662,6 +677,7 @@ impl Redis {
     Ok(out)
   }
 
+  // Stores several keys at once.
   pub fn mset(inout self, entries: List[(String, Bytes)]) -> Result[Unit, RedisError] {
     var rest: List[Bytes] = []
     for e in entries {
@@ -671,22 +687,27 @@ impl Redis {
     rc_ok(self.run(["MSET"], rest: rest)?)
   }
 
+  // Appends to the value at `key`; the new length.
   pub fn append(inout self, key: String, value: Bytes) -> Result[Int, RedisError] = rc_int(
     self.run(["APPEND", key], rest: [value])?,
   )
 
+  // The length of the value at `key`, 0 when there is none.
   pub fn strlen(inout self, key: String) -> Result[Int, RedisError] = rc_int(
     self.plain(["STRLEN", key])?,
   )
 
+  // Adds 1 to the integer at `key`; the new value.
   pub fn incr(inout self, key: String) -> Result[Int, RedisError] = rc_int(
     self.plain(["INCR", key])?,
   )
 
+  // Adds `amount` to the integer at `key`; the new value.
   pub fn incr_by(inout self, key: String, amount: Int) -> Result[Int, RedisError] = rc_int(
     self.plain(["INCRBY", key, "${amount}"])?,
   )
 
+  // Subtracts 1 from the integer at `key`; the new value.
   pub fn decr(inout self, key: String) -> Result[Int, RedisError] = rc_int(
     self.plain(["DECR", key])?,
   )
@@ -696,6 +717,7 @@ impl Redis {
     self.run(["DEL"].concat(keys), rest: [])?,
   )
 
+  // Whether the key exists.
   pub fn contains_key(inout self, key: String) -> Result[Bool, RedisError] = rc_bool(
     self.plain(["EXISTS", key])?,
   )
@@ -708,6 +730,7 @@ impl Redis {
     r => Err(rc_other("a status", got: r))
   }
 
+  // Moves the value to the name `to`, replacing what is there.
   pub fn rename(inout self, key: String, to: String) -> Result[Unit, RedisError] = rc_ok(
     self.plain(["RENAME", key, to])?,
   )
@@ -720,6 +743,7 @@ impl Redis {
     rc_bool(self.plain(["PEXPIRE", key, ms])?)
   }
 
+  // How long the key still lives.
   pub fn ttl(inout self, key: String) -> Result[KeyTtl, RedisError] {
     let ms = rc_int(self.plain(["PTTL", key])?)?
     if ms == -2 { return Ok(TtlNoKey) }
@@ -749,6 +773,7 @@ impl Redis {
     rc_int(self.run(["HSET", key], rest: rest)?)
   }
 
+  // One field of the hash at `key`.
   pub fn hget(inout self, key: String, field: String) -> Result[Option[Bytes], RedisError] = rc_optional(
     self.plain(["HGET", key, field])?,
   )
@@ -762,18 +787,22 @@ impl Redis {
     Ok(out)
   }
 
+  // Removes fields of a hash; how many were there.
   pub fn hdel(inout self, key: String, fields: List[String]) -> Result[Int, RedisError] = rc_int(
     self.run(["HDEL", key].concat(fields), rest: [])?,
   )
 
+  // Whether the hash has this field.
   pub fn hexists(inout self, key: String, field: String) -> Result[Bool, RedisError] = rc_bool(
     self.plain(["HEXISTS", key, field])?,
   )
 
+  // The number of fields of the hash.
   pub fn hlen(inout self, key: String) -> Result[Int, RedisError] = rc_int(
     self.plain(["HLEN", key])?,
   )
 
+  // Adds `amount` to the integer in a field; the new value.
   pub fn hincr_by(inout self, key: String, field: String, amount: Int) -> Result[Int, RedisError] = rc_int(
     self.plain(["HINCRBY", key, field, "${amount}"])?,
   )
@@ -785,18 +814,22 @@ impl Redis {
     self.run(["LPUSH", key], rest: values)?,
   )
 
+  // Appends to the list at `key`; its new length.
   pub fn rpush(inout self, key: String, values: List[Bytes]) -> Result[Int, RedisError] = rc_int(
     self.run(["RPUSH", key], rest: values)?,
   )
 
+  // Takes the first element of the list.
   pub fn lpop(inout self, key: String) -> Result[Option[Bytes], RedisError] = rc_optional(
     self.plain(["LPOP", key])?,
   )
 
+  // Takes the last element of the list.
   pub fn rpop(inout self, key: String) -> Result[Option[Bytes], RedisError] = rc_optional(
     self.plain(["RPOP", key])?,
   )
 
+  // The length of the list.
   pub fn llen(inout self, key: String) -> Result[Int, RedisError] = rc_int(
     self.plain(["LLEN", key])?,
   )
@@ -832,6 +865,7 @@ impl Redis {
     self.run(["SADD", key], rest: members)?,
   )
 
+  // Removes members of a set; how many were there.
   pub fn srem(inout self, key: String, members: List[Bytes]) -> Result[Int, RedisError] = rc_int(
     self.run(["SREM", key], rest: members)?,
   )
@@ -841,10 +875,12 @@ impl Redis {
     self.plain(["SMEMBERS", key])?,
   )
 
+  // Whether `member` is in the set.
   pub fn sismember(inout self, key: String, member: Bytes) -> Result[Bool, RedisError] = rc_bool(
     self.run(["SISMEMBER", key], rest: [member])?,
   )
 
+  // The number of members of the set.
   pub fn scard(inout self, key: String) -> Result[Int, RedisError] = rc_int(
     self.plain(["SCARD", key])?,
   )
@@ -857,10 +893,12 @@ impl Redis {
     rc_bool(self.run(["ZADD", key, "${score}"], rest: [member])?)
   }
 
+  // Removes members of a sorted set; how many were there.
   pub fn zrem(inout self, key: String, members: List[Bytes]) -> Result[Int, RedisError] = rc_int(
     self.run(["ZREM", key], rest: members)?,
   )
 
+  // The score of a member, `None` when it is not in the sorted set.
   pub fn zscore(inout self, key: String, member: Bytes) -> Result[Option[Float64], RedisError] {
     let r = self.run(["ZSCORE", key], rest: [member])?
     match r {
@@ -884,6 +922,7 @@ impl Redis {
     }
   }
 
+  // The number of members of the sorted set.
   pub fn zcard(inout self, key: String) -> Result[Int, RedisError] = rc_int(
     self.plain(["ZCARD", key])?,
   )
@@ -893,6 +932,8 @@ impl Redis {
     self.plain(["ZRANGE", key, "${first}", "${last}"])?,
   )
 
+  // The members from rank `first` to rank `last` inclusive, with their scores; negative ranks count
+  // from the end.
   pub fn zrange_with_scores(inout self, key: String, first: Int, last: Int) -> Result[List[(Bytes, Float64)], RedisError] {
     let r = self.plain(["ZRANGE", key, "${first}", "${last}", "WITHSCORES"])?
     var pairs = rc_items(r)?

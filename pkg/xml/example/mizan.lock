@@ -5,5 +5,5 @@ version = 1
 name = "xml"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:df29c8fc29ec1184fec4ff8415e85cdb98ae42cc580c9568b3d65cc45d22a58e"
+hash = "sha256:b17a130e8423384b1e61a24058e7500a1768daace0b0353ae0a20659c51eeb30"
 dependencies = []

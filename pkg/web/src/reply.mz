@@ -11,6 +11,7 @@ pub record WebError {
 }
 
 impl WebError {
+  // A 400 Bad Request with this message.
   pub fn bad(message: String) -> WebError = WebError(status: 400, message: message)
 
   // `{"error": message}` with the status.
@@ -58,6 +59,7 @@ pub fn json_string(body: Json, name: String, max: Int) -> Result[String, WebErro
   }
 }
 
+// The integer field `name` of a JSON body; a 400 error when it is none.
 pub fn json_int(body: Json, name: String) -> Result[Int, WebError] {
   match body.get(name) {
     Some(JsonInt(n: n)) => Ok(n)

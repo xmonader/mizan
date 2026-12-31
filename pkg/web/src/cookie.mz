@@ -113,6 +113,7 @@ pub fn cookie_values(req: Request, name: String) -> List[String] {
   out
 }
 
+// The value of the first cookie called `name` that the request carries.
 pub fn cookie_value(req: Request, name: String) -> Option[String] = cookie_values(req, name: name).get(
   0,
 )
@@ -129,6 +130,7 @@ impl CookieSigner {
     requires key.len() >= 32
   = CookieSigner(keys: [Secret.new(key)])
 
+  // Also accepts what was signed with an earlier key, so that keys can be replaced.
   pub fn with_old_key(self, key: Bytes) -> CookieSigner
     requires key.len() >= 32
   {
@@ -137,6 +139,7 @@ impl CookieSigner {
     CookieSigner(keys: keys)
   }
 
+  // The HMAC-SHA-256 of the name and body under `key`.
   pub fn mac(self, key: Bytes, name: String, body: String) -> Bytes = Hmac.sha256(
     key,
     data: Bytes.from_text(name + "=" + body),
@@ -148,6 +151,7 @@ impl CookieSigner {
     body + "." + Base64Url.encode_nopad(self.mac(self.keys[0].expose(), name: name, body: body))
   }
 
+  // The value that was signed or sealed under `name`; `None` when it was changed or has no key.
   pub fn open(self, name: String, sealed: String) -> Option[Bytes] {
     if sealed.len() > 8192 { return None }
     let parts = sealed.split(".")

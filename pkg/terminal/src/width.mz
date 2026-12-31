@@ -2,6 +2,7 @@
 // marks and format characters take no column, East Asian wide and fullwidth characters take two.
 module width
 
+// The code point ranges that take no column, as pairs of first and last.
 pub fn zero_ranges() -> List[Int] = [
   768,
   879,
@@ -721,6 +722,7 @@ pub fn zero_ranges() -> List[Int] = [
   917999,
 ]
 
+// The code point ranges that take two columns, as pairs of first and last.
 pub fn wide_ranges() -> List[Int] = [
   4352,
   4447,

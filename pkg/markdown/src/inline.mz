@@ -69,14 +69,17 @@ record Scan {
   missing: Map[String, Int]
 }
 
+// The code point at `i`, or -1 outside the list.
 pub fn at(cs: List[Int], i: Int) -> Int = if i >= 0 and i < cs.len() { cs[i] } else { -1 }
 
+// Whether the code point is an ASCII digit.
 pub fn is_digit(c: Int) -> Bool = c >= 48 and c <= 57
 
 fn is_alpha(c: Int) -> Bool = c >= 65 and c <= 90 or c >= 97 and c <= 122
 
 fn is_alnum(c: Int) -> Bool = is_alpha(c) or is_digit(c)
 
+// Whether the code point is ASCII punctuation.
 pub fn is_punct(c: Int) -> Bool = c >= 33 and c <= 47 or c >= 58 and c <= 64 or c >= 91 and c <= 96 or c >= 123 and c <= 126
 
 fn unicode_space(c: Int) -> Bool {
@@ -278,6 +281,7 @@ pub fn encode_url(url: String) -> String {
   String.from_codes(out)
 }
 
+// `s` with `&`, `<`, `>` and `"` written as entities.
 pub fn escape_html(s: String) -> String {
   var parts: List[String] = []
   var run: List[Int] = []
@@ -869,6 +873,7 @@ pub fn parse_inline(text: String, inout cx: MdContext) -> List[Inline] {
   s.nodes
 }
 
+// Appends the HTML of the inline nodes to `out`; inside an image only their text is written.
 pub fn render_inline(nodes: List[Inline], inout out: List[String]) -> Unit {
   // How many images enclose the node: inside one only text is written, as its description.
   var images = 0

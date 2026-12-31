@@ -42,6 +42,7 @@ impl RedisError {
     RedisUsage(..) => "redis.usage"
   }
 
+  // What went wrong, for a person.
   pub fn message(self) -> String = match self {
     RedisNet(error: e) => e.message()
     RedisTls(error: e) => e.message()

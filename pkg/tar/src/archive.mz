@@ -412,6 +412,7 @@ fn disk(r: Result[Unit, FsError]) -> Result[Unit, TarError] = match r {
 }
 
 impl TarLimits {
+  // At most 10000 entries, 256 MiB per file and 1 GiB in all; existing files are not overwritten.
   pub fn default() -> TarLimits = TarLimits(
     max_entries: 10000,
     max_file_size: 268435456,
@@ -423,6 +424,7 @@ impl TarLimits {
 }
 
 impl TarArchive {
+  // Reads the list of entries of an uncompressed tar archive, within the default limits.
   pub fn open(data: Bytes) -> Result[TarArchive, TarError] = Ok(
     TarArchive(data: data, entries: parse(data)?),
   )
@@ -437,8 +439,10 @@ impl TarArchive {
     }
   }
 
+  // The entry with this name.
   pub fn entry(self, name: String) -> Option[TarEntry] = self.entries.find(fn(e) => e.name == name)
 
+  // The content of an entry of this archive.
   pub fn read(self, entry: TarEntry) -> Bytes = self.data.slice(
     entry.data_at,
     entry.data_at + entry.size,
@@ -525,6 +529,7 @@ impl TarArchive {
 }
 
 impl TarWriter {
+  // An empty archive to add to.
   pub fn new() -> TarWriter = TarWriter(out: Bytes.empty())
 
   // A file with mode 644 and time 0.
@@ -535,6 +540,7 @@ impl TarWriter {
     mtime: 0,
   )
 
+  // Adds a file with these permission bits and modification time.
   pub fn add_with(inout self, name: String, data: Bytes, mode: Int, mtime: Int) -> Result[Unit, TarError]
     requires mode >= 0 and mode <= 4095
   {
@@ -542,6 +548,7 @@ impl TarWriter {
     write(inout self, name: name, flag: 48, data: data, mode: mode, mtime: mtime, link: "")
   }
 
+  // Adds a directory entry.
   pub fn add_folder(inout self, name: String) -> Result[Unit, TarError] = write(
     inout self,
     name: if name.ends_with("/") { name } else { name + "/" },
@@ -552,6 +559,7 @@ impl TarWriter {
     link: "",
   )
 
+  // Adds a symbolic link from `name` to `target`.
   pub fn add_symlink(inout self, name: String, target: String) -> Result[Unit, TarError] = write(
     inout self,
     name: name,
@@ -569,5 +577,6 @@ impl TarWriter {
     out
   }
 
+  // The finished archive, compressed with gzip.
   pub fn finish_gz(self) -> Bytes = Gzip.compress(self.finish())
 }

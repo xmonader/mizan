@@ -5,5 +5,5 @@ version = 1
 name = "markdown"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:d840d1202f45564974bdc881cdb4c5acb115d89e46624bab966f6899cb7230ad"
+hash = "sha256:0b80208a7aef206c0264f099db4b6ba127b8ac72af10c61375e2ccb5654b4bc4"
 dependencies = []

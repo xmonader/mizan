@@ -28,6 +28,8 @@ pub record KvOptions {
 }
 
 impl KvOptions {
+  // Pages of 4096 bytes, 1 second to get the file lock, 30 seconds to get the writer, every commit
+  // synced.
   pub fn default() -> KvOptions = KvOptions(
     page_size: 4096,
     lock_timeout: 1.seconds,
@@ -44,8 +46,10 @@ pub record Bucket {
 }
 
 impl Bucket {
+  // The bucket that holds all others.
   pub fn root() -> Bucket = Bucket(path: [])
 
+  // The bucket `name` in the root.
   pub fn named(name: String) -> Bucket = Bucket(path: [Bytes.from_text(name)])
 
   // The bucket `name` inside this one.
@@ -55,6 +59,7 @@ impl Bucket {
     Bucket(path: p)
   }
 
+  // The names of the path joined with `/`, for messages.
   pub fn show_path(self) -> String = self.path.map(fn(n) => n.to_text_lossy()).join("/")
 }
 
@@ -232,6 +237,7 @@ impl KvHandle {
 fn too_long(what: String) -> KvError = KvLimit(message: what)
 
 impl Tx {
+  // A transaction over the state that `meta` describes; `Kv.begin` and `Kv.view` call it.
   pub fn start(handle: KvHandle, sink file: File, writer: Option[WriterState], meta: Meta) -> Tx = Tx(
     handle: handle,
     file: file,
@@ -250,11 +256,13 @@ impl Tx {
     freed: [],
   )
 
+  // Whether this transaction may change the store.
   pub fn writable(self) -> Bool = self.writer.is_some()
 
   // The id of the committed state this transaction reads.
   pub fn id(self) -> Int = self.meta.txid
 
+  // The page size of the store.
   pub fn page_size(self) -> Int = self.meta.page_size
 
   fn check_writable(self) -> Result[Unit, KvError] {
@@ -369,6 +377,7 @@ impl Tx {
     Ok(tree)
   }
 
+  // Whether the bucket exists.
   pub fn has_bucket(inout self, bucket: Bucket) -> Result[Bool, KvError] {
     match self.open_tree(bucket.path) {
       Ok(_) => Ok(true)
@@ -471,10 +480,12 @@ impl Tx {
     Ok(t.seq)
   }
 
+  // The counter kept with the bucket.
   pub fn sequence(inout self, bucket: Bucket) -> Result[Int, KvError] = Ok(
     self.open_tree(bucket.path)?.seq,
   )
 
+  // Sets the counter of the bucket.
   pub fn set_sequence(inout self, bucket: Bucket, value: Int) -> Result[Unit, KvError] {
     self.check_writable()?
     var t = self.open_tree(bucket.path)?
@@ -492,6 +503,7 @@ impl Tx {
     Ok(())
   }
 
+  // The value of `key` in `bucket`; `None` when there is none.
   pub fn get(inout self, bucket: Bucket, key: Bytes) -> Result[Option[Bytes], KvError] {
     let tree = self.open_tree(bucket.path)?
     match self.find(tree.root, key: key)? {
@@ -501,6 +513,7 @@ impl Tx {
     }
   }
 
+  // Stores `value` under `key`, replacing what was there.
   pub fn put(inout self, bucket: Bucket, key: Bytes, value: Bytes) -> Result[Unit, KvError] {
     self.check_writable()?
     self.check_key(key)?

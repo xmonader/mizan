@@ -80,6 +80,7 @@ pub record SecurityHeaders {
 }
 
 impl SecurityHeaders {
+  // A strict content security policy, no framing and no referrer; HSTS is off.
   pub fn new() -> SecurityHeaders = SecurityHeaders(
     content_security_policy: "default-src 'self'; frame-ancestors 'none'; base-uri 'none'",
     frame_options: "DENY",
@@ -128,6 +129,7 @@ pub record Cors {
 }
 
 impl Cors {
+  // Allows these origins the usual methods, without credentials.
   pub fn new(origins: List[String]) -> Cors = Cors(
     origins: origins,
     methods: ["GET", "HEAD", "POST", "PUT", "DELETE"],

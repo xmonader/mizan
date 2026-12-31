@@ -5,5 +5,5 @@ version = 1
 name = "yaml"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:e34359912a87bd509468410bd05b249d240713d87e09296f4329fba1085b6dcb"
+hash = "sha256:ac2e378dc3a466c1e3ae0798a8c6fdc2d039a04f3f3e41aebbb930b0dd2a5faa"
 dependencies = []

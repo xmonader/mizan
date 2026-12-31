@@ -54,6 +54,7 @@ impl PgPool {
     )
   }
 
+  // The same pool, waiting at most `d` for a connection to become free.
   pub fn with_wait(self, d: Duration) -> PgPool = self with { wait: d }
 
   fn slot(self) -> Result[Option[PgConnection], SqlError] {
@@ -67,6 +68,8 @@ impl PgPool {
     }
   }
 
+  // Lends a connection, opening one if a place is free; it returns to the pool when the lease goes
+  // away.
   pub fn acquire(self) -> Result[PgLease, SqlError] {
     match self.slot()? {
       Some(c) => Ok(PgLease(conn: c, put: self.put))

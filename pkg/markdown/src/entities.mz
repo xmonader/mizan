@@ -2,6 +2,7 @@
 // use. Generated from Python's html.entities.
 module entities
 
+// The code point of each HTML entity name that is understood.
 pub fn entity_table() -> Map[String, String] {
   let rows = [
     "AElig=198 Aacute=193 Acirc=194 Agrave=192 Alpha=913 Aring=197 Atilde=195 Auml=196 ",

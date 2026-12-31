@@ -26,6 +26,7 @@ pub enum Reply {
 }
 
 impl Reply {
+  // The name of the kind of reply, for error messages.
   pub fn kind(self) -> String = match self {
     ReplyStatus(..) => "status"
     ReplyError(..) => "error"
@@ -58,6 +59,7 @@ impl Reply {
     _ => None
   }
 
+  // The number of an integer reply, `None` for another kind.
   pub fn int(self) -> Option[Int] = match self {
     ReplyInt(n: n) => Some(n)
     _ => None
@@ -78,6 +80,7 @@ pub record RespLimits {
 }
 
 impl RespLimits {
+  // Strings up to 64 MiB, a million items, 32 levels, lines up to 64 KiB and replies up to 256 MiB.
   pub fn default() -> RespLimits = RespLimits(
     max_bulk: 64 * 1024 * 1024,
     max_items: 1000000,
@@ -132,6 +135,7 @@ fn resp_int(text: Bytes) -> Result[Int, RedisError] {
   }
 }
 
+// A number as Redis writes it, including `inf` and `nan`.
 pub fn resp_double(text: String) -> Option[Float64] {
   if text == "inf" or text == "+inf" { return Some(1.0 / 0.0) }
   if text == "-inf" { return Some(-1.0 / 0.0) }
@@ -156,6 +160,7 @@ fn resp_close(frame: RespFrame) -> Reply {
 }
 
 impl RespParser {
+  // A parser with an empty buffer that refuses what passes `limits`.
   pub fn new(limits: RespLimits) -> RespParser = RespParser(
     limits: limits,
     buf: Bytes.empty(),
@@ -166,6 +171,7 @@ impl RespParser {
     used: 0,
   )
 
+  // Adds bytes received from the server.
   pub fn feed(inout self, data: Bytes) -> Unit {
     if self.pos == self.buf.len() {
       self.buf = data

@@ -23,14 +23,17 @@ pub trait Database {
   // Runs a statement and gives all its rows.
   fn query(inout self, statement: String, params: List[Value]) -> Result[Rows, SqlError]
 
+  // Starts a transaction at this isolation level.
   fn begin(inout self, isolation: Isolation) -> Result[Unit, SqlError]
 
   // An `Err` means the transaction did not commit, except for `SqlLost` and `SqlTimeout`,
   // where that is not known.
   fn commit(inout self) -> Result[Unit, SqlError]
 
+  // Undoes the open transaction.
   fn rollback(inout self) -> Result[Unit, SqlError]
 
+  // Whether a transaction is open.
   fn in_transaction(self) -> Bool
 
   // A function that gives the connection up, so that an open transaction cannot commit. It is
@@ -58,6 +61,7 @@ pub trait Database {
 pub trait Transaction {
   type Db
   type Output
+  // The work to do inside the transaction.
   fn run(self, inout db: Self.Db) -> Result[Self.Output, SqlError]
 }
 
@@ -79,6 +83,7 @@ pub fn transaction[D: Database, T: Transaction[Db = D]](inout db: D, work: T) ->
   isolation: DefaultIsolation,
 )
 
+// `transaction` at the given isolation level.
 pub fn transaction_with[D: Database, T: Transaction[Db = D]](
   inout db: D,
   work: T,
@@ -120,6 +125,7 @@ pub fn transact[D: Database, R](inout db: D, work: fn(inout D) -> Result[R, SqlE
   isolation: DefaultIsolation,
 )
 
+// `transact` at the given isolation level.
 pub fn transact_with[D: Database, R](
   inout db: D,
   work: fn(inout D) -> Result[R, SqlError],
@@ -142,6 +148,7 @@ pub record Migration {
 }
 
 impl Migration {
+  // A hash of the statements, to notice that an applied migration was edited.
   pub fn checksum(self) -> String {
     var h = Sha256.new()
     for s in self.statements {

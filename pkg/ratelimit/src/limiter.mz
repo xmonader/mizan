@@ -172,11 +172,13 @@ pub fn sliding_window(tasks: Scope, clock: Clock, limit: Int, window: Duration) 
   rule: SlidingWindow(limit: limit, window_ms: window.to_millis()),
 )
 
+// A limiter that applies `rule` to each key on its own, remembering up to 10000 keys.
 pub fn rate_limiter(tasks: Scope, clock: Clock, rule: RateRule) -> RateLimiter
   requires rl_rule_ok(rule)
 = RateLimiter(store: tasks.start(RlStore()), clock: clock, rule: rule, max_keys: 10000)
 
 impl RateLimiter {
+  // The same limiter, remembering at most this many keys.
   pub fn with_max_keys(self, max_keys: Int) -> RateLimiter
     requires max_keys >= 1 and max_keys <= 1000000
   = self with { max_keys: max_keys }

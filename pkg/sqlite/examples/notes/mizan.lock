@@ -5,7 +5,7 @@ version = 1
 name = "sql"
 version = "0.1.0"
 source = "path+../../../sql"
-hash = "sha256:22957bac5d28d87cb27261a408eecf2a597ed8f4163ffb8e537959e2b287fe1d"
+hash = "sha256:a5707764e211bd319e796deb4085a89b2cbaef005cfa42962eb4a86eaf4f0ed4"
 dependencies = []
 
 [[package]]

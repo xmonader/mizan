@@ -141,6 +141,7 @@ pub fn difference(got: String, want: String) -> String {
   clip(d.trim())
 }
 
+// `Ok` when the two are equal, else an `Err` that shows where they differ.
 pub fn expect_eq[T: Eq](got: T, want: T) -> Result[Unit, String] {
   if got == want { return Ok(()) }
   Err(difference("${got}", want: "${want}"))

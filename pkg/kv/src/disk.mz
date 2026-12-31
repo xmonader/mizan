@@ -27,6 +27,7 @@ pub record KvTrace {
 }
 
 impl KvTrace {
+  // A trace that records every write and sync and lets all of them succeed.
   pub fn new() -> KvTrace {
     let (tx, rx) = channel[TraceState](capacity: 1)
     let _ = tx.send(TraceState(events: [], budget: -1))
@@ -65,6 +66,7 @@ impl KvTrace {
   }
 }
 
+// Records the event; an `Err` when the trace says it shall fail.
 pub fn allowed(trace: Option[KvTrace], event: IoEvent) -> Result[Unit, KvError] {
   match trace {
     Some(t) => if t.allow(event) { Ok(()) } else { Err(KvIo(message: "injected failure")) }
@@ -72,6 +74,7 @@ pub fn allowed(trace: Option[KvTrace], event: IoEvent) -> Result[Unit, KvError] 
   }
 }
 
+// Writes `data` at `offset`, through the trace if there is one.
 pub fn disk_write(file: File, offset: Int, data: Bytes, trace: Option[KvTrace]) -> Result[Unit, KvError] {
   if trace.is_some() { allowed(trace, event: IoWrite(offset: offset, data: data))? }
   match file.write_at(offset, data: data) {
@@ -80,6 +83,7 @@ pub fn disk_write(file: File, offset: Int, data: Bytes, trace: Option[KvTrace]) 
   }
 }
 
+// Flushes the file to the disk, unless `skip`.
 pub fn disk_sync(file: File, skip: Bool, trace: Option[KvTrace]) -> Result[Unit, KvError] {
   if skip { return Ok(()) }
   allowed(trace, event: IoSync)?

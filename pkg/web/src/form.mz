@@ -15,6 +15,7 @@ pub record FormLimits {
 }
 
 impl FormLimits {
+  // At most 100 parts, 64 KiB per field and 1 MiB per file.
   pub fn new() -> FormLimits = FormLimits(
     max_parts: 100,
     max_field_bytes: 65536,
@@ -37,6 +38,7 @@ pub record Form {
 }
 
 impl Form {
+  // The first value of the field `name`.
   pub fn get(self, name: String) -> Option[String] {
     for f in self.fields {
       if f.0 == name { return Some(f.1) }
@@ -44,6 +46,7 @@ impl Form {
     None
   }
 
+  // All values of the field `name`, in order.
   pub fn get_all(self, name: String) -> List[String] {
     var out: List[String] = []
     for f in self.fields {
@@ -52,6 +55,7 @@ impl Form {
     out
   }
 
+  // The first uploaded file of the field `name`.
   pub fn file(self, name: String) -> Option[FormFile] = self.files.find(fn(f) => f.field == name)
 
   // The field, or a 400 that names it.

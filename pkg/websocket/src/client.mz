@@ -86,6 +86,8 @@ fn ws_head_end(b: Bytes) -> Int {
 }
 
 impl WsClient {
+  // A client with the default limits, a connect timeout of 10 seconds and the system's trusted
+  // certificates.
   pub fn new() -> WsClient = WsClient(
     limits: WsLimits.new(),
     timeout: 10.seconds,
@@ -94,12 +96,15 @@ impl WsClient {
     headers: [],
   )
 
+  // The same client with these limits.
   pub fn with_limits(self, limits: WsLimits) -> WsClient = self with { limits: limits }
 
+  // Offers these subprotocols to the server, the preferred one first.
   pub fn with_protocols(self, protocols: List[String]) -> WsClient = self with {
     protocols: protocols,
   }
 
+  // Also sends this header with the opening request.
   pub fn with_header(self, name: String, value: String) -> WsClient {
     var headers = self.headers
     headers.push((name, value))

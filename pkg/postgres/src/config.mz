@@ -70,18 +70,23 @@ impl PgConfig {
     max_result: 268_435_456,
   )
 
+  // The same settings with this port.
   pub fn with_port(self, port: Int) -> PgConfig = self with { port: port }
 
+  // The same settings with this password, which is not printed.
   pub fn with_password(self, password: String) -> PgConfig = self with {
     password: Secret.new(password),
   }
 
+  // The same settings for this database.
   pub fn with_database(self, database: String) -> PgConfig = self with { database: database }
 
+  // The name that the server shows for this connection.
   pub fn with_application_name(self, name: String) -> PgConfig = self with {
     application_name: name,
   }
 
+  // Whether and how the connection is encrypted.
   pub fn with_tls(self, tls: PgTls) -> PgConfig = self with { tls: tls }
 
   // Trust only the CA certificates in `pem`, and use TLS.
@@ -90,10 +95,13 @@ impl PgConfig {
     tls: PgRequireTls,
   }
 
+  // How long opening a connection may take.
   pub fn with_connect_timeout(self, d: Duration) -> PgConfig = self with { connect_timeout: d }
 
+  // How long one read or write may take.
   pub fn with_io_timeout(self, d: Duration) -> PgConfig = self with { io_timeout: d }
 
+  // Has the server cancel a statement that runs longer than `d`.
   pub fn with_statement_timeout(self, d: Duration) -> PgConfig = self with {
     statement_timeout: Some(d),
   }

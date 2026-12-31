@@ -25,16 +25,20 @@ pub record WsUpgrade {
 }
 
 impl WsUpgrade {
+  // Accepts requests of the same origin, with the default limits.
   pub fn new() -> WsUpgrade = WsUpgrade(
     limits: WsLimits.new(),
     origins: WsSameOrigin,
     protocols: [],
   )
 
+  // The same with these limits.
   pub fn with_limits(self, limits: WsLimits) -> WsUpgrade = self with { limits: limits }
 
+  // Says which origins a browser may connect from.
   pub fn with_origins(self, origins: WsOrigins) -> WsUpgrade = self with { origins: origins }
 
+  // The subprotocols the server speaks.
   pub fn with_protocols(self, protocols: List[String]) -> WsUpgrade = self with {
     protocols: protocols,
   }
@@ -95,6 +99,7 @@ impl WsUpgrade {
     }
   }
 
+  // Whether the `origin` of the request is allowed; a request without one is.
   pub fn origin_ok(self, req: Request) -> Bool {
     let origins = req.headers.get_all("origin")
     if origins.is_empty() { return true }

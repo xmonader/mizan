@@ -80,6 +80,7 @@ pub record Suite {
 fn indent(s: String) -> String = s.split("\n").map(fn(l) => "    " + l).join("\n")
 
 impl Suite {
+  // A suite that reports to `out`; properties run 100 trials from `seed`.
   pub fn new(out: Out, seed: Int) -> Suite = Suite(
     out: out,
     seed: seed,
@@ -117,6 +118,7 @@ impl Suite {
     }
   }
 
+  // Records a check that passes when `got` equals `want`.
   pub fn eq[T: Eq](inout self, name: String, got: T, want: T) -> Unit {
     self.check(name, got: expect_eq(got, want: want))
   }
@@ -182,6 +184,8 @@ impl Suite {
     self.property(name, gen: Gens.list(command, max: steps), holds: run)
   }
 
+  // Records a check that `text` is what was saved under `name`; it is saved when there is nothing
+  // yet.
   pub fn snapshot(inout self, name: String, text: String, store: Snapshots) -> Unit {
     match store.matches(name, text: text) {
       Ok(written) => {

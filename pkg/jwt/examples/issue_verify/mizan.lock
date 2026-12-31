@@ -5,5 +5,5 @@ version = 1
 name = "jwt"
 version = "0.1.0"
 source = "path+../.."
-hash = "sha256:3cd36f0b5fcc4ecca2ad5dd03c34c67c9412e294e2c1cdaa10fb4ec3f50201af"
+hash = "sha256:5d758707d10487a8d7f230ea3529daa69910064bcbd804876dfcabb73b41304e"
 dependencies = []

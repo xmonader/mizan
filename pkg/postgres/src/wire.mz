@@ -38,6 +38,7 @@ pub fn wr_startup(params: List[(String, String)]) -> Bytes {
   out
 }
 
+// The message that starts SASL authentication with this mechanism.
 pub fn wr_sasl_initial(mechanism: String, data: Bytes) -> Bytes {
   var body = Bytes.empty()
   wr_cstring(inout body, s: mechanism)
@@ -46,8 +47,10 @@ pub fn wr_sasl_initial(mechanism: String, data: Bytes) -> Bytes {
   wr_message(112, body: body)
 }
 
+// A further message of SASL authentication.
 pub fn wr_sasl_response(data: Bytes) -> Bytes = wr_message(112, body: data)
 
+// The Parse message: prepares `statement` under `name`, with these parameter types.
 pub fn wr_parse(name: String, statement: String, types: List[Int]) -> Bytes {
   var body = Bytes.empty()
   wr_cstring(inout body, s: name)
@@ -66,6 +69,7 @@ pub record WireParam {
   value: Option[Bytes]
 }
 
+// The Bind message: makes a portal from a prepared statement and its parameters.
 pub fn wr_bind(portal: String, statement: String, params: List[WireParam]) -> Bytes {
   var body = Bytes.empty()
   wr_cstring(inout body, s: portal)
@@ -94,10 +98,13 @@ fn wr_named(tag: Int, kind: String, name: String) -> Bytes {
   wr_message(tag, body: body)
 }
 
+// The message that asks for the columns of a portal.
 pub fn wr_describe_portal(portal: String) -> Bytes = wr_named(68, kind: "P", name: portal)
 
+// The message that drops a prepared statement.
 pub fn wr_close_statement(name: String) -> Bytes = wr_named(67, kind: "S", name: name)
 
+// The message that drops a portal.
 pub fn wr_close_portal(name: String) -> Bytes = wr_named(67, kind: "P", name: name)
 
 // `max_rows` 0 is no limit.
@@ -108,12 +115,16 @@ pub fn wr_execute(portal: String, max_rows: Int) -> Bytes {
   wr_message(69, body: body)
 }
 
+// The Sync message, which ends a sequence of extended queries.
 pub fn wr_sync() -> Bytes = wr_message(83, body: Bytes.empty())
 
+// The message that asks the server to send what it has so far.
 pub fn wr_flush() -> Bytes = wr_message(72, body: Bytes.empty())
 
+// The message that says goodbye before the connection is closed.
 pub fn wr_terminate() -> Bytes = wr_message(88, body: Bytes.empty())
 
+// The message that aborts a COPY from the client, giving the reason.
 pub fn wr_copy_fail(reason: String) -> Bytes {
   var body = Bytes.empty()
   wr_cstring(inout body, s: reason)
@@ -191,6 +202,7 @@ pub record WireColumns {
   types: List[Int]
 }
 
+// The column names and types from the body of a RowDescription message.
 pub fn wr_row_description(body: Bytes) -> Result[WireColumns, String] {
   let count = match body.u16_be(0) {
     Some(n) => n

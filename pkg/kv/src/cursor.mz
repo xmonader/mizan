@@ -12,8 +12,10 @@ pub record KvRange {
 }
 
 impl KvRange {
+  // All keys.
   pub fn all() -> KvRange = KvRange(from: None, to: None)
 
+  // The keys from `from` on and below `to`.
   pub fn between(from: Bytes, to: Bytes) -> KvRange = KvRange(from: Some(from), to: Some(to))
 
   // Every key that starts with `prefix`.
@@ -63,8 +65,10 @@ pub record Cursor {
 }
 
 impl Cursor {
+  // A cursor over all keys of `bucket`.
   pub fn over(bucket: Bucket) -> Cursor = Cursor.within(bucket, bounds: KvRange.all())
 
+  // A cursor over the keys of `bucket` that lie in `bounds`.
   pub fn within(bucket: Bucket, bounds: KvRange) -> Cursor = Cursor(
     bucket: bucket,
     bounds: bounds,

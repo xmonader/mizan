@@ -210,6 +210,7 @@ impl Kv {
     Ok(report)
   }
 
+  // Counts of the pages and keys; reading them checks the whole store.
   pub fn stats(self) -> Result[KvStats, KvError] {
     var tx = self.handle.begin()?
     Ok(verify(inout tx)?.stats)

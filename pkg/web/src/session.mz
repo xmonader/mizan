@@ -24,8 +24,10 @@ pub record Session {
 }
 
 impl Session {
+  // The value stored under `name` in the session.
   pub fn get(self, name: String) -> Option[String] = self.data.get(name)
 
+  // The session with `name` set to `value`; save it to keep the change.
   pub fn with_value(self, name: String, value: String) -> Session {
     var data = self.data
     data[name] = value
@@ -58,6 +60,7 @@ impl Sessions {
     same_site: SameSiteLax,
   )
 
+  // The same store, with sessions that live for `ttl`.
   pub fn with_ttl(self, ttl: Duration) -> Sessions {
     var out = self
     out.ttl = ttl

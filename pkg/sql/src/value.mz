@@ -22,51 +22,67 @@ pub enum Value {
 }
 
 impl Value {
+  // SQL NULL.
   pub fn null() -> Value = SqlNull
 
+  // A boolean, or NULL for `None`.
   pub fn opt_bool(b: Option[Bool]) -> Value = match b {
     Some(x) => SqlBool(b: x)
     None => SqlNull
   }
 
+  // An integer, or NULL for `None`.
   pub fn opt_int(n: Option[Int]) -> Value = match n {
     Some(x) => SqlInt(n: x)
     None => SqlNull
   }
 
+  // A float, or NULL for `None`.
   pub fn opt_float(n: Option[Float64]) -> Value = match n {
     Some(x) => SqlFloat(x: x)
     None => SqlNull
   }
 
+  // A text, or NULL for `None`.
   pub fn opt_text(s: Option[String]) -> Value = match s {
     Some(x) => SqlText(s: x)
     None => SqlNull
   }
 
+  // A boolean parameter.
   pub fn bool(b: Bool) -> Value = SqlBool(b: b)
 
+  // An integer parameter.
   pub fn int(n: Int) -> Value = SqlInt(n: n)
 
+  // A floating point parameter.
   pub fn float(x: Float64) -> Value = SqlFloat(x: x)
 
+  // An exact decimal parameter.
   pub fn decimal(d: Decimal) -> Value = SqlDecimal(d: d)
 
+  // A text parameter.
   pub fn text(s: String) -> Value = SqlText(s: s)
 
+  // A parameter of binary data.
   pub fn bytes(data: Bytes) -> Value = SqlBytes(data: data)
 
+  // A point in time, to the millisecond.
   pub fn timestamp(at: Instant) -> Value = SqlTimestamp(micros: at.unix_millis * 1000)
 
+  // A point in time in microseconds since 1970.
   pub fn timestamp_micros(micros: Int) -> Value = SqlTimestamp(micros: micros)
 
+  // A JSON document.
   pub fn json(doc: Json) -> Value = SqlJson(text: doc.stringify())
 
+  // Whether the value is NULL.
   pub fn is_null(self) -> Bool = match self {
     SqlNull => true
     _ => false
   }
 
+  // The name of the kind of value, for messages.
   pub fn kind_name(self) -> String = match self {
     SqlNull => "null"
     SqlBool(..) => "bool"
@@ -92,6 +108,7 @@ pub record Row {
 }
 
 impl Row {
+  // The position of the column `name`; an `Err` when there is none or more than one.
   pub fn index(self, name: String) -> Result[Int, SqlError] {
     var found = -1
     for i in self.columns.indices {
@@ -104,11 +121,13 @@ impl Row {
     Ok(found)
   }
 
+  // The value in the column `name`.
   pub fn get(self, name: String) -> Result[Value, SqlError] {
     let i = self.index(name)?
     Ok(self.values[i])
   }
 
+  // The value in the column at position `i`.
   pub fn get_at(self, i: Int) -> Result[Value, SqlError] {
     if i < 0 or i >= self.values.len() {
       return Err(SqlError.usage("no column ${i}: the row has ${self.values.len()}"))
@@ -116,8 +135,10 @@ impl Row {
     Ok(self.values[i])
   }
 
+  // Whether the column is NULL.
   pub fn is_null(self, name: String) -> Result[Bool, SqlError] = Ok(self.get(name)?.is_null())
 
+  // The boolean in the column; an `Err` for NULL or another type.
   pub fn bool(self, name: String) -> Result[Bool, SqlError] {
     let v = self.get(name)?
     match v {
@@ -126,6 +147,7 @@ impl Row {
     }
   }
 
+  // The integer in the column; an `Err` for NULL or another type.
   pub fn int(self, name: String) -> Result[Int, SqlError] {
     let v = self.get(name)?
     match v {
@@ -154,6 +176,7 @@ impl Row {
     }
   }
 
+  // The text in the column; an `Err` for NULL or another type.
   pub fn text(self, name: String) -> Result[String, SqlError] {
     let v = self.get(name)?
     match v {
@@ -162,6 +185,7 @@ impl Row {
     }
   }
 
+  // The binary data in the column; an `Err` for NULL or another type.
   pub fn bytes(self, name: String) -> Result[Bytes, SqlError] {
     let v = self.get(name)?
     match v {
@@ -170,6 +194,7 @@ impl Row {
     }
   }
 
+  // The time in the column in microseconds since 1970; an `Err` for NULL or another type.
   pub fn timestamp_micros(self, name: String) -> Result[Int, SqlError] {
     let v = self.get(name)?
     match v {
@@ -186,6 +211,7 @@ impl Row {
     Ok(Instant(unix_millis: ms))
   }
 
+  // The parsed JSON in the column; an `Err` for NULL or another type.
   pub fn json(self, name: String) -> Result[Json, SqlError] {
     let v = self.get(name)?
     match v {
@@ -197,41 +223,49 @@ impl Row {
     }
   }
 
+  // As `bool`, with `None` for NULL.
   pub fn opt_bool(self, name: String) -> Result[Option[Bool], SqlError] {
     if self.is_null(name)? { return Ok(None) }
     Ok(Some(self.bool(name)?))
   }
 
+  // As `int`, with `None` for NULL.
   pub fn opt_int(self, name: String) -> Result[Option[Int], SqlError] {
     if self.is_null(name)? { return Ok(None) }
     Ok(Some(self.int(name)?))
   }
 
+  // As `float`, with `None` for NULL.
   pub fn opt_float(self, name: String) -> Result[Option[Float64], SqlError] {
     if self.is_null(name)? { return Ok(None) }
     Ok(Some(self.float(name)?))
   }
 
+  // As `decimal`, with `None` for NULL.
   pub fn opt_decimal(self, name: String) -> Result[Option[Decimal], SqlError] {
     if self.is_null(name)? { return Ok(None) }
     Ok(Some(self.decimal(name)?))
   }
 
+  // As `text`, with `None` for NULL.
   pub fn opt_text(self, name: String) -> Result[Option[String], SqlError] {
     if self.is_null(name)? { return Ok(None) }
     Ok(Some(self.text(name)?))
   }
 
+  // As `bytes`, with `None` for NULL.
   pub fn opt_bytes(self, name: String) -> Result[Option[Bytes], SqlError] {
     if self.is_null(name)? { return Ok(None) }
     Ok(Some(self.bytes(name)?))
   }
 
+  // As `timestamp`, with `None` for NULL.
   pub fn opt_timestamp(self, name: String) -> Result[Option[Instant], SqlError] {
     if self.is_null(name)? { return Ok(None) }
     Ok(Some(self.timestamp(name)?))
   }
 
+  // As `json`, with `None` for NULL.
   pub fn opt_json(self, name: String) -> Result[Option[Json], SqlError] {
     if self.is_null(name)? { return Ok(None) }
     Ok(Some(self.json(name)?))
@@ -245,15 +279,19 @@ pub record Rows {
 }
 
 impl Rows {
+  // No columns and no rows.
   pub fn empty() -> Rows = Rows(columns: [], items: [])
 
+  // The number of rows.
   pub fn len(self) -> Int = self.items.len()
 
+  // Whether there is no row.
   pub fn is_empty(self) -> Bool = self.items.is_empty()
 
   // Row `i`; panics when there is none, as indexing a list does.
   pub fn row(self, i: Int) -> Row = Row(columns: self.columns, values: self.items[i])
 
+  // All rows, each with the column names.
   pub fn all(self) -> List[Row] = self.items.map(
     fn(values) => Row(columns: self.columns, values: values),
   )
@@ -262,6 +300,7 @@ impl Rows {
 // Turns a Mizan value into a parameter: `[name.to_sql(), age.to_sql()]`. For an `Option`, where
 // `None` is NULL, use `Value.opt_int`, `Value.opt_text` and so on.
 pub trait ToSql {
+  // The value as a statement parameter.
   fn to_sql(self) -> Value
 }
 

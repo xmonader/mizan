@@ -60,6 +60,7 @@ pub enum MagicError {
 }
 
 impl MagicError {
+  // What went wrong, for a person.
   pub fn message(self) -> String {
     match self {
       MagicUnavailable(detail: detail) => "libmagic is not available: ${detail}"
@@ -223,6 +224,7 @@ impl Magic {
   // The version of the installed libmagic, such as 545 for 5.45.
   pub fn version(ffi: Foreign) -> Int = magic_version()
 
+  // The description, MIME type and encoding of `data`, from one loading of the database.
   pub fn identify(self, ffi: Foreign, data: Bytes) -> Result[FileType, MagicError] {
     let cookie = open_cookie(ffi, database: self.database)?
     all(ffi, cookie: cookie, data: data)
@@ -242,12 +244,15 @@ impl Magic {
     Ok(out)
   }
 
+  // What libmagic says `data` is, in words.
   pub fn description(self, ffi: Foreign, data: Bytes) -> Result[String, MagicError] =
     one(ffi, database: self.database, data: data, flags: FLAGS_DESCRIPTION)
 
+  // The MIME type of `data`, such as `image/png`.
   pub fn mime_type(self, ffi: Foreign, data: Bytes) -> Result[String, MagicError] =
     one(ffi, database: self.database, data: data, flags: FLAGS_MIME_TYPE)
 
+  // The character encoding of `data`, such as `us-ascii` or `binary`.
   pub fn encoding(self, ffi: Foreign, data: Bytes) -> Result[String, MagicError] =
     one(ffi, database: self.database, data: data, flags: FLAGS_ENCODING)
 

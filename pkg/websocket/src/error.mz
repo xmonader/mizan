@@ -37,6 +37,7 @@ impl WsError {
     WsInvalid(..) => "ws.invalid"
   }
 
+  // What went wrong, for a person.
   pub fn message(self) -> String = match self {
     WsNet(error: e) => e.message()
     WsTls(error: e) => e.message()

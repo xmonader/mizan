@@ -25,6 +25,7 @@ pub enum KvError {
 }
 
 impl KvError {
+  // What went wrong, for a person.
   pub fn message(self) -> String = match self {
     KvIo(message: m) => "i/o error: ${m}"
     KvLocked(path: p) => "${p}: locked by another user"
@@ -38,5 +39,6 @@ impl KvError {
     KvLimit(message: m) => m
   }
 
+  // The error of the file system as a store error.
   pub fn io(e: FsError) -> KvError = KvIo(message: e.message())
 }

@@ -35,6 +35,7 @@ fn rs_message(pattern: Option[String], channel: Reply, data: Reply) -> Result[Re
 }
 
 impl RedisSubscriber {
+  // Takes over a connection to receive published messages.
   pub fn new(sink redis: Redis) -> RedisSubscriber = RedisSubscriber(
     redis: redis,
     waiting: [],
@@ -53,11 +54,13 @@ impl RedisSubscriber {
     names: patterns,
   )
 
+  // Stops receiving from these channels.
   pub fn unsubscribe(inout self, channels: List[String]) -> Result[Unit, RedisError] = self.change(
     "UNSUBSCRIBE",
     names: channels,
   )
 
+  // Stops receiving from these patterns.
   pub fn punsubscribe(inout self, patterns: List[String]) -> Result[Unit, RedisError] = self.change(
     "PUNSUBSCRIBE",
     names: patterns,

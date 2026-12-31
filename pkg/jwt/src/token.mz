@@ -61,6 +61,7 @@ impl JwtError {
     JwtUnknownKey => "jwt.unknown_key"
   }
 
+  // Why the token was refused, for a log; do not send it to the client.
   pub fn message(self) -> String = match self {
     JwtMalformed(why: w) => "malformed token: " + w
     JwtAlgorithm(found: f) => "algorithm not accepted: " + f
@@ -126,6 +127,7 @@ fn jw_for_signing(j: Json) -> Bool {
 }
 
 impl JwtKeySet {
+  // A set with no keys.
   pub fn new() -> JwtKeySet = JwtKeySet(keys: [])
 
   // Another key, for tokens whose header has this `kid`.
@@ -135,6 +137,7 @@ impl JwtKeySet {
     self with { keys: keys }
   }
 
+  // The number of keys.
   pub fn len(self) -> Int = self.keys.len()
 
   // A JSON Web Key Set (`{"keys": [...]}`, RFC 7517). Encryption keys and keys of other types
@@ -243,6 +246,7 @@ pub record JwtVerifier {
 }
 
 impl JwtVerifier {
+  // Accepts tokens signed with `alg` and `key` that carry an expiry time, up to 8192 characters.
   pub fn new(alg: JwtAlg, key: Bytes) -> JwtVerifier = JwtVerifier(
     alg: alg,
     keys: [Secret.new(key)],
@@ -287,6 +291,7 @@ impl JwtVerifier {
     audience: Some(audience),
   }
 
+  // Allows this much difference between the clocks when the times of a token are checked.
   pub fn with_leeway(self, leeway: Duration) -> JwtVerifier = self with { leeway: leeway }
 
   // Accept tokens that never expire.
@@ -302,7 +307,9 @@ impl JwtVerifier {
       return Err(JwtBadKeySet(why: "HMAC algorithms take no public key"))
     }
     for k in self.keys {
-      if k.expose().len() < jw_key_size(self.alg) { return Err(JwtBadKey(need: jw_key_size(self.alg))) }
+      if k.expose().len() < jw_key_size(self.alg) {
+        return Err(JwtBadKey(need: jw_key_size(self.alg)))
+      }
     }
     let parts = token.split(".")
     if parts.len() != 3 { return Err(JwtMalformed(why: "expected three parts")) }

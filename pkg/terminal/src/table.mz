@@ -118,10 +118,12 @@ impl Table {
     border: BorderNone,
   )
 
+  // Appends a row of unstyled cells.
   pub fn add_row(inout self, cells: List[String]) -> Unit {
     self.rows.push(cells.map(fn(c) => cell(c, style: Style.plain())))
   }
 
+  // Appends a row in which each cell has its own style.
   pub fn add_styled_row(inout self, cells: List[(String, Style)]) -> Unit {
     self.rows.push(cells.map(fn(c) => cell(c.0, style: c.1)))
   }

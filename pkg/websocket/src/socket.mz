@@ -26,30 +26,35 @@ pub enum WsLink {
 }
 
 impl WsLink {
+  // Writes `data` to the connection underneath.
   pub fn write(self, data: Bytes) -> Result[Unit, NetError] = match self {
     WsServerLink(socket: s) => s.write(data)
     WsTcpLink(tcp: c) => c.write(data)
     WsTlsLink(tls: c) => c.write(data)
   }
 
+  // The longest wait of each read and write.
   pub fn set_timeout(self, d: Duration) -> Unit = match self {
     WsServerLink(socket: s) => s.set_timeout(d)
     WsTcpLink(tcp: c) => c.set_timeout(d)
     WsTlsLink(tls: c) => c.set_timeout(d)
   }
 
+  // Ends all reading and writing `d` from now.
   pub fn set_deadline(self, d: Duration) -> Unit = match self {
     WsServerLink(socket: s) => s.set_deadline(d)
     WsTcpLink(tcp: c) => c.set_deadline(d)
     WsTlsLink(tls: c) => c.set_deadline(d)
   }
 
+  // Removes the deadline.
   pub fn clear_deadline(self) -> Unit = match self {
     WsServerLink(socket: s) => s.clear_deadline()
     WsTcpLink(tcp: c) => c.clear_deadline()
     WsTlsLink(tls: c) => c.clear_deadline()
   }
 
+  // Closes the connection underneath.
   pub fn shutdown(self) -> Unit = match self {
     WsServerLink(socket: s) => s.shutdown()
     WsTcpLink(tcp: c) => c.shutdown()
@@ -76,6 +81,7 @@ pub record WsLimits {
 }
 
 impl WsLimits {
+  // Messages up to 1 MiB, sent in one frame, 60 seconds without traffic and 2 seconds to close.
   pub fn new() -> WsLimits = WsLimits(
     max_message: 1048576,
     fragment: 1048576,
@@ -103,6 +109,8 @@ pub record WebSocket {
   pub pongs: Int
 }
 
+// A socket over a connection whose opening handshake is done; `pending` is what was already read
+// after it.
 pub fn ws_open(
   link: WsLink,
   pending: Bytes,
@@ -338,11 +346,13 @@ impl WebSocket {
     Ok(())
   }
 
+  // Sends a text message.
   pub fn send_text(inout self, text: String) -> Result[Unit, WsError] = self.send(
     1,
     data: Bytes.from_text(text),
   )
 
+  // Sends a binary message.
   pub fn send_binary(inout self, data: Bytes) -> Result[Unit, WsError] = self.send(2, data: data)
 
   // A ping of at most 125 bytes; the pong raises `pongs` in a later `receive`.

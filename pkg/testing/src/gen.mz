@@ -23,6 +23,7 @@ pub record Tape {
 pub const MAX_CHOICES: Int = 100_000
 
 impl Tape {
+  // A tape that draws new choices from `rng` and records them.
   pub fn fresh(rng: Rng) -> Tape = Tape(
     replay: [],
     drawn: [],
@@ -31,6 +32,7 @@ impl Tape {
     discarded: false,
   )
 
+  // A tape that replays `choices`, to run a trial again or a smaller one.
   pub fn of(choices: List[Int], rng: Rng) -> Tape = Tape(
     replay: choices,
     drawn: [],
@@ -118,8 +120,10 @@ pub record Gen[T] {
 }
 
 impl[T] Gen[T] {
+  // Makes one value and returns it with the tape as it then is.
   pub fn draw(self, tape: Tape) -> (T, Tape) = self.make(tape)
 
+  // A generator of `f` applied to the values of this one.
   pub fn map[U](self, f: fn(T) -> U) -> Gen[U] {
     let make = self.make
     Gen(make: fn(tape) {
@@ -211,8 +215,10 @@ impl Gens {
     Gen(make: fn(tape) => int_of(tape, lo: lo, hi: hi))
   }
 
+  // Any `Int`.
   pub fn any_int() -> Gen[Int] = Gens.int(Int.MIN, hi: Int.MAX)
 
+  // `true` or `false`.
   pub fn bool() -> Gen[Bool] = Gen(make: fn(tape) {
     var t = tape
     let c = t.choose(1)
@@ -302,6 +308,7 @@ impl Gens {
     })
   }
 
+  // Byte strings of at most `max` bytes.
   pub fn bytes(max: Int) -> Gen[Bytes]
     requires max >= 0
   {
@@ -320,6 +327,7 @@ impl Gens {
     })
   }
 
+  // Lists of at most `max` values of `of`.
   pub fn list[T](of: Gen[T], max: Int) -> Gen[List[T]]
     requires max >= 0
   {
@@ -367,6 +375,7 @@ impl Gens {
     })
   }
 
+  // One of `values`.
   pub fn elements[T](values: List[T]) -> Gen[T]
     requires not values.is_empty()
   {
@@ -377,6 +386,7 @@ impl Gens {
     })
   }
 
+  // A value of each of two generators.
   pub fn pair[A, B](a: Gen[A], b: Gen[B]) -> Gen[(A, B)] {
     Gen(make: fn(tape) {
       let (x, after) = a.draw(tape)
@@ -385,6 +395,7 @@ impl Gens {
     })
   }
 
+  // A value of each of three generators.
   pub fn triple[A, B, C](a: Gen[A], b: Gen[B], c: Gen[C]) -> Gen[(A, B, C)] {
     Gen(make: fn(tape) {
       let (x, after) = a.draw(tape)

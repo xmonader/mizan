@@ -85,6 +85,7 @@ pub record FreeList {
   pages: List[Int]
 }
 
+// Reads the chain of pages that lists the free pages.
 pub fn read_free(file: File, meta: Meta) -> Result[FreeList, KvError] {
   var groups: List[Pending] = []
   var pages: List[Int] = []

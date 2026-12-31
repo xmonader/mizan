@@ -30,6 +30,7 @@ pub record KvReport {
 }
 
 impl KvReport {
+  // Whether no problem was found.
   pub fn ok(self) -> Bool = self.problems.is_empty()
 }
 

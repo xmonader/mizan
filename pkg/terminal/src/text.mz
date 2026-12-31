@@ -32,6 +32,7 @@ fn is_control(c: Int) -> Bool = c < 32 or c >= 127 and c < 160
 fn is_bidi_control(c: Int) -> Bool = c >= 8234 and c <= 8238 or c >= 8294 and c <= 8297
 
 impl Columns {
+  // The tables that say how many columns a character takes.
   pub fn new() -> Columns = Columns(zero: zero_ranges(), wide: wide_ranges())
 
   // The columns of one code point: 0 for controls, marks and format characters.

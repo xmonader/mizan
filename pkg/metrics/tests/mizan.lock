@@ -5,5 +5,5 @@ version = 1
 name = "metrics"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:fa6e4e3eed41f792a734636cecd9a1eccd0a318eb6d4983df0733f64252bf85d"
+hash = "sha256:64a97552418f6ab595af8c42a13fe4e04ac2be5a6e2ecddf08cf652afa38ad63"
 dependencies = []

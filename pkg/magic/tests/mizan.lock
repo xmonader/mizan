@@ -5,5 +5,5 @@ version = 1
 name = "magic"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:fd08c9d342cab3b3168eb67e21dfd8b81123c114247aa97a5f1fbcb1f3961331"
+hash = "sha256:ed761487c9c4269ea16f78198c9045bb1c26e04c70a0c223e9dcce24e7744d7c"
 dependencies = []

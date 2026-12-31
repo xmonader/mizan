@@ -975,11 +975,13 @@ impl MarkdownOptions {
 pub record Markdown {}
 
 impl Markdown {
+  // `text` as HTML, with the default options.
   pub fn to_html(text: String) -> String = Markdown.to_html_with(
     text,
     options: MarkdownOptions.default(),
   )
 
+  // `text` as HTML; `options` says whether HTML in the text is passed through.
   pub fn to_html_with(text: String, options: MarkdownOptions) -> String {
     var d = Doc(
       blocks: [Block(kind: Document, children: [], lines: [], open: true, blank_end: false)],

@@ -14,11 +14,13 @@ fn parse_int(text: String) -> Option[Int] {
   }
 }
 
+// The path parameter `name`; a 404 error when the route has none.
 pub fn path_string(req: Request, name: String) -> Result[String, WebError] = match req.param(name) {
   Some(v) => Ok(v)
   None => Err(WebError(status: 404, message: "no `" + name + "` in the path"))
 }
 
+// The path parameter `name` as an integer; a 400 error when it is not one.
 pub fn path_int(req: Request, name: String) -> Result[Int, WebError] {
   match parse_int(path_string(req, name: name)?) {
     Some(n) => Ok(n)
@@ -34,6 +36,7 @@ pub fn query_optional(req: Request, name: String) -> Result[Option[String], WebE
   Ok(all.get(0))
 }
 
+// The query parameter `name`; a 400 error when it is missing.
 pub fn query_string(req: Request, name: String) -> Result[String, WebError] {
   match query_optional(req, name: name)? {
     Some(v) => Ok(v)

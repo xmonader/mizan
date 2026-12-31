@@ -46,6 +46,7 @@ pub record Settings {
   threshold: Float64
 }
 
+// 25 samples of about 40 ms each, after a warm-up of 200 ms.
 pub const DEFAULT_SETTINGS: Settings = Settings(
   samples: 25,
   sample_time: 40.millis,
@@ -75,6 +76,7 @@ pub record Measurement {
 }
 
 impl Measurement {
+  // The median time of one call with its error margins, for comparing with another run.
   pub fn estimate(self) -> Estimate = Estimate(
     median: self.median,
     low: self.low,
@@ -99,6 +101,7 @@ pub enum BenchError {
 }
 
 impl BenchError {
+  // What went wrong, for a person.
   pub fn message(self) -> String {
     match self {
       BenchFs(cause: e) => e.message()
@@ -125,8 +128,10 @@ fn time_batch[T](clock: Clock, body: fn() -> T, n: Int) -> Int {
 }
 
 impl Bench {
+  // A benchmark run with the default settings and no results yet.
   pub fn new(clock: Clock) -> Bench = Bench(clock: clock, settings: DEFAULT_SETTINGS, results: [])
 
+  // Measures `body` and records the result under `name`.
   pub fn run[T](inout self, name: String, body: fn() -> T) -> Unit {
     self.run_per(name, per: NoThroughput, body: body)
   }
@@ -185,6 +190,7 @@ impl Bench {
     )
   }
 
+  // The result recorded under `name`.
   pub fn get(self, name: String) -> Option[Measurement] = self.results.find(fn(m) => m.name == name)
 
   // One line for each benchmark.
@@ -221,6 +227,7 @@ impl Bench {
     aligned(rows)
   }
 
+  // All results as JSON text, the format that is saved and read back.
   pub fn json(self) -> String {
     let items = self.results.map(fn(m) => measurement_json(m))
     JsonObj(fields: [("benchmarks", JsonArr(items: items))]).pretty() + "\n"
@@ -334,6 +341,7 @@ fn short(x: Float64) -> String = if x >= 99.95 {
   x.format(2)
 }
 
+// A duration in nanoseconds written with the unit that suits its size: ns, us, ms or s.
 pub fn time_text(ns: Float64) -> String {
   if ns >= 1.0e9 {
     short(ns / 1.0e9) + " s"

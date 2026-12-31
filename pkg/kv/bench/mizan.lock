@@ -5,12 +5,12 @@ version = 1
 name = "bench"
 version = "0.1.0"
 source = "path+../../bench"
-hash = "sha256:e44433aae818bb4bd7fd3f02fdfcc66e98ecfd984ca9a9edfede388f3ea9efe2"
+hash = "sha256:9759da22a5a08959f3387ac1749a95af0d4c536760907fc2b7801deb2e1dc8f6"
 dependencies = []
 
 [[package]]
 name = "kv"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:6f90152d5bf0d1bfb9fb7cd1cfddfb8653bc457083f1f0bf9ca8d52fde1c0343"
+hash = "sha256:7304a186b4535d72baf64f521773684267330a8884fbfd343bcb3748d04bafd7"
 dependencies = []

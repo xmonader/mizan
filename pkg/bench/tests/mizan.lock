@@ -5,5 +5,5 @@ version = 1
 name = "bench"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:e44433aae818bb4bd7fd3f02fdfcc66e98ecfd984ca9a9edfede388f3ea9efe2"
+hash = "sha256:9759da22a5a08959f3387ac1749a95af0d4c536760907fc2b7801deb2e1dc8f6"
 dependencies = []

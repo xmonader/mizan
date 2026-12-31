@@ -6,21 +6,28 @@ module page
 import error.{KvError}
 import std.crypto.{Crc32}
 
+// The version of the file format.
 pub const FORMAT_VERSION: Int = 1
 
+// The smallest page size.
 pub const MIN_PAGE_SIZE: Int = 512
 
+// The largest page size.
 pub const MAX_PAGE_SIZE: Int = 65_536
 
 // "MZKV"
 pub const MAGIC: Int = 0x564B5A4D
 
+// The bytes of a meta page that are used.
 pub const META_SIZE: Int = 64
 
+// The bytes of the header of a page.
 pub const HEADER: Int = 8
 
+// The largest number of pages of a store.
 pub const MAX_PAGES: Int = 4_294_967_295
 
+// The length of the longest value.
 pub const MAX_VALUE: Int = 268_435_456
 
 const LEAF_PAGE: Int = 1
@@ -34,6 +41,7 @@ pub record Ref {
   sum: Int
 }
 
+// The reference that points to no page.
 pub const NOTHING: Ref = Ref(page: 0, sum: 0)
 
 // What a leaf holds beside a key: a value, a value in overflow pages, or a nested bucket.
@@ -74,14 +82,17 @@ pub record Meta {
 // The integers at `at`, or 0 past the end. Byte by byte: `u16_le` would allocate its `Some`.
 pub fn u16(b: Bytes, at: Int) -> Int = if at + 2 > b.len() { 0 } else { b[at] + b[at + 1] * 256 }
 
+// The unsigned 32-bit little-endian number at `at`, 0 past the end.
 pub fn u32(b: Bytes, at: Int) -> Int = if at + 4 > b.len() {
   0
 } else {
   b[at] + b[at + 1] * 256 + b[at + 2] * 65_536 + b[at + 3] * 16_777_216
 }
 
+// The signed 64-bit little-endian number at `at`, 0 past the end.
 pub fn i64(b: Bytes, at: Int) -> Int = b.i64_le(at).or(0)
 
+// The longest key that fits pages of this size.
 pub fn max_key(page_size: Int) -> Int = page_size / 4 - 32
 
 // Whether a value is kept beside its key rather than in overflow pages.
@@ -101,14 +112,17 @@ pub fn leaf_entry(page_size: Int, key: Bytes, val: Val) -> Int {
   }
 }
 
+// The bytes that an entry with this key takes in a branch page.
 pub fn branch_entry(key: Bytes) -> Int = 12 + key.len()
 
+// The bytes that entry `i` of the node takes in a page.
 pub fn entry_size(page_size: Int, node: Node, i: Int) -> Int = if node.leaf {
   leaf_entry(page_size, key: node.keys[i], val: node.vals[i])
 } else {
   branch_entry(node.keys[i])
 }
 
+// The bytes that the node takes in a page.
 pub fn node_size(page_size: Int, node: Node) -> Int {
   var size = HEADER
   for i in 0..<node.keys.len() {
@@ -208,16 +222,19 @@ pub fn check_node(data: Bytes, at: Int, sum: Int) -> Result[Unit, KvError] {
 }
 
 impl Page {
+  // Whether the page holds values rather than children.
   pub fn is_leaf(self) -> Bool = match self {
     Raw(data: d) => d[0] == LEAF_PAGE
     Mem(node: n) => n.leaf
   }
 
+  // The number of keys.
   pub fn count(self) -> Int = match self {
     Raw(data: d) => u16(d, at: 2)
     Mem(node: n) => n.keys.len()
   }
 
+  // The key at position `i`.
   pub fn key(self, i: Int) -> Bytes {
     match self {
       Raw(data: d) => {
@@ -235,6 +252,7 @@ impl Page {
     }
   }
 
+  // The child at position `i` of a branch page.
   pub fn child(self, i: Int) -> Ref {
     match self {
       Raw(data: d) => {
@@ -245,6 +263,7 @@ impl Page {
     }
   }
 
+  // The value at position `i` of a leaf page.
   pub fn val(self, i: Int) -> Val {
     match self {
       Raw(data: d) => {
@@ -289,6 +308,7 @@ impl Page {
     lo - 1
   }
 
+  // The page decoded into lists that can be changed.
   pub fn node(self, page_size: Int) -> Node {
     match self {
       Mem(node: n) => n
@@ -327,6 +347,7 @@ pub fn encode_meta(m: Meta) -> Bytes {
   b
 }
 
+// Reads a meta page and checks its magic, checksum and version.
 pub fn decode_meta(b: Bytes) -> Result[Meta, KvError] {
   if b.len() < META_SIZE or u32(b, at: 0) != MAGIC { return Err(bad("no meta page: not a store")) }
   if Crc32.hash(b.slice(0, META_SIZE - 4)) != u32(b, at: META_SIZE - 4) {
@@ -350,6 +371,7 @@ pub fn decode_meta(b: Bytes) -> Result[Meta, KvError] {
   Ok(m)
 }
 
+// Whether `n` is a power of two from the smallest page size to the largest.
 pub fn valid_page_size(n: Int) -> Bool {
   var p = MIN_PAGE_SIZE
   while p < n and p < MAX_PAGE_SIZE {

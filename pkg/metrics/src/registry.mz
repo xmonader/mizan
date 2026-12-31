@@ -185,6 +185,7 @@ pub record Metric {
 }
 
 impl Registry {
+  // An empty registry whose counts are held by an actor of `tasks`.
   pub fn start(tasks: Scope) -> Registry = Registry(store: tasks.start(MxStore()))
 
   fn add_family(
@@ -209,6 +210,7 @@ impl Registry {
     requires mx_labels_ok(labels)
   = self.add_family(name, kind: "counter", help: help, labels: labels, bounds: [])
 
+  // Registers a value that can go up and down, with the names of its labels.
   pub fn gauge(self, name: String, help: String, labels: List[String]) -> Metric
     requires metric_name_ok(name, colons: true)
     requires mx_labels_ok(labels)
@@ -262,6 +264,7 @@ impl Metric {
     requires x >= 0.0
   = self.record_value(values, how: 0, x: x)
 
+  // Adds 1 to the series with these label values.
   pub fn inc(self, values: List[String]) -> Unit = self.record_value(values, how: 0, x: 1.0)
 
   // For gauges: any change, and setting.
@@ -271,6 +274,7 @@ impl Metric {
     x: x,
   )
 
+  // Sets the gauge with these label values to `x`.
   pub fn set(self, values: List[String], x: Float64) -> Unit = self.record_value(
     values,
     how: 1,

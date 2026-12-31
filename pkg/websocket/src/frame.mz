@@ -4,16 +4,22 @@ module frame
 import std.crypto.{Sha1}
 import std.encoding.{Base64}
 
+// Opcode of a further fragment of a message.
 pub const WS_CONTINUATION: Int = 0
 
+// Opcode of a text message.
 pub const WS_TEXT: Int = 1
 
+// Opcode of a binary message.
 pub const WS_BINARY: Int = 2
 
+// Opcode of the closing frame.
 pub const WS_CLOSE: Int = 8
 
+// Opcode of a ping.
 pub const WS_PING: Int = 9
 
+// Opcode of the answer to a ping.
 pub const WS_PONG: Int = 10
 
 // What the first bytes of a frame say.
