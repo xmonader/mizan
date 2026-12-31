@@ -5,7 +5,7 @@ version = 1
 name = "s3"
 version = "0.1.0"
 source = "path+.."
-hash = "sha256:67ca5a5cc7d73f492b6dd3269a88d696e11e669396e4273294420d7a06f5de9b"
+hash = "sha256:b61cf3ac3263fccabad2b274f119c7577ffc20ff7f49b9ee3f9be2a659cb774a"
 dependencies = ["xml"]
 
 [[package]]

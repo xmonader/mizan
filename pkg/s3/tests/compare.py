@@ -177,7 +177,7 @@ def main():
     server.shutdown()
     big = OBJECTS.get("big", (b"",))[0]
     ok = (out.stdout.strip() == WANT and not PROBLEMS and big == b"0123456789abcdef" * 720896
-          and PARTS == [3] and not UPLOADS and "signed/é file" in OBJECTS)
+          and PARTS == [3] and OBJECTS.get("whole", (b"",))[0] == big and not UPLOADS and "signed/é file" in OBJECTS)
     print("ok the server agrees" if ok else f"FAIL {PROBLEMS} {PARTS}\n{out.stdout}{out.stderr}")
     sys.exit(0 if ok else 1)
 

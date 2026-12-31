@@ -4,7 +4,8 @@ module client
 
 import error.{S3Error, S3Invalid, S3Net, S3Refused, S3Response, S3File}
 import sign.{SigningKey, sha256_hex, encode_path, encode_query, amz_date, authorization, presigned_query}
-import std.encoding.{Base64}
+import std.crypto.{Sha256}
+import std.encoding.{Hex}
 import std.file.{File}
 import std.fs.{FsError, Path}
 import std.http.{HttpClient, HttpCall, HttpDownload, HttpError, HttpHeaders, Response}
@@ -96,10 +97,14 @@ pub record S3Client {
   authority: String
 }
 
-// The least a part other than the last may have, and what `put_file` sends at a time.
+// The least a part other than the last may have.
 const MIN_PART: Int = 5_242_880
 
-const PART: Int = 8_388_608
+// The size of the parts of `put_file` unless it is told otherwise.
+const PART: Int = 67_108_864
+
+// What is held of a file that is sent.
+const PIECE: Int = 262_144
 
 const MAX_PARTS: Int = 10_000
 
@@ -197,7 +202,7 @@ impl S3Client {
     Ok((bucket + "." + self.authority, if rest.is_empty() { "/" } else { rest }))
   }
 
-  // A signed request.
+  // A signed request with `body`.
   fn call(
     self,
     method: String,
@@ -207,9 +212,30 @@ impl S3Client {
     extra: List[(String, String)],
     body: Bytes,
   ) -> Result[HttpCall, S3Error] {
+    let hash = if body.is_empty() { EMPTY_HASH } else { sha256_hex(body) }
+    let call = self.signed(
+      method,
+      bucket: bucket,
+      object: object,
+      query: query,
+      extra: extra,
+      hash: hash,
+    )?
+    Ok(call with { body: body })
+  }
+
+  // A signed request whose body has the SHA-256 `hash`.
+  fn signed(
+    self,
+    method: String,
+    bucket: String,
+    object: String,
+    query: List[(String, String)],
+    extra: List[(String, String)],
+    hash: String,
+  ) -> Result[HttpCall, S3Error] {
     let (host, path) = self.place(bucket, object: object)?
     let date = amz_date(self.clock.now())
-    let hash = if body.is_empty() { EMPTY_HASH } else { sha256_hex(body) }
     var headers = [("host", host), ("x-amz-content-sha256", hash), ("x-amz-date", date)]
     match self.config.session_token {
       Some(t) => headers.push(("x-amz-security-token", t.expose()))
@@ -236,8 +262,7 @@ impl S3Client {
     for (name, value) in headers {
       if name != "host" { call = call.with_header(name, value: value) }
     }
-    call = call.with_header("authorization", value: signed)
-    Ok(call with { body: body })
+    Ok(call.with_header("authorization", value: signed))
   }
 
   fn http(self) -> HttpClient {
@@ -494,9 +519,7 @@ impl S3Client {
       extra: [],
       body: data,
     )?
-    let etag = self.send(call)?.header("etag").or("")
-    if etag.is_empty() { return Err(S3Response(message: "a part without an ETag")) }
-    Ok(S3Part(number: number, etag: etag))
+    part_of(number, response: self.send(call)?)
   }
 
   // Makes the object of the parts, given in order, and returns its ETag.
@@ -545,7 +568,61 @@ impl S3Client {
     Ok(())
   }
 
-  // Stores a file of any size, holding one part of it in memory at a time.
+  // Sends `count` bytes of `file` from `offset` as the body of one request, a piece at a time.
+  // The file is read twice: once for the hash that is signed, once to send it.
+  fn send_file(
+    self,
+    method: String,
+    bucket: String,
+    object: String,
+    query: List[(String, String)],
+    extra: List[(String, String)],
+    file: File,
+    offset: Int,
+    count: Int,
+  ) -> Result[Response, S3Error] {
+    var hash = Sha256.new()
+    var at = 0
+    while at < count {
+      let piece = read_piece(file, offset: offset + at, size: (count - at).min(PIECE))?
+      hash.update(piece)
+      at += piece.len()
+    }
+    let call = self.signed(
+      method,
+      bucket: bucket,
+      object: object,
+      query: query,
+      extra: extra,
+      hash: Hex.encode(hash.finish()),
+    )?
+    var up = match self.http().upload(self.net, call: call, length: Some(count)) {
+      Ok(u) => u
+      Err(e) => return Err(S3Net(message: e.message()))
+    }
+    at = 0
+    while at < count {
+      let piece = read_piece(file, offset: offset + at, size: (count - at).min(PIECE))?
+      at += piece.len()
+      // A server that refused may have closed already: its answer says why.
+      if up.write(piece).is_err() { break }
+    }
+    var download = match up.finish() {
+      Ok(d) => d
+      Err(e) => return Err(S3Net(message: e.message()))
+    }
+    match download.response() {
+      Ok(r) => if r.status >= 200 and r.status < 300 {
+        Ok(r)
+      } else {
+        Err(refusal(r.status, body: r.body))
+      }
+      Err(e) => Err(S3Net(message: e.message()))
+    }
+  }
+
+  // Stores a file of any size: in one request up to `part_size`, else in parts of that size.
+  // Little of it is in memory at any time.
   pub fn put_file(
     self,
     bucket: String,
@@ -555,31 +632,59 @@ impl S3Client {
     content_type: String = "application/octet-stream",
     part_size: Int = PART,
   ) -> Result[String, S3Error] {
-    if part_size < MIN_PART or part_size > 536_870_912 {
-      return Err(S3Invalid(message: "a part has 5 MiB to 512 MiB"))
+    check_key(key)?
+    if part_size < MIN_PART or part_size > 5_368_709_120 {
+      return Err(S3Invalid(message: "a part has 5 MiB to 5 GiB"))
     }
     let file = match File.open_read(fs, path: path) {
       Ok(f) => f
       Err(e) => return Err(S3File(message: e.message()))
     }
-    let first = read_part(file, offset: 0, size: part_size)?
-    if first.len() < part_size {
-      return self.put(bucket, key: key, data: first, content_type: content_type)
+    let size = match file.len() {
+      Ok(n) => n
+      Err(e) => return Err(S3File(message: e.message()))
+    }
+    let kind = [("content-type", content_type)]
+    if size <= part_size {
+      let r = self.send_file(
+        "PUT",
+        bucket: bucket,
+        object: key,
+        query: [],
+        extra: kind,
+        file: file,
+        offset: 0,
+        count: size,
+      )?
+      return Ok(r.header("etag").or(""))
+    }
+    if size > part_size * MAX_PARTS {
+      return Err(S3Invalid(message: "more than ${MAX_PARTS} parts: use a larger `part_size`"))
     }
     let upload = self.start_upload(bucket, key: key, content_type: content_type)?
-    let done = self.send_parts(upload, file: file, first: first, part_size: part_size)
+    let done = self.send_parts(upload, file: file, size: size, part_size: part_size)
     if done.is_err() { let _ = self.abort_upload(upload) }
     done
   }
 
-  fn send_parts(self, upload: S3Upload, file: File, first: Bytes, part_size: Int) -> Result[String, S3Error] {
-    var parts = [self.upload_part(upload, number: 1, data: first)?]
-    var offset = first.len()
-    while true {
-      let data = read_part(file, offset: offset, size: part_size)?
-      if data.is_empty() { break }
-      offset += data.len()
-      parts.push(self.upload_part(upload, number: parts.len() + 1, data: data)?)
+  fn send_parts(self, upload: S3Upload, file: File, size: Int, part_size: Int) -> Result[String, S3Error] {
+    var parts: List[S3Part] = []
+    var offset = 0
+    while offset < size {
+      let count = (size - offset).min(part_size)
+      let number = parts.len() + 1
+      let r = self.send_file(
+        "PUT",
+        bucket: upload.bucket,
+        object: upload.key,
+        query: [("partNumber", number.to_string()), ("uploadId", upload.id)],
+        extra: [],
+        file: file,
+        offset: offset,
+        count: count,
+      )?
+      parts.push(part_of(number, response: r)?)
+      offset += count
     }
     self.complete_upload(upload, parts: parts)
   }
@@ -609,10 +714,20 @@ impl S3Client {
   }
 }
 
-// Up to `size` bytes from `offset`: fewer only at the end of the file.
-fn read_part(file: File, offset: Int, size: Int) -> Result[Bytes, S3Error] {
+fn part_of(number: Int, response: Response) -> Result[S3Part, S3Error] {
+  let etag = response.header("etag").or("")
+  if etag.is_empty() { return Err(S3Response(message: "a part without an ETag")) }
+  Ok(S3Part(number: number, etag: etag))
+}
+
+// `size` bytes from `offset`, fewer only when a read is short; none is an error.
+fn read_piece(file: File, offset: Int, size: Int) -> Result[Bytes, S3Error] {
   match file.read_at(offset, count: size) {
-    Ok(data) => Ok(data)
+    Ok(data) => if data.is_empty() {
+      Err(S3File(message: "the file became shorter while it was sent"))
+    } else {
+      Ok(data)
+    }
     Err(e) => Err(S3File(message: e.message()))
   }
 }

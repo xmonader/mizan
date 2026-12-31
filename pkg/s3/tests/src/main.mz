@@ -296,7 +296,7 @@ fn tool(sys: System, endpoint: String, directory: String) -> Result[Unit, S3Erro
   let folders = s3.list_page("bucket", delimiter: "/")?
   out.print_line("folders: ${folders.prefixes}")
 
-  // 11 MiB from a file, in three parts.
+  // 11 MiB from a file, in three parts, and then in one request.
   let path = Path.from(directory + "/big")
   match sys.fs.write_bytes(path, Bytes.from_text("0123456789abcdef".repeat(720_896))) {
     Ok(_) => {}
@@ -309,6 +309,7 @@ fn tool(sys: System, endpoint: String, directory: String) -> Result[Unit, S3Erro
     path: path,
     part_size: 5_242_880,
   )?
+  let _ = s3.put_file("bucket", key: "whole", fs: sys.fs.read_only(), path: path)?
   var download = s3.download("bucket", key: "big")?
   var total = 0
   var pieces = 0

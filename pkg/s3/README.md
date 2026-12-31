@@ -43,7 +43,7 @@ fn main(sys: System) {}
 | `list(bucket, prefix:, limit:)` | every `S3Object` under a prefix |
 | `list_page(bucket, prefix:, delimiter:, token:, page_size:)` | one `S3Page`: objects, "folders", the next token |
 | `download(bucket, key:, limit:)` | an `S3Download`: `read()` gives pieces of up to 64 KiB |
-| `put_file(bucket, key:, fs:, path:, content_type:, part_size:)` | streams a file, in parts when large |
+| `put_file(bucket, key:, fs:, path:, content_type:, part_size:)` x
 | `start_upload`, `upload_part`, `complete_upload`, `abort_upload` | multipart upload |
 | `presign(method, bucket:, key:, expires:)` | a URL for one `GET`, `PUT`, `HEAD` or `DELETE` |
 
@@ -56,7 +56,7 @@ A presigned URL is a capability: whoever has it can do that one thing until it e
 ## Not supported
 
 Creating and configuring buckets, ACLs and policies; copying on the server; versions;
-server-side encryption headers; conditional requests; chunked signing (`put_file` uses parts);
+server-side encryption headers; conditional requests; chunked signing (`put_file` reads the file twice, once to hash it);
 retries; parallel parts; reading credentials from the files of the AWS tools. Keys with control
 characters that XML cannot hold are not listed correctly.
 
