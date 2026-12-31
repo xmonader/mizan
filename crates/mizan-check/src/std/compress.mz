@@ -191,6 +191,18 @@ fn cz_adler32(data: Bytes) -> Int {
   var i = 0
   while i < n {
     let stop = if n - i > 5552 { i + 5552 } else { n }
+    // Eight bytes at once, in four lanes of 16 bits for the even ones and four for the odd: a
+    // product has in its top lane the sum of the lanes, each times its factor.
+    while i + 8 <= stop {
+      let word = data.i64_le(i).or(0)
+      let even = word.bit_and(71777214294589695)
+      let odd = word.shift_right(8).bit_and(71777214294589695)
+      let sum = even.wrapping_add(odd).wrapping_mul(281479271743489).shift_right(48)
+      let weighted = even.wrapping_mul(2251825583751170).shift_right(48) + odd.wrapping_mul(1970346312007681).shift_right(48)
+      b += 8 * a + weighted
+      a += sum
+      i += 8
+    }
     while i < stop {
       a += data[i]
       b += a
@@ -369,7 +381,7 @@ fn cz_inflate(data: Bytes, start: Int, limit: Int, fixed: CzFixed) -> Result[CzI
       pos += 4
       if n - pos < len { return Err(cz_truncated(n)) }
       if len > limit - size { return Err(cz_too_large(pos)) }
-      out.append(data.slice(pos, pos + len))
+      out.append_slice(data, pos, pos + len)
       size += len
       pos += len
       continue
@@ -463,11 +475,21 @@ fn cz_inflate(data: Bytes, start: Int, limit: Int, fixed: CzFixed) -> Result[CzI
     let dist_base = CZ_DIST_BASE
     let dist_extra = CZ_DIST_EXTRA
     while true {
-      // One refill covers a length code, a distance code and their extra bits (48 bits).
-      while have < 48 and pos < n {
-        acc = acc.bit_or(data[pos].shift_left(have))
-        have += 8
-        pos += 1
+      // One refill covers a length code, a distance code and their extra bits (48 bits). Eight
+      // bytes are read at once while there are as many; the bits above `have` are then those of
+      // the bytes that follow.
+      if have < 48 {
+        if pos + 8 <= n {
+          acc = acc.bit_or(data.i64_le(pos).or(0).shift_left(have))
+          pos += (63 - have) / 8
+          have = have.bit_or(56)
+        } else {
+          while have < 48 and pos < n {
+            acc = acc.bit_or(data[pos].shift_left(have))
+            have += 8
+            pos += 1
+          }
+        }
       }
       var e = lfast[acc.bit_and(511)]
       if e == 0 { e = cz_slow(lit, bits: acc) }
@@ -512,12 +534,7 @@ fn cz_inflate(data: Bytes, start: Int, limit: Int, fixed: CzFixed) -> Result[CzI
         return Err(cz_bad(pos - have / 8, message: "distance reaches before the start of the data"))
       }
       if len > limit - size { return Err(cz_too_large(pos - have / 8)) }
-      var from = size - back
-      let stop = from + len
-      while from < stop {
-        out.push(out[from])
-        from += 1
-      }
+      out.append_back(back, len)
       size += len
     }
   }
@@ -1052,10 +1069,7 @@ fn cz_longest(data: Bytes, prev: List[Int], cand: Int, pos: Int, over: Int, chai
   while c >= floor and tries > 0 {
     // Only a candidate that agrees at the end of the best match so far can be longer.
     if data[c + best] == wanted {
-      var len = 0
-      while len < most and data[c + len] == data[pos + len] {
-        len += 1
-      }
+      let len = data.match_length(c, pos, most)
       if len > best {
         best = len
         found = (pos - c) * 512 + len
@@ -1795,15 +1809,28 @@ fn zs_peek(b: ZsBits, n: Int) -> Int {
   let shift = from % 8
   let bytes = (shift + n - missing + 7) / 8
   var v = 0
-  for i in 0..<bytes {
-    v = v.bit_or(b.data[first + i].shift_left(8 * i))
+  if first + 8 <= b.data.len() {
+    v = b.data.i64_le(first).or(0)
+  } else {
+    for i in 0..<bytes {
+      v = v.bit_or(b.data[first + i].shift_left(8 * i))
+    }
   }
   v.shift_right(shift).bit_and(1.shift_left(n - missing) - 1).shift_left(missing)
 }
 
 fn zs_take(inout b: ZsBits, n: Int) -> Int {
+  let low = b.left - n
+  // Away from both ends of the stream, one load of eight bytes has them all.
+  if low >= 0 {
+    let at = b.start + low.shift_right(3)
+    if at + 8 <= b.data.len() {
+      b.left = low
+      return b.data.i64_le(at).or(0).shift_right(low.bit_and(7)).bit_and(1.shift_left(n) - 1)
+    }
+  }
   let v = zs_peek(b, n: n)
-  b.left -= n
+  b.left = low
   v
 }
 
@@ -1995,10 +2022,29 @@ fn zs_read_huff(data: Bytes, at: Int, end: Int) -> Result[(ZsHuff, Int), Compres
 
 fn zs_huff_stream(data: Bytes, start: Int, end: Int, count: Int, table: ZsHuff, inout out: Bytes) -> Result[Unit, CompressError] {
   var bits = zs_bits(data, start: start, end: end)?
-  for i in 0..<count {
-    let index = zs_peek(bits, n: table.log)
-    out.push(table.symbol[index])
-    bits.left -= table.bits[index]
+  let log = table.log
+  let symbol = table.symbol
+  let width = table.bits
+  let mask = 1.shift_left(log) - 1
+  var i = 0
+  // Away from the start of the stream, one word of eight bytes holds several symbols.
+  while i < count and bits.left >= 64 {
+    let low = (bits.left + 7) / 8 - 8
+    let word = data.i64_le(start + low).or(0)
+    var have = bits.left - 8 * low
+    while have >= log and i < count {
+      let index = word.shift_right(have - log).bit_and(mask)
+      out.push(symbol[index])
+      have -= width[index]
+      i += 1
+    }
+    bits.left = 8 * low + have
+  }
+  while i < count {
+    let index = zs_peek(bits, n: log)
+    out.push(symbol[index])
+    bits.left -= width[index]
+    i += 1
   }
   if bits.left != 0 { return Err(cz_bad(start, message: "a Huffman stream of the wrong length")) }
   Ok(())
@@ -2021,12 +2067,11 @@ fn zs_literals(data: Bytes, at: Int, end: Int, inout frame: ZsFrame) -> Result[(
       return Ok((data.slice(from, from + size), from + size))
     }
     if from >= end { return Err(cz_truncated(end)) }
-    var out = Bytes.zeros(size)
+    var out = Bytes.zeros(0)
     let value = data[from]
-    if value != 0 {
-      for i in 0..<size {
-        out[i] = value
-      }
+    if size > 0 {
+      out.push(value)
+      out.append_back(1, size - 1)
     }
     return Ok((out, from + 1))
   }
@@ -2166,10 +2211,24 @@ fn zs_block(
   frame.literal_fse = ll
   frame.offset_fse = of
   frame.match_fse = ml
-  var bits = zs_bits(data, start: after_ml, end: end)?
-  var ll_state = zs_take(inout bits, n: ll.log)
-  var of_state = zs_take(inout bits, n: of.log)
-  var ml_state = zs_take(inout bits, n: ml.log)
+  // The bit stream between zeros, so that eight bytes can be loaded at any place in it. A field
+  // is the `n` bits below `left`; `word` holds the bits from `8 * low` on, `have` of them below
+  // `left`.
+  let bits = zs_bits(data, start: after_ml, end: end)?
+  var stream = Bytes.zeros(32)
+  stream.append_slice(data, after_ml, end)
+  stream.append(Bytes.zeros(8))
+  var left = bits.left + 256
+  var low = left.shift_right(3) - 7
+  var word = stream.i64_le(low).or(0)
+  var have = left - 8 * low
+  have -= ll.log
+  var ll_state = word.shift_right(have).bit_and(1.shift_left(ll.log) - 1)
+  have -= of.log
+  var of_state = word.shift_right(have).bit_and(1.shift_left(of.log) - 1)
+  have -= ml.log
+  var ml_state = word.shift_right(have).bit_and(1.shift_left(ml.log) - 1)
+  left = 8 * low + have
   var used = 0
   var rep0 = frame.rep0
   var rep1 = frame.rep1
@@ -2178,11 +2237,23 @@ fn zs_block(
     let of_code = of.symbol[of_state]
     let ll_code = ll.symbol[ll_state]
     let ml_code = ml.symbol[ml_state]
-    let value = 1.shift_left(of_code) + zs_take(inout bits, n: of_code)
+    // A word has 56 bits at least: an offset and a match length take 47.
+    low = left.shift_right(3) - 7
+    word = stream.i64_le(low).or(0)
+    have = left - 8 * low
+    have -= of_code
+    let value = 1.shift_left(of_code) + word.shift_right(have).bit_and(1.shift_left(of_code) - 1)
     let extra_ml = ZS_ML_EXTRA[ml_code]
-    let length = ZS_ML_BASE[ml_code] + zs_take(inout bits, n: extra_ml)
+    have -= extra_ml
+    let length = ZS_ML_BASE[ml_code] + word.shift_right(have).bit_and(1.shift_left(extra_ml) - 1)
+    left = 8 * low + have
+    // A literal length and the three states take 42.
+    low = left.shift_right(3) - 7
+    word = stream.i64_le(low).or(0)
+    have = left - 8 * low
     let extra_ll = ZS_LL_EXTRA[ll_code]
-    let plain = ZS_LL_BASE[ll_code] + zs_take(inout bits, n: extra_ll)
+    have -= extra_ll
+    let plain = ZS_LL_BASE[ll_code] + word.shift_right(have).bit_and(1.shift_left(extra_ll) - 1)
     var offset = 0
     if value > 3 {
       offset = value - 3
@@ -2209,37 +2280,33 @@ fn zs_block(
     }
     if i + 1 < count {
       let n = ll.bits[ll_state]
-      ll_state = ll.base[ll_state] + zs_take(inout bits, n: n)
+      have -= n
+      ll_state = ll.base[ll_state] + word.shift_right(have).bit_and(1.shift_left(n) - 1)
       let m = ml.bits[ml_state]
-      ml_state = ml.base[ml_state] + zs_take(inout bits, n: m)
+      have -= m
+      ml_state = ml.base[ml_state] + word.shift_right(have).bit_and(1.shift_left(m) - 1)
       let k = of.bits[of_state]
-      of_state = of.base[of_state] + zs_take(inout bits, n: k)
+      have -= k
+      of_state = of.base[of_state] + word.shift_right(have).bit_and(1.shift_left(k) - 1)
     }
-    if bits.left < 0 { return Err(cz_bad(after_ml, message: "the sequences run past their bits")) }
+    left = 8 * low + have
+    if left < 256 { return Err(cz_bad(after_ml, message: "the sequences run past their bits")) }
     if used + plain > literals.len() {
       return Err(cz_bad(after_ml, message: "more literals used than there are"))
     }
     if out.len() + plain + length > limit { return Err(cz_too_large(at)) }
-    for k in used..<used + plain {
-      out.push(literals[k])
-    }
+    out.append_slice(literals, used, used + plain)
     used += plain
     if offset <= 0 or offset > out.len() - begin or offset > window {
       return Err(cz_bad(after_ml, message: "a distance before the start of the data"))
     }
-    var from = out.len() - offset
-    for k in 0..<length {
-      out.push(out[from])
-      from += 1
-    }
+    out.append_back(offset, length)
   }
-  if bits.left != 0 {
+  if left != 256 {
     return Err(cz_bad(after_ml, message: "bits are left over after the sequences"))
   }
   if out.len() + literals.len() - used > limit { return Err(cz_too_large(at)) }
-  for k in used..<literals.len() {
-    out.push(literals[k])
-  }
+  out.append_slice(literals, used, literals.len())
   frame.rep0 = rep0
   frame.rep1 = rep1
   frame.rep2 = rep2
@@ -2304,14 +2371,15 @@ fn zs_frame(data: Bytes, at: Int, inout out: Bytes, max_size: Int) -> Result[Int
     if kind == 0 {
       if pos + size > n { return Err(cz_truncated(n)) }
       if size > room { return Err(cz_too_large(pos)) }
-      out.append(data.slice(pos, pos + size))
+      out.append_slice(data, pos, pos + size)
       pos += size
     } else if kind == 1 {
       if pos >= n { return Err(cz_truncated(n)) }
       if size > room { return Err(cz_too_large(pos)) }
       let value = data[pos]
-      for i in 0..<size {
+      if size > 0 {
         out.push(value)
+        out.append_back(1, size - 1)
       }
       pos += 1
     } else if kind == 2 {
@@ -2727,18 +2795,20 @@ fn zs_note(inout m: ZsMatches, data: Bytes, at: Int) {
   m.head[h] = at
 }
 
-// The best match for `pos`: its length and how far back, or `(0, 0)`. A short match far back
-// costs more than its literals, so the further, the longer it has to be.
-fn zs_match(data: Bytes, pos: Int, to: Int, m: ZsMatches) -> (Int, Int) {
+// The best match for `pos`: `distance * 262144 + length`, or 0. A short match far back costs
+// more than its literals, so the further, the longer it has to be.
+fn zs_match(data: Bytes, pos: Int, to: Int, m: ZsMatches) -> Int {
   var best = 3
   var offset = 0
   var candidate = m.head[zs_hash(data, at: pos)]
   var tries = 24
   while candidate >= 0 and tries > 0 and pos - candidate <= 8388608 {
     let back = pos - candidate
-    var n = 0
-    while pos + n < to and data[candidate + n] == data[pos + n] {
-      n += 1
+    // Only a candidate that agrees at the end of the best match so far can be longer.
+    let n = if pos + best < to and data[candidate + best] == data[pos + best] {
+      data.match_length(candidate, pos, to - pos)
+    } else {
+      0
     }
     let needed = if back < 1024 {
       4
@@ -2761,7 +2831,7 @@ fn zs_match(data: Bytes, pos: Int, to: Int, m: ZsMatches) -> (Int, Int) {
     candidate = earlier
     tries -= 1
   }
-  if offset == 0 { (0, 0) } else { (best, offset) }
+  if offset == 0 { 0 } else { offset * 262144 + best }
 }
 
 // The compressed form of the block `data[from..to]`.
@@ -2771,22 +2841,23 @@ fn zs_pack_block(data: Bytes, from: Int, to: Int, inout m: ZsMatches, coders: Zs
   var pos = from
   var plain = from
   while pos + 4 <= to {
-    var (length, offset) = zs_match(data, pos: pos, to: to, m: m)
+    var found = zs_match(data, pos: pos, to: to, m: m)
     zs_note(inout m, data: data, at: pos)
-    if offset == 0 {
+    if found == 0 {
       pos += 1
       continue
     }
     // A longer match that starts one later is worth a literal.
-    while length < 32 and pos + 5 <= to {
-      let (next, back) = zs_match(data, pos: pos + 1, to: to, m: m)
-      if next <= length { break }
+    while found % 262144 < 32 and pos + 5 <= to {
+      let next = zs_match(data, pos: pos + 1, to: to, m: m)
+      if next % 262144 <= found % 262144 { break }
       pos += 1
       zs_note(inout m, data: data, at: pos)
-      length = next
-      offset = back
+      found = next
     }
-    literals.append(data.slice(plain, pos))
+    let length = found % 262144
+    let offset = found / 262144
+    literals.append_slice(data, plain, pos)
     sequences.push(ZsSequence(literals: pos - plain, length: length, offset: offset))
     for k in pos + 1..<pos + length {
       zs_note(inout m, data: data, at: k)
@@ -2794,7 +2865,7 @@ fn zs_pack_block(data: Bytes, from: Int, to: Int, inout m: ZsMatches, coders: Zs
     pos += length
     plain = pos
   }
-  literals.append(data.slice(plain, to))
+  literals.append_slice(data, plain, to)
   var out = zs_pack_literals(literals)
   out.append(zs_pack_sequences(sequences, coders: coders))
   out

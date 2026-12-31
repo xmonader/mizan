@@ -7,6 +7,8 @@ the README.
 
 - Server-sent events: `std.http` writes them (`start_events`, `send_events` with heartbeats) and
   reads them with reconnection (`HttpClient.event_source`); `pkg/web` has `App.with_events`.
+- `Bytes` has `append_slice`, `append_back` and `match_length`; reading `u32_le` and its like is one
+  machine load natively. `std.compress` decompresses two to four times as fast.
 - `pkg/schedule`: retry policies, five-field cron with time zones and a stated rule for daylight
   saving, and a runner of periodic jobs.
 - `pkg/cache`: a bounded cache with LRU and frequency-based admission, expiry, costs and
