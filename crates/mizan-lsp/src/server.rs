@@ -2,6 +2,7 @@
 use crate::index::{analyze_file, analyze_project, type_name, Analysis, Kind, Loc};
 use crate::json::Json;
 use crate::pos::LineIndex;
+use mizan_check::names::plain;
 use mizan_syntax::ast::ItemKind;
 use mizan_syntax::Diagnostic;
 use std::collections::{HashMap, HashSet};
@@ -718,7 +719,12 @@ impl Server {
         }
         let name = &text[st..open];
         let fn_like = |k: Kind| matches!(k, Kind::Fn | Kind::Method | Kind::Handler | Kind::Record | Kind::Variant);
-        let Some(s) = a.index.syms.iter().find(|s| s.name == name && fn_like(s.kind)) else { return Ok(Json::Null) };
+        // The one that this module sees goes before others of the name.
+        let vis = a.module_of(f).and_then(|m| a.index.visible.get(m));
+        let mut seen: Vec<_> = vis.into_iter().flatten().filter(|(n, _)| plain(n) == name).map(|(n, &i)| (!n.contains("::"), &a.index.syms[i])).collect();
+        seen.sort_by_key(|x| x.0);
+        let seen = seen.into_iter().map(|x| x.1);
+        let Some(s) = seen.chain(&a.index.syms).find(|s| plain(&s.name) == name && fn_like(s.kind)) else { return Ok(Json::Null) };
         let label = s.detail.lines().next().unwrap_or("").to_string();
         let mut params = Vec::new();
         if let (Some(lp), Some(rp)) = (label.find('('), label.rfind(')')) {
@@ -912,9 +918,10 @@ impl Server {
         }
         if let Some(vis) = a.module_of(f).and_then(|m| a.index.visible.get(m)) {
             let mut names: Vec<(&String, &usize)> = vis.iter().collect();
-            names.sort();
+            // A declaration of this module hides one of the prelude.
+            names.sort_by_key(|&(n, _)| (!n.contains("::"), n));
             for (n, &i) in names {
-                if seen.insert(n.clone()) {
+                if seen.insert(plain(n).to_string()) {
                     items.push(Self::sym_item(&a, i));
                 }
             }
@@ -1031,7 +1038,7 @@ impl Server {
 
     fn prepare_rename(&mut self, p: &Json) -> RpcResult {
         let (a, l, si) = self.renameable(p)?;
-        Ok(Json::obj([("range", self.loc_range(&a, l)), ("placeholder", a.index.syms[si].name.clone().into())]))
+        Ok(Json::obj([("range", self.loc_range(&a, l)), ("placeholder", plain(&a.index.syms[si].name).into())]))
     }
 
     fn rename(&mut self, p: &Json) -> RpcResult {
@@ -1040,10 +1047,10 @@ impl Server {
         if !is_ident(&new) || is_keyword(&new) {
             return Err((REQUEST_FAILED, format!("`{new}` is not a valid name")));
         }
-        let old = &a.index.syms[si].name;
+        let old = plain(&a.index.syms[si].name);
         let mut changes: Vec<(String, Json)> = Vec::new();
         for l in Self::refs_of(&a, si, true) {
-            if a.text(l.file).get(l.start as usize..l.end as usize) != Some(old.as_str()) {
+            if a.text(l.file).get(l.start as usize..l.end as usize) != Some(old) {
                 continue;
             }
             let Some(uri) = self.uri_of(&a.sm.file(l.file).name) else { continue };
@@ -1096,12 +1103,12 @@ fn import_candidates(a: &Analysis, f: u16, n: &str) -> Vec<String> {
         let has = m.items.iter().any(|it| {
             it.is_pub
                 && match &it.kind {
-                    ItemKind::Fn(d) => d.name == n,
-                    ItemKind::Record(r) => r.name == n,
-                    ItemKind::Enum(e) => e.name == n,
-                    ItemKind::Alias(x) => x.name == n,
-                    ItemKind::Trait(t) => t.name == n,
-                    ItemKind::Actor(x) => x.name == n,
+                    ItemKind::Fn(d) => plain(&d.name) == n,
+                    ItemKind::Record(r) => plain(&r.name) == n,
+                    ItemKind::Enum(e) => plain(&e.name) == n,
+                    ItemKind::Alias(x) => plain(&x.name) == n,
+                    ItemKind::Trait(t) => plain(&t.name) == n,
+                    ItemKind::Actor(x) => plain(&x.name) == n,
                     _ => false,
                 }
         });

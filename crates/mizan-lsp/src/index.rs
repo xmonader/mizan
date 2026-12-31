@@ -1,6 +1,7 @@
 //! Running the front end for an editor and indexing the result: every definition (items,
 //! members, parameters, locals) with its name span, and every use resolved to one, so the
 //! server can answer hover, definition, references, symbols, completion and rename.
+use mizan_check::names::plain;
 use mizan_check::{Annotations, CheckOutput, Res, Ty};
 use mizan_syntax::ast::*;
 use mizan_syntax::{Diagnostic, SourceMap, Span};
@@ -218,7 +219,9 @@ fn is_ident(b: u8) -> bool {
 }
 
 /// The first whole-word occurrence of `name` inside `s`, or the start of `s`.
+/// The declaration of `name`, which stands in the text without its module.
 fn find_word(text: &str, s: Span, name: &str) -> Loc {
+    let name = plain(name);
     let (a, b) = (s.start as usize, (s.end as usize).min(text.len()));
     let hay = text.get(a..b).unwrap_or("");
     let bytes = hay.as_bytes();

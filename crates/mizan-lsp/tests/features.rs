@@ -360,3 +360,33 @@ fn default_values_have_references_and_no_symbols() {
     assert_eq!(result(&msgs, 2).as_arr().unwrap().len(), 3);
     assert!(result(&msgs, 3).to_string().contains("b: Int = N"), "{}", result(&msgs, 3).to_string());
 }
+
+#[test]
+fn a_type_with_the_name_of_a_library_type_is_the_programs_own() {
+    // `Path` is a type of the prelude too.
+    let src = "record Path {\n  steps: Int\n}\n\nfn far(p: Path) -> Bool = p.steps > 3\n\nfn go() -> Bool = far(Path(steps: 4))\n";
+    let uri = "file:///own.mz";
+    let at = |line: i64, ch: i64| Json::obj([("textDocument", doc(uri)), ("position", Json::obj([("line", line.into()), ("character", ch.into())])), ("newName", "Way".into())]);
+    let input = init()
+        + &open(uri, src)
+        + &req(1, "textDocument/rename", at(4, 11))
+        + &req(2, "textDocument/definition", at(6, 23))
+        + &req(3, "textDocument/hover", at(4, 11))
+        + &req(4, "textDocument/signatureHelp", at(6, 27))
+        + &req(5, "textDocument/completion", at(6, 0))
+        + &end();
+    let (_, msgs) = session(&input);
+    let edits = result(&msgs, 1).get("changes").unwrap().get(uri).unwrap().as_arr().unwrap();
+    let mut found: Vec<(i64, i64)> = edits.iter().map(|e| (num(e, &["range", "start", "line"]), num(e, &["range", "start", "character"]))).collect();
+    found.sort_unstable();
+    assert_eq!(found, [(0, 7), (4, 10), (6, 22)]);
+    let def = result(&msgs, 2);
+    let def = def.as_arr().map_or(def, |x| &x[0]);
+    assert_eq!((num(def, &["range", "start", "line"]), num(def, &["range", "start", "character"])), (0, 7));
+    for id in 1..=5 {
+        assert!(!result(&msgs, id).to_string().contains("::"), "{}", result(&msgs, id).to_string());
+    }
+    assert!(result(&msgs, 4).to_string().contains("record Path"), "{}", result(&msgs, 4).to_string());
+    let items = result(&msgs, 5).get("items").unwrap().as_arr().unwrap();
+    assert_eq!(items.iter().filter(|i| i.get("label").and_then(Json::as_str) == Some("Path")).count(), 1);
+}
